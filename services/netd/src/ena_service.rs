@@ -608,10 +608,14 @@ impl Admin {
     /// The admin thread's loop: a step on the timer or on a notification, for the life of
     /// the service.
     fn run(mut self) -> ! {
+        #[cfg(feature = "timeline")]
+        crate::timeline::role(::trace::timeline::ADMIN);
         self.arm();
         loop {
             match sys::receive(&self.channel) {
                 Ok(sys::Received::Notification { source, label, .. }) => {
+                    #[cfg(feature = "timeline")]
+                    crate::timeline::role(::trace::timeline::ADMIN);
                     let timer = source == Source::Timer && label == TIMER_LABEL;
                     if timer && !time::reached(self.deadline) {
                         continue;

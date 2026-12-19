@@ -70,6 +70,61 @@ fn directory(parent: &Handle<Channel>, rows: &mut [u8]) -> Option<()> {
     None
 }
 
+// Roles use the same clock as RUN. Require a strict dispatch interval,
+// a single CPU and agreement across samples. Never guess from thread order.
+fn assign_roles(streams: &Streams, events: &[u8], rows: &mut [u8], arm: u64, cut: u64) {
+    let mut owners = [None; ROLES.len()];
+    for (slot, role) in streams.roles.iter().enumerate() {
+        for sample in &role.ticks {
+            let tick = sample.load(Acquire);
+            if !(arm..cut).contains(&tick) {
+                continue;
+            }
+            let mut running = None;
+            for event in events.chunks_exact(EVENT) {
+                let mut bytes = [0; 8];
+                bytes[..6].copy_from_slice(&event[..6]);
+                let at = u64::from_le_bytes(bytes);
+                if at > tick - arm {
+                    break;
+                }
+                if at == tick - arm {
+                    running = None;
+                    break;
+                }
+                match event[10] {
+                    abi::STAMP_RUN => running = Some(u16::from_le_bytes([event[6], event[7]])),
+                    abi::STAMP_IRQ | abi::STAMP_SGI_GOT | abi::STAMP_WFI => running = None,
+                    _ => {}
+                }
+            }
+            if let Some(id) = running {
+                if owners[slot].is_some_and(|old| old != id) {
+                    return;
+                }
+                owners[slot] = Some(id);
+            }
+        }
+    }
+    for row in rows.chunks_exact_mut(THREAD_ROW) {
+        let id = u16::from_le_bytes([row[0], row[1]]);
+        if !row[8..].starts_with(b"net\0")
+            && !(cfg!(feature = "check") && row[8..].starts_with(b"tl-load\0"))
+        {
+            continue;
+        }
+        let mut matches = owners
+            .iter()
+            .enumerate()
+            .filter(|(_, owner)| **owner == Some(id));
+        if let Some((slot, _)) = matches.next()
+            && matches.next().is_none()
+        {
+            row[2] = slot as u8 + 1;
+        }
+    }
+}
+
 fn capture(
     log: &Handle<Resource>,
     parent: &Handle<Channel>,
@@ -99,6 +154,7 @@ fn capture(
     ] {
         w.word(value);
     }
+    let mut kernel_end = 0;
     for i in 0..sources {
         let base = w.pos;
         w.pos += 24;
@@ -145,6 +201,9 @@ fn capture(
             (head, head.min(1))
         };
         let end = w.pos;
+        if i == 0 {
+            kernel_end = end;
+        }
         w.pos = base;
         w.word(head);
         w.word(uncertain);
@@ -168,6 +227,10 @@ fn capture(
         }
     }
     directory(parent, &mut w.out[start..w.pos])?;
+    if cpus == 1 {
+        let (records, rows) = w.out[..w.pos].split_at_mut(start);
+        assign_roles(rings, &records[72..kernel_end], rows, arm, cut);
+    }
     let hash = Sha256::digest(&w.out[..w.pos]);
     w.out[w.pos..w.pos + 32].copy_from_slice(&hash);
     Some(w.pos + 32)
@@ -205,6 +268,7 @@ fn workload(s: &Sleeper, streams: &Streams, gate: &AtomicU64) -> Option<()> {
             key += 1;
             let inject = !slow && now + hz / 10 >= cut;
             let request = if inject { u32::MAX } else { key };
+            streams.roles[0].observe(now, gate);
             ring.point(gate, now, BEGIN, 0);
             ring.point(gate, time::now(), trace::P_N_RX, request);
             if inject {
@@ -229,7 +293,9 @@ fn workload(s: &Sleeper, streams: &Streams, gate: &AtomicU64) -> Option<()> {
         if cut == 0 || cut == u64::MAX {
             continue;
         }
-        ring.point(gate, time::now(), BEGIN, 1);
+        let now = time::now();
+        streams.roles[0].observe(now, gate);
+        ring.point(gate, now, BEGIN, 1);
         s.sleep(1_000_000);
         if time::now() + time::ns_to_ticks(25_000_000) >= cut {
             ring.point(gate, time::now(), END, 0x1234);

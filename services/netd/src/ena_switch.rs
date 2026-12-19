@@ -516,6 +516,8 @@ pub fn start(
 }
 
 extern "C" fn run(_: u64) -> ! {
+    #[cfg(feature = "timeline")]
+    crate::timeline::role(0);
     // SAFETY: `start` wrote the slot before this thread was made, and this is its only user.
     let switch = unsafe { (*SLOT.0.get()).assume_init_mut() };
     // A first step: the pair may be up already.

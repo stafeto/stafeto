@@ -110,14 +110,17 @@ impl Trace {
     ) -> Result<String, String> {
         let (text, rows) = timeline_log(data, ceiling)?;
         self.labels.clear();
-        for (id, (serial, name)) in rows {
+        for (id, (serial, name, role)) in rows {
             if serial == 0 {
                 continue;
             }
             let process = format!("{prefix}{name} [{serial}]");
             let pid = self.track(process, false);
             self.owners.insert(pid, (pid, None));
-            let label = format!("{prefix}{name} thread {id}");
+            let label = match role {
+                Some(role) => format!("{prefix}net: {role} ({name} thread {id})"),
+                None => format!("{prefix}{name} thread {id}"),
+            };
             let tid = self.track(label.clone(), false);
             self.owners.insert(tid, (pid, Some(tid)));
             self.labels.insert(id, label);
@@ -356,7 +359,7 @@ pub(super) fn frequency(text: &str) -> Result<u64, String> {
     Ok(hz.unwrap_or(24_000_000))
 }
 
-type ThreadRows = BTreeMap<u32, (u32, String)>;
+type ThreadRows = BTreeMap<u32, (u32, String, Option<&'static str>)>;
 
 fn timeline_log(data: &[u8], ceiling: Option<f64>) -> Result<(String, ThreadRows), String> {
     let named = data.starts_with(b"STAFETL2");
@@ -455,9 +458,17 @@ fn timeline_log(data: &[u8], ceiling: Option<f64>) -> Result<(String, ThreadRows
         }
         let mut processes = BTreeMap::new();
         for id in seen {
-            if id >= 1024 || take(&mut rest, 4)? != u64::from(id) {
+            if id >= 1024 || take(&mut rest, 2)? != u64::from(id) {
                 return Err("invalid timeline thread number".into());
             }
+            let role = match take(&mut rest, 2)? {
+                0 => None,
+                n => Some(
+                    *trace::timeline::ROLES
+                        .get(n as usize - 1)
+                        .ok_or("invalid timeline role")?,
+                ),
+            };
             let serial = take(&mut rest, 4)? as u32;
             let raw = rest.split_off(..16).ok_or("short name")?;
             let end = raw
@@ -476,7 +487,10 @@ fn timeline_log(data: &[u8], ceiling: Option<f64>) -> Result<(String, ThreadRows
             } else {
                 std::str::from_utf8(&raw[..end]).map_err(|_| "bad name")?
             };
-            rows.insert(id, (serial, name.to_owned()));
+            if role.is_some() && (cpus != 1 || !matches!(name, "net" | "tl-load")) {
+                return Err("unexpected network role".into());
+            }
+            rows.insert(id, (serial, name.to_owned(), role));
         }
     }
     if !rest.is_empty() || counts.contains(&0) {
@@ -524,9 +538,9 @@ pub(crate) fn timeline_check(data: &[u8], broken: bool) -> Result<Vec<u8>, Strin
         && !trace
             .labels
             .values()
-            .any(|s| s.starts_with("tl-load thread "))
+            .any(|s| s.starts_with("net: switch (tl-load thread "))
     {
-        return Err("missing timeline producer name".into());
+        return Err("missing net: switch role".into());
     }
     let marker = b"rx=4660 tx=0 more=0";
     if file.windows(marker.len()).any(|w| w == marker) == broken {
@@ -623,6 +637,21 @@ mod tests {
         assert_eq!(owners[&4][2].0, 5);
         assert_eq!(owners[&4][2].2, b"nginx-fast thread 0");
         let row = named.len() - THREAD_ROW;
+        let mut producer = named.clone();
+        producer[row + 8..].copy_from_slice(b"tl-load\0\0\0\0\0\0\0\0\0");
+        assert_eq!(
+            timeline_check(&seal(producer.clone()), false).unwrap_err(),
+            "missing net: switch role"
+        );
+        producer[row + 2] = 1;
+        let labelled = timeline_check(&seal(producer.clone()), false).unwrap();
+        assert!(labelled.windows(11).any(|w| w == b"net: switch"));
+        producer[row + 2] = 255;
+        assert!(
+            timeline_check(&seal(producer), false)
+                .unwrap_err()
+                .contains("invalid timeline role")
+        );
         named[row] = 7;
         assert!(
             timeline(&seal(named), 1.0)

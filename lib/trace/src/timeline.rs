@@ -44,6 +44,9 @@ pub const EVENT: usize = 12;
 /// TL2 appends a thread number, process serial and 16-byte record name.
 pub const THREAD_ROW: usize = 24;
 pub const THREAD_ROWS: usize = 64;
+pub const ROLES: [&str; 5] = ["switch", "stack0", "stack1", "ena", "roots"];
+pub const ADMIN: usize = STREAMS;
+pub const ROOTS: usize = ADMIN + 1;
 
 /// Two little-endian 48-bit fields: ticks since arming, then CPU/point/key.
 pub fn pack([tick, data]: [u64; 2], arm: u64) -> Option<[u8; EVENT]> {
@@ -62,6 +65,25 @@ pub struct Streams {
     pub epoch: AtomicU64,
     pub burst: AtomicU64,
     pub rings: [Ring; STREAMS],
+    pub roles: [Role; ROLES.len()],
+}
+
+/// A single writer per role. A handle value is process-local, so the
+/// reader joins these counter samples to the CPU's actual dispatches.
+#[repr(C)]
+pub struct Role {
+    head: AtomicU64,
+    pub ticks: [AtomicU64; 8],
+}
+
+impl Role {
+    pub fn observe(&self, tick: u64, gate: &AtomicU64) {
+        if tick < gate.load(Acquire) {
+            let n = self.head.load(Relaxed);
+            self.ticks[n as usize % self.ticks.len()].store(tick, Release);
+            self.head.store(n.wrapping_add(1), Relaxed);
+        }
+    }
 }
 
 /// The client sends 1024 warm-up requests then leaves two seconds

@@ -62,6 +62,8 @@ pub fn start(
 }
 
 extern "C" fn run(_: u64) -> ! {
+    #[cfg(feature = "timeline")]
+    crate::timeline::role(::trace::timeline::ROOTS);
     let parent = Handle::<Channel>::borrowed(abi::Handle(PARENT.load(Ordering::Acquire)));
     let channel = Handle::<Channel>::borrowed(abi::Handle(CHANNEL.load(Ordering::Acquire)));
     let level = LEVEL.load(Ordering::Acquire) as u8;

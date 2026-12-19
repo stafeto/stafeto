@@ -385,7 +385,9 @@ Open `target/trace.pftrace` in Perfetto. To replay the console record, run `carg
 
 `STAFETL2` appends a directory before the digest: for every distinct RUN, READY or HOLDER thread, in ascending order, a 32-bit kernel index, a 32-bit process serial and a zero-padded 16-byte name. The reader reserves 64 rows within the same 28 KiB limit and fails if they overflow. Both host commands accept the earlier format. Perfetto assigns synthetic IDs across input files; labels retain the kernel index and process serial.
 
-The reader looks up live owners after the cut. A free slot stays numeric, an unresolved serial appears as `unknown`, and reuse before lookup can identify a later owner. Init names its own services. POSIX children such as nginx workers require a separate process-service directory. A name identifies the process; a switch pass track alone cannot establish a particular thread's role. The QEMU deadline and tail fixtures use the `tl-load` process as the switch producer.
+The reader looks up live owners after the cut. A free slot stays numeric, an unresolved serial appears as `unknown`, and reuse before lookup can identify a later owner. Init names its own services. POSIX children such as nginx workers require a separate process-service directory.
+
+On one CPU the reader matches netd's role samples to retained RUN intervals. The TL2 index word holds the thread in its low half and a role code in its high half (zero for unknown, then switch, stack0, stack1, ena and roots). Each role keeps eight ticks. Starts before the retained window need a fresh observation during the window. Interrupts and idle entries invalidate a dispatch; tied ticks give no evidence. Conflicting observations suppress labels. The QEMU deadline and tail fixtures use `tl-load` as the switch producer.
 
 ### Replay spans locally
 
