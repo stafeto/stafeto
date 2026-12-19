@@ -1117,7 +1117,14 @@ fn say_cost() {
         at(Counter::MoreBells)
     );
     // The time of the switch thread is read now: the stack thread's snapshot of it is old.
-    if let Some((ran, system)) = ena_switch::times() {
+    // The values the stack thread leaves in its snapshots are as old as its last one, and under
+    // load that thread hardly runs: `net: cost ts` once gave 0.59 us an answer for a true 1.80.
+    let raw = ena_switch::thread_raw();
+    if raw != 0
+        && let Ok((ran, system)) = sys::thread_times(&Handle::<rt::handle::Thread>::borrowed(
+            rt::abi::Handle(raw),
+        ))
+    {
         profile::store(Counter::SwitchRan, ran);
         profile::store(Counter::SwitchSys, system);
     }
