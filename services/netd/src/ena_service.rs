@@ -1075,12 +1075,8 @@ fn say_cost() {
         at(Counter::EnaRxBig),
         at(Counter::EnaTxBig)
     );
-    rt::println!(
-        "net: cost s {} {} {}",
-        at(Counter::StepSwitch),
-        at(Counter::SwitchTicks),
-        at(Counter::SwitchMax)
-    );
+    // `r`: the entries of the rings of the consumers the switch refused.
+    rt::println!("{}", netd::profile::RefusedLine(at(Counter::EnaRefused)));
     // `m`: the mode of the queue of sending: in the device, bodies from the cells, sums by the
     // device (1 or 0 each; the console of the measurement keeps this line whole every 10 s).
     let mode = MODE.load(Ordering::Relaxed);

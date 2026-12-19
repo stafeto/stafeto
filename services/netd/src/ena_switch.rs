@@ -294,6 +294,9 @@ impl EnaSwitch {
         profile::store(Counter::EnaTxDropped, c.tx_dropped);
         profile::store(Counter::EnaRxBig, c.rx_big);
         profile::store(Counter::EnaTxBig, c.tx_big);
+        if let Some(routed) = self.routed.as_ref() {
+            profile::store(Counter::EnaRefused, routed.refused());
+        }
         let got = rx - self.rx_seen;
         self.rx_seen = rx;
         if got > 0 {

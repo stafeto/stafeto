@@ -102,6 +102,9 @@ counters! {
     EnaTxDropped = "ena_tx_dropped",
     EnaRxBig = "ena_rx_big",
     EnaTxBig = "ena_tx_big",
+    // The entries of the consumers' rings the switch refused (a rule of the entry, the headers or
+    // the sums: counted by reason in the tables, and the entries the ring itself refused).
+    EnaRefused = "ena_refused",
     CopyN = "copy_n",
     CopyBytes = "copy_bytes",
     Calls = "calls",
@@ -178,6 +181,16 @@ impl Snapshot {
         counters: [0; COUNTERS],
         calls: [0; METHODS],
     };
+}
+
+/// The line `net: cost r` of the console: the entries of the consumers' rings the switch refused.
+/// A refused entry is a frame that never reaches the wire, and nothing else says so.
+pub struct RefusedLine(pub u64);
+
+impl core::fmt::Display for RefusedLine {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "net: cost r {}", self.0)
+    }
 }
 
 /// The most a record is: the console takes 64 bytes in one write, the line
@@ -426,6 +439,13 @@ mod tests {
         let mut out = Vec::new();
         records(7, snapshot, |r| out.push(r.to_owned()));
         out
+    }
+
+    #[test]
+    fn the_line_of_the_refused_entries_is_one_short_record() {
+        assert_eq!(std::format!("{}", RefusedLine(5)), "net: cost r 5");
+        let longest = std::format!("{}", RefusedLine(999_999_999_999));
+        assert!(longest.len() < RECORD_MAX, "one write: {longest}");
     }
 
     #[test]

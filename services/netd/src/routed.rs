@@ -73,6 +73,8 @@ pub struct Routed {
     pub tables: Tables<'static>,
     /// The frame of a consumer, copied out of its ring and checked here.
     scratch: [u8; BIG_FRAME_MAX],
+    /// The entries the rings themselves refused (`Tx::Refused`), apart from `tables.refused`.
+    ring_refused: u64,
     /// The buffers of the queue of sending on each account.
     inflight: [u16; MAX_CONSUMERS + 1],
     /// The epoch of the wire the accounts were last made for: a new one returned every buffer
@@ -136,6 +138,7 @@ impl Routed {
         Routed {
             tables,
             scratch: [0; BIG_FRAME_MAX],
+            ring_refused: 0,
             inflight: [0; MAX_CONSUMERS + 1],
             epoch: 0,
             period: Period::new(),
@@ -184,6 +187,18 @@ impl Routed {
 
     fn over_soft(&self) -> bool {
         (self.ticks)().saturating_sub(self.step_began) > SWITCH_SOFT
+    }
+
+    /// The entries of the rings of the consumers the switch refused so far: by a rule of the
+    /// tables (any reason) and by the ring itself (a shape it does not take).
+    pub fn refused(&self) -> u64 {
+        self.ring_refused
+            + self
+                .tables
+                .refused
+                .iter()
+                .map(|&n| u64::from(n))
+                .sum::<u64>()
     }
 
     /// Whether the switch polls now.
@@ -551,6 +566,7 @@ impl Routed {
                 match taken_tx {
                     Tx::Empty => {}
                     Tx::Refused => {
+                        self.ring_refused += 1;
                         x.ring.refused = x.ring.refused.wrapping_add(1);
                         progressed = true;
                         budget -= 1;
@@ -2033,6 +2049,22 @@ mod tests {
         r.step();
         r.step();
         assert_eq!(r.model.sent_frames().last().unwrap(), &g);
+    }
+
+    /// The entries the switch refused are counted whatever the reason: one a rule of the tables
+    /// refuses (a sum asked of a device that does not sum) and one the ring does not take (flags
+    /// no entry has), for the line `net: cost d`.
+    #[test]
+    fn every_refused_entry_is_counted_for_the_console() {
+        let mut r = rig_mode(1500, true, false, false);
+        assert_eq!(r.routed.refused(), 0);
+        let f = seg(2, 100);
+        r.send(2, &f, sw::TX_SUM);
+        r.step();
+        assert_eq!(r.routed.refused(), 1, "a sum the device does not make");
+        r.send(2, &f, 0x7000);
+        r.step();
+        assert_eq!(r.routed.refused(), 2, "flags no entry has");
     }
 
     /// Whether the sum of the TCP segment of an IPv4 frame holds.
