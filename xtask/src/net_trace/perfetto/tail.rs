@@ -13,9 +13,11 @@ struct Span {
     start: u64,
     end: u64,
     key: u32,
+    open: bool,
+    sampled: bool,
 }
 
-fn requests(events: &[Ev]) -> Vec<Span> {
+fn requests(events: &[Ev], cut: u64) -> Vec<Span> {
     let mut pending = HashMap::new();
     let mut spans = Vec::new();
     for e in events {
@@ -35,13 +37,28 @@ fn requests(events: &[Ev]) -> Vec<Span> {
                         start,
                         end: e.t,
                         key: e.key,
+                        open: false,
+                        sampled: false,
                     });
                 }
             }
             _ => {}
         }
     }
-    spans.sort_by_key(|r| Reverse(r.end - r.start));
+    if !cfg!(feature = "break-tail-open") {
+        for (key, start) in pending {
+            if let Some(start) = start {
+                spans.push(Span {
+                    start,
+                    end: cut,
+                    key,
+                    open: true,
+                    sampled: false,
+                });
+            }
+        }
+    }
+    spans.sort_by_key(|r| (Reverse(r.end - r.start), r.start, r.key));
     spans
 }
 
@@ -57,12 +74,15 @@ fn passes(events: &[Ev]) -> Vec<Span> {
                         start,
                         end: e.t,
                         key: 0,
+                        open: false,
+                        sampled: false,
                     });
                 }
             }
             BUDGET if !cfg!(feature = "break-tail-budget") => {
                 if let Some(pass) = spans.last_mut() {
                     pass.key = e.key;
+                    pass.sampled = true;
                 }
             }
             _ => {}
@@ -174,8 +194,9 @@ pub(crate) fn analyse(
     let start = user.first().ok_or("missing switch stream")?.t;
     let rx = user.iter().filter(|e| e.id == N_RX).count();
     let observed = rate_check(rx, cut - start, hz, rate)?;
-    let spans = requests(&user);
-    if spans.len() < 20 {
+    let spans = requests(&user, cut);
+    let complete = spans.iter().filter(|r| !r.open).count();
+    if complete < 20 {
         return Err("tail: fewer than 20 complete server requests".into());
     }
     let passes = passes(&user);
@@ -194,8 +215,8 @@ pub(crate) fn analyse(
         }
     }
     let mut report = format!(
-        "Server RX to first TX submission; HTTP RX {observed:.1}/s; {} complete, {} unmatched or ambiguous; slowest {n} (ceil 1%)\n",
-        spans.len(),
+        "Server RX to first TX submission; HTTP RX {observed:.1}/s; {complete} complete, {} open (lower bounds at cut), {} unmatched or ambiguous; slowest {n} (ceil 1%)\n",
+        spans.len() - complete,
         rx - spans.len()
     );
     trace.log("", &log)?;
@@ -204,7 +225,8 @@ pub(crate) fn analyse(
     let mut sums = BTreeMap::<String, u128>::new();
     for (i, &r) in spans.iter().take(n).enumerate() {
         let lane = trace.track(format!("Tail request {}", i + 1), false);
-        let label = format!("key {:08x} {:.2} us", r.key, us(r.end - r.start));
+        let bound = if r.open { "open >= " } else { "" };
+        let label = format!("key {:08x} {bound}{:.2} us", r.key, us(r.end - r.start));
         trace.begin(ns(r.start), lane, label.clone());
         trace.end(ns(r.end), lane);
         write!(report, "{label} at +{:.2} us:", us(r.start - start)).unwrap();
@@ -232,6 +254,16 @@ pub(crate) fn analyse(
         )
         .unwrap();
     }
+    let relevant: Vec<_> = passes
+        .iter()
+        .filter(|p| {
+            spans[..n]
+                .iter()
+                .any(|r| p.start < r.end && r.start < p.end)
+        })
+        .collect();
+    let unmarked = relevant.iter().filter(|p| !p.sampled).count();
+    writeln!(report, "Budget: {unmarked}/{} distinct completed passes overlapping slow requests lack a sample marker (older records omit clean samples).", relevant.len()).unwrap();
     report.push_str("RUN residency includes unmarked kernel work; budget flags sample one pass in 17. No client clock join.\n");
     trace.events.sort_by_key(|e| e.ns);
     Ok((report, trace.encode()))
@@ -308,7 +340,7 @@ mod tests {
             stamp(42, K_RUN, 4),
         ];
         let s = shares(
-            requests(&events)[0],
+            requests(&events, 100)[0],
             &passes(&events),
             &cpu,
             &[(5, "worker".into())],
@@ -330,7 +362,7 @@ mod tests {
             event(100, END, 0),
         ];
         let s = shares(
-            requests(&events)[0],
+            requests(&events, 101)[0],
             &passes(&events),
             &[stamp(0, K_RUN, 4)],
             &[],
@@ -348,7 +380,7 @@ mod tests {
             stamp(93, K_WFI, 1),
             stamp(94, K_IRQ, TIMER_LINE),
         ];
-        let r = requests(&events)[0];
+        let r = requests(&events, 100)[0];
         assert_eq!(shares(r, &[], &cpu, &[]).get("timer wait (WFI)"), Some(&90));
         cpu[3].key += 1;
         assert_eq!(shares(r, &[], &cpu, &[])["idle (WFI)"], 90);
@@ -369,8 +401,72 @@ mod tests {
             event(5, N_TX_SUBMIT, 4),
             event(6, N_TX_SUBMIT, 4),
         ];
-        let v = requests(&e);
+        let v = requests(&e, 7);
         assert_eq!(v.len(), 1);
         assert_eq!(v[0].key, 4);
+    }
+
+    #[test]
+    fn cut_request_leads_the_report_and_perfetto() {
+        let mut data = b"STAFETL1".to_vec();
+        for word in [1000u64, 10, 42, 1, 1, 1, 0, 1] {
+            data.extend(word.to_le_bytes());
+        }
+        let point = |tick, id: u8, key: u32| {
+            trace::timeline::pack([tick, u64::from(id) << 32 | u64::from(key)], 10).unwrap()
+        };
+        data.extend(point(10, K_RUN, 4));
+        let mut events = vec![
+            point(10, BEGIN, 0),
+            point(10, N_RX, 7),
+            point(11, END, 0),
+            point(11, BUDGET, 0),
+        ];
+        for i in 1..32 {
+            events.push(point(10 + i, N_RX, i as u32 + 10));
+            events.push(point(10 + i, N_TX_SUBMIT, i as u32 + 10));
+        }
+        events.extend([point(41, BEGIN, 0), point(41, END, 0)]);
+        let n = events.len() as u64;
+        for word in [n + 1, 1, n] {
+            data.extend(word.to_le_bytes());
+        }
+        data.extend(events.into_iter().flatten());
+        data.extend([0; 48]);
+        data.extend(Sha256::digest(&data));
+        let (report, file) = analyse(&data, 1000, &[]).unwrap();
+        let label = "key 00000007 open >= 32000.00 us";
+        assert!(report.contains(label));
+        assert!(file.windows(label.len()).any(|w| w == label.as_bytes()));
+        assert!(report.contains("Budget: 1/2"));
+    }
+
+    #[test]
+    fn oldest_open_request_ranks_first_at_the_cut() {
+        let events = [
+            event(1, N_RX, 7),
+            event(2, BEGIN, 0),
+            event(3, N_RX, 8),
+            event(5, N_TX_SUBMIT, 8),
+            event(6, END, 0),
+            event(7, BUDGET, 0),
+            event(8, BEGIN, 0),
+            event(9, END, 0),
+            event(10, N_RX, 9),
+            event(11, N_RX, 9),
+        ];
+        let ranked = requests(&events, 101);
+        assert_eq!(
+            (
+                ranked[0].key,
+                ranked[0].open,
+                ranked[0].end - ranked[0].start
+            ),
+            (7, true, 100)
+        );
+        assert_eq!(ranked.len(), 2);
+        assert!(!ranked[1].open);
+        let p = passes(&events);
+        assert!(p[0].sampled && !p[1].sampled);
     }
 }

@@ -389,6 +389,8 @@ The reader looks up live owners after the cut. A free slot stays numeric, an unr
 
 On one CPU the reader matches netd's role samples to retained RUN intervals. The TL2 index word holds the thread in its low half and a role code in its high half (zero for unknown, then switch, stack0, stack1, ena and roots). Each role keeps eight ticks. Starts before the retained window need a fresh observation during the window. Interrupts and idle entries invalidate a dispatch; tied ticks give no evidence. Conflicting observations suppress labels. The QEMU deadline and tail fixtures use `tl-load` as the switch producer.
 
+`net-trace tail` ranks unique RX keys with no observed TX by age at the cut alongside completed requests. `open >=` marks a lower bound assuming complete observations through the cut. The excluded final reservation could contain a TX. Repeated pending keys remain ambiguous. The report counts each completed switch pass overlapping slow windows once. A zero budget marker means the sample succeeded with clear flags; older captures omit these clean samples.
+
 ### Replay spans locally
 
 `cargo xtask net-trace otlp FILE_OR_DIR... -o capture.bin` writes a binary OTLP `ExportTraceServiceRequest` to a new file. Each console log replays its intervals up to the host export time with `clock=replay`. The console carries no Unix clock anchor or label-to-thread mapping. IDs are stable for the same inputs in the same order. Incomplete slices have zero duration and `unmatched=1`. Use a smaller capture when the combined file would exceed 64 KiB.

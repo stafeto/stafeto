@@ -94,7 +94,8 @@ mod probe {
         };
         let flags = split_pack::flags(split_pack::preempts(pre, after), total != drops, low, gone);
         #[cfg(feature = "timeline-tail")]
-        if total != drops || low || gone {
+        {
+            // Zero marks a successful sample with no budget flags.
             crate::timeline::point(
                 0,
                 rt::time::now(),
