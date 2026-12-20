@@ -21,7 +21,7 @@ Nothing in the image has to run for these. They work on every stafeto image on a
 - the log group of the console (`/stafeto/console` by default) and, with `EnableTraces=true`, the log group of spans (`/stafeto/spans`), both with a retention in days (14 by default) and both deleted with the stack;
 - with `InstanceId` set, an alarm that reboots that instance after three one-minute periods of `StatusCheckFailed_Instance` at 1 or more.
 
-The parameters are `ConsoleLogGroupName`, `RetentionInDays`, `EnableMetrics` (default `true`), `EnableTraces` (default `false`; spans exist only in debug images), `SpansLogGroupName` (not `aws/spans`) and `InstanceId` (empty by default). The outputs are `InstanceProfileName` and `ConsoleLogGroup`.
+The parameters are `ConsoleLogGroupName`, `RetentionInDays`, `EnableMetrics` (default `true`), `EnableTraces` (default `false`; spans exist only in debug images), `SpansLogGroupName` (not `aws/spans`), `InstanceId` (empty by default) and `PermissionsBoundaryArn` (empty by default; when set, the role carries that managed policy as its permissions boundary, for an operator who may create roles only under a boundary). The outputs are `InstanceProfileName` and `ConsoleLogGroup`.
 
 Deploy it in the Region of the instance, with an identity that may create IAM roles:
 

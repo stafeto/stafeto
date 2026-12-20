@@ -37,7 +37,13 @@ Parameters:
     Default: ""
     Description: Optional. When set, adds an alarm that reboots the instance after failed instance status checks.
 
+  PermissionsBoundaryArn:
+    Type: String
+    Default: ""
+    Description: Optional. The ARN of a managed policy that bounds the role (for an operator who may create roles only under a boundary).
+
 Conditions:
+  WithBoundary: !Not [!Equals [!Ref PermissionsBoundaryArn, ""]]
   WithMetrics: !Equals [!Ref EnableMetrics, "true"]
   WithTraces: !Equals [!Ref EnableTraces, "true"]
   WithAlarm: !Not [!Equals [!Ref InstanceId, ""]]
@@ -65,6 +71,7 @@ Resources:
   RelayRole:
     Type: AWS::IAM::Role
     Properties:
+      PermissionsBoundary: !If [WithBoundary, !Ref PermissionsBoundaryArn, !Ref "AWS::NoValue"]
       Description: stafeto in-image CloudWatch relay - write-only telemetry
       AssumeRolePolicyDocument:
         Version: "2012-10-17"
