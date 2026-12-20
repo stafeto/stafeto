@@ -82,7 +82,7 @@ the latest timestamp in RAM is lost on a diskless reboot. Make the inner MTU
 configurable. Add fixed-key fuzz targets exercising `respond`, `finish`,
 `open` and `accept_cookie` beyond the current wire parser.
 
-## W2: proposed service boundary
+## W2: native responder probe
 
 Keep the tunnel outside `netd`. Only the switch owns the network device and
 its DMA mappings. Give `wgd` a private switch ring, a notification channel,
@@ -98,7 +98,7 @@ broken ring, release the whole session and let init restart the service.
   TAI64N epoch in that result. The separate `clock` service accepts a hardware
   or boot anchor, can fall back to 2026-01-01 and supports calendar changes.
   A responder can authenticate the initiator's encrypted timestamp and keep
-  the greatest accepted value per peer without a local epoch. Proposal: allow
+  the greatest accepted value per peer without a local epoch. W2 allows
   only peer-initiated handshakes until a trusted boot anchor with explicit
   validity is available. With such an anchor, advance by monotonic elapsed
   time, encode the WireGuard timestamp and refuse rollback. Never treat the
@@ -106,21 +106,33 @@ broken ring, release the whole session and let init restart the service.
 * `services/netd/src/consumers.rs` requires a process identity on `PORT_HOLD`,
   including high ports. The POSIX fast helper in `lib/posix-abi/src/net.rs`
   requests TCP. A POSIX application also has a level ceiling of 31, and
-  init passes its budgets through adoption only with `trace`. Proposal: keep
-  a native service at the planned levels. Have init supply a dedicated
-  capability for one UDP 51820 hold, scoped to the configured service and
-  revoked on restart. Keep ordinary identity checks for every other session.
-  This needs approval of the authority and lifetime before implementation.
+  init passes its budgets through adoption only with `trace`. Init marks the
+  native VPN record's session with its restart generation. This permits one
+  exclusive UDP 51820 hold. Closing the session releases it through the
+  switch's ordinary departure path. After seeing a newer generation the
+  stack rejects requests on the older label.
 
 ### Ownership and admission
 
-Read the RAM configuration once, validate the complete file before attach,
-reject duplicate peer keys, addresses, malformed prefixes and excess records,
-then close it. Use a bounded table with exact inner IPv4 addresses. Give
+The VPN image supplies `wgd.conf` outside the RAM file tree. Init copies
+1 to 4092 bytes into a fresh page with a little-endian length prefix.
+`wgd` receives MAP_READ and TRANSFER, verifies that write access fails,
+validates the snapshot against the attached interface before joining the
+port, then unmaps and closes it. It cannot connect to `ramfs`. The boot
+image still contains the original bytes. Services holding the complete
+image remain inside the trust boundary for key provisioning.
+
+The binary file starts with `WGD1`, a 32-byte private key, four IPv4 network
+bytes, a prefix length and a big-endian inner MTU (576 to 1420). Append
+one to eight records in increasing byte order of public key: 32 bytes of
+peer key, four of unique inner IPv4 and 32 of PSK (all zero to omit).
+The probe uses public test fixtures. Never deploy its image.
+
+Use a bounded table with exact inner IPv4 addresses. Give
 each peer pending, active and previous session slots, each with an independent
 local receiver index. Allocate collision-checked indices from seeded entropy.
 An initiation has no receiver index. Authenticate MAC1, enforce the global
-CPU and per-source token limits and challenge with cookies under load before
+CPU and per-source limits and challenge with cookies under load before
 doing expensive work. Decrypt the static identity once for peer lookup,
 then finish the authenticated exchange against the selected peer. Do not
 try a full handshake per configured peer. Dispatch subsequent packets by
@@ -146,19 +158,33 @@ directions at 1,380 bytes for the 1,420-byte inner MTU, and update IPv4
 and transport checksums. Respect the switch's own TCP flow checks and block
 quarantine. Bound idle UDP, opening TCP, established TCP and closing TCP
 lifetimes separately. Reclaim expired slots with bounded work per pass;
-drop new flows when full. An integration probe should use a controlled UDP
-echo and TCP transfer. The switch routes ICMP echo to its own stack.
+drop new flows when full. The UDP idle limit is 60 seconds. TCP uses 30
+seconds for opening, 7200 after SYN-ACK and 120 from the first FIN or RST.
+These are translation lifetimes. The endpoints enforce TCP sequence space.
+The switch routes ICMP echo to its own stack.
 
-### Scheduling proposal
+### Scheduling and verification
 
 | Role | Level | CPU | Budget / period | Exhausted level |
 | --- | ---: | --- | --- | ---: |
 | wgd-data | 44 | worker CPU | 300 us / 1 ms | 1 |
 | wgd-shake | 36 | CPU 1 | 1 ms / 10 ms | 1 |
-| wgd-main | 33 | any | startup and timer dispatch only | n/a |
+| wgd-main | 33 | CPU 1 | startup | n/a |
 
-Keep synchronous service calls off the ring path. The two budgeted roles
-need distinct rows and contracts for the VPN image in `xtask/src/rta.rs`.
-Include the switch and stack on their actual CPUs. A budget caps charged
-execution; it supplies no measured completion time. Check admission and
-response times on the actual init table before enabling this image.
+One ring owner on CPU 1 switches budget and priority for handshake work.
+It samples the monotonic counter on the `ClockNow` scale once per pass.
+Every 10 ms window allows 32 initiation attempts, eight per source IP.
+From attempt five the responder requires a cookie before identification.
+An authenticated peer can complete one handshake every 20 ms. Handshake
+work can still delay queued data. `cargo xtask rta` models the two roles
+as separate demands. It gives no packet latency guarantee.
+
+`cargo test -p wgd` exercises the state machines. `cargo xtask wgd-probe`
+requires QEMU, Python 3 and Docker with Linux WireGuard and NET_ADMIN.
+The Linux interface runs in a container with external networking disabled.
+The host relays encrypted datagrams over a loopback Ethernet fixture,
+answers ARP and emulates a UDP and TCP echo destination. It checks outgoing
+checksums and the SYN MSS. Linux must receive reversed random bytes over
+both protocols. This checks one worker and one peer at light load. It gives
+no sustained throughput, scheduling isolation or production key custody
+evidence.

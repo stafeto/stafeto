@@ -2709,6 +2709,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "wgd"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "levels",
+ "proto-entropy",
+ "proto-init",
+ "proto-net",
+ "proto-wire",
+ "rand_chacha",
+ "rt",
+ "wg",
+ "zeroize",
+]
+
+[[package]]
 name = "windows-link"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
