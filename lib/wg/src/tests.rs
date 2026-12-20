@@ -266,6 +266,88 @@ fn retry_keepalive_and_age_boundaries() {
 }
 
 #[test]
+fn lookup_is_bound_to_both_static_keys() {
+    let (mut a, mut b, mut rng) = pair();
+    let listener = Responder::new([2; 32]);
+    let mut other = Peer::new([2; 32], x25519([5; 32], X25519_BASEPOINT_BYTES), [3; 32]);
+    let mut foreign = Peer::new([6; 32], a.public(), [3; 32]);
+    let msg = a.initiate(7, [1; 12], 0, &mut rng).unwrap();
+    let hint = listener.identify(msg).unwrap();
+    assert_eq!(hint.claimed_key(), &a.public());
+    assert!(matches!(
+        other.complete(hint, 9, 0, &mut rng),
+        Err(Error::Auth)
+    ));
+    assert!(matches!(
+        foreign.complete(listener.identify(msg).unwrap(), 9, 0, &mut rng),
+        Err(Error::Auth)
+    ));
+    assert_eq!(other.accepted_ns, None);
+    assert_eq!(foreign.accepted_ns, None);
+    let mut unknown = Peer::new([7; 32], listener.public(), [3; 32]);
+    let hint = listener
+        .identify(unknown.initiate(8, [2; 12], 0, &mut rng).unwrap())
+        .unwrap();
+    let mut table = [&mut b, &mut other];
+    table.sort_unstable_by_key(|p| p.remote);
+    assert!(
+        table
+            .binary_search_by_key(hint.claimed_key(), |p| p.remote)
+            .is_err()
+    );
+    drop(hint);
+    let hint = listener.identify(msg).unwrap();
+    let i = table
+        .binary_search_by_key(hint.claimed_key(), |p| p.remote)
+        .unwrap();
+    let (reply, mut server) = table[i].complete(hint, 9, 0, &mut rng).unwrap();
+    let mut client = a.finish(reply, 0).unwrap();
+    let mut buf = [0; 32];
+    client.seal(0, &[], &mut buf).unwrap();
+    assert!(server.open(0, &mut buf).unwrap().is_empty());
+}
+
+#[test]
+fn rejected_completion_preserves_replay_and_admission_state() {
+    let (mut a, mut b, mut rng) = pair();
+    let listener = Responder::new([2; 32]);
+    let first = a.initiate(1, [1; 12], 0, &mut rng).unwrap();
+    b.complete(
+        listener.identify(first).unwrap(),
+        2,
+        1_000_000_000,
+        &mut rng,
+    )
+    .unwrap();
+    let next = a.initiate(3, [2; 12], 1, &mut rng).unwrap();
+    let saved = b.sent;
+    let mut bad = next;
+    bad[88] ^= 1;
+    a.sign(&mut bad, 1);
+    assert!(matches!(
+        b.complete(listener.identify(bad).unwrap(), 4, 1_020_000_000, &mut rng),
+        Err(Error::Auth)
+    ));
+    for now in [999_999_999, 1_000_000_000, 1_019_999_999] {
+        assert!(matches!(
+            b.complete(listener.identify(next).unwrap(), 4, now, &mut rng),
+            Err(Error::RateLimited)
+        ));
+        assert_eq!(b.latest, [1; 12]);
+        assert_eq!(b.accepted_ns, Some(1_000_000_000));
+        assert_eq!(b.sent, saved);
+    }
+    let (response, _) = b
+        .complete(listener.identify(next).unwrap(), 4, 1_020_000_000, &mut rng)
+        .unwrap();
+    a.finish(response, 1).unwrap();
+    assert!(matches!(
+        b.complete(listener.identify(next).unwrap(), 5, 1_040_000_000, &mut rng),
+        Err(Error::Replay)
+    ));
+}
+
+#[test]
 fn exact_wire_shapes() {
     for (kind, len) in [(1, 148), (2, 92), (3, 64), (4, 32)] {
         let mut buf = [0; 149];

@@ -16,6 +16,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 wg = { path = "../lib/wg" }
+rand_chacha = { version = "0.3", default-features = false }
 netd = { path = "../services/netd" }
 virtio-net = { path = "../lib/virtio-net" }
 proto-net = { path = "../proto/net" }
@@ -71,6 +72,13 @@ bench = false
 [[bin]]
 name = "netd_conf"
 path = "fuzz_targets/netd_conf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "wg_exchange"
+path = "fuzz_targets/wg_exchange.rs"
 test = false
 doc = false
 bench = false

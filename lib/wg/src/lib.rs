@@ -11,7 +11,7 @@ use hmac::{Mac, SimpleHmac};
 use rand_core::CryptoRngCore;
 use subtle::ConstantTimeEq;
 use x25519_dalek::{X25519_BASEPOINT_BYTES, x25519};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 mod transport;
 pub use transport::{Action, Retry, Session};
@@ -26,6 +26,7 @@ pub enum Error {
     Format,
     Auth,
     Replay,
+    RateLimited,
     Expired,
     Entropy,
     Unconfirmed,
@@ -131,6 +132,7 @@ fn decrypt(key: &Key, counter: u64, aad: &[u8], body: &mut [u8]) -> Result<(), E
         .map_err(|_| Error::Auth)
 }
 
+#[derive(Zeroize)]
 struct Noise {
     chain: Secret,
     hash: Key,
@@ -186,6 +188,80 @@ struct Pending {
     when: u64,
 }
 
+/// Listener identity shared by all configured peers on a port.
+pub struct Responder {
+    private: Secret,
+    public: Key,
+    mac1: Key,
+}
+
+/// Single-use continuation. The claimed identity is only a lookup hint until
+/// the selected peer authenticates the timestamp.
+pub struct Initiation(Zeroizing<Transcript>);
+
+#[derive(Zeroize)]
+struct Transcript {
+    state: Noise,
+    local: Key,
+    message: [u8; 148],
+}
+
+impl Initiation {
+    pub fn claimed_key(&self) -> &Key {
+        self.0.message[40..72].try_into().expect("static key field")
+    }
+}
+
+impl Responder {
+    pub fn new(private: Key) -> Self {
+        let public = x25519(private, X25519_BASEPOINT_BYTES);
+        Self {
+            private: Secret::new(private),
+            public,
+            mac1: hash(b"mac1----", &public),
+        }
+    }
+
+    pub fn public(&self) -> Key {
+        self.public
+    }
+
+    /// Apply the listener's cookie policy first. Recheck MAC1 here so a
+    /// caller cannot accidentally skip the inexpensive filter.
+    pub fn identify(&self, message: [u8; 148]) -> Result<Initiation, Error> {
+        identify(&self.private, &self.public, &self.mac1, message)
+    }
+}
+
+fn authenticate(mac1: &Key, msg: &[u8], kind: u32) -> Result<(), Error> {
+    let n = msg.len() - 32;
+    let first = mac(mac1, &msg[..n]);
+    if word(&msg[..4]) != kind || !bool::from(first.ct_eq(&msg[n..n + 16])) {
+        return Err(Error::Auth);
+    }
+    Ok(())
+}
+
+fn identify(
+    private: &Key,
+    local: &Key,
+    mac1: &Key,
+    message: [u8; 148],
+) -> Result<Initiation, Error> {
+    authenticate(mac1, &message, 1)?;
+    let remote_e: &Key = message[8..40].try_into().map_err(|_| Error::Format)?;
+    let mut state = Noise::start(local, remote_e);
+    let key = state.dh(private, remote_e)?;
+    let mut transcript = Zeroizing::new(Transcript {
+        state,
+        local: *local,
+        message,
+    });
+    let Transcript { state, message, .. } = &mut *transcript;
+    state.open(&key, &mut message[40..88])?;
+    Ok(Initiation(transcript))
+}
+
 /// One peer and its latest authenticated initiation timestamp. Times are monotonic seconds.
 pub struct Peer {
     private: Secret,
@@ -195,6 +271,7 @@ pub struct Peer {
     remote: Key,
     psk: Secret,
     latest: [u8; 12],
+    accepted_ns: Option<u64>,
     pending: Option<Pending>,
     sent: Option<(u32, [u8; 16])>,
     cookie: Option<(u64, Zeroizing<[u8; 16]>)>,
@@ -289,6 +366,7 @@ impl Peer {
             remote,
             psk: Secret::new(psk),
             latest: [0; 12],
+            accepted_ns: None,
             pending: None,
             sent: None,
             cookie: None,
@@ -359,33 +437,56 @@ impl Peer {
         Ok(msg)
     }
     fn authenticate(&self, msg: &[u8], kind: u32) -> Result<(), Error> {
-        let n = msg.len() - 32;
-        let first = mac(&self.incoming_mac1, &msg[..n]);
-        if word(&msg[..4]) != kind || !bool::from(first.ct_eq(&msg[n..n + 16])) {
-            return Err(Error::Auth);
-        }
-        Ok(())
+        authenticate(&self.incoming_mac1, msg, kind)
     }
     pub fn respond(
         &mut self,
-        mut msg: [u8; 148],
+        msg: [u8; 148],
         index: u32,
         now: u64,
         rng: &mut impl CryptoRngCore,
     ) -> Result<([u8; 92], Session), Error> {
-        self.authenticate(&msg, 1)?;
-        let remote_e: Key = msg[8..40].try_into().map_err(|_| Error::Format)?;
-        let mut state = Noise::start(&self.public, &remote_e);
-        let key = state.dh(&self.private, &remote_e)?;
-        state.open(&key, &mut msg[40..88])?;
-        if !bool::from(self.remote.ct_eq(&msg[40..72])) {
+        let initiation = identify(&self.private, &self.public, &self.incoming_mac1, msg)?;
+        self.complete(
+            initiation,
+            index,
+            now.checked_mul(1_000_000_000).ok_or(Error::Expired)?,
+            rng,
+        )
+    }
+
+    /// Consume one lookup result. Supply ClockNow nanoseconds for the
+    /// per-peer interval. Session and cookie ages remain in whole seconds.
+    pub fn complete(
+        &mut self,
+        mut initiation: Initiation,
+        index: u32,
+        now_ns: u64,
+        rng: &mut impl CryptoRngCore,
+    ) -> Result<([u8; 92], Session), Error> {
+        if !bool::from(
+            self.remote.ct_eq(initiation.claimed_key()) & self.public.ct_eq(&initiation.0.local),
+        ) {
             return Err(Error::Auth);
         }
+        let Transcript {
+            state,
+            message: msg,
+            ..
+        } = &mut *initiation.0;
+        let remote_e: Key = msg[8..40].try_into().map_err(|_| Error::Format)?;
         let key = state.dh(&self.private, &self.remote)?;
         state.open(&key, &mut msg[88..116])?;
         if msg[88..100] <= self.latest[..] {
             return Err(Error::Replay);
         }
+        if self
+            .accepted_ns
+            .is_some_and(|last| now_ns.saturating_sub(last) < 20_000_000)
+        {
+            return Err(Error::RateLimited);
+        }
+        let now = now_ns / 1_000_000_000;
         let mut reply = [0; 92];
         reply[0] = 2;
         reply[4..8].copy_from_slice(&index.to_le_bytes());
@@ -400,6 +501,7 @@ impl Peer {
         state.seal(&key, &mut reply[44..60])?;
         self.sign(&mut reply, now);
         self.latest.copy_from_slice(&msg[88..100]);
+        self.accepted_ns = Some(now_ns);
         Ok((
             reply,
             Session::new(&state.chain, index, word(&msg[4..8]), false, now),
