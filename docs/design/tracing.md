@@ -126,7 +126,8 @@ The early-return control failed that receive test. Resetting `last_run`
 repeated RUN for the null call. A stale exit timestamp broke ordering.
 Moving the writer inside MemMap raised the hold from 3,914 to 3,957.
 Adding 64 instructions after release raised `threads_ready` to 3,307
-against 3,250. The text control changed 192,524 executable bytes to
+against 3,250. The shared `pc-identity-break` control (`break-pc-text`)
+covers both detail and PC builds. It changed 192,524 executable bytes to
 192,664. The COPY test returns the receiver's number between scheduling
 and flushing a 960-byte copy. Reading the live number loses that record.
 See the [path inventory](../non-preemptible-paths.md) for the
