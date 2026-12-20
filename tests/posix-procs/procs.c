@@ -2858,6 +2858,78 @@ static int fork_park_defer(void) {
     return failures;
 }
 
+/* Role forktable (#979): a thread waits for relibc's table of threads while
+ * a fork holds it. fork takes the table in its prepare handlers and keeps it
+ * across the stop of the other threads, so the stop has to count the waiter
+ * as stopped. The hook of the fork's progress holds the fork at its start,
+ * with the table taken, until the joiner is in its wait for the table. A
+ * watcher process ends the role when the fork does not return in 10 s. */
+static unsigned table_turn;
+static pthread_t table_target;
+static unsigned *table_seen;
+static void *table_short(void *arg) { return arg; }
+static unsigned table_ready;
+static void *table_joiner(void *arg) {
+    (void)arg;
+    __atomic_store_n(&table_ready, 1, __ATOMIC_RELEASE);
+    while (__atomic_load_n(&table_turn, __ATOMIC_ACQUIRE) != 1) sched_yield();
+    __atomic_store_n(&table_turn, 2, __ATOMIC_RELEASE);
+    /* join looks the thread up in the table first. */
+    return (void *)(long)pthread_join(table_target, NULL);
+}
+static void table_hold(unsigned slot, unsigned value) {
+    if (slot < 16) __atomic_store_n(&table_seen[slot + 1], value, __ATOMIC_RELEASE);
+    /* Slot 1 value 20: stafeto_fork starts, after relibc's prepare handler. */
+    if (slot != 1 || value != 20) return;
+    unsigned idle = 0;
+    if (!__atomic_compare_exchange_n(&table_turn, &idle, 1, 0, __ATOMIC_ACQ_REL,
+                                     __ATOMIC_ACQUIRE))
+        return;
+    /* The fork holds the table at the ceiling of the process: it sleeps, so
+     * that the joiner gets the processor. */
+    while (__atomic_load_n(&table_turn, __ATOMIC_ACQUIRE) != 2) pause_ms(1);
+    pause_ms(200);
+}
+
+static int fork_table(void) {
+    unsigned *done = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (done == MAP_FAILED) return 1;
+    table_seen = done;
+    pid_t self = getpid();
+    pid_t watcher = fork();
+    if (watcher < 0) return 1;
+    if (watcher == 0) {
+        for (int i = 0; i < 1000 && !__atomic_load_n(done, __ATOMIC_ACQUIRE); i++) pause_ms(10);
+        if (__atomic_load_n(done, __ATOMIC_ACQUIRE)) _exit(0);
+        printf("posix-procs: a fork waits for a thread that waits for the table of threads\n");
+        /* The fork's progress: the stop's busy thread (slot 5: place and
+         * depth of its sections) and its scans (slot 9). */
+        for (int slot = 0; slot < 16; slot++)
+            printf("posix-procs: forktable progress %d %u\n", slot, done[slot + 1]);
+        fflush(stdout);
+        kill(self, SIGKILL);
+        _exit(1);
+    }
+    pthread_t joiner;
+    expect("the thread to join", pthread_create(&table_target, NULL, table_short, NULL), 0);
+    expect("the joiner", pthread_create(&joiner, NULL, table_joiner, NULL), 0);
+    /* A thread that starts looks itself up in the table too. */
+    while (!__atomic_load_n(&table_ready, __ATOMIC_ACQUIRE)) sched_yield();
+    stafeto_probe_fork_observe(table_hold);
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid == 0) _exit(0);
+    __atomic_store_n(done, 1, __ATOMIC_RELEASE);
+    reap("a fork while a thread waits for the table of threads", pid, 0, 0);
+    void *joined = (void *)1;
+    expect("the joiner ended", pthread_join(joiner, &joined), 0);
+    expect("its join", (int)(long)joined, 0);
+    expect("the joiner waited during the fork", __atomic_load_n(&table_turn, __ATOMIC_ACQUIRE), 2);
+    reap("the watcher of the fork", watcher, 0, 0);
+    if (!failures) printf("posix-procs: a fork stops a thread that waits for the table of threads\n");
+    return failures;
+}
+
 /* Role forkmalloc: confirm that the mapping actually entered the existing
  * allocator sleep hook. Keep the worker after malloc returns and before its
  * C publication, so fork does not assume that publication follows lock release. */
@@ -3523,6 +3595,7 @@ static int role(const char *name) {
     if (strcmp(name, "forkwaits") == 0) return fork_waits();
     if (strcmp(name, "forkparkwait") == 0) return fork_park_wait();
     if (strcmp(name, "forkparkdefer") == 0) return fork_park_defer();
+    if (strcmp(name, "forktable") == 0) return fork_table();
     if (strcmp(name, "forkspin") == 0) return fork_spin();
     if (strcmp(name, "forkmalloc") == 0) return fork_malloc();
     if (strcmp(name, "forkmany") == 0) return fork_many();
@@ -4265,6 +4338,7 @@ static void forks(void) {
     run_role("/bin/procs-child", "forkwaits", NULL);
     run_role("/bin/procs-child", "forkparkwait", NULL);
     run_role("/bin/procs-child", "forkparkdefer", NULL);
+    run_role("/bin/procs-child", "forktable", NULL);
     run_role("/bin/procs-child", "forkspin", NULL);
     run_role("/bin/procs-child", "forkmalloc", NULL);
     run_role("/bin/procs-child", "forkmany", NULL);
