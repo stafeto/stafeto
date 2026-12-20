@@ -149,13 +149,6 @@ fn handshake_rejects_stale_timestamps_and_unconfirmed_keys() {
     assert!(matches!(a.finish(reply, 96), Err(Error::Expired)));
 }
 
-fn require_rejection(accepted: bool) {
-    assert!(!accepted, "flipped MAC accepted");
-}
-fn require_fresh(first: &[u8], second: &[u8]) {
-    assert_ne!(&first[8..16], &second[8..16], "repeated transport counter");
-}
-
 #[test]
 fn corrupt_packets_cannot_advance_state() {
     let (mut a, mut b, mut rng) = pair();
@@ -163,7 +156,7 @@ fn corrupt_packets_cannot_advance_state() {
     for i in 116..132 {
         let mut bad = init;
         bad[i] ^= 1;
-        require_rejection(b.respond(bad, 2, 0, &mut rng).is_ok());
+        assert!(matches!(b.respond(bad, 2, 0, &mut rng), Err(Error::Auth)));
     }
     let (reply, mut server) = b.respond(init, 2, 0, &mut rng).unwrap();
     let mut client = a.finish(reply, 0).unwrap();
@@ -171,7 +164,11 @@ fn corrupt_packets_cannot_advance_state() {
     let mut second = [0; 32];
     client.seal(0, &[], &mut first).unwrap();
     client.seal(0, &[], &mut second).unwrap();
-    require_fresh(&first, &second);
+    assert_eq!(&first[8..16], &0u64.to_le_bytes());
+    assert_eq!(&second[8..16], &1u64.to_le_bytes());
+    let mut foreign = first;
+    foreign[4] ^= 1;
+    assert_eq!(server.open(1, &mut foreign), Err(Error::Auth));
     let mut invalid = second;
     invalid[10] ^= 1;
     assert_eq!(server.open(1, &mut invalid), Err(Error::Auth));
@@ -179,16 +176,58 @@ fn corrupt_packets_cannot_advance_state() {
     server.open(1, &mut first).unwrap();
 }
 
-// Negative controls operate on observations only. No bypass exists in the peer.
 #[test]
-#[should_panic(expected = "flipped MAC accepted")]
-fn control_bad_verdict() {
-    require_rejection(true);
+fn noncontributory_ephemeral_is_refused_after_mac1() {
+    let (mut a, mut b, mut rng) = pair();
+    let mut msg = a.initiate(1, [1; 12], 0, &mut rng).unwrap();
+    msg[8..40].fill(0);
+    a.sign(&mut msg, 0);
+    b.authenticate(&msg, 1).unwrap();
+    assert!(matches!(b.respond(msg, 2, 0, &mut rng), Err(Error::Auth)));
+    let mut state = Noise::start(&b.public(), &[0; 32]);
+    assert!(matches!(state.dh(&b.private, &[0; 32]), Err(Error::Auth)));
 }
+
 #[test]
-#[should_panic(expected = "repeated transport counter")]
-fn control_duplicate_record() {
-    require_fresh(&[0; 32], &[0; 32]);
+fn cookie_requires_the_matching_initiation_even_at_the_same_index() {
+    let (mut a, b, mut rng) = pair();
+    let mut cookies = Cookies::default();
+    let mut server_rng = ChaCha20Rng::from_seed([9; 32]);
+    let mut challenge = |msg: &[u8]| {
+        cookies
+            .check(&b.public(), msg, &[1; 6], true, 0, &mut server_rng)
+            .unwrap()
+            .unwrap()
+    };
+    let first = a.initiate(7, [1; 12], 0, &mut rng).unwrap();
+    let old = challenge(&first);
+    let next = a.initiate(7, [2; 12], 6, &mut rng).unwrap();
+    assert_eq!(a.accept_cookie(old, 6), Err(Error::Auth));
+    a.accept_cookie(challenge(&next), 6).unwrap();
+}
+
+#[test]
+fn cached_public_material_is_sufficient_for_mac1() {
+    let (mut a, mut b, mut rng) = pair();
+    let msg = a.initiate(17, [1; 12], 0, &mut rng).unwrap();
+    let public = b.public();
+    assert_eq!(b.incoming_mac1, a.outgoing_mac1);
+    assert_eq!(b.outgoing_mac1, a.incoming_mac1);
+    // A test-only sentinel detects a fresh derivation from the private field.
+    b.private = Secret::new([19; 32]);
+    assert_eq!(b.public(), public);
+    b.authenticate(&msg, 1).unwrap();
+}
+
+#[test]
+fn authenticated_static_must_be_the_configured_peer() {
+    let (mut a, mut b, mut rng) = pair();
+    let mut other = Peer::new([17; 32], b.public(), [3; 32]);
+    let msg = other.initiate(9, [9; 12], 0, &mut rng).unwrap();
+    b.authenticate(&msg, 1).unwrap();
+    assert!(matches!(b.respond(msg, 3, 0, &mut rng), Err(Error::Auth)));
+    let valid = a.initiate(10, [1; 12], 1, &mut rng).unwrap();
+    b.respond(valid, 4, 1, &mut rng).unwrap();
 }
 
 #[test]
@@ -209,10 +248,19 @@ fn retry_keepalive_and_age_boundaries() {
     assert_eq!(server.action(9), Action::Wait);
     assert_eq!(server.action(10), Action::Keepalive);
     assert_eq!(client.action(15), Action::Initiate);
-    let n = server.seal(105, &[], &mut out).unwrap();
-    client.open(105, &mut out[..n]).unwrap();
-    assert_eq!(client.action(105), Action::Initiate);
-    assert_eq!(server.action(120), Action::Wait);
+    for now in [105, 120, 164, 165] {
+        let n = server.seal(now, &[], &mut out).unwrap();
+        client.open(now, &mut out[..n]).unwrap();
+        assert_eq!(
+            client.action(now),
+            if now == 165 {
+                Action::Initiate
+            } else {
+                Action::Wait
+            }
+        );
+        assert_eq!(server.action(now), Action::Wait);
+    }
     assert_eq!(server.action(180), Action::Expire);
     assert_eq!(client.seal(180, &[], &mut out), Err(Error::Expired));
 }
