@@ -64,7 +64,7 @@ The work runs in subprojects. Subproject 1 (the kernel and a minimal userland) a
 - Real time and the kernel: the steps held under B, a seventh audit of the kernel, the change of the level of a wait that is already running (#911).
 - Services that survive restarts and overload: the watchdog before REGISTER, the client side of a restarted service.
 - Storage: the choice of a second volume format (#751), `fsx` and `fsstress` on `/data` and the layered root, and the name-change jobs of the layer service out of its loop (#910).
-- Network: LLQ and transmit checksum offload for the ENA path, a method of measurement on AWS and the first measurement against Linux on one vCPU. Until it is made, no speed against Linux is claimed.
+- Network: on one AWS vCPU, nginx-fast served 89,295 requests/s for `/mime.types` with three ENA options enabled. Linux served 85,709 in the same session. At a fixed rate in a separate test, Linux had the lower p99. See the [paired measurements and limits](docs/performance.md).
 - Graphics: a budget for the compositor, a share of windows for each client tree and weston on the prerequisites that 0.8.0 brings.
 - The AWS image and tooling, the release process on a host of its own, packages and `ci`.
 
@@ -133,6 +133,7 @@ The guide for operators and developers, with diagrams, is at https://stafeto.org
 | [docs/net-bench.md](docs/net-bench.md) | the measurement of HTTP on stafeto against Linux on Apple VZ, and its method |
 | [docs/nginx-bench.md](docs/nginx-bench.md) | the measurement of nginx on stafeto |
 | [docs/aws-bench.md](docs/aws-bench.md) | the measurement of HTTP on stafeto against Linux on AWS, and the expiry of every machine the AWS tool starts |
+| [docs/performance.md](docs/performance.md) | paired HTTP results on one vCPU, CPU cost and tail latency |
 | [docs/linux-guest.md](docs/linux-guest.md) | the Linux guest of the network measurement |
 | [docs/zoneinfo.md](docs/zoneinfo.md) | time zones in programs |
 | [docs/debugging.md](docs/debugging.md) | debugging hangs and crashes |
