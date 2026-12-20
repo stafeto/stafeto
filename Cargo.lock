@@ -2127,6 +2127,7 @@ dependencies = [
  "proto-process",
  "proto-wire",
  "rt",
+ "trace",
 ]
 
 [[package]]

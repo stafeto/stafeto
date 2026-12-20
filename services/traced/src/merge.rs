@@ -15,6 +15,7 @@ use alloc::vec::Vec;
 pub const PENDING: usize = 4096;
 
 pub struct Merger {
+    pending_gap: Vec<bool>,
     queues: Vec<VecDeque<Stamp>>,
     pub lost: u64,
 }
@@ -22,10 +23,17 @@ pub struct Merger {
 impl Merger {
     pub fn new(cpus: usize) -> Merger {
         Merger {
+            pending_gap: alloc::vec![false;cpus.min(CPUS)],
             queues: (0..cpus.min(CPUS))
                 .map(|_| VecDeque::with_capacity(PENDING))
                 .collect(),
             lost: 0,
+        }
+    }
+
+    pub fn gap(&mut self, cpu: usize) {
+        if let Some(pending) = self.pending_gap.get_mut(cpu) {
+            *pending = true;
         }
     }
 
@@ -35,9 +43,17 @@ impl Merger {
             self.lost += 1;
             return;
         };
-        if q.len() >= PENDING {
+        let gap = &mut self.pending_gap[usize::from(s.cpu)];
+        if q.len() + usize::from(*gap) >= PENDING {
             self.lost += 1;
+            *gap = true;
             return;
+        }
+        if core::mem::take(gap) {
+            q.push_back(Stamp {
+                point: super::calls::GAP,
+                ..s
+            });
         }
         q.push_back(s);
     }

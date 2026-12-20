@@ -31,6 +31,7 @@
 
 #include "ff_api.h"
 #include "ff_stafeto.h"
+#include "ff_stafeto_round.h"
 
 #define CONF "/etc/fstack.ini"
 
@@ -230,6 +231,19 @@ glue_scale(void)
 }
 
 /*
+ * The policy of the round (ff_stafeto_round.h), both knobs off by default. STAFETO_FAST_ROUND_US
+ * caps the events one call of the kqueue returns by the running average of the worker's time per
+ * event; the counters are `rounds` (calls that returned events), `round_events` and
+ * `round_capped` (calls that stopped short of the room for the budget). The break
+ * STAFETO_FAST_BREAK_ROUND_IGNORED reads both knobs and drops them: the probe sees no
+ * early flushes and no capped rounds.
+ */
+static unsigned round_us;
+static uint64_t round_ns_per_event, round_left_ns;
+static int round_left_events;
+static uint64_t rounds, round_events, round_capped;
+
+/*
  * With STAFETO_FAST_EXIT_IN_PASS=N the process ends with status 1 inside its
  * Nth step of the stack, as the stack's ff_mmap does when mmap fails: the
  * probe of the layer checks that an exit from inside a call of the table
@@ -261,7 +275,7 @@ glue_stats(void)
     stats_said = ticks;
     ff_stafeto_device_stats(&st);
     fprintf(stderr,
-        "fast: stats ticks=%llu notifications=%llu kicks=%llu sleeps=%llu found_work=%llu passes=%llu rx=%llu tx=%llu bell_rx_passes=%llu bell_rx=%llu bell_tx=%llu sum_tx=%llu sum_rx=%llu tso_tx=%llu rx_layer_ticks=%llu rx_input_ticks=%llu tx_send_ticks=%llu tx_rounds=%llu round_pokes=%llu\n",
+        "fast: stats ticks=%llu notifications=%llu kicks=%llu sleeps=%llu found_work=%llu passes=%llu rx=%llu tx=%llu bell_rx_passes=%llu bell_rx=%llu bell_tx=%llu sum_tx=%llu sum_rx=%llu tso_tx=%llu rx_layer_ticks=%llu rx_input_ticks=%llu tx_send_ticks=%llu tx_rounds=%llu round_pokes=%llu rounds=%llu round_events=%llu round_capped=%llu group_flushes=%llu group_answers=%llu group_pokes=%llu\n",
         (unsigned long long)ticks, (unsigned long long)st.notifications,
         (unsigned long long)st.kicks, (unsigned long long)st.sleeps,
         (unsigned long long)st.sleeps_found_work, (unsigned long long)passes,
@@ -271,7 +285,10 @@ glue_stats(void)
         (unsigned long long)st.rx_sum_ok, (unsigned long long)st.tx_tso,
         (unsigned long long)st.rx_layer_ticks, (unsigned long long)st.rx_input_ticks,
         (unsigned long long)st.tx_send_ticks, (unsigned long long)st.tx_rounds,
-        (unsigned long long)st.round_pokes);
+        (unsigned long long)st.round_pokes, (unsigned long long)rounds,
+        (unsigned long long)round_events, (unsigned long long)round_capped,
+        (unsigned long long)st.group_flushes, (unsigned long long)st.group_answers,
+        (unsigned long long)st.group_pokes);
     glue_scale();
     fflush(stderr);
 }
@@ -289,11 +306,13 @@ glue_wakes(void)
     ff_stafeto_device_stats(&st);
     stafeto_fast_wake_counts(wakes);
     fprintf(stderr,
-        "fast: wakes sleeps=%llu bell=%llu deadline=%llu other=%llu deadline_found=%llu poked=%llu rounds=%llu round_points=%llu\n",
+        "fast: wakes sleeps=%llu bell=%llu deadline=%llu other=%llu deadline_found=%llu poked=%llu rounds=%llu round_points=%llu group_flushes=%llu group_answers=%llu round_capped=%llu\n",
         (unsigned long long)wakes[0], (unsigned long long)wakes[1],
         (unsigned long long)wakes[2], (unsigned long long)wakes[3],
         (unsigned long long)st.deadline_found, (unsigned long long)st.sleeps,
-        (unsigned long long)st.tx_rounds, (unsigned long long)st.round_points);
+        (unsigned long long)st.tx_rounds, (unsigned long long)st.round_points,
+        (unsigned long long)st.group_flushes, (unsigned long long)st.group_answers,
+        (unsigned long long)round_capped);
 }
 
 static int
@@ -317,6 +336,18 @@ glue_start(const struct stafeto_fast_claim *claim)
     glue_limits();
     stats_on = getenv("STAFETO_FAST_STATS") != NULL;
     wakes_on = getenv("STAFETO_FAST_WAKES") != NULL;
+    {
+        unsigned every = round_parse(getenv("STAFETO_FAST_FLUSH_EVERY"), ROUND_FLUSH_MAX);
+        unsigned us = round_parse(getenv("STAFETO_FAST_ROUND_US"), ROUND_US_MAX);
+
+        /* The deliberate break of the probe: the knobs are read and dropped. */
+        if (getenv("STAFETO_FAST_BREAK_ROUND_IGNORED") != NULL)
+            every = us = 0;
+        ff_stafeto_set_flush_every(every);
+        round_us = us;
+        if (every != 0 || us != 0)
+            fprintf(stderr, "fast: round policy flush_every=%u round_us=%u\n", every, us);
+    }
     if (getenv("STAFETO_FAST_EXIT_IN_PASS") != NULL)
         exit_in_pass = atol(getenv("STAFETO_FAST_EXIT_IN_PASS"));
     return 0;
@@ -539,14 +570,39 @@ glue_kqueue(void)
     return (int)done(ff_kqueue());
 }
 
-/* The time is always zero: the layer's loop looks, and sleeps elsewhere. */
+/*
+ * The time is always zero: the layer's loop looks, and sleeps elsewhere. With STAFETO_FAST_ROUND_US
+ * the call takes only the events that fit the budget (the time between two calls is the worker's
+ * own time on the events of the first), so the next call, which runs a step of the stack first,
+ * takes the frames that came meanwhile and publishes the answers.
+ */
 static int
 glue_kevent(int kq, const void *changes, int n_changes, void *events, int n_events)
 {
     struct timespec zero = { 0, 0 };
+    int room = n_events, got;
 
-    return (int)done(ff_kevent(kq, (const struct kevent *)changes, n_changes,
-        (struct kevent *)events, n_events, &zero));
+    if (round_us != 0 && n_events > 0) {
+        uint64_t now = monotonic_ns();
+
+        if (round_left_events > 0 && round_left_ns != 0 && now > round_left_ns)
+            round_ns_per_event = round_average(round_ns_per_event,
+                (now - round_left_ns) / (uint64_t)round_left_events);
+        room = round_event_cap(round_us, round_ns_per_event, n_events);
+    }
+    got = (int)done(ff_kevent(kq, (const struct kevent *)changes, n_changes,
+        (struct kevent *)events, room, &zero));
+    if (got > 0) {
+        rounds++;
+        round_events += (uint64_t)got;
+        if (room < n_events && got == room)
+            round_capped++;
+    }
+    if (round_us != 0) {
+        round_left_events = got > 0 ? got : 0;
+        round_left_ns = got > 0 ? monotonic_ns() : 0;
+    }
+    return got;
 }
 
 static const struct stafeto_fast_table table = {

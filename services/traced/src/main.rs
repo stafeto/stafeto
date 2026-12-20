@@ -163,6 +163,8 @@ extern "C" fn main(_: isize, _: *mut *mut c_char, _: *mut *mut c_char) -> c_int 
         config.sample
     );
     anchor(&mut live);
+    #[cfg(feature = "live-ring")]
+    let mut cursors = [0; 2];
     let (mut anchored_ms, mut reported_ms, mut told) = (0u64, 0u64, 0u64);
     loop {
         let now = rt::time::now();
@@ -170,6 +172,15 @@ extern "C" fn main(_: isize, _: *mut *mut c_char, _: *mut *mut c_char) -> c_int 
         if now_ms - anchored_ms >= ANCHOR_MS {
             anchored_ms = now_ms;
             anchor(&mut live);
+        }
+        #[cfg(feature = "live-ring")]
+        {
+            // SAFETY: init maps the live page read-only before process startup.
+            let page = unsafe { &*(trace::live::AT as *const trace::live::Page) };
+            live.observe(page, &mut cursors);
+            if live.passes == 0 {
+                rt::println!("traced: live cursors {cursors:?}");
+            }
         }
         live.pass(now, now_ms, BATCHES, &mut rings, &mut directory, &mut wire);
         if now_ms - reported_ms >= REPORT_MS {

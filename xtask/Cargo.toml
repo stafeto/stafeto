@@ -11,6 +11,8 @@ publish = false
 # must catch them: records of the kernel and of the programs not put in time order, and the exit
 # from `wfi` counted in the flight of an SGI.
 [features]
+break-live-write = []
+break-live-mark = []
 break-stamps-merge = []
 break-stamps-split = []
 break-tail-budget = []

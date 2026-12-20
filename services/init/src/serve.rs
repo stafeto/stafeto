@@ -1544,6 +1544,10 @@ impl Init {
     ) -> Result<Instance, Error> {
         let record = &table::table()[place];
         let watched = sys::handle_duplicate(&process, Rights::NONE)?;
+        #[cfg(feature = "live-ring")]
+        if (record.name, record.program) == ("traced", "traced") {
+            crate::worker::live_reader(&process)?;
+        }
         let mut giver = Giver::new();
         // An empty giver has room for the three and the resources
         // (rt::startup::NAMES_MAX); the checks of the table keep the names
@@ -2582,6 +2586,7 @@ impl Init {
                     self.entries[p].held.running().map(Instance::process),
                 ),
             };
+            #[cfg(feature = "trace")]
             let real = name;
             // The deliberate break: each serial goes with the name of the next record.
             #[cfg(feature = "break-serials-shift")]
@@ -2589,6 +2594,7 @@ impl Init {
             if let Some(serial) = process.and_then(|p| sys::process_serial(p).ok()) {
                 // The probe's ground truth: the record's own name for its serial, told on the
                 // console once for each record whatever the table says to the program.
+                #[cfg(feature = "trace")]
                 if at < 64
                     && TOLD.fetch_or(1 << at, core::sync::atomic::Ordering::Relaxed) & (1 << at)
                         == 0
