@@ -18,18 +18,20 @@ struct Task {
     cpu: u8,
     level: u8,
     cost: u64,
+    budget: u64,
     period: u64,
     deadline: Option<u64>,
     release: u64,
     jitter: u64,
+    burst: u64,
 }
 
 fn contract(row: &Row, fields: &[String]) -> Result<Task, String> {
     let name = row.name;
     let b = row.budget.ok_or_else(|| format!("{name}: no server"))?;
-    let [cost, deadline, jitter, source] = fields else {
+    let [cost, deadline, jitter, burst, source] = fields else {
         return Err(format!(
-            "{name}: expected cost, deadline, jitter and source"
+            "{name}: expected cost, deadline, jitter, burst and source"
         ));
     };
     let number = |s: &str| {
@@ -47,15 +49,17 @@ fn contract(row: &Row, fields: &[String]) -> Result<Task, String> {
         Some(number(deadline)?)
     };
     let jitter = number(jitter)?;
+    let burst = number(burst)?;
     if b.c_ns > b.t_ns
         || cost == 0
         || cost > b.c_ns
         || deadline == Some(0)
         || jitter >= b.t_ns
+        || burst > 16 * b.t_ns
         || source.trim().is_empty()
     {
         return Err(format!(
-            "{name}: require 0 < cost <= budget <= period, positive deadline or none, jitter < period and a source"
+            "{name}: require 0 < cost <= budget <= period, positive deadline or none, jitter < period, burst <= 16 periods and a source"
         ));
     }
     let level = if row.how == How::WithBudget {
@@ -68,10 +72,12 @@ fn contract(row: &Row, fields: &[String]) -> Result<Task, String> {
         cpu: b.cpu,
         level,
         cost,
+        budget: b.c_ns,
         period: b.t_ns,
         deadline,
         release: jitter,
         jitter,
+        burst,
     })
 }
 
@@ -93,6 +99,47 @@ fn contracts(text: &str) -> Result<BTreeMap<&'static str, Task>, String> {
     Ok(tasks)
 }
 
+/// What a server with a full replenishment queue holds back for the next period.
+///
+/// A demand of `burst` ns that comes in one period as more than
+/// `MAX_REPLENISHMENTS` separate activations overfills the queue of
+/// `kcore::budget::Server`: from the last entry on, `split` merges what was used into the last
+/// entry at the later time (`max(last.time, activation + T)`). Everything used after the
+/// first `MAX_REPLENISHMENTS - 1` chunks comes back together at the last activation plus T,
+/// which falls in the next period. The next period starts with `C - held` ns of foreground
+/// capacity, `held` at most `burst` (the first chunks come back on time, so the bound is exact
+/// only as the chunks grow small). A burst of 0 is one activation per period, no merging.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Supply {
+    held: u64,
+    foreground: u64,
+    exhausts: bool,
+}
+
+fn supply(c: u64, burst: u64) -> Supply {
+    // The break: the analysis ignores the merging, as if the queue never filled.
+    let held = if cfg!(feature = "break-rta-no-merge") {
+        0
+    } else {
+        burst
+    };
+    let foreground = c.saturating_sub(held);
+    Supply {
+        held,
+        foreground,
+        exhausts: burst > foreground,
+    }
+}
+
+/// Work of server `j` in a window of `w` ns for a task below it. Merging only moves a
+/// replenishment later and the amounts always add up to C, so a full queue gives the bound
+/// of the periodic server: at most C for each T that begins in the window, J ns early.
+fn interference(j: &Task, w: u64) -> Option<u64> {
+    w.checked_add(j.jitter)?
+        .div_ceil(j.period)
+        .checked_mul(j.cost)
+}
+
 // Tindell, Burns and Wellings: finish successive jobs until the next
 // release falls outside the busy period. Charge blocking once per busy period.
 fn response(i: Task, tasks: &[Task], blocking: u64) -> Result<u64, String> {
@@ -108,11 +155,7 @@ fn response(i: Task, tasks: &[Task], blocking: u64) -> Result<u64, String> {
             if j.cpu != i.cpu || j.level < i.level || j.name == i.name {
                 continue;
             }
-            let jobs = w
-                .checked_add(j.jitter)
-                .ok_or_else(overflow)?
-                .div_ceil(j.period);
-            let work = jobs.checked_mul(j.cost).ok_or_else(overflow)?;
+            let work = interference(j, w).ok_or_else(overflow)?;
             next = next.checked_add(work).ok_or_else(overflow)?;
         }
         if next != w {
@@ -151,6 +194,22 @@ fn solve(tasks: &mut [Task], blocking: u64) -> Result<Vec<u64>, String> {
         }
     }
     Err("server jitter did not converge".into())
+}
+
+/// The burst column of the report: the burst, the foreground left and the result.
+fn burst_result(i: &Task) -> (String, &'static str) {
+    if i.burst == 0 {
+        return ("-".into(), "-");
+    }
+    let s = supply(i.budget, i.burst);
+    (
+        s.foreground.to_string(),
+        match (s.exhausts, i.deadline) {
+            (false, _) => "within budget",
+            (true, None) => "exhausts",
+            (true, Some(_)) => "exhausts, D holds only within C",
+        },
+    )
 }
 
 fn verdict(deadline: Option<u64>, r: u64) -> (String, String, &'static str) {
@@ -251,7 +310,7 @@ fn report(text: &str) -> Result<String, String> {
             )
             .unwrap();
         }
-        out.push_str("CPU level role C T J R D slack verdict (ns)\n");
+        out.push_str("CPU level role C T J R D slack verdict, then B foreground-with-full-queue burst-result (ns)\n");
         for (i, r) in tasks.iter().zip(times) {
             let maximum = worst.entry(i.name).or_default();
             *maximum = (*maximum).max(r);
@@ -261,10 +320,11 @@ fn report(text: &str) -> Result<String, String> {
             } else {
                 result.to_owned()
             };
+            let (foreground, burst) = burst_result(i);
             writeln!(
                 out,
-                "{} {} {} {} {} {} {r} {d} {slack} {status}",
-                i.cpu, i.level, i.name, i.cost, i.period, i.jitter
+                "{} {} {} {} {} {} {r} {d} {slack} {status} | {} {foreground} {burst}",
+                i.cpu, i.level, i.name, i.cost, i.period, i.jitter, i.burst
             )
             .unwrap();
         }
@@ -297,17 +357,18 @@ fn report(text: &str) -> Result<String, String> {
     )
     .unwrap();
     out.push_str(
-        "| Role | CPU | R (ns) | D (ns) | Slack (ns) | Result |\n|---|---:|---:|---:|---:|---|\n",
+        "| Role | CPU | R (ns) | D (ns) | Slack (ns) | Result | Burst (ns) | Foreground (ns) | Burst result |\n|---|---:|---:|---:|---:|---|---:|---:|---|\n",
     );
     for (&name, task) in &contracts {
         let r = worst
             .get(name)
             .ok_or_else(|| format!("no image for {name}"))?;
         let (d, slack, result) = verdict(task.deadline, *r);
+        let (foreground, burst) = burst_result(task);
         writeln!(
             out,
-            "| `{name}` | {} | {r} | {d} | {slack} | {result} |",
-            task.cpu
+            "| `{name}` | {} | {r} | {d} | {slack} | {result} | {} | {foreground} | {burst} |",
+            task.cpu, task.burst
         )
         .unwrap();
     }
@@ -331,11 +392,13 @@ mod tests {
             name,
             level,
             cost,
+            budget: cost,
             period,
             cpu: 0,
             deadline: None,
             release: 0,
             jitter: 0,
+            burst: 0,
         }
     }
 
@@ -392,7 +455,7 @@ mod tests {
         assert_eq!(verdict(jobs[1].deadline, times[1]).2, "meets");
         assert_eq!(verdict(Some(6), times[1]).2, "miss");
         assert_eq!(verdict(None, times[1]).2, "no deadline");
-        let long = ["budget", "2000000", "0", "test"].map(String::from);
+        let long = ["budget", "2000000", "0", "0", "test"].map(String::from);
         assert_eq!(
             contract(&levels::NETD_STACK0, &long).unwrap().deadline,
             Some(2_000_000)
@@ -404,7 +467,7 @@ mod tests {
         let mut row = levels::NETD_SWITCH;
         let b = row.budget.as_mut().unwrap();
         b.c_ns = b.t_ns + 1;
-        let fields = ["budget", "none", "0", "test"].map(String::from);
+        let fields = ["budget", "none", "0", "0", "test"].map(String::from);
         assert!(contract(&row, &fields).is_err());
         let text = include_str!("../../docs/contracts.toml");
         assert!(contracts(&text.replace("\"400000\"", "\"1000001\"")).is_err());
@@ -439,5 +502,173 @@ mod tests {
             .0
             .replace(',', "");
         assert_eq!(ticks.parse::<u64>().unwrap(), crate::TERM_B);
+    }
+
+    /// The kernel's own server (`kcore::budget::Server`) as the highest level on its CPU, with
+    /// demand that arrives as `(activation, chunk)` pairs in time order. A chunk that finds
+    /// the budget gone waits for the head replenishment. Returns the server, the foreground
+    /// runs `(start, end)` and the longest wait of a chunk from activation to completion.
+    fn run_server(
+        c: u64,
+        t: u64,
+        demand: &[(u64, u64)],
+    ) -> (kcore::budget::Server, Vec<(u64, u64)>, u64) {
+        let mut s = kcore::budget::Server::new(c, t, 1, 0);
+        let (mut now, mut runs, mut worst) = (0, vec![], 0);
+        for &(at, chunk) in demand {
+            now = now.max(at);
+            let mut need = chunk;
+            while need > 0 {
+                s.unblock(now);
+                if s.capacity(now) == 0 {
+                    now = now.max(s.queue()[0].time);
+                    s.replenish(now);
+                    if s.capacity(now) == 0 {
+                        now += 1;
+                        continue;
+                    }
+                }
+                s.run(now);
+                let take = s.capacity(now).min(need);
+                runs.push((now, now + take));
+                now += take;
+                need -= take;
+                s.stop(now, true, false);
+            }
+            worst = worst.max(now - at);
+        }
+        (s, runs, worst)
+    }
+
+    /// `periods` periods, each with `burst` ns as `n` equal chunks from its start to its end.
+    fn spread(t: u64, burst: u64, n: u64, periods: u64) -> Vec<(u64, u64)> {
+        let chunk = burst / n;
+        (0..periods)
+            .flat_map(|k| (0..n).map(move |i| (k * t + i * (t - chunk - 1) / (n - 1), chunk)))
+            .collect()
+    }
+
+    const T: u64 = 1_000_000;
+    const C: u64 = 400_000;
+
+    #[test]
+    fn supply_formula() {
+        let s = supply(C, 273_000);
+        assert_eq!((s.held, s.foreground, s.exhausts), (273_000, 127_000, true));
+        assert!(!supply(C, 200_000).exhausts);
+        assert!(supply(C, 200_001).exhausts);
+        assert!(supply(C, 500_000).exhausts);
+        assert!(!supply(C, 0).exhausts);
+        assert_eq!(supply(C, 500_000).foreground, 0);
+    }
+
+    #[test]
+    fn the_kernel_never_exhausts_when_twice_the_burst_fits() {
+        // The analysis says no exhaustion for 2B <= C, however finely the burst is cut.
+        for pct in [10, 25, 40, 50] {
+            let burst = C * pct / 100;
+            assert!(!supply(C, burst).exhausts);
+            for n in [5, 6, 8, 16, 32, 64, 128] {
+                let (s, _, _) = run_server(C, T, &spread(T, burst, n, 300));
+                assert_eq!(s.overruns(), 0, "burst {pct}% in {n} chunks");
+            }
+        }
+    }
+
+    #[test]
+    fn the_kernel_exhausts_above_half_in_fine_chunks() {
+        // 60% of C, 32 chunks: the merged entry holds the burst into the next period.
+        let burst = C * 60 / 100;
+        assert!(supply(C, burst).exhausts);
+        let (s, _, worst) = run_server(C, T, &spread(T, burst, 32, 300));
+        assert!(s.overruns() > 100);
+        assert!(worst < T, "waits stay under one period here: {worst}");
+        // Too few chunks to fill the queue: the same burst never exhausts. The analysis
+        // stays safe, it only says "may exhaust".
+        let (s, _, _) = run_server(C, T, &spread(T, burst, 5, 300));
+        assert_eq!(s.overruns(), 0);
+    }
+
+    /// The switch of #969: mean demand 220 us in each ms (22 %, below C/T = 40 %) in groups
+    /// of eight passes of 6.4 us at pseudo-random times. The budget is gone in many periods.
+    #[test]
+    fn switch_969_mean_below_budget_still_exhausts() {
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move |m: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % m
+        };
+        let mut demand = vec![];
+        let periods = 2_000;
+        for k in 0..periods {
+            // Four to five groups of eight passes in this period.
+            for _ in 0..(4 + next(2)) {
+                let start = k * T + next(T - 60_000);
+                for i in 0..8 {
+                    demand.push((start + i * 6_400, 6_400));
+                }
+            }
+        }
+        demand.sort_unstable();
+        let total: u64 = demand.iter().map(|d| d.1).sum();
+        let mean = total / periods;
+        assert!(mean < C && (200_000..260_000).contains(&mean), "{mean}");
+        let (s, _, _) = run_server(C, T, &demand);
+        assert!(s.overruns() as u64 > periods / 10, "{}", s.overruns());
+        // The shipped contract predicts it from the burst it declares.
+        let text = include_str!("../../docs/contracts.toml");
+        let task = contracts(text).unwrap()[levels::NETD_SWITCH.name];
+        let sup = supply(task.budget, task.burst);
+        assert!(task.burst * 2 > C);
+        assert!(
+            sup.exhausts,
+            "mean {mean} < C but the burst exhausts the budget"
+        );
+        assert_eq!(burst_result(&task).1, "exhausts, D holds only within C");
+        // The step 6 demand (66 us per ms) fits twice in the budget.
+        assert!(!supply(C, 66_000).exhausts);
+    }
+
+    #[test]
+    fn full_queue_interference_stays_periodic() {
+        // Foreground work of a server in any window of w ns: at most ceil(w / T) * C (J = 0
+        // at the top level), also when the queue is full and entries merge.
+        for (burst, n) in [(150_000, 8), (240_000, 32), (300_000, 8), (400_000, 64)] {
+            let (_, runs, _) = run_server(C, T, &spread(T, burst, n, 200));
+            let server = Task {
+                jitter: 0,
+                cost: C,
+                budget: C,
+                period: T,
+                ..task("s", 1, C, T)
+            };
+            for w in [T / 10, T / 2, T, 3 * T / 2, 2 * T, 5 * T] {
+                let bound = interference(&server, w).unwrap();
+                let mut prefix = vec![0u64];
+                for &(a, b) in &runs {
+                    prefix.push(prefix.last().unwrap() + (b - a));
+                }
+                let mut worst = 0;
+                for (lo, &(s0, _)) in runs.iter().enumerate() {
+                    let end = s0 + w;
+                    let hi = runs.partition_point(|&(a, _)| a < end);
+                    let over = runs[hi - 1].1.saturating_sub(end);
+                    worst = worst.max(prefix[hi] - prefix[lo] - over);
+                }
+                assert!(
+                    worst <= bound,
+                    "burst {burst} n {n} w {w}: {worst} > {bound}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn burst_field_is_validated() {
+        let text = include_str!("../../docs/contracts.toml");
+        assert!(contracts(&text.replace("\"273000\"", "\"16000001\"")).is_err());
+        assert!(contracts(&text.replace("\"273000\", ", "")).is_err());
     }
 }

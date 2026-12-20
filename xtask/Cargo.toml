@@ -20,6 +20,8 @@ break-tail-open = []
 break-tail-short = []
 break-tail-timer = []
 break-tail-switch = []
+# The analysis of bursts leaves out the merging of replenishments in a full queue (rta.rs).
+break-rta-no-merge = []
 
 [dependencies]
 frame-load = { path = "../tests/frame-load" }
