@@ -138,6 +138,7 @@ static void restore(void)
 enum {
 	S_ANSWER = 'a', S_ID = 'i', S_SOURCE = 's', S_QUESTION = 'q', S_RETRY = 'r',
 	S_SERVFAIL = 'f', S_NXDOMAIN = 'n', S_NODATA = 'd', S_SILENT = 't', S_LOOP = 'l',
+	S_EIGHT = '8', S_SIXTEEN = 'x', S_CHAIN = 'c', S_TRUNC = 'u',
 };
 
 static const uint8_t RIGHT[4] = { 10, 1, 2, 3 };
@@ -177,6 +178,52 @@ static size_t build(uint8_t *out, const uint8_t *q, size_t qend, unsigned id, in
 		out[n++] = 0; out[n++] = 4;
 		memcpy(out + n, address, 4);
 		n += 4;
+	}
+	return n;
+}
+
+/* A reply with `count` A records 10.1.2.3, 10.1.2.4, ... for the name of the
+ * question. With `chain` the name is first a CNAME to "c.t.test" and then a
+ * second CNAME to "d.t.test", and the A records belong to "d.t.test". With
+ * `tc` the TC bit is set and only the first `keep` records are in the
+ * datagram. */
+static size_t build_many(uint8_t *out, const uint8_t *q, size_t qend, unsigned id,
+			 int count, int chain, int tc, int keep)
+{
+	size_t n = 0;
+	int put_n = tc ? keep : count;
+	int records = put_n + (chain ? 2 : 0);
+	out[n++] = (uint8_t)(id >> 8);
+	out[n++] = (uint8_t)id;
+	out[n++] = (uint8_t)(0x81 | (tc ? 0x02 : 0));
+	out[n++] = 0x80;
+	out[n++] = 0; out[n++] = 1;
+	out[n++] = (uint8_t)(records >> 8); out[n++] = (uint8_t)records;
+	out[n++] = 0; out[n++] = 0; out[n++] = 0; out[n++] = 0;
+	memcpy(out + n, q + 12, qend - 12);
+	n += qend - 12;
+	size_t owner = 12;
+	if (chain) {
+		size_t c_at;
+		out[n++] = 0xC0; out[n++] = (uint8_t)owner;
+		out[n++] = 0; out[n++] = 5; out[n++] = 0; out[n++] = 1;
+		out[n++] = 0; out[n++] = 0; out[n++] = 0; out[n++] = 60;
+		out[n++] = 0; out[n++] = 4;
+		c_at = n;
+		out[n++] = 1; out[n++] = 'c'; out[n++] = 0xC0; out[n++] = (uint8_t)owner;
+		out[n++] = 0xC0; out[n++] = (uint8_t)c_at;
+		out[n++] = 0; out[n++] = 5; out[n++] = 0; out[n++] = 1;
+		out[n++] = 0; out[n++] = 0; out[n++] = 0; out[n++] = 60;
+		out[n++] = 0; out[n++] = 4;
+		owner = n;
+		out[n++] = 1; out[n++] = 'd'; out[n++] = 0xC0; out[n++] = 12;
+	}
+	for (int i = 0; i < put_n; i++) {
+		out[n++] = 0xC0; out[n++] = (uint8_t)owner;
+		out[n++] = 0; out[n++] = 1; out[n++] = 0; out[n++] = 1;
+		out[n++] = 0; out[n++] = 0; out[n++] = 0; out[n++] = 60;
+		out[n++] = 0; out[n++] = 4;
+		out[n++] = 10; out[n++] = 1; out[n++] = 2; out[n++] = (uint8_t)(3 + i);
 	}
 	return n;
 }
@@ -273,6 +320,22 @@ static void responder(int rd, int wr, int s53, int s5353)
 			n = build(r, q, qend, id, 0, 0, RIGHT, 0, 0);
 			put(s53, r, n, &from);
 			break;
+		case S_EIGHT:
+			n = build_many(r, q, qend, id, 8, 0, 0, 0);
+			put(s53, r, n, &from);
+			break;
+		case S_SIXTEEN:
+			n = build_many(r, q, qend, id, 16, 0, 0, 0);
+			put(s53, r, n, &from);
+			break;
+		case S_CHAIN:
+			n = build_many(r, q, qend, id, 8, 1, 0, 0);
+			put(s53, r, n, &from);
+			break;
+		case S_TRUNC:
+			n = build_many(r, q, qend, id, 8, 0, 1, 2);
+			put(s53, r, n, &from);
+			break;
 		case S_LOOP:
 			n = build(r, q, qend, id, 0, 1, RIGHT, 0, 1);
 			put(s53, r, n, &from);
@@ -359,10 +422,80 @@ static int ask(const char *name, uint8_t *address, long *ms)
 	return code;
 }
 
+/* getaddrinfo of "t.test": every address of the list, in order; the count. */
+static int ask_all(const char *name, uint8_t (*list)[4], int room)
+{
+	struct addrinfo hints, *res = NULL;
+	memset(&hints, 0, sizeof hints);
+	hints.ai_family = AF_INET;
+	hints.ai_socktype = SOCK_STREAM;
+	int code = getaddrinfo(name, "443", &hints, &res);
+	REQUIRE(code == 0);
+	int n = 0;
+	for (struct addrinfo *p = res; p; p = p->ai_next) {
+		struct sockaddr_in *a = (struct sockaddr_in *)p->ai_addr;
+		REQUIRE(p->ai_addrlen == sizeof *a && a->sin_port == htons(443));
+		if (n < room)
+			memcpy(list[n], &a->sin_addr, 4);
+		n++;
+	}
+	freeaddrinfo(res);
+	return n;
+}
+
+static void want_run(int scenario_id, int count)
+{
+	uint8_t list[32][4];
+	scenario(scenario_id);
+	REQUIRE(ask_all("t.test", list, 32) == count);
+	for (int i = 0; i < count; i++) {
+		uint8_t want[4] = { 10, 1, 2, (uint8_t)(3 + i) };
+		REQUIRE(memcmp(list[i], want, 4) == 0);
+	}
+}
+
+static void c_eight(void) { want_run(S_EIGHT, 8); }
+static void c_sixteen(void) { want_run(S_SIXTEEN, 16); }
+static void c_chain(void) { want_run(S_CHAIN, 8); }
+/* TC set: the lookup returns the 2 records of the datagram, every one a
+ * real address of the set (no 0.0.0.0, no gap). */
+static void c_trunc(void)
+{
+	uint8_t list[32][4];
+	scenario(S_TRUNC);
+	REQUIRE(ask_all("t.test", list, 32) == 2);
+	for (int i = 0; i < 2; i++) {
+		uint8_t want[4] = { 10, 1, 2, (uint8_t)(3 + i) };
+		REQUIRE(memcmp(list[i], want, 4) == 0);
+	}
+}
+
 static void want_right(int code, const uint8_t *address)
 {
 	REQUIRE(code == 0);
 	REQUIRE(memcmp(address, RIGHT, 4) == 0);
+}
+
+/* A name of four labels is a name (#1015): it goes to the name server and
+ * is not read as a dotted quad. */
+static void c_fourlabels(void)
+{
+	uint8_t a[4]; long ms;
+	scenario(S_ANSWER);
+	want_right(ask("logs.eu-central-1.amazonaws.com", a, &ms), a);
+	REQUIRE(queries() == 1);
+	want_right(ask("a.b.c.d", a, &ms), a);
+	REQUIRE(queries() == 2);
+	/* the numeric flag does not resolve a name, and an address stays one */
+	struct addrinfo hints, *res = NULL;
+	memset(&hints, 0, sizeof hints);
+	hints.ai_family = AF_INET;
+	hints.ai_flags = AI_NUMERICHOST;
+	REQUIRE(getaddrinfo("a.b.c.d", NULL, &hints, &res) == EAI_NONAME);
+	REQUIRE(getaddrinfo("10.1.2.3", NULL, &hints, &res) == 0);
+	REQUIRE(memcmp(&((struct sockaddr_in *)res->ai_addr)->sin_addr, RIGHT, 4) == 0);
+	freeaddrinfo(res);
+	REQUIRE(queries() == 2);
 }
 
 static void c_answer(void)
@@ -507,6 +640,11 @@ static const struct {
 	{ "parse", c_parse },
 	{ "leak", c_leak },
 	{ "badname", c_badname },
+	{ "eight", c_eight },
+	{ "sixteen", c_sixteen },
+	{ "chain", c_chain },
+	{ "trunc", c_trunc },
+	{ "fourlabels", c_fourlabels },
 };
 
 static int checks(void)
