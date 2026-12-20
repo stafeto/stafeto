@@ -103,17 +103,21 @@ fn anchor(live: &mut Live) -> Anchored {
 /// opening of the rings and every pass run under it. Without the budget (none given, or the bind
 /// refused) the program would run unbudgeted at level 2, which the contract of the level forbids,
 /// so it says so once and goes idle.
-fn bind_budget() {
+fn bind_budget() -> rt::Handle<rt::handle::Budget> {
     let result = match (
         posix_crt::take_serve_budget(),
         rt::sys::self_thread_shared(),
     ) {
         (Some(budget), Ok(thread)) => rt::sys::thread_bind_budget(&thread, &budget)
+            .map(|_| budget)
             .map_err(|e| alloc::format!("the budget is refused: {e:?}")),
         _ => Err(alloc::string::String::from("has no budget")),
     };
     match traced::budget::decide(result.is_ok()) {
-        traced::budget::Run::Go => rt::println!("traced: runs under its budget"),
+        traced::budget::Run::Go => {
+            rt::println!("traced: runs under its budget");
+            result.unwrap_or_else(|_| idle())
+        }
         traced::budget::Run::Idle => {
             let why = result.err().unwrap_or_default();
             rt::println!("traced: {why}, nothing is read and nothing is sent");
@@ -124,7 +128,7 @@ fn bind_budget() {
 
 #[unsafe(no_mangle)]
 extern "C" fn main(_: isize, _: *mut *mut c_char, _: *mut *mut c_char) -> c_int {
-    bind_budget();
+    let budget = bind_budget();
     let config = if cfg!(feature = "break-ignore-config") {
         // The deliberate break: the program sends to 10.0.2.2:4318, file or none.
         Config {
@@ -166,6 +170,9 @@ extern "C" fn main(_: isize, _: *mut *mut c_char, _: *mut *mut c_char) -> c_int 
     #[cfg(feature = "live-ring")]
     let mut cursors = [0; 2];
     let (mut anchored_ms, mut reported_ms, mut told) = (0u64, 0u64, 0u64);
+    let mut measured_ms = 0;
+    #[cfg(feature = "break-stale-metrics")]
+    let mut stale = None;
     loop {
         let now = rt::time::now();
         let now_ms = ticks_ms(now.wrapping_sub(start));
@@ -180,6 +187,24 @@ extern "C" fn main(_: isize, _: *mut *mut c_char, _: *mut *mut c_char) -> c_int 
             live.observe(page, &mut cursors);
             if live.passes == 0 {
                 rt::println!("traced: live cursors {cursors:?}");
+            }
+        }
+        if let Some(seconds) = config.metrics_seconds
+            && now_ms - measured_ms >= u64::from(seconds) * 1000
+        {
+            measured_ms = now_ms;
+            if let Ok(info) = rt::sys::budget_info(&budget) {
+                let overruns = info.overruns;
+                #[cfg(feature = "break-stale-metrics")]
+                let overruns = *stale.get_or_insert(overruns);
+                live.metrics(now, now_ms, overruns);
+                #[cfg(feature = "metrics-probe")]
+                {
+                    let until = rt::time::now() + rt::time::ns_to_ticks(1_000_000);
+                    while rt::time::now() < until {
+                        core::hint::spin_loop();
+                    }
+                }
             }
         }
         live.pass(now, now_ms, BATCHES, &mut rings, &mut directory, &mut wire);

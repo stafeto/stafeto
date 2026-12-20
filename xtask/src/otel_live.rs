@@ -69,6 +69,8 @@ const BACKLOG_FLOOR: u64 = 3000;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Fault {
     None,
+    Metrics,
+    Stale,
     DropEverySecond,
     NoRetry,
     IgnoreConfig,
@@ -82,6 +84,8 @@ impl Fault {
     /// The feature of `traced` the fault is built with.
     fn feature(self) -> Option<&'static str> {
         match self {
+            Fault::Metrics => Some("metrics-probe"),
+            Fault::Stale => Some("break-stale-metrics"),
             Fault::None | Fault::InitShift | Fault::ProcessOff => None,
             Fault::DropEverySecond => Some("break-drop-every-second"),
             Fault::NoRetry => Some("break-no-retry"),
@@ -92,6 +96,8 @@ impl Fault {
     fn image(self) -> &'static str {
         match self {
             Fault::None => "boot-otel-live.img",
+            Fault::Metrics => "boot-otel-metrics.img",
+            Fault::Stale => "boot-otel-stale.img",
             Fault::DropEverySecond => "boot-otel-live-drop.img",
             Fault::NoRetry => "boot-otel-live-no-retry.img",
             Fault::IgnoreConfig => "boot-otel-live-ignore.img",
@@ -114,7 +120,10 @@ const FAULTS: [Fault; 6] = [
 /// Whether `name` is one of the images of the probe: the files of the image of the shell with the
 /// network (`rootfs::twin`).
 pub fn is_image(name: &str) -> bool {
-    FAULTS.iter().any(|f| f.image() == name)
+    FAULTS
+        .iter()
+        .chain([&Fault::Metrics, &Fault::Stale])
+        .any(|f| f.image() == name)
 }
 
 /// The programs of the image: those of the shell with the network, init with the table that has
@@ -200,6 +209,58 @@ impl Collector {
                 })
             })
             .collect()
+    }
+
+    fn metrics(&self, service: &str) -> Result<String, String> {
+        use otlp::metrics::Measure;
+        let mut files: Vec<_> = std::fs::read_dir(&self.dir)
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.extension().is_some_and(|e| e == "metrics"))
+            .collect();
+        files.sort();
+        let mut samples = Vec::new();
+        for path in files {
+            let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+            let data = otlp::decode::metrics(&bytes).map_err(|_| "invalid metric body")?;
+            if data.service != service || data.process != "traced" {
+                return Err("wrong metrics resource".into());
+            }
+            let point = |key: &str| {
+                data.points
+                    .iter()
+                    .find(|p| p.0 == key)
+                    .ok_or("missing metric")
+            };
+            let &(_, start, now, Measure::Sum(n)) = point("stafeto.budget.overruns")? else {
+                return Err("wrong budget type".into());
+            };
+            if !matches!(point("stafeto.export.pending")?.3, Measure::Gauge(0..=512))
+                || !matches!(point("stafeto.stamps.read")?.3, Measure::Sum(1..))
+                || !matches!(point("stafeto.stamps.skipped")?.3, Measure::Sum(0))
+                || now.abs_diff(host_ns()) > 120_000_000_000
+            {
+                return Err("invalid metrics sample".into());
+            }
+            samples.push((start, now, n));
+        }
+        if samples.len() < 2
+            || samples
+                .windows(2)
+                .any(|p| p[0].0 != p[1].0 || p[0].1 >= p[1].1 || p[0].2 > p[1].2)
+        {
+            return Err(format!("invalid metric sequence: {samples:?}"));
+        }
+        let first = samples[0].2;
+        let last = samples.last().unwrap().2;
+        if first == last {
+            return Err("stale budget overruns".into());
+        }
+        Ok(format!(
+            "{} samples; budget overruns {first} to {last}",
+            samples.len()
+        ))
     }
 
     fn stop(mut self) {
@@ -648,8 +709,10 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
             ));
         }
         // 3. The file that names the collector, and traffic.
+        let metrics = matches!(fault, Fault::Metrics | Fault::Stale);
+        let interval = if metrics { "metrics 1\\n" } else { "" };
         run.send(&format!(
-            "printf 'collector 10.0.2.2:{port}\\nservice {service}\\nsample 1\\n' > /etc/otel.conf"
+            "printf 'collector 10.0.2.2:{port}\\nservice {service}\\nsample 1\\n{interval}' > /etc/otel.conf"
         ))?;
         run.expect("# ", DIALOG_STEP)?;
         run.expect_seen(
@@ -690,6 +753,9 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
         .map_err(|e| format!("part 3: {e}"))?;
         // The traffic ended; the counters line comes every 5 s while they change.
         listen(&mut run, Duration::from_secs(12));
+        if metrics {
+            return collector.metrics(&service);
+        }
         // 4. The books of the reader (judged before the spans: a reader that loses records
         // makes spans that are well formed).
         let (produced, read, lost) =
@@ -911,6 +977,20 @@ pub fn breaks() -> Result<(), String> {
 pub fn command(args: &[String]) -> Result<(), String> {
     match args {
         [] => probe(),
+        [b] if b == "metrics" => {
+            for fault in [Fault::Metrics, Fault::Stale] {
+                let (kernel, image) = build_all(fault)?;
+                match (fault, run(fault, &kernel, &image)) {
+                    (Fault::Metrics, Ok(report)) => println!("metrics: {report}"),
+                    (Fault::Stale, Err(e)) if e == "stale budget overruns" => {
+                        println!("metrics: stale sample caught")
+                    }
+                    (_, Err(e)) => return Err(e),
+                    _ => return Err("stale metrics passed".into()),
+                }
+            }
+            Ok(())
+        }
         [b] if b == "breaks" => breaks(),
         // The images alone, with no guest run: a check that they build.
         [b] if b == "build" => {
@@ -920,7 +1000,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
-        _ => Err("usage: cargo xtask otel-live [breaks|build]".to_owned()),
+        _ => Err("usage: cargo xtask otel-live [breaks|metrics|build]".to_owned()),
     }
 }
 

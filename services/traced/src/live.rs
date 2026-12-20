@@ -41,6 +41,8 @@ pub struct Live {
     pub names: Names,
     pub passes: u64,
     pub clock_unsynced: u64,
+    metrics_start: u64,
+    metrics_dropped: u64,
 }
 
 impl Live {
@@ -65,6 +67,8 @@ impl Live {
             names: Names::new(),
             passes: 0,
             clock_unsynced: 0,
+            metrics_start: 0,
+            metrics_dropped: 0,
         })
     }
 
@@ -160,6 +164,48 @@ impl Live {
         self.exporter.flush(&mut self.sender, now_ms);
         let unix_ms = self.clock.unix(now).map(|ns| ns / 1_000_000);
         self.link.step(now_ms, unix_ms, wire, &mut self.sender);
+    }
+
+    /// Snapshot only counters accessible to this process. Share the trace
+    /// sender and its bounded queue, including during a collector outage.
+    pub fn metrics(&mut self, tick: u64, now_ms: u64, overruns: u64) {
+        use otlp::metrics::Measure::{Gauge, Sum};
+        let Some(now) = self.clock.unix(tick) else {
+            return;
+        };
+        if self.metrics_start == 0 || now < self.metrics_start {
+            self.metrics_start = now;
+        }
+        let points = [
+            ("stafeto.budget.overruns", Sum(overruns)),
+            ("stafeto.stamps.read", Sum(self.reader.read)),
+            ("stafeto.stamps.lost", Sum(self.reader.lost)),
+            ("stafeto.stamps.skipped", Sum(self.reader.skipped)),
+            (
+                "stafeto.stamps.unread",
+                Gauge(
+                    self.reader
+                        .produced()
+                        .saturating_sub(self.reader.read)
+                        .saturating_sub(self.reader.lost),
+                ),
+            ),
+            ("stafeto.merge.lost", Sum(self.merger.lost)),
+            ("stafeto.merge.pending", Gauge(self.merger.held() as u64)),
+            (
+                "stafeto.export.pending",
+                Gauge(self.exporter.waiting() as u64),
+            ),
+            ("stafeto.live.lost", Sum(self.program_lost)),
+            ("stafeto.live.late", Sum(self.late)),
+            ("stafeto.metrics.dropped", Sum(self.metrics_dropped)),
+        ];
+        if !self
+            .exporter
+            .metrics(&mut self.sender, now_ms, self.metrics_start, now, &points)
+        {
+            self.metrics_dropped = self.metrics_dropped.saturating_add(1);
+        }
     }
 
     /// One line of the counters for the console.

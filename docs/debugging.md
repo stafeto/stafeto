@@ -439,6 +439,29 @@ sample 100
 
 `collector` takes an IPv4 address and a port, with no name lookup. `service` is the `service.name` of the resource (default `stafeto`; letters, digits, `.`, `_`, `-`, at most 64). `sample N` keeps one call in N (default 100, 1 keeps all); the choice depends on the number of the request and a seed of the boot, so the same load gives the same selection from a given seed. A line the parser does not know rejects the whole file, so a mistyped directive gives no export. Each state is told once on the console: `traced: no /etc/otel.conf, nothing is sent`, `traced: no collector in /etc/otel.conf, nothing is sent`, `traced: /etc/otel.conf line N is wrong, nothing is sent`, and, when it starts, `traced: sending to HOST:PORT as NAME, one call in N`. The file is read once when the program starts sending; to change it, restart the image.
 
+Add `metrics 10` to `/etc/otel.conf` for one snapshot every ten seconds.
+The interval is an integer from 1 through 3600 seconds. Omission disables
+metrics. The exporter sends `/v1/metrics` protobuf requests to the same
+collector as the traces, using the same eight-entry queue, deadlines and
+backoff. There is no extra connection or retry loop. Each point carries
+the resource's `service.name` and `process.executable.name=traced`.
+
+`stafeto.budget.overruns` counts overruns of the exporter's own budget.
+The other cumulative sums count stamps read, lost and skipped, merge loss,
+late and lost live records and refused metric batches. Gauges report
+`stafeto.stamps.unread` (producer progress less records read and lost),
+`stafeto.merge.pending` and `stafeto.export.pending`. The unread estimate
+includes any overwrites awaiting detection. A full queue can lose samples.
+The first snapshot establishes the cumulative time origin. Samples require
+a synchronized clock. Each batch has at most 32 integer points in the
+existing 64 KiB encoding buffer. The exporter cannot read other services'
+private budget handles, watchdog state or console-only worker counters.
+
+`cargo xtask otel-live metrics` checks the decoded resource, times,
+point types and rising overrun count while the probe adds a millisecond
+of work after each snapshot. A second boot repeats the first overrun
+value. The collector must detect this stale series.
+
 On QEMU's user network the host is 10.0.2.2. Any OTLP/HTTP receiver on port 4318 takes the posts. With the OpenTelemetry Collector (`otelcol-contrib`):
 
 ```yaml
@@ -452,6 +475,9 @@ exporters:
     verbosity: detailed
 service:
   pipelines:
+    metrics:
+      receivers: [otlp]
+      exporters: [debug]
     traces:
       receivers: [otlp]
       exporters: [debug]

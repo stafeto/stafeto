@@ -48,9 +48,12 @@ class Receiver(http.server.ThreadingHTTPServer):
         socketserver.TCPServer.server_bind(self)
         self.server_port = self.server_address[1]
 
-    def take(self, body):
+    def take(self, body, metrics=False):
         """The number and status of the request just read, and the bytes kept."""
         with self.lock:
+            if metrics:
+                (self.out / f"{time.monotonic_ns()}.metrics").write_bytes(body)
+                return 200
             self.count += 1
             number = self.count
             status = self.script.pop(0) if self.script else 200
@@ -78,7 +81,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.close_connection = True
 
     def do_POST(self):
-        if self.path != PATH:
+        if self.path not in (PATH, "/v1/metrics"):
             return self.reply(404)
         if self.headers.get("Content-Type") != CONTENT_TYPE:
             return self.reply(415)
@@ -91,7 +94,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(length)
         if len(body) != length:
             return self.reply(400)
-        status = self.server.take(body)
+        status = self.server.take(body, self.path == "/v1/metrics")
         self.reply(status, retry=status in (429, 503))
 
     def do_GET(self):

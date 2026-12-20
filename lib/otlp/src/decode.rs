@@ -12,6 +12,85 @@ use alloc::vec::Vec;
 #[derive(Debug, PartialEq, Eq)]
 pub struct Malformed;
 
+pub struct Metrics {
+    pub service: String,
+    pub process: String,
+    pub points: Vec<(String, u64, u64, crate::metrics::Measure)>,
+}
+
+/// Strict reader of the collector probe's ExportMetricsServiceRequest subset.
+pub fn metrics(data: &[u8]) -> Result<Metrics, Malformed> {
+    use crate::metrics::Measure;
+    use Value::{Bytes, Fixed, Varint};
+    if data.len() > crate::MAX_BATCH {
+        return Err(Malformed);
+    }
+    let [(1, Bytes(rm))] = fields(data)?[..] else {
+        return Err(Malformed);
+    };
+    let [(1, Bytes(resource)), (2, Bytes(scope))] = fields(rm)?[..] else {
+        return Err(Malformed);
+    };
+    let [(1, Bytes(service)), (1, Bytes(process))] = fields(resource)?[..] else {
+        return Err(Malformed);
+    };
+    let (a, Any::Text(service)) = attribute(service)? else {
+        return Err(Malformed);
+    };
+    let (b, Any::Text(process)) = attribute(process)? else {
+        return Err(Malformed);
+    };
+    if a != "service.name" || b != "process.executable.name" {
+        return Err(Malformed);
+    }
+    let mut points = Vec::new();
+    let mut iter = fields(scope)?.into_iter();
+    let Some((1, Bytes(s))) = iter.next() else {
+        return Err(Malformed);
+    };
+    if !matches!(fields(s)?.as_slice(), [(1, Bytes(b"stafeto.counters"))]) {
+        return Err(Malformed);
+    }
+    for field in iter {
+        let (2, Bytes(m)) = field else {
+            return Err(Malformed);
+        };
+        let [(1, Bytes(name)), (kind, Bytes(series))] = fields(m)?[..] else {
+            return Err(Malformed);
+        };
+        let (start, now, value) = match (kind, fields(series)?.as_slice()) {
+            (7, [(1, Bytes(p)), (2, Varint(2)), (3, Varint(1))]) => {
+                let [(2, Fixed(start)), (3, Fixed(now)), (6, Fixed(value))] = fields(p)?[..] else {
+                    return Err(Malformed);
+                };
+                if start == 0 {
+                    return Err(Malformed);
+                }
+                (start, now, Measure::Sum(value))
+            }
+            (5, [(1, Bytes(p))]) => {
+                let [(3, Fixed(now)), (6, Fixed(value))] = fields(p)?[..] else {
+                    return Err(Malformed);
+                };
+                (0, now, Measure::Gauge(value))
+            }
+            _ => return Err(Malformed),
+        };
+        if now < start || now == 0 || points.len() >= 32 {
+            return Err(Malformed);
+        }
+        points.push((text(name)?, start, now, value));
+    }
+    if points.is_empty() {
+        return Err(Malformed);
+    }
+    Ok(Metrics {
+        service,
+        process,
+        points,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Any {
     Text(String),

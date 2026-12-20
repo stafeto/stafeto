@@ -43,6 +43,7 @@ pub struct Config {
     pub collector: Option<Collector>,
     pub service: String,
     pub sample: u32,
+    pub metrics_seconds: Option<u32>,
 }
 
 impl Default for Config {
@@ -51,6 +52,7 @@ impl Default for Config {
             collector: None,
             service: String::from(DEFAULT_SERVICE),
             sample: DEFAULT_SAMPLE,
+            metrics_seconds: None,
         }
     }
 }
@@ -99,6 +101,18 @@ pub fn parse(text: &str) -> Result<Config, Error> {
             return Err(Error(number));
         };
         match key {
+            "metrics"
+                if config.metrics_seconds.is_none()
+                    && value.bytes().all(|c| c.is_ascii_digit()) =>
+            {
+                config.metrics_seconds = Some(
+                    value
+                        .parse()
+                        .ok()
+                        .filter(|n| (1..=3600).contains(n))
+                        .ok_or(Error(number))?,
+                );
+            }
             "collector" if !seen_collector => {
                 config.collector = Some(address(value).ok_or(Error(number))?);
                 seen_collector = true;
@@ -157,6 +171,9 @@ mod tests {
             ("collector 1.2.3.4:4318\ncollector 1.2.3.5:4318\n", 2),
             ("service has space\n", 1),
             ("service\n", 1),
+            ("metrics 0\n", 1),
+            ("metrics 3601\n", 1),
+            ("metrics 1\nmetrics 1\n", 2),
             ("sample 0\n", 1),
             ("sample 1000001\n", 1),
             ("sample -1\n", 1),

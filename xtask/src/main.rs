@@ -2978,7 +2978,7 @@ commands:
             once through a forwarded port, UDP goes both ways, `net-sock` runs
             its checks in the guest, a new `httpd` takes the same port; with
             `steps` the service counts its steps with real traffic (TCG only)
-  otel-live [breaks] run the live OpenTelemetry export (`traced`, #952) on QEMU:
+  otel-live [breaks|metrics] run the live OpenTelemetry export (`traced`, #952) on QEMU:
             the collector on the host gets nothing without /etc/otel.conf or
             with a wrong line, then the spans of the IPC calls of the guest
             with their serves as children, after a 503 twice; `breaks` runs

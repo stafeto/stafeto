@@ -23,6 +23,8 @@ bench = false
 # `break-ignore-config`: the program sends to 10.0.2.2:4318 whatever the file says.
 # `break-run-unbudgeted`: the program goes on when it has no budget.
 [features]
+metrics-probe = []
+break-stale-metrics = ["metrics-probe"]
 live-ring = ["dep:trace"]
 break-live-mark = ["live-ring"]
 break-drop-every-second = []

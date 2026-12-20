@@ -55,6 +55,14 @@ impl Sender {
 
     /// Refuse the incoming batch when full so the caller can count the loss.
     pub fn enqueue(&mut self, host: &str, body: &[u8], now_ms: u64) -> Result<(), Error> {
+        self.post("traces", host, body, now_ms)
+    }
+
+    pub fn metrics(&mut self, host: &str, body: &[u8], now_ms: u64) -> Result<(), Error> {
+        self.post("metrics", host, body, now_ms)
+    }
+
+    fn post(&mut self, path: &str, host: &str, body: &[u8], now_ms: u64) -> Result<(), Error> {
         if self.queue.len() >= self.limit {
             return Err(Error::Full);
         }
@@ -69,7 +77,7 @@ impl Sender {
         {
             return Err(Error::Host);
         }
-        let mut request = format!("POST /v1/traces HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/x-protobuf\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
+        let mut request = format!("POST /v1/{path} HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/x-protobuf\r\nContent-Length: {}\r\n\r\n", body.len()).into_bytes();
         request.extend_from_slice(body);
         self.queue.push_back(Batch {
             request,

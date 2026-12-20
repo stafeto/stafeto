@@ -73,6 +73,29 @@ pub struct Exporter {
 }
 
 impl Exporter {
+    pub fn metrics(
+        &mut self,
+        sender: &mut Sender,
+        now_ms: u64,
+        start: u64,
+        now: u64,
+        points: &[(&str, otlp::metrics::Measure)],
+    ) -> bool {
+        let Ok(n) = otlp::metrics::encode(
+            &mut self.buffer,
+            &self.service,
+            "traced",
+            start,
+            now,
+            points,
+        ) else {
+            return false;
+        };
+        sender
+            .metrics(&self.host, &self.buffer[..n], now_ms)
+            .is_ok()
+    }
+
     pub fn new(service: &str, host: String) -> Exporter {
         Exporter {
             service: String::from(service),
