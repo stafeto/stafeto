@@ -266,6 +266,29 @@ fn retry_keepalive_and_age_boundaries() {
 }
 
 #[test]
+fn static_agreement_is_cached_and_rejects_zero() {
+    let (mut a, mut b, mut rng) = pair();
+    let listener = Responder::new([2; 32]);
+    let msg = a.initiate(7, [1; 12], 0, &mut rng).unwrap();
+    b.private = Secret::new([19; 32]);
+    let (reply, _) = b
+        .complete(listener.identify(msg).unwrap(), 8, 0, &mut rng)
+        .unwrap();
+    a.finish(reply, 0).unwrap();
+    let mut bad = Peer::new([2; 32], [0; 32], [0; 32]);
+    assert!(matches!(
+        bad.initiate(9, [2; 12], 1, &mut rng),
+        Err(Error::Auth)
+    ));
+    bad.static_shared = Secret::new([0; 32]);
+    let mut state = Noise::start(&bad.public(), &a.public());
+    assert!(matches!(
+        state.mix_shared(&bad.static_shared),
+        Err(Error::Auth)
+    ));
+}
+
+#[test]
 fn lookup_is_bound_to_both_static_keys() {
     let (mut a, mut b, mut rng) = pair();
     let listener = Responder::new([2; 32]);

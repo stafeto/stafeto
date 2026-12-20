@@ -155,6 +155,9 @@ impl Noise {
     }
     fn dh(&mut self, private: &Key, public: &Key) -> Result<Secret, Error> {
         let shared = Secret::new(x25519(*private, *public));
+        self.mix_shared(&shared)
+    }
+    fn mix_shared(&mut self, shared: &Key) -> Result<Secret, Error> {
         if bool::from(shared.ct_eq(&[0; 32])) {
             return Err(Error::Auth);
         }
@@ -250,14 +253,13 @@ fn identify(
 ) -> Result<Initiation, Error> {
     authenticate(mac1, &message, 1)?;
     let remote_e: &Key = message[8..40].try_into().map_err(|_| Error::Format)?;
-    let mut state = Noise::start(local, remote_e);
-    let key = state.dh(private, remote_e)?;
     let mut transcript = Zeroizing::new(Transcript {
-        state,
+        state: Noise::start(local, remote_e),
         local: *local,
         message,
     });
     let Transcript { state, message, .. } = &mut *transcript;
+    let key = state.dh(private, remote_e)?;
     state.open(&key, &mut message[40..88])?;
     Ok(Initiation(transcript))
 }
@@ -268,6 +270,7 @@ pub struct Peer {
     public: Key,
     incoming_mac1: Key,
     outgoing_mac1: Key,
+    static_shared: Secret,
     remote: Key,
     psk: Secret,
     latest: [u8; 12],
@@ -363,6 +366,7 @@ impl Peer {
             public,
             incoming_mac1: hash(b"mac1----", &public),
             outgoing_mac1: hash(b"mac1----", &remote),
+            static_shared: Secret::new(x25519(private, remote)),
             remote,
             psk: Secret::new(psk),
             latest: [0; 12],
@@ -424,7 +428,7 @@ impl Peer {
         let key = state.dh(&ephemeral, &self.remote)?;
         msg[40..72].copy_from_slice(&self.public);
         state.seal(&key, &mut msg[40..88])?;
-        let key = state.dh(&self.private, &self.remote)?;
+        let key = state.mix_shared(&self.static_shared)?;
         msg[88..100].copy_from_slice(&timestamp);
         state.seal(&key, &mut msg[88..116])?;
         self.sign(&mut msg, now);
@@ -439,6 +443,8 @@ impl Peer {
     fn authenticate(&self, msg: &[u8], kind: u32) -> Result<(), Error> {
         authenticate(&self.incoming_mac1, msg, kind)
     }
+    /// Test and interoperability wrapper only. Whole-second input rounds
+    /// the admission interval up to one second. Services use identify and complete.
     pub fn respond(
         &mut self,
         msg: [u8; 148],
@@ -475,7 +481,7 @@ impl Peer {
             ..
         } = &mut *initiation.0;
         let remote_e: Key = msg[8..40].try_into().map_err(|_| Error::Format)?;
-        let key = state.dh(&self.private, &self.remote)?;
+        let key = state.mix_shared(&self.static_shared)?;
         state.open(&key, &mut msg[88..116])?;
         if msg[88..100] <= self.latest[..] {
             return Err(Error::Replay);
