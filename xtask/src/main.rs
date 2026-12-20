@@ -8631,6 +8631,14 @@ fn process_repeat_each(
 }
 
 fn posix_procs_repeat(machine: &qemu::Machine, count: usize) -> Result<(), String> {
+    let load = match std::env::var_os("STAFETO_PROCS_LOAD") {
+        None => 0,
+        Some(value) => value
+            .to_str()
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|&n| n <= 16)
+            .ok_or("STAFETO_PROCS_LOAD must be 0..16")?,
+    };
     relibc()?;
     // BusyBox is /bin/ls of the image's files (5c).
     run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
@@ -8660,7 +8668,9 @@ fn posix_procs_repeat(machine: &qemu::Machine, count: usize) -> Result<(), Strin
     };
     process_repeat_each(count, |iteration| {
         let started = std::time::Instant::now();
-        let (outcome, ended) = match posix_procs_prebuilt(machine, &kernel, &image) {
+        let (outcome, ended) = match with_procs_load(load, || {
+            posix_procs_prebuilt(machine, &kernel, &image)
+        }) {
             Ok(result) => result,
             Err(error) => {
                 if let Some(directory) = &directory {
@@ -8691,6 +8701,30 @@ fn posix_procs_repeat(machine: &qemu::Machine, count: usize) -> Result<(), Strin
             outcome.status
         );
         verdict
+    })
+}
+
+// Scoped host contention for #979. Dropping the senders stops every
+// worker even if starting QEMU fails or the probe unwinds.
+fn with_procs_load<T>(count: usize, run: impl FnOnce() -> T) -> T {
+    if count == 0 {
+        return run();
+    }
+    std::thread::scope(|scope| {
+        let mut stops = Vec::new();
+        for _ in 0..count {
+            let (stop, receiver) = std::sync::mpsc::channel::<()>();
+            stops.push(stop);
+            scope.spawn(move || {
+                while receiver.try_recv() == Err(std::sync::mpsc::TryRecvError::Empty) {
+                    for _ in 0..1024 {
+                        std::hint::spin_loop();
+                    }
+                }
+            });
+        }
+        println!("posix-procs: {count} host load threads");
+        run()
     })
 }
 
@@ -8814,6 +8848,7 @@ fn posix_procs_verdict(outcome: &qemu::Outcome) -> Result<(), String> {
         "posix-procs: 40 forks of a parent with six threads",
         "posix-procs: a wait survives a park of a stop",
         "posix-procs: a park with a request pending blocks",
+        "posix-procs: a fork stops a thread that waits for the table of threads",
         // Pipes (5e): within a process and across fork.
         "posix-procs: pipes within a process and across fork",
         // The signals of the shell and setpgid of a child of fork (5e).
