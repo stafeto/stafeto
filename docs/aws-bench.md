@@ -18,6 +18,21 @@ cargo xtask aws bench --stafeto-ami <ami> [--linux-ami <ami>] [--type c6g.medium
 
 Check afterwards, as always: `cargo xtask aws sweep` lists nothing of the project but the public images and their snapshots.
 
+## File sizes (#761)
+
+Build one private image with `cargo xtask aws image --cost --llq --zc --txsum --session 7610`.
+Run `cargo xtask aws bench --stafeto-ami <ami> --sizes 1k,10k,256k --linux-mtu 9001 --session 7611`.
+Repeat with `--datafs --session 7612`. Each size gets a fresh pair and client, port 8080,
+staggered connections and its own half-rate calibration. The first arm reads the system image
+under `/etc/nginx/bench`. The second copies the selected file to `/data/bench` before serving.
+Linux fetches the same bytes into its nginx tree. The client checks the response length, the
+expected SHA-256 and equality across servers before measuring. This measures warmed paths.
+
+Read `bench/bench.md` and `bench/bench.json` under `target/aws/<session>-<arm>-<KiB>/`
+(arm 1 for the image, 2 for datafs). Compare p50 and p99 within each pair, with its recorded
+rate, errors and allowance counters. At 40 minutes per pair the six sessions cost about
+0.50 USD at the estimates below, plus image storage. Check `cargo xtask aws sweep` after use.
+
 ## The cost of an answer by process
 
 `cargo xtask aws image --cost` builds a private image of the measurement of where the CPU time of an answer goes: init has its feature `cost` and the network service its feature `profile` (neither is in any other image). Init prints every 10 s, on the console, `init: cost at <ns> hz <Hz>`, then for each running record `init: cost <name> <ticks> <ticks in the kernel>` (the process's time from `object_info` PROCESS_TIME, since the process started) and `init: cost cpu<k> <since start> <idle> <kernel entries>` for each CPU, all in ticks of the counter. The network service adds `net: cost f <Hz> <frames rx> <frames tx>` (the wire's own counts), `net: cost s <passes of the switch> <their ticks> <the longest>` (the time of one pass of the ENA switch, the number W0 of the plan of the VPN), and `net: cost ts|tk <ran> <in the kernel>` for the switch thread and the stack thread, and `ena: stats` (the interrupts) comes every 10 s for good. A reader subtracts two reports. `bench` writes the console of the stafeto server to `stafeto-console-<n>.log` every five minutes and at the end (the console keeps its last 64 KiB, which a run of two rounds fits). The cost of the feature on the normal path is none: a build without it has no timer and no line.
