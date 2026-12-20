@@ -163,6 +163,22 @@ seconds for opening, 7200 after SYN-ACK and 120 from the first FIN or RST.
 These are translation lifetimes. The endpoints enforce TCP sequence space.
 The switch routes ICMP echo to its own stack.
 
+The standalone `wgd::nat::Nat` interface takes IPv4 packets starting at
+the IP header. `block` checks the assigned block and prefix. `send` takes
+the authenticated peer index, its assigned address and monotonic seconds.
+`reply` uses the same stable address table for the life of the block.
+The caller discards rejected packets. Echo requests use the block port
+as a translated identifier with a 30-second idle lifetime. Echo replies
+must match the remote IP and identifier. This path is host-only until
+the switch has an explicit identifier ownership and steering contract.
+The guest continues to admit TCP and UDP only.
+
+`cargo +nightly fuzz run wgd_nat -- -runs=100000 -max_len=1501` exercises
+raw parsing and checksum-corrected mutations, including reverse translation.
+For the 2026-08-21 nightly, set `RUSTFLAGS='--cfg no_zerocopy_allocator_api_1_100_0'`
+to use zerocopy's compatible allocation path. The host tests sweep all
+echo identifiers, every port of the top block and every block base.
+
 ### Scheduling and verification
 
 | Role | Level | CPU | Budget / period | Exhausted level |
