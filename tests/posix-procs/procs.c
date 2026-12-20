@@ -2784,6 +2784,7 @@ static int fork_park_defer(void) {
  * joiner is blocked on it. A watcher process ends the role when the fork
  * does not return in 10 s. */
 int stafeto_probe_thread_table_word(void);
+void stafeto_probe_fork_observe(void (*hook)(unsigned, unsigned));
 static unsigned table_blocked;
 static unsigned table_turn;
 static pthread_t table_target;
