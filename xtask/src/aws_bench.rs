@@ -164,7 +164,8 @@ def report(prefix, counts):
 
 
 gap = max((b - a for a, b in zip(kept, kept[1:])), default=0)
-print("count=%d" % len(kept))
+print("count=%d" % len(rows))
+print("counted=%d" % len(kept))
 print("bad=%d" % bad)
 report("", h)
 report("raw_", raw)
