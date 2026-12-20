@@ -102,6 +102,7 @@ cost = []
 # kernel's samples carry.
 pc-capture = ["cost"]
 timeline = ["dep:trace"]
+flight = ["timeline"]
 table-aws-qemu = []
 table-rtbench-vz = []
 table-rtbench-posix = []

@@ -940,6 +940,87 @@ pub fn tail() -> Result<(), String> {
     std::fs::write(target_dir().join("tail.pftrace"), file).map_err(|e| e.to_string())
 }
 
+/// The spinner outranks the victim while init remains able to run.
+pub fn flight() -> Result<(), String> {
+    const fn programs(broken: bool) -> [ImageProgram; 5] {
+        let features: &'static [&str] = if broken {
+            &["flight-spinner", "break-flight-empty"]
+        } else {
+            &["flight-spinner"]
+        };
+        [
+            (
+                "init",
+                "init",
+                INIT_STACK_SIZE,
+                &["table-pc-probe", "flight"],
+            ),
+            ("uart", "uart", UART_STACK_SIZE, &[]),
+            ("victim", "pc-capture", SVC_STACK_SIZE, features),
+            ("tl-load", "pc-capture", SVC_STACK_SIZE, features),
+            ("pc-probe", "pc-capture", SVC_STACK_SIZE, features),
+        ]
+    }
+    const GOOD: [ImageProgram; 5] = programs(false);
+    const BAD: [ImageProgram; 5] = programs(true);
+    const REQUEST: [ImageProgram; 4] = [
+        (
+            "init",
+            "init",
+            INIT_STACK_SIZE,
+            &["table-pc-probe", "timeline"],
+        ),
+        ("uart", "uart", UART_STACK_SIZE, &[]),
+        ("tl-load", "pc-capture", SVC_STACK_SIZE, &["flight-request"]),
+        (
+            "pc-probe",
+            "pc-capture",
+            SVC_STACK_SIZE,
+            &["flight-request"],
+        ),
+    ];
+    let kernel = build(Variant::StampsDetail)?;
+    for (name, programs, broken, manual) in [
+        ("boot-flight.img", GOOD.as_slice(), false, false),
+        ("boot-flight-empty.img", BAD.as_slice(), true, false),
+        ("boot-flight-request.img", REQUEST.as_slice(), false, true),
+    ] {
+        let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+        let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
+        let waited = run.expect_seen("flight done", Duration::from_secs(25));
+        let text = run.stop().lines.join("\n");
+        std::fs::write(target_dir().join(format!("{name}.log")), &text)
+            .map_err(|e| e.to_string())?;
+        waited?;
+        if !manual && !text.contains("victim missed its heartbeat while others held its CPUs") {
+            return Err("no watchdog starvation".into());
+        }
+        let record = crate::aws::records(&text)
+            .remove("timeline.tl")
+            .ok_or("missing flight dump");
+        if broken {
+            if record.is_ok() || text.contains("STAFETO-BEGIN timeline.tl") {
+                return Err("empty control emitted a dump".into());
+            }
+            println!("flight: missing dump caught");
+            continue;
+        }
+        let data = record?;
+        if manual {
+            crate::net_trace::perfetto::flight_request(&data)?;
+            println!("flight: probe request decoded");
+            continue;
+        }
+        let file = crate::net_trace::perfetto::flight_check(&data)?;
+        for (name, bytes) in [("flight.tl", data), ("flight.pftrace", file)] {
+            std::fs::write(target_dir().join(name), bytes).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 /// The writer and reader run in separate address spaces at level two.
 pub fn timeline() -> Result<(), String> {
     crate::net_probe::timeline_virtio()?;

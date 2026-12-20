@@ -43,6 +43,22 @@ use rt::{Handle, Stack, mmio, sys};
 /// Where the worker maps the objects of a program it loads, in init's
 /// space: a window only the loader uses (rt::loader::load).
 const LOADER_WINDOW: usize = 0x60_0000_0000;
+#[cfg(feature = "flight")]
+static FLIGHT_READY: AtomicBool = AtomicBool::new(false);
+
+/// The watchdog has already made its decision. Stop both sets of writers
+/// once; all ring reads, naming and console work belong to the reader.
+#[cfg(feature = "flight")]
+pub fn flight(resource: &Handle<Resource>) {
+    if !FLIGHT_READY.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    let cut = rt::time::now().saturating_add(rt::time::ns_to_ticks(100_000));
+    if sys::stamps_deadline(resource, cut).is_ok() {
+        // SAFETY: the worker published the pinned aligned gate mapping.
+        unsafe { &*(trace::timeline::GATE as *const AtomicU64) }.store(cut, Ordering::Release);
+    }
+}
 #[cfg(feature = "live-ring")]
 static LIVE_PAGE: AtomicU64 = AtomicU64::new(0);
 
@@ -482,7 +498,23 @@ fn start_data(
         {
             let raw = &OBJECTS[i];
             if raw.load(Ordering::Relaxed) == 0 {
-                raw.store(sys::mem_create(size)?.into_raw().0, Ordering::Relaxed);
+                let object = sys::mem_create(size)?;
+                #[cfg(feature = "flight")]
+                if i == 1 {
+                    sys::mem_map(
+                        &view::<Process>(OWN),
+                        &object,
+                        0,
+                        size,
+                        trace::timeline::GATE,
+                        abi::Access::ReadWrite,
+                    )?;
+                    // SAFETY: freshly mapped gate, before sharing it.
+                    unsafe { &*(trace::timeline::GATE as *const AtomicU64) }
+                        .store(u64::MAX, Ordering::Release);
+                    FLIGHT_READY.store(true, Ordering::Release);
+                }
+                raw.store(object.into_raw().0, Ordering::Relaxed);
             }
             let memory = Handle::<Memory>::borrowed(abi::Handle(raw.load(Ordering::Relaxed)));
             let mut rights = Rights::MAP_READ | Rights::TRANSFER;

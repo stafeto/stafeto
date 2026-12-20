@@ -2859,6 +2859,7 @@ commands:
             driver, and each step of the service under term B
   tty-vz    the same checks over the Virtio console on Apple VZ
   profile LOG --elf NAME=PATH|--image-dir DIR [--process SERIAL=NAME] [--console FILE] [--unnamed NAME] [--top N] the flat profile (function, samples, percent) of a capture of the sampler of the program counter (LOG is the pcp lines of a console or the record of the capture program)
+  flight-recorder  watchdog capture, CPU attribution and missing-dump control
   trace-timeline  QEMU deadline capture, Perfetto conversion and early-cut control
   trace-tail      QEMU paced request capture with a forced long switch pass
   pc-capture   the capture program of the profile (aws bench --profile) on QEMU: the record of the fold goes out on the console in the framing aws bench reads and must read back with the hot function on top
@@ -3587,6 +3588,7 @@ fn main() {
         Some("profile") => pc_profile::profile(&args[1..]),
         Some("pc-profile") => pc_profile::probe(),
         Some("pc-capture") => pc_profile::capture(),
+        Some("flight-recorder") => pc_profile::flight(),
         Some("trace-timeline") => pc_profile::timeline(),
         Some("trace-tail") => pc_profile::tail(),
         Some("pc-breaks") => pc_profile::breaks(),

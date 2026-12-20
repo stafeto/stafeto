@@ -57,7 +57,9 @@ impl Writer<'_> {
     }
     fn event(&mut self, pair: [u64; 2], arm: u64, cut: u64) -> Option<()> {
         if pair[0] >= cut {
-            return None;
+            // A watchdog can be interrupted between sampling the counter
+            // and publishing its deadline. Exclude that suffix from TL4.
+            return cfg!(feature = "flight").then_some(());
         }
         if pair[0] >= arm {
             self.out[self.pos..self.pos + EVENT].copy_from_slice(&pack(pair, arm)?);
@@ -75,7 +77,7 @@ fn directory(parent: &Handle<Channel>, rows: &mut [u8]) -> Option<()> {
         let mut buffer = [0; abi::MESSAGE_MAX];
         let (next, entries) = serials::read_reply(reply.bytes(&mut buffer), false).ok()?;
         for entry in entries.iter().flatten() {
-            for row in rows.chunks_exact_mut(THREAD_ROW) {
+            for row in rows.as_chunks_mut::<THREAD_ROW>().0 {
                 if entry.serial != 0 && row[4..8] == entry.serial.to_le_bytes() {
                     row[8..].copy_from_slice(&entry.name);
                 }
@@ -103,7 +105,7 @@ fn assign_roles(streams: &Streams, events: &[u8], rows: &mut [u8], arm: u64, cut
                 continue;
             }
             let mut running = None;
-            for event in events.chunks_exact(EVENT) {
+            for event in events.as_chunks::<EVENT>().0 {
                 let mut bytes = [0; 8];
                 bytes[..6].copy_from_slice(&event[..6]);
                 let at = u64::from_le_bytes(bytes);
@@ -128,7 +130,7 @@ fn assign_roles(streams: &Streams, events: &[u8], rows: &mut [u8], arm: u64, cut
             }
         }
     }
-    for row in rows.chunks_exact_mut(THREAD_ROW) {
+    for row in rows.as_chunks_mut::<THREAD_ROW>().0 {
         let id = u16::from_le_bytes([row[0], row[1]]);
         if !row[8..].starts_with(b"net\0")
             && !(cfg!(feature = "check") && row[8..].starts_with(b"tl-load\0"))
@@ -167,7 +169,13 @@ fn capture(
     let mut seen = [0u64; 16];
     let mut w = Writer { out: buf, pos: 0 };
     for value in [
-        u64::from_le_bytes(if COMPACT { *b"STAFETL3" } else { *b"STAFETL2" }),
+        u64::from_le_bytes(if cfg!(feature = "flight") {
+            *b"STAFETL4"
+        } else if COMPACT {
+            *b"STAFETL3"
+        } else {
+            *b"STAFETL2"
+        }),
         time::frequency(),
         arm,
         cut,
@@ -209,7 +217,7 @@ fn capture(
                 }
                 for &pair in &batch[..b.count as usize] {
                     w.event(pair, arm, cut)?;
-                    if pair[0] >= arm
+                    if (arm..cut).contains(&pair[0])
                         && matches!(
                             (pair[1] >> 32) as u8,
                             abi::STAMP_RUN | abi::STAMP_READY | abi::STAMP_HOLDER
@@ -271,10 +279,17 @@ fn capture(
                 continue;
             }
             if w.pos - start >= THREAD_ROWS * THREAD_ROW {
+                if cfg!(feature = "flight") {
+                    break;
+                }
                 return None;
             }
             let id = (index * 64 + bit) as u16;
-            let serial = sys::thread_process(log, id).ok()?;
+            let serial = match sys::thread_process(log, id) {
+                Ok(serial) => serial,
+                Err(_) if cfg!(feature = "flight") => 0,
+                Err(_) => return None,
+            };
             w.word(u64::from(id) | (u64::from(serial) << 32));
             w.word(0);
             w.word(0);
@@ -295,6 +310,16 @@ fn capture(
 fn workload(s: &Sleeper, streams: &Streams, gate: &AtomicU64) -> Option<()> {
     streams.epoch.store(1, Release);
     let ring = &streams.rings[0];
+    if cfg!(feature = "flight-spinner") {
+        // Hold CPU 0 below the watchdog timer slot and above the victim.
+        s.sleep(300_000_000);
+        let end = time::now() + time::ns_to_ticks(600_000_000);
+        while time::now() < end {
+            core::hint::spin_loop();
+        }
+        s.sleep(10_000_000_000);
+        return Some(());
+    }
     if cfg!(feature = "tail-probe") {
         // Use the same producer clock, burst threshold and deadline as ENA.
         let burst = time::now();
@@ -368,6 +393,19 @@ pub(super) fn run() -> Option<()> {
     rt::console::set(start.take::<Resource>("console").ok()?);
     let log = start.take::<Resource>("log").ok();
     let sleeper = Sleeper::new()?;
+    #[cfg(feature = "flight-spinner")]
+    if proto_init::ServiceArgs::read(start.args()).ok()?.period_ns != 0 {
+        let service = sys::channel_create(59).ok()?;
+        let _registered = rt::service::register(&start.parent, &service).ok()?;
+        loop {
+            sys::send(
+                &start.parent,
+                &proto_init::Method::Heartbeat.header().bytes(),
+            )
+            .ok()?;
+            sleeper.sleep(100_000_000);
+        }
+    }
     for (name, at, len, write) in [
         ("tl-ring", AT, BYTES, log.is_none()),
         ("tl-gate", GATE, 4096, log.is_some()),
@@ -385,6 +423,50 @@ pub(super) fn run() -> Option<()> {
     let Some(log) = log else {
         return workload(&sleeper, streams, gate);
     };
+    if cfg!(feature = "flight") {
+        // A designated probe reader already has KSTATS and gate authority.
+        #[cfg(feature = "flight-request")]
+        {
+            gate.store(u64::MAX, Release);
+            // SAFETY: same probe-only end marker as the deadline test.
+            unsafe { &*((GATE + 8) as *const AtomicU64) }
+                .store(time::now() + time::frequency(), Release);
+            sleeper.sleep(150_000_000);
+            let cut = time::now() + time::ns_to_ticks(50_000_000);
+            sys::stamps_deadline(&log, cut).ok()?;
+            gate.store(cut, Release);
+        }
+        let cut = loop {
+            let cut = gate.load(Acquire);
+            if cut != u64::MAX && cut != 0 {
+                break cut;
+            }
+            sleeper.sleep(50_000_000);
+        };
+        while time::now() <= cut {
+            sleeper.sleep(1_000_000);
+        }
+        // SAFETY: the sole capture thread owns the two static buffers.
+        let work = unsafe { &mut *BUFFERS.0.get() };
+        let arm = cut.saturating_sub(time::ns_to_ticks(3_000_000_000));
+        let epoch = streams.epoch.load(Acquire);
+        let result = capture(&log, &start.parent, streams, arm, cut, &mut work.bytes);
+        sys::stamps_deadline(&log, u64::MAX).ok()?;
+        gate.store(u64::MAX, Release);
+        let n = result.or_else(|| {
+            rt::println!("flight: unstable snapshot");
+            None
+        })?;
+        if streams.epoch.load(Acquire) != epoch {
+            return None;
+        }
+        if !cfg!(feature = "break-flight-empty") {
+            let z = pcfold::gzip_stored(&work.bytes[..n], &mut work.gzip)?;
+            emit(&sleeper, &work.gzip[..z]);
+        }
+        rt::println!("flight done");
+        return Some(());
+    }
     gate.store(u64::MAX, Release);
     while streams.epoch.load(Acquire) == 0
         || ((!cfg!(feature = "check") || cfg!(feature = "tail-probe"))

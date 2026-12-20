@@ -26,13 +26,30 @@ pub const TABLE: &[Record] = &[super::normal::TABLE[0], PROBE];
 #[cfg(feature = "timeline")]
 pub const TABLE: &[Record] = &[
     super::normal::TABLE[0],
+    #[cfg(feature = "flight")]
     Record {
-        name: "tl-load",
+        name: "victim",
+        program: "victim",
+        kind: super::Kind::Service(crate::watch::Watch {
+            period_ns: 100_000_000,
+            deadline_ns: 500_000_000,
+        }),
+        priority: 30,
+        ceiling: 59,
+        log: false,
+        ..PROBE
+    },
+    Record {
+        name: if cfg!(feature = "flight") {
+            "spinner"
+        } else {
+            "tl-load"
+        },
         timeline: Some(super::TimelineRole::Writer),
         program: "tl-load",
         log: false,
-        priority: 2,
-        ceiling: 2,
+        priority: if cfg!(feature = "flight") { 55 } else { 2 },
+        ceiling: if cfg!(feature = "flight") { 55 } else { 2 },
         ..PROBE
     },
     Record {

@@ -418,7 +418,8 @@ type ThreadRows = BTreeMap<u32, (u32, String, Option<&'static str>)>;
 
 fn timeline_log(data: &[u8], ceiling: Option<f64>) -> Result<(String, ThreadRows), String> {
     let compact = data.starts_with(b"STAFETL3");
-    let named = compact || data.starts_with(b"STAFETL2");
+    let flight = data.starts_with(b"STAFETL4");
+    let named = compact || flight || data.starts_with(b"STAFETL2");
     let limit = if compact { TAIL_LIMIT } else { LIMIT };
     if data.len() < 80 || data.len() > limit || !(named || data.starts_with(b"STAFETL1")) {
         return Err("invalid timeline header".into());
@@ -435,7 +436,12 @@ fn timeline_log(data: &[u8], ceiling: Option<f64>) -> Result<(String, ThreadRows
     let mut rest = &body[8..];
     let mut next = || take(&mut rest, 8);
     let (hz, arm, cut, cpus, epoch) = (next()?, next()?, next()?, next()? as usize, next()?);
-    if !(1..=8).contains(&cpus) || (compact && cpus != 1) || hz == 0 || arm >= cut || epoch == 0 {
+    if !(1..=8).contains(&cpus)
+        || (compact && cpus != 1)
+        || hz == 0
+        || arm >= cut
+        || (!flight && epoch == 0)
+    {
         return Err("invalid timeline bounds".into());
     }
     let mut text = format!("tr timeline 0 0 0 {hz:x}\n");
@@ -536,6 +542,11 @@ fn timeline_log(data: &[u8], ceiling: Option<f64>) -> Result<(String, ThreadRows
     }
     let mut rows = ThreadRows::new();
     if named {
+        if flight {
+            while seen.len() > THREAD_ROWS {
+                seen.pop_last();
+            }
+        }
         if seen.len() > THREAD_ROWS || rest.len() != seen.len() * THREAD_ROW {
             return Err("incomplete timeline thread directory".into());
         }
@@ -576,7 +587,7 @@ fn timeline_log(data: &[u8], ceiling: Option<f64>) -> Result<(String, ThreadRows
             rows.insert(id, (serial, name.to_owned(), role));
         }
     }
-    if !rest.is_empty() || counts.contains(&0) {
+    if !rest.is_empty() || counts[1] == 0 || (!flight && counts[0] == 0) {
         return Err("incomplete timeline".into());
     }
     if let Some(rate) = ceiling {
@@ -596,6 +607,49 @@ pub(crate) fn timeline(data: &[u8], ceiling: f64) -> Result<Vec<u8>, String> {
     let mut trace = Trace::default();
     let text = trace.read_timeline("", data, Some(ceiling))?;
     trace.log("", &text)?;
+    Ok(trace.encode())
+}
+
+pub(crate) fn flight_request(data: &[u8]) -> Result<(), String> {
+    let mut trace = Trace::default();
+    let text = trace.read_timeline("", data, None)?;
+    trace.log("", &text)?;
+    if !data.starts_with(b"STAFETL4")
+        || !trace
+            .labels
+            .values()
+            .any(|s| s.starts_with("net: switch (tl-load thread "))
+    {
+        return Err("missing requested switch attribution".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn flight_check(data: &[u8]) -> Result<Vec<u8>, String> {
+    if !data.starts_with(b"STAFETL4") {
+        return Err("missing flight record".into());
+    }
+    let mut trace = Trace::default();
+    let text = trace.read_timeline("", data, None)?;
+    trace.log("", &text)?;
+    let cpu = trace
+        .tracks
+        .get(&("CPU 0".to_owned(), false))
+        .ok_or("missing CPU")?;
+    let mut held = 0;
+    let mut start = None;
+    for e in trace.events.iter().filter(|e| e.track == *cpu) {
+        if let Some(ns) = start.take() {
+            held += e.ns.saturating_sub(ns);
+        }
+        if e.name.starts_with("spinner thread ") && e.kind == Kind::Begin {
+            start = Some(e.ns);
+        }
+    }
+    if held < 100_000_000 {
+        return Err(format!("spinner held only {held} ns"));
+    }
+    println!("flight: spinner held CPU 0 for {held} ns in retained slices");
     Ok(trace.encode())
 }
 

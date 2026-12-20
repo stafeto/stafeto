@@ -2040,6 +2040,12 @@ impl Init {
                 let watch = self.entries[place].watch.as_mut();
                 let busy_before = watch.as_ref().map_or(0, |w| w.busy());
                 let expired = watch.map(|w| (w.expired_first_on(now, blocked, spare), w.busy()));
+                #[cfg(feature = "flight")]
+                if let Some(((action, _), busy)) = &expired
+                    && (*busy > busy_before || matches!(action, Action::Silent))
+                {
+                    crate::worker::flight(&self.resource);
+                }
                 if let Some((_, busy)) = expired
                     && busy > busy_before
                 {

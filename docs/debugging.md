@@ -379,6 +379,38 @@ images on the kernel with the stamps, to measure what the stamps cost.
 
 CPU slices show dispatch observations up to the next dispatch, interrupt entry or idle boundary. READY and RUN also identify threads. The kernel stamps give interrupt entries only; socket calls and epoll waits come from program stamps. Unpaired boundaries appear as instants. Counter tracks show ring totals and holder levels. Unknown point numbers stop the export. The separate `pcp` profile format uses `cargo xtask profile`.
 
+### Capture a watchdog incident
+
+`cargo xtask flight-recorder` boots a one-CPU `stamps-detail` guest.
+The victim beats at level 30. A level 55 spinner holds the CPU across
+its deadline. The watchdog timer at level 59 can still reach init.
+The probe requires a starvation report and at least 100 ms of closed
+CPU slices attributed to the spinner. A second image suppresses the
+dump. A third requests a cut directly and checks the switch role on
+the synthetic producer.
+
+Open `target/flight.pftrace` or replay with
+`cargo xtask net-trace perfetto target/flight.tl -o replay.pftrace`.
+RUN measures observed dispatch intervals. HOLDER reports IPC queue
+priority independently. A CPU-bound thread can have no HOLDER events.
+
+Opt in with `flight` on init and pc-capture, the timeline table roles
+and a stamps kernel. The first confirmed silence or starvation extension
+sets a counter deadline 100 us ahead and publishes the gate once. Init
+does no ring reads, compression or dump output. The level 2 reader polls
+every 50 ms and emits one `timeline.tl` console record when it can run.
+The `flight-request` probe reader can arm its own deadline with KSTATS.
+Use a single controller per image.
+
+`STAFETL4` uses the TL2 layout and permits an empty network stream.
+It retains at most three seconds within 28 KiB, split across CPUs and
+three network streams. The first 64 distinct scheduling thread numbers
+in ascending order get directory rows. Other threads remain numeric.
+Role attribution follows the single-CPU rule below. A masked watchdog
+timer can delay the trigger. Permanent starvation of the reader or a
+reset before it runs can prevent output. The reader restores recording
+after the snapshot. The automatic trigger stays disarmed until reboot.
+
 ### Capture a deadline on QEMU
 
 `cargo xtask trace-timeline` boots two clients at level 2 with the `stamps` kernel. One produces switch passes separated by timer waits. The other sets an exclusive counter deadline 250 ms ahead through `object_info(STAMPS)` with KSTATS and a gate page, then sleeps past the deadline. The producer has read access to the gate. The reader has read access to the rings. A second image closes the gate 60 ms early. Both images must show CPU and switch slices. Only the first may contain the final pass with RX count 4660. The producer also attempts a write after the deadline.
