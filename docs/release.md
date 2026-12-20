@@ -686,26 +686,35 @@ The published 0.8.0 manifest lacks both disks. Registration stops on a missing e
    <ami> --no-data-volume --end "<line>"` once too: the image then comes up with no data disk
    (`datafs: no disk`). Without `--try` the instance is terminated at the end of the command
    (`--stop` stops it and keeps its volume); a `--try` instance has a termination schedule at `expires`. Confirm termination with `sweep`.
-5. **Remove the test machines.** `cargo xtask aws clean --session <S> --keep-image` terminates the
+5. **Outgoing connections (manual in the sense that the operator reads the table).**
+   `cargo xtask aws outbound-check --ami <ami> --session <S>` boots the image as a try-out (t4g.small,
+   IMDSv2, no instance role), logs in over SSH and, after the boot, after a reboot and after a stop and a start, runs on the guest:
+   `getaddrinfo` (through curl's resolve step) and busybox `nslookup` for 24 real names of two to five labels
+   (an answer of `0.0.0.0`, a loopback address or the guest's own address fails), an HTTPS request to each of them with the
+   full certificate check (any HTTP status passes, since it proves DNS, TCP and TLS), the clock against the `Date` header of an HTTPS answer
+   (within 2 s; the try-out group lets only HTTPS and DNS out, so NTP is not tried) and `doas pkg update`.
+   It prints a table of PASS and FAIL lines (addresses and ids redacted), writes it to `target/aws/<S>/outbound-summary.txt`,
+   cleans the session with the image kept and exits with an error on any FAIL. A public image needs a clean table.
+6. **Remove the test machines.** `cargo xtask aws clean --session <S> --keep-image` terminates the
    instances and deletes the volumes, the key pair and the group, and keeps the image and its
    snapshots. Versioned resources stay protected during ordinary cleanup.
-6. **Make a private image public after owner approval.** Check that the account does not block public images
+7. **Make a private image public after owner approval.** Check that the account does not block public images
    (`aws ec2 get-image-block-public-access-state`; lifting a block is the owner's decision),
    then `aws ec2 modify-image-attribute --image-id <ami> --launch-permission
    "Add=[{Group=all}]"` (this command and the one before it were written from knowledge of the
    AWS CLI and not checked against its current documentation: read that first). The snapshots stay private: an image is launchable by anyone while its
    snapshots are the owner's.
-7. **Check from another account (manual; the tool has no second-account view).** With the
+8. **Check from another account (manual; the tool has no second-account view).** With the
    profile of a second account `aws ec2 describe-images --image-ids <ami>` in the same Region
    must answer with the image (name, `arm64`, `uefi`), and `aws ec2 run-instances --dry-run`
    with it must answer `DryRunOperation`. When no second account is at hand, say so in the
    report and read `aws ec2 describe-image-attribute --attribute launchPermission` of the owner
    account (`Group: all`); that shows the setting, and the view of a stranger stays unchecked.
-8. **Put the number into the notes (manual).** `docs/releases/<version>.md` gets the AMI (public,
+9. **Put the number into the notes (manual).** `docs/releases/<version>.md` gets the AMI (public,
    name, arm64, UEFI, Region) as in the notes of 0.6.1 on the `release-0.N` branch and on
    `main`, and the text of the GitHub release gets the same line. The first draft was written
    before the image existed, so edit the draft (`gh release edit`) before it is published.
-9. **Attach the disk image (manual).** Compress the root disk: `target/aws/<S>/disk.raw` when
+10. **Attach the disk image (manual).** Compress the root disk: `target/aws/<S>/disk.raw` when
    the session built it, or the file given to `aws image --disk FILE` (then the session
    directory holds no `disk.raw`). `xz -9 -k <disk>`, name it `stafeto-<version>-aws-disk.raw.xz`, write
    its SHA-256 beside it (`stafeto-<version>-aws-disk.raw.xz.sha256`) and upload both
