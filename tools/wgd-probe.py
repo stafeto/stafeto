@@ -42,11 +42,23 @@ def linux():
     app.connect(("203.0.113.1", 9000))
     challenge = os.urandom(32)
     app.send(challenge)
+    ping = socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP)
+    ping.connect(("203.0.113.1", 0))
+    request = struct.pack("!HHHH", 0x800, 0, 1234, 42) + challenge
+    ping.send(request[:2] + struct.pack("!H", checksum(request)) + request[4:])
     stream = None
     sent = False
     received = bytearray()
-    while True:
-        for ready in select.select([app, relay, sys.stdin], [], [], 20)[0]:
+    while app or ping:
+        readers = [relay, sys.stdin] + [s for s in (app, ping) if s]
+        for ready in select.select(readers, [], [], 20)[0]:
+            if ready == ping:
+                reply = ping.recv(256)[20:]
+                if reply[:2] != b"\0\0" or checksum(reply) or reply[4:] != request[4:]:
+                    raise RuntimeError("incorrect restored echo reply")
+                ping.close()
+                ping = None
+                continue
             if ready == app:
                 if stream is not None:
                     data = stream.recv(256)
@@ -54,8 +66,8 @@ def linux():
                         raise RuntimeError("premature TCP EOF")
                     received.extend(data)
                     if received == challenge[::-1]:
-                        print("ok", flush=True)
-                        return
+                        app.close()
+                        app = None
                     continue
                 if app.recv(256) != challenge[::-1]:
                     raise RuntimeError("incorrect echoed bytes")
@@ -75,6 +87,7 @@ def linux():
                 if stream and not sent and select.select([], [stream], [], 0.05)[1]:
                     stream.sendall(challenge)
                     sent = True
+    print("ok", flush=True)
 
 
 def checksum(data):
@@ -137,7 +150,7 @@ def probe():
                 if fd != link:
                     line = fd.readline().strip()
                     if line == b"ok" and echoed:
-                        print("wgd: Linux received the translated UDP and TCP replies")
+                        print("wgd: Linux received translated UDP, TCP and ICMP echo replies")
                         return
                     if not line:
                         raise RuntimeError("Linux peer ended")
@@ -151,14 +164,20 @@ def probe():
                             "--cap-add", "NET_ADMIN", "-v", f"{os.path.abspath(__file__)}:/probe.py:ro",
                             image, "python3", "/probe.py", "peer"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
                     continue
-                if frame[12:14] != b"\x08\x00" or frame[23] not in (6, 17):
+                if frame[12:14] != b"\x08\x00" or frame[23] not in (1, 6, 17):
                     continue
                 ip = frame[14:14+int.from_bytes(frame[16:18], "big")]
                 segment = ip[20:]
-                if ip[12:16] != SERVER or checksum(ip[:20]) or checksum(
-                    ip[12:20] + struct.pack("!HH", ip[9], len(segment)) + segment
-                ):
+                pseudo = b"" if ip[9] == 1 else ip[12:20] + struct.pack("!HH", ip[9], len(segment))
+                if ip[12:16] != SERVER or checksum(ip[:20]) or checksum(pseudo + segment):
                     raise RuntimeError("invalid translated IPv4 or transport checksum")
+                if ip[9] == 1:
+                    if (ip[16:20] != REMOTE or segment[:2] != b"\x08\0"
+                            or int.from_bytes(segment[4:6], "big") < 49152):
+                        raise RuntimeError("unexpected echo request")
+                    reply = bytes(4) + segment[4:]
+                    link.send(ipv4(REMOTE, 1, bytes(2) + struct.pack("!H", checksum(reply)) + reply[4:]))
+                    continue
                 sport, dport = struct.unpack("!HH", segment[:4])
                 if ip[9] == 6 and ip[16:20] == REMOTE and dport == 9001 and sport >= 49152:
                     reply = tcp_reply(segment)

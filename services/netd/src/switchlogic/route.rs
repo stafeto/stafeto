@@ -302,7 +302,7 @@ fn pick(t: &Tables, number: u8, hash: u64, min_fill: u32, flows: bool) -> Pick {
     let Some(g) = t.group(number).filter(|g| !g.draining) else {
         return Pick::NoLive;
     };
-    let limit = (t.flows.capacity() / 2) as u32;
+    let limit = t.flows.owner_limit();
     let live = |m: &&(u8, u32)| t.live(m.0, m.1);
     let fits = |m: &&(u8, u32)| {
         // An instance takes frames as numbers of buffers: no cells to run short of.
@@ -444,9 +444,29 @@ fn note(t: &mut Tables, i: usize, flags: u8, fin: u16) {
     }
 }
 
+/// N28: an echo identifier belongs to the same exclusive block as a UDP
+/// port. Groups and stack instances have no consumer echo authority.
+fn echo_owner(t: &Tables, part: &[u8], kind: u8) -> Option<u8> {
+    let [ty, 0, _, _, high, low, _, _, ..] = part else {
+        return None;
+    };
+    if *ty != kind {
+        return None;
+    }
+    let id = u16::from_be_bytes([*high, *low]);
+    let c = t.port(Proto::Udp, id).checked_sub(BLOCK_MARK)?;
+    let owner = t.consumers.get(usize::from(c))?.as_ref()?;
+    (owner.in_block(id) && !owner.ring.is_broken()).then_some(c)
+}
+
 /// An ICMP error goes to the owner of the flow or port the header it carries names.
 fn icmp(t: &mut Tables, ip: &Ip) -> Decision {
     let part = ip.part;
+    if !ip.options
+        && let Some(c) = echo_owner(t, part, 0)
+    {
+        return to(c, 0);
+    }
     if part.len() < 8 + 20 + 8 || !matches!(part[0], 3 | 11) {
         return Decision::Stack;
     }
@@ -668,10 +688,13 @@ fn verdict(t: &mut Tables, c: u8, frame: &[u8], looped: bool) -> Verdict {
     if ip.src != t.own.ip || t.own.ip == [0; 4] {
         return refuse(Reason::SrcAddr);
     }
-    if ip.dst != t.own.ip && !unicast_elsewhere(t, ip.dst) {
+    // N31: enforce the destination policy on the switch's private copy,
+    // before flow admission. The EtherType gate above excludes all IPv6.
+    if ip.dst == [169, 254, 169, 254] || (ip.dst != t.own.ip && !unicast_elsewhere(t, ip.dst)) {
         return refuse(Reason::DstAddr);
     }
     let ok = match ip.proto {
+        IPV4_PROTO_ICMP if ip.dst != t.own.ip && echo_owner(t, ip.part, 8) == Some(c) => Ok(()),
         IPV4_PROTO_TCP if ip.part.len() >= 20 => tcp_tx(t, c, &ip),
         IPV4_PROTO_UDP if ip.part.len() >= 8 => udp_tx(t, c, &ip),
         IPV4_PROTO_TCP | IPV4_PROTO_UDP => Err(Reason::Ipv4),
@@ -787,6 +810,9 @@ fn tcp_tx(t: &mut Tables, c: u8, ip: &Ip) -> Result<(), Reason> {
         if !(syn && in_block && free) {
             return Err(Reason::Tcp);
         }
+        if !mine && owned >= t.flows.owner_limit() {
+            return Err(Reason::Flows);
+        }
         t.flows.reassign(i, c, generation, now, false);
         if !mine {
             t.consumers[usize::from(c)].as_mut().expect("there").flows += 1;
@@ -796,9 +822,7 @@ fn tcp_tx(t: &mut Tables, c: u8, ip: &Ip) -> Result<(), Reason> {
     if !(syn && in_block) {
         return Err(Reason::Tcp);
     }
-    if owned >= (t.flows.capacity() / 2) as u32
-        || t.flows.insert(&key, c, generation, now).is_none()
-    {
+    if owned >= t.flows.owner_limit() || t.flows.insert(&key, c, generation, now).is_none() {
         return Err(Reason::Flows);
     }
     t.consumers[usize::from(c)].as_mut().expect("there").flows += 1;
@@ -1001,6 +1025,98 @@ mod tests {
                 route(t, &spoofed, Source::Wire),
                 Decision::Drop(Why::Spoofed)
             );
+        });
+    }
+
+    #[test]
+    fn metadata_is_refused_before_flow_creation_on_every_wire_path() {
+        with(|t, _| {
+            let dst = (PEER_MAC, [169, 254, 169, 254]);
+            let tcp = ip_frame(ME, dst, 6, &tcp_part(BLOCK0, 80, SYN));
+            let udp = ip_frame(ME, dst, 17, &udp_part(BLOCK0, 80));
+            let echo = ip_frame(ME, dst, 1, &[8, 0, 0, 0, 192, 0, 0, 1]);
+            for frame in [&tcp, &udp, &echo] {
+                assert_eq!(check_tx(t, 0, frame), Verdict::Refuse(Reason::DstAddr));
+            }
+            for frame in [&tcp, &udp] {
+                assert_eq!(
+                    check_tx_head(t, 0, frame, frame.len(), frame.len()),
+                    Verdict::Refuse(Reason::DstAddr)
+                );
+            }
+            assert_eq!(
+                check_tso(t, 0, &tcp, tcp.len()),
+                Verdict::Refuse(Reason::DstAddr)
+            );
+            assert!(t.flows.is_empty());
+            let mut ipv6 = [0; 62];
+            ipv6[..6].copy_from_slice(&PEER_MAC);
+            ipv6[6..12].copy_from_slice(&OWN.mac);
+            ipv6[12..15].copy_from_slice(&[0x86, 0xdd, 0x60]);
+            ipv6[18..22].copy_from_slice(&[0, 8, 17, 64]);
+            ipv6[38..54]
+                .copy_from_slice(&[0xfd, 0, 0x0e, 0xc2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0x54]);
+            assert_eq!(check_tx(t, 0, &ipv6), Verdict::Refuse(Reason::Proto));
+            assert_eq!(check_tx(t, 0, &out_udp(BLOCK0, 80)), Verdict::Send);
+        });
+    }
+
+    #[test]
+    fn only_the_block_owner_can_send_echo_and_receive_replies() {
+        with(|t, _| {
+            for id in [BLOCK0, BLOCK0 + 511, BLOCK2, BLOCK2 + 511] {
+                let owner = if id < BLOCK2 { 0 } else { 2 };
+                let [hi, lo] = id.to_be_bytes();
+                let mut part = [8, 0, 0, 0, hi, lo, 0, 1];
+                let request = ip_frame(ME, THEM, 1, &part);
+                assert_eq!(check_tx(t, owner, &request), Verdict::Send);
+                assert_eq!(check_tx(t, 1, &request), Verdict::Refuse(Reason::Proto));
+                assert_eq!(
+                    route(t, &ip_frame(THEM, ME, 1, &part), Source::Wire),
+                    Decision::Stack
+                );
+                part[0] = 0;
+                assert_eq!(
+                    who(route(t, &ip_frame(THEM, ME, 1, &part), Source::Wire)),
+                    owner
+                );
+                assert_eq!(
+                    check_tx(t, owner, &ip_frame(ME, THEM, 1, &part)),
+                    Verdict::Refuse(Reason::Proto)
+                );
+                part[1] = 1;
+                assert_eq!(
+                    route(t, &ip_frame(THEM, ME, 1, &part), Source::Wire),
+                    Decision::Stack
+                );
+            }
+            t.detach(0);
+            for id in [BLOCK0, 0x5354, 8080, 65535] {
+                let [hi, lo] = id.to_be_bytes();
+                let reply = ip_frame(THEM, ME, 1, &[0, 0, 0, 0, hi, lo, 0, 1]);
+                assert_eq!(route(t, &reply, Source::Wire), Decision::Stack);
+            }
+            assert!(t.flows.is_empty());
+        });
+    }
+
+    #[test]
+    fn reassignment_cannot_exceed_the_consumer_limit() {
+        with_flows(64, |t, rigs| {
+            let stale = out_tcp(BLOCK2, 80, SYN);
+            assert_eq!(check_tx(t, 2, &stale), Verdict::Send);
+            t.detach(2);
+            assert!(t.attach(2, 2, rigs[2].ring(), BLOCK2));
+            for i in 1..=16 {
+                assert_eq!(check_tx(t, 2, &out_tcp(BLOCK2 + i, 80, SYN)), Verdict::Send);
+            }
+            assert_eq!(check_tx(t, 2, &stale), Verdict::Refuse(Reason::Flows));
+            assert_eq!(
+                check_tx(t, 2, &out_tcp(BLOCK2 + 1, 80, ACK_)),
+                Verdict::Send
+            );
+            assert_eq!(check_tx(t, 0, &out_tcp(BLOCK0, 80, SYN)), Verdict::Send);
+            assert_eq!(t.consumers[2].as_ref().unwrap().flows, 16);
         });
     }
 
@@ -2081,7 +2197,11 @@ mod tests {
                     let ip = ipv4(&f).expect("only IPv4 and ARP leave");
                     assert!(!ip.fragment, "a fragment left");
                     assert_eq!(ip.src, OWN_IP, "a foreign source address");
-                    assert!(matches!(ip.proto, 6 | 17));
+                    assert_ne!(ip.dst, [169, 254, 169, 254]);
+                    assert!(
+                        matches!(ip.proto, 6 | 17)
+                            || (ip.proto == 1 && ip.part.starts_with(&[8, 0]))
+                    );
                     assert_eq!(v == Verdict::Hairpin, ip.dst == OWN_IP);
                     assert!(ip.dst == OWN_IP || unicast_elsewhere(t, ip.dst));
                 }
