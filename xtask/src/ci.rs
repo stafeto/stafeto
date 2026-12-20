@@ -507,6 +507,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("data-posix write", 36),
     ("data-posix cache-breaks", 95),
     ("data-fast", 76),
+    ("data-fast breaks", 60),
     ("data-atomic", 232),
     ("data-steps", 211),
     ("layer-probe steps", 96),
@@ -802,24 +803,16 @@ const TIMING: &[&str] = &[
     // The longest wait of a request of the network service in a flood, in microseconds of the
     // guest's time on TCG (four CPUs, so no `-icount`: the guest's time follows the host's).
     "fast-switch-saturate",
-    // The rate of the loop below the switch in the worst window of 10 ms; the speeds and the
-    // time ratios of the disk of the data service.
+    // The rate of the loop below the switch in the worst window of 10 ms.
     "fast-switch-share",
-    "data-fast",
     // Late frames and the longest composition against a bound in microseconds, on both screens.
     "frame-probe",
     "frame-probe 1024x768",
     // The console lines the kernel log loses on a slow host (stafeto/stafeto#455); runs in
     // `SOLO`.
     "nvme-persist steps",
-    // The deadline of 500 ms that init gives a service to stop, in the guest's time.
-    "nvme-persist stop-handlers",
-    "nvme-persist stop-handlers breaks",
     // The 99th percentile of 200 delays against the one of the wait, on steps of 1 to 2 ms.
     "window-poll",
-    // The median and the share of slow answers after a pause (the limits of time); the wake
-    // counters are checked first and fail the run at once (stafeto/stafeto#944).
-    "fast-nginx",
     // Only the outcomes "the kernel with its break was not caught" of the race window (#619);
     // the 4-CPU test init of the sound kernel is a fault when it fails.
     "smp 4 window",
@@ -986,7 +979,6 @@ const SLOWEST: &[(&str, u32)] = &[
     ("layer-load", 267),
     ("fast-switch-saturate", 58),
     ("fast-switch-share", 15),
-    ("data-fast", 84),
     ("frame-probe", 91),
     ("frame-probe 1024x768", 146),
     ("nvme-persist steps", 62),
@@ -3395,14 +3387,10 @@ mod tests {
                 "layer-load",
                 "fast-switch-saturate",
                 "fast-switch-share",
-                "data-fast",
                 "frame-probe",
                 "frame-probe 1024x768",
                 "nvme-persist steps",
-                "nvme-persist stop-handlers",
-                "nvme-persist stop-handlers breaks",
                 "window-poll",
-                "fast-nginx",
                 "smp 4 window",
             ]
         );
@@ -3481,7 +3469,7 @@ mod tests {
                 second: Some(true),
             },
             Retry {
-                name: "data-fast".to_owned(),
+                name: "window-poll".to_owned(),
                 first: format!("{TIMING_MARK}over 3"),
                 second: Some(false),
             },
@@ -3490,14 +3478,14 @@ mod tests {
             retry_annotations("guests-2", &retries),
             [
                 "::warning title=ci guests-2: TIMING-RETRY::frame-probe: TIMING: late 2",
-                "::warning title=ci guests-2: TIMING-RETRY::data-fast: TIMING: over 3"
+                "::warning title=ci guests-2: TIMING-RETRY::window-poll: TIMING: over 3"
             ]
         );
         let quarantined = ["fast-switch".to_owned()];
         assert_eq!(
             retry_summary(&retries, &quarantined),
             [
-                "retries: 2 (frame-probe, data-fast)",
+                "retries: 2 (frame-probe, window-poll)",
                 "quarantined: 1 (fast-switch)"
             ]
         );
@@ -3681,7 +3669,7 @@ mod tests {
                         "frame-probe" | "lvgl-probe" if count == 1 => {
                             Err(format!("{TIMING_MARK}late 2"))
                         }
-                        "data-fast" => Err(format!("{TIMING_MARK}ratio over")),
+                        "window-poll" => Err(format!("{TIMING_MARK}ratio over")),
                         "posix-lock-pages" => Err("no line \"ended\"".to_owned()),
                         "fast-switch-share" | "fast-switch-saturate" => {
                             Err(format!("{TIMING_MARK}rate {count}"))
@@ -3775,7 +3763,7 @@ mod tests {
             "frame-probe",
             "lvgl-probe",
             "fast-switch-saturate",
-            "data-fast",
+            "window-poll",
         ] {
             let job = fake_jobs(&names(&[name])).pop().unwrap();
             let (_, run) = guarded(job, false, None, &shared, env(plenty)).into_parts();

@@ -748,6 +748,7 @@ impl Datafs {
     }
 
     /// The service stops: nothing waits for a job any more.
+    #[cfg_attr(feature = "break-datafs-stop-ignored", allow(dead_code))]
     fn refuse_waiting(&mut self) {
         let code = Status::Kernel(abi::Error::BadState).code().to_le_bytes();
         while let Some(waiting) = self.waiting.pop() {
@@ -931,8 +932,12 @@ impl Service<0> for Datafs {
         // the stop handlers (xtask nvme-persist stop-handlers breaks) must catch it.
         #[cfg(feature = "break-datafs-stop")]
         sys::process_exit(0);
+        // The other break image never answers the notice: init waits for its deadline and kills the
+        // service (the probe of the stop handlers judges that wait by the instruction count).
+        #[cfg(feature = "break-datafs-stop-ignored")]
+        return;
         // The time first: the worker reads it as soon as it sees the flag.
-        #[cfg(not(feature = "break-datafs-stop"))]
+        #[cfg(not(any(feature = "break-datafs-stop", feature = "break-datafs-stop-ignored")))]
         {
             if STOPPING.load(Acquire) {
                 return;

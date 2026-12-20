@@ -50,6 +50,8 @@ probe-pred-check = ["datafs/pred-check"]
 probe-pred-map-off = ["datafs/pred-map-off"]
 # The stop handler exits at once (the probe of the stop handlers must catch it).
 break-datafs-stop = []
+# The stop handler does nothing: init kills the service at its deadline (`nvme-persist stop-handlers breaks`).
+break-datafs-stop-ignored = []
 # The deliberate breaks of the probes of the service (`STAFETO_DATA_POSIX_BREAK`, `cargo xtask
 # data-posix atomic`): the features of lib/datafs that the probes of the layer must catch, and
 # `break-datafs-cell-kept`: a cell stays mapped in the service after its job.
@@ -62,6 +64,8 @@ break-datafs-append-end = ["datafs/break-datafs-append-end"]
 break-datafs-layers-visible = ["datafs/break-datafs-layers-visible"]
 break-datafs-files-24 = ["datafs/break-datafs-files-24"]
 break-datafs-cell-kept = []
+# A flush of the disk after every 16th write (`cargo xtask data-posix fast-break`: the count of flushes catches it).
+break-datafs-flush-each = []
 # The gate of the reads of a step (`cargo xtask layer-steps`, `data-probe`) must catch them: see
 # lib/datafs.
 break-datafs-step-uncapped = ["datafs/break-datafs-step-uncapped"]

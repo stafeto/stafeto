@@ -21,10 +21,11 @@
 //!    through the service (the path is the fast one);
 //! 4. HTTPS through Q: TLS 1.3 with HTTP/2 and HTTP/1.1, 100 streams of one
 //!    connection, 256 KiB over HTTP/2;
-//! 5. a connection that waits 60 ms before each of 30 requests: the median
-//!    of the answer times is at most 4 ms and at most one answer in ten takes
-//!    over 5 ms (limits of time: a failure carries `TIMING_MARK` and runs again
-//!    once), and the wake counters show the loop waking on the device's interrupt;
+//! 5. a connection that waits 60 ms before each of 30 requests: the wake counters
+//!    show the loop waking on the device's interrupt, at least one wake by the
+//!    bell for each answer and no more than a quarter of the wakes with a frame
+//!    in the ring ended by the deadline (counts: the verdict has no limit of time;
+//!    the times of the answers are printed with the host's load);
 //! 6. `kill -HUP` of the master under four connections without pauses and a
 //!    new request every 50 ms: the old worker ends within 2 s, the new one
 //!    gets the device, the requests that fail do so inside one short window
@@ -60,7 +61,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::ci::TIMING_MARK;
 use crate::fast_probe::{expect_all, steps_verdict};
 use crate::nginx_probe::{
     Connection, Tls, first_page, nginx_processes, noise, pages, same, tls_streams, tls_versions,
@@ -142,32 +142,11 @@ const WIDE: usize = 100;
 const CONNECTIONS: usize = 16;
 const WAKE_REQUESTS: usize = 30;
 const WAKE_PAUSE: Duration = Duration::from_millis(60);
-/// The answers after pauses took 0.7 to 3.8 ms on TCG (the median 1.1 to
-/// 3.2 ms from run to run, with the load of the host). A loop that does not
-/// wake on the device's interrupt answers after the next tick of the stack
-/// (10 ms): in the run that took the interrupt away the median was 2.4 to
-/// 3.7 ms and one answer in five took over 5 ms, so the verdict has both: the
-/// median, and the share of the answers over 5 ms. The limits are checks of time: the same run on
-/// a loaded host gives a median of 2.8 to 3.6 ms with 2 to 5 answers over 5 ms while the wake
-/// counters stay the same, so a failure of the limits is marked `TIMING_MARK` and `check_wakes`
-/// (run first) is the test of the wake.
-const WAKE_MEDIAN_MAX: Duration = Duration::from_millis(4);
-const WAKE_SLOW: Duration = Duration::from_millis(5);
-const WAKE_SLOW_SHARE_MAX: f64 = 0.10;
-/// The error of the limits on the times of the answers after a pause. The wake counters have
-/// passed `check_wakes` by then, so the message reports the numbers and the pace of the host.
-fn wake_slow_message(median: Duration, slow: f64) -> String {
-    format!(
-        "{}the answers after a pause were slow: median {} us (at most {} us), {:.0} % over {} us (at most {:.0} %); a loaded host gives this, a lost wake shows in the wake counters",
-        TIMING_MARK,
-        median.as_micros(),
-        WAKE_MEDIAN_MAX.as_micros(),
-        slow * 100.0,
-        WAKE_SLOW.as_micros(),
-        WAKE_SLOW_SHARE_MAX * 100.0
-    )
-}
-
+/// The answers after pauses took 0.7 to 3.8 ms on TCG, in one of two modes by run (the median 0.7
+/// to 0.9 ms or 2.8 to 3.6 ms, the host slowing the guest) with the same wake counters in both
+/// (stafeto/stafeto#944). A loop that does not wake on the device's interrupt answers after the next
+/// tick of the stack (10 ms) and its counters say so: the sleeps end by the deadline with a frame in
+/// the ring. The verdict is the counts of `check_wakes`; the times are printed and judge nothing.
 /// The old worker of a reload ends this soon.
 const OLD_WORKER_WITHIN: Duration = Duration::from_secs(2);
 /// The reload runs this long under load, and the last part of it must be
@@ -265,7 +244,7 @@ fn with_tls(base: &str) -> String {
         let text = crate::nginx_probe::replaced(
             base,
             "worker_shutdown_timeout 5s;\n",
-            "worker_shutdown_timeout 5s;\nenv STAFETO_FAST_STATS;\nenv STAFETO_FAST_WAKES;\nenv STAFETO_FAST_BREAK_NO_POKE;\nenv STAFETO_FAST_BREAK_NO_ROUND_POKE;\nenv STAFETO_FAST_FLUSH_EVERY;\nenv STAFETO_FAST_ROUND_US;\nenv STAFETO_FAST_BREAK_ROUND_IGNORED;\n",
+            "worker_shutdown_timeout 5s;\nenv STAFETO_FAST_STATS;\nenv STAFETO_FAST_WAKES;\nenv STAFETO_FAST_BREAK_NO_POKE;\nenv STAFETO_FAST_BREAK_NO_ROUND_POKE;\nenv STAFETO_FAST_BREAK_NO_IRQ;\nenv STAFETO_FAST_FLUSH_EVERY;\nenv STAFETO_FAST_ROUND_US;\nenv STAFETO_FAST_BREAK_ROUND_IGNORED;\n",
         );
         crate::nginx_probe::replaced(
             &text,
@@ -567,7 +546,7 @@ pub(crate) fn quit(run: &mut qemu::Run, tag: &str) -> Result<Duration, String> {
 
 /// Step 5: 30 requests on one connection with a pause before each; the
 /// median of the times from the request to the whole answer, and the share
-/// of those over `WAKE_SLOW`.
+/// of those over 5 ms (printed only).
 fn wake(address: SocketAddr) -> Result<(Duration, f64), String> {
     let mut c = Connection::open(address, READ_WITHIN)?;
     let mut times = Vec::new();
@@ -585,7 +564,10 @@ fn wake(address: SocketAddr) -> Result<(Duration, f64), String> {
         times.iter().map(|t| t.as_micros()).collect::<Vec<_>>(),
         crate::host_load().map_or_else(|| "unknown".to_owned(), |l| format!("{l:.2}"))
     );
-    let slow = times.iter().filter(|t| **t > WAKE_SLOW).count();
+    let slow = times
+        .iter()
+        .filter(|t| **t > Duration::from_millis(5))
+        .count();
     times.sort_unstable();
     Ok((times[times.len() / 2], slow as f64 / times.len() as f64))
 }
@@ -1091,6 +1073,13 @@ fn scenario(
         run.send("export STAFETO_FAST_BREAK_NO_ROUND_POKE=1")?;
         run.expect("# ", DIALOG_STEP)?;
     }
+    // The deliberate break of the interrupt: `STAFETO_FAST_BREAK_NO_IRQ=1` in the environment of the
+    // host keeps the device's interrupt closed in every sleep, so the answers after a pause wait for
+    // the deadline, and the wake counters of step 5 must fail on it.
+    if std::env::var_os("STAFETO_FAST_BREAK_NO_IRQ").is_some() {
+        run.send("export STAFETO_FAST_BREAK_NO_IRQ=1")?;
+        run.expect("# ", DIALOG_STEP)?;
+    }
     // The knobs of the round policy: the host's environment goes to the worker (the settings
     // name them with `env`).
     for (name, value) in policy_knobs() {
@@ -1168,24 +1157,22 @@ fn scenario(
         let before = wakes_line(run)?;
         let (median, slow) = wake(address)?;
         notes.push(format!(
-            "5: median answer after a pause of 60 ms {} us (at most {} us), {:.0} % over {} us (at most {:.0} %)",
+            "5: median answer after a pause of 60 ms {} us, {:.0} % over 5000 us (reported only)",
             median.as_micros(),
-            WAKE_MEDIAN_MAX.as_micros(),
-            slow * 100.0,
-            WAKE_SLOW.as_micros(),
-            WAKE_SLOW_SHARE_MAX * 100.0
+            slow * 100.0
         ));
-        // The counters judge the wake first: a lost wake is a fault of the code. The limits on
-        // the times judge the pace of the host.
+        // The counters judge the wake: a lost wake is a fault of the code.
         let wakes = wakes_line(run)?.since(&before);
         check_wakes(&wakes)?;
         notes.push(format!(
-            "5: {} sleeps of the worker during the pauses, {} ended by a notification, {} by the deadline ({} of those with a frame already in the ring, at most 1 %), {} by another descriptor",
-            wakes.sleeps, wakes.bell, wakes.deadline, wakes.deadline_found, wakes.other
+            "5: {} sleeps of the worker during the pauses, {} ended by a notification ({:.1} for each of {WAKE_REQUESTS} answers, at least {BELLS_PER_ANSWER_MIN}), {} by the deadline ({} of those with a frame already in the ring, at most 1 %), {} by another descriptor",
+            wakes.sleeps,
+            wakes.bell,
+            wakes.bell as f64 / WAKE_REQUESTS as f64,
+            wakes.deadline,
+            wakes.deadline_found,
+            wakes.other
         ));
-        if median > WAKE_MEDIAN_MAX || slow > WAKE_SLOW_SHARE_MAX {
-            return Err(wake_slow_message(median, slow));
-        }
         // 6.
         notes.push(format!("6: {}", reload(run, address)?));
         tls_streams(tls, "after the reload")?;
@@ -1582,13 +1569,16 @@ pub fn check_policy(
 /// out a lost wake-up and say nothing of a slow one. The sleeps seen must reach
 /// `WAKES_MIN`.
 const WAKES_MIN: u64 = 30;
+/// The sleeps of the loop that end by the notification of the device, for each answer after a
+/// pause: a run counts about two.
+const BELLS_PER_ANSWER_MIN: u64 = 1;
 const WAKES_ALLOWED: u64 = 2;
 /// The sleeps the layer counts before its poke does (the line is read between the two).
 const POKED_SLACK: u64 = 1;
 pub fn check_wakes(w: &Wakes) -> Result<(), String> {
     if w.sleeps < WAKES_MIN {
         return Err(format!(
-            "{TIMING_MARK}the worker slept {} times, wanted {WAKES_MIN}",
+            "the worker slept {} times, wanted {WAKES_MIN}",
             w.sleeps
         ));
     }
@@ -1605,7 +1595,7 @@ pub fn check_wakes(w: &Wakes) -> Result<(), String> {
     // answers do not wait for its timer. The pauses of step 5 carry answers, so rounds are seen.
     if w.rounds < WAKES_MIN {
         return Err(format!(
-            "{TIMING_MARK}{} rounds of the worker ended with frames in TX, wanted {WAKES_MIN}",
+            "{} rounds of the worker ended with frames in TX, wanted {WAKES_MIN}",
             w.rounds
         ));
     }
@@ -1613,6 +1603,15 @@ pub fn check_wakes(w: &Wakes) -> Result<(), String> {
         return Err(format!(
             "{} rounds with frames in TX and {} passes through the poke at the end of a round: the round ends without the poke",
             w.rounds, w.round_points
+        ));
+    }
+    // The wakes for each answer: every request after a pause ends a sleep on the interrupt of the
+    // device, at least once. A loop that waits for the deadline brings none (the break
+    // `STAFETO_FAST_BREAK_NO_IRQ` shows 0).
+    if w.bell < BELLS_PER_ANSWER_MIN * WAKE_REQUESTS as u64 {
+        return Err(format!(
+            "{} wakes by the notification of the device for {WAKE_REQUESTS} answers after a pause, wanted {BELLS_PER_ANSWER_MIN} for each: the interrupt did not wake the loop",
+            w.bell
         ));
     }
     let with_frames = w.bell + w.deadline_found;
@@ -1819,13 +1818,41 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_slow_answers_are_a_timing_failure_with_no_claim_of_a_lost_wake() {
-        let m = wake_slow_message(Duration::from_micros(3_100), 0.17);
-        assert!(m.starts_with(crate::ci::TIMING_MARK));
-        assert!(crate::ci::kind("fast-nginx") == crate::ci::Kind::Timing);
-        assert!(m.contains("median 3100 us (at most 4000 us), 17 % over 5000 us (at most 10 %)"));
-        assert!(m.contains("a loaded host gives this"));
-        assert!(!m.contains("does not wake"));
+    fn the_wake_is_judged_by_counts_and_never_by_the_time_of_an_answer() {
+        assert!(crate::ci::kind("fast-nginx") == crate::ci::Kind::Correct);
+        // A run of the loop that wakes on the interrupt: about two wakes by the bell for each of
+        // the 30 answers, a few by the deadline.
+        let good = Wakes {
+            sleeps: 64,
+            bell: 60,
+            deadline: 2,
+            other: 2,
+            deadline_found: 1,
+            poked: 64,
+            rounds: 62,
+            round_points: 62,
+        };
+        assert!(check_wakes(&good).is_ok());
+        // No wake by the bell for most answers: the interrupt is closed and the deadline ends the
+        // sleeps (the break `STAFETO_FAST_BREAK_NO_IRQ`).
+        let closed = Wakes {
+            bell: 3,
+            deadline: 40,
+            deadline_found: 21,
+            ..good
+        };
+        let e = check_wakes(&closed).unwrap_err();
+        assert!(!e.contains("TIMING"), "{e}");
+        assert!(e.contains("the interrupt did not wake the loop"), "{e}");
+        // One wake by the bell short of one for each answer, with no frame left to the deadline.
+        let short = Wakes {
+            bell: 29,
+            deadline: 35,
+            deadline_found: 0,
+            ..good
+        };
+        let e = check_wakes(&short).unwrap_err();
+        assert!(e.contains("29 wakes by the notification"), "{e}");
         // A lost wake is a correctness failure of its own message, with no timing mark.
         let lost = Wakes {
             sleeps: 100,
@@ -1838,8 +1865,11 @@ mod tests {
             round_points: 100,
         };
         let e = check_wakes(&lost).unwrap_err();
-        assert!(!e.contains(crate::ci::TIMING_MARK));
+        assert!(!e.contains("TIMING"));
         assert!(e.contains("the interrupt did not wake the loop"));
+        // Too few sleeps or rounds is a fault of the loop, whatever the pace of the host.
+        let few = Wakes { sleeps: 10, ..good };
+        assert!(!check_wakes(&few).unwrap_err().contains("TIMING"));
     }
 
     #[test]
@@ -1927,10 +1957,11 @@ mod tests {
         };
         assert!(check_wakes(&slow).is_err());
         assert!(check_wakes(&Wakes { bell: 30, ..slow }).is_ok());
-        // A small number of sleeps tolerates the allowance and no more.
+        // The bound on the share of the wakes with a frame in the ring: a third of the bells or
+        // fewer pass, more fail (the bells themselves are at least one for each answer).
         let few = |found| Wakes {
             sleeps: 100,
-            bell: 4,
+            bell: 30,
             deadline: 0,
             other: 0,
             deadline_found: found,
@@ -1938,8 +1969,8 @@ mod tests {
             rounds: 100,
             round_points: 100,
         };
-        assert!(check_wakes(&few(2)).is_ok());
-        assert!(check_wakes(&few(3)).is_err());
+        assert!(check_wakes(&few(10)).is_ok());
+        assert!(check_wakes(&few(11)).is_err());
         assert!(
             check_wakes(&Wakes {
                 sleeps: 5,

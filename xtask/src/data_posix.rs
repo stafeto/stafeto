@@ -14,7 +14,6 @@
 //! level as the worker of the data service, so a caller that retries with a yield lets the worker run.
 //! A caller at 31 on one CPU is not staged here.
 
-use crate::ci::TIMING_MARK;
 use crate::{
     BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, Variant, build, qemu, run_until,
     write_boot_image_files,
@@ -468,6 +467,7 @@ pub fn command(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
         Some("cache-breaks") if args.len() == 1 => cache_breaks(machine),
         Some("throughput") if args.len() == 1 => probe(Mode::Throughput, machine),
         Some("fast") if args.len() == 1 => probe(Mode::Fast, machine),
+        Some("fast-break") if args.len() == 1 => fast_break(machine),
         Some("atomic") if args.len() == 1 => probe(Mode::Atomic, machine),
         Some("steps") if args.len() == 1 => steps(machine),
         Some("steps-icount") if args.len() == 1 => steps_icount(machine),
@@ -639,6 +639,38 @@ pub fn cache_breaks(machine: &qemu::Machine) -> Result<(), String> {
     Ok(())
 }
 
+/// The deliberate breaks of the service that `data-fast` must catch by its counts, and the words of
+/// the error each one gets.
+pub const FAST_BREAKS: [(&str, &str); 1] = [("break-datafs-flush-each", "flushes of the disk")];
+
+/// `cargo xtask data-posix fast-break`: the fast probe on a service that flushes the disk after
+/// every 16th write. Its checks of data pass (the bytes are right); the verdict of the counts fails
+/// it, with no mark of time.
+pub fn fast_break(machine: &qemu::Machine) -> Result<(), String> {
+    for (feature, words) in FAST_BREAKS {
+        let (output, seconds) = boot_with(Mode::Fast, machine, Boot::default(), &[feature], None)?;
+        read_lines(&output.lines, Mode::Fast)?;
+        match fast_verdict(&output.lines) {
+            Err(e) if e.contains(words) && !e.contains("TIMING") => {
+                println!(
+                    "data-posix fast-break: {feature} is caught by the counts ({e}) in {seconds} s"
+                );
+            }
+            Err(e) => {
+                return Err(format!(
+                    "data-posix fast-break: {feature} failed with another error: {e}"
+                ));
+            }
+            Ok(_) => {
+                return Err(format!(
+                    "data-posix fast-break: {feature} was not caught by the counts"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// `data-steps`: the steps of the service under `-icount` on one CPU (`steps_icount`), then the CPU
 /// time of the worker's parts in real time on two CPUs, where the table gives the worker the budget
 /// `work` (`steps_budget`).
@@ -791,23 +823,17 @@ pub const FAST_WRITE_DISK_WRITES_MAX: u64 = FAST_BLOCKS + 64;
 pub const FAST_WRITE_DISK_READS_PER_BLOCK_MAX: f64 = 0.6;
 /// The reads of the disk for each block of 4 KiB of the file in the read, at most.
 pub const FAST_READS_PER_BLOCK_MAX: f64 = 2.05;
-/// The time of one disk operation in the write phase (reads and writes of the disk) is at most this
-/// many times the time of one in the read phase of the same run.
-pub const FAST_WRITE_OP_TIME_RATIO_MAX: f64 = 1.35;
-/// The speed of the big read against the control of 1,000 bytes read in the same round (the median
-/// of the 8 paired rounds): the lowest median measured standalone on the Mac and on the runners of
-/// GitHub, and the share of the lower of the two the check requires.
-pub const FAST_PAIRED_READ_RATIO_MAC: f64 = 2.39;
-/// The lowest median of 3 standalone runs on the Mac is 2.39 (2.45, 2.48, 2.39). On the runners
-/// 8 standalone runs gave 2.51 to 2.56 (probe.yml run 45883141202), and 3 runs of the whole guests-3
-/// group, with the other probes beside it, gave 2.52 to 2.55 (run 45883149960): the lowest group
-/// median stays 32 % above the bound 0.8 × 2.39 = 1.91.
-pub const FAST_PAIRED_READ_RATIO_RUNNER: f64 = 2.51;
-pub const FAST_READ_RATIO_SHARE: f64 = 0.8;
-/// The controls of 1,000 bytes (the old path) run at least this fast, in KiB/s: the speed of 0.6.0
-/// was 2,106 (write) and 1,352 (read) on 64 MiB.
-const FAST_CONTROL_KIB_MIN: u64 = 500;
-
+/// The flushes of the disk in the write phase: one for each MiB of the file at most (a run counts 7;
+/// a service that flushes after every write of a cell counts one for each of the 16,000 writes), and
+/// a few in the read phase (a run counts none). A flush is the cost the former bound on the time of
+/// one disk operation guarded.
+pub const FAST_WRITE_FLUSHES_MAX: u64 = 64;
+pub const FAST_READ_FLUSHES_MAX: u64 = 8;
+/// The jobs the service ran in a phase: one for each part of a call (a cell of 64 KiB), and a few more
+/// for the file's own calls (a run counts 1,030 in the write and 1,026 in the read for 1,024 parts).
+/// A service that splits a part in several jobs, or runs the control's calls as jobs of the window,
+/// shows more here, which the former bounds on the speed of the big read against the control guarded.
+pub const FAST_JOBS_SLACK: u64 = 32;
 /// The digits that follow the first `key` in `line`.
 fn number_after(line: &str, key: &str) -> Option<u64> {
     let rest = &line[line.find(key)? + key.len()..];
@@ -988,18 +1014,33 @@ struct DiskOps {
     write_reads: u64,
     write_writes: u64,
     read_reads: u64,
+    write_flushes: u64,
+    read_flushes: u64,
+    /// The jobs of the service in each phase (zero when the line carries none).
+    write_jobs: u64,
+    read_jobs: u64,
+}
+
+/// What a line `datafs: disk reads R writes W flushes F ... jobs J ...` says.
+#[derive(Clone, Copy)]
+struct DiskLine {
+    reads: u64,
+    writes: u64,
+    flushes: u64,
+    jobs: u64,
 }
 
 fn disk_ops(lines: &[String]) -> Result<DiskOps, String> {
     let pair = |l: &str| {
-        Some((
-            number_after(l, "datafs: disk reads ")?,
-            number_after(l, " writes ")?,
-        ))
+        Some(DiskLine {
+            reads: number_after(l, "datafs: disk reads ")?,
+            writes: number_after(l, " writes ")?,
+            flushes: number_after(l, " flushes ")?,
+            jobs: number_after(l, " jobs ")?,
+        })
     };
-    type Pair = Option<(u64, u64)>;
-    let (mut last, mut begin_write, mut begin_read, mut ended): (Pair, Pair, Pair, bool) =
-        (None, None, None, false);
+    let (mut last, mut begin_write, mut begin_read, mut ended) =
+        (None::<DiskLine>, None::<DiskLine>, None::<DiskLine>, false);
     for l in lines {
         if l.contains("posix-data: fast mark begin write") {
             begin_write = last;
@@ -1015,9 +1056,13 @@ fn disk_ops(lines: &[String]) -> Result<DiskOps, String> {
                 );
                 let back = || "data-fast: the counter of the disk went back".to_owned();
                 return Ok(DiskOps {
-                    write_reads: r0.0.checked_sub(w0.0).ok_or_else(back)?,
-                    write_writes: r0.1.checked_sub(w0.1).ok_or_else(back)?,
-                    read_reads: now.0.checked_sub(r0.0).ok_or_else(back)?,
+                    write_reads: r0.reads.checked_sub(w0.reads).ok_or_else(back)?,
+                    write_writes: r0.writes.checked_sub(w0.writes).ok_or_else(back)?,
+                    read_reads: now.reads.checked_sub(r0.reads).ok_or_else(back)?,
+                    write_flushes: r0.flushes.checked_sub(w0.flushes).ok_or_else(back)?,
+                    read_flushes: now.flushes.checked_sub(r0.flushes).ok_or_else(back)?,
+                    write_jobs: r0.jobs.checked_sub(w0.jobs).ok_or_else(back)?,
+                    read_jobs: now.jobs.checked_sub(r0.jobs).ok_or_else(back)?,
                 });
             }
             last = Some(now);
@@ -1059,20 +1104,26 @@ pub fn fast_verdict(lines: &[String]) -> Result<String, String> {
             ops.write_writes, ops.write_reads
         ));
     }
-    let write_ops = ops.write_reads + ops.write_writes;
-    let (write_op_us, read_op_us) = (
-        write.ms as f64 * 1000.0 / write_ops.max(1) as f64,
-        read.ms as f64 * 1000.0 / ops.read_reads.max(1) as f64,
-    );
-    let op_ratio = write_op_us / read_op_us;
-    if op_ratio > FAST_WRITE_OP_TIME_RATIO_MAX {
+    // The counts that stand for the time of an operation: a flush after every write of a cell and a
+    // part that runs as several jobs are what made a disk operation of the write phase slow, and
+    // both show here whatever the pace of the host.
+    if ops.write_flushes > FAST_WRITE_FLUSHES_MAX || ops.read_flushes > FAST_READ_FLUSHES_MAX {
         return Err(format!(
-            "{TIMING_MARK}data-fast: a disk operation of the write phase took {write_op_us:.1} us ({write_ops} in {} ms) and one of the read phase {read_op_us:.1} us ({} in {} ms), {op_ratio:.2} times, over {FAST_WRITE_OP_TIME_RATIO_MAX}",
-            write.ms, ops.read_reads, read.ms
+            "data-fast: the write made {} flushes of the disk (at most {FAST_WRITE_FLUSHES_MAX}) and the read {} (at most {FAST_READ_FLUSHES_MAX})",
+            ops.write_flushes, ops.read_flushes
+        ));
+    }
+    let jobs_max = parts + FAST_JOBS_SLACK;
+    if ops.write_jobs > jobs_max || ops.read_jobs > jobs_max {
+        return Err(format!(
+            "data-fast: the service ran {} jobs in the write and {} in the read for {parts} cell parts (at most {jobs_max})",
+            ops.write_jobs, ops.read_jobs
         ));
     }
     // The control of 4,096 bytes: a call of one part through a cell; of 1,000: the old path, by
-    // messages, at the speed of the release before.
+    // messages, at the speed of the release before. The speed of the fast path against the old one is
+    // the count of the parts: 1,024 jobs of 64 KiB for the 64 MiB, one message for each 1,000 bytes
+    // of the control, which the counts above and below hold fixed.
     let (w4, r4) = (
         phase(lines, "bs4096", "write")?,
         phase(lines, "bs4096", "read")?,
@@ -1097,50 +1148,42 @@ pub fn fast_verdict(lines: &[String]) -> Result<String, String> {
     if r4.last != 0 || r1.last != 0 {
         return Err("data-fast: a control read back other bytes than it wrote".into());
     }
-    for (what, kib) in [("write", w1.kib_s), ("read", r1.kib_s)] {
-        if kib < FAST_CONTROL_KIB_MIN {
-            return Err(format!(
-                "{TIMING_MARK}data-fast: the control of 1,000 bytes {what} ran at {kib} KiB/s, under {FAST_CONTROL_KIB_MIN}"
-            ));
-        }
-    }
-    let share =
-        FAST_READ_RATIO_SHARE * FAST_PAIRED_READ_RATIO_MAC.min(FAST_PAIRED_READ_RATIO_RUNNER);
+    // The times are reported and judged by nothing: the speeds of the phases, the time of a disk
+    // operation, and the medians of the paired rounds (`pairs`, when the probe printed them).
+    let (write_op_us, read_op_us) = (
+        write.ms as f64 * 1000.0 / (ops.write_reads + ops.write_writes).max(1) as f64,
+        read.ms as f64 * 1000.0 / ops.read_reads.max(1) as f64,
+    );
     let ratio = read.kib_s as f64 / r1.kib_s.max(1) as f64;
-    // The rounds: a write, a big read and a control read within a short span, so that the three see
-    // the same load of the host. The medians are judged.
-    let rounds = pairs(lines)?;
-    let write_per_block = 1.0 + ops.write_reads as f64 / FAST_BLOCKS as f64;
-    let read_ratios: Vec<f64> = rounds
-        .iter()
-        .map(|&(_, big, control)| (4096.0 / big.max(1) as f64) / (512.0 / control.max(1) as f64))
-        .collect();
-    let write_ratios: Vec<f64> = rounds
-        .iter()
-        .map(|&(write, big, _)| {
-            (write as f64 / (1024.0 * write_per_block)) / (big.max(1) as f64 / (1024.0 * per_block))
-        })
-        .collect();
-    let (read_median, write_median) = (median(read_ratios), median(write_ratios));
-    if read_median < share {
-        return Err(format!(
-            "{TIMING_MARK}data-fast: the paired read of 4 MiB ran {read_median:.2} times the control of 1,000 bytes (median of 8 rounds), under {share:.2} (the whole phase {ratio:.2} times)"
-        ));
-    }
-    if write_median > FAST_WRITE_OP_TIME_RATIO_MAX {
-        return Err(format!(
-            "{TIMING_MARK}data-fast: a disk operation of the paired write took {write_median:.2} times one of the paired read (median of 8 rounds), over {FAST_WRITE_OP_TIME_RATIO_MAX}"
-        ));
-    }
+    let paired = pairs(lines).map_or_else(
+        |_| "no paired rounds".to_owned(),
+        |rounds| {
+            let reads: Vec<f64> = rounds
+                .iter()
+                .map(|&(_, big, control)| {
+                    (4096.0 / big.max(1) as f64) / (512.0 / control.max(1) as f64)
+                })
+                .collect();
+            format!(
+                "paired median of {} rounds: read {:.2} times the control",
+                rounds.len(),
+                median(reads)
+            )
+        },
+    );
     Ok(format!(
-        "data-fast: write 64 MiB {} ms ({} KiB/s, Mac reference {FAST_WRITE_MS_REFERENCE}), read {} ms ({} KiB/s, Mac reference {FAST_READ_MS_REFERENCE}); the write made {} disk writes and {} reads ({write_op_us:.1} us an operation), the read {} reads = {per_block:.2} for each of {FAST_BLOCKS} blocks ({read_op_us:.1} us an operation, the write phase {op_ratio:.2} times, bound {FAST_WRITE_OP_TIME_RATIO_MAX}); the big read is {ratio:.2} times the control of 1,000 bytes over the whole phase; paired medians of 8 rounds: read {read_median:.2} times the control (bound {share:.2}), write {write_median:.2} times a read operation (bound {FAST_WRITE_OP_TIME_RATIO_MAX}); controls 4 MiB: bs 4096 write {} read {} KiB/s, bs 1000 write {} read {} KiB/s",
+        "data-fast: write 64 MiB {} ms ({} KiB/s, Mac reference {FAST_WRITE_MS_REFERENCE}), read {} ms ({} KiB/s, Mac reference {FAST_READ_MS_REFERENCE}), times are reported only; counts are judged: the write made {} disk writes, {} reads and {} flushes in {} jobs ({write_op_us:.1} us an operation), the read {} reads = {per_block:.2} for each of {FAST_BLOCKS} blocks, {} flushes and {} jobs ({read_op_us:.1} us an operation) for {parts} cell parts; the big read is {ratio:.2} times the control of 1,000 bytes over the whole phase; {paired}; controls 4 MiB: bs 4096 write {} read {} KiB/s, bs 1000 write {} read {} KiB/s",
         write.ms,
         write.kib_s,
         read.ms,
         read.kib_s,
         ops.write_writes,
         ops.write_reads,
+        ops.write_flushes,
+        ops.write_jobs,
         ops.read_reads,
+        ops.read_flushes,
+        ops.read_jobs,
         w4.kib_s,
         r4.kib_s,
         w1.kib_s,
@@ -1883,30 +1926,41 @@ mod tests {
     }
 
     /// The disk operations a good run of `data-fast` counts in its two phases.
+    #[derive(Clone, Copy)]
     struct Ops {
         write_reads: u64,
         write_writes: u64,
         read_reads: u64,
+        write_flushes: u64,
+        read_flushes: u64,
+        write_jobs: u64,
+        read_jobs: u64,
     }
 
     const GOOD_OPS: Ops = Ops {
         write_reads: 8_192,
         write_writes: 16_416,
         read_reads: 32_768,
+        write_flushes: 7,
+        read_flushes: 0,
+        write_jobs: 1_030,
+        read_jobs: 1_026,
     };
 
     /// The lines a good run of `data-fast` prints (the service's counters between the marks).
     fn fast_lines(write_ms: u64, read_ms: u64, ops: Ops, read_kib_s: u64) -> Vec<String> {
         lines(&[
-            "datafs: disk reads 100 writes 50 flushes 3",
+            "datafs: disk reads 100 writes 50 flushes 3 cache meta 1/1 data 0/0 calls 9 jobs 5 cpu-ns 1",
             "posix-data: fast mark begin write",
             &format!(
                 "posix-data: fast big write 64 MiB bs 1048576 in {write_ms} ms: 30000 KiB/s, 1024 cell parts, 0 inline parts, 64 calls"
             ),
             &format!(
-                "datafs: disk reads {} writes {} flushes 9",
+                "datafs: disk reads {} writes {} flushes {} cache meta 1/1 data 0/0 calls 9 jobs {} cpu-ns 1",
                 100 + ops.write_reads,
-                50 + ops.write_writes
+                50 + ops.write_writes,
+                3 + ops.write_flushes,
+                5 + ops.write_jobs
             ),
             "posix-data: fast mark begin read",
             &format!(
@@ -1914,9 +1968,11 @@ mod tests {
             ),
             "posix-data: fast mark end read",
             &format!(
-                "datafs: disk reads {} writes {} flushes 9",
+                "datafs: disk reads {} writes {} flushes {} cache meta 1/1 data 0/0 calls 9 jobs {} cpu-ns 1",
                 100 + ops.write_reads + ops.read_reads,
-                50 + ops.write_writes
+                50 + ops.write_writes,
+                3 + ops.write_flushes + ops.read_flushes,
+                5 + ops.write_jobs + ops.read_jobs
             ),
             "posix-data: fast bs4096 write 4 MiB bs 4096 in 900 ms: 4500 KiB/s, 1024 cell parts, 0 inline parts, 1024 calls",
             "posix-data: fast bs4096 read 4 MiB bs 4096 in 500 ms: 8000 KiB/s, 1024 cell parts, 0 inline parts, 0 mismatches",
@@ -1928,12 +1984,8 @@ mod tests {
         .collect()
     }
 
-    /// A round with the paired read ratio 3.0 and the paired write ratio 1.0 under `GOOD_OPS`.
+    /// A round of the paired check (reported only).
     const GOOD_PAIR: (u64, u64, u64) = (300_000, 400_000, 150_000);
-    /// A round with the paired read ratio 1.0 (the big read as slow as the control).
-    const SLOW_READ_PAIR: (u64, u64, u64) = (300_000, 400_000, 50_000);
-    /// A round with the paired write ratio 1.5.
-    const SLOW_WRITE_PAIR: (u64, u64, u64) = (450_000, 400_000, 150_000);
 
     /// The lines of the rounds of the paired check, and the line that ends it.
     fn pair_lines(rounds: &[(u64, u64, u64)]) -> Vec<String> {
@@ -1948,26 +2000,12 @@ mod tests {
         out
     }
 
-    /// The lines of a good run whose rounds are `rounds`.
-    fn with_pairs(rounds: &[(u64, u64, u64)]) -> Vec<String> {
-        let mut out = fast_lines(4200, 6000, GOOD_OPS, 10_900);
-        out.retain(|l| !l.contains("fast pair"));
-        out.extend(pair_lines(rounds));
-        out
-    }
-
-    /// `n` rounds of `bad` and the rest good.
-    fn mixed(n: usize, bad: (u64, u64, u64)) -> Vec<(u64, u64, u64)> {
-        (0..8)
-            .map(|i| if i < n { bad } else { GOOD_PAIR })
-            .collect()
-    }
-
     fn ops(write_reads: u64, write_writes: u64, read_reads: u64) -> Ops {
         Ops {
             write_reads,
             write_writes,
             read_reads,
+            ..GOOD_OPS
         }
     }
 
@@ -1979,17 +2017,24 @@ mod tests {
             "{report}"
         );
         // The edges: at the bound passes, one past fails.
-        let top = ops(
-            (FAST_WRITE_DISK_READS_PER_BLOCK_MAX * FAST_BLOCKS as f64) as u64,
-            FAST_WRITE_DISK_WRITES_MAX,
-            (FAST_READS_PER_BLOCK_MAX * FAST_BLOCKS as f64) as u64,
-        );
+        let top = Ops {
+            write_flushes: FAST_WRITE_FLUSHES_MAX,
+            read_flushes: FAST_READ_FLUSHES_MAX,
+            write_jobs: 1024 + FAST_JOBS_SLACK,
+            read_jobs: 1024 + FAST_JOBS_SLACK,
+            ..ops(
+                (FAST_WRITE_DISK_READS_PER_BLOCK_MAX * FAST_BLOCKS as f64) as u64,
+                FAST_WRITE_DISK_WRITES_MAX,
+                (FAST_READS_PER_BLOCK_MAX * FAST_BLOCKS as f64) as u64,
+            )
+        };
         assert!(fast_verdict(&fast_lines(8000, 8000, top, 10_900)).is_ok());
-        // The medians of the rounds: 3 slow rounds of 8 pass, a slow whole phase does not matter.
-        assert!(fast_verdict(&with_pairs(&mixed(3, SLOW_READ_PAIR))).is_ok());
-        assert!(fast_verdict(&with_pairs(&mixed(3, SLOW_WRITE_PAIR))).is_ok());
-        assert!(fast_verdict(&fast_lines(4200, 6000, GOOD_OPS, 3_000)).is_ok());
-        let top = || ops(8_192, 16_416, 32_768);
+        // The times judge nothing: a slow phase and a slow read pass with the same counts.
+        assert!(fast_verdict(&fast_lines(60_000, 90_000, GOOD_OPS, 700)).is_ok());
+        let mut slow_pairs = fast_lines(4200, 6000, GOOD_OPS, 10_900);
+        slow_pairs.retain(|l| !l.contains("fast pair"));
+        slow_pairs.extend(pair_lines(&[(900_000, 400_000, 50_000); 8]));
+        assert!(fast_verdict(&slow_pairs).is_ok());
         for (lines, what) in [
             (
                 fast_lines(4200, 6000, ops(9_831, 16_416, 32_768), 10_900),
@@ -2003,14 +2048,60 @@ mod tests {
                 fast_lines(4200, 6000, ops(8_192, 16_416, 33_600), 10_900),
                 "reads of the disk",
             ),
-            // The write phase slower for each operation than the read phase.
-            (fast_lines(11_000, 6000, top(), 10_900), "a disk operation"),
-            // The big read as slow as the old path in most rounds.
-            (with_pairs(&mixed(5, SLOW_READ_PAIR)), "times the control"),
-            (with_pairs(&mixed(5, SLOW_WRITE_PAIR)), "a disk operation"),
+            // A flush after every write of a cell (`break-datafs-flush-each`).
+            (
+                fast_lines(
+                    4200,
+                    6000,
+                    Ops {
+                        write_flushes: 16_416,
+                        ..GOOD_OPS
+                    },
+                    10_900,
+                ),
+                "flushes of the disk",
+            ),
+            (
+                fast_lines(
+                    4200,
+                    6000,
+                    Ops {
+                        read_flushes: FAST_READ_FLUSHES_MAX + 1,
+                        ..GOOD_OPS
+                    },
+                    10_900,
+                ),
+                "flushes of the disk",
+            ),
+            // A part that runs as several jobs.
+            (
+                fast_lines(
+                    4200,
+                    6000,
+                    Ops {
+                        write_jobs: 4_096,
+                        ..GOOD_OPS
+                    },
+                    10_900,
+                ),
+                "jobs in the write",
+            ),
+            (
+                fast_lines(
+                    4200,
+                    6000,
+                    Ops {
+                        read_jobs: 1024 + FAST_JOBS_SLACK + 1,
+                        ..GOOD_OPS
+                    },
+                    10_900,
+                ),
+                "jobs in the write",
+            ),
         ] {
             let error = fast_verdict(&lines).unwrap_err();
             assert!(error.contains(what), "{error}");
+            assert!(!error.contains("TIMING"), "{error}");
         }
     }
 
@@ -2023,13 +2114,10 @@ mod tests {
             lines.remove(gone);
             assert!(fast_verdict(&lines).is_err(), "line {gone}");
         }
-        // 7 pair lines are refused, and so are 9.
-        let mut seven = good.clone();
-        seven.retain(|l| !l.contains("fast pair 7 "));
-        assert!(fast_verdict(&seven).unwrap_err().contains("7 pair lines"));
-        let mut nine = good.clone();
-        nine.push("posix-data: fast pair 8 write 1 us big 1 us control 1 us".into());
-        assert!(fast_verdict(&nine).unwrap_err().contains("9 pair lines"));
+        // The rounds are reported, so a run with none still passes.
+        let mut none = good.clone();
+        none.retain(|l| !l.contains("fast pair"));
+        assert!(fast_verdict(&none).unwrap().contains("no paired rounds"));
         let mut before = good.clone();
         before.retain(|l| !l.contains("mark begin write"));
         assert!(
