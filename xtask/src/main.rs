@@ -2358,7 +2358,7 @@ impl Variant {
             Variant::StampsPcAddress => Some("break-pc-address"),
             Variant::StampsPcNoJitter => Some("break-pc-no-jitter"),
             Variant::StampsPcCatchUp => Some("break-pc-catch-up"),
-            Variant::TextBreak => Some("break-pc-text"),
+            Variant::TextBreak => Some("break-detail-text"),
             Variant::TestIcountStampsPc => Some("icount,stamps-pc"),
             Variant::TestIcountStampsPcEl0 => Some("icount,stamps-pc,el0-half"),
             Variant::TestStampsPc => Some("ktest,stamps-pc"),
