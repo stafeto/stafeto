@@ -327,6 +327,54 @@ Adding gated lines shifts panic locations. When stamps landed, `.text` matched b
 
 Run a cache-hit fixture with no device wait. Use driver fixtures for NVMe and ENA where QEMU lacks the target hardware; confirm actual completion and interrupt tracks in a separate hardware run.
 
+## Collector TLS 1.3 (#952, proposal)
+
+First evaluate an opt-in POSIX client using the image's existing
+OpenSSL build. Keep the current network session, entropy service and
+nonblocking socket. This avoids another process with access to trace
+data. A separate relay would need its own admission, memory quota and
+authenticated local channel. A rustls port needs a target crypto
+provider, entropy and time adapters and a size measurement of its own.
+The current exporter speaks plain HTTP. Keep the trusted relay until
+the following checks pass.
+
+* Require `ca /etc/otel-ca.pem` in `/etc/otel.conf` for the TLS image.
+  Use a root-owned, read-only file and directory, at most 16 KiB of PEM
+  anchors. Reject duplicate directives, malformed input and missing
+  anchors. Use only this trust store. Require a trusted wall clock,
+  chain and validity checks and an IP subject alternative name matching
+  the configured collector IPv4 address. Disable early data. Complete
+  verification before sending any HTTP bytes.
+* Keep one connection with one outstanding POST. Support partial I/O and
+  both TLS readiness directions under a single handshake deadline of
+  one second. Reuse only after consuming a complete, bounded HTTP reply
+  with explicit length. Close on framing errors, expiry or peer close.
+  Keep one resumable session in memory scoped to the endpoint and trust
+  configuration. Expire it by ticket lifetime or certificate expiry,
+  whichever comes first. Clear it on clock steps and trust changes.
+* Refuse export on verification failure. Clear cached state, close,
+  increment a counter and print one fixed diagnostic per configuration.
+  Never downgrade. Keep certificates, tickets, keys, body bytes and
+  library error strings out of the console. Apply the sender's existing
+  expiry, backoff and circuit breaker to transport failures.
+* `TRACED` has 1,024 pages (4 MiB), a 128 KiB stack, eight queued bodies
+  of up to 64 KiB and a 64 KiB encoder buffer. Measure the linked load
+  segments first. Include queue headers, merge storage, allocator
+  overhead, TLS context, one session, two record buffers and a peer
+  chain capped at 32 KiB in peak accounting. Reject a configuration
+  whose static footprint alone leaves insufficient working space.
+* Level 2 has 100 us every 10 ms, or 10 ms of CPU per second. A 1 ms
+  handshake would consume ten full replenishments before reader work.
+  This is a cost example. Measure full and resumed handshakes, steady
+  traffic and reconnect storms with the thread budget counters. Require
+  a bounded reconnect rate and account for lost stamps during handshakes.
+  Nonblocking I/O alone gives no CPU bound on certificate processing.
+
+Acceptance requires a local TLS collector decoding the expected OTLP
+body, zero HTTP bytes with a wrong issuer, wrong IP or expired leaf,
+and a test-only verification fault that makes the rejection test fail.
+Record peak memory and overruns on the target. No kernel change is planned.
+
 ## Delivery
 
 953.A and 953.B come first and can start together. Both use today's kernel event vocabulary independently of the new pairs. Apply the corresponding AWS acceptance rows before moving on.
