@@ -191,6 +191,13 @@ struct Setup {
     prep_b64: String,
     /// The connections of every load (`--connections`, 64 by default).
     connections: u32,
+    /// `--stagger`: the fixed-rate loads open one connection a millisecond. `h2load` gives each
+    /// connection of `--rps` its own timer whose period is at least 10 ms (`max(0.01, 1 / rps)`
+    /// in `connection_made`), so above 100 requests a second for each connection the requests
+    /// a connection owes come due together every 10 ms, and connections that open in the same
+    /// millisecond come due together. Opened 1 ms apart, the 64 timers fall on the ten
+    /// milliseconds of the period about evenly. Off by default: the method of every earlier run.
+    stagger: bool,
 }
 
 /// The user data of the client: waits for the servers, plans the rate from the two ceilings, and
@@ -209,7 +216,7 @@ fn client_script(
 exec 2>/dev/null
 O=/dev/console
 shutdown -h +@MINUTES@
-STAF=@STAFETO@; SPORT=@SPORT@; LIN=@LINUX@; P=@PATH@; ROUNDS=@ROUNDS@; SECS=@SECS@; CSECS=15; CONNS=@CONNS@; SHARE=@SHARE@
+STAF=@STAFETO@; SPORT=@SPORT@; LIN=@LINUX@; P=@PATH@; ROUNDS=@ROUNDS@; SECS=@SECS@; CSECS=15; CONNS=@CONNS@; SHARE=@SHARE@; STAGGER=@STAGGER@
 emit() { local n="$1"; { echo "STAFETO-BEGIN $n"; gzip -9 -c | base64 -w 160; echo "STAFETO-END $n"; } > $O; sleep 12; }
 S=/tmp/step.out
 fail() { { echo "$*"; [ -s $S ] && { echo "--- output of the step (last 40 lines)"; tail -n 40 $S; }; } | emit failed.txt; echo STAFETO-BENCH-FAILED > $O; sleep 3600; exit 1; }
@@ -260,7 +267,7 @@ ceiling() { h2load --h1 -c$CONNS -t1 -m1 -D $CSECS $(url $1) > /tmp/ceil.out 2>&
 RATE=$(awk -v a="$CA" -v b="$CB" -v s=$SHARE 'BEGIN {m = (a < b) ? a : b; printf "%d", int(m * s / 10000) * 100}')
 [ "$RATE" -gt 0 ] || { { echo "ceilings '$CA' '$CB'"; h2load --h1 -c$CONNS -t1 -m1 -n 100 $(url $STAF); } > $S 2>&1; fail "no rate: the ceilings are '$CA' and '$CB'"; }
 {
-  echo "rate=$RATE"; echo "seconds=$SECS"; echo "connections=$CONNS"; echo "share=$SHARE"
+  echo "rate=$RATE"; echo "seconds=$SECS"; echo "connections=$CONNS"; echo "share=$SHARE"; echo "stagger=$STAGGER"
   echo "ceiling_stafeto=$CA"; echo "ceiling_linux=$CB"
   echo "bytes=$(stat -c %s /tmp/page.stafeto)"; echo "sha256=$SA"
   echo "h2load=$(h2load --version | head -1)"; echo "client_kernel=$(uname -r)"
@@ -273,6 +280,7 @@ measure() {
   local sys=$1 host=$2 round=$3 per k c fin
   per=$(awk -v r=$RATE -v c=$CONNS 'BEGIN {printf "%.4f", r / c}')
   k=$(( (RATE + 999) / 1000 ))
+  [ "$STAGGER" = 1 ] && k=1
   h2load --h1 -c$CONNS -t1 -m1 -n $((RATE * 5)) --rps=$per $(url $host) > /dev/null 2>&1
   local i0 i1; i0=$(stat_of $host | busy_of); sleep 10; i1=$(stat_of $host | busy_of)
   local c0 c1; c0=$(stat_of $host | busy_of)
@@ -321,8 +329,9 @@ sleep 3600
     .replace("@STAFETO@", stafeto)
     .replace("@HALF@", if setup.half {
         r#"per=$(awk -v c=$CONNS 'BEGIN {printf "%.4f", @RATE@ / c}')
+k=$(((@RATE@ + 999) / 1000)); [ "$STAGGER" = 1 ] && k=1
 for server in "$STAF" "$LIN"; do
-  h2load --h1 -c$CONNS -t1 -m1 -n $((@RATE@ * 15)) --rps=$per -r $(((@RATE@ + 999) / 1000)) --rate-period=1ms --log-file=/tmp/half.$server.tsv $(url $server) > $S 2>&1 || fail 'half trace failed'
+  h2load --h1 -c$CONNS -t1 -m1 -n $((@RATE@ * 15)) --rps=$per -r $k --rate-period=1ms --log-file=/tmp/half.$server.tsv $(url $server) > $S 2>&1 || fail 'half trace failed'
   name=stafeto; [ "$server" = "$LIN" ] && name=linux
   python3 /root/summary.py /tmp/half.$server.tsv @RATE@ | emit half-$name.txt
 done
@@ -343,6 +352,7 @@ exit 0
     .replace("@SECS@", &setup.seconds.to_string())
     .replace("@MINUTES@", &minutes.to_string())
     .replace("@CONNS@", &setup.connections.to_string())
+    .replace("@STAGGER@", if setup.stagger { "1" } else { "0" })
     .replace("@SHARE@", &format!("{:.0}", OPEN_LOOP_SHARE * 100.0))
     .replace("@KEY@", key_b64)
     .replace("@SUMMARY@", SUMMARY_PY.trim_end())
@@ -1385,6 +1395,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         linux_mtu,
         prep_b64,
         connections,
+        stagger: args.iter().any(|a| a == "--stagger"),
     };
     let path = flag(args, "--path").unwrap_or_else(|| "/index.html".into());
     if !valid_path(&path) {
@@ -2030,6 +2041,7 @@ mod tests {
                 linux_mtu: None,
                 prep_b64: "cHJlcA==".into(),
                 connections: CONNECTIONS,
+                stagger: false,
             },
         );
         assert!(
@@ -2054,6 +2066,7 @@ mod tests {
                 linux_mtu: None,
                 prep_b64: String::new(),
                 connections: 64,
+                stagger: false,
             },
         );
         assert!(timed.contains("timeline prelude failed'\nsleep 2\nCA=$(ceiling $STAF)"));
@@ -2072,12 +2085,42 @@ mod tests {
                 linux_mtu: None,
                 prep_b64: String::new(),
                 connections: 64,
+                stagger: false,
             },
         );
         assert!(
             paced.contains("sleep 2\nper=$(awk -v c=$CONNS 'BEGIN {printf \"%.4f\", 36700 / c}'")
         );
         assert!(paced.contains("for server in \"$STAF\" \"$LIN\""));
+        // Without `--stagger` the connections of the fixed-rate loads open 37 a millisecond.
+        assert!(client.contains("STAGGER=0\n") && paced.contains("STAGGER=0\n"));
+        assert!(paced.contains("k=$(((36700 + 999) / 1000)); [ \"$STAGGER\" = 1 ] && k=1\n"));
+        assert!(paced.contains("--rps=$per -r $k --rate-period=1ms --log-file=/tmp/half."));
+        let staggered = client_script(
+            "a",
+            "b",
+            "/",
+            180,
+            "key",
+            &Setup {
+                stagger: true,
+                ..Setup {
+                    timeline: true,
+                    half: true,
+                    rounds: 1,
+                    seconds: 30,
+                    stafeto_port: 8080,
+                    linux_mtu: None,
+                    prep_b64: String::new(),
+                    connections: 64,
+                    stagger: false,
+                }
+            },
+        );
+        assert!(staggered.contains("STAGGER=1\n"));
+        assert!(
+            staggered.contains("  k=$(( (RATE + 999) / 1000 ))\n  [ \"$STAGGER\" = 1 ] && k=1\n")
+        );
         assert!(paced.contains("exit 0\nCA=$(ceiling $STAF)"));
         assert!(client.contains("echo 'S0VZ' | base64 -d"));
         assert!(
