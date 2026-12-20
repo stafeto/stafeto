@@ -126,17 +126,26 @@ for line in open(sys.argv[1]):
         rows.append((int(f[0]), int(f[1]), int(f[2])))
 rows.sort()
 # With `--stagger` the connections open one a millisecond, so the first 64 ms offer less than the
-# rate: the requests of the first SKIP_US microseconds stay out of every number, and out of the
-# choice of `t0` (the missing requests of the opening would otherwise show as a lag of 30 ms).
+# rate, and the connections end one after the other in the same way: the requests of the first
+# and of the last SKIP_US microseconds stay out of every number, and out of the choice of `t0`
+# (the missing requests of the opening would otherwise show as a lag of 30 ms).
 skip = int(os.environ.get("SKIP_US", "0"))
+first = rows[0][0] if rows else 0
+last = rows[-1][0] if rows else 0
+
+
+def inside(start):
+    return skip <= start - first <= last - first - skip
+
+
 step = 1e6 / rate if rate else 0
-t0 = min((r[0] - i * step for i, r in enumerate(rows) if r[0] - rows[0][0] >= skip), default=0)
+t0 = min((r[0] - i * step for i, r in enumerate(rows) if inside(r[0])), default=0)
 h = Counter()
 raw = Counter()
 bad = lagmax = 0
 kept = []
 for i, (start, code, took) in enumerate(rows):
-    if start - rows[0][0] < skip:
+    if not inside(start):
         continue
     kept.append(start)
     if not 200 <= code < 300:
