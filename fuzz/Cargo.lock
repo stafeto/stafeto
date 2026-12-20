@@ -369,6 +369,7 @@ dependencies = [
 name = "netd-fuzz"
 version = "0.0.0"
 dependencies = [
+ "blake2",
  "libfuzzer-sys",
  "netd",
  "proto-net",

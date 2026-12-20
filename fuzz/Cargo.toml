@@ -16,6 +16,7 @@ cargo-fuzz = true
 [dependencies]
 libfuzzer-sys = "0.4"
 wg = { path = "../lib/wg" }
+blake2 = { version = "0.10.6", default-features = false }
 rand_chacha = { version = "0.3", default-features = false }
 netd = { path = "../services/netd" }
 virtio-net = { path = "../lib/virtio-net" }
