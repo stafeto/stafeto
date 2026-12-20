@@ -71,3 +71,84 @@ External network and operator logs lie outside this boundary.
   handshake and responds to another. Both carry an ICMP request and response
   with a fresh nonzero PSK. This covers interoperability on loopback. It
   leaves roaming, sustained load and service integration for later stages.
+
+## W2: proposed service boundary
+
+Keep the tunnel outside `netd`. Only the switch owns the network device and
+its DMA mappings. Give `wgd` a private switch ring, a notification channel,
+the entropy service and a short-lived configuration input. No disk, layer
+management, general process control or device handles. Start with one worker
+and a dedicated probe image. Issue a new generation on restart. Stop on a
+broken ring, release the whole session and let init restart the service.
+
+### Two integration decisions
+
+* `ClockNow` in `kernel/src/syscall/time.rs` returns counter nanoseconds.
+  Use that scale for ages, buckets and translation deadlines. There is no
+  TAI64N epoch in that result. The separate `clock` service accepts a hardware
+  or boot anchor, can fall back to 2026-01-01 and supports calendar changes.
+  A responder can authenticate the initiator's encrypted timestamp and keep
+  the greatest accepted value per peer without a local epoch. Proposal: allow
+  only peer-initiated handshakes until a trusted boot anchor with explicit
+  validity is available. With such an anchor, advance by monotonic elapsed
+  time, encode the WireGuard timestamp and refuse rollback. Never treat the
+  fixed fallback as evidence of synchronization.
+* `services/netd/src/consumers.rs` requires a process identity on `PORT_HOLD`,
+  including high ports. The POSIX fast helper in `lib/posix-abi/src/net.rs`
+  requests TCP. A POSIX application also has a level ceiling of 31, and
+  init passes its budgets through adoption only with `trace`. Proposal: keep
+  a native service at the planned levels. Have init supply a dedicated
+  capability for one UDP 51820 hold, scoped to the configured service and
+  revoked on restart. Keep ordinary identity checks for every other session.
+  This needs approval of the authority and lifetime before implementation.
+
+### Ownership and admission
+
+Read the RAM configuration once, validate the complete file before attach,
+reject duplicate peer keys, addresses, malformed prefixes and excess records,
+then close it. Use a bounded table with exact inner IPv4 addresses. Give
+each peer pending, active and previous session slots, each with an independent
+local receiver index. Allocate collision-checked indices from seeded entropy.
+An initiation has no receiver index. Authenticate MAC1, enforce the global
+CPU and per-source token limits and challenge with cookies under load before
+doing expensive work. Decrypt the static identity once for peer lookup,
+then finish the authenticated exchange against the selected peer. Do not
+try a full handshake per configured peer. Dispatch subsequent packets by
+receiver index, requiring authentication before changing any endpoint.
+Promote a responder's pending slot only on authenticated transport. Retire
+the old previous slot on promotion and expire each slot by its own age.
+
+### Forwarding
+
+Attach and join the UDP group. Validate each ring entry and copy the frame
+to private storage. Reject fragments, IP options, bad lengths and invalid
+checksums. Accept only inner IPv4 TCP and UDP, with the peer's exact source.
+Deny link-local (including metadata), the configured VPC prefix, our own
+addresses, loopback, multicast, broadcast and unspecified destinations
+before allocating a translation. W3 requires a separate switch-level
+metadata restriction even if the tunnel service fails.
+
+Use the assigned 512-port block from ATTACH. Keep the peer, protocol, inner
+source port, remote address and remote port in each slot. Only an outbound
+initial SYN can create a TCP mapping. Reverse lookup requires the exact
+remote tuple and protocol. Decrement TTL, cap TCP MSS on SYN in both
+directions at 1,380 bytes for the 1,420-byte inner MTU, and update IPv4
+and transport checksums. Respect the switch's own TCP flow checks and block
+quarantine. Bound idle UDP, opening TCP, established TCP and closing TCP
+lifetimes separately. Reclaim expired slots with bounded work per pass;
+drop new flows when full. An integration probe should use a controlled UDP
+echo and TCP transfer. The switch routes ICMP echo to its own stack.
+
+### Scheduling proposal
+
+| Role | Level | CPU | Budget / period | Exhausted level |
+| --- | ---: | --- | --- | ---: |
+| wgd-data | 44 | worker CPU | 300 us / 1 ms | 1 |
+| wgd-shake | 36 | CPU 1 | 1 ms / 10 ms | 1 |
+| wgd-main | 33 | any | startup and timer dispatch only | n/a |
+
+Keep synchronous service calls off the ring path. The two budgeted roles
+need distinct rows and contracts for the VPN image in `xtask/src/rta.rs`.
+Include the switch and stack on their actual CPUs. A budget caps charged
+execution; it supplies no measured completion time. Check admission and
+response times on the actual init table before enabling this image.
