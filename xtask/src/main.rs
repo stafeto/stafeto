@@ -3967,7 +3967,7 @@ static BOOT_IMAGES: Mutex<Vec<(BootImageKey, PathBuf)>> = Mutex::new(Vec::new())
 /// init's table (`cargo xtask ena-breaks`): each is a feature of its crate that
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
-const ENA_BREAKS: [(&str, &str); 56] = [
+const ENA_BREAKS: [(&str, &str); 58] = [
     ("pci", "break-measure-console"),
     ("pci", "break-restore-command"),
     ("pci", "break-multifunction"),
@@ -3983,6 +3983,8 @@ const ENA_BREAKS: [(&str, &str); 56] = [
     ("netd", "break-zc-copies-body"),
     ("netd", "break-sum-uses-frame-len"),
     ("netd", "break-sum-big-refused"),
+    ("netd", "break-drop-tx-sum"),
+    ("netd", "break-drop-done-sum"),
     ("virtio-net", "break-port-sum-one-entry"),
     ("netd", "break-stack-sum-ignored"),
     ("netd", "break-zc-complete-any"),
@@ -4035,8 +4037,21 @@ fn ena_breaks() -> Result<(), String> {
     for (package, feature) in ENA_BREAKS {
         let mut broken = cargo();
         broken.args(["test", "--package", package, "--lib", "--features", feature]);
+        let reason = match feature {
+            "break-drop-tx-sum" => Some("TX_SUM lost"),
+            "break-drop-done-sum" => Some("DONE_SUM_OK mismatch"),
+            _ => None,
+        };
+        if reason.is_some() {
+            broken.arg("tx_sum_reaches_the_receiver_as_done_sum_ok");
+        }
         match broken.output() {
             Ok(o) if !o.status.success() => {
+                if let Some(reason) = reason
+                    && !String::from_utf8_lossy(&o.stdout).contains(reason)
+                {
+                    return Err(format!("{feature} failed without {reason}"));
+                }
                 println!("ena-breaks: {feature} is caught by the host tests of {package}");
             }
             Ok(_) => return Err(format!("{feature} passed the host tests of {package}")),
