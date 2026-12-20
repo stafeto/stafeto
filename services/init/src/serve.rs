@@ -57,7 +57,7 @@ use init::silent::{
 };
 use init::table::{self, MAX_RECORDS, Record, Restart};
 use init::waits::{self, Gate, Release, Standing, Step};
-use init::watch::{Action, Response, Watched};
+use init::watch::{self, Action, Response, Watched};
 use init::work::{Job, Jobs, WORKER_IDLE, worker_level};
 use proto_init::{
     Adoption, BUDGET_ASK, BUDGET_RELEASE, BUDGET_SHARES, BudgetAsk, BudgetRelease, BudgetSharesAsk,
@@ -371,10 +371,13 @@ fn read_cpus() -> ([CpuSleep; DIAG_CPUS], usize, Option<u64>) {
 }
 
 /// The time the CPUs of the mask `cpus` have slept in all, in ns, as the kernel counts it (`object_info`
-/// CPU); None when no CPU of the mask could be read. A mask of 0 counts every CPU that is up.
+/// CPU); None when no CPU of the mask could be read. The mask is cut to the CPUs that are up
+/// (`table::on_cpus`, as the placement of the instance does), and a mask of 0 counts every CPU
+/// that is up.
 fn slept_ns(cpus: u8) -> Option<u64> {
     let (sleep, up, _) = read_cpus();
-    let mask = if cpus == 0 { u8::MAX } else { cpus };
+    let up_mask = u8::try_from((1u32 << up.clamp(1, 8)) - 1).unwrap_or(u8::MAX);
+    let (mask, _) = table::on_cpus(cpus, up_mask);
     let mut read = false;
     let mut idle_us = 0u64;
     for (n, cpu) in sleep[..up].iter().enumerate() {
@@ -2032,9 +2035,8 @@ impl Init {
                 let blocked = !paused || self.loop_awaits_reply(place);
                 // The spare time of the record's CPUs: a confirmation period in which others
                 // took them judges no silence (watch::Watched::expired_on).
-                let spare = slept_ns(table::table()[place].cpus)
-                    .zip(self.ran_ns(place))
-                    .map(|(slept, ran)| slept.saturating_add(ran));
+                let spare =
+                    watch::spare_ns(slept_ns(table::table()[place].cpus), self.ran_ns(place));
                 let watch = self.entries[place].watch.as_mut();
                 let busy_before = watch.as_ref().map_or(0, |w| w.busy());
                 let expired = watch.map(|w| (w.expired_first_on(now, blocked, spare), w.busy()));
@@ -2064,13 +2066,13 @@ impl Init {
         }
     }
 
-    /// The time the thread of the instance at `place` has run, in ns; None when it cannot be read.
+    /// The time all threads of the instance at `place` have run, in ns (the kernel's sum for the
+    /// process, the threads that ended included); None when it cannot be read. The first thread
+    /// of a service may idle while another one beats (netd's first thread waits for ever), so
+    /// the time of one thread tells nothing of whether the service used the CPUs.
     fn ran_ns(&self, place: usize) -> Option<u64> {
-        let thread = self.entries[place]
-            .held
-            .running()
-            .and_then(|instance| instance.thread.as_ref())?;
-        let (ran, _) = sys::thread_ran_preempts(thread).ok()?;
+        let process = &self.entries[place].held.running()?.process;
+        let ran = sys::process_time(process).ok()?;
         Some(time::ticks_to_ns(ran))
     }
 

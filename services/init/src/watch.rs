@@ -11,16 +11,18 @@
 //! record's ceiling, so when that handling is late, whatever held the
 //! processor at or above the ceiling held the service for at least as
 //! long: the service gets the period again. The late re-arms are capped at
-//! `LATE_MAX`, so the silence of a service is found at the latest at its
-//! deadline plus (`LATE_MAX` + 1) periods plus the lateness of init's slot
-//! at the ceiling. Before its REGISTER an instance counts from its start.
+//! `LATE_MAX` and the busy re-arms below at one deadline of periods, so the silence of a service
+//! is found at the latest at
+//! deadline + (1 + `LATE_MAX`) periods + the lateness of init's slot at the ceiling + one
+//! deadline.
+//! Before its REGISTER an instance counts from its start.
 //!
 //! The timers belong to the CPU that armed them, so init's expiry can come on time on one CPU
 //! while the service, or the firing of its own heartbeat's timer, waits on a CPU that other work
 //! holds: the lateness of init's expiry then tells nothing. A second expiry after a confirmation
 //! period whose spare time was less than a quarter of it (`expired_on`: the sleep of the CPUs the
-//! record may run on, as the kernel counts it, plus the time the service's thread ran) gives the
-//! service the period again, as many times in a row as the deadline holds periods. A service that
+//! record may run on, as the kernel counts it, plus the time the threads of the service ran)
+//! gives the service the period again, as many times in a row as the deadline holds periods. A service that
 //! spins uses the time itself and is judged as before; one kept off its CPUs by others is found
 //! silent at the latest one deadline later than on a machine with time to spare. A slow host (TCG
 //! on a shared runner) is such a machine for whole seconds.
@@ -74,6 +76,14 @@ pub enum Image {
 pub const RESET_AFTER_NS: u64 = 30_000_000_000;
 #[cfg(feature = "never-policy-probe")]
 pub const RESET_AFTER_NS: u64 = 3_000_000_000;
+
+/// The spare time of a record's CPUs, in ns: the time they slept in all plus the time the
+/// service's threads ran (the whole process, as the kernel sums it: one thread may idle while
+/// another beats). None when either could not be read. Time of work below the record's level
+/// counts as taken: it triggers the excuse too, bounded by `busy_max`.
+pub fn spare_ns(slept: Option<u64>, ran: Option<u64>) -> Option<u64> {
+    slept.zip(ran).map(|(slept, ran)| slept.saturating_add(ran))
+}
 
 /// The share of the confirmation period, as a divisor, that has to be spare (the CPUs of the
 /// record slept, or the service ran) for a missed heartbeat to count as silence.
@@ -493,6 +503,30 @@ mod tests {
         assert_eq!(w.beat(130), 230);
         assert_eq!(w.busy(), 0);
         assert_eq!(w.late(), 0);
+    }
+
+    /// A service whose first thread idles for ever (netd's) and whose loop thread spins without
+    /// a heartbeat: the run time of the process counts, so the silence is judged on time. The
+    /// time of the first thread alone (the old reading) excused it.
+    #[test]
+    fn a_spinning_beating_thread_is_silent_while_the_first_thread_idles() {
+        // (first thread, beating thread) run time in ns at the first miss and 20 later.
+        let (first, beating) = ((0u64, 0u64), (0u64, 20u64));
+        let slept = Some(1000);
+        let process = |first: u64, beating: u64| Some(first + beating);
+        let mut w = WATCH.arm(0);
+        w.expired_on(100, true, spare_ns(slept, process(first.0, beating.0)));
+        assert_eq!(
+            w.expired_on(120, true, spare_ns(slept, process(first.1, beating.1))),
+            Action::Silent
+        );
+        // The first thread's time alone shows no spare time.
+        let mut w = WATCH.arm(0);
+        w.expired_on(100, true, spare_ns(slept, Some(first.0)));
+        assert_eq!(
+            w.expired_on(120, true, spare_ns(slept, Some(first.1))),
+            Action::Suspect { deadline: 140 }
+        );
     }
 
     #[test]
