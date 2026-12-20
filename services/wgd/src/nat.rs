@@ -51,12 +51,6 @@ pub(crate) fn checksums(p: &mut [u8]) {
 }
 
 pub(crate) fn packet(bytes: &mut [u8]) -> Option<&mut [u8]> {
-    validated(bytes, false)
-}
-
-// N30: the live switch owns ICMP echo. A separate caller may supply
-// a link that steers echo replies by identifier.
-fn validated(bytes: &mut [u8], echo: bool) -> Option<&mut [u8]> {
     if bytes.len() < 28 || bytes[0] != 0x45 {
         return None;
     }
@@ -67,9 +61,7 @@ fn validated(bytes: &mut [u8], echo: bool) -> Option<&mut [u8]> {
     }
     let p = bytes.get_mut(..n)?;
     match p[9] {
-        ICMP if echo && matches!(p[20], 0 | 8) && p[21] == 0 && complement(sum(&p[20..])) == 0 => {
-            Some(p)
-        }
+        ICMP if matches!(p[20], 0 | 8) && p[21] == 0 && complement(sum(&p[20..])) == 0 => Some(p),
         UDP if usize::from(word(p, 24)) == n - 20 && (word(p, 26) == 0 || transport(p) == 0) => {
             Some(p)
         }
@@ -171,7 +163,7 @@ impl Nat {
 
     /// Translate a validated peer's frame. Returns the IPv4 length without padding.
     pub fn send(&mut self, bytes: &mut [u8], peer: usize, source: Ip, now: u64) -> Option<usize> {
-        let p = validated(bytes, true)?;
+        let p = packet(bytes)?;
         self.outbound(p, peer, source, now)?;
         Some(p.len())
     }
@@ -183,7 +175,7 @@ impl Nat {
         addresses: &[Ip],
         now: u64,
     ) -> Option<(usize, usize)> {
-        let p = validated(bytes, true)?;
+        let p = packet(bytes)?;
         let i = self.inbound(p, now, addresses)?;
         Some((i, p.len()))
     }

@@ -144,11 +144,16 @@ the old previous slot on promotion and expire each slot by its own age.
 
 Attach and join the UDP group. Validate each ring entry and copy the frame
 to private storage. Reject fragments, IP options, bad lengths and invalid
-checksums. Accept only inner IPv4 TCP and UDP, with the peer's exact source.
+checksums. Accept only inner IPv4 TCP, UDP and ICMP echo requests with
+the peer's exact source.
 Deny link-local (including metadata), the configured VPC prefix, our own
 addresses, loopback, multicast, broadcast and unspecified destinations
-before allocating a translation. W3 requires a separate switch-level
-metadata restriction even if the tunnel service fails.
+before allocating a translation. The switch independently refuses IPv4
+metadata traffic to 169.254.169.254 from all external consumers. Its
+EtherType allowlist excludes IPv6, including fd00:ec2::254. This policy
+applies to the copied wire header before TCP state changes, including
+segmentation and header-only checks. The trusted internal stack retains
+its own routing path.
 
 Use the assigned 512-port block from ATTACH. Keep the peer, protocol, inner
 source port, remote address and remote port in each slot. Only an outbound
@@ -161,7 +166,11 @@ lifetimes separately. Reclaim expired slots with bounded work per pass;
 drop new flows when full. The UDP idle limit is 60 seconds. TCP uses 30
 seconds for opening, 7200 after SYN-ACK and 120 from the first FIN or RST.
 These are translation lifetimes. The endpoints enforce TCP sequence space.
-The switch routes ICMP echo to its own stack.
+The switch admits unicast ICMP echo requests with code zero and an
+identifier in the sender's own exclusive block. An echo reply with code
+zero and no IP options goes to the live block owner. Requests to the
+machine and replies outside consumer blocks still go to the stack.
+`netd` uses identifier 0x5354, below the first block at 49152.
 
 The standalone `wgd::nat::Nat` interface takes IPv4 packets starting at
 the IP header. `block` checks the assigned block and prefix. `send` takes
@@ -169,9 +178,8 @@ the authenticated peer index, its assigned address and monotonic seconds.
 `reply` uses the same stable address table for the life of the block.
 The caller discards rejected packets. Echo requests use the block port
 as a translated identifier with a 30-second idle lifetime. Echo replies
-must match the remote IP and identifier. This path is host-only until
-the switch has an explicit identifier ownership and steering contract.
-The guest continues to admit TCP and UDP only.
+must match the remote IP and identifier. The consumer verifies the
+checksum and mapping lifetime. The switch allocates no ICMP flow state.
 
 `cargo +nightly fuzz run wgd_nat -- -runs=100000 -max_len=1501` exercises
 raw parsing and checksum-corrected mutations, including reverse translation.
@@ -199,8 +207,9 @@ as separate demands. It gives no packet latency guarantee.
 requires QEMU, Python 3 and Docker with Linux WireGuard and NET_ADMIN.
 The Linux interface runs in a container with external networking disabled.
 The host relays encrypted datagrams over a loopback Ethernet fixture,
-answers ARP and emulates a UDP and TCP echo destination. It checks outgoing
-checksums and the SYN MSS. Linux must receive reversed random bytes over
-both protocols. This checks one worker and one peer at light load. It gives
+answers ARP and emulates a UDP, TCP and ICMP echo destination. It checks
+outgoing checksums and the SYN MSS. Linux must receive reversed random
+bytes over UDP and TCP plus the original ICMP identifier, sequence and
+payload. This checks one worker and one peer at light load. It gives
 no sustained throughput, scheduling isolation or production key custody
 evidence.

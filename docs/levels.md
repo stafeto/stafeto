@@ -68,6 +68,16 @@ The levels of the programs are 1 to 31 (the shell stands at 30). The `free` leve
 
 ## Conditional response times
 
+The VPN switch checks the metadata address once per consumer IPv4 wire
+header. Echo steering takes one UDP port lookup and at most one consumer
+slot check. No payload scan, allocation or extra sweep runs in the switch.
+TCP admission compares a generation's existing count against half the
+usable capacity, including reassignments to a new owner. The usable
+capacity is half the hash slots. The checks run within the existing
+250 us consumer share of the 400 us switch budget per millisecond.
+The share is checked between entries. A final entry can cross that
+boundary. The response calculation assumes demand within budget.
+
 Run `cargo xtask rta` on the host. Each group lists zero-based indices in `init::table::ALL_TABLES` with identical server sets. The frame probe and the two explicit layered tables have labels. The scenario uses the two CPU partitions in `lib/levels`. Each record's CPU, allowance, period and low level must match its role. It includes optional devices listed in the table, even when discovery could skip them, for example the NVMe data disk. Diagnostic spinners run separately and are excluded. The calculation follows the table placement, including `uart` on CPU 0. At startup `init::table::budget_cpu` can move the console to CPU 1. Uncontracted roles show possible CPUs from record masks or explicit assumptions. Their arrival rates remain unknown.
 
 [contracts.toml](contracts.toml) gives demand C, deadline D or `none`, external release delay E and source for one activation per period T. All times are integer nanoseconds. Only the switch has a deadline, 1 ms in both variants. The scenario spends the full allowance with E = 0. Observed overruns of `pipe` and `datafs` fall outside that demand assumption.

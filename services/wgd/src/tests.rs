@@ -259,7 +259,7 @@ fn echo_identifiers_round_trip_including_zero_and_wrap() {
         p[24..26].copy_from_slice(&id.to_be_bytes());
         p[26..28].copy_from_slice(&[0x55, 0xaa]);
         nat::checksums(&mut p);
-        assert!(packet(&mut p).is_none());
+        assert!(packet(&mut p).is_some());
         assert_eq!(nat.send(&mut p, 0, INNER, now), Some(29));
         assert_eq!(word(&p, 24), 65024 + id % 512);
         assert_eq!(word(&p, 26), 0x55aa);

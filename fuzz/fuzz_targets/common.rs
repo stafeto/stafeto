@@ -113,6 +113,11 @@ pub fn check_sent(frame: &[u8], v: Verdict) {
         "a frame with a foreign source MAC passed"
     );
     if frame[12..14] == [8, 0] {
+        assert_ne!(frame[30..34], [169, 254, 169, 254]);
+        if frame[23] == 1 {
+            assert_eq!(&frame[34..36], &[8, 0]);
+            assert!(u16::from_be_bytes([frame[38], frame[39]]) >= 49152);
+        }
         assert_eq!(
             frame[26..30],
             OWN.ip,
@@ -134,6 +139,7 @@ pub fn take_step(t: &mut Tables<'_>, c: u8, scratch: &mut [u8; CELL]) -> bool {
         return false;
     };
     match x.ring.take_tx(scratch) {
+        Tx::Cells(_) => unreachable!("only take_tx_zc returns device-owned cells"),
         Tx::Empty => return false,
         Tx::Refused => x.ring.refused = x.ring.refused.wrapping_add(1),
         Tx::Frame(len) => frame(t, c, &mut scratch[..len], false),

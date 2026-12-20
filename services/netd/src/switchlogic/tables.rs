@@ -165,6 +165,11 @@ impl<'a> Flows<'a> {
         self.slots.len() / 2
     }
 
+    /// Count both incoming and outgoing TCP flows against one generation.
+    pub fn owner_limit(&self) -> u32 {
+        (self.capacity() / 2) as u32
+    }
+
     /// Unconfirmed flows now.
     pub fn unconfirmed(&self) -> usize {
         self.unconfirmed
@@ -719,7 +724,7 @@ impl<'a> Tables<'a> {
     /// Whether group `number` has a member that is live and has room for a new connection (the
     /// cells and the flows `route` asks of it), which a parked SYN can go to.
     fn park_fits(&self, number: u8) -> bool {
-        let limit = (self.flows.capacity() / 2) as u32;
+        let limit = self.flows.owner_limit();
         self.group(number).is_some_and(|g| {
             !g.draining
                 && g.members.iter().flatten().any(|m| {
