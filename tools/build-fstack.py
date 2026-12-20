@@ -68,7 +68,7 @@ VNET_INCLUDE = ROOT / "lib" / "virtio-net" / "include"
 PATCH = PORT / "stafeto.patch"
 # The files of ports/f-stack that go into lib/ of the tree.
 OWN = ("ff_stafeto_if.c", "ff_stafeto_rte.h", "ff_stafeto.h",
-       "ff_stafeto_file.h", "ff_stafeto_file_test.h")
+       "ff_stafeto_file.h", "ff_stafeto_file_test.h", "ff_stafeto_round.h")
 OUTPUT = WORK / "libfstack.a"
 INCLUDE = WORK / "include"
 # The headers of F-Stack a program includes, as the build without

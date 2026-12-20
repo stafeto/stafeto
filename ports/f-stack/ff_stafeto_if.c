@@ -67,6 +67,7 @@
 #include <vnet.h>
 
 #include "ff_api.h"
+#include "ff_stafeto_round.h"
 #include "ff_config.h"
 #include "ff_dpdk_if.h"
 #include "ff_errno.h"
@@ -172,6 +173,8 @@ static uint32_t notified;
  * every pass asks the device whether it is still the program's. */
 static int service_gone;
 static int tx_batch;
+/* STAFETO_FAST_FLUSH_EVERY: frames per early flush and poke inside a round, 0 when off. */
+static unsigned flush_every;
 /* Frames went into TX since the last end of a round (the round poke below). */
 static int tx_dirty;
 static int tx_stalled;
@@ -511,6 +514,44 @@ ff_dpdk_if_set_mtu(struct ff_dpdk_if_context *ctx, uint16_t mtu)
     return 0;
 }
 
+static void tx_flush(void);
+
+/* The early flush (STAFETO_FAST_FLUSH_EVERY): the group of frames put into TX since the last
+ * flush is published and a switch that polls by a timer is poked, inside the round, so that
+ * the answers leave in small groups. The frames of the group are counted as the answers. */
+static void
+tx_group(void)
+{
+    uint64_t frames = (uint64_t)tx_batch;
+
+    tx_flush();
+    stats.group_flushes++;
+    stats.group_answers += frames;
+    if (port_on && vnet_port_switch_polls()) {
+        (void)stafeto_fast_poke();
+        stats.group_pokes++;
+        /* Nothing is left for the poke at the end of the round, unless more frames come. */
+        tx_dirty = 0;
+    }
+}
+
+/* A frame went into TX: the batch is published when it is full (or the group is due). */
+static void
+tx_counted(void)
+{
+    if (round_group_due((unsigned)++tx_batch, flush_every))
+        tx_group();
+    else if (tx_batch >= FF_STAFETO_TX_BATCH)
+        tx_flush();
+}
+
+/* Sets the group of the early flush (0 off); the glue reads the environment. */
+void
+ff_stafeto_set_flush_every(unsigned every)
+{
+    flush_every = every;
+}
+
 /* The doorbell of the queue of sending, when frames went in since the last. */
 static void
 tx_flush(void)
@@ -574,8 +615,7 @@ tx_queue(uint32_t buf, uint32_t len)
     }
     TRACE_FRAME(TP_TX, to, len, 0);
     stats.tx_frames++;
-    if (++tx_batch >= FF_STAFETO_TX_BATCH)
-        tx_flush();
+    tx_counted();
     return 0;
 }
 
@@ -679,8 +719,7 @@ ff_dpdk_if_send(struct ff_dpdk_if_context *ctx, void *m, int total)
             vnet_port_tx_submit_tso((uint32_t)off, tso_mss);
             stats.tx_tso++;
             stats.tx_frames++;
-            if (++tx_batch >= FF_STAFETO_TX_BATCH)
-                tx_flush();
+            tx_counted();
             stats.tx_send_ticks += counter() - began;
             return 0;
         }
@@ -707,8 +746,7 @@ ff_dpdk_if_send(struct ff_dpdk_if_context *ctx, void *m, int total)
             }
         }
         stats.tx_frames++;
-        if (++tx_batch >= FF_STAFETO_TX_BATCH)
-            tx_flush();
+        tx_counted();
         stats.tx_send_ticks += counter() - began;
         return 0;
     }
@@ -808,8 +846,7 @@ ff_stafeto_loop_tx(void *m, int total)
     }
     vnet_port_tx_submit_loop((uint32_t)off);
     stats.tx_frames++;
-    if (++tx_batch >= FF_STAFETO_TX_BATCH)
-        tx_flush();
+    tx_counted();
     return 1;
 }
 
