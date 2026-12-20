@@ -1982,6 +1982,8 @@ enum Variant {
     /// the second image of them (`kernel-test 512M icount-stamps`).
     TestIcountStamps,
     TestIcountStampsEl0,
+    TestDetail,
+    TestDetailEl0,
     /// The "profile" kernel (feature `stamps-pc`): the sampler of the program counter
     /// (`cargo xtask pc-profile`, `cargo xtask profile`); no ci image of the system has it.
     StampsPc,
@@ -2233,7 +2235,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 103] = [
+    const ALL: [Variant; 105] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2243,6 +2245,8 @@ impl Variant {
         Variant::Stamps,
         Variant::TestIcountStamps,
         Variant::TestIcountStampsEl0,
+        Variant::TestDetail,
+        Variant::TestDetailEl0,
         Variant::StampsPc,
         Variant::StampsPcAddress,
         Variant::StampsPcNoJitter,
@@ -2354,6 +2358,8 @@ impl Variant {
             Variant::Stamps => Some("stamps"),
             Variant::TestIcountStamps => Some("icount,stamps"),
             Variant::TestIcountStampsEl0 => Some("icount,stamps,el0-half"),
+            Variant::TestDetail => Some("icount,stamps-detail"),
+            Variant::TestDetailEl0 => Some("icount,stamps-detail,el0-half"),
             Variant::StampsPc => Some("stamps-pc"),
             Variant::StampsPcAddress => Some("break-pc-address"),
             Variant::StampsPcNoJitter => Some("break-pc-no-jitter"),
@@ -2462,6 +2468,7 @@ impl Variant {
             Variant::Trace => Some(Variant::TraceEl0),
             Variant::TestIcount => Some(Variant::TestIcountEl0),
             Variant::TestIcountStamps => Some(Variant::TestIcountStampsEl0),
+            Variant::TestDetail => Some(Variant::TestDetailEl0),
             Variant::TestIcountStampsPc => Some(Variant::TestIcountStampsPcEl0),
             Variant::TestStampsPc => Some(Variant::TestStampsPcEl0),
             Variant::TestIcountItsSlow => Some(Variant::TestIcountItsSlowEl0),
@@ -2485,6 +2492,8 @@ impl Variant {
             Variant::Stamps => "stafeto-stamps",
             Variant::TestIcountStamps => "stafeto-ktest-icount-stamps",
             Variant::TestIcountStampsEl0 => "stafeto-ktest-icount-stamps-el0",
+            Variant::TestDetail => "stafeto-ktest-icount-detail",
+            Variant::TestDetailEl0 => "stafeto-ktest-icount-detail-el0",
             Variant::StampsPc => "stafeto-stamps-pc",
             Variant::StampsPcAddress => "stafeto-stamps-pc-address",
             Variant::StampsPcNoJitter => "stafeto-stamps-pc-no-jitter",
@@ -3244,6 +3253,9 @@ fn main() {
         Some("interleave") => run_cmd(&mut build_script(root().join("tools/interleave.py"))),
         Some("rta") => rta::run(),
         Some("test") => jobs::parse_jobs("test", &args[1..]).and_then(test),
+        Some("kernel-test") if args.get(2).is_some_and(|a| a == "icount-stamps-detail") => {
+            qemu::machine(args.get(1)).and_then(detail_holds)
+        }
         Some("kernel-test") => {
             let variant = if args.get(2).is_some_and(|a| a == "icount") {
                 Variant::TestIcount
@@ -12928,6 +12940,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("kernel tests 512M icount-stamps", || {
             kernel_tests(&qemu::VIRT, Variant::TestIcountStamps).map(drop)
         }),
+        job("kernel tests 512M icount stamps-detail", || {
+            detail_holds(&qemu::VIRT)
+        }),
         job("kernel tests 2G icount", || {
             kernel_tests(&qemu::VIRT_2G, Variant::TestIcount).map(drop)
         }),
@@ -14893,10 +14908,46 @@ fn stack_overflow_report() -> Result<(), String> {
 /// of tests that passed. The boot report names `m`'s PSCI conduit, as
 /// the kernel took it from the device tree (on VIRT_EL2 SMC).
 fn kernel_tests(m: &qemu::Machine, variant: Variant) -> Result<usize, String> {
+    measured_tests(m, variant, &mut [0; 64])
+}
+
+fn detail_holds(m: &qemu::Machine) -> Result<(), String> {
+    let mut base = [0; 64];
+    let mut detail = [0; 64];
+    measured_tests(m, Variant::TestIcountStamps, &mut base)?;
+    let result = measured_tests(m, Variant::TestDetail, &mut detail);
+    if detail.iter().all(|&v| v == 0) {
+        return result.map(drop);
+    }
+    let mut errors = Vec::new();
+    let mut maximum = 0;
+    for (kind, (a, b)) in base.into_iter().zip(detail).enumerate() {
+        maximum = maximum.max(a.abs_diff(b));
+        if a.abs_diff(b) > 16 {
+            errors.push(format!("{}: {a} -> {b}", obj_kind_name(kind)));
+        }
+    }
+    println!("OBJ hold difference: maximum {maximum} of 16 instructions");
+    if errors.is_empty() {
+        result.map(drop)
+    } else {
+        Err(format!(
+            "OBJ hold difference above 16: {}",
+            errors.join(", ")
+        ))
+    }
+}
+
+fn measured_tests(
+    m: &qemu::Machine,
+    variant: Variant,
+    holds: &mut [u64; 64],
+) -> Result<usize, String> {
     let icount = matches!(
         variant,
         Variant::TestIcount
             | Variant::TestIcountStamps
+            | Variant::TestDetail
             | Variant::TestIcountStampsPc
             | Variant::TestIcountItsSlow
             | Variant::TestIcountItsLoop
@@ -14966,7 +15017,8 @@ fn kernel_tests(m: &qemu::Machine, variant: Variant) -> Result<usize, String> {
             println!("{what} ticks on {}: {}", m.name, rows_of(rows, &ticks));
             measured.push((what, rows, ticks));
         }
-        check_obj_hold(m.name, &lines)?;
+        *holds = obj_holds(&lines)?;
+        check_obj_hold(m.name, holds)?;
         check_cleanup_sections(m.name, &lines)?;
         check_its_segment(m.name, &lines)?;
         let (margin, to_term) = b_margin(m.name, &measured, &lines)?;
@@ -15005,6 +15057,7 @@ fn kernel_tests(m: &qemu::Machine, variant: Variant) -> Result<usize, String> {
         Variant::TestIcount => measure::record_as(m, &lines, measure::ICOUNT),
         // The numbers of a debug build stay out of the files of measures.
         Variant::TestIcountStamps
+        | Variant::TestDetail
         | Variant::TestIcountStampsPc
         | Variant::TestIcountItsSlow
         | Variant::TestIcountItsLoop
@@ -15162,8 +15215,7 @@ fn check_cleanup_sections(name: &str, lines: &[String]) -> Result<(), String> {
 /// both images, from the lines `obj hold kind ticks: K=N`: the longest of
 /// them, the section of the ASIDs (kind 45) included, may not pass
 /// OBJ_HOLD_MAX. Kind 0 is the code of a test and counts nowhere.
-fn check_obj_hold(name: &str, lines: &[String]) -> Result<(), String> {
-    const ASID: usize = 45;
+fn obj_holds(lines: &[String]) -> Result<[u64; 64], String> {
     let mut longest = [0u64; 64];
     for line in lines {
         let Some(rest) = line.strip_prefix("obj hold kind ticks: ") else {
@@ -15180,6 +15232,11 @@ fn check_obj_hold(name: &str, lines: &[String]) -> Result<(), String> {
             longest[kind] = longest[kind].max(ticks);
         }
     }
+    Ok(longest)
+}
+
+fn check_obj_hold(name: &str, longest: &[u64; 64]) -> Result<(), String> {
+    const ASID: usize = 45;
     let (kind, held) = longest
         .iter()
         .enumerate()
@@ -19197,6 +19254,7 @@ mod tests {
             (Variant::Trace, Variant::TraceEl0),
             (Variant::TestIcount, Variant::TestIcountEl0),
             (Variant::TestIcountStamps, Variant::TestIcountStampsEl0),
+            (Variant::TestDetail, Variant::TestDetailEl0),
             (Variant::TestIcountStampsPc, Variant::TestIcountStampsPcEl0),
             (Variant::TestStampsPc, Variant::TestStampsPcEl0),
         ] {

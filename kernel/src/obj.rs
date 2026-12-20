@@ -116,6 +116,11 @@ pub const fn call_kind(number: u16) -> u64 {
 /// named does not count toward `OBJ_HOLD_MAX`.
 #[inline(always)]
 pub fn serving(_what: u64) {
+    #[cfg(feature = "stamps-detail")]
+    crate::local::local()
+        .stamps
+        .obj_kind
+        .store(if _what < KINDS as u64 { _what as u8 } else { 0 }, Relaxed);
     #[cfg(feature = "measure")]
     {
         let own = &crate::local::local().measure;
@@ -161,6 +166,11 @@ pub fn lock() -> Section {
 
 #[inline(never)]
 fn acquire(me: usize) {
+    #[cfg(feature = "stamps-detail")]
+    crate::local::local()
+        .stamps
+        .obj_start
+        .store(crate::arch::timer::now_unordered(), Relaxed);
     #[cfg(feature = "smp-measure")]
     let began = crate::arch::timer::now_unordered();
     OBJ.lock();
@@ -185,6 +195,8 @@ impl Drop for Section {
 /// The end of a section: the hold counts, and the next ticket is served.
 #[inline(always)]
 fn release() {
+    #[cfg(feature = "break-detail-obj-inside")]
+    released();
     #[cfg(feature = "measure")]
     {
         let held = crate::arch::timer::now_unordered().wrapping_sub(SINCE.load(Relaxed));
@@ -197,6 +209,23 @@ fn release() {
     }
     OWNER.store(0, Relaxed);
     OBJ.unlock_held();
+    #[cfg(all(feature = "stamps-detail", not(feature = "break-detail-obj-inside")))]
+    {
+        core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
+        released();
+    }
+}
+
+#[cfg(feature = "stamps-detail")]
+#[inline(never)]
+fn released() {
+    const _: () = ::core::assert!(KINDS <= 64);
+    let now = crate::arch::timer::now_unordered();
+    let s = &crate::local::local().stamps;
+    let elapsed = now.wrapping_sub(s.obj_start.load(Relaxed));
+    let kind = s.obj_kind.load(Relaxed);
+    s.obj_kind.store(0, Relaxed);
+    crate::stamps::detail(now, abi::STAMP_OBJ, abi::stamp_obj(kind, elapsed));
 }
 
 /// The number of the section a code has looked at a queue in (`mark`), which

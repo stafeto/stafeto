@@ -101,6 +101,9 @@ pub struct Thread {
     /// Handles to the thread, the reference `create` hands out and the
     /// kernel's from `start` to the end.
     refs: Refs,
+    /// Pending SVC immediate plus one, owned by the running thread.
+    #[cfg(feature = "stamps-detail")]
+    pub(crate) stamp_call: u32,
     /// Its place in the cleanup queue once its last reference goes.
     cleanup: Item,
     /// The source of the notification of its end (thread_create x7, spec
@@ -430,6 +433,8 @@ pub fn create_with_exit(
         buffer: None,
         process,
         refs: Refs::one(),
+        #[cfg(feature = "stamps-detail")]
+        stamp_call: 0,
         cleanup: Item::new(),
         exit: exit.map(|(c, _, _)| Source::new(c)),
         user_ticks: AtomicU64::new(0),

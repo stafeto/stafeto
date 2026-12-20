@@ -36,6 +36,10 @@ pub struct Pc {
 /// What one CPU keeps (`Local::stamps`).
 #[cfg(feature = "stamps")]
 pub struct Stamps {
+    #[cfg(feature = "stamps-detail")]
+    pub obj_start: core::sync::atomic::AtomicU64,
+    #[cfg(feature = "stamps-detail")]
+    pub obj_kind: core::sync::atomic::AtomicU8,
     ring: kcore::stamps::Ring,
     #[cfg(feature = "stamps-pc")]
     pc: Pc,
@@ -51,6 +55,10 @@ pub struct Stamps {
 impl Stamps {
     pub const fn new() -> Stamps {
         Stamps {
+            #[cfg(feature = "stamps-detail")]
+            obj_start: core::sync::atomic::AtomicU64::new(0),
+            #[cfg(feature = "stamps-detail")]
+            obj_kind: core::sync::atomic::AtomicU8::new(0),
             ring: kcore::stamps::Ring::new(),
             #[cfg(feature = "stamps-pc")]
             pc: Pc {
@@ -230,6 +238,16 @@ pub fn deadline(ticks: u64) {
 fn before_cut(now: u64) -> bool {
     // The deadline carries no other data.
     now < STOP.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(feature = "stamps-detail")]
+#[inline(always)]
+pub fn detail(now: u64, point: u8, key: u32) {
+    if before_cut(now) {
+        let s = &crate::local::local().stamps;
+        s.ring
+            .push(now, point, crate::arch::cpu::this().index() as u8, key);
+    }
 }
 
 /// An interrupt of line `intid` came in (not an SGI).

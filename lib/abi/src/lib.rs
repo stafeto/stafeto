@@ -1179,6 +1179,27 @@ pub const STAMP_WFI: u8 = 6;
 pub const STAMP_HOLDER: u8 = 7;
 pub const STAMP_HOLDER_NOTICE: u8 = 1;
 pub const STAMP_HOLDER_REPLY: u8 = 2;
+
+/// Kernel detail records (spec 16.5). Points 14 through 21 are reserved.
+pub const STAMP_SYS_IN: u8 = 8;
+pub const STAMP_SYS_OUT: u8 = 9;
+pub const STAMP_FAULT: u8 = 10;
+pub const STAMP_TIMER: u8 = 11;
+pub const STAMP_COPY: u8 = 12;
+pub const STAMP_OBJ: u8 = 13;
+pub const OBJ_TICKS_MAX: u32 = 0xff_ffff;
+pub const TIMER_TICKS_MAX: u32 = 0x3f_ffff;
+
+pub fn stamp_obj(kind: u8, ticks: u64) -> u32 {
+    (u32::from(kind) << 24) | ticks.min(u64::from(OBJ_TICKS_MAX)) as u32
+}
+
+pub fn stamp_timer(level: u8, removed: u8, repeat: bool, ticks: u64) -> u32 {
+    u32::from(level)
+        | (u32::from(removed) << 6)
+        | (u32::from(repeat) << 9)
+        | ((ticks.min(u64::from(TIMER_TICKS_MAX)) as u32) << 10)
+}
 /// The causes of `STAMP_READY`: a notification, the reply of a call, a
 /// request that reached a waiting receiver, the close of a channel or the
 /// end of a call by an interrupt, a command from another CPU, a timer, a
