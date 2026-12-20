@@ -97,6 +97,8 @@ const S: u64 = 1_000 * MS;
 /// nanoseconds on the one scale of the system. Its handles close in the
 /// worker thread: the main thread lets go of no Instance (spec 7.7).
 pub struct Instance {
+    #[cfg(feature = "snapshots")]
+    serial: u32,
     /// The process: with the owner's rights, or with none for a POSIX
     /// process, whose end init only reads.
     process: Handle<Process>,
@@ -123,6 +125,8 @@ impl Instance {
     /// objects.
     fn loaded(spawned: Spawned, dma: Kept, msi: Option<Handle<MsiDevice>>) -> Instance {
         Instance {
+            #[cfg(feature = "snapshots")]
+            serial: sys::process_serial(&spawned.process).unwrap_or(0),
             process: spawned.process,
             thread: Some(spawned.thread),
             label: spawned.label,
@@ -1303,6 +1307,8 @@ impl Init {
     /// client runs from then on, a service is STARTING until it registers.
     fn run(&mut self, place: usize) {
         let record = &table::table()[place];
+        #[cfg(feature = "snapshots")]
+        let restarts = u64::from(self.entries[place].restarts);
         let Some(instance) = self.entries[place].held.running_mut() else {
             return;
         };
@@ -1311,6 +1317,17 @@ impl Init {
         }
         let started = now();
         instance.started = started;
+        #[cfg(feature = "snapshots")]
+        {
+            let mut sample = trace::snapshot::Sample {
+                serial: instance.serial,
+                generation: restarts + 1,
+                start: time::now(),
+                ..Default::default()
+            };
+            sample.values[2] = restarts;
+            crate::worker::counters().publish(place, &sample);
+        }
         // The watchdog of a service counts from its start until its
         // REGISTER (spec 13.4); a client has none.
         let watch = record
@@ -1566,7 +1583,11 @@ impl Init {
         #[cfg(feature = "live-ring")]
         if (record.name, record.program) == ("traced", "traced") {
             crate::worker::live_reader(&process)?;
+            #[cfg(feature = "snapshots")]
+            crate::worker::snapshot_reader(&process)?;
         }
+        #[cfg(feature = "snapshots")]
+        let serial = sys::process_serial(&process).unwrap_or(0);
         let mut giver = Giver::new();
         // An empty giver has room for the three and the resources
         // (rt::startup::NAMES_MAX); the checks of the table keep the names
@@ -1584,6 +1605,8 @@ impl Init {
         crate::worker::posix_budgets(record, &mut giver, &self.resource)?;
         crate::worker::set_args(record, self.entries[place].restarts, &mut giver, &[])?;
         Ok(Instance {
+            #[cfg(feature = "snapshots")]
+            serial,
             process: watched,
             thread: None,
             label: ticket,
@@ -2040,6 +2063,14 @@ impl Init {
                 let watch = self.entries[place].watch.as_mut();
                 let busy_before = watch.as_ref().map_or(0, |w| w.busy());
                 let expired = watch.map(|w| (w.expired_first_on(now, blocked, spare), w.busy()));
+                #[cfg(feature = "snapshots")]
+                if let Some(((Action::Suspect { .. } | Action::Silent, _), busy)) = expired
+                    && let Some(mut s) = crate::worker::counters().read(place)
+                {
+                    s.values[0] = s.values[0].saturating_add(1);
+                    s.values[1] = s.values[1].saturating_add(u64::from(busy > busy_before));
+                    crate::worker::counters().publish(place, &s);
+                }
                 if let Some((_, busy)) = expired
                     && busy > busy_before
                 {
@@ -2140,7 +2171,16 @@ impl Init {
         let (Some(record), Some(budget)) = (record, budget) else {
             return;
         };
-        match crate::worker::kernel_overruns(line.place, line.index) {
+        let observed = crate::worker::kernel_overruns(line.place, line.index);
+        #[cfg(feature = "snapshots")]
+        if let Some(n) = observed
+            && let Some(mut s) = crate::worker::counters().read(line.place)
+            && let Some(counter) = s.values.get_mut(3 + line.index)
+        {
+            *counter = n;
+            crate::worker::counters().publish(line.place, &s);
+        }
+        match observed {
             Some(kernel) => println!(
                 "init: {} budget {}: at least {} overruns, at least {} in all, kernel counts {}",
                 record.name, budget.name, line.since, line.total, kernel

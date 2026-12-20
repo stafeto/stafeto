@@ -76,19 +76,15 @@ impl Exporter {
     pub fn metrics(
         &mut self,
         sender: &mut Sender,
+        process: &str,
         now_ms: u64,
         start: u64,
         now: u64,
         points: &[(&str, otlp::metrics::Measure)],
     ) -> bool {
-        let Ok(n) = otlp::metrics::encode(
-            &mut self.buffer,
-            &self.service,
-            "traced",
-            start,
-            now,
-            points,
-        ) else {
+        let Ok(n) =
+            otlp::metrics::encode(&mut self.buffer, &self.service, process, start, now, points)
+        else {
             return false;
         };
         sender

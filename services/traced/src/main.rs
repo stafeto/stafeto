@@ -198,6 +198,12 @@ extern "C" fn main(_: isize, _: *mut *mut c_char, _: *mut *mut c_char) -> c_int 
                 #[cfg(feature = "break-stale-metrics")]
                 let overruns = *stale.get_or_insert(overruns);
                 live.metrics(now, now_ms, overruns);
+                #[cfg(feature = "snapshots")]
+                {
+                    // SAFETY: init checks the permanent read-only mapping before adoption.
+                    let page = unsafe { &*(trace::snapshot::INIT as *const trace::snapshot::Page) };
+                    live.snapshots(page, now, now_ms, &mut directory);
+                }
                 #[cfg(feature = "metrics-probe")]
                 {
                     let until = rt::time::now() + rt::time::ns_to_ticks(1_000_000);

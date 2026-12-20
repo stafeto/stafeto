@@ -43,6 +43,8 @@ pub struct Live {
     pub clock_unsynced: u64,
     metrics_start: u64,
     metrics_dropped: u64,
+    #[cfg(feature = "snapshots")]
+    counters: crate::counters::Reader,
 }
 
 impl Live {
@@ -69,6 +71,8 @@ impl Live {
             clock_unsynced: 0,
             metrics_start: 0,
             metrics_dropped: 0,
+            #[cfg(feature = "snapshots")]
+            counters: Default::default(),
         })
     }
 
@@ -200,12 +204,61 @@ impl Live {
             ("stafeto.live.late", Sum(self.late)),
             ("stafeto.metrics.dropped", Sum(self.metrics_dropped)),
         ];
-        if !self
-            .exporter
-            .metrics(&mut self.sender, now_ms, self.metrics_start, now, &points)
-        {
+        if !self.exporter.metrics(
+            &mut self.sender,
+            "traced",
+            now_ms,
+            self.metrics_start,
+            now,
+            &points,
+        ) {
             self.metrics_dropped = self.metrics_dropped.saturating_add(1);
         }
+    }
+
+    #[cfg(feature = "snapshots")]
+    pub fn snapshots(
+        &mut self,
+        page: &trace::snapshot::Page,
+        tick: u64,
+        now_ms: u64,
+        directory: &mut impl Directory,
+    ) {
+        let Some(now) = self.clock.unix(tick) else {
+            return;
+        };
+        self.counters.visit(
+            page,
+            |sample, start, resets| {
+                use otlp::metrics::Measure::{Gauge, Sum};
+                let Some(start) = self.clock.unix(start) else {
+                    return;
+                };
+                let Some(name) = self.names.lookup(sample.serial, now_ms, directory) else {
+                    return;
+                };
+                let points = [
+                    ("stafeto.init.watchdog", Sum(sample.values[0])),
+                    ("stafeto.init.busy", Sum(sample.values[1])),
+                    ("stafeto.init.restarts", Gauge(sample.values[2])),
+                    (
+                        "stafeto.init.overruns",
+                        Sum(sample.values[3..]
+                            .iter()
+                            .copied()
+                            .fold(0u64, u64::saturating_add)),
+                    ),
+                    ("stafeto.init.resets", Gauge(resets)),
+                ];
+                if !self
+                    .exporter
+                    .metrics(&mut self.sender, &name, now_ms, start, now, &points)
+                {
+                    self.metrics_dropped = self.metrics_dropped.saturating_add(1);
+                }
+            },
+            tick,
+        );
     }
 
     /// One line of the counters for the console.
@@ -216,7 +269,7 @@ impl Live {
         format!(
             "traced: produced {} read {} lost {} skipped {} merge_lost {} unsampled {} open_lost {} spans {} requests {} \
              unmapped {} dropped_waiting {} dropped_queue {} accepted {} permanent {} retries {} \
-             exhausted {} failures {} timeouts {} circuits {} unsynced {} steps {} unnamed_free {} unnamed_unknown {} refreshes {} program_lost {} program_late {} sys_pairs {} detail_lost {}",
+             exhausted {} failures {} timeouts {} circuits {} unsynced {} steps {} call_ends {} unnamed_free {} unnamed_unknown {} refreshes {} program_lost {} program_late {} sys_pairs {} detail_lost {}",
             self.reader.produced(),
             self.reader.read,
             self.reader.lost,
@@ -238,6 +291,7 @@ impl Live {
             l.circuit_opens,
             self.clock_unsynced,
             self.clock.steps,
+            self.names.call_ends,
             self.names.unnamed_free,
             self.names.unnamed_unknown,
             self.names.refreshes,

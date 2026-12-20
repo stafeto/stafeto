@@ -132,6 +132,8 @@ pub fn programs(fault: Fault) -> &'static [ImageProgram] {
     let mut programs = net::programs().to_vec();
     // Init and the process service serve the serials of their processes (SERIALS).
     programs[0].3 = match fault {
+        Fault::Metrics if cfg!(feature = "break-snapshot-write") => &["break-snapshot-write"],
+        Fault::Metrics | Fault::Stale => &["snapshots"],
         Fault::InitShift => &["live-ring", "break-serials-shift"],
         _ if cfg!(feature = "break-live-write") => &["break-live-write"],
         _ => &["live-ring"],
@@ -211,7 +213,7 @@ impl Collector {
             .collect()
     }
 
-    fn metrics(&self, service: &str) -> Result<String, String> {
+    fn metrics(&self, service: &str, kernel: u64) -> Result<String, String> {
         use otlp::metrics::Measure;
         let mut files: Vec<_> = std::fs::read_dir(&self.dir)
             .map_err(|e| e.to_string())?
@@ -221,11 +223,26 @@ impl Collector {
             .collect();
         files.sort();
         let mut samples = Vec::new();
+        let mut reported = Vec::new();
         for path in files {
             let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
             let data = otlp::decode::metrics(&bytes).map_err(|_| "invalid metric body")?;
-            if data.service != service || data.process != "traced" {
+            if data.service != service || data.process.is_empty() {
                 return Err("wrong metrics resource".into());
+            }
+            if let Some((_, start, end, Measure::Sum(value))) =
+                data.points.iter().find(|p| p.0 == "stafeto.init.overruns")
+            {
+                if *start == 0 || start > end {
+                    return Err("invalid generation time".into());
+                }
+                if data.process == "traced" {
+                    reported.push(*value);
+                }
+                continue;
+            }
+            if data.process != "traced" {
+                return Err("unexpected process".into());
             }
             let point = |key: &str| {
                 data.points
@@ -245,6 +262,9 @@ impl Collector {
             }
             samples.push((start, now, n));
         }
+        if kernel == 0 || reported.last() != Some(&kernel) {
+            return Err(format!("init overruns: {reported:?}, kernel {kernel}"));
+        }
         if samples.len() < 2
             || samples
                 .windows(2)
@@ -258,7 +278,7 @@ impl Collector {
             return Err("stale budget overruns".into());
         }
         Ok(format!(
-            "{} samples; budget overruns {first} to {last}",
+            "{} samples; budget overruns {first} to {last}, init {reported:?}",
             samples.len()
         ))
     }
@@ -571,7 +591,7 @@ pub fn file_is_private(file: &str, dir: &str, uid: &str) -> Result<(), String> {
 /// more of the first kind.
 pub const UNNAMED_MAX_PERCENT: u64 = 55;
 
-/// The counters `unnamed_free`, `unnamed_unknown` and `spans` of the last line of counters.
+/// Count at name resolution: queued spans omit drops and include packet children.
 pub fn unnamed(lines: &[String]) -> Option<(u64, u64, u64)> {
     let line = lines
         .iter()
@@ -585,16 +605,16 @@ pub fn unnamed(lines: &[String]) -> Option<(u64, u64, u64)> {
     Some((
         number("unnamed_free")?,
         number("unnamed_unknown")?,
-        number("spans")?,
+        number("call_ends")?,
     ))
 }
 
-/// The ends with no name are at most `UNNAMED_MAX_PERCENT` of the ends (one for each span).
-pub fn unnamed_share(free: u64, unknown: u64, spans: u64) -> Result<(), String> {
-    if spans == 0 || (free + unknown) * 100 > spans * UNNAMED_MAX_PERCENT {
+/// The ends with no name are at most `UNNAMED_MAX_PERCENT` of the ends.
+pub fn unnamed_share(free: u64, unknown: u64, ends: u64) -> Result<(), String> {
+    let missing = u128::from(free) + u128::from(unknown);
+    if ends == 0 || missing * 100 > u128::from(ends) * u128::from(UNNAMED_MAX_PERCENT) {
         return Err(format!(
-            "the share of call ends with no name is {} of {spans} (free {free}, unknown {unknown}), over {UNNAMED_MAX_PERCENT}%",
-            free + unknown
+            "the share of call ends with no name is {missing} of {ends} (free {free}, unknown {unknown}), over {UNNAMED_MAX_PERCENT}%"
         ));
     }
     Ok(())
@@ -754,7 +774,16 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
         // The traffic ended; the counters line comes every 5 s while they change.
         listen(&mut run, Duration::from_secs(12));
         if metrics {
-            return collector.metrics(&service);
+            let kernel = run
+                .lines()
+                .iter()
+                .rev()
+                .find_map(|line| {
+                    let (_, line) = line.split_once("init: traced budget serve:")?;
+                    line.split_once("kernel counts ")?.1.trim().parse().ok()
+                })
+                .ok_or("no traced budget journal entry")?;
+            return collector.metrics(&service, kernel);
         }
         // 4. The books of the reader (judged before the spans: a reader that loses records
         // makes spans that are well formed).
@@ -844,9 +873,9 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
                 "part 3: {calls} calls arrived, at least {MIN_CALLS} were made"
             ));
         }
-        let (free, unknown, spans) =
+        let (free, unknown, ends) =
             unnamed(run.lines()).ok_or("part 4: the counters have no unnamed ends")?;
-        unnamed_share(free, unknown, spans).map_err(|e| format!("part 4: {e}"))?;
+        unnamed_share(free, unknown, ends).map_err(|e| format!("part 4: {e}"))?;
         Ok::<String, String>(format!(
             "{} requests, {calls} calls with their serves, kernel wrote {produced}, read {read}, lost {lost}",
             posts.len()
@@ -1264,9 +1293,10 @@ mod tests {
 
     #[test]
     fn the_share_of_ends_with_no_name_is_bounded() {
-        let line = "traced: produced 9 read 9 lost 0 spans 1110 unnamed_free 397 unnamed_unknown 3 refreshes 1".to_owned();
+        let line = "traced: produced 9 read 9 lost 0 spans 710 dropped_queue 444 call_ends 1110 unnamed_free 397 unnamed_unknown 3 refreshes 1".to_owned();
         assert_eq!(unnamed(&["x".to_owned(), line]), Some((397, 3, 1110)));
-        assert!(unnamed_share(10, 0, 1000).is_ok());
+        assert!(unnamed_share(549, 1, 1000).is_ok());
+        assert!(unnamed_share(550, 1, 1000).is_err());
         let over = (UNNAMED_MAX_PERCENT * 10) + 10;
         assert!(unnamed_share(over, 0, 1000).is_err());
         assert!(unnamed_share(0, 0, 0).is_err());

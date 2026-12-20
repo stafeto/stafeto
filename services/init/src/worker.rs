@@ -46,6 +46,50 @@ const LOADER_WINDOW: usize = 0x60_0000_0000;
 #[cfg(feature = "live-ring")]
 static LIVE_PAGE: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(feature = "snapshots")]
+static COUNTERS: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(feature = "snapshots")]
+pub fn start_snapshots(process: &Handle<Process>) -> Result<(), Error> {
+    let mem = sys::mem_create(PAGE)?;
+    sys::mem_map(
+        process,
+        &mem,
+        0,
+        PAGE,
+        trace::snapshot::INIT,
+        Access::ReadWrite,
+    )?;
+    COUNTERS.store(mem.into_raw().0, Ordering::Release);
+    counters().init(table::table().len());
+    Ok(())
+}
+
+#[cfg(feature = "snapshots")]
+pub fn counters() -> &'static trace::snapshot::Page {
+    // SAFETY: start_snapshots pins this aligned page before starting the table.
+    unsafe { &*(trace::snapshot::INIT as *const trace::snapshot::Page) }
+}
+
+#[cfg(feature = "snapshots")]
+pub fn snapshot_reader(process: &Handle<Process>) -> Result<(), Error> {
+    let at = trace::snapshot::INIT;
+    let mem = Handle::<Memory>::borrowed(abi::Handle(COUNTERS.load(Ordering::Acquire)));
+    let access = if cfg!(feature = "break-snapshot-write") {
+        Access::ReadWrite
+    } else {
+        Access::Read
+    };
+    loader::map_narrowed(process, &mem, 0, PAGE, at, access)?;
+    // SAFETY: the adopted program has not started yet.
+    if unsafe { sys::mem_protect(process, at, PAGE, Access::ReadWrite) } != Err(Error::AccessDenied)
+    {
+        rt::println!("init: writable counter page refused");
+        return Err(Error::AccessDenied);
+    }
+    Ok(())
+}
+
 #[cfg(feature = "live-ring")]
 pub fn live_reader(process: &Handle<Process>) -> Result<(), Error> {
     use trace::live::{AT, SIZE};

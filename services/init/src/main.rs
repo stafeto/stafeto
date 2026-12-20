@@ -105,6 +105,8 @@ fn main(_: u64) -> u64 {
             return REFUSED;
         }
     };
+    #[cfg(feature = "snapshots")]
+    worker::start_snapshots(&init.process).expect("init counter page");
     let channel = sys::channel_create(CHANNEL_PRIORITY).expect("init makes its channel");
     let mut labels = Labels::new();
     let label = labels.next().expect("the first label");

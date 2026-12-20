@@ -16,6 +16,8 @@ pub mod budget;
 pub mod calls;
 pub mod clock;
 pub mod config;
+#[cfg(feature = "snapshots")]
+mod counters;
 pub mod export;
 pub mod link;
 pub mod live;

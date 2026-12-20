@@ -444,7 +444,7 @@ The interval is an integer from 1 through 3600 seconds. Omission disables
 metrics. The exporter sends `/v1/metrics` protobuf requests to the same
 collector as the traces, using the same eight-entry queue, deadlines and
 backoff. There is no extra connection or retry loop. Each point carries
-the resource's `service.name` and `process.executable.name=traced`.
+the resource's `service.name` and the source's `process.executable.name`.
 
 `stafeto.budget.overruns` counts overruns of the exporter's own budget.
 The other cumulative sums count stamps read, lost and skipped, merge loss,
@@ -454,8 +454,23 @@ late and lost live records and refused metric batches. Gauges report
 includes any overwrites awaiting detection. A full queue can lose samples.
 The first snapshot establishes the cumulative time origin. Samples require
 a synchronized clock. Each batch has at most 32 integer points in the
-existing 64 KiB encoding buffer. The exporter cannot read other services'
-private budget handles, watchdog state or console-only worker counters.
+existing 64 KiB encoding buffer.
+
+With `snapshots` on both init and traced, init publishes a read-only
+page with up to 16 records. Each interval the reader offers up to two
+additional batches in rotation. `stafeto.init.overruns` sums the last
+kernel counts init printed for the record's budgets. A silent budget
+contributes zero; this sample can lag the direct budget reading.
+`stafeto.init.watchdog` counts suspect and silent decisions and
+`stafeto.init.busy` counts extensions under load. `stafeto.init.restarts`
+and `stafeto.init.resets` are gauges. A restart starts fresh cumulative
+sums at the new instance's start; a decrease within one generation
+starts them at the observation time. The reader skips a cell after
+three inconsistent reads and omits unresolvable names.
+
+The unnamed share uses `call_ends`, the caller and callee lookups before
+queue admission. This keeps queue drops, packet children and metric
+lookups out of the ratio. The limit remains 55 percent.
 
 `cargo xtask otel-live metrics` checks the decoded resource, times,
 point types and rising overrun count while the probe adds a millisecond

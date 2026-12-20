@@ -42,6 +42,8 @@ pub struct Names {
     pub unnamed_free: u64,
     /// Call ends whose process neither service knows.
     pub unnamed_unknown: u64,
+    /// Both ends of every sampled call, before exporter admission.
+    pub call_ends: u64,
     /// The asks of the services for their tables.
     pub refreshes: u64,
 }
@@ -97,10 +99,24 @@ impl Names {
         now_ms: u64,
         directory: &mut impl Directory,
     ) -> Option<Rc<str>> {
+        self.call_ends += 1;
         if serial == 0 {
             self.unnamed_free += 1;
             return None;
         }
+        let name = self.lookup(serial, now_ms, directory);
+        if name.is_none() {
+            self.unnamed_unknown += 1;
+        }
+        name
+    }
+
+    pub(crate) fn lookup(
+        &mut self,
+        serial: u32,
+        now_ms: u64,
+        directory: &mut impl Directory,
+    ) -> Option<Rc<str>> {
         if !self.by_serial.contains_key(&serial)
             && self
                 .last_refresh_ms
@@ -118,11 +134,7 @@ impl Names {
                 self.learn(serial, name.as_bytes());
             }
         }
-        let name = self.by_serial.get(&serial).cloned();
-        if name.is_none() {
-            self.unnamed_unknown += 1;
-        }
-        name
+        self.by_serial.get(&serial).cloned()
     }
 
     /// The call ends with no name, of either kind.
@@ -192,6 +204,8 @@ mod tests {
         f.threads.push((77, 999));
         assert_eq!(name_of(&mut n, &mut f, 3, 0), None);
         assert_eq!(name_of(&mut n, &mut f, 77, 0), None);
+        assert_eq!(n.lookup(999, 1, &mut f), None);
+        assert_eq!(n.call_ends, 2);
         assert_eq!((n.unnamed_free, n.unnamed_unknown), (1, 1));
     }
 
