@@ -1212,6 +1212,14 @@ pub fn identity(args: &[String]) -> Result<(), String> {
     // comparing with a base that has the same kernel sources. A tree that changes the kernel
     // on purpose (with its own decision note and review) differs for that reason alone, so the
     // comparison says nothing there and is skipped with a line that names it.
+    // A release commit changes the version of the system, which the kernel carries in its code
+    // (`uname`); the comparison then differs for that reason alone and is skipped with a line.
+    if args.is_empty() && version_differs(&here, base_ref)? {
+        println!(
+            "pc-identity: the version of the system differs from {base_ref} (a release commit); the comparison applies to trees that keep it, skipped"
+        );
+        return Ok(());
+    }
     if args.is_empty() && kernel_sources_differ(&here, base_ref)? {
         println!(
             "pc-identity: the kernel sources differ from {base_ref}; the comparison applies to trees that keep them, skipped"
@@ -1322,6 +1330,28 @@ fn program_sources_differ(
         }
     }
     Ok(changed)
+}
+
+/// Whether the `version` of the workspace in `Cargo.toml` differs between the working tree and
+/// `base_ref`.
+fn version_differs(here: &std::path::Path, base_ref: &str) -> Result<bool, String> {
+    let version = |text: &str| {
+        text.lines()
+            .find(|line| line.trim_start().starts_with("version ="))
+            .map(|line| line.trim().to_owned())
+    };
+    let ours =
+        std::fs::read_to_string(here.join("Cargo.toml")).map_err(|e| format!("Cargo.toml: {e}"))?;
+    let out = Command::new("git")
+        .current_dir(here)
+        .args(["show", &format!("{base_ref}:Cargo.toml")])
+        .output()
+        .map_err(|e| format!("git show: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("git show {base_ref}:Cargo.toml failed"));
+    }
+    let theirs = String::from_utf8_lossy(&out.stdout);
+    Ok(version(&ours) != version(&theirs))
 }
 
 pub fn identity_break() -> Result<(), String> {
