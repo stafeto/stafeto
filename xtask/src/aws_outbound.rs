@@ -45,7 +45,7 @@ const HOSTS: [&str; 24] = [
 ];
 
 /// The endpoint whose `Date` header serves as the reference clock.
-const CLOCK_HOST: &str = "sts.eu-central-1.amazonaws.com";
+const CLOCK_HOST: &str = "aws.amazon.com";
 
 /// The most the clock of the guest may differ from the reference, in seconds.
 const CLOCK_LIMIT: i64 = 2;
