@@ -359,7 +359,9 @@ the following checks pass.
   expiry, backoff and circuit breaker to transport failures.
 * `TRACED` has 1,024 pages (4 MiB), a 128 KiB stack, eight queued bodies
   of up to 64 KiB and a 64 KiB encoder buffer. Measure the linked load
-  segments first. Include queue headers, merge storage, allocator
+  segments separately against the process service's quota: the adoption
+  path uses `services/process/src/make.rs` and `rt::loader::fill`.
+  Include queue headers, merge storage, allocator
   overhead, TLS context, one session, two record buffers and a peer
   chain capped at 32 KiB in peak accounting. Reject a configuration
   whose static footprint alone leaves insufficient working space.
@@ -374,6 +376,33 @@ Acceptance requires a local TLS collector decoding the expected OTLP
 body, zero HTTP bytes with a wrong issuer, wrong IP or expired leaf,
 and a test-only verification fault that makes the rejection test fail.
 Record peak memory and overruns on the target. No kernel change is planned.
+
+### Admission evidence
+
+At `94a49cfb5`, two one-CPU `cargo xtask otel-live` runs with plain
+HTTP and `sample 1` passed the collector checks. Init's last reported
+kernel counts for `traced` were 520 and 496 budget overruns. The reader
+lost 8,296 of 43,031 and 8,488 of 44,033 records. These are cumulative
+counts under QEMU. They establish no spare execution allowance at the
+tested load. They do not measure TLS CPU cost or predict hardware timing.
+
+For the size check, build `traced` with `--release --features live-ring
+--target aarch64-unknown-none`. Link a second copy using `cargo rustc`
+with the project's OpenSSL 3.5.9 `libssl.a` and `libcrypto.a` and
+`-C link-arg=-uNAME` for each of `TLS_client_method`, `SSL_CTX_new`,
+`SSL_CTX_load_verify_locations`, `SSL_connect`, `SSL_read_ex`,
+`SSL_write_ex` and `X509_VERIFY_PARAM_set1_ip_asc`. Rounding each
+ELF `PT_LOAD` memory extent to 4 KiB pages gives 27 + 132 + 45 = 204
+pages for plain HTTP and 243 + 546 + 130 = 919 pages with these symbols
+retained. This link experiment adds 715 pages. It excludes runtime TLS
+allocations and the integration code.
+
+Keep TLS out of the current reader until a workload and loss target
+leave measured CPU headroom or a separate relay receives an allocation.
+For a relay, give only `traced` the send endpoint, cap the handoff at
+one 64 KiB batch with a sequence and acknowledgement, and leave retries
+with the sender. The relay alone needs the collector socket and trust
+store. Measure its full and resumed costs before choosing a reservation.
 
 ## Delivery
 
