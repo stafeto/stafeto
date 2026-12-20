@@ -1,0 +1,154 @@
+# The CloudWatch side of stafeto on EC2 (docs/aws-monitoring.md): an instance role and profile
+# with write-only telemetry permissions, the log groups, and an optional alarm that reboots the
+# instance after failed instance status checks. Deploy it in the Region of the instance:
+#   aws --region eu-central-1 cloudformation deploy --stack-name stafeto-cloudwatch \
+#     --template-file tools/aws/cloudwatch-monitoring.yaml --capabilities CAPABILITY_IAM
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  stafeto on EC2 reports to CloudWatch - instance role and profile for the
+  in-image relay, log groups for the console and (optionally) spans, and an
+  optional status-check alarm that reboots the instance.
+
+Parameters:
+  ConsoleLogGroupName:
+    Type: String
+    Default: /stafeto/console
+    AllowedPattern: "[A-Za-z0-9._/#-]{1,512}"
+  RetentionInDays:
+    Type: Number
+    Default: 14
+    AllowedValues: [1, 3, 5, 7, 14, 30, 60, 90, 180, 365]
+  EnableMetrics:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+  EnableTraces:
+    Type: String
+    Default: "false"
+    AllowedValues: ["true", "false"]
+    Description: Spans exist only in debug images that carry traced with stamps.
+  SpansLogGroupName:
+    Type: String
+    Default: /stafeto/spans
+    AllowedPattern: "[A-Za-z0-9._/#-]{1,512}"
+    Description: Must not be aws/spans.
+  InstanceId:
+    Type: String
+    Default: ""
+    Description: Optional. When set, adds an alarm that reboots the instance after failed instance status checks.
+
+Conditions:
+  WithMetrics: !Equals [!Ref EnableMetrics, "true"]
+  WithTraces: !Equals [!Ref EnableTraces, "true"]
+  WithAlarm: !Not [!Equals [!Ref InstanceId, ""]]
+
+Resources:
+  ConsoleLogGroup:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Ref ConsoleLogGroupName
+      LogGroupClass: STANDARD
+      RetentionInDays: !Ref RetentionInDays
+
+  SpansLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: WithTraces
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Ref SpansLogGroupName
+      LogGroupClass: STANDARD
+      RetentionInDays: !Ref RetentionInDays
+
+  RelayRole:
+    Type: AWS::IAM::Role
+    Properties:
+      Description: stafeto in-image CloudWatch relay - write-only telemetry
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: ec2.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: stafeto-telemetry-write
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              # Console log: one stream per instance (the instance ID), created by the relay.
+              - Sid: ConsoleLogWrite
+                Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource:
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${ConsoleLogGroupName}"
+                  - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${ConsoleLogGroupName}:log-stream:*"
+              # OTLP metrics to https://monitoring.<region>.amazonaws.com/v1/metrics.
+              # PutMetricData takes no resource ARN.
+              - !If
+                - WithMetrics
+                - Sid: OtlpMetrics
+                  Effect: Allow
+                  Action: cloudwatch:PutMetricData
+                  Resource: "*"
+                - !Ref AWS::NoValue
+              # OTLP spans to https://xray.<region>.amazonaws.com/v1/traces with the
+              # x-aws-log-group / x-aws-log-stream headers: X-Ray writes with this identity.
+              - !If
+                - WithTraces
+                - Sid: OtlpTraces
+                  Effect: Allow
+                  Action: xray:PutTraceSegments
+                  Resource: "*"
+                - !Ref AWS::NoValue
+              - !If
+                - WithTraces
+                - Sid: SpansLogWrite
+                  Effect: Allow
+                  Action:
+                    - logs:CreateLogStream
+                    - logs:PutLogEvents
+                  Resource:
+                    - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${SpansLogGroupName}"
+                    - !Sub "arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:${SpansLogGroupName}:log-stream:*"
+                - !Ref AWS::NoValue
+
+  RelayInstanceProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties:
+      Roles:
+        - !Ref RelayRole
+
+  # System status failures are handled by simplified automatic recovery, on by
+  # default for t4g and c6g. This alarm covers instance status failures, which
+  # recovery does not act on.
+  InstanceStatusRebootAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Condition: WithAlarm
+    Properties:
+      AlarmDescription: stafeto instance status check failed - reboot
+      Namespace: AWS/EC2
+      MetricName: StatusCheckFailed_Instance
+      Dimensions:
+        - Name: InstanceId
+          Value: !Ref InstanceId
+      Statistic: Maximum
+      Period: 60
+      EvaluationPeriods: 3
+      DatapointsToAlarm: 3
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: missing
+      AlarmActions:
+        - !Sub "arn:${AWS::Partition}:automate:${AWS::Region}:ec2:reboot"
+
+Outputs:
+  InstanceProfileName:
+    Description: Pass to run-instances --iam-instance-profile Name=...
+    Value: !Ref RelayInstanceProfile
+  ConsoleLogGroup:
+    Value: !Ref ConsoleLogGroup
