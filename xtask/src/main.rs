@@ -2955,6 +2955,7 @@ commands:
   input-probe [--hvf] run the probe of the input service in QEMU: keys sent
             by the monitor reach the focus, the owner of the screen has it,
             and the service's steps under -icount; with --hvf under HVF
+  wgd-probe          Linux WireGuard peer and a QEMU VPN guest on an isolated link
   net-probe zc-pad   delayed completions at TX wrap on one CPU
   net-probe [steps] [MACHINE] run the probe of the network service in QEMU on
             the user network (MACHINE is tcg or hvf): the address by DHCP and
@@ -3651,6 +3652,7 @@ fn main() {
             Some(_) => Err("gpu-probe [--hvf | refuse]".to_owned()),
         },
         Some("net") => net::run(&args[1..]),
+        Some("wgd-probe") => net_probe::wgd(),
         Some("net-probe") => net_probe::command(&args[1..]),
         Some("net-curl") => net_curl::command(&args[1..]),
         Some("otel-live") => otel_live::command(&args[1..]),
@@ -5156,7 +5158,11 @@ fn write_shared_boot_image(
             "the image {name} starts {program}, a program on relibc, and has no entropy service"
         ));
     }
-    let mut cmd = programs_command(profile, programs, env);
+    // Keep virtio-drivers' zerocopy/alloc feature out of the heapless
+    // responder's rand_chacha dependency graph.
+    let (heapless, drivers): (Vec<_>, Vec<_>) =
+        programs.iter().copied().partition(|p| p.1 == "wgd");
+    let mut cmd = programs_command(profile, &drivers, env);
     let target = target_dir();
     let mut sources = Vec::new();
     // An image with the layer service sends the paths of every POSIX program of it through that
@@ -5169,6 +5175,9 @@ fn write_shared_boot_image(
     };
     {
         let _building = BUILD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        if !heapless.is_empty() {
+            run_cmd(&mut programs_command(profile, &heapless, env))?;
+        }
         run_cmd(&mut cmd)?;
         let dynamic: Vec<&str> = programs
             .iter()
@@ -5679,6 +5688,10 @@ fn write_elf_image(
             .any(|(file, _, _)| *file == "posix-clock-service")
     {
         list.push((rtc::SEED_FILE, seed.as_slice()));
+    }
+    let vpn_fixture = net_probe::vpn_fixture();
+    if name == "boot-wgd-probe.img" {
+        list.push(("wgd.conf", &vpn_fixture));
     }
     let first = list.len() as u32;
     for (file, bytes) in elf_names.iter().zip(&elf_bytes) {
