@@ -542,7 +542,7 @@ pub const LAUNCHER_LAYERED: Record = Record {
 /// --profile`): a client of init with the console and the kernel's counters (KSTATS, `log`), which
 /// waits for a load and then the quiet after it and writes the fold of the samples to the
 /// console. In the image of the profile it takes the place of the power button's service.
-#[cfg(feature = "pc-capture")]
+#[cfg(all(feature = "pc-capture", not(feature = "wake-latency")))]
 pub const PC_CAPTURE: Record = Record {
     #[cfg(feature = "timeline")]
     timeline: Some(super::TimelineRole::Reader),
@@ -558,9 +558,24 @@ pub const PC_CAPTURE: Record = Record {
     ..super::pc_probe::PROBE
 };
 
+/// The program of the wake-up latency measurement (tests/wake-latency, `cargo xtask aws image
+/// --wake`): a client of init with the console, a thread at level 30 that sleeps to deadlines,
+/// and hogs and churn threads at level 5 on every CPU. It takes the place of the power button's
+/// service, as the capture of the profile does.
+#[cfg(feature = "wake-latency")]
+pub const WAKE_LATENCY: Record = Record {
+    name: "pc-capture",
+    program: "pc-capture",
+    quota: 4096 * PAGE,
+    handle_limit: 64,
+    cpus: super::ALL_CPUS,
+    log: false,
+    ..super::pc_probe::PROBE
+};
+
 /// The table of the shell on EC2 with the layer service for the image of the profile: the table
 /// with the layer service, the record of the capture replacing the power service's.
-#[cfg(feature = "pc-capture")]
+#[cfg(any(feature = "pc-capture", feature = "wake-latency"))]
 const TABLE_PROFILE: &[Record] = &{
     const N: usize = 16;
     assert!(TABLE_LAYERED.len() == N);
@@ -570,7 +585,11 @@ const TABLE_PROFILE: &[Record] = &{
     while at < N {
         out[at] = if same(TABLE_LAYERED[at].name, super::POWER_SERVICE) {
             swapped += 1;
-            PC_CAPTURE
+            #[cfg(feature = "wake-latency")]
+            let swap = WAKE_LATENCY;
+            #[cfg(not(feature = "wake-latency"))]
+            let swap = PC_CAPTURE;
+            swap
         } else {
             TABLE_LAYERED[at]
         };
@@ -582,7 +601,7 @@ const TABLE_PROFILE: &[Record] = &{
 
 /// The table of the shell on EC2 as the build makes it: with the layer service when init is built
 /// with the feature `layered-root`, which xtask gives the shell images unless STAFETO_LAYERED_ROOT=0.
-#[cfg(not(feature = "pc-capture"))]
+#[cfg(not(any(feature = "pc-capture", feature = "wake-latency")))]
 pub const TABLE: &[Record] = if cfg!(feature = "layered-root") {
     TABLE_LAYERED
 } else {
@@ -590,11 +609,11 @@ pub const TABLE: &[Record] = if cfg!(feature = "layered-root") {
 };
 
 /// The table of the image of the profile (feature `pc-capture`).
-#[cfg(feature = "pc-capture")]
+#[cfg(any(feature = "pc-capture", feature = "wake-latency"))]
 pub const TABLE: &[Record] = TABLE_PROFILE;
 
 /// The table of the shell on EC2 without the layer service.
-#[cfg(any(not(feature = "pc-capture"), test))]
+#[cfg(any(not(any(feature = "pc-capture", feature = "wake-latency")), test))]
 const TABLE_PLAIN: &[Record] = &[
     CONSOLE,
     named(DIALOG, "ramfs"),
@@ -810,7 +829,7 @@ mod tests {
     /// t4g sample: the device `GPO0` (`ARMH0061`) with Memory32Fixed 0x09030000 of 0x1000 bytes,
     /// the Extended Interrupt 39 (level), and `_AEI` with a rising-edge GpioInt on pin 3 whose
     /// method `_E03` notifies the power button.
-    #[cfg(not(feature = "pc-capture"))]
+    #[cfg(not(any(feature = "pc-capture", feature = "wake-latency")))]
     #[test]
     fn the_power_record_is_the_gpio_block_the_dsdt_names_with_its_interrupt_and_pin() {
         let dsdt =
@@ -882,7 +901,7 @@ mod tests {
 
     /// The table with `power` passes the check of the name (`check_power`), and the stop goes
     /// in waves with `power` in the first and the console's driver last.
-    #[cfg(not(feature = "pc-capture"))]
+    #[cfg(not(any(feature = "pc-capture", feature = "wake-latency")))]
     #[test]
     fn power_stops_in_the_first_wave_and_the_console_last() {
         {
@@ -912,7 +931,7 @@ mod tests {
         }
     }
 
-    #[cfg(not(feature = "pc-capture"))]
+    #[cfg(not(any(feature = "pc-capture", feature = "wake-latency")))]
     #[test]
     fn a_power_record_that_is_a_client_or_connects_to_the_process_service_is_refused() {
         let mut client = *TABLE_PLAIN.iter().find(|r| r.name == "power").unwrap();

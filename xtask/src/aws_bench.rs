@@ -1447,6 +1447,9 @@ fn sizes(args: &[String]) -> Result<Vec<SizeRun>, String> {
 }
 
 pub(super) fn run(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|a| a == "--latency") {
+        return super::latency::run(args);
+    }
     let runs = sizes(args)?;
     if runs.is_empty() {
         return run_pair(args, None, flag(args, "--session"));

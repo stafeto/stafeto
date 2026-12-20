@@ -20,8 +20,22 @@ pub(super) const PROBE: Record = Record {
 };
 
 /// The console's driver and the probe.
-#[cfg(not(feature = "timeline"))]
+#[cfg(not(any(feature = "timeline", feature = "wake-latency")))]
 pub const TABLE: &[Record] = &[super::normal::TABLE[0], PROBE];
+
+/// The check of the wake-up latency program (`cargo xtask wake-latency`): the probe has the room
+/// and the CPUs of the record of the measurement image (`aws::WAKE_LATENCY`).
+#[cfg(all(feature = "wake-latency", not(feature = "timeline")))]
+pub const TABLE: &[Record] = &[
+    super::normal::TABLE[0],
+    Record {
+        quota: 4096 * crate::PAGE,
+        handle_limit: 64,
+        cpus: super::ALL_CPUS,
+        log: false,
+        ..PROBE
+    },
+];
 
 #[cfg(feature = "timeline")]
 pub const TABLE: &[Record] = &[
