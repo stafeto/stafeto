@@ -231,14 +231,14 @@ glue_scale(void)
 }
 
 /*
- * The policy of the round (ff_stafeto_round.h), both knobs off by default. STAFETO_FAST_ROUND_US
+ * The policy of the round (ff_stafeto_round.h), off by default. STAFETO_FAST_ROUND_US
  * caps the events one call of the kqueue returns by the running average of the worker's time per
  * event; the counters are `rounds` (calls that returned events), `round_events` and
  * `round_capped` (calls that stopped short of the room for the budget). The break
- * STAFETO_FAST_BREAK_ROUND_IGNORED reads both knobs and drops them: the probe sees no
+ * STAFETO_FAST_BREAK_ROUND_IGNORED reads the knobs and drops them: the probe sees no
  * early flushes and no capped rounds.
  */
-static unsigned round_us;
+static unsigned round_us, round_max_events;
 static uint64_t round_ns_per_event, round_left_ns;
 static int round_left_events;
 static uint64_t rounds, round_events, round_capped;
@@ -339,12 +339,16 @@ glue_start(const struct stafeto_fast_claim *claim)
     {
         unsigned every = round_parse(getenv("STAFETO_FAST_FLUSH_EVERY"), ROUND_FLUSH_MAX);
         unsigned us = round_parse(getenv("STAFETO_FAST_ROUND_US"), ROUND_US_MAX);
+        unsigned limit = round_parse(getenv("STAFETO_FAST_ROUND_EVENTS"), ROUND_EVENTS_MAX);
 
         /* The deliberate break of the probe: the knobs are read and dropped. */
         if (getenv("STAFETO_FAST_BREAK_ROUND_IGNORED") != NULL)
-            every = us = 0;
+            every = us = limit = 0;
         ff_stafeto_set_flush_every(every);
         round_us = us;
+        round_max_events = limit;
+        if (limit != 0)
+            fprintf(stderr, "fast: round policy max_events=%u\n", limit);
         if (every != 0 || us != 0)
             fprintf(stderr, "fast: round policy flush_every=%u round_us=%u\n", every, us);
     }
@@ -590,6 +594,9 @@ glue_kevent(int kq, const void *changes, int n_changes, void *events, int n_even
                 (now - round_left_ns) / (uint64_t)round_left_events);
         room = round_event_cap(round_us, round_ns_per_event, n_events);
     }
+    /* A change list can need a receipt per change. Limit polls only. */
+    if (n_changes == 0)
+        room = round_limit(round_max_events, room);
     got = (int)done(ff_kevent(kq, (const struct kevent *)changes, n_changes,
         (struct kevent *)events, room, &zero));
     if (got > 0) {
