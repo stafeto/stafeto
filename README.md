@@ -123,7 +123,7 @@ The guide for operators and developers, with diagrams, is at https://stafeto.org
 | [docs/packages.md](docs/packages.md) | how third-party programs are packaged |
 | [docs/release.md](docs/release.md) | versions, how a release is made, the support of series and the public AWS image |
 | [docs/release-local.md](docs/release-local.md) | signing and publishing a release on the owner's Mac, the package host on Cloudflare R2 |
-| [docs/releases/](docs/releases) | the notes of each release; [0.8.0](docs/releases/0.8.0.md) is the newest, with its known problems |
+| [docs/releases/](docs/releases) | [0.9.0 draft](docs/releases/0.9.0.md): HTTP throughput, latency and tracing; [0.8.0](docs/releases/0.8.0.md) and earlier notes |
 | [docs/compositor.md](docs/compositor.md) | the composition service: windows, buffers, the frame clock, damage and the limits |
 | [docs/lvgl.md](docs/lvgl.md) | text and widgets: LVGL and FreeType in the windows of C programs |
 | [docs/doom.md](docs/doom.md) | playing Doom: the games image and how to run it |
