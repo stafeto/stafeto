@@ -47,7 +47,7 @@ image-gates-normal = ["image-gates"]
 terminal = ["posix-crt/uart-input"]
 
 [dependencies]
-posix-crt = { path = "../../lib/posix-crt" }
+posix-crt = { path = "../../lib/posix-crt", features = ["fork-observe"] }
 
 posix-abi = { path = "../../lib/posix-abi", optional = true }
 proto-fs = { path = "../../proto/fs", optional = true }

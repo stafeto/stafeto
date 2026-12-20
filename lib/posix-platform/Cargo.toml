@@ -35,3 +35,5 @@ layer = ["data", "posix-abi/layer"]
 map-probe = []
 # The probe of the grants of the pipe service for a shortened memfd (`stafeto_memfd_zero_probe`).
 memfd-probe = []
+# The callback of the probes at the stages of a fork (`stafeto_probe_fork_observe`).
+fork-observe = ["posix-abi/fork-observe"]

@@ -1627,14 +1627,11 @@ const LOOK_AGAIN_NS: u64 = 1_000_000;
 /// page meanwhile. The caller has every signal blocked.
 pub(crate) fn stop_others() -> Result<(), i32> {
     use rt::abi::ThreadState;
-    let phase = if own().thread_id == 1 { 4 } else { 8 };
-    crate::fork::progress(phase, 1);
     let level = own().base_level.load(Ordering::Relaxed) as u8;
     let me = own() as *const Block as usize;
     let channel = sys::channel_create_wait(level.max(1)).map_err(|_| EAGAIN)?;
     let timer = sys::timer_create(&channel, level.max(1)).map_err(|_| EAGAIN)?;
     while !STOP.try_begin(me, channel.raw().0) {
-        crate::fork::progress(phase, 2);
         STOP.wait_for_claim(
             || {
                 park();
@@ -1651,12 +1648,8 @@ pub(crate) fn stop_others() -> Result<(), i32> {
         )?;
     }
     let mut asked = 0u64;
-    crate::fork::progress(phase, 3);
-    let mut scans = 0u32;
     let mut short_wait = 0u64;
     loop {
-        scans = scans.wrapping_add(1);
-        crate::fork::progress(9, scans);
         let mut waiting = false;
         // Whether a thread the stopper waits for is not merely on its way
         // into its park.
@@ -1667,12 +1660,8 @@ pub(crate) fn stop_others() -> Result<(), i32> {
             }
             let thread = Handle::<rt::handle::Thread>::borrowed(rt::abi::Handle(native));
             let seen = core::cell::Cell::new(0u64);
-            let mut code = 255;
             let (state, parked) = stop_barrier::observe(
-                || match sys::thread_info(&thread).map(|info| {
-                    code = info.state.code() as u32;
-                    info.state
-                }) {
+                || match sys::thread_info(&thread).map(|info| info.state) {
                     Ok(ThreadState::Ended | ThreadState::Stopped) => {
                         (stop_barrier::State::Terminal, false)
                     }
@@ -1689,12 +1678,6 @@ pub(crate) fn stop_others() -> Result<(), i32> {
                 },
                 block.channel.load(Ordering::Relaxed),
             );
-            if index == 4 {
-                crate::fork::progress(
-                    10,
-                    code | (u32::from(parked) << 8) | (u32::from(seen.get() != 0) << 9),
-                );
-            }
             if stop_barrier::confirmed_terminal(state) || parked {
                 return;
             }
@@ -1732,10 +1715,6 @@ pub(crate) fn stop_others() -> Result<(), i32> {
             #[cfg(feature = "thread-probe")]
             native_stop_probe::scan(block, native, state, quiet);
             if !quiet {
-                crate::fork::progress(
-                    5,
-                    index as u32 | (((flags >> flag::DEPTH_SHIFT) as u32) << 8),
-                );
                 waiting = true;
                 other |= !parking;
             }
@@ -1755,7 +1734,6 @@ pub(crate) fn stop_others() -> Result<(), i32> {
     }
     // The stopper's channel lives as long as the stop.
     core::mem::forget(channel);
-    crate::fork::progress(phase, 4);
     Ok(())
 }
 

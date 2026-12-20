@@ -230,8 +230,9 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # <sys/signalfd.h>: signalfd, struct signalfd_siginfo and the flags, which call the platform
 # layer; the chain is tagged pin-179b5aa7.
 # A thread waits for the table of threads outside its section, so a fork that holds the table
-# across its stop counts the waiter as stopped (#979); tagged pin-df5e4e2d.
-COMMIT = "df5e4e2dc6b59d994f37ff4fb2c13e9bdcb5fed9"
+# across its stop counts the waiter as stopped (#979); the wait leaves the table untaken, and the
+# lock word is readable for the probes; tagged pin-f9e06ddd.
+COMMIT = "f9e06ddd12c0a9371adcf397f71f2ffcf43538ca"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"

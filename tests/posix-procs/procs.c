@@ -2299,52 +2299,8 @@ static int moved_in_window;
 static unsigned churn_exec_completed;
 static int churn_exec_error;
 static void tick(void) { __atomic_fetch_add(&ticks, 1, __ATOMIC_SEQ_CST); }
-/* #979: the failed-exec worker can report a stalled pair without adding
- * a seventh worker. Advance the sequence even for repeated phases so a
- * later fork cannot look like one continuous wait. */
-static unsigned pair_phase;
-static unsigned *watch;
-void stafeto_probe_fork_observe(void (*hook)(unsigned, unsigned));
-static void progress(unsigned slot, unsigned value) {
-    __atomic_store_n(&watch[slot], value, __ATOMIC_RELEASE);
-}
-static unsigned sample(unsigned slot) {
-    return __atomic_load_n(&watch[slot], __ATOMIC_ACQUIRE);
-}
-/* This sibling has its own layer, signal stop and allocator. */
-static void watch_forks(void) {
-    unsigned last = 0, still = 0;
-    while (!sample(7)) {
-        pause_ms(250);
-        unsigned current = sample(0);
-        if (current != last) still = 0;
-        last = current;
-        if (current && ++still % 20 == 0) {
-            fork_trace("observer-phase", still, current);
-            fork_trace("observer-fork", sample(1), sample(2));
-            fork_trace("observer-child", sample(3), sample(6));
-            fork_trace("observer-stop", sample(4), sample(5));
-            fork_trace("observer-exec-scan", sample(8), sample(9));
-            fork_trace("observer-maker-state", sample(11), sample(10));
-            fork_trace("observer-maker-id", sample(12), sample(13));
-        }
-    }
-    _exit(0);
-}
-static void pair_mark(unsigned phase) {
-    unsigned seq = __atomic_load_n(&pair_phase, __ATOMIC_RELAXED) / 8;
-    __atomic_store_n(&pair_phase, (seq + 1) * 8 + phase, __ATOMIC_RELAXED);
-    if (watch) progress(0, (seq + 1) * 8 + phase);
-}
-static void lock_churn(void) {
-    pair_mark(2);
-    pthread_mutex_lock(&churn_mutex);
-    pair_mark(3);
-}
-static void unlock_churn(void) {
-    pthread_mutex_unlock(&churn_mutex);
-    pair_mark(4);
-}
+static void lock_churn(void) { pthread_mutex_lock(&churn_mutex); }
+static void unlock_churn(void) { pthread_mutex_unlock(&churn_mutex); }
 
 static void *churn_heap(void *arg) {
     (void)arg;
@@ -2395,7 +2351,6 @@ static void *churn_exec(void *arg) {
     (void)arg;
     char *argv[] = {"data", NULL};
     char *env[] = {NULL};
-    unsigned last = 0, unchanged = 0;
     while (!churn_stop) {
         int returned = execve("/bin/data", argv, env);
         int error = errno;
@@ -2403,15 +2358,6 @@ static void *churn_exec(void *arg) {
             if (!churn_exec_error) churn_exec_error = error ? error : EINVAL;
         } else {
             churn_exec_completed++;
-            progress(6, churn_exec_completed);
-            unsigned current = __atomic_load_n(&pair_phase, __ATOMIC_RELAXED);
-            if (last != current) {
-                unchanged = 0;
-                last = current;
-            } else if (current % 8 && ++unchanged == 128) {
-                fork_trace("exec-progress-phase", churn_exec_completed, current % 8);
-                fork_trace("exec-progress-step", churn_exec_completed, stafeto_probe_fork_refusal());
-            }
         }
         tick();
         sched_yield();
@@ -2420,26 +2366,15 @@ static void *churn_exec(void *arg) {
 }
 
 static void *short_thread(void *arg) {
-    if (watch) progress(13, 1);
     tick();
     return arg;
 }
 
-int stafeto_thread_id(void);
 static void *churn_threads(void *arg) {
     (void)arg;
-    if (watch) progress(12, stafeto_thread_id());
     while (!churn_stop) {
         pthread_t t;
-        if (watch) {
-            progress(13, 0);
-            progress(11, 1);
-        }
-        if (pthread_create(&t, NULL, short_thread, NULL) == 0) {
-            if (watch) progress(11, 2);
-            pthread_join(t, NULL);
-        }
-        if (watch) progress(11, 3);
+        if (pthread_create(&t, NULL, short_thread, NULL) == 0) pthread_join(t, NULL);
         tick();
         sched_yield();
     }
@@ -2539,12 +2474,6 @@ static int threads_child(const char *kept) {
 
 static int fork_threads(void) {
     fork_trace("role-entry", -1, 0);
-    watch = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-    if (watch == MAP_FAILED) return 1;
-    pid_t observer = fork();
-    if (observer < 0) return 1;
-    if (!observer) watch_forks();
-    stafeto_probe_fork_observe(progress);
     churn_exec_completed = 0;
     churn_exec_error = 0;
     pthread_atfork(lock_churn, unlock_churn, unlock_churn);
@@ -2562,13 +2491,8 @@ static int fork_threads(void) {
     for (; forks < 40; forks++) {
         fflush(stdout);
         fork_trace("single-fork-before", forks, 0);
-        progress(1, 0);
-        progress(2, 0);
-        progress(3, 0);
-        pair_mark(1);
         pid_t pid = fork();
         if (pid == 0) _exit(threads_child(kept));
-        pair_mark(0);
         fork_trace("single-fork-return", forks, pid);
         if (pid < 0) {
             printf("posix-procs: fork %d of a multithreaded parent gave %d\n", forks, errno);
@@ -2592,16 +2516,12 @@ static int fork_threads(void) {
     for (int i = 0; i < 20 && failures == 0; i++) {
         fflush(stdout);
         fork_trace("pair-a-fork-before", i, 0);
-        pair_mark(1);
         pid_t a = fork();
         if (a == 0) _exit(0);
-        pair_mark(0);
         fork_trace("pair-a-fork-return", i, a);
         fork_trace("pair-b-fork-before", i, 0);
-        pair_mark(1);
         pid_t b = fork();
         if (b == 0) _exit(0);
-        pair_mark(0);
         {
             int err = errno;
             fork_trace("pair-b-fork-return", i, b);
@@ -2641,8 +2561,6 @@ static int fork_threads(void) {
         expect("failed exec completed during forks", churn_exec_completed > 0, 1);
     }
     expect("threads that moved in a fork's window", moved_in_window, 0);
-    progress(7, 1);
-    reap("fork progress observer", observer, 0, 0);
     if (failures == 0) printf("posix-procs: %d forks of a parent with six threads\n", forks);
     return failures;
 }
@@ -2862,8 +2780,11 @@ static int fork_park_defer(void) {
  * a fork holds it. fork takes the table in its prepare handlers and keeps it
  * across the stop of the other threads, so the stop has to count the waiter
  * as stopped. The hook of the fork's progress holds the fork at its start,
- * with the table taken, until the joiner is in its wait for the table. A
- * watcher process ends the role when the fork does not return in 10 s. */
+ * with the table taken, until the lock word of the table reads WAITING: the
+ * joiner is blocked on it. A watcher process ends the role when the fork
+ * does not return in 10 s. */
+int stafeto_probe_thread_table_word(void);
+static unsigned table_blocked;
 static unsigned table_turn;
 static pthread_t table_target;
 static unsigned *table_seen;
@@ -2878,7 +2799,7 @@ static void *table_joiner(void *arg) {
     return (void *)(long)pthread_join(table_target, NULL);
 }
 static void table_hold(unsigned slot, unsigned value) {
-    if (slot < 16) __atomic_store_n(&table_seen[slot + 1], value, __ATOMIC_RELEASE);
+    if (slot == 1) __atomic_store_n(&table_seen[2], value, __ATOMIC_RELEASE);
     /* Slot 1 value 20: stafeto_fork starts, after relibc's prepare handler. */
     if (slot != 1 || value != 20) return;
     unsigned idle = 0;
@@ -2886,9 +2807,17 @@ static void table_hold(unsigned slot, unsigned value) {
                                      __ATOMIC_ACQUIRE))
         return;
     /* The fork holds the table at the ceiling of the process: it sleeps, so
-     * that the joiner gets the processor. */
+     * that the joiner gets the processor. The word is 2 (WAITING) once the
+     * joiner has marked the held table and sleeps on it. */
     while (__atomic_load_n(&table_turn, __ATOMIC_ACQUIRE) != 2) pause_ms(1);
-    pause_ms(200);
+    for (int i = 0; i < 5000; i++) {
+        if (stafeto_probe_thread_table_word() == 2) {
+            __atomic_store_n(&table_blocked, 1, __ATOMIC_RELEASE);
+            break;
+        }
+        pause_ms(1);
+    }
+    __atomic_store_n(&table_seen[3], (unsigned)stafeto_probe_thread_table_word(), __ATOMIC_RELEASE);
 }
 
 static int fork_table(void) {
@@ -2902,10 +2831,8 @@ static int fork_table(void) {
         for (int i = 0; i < 1000 && !__atomic_load_n(done, __ATOMIC_ACQUIRE); i++) pause_ms(10);
         if (__atomic_load_n(done, __ATOMIC_ACQUIRE)) _exit(0);
         printf("posix-procs: a fork waits for a thread that waits for the table of threads\n");
-        /* The fork's progress: the stop's busy thread (slot 5: place and
-         * depth of its sections) and its scans (slot 9). */
-        for (int slot = 0; slot < 16; slot++)
-            printf("posix-procs: forktable progress %d %u\n", slot, done[slot + 1]);
+        printf("posix-procs: forktable fork stage %u, table word %u\n", done[2],
+               (unsigned)__atomic_load_n(&done[3], __ATOMIC_ACQUIRE));
         fflush(stdout);
         kill(self, SIGKILL);
         _exit(1);
@@ -2925,6 +2852,8 @@ static int fork_table(void) {
     expect("the joiner ended", pthread_join(joiner, &joined), 0);
     expect("its join", (int)(long)joined, 0);
     expect("the joiner waited during the fork", __atomic_load_n(&table_turn, __ATOMIC_ACQUIRE), 2);
+    expect("the table's lock word read WAITING before the fork went on",
+           __atomic_load_n(&table_blocked, __ATOMIC_ACQUIRE), 1);
     reap("the watcher of the fork", watcher, 0, 0);
     if (!failures) printf("posix-procs: a fork stops a thread that waits for the table of threads\n");
     return failures;
