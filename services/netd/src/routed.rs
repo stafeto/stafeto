@@ -1023,7 +1023,8 @@ impl Routed {
                     }
                     // A segment the device checked goes to a consumer with its sum vouched for
                     // (`DONE_SUM_OK`), so the stack of the consumer does not sum it again.
-                    let vouched = sums::wire_sum_ok(sum_ok, frame);
+                    let vouched =
+                        sums::wire_sum_ok(sum_ok, frame) && !cfg!(feature = "break-drop-done-sum");
                     if vouched && matches!(d, Decision::Consumer { .. }) {
                         stats.sum_rx.fetch_add(1, Relaxed);
                     }
@@ -1445,6 +1446,50 @@ mod tests {
                 (d.len > 0).then_some(d.flags)
             })
             .expect("a member got it")
+    }
+
+    #[test]
+    fn tx_sum_reaches_the_receiver_as_done_sum_ok() {
+        use virtio_net::frames::{fill_sums, verify_sums};
+        for (zc, data, words) in [(false, 301, 5), (true, 1200, 8)] {
+            let mut r = rig_mode(1500, true, zc, true);
+            let mut frame = seg_options(2, data, words);
+            frame[36..38].copy_from_slice(&8080u16.to_be_bytes());
+            fill_sums(&mut frame);
+            let expected = frame.clone();
+            frame[50..52].fill(0);
+            assert!(!verify_sums(&frame));
+            r.send(2, &frame, sw::TX_SUM);
+            r.step();
+            r.step();
+            assert_eq!(r.model.0.borrow().llq_summed, 1, "TX_SUM lost");
+            let mut wire = r.model.0.borrow().llq_wire[0].clone();
+            assert_eq!(wire, expected);
+            // Reflect the two addresses. Their order leaves both sums
+            // unchanged and the held port selects a receiving consumer.
+            wire[..12].rotate_left(6);
+            wire[26..34].rotate_left(4);
+            assert!(verify_sums(&wire));
+            for i in 0..2 {
+                if i == 1 {
+                    *wire.last_mut().unwrap() ^= 1;
+                }
+                assert!(r.model.inject_tcp(&wire));
+                r.step();
+                let (done, bytes) = (0..2)
+                    .map(|c| r.rings[c].done(i))
+                    .find(|(d, _)| d.len != 0)
+                    .expect("consumer");
+                assert_eq!(bytes, wire);
+                assert_eq!(verify_sums(&bytes), i == 0);
+                assert_eq!(
+                    done.flags & sw::DONE_SUM_OK != 0,
+                    i == 0,
+                    "DONE_SUM_OK mismatch"
+                );
+            }
+            assert!(r.model.violations().is_empty());
+        }
     }
 
     #[test]

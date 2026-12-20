@@ -88,6 +88,38 @@ pub struct Scenario {
     pub lose_tx_completions: bool,
 }
 
+// Check an unfragmented IPv4 TCP segment independently of TX metadata.
+fn tcp_verified(frame: &[u8]) -> bool {
+    if frame.len() < 54
+        || frame[12..14] != [8, 0]
+        || frame[14] != 0x45
+        || frame[23] != 6
+        || frame[20] & 0x3f != 0
+        || frame[21] != 0
+    {
+        return false;
+    }
+    let end = 14 + usize::from(u16::from_be_bytes([frame[16], frame[17]]));
+    let Some(tcp) = frame.get(34..end) else {
+        return false;
+    };
+    let header = usize::from(frame[46] >> 4) * 4;
+    if !(20..=tcp.len()).contains(&header) {
+        return false;
+    }
+    let mut sum = 6 + tcp.len() as u32;
+    for pair in frame[26..end].chunks(2) {
+        sum += u32::from(u16::from_be_bytes([
+            pair[0],
+            pair.get(1).copied().unwrap_or(0),
+        ]));
+    }
+    while sum > 0xffff {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    sum == 0xffff
+}
+
 impl Default for Scenario {
     fn default() -> Scenario {
         Scenario {
@@ -361,6 +393,16 @@ impl Model {
     pub fn inject(&self, frame: &[u8]) -> bool {
         let mut m = self.0.borrow_mut();
         let taken = m.receive(frame);
+        m.tick();
+        taken
+    }
+
+    /// Set the receive completion's L4 check from this frame alone.
+    pub fn inject_tcp(&self, frame: &[u8]) -> bool {
+        let mut m = self.0.borrow_mut();
+        let old = core::mem::replace(&mut m.sum_checked, tcp_verified(frame));
+        let taken = m.receive(frame);
+        m.sum_checked = old;
         m.tick();
         taken
     }
