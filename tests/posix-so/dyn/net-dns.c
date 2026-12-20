@@ -476,8 +476,7 @@ static void want_right(int code, const uint8_t *address)
 	REQUIRE(memcmp(address, RIGHT, 4) == 0);
 }
 
-/* A name of four labels is a name (#1015): it goes to the name server and
- * is not read as a dotted quad. */
+/* A name of four labels (#1015) goes to the name server. */
 static void c_fourlabels(void)
 {
 	uint8_t a[4]; long ms;
