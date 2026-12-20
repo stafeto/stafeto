@@ -1161,7 +1161,7 @@ fn base_tree(root: &Path) -> Result<PathBuf, String> {
 /// its own target directory, and the code sections of each.
 type Sections = BTreeMap<String, Vec<u8>>;
 
-fn built_code(tree: &Path) -> Result<Vec<(String, Sections)>, String> {
+fn built_code(tree: &Path, changed: &[&str]) -> Result<Vec<(String, Sections)>, String> {
     let mut out = Vec::new();
     // The kernel, the kernel with its tests, and the programs that serve the names of the spans
     // (#952): init in its default table and in that of the network, and the process service.
@@ -1185,6 +1185,9 @@ fn built_code(tree: &Path) -> Result<Vec<(String, Sections)>, String> {
         ),
     ];
     for (label, package, features, target_triple) in builds {
+        if changed.contains(&package) {
+            continue;
+        }
         let target = tree.join("target").join("identity");
         let mut cmd = crate::cargo();
         cmd.current_dir(tree)
@@ -1215,6 +1218,16 @@ pub fn identity(args: &[String]) -> Result<(), String> {
         );
         return Ok(());
     }
+    let changed = if args.is_empty() {
+        program_sources_differ(&here, base_ref)?
+    } else {
+        Vec::new()
+    };
+    for program in &changed {
+        println!(
+            "pc-identity: the sources of {program} differ from {base_ref}; it is left out of the comparison"
+        );
+    }
     let base = base_tree(&here)?;
     if base.exists() {
         return Err(format!(
@@ -1230,8 +1243,8 @@ pub fn identity(args: &[String]) -> Result<(), String> {
             .arg(base_ref),
     )?;
     let result = (|| {
-        let theirs = built_code(&base)?;
-        let ours = built_code(&here)?;
+        let theirs = built_code(&base, &changed)?;
+        let ours = built_code(&here, &changed)?;
         let mut differences = Vec::new();
         let mut line_words = 0;
         for ((label, a), (_, b)) in theirs.iter().zip(&ours) {
@@ -1243,8 +1256,10 @@ pub fn identity(args: &[String]) -> Result<(), String> {
         }
         if differences.is_empty() {
             let bytes: usize = ours[0].1.values().map(Vec::len).sum();
+            let compared: Vec<&str> = ours.iter().map(|(label, _)| label.as_str()).collect();
             println!(
-                "pc-identity: executable sections of normal, ktest, stamps, stamps-pc, init and the process service match {base_ref} ({bytes} bytes of code in the normal one; {line_words} words differ only as the line of a panic location)"
+                "pc-identity: executable sections of {} match {base_ref} ({bytes} bytes of code in the normal one; {line_words} words differ only as the line of a panic location)",
+                compared.join(", ")
             );
             Ok(())
         } else {
@@ -1281,6 +1296,32 @@ fn kernel_sources_differ(here: &std::path::Path, base_ref: &str) -> Result<bool,
         Some(1) => Ok(true),
         _ => Err(format!("git diff against {base_ref} failed: {status}")),
     }
+}
+
+/// The programs among init and the process service whose sources differ from `base_ref`: a tree
+/// that changes one of them on purpose differs there for that reason alone, so that program is
+/// left out of the comparison and named on a line.
+fn program_sources_differ(
+    here: &std::path::Path,
+    base_ref: &str,
+) -> Result<Vec<&'static str>, String> {
+    let mut changed = Vec::new();
+    for (package, dir) in [
+        ("init", "services/init"),
+        ("posix-process-service", "services/process"),
+    ] {
+        let status = Command::new("git")
+            .current_dir(here)
+            .args(["diff", "--quiet", base_ref, "--", dir])
+            .status()
+            .map_err(|e| format!("git diff: {e}"))?;
+        match status.code() {
+            Some(0) => {}
+            Some(1) => changed.push(package),
+            _ => return Err(format!("git diff against {base_ref} failed: {status}")),
+        }
+    }
+    Ok(changed)
 }
 
 pub fn identity_break() -> Result<(), String> {

@@ -11,9 +11,21 @@
 //! record's ceiling, so when that handling is late, whatever held the
 //! processor at or above the ceiling held the service for at least as
 //! long: the service gets the period again. The late re-arms are capped at
-//! `LATE_MAX`, so the silence of a service is found at the latest at its
-//! deadline plus (`LATE_MAX` + 1) periods plus the lateness of init's slot
-//! at the ceiling. Before its REGISTER an instance counts from its start.
+//! `LATE_MAX` and the busy re-arms below at one deadline of periods, so the silence of a service
+//! is found at the latest at
+//! deadline + (1 + `LATE_MAX`) periods + the lateness of init's slot at the ceiling + one
+//! deadline.
+//! Before its REGISTER an instance counts from its start.
+//!
+//! The timers belong to the CPU that armed them, so init's expiry can come on time on one CPU
+//! while the service, or the firing of its own heartbeat's timer, waits on a CPU that other work
+//! holds: the lateness of init's expiry then tells nothing. A second expiry after a confirmation
+//! period whose spare time was less than a quarter of it (`expired_on`: the sleep of the CPUs the
+//! record may run on, as the kernel counts it, plus the time the threads of the service ran)
+//! gives the service the period again, as many times in a row as the deadline holds periods. A service that
+//! spins uses the time itself and is judged as before; one kept off its CPUs by others is found
+//! silent at the latest one deadline later than on a machine with time to spare. A slow host (TCG
+//! on a shared runner) is such a machine for whole seconds.
 //! An expiry before the deadline is a stale one, of a deadline that moved
 //! since, and changes nothing.
 //!
@@ -65,6 +77,18 @@ pub const RESET_AFTER_NS: u64 = 30_000_000_000;
 #[cfg(feature = "never-policy-probe")]
 pub const RESET_AFTER_NS: u64 = 3_000_000_000;
 
+/// The spare time of a record's CPUs, in ns: the time they slept in all plus the time the
+/// service's threads ran (the whole process, as the kernel sums it: one thread may idle while
+/// another beats). None when either could not be read. Time of work below the record's level
+/// counts as taken: it triggers the excuse too, bounded by `busy_max`.
+pub fn spare_ns(slept: Option<u64>, ran: Option<u64>) -> Option<u64> {
+    slept.zip(ran).map(|(slept, ran)| slept.saturating_add(ran))
+}
+
+/// The share of the confirmation period, as a divisor, that has to be spare (the CPUs of the
+/// record slept, or the service ran) for a missed heartbeat to count as silence.
+const BUSY_DIVISOR: u64 = 4;
+
 /// A pause of the watchdog for a held CONNECT lasts this many deadlines of the record at most
 /// (from the first CONNECT held): a target that never registers does not blind the watchdog for
 /// good. The feature `break-no-pause-bound` removes the bound, for the probe `late-connect`.
@@ -112,6 +136,9 @@ impl Watch {
             registered: 0,
             connect_answered: 0,
             silent_since: 0,
+            busy: 0,
+            spare_at: None,
+            window_from: 0,
         }
     }
 }
@@ -142,6 +169,13 @@ pub struct Watched {
     registered: u32,
     connect_answered: u32,
     silent_since: u32,
+    /// Second expiries in a row on a machine whose CPUs were taken (`expired_on`) that re-armed
+    /// the deadline.
+    busy: u8,
+    /// The spare time (`expired_on`), in ns, and the instant when the confirmation period began:
+    /// the first miss, or the last re-arm.
+    spare_at: Option<u64>,
+    window_from: u64,
 }
 
 /// What an expiry of the timer means.
@@ -184,6 +218,14 @@ impl Watched {
     /// init's reply. A CONNECT init holds back pauses the watchdog only then: another thread of
     /// the service that waits in a CONNECT does not keep the loop from beating.
     pub fn expired_while(&mut self, now: u64, blocked: bool) -> Action {
+        self.expired_on(now, blocked, None)
+    }
+
+    /// `expired_while`, with `spare`: the time the CPUs the record may run on have slept in all
+    /// plus the time the service's thread has run, in ns (None when init could not read it). A
+    /// second expiry after a confirmation period whose spare time was less than a quarter of it
+    /// re-arms the deadline, up to `busy_max` times in a row: others kept the service off its CPUs.
+    pub fn expired_on(&mut self, now: u64, blocked: bool, spare: Option<u64>) -> Action {
         if now < self.deadline {
             return Action::Stale;
         }
@@ -195,12 +237,17 @@ impl Watched {
         }
         if self.suspect {
             let on_time = now - self.deadline <= self.watch.period_ns / LATE_DIVISOR;
-            if on_time || self.late >= LATE_MAX {
+            if !on_time && self.late < LATE_MAX {
+                self.late += 1;
+            } else if self.busy < self.busy_max() && self.taken(now, spare) {
+                self.busy += 1;
+            } else {
                 return Action::Silent;
             }
-            self.late += 1;
         }
         self.suspect = true;
+        self.spare_at = spare;
+        self.window_from = now;
         self.deadline = now.saturating_add(self.watch.period_ns);
         Action::Suspect {
             deadline: self.deadline,
@@ -216,8 +263,18 @@ impl Watched {
 
     /// `expired_first` with `blocked` of `expired_while`.
     pub fn expired_first_while(&mut self, now: u64, blocked: bool) -> (Action, bool) {
+        self.expired_first_on(now, blocked, None)
+    }
+
+    /// `expired_first_while` with `spare` of `expired_on`.
+    pub fn expired_first_on(
+        &mut self,
+        now: u64,
+        blocked: bool,
+        spare: Option<u64>,
+    ) -> (Action, bool) {
         let was = self.suspect;
-        let action = self.expired_while(now, blocked);
+        let action = self.expired_on(now, blocked, spare);
         (action, !was && matches!(action, Action::Suspect { .. }))
     }
 
@@ -231,10 +288,30 @@ impl Watched {
         self.beat_deadline(now)
     }
 
+    /// The re-arms in a row a machine whose CPUs were taken may give: as many periods as the
+    /// deadline holds (at least three, table::check).
+    fn busy_max(&self) -> u8 {
+        u8::try_from(self.watch.deadline_ns / self.watch.period_ns.max(1)).unwrap_or(u8::MAX)
+    }
+
+    /// Whether the spare time of the confirmation period that ends at `now` was less than a
+    /// quarter of it, by the reading at its start and `spare`. No reading at either end says no.
+    fn taken(&self, now: u64, spare: Option<u64>) -> bool {
+        if cfg!(feature = "break-watch-busy-silent") {
+            return false;
+        }
+        let (Some(then), Some(spare)) = (self.spare_at, spare) else {
+            return false;
+        };
+        let window = now.saturating_sub(self.window_from);
+        spare.saturating_sub(then).saturating_mul(BUSY_DIVISOR) < window
+    }
+
     fn beat_deadline(&mut self, now: u64) -> u64 {
         self.deadline = now.saturating_add(self.watch.deadline_ns);
         self.suspect = false;
         self.late = 0;
+        self.busy = 0;
         self.deadline
     }
 
@@ -356,6 +433,12 @@ impl Watched {
     pub fn late(&self) -> u32 {
         u32::from(self.late)
     }
+
+    /// The second expiries in a row on a machine whose CPUs were taken that re-armed the deadline
+    /// so far.
+    pub fn busy(&self) -> u32 {
+        u32::from(self.busy)
+    }
 }
 
 #[cfg(test)]
@@ -397,6 +480,123 @@ mod tests {
         let mut w = WATCH.arm(0);
         assert_eq!(w.expired(100), Action::Suspect { deadline: 120 });
         assert_eq!(w.expired(125), Action::Silent);
+    }
+
+    /// The run of stafeto/stafeto 50633040001: the CPUs slept 3 ms of the 286 ms since the first
+    /// miss of `net`, init's expiry came on time, and the service was killed.
+    #[test]
+    fn a_machine_with_no_time_to_spare_gives_the_period_again() {
+        // A period of 20 and a deadline of 100: five periods.
+        let mut w = WATCH.arm(0);
+        assert_eq!(
+            w.expired_on(100, true, Some(1000)),
+            Action::Suspect { deadline: 120 }
+        );
+        // The CPUs slept and the service ran 4 of the 20 since the first miss: less than a quarter.
+        assert_eq!(
+            w.expired_on(120, true, Some(1004)),
+            Action::Suspect { deadline: 140 }
+        );
+        assert_eq!(w.busy(), 1);
+        assert!(w.suspect());
+        // A beat clears the count.
+        assert_eq!(w.beat(130), 230);
+        assert_eq!(w.busy(), 0);
+        assert_eq!(w.late(), 0);
+    }
+
+    /// A service whose first thread idles for ever (netd's) and whose loop thread spins without
+    /// a heartbeat: the run time of the process counts, so the silence is judged on time. The
+    /// time of the first thread alone (the old reading) excused it.
+    #[test]
+    fn a_spinning_beating_thread_is_silent_while_the_first_thread_idles() {
+        // (first thread, beating thread) run time in ns at the first miss and 20 later.
+        let (first, beating) = ((0u64, 0u64), (0u64, 20u64));
+        let slept = Some(1000);
+        let process = |first: u64, beating: u64| Some(first + beating);
+        let mut w = WATCH.arm(0);
+        w.expired_on(100, true, spare_ns(slept, process(first.0, beating.0)));
+        assert_eq!(
+            w.expired_on(120, true, spare_ns(slept, process(first.1, beating.1))),
+            Action::Silent
+        );
+        // The first thread's time alone shows no spare time.
+        let mut w = WATCH.arm(0);
+        w.expired_on(100, true, spare_ns(slept, Some(first.0)));
+        assert_eq!(
+            w.expired_on(120, true, spare_ns(slept, Some(first.1))),
+            Action::Suspect { deadline: 140 }
+        );
+    }
+
+    #[test]
+    fn a_machine_that_slept_judges_the_silence() {
+        let mut w = WATCH.arm(0);
+        w.expired_on(100, true, Some(1000));
+        // 5 of 20: a quarter, the CPUs had time for the service, or it spent the time itself.
+        assert_eq!(w.expired_on(120, true, Some(1005)), Action::Silent);
+        // No reading at either end judges as before.
+        let mut w = WATCH.arm(0);
+        w.expired_on(100, true, None);
+        assert_eq!(w.expired_on(120, true, Some(1000)), Action::Silent);
+        let mut w = WATCH.arm(0);
+        w.expired_on(100, true, Some(1000));
+        assert_eq!(w.expired_on(120, true, None), Action::Silent);
+    }
+
+    /// The probe `late-connect`: `early-work` works on its one CPU without a heartbeat. The CPU
+    /// never sleeps, and the time is the service's own: the silence is judged on time.
+    #[test]
+    fn a_service_that_spins_is_judged_on_time() {
+        let mut w = WATCH.arm(0);
+        // Spare time: sleep 0 plus the service's run, which grows with the clock.
+        w.expired_on(100, true, Some(100));
+        assert_eq!(w.expired_on(120, true, Some(120)), Action::Silent);
+    }
+
+    #[test]
+    fn the_periods_given_to_a_busy_machine_end_after_one_deadline() {
+        // Five periods in the deadline of 100: five re-arms, the sixth expiry confirms.
+        let mut w = WATCH.arm(0);
+        w.expired_on(100, true, Some(0));
+        let mut now = 100;
+        for n in 1..=5 {
+            now += 20;
+            assert_eq!(
+                w.expired_on(now, true, Some(0)),
+                Action::Suspect { deadline: now + 20 },
+                "re-arm {n}"
+            );
+        }
+        assert_eq!(w.busy(), 5);
+        assert_eq!(w.expired_on(now + 20, true, Some(0)), Action::Silent);
+        // The silence is found one deadline after it is found on a machine that slept.
+        assert_eq!(now + 20, 100 + 20 + WATCH.deadline_ns);
+    }
+
+    #[test]
+    fn late_expiries_and_a_busy_machine_add_up_to_a_bound() {
+        // Late expiries go first, up to LATE_MAX; the periods of a busy machine follow.
+        let mut w = WATCH.arm(0);
+        w.expired_on(100, true, Some(0));
+        let mut now = 100;
+        for _ in 0..LATE_MAX {
+            now += 30;
+            assert!(matches!(
+                w.expired_on(now, true, Some(0)),
+                Action::Suspect { .. }
+            ));
+        }
+        assert_eq!((w.late(), w.busy()), (u32::from(LATE_MAX), 0));
+        for _ in 0..5 {
+            now += 30;
+            assert!(matches!(
+                w.expired_on(now, true, Some(0)),
+                Action::Suspect { .. }
+            ));
+        }
+        assert_eq!(w.busy(), 5);
+        assert_eq!(w.expired_on(now + 30, true, Some(0)), Action::Silent);
     }
 
     #[test]
