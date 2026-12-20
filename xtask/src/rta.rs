@@ -101,13 +101,14 @@ fn contracts(text: &str) -> Result<BTreeMap<&'static str, Task>, String> {
 
 /// What a server with a full replenishment queue holds back for the next period.
 ///
-/// A demand of `burst` ns that comes in one period as more than
-/// `MAX_REPLENISHMENTS` separate activations overfills the queue of
-/// `kcore::budget::Server`: from the last entry on, `split` merges what was used into the last
-/// entry at the later time (`max(last.time, activation + T)`). Everything used after the
-/// first `MAX_REPLENISHMENTS - 1` chunks comes back together at the last activation plus T,
-/// which falls in the next period. The next period starts with `C - held` ns of foreground
-/// capacity, `held` at most `burst` (the first chunks come back on time, so the bound is exact
+/// A demand of `burst` ns that comes in any window of length T (sliding, not aligned to the
+/// periods of the server) as `MAX_REPLENISHMENTS` or more separate activations overfills the
+/// queue of `kcore::budget::Server`: the last entry is the replenishment of the third chunk,
+/// so from the fourth activation on `split` merges what was used into it at the later time
+/// (`max(last.time, activation + T)`). Everything used after the first
+/// `MAX_REPLENISHMENTS - 2` chunks comes back together at the last activation plus T,
+/// which falls in the next window. The next period starts with `C - held` ns of foreground
+/// capacity, `held` at most `burst` (the first two chunks come back on time, so the bound is exact
 /// only as the chunks grow small). A burst of 0 is one activation per period, no merging.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Supply {
@@ -207,7 +208,7 @@ fn burst_result(i: &Task) -> (String, &'static str) {
         match (s.exhausts, i.deadline) {
             (false, _) => "within budget",
             (true, None) => "exhausts",
-            (true, Some(_)) => "exhausts, D holds only within C",
+            (true, Some(_)) => "exhausts, R and D hold only within C",
         },
     )
 }
@@ -551,6 +552,57 @@ mod tests {
     const T: u64 = 1_000_000;
     const C: u64 = 400_000;
 
+    /// The most demand in any window of `t` ns that starts at an activation.
+    fn sliding_max(demand: &[(u64, u64)], t: u64) -> u64 {
+        let (mut lo, mut sum, mut best) = (0, 0, 0);
+        for (hi, &(at, chunk)) in demand.iter().enumerate() {
+            sum += chunk;
+            while demand[lo].0 + t <= at {
+                sum -= demand[lo].1;
+                lo += 1;
+            }
+            let _ = hi;
+            best = best.max(sum);
+        }
+        best
+    }
+
+    /// B is the most in any window of T. Bursts of C/2 late in one period and early in the
+    /// next hold C in a window of T although each aligned period holds only C/2.
+    #[test]
+    fn bursts_straddling_a_period_boundary_exhaust() {
+        let mut demand = vec![];
+        for k in 0..300u64 {
+            // Even periods: the last 200 us. Odd periods: the first 200 us.
+            let start = if k % 2 == 0 {
+                k * T + T - 200_000
+            } else {
+                k * T
+            };
+            demand.extend((0..32).map(|i| (start + i * 6_250, 6_250)));
+        }
+        let aligned = (0..300u64)
+            .map(|k| {
+                demand
+                    .iter()
+                    .filter(|d| d.0 / T == k)
+                    .map(|d| d.1)
+                    .sum::<u64>()
+            })
+            .max()
+            .unwrap();
+        assert_eq!(aligned, C / 2);
+        assert!(
+            !supply(C, aligned).exhausts,
+            "the aligned B alone predicts nothing"
+        );
+        let sliding = sliding_max(&demand, T);
+        assert!(sliding > C / 2);
+        assert!(supply(C, sliding).exhausts);
+        let (s, _, _) = run_server(C, T, &demand);
+        assert!(s.overruns() > 50, "{}", s.overruns());
+    }
+
     #[test]
     fn supply_formula() {
         let s = supply(C, 273_000);
@@ -584,7 +636,7 @@ mod tests {
         assert!(s.overruns() > 100);
         assert!(worst < T, "waits stay under one period here: {worst}");
         // Too few chunks to fill the queue: the same burst never exhausts. The analysis
-        // stays safe, it only says "may exhaust".
+        // stays safe, it only says "exhausts", an upper bound.
         let (s, _, _) = run_server(C, T, &spread(T, burst, 5, 300));
         assert_eq!(s.overruns(), 0);
     }
@@ -626,7 +678,10 @@ mod tests {
             sup.exhausts,
             "mean {mean} < C but the burst exhausts the budget"
         );
-        assert_eq!(burst_result(&task).1, "exhausts, D holds only within C");
+        assert_eq!(
+            burst_result(&task).1,
+            "exhausts, R and D hold only within C"
+        );
         // The step 6 demand (66 us per ms) fits twice in the budget.
         assert!(!supply(C, 66_000).exhausts);
     }
