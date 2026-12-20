@@ -21,6 +21,7 @@ bench = false
 # shows a fault stays inside the driver (spec 13.5); xtask builds the
 # boot image of subproject 1 with it.
 [features]
+log-reader = []
 crash = []
 # A deliberate break: a 16550 console is not polled (xtask uart-breaks).
 break-uart-poll = []
