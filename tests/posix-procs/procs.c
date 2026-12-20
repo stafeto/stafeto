@@ -2303,9 +2303,35 @@ static void tick(void) { __atomic_fetch_add(&ticks, 1, __ATOMIC_SEQ_CST); }
  * a seventh worker. Advance the sequence even for repeated phases so a
  * later fork cannot look like one continuous wait. */
 static unsigned pair_phase;
+static unsigned *watch;
+void stafeto_probe_fork_observe(void (*hook)(unsigned, unsigned));
+static void progress(unsigned slot, unsigned value) {
+    __atomic_store_n(&watch[slot], value, __ATOMIC_RELEASE);
+}
+static unsigned sample(unsigned slot) {
+    return __atomic_load_n(&watch[slot], __ATOMIC_ACQUIRE);
+}
+/* This sibling has its own layer, signal stop and allocator. */
+static void watch_forks(void) {
+    unsigned last = 0, still = 0;
+    while (!sample(7)) {
+        pause_ms(250);
+        unsigned current = sample(0);
+        if (current != last) still = 0;
+        last = current;
+        if (current && ++still % 20 == 0) {
+            fork_trace("observer-phase", still, current);
+            fork_trace("observer-fork", sample(1), sample(2));
+            fork_trace("observer-child", sample(3), sample(6));
+            fork_trace("observer-stop", sample(4), sample(5));
+        }
+    }
+    _exit(0);
+}
 static void pair_mark(unsigned phase) {
     unsigned seq = __atomic_load_n(&pair_phase, __ATOMIC_RELAXED) / 8;
     __atomic_store_n(&pair_phase, (seq + 1) * 8 + phase, __ATOMIC_RELAXED);
+    if (watch) progress(0, (seq + 1) * 8 + phase);
 }
 static void lock_churn(void) {
     pair_mark(2);
@@ -2374,6 +2400,7 @@ static void *churn_exec(void *arg) {
             if (!churn_exec_error) churn_exec_error = error ? error : EINVAL;
         } else {
             churn_exec_completed++;
+            progress(6, churn_exec_completed);
             unsigned current = __atomic_load_n(&pair_phase, __ATOMIC_RELAXED);
             if (last != current) {
                 unchanged = 0;
@@ -2498,6 +2525,12 @@ static int threads_child(const char *kept) {
 
 static int fork_threads(void) {
     fork_trace("role-entry", -1, 0);
+    watch = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (watch == MAP_FAILED) return 1;
+    pid_t observer = fork();
+    if (observer < 0) return 1;
+    if (!observer) watch_forks();
+    stafeto_probe_fork_observe(progress);
     churn_exec_completed = 0;
     churn_exec_error = 0;
     pthread_atfork(lock_churn, unlock_churn, unlock_churn);
@@ -2515,6 +2548,10 @@ static int fork_threads(void) {
     for (; forks < 40; forks++) {
         fflush(stdout);
         fork_trace("single-fork-before", forks, 0);
+        progress(1, 0);
+        progress(2, 0);
+        progress(3, 0);
+        pair_mark(1);
         pid_t pid = fork();
         if (pid == 0) _exit(threads_child(kept));
         pair_mark(0);
@@ -2590,6 +2627,8 @@ static int fork_threads(void) {
         expect("failed exec completed during forks", churn_exec_completed > 0, 1);
     }
     expect("threads that moved in a fork's window", moved_in_window, 0);
+    progress(7, 1);
+    reap("fork progress observer", observer, 0, 0);
     if (failures == 0) printf("posix-procs: %d forks of a parent with six threads\n", forks);
     return failures;
 }

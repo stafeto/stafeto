@@ -1627,11 +1627,13 @@ const LOOK_AGAIN_NS: u64 = 1_000_000;
 /// page meanwhile. The caller has every signal blocked.
 pub(crate) fn stop_others() -> Result<(), i32> {
     use rt::abi::ThreadState;
+    crate::fork::progress(4, 1);
     let level = own().base_level.load(Ordering::Relaxed) as u8;
     let me = own() as *const Block as usize;
     let channel = sys::channel_create_wait(level.max(1)).map_err(|_| EAGAIN)?;
     let timer = sys::timer_create(&channel, level.max(1)).map_err(|_| EAGAIN)?;
     while !STOP.try_begin(me, channel.raw().0) {
+        crate::fork::progress(4, 2);
         STOP.wait_for_claim(
             || {
                 park();
@@ -1648,6 +1650,7 @@ pub(crate) fn stop_others() -> Result<(), i32> {
         )?;
     }
     let mut asked = 0u64;
+    crate::fork::progress(4, 3);
     let mut short_wait = 0u64;
     loop {
         let mut waiting = false;
@@ -1715,6 +1718,10 @@ pub(crate) fn stop_others() -> Result<(), i32> {
             #[cfg(feature = "thread-probe")]
             native_stop_probe::scan(block, native, state, quiet);
             if !quiet {
+                crate::fork::progress(
+                    5,
+                    index as u32 | (((flags >> flag::DEPTH_SHIFT) as u32) << 8),
+                );
                 waiting = true;
                 other |= !parking;
             }
@@ -1734,6 +1741,7 @@ pub(crate) fn stop_others() -> Result<(), i32> {
     }
     // The stopper's channel lives as long as the stop.
     core::mem::forget(channel);
+    crate::fork::progress(4, 4);
     Ok(())
 }
 

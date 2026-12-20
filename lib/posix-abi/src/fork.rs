@@ -25,7 +25,7 @@
 use crate::constants::*;
 use crate::process::{ask, ask_loader, client, load_errno, request, start_errno};
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use proto_loader::{Fork, Method, REGIONS_MAX, Region, TRANSFER_SIZE};
 use proto_wire::{Status, Writer};
 use rt::abi::{Access, Rights};
@@ -273,6 +273,7 @@ pub fn copy(window: Option<fn()>, sessions: Sessions) -> Result<Forked, i32> {
         crate::signals::clear_nesting();
     }
     if from == 0 {
+        progress(3, 1);
         // The child's own flag, which the copy took raised.
         FORKING.store(false, Ordering::Release);
         return Ok(Forked::Child);
@@ -699,12 +700,16 @@ pub fn fork_held(window: Option<fn()>) -> Result<i32, i32> {
             copy(window, sessions)
         });
     if result == Ok(Forked::Child) {
+        progress(3, 2);
         if let Err(why) = child() {
             rt::println!("posix-abi: a forked child could not bind {}", why);
             rt::sys::process_exit(127);
         }
+        progress(3, 3);
     } else {
+        progress(1, 10);
         crate::signals::resume_others();
+        progress(1, 11);
     }
     block.mask.store(mask, Ordering::SeqCst);
     // fork's errors are EAGAIN and ENOMEM (and ENOSYS above): a refusal
@@ -726,8 +731,24 @@ pub fn fork_held(window: Option<fn()>) -> Result<i32, i32> {
 
 /// The step of the clone of the sessions the parent has reached.
 static SUB: AtomicU32 = AtomicU32::new(0);
+static OBSERVE: AtomicUsize = AtomicUsize::new(0);
+
+/// The probe installs a lock-free callback before starting its workers.
+pub fn observe_fork(hook: extern "C" fn(u32, u32)) {
+    OBSERVE.store(hook as usize, Ordering::Release);
+}
+
+pub fn progress(slot: u32, value: u32) {
+    let hook = OBSERVE.load(Ordering::Acquire);
+    if hook != 0 {
+        // SAFETY: observe_fork stores a callback in the running image.
+        let hook: extern "C" fn(u32, u32) = unsafe { core::mem::transmute(hook) };
+        hook(slot, value);
+    }
+}
 
 fn sub(n: u32) {
+    progress(2, n);
     SUB.store(n, Ordering::Relaxed);
 }
 
@@ -739,6 +760,7 @@ static REFUSED: AtomicU32 = AtomicU32::new(0);
 static STEP: AtomicU32 = AtomicU32::new(0);
 
 fn step(n: u32) {
+    progress(1, n);
     STEP.store(n, Ordering::Relaxed);
 }
 
