@@ -12,6 +12,7 @@ publish = false
 # from `wfi` counted in the flight of an SGI.
 [features]
 break-live-write = []
+break-live-mark = []
 break-stamps-merge = []
 break-stamps-split = []
 

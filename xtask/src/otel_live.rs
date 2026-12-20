@@ -140,6 +140,7 @@ pub fn programs(fault: Fault) -> &'static [ImageProgram] {
     }
     let features: &'static [&'static str] = match fault.feature() {
         Some(f) => Box::leak(vec![f, "live-ring"].into_boxed_slice()),
+        None if cfg!(feature = "break-live-mark") => &["break-live-mark"],
         None => &["live-ring"],
     };
     programs.push(("traced", "traced", STACK_SIZE, features));
@@ -231,6 +232,8 @@ pub fn judge_for(posts: &[(u16, Vec<u8>)], now_ns: u64, service: &str) -> Result
     }
     let allowed = [
         "netd.lane",
+        "netd.mark",
+        "netd.begin",
         "netd.dispatch.thread",
         "caller.thread",
         "callee.thread",
@@ -706,6 +709,18 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
         match_truth(&posts, &truth(run.lines())).map_err(|e| format!("part 3: {e}"))?;
         let calls = judge_for(&posts, host_ns(), &service).map_err(|e| format!("part 3: {e}"))?;
         let mut observed = 0;
+        let marks: std::collections::BTreeSet<_> = run
+            .lines()
+            .iter()
+            .filter_map(|line| {
+                let mut fields = line.split_once("netd: live ")?.1.split_whitespace();
+                Some((
+                    fields.next()?.parse::<i64>().ok()?,
+                    fields.next()?.parse::<i64>().ok()?,
+                    fields.next()?.parse::<i64>().ok()?,
+                ))
+            })
+            .collect();
         let mut lanes = std::collections::BTreeMap::new();
         for (_, body) in posts.iter().filter(|p| p.0 == 200) {
             let spans = otlp::decode::request(body)
@@ -721,6 +736,13 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
                 let lane = number(child, "netd.lane")
                     .filter(|n| (0..2).contains(n))
                     .ok_or("invalid netd lane")?;
+                let mark = number(child, "netd.mark").ok_or("missing netd mark")?;
+                let begin = number(child, "netd.begin").ok_or("missing netd begin")?;
+                if !marks.contains(&(lane, mark, begin)) {
+                    return Err(format!(
+                        "no netd producer mark for lane {lane} request {mark} at {begin}"
+                    ));
+                }
                 let thread =
                     number(child, "netd.dispatch.thread").ok_or("missing dispatch thread")?;
                 if lanes.insert(lane, thread).is_some_and(|old| old != thread)

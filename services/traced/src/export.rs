@@ -47,14 +47,14 @@ pub struct Counts {
 /// A call with the names of the programs of its two threads, when they are known.
 #[derive(Clone, Debug)]
 pub struct Named {
-    pub request: Option<(u64, u64, u8, u16)>,
+    pub request: Option<crate::calls::Observation>,
     pub call: Call,
     pub caller: Option<Rc<str>>,
     pub callee: Option<Rc<str>>,
 }
 
 struct Timed {
-    request: Option<(u64, u64, u8, u16)>,
+    request: Option<(u64, u64)>,
     call: Call,
     caller: Option<Rc<str>>,
     callee: Option<Rc<str>>,
@@ -107,9 +107,9 @@ impl Exporter {
                 self.counts.dropped_waiting += 1;
             }
             self.waiting.push_back(Timed {
-                request: named.request.and_then(|(a, b, lane, thread)| {
-                    Some((clock.unix(a)?, clock.unix(b)?, lane, thread))
-                }),
+                request: named
+                    .request
+                    .and_then(|(a, b, ..)| Some((clock.unix(a)?, clock.unix(b)?))),
                 call,
                 caller: named.caller.clone(),
                 callee: named.callee.clone(),
@@ -167,8 +167,12 @@ impl Exporter {
             let observations: Vec<_> = batch
                 .iter()
                 .map(|t| {
-                    let (_, _, lane, thread) = t.request.unwrap_or_default();
+                    let (begin, _, lane, thread, mark) = t.call.observation.unwrap_or_default();
+                    #[cfg(feature = "break-live-mark")]
+                    let mark = mark.wrapping_add(1);
                     [
+                        ("netd.mark", Value::Int(mark as i64)),
+                        ("netd.begin", Value::Int(begin as i64)),
                         ("netd.lane", Value::Int(lane.into())),
                         ("netd.dispatch.thread", Value::Int(thread.into())),
                     ]
@@ -198,7 +202,7 @@ impl Exporter {
                     attributes: &serve_attributes[i],
                     status: Status::Unset,
                 });
-                if let Some((a, b, _, _)) = t.request {
+                if let Some((a, b)) = t.request {
                     let mut id = t.call.serve_id;
                     id[0] ^= 128;
                     if id != [0; 8] && id != t.call.call_id {

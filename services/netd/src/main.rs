@@ -2856,7 +2856,8 @@ impl Driver<'_> {
             // SAFETY: the live image maps the page before starting netd.
             let page = unsafe { &*(::trace::live::AT as *const ::trace::live::Page) };
             if let Some(lane) = page.0.get(self.index) {
-                lane.publish(began, rt::time::now());
+                let mark = lane.publish(began, rt::time::now());
+                rt::println!("netd: live {} {mark} {began}", self.index);
             }
         }
         profile::call(method, began);

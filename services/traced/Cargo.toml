@@ -24,6 +24,7 @@ bench = false
 # `break-run-unbudgeted`: the program goes on when it has no budget.
 [features]
 live-ring = ["dep:trace"]
+break-live-mark = ["live-ring"]
 break-drop-every-second = []
 break-no-retry = []
 break-ignore-config = []

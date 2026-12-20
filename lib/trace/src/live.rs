@@ -19,10 +19,10 @@ pub struct Lane {
 
 impl Lane {
     /// Only the stack owning this lane publishes.
-    pub fn publish(&self, begin: u64, end: u64) {
+    pub fn publish(&self, begin: u64, end: u64) -> u64 {
         let head = self.head.load(SeqCst);
         let Some(next) = head.checked_add(1) else {
-            return;
+            return 0;
         };
         let slot = &self.slots[head as usize % N];
         slot[0].store(0, SeqCst);
@@ -30,9 +30,10 @@ impl Lane {
         slot[2].store(end, SeqCst);
         slot[0].store(next, SeqCst);
         self.head.store(next, SeqCst);
+        next
     }
 
-    pub fn read(&self, cursor: &mut u64, mut emit: impl FnMut(u64, u64)) -> u64 {
+    pub fn read(&self, cursor: &mut u64, mut emit: impl FnMut(u64, u64, u64)) -> u64 {
         let head = self.head.load(SeqCst);
         let first = head.saturating_sub(N as u64).max(*cursor);
         let mut lost = first - *cursor;
@@ -44,7 +45,7 @@ impl Lane {
             if (cfg!(feature = "break-live-torn") || (seq == n + 1 && slot[0].load(SeqCst) == seq))
                 && begin <= end
             {
-                emit(begin, end);
+                emit(begin, end, seq);
             } else {
                 lost += 1;
             }
@@ -69,7 +70,8 @@ fn concurrent_wrap_keeps_sequence_and_fields_together() {
         });
         let (mut cursor, mut last, mut seen, mut lost) = (0, 0, 0, 0);
         while cursor < 100_000 {
-            lost += lane.read(&mut cursor, |a, b| {
+            lost += lane.read(&mut cursor, |a, b, mark| {
+                assert_eq!(a, mark);
                 assert!(a > last);
                 assert_eq!(b, 3 * a);
                 last = a;
@@ -94,12 +96,12 @@ fn wrap_and_unpublished_overwrite() {
     let mut cursor = 0;
     let mut next = 17;
     assert_eq!(
-        lane.read(&mut cursor, |a, b| {
+        lane.read(&mut cursor, |a, b, _| {
             assert_eq!((a, b), (next, next + 1));
             next += 1;
         }),
         17
     );
     assert_eq!(next, 80);
-    assert_eq!(lane.read(&mut cursor, |_, _| panic!()), 0);
+    assert_eq!(lane.read(&mut cursor, |_, _, _| panic!()), 0);
 }

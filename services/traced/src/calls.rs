@@ -21,6 +21,9 @@ pub const NONE: u32 = u32::MAX;
 pub const OPEN: usize = 256;
 /// A call that has no reply after this many seconds is forgotten.
 pub const EXPIRE_S: u64 = 1;
+/// Internal merge boundary immediately before the first surviving record.
+pub const GAP: u8 = u8::MAX;
+pub type Observation = (u64, u64, u8, u16, u64);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp {
@@ -49,7 +52,7 @@ impl Stamp {
 /// A call seen from request to reply, in ticks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Call {
-    pub observation: Option<(u64, u64, u8, u16)>,
+    pub observation: Option<Observation>,
     pub trace_id: [u8; 16],
     pub call_id: [u8; 8],
     pub serve_id: [u8; 8],
@@ -74,7 +77,7 @@ pub struct Counts {
 }
 
 struct Open {
-    observation: Option<(u64, u64, u8, u16)>,
+    observation: Option<Observation>,
     callee: u16,
     caller: u16,
     callee_serial: u32,
@@ -125,11 +128,15 @@ impl Builder {
 
     // Only the first observation of the initial serving dispatch can
     // belong to this call. Save it with the call across a deferred reply.
-    pub fn observe(&mut self, begin: u64, end: u64, lane: u8, slack: u64) {
-        let Some((at, thread, serial)) = self.dispatch.take() else {
+    pub fn observe(&mut self, begin: u64, end: u64, lane: u8, mark: u64, slack: u64) {
+        let Some((at, thread, serial)) = self.dispatch else {
             return;
         };
-        if begin <= at || begin - at > slack || serial == 0 {
+        if begin <= at {
+            return;
+        }
+        self.dispatch = None;
+        if begin - at > slack || serial == 0 {
             return;
         }
         if let Some(o) = self
@@ -137,7 +144,7 @@ impl Builder {
             .iter_mut()
             .find(|o| o.serve_start == Some(at) && o.callee == thread && o.callee_serial == serial)
         {
-            o.observation = Some((begin, end, lane, thread));
+            o.observation = Some((begin, end, lane, thread, mark));
         }
     }
 
@@ -160,6 +167,7 @@ impl Builder {
         }
         let thread = s.key & 0xffff;
         match s.point {
+            GAP => self.gap(),
             abi::STAMP_WFI | abi::STAMP_IRQ => self.dispatch = None,
             abi::STAMP_RUN => {
                 self.dispatch = Some((s.t, thread as u16, s.serial));
@@ -224,7 +232,7 @@ impl Builder {
         trace_id[..8].copy_from_slice(&mix(self.seed).max(1).to_be_bytes());
         trace_id[8..].copy_from_slice(&o.seq.to_be_bytes());
         out.push(Call {
-            observation: o.observation.filter(|&(_, end, _, _)| end <= s.t),
+            observation: o.observation.filter(|&(_, end, ..)| end <= s.t),
             trace_id,
             call_id: self.id(o.seq * 2),
             serve_id: self.id(o.seq * 2 + 1),
@@ -280,6 +288,23 @@ mod tests {
     }
 
     #[test]
+    fn buffered_request_cannot_use_a_resume_across_a_gap() {
+        let mut b = Builder::new(7, 1);
+        let mut m = crate::merge::Merger::new(1);
+        let mut calls = Vec::new();
+        m.push(run(10, 0, 5));
+        m.push(ready(11, 0, 9, abi::WAKE_REQUEST));
+        m.gap(0);
+        m.push(run(100, 0, 9));
+        m.push(ready(101, 0, 5, abi::WAKE_REPLY));
+        m.release(50, |s| b.feed(s, &mut calls));
+        assert_eq!(b.open_calls(), 1);
+        m.release(101, |s| b.feed(s, &mut calls));
+        assert!(calls.is_empty());
+        assert_eq!(b.counts.lost_open, 1);
+    }
+
+    #[test]
     fn parked_request_keeps_its_initial_dispatch() {
         let mut b = Builder::new(7, 1);
         let start = |caller, callee, t: u64, b: &mut Builder| {
@@ -290,10 +315,11 @@ mod tests {
             feed(b, &[run(t, 0, caller), wake, serving]);
         };
         start(5, 9, 10, &mut b);
-        b.observe(13, 14, 0, 5);
+        b.observe(13, 14, 0, 1, 5);
         start(6, 10, 20, &mut b);
-        b.observe(23, 24, 1, 5);
-        b.observe(25, 26, 0, 5);
+        b.observe(16, 17, 0, 2, 5);
+        b.observe(23, 24, 1, 3, 5);
+        b.observe(25, 26, 0, 4, 5);
         let calls = feed(
             &mut b,
             &[
@@ -301,10 +327,10 @@ mod tests {
                 ready(9000, 0, 5, abi::WAKE_REPLY),
             ],
         );
-        assert_eq!(calls[0].observation, Some((23, 24, 1, 10)));
-        assert_eq!(calls[1].observation, Some((13, 14, 0, 9)));
+        assert_eq!(calls[0].observation, Some((23, 24, 1, 10, 3)));
+        assert_eq!(calls[1].observation, Some((13, 14, 0, 9, 1)));
         start(7, 9, 10000, &mut b);
-        b.observe(10100, 10101, 0, 5);
+        b.observe(10100, 10101, 0, 5, 5);
         assert_eq!(
             feed(&mut b, &[ready(11000, 0, 7, abi::WAKE_REPLY)])[0].observation,
             None
