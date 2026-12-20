@@ -225,7 +225,7 @@ compilation and refused: `EINVAL` from `sched_setscheduler`, `sched_setparam` an
 `posix_spawn`, `ENOTSUP` from `pthread_setschedparam` and `pthread_attr_setschedpolicy`,
 and `_POSIX_SPORADIC_SERVER` and `_POSIX_THREAD_SPORADIC_SERVER` are -1
 (docs/posix-coverage.md). The C layouts of `struct sched_param` (48 bytes), `pthread_attr_t`
-and `posix_spawnattr_t` (96 bytes) are final, and the ABI series 0.5, 0.6, 0.7 and 0.8 are frozen.
+and `posix_spawnattr_t` (96 bytes) are final, and the ABI series 0.5, 0.6, 0.7, 0.8 and 0.9 are frozen.
 
 **Sockets and message passing.** AF_UNIX stream and datagram sockets
 (`socketpair`, names in the file system, `SCM_RIGHTS`) and the IPv4 loopback
@@ -289,7 +289,7 @@ rollback to READY takes 0.35 to 0.39 s and a restart 0.43 to 0.47 s. A check of
 all layers (4,859 files) takes 16 s, and a copy up of 16 MiB at the first
 write 5.5 and 5.6 s (2.89 and 2.85 MiB/s). They are measures of one machine type with two runs, and no bound is claimed
 from them. OCI export and import of layers and compositions for a process tree
-are not in 0.8.0: they wait for a second volume format (#777 to #779).
+are not in 0.9.0: they wait for a second volume format (#777 to #779).
 Known limits of the layered root: FREEZE and ROLLBACK are refused with
 WRITERS while a file of the live layer is open for writing (#747); a changing
 call waits at most 6.2 s for the layer service and then fails with EIO; the
@@ -306,8 +306,9 @@ user space over smoltcp with sockets and epoll, DHCP, a resolver, and its
 steps are held to the bound of 18,369 ticks under `-icount` in CI, as in
 0.3.0. The programs on it are `wget` and `curl` over TLS, nginx, nginx
 on a user-space FreeBSD stack (F-Stack, `nginx-fast`) and Dropbear SSH. On
-EC2 the stack runs over the ENA device with one queue pair and no LLQ or
-transmit offload yet (#728, #759). After a restart of `netd` a program
+EC2 the stack runs over the ENA device with one queue pair; three opt-in settings of
+`/etc/netd.conf` (`llq 1`, `zc 1`, `txsum 1`) use LLQ, zero-copy transmit and device
+checksums, and are off by default (`docs/ena.md`, #759). After a restart of `netd` a program
 that held sockets ends with status 75, the loader gives a new program a
 session with the new `netd`, and the start scripts run nginx, nginx-fast and
 Dropbear again, so SSH and the web pages come back in about 2 s (#757). The driver of the ENA device
@@ -335,14 +336,17 @@ faster. The code was that of the branch of #318 (the figures are in the notes of
 0.3.0), with `nginx-fast` on F-Stack in its own process on a second network
 device; the default stack (`netd` with nginx) was not compared. These figures
 are for that Mac and that hypervisor, they were not repeated on AWS, and no claim of speed against Linux
-follows from them. The first measurement against Linux on AWS is in the
-plan of the milestone 0.9.0 (#761). `docs/net-bench.md` has the method.
+follows from them. On AWS the paired measurements are in `docs/performance.md`: on one
+c6g.medium vCPU with one worker, 64 connections and a 5,349-byte file, nginx-fast served 89,295
+requests/s with the three settings on and 80,861 with them off, and Linux served 85,709 in the
+same session (a ratio of 1.04); at half load Linux had the lower p99 (496 against 590 us by default).
+These figures describe that workload and give no general ranking. `docs/net-bench.md` has the method.
 
 **Packages and AWS.** Programs are packages with one description file each,
 signed, with a signed index per series (`docs/packages.md`,
-`docs/release.md`). The public AWS image of 0.8.0 is described in the notes of 0.8.0 (a t4g.small, a second
+`docs/release.md`). The public AWS image of 0.9.0 is described in the notes of 0.9.0 (a t4g.small, a second
 2 GiB data volume that keeps the SSH host key, the accounts and the layers,
-SSH as `user` with `doas`; the notes say what a launcher meets and which root the image has). The packages of the series 0.8 are published from a host of their own under the owner's domain and signed with a new release key that the root key certifies; the notes of 0.8.0 say how the series 0.6 and 0.7 stay. A series of packages
+SSH as `user` with `doas`; the notes say what a launcher meets and which root the image has). The packages of the series 0.8 and 0.9 are published from a host of their own under the owner's domain and signed with a new release key that the root key certifies; the notes of 0.8.0 say how the series 0.6 and 0.7 stay, and the series 0.9 is published there the same way. A series of packages
 is supported while it gets the weekly signature: the newest and each older one
 for 30 days after its successor opened. The series 0.3 and 0.4 were last signed
 on 30 November 2026 and no fixes are backported to them (their nginx 1.30.6
@@ -393,7 +397,7 @@ merge; since 4 December 2026 the workflows of GitHub Actions are in the tree and
   T (5 ms) from the levels 33 and above (the network service and real-time work) and, once
   its budget is spent, works at level 32, above every POSIX process. For the levels at or
   below 32 these three are services without a budget, and the share of 20 % of CPU 0 for the
-  levels below the budgets is not promised in the series 0.8. A service that works at level 1 once its
+  levels below the budgets is not promised in the series 0.9. A service that works at level 1 once its
   budget is spent, with its own work in a thread of its own, needs kernel support and is planned for a later release.
 - No hardware board port yet; the first board planned is the PINE A64-LTS (issue #805).
 - `fork` copies everything the layer maps, with no copy on write (about
