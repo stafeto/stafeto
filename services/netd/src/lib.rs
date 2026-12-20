@@ -23,6 +23,8 @@ pub mod frames;
 pub mod gates;
 pub mod groups;
 pub mod home;
+#[cfg(feature = "boot-peers")]
+pub mod imds;
 pub mod interest;
 pub mod lanes;
 pub mod lines;

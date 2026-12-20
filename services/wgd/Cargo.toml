@@ -10,6 +10,9 @@ description = "Native responder for the VPN image"
 [lib]
 bench = false
 
+[features]
+boot-peers = []
+
 [[bin]]
 name = "wgd"
 test = false

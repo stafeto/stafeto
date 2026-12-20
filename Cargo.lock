@@ -1059,6 +1059,7 @@ dependencies = [
  "virtio-net",
  "virtio-pci",
  "virtio-rng",
+ "zeroize",
 ]
 
 [[package]]

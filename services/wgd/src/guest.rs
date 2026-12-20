@@ -26,6 +26,10 @@ fn main(_: u64) -> u64 {
         Ok(()) => 0,
         Err(e) => {
             rt::println!("wgd: stopped at {e}");
+            #[cfg(feature = "boot-peers")]
+            if e == "NO_ENTROPY" {
+                return 2;
+            }
             1
         }
     }
@@ -47,6 +51,8 @@ fn run() -> Result<()> {
         .map_err(|_| "snapshot")?;
     let channel = sys::channel_create(LEVEL).map_err(|_| "channel")?;
     let wait = Waiter::new(&channel, 0, LEVEL).map_err(|_| "timer")?;
+    #[cfg(feature = "boot-peers")]
+    let private = Zeroizing::new(entropy(&start.parent).map_err(|_| "NO_ENTROPY")?);
     let seed = Zeroizing::new(entropy(&start.parent)?);
     let net = rt::service::connect(&start.parent, "net").map_err(|_| "network")?;
     let object = sys::mem_create(L.total() as u64).map_err(|_| "ring")?;
@@ -65,7 +71,11 @@ fn run() -> Result<()> {
     if attached.block_count != 512 || attached.mtu != 1500 {
         return Err("interface");
     }
-    let size = proto_init::VPN_PAGE as u64;
+    #[cfg(feature = "boot-peers")]
+    const SNAPSHOT: usize = 5 * 4096;
+    #[cfg(not(feature = "boot-peers"))]
+    const SNAPSHOT: usize = proto_init::VPN_PAGE;
+    let size = SNAPSHOT as u64;
     sys::mem_map(&start.process, &snapshot, 0, size, CONFIG, Access::Read)
         .map_err(|_| "map snapshot")?;
     // SAFETY: the page has no live borrowers. The kernel must reject write access.
@@ -75,8 +85,10 @@ fn run() -> Result<()> {
         return Err("writable snapshot");
     }
     // SAFETY: init handed over a private read-only page, valid until unmap.
-    let page = unsafe { &*(CONFIG as *const [u8; proto_init::VPN_PAGE]) };
+    let page = unsafe { &*(CONFIG as *const [u8; SNAPSHOT]) };
+    #[cfg(not(feature = "boot-peers"))]
     let file = proto_init::vpn_payload(page).map_err(|_| "snapshot length")?;
+    #[cfg(not(feature = "boot-peers"))]
     let mut tunnel = Tunnel::new(
         file,
         *seed,
@@ -85,6 +97,22 @@ fn run() -> Result<()> {
         attached.block_first.try_into().map_err(|_| "block")?,
     )
     .ok_or("configuration")?;
+    #[cfg(feature = "boot-peers")]
+    let mut tunnel = {
+        let n = u32::from_le_bytes(page[..4].try_into().unwrap()) as usize;
+        let file = page[4..].get(..n).ok_or("configuration")?;
+        let tunnel = Tunnel::from_boot(
+            file,
+            &private,
+            *seed,
+            cfg.address,
+            cfg.mac,
+            attached.block_first.try_into().map_err(|_| "block")?,
+        )
+        .ok_or("configuration")?;
+        drop(private);
+        tunnel
+    };
     // SAFETY: Tunnel owns its state and holds no references into the page.
     unsafe { sys::mem_unmap(&start.process, CONFIG, size) }.map_err(|_| "unmap snapshot")?;
     drop(snapshot);
@@ -105,12 +133,19 @@ fn run() -> Result<()> {
     sys::thread_set_priority(thread, levels::WGD_DATA.level, Policy::Fifo)
         .map_err(|_| "data priority")?;
     rt::println!("wgd: ready");
+    #[cfg(feature = "boot-peers")]
+    let mut announce = 0;
     let mut input = [0; 1514];
     let mut output = [0; 1514];
     let mut arp_at = 0;
     let mut tick_at = 0;
     loop {
         let now = rt::time::ticks_to_ns(rt::time::now());
+        #[cfg(feature = "boot-peers")]
+        if now >= announce {
+            rt::println!("wgd: public key {}", wgd::public_text(&tunnel.public_key()));
+            announce = now.saturating_add(3_600_000_000_000);
+        }
         if now >= arp_at {
             let mut arp = [0u8; 42];
             arp[..6].fill(255);
