@@ -642,7 +642,12 @@ build gives 120 minutes at most for the job.
 
 ## The public AWS image (AMI)
 
-The release build stages the gated root and the empty data volume with `cargo xtask aws-layered-check --stage-disks`. The pack step includes `stafeto-<version>-aws-root.raw.xz` and `stafeto-<version>-aws-data.raw.xz` in `SHA256SUMS`. Both files must accompany the manifest on GitHub. Rebuild older cached signing inputs that lack these files. Account numbers, ids and addresses are never written in the notes, the repository or a
+The [Mac release](release-local.md) stages the gated root and the empty data volume with
+`cargo xtask aws-layered-check --stage-disks`. The pack step includes
+`stafeto-<version>-aws-root.raw.xz` and `stafeto-<version>-aws-data.raw.xz` in `SHA256SUMS`.
+The signer publishes the entire `dist` directory at `https://releases.stafeto.org/v<version>/`
+and keeps a local copy. Rebuild older cached signing inputs that lack these files.
+Account numbers, ids and addresses are never written in the notes, the repository or a
 report: use placeholders (`<ami>`, `<snapshot>`, `<account>`) there. The tool prints its ids
 redacted (`ami-...`); the real ids are in the files of the session under `target/aws/<session>/`,
 which a `.gitignore`d `target/` keeps out of the tree.
@@ -654,13 +659,19 @@ the owner's decisions, about 15 USD a month for everything).
 
 ### Publishing the image of a release
 
-Do it on the release commit (the tag, or the tip of `release-0.N` for a patch release), after the
-draft of the release is green and before it is published, so the notes can carry the image.
+Use the release commit and a fresh numeric session. The examples use version 0.9.0.
+The published 0.8.0 manifest lacks both disks. Registration stops on a missing entry.
 
 1. **Credentials (manual).** `cargo xtask aws check` prints `credentials: ok`, whether EBS
    encryption by default is on (the direct EBS API path wants it off), the serial console,
    the dry run of `run-instances` and the project resources that exist. Stop on any other answer.
-2. **Inspect.** `cargo xtask aws release 0.9.0 --session <S> --dry-run` downloads the files from `v0.9.0` with `gh`, checks both compressed files before unpacking and prints the planned CLI calls including each nonzero block. Use a fresh session of digits and dashes. The preview assumes an empty sweep and encryption by default off. It contacts GitHub only. The manifest establishes consistency with the selected release; verify the publisher separately.
+2. **Inspect.** `cargo xtask aws release 0.9.0 --session 9001 --dry-run` downloads the manifest
+   and both disks from `https://releases.stafeto.org/v0.9.0/`. For an offline preview append
+   `--from "$HOME/scratchpad/stafeto-release/v0.9.0/dist"`. The optional `--github` selects
+   the GitHub Actions release explicitly. Sources never mix. Both disks must pass SHA-256
+   before unpacking. Preview prints each planned AWS call, including each nonzero block,
+   assuming an empty sweep and encryption by default off. It makes no AWS calls.
+   The manifest establishes consistency with the selected release; verify the publisher separately.
 3. **Register.** `cargo xtask aws release 0.9.0 --session <S>` registers `stafeto-0.9.0` with both snapshots through the direct EBS API (arm64, UEFI, ENA, IMDSv2, gp3 at `/dev/sda1` and `/dev/sdf`). The AMI and both snapshots carry `project=stafeto`, `session=<S>` and `version=0.9.0` from creation. Keep the journal and `target/aws/<S>/ami-release.txt`. The default is private. With explicit owner approval, `--public` grants public launch permission immediately after registration and availability. Use a private registration for the boot checks before manual publication.
 4. **Boot check (manual in the sense that the operator reads the result).**
    `cargo xtask aws boot --try --ami <ami> --end "fast: nginx-fast on 8080" --serial 180

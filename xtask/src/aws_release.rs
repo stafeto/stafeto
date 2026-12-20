@@ -114,6 +114,107 @@ fn register_disks(s: &Session, version: &str, public: bool) -> Result<String, St
     Ok(ami)
 }
 
+#[derive(Debug, PartialEq)]
+enum Source<'a> {
+    Site,
+    Directory(&'a Path),
+    Github,
+}
+
+impl<'a> Source<'a> {
+    fn options(mut options: &'a [String]) -> Result<(Self, bool, bool), String> {
+        let (mut source, mut dry, mut public) = (Self::Site, false, false);
+        while let Some((arg, rest)) = options.split_first() {
+            options = rest;
+            match arg.as_str() {
+                "--dry-run" if !dry => dry = true,
+                "--public" if !public => public = true,
+                "--github" if source == Self::Site => source = Self::Github,
+                "--from" if source == Self::Site => {
+                    let Some((path, rest)) = options.split_first() else {
+                        return Err(USAGE.into());
+                    };
+                    if path.is_empty() || path.starts_with('-') {
+                        return Err(USAGE.into());
+                    }
+                    source = Self::Directory(Path::new(path));
+                    options = rest;
+                }
+                _ => return Err(USAGE.into()),
+            }
+        }
+        Ok((source, dry, public))
+    }
+
+    fn fetch(&self, version: &str, name: &str, work: &Path) -> Result<(), String> {
+        let out = work.join(name);
+        let mut cmd = match self {
+            Self::Directory(dir) => {
+                let path = dir.join(name);
+                println!("release: {}", path.display());
+                return fs::copy(&path, out)
+                    .map(|_| ())
+                    .map_err(|e| format!("{}: {e}", path.display()));
+            }
+            Self::Site => {
+                let url = format!("https://releases.stafeto.org/v{version}/{name}");
+                println!("release: {url}");
+                let mut c = Command::new("curl");
+                c.args([
+                    "-q",
+                    "--fail",
+                    "--silent",
+                    "--show-error",
+                    "--location",
+                    "--proto",
+                    "=https",
+                    "--output",
+                ])
+                .arg(out)
+                .arg(url);
+                c
+            }
+            Self::Github => {
+                println!("release: stafeto/stafeto v{version} {name}");
+                let mut c = Command::new("gh");
+                c.args([
+                    "release",
+                    "download",
+                    &format!("v{version}"),
+                    "--repo",
+                    "stafeto/stafeto",
+                    "--pattern",
+                    name,
+                    "--dir",
+                ])
+                .arg(work);
+                c
+            }
+        };
+        if !cmd.status().map_err(|e| e.to_string())?.success() {
+            return Err(format!("release download failed: {name}"));
+        }
+        Ok(())
+    }
+}
+
+fn fetch_disks(source: &Source<'_>, version: &str, work: &Path) -> Result<[String; 2], String> {
+    source.fetch(version, "SHA256SUMS", work)?;
+    let sums = fs::read_to_string(work.join("SHA256SUMS")).map_err(|e| e.to_string())?;
+    let names = DISKS.map(|k| format!("stafeto-{version}-aws-{k}.raw.xz"));
+    for name in &names {
+        if !sums
+            .lines()
+            .any(|line| line.ends_with(&format!("  {name}")))
+        {
+            return Err(format!("v{version} manifest lacks {name}"));
+        }
+        source.fetch(version, name, work)?;
+        verify(work, name, &sums)?;
+    }
+    Ok(names)
+}
+
 pub(super) fn run(args: &[String]) -> Result<(), String> {
     let [version, flag, id, options @ ..] = args else {
         return Err(USAGE.into());
@@ -123,14 +224,10 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         || !version
             .split('.')
             .all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_digit()))
-        || !options
-            .iter()
-            .all(|a| matches!(a.as_str(), "--dry-run" | "--public"))
     {
         return Err(USAGE.into());
     }
-    let dry = options.iter().any(|a| a == "--dry-run");
-    let public = options.iter().any(|a| a == "--public");
+    let (source, dry, public) = Source::options(options)?;
     let mut s = Session::open(Some(id.clone()))?;
     if s.ledger().exists() {
         return Err("release needs a fresh session".into());
@@ -138,29 +235,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     s.version = Some(version.clone());
     let work = s.dir.join(if dry { "preview" } else { "assets" });
     fs::create_dir(&work).map_err(|e| format!("{}: {e}", work.display()))?;
-    let names = DISKS.map(|k| format!("stafeto-{version}-aws-{k}.raw.xz"));
-    let mut gh = Command::new("gh");
-    gh.args([
-        "release",
-        "download",
-        &format!("v{version}"),
-        "--repo",
-        "stafeto/stafeto",
-        "--pattern",
-        "SHA256SUMS",
-    ])
-    .arg("--dir")
-    .arg(&work);
-    for name in &names {
-        gh.args(["--pattern", name]);
-    }
-    if !gh.status().map_err(|e| e.to_string())?.success() {
-        return Err("release download failed".into());
-    }
-    let sums = fs::read_to_string(work.join("SHA256SUMS")).map_err(|e| e.to_string())?;
-    for name in &names {
-        verify(&work, name, &sums)?;
-    }
+    let names = fetch_disks(&source, version, &work)?;
     if dry {
         s.dir = work.clone();
     }
@@ -191,6 +266,48 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn published_tree_and_preview_use_one_source() {
+        assert_eq!(Source::options(&[]).unwrap(), (Source::Site, false, false));
+        let args = ["--dry-run", "--from", "release dist", "--public"].map(String::from);
+        assert_eq!(
+            Source::options(&args).unwrap(),
+            (Source::Directory(Path::new("release dist")), true, true)
+        );
+        assert!(Source::options(&["--from", "--dry-run"].map(String::from)).is_err());
+        assert!(Source::options(&["--github", "--from", "dist"].map(String::from)).is_err());
+        let dir = std::env::temp_dir().join(format!("release-dist-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let work = dir.join("preview");
+        fs::create_dir(&work).unwrap();
+        let mut sums = String::from("unused  stafeto-0.9.0-INDEX\n");
+        for kind in DISKS {
+            let name = format!("stafeto-0.9.0-aws-{kind}.raw.xz");
+            fs::write(dir.join(&name), kind).unwrap();
+            writeln!(
+                sums,
+                "{}  {name}",
+                crate::layer_seal::hex(&Sha256::digest(kind).into())
+            )
+            .unwrap();
+        }
+        fs::write(dir.join("SHA256SUMS"), sums).unwrap();
+        let source = Source::Directory(&dir);
+        let names = fetch_disks(&source, "0.9.0", &work).unwrap();
+        fs::write(dir.join(&names[1]), "changed").unwrap();
+        assert!(
+            fetch_disks(&source, "0.9.0", &work)
+                .unwrap_err()
+                .contains("SHA256 mismatch")
+        );
+        assert!(
+            fetch_disks(&source, "0.8.0", &work)
+                .unwrap_err()
+                .contains("manifest lacks")
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn release_checks_the_exact_asset_once() {
