@@ -833,10 +833,7 @@ pub fn kind(name: &str) -> Kind {
 /// it was added and the last day of the entry (`YYYY-MM-DD`). An entry lives 14 days from the
 /// day it was added at most. The probe runs, its result is printed, and a failure leaves the
 /// line `QUARANTINED: <probe> (#<issue>, until <date>): <message>`.
-const QUARANTINE: &[(&str, u32, &str, &str)] = &[
-    // Hangs at the fork trace in about 3 of 10 runs on the runners of GitHub.
-    ("posix-procs smp 4", 979, "2026-12-19", "2026-12-31"),
-];
+const QUARANTINE: &[(&str, u32, &str, &str)] = &[];
 
 /// The probes that run as a job of their own, with `cargo xtask ci --probe NAME`, and so take
 /// part in the quarantine as the boots of the groups do.
