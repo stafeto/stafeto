@@ -228,6 +228,7 @@ net-its = []
 # (xtask net-ec2-key; the shell on EC2 does it always).
 net-rc = []
 table-net-probe = []
+table-vpn = []
 # The shell with the network service and the live OpenTelemetry exporter `traced` (xtask otel-live).
 table-net-traced = []
 live-ring = ["table-net-traced", "trace", "dep:trace"]

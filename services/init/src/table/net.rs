@@ -945,6 +945,33 @@ pub const NET_PROBE_TABLE: &[Record] = if cfg!(feature = "net-passes") {
     ]
 };
 
+pub const WGD: Record = Record {
+    name: "wgd",
+    program: "wgd",
+    args: b"",
+    priority: levels::WGD_MAIN.level,
+    ceiling: levels::WGD_DATA.level,
+    calls_at: levels::WGD_DATA.level,
+    quota: 1024 * PAGE,
+    handle_limit: 64,
+    connects: &[NET_SERVICE, "entropy", "ramfs"],
+    restart: Restart::Always,
+    cpus: 0b10,
+    budgets: &[
+        Budget::of("data", levels::WGD_DATA.budget()),
+        Budget::of("shake", levels::WGD_SHAKE.budget()),
+    ],
+    ..PROBE
+};
+
+pub const VPN_TABLE: &[Record] = &[
+    super::ramfs::RAM_LEGACY,
+    super::entropy::RNG,
+    super::entropy::ENTROPY,
+    NETD,
+    WGD,
+];
+
 /// The probe's image with both network devices on QEMU (role `c` and
 /// `k`): the lease of each and their first interrupts are what the run of
 /// xtask looks for.
