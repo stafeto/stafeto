@@ -1166,6 +1166,7 @@ fn export_otlp(args: &[String]) -> Result<(), String> {
 
 pub fn command(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
+        Some("tail") => perfetto::tail::command(&args[1..]),
         Some("run") => {
             let seconds = SystemTime::now()
                 .duration_since(UNIX_EPOCH)

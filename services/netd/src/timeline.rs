@@ -36,6 +36,17 @@ pub fn mark(tick: u64) {
     }
 }
 
+pub fn role(index: usize) {
+    if !INSTALLED.load(Ordering::Acquire) {
+        return;
+    }
+    // SAFETY: both mappings live until process exit.
+    let (rings, gate) = unsafe { (&*(AT as *const Streams), &*(GATE as *const AtomicU64)) };
+    if let Some(role) = rings.roles.get(index) {
+        role.observe(rt::time::now(), gate);
+    }
+}
+
 pub fn point(index: usize, tick: u64, id: u8, key: u32) {
     if !INSTALLED.load(Ordering::Acquire) {
         return;
@@ -43,6 +54,9 @@ pub fn point(index: usize, tick: u64, id: u8, key: u32) {
     // SAFETY: ENA maps both objects before it starts its threads.
     let (rings, gate) = unsafe { (&*(AT as *const Streams), &*(GATE as *const AtomicU64)) };
     if let Some(ring) = rings.rings.get(index) {
+        if matches!(id, trace::timeline::BEGIN | trace::P_N_STK_BEGIN) {
+            rings.roles[index].observe(tick, gate);
+        }
         ring.point(gate, tick, id, key);
     }
 }

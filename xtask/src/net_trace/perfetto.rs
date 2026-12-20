@@ -9,15 +9,39 @@ use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write;
-use trace::timeline::{BEGIN, END, EVENT, LIMIT, STREAMS};
+use trace::timeline::{BEGIN, BUDGET, END, EVENT, LIMIT, STREAMS, THREAD_ROW, THREAD_ROWS};
+
+pub(crate) mod tail;
 
 // protos/perfetto/trace/trace.proto: Trace.packet = 1.
 // trace_packet.proto: trusted_packet_sequence_id = 10, track_descriptor = 60.
 // track_event/track_descriptor.proto: uuid = 1, name = 2, counter = 8.
 fn descriptor(out: &mut Vec<u8>, id: u64, name: &str, counter: bool) {
+    named_descriptor(out, id, name, counter, None);
+}
+
+fn named_descriptor(
+    out: &mut Vec<u8>,
+    id: u64,
+    name: &str,
+    counter: bool,
+    owner: Option<(u64, Option<u64>)>,
+) {
     let mut track = Vec::new();
     number(&mut track, 1, id);
     bytes(&mut track, 2, name.as_bytes());
+    if let Some((pid, thread)) = owner {
+        let mut info = Vec::new();
+        number(&mut info, 1, pid);
+        if let Some(tid) = thread {
+            number(&mut info, 2, tid);
+            bytes(&mut info, 5, name.as_bytes());
+            bytes(&mut track, 4, &info);
+        } else {
+            bytes(&mut info, 6, name.as_bytes());
+            bytes(&mut track, 3, &info);
+        }
+    }
     if counter {
         bytes(&mut track, 8, &[]);
     }
@@ -70,12 +94,40 @@ fn event(out: &mut Vec<u8>, e: &Event) {
 
 #[derive(Default)]
 struct Trace {
+    owners: BTreeMap<u64, (u64, Option<u64>)>,
+    labels: BTreeMap<u32, String>,
     tracks: BTreeMap<(String, bool), u64>,
     events: Vec<Event>,
     open: HashMap<u64, usize>,
 }
 
 impl Trace {
+    fn read_timeline(
+        &mut self,
+        prefix: &str,
+        data: &[u8],
+        ceiling: Option<f64>,
+    ) -> Result<String, String> {
+        let (text, rows) = timeline_log(data, ceiling)?;
+        self.labels.clear();
+        for (id, (serial, name, role)) in rows {
+            if serial == 0 {
+                continue;
+            }
+            let process = format!("{prefix}{name} [{serial}]");
+            let pid = self.track(process, false);
+            self.owners.insert(pid, (pid, None));
+            let label = match role {
+                Some(role) => format!("{prefix}net: {role} ({name} thread {id})"),
+                None => format!("{prefix}{name} thread {id}"),
+            };
+            let tid = self.track(label.clone(), false);
+            self.owners.insert(tid, (pid, Some(tid)));
+            self.labels.insert(id, label);
+        }
+        Ok(text)
+    }
+
     fn track(&mut self, name: String, counter: bool) -> u64 {
         let next = self.tracks.len() as u64 + 1;
         *self.tracks.entry((name, counter)).or_insert(next)
@@ -117,16 +169,21 @@ impl Trace {
 
     fn kernel(&mut self, prefix: &str, ns: u64, k: &Kev) -> Result<(), String> {
         let cpu = self.track(format!("{prefix}CPU {}", k.cpu), false);
-        let thread = |id| format!("{prefix}Thread {id}");
+        let id = k.key & 0xffff;
+        let thread = self
+            .labels
+            .get(&id)
+            .cloned()
+            .unwrap_or_else(|| format!("{prefix}Thread {id}"));
         match k.point {
             K_RUN => {
                 self.end(ns, cpu);
-                self.begin(ns, cpu, format!("Thread {}", k.key));
-                let t = self.track(thread(k.key), false);
+                self.begin(ns, cpu, thread.clone());
+                let t = self.track(thread, false);
                 self.push(ns, t, Kind::Instant, kernel_name(k));
             }
             K_READY => {
-                let t = self.track(thread(k.key & 0xffff), false);
+                let t = self.track(thread, false);
                 self.push(ns, t, Kind::Instant, kernel_name(k));
             }
             K_WFI if k.key == 0 => {
@@ -152,7 +209,7 @@ impl Trace {
                 self.push(ns, cpu, Kind::Instant, kernel_name(k));
             }
             abi::STAMP_HOLDER => {
-                let name = thread(k.key & 0xffff);
+                let name = thread;
                 self.count(
                     ns,
                     format!("{name} holder level"),
@@ -179,7 +236,7 @@ impl Trace {
             C_SEND | C_RET => Some(("socket", C_SEND)),
             C_EPOLL | C_EPOLL_RET => Some(("epoll", C_EPOLL)),
             0xff => return self.count(ns, format!("{label} silence ticks"), e.key.into()),
-            0xfe | N_WAKE..=N_IRQ1 | W_WAKE..=W_FOUND => None,
+            0xfe | BUDGET | N_WAKE..=N_IRQ1 | W_WAKE..=W_FOUND => None,
             _ => return Err(format!("unknown program point {:x} on {}", e.id, e.label)),
         };
         let name = if e.id == BEGIN {
@@ -194,6 +251,8 @@ impl Trace {
             let track = self.track(label.clone(), false);
             self.push(ns, track, Kind::Instant, counts.clone());
             counts
+        } else if e.id == BUDGET {
+            format!("sampled switch budget flags {}", e.key)
         } else if e.id == 0xfe {
             format!("silence ended: {}", point_name((e.key >> 16) as u8))
         } else {
@@ -251,7 +310,11 @@ impl Trace {
     fn encode(&self) -> Vec<u8> {
         let mut out = Vec::new();
         for ((name, counter), &id) in &self.tracks {
-            descriptor(&mut out, id, name, *counter);
+            if let Some(&owner) = self.owners.get(&id) {
+                named_descriptor(&mut out, id, name, false, Some(owner));
+            } else {
+                descriptor(&mut out, id, name, *counter);
+            }
         }
         for e in &self.events {
             event(&mut out, e);
@@ -296,8 +359,11 @@ pub(super) fn frequency(text: &str) -> Result<u64, String> {
     Ok(hz.unwrap_or(24_000_000))
 }
 
-fn timeline_log(data: &[u8], ceiling: Option<f64>) -> Result<String, String> {
-    if data.len() < 80 || data.len() > LIMIT || !data.starts_with(b"STAFETL1") {
+type ThreadRows = BTreeMap<u32, (u32, String, Option<&'static str>)>;
+
+fn timeline_log(data: &[u8], ceiling: Option<f64>) -> Result<(String, ThreadRows), String> {
+    let named = data.starts_with(b"STAFETL2");
+    if data.len() < 80 || data.len() > LIMIT || !(named || data.starts_with(b"STAFETL1")) {
         return Err("invalid timeline header".into());
     }
     let (body, hash) = data.split_at(data.len() - 32);
@@ -319,6 +385,7 @@ fn timeline_log(data: &[u8], ceiling: Option<f64>) -> Result<String, String> {
     let mut counts = [0; 2];
     let mut first = None;
     let mut rx = 0u64;
+    let mut seen = std::collections::BTreeSet::new();
     for i in 0..cpus + STREAMS {
         let (made, boundary, n) = (
             take(&mut rest, 8)?,
@@ -362,6 +429,7 @@ fn timeline_log(data: &[u8], ceiling: Option<f64>) -> Result<String, String> {
                 packed >> 40 == 0
                     && if i == cpus {
                         matches!(id, BEGIN | END)
+                            || (ceiling.is_none() && matches!(id, N_RX | N_TX_SUBMIT | BUDGET))
                     } else {
                         matches!(id, N_STK_BEGIN | N_STK_END)
                     }
@@ -370,6 +438,9 @@ fn timeline_log(data: &[u8], ceiling: Option<f64>) -> Result<String, String> {
                 return Err(format!("invalid timeline event on {label}"));
             }
             previous = tick;
+            if kernel && matches!(id, K_RUN | K_READY | abi::STAMP_HOLDER) {
+                seen.insert(packed as u32 & 0xffff);
+            }
             if i == cpus {
                 first.get_or_insert(tick);
                 if id == END {
@@ -378,6 +449,48 @@ fn timeline_log(data: &[u8], ceiling: Option<f64>) -> Result<String, String> {
             }
             counts[usize::from(kernel)] += 1;
             writeln!(text, "tr {label} {id:x} {tick:x} {:x}", packed as u32).unwrap();
+        }
+    }
+    let mut rows = ThreadRows::new();
+    if named {
+        if seen.len() > THREAD_ROWS || rest.len() != seen.len() * THREAD_ROW {
+            return Err("incomplete timeline thread directory".into());
+        }
+        let mut processes = BTreeMap::new();
+        for id in seen {
+            if id >= 1024 || take(&mut rest, 2)? != u64::from(id) {
+                return Err("invalid timeline thread number".into());
+            }
+            let role = match take(&mut rest, 2)? {
+                0 => None,
+                n => Some(
+                    *trace::timeline::ROLES
+                        .get(n as usize - 1)
+                        .ok_or("invalid timeline role")?,
+                ),
+            };
+            let serial = take(&mut rest, 4)? as u32;
+            let raw = rest.split_off(..16).ok_or("short name")?;
+            let end = raw
+                .iter()
+                .position(|&b| b == 0)
+                .ok_or("unterminated name")?;
+            if raw[end..].iter().any(|&b| b != 0)
+                || !raw[..end].iter().all(u8::is_ascii_graphic)
+                || (serial == 0 && end != 0)
+                || processes.insert(serial, raw).is_some_and(|old| old != raw)
+            {
+                return Err("invalid timeline process name".into());
+            }
+            let name = if end == 0 {
+                "unknown"
+            } else {
+                std::str::from_utf8(&raw[..end]).map_err(|_| "bad name")?
+            };
+            if role.is_some() && (cpus != 1 || !matches!(name, "net" | "tl-load")) {
+                return Err("unexpected network role".into());
+            }
+            rows.insert(id, (serial, name.to_owned(), role));
         }
     }
     if !rest.is_empty() || counts.contains(&0) {
@@ -393,18 +506,20 @@ fn timeline_log(data: &[u8], ceiling: Option<f64>) -> Result<String, String> {
             ));
         }
     }
-    Ok(text)
+    Ok((text, rows))
 }
 
 pub(crate) fn timeline(data: &[u8], ceiling: f64) -> Result<Vec<u8>, String> {
     let mut trace = Trace::default();
-    trace.log("", &timeline_log(data, Some(ceiling))?)?;
+    let text = trace.read_timeline("", data, Some(ceiling))?;
+    trace.log("", &text)?;
     Ok(trace.encode())
 }
 
 pub(crate) fn timeline_check(data: &[u8], broken: bool) -> Result<Vec<u8>, String> {
     let mut trace = Trace::default();
-    trace.log("", &timeline_log(data, None)?)?;
+    let text = trace.read_timeline("", data, None)?;
+    trace.log("", &text)?;
     for name in ["CPU 0", "netd-switch pass"] {
         let track = trace
             .tracks
@@ -419,6 +534,14 @@ pub(crate) fn timeline_check(data: &[u8], broken: bool) -> Result<Vec<u8>, Strin
         }
     }
     let file = trace.encode();
+    if data.starts_with(b"STAFETL2")
+        && !trace
+            .labels
+            .values()
+            .any(|s| s.starts_with("net: switch (tl-load thread "))
+    {
+        return Err("missing net: switch role".into());
+    }
     let marker = b"rx=4660 tx=0 more=0";
     if file.windows(marker.len()).any(|w| w == marker) == broken {
         return Err(format!("wrong final switch pass (broken={broken})"));
@@ -437,15 +560,16 @@ pub(super) fn command(args: &[String]) -> Result<(), String> {
     let mut trace = Trace::default();
     for (i, path) in files.iter().enumerate() {
         let data = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        let text = if data.starts_with(b"STAFETL1") {
-            timeline_log(&data, None)?
-        } else {
-            String::from_utf8(data).map_err(|e| e.to_string())?
-        };
         let prefix = if files.len() == 1 {
             String::new()
         } else {
             format!("{}: ", i + 1)
+        };
+        let text = if data.starts_with(b"STAFETL") {
+            trace.read_timeline(&prefix, &data, None)?
+        } else {
+            trace.labels.clear();
+            String::from_utf8(data).map_err(|e| e.to_string())?
         };
         trace
             .log(&prefix, &text)
@@ -482,6 +606,58 @@ mod tests {
             record
         };
         let mut valid = make(14, 19, 2);
+        let mut named = valid[..valid.len() - 32].to_vec();
+        named[7] = b'2';
+        let seal = |mut data: Vec<u8>| {
+            data.extend(Sha256::digest(&data));
+            data
+        };
+        assert!(
+            timeline(&seal(named.clone()), 1.0)
+                .unwrap_err()
+                .contains("directory")
+        );
+        named.extend(0u32.to_le_bytes());
+        named.extend(91u32.to_le_bytes());
+        named.extend(*b"nginx-fast\0\0\0\0\0\0");
+        let file = timeline(&seal(named.clone()), 1.0).unwrap();
+        let mut owners = BTreeMap::new();
+        for (_, _, packet) in fields(&file) {
+            for (_, _, track) in fields(packet).into_iter().filter(|f| f.0 == 60) {
+                for (field, _, info) in fields(track) {
+                    if matches!(field, 3 | 4) {
+                        owners.insert(field, fields(info));
+                    }
+                }
+            }
+        }
+        assert_eq!(owners[&3][0].1, owners[&4][0].1);
+        assert_eq!(owners[&3][1].0, 6);
+        assert_eq!(owners[&3][1].2, b"nginx-fast [91]");
+        assert_eq!(owners[&4][2].0, 5);
+        assert_eq!(owners[&4][2].2, b"nginx-fast thread 0");
+        let row = named.len() - THREAD_ROW;
+        let mut producer = named.clone();
+        producer[row + 8..].copy_from_slice(b"tl-load\0\0\0\0\0\0\0\0\0");
+        assert_eq!(
+            timeline_check(&seal(producer.clone()), false).unwrap_err(),
+            "missing net: switch role"
+        );
+        producer[row + 2] = 1;
+        let labelled = timeline_check(&seal(producer.clone()), false).unwrap();
+        assert!(labelled.windows(11).any(|w| w == b"net: switch"));
+        producer[row + 2] = 255;
+        assert!(
+            timeline_check(&seal(producer), false)
+                .unwrap_err()
+                .contains("invalid timeline role")
+        );
+        named[row] = 7;
+        assert!(
+            timeline(&seal(named), 1.0)
+                .unwrap_err()
+                .contains("thread number")
+        );
         assert!(timeline_check(&valid, false).is_ok());
         assert!(timeline_check(&valid, true).is_err());
         assert!(timeline(&make(24_000_011, 19, 2), 16000.0).is_ok());

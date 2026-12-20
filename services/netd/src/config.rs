@@ -49,6 +49,7 @@
 //!   has one, a t4g.small none) and a device that lists what the driver needs; otherwise the
 //!   line changes nothing and `ena: llq off (...)` says why. QEMU has no LLQ.
 //! * `zcpad 1`: queue validated TX padding behind pending zero-copy frames. Off by default.
+//! * `pairbells 1`: share one write barrier for simultaneous LLQ and RX tails.
 //! * `zc 0` or `zc 1` (with `llq 1`): whether the body of a frame of a consumer is read by the device
 //!   from the cell of the consumer's ring, pinned to the MSI device at ATTACH (no copy of the body);
 //!   0 or no line copies the frame into a buffer of the service that the queue in the device
@@ -101,6 +102,7 @@ pub struct Settings {
     pub llq_line: Option<bool>,
     pub zc_line: Option<bool>,
     pub zcpad: Option<bool>,
+    pub pairbells: Option<bool>,
     pub txsum_line: Option<bool>,
 }
 
@@ -173,6 +175,7 @@ pub enum Reason {
     BadLlq,
     BadZc,
     BadZcPad,
+    BadPairBells,
     BadTxsum,
     BadBuffers,
     BadSwitch,
@@ -203,6 +206,7 @@ impl Reason {
             Reason::BadLlq => "llq is 0 or 1",
             Reason::BadZc => "zc is 0 or 1",
             Reason::BadZcPad => "zcpad is 0 or 1",
+            Reason::BadPairBells => "pairbells is 0 or 1",
             Reason::BadTxsum => "txsum is 0 or 1",
             Reason::BadBuffers => "buffers is a number from 0 to 64",
             Reason::BadSwitch => "switch is a number from 0 to 8",
@@ -338,6 +342,7 @@ fn line(settings: &mut Settings, text: &[u8]) -> Result<(), Reason> {
             | b"llq"
             | b"zc"
             | b"zcpad"
+            | b"pairbells"
             | b"txsum"
     );
     if !known {
@@ -393,6 +398,11 @@ fn line(settings: &mut Settings, text: &[u8]) -> Result<(), Reason> {
             b"0" => set(&mut settings.jumbo_line, false),
             b"1" => set(&mut settings.jumbo_line, true),
             _ => Err(Reason::BadJumbo),
+        },
+        b"pairbells" => match value {
+            b"0" => set(&mut settings.pairbells, false),
+            b"1" => set(&mut settings.pairbells, true),
+            _ => Err(Reason::BadPairBells),
         },
         b"zcpad" => match value {
             b"0" => set(&mut settings.zcpad, false),
@@ -626,6 +636,11 @@ mod tests {
 
     #[test]
     fn zc_and_txsum_are_zero_or_one_and_off_without_the_line() {
+        assert_eq!(parse(b"").unwrap().pairbells, None);
+        assert_eq!(parse(b"pairbells 1").unwrap().pairbells, Some(true));
+        assert_eq!(parse(b"pairbells 0").unwrap().pairbells, Some(false));
+        assert_eq!(fault(b"pairbells 2"), (1, Reason::BadPairBells));
+        assert_eq!(fault(b"pairbells 0\npairbells 1"), (2, Reason::KeyTwice));
         assert_eq!(parse(b"").unwrap().zcpad, None);
         assert_eq!(parse(b"zcpad 1").unwrap().zcpad, Some(true));
         assert!(parse(b"zcpad 1").unwrap().pad_without_zc());

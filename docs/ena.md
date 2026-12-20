@@ -155,6 +155,32 @@ QEMU has no LLQ. The model of the device in `lib/ena/src/model.rs` is the whole 
 
 `cargo xtask net-probe zc-pad` runs the port and ring with a 16-pass completion delay on QEMU, then the Virtio network probe. The host test `delayed_completions_at_a_jumbo_wrap_leave_no_empty_idle_passes` runs the ENA model through wrap and release. `break-zc-pad-wait` restores the retries.
 
+## Switch cost after TX padding (#759)
+
+Three c6g.medium sessions with one worker, 64 connections, jumbo frames, LLQ, zero-copy TX, device checksums and padding gave these differences between the first and last complete switch samples. The denominator is the change in transmitted frames, a proxy for answers to the single-frame `/mime.types` workload. The window spans multiple load phases. Per-frame counts are rounded.
+
+| Measurement | Run 1 | Run 2 | Run 3 |
+|---|---:|---:|---:|
+| TX frames | 2930541 | 2912871 | 2839278 |
+| Switch CPU us/frame (`ts` ran, 121875000 Hz) | 1.438 | 1.415 | 1.516 |
+| Passes | .278 | .293 | .317 |
+| Empty passes | .032 | .037 | .046 |
+| RX / consumer continuations | .086 / .087 | .081 / .082 | .080 / .078 |
+| RX / TX end doorbells | .173 / .157 | .182 / .166 | .188 / .171 |
+| Consumer wake attempts | .009 | .012 | .019 |
+| Timer / IRQ wakes | .040 / .018 | .039 / .026 | .036 / .038 |
+| Worker round pokes per worker TX | .069 | .084 | .090 |
+
+The worker row uses the first and last complete `fast: stats` lines on its own clock. A poke issues from the worker and can coalesce with other work. Charging it as another switch pass would double count. Continuations can overlap. Empty passes include reclaim. There were zero `more_idle` retries. End doorbells exclude LLQ burst flushes.
+
+Inferred work: `Routed::step` calls `reclaim_zc` once per active pass, taking at most 16 completions. In steady state expect roughly one completion per TX, subject to outstanding frames at the endpoints. `consumer_zc` checks a private header, seeds checksums and builds body addresses. `tx_push_keeping` writes one or more lines according to `lines_for`, the meta cache and fragmentation. These records lack exact LLQ line and burst counts and CPU time per operation. At the median, reaching 1.0 us needs about 53 fewer counter ticks per frame. The counts alone cannot assign those ticks to specific functions.
+
+1. Profile per-frame work first: separate header checks, descriptor construction, LLQ stores and completion accounting on a fresh CPU profile. Preserve header validation and ordered release.
+2. Measure shared doorbell barriers. `pairbells 1` is off by default. On LLQ when both tails move, both descriptor streams precede the RX `dmb oshst`, and both register writes follow it. No descriptor stores intervene. The switch keeps both writes, the last look for work, the burst limit and every single-tail barrier. `net: cost bb` counts eligible passes in both arms. At most .171 barriers per frame could be saved in these runs. Even at that upper bound each saved barrier would have to account for about 2.6 us to close the entire gap alone.
+3. Measure interrupt and timer overlap before changing polling. Suppressing a round poke can leave the response waiting for the timer. Keep the current wake protocol until there is a lost-wake test and a fixed-rate tail comparison.
+
+For a hardware comparison build two fresh private images at one commit with `cargo xtask aws image --cost --llq --zc --txsum --zc-pad`, setting `STAFETO_PAIR_BELLS=1` only for the second build. Check the generated `netd.conf` and positive `bb` deltas. Alternate the order across five pairs with the same worker, client, file, MTU and Linux settings. Compare medians and spread of switch time, ceiling, CPU per answer, and logged and schedule-adjusted p99 at the same fixed half-load rate. Retain `f`, `ts`, `p`, `q`, `e`, `b`, `bb`, `w`, `o`, worker counters and allowance marks. Reject errors, resets, missing completions, stale samples or a regression in tail latency or overruns. Profile separately. The host model checks byte delivery and barrier counts across wraps; hardware must establish ordering under load and the performance effect.
+
 ## The frames the device reads from the cells (step 6 of the parity plan)
 
 With the queue in the device a frame of a consumer is not copied. The stack thread pins the ring object of the consumer to the MSI device at ATTACH (`dma_pin`), reads the device's addresses of the pages of the array of cells 16 at a time (`object_info` `DMA_PAGES`, in the steps that map the ring) into a table of the consumer (`switchlogic::zc::TABLES`), and keeps the pin until the switch has answered `Detached`. Until the table is whole, and for a ring whose pin was refused, the frames of the consumer go by the copy as before.

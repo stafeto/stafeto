@@ -183,6 +183,7 @@ if len(sys.argv) > 3:
 #[derive(Debug, Clone)]
 struct Setup {
     timeline: bool,
+    half: bool,
     rounds: u32,
     seconds: u32,
     stafeto_port: u16,
@@ -255,7 +256,7 @@ wait_http linux $LIN || { curl -sv -m 5 -o /dev/null $(url $LIN) > $S 2>&1; fail
 SA=$(sha256sum < /tmp/page.stafeto | cut -d' ' -f1); SB=$(sha256sum < /tmp/page.linux | cut -d' ' -f1)
 [ "$SA" = "$SB" ] || { { echo "stafeto $SA"; echo "linux $SB"; head -c 300 /tmp/page.stafeto; echo; head -c 300 /tmp/page.linux; } > $S 2>&1; fail "the two servers serve different bytes for $P"; }
 ceiling() { h2load --h1 -c$CONNS -t1 -m1 -D $CSECS $(url $1) > /tmp/ceil.out 2>&1; sed -n 's/^finished in [0-9.]*s, \([0-9.]*\) req\/s.*/\1/p' /tmp/ceil.out; }
-@PRELUDE@CA=$(ceiling $STAF); CB=$(ceiling $LIN)
+@PRELUDE@@HALF@CA=$(ceiling $STAF); CB=$(ceiling $LIN)
 RATE=$(awk -v a="$CA" -v b="$CB" -v s=$SHARE 'BEGIN {m = (a < b) ? a : b; printf "%d", int(m * s / 10000) * 100}')
 [ "$RATE" -gt 0 ] || { { echo "ceilings '$CA' '$CB'"; h2load --h1 -c$CONNS -t1 -m1 -n 100 $(url $STAF); } > $S 2>&1; fail "no rate: the ceilings are '$CA' and '$CB'"; }
 {
@@ -318,6 +319,19 @@ echo STAFETO-BENCH-DONE > $O
 sleep 3600
 "##
     .replace("@STAFETO@", stafeto)
+    .replace("@HALF@", if setup.half {
+        r#"per=$(awk -v c=$CONNS 'BEGIN {printf "%.4f", @RATE@ / c}')
+for server in "$STAF" "$LIN"; do
+  h2load --h1 -c$CONNS -t1 -m1 -n $((@RATE@ * 15)) --rps=$per -r $(((@RATE@ + 999) / 1000)) --rate-period=1ms --log-file=/tmp/half.$server.tsv $(url $server) > $S 2>&1 || fail 'half trace failed'
+  name=stafeto; [ "$server" = "$LIN" ] && name=linux
+  python3 /root/summary.py /tmp/half.$server.tsv @RATE@ | emit half-$name.txt
+done
+echo STAFETO-BENCH-DONE > $O
+sleep 3600
+exit 0
+"#
+    } else {""})
+    .replace("@RATE@", &trace::timeline::HALF_RATE.to_string())
     .replace("@PRELUDE@", if setup.timeline {
         "h2load --h1 -c$CONNS -t1 -m1 -n 1024 $(url $STAF) > $S 2>&1 || fail 'timeline prelude failed'\nsleep 2\n"
     } else {""})
@@ -1318,13 +1332,17 @@ fn profile_report(out: &Path, record: &[u8], consoles: &str) -> Result<String, S
 }
 
 pub(super) fn run(args: &[String]) -> Result<(), String> {
-    let timeline = args.iter().any(|a| a == "--trace");
+    let half = args.iter().any(|a| a == "--trace-half");
+    let timeline = half || args.iter().any(|a| a == "--trace");
+    if half && args.iter().any(|a| a == "--trace") {
+        return Err("choose one trace phase".into());
+    }
     if timeline
         && args
             .iter()
             .any(|a| matches!(a.as_str(), "--profile" | "--diag"))
     {
-        return Err("--trace takes a separate ceiling run".into());
+        return Err("trace capture takes a separate run".into());
     }
     let stafeto_ami = flag(args, "--stafeto-ami").ok_or("bench needs --stafeto-ami")?;
     let ty = flag(args, "--type").unwrap_or_else(|| BENCH_TYPE.into());
@@ -1343,6 +1361,9 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let connections = number("--connections", u64::from(CONNECTIONS), 1, 1024)? as u32;
     let lifetime = number("--lifetime-hours", BENCH_LIFETIME_HOURS, 1, 12)?;
     let stafeto_port = number("--stafeto-port", 80, 1, 65535)? as u16;
+    if half && stafeto_port != 8080 {
+        return Err("--trace-half requires --stafeto-port 8080".into());
+    }
     let linux_mtu = match flag(args, "--linux-mtu") {
         None => None,
         Some(_) => Some(number("--linux-mtu", 0, 576, 9001)? as u32),
@@ -1357,6 +1378,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     };
     let setup = Setup {
         timeline,
+        half,
         rounds,
         seconds,
         stafeto_port,
@@ -1553,9 +1575,30 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
                 })
                 .ok_or("missing timeline.tl: check --trace image and load")?;
             std::fs::write(out.join("records/timeline.tl"), &raw).map_err(|e| e.to_string())?;
-            let ceiling = num(&collect(&got).0, "ceiling_stafeto")
-                .ok_or("missing calibration ceiling_stafeto")?;
-            let file = crate::net_trace::perfetto::timeline(&raw, ceiling)?;
+            let file = if half {
+                for name in ["half-stafeto.txt", "half-linux.txt"] {
+                    let values = key_values(&String::from_utf8_lossy(
+                        got.get(name).ok_or_else(|| format!("missing {name}"))?,
+                    ));
+                    if num(&values, "count") != Some(f64::from(trace::timeline::HALF_RATE * 15))
+                        || num(&values, "bad") != Some(0.0)
+                    {
+                        return Err(format!("incomplete or failed requests in {name}"));
+                    }
+                }
+                let (report, file) = crate::net_trace::perfetto::tail::analyse(
+                    &raw,
+                    trace::timeline::HALF_RATE,
+                    &[],
+                )?;
+                std::fs::write(out.join("tail.txt"), &report).map_err(|e| e.to_string())?;
+                println!("{report}");
+                file
+            } else {
+                let ceiling = num(&collect(&got).0, "ceiling_stafeto")
+                    .ok_or("missing calibration ceiling_stafeto")?;
+                crate::net_trace::perfetto::timeline(&raw, ceiling)?
+            };
             std::fs::write(out.join("trace.pftrace"), file).map_err(|e| e.to_string())?;
             println!(
                 "bench: timeline in {}; instrumented runs excluded from medians",
@@ -1980,6 +2023,7 @@ mod tests {
             "S0VZ",
             &Setup {
                 timeline: false,
+                half: false,
                 rounds: 5,
                 seconds: 30,
                 stafeto_port: 8080,
@@ -2003,6 +2047,7 @@ mod tests {
             "key",
             &Setup {
                 timeline: true,
+                half: false,
                 rounds: 1,
                 seconds: 30,
                 stafeto_port: 8080,
@@ -2012,6 +2057,28 @@ mod tests {
             },
         );
         assert!(timed.contains("timeline prelude failed'\nsleep 2\nCA=$(ceiling $STAF)"));
+        let paced = client_script(
+            "a",
+            "b",
+            "/",
+            180,
+            "key",
+            &Setup {
+                timeline: true,
+                half: true,
+                rounds: 1,
+                seconds: 30,
+                stafeto_port: 8080,
+                linux_mtu: None,
+                prep_b64: String::new(),
+                connections: 64,
+            },
+        );
+        assert!(
+            paced.contains("sleep 2\nper=$(awk -v c=$CONNS 'BEGIN {printf \"%.4f\", 36700 / c}'")
+        );
+        assert!(paced.contains("for server in \"$STAF\" \"$LIN\""));
+        assert!(paced.contains("exit 0\nCA=$(ceiling $STAF)"));
         assert!(client.contains("echo 'S0VZ' | base64 -d"));
         assert!(
             !client.contains("pip3") && !client.contains("hdrh") && client.contains("h2load --h1")

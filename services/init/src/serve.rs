@@ -2557,11 +2557,15 @@ impl Init {
     /// the body names (0 is init, n the record at place n - 1, as LIST has it), in pages of
     /// `serials::PAGE`. A record whose process init holds without MANAGE (a POSIX process, which
     /// the process service makes) has none here: the process service tells its own. Only a
-    /// record with the resource `trace` may ask.
-    #[cfg(feature = "trace")]
+    /// record with the resource `trace` or the designated timeline reader may ask.
+    #[cfg(any(feature = "trace", feature = "timeline"))]
     fn serials(&self, place: usize, r: &mut Request<'_>) -> Answer {
         use proto_wire::serials::{self, Entry};
-        if !table::table()[place].trace {
+        let caller = &table::table()[place];
+        let allowed = caller.trace;
+        #[cfg(feature = "timeline")]
+        let allowed = allowed || caller.timeline == Some(table::TimelineRole::Reader);
+        if !allowed {
             return refuse(Error::AccessDenied);
         }
         let Ok(first) = serials::read_request(r.body()) else {
@@ -2707,7 +2711,7 @@ impl Service<1> for Init {
         Method::Ready.number(),
         Method::Budget.number(),
         Method::Shutdown.number(),
-        #[cfg(feature = "trace")]
+        #[cfg(any(feature = "trace", feature = "timeline"))]
         proto_init::SERIALS,
     ];
     type Data = ();
@@ -2716,7 +2720,7 @@ impl Service<1> for Init {
         let Some(place) = self.caller(r.label()) else {
             return refuse(Error::AccessDenied);
         };
-        #[cfg(feature = "trace")]
+        #[cfg(any(feature = "trace", feature = "timeline"))]
         if r.method() == proto_init::SERIALS {
             return self.serials(place, r);
         }
