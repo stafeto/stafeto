@@ -2785,6 +2785,9 @@ impl Driver<'_> {
     }
 
     fn handle_request(&mut self, s: &mut Session<Client, 0>, r: &mut Request<'_>) -> Answer {
+        #[cfg(all(feature = "live-ring", not(feature = "profile")))]
+        let began = rt::time::now();
+        #[cfg(any(not(feature = "live-ring"), feature = "profile"))]
         let began = profile::now();
         let method = r.method();
         self.inst.net.steps_pending = false;
@@ -2807,8 +2810,6 @@ impl Driver<'_> {
             return Answer::Status(code(proto_net::NOT_ALLOWED));
         }
         trace::point(P_N_REQ_BEGIN, u32::from(method));
-        #[cfg(feature = "live-ring")]
-        let started = rt::time::now();
         self.inst.net.claim(s, r.label());
         self.inst.net.counters.calls += 1;
         let answer = match Method::from_number(r.method()) {
@@ -2855,7 +2856,7 @@ impl Driver<'_> {
             // SAFETY: the live image maps the page before starting netd.
             let page = unsafe { &*(::trace::live::AT as *const ::trace::live::Page) };
             if let Some(lane) = page.0.get(self.index) {
-                lane.publish(started, rt::time::now());
+                lane.publish(began, rt::time::now());
             }
         }
         profile::call(method, began);

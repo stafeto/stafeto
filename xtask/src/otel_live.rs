@@ -230,6 +230,8 @@ pub fn judge_for(posts: &[(u16, Vec<u8>)], now_ns: u64, service: &str) -> Result
         return Err("the third request is not the first again, byte for byte".to_owned());
     }
     let allowed = [
+        "netd.lane",
+        "netd.dispatch.thread",
         "caller.thread",
         "callee.thread",
         "thread",
@@ -704,13 +706,33 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
         match_truth(&posts, &truth(run.lines())).map_err(|e| format!("part 3: {e}"))?;
         let calls = judge_for(&posts, host_ns(), &service).map_err(|e| format!("part 3: {e}"))?;
         let mut observed = 0;
+        let mut lanes = std::collections::BTreeMap::new();
         for (_, body) in posts.iter().filter(|p| p.0 == 200) {
             let spans = otlp::decode::request(body)
                 .map_err(|_| "invalid live body")?
                 .spans;
             for child in spans.iter().filter(|s| s.name == "netd.request") {
+                let number = |s: &otlp::decode::Span, key: &str| {
+                    s.attributes.iter().find_map(|(k, v)| match v {
+                        otlp::decode::Any::Int(n) if k == key => Some(*n),
+                        _ => None,
+                    })
+                };
+                let lane = number(child, "netd.lane")
+                    .filter(|n| (0..2).contains(n))
+                    .ok_or("invalid netd lane")?;
+                let thread =
+                    number(child, "netd.dispatch.thread").ok_or("missing dispatch thread")?;
+                if lanes.insert(lane, thread).is_some_and(|old| old != thread)
+                    || lanes
+                        .iter()
+                        .any(|(&other, &value)| other != lane && value == thread)
+                {
+                    return Err("netd lane changed serving thread".into());
+                }
                 if !spans.iter().any(|p| {
                     p.name == "ipc.serve"
+                        && number(p, "thread") == Some(thread)
                         && Some(p.span_id) == child.parent
                         && p.trace_id == child.trace_id
                         && p.start_unix_ns <= child.start_unix_ns

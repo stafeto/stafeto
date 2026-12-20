@@ -352,7 +352,13 @@ extern "C" fn work(_: u64) -> ! {
                 if let Some(gone) = gone {
                     // The process goes, its device stops, then its handles
                     // (spec 7.7).
-                    let _ = sys::process_kill(gone.process());
+                    let killed = sys::process_kill(gone.process());
+                    #[cfg(feature = "live-ring")]
+                    if killed.is_err() && table::table()[place].name == "net" {
+                        // Never give a second writer access after an uncertain kill.
+                        STUCK.fetch_or(1 << place, Ordering::AcqRel);
+                    }
+                    let _ = killed;
                     stop(place, gone);
                 }
                 None

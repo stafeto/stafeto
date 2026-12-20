@@ -112,10 +112,20 @@ packet key enters the page. Writers never wait for the exporter.
 
 Under its existing budget the exporter takes at most 64 observations per
 lane per pass. Keep the newest suffix, count overwritten and inconsistent
-slots, and never spin on a writer. Emit a `netd.request` child of a
-named `net` serve only for a contained interval. This shows temporal
-overlap; concurrent stack owners and incomplete kernel history limit
-causal inference. Keep the existing sender and span limits.
+slots, and never spin on a writer. On one CPU, merge each interval once
+at its beginning. The first observation within 100 us of the initial
+serving RUN must agree with the open call's thread and process serial.
+Interrupts, idle and gaps discard dispatch evidence. Keep the interval
+on the open call until reply or expiry. A later wake cannot supply a
+replacement. Emit a `netd.request` child only for a named `net` serve
+containing the interval. The lane comes from the page and the thread
+from RUN; the collector checks a stable one-to-one mapping during the
+probe. The kernel exposes no thread index to the writer. Suppress this
+join on multiple CPUs. Keep the existing sender and span limits.
+
+Init waits for worker teardown before relaunch. A watchdog kill uses
+synchronous `process_kill`; a failed kill blocks reuse of the writer
+mapping. Ordinary termination arrives through the exit notification.
 
 For libc, provision a distinct page per opted-in process through the
 process service, charge pages against a fixed pool, bind the registration

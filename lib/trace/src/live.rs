@@ -55,6 +55,33 @@ impl Lane {
 }
 
 #[test]
+fn concurrent_wrap_keeps_sequence_and_fields_together() {
+    extern crate std;
+    let lane = Lane {
+        head: AtomicU64::new(0),
+        slots: [const { [const { AtomicU64::new(0) }; 3] }; N],
+    };
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for n in 1..=100_000 {
+                lane.publish(n, n * 3);
+            }
+        });
+        let (mut cursor, mut last, mut seen, mut lost) = (0, 0, 0, 0);
+        while cursor < 100_000 {
+            lost += lane.read(&mut cursor, |a, b| {
+                assert!(a > last);
+                assert_eq!(b, 3 * a);
+                last = a;
+                seen += 1;
+            });
+        }
+        assert_eq!(seen + lost, 100_000);
+        assert_eq!(last, 100_000);
+    });
+}
+
+#[test]
 fn wrap_and_unpublished_overwrite() {
     let lane = Lane {
         head: AtomicU64::new(0),

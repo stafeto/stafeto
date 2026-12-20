@@ -47,14 +47,14 @@ pub struct Counts {
 /// A call with the names of the programs of its two threads, when they are known.
 #[derive(Clone, Debug)]
 pub struct Named {
-    pub request: Option<(u64, u64)>,
+    pub request: Option<(u64, u64, u8, u16)>,
     pub call: Call,
     pub caller: Option<Rc<str>>,
     pub callee: Option<Rc<str>>,
 }
 
 struct Timed {
-    request: Option<(u64, u64)>,
+    request: Option<(u64, u64, u8, u16)>,
     call: Call,
     caller: Option<Rc<str>>,
     callee: Option<Rc<str>>,
@@ -107,9 +107,9 @@ impl Exporter {
                 self.counts.dropped_waiting += 1;
             }
             self.waiting.push_back(Timed {
-                request: named
-                    .request
-                    .and_then(|(a, b)| Some((clock.unix(a)?, clock.unix(b)?))),
+                request: named.request.and_then(|(a, b, lane, thread)| {
+                    Some((clock.unix(a)?, clock.unix(b)?, lane, thread))
+                }),
                 call,
                 caller: named.caller.clone(),
                 callee: named.callee.clone(),
@@ -164,6 +164,16 @@ impl Exporter {
                     a
                 })
                 .collect();
+            let observations: Vec<_> = batch
+                .iter()
+                .map(|t| {
+                    let (_, _, lane, thread) = t.request.unwrap_or_default();
+                    [
+                        ("netd.lane", Value::Int(lane.into())),
+                        ("netd.dispatch.thread", Value::Int(thread.into())),
+                    ]
+                })
+                .collect();
             let mut spans = Vec::with_capacity(3 * n);
             for (i, t) in batch.iter().enumerate() {
                 spans.push(Span {
@@ -188,7 +198,7 @@ impl Exporter {
                     attributes: &serve_attributes[i],
                     status: Status::Unset,
                 });
-                if let Some((a, b)) = t.request {
+                if let Some((a, b, _, _)) = t.request {
                     let mut id = t.call.serve_id;
                     id[0] ^= 128;
                     if id != [0; 8] && id != t.call.call_id {
@@ -200,7 +210,7 @@ impl Exporter {
                             kind: Kind::Internal,
                             start_unix_ns: a,
                             end_unix_ns: b,
-                            attributes: &serve_attributes[i],
+                            attributes: &observations[i],
                             status: Status::Unset,
                         });
                     }
