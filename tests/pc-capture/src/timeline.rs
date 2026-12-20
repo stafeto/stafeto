@@ -14,13 +14,15 @@ use rt::handle::Memory;
 use sha2::{Digest, Sha256};
 use trace::timeline::*;
 
+const COMPACT: bool = cfg!(feature = "tail-record");
+const CAPACITY: usize = if COMPACT { TAIL_LIMIT } else { LIMIT };
 static BUFFERS: Shared<Buffers> = Shared(UnsafeCell::new(Buffers {
-    bytes: [0; LIMIT],
-    gzip: [0; pcfold::gzip_len(LIMIT)],
+    bytes: [0; CAPACITY],
+    gzip: [0; pcfold::gzip_len(CAPACITY)],
 }));
 struct Buffers {
-    bytes: [u8; LIMIT],
-    gzip: [u8; pcfold::gzip_len(LIMIT)],
+    bytes: [u8; CAPACITY],
+    gzip: [u8; pcfold::gzip_len(CAPACITY)],
 }
 
 struct Writer<'a> {
@@ -29,6 +31,26 @@ struct Writer<'a> {
 }
 
 impl Writer<'_> {
+    fn compact(&mut self, [tick, data]: [u64; 2], previous: u64) -> Option<()> {
+        let delta = tick.checked_sub(previous)?;
+        let tag = TAIL_POINTS
+            .iter()
+            .position(|&p| u64::from(p) == data >> 32)?;
+        let bits = (tag as u64) << 21 | delta.min(DELTA_ESCAPE);
+        self.out
+            .get_mut(self.pos..self.pos + 3)?
+            .copy_from_slice(&bits.to_le_bytes()[..3]);
+        self.pos += 3;
+        if delta >= DELTA_ESCAPE {
+            self.out.get_mut(self.pos..self.pos + 8)?;
+            self.word(delta);
+        }
+        self.out
+            .get_mut(self.pos..self.pos + 4)?
+            .copy_from_slice(&(data as u32).to_le_bytes());
+        self.pos += 4;
+        Some(())
+    }
     fn word(&mut self, x: u64) {
         self.out[self.pos..self.pos + 8].copy_from_slice(&x.to_le_bytes());
         self.pos += 8;
@@ -137,7 +159,7 @@ fn capture(
     let cpus = (0..CPUS_MAX)
         .take_while(|&i| sys::cpu_info(i as u64).is_ok())
         .count();
-    if cpus == 0 {
+    if cpus == 0 || (COMPACT && cpus != 1) {
         return None;
     }
     let sources = cpus + STREAMS;
@@ -145,7 +167,7 @@ fn capture(
     let mut seen = [0u64; 16];
     let mut w = Writer { out: buf, pos: 0 };
     for value in [
-        u64::from_le_bytes(*b"STAFETL2"),
+        u64::from_le_bytes(if COMPACT { *b"STAFETL3" } else { *b"STAFETL2" }),
         time::frequency(),
         arm,
         cut,
@@ -156,6 +178,18 @@ fn capture(
     }
     let mut kernel_end = 0;
     for i in 0..sources {
+        let keep = if !COMPACT {
+            keep
+        } else if i < cpus {
+            TAIL_KERNEL as u64
+        } else if i != cpus {
+            0
+        } else if cfg!(feature = "break-tail-short") {
+            561
+        } else {
+            SLOTS as u64 - 1
+        };
+        let mut compact_count = 0;
         let base = w.pos;
         w.pos += 24;
         let (head, uncertain) = if i < cpus {
@@ -192,8 +226,21 @@ fn capture(
             let ring = &rings.rings[i - cpus];
             let head = ring.head.load(Acquire);
             let end = head.saturating_sub(1);
+            let mut previous = arm;
             for n in end.saturating_sub(keep)..end {
-                w.event(ring.read(n), arm, cut)?;
+                let pair = ring.read(n);
+                if COMPACT {
+                    if pair[0] >= cut {
+                        return None;
+                    }
+                    if pair[0] >= arm {
+                        w.compact(pair, previous)?;
+                        previous = pair[0];
+                        compact_count += 1;
+                    }
+                } else {
+                    w.event(pair, arm, cut)?;
+                }
             }
             if ring.head.load(Acquire) != head {
                 return None;
@@ -207,8 +254,15 @@ fn capture(
         w.pos = base;
         w.word(head);
         w.word(uncertain);
-        w.word(((end - base - 24) / EVENT) as u64);
+        w.word(if COMPACT && i >= cpus {
+            compact_count
+        } else {
+            ((end - base - 24) / EVENT) as u64
+        });
         w.pos = end;
+        if w.pos + (sources - i - 1) * 24 + THREAD_ROWS * THREAD_ROW + 32 > CAPACITY {
+            return None;
+        }
     }
     let start = w.pos;
     for (index, bits) in seen.into_iter().enumerate() {
