@@ -64,9 +64,6 @@ const K_SGI_GOT: u8 = abi::STAMP_SGI_GOT;
 const K_WFI: u8 = abi::STAMP_WFI;
 const WAKE_COMMAND: u8 = abi::WAKE_COMMAND;
 const TIMER_LINE: u32 = kcore::gic::VIRTUAL_TIMER_INTID;
-/// The records of a ring of the kernel (kernel/src/stamps.rs `RECORDS`): a CPU that gave this many
-/// has written over its older ones.
-const KERNEL_RING: usize = 8192;
 /// How far before the first record of a frame the interrupt that brought it may lie.
 const IRQ_LOOK_BACK_US: f64 = 5000.0;
 
@@ -632,6 +629,10 @@ fn report_pooled(
     }
     let mut out = format!("## {name}: {} records\n", events.len());
     if events.is_empty() {
+        if !kernel.is_empty() {
+            kernel_counts(&kernel, tpu, &mut out);
+            detail_rows(&kernel, worst, &mut out);
+        }
         return (out, Vec::new());
     }
     let has = |id: u8| events.iter().any(|e| e.id == id);
@@ -842,10 +843,15 @@ fn kernel_cover(kernel: &[Kev], given: &[(u8, u64, u64)]) -> Option<(u64, u64)> 
     cpus.dedup();
     for cpu in cpus {
         let mine: Vec<&Kev> = kernel.iter().filter(|k| k.cpu == cpu).collect();
-        let made = given.iter().find(|g| g.0 == cpu).map_or(0, |g| g.1);
-        // The console loses a few records of a dump: a ring with nine tenths of its records, or one
-        // that says it made more than it holds, has written over its older ones.
-        if mine.len() * 10 >= KERNEL_RING * 9 || made > KERNEL_RING as u64 {
+        // Use the head and delivered count for either capacity. Older
+        // logs without a trailer used the 8192-record ring.
+        if given
+            .iter()
+            .find(|g| g.0 == cpu)
+            .map_or(mine.len() * 10 >= 8192 * 9, |&(_, made, n)| {
+                made > n || n != mine.len() as u64
+            })
+        {
             from = from.max(mine[0].t);
         }
     }
@@ -886,6 +892,12 @@ fn kernel_counts(kernel: &[Kev], tpu: f64, out: &mut String) {
 
 /// The name of a kernel record, for the lists of the slowest requests.
 fn kernel_name(k: &Kev) -> String {
+    if let Some(detail) = abi::Detail::decode(k.point, k.key) {
+        if matches!(detail, abi::Detail::Copy { .. }) {
+            return format!("cpu{} {detail:?} (creation numbers; reuse unknown)", k.cpu);
+        }
+        return format!("cpu{} {detail:?}", k.cpu);
+    }
     let cause = |c: u8| match c {
         abi::WAKE_NOTIFY => "notification",
         abi::WAKE_REPLY => "reply",
@@ -921,6 +933,16 @@ fn kernel_name(k: &Kev) -> String {
     }
 }
 
+fn detail_rows(kernel: &[Kev], limit: usize, out: &mut String) {
+    for k in kernel
+        .iter()
+        .filter(|k| k.point >= abi::STAMP_SYS_IN)
+        .take(limit)
+    {
+        out.push_str(&format!("\n{}: {}\n", k.t, kernel_name(k)));
+    }
+}
+
 /// The windows of the requests of S4 (from the step of the stack that took the frame to the frame
 /// that the stack passed to the switch) and of F1 (from the last interrupt of a device before the
 /// worker took the frame to the worker's frame sent), with the kernel's rings in them.
@@ -937,6 +959,25 @@ fn kernel_report(
         return pooled;
     }
     kernel_counts(kernel, tpu, out);
+    detail_rows(kernel, worst, out);
+    if kernel.iter().any(|k| k.point == abi::STAMP_OBJ)
+        && let (Some(first), Some(last)) = (kernel.first(), kernel.last())
+        && first.cpu == last.cpu
+        && kernel.iter().all(|k| k.cpu == first.cpu)
+    {
+        // All data segments of one reply echo the request's final sequence.
+        let replies: std::collections::HashSet<_> = events
+            .iter()
+            .filter(|e| e.id == N_TX_SUBMIT && e.key != 0 && (first.t..=last.t).contains(&e.t))
+            .map(|e| e.key)
+            .collect();
+        let count = replies.len();
+        if count > 0 {
+            out.push_str(&format!("\nDetail: {count} distinct switch TX keys in the retained kernel interval, {:.2} records per key.\n", kernel.len() as f64/count as f64));
+        } else {
+            out.push_str("\nDetail: no switch TX in the retained kernel interval.\n");
+        }
+    }
     for &(cpu, made, given) in given {
         let seen = kernel
             .iter()

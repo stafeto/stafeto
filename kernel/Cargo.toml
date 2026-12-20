@@ -215,6 +215,13 @@ trace = []
 # records per CPU, dumped with object_info STAMPS. No normal or ci image has
 # them; `cargo xtask net-trace` builds them in.
 stamps = []
+stamps-detail = ["stamps", "kcore/stamps-detail"]
+break-detail-obj-inside = ["stamps-detail"]
+break-detail-slow-writer = ["stamps-detail"]
+break-detail-sys-out = ["stamps-detail"]
+break-detail-tick = ["stamps-detail"]
+break-detail-last-run = ["stamps-detail"]
+break-detail-copy-live-index = ["stamps-detail", "ktest"]
 # The sampler of the program counter (kernel/src/stamps.rs, tasks/2026-12-18-stamps-pc-kernel-decision.md):
 # at about 1 kHz, jittered, an interrupt that came from EL0 records the saved
 # address, the thread and the process in a ring of 16 384 records per CPU, read
@@ -228,4 +235,5 @@ break-pc-no-jitter = ["stamps-pc", "kcore/break-pc-no-jitter"]
 break-pc-catch-up = ["stamps-pc", "kcore/break-pc-catch-up"]
 break-pc-address = ["stamps-pc"]
 break-pc-text = []
+break-detail-text = ["break-pc-text"]
 trace-test = ["ktest", "trace"]

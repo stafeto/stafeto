@@ -21,6 +21,8 @@ abi = { path = "../lib/abi" }
 kboot = { path = "../kboot" }
 
 [features]
+stamps-detail = []
+
 # These switches affect only the generated host integration test and its
 # harness. They have no effect on the library or the image.
 break-model-ring = []

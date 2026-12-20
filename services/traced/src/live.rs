@@ -170,7 +170,7 @@ impl Live {
         format!(
             "traced: produced {} read {} lost {} skipped {} merge_lost {} unsampled {} open_lost {} spans {} requests {} \
              unmapped {} dropped_waiting {} dropped_queue {} accepted {} permanent {} retries {} \
-             exhausted {} failures {} timeouts {} circuits {} unsynced {} steps {} unnamed_free {} unnamed_unknown {} refreshes {} program_lost {} program_late {}",
+             exhausted {} failures {} timeouts {} circuits {} unsynced {} steps {} unnamed_free {} unnamed_unknown {} refreshes {} program_lost {} program_late {} sys_pairs {} detail_lost {}",
             self.reader.produced(),
             self.reader.read,
             self.reader.lost,
@@ -197,6 +197,8 @@ impl Live {
             self.names.refreshes,
             self.program_lost,
             self.late,
+            b.sys_pairs,
+            b.detail_lost,
         )
     }
 

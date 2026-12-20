@@ -101,6 +101,9 @@ pub struct Thread {
     /// Handles to the thread, the reference `create` hands out and the
     /// kernel's from `start` to the end.
     refs: Refs,
+    /// Pending SVC immediate plus one, owned by the running thread.
+    #[cfg(feature = "stamps-detail")]
+    pub(crate) stamp_call: u32,
     /// Its place in the cleanup queue once its last reference goes.
     cleanup: Item,
     /// The source of the notification of its end (thread_create x7, spec
@@ -430,6 +433,8 @@ pub fn create_with_exit(
         buffer: None,
         process,
         refs: Refs::one(),
+        #[cfg(feature = "stamps-detail")]
+        stamp_call: 0,
         cleanup: Item::new(),
         exit: exit.map(|(c, _, _)| Source::new(c)),
         user_ticks: AtomicU64::new(0),
@@ -446,6 +451,10 @@ pub fn create_with_exit(
     unsafe {
         (*thread.as_ptr()).slot = Slot::new(level, Owner::Thread(thread));
         (*thread.as_ptr()).numbers.index = index;
+        #[cfg(feature = "stamps-detail")]
+        {
+            (*thread.as_ptr()).upcall.stamp_index = index;
+        }
         if let (Some(source), Some((_, label, notice))) = ((*thread.as_ptr()).exit.as_mut(), exit) {
             source.attach(Owner::ThreadEnd(thread), notice, label);
         }
@@ -798,6 +807,22 @@ fn flush_copy_now() {
     // SAFETY: `copy_later`'s promise.
     unsafe {
         copy_message(to, from, start..end);
+        #[cfg(feature = "stamps-detail")]
+        {
+            const _: () = ::core::assert!(THREADS <= 1024 && abi::MESSAGE_MAX - 64 <= 1023);
+            // The number in the live table can change after release of OBJ.
+            #[cfg(not(feature = "break-detail-copy-live-index"))]
+            let read = |t: NonNull<Thread>| (*t.as_ptr()).upcall.stamp_index;
+            #[cfg(feature = "break-detail-copy-live-index")]
+            let read = |t: NonNull<Thread>| (*t.as_ptr()).numbers.index;
+            let (receiver, sender) = (read(to), read(from));
+            if receiver != NONE && sender != NONE {
+                let key = u32::from(receiver)
+                    | (u32::from(sender) << 10)
+                    | (((end - start) as u32) << 20);
+                crate::stamps::detail(crate::arch::timer::now_unordered(), abi::STAMP_COPY, key);
+            }
+        }
         (*to.as_ptr())
             .numbers
             .copying
@@ -1362,6 +1387,23 @@ pub fn run(next: NonNull<Thread>) -> ! {
         // from EL0 ends it (`user_ran`): the way out of the kernel up to
         // this point is the kernel's.
         let now = crate::arch::timer::now_unordered();
+        #[cfg(all(feature = "stamps-detail", not(feature = "break-detail-sys-out")))]
+        {
+            let pending = (*next.as_ptr()).stamp_call;
+            if pending != 0 && (*next.as_ptr()).long.is_none() {
+                (*next.as_ptr()).stamp_call = 0;
+                let tick = if cfg!(feature = "break-detail-tick") {
+                    0
+                } else {
+                    now
+                };
+                crate::stamps::detail(
+                    tick,
+                    abi::STAMP_SYS_OUT,
+                    u32::from(index(next)) | ((pending - 1) << 16),
+                );
+            }
+        }
         #[cfg(feature = "measure")]
         crate::obj::stretch_ends(now);
         // A stint that waited for this begins here (spec 8). No reference

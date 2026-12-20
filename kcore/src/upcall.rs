@@ -97,6 +97,10 @@ pub struct State {
     /// runs no code between the fault and the entry, so no other entry can
     /// come first).
     faulted: bool,
+    /// Immutable creation number for deferred COPY, in the spare bytes
+    /// of the thread's entry state to preserve three threads per page.
+    #[cfg(feature = "stamps-detail")]
+    pub stamp_index: u16,
 }
 const _: () = ::core::assert!(core::mem::size_of::<State>() <= 80);
 
@@ -166,6 +170,8 @@ impl State {
             entering: false,
             faults: false,
             faulted: false,
+            #[cfg(feature = "stamps-detail")]
+            stamp_index: u16::MAX,
         }
     }
     /// Replace the entry: masked, nothing pending. Refused inside a handler

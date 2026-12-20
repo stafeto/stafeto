@@ -1179,6 +1179,103 @@ pub const STAMP_WFI: u8 = 6;
 pub const STAMP_HOLDER: u8 = 7;
 pub const STAMP_HOLDER_NOTICE: u8 = 1;
 pub const STAMP_HOLDER_REPLY: u8 = 2;
+
+/// Kernel detail records (spec 16.5). Points 14 through 21 are reserved.
+pub const STAMP_SYS_IN: u8 = 8;
+pub const STAMP_SYS_OUT: u8 = 9;
+pub const STAMP_FAULT: u8 = 10;
+pub const STAMP_TIMER: u8 = 11;
+pub const STAMP_COPY: u8 = 12;
+pub const STAMP_OBJ: u8 = 13;
+pub const OBJ_TICKS_MAX: u32 = 0xff_ffff;
+pub const TIMER_TICKS_MAX: u32 = 0x3f_ffff;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Detail {
+    Sys {
+        thread: u16,
+        number: u16,
+        entering: bool,
+    },
+    Fault {
+        thread: u16,
+        class: u8,
+        code: u8,
+        write: bool,
+        delivered: bool,
+    },
+    Timer {
+        level: u8,
+        removed: u8,
+        repeat: bool,
+        ticks: u32,
+    },
+    Copy {
+        receiver: u16,
+        sender: u16,
+        bytes: u16,
+    },
+    Obj {
+        kind: u8,
+        ticks: u32,
+    },
+}
+
+impl Detail {
+    pub fn decode(point: u8, key: u32) -> Option<Self> {
+        let thread = key as u16;
+        let class = ((key >> 16) & 63) as u8;
+        let code = ((key >> 22) & 63) as u8;
+        let write = key & (1 << 28) != 0;
+        match point {
+            STAMP_SYS_IN | STAMP_SYS_OUT => Some(Self::Sys {
+                thread,
+                number: (key >> 16) as u16,
+                entering: point == STAMP_SYS_IN,
+            }),
+            STAMP_FAULT
+                if key >> 30 == 0
+                    && (!write || class == 0x24)
+                    && (code == 0 || matches!(class, 0x20 | 0x24)) =>
+            {
+                Some(Self::Fault {
+                    thread,
+                    class,
+                    code,
+                    write,
+                    delivered: key & (1 << 29) != 0,
+                })
+            }
+            STAMP_TIMER if key & 63 != 0 => Some(Self::Timer {
+                level: (key & 63) as u8,
+                removed: ((key >> 6) & 7) as u8,
+                repeat: key & 512 != 0,
+                ticks: key >> 10,
+            }),
+            STAMP_COPY if (1..=960).contains(&(key >> 20)) => Some(Self::Copy {
+                receiver: thread & 1023,
+                sender: ((key >> 10) & 1023) as u16,
+                bytes: (key >> 20) as u16,
+            }),
+            STAMP_OBJ if key >> 30 == 0 => Some(Self::Obj {
+                kind: (key >> 24) as u8,
+                ticks: key & OBJ_TICKS_MAX,
+            }),
+            _ => None,
+        }
+    }
+}
+
+pub fn stamp_obj(kind: u8, ticks: u64) -> u32 {
+    (u32::from(kind) << 24) | ticks.min(u64::from(OBJ_TICKS_MAX)) as u32
+}
+
+pub fn stamp_timer(level: u8, removed: u8, repeat: bool, ticks: u64) -> u32 {
+    u32::from(level)
+        | (u32::from(removed) << 6)
+        | (u32::from(repeat) << 9)
+        | ((ticks.min(u64::from(TIMER_TICKS_MAX)) as u32) << 10)
+}
 /// The causes of `STAMP_READY`: a notification, the reply of a call, a
 /// request that reached a waiting receiver, the close of a channel or the
 /// end of a call by an interrupt, a command from another CPU, a timer, a
@@ -2124,6 +2221,58 @@ pub const INIT_END_RESET: u64 = 0x5253_4554_0000_0000;
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn detail_limits_and_reserved_bits() {
+        use super::*;
+        for point in [STAMP_SYS_IN, STAMP_SYS_OUT] {
+            assert_eq!(
+                Detail::decode(point, u32::MAX),
+                Some(Detail::Sys {
+                    thread: 65535,
+                    number: 65535,
+                    entering: point == STAMP_SYS_IN
+                })
+            );
+        }
+        assert_eq!(
+            Detail::decode(STAMP_OBJ, stamp_obj(63, u64::MAX)),
+            Some(Detail::Obj {
+                kind: 63,
+                ticks: OBJ_TICKS_MAX
+            })
+        );
+        assert_eq!(
+            Detail::decode(STAMP_TIMER, stamp_timer(63, 7, true, u64::MAX)),
+            Some(Detail::Timer {
+                level: 63,
+                removed: 7,
+                repeat: true,
+                ticks: TIMER_TICKS_MAX
+            })
+        );
+        assert_eq!(
+            Detail::decode(STAMP_COPY, 960 << 20 | 1023 << 10 | 1),
+            Some(Detail::Copy {
+                receiver: 1,
+                sender: 1023,
+                bytes: 960
+            })
+        );
+        assert_eq!(
+            Detail::decode(STAMP_FAULT, 0x3fe4_0007),
+            Some(Detail::Fault {
+                thread: 7,
+                class: 36,
+                code: 63,
+                write: true,
+                delivered: true
+            })
+        );
+        for point in [STAMP_COPY, STAMP_FAULT, STAMP_OBJ] {
+            assert_eq!(Detail::decode(point, 1 << 30), None);
+        }
+        assert_eq!(Detail::decode(STAMP_TIMER, 64), None);
+    }
     use super::*;
 
     #[test]
