@@ -891,6 +891,11 @@ pub fn capture() -> Result<(), String> {
 }
 
 pub fn tail() -> Result<(), String> {
+    const READER: &[&str] = if cfg!(feature = "break-tail-short") {
+        &["break-tail-short"]
+    } else {
+        &["tail-probe"]
+    };
     const PROGRAMS: [ImageProgram; 4] = [
         (
             "init",
@@ -900,7 +905,7 @@ pub fn tail() -> Result<(), String> {
         ),
         ("uart", "uart", UART_STACK_SIZE, &[]),
         ("tl-load", "pc-capture", SVC_STACK_SIZE, &["tail-probe"]),
-        ("pc-probe", "pc-capture", SVC_STACK_SIZE, &["tail-probe"]),
+        ("pc-probe", "pc-capture", SVC_STACK_SIZE, READER),
     ];
     let kernel = build(Variant::Stamps)?;
     let image = build_boot_image("boot-trace-tail.img", &PROGRAMS, BOOT_PROFILE)?;

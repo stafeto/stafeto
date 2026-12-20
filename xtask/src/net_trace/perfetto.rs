@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write;
 use trace::timeline::{BEGIN, BUDGET, END, EVENT, LIMIT, STREAMS, THREAD_ROW, THREAD_ROWS};
+use trace::timeline::{DELTA_ESCAPE, SLOTS, TAIL_KERNEL, TAIL_LIMIT, TAIL_POINTS};
 
 pub(crate) mod tail;
 
@@ -362,8 +363,10 @@ pub(super) fn frequency(text: &str) -> Result<u64, String> {
 type ThreadRows = BTreeMap<u32, (u32, String, Option<&'static str>)>;
 
 fn timeline_log(data: &[u8], ceiling: Option<f64>) -> Result<(String, ThreadRows), String> {
-    let named = data.starts_with(b"STAFETL2");
-    if data.len() < 80 || data.len() > LIMIT || !(named || data.starts_with(b"STAFETL1")) {
+    let compact = data.starts_with(b"STAFETL3");
+    let named = compact || data.starts_with(b"STAFETL2");
+    let limit = if compact { TAIL_LIMIT } else { LIMIT };
+    if data.len() < 80 || data.len() > limit || !(named || data.starts_with(b"STAFETL1")) {
         return Err("invalid timeline header".into());
     }
     let (body, hash) = data.split_at(data.len() - 32);
@@ -378,7 +381,7 @@ fn timeline_log(data: &[u8], ceiling: Option<f64>) -> Result<(String, ThreadRows
     let mut rest = &body[8..];
     let mut next = || take(&mut rest, 8);
     let (hz, arm, cut, cpus, epoch) = (next()?, next()?, next()?, next()? as usize, next()?);
-    if !(1..=8).contains(&cpus) || hz == 0 || arm >= cut || epoch == 0 {
+    if !(1..=8).contains(&cpus) || (compact && cpus != 1) || hz == 0 || arm >= cut || epoch == 0 {
         return Err("invalid timeline bounds".into());
     }
     let mut text = format!("tr timeline 0 0 0 {hz:x}\n");
@@ -393,9 +396,16 @@ fn timeline_log(data: &[u8], ceiling: Option<f64>) -> Result<(String, ThreadRows
             take(&mut rest, 8)?,
         );
         let kernel = i < cpus;
-        if boundary != if kernel { 0 } else { made.min(1) }
-            || n > made - boundary
-            || n > ((LIMIT - 80 - 24 * (cpus + STREAMS)) / (EVENT * (cpus + STREAMS))) as u64
+        let max = if !compact {
+            (LIMIT - 80 - 24 * (cpus + STREAMS)) / (EVENT * (cpus + STREAMS))
+        } else if kernel {
+            TAIL_KERNEL
+        } else if i == cpus {
+            SLOTS - 1
+        } else {
+            0
+        };
+        if boundary != if kernel { 0 } else { made.min(1) } || n > made - boundary || n > max as u64
         {
             return Err("invalid timeline counts".into());
         }
@@ -418,10 +428,28 @@ fn timeline_log(data: &[u8], ceiling: Option<f64>) -> Result<(String, ThreadRows
         writeln!(text, "tr {label}-boundary 0 0 {boundary:x}").unwrap();
         let mut previous = arm;
         for _ in 0..n {
-            let tick = arm
-                .checked_add(take(&mut rest, 6)?)
-                .ok_or("timeline tick overflow")?;
-            let packed = take(&mut rest, 6)?;
+            let (tick, packed) = if compact && !kernel {
+                let bits = take(&mut rest, 3)?;
+                let id = TAIL_POINTS
+                    .get((bits >> 21) as usize)
+                    .ok_or("invalid compact point")?;
+                let delta = match bits & DELTA_ESCAPE {
+                    DELTA_ESCAPE => take(&mut rest, 8)?,
+                    d => d,
+                };
+                (
+                    previous
+                        .checked_add(delta)
+                        .ok_or("timeline tick overflow")?,
+                    u64::from(*id) << 32 | take(&mut rest, 4)?,
+                )
+            } else {
+                (
+                    arm.checked_add(take(&mut rest, 6)?)
+                        .ok_or("timeline tick overflow")?,
+                    take(&mut rest, 6)?,
+                )
+            };
             let id = (packed >> 32) as u8;
             let valid = if kernel {
                 packed >> 40 == i as u64 && (1..=7).contains(&id)

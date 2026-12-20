@@ -871,6 +871,8 @@ pub unsafe extern "C" fn stafeto_fexecve(
 /// (`stafeto_probe_fork_window`) runs in the parent before ForkCommit.
 #[unsafe(no_mangle)]
 pub extern "C" fn stafeto_fork() -> c_int {
+    #[cfg(feature = "fork-observe")]
+    posix_abi::fork::progress(1, 20);
     // The child reads the files as the shared mappings of the parent show
     // them.
     mapping::flush_files();
@@ -1091,6 +1093,13 @@ pub extern "C" fn stafeto_probe_file_cache_budget(kib: usize) {
 #[unsafe(no_mangle)]
 pub extern "C" fn stafeto_probe_fork_refusal() -> u64 {
     posix_abi::fork::probe_refusal()
+}
+
+/// The probe of posix-procs sets a callback for the stages of a fork.
+#[cfg(feature = "fork-observe")]
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_fork_observe(hook: extern "C" fn(u32, u32)) {
+    posix_abi::fork::observe_fork(hook);
 }
 
 /// The probe of `addopen` (posix_abi::process::probe_addopen_cloexec):
