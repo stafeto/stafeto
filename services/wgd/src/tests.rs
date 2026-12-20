@@ -249,6 +249,90 @@ fn malformed_frames_and_wrong_sources_are_dropped() {
 }
 
 #[test]
+fn echo_identifiers_round_trip_including_zero_and_wrap() {
+    let mut nat = Nat::block(65024, OWN, 24, 1420).unwrap();
+    for id in 0..=u16::MAX {
+        let now = u64::from(id) * 30;
+        let mut p = udp(INNER, REMOTE, 0, 0);
+        p[9] = 1;
+        p[20] = 8;
+        p[24..26].copy_from_slice(&id.to_be_bytes());
+        p[26..28].copy_from_slice(&[0x55, 0xaa]);
+        nat::checksums(&mut p);
+        assert!(packet(&mut p).is_none());
+        assert_eq!(nat.send(&mut p, 0, INNER, now), Some(29));
+        assert_eq!(word(&p, 24), 65024 + id % 512);
+        assert_eq!(word(&p, 26), 0x55aa);
+        p[12..16].copy_from_slice(&REMOTE);
+        p[16..20].copy_from_slice(&OWN);
+        nat::checksums(&mut p);
+        assert!(nat.reply(&mut p, &[INNER], now).is_none());
+        p[20] = 0;
+        nat::checksums(&mut p);
+        let mut stale = p;
+        assert_eq!(nat.reply(&mut p, &[INNER], now), Some((0, 29)));
+        assert_eq!(word(&p, 24), id);
+        assert_eq!(&p[16..20], &INNER);
+        let mut expected = p;
+        nat::checksums(&mut expected);
+        assert_eq!(p, expected);
+        assert!(nat.reply(&mut stale, &[INNER], now + 30).is_none());
+    }
+}
+
+#[test]
+fn every_worker_block_and_every_reverse_port() {
+    for b in 0..32 {
+        let first = 49152 + b * 512;
+        let mut nat = Nat::block(first, OWN, 24, 1420).unwrap();
+        for i in 0..512 {
+            let mut p = udp(INNER, REMOTE, i + 1, 53);
+            assert_eq!(nat.send(&mut p, 0, INNER, 0), Some(29));
+            assert_eq!(word(&p, 20), first + i);
+        }
+        if b == 31 {
+            for port in 0..=u16::MAX {
+                let mut p = udp(REMOTE, OWN, 53, port);
+                assert_eq!(nat.reply(&mut p, &[INNER], 1).is_some(), port >= first);
+                if port >= first {
+                    assert_eq!(word(&p, 22), port - first + 1);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn tcp_close_quarantine_and_protocol_isolation() {
+    let mut nat = Nat::block(49152, OWN, 24, 1420).unwrap();
+    let mut syn = [0; 40];
+    syn[..24].copy_from_slice(&udp(INNER, REMOTE, 3123, 443)[..24]);
+    syn[3] = 40;
+    syn[9] = 6;
+    syn[32] = 0x50;
+    for flags in [0, 1, 4, 0x12, 0x10, 0x03] {
+        syn[33] = flags;
+        nat::checksums(&mut syn);
+        assert!(nat.send(&mut syn, 0, INNER, 0).is_none());
+    }
+    syn[33] = 2;
+    nat::checksums(&mut syn);
+    let mut p = syn;
+    nat.send(&mut p, 0, INNER, 0).unwrap();
+    assert!(
+        nat.reply(&mut udp(REMOTE, OWN, 443, 49152), &[INNER], 1)
+            .is_none()
+    );
+    let mut fin = syn;
+    fin[33] = 0x11;
+    nat::checksums(&mut fin);
+    nat.send(&mut fin, 0, INNER, 1).unwrap();
+    assert!(nat.send(&mut syn, 0, INNER, 120).is_none());
+    assert_eq!(nat.send(&mut syn, 0, INNER, 121), Some(40));
+    assert_eq!(word(&syn, 20), 49153);
+}
+
+#[test]
 fn syn_mss_and_tcp_timeout() {
     let mut t = tunnel(&fixture().0).unwrap();
     let mut p = [0; 44];
