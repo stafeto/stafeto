@@ -61,7 +61,7 @@ phase() { # phase seconds load
   local ph=$1 secs=$2 load=$3 n sp=""
   n=$(nproc)
   if [ "$load" = 1 ]; then
-    stress-ng --cpu $n --fork $n --pthread $n --pthread-max 128 --malloc $n --malloc-bytes 4m --timeout $((secs + 40))s > /tmp/stress-$LABEL-$ph.log 2>&1 &
+    stress-ng --cpu $n --fork $n --pthread $n --pthread-max 128 --malloc $n --malloc-bytes 4m --malloc-max 16 --timeout $((secs + 40))s > /tmp/stress-$LABEL-$ph.log 2>&1 &
     sp=$!
     sleep 15
   fi
@@ -75,10 +75,10 @@ phase() { # phase seconds load
 measure() {
   {
     echo "label=$LABEL"; echo "uname=$(uname -a)"; echo "cmdline=$(cat /proc/cmdline)"; echo "nproc=$(nproc)"
-    echo "cyclictest=$(cyclictest -v 2>&1 | head -1)"; echo "stress-ng=$(stress-ng --version 2>&1 | head -1)"
+    echo "cyclictest=$(timeout 5 cyclictest --help 2>&1 | head -1)"; echo "stress-ng=$(timeout 5 stress-ng --version 2>&1 | head -1)"
     echo "sched_rt_runtime_us=$(cat /proc/sys/kernel/sched_rt_runtime_us)"
     echo "preempt=$(cat /sys/kernel/debug/sched/preempt 2>/dev/null)"
-    echo "config_preempt=$(zcat /proc/config.gz 2>/dev/null | grep -E '^CONFIG_PREEMPT' | tr '\n' ' ')$(grep -hE '^CONFIG_PREEMPT' /boot/config-$(uname -r) 2>/dev/null | tr '\n' ' ')"
+    echo "config_preempt=$(timeout 5 zcat /proc/config.gz 2>/dev/null | grep -E '^CONFIG_PREEMPT' | tr '\n' ' ')$(grep -hE '^CONFIG_PREEMPT' /boot/config-$(uname -r) 2>/dev/null | tr '\n' ' ')"
     echo "tick=$(grep -hE '^CONFIG_(HZ|NO_HZ)[A-Z_]*=' /boot/config-$(uname -r) 2>/dev/null | tr '\n' ' ')"
     echo "processes_before=$(ps -e --no-headers | wc -l)"; echo "load_before=$(cat /proc/loadavg)"
   } | emit env-$LABEL.txt
