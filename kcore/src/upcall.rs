@@ -100,7 +100,7 @@ pub struct State {
     /// Immutable creation number for deferred COPY, in the spare bytes
     /// of the thread's entry state to preserve three threads per page.
     #[cfg(feature = "stamps-detail")]
-    pub stamp_index: u16,
+    stamp_index: u16,
 }
 const _: () = ::core::assert!(core::mem::size_of::<State>() <= 80);
 
@@ -153,6 +153,26 @@ impl Default for State {
     }
 }
 impl State {
+    /// Record the creation number before publishing the thread.
+    #[cfg(feature = "stamps-detail")]
+    #[inline]
+    pub fn set_stamp_index(&mut self, index: u16) {
+        debug_assert_ne!(index, u16::MAX);
+        debug_assert_eq!(self.stamp_index, u16::MAX, "creation number already set");
+        self.stamp_index = index;
+    }
+
+    /// Read only the immutable field, without borrowing mutable entry state.
+    ///
+    /// # Safety
+    /// The thread must remain pinned and its creation number published.
+    #[cfg(feature = "stamps-detail")]
+    #[inline]
+    pub unsafe fn stamp_index(state: *const Self) -> u16 {
+        // SAFETY: publication and lifetime are guaranteed by the caller.
+        unsafe { (*state).stamp_index }
+    }
+
     pub const fn new() -> Self {
         Self {
             entry: 0,
@@ -902,6 +922,16 @@ mod tests {
             assert!(state.entry_sp(sp) <= sp);
         }
     }
+    #[cfg(all(feature = "stamps-detail", debug_assertions))]
+    #[test]
+    #[should_panic(expected = "creation number already set")]
+    fn rebinding_does_not_release_the_creation_number() {
+        let mut state = State::new();
+        state.set_stamp_index(0);
+        state.bind(0x1000).unwrap();
+        state.set_stamp_index(1);
+    }
+
     /// Space for the state of the entry in a thread: 80 bytes since the fault
     /// and the stack.
     #[test]

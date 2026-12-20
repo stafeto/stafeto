@@ -453,7 +453,7 @@ pub fn create_with_exit(
         (*thread.as_ptr()).numbers.index = index;
         #[cfg(feature = "stamps-detail")]
         {
-            (*thread.as_ptr()).upcall.stamp_index = index;
+            (*thread.as_ptr()).upcall.set_stamp_index(index);
         }
         if let (Some(source), Some((_, label, notice))) = ((*thread.as_ptr()).exit.as_mut(), exit) {
             source.attach(Owner::ThreadEnd(thread), notice, label);
@@ -812,7 +812,9 @@ fn flush_copy_now() {
             const _: () = ::core::assert!(THREADS <= 1024 && abi::MESSAGE_MAX - 64 <= 1023);
             // The number in the live table can change after release of OBJ.
             #[cfg(not(feature = "break-detail-copy-live-index"))]
-            let read = |t: NonNull<Thread>| (*t.as_ptr()).upcall.stamp_index;
+            let read = |t: NonNull<Thread>| {
+                kcore::upcall::State::stamp_index(&raw const (*t.as_ptr()).upcall)
+            };
             #[cfg(feature = "break-detail-copy-live-index")]
             let read = |t: NonNull<Thread>| (*t.as_ptr()).numbers.index;
             let (receiver, sender) = (read(to), read(from));

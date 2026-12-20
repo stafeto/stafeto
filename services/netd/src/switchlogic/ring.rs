@@ -401,7 +401,7 @@ impl ConsumerRing {
             self.mem.read(cell, &mut out[..usize::from(e.len)]);
             return match e.flags {
                 sw::TX_LOOP => Tx::Loop(usize::from(e.len)),
-                sw::TX_SUM => Tx::Sum(usize::from(e.len)),
+                sw::TX_SUM if !cfg!(feature = "break-drop-tx-sum") => Tx::Sum(usize::from(e.len)),
                 _ => Tx::Frame(usize::from(e.len)),
             };
         }
