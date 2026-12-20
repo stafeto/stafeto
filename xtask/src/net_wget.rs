@@ -50,8 +50,23 @@ use crate::{
 
 /// The checks of `net-dns`, in the order the program runs them.
 pub const CHECKS: [&str; 18] = [
-    "answer", "id", "source", "question", "retry", "servfail", "nxdomain", "nodata", "timeout",
-    "loop", "parse", "leak", "badname", "eight", "sixteen", "chain", "trunc",
+    "answer",
+    "id",
+    "source",
+    "question",
+    "retry",
+    "servfail",
+    "nxdomain",
+    "nodata",
+    "timeout",
+    "loop",
+    "parse",
+    "leak",
+    "badname",
+    "eight",
+    "sixteen",
+    "chain",
+    "trunc",
     "fourlabels",
 ];
 
