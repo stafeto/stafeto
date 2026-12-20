@@ -135,12 +135,12 @@ const EXPIRY_ROLE: &str = "stafeto-expiry";
 const TERMINATE_TARGET: &str = "arn:aws:scheduler:::aws-sdk:ec2:terminateInstances";
 
 const USAGE: &str = "usage: xtask aws check
-       xtask aws image [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost [--no-jumbo] [--llq [--zc [--zc-pad]] [--txsum]]] [--profile | --trace] [--ack-reads] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
+       xtask aws image [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost [--no-jumbo] [--llq [--zc [--zc-pad]] [--txsum]]] [--profile | --trace] [--ack-reads] [--fast-flush N] [--fast-round-us T] [--fast-stats] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
        xtask aws boot --ami AMI [--type T] [--end TEXT] [--timeout SECONDS] [--serial SECONDS] [--stop] [--try [--lifetime-hours N]] [--no-data-volume | --data-volume-size GIB] [--blank-volume GIB] [--session S]
        xtask aws dump [--session S] [--all]
        xtask aws neighbour [--snapshot SNAP | --blank-sdf] [--type T] [--session S]
        xtask aws pair --ami AMI [--count N] [--internet] [--serial SECONDS] [--delay S] [--gap S] [--session S]
-       xtask aws bench --stafeto-ami AMI [--linux-ami AMI] [--type T] [--rounds N] [--connections N] [--lifetime-hours N] [--stafeto-port N] [--linux-mtu N] [--stafeto-prep-file F] [--profile | --trace | --trace-half] [--diag] [--session S]
+       xtask aws bench --stafeto-ami AMI [--linux-ami AMI] [--type T] [--rounds N] [--connections N] [--stagger] [--lifetime-hours N] [--stafeto-port N] [--linux-mtu N] [--stafeto-prep-file F] [--profile | --trace | --trace-half] [--diag] [--session S]
        --trace-half on image and bench captures the fixed-rate phase on port 8080
        xtask aws clean --session S [--keep-image]
        xtask aws sweep [--remove]
@@ -2459,6 +2459,40 @@ fn image(args: &[String]) -> Result<(), String> {
                 .any(|a| matches!(a.as_str(), "--no-jumbo" | "--disk")))
     {
         return Err("--zc-pad requires a fresh jumbo --cost --llq --zc image".into());
+    }
+    // The round policy of nginx-fast (off in every image unless asked for): `--fast-flush N`
+    // publishes TX and pokes the switch after every N answers inside a round, `--fast-round-us T`
+    // bounds one call of the kqueue by T microseconds of the worker's time per round, and
+    // `--fast-stats` has the worker say its counters (`fast: stats`) on the console. Private
+    // images of the measurement only.
+    let mut policy: Vec<(&str, String)> = Vec::new();
+    for (name, var) in [
+        ("--fast-flush", "STAFETO_FAST_FLUSH_EVERY"),
+        ("--fast-round-us", "STAFETO_FAST_ROUND_US"),
+    ] {
+        if let Some(value) = flag(args, name) {
+            if !value.parse::<u32>().is_ok_and(|n| n > 0) {
+                return Err(format!("{name} wants a positive number, got {value:?}"));
+            }
+            policy.push((var, value));
+        }
+    }
+    let fast_stats = args.iter().any(|a| a == "--fast-stats");
+    if (!policy.is_empty() || fast_stats)
+        && args
+            .iter()
+            .any(|a| matches!(a.as_str(), "--public" | "--publish"))
+    {
+        return Err("--fast-flush, --fast-round-us and --fast-stats are for private images".into());
+    }
+    // SAFETY: xtask is single-threaded here, before the image is built.
+    unsafe {
+        for (var, value) in &policy {
+            std::env::set_var(var, value);
+        }
+        if fast_stats {
+            std::env::set_var("STAFETO_TRY_FAST_STATS", "1");
+        }
     }
     crate::local_relibc::refuse()?;
     let dump = args.iter().any(|a| a == "--dump");

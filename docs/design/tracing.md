@@ -162,6 +162,46 @@ change. It establishes no hardware throughput bound.
 
 Reserve CALL, CALL_DIRECT, ACCEPT, REPLY, CANCEL, IRQ_END, THREAD_START and THREAD_END in that order. Attachment of up to four detail triples per IPC interval belongs to B2.
 
+### Live program observations (#952)
+
+In the live probe image init owns one zeroed page for the lifetime of
+the boot. Its loader maps the page directly into `net` (read/write)
+and `traced` (read only), using handles narrowed to the access of each
+mapping. Neither program receives a transferable handle. Before starting
+the reader, init requires a write upgrade to fail with `AccessDenied`.
+The loader fails closed on address conflicts. No kernel change is needed.
+
+Each of the two stack owners mirrors the interval between its request
+begin and end points into its own 64-slot lane. A slot contains an
+absolute sequence and two counter ticks. Invalidate before overwriting,
+publish the sequence after both fields, then advance the head. Use
+sequentially consistent atomics for all these operations and both reader
+checks. Continue the head on service restart. No payload, handle or
+packet key enters the page. Writers never wait for the exporter.
+
+Under its existing budget the exporter takes at most 64 observations per
+lane per pass. Keep the newest suffix, count overwritten and inconsistent
+slots, and never spin on a writer. On one CPU, merge each interval once
+at its beginning. The first observation within 100 us of the initial
+serving RUN must agree with the open call's thread and process serial.
+Interrupts, idle and gaps discard dispatch evidence. Keep the interval
+on the open call until reply or expiry. A later wake cannot supply a
+replacement. Emit a `netd.request` child only for a named `net` serve
+containing the interval. The lane comes from the page and the thread
+from RUN; the collector checks a stable one-to-one mapping during the
+probe. The kernel exposes no thread index to the writer. Suppress this
+join on multiple CPUs. Keep the existing sender and span limits.
+
+Init waits for worker teardown before relaunch. A watchdog kill uses
+synchronous `process_kill`; a failed kill blocks reuse of the writer
+mapping. Ordinary termination arrives through the exit notification.
+
+For libc, provision a distinct page per opted-in process through the
+process service, charge pages against a fixed pool, bind the registration
+to the process serial and revoke it on exit or exec. Fork needs a fresh
+registration before recording. Allocate separate bounded lanes to
+threads and reject excess writers. The prototype covers netd alone.
+
 The [accept and reply paths](../../kernel/src/channel/message.rs) know both endpoints. Add point IDs while preserving record size. A [channel](../../kernel/src/channel/mod.rs#L72-L103) has no number. `Channel::server` can be stale; encode `NO_SERVER` as unknown. Never log raw handles, reply tokens or pointers in IPC events.
 
 | Proposed kernel point | Key and boundary | Added records |

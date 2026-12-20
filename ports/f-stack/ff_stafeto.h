@@ -56,6 +56,7 @@ void ff_stafeto_absorb(uint32_t bits);
 /* The wake flag of the device on (full barrier inside) or off: the
  * device's interrupts, or the idle flag of the switch's ring. */
 void ff_stafeto_notify(int on);
+void ff_stafeto_set_flush_every(unsigned every);
 
 /* 1 when the device was taken away: the layer stops using it, and
  * ff_run ends. */
@@ -82,6 +83,9 @@ struct ff_stafeto_device_stats {
     /* Rounds of the stack that ended with frames in TX; the ones that passed the point of the
      * poke of the switch; the pokes sent (the switch polled by its timer). */
     uint64_t tx_rounds, round_points, round_pokes;
+    /* The early flushes of STAFETO_FAST_FLUSH_EVERY: groups published inside a round, the frames
+     * in them, and the pokes of the switch they sent. */
+    uint64_t group_flushes, group_answers, group_pokes;
 };
 void ff_stafeto_device_stats(struct ff_stafeto_device_stats *out);
 

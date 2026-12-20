@@ -24,6 +24,11 @@ const SLACK_MS: u64 = 1;
 const QUEUE: usize = 8;
 
 pub struct Live {
+    observations: Vec<(u64, u64, u8, u64)>,
+    released: u64,
+    late: u64,
+    single_cpu: bool,
+    program_lost: u64,
     reader: Reader,
     merger: Merger,
     builder: Builder,
@@ -36,7 +41,6 @@ pub struct Live {
     pub names: Names,
     pub passes: u64,
     pub clock_unsynced: u64,
-    detail_cut: Option<u64>,
 }
 
 impl Live {
@@ -44,6 +48,11 @@ impl Live {
     pub fn new(config: &Config, hz: u64, cpus: usize, seed: u64) -> Option<Live> {
         let collector = config.collector?;
         Some(Live {
+            observations: Vec::new(),
+            released: 0,
+            late: 0,
+            single_cpu: cpus == 1,
+            program_lost: 0,
             reader: Reader::new(cpus),
             merger: Merger::new(cpus),
             builder: Builder::new(seed, config.sample),
@@ -56,8 +65,26 @@ impl Live {
             names: Names::new(),
             passes: 0,
             clock_unsynced: 0,
-            detail_cut: None,
         })
+    }
+
+    #[cfg(feature = "live-ring")]
+    pub fn observe(&mut self, page: &trace::live::Page, cursors: &mut [u64; 2]) {
+        for (index, (lane, cursor)) in page.0.iter().zip(cursors).enumerate() {
+            self.program_lost =
+                self.program_lost
+                    .saturating_add(lane.read(cursor, |a, b, mark| {
+                        if a <= self.released {
+                            self.late += 1;
+                        } else {
+                            self.observations.push((a, b, index as u8, mark));
+                        }
+                    }));
+        }
+        self.observations.sort_unstable();
+        let excess = self.observations.len().saturating_sub(128);
+        self.program_lost = self.program_lost.saturating_add(excess as u64);
+        self.observations.drain(..excess);
     }
 
     /// The realtime clock read between the counter reads `before` and `after`.
@@ -86,28 +113,25 @@ impl Live {
         // The serial of the process of each thread is asked as its record is read.
         self.names.begin_pass();
         let names = &mut self.names;
-        let losses = (self.reader.lost, self.merger.lost);
         self.reader
             .pass(rings, &mut self.merger, batches, &mut |thread| {
                 names.serial(thread, directory)
             });
         self.scratch.clear();
         let (builder, scratch) = (&mut self.builder, &mut self.scratch);
-        if (self.reader.lost, self.merger.lost) != losses {
-            builder.detail_gap();
-            // Buffered stamps can precede this loss. Resume pairing from
-            // the first interval known to start after this read pass.
-            self.detail_cut = Some(now);
-        }
+        let mut observations = self.observations.iter().copied().peekable();
         self.merger.release(watermark, |s| {
-            if matches!(s.point, abi::STAMP_SYS_IN | abi::STAMP_SYS_OUT)
-                && self.detail_cut.is_some_and(|cut| s.t <= cut)
-            {
-                builder.counts.detail_lost += 1;
-            } else {
-                builder.feed(s, scratch)
+            self.released = self.released.max(s.t);
+            while observations.peek().is_some_and(|o| o.0 <= s.t) {
+                let (begin, end, lane, mark) = observations.next().unwrap();
+                if self.single_cpu && begin < s.t {
+                    builder.observe(begin, end, lane, mark, hz / 10_000);
+                }
             }
+            builder.feed(s, scratch);
         });
+        let consumed = self.observations.len() - observations.count();
+        self.observations.drain(..consumed);
         self.builder.expire(watermark, hz);
         self.named.clear();
         for call in &self.scratch {
@@ -120,7 +144,13 @@ impl Live {
             }
             let caller = self.names.name(caller_serial, now_ms, directory);
             let callee = self.names.name(callee_serial, now_ms, directory);
+            let request = if callee.as_deref() == Some("net") {
+                call.observation
+            } else {
+                None
+            };
             self.named.push(Named {
+                request,
                 call: *call,
                 caller,
                 callee,
@@ -140,7 +170,7 @@ impl Live {
         format!(
             "traced: produced {} read {} lost {} skipped {} merge_lost {} unsampled {} open_lost {} spans {} requests {} \
              unmapped {} dropped_waiting {} dropped_queue {} accepted {} permanent {} retries {} \
-             exhausted {} failures {} timeouts {} circuits {} unsynced {} steps {} unnamed_free {} unnamed_unknown {} refreshes {} sys_pairs {} detail_lost {}",
+             exhausted {} failures {} timeouts {} circuits {} unsynced {} steps {} unnamed_free {} unnamed_unknown {} refreshes {} program_lost {} program_late {} sys_pairs {} detail_lost {}",
             self.reader.produced(),
             self.reader.read,
             self.reader.lost,
@@ -165,6 +195,8 @@ impl Live {
             self.names.unnamed_free,
             self.names.unnamed_unknown,
             self.names.refreshes,
+            self.program_lost,
+            self.late,
             b.sys_pairs,
             b.detail_lost,
         )

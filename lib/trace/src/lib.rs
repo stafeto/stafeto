@@ -17,6 +17,7 @@
 
 #![no_std]
 
+pub mod live;
 pub mod timeline;
 
 /// Records in a ring (a power of two).
