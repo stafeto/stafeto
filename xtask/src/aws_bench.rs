@@ -125,12 +125,19 @@ for line in open(sys.argv[1]):
     if len(f) >= 3:
         rows.append((int(f[0]), int(f[1]), int(f[2])))
 rows.sort()
+# With `--stagger` the connections open one a millisecond, so the first 64 ms offer less than the
+# rate: the requests of the first SKIP_US microseconds stay out of every number.
+skip = int(os.environ.get("SKIP_US", "0"))
 step = 1e6 / rate if rate else 0
 t0 = min((r[0] - i * step for i, r in enumerate(rows)), default=0)
 h = Counter()
 raw = Counter()
 bad = lagmax = 0
+kept = []
 for i, (start, code, took) in enumerate(rows):
+    if start - rows[0][0] < skip:
+        continue
+    kept.append(start)
     if not 200 <= code < 300:
         bad += 1
     lag = max(0, int(start - (t0 + i * step))) if rate else 0
@@ -155,8 +162,8 @@ def report(prefix, counts):
             name, q = next(ranks)
 
 
-gap = max((b[0] - a[0] for a, b in zip(rows, rows[1:])), default=0)
-print("count=%d" % len(rows))
+gap = max((b - a for a, b in zip(kept, kept[1:])), default=0)
+print("count=%d" % len(kept))
 print("bad=%d" % bad)
 report("", h)
 report("raw_", raw)
@@ -217,6 +224,7 @@ exec 2>/dev/null
 O=/dev/console
 shutdown -h +@MINUTES@
 STAF=@STAFETO@; SPORT=@SPORT@; LIN=@LINUX@; P=@PATH@; ROUNDS=@ROUNDS@; SECS=@SECS@; CSECS=15; CONNS=@CONNS@; SHARE=@SHARE@; STAGGER=@STAGGER@
+export SKIP_US=0; [ "$STAGGER" = 1 ] && export SKIP_US=200000
 emit() { local n="$1"; { echo "STAFETO-BEGIN $n"; gzip -9 -c | base64 -w 160; echo "STAFETO-END $n"; } > $O; sleep 12; }
 S=/tmp/step.out
 fail() { { echo "$*"; [ -s $S ] && { echo "--- output of the step (last 40 lines)"; tail -n 40 $S; }; } | emit failed.txt; echo STAFETO-BENCH-FAILED > $O; sleep 3600; exit 1; }
