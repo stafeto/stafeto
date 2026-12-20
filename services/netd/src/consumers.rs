@@ -104,6 +104,7 @@ const MAP_CHUNK: u64 = 64;
 
 /// The stack side's books of the switch.
 pub struct Side {
+    pub tunnel: netd::books::TunnelGeneration,
     /// `switch N` of `netd.conf`.
     pub max: u8,
     pub blocks: Blocks,
@@ -128,6 +129,7 @@ pub const GATE_PRIORITY: u8 = 31;
 impl Side {
     pub fn new(max: u8, gate: Option<Handle<Channel>>, level: u8) -> Side {
         Side {
+            tunnel: netd::books::TunnelGeneration::default(),
             max,
             blocks: Blocks::new(),
             entries: [const { None }; MAX_CONSUMERS],
@@ -432,15 +434,25 @@ impl Driver<'_> {
             Ok(hold) => hold,
             Err(status) => return Answer::Status(status),
         };
-        if r.handles.len() != 1 {
-            return Answer::Status(Status::BadSize);
-        }
-        let Ok(identity) = r.handles.take::<Channel>(0) else {
-            return refuse(proto_net::NOT_ALLOWED);
-        };
-        // Vouched for once, here: the user is not asked again (as `bind` of Linux).
-        let Some(uid) = self.inst.net.vouch(identity) else {
-            return refuse(proto_net::NOT_ALLOWED);
+        let tunnel =
+            r.handles.is_empty() && self.side.tunnel.grants(s.label(), s.data.tunnel_hold, hold);
+        let uid = if tunnel {
+            // Exclusive high port: no shared group or privileged bind.
+            u32::MAX
+        } else {
+            if r.handles.is_empty() && proto_init::vpn_generation(s.label()).is_some() {
+                return refuse(proto_net::NOT_ALLOWED);
+            }
+            if r.handles.len() != 1 {
+                return Answer::Status(Status::BadSize);
+            }
+            let Ok(identity) = r.handles.take::<Channel>(0) else {
+                return refuse(proto_net::NOT_ALLOWED);
+            };
+            let Some(uid) = self.inst.net.vouch(identity) else {
+                return refuse(proto_net::NOT_ALLOWED);
+            };
+            uid
         };
         if hold.first < 1024 && uid != 0 {
             return refuse(proto_net::NOT_ALLOWED);
@@ -539,6 +551,7 @@ impl Driver<'_> {
         }
         self.inst.net.places.hold(place);
         s.data.held.add(place);
+        s.data.tunnel_hold |= tunnel;
         match sw::write_place_reply(self.inst.net.places.name(place), r.reply()) {
             Ok(()) => Answer::Reply(Outgoing::new()),
             Err(status) => Answer::Status(status),

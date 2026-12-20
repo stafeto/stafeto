@@ -316,6 +316,18 @@ impl Adoption {
 /// keeps the label.
 pub const BINDING_LABEL: u64 = 1 << 61;
 
+/// Network session reserved for the native VPN record. The low 28 bits
+/// identify the session and the next 32 carry the restart count.
+pub const VPN_SERIAL_MAX: u64 = (1 << 28) - 1;
+
+pub fn vpn_mark(generation: u32) -> u64 {
+    (5 << 60) | (u64::from(generation) << 28)
+}
+
+pub fn vpn_generation(label: u64) -> Option<u32> {
+    (label >> 60 == 5).then_some((label >> 28) as u32)
+}
+
 pub const fn binding_label(i: usize) -> u64 {
     BINDING_LABEL | i as u64
 }

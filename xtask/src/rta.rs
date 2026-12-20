@@ -186,6 +186,8 @@ fn service_set(records: &[Record]) -> Result<Vec<&'static str>, String> {
                 ("layerd", "data") => "layerd-data",
                 ("layerd", "changes") => "layerd-changes",
                 ("datafs", "work") => "datafs-worker",
+                ("wgd", "data") => "wgd-data",
+                ("wgd", "shake") => "wgd-shake",
                 (_, "switch" | "stack0" | "stack1") => {
                     let normal = format!("netd-{}", b.name);
                     let frame = format!("{normal}-frame");
