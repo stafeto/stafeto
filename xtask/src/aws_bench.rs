@@ -18,6 +18,7 @@
 //! rules for its own members and the way out of the pair's internet session.
 
 use super::*;
+use sha2::{Digest, Sha256};
 
 /// The type of the three machines: a type without credits, so a run does not depend on what an
 /// instance did before it.
@@ -207,6 +208,7 @@ struct Setup {
     stafeto_port: u16,
     linux_mtu: Option<u32>,
     prep_b64: String,
+    fixture_gate: String,
     /// The connections of every load (`--connections`, 64 by default).
     connections: u32,
     /// `--stagger`: the fixed-rate loads open one connection a millisecond. `h2load` gives each
@@ -281,7 +283,7 @@ wait_http linux $LIN || { curl -sv -m 5 -o /dev/null $(url $LIN) > $S 2>&1; fail
 [ -n "$(stat_of $LIN)" ] || { $SSH ec2-user@$LIN true > $S 2>&1; fail "no SSH to the Linux server"; }
 SA=$(sha256sum < /tmp/page.stafeto | cut -d' ' -f1); SB=$(sha256sum < /tmp/page.linux | cut -d' ' -f1)
 [ "$SA" = "$SB" ] || { { echo "stafeto $SA"; echo "linux $SB"; head -c 300 /tmp/page.stafeto; echo; head -c 300 /tmp/page.linux; } > $S 2>&1; fail "the two servers serve different bytes for $P"; }
-ceiling() { h2load --h1 -c$CONNS -t1 -m1 -D $CSECS $(url $1) > /tmp/ceil.out 2>&1; sed -n 's/^finished in [0-9.]*s, \([0-9.]*\) req\/s.*/\1/p' /tmp/ceil.out; }
+@FIXTURE@ceiling() { h2load --h1 -c$CONNS -t1 -m1 -D $CSECS $(url $1) > /tmp/ceil.out 2>&1; sed -n 's/^finished in [0-9.]*s, \([0-9.]*\) req\/s.*/\1/p' /tmp/ceil.out; }
 @PRELUDE@@HALF@CA=$(ceiling $STAF); CB=$(ceiling $LIN)
 RATE=$(awk -v a="$CA" -v b="$CB" -v s=$SHARE 'BEGIN {m = (a < b) ? a : b; printf "%d", int(m * s / 10000) * 100}')
 [ "$RATE" -gt 0 ] || { { echo "ceilings '$CA' '$CB'"; h2load --h1 -c$CONNS -t1 -m1 -n 100 $(url $STAF); } > $S 2>&1; fail "no rate: the ceilings are '$CA' and '$CB'"; }
@@ -365,6 +367,7 @@ exit 0
     } else {""})
     .replace("@SPORT@", &setup.stafeto_port.to_string())
     .replace("@PREP@", &setup.prep_b64)
+    .replace("@FIXTURE@", &setup.fixture_gate)
     .replace("@LINUX@", linux)
     .replace("@PATH@", path)
     .replace("@ROUNDS@", &setup.rounds.to_string())
@@ -1360,7 +1363,112 @@ fn profile_report(out: &Path, record: &[u8], consoles: &str) -> Result<String, S
     Ok(text)
 }
 
+struct SizeRun {
+    path: String,
+    bytes: &'static [u8],
+    datafs: bool,
+}
+
+impl SizeRun {
+    fn prep(&self) -> String {
+        let root = if self.datafs {
+            "/data/bench"
+        } else {
+            "/etc/nginx/bench"
+        };
+        let copy = if self.datafs {
+            format!(
+                "mkdir -p {root}\ncp /etc/nginx/bench{0} {root}{0}\n",
+                self.path
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            r#"set -e
+{copy}c=/etc/nginx/nginx-fast-try.conf
+sed 's#root /www;#root {root};#' "$c" > /tmp/bench.conf
+grep -F 'root {root};' /tmp/bench.conf
+cat /tmp/bench.conf > "$c"
+kill "$(cat /var/run/nginx-fast.pid)"
+sleep 12
+ls -l {root}{path}
+"#,
+            path = self.path
+        )
+    }
+
+    fn gate(&self) -> String {
+        let digest = crate::layer_seal::hex(&Sha256::digest(self.bytes).into());
+        format!(
+            "[ \"$(stat -c %s /tmp/page.stafeto)\" = {} ] && [ \"$SA\" = {digest} ] || fail 'wrong benchmark fixture'\n",
+            self.bytes.len()
+        )
+    }
+}
+
+fn sizes(args: &[String]) -> Result<Vec<SizeRun>, String> {
+    let datafs = args.iter().any(|x| x == "--datafs");
+    if !args.iter().any(|x| x == "--sizes") {
+        return if datafs {
+            Err("--datafs requires --sizes".into())
+        } else {
+            Ok(Vec::new())
+        };
+    }
+    if args.iter().any(|a| {
+        matches!(
+            a.as_str(),
+            "--path" | "--stafeto-prep-file" | "--diag" | "--profile" | "--trace" | "--trace-half"
+        )
+    }) || flag(args, "--stafeto-port").is_some_and(|v| v != "8080")
+    {
+        return Err(
+            "--sizes requires the standard fast worker on port 8080 and its own preparation".into(),
+        );
+    }
+    let mut runs = Vec::new();
+    for size in flag(args, "--sizes").ok_or("missing size list")?.split(',') {
+        let path = format!("/{size}.bin");
+        let (_, bytes) = crate::rootfs::bench_files()
+            .into_iter()
+            .find(|(p, _)| *p == format!("/etc/nginx/bench{path}"))
+            .ok_or_else(|| format!("unknown size {size:?}"))?;
+        if runs.iter().any(|r: &SizeRun| r.path == path) {
+            return Err(format!("duplicate size {size}"));
+        }
+        runs.push(SizeRun {
+            path,
+            bytes,
+            datafs,
+        });
+    }
+    Ok(runs)
+}
+
 pub(super) fn run(args: &[String]) -> Result<(), String> {
+    let runs = sizes(args)?;
+    if runs.is_empty() {
+        return run_pair(args, None, flag(args, "--session"));
+    }
+    let base = Session::open(flag(args, "--session"))?;
+    for size in runs {
+        let arm = if size.datafs { 2 } else { 1 };
+        let id = format!("{}-{arm}-{}", base.id, size.bytes.len() / 1024);
+        if aws_dir().join(&id).exists() {
+            return Err(format!("session {id} exists; use a fresh --session"));
+        }
+        println!("bench: {} session {id}", size.path);
+        run_pair(args, Some(&size), Some(id))?;
+    }
+    Ok(())
+}
+
+fn run_pair(
+    args: &[String],
+    size: Option<&SizeRun>,
+    session: Option<String>,
+) -> Result<(), String> {
     let half = args.iter().any(|a| a == "--trace-half");
     let timeline = half || args.iter().any(|a| a == "--trace");
     if half && args.iter().any(|a| a == "--trace") {
@@ -1389,7 +1497,12 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     let seconds = number("--seconds", 30, 10, 120)? as u32;
     let connections = number("--connections", u64::from(CONNECTIONS), 1, 1024)? as u32;
     let lifetime = number("--lifetime-hours", BENCH_LIFETIME_HOURS, 1, 12)?;
-    let stafeto_port = number("--stafeto-port", 80, 1, 65535)? as u16;
+    let stafeto_port = number(
+        "--stafeto-port",
+        if size.is_some() { 8080 } else { 80 },
+        1,
+        65535,
+    )? as u16;
     if half && stafeto_port != 8080 {
         return Err("--trace-half requires --stafeto-port 8080".into());
     }
@@ -1399,7 +1512,9 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     };
     // A shell script for the stafeto server, run by the client over SSH before the load.
     let prep_b64 = match flag(args, "--stafeto-prep-file") {
-        None => String::new(),
+        None => size
+            .map(|s| base64(s.prep().as_bytes()).replace('\n', ""))
+            .unwrap_or_default(),
         Some(f) => {
             let text = std::fs::read(&f).map_err(|e| format!("{f}: {e}"))?;
             base64(&text).replace('\n', "")
@@ -1413,10 +1528,14 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         stafeto_port,
         linux_mtu,
         prep_b64,
+        fixture_gate: size.map(SizeRun::gate).unwrap_or_default(),
         connections,
-        stagger: args.iter().any(|a| a == "--stagger"),
+        stagger: size.is_some() || args.iter().any(|a| a == "--stagger"),
     };
-    let path = flag(args, "--path").unwrap_or_else(|| "/index.html".into());
+    let path = size
+        .map(|s| s.path.clone())
+        .or_else(|| flag(args, "--path"))
+        .unwrap_or_else(|| "/index.html".into());
     if !valid_path(&path) {
         return Err(format!("--path {path:?} is no plain path"));
     }
@@ -1439,7 +1558,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             "bench: --profile: the runs of this session carry the cost of the sampler and stay out of the medians"
         );
     }
-    let s = Session::open(flag(args, "--session"))?;
+    let s = Session::open(session)?;
     let expires = utc_stamp(now_epoch() + lifetime * 3600);
     let started = Instant::now();
     let mut consoles = String::new();
@@ -2041,6 +2160,60 @@ mod tests {
     }
 
     #[test]
+    fn size_pairs_validate_both_servers_before_calibration() {
+        for datafs in [false, true] {
+            let mut args = vec!["--sizes".into(), "1k,10k,256k".into()];
+            if datafs {
+                args.push("--datafs".into());
+            }
+            let runs = sizes(&args).unwrap();
+            assert_eq!(runs.len(), 3);
+            for (run, kib) in runs.iter().zip([1, 10, 256]) {
+                assert_eq!(run.bytes.len(), kib * 1024);
+                let prep = run.prep();
+                assert_eq!(prep.contains("cp /etc/nginx/bench/"), datafs);
+                assert!(prep.contains(if datafs {
+                    "root /data/bench;"
+                } else {
+                    "root /etc/nginx/bench;"
+                }));
+                let linux = linux_server_script("server", 8080, &run.path, 180, None);
+                assert!(linux.contains(&format!("http://server:8080/{kib}k.bin")));
+                let script = client_script(
+                    "server",
+                    "linux",
+                    &run.path,
+                    180,
+                    "key",
+                    &Setup {
+                        timeline: false,
+                        half: false,
+                        rounds: 2,
+                        seconds: 30,
+                        stafeto_port: 8080,
+                        linux_mtu: None,
+                        prep_b64: base64(prep.as_bytes()),
+                        fixture_gate: run.gate(),
+                        connections: 64,
+                        stagger: true,
+                    },
+                );
+                assert!(script.contains(&format!("P=/{kib}k.bin;")));
+                assert!(script.contains("STAGGER=1"));
+                let gate = script.find("wrong benchmark fixture").unwrap();
+                assert!(
+                    script.find("different bytes").unwrap() < gate
+                        && gate < script.find("CA=$(ceiling").unwrap()
+                );
+                assert!(script.contains(&format!("= {} ]", kib * 1024)));
+            }
+        }
+        for bad in ["", "1k,1k", "10k,", "2k", "../1k", "1k,10k;"] {
+            assert!(sizes(&["--sizes".into(), bad.into()]).is_err());
+        }
+    }
+
+    #[test]
     fn the_scripts_carry_what_they_need_and_leave_no_placeholder() {
         let linux = linux_server_script("10.0.0.201", 8080, "/index.html", 180, Some(1500));
         assert!(linux.contains("http://10.0.0.201:8080/index.html"));
@@ -2059,6 +2232,7 @@ mod tests {
                 stafeto_port: 8080,
                 linux_mtu: None,
                 prep_b64: "cHJlcA==".into(),
+                fixture_gate: String::new(),
                 connections: CONNECTIONS,
                 stagger: false,
             },
@@ -2084,6 +2258,7 @@ mod tests {
                 stafeto_port: 8080,
                 linux_mtu: None,
                 prep_b64: String::new(),
+                fixture_gate: String::new(),
                 connections: 64,
                 stagger: false,
             },
@@ -2103,6 +2278,7 @@ mod tests {
                 stafeto_port: 8080,
                 linux_mtu: None,
                 prep_b64: String::new(),
+                fixture_gate: String::new(),
                 connections: 64,
                 stagger: false,
             },
@@ -2131,6 +2307,7 @@ mod tests {
                     stafeto_port: 8080,
                     linux_mtu: None,
                     prep_b64: String::new(),
+                    fixture_gate: String::new(),
                     connections: 64,
                     stagger: false,
                 }
