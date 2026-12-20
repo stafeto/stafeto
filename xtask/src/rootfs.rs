@@ -390,7 +390,7 @@ static UTMPX: [u8; 96] = {
 /// The files the base system owns in the shell image (init and the
 /// services): their directories, the RAM service and the files of the
 /// accounts and the device nodes. Every other file belongs to a package.
-const SYSTEM_PATHS: [&str; 86] = [
+const SYSTEM_PATHS: [&str; 90] = [
     "/bin",
     "/lib",
     "/lib/libc.so",
@@ -448,6 +448,10 @@ const SYSTEM_PATHS: [&str; 86] = [
     "/etc/rc.d/web",
     "/etc/nginx/nginx-try.conf",
     "/etc/nginx/nginx-fast-try.conf",
+    "/etc/nginx/bench",
+    "/etc/nginx/bench/1k.bin",
+    "/etc/nginx/bench/10k.bin",
+    "/etc/nginx/bench/256k.bin",
     "/etc/nginx/try-req.cnf",
     // The image with the network service: the page `httpd` serves and the
     // probe of the sockets.
@@ -1759,7 +1763,7 @@ pub fn landing_script() -> &'static [u8] {
 /// and its key are made on the instance, none is in the image), the directory of the page, and
 /// the settings of the network service with the switch that nginx-fast is a consumer of.
 pub fn try_files() -> Vec<RootFile> {
-    vec![
+    let mut files = vec![
         dir("/www"),
         of(
             "/etc/rc.d/landing",
@@ -1803,6 +1807,21 @@ pub fn try_files() -> Vec<RootFile> {
             ROOT,
             Source::Bytes("netd-aws-switch.conf", crate::fast_nginx::aws_netd_conf()),
         ),
+    ];
+    if crate::cost_requested() {
+        files.push(dir("/etc/nginx/bench"));
+        for (path, bytes) in bench_files() {
+            files.push(of(path, 0o644, ROOT, Source::Bytes(path, bytes)));
+        }
+    }
+    files
+}
+
+pub(crate) fn bench_files() -> [(&'static str, &'static [u8]); 3] {
+    [
+        ("/etc/nginx/bench/1k.bin", crate::nginx_bench::www_1k()),
+        ("/etc/nginx/bench/10k.bin", crate::nginx_probe::www_10k()),
+        ("/etc/nginx/bench/256k.bin", crate::net_tls::big_file()),
     ]
 }
 

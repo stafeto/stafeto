@@ -1252,11 +1252,13 @@ impl Detail {
                 repeat: key & 512 != 0,
                 ticks: key >> 10,
             }),
-            STAMP_COPY if (1..=960).contains(&(key >> 20)) => Some(Self::Copy {
-                receiver: thread & 1023,
-                sender: ((key >> 10) & 1023) as u16,
-                bytes: (key >> 20) as u16,
-            }),
+            STAMP_COPY if (1..=MESSAGE_MAX - 64).contains(&((key >> 20) as usize)) => {
+                Some(Self::Copy {
+                    receiver: thread & 1023,
+                    sender: ((key >> 10) & 1023) as u16,
+                    bytes: (key >> 20) as u16,
+                })
+            }
             STAMP_OBJ if key >> 30 == 0 => Some(Self::Obj {
                 kind: (key >> 24) as u8,
                 ticks: key & OBJ_TICKS_MAX,
@@ -2250,12 +2252,15 @@ mod tests {
                 ticks: TIMER_TICKS_MAX
             })
         );
+        let max_copy = (MESSAGE_MAX - 64) as u32;
+        assert_eq!(Detail::decode(STAMP_COPY, 0), None);
+        assert_eq!(Detail::decode(STAMP_COPY, (max_copy + 1) << 20), None);
         assert_eq!(
-            Detail::decode(STAMP_COPY, 960 << 20 | 1023 << 10 | 1),
+            Detail::decode(STAMP_COPY, max_copy << 20 | 1023 << 10 | 1),
             Some(Detail::Copy {
                 receiver: 1,
                 sender: 1023,
-                bytes: 960
+                bytes: max_copy as u16
             })
         );
         assert_eq!(

@@ -15,6 +15,7 @@ HEADER = (PORT / "ff_stafeto_round.h").read_text()
 TEST = (HERE / "round-host.c").read_text()
 
 BREAKS = {
+    "event limit ignored": ("? (int)events : room;", "? room : room;"),
     "knob ignored": ("return every != 0 && batch >= every;", "return (void)batch, (void)every, 0;"),
     "group off by one": ("return every != 0 && batch >= every;", "return every != 0 && batch > every;"),
     "cap ignores the knob being off": ("if (budget_us == 0 || ns_per_event == 0 || room <= 1)", "if (budget_us == 99999)"),

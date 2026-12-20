@@ -154,6 +154,16 @@ class Pack(unittest.TestCase):
             value, name = line.split("  ")
             self.assertEqual(value, digest((self.out / name).read_bytes()))
 
+    def test_the_release_checksums_cover_both_staged_disks(self):
+        for kind in ("root", "data"):
+            (self.staged / f"aws-{kind}.raw.xz").write_bytes(kind.encode())
+        self.pack()
+        sums = (self.out / "SHA256SUMS").read_text().splitlines()
+        for kind in ("root", "data"):
+            name = f"stafeto-1.2.3-aws-{kind}.raw.xz"
+            self.assertEqual((self.out / name).read_bytes(), kind.encode())
+            self.assertIn(f"{digest(kind.encode())}  {name}", sums)
+
     def test_the_release_notes_table_names_the_files_that_are_packed(self):
         self.pack()
         spec = importlib.util.spec_from_file_location("release_notes", HERE / "release-notes.py")

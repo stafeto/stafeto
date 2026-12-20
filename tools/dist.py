@@ -422,6 +422,10 @@ def pack(args: argparse.Namespace) -> None:
         write_tar_xz(out / f"{run.name}.tar.xz", run)
     for name in (kernel_archive(version), sources_archive(version)):
         shutil.copy(staged / name, out / name)
+    disks = [staged / f"aws-{kind}.raw.xz" for kind in ("root", "data")]
+    if any(disk.exists() for disk in disks):
+        for disk in disks:
+            shutil.copy(disk, out / f"stafeto-{version}-{disk.name}")
     shutil.copy(args.index, out / index_name(version))
     shutil.copy(args.index_sig, out / f"{index_name(version)}.sig")
     names = (staged / "sources.txt").read_text().split()
