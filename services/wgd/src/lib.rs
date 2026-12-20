@@ -12,7 +12,7 @@ use rand_chacha::{
 use wg::{Action, Cookies, Key, Message, Peer, Responder, Session, parse};
 use zeroize::Zeroizing;
 
-mod nat;
+pub mod nat;
 #[cfg(test)]
 mod tests;
 

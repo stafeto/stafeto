@@ -378,6 +378,7 @@ dependencies = [
  "smoltcp 0.14.0",
  "virtio-net",
  "wg",
+ "wgd",
 ]
 
 [[package]]
@@ -769,6 +770,22 @@ dependencies = [
  "rand_core",
  "subtle",
  "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
+name = "wgd"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "levels",
+ "proto-entropy",
+ "proto-init",
+ "proto-net",
+ "proto-wire",
+ "rand_chacha",
+ "rt",
+ "wg",
  "zeroize",
 ]
 

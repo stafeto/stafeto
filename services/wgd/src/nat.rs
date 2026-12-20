@@ -7,8 +7,9 @@ use super::{Ip, Network};
 pub const PORTS: usize = 512;
 const UDP: u8 = 17;
 const TCP: u8 = 6;
+const ICMP: u8 = 1;
 
-pub fn word(b: &[u8], i: usize) -> u16 {
+pub(crate) fn word(b: &[u8], i: usize) -> u16 {
     u16::from_be_bytes([b[i], b[i + 1]])
 }
 fn sum(bytes: &[u8]) -> u32 {
@@ -28,10 +29,16 @@ fn complement(mut s: u32) -> u16 {
 fn transport(p: &[u8]) -> u16 {
     complement(sum(&p[12..20]) + u32::from(p[9]) + (p.len() - 20) as u32 + sum(&p[20..]))
 }
-pub fn checksums(p: &mut [u8]) {
+pub(crate) fn checksums(p: &mut [u8]) {
     p[10..12].fill(0);
     let ip = complement(sum(&p[..20]));
     p[10..12].copy_from_slice(&ip.to_be_bytes());
+    if p[9] == ICMP {
+        p[22..24].fill(0);
+        let check = complement(sum(&p[20..]));
+        p[22..24].copy_from_slice(&check.to_be_bytes());
+        return;
+    }
     let i = if p[9] == UDP { 26 } else { 36 };
     p[i..i + 2].fill(0);
     let value = transport(p);
@@ -43,7 +50,13 @@ pub fn checksums(p: &mut [u8]) {
     p[i..i + 2].copy_from_slice(&value.to_be_bytes());
 }
 
-pub fn packet(bytes: &mut [u8]) -> Option<&mut [u8]> {
+pub(crate) fn packet(bytes: &mut [u8]) -> Option<&mut [u8]> {
+    validated(bytes, false)
+}
+
+// N30: the live switch owns ICMP echo. A separate caller may supply
+// a link that steers echo replies by identifier.
+fn validated(bytes: &mut [u8], echo: bool) -> Option<&mut [u8]> {
     if bytes.len() < 28 || bytes[0] != 0x45 {
         return None;
     }
@@ -54,6 +67,9 @@ pub fn packet(bytes: &mut [u8]) -> Option<&mut [u8]> {
     }
     let p = bytes.get_mut(..n)?;
     match p[9] {
+        ICMP if echo && matches!(p[20], 0 | 8) && p[21] == 0 && complement(sum(&p[20..])) == 0 => {
+            Some(p)
+        }
         UDP if usize::from(word(p, 24)) == n - 20 && (word(p, 26) == 0 || transport(p) == 0) => {
             Some(p)
         }
@@ -127,6 +143,7 @@ impl Entry {
             }
         }
         self.until = now.saturating_add(match self.stage {
+            Stage::Datagram if self.flow.proto == ICMP => 30,
             Stage::Datagram => 60,
             Stage::Opening => 30,
             Stage::Established => 7200,
@@ -144,7 +161,34 @@ pub struct Nat {
     mtu: u16,
 }
 impl Nat {
-    pub fn new(first: u16, own: Ip, vpc: Network, mtu: u16) -> Option<Self> {
+    /// Construct a translation table for an assigned block and VPC prefix.
+    pub fn block(first: u16, own: Ip, prefix: u8, mtu: u16) -> Option<Self> {
+        if !(1..=32).contains(&prefix) {
+            return None;
+        }
+        Self::new(first, own, Network { base: own, prefix }, mtu)
+    }
+
+    /// Translate a validated peer's frame. Returns the IPv4 length without padding.
+    pub fn send(&mut self, bytes: &mut [u8], peer: usize, source: Ip, now: u64) -> Option<usize> {
+        let p = validated(bytes, true)?;
+        self.outbound(p, peer, source, now)?;
+        Some(p.len())
+    }
+
+    /// Return the destination peer and IPv4 length on a matching reply.
+    pub fn reply(
+        &mut self,
+        bytes: &mut [u8],
+        addresses: &[Ip],
+        now: u64,
+    ) -> Option<(usize, usize)> {
+        let p = validated(bytes, true)?;
+        let i = self.inbound(p, now, addresses)?;
+        Some((i, p.len()))
+    }
+
+    pub(crate) fn new(first: u16, own: Ip, vpc: Network, mtu: u16) -> Option<Self> {
         if first < 49152 || usize::from(first) % PORTS != 0 || !(576..=1420).contains(&mtu) {
             return None;
         }
@@ -185,14 +229,19 @@ impl Nat {
         {
             return None;
         }
+        let echo = p[9] == ICMP;
+        if echo && p[20] != 8 {
+            return None;
+        }
+        let offset = if echo { 24 } else { 20 };
         let flow = Flow {
             peer,
-            source: word(p, 20),
+            source: word(p, offset),
             remote,
-            port: word(p, 22),
+            port: if echo { 0 } else { word(p, 22) },
             proto: p[9],
         };
-        if flow.port == 0 || flow.source == 0 {
+        if !echo && (flow.port == 0 || flow.source == 0) {
             return None;
         }
         let flags = if p[9] == TCP { p[33] } else { 0 };
@@ -230,7 +279,7 @@ impl Nat {
         self.slots[i].as_mut()?.touch(now, flags, false);
         p[8] -= 1;
         p[12..16].copy_from_slice(&self.own);
-        p[20..22].copy_from_slice(&(self.first + i as u16).to_be_bytes());
+        p[offset..offset + 2].copy_from_slice(&(self.first + i as u16).to_be_bytes());
         checksums(p);
         Some(())
     }
@@ -238,10 +287,19 @@ impl Nat {
         if p.len() > usize::from(self.mtu) || p[16..20] != self.own || p[8] <= 1 {
             return None;
         }
-        let slot = usize::from(word(p, 22).checked_sub(self.first)?);
+        let echo = p[9] == ICMP;
+        if echo && p[20] != 0 {
+            return None;
+        }
+        let offset = if echo { 24 } else { 22 };
+        let slot = usize::from(word(p, offset).checked_sub(self.first)?);
         let entry = self.slots.get_mut(slot)?.as_mut()?;
         let f = entry.flow;
-        if now >= entry.until || p[9] != f.proto || p[12..16] != f.remote || word(p, 20) != f.port {
+        if now >= entry.until
+            || p[9] != f.proto
+            || p[12..16] != f.remote
+            || (!echo && word(p, 20) != f.port)
+        {
             return None;
         }
         let flags = if p[9] == TCP { p[33] } else { 0 };
@@ -249,7 +307,7 @@ impl Nat {
             clamp(p, self.mtu)?;
         }
         p[16..20].copy_from_slice(addresses.get(f.peer)?);
-        p[22..24].copy_from_slice(&f.source.to_be_bytes());
+        p[offset..offset + 2].copy_from_slice(&f.source.to_be_bytes());
         p[8] -= 1;
         checksums(p);
         entry.touch(now, flags, true);
