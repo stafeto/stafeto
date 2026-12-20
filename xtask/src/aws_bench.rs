@@ -2180,11 +2180,11 @@ mod tests {
                 let linux = linux_server_script("server", 8080, &run.path, 180, None);
                 assert!(linux.contains(&format!("http://server:8080/{kib}k.bin")));
                 let script = client_script(
-                    "server",
-                    "linux",
+                    "192.168.100.201",
+                    "192.168.100.202",
                     &run.path,
                     180,
-                    "key",
+                    &"A".repeat(600),
                     &Setup {
                         timeline: false,
                         half: false,
@@ -2197,6 +2197,11 @@ mod tests {
                         connections: 64,
                         stagger: true,
                     },
+                );
+                assert!(
+                    script.len() <= 16 * 1024,
+                    "user data: {} bytes",
+                    script.len()
                 );
                 assert!(script.contains(&format!("P=/{kib}k.bin;")));
                 assert!(script.contains("STAGGER=1"));
