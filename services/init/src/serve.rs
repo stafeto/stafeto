@@ -370,6 +370,22 @@ fn read_cpus() -> ([CpuSleep; DIAG_CPUS], usize, Option<u64>) {
     (cpus, up, init_cpu)
 }
 
+/// The time the CPUs of the mask `cpus` have slept in all, in ns, as the kernel counts it (`object_info`
+/// CPU); None when no CPU of the mask could be read. A mask of 0 counts every CPU that is up.
+fn slept_ns(cpus: u8) -> Option<u64> {
+    let (sleep, up, _) = read_cpus();
+    let mask = if cpus == 0 { u8::MAX } else { cpus };
+    let mut read = false;
+    let mut idle_us = 0u64;
+    for (n, cpu) in sleep[..up].iter().enumerate() {
+        if mask & (1 << n) != 0 {
+            read = true;
+            idle_us = idle_us.saturating_add(cpu.idle_us);
+        }
+    }
+    read.then(|| idle_us.saturating_mul(1000))
+}
+
 /// The room of the counts of the overruns, which live as long as init: the
 /// table of the budgets is 4 KiB, more than the stack of the main thread
 /// can spare in `Init`.
@@ -2014,11 +2030,23 @@ impl Init {
                 // waits for the answer.
                 let paused = entry.watch.as_ref().is_some_and(Watched::paused);
                 let blocked = !paused || self.loop_awaits_reply(place);
-                match self.entries[place]
-                    .watch
-                    .as_mut()
-                    .map(|w| w.expired_first_while(now, blocked))
+                // The spare time of the record's CPUs: a confirmation period in which others
+                // took them judges no silence (watch::Watched::expired_on).
+                let spare = slept_ns(table::table()[place].cpus)
+                    .zip(self.ran_ns(place))
+                    .map(|(slept, ran)| slept.saturating_add(ran));
+                let watch = self.entries[place].watch.as_mut();
+                let busy_before = watch.as_ref().map_or(0, |w| w.busy());
+                let expired = watch.map(|w| (w.expired_first_on(now, blocked, spare), w.busy()));
+                if let Some((_, busy)) = expired
+                    && busy > busy_before
                 {
+                    println!(
+                        "init: {} missed its heartbeat while others held its CPUs: one period more ({busy} in a row)",
+                        table::table()[place].name
+                    );
+                }
+                match expired.map(|(e, _)| e) {
                     Some((Action::Suspect { deadline }, first)) => {
                         self.set_deadline(place, deadline);
                         // The first miss: a nudge, so that the line of a silence that follows
@@ -2034,6 +2062,16 @@ impl Init {
             }
             _ => {}
         }
+    }
+
+    /// The time the thread of the instance at `place` has run, in ns; None when it cannot be read.
+    fn ran_ns(&self, place: usize) -> Option<u64> {
+        let thread = self.entries[place]
+            .held
+            .running()
+            .and_then(|instance| instance.thread.as_ref())?;
+        let (ran, _) = sys::thread_ran_preempts(thread).ok()?;
+        Some(time::ticks_to_ns(ran))
     }
 
     /// Whether the thread of the instance at `place` that runs its loop waits for a reply: the

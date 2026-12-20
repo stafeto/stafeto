@@ -48,6 +48,10 @@ break-table-wc-any-bar = []
 # The planted fault of the probe `late-connect` (xtask late-connect): the watchdog of a service
 # counts the wait for a CONNECT init holds back as silence.
 break-watch-through-connect = []
+# The watchdog judges a missed heartbeat on a machine whose CPUs had no time to spare as silence
+# (`cargo test -p init --lib --features break-watch-busy-silent` fails
+# `a_machine_with_no_time_to_spare_gives_the_period_again`).
+break-watch-busy-silent = []
 # The planted fault of the probe `late-connect`: a pause of the watchdog for a held CONNECT has no bound.
 break-no-pause-bound = []
 # The planted fault of the probe `never-policy`: a silent service that is never restarted is killed on every image.
