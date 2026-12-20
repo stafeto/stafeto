@@ -123,10 +123,14 @@ pub fn programs(fault: Fault) -> &'static [ImageProgram] {
     let mut programs = net::programs().to_vec();
     // Init and the process service serve the serials of their processes (SERIALS).
     programs[0].3 = match fault {
-        Fault::InitShift => &["table-net-traced", "trace", "break-serials-shift"],
-        _ => &["table-net-traced", "trace"],
+        Fault::InitShift => &["live-ring", "break-serials-shift"],
+        _ if cfg!(feature = "break-live-write") => &["break-live-write"],
+        _ => &["live-ring"],
     };
     for program in &mut programs {
+        if program.1 == "netd" {
+            program.3 = &["instances-2", "live-ring"];
+        }
         if program.1 == "posix-process-service" {
             program.3 = match fault {
                 Fault::ProcessOff => &["trace", "break-serials-off"],
@@ -135,8 +139,9 @@ pub fn programs(fault: Fault) -> &'static [ImageProgram] {
         }
     }
     let features: &'static [&'static str] = match fault.feature() {
-        Some(f) => Box::leak(vec![f].into_boxed_slice()),
-        None => &[],
+        Some(f) => Box::leak(vec![f, "live-ring"].into_boxed_slice()),
+        None if cfg!(feature = "break-live-mark") => &["break-live-mark"],
+        None => &["live-ring"],
     };
     programs.push(("traced", "traced", STACK_SIZE, features));
     Box::leak(programs.into_boxed_slice())
@@ -226,6 +231,10 @@ pub fn judge_for(posts: &[(u16, Vec<u8>)], now_ns: u64, service: &str) -> Result
         return Err("the third request is not the first again, byte for byte".to_owned());
     }
     let allowed = [
+        "netd.lane",
+        "netd.mark",
+        "netd.begin",
+        "netd.dispatch.thread",
         "caller.thread",
         "callee.thread",
         "thread",
@@ -699,6 +708,71 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
             .collect();
         match_truth(&posts, &truth(run.lines())).map_err(|e| format!("part 3: {e}"))?;
         let calls = judge_for(&posts, host_ns(), &service).map_err(|e| format!("part 3: {e}"))?;
+        let mut observed = 0;
+        let marks: std::collections::BTreeSet<_> = run
+            .lines()
+            .iter()
+            .filter_map(|line| {
+                let mut fields = line.split_once("netd: live ")?.1.split_whitespace();
+                Some((
+                    fields.next()?.parse::<i64>().ok()?,
+                    fields.next()?.parse::<i64>().ok()?,
+                    fields.next()?.parse::<i64>().ok()?,
+                ))
+            })
+            .collect();
+        let mut lanes = std::collections::BTreeMap::new();
+        for (_, body) in posts.iter().filter(|p| p.0 == 200) {
+            let spans = otlp::decode::request(body)
+                .map_err(|_| "invalid live body")?
+                .spans;
+            for child in spans.iter().filter(|s| s.name == "netd.request") {
+                let number = |s: &otlp::decode::Span, key: &str| {
+                    s.attributes.iter().find_map(|(k, v)| match v {
+                        otlp::decode::Any::Int(n) if k == key => Some(*n),
+                        _ => None,
+                    })
+                };
+                let lane = number(child, "netd.lane")
+                    .filter(|n| (0..2).contains(n))
+                    .ok_or("invalid netd lane")?;
+                let mark = number(child, "netd.mark").ok_or("missing netd mark")?;
+                let begin = number(child, "netd.begin").ok_or("missing netd begin")?;
+                if !marks.contains(&(lane, mark, begin)) {
+                    return Err(format!(
+                        "no netd producer mark for lane {lane} request {mark} at {begin}"
+                    ));
+                }
+                let thread =
+                    number(child, "netd.dispatch.thread").ok_or("missing dispatch thread")?;
+                if lanes.insert(lane, thread).is_some_and(|old| old != thread)
+                    || lanes
+                        .iter()
+                        .any(|(&other, &value)| other != lane && value == thread)
+                {
+                    return Err("netd lane changed serving thread".into());
+                }
+                if !spans.iter().any(|p| {
+                    p.name == "ipc.serve"
+                        && number(p, "thread") == Some(thread)
+                        && Some(p.span_id) == child.parent
+                        && p.trace_id == child.trace_id
+                        && p.start_unix_ns <= child.start_unix_ns
+                        && child.end_unix_ns <= p.end_unix_ns
+                        && p.attributes.iter().any(|(k, v)| {
+                            k == "process.executable.name"
+                                && matches!(v, otlp::decode::Any::Text(n) if n == "net")
+                        })
+                }) {
+                    return Err("netd request outside its serve".into());
+                }
+                observed += 1;
+            }
+        }
+        if observed == 0 {
+            return Err("collector missed netd.request".into());
+        }
+        println!("otel-live: {observed} netd.request children");
         if calls < MIN_CALLS {
             return Err(format!(
                 "part 3: {calls} calls arrived, at least {MIN_CALLS} were made"
@@ -747,10 +821,10 @@ fn build_all(fault: Fault) -> Result<(Artifacts, PathBuf), String> {
 }
 
 fn build_images(fault: Fault) -> Result<(Artifacts, PathBuf), String> {
+    relibc()?;
     busybox_build()?;
     nano_build()?;
     crate::net_build()?;
-    relibc()?;
     let kernel = build(Variant::Stamps)?;
     let image = build_boot_image(fault.image(), programs(fault), BOOT_PROFILE)?;
     Ok((kernel, image))

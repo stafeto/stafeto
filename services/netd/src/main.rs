@@ -2789,6 +2789,9 @@ impl Driver<'_> {
     }
 
     fn handle_request(&mut self, s: &mut Session<Client, 0>, r: &mut Request<'_>) -> Answer {
+        #[cfg(all(feature = "live-ring", not(feature = "profile")))]
+        let began = rt::time::now();
+        #[cfg(any(not(feature = "live-ring"), feature = "profile"))]
         let began = profile::now();
         let method = r.method();
         self.inst.net.steps_pending = false;
@@ -2852,6 +2855,15 @@ impl Driver<'_> {
         };
         self.after_request();
         trace::point(P_N_REQ_END, u32::from(method));
+        #[cfg(feature = "live-ring")]
+        {
+            // SAFETY: the live image maps the page before starting netd.
+            let page = unsafe { &*(::trace::live::AT as *const ::trace::live::Page) };
+            if let Some(lane) = page.0.get(self.index) {
+                let mark = lane.publish(began, rt::time::now());
+                rt::println!("netd: live {} {mark} {began}", self.index);
+            }
+        }
         profile::call(method, began);
         answer
     }

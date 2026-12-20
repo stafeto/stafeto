@@ -112,6 +112,7 @@ limit-1280 = []
 profile = ["split"]
 timeline = ["profile", "dep:trace"]
 timeline-tail = ["timeline"]
+live-ring = ["dep:trace"]
 steps = ["rt/step-stats"]
 # `instances-2` and `instances-4`: how many stack instances the service has room for in its
 # `.bss` (each takes about 19 MiB); without either, one. The images of the shell and of the
