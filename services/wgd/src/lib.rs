@@ -12,6 +12,10 @@ use rand_chacha::{
 use wg::{Action, Cookies, Key, Message, Peer, Responder, Session, parse};
 use zeroize::Zeroizing;
 
+#[cfg(feature = "boot-peers")]
+mod boot;
+#[cfg(feature = "boot-peers")]
+pub use boot::public_text;
 pub mod nat;
 #[cfg(test)]
 mod tests;
