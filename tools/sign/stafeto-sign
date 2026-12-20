@@ -320,6 +320,7 @@ do_release() {
     else
         rm -rf "$target" "$input" "$base/built-commit"
         xtask release-build "${previous[@]:+${previous[@]}}"
+        STAFETO_LAYERED_ROOT=1 xtask aws-layered-check --stage-disks
         cp -R "$target" "$input"
         echo "$COMMIT" > "$base/built-commit"
     fi

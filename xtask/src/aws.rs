@@ -32,6 +32,9 @@ use std::time::{Duration, Instant};
 
 #[path = "aws_bench.rs"]
 mod bench;
+#[path = "aws_release.rs"]
+mod release_image;
+pub(crate) use release_image::stage_disks;
 
 const PROFILE: &str = "stafeto";
 const REGION: &str = "eu-central-1";
@@ -135,6 +138,7 @@ const EXPIRY_ROLE: &str = "stafeto-expiry";
 const TERMINATE_TARGET: &str = "arn:aws:scheduler:::aws-sdk:ec2:terminateInstances";
 
 const USAGE: &str = "usage: xtask aws check
+       xtask aws release VERSION --session S [--dry-run] [--public]
        xtask aws image [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost [--no-jumbo] [--llq [--zc [--zc-pad]] [--txsum]]] [--profile | --trace] [--ack-reads] [--fast-flush N] [--fast-round-us T] [--fast-stats] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
        xtask aws boot --ami AMI [--type T] [--end TEXT] [--timeout SECONDS] [--serial SECONDS] [--stop] [--try [--lifetime-hours N]] [--no-data-volume | --data-volume-size GIB] [--blank-volume GIB] [--session S]
        xtask aws dump [--session S] [--all]
@@ -142,7 +146,7 @@ const USAGE: &str = "usage: xtask aws check
        xtask aws pair --ami AMI [--count N] [--internet] [--serial SECONDS] [--delay S] [--gap S] [--session S]
        xtask aws bench --stafeto-ami AMI [--linux-ami AMI] [--type T] [--rounds N] [--connections N] [--stagger] [--lifetime-hours N] [--stafeto-port N] [--linux-mtu N] [--stafeto-prep-file F] [--profile | --trace | --trace-half] [--diag] [--session S]
        --trace-half on image and bench captures the fixed-rate phase on port 8080
-       xtask aws clean --session S [--keep-image]
+       xtask aws clean --session S [--keep-image | --override-released]
        xtask aws sweep [--remove]
        (every command but check, clean and sweep stops while an instance of the project is past its `expires`; --clean-stale, before or after the command, removes such instances first)
        (sweep lists every resource tagged project=stafeto; --remove deletes the ones in a journal, a tagged resource in no journal is listed, refused and left for you to remove by hand)";
@@ -255,6 +259,9 @@ fn aws_cmd(args: &[&str]) -> Command {
 /// One `aws` call; the answer's text, trimmed. An error carries the CLI's own
 /// message whole (redacted), so a denied permission reads as it came.
 fn aws(args: &[&str]) -> Result<String, String> {
+    if let Some(answer) = release_image::preview(args) {
+        return answer;
+    }
     let o = aws_cmd(args)
         .output()
         .map_err(|e| format!("aws: {e} (is the AWS CLI installed?)"))?;
@@ -337,6 +344,7 @@ impl Kind {
 }
 
 pub struct Session {
+    version: Option<String>,
     id: String,
     dir: PathBuf,
 }
@@ -364,7 +372,11 @@ impl Session {
         }
         let dir = aws_dir().join(&id);
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        Ok(Session { id, dir })
+        Ok(Session {
+            id,
+            dir,
+            version: None,
+        })
     }
 
     fn ledger(&self) -> PathBuf {
@@ -386,8 +398,12 @@ impl Session {
     }
 
     fn tags(&self, resource: &str) -> String {
+        let version = self
+            .version
+            .as_ref()
+            .map_or_else(String::new, |v| format!(",{{Key=version,Value={v}}}"));
         format!(
-            "ResourceType={resource},Tags=[{{Key=project,Value=stafeto}},{{Key=session,Value={}}}]",
+            "ResourceType={resource},Tags=[{{Key=project,Value=stafeto}},{{Key=session,Value={}}}{version}]",
             self.id
         )
     }
@@ -516,14 +532,23 @@ fn guard_verdict(
 
 /// The guard before any delete, stop or terminate: `guard_verdict` with the tags read from EC2.
 fn guard(kind: Kind, id: &str) -> Result<(), String> {
+    ownership(kind, id)?;
+    release_guard(kind, id)
+}
+
+fn ownership(kind: Kind, id: &str) -> Result<String, String> {
     let journals = all_live();
     if !journals.iter().any(|(_, k, i)| *k == kind && i == id) {
-        return guard_verdict(&journals, kind, id, "", "");
+        return Err(format!(
+            "{} {} is not in any session journal: left alone",
+            kind.name(),
+            redact(id)
+        ));
     }
     let project = tag_of_kind(kind, id, "project")?;
     let session = tag_of_kind(kind, id, "session")?;
     guard_verdict(&journals, kind, id, &project, &session)?;
-    release_guard(kind, id)
+    Ok(session)
 }
 
 /// Why a released image, or a snapshot of one, is left alone: the image carries a `version`
@@ -576,7 +601,11 @@ fn release_guard(kind: Kind, id: &str) -> Result<(), String> {
                 "Images[0].[Public,Tags[?Key=='version']|[0].Value]",
             ])?;
             let f: Vec<&str> = a.split_whitespace().collect();
-            let public = f.first().is_some_and(|p| p.eq_ignore_ascii_case("true"));
+            let public = match f.first().copied() {
+                Some("True" | "true") => true,
+                Some("False" | "false") if f.len() >= 2 => false,
+                _ => return Err("cannot establish image release status".into()),
+            };
             let version = f.get(1).copied().filter(|v| *v != "None").unwrap_or("");
             release_verdict(kind, id, version, public, &[])
         }
@@ -677,10 +706,25 @@ fn exists(kind: Kind, id: &str) -> Result<bool, String> {
 }
 
 fn delete(s: &Session, kind: Kind, id: &str) -> Result<(), String> {
+    delete_checked(s, kind, id, false)
+}
+
+fn delete_checked(
+    s: &Session,
+    kind: Kind,
+    id: &str,
+    override_released: bool,
+) -> Result<(), String> {
     if !exists(kind, id)? {
         return s.note("deleted", kind, id);
     }
-    guard(kind, id)?;
+    if override_released && matches!(kind, Kind::Image | Kind::Snapshot) {
+        if ownership(kind, id)? != s.id {
+            return Err("release override requires the owning session".into());
+        }
+    } else {
+        guard(kind, id)?;
+    }
     match kind {
         Kind::Instance => {
             aws(&["ec2", "terminate-instances", "--instance-ids", id])?;
@@ -803,6 +847,10 @@ fn clean_order(mut live: Vec<(Kind, String)>, keep_image: bool) -> Vec<(Kind, St
 /// Removes what the session made. With `keep_image` the image and its snapshots stay (and stay
 /// in the journal, so a later `clean` without the option removes them).
 fn clean(s: &Session, keep_image: bool) -> Result<(), String> {
+    clean_checked(s, keep_image, false)
+}
+
+fn clean_checked(s: &Session, keep_image: bool, override_released: bool) -> Result<(), String> {
     let mut failed = Vec::new();
     // Volumes the session made whose journal line is missing.
     match adopt_volumes(s) {
@@ -830,7 +878,7 @@ fn clean(s: &Session, keep_image: bool) -> Result<(), String> {
             failed.push(e);
             continue;
         }
-        if let Err(e) = delete(s, kind, &id) {
+        if let Err(e) = delete_checked(s, kind, &id, override_released) {
             eprintln!("clean: {e}");
             instance_left |= kind == Kind::Instance;
             failed.push(e);
@@ -2297,6 +2345,9 @@ fn direct_snapshot(s: &Session, disk: &Path, what: &str) -> Result<String, Strin
         ]
         .map(String::from),
     );
+    if let Some(version) = &s.version {
+        args.push(format!("Key=version,Value={version}"));
+    }
     args.extend(["--query", "SnapshotId"].map(String::from));
     s.note("intent", Kind::Snapshot, what)?;
     let snap = aws_s(&args)?;
@@ -4080,6 +4131,9 @@ fn pair(args: &[String]) -> Result<(), String> {
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
+    if args.first().is_some_and(|a| a == "release") {
+        return release_image::run(&args[1..]);
+    }
     let clean_stale = args.iter().any(|a| a == "--clean-stale");
     let args: Vec<String> = args
         .iter()
@@ -4113,9 +4167,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some("bench") => bench::run(&args[1..]),
         Some("clean") => {
             let id = flag(args, "--session").ok_or("clean needs --session")?;
-            clean(
+            clean_checked(
                 &Session::open(Some(id))?,
                 args.iter().any(|a| a == "--keep-image"),
+                args.iter().any(|a| a == "--override-released"),
             )
         }
         Some("sweep") => sweep(&args[1..]),
@@ -4288,6 +4343,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("stafeto-aws-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let s = Session {
+            version: None,
             id: "1".into(),
             dir: dir.clone(),
         };
@@ -4448,6 +4504,7 @@ mod tests {
     #[test]
     fn one_tag_option_covers_every_resource() {
         let s = Session {
+            version: None,
             id: "7".into(),
             dir: PathBuf::new(),
         };
@@ -4606,7 +4663,7 @@ case "$*" in
  *modify-instance-attribute*)
    if [ -f "$d/modify_fails" ]; then echo "An error occurred (Throttling) when calling the ModifyInstanceAttribute operation" >&2; exit 254; fi ;;
  *'Volumes[].VolumeId'*) cat "$d/tagged_volumes" 2>/dev/null ;;
- *Reservations\[\].Instances\[\].InstanceId*) cat "$d/running_ids" 2>/dev/null ;;
+ *Reservations\[\].Instances\[\].InstanceId*) [ -f "$d/terminated" ] || cat "$d/running_ids" 2>/dev/null ;;
  *list-schedules*) cat "$d/schedule_names" 2>/dev/null ;;
  *describe-placement-groups*GroupName*) echo stafeto-bench-test ;;
  *describe-placement-groups*State*) if [ -f "$d/gone" ]; then echo "An error occurred (InvalidPlacementGroup.Unknown) when calling the DescribePlacementGroups operation" >&2; exit 254; fi; echo available ;;
@@ -5445,6 +5502,93 @@ exit 0
     }
 
     // ---- the expiry (#763) ---------------------------------------------
+
+    #[test]
+    fn release_override_is_scoped_to_the_owning_session() {
+        with_fake(&["image_version", "snapshot_version"], |s, dir| {
+            for (kind, id, action) in [
+                (Kind::Image, "ami-0123456789abcdef0", "ec2 deregister-image"),
+                (
+                    Kind::Snapshot,
+                    "snap-0123456789abcdef0",
+                    "ec2 delete-snapshot",
+                ),
+            ] {
+                s.note("created", kind, id).unwrap();
+                assert!(delete(s, kind, id).is_err());
+                let other = Session {
+                    id: "0".into(),
+                    dir: s.dir.clone(),
+                    version: None,
+                };
+                assert!(delete_checked(&other, kind, id, true).is_err());
+                assert!(!calls(dir).contains(action));
+                delete_checked(s, kind, id, true).unwrap();
+                assert!(calls(dir).contains(action));
+            }
+        });
+    }
+
+    #[test]
+    fn a_lost_driver_leaves_a_timer_and_sweep_can_recover() {
+        with_fake(&[], |s, dir| {
+            let (id, _) = launch_small(s).unwrap();
+            let log = calls(dir);
+            let schedule = log
+                .lines()
+                .find(|l| l.contains("scheduler create-schedule --name"))
+                .unwrap();
+            let expiry = log
+                .split("Key=expires,Value=")
+                .nth(1)
+                .unwrap()
+                .split('}')
+                .next()
+                .unwrap();
+            assert!(!log.contains("delete-schedule"));
+            // The driver disappears here. Exercise both outcomes of the timer.
+            std::fs::write(dir.join("running_ids"), &id).unwrap();
+            std::fs::write(dir.join("schedule_names"), format!("terminate-{id}")).unwrap();
+            assert!(untimed_instances().unwrap().is_empty());
+            assert!(sweep(&[]).is_err());
+            // Advance the fake scheduler independently of the Rust request builder.
+            let fire = |at: u64| {
+                Command::new("python3")
+                    .args([
+                        "-c",
+                        r#"
+import datetime, json, pathlib, sys
+args, now = sys.argv[1].split(), int(sys.argv[2])
+value = lambda k: args[args.index(k)+1]
+assert value('--schedule-expression-timezone') == 'UTC'
+stamp = datetime.datetime.fromisoformat(value('--schedule-expression')[3:-1]+'+00:00')
+target = json.loads(value('--target'))
+assert target['Arn'] == 'arn:aws:scheduler:::aws-sdk:ec2:terminateInstances'
+assert target['RoleArn'].endswith(':role/stafeto-expiry')
+assert json.loads(target['Input'])['InstanceIds'] == [pathlib.Path('running_ids').read_text()]
+if now >= stamp.timestamp():
+    pathlib.Path('terminated').touch()
+"#,
+                        schedule,
+                        &at.to_string(),
+                    ])
+                    .current_dir(dir)
+                    .status()
+                    .unwrap()
+                    .success()
+            };
+            let at = parse_stamp(expiry).unwrap();
+            assert!(fire(at - 1));
+            assert!(!dir.join("terminated").exists());
+            assert!(fire(at));
+            assert!(dir.join("terminated").exists());
+            sweep(&[]).unwrap();
+            assert!(!calls(dir).contains("ec2 terminate-instances"));
+            std::fs::remove_file(dir.join("terminated")).unwrap();
+            sweep(&["--remove".into()]).unwrap();
+            assert!(calls(dir).contains(&format!("ec2 terminate-instances --instance-ids {id}")));
+        });
+    }
 
     #[test]
     fn every_launch_ends_by_itself_at_its_expiry() {
