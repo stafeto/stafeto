@@ -2902,6 +2902,12 @@ impl Bench {
                 )
             };
             let before = g.open_window(profiled)?;
+            if trace && sys == System::F1s && detail_trace() {
+                // The normal post-load dump can retain only the shell's CPU
+                // accounting. Freeze both rings while wrk is still active.
+                g.run
+                    .send(&format!("(sleep {}; posix-net stat) &", secs / 2))?;
+            }
             let mut server = Server::Guest(&mut g.run);
             let mark = server.mark()?;
             let (text, seen) = watched(
@@ -4204,6 +4210,10 @@ fn tools_present(phases: &[String], workloads: &[Workload]) -> Result<(), String
     Ok(())
 }
 
+fn detail_trace() -> bool {
+    std::env::var("STAFETO_STAMPS_DETAIL").as_deref() == Ok("1")
+}
+
 fn prepare(o: &Options) -> Result<Prepared, String> {
     // The key and certificate of the probe CA go into every guest.
     crate::probe_ca::ensure(false)?;
@@ -4225,7 +4235,9 @@ fn prepare(o: &Options) -> Result<Prepared, String> {
         crate::nano_build()?;
         // The kernel of the images of the time stamps has its own (feature `stamps`), and so
         // has the kernel of the measure of what those stamps cost.
-        kernel = build(if o.trace || o.stamps {
+        kernel = build(if o.trace && detail_trace() {
+            Variant::StampsDetail
+        } else if o.trace || o.stamps {
             Variant::Stamps
         } else {
             Variant::Normal

@@ -224,6 +224,47 @@ fn with_caller<T>(
     result
 }
 
+/// Read a fixed prefix through the guest ABI. The reader's own calls append
+/// records beyond the cut; leave space for those when the workload wraps.
+#[cfg(all(feature = "stamps-detail", feature = "el0-half"))]
+pub(super) fn detail_records(
+    first: u64,
+    mut emit: impl FnMut([u64; 2]),
+) -> Result<(), &'static str> {
+    let cut = crate::stamps::read(0, 0, |_, _| {})
+        .ok_or("detail ring")?
+        .head;
+    with_caller(|c| {
+        thread::give_buffer(c.thread, BUFFER as usize).map_err(|_| "detail buffer")?;
+        let stats = c.insert(Object::Resource, Rights::KSTATS)?;
+        // At most 264 reads, each adding one OBJ record.
+        let mut cursor = first.max(cut.saturating_sub(15_800));
+        while cursor < cut {
+            let r = c.call(
+                Call::ObjectInfo.number(),
+                &[stats.0, abi::INFO_STAMPS, cursor],
+            );
+            check(
+                r[0] == 0
+                    && r[1] > 0
+                    && r[1] <= abi::STAMPS_BATCH as u64
+                    && r[2] == cursor + r[1]
+                    && r[4] == 0,
+                "detail: lost INFO_STAMPS batch",
+            )?;
+            for i in 0..r[1].min(cut - cursor) as usize {
+                let offset = i * abi::STAMPS_RECORD;
+                emit([
+                    thread::buffer_word(c.thread, offset),
+                    thread::buffer_word(c.thread, offset + 8),
+                ]);
+            }
+            cursor = r[2];
+        }
+        c.close(stats)
+    })
+}
+
 /// object_info reports what the kernel counts (spec 11, 16): PROCESS_MEMORY
 /// the quota of the caller's process as its account holds it,
 /// PROCESS_HANDLES its table, KERNEL_STATS in x1-x8 the counters of the
@@ -703,8 +744,87 @@ pub fn object_info_stamps_exists_only_in_the_stamps_build(_: &Boot) -> Result<()
     })
 }
 
+#[cfg(feature = "stamps-detail")]
+fn retired_copy() -> Result<(), &'static str> {
+    with_caller(|a| {
+        with_caller(|b| {
+            for c in [a, b] {
+                thread::give_buffer(c.thread, BUFFER as usize).map_err(|_| "detail copy buffer")?;
+            }
+            let sender = thread::index(a.thread);
+            let receiver = thread::index(b.thread);
+            let cpu = arch::cpu::this().index();
+            let first = crate::stamps::read(cpu, 0, |_, _| {})
+                .ok_or("detail ring")?
+                .head;
+            {
+                let _section = crate::obj::lock();
+                // SAFETY: both callers are stopped with distinct mapped buffers.
+                // Retire the receiver under the scheduler lock; keep both
+                // references until after the deferred copy.
+                unsafe {
+                    thread::copy_later(b.thread, a.thread, 64..abi::MESSAGE_MAX);
+                    crate::sched::locked(|k| thread::give_number(b.thread, k.tokens));
+                }
+            }
+            thread::flush_copy();
+            let mut copies = 0;
+            crate::stamps::read(cpu, first, |_, [_, word]| {
+                if abi::Detail::decode((word >> 32) as u8, word as u32)
+                    == Some(abi::Detail::Copy {
+                        sender,
+                        receiver,
+                        bytes: 960,
+                    })
+                {
+                    copies += 1;
+                }
+            });
+            check(
+                thread::try_index(b.thread).is_none() && copies == 1,
+                "detail: retired COPY number",
+            )
+        })
+    })
+}
+
 #[cfg(feature = "stamps")]
 fn stamps_cases(cpus: usize) -> Result<(), &'static str> {
+    #[cfg(feature = "stamps-detail")]
+    retired_copy()?;
+    #[cfg(feature = "stamps-detail")]
+    let capture = (
+        crate::stamps::read(0, 0, |_, _| {})
+            .ok_or("detail ring")?
+            .head,
+        crate::obj::takes(),
+    );
+    // Test-only kind 43 isolates this section in both measurement builds.
+    crate::obj::serving(43);
+    drop(crate::obj::lock());
+    #[cfg(feature = "stamps-detail")]
+    {
+        let (first, before) = capture;
+        let mut records = 0;
+        let mut duration = 0;
+        crate::stamps::read(0, first, |_, [_, word]| {
+            if let Some(abi::Detail::Obj { kind: 43, ticks }) =
+                abi::Detail::decode((word >> 32) as u8, word as u32)
+            {
+                records += 1;
+                duration = u64::from(ticks);
+            }
+        });
+        check(
+            records == 1 && crate::obj::takes().wrapping_sub(before) == 1 && duration > 0,
+            "detail: OBJ count or kind",
+        )?;
+        #[cfg(feature = "measure")]
+        check(
+            duration >= crate::obj::holds_by_kind()[43],
+            "detail: OBJ shorter than hold",
+        )?;
+    }
     for cpu in 0..cpus {
         check(
             crate::stamps::read(cpu, 0, |_, _| {}).is_some(),
@@ -2783,7 +2903,21 @@ pub fn dying_timer_does_not_fire(_: &Boot) -> Result<(), &'static str> {
             let at = timers::deadline(tm).ok_or("the timer is not armed")?;
             c.close(t)?;
             let queued = cleanup::len();
+            #[cfg(feature = "stamps-detail")]
+            let cursor = crate::stamps::read(0, 0, |_, _| {})
+                .ok_or("missing timer ring")?
+                .head;
             timers::fire_at(10, at);
+            #[cfg(feature = "stamps-detail")]
+            {
+                let mut found = 0;
+                crate::stamps::read(0, cursor, |_, w| {
+                    if (w[1] >> 32) as u8 == abi::STAMP_TIMER && w[1] & 1023 == 10 | (1 << 6) {
+                        found += 1;
+                    }
+                });
+                check(found == 1, "detail: dying timer removal")?;
+            }
             let (posted, armed) = (timers::posted(tm), timers::deadline(tm).is_some());
             c.fails(Call::Receive.number(), &[h.0, NO_WAIT], Error::WouldBlock)?;
             cleanup::drain();

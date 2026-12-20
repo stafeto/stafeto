@@ -110,7 +110,10 @@ impl Reader {
                     let mut stamp = Stamp::from_words(*w);
                     // The process of a thread is asked for as the record is read, and kept in
                     // it: the number may belong to another process by the time of the export.
-                    if matches!(stamp.point, abi::STAMP_RUN | abi::STAMP_READY) {
+                    if matches!(
+                        stamp.point,
+                        abi::STAMP_RUN | abi::STAMP_READY | abi::STAMP_SYS_IN | abi::STAMP_SYS_OUT
+                    ) {
                         stamp.serial = serial_of((stamp.key & 0xffff) as u16);
                     }
                     merger.push(stamp);

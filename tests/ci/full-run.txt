@@ -211,6 +211,7 @@ lane 0: kernel tests smp 4
 lane 0: kernel tests EL2
 lane 0: kernel tests 512M icount
 lane 0: kernel tests 512M icount-stamps
+lane 0: kernel tests 512M icount stamps-detail
 lane 0: kernel tests 2G icount
 lane 0: tty
 lane 0: console-lines

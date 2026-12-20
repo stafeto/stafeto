@@ -1055,6 +1055,45 @@ kind`, every kind, the code of a test included) that takes `OBJ` more than once 
 stretch, and a kind from 41 to 55 that holds it more than 3,800 instructions; the test builds with the checks stop at a
 portion of cleanup that took it twice.
 
+## Detail records (`stamps-detail`, #953)
+
+`cargo xtask stamps-detail-probe` runs both halves of each kernel on
+512M under QEMU icount. On base `a9f64aef1`, both passed 330 tests.
+These are observed maxima in instructions for the exercised inputs.
+
+| Path | stamps | stamps-detail | Guard |
+| --- | ---: | ---: | --- |
+| Between polls, zero OBJ takes | 2,806 | 2,809 | stamps + 110 |
+| Between polls, one take | 8,563 | 8,609 | stamps + 154 |
+| MemMap, longest named hold | 3,914 | 3,914 | 4,000 |
+| ThreadCreate, largest hold change | 2,358 | 2,362 | difference at most 16 |
+| Threads, 128 ready threads, one take | 3,194 | 3,243 | 3,200 on stamps; same run + 56 on detail |
+| Timer firing portion | 6,587 | 6,673 | included in B |
+| B | 8,881 | 8,927 | 18,000 |
+| B on four CPUs | 20,881 | 20,927 | 32,000 |
+
+The test compares maxima for each observed take count `k` against the
+same run plus `110 + 44*k`. The samples cover k=0 and k=1. A comparison
+of maxima cannot bound every individual execution. The whole Threads
+portion includes the post-release writer. Its allowance is `44*k + 12`
+with one take. Named holds retain the 16-instruction difference check
+(largest observed difference 4), including the 3,800 cleanup limit.
+Ordinary and stamps-only builds keep their existing guards.
+
+The only extra store permitted under OBJ saves the creation number in
+the spare space of the thread's upcall state before publication. The
+thread remains 1,360 bytes, three per slab page. A pending copy holds
+both threads alive while another CPU can return their live numbers.
+The immutable fields need no change to the retirement path.
+
+SVC entry and final return use existing clock reads. A long operation
+that rewinds the PC to the same SVC keeps the pending number across
+intermediate returns. The cold fault path reads the clock once. Timer
+firing reuses the time at the end of heap work. Deferred copying reads
+the clock before releasing the two thread references. The OBJ writer
+uses one read before taking a ticket and one after unlock. All six
+records have fixed size and require no allocation on these paths.
+
 ## The profile build (`stamps-pc`)
 
 Relative to `stamps`, the sampler adds no section of `OBJ` and no loop. At an entry

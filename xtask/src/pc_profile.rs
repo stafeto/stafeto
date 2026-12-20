@@ -1166,9 +1166,16 @@ fn built_code(tree: &Path) -> Result<Vec<(String, Sections)>, String> {
     // The kernel, the kernel with its tests, and the programs that serve the names of the spans
     // (#952): init in its default table and in that of the network, and the process service.
     // `kcore` and `lib/rt` are linked into them.
-    let builds: [(&str, &str, Option<&str>, &str); 4] = [
+    let builds: [(&str, &str, Option<&str>, &str); 6] = [
         ("normal", "kernel", None, crate::KERNEL_TARGET),
         ("ktest", "kernel", Some("ktest"), crate::KERNEL_TARGET),
+        ("stamps", "kernel", Some("stamps"), crate::KERNEL_TARGET),
+        (
+            "stamps-pc",
+            "kernel",
+            Some("stamps,stamps-pc"),
+            crate::KERNEL_TARGET,
+        ),
         ("init", "init", None, "aarch64-unknown-none"),
         (
             "process service",
@@ -1237,7 +1244,7 @@ pub fn identity(args: &[String]) -> Result<(), String> {
         if differences.is_empty() {
             let bytes: usize = ours[0].1.values().map(Vec::len).sum();
             println!(
-                "pc-identity: the executable sections of the normal and the test kernel, init and the process service match {base_ref} ({bytes} bytes of code in the normal one; {line_words} words differ only as the line of a panic location)"
+                "pc-identity: executable sections of normal, ktest, stamps, stamps-pc, init and the process service match {base_ref} ({bytes} bytes of code in the normal one; {line_words} words differ only as the line of a panic location)"
             );
             Ok(())
         } else {

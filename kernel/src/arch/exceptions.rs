@@ -89,7 +89,31 @@ extern "C" fn handle_user_exception(regs: *mut UserRegs, index: u64) -> ! {
     let syndrome = registers::esr_el1();
     match index {
         VECTOR_EL0_SYNC => match esr::svc_immediate(syndrome) {
-            Some(number) => crate::syscall::dispatch(thread, number),
+            Some(number) => {
+                #[cfg(feature = "stamps-detail")]
+                // A long call can repeat its SVC after an interrupt poll.
+                // SAFETY: this CPU owns the thread from the EL0 entry.
+                if unsafe { (*thread.as_ptr()).stamp_call } != u32::from(number) + 1 {
+                    // SAFETY: this CPU owns the thread from the EL0 entry.
+                    unsafe {
+                        (*thread.as_ptr()).stamp_call = u32::from(number) + 1;
+                    }
+                    crate::stamps::detail(
+                        now,
+                        abi::STAMP_SYS_IN,
+                        u32::from(thread::index(thread)) | (u32::from(number) << 16),
+                    );
+                }
+                #[cfg(feature = "break-detail-sys-out")]
+                let id = thread::index(thread);
+                crate::syscall::dispatch(thread, number);
+                #[cfg(feature = "break-detail-sys-out")]
+                crate::stamps::detail(
+                    crate::arch::timer::now_unordered(),
+                    abi::STAMP_SYS_OUT,
+                    (u32::from(number) << 16) | u32::from(id),
+                );
+            }
             None => user_fault(thread, syndrome),
         },
         // PSTATE masks it now, and ISR_EL1 shows it to sched::resume.
@@ -134,7 +158,22 @@ pub fn fault_enters(mut thread: NonNull<Thread>, syndrome: u64, far: u64) -> boo
 #[inline(never)]
 fn user_fault(thread: NonNull<Thread>, syndrome: u64) {
     let far = registers::far_el1();
-    if fault_enters(thread, syndrome, far) {
+    let entered = fault_enters(thread, syndrome, far);
+    #[cfg(feature = "stamps-detail")]
+    {
+        let class = esr::ec(syndrome);
+        let bits = match class {
+            esr::EC_IABT_LOWER => syndrome & 63,
+            esr::EC_DABT_LOWER => syndrome & 127,
+            _ => 0,
+        };
+        let key = u32::from(thread::index(thread))
+            | (u32::from(class) << 16)
+            | ((bits as u32) << 22)
+            | (u32::from(entered) << 29);
+        crate::stamps::detail(crate::arch::timer::now(), abi::STAMP_FAULT, key);
+    }
+    if entered {
         return;
     }
     if !crate::testpoint::expects_fault() {
