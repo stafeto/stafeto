@@ -1695,6 +1695,25 @@ fn try_http(text: &str) -> String {
     crate::nginx_probe::replaced(&text, "keepalive_timeout 65;", "keepalive_timeout 15;")
 }
 
+/// The lines of `env` that give the worker its round policy and its counters, from the
+/// variables `cargo xtask aws image --fast-flush N --fast-round-us T --fast-stats` set; none by
+/// default, so that the public image carries no knob.
+fn fast_policy_env() -> Vec<String> {
+    let mut lines = Vec::new();
+    for var in ["STAFETO_FAST_FLUSH_EVERY", "STAFETO_FAST_ROUND_US"] {
+        if let Some(value) = std::env::var(var)
+            .ok()
+            .filter(|v| v.parse::<u32>().is_ok_and(|n| n > 0))
+        {
+            lines.push(format!("env {var}={value};\n"));
+        }
+    }
+    if std::env::var("STAFETO_TRY_FAST_STATS").as_deref() == Ok("1") {
+        lines.push("env STAFETO_FAST_STATS=1;\n".to_owned());
+    }
+    lines
+}
+
 /// The settings of nginx-fast on EC2: the package's (one worker, which the stack of the process
 /// gives a whole vCPU: a second worker on a machine of two CPUs costs more in the switch than it
 /// brings) on port 8080.
@@ -1716,6 +1735,9 @@ pub fn try_fast_conf() -> &'static str {
                 "location / { }\n        location = /pin.bin { root /data/www; limit_rate 8k; }",
             );
             conf.push_str("\nenv STAFETO_FAST_STATS=1;\n");
+        }
+        for line in fast_policy_env() {
+            conf.push_str(&line);
         }
         conf
     })

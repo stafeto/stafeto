@@ -265,7 +265,7 @@ fn with_tls(base: &str) -> String {
         let text = crate::nginx_probe::replaced(
             base,
             "worker_shutdown_timeout 5s;\n",
-            "worker_shutdown_timeout 5s;\nenv STAFETO_FAST_STATS;\nenv STAFETO_FAST_WAKES;\nenv STAFETO_FAST_BREAK_NO_POKE;\nenv STAFETO_FAST_BREAK_NO_ROUND_POKE;\n",
+            "worker_shutdown_timeout 5s;\nenv STAFETO_FAST_STATS;\nenv STAFETO_FAST_WAKES;\nenv STAFETO_FAST_BREAK_NO_POKE;\nenv STAFETO_FAST_BREAK_NO_ROUND_POKE;\nenv STAFETO_FAST_FLUSH_EVERY;\nenv STAFETO_FAST_ROUND_US;\nenv STAFETO_FAST_BREAK_ROUND_IGNORED;\n",
         );
         crate::nginx_probe::replaced(
             &text,
@@ -1091,6 +1091,12 @@ fn scenario(
         run.send("export STAFETO_FAST_BREAK_NO_ROUND_POKE=1")?;
         run.expect("# ", DIALOG_STEP)?;
     }
+    // The knobs of the round policy: the host's environment goes to the worker (the settings
+    // name them with `env`).
+    for (name, value) in policy_knobs() {
+        run.send(&format!("export {name}={value}"))?;
+        run.expect("# ", DIALOG_STEP)?;
+    }
     // 1.
     let up = started(run, CONF)?;
     let (master, workers) = master_and_workers(run, "start", true)?;
@@ -1118,6 +1124,20 @@ fn scenario(
     ));
     if kind == Kind::Plain {
         notes.push(format!("3: {}", calls(run, address)?));
+    }
+    let knob = |name: &str| std::env::var(name).ok().and_then(|v| v.parse::<u64>().ok());
+    let (flush_every, round_us) = (
+        knob("STAFETO_FAST_FLUSH_EVERY"),
+        knob("STAFETO_FAST_ROUND_US"),
+    );
+    if flush_every.is_some() || round_us.is_some() {
+        let line = wakes_line_text(run)?;
+        let policy = parse_policy(&line).ok_or_else(|| format!("no counters in {line:?}"))?;
+        check_policy(&policy, flush_every, round_us)?;
+        notes.push(format!(
+            "3: round policy at work: {} early flushes of {} frames, {} capped calls of the kqueue",
+            policy.group_flushes, policy.group_answers, policy.round_capped
+        ));
     }
     if kind != Kind::Steps {
         let (opened, answered) = wide(address, WIDE)?;
@@ -1477,6 +1497,79 @@ pub fn parse_wakes(line: &str) -> Option<Wakes> {
     })
 }
 
+/// The counters of the round policy in the line of the worker (`STAFETO_FAST_FLUSH_EVERY`,
+/// `STAFETO_FAST_ROUND_US`): the groups published inside a round, the frames in them, and the
+/// calls of the kqueue that stopped short for the budget.
+#[derive(Debug, PartialEq, Clone, Copy, Default)]
+pub struct Policy {
+    pub group_flushes: u64,
+    pub group_answers: u64,
+    pub round_capped: u64,
+}
+
+/// The policy counters of a `fast: wakes` line; 0 for a field an older worker does not say.
+pub fn parse_policy(line: &str) -> Option<Policy> {
+    let rest = line.split("fast: wakes ").nth(1)?;
+    let field = |name: &str| -> u64 {
+        rest.split_whitespace()
+            .find_map(|w| w.strip_prefix(name)?.strip_prefix('='))
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    };
+    Some(Policy {
+        group_flushes: field("group_flushes"),
+        group_answers: field("group_answers"),
+        round_capped: field("round_capped"),
+    })
+}
+
+/// The knobs of the round policy that the host passes on to the worker (the environment of the
+/// probe), as (name, value) pairs; the break is a name with the value 1.
+pub fn policy_knobs() -> Vec<(&'static str, String)> {
+    [
+        "STAFETO_FAST_FLUSH_EVERY",
+        "STAFETO_FAST_ROUND_US",
+        "STAFETO_FAST_BREAK_ROUND_IGNORED",
+    ]
+    .into_iter()
+    .filter_map(|name| Some((name, std::env::var(name).ok()?)))
+    .collect()
+}
+
+/// With a knob set in the environment of the probe, the worker's counters must show it at work
+/// after the load of step 3: every group of the early flush holds exactly the knob's frames, and
+/// a budget of the round has capped some call of the kqueue. A knob read and ignored (the break
+/// `STAFETO_FAST_BREAK_ROUND_IGNORED`) shows none and fails here.
+pub fn check_policy(
+    policy: &Policy,
+    flush_every: Option<u64>,
+    round_us: Option<u64>,
+) -> Result<(), String> {
+    if let Some(every) = flush_every.filter(|e| *e > 0) {
+        if policy.group_flushes == 0 {
+            return Err(format!(
+                "STAFETO_FAST_FLUSH_EVERY={every} and no early flush of the worker (group_flushes=0): the knob is read and not used"
+            ));
+        }
+        if policy.group_answers != policy.group_flushes * every {
+            return Err(format!(
+                "STAFETO_FAST_FLUSH_EVERY={every}: {} groups hold {} frames, wanted {}",
+                policy.group_flushes,
+                policy.group_answers,
+                policy.group_flushes * every
+            ));
+        }
+    }
+    if let Some(us) = round_us.filter(|u| *u > 0) {
+        if policy.round_capped == 0 {
+            return Err(format!(
+                "STAFETO_FAST_ROUND_US={us} and no call of the kqueue was capped (round_capped=0): the knob is read and not used"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// What the worker did during the paused requests (the change of the counters
 /// over step 5 alone). A sleep that ended by the deadline with a frame already
 /// in the ring may be a lost wake-up or a notification still on its way (the
@@ -1534,14 +1627,18 @@ pub fn check_wakes(w: &Wakes) -> Result<(), String> {
 
 /// The next line `fast: wakes` the worker says (every second).
 fn wakes_line(run: &mut qemu::Run) -> Result<Wakes, String> {
+    let line = wakes_line_text(run)?;
+    parse_wakes(&line).ok_or_else(|| format!("no counters in {line:?}"))
+}
+
+fn wakes_line_text(run: &mut qemu::Run) -> Result<String, String> {
     run.send("echo wakes-mark")?;
     run.expect("wakes-mark", DIALOG_STEP)?;
-    let line = run.expect_line(
+    run.expect_line(
         "the counters of the sleeps",
         |l| l.contains("fast: wakes "),
         Duration::from_secs(8),
-    )?;
-    parse_wakes(&line).ok_or_else(|| format!("no counters in {line:?}"))
+    )
 }
 
 /// `wrk -t2 -c200 -d<seconds>s URL` run on the Mac.
@@ -1743,6 +1840,65 @@ mod tests {
         let e = check_wakes(&lost).unwrap_err();
         assert!(!e.contains(crate::ci::TIMING_MARK));
         assert!(e.contains("the interrupt did not wake the loop"));
+    }
+
+    #[test]
+    fn the_round_policy_counters_are_read_and_judged() {
+        let line = "fast: wakes sleeps=1000 bell=980 deadline=15 other=5 deadline_found=10 poked=1000 rounds=4000 round_points=4000 group_flushes=300 group_answers=1200 round_capped=7";
+        let p = parse_policy(line).unwrap();
+        assert_eq!(
+            p,
+            Policy {
+                group_flushes: 300,
+                group_answers: 1200,
+                round_capped: 7
+            }
+        );
+        // The older line parses as zeros, and the knobs off ask nothing.
+        let old = parse_policy("fast: wakes sleeps=1 rounds=2").unwrap();
+        assert_eq!(old, Policy::default());
+        assert!(check_policy(&old, None, None).is_ok());
+        assert!(check_policy(&old, Some(0), Some(0)).is_ok());
+        assert!(check_policy(&p, Some(4), Some(100)).is_ok());
+        // The knob read and ignored: nothing was flushed early, nothing was capped.
+        assert!(
+            check_policy(&old, Some(4), None)
+                .unwrap_err()
+                .contains("read and not used")
+        );
+        assert!(
+            check_policy(&old, None, Some(100))
+                .unwrap_err()
+                .contains("read and not used")
+        );
+        // A group of the wrong size.
+        let wrong = Policy {
+            group_answers: 1000,
+            ..p
+        };
+        assert!(
+            check_policy(&wrong, Some(4), None)
+                .unwrap_err()
+                .contains("hold 1000 frames")
+        );
+    }
+
+    #[test]
+    fn the_glue_says_the_policy_counters_and_reads_the_knobs() {
+        let glue =
+            std::fs::read_to_string(crate::root().join("ports/f-stack/ff_stafeto_glue.c")).unwrap();
+        for text in [
+            "STAFETO_FAST_FLUSH_EVERY",
+            "STAFETO_FAST_ROUND_US",
+            "STAFETO_FAST_BREAK_ROUND_IGNORED",
+            "group_flushes=%llu",
+            "group_answers=%llu",
+            "round_capped=%llu",
+        ] {
+            assert!(glue.contains(text), "{text}");
+        }
+        assert!(switch_conf().contains("env STAFETO_FAST_FLUSH_EVERY;"));
+        assert!(switch_conf().contains("env STAFETO_FAST_ROUND_US;"));
     }
 
     #[test]
