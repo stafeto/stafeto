@@ -1560,12 +1560,12 @@ pub fn check_policy(
             ));
         }
     }
-    if let Some(us) = round_us.filter(|u| *u > 0) {
-        if policy.round_capped == 0 {
-            return Err(format!(
-                "STAFETO_FAST_ROUND_US={us} and no call of the kqueue was capped (round_capped=0): the knob is read and not used"
-            ));
-        }
+    if let Some(us) = round_us.filter(|u| *u > 0)
+        && policy.round_capped == 0
+    {
+        return Err(format!(
+            "STAFETO_FAST_ROUND_US={us} and no call of the kqueue was capped (round_capped=0): the knob is read and not used"
+        ));
     }
     Ok(())
 }
