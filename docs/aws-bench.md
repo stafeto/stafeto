@@ -24,6 +24,56 @@ Check afterwards, as always: `cargo xtask aws sweep` lists nothing of the projec
 
 `cargo xtask aws image --profile` builds a private image of the profile of the program counter: the kernel with the feature `stamps-pc`, everything of the `--cost` image, and the capture program (`tests/pc-capture`) in the table where the power button's service stands. The program waits until the samples taken rise above 600 a second for 8 s or more and then fall below 100 a second (the first ceiling of the plan, followed by the ceiling of the Linux server), stops the rings of the kernel, folds the samples by CPU, process, thread and address, and writes the fold to the console between `STAFETO-BEGIN profile.pcf` and `STAFETO-END profile.pcf` (gzip of stored blocks, base64, 60 characters a line), three times, 30 s apart, because the console keeps its last 64 KiB. The record is at most 40 KiB before the gzip: when the fold is longer, the addresses are cut to 16, 64, 256 bytes and so on (`shift` in the record), and the report says so. The image has no power service, so use it only with `bench` and `--try`, never as a public image. `bench --profile` polls the console of the stafeto server every 15 s for the record, and at the end runs the profile of it: the flat profile of each image (the worker, `netd` and so on) from the unstripped files of the programs (`target/aarch64-unknown-none/release/<package>`, `target/libc-so/programs/nginx-fast`), written to `profile.txt` next to `bench.md`. The serial of the process of each record of init comes from init's report (`init: cost pcserial <program> <serial>`); the POSIX processes have no serial there, and the report reads them as `nginx-fast`. The profile of the code in the shared libraries of a POSIX process is `unresolved` (the files of the libraries are not read). The sampler costs time: the runs of a session with `--profile` stay out of the medians. Build the programs and the image with `aws image --profile` and run `bench --profile` from the same tree before building anything else, since the unstripped file of a program is the one of the last build.
 
+## Fixed-rate tail capture (#953)
+
+For the coordinator: use a fresh private layered-root `aws image --cost
+--trace-half` and `aws bench --trace-half --stafeto-ami AMI --type c6g.medium
+--stafeto-port 8080 --path /mime.types --connections 64 --linux-mtu 9001
+--stafeto-prep-file prep-fast-layer-1w.sh`. Keep one worker, one CPU and
+identical bytes. Keep offload and sendfile settings fixed. Run five fresh
+sessions per configuration, interleaving the candidate and baseline.
+Keep instrumented runs separate from uninstrumented performance medians.
+Each capture session runs one pair. Compare `raw_p99_us` in
+`records/half-{stafeto,linux}.txt` against the scheduled p99, lag and
+gaps. Check generator health and allowances independently. Discard runs
+with errors, throttling or an unstable offered rate.
+
+After a 1,024-request burst and two seconds idle, the client offers
+36,700 requests/s for 15 seconds to stafeto, then the same load to Linux.
+The switch anchors the cut 12 seconds after detecting the burst. The
+reader must arm within one second. The retained switch suffix must contain
+at least 32 HTTP arrivals within 30% of target rate through the cut and
+20 complete pairs. This tolerance allows short-window burstiness and
+rejects the previous ceiling. Inspect `tail.txt`, `trace.pftrace` and
+`records/timeline.tl`. Replay with `cargo xtask net-trace tail FILE.tl
+[-o OUT.pftrace] [--worker ID] [--datafs ID]`. Use verified kernel RUN
+thread numbers for this boot; otherwise leave the numeric tracks intact.
+
+The table ranks the slowest ceil(1%) of complete server intervals. The
+client has no common packet key or calibrated clock. RX is the switch
+consumer routing decision and TX is the first successful data submission
+with a matching TCP acknowledgment. This excludes NIC completion and
+client time. Assume one client IP, IPv4, one request per segment and
+HTTP/1 without pipelining. Match client port and low 16 bits of request
+end sequence; repeated pending keys are ambiguous. Segmentation, loss,
+key reuse and incomplete boundary requests can bias the sample. Report
+the counts and compare many cuts before drawing conclusions.
+
+Each highlighted interval includes concurrent work. Switch time requires
+the RUN thread at pass entry. Worker and datafs totals are scheduled
+residency including unmarked kernel work. IRQ gaps and WFI use explicit
+markers. Timer means WFI followed by the virtual timer interrupt. Budget
+labels identify sampled passes with an overrun or depletion; exact
+replenishment stalls and worker round boundaries remain unobserved.
+These are correlations. Confirm each hypothesis by changing one setting
+and repeating the paired measurements.
+
+`cargo xtask trace-tail` uses the same arming path with a synthetic
+200/s QEMU writer. Replay `target/tail.tl` with `--probe`. The injected
+request must rank in the slowest group with at least 1 ms on the switch.
+The `xtask` features `break-tail-budget`, `break-tail-timer` and
+`break-tail-switch` exercise the synthetic attribution tests.
+
 ## Server timeline
 
 Pair `cargo xtask aws image --trace` with `cargo xtask aws bench --trace --stafeto-ami AMI`. Use a separate session from `--profile` and `--diag`. The layered-root image gives the power service's table slot to the level-2 reader. It uses the kernel's binary `stamps` feature. The program streams cover the ENA switch and network stack steps. nginx worker interiors remain outside this capture.

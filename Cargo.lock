@@ -969,6 +969,7 @@ dependencies = [
  "abi",
  "pcfold",
  "proto-init",
+ "proto-wire",
  "rt",
  "sha2",
  "trace",

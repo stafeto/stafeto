@@ -93,6 +93,16 @@ mod probe {
             return;
         };
         let flags = split_pack::flags(split_pack::preempts(pre, after), total != drops, low, gone);
+        #[cfg(feature = "timeline-tail")]
+        {
+            // Zero marks a successful sample with no budget flags.
+            crate::timeline::point(
+                0,
+                rt::time::now(),
+                ::trace::timeline::BUDGET,
+                u32::from(total != drops) | u32::from(low) << 1 | u32::from(gone) << 2,
+            );
+        }
         PEAK.fetch_max(split_pack::pack(wall, cpu, flags), Relaxed);
         VALID.fetch_add(1, Relaxed);
     }
@@ -517,6 +527,8 @@ pub fn start(
 }
 
 extern "C" fn run(_: u64) -> ! {
+    #[cfg(feature = "timeline")]
+    crate::timeline::role(0);
     // SAFETY: `start` wrote the slot before this thread was made, and this is its only user.
     let switch = unsafe { (*SLOT.0.get()).assume_init_mut() };
     // A first step: the pair may be up already.

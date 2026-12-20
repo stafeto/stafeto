@@ -904,6 +904,10 @@ impl DriverSlots {
 /// The first steps of the instance and its loop, on its thread (`instance::start`).
 fn instance_entry(launch: &mut instance::Launch<'_, Driver<'_>>) -> u64 {
     let driver = &mut *launch.driver;
+    #[cfg(feature = "timeline")]
+    if driver.index + 1 < ::trace::timeline::STREAMS {
+        timeline::role(driver.index + 1);
+    }
     #[cfg(any(feature = "probe", feature = "profile"))]
     {
         driver.own = sys::self_thread().ok();

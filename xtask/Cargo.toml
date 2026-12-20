@@ -13,6 +13,11 @@ publish = false
 [features]
 break-stamps-merge = []
 break-stamps-split = []
+break-tail-budget = []
+break-tail-open = []
+break-tail-short = []
+break-tail-timer = []
+break-tail-switch = []
 
 [dependencies]
 frame-load = { path = "../tests/frame-load" }

@@ -25,6 +25,8 @@
 use crate::constants::*;
 use crate::process::{ask, ask_loader, client, load_errno, request, start_errno};
 use core::cell::UnsafeCell;
+#[cfg(feature = "fork-observe")]
+use core::sync::atomic::AtomicUsize;
 use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use proto_loader::{Fork, Method, REGIONS_MAX, Region, TRANSFER_SIZE};
 use proto_wire::{Status, Writer};
@@ -726,6 +728,25 @@ pub fn fork_held(window: Option<fn()>) -> Result<i32, i32> {
 
 /// The step of the clone of the sessions the parent has reached.
 static SUB: AtomicU32 = AtomicU32::new(0);
+#[cfg(feature = "fork-observe")]
+static OBSERVE: AtomicUsize = AtomicUsize::new(0);
+
+/// The probe installs a lock-free callback before starting its workers.
+#[cfg(feature = "fork-observe")]
+pub fn observe_fork(hook: extern "C" fn(u32, u32)) {
+    OBSERVE.store(hook as usize, Ordering::Release);
+}
+
+/// Reports a stage of the fork to the probe's callback, when it set one.
+#[cfg(feature = "fork-observe")]
+pub fn progress(slot: u32, value: u32) {
+    let hook = OBSERVE.load(Ordering::Acquire);
+    if hook != 0 {
+        // SAFETY: observe_fork stores a callback in the running image.
+        let hook: extern "C" fn(u32, u32) = unsafe { core::mem::transmute(hook) };
+        hook(slot, value);
+    }
+}
 
 fn sub(n: u32) {
     SUB.store(n, Ordering::Relaxed);

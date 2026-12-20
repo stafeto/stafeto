@@ -210,6 +210,7 @@ pub fn aws_netd_conf() -> &'static [u8] {
                 ("STAFETO_ZC", "zc 1\n"),
                 ("STAFETO_TXSUM", "txsum 1\n"),
                 ("STAFETO_ZC_PAD", "zcpad 1\n"),
+                ("STAFETO_PAIR_BELLS", "pairbells 1\n"),
             ] {
                 if on(name) {
                     text.extend_from_slice(row.as_bytes());

@@ -890,6 +890,56 @@ pub fn capture() -> Result<(), String> {
     Ok(())
 }
 
+pub fn tail() -> Result<(), String> {
+    const READER: &[&str] = if cfg!(feature = "break-tail-short") {
+        &["break-tail-short"]
+    } else {
+        &["tail-probe"]
+    };
+    const PROGRAMS: [ImageProgram; 4] = [
+        (
+            "init",
+            "init",
+            INIT_STACK_SIZE,
+            &["table-pc-probe", "timeline"],
+        ),
+        ("uart", "uart", UART_STACK_SIZE, &[]),
+        ("tl-load", "pc-capture", SVC_STACK_SIZE, &["tail-probe"]),
+        ("pc-probe", "pc-capture", SVC_STACK_SIZE, READER),
+    ];
+    let kernel = build(Variant::Stamps)?;
+    let image = build_boot_image("boot-trace-tail.img", &PROGRAMS, BOOT_PROFILE)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
+    let waited = run.expect_seen("timeline done", Duration::from_secs(60));
+    let text = run.stop().lines.join("\n");
+    std::fs::write(target_dir().join("trace-tail.log"), &text).map_err(|e| e.to_string())?;
+    waited?;
+    let raw = crate::aws::records(&text)
+        .remove("timeline.tl")
+        .ok_or("missing timeline")?;
+    std::fs::write(target_dir().join("tail.tl"), &raw).map_err(|e| e.to_string())?;
+    let (report, file) =
+        crate::net_trace::perfetto::tail::analyse(&raw, trace::timeline::PROBE_RATE, &[])?;
+    println!("{report}");
+    if !report
+        .lines()
+        .skip_while(|l| !l.starts_with("share "))
+        .nth(1)
+        .is_some_and(|l| l.ends_with("switch pass"))
+    {
+        return Err("forced long switch pass did not lead the tail".into());
+    }
+    if !file
+        .windows(b"tl-load thread ".len())
+        .any(|w| w == b"tl-load thread ")
+    {
+        return Err("missing paced producer thread descriptor".into());
+    }
+    std::fs::write(target_dir().join("tail.pftrace"), file).map_err(|e| e.to_string())
+}
+
 /// The writer and reader run in separate address spaces at level two.
 pub fn timeline() -> Result<(), String> {
     crate::net_probe::timeline_virtio()?;

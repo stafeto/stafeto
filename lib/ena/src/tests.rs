@@ -1713,6 +1713,52 @@ mod llq {
         assert_eq!(r.model.violations(), Vec::<String>::new());
     }
 
+    #[test]
+    fn late_llq_store_cannot_use_an_earlier_rx_barrier() {
+        let mut r = rig();
+        let mut io = r.up();
+        assert!(io.rx_give(0));
+        assert!(io.rx_bell());
+        r.fill_frame(256, &frame(3, 300));
+        assert!(io.tx_submit(256, 300));
+        io.publish_without_barrier_for_test();
+        assert_eq!(
+            r.model.violations(),
+            ["LLQ store after the last write barrier"]
+        );
+    }
+
+    #[test]
+    fn paired_bells_publish_both_tails_with_one_barrier() {
+        let mut r = rig();
+        let mut io = r.up();
+        for i in 0..1200u16 {
+            let rx = i % 4 == 1 || i % 4 == 3;
+            let tx = i % 4 >= 2;
+            let f = frame(i as u8, 300);
+            if rx {
+                assert!(io.rx_give(0));
+            }
+            if tx {
+                r.fill_frame(256, &f);
+                assert!(io.tx_submit(256, 300));
+            }
+            let before = r.model.0.borrow().barriers;
+            assert_eq!(io.paired_bells(), (rx, tx));
+            assert_eq!(io.paired_bells(), (false, false));
+            assert_eq!(r.model.0.borrow().barriers - before, u64::from(rx || tx));
+            if rx {
+                assert!(r.model.inject(&f));
+                assert_eq!(io.rx_pop().unwrap().unwrap().len, 300);
+            }
+            if tx {
+                assert_eq!(io.tx_reclaim(1, |n| assert_eq!(n, 256)), Ok(1));
+                assert_eq!(r.model.sent_frames().last(), Some(&f));
+            }
+        }
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
     /// A device that caches the meta descriptor gets one when the offsets change and not for a
     /// frame like the one before it.
     #[test]
