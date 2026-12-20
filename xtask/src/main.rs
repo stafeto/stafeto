@@ -1978,6 +1978,7 @@ enum Variant {
     /// `cargo xtask net-trace` and the measures with it use it; no other
     /// run and no ci image does.
     Stamps,
+    StampsDetail,
     /// The kernel tests of the icount build with the time stamps in, and
     /// the second image of them (`kernel-test 512M icount-stamps`).
     TestIcountStamps,
@@ -2235,7 +2236,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 105] = [
+    const ALL: [Variant; 106] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2243,6 +2244,7 @@ impl Variant {
         Variant::TestIcount,
         Variant::TestIcountEl0,
         Variant::Stamps,
+        Variant::StampsDetail,
         Variant::TestIcountStamps,
         Variant::TestIcountStampsEl0,
         Variant::TestDetail,
@@ -2356,6 +2358,7 @@ impl Variant {
             Variant::TraceEl0 => Some("trace-test,el0-half"),
             Variant::TestIcountEl0 => Some("icount,el0-half"),
             Variant::Stamps => Some("stamps"),
+            Variant::StampsDetail => Some("stamps-detail"),
             Variant::TestIcountStamps => Some("icount,stamps"),
             Variant::TestIcountStampsEl0 => Some("icount,stamps,el0-half"),
             Variant::TestDetail => Some("icount,stamps-detail"),
@@ -2490,6 +2493,7 @@ impl Variant {
             Variant::TraceEl0 => "stafeto-trace-el0",
             Variant::TestIcountEl0 => "stafeto-ktest-icount-el0",
             Variant::Stamps => "stafeto-stamps",
+            Variant::StampsDetail => "stafeto-stamps-detail",
             Variant::TestIcountStamps => "stafeto-ktest-icount-stamps",
             Variant::TestIcountStampsEl0 => "stafeto-ktest-icount-stamps-el0",
             Variant::TestDetail => "stafeto-ktest-icount-detail",
@@ -2860,7 +2864,9 @@ commands:
   pc-capture   the capture program of the profile (aws bench --profile) on QEMU: the record of the fold goes out on the console in the framing aws bench reads and must read back with the hot function on top
   pc-profile   the sampler of the program counter (kernel feature stamps-pc) on QEMU: a program spins in two functions, and the profile must put the hot one on top
   pc-breaks    the same probe and the host tests on a sampler with a wrong address, a fixed period and a catch-up burst: each must fail
-  pc-identity [BASE] the kernel built without stamps-pc, and init and the process service without trace, have the executable bytes of BASE (default origin/main)
+  stamps-detail-probe  compare stamped holds and verify detail records in the EL0 tests
+  detail-breaks  check the six deliberate detail failures
+  pc-identity [BASE] compare normal, ktest, stamps, stamps-pc, init and process service executable sections with BASE (default origin/main)
   pc-identity-break a kernel with a deliberate difference in code is told apart from the plain one
   console-lines six writers print lines of four lengths at once, one stopping after its first piece: each line comes to the console once and whole
   entropy [--hvf] run the probe of the entropy device's driver in QEMU
@@ -3581,6 +3587,8 @@ fn main() {
         Some("pc-breaks") => pc_profile::breaks(),
         Some("pc-identity") => pc_profile::identity(&args[1..]),
         Some("pc-identity-break") => pc_profile::identity_break(),
+        Some("stamps-detail-probe") => detail_holds(&qemu::VIRT),
+        Some("detail-breaks") => detail_breaks(),
         Some("tty-vz") => tty_probe(true),
         Some("entropy") => match args.get(1).map(String::as_str) {
             None => entropy::probe(&qemu::VIRT),
@@ -4734,6 +4742,11 @@ fn build_kernel(variant: Variant) -> Result<Artifacts, String> {
         (None, true) => cmd.args(["--features", "teardown-trace"]),
         (None, false) => &mut cmd,
     };
+    if matches!(variant, Variant::TestDetail | Variant::TestDetailEl0)
+        && let Some(feature) = DETAIL_BREAK.get()
+    {
+        cmd.args(["--features", feature]);
+    }
     let target = target_dir();
     // Every variant writes the same cargo output path; a copy next to each image
     // keeps the symbols that match it.
@@ -14908,14 +14921,58 @@ fn stack_overflow_report() -> Result<(), String> {
 /// of tests that passed. The boot report names `m`'s PSCI conduit, as
 /// the kernel took it from the device tree (on VIRT_EL2 SMC).
 fn kernel_tests(m: &qemu::Machine, variant: Variant) -> Result<usize, String> {
-    measured_tests(m, variant, &mut [0; 64])
+    measured_tests(m, variant, &mut [0; 64], &mut DetailBaseline::default())
+}
+
+#[derive(Default)]
+struct DetailBaseline {
+    ready: u64,
+    stretches: Vec<(u64, u64)>,
+}
+
+static DETAIL_BREAK: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn detail_breaks() -> Result<(), String> {
+    for (feature, reason) in [
+        ("sys-out", "receive closed before wake"),
+        ("last-run", "repeated RUN"),
+        ("obj-inside", "OBJ hold difference above 16"),
+        ("tick", "tick regressed"),
+        ("slow-writer", "past its guard"),
+    ] {
+        let out = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
+            .args(["stamps-detail-probe", feature])
+            .output()
+            .map_err(|e| e.to_string())?;
+        let error = String::from_utf8_lossy(&out.stderr);
+        if out.status.success()
+            || !error.contains(reason)
+            || (feature == "slow-writer" && !error.contains("threads_ready="))
+        {
+            return Err(format!(
+                "break-detail-{feature}: expected {reason}, got {error}"
+            ));
+        }
+        println!(
+            "break-detail-{feature}: {}",
+            error.lines().last().unwrap_or_default()
+        );
+    }
+    pc_profile::identity_break()
 }
 
 fn detail_holds(m: &qemu::Machine) -> Result<(), String> {
+    let mut args = std::env::args().skip(1);
+    if args.next().as_deref() == Some("stamps-detail-probe")
+        && let Some(feature) = args.next()
+    {
+        DETAIL_BREAK.get_or_init(|| format!("break-detail-{feature}"));
+    }
     let mut base = [0; 64];
     let mut detail = [0; 64];
-    measured_tests(m, Variant::TestIcountStamps, &mut base)?;
-    let result = measured_tests(m, Variant::TestDetail, &mut detail);
+    let mut baseline = DetailBaseline::default();
+    measured_tests(m, Variant::TestIcountStamps, &mut base, &mut baseline)?;
+    let result = measured_tests(m, Variant::TestDetail, &mut detail, &mut baseline);
     if detail.iter().all(|&v| v == 0) {
         return result.map(drop);
     }
@@ -14923,7 +14980,7 @@ fn detail_holds(m: &qemu::Machine) -> Result<(), String> {
     let mut maximum = 0;
     for (kind, (a, b)) in base.into_iter().zip(detail).enumerate() {
         maximum = maximum.max(a.abs_diff(b));
-        if a.abs_diff(b) > 16 {
+        if (a == 0) != (b == 0) || a.abs_diff(b) > 16 {
             errors.push(format!("{}: {a} -> {b}", obj_kind_name(kind)));
         }
     }
@@ -14942,6 +14999,7 @@ fn measured_tests(
     m: &qemu::Machine,
     variant: Variant,
     holds: &mut [u64; 64],
+    baseline: &mut DetailBaseline,
 ) -> Result<usize, String> {
     let icount = matches!(
         variant,
@@ -15030,17 +15088,31 @@ fn measured_tests(
             .iter()
             .find(|(what, ..)| *what == "teardown portions")
             .ok_or("no teardown portions measured")?;
-        let room = guard_margin(
-            "teardown portions",
-            rows,
-            ticks,
-            "threads_ready",
-            THREADS_READY_MAX,
-        )?;
-        println!(
-            "threads_ready margin on {}: {room} of THREADS_READY_MAX {THREADS_READY_MAX}",
-            m.name
-        );
+        // One OBJ take in this cleanup portion (spec 16.5).
+        let limit = if matches!(variant, Variant::TestDetail) {
+            baseline.ready + 44 + 12
+        } else {
+            THREADS_READY_MAX
+        };
+        let room = guard_margin("teardown portions", rows, ticks, "threads_ready", limit)?;
+        if matches!(variant, Variant::TestIcountStamps) {
+            baseline.ready = limit - room;
+            baseline.stretches = stretches_by_takes(&lines)?;
+        }
+        if matches!(variant, Variant::TestDetail) {
+            let current = stretches_by_takes(&lines)?;
+            if current.len() != baseline.stretches.len() {
+                return Err("detail: different OBJ take counts".into());
+            }
+            for ((k, c), &(takes, before)) in current.into_iter().zip(&baseline.stretches) {
+                if k != takes || c > before + 110 + 44 * k {
+                    return Err(format!(
+                        "detail: stretch k={k} ticks={c}, baseline k={takes} ticks={before}"
+                    ));
+                }
+            }
+        }
+        println!("threads_ready margin on {}: {room} of {limit}", m.name);
         if let Some(hint) = guard_lower_hint(
             "THREADS_READY_MAX",
             room,

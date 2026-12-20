@@ -36,7 +36,7 @@ The "trace rings" in both issues are kernel `stamps` rings. The `trace` image op
 | Image | Kernel features and coverage | `cargo xtask net-trace run` | `cargo xtask aws bench` |
 | --- | --- | --- | --- |
 | Timing | `stamps`: today's seven points | `--perfetto` | `--trace` |
-| Detail | `stamps,stamps-detail`: add syscall, IPC, interrupt end and thread lifetime | `--perfetto=detail` | Separate detail image for focused probes |
+| Detail | `stamps,stamps-detail`: syscall, fault, timer, deferred copy and OBJ | `stamps-detail-probe` | Separate detail image for focused probes |
 | Profile | `stamps,stamps-pc`: add the independent PC sampler | `--profile` | `--profile` |
 
 Compile out entire call sites including argument evaluation, per-thread state, sampler deadlines, mapping descriptors and registration hooks in plain builds. Gate dependencies, init entries and image contents at build time too. Check feature unification and use the section comparison below as the release gate.
@@ -63,7 +63,7 @@ Today `Ring::freeze` permanently clears each write mask. A level-2 thread can st
 - **Event:** following the [switch-stamps pattern](../../services/netd/src/switch.rs#L609-L681), the switch records the end of the first qualifying pass and writes a single current counter value to the gate and kernel. Preserve the pass endpoints in the trigger metadata too. Use a control-only call with no batch copy. Keep the earlier stop if the deadline already won. Discard records at or past the selected tick during decode to cover publication skew. Flag a failed control call.
 - **Re-arm:** after load and drain, save each source's end cursor, set both stops to running and start a fresh epoch. Keep boot-time rings and take one snapshot per bench phase. Disable competing legacy dumps.
 
-At the measured 16,500 nginx-fast responses/s, 18-25 kernel entries per response suggest 55-75 detail records per response. That is about 0.9-1.24 million/s. Dividing 8,192 by that rate gives 6.6-9.0 ms, or 110-150 responses. The longest observed pass (171 us) takes 2-3% of this tail. Keep the size in one constant and revisit it after 953.A measures records per response.
+Measure the overlap between switch TX and the retained kernel history before estimating records per response. A cut after the client stops can retain only the final accounting work.
 
 ### Services and programs
 
@@ -109,6 +109,52 @@ Decision: `2026-12-20-stamps-detail-decision.md`, amended December 20, kernel sp
 Free bits are zero. Preserve `last_run` and monotonic time. Omit addresses, registers, message data and handles. No B1 instructions inside OBJ. Store the start on this CPU before acquisition. Follow `unlock_held` with a compiler fence and a separate writer. On multiple CPUs subtract ticket wait by moving the start forward to the latest observed release by another CPU in this interval. Incomplete history limits that estimate. Display saturated durations as lower bounds. Pair calls across CPUs by live thread and number; discard on gaps, reuse and conflicting entry.
 
 Compare same-base icount maxima per kind with a tolerance of 16 instructions. Keep the 4,000 hold, 3,800 cleanup and existing B limits. The extra instruction budget between polls is 110 plus 44 per acquisition. Check executable sections of normal, ktest, stamps and stamps-pc builds against the base. Measure the retained window at load and revisit sizes below 5 ms.
+
+### Checking B1
+
+Run `cargo xtask stamps-detail-probe` for the same-run comparison and
+`cargo xtask detail-breaks` for the controls. The EL0 tests read the
+history through `object_info(INFO_STAMPS)` with `KSTATS` on one CPU.
+The stress case retains the last 15,800 records to leave room for the
+reader's own calls. An initial unmatched return can precede the left
+edge of the capture. The test completion trap ends at the cut. Thread
+and process exit can lose a pending call. A direct handoff may lack
+READY, so the receive test requires a sender entry and the subsequent
+receiver RUN before the receive return.
+
+The early-return control failed that receive test. Resetting `last_run`
+repeated RUN for the null call. A stale exit timestamp broke ordering.
+Moving the writer inside MemMap raised the hold from 3,914 to 3,957.
+Adding 64 instructions after release raised `threads_ready` to 3,307
+against 3,250. The text control changed 192,524 executable bytes to
+192,664. See the [path inventory](../non-preemptible-paths.md) for the
+same-run limits and results.
+
+`net-trace show` decodes the keys. Perfetto links syscall boundaries
+across CPU changes within a capture, leaves incomplete calls as instants
+and uses a separate OBJ track per CPU. The live reader counts matched
+calls and discarded boundaries. It requires matching process serials
+and drops uncertain pairs around ring loss. A thread number reused
+within one process has no generation in B1. A new entry supersedes a
+pending one; exact lifetime boundaries require B2.
+
+For the one-CPU nginx-fast ceiling probe:
+
+```sh
+STAFETO_TRACE=1 STAFETO_STAMPS_DETAIL=1 cargo xtask net-bench run \
+  --systems f1s --workloads w1 --phases rounds --cpus 1 \
+  --rounds 1 --max-rounds 1 --ceiling 10 --trace
+```
+
+The detail run schedules `posix-net stat` halfway through the load to
+freeze the switch and kernel rings. Its console work perturbs the run.
+The first capture after shutdown retained 4.363 ms and no switch TX.
+With the earlier cut, `net-trace show` saw 16,383 kernel records in
+22.886 ms and 627 distinct TX keys (26.13 records per reply key).
+The estimate assumes one key per response. The low 16 bits of a TCP
+acknowledgement can wrap and a response can cross the window edge.
+This is a single local guest measurement before the COPY retirement
+change. It establishes no hardware throughput bound.
 
 ### Endpoint observations (B2, reserved 14..21)
 
@@ -230,7 +276,7 @@ Protocol references: [OTLP](https://github.com/open-telemetry/opentelemetry-prot
 | Standard nginx, one HTTP request in QEMU | Use a fresh guest, one client, cold `/data` fixture and forced device miss. Verify response digest. Parse the file with Perfetto Trace Processor. Follow netd RX and stack, POSIX receive completion, nginx file read, IPC acceptance by datafs, worker handoff, device wait and completion, reply, POSIX write, stack TX and switch submit. Require matching IDs, ordered causal edges, balanced slices and zero loss. A receive may start before RX. | Suppress `ACCEPT` or `CALL_DIRECT` for datafs while retaining the reply. HTTP still succeeds; the required flow must fail. |
 | nginx-fast, one HTTP request in QEMU | Require the same digest, ordering and loss checks through switch RX, consumer ring enqueue, worker dequeue, in-process stack RX, nginx request and file read, stack TX, consumer TX ring and switch submission. Match both handoffs by work ID. | Change the TX handoff ID only on dequeue. The response succeeds and the flow check fails. |
 | Feature-off identity | Build pinned baseline and candidate twice in clean directories with identical tools, path remapping, source epoch, inputs and fixed version metadata. Require reproducibility within each tree. For the kernel and every touched service and program binary in normal and CI builds, compare all section sizes and require identical bytes in `.text` and every executable section. A tool must list and validate every differing range; allow only `.rodata` line and column words of verified panic locations. Fail all other differences. | Keep a referenced trace marker that changes `.text` in the plain image; the check must fail even with tracing idle. |
-| Kernel hold bounds | Under `-icount` compare `stamps,stamps-detail` and `stamps,stamps-pc` against `stamps`. Require no growth in B or OBJ hold and cleanup section holds at most 3,800 instructions. | Inject an over-limit cleanup measurement and require rejection. |
+| Kernel hold bounds | Under `-icount` compare detail and stamps on the same base. Keep B within 18,000, holds within 4,000, cleanup within 3,800 and named hold differences within 16 instructions. | Move the writer inside MemMap and require rejection. |
 | Ring and time model | Fixtures for wrap, torn prefixes, partial groups, dead writer, source restart, equal ticks, clock steps, missing CPUs and collector outage; assert bounded memory, exact gaps and no invented parent. | Ignore `torn`, reuse a thread ID across restart or remove the queue cap. Each fixture must detect the duplicate, false link or excess allocation. |
 | #952 collector probe | Repeat the request at 100% sampling with a local test collector. Decode IDs, parents, timestamps and redaction. Stall the collector and check switch progress and drop counters. | Change one parent ID and inject a forbidden attribute; both checks must fail. |
 

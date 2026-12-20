@@ -100,6 +100,10 @@ struct Trace {
     tracks: BTreeMap<(String, bool), u64>,
     events: Vec<Event>,
     open: HashMap<u64, usize>,
+    calls: HashMap<u16, u16>,
+    last_release: Option<u64>,
+    hz: u64,
+    complete: bool,
 }
 
 impl Trace {
@@ -218,6 +222,49 @@ impl Trace {
                 )?;
                 self.count(ns, format!("{name} queue top"), u64::from(k.key >> 24 & 63))?;
             }
+            abi::STAMP_SYS_IN..=abi::STAMP_OBJ => {
+                let detail = abi::Detail::decode(k.point, k.key).ok_or("invalid detail key")?;
+                match detail {
+                    abi::Detail::Sys {
+                        thread: id,
+                        number,
+                        entering,
+                    } if self.complete => {
+                        let track = self.track(format!("{thread} syscalls"), false);
+                        if entering {
+                            self.calls.insert(id, number);
+                            self.begin(ns, track, format!("svc {number}"));
+                        } else if self.calls.remove(&id) != Some(number) || !self.end(ns, track) {
+                            self.open.remove(&track);
+                            self.push(ns, track, Kind::Instant, kernel_name(k));
+                        }
+                    }
+                    abi::Detail::Obj { kind, ticks } => {
+                        let track = self.track(format!("{prefix}CPU {} OBJ", k.cpu), false);
+                        let label = crate::obj_kind_name(kind as usize);
+                        let duration = (u64::from(ticks) * 1_000_000_000) / self.hz.max(1);
+                        if ticks == abi::OBJ_TICKS_MAX || duration > ns || !self.complete {
+                            let sign = if ticks == abi::OBJ_TICKS_MAX {
+                                ">="
+                            } else {
+                                "="
+                            };
+                            self.push(
+                                ns,
+                                track,
+                                Kind::Instant,
+                                format!("{label} elapsed {sign}{ticks} ticks"),
+                            );
+                        } else {
+                            let start = (ns - duration).max(self.last_release.unwrap_or(0));
+                            self.begin(start, track, label);
+                            self.end(ns, track);
+                        }
+                        self.last_release = Some(ns);
+                    }
+                    _ => self.push(ns, cpu, Kind::Instant, kernel_name(k)),
+                }
+            }
             _ => {
                 return Err(format!(
                     "unknown kernel point {:x} or invalid key {:x}",
@@ -275,11 +322,16 @@ impl Trace {
 
     fn log(&mut self, prefix: &str, text: &str) -> Result<(), String> {
         let hz = frequency(text)?;
+        self.hz = hz;
+        self.calls.clear();
+        self.complete = true;
         let (mut user, _) = parse(text);
         let kernel = parse_kernel(text);
         let base = self.events.last().map_or(0, |e| e.ns + 1);
+        self.last_release = Some(base);
         self.open.clear();
         for (cpu, made, given) in kernel_given(text) {
+            self.complete &= kernel.iter().filter(|k| k.cpu == cpu).count() as u64 == given;
             self.count(base, format!("{prefix}CPU {cpu} made"), made)?;
             self.count(base, format!("{prefix}CPU {cpu} given"), given)?;
         }
@@ -317,7 +369,9 @@ impl Trace {
                 descriptor(&mut out, id, name, *counter);
             }
         }
-        for e in &self.events {
+        let mut ordered: Vec<_> = self.events.iter().collect();
+        ordered.sort_by_key(|e| e.ns);
+        for e in ordered {
             event(&mut out, e);
         }
         out
@@ -452,7 +506,8 @@ fn timeline_log(data: &[u8], ceiling: Option<f64>) -> Result<(String, ThreadRows
             };
             let id = (packed >> 32) as u8;
             let valid = if kernel {
-                packed >> 40 == i as u64 && (1..=7).contains(&id)
+                packed >> 40 == i as u64
+                    && ((1..=7).contains(&id) || abi::Detail::decode(id, packed as u32).is_some())
             } else {
                 packed >> 40 == 0
                     && if i == cpus {
@@ -829,6 +884,20 @@ mod tests {
         trace.log("b ", "tr p 31 100 0").unwrap();
         assert_eq!(trace.events.last().unwrap().kind, Kind::Instant);
         assert_eq!(trace.events.last().unwrap().ns, 1001);
+    }
+
+    #[test]
+    fn detail_pairs_migrate_and_ticket_wait_is_excluded() {
+        let mut trace = Trace::default();
+        trace.log("","tr n 0 0 0 3b9aca00\ntr k0 8 10 50001\ntr k0 d 20 8\ntr k1 d 24 10\ntr k1 9 25 50001\ntr k1 d 26 ffffff").unwrap();
+        let starts: Vec<_> = trace
+            .events
+            .iter()
+            .filter(|e| matches!(e.kind, Kind::Begin))
+            .map(|e| e.ns)
+            .collect();
+        assert_eq!(starts, [0, 8, 16]);
+        assert!(trace.events.iter().any(|e| e.name.contains(">=16777215")));
     }
 
     #[test]

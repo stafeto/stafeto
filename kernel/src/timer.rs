@@ -543,13 +543,29 @@ pub fn fire_at(level: u8, now: u64) {
     if n > 0 {
         post_fired(&batch, level);
     }
+    #[cfg(feature = "stamps-detail")]
+    let finished;
     let more = {
         let mut g = local().timers.lock();
         let more = step.finish(&mut g.levels, now);
-        let took = clock::now().saturating_sub(start);
+        let tick = clock::now();
+        #[cfg(feature = "stamps-detail")]
+        {
+            finished = tick;
+        }
+        let took = tick.saturating_sub(start);
         g.longest_firing = g.longest_firing.max(took);
         more
     };
+    #[cfg(feature = "stamps-detail")]
+    {
+        const _: () = ::core::assert!(FIRE_PORTION <= 7 && LEVELS <= 63);
+        crate::stamps::detail(
+            finished,
+            abi::STAMP_TIMER,
+            abi::stamp_timer(level, n as u8, more, finished.saturating_sub(start)),
+        );
+    }
     if more {
         // SAFETY: the level's item is in no queue, by the contract of
         // this function.

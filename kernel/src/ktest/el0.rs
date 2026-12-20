@@ -985,6 +985,13 @@ fn start(first: usize) -> ! {
                 teardown();
             }
             Ok(threads) => {
+                #[cfg(feature = "stamps-detail")]
+                DETAIL_START.store(
+                    crate::stamps::read(0, 0, |_, _| {})
+                        .expect("detail ring")
+                        .head,
+                    Relaxed,
+                );
                 for t in threads.into_iter().flatten() {
                     thread::start(t).expect("a new thread starts");
                 }
@@ -1016,9 +1023,154 @@ fn start(first: usize) -> ! {
 /// Ends the running test with `result` and starts the next one.
 fn end(result: Result<(), &'static str>) -> ! {
     let i = FIXTURE.lock().test;
+    #[cfg(feature = "stamps-detail")]
+    let result = result.and_then(|()| detail_check(test(i).name));
     report(test(i).name, result);
     teardown();
     start(i + 1)
+}
+
+#[cfg(feature = "stamps-detail")]
+static DETAIL_START: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(feature = "stamps-detail")]
+fn detail_check(name: &str) -> Result<(), &'static str> {
+    use abi::{STAMP_SYS_IN as IN, STAMP_SYS_OUT as OUT};
+    if crate::smp::cpus() != 1
+        || !matches!(
+            name,
+            "registers_survive_a_system_call"
+                | "fast_path_is_taken"
+                | "long_call_yields_to_a_pending_interrupt"
+                | "fault_enters_the_open_entry_of_a_thread_that_asked"
+                | "fault_without_the_request_ends_the_process"
+                | "expired_timers_fire_in_portions_of_their_level"
+                | "ipc_round_trip_is_measured"
+        )
+    {
+        return Ok(());
+    }
+    let cursor = DETAIL_START.load(Relaxed);
+    let mut last = 0;
+    let mut monotone = true;
+    let mut runs = 0;
+    let mut pairs = [0u8; 5];
+    let mut receive = None;
+    let mut sent = false;
+    let mut woke = false;
+    let mut resumed = false;
+    let mut fault = None;
+    let mut timer = false;
+    let mut copied = false;
+    let mut points = 0u32;
+    let mut pending = [None; 5];
+    let mut valid = true;
+    // The measurement can begin mid-call after wrap. Only a left-edge
+    // return may lack its entry. Test-only SVC_DONE ends at the cut.
+    let mut open = [None; SLOTS];
+    let mut identities = [None; SLOTS];
+    let mut consistent = true;
+    super::calls::detail_records(cursor, |[tick, w]| {
+        monotone &= tick >= last;
+        last = tick;
+        let key = w as u32;
+        let point = (w >> 32) as u8;
+        let id = key as u16;
+        let number = (key >> 16) as u16;
+        if w >> 40 != 0 || point == 0 || (point >= 8 && abi::Detail::decode(point, key).is_none()) {
+            valid = false;
+            return;
+        }
+        points |= 1 << point;
+        if matches!(point, IN | OUT) && number != SVC_DONE {
+            if let Some(slot) = identities.iter().position(|v| *v == Some(id)) {
+                if point == IN {
+                    consistent &= open[slot].replace(number).is_none();
+                } else {
+                    consistent &= open[slot].take() == Some(number);
+                }
+            } else if let Some(slot) = identities.iter().position(Option::is_none) {
+                identities[slot] = Some(id);
+                open[slot] = (point == IN).then_some(number);
+            } else {
+                consistent = false;
+            }
+        }
+        match point {
+            abi::STAMP_RUN => {
+                runs += 1;
+                woke |= sent && Some(id) == receive;
+            }
+            abi::STAMP_FAULT => fault = Some(key >> 29 & 1),
+            abi::STAMP_TIMER => timer |= key >> 6 & 7 != 0,
+            abi::STAMP_COPY => copied |= key >> 20 == 960,
+            IN if number == Call::Send.number() && receive.is_some_and(|r| r != id) => sent = true,
+            IN if number == Call::Receive.number() => receive = Some(id),
+            OUT if number == Call::Receive.number() && Some(id) == receive => resumed = woke,
+            IN | OUT => {
+                for (i, n) in [
+                    SVC_NOP,
+                    Call::MemCreate.number(),
+                    Call::MemMap.number(),
+                    Call::MemProtect.number(),
+                    Call::MemUnmap.number(),
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    if n != number {
+                        continue;
+                    }
+                    if point == IN {
+                        pending[i] = Some(id)
+                    } else if pending[i].take() == Some(id) {
+                        pairs[i] = pairs[i].saturating_add(1)
+                    }
+                }
+            }
+            _ => {}
+        }
+    })?;
+    check(valid, "detail: unknown point or key")?;
+    kprintln!("detail: {name} points={points:x} pairs={pairs:?} runs={runs}");
+    check(monotone, "detail: tick regressed")?;
+    match name {
+        "registers_survive_a_system_call" => {
+            check(pairs[0] == 1, "detail: missing null pair")?;
+            check(runs == 1, "detail: repeated RUN")
+        }
+        "fast_path_is_taken" => check(resumed, "detail: receive closed before wake"),
+        "long_call_yields_to_a_pending_interrupt" => {
+            check(pairs[1..] == [1; 4], "detail: long pairs")
+        }
+        "fault_enters_the_open_entry_of_a_thread_that_asked" => {
+            check(fault == Some(1), "detail: delivered fault")
+        }
+        "fault_without_the_request_ends_the_process" => {
+            check(fault == Some(0), "detail: terminal fault")
+        }
+        "expired_timers_fire_in_portions_of_their_level" => check(timer, "detail: empty timer"),
+        _ => check(copied, "detail: no 960 byte copy"),
+    }?;
+    check(consistent, "detail: duplicate entry or unmatched exit")?;
+    let f = FIXTURE.lock();
+    for (id, number) in identities.into_iter().zip(open) {
+        if let Some(number) = number {
+            let blocked = f.threads.iter().flatten().any(|&t| {
+                // SAFETY: the fixture holds a reference and this CPU is alone.
+                let thread = unsafe { t.as_ref() };
+                thread::try_index(t) == id
+                    && matches!(thread.sched.state(), State::Waiting | State::Parked)
+            });
+            check(
+                blocked
+                    || number == Call::ThreadExit.number()
+                    || number == Call::ProcessExit.number(),
+                "detail: unfinished call at cut",
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Drops what the test built. The kernel's timer stays the scheduler's:

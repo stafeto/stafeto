@@ -522,6 +522,7 @@ pub fn normalise_config(output: &str) -> String {
     let mut lines: Vec<String> = output
         .lines()
         .map(|l| l.strip_suffix('\r').unwrap_or(l))
+        .skip_while(|l| *l == "posix-abi: layer: TakeRoot: ABSENT, no layer service in this image")
         .filter(|l| !l.starts_with("nginx: "))
         .map(mask_allowed)
         .collect();
@@ -534,6 +535,20 @@ pub fn normalise_config(output: &str) -> String {
 /// The fingerprint of the settings that `nginx -T` printed.
 pub fn config_digest(output: &str) -> String {
     sha256_hex(normalise_config(output).as_bytes())
+}
+
+#[test]
+fn layer_startup_line_precedes_the_config() {
+    let line = "posix-abi: layer: TakeRoot: ABSENT, no layer service in this image";
+    let body = "# configuration file /etc/nginx/nginx.conf:\nworker_processes 1;";
+    assert_eq!(
+        config_digest(&format!("{line}\n{body}")),
+        config_digest(body)
+    );
+    assert_ne!(
+        config_digest(&format!("{body}\n{line}")),
+        config_digest(body)
+    );
 }
 
 /// What `nginx -T` prints for the settings `conf` and the types `mime`: each

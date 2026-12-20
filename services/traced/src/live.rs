@@ -36,6 +36,7 @@ pub struct Live {
     pub names: Names,
     pub passes: u64,
     pub clock_unsynced: u64,
+    detail_cut: Option<u64>,
 }
 
 impl Live {
@@ -55,6 +56,7 @@ impl Live {
             names: Names::new(),
             passes: 0,
             clock_unsynced: 0,
+            detail_cut: None,
         })
     }
 
@@ -84,13 +86,28 @@ impl Live {
         // The serial of the process of each thread is asked as its record is read.
         self.names.begin_pass();
         let names = &mut self.names;
+        let losses = (self.reader.lost, self.merger.lost);
         self.reader
             .pass(rings, &mut self.merger, batches, &mut |thread| {
                 names.serial(thread, directory)
             });
         self.scratch.clear();
         let (builder, scratch) = (&mut self.builder, &mut self.scratch);
-        self.merger.release(watermark, |s| builder.feed(s, scratch));
+        if (self.reader.lost, self.merger.lost) != losses {
+            builder.detail_gap();
+            // Buffered stamps can precede this loss. Resume pairing from
+            // the first interval known to start after this read pass.
+            self.detail_cut = Some(now);
+        }
+        self.merger.release(watermark, |s| {
+            if matches!(s.point, abi::STAMP_SYS_IN | abi::STAMP_SYS_OUT)
+                && self.detail_cut.is_some_and(|cut| s.t <= cut)
+            {
+                builder.counts.detail_lost += 1;
+            } else {
+                builder.feed(s, scratch)
+            }
+        });
         self.builder.expire(watermark, hz);
         self.named.clear();
         for call in &self.scratch {
@@ -123,7 +140,7 @@ impl Live {
         format!(
             "traced: produced {} read {} lost {} skipped {} merge_lost {} unsampled {} open_lost {} spans {} requests {} \
              unmapped {} dropped_waiting {} dropped_queue {} accepted {} permanent {} retries {} \
-             exhausted {} failures {} timeouts {} circuits {} unsynced {} steps {} unnamed_free {} unnamed_unknown {} refreshes {}",
+             exhausted {} failures {} timeouts {} circuits {} unsynced {} steps {} unnamed_free {} unnamed_unknown {} refreshes {} sys_pairs {} detail_lost {}",
             self.reader.produced(),
             self.reader.read,
             self.reader.lost,
@@ -148,6 +165,8 @@ impl Live {
             self.names.unnamed_free,
             self.names.unnamed_unknown,
             self.names.refreshes,
+            b.sys_pairs,
+            b.detail_lost,
         )
     }
 

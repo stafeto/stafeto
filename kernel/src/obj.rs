@@ -69,7 +69,7 @@ static BY_KIND: [AtomicU64; KINDS] = [const { AtomicU64::new(0) }; KINDS];
 
 /// The kinds: calls by number (below 40), then the entries other than a
 /// call, as `serving` names them.
-#[cfg(feature = "measure")]
+#[cfg(any(feature = "measure", feature = "stamps-detail"))]
 pub const KINDS: usize = 60;
 pub const ENTRY_INTERRUPT: u64 = 40;
 pub const ENTRY_CLEANUP: u64 = 41;
@@ -196,7 +196,12 @@ impl Drop for Section {
 #[inline(always)]
 fn release() {
     #[cfg(feature = "break-detail-obj-inside")]
-    released();
+    let early =
+        crate::local::local().stamps.obj_kind.load(Relaxed) == abi::Call::MemMap.number() as u8;
+    #[cfg(feature = "break-detail-obj-inside")]
+    if early {
+        released();
+    }
     #[cfg(feature = "measure")]
     {
         let held = crate::arch::timer::now_unordered().wrapping_sub(SINCE.load(Relaxed));
@@ -209,7 +214,11 @@ fn release() {
     }
     OWNER.store(0, Relaxed);
     OBJ.unlock_held();
-    #[cfg(all(feature = "stamps-detail", not(feature = "break-detail-obj-inside")))]
+    #[cfg(feature = "break-detail-obj-inside")]
+    if early {
+        return;
+    }
+    #[cfg(feature = "stamps-detail")]
     {
         core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
         released();
@@ -219,6 +228,16 @@ fn release() {
 #[cfg(feature = "stamps-detail")]
 #[inline(never)]
 fn released() {
+    #[cfg(feature = "break-detail-slow-writer")]
+    // SAFETY: the control adds only NOPs.
+    unsafe {
+        core::arch::asm!(
+            ".rept 64",
+            "nop",
+            ".endr",
+            options(nostack, nomem, preserves_flags)
+        )
+    };
     const _: () = ::core::assert!(KINDS <= 64);
     let now = crate::arch::timer::now_unordered();
     let s = &crate::local::local().stamps;

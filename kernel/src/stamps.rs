@@ -17,11 +17,11 @@
 use crate::thread::Thread;
 use core::ptr::NonNull;
 
-/// The records of a ring: 8 192 of 16 bytes, 32 frames, 128 KiB.
+/// Double the history for detail records (spec 16.5).
 #[cfg(feature = "stamps")]
-pub const RECORDS: usize = 8192;
+pub const RECORDS: usize = 8192 << (ORDER - 5);
 #[cfg(feature = "stamps")]
-const ORDER: u8 = 5;
+const ORDER: u8 = 5 + cfg!(feature = "stamps-detail") as u8;
 #[cfg(feature = "stamps")]
 const _: () = ::core::assert!(RECORDS * abi::STAMPS_RECORD == (kcore::PAGE_SIZE as usize) << ORDER);
 
@@ -72,7 +72,7 @@ impl Stamps {
 }
 
 /// Gives CPU `index`, which has not started or is the boot CPU, the memory
-/// of its ring: 128 KiB of frames. A kernel with no such block has no
+/// of its ring: 128 KiB, or 256 KiB with detail. A kernel with no such block has no
 /// stamps on that CPU and says so.
 #[cfg(feature = "stamps")]
 pub fn init(index: usize) {
@@ -245,6 +245,8 @@ fn before_cut(now: u64) -> bool {
 pub fn detail(now: u64, point: u8, key: u32) {
     if before_cut(now) {
         let s = &crate::local::local().stamps;
+        #[cfg(feature = "break-detail-last-run")]
+        s.last_run.store(0, core::sync::atomic::Ordering::Relaxed);
         s.ring
             .push(now, point, crate::arch::cpu::this().index() as u8, key);
     }

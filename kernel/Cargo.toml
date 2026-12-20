@@ -217,6 +217,10 @@ trace = []
 stamps = []
 stamps-detail = ["stamps"]
 break-detail-obj-inside = ["stamps-detail"]
+break-detail-slow-writer = ["stamps-detail"]
+break-detail-sys-out = ["stamps-detail"]
+break-detail-tick = ["stamps-detail"]
+break-detail-last-run = ["stamps-detail"]
 # The sampler of the program counter (kernel/src/stamps.rs, tasks/2026-12-18-stamps-pc-kernel-decision.md):
 # at about 1 kHz, jittered, an interrupt that came from EL0 records the saved
 # address, the thread and the process in a ring of 16 384 records per CPU, read

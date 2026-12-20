@@ -64,6 +64,9 @@ pub struct Call {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Counts {
+    pub detail: [u64; 6],
+    pub sys_pairs: u64,
+    pub detail_lost: u64,
     /// Requests the sampling left out.
     pub unsampled: u64,
     /// Open calls pushed out by a full table or forgotten for want of a reply.
@@ -83,6 +86,7 @@ struct Open {
 }
 
 pub struct Builder {
+    sys: Vec<Option<(u16, u32, u64)>>,
     current: [u32; CPUS],
     current_serial: [u32; CPUS],
     open: Vec<Open>,
@@ -104,6 +108,7 @@ impl Builder {
     /// `seed` is random for each boot; `sample` keeps one request in `sample`.
     pub fn new(seed: u64, sample: u32) -> Builder {
         Builder {
+            sys: Vec::new(),
             current: [NONE; CPUS],
             current_serial: [0; CPUS],
             open: Vec::with_capacity(OPEN),
@@ -123,6 +128,46 @@ impl Builder {
         mix(self.seed ^ n).max(1).to_be_bytes()
     }
 
+    /// No pending syscall can be paired across a loss.
+    pub fn detail_gap(&mut self) {
+        self.counts.detail_lost += self.sys.iter().flatten().count() as u64;
+        self.sys.clear();
+    }
+
+    fn detail(&mut self, s: &Stamp) {
+        let Some(d) = abi::Detail::decode(s.point, s.key) else {
+            self.counts.detail_lost += 1;
+            return;
+        };
+        self.counts.detail[usize::from(s.point - abi::STAMP_SYS_IN)] += 1;
+        if let abi::Detail::Sys {
+            thread,
+            number,
+            entering,
+        } = d
+        {
+            let i = usize::from(thread);
+            if i >= 1024 {
+                self.counts.detail_lost += 1;
+                return;
+            }
+            if self.sys.len() <= i {
+                self.sys.resize(i + 1, None);
+            }
+            let pending = self.sys[i].take();
+            if entering {
+                self.counts.detail_lost += u64::from(pending.is_some());
+                self.sys[i] = Some((number, s.serial, s.t));
+            } else if pending
+                .is_some_and(|(n, p, t)| n == number && p != 0 && p == s.serial && t <= s.t)
+            {
+                self.counts.sys_pairs += 1;
+            } else {
+                self.counts.detail_lost += 1;
+            }
+        }
+    }
+
     /// Takes the next stamp of the merged order; a finished call goes to `out`.
     pub fn feed(&mut self, s: &Stamp, out: &mut Vec<Call>) {
         let cpu = usize::from(s.cpu);
@@ -131,6 +176,7 @@ impl Builder {
         }
         let thread = s.key & 0xffff;
         match s.point {
+            abi::STAMP_SYS_IN..=abi::STAMP_OBJ => self.detail(s),
             abi::STAMP_RUN => {
                 self.current[cpu] = s.key & 0xffff;
                 self.current_serial[cpu] = s.serial;
@@ -244,6 +290,29 @@ mod tests {
             b.feed(s, &mut out);
         }
         out
+    }
+
+    #[test]
+    fn detail_call_moves_cpu_and_loses_a_pair_on_reuse_or_gap() {
+        let mut b = Builder::new(1, 1);
+        let a = Stamp {
+            t: 1,
+            cpu: 0,
+            serial: 7,
+            key: 0xffff0001,
+            point: abi::STAMP_SYS_IN,
+        };
+        let z = Stamp {
+            t: 2,
+            cpu: 1,
+            point: abi::STAMP_SYS_OUT,
+            ..a
+        };
+        feed(&mut b, &[a, z, a, Stamp { serial: 8, ..z }, a]);
+        b.detail_gap();
+        feed(&mut b, &[z]);
+        assert_eq!(b.counts.sys_pairs, 1);
+        assert_eq!(b.counts.detail_lost, 3);
     }
 
     #[test]

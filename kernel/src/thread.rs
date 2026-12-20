@@ -554,7 +554,16 @@ pub unsafe fn give_number(t: NonNull<Thread>, tokens: &mut Tokens) {
     // SAFETY: the caller's promise; only the field is touched.
     if let Some(index) = try_index(t) {
         // SAFETY: the caller's promise; only the field is written.
-        unsafe { (*t.as_ptr()).numbers.index = NONE };
+        #[cfg(not(feature = "stamps-detail"))]
+        unsafe {
+            (*t.as_ptr()).numbers.index = NONE
+        };
+        #[cfg(feature = "stamps-detail")]
+        // SAFETY: as above; a pending copy can still observe the slot.
+        unsafe {
+            core::sync::atomic::AtomicU16::from_ptr(&raw mut (*t.as_ptr()).numbers.index)
+                .store(NONE, Ordering::Relaxed)
+        };
         tokens.free(index);
         // The number came off the share of the payer of the thread's
         // process, which the thread's reference to the process keeps
@@ -803,6 +812,25 @@ fn flush_copy_now() {
     // SAFETY: `copy_later`'s promise.
     unsafe {
         copy_message(to, from, start..end);
+        #[cfg(feature = "stamps-detail")]
+        {
+            const _: () = ::core::assert!(THREADS <= 1024 && abi::MESSAGE_MAX - 64 <= 1023);
+            // Copy pins protect the buffers. A dying peer may already have
+            // returned its number, in which case no key can identify it.
+            // Only this reader can overlap give_number. Both use aligned
+            // halfword atomics. Allocation finishes before publication.
+            let read = |t: NonNull<Thread>| {
+                core::sync::atomic::AtomicU16::from_ptr(&raw mut (*t.as_ptr()).numbers.index)
+                    .load(Ordering::Relaxed)
+            };
+            let (receiver, sender) = (read(to), read(from));
+            if receiver != NONE && sender != NONE {
+                let key = u32::from(receiver)
+                    | (u32::from(sender) << 10)
+                    | (((end - start) as u32) << 20);
+                crate::stamps::detail(crate::arch::timer::now_unordered(), abi::STAMP_COPY, key);
+            }
+        }
         (*to.as_ptr())
             .numbers
             .copying
@@ -1367,6 +1395,23 @@ pub fn run(next: NonNull<Thread>) -> ! {
         // from EL0 ends it (`user_ran`): the way out of the kernel up to
         // this point is the kernel's.
         let now = crate::arch::timer::now_unordered();
+        #[cfg(all(feature = "stamps-detail", not(feature = "break-detail-sys-out")))]
+        {
+            let pending = (*next.as_ptr()).stamp_call;
+            if pending != 0 && (*next.as_ptr()).long.is_none() {
+                (*next.as_ptr()).stamp_call = 0;
+                let tick = if cfg!(feature = "break-detail-tick") {
+                    0
+                } else {
+                    now
+                };
+                crate::stamps::detail(
+                    tick,
+                    abi::STAMP_SYS_OUT,
+                    u32::from(index(next)) | ((pending - 1) << 16),
+                );
+            }
+        }
         #[cfg(feature = "measure")]
         crate::obj::stretch_ends(now);
         // A stint that waited for this begins here (spec 8). No reference
