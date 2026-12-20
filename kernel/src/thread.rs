@@ -451,6 +451,10 @@ pub fn create_with_exit(
     unsafe {
         (*thread.as_ptr()).slot = Slot::new(level, Owner::Thread(thread));
         (*thread.as_ptr()).numbers.index = index;
+        #[cfg(feature = "stamps-detail")]
+        {
+            (*thread.as_ptr()).upcall.stamp_index = index;
+        }
         if let (Some(source), Some((_, label, notice))) = ((*thread.as_ptr()).exit.as_mut(), exit) {
             source.attach(Owner::ThreadEnd(thread), notice, label);
         }
@@ -554,16 +558,7 @@ pub unsafe fn give_number(t: NonNull<Thread>, tokens: &mut Tokens) {
     // SAFETY: the caller's promise; only the field is touched.
     if let Some(index) = try_index(t) {
         // SAFETY: the caller's promise; only the field is written.
-        #[cfg(not(feature = "stamps-detail"))]
-        unsafe {
-            (*t.as_ptr()).numbers.index = NONE
-        };
-        #[cfg(feature = "stamps-detail")]
-        // SAFETY: as above; a pending copy can still observe the slot.
-        unsafe {
-            core::sync::atomic::AtomicU16::from_ptr(&raw mut (*t.as_ptr()).numbers.index)
-                .store(NONE, Ordering::Relaxed)
-        };
+        unsafe { (*t.as_ptr()).numbers.index = NONE };
         tokens.free(index);
         // The number came off the share of the payer of the thread's
         // process, which the thread's reference to the process keeps
@@ -815,14 +810,11 @@ fn flush_copy_now() {
         #[cfg(feature = "stamps-detail")]
         {
             const _: () = ::core::assert!(THREADS <= 1024 && abi::MESSAGE_MAX - 64 <= 1023);
-            // Copy pins protect the buffers. A dying peer may already have
-            // returned its number, in which case no key can identify it.
-            // Only this reader can overlap give_number. Both use aligned
-            // halfword atomics. Allocation finishes before publication.
-            let read = |t: NonNull<Thread>| {
-                core::sync::atomic::AtomicU16::from_ptr(&raw mut (*t.as_ptr()).numbers.index)
-                    .load(Ordering::Relaxed)
-            };
+            // The number in the live table can change after release of OBJ.
+            #[cfg(not(feature = "break-detail-copy-live-index"))]
+            let read = |t: NonNull<Thread>| (*t.as_ptr()).upcall.stamp_index;
+            #[cfg(feature = "break-detail-copy-live-index")]
+            let read = |t: NonNull<Thread>| (*t.as_ptr()).numbers.index;
             let (receiver, sender) = (read(to), read(from));
             if receiver != NONE && sender != NONE {
                 let key = u32::from(receiver)

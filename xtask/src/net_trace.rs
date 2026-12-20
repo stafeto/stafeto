@@ -893,6 +893,9 @@ fn kernel_counts(kernel: &[Kev], tpu: f64, out: &mut String) {
 /// The name of a kernel record, for the lists of the slowest requests.
 fn kernel_name(k: &Kev) -> String {
     if let Some(detail) = abi::Detail::decode(k.point, k.key) {
+        if matches!(detail, abi::Detail::Copy { .. }) {
+            return format!("cpu{} {detail:?} (creation numbers; reuse unknown)", k.cpu);
+        }
         return format!("cpu{} {detail:?}", k.cpu);
     }
     let cause = |c: u8| match c {

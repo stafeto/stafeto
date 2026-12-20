@@ -744,8 +744,54 @@ pub fn object_info_stamps_exists_only_in_the_stamps_build(_: &Boot) -> Result<()
     })
 }
 
+#[cfg(feature = "stamps-detail")]
+fn retired_copy() -> Result<(), &'static str> {
+    with_caller(|a| {
+        with_caller(|b| {
+            for c in [a, b] {
+                thread::give_buffer(c.thread, BUFFER as usize).map_err(|_| "detail copy buffer")?;
+            }
+            let sender = thread::index(a.thread);
+            let receiver = thread::index(b.thread);
+            let cpu = arch::cpu::this().index();
+            let first = crate::stamps::read(cpu, 0, |_, _| {})
+                .ok_or("detail ring")?
+                .head;
+            {
+                let _section = crate::obj::lock();
+                // SAFETY: both callers are stopped with distinct mapped buffers.
+                // Retire the receiver under the scheduler lock; keep both
+                // references until after the deferred copy.
+                unsafe {
+                    thread::copy_later(b.thread, a.thread, 64..abi::MESSAGE_MAX);
+                    crate::sched::locked(|k| thread::give_number(b.thread, k.tokens));
+                }
+            }
+            thread::flush_copy();
+            let mut copies = 0;
+            crate::stamps::read(cpu, first, |_, [_, word]| {
+                if abi::Detail::decode((word >> 32) as u8, word as u32)
+                    == Some(abi::Detail::Copy {
+                        sender,
+                        receiver,
+                        bytes: 960,
+                    })
+                {
+                    copies += 1;
+                }
+            });
+            check(
+                thread::try_index(b.thread).is_none() && copies == 1,
+                "detail: retired COPY number",
+            )
+        })
+    })
+}
+
 #[cfg(feature = "stamps")]
 fn stamps_cases(cpus: usize) -> Result<(), &'static str> {
+    #[cfg(feature = "stamps-detail")]
+    retired_copy()?;
     #[cfg(feature = "stamps-detail")]
     let capture = (
         crate::stamps::read(0, 0, |_, _| {})

@@ -106,7 +106,7 @@ Decision: `2026-12-20-stamps-detail-decision.md`, amended December 20, kernel sp
 | 12 COPY | receiver 0..9, sender 10..19, bytes 20..29 | after deferred copying beyond the register prefix |
 | 13 OBJ | elapsed ticks 0..23 saturated, kind 24..29 | before taking the ticket through the clock read after unlock |
 
-Free bits are zero. Preserve `last_run` and monotonic time. Omit addresses, registers, message data and handles. No B1 instructions inside OBJ. Store the start on this CPU before acquisition. Follow `unlock_held` with a compiler fence and a separate writer. On multiple CPUs subtract ticket wait by moving the start forward to the latest observed release by another CPU in this interval. Incomplete history limits that estimate. Display saturated durations as lower bounds. Pair calls across CPUs by live thread and number; discard on gaps, reuse and conflicting entry.
+Free bits are zero. Preserve `last_run` and monotonic time. Omit addresses, registers, message data and handles. The sole B1 exception inside OBJ saves the creation number in `stamp_index` before publishing the thread. COPY reads the immutable numbers after release. The host marks reuse as unknown pending B2 lifetime records. Store the OBJ start on this CPU before acquisition. Follow `unlock_held` with a compiler fence and a separate writer. On multiple CPUs subtract ticket wait by moving the start forward to the latest observed release by another CPU in this interval. Incomplete history limits that estimate. Display saturated durations as lower bounds. Pair calls across CPUs by live thread and number; discard on gaps, reuse and conflicting entry.
 
 Compare same-base icount maxima per kind with a tolerance of 16 instructions. Keep the 4,000 hold, 3,800 cleanup and existing B limits. The extra instruction budget between polls is 110 plus 44 per acquisition. Check executable sections of normal, ktest, stamps and stamps-pc builds against the base. Measure the retained window at load and revisit sizes below 5 ms.
 
@@ -127,7 +127,9 @@ repeated RUN for the null call. A stale exit timestamp broke ordering.
 Moving the writer inside MemMap raised the hold from 3,914 to 3,957.
 Adding 64 instructions after release raised `threads_ready` to 3,307
 against 3,250. The text control changed 192,524 executable bytes to
-192,664. See the [path inventory](../non-preemptible-paths.md) for the
+192,664. The COPY test returns the receiver's number between scheduling
+and flushing a 960-byte copy. Reading the live number loses that record.
+See the [path inventory](../non-preemptible-paths.md) for the
 same-run limits and results.
 
 `net-trace show` decodes the keys. Perfetto links syscall boundaries

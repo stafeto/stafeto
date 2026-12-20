@@ -2865,7 +2865,7 @@ commands:
   pc-profile   the sampler of the program counter (kernel feature stamps-pc) on QEMU: a program spins in two functions, and the profile must put the hot one on top
   pc-breaks    the same probe and the host tests on a sampler with a wrong address, a fixed period and a catch-up burst: each must fail
   stamps-detail-probe  compare stamped holds and verify detail records in the EL0 tests
-  detail-breaks  check the six deliberate detail failures
+  detail-breaks  check the seven deliberate detail failures
   pc-identity [BASE] compare normal, ktest, stamps, stamps-pc, init and process service executable sections with BASE (default origin/main)
   pc-identity-break a kernel with a deliberate difference in code is told apart from the plain one
   console-lines six writers print lines of four lengths at once, one stopping after its first piece: each line comes to the console once and whole
@@ -14939,6 +14939,7 @@ fn detail_breaks() -> Result<(), String> {
         ("obj-inside", "OBJ hold difference above 16"),
         ("tick", "tick regressed"),
         ("slow-writer", "past its guard"),
+        ("copy-live-index", "retired COPY number"),
     ] {
         let out = std::process::Command::new(std::env::current_exe().map_err(|e| e.to_string())?)
             .args(["stamps-detail-probe", feature])
