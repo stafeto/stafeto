@@ -2324,6 +2324,9 @@ static void watch_forks(void) {
             fork_trace("observer-fork", sample(1), sample(2));
             fork_trace("observer-child", sample(3), sample(6));
             fork_trace("observer-stop", sample(4), sample(5));
+            fork_trace("observer-exec-scan", sample(8), sample(9));
+            fork_trace("observer-maker-state", sample(11), sample(10));
+            fork_trace("observer-maker-id", sample(12), sample(13));
         }
     }
     _exit(0);
@@ -2417,15 +2420,26 @@ static void *churn_exec(void *arg) {
 }
 
 static void *short_thread(void *arg) {
+    if (watch) progress(13, 1);
     tick();
     return arg;
 }
 
+int stafeto_thread_id(void);
 static void *churn_threads(void *arg) {
     (void)arg;
+    if (watch) progress(12, stafeto_thread_id());
     while (!churn_stop) {
         pthread_t t;
-        if (pthread_create(&t, NULL, short_thread, NULL) == 0) pthread_join(t, NULL);
+        if (watch) {
+            progress(13, 0);
+            progress(11, 1);
+        }
+        if (pthread_create(&t, NULL, short_thread, NULL) == 0) {
+            if (watch) progress(11, 2);
+            pthread_join(t, NULL);
+        }
+        if (watch) progress(11, 3);
         tick();
         sched_yield();
     }
