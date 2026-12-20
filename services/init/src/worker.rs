@@ -442,6 +442,43 @@ fn load(
     }
 }
 
+#[cfg(feature = "table-vpn")]
+fn vpn_config(giver: &mut Giver) -> Result<(), Error> {
+    let size = sys::memory_info(&view::<Memory>(BOOT))?.size as usize;
+    // SAFETY: programs() mapped this image read-only for init's lifetime.
+    let bytes = unsafe { core::slice::from_raw_parts(crate::IMAGE as *const u8, size) };
+    let image = bootimg::BootImage::parse(bytes).map_err(|_| Error::InvalidArgs)?;
+    let file = image
+        .files()
+        .find(|f| f.name == proto_init::VPN_CONFIG)
+        .ok_or(Error::InvalidArgs)?;
+    let page = sys::mem_create(proto_init::VPN_PAGE as u64)?;
+    let own = view::<Process>(OWN);
+    // The loader has finished and this worker exclusively owns its window.
+    sys::mem_map(
+        &own,
+        &page,
+        0,
+        proto_init::VPN_PAGE as u64,
+        LOADER_WINDOW,
+        Access::ReadWrite,
+    )?;
+    // SAFETY: the fresh page has one mapping and no handles have been shared.
+    let copied = unsafe {
+        proto_init::vpn_snapshot(
+            &mut *(LOADER_WINDOW as *mut [u8; proto_init::VPN_PAGE]),
+            file.data,
+        )
+    };
+    // SAFETY: the temporary borrow ended before unmapping.
+    unsafe { sys::mem_unmap(&own, LOADER_WINDOW, proto_init::VPN_PAGE as u64) }?;
+    copied.map_err(|_| Error::InvalidArgs)?;
+    let read = sys::handle_duplicate(&page, Rights::MAP_READ | Rights::TRANSFER)?;
+    giver
+        .give(proto_init::VPN_CONFIG, read.erase())
+        .map_err(|_| Error::LimitReached)
+}
+
 /// The start data of an instance of `record` besides its process and
 /// thread (spec 13.3): the copies of the system resource of `resources`;
 /// a copy of each of its DMA objects, made here (`dma`), under its name;
@@ -497,6 +534,10 @@ fn start_data(
         }
     }
     budgets(record, cpus, &mut spawned.giver, &resource)?;
+    #[cfg(feature = "table-vpn")]
+    if record.name == table::net::WGD.name {
+        vpn_config(&mut spawned.giver)?;
+    }
     if record.name == PROCESS_SERVICE
         || record.name == RAM_SERVICE
         || record.name == CLOCK_SERVICE

@@ -954,7 +954,7 @@ pub const WGD: Record = Record {
     calls_at: levels::WGD_DATA.level,
     quota: 1024 * PAGE,
     handle_limit: 64,
-    connects: &[NET_SERVICE, "entropy", "ramfs"],
+    connects: &[NET_SERVICE, "entropy"],
     restart: Restart::Always,
     cpus: 0b10,
     budgets: &[
