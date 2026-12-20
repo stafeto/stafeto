@@ -92,7 +92,11 @@ impl Reader {
                 }
                 self.last_head[cpu] = b.head;
                 let torn = b.torn.min(count);
-                self.lost += b.next.saturating_sub(count).saturating_sub(first) + torn;
+                let lost = b.next.saturating_sub(count).saturating_sub(first) + torn;
+                self.lost += lost;
+                if lost != 0 {
+                    merger.gap(cpu);
+                }
                 let before = self.read;
                 for w in &words[torn as usize..count as usize] {
                     #[cfg(feature = "break-drop-every-second")]
