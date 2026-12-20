@@ -3535,7 +3535,12 @@ fn main() {
         Some("ash") => ash_probe(),
         Some("ash-shell") => ash_shell(),
         Some("dist") => release::dist(),
-        Some("aws-layered-check") => aws_layered_check(),
+        Some("aws-layered-check") => aws_layered_check().and_then(|()| {
+            if args[1..] == ["--stage-disks"] {
+                aws::stage_disks()?;
+            }
+            Ok(())
+        }),
         Some("release-build") => release::build_command(&args[1..]),
         Some("release-check") => release::check_command(&args[1..]),
         Some("release-pack") => release::pack_command(&args[1..]),
