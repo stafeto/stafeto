@@ -690,7 +690,7 @@ fn verdict(t: &mut Tables, c: u8, frame: &[u8], looped: bool) -> Verdict {
     }
     // N31: enforce the destination policy on the switch's private copy,
     // before flow admission. The EtherType gate above excludes all IPv6.
-    if ip.dst == [169, 254, 169, 254] || (ip.dst != t.own.ip && !unicast_elsewhere(t, ip.dst)) {
+    if ip.dst.starts_with(&[169, 254]) || (ip.dst != t.own.ip && !unicast_elsewhere(t, ip.dst)) {
         return refuse(Reason::DstAddr);
     }
     let ok = match ip.proto {
@@ -1031,6 +1031,14 @@ mod tests {
     #[test]
     fn metadata_is_refused_before_flow_creation_on_every_wire_path() {
         with(|t, _| {
+            for ip in [[169, 254, 0, 0], [169, 254, 1, 1], [169, 254, 255, 255]] {
+                let frame = ip_frame(ME, (PEER_MAC, ip), 17, &udp_part(BLOCK0, 80));
+                assert_eq!(check_tx(t, 0, &frame), Verdict::Refuse(Reason::DstAddr));
+            }
+            for ip in [[169, 253, 255, 254], [169, 255, 0, 1]] {
+                let frame = ip_frame(ME, (PEER_MAC, ip), 17, &udp_part(BLOCK0, 80));
+                assert_eq!(check_tx(t, 0, &frame), Verdict::Send);
+            }
             let dst = (PEER_MAC, [169, 254, 169, 254]);
             let tcp = ip_frame(ME, dst, 6, &tcp_part(BLOCK0, 80, SYN));
             let udp = ip_frame(ME, dst, 17, &udp_part(BLOCK0, 80));
@@ -2197,7 +2205,7 @@ mod tests {
                     let ip = ipv4(&f).expect("only IPv4 and ARP leave");
                     assert!(!ip.fragment, "a fragment left");
                     assert_eq!(ip.src, OWN_IP, "a foreign source address");
-                    assert_ne!(ip.dst, [169, 254, 169, 254]);
+                    assert_ne!(ip.dst[..2], [169, 254]);
                     assert!(
                         matches!(ip.proto, 6 | 17)
                             || (ip.proto == 1 && ip.part.starts_with(&[8, 0]))

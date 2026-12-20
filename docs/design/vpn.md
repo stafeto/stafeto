@@ -149,7 +149,7 @@ the peer's exact source.
 Deny link-local (including metadata), the configured VPC prefix, our own
 addresses, loopback, multicast, broadcast and unspecified destinations
 before allocating a translation. The switch independently refuses IPv4
-metadata traffic to 169.254.169.254 from all external consumers. Its
+link-local traffic to 169.254.0.0/16 from all external consumers. Its
 EtherType allowlist excludes IPv6, including fd00:ec2::254. This policy
 applies to the copied wire header before TCP state changes, including
 segmentation and header-only checks. The trusted internal stack retains
