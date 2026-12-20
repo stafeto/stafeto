@@ -79,6 +79,16 @@ main(void)
     CHECK(round_event_cap(100, 14000, 4) == 4);
     CHECK(round_event_cap(100, 14000, 1) == 1);
 
+    /* Preserve room across partial batches and compose with the time cap. */
+    CHECK(round_limit(0, 512) == 512);
+    CHECK(round_limit(8, 0) == 0);
+    CHECK(round_limit(8, 3) == 3);
+    CHECK(round_limit(8, round_event_cap(100, 0, 512)) == 8);
+    CHECK(round_limit(8, round_event_cap(100, 14000, 512)) == 7);
+    CHECK(round_limit(8, round_event_cap(100, 8000, 512)) == 8);
+    for (i = 64; i > 0; i -= 8)
+        CHECK(round_limit(8, (int)i) == 8);
+
     /* The average starts from the first sample and follows later ones by an eighth. */
     avg = round_average(avg, 8000);
     CHECK(avg == 8000);
