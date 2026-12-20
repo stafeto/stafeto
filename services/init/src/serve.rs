@@ -537,7 +537,8 @@ impl Init {
             } else if record.is_posix() {
                 others += quota::need_pages(record.quota, &program);
             } else {
-                others += quota::need_with_dma(record.quota, &program, record.dma);
+                others += quota::need_with_dma(record.quota, &program, record.dma)
+                    + u64::from(record.name == table::net::WGD.name);
             }
         }
         let pool = quota::pool_pages(
@@ -1163,8 +1164,10 @@ impl Init {
     fn quota_fits(&mut self, place: usize) -> bool {
         let record = &table::table()[place];
         let quota = self.quota_of(place);
-        let need =
-            self.programs[place].map_or(u64::MAX, |p| quota::need_with_dma(quota, &p, record.dma));
+        let need = self.programs[place].map_or(u64::MAX, |p| {
+            quota::need_with_dma(quota, &p, record.dma)
+                + u64::from(record.name == table::net::WGD.name)
+        });
         let memory = sys::process_memory(&self.own);
         let free = memory.map_or(0, |m| m.quota.saturating_sub(m.used) / PAGE);
         // The shares of the record come off init's own (spec 7.5): free

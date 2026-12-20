@@ -57,7 +57,8 @@ pub fn gives_msi(r: &Record) -> bool {
 
 /// The names init gives in start data besides the DMA objects (worker.rs):
 /// no window, binding or DMA object takes one.
-pub const START_DATA_NAMES: [&str; 8] = [
+pub const START_DATA_NAMES: [&str; 9] = [
+    proto_init::VPN_CONFIG,
     MSI,
     "console",
     "log",
@@ -1459,6 +1460,7 @@ pub fn start_data_names(r: &Record) -> usize {
     resources
         + usize::from(image)
         + usize::from(r.name == ENTROPY_SERVICE)
+        + usize::from(r.name == net::WGD.name)
         + r.windows.iter().filter(|w| is_start_window(w)).count()
         + usize::from(gives_msi(r))
         + r.dma.len()
@@ -2480,6 +2482,9 @@ mod tests {
     #[test]
     fn only_the_native_vpn_client_gets_a_port_mark() {
         check(net::VPN_TABLE).unwrap();
+        assert_eq!(net::WGD.connects, &[NET_SERVICE, ENTROPY_SERVICE]);
+        assert!(!BOOT_PROFILE_CLIENTS.contains(&net::WGD.name));
+        assert_eq!(start_data_names(&net::WGD), 4);
         let mut grants = 0;
         for records in all_tables() {
             for r in records {
