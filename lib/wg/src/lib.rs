@@ -1,0 +1,425 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! One WireGuard peer. All clocks, entropy, packet storage and I/O belong to the caller.
+#![no_std]
+#![forbid(unsafe_code)]
+
+use blake2::{Blake2s256, Blake2sMac, Digest, digest::consts::U16};
+use chacha20poly1305::{ChaCha20Poly1305, KeyInit, XChaCha20Poly1305, aead::AeadInPlace};
+use hmac::{Mac, SimpleHmac};
+use rand_core::CryptoRngCore;
+use subtle::ConstantTimeEq;
+use x25519_dalek::{X25519_BASEPOINT_BYTES, x25519};
+use zeroize::Zeroizing;
+
+mod transport;
+pub use transport::{Action, Retry, Session};
+#[cfg(test)]
+mod tests;
+
+pub type Key = [u8; 32];
+type Secret = Zeroizing<Key>;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Error {
+    Format,
+    Auth,
+    Replay,
+    Expired,
+    Entropy,
+    Unconfirmed,
+}
+
+fn random<const N: usize>(rng: &mut impl CryptoRngCore) -> Result<[u8; N], Error> {
+    let mut out = [0; N];
+    rng.try_fill_bytes(&mut out).map_err(|_| Error::Entropy)?;
+    Ok(out)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Message<'a> {
+    Initiation(&'a [u8; 148]),
+    Response(&'a [u8; 92]),
+    Cookie(&'a [u8; 64]),
+    Data {
+        receiver: u32,
+        counter: u64,
+        ciphertext: &'a [u8],
+    },
+}
+
+pub fn parse(packet: &[u8]) -> Result<Message<'_>, Error> {
+    let field = |i| {
+        packet
+            .get(i..i + 4)
+            .and_then(|p| p.try_into().ok())
+            .map(u32::from_le_bytes)
+            .ok_or(Error::Format)
+    };
+    match field(0)? {
+        1 => Ok(Message::Initiation(
+            packet.try_into().map_err(|_| Error::Format)?,
+        )),
+        2 => Ok(Message::Response(
+            packet.try_into().map_err(|_| Error::Format)?,
+        )),
+        3 => Ok(Message::Cookie(
+            packet.try_into().map_err(|_| Error::Format)?,
+        )),
+        4 if (32..=65535).contains(&packet.len()) => Ok(Message::Data {
+            receiver: field(4)?,
+            counter: u64::from_le_bytes(packet[8..16].try_into().map_err(|_| Error::Format)?),
+            ciphertext: &packet[16..],
+        }),
+        _ => Err(Error::Format),
+    }
+}
+
+fn hash(a: &[u8], b: &[u8]) -> Key {
+    Blake2s256::new()
+        .chain_update(a)
+        .chain_update(b)
+        .finalize()
+        .into()
+}
+
+fn mac(key: &[u8], data: &[u8]) -> [u8; 16] {
+    let mut m = <Blake2sMac<U16> as Mac>::new_from_slice(key).expect("fixed cookie or hash");
+    Mac::update(&mut m, data);
+    m.finalize().into_bytes().into()
+}
+
+fn hmac(key: &[u8], a: &[u8], b: &[u8]) -> Secret {
+    let mut m = <SimpleHmac<Blake2s256> as Mac>::new_from_slice(key).expect("32-byte key");
+    Mac::update(&mut m, a);
+    Mac::update(&mut m, b);
+    Secret::new(m.finalize().into_bytes().into())
+}
+
+fn kdf<const N: usize>(key: &[u8], input: &[u8]) -> [Secret; N] {
+    let temp = hmac(key, input, &[]);
+    let mut prev = Secret::new([0; 32]);
+    core::array::from_fn(|i| {
+        prev = hmac(
+            &temp[..],
+            if i == 0 { &[] } else { &prev[..] },
+            &[i as u8 + 1],
+        );
+        prev.clone()
+    })
+}
+
+fn encrypt(key: &Key, counter: u64, aad: &[u8], body: &mut [u8]) -> Result<(), Error> {
+    let mut nonce = [0; 12];
+    nonce[4..].copy_from_slice(&counter.to_le_bytes());
+    let (text, tag) = body.split_at_mut(body.len() - 16);
+    tag.copy_from_slice(
+        &ChaCha20Poly1305::new(key.into())
+            .encrypt_in_place_detached((&nonce).into(), aad, text)
+            .map_err(|_| Error::Auth)?,
+    );
+    Ok(())
+}
+
+fn decrypt(key: &Key, counter: u64, aad: &[u8], body: &mut [u8]) -> Result<(), Error> {
+    let mut nonce = [0; 12];
+    nonce[4..].copy_from_slice(&counter.to_le_bytes());
+    let (text, tag) = body.split_at_mut(body.len() - 16);
+    ChaCha20Poly1305::new(key.into())
+        .decrypt_in_place_detached((&nonce).into(), aad, text, (&*tag).into())
+        .map_err(|_| Error::Auth)
+}
+
+struct Noise {
+    chain: Secret,
+    hash: Key,
+}
+
+impl Noise {
+    fn start(responder: &Key, ephemeral: &Key) -> Self {
+        let chain = Secret::new(hash(b"Noise_IKpsk2_25519_ChaChaPoly_BLAKE2s", b""));
+        let h = hash(&chain[..], b"WireGuard v1 zx2c4 Jason@zx2c4.com");
+        let mut state = Self {
+            chain,
+            hash: hash(&h, responder),
+        };
+        state.ephemeral(ephemeral);
+        state
+    }
+    fn ephemeral(&mut self, key: &Key) {
+        self.hash = hash(&self.hash, key);
+        [self.chain] = kdf(&self.chain[..], key);
+    }
+    fn dh(&mut self, private: &Key, public: &Key) -> Result<Secret, Error> {
+        let shared = Secret::new(x25519(*private, *public));
+        if bool::from(shared.ct_eq(&[0; 32])) {
+            return Err(Error::Auth);
+        }
+        let [next, key] = kdf(&self.chain[..], &shared[..]);
+        self.chain = next;
+        Ok(key)
+    }
+    fn psk(&mut self, psk: &Key) -> Secret {
+        let [next, mix, key] = kdf(&self.chain[..], psk);
+        self.chain = next;
+        self.hash = hash(&self.hash, &mix[..]);
+        key
+    }
+    fn seal(&mut self, key: &Key, body: &mut [u8]) -> Result<(), Error> {
+        encrypt(key, 0, &self.hash, body)?;
+        self.hash = hash(&self.hash, body);
+        Ok(())
+    }
+    fn open(&mut self, key: &Key, body: &mut [u8]) -> Result<(), Error> {
+        let h = hash(&self.hash, body);
+        decrypt(key, 0, &self.hash, body)?;
+        self.hash = h;
+        Ok(())
+    }
+}
+
+struct Pending {
+    state: Noise,
+    ephemeral: Secret,
+    index: u32,
+    when: u64,
+}
+
+/// One peer and its latest authenticated initiation timestamp. Times are monotonic seconds.
+pub struct Peer {
+    private: Secret,
+    remote: Key,
+    psk: Secret,
+    latest: [u8; 12],
+    pending: Option<Pending>,
+    sent: Option<(u32, [u8; 16])>,
+    cookie: Option<(u64, Zeroizing<[u8; 16]>)>,
+}
+
+/// Cookie key shared across peers on a listening port.
+#[derive(Default)]
+pub struct Cookies(Option<(u64, Secret)>);
+
+impl Cookies {
+    /// Check MAC1 before any scalar multiplication. Source is network-order IP followed by port.
+    /// A returned challenge must be sent without processing the handshake.
+    pub fn check(
+        &mut self,
+        local: &Key,
+        packet: &[u8],
+        source: &[u8],
+        busy: bool,
+        now: u64,
+        rng: &mut impl CryptoRngCore,
+    ) -> Result<Option<[u8; 64]>, Error> {
+        if !matches!(
+            parse(packet)?,
+            Message::Initiation(_) | Message::Response(_)
+        ) || !matches!(source.len(), 6 | 18)
+        {
+            return Err(Error::Format);
+        }
+        let n = packet.len() - 32;
+        let first = mac(&hash(b"mac1----", local), &packet[..n]);
+        if !bool::from(first.ct_eq(&packet[n..n + 16])) {
+            return Err(Error::Auth);
+        }
+        if !busy {
+            return Ok(None);
+        }
+        if self
+            .0
+            .as_ref()
+            .is_none_or(|(born, _)| now.wrapping_sub(*born) >= 120)
+        {
+            self.0 = Some((now, Secret::new(random(rng)?)));
+        }
+        let (_, secret) = self.0.as_ref().ok_or(Error::Entropy)?;
+        let cookie = mac(&secret[..], source);
+        if bool::from(mac(&cookie, &packet[..n + 16]).ct_eq(&packet[n + 16..])) {
+            return Ok(None);
+        }
+        let mut out = [0; 64];
+        out[0] = 3;
+        out[4..8].copy_from_slice(&packet[4..8]);
+        let nonce = random::<24>(rng)?;
+        out[8..32].copy_from_slice(&nonce);
+        out[32..48].copy_from_slice(&cookie);
+        let cipher = XChaCha20Poly1305::new((&hash(b"cookie--", local)).into());
+        let tag = cipher
+            .encrypt_in_place_detached((&nonce).into(), &first, &mut out[32..48])
+            .map_err(|_| Error::Auth)?;
+        out[48..].copy_from_slice(&tag);
+        Ok(Some(out))
+    }
+}
+
+fn word(bytes: &[u8]) -> u32 {
+    u32::from_le_bytes(bytes.try_into().expect("fixed field"))
+}
+
+impl Peer {
+    pub fn expire(&mut self, now: u64) {
+        if self
+            .pending
+            .as_ref()
+            .is_some_and(|p| now.wrapping_sub(p.when) >= 90)
+        {
+            self.pending = None;
+        }
+        if self
+            .cookie
+            .as_ref()
+            .is_some_and(|(born, _)| now.wrapping_sub(*born) >= 115)
+        {
+            self.cookie = None;
+        }
+    }
+    pub fn new(private: Key, remote: Key, psk: Key) -> Self {
+        Self {
+            private: Secret::new(private),
+            remote,
+            psk: Secret::new(psk),
+            latest: [0; 12],
+            pending: None,
+            sent: None,
+            cookie: None,
+        }
+    }
+    pub fn public(&self) -> Key {
+        x25519(*self.private, X25519_BASEPOINT_BYTES)
+    }
+
+    fn sign(&mut self, packet: &mut [u8], now: u64) {
+        let n = packet.len() - 32;
+        let first = mac(&hash(b"mac1----", &self.remote), &packet[..n]);
+        packet[n..n + 16].copy_from_slice(&first);
+        self.sent = Some((word(&packet[4..8]), first));
+        if let Some((born, cookie)) = &self.cookie
+            && now.wrapping_sub(*born) < 115
+        {
+            let second = mac(&cookie[..], &packet[..n + 16]);
+            packet[n + 16..].copy_from_slice(&second);
+        }
+    }
+    pub fn accept_cookie(&mut self, mut msg: [u8; 64], now: u64) -> Result<(), Error> {
+        let (index, mac1) = self.sent.ok_or(Error::Auth)?;
+        if word(&msg[..4]) != 3 || word(&msg[4..8]) != index {
+            return Err(Error::Format);
+        }
+        let cipher = XChaCha20Poly1305::new((&hash(b"cookie--", &self.remote)).into());
+        let (head, body) = msg.split_at_mut(32);
+        let (cookie, tag) = body.split_at_mut(16);
+        cipher
+            .decrypt_in_place_detached(head[8..].into(), &mac1, cookie, (&*tag).into())
+            .map_err(|_| Error::Auth)?;
+        self.cookie = Some((
+            now,
+            Zeroizing::new(cookie.try_into().map_err(|_| Error::Format)?),
+        ));
+        self.sent = None;
+        Ok(())
+    }
+    /// Supply a fresh local index and strictly increasing TAI64N for every attempt.
+    pub fn initiate(
+        &mut self,
+        index: u32,
+        timestamp: [u8; 12],
+        now: u64,
+        rng: &mut impl CryptoRngCore,
+    ) -> Result<[u8; 148], Error> {
+        let mut msg = [0; 148];
+        msg[0] = 1;
+        msg[4..8].copy_from_slice(&index.to_le_bytes());
+        let ephemeral = Secret::new(random(rng)?);
+        let public = x25519(*ephemeral, X25519_BASEPOINT_BYTES);
+        msg[8..40].copy_from_slice(&public);
+        let mut state = Noise::start(&self.remote, &public);
+        let key = state.dh(&ephemeral, &self.remote)?;
+        msg[40..72].copy_from_slice(&self.public());
+        state.seal(&key, &mut msg[40..88])?;
+        let key = state.dh(&self.private, &self.remote)?;
+        msg[88..100].copy_from_slice(&timestamp);
+        state.seal(&key, &mut msg[88..116])?;
+        self.sign(&mut msg, now);
+        self.pending = Some(Pending {
+            state,
+            ephemeral,
+            index,
+            when: now,
+        });
+        Ok(msg)
+    }
+    fn authenticate(&self, msg: &[u8], kind: u32) -> Result<(), Error> {
+        let n = msg.len() - 32;
+        let first = mac(&hash(b"mac1----", &self.public()), &msg[..n]);
+        if word(&msg[..4]) != kind || !bool::from(first.ct_eq(&msg[n..n + 16])) {
+            return Err(Error::Auth);
+        }
+        Ok(())
+    }
+    pub fn respond(
+        &mut self,
+        mut msg: [u8; 148],
+        index: u32,
+        now: u64,
+        rng: &mut impl CryptoRngCore,
+    ) -> Result<([u8; 92], Session), Error> {
+        self.authenticate(&msg, 1)?;
+        let remote_e: Key = msg[8..40].try_into().map_err(|_| Error::Format)?;
+        let mut state = Noise::start(&self.public(), &remote_e);
+        let key = state.dh(&self.private, &remote_e)?;
+        state.open(&key, &mut msg[40..88])?;
+        if !bool::from(self.remote.ct_eq(&msg[40..72])) {
+            return Err(Error::Auth);
+        }
+        let key = state.dh(&self.private, &self.remote)?;
+        state.open(&key, &mut msg[88..116])?;
+        if msg[88..100] <= self.latest[..] {
+            return Err(Error::Replay);
+        }
+        let mut reply = [0; 92];
+        reply[0] = 2;
+        reply[4..8].copy_from_slice(&index.to_le_bytes());
+        reply[8..12].copy_from_slice(&msg[4..8]);
+        let e = Secret::new(random(rng)?);
+        let public = x25519(*e, X25519_BASEPOINT_BYTES);
+        reply[12..44].copy_from_slice(&public);
+        state.ephemeral(&public);
+        state.dh(&e, &remote_e)?;
+        state.dh(&e, &self.remote)?;
+        let key = state.psk(&self.psk);
+        state.seal(&key, &mut reply[44..60])?;
+        self.sign(&mut reply, now);
+        self.latest.copy_from_slice(&msg[88..100]);
+        Ok((
+            reply,
+            Session::new(&state.chain, index, word(&msg[4..8]), false, now),
+        ))
+    }
+    pub fn finish(&mut self, mut msg: [u8; 92], now: u64) -> Result<Session, Error> {
+        self.authenticate(&msg, 2)?;
+        let pending = self.pending.as_ref().ok_or(Error::Expired)?;
+        if now.wrapping_sub(pending.when) >= 90 {
+            self.pending = None;
+            return Err(Error::Expired);
+        }
+        if word(&msg[8..12]) != pending.index {
+            return Err(Error::Auth);
+        }
+        let remote_e = msg[12..44].try_into().map_err(|_| Error::Format)?;
+        let mut state = Noise {
+            chain: pending.state.chain.clone(),
+            hash: pending.state.hash,
+        };
+        state.ephemeral(&remote_e);
+        state.dh(&pending.ephemeral, &remote_e)?;
+        state.dh(&self.private, &remote_e)?;
+        let key = state.psk(&self.psk);
+        state.open(&key, &mut msg[44..60])?;
+        let session = Session::new(&state.chain, pending.index, word(&msg[4..8]), true, now);
+        self.pending = None;
+        Ok(session)
+    }
+}
