@@ -189,6 +189,9 @@ struct Pending {
 /// One peer and its latest authenticated initiation timestamp. Times are monotonic seconds.
 pub struct Peer {
     private: Secret,
+    public: Key,
+    incoming_mac1: Key,
+    outgoing_mac1: Key,
     remote: Key,
     psk: Secret,
     latest: [u8; 12],
@@ -277,8 +280,12 @@ impl Peer {
         }
     }
     pub fn new(private: Key, remote: Key, psk: Key) -> Self {
+        let public = x25519(private, X25519_BASEPOINT_BYTES);
         Self {
             private: Secret::new(private),
+            public,
+            incoming_mac1: hash(b"mac1----", &public),
+            outgoing_mac1: hash(b"mac1----", &remote),
             remote,
             psk: Secret::new(psk),
             latest: [0; 12],
@@ -288,12 +295,12 @@ impl Peer {
         }
     }
     pub fn public(&self) -> Key {
-        x25519(*self.private, X25519_BASEPOINT_BYTES)
+        self.public
     }
 
     fn sign(&mut self, packet: &mut [u8], now: u64) {
         let n = packet.len() - 32;
-        let first = mac(&hash(b"mac1----", &self.remote), &packet[..n]);
+        let first = mac(&self.outgoing_mac1, &packet[..n]);
         packet[n..n + 16].copy_from_slice(&first);
         self.sent = Some((word(&packet[4..8]), first));
         if let Some((born, cookie)) = &self.cookie
@@ -337,7 +344,7 @@ impl Peer {
         msg[8..40].copy_from_slice(&public);
         let mut state = Noise::start(&self.remote, &public);
         let key = state.dh(&ephemeral, &self.remote)?;
-        msg[40..72].copy_from_slice(&self.public());
+        msg[40..72].copy_from_slice(&self.public);
         state.seal(&key, &mut msg[40..88])?;
         let key = state.dh(&self.private, &self.remote)?;
         msg[88..100].copy_from_slice(&timestamp);
@@ -353,7 +360,7 @@ impl Peer {
     }
     fn authenticate(&self, msg: &[u8], kind: u32) -> Result<(), Error> {
         let n = msg.len() - 32;
-        let first = mac(&hash(b"mac1----", &self.public()), &msg[..n]);
+        let first = mac(&self.incoming_mac1, &msg[..n]);
         if word(&msg[..4]) != kind || !bool::from(first.ct_eq(&msg[n..n + 16])) {
             return Err(Error::Auth);
         }
@@ -368,7 +375,7 @@ impl Peer {
     ) -> Result<([u8; 92], Session), Error> {
         self.authenticate(&msg, 1)?;
         let remote_e: Key = msg[8..40].try_into().map_err(|_| Error::Format)?;
-        let mut state = Noise::start(&self.public(), &remote_e);
+        let mut state = Noise::start(&self.public, &remote_e);
         let key = state.dh(&self.private, &remote_e)?;
         state.open(&key, &mut msg[40..88])?;
         if !bool::from(self.remote.ct_eq(&msg[40..72])) {

@@ -176,7 +176,8 @@ impl Session {
         if msg.len() > 32 {
             self.reply_due.get_or_insert(now);
         }
-        self.refresh |= self.initiator && now.saturating_sub(self.born) >= 105;
+        // Linux keep_key_fresh: reject age less the keepalive and retry intervals.
+        self.refresh |= self.initiator && now.saturating_sub(self.born) >= 180 - 10 - 5;
         Ok(&msg[16..msg.len() - 16])
     }
 }

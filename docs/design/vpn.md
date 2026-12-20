@@ -42,7 +42,8 @@ guarantee about transient register or stack copies.
 5. Poll `Session::action` and `Peer::expire` in monotonic seconds. Send an
    empty reply after 10 seconds of silence, start a handshake after 15 seconds
    without an answer, rekey at the message threshold or on initiator traffic
-   at the age limits, and drop expired keys at 180 seconds. Drive one `Retry`
+   at 120 seconds on send or 165 seconds on receive (180 minus 10 minus 5),
+   and drop expired keys at 180 seconds. Drive one `Retry`
    per peer in milliseconds, starting immediately, retrying after 5 seconds
    plus 0 to 333 ms of random jitter and giving up after 90 seconds. Drop
    queued traffic on give-up. Limits follow Linux
@@ -60,8 +61,9 @@ External network and operator logs lie outside this boundary.
   offline `cargo tree --target all` also needs target-specific dependencies.
 - `cargo test -p wg` includes RFC 7748 and RFC 7693 vectors and the three
   [wireguard-go KDF cases](https://github.com/WireGuard/wireguard-go/blob/master/device/kdf_test.go).
-  Negative controls inject an incorrect MAC verdict and duplicate counter
-  observations into the test assertions. Production code has no bypass switch.
+  Tests reject a noncontributory ephemeral with valid MAC1, a cookie bound
+  to another initiation, a different static identity and a wrong data index.
+  Public keys and both directional MAC1 keys are cached at peer creation.
 - `cargo build --release -p wg --target aarch64-unknown-none` checks the target.
 - `cargo +nightly fuzz run wg_messages -- -runs=20000` exercises the decoder.
 - `sh tools/wg-linux.sh` uses Docker with a Linux kernel supporting WireGuard,
@@ -71,3 +73,11 @@ External network and operator logs lie outside this boundary.
   handshake and responds to another. Both carry an ICMP request and response
   with a fresh nonzero PSK. This covers interoperability on loopback. It
   leaves roaming, sustained load and service integration for later stages.
+
+## Requirements for W2 from the protocol review
+
+Limit accepted initiations per peer to one every 20 ms, including during
+roaming. Preserve the active session until its replacement is confirmed:
+the latest timestamp in RAM is lost on a diskless reboot. Make the inner MTU
+configurable. Add fixed-key fuzz targets exercising `respond`, `finish`,
+`open` and `accept_cookie` beyond the current wire parser.
