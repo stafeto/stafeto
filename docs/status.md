@@ -344,7 +344,7 @@ These figures describe that workload and give no general ranking. `docs/net-benc
 
 **Packages and AWS.** Programs are packages with one description file each,
 signed, with a signed index per series (`docs/packages.md`,
-`docs/release.md`). The public AWS image of 0.9.1 (`ami-0715eb8f8b3b8437d` in `eu-central-1`; the image of 0.9.0 is closed) is described in the notes of 0.9.0 and 0.9.1 (a t4g.small, a second
+`docs/release.md`). The public AWS image of 0.9.2 (`ami-0c0439a3d2463aa6e` in `eu-central-1`; the image of 0.9.1 is closed) is described in the notes of 0.9.0 and 0.9.2 (a t4g.small, a second
 2 GiB data volume that keeps the SSH host key, the accounts and the layers,
 SSH as `user` with `doas`; the notes say what a launcher meets and which root the image has). The packages of the series 0.8 and 0.9 are published from a host of their own under the owner's domain and signed with a new release key that the root key certifies; the notes of 0.8.0 say how the series 0.6 and 0.7 stay, and the series 0.9 is published there the same way. A series of packages
 is supported while it gets the weekly signature: the newest and each older one
