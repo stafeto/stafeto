@@ -240,7 +240,13 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # Regular expressions find the leftmost-longest match, take empty alternatives and REG_STARTEND
 # (#1088, #1089); getopt reads "x::" and getopt_long finds options after operands (#1090); %e
 # prints values below 2.2e-16 (#1091); tagged pin-10660bcf.
-COMMIT = "10660bcfc293e0fb73b5ff5cdd804464e681104d"
+# The findings of musl's libc-test (#1023): strstr with an empty needle (#1101); inet_pton
+# without leading zeros and inet_ntop of IPv6 (#1102); strftime flags and widths, strptime of
+# the composite conversions (#1100); printf flags and exact %e, the limits of wcstol, hexadecimal
+# rounding of strtod and strtold by the floatscan of musl (#1104); the scanf family over getc
+# and ungetc, open_memstream (#1103); the fnmatch of musl and a shell-like scan of wordexp
+# (#1108); tagged pin-38e2044d.
+COMMIT = "38e2044dac1f9a4cfe7e5c9d0170fd146ff00706"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
