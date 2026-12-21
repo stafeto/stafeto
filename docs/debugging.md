@@ -300,6 +300,30 @@ The names of the checks that GitHub shows for a request are the names of the job
 
 ### The nightly run
 
+`nightly-boots` also runs `cargo xtask event-suites` as a separate step.
+Install `rustup target add aarch64-unknown-linux-musl` first. The builder
+checks out pinned libuv and mio tags under `target/event-suites` and checks
+the revisions. Each line of `tools/libuv-pass.txt` or `tools/mio-pass.txt`
+names one upstream test in a fresh guest process with a 15-second deadline.
+An unknown test, a failed assertion or a missing mio completion line fails
+the run. Ordinary request jobs skip this step.
+
+The libuv selection uses the portable poll backend, relibc headers and the
+default four-worker pool. The runner rejects `UV_THREADPOOL_SIZE` overrides.
+Each worker requests an 8 MiB stack. With the normal 16 MiB command quota
+`pthread_create` returned `EAGAIN` on worker two. At 64 MiB worker four
+still failed: stacks plus guards exceed the 32 MiB address range that
+`extend_room` can grow only above 64 MiB of quota. The event image alone
+allows 72 MiB per command and keeps the process service pool unchanged.
+The mio
+selection exercises epoll, eventfd, pipes and loopback sockets. Rust std
+needs executable TLS, so mio links the guest startup archive and relibc
+statically. The harness calls the upstream test bodies on the main thread.
+The stock test worker and `waker_wakeup_different_thread` exited with
+signal 11 in QEMU. Cross-thread Rust wakes remain outside the pass list.
+The test binaries return `ENOSYS` for unsupported thread naming and the
+spawn change-directory extension. These lists cover selected cases only.
+
 `.github/workflows/nightly.yml` runs every night at 03:17 UTC (the quietest hours of the runners: of the last 100 runs of `ci`, 7 began between 01:00 and 06:59 UTC) and by hand (`workflow_dispatch`). It builds once and hands the tree to its groups as `ci` does (the artifact `ci-build-tree`, fetched by `.github/actions/fetch-build`). Its groups are `cargo xtask ci --list-nightly-groups`:
 
 - `nightly-boots`: 9 variants of `nvme-persist` that a request no longer runs (`key nodisk`, `key wrongdisk`, `key wrongdisk breaks`, `key wrongdisk blank`, `key wrongdisk blank breaks`, `key foreign`, `key image`, `key image grown` and `blk-probe`), and the probes `comp-probe 1024x768` and `frame-probe 1024x768` (`NIGHTLY_BOOTS_WHEN_PRESENT`: taken when the list of probes has them, so that no run fails on a tree without them; `frame-probe 1024x768` is a `Timing` probe and is run again once like `frame-probe`). `gpu-probe 1024x768`, `gpu-probe refuse` and `display-probe 1024x768` stay in a request. A request keeps ten variants of `nvme-persist`: the plain run, `breaks`, `steps`, `key` and `upgrade` (the main paths of the disk service, its bound of steps, the key on the volume and the volume of the 0.5.1 image), and five that guard paths a change of a request touches: `stop-handlers`, `stop-handlers breaks` and `shutdown` (the stop path, issues #670 and #539), `mdts1` (split transfers) and `lba4096` (another block size), which the plain run never takes. The nine weigh 203 s together, 102 s of a group with two probes at a time. No moved case is a known flake, so the quarantine list is unchanged.

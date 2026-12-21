@@ -1,0 +1,8 @@
+events::events_all
+waker::waker
+waker::waker_multiple_wakeups_same_thread
+poll::run_once_with_nothing
+poll::add_then_drop
+poll::zero_duration_polls_events
+poll::poll_registration
+unix_pipe::smoke

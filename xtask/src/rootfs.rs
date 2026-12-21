@@ -2727,6 +2727,18 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             }
             files
         }
+        "boot-event-suites.img" => {
+            let mut files = net_files(name);
+            for (path, tag) in [
+                ("/bin/uv-tests", "uv-tests"),
+                ("/bin/mio-tests", "mio-tests"),
+            ] {
+                let data =
+                    std::fs::read(crate::target_dir().join("event-suites").join(tag)).unwrap();
+                files.push(of(path, 0o755, ROOT, Source::Bytes(tag, data.leak())));
+            }
+            files
+        }
         "boot-net.img"
         | "boot-net-its.img"
         | "boot-net-curl-steps.img"

@@ -179,6 +179,12 @@ jobs:
           rustup toolchain install nightly-2026-05-24 --profile minimal
           cargo install --locked cargo-fuzz
 
+      - name: Guest event loop suites
+        if: matrix.group == 'nightly-boots'
+        run: |
+          rustup target add aarch64-unknown-linux-musl
+          cargo xtask event-suites
+
       - name: cargo xtask ci --group of the matrix
         run: cargo xtask ci --group "$GROUP" --jobs "$CI_JOBS"
 

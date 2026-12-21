@@ -3075,6 +3075,7 @@ commands:
             stafeto's image of the measurement (four CPUs, 1 GiB each) and
             compares the versions of nginx and OpenSSL, the fingerprint of
             `nginx -T` and the SHA-256 of /www, and fetches every file
+  event-suites         run the libuv and mio pass lists on the network image
   posix-net instances  run one worker on each CPU of two, homed on the instance of its CPU
   posix-net boundaries        check ABI limits on the host and in the guest
   posix-net [steps] [MACHINE] run `posix-net` in the guest: the limit of 1 024
@@ -3719,6 +3720,7 @@ fn main() {
         Some("net-ec2-key-imds") => net_ec2_key::imds_command(&args[1..]),
         Some("net-tls") => net_tls::command(&args[1..]),
         Some("probe-ca") => probe_ca::command(&args[1..]),
+        Some("event-suites") => posix_net::event_suites(),
         Some("posix-net") => posix_net::command(&args[1..]),
         Some("fstack-probe") if args.get(1).map(String::as_str) == Some("device") => {
             fstack_device::command(&args[2..])
