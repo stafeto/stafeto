@@ -941,6 +941,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             #[cfg(feature = "read-cost")]
             let cost_r = readcost::now();
             server.set_job_queued(job.queued_at.load(Acquire));
+            server.set_job_stalled(job.stalled.load(Acquire));
             stats::job_begin(job.kind, request, job.owner);
             #[cfg(feature = "count")]
             {
@@ -1227,6 +1228,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             #[cfg(feature = "read-cost")]
             let cost_stamp = readcost::now();
             if server.leases_owed() {
+                server.set_stalled(loop_stalled());
                 server.leases_stamp(now_ns());
                 let mut live = [0u32; proto_data::LEASES];
                 server.lease_numbers(&mut live);
@@ -2038,6 +2040,9 @@ fn next_job(server: &mut Server, volume: &mut Option<Volume>) -> Option<usize> {
     #[cfg(feature = "read-cost")]
     let cost_g = readcost::now();
     server.set_mono(now_ns());
+    if server.lease_count() > 0 {
+        server.set_stalled(loop_stalled());
+    }
     if STOPPING.load(Acquire) {
         server.leases_end_all(fs);
     } else if server.selection_trivial() {

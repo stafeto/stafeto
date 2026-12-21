@@ -470,6 +470,67 @@ fn the_client_time_of_a_lease_is_bounded_while_jobs_wait_for_the_file() {
     assert_eq!(pick(&fx.rig, &[(B, read_job(fx.hb))]), Some(0));
 }
 
+/// One part of a holder `who` that waits behind a throttled loop: the part is answered at `t`, the
+/// loop stands stalled for `stall` ns, and the client takes `own` ns of its own. The part is queued
+/// at `t + stall + own` and a reader waits for the file all the while.
+fn throttled_part(fx: &mut Fx, lease: u32, t: u64, stall: u64, own: u64, stalled: &mut u64) -> u64 {
+    let waiter = read_job(fx.hb);
+    let to = t + stall + own;
+    *stalled += stall;
+    let queued = [Candidate {
+        id: 0,
+        ticket: 1,
+        owner: B,
+        queued_at: to,
+        request: &waiter,
+    }];
+    // The worker looks at the leases while the part sits behind the stalled loop.
+    fx.rig.server.set_stalled(*stalled);
+    fx.sweep(to, &queued);
+    if fx.rig.server.lease_count() == 0 {
+        return to;
+    }
+    fx.rig.server.set_job_queued(to);
+    fx.rig.server.set_job_stalled(*stalled);
+    fx.at(to);
+    let r = fx.part(A, Method::PwriteFrom, fx.ha, 10, lease, true);
+    assert!(r.is_ok(), "{r:?}");
+    fx.rig.server.set_stalled(*stalled);
+    fx.rig.server.leases_stamp(to);
+    to
+}
+
+#[test]
+fn a_fast_client_keeps_its_lease_when_the_loop_stands_stalled() {
+    let mut fx = fixture();
+    let lease = fx.write_lease(A, fx.ha);
+    let mut stalled = 0;
+    // 200 parts, each behind a loop stalled for 20 ms, the client taking 1 ms of its own: 4.2 s
+    // in all and 0.2 s of the client's. Without the stalled time the gaps sum to 4.2 s and the
+    // lease lapses with a reader waiting.
+    let mut t = 0;
+    for _ in 0..200 {
+        t = throttled_part(&mut fx, lease, t, 20_000_000, 1_000_000, &mut stalled);
+        assert_eq!(fx.rig.server.lease_count(), 1, "lapsed at {t}");
+    }
+}
+
+#[test]
+fn a_slow_client_loses_its_lease_though_the_loop_stands_stalled() {
+    let mut fx = fixture();
+    let lease = fx.write_lease(A, fx.ha);
+    let mut stalled = 0;
+    // The client takes 0.15 s a part, the loop 20 ms: the client time passes 1 s at the seventh.
+    let mut t = 0;
+    let mut parts = 0;
+    while fx.rig.server.lease_count() == 1 && parts < 20 {
+        t = throttled_part(&mut fx, lease, t, 20_000_000, 150_000_000, &mut stalled);
+        parts += 1;
+    }
+    assert_eq!(fx.rig.server.lease_count(), 0);
+    assert!((6..=8).contains(&parts), "lapsed after {parts} parts");
+}
+
 #[test]
 fn the_client_time_adds_up_over_many_short_gaps() {
     let mut fx = fixture();
