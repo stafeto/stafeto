@@ -112,9 +112,9 @@ break-layerd-ready-unnotified = []
 # `break-layerd-walk-unnotified`: the end of the hold of the changes tells nobody waiting for the end of
 # the walk: the programs find it by the recheck of their timer.
 break-layerd-walk-unnotified = []
-# `break-layerd-walk-end-lost`: the thread that tells the end of the walk of the data file service waits 200 ms
-# before it gives the loop the answer WALKING of its order, and the loop holds the step even when the end
-# was told since the order was posted: the reaper waits for a notice that is gone, the file of a failed copy
+# `break-layerd-walk-end-lost`: the thread that tells the end of the walk of the data file service waits
+# until the loop has taken that end before it gives the loop the answer WALKING of its order, and the loop
+# holds the step even when the end was told since the order was posted: the reaper waits for a notice that is gone, the file of a failed copy
 # stays in `work/` with its blocks (`cargo xtask layer-posix copy full breaks`, #966).
 break-layerd-walk-end-lost = []
 # `break-layerd-register-late`: READY goes to init at the end of the build, as before #675, so a
@@ -173,6 +173,10 @@ break-layerd-rollback-unsealed = []
 # keeps new jobs out for all of it (`cargo test -p layerd --features break-layerd-own-check-holds`
 # and `cargo xtask layer-posix restartloop`).
 break-layerd-own-check-holds = []
+# `probe-slow-check`: the first job of a check waits 15 s before it starts, so that the check of the
+# service is still in work when the probe sends its ROLLBACK, on a host of any speed
+# (`cargo xtask layer-posix restartloop breaks`, the row of `break-layerd-own-check-holds`).
+probe-slow-check = []
 # `probe-stall-build`: the build stops after 100 steps and asks for no more (`cargo xtask layer-posix
 # building breaks`: the watch of the build must end the instance).
 probe-stall-build = []

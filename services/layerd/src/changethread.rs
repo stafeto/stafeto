@@ -198,10 +198,19 @@ extern "C" fn run(_: u64) -> ! {
             && u32::from_le_bytes([answer[0], answer[1], answer[2], answer[3]])
                 == proto_data::WALKING
         {
-            walk_end_wait(&session);
-            // The break: the end is told to the loop long before it takes the answer.
+            // The break: the answer waits until the loop has taken the end of the walk (20 s at
+            // most), so the end is told to the loop before it takes the answer whatever the
+            // length of the walk.
             #[cfg(feature = "break-layerd-walk-end-lost")]
-            pause(2_000_000_000);
+            let ends_before = layerd::names::WALK_ENDS_TOLD.load(Acquire);
+            walk_end_wait(&session);
+            #[cfg(feature = "break-layerd-walk-end-lost")]
+            for _ in 0..2000 {
+                if layerd::names::WALK_ENDS_TOLD.load(Acquire) != ends_before {
+                    break;
+                }
+                pause(10_000_000);
+            }
         }
         ORDERS.finish(place, &answer[..n], handle);
         #[cfg(feature = "steps")]

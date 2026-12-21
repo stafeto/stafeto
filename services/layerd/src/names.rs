@@ -34,6 +34,12 @@ use proto_fs::{NodeInfo, Redirect, Timestamp};
 use proto_layer as l;
 use proto_wire::{Status, Writer};
 
+/// The ends of the walk the loop was told of (`Core::walk_ends`), for the change thread of the build
+/// with the break `break-layerd-walk-end-lost`: it gives its answer only after the loop has taken the
+/// end, so the end is always told before the answer, on a host of any speed.
+#[cfg(feature = "break-layerd-walk-end-lost")]
+pub static WALK_ENDS_TOLD: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 pub(crate) fn st(code: u32) -> Status {
     Status::Unknown(code)
 }
@@ -1138,6 +1144,8 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
     /// The data file service told the end of its walk: the held changes go on.
     pub fn walk_ended(&mut self) {
         self.walk_ends = self.walk_ends.wrapping_add(1);
+        #[cfg(feature = "break-layerd-walk-end-lost")]
+        WALK_ENDS_TOLD.store(self.walk_ends, core::sync::atomic::Ordering::Release);
         self.walk_wait = false;
         self.walk_hold = false;
     }
