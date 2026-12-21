@@ -3284,6 +3284,7 @@ fn main() {
         Some("build") => build(Variant::Normal).map(|_| ()),
         Some("aws") => aws::run(&args[1..]),
         Some("pi5") => pi5::run(&args[1..]),
+        Some("pi5-dialog") => pi5::dialog(),
         Some("efi") => efi::run(&args[1..]),
         Some("efi-breaks") => efi::breaks(),
         Some("ena-breaks") => ena_breaks(),

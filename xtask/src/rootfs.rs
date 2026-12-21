@@ -910,6 +910,9 @@ pub fn twin(name: &str) -> &str {
     if let Some(base) = small_name(name) {
         return base;
     }
+    if name == crate::pi5::QEMU_IMAGE {
+        return crate::pi5::IMAGE;
+    }
     if crate::layer_cli::is_image(name)
         || crate::switch_response::is_image(name)
         || crate::net_restart::is_image(name)
@@ -2604,9 +2607,26 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             ));
             files
         }
+        // The shell of the Raspberry Pi 5: the `reboot` command, which makes the file the power
+        // service looks for, and the limit of the unattended run (xtask `pi5 --limit`).
+        "boot-pi5.img" => {
+            let mut files = dialog(name);
+            files.push(of(
+                "/bin/reboot",
+                0o755,
+                ROOT,
+                Source::Bytes("reboot", crate::pi5::REBOOT_SCRIPT),
+            ));
+            files.push(of(
+                "/etc/wdog-limit",
+                0o644,
+                ROOT,
+                Source::Bytes("wdog-limit", crate::pi5::limit_file()),
+            ));
+            files
+        }
         "boot-ash-dialog.img"
         | "boot-vi-dialog.img"
-        | "boot-pi5.img"
         | "boot-doom.img"
         | "boot-doom-steps.img"
         | "boot-lvgl.img"

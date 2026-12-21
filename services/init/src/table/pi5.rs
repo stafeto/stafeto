@@ -9,8 +9,12 @@
 //! services that need a key then wait, and the shell does not.
 
 use super::aws::named;
-use super::{Binding, Record, Window};
+#[cfg(not(feature = "pi5-qemu"))]
+use super::{Binding, Window};
+use super::{Record, Restart};
+#[cfg(not(feature = "pi5-qemu"))]
 use crate::PAGE as PAGE_BYTES;
+#[cfg(not(feature = "pi5-qemu"))]
 use crate::PAGE;
 
 /// The console: the UART10 of the SoC bus, `serial@7d001000` under
@@ -22,6 +26,7 @@ pub const CONSOLE_LINE: u32 = 32 + 0x78;
 const DIALOG: &[Record] = super::ramfs::BUSYBOX_DIALOG_TABLE;
 
 /// The driver of the PL011 with the board's port and line.
+#[cfg(not(feature = "pi5-qemu"))]
 pub const CONSOLE: Record = Record {
     windows: &[Window {
         name: "regs",
@@ -42,24 +47,34 @@ pub const CONSOLE: Record = Record {
 };
 
 /// The page of the watchdog of the power manager (`watchdog@7d200000`).
-pub const WDOG_PA: u64 = 0x10_7d20_0000;
+pub const POWER_PA: u64 = 0x10_7d20_0000;
 
-/// The service that feeds the watchdog the firmware armed (services/wdog): a window over the
-/// power manager's page, a low priority so that a starved system resets, and no console log.
-pub const WDOG: Record = Record {
-    name: "wdog",
+/// QEMU's virt machine has the PL011 of the normal table and no power manager.
+#[cfg(feature = "pi5-qemu")]
+pub const CONSOLE: Record = super::normal::TABLE[0];
+
+/// The power service (services/wdog): it feeds the watchdog the firmware armed, keeps the time
+/// limit of `/etc/wdog-limit`, and asks init to reset the system when the shell makes `/run/reboot`.
+/// The record has the name init answers SHUTDOWN for. A window over the power manager's page, a
+/// low priority so that a starved system resets, a session with the file service, no console log.
+pub const POWER: Record = Record {
+    name: super::POWER_SERVICE,
     program: "wdog",
+    connects: &["ramfs"],
     priority: levels::POWER.level,
     ceiling: levels::POWER.ceiling,
     log: false,
+    #[cfg(not(feature = "pi5-qemu"))]
     windows: &[Window {
         name: "regs",
-        base: WDOG_PA,
+        base: POWER_PA,
         len: PAGE_BYTES,
         duplicate: false,
         write_combine: false,
         at: super::At::Fixed,
     }],
+    #[cfg(feature = "pi5-qemu")]
+    windows: &[],
     bindings: &[],
     args: &[],
     budgets: &[],
@@ -74,8 +89,12 @@ pub const TABLE: &[Record] = &[
     named(DIALOG, "posix"),
     named(super::ramfs::POSIX_ABI_TABLE, "clock"),
     named(DIALOG, "pipe"),
-    named(DIALOG, "busybox-probe"),
+    // The shell comes back when it ends (`exit`): the launcher starts it again.
+    Record {
+        restart: Restart::Always,
+        ..named(DIALOG, "busybox-probe")
+    },
     named(DIALOG, "tty"),
     super::aws::ENTROPY,
-    WDOG,
+    POWER,
 ];

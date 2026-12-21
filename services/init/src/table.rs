@@ -2427,6 +2427,7 @@ pub const ALL_TABLES: &[&[Record]] = &[
     ramfs::POSIX_MAP_BIG_TABLE,
     aws::TABLE,
     aws::QEMU_TABLE,
+    pi5::TABLE,
     net::NET_TABLE,
     net::NET_TRACED_TABLE,
     net::NET_TWO_TABLE,
@@ -4330,7 +4331,7 @@ mod tests {
     /// takes its key from it, so a network service has the entropy
     /// service in its image, and a POSIX process that asks for it too.
     #[test]
-    fn a_client_of_the_entropy_service_has_it_and_only_two_images_go_without_a_driver() {
+    fn a_client_of_the_entropy_service_has_it_and_only_three_images_go_without_a_driver() {
         let mut seed_only = 0;
         let tables = all_tables().into_iter().chain([entropy::SEED_TABLE]);
         for table in tables {
@@ -4355,7 +4356,10 @@ mod tests {
                 );
             }
         }
-        assert_eq!(seed_only, 2, "EC2's image and the probe of the seed");
+        assert_eq!(
+            seed_only, 3,
+            "EC2's image, the probe of the seed and the Raspberry Pi 5's image"
+        );
     }
 
     #[test]
