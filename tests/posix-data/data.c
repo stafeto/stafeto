@@ -1879,6 +1879,10 @@ extern void stafeto_probe_data_ban_window(void);
 
 struct dcount {
     unsigned long long cell, inl, lapsed, unleased, retries, dropped, free_cells, live, ready, mappings, unrecorded;
+    /* The status of the last WINDOW that did not end accepted, and the calls that went by messages by reason: handler,
+     * no window, claim waited out, claim without window, WINDOW failed, cells busy, wait broken, no record, NO_WINDOW
+     * given up, fork, ask waited out, all calls. */
+    unsigned long long last_send, why[12];
 };
 
 static struct dcount dcounts(void) {
@@ -2707,6 +2711,12 @@ static int cells_body(void) {
     struct dcount c1 = dcounts();
     printf("posix-data: three callers: %llu parts through cells, %llu by messages, %llu lapsed calls\n", c1.cell - c0.cell,
            c1.inl - c0.inl, c1.lapsed - c0.lapsed);
+    printf("posix-data: calls by messages by reason (handler %llu, no window %llu, claim waited out %llu, claim without window %llu, "
+           "WINDOW failed %llu, cells busy %llu, wait broken %llu, no record %llu, NO_WINDOW %llu, fork %llu, ask waited out %llu, "
+           "all %llu); last WINDOW status %llx\n",
+           c1.why[0] - c0.why[0], c1.why[1] - c0.why[1], c1.why[2] - c0.why[2], c1.why[3] - c0.why[3], c1.why[4] - c0.why[4],
+           c1.why[5] - c0.why[5], c1.why[6] - c0.why[6], c1.why[7] - c0.why[7], c1.why[8] - c0.why[8], c1.why[9] - c0.why[9],
+           c1.why[10] - c0.why[10], c1.why[11] - c0.why[11], c1.last_send);
     for (int k = 0; k < CELLS_CALLERS; k++) {
         DATA_CHECK(cells_bad[k] == 0);
         DATA_CHECK(file_has_salt(cells_fd[k], MIB, 30));

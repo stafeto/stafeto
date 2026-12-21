@@ -1500,6 +1500,7 @@ impl Side for Reading<'_> {
 fn send_window(session: rt::abi::Handle) -> datawin::Sent {
     let mut w = Writer::new();
     if p::window(&mut w).is_err() {
+        datawin::note_send(1 << 32 | 1);
         return datawin::Sent::Failed;
     }
     let channel = Handle::<Channel>::borrowed(session);
@@ -1509,6 +1510,7 @@ fn send_window(session: rt::abi::Handle) -> datawin::Sent {
     loop {
         // A refusal consumes the outgoing handle: each send owns a fresh copy.
         let Ok(copy) = rt::sys::handle_duplicate(&object, rights) else {
+            datawin::note_send(1 << 32 | 2);
             return datawin::Sent::Failed;
         };
         let reply = match rt::sys::send_handles(&channel, w.as_bytes(), [copy.erase()]) {
@@ -1517,6 +1519,9 @@ fn send_window(session: rt::abi::Handle) -> datawin::Sent {
             Err(refused) => {
                 if refused.error == Error::PeerClosed {
                     forget(session);
+                    datawin::note_send(1 << 32 | 4);
+                } else {
+                    datawin::note_send(1 << 32 | 3);
                 }
                 return datawin::Sent::Failed;
             }
@@ -1527,11 +1532,22 @@ fn send_window(session: rt::abi::Handle) -> datawin::Sent {
             Ok(status) if status == p::WALKING || (status == busy_code() && tries < BUSY_TRIES) => {
                 tries += 1;
                 if pause().is_err() {
+                    datawin::note_send(1 << 32 | 5);
                     return datawin::Sent::Failed;
                 }
             }
-            Ok(p::INVALID) => return datawin::Sent::Refused,
-            _ => return datawin::Sent::Failed,
+            Ok(p::INVALID) => {
+                datawin::note_send(u64::from(p::INVALID));
+                return datawin::Sent::Refused;
+            }
+            Ok(status) => {
+                datawin::note_send(u64::from(status));
+                return datawin::Sent::Failed;
+            }
+            Err(_) => {
+                datawin::note_send(1 << 32 | 6);
+                return datawin::Sent::Failed;
+            }
         }
     }
 }
@@ -1556,9 +1572,13 @@ fn register(session: rt::abi::Handle) -> bool {
 /// `CELL_WAIT_NS`: the call then goes by messages.
 fn acquire_cell(session: rt::abi::Handle, live: &datawin::Live) -> Option<datawin::Cell> {
     if datawin::in_handler() {
+        datawin::why(datawin::Why::Handler);
         return None;
     }
-    let base = datawin::base_waiting()?;
+    let Some(base) = datawin::base_waiting() else {
+        datawin::why(datawin::Why::NoBase);
+        return None;
+    };
     if datawin::registered() != session.0 && !register(session) {
         return None;
     }
@@ -1570,12 +1590,14 @@ fn acquire_cell(session: rt::abi::Handle, live: &datawin::Live) -> Option<datawi
     let end = crate::threads::sleep::now_ns().saturating_add(CELL_WAIT_NS);
     while crate::threads::sleep::now_ns() < end {
         if pause_for(CELL_PAUSE_NS, true).is_err() || !datawin::ready() {
-            break;
+            datawin::why(datawin::Why::CellWaitBroken);
+            return None;
         }
         if let Some(cell) = datawin::take(base, live) {
             return Some(cell);
         }
     }
+    datawin::why(datawin::Why::CellTimeout);
     None
 }
 
@@ -1628,6 +1650,12 @@ fn transfer<S: Side>(handle: u32, offset: Option<u64>, side: &mut S) -> Result<(
     // slot free) takes no cell.
     let mut live = datawin::Live::enter(crate::change::frame());
     let mut cell = live.as_ref().and_then(|live| acquire_cell(session, live));
+    if live.is_none() {
+        datawin::why(datawin::Why::NoRecord);
+    }
+    if cell.is_none() {
+        datawin::why(datawin::Why::Calls);
+    }
     let mut parts = pure::Parts::new(
         side.total(),
         pure::part_max(cell.is_some(), S::WRITE, positional),
@@ -1645,6 +1673,7 @@ fn transfer<S: Side>(handle: u32, offset: Option<u64>, side: &mut S) -> Result<(
         // A child of a fork inside a handler that returns into this call: the cell and the record
         // are the parent's. Nothing of them is touched, and the rest goes by messages.
         if live.as_ref().is_some_and(datawin::Live::forked) {
+            datawin::why(datawin::Why::Forked);
             cell = None;
             live = None;
             parts.set_max(pure::part_max(false, S::WRITE, positional));
@@ -1692,6 +1721,7 @@ fn transfer<S: Side>(handle: u32, offset: Option<u64>, side: &mut S) -> Result<(
                     }
                 }
                 // The cell goes back through its record.
+                datawin::why(datawin::Why::NoWindowGiveUp);
                 cell = None;
                 parts.set_max(pure::part_max(false, S::WRITE, positional));
                 continue;

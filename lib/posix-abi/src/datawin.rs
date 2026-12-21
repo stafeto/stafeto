@@ -79,6 +79,63 @@ static UNLEASED: AtomicU64 = AtomicU64::new(0);
 /// The parts sent again after NO_WINDOW and a new WINDOW.
 static RETRIES: AtomicU64 = AtomicU64::new(0);
 
+/// Why a call of parts went by messages (`Why`): how many calls for each reason, for the probes.
+pub(crate) const WHYS: usize = 12;
+static WHY: [AtomicU64; WHYS] = [const { AtomicU64::new(0) }; WHYS];
+
+/// The reasons a call or a part goes by messages, in the order of the counters (`probe_why`).
+#[derive(Clone, Copy)]
+#[repr(usize)]
+pub(crate) enum Why {
+    /// A signal handler runs on the thread.
+    Handler = 0,
+    /// No window: refused (STATE refused) or none made.
+    NoBase = 1,
+    /// `claim` found no window (STATE absent or refused) or waited out the time for another thread.
+    ClaimTimeout = 2,
+    /// `claim` found no window in the image.
+    ClaimNoWindow = 3,
+    /// The WINDOW this thread sent ended refused or failed.
+    SendFailed = 4,
+    /// Both cells stayed taken for the whole wait.
+    CellTimeout = 5,
+    /// The wait for a cell ended on an error of the pause or a window that is gone.
+    CellWaitBroken = 6,
+    /// No free record in `LIVE`.
+    NoRecord = 7,
+    /// The service answered NO_WINDOW twice or could not register again: the cell is given up.
+    NoWindowGiveUp = 8,
+    /// A fork inside a handler returned into the call.
+    Forked = 9,
+    /// The wait for another thread's `ask` ran out.
+    AskTimeout = 10,
+    /// Calls that went by messages from their first part, all reasons.
+    Calls = 11,
+}
+
+/// What the last WINDOW that did not end accepted met: the service's status, or 1 << 32 plus a
+/// code for a failure of the layer's own (1 the writer, 2 the copy of the handle, 3 the send, 4 the
+/// service gone, 5 the pause); 0 for none.
+static LAST_SEND: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn note_send(what: u64) {
+    LAST_SEND.store(what, Ordering::Relaxed);
+}
+
+/// The last WINDOW that did not end accepted: see `LAST_SEND`.
+pub fn probe_last_send() -> u64 {
+    LAST_SEND.load(Ordering::Relaxed)
+}
+
+pub(crate) fn why(reason: Why) {
+    WHY[reason as usize].fetch_add(1, Ordering::Relaxed);
+}
+
+/// The count of the reason `i` (see `Why`), 0 for an index past the last.
+pub fn probe_why(i: usize) -> u64 {
+    WHY.get(i).map_or(0, |c| c.load(Ordering::Relaxed))
+}
+
 /// The RELEASEs of leases that were not sent or got no answer.
 static RELEASES_DROPPED: AtomicU64 = AtomicU64::new(0);
 
@@ -256,6 +313,7 @@ pub(crate) fn base_waiting() -> Option<usize> {
             _ => return base(),
         }
     }
+    why(Why::AskTimeout);
     None
 }
 
@@ -371,6 +429,7 @@ pub(crate) fn claim(session: u64) -> Claim {
     while let Some(turn) = turns.next() {
         // No window in this image (a forked child, a refusal, one not yet made): nothing to send.
         if STATE.load(Ordering::Acquire) <= REFUSED {
+            why(Why::ClaimNoWindow);
             return Claim::Unavailable;
         }
         if registered() == session {
@@ -389,6 +448,7 @@ pub(crate) fn claim(session: u64) -> Claim {
         }
         turns.wait(turn);
     }
+    why(Why::ClaimTimeout);
     Claim::Unavailable
 }
 
@@ -411,11 +471,12 @@ pub(crate) fn done(session: u64, sent: Sent) {
             REGISTERED.store(session, Ordering::Release);
         }
         Sent::Refused => {
+            why(Why::SendFailed);
             if FAILS.fetch_add(1, Ordering::AcqRel) + 1 >= FAILS_MAX {
                 refuse();
             }
         }
-        Sent::Failed => {}
+        Sent::Failed => why(Why::SendFailed),
     }
     REGISTERING.store(0, Ordering::Release);
 }
