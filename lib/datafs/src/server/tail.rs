@@ -62,7 +62,7 @@ impl Server {
     }
 
     /// Starts the copy for node `ni` when its handle holds a tail.
-    fn tail_begin<D: Device>(&mut self, fs: &mut Fs<'_, D>, ni: usize) {
+    pub(super) fn tail_begin<D: Device>(&mut self, fs: &mut Fs<'_, D>, ni: usize) {
         let n = &mut self.nodes[ni];
         if !n.used || n.broken || n.tail != Tail::Maybe {
             return;
