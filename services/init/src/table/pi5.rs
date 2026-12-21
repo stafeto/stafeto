@@ -10,6 +10,7 @@
 
 use super::aws::named;
 use super::{Binding, Record, Window};
+use crate::PAGE as PAGE_BYTES;
 use crate::PAGE;
 
 /// The console: the UART10 of the SoC bus, `serial@7d001000` under
@@ -40,6 +41,32 @@ pub const CONSOLE: Record = Record {
     ..super::normal::TABLE[0]
 };
 
+/// The page of the watchdog of the power manager (`watchdog@7d200000`).
+pub const WDOG_PA: u64 = 0x10_7d20_0000;
+
+/// The service that feeds the watchdog the firmware armed (services/wdog): a window over the
+/// power manager's page, a low priority so that a starved system resets, and no console log.
+pub const WDOG: Record = Record {
+    name: "wdog",
+    program: "wdog",
+    priority: levels::POWER.level,
+    ceiling: levels::POWER.ceiling,
+    log: false,
+    windows: &[Window {
+        name: "regs",
+        base: WDOG_PA,
+        len: PAGE_BYTES,
+        duplicate: false,
+        write_combine: false,
+        at: super::At::Fixed,
+    }],
+    bindings: &[],
+    args: &[],
+    budgets: &[],
+    free: 0,
+    ..super::aws::CONSOLE
+};
+
 /// The shell and its services: the dialog's without the PL031 and the Virtio RNG.
 pub const TABLE: &[Record] = &[
     CONSOLE,
@@ -50,4 +77,5 @@ pub const TABLE: &[Record] = &[
     named(DIALOG, "busybox-probe"),
     named(DIALOG, "tty"),
     super::aws::ENTROPY,
+    WDOG,
 ];

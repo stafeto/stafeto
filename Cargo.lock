@@ -2417,6 +2417,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "wdog"
+version = "0.9.0"
+dependencies = [
+ "abi",
+ "proto-init",
+ "proto-wire",
+ "rt",
+]
+
+[[package]]
 name = "wfc"
 version = "0.1.0"
 dependencies = [

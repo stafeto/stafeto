@@ -8,7 +8,7 @@
 //! names itself when the loader passes none). `head.S` writes `A` (the first instruction), `B` (at EL1),
 //! `C` (the MMU is on) and keeps the address in `EARLY_PORT_PA`; this file
 //! writes `D` to `F` from `kernel_main` and `G` to `K` after later steps. A mark waits for room in the
-//! transmitter for at most 1000 reads of LSR, then writes anyway.
+//! transmitter for at most 1000 reads of LSR (65535 reads of FR with `early-marks-pl011`), then writes anyway.
 
 use core::arch::asm;
 use kcore::layout::LINEAR_BASE;

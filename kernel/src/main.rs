@@ -75,7 +75,7 @@ extern "C" fn kernel_main(dtb_pa: usize, kernel_pa: usize) -> ! {
     #[cfg(feature = "early-marks")]
     arch::marks::mark(b'E');
     psci::set_conduit(boot.info.psci);
-    psci::set_panic_reset(boot.info.panic_reset);
+    psci::ask_panic_reset(boot.info.panic_reset);
     // Until the kernel's own tables are built, the allocator sees only the
     // RAM in the GiBs the boot page tables map; the kernel tables are built
     // from that RAM, and the rest of RAM joins the allocator once they are live.

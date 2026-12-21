@@ -239,8 +239,8 @@ pub struct BootInfo {
     /// The first enabled node of an interrupt controller the kernel knows.
     pub gic: Option<Gic>,
     pub psci: PsciConduit,
-    /// `stafeto.panic=reset` in `/chosen/bootargs`: a panic ends in PSCI SYSTEM_RESET, not
-    /// SYSTEM_OFF, so that a machine whose firmware halts after an off (the Raspberry Pi 5
+    /// `stafeto.panic=reset` in `/chosen/bootargs`: a panic, and the exit of init that asks to power
+    /// off, end in PSCI SYSTEM_RESET with no SYSTEM_OFF at all, so that a machine whose firmware halts after an off (the Raspberry Pi 5
     /// waits for its power button) boots again. The firmware takes the argument from the
     /// command line file the boot configuration names.
     pub panic_reset: bool,
@@ -433,10 +433,10 @@ impl Iterator for RegIter<'_> {
     }
 }
 
-/// Whether the command line `args` (a string property: words apart by spaces, ending in 0) holds
-/// the word `wanted`.
+/// Whether the command line `args` (a string property: words apart by white space, ending in 0)
+/// holds the word `wanted`.
 fn has_argument(args: &[u8], wanted: &str) -> bool {
-    args.split(|&b| b == b' ' || b == 0)
+    args.split(|&b| b.is_ascii_whitespace() || b == 0)
         .any(|word| word == wanted.as_bytes())
 }
 
@@ -486,11 +486,19 @@ fn translate(
                     .checked_sub(from)
                     .is_some_and(|reach| reach <= len);
             if covered {
-                found = Some(to + (region.base - from));
+                found = to.checked_add(region.base - from);
                 break;
             }
         }
-        region.base = found.ok_or(BootInfoError::BadReg)?;
+        // An address that wraps, or an end above the 48 bits of output address, is no device.
+        let base = found.ok_or(BootInfoError::BadReg)?;
+        if base
+            .checked_add(region.size)
+            .is_none_or(|end| end > 1 << 48)
+        {
+            return Err(BootInfoError::BadReg);
+        }
+        region.base = base;
     }
     Ok(region)
 }
@@ -570,7 +578,9 @@ fn classify(
         info.cpus.push(r.base & MPIDR_AFFINITY);
     }
     if info.uart_pl011.is_none() && node.is_compatible("arm,pl011") {
-        info.uart_pl011 = first_region(stack, depth, cells)?;
+        // A console that cannot be reached (no entry of the buses' `ranges` covers it) is left
+        // out and the boot goes on without it: the next PL011 of the tree, or the 16550, serves.
+        info.uart_pl011 = first_region(stack, depth, cells).ok().flatten();
     }
     if info.gic.is_none()
         && let Some(version) = node.gic_version()
@@ -869,6 +879,17 @@ mod tests {
                 .panic_reset
         );
         assert!(info(&tree(b"stafeto.panic=reset\0")).unwrap().panic_reset);
+        // A line end or a tab after the word is white space.
+        assert!(
+            info(&tree(b"quiet stafeto.panic=reset\n\0"))
+                .unwrap()
+                .panic_reset
+        );
+        assert!(
+            info(&tree(b"stafeto.panic=reset\tquiet\0"))
+                .unwrap()
+                .panic_reset
+        );
         // Only the whole word counts.
         assert!(
             !info(&tree(b"xstafeto.panic=reset stafeto.panic=resets\0"))
@@ -930,6 +951,32 @@ mod tests {
             .finish()
     }
 
+    /// The same bus with a GIC node of `reg` in place of the console.
+    fn soc_gic_tree(ranges: Option<&[u32]>, reg: &[u32]) -> Vec<u8> {
+        let mut soc = Builder::new()
+            .begin("")
+            .cells("#address-cells", &[2])
+            .cells("#size-cells", &[2])
+            .begin("memory@0")
+            .prop("device_type", b"memory\0")
+            .cells("reg", &[0, 0, 0, 0x100_0000])
+            .end()
+            .begin("soc")
+            .cells("#address-cells", &[1])
+            .cells("#size-cells", &[1]);
+        soc = match ranges {
+            Some(r) => soc.cells("ranges", r),
+            None => soc,
+        };
+        soc.begin("intc@100")
+            .prop("compatible", b"arm,gic-400\0")
+            .cells("reg", reg)
+            .end()
+            .end()
+            .end()
+            .finish()
+    }
+
     #[test]
     fn a_bus_without_ranges_leaves_its_addresses_alone() {
         let blob = soc_tree(None, &[0x100, 0x20]);
@@ -953,11 +1000,70 @@ mod tests {
     }
 
     #[test]
-    fn a_device_outside_every_range_is_refused() {
+    fn a_console_outside_every_range_is_left_out_and_the_boot_goes_on() {
         let blob = soc_tree(Some(&[0, 2, 0, 0x1000]), &[0x1000, 0x20]);
-        assert_eq!(info(&blob), Err(BootInfoError::BadReg));
+        let i = info(&blob).unwrap();
+        assert_eq!((i.uart_pl011, i.memory.as_slice().len()), (None, 1));
         let blob = soc_tree(Some(&[0, 2, 0, 0x1000]), &[0xff0, 0x20]);
+        assert_eq!(info(&blob).unwrap().uart_pl011, None);
+    }
+
+    #[test]
+    fn a_gic_outside_every_range_is_refused() {
+        let blob = soc_gic_tree(Some(&[0, 2, 0, 0x1000]), &[0x1000, 0x20, 0x1100, 0x20]);
         assert_eq!(info(&blob), Err(BootInfoError::BadReg));
+    }
+
+    #[test]
+    fn a_translated_address_that_wraps_or_leaves_48_bits_is_refused() {
+        // The parent address 0xffff_ffff_ffff_ffff plus the offset wraps.
+        let blob = soc_gic_tree(
+            Some(&[0, 0xffff_ffff, 0xffff_ffff, 0x1000]),
+            &[0x100, 0x20, 0x200, 0x20],
+        );
+        assert_eq!(info(&blob), Err(BootInfoError::BadReg));
+        // The end of the region lies above 2^48.
+        let blob = soc_gic_tree(Some(&[0, 0x1_0000, 0, 0x1000]), &[0x100, 0x20, 0x200, 0x20]);
+        assert_eq!(info(&blob), Err(BootInfoError::BadReg));
+        // The last address below 2^48 still passes.
+        let blob = soc_gic_tree(
+            Some(&[0, 0xffff, 0xffff_f000, 0x1000]),
+            &[0x100, 0x20, 0x200, 0x20],
+        );
+        assert!(info(&blob).is_ok());
+    }
+
+    #[test]
+    fn ranges_of_two_buses_add_up() {
+        // soc: child 0 is parent 0x10_0000_0000; the bus in it: child 0 is 0x2000 of the soc.
+        let blob = Builder::new()
+            .begin("")
+            .cells("#address-cells", &[2])
+            .cells("#size-cells", &[2])
+            .begin("memory@0")
+            .prop("device_type", b"memory\0")
+            .cells("reg", &[0, 0, 0, 0x100_0000])
+            .end()
+            .begin("soc")
+            .cells("#address-cells", &[1])
+            .cells("#size-cells", &[1])
+            .cells("ranges", &[0, 0x10, 0, 0x8000_0000])
+            .begin("bus")
+            .cells("#address-cells", &[1])
+            .cells("#size-cells", &[1])
+            .cells("ranges", &[0, 0x2000, 0x100])
+            .begin("serial@10")
+            .prop("compatible", b"arm,pl011\0")
+            .cells("reg", &[0x10, 0x20])
+            .end()
+            .end()
+            .end()
+            .end()
+            .finish();
+        assert_eq!(
+            info(&blob).unwrap().uart_pl011,
+            Some(region(0x10_0000_2010, 0x20))
+        );
     }
 
     #[test]
@@ -971,7 +1077,7 @@ mod tests {
 
     #[test]
     fn a_bad_length_of_ranges_is_refused() {
-        let blob = soc_tree(Some(&[0, 2, 0]), &[0x100, 0x20]);
+        let blob = soc_gic_tree(Some(&[0, 2, 0]), &[0x100, 0x20, 0x200, 0x20]);
         assert_eq!(info(&blob), Err(BootInfoError::BadReg));
     }
 

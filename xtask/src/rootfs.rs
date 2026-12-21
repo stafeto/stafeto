@@ -4457,7 +4457,6 @@ mod tests {
             "boot-ash-dialog.img",
             "boot-vi-dialog.img",
             "boot-pi5.img",
-            "boot-pi5.img",
             "boot-doom.img",
             "boot-doom-steps.img",
             "boot-lvgl.img",

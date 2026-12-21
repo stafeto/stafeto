@@ -1,0 +1,22 @@
+[package]
+name = "wdog"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The service that feeds the hardware watchdog of the Raspberry Pi 5, which its firmware arms before the kernel starts"
+
+[[bin]]
+name = "wdog"
+test = false
+bench = false
+
+[dependencies]
+abi = { path = "../../lib/abi" }
+proto-init = { path = "../../proto/init" }
+proto-wire = { path = "../../proto/wire" }
+
+# The program alone runs on stafeto.
+[target.'cfg(target_os = "none")'.dependencies]
+rt = { path = "../../lib/rt" }

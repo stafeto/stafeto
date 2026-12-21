@@ -40,7 +40,7 @@ const CMDLINE_NAME: &str = "stafeto-cmdline.txt";
 
 /// The command line: a panic ends in SYSTEM_RESET. SYSTEM_OFF leaves the board halted until
 /// its power button is pressed, and a hang is for the watchdog.
-const CMDLINE: &str = "stafeto.panic=reset\n";
+const CMDLINE: &str = "stafeto.panic=reset";
 
 /// The programs of the image: those of the shell image with init's table of the board, and no
 /// driver of the Virtio RNG (the board has no Virtio device).
@@ -50,6 +50,7 @@ pub fn programs() -> &'static [ImageProgram] {
         let mut programs = shell_programs().to_vec();
         programs[0] = ("init", "init", INIT_STACK_SIZE, &["table-pi5"]);
         programs.retain(|p| p.0 != "virtio-rng");
+        programs.push(("wdog", "wdog", UART_STACK_SIZE, &[]));
         programs
     })
 }
@@ -96,7 +97,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let kernel = build(if marks {
         Variant::Pi5Marks
     } else {
-        Variant::Normal
+        Variant::Pi5
     })?;
     let initrd = build_boot_image(IMAGE, programs(), BOOT_PROFILE)?;
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
@@ -128,7 +129,7 @@ mod tests {
         assert!(t.contains("kernel_watchdog_timeout=12\n"));
         assert!(t.contains("os_check=0\n"));
         assert!(t.contains("cmdline=stafeto-cmdline.txt\n"));
-        assert_eq!(CMDLINE, "stafeto.panic=reset\n");
+        assert_eq!(CMDLINE, "stafeto.panic=reset");
         assert!(t.lines().all(|l| !l.starts_with("config")));
     }
 
