@@ -77,7 +77,7 @@ static void gauge(struct pb *out, const char *name, uint64_t value, uint64_t now
 }
 
 size_t encode_metrics(uint8_t *out, size_t cap, const struct relay *r, uint64_t queued,
-                      uint64_t rss_kb, uint64_t now_ns)
+                      uint64_t rss_kb, uint64_t cpu_ms, uint64_t now_ns)
 {
     uint8_t scope_bytes[1024], resource_bytes[128], attribute[96], value[64], resource_metrics[1280];
     struct pb scope = {scope_bytes, 0, sizeof scope_bytes, 0};
@@ -95,6 +95,7 @@ size_t encode_metrics(uint8_t *out, size_t cap, const struct relay *r, uint64_t 
     gauge(&scope, "cwrelay.circuits", r->circuits, now_ns);
     gauge(&scope, "cwrelay.log_lines_queued", queued, now_ns);
     gauge(&scope, "cwrelay.rss_kb", rss_kb, now_ns);
+    gauge(&scope, "cwrelay.cpu_ms", cpu_ms, now_ns);
 
     /* Resource { attributes = 1 { key = 1, value = 2 { string_value = 1 } } }: service.name. */
     struct pb string = {value, 0, sizeof value, 0};

@@ -60,8 +60,9 @@ static void say(const char *format, ...)
 
 static uint64_t rss_kb(void)
 {
-    char text[128] = {0};
-    int fd = open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
+    char text[128] = {0}, path[48];
+    snprintf(path, sizeof path, "/proc/%d/statm", (int)getpid());
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
         return 0;
     ssize_t got = read(fd, text, sizeof text - 1);
@@ -122,6 +123,15 @@ static void nap(void)
     nanosleep(&t, NULL);
 }
 
+/* The CPU time the process has used, in milliseconds (the measurement of the budget). */
+static uint64_t cpu_ms(void)
+{
+    struct timespec t;
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t))
+        return 0;
+    return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
+}
+
 static uint32_t outcome_of(enum outcome o)
 {
     return o == SENT ? BATCH_SENT : o == RETRY ? BATCH_RETRY : BATCH_REFUSED;
@@ -176,18 +186,19 @@ int main(void)
         uint64_t queued = queue.count + queue.pending;
         if (relay.config.metrics && now >= metrics_at) {
             metrics_at = now + relay.config.metrics;
-            uint64_t kb = rss_kb();
+            uint64_t kb = rss_kb(), cpu = cpu_ms();
             static uint8_t body[2048];
             struct timespec t;
             clock_gettime(CLOCK_REALTIME, &t);
-            size_t n = encode_metrics(body, sizeof body, &relay, queued, kb,
+            size_t n = encode_metrics(body, sizeof body, &relay, queued, kb, cpu,
                                       (uint64_t)t.tv_sec * 1000000000ULL + (uint64_t)t.tv_nsec);
             if (n)
                 deliver(&relay, METRICS, body, n, now);
-            say("cwrelay: stat sent %llu refused %llu retries %llu dropped %llu circuits %llu rss %llu kB",
+            say("cwrelay: stat sent %llu refused %llu retries %llu dropped %llu circuits %llu rss %llu kB cpu %llu ms",
                 (unsigned long long)relay.sent, (unsigned long long)relay.refused,
                 (unsigned long long)relay.retries, (unsigned long long)relay.dropped,
-                (unsigned long long)relay.circuits, (unsigned long long)kb);
+                (unsigned long long)relay.circuits, (unsigned long long)kb,
+                (unsigned long long)cpu);
         }
         flush_logs(&relay, &queue, now, (unsigned)now);
     }

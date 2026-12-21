@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com> */
 
+#define _GNU_SOURCE
 #include "relay.h"
 #include <assert.h>
 #include <stdio.h>
@@ -74,6 +75,13 @@ int main(int argc, char **argv)
         fprintf(stderr, "wrong host: curl %d (%s)\n", (int)r.transport_error,
                 curl_easy_strerror(r.transport_error));
     assert(r.transport_error == CURLE_PEER_FAILED_VERIFICATION);
+    /* The body of the relay's own counters is a protobuf with its names in it and fits 2 KiB. */
+    uint8_t body[2048];
+    size_t used = encode_metrics(body, sizeof body, &r, 3, 4096, 77, 1);
+    assert(used > 100 && used < sizeof body && body[0] == 10);
+    assert(memmem(body, used, "cwrelay.sent", 12) && memmem(body, used, "cwrelay.cpu_ms", 14));
+    assert(memmem(body, used, "stafeto-cwrelay", 15));
+    assert(!encode_metrics(body, 50, &r, 3, 4096, 77, 1));
     shutdown_relay(&r);
     assert(!r.role.id[0] && !r.role.secret[0] && !r.role.token[0] && !r.token[0]);
     curl_global_cleanup();

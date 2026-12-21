@@ -219,7 +219,7 @@ fn boot(
 }
 
 /// The counters of the line `cwrelay: stat sent S refused R retries T dropped D circuits C rss K
-/// kB`: sent, refused, circuits, rss.
+/// kB cpu M ms`: sent, refused, circuits, rss.
 fn stat(line: &str) -> Option<(u64, u64, u64, u64)> {
     let words: Vec<&str> = line
         .split("cwrelay: stat ")
@@ -462,7 +462,7 @@ fn on_steps(run: &mut qemu::Run, fake: &Fake) -> Result<(), String> {
     if let Some(line) = fake
         .lines("tls service=xray")
         .iter()
-        .find(|l| !l.contains("bytes=18 ") || !l.contains("body=match"))
+        .find(|l| !l.contains("bytes=20 ") || !l.contains("body=match"))
     {
         return Err(format!("a refused batch went up: {line}"));
     }
