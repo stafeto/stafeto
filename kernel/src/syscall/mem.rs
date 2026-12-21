@@ -10,11 +10,12 @@ use crate::object::Object;
 use crate::process::{self, Change, Frames};
 use crate::thread::{self, Long, Thread};
 use crate::{arch, cleanup, sched};
-use abi::{DMA_MEMORY_RIGHTS, Error, Handle, MEMORY_RIGHTS, Rights};
+use abi::{DMA_MEMORY_RIGHTS, Error, Handle, LAZY_MEMORY_RIGHTS, MEMORY_RIGHTS, Rights};
 use core::ptr::NonNull;
 use kcore::PAGE_SIZE;
 use kcore::args::{
-    MemoryKind, access_arg, memory_kind_arg, memory_size_arg, protect_access_arg, range_arg,
+    MemoryKind, access_arg, commit_range_arg, memory_kind_arg, memory_size_arg, protect_access_arg,
+    range_arg,
 };
 use kcore::maps::Mapping;
 
@@ -40,7 +41,11 @@ use kcore::maps::Mapping;
 /// contiguous object its block (NO_MEMORY; memory::create_contiguous). A
 /// call that fails there changes nothing but a chunk of the table or a page
 /// of the pool, which stay the caller's. Then the portions (`make`); the
-/// call writes its own result.
+/// call writes its own result. With abi::MEM_LAZY alone the object takes
+/// no frame but the nodes of its list, which the caller's quota pays for at
+/// once (`memory::create_lazy`); its handle carries abi::LAZY_MEMORY_RIGHTS
+/// and the object is whole at once, so the first portion of `make` ends the
+/// call.
 pub(super) fn mem_create(thread: NonNull<Thread>, a: &Args) {
     let entry = clock::now();
     let made = objects(|| {
@@ -52,6 +57,7 @@ pub(super) fn mem_create(thread: NonNull<Thread>, a: &Args) {
             process::reserve_handles(caller(thread), 1)?;
             match kind {
                 MemoryKind::Pages => memory::create(caller(thread), pages),
+                MemoryKind::Lazy => memory::create_lazy(caller(thread), pages),
                 MemoryKind::Contiguous { order, uncached } => {
                     memory::create_contiguous(caller(thread), order, uncached)
                 }
@@ -108,6 +114,8 @@ pub(super) fn make(thread: NonNull<Thread>, m: NonNull<Memory>, entry: u64) {
     let base = memory::contiguous_base(m);
     let rights = if base.is_some() {
         DMA_MEMORY_RIGHTS
+    } else if memory::is_lazy(m) && !cfg!(feature = "break-lazy-rights") {
+        LAZY_MEMORY_RIGHTS
     } else {
         MEMORY_RIGHTS
     };
@@ -196,6 +204,13 @@ fn map_lookups(
         Object::memory,
     )?;
     process::check_alive(target)?;
+    // A lazy object shows its pages only in the address space of the process
+    // that pays for them, so that a touch is charged to the one whose
+    // program makes it (abi::MEM_LAZY).
+    if memory::is_lazy(m) && memory::payer(m) != target && !cfg!(feature = "break-lazy-foreign-map")
+    {
+        return Err(Error::InvalidArgs);
+    }
     let size = memory::pages(m) as u64 * PAGE_SIZE;
     if a[2].checked_add(a[3]).is_none_or(|end| end > size) {
         return Err(Error::InvalidArgs);
@@ -375,4 +390,94 @@ fn end_change(thread: NonNull<Thread>, on: Change, result: Result<(), Error>) {
         process::release(on.target, cause(thread));
     }
     set_result(thread, result.map(|()| Values::none()));
+}
+
+/// mem_commit(x0 lazy memory object with MAP_WRITE, x1 offset, x2 length):
+/// takes the frames of the pages of the range that have none yet, now, as
+/// abi::Call::MemCommit says (kernel decision lazy, 2026-12-21); only x0
+/// returns. The checks in the order of spec 11: the range, whole pages
+/// inside the object (INVALID_ARGS; the object's size is known after the
+/// lookup, so a range is checked there), x0 (BAD_HANDLE, WRONG_TYPE,
+/// ACCESS_DENIED without MAP_WRITE), an object that is not lazy or that
+/// another process pays for (INVALID_ARGS); then the price of the whole
+/// range is charged to the caller's quota (NO_MEMORY, nothing taken). The
+/// portions (`commit_portions`) take one page's frame each, scanning the
+/// pages that have theirs; the price of those goes back at the end.
+pub(super) fn mem_commit(thread: NonNull<Thread>, a: &Args) {
+    let entry = clock::now();
+    let started = objects(|| {
+        let m = lookup(thread, a[0], Rights::MAP_WRITE, Object::memory)?;
+        if !memory::is_lazy(m) || memory::payer(m) != caller(thread) {
+            return Err(Error::InvalidArgs);
+        }
+        let (first, count) = commit_range_arg(a[1], a[2], memory::pages(m))?;
+        process::charge(memory::payer(m), count as u64 * PAGE_SIZE)?;
+        // The call's reference to the object, which the thread's end gives
+        // back (thread::drop_long).
+        memory::retain(m);
+        Ok(Long::Commit {
+            object: m,
+            next: first as u32,
+            end: (first + count) as u32,
+            skipped: 0,
+        })
+    });
+    match started {
+        Ok(long) => {
+            thread::begin_long(thread, long);
+            cleanup::count_portion(entry);
+            sched::entry_polled();
+            if arch::irq_pending() {
+                return restart(thread);
+            }
+            sched::entry_started();
+            commit_portions(thread, long, clock::now())
+        }
+        Err(e) => set_result(thread, Err(e)),
+    }
+}
+
+/// The portions of the mem_commit of `thread`, which its long call holds
+/// (`Long::Commit`), from `entry`: each, one section, takes the frame of one
+/// page of the range that has none (`memory::commit_step`). The last ends
+/// the call in its section: the reference to the object goes, and the price
+/// of the pages that had their frames goes back to the quota. Each stretch
+/// between two polls counts toward the longest portion (KERNEL_STATS x5).
+#[inline(never)]
+pub(super) fn commit_portions(thread: NonNull<Thread>, long: Long, entry: u64) {
+    let Long::Commit {
+        object,
+        mut next,
+        end,
+        mut skipped,
+    } = long
+    else {
+        unreachable!("the portions of a mem_commit hold its long call");
+    };
+    let Some((_, start)) = run_portions(thread, entry, || {
+        let section = crate::obj::lock();
+        memory::commit_step(object, &mut next, end, &mut skipped);
+        if next < end {
+            thread::update_long(
+                thread,
+                Long::Commit {
+                    object,
+                    next,
+                    end,
+                    skipped,
+                },
+            );
+            drop(section);
+            return Ok(false);
+        }
+        thread::end_long(thread);
+        process::refund(memory::payer(object), u64::from(skipped) * PAGE_SIZE);
+        // SAFETY: the reference the call took goes with its end.
+        unsafe { memory::release(object, cause(thread)) };
+        set_result(thread, Ok(Values::none()));
+        Ok(true)
+    }) else {
+        return;
+    };
+    cleanup::count_portion(start);
 }

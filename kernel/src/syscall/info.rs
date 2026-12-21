@@ -91,6 +91,7 @@ pub(super) fn object_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, E
         abi::INFO_CPU => cpu_info(thread, a),
         abi::INFO_PROCESS_SHARES => process_shares(thread, a),
         abi::INFO_DMA_PAGES => dma_pages(thread, a),
+        abi::INFO_MEMORY_PRESENT => memory_present(thread, a),
         #[cfg(feature = "stamps")]
         abi::INFO_STAMPS => stamps_info(thread, a),
         #[cfg(feature = "stamps")]
@@ -265,6 +266,34 @@ fn dma_pages(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
     memory::frames(object, a[3] as usize, &mut frames[..count]);
     thread::write_words(thread, 0, &frames[..count]);
     Ok(Values::new(&[a[4]]))
+}
+
+/// MEMORY_PRESENT: x0 a lazy memory object, x3 the first page, x4 the count
+/// of pages, 1 to abi::PRESENT_PAGES_MAX: one bit for each page, set when it
+/// has its frame, go to the start of the caller's message buffer, and x1
+/// returns how many have one. INVALID_ARGS for an object that is not lazy,
+/// a range past its end, a count outside the bounds and a caller with no
+/// message buffer (kernel decision lazy, 2026-12-21). No page changes; the
+/// list is read once for the run, in one section, constant: at most
+/// abi::PRESENT_PAGES_MAX looks.
+fn memory_present(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
+    let m = lookup(thread, a[0], Rights::NONE, Object::memory)?;
+    reserved_arg(a[2])?;
+    if !(1..=abi::PRESENT_PAGES_MAX).contains(&a[4])
+        || thread::buffer_page(thread).is_none()
+        || !memory::is_lazy(m)
+    {
+        return Err(Error::InvalidArgs);
+    }
+    let end = a[3].checked_add(a[4]).ok_or(Error::InvalidArgs)?;
+    if end > memory::pages(m) as u64 {
+        return Err(Error::InvalidArgs);
+    }
+    let mut bits = [0u64; abi::PRESENT_PAGES_MAX as usize / 64];
+    let count = a[4] as usize;
+    let present = memory::present_bits(m, a[3] as usize, count, &mut bits[..count.div_ceil(64)]);
+    thread::write_words(thread, 0, &bits[..count.div_ceil(64)]);
+    Ok(Values::new(&[present as u64]))
 }
 
 /// LABEL: x2 is a handle of the channel of the labelled copy in x0, with

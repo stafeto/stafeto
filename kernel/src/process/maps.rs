@@ -212,7 +212,7 @@ pub fn reserve_mapping(
     make_table(target)?;
     // SAFETY: as above; the table was just made.
     let table = unsafe { table(target) }.must("the table was just made");
-    let index = table.insert_checked(mapping)?;
+    let index = table.insert_checked(mapping.with_access(access))?;
     table.set_busy(index, true);
     memory::retain_mapping(mapping.object);
     Ok(Change {
@@ -334,12 +334,28 @@ pub fn step_change(on: &mut Change, ready: Option<&[u64]>) -> Result<bool, Error
     }
     // The tables the range may take are paid for by the first portion of a
     // mem_map, after the poll that follows its checks.
-    if matches!(on.op, Op::Map { prepaid: 0, .. }) {
-        fund_mapping(on)?;
-    }
     // SAFETY: the process lives, and the entry is the call's.
     let (m, space) = unsafe { (entry(on), space(on.target)) };
+    // The pages of a lazy object map when they are touched, and the tables
+    // are charged then (`lazy_fault`): its mem_map pays for none and maps
+    // none, and its unmap and protect skip the pages that have no frame.
+    let lazy = memory::is_lazy(m.object);
+    if matches!(on.op, Op::Map { prepaid: 0, .. }) && !lazy {
+        fund_mapping(on)?;
+    }
     let (n, exec) = portion_size(on, &m);
+    if lazy {
+        let va = page_address(&m, on.done);
+        match &on.op {
+            Op::Map { .. } => {}
+            Op::Protect { access } => {
+                space.protect_present(va, n.into(), memory::attrs(m.object, *access))
+            }
+            Op::Unmap => space.unmap_present(va, n.into()),
+        }
+        on.done += n;
+        return Ok(on.done == m.pages);
+    }
     let mut found = [0; PORTION as usize];
     let frames = match ready {
         Some(ready) => {
@@ -450,7 +466,10 @@ pub unsafe fn finish_change(on: Change, cause: u8) {
             table.set_busy(index, false);
             refund(on.target, prepaid);
         }
-        Op::Protect { .. } => table.set_busy(index, false),
+        Op::Protect { access } => {
+            table.set_access(index, access);
+            table.set_busy(index, false);
+        }
         Op::Unmap => {
             let m = table.remove(index);
             crate::testpoint::mapping_released();
@@ -524,7 +543,10 @@ pub unsafe fn abandon_change(on: Change, cause: u8) {
         let gone = match on.op {
             Op::Map { .. } => table.shrink_to(index, on.done),
             Op::Unmap => table.drop_prefix(index, on.done),
-            Op::Protect { .. } => {
+            Op::Protect { access } => {
+                if on.done > 0 {
+                    table.set_access(index, access);
+                }
                 table.set_busy(index, false);
                 None
             }
@@ -538,6 +560,62 @@ pub unsafe fn abandon_change(on: Change, cause: u8) {
     if let Op::Map { prepaid, .. } = on.op {
         refund(on.target, prepaid);
     }
+}
+
+/// The fault of a thread of `process` at `va`, a translation fault of a data
+/// access at EL0 (kernel decision lazy, 2026-12-21): true when the page lies
+/// in a mapping of a lazy object whose access allows a touch and the touch
+/// now has its page, so the instruction runs again. The page that has no
+/// frame takes one and is charged to the quota of the process, which is the
+/// object's payer: NO_MEMORY from the quota stops the work, and the fault
+/// goes its usual way, to the entry of the thread or the end of the process;
+/// so does a fault outside any lazy mapping, in a mapping a long call
+/// works on, or in a mapping with no access. The page is mapped with the
+/// access of its mapping, and the tables it takes are charged to the
+/// process; a page that another thread mapped meanwhile is as good. In one
+/// section under OBJ, constant: a scan of the table, at most 3 frames taken
+/// and zeroed (`memory::place`), one page mapped.
+pub fn lazy_fault(process: NonNull<Process>, va: u64) -> bool {
+    crate::obj::assert_held();
+    if check_alive(process).is_err() {
+        return false;
+    }
+    // SAFETY: the thread that faulted holds its process, which lives; only
+    // the table is read.
+    let Some(table) = (unsafe { table(process) }) else {
+        return false;
+    };
+    let Some(index) = table.holding(va) else {
+        return false;
+    };
+    let m = *table.get(index);
+    if m.is_busy() || !memory::is_lazy(m.object) || memory::payer(m.object) != process {
+        return false;
+    }
+    let access = m.access();
+    if access == Access::None && !cfg!(feature = "break-lazy-no-access") {
+        return false;
+    }
+    let page = va & !(PAGE_SIZE - 1);
+    if super::translate(process, page as usize).is_some() {
+        // Another thread of the process took this page meanwhile.
+        return true;
+    }
+    let i = ((page - m.start) >> kcore::PAGE_SHIFT) as usize + m.offset as usize;
+    let mut frame = memory::lazy_frame(m.object, i);
+    if frame == 0 {
+        if charge(process, PAGE_SIZE).is_err() {
+            return false;
+        }
+        frame = memory::place(m.object, i);
+    }
+    super::map_page(
+        process,
+        page as usize,
+        frame,
+        memory::attrs(m.object, access),
+    )
+    .is_ok()
 }
 
 /// The device windows among the mappings of `process`, which the caller

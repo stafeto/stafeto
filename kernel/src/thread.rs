@@ -188,6 +188,16 @@ pub enum Long {
     /// that was pending at the poll between them (or the deliberate break)
     /// sent through EL0: the handle value of the channel to receive on.
     Receive(u64),
+    /// mem_commit: pages `next` to `end - 1` of the lazy object `object`,
+    /// whose reference the call holds, wait for their frames; their price is
+    /// charged to the object's payer, and `skipped` pages of those that went
+    /// by had a frame already, whose price goes back.
+    Commit {
+        object: NonNull<Memory>,
+        next: u32,
+        end: u32,
+        skipped: u32,
+    },
 }
 
 impl Long {
@@ -199,6 +209,7 @@ impl Long {
             Long::Spawn(_) => Call::ProcessCreate,
             Long::Quiet { .. } => Call::ProcessControl,
             Long::Receive(_) => Call::ReplyReceive,
+            Long::Commit { .. } => Call::MemCommit,
         }
     }
 }
@@ -986,6 +997,23 @@ pub unsafe fn drop_long(t: NonNull<Thread>, cause: u8) {
         Some(Long::Quiet { .. }) => crate::qsbr::end_wait(),
         // The reply was made, and the receive goes with the thread's end.
         Some(Long::Receive(_)) => {}
+        Some(Long::Commit {
+            object,
+            next,
+            end,
+            skipped,
+        }) => {
+            // SAFETY: the call held the object's reference, which goes with
+            // the charge of the pages it did not reach and of those that
+            // had their frames.
+            unsafe {
+                process::refund(
+                    memory::payer(object),
+                    u64::from(end - next + skipped) * kcore::PAGE_SIZE,
+                );
+                memory::release(object, cause);
+            }
+        }
         None => {}
     }
 }

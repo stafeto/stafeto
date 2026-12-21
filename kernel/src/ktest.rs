@@ -471,6 +471,34 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::object_pays_its_budget_back_to_the_payer,
     ),
     (
+        "a_lazy_page_takes_its_frame_and_its_charge_at_the_touch",
+        calls::a_lazy_page_takes_its_frame_and_its_charge_at_the_touch,
+    ),
+    (
+        "a_touch_with_the_quota_spent_is_left_to_the_fault",
+        calls::a_touch_with_the_quota_spent_is_left_to_the_fault,
+    ),
+    (
+        "a_lazy_object_stays_with_its_payer_and_never_runs",
+        calls::a_lazy_object_stays_with_its_payer_and_never_runs,
+    ),
+    (
+        "mem_commit_takes_the_missing_pages_and_charges_them_whole",
+        calls::mem_commit_takes_the_missing_pages_and_charges_them_whole,
+    ),
+    (
+        "an_abandoned_commit_gives_back_the_pages_it_did_not_take",
+        calls::an_abandoned_commit_gives_back_the_pages_it_did_not_take,
+    ),
+    (
+        "protect_and_unmap_skip_the_lazy_pages_that_have_no_frame",
+        calls::protect_and_unmap_skip_the_lazy_pages_that_have_no_frame,
+    ),
+    (
+        "a_sparse_lazy_object_goes_in_bounded_portions",
+        calls::a_sparse_lazy_object_goes_in_bounded_portions,
+    ),
+    (
         "upcall_operations_5_to_12_are_invalid_and_change_nothing",
         calls::upcall_operations_5_to_12_are_invalid_and_change_nothing,
     ),

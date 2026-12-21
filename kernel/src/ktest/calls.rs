@@ -8109,7 +8109,16 @@ fn frames_free(pa: u64, order: u8) {
 ///   abi::MAX_CONTIGUOUS_PAGES pages, the first with the block, each with
 ///   memory::CREATE_PORTION pages zeroed and cleaned out of the data cache;
 /// - dma_release: the portion of cleanup of a contiguous object of one
-///   page, which gives its block back in one free.
+///   page, which gives its block back in one free;
+/// - lazy_touch: the fault of a thread at the first page of a lazy object of
+///   1 024 pages in a mapping with no table: the section that takes the page,
+///   the root and a leaf of its list and three tables (process::lazy_fault);
+/// - lazy_commit: mem_commit of one page of that object whose leaf is not
+///   there yet: the entry, and the portion that takes two frames;
+/// - lazy_present: the bits of 64 pages (abi::PRESENT_PAGES_MAX), one look at
+///   each, in a section;
+/// - lazy_release: the longest portion of cleanup of that object with a page
+///   in each of its two leaves.
 ///
 /// The test prints them in one line, `memory portions ticks: create=...
 /// map=... map_exec=... unmap=... protect=... protect_exec=... release=...
@@ -8136,15 +8145,60 @@ pub fn memory_portions_are_measured(_: &Boot) -> Result<(), &'static str> {
     })?;
     let release = with_caller(release_ticks)?;
     let (dma_create, dma_release) = with_caller(dma_ticks)?;
+    let [lazy_touch, lazy_commit, lazy_present, lazy_release] = with_caller(lazy_ticks)?;
     let [map, map_exec, unmap, protect, protect_exec, crowded] = changes;
     kprintln!(
-        "memory portions ticks: create={create} create_high={create_high} map={map} map_exec={map_exec} unmap={unmap} protect={protect} protect_exec={protect_exec} release={release} first_map={} dma_create={dma_create} dma_release={dma_release}",
+        "memory portions ticks: create={create} create_high={create_high} map={map} map_exec={map_exec} unmap={unmap} protect={protect} protect_exec={protect_exec} release={release} first_map={} dma_create={dma_create} dma_release={dma_release} lazy_touch={lazy_touch} lazy_commit={lazy_commit} lazy_present={lazy_present} lazy_release={lazy_release}",
         crowded.max(fresh)
     );
     check(
         memory::in_use() == objects && phys::free_frames() + pages::taken() as u64 == memory,
         "an object or a frame of the measurements stayed",
     )
+}
+
+/// The measures of the lazy paths of `memory_portions_are_measured`: the
+/// touch of a first page, a commit of one page that needs a new leaf, the
+/// present bits of 64 pages and the longest portion of the cleanup of the
+/// object, in this order.
+#[cfg(feature = "icount")]
+fn lazy_ticks(c: &Caller) -> Result<[u64; 4], &'static str> {
+    let (h, m) = make_lazy(c, 1024)?;
+    let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
+    map_whole(c, own, h, 1024, LAZY_VA, Access::ReadWrite)?;
+    let start = timer::now();
+    let touched = touch(c, LAZY_VA);
+    let lazy_touch = timer::now() - start;
+    check(touched, "the touch of the measure did not resolve")?;
+    let start = timer::now();
+    let got = c.call(Call::MemCommit.number(), &[h.0, 600 * PAGE_SIZE, PAGE_SIZE]);
+    let lazy_commit = timer::now() - start;
+    check(got[0] == 0, "mem_commit of the measure failed")?;
+    let mut bits = [0u64; 1];
+    let start = timer::now();
+    let present = {
+        let _section = obj::lock();
+        memory::present_bits(m, 0, 64, &mut bits)
+    };
+    let lazy_present = timer::now() - start;
+    check(
+        present == 1 && bits[0] == 1,
+        "the present bits of the measure are wrong",
+    )?;
+    unmap_whole(c, own, 1024, LAZY_VA)?;
+    c.close(own)?;
+    c.close(h)?;
+    let mut lazy_release = 0;
+    for _ in 0..10_000 {
+        let start = timer::now();
+        cleanup::portion();
+        lazy_release = lazy_release.max(timer::now() - start);
+        if crate::cleanup::top().is_none() {
+            break;
+        }
+    }
+    cleanup::drain();
+    Ok([lazy_touch, lazy_commit, lazy_present, lazy_release])
 }
 
 /// The longest entry of mem_create of DEEP_PAGES pages by a new process
@@ -13278,4 +13332,606 @@ pub fn a_sent_level_is_refused(_: &Boot) -> Result<(), &'static str> {
         c.close(h)?;
         result
     })
+}
+
+/// The address the tests of lazy objects map at, in the caller's own
+/// process (a lazy object maps only into its payer's).
+const LAZY_VA: usize = 0x80_0000;
+
+/// mem_create with abi::MEM_LAZY by `c` of `pages` pages: the object, whole
+/// at once, and its handle with abi::LAZY_MEMORY_RIGHTS.
+fn make_lazy(c: &Caller, pages: u64) -> Result<(Handle, NonNull<Memory>), &'static str> {
+    let n = Call::MemCreate.number();
+    let args = [pages * PAGE_SIZE, abi::MEM_LAZY];
+    let mut got = c.call(n, &args);
+    while thread::long(c.thread).is_some() {
+        got = c.again(n);
+    }
+    let mut want = with_marks(&args);
+    want[0] = 0;
+    want[1] = got[1];
+    if got != want || got[1] == 0 {
+        kprintln!("mem_create with {args:x?}: x0-x9 are {got:x?}");
+        return Err("mem_create of a lazy object failed");
+    }
+    let h = Handle(got[1]);
+    // SAFETY: the caller's process is the test's.
+    let m = unsafe { c.process.as_ref() }.lookup(h, abi::LAZY_MEMORY_RIGHTS, Object::memory);
+    Ok((
+        h,
+        m.map_err(|_| "the handle of a lazy object lacks LAZY_MEMORY_RIGHTS")?,
+    ))
+}
+
+/// The touch of page `va` of the caller's process, as the fault of a
+/// thread of it meets it: true when the page has its frame and maps.
+fn touch(c: &Caller, va: usize) -> bool {
+    obj::serving(obj::ENTRY_LAZY_FAULT);
+    let _section = obj::lock();
+    process::lazy_fault(c.process, va as u64)
+}
+
+/// The frame of page `i` of the lazy object `m`, 0 when it has none.
+fn lazy_frame_of(m: NonNull<Memory>, i: usize) -> u64 {
+    let _section = obj::lock();
+    memory::lazy_frame(m, i)
+}
+
+/// mem_commit by `c` of `pages` pages of `h` from page `first`, run to its
+/// end: the result words.
+fn commit(c: &Caller, h: Handle, first: u64, pages: u64) -> [u64; 10] {
+    let n = Call::MemCommit.number();
+    let mut got = c.call(n, &[h.0, first * PAGE_SIZE, pages * PAGE_SIZE]);
+    while thread::long(c.thread).is_some() {
+        got = c.again(n);
+    }
+    got
+}
+
+/// The pages of a lazy object take their frames, and the quota of their
+/// payer pays for them, at the touch (kernel decision lazy, 2026-12-21): an
+/// object of 600 pages charges the caller the 3 nodes of its list and takes
+/// no frame; mapped at once, the first touch of a page charges the caller the
+/// page and the tables the mapping needs, and takes the page and the root
+/// and leaf of the list; a touch of another page in the same leaf charges one
+/// page and takes one; a touch of a page that has its frame, or that another
+/// touch mapped, charges nothing; a page in another leaf takes the leaf too.
+/// What the pages of the object cost goes back when it goes.
+pub fn a_lazy_page_takes_its_frame_and_its_charge_at_the_touch(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    let objects = memory::in_use();
+    with_caller(|c| {
+        // A first object leaves a free place in the pool of its kind.
+        let (h0, _) = make_lazy(c, 1)?;
+        c.close(h0)?;
+        cleanup::drain();
+        let (used0, free0) = (process::quota(c.process).used(), phys::free_frames());
+        let (h, m) = make_lazy(c, 600)?;
+        check(
+            process::quota(c.process).used() - used0 == 3 * PAGE_SIZE
+                && free0 - phys::free_frames() == 0,
+            "a lazy object did not charge its nodes alone, or took a frame at its making",
+        )?;
+        check(
+            memory::is_lazy(m)
+                && memory::payer(m) == c.process
+                && memory::info(m)
+                    == MemoryInfo {
+                        size: 600 * PAGE_SIZE,
+                        pages: 0,
+                        mappings: 0,
+                        refs: 1,
+                    },
+            "the lazy object is not as made",
+        )?;
+        let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
+        let (used1, free1) = (process::quota(c.process).used(), phys::free_frames());
+        map_whole(c, own, h, 600, LAZY_VA, Access::ReadWrite)?;
+        check(
+            !mapped(c.process, LAZY_VA) && memory::info(m).mappings == 1,
+            "mem_map of a lazy object mapped a page",
+        )?;
+        // The first touch: the page, and the tables of the range.
+        let (used2, free2) = (process::quota(c.process).used(), phys::free_frames());
+        check(
+            touch(c, LAZY_VA + 5 * PAGE + 8),
+            "the first touch did not resolve",
+        )?;
+        let (used3, free3) = (process::quota(c.process).used(), phys::free_frames());
+        let tables = free2 - free3 - 3;
+        check(
+            used3 - used2 == (1 + tables) * PAGE_SIZE && tables > 0,
+            "the first touch did not charge the page and the tables",
+        )?;
+        check(
+            mapped(c.process, LAZY_VA + 5 * PAGE)
+                && !mapped(c.process, LAZY_VA + 6 * PAGE)
+                && memory::info(m).pages == 1
+                && lazy_frame_of(m, 5) != 0,
+            "the first touch did not map its page alone",
+        )?;
+        // The next page of the leaf: one page, no table.
+        check(
+            touch(c, LAZY_VA + 6 * PAGE),
+            "the second touch did not resolve",
+        )?;
+        let (used4, free4) = (process::quota(c.process).used(), phys::free_frames());
+        check(
+            used4 - used3 == PAGE_SIZE && free3 - free4 == 1,
+            "a touch in the same leaf took more than its page",
+        )?;
+        // A page that has its frame: nothing.
+        check(
+            touch(c, LAZY_VA + 6 * PAGE + 100),
+            "the touch of a mapped page failed",
+        )?;
+        check(
+            process::quota(c.process).used() == used4 && phys::free_frames() == free4,
+            "the touch of a mapped page charged or took a frame",
+        )?;
+        // Another leaf: its node was paid for at the making, so the charge is
+        // the frames it took less that node.
+        check(
+            touch(c, LAZY_VA + 590 * PAGE),
+            "the touch in another leaf failed",
+        )?;
+        let (used5, free5) = (process::quota(c.process).used(), phys::free_frames());
+        check(
+            free4 - free5 >= 2
+                && used5 - used4 == (free4 - free5 - 1) * PAGE_SIZE
+                && memory::info(m).pages == 3,
+            "a page in another leaf did not charge its page and tables alone",
+        )?;
+        let tables_all = tables + (free4 - free5) - 2;
+        // Outside the mapping, and below it: no resolution.
+        check(
+            !touch(c, LAZY_VA + 600 * PAGE) && !touch(c, LAZY_VA - PAGE),
+            "a touch outside the mapping resolved",
+        )?;
+        // All of it goes back but the tables and the table of mappings.
+        unmap_whole(c, own, 600, LAZY_VA)?;
+        check(
+            !mapped(c.process, LAZY_VA + 5 * PAGE) && memory::info(m).pages == 3,
+            "mem_unmap left a page mapped or lost a frame",
+        )?;
+        c.close(own)?;
+        c.close(h)?;
+        cleanup::drain();
+        check(
+            process::quota(c.process).used() == used2 - 3 * PAGE_SIZE + tables_all * PAGE_SIZE
+                && phys::free_frames() == free2 - tables_all,
+            "the object did not give back its pages and nodes with its place",
+        )?;
+        let _ = (used1, free1, used0, free0);
+        Ok(())
+    })?;
+    check(
+        memory::in_use() == objects,
+        "a lazy object of the test stayed in its pool",
+    )
+}
+
+/// A touch the quota cannot pay for is left to the fault (kernel decision
+/// lazy, 2026-12-21): with no byte left in the caller's quota, the touch of
+/// a page of a lazy object, which has no frame, does not resolve, takes no
+/// frame, charges nothing and maps nothing; with the price of the page and
+/// of its tables left, it resolves. A page that has its frame maps again
+/// with the quota spent, since it costs nothing.
+pub fn a_touch_with_the_quota_spent_is_left_to_the_fault(_: &Boot) -> Result<(), &'static str> {
+    with_caller(|c| {
+        // A first object leaves a free place in the pool of its kind.
+        let (h0, _) = make_lazy(c, 1)?;
+        c.close(h0)?;
+        cleanup::drain();
+        let (h, m) = make_lazy(c, 8)?;
+        let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
+        map_whole(c, own, h, 8, LAZY_VA, Access::ReadWrite)?;
+        let free = phys::free_frames();
+        with_quota_left(c, 0, || {
+            let inside = process::quota(c.process).used();
+            check(!touch(c, LAZY_VA), "a touch resolved with no quota left")?;
+            check(
+                process::quota(c.process).used() == inside
+                    && phys::free_frames() == free
+                    && memory::info(m).pages == 0
+                    && !mapped(c.process, LAZY_VA),
+                "a touch that failed charged, took a frame or mapped",
+            )
+        })?;
+        // The page and the three tables a first page takes.
+        with_quota_left(c, 4 * PAGE_SIZE, || {
+            check(
+                touch(c, LAZY_VA),
+                "a touch with the price left did not resolve",
+            )
+        })?;
+        // The page has its frame; unmap it and map it again, with nothing left.
+        unmap_whole(c, own, 8, LAZY_VA)?;
+        check(!mapped(c.process, LAZY_VA), "unmap left the page mapped")?;
+        map_whole(c, own, h, 8, LAZY_VA, Access::ReadWrite)?;
+        with_quota_left(c, 0, || {
+            check(
+                touch(c, LAZY_VA),
+                "a page that has its frame did not map again with the quota spent",
+            )?;
+            check(
+                !touch(c, LAZY_VA + PAGE),
+                "a page with no frame resolved with the quota spent",
+            )
+        })?;
+        unmap_whole(c, own, 8, LAZY_VA)?;
+        c.close(own)?;
+        c.close(h)?;
+        cleanup::drain();
+        Ok(())
+    })
+}
+
+/// A lazy object stays with its payer and never runs (kernel decision lazy,
+/// 2026-12-21): its handle carries abi::LAZY_MEMORY_RIGHTS, so a mapping RX
+/// is ACCESS_DENIED and the handle does not travel (no TRANSFER); mem_map of
+/// it into another process is INVALID_ARGS and maps nothing; a lazy object
+/// with another flag, with a size past a gigabyte or of no page is refused,
+/// and dma_pin refuses it. A lazy object of one page has no node: its
+/// charge is nothing and its frame comes at the touch.
+pub fn a_lazy_object_stays_with_its_payer_and_never_runs(_: &Boot) -> Result<(), &'static str> {
+    with_caller(|c| {
+        let n = Call::MemCreate.number();
+        for flags in [
+            abi::MEM_LAZY | abi::MEM_CONTIGUOUS,
+            abi::MEM_LAZY | abi::MEM_UNCACHED,
+            abi::MEM_LAZY | 8,
+        ] {
+            c.fails(n, &[PAGE_SIZE, flags], Error::InvalidArgs)?;
+        }
+        c.fails(n, &[0, abi::MEM_LAZY], Error::InvalidArgs)?;
+        c.fails(
+            n,
+            &[abi::MAX_MEMORY + PAGE_SIZE, abi::MEM_LAZY],
+            Error::InvalidArgs,
+        )?;
+        // A first object leaves a free place in the pool of its kind.
+        let (h0, _) = make_lazy(c, 1)?;
+        c.close(h0)?;
+        cleanup::drain();
+        let (used, free) = (process::quota(c.process).used(), phys::free_frames());
+        let (h, m) = make_lazy(c, 1)?;
+        check(
+            process::quota(c.process).used() == used
+                && free == phys::free_frames()
+                && memory::info(m).pages == 0,
+            "a lazy object of one page took a frame or charged a node",
+        )?;
+        let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
+        let (other, oh) = target_of(c)?;
+        let map = Call::MemMap.number();
+        let rx = [
+            own.0,
+            h.0,
+            0,
+            PAGE_SIZE,
+            LAZY_VA as u64,
+            Access::ReadExec.raw(),
+        ];
+        c.fails(map, &rx, Error::AccessDenied)?;
+        let elsewhere = [
+            oh.0,
+            h.0,
+            0,
+            PAGE_SIZE,
+            LAZY_VA as u64,
+            Access::ReadWrite.raw(),
+        ];
+        c.fails(map, &elsewhere, Error::InvalidArgs)?;
+        check(
+            process::mapping(other, LAZY_VA, 1).is_none() && memory::info(m).mappings == 0,
+            "a lazy object mapped into another process",
+        )?;
+        // SAFETY: the caller's process is the test's.
+        let rights = unsafe { c.process.as_ref() }
+            .lookup_with_rights(h, Rights::NONE, Object::memory)
+            .map(|(_, r)| r);
+        check(
+            rights.is_ok_and(|r| {
+                !r.contains(Rights::TRANSFER)
+                    && !r.contains(Rights::MAP_EXEC)
+                    && r.contains(Rights::MAP_WRITE)
+            }),
+            "the handle of a lazy object can travel or map RX",
+        )?;
+        c.close(oh)?;
+        release_target(other);
+        c.close(own)?;
+        c.close(h)?;
+        cleanup::drain();
+        Ok(())
+    })
+}
+
+/// mem_commit takes the frames of a range at once and charges them whole
+/// (kernel decision lazy, 2026-12-21): of a lazy object of 40 pages, one
+/// touched, a commit of 20 pages from page 10 takes 20 frames, charges 20
+/// pages and counts them in the object; a commit of all 40 pages charges
+/// 20 more and takes them, the pages that had their frames costing nothing;
+/// one more commit changes nothing. A commit that the quota cannot pay for
+/// is NO_MEMORY and takes nothing, and a range that is not whole pages,
+/// is empty or lies past the object, an object that is not lazy, and a
+/// handle without MAP_WRITE are refused.
+pub fn mem_commit_takes_the_missing_pages_and_charges_them_whole(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_caller(|c| {
+        let n = Call::MemCommit.number();
+        let (h, m) = make_lazy(c, 40)?;
+        let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
+        map_whole(c, own, h, 40, LAZY_VA, Access::ReadWrite)?;
+        check(touch(c, LAZY_VA + 12 * PAGE), "the touch did not resolve")?;
+        let (used, free) = (process::quota(c.process).used(), phys::free_frames());
+        // 20 pages from page 10: page 12 has its frame.
+        let got = commit(c, h, 10, 20);
+        let mut want = with_marks(&[h.0, 10 * PAGE_SIZE, 20 * PAGE_SIZE]);
+        want[0] = 0;
+        check(got == want, "mem_commit did not end with 0 in x0 alone")?;
+        let (used1, free1) = (process::quota(c.process).used(), phys::free_frames());
+        check(
+            used1 - used == 19 * PAGE_SIZE && free - free1 == 19 && memory::info(m).pages == 20,
+            "mem_commit did not charge and take the 19 missing pages",
+        )?;
+        for i in 10..30 {
+            check(lazy_frame_of(m, i) != 0, "a page of the range has no frame")?;
+        }
+        check(
+            lazy_frame_of(m, 9) == 0 && lazy_frame_of(m, 30) == 0,
+            "a page outside the range has one",
+        )?;
+        // The whole object: the pages that have their frames cost nothing.
+        let got = commit(c, h, 0, 40);
+        check(got[0] == 0, "the commit of the whole object failed")?;
+        check(
+            process::quota(c.process).used() - used1 == 20 * PAGE_SIZE
+                && free1 - phys::free_frames() >= 20
+                && memory::info(m).pages == 40,
+            "the second commit did not charge the 20 pages that were missing",
+        )?;
+        let (used2, free2) = (process::quota(c.process).used(), phys::free_frames());
+        check(
+            commit(c, h, 0, 40)[0] == 0,
+            "a commit of present pages failed",
+        )?;
+        check(
+            process::quota(c.process).used() == used2 && phys::free_frames() == free2,
+            "a commit of pages that have their frames charged or took a frame",
+        )?;
+        // The checks.
+        let bad = |args: [u64; 3], e: Error| c.fails(n, &args, e);
+        bad([h.0, 1, PAGE_SIZE], Error::InvalidArgs)?;
+        bad([h.0, 0, 0], Error::InvalidArgs)?;
+        bad([h.0, 0, PAGE_SIZE + 1], Error::InvalidArgs)?;
+        bad([h.0, 39 * PAGE_SIZE, 2 * PAGE_SIZE], Error::InvalidArgs)?;
+        bad(
+            [h.0, u64::MAX - PAGE_SIZE + 1, PAGE_SIZE],
+            Error::InvalidArgs,
+        )?;
+        bad([0xDEAD, 0, PAGE_SIZE], Error::BadHandle)?;
+        let (eager, _) = make_memory(c, 1)?;
+        bad([eager.0, 0, PAGE_SIZE], Error::InvalidArgs)?;
+        let narrow = c.created(
+            Call::HandleDuplicate.number(),
+            &[h.0, u64::from(Rights::MAP_READ.0), 0, 0],
+        )?;
+        bad([narrow.0, 0, PAGE_SIZE], Error::AccessDenied)?;
+        c.close(narrow)?;
+        c.close(eager)?;
+        c.close(own)?;
+        c.close(h)?;
+        cleanup::drain();
+        Ok(())
+    })?;
+    with_caller(|c| {
+        // A commit the quota cannot pay for takes nothing.
+        let (h, m) = make_lazy(c, 40)?;
+        let (used, free) = (process::quota(c.process).used(), phys::free_frames());
+        with_quota_left(c, 39 * PAGE_SIZE, || {
+            check(
+                commit(c, h, 0, 40)[0] == Error::NoMemory.code(),
+                "a commit over the quota did not fail with NO_MEMORY",
+            )
+        })?;
+        check(
+            process::quota(c.process).used() == used
+                && phys::free_frames() == free
+                && memory::info(m).pages == 0
+                && thread::long(c.thread).is_none(),
+            "a commit that failed charged, took a frame or left its long call",
+        )?;
+        with_quota_left(c, 40 * PAGE_SIZE, || {
+            check(commit(c, h, 0, 40)[0] == 0, "a commit that fits failed")
+        })?;
+        c.close(h)?;
+        cleanup::drain();
+        Ok(())
+    })
+}
+
+/// A mem_commit that stops midway gives back what it did not take (kernel
+/// decision lazy, 2026-12-21): with an interrupt pending all along, the
+/// entries of a commit of 30 pages take one frame each; the thread's next
+/// call, another one, gives the long call up, and the caller's quota is
+/// charged for the pages taken alone, 3 here, and the object counts them.
+pub fn an_abandoned_commit_gives_back_the_pages_it_did_not_take(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_caller(|c| {
+        let (h, m) = make_lazy(c, 30)?;
+        let used = process::quota(c.process).used();
+        with_interrupt_pending(|| {
+            let n = Call::MemCommit.number();
+            c.call(n, &[h.0, 0, 30 * PAGE_SIZE]);
+            check(
+                thread::long(c.thread).is_some(),
+                "mem_commit did not stop after a portion",
+            )?;
+            c.again(n);
+            c.again(n);
+            c.again(Call::ClockNow.number());
+            check(
+                thread::long(c.thread).is_none(),
+                "another call did not give the long call up",
+            )
+        })?;
+        let taken = memory::info(m).pages;
+        check(
+            (1..30).contains(&taken)
+                && process::quota(c.process).used() - used == taken * PAGE_SIZE,
+            "an abandoned commit kept a charge for pages it did not take",
+        )?;
+        check(
+            memory::info(m).refs == 1,
+            "an abandoned commit kept its reference",
+        )?;
+        c.close(h)?;
+        cleanup::drain();
+        Ok(())
+    })
+}
+
+/// mem_protect and mem_unmap skip the pages of a lazy mapping that have no
+/// frame, and a page touched later takes the access the mapping has then
+/// (kernel decision lazy, 2026-12-21): of 20 pages with 3 touched, a
+/// protect to R makes the 3 pages and the pages touched afterwards read-only
+/// (their descriptors carry no write permission), a protect to None leaves
+/// no page that resolves a touch, a protect back to RW lets pages take
+/// frames again, and an unmap of the middle leaves the pages on either side
+/// whole.
+pub fn protect_and_unmap_skip_the_lazy_pages_that_have_no_frame(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    const PAGES: u64 = 20;
+    with_caller(|c| {
+        let (h, m) = make_lazy(c, PAGES)?;
+        let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
+        map_whole(c, own, h, PAGES, LAZY_VA, Access::ReadWrite)?;
+        for i in [2usize, 7, 15] {
+            check(touch(c, LAZY_VA + i * PAGE), "the touch did not resolve")?;
+        }
+        let writable = |i: usize| {
+            process::translate(c.process, LAZY_VA + i * PAGE)
+                .is_some_and(|(_, d)| d & (1 << 7) == 0)
+        };
+        let protect = |a: Access| {
+            let n = Call::MemProtect.number();
+            let args = [own.0, LAZY_VA as u64, PAGES * PAGE_SIZE, a.raw()];
+            let mut got = c.call(n, &args);
+            while thread::long(c.thread).is_some() {
+                got = c.again(n);
+            }
+            check(got[0] == 0, "mem_protect of a lazy mapping failed")
+        };
+        check(
+            writable(2) && writable(15),
+            "a touched page is not writable",
+        )?;
+        protect(Access::Read)?;
+        check(
+            !writable(2) && !writable(7) && !writable(15),
+            "protect to R left a page writable",
+        )?;
+        check(
+            touch(c, LAZY_VA + 3 * PAGE),
+            "a touch after protect to R failed",
+        )?;
+        check(
+            mapped(c.process, LAZY_VA + 3 * PAGE) && !writable(3),
+            "a page touched after protect to R is writable or unmapped",
+        )?;
+        protect(Access::None)?;
+        check(
+            !touch(c, LAZY_VA + 4 * PAGE) && memory::info(m).pages == 4,
+            "a touch resolved in a mapping with no access",
+        )?;
+        protect(Access::ReadWrite)?;
+        check(
+            touch(c, LAZY_VA + 4 * PAGE) && writable(4),
+            "a touch after protect to RW failed",
+        )?;
+        // The middle goes; the edges stay with their frames.
+        let n = Call::MemUnmap.number();
+        let mut got = c.call(n, &[own.0, (LAZY_VA + 5 * PAGE) as u64, 10 * PAGE_SIZE]);
+        while thread::long(c.thread).is_some() {
+            got = c.again(n);
+        }
+        check(
+            got[0] == 0,
+            "mem_unmap of the middle of a lazy mapping failed",
+        )?;
+        check(
+            mapped(c.process, LAZY_VA + 4 * PAGE)
+                && !mapped(c.process, LAZY_VA + 7 * PAGE)
+                && mapped(c.process, LAZY_VA + 15 * PAGE)
+                && !touch(c, LAZY_VA + 8 * PAGE)
+                && memory::info(m).pages == 5,
+            "the unmap of the middle changed the edges or let a touch through",
+        )?;
+        unmap_whole(c, own, 5, LAZY_VA)?;
+        unmap_whole(c, own, 5, LAZY_VA + 15 * PAGE)?;
+        c.close(own)?;
+        c.close(h)?;
+        cleanup::drain();
+        Ok(())
+    })
+}
+
+/// A lazy object goes whole with the frames it took, in portions (kernel
+/// decision lazy, 2026-12-21): one of 262 144 pages (a gigabyte) with a page
+/// in each of four leaves is closed; the portions give the frames of the
+/// pages and of the nodes back, each at most FRAMES_PER_SECTION, and the
+/// payer's quota and the free frames are as before the touches and the
+/// object: the charge of its nodes (513 pages) comes back with it.
+pub fn a_sparse_lazy_object_goes_in_bounded_portions(_: &Boot) -> Result<(), &'static str> {
+    const PAGES: u64 = 262_144;
+    let objects = memory::in_use();
+    with_caller(|c| {
+        let pool = {
+            // A first object leaves a page in the pool of its kind.
+            let (h, _) = make_lazy(c, 1)?;
+            c.close(h)?;
+            cleanup::drain();
+            process::quota(c.process).used()
+        };
+        let free0 = phys::free_frames();
+        let (h, m) = make_lazy(c, PAGES)?;
+        check(
+            process::quota(c.process).used() - pool == 513 * PAGE_SIZE,
+            "a lazy object of a gigabyte did not charge 513 nodes",
+        )?;
+        let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
+        // A mapping of three pages far apart cannot be made of one object; map
+        // the first 8 pages and fill the rest through mem_commit ranges.
+        map_whole(c, own, h, 8, LAZY_VA, Access::ReadWrite)?;
+        check(touch(c, LAZY_VA + PAGE), "the touch did not resolve")?;
+        let n = Call::MemCommit.number();
+        for first in [1000u64, 100_000, 262_143] {
+            let mut got = c.call(n, &[h.0, first * PAGE_SIZE, PAGE_SIZE]);
+            while thread::long(c.thread).is_some() {
+                got = c.again(n);
+            }
+            check(got[0] == 0, "mem_commit of a far page failed")?;
+        }
+        check(memory::info(m).pages == 4, "the far pages have no frames")?;
+        unmap_whole(c, own, 8, LAZY_VA)?;
+        c.close(own)?;
+        c.close(h)?;
+        cleanup::drain();
+        let tables = free0 - phys::free_frames();
+        check(
+            process::quota(c.process).used() - pool == tables * PAGE_SIZE,
+            "the quota did not come back but for the tables",
+        )?;
+        check(tables <= 4, "frames stayed with the object")
+    })?;
+    check(
+        memory::in_use() == objects,
+        "the lazy object stayed in its pool",
+    )
 }

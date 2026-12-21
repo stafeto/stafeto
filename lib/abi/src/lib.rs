@@ -116,6 +116,12 @@ pub const MEMORY_RIGHTS: Rights = Rights(
         | Rights::TRANSFER.0,
 );
 
+/// Rights of the handle that `mem_create` with MEM_LAZY returns (spec 7.3):
+/// mapping R or RW and DUPLICATE; the pages never run and the object never
+/// leaves its payer's process.
+pub const LAZY_MEMORY_RIGHTS: Rights =
+    Rights(Rights::MAP_READ.0 | Rights::MAP_WRITE.0 | Rights::DUPLICATE.0);
+
 /// Rights of the handle that `mem_create` with MEM_CONTIGUOUS returns
 /// (spec 7.3): its pages are a device's buffers, mapped R or RW and handed
 /// to a driver, and never run, so a mapping RX fails with ACCESS_DENIED.
@@ -224,6 +230,16 @@ pub const MEM_CONTIGUOUS: u64 = 1 << 0;
 /// 7.3, 7.4): every mapping of the object is Normal Non-cacheable, so a
 /// device and the program see the same bytes without cache maintenance.
 pub const MEM_UNCACHED: u64 = 1 << 1;
+
+/// Bit 2 of the flags of `mem_create`, alone (spec 7.3, kernel decision
+/// lazy, 2026-12-21): the object takes the frame of a page, and the quota of
+/// its payer pays for it, when a program first touches the page or when
+/// `mem_commit` names it, and not at the making. The object pays at once
+/// for the nodes of its list. Its handle carries `LAZY_MEMORY_RIGHTS`: no
+/// MAP_EXEC and no TRANSFER, and it maps only into the address space of its
+/// payer. A touch that the quota cannot pay for faults the thread as a touch
+/// of an unmapped page does.
+pub const MEM_LAZY: u64 = 1 << 2;
 
 /// Pins of memory objects an MSI device holds at most (`dma_pin`).
 pub const DMA_PINS_MAX: u64 = 16;
@@ -455,11 +471,23 @@ pub enum Call {
     /// closed handle does. A number with no pin (or past `DMA_PINS_MAX`) is
     /// INVALID_ARGS.
     DmaUnpin = 42,
+    /// x0 a memory object with MAP_WRITE made with `MEM_LAZY`, x1 the offset
+    /// and x2 the length in bytes, whole pages inside the object: takes the
+    /// frames of the pages of the range that have none yet, now, and charges
+    /// them to the quota of the process that pays for the object (spec 7.3,
+    /// kernel decision lazy, 2026-12-21). The charge of the whole range is
+    /// checked first: NO_MEMORY, and nothing is taken, when the quota falls
+    /// short. A page that has its frame costs nothing more. A long call: it
+    /// goes in portions, with interrupts polled between them. INVALID_ARGS
+    /// for a range that is not whole pages, empty or past the object's end,
+    /// and for an object that is not lazy; BAD_HANDLE, WRONG_TYPE and
+    /// ACCESS_DENIED as for any lookup.
+    MemCommit = 43,
 }
 
 impl Call {
     /// Every call, in the order of its number.
-    pub const ALL: [Call; 40] = [
+    pub const ALL: [Call; 41] = [
         Call::HandleClose,
         Call::HandleDuplicate,
         Call::CreateChannel,
@@ -500,6 +528,7 @@ impl Call {
         Call::ReplyReceive,
         Call::DmaPin,
         Call::DmaUnpin,
+        Call::MemCommit,
     ];
 
     pub const fn number(self) -> u16 {
@@ -512,17 +541,17 @@ impl Call {
         match number {
             1..=28 => Some(Self::ALL[number as usize - 1]),
             30..=34 => Some(Self::ALL[number as usize - 2]),
-            36..=42 => Some(Self::ALL[number as usize - 3]),
+            36..=43 => Some(Self::ALL[number as usize - 3]),
             _ => None,
         }
     }
 
     /// The highest number of a call.
-    pub const HIGHEST: u16 = Call::DmaUnpin.number();
+    pub const HIGHEST: u16 = Call::MemCommit.number();
 }
 
 /// Numbers of calls that went, never given again (spec 11): 29,
-/// console_poll, and 35, request_identity. The next new call takes 43.
+/// console_poll, and 35, request_identity. The next new call takes 44.
 pub const RETIRED_CALLS: [u16; 2] = [29, 35];
 
 /// System call numbers that belong to the kernel's test builds (spec 11):
@@ -666,7 +695,7 @@ impl ObjectKind {
 ///
 /// | Bytes | Name | Owner |
 /// |---|---|---|
-/// | 0-1023 | `DATA` | the message (`COPIED` and up copied by the kernel); the kernel also writes the records of `object_info` `LOG` (up to 960 bytes) and `KERNEL_STATS` with x2 = 1 (one word for each of the `KERNEL_CALL_SLOTS` call slots, 328 bytes) here, from offset 0 |
+/// | 0-1023 | `DATA` | the message (`COPIED` and up copied by the kernel); the kernel also writes the records of `object_info` `LOG` (up to 960 bytes) and `KERNEL_STATS` with x2 = 1 (one word for each of the `KERNEL_CALL_SLOTS` call slots, 352 bytes) here, from offset 0 |
 /// | 1024-1055 | `HANDLES` | the handle values of a message |
 /// | 1056-1087 | `INFO` | an info word for each handle that came |
 /// | 1088-1119 | | unused |
@@ -1093,6 +1122,15 @@ pub const INFO_DMA_PAGES: u64 = 21;
 /// MANAGE, WRONG_TYPE for a handle of a thread. A kernel without `stamps` does not know the
 /// kind (INVALID_ARGS).
 pub const INFO_PROCESS_SERIAL: u64 = 22;
+/// MEMORY_PRESENT takes a memory object made with `MEM_LAZY` in x0, x2 reserved and 0, in x3 the first page and
+/// in x4 the count of pages, 1 to `PRESENT_PAGES_MAX`: one bit for each page, bit i of word
+/// j for page `first + 64 * j + i`, set when the page has its frame, go to the start of the
+/// caller's message buffer, and x1 returns the count of pages that have one. INVALID_ARGS for
+/// an object that is not lazy, a range past the object's end, a count outside the bounds and
+/// a caller without a message buffer (kernel decision lazy, 2026-12-21).
+pub const INFO_MEMORY_PRESENT: u64 = 23;
+/// Pages one `INFO_MEMORY_PRESENT` names at most.
+pub const PRESENT_PAGES_MAX: u64 = 64;
 /// THREAD_PLACE x5: the CPU is in its idle loop, in the window of its poll or asleep in `wfi`.
 pub const PLACE_IDLE: u64 = 1;
 /// THREAD_PLACE x5: the CPU is in the window of its poll.
@@ -2287,7 +2325,7 @@ mod tests {
         assert_eq!((INFO_PROCESS_TIME, POLICY_TAIL), (14, 256));
         assert_eq!(INFO_LABEL, 11);
         assert_eq!(Call::ObjectInfo.number(), 27);
-        assert_eq!(Call::ALL.len(), 40);
+        assert_eq!(Call::ALL.len(), 41);
     }
 
     #[test]
@@ -2352,7 +2390,7 @@ mod tests {
 
     #[test]
     fn call_numbers_are_dense_from_one_but_the_retired() {
-        assert_eq!(Call::ALL.len(), 40);
+        assert_eq!(Call::ALL.len(), 41);
         let numbers = (1..=Call::HIGHEST).filter(|n| !RETIRED_CALLS.contains(n));
         for (call, n) in Call::ALL.iter().zip(numbers) {
             assert_eq!(call.number(), n);
@@ -2363,14 +2401,14 @@ mod tests {
             0,
             29,
             35,
-            43,
+            44,
             0xFEFF,
             *TEST_CALLS.start(),
             *TEST_CALLS.end(),
         ] {
             assert_eq!(Call::from_number(n), None);
         }
-        assert_eq!(KERNEL_CALL_SLOTS, 43);
+        assert_eq!(KERNEL_CALL_SLOTS, 44);
     }
 
     #[test]
@@ -2391,6 +2429,7 @@ mod tests {
         assert_eq!(Call::ThreadBindBudget.number(), 39);
         assert_eq!(Call::ReplyReceive.number(), 40);
         assert_eq!((Call::DmaPin.number(), Call::DmaUnpin.number()), (41, 42));
+        assert_eq!(Call::MemCommit.number(), 43);
         assert_eq!(Call::ThreadUpcallReturn.number(), 34);
         assert_eq!(RESULT_VALUES, 9);
         assert_eq!(UPCALL_CONTEXT_OFFSET, 1120);
@@ -2475,7 +2514,7 @@ mod tests {
 
     #[test]
     fn mem_create_flags_are_bits_0_and_1() {
-        assert_eq!((MEM_CONTIGUOUS, MEM_UNCACHED), (1, 2));
+        assert_eq!((MEM_CONTIGUOUS, MEM_UNCACHED, MEM_LAZY), (1, 2, 4));
         assert_eq!(MAX_CONTIGUOUS_PAGES, 1024);
     }
 

@@ -108,7 +108,7 @@ fn mem_create_checks_its_arguments() -> Outcome {
         (1 << 40, 0),
         (u64::MAX, 0),
         (page, 2),
-        (page, 4),
+        (page, 8),
         (page, 1 << 63),
         (0, 1),
     ]
