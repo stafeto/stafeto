@@ -1793,6 +1793,7 @@ pub mod net;
 pub mod never;
 pub mod normal;
 pub mod pc_probe;
+pub mod pi5;
 pub mod pkg;
 pub mod ramfs;
 pub mod shutdown;
@@ -1933,7 +1934,8 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-shutdown") as usize
     + cfg!(feature = "table-stop-handlers") as usize
     + cfg!(feature = "table-power-button") as usize
-    + cfg!(feature = "table-aws-qemu") as usize;
+    + cfg!(feature = "table-aws-qemu") as usize
+    + cfg!(feature = "table-pi5") as usize;
 /// The kind of image this build is: the AWS image (or its stand on QEMU, `table-aws-qemu`), the image that ships (no table feature), or a
 /// probe image (`watch::Image`).
 pub const IMAGE: crate::watch::Image = if cfg!(feature = "table-aws")
@@ -2090,7 +2092,8 @@ const _: () = assert!(
     feature = "table-shutdown",
     feature = "table-stop-handlers",
     feature = "table-power-button",
-    feature = "table-aws-qemu"
+    feature = "table-aws-qemu",
+    feature = "table-pi5"
 )))]
 pub const TABLE: &[Record] = normal::TABLE;
 #[cfg(feature = "table-ramfs")]
@@ -2185,6 +2188,8 @@ pub const TABLE: &[Record] = vz::TABLE;
 pub const TABLE: &[Record] = vz::POSIX_ABI_TABLE;
 #[cfg(feature = "table-busybox-dialog-vz")]
 pub const TABLE: &[Record] = vz::BUSYBOX_DIALOG_TABLE;
+#[cfg(feature = "table-pi5")]
+pub const TABLE: &[Record] = pi5::TABLE;
 #[cfg(feature = "table-aws")]
 pub const TABLE: &[Record] = aws::TABLE;
 #[cfg(feature = "table-aws-qemu")]

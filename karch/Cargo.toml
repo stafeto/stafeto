@@ -21,6 +21,7 @@ ktest = []
 # Stage marks on a 16550 for the first boot on a machine whose console the
 # kernel cannot write yet (marks.rs, head.S).
 early-marks = []
+early-marks-pl011 = ["early-marks"]
 # Probes that fault on purpose, for the reports of a panic (probe.rs).
 fault-probe = []
 overflow-probe = []

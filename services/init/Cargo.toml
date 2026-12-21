@@ -110,6 +110,8 @@ uart-mirror = ["dep:trace"]
 mirror-probe = ["uart-mirror"]
 break-mirror-write = ["mirror-probe"]
 table-aws-qemu = []
+# The shell on a Raspberry Pi 5 (table/pi5.rs).
+table-pi5 = []
 table-rtbench-vz = []
 table-rtbench-posix = []
 table-rtbench-posix-vz = []

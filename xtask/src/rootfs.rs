@@ -2287,6 +2287,7 @@ pub const IMAGES: &[&str] = &[
     "boot-net-steps-two.img",
     "boot-ash-dialog.img",
     "boot-vi-dialog.img",
+    "boot-pi5.img",
     "boot-doom.img",
     "boot-doom-steps.img",
     "boot-lvgl.img",
@@ -2605,6 +2606,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         }
         "boot-ash-dialog.img"
         | "boot-vi-dialog.img"
+        | "boot-pi5.img"
         | "boot-doom.img"
         | "boot-doom-steps.img"
         | "boot-lvgl.img"
@@ -4251,6 +4253,7 @@ mod tests {
                 "boot-ramfs.img" => &crate::RAMFS_PROGRAMS,
                 "boot-ash-dialog.img" => shell,
                 "boot-vi-dialog.img" => crate::vi_dialog::programs(),
+                "boot-pi5.img" => crate::pi5::programs(),
                 "boot-doom.img" => crate::doom::programs(),
                 "boot-doom-steps.img" => crate::doom::steps_programs(),
                 "boot-lvgl.img" => crate::lvgl_image::programs(),
@@ -4453,6 +4456,8 @@ mod tests {
         for name in [
             "boot-ash-dialog.img",
             "boot-vi-dialog.img",
+            "boot-pi5.img",
+            "boot-pi5.img",
             "boot-doom.img",
             "boot-doom-steps.img",
             "boot-lvgl.img",

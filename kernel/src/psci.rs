@@ -4,7 +4,7 @@
 //! PSCI calls to the firmware. The conduit (HVC or SMC) comes from `/psci` in
 //! the device tree; until it is known, power-off just parks the CPU.
 
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use kboot::bootinfo::PsciConduit;
 
 const SYSTEM_OFF: u64 = 0x8400_0008;
@@ -12,6 +12,7 @@ const SYSTEM_RESET: u64 = 0x8400_0009;
 /// CPU_ON, SMC64 calling convention (PSCI 1.x, 5.6) [G37].
 const CPU_ON: u64 = 0xC400_0003;
 static CONDUIT: AtomicU8 = AtomicU8::new(0);
+static PANIC_RESET: AtomicBool = AtomicBool::new(false);
 
 pub fn set_conduit(c: PsciConduit) {
     let v = match c {
@@ -20,6 +21,20 @@ pub fn set_conduit(c: PsciConduit) {
         PsciConduit::Smc => 2,
     };
     CONDUIT.store(v, Ordering::Relaxed);
+}
+
+/// Makes a panic end in SYSTEM_RESET (`BootInfo::panic_reset`).
+pub fn set_panic_reset(reset: bool) {
+    PANIC_RESET.store(reset, Ordering::Relaxed);
+}
+
+/// The end of a panic: SYSTEM_RESET when the command line asked for it, SYSTEM_OFF otherwise.
+pub fn panic_end() -> ! {
+    if PANIC_RESET.load(Ordering::Relaxed) {
+        system_reset()
+    } else {
+        system_off()
+    }
 }
 
 /// Powers the machine off once the console's transmitter is idle, up to

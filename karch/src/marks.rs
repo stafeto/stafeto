@@ -4,7 +4,8 @@
 //! Stage marks for the first boot on a machine whose console the kernel does
 //! not write yet (feature `early-marks`, never in a shipped kernel). The
 //! loader passes in x1 the physical address of a 16550 with byte registers
-//! one apart. `head.S` writes `A` (the first instruction), `B` (at EL1),
+//! one apart (with the feature `early-marks-pl011`, of a PL011, which the build
+//! names itself when the loader passes none). `head.S` writes `A` (the first instruction), `B` (at EL1),
 //! `C` (the MMU is on) and keeps the address in `EARLY_PORT_PA`; this file
 //! writes `D` to `F` from `kernel_main` and `G` to `K` after later steps. A mark waits for room in the
 //! transmitter for at most 1000 reads of LSR, then writes anyway.
@@ -34,6 +35,33 @@ pub fn mark(c: u8) {
 fn put(c: u8) {
     let Some(pa) = port() else { return };
     let base = LINEAR_BASE + pa as usize;
+    #[cfg(feature = "early-marks-pl011")]
+    {
+        let mut spins = 0;
+        loop {
+            let fr: u32;
+            // SAFETY: FR of the PL011, mapped as device memory (head.S, kmap.rs); one `ldr`.
+            unsafe {
+                asm!("ldr {v:w}, [{a}]", a = in(reg) base + 0x18, v = out(reg) fr, options(nostack, preserves_flags))
+            };
+            spins += 1;
+            // FR.TXFF (bit 5): the transmit FIFO is full.
+            if fr & (1 << 5) == 0 || spins >= 65535 {
+                break;
+            }
+        }
+        // SAFETY: DR of the same PL011, one `str`.
+        unsafe {
+            asm!("str {v:w}, [{a}]", a = in(reg) base, v = in(reg) u32::from(c), options(nostack, preserves_flags))
+        };
+        return;
+    }
+    #[cfg(not(feature = "early-marks-pl011"))]
+    put_16550(base, c);
+}
+
+#[cfg(not(feature = "early-marks-pl011"))]
+fn put_16550(base: usize, c: u8) {
     let mut spins = 0;
     loop {
         let lsr: u32;

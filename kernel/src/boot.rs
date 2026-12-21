@@ -10,7 +10,7 @@ use bootimg::{BootImage, Program};
 use kboot::bootinfo::{self, BootInfo, Region, RegionList, SEED_MAX};
 use kboot::fdt::{self, Fdt};
 use kboot::memmap;
-use kcore::layout::{LINEAR_BASE, dtb_gib_is_mappable, fits_in_one_gib};
+use kcore::layout::{LINEAR_BASE, dtb_gib_is_mapped, fits_in_one_gib};
 use kcore::sync::SetOnce;
 
 pub struct Boot {
@@ -34,7 +34,7 @@ pub fn collect(dtb_pa: usize, kernel_pa: usize) -> &'static Boot {
     if dtb_pa == 0 {
         panic!("no device tree in x0: boot the arm64 Image");
     }
-    if !dtb_gib_is_mappable(dtb_pa as u64) {
+    if !dtb_gib_is_mapped(dtb_pa as u64, kernel_pa as u64) {
         ::core::panic!(
             "device tree pointer {dtb_pa:#x} is outside the RAM the boot page tables map"
         );

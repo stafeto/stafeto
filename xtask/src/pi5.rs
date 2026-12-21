@@ -1,0 +1,142 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! `cargo xtask pi5`: the files that boot stafeto on a Raspberry Pi 5 (BCM2712) to the shell on
+//! the board's debug UART. The firmware loads the kernel, the boot image and its own device tree
+//! from the first partition of the card; the files are a kernel image, a boot image, a command line and a
+//! `tryboot.txt` that names them. The image is the shell image (`boot-ash-dialog.img`) with init's
+//! table for the board (`table-pi5`: the PL011 of the debug connector, no PL031, no Virtio).
+//!
+//! Booting once without touching the board's own system: copy the three files to the partition
+//! under their own names (`config.txt` and the files of the other system stay), then reboot
+//! that system with `reboot "0 tryboot"`. The firmware reads `tryboot.txt` in place of
+//! `config.txt` for that one boot and the next reset gets the normal boot back. The file arms the
+//! hardware watchdog before the kernel starts (`kernel_watchdog_timeout`, at most 15 s: the
+//! counter of the board has 20 bits of 1/65536 s), so a kernel that hangs ends in that reset too.
+//! Nothing here is the board's own: the files hold no serial number, address or name.
+//!
+//! `--marks` builds the kernel with the stage marks of its first instructions on the console
+//! (`early-marks-pl011`), for a boot that stops before the kernel's own console is up.
+
+use super::*;
+
+/// The image of the board's shell.
+pub const IMAGE: &str = "boot-pi5.img";
+
+/// The physical address of the console's PL011 (`serial@7d001000` of the SoC bus), where the
+/// stage marks of the first instructions go. Init's table has the same one (`table/pi5.rs`).
+pub const CONSOLE_PA: &str = "0x107d001000";
+
+/// Where the firmware puts the boot image: 256 MiB, clear of the kernel (which the firmware loads
+/// at 2 MiB) and of the device tree (which it puts near the top of RAM).
+const INITRD_AT: u64 = 0x1000_0000;
+
+/// The longest watchdog the board's counter holds, in seconds.
+const WATCHDOG_MAX: u32 = 15;
+
+const KERNEL_NAME: &str = "stafeto-kernel.img";
+const INITRD_NAME: &str = "stafeto-initrd.img";
+const CMDLINE_NAME: &str = "stafeto-cmdline.txt";
+
+/// The command line: a panic ends in SYSTEM_RESET. SYSTEM_OFF leaves the board halted until
+/// its power button is pressed, and a hang is for the watchdog.
+const CMDLINE: &str = "stafeto.panic=reset\n";
+
+/// The programs of the image: those of the shell image with init's table of the board, and no
+/// driver of the Virtio RNG (the board has no Virtio device).
+pub fn programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = shell_programs().to_vec();
+        programs[0] = ("init", "init", INIT_STACK_SIZE, &["table-pi5"]);
+        programs.retain(|p| p.0 != "virtio-rng");
+        programs
+    })
+}
+
+/// The `tryboot.txt` of a boot of the files under their names: the 64-bit kernel and its boot
+/// image at their addresses, no check of the kernel's name against a device tree of its own
+/// (`os_check=0`), the firmware's UART on, and the watchdog.
+pub fn tryboot_txt(watchdog: u32) -> String {
+    format!(
+        "arm_64bit=1\nkernel={KERNEL_NAME}\ninitramfs {INITRD_NAME} {INITRD_AT:#x}\ncmdline={CMDLINE_NAME}\nos_check=0\nenable_uart=1\nkernel_watchdog_timeout={watchdog}\n"
+    )
+}
+
+/// `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--out DIR]`.
+pub fn run(args: &[String]) -> Result<(), String> {
+    let mut marks = false;
+    let mut watchdog = WATCHDOG_MAX;
+    let mut out = target_dir().join("pi5");
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--marks" => marks = true,
+            "--watchdog" => {
+                watchdog = args
+                    .next()
+                    .and_then(|n| n.parse().ok())
+                    .filter(|n| (1..=WATCHDOG_MAX).contains(n))
+                    .ok_or(format!("--watchdog takes 1 to {WATCHDOG_MAX} seconds"))?;
+            }
+            "--out" => {
+                out = PathBuf::from(args.next().ok_or("--out takes a directory")?);
+            }
+            other => {
+                return Err(format!(
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--out DIR]"
+                ));
+            }
+        }
+    }
+    relibc()?;
+    busybox_build()?;
+    nano_build()?;
+    bash_build()?;
+    let kernel = build(if marks {
+        Variant::Pi5Marks
+    } else {
+        Variant::Normal
+    })?;
+    let initrd = build_boot_image(IMAGE, programs(), BOOT_PROFILE)?;
+    std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
+    for (from, name) in [(&kernel.image, KERNEL_NAME), (&initrd, INITRD_NAME)] {
+        std::fs::copy(from, out.join(name))
+            .map_err(|e| format!("{} -> {}: {e}", from.display(), out.join(name).display()))?;
+    }
+    std::fs::write(out.join(CMDLINE_NAME), CMDLINE)
+        .map_err(|e| format!("{}: {e}", out.join(CMDLINE_NAME).display()))?;
+    let tryboot = out.join("tryboot.txt");
+    std::fs::write(&tryboot, tryboot_txt(watchdog))
+        .map_err(|e| format!("{}: {e}", tryboot.display()))?;
+    println!("pi5: files in {}", out.display());
+    println!(
+        "pi5: copy {KERNEL_NAME}, {INITRD_NAME}, {CMDLINE_NAME} and tryboot.txt to the first partition of the card, then `reboot \"0 tryboot\"`"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tryboot_txt_names_the_files_the_address_and_the_watchdog() {
+        let t = tryboot_txt(12);
+        assert!(t.contains("kernel=stafeto-kernel.img\n"));
+        assert!(t.contains("initramfs stafeto-initrd.img 0x10000000\n"));
+        assert!(t.contains("kernel_watchdog_timeout=12\n"));
+        assert!(t.contains("os_check=0\n"));
+        assert!(t.contains("cmdline=stafeto-cmdline.txt\n"));
+        assert_eq!(CMDLINE, "stafeto.panic=reset\n");
+        assert!(t.lines().all(|l| !l.starts_with("config")));
+    }
+
+    #[test]
+    fn the_image_has_the_boards_table_and_no_virtio_driver() {
+        let programs = programs();
+        assert_eq!(programs[0].3, ["table-pi5"]);
+        assert!(programs.iter().all(|p| p.0 != "virtio-rng"));
+        assert!(programs.iter().any(|p| p.0 == "entropy"));
+    }
+}

@@ -42,6 +42,13 @@ pub fn dtb_gib_is_mappable(pa: u64) -> bool {
     (1..512).contains(&(pa / GIB))
 }
 
+/// True when the boot page tables map the GiB of a device tree at `dtb_pa` for a kernel at
+/// `kernel_pa`: any GiB `dtb_gib_is_mappable` accepts, and the first GiB too when the kernel lies
+/// in it, which the boot tables then map as RAM (a Raspberry Pi 5 with 1 GB has all its RAM there).
+pub fn dtb_gib_is_mapped(dtb_pa: u64, kernel_pa: u64) -> bool {
+    dtb_gib_is_mappable(dtb_pa) || (dtb_pa / GIB == 0 && kernel_pa / GIB == 0)
+}
+
 /// Kernel stacks are 2^KERNEL_STACK_SHIFT bytes and aligned to twice that,
 /// so bit KERNEL_STACK_SHIFT of an address is clear inside a stack and set
 /// in the KERNEL_STACK_SIZE bytes below it. Exception entry tests that bit
@@ -123,6 +130,23 @@ mod tests {
     #[test]
     fn dtb_in_the_last_gib_of_the_l1_table_is_mappable() {
         assert!(dtb_gib_is_mappable(511 * GIB + 0x1000));
+    }
+
+    #[test]
+    fn dtb_in_the_first_gib_is_mapped_with_a_kernel_there() {
+        assert!(dtb_gib_is_mapped(0x2efe_c500, 0x20_0000));
+    }
+
+    #[test]
+    fn dtb_in_the_first_gib_is_not_mapped_with_a_kernel_elsewhere() {
+        assert!(!dtb_gib_is_mapped(0x2efe_c500, 0x4020_0000));
+    }
+
+    #[test]
+    fn dtb_in_the_kernels_gib_or_any_other_one_is_mapped_as_before() {
+        assert!(dtb_gib_is_mapped(0x4800_0000, 0x4020_0000));
+        assert!(dtb_gib_is_mapped(0x1_0000_0000, 0x20_0000));
+        assert!(!dtb_gib_is_mapped(512 * GIB, 0x20_0000));
     }
 
     #[test]
