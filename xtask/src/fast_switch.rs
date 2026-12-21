@@ -1198,10 +1198,9 @@ fn attach(run: &mut qemu::Run, nginx: SocketAddr, notes: &mut Vec<String>) -> Re
     Ok(())
 }
 
-/// The frames of a capture as lines: the time in microseconds of the host's clock, the
-/// direction as the capture saw it is not known, so the line tells the protocol, the TCP flags,
-/// the ports and the length.
-fn pcap_timeline(bytes: &[u8]) -> Vec<String> {
+/// The frames of a capture as lines: the time of the host's clock, then the protocol, the TCP
+/// flags and ports, and the length.
+pub(crate) fn pcap_timeline(bytes: &[u8]) -> Vec<String> {
     let mut out = Vec::new();
     let mut at = 24;
     while at + 16 <= bytes.len() {
@@ -1245,7 +1244,7 @@ fn pcap_timeline(bytes: &[u8]) -> Vec<String> {
     out
 }
 
-fn wall_us() -> u128 {
+pub(crate) fn wall_us() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_micros())

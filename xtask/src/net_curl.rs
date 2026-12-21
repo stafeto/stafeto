@@ -495,12 +495,23 @@ fn udp(run: &mut qemu::Run, address: &str, forward: u16) -> Result<(), String> {
         .local_addr()
         .map_err(|e| format!("udp address: {e}"))?
         .port();
+    let sent_us = crate::fast_switch::wall_us();
     run.send(&format!(
         "net-sock {address} udp-send 10.0.2.2 {port} net-udp"
     ))?;
-    let (n, _) = listener
-        .recv_from(&mut buf)
-        .map_err(|e| format!("no datagram from the guest: {e}"))?;
+    let (n, _) = listener.recv_from(&mut buf).map_err(|e| {
+        // With STAFETO_PCAP set, the wire's last frames say whether the datagram left the guest.
+        let wire = std::env::var_os("STAFETO_PCAP")
+            .and_then(|f| std::fs::read(f).ok())
+            .map(|b| crate::fast_switch::pcap_timeline(&b))
+            .unwrap_or_default();
+        let tail = wire.len().saturating_sub(30);
+        format!(
+            "no datagram from the guest: {e}; the datagram was sent to port {port} at {} us; the last frames of the wire: {:?}",
+            sent_us,
+            &wire[tail..]
+        )
+    })?;
     if &buf[..n] != b"net-udp" {
         return Err(format!(
             "the datagram is {:?}",
