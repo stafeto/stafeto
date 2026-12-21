@@ -699,8 +699,8 @@ impl Driver<'_> {
                 net.holds
                     .freed(group, &mut net.tcp_ports, &mut net.udp_ports);
             }
-            Back::Failed { group } => {
-                rt::println!("net: switch refused a command for group {group}");
+            Back::Failed { group, why } => {
+                rt::println!("net: switch refused a command for group {group} (reason {why})");
                 let net = &mut *self.inst.net;
                 net.holds
                     .failed(group, &mut net.tcp_ports, &mut net.udp_ports);

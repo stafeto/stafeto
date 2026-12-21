@@ -998,6 +998,67 @@ impl<'a> Tables<'a> {
         true
     }
 
+    /// Why `hold` of these arguments says no, as a number for the stack's log: 1 the arguments,
+    /// 2 no such group number, 3 the group is draining, 4 the holders are at their limit, 5 the
+    /// group holds other ports, 6 a port is marked, 7 an instance holds a port, 0 it would say yes.
+    /// Read only: the tables are as `hold` left them.
+    pub fn why_hold(&self, number: u8, proto: Proto, first: u16, count: u8) -> u8 {
+        if first == 0 || u32::from(first) + u32::from(count) > 65536 || count == 0 {
+            return 1;
+        }
+        let claimed = self.claims.is_some_and(|c| {
+            (first..first + u16::from(count)).any(|p| c.owner(proto, p).is_some())
+        });
+        let Some(slot) = self.groups.get(usize::from(number).wrapping_sub(1)) else {
+            return 2;
+        };
+        match slot {
+            Some(g) if g.draining => 3,
+            Some(g) if (g.proto, g.first, g.count) == (proto, first, count) => {
+                if g.holders.checked_add(1).is_none() {
+                    4
+                } else {
+                    0
+                }
+            }
+            Some(_) => 5,
+            None => {
+                let at = Self::at(proto, first);
+                if self.ports[at..at + usize::from(count)]
+                    .iter()
+                    .any(|&b| b != 0)
+                {
+                    6
+                } else if claimed {
+                    7
+                } else {
+                    0
+                }
+            }
+        }
+    }
+
+    /// Why `join` says no, as a number for the stack's log: 1 the consumer is not attached, 2 no
+    /// such group, 3 the group is draining, 4 the group has no room for a member, 0 it would say
+    /// yes.
+    pub fn why_join(&self, number: u8, c: u8) -> u8 {
+        if self.generation_of(c).is_none() {
+            return 1;
+        }
+        let Some(Some(g)) = self.groups.get(usize::from(number).wrapping_sub(1)) else {
+            return 2;
+        };
+        if g.draining {
+            3
+        } else if g.members.iter().flatten().any(|m| m.0 == c)
+            || g.members.iter().any(|m| m.is_none())
+        {
+            0
+        } else {
+            4
+        }
+    }
+
     /// One holder less. The last one ends the group: at once when no flow of its port is
     /// there, else the group drains (see `Group::draining`). Either way `freed` says when
     /// the stack may let go of the port.

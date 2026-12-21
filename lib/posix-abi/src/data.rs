@@ -435,6 +435,13 @@ impl Busy {
         }
     }
 
+    /// The window begins again now: the call waited for something with no window of its own (a
+    /// copy up, the build of the index, a walk of the volume) and what it waited for is over.
+    pub(crate) fn restart(&mut self) {
+        self.start = crate::threads::sleep::now_ns();
+        self.delay = 1_000_000;
+    }
+
     /// The same wait with `firm` set: for an operation that has no EINTR in POSIX.
     pub(crate) fn firm(mut self, firm: bool) -> Busy {
         self.firm = firm;

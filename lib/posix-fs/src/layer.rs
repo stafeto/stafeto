@@ -202,6 +202,16 @@ pub fn again(status: u32, busy: u32) -> Again {
     }
 }
 
+/// Whether the answer `status` to a request sends the call to a wait that has no window of its
+/// own: a copy up (COPYING: the wait ends with the copy, whatever its time), the build of the index
+/// (BUILDING) or the walk of the data file service (WALKING). The window of 6.2 s is for the
+/// STARTING answers and does not run while the call waits like this: a call that waited 10 s for
+/// its copy, the volume busy and the table of copies full, and then meets one STARTING (a table
+/// of jobs that is full for 2 ms), would find its window spent and fail with EIO.
+pub fn wait_outside_window(status: u32) -> bool {
+    status == proto_fs::COPYING || status == BUILDING || status == WALKING
+}
+
 /// The plan for the status of the answer to WAIT for the event READY: the build is over (0), goes on
 /// (BUILDING: the service holds the notification), the service has no place for the waiter (STARTING)
 /// or is busy: pause and ask again, with no window; the session is not bound; or a refusal.
@@ -968,6 +978,31 @@ mod tests {
         assert_eq!(again(proto_fs::COPYING, busy), Again::No);
         // The two codes are different, so a STARTING that is no build keeps its window.
         assert_ne!(BUILDING, STARTING);
+        // The waits with no window of their own leave the window of the STARTING answers whole.
+        assert!(wait_outside_window(proto_fs::COPYING));
+        assert!(wait_outside_window(BUILDING));
+        assert!(wait_outside_window(WALKING));
+        assert!(!wait_outside_window(STARTING));
+        assert!(!wait_outside_window(0));
+        assert!(!wait_outside_window(proto_fs::NO_ENTRY));
+        // A call that waited 10 s for its copy (the table full, the volume slow) and is then told
+        // STARTING for a moment has the window of 6.2 s whole when the wait began it again, and
+        // none left when the wait went on counting (the writers of `layer-posix copy race`).
+        let window = 6_200_000_000;
+        let (began, now) = (0, 10_000_000_000);
+        assert_eq!(
+            crate::session::window_left(began, now + 2_000_000, window),
+            0
+        );
+        let restarted = if wait_outside_window(proto_fs::COPYING) {
+            now
+        } else {
+            began
+        };
+        assert_eq!(
+            crate::session::window_left(restarted, now + 2_000_000, window),
+            window - 2_000_000
+        );
     }
 
     #[test]

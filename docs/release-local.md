@@ -9,7 +9,7 @@ binary: agents and the owner share one account on purpose, and the key is a file
 
 | File | Purpose |
 |---|---|
-| `tools/sign/stafeto-sign` | `check`, `resign` and `release <tag>` |
+| `tools/sign/stafeto-sign` | `check`, `resign`, `seed <series>` and `release <tag>` |
 | `tools/sign/stafeto-sign.conf.example` | the settings, copied to `~/.config/stafeto/sign.conf` |
 | `tools/sign/org.stafeto.resign.plist` | the weekly job, a LaunchAgent of the owner's user |
 | `tools/aws/package-host-cert.yaml`, `tools/aws/package-host.yaml` | the host on S3 and CloudFront as CloudFormation templates: an unused alternative, kept in the tree |
@@ -21,8 +21,12 @@ binary: agents and the owner share one account on purpose, and the key is a file
 - `~/.config/cloudflare-agent/releases-r2`: the key of the host, two lines `AWS_ACCESS_KEY_ID=...` and
   `AWS_SECRET_ACCESS_KEY=...` (mode 0600). One key serves both buckets, `stafeto-packages` and
   `stafeto-releases`.
-- `~/.local/state/stafeto-sign/`: the anchors (the signed copy of the index of each series, which the
-  next release carries from and the weekly job signs again), the lock and the log.
+- `~/.local/state/stafeto-sign/`: the anchors, the lock and the log. The anchor of a series
+  (`anchors/<series>/`) is the repository as last published: `INDEX`, `INDEX.sig`, `revoked`,
+  `revoked.sig`, every package file and `src/` with the source archives. The next release carries
+  packages and their source archives from it (`release-build --previous`), and the weekly job signs
+  its `INDEX` again. A release replaces the anchor with the files it uploaded; the weekly job
+  refreshes `revoked` and `revoked.sig` in it.
 - `~/scratchpad/stafeto-release/<tag>/`: the worktree of the tag, the files of its build and its
   archives. `~/scratchpad/stafeto-release/resign/tree` is the worktree of `main` for the weekly job.
 
@@ -126,10 +130,16 @@ A good week writes one line per series: `resign <series> serial <N> expires <dat
 writes `resign <series> refused: <reason>` and the job exits with 1. Read the log once a week and
 check the date of `expires`.
 
-A series published before the local chain (0.7 on the GitHub pages) has no anchor. Seed it once from
-the signed copy of its release: put `INDEX` and `INDEX.sig` of that copy into
-`~/.local/state/stafeto-sign/anchors/<series>/` and make the host serve the series; until then the job
-says `no series holds an anchor`.
+A series with no anchor (0.7 on the GitHub pages, or a fresh Mac) is seeded from the host:
+
+    tools/sign/stafeto-sign seed 0.9
+
+It downloads `INDEX`, `INDEX.sig`, `revoked`, `revoked.sig`, the package files and the source archives
+that the index names from `https://pkg.stafeto.org/<series>/aarch64`, runs `repo --check --official`
+on them (the signature of the index and of the list, and the size and SHA-256 of every file the
+index names) and only then makes them the anchor. Until a series has an anchor the job says
+`no series holds an anchor`. Seed again to replace an anchor that lacks files. Only repositories
+whose index names its files by relative paths (series 0.8 and later) are seeded.
 
 ## A release
 
@@ -172,5 +182,5 @@ them, and `check` says what it would do. Set no tag before the first two have pa
   mismatch; it retries, and the cache hides most of it.
 - The index of series before 0.8 names its files by full addresses; `pkg` reads both forms, and
   `xtask repo --check` accepts both.
-- Source archives of a package that is carried from an older index keep the address they had when
-  the archive is not among the files of the build.
+- A source archive that a carried package names by an address keeps that address. One it names by a
+  relative path is copied from the anchor into the build. The index holds no checksum of an archive.
