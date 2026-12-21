@@ -2173,12 +2173,28 @@ static int two_renames_of_one_file_make_one_move(void) {
 struct more_task {
     char path[32];
     int result;
+    int step;
+    int err;
+    long began;
+    long ended;
 };
 
 static void *more_writer(void *arg) {
     struct more_task *task = arg;
+    task->began = mono_ms();
+    task->result = 1;
     int fd = open(task->path, O_WRONLY);
-    task->result = fd >= 0 && pwrite(fd, "HEAD", 4, 0) == 4 && close(fd) == 0 ? 0 : 1;
+    if (fd < 0) {
+        task->step = 1;
+    } else if (pwrite(fd, "HEAD", 4, 0) != 4) {
+        task->step = 2;
+    } else if (close(fd) != 0) {
+        task->step = 3;
+    } else {
+        task->result = 0;
+    }
+    task->err = task->result ? errno : 0;
+    task->ended = mono_ms();
     return NULL;
 }
 
@@ -2197,7 +2213,10 @@ static int more_files_than_places_for_copies_are_all_copied(void) {
     int bad = 0;
     for (int i = 0; i < FILES_MORE; i++) {
         LP_CHECK(pthread_join(threads[i], NULL) == 0);
-        if (tasks[i].result != 0) bad++;
+        if (tasks[i].result != 0) {
+            bad++;
+            printf("layer-posix: %s failed at step %d (1 open, 2 pwrite, 3 close) with errno %d after %ld ms\n", tasks[i].path, tasks[i].step, tasks[i].err, tasks[i].ended - tasks[i].began);
+        }
     }
     LP_CHECK(bad == 0);
     for (int i = 0; i < FILES_MORE; i++) {
