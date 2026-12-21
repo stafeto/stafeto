@@ -2138,29 +2138,110 @@ static void atomic_start(void) {
     if (atomic_ban) stafeto_probe_data_ban_window();
 }
 
+/* The calls of one file are atomic to each other while their leases hold (docs/data.md, "Write and
+ * read sizes" and "When a lease lapses"). A lease lapses when the gap after the answer to a part
+ * reaches 1 s, or, while another caller waits for the file, when the gaps of the call add up to 1 s.
+ * A gap runs from the answer to a part to the arrival of the next one at the service, so it holds
+ * the time the request waits for the service's own loop as well as the client's: a call of 1 MiB by
+ * messages is about 1,060 parts (988 bytes each for a pwrite), and on two CPUs in real time the loop of the service overruns its
+ * budget of 100 us in each 10 ms about once a part (issue 1049). A write whose lease lapsed returns
+ * short and leaves its prefix in the file over the bytes that were there; a read whose lease lapsed
+ * goes on without one. The checks below therefore tell a mix that a lapse explains (the run is told
+ * and the form runs again) from a mix with no lapse (a break of atomicity, which fails). */
+
+/* A writer's exit status: 0, an error (1 to 3), or MIX_LAPSES + n for n calls cut short by a lapse
+ * and no error. */
+#define MIX_LAPSES 100
+/* What `mix_body` returns when a lapse explains the mix it saw. */
+#define MIX_LAPSED 23
+
+/* One call of a writer: 1 MiB of `buf` at offset 0. 0 when it went whole, 1 when it came back short
+ * because its lease lapsed, -1 on anything else. */
+static int mix_write_once(int fd, const unsigned char *buf) {
+    unsigned long long lapsed0 = dcounts().lapsed;
+    ssize_t r = pwrite(fd, buf, MIB, 0);
+    if (r == (ssize_t)MIB) return 0;
+    return r >= 0 && dcounts().lapsed > lapsed0 ? 1 : -1;
+}
+
+static int mix_writer_end(int fd, unsigned lapses) {
+    if (close(fd) != 0) return 3;
+    return lapses == 0 ? 0 : MIX_LAPSES + (int)(lapses < 99 ? lapses : 99);
+}
+
 /* A writer of the first check: 1 MiB of its pattern at offset 0, `count` times. */
 static int mix_writer(unsigned salt, unsigned count) {
     atomic_start();
     int fd = open("/data/mix", O_WRONLY);
     if (fd < 0) return 1;
     fill_salt(big_buf, MIB, salt);
-    for (unsigned i = 0; i < count; i++)
-        if (pwrite(fd, big_buf, MIB, 0) != (ssize_t)MIB) return 2;
-    return close(fd) == 0 ? 0 : 3;
+    unsigned lapses = 0;
+    for (unsigned i = 0; i < count; i++) {
+        int r = mix_write_once(fd, big_buf);
+        if (r < 0) return 2;
+        lapses += (unsigned)r;
+    }
+    return mix_writer_end(fd, lapses);
 }
 
 /* The writer of the single-writer form: 1 MiB of the pattern of A, then of B, at offset 0, `count`
  * times, by messages (no window): its parts are small, so the reader's parts of 128 KiB meet it at
- * every position of the file. */
-static int mix_alternating(unsigned count) {
+ * every position of the file. With `until_lapse` it writes until a call is cut short by a lapse and
+ * ends there (`count` is then the most calls it makes). */
+static int mix_alternating(unsigned count, int until_lapse) {
     stafeto_probe_data_ban_window();
     int fd = open("/data/mix", O_WRONLY);
     if (fd < 0) return 1;
+    unsigned lapses = 0;
     for (unsigned i = 0; i < count; i++) {
         fill_salt(big_buf, MIB, 21u + (i & 1u));
-        if (pwrite(fd, big_buf, MIB, 0) != (ssize_t)MIB) return 2;
+        int r = mix_write_once(fd, big_buf);
+        if (r < 0) return 2;
+        lapses += (unsigned)r;
+        if (until_lapse && lapses != 0) break;
     }
-    return close(fd) == 0 ? 0 : 3;
+    if (until_lapse && lapses == 0) return 4;
+    return mix_writer_end(fd, lapses);
+}
+
+/* The salt of the byte `i` of a buffer read at offset 0 (byte i of the pattern of `salt` is
+ * (i % 251) + salt). */
+static unsigned mix_salt_at(const unsigned char *buf, unsigned long i) {
+    return (unsigned char)(buf[i] - (unsigned char)(i % 251u));
+}
+
+/* What a read of 1 MiB that is not one pattern holds: the first byte off the pattern of the first
+ * byte, the salt there, and whether the rest is that second pattern whole. Two runs are what a write
+ * cut short by a lapse leaves in the file: its prefix over the pattern of the write before it. */
+struct mix_shape {
+    unsigned first, second;
+    unsigned long split;
+    int two_runs;
+};
+
+static struct mix_shape mix_shape_of(const unsigned char *buf) {
+    struct mix_shape s = {mix_salt_at(buf, 0), 0, MIB, 0};
+    unsigned long at = 0;
+    while (at < MIB && mix_salt_at(buf, at) == s.first) at++;
+    s.split = at;
+    if (at < MIB) {
+        s.second = mix_salt_at(buf, at);
+        s.two_runs = is_salt_at(buf + at, MIB - at, s.second, at);
+    }
+    return s;
+}
+
+/* Waits for a writer of the mix: its lapses, or -1 when it failed. */
+static int mix_wait_writer(pid_t pid, unsigned long long *lapses) {
+    int status = 0;
+    if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) return -1;
+    int code = WEXITSTATUS(status);
+    if (code >= MIX_LAPSES) {
+        *lapses += (unsigned long long)(code - MIX_LAPSES);
+        return 0;
+    }
+    if (code != 0) printf("posix-data: a writer of the mix ended with the status %d\n", code);
+    return code == 0 ? 0 : -1;
 }
 
 /* `writers` processes write 1 MiB of their pattern at offset 0 of one file and one reads it: every
@@ -2169,9 +2250,13 @@ static int mix_alternating(unsigned count) {
  * one writer's pattern in every part of the file whatever the calls do to each other (a break of the
  * leases did not show). The form with one writer that sends small parts and changes its pattern at
  * each call meets the parts of the reader at every position and sees a mix of two patterns at once
- * when the calls are not atomic to each other. */
+ * when the calls are not atomic to each other. A mix is a failure unless a lapse explains it: the
+ * read's own lease lapsed, or a writer's call was cut short by one and the read holds what such a
+ * call leaves (two runs); then the answer is MIX_LAPSED. */
 static int mix_body(unsigned writers, unsigned writes, unsigned reads) {
     atomic_start();
+    /* A file the run before left behind (a mix that a lapse explained ends early). */
+    unlink("/data/mix");
     int fd = open("/data/mix", O_RDWR | O_CREAT | O_EXCL, 0644);
     DATA_CHECK(fd >= 0);
     fill_salt(big_buf, MIB, 20);
@@ -2180,27 +2265,107 @@ static int mix_body(unsigned writers, unsigned writes, unsigned reads) {
     for (unsigned k = 0; k < writers; k++) {
         pids[k] = fork();
         DATA_CHECK(pids[k] >= 0);
-        if (pids[k] == 0) _exit(writers == 1 ? mix_alternating(writes) : mix_writer(21u + k, writes));
+        if (pids[k] == 0) _exit(writers == 1 ? mix_alternating(writes, 0) : mix_writer(21u + k, writes));
     }
     unsigned long seen[3] = {0, 0, 0};
+    unsigned long long reader_lapses = 0;
+    int mixed = 0;
+    unsigned mixed_read = 0;
+    unsigned long long mixed_lapses = 0;
+    struct mix_shape shape = {0, 0, 0, 0};
     for (unsigned i = 0; i < reads; i++) {
+        unsigned long long lapsed0 = dcounts().lapsed;
         DATA_CHECK(pread(fd, big_buf, MIB, 0) == (ssize_t)MIB);
+        unsigned long long lapsed = dcounts().lapsed - lapsed0;
+        reader_lapses += lapsed;
         int salt = big_buf[0];
         int which = salt == 20 ? 0 : salt == 21 ? 1 : salt == 22 ? 2 : -1;
         if (which < 0 || !is_salt(big_buf, MIB, (unsigned)salt)) {
-            printf("posix-data: a read of 1 MiB is mixed: first byte %d, read %u\n", salt, i);
-            return 20;
+            mixed = 1;
+            mixed_read = i;
+            mixed_lapses = lapsed;
+            shape = mix_shape_of(big_buf);
+            break;
         }
         seen[which]++;
     }
-    for (unsigned k = 0; k < writers; k++) DATA_CHECK(wait_ok(pids[k]) == 0);
-    printf("posix-data: mix: %lu reads saw the first pattern, %lu the pattern of A, %lu the pattern of B\n", seen[0],
-           seen[1], seen[2]);
+    /* The writers end in any case: what they say of their lapses judges a mix. */
+    unsigned long long writer_lapses = 0;
+    int writers_ok = 1;
+    for (unsigned k = 0; k < writers; k++)
+        if (mix_wait_writer(pids[k], &writer_lapses) != 0) writers_ok = 0;
+    if (mixed) {
+        printf("posix-data: a read of 1 MiB is mixed: first byte %u, read %u; the pattern of %u up to byte %lu, then %u%s; "
+               "lapsed calls: this read %llu, the writers %llu\n",
+               shape.first, mixed_read, shape.first, shape.split, shape.second,
+               shape.two_runs ? " to the end" : " and more", mixed_lapses, writer_lapses);
+        DATA_CHECK(writers_ok);
+        if (mixed_lapses == 0 && !(writer_lapses != 0 && shape.two_runs)) return 20;
+        printf("posix-data: mix: a lease lapsed (docs/data.md, \"When a lease lapses\"), the form runs again\n");
+        DATA_CHECK(close(fd) == 0 && unlink("/data/mix") == 0);
+        return MIX_LAPSED;
+    }
+    DATA_CHECK(writers_ok);
+    printf("posix-data: mix: %lu reads saw the first pattern, %lu the pattern of A, %lu the pattern of B; lapsed calls: "
+           "the reads %llu, the writers %llu\n",
+           seen[0], seen[1], seen[2], reader_lapses, writer_lapses);
     /* The single-writer form judges nothing unless the reads overlapped the writes. */
     if (writers == 1 && seen[1] + seen[2] == 0) {
         printf("posix-data: mix: no read overlapped the writes\n");
         return 22;
     }
+    DATA_CHECK(close(fd) == 0 && unlink("/data/mix") == 0);
+    return 0;
+}
+
+/* A form of the mix, run again while a lapse explains the mix it saw, three times at most: a run in
+ * which no lease lapsed judges the atomicity. */
+static int mix_form(unsigned writers, unsigned writes, unsigned reads) {
+    for (int run = 0; run < 3; run++) {
+        int r = mix_body(writers, writes, reads);
+        if (r != MIX_LAPSED) return r;
+    }
+    printf("posix-data: mix: a lease lapsed in each of three runs, nothing was judged\n");
+    return 24;
+}
+
+/* What the mix check meets when the lease of the single writer lapses (issue 1049), made to happen:
+ * the writer is stopped in the middle of a call for longer than the gap, and a read of 1 MiB that
+ * waits for the file then runs. It finds the prefix the writer's parts put in the file and the
+ * pattern of the write before it, the writer's call comes back short, and `mix_shape_of` tells the
+ * two runs. A stop between two calls leaves no lease: the read is quick, and the stop is tried
+ * again. */
+static int check_mix_lapse(void) {
+    unlink("/data/mix");
+    int fd = open("/data/mix", O_RDWR | O_CREAT | O_EXCL, 0644);
+    DATA_CHECK(fd >= 0);
+    fill_salt(big_buf, MIB, 20);
+    DATA_CHECK(pwrite(fd, big_buf, MIB, 0) == (ssize_t)MIB);
+    pid_t pid = fork();
+    DATA_CHECK(pid >= 0);
+    if (pid == 0) _exit(mix_alternating(6000, 1));
+    unsigned long long waited = 0;
+    int attempts = 0;
+    while (attempts < 40 && waited < 800) {
+        pause_ms(30 + (unsigned)(attempts * 13 % 47));
+        DATA_CHECK(kill(pid, SIGSTOP) == 0);
+        unsigned long long t0 = now_ms();
+        DATA_CHECK(pread(fd, big_buf, MIB, 0) == (ssize_t)MIB);
+        waited = now_ms() - t0;
+        DATA_CHECK(kill(pid, SIGCONT) == 0);
+        attempts++;
+    }
+    if (waited < 800) kill(pid, SIGKILL);
+    unsigned long long writer_lapses = 0;
+    int writer = mix_wait_writer(pid, &writer_lapses);
+    struct mix_shape s = mix_shape_of(big_buf);
+    printf("posix-data: the read beside a stopped writer answered after %llu ms (attempt %d): the pattern of %u up to "
+           "byte %lu, then %u%s; the writer's lapsed calls %llu\n",
+           waited, attempts, s.first, s.split, s.second, s.split == MIB ? " (one pattern)" : s.two_runs ? " to the end" : " and more",
+           writer_lapses);
+    DATA_CHECK(waited >= 800 && writer == 0 && writer_lapses == 1);
+    /* The prefix of the cut call over the whole pattern of the call before it. */
+    DATA_CHECK(s.split > 0 && s.split < MIB && s.two_runs && (s.first == 21 || s.first == 22) && s.second != s.first);
     DATA_CHECK(close(fd) == 0 && unlink("/data/mix") == 0);
     return 0;
 }
@@ -2488,10 +2653,10 @@ static int inline_child(int (*body)(void)) {
 
 static int mix_whole_scaled(void) {
     /* The form that a break of the leases shows in at once, first: its reads fail the check. */
-    int single = mix_body(1, 6, 12);
-    return single != 0 ? single : mix_body(2, 200 / atomic_less, 400 / atomic_less);
+    int single = mix_form(1, 6, 12);
+    return single != 0 ? single : mix_form(2, 200 / atomic_less, 400 / atomic_less);
 }
-static int mix_whole_inline(void) { return mix_body(2, 6, 12); }
+static int mix_whole_inline(void) { return mix_form(2, 6, 12); }
 static int append_inline_body(void) { return append_body(3); }
 
 static int check_mix(void) { return mix_whole_scaled(); }
@@ -3143,6 +3308,7 @@ static int atomic_run(void) {
     run_check("O_APPEND 200 KiB records whole", check_append);
     run_check("inline parts atomic", check_inline);
     run_check("lease lapses after 1 s", check_lapse);
+    run_check("a lapsed write leaves its prefix whole", check_mix_lapse);
     run_check("writev and readv of a program on small vectors", check_vector_small);
     run_check("O_APPEND writev of 2 x 64 KiB whole", check_writev_append);
     run_check("readv of 2 x 64 KiB never mixes", check_readv_whole);

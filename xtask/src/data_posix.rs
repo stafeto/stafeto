@@ -196,12 +196,13 @@ impl Mode {
 }
 
 /// The checks of the atomic role, in the order the probe runs them.
-pub const ATOMIC_CHECKS: [&str; 18] = [
+pub const ATOMIC_CHECKS: [&str; 19] = [
     "1 MiB writes and reads never mix",
     "the service keeps no cell mapped",
     "O_APPEND 200 KiB records whole",
     "inline parts atomic",
     "lease lapses after 1 s",
+    "a lapsed write leaves its prefix whole",
     "writev and readv of a program on small vectors",
     "O_APPEND writev of 2 x 64 KiB whole",
     "readv of 2 x 64 KiB never mixes",
