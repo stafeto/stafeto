@@ -310,11 +310,10 @@ the run. Ordinary request jobs skip this step.
 
 The libuv selection uses the portable poll backend, relibc headers and the
 default four-worker pool. The runner rejects `UV_THREADPOOL_SIZE` overrides.
-Each worker requests an 8 MiB stack. With the normal 16 MiB command quota
-`pthread_create` returned `EAGAIN` on worker two. At 64 MiB worker four
-still failed: stacks plus guards exceed the 32 MiB address range that
-`extend_room` can grow only above 64 MiB of quota. The event image alone
-allows 72 MiB per command and keeps the process service pool unchanged.
+Each worker requests an 8 MiB stack, a lazy object whose pages take their
+frames when a thread touches them, so the normal command quota carries the
+four workers (stafeto#1085). The mio selection runs `many_threads` with 16
+threads of 2 MiB stacks.
 The mio
 selection exercises epoll, eventfd, pipes and loopback sockets. Rust std
 needs executable TLS, so mio links the guest startup archive and relibc

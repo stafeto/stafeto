@@ -1554,6 +1554,24 @@ fn copy(own: &Own, fork: &Fork, scratch: &mut Scratch) -> Result<(), u32> {
     Ok(())
 }
 
+/// The pages of the lazy region whose frames `commit_run` refuses under the feature
+/// `fork-commit-fails`: a thread stack of this size in the posix-procs probe.
+#[cfg(feature = "fork-commit-fails")]
+const FORK_COMMIT_FAILS_PAGES: u32 = 481;
+
+/// `sys::mem_commit` of one run of a lazy region of `region_pages` pages. Under the feature
+/// `fork-commit-fails` (test only) a region of FORK_COMMIT_FAILS_PAGES pages gets NO_MEMORY, which
+/// is what the kernel answers when the child's quota falls short.
+fn commit_run(m: &Handle<Memory>, offset: u64, len: u64, region_pages: u32) -> Result<(), Error> {
+    #[cfg(feature = "fork-commit-fails")]
+    if region_pages == FORK_COMMIT_FAILS_PAGES {
+        return Err(Error::NoMemory);
+    }
+    #[cfg(not(feature = "fork-commit-fails"))]
+    let _ = region_pages;
+    sys::mem_commit(m, offset, len)
+}
+
 /// A lazy region (a thread's stack, kernel decision lazy): the child makes a
 /// lazy object of the region's size, the new process paying, maps it at the
 /// parent's address, and copies the pages the parent's object reports as having
@@ -1590,10 +1608,11 @@ fn lazy_copy(own: &Own, scratch: &mut Scratch, index: usize) -> Result<(), u32> 
             // The frames of the run are the child's before a byte is copied: a
             // quota that falls short ends the copy with NO_MEMORY, which the
             // parent's fork answers with ENOMEM, and no write faults.
-            sys::mem_commit(
+            commit_run(
                 &m,
                 u64::from(done + start) * PAGE,
                 u64::from(k - start) * PAGE,
+                region.pages,
             )
             .map_err(code)?;
             fill(

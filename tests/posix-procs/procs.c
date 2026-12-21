@@ -2696,6 +2696,63 @@ static int fork_quota(void) {
     return failures;
 }
 
+static volatile int commit_stack_up;
+static void *commit_stack_thread(void *arg) {
+    (void)arg;
+    volatile char here[64];
+    here[0] = 7;
+    commit_stack_up = 1;
+    while (!park_forever_go) pause_ms(5);
+    return (void *)(long)(here[0] != 7);
+}
+
+/* Role forkcommit: the child's loader cannot take the frames of a run of a lazy stack (its
+ * mem_commit answers NO_MEMORY, the answer of a child whose quota fell short), so the parent's fork
+ * returns -1 with ENOMEM and no child. The loader of this image refuses the frames of a stack of
+ * exactly 481 pages (feature fork-commit-fails of services/loader, test only: a quota of the
+ * parent's cannot reach the point, since the child has the parent's less the image it shares).
+ * A thread with a stack of 480 pages does not meet the refusal, so the fork with it succeeds.
+ * After the refusal the parent lives on with its memory as before and nothing of the child is
+ * left (waitpid: ECHILD); the roles after this one fork in processes of their own. */
+static int fork_commit_with(unsigned pages, pid_t *pid, int *err) {
+    pthread_t t;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, pages * 4096u);
+    park_forever_go = 0;
+    commit_stack_up = 0;
+    int made = pthread_create(&t, &attr, commit_stack_thread, NULL);
+    expect("a thread of the stack size", made, 0);
+    for (int i = 0; i < 2000 && !commit_stack_up; i++) pause_ms(5);
+    expect("the thread runs", commit_stack_up, 1);
+    errno = 0;
+    *pid = fork();
+    *err = errno;
+    if (*pid == 0) _exit(0);
+    park_forever_go = 1;
+    pthread_join(t, NULL);
+    return made;
+}
+
+static int fork_commit(void) {
+    pid_t pid;
+    int err, status = -1;
+    fork_commit_with(480, &pid, &err);
+    expect("a fork with a stack of another size", pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0, 1);
+    unsigned long long before = stafeto_probe_memory_used();
+    fork_commit_with(481, &pid, &err);
+    expect("a fork whose child cannot take the frames of a stack is refused", pid, -1);
+    expect("the errno of that fork", err, ENOMEM);
+    errno = 0;
+    expect("no child is left behind", waitpid(-1, &status, WNOHANG), -1);
+    expect("the errno of that wait", errno, ECHILD);
+    /* The stack of the joined thread may still be mapped, with its 16 pages in use and the
+     * thread's own bookkeeping: 32 pages at most. A child's copy (a stack in use and more) would
+     * show here. */
+    expect("the parent's memory has not grown by the child's", stafeto_probe_memory_used() <= before + 32u * 4096, 1);
+    return failures;
+}
+
 static int fork_thread(void) {
     pthread_t t;
     void *got = NULL;
@@ -3628,6 +3685,7 @@ static int role(const char *name) {
     if (strcmp(name, "forkthreads") == 0) return fork_threads();
     if (strcmp(name, "forkthread") == 0) return fork_thread();
     if (strcmp(name, "forkquota") == 0) return fork_quota();
+    if (strcmp(name, "forkcommit") == 0) return fork_commit();
     if (strcmp(name, "forkwaits") == 0) return fork_waits();
     if (strcmp(name, "forkparkwait") == 0) return fork_park_wait();
     if (strcmp(name, "forkparkdefer") == 0) return fork_park_defer();
@@ -4372,6 +4430,7 @@ static void forks(void) {
     run_role("/bin/procs-child", "forkthreads", NULL);
     run_role("/bin/procs-child", "forkthread", NULL);
     run_role("/bin/procs-child", "forkquota", NULL);
+    run_role("/bin/procs-child", "forkcommit", NULL);
     run_role("/bin/procs-child", "forkwaits", NULL);
     run_role("/bin/procs-child", "forkparkwait", NULL);
     run_role("/bin/procs-child", "forkparkdefer", NULL);
