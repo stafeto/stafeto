@@ -3086,7 +3086,7 @@ commands:
             descriptors, 1 000 sockets, a fork and an exec with many
             descriptors, epoll, poll and select over many descriptors; with
             `steps` the service counts its steps (TCG only)
-  cwrelay-guest [MACHINE] boot the shell with the CloudWatch reporter `cwrelay` and the fakes of the
+  net-cwrelay [MACHINE] boot the shell with the CloudWatch reporter `cwrelay` and the fakes of the
             metadata service and of the three endpoints (tools/cwrelay_fake.py): off with no
             opt-in block; on with it, the logs, metrics and spans arrive signed, no secret leaves
             the process, a dead endpoint opens the circuit with no growth of memory
@@ -3717,7 +3717,7 @@ fn main() {
         Some("net-vz") => net_vz::command(&args[1..]),
         Some("net-wget") => net_wget::command(&args[1..]),
         Some("net-ec2-key") => net_ec2_key::command(&args[1..]),
-        Some("cwrelay-guest") => cwrelay_guest::command(&args[1..]),
+        Some("net-cwrelay") => cwrelay_guest::command(&args[1..]),
         Some("net-try") => net_try::command(&args[1..]),
         Some("layer-load") => layer_load::command(&args[1..]),
         Some("layer-time") => layer_time::command(&args[1..]),
@@ -13480,7 +13480,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The boot script of EC2: the key of the instance from a fake of the metadata
         // service (IMDSv2) on the host, written for the SSH server. Also in the group `net`.
         job("net-ec2-key", || net_ec2_key::probe(&qemu::VIRT)),
-        job("cwrelay-guest", || cwrelay_guest::probe(&qemu::VIRT)),
+        job("net-cwrelay", || cwrelay_guest::probe(&qemu::VIRT)),
         // The try-out image of EC2 on QEMU: its page on 80, 443 and 8080, a login, `pkg search`
         // and the image check. Also in the group `net`.
         job("net-try", || net_try::probe(&qemu::VIRT_2G)),

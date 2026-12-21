@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! The stand-in for `traced` in the guest test of `cwrelay` (`cargo xtask cwrelay-guest`): the
+//! The stand-in for `traced` in the guest test of `cwrelay` (`cargo xtask net-cwrelay`): the
 //! program holds the end that sends of the channel init gives both programs and the buffer
 //! mapped for writing (`proto_init::relay`). It sends the batches a `traced` would, in this
 //! order: one batch the relay must send up; one past the size of the buffer, one of no bytes

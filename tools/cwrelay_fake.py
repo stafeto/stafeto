@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-"""The world outside the guest of `cargo xtask cwrelay-guest`: a fake of the instance metadata
+"""The world outside the guest of `cargo xtask net-cwrelay`: a fake of the instance metadata
 service (plain HTTP) and a fake of the three CloudWatch endpoints (HTTPS with a certificate the
 probe CA signed), both on loopback. QEMU's `guestfwd` hands each connection of the guest to
 `bridge PORT`, which copies it to the fake.

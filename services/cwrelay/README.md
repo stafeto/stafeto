@@ -53,7 +53,7 @@ drops the credentials and opens the circuit for 5 minutes after the second one.
 - `python3 services/cwrelay/test.py`: the core against local servers (host, needs libcurl with
   SigV4 and OpenSSL).
 - `cargo test -p traced`, `cargo test -p init`: the wire of `traced` to the relay, the table.
-- `cargo xtask cwrelay-guest`: two boots on QEMU with a fake metadata service and fake
+- `cargo xtask net-cwrelay`: two boots on QEMU with a fake metadata service and fake
   endpoints on the host (`tools/cwrelay_fake.py`): off by default; on with the block, the three
   kinds arrive signed, no secret leaves the process, a dead endpoint opens the circuit without
   growth of memory. The program of that image is built with the feature `test-routes`, which

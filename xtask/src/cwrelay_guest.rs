@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! The guest test of the CloudWatch reporter (`cargo xtask cwrelay-guest`, #1012): the image of
+//! The guest test of the CloudWatch reporter (`cargo xtask net-cwrelay`, #1012): the image of
 //! the shell with the network service and the launcher that runs `/etc/rc` (as on EC2), init's
 //! table with the records `cwrelay` and `relay-probe` (the stand-in for `traced`), and on the
 //! host `tools/cwrelay_fake.py`: a fake of the instance metadata service on 169.254.169.254:80
@@ -95,7 +95,7 @@ struct Fake {
 impl Fake {
     fn start(name: &str, user_data: Option<&str>) -> Result<Fake, String> {
         let ca = crate::probe_ca::ensure(false)?;
-        let dir = crate::target_dir().join(format!("cwrelay-guest-{name}"));
+        let dir = crate::target_dir().join(format!("net-cwrelay-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         if let Some(text) = user_data {
@@ -281,7 +281,7 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
     off(machine, &kernel.image, &kernel.elf, &image)?;
     on(machine, &kernel.image, &kernel.elf, &image)?;
     println!(
-        "cwrelay-guest passed in {:.0} s on {}",
+        "net-cwrelay passed in {:.0} s on {}",
         started.elapsed().as_secs_f64(),
         machine.name
     );
@@ -312,14 +312,11 @@ fn finish(
     symbolize::backtrace(&output.lines, elf);
     if result.is_err() {
         let from = output.lines.len().saturating_sub(60);
-        println!("cwrelay-guest {name}: the last lines of the console:");
+        println!("net-cwrelay {name}: the last lines of the console:");
         for line in &output.lines[from..] {
             println!("  {line}");
         }
-        println!(
-            "cwrelay-guest {name}: the log of the fake: {:?}",
-            fake.log()
-        );
+        println!("net-cwrelay {name}: the log of the fake: {:?}", fake.log());
     }
     result?;
     if faulted(&output.lines) {
@@ -347,15 +344,25 @@ fn off(
     let result = (|| -> Result<(), String> {
         run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
         run.expect_seen("cwrelay: no opt-in block, off", BOOT_WITHIN)?;
-        println!("cwrelay-guest: off without user data: the program says so ok");
+        println!("net-cwrelay: off without user data: the program says so ok");
         run.expect_seen("relay-probe: the channel is closed", STEP_WITHIN)?;
-        println!("cwrelay-guest: the channel of the stand-in is closed once the program ended ok");
+        println!("net-cwrelay: the channel of the stand-in is closed once the program ended ok");
         // A few seconds more: nothing may follow.
         std::thread::sleep(Duration::from_secs(8));
+        // The boot script asks for the key and the page (a token with a life of 300 s); the
+        // program asks for a token with a life of 21 600 s and for the user data, and for nothing
+        // else.
         let imds: Vec<String> = fake.lines("imds");
-        if imds.len() != 2
-            || !imds[0].starts_with("imds PUT /latest/api/token ttl=21600 -> 200")
-            || imds[1] != "imds GET /latest/user-data -> 404"
+        let tokens = imds.iter().filter(|l| l.contains("ttl=21600")).count();
+        let user_data: Vec<&String> = imds.iter().filter(|l| l.contains("user-data")).collect();
+        let credentials = imds
+            .iter()
+            .filter(|l| l.contains("placement") || l.contains("instance-id") || l.contains("iam"))
+            .count();
+        if tokens != 1
+            || user_data.len() != 1
+            || user_data[0] != "imds GET /latest/user-data -> 404"
+            || credentials != 0
         {
             return Err(format!("the metadata requests of the program: {imds:?}"));
         }
@@ -365,9 +372,7 @@ fn off(
         if run.lines().iter().any(|l| l.contains("cwrelay: on")) {
             return Err("the program says it is on".into());
         }
-        println!(
-            "cwrelay-guest: one token request, one request for the user data, nothing else ok"
-        );
+        println!("net-cwrelay: one token request, one request for the user data, nothing else ok");
         Ok(())
     })();
     finish(run, elf, &fake, result, "off")
@@ -387,13 +392,21 @@ fn on(
 }
 
 fn on_steps(run: &mut qemu::Run, fake: &Fake) -> Result<(), String> {
-    let at = |what: &str| println!("cwrelay-guest: {what} ok");
+    let at = |what: &str| println!("net-cwrelay: {what} ok");
     run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
     run.expect_seen(
         "cwrelay: on, logs yes, metrics every 10 s, spans yes",
         BOOT_WITHIN,
     )?;
     at("the block in the middle of the user data turns the program on");
+    if !run
+        .lines()
+        .iter()
+        .any(|l| l.contains("cwrelay: starting under its budget"))
+    {
+        return Err("the program did not start under its budget".into());
+    }
+    at("the program runs under the budget of its record");
 
     // The three kinds arrive, signed over the bytes the fake received.
     let stream = fake.wait("CreateLogStream", STEP_WITHIN, |l| {
@@ -548,7 +561,7 @@ fn on_steps(run: &mut qemu::Run, fake: &Fake) -> Result<(), String> {
     })?;
     let rss_after = after.last().map(|s| s.3).unwrap_or(0);
     let growth = rss_after.saturating_sub(rss_before);
-    println!("cwrelay-guest: rss {rss_before} kB before the outage, {rss_after} kB after it");
+    println!("net-cwrelay: rss {rss_before} kB before the outage, {rss_after} kB after it");
     if growth > 64 {
         return Err(format!("the memory grew by {growth} kB in the outage"));
     }
@@ -568,7 +581,7 @@ fn on_steps(run: &mut qemu::Run, fake: &Fake) -> Result<(), String> {
     Ok(())
 }
 
-/// `cargo xtask cwrelay-guest [MACHINE]`.
+/// `cargo xtask net-cwrelay [MACHINE]`.
 pub fn command(args: &[String]) -> Result<(), String> {
     let machine = match args {
         [] => &qemu::VIRT,
@@ -577,7 +590,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
             "tcg" => &qemu::VIRT,
             other => qemu::machine(Some(&other.to_owned()))?,
         },
-        _ => return Err("usage: cargo xtask cwrelay-guest [tcg|hvf]".to_owned()),
+        _ => return Err("usage: cargo xtask net-cwrelay [tcg|hvf]".to_owned()),
     };
     probe(machine)
 }
