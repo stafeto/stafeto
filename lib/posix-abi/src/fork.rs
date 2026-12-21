@@ -382,11 +382,16 @@ fn regions() -> Result<Regions, i32> {
     for (region, raw, lazy) in &seen[..count] {
         code |= region.access == Access::ReadExec && region.holds(at);
         let held = Handle::<Memory>::borrowed(rt::abi::Handle(*raw));
+        let mut shown = *region;
         let copy = if *lazy {
             // The stack of a thread is a lazy object, which stays with the
-            // process that pays for it: the child gets the pages that have
-            // their frames in an object of its own kind.
-            snapshot(region, &held)
+            // process that pays for it: the child gets the pages in use in
+            // an object of its own kind, a region that may start above the
+            // parent's.
+            snapshot(region, &held).map(|(copied, handle)| {
+                shown = copied;
+                handle
+            })
         } else if region.image {
             // The image goes on to the child as the same object: the code
             // with the right to execute, never to write.
@@ -416,7 +421,7 @@ fn regions() -> Result<Regions, i32> {
             rt::sys::handle_duplicate(&*held, Rights::MAP_READ | Rights::TRANSFER)
         }
         .map_err(|_| ENOMEM)?;
-        out.regions[out.count] = Some((*region, copy));
+        out.regions[out.count] = Some((shown, copy));
         out.count += 1;
     }
     if code { Ok(out) } else { Err(ENOSYS) }
@@ -429,23 +434,52 @@ fn regions() -> Result<Regions, i32> {
 /// and no other, so that the rest read as zeros in the child. Returns the
 /// handle the loader gets (MAP_READ, TRANSFER); the piece goes before this
 /// returns, and the object stays with the handle alone.
-fn snapshot(region: &Region, held: &Handle<Memory>) -> Result<Handle<Memory>, rt::abi::Error> {
+fn snapshot(
+    region: &Region,
+    held: &Handle<Memory>,
+) -> Result<(Region, Handle<Memory>), rt::abi::Error> {
     use rt::abi::Error;
     const PAGE: usize = 4096;
-    let (pages, offset) = (region.pages as usize, region.offset as usize);
-    let source = crate::allocation::Source {
-        offset,
-        ..crate::allocation::Source::anonymous()
+    // Pages below the lowest page that has a frame, less this slack, are no
+    // part of the copy: the child's stack is the part the parent used and
+    // 64 KiB under it, and a child that goes deeper faults. The copy then
+    // costs the parent the pages in use and not the size of the stack.
+    const SLACK: usize = 16;
+    let (all, offset) = (region.pages as usize, region.offset as usize);
+    let mut first = all;
+    let mut at_page = 0;
+    while at_page < all && first == all {
+        let n = (all - at_page).min(rt::abi::PRESENT_PAGES_MAX as usize);
+        let (bits, _) = rt::sys::memory_present(held, (offset + at_page) as u64, n as u64)?;
+        if bits != 0 {
+            first = at_page + bits.trailing_zeros() as usize;
+        }
+        at_page += n;
+    }
+    let lo = first.saturating_sub(SLACK).min(all.saturating_sub(SLACK));
+    let pages = all - lo;
+    let copy_region = Region {
+        address: region.address + (lo * PAGE) as u64,
+        pages: pages as u32,
+        offset: 0,
+        ..*region
     };
     let (index, at) = crate::allocation::heap(|state| {
-        state.make_own(None, pages, Access::ReadWrite, false, source, 0)
+        state.make_own(
+            None,
+            pages,
+            Access::ReadWrite,
+            false,
+            crate::allocation::Source::anonymous(),
+            0,
+        )
     })
     .map_err(|_| Error::NoMemory)?;
     let copied = (|| {
         let mut done = 0;
         while done < pages {
             let n = (pages - done).min(rt::abi::PRESENT_PAGES_MAX as usize);
-            let (bits, _) = rt::sys::memory_present(held, (offset + done) as u64, n as u64)?;
+            let (bits, _) = rt::sys::memory_present(held, (offset + lo + done) as u64, n as u64)?;
             for k in (0..n).filter(|k| bits >> k & 1 != 0) {
                 let page = done + k;
                 // SAFETY: both pages are mapped in this process, the source
@@ -453,7 +487,7 @@ fn snapshot(region: &Region, held: &Handle<Memory>) -> Result<Handle<Memory>, rt
                 // the temporary piece's; the other threads are stopped.
                 unsafe {
                     core::ptr::copy_nonoverlapping(
-                        (region.address as usize + page * PAGE) as *const u8,
+                        (copy_region.address as usize + page * PAGE) as *const u8,
                         (at + page * PAGE) as *mut u8,
                         PAGE,
                     );
@@ -472,7 +506,7 @@ fn snapshot(region: &Region, held: &Handle<Memory>) -> Result<Handle<Memory>, rt
             .space
             .set(at, pages, posix_map::space::State::Unbacked);
     });
-    copied
+    copied.map(|handle| (copy_region, handle))
 }
 
 /// The parent's side of a fork: ForkStart, then Fork, Regions and Go

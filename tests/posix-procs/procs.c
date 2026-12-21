@@ -191,6 +191,7 @@
 #include <pthread.h>
 #include <sched.h>
 #include <stddef.h>
+#include <setjmp.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -2581,6 +2582,27 @@ static int exec_making(void) {
 /* Role forkthread: a fork from a thread other than the main one. The
  * child keeps the caller's place and number, has that one thread, opens
  * a file and forks a grandchild of its own. */
+/* Threads with stacks of 512 KiB stay alive while another thread forks. Their stacks are lazy
+ * objects the child does not get (it has the forking thread alone): the fork costs the parent
+ * the pages in use of one stack, and at the addresses of the others the child has no memory:
+ * a touch there is SIGSEGV, where on Linux it would read what the sibling left (kernel decision
+ * lazy, stafeto#1083; docs/posix-coverage.md). */
+static volatile int park_forever_go;
+static char *volatile idle_stack_address;
+static void *park_until_go(void *arg) {
+    (void)arg;
+    volatile char here[64];
+    here[0] = 42;
+    idle_stack_address = (char *)here;
+    while (!park_forever_go) pause_ms(5);
+    return (void *)(long)(here[0] != 42);
+}
+static sigjmp_buf sibling_jump;
+static void sibling_fault(int signal) {
+    (void)signal;
+    siglongjmp(sibling_jump, 1);
+}
+
 static void *fork_from_thread(void *arg) {
     (void)arg;
     pid_t parent = getpid();
@@ -2593,6 +2615,17 @@ static void *fork_from_thread(void *arg) {
     pid_t pid = fork();
     if (pid == 0) {
         int bad = 0;
+        /* The stack of a sibling thread is no memory of the child. */
+        struct sigaction fault;
+        memset(&fault, 0, sizeof fault);
+        fault.sa_handler = sibling_fault;
+        sigemptyset(&fault.sa_mask);
+        if (sigaction(SIGSEGV, &fault, NULL) != 0) bad |= 32;
+        if (sigsetjmp(sibling_jump, 1) == 0) {
+            volatile char seen = *idle_stack_address;
+            (void)seen;
+            bad |= 16;
+        }
         for (unsigned i = 0; i < sizeof stack_bytes; i += 4096)
             if (stack_bytes[i + 100] != (char)(i / 4096 + 1)) bad |= 8;
         if (stafeto_probe_threads() != 1 || getppid() != parent) bad |= 1;
@@ -2615,12 +2648,23 @@ static void *fork_from_thread(void *arg) {
 static int fork_thread(void) {
     pthread_t t;
     void *got = NULL;
+    pthread_t idle[3];
+    pthread_attr_t wide;
+    pthread_attr_init(&wide);
+    pthread_attr_setstacksize(&wide, 512u << 10);
+    park_forever_go = 0;
+    idle_stack_address = NULL;
+    for (int i = 0; i < 3; i++)
+        expect("an idle thread of 512 KiB", pthread_create(&idle[i], &wide, park_until_go, NULL), 0);
+    for (int i = 0; i < 200 && !idle_stack_address; i++) pause_ms(5);
     pthread_attr_t big;
     pthread_attr_init(&big);
     pthread_attr_setstacksize(&big, 1u << 20);
     expect("the forking thread", pthread_create(&t, &big, fork_from_thread, NULL), 0);
     pthread_join(t, &got);
     expect("the status of the child of a second thread", (int)(long)got, 9);
+    park_forever_go = 1;
+    for (int i = 0; i < 3; i++) pthread_join(idle[i], NULL);
     return failures;
 }
 
