@@ -394,7 +394,7 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
     let started = Instant::now();
     // STAFETO_CWRELAY_ONLY=off|binary|early|plain|on|traced runs one boot, for work on it.
     let only = std::env::var("STAFETO_CWRELAY_ONLY").ok();
-    let wanted = |name: &str| only.as_deref().is_none_or(|o| o == name);
+    let wanted = |name: &str| only.as_deref().is_none_or(|o| o.split(',').any(|x| x == name));
     let (k, e) = (&kernel.image, &kernel.elf);
     if wanted("off") {
         off(machine, k, e, &image)?;
