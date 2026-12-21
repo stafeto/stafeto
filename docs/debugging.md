@@ -294,6 +294,24 @@ The names of the checks that GitHub shows for a request are the names of the job
 
 ### The nightly run
 
+`cargo xtask busybox-tests` runs in `nightly-boots`. A fresh shell image
+expands `testsuite/runtest`, `testing.sh`, the utilities build's `.config`
+and the 50 old-style cases in `tools/busybox-pass.txt` into `/tmp/bb`.
+Guest ash runs the upstream harness against `/bin/busybox`. This image
+adds four command quotas to the process pool for nested shells and
+pipelines. The ordinary shell keeps its original pool.
+
+Each listed name must pass exactly once. Skips, failures, missing names
+and a nonzero exit fail the check. `cargo xtask busybox-tests break`
+appends `exit 1` to the guest copy of `cat-prints-a-file`. The harness
+printed `FAIL` and returned zero after later tests passed in the control
+run, so checking its status alone would miss the failure.
+
+The upstream `cp-copies-large-file` needs `/dev/zero`, absent from this
+image. A separate check measures an 8,193-character line, copies a file
+containing sixteen such lines (131,104 bytes with newlines), and compares
+the bytes. This check is outside the upstream pass count.
+
 `.github/workflows/nightly.yml` runs every night at 03:17 UTC (the quietest hours of the runners: of the last 100 runs of `ci`, 7 began between 01:00 and 06:59 UTC) and by hand (`workflow_dispatch`). It builds once and hands the tree to its groups as `ci` does (the artifact `ci-build-tree`, fetched by `.github/actions/fetch-build`). Its groups are `cargo xtask ci --list-nightly-groups`:
 
 - `nightly-boots`: 9 variants of `nvme-persist` that a request no longer runs (`key nodisk`, `key wrongdisk`, `key wrongdisk breaks`, `key wrongdisk blank`, `key wrongdisk blank breaks`, `key foreign`, `key image`, `key image grown` and `blk-probe`), and the probes `comp-probe 1024x768` and `frame-probe 1024x768` (`NIGHTLY_BOOTS_WHEN_PRESENT`: taken when the list of probes has them, so that no run fails on a tree without them; `frame-probe 1024x768` is a `Timing` probe and is run again once like `frame-probe`). `gpu-probe 1024x768`, `gpu-probe refuse` and `display-probe 1024x768` stay in a request. A request keeps ten variants of `nvme-persist`: the plain run, `breaks`, `steps`, `key` and `upgrade` (the main paths of the disk service, its bound of steps, the key on the volume and the volume of the 0.5.1 image), and five that guard paths a change of a request touches: `stop-handlers`, `stop-handlers breaks` and `shutdown` (the stop path, issues #670 and #539), `mdts1` (split transfers) and `lba4096` (another block size), which the plain run never takes. The nine weigh 203 s together, 102 s of a group with two probes at a time. No moved case is a known flake, so the quarantine list is unchanged.

@@ -179,6 +179,10 @@ jobs:
           rustup toolchain install nightly-2026-05-24 --profile minimal
           cargo install --locked cargo-fuzz
 
+      - name: BusyBox upstream tests under guest ash
+        if: matrix.group == 'nightly-boots'
+        run: cargo xtask busybox-tests
+
       - name: cargo xtask ci --group of the matrix
         run: cargo xtask ci --group "$GROUP" --jobs "$CI_JOBS"
 

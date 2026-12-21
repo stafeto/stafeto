@@ -55,6 +55,7 @@ mod bash_dialog;
 mod blk_probe;
 mod budget_hog;
 mod budget_journal;
+mod busybox_tests;
 mod carry;
 mod ci;
 mod clock_probe;
@@ -2778,6 +2779,7 @@ commands:
             in target/dist from target/stafeto-release after it is signed
   ash-shell-exit  check that `exit 3` ends the machine and gives 3
   ash-dialog  check an interactive BusyBox ash dialog in QEMU
+  busybox-tests [break]  run the upstream BusyBox pass list under guest ash
   image base|full [run]
             build the base image (the base packages as layers) or the full
             image (all packages), and with `run` boot it in QEMU
@@ -3586,6 +3588,7 @@ fn main() {
         Some("bash-shell-exit") => bash_dialog::bash_shell_exit(),
         Some("bash-dialog") => bash_dialog::bash_dialog(),
         Some("ash-dialog") => ash_dialog(),
+        Some("busybox-tests") => busybox_tests::run(&args[1..]),
         Some("image") => base_image::command(&args[1..]),
         Some("image-listing") => image_listing::command(&args[1..]),
         Some("kernel-size") => kernel_size::command(&args[1..]),
