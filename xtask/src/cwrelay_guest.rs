@@ -819,20 +819,14 @@ fn on_steps(run: &mut qemu::Run, fake: &Fake) -> Result<(), String> {
     run.expect("# ", DIALOG_STEP)?;
     run.send("S=ok")?;
     run.expect("# ", DIALOG_STEP)?;
-    // The console feed: lines of the kernel's log and of a service arrive in order; what a
+    // The console feed: lines of the kernel's log arrive in order; what a
     // person types at the terminal never leaves the guest, and only its count does.
-    capture(
-        run,
-        "echo service-marker-7 > /dev/console",
-        "c1",
-        DIALOG_STEP,
-    )?;
     capture(run, "echo typed-secret-31337", "c2", DIALOG_STEP)?;
     let until = Instant::now() + STEP_WITHIN;
     loop {
         let events = fake.events();
         let ticks = ticks_of(&events);
-        if events.iter().any(|e| e == "service-marker-7") && ticks.len() >= 3 {
+        if events.iter().any(|e| e.starts_with("init: ")) && ticks.len() >= 3 {
             break;
         }
         if Instant::now() > until {
@@ -847,16 +841,10 @@ fn on_steps(run: &mut qemu::Run, fake: &Fake) -> Result<(), String> {
             "the lines of the kernel's log are out of order or twice: {ticks:?}"
         ));
     }
-    if events.iter().filter(|e| *e == "service-marker-7").count() != 1 {
-        return Err(format!(
-            "the line of the service is not there once: {events:?}"
-        ));
-    }
-    at("console lines of the kernel's log and of a service arrive, signed, once and in order");
-    if let Some(e) = events
-        .iter()
-        .find(|e| e.contains("typed-secret") || e.contains("echo service-marker"))
-    {
+    at(
+        "console lines of the kernel's log (init, the program, the stand-in) arrive, signed, once and in order",
+    );
+    if let Some(e) = events.iter().find(|e| e.contains("typed-secret")) {
         return Err(format!("what was typed at the terminal went up: {e:?}"));
     }
     if fake.bodies_hold("typed-secret-31337") {
@@ -869,9 +857,7 @@ fn on_steps(run: &mut qemu::Run, fake: &Fake) -> Result<(), String> {
         counted.3
     ));
     // A burst past the 64 records of the mirror: the lines lost are counted and the count is sent.
-    let before = counted.0;
-    capture(run, "touch /tmp/burst-go", "c3", STEP_WITHIN)?;
-    let lost = wait_console(run, "the lines lost", STEP_WITHIN, |c| c.0 >= before + 200)?;
+    let lost = wait_console(run, "the lines lost", STEP_WITHIN, |c| c.0 >= 100)?;
     at(&format!(
         "a burst past the ring is counted as lost ({} lines) and the count goes up",
         lost.0

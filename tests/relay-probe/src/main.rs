@@ -110,6 +110,13 @@ extern "C" fn main(_: isize, _: *mut *mut c_char, _: *mut *mut c_char) -> c_int 
         // from the logs the relay sent.
         tick += 1;
         rt::println!("relay-probe: tick {tick}");
+        if tick == 12 {
+            // More lines at once than the mirror of the console holds (64): the reader counts
+            // the oldest as lost.
+            for line in 0..300 {
+                rt::println!("relay-probe: burst {line}");
+            }
+        }
         if !ask(
             &channel,
             "a batch",

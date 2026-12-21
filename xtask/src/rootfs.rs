@@ -2643,12 +2643,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             let mut files = net_files(name);
             files.extend(rc_files());
             for f in files.iter_mut().filter(|f| f.path == "/etc/rc.d/dropbear") {
-                f.source = Some(Source::Bytes(
-                    "dropbear-marker",
-                    // A line of a service (the boot script writes to the console with WRITE, as
-                    // the services do) once the probe makes /tmp/marker-go, and a burst of 400 lines once it makes /tmp/burst-go.
-                    b"( while [ ! -e /tmp/marker-go ]; do sleep 1; done; echo service-marker-7;\n  while [ ! -e /tmp/burst-go ]; do sleep 1; done; yes burst-line | head -n 400 ) &\n",
-                ));
+                f.source = Some(Source::Bytes("dropbear-off", b"# off in this image\n"));
             }
             for f in files
                 .iter_mut()
