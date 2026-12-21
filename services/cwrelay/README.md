@@ -29,9 +29,13 @@ handshake CPU, full and resumed, and the peak memory are measured on AWS.
 
 ## What it sends
 
-- Logs: its own console lines for now (the reader of the console, T3, joins later), in the
-  stream named by the instance id, through `CreateLogStream` and `PutLogEvents` in batches under
-  the 1 MiB rule.
+- Logs: the console, read from the mirror that init maps read-only (feature `console-mirror`, with
+  init's `uart-mirror` and the driver's `mirror`): the kernel's log and the output of services in
+  order, every 200 ms. The output of the terminal session is not in the mirror; its bytes are
+  counted and the count goes up as a metric. A burst that wraps the 64 records loses the oldest;
+  the reader counts them (`cwrelay.console_lost`). Without the feature the logs hold the
+  program's own lines. Stream named by the instance id, `CreateLogStream` and `PutLogEvents` in
+  batches under the 1 MiB rule.
 - Metrics: its own counters as OTLP gauges (`cwrelay.sent`, `.refused`, `.retries`, `.dropped`,
   `.partial`, `.refreshes`, `.circuits`, `.log_lines_queued`, `.rss_kb`) every `metrics` seconds,
   and one console line `cwrelay: stat ...` with the same numbers.
@@ -59,5 +63,4 @@ drops the credentials and opens the circuit for 5 minutes after the second one.
   growth of memory. The program of that image is built with the feature `test-routes`, which
   sends the HTTPS requests to the fake's address; no other image has the feature.
 
-Pending: the console reader (T3), measured CPU and memory, relay health export beyond the counters
-above.
+Pending: measured CPU and memory on AWS.

@@ -207,6 +207,7 @@ dependencies = [
  "posix-crt",
  "proto-init",
  "rt",
+ "trace",
 ]
 
 [[package]]

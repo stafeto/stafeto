@@ -18,9 +18,14 @@ bench = false
 # at the address of `/etc/cwrelay-test` and the certificate of that file is the only one trusted.
 # No image that ships has it.
 test-routes = []
+# The console feed: the reader of the console mirror that init maps read-only (build init with
+# `uart-mirror` and the UART driver with `mirror` as well, as xtask does for the images for EC2).
+# Without it the program reads no page and the logs hold its own lines only.
+console-mirror = ["dep:trace"]
 
 [dependencies]
 proto-init = { path = "../../proto/init" }
 posix-abi = { path = "../../lib/posix-abi" }
 posix-crt = { path = "../../lib/posix-crt" }
 rt = { path = "../../lib/rt" }
+trace = { path = "../../lib/trace", optional = true }

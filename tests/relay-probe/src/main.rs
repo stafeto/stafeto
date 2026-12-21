@@ -102,9 +102,14 @@ extern "C" fn main(_: isize, _: *mut *mut c_char, _: *mut *mut c_char) -> c_int 
     if !ask(&channel, "a message of three bytes", &[1, 2, 3]) {
         return 0;
     }
+    let mut tick = 0u32;
     loop {
         pause_ms(3000);
         number += 1;
+        // A line of the kernel's log with a number that grows: the test reads them back, in order,
+        // from the logs the relay sent.
+        tick += 1;
+        rt::println!("relay-probe: tick {tick}");
         if !ask(
             &channel,
             "a batch",

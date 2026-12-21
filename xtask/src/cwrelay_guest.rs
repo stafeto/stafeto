@@ -69,27 +69,61 @@ const STEP_WITHIN: Duration = Duration::from_secs(150);
 /// The programs of the image: those of the shell with the network service with init's table
 /// `table-net-relay` and the launcher that runs `/etc/rc`, the reporter built with the routes
 /// of the test, and the stand-in.
-pub fn programs(early: bool) -> &'static [ImageProgram] {
-    static LIST: std::sync::OnceLock<[Vec<ImageProgram>; 2]> = std::sync::OnceLock::new();
+/// The images of the probe.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// The console feed on, the stand-in for `traced`.
+    Mirror,
+    /// The console feed off: the program reads no page.
+    Plain,
+    /// The console feed off and init refuses to start the program.
+    Early,
+    /// The console feed on, the kernel with its time stamps and the real `traced`.
+    Traced,
+}
+
+impl Kind {
+    pub const fn image(self) -> &'static str {
+        match self {
+            Kind::Mirror => IMAGE,
+            Kind::Plain => "boot-cwrelay-plain.img",
+            Kind::Early => EARLY_IMAGE,
+            Kind::Traced => "boot-cwrelay-traced.img",
+        }
+    }
+}
+
+pub fn programs(kind: Kind) -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<[Vec<ImageProgram>; 4]> = std::sync::OnceLock::new();
     let lists = LIST.get_or_init(|| {
-        [false, true].map(|early| {
-            let mut programs = net::programs().to_vec();
-            programs[0].3 = if early {
-                &["table-net-relay", "net-rc", "break-relay-write"]
+        [Kind::Mirror, Kind::Plain, Kind::Early, Kind::Traced].map(|kind| {
+            let mut programs = if kind == Kind::Traced {
+                crate::otel_live::programs(crate::otel_live::Fault::None).to_vec()
             } else {
-                &["table-net-relay", "net-rc"]
+                net::programs().to_vec()
             };
-            programs.push((
-                "cwrelay",
-                "cwrelay",
-                crate::CWRELAY_STACK_SIZE,
-                &["test-routes"],
-            ));
-            programs.push(("relay-probe", "relay-probe", 64 * 1024, &[]));
+            programs[0].3 = match kind {
+                Kind::Mirror => &["table-net-relay", "net-rc"],
+                Kind::Plain => &["table-net-relay", "net-rc"],
+                Kind::Early => &["table-net-relay", "net-rc", "break-relay-write"],
+                Kind::Traced => &["live-ring", "table-net-relay-traced", "net-rc"],
+            };
+            let routes: &'static [&'static str] = if matches!(kind, Kind::Mirror | Kind::Traced) {
+                &["test-routes"]
+            } else {
+                &["test-routes"]
+            };
+            programs.push(("cwrelay", "cwrelay", crate::CWRELAY_STACK_SIZE, routes));
+            if kind != Kind::Traced {
+                programs.push(("relay-probe", "relay-probe", 64 * 1024, &[]));
+            }
+            if matches!(kind, Kind::Mirror | Kind::Traced) {
+                crate::console_feed(&mut programs);
+            }
             programs
         })
     });
-    &lists[usize::from(early)]
+    &lists[kind as usize]
 }
 
 // ---- the fakes on the host ------------------------------------------------------
@@ -151,6 +185,27 @@ impl Fake {
             .lines()
             .map(str::to_owned)
             .collect()
+    }
+
+    /// The log events that went up, in the order they came, one text each.
+    fn events(&self) -> Vec<String> {
+        std::fs::read_to_string(self.dir.join("events"))
+            .unwrap_or_default()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// Whether `text` is in the body of any request the endpoints got.
+    fn bodies_hold(&self, text: &str) -> bool {
+        let Ok(dir) = std::fs::read_dir(self.dir.join("bodies")) else {
+            return false;
+        };
+        dir.flatten().any(|f| {
+            std::fs::read(f.path())
+                .map(|b| b.windows(text.len()).any(|w| w == text.as_bytes()))
+                .unwrap_or(false)
+        })
     }
 
     /// The lines that name `what` (and each of `also`).
@@ -248,6 +303,51 @@ fn stat(line: &str) -> Option<(u64, u64, u64, u64)> {
     ))
 }
 
+/// The numbers of the `relay-probe: tick N` lines among `events`, in order.
+fn ticks_of(events: &[String]) -> Vec<u32> {
+    events
+        .iter()
+        .filter_map(|e| e.strip_prefix("relay-probe: tick ")?.parse().ok())
+        .collect()
+}
+
+/// The last line `cwrelay: console lost A malformed B refused C terminal D bytes` of the console:
+/// the four numbers.
+fn console_counts(lines: &[String]) -> Option<(u64, u64, u64, u64)> {
+    lines.iter().rev().find_map(|l| {
+        let w: Vec<&str> = l
+            .split("cwrelay: console lost ")
+            .nth(1)?
+            .split_whitespace()
+            .collect();
+        Some((
+            w.first()?.parse().ok()?,
+            w.get(2)?.parse().ok()?,
+            w.get(4)?.parse().ok()?,
+            w.get(6)?.parse().ok()?,
+        ))
+    })
+}
+
+/// Waits until the last console line of the program satisfies `test`.
+fn wait_console(
+    run: &mut qemu::Run,
+    what: &str,
+    within: Duration,
+    test: impl Fn(&(u64, u64, u64, u64)) -> bool,
+) -> Result<(u64, u64, u64, u64), String> {
+    let until = Instant::now() + within;
+    loop {
+        if let Some(c) = console_counts(run.lines()).filter(|c| test(c)) {
+            return Ok(c);
+        }
+        if Instant::now() > until {
+            return Err(format!("{what}: {:?}", console_counts(run.lines())));
+        }
+        let _ = run.expect_line("a new line", |_| false, Duration::from_millis(500));
+    }
+}
+
 /// The stat lines of the console so far.
 fn stats(run: &qemu::Run) -> Vec<(u64, u64, u64, u64)> {
     run.lines().iter().filter_map(|l| stat(l)).collect()
@@ -286,13 +386,18 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
     relibc()?;
     crate::probe_ca::ensure(false)?;
     let kernel = build(Variant::Normal)?;
-    let image = build_boot_image(IMAGE, programs(false), BOOT_PROFILE)?;
-    let early = build_boot_image(EARLY_IMAGE, programs(true), BOOT_PROFILE)?;
+    let stamps = build(Variant::Stamps)?;
+    let image = build_boot_image(IMAGE, programs(Kind::Mirror), BOOT_PROFILE)?;
+    let early = build_boot_image(EARLY_IMAGE, programs(Kind::Early), BOOT_PROFILE)?;
+    let plain = build_boot_image(Kind::Plain.image(), programs(Kind::Plain), BOOT_PROFILE)?;
+    let traced = build_boot_image(Kind::Traced.image(), programs(Kind::Traced), BOOT_PROFILE)?;
     let started = Instant::now();
     off(machine, &kernel.image, &kernel.elf, &image)?;
     binary(machine, &kernel.image, &kernel.elf, &image)?;
     early_failure(machine, &kernel.image, &kernel.elf, &early)?;
+    plain_feed(machine, &kernel.image, &kernel.elf, &plain)?;
     on(machine, &kernel.image, &kernel.elf, &image)?;
+    traced_run(machine, &stamps.image, &stamps.elf, &traced)?;
     println!(
         "net-cwrelay passed in {:.0} s on {}",
         started.elapsed().as_secs_f64(),
@@ -472,6 +577,127 @@ fn early_failure(
     finish(run, elf, &fake, result, "early")
 }
 
+/// The image with the console feed off: the program reads no page. The logs hold its own lines and
+/// no line of the stand-in or of the shell, and the counts of the feed are zero.
+fn plain_feed(
+    machine: &'static qemu::Machine,
+    kernel: &Path,
+    elf: &Path,
+    image: &Path,
+) -> Result<(), String> {
+    let fake = Fake::start("plain", Some(USER_DATA_ON.as_bytes()))?;
+    let mut run = boot(machine, kernel, image, &fake)?;
+    let result = (|| -> Result<(), String> {
+        run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
+        run.expect_seen(
+            "cwrelay: on, logs yes, metrics every 10 s, spans yes",
+            BOOT_WITHIN,
+        )?;
+        run.expect_seen("relay-probe: batch 1: sent", STEP_WITHIN)?;
+        run.expect_seen("relay-probe: tick 3", STEP_WITHIN)?;
+        let until = Instant::now() + STEP_WITHIN;
+        while !fake
+            .events()
+            .iter()
+            .any(|e| e.starts_with("cwrelay: console lost"))
+        {
+            if Instant::now() > until {
+                return Err(format!(
+                    "no line of the program in the logs: {:?}",
+                    fake.events()
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        let events = fake.events();
+        if let Some(e) = events.iter().find(|e| !e.starts_with("cwrelay: ")) {
+            return Err(format!("a line that is not the program's went up: {e:?}"));
+        }
+        if console_counts(run.lines()) != Some((0, 0, 0, 0)) {
+            return Err(format!(
+                "the counts of the feed: {:?}",
+                console_counts(run.lines())
+            ));
+        }
+        println!(
+            "net-cwrelay: with the feature off nothing is read: only the program's own lines go up ok"
+        );
+        Ok(())
+    })();
+    finish(run, elf, &fake, result, "plain")
+}
+
+/// The real `traced` on the kernel with its time stamps hands batches through the channel: the
+/// file says `relay on`, the batch arrives signed in the group of the block with the service
+/// name of the file, and the channel stays open.
+fn traced_run(
+    machine: &'static qemu::Machine,
+    kernel: &Path,
+    elf: &Path,
+    image: &Path,
+) -> Result<(), String> {
+    let fake = Fake::start("traced", Some(USER_DATA_ON.as_bytes()))?;
+    let mut run = boot(machine, kernel, image, &fake)?;
+    let result = (|| -> Result<(), String> {
+        run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
+        run.expect_seen(
+            "cwrelay: on, logs yes, metrics every 10 s, spans yes",
+            BOOT_WITHIN,
+        )?;
+        run.expect_seen(
+            "fast: no nginx-fast in this image, 8080 stays off",
+            STEP_WITHIN,
+        )?;
+        run.expect("# ", DIALOG_STEP)?;
+        run.send("S=ok")?;
+        run.expect("# ", DIALOG_STEP)?;
+        capture(
+            &mut run,
+            "printf 'relay on\\nservice cwrelay-t\\nsample 1\\n' > /etc/otel.conf",
+            "t1",
+            DIALOG_STEP,
+        )?;
+        run.expect_seen(
+            "traced: handing batches to cwrelay as cwrelay-t, one call in 1",
+            STEP_WITHIN,
+        )?;
+        // Some IPC for the spans to be made of.
+        for round in 0..6 {
+            capture(
+                &mut run,
+                "for f in /bin/*; do ls -l $f > /dev/null; done",
+                &format!("t2{round}"),
+                STEP_WITHIN,
+            )?;
+            if fake.log().iter().any(|l| l.contains("tls service=xray")) {
+                break;
+            }
+        }
+        let spans = fake.wait("spans of traced", STEP_WITHIN, |l| {
+            l.contains("tls service=xray")
+        })?;
+        if !spans.contains("sig=ok")
+            || !spans.contains("body=traced")
+            || !spans.contains("group=/stafeto/spans")
+            || !spans.ends_with("-> 200")
+        {
+            return Err(format!("the request of spans of traced: {spans}"));
+        }
+        if run
+            .lines()
+            .iter()
+            .any(|l| l.contains("the channel to cwrelay is closed"))
+        {
+            return Err("the channel closed".into());
+        }
+        println!(
+            "net-cwrelay: the real traced hands a batch through the channel: it arrives signed with its service name ok"
+        );
+        Ok(())
+    })();
+    finish(run, elf, &fake, result, "traced")
+}
+
 /// Boot 4: the block, the three kinds, the secrets, the dead endpoint.
 fn on(
     machine: &'static qemu::Machine,
@@ -577,6 +803,74 @@ fn on_steps(run: &mut qemu::Run, fake: &Fake) -> Result<(), String> {
     run.expect("# ", DIALOG_STEP)?;
     run.send("S=ok")?;
     run.expect("# ", DIALOG_STEP)?;
+    // The console feed: lines of the kernel's log and of a service arrive in order; what a
+    // person types at the terminal never leaves the guest, and only its count does.
+    capture(
+        run,
+        "echo service-marker-7 > /dev/console",
+        "c1",
+        DIALOG_STEP,
+    )?;
+    capture(run, "echo typed-secret-31337", "c2", DIALOG_STEP)?;
+    let until = Instant::now() + STEP_WITHIN;
+    loop {
+        let events = fake.events();
+        let ticks = ticks_of(&events);
+        if events.iter().any(|e| e == "service-marker-7") && ticks.len() >= 3 {
+            break;
+        }
+        if Instant::now() > until {
+            return Err(format!("the console lines did not arrive: {events:?}"));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let events = fake.events();
+    let ticks = ticks_of(&events);
+    if ticks.windows(2).any(|w| w[1] <= w[0]) {
+        return Err(format!(
+            "the lines of the kernel's log are out of order or twice: {ticks:?}"
+        ));
+    }
+    if events.iter().filter(|e| *e == "service-marker-7").count() != 1 {
+        return Err(format!(
+            "the line of the service is not there once: {events:?}"
+        ));
+    }
+    at("console lines of the kernel's log and of a service arrive, signed, once and in order");
+    if let Some(e) = events
+        .iter()
+        .find(|e| e.contains("typed-secret") || e.contains("echo service-marker"))
+    {
+        return Err(format!("what was typed at the terminal went up: {e:?}"));
+    }
+    if fake.bodies_hold("typed-secret-31337") {
+        return Err("what was typed at the terminal is in a request".into());
+    }
+    at("a string typed at the terminal is in no request");
+    let counted = wait_console(run, "the terminal bytes", STEP_WITHIN, |c| c.3 > 0)?;
+    at(&format!(
+        "the terminal's output is only counted ({} bytes)",
+        counted.3
+    ));
+    // A burst past the 64 records of the mirror: the lines lost are counted and the count is sent.
+    let before = counted.0;
+    capture(
+        run,
+        "yes burst-line | head -n 400 > /dev/console",
+        "c3",
+        STEP_WITHIN,
+    )?;
+    let lost = wait_console(run, "the lines lost", STEP_WITHIN, |c| c.0 >= before + 200)?;
+    at(&format!(
+        "a burst past the ring is counted as lost ({} lines) and the count goes up",
+        lost.0
+    ));
+    fake.wait(
+        "the count of lost lines in a metrics request",
+        STEP_WITHIN,
+        |l| l.contains("tls service=monitoring") && l.contains("lost=") && !l.contains("lost=0 "),
+    )?;
+
     let ps = capture(
         run,
         "for p in /proc/[0-9]*; do tr '\\000' ' ' < $p/cmdline; echo; done",
@@ -728,7 +1022,7 @@ mod tests {
 
     #[test]
     fn the_image_is_the_net_image_with_the_reporter_built_for_the_test_and_the_stand_in() {
-        let list = programs(false);
+        let list = programs(Kind::Mirror);
         assert_eq!(list[0].3, &["table-net-relay", "net-rc"]);
         let relay = list.iter().find(|p| p.0 == "cwrelay").unwrap();
         assert_eq!(relay.3, &["test-routes"]);

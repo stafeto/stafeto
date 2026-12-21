@@ -25,6 +25,9 @@ struct State {
     timer: Option<Handle<Timer>>,
     /// The request the program has taken and not answered: its number and the token.
     held: Option<(u32, Token)>,
+    /// The bytes of terminal output the mirror counted at the last poll.
+    #[cfg(feature = "console-mirror")]
+    terminal: u64,
 }
 
 struct Cell(UnsafeCell<State>);
@@ -36,6 +39,8 @@ static STATE: Cell = Cell(UnsafeCell::new(State {
     channel: None,
     timer: None,
     held: None,
+    #[cfg(feature = "console-mirror")]
+    terminal: 0,
 }));
 
 fn state() -> &'static mut State {
@@ -154,4 +159,83 @@ extern "C" fn relay_reply(number: u32, outcome: u32) {
 #[unsafe(no_mangle)]
 extern "C" fn relay_memory_kb() -> u64 {
     sys::process_memory(posix_abi::allocation::process()).map_or(0, |m| m.used >> 10)
+}
+
+/// Whether this build reads the console mirror.
+#[unsafe(no_mangle)]
+extern "C" fn relay_console_on() -> c_int {
+    c_int::from(cfg!(feature = "console-mirror"))
+}
+
+/// One poll of the console mirror: calls `offer(context, unix_ms, text, length)` for each line
+/// (the text is a private copy), `offer` answers 0 for a line it refused. `unix_ms` is the
+/// Unix time of the caller now, which anchors the time stamps of the lines. The counters come
+/// back through `relay_console_counts`.
+#[cfg(feature = "console-mirror")]
+#[unsafe(no_mangle)]
+extern "C" fn relay_console_poll(
+    unix_ms: u64,
+    offer: extern "C" fn(*mut core::ffi::c_void, u64, *const u8, usize) -> c_int,
+    context: *mut core::ffi::c_void,
+) {
+    let anchor = trace::mirror::Anchor {
+        ticks: rt::time::now(),
+        unix_ms,
+        hz: rt::time::frequency(),
+    };
+    // SAFETY: init maps the mirror read-only before this program starts, and the build that has
+    // this feature has init's `uart-mirror` too.
+    let page = unsafe { trace::mirror::Page::mapped() };
+    let reader = reader();
+    reader.poll(page, &anchor, |ms, _source, text| {
+        offer(context, ms, text.as_ptr(), text.len()) != 0
+    });
+    state().terminal = page.terminal();
+}
+
+/// The counters of the reader: lines lost (overwritten before they were read, or torn while read),
+/// lines malformed, lines refused, and the bytes the terminal wrote that the feed leaves out.
+#[cfg(feature = "console-mirror")]
+#[unsafe(no_mangle)]
+extern "C" fn relay_console_counts(out: *mut u64) {
+    let r = reader();
+    let s = state();
+    // SAFETY: the C side passes four words.
+    unsafe {
+        *out = r.lost;
+        *out.add(1) = r.malformed;
+        *out.add(2) = r.refused;
+        *out.add(3) = s.terminal;
+    }
+}
+
+#[cfg(feature = "console-mirror")]
+fn reader() -> &'static mut trace::mirror::Reader {
+    static READER: Cell2 = Cell2(UnsafeCell::new(None));
+    // SAFETY: one thread calls in.
+    let slot = unsafe { &mut *READER.0.get() };
+    slot.get_or_insert_with(trace::mirror::Reader::default)
+}
+
+#[cfg(feature = "console-mirror")]
+struct Cell2(UnsafeCell<Option<trace::mirror::Reader>>);
+
+// SAFETY: only the C `main` thread calls the functions above.
+#[cfg(feature = "console-mirror")]
+unsafe impl Sync for Cell2 {}
+
+#[cfg(not(feature = "console-mirror"))]
+#[unsafe(no_mangle)]
+extern "C" fn relay_console_poll(
+    _: u64,
+    _: extern "C" fn(*mut core::ffi::c_void, u64, *const u8, usize) -> c_int,
+    _: *mut core::ffi::c_void,
+) {
+}
+
+#[cfg(not(feature = "console-mirror"))]
+#[unsafe(no_mangle)]
+extern "C" fn relay_console_counts(out: *mut u64) {
+    // SAFETY: the C side passes four words.
+    unsafe { core::ptr::write_bytes(out, 0, 4) };
 }

@@ -50,9 +50,8 @@ bytes in output order, omitting inserted CRs and repeated prefixes. A line
 longer than 480 bytes occupies multiple records. The last contributing
 byte supplies the timestamp. The reader has no effect on UART progress.
 
-The relay integration is pending. Its Rust entry point can keep a
-`trace::mirror::Reader` and poll `Page::mapped()` every 200 ms with an
-`Anchor` for counter ticks and Unix time. A poll offers up to 64 records
+`cwrelay` keeps a `trace::mirror::Reader` and polls `Page::mapped()` every
+200 ms with an `Anchor` for counter ticks and Unix time. A poll offers up to 64 records
 and one restart notice. Track `lost`, `malformed` and `refused` separately.
 `Page::terminal()` starts from zero on each writer restart.
 
@@ -68,7 +67,7 @@ in `docs/contracts.toml`. Growth above 10% needs architectural review.
 
 - It is off by default. Init starts the program at each boot (the record `cwrelay` of the table, level 1, provisional budget of 20 ms of each second that only accounts, 8 MiB of memory) and the program ends at once, with one console line and nothing sent, unless the instance has a role (the instance profile above) and a configuration: `/etc/cwrelay.conf` or a block in the user data that begins with the line `#stafeto-cloudwatch`, with the directives `logs GROUP`, `metrics SECONDS` and `spans GROUP`. An unknown line rejects the whole block, and the console says so. An ended program stays ended until the next boot.
 - It gets short-term credentials of the instance role from IMDSv2, keeps them in memory only (no argument, file or log line holds them), signs requests with SigV4 and speaks HTTPS with full certificate checks to three regional endpoints: CloudWatch Logs `PutLogEvents` for the console log (one stream per instance), the OTLP metrics endpoint `monitoring.REGION.amazonaws.com/v1/metrics`, and in debug images the X-Ray OTLP traces endpoint `xray.REGION.amazonaws.com/v1/traces` with the headers `x-aws-log-group` and `x-aws-log-stream`.
-- What goes up today: the program's own console lines as log events and its counters (sent, refused, retries, dropped, credential refreshes, circuits, queued lines, memory, CPU time) as metrics; the span batches of `traced` in an image that has it (`relay on` in `/etc/otel.conf`, docs/debugging.md). The reader of the console log joins later.
+- What goes up: the console as log events (the kernel's log and the output of services, in order; what is typed at the terminal and the output of the terminal session stay out, and only their number of bytes goes up as a metric), the program's counters (sent, refused, retries, dropped, credential refreshes, circuits, queued lines, memory, CPU time, console lines lost, malformed and refused, terminal bytes) as metrics; the span batches of `traced` in an image that has it (`relay on` in `/etc/otel.conf`, docs/debugging.md). The console comes from the mirror above: the images for EC2 are built with init's `uart-mirror`, the driver's `mirror` and the reporter's `console-mirror`, which go together; without them the logs hold the program's own lines only. The mirror holds 64 records, so a burst of output between two polls (every 200 ms) loses its oldest lines, and the reader counts them.
 - It never blocks the services it reads from: queues have fixed sizes, a full queue drops the oldest data and counts it. Three failures to reach an endpoint in a row open a circuit for 30 s.
 - Cost: console lines and counters of one small instance stay well under 1 USD a month at list prices; spans of a debug image cost more with the load. The pricing pages of CloudWatch carry the current Frankfurt rates.
 

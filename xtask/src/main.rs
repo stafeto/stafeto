@@ -250,6 +250,26 @@ const CWRELAY_STACK_SIZE: u32 = 256 * 1024;
 /// The CloudWatch reporter (services/cwrelay) in the images with the network service of EC2: the
 /// record of init's table that starts it, off until the user data opts in.
 const CWRELAY_PROGRAM: ImageProgram = ("cwrelay", "cwrelay", CWRELAY_STACK_SIZE, &[]);
+/// Turns the console feed of `cwrelay` on in a list of programs: init keeps the mirror of the
+/// console and maps it read-only into the reporter (`uart-mirror`), the UART driver writes it
+/// (`mirror`), and the reporter reads it (`console-mirror`).
+fn console_feed(programs: &mut [ImageProgram]) {
+    for program in programs {
+        let more = match program.0 {
+            "init" => "uart-mirror",
+            "uart" => "mirror",
+            "cwrelay" => "console-mirror",
+            _ => continue,
+        };
+        if program.3.contains(&more) {
+            continue;
+        }
+        let mut features = program.3.to_vec();
+        features.push(more);
+        program.3 = Box::leak(features.into_boxed_slice());
+    }
+}
+
 /// A program of a boot image: its file's name in the image, the package
 /// that builds it for EL0, the size of its stack and the features of the
 /// package it builds with.
@@ -1227,6 +1247,7 @@ pub(crate) fn aws_qemu_program_list(layered: bool, timed: bool) -> Vec<ImageProg
         &["table-aws-qemu"]
     };
     programs.extend(SHELL_SERVICES_LAST.iter().filter(|p| p.0 == "virtio-rng"));
+    console_feed(&mut programs);
     programs
 }
 
@@ -1421,6 +1442,7 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
         }
         programs.push(("datakey", "datakey", 128 * 1024, &[]));
         programs.push(CWRELAY_PROGRAM);
+        console_feed(&mut programs);
         // The service of the power button (init's record `power`): the PL061 pin the EC2
         // button is wired to asks init to stop the system.
         // The image of the profile has the capture of the sampler in its place.

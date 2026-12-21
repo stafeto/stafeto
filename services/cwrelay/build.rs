@@ -111,6 +111,9 @@ fn main() {
         if env::var_os("CARGO_FEATURE_TEST_ROUTES").is_some() {
             cc.arg("-DRELAY_TEST");
         }
+        if env::var_os("CARGO_FEATURE_CONSOLE_MIRROR").is_some() {
+            cc.arg("-DRELAY_MIRROR");
+        }
         cc.arg(format!("-fmacro-prefix-map={}=.", root.display()))
             .arg("-isystem")
             .arg(sysroot.join("include"))

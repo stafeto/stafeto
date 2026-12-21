@@ -23,6 +23,10 @@ extern int relay_open(void);
 extern int relay_wait(unsigned timeout_ms, uint32_t *number, uint32_t *length);
 extern const uint8_t *relay_buffer(void);
 extern uint64_t relay_memory_kb(void);
+extern int relay_console_on(void);
+extern void relay_console_poll(uint64_t unix_ms, int (*offer)(void *, uint64_t, const uint8_t *, size_t),
+                               void *context);
+extern void relay_console_counts(uint64_t out[4]);
 extern void relay_reply(uint32_t number, uint32_t outcome);
 
 enum {
@@ -32,12 +36,12 @@ enum {
     BATCH_RETRY = 2,
     /* How long the program waits at the start for the network and the metadata service. */
     BOOT_WAIT_S = 120,
-    TICK_MS = 500,
+    TICK_MS = 200,
 };
 
 static struct relay relay;
 static struct logs queue;
-static int enabled;
+static int enabled, console;
 
 /* The console line `text` and, once the program is on, a log event of the same text. */
 static void say(const char *format, ...)
@@ -52,7 +56,8 @@ static void say(const char *format, ...)
     if ((size_t)n >= sizeof line)
         n = sizeof line - 1;
     relay_say(line);
-    if (enabled) {
+    /* With the console feed on, the line comes back through the mirror: it is not queued twice. */
+    if (enabled && !console) {
         struct timespec t;
         clock_gettime(CLOCK_REALTIME, &t);
         enqueue(&relay, &queue, (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000, line, (size_t)n);
@@ -117,6 +122,22 @@ static uint64_t cpu_ms(void)
     return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
 }
 
+/* One line of the console mirror, offered by the Rust side. A queue that is full drops the
+ * oldest line and counts it (`dropped`); the mirror's own losses are counted by its reader. */
+static int console_line(void *context, uint64_t ms, const uint8_t *text, size_t n)
+{
+    (void)context;
+    enqueue(&relay, &queue, ms, (const char *)text, n);
+    return 1;
+}
+
+static uint64_t unix_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
+}
+
 static uint32_t outcome_of(enum outcome o)
 {
     return o == SENT ? BATCH_SENT : o == RETRY ? BATCH_RETRY : BATCH_REFUSED;
@@ -152,6 +173,7 @@ int main(void)
         return 0;
     }
     enabled = 1;
+    console = relay_console_on();
     uint32_t number = 0, length = 0;
     time_t metrics_at = 0;
     /* The batch of the console, spans and metrics each run when due; the loop never waits longer
@@ -168,6 +190,10 @@ int main(void)
             channel = 0;
             say("cwrelay: the channel of traced is closed");
         }
+        if (console && relay.config.logs[0])
+            relay_console_poll(unix_ms(), console_line, NULL);
+        uint64_t counts[4];
+        relay_console_counts(counts);
         uint64_t queued = queue.count + queue.pending;
         if (relay.config.metrics && now >= metrics_at) {
             metrics_at = now + relay.config.metrics;
@@ -175,10 +201,13 @@ int main(void)
             static uint8_t body[2048];
             struct timespec t;
             clock_gettime(CLOCK_REALTIME, &t);
-            size_t n = encode_metrics(body, sizeof body, &relay, queued, kb, cpu,
+            size_t n = encode_metrics(body, sizeof body, &relay, queued, kb, cpu, counts,
                                       (uint64_t)t.tv_sec * 1000000000ULL + (uint64_t)t.tv_nsec);
             if (n)
                 deliver(&relay, METRICS, body, n, now);
+            say("cwrelay: console lost %llu malformed %llu refused %llu terminal %llu bytes",
+                (unsigned long long)counts[0], (unsigned long long)counts[1],
+                (unsigned long long)counts[2], (unsigned long long)counts[3]);
             say("cwrelay: stat sent %llu refused %llu retries %llu dropped %llu circuits %llu rss %llu kB cpu %llu ms",
                 (unsigned long long)relay.sent, (unsigned long long)relay.refused,
                 (unsigned long long)relay.retries, (unsigned long long)relay.dropped,

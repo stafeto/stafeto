@@ -856,6 +856,23 @@ pub const RELAY_PROBE: Record = Record {
 
 const _: () = assert!(NET_TABLE.len() == 10);
 
+/// The table of `NET_RELAY_TABLE` with the real `traced` in place of the stand-in
+/// (`cargo xtask net-cwrelay`, the run of `traced` through the channel).
+pub const NET_RELAY_TRACED_TABLE: &[Record] = &[
+    NET_TABLE[0],
+    NET_TABLE[1],
+    NET_TABLE[2],
+    NET_TABLE[3],
+    NET_TABLE[4],
+    NET_TABLE[5],
+    NET_TABLE[6],
+    NET_TABLE[7],
+    NET_TABLE[8],
+    NET_TABLE[9],
+    TRACED,
+    CWRELAY,
+];
+
 /// The image of the shell with the network service and the CloudWatch reporter after the
 /// launcher's records (`cargo xtask net-cwrelay`): the table of `NET_TABLE`, the stand-in for `traced` and `CWRELAY`.
 pub const NET_RELAY_TABLE: &[Record] = &[

@@ -239,7 +239,9 @@ table-net-probe = []
 table-net-traced = []
 # The shell with the network service and the CloudWatch reporter `cwrelay` (xtask cwrelay-guest).
 table-net-relay = []
-live-ring = ["table-net-traced", "trace", "dep:trace"]
+# The same with the live exporter `traced` as well (xtask net-cwrelay, the run of the real `traced`).
+table-net-relay-traced = []
+live-ring = ["trace", "dep:trace"]
 break-live-write = ["live-ring"]
 # `break-relay-write`: the buffer of the hand-off of spans is mapped for writing in `cwrelay`, which
 # init's check of the mapping must catch (xtask cwrelay-guest breaks).

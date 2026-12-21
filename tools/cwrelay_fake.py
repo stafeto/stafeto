@@ -64,6 +64,18 @@ def keep(body):
         return number
 
 
+def gauge(data, name):
+    """The value of the gauge `name` in an OTLP metrics body: Metric { name = 1, gauge = 5 {
+    data_points = 1 { time = 3 (fixed64), as_int = 6 (fixed64) } } }."""
+    at = data.find(name)
+    if at < 0:
+        return None
+    off = at + len(name) + 4 + 9
+    if data[off:off + 1] != b"\x31":
+        return None
+    return int.from_bytes(data[off + 1:off + 9], "little")
+
+
 class Base(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
@@ -135,13 +147,19 @@ class Endpoints(Base):
             target = self.headers["X-Amz-Target"]
             doc = json.loads(data)
             events = [e["message"] for e in doc.get("logEvents", [])]
+            with LOCK:
+                with open(DIR / "events", "a") as out:
+                    for e in events:
+                        out.write(e.replace("\n", " ") + "\n")
             extra = (f" target={target} group={doc['logGroupName']} stream={doc['logStreamName']}"
                      f" events={json.dumps(events)}")
         elif service == "monitoring":
-            extra = f" metrics={'ok' if b'cwrelay.sent' in data and b'service.name' in data else 'BAD'}"
+            lost = gauge(data, b"cwrelay.console_lost")
+            extra = (f" metrics={'ok' if b'cwrelay.sent' in data and b'service.name' in data and lost is not None else 'BAD'}"
+                     f" lost={lost} ")
         else:
             extra = (f" group={self.headers.get('x-aws-log-group')} stream={self.headers.get('x-aws-log-stream')}"
-                     f" body={'match' if data == BATCH else 'BAD'}")
+                     f" body={'match' if data == BATCH else 'traced' if b'cwrelay-t' in data else 'BAD'}")
         number = keep(data)
         code = 403 if mode == "deny" else 200
         log(f"tls service={service} path={self.path} bytes={length} sig={sig} body#{number}{extra} -> {code}")

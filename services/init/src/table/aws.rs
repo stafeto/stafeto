@@ -810,6 +810,37 @@ mod tests {
         assert_eq!(launcher.args, b"ash-launch\0/etc/rc\0");
     }
 
+    /// What init gives `cwrelay` and no more (decision 2026-12-21, Q1, and 2026-12-20, part 4): the
+    /// console to print with, the budget it binds, the channel of spans and, mapped read-only, the
+    /// mirror of the console (`worker::mirror_reader`) and the buffer of the hand-off. No KSTATS
+    /// (`log`, `trace`), no device (windows, bindings, DMA), no root, no handle to any mirror.
+    #[test]
+    fn cwrelay_has_the_capabilities_the_decision_grants_and_no_others() {
+        for table in [
+            TABLE_PLAIN,
+            TABLE_LAYERED,
+            QEMU_TABLE_PLAIN,
+            QEMU_TABLE_LAYERED,
+        ] {
+            let r = table.iter().find(|r| r.name == "cwrelay").unwrap();
+            assert!(r.console && !r.log && !r.trace && !r.trusted && !r.root);
+            assert!(r.windows.is_empty() && r.bindings.is_empty() && r.dma.is_empty());
+            assert!(r.quiesce.is_empty() && r.start.is_empty() && r.release.is_empty());
+            assert_eq!(r.budgets.len(), 1);
+            assert_eq!(r.budgets[0].name, "serve");
+            assert_eq!(
+                r.connects,
+                ["ramfs", "tty", "pipe", "clock", "posix", "entropy", "net"]
+            );
+            assert_eq!((r.priority, r.ceiling), (1, 2));
+            assert_eq!(r.quota, 2048 * PAGE);
+            assert_eq!(r.restart, Restart::Never);
+            // The start data besides the process and the thread: the console, the two sessions
+            // of the process service, the budget. No table of EC2 has `traced`, so no channel.
+            assert_eq!(crate::table::start_data_names(r), 4);
+        }
+    }
+
     #[test]
     fn only_the_launcher_connects_to_net_the_launcher_and_net_to_entropy_and_only_net_and_datadisk_have_pci_windows()
      {

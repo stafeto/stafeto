@@ -1901,6 +1901,7 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-net-probe") as usize
     + cfg!(feature = "table-net-traced") as usize
     + cfg!(feature = "table-net-relay") as usize
+    + cfg!(feature = "table-net-relay-traced") as usize
     + cfg!(feature = "table-nginx-cache") as usize
     + cfg!(feature = "table-pci-walk-vz") as usize
     + cfg!(feature = "table-pci-walk-qemu") as usize
@@ -2058,6 +2059,7 @@ const _: () = assert!(
     feature = "table-net-probe",
     feature = "table-net-traced",
     feature = "table-net-relay",
+    feature = "table-net-relay-traced",
     feature = "table-nginx-cache",
     feature = "table-pci-walk-vz",
     feature = "table-pci-walk-qemu",
@@ -2299,6 +2301,8 @@ pub const TABLE: &[Record] = net::NET_PROBE_TABLE;
 pub const TABLE: &[Record] = net::NET_TRACED_TABLE;
 #[cfg(feature = "table-net-relay")]
 pub const TABLE: &[Record] = net::NET_RELAY_TABLE;
+#[cfg(feature = "table-net-relay-traced")]
+pub const TABLE: &[Record] = net::NET_RELAY_TRACED_TABLE;
 #[cfg(feature = "table-nginx-cache")]
 pub const TABLE: &[Record] = net::NGINX_CACHE_TABLE;
 #[cfg(feature = "table-net-vz")]
@@ -2454,6 +2458,7 @@ pub const ALL_TABLES: &[&[Record]] = &[
     net::NET_TABLE,
     net::NET_TRACED_TABLE,
     net::NET_RELAY_TABLE,
+    net::NET_RELAY_TRACED_TABLE,
     net::NET_TWO_TABLE,
     net::NET_VZ_TABLE,
     net::NET_VZ2_TABLE,
