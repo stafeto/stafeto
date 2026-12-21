@@ -61,6 +61,7 @@ mod clock_probe;
 mod comp_probe;
 mod console_lines;
 mod cpus_dialog;
+mod cwrelay_guest;
 mod cxx_probe;
 mod cyrillic;
 mod data_image;
@@ -214,7 +215,7 @@ const KERNEL_TARGET: &str = "aarch64-unknown-none-softfloat";
 const PROGRAM_TARGET: &str = "aarch64-unknown-none";
 /// The stack of init's first thread, in bytes, which init's program asks
 /// the kernel for (lib/bootimg); the size is ours.
-const INIT_STACK_SIZE: u32 = 64 * 1024;
+const INIT_STACK_SIZE: u32 = 80 * 1024;
 /// The stack of a child of the test init (tests/child), which its loader
 /// maps (rt::loader).
 const CHILD_STACK_SIZE: u32 = 16 * 1024;
@@ -3085,6 +3086,10 @@ commands:
             descriptors, 1 000 sockets, a fork and an exec with many
             descriptors, epoll, poll and select over many descriptors; with
             `steps` the service counts its steps (TCG only)
+  cwrelay-guest [MACHINE] boot the shell with the CloudWatch reporter `cwrelay` and the fakes of the
+            metadata service and of the three endpoints (tools/cwrelay_fake.py): off with no
+            opt-in block; on with it, the logs, metrics and spans arrive signed, no secret leaves
+            the process, a dead endpoint opens the circuit with no growth of memory
   net-ec2-key [MACHINE] boot the shell with the boot script of EC2 (`/etc/rc`, `/etc/rc.d/ec2-key`)
             against a fake of the instance metadata service on the host: the
             key file and its modes, the request without a token (401), no key,
@@ -3712,6 +3717,7 @@ fn main() {
         Some("net-vz") => net_vz::command(&args[1..]),
         Some("net-wget") => net_wget::command(&args[1..]),
         Some("net-ec2-key") => net_ec2_key::command(&args[1..]),
+        Some("cwrelay-guest") => cwrelay_guest::command(&args[1..]),
         Some("net-try") => net_try::command(&args[1..]),
         Some("layer-load") => layer_load::command(&args[1..]),
         Some("layer-time") => layer_time::command(&args[1..]),
@@ -13474,6 +13480,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The boot script of EC2: the key of the instance from a fake of the metadata
         // service (IMDSv2) on the host, written for the SSH server. Also in the group `net`.
         job("net-ec2-key", || net_ec2_key::probe(&qemu::VIRT)),
+        job("cwrelay-guest", || cwrelay_guest::probe(&qemu::VIRT)),
         // The try-out image of EC2 on QEMU: its page on 80, 443 and 8080, a login, `pkg search`
         // and the image check. Also in the group `net`.
         job("net-try", || net_try::probe(&qemu::VIRT_2G)),

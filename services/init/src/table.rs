@@ -21,7 +21,7 @@ use proto_wire::Name;
 
 /// The records of a table at most: the checks, LIST and the queue of the
 /// worker stay short.
-pub const MAX_RECORDS: usize = 18;
+pub const MAX_RECORDS: usize = 17;
 /// The highest ceiling of a record: init's worker thread works one level
 /// above the ceiling of the service it works for, at most at 62, under
 /// init's 63 (spec 8).
@@ -1471,10 +1471,13 @@ pub fn start_data_names(r: &Record) -> usize {
 }
 
 /// Whether init gives `r` an end of the hand-off of span batches (`proto_init::relay`): the
-/// records `traced` and `cwrelay` of a table that has both.
+/// records `cwrelay` and `traced` (or `relay-probe`, its stand-in in the guest test of
+/// `cwrelay`) of a table that has `cwrelay` and one of the others.
 pub fn gives_relay(r: &Record) -> bool {
     let has = |name| table().iter().any(|t| t.name == name);
-    matches!(r.name, "traced" | "cwrelay") && has("traced") && has("cwrelay")
+    matches!(r.name, "traced" | "relay-probe" | "cwrelay")
+        && has("cwrelay")
+        && (has("traced") || has("relay-probe"))
 }
 
 /// Keep timeline rights separate from the log and scheduling policy.
@@ -3184,11 +3187,11 @@ mod tests {
         assert!(check(&[service("sixteen-bytes!!!", 40, 40)]).is_ok());
         let names = [
             "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q",
-            "r", "s",
+            "r",
         ];
         let many = names.map(|n| service(n, 40, 40));
         assert!(check(&many[..MAX_RECORDS]).is_ok());
-        assert_eq!(refused(&many), "19 records, at most 18");
+        assert_eq!(refused(&many), "18 records, at most 17");
     }
 
     #[test]
@@ -5068,7 +5071,7 @@ mod tests {
         assert!(commands >= (30_440 + 4_096) * PAGE);
         assert_eq!(base::INIT_RESERVE_PAGES, 16_384);
         // The service of the network is the one of the network image, and the
-        // disk and package services close the table: 15 of 18 records.
+        // disk and package services close the table: 15 of 17 records.
         assert_eq!(base::BASE_TABLE[12].name, net::NETD.name);
         assert_eq!(base::BASE_TABLE.last().unwrap().name, "pkgd");
         assert_eq!(base::BASE_TABLE.len(), 15);

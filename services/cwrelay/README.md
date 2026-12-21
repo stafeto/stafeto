@@ -1,30 +1,63 @@
-# CloudWatch relay core (#1012)
+# CloudWatch reporter (#1012)
 
-This library has no startup record. Images leave it off. Its caller owns a
-zero-initialized `struct relay` and `struct logs`, initializes libcurl, loads
-the configuration and calls `shutdown_relay` before libcurl cleanup. All
-calls run serially. `prepare` returns `SENT` for a usable role, `NO_ROLE`
-when the role path returns 404, and `RETRY` for a temporary failure.
+`cwrelay` is a program of the images for EC2 that reports to CloudWatch. It is off unless the
+instance opts in. This directory holds the C core (libcurl with SigV4 over verified TLS), the
+main loop of the program (`main.c`), and the Rust part that runs it on stafeto (`src/main.rs`,
+`build.rs`).
 
-`enqueue` takes one complete UTF-8 line with a Unix millisecond timestamp.
-The 256 KiB queue holds 512 lines of at most 502 bytes. Overlong and
-malformed lines count as drops. `flush_logs` keeps up to 64 KiB of encoded
-JSON stable through retries. Its deadline limits when attempts may start.
-Individual synchronous transfers may finish later. The caller must keep
-console polling separate from blocking transfers.
+## Start
 
-`deliver` accepts one metrics or spans body up to 64 KiB. The producer
-retains retry ownership. The future init-granted channel must copy a stable
-batch before calling this function. There is no loopback listener.
+Init has a record `cwrelay` in the tables of the images for EC2 and starts the program at each
+boot. The program fetches the user data of the instance through IMDSv2 (or reads
+`/etc/cwrelay.conf` when that file exists) and ends at once, with one console line, unless it
+finds the block `#stafeto-cloudwatch` with at least one of `logs GROUP`, `metrics SECONDS` and
+`spans GROUP` and the instance has a role:
 
-Run `python3 services/cwrelay/test.py` with a C compiler, libcurl with AWS
-SigV4 support and OpenSSL with `req -addext` on PATH. The host test uses
-local HTTP and TLS servers, a temporary trust bundle and synthetic records.
-Only test builds redirect connections. The server checks the signature
-against the bytes received and checks that changing a byte fails.
-The wrong-host certificate is trusted by the test bundle. The final request
-must reach certificate verification and fail there.
+```text
+cwrelay: no opt-in block, off            the user data has no block (or none at all)
+cwrelay: the opt-in block has a line it does not know, off
+cwrelay: no metadata service, off        no answer in 120 s (not an EC2 instance)
+cwrelay: the instance has no role, off
+cwrelay: on, logs yes, metrics every 10 s, spans yes
+```
 
-Pending: guest startup and resource limits, measured CPU and peak memory,
-boot retry scheduling, relay health export, UART input and the traced channel.
-Host results cover the transport and queue only.
+An unknown line rejects the whole block. The record is `Restart::Never`: an ended program
+stays ended until the next boot. Its level is 1 (the lowest) under a budget of 20 ms of each
+second whose `low` is 1 as well: the budget only accounts, and the program can delay no thread
+above it. The memory quota is 8 MiB. Budget and quota are provisional (decision 0091) until the
+handshake CPU, full and resumed, and the peak memory are measured on AWS.
+
+## What it sends
+
+- Logs: its own console lines for now (the reader of the console, T3, joins later), in the
+  stream named by the instance id, through `CreateLogStream` and `PutLogEvents` in batches under
+  the 1 MiB rule.
+- Metrics: its own counters as OTLP gauges (`cwrelay.sent`, `.refused`, `.retries`, `.dropped`,
+  `.partial`, `.refreshes`, `.circuits`, `.log_lines_queued`, `.rss_kb`) every `metrics` seconds,
+  and one console line `cwrelay: stat ...` with the same numbers.
+- Spans: the batches `traced` hands it (`proto_init::relay`): init gives both programs one
+  channel and one 64 KiB buffer, mapped for writing in `traced` and read-only here. `traced`
+  puts a batch in the buffer and calls the channel with the batch number and its length; the
+  relay sends the batch to the X-Ray endpoint with the headers `x-aws-log-group` and
+  `x-aws-log-stream` and answers with the number and the outcome (sent, refused for good, may be
+  repeated). A request of another size, a batch past the buffer or an empty one is refused. The
+  relay keeps no queue of spans: the retries belong to `traced`. When the relay ends, the channel
+  closes and `traced` sees it.
+
+The credentials of the role live in the memory of the program: never in an argument, a file or a
+log line. A dead endpoint (three failures to talk to it in a row) opens a circuit for 30 s; a 403
+drops the credentials and opens the circuit for 5 minutes after the second one.
+
+## Tests
+
+- `python3 services/cwrelay/test.py`: the core against local servers (host, needs libcurl with
+  SigV4 and OpenSSL).
+- `cargo test -p traced`, `cargo test -p init`: the wire of `traced` to the relay, the table.
+- `cargo xtask cwrelay-guest`: two boots on QEMU with a fake metadata service and fake
+  endpoints on the host (`tools/cwrelay_fake.py`): off by default; on with the block, the three
+  kinds arrive signed, no secret leaves the process, a dead endpoint opens the circuit without
+  growth of memory. The program of that image is built with the feature `test-routes`, which
+  sends the HTTPS requests to the fake's address; no other image has the feature.
+
+Pending: the console reader (T3), measured CPU and memory, relay health export beyond the counters
+above.

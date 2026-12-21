@@ -819,10 +819,32 @@ pub const CWRELAY: Record = Record {
     ..NET_LAUNCHER
 };
 
+/// The stand-in for `traced` in the guest test of `cwrelay` (tests/relay-probe): it holds the end
+/// that sends of the hand-off of span batches and sends the batches the test needs. It works at
+/// level 2 as `traced` does, and ends with the channel.
+pub const RELAY_PROBE: Record = Record {
+    name: "relay-probe",
+    program: "relay-probe",
+    args: b"relay-probe\0",
+    connects: &["ramfs", "tty", "clock", "posix", "entropy"],
+    quota: 256 * PAGE,
+    priority: levels::TRACED.level,
+    ceiling: levels::TRACED.ceiling,
+    console: true,
+    trace: false,
+    budgets: &[],
+    free: 0,
+    cpus: 0b0001,
+    root: false,
+    restart: Restart::Never,
+    waits: &[],
+    ..NET_LAUNCHER
+};
+
 const _: () = assert!(NET_TABLE.len() == 10);
 
 /// The image of the shell with the network service and the CloudWatch reporter after the
-/// launcher's records (`cargo xtask cwrelay-guest`): the table of `NET_TABLE` and `CWRELAY`.
+/// launcher's records (`cargo xtask cwrelay-guest`): the table of `NET_TABLE`, the stand-in for `traced` and `CWRELAY`.
 pub const NET_RELAY_TABLE: &[Record] = &[
     NET_TABLE[0],
     NET_TABLE[1],
@@ -834,6 +856,7 @@ pub const NET_RELAY_TABLE: &[Record] = &[
     NET_TABLE[7],
     NET_TABLE[8],
     NET_TABLE[9],
+    RELAY_PROBE,
     CWRELAY,
 ];
 

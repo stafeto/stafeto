@@ -9,6 +9,11 @@
 //! sample 100
 //! ```
 //!
+//! `relay on` (instead of `collector`) hands the batches to `cwrelay` through the channel init
+//! gives both programs (`proto_init::relay`): TLS and the credentials of AWS live in `cwrelay`,
+//! and the data go to CloudWatch when its user data opts in. `collector` and `relay` exclude each
+//! other.
+//!
 //! `collector` takes an IPv4 address and a port (no name resolution in this step). Without it the
 //! program sends nothing. `service` is the `service.name` of the resource (default `stafeto`).
 //! `sample N` keeps one call in N (default 100, 1 keeps all). A line the parser does not know
@@ -41,6 +46,8 @@ impl Collector {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Config {
     pub collector: Option<Collector>,
+    /// Send through the channel to `cwrelay` and not to a collector.
+    pub relay: bool,
     pub service: String,
     pub sample: u32,
 }
@@ -49,6 +56,7 @@ impl Default for Config {
     fn default() -> Self {
         Config {
             collector: None,
+            relay: false,
             service: String::from(DEFAULT_SERVICE),
             sample: DEFAULT_SAMPLE,
         }
@@ -88,6 +96,7 @@ fn service_name(text: &str) -> bool {
 pub fn parse(text: &str) -> Result<Config, Error> {
     let mut config = Config::default();
     let (mut seen_collector, mut seen_service, mut seen_sample) = (false, false, false);
+    let (mut collector_line, mut relay_line) = (0, 0);
     for (index, line) in text.lines().enumerate() {
         let number = index + 1;
         let line = line.split('#').next().unwrap_or("").trim();
@@ -102,6 +111,11 @@ pub fn parse(text: &str) -> Result<Config, Error> {
             "collector" if !seen_collector => {
                 config.collector = Some(address(value).ok_or(Error(number))?);
                 seen_collector = true;
+                collector_line = number;
+            }
+            "relay" if relay_line == 0 && value == "on" => {
+                config.relay = true;
+                relay_line = number;
             }
             "service" if !seen_service && service_name(value) => {
                 config.service = String::from(value);
@@ -118,12 +132,26 @@ pub fn parse(text: &str) -> Result<Config, Error> {
             _ => return Err(Error(number)),
         }
     }
+    if config.relay && config.collector.is_some() {
+        return Err(Error(collector_line.max(relay_line)));
+    }
     Ok(config)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relay_on_replaces_the_collector_and_excludes_it() {
+        let c = parse("relay on\nservice x\n").unwrap();
+        assert!(c.relay && c.collector.is_none());
+        assert_eq!(parse("collector 10.0.2.2:4318\nrelay on\n"), Err(Error(2)));
+        assert_eq!(parse("relay on\ncollector 10.0.2.2:4318\n"), Err(Error(2)));
+        assert_eq!(parse("relay off\n"), Err(Error(1)));
+        assert_eq!(parse("relay on\nrelay on\n"), Err(Error(2)));
+        assert!(!parse("service x\n").unwrap().relay);
+    }
 
     #[test]
     fn the_three_directives() {

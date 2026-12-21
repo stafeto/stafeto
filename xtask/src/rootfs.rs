@@ -2279,6 +2279,7 @@ pub const IMAGES: &[&str] = &[
     "boot-net-probe.img",
     "boot-net-probe-static.img",
     "boot-net-rc.img",
+    "boot-cwrelay.img",
     "boot-net-probe-its.img",
     "boot-net-probe-its-static.img",
     "boot-net-its.img",
@@ -2614,6 +2615,38 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
                 0o644,
                 ROOT,
                 Source::Bytes("netd.conf", crate::net_ec2_key::NETD_CONF),
+            ));
+            files
+        }
+        // The probe of the CloudWatch reporter: the shell with the network and the boot script
+        // as `net-ec2-key` has them, the root certificates with the probe CA (the fake endpoints
+        // have a certificate it signed), and the routes the program built for the test takes.
+        "boot-cwrelay.img" => {
+            let mut files = net_files(name);
+            files.extend(rc_files());
+            for f in files.iter_mut().filter(|f| f.path == "/etc/rc.d/dropbear") {
+                f.source = Some(Source::Bytes("dropbear-off", b"# off in this image\n"));
+            }
+            for f in files
+                .iter_mut()
+                .filter(|f| f.path == crate::net_tls::CA_BUNDLE)
+            {
+                f.source = Some(Source::Bytes(
+                    "bundle-with-ca.crt",
+                    crate::probe_ca::bundle_with_ca(),
+                ));
+            }
+            files.push(of(
+                "/etc/netd.conf",
+                0o644,
+                ROOT,
+                Source::Bytes("netd.conf", crate::net_ec2_key::NETD_CONF),
+            ));
+            files.push(of(
+                "/etc/cwrelay-test",
+                0o644,
+                ROOT,
+                Source::Bytes("cwrelay-test", crate::cwrelay_guest::ROUTES),
             ));
             files
         }
@@ -4240,6 +4273,7 @@ mod tests {
                 "boot-net.img" => crate::net::programs(),
                 "boot-ssh-probe.img" => crate::net_ssh::programs(),
                 "boot-net-rc.img" => crate::net_ec2_key::programs(),
+                "boot-cwrelay.img" => crate::cwrelay_guest::programs(),
                 "boot-aws.img" => crate::aws_programs(),
                 "boot-aws-qemu.img" => crate::aws_qemu_programs(),
                 "boot-net-vz.img" => crate::net::vz_programs(false),
