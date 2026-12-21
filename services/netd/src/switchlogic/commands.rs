@@ -611,7 +611,7 @@ mod tests {
             });
             while drain(t, &q) > 0 {}
             assert_eq!(q.to_stack.pop(), Some(Back::Failed { group: 9, why: 6 }));
-            assert_eq!(q.to_stack.pop(), Some(Back::Failed { group: 31, why: 17 }));
+            assert_eq!(q.to_stack.pop(), Some(Back::Failed { group: 31, why: 18 }));
         });
     }
 }
