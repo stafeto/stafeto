@@ -270,7 +270,7 @@ const BREAK_FAMILIES: &[Family] = &[
 ];
 
 /// The family of the break probe `name`, or `None` for a probe no family names: it runs whenever
-/// anything but documents changed.
+/// a path other than a document changed.
 fn family_of(name: &str) -> Option<&'static Family> {
     BREAK_FAMILIES
         .iter()

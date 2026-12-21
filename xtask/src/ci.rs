@@ -4087,6 +4087,45 @@ mod tests {
         assert_eq!(flaky_issue("pc-breaks"), None);
     }
 
+    /// The seconds of break probes (by `WEIGHTS`) that a request of each kind leaves out; the
+    /// numbers are printed with `--nocapture`.
+    #[test]
+    fn a_request_leaves_out_the_breaks_of_the_features_it_cannot_reach() {
+        let names = all_boot_names();
+        let breaks: Vec<&String> = names.iter().filter(|n| is_break(n)).collect();
+        let total: u32 = breaks.iter().map(|n| weight(n)).sum();
+        assert!(breaks.len() > 50 && total > 0);
+        let left_out = |paths: &[&str]| {
+            let paths: Vec<String> = paths.iter().map(|p| (*p).to_owned()).collect();
+            let list = super::super::ci_scope::scope(&paths, false)
+                .families
+                .map(|f| f.join(","));
+            let skipped: Vec<&&String> = breaks
+                .iter()
+                .filter(|n| !super::super::ci_scope::break_runs(n, list.as_deref()))
+                .collect();
+            let seconds: u32 = skipped.iter().map(|n| weight(n)).sum();
+            println!(
+                "{paths:?}: {} of {} breaks left out, {seconds} of {total} s",
+                skipped.len(),
+                breaks.len()
+            );
+            (skipped.len(), seconds)
+        };
+        assert_eq!(left_out(&["docs/debugging.md"]).0, breaks.len());
+        assert_eq!(left_out(&["kernel/src/main.rs"]).0, 0);
+        let (count, seconds) = left_out(&["services/netd/src/lib.rs"]);
+        assert!(
+            count > 40 && seconds * 2 > total,
+            "{count} {seconds} {total}"
+        );
+        let (count, _) = left_out(&["services/layerd/src/lib.rs"]);
+        assert!(count > 10);
+        left_out(&["services/clock/src/lib.rs"]);
+        left_out(&["apps/wm/src/main.rs"]);
+        left_out(&["lib/posix-fs/src/lib.rs"]);
+    }
+
     #[test]
     fn a_retry_is_skipped_when_the_time_left_does_not_fit_it() {
         let _turn = lane_test();
