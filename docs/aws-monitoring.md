@@ -1,0 +1,46 @@
+# Monitoring a stafeto instance on AWS
+
+What an operator sees of a stafeto instance on EC2, what the image reports with no agent at all, and how to prepare an account for the opt-in reporter `cwrelay` that arrives in 0.10.0. The numbers and the limits of the AWS services are those of the AWS documentation on 20 December 2026; check the linked pages before you rely on one.
+
+## What every image has with no agent
+
+Nothing in the image has to run for these. They work on every stafeto image on a Nitro instance type (t4g, c6g and the like).
+
+- **Status checks.** EC2 runs a system check (the host) and an instance check, which sends ARP requests to the network interface of the instance; any system that answers ARP passes it. A failure raises the metric `StatusCheckFailed_System` or `StatusCheckFailed_Instance` in the namespace `AWS/EC2` ([status checks](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/monitoring-system-instance-status-check.html)). `aws ec2 describe-instance-status --instance-ids ID` shows the current state.
+- **Automatic recovery.** Simplified automatic recovery is on by default for the supported types, t4g and c6g among them. When the system check fails, EC2 moves the instance to another host with the same instance ID, addresses and volumes; memory is lost, so a stafeto instance boots again and its files in RAM are gone ([recovery](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/instance-configuration-recovery.html)). It does nothing for a failed instance check.
+- **Console output.** `aws ec2 get-console-output --instance-id ID --latest --output text` returns the most recent 64 KiB of the serial console, which is where the kernel and every service write. `--latest` gives the current output on Nitro types at any time ([GetConsoleOutput](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_GetConsoleOutput.html)). `cargo xtask aws boot` and `bench` use this path.
+- **Serial console.** The EC2 Serial Console connects to the same serial port. While a session is connected, nothing is recorded for `get-console-output` ([troubleshooting](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/troubleshoot-unreachable-instance.html)); close the session before you read the output.
+- **A reboot alarm.** For a failed instance check, an alarm on `StatusCheckFailed_Instance` with the action `arn:aws:automate:REGION:ec2:reboot` restarts the instance ([reboot action](https://aws.amazon.com/blogs/aws/new-amazon-cloudwatch-action-reboot-ec2-instance/)). The stack below creates it. How fast a stafeto instance comes back after the reboot request is measured with the 0.10.0 probes and is not yet recorded here.
+- **Basic EC2 metrics.** CPU, network and EBS counters of the instance, at five-minute resolution, free. They are the view of the host; the guest reports no more until `cwrelay` exists.
+
+## The stack
+
+`tools/aws/cloudwatch-monitoring.yaml` is a CloudFormation template for the account side of monitoring. It creates:
+
+- an IAM role for `ec2.amazonaws.com` and its instance profile, with write-only actions: `logs:CreateLogStream` and `logs:PutLogEvents` on the console log group (and on the spans log group when traces are on), `cloudwatch:PutMetricData` when metrics are on, and `xray:PutTraceSegments` when traces are on. There is no read action and no `logs:CreateLogGroup`. `PutMetricData` and `PutTraceSegments` take no resource ARN, so their statements use `Resource: "*"`;
+- the log group of the console (`/stafeto/console` by default) and, with `EnableTraces=true`, the log group of spans (`/stafeto/spans`), both with a retention in days (14 by default) and both deleted with the stack;
+- with `InstanceId` set, an alarm that reboots that instance after three one-minute periods of `StatusCheckFailed_Instance` at 1 or more.
+
+The parameters are `ConsoleLogGroupName`, `RetentionInDays`, `EnableMetrics` (default `true`), `EnableTraces` (default `false`; spans exist only in debug images), `SpansLogGroupName` (not `aws/spans`), `InstanceId` (empty by default) and `PermissionsBoundaryArn` (empty by default; when set, the role carries that managed policy as its permissions boundary, for an operator who may create roles only under a boundary). The outputs are `InstanceProfileName` and `ConsoleLogGroup`.
+
+Deploy it in the Region of the instance, with an identity that may create IAM roles:
+
+```sh
+aws --region eu-central-1 cloudformation deploy --stack-name stafeto-cloudwatch \
+  --template-file tools/aws/cloudwatch-monitoring.yaml --capabilities CAPABILITY_IAM
+```
+
+Launch the image with `--iam-instance-profile Name=<InstanceProfileName>`. The instance needs IMDSv2 (the stafeto images require it) and its default hop limit of 1. The alarm needs the instance ID, so run a second `deploy` after the launch with `--parameter-overrides InstanceId=i-...`, or keep one small stack per instance. `aws cloudformation delete-stack --stack-name stafeto-cloudwatch` removes everything, log groups included.
+
+Lint it with `cfn-lint tools/aws/cloudwatch-monitoring.yaml`; the template passes with no finding.
+
+## The opt-in reporter (planned for 0.10.0)
+
+`cwrelay` is a small program in the AWS images that reports to CloudWatch. It is planned for 0.10.0 and is not in any release yet; this section describes the plan and may change.
+
+- It is off by default. It starts only when the instance has a role (the instance profile above) and a configuration: `/etc/cwrelay.conf` or a block in the user data that begins with the line `#stafeto-cloudwatch`, with the directives `logs GROUP`, `metrics SECONDS` and `spans GROUP`. An unknown line rejects the whole block, and the console says which line.
+- It gets short-term credentials of the instance role from IMDSv2, keeps them in memory only, signs requests with SigV4 and speaks HTTPS with full certificate checks to three regional endpoints: CloudWatch Logs `PutLogEvents` for the console log (one stream per instance), the OTLP metrics endpoint `monitoring.REGION.amazonaws.com/v1/metrics`, and in debug images the X-Ray OTLP traces endpoint `xray.REGION.amazonaws.com/v1/traces` with the headers `x-aws-log-group` and `x-aws-log-stream`.
+- It never blocks the services it reads from: queues have fixed sizes, a full queue drops the oldest data and counts it.
+- Cost: console lines and counters of one small instance stay well under 1 USD a month at list prices; spans of a debug image cost more with the load. The pricing pages of CloudWatch carry the current Frankfurt rates.
+
+The design and the open points are tracked in issue #1012.
