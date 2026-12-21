@@ -841,6 +841,70 @@ pub fn kind(name: &str) -> Kind {
 /// line `QUARANTINED: <probe> (#<issue>, until <date>): <message>`.
 const QUARANTINE: &[(&str, u32, &str, &str)] = &[];
 
+/// The probes that fail by chance in ci, one per line of `xtask/flaky-probes.txt`: the number of
+/// the issue that tracks the flake, a space and the name of the probe. Lines that start with `//`
+/// and empty lines are comments.
+const FLAKY_FILE: &str = include_str!("../flaky-probes.txt");
+
+/// The entries of a flaky list: the issue and the probe, or the text of a line that is neither
+/// a comment nor an entry.
+fn parse_flaky(text: &str) -> Vec<Result<(u32, &str), &str>> {
+    text.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("//"))
+        .map(|line| {
+            line.split_once(' ')
+                .and_then(|(issue, name)| Some((issue.parse::<u32>().ok()?, name.trim())))
+                .filter(|(_, name)| !name.is_empty())
+                .ok_or(line)
+        })
+        .collect()
+}
+
+/// Whether a probe is a deliberate break of something: its name has the word `break` or `breaks`
+/// (`pc-breaks`, `layer-posix copy breaks`, `data-posix fast-break`). A break that was not caught
+/// is the defect it exists to show, so a second run that passes would hide it.
+fn is_break(name: &str) -> bool {
+    name.split([' ', '-'])
+        .any(|word| word == "break" || word == "breaks")
+}
+
+/// The issue that tracks the flake of a probe, when the checked-in list has it.
+fn flaky_issue(name: &str) -> Option<u32> {
+    parse_flaky(FLAKY_FILE)
+        .into_iter()
+        .flatten()
+        .find(|(_, n)| *n == name)
+        .map(|(issue, _)| issue)
+        .filter(|_| !is_break(name))
+}
+
+/// What is wrong with a flaky list: a line that is no entry, a probe that is not in `known`, a
+/// probe that is a deliberate break and a probe twice.
+fn flaky_problems(text: &str, known: &[String]) -> Vec<String> {
+    let mut problems = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for entry in parse_flaky(text) {
+        match entry {
+            Err(line) => problems.push(format!("{line}: not `<issue> <probe>`")),
+            Ok((issue, name)) => {
+                let label = format!("{name} (#{issue})");
+                if !known.iter().any(|k| k == name) {
+                    problems.push(format!("{label}: not a known probe"));
+                }
+                if is_break(name) {
+                    problems.push(format!("{label}: a deliberate break is never retried"));
+                }
+                if seen.contains(&name) {
+                    problems.push(format!("{label}: listed twice"));
+                }
+                seen.push(name);
+            }
+        }
+    }
+    problems
+}
+
 /// The probes that run as a job of their own, with `cargo xtask ci --probe NAME`, and so take
 /// part in the quarantine as the boots of the groups do.
 const STANDALONE: &[&str] = &["nginx-probe"];
@@ -871,7 +935,7 @@ fn standalone(name: &str) -> Result<(), String> {
         only_after_boot(quarantine, super::nginx_probe::booted()),
         result,
     );
-    for line in retry_summary(&[], &quarantined_so_far()) {
+    for line in retry_summary(&[], &quarantined_so_far(), &flaky_so_far()) {
         println!("{line}");
     }
     ended
@@ -1084,12 +1148,23 @@ fn count_line(label: &str, names: &[String]) -> String {
 }
 
 /// The lines of the summary for the retries and the quarantined failures.
-fn retry_summary(retries: &[Retry], quarantined: &[String]) -> Vec<String> {
+fn retry_summary(retries: &[Retry], quarantined: &[String], flakes: &[Flaky]) -> Vec<String> {
     let names: Vec<String> = retries.iter().map(|r| r.name.clone()).collect();
-    vec![
+    let mut lines = vec![
         count_line("retries", &names),
         count_line("quarantined", quarantined),
-    ]
+    ];
+    if !flakes.is_empty() {
+        let flaky: Vec<String> = flakes
+            .iter()
+            .map(|f| format!("{} #{}", f.name, f.issue))
+            .collect();
+        lines.push(count_line(
+            "FLAKY (passed on retry, see the issues)",
+            &flaky,
+        ));
+    }
+    lines
 }
 
 /// The annotation of a retry that GitHub shows on the run.
@@ -1138,6 +1213,102 @@ fn settle(
     }
 }
 
+/// A probe that failed, passed on its retry in the same job, and is on the flaky list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Flaky {
+    name: String,
+    issue: u32,
+    first: String,
+}
+
+static FLAKY_PASSES: Mutex<Vec<Flaky>> = Mutex::new(Vec::new());
+
+fn flaky_so_far() -> Vec<Flaky> {
+    FLAKY_PASSES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+/// The line of a flake that passed on its retry.
+fn flaky_line(flaky: &Flaky) -> String {
+    format!(
+        "FLAKY: {} (#{}) failed once and passed on its retry: {}",
+        flaky.name,
+        flaky.issue,
+        first_line(&flaky.first)
+    )
+}
+
+/// The annotation that GitHub shows on the run for each flake that passed on its retry.
+fn flaky_annotations(label: &str, flakes: &[Flaky]) -> Vec<String> {
+    flakes
+        .iter()
+        .map(|f| {
+            format!(
+                "::warning title=ci {label}: FLAKY::{} (#{}): {}",
+                f.name,
+                f.issue,
+                first_line(&f.first)
+            )
+        })
+        .collect()
+}
+
+/// The second and last run of a probe of the flaky list whose first run failed, in the job that
+/// ran the first. A pass is reported as `FLAKY` with the issue and the run is green; a second
+/// failure stands, with both messages. `left` is the time left to the job: a retry that does not
+/// fit is not made and the first failure stands.
+fn flaky_retry(
+    name: &str,
+    issue: u32,
+    quarantine: Option<(u32, &str)>,
+    first: &str,
+    left: Option<u64>,
+    again: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    let needs = retry_needs(slowest(name));
+    if let Some(left) = left.filter(|&left| left < needs) {
+        let skipped =
+            format!("FLAKY-RETRY skipped: {name} (#{issue}): {left} s left, needs about {needs} s");
+        println!("{skipped}");
+        return settle(name, quarantine, Err(format!("{first}; {skipped}")));
+    }
+    println!(
+        "FLAKY-RETRY: {name} (#{issue}): first run failed: {}",
+        first_line(first)
+    );
+    match again() {
+        Ok(()) => {
+            let flaky = Flaky {
+                name: name.to_owned(),
+                issue,
+                first: first.to_owned(),
+            };
+            println!("{}", flaky_line(&flaky));
+            FLAKY_PASSES
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(flaky);
+            settle(name, quarantine, Ok(()))
+        }
+        Err(second) => {
+            println!(
+                "FLAKY-RETRY-RESULT: {name} (#{issue}): failed again: {}",
+                first_line(&second)
+            );
+            settle(
+                name,
+                quarantine,
+                Err(format!(
+                    "{second}; the first run failed too, and the probe is on the flaky list as #{issue}: {}",
+                    first_line(first)
+                )),
+            )
+        }
+    }
+}
+
 /// The retries of one lane run: how many were taken, and the probes whose first run failed in a
 /// lane of several at a time, with the message of the failure.
 #[derive(Default)]
@@ -1154,6 +1325,8 @@ type SharedState = Arc<Mutex<Shared>>;
 struct Env {
     jobs_of: fn(&[String]) -> Vec<jobs::Job>,
     left: fn() -> Option<u64>,
+    /// The issue of a probe of the flaky list.
+    flaky: fn(&str) -> Option<u32>,
 }
 
 impl Env {
@@ -1161,6 +1334,7 @@ impl Env {
         Env {
             jobs_of: |names| only(super::boot_jobs(Vec::new()), names),
             left: time_left,
+            flaky: flaky_issue,
         }
     }
 
@@ -1260,6 +1434,14 @@ fn guarded(
                     first_line(&e)
                 ))
             }
+            Err(e) => match (env.flaky)(&name) {
+                Some(issue) if !is_break(&name) => {
+                    flaky_retry(&name, issue, quarantine, &e, (env.left)(), || {
+                        env.fresh(&name).and_then(|job| (job.into_parts().1)())
+                    })
+                }
+                _ => settle(&name, quarantine, Err(e)),
+            },
             other => settle(&name, quarantine, other),
         }
     })
@@ -2512,7 +2694,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     };
     let retries = retries_so_far();
-    lines.extend(retry_summary(&retries, &quarantined_so_far()));
+    let flakes = flaky_so_far();
+    lines.extend(retry_summary(&retries, &quarantined_so_far(), &flakes));
     let mut text = summary(&label, &reports, &lines);
     text.push_str(&format!("  total {:.0} s\n", began.elapsed().as_secs_f64()));
     println!("{text}");
@@ -2531,7 +2714,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .filter(|r| matches!(r.outcome, Outcome::Failed(_)))
         .collect();
     if std::env::var_os("GITHUB_ACTIONS").is_some() {
-        for line in retry_annotations(&label, &retries) {
+        for line in retry_annotations(&label, &retries)
+            .into_iter()
+            .chain(flaky_annotations(&label, &flakes))
+        {
             println!("{line}");
         }
         for r in &failed {
@@ -3352,7 +3538,7 @@ mod tests {
     #[test]
     fn the_note_lines_come_after_the_steps_in_the_summary() {
         let reports = execute(vec![step("a", "ok", &[], || Ok(()))]);
-        let lines = retry_summary(&[], &["fast-switch".to_owned()]);
+        let lines = retry_summary(&[], &["fast-switch".to_owned()], &[]);
         let text = summary("t", &reports, &lines);
         assert!(
             text.ends_with("  retries: 0 ()\n  quarantined: 1 (fast-switch)\n"),
@@ -3492,14 +3678,14 @@ mod tests {
         );
         let quarantined = ["fast-switch".to_owned()];
         assert_eq!(
-            retry_summary(&retries, &quarantined),
+            retry_summary(&retries, &quarantined, &[]),
             [
                 "retries: 2 (frame-probe, window-poll)",
                 "quarantined: 1 (fast-switch)"
             ]
         );
         assert_eq!(
-            retry_summary(&[], &[]),
+            retry_summary(&[], &[], &[]),
             ["retries: 0 ()", "quarantined: 0 ()"]
         );
         assert_eq!(
@@ -3684,6 +3870,8 @@ mod tests {
                             Err(format!("{TIMING_MARK}rate {count}"))
                         }
                         "ext4ro" => Err(format!("{TIMING_MARK}late 1")),
+                        "x-flaky" | "x-flaky breaks" if count == 1 => Err("lost line".to_owned()),
+                        "x-flaky-twice" => Err(format!("lost line {count}")),
                         _ => Ok(()),
                     }
                 })
@@ -3703,6 +3891,10 @@ mod tests {
         Env {
             jobs_of: fake_jobs,
             left,
+            flaky: |name| match name {
+                "x-flaky" | "x-flaky-twice" | "x-flaky breaks" => Some(1),
+                _ => None,
+            },
         }
     }
 
@@ -3750,6 +3942,126 @@ mod tests {
         let e = run_lanes_in(&names(&["ext4ro"]), Lanes::group(2), env(plenty)).unwrap_err();
         assert!(e.contains("late 1"), "{e}");
         assert_eq!(runs_of("ext4ro"), 1);
+    }
+
+    #[test]
+    fn a_flaky_probe_that_passes_on_retry_is_green_and_reported() {
+        let _turn = lane_test();
+        assert_eq!(
+            run_lanes_in(
+                &names(&["x-flaky", "boot 2G"]),
+                Lanes::group(2),
+                env(plenty)
+            ),
+            Ok(())
+        );
+        assert_eq!(runs_of("x-flaky"), 2);
+        let seen: Vec<Flaky> = flaky_so_far()
+            .into_iter()
+            .filter(|f| f.name == "x-flaky")
+            .collect();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].issue, 1);
+        assert_eq!(
+            flaky_line(&seen[0]),
+            "FLAKY: x-flaky (#1) failed once and passed on its retry: lost line"
+        );
+        assert_eq!(
+            flaky_annotations("guests-2", &seen),
+            ["::warning title=ci guests-2: FLAKY::x-flaky (#1): lost line"]
+        );
+        let lines = retry_summary(&[], &[], &seen);
+        assert_eq!(
+            lines[2],
+            "FLAKY (passed on retry, see the issues): 1 (x-flaky #1)"
+        );
+    }
+
+    #[test]
+    fn a_flaky_probe_that_fails_twice_fails_the_job_with_both_messages() {
+        let _turn = lane_test();
+        let e = run_lanes_in(&names(&["x-flaky-twice"]), Lanes::group(2), env(plenty)).unwrap_err();
+        assert!(
+            e.contains("lost line 2") && e.contains("lost line 1") && e.contains("#1"),
+            "{e}"
+        );
+        assert_eq!(runs_of("x-flaky-twice"), 2, "no third run");
+    }
+
+    #[test]
+    fn a_probe_off_the_flaky_list_and_a_break_are_never_retried() {
+        let _turn = lane_test();
+        let e =
+            run_lanes_in(&names(&["posix-lock-pages"]), Lanes::group(2), env(plenty)).unwrap_err();
+        assert!(e.contains("no line"), "{e}");
+        assert_eq!(runs_of("posix-lock-pages"), 1);
+        // The table of the test lists a break by mistake: the code still refuses it.
+        let e =
+            run_lanes_in(&names(&["x-flaky breaks"]), Lanes::group(2), env(plenty)).unwrap_err();
+        assert!(e.contains("lost line"), "{e}");
+        assert_eq!(runs_of("x-flaky breaks"), 1);
+    }
+
+    #[test]
+    fn a_flaky_retry_that_does_not_fit_the_time_left_is_skipped() {
+        let _turn = lane_test();
+        let e = run_lanes_in(&names(&["x-flaky"]), Lanes::group(2), env(little)).unwrap_err();
+        assert!(
+            e.contains("FLAKY-RETRY skipped: x-flaky (#1): 100 s left"),
+            "{e}"
+        );
+        assert_eq!(runs_of("x-flaky"), 1);
+    }
+
+    fn known_names() -> Vec<String> {
+        all_boot_names()
+    }
+
+    #[test]
+    fn the_flaky_list_of_the_repository_has_no_bad_entry() {
+        let problems = flaky_problems(FLAKY_FILE, &known_names());
+        assert!(problems.is_empty(), "{problems:?}");
+        assert!(
+            parse_flaky(FLAKY_FILE).len() >= 4,
+            "the list is the flakes of 21 December and later"
+        );
+    }
+
+    #[test]
+    fn the_flaky_list_catches_a_bad_line_an_unknown_probe_a_break_and_a_twin() {
+        let text = "// comment\n\n1 boot 2G\nboot 2G\n2 no-such-probe\n3 pc-breaks\n4 boot 2G\n";
+        let problems = flaky_problems(text, &known_names());
+        assert_eq!(problems.len(), 4, "{problems:?}");
+        assert!(problems.iter().any(|p| p.contains("not `<issue> <probe>`")));
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("no-such-probe") && p.contains("not a known"))
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("pc-breaks") && p.contains("never retried"))
+        );
+        assert!(problems.iter().any(|p| p.contains("listed twice")));
+    }
+
+    #[test]
+    fn the_breaks_are_told_by_the_word_break_in_the_name() {
+        for name in [
+            "pc-breaks",
+            "layer-posix copy breaks",
+            "data-posix fast-break",
+            "budget-breaks unbound",
+            "nginx-probe cache break",
+        ] {
+            assert!(is_break(name), "{name}");
+        }
+        for name in ["net-curl", "fast-nginx", "data-steps", "breakpoint-probe"] {
+            assert!(!is_break(name), "{name}");
+        }
+        assert_eq!(flaky_issue("net-curl"), Some(1044));
+        assert_eq!(flaky_issue("pc-breaks"), None);
     }
 
     #[test]
