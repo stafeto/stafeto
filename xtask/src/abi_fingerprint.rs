@@ -389,7 +389,7 @@ pub fn protocol_lines(crates: &[(String, PathBuf)]) -> Result<Vec<String>, Strin
     Ok(v)
 }
 
-fn clang() -> String {
+pub fn clang() -> String {
     let brew = Path::new("/opt/homebrew/opt/llvm/bin/clang");
     if brew.exists() {
         brew.display().to_string()
@@ -537,6 +537,17 @@ pub fn line_diff(before: &[String], after: &[String]) -> Vec<String> {
 pub fn command(args: &[String]) -> Result<(), String> {
     let mut mode = Mode::Check;
     let (mut explain, mut release, mut build) = (false, false, true);
+    // `--musl [DIR]`: the comparison with musl's headers alone, against the
+    // headers of DIR (the sysroot of libc.so by default).
+    if args.first().map(String::as_str) == Some("--musl") {
+        let tree = crate::root();
+        let mut includes = vec![args.get(1).map_or_else(
+            || crate::target_dir().join("libc-so/sysroot/include"),
+            PathBuf::from,
+        )];
+        includes.push(tree.join("lib/posix-crt/include"));
+        return crate::musl_abi::check(&tree, &includes);
+    }
     for a in args {
         match a.as_str() {
             "--check" => mode = Mode::Check,
@@ -547,7 +558,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
             "--no-build" => build = false,
             other => {
                 return Err(format!(
-                    "{other}: unknown argument\nusage: cargo xtask abi [--check|--update|--freeze|--explain] [--release] [--no-build]"
+                    "{other}: unknown argument\nusage: cargo xtask abi [--check|--update|--freeze|--explain] [--release] [--no-build] | --musl [DIR]"
                 ));
             }
         }
@@ -557,6 +568,13 @@ pub fn command(args: &[String]) -> Result<(), String> {
         crate::libc_so()?;
     }
     let parts = compute(&tree)?;
+    crate::musl_abi::check(
+        &tree,
+        &[
+            crate::target_dir().join("libc-so/sysroot/include"),
+            tree.join("lib/posix-crt/include"),
+        ],
+    )?;
     let explained = crate::target_dir().join("abi");
     let accepted = explained.join("accepted");
     let previous: Vec<Option<Vec<String>>> = PARTS

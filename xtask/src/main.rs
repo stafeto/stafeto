@@ -127,6 +127,7 @@ mod lvgl_image;
 mod lvgl_scenario;
 mod measure;
 mod monitor;
+mod musl_abi;
 mod nano_dialog;
 mod native_scopes;
 #[cfg(test)]
