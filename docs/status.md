@@ -196,7 +196,7 @@ listed exception; its io, malloc, process and signal suites, `basic/spawn`,
 `basic/unistd` `exec*` and the `basic` tests that call `fork` run on it in
 `ci` from files, one boot a suite. `ci` fails when a test that passed stops
 passing. The Open POSIX Test Suite (LTP 20260930) runs on relibc in `ci` and
-passes 1,967 of its 2,036 tests; the map of the rest is in
+passes 1,986 of its 2,036 tests; the map of the rest is in
 [docs/open-posix-map.md](open-posix-map.md). The PTY and termios suites
 exercise the terminal APIs, and readiness tests cover all four waiting
 interfaces. `cargo xtask coverage` counts all 1,035 required XSH interfaces
@@ -274,7 +274,7 @@ host test `limits_doc` fails when a number of that file or of `docs/data.md`
 differs from its constant: 16 layers on a volume, 15 snapshots on a new
 volume, 10,240 entries in the index, 1,024 marks a squash accepts, 192
 sessions of the service. The Open POSIX Test Suite passes on this root as on
-the RAM root (1,967 of 2,036; `cargo xtask open-posix --layered`, run by hand,
+the RAM root (1,986 of 2,036; `cargo xtask open-posix --layered`, run by hand,
 about 15 minutes on a Mac, outside the groups of `ci`).
 Measured on AWS, t4g.small, `eu-central-1`, 3 December 2026, two runs of one
 image on fresh volumes (report of the repeat of the C5 measurement). `layer

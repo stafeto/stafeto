@@ -4414,7 +4414,7 @@ static void usr1_in(int flags) {
 
 static void pipes_inherited(void);
 static void pipes(void) {
-    _Static_assert(PIPE_BUF == 4096, "{PIPE_BUF} of musl; the pipe service writes 512 whole (pathconf)");
+    _Static_assert(PIPE_BUF == 512, "{PIPE_BUF} of the pipe service");
     int p[2];
     expect("pipe", pipe(p), 0);
     expect("fpathconf _PC_PIPE_BUF", (int)fpathconf(p[1], _PC_PIPE_BUF), 512);

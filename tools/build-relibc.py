@@ -241,8 +241,8 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # bytes, posix_spawnattr_t 336, struct sigaction 152, addrinfo with ai_addr first, the opaque
 # pthread, semaphore, glob, regex and fpos types and the System V structures with musl's sizes, every
 # PTHREAD_*, FD_CLOEXEC 1, LC_*, the langinfo items, FNM_*, REG_* and the limits of musl's headers
-# (pathconf and sysconf keep saying what the layer enforces); tagged pin-c0f57e2b.
-COMMIT = "c0f57e2b46b4bda123e9388f8f878b3a02990258"
+# (pathconf and sysconf keep saying what the layer enforces); tagged pin-c0f57e2b; PIPE_BUF stays 512 until the pipe writes 4096 whole (#1112), tagged pin-3757a881.
+COMMIT = "3757a88149b35f3b940801ea6fd8568328fe2628"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
