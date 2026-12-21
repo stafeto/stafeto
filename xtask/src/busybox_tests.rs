@@ -115,6 +115,9 @@ fn check(code: i32, lines: &[String]) -> Result<(), String> {
 
 const NEW: &str = include_str!("../../tools/busybox-new-cases.txt");
 const AUDIT: &str = include_str!("../../tools/busybox-audit.txt");
+/// Applets whose suite still has cases that fail or skip: only the cases of
+/// the pass list must pass, and no other case may start to pass unlisted.
+const PARTIAL: &str = include_str!("../../tools/busybox-partial.txt");
 
 fn new_script(apps: &BTreeSet<&str>) -> Result<Vec<u8>, String> {
     let source = crate::target_dir().join("busybox-utils/source");
@@ -178,22 +181,24 @@ fn check_new(app: &str, code: i32, lines: &[String]) -> Result<(), String> {
         .filter_map(|l| l.split_once(' '))
         .filter_map(|(a, n)| (a == app).then_some(n))
         .collect();
+    let partial = PARTIAL.lines().any(|l| l == app);
     let mut actual = Vec::new();
     for line in lines {
         let line = line.trim();
         if let Some(name) = line.strip_prefix("PASS: ") {
             actual.push(name.trim());
         }
-        if line.starts_with("FAIL:")
-            || line.starts_with("SKIPPED:")
-            || line.starts_with("UNTESTED:")
+        if !partial
+            && (line.starts_with("FAIL:")
+                || line.starts_with("SKIPPED:")
+                || line.starts_with("UNTESTED:"))
         {
             return Err(format!("{app}: {line}"));
         }
     }
     expected.sort_unstable();
     actual.sort_unstable();
-    if code != 0 || expected.is_empty() || actual != expected {
+    if (code != 0 && !partial) || expected.is_empty() || actual != expected {
         return Err(format!(
             "{app}: exit {code}, expected {expected:?}, saw {actual:?}"
         ));
@@ -307,4 +312,19 @@ fn zero_exit_cannot_hide_a_missing_or_repeated_case() {
     lines.push(lines[1].clone());
     lines.push(last);
     assert!(check(0, &lines).is_err());
+}
+
+#[test]
+fn partial_applet_may_fail_cases_outside_its_list() {
+    let mut lines: Vec<String> = NEW
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .filter(|(a, _)| *a == "sed")
+        .map(|(_, name)| format!("PASS: {name}"))
+        .collect();
+    lines.push("FAIL: sed embedded NUL".into());
+    lines.push("SKIPPED: other".into());
+    assert!(check_new("sed", 2, &lines).is_ok());
+    lines.remove(0);
+    assert!(check_new("sed", 2, &lines).is_err());
 }

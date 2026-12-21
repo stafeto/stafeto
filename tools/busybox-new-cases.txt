@@ -1,3 +1,80 @@
+awk awk -F case 0
+awk awk -F case 1
+awk awk -F case 2
+awk awk -F case 3
+awk awk -F case 4
+awk awk -F case 5
+awk awk -F case 6
+awk awk -F case 7
+awk awk if operator ==
+awk awk if operator !=
+awk awk if operator >=
+awk awk if operator <
+awk awk if string ==
+awk awk bitwise op
+awk awk handles empty function f(arg){}
+awk awk handles empty function f(){}
+awk awk properly handles function from other scope
+awk awk properly handles undefined function
+awk awk 'v (a)' is not a function call, it is a concatenation
+awk awk unused function args are evaluated
+awk awk hex const 1
+awk awk hex const 2
+awk awk oct const
+awk awk input is never oct
+awk awk floating const with leading zeroes
+awk awk long field sep
+awk awk -F handles escapes
+awk awk gsub falls back to non-extended-regex
+awk awk NF in BEGIN
+awk awk string cast (bug 725)
+awk awk handles whitespace before array subscript
+awk awk handles non-existing file correctly
+awk awk nested loops with the same variable
+awk awk 'delete a[v--]' evaluates v-- once
+awk awk func arg parsing 1
+awk awk func arg parsing 2
+awk awk func arg parsing 3
+awk awk func arg parsing 4
+awk awk handles empty ()
+awk awk FS assignment
+awk awk large integer
+awk awk length(array)
+awk awk length()
+awk awk print length, 1
+awk awk print length 1
+awk awk length == 0
+awk awk if (length == 0)
+awk awk -f and ARGC
+awk awk -e and ARGC
+awk awk break
+awk awk continue
+awk awk handles invalid for loop
+awk awk handles colon not preceded by ternary
+awk awk errors on missing delete arg
+awk awk printf('%c') can output NUL
+awk awk printf('%-10c') can output NUL
+awk awk negative field access
+awk awk do not allow "str"++
+awk awk FS regex which can match empty string
+awk awk $NF is empty
+awk awk exit N propagates through END's exit
+awk awk print + redirect
+awk awk "cmd" | getline
+awk awk printf %% prints one %
+awk awk backslash+newline eaten with no trace
+awk awk assign while assign
+awk awk does not split on CR (char 13)
+awk awk = and ?: precedence
+awk awk gensub backslashes \
+awk awk gensub backslashes \\
+awk awk gensub backslashes \\\
+awk awk gensub backslashes \\\\
+awk awk gensub backslashes \&
+awk awk gensub backslashes \0
+awk awk gensub backslashes \\0
+awk awk references to empty fields
+awk awk gsub erroneous word start match
 cat cat -e
 cat cat -v
 cat cat -n
@@ -80,10 +157,76 @@ find find ./// -name .///
 fold fold -s
 fold fold -w1
 fold fold with NULs
+grep grep (exit with error)
+grep grep (exit success)
+grep grep (default to stdin)
+grep grep - (specify stdin)
+grep grep input (specify file)
+grep grep (no newline at EOL)
+grep grep two files
+grep grep - infile (specify stdin and file)
+grep grep - nofile (specify stdin and nonexisting file)
+grep grep -q - nofile (specify stdin and nonexisting file, no match)
+grep grep -q - nofile (specify stdin and nonexisting file, match)
+grep grep -s nofile (nonexisting file, no match)
+grep grep -s nofile - (stdin and nonexisting file, match)
+grep grep handles multiple regexps
+grep grep -F handles multiple expessions
+grep grep -F handles -i
+grep grep can read regexps from stdin
+grep grep -x (full match)
+grep grep -x (partial match 1)
+grep grep -x (partial match 2)
+grep grep -x -F (full match)
+grep grep -x -F (partial match 1)
+grep grep -x -F (partial match 2)
+grep grep -L exitcode 0
+grep grep -L exitcode 0 #2
+grep grep -L exitcode 1
+grep grep -o does not loop forever
+grep grep -o does not loop forever on zero-length match
+grep grep -f EMPTY_FILE
+grep grep -v -f EMPTY_FILE
+grep grep -vxf EMPTY_FILE
+grep grep -Fw matches only words
+grep grep -Fw doesn't stop on 1st mismatch
+grep grep -w doesn't stop on 1st mismatch
+grep grep -w ^str doesn't match str not at the beginning
+grep grep -w ^ doesn't hang
+grep grep -w word doesn't match wordword
+grep grep -F -w w doesn't match ww
+grep grep -w word match second word
+grep grep -x -v -e EXP1 -e EXP2 finds nothing if either EXP matches
+grep grep PATTERN can be a newline-delimited list
+grep grep -e PATTERN can be a newline-delimited list
+grep grep -r on symlink to dir
+grep grep -r on dir/symlink to dir
 head head (without args)
 head head -n <positive number>
 head head -n <negative number>
 ls ls symlink_to_dir
+od od (little-endian)
+od od -a (DESKTOP)
+od od -B
+od od -o (little-endian)
+od od -b
+od od -c
+od od -d (little-endian)
+od od -D (little-endian)
+od od -f (little-endian)
+od od -H (little-endian)
+od od -X (little-endian)
+od od -h (little-endian)
+od od -x (little-endian)
+od od -i (little-endian)
+od od -O (little-endian)
+od od -I (little-endian)
+od od -L (little-endian)
+od od -l (little-endian)
+od od -b
+od od -f
+od od -b --traditional
+od od -b --traditional FILE
 patch patch with old_file == new_file
 patch patch with nonexistent old_file
 patch patch -R with nonexistent old_file
@@ -119,6 +262,99 @@ printf printf aborts on bare %
 printf printf aborts on %r
 printf printf treats leading 0 as flag
 printf printf handles multiple flags
+sed sed no files (stdin)
+sed sed explicit stdin
+sed sed handles empty lines
+sed sed stdin twice
+sed sed accepts blanks before command
+sed sed accepts newlines in -e
+sed sed accepts multiple -e
+sed sed -n
+sed sed with empty match
+sed sed s//p
+sed sed -n s//p
+sed sed s//g (exhaustive)
+sed sed s arbitrary delimiter
+sed sed s chains
+sed sed s chains2
+sed sed s [delimiter]
+sed sed s with \t (GNU ext)
+sed sed b (branch)
+sed sed b (branch with no label jumps to end)
+sed sed t (test/branch)
+sed sed t (test/branch clears test bit)
+sed sed T (!test/branch)
+sed sed n (flushes pattern space, terminates early)
+sed sed N (flushes pattern space (GNU behavior))
+sed sed N test2
+sed sed N test3
+sed sed address match newline
+sed sed N (stops at end of input) and P (prints to first newline only)
+sed sed G (append hold space to pattern space)
+sed sed d ends script iteration
+sed sed d ends script iteration (2)
+sed sed embedded NUL g
+sed sed normal newlines
+sed sed leave off trailing newline
+sed sed autoinsert newline
+sed sed empty file plus cat
+sed sed cat plus empty file
+sed sed append autoinserts newline
+sed sed append autoinserts newline 2
+sed sed append autoinserts newline 3
+sed sed insert doesn't autoinsert newline
+sed sed print autoinsert newlines
+sed sed print autoinsert newlines two files
+sed sed noprint, no match, no newline
+sed sed selective matches with one nl
+sed sed selective matches insert newline
+sed sed selective matches noinsert newline
+sed sed clusternewline
+sed sed subst+write
+sed sed trailing NUL
+sed sed escaped newline in command
+sed sed match EOF
+sed sed match EOF two files
+sed sed match EOF inline
+sed sed lie-to-autoconf
+sed sed backref from empty s uses range regex
+sed sed backref from empty s uses range regex with newline
+sed sed -i with no arg [GNUFAIL]
+sed sed s/xxx/[/
+sed sed n command must reset 'substituted' bit
+sed sed d does not break n,m matching
+sed sed d does not break n,regex matching
+sed sed d does not break n,regex matching #2
+sed sed 2d;2,1p (gnu compat)
+sed sed beginning (^) matches only once
+sed sed c
+sed sed nested {}s
+sed sed a cmd ended by double backslash
+sed sed a cmd understands \n,\t,\r
+sed sed i cmd understands \n,\t,\r
+sed sed with N skipping lines past ranges on next cmds
+sed sed -i with address modifies all files, not only first
+sed sed understands \r
+sed sed -i finishes ranges correctly
+sed sed zero chars match/replace advances correctly 1
+sed sed zero chars match/replace advances correctly 2
+sed sed zero chars match/replace logic must not falsely trigger here 1
+sed sed zero chars match/replace logic must not falsely trigger here 2
+sed sed special char as s/// delimiter, in pattern
+sed sed special char as s/// delimiter, in replacement 1
+sed sed special char as s/// delimiter, in replacement 2
+sed sed /$_in_regex/ should not match newlines, only end-of-line
+sed sed s///NUM test
+sed sed /regex/,N{...} addresses work
+sed sed /regex/,+N{...} addresses work
+sed sed /regex/,+N{...} addresses work 2
+sed sed /regex/,+N{...} -i works
+sed sed /regex/,+0{...} -i works
+sed sed /regex/,+0<cmd> -i works
+sed sed 's///w FILE'
+sed sed uses previous regexp
+sed sed ^ OR not^
+sed sed understands duplicate file name
 sort sort
 sort sort #2
 sort sort stdin
@@ -251,3 +487,13 @@ uuencode uuencode file 'ABCDEF'
 uuencode uuencode -m file 'ABCDEF'
 uuencode uuencode file 'A<NUL><0xff>Z'
 uuencode uuencode -m file 'A<NUL><0xff>Z'
+xargs xargs -E _ stops on underscore
+xargs xargs -E ''
+xargs xargs -e without param
+xargs xargs does not stop on underscore ('new' GNU behavior)
+xargs xargs -s7 can take one-char input
+xargs xargs -sNUM test 1
+xargs xargs -sNUM test 2
+xargs xargs -n1
+xargs xargs -n2
+xargs xargs -I skips empty lines and leading whitespace
