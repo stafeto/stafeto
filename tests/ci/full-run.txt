@@ -364,7 +364,7 @@ lane 0: nginx-probe cache break
 lane 1: fast-scale
 lane 1: fast-switch
 lane 0: fast-switch-kill
-lane 0: fast-switch-idle
+lane 2: fast-switch-idle
 lane 0: fast-switch-steps
 lane 2: fast-switch-saturate
 lane 2: fast-switch-share

@@ -120,6 +120,7 @@ const SHARE_MIN: f64 = 0.10;
 const IDLE_WITHIN: Duration = Duration::from_millis(50);
 /// The wire's frames the capture of the probe keeps.
 const PCAP: &str = "switch-probe.pcap";
+const PCAP_IDLE: &str = "switch-idle.pcap";
 
 /// `nginx-fast.conf` of the switch with four workers, and two locations over the loopback
 /// network (R-2b): `/up/` goes to BusyBox's `httpd` of the service's stack on 127.0.0.1:8080 (a
@@ -414,7 +415,12 @@ pub fn probe(scenario: Scenario) -> Result<(), String> {
     let udp_port = free_udp_port()?;
     let dir = crate::target_dir().join("fast-switch");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let pcap = dir.join(PCAP);
+    // Each scenario writes its own capture: probes of a group run side by side.
+    let pcap = dir.join(if scenario == Scenario::Idle {
+        PCAP_IDLE
+    } else {
+        PCAP
+    });
     let _ = std::fs::remove_file(&pcap);
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -439,7 +445,7 @@ pub fn probe(scenario: Scenario) -> Result<(), String> {
         });
     }
     let mut net = qemu::net(&forwards);
-    if scenario == Scenario::Frames {
+    if matches!(scenario, Scenario::Frames | Scenario::Idle) {
         net.extend([
             "-object".to_owned(),
             format!("filter-dump,id=f9,netdev=n0,file={}", pcap.display()),
@@ -464,7 +470,7 @@ pub fn probe(scenario: Scenario) -> Result<(), String> {
     let talked = match scenario {
         Scenario::Plain => plain(&mut run, nginx, httpd, &mut notes),
         Scenario::Kill => kill(&mut run, nginx, &mut notes),
-        Scenario::Idle => idle(&mut run, nginx, &mut notes),
+        Scenario::Idle => idle(&mut run, nginx, &pcap, &mut notes),
         Scenario::Attach => attach(&mut run, nginx, &mut notes),
         Scenario::Steps => steps(&mut run, nginx, &mut notes),
         Scenario::Frames => frames(&mut run, &pcap, &mut notes),
@@ -1198,13 +1204,83 @@ fn attach(run: &mut qemu::Run, nginx: SocketAddr, notes: &mut Vec<String>) -> Re
     Ok(())
 }
 
-fn idle(run: &mut qemu::Run, nginx: SocketAddr, notes: &mut Vec<String>) -> Result<(), String> {
+/// The frames of a capture as lines: the time of the host's clock, then the protocol, the TCP
+/// flags and ports, and the length.
+pub(crate) fn pcap_timeline(bytes: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut at = 24;
+    while at + 16 <= bytes.len() {
+        let u32le =
+            |o: usize| u32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
+        let (sec, usec, len) = (u32le(at), u32le(at + 4), u32le(at + 8) as usize);
+        if at + 16 + len > bytes.len() {
+            break;
+        }
+        let f = &bytes[at + 16..at + 16 + len];
+        let what = if f.len() >= 14 && f[12] == 0x08 && f[13] == 0x06 {
+            format!("ARP op {}", f.get(21).copied().unwrap_or(0))
+        } else if f.len() >= 54 && f[12] == 0x08 && f[13] == 0x00 && f[23] == 6 {
+            let ihl = usize::from(f[14] & 15) * 4;
+            let t = 14 + ihl;
+            if f.len() >= t + 14 {
+                let flags = f[t + 13];
+                let names: String = [(2, 'S'), (16, 'A'), (8, 'P'), (1, 'F'), (4, 'R')]
+                    .iter()
+                    .filter(|(b, _)| flags & b != 0)
+                    .map(|(_, c)| *c)
+                    .collect();
+                format!(
+                    "TCP {}>{} {names}",
+                    u16::from_be_bytes([f[t], f[t + 1]]),
+                    u16::from_be_bytes([f[t + 2], f[t + 3]])
+                )
+            } else {
+                "TCP short".to_owned()
+            }
+        } else {
+            format!(
+                "type {:02x}{:02x}",
+                f.get(12).copied().unwrap_or(0),
+                f.get(13).copied().unwrap_or(0)
+            )
+        };
+        out.push(format!("{sec}.{usec:06} {what} len {len}"));
+        at += 16 + len;
+    }
+    out
+}
+
+pub(crate) fn wall_us() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_micros())
+}
+
+/// Whether the counts of the worker say that wakes did not come: the sleeps that ended by the
+/// deadline with a frame in the ring are more than `WAKES_ALLOWED` and more than a quarter of the
+/// sleeps that found a frame.
+fn lost_wakes(w: &fast_nginx::Wakes) -> bool {
+    const WAKES_ALLOWED: u64 = 2;
+    w.deadline_found > WAKES_ALLOWED && w.deadline_found * 4 > w.bell + w.deadline_found
+}
+
+fn idle(
+    run: &mut qemu::Run,
+    nginx: SocketAddr,
+    pcap: &std::path::Path,
+    notes: &mut Vec<String>,
+) -> Result<(), String> {
     booted(run)?;
+    // The worker counts how its sleeps end: a sleep that ended by the deadline with a frame in
+    // the ring is a wake that did not come (`deadline_found`).
+    run.send("export STAFETO_FAST_WAKES=1")?;
+    run.expect("# ", DIALOG_STEP)?;
     start(run, CONF1)?;
     // Warm: a page, then rest.
     requests("the first page", nginx, "/tiny.txt", TINY, 3)?;
     let mut open = Connection::open(nginx, READ_WITHIN)?;
     same("the page", &open.get("/tiny.txt")?, TINY)?;
+    let before = fast_nginx::wakes_line(run)?;
     let mut times = Vec::new();
     for round in 0..3 {
         std::thread::sleep(Duration::from_secs(2));
@@ -1214,18 +1290,51 @@ fn idle(run: &mut qemu::Run, nginx: SocketAddr, notes: &mut Vec<String>) -> Resu
         same("the page after rest", &body, TINY)?;
         std::thread::sleep(Duration::from_secs(2));
         let at = Instant::now();
-        let body = Connection::open(nginx, READ_WITHIN).and_then(|mut c| c.get("/tiny.txt"))?;
+        let from_us = wall_us();
+        let mut fresh = Connection::open(nginx, READ_WITHIN)?;
+        let on_connect = at.elapsed();
+        let body = fresh.get("/tiny.txt")?;
         let on_new = at.elapsed();
+        let to_us = wall_us();
         same("the page of a new connection after rest", &body, TINY)?;
-        times.push((round, on_open, on_new));
+        times.push((round, on_open, on_connect, on_new));
         if on_open > IDLE_WITHIN || on_new > IDLE_WITHIN {
+            std::thread::sleep(Duration::from_millis(300));
+            let wakes = fast_nginx::wakes_line(run)
+                .map(|w| w.since(&before))
+                .map_err(|e| format!("no counters ({e})"))?;
+            let frames = std::fs::read(pcap)
+                .map(|b| pcap_timeline(&b))
+                .unwrap_or_default();
+            let tail = frames.len().saturating_sub(40);
+            // A wake the worker does not get costs it one tick of its clock (10 ms at most), so an
+            // answer that is late by 50 ms comes from the switch, the user network or the host;
+            // the worker's count of sleeps that ended by the deadline with a frame in the ring
+            // tells a wake that did not come.
+            let why = if lost_wakes(&wakes) {
+                "the worker found frames at the end of many sleeps, wakes were lost"
+            } else {
+                "the worker lost no wake (a lost one costs it 10 ms at most)"
+            };
             return Err(format!(
-                "after 2 s of rest an answer took {on_open:?} (open connection) and {on_new:?} (new): over {IDLE_WITHIN:?}; a wake was lost"
+                "{TIMING_MARK}after 2 s of rest an answer took {on_open:?} (open connection) and {on_new:?} (new, the connect {on_connect:?}): over {IDLE_WITHIN:?}; {why}: the worker's sleeps since the warm-up {wakes:?}; the new connection ran from {from_us} to {to_us} us; the last frames of the wire: {:?}",
+                &frames[tail..]
             ));
         }
     }
+    let wakes = fast_nginx::wakes_line(run)?.since(&before);
+    // The claim of the probe: no wake is lost. The worker counts a sleep that ended by its deadline
+    // with a frame in the ring; the time of the host plays no part in it. A frame that comes as
+    // the deadline passes is counted too (up to two in a run on a Mac, none on a runner), so the
+    // rule is the one of `fast-nginx`: more than `WAKES_ALLOWED` and more than a quarter.
+    if lost_wakes(&wakes) {
+        return Err(format!(
+            "{} sleeps of the worker ended by the deadline with a frame in the ring after 2 s of rest, wakes were lost: {wakes:?}",
+            wakes.deadline_found
+        ));
+    }
     notes.push(format!(
-        "the answers after rest (round, open, new): {times:?}"
+        "the answers after rest (round, open, connect, new): {times:?}; the worker's sleeps since the warm-up: {wakes:?}"
     ));
     Ok(())
 }
@@ -2075,6 +2184,59 @@ mod tests {
         assert_eq!(
             records.iter().map(|r| r.len()).collect::<Vec<_>>(),
             [60, 1515]
+        );
+    }
+
+    fn wakes(bell: u64, deadline_found: u64) -> fast_nginx::Wakes {
+        fast_nginx::Wakes {
+            sleeps: 1300,
+            bell,
+            deadline: 1290,
+            other: 0,
+            deadline_found,
+            poked: 1300,
+            rounds: 15,
+            round_points: 15,
+        }
+    }
+
+    #[test]
+    fn wakes_are_lost_when_the_deadline_finds_many_frames() {
+        // The runs of a Mac: one or two sleeps in a run end as a frame comes.
+        assert!(!lost_wakes(&wakes(13, 0)));
+        assert!(!lost_wakes(&wakes(10, 2)));
+        // Every request of the six after rest found its frame at the deadline.
+        assert!(lost_wakes(&wakes(8, 6)));
+        // Many sleeps with a frame, most of them woken by the bell.
+        assert!(!lost_wakes(&wakes(60, 3)));
+    }
+
+    #[test]
+    fn a_capture_is_listed_by_its_frames() {
+        let mut bytes = vec![0u8; 24];
+        // An ARP request and a SYN of port 49152 to 80 with 54 bytes.
+        let mut arp = vec![0u8; 42];
+        arp[12] = 0x08;
+        arp[13] = 0x06;
+        arp[21] = 1;
+        let mut syn = vec![0u8; 54];
+        syn[12] = 0x08;
+        syn[14] = 0x45;
+        syn[23] = 6;
+        syn[34..36].copy_from_slice(&49152u16.to_be_bytes());
+        syn[36..38].copy_from_slice(&80u16.to_be_bytes());
+        syn[47] = 2;
+        for frame in [&arp, &syn] {
+            let mut head = [0u8; 16];
+            head[..4].copy_from_slice(&7u32.to_le_bytes());
+            head[4..8].copy_from_slice(&250u32.to_le_bytes());
+            head[8..12].copy_from_slice(&(frame.len() as u32).to_le_bytes());
+            bytes.extend(head);
+            bytes.extend(frame.iter());
+        }
+        assert_eq!(
+            pcap_timeline(&bytes),
+            ["7.000250 ARP op 1 len 42", "7.000250 TCP 49152>80 S len 54"]
         );
     }
 }
