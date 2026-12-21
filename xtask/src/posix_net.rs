@@ -274,6 +274,72 @@ fn probe_only(
     probe_run(machine, steps, only)
 }
 
+pub fn event_suites() -> Result<(), String> {
+    busybox_build()?;
+    nano_build()?;
+    crate::net_build()?;
+    relibc()?;
+    crate::libc_so()?;
+    crate::run_cmd(
+        std::process::Command::new("python3").arg(crate::root().join("tools/event-suites.py")),
+    )?;
+    let kernel = build(Variant::Normal)?;
+    static PROGRAMS: std::sync::OnceLock<Vec<crate::ImageProgram>> = std::sync::OnceLock::new();
+    let programs = PROGRAMS.get_or_init(|| {
+        let mut programs = net::programs().to_vec();
+        programs[0].3 = &["event-suites"];
+        programs
+    });
+    let image = build_boot_image("boot-event-suites.img", programs, BOOT_PROFILE)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS).args(qemu::net(&[]));
+    let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
+    let verdict = (|| {
+        run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
+        run.expect("# ", DIALOG_STEP)?;
+        run.send("S=ok")?;
+        run.expect("# ", DIALOG_STEP)?;
+        let cases = include_str!("../../tools/libuv-pass.txt");
+        let mut failed = vec![];
+        let mio = include_str!("../../tools/mio-pass.txt");
+        if cases.trim().is_empty() || mio.trim().is_empty() {
+            return Err("empty event suite".into());
+        }
+        for (index, name) in cases.lines().chain(mio.lines()).enumerate() {
+            if name.is_empty()
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':'))
+            {
+                return Err(format!("invalid event case: {name:?}"));
+            }
+            let command = if name.contains("::") {
+                format!("mio-tests {name}")
+            } else {
+                format!("uv-tests {name}")
+            };
+            let (code, lines) = crate::net_tls::coded(
+                &mut run,
+                &format!("{command} 2>&1"),
+                &format!("ev{index}"),
+                std::time::Duration::from_secs(15),
+            )?;
+            println!("events {name} {code} {lines:?}");
+            if code != 0 || name.contains("::") && !lines.iter().any(|l| l.trim() == "mio passed") {
+                failed.push(name);
+            }
+        }
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("Failed: {failed:?}"))
+        }
+    })();
+    let output = run.stop();
+    symbolize::backtrace(&output.lines, &kernel.elf);
+    verdict
+}
+
 fn probe_run(
     machine: &'static qemu::Machine,
     steps: bool,

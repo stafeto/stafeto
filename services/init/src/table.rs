@@ -2254,7 +2254,9 @@ pub const TABLE: &[Record] = focus::TABLE;
 pub const TABLE: &[Record] = focus::WM_TABLE;
 #[cfg(feature = "table-focus-top")]
 pub const TABLE: &[Record] = focus::TOP_TABLE;
-#[cfg(feature = "table-net")]
+#[cfg(feature = "event-suites")]
+pub const TABLE: &[Record] = net::EVENT_TABLE;
+#[cfg(all(feature = "table-net", not(feature = "event-suites")))]
 pub const TABLE: &[Record] = net::NET_TABLE;
 #[cfg(feature = "table-net-probe")]
 pub const TABLE: &[Record] = net::NET_PROBE_TABLE;
