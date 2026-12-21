@@ -1131,133 +1131,49 @@ why = "the frames of one run of a lazy object, one look each: PORTION = 16 and t
 function = "kernel::cleanup::portion"
 at = "0x4a8"
 bound = 9
-why = "a loop of the stages Close, Handles and Shell and of the release of a list of pages (CLOSE_PORTION = 8 units, abi::MESSAGE_HANDLES = 4, FRAMES_PER_SECTION = 6 and the look that ends the loop, CHUNK = 64 entries of the handle table, kcore::lazylist::SCAN_STEP = 64 words of a lazy list): the largest of them bounds each, which only makes the estimate larger"
+why = "the passes of `LazyList::release_collect` in the portion of a lazy object (kcore/src/lazylist.rs, the loop over the words of the list), outer part: with the loop at 0x4d0 (at most SCAN_STEP = 64 words) 9 x 64 covers its 66 passes"
 
 [[loop]]
 function = "kernel::cleanup::portion"
 at = "0x4d0"
 bound = 64
-why = "a loop of the stages Close, Handles and Shell and of the release of a list of pages (CLOSE_PORTION = 8 units, abi::MESSAGE_HANDLES = 4, FRAMES_PER_SECTION = 6 and the look that ends the loop, CHUNK = 64 entries of the handle table, kcore::lazylist::SCAN_STEP = 64 words of a lazy list): the largest of them bounds each, which only makes the estimate larger"
+why = "the words one pass of `LazyList::release_collect` reads (kcore/src/lazylist.rs): SCAN_STEP = 64"
 
 [[loop]]
 function = "kernel::cleanup::portion"
 at = "0x774"
 bound = 9
-why = "a loop of the stages Close, Handles and Shell and of the release of a list of pages (CLOSE_PORTION = 8 units, abi::MESSAGE_HANDLES = 4, FRAMES_PER_SECTION = 6 and the look that ends the loop, CHUNK = 64 entries of the handle table, kcore::lazylist::SCAN_STEP = 64 words of a lazy list): the largest of them bounds each, which only makes the estimate larger"
+why = "the units of one portion of the stage Close of a channel (cleanup.rs): CLOSE_PORTION = 8 units and the look that ends the loop"
 
 [[loop]]
 function = "kernel::cleanup::portion"
 at = "0x96c"
 bound = 4
-why = "a loop of the stages Close, Handles and Shell and of the release of a list of pages (CLOSE_PORTION = 8 units, abi::MESSAGE_HANDLES = 4, FRAMES_PER_SECTION = 6 and the look that ends the loop, CHUNK = 64 entries of the handle table, kcore::lazylist::SCAN_STEP = 64 words of a lazy list): the largest of them bounds each, which only makes the estimate larger"
+why = "the handles a message carries: abi::MESSAGE_HANDLES = 4 (the release of a message, cleanup.rs)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
 at = "0x97c"
 bound = 4
-why = "a loop of the stages Close, Handles and Shell and of the release of a list of pages (CLOSE_PORTION = 8 units, abi::MESSAGE_HANDLES = 4, FRAMES_PER_SECTION = 6 and the look that ends the loop, CHUNK = 64 entries of the handle table, kcore::lazylist::SCAN_STEP = 64 words of a lazy list): the largest of them bounds each, which only makes the estimate larger"
+why = "the handles a message carries: abi::MESSAGE_HANDLES = 4 (the walk over the empty places of the array)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
 at = "0xbe4"
 bound = 64
-why = "a loop of the stages Close, Handles and Shell and of the release of a list of pages (CLOSE_PORTION = 8 units, abi::MESSAGE_HANDLES = 4, FRAMES_PER_SECTION = 6 and the look that ends the loop, CHUNK = 64 entries of the handle table, kcore::lazylist::SCAN_STEP = 64 words of a lazy list): the largest of them bounds each, which only makes the estimate larger"
+why = "a loop of the release of a list of pages or of a page log in the stage Shell (FRAMES_PER_SECTION = 6 and the look that ends the loop, kcore::pagelist): the largest bound of the loops that may be here, 64, bounds it"
 
 [[loop]]
 function = "kernel::cleanup::portion"
 at = "0xefc"
 bound = 64
-why = "a loop of the stages Close, Handles and Shell and of the release of a list of pages (CLOSE_PORTION = 8 units, abi::MESSAGE_HANDLES = 4, FRAMES_PER_SECTION = 6 and the look that ends the loop, CHUNK = 64 entries of the handle table, kcore::lazylist::SCAN_STEP = 64 words of a lazy list): the largest of them bounds each, which only makes the estimate larger"
+why = "a loop over the entries of one chunk of the handle table that a step of the stage Handles looks at: CHUNK = 64"
 
 [[loop]]
 function = "kernel::cleanup::portion"
 at = "0xf70"
 bound = 64
-why = "a loop of the stages Close, Handles and Shell and of the release of a list of pages (CLOSE_PORTION = 8 units, abi::MESSAGE_HANDLES = 4, FRAMES_PER_SECTION = 6 and the look that ends the loop, CHUNK = 64 entries of the handle table, kcore::lazylist::SCAN_STEP = 64 words of a lazy list): the largest of them bounds each, which only makes the estimate larger"
-
-[[loop]]
-function = "kernel::process::maps::step_change"
-at = "0x1f8"
-bound = 16
-why = "the pages of one portion of a change of a mapping: PORTION = 16 (a lazy object's skipped pages too)"
-
-[[loop]]
-function = "kernel::process::maps::step_change"
-at = "0x27c"
-bound = 16
-why = "the pages of one portion of a change of a mapping: PORTION = 16"
-
-[[loop]]
-function = "kernel::process::maps::step_change"
-at = "0x3fc"
-bound = 16
-why = "the pages of one portion of a change of a mapping: PORTION = 16"
-
-[[loop]]
-function = "kernel::process::maps::step_change"
-at = "0x4d0"
-bound = 16
-why = "the pages of one portion of a change of a mapping: PORTION = 16"
-
-[[loop]]
-function = "kernel::process::maps::step_change"
-at = "0x6fc"
-bound = 16
-why = "the pages of one portion of a change of a mapping: PORTION = 16"
-
-[[loop]]
-function = "kernel::process::maps::step_change"
-at = "0x77c"
-bound = 4
-why = "the levels of the page tables a page of the portion walks: 4 levels"
-
-[[loop]]
-function = "kernel::process::maps::step_change"
-at = "0x8dc"
-bound = 16
-why = "zeroing of a table: by blocks of `dc zva`, eight a pass, or 16 bytes at a time (4096 / 16); the largest bounds each"
-
-[[loop]]
-function = "kernel::process::maps::step_change"
-at = "0x994"
-bound = 8
-why = "zeroing of a table (the largest bound of the ways to do it)"
-
-[[loop]]
-function = "kernel::process::maps::step_change"
-at = "0xa48"
-bound = 64
-why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 bytes (the largest bound of the ways to zero)"
-
-[[loop]]
-function = "kernel::process::maps::step_change"
-at = "0xa70"
-bound = 256
-why = "zeroes a 4096-byte table 16 bytes at a time (stp of two zero registers)"
-
-[[loop]]
-function = "kernel::process::maps::step_change"
-at = "0xabc"
-bound = 64
-why = "the tail of a zeroing (the largest bound of the ways to zero)"
-
-[[loop]]
-function = "kernel::process::maps::step_change"
-at = "0xb94"
-bound = 4
-why = "the levels of the page tables a page of the portion walks: 4 levels"
-
-[[loop]]
-function = "kernel::process::maps::step_change"
-at = "0xc10"
-bound = 16
-why = "the pages of one portion of a change of a mapping: PORTION = 16"
-
-[[loop]]
-function = "kernel::process::maps::step_change"
-at = "0xce4"
-bound = 8
-why = "the frames of one executable portion that the test hook looks up: EXEC_PORTION = 8; the kernel that ships has no such loop"
+why = "a loop of the release of a list of pages (PageList or LazyList::release_collect, 6 frames and the look that ends the loop, or 64 words of a lazy list): the largest, 64, bounds it"
 
 [[loop]]
 function = "kernel::memory::place"
@@ -1288,3 +1204,93 @@ function = "kernel::memory::present_bits"
 at = "0x98"
 bound = 64
 why = "the pages of one run of MEMORY_PRESENT: abi::PRESENT_PAGES_MAX = 64, one look at each"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0x214"
+bound = 16
+why = "the pages of one portion whose TLB entries go (kcore::asid, asid.rs:53, tlb::forget_range): PORTION = 16"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0x2d0"
+bound = 16
+why = "the pages of one portion of a mem_map of a lazy object, those that have frames map (process::maps, the loop of `step_change`): PORTION = 16"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0x3ac"
+bound = 4
+why = "the levels of the walk of `PageTable::unmap_page` for one page (kcore::paging, paging.rs:421): 3 levels and the look that ends the loop; inside the page loop of `unmap_pages`"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0x524"
+bound = 4
+why = "the levels of the walk of `PageTable::protect_page` for one page (kcore::paging, paging.rs:421): 3 levels and the look that ends the loop; inside the page loops of `protect_pages` and `protect_present`"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0x5f8"
+bound = 16
+why = "the pages of one portion whose TLB entries go (kcore::asid, asid.rs:53, tlb::forget_range): PORTION = 16"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0x810"
+bound = 16
+why = "the pages of one portion whose TLB entries go (kcore::asid, asid.rs:53, tlb::forget_range): PORTION = 16"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0x894"
+bound = 16
+why = "the pages of one portion of `AddressSpace::protect_present` (aspace.rs:419, a lazy object): PORTION = 16"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0x9f0"
+bound = 16
+why = "the pages of one portion of `AddressSpace::map_pages` (aspace.rs:375): PORTION = 16; it holds the zeroing of the tables a page takes, whose loops are the three entries below"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0xaa8"
+bound = 16
+why = "the pages and the levels of `PageTable::map_user` (paging.rs:252 index): at most PORTION = 16 pages, a table for each level that lacks one; the larger of the two bounds"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0xb5c"
+bound = 64
+why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 bytes (phys::zero)"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0xb84"
+bound = 256
+why = "zeroes a 4096-byte table 16 bytes at a time (stp of two zero registers, phys.rs:290)"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0xbd0"
+bound = 64
+why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 bytes (phys.rs:316)"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0xca0"
+bound = 16
+why = "the pages of one portion of `AddressSpace::protect_pages` (aspace.rs:436): PORTION = 16"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0xd18"
+bound = 16
+why = "the pages of one portion whose TLB entries go (kcore::asid, asid.rs:53, tlb::forget_range): PORTION = 16"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0xdec"
+bound = 8
+why = "the frames of one executable portion that the test hook (testpoint::code_mapped) looks up: EXEC_PORTION = 8; the kernel that ships has no such loop"

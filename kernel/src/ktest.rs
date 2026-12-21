@@ -495,6 +495,14 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::protect_and_unmap_skip_the_lazy_pages_that_have_no_frame,
     ),
     (
+        "committed_pages_have_descriptors_and_no_touch_enters_the_kernel",
+        calls::committed_pages_have_descriptors_and_no_touch_enters_the_kernel,
+    ),
+    (
+        "a_touch_during_a_protect_resolves_and_present_checks_its_arguments",
+        calls::a_touch_during_a_protect_resolves_and_present_checks_its_arguments,
+    ),
+    (
         "a_sparse_lazy_object_goes_in_bounded_portions",
         calls::a_sparse_lazy_object_goes_in_bounded_portions,
     ),

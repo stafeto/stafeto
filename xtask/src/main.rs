@@ -11174,7 +11174,7 @@ fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     )?;
     qemu::expect_marker(
         &output,
-        "relibc-threads: a stack has all its frames with an explicit SCHED_FIFO or SCHED_RR and once its thread goes to one ok",
+        "relibc-threads: a stack has all its frames and no touch enters the kernel with an explicit SCHED_FIFO or SCHED_RR, once its thread goes to one, and when it inherits one ok",
     )?;
     qemu::expect_marker(
         &output,

@@ -903,6 +903,16 @@ pub fn memory_info(memory: &Handle<Memory>) -> Result<MemoryInfo, Error> {
     Ok(MemoryInfo::from_words([x[1], x[2], x[3], x[4]]))
 }
 
+/// object_info(MEMORY_PRESENT) x2: the touches of the pages of a lazy object that
+/// entered the kernel and took a descriptor, which a program that locked its
+/// memory reads before and after its deadline path (kernel decision lazy,
+/// 2026-12-21).
+pub fn memory_faults(memory: &Handle<Memory>) -> Result<u64, Error> {
+    let args = [memory.raw().0, abi::INFO_MEMORY_PRESENT, 0, 0, 1];
+    let x = call::<{ Call::ObjectInfo.number() }>(&args)?;
+    Ok(x[2])
+}
+
 /// object_info(THREAD_STATE): what the thread does now, with what it waits
 /// for, its base and effective priorities and its policy.
 pub fn thread_info(thread: &Handle<Thread>) -> Result<ThreadInfo, Error> {

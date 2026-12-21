@@ -293,7 +293,7 @@ fn memory_present(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
     let count = a[4] as usize;
     let present = memory::present_bits(m, a[3] as usize, count, &mut bits[..count.div_ceil(64)]);
     thread::write_words(thread, 0, &bits[..count.div_ceil(64)]);
-    Ok(Values::new(&[present as u64]))
+    Ok(Values::new(&[present as u64, u64::from(memory::faults(m))]))
 }
 
 /// LABEL: x2 is a handle of the channel of the labelled copy in x0, with

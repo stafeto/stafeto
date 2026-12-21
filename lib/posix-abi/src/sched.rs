@@ -155,13 +155,20 @@ pub fn next_sched(policy: i32, priority: i32) -> Result<(), i32> {
 
 /// Whether the next thread of the calling thread starts in a policy of real
 /// time (an attribute object with PTHREAD_EXPLICIT_SCHED and SCHED_FIFO or
-/// SCHED_RR): its stack takes all its frames at once (kernel decision lazy,
+/// SCHED_RR, or the creator's own SCHED_FIFO or SCHED_RR when it takes the
+/// creator's): its stack takes all its frames at once (kernel decision lazy,
 /// 2026-12-21).
 pub(crate) fn next_is_realtime() -> bool {
-    let next = crate::threads::own_block()
-        .next_sched
-        .load(Ordering::Relaxed);
-    next >> 63 != 0 && matches!(unpack(next).0, SCHED_FIFO | SCHED_RR)
+    let me = crate::threads::own_block();
+    let next = me.next_sched.load(Ordering::Relaxed);
+    // With no policy asked for in the attributes the thread takes its
+    // creator's (PTHREAD_INHERIT_SCHED, `for_new_thread`).
+    let word = if next >> 63 != 0 {
+        next
+    } else {
+        me.sched.load(Ordering::Relaxed)
+    };
+    matches!(unpack(word).0, SCHED_FIFO | SCHED_RR)
 }
 
 /// The scheduling the thread being made takes: the creator's `sched`, or

@@ -13935,3 +13935,145 @@ pub fn a_sparse_lazy_object_goes_in_bounded_portions(_: &Boot) -> Result<(), &'s
         "the lazy object stayed in its pool",
     )
 }
+
+/// The pages that have frames have descriptors, so that no touch of them enters
+/// the kernel (kernel decision lazy, 2026-12-21): of a lazy object of 16 pages
+/// mapped at once, a mem_commit of pages 2 to 5 maps the four, the count of
+/// touches that entered the kernel stays 0 (`memory::faults`), and the pages
+/// outside the range do not translate; after an unmap, a new mem_map of the
+/// object maps the pages that have frames and no others. A commit whose tables
+/// the quota cannot pay for ends with NO_MEMORY, and the page keeps its frame.
+pub fn committed_pages_have_descriptors_and_no_touch_enters_the_kernel(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_caller(|c| {
+        let (h0, _) = make_lazy(c, 1)?;
+        c.close(h0)?;
+        cleanup::drain();
+        let (h, m) = make_lazy(c, 16)?;
+        let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
+        map_whole(c, own, h, 16, LAZY_VA, Access::ReadWrite)?;
+        check(commit(c, h, 2, 4)[0] == 0, "the commit failed")?;
+        for i in 0..16 {
+            let want = (2..6).contains(&i);
+            check(
+                mapped(c.process, LAZY_VA + i * PAGE) == want,
+                "a committed page has no descriptor, or another has one",
+            )?;
+        }
+        check(memory::faults(m) == 0, "a commit counted a touch")?;
+        unmap_whole(c, own, 16, LAZY_VA)?;
+        map_whole(c, own, h, 16, LAZY_VA, Access::ReadWrite)?;
+        for i in 0..16 {
+            check(
+                mapped(c.process, LAZY_VA + i * PAGE) == (2..6).contains(&i),
+                "mem_map did not map the pages that have frames alone",
+            )?;
+        }
+        check(touch(c, LAZY_VA + 9 * PAGE), "a touch did not resolve")?;
+        check(memory::faults(m) == 1, "a touch was not counted once")?;
+        unmap_whole(c, own, 16, LAZY_VA)?;
+        c.close(own)?;
+        c.close(h)?;
+        cleanup::drain();
+        Ok(())
+    })?;
+    // A table the quota cannot pay for: the page keeps its frame and charge.
+    with_caller(|c| {
+        let (h0, _) = make_lazy(c, 1)?;
+        c.close(h0)?;
+        cleanup::drain();
+        let (h, m) = make_lazy(c, 16)?;
+        let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
+        map_whole(c, own, h, 16, LAZY_VA, Access::ReadWrite)?;
+        with_quota_left(c, 2 * PAGE_SIZE, || {
+            check(
+                commit(c, h, 0, 1)[0] == Error::NoMemory.code(),
+                "a commit with no room for the tables did not fail with NO_MEMORY",
+            )?;
+            check(
+                memory::info(m).pages == 1 && thread::long(c.thread).is_none(),
+                "the page lost its frame, or the call stayed",
+            )
+        })?;
+        check(
+            touch(c, LAZY_VA),
+            "the page did not map once the quota was back",
+        )?;
+        unmap_whole(c, own, 16, LAZY_VA)?;
+        c.close(own)?;
+        c.close(h)?;
+        cleanup::drain();
+        Ok(())
+    })
+}
+
+/// A touch while another call works on the mapping, and the arguments of
+/// MEMORY_PRESENT (kernel decision lazy, 2026-12-21): with an interrupt
+/// pending, a mem_protect of the mapping stops after its first entry, the
+/// mapping is busy with it, and a touch of a page takes its frame with the new
+/// access, where a touch in a mapping busy with an unmap resolves nothing; the
+/// protect ends and the page has that access. MEMORY_PRESENT refuses a count
+/// of 0 or past 64, a range past the object, a caller with no message buffer,
+/// an object that is not lazy and a reserved x2.
+pub fn a_touch_during_a_protect_resolves_and_present_checks_its_arguments(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_caller(|c| {
+        let (h0, _) = make_lazy(c, 1)?;
+        c.close(h0)?;
+        cleanup::drain();
+        let (h, m) = make_lazy(c, 40)?;
+        let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
+        map_whole(c, own, h, 40, LAZY_VA, Access::ReadWrite)?;
+        check(touch(c, LAZY_VA), "the first touch did not resolve")?;
+        let n = Call::MemProtect.number();
+        let args = [own.0, LAZY_VA as u64, 40 * PAGE_SIZE, Access::Read.raw()];
+        with_interrupt_pending(|| {
+            c.call(n, &args);
+            check(thread::long(c.thread).is_some(), "mem_protect did not stop")?;
+            check(
+                touch(c, LAZY_VA + 30 * PAGE),
+                "a touch during a protect did not resolve",
+            )?;
+            check(
+                memory::info(m).pages == 2,
+                "the touch during a protect took no frame",
+            )
+        })?;
+        let mut got = c.again(n);
+        while thread::long(c.thread).is_some() {
+            got = c.again(n);
+        }
+        check(got[0] == 0, "mem_protect did not end")?;
+        let writable = |i: usize| {
+            process::translate(c.process, LAZY_VA + i * PAGE)
+                .is_some_and(|(_, d)| d & (1 << 7) == 0)
+        };
+        check(
+            mapped(c.process, LAZY_VA + 30 * PAGE) && !writable(30) && !writable(0),
+            "a page does not have the access of the protect",
+        )?;
+        // MEMORY_PRESENT.
+        let info = Call::ObjectInfo.number();
+        let (eager, _) = make_memory(c, 1)?;
+        for args in [
+            [h.0, abi::INFO_MEMORY_PRESENT, 0, 0, 0],
+            [h.0, abi::INFO_MEMORY_PRESENT, 0, 0, 65],
+            [h.0, abi::INFO_MEMORY_PRESENT, 0, 39, 2],
+            [h.0, abi::INFO_MEMORY_PRESENT, 0, u64::MAX, 2],
+            [h.0, abi::INFO_MEMORY_PRESENT, 1, 0, 1],
+            [eager.0, abi::INFO_MEMORY_PRESENT, 0, 0, 1],
+            // A caller with no message buffer.
+            [h.0, abi::INFO_MEMORY_PRESENT, 0, 0, 1],
+        ] {
+            c.fails(info, &args, Error::InvalidArgs)?;
+        }
+        c.close(eager)?;
+        unmap_whole(c, own, 40, LAZY_VA)?;
+        c.close(own)?;
+        c.close(h)?;
+        cleanup::drain();
+        Ok(())
+    })
+}

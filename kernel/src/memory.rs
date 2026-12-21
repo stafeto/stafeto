@@ -87,6 +87,10 @@ pub struct Memory {
     /// Its mappings now (object_info MEMORY): only `retain_mapping` and
     /// `release_mapping` change it.
     mappings: u32,
+    /// The touches of its pages that entered the kernel and took a descriptor
+    /// (`note_fault`): the count a program that must run with none reads
+    /// (object_info MEMORY_PRESENT x2).
+    faults: u32,
     /// The process whose pool holds it and whose quota paid its budget; the
     /// object holds its shell until the place goes back.
     payer: NonNull<Process>,
@@ -231,6 +235,7 @@ pub fn create(payer: NonNull<Process>, pages: usize) -> Result<NonNull<Memory>, 
         budget: Account::new(bytes),
         refs: Refs::one(),
         mappings: 0,
+        faults: 0,
         payer,
         cleanup: Item::new(),
     };
@@ -261,6 +266,7 @@ pub fn create_lazy(payer: NonNull<Process>, pages: usize) -> Result<NonNull<Memo
         budget: Account::new(bytes),
         refs: Refs::one(),
         mappings: 0,
+        faults: 0,
         payer,
         cleanup: Item::new(),
     };
@@ -381,6 +387,7 @@ pub fn create_contiguous(
         budget: Account::new(bytes),
         refs: Refs::one(),
         mappings: 0,
+        faults: 0,
         payer,
         cleanup: Item::new(),
     };
@@ -470,6 +477,7 @@ fn create_over(payer: NonNull<Process>, backing: Backing) -> Result<NonNull<Memo
         budget: Account::new(0),
         refs: Refs::one(),
         mappings: 0,
+        faults: 0,
         payer,
         cleanup: Item::new(),
     };
@@ -823,7 +831,34 @@ pub fn place(m: NonNull<Memory>, i: usize) -> u64 {
         // SAFETY: the frame was just handed out, and nothing else reaches it.
         unsafe { phys::zero(*slot, 0) };
     }
-    list.place(&mut taken, i)
+    let frame = list.place(&mut taken, i);
+    // The zeros are stores to a frame that a descriptor is about to show. The
+    // descriptor is written by the caller's next stores (`lazy_fault`,
+    // `map_placed`), and a thread of the process on another CPU may reach the
+    // page through it with no fault, before any lock release between the two
+    // orders them. `dmb ishst` keeps the zeroing of the frame (`dc zva` and the
+    // stores of `phys::zero`) ahead of the descriptor for every observer, so
+    // that a walker that sees the descriptor sees zeros and no bytes of the
+    // frame's last owner.
+    // SAFETY: a barrier; it touches no memory.
+    unsafe { core::arch::asm!("dmb ishst", options(nostack, preserves_flags)) };
+    frame
+}
+
+/// Counts a touch of a page of `m`, which the caller holds in a section, that
+/// entered the kernel and gave the page a descriptor.
+pub fn note_fault(m: NonNull<Memory>) {
+    crate::obj::assert_held();
+    // SAFETY: the caller holds the object and a section; only the field is
+    // changed.
+    unsafe { (*m.as_ptr()).faults = (*m.as_ptr()).faults.wrapping_add(1) };
+}
+
+/// The touches of `m`'s pages that entered the kernel (`note_fault`).
+pub fn faults(m: NonNull<Memory>) -> u32 {
+    // SAFETY: the caller holds a reference to the object; only the field is
+    // read.
+    unsafe { (*m.as_ptr()).faults }
 }
 
 /// The portion of `mem_commit` of the lazy object `m`, which the caller
@@ -832,7 +867,12 @@ pub fn place(m: NonNull<Memory>, i: usize) -> u64 {
 /// page that has its frame counts in `*skipped`, whose price the call
 /// charged and gives back. `*next` moves past the pages looked at. In a
 /// section under OBJ; constant: COMMIT_SCAN looks and one `place`.
-pub fn commit_step(m: NonNull<Memory>, next: &mut u32, end: u32, skipped: &mut u32) {
+pub fn commit_step(
+    m: NonNull<Memory>,
+    next: &mut u32,
+    end: u32,
+    skipped: &mut u32,
+) -> Option<(usize, u64)> {
     crate::obj::assert_held();
     let mut looked = 0;
     while *next < end && looked < COMMIT_SCAN {
@@ -842,10 +882,10 @@ pub fn commit_step(m: NonNull<Memory>, next: &mut u32, end: u32, skipped: &mut u
         if lazy_frame(m, i) != 0 {
             *skipped += 1;
         } else {
-            place(m, i);
-            return;
+            return Some((i, place(m, i)));
         }
     }
+    None
 }
 
 /// Pages one portion of `mem_commit` looks at, at most.

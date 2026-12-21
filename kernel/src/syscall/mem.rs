@@ -456,7 +456,23 @@ pub(super) fn commit_portions(thread: NonNull<Thread>, long: Long, entry: u64) {
     };
     let Some((_, start)) = run_portions(thread, entry, || {
         let section = crate::obj::lock();
-        memory::commit_step(object, &mut next, end, &mut skipped);
+        let placed = memory::commit_step(object, &mut next, end, &mut skipped);
+        // The page that took its frame gets its descriptor where the payer
+        // maps it, so that the thread that locked it never enters the kernel
+        // for it. A quota short for a table ends the call.
+        if let Some((i, frame)) = placed
+            && let Err(e) = process::map_placed(memory::payer(object), object, i, frame)
+        {
+            thread::end_long(thread);
+            process::refund(
+                memory::payer(object),
+                u64::from(end - next + skipped) * PAGE_SIZE,
+            );
+            // SAFETY: the reference the call took goes with its end.
+            unsafe { memory::release(object, cause(thread)) };
+            set_result(thread, Err(e));
+            return Ok(true);
+        }
         if next < end {
             thread::update_long(
                 thread,

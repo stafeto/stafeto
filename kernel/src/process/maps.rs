@@ -302,6 +302,16 @@ fn cut(target: NonNull<Process>, va: u64, pages: u64, op: Op) -> Result<Change, 
     for _ in 0..table.split(index, va, pages)? {
         memory::retain_mapping(m.object);
     }
+    // The pages of a lazy object that a touch maps while the call runs take
+    // the access it gives: the entry shows it from the start, and the touch
+    // finds the entry busy with a protect, which it may work in (`lazy_fault`).
+    if let Op::Protect { access } = op
+        && memory::is_lazy(m.object)
+    {
+        // The entry of the range stays at `index` (`Maps::split`).
+        table.set_access(index, access);
+        table.set_protecting(index);
+    }
     Ok(Change {
         target,
         index: index as u32,
@@ -347,7 +357,22 @@ pub fn step_change(on: &mut Change, ready: Option<&[u64]>) -> Result<bool, Error
     if lazy {
         let va = page_address(&m, on.done);
         match &on.op {
-            Op::Map { .. } => {}
+            // The pages that have frames map now: a program that locked its
+            // memory has no touch that enters the kernel for them. The tables
+            // they take are charged to the process as a touch's are, and a
+            // quota that falls short ends the call.
+            Op::Map { access, .. } => {
+                let target = on.target;
+                let attrs = memory::attrs(m.object, *access);
+                for k in 0..n {
+                    let i = (m.offset + on.done + k) as usize;
+                    let frame = memory::lazy_frame(m.object, i);
+                    if frame != 0 {
+                        let at = page_address(&m, on.done + k) as usize;
+                        super::map_page(target, at, frame, attrs)?;
+                    }
+                }
+            }
             Op::Protect { access } => {
                 space.protect_present(va, n.into(), memory::attrs(m.object, *access))
             }
@@ -589,7 +614,10 @@ pub fn lazy_fault(process: NonNull<Process>, va: u64) -> bool {
         return false;
     };
     let m = *table.get(index);
-    if m.is_busy() || !memory::is_lazy(m.object) || memory::payer(m.object) != process {
+    if (m.is_busy() && !m.is_protecting())
+        || !memory::is_lazy(m.object)
+        || memory::payer(m.object) != process
+    {
         return false;
     }
     let access = m.access();
@@ -609,6 +637,7 @@ pub fn lazy_fault(process: NonNull<Process>, va: u64) -> bool {
         }
         frame = memory::place(m.object, i);
     }
+    memory::note_fault(m.object);
     super::map_page(
         process,
         page as usize,
@@ -617,6 +646,48 @@ pub fn lazy_fault(process: NonNull<Process>, va: u64) -> bool {
     )
     .is_ok()
 }
+
+/// Shows page `i` of the lazy object `m`, which `mem_commit` just gave the
+/// frame `frame`, where the payer's mappings have it (kernel decision lazy,
+/// 2026-12-21): the pages of a stack that is to run with no fault have their
+/// descriptors as well as their frames. The mappings a long call works on are
+/// left to it (a mem_map maps the pages that have frames, a mem_protect's
+/// entry is taken as `lazy_fault` takes it). NO_MEMORY when the quota falls
+/// short for a table; the page keeps its frame and its charge. In a section
+/// under OBJ; at most `PLACED_MAPPINGS` mappings, each one page.
+pub fn map_placed(
+    process: NonNull<Process>,
+    m: NonNull<Memory>,
+    i: usize,
+    frame: u64,
+) -> Result<(), Error> {
+    crate::obj::assert_held();
+    // SAFETY: the caller holds the payer, which lives while a section is held
+    // by a call of its thread; only the table is read.
+    let Some(table) = (unsafe { table(process) }) else {
+        return Ok(());
+    };
+    let mut found = [None; PLACED_MAPPINGS];
+    let mut n = 0;
+    for e in table.iter() {
+        let inside = (e.offset as usize..(e.offset + e.pages) as usize).contains(&i);
+        if e.object == m && inside && (!e.is_busy() || e.is_protecting()) && n < found.len() {
+            found[n] = Some(*e);
+            n += 1;
+        }
+    }
+    for e in found.into_iter().flatten() {
+        let at = e.start as usize + ((i - e.offset as usize) << kcore::PAGE_SHIFT);
+        if e.access() == Access::None || super::translate(process, at).is_some() {
+            continue;
+        }
+        super::map_page(process, at, frame, memory::attrs(m, e.access()))?;
+    }
+    Ok(())
+}
+
+/// Mappings of one object `map_placed` shows a page in at most.
+const PLACED_MAPPINGS: usize = 4;
 
 /// The device windows among the mappings of `process`, which the caller
 /// holds (spec 7.9): the report of an SError names them. Up to

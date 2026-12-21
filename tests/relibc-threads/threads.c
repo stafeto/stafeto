@@ -1824,22 +1824,44 @@ static void *lazy_park(void *arg) {
 }
 
 /* The pages, and those with frames, of the lazy stack that holds `address`; 0 when none does. */
+static unsigned long lazy_touches;
 static unsigned long lazy_stack(void *address, unsigned long *pages, unsigned long *base) {
-    unsigned long triples[3 * 96];
-    int n = relibc_threads_lazy(triples, 96);
+    unsigned long quads[4 * 96];
+    int n = relibc_threads_lazy(quads, 96);
     for (int i = 0; i < n; i++) {
-        unsigned long at = triples[3 * i], count = triples[3 * i + 1];
+        unsigned long at = quads[4 * i], count = quads[4 * i + 1];
         if ((unsigned long)address >= at && (unsigned long)address < at + count * 4096) {
             *pages = count;
             *base = at;
-            return triples[3 * i + 2] + 1;
+            lazy_touches = quads[4 * i + 3];
+            return quads[4 * i + 2] + 1;
         }
     }
     return 0;
 }
 #define PRESENT(address, pages, base) (lazy_stack(address, &pages, &base) - 1)
 
-static pthread_t lazy_thread(long i, size_t size, int policy) {
+static void *lazy_inherit(void *arg) {
+    /* A thread made with the default attributes by a thread of real time takes its policy. */
+    pthread_t child;
+    CHECK(pthread_create(&child, NULL, lazy_park, (void *)((long)arg + 10)) == 0);
+    while (sem_wait(&lazy_go) != 0 && errno == EINTR) {}
+    CHECK(pthread_join(child, NULL) == 0);
+    return NULL;
+}
+
+/* The touches that enter the kernel when every page of the stack that holds `address` is written;
+ * the pages go one byte each, at the low end of each, far from the frames of the parked thread. */
+static unsigned long touch_all(void *address) {
+    unsigned long pages, base;
+    PRESENT(address, pages, base);
+    unsigned long before = lazy_touches;
+    for (unsigned long p = 0; p + 4 < pages; p++) *(volatile char *)(base + p * 4096 + 1) = 1;
+    PRESENT(address, pages, base);
+    return lazy_touches - before;
+}
+
+static pthread_t lazy_thread_with(long i, size_t size, int policy, void *(*body)(void *)) {
     pthread_attr_t attr;
     CHECK(pthread_attr_init(&attr) == 0);
     CHECK(pthread_attr_setstacksize(&attr, size) == 0);
@@ -1850,11 +1872,15 @@ static pthread_t lazy_thread(long i, size_t size, int policy) {
         CHECK(pthread_attr_setschedparam(&attr, &param) == 0);
     }
     pthread_t thread;
-    int made = pthread_create(&thread, &attr, lazy_park, (void *)i);
+    int made = pthread_create(&thread, &attr, body, (void *)i);
     if (made != 0) FAIL("pthread_create of a stack of %zu bytes with policy %d gave %d", size, policy, made);
     CHECK(pthread_attr_destroy(&attr) == 0);
     while (sem_wait(&lazy_ready) != 0 && errno == EINTR) {}
     return thread;
+}
+
+static pthread_t lazy_thread(long i, size_t size, int policy) {
+    return lazy_thread_with(i, size, policy, lazy_park);
 }
 
 static void lazy_release(pthread_t *threads, int n) {
@@ -1943,12 +1969,14 @@ static void lazy_stacks(void) {
     CHECK(PRESENT(lazy_addr[0], pages, base) < pages);
     CHECK(mlockall(MCL_CURRENT) == 0);
     CHECK(PRESENT(lazy_addr[0], pages, base) == pages && PRESENT(lazy_addr[1], pages, base) == pages);
+    CHECK(touch_all(lazy_addr[0]) == 0 && touch_all(lazy_addr[1]) == 0);
     CHECK(munlockall() == 0);
     printf("relibc-threads: mlockall(MCL_CURRENT) gives the stacks of the threads all their frames ok\n");
     /* MCL_FUTURE: a thread made after it has its whole stack at once; one made after munlockall has not. */
     CHECK(mlockall(MCL_FUTURE) == 0);
     threads[2] = lazy_thread(2, 1u << 20, SCHED_OTHER);
     CHECK(PRESENT(lazy_addr[2], pages, base) == pages);
+    CHECK(touch_all(lazy_addr[2]) == 0);
     CHECK(munlockall() == 0);
     threads[3] = lazy_thread(3, 1u << 20, SCHED_OTHER);
     CHECK(PRESENT(lazy_addr[3], pages, base) < pages);
@@ -1957,6 +1985,8 @@ static void lazy_stacks(void) {
     /* An explicit real-time policy in the attributes: the whole stack, before the thread's first line. */
     threads[0] = lazy_thread(0, 1u << 20, SCHED_FIFO);
     CHECK(PRESENT(lazy_addr[0], pages, base) == pages);
+    /* No touch of any page enters the kernel: the pages have descriptors as well as frames. */
+    CHECK(touch_all(lazy_addr[0]) == 0);
     threads[1] = lazy_thread(1, 1u << 20, SCHED_RR);
     CHECK(PRESENT(lazy_addr[1], pages, base) == pages);
     /* A thread that goes to real time later takes the rest of its stack then. */
@@ -1965,8 +1995,15 @@ static void lazy_stacks(void) {
     struct sched_param param = {.sched_priority = 3};
     CHECK(pthread_setschedparam(threads[2], SCHED_FIFO, &param) == 0);
     CHECK(PRESENT(lazy_addr[2], pages, base) == pages);
-    printf("relibc-threads: a stack has all its frames with an explicit SCHED_FIFO or SCHED_RR and once its thread goes to one ok\n");
-    lazy_release(threads, 3);
+    CHECK(touch_all(lazy_addr[2]) == 0);
+    /* A thread that inherits the policy of its creator has the whole of its stack as well. */
+    threads[3] = lazy_thread_with(3, 1u << 20, SCHED_FIFO, lazy_inherit);
+    CHECK(PRESENT(lazy_addr[13], pages, base) == pages && pages == 32);
+    CHECK(touch_all(lazy_addr[13]) == 0);
+    printf("relibc-threads: a stack has all its frames and no touch enters the kernel with an explicit SCHED_FIFO or SCHED_RR, once its thread goes to one, and when it inherits one ok\n");
+    /* Five threads wait: the three, the thread of real time that made another, and that one. */
+    for (int i = 0; i < 5; i++) CHECK(sem_post(&lazy_go) == 0);
+    for (int i = 0; i < 4; i++) CHECK(pthread_join(threads[i], NULL) == 0);
 }
 
 int main(void) {

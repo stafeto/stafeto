@@ -1125,7 +1125,7 @@ pub const INFO_PROCESS_SERIAL: u64 = 22;
 /// MEMORY_PRESENT takes a memory object made with `MEM_LAZY` in x0, x2 reserved and 0, in x3 the first page and
 /// in x4 the count of pages, 1 to `PRESENT_PAGES_MAX`: one bit for each page, bit i of word
 /// j for page `first + 64 * j + i`, set when the page has its frame, go to the start of the
-/// caller's message buffer, and x1 returns the count of pages that have one. INVALID_ARGS for
+/// caller's message buffer, x1 returns the count of pages that have one and x2 the touches of the object's pages that entered the kernel and took a descriptor. INVALID_ARGS for
 /// an object that is not lazy, a range past the object's end, a count outside the bounds and
 /// a caller without a message buffer (kernel decision lazy, 2026-12-21).
 pub const INFO_MEMORY_PRESENT: u64 = 23;
