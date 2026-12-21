@@ -60,9 +60,10 @@ int setgroups(size_t, const gid_t *);
     cases = (ROOT / "tools/libuv-pass.txt").read_text().split()
     runner = OUT / "runner.c"
     runner.write_text('#include <string.h>\n#include <errno.h>\n#include <pthread.h>\n'
+                      '#include <stdlib.h>\n'
                       'int pthread_setname_np(pthread_t t, const char *s) { return ENOSYS; }\n'
                       'int main(int argc, char **argv) {\n'
-                      '  if (argc != 2) return 2;\n' + "".join(
+                      '  if (argc != 2 || getenv("UV_THREADPOOL_SIZE")) return 2;\n' + "".join(
                           f'  extern int run_test_{name}(void);\n'
                           f'  if (!strcmp(argv[1], "{name}")) return run_test_{name}();\n'
                           for name in cases) + '  return 2;\n}\n')
