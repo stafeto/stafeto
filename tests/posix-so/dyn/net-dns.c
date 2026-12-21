@@ -139,6 +139,7 @@ enum {
 	S_ANSWER = 'a', S_ID = 'i', S_SOURCE = 's', S_QUESTION = 'q', S_RETRY = 'r',
 	S_SERVFAIL = 'f', S_NXDOMAIN = 'n', S_NODATA = 'd', S_SILENT = 't', S_LOOP = 'l',
 	S_EIGHT = '8', S_SIXTEEN = 'x', S_CHAIN = 'c', S_TRUNC = 'u',
+	S_MIX = 'm', S_COUNT = 'v', S_ALIASES = 'h',
 };
 
 static const uint8_t RIGHT[4] = { 10, 1, 2, 3 };
@@ -183,8 +184,8 @@ static size_t build(uint8_t *out, const uint8_t *q, size_t qend, unsigned id, in
 }
 
 /* A reply with `count` A records 10.1.2.3, 10.1.2.4, ... for the name of the
- * question. With `chain` the name is first a CNAME to "c.t.test" and then a
- * second CNAME to "d.t.test", and the A records belong to "d.t.test". With
+ * question. Each alias prefixes a label to the question name, and the
+ * A records belong to the last alias. With
  * `tc` the TC bit is set and only the first `keep` records are in the
  * datagram. */
 static size_t build_many(uint8_t *out, const uint8_t *q, size_t qend, unsigned id,
@@ -192,7 +193,7 @@ static size_t build_many(uint8_t *out, const uint8_t *q, size_t qend, unsigned i
 {
 	size_t n = 0;
 	int put_n = tc ? keep : count;
-	int records = put_n + (chain ? 2 : 0);
+	int records = put_n + chain;
 	out[n++] = (uint8_t)(id >> 8);
 	out[n++] = (uint8_t)id;
 	out[n++] = (uint8_t)(0x81 | (tc ? 0x02 : 0));
@@ -203,25 +204,20 @@ static size_t build_many(uint8_t *out, const uint8_t *q, size_t qend, unsigned i
 	memcpy(out + n, q + 12, qend - 12);
 	n += qend - 12;
 	size_t owner = 12;
-	if (chain) {
-		size_t c_at;
+	for (int i = 0; i < chain; i++) {
 		out[n++] = 0xC0; out[n++] = (uint8_t)owner;
-		out[n++] = 0; out[n++] = 5; out[n++] = 0; out[n++] = 1;
-		out[n++] = 0; out[n++] = 0; out[n++] = 0; out[n++] = 60;
-		out[n++] = 0; out[n++] = 4;
-		c_at = n;
-		out[n++] = 1; out[n++] = 'c'; out[n++] = 0xC0; out[n++] = (uint8_t)owner;
-		out[n++] = 0xC0; out[n++] = (uint8_t)c_at;
 		out[n++] = 0; out[n++] = 5; out[n++] = 0; out[n++] = 1;
 		out[n++] = 0; out[n++] = 0; out[n++] = 0; out[n++] = 60;
 		out[n++] = 0; out[n++] = 4;
 		owner = n;
-		out[n++] = 1; out[n++] = 'd'; out[n++] = 0xC0; out[n++] = 12;
+		out[n++] = 1; out[n++] = (uint8_t)('c' + i);
+		out[n++] = 0xC0; out[n++] = 12;
 	}
 	for (int i = 0; i < put_n; i++) {
 		out[n++] = 0xC0; out[n++] = (uint8_t)owner;
 		out[n++] = 0; out[n++] = 1; out[n++] = 0; out[n++] = 1;
-		out[n++] = 0; out[n++] = 0; out[n++] = 0; out[n++] = 60;
+		/* The regional endpoint fixtures use eight A records with a five-second TTL. */
+		out[n++] = 0; out[n++] = 0; out[n++] = 0; out[n++] = 5;
 		out[n++] = 0; out[n++] = 4;
 		out[n++] = 10; out[n++] = 1; out[n++] = 2; out[n++] = (uint8_t)(3 + i);
 	}
@@ -238,7 +234,8 @@ static void responder(int rd, int wr, int s53, int s5353)
 {
 	int scenario = S_ANSWER;
 	unsigned count = 0;
-	uint8_t q[512], r[512];
+	/* At most 512 question bytes, eight aliases and 64 compressed A records. */
+	uint8_t q[512], r[512 + (8 + 64) * 16];
 	for (;;) {
 		struct pollfd p[3] = {
 			{ rd, POLLIN, 0 }, { s53, POLLIN, 0 }, { s5353, POLLIN, 0 },
@@ -329,7 +326,39 @@ static void responder(int rd, int wr, int s53, int s5353)
 			put(s53, r, n, &from);
 			break;
 		case S_CHAIN:
-			n = build_many(r, q, qend, id, 8, 1, 0, 0);
+			n = build_many(r, q, qend, id, 8, 2, 0, 0);
+			put(s53, r, n, &from);
+			break;
+		case S_COUNT:
+		case S_ALIASES:
+			/* The first label is n01 through n64. */
+			if (qend < 21 || q[12] != 3 || q[13] != 'n')
+				break;
+			int k = (q[14] - '0') * 10 + q[15] - '0';
+			if (k < 1 || k > (scenario == S_COUNT ? 64 : 8))
+				break;
+			n = build_many(r, q, qend, id, scenario == S_COUNT ? k : 8,
+				       scenario == S_ALIASES ? k : 0, 0, 0);
+			if (scenario == S_COUNT && k > 48) {
+				/* proto_net::DATA_MAX is 800. Require the documented send
+				 * error, then serve the largest complete prefix with TC. */
+				if (sendto(s53, r, n, 0, (struct sockaddr *)&from, sizeof from) != -1
+				    || errno != EMSGSIZE)
+					_exit(2);
+				n = build_many(r, q, qend, id, k, 0, 1, 48);
+			}
+			put(s53, r, n, &from);
+			break;
+		case S_MIX:
+			n = build_many(r, q, qend, id, 2, 0, 0, 0);
+			/* Insert an AAAA record between the two IPv4 records. */
+			memmove(r + n - 16 + 28, r + n - 16, 16);
+			r[7] = 3;
+			r[n - 13] = 28;
+			r[n - 5] = 16;
+			memset(r + n - 4, 0, 16);
+			r[n + 11] = 1;
+			n += 28;
 			put(s53, r, n, &from);
 			break;
 		case S_TRUNC:
@@ -430,6 +459,8 @@ static int ask_all(const char *name, uint8_t (*list)[4], int room)
 	hints.ai_family = AF_INET;
 	hints.ai_socktype = SOCK_STREAM;
 	int code = getaddrinfo(name, "443", &hints, &res);
+	if (code != 0)
+		fprintf(stderr, "lookup %s returned %d\n", name, code);
 	REQUIRE(code == 0);
 	int n = 0;
 	for (struct addrinfo *p = res; p; p = p->ai_next) {
@@ -443,15 +474,72 @@ static int ask_all(const char *name, uint8_t (*list)[4], int room)
 	return n;
 }
 
-static void want_run(int scenario_id, int count)
+static void want_list(const char *name, int count)
 {
-	uint8_t list[32][4];
-	scenario(scenario_id);
-	REQUIRE(ask_all("t.test", list, 32) == count);
+	uint8_t list[64][4];
+	REQUIRE(ask_all(name, list, 64) == count);
 	for (int i = 0; i < count; i++) {
 		uint8_t want[4] = { 10, 1, 2, (uint8_t)(3 + i) };
 		REQUIRE(memcmp(list[i], want, 4) == 0);
 	}
+}
+
+static void want_run(int scenario_id, int count)
+{
+	scenario(scenario_id);
+	want_list("t.test", count);
+}
+
+static void c_counts(void)
+{
+	scenario(S_COUNT);
+	for (int i = 1; i <= 64; i++) {
+		char name[32];
+		snprintf(name, sizeof name, "n%02d.test", i);
+		/* nNN.test: 26 + 16*48 = 794 bytes, 49 records need 810. */
+		want_list(name, i <= 48 ? i : 48);
+	}
+	REQUIRE(queries() == 64);
+}
+
+static void c_aliases(void)
+{
+	scenario(S_ALIASES);
+	for (int i = 1; i <= 8; i++) {
+		char name[32];
+		snprintf(name, sizeof name, "n%02d.test", i);
+		want_list(name, 8);
+	}
+	REQUIRE(queries() == 8);
+}
+
+static void c_mixed(void) { want_run(S_MIX, 2); }
+
+static void c_sizes(void)
+{
+	/* A 30-record reply has length 18 + strlen(name) + 16*30. */
+	scenario(S_COUNT);
+	want_list("n30.aaaa.test", 30);
+	want_list("n30.aaaaa.test", 30);
+	want_list("n30.aaaaaa.test", 30);
+	REQUIRE(queries() == 3);
+}
+
+static void c_labels(void)
+{
+	static const char *const names[] = {
+		"t.test", "a.t.test", "a.b.t.test", "a.b.c.t.test", "a.b.c.d.t.test",
+		"1.2.3.example", "256.1.1.1", "logs.eu-central-1.amazonaws.com",
+		"monitoring.eu-central-1.amazonaws.com", "xray.eu-central-1.amazonaws.com",
+	};
+	scenario(S_EIGHT);
+	for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+		want_list(names[i], 8);
+	uint8_t list[1][4];
+	static const uint8_t numeric[4] = { 1, 2, 3, 4 };
+	REQUIRE(ask_all("01.2.3.4", list, 1) == 1);
+	REQUIRE(memcmp(list[0], numeric, 4) == 0);
+	REQUIRE(queries() == (int)(sizeof names / sizeof names[0]));
 }
 
 static void c_eight(void) { want_run(S_EIGHT, 8); }
@@ -644,6 +732,11 @@ static const struct {
 	{ "chain", c_chain },
 	{ "trunc", c_trunc },
 	{ "fourlabels", c_fourlabels },
+	{ "labels", c_labels },
+	{ "mixed", c_mixed },
+	{ "aliases", c_aliases },
+	{ "sizes", c_sizes },
+	{ "counts", c_counts },
 };
 
 static int checks(void)
