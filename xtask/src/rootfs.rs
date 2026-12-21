@@ -2727,6 +2727,16 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             }
             files
         }
+        "boot-libc-test.img" => {
+            let mut files = net_files(name);
+            files.push(dir("/lc"));
+            files.push(dir("/lc/src"));
+            files.push(dir("/lc/src/functional"));
+            for &(path, tag, bytes) in crate::libc_test::files() {
+                files.push(of(path, 0o755, ROOT, Source::Bytes(tag, bytes)));
+            }
+            files
+        }
         "boot-net.img"
         | "boot-net-its.img"
         | "boot-net-curl-steps.img"

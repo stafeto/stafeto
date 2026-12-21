@@ -294,6 +294,24 @@ The names of the checks that GitHub shows for a request are the names of the job
 
 ### The nightly run
 
+`cargo xtask libc-test` boots the network image with the executables
+listed in `tools/libc-test-pass.txt`. Each runs in a separate guest process
+with a ten-second timeout. The build pins libc-test at
+`63e36e934e8f2bedf645303a90b64098e2af6c8f` from `https://repo.or.cz/libc-test.git`,
+uses the relibc sysroot with `-nostdinc` and `-fno-builtin`, and links with
+the guest startup object and libc.so. The source checkout keeps the original
+licences. `/lc/COPYRIGHT` includes the authors and math vector notices.
+
+`cargo xtask libc-test audit` attempts all functional and math programs
+and three regex regressions. The companion shared objects are fixtures.
+The audit reports build errors, empty vector tables and process failures
+by area and exits with an error after the last test if any remain. Build
+diagnostics are in `target/libc-test/*.log`. The guest prints up to 400
+bytes of output per process. The verdict follows the upstream exit code;
+some math cases print `X` for tolerated differences. The build rejects
+empty tables because upstream omits some long-double vectors on binary128.
+The suite excludes API compilation probes and the remaining regressions.
+
 `.github/workflows/nightly.yml` runs every night at 03:17 UTC (the quietest hours of the runners: of the last 100 runs of `ci`, 7 began between 01:00 and 06:59 UTC) and by hand (`workflow_dispatch`). It builds once and hands the tree to its groups as `ci` does (the artifact `ci-build-tree`, fetched by `.github/actions/fetch-build`). Its groups are `cargo xtask ci --list-nightly-groups`:
 
 - `nightly-boots`: 9 variants of `nvme-persist` that a request no longer runs (`key nodisk`, `key wrongdisk`, `key wrongdisk breaks`, `key wrongdisk blank`, `key wrongdisk blank breaks`, `key foreign`, `key image`, `key image grown` and `blk-probe`), and the probes `comp-probe 1024x768` and `frame-probe 1024x768` (`NIGHTLY_BOOTS_WHEN_PRESENT`: taken when the list of probes has them, so that no run fails on a tree without them; `frame-probe 1024x768` is a `Timing` probe and is run again once like `frame-probe`). `gpu-probe 1024x768`, `gpu-probe refuse` and `display-probe 1024x768` stay in a request. A request keeps ten variants of `nvme-persist`: the plain run, `breaks`, `steps`, `key` and `upgrade` (the main paths of the disk service, its bound of steps, the key on the volume and the volume of the 0.5.1 image), and five that guard paths a change of a request touches: `stop-handlers`, `stop-handlers breaks` and `shutdown` (the stop path, issues #670 and #539), `mdts1` (split transfers) and `lba4096` (another block size), which the plain run never takes. The nine weigh 203 s together, 102 s of a group with two probes at a time. No moved case is a known flake, so the quarantine list is unchanged.

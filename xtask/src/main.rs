@@ -116,6 +116,7 @@ mod layer_tamper;
 mod layer_time;
 mod levels_doc;
 mod levels_dump;
+mod libc_test;
 mod limits;
 mod limits_doc;
 mod linux_guest;
@@ -2778,6 +2779,7 @@ commands:
             in target/dist from target/stafeto-release after it is signed
   ash-shell-exit  check that `exit 3` ends the machine and gives 3
   ash-dialog  check an interactive BusyBox ash dialog in QEMU
+  libc-test [audit]  run upstream libc-test executables against guest relibc
   image base|full [run]
             build the base image (the base packages as layers) or the full
             image (all packages), and with `run` boot it in QEMU
@@ -3586,6 +3588,7 @@ fn main() {
         Some("bash-shell-exit") => bash_dialog::bash_shell_exit(),
         Some("bash-dialog") => bash_dialog::bash_dialog(),
         Some("ash-dialog") => ash_dialog(),
+        Some("libc-test") => libc_test::run(&args[1..]),
         Some("image") => base_image::command(&args[1..]),
         Some("image-listing") => image_listing::command(&args[1..]),
         Some("kernel-size") => kernel_size::command(&args[1..]),
