@@ -110,6 +110,19 @@ impl<B: Bus> View<B> {
         self.depth.get()
     }
 
+    /// Whether the transmit FIFO is full, as the output loop asks before each byte. LSR is read
+    /// once to learn the FIFO is empty (THRE); the bytes counted since then show how much room is
+    /// left, and no port access is spent on the bytes in between, so one read of LSR serves up to
+    /// the FIFO's depth of writes. A count of none (the state of the FIFO unknown) or of the
+    /// whole depth reads LSR again.
+    pub fn tx_full(&self) -> bool {
+        let sent = self.sent.get();
+        if sent > 0 && sent < self.depth.get() {
+            return false;
+        }
+        self.read(FR) & FR_TXFF != 0
+    }
+
     /// The register `reg` of the PL011, as the driver reads it.
     pub fn read(&self, reg: usize) -> u32 {
         let lsr = self.lsr();
@@ -287,6 +300,86 @@ mod tests {
         m.tick();
         assert_eq!(v.read(FR) & FR_TXFF, 0, "room again");
         assert_eq!(m.sent.borrow().len(), 16);
+    }
+
+    /// Counts the accesses to the registers of a model.
+    struct Counting<'a> {
+        model: &'a Model,
+        lsr: Cell<u32>,
+        thr: Cell<u32>,
+    }
+
+    impl Bus for Counting<'_> {
+        fn read(&self, reg: usize) -> u32 {
+            if reg == LSR_REG {
+                self.lsr.set(self.lsr.get() + 1);
+            }
+            (&self.model).read(reg)
+        }
+        fn write(&self, reg: usize, value: u32) {
+            if reg == RBR_THR {
+                self.thr.set(self.thr.get() + 1);
+            }
+            (&self.model).write(reg, value)
+        }
+    }
+
+    /// The accesses a pass of the output loop (`transmit` of irq.rs: ask, then write) makes to put
+    /// `n` bytes into an empty FIFO of 16.
+    fn pass(v: &View<Counting<'_>>, n: usize) -> usize {
+        let mut put = 0;
+        while put < n && !v.tx_full() {
+            v.write(DR, 0x41);
+            put += 1;
+        }
+        put
+    }
+
+    #[test]
+    fn one_read_of_lsr_serves_a_fifo_of_bytes() {
+        let m = Model::new(true);
+        let v = View::new(Counting {
+            model: &m,
+            lsr: Cell::new(0),
+            thr: Cell::new(0),
+        });
+        v.write(LCR_H, 0x70);
+        // A line of 60 bytes: three FIFOs of 16 (one read of LSR each, one more that finds the
+        // FIFO full) and a part.
+        let mut put = 0;
+        let mut fills = 0;
+        while put < 60 {
+            let n = pass(&v, 60 - put);
+            assert_eq!(n, 16.min(60 - put), "a FIFO's worth in one pass");
+            put += n;
+            fills += 1;
+            m.tick();
+        }
+        assert_eq!(v.bus.thr.get(), 60);
+        // Before: one read of LSR per byte (60). Now: one per ask that follows an empty FIFO and
+        // one that finds the FIFO full.
+        assert_eq!(fills, 4);
+        assert!(v.bus.lsr.get() <= 2 * fills as u32, "{}", v.bus.lsr.get());
+        assert!(v.bus.lsr.get() < 60 / 4);
+    }
+
+    #[test]
+    fn the_count_never_gives_room_over_the_depth_nor_after_unknown() {
+        let m = Model::new(true);
+        let v = View::new(&m);
+        v.write(LCR_H, 0x70);
+        // THRE clear with nothing counted (the kernel's tail in the FIFO): full, whatever is asked.
+        m.tx.borrow_mut().push(b'k');
+        assert!(v.tx_full());
+        assert!(v.tx_full());
+        m.tick();
+        let mut put = 0;
+        while !v.tx_full() {
+            v.write(DR, 0x41);
+            put += 1;
+            assert!(put <= 16);
+        }
+        assert_eq!(put, 16);
     }
 
     #[test]

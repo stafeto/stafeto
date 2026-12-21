@@ -1,0 +1,17 @@
+[package]
+name = "console-flood"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "Guest probe of the console driver's watchdog under a spinner and a flood"
+
+[[bin]]
+name = "console-flood"
+test = false
+bench = false
+
+[dependencies]
+proto-init = { path = "../../proto/init" }
+rt = { path = "../../lib/rt" }

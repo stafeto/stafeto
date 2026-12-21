@@ -9,7 +9,7 @@ targets for these entry points (stafeto/stafeto#762). They run on the host: no g
 ```
 cd fuzz
 cargo +nightly-2026-05-24 run --release --bin seeds     # rewrites fuzz/seeds/ (already committed)
-for t in frames_rx switch_route switch_ring dhcp_stack netd_conf; do
+for t in frames_rx switch_route switch_ring dhcp_stack netd_conf dns_answer numeric_host hosts_file resolv_conf; do
   mkdir -p corpus/$t && cp seeds/$t/* corpus/$t/
 done
 nice -n 10 cargo +nightly-2026-05-24 fuzz run switch_route -- -max_total_time=600 -rss_limit_mb=4096
@@ -36,15 +36,21 @@ nice -n 10 cargo +nightly-2026-05-24 fuzz run switch_route -- -max_total_time=60
 | `frames_rx` | A buffer the device filled, as bytes | `frames.rs`: `classify` 64, `martian` 41, `arp_claims` 74, `route` 107, `target` 156, `answered` 206; `lines.rs`: `is_dhcp_client_frame` 52, `is_dhcp_server_frame` 73, `second_device_takes` 100; `virtio_net::frames` (header, sums, `rx_frame`, `packet`), `virtio_net::tso` (`parse`, `put_pseudo`, `header`), `virtio_net::cut` (`Plan::new`, `build` over `Frame2`). Callers: `switch.rs:1987`, `device.rs:204`, `device.rs:520-573` |
 | `dhcp_stack` | Frames to the smoltcp interface of netd with a DHCP client, an ICMP, a UDP and a TCP socket; the DHCP and the IPv4, UDP and TCP parsers alone | `stack.rs`: `Stack::new` 235, `dhcp_event` 557, the polls 377-431 and 731; smoltcp's `DhcpPacket`, `DhcpRepr`, `Interface` (the patched copy in `third-party/smoltcp`) |
 | `netd_conf` | Bytes of `/etc/netd.conf`, and the servers a lease gives to the text of `resolv.conf` | `config.rs`: `parse` 356, `parse_ipv4` 189; `resolv.rs`: `Text::new` 25, `pad` 72, `round` 91, `neighbours` 130 |
+| `dns_answer` | An arbitrary datagram, as the resolver of relibc reads an answer: the parse, then the A filter of `lookup_host` and the PTR names of `lookup_addr`. A reader of the answer section that shares no code with the parser must find the same records (type, class, offset and length of the data), so a record of the authority or additional section never reaches the caller; the work follows the size of the datagram | `dns/mod.rs`: `Dns::parse`, `read_name`; `lookup.rs`: `parse_revdns_answer` |
+| `numeric_host` | A text. The test of `lookup_host` that tells an address from a name: a text with a letter is never an address; a text that glibc's `inet_pton` takes gives the same four bytes; a text it refuses and the function takes has a leading zero in a field, read as decimal (the one known difference) | `lookup.rs`: `parse_ipv4_string` (#1015) |
+| `hosts_file` | Four bytes (an address), a line (the name asked) and the text of `/etc/hosts`. The addresses of a name are those of the lines that hold it, in order; the names of an address are the words of the lines of that address | `lookup.rs`: `hosts_file`, `hosts_names` |
+| `resolv_conf` | Text of `/etc/resolv.conf`: at most three servers, each the word after `nameserver` on a line that is no comment, in order | `linux.rs`: `parse_nameservers` |
 
 No extraction was needed: the checks of the switch live in `netd`'s library (`switchlogic`, `frames`,
 `lines`), which builds for the host, and the ring object is a plain `Mem` over host memory.
 
 Not covered, and why:
 
-* DNS. netd has no DNS parser (the `socket-dns` feature of smoltcp is off). The name servers of a lease are
+* DNS in netd. netd has no DNS parser (the `socket-dns` feature of smoltcp is off). The name servers of a lease are
   four-byte options of DHCP that reach `resolv` (the target `netd_conf`); the answers of a server are
-  read by the C library of a program.
+  read by the C library of a program, whose parsers the four relibc targets below cover.
+* `judge` and `query` of `lookup.rs` (the sender, the transaction number, the sockets): they work on sockets and the
+  platform layer; the datagram itself goes through `Dns::parse` in `dns_answer`.
 * The ENA and virtio drivers (`ena_switch.rs`, `ena_service.rs`, `enawire.rs`, `device.rs`): the
   descriptors and completions come from a device, which is in the trusted base, and the code works on
   DMA memory and on ring registers. The frame bytes behind them reach the targets above
@@ -88,13 +94,37 @@ the seeds again. No crash, no timeout, no out-of-memory in any of the 7 runs, an
 `check_sent` fired. The peak resident size of `netd_conf` (890 MiB) and `dhcp_stack` (467 MiB) grows with
 the run and comes from the fuzzer's feature tables at 75 and 47 million runs; a short run does not reach it.
 
-## The short run in the nightly job (proposal, not enabled)
+## The parsers of relibc
 
-The slot exists: `NIGHTLY_STRESS` in `xtask/src/ci.rs` takes entries of a name and the words after
-`cargo xtask`, and the group `nightly-stress` runs them. An entry `("fuzz net", &["fuzz", "net", "--seconds", "120"])` needs
-`cargo xtask fuzz net [--seconds N]`, which for each of the five targets copies `fuzz/seeds/<t>/` to a
-scratch corpus and runs `cargo +<pinned nightly> fuzz run <t> -- -max_total_time=N`, and fails on a
-non-empty `fuzz/artifacts/<t>/`. The job needs the pinned nightly with `rust-src` and `cargo-fuzz`
-installed (`cargo install cargo-fuzz --locked`, about 1 minute on a runner, cached by version). Five
-targets at 120 seconds are 10 minutes in sequence. The crash files go up as an artifact of the
-job, so a failed night has the input.
+The resolver of the C library (stafeto/relibc, `src/header/netdb`) reads datagrams, `/etc/hosts` and `/etc/resolv.conf`, and
+the tests of relibc itself do not build, so the targets `dns_answer`, `numeric_host`, `hosts_file` and `resolv_conf` run over
+`fuzz/relibc-dns`, a crate of copies. The files `src/dns/{mod,answer,query}.rs` are `src/header/netdb/dns/` of relibc, and
+`src/lookup_items.rs` and `src/resolv_items.rs` hold the items `parse_ipv4_string`, `hosts_file`, `hosts_names`,
+`parse_revdns_answer`, `MAX_SERVERS` and `parse_nameservers`, all under a header that names the source file and the commit of the pin.
+The few names the copies use from the rest of relibc (`crate::fs::File`, `io::Read`, `in_addr`) are small shims in `src/lib.rs`; the file shim
+reads the bytes the target set.
+
+`fuzz/relibc-dns/check-pin.py` fails when a copy differs from the file at `COMMIT` of `tools/build-relibc.py`, so a pin that
+moves, or a copy edited by hand, shows at once. After a pin move, `python3 fuzz/relibc-dns/check-pin.py --write` rewrites the copies from the new
+pin (it fetches the commit; a path of a checkout is an optional argument). `cargo test` in `fuzz/relibc-dns` runs the unit tests that came with the
+copies and the inputs the targets found (`tests/found.rs`).
+
+The first campaign (21 December 2026, 10 minutes each, `nice -n 10`, seeds as the start, the captured answers of
+example.com, a four-label AWS name with eight A records, two CNAME chains, a PTR answer and two truncated datagrams):
+
+| Target | Result |
+|---|---|
+| `dns_answer` | A panic at once: `parse_revdns_answer` wrote the dot of a label to an index past the output when a length byte pointed past the data or the terminating zero label was missing (`index out of bounds: the len is 27 but the index is 33`). Fixed in relibc (pin-9787820d, #1020); the run after the fix, 93.5 million runs and cov 362, had no crash |
+| `numeric_host` | The first reference was the `inet_pton` of the host, and macOS takes leading zeros; the reference is now the one of glibc. 223 million runs after that, no crash. Known difference: `010.001.1.1` is an address for relibc (decimal) and no address for glibc |
+| `hosts_file` | 21.6 million runs, cov 473, no crash |
+| `resolv_conf` | 36.5 million runs, cov 337, no crash |
+
+A name of a record that holds bytes over 0x7F is longer than 255 bytes in the `String` (a byte becomes a char of two bytes), so
+`dns_answer` bounds the chars.
+
+## The run in the nightly job
+
+`NIGHTLY_STRESS` in `xtask/src/ci.rs` holds `("fuzz dns", ["fuzz", "dns", "--seconds", "300"])`: `cargo xtask fuzz dns` checks the
+pin, runs the tests of the crate, then each of the four targets for 300 seconds from its seeds, and fails on a crash (the input stays in
+`fuzz/artifacts/<target>/`). `cargo xtask fuzz net` does the same for the five targets of netd and is not in the night yet. The workflow installs
+`cargo-fuzz` and `nightly-2026-05-24` for the group `nightly-stress`.

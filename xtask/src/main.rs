@@ -59,6 +59,7 @@ mod carry;
 mod ci;
 mod clock_probe;
 mod comp_probe;
+mod console_flood;
 mod console_lines;
 mod cpus_dialog;
 mod cxx_probe;
@@ -2884,6 +2885,7 @@ commands:
   detail-breaks  check the seven deliberate detail failures
   pc-identity [BASE] compare normal, ktest, stamps, stamps-pc, init and process service executable sections with BASE (default origin/main)
   pc-identity-break a kernel with a deliberate difference in code is told apart from the plain one
+  console-flood the watchdog of the console driver under a spinner at level 31 on its CPU and a 60 s flood: init never marks the driver suspect or silent, every line that came is whole and in order
   console-lines six writers print lines of four lengths at once, one stopping after its first piece: each line comes to the console once and whole
   entropy [--hvf] run the probe of the entropy device's driver in QEMU
             under -icount: fills, a restart of the driver, its longest
@@ -3292,6 +3294,7 @@ fn main() {
         Some("efi-fixtures") => efi::fixtures(&args[1..]),
         Some("run") => run(&args[1..]),
         Some("kani") => kani(),
+        Some("fuzz") => fuzz(&args[1..]),
         Some("interleave") => run_cmd(&mut build_script(root().join("tools/interleave.py"))),
         Some("rta") => rta::run(),
         Some("test") => jobs::parse_jobs("test", &args[1..]).and_then(test),
@@ -3620,6 +3623,7 @@ fn main() {
         Some("posix-tty-steps") => posix_tty_probe(false, true),
         Some("tty") => tty_probe(false),
         Some("console-lines") => console_lines::probe(),
+        Some("console-flood") => console_flood::probe(),
         Some("profile") => pc_profile::profile(&args[1..]),
         Some("wake-latency") => wake_latency::check(&args[1..]),
         Some("pc-profile") => pc_profile::probe(),
@@ -3862,6 +3866,113 @@ fn kani() -> Result<(), String> {
         format!("Kani unavailable: run `cargo install --locked kani-verifier --version 0.68.0` and `cargo kani setup` (docs/kani.md): {e}")
     })?;
     run_cmd(cargo().args(["kani", "-p", "kcore", "--output-format", "terse"]))
+}
+
+/// The nightly used by the fuzz targets (the sanitizer build needs a nightly; this one builds the
+/// tree, docs/fuzzing.md).
+const FUZZ_TOOLCHAIN: &str = "nightly-2026-05-24";
+
+/// The sets of fuzz targets of `fuzz/` that `cargo xtask fuzz SET` runs.
+const FUZZ_SETS: &[(&str, &[&str])] = &[
+    (
+        "net",
+        &[
+            "frames_rx",
+            "switch_route",
+            "switch_ring",
+            "dhcp_stack",
+            "netd_conf",
+        ],
+    ),
+    (
+        "dns",
+        &["dns_answer", "numeric_host", "hosts_file", "resolv_conf"],
+    ),
+];
+
+/// `cargo xtask fuzz SET [--seconds N]`: each target of the set runs for N seconds (120) from its
+/// seed corpus in a scratch corpus, and an input that crashed it fails the run (the file is left
+/// in `fuzz/artifacts/TARGET/`). The set `dns` first checks that the copies of relibc source in
+/// `fuzz/relibc-dns` are the source of the pin, and runs their tests.
+fn fuzz(args: &[String]) -> Result<(), String> {
+    let usage = || {
+        let names: Vec<&str> = FUZZ_SETS.iter().map(|(n, _)| *n).collect();
+        format!(
+            "usage: cargo xtask fuzz {{{}}} [--seconds N]",
+            names.join("|")
+        )
+    };
+    let set = args.first().ok_or_else(usage)?;
+    let targets = FUZZ_SETS
+        .iter()
+        .find(|(name, _)| name == set)
+        .map(|(_, targets)| *targets)
+        .ok_or_else(usage)?;
+    let seconds = match args.get(1).map(String::as_str) {
+        None => 120,
+        Some("--seconds") => args
+            .get(2)
+            .and_then(|n| n.parse::<u32>().ok())
+            .ok_or_else(usage)?,
+        Some(_) => return Err(usage()),
+    };
+    let toolchain = format!("+{FUZZ_TOOLCHAIN}");
+    let dir = root().join("fuzz");
+    run_cmd(
+        Command::new("cargo")
+            .args([&toolchain, "fuzz", "--version"])
+            .current_dir(&dir),
+    )
+    .map_err(|e| {
+        format!(
+            "cargo-fuzz unavailable: run `cargo install cargo-fuzz --locked` (docs/fuzzing.md): {e}"
+        )
+    })?;
+    if *set == "dns" {
+        run_cmd(Command::new("python3").arg(dir.join("relibc-dns/check-pin.py")))?;
+        run_cmd(
+            Command::new("cargo")
+                .args([&toolchain, "test"])
+                .current_dir(dir.join("relibc-dns")),
+        )?;
+    }
+    let mut failed = Vec::new();
+    for target in targets {
+        let corpus = dir.join("corpus").join(target);
+        let _ = std::fs::remove_dir_all(&corpus);
+        std::fs::create_dir_all(&corpus).map_err(|e| format!("{}: {e}", corpus.display()))?;
+        let seeds = dir.join("seeds").join(target);
+        for seed in std::fs::read_dir(&seeds).map_err(|e| format!("{}: {e}", seeds.display()))? {
+            let seed = seed.map_err(|e| e.to_string())?.path();
+            std::fs::copy(&seed, corpus.join(seed.file_name().unwrap()))
+                .map_err(|e| format!("{}: {e}", seed.display()))?;
+        }
+        let artifacts = dir.join("artifacts").join(target);
+        let _ = std::fs::remove_dir_all(&artifacts);
+        let result = run_cmd(
+            Command::new("cargo")
+                .args([&toolchain, "fuzz", "run", target, "--"])
+                .arg(format!("-max_total_time={seconds}"))
+                .args(["-timeout=5", "-rss_limit_mb=4096"])
+                .current_dir(&dir),
+        );
+        let crashes = std::fs::read_dir(&artifacts).map_or(0, |d| d.count());
+        if result.is_err() || crashes > 0 {
+            failed.push(format!(
+                "{target} ({crashes} inputs in fuzz/artifacts/{target})"
+            ));
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!(
+            "{} of {} fuzz targets failed: {}",
+            failed.len(),
+            targets.len(),
+            failed.join(", ")
+        ))
+    }
 }
 
 fn cargo() -> Command {
@@ -13032,6 +13143,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         job("tty", || tty_probe(false)),
         job("console-lines", console_lines::probe),
+        job("console-flood", console_flood::probe),
         // The sampler of the program counter (stafeto#953): the probe on QEMU, the breaks it
         // must catch, the kernel tests under -icount with it in, and the kernel without it
         // with the code it had.
@@ -14083,7 +14195,7 @@ fn two_gib_boot() -> Result<(), String> {
 /// driver's first read and only its timer shows, comes before the crash; the driver's mark `uart:
 /// serve runs under its budget` is on the console before the burst.
 /// Then `crash uart`: the driver restarts and the shell connects
-/// again (crash_uart); `ps` shows uart running at 60/60, failed and
+/// again (crash_uart); `ps` shows uart running at 56/56, failed and
 /// restarted once, and the shell running, never failed or restarted;
 /// `echo after the crash` comes back; and
 /// a_broken_driver_gives_the_port_back. The run has no KERNEL PANIC line.
@@ -14163,7 +14275,7 @@ fn dialog(run: &mut qemu::Run) -> Result<String, String> {
     // the levels, handle limit and quota of their records.
     for (name, levels, limit) in [
         ("init", "63/63", ""),
-        ("uart", "60/60", "32"),
+        ("uart", "56/56", "32"),
         ("shell", "30/30", "32"),
     ] {
         let row = |l: &str| {
@@ -14223,7 +14335,7 @@ fn dialog(run: &mut qemu::Run) -> Result<String, String> {
     // The driver failed and restarted once; connecting again restarted
     // no shell.
     for (name, levels, counts) in [
-        ("uart", "60/60", ["1", "1"]),
+        ("uart", "56/56", ["1", "1"]),
         ("shell", "30/30", ["0", "0"]),
     ] {
         let row = |l: &str| {
@@ -17442,6 +17554,8 @@ fn ci_lints() -> Result<(), String> {
         "entropy-probe",
         "--package",
         "console-lines",
+        "--package",
+        "console-flood",
         "--package",
         "pc-probe",
         "--package",

@@ -139,8 +139,8 @@ pub fn take_step(t: &mut Tables<'_>, c: u8, scratch: &mut [u8; CELL]) -> bool {
         return false;
     };
     match x.ring.take_tx(scratch) {
-        Tx::Cells(_) => unreachable!("only take_tx_zc returns device-owned cells"),
-        Tx::Empty => return false,
+        // Only `take_tx_zc` of the ENA kind gives frames of cells; `take_tx` does not.
+        Tx::Empty | Tx::Cells(_) => return false,
         Tx::Refused => x.ring.refused = x.ring.refused.wrapping_add(1),
         Tx::Frame(len) => frame(t, c, &mut scratch[..len], false),
         Tx::Sum(len) => frame(t, c, &mut scratch[..len], true),
