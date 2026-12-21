@@ -265,6 +265,12 @@ A new probe is `Correct` until it is added to `TIMING`; add it only when its mes
 
 The list `QUARANTINE` (`probe, issue, day added, last day`) holds the probes whose failure does not fail the run while the issue is open. A quarantined probe runs, and its result is in the log: `QUARANTINED: <probe> (#<issue>, until <date>): <message>`. An entry lives 14 days from the day added. The host test `the_quarantine_list_of_the_repository_has_no_bad_entry` fails on an entry past its day, on one longer than 14 days and on a name that is no probe; an expired entry therefore fails the host tests of every run on that date, until the probe is fixed or the entry is removed. At run time an entry past its day no longer quarantines.
 
+The file `xtask/flaky-probes.txt` lists the probes that fail by chance, one per line: the number of the issue that tracks the flake, a space and the name of the probe. A probe on the list that fails runs once more in the same job (when the time left to the job fits it, as for a `Timing` retry). A pass on the retry leaves the job green and is reported loudly: the log line `FLAKY: <probe> (#<issue>) failed once and passed on its retry: <message>`, one annotation `::warning title=ci <group>: FLAKY::...` on the run and the line `FLAKY (passed on retry, see the issues): N (names)` in the step summary of the group. A second failure fails the job and says that the first failed too. A deliberate break (a name with the word `break` or `breaks`) is never listed and never run again: a break that escapes once is the defect it exists to show, and the host test `the_flaky_list_of_the_repository_has_no_bad_entry` fails on a break, an unknown name and a twin. Remove a line when its issue is closed.
+
+### What a pull request runs
+
+A pull request that is not a merge batch runs the host group, the kernel boots (the smoke test of every image) and the groups its changed paths can reach; `cargo xtask ci-scope` in the job `build` decides, and the log of its step names every group and break it skipped and why. The map is `GROUP_RULES` in `xtask/src/ci_scope.rs`: the first rule whose prefix starts a changed path decides that path, and a path that no rule names reaches every group. The kernel (`kernel/`, `kcore/`, `karch/`, `kboot/`, `boot/`), `lib/abi/`, `lib/rt/`, init, `xtask/`, `tools/`, `ports/`, `packages/` and the workflow reach everything; documents reach the host group only (its host tests read them); a service reaches the host group, the kernel boots, the four `guests-N` groups and `budgets`, and the network, package, graphics and storage services add or drop the groups and jobs that belong to them. The deliberate breaks (`BREAK_FAMILIES`) run for a family when a changed path is one of its own; the groups receive the choice as `CI_BREAK_FAMILIES` and print the break probes they left out (`BREAKS skipped`). The merge queue and the pull requests of a merge batch (`merge-batch-*`) pass `--groups-full`: every group and every job, and the breaks of the features their paths can reach. A merge into main starts no run of its own (the batch before it ran on the same tree); the nightly run calls this workflow on main with `--full` (every group, job and break, and the save of the build cache), and a push to a `release-*` branch runs it in full. A change of `tools/`, `xtask/` or the workflow reaches every break. `ci` accepts a `skipped` job on a narrowed pull request only. A change that cannot be read (the base is not fetched) is a full run.
+
 The groups hand the build to each other as the artifact `ci-build-tree` of the run (a tar compressed with zstd of `~/.cargo/registry`, `~/.cargo/git`, `~/.rustup/toolchains` and `target`, kept 2 days; the action `.github/actions/fetch-build` unpacks it; the registry cache stays in, because Cargo downloads every crate again without it). "Re-run failed jobs" finds the artifact for as long as it lives. After it expired the job stops at once with `the build artifact of this run expired: use Re-run all jobs`, and no test job builds anything. The cache of the job `build` is saved by the push to main only (2.23 GiB a run); pull requests and merge queue runs restore main's cache and hand their build on by the artifact. The workflow also runs on `merge_group`, so that the merge queue of GitHub can run `ci` on a group of requests.
 
 ## The groups of ci and the nightly run
@@ -331,10 +337,34 @@ appends `exit 1` to the guest copy of `cat-prints-a-file`. The harness
 printed `FAIL` and returned zero after later tests passed in the control
 run, so checking its status alone would miss the failure.
 
-The upstream `cp-copies-large-file` needs `/dev/zero`, absent from this
-image. A separate check measures an 8,193-character line, copies a file
+The old-style list excludes `cp-copies-large-file`, which originally
+needed the missing `/dev/zero`. A separate check measures an 8,193-character line, copies a file
 containing sixteen such lines (131,104 bytes with newlines), and compares
 the bytes. This check is outside the upstream pass count.
+
+`cargo xtask busybox-tests new` runs 22 complete upstream `*.tests`
+scripts under guest ash. Each runs in a fresh directory with `testing.sh`
+and the utility build's configuration. The nightly check matches all 253
+names in `tools/busybox-new-cases.txt`, including multiplicities. A skip,
+a failure or a nonzero script status fails the run.
+
+`cargo xtask busybox-tests audit` also runs the outstanding scripts in
+`tools/busybox-audit.txt` and reports failures after the last script.
+BusyBox 1.37.0 has 66 scripts. Of the 33 outside this audit, 31 lack
+configured applets, `all_sourcecode` needs the source tree and `parse`
+tests a build helper. The audit recorded 572 passes, 33 failures and 11
+optional skips. Ten scripts had failures. `ash.tests` exited zero before
+any assertions (line editing requires `script`, `hexdump` and devpts).
+
+- Missing helpers: `which` for busybox, readlink and realpath (13 failures),
+  `md5sum` for bc (2) and `seq` for xargs (1).
+- Process model: taskset could set its own mask. Querying PID 1 returned
+  `ESRCH` (1).
+- Known upstream cases: sed flags two NUL cases and a missing label with
+  `SKIP_KNOWN_BUGS` (3).
+- Open discrepancies: grep matching and empty pattern files (3), sed
+  in-place editing (6) and anchors (1), awk word boundaries (1), od
+  floating-point output (1) and xargs `-e` without an argument (1).
 
 `.github/workflows/nightly.yml` runs every night at 03:17 UTC (the quietest hours of the runners: of the last 100 runs of `ci`, 7 began between 01:00 and 06:59 UTC) and by hand (`workflow_dispatch`). It builds once and hands the tree to its groups as `ci` does (the artifact `ci-build-tree`, fetched by `.github/actions/fetch-build`). Its groups are `cargo xtask ci --list-nightly-groups`:
 
@@ -352,6 +382,22 @@ The retry of a `Timing` probe is planned with the slowest of its six measured ru
 The order of proving the nightly run after the merge, all of it before the first scheduled night: watch the times of the groups of a request against `cargo xtask ci --plan --jobs 2`; run `gh workflow run nightly.yml -f group=nightly-stress`; then `-f group=nightly-breaks` (`ena-breaks` took 141 s on a runner; `layer-load breaks` failed on a Mac at its second fault with a seal timeout, see the note of 4 December), then `-f group=nightly-datafs-1` and `-f group=nightly-datafs-2` (each must fit in 90 minutes and keep under 16 GB); then `-f group=all`; then the report path on a trial branch with a failing entry in `NIGHTLY_STRESS`: `--ref BRANCH -f group=nightly-stress -f report=true` opens an issue, a second run comments on it, and `-f group=all -f report=true` on main closes it.
 
 To run a nightly case by hand: on a Mac, `cargo xtask nvme-persist lba4096` (the words of a probe are in the usage of `cargo xtask`), `cargo xtask ena-breaks`, or a whole group with `cargo xtask ci --group nightly-boots` after the build steps. On GitHub, `gh workflow run nightly.yml --ref BRANCH -f group=nightly-boots` (the groups: `all`, `nightly-boots`, `nightly-breaks`, `nightly-datafs-1`, `nightly-datafs-2`, `nightly-stress`; add `-f report=true` to let the run open or close the issue), and `gh run watch` follows it. `gh workflow run probe.yml --ref BRANCH -f command="nvme-persist lba4096" -f repeat=3` repeats one case.
+
+## Guest slots on a shared development machine
+
+Several people and agents may boot guests on one machine. `tools/guest-slot` hands out N slots (default 3) so that functional probes run side by side and a probe that judges time runs alone:
+
+```sh
+tools/guest-slot run --label net-wget -- cargo xtask net-wget            # one slot
+tools/guest-slot run --exclusive -- cargo xtask fast-switch-share         # every slot, alone
+tools/guest-slot status                                                   # who holds what
+```
+
+A functional probe is one whose verdict does not compare times: a boot, a count of events, a transcript. A probe that compares times is exclusive: the probes marked `TIMING` in `xtask/src/ci.rs` (`TIMING` and `QUIET`), `rtbench`, `wcet`, the time stamps (`net-trace`, `switch-*`) and every `fast-*` probe. The slots are the directories `GUEST-SLOT-1` to `GUEST-SLOT-N` under `$GUEST_SLOT_DIR` (default `~/stafeto-briefs/devin`). A slot is taken by an atomic `mkdir` and holds `owner.json` with the pid of the tool; a slot whose pid is gone is removed by the next waiter (renamed first, so that two waiters never both remove it). An exclusive run takes the gate `GUEST-SLOT-GATE` first, so that later functional runs wait behind it and cannot starve it, then the old `GUEST-LOCK` and then every slot. A hand-made `GUEST-LOCK` is an exclusive hold that the tool never removes. While `NO-GUESTS` exists nothing starts. A wait prints the holders every minute; a hold past `--limit` minutes (30) prints a warning every limit and kills nothing. The host tests of the tool are `tools/test_guest_slot.py`.
+
+Slots share the machine and not the build tree: two `cargo xtask` probes in one checkout write the same `target/` files (the kernel image, the boot images), so a second probe in the same tree can boot the first one's kernel (`init exited with code 2` in 5 s was seen). Run each probe in a checkout of its own, as the executors do with their worktrees.
+
+The pid of the holder is checked for being alive and nothing else, so a recycled pid keeps a stale slot until that process ends: remove the directory by hand when `status` shows a holder that cannot be running.
 
 ## Probes on GitHub runners
 
