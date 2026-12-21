@@ -437,6 +437,11 @@ const FLOOD_UDP: usize = 1500;
 /// that looks at the ring after a doorbell only must not starve for want of
 /// one). Then a connection to the port with no listener is answered within
 /// two seconds, which a ring that waits for a doorbell for ever would not.
+/// The capture of the run's wire, a file of its own: probes of a group run side by side.
+fn capture_path() -> std::path::PathBuf {
+    crate::target_dir().join("net-curl.pcap")
+}
+
 fn flood(udp_port: u16, closed_port: u16) -> Result<(), String> {
     let socket = UdpSocket::bind("127.0.0.1:0").map_err(|e| format!("udp socket: {e}"))?;
     let datagram = [0x55u8; 1472];
@@ -500,9 +505,8 @@ fn udp(run: &mut qemu::Run, address: &str, forward: u16) -> Result<(), String> {
         "net-sock {address} udp-send 10.0.2.2 {port} net-udp"
     ))?;
     let (n, _) = listener.recv_from(&mut buf).map_err(|e| {
-        // With STAFETO_PCAP set, the wire's last frames say whether the datagram left the guest.
-        let wire = std::env::var_os("STAFETO_PCAP")
-            .and_then(|f| std::fs::read(f).ok())
+        // The wire's last frames say whether the datagram left the guest.
+        let wire = std::fs::read(capture_path())
             .map(|b| crate::fast_switch::pcap_timeline(&b))
             .unwrap_or_default();
         let tail = wire.len().saturating_sub(30);
@@ -633,6 +637,14 @@ pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String>
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
     cmd.args(qemu::net_on(machine, &forwards));
+    let _ = std::fs::remove_file(capture_path());
+    cmd.args([
+        "-object".to_owned(),
+        format!(
+            "filter-dump,id=f9,netdev=n0,file={}",
+            capture_path().display()
+        ),
+    ]);
     if steps {
         cmd.args(["-icount", "shift=4,sleep=on"]);
     }
