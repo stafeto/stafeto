@@ -196,7 +196,7 @@ listed exception; its io, malloc, process and signal suites, `basic/spawn`,
 `basic/unistd` `exec*` and the `basic` tests that call `fork` run on it in
 `ci` from files, one boot a suite. `ci` fails when a test that passed stops
 passing. The Open POSIX Test Suite (LTP 20260930) runs on relibc in `ci` and
-passes 1,986 of its 2,036 tests; the map of the rest is in
+passes 1,967 of its 2,036 tests; the map of the rest is in
 [docs/open-posix-map.md](open-posix-map.md). The PTY and termios suites
 exercise the terminal APIs, and readiness tests cover all four waiting
 interfaces. `cargo xtask coverage` counts all 1,035 required XSH interfaces
@@ -224,8 +224,9 @@ programs as signals on an alternate stack when asked. `SCHED_SPORADIC` is define
 compilation and refused: `EINVAL` from `sched_setscheduler`, `sched_setparam` and
 `posix_spawn`, `ENOTSUP` from `pthread_setschedparam` and `pthread_attr_setschedpolicy`,
 and `_POSIX_SPORADIC_SERVER` and `_POSIX_THREAD_SPORADIC_SERVER` are -1
-(docs/posix-coverage.md). The C layouts of `struct sched_param` (48 bytes), `pthread_attr_t`
-and `posix_spawnattr_t` (96 bytes) are final, and the ABI series 0.5, 0.6, 0.7, 0.8 and 0.9 are frozen.
+(docs/posix-coverage.md). `struct sched_param` is 48 bytes. The C layouts of `pthread_attr_t`
+and `posix_spawnattr_t` (96 bytes) are those of the series 0.5 to 0.9, which are frozen; series 0.10 takes the layouts and constants of musl 1.2.5
+for aarch64 (`pthread_attr_t` 56 bytes, `posix_spawnattr_t` 336) and `cargo xtask abi` compares the headers with musl's.
 
 **Sockets and message passing.** AF_UNIX stream and datagram sockets
 (`socketpair`, names in the file system, `SCM_RIGHTS`) and the IPv4 loopback
@@ -273,7 +274,7 @@ host test `limits_doc` fails when a number of that file or of `docs/data.md`
 differs from its constant: 16 layers on a volume, 15 snapshots on a new
 volume, 10,240 entries in the index, 1,024 marks a squash accepts, 192
 sessions of the service. The Open POSIX Test Suite passes on this root as on
-the RAM root (1,986 of 2,036; `cargo xtask open-posix --layered`, run by hand,
+the RAM root (1,967 of 2,036; `cargo xtask open-posix --layered`, run by hand,
 about 15 minutes on a Mac, outside the groups of `ci`).
 Measured on AWS, t4g.small, `eu-central-1`, 3 December 2026, two runs of one
 image on fresh volumes (report of the repeat of the C5 measurement). `layer

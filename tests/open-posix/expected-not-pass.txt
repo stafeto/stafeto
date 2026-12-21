@@ -23,3 +23,25 @@ conformance/interfaces/sched_setscheduler/17-4 UNSUPPORTED as above.
 conformance/interfaces/sched_setscheduler/19-2 UNSUPPORTED as above (the test does not include <unistd.h> either).
 conformance/interfaces/sched_setscheduler/19-3 UNSUPPORTED as above.
 conformance/interfaces/sched_setscheduler/19-4 UNSUPPORTED as above.
+# Series 0.10 takes musl's PTHREAD_STACK_MIN (2048), which is no multiple of the page size: the thread scenarios of the suite
+# (threads_scenarii.c) answer UNTESTED for that, and the two tests that take a size under PTHREAD_STACK_MIN less a page run out of memory
+# in posix_memalign (the size wraps), on musl as on stafeto.
+conformance/interfaces/pthread_attr_setstack/6-1 UNRESOLVED PTHREAD_STACK_MIN less a page wraps (musl's 2048 is under a page).
+conformance/interfaces/pthread_attr_setstacksize/4-1 UNRESOLVED PTHREAD_STACK_MIN less a page wraps (musl's 2048 is under a page).
+conformance/interfaces/pthread_create/1-5 UNTESTED the scenarios want a multiple of the page size in _SC_THREAD_STACK_MIN (musl's 2048).
+conformance/interfaces/pthread_create/14-1 UNTESTED the scenarios want a multiple of the page size in _SC_THREAD_STACK_MIN (musl's 2048).
+conformance/interfaces/pthread_create/15-1 UNTESTED the scenarios want a multiple of the page size in _SC_THREAD_STACK_MIN (musl's 2048).
+conformance/interfaces/pthread_create/3-2 UNTESTED the scenarios want a multiple of the page size in _SC_THREAD_STACK_MIN (musl's 2048).
+conformance/interfaces/pthread_detach/2-2 UNTESTED the scenarios want a multiple of the page size in _SC_THREAD_STACK_MIN (musl's 2048).
+conformance/interfaces/pthread_detach/4-3 UNTESTED the scenarios want a multiple of the page size in _SC_THREAD_STACK_MIN (musl's 2048).
+conformance/interfaces/pthread_exit/1-2 UNTESTED the scenarios want a multiple of the page size in _SC_THREAD_STACK_MIN (musl's 2048).
+conformance/interfaces/pthread_exit/2-2 UNTESTED the scenarios want a multiple of the page size in _SC_THREAD_STACK_MIN (musl's 2048).
+conformance/interfaces/pthread_exit/3-2 UNTESTED the scenarios want a multiple of the page size in _SC_THREAD_STACK_MIN (musl's 2048).
+conformance/interfaces/pthread_exit/4-1 UNTESTED the scenarios want a multiple of the page size in _SC_THREAD_STACK_MIN (musl's 2048).
+conformance/interfaces/pthread_exit/5-1 UNTESTED the scenarios want a multiple of the page size in _SC_THREAD_STACK_MIN (musl's 2048).
+conformance/interfaces/pthread_exit/6-1 UNTESTED the scenarios want a multiple of the page size in _SC_THREAD_STACK_MIN (musl's 2048).
+conformance/interfaces/pthread_exit/6-2 UNTESTED the scenarios want a multiple of the page size in _SC_THREAD_STACK_MIN (musl's 2048).
+conformance/interfaces/pthread_join/1-2 UNTESTED the scenarios want a multiple of the page size in _SC_THREAD_STACK_MIN (musl's 2048).
+conformance/interfaces/pthread_join/4-1 UNTESTED the scenarios want a multiple of the page size in _SC_THREAD_STACK_MIN (musl's 2048).
+conformance/interfaces/pthread_join/6-3 UNTESTED the scenarios want a multiple of the page size in _SC_THREAD_STACK_MIN (musl's 2048).
+stress/threads/pthread_create/s-c1 UNTESTED the scenarios want a multiple of the page size in _SC_THREAD_STACK_MIN (musl's 2048).

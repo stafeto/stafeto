@@ -2,6 +2,8 @@
 /* Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com> */
 
 /* Actual Loaded, spawn, fork, credentials, exec and death transitions. */
+/* The stack these probes ask for: PTHREAD_STACK_MIN is musl's 2048, which no thread starts on. */
+#define STACK_64K (64 * 1024)
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -590,7 +592,7 @@ static int lock_stack_begin(void) {
     size_t size = 0;
     if (pthread_getattr_np(pthread_self(), &actual) ||
         pthread_attr_getstack(&actual, &base, &size) ||
-        pthread_attr_destroy(&actual) || size != PTHREAD_STACK_MIN) return -1;
+        pthread_attr_destroy(&actual) || size != STACK_64K) return -1;
     uintptr_t here;
     __asm__ volatile("mov %0, sp" : "=r"(here));
     lock_stack_bottom = base;
@@ -670,7 +672,7 @@ static void *lock_small_turn(void *argument) {
     if (fcntl(reused, F_GETLK, &lock) || lock.l_type != F_UNLCK) return (void *)8;
     if (close(reused)) return (void *)9;
     size_t peak = lock_stack_peak();
-    printf("POSIX lock stack: mode=%u bytes=%zu limit=16384 allocated=%d\n", mode, peak, PTHREAD_STACK_MIN);
+    printf("POSIX lock stack: mode=%u bytes=%zu limit=16384 allocated=%d\n", mode, peak, STACK_64K);
     if (peak > 16 * 1024) return (void *)11;
     return NULL;
 }
@@ -692,7 +694,7 @@ static void public_lock_signals(void) {
     expect("install public lock signal", sigaction(SIGUSR1, &action, &previous), 0);
     pthread_attr_t attributes;
     expect("lock pthread attributes", pthread_attr_init(&attributes), 0);
-    expect("lock pthread published minimum", pthread_attr_setstacksize(&attributes, PTHREAD_STACK_MIN), 0);
+    expect("lock pthread published minimum", pthread_attr_setstacksize(&attributes, STACK_64K), 0);
     for (unsigned turn = 0; turn < 45; turn++) {
         /* Twenty departures and twenty jumps show that no turn leaves a
          * count or a place behind. */
