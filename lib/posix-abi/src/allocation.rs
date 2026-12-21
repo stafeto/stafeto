@@ -53,6 +53,9 @@ const MAX_CHUNK: usize = 16_384;
 /// A process with a quota above this (64 MiB, in bytes) may grow its room
 /// from 32 MiB to 1 GiB (`extend_room`); the others keep the small one.
 const BIG_QUOTA: u64 = 64 << 20;
+/// The quota from which a lazy stack makes the room grow past 32 MiB though the quota is
+/// not above `BIG_QUOTA`: a process with the quota of a command keeps the small room.
+const LAZY_ROOM_QUOTA: u64 = 16 << 20;
 /// The places of the table kept for objects of the program's own and the
 /// heap's chunks when freed pages lose their access.
 const RESERVE: usize = 16;
@@ -940,7 +943,7 @@ impl State {
         let quota = sys::process_memory(&config().process)
             .map_err(|_| ENOMEM)?
             .quota;
-        if quota <= BIG_QUOTA && !self.lazy_room {
+        if quota <= BIG_QUOTA && !(self.lazy_room && quota >= LAZY_ROOM_QUOTA) {
             return Err(ENOMEM);
         }
         if self.room() == 0 || !self.map.has_room_for_object() {

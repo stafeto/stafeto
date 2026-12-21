@@ -348,8 +348,19 @@ fn regions() -> Result<Regions, i32> {
     ); REGIONS_MAX];
     let count = crate::allocation::regions(|map| {
         let mut count = 0;
-        for (place, piece) in seen.iter_mut().zip(map.inherited()) {
+        // The calling thread's stack is the only lazy one the child needs:
+        // it is the child's only thread, and the stacks of the others (ended
+        // or not) are nothing it runs on, so they stay out of the copy and
+        // cost the parent no snapshot (kernel decision lazy, 2026-12-21).
+        let sp = core::ptr::addr_of!(count) as usize;
+        for piece in map.inherited() {
             let object = map.object(piece.object());
+            if object.lazy && !(piece.address..piece.end()).contains(&sp) {
+                continue;
+            }
+            let Some(place) = seen.get_mut(count) else {
+                break;
+            };
             *place = (
                 Region {
                     address: piece.address as u64,
