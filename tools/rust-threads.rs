@@ -70,10 +70,14 @@ pub fn thread_local_in_thread() {
 pub fn many_threads() {
     let handles: Vec<_> = (0..8)
         .map(|i| {
-            thread::spawn(move || {
-                COUNTER.with(|c| c.set(c.get() + i));
-                SEEN.fetch_add(COUNTER.with(Cell::get), Ordering::SeqCst);
-            })
+            // Small stacks: the process's memory holds eight of 64 KiB, not of 2 MiB.
+            thread::Builder::new()
+                .stack_size(64 * 1024)
+                .spawn(move || {
+                    COUNTER.with(|c| c.set(c.get() + i));
+                    SEEN.fetch_add(COUNTER.with(Cell::get), Ordering::SeqCst);
+                })
+                .unwrap()
         })
         .collect();
     for h in handles {
@@ -120,4 +124,32 @@ pub fn sigaction_layout() {
         libc::raise(libc::SIGUSR1);
     }
     assert_eq!(GOT.load(Ordering::SeqCst), 1000 + libc::SIGUSR1 as usize + 1);
+}
+
+extern "C" {
+    fn pthread_attr_getdetachstate(attr: *const libc::pthread_attr_t, state: *mut i32) -> i32;
+}
+
+pub fn detachstate() {
+    unsafe {
+        let mut attr: libc::pthread_attr_t = core::mem::zeroed();
+        assert_eq!(libc::pthread_attr_init(&mut attr), 0);
+        let mut state = -1;
+        assert_eq!(pthread_attr_getdetachstate(&attr, &mut state), 0);
+        assert_eq!(state, libc::PTHREAD_CREATE_JOINABLE);
+        assert_eq!(libc::pthread_attr_setdetachstate(&mut attr, libc::PTHREAD_CREATE_DETACHED), 0);
+        assert_eq!(pthread_attr_getdetachstate(&attr, &mut state), 0);
+        assert_eq!(state, libc::PTHREAD_CREATE_DETACHED);
+        assert_eq!(libc::pthread_attr_setdetachstate(&mut attr, libc::PTHREAD_CREATE_JOINABLE), 0);
+        assert_eq!(pthread_attr_getdetachstate(&attr, &mut state), 0);
+        assert_eq!(state, libc::PTHREAD_CREATE_JOINABLE);
+        // A joinable attribute gives a thread that joins.
+        extern "C" fn body(_: *mut libc::c_void) -> *mut libc::c_void { 5 as *mut _ }
+        let mut t: libc::pthread_t = core::mem::zeroed();
+        assert_eq!(libc::pthread_create(&mut t, &attr, body, core::ptr::null_mut()), 0);
+        let mut ret = core::ptr::null_mut();
+        assert_eq!(libc::pthread_join(t, &mut ret), 0);
+        assert_eq!(ret as usize, 5);
+        assert_eq!(libc::pthread_attr_destroy(&mut attr), 0);
+    }
 }

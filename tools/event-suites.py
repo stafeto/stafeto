@@ -109,7 +109,7 @@ int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t *a, const ch
     # std is built for musl: its pthread_attr_t and struct sigaction are not
     # relibc's, so the calls that take them go through tools/rust-musl-abi.c (#1063).
     wrapped = ["pthread_attr_init", "pthread_attr_destroy", "pthread_attr_setstacksize",
-               "pthread_attr_setguardsize", "pthread_attr_setdetachstate",
+               "pthread_attr_setguardsize", "pthread_attr_setdetachstate", "pthread_attr_getdetachstate",
                "pthread_attr_getstack", "pthread_attr_getguardsize", "pthread_getattr_np",
                "pthread_create", "sigaction"]
     args = ["--no-pie", "-static", *SO["PROGRAM_LD"], *(f"--wrap={f}" for f in wrapped),

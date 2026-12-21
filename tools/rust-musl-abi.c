@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
+// TEMPORARY, test only (#1073): relibc takes musl's layouts and constants
+// from series 0.10 and this shim goes away in #1079.
+//
 // Rust's standard library for aarch64-unknown-linux-musl is compiled against
 // the layouts of musl: pthread_attr_t of 56 bytes and a struct sigaction with
 // the 128-byte mask before the flags. relibc's are different (pthread_attr_t
@@ -16,6 +19,15 @@
 #include <pthread.h>
 #include <signal.h>
 #include <string.h>
+
+// musl's values of PTHREAD_CREATE_JOINABLE and PTHREAD_CREATE_DETACHED; the
+// attribute keeps them, and relibc's own values are used only in calls to it.
+#define MUSL_JOINABLE 0
+#define MUSL_DETACHED 1
+
+static int to_musl(int state) {
+    return state == PTHREAD_CREATE_DETACHED ? MUSL_DETACHED : MUSL_JOINABLE;
+}
 
 // What std keeps in its 56 bytes (musl's pthread_attr_t).
 struct compat_attr {
@@ -35,6 +47,12 @@ struct compat_sigaction {
 };
 _Static_assert(sizeof(struct compat_sigaction) == 152, "musl struct sigaction");
 
+int __real_pthread_attr_getdetachstate(const pthread_attr_t *, int *);
+int __real_pthread_attr_getguardsize(const pthread_attr_t *, size_t *);
+int __real_pthread_attr_getstack(const pthread_attr_t *, void **, size_t *);
+int __real_pthread_attr_setdetachstate(pthread_attr_t *, int);
+int __real_pthread_attr_setguardsize(pthread_attr_t *, size_t);
+int __real_pthread_attr_setstacksize(pthread_attr_t *, size_t);
 int __real_pthread_attr_init(pthread_attr_t *);
 int __real_pthread_create(pthread_t *, const pthread_attr_t *, void *(*)(void *), void *);
 int __real_pthread_getattr_np(pthread_t, pthread_attr_t *);
@@ -46,8 +64,10 @@ int __wrap_pthread_attr_init(void *attr) {
     pthread_attr_t real;
     int r = __real_pthread_attr_init(&real);
     if (r) return r;
-    pthread_attr_getdetachstate(&real, &a->detached);
-    pthread_attr_getguardsize(&real, &a->guard);
+    int state;
+    __real_pthread_attr_getdetachstate(&real, &state);
+    a->detached = to_musl(state);
+    __real_pthread_attr_getguardsize(&real, &a->guard);
     pthread_attr_getstacksize(&real, &a->stack_size);
     return 0;
 }
@@ -65,8 +85,13 @@ int __wrap_pthread_attr_setguardsize(void *attr, size_t size) {
 }
 
 int __wrap_pthread_attr_setdetachstate(void *attr, int state) {
-    if (state != PTHREAD_CREATE_JOINABLE && state != PTHREAD_CREATE_DETACHED) return EINVAL;
+    if (state != MUSL_JOINABLE && state != MUSL_DETACHED) return EINVAL;
     ((struct compat_attr *)attr)->detached = state;
+    return 0;
+}
+
+int __wrap_pthread_attr_getdetachstate(const void *attr, int *state) {
+    *state = ((const struct compat_attr *)attr)->detached;
     return 0;
 }
 
@@ -88,9 +113,11 @@ int __wrap_pthread_getattr_np(pthread_t thread, void *attr) {
     memset(attr, 0, 56);
     int r = __real_pthread_getattr_np(thread, &real);
     if (r) return r;
-    pthread_attr_getdetachstate(&real, &a->detached);
-    pthread_attr_getguardsize(&real, &a->guard);
-    pthread_attr_getstack(&real, &a->stack, &a->stack_size);
+    int state;
+    __real_pthread_attr_getdetachstate(&real, &state);
+    a->detached = to_musl(state);
+    __real_pthread_attr_getguardsize(&real, &a->guard);
+    __real_pthread_attr_getstack(&real, &a->stack, &a->stack_size);
     return 0;
 }
 
@@ -100,12 +127,12 @@ int __wrap_pthread_create(pthread_t *thread, const void *attr, void *(*start)(vo
     pthread_attr_t real;
     int r = __real_pthread_attr_init(&real);
     if (r) return r;
-    pthread_attr_setdetachstate(&real, a->detached);
-    pthread_attr_setguardsize(&real, a->guard);
+    __real_pthread_attr_setdetachstate(&real, a->detached == MUSL_DETACHED ? PTHREAD_CREATE_DETACHED : PTHREAD_CREATE_JOINABLE);
+    __real_pthread_attr_setguardsize(&real, a->guard);
     if (a->stack) {
         r = pthread_attr_setstack(&real, a->stack, a->stack_size);
     } else {
-        r = pthread_attr_setstacksize(&real, a->stack_size);
+        r = __real_pthread_attr_setstacksize(&real, a->stack_size);
     }
     if (r) return r;
     return __real_pthread_create(thread, &real, start, arg);

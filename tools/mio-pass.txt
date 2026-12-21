@@ -13,3 +13,4 @@ threads::thread_local_main
 threads::thread_local_in_thread
 threads::many_threads
 threads::sigaction_layout
+threads::detachstate
