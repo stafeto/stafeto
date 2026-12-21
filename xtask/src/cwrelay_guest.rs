@@ -854,12 +854,7 @@ fn on_steps(run: &mut qemu::Run, fake: &Fake) -> Result<(), String> {
     ));
     // A burst past the 64 records of the mirror: the lines lost are counted and the count is sent.
     let before = counted.0;
-    capture(
-        run,
-        "yes burst-line | head -n 400 > /dev/console",
-        "c3",
-        STEP_WITHIN,
-    )?;
+    capture(run, "touch /tmp/burst-go", "c3", STEP_WITHIN)?;
     let lost = wait_console(run, "the lines lost", STEP_WITHIN, |c| c.0 >= before + 200)?;
     at(&format!(
         "a burst past the ring is counted as lost ({} lines) and the count goes up",
