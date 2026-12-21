@@ -1293,19 +1293,34 @@ fn idle(
         if on_open > IDLE_WITHIN || on_new > IDLE_WITHIN {
             std::thread::sleep(Duration::from_millis(300));
             let wakes = fast_nginx::wakes_line(run)
-                .map(|w| format!("{:?}", w.since(&before)))
-                .unwrap_or_else(|e| e);
+                .map(|w| w.since(&before))
+                .map_err(|e| format!("no counters ({e})"))?;
             let frames = std::fs::read(pcap)
                 .map(|b| pcap_timeline(&b))
                 .unwrap_or_default();
             let tail = frames.len().saturating_sub(40);
+            // A wake the worker did not get shows in its own count; an answer that is late with
+            // every wake in time is the host's or the switch's, which the frames of the wire tell.
+            let why = if wakes.deadline_found > 0 {
+                "the worker found frames at the end of a sleep, a wake was lost"
+            } else {
+                "the worker lost no wake"
+            };
             return Err(format!(
-                "after 2 s of rest an answer took {on_open:?} (open connection) and {on_new:?} (new, the connect {on_connect:?}): over {IDLE_WITHIN:?}; a wake was lost; the worker's sleeps since the warm-up {wakes}; the new connection ran from {from_us} to {to_us} us; the last frames of the wire: {:?}",
+                "{TIMING_MARK}after 2 s of rest an answer took {on_open:?} (open connection) and {on_new:?} (new, the connect {on_connect:?}): over {IDLE_WITHIN:?}; {why}: the worker's sleeps since the warm-up {wakes:?}; the new connection ran from {from_us} to {to_us} us; the last frames of the wire: {:?}",
                 &frames[tail..]
             ));
         }
     }
     let wakes = fast_nginx::wakes_line(run)?.since(&before);
+    // The claim of the probe: no wake is lost. The worker counts a sleep that ended by its deadline
+    // with a frame in the ring; the time of the host plays no part in it.
+    if wakes.deadline_found > 0 {
+        return Err(format!(
+            "{} sleeps of the worker ended by the deadline with a frame in the ring after 2 s of rest, a wake was lost: {wakes:?}",
+            wakes.deadline_found
+        ));
+    }
     notes.push(format!(
         "the answers after rest (round, open, connect, new): {times:?}; the worker's sleeps since the warm-up: {wakes:?}"
     ));

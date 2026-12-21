@@ -805,6 +805,9 @@ const TIMING: &[&str] = &[
     // The rate of the loop below the switch in the worst window of 10 ms; the speeds and the
     // time ratios of the disk of the data service.
     "fast-switch-share",
+    // An answer after 2 s of rest against a bound of 50 ms on TCG, in the host's time; a wake the
+    // worker did not get is counted by the worker and fails the run at once.
+    "fast-switch-idle",
     "data-fast",
     // Late frames and the longest composition against a bound in microseconds, on both screens.
     "frame-probe",
@@ -3395,6 +3398,7 @@ mod tests {
                 "layer-load",
                 "fast-switch-saturate",
                 "fast-switch-share",
+                "fast-switch-idle",
                 "data-fast",
                 "frame-probe",
                 "frame-probe 1024x768",
