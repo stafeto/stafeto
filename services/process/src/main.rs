@@ -142,10 +142,12 @@ struct TtyWalking {
 /// The walks of the service that wait for an earlier walk of their sender
 /// at most; past them kill is EAGAIN.
 const LATER: usize = 64;
-/// The methods of the build with `trace`: those of the protocol and SERIALS.
+/// Trace-only methods add no ordinary dispatch entries.
 #[cfg(feature = "trace")]
-const TRACE_METHODS: [u16; proto_process::METHODS.len() + 1] = {
-    let mut methods = [proto_process::SERIALS; proto_process::METHODS.len() + 1];
+const TRACE_METHODS: [u16; proto_process::METHODS.len() + 3] = {
+    let mut methods = [proto_process::SERIALS; proto_process::METHODS.len() + 3];
+    methods[proto_process::METHODS.len() + 1] = proto_process::WORKER_PAGE;
+    methods[proto_process::METHODS.len() + 2] = proto_process::TRACE_SLOT;
     let mut i = 0;
     while i < proto_process::METHODS.len() {
         methods[i] = proto_process::METHODS[i];
@@ -359,6 +361,8 @@ struct Processes {
     /// The priority of the slot of a session: the loop's level.
     level: u8,
     records: Records<Handle<Process>>,
+    #[cfg(feature = "trace")]
+    trace_slots: posix_process_service::trace_slots::Slots<Handle<Memory>>,
     /// The counter ticks the processes that ended ran (List's pool).
     retired_ticks: u64,
     /// The stop of the service (`stopping`).
@@ -505,6 +509,8 @@ impl Processes {
         unsafe {
             addr_of_mut!((*at).level).write(1);
             Records::initialize_at(addr_of_mut!((*at).records));
+            #[cfg(feature = "trace")]
+            addr_of_mut!((*at).trace_slots).write(Default::default());
             rt::bss::fill_none(addr_of_mut!((*at).replacing));
             addr_of_mut!((*at).replacer).write(None);
             Queued::initialize_at(addr_of_mut!((*at).queued));
@@ -4186,6 +4192,77 @@ impl Processes {
         Answer::Reply(Outgoing::new())
     }
 
+    #[cfg(feature = "trace")]
+    fn trace_page(&mut self, index: usize, r: &mut Request<'_>) -> Answer {
+        use proto_process::{TRACE_SLOTS, TRACE_WINDOW, WORKER_WINDOW};
+        let caller = self.records.get(index).expect("registered caller");
+        if !r.handles.is_empty() || caller.serial == 0 || !matches!(caller.state, State::Alive) {
+            return refuse(proto_process::PERMISSION);
+        }
+        let process = &caller.process;
+        let mut body = r.body();
+        let entry = if r.method() == proto_process::WORKER_PAGE {
+            if body.finish().is_err() {
+                return Answer::Status(Status::BadSize);
+            }
+            self.trace_slots.register(caller.serial, || {
+                let page = sys::mem_create(4096).ok()?;
+                rt::loader::map_narrowed(process, &page, 0, 4096, WORKER_WINDOW, Access::ReadWrite)
+                    .ok()?;
+                Some(page)
+            })
+        } else {
+            if !records::is_traced(caller.label.pid(), caller.root.pid, &caller.name) {
+                return refuse(proto_process::PERMISSION);
+            }
+            let (Ok(slot), Ok(release)) = (body.u32(), body.u64()) else {
+                return Answer::Status(Status::BadSize);
+            };
+            let slot = slot as usize;
+            if slot >= TRACE_SLOTS || body.finish().is_err() {
+                return Answer::Status(Status::BadSize);
+            }
+            let at = TRACE_WINDOW + 4096 * slot;
+            // SAFETY: the other process is waiting in the slot call. Only
+            // a released slot or a mapping just created here is removed.
+            let unmap = || unsafe { sys::mem_unmap(process, at, 4096) }.is_ok();
+            self.trace_slots.visit(
+                caller.serial,
+                slot,
+                release,
+                |page| {
+                    let access = if cfg!(feature = "break-worker-write") {
+                        Access::ReadWrite
+                    } else {
+                        Access::Read
+                    };
+                    if rt::loader::map_narrowed(process, page, 0, 4096, at, access).is_err() {
+                        return false;
+                    }
+                    // SAFETY: the reader has yet to receive this slot.
+                    if unsafe { sys::mem_protect(process, at, 4096, Access::ReadWrite) }
+                        != Err(abi::Error::AccessDenied)
+                    {
+                        unmap();
+                        return false;
+                    }
+                    true
+                },
+                unmap,
+            )
+        };
+        let Some(entry) = entry else {
+            return refuse(proto_process::FULL);
+        };
+        let w = r.reply();
+        let _ = w.u32(0);
+        let _ = w.u32(entry.serial);
+        let _ = w.u64(entry.generation);
+        let _ = w.u32(entry.slot as u32);
+        let _ = w.u32(u32::from(entry.retired));
+        Answer::Reply(Outgoing::new())
+    }
+
     /// SERIALS (feature `trace`, #952): the serials the kernel gave to the processes of the
     /// records, with their PIDs and names, from the record index of the body, in pages of
     /// `serials::PAGE` entries; `serials::END` ends the table. Only the superuser and the record of `traced` may ask (PERMISSION).
@@ -4394,6 +4471,7 @@ impl Processes {
         let old = core::mem::replace(&mut record.process, incoming);
         #[cfg(feature = "trace")]
         {
+            self.trace_slots.end(record.serial);
             record.serial = sys::process_serial(&record.process).unwrap_or(0);
         }
         // The time of the images before this one goes on counting.
@@ -5182,6 +5260,13 @@ impl Service<0> for Processes {
             return self.image_probe_request(index, r);
         }
         #[cfg(feature = "trace")]
+        if matches!(
+            method,
+            proto_process::WORKER_PAGE | proto_process::TRACE_SLOT
+        ) {
+            return self.trace_page(index, r);
+        }
+        #[cfg(feature = "trace")]
         if method == proto_process::SERIALS {
             return self.serials(index, r);
         }
@@ -5571,6 +5656,8 @@ impl Processes {
         if image != record.image {
             return;
         }
+        #[cfg(feature = "trace")]
+        self.trace_slots.end(record.serial);
         self.lifetimes.retire(record.label.pid());
         self.generations.retire(index);
         let end = End::of(sys::process_state(&record.process).unwrap_or(abi::ProcessState::Killed))

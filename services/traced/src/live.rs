@@ -45,6 +45,8 @@ pub struct Live {
     metrics_dropped: u64,
     #[cfg(feature = "snapshots")]
     counters: crate::counters::Reader,
+    #[cfg(feature = "snapshots")]
+    workers: alloc::vec::Vec<crate::counters::Last>,
 }
 
 impl Live {
@@ -73,6 +75,10 @@ impl Live {
             metrics_dropped: 0,
             #[cfg(feature = "snapshots")]
             counters: Default::default(),
+            #[cfg(feature = "snapshots")]
+            workers: (0..trace::snapshot::CELLS * 3)
+                .map(|_| Default::default())
+                .collect(),
         })
     }
 
@@ -259,6 +265,48 @@ impl Live {
             },
             tick,
         );
+    }
+
+    #[cfg(feature = "snapshots")]
+    pub fn worker(
+        &mut self,
+        slot: usize,
+        group: usize,
+        s: trace::snapshot::Sample,
+        tick: u64,
+        now_ms: u64,
+        directory: &mut impl Directory,
+    ) {
+        if slot >= trace::snapshot::CELLS
+            || group >= 3
+            || s.start > tick
+            || s.serial == 0
+            || s.values.iter().any(|&n| n > i64::MAX as u64)
+        {
+            return;
+        }
+        let Some(name) = self.names.lookup(s.serial, now_ms, directory) else {
+            return;
+        };
+        let start = self.workers[slot * 3 + group].update(s, tick);
+        let (Some(start), Some(now)) = (self.clock.unix(start), self.clock.unix(tick)) else {
+            return;
+        };
+        let keys: Vec<_> = crate::counters::FAST[group]
+            .iter()
+            .map(|key| alloc::format!("stafeto.fast.slot{slot}.{key}"))
+            .collect();
+        let points: Vec<_> = keys
+            .iter()
+            .zip(s.values)
+            .map(|(k, v)| (k.as_str(), otlp::metrics::Measure::Sum(v)))
+            .collect();
+        if !self
+            .exporter
+            .metrics(&mut self.sender, &name, now_ms, start, now, &points)
+        {
+            self.metrics_dropped = self.metrics_dropped.saturating_add(1);
+        }
     }
 
     /// One line of the counters for the console.

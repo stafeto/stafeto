@@ -4109,6 +4109,16 @@ extern int stafeto_fast_probe_crash(void);
 
 int main(int argc, char **argv)
 {
+#ifdef TRACE_WORKER
+	if (argc == 2 && strcmp(argv[1], "worker-page") == 0) {
+		extern int stafeto_probe_worker(void);
+		REQUIRE(stafeto_probe_worker() == 0);
+		printf("posix-net: worker page published\n");
+		fflush(stdout);
+		sleep(30);
+		return 1;
+	}
+#endif
 	if (argc == 4 && strcmp(argv[1], "nginx-burst") == 0)
 		return nginx_burst(atoi(argv[2]), atoi(argv[3]));
 	if (argc >= 2 && strcmp(argv[1], "exec-child") == 0)

@@ -20,6 +20,7 @@ bench = false
 # The method SERIALS: the serials the kernel gave to the processes of the records, with their PIDs
 # and names (the names of the spans of `traced`, #952). The normal build has none of it.
 trace = []
+break-worker-write = ["trace"]
 # Deliberate breakage of SERIALS (xtask otel-live breaks): the method answers UNKNOWN_METHOD.
 break-serials-off = ["trace"]
 # The refusals of ADOPT and ADOPTED that only the service can reach: the

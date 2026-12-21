@@ -248,6 +248,24 @@ pub extern "C" fn stafeto_fast_lost() -> c_int {
     c_int::from(fast::lost())
 }
 
+#[cfg(feature = "trace")]
+/// # Safety
+/// `values` points to `count` readable, aligned counters for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stafeto_worker_counters(group: usize, values: *const u64, count: usize) {
+    if !values.is_null() && count <= 16 {
+        // SAFETY: the caller supplied the counted array.
+        let values = unsafe { core::slice::from_raw_parts(values, count) };
+        let _ = posix_abi::tracing::worker_publish(group, values);
+    }
+}
+
+#[cfg(feature = "trace")]
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_probe_worker() -> c_int {
+    c_int::from(posix_abi::tracing::worker_probe().is_none())
+}
+
 /// A record of the packet path's time stamps (feature `trace`).
 #[cfg(feature = "trace")]
 #[unsafe(no_mangle)]

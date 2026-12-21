@@ -29,5 +29,7 @@ pub mod signals;
 pub mod stopping;
 pub mod terminals;
 pub mod timers;
+#[cfg(feature = "trace")]
+pub mod trace_slots;
 pub mod waits;
 pub mod walk;

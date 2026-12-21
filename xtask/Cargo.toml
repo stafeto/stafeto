@@ -13,6 +13,7 @@ publish = false
 [features]
 break-live-write = []
 break-snapshot-write = []
+break-worker-write = []
 break-live-mark = []
 break-stamps-merge = []
 break-stamps-split = []

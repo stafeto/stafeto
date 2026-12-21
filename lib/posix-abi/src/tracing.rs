@@ -9,6 +9,82 @@
 //! every function is empty.
 
 #[cfg(feature = "trace")]
+pub fn worker_publish(group: usize, values: &[u64]) -> Option<()> {
+    use proto_process::{VERSION, WORKER_PAGE, WORKER_WINDOW};
+    use proto_wire::{Header, Reader, Writer};
+    use trace::snapshot::{Page, Sample, VALUES};
+    if group > 2 || values.len() > VALUES || !crate::fast::claimed() {
+        return None;
+    }
+    let mut w = Writer::new();
+    Header::new(WORKER_PAGE, VERSION).write(&mut w).ok()?;
+    let reply = crate::process::send_again(&w).ok()?;
+    let mut buf = [0; rt::abi::MESSAGE_MAX];
+    let mut r = Reader::new(reply.bytes(&mut buf));
+    if !reply.handles.is_empty() || r.u32().ok()? != 0 {
+        return None;
+    }
+    let serial = r.u32().ok()?;
+    let generation = r.u64().ok()?;
+    // SAFETY: the service maps the page at registration. The sole fast
+    // stack owner cannot fork and writes only from its event loop.
+    let page = unsafe { &*(WORKER_WINDOW as *const Page) };
+    if page.cells() == 0 {
+        page.init(3);
+    }
+    let start = page.read(group).map_or_else(rt::time::now, |s| s.start);
+    let mut s = Sample {
+        serial,
+        generation,
+        start,
+        ..Default::default()
+    };
+    s.values[..values.len()].copy_from_slice(values);
+    page.publish(group, &s);
+    Some(())
+}
+
+#[cfg(feature = "trace")]
+pub fn worker_probe() -> Option<()> {
+    use proto_process::{TRACE_SLOT, VERSION, WORKER_PAGE, WORKER_WINDOW};
+    use proto_wire::{Header, Reader, Writer};
+    let mut w = Writer::new();
+    Header::new(TRACE_SLOT, VERSION).write(&mut w).ok()?;
+    w.u32(0).ok()?;
+    w.u64(0).ok()?;
+    let mut buf = [0; rt::abi::MESSAGE_MAX];
+    let reply = crate::process::send_again(&w).ok()?;
+    if Reader::new(reply.bytes(&mut buf)).u32().ok()? != proto_process::PERMISSION {
+        return None;
+    }
+    let mut w = Writer::new();
+    Header::new(WORKER_PAGE, VERSION).write(&mut w).ok()?;
+    let first = crate::process::send_again(&w).ok()?;
+    let second = crate::process::send_again(&w).ok()?;
+    if first.len != 24
+        || second.len != 24
+        || !first.handles.is_empty()
+        || !second.handles.is_empty()
+        || first.words[..3] != second.words[..3]
+        || first.words[0] as u32 != 0
+    {
+        return None;
+    }
+    // SAFETY: WORKER_PAGE installed the writable page in this process.
+    let page = unsafe { &*(WORKER_WINDOW as *const trace::snapshot::Page) };
+    page.init(1);
+    let mut s = trace::snapshot::Sample {
+        serial: 0,
+        generation: 1,
+        start: rt::time::now(),
+        ..Default::default()
+    };
+    s.values[0] = 42;
+    page.publish(0, &s);
+    Some(())
+}
+
+#[cfg(feature = "trace")]
 mod on {
     use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 

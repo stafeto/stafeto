@@ -25,6 +25,7 @@ bench = false
 [features]
 snapshots = ["live-ring"]
 metrics-probe = ["snapshots"]
+worker-probe = ["metrics-probe"]
 break-stale-metrics = ["metrics-probe"]
 live-ring = ["dep:trace"]
 break-live-mark = ["live-ring"]

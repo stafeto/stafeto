@@ -84,6 +84,7 @@ impl Fault {
     /// The feature of `traced` the fault is built with.
     fn feature(self) -> Option<&'static str> {
         match self {
+            Fault::Metrics if std::env::var_os("STAFETO_TRACE").is_some() => Some("worker-probe"),
             Fault::Metrics => Some("metrics-probe"),
             Fault::Stale => Some("break-stale-metrics"),
             Fault::None | Fault::InitShift | Fault::ProcessOff => None,
@@ -145,6 +146,7 @@ pub fn programs(fault: Fault) -> &'static [ImageProgram] {
         if program.1 == "posix-process-service" {
             program.3 = match fault {
                 Fault::ProcessOff => &["trace", "break-serials-off"],
+                Fault::Metrics if cfg!(feature = "break-worker-write") => &["break-worker-write"],
                 _ => &["trace"],
             };
         }
@@ -730,11 +732,21 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
         }
         // 3. The file that names the collector, and traffic.
         let metrics = matches!(fault, Fault::Metrics | Fault::Stale);
+        let worker = fault.feature() == Some("worker-probe");
+        if worker {
+            run.send("posix-net worker-page & worker=$!")?;
+            run.expect("posix-net: worker page published", DIALOG_STEP)?;
+        }
         let interval = if metrics { "metrics 1\\n" } else { "" };
         run.send(&format!(
             "printf 'collector 10.0.2.2:{port}\\nservice {service}\\nsample 1\\n{interval}' > /etc/otel.conf"
         ))?;
         run.expect("# ", DIALOG_STEP)?;
+        if worker {
+            run.expect_seen("traced: worker page mapped", Duration::from_secs(15))?;
+            run.send("kill -9 $worker; wait $worker")?;
+            run.expect("# ", DIALOG_STEP)?;
+        }
         run.expect_seen(
             &format!("traced: sending to 10.0.2.2:{port} as {service}, one call in 1"),
             Duration::from_secs(20),
@@ -774,6 +786,14 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
         // The traffic ended; the counters line comes every 5 s while they change.
         listen(&mut run, Duration::from_secs(12));
         if metrics {
+            if worker
+                && !run
+                    .lines()
+                    .iter()
+                    .any(|l| l.contains("traced: worker page retained and released"))
+            {
+                return Err("worker slot check missing".into());
+            }
             let kernel = run
                 .lines()
                 .iter()

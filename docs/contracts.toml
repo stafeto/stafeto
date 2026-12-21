@@ -20,4 +20,6 @@ layerd_worker = ["budget", "none", "0", "levels.md: layer worker"]
 layerd_hasher = ["budget", "none", "0", "levels.md: layer hasher"]
 layerd_data = ["budget", "none", "0", "levels.md: layer data thread"]
 layerd_changes = ["budget", "none", "0", "levels.md: layer change thread"]
+# Trace images: the process service holds up to 16 worker pages.
+# Reserve one page table in traced's 1024-page allowance for its 64 KiB window.
 traced = ["budget", "none", "0", "levels.md: live OpenTelemetry export, 1% of CPU 0 at level 2"]

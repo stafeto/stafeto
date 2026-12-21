@@ -14,6 +14,8 @@
 extern crate alloc;
 
 mod sys;
+#[cfg(feature = "snapshots")]
+mod workers;
 
 use core::ffi::{c_char, c_int};
 use traced::clock::Anchored;
@@ -153,6 +155,11 @@ extern "C" fn main(_: isize, _: *mut *mut c_char, _: *mut *mut c_char) -> c_int 
         idle()
     };
     let mut directory = rings.directory();
+    #[cfg(feature = "worker-probe")]
+    if workers::probe().is_none() {
+        rt::println!("traced: worker slot check failed");
+        idle()
+    }
     let hz = rt::time::frequency();
     let start = rt::time::now();
     let seed = start ^ sys::realtime_ns().unwrap_or(0).rotate_left(21);
@@ -171,6 +178,8 @@ extern "C" fn main(_: isize, _: *mut *mut c_char, _: *mut *mut c_char) -> c_int 
     let mut cursors = [0; 2];
     let (mut anchored_ms, mut reported_ms, mut told) = (0u64, 0u64, 0u64);
     let mut measured_ms = 0;
+    #[cfg(feature = "snapshots")]
+    let mut workers = workers::Workers::default();
     #[cfg(feature = "break-stale-metrics")]
     let mut stale = None;
     loop {
@@ -203,6 +212,9 @@ extern "C" fn main(_: isize, _: *mut *mut c_char, _: *mut *mut c_char) -> c_int 
                     // SAFETY: init checks the permanent read-only mapping before adoption.
                     let page = unsafe { &*(trace::snapshot::INIT as *const trace::snapshot::Page) };
                     live.snapshots(page, now, now_ms, &mut directory);
+                    workers.visit(|slot, group, sample| {
+                        live.worker(slot, group, sample, now, now_ms, &mut directory)
+                    });
                 }
                 #[cfg(feature = "metrics-probe")]
                 {

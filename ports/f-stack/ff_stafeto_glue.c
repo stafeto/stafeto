@@ -251,6 +251,10 @@ static uint64_t rounds, round_events, round_capped;
  */
 static long exit_in_pass;
 
+#ifdef STAFETO_TRACE
+extern void stafeto_worker_counters(size_t, const uint64_t *, size_t);
+#endif
+
 static void
 glue_stats(void)
 {
@@ -274,6 +278,17 @@ glue_stats(void)
         return;
     stats_said = ticks;
     ff_stafeto_device_stats(&st);
+#ifdef STAFETO_TRACE
+    const uint64_t stats[] = {
+        ticks, st.notifications, st.kicks, st.sleeps, st.sleeps_found_work, passes,
+        st.rx_frames, st.tx_frames, st.bell_rx_passes, st.bell_rx, st.bell_tx,
+        st.tx_sum, st.rx_sum_ok, st.tx_tso, st.rx_layer_ticks, st.rx_input_ticks,
+        st.tx_send_ticks, st.tx_rounds, st.round_pokes, rounds, round_events,
+        round_capped, st.group_flushes, st.group_answers, st.group_pokes
+    };
+    stafeto_worker_counters(0, stats, 16);
+    stafeto_worker_counters(1, stats + 16, sizeof stats / sizeof *stats - 16);
+#endif
     fprintf(stderr,
         "fast: stats ticks=%llu notifications=%llu kicks=%llu sleeps=%llu found_work=%llu passes=%llu rx=%llu tx=%llu bell_rx_passes=%llu bell_rx=%llu bell_tx=%llu sum_tx=%llu sum_rx=%llu tso_tx=%llu rx_layer_ticks=%llu rx_input_ticks=%llu tx_send_ticks=%llu tx_rounds=%llu round_pokes=%llu rounds=%llu round_events=%llu round_capped=%llu group_flushes=%llu group_answers=%llu group_pokes=%llu\n",
         (unsigned long long)ticks, (unsigned long long)st.notifications,
@@ -305,6 +320,13 @@ glue_wakes(void)
     wakes_said = ticks;
     ff_stafeto_device_stats(&st);
     stafeto_fast_wake_counts(wakes);
+#ifdef STAFETO_TRACE
+    const uint64_t counters[] = {
+        wakes[0], wakes[1], wakes[2], wakes[3], st.deadline_found, st.sleeps,
+        st.tx_rounds, st.round_points, st.group_flushes, st.group_answers, round_capped
+    };
+    stafeto_worker_counters(2, counters, sizeof counters / sizeof *counters);
+#endif
     fprintf(stderr,
         "fast: wakes sleeps=%llu bell=%llu deadline=%llu other=%llu deadline_found=%llu poked=%llu rounds=%llu round_points=%llu group_flushes=%llu group_answers=%llu round_capped=%llu\n",
         (unsigned long long)wakes[0], (unsigned long long)wakes[1],

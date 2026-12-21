@@ -48,8 +48,13 @@ pub fn may_ask_serials(
     root_pid: u32,
     name: &[u8; proto_process::NAME_LEN],
 ) -> bool {
+    credentials.words()[1] == 0 || is_traced(own_pid, root_pid, name)
+}
+
+/// Only the original init record can read worker pages. UID grants no access.
+pub fn is_traced(own_pid: u32, root_pid: u32, name: &[u8; proto_process::NAME_LEN]) -> bool {
     let len = name.iter().position(|&b| b == 0).unwrap_or(name.len());
-    credentials.words()[1] == 0 || (root_pid == own_pid && &name[..len] == TRACE_RECORD)
+    root_pid == own_pid && &name[..len] == TRACE_RECORD
 }
 
 /// The children of one record at most, its zombies among them, until
@@ -2319,6 +2324,9 @@ mod serials_tests {
 
     #[test]
     fn only_the_superuser_and_the_record_of_traced_may_ask_for_serials() {
+        assert!(is_traced(5, 5, &name(b"traced")));
+        assert!(!is_traced(5, 1, &name(b"traced")));
+        assert!(!is_traced(1, 1, &name(b"shell")));
         let user = name(b"sh");
         assert!(may_ask_serials(&Credentials::ROOT, 5, 1, &user));
         assert!(!may_ask_serials(&Credentials::NOBODY, 5, 5, &user));

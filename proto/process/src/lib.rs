@@ -498,6 +498,16 @@ impl Credentials {
 /// order in which processes were made.
 pub const SERIALS: u16 = 5;
 
+/// Trace builds only. WORKER_PAGE has an empty body. TRACE_SLOT takes a
+/// slot u32 and the retired generation to release (zero keeps the page).
+/// Both return status, serial u32, generation u64, slot u32 and retired u32.
+/// A zero serial means an empty slot. Neither reply carries handles.
+pub const WORKER_PAGE: u16 = 8;
+pub const TRACE_SLOT: u16 = 9;
+pub const TRACE_SLOTS: usize = 16;
+pub const TRACE_WINDOW: usize = 0x16_0000_0000;
+pub const WORKER_WINDOW: usize = TRACE_WINDOW + TRACE_SLOTS * 4096;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u16)]
 pub enum Method {

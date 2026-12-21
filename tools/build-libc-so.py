@@ -108,6 +108,8 @@ if SENDFILE:
     for suffix in ("pin", "retain", "release", "count"):
         EXTRA[f"stafeto_file_{suffix}"] = "fast sendfile cache ownership"
 if TRACE:
+    EXTRA["stafeto_probe_worker"] = "worker page lifetime probe"
+    EXTRA["stafeto_worker_counters"] = "the fast worker's snapshot page"
     EXTRA["stafeto_trace_point"] = "the glue of the stack's time stamps"
     EXTRA["stafeto_trace_frame"] = "the glue of the stack's time stamps"
 # libc.so's one entry and the probe hook of the layer (3.12.3).
@@ -790,7 +792,8 @@ def build_probes() -> list:
     work.mkdir()
     made = {}
     for name in GOOD:
-        compile_c(SOURCES / f"{name}.c", work / f"{name}.o")
+        flags = ["-DTRACE_WORKER"] if TRACE and name == "posix-net" else []
+        compile_c(SOURCES / f"{name}.c", work / f"{name}.o", *flags)
         # so-hello exports so_exported, which its dl mode looks up by name.
         link_program(PROBES / name, [work / f"{name}.o"],
                      ["--export-dynamic-symbol=so_exported"] if name == "so-hello" else None)

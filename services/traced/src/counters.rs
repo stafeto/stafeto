@@ -4,11 +4,71 @@
 use trace::snapshot::{CELLS, Page, Sample};
 
 #[derive(Default)]
-struct Last {
+pub(crate) struct Last {
     sample: Sample,
     start: u64,
     resets: u64,
 }
+
+impl Last {
+    pub fn update(&mut self, s: Sample, now: u64) -> u64 {
+        if self.sample.generation != s.generation || self.sample.serial != s.serial {
+            self.start = s.start;
+            self.resets = 0;
+        } else if self.sample.values.iter().zip(s.values).any(|(a, b)| *a > b) {
+            self.start = now;
+            self.resets = self.resets.saturating_add(1);
+        }
+        self.sample = s;
+        self.start
+    }
+}
+
+/// Order matches the counted arrays at the two F-Stack reporting sites.
+pub const FAST: [&[&str]; 3] = [
+    &[
+        "ticks",
+        "notifications",
+        "kicks",
+        "sleeps",
+        "found_work",
+        "passes",
+        "rx",
+        "tx",
+        "bell_rx_passes",
+        "bell_rx",
+        "bell_tx",
+        "sum_tx",
+        "sum_rx",
+        "tso_tx",
+        "rx_layer_ticks",
+        "rx_input_ticks",
+    ],
+    &[
+        "tx_send_ticks",
+        "tx_rounds",
+        "round_pokes",
+        "rounds",
+        "round_events",
+        "round_capped",
+        "group_flushes",
+        "group_answers",
+        "group_pokes",
+    ],
+    &[
+        "wakes.sleeps",
+        "wakes.bell",
+        "wakes.deadline",
+        "wakes.other",
+        "wakes.deadline_found",
+        "wakes.poked",
+        "wakes.rounds",
+        "wakes.round_points",
+        "wakes.group_flushes",
+        "wakes.group_answers",
+        "wakes.round_capped",
+    ],
+];
 
 #[derive(Default)]
 pub struct Reader {
@@ -36,14 +96,7 @@ impl Reader {
                 continue;
             }
             let last = &mut self.last[i];
-            if last.sample.generation != s.generation || last.sample.serial != s.serial {
-                last.start = s.start;
-                last.resets = 0;
-            } else if last.sample.values.iter().zip(s.values).any(|(a, b)| *a > b) {
-                last.start = now;
-                last.resets = last.resets.saturating_add(1);
-            }
-            last.sample = s;
+            last.update(s, now);
             emit(&s, last.start, last.resets);
             emitted += 1;
             if emitted == 2 {

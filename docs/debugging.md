@@ -468,6 +468,21 @@ sums at the new instance's start; a decrease within one generation
 starts them at the observation time. The reader skips a cell after
 three inconsistent reads and omits unresolvable names.
 
+In a trace build the fast worker publishes its stats and wake counters
+in three cells of a page mapped by the process service. With `snapshots`
+and metrics enabled, traced visits one of 16 slots per interval, emitting
+up to three `stafeto.fast.slotN.*` batches. Only the original traced
+record may ask. The service supplies the serial and generation, checks
+that the mapping cannot gain write access and returns zero handles.
+On worker exit the mapping stays until traced reads the final sample
+and acknowledges the retired generation on the next visit. A new
+instance of traced starts with an empty window. Slots held during a
+slow sweep can temporarily prevent new workers from registering.
+
+`STAFETO_TRACE=1 cargo xtask otel-live metrics` also starts a test writer,
+checks a collision in the window, kills the writer while the reader holds
+the page and verifies the final read and release.
+
 The unnamed share uses `call_ends`, the caller and callee lookups before
 queue admission. This keeps queue drops, packet children and metric
 lookups out of the ratio. The limit remains 55 percent.

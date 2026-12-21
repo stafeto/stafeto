@@ -294,6 +294,8 @@ def glue(log: Path) -> None:
         if len(values) != 1 or not 0 < int(values[0]) <= 0x7fffffff:
             sys.exit("fast sendfile requires one positive TCP sendspace in fstack.ini")
         flags = ["-DSTAFETO_FAST_SENDFILE", f"-DSTAFETO_SENDSPACE={int(values[0])}"]
+    if TRACE:
+        flags.append("-DSTAFETO_TRACE")
     for source, out in ((GLUE_SOURCE, GLUE), (LAYER_SOURCE, LAYER)):
         run(log, clang, "--target=aarch64-linux-gnu", "-nostdinc", "-isystem", RELIBC / "include",
             "-isystem", FAST_INCLUDE, "-isystem", VNET_INCLUDE,
