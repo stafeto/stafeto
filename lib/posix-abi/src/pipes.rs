@@ -6,8 +6,8 @@
 //! long operations in two steps from the calling thread
 //! (`long::run_with`), outside the lock of the files: a signal ends the
 //! wait with no effect unless its handler had SA_RESTART. A write of up
-//! to {PIPE_BUF} bytes (proto_pipe::ATOMIC) is one message and goes whole;
-//! a longer one goes in pieces of proto_pipe::MAX_WRITE bytes, and the
+//! to {PIPE_BUF} bytes (proto_pipe::ATOMIC) goes whole, inline or by page;
+//! a longer one goes in pieces of at most one page, and the
 //! count of what went comes back once a signal or O_NONBLOCK stops it
 //! after some bytes ([write]).
 
@@ -70,32 +70,33 @@ pub fn read_endpoint(transport: Transport, end: Endpoint, out: &mut [u8]) -> Res
     )
 }
 
-/// One message of a write: `bytes`, at most MAX_WRITE; the count that
-/// went.
+/// One write attempt. A waiting writer retains the page across takes.
 #[inline(never)]
 fn write_once(
     pipes: &rt::handle::Handle<rt::handle::Channel>,
     end: Endpoint,
     bytes: &[u8],
+    page: Option<&rt::handle::Handle<rt::handle::Memory>>,
 ) -> Result<usize, i32> {
     let mut start = Writer::new();
-    write_request(end, None, bytes, &mut start).map_err(|_| EIO)?;
+    write_request(end, None, bytes, page.is_some(), &mut start).map_err(|_| EIO)?;
     let mut result = [0; 4];
     let n = crate::long::run_nonblocking_start(
         pipes,
+        page,
         start.as_bytes(),
         |cancel, key, w| {
             if cancel {
                 cancel_request(Method::WriteCancel, key, end, w)
             } else {
-                write_request(end, Some(key), bytes, w)
+                write_request(end, Some(key), bytes, page.is_some(), w)
             }
         },
         &mut result,
         &refusal,
     )?;
     let written = proto_pipe::written(&result[..n]).map_err(|_| EIO)? as usize;
-    if written > bytes.len() {
+    if written == 0 || written > bytes.len().min(proto_pipe::ATOMIC) {
         return Err(EIO);
     }
     Ok(written)
@@ -122,8 +123,14 @@ pub fn write_endpoint(transport: Transport, end: Endpoint, bytes: &[u8]) -> Resu
     };
     let mut done = 0;
     while done < bytes.len() {
-        let piece = &bytes[done..bytes.len().min(done + limit)];
-        match write_once(&pipes, end, piece) {
+        let rest = &bytes[done..];
+        let attempt = if rest.len() > limit && !end.is_sock() && !end.is_event() {
+            crate::allocation::pipe_page(rest)
+                .and_then(|page| write_once(&pipes, end, rest, Some(&page)))
+        } else {
+            write_once(&pipes, end, &rest[..rest.len().min(limit)], None)
+        };
+        match attempt {
             Ok(n) => done += n,
             Err(_) if done > 0 => break,
             Err(errno) => return Err(errno),
@@ -208,16 +215,26 @@ fn write_request(
     end: Endpoint,
     key: Option<u64>,
     bytes: &[u8],
+    page: bool,
     w: &mut Writer,
 ) -> Result<(), Status> {
-    key.map_or(Method::WriteStart, |_| Method::WriteTake)
-        .header()
-        .write(w)?;
+    match (page, key.is_some()) {
+        (true, true) => Method::WritePageTake,
+        (true, false) => Method::WritePageStart,
+        (false, true) => Method::WriteTake,
+        (false, false) => Method::WriteStart,
+    }
+    .header()
+    .write(w)?;
     if let Some(key) = key {
         w.u64(key)?;
     }
     end.write(w)?;
-    w.bytes(bytes)
+    if page {
+        w.u32(bytes.len().min(proto_pipe::ATOMIC + 1) as u32)
+    } else {
+        w.bytes(bytes)
+    }
 }
 fn cancel_request(method: Method, key: u64, end: Endpoint, w: &mut Writer) -> Result<(), Status> {
     method.header().write(w)?;

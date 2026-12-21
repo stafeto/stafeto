@@ -530,7 +530,7 @@ impl Pipes {
             return Err(BROKEN);
         }
         let room = CAPACITY - usize::from(pipe.len);
-        let n = if bytes.len() <= ATOMIC {
+        let n = if bytes.len() <= ATOMIC && !cfg!(feature = "break-split-write") {
             if room >= bytes.len() { bytes.len() } else { 0 }
         } else {
             room.min(bytes.len())
@@ -1164,7 +1164,7 @@ mod tests {
             Ok(Some(1000))
         );
         assert_eq!(
-            p.write(&a, wr, &[1; 4000], &mut Wakes::default()),
+            p.write(&a, wr, &[1; ATOMIC + 1], &mut Wakes::default()),
             Ok(Some(3096))
         );
         assert_eq!(p.write(&a, wr, b"x", &mut Wakes::default()), Ok(None));
@@ -1175,8 +1175,40 @@ mod tests {
         assert_eq!(p.write(&a, wr, b"x", &mut Wakes::default()), Err(BROKEN));
     }
 
+    #[test]
+    fn pipe_storage_and_record_boundaries() {
+        let mut p = pipes();
+        let mut held = Held::default();
+        let mut wakes = Wakes::default();
+        let (rd, wr) = p.create(&mut held, 1, 1, NONBLOCK).unwrap();
+        let ring = core::mem::size_of_val(&p.rings[0]);
+        let metadata = core::mem::size_of_val(&p.pipes[0]);
+        std::println!("pipe bytes: {ring} ring + {metadata} metadata");
+        assert_eq!(ring, 4096);
+        for size in [1, 511, 512, 513, 4095, 4096, 4097] {
+            let record = vec![0xa5; size];
+            let fill = CAPACITY + 1 - size.min(CAPACITY);
+            assert_eq!(
+                p.write(&held, wr, &vec![7; fill], &mut wakes),
+                Ok(Some(fill))
+            );
+            let put = p.write(&held, wr, &record, &mut wakes);
+            let mut out = [0; CAPACITY];
+            if size <= 4096 {
+                assert_eq!(put, Err(AGAIN), "{size}");
+                assert_eq!(p.read(&held, rd, &mut out, &mut wakes), Ok(Some(fill)));
+                assert!(out[..fill].iter().all(|&v| v == 7));
+            } else {
+                assert_eq!(put, Ok(Some(CAPACITY - fill)));
+                assert_eq!(p.read(&held, rd, &mut out, &mut wakes), Ok(Some(CAPACITY)));
+                assert_eq!(out[0], 7);
+                assert!(out[fill..].iter().all(|&v| v == 0xa5));
+            }
+        }
+    }
+
     /// A write of ATOMIC bytes waits whole with ATOMIC - 1 free; one of
-    /// 600 goes in part.
+    /// ATOMIC + 1 goes in part.
     #[test]
     fn writes_up_to_atomic_go_whole() {
         let mut p = pipes();
@@ -1192,7 +1224,7 @@ mod tests {
             Ok(None)
         );
         assert_eq!(
-            p.write(&a, wr, &[3; 600], &mut Wakes::default()),
+            p.write(&a, wr, &[3; ATOMIC + 1], &mut Wakes::default()),
             Ok(Some(ATOMIC - 1))
         );
         let mut out = vec![0; CAPACITY];
@@ -1241,7 +1273,11 @@ mod tests {
             Err(AGAIN)
         );
         assert_eq!(
-            p.write(&a, wr, &[1; 600], &mut Wakes::default()),
+            p.write(&a, wr, &[1; ATOMIC], &mut Wakes::default()),
+            Err(AGAIN)
+        );
+        assert_eq!(
+            p.write(&a, wr, &[1; ATOMIC + 1], &mut Wakes::default()),
             Ok(Some(100))
         );
         assert_eq!(
