@@ -3179,6 +3179,18 @@ static int shares_role(void) {
     long online = sysconf(_SC_NPROCESSORS_ONLN);
     unsigned long mine = cpu_word();
     expect("the mask of the record", mine, online >= 2 ? 3ul : 1ul);
+    cpu_set_t reaper;
+    CPU_ZERO(&reaper);
+    expect("read the reaper mask", sched_getaffinity(1, sizeof reaper, &reaper), 0);
+    for (long i = 0; i < online; i++)
+        expect("reaper includes every online CPU", !!CPU_ISSET(i, &reaper), 1);
+    errno = 0;
+    expect("setting the reaper mask needs permission",
+           sched_setaffinity(1, sizeof reaper, &reaper) == -1 ? errno : 0, EPERM);
+    expect("the caller keeps its mask", cpu_word() == mine, 1);
+    errno = 0;
+    expect("a missing process still gives ESRCH",
+           sched_getaffinity(2, sizeof reaper, &reaper) == -1 ? errno : 0, ESRCH);
     errno = 0;
     pid = fork();
     if (pid == 0) _exit(mask_child(mine, online));
