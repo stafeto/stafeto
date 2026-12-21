@@ -30,7 +30,6 @@ struct cmsghdr.cmsg_len size | 8 | 4 | musl has a socklen_t and 4 bytes of paddi
 alignof struct cmsghdr | 8 | 4 | the size and the offsets are equal
 
 # Limits whose enforcement is the layer's.
-PIPE_BUF | 512 | 4096 | the pipe service writes 512 bytes whole; the header says 4096 only when the pipe does (#1112)
 MINSIGSTKSZ | 12288 | 6144 | the layer's delivery needs 12288 bytes (sigaltstack answers ENOMEM below), which sysconf(_SC_MINSIGSTKSZ) says
 SIGSTKSZ | 49152 | 12288 | a handler that starts a program needs about 36 KiB (os-test signal/sigaltstack-raise-exec faults on 12288); sysconf(_SC_SIGSTKSZ) says 49152
 SEM_VALUE_MAX | 32767 | 2147483647 | the semaphores of the pipe service count to 32767 in 16 bits
