@@ -420,6 +420,7 @@ pub(super) fn mem_commit(thread: NonNull<Thread>, a: &Args) {
             next: first as u32,
             end: (first + count) as u32,
             skipped: 0,
+            pending: 0,
         })
     });
     match started {
@@ -450,30 +451,43 @@ pub(super) fn commit_portions(thread: NonNull<Thread>, long: Long, entry: u64) {
         mut next,
         end,
         mut skipped,
+        mut pending,
     } = long
     else {
         unreachable!("the portions of a mem_commit hold its long call");
     };
     let Some((_, start)) = run_portions(thread, entry, || {
         let section = crate::obj::lock();
-        let placed = memory::commit_step(object, &mut next, end, &mut skipped);
+        // A portion takes the frame of one page, or shows the page that took
+        // its frame in one more of the payer's mappings: the descriptors come
+        // one mapping a portion, so that the section holds at most 3 frames
+        // and the tables of one mapping (3 more), whatever the payer maps.
+        let step = if pending != 0 {
+            let i = pending as usize - 1;
+            Some((i, memory::lazy_frame(object, i)))
+        } else {
+            memory::commit_step(object, &mut next, end, &mut skipped)
+        };
         // The page that took its frame gets its descriptor where the payer
         // maps it, so that the thread that locked it never enters the kernel
         // for it. A quota short for a table ends the call.
-        if let Some((i, frame)) = placed
-            && let Err(e) = process::map_placed(memory::payer(object), object, i, frame)
-        {
-            thread::end_long(thread);
-            process::refund(
-                memory::payer(object),
-                u64::from(end - next + skipped) * PAGE_SIZE,
-            );
-            // SAFETY: the reference the call took goes with its end.
-            unsafe { memory::release(object, cause(thread)) };
-            set_result(thread, Err(e));
-            return Ok(true);
+        if let Some((i, frame)) = step {
+            match process::map_placed(memory::payer(object), object, i, frame) {
+                Ok(more) => pending = if more { i as u32 + 1 } else { 0 },
+                Err(e) => {
+                    thread::end_long(thread);
+                    process::refund(
+                        memory::payer(object),
+                        u64::from(end - next + skipped) * PAGE_SIZE,
+                    );
+                    // SAFETY: the reference the call took goes with its end.
+                    unsafe { memory::release(object, cause(thread)) };
+                    set_result(thread, Err(e));
+                    return Ok(true);
+                }
+            }
         }
-        if next < end {
+        if next < end || pending != 0 {
             thread::update_long(
                 thread,
                 Long::Commit {
@@ -481,6 +495,7 @@ pub(super) fn commit_portions(thread: NonNull<Thread>, long: Long, entry: u64) {
                     next,
                     end,
                     skipped,
+                    pending,
                 },
             );
             drop(section);

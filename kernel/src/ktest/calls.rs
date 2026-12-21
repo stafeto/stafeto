@@ -8113,8 +8113,10 @@ fn frames_free(pa: u64, order: u8) {
 /// - lazy_touch: the fault of a thread at the first page of a lazy object of
 ///   1 024 pages in a mapping with no table: the section that takes the page,
 ///   the root and a leaf of its list and three tables (process::lazy_fault);
-/// - lazy_commit: mem_commit of one page of that object whose leaf is not
-///   there yet: the entry, and the portion that takes two frames;
+/// - lazy_commit: the longest entry of mem_commit of one page of that object
+///   whose leaf is not there yet, which the payer maps in four mappings with
+///   no table: the entry, the portion that takes two frames and shows the page
+///   in one mapping, and the three portions that show it in the others;
 /// - lazy_present: the bits of 64 pages (abi::PRESENT_PAGES_MAX), one look at
 ///   each, in a section;
 /// - lazy_release: the longest portion of cleanup of that object with a page
@@ -8170,10 +8172,38 @@ fn lazy_ticks(c: &Caller) -> Result<[u64; 4], &'static str> {
     let touched = touch(c, LAZY_VA);
     let lazy_touch = timer::now() - start;
     check(touched, "the touch of the measure did not resolve")?;
-    let start = timer::now();
-    let got = c.call(Call::MemCommit.number(), &[h.0, 600 * PAGE_SIZE, PAGE_SIZE]);
-    let lazy_commit = timer::now() - start;
-    check(got[0] == 0, "mem_commit of the measure failed")?;
+    // The worst portion of mem_commit: the page of a new leaf, shown in four
+    // mappings of the payer, each in a region with no table (a portion shows it
+    // in one of them, with its three tables), one portion a pass with an
+    // interrupt pending.
+    for k in 1..=3usize {
+        map_whole(c, own, h, 1024, k << 39, Access::ReadWrite)?;
+    }
+    let n = Call::MemCommit.number();
+    let mut lazy_commit = 0;
+    with_interrupt_pending(|| {
+        let start = timer::now();
+        let mut got = c.call(n, &[h.0, 600 * PAGE_SIZE, PAGE_SIZE]);
+        lazy_commit = timer::now() - start;
+        let mut portions = 1;
+        while thread::long(c.thread).is_some() {
+            let start = timer::now();
+            got = c.again(n);
+            lazy_commit = lazy_commit.max(timer::now() - start);
+            portions += 1;
+        }
+        check(
+            got[0] == 0 && portions >= 4,
+            "mem_commit of the measure failed",
+        )
+    })?;
+    for k in 1..=3usize {
+        check(
+            mapped(c.process, (k << 39) + 600 * PAGE),
+            "the page is not shown in a mapping of the measure",
+        )?;
+        unmap_whole(c, own, 1024, k << 39)?;
+    }
     let mut bits = [0u64; 1];
     let start = timer::now();
     let present = {

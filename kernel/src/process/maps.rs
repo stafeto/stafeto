@@ -662,19 +662,22 @@ pub fn lazy_fault(process: NonNull<Process>, va: u64) -> bool {
 /// descriptors as well as their frames. The mappings a long call works on are
 /// left to it (a mem_map maps the pages that have frames, a mem_protect's
 /// entry is taken as `lazy_fault` takes it). NO_MEMORY when the quota falls
-/// short for a table; the page keeps its frame and its charge. In a section
-/// under OBJ; at most `PLACED_MAPPINGS` mappings, each one page.
+/// short for a table; the page keeps its frame and its charge. Shows the page
+/// in one mapping, the first of those that lack it, and says whether more of
+/// them wait (the caller comes again in a section of its own, so that a
+/// section holds the tables of one mapping). In a section under OBJ; the walk
+/// of the table, at most `PLACED_MAPPINGS` found, one page mapped.
 pub fn map_placed(
     process: NonNull<Process>,
     m: NonNull<Memory>,
     i: usize,
     frame: u64,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     crate::obj::assert_held();
     // SAFETY: the caller holds the payer, which lives while a section is held
     // by a call of its thread; only the table is read.
     let Some(table) = (unsafe { table(process) }) else {
-        return Ok(());
+        return Ok(false);
     };
     let mut found = [None; PLACED_MAPPINGS];
     let mut n = 0;
@@ -685,14 +688,19 @@ pub fn map_placed(
             n += 1;
         }
     }
+    let mut mapped = false;
     for e in found.into_iter().flatten() {
         let at = e.start as usize + ((i - e.offset as usize) << kcore::PAGE_SHIFT);
         if e.access() == Access::None || super::translate(process, at).is_some() {
             continue;
         }
+        if mapped {
+            return Ok(true);
+        }
         super::map_page(process, at, frame, memory::attrs(m, e.access()))?;
+        mapped = true;
     }
-    Ok(())
+    Ok(false)
 }
 
 /// Mappings of one object `map_placed` shows a page in at most.

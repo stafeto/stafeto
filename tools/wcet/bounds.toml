@@ -1272,36 +1272,6 @@ bound = 8
 why = "the frames of one executable portion that the test hook (testpoint::code_mapped) looks up: EXEC_PORTION = 8; the kernel that ships has no such loop"
 
 [[loop]]
-function = "kernel::syscall::mem::commit_portions"
-at = "0x64"
-bound = 1
-why = "the portion loop of a long call (run_portions, cpu.rs:134): it polls for a pending interrupt between two portions (spec 7.7), so the longest path without a poll is one portion; the loops below are inside it"
-
-[[loop]]
-function = "kernel::syscall::mem::commit_portions"
-at = "0x7c"
-bound = 32
-why = "`memory::commit_step` (memory.rs:882, inlined): looks at most COMMIT_SCAN = 32 pages that have frames and stops after the first that has none"
-
-[[loop]]
-function = "kernel::syscall::mem::commit_portions"
-at = "0xf0"
-bound = 128
-why = "`process::map_placed` (inlined, maps.rs): the walk of the table of mappings for those that show the page, at most abi::MAX_MAPPINGS = 128 entries (the traces ran its header 128 times a portion)"
-
-[[loop]]
-function = "kernel::syscall::mem::commit_portions"
-at = "0x184"
-bound = 4
-why = "`process::map_placed` (inlined, maps.rs): the mappings found for the page, at most PLACED_MAPPINGS = 4"
-
-[[loop]]
-function = "kernel::syscall::mem::commit_portions"
-at = "0x18c"
-bound = 4
-why = "`process::map_placed` (inlined, maps.rs): the search of the array of found mappings for the first empty place, at most PLACED_MAPPINGS = 4"
-
-[[loop]]
 function = "<kernel::mm::aspace::AddressSpace>::unmap_present"
 at = "0x44"
 bound = 16
@@ -1312,3 +1282,45 @@ function = "<kernel::mm::aspace::AddressSpace>::unmap_present"
 at = "0x110"
 bound = 16
 why = "the TLB entries of those pages (kcore::asid, tlb::forget_range): PORTION = 16"
+
+[[loop]]
+function = "kernel::syscall::mem::commit_portions"
+at = "0x60"
+bound = 1
+why = "the portion loop of a long call (run_portions, cpu.rs:134): it polls for a pending interrupt between two portions (spec 7.7), so the longest path without a poll is one portion; the loops below are inside it"
+
+[[loop]]
+function = "kernel::syscall::mem::commit_portions"
+at = "0xb8"
+bound = 128
+why = "`process::map_placed` (inlined, maps.rs): the walk of the table of mappings for those that show the page, at most abi::MAX_MAPPINGS = 128 entries (the traces ran its header 128 times a portion)"
+
+[[loop]]
+function = "kernel::syscall::mem::commit_portions"
+at = "0x14c"
+bound = 4
+why = "`process::map_placed` (inlined, maps.rs): the mappings found for the page, at most PLACED_MAPPINGS = 4; a portion maps one of them"
+
+[[loop]]
+function = "kernel::syscall::mem::commit_portions"
+at = "0x550"
+bound = 4
+why = "`process::map_placed` (inlined, maps.rs): the mappings found for the page, at most PLACED_MAPPINGS = 4; a portion maps one of them"
+
+[[loop]]
+function = "kernel::syscall::mem::commit_portions"
+at = "0x154"
+bound = 4
+why = "`process::map_placed` (inlined, maps.rs): the search of the array of found mappings, at most PLACED_MAPPINGS = 4"
+
+[[loop]]
+function = "kernel::syscall::mem::commit_portions"
+at = "0x558"
+bound = 4
+why = "`process::map_placed` (inlined, maps.rs): the search of the array of found mappings, at most PLACED_MAPPINGS = 4"
+
+[[loop]]
+function = "kernel::syscall::mem::commit_portions"
+at = "0x208"
+bound = 32
+why = "`memory::commit_step` (memory.rs, inlined): looks at most COMMIT_SCAN = 32 pages that have frames and stops after the first that has none"

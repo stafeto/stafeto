@@ -197,6 +197,9 @@ pub enum Long {
         next: u32,
         end: u32,
         skipped: u32,
+        /// The page, plus 1, that took its frame and is shown in one mapping
+        /// per portion: 0 when none waits for another mapping.
+        pending: u32,
     },
 }
 
@@ -1002,6 +1005,7 @@ pub unsafe fn drop_long(t: NonNull<Thread>, cause: u8) {
             next,
             end,
             skipped,
+            ..
         }) => {
             // SAFETY: the call held the object's reference, which goes with
             // the charge of the pages it did not reach and of those that
