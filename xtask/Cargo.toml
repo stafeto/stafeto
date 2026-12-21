@@ -63,6 +63,9 @@ pkgfmt = { path = "../lib/pkgfmt", features = ["write"] }
 proto-pkg = { path = "../proto/pkg", features = ["alloc"] }
 proto-loader = { path = "../proto/loader" }
 proto-net = { path = "../proto/net" }
+proto-pipe = { path = "../proto/pipe" }
+posix-fd = { path = "../lib/posix-fd" }
+posix-path = { path = "../lib/posix-path" }
 # The host reference of the probe of OpenWF Composition (wfc.rs).
 wfc-ref = { path = "../tools/wfc-ref" }
 rtc = { path = "../lib/rtc" }
@@ -72,6 +75,5 @@ virtio-pci = { path = "../lib/virtio-pci" }
 
 [dev-dependencies]
 entries = { path = "../lib/entries" }
-posix-fd = { path = "../lib/posix-fd" }
 posix-types = { path = "../lib/posix-types" }
 proto-comp = { path = "../proto/comp" }

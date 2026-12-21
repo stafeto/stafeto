@@ -209,7 +209,7 @@ pub struct DirEntry {
 /// the table; the others lie in pages of `HOLDS_MAX` entries that the layer maps
 /// when a number asks for one (`posix_fd::Table`). The RAM service separately
 /// bounds open descriptions.
-pub const OPEN_MAX: usize = 1024;
+pub const OPEN_MAX: usize = posix_fd::OPEN_MAX;
 /// The operations of a process in flight at once, and the descriptors that
 /// lie in the table itself.
 pub const HOLDS_MAX: usize = 64;

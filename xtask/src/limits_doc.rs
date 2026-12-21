@@ -276,10 +276,7 @@ mod tests {
                     "Sockets of the network service",
                     netd::places::SOCKETS_MAX as u64,
                 ),
-                (
-                    "Descriptors of one process",
-                    source_const("lib/posix-fs/src/lib.rs", "OPEN_MAX"),
-                ),
+                ("Descriptors of one process", posix_fd::OPEN_MAX as u64),
                 (
                     "Clones of one root in the network service",
                     source_const(netd, "ROOT_CLONES"),
@@ -291,10 +288,7 @@ mod tests {
             ],
         );
         // The descriptors of a process and of a session of the network service are one number.
-        assert_eq!(
-            source_const(netd, "OPEN_MAX"),
-            source_const("lib/posix-fs/src/lib.rs", "OPEN_MAX")
-        );
+        assert_eq!(source_const(netd, "OPEN_MAX"), posix_fd::OPEN_MAX as u64);
     }
 
     #[test]

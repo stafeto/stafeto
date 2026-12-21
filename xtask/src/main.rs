@@ -115,6 +115,7 @@ mod layer_tamper;
 mod layer_time;
 mod levels_doc;
 mod levels_dump;
+mod limits;
 mod limits_doc;
 mod linux_guest;
 mod local_relibc;
@@ -3057,6 +3058,7 @@ commands:
             compares the versions of nginx and OpenSSL, the fingerprint of
             `nginx -T` and the SHA-256 of /www, and fetches every file
   posix-net instances  run one worker on each CPU of two, homed on the instance of its CPU
+  posix-net boundaries        check ABI limits on the host and in the guest
   posix-net [steps] [MACHINE] run `posix-net` in the guest: the limit of 1 024
             descriptors, 1 000 sockets, a fork and an exec with many
             descriptors, epoll, poll and select over many descriptors; with
