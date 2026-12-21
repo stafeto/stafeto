@@ -864,7 +864,7 @@ fn on_steps(run: &mut qemu::Run, fake: &Fake) -> Result<(), String> {
     ));
     let ps = capture(
         run,
-        "for p in /proc/[0-9]*; do tr '\\000' ' ' < $p/cmdline; echo; done",
+        "for p in /proc/[0-9]*; do echo \"pid $p\"; tr '\\000' ' ' < $p/cmdline; echo; done",
         "p1",
         STEP_WITHIN,
     )?;
