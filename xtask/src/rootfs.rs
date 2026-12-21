@@ -2964,6 +2964,15 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             files.push(file("/bin/fast-echo", 0o755, ROOT, "fast-echo"));
             files
         }
+        "boot-wgd-probe.img" | "boot-wgd-restart.img" => vec![of(
+            "/etc/netd.conf",
+            0o644,
+            ROOT,
+            Source::Bytes(
+                "netd.conf",
+                b"address 10.0.2.15/24\ngateway 10.0.2.2\nswitch 1\n",
+            ),
+        )],
         "boot-net-probe-static.img" | "boot-net-probe-its-static.img" => vec![of(
             "/etc/netd.conf",
             0o644,

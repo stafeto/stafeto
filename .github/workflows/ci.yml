@@ -85,6 +85,11 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install
 
+      # The offline relibc dependency check walks every target, including
+      # dependencies absent from the host and bare-metal builds.
+      - name: Fetch locked workspace dependencies for all targets
+        run: cargo fetch --locked
+
       # The tier: a pull request is the short tier (a draft: host only, the label `full-ci`: every
       # group); a merge batch and the merge queue run every group and narrow the breaks only; every
       # other event (the nightly run, a release branch) is full. A change that cannot be read (a

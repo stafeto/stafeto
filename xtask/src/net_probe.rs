@@ -56,6 +56,57 @@ const ENTROPY: ImageProgram = (
 const PROBE_STACK_SIZE: u32 = 128 * 1024;
 const RAM: ImageProgram = ("ramfs", "ramfs", crate::RAMFS_STACK_SIZE, &[]);
 
+/// Public test fixtures confined to the loopback probe.
+pub fn vpn_fixture() -> [u8; 111] {
+    let mut f = [0; 111];
+    f[..4].copy_from_slice(b"WGD1");
+    f[4..36].fill(2);
+    f[36..41].copy_from_slice(&[10, 0, 2, 0, 24]);
+    f[41..43].copy_from_slice(&1420u16.to_be_bytes());
+    f[43..75].copy_from_slice(&[
+        164, 224, 146, 146, 182, 81, 194, 120, 185, 119, 44, 86, 159, 95, 169, 187, 19, 217, 6,
+        180, 106, 182, 140, 157, 249, 220, 43, 68, 9, 248, 162, 9,
+    ]);
+    f[75..79].copy_from_slice(&[192, 0, 2, 1]);
+    f
+}
+
+pub fn wgd(args: &[String]) -> Result<(), String> {
+    let restart = match args {
+        [] => false,
+        [a] if a == "restart" => true,
+        _ => return Err("usage: cargo xtask wgd-probe [restart]".into()),
+    };
+    const VPN: [ImageProgram; 6] = [
+        ("init", "init", INIT_STACK_SIZE, &["table-vpn"]),
+        RAM,
+        RNG,
+        ENTROPY,
+        ("netd", "netd", NETD_STACK_SIZE, &[]),
+        ("wgd", "wgd", 512 * 1024, &[]),
+    ];
+    const RESTART: [ImageProgram; 6] = {
+        let mut programs = VPN;
+        programs[0].3 = &["vpn-public"];
+        programs[5].3 = &["restart-probe"];
+        programs
+    };
+    let kernel = build(Variant::Normal)?;
+    let name = if restart {
+        "boot-wgd-restart.img"
+    } else {
+        "boot-wgd-probe.img"
+    };
+    let image = build_boot_image(name, if restart { &RESTART } else { &VPN }, BOOT_PROFILE)?;
+    crate::run_cmd(
+        std::process::Command::new("python3")
+            .arg(crate::root().join("tools/wgd-probe.py"))
+            .args(restart.then_some("restart"))
+            .args(qemu::args(&qemu::VIRT, &kernel.image, Some(&image)))
+            .args(qemu::HEADLESS),
+    )
+}
+
 /// The probe's image: the RAM files (which hold `/etc`), the entropy device
 /// and service, the network service with PING and CRASH, the client.
 pub const PROGRAMS: [ImageProgram; 6] = [
