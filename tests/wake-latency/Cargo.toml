@@ -1,0 +1,24 @@
+[package]
+name = "wake-latency"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "Periodic wake-up latency under a hostile load, with the records on the console (stafeto#997)"
+
+[[bin]]
+name = "wake-latency"
+test = false
+bench = false
+
+[features]
+# The check on QEMU (`cargo xtask wake-latency`): phases of a second or two.
+check = []
+# A break for the check: the measuring thread runs below the load, so no phase ends.
+break-low-measure = ["check"]
+
+[dependencies]
+abi = { path = "../../lib/abi" }
+rt = { path = "../../lib/rt" }
+pcfold = { path = "../../lib/pcfold" }
