@@ -2940,7 +2940,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             files.push(file("/bin/fast-echo", 0o755, ROOT, "fast-echo"));
             files
         }
-        "boot-wgd-probe.img" => vec![of(
+        "boot-wgd-probe.img" | "boot-wgd-restart.img" => vec![of(
             "/etc/netd.conf",
             0o644,
             ROOT,

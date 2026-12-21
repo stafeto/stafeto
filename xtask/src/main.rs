@@ -2971,7 +2971,7 @@ commands:
   input-probe [--hvf] run the probe of the input service in QEMU: keys sent
             by the monitor reach the focus, the owner of the screen has it,
             and the service's steps under -icount; with --hvf under HVF
-  wgd-probe          Linux WireGuard peer and a QEMU VPN guest on an isolated link
+  wgd-probe [restart] Linux WireGuard peer and a QEMU VPN guest on an isolated link
   net-probe zc-pad   delayed completions at TX wrap on one CPU
   net-probe [steps] [MACHINE] run the probe of the network service in QEMU on
             the user network (MACHINE is tcg or hvf): the address by DHCP and
@@ -3693,7 +3693,7 @@ fn main() {
             Some(_) => Err("gpu-probe [--hvf | refuse]".to_owned()),
         },
         Some("net") => net::run(&args[1..]),
-        Some("wgd-probe") => net_probe::wgd(),
+        Some("wgd-probe") => net_probe::wgd(&args[1..]),
         Some("net-probe") => net_probe::command(&args[1..]),
         Some("net-curl") => net_curl::command(&args[1..]),
         Some("otel-live") => otel_live::command(&args[1..]),
@@ -5748,6 +5748,8 @@ fn write_elf_image(
     let vpn_fixture = net_probe::vpn_fixture();
     if name == "boot-wgd-probe.img" {
         list.push(("wgd.conf", &vpn_fixture));
+    } else if name == "boot-wgd-restart.img" {
+        list.push(("wgd.conf", b"VPC 10.0.2.0/24\nPeer a4e09292b651c278b9772c569f5fa9bb13d906b46ab68c9df9dc2b4409f8a209 192.0.2.1\n"));
     }
     let first = list.len() as u32;
     for (file, bytes) in elf_names.iter().zip(&elf_bytes) {

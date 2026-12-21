@@ -114,13 +114,31 @@ broken ring, release the whole session and let init restart the service.
 
 ### Ownership and admission
 
-The VPN image supplies `wgd.conf` outside the RAM file tree. Init copies
+The binary probe image supplies `wgd.conf` outside the RAM file tree. Init copies
 1 to 4092 bytes into a fresh page with a little-endian length prefix.
 `wgd` receives MAP_READ and TRANSFER, verifies that write access fails,
 validates the snapshot against the attached interface before joining the
 port, then unmaps and closes it. It cannot connect to `ramfs`. The boot
 image still contains the original bytes. Services holding the complete
 image remain inside the trust boundary for key provisioning.
+
+The `vpn-public` init build and `boot-peers` responder use a separate
+format. The restart probe supplies public configuration in the boot image.
+Init retains four pages until reboot, closes the original writable handle
+and maps a read-only view into each new instance. The four-byte length
+travels in the service startup arguments, leaving all 16 KiB for data.
+Both init and the responder require the kernel to deny write access.
+The responder unmaps the snapshot after parsing it. Each start draws a
+fresh private key and prints the generation and public key at startup
+and every hour. Update the server public key on every client after a
+restart or reboot. No client READY message is required.
+
+`cargo xtask wgd-probe restart` runs the public configuration path on an
+isolated link. A probe-only build kills the first instance five seconds
+after a handshake response. The host checks init's kill report, a single
+snapshot, successive generations and distinct keys. A Linux peer configured
+with each announced key must receive UDP, TCP and ICMP replies. This test
+uses a local public file and makes no metadata requests.
 
 The binary file starts with `WGD1`, a 32-byte private key, four IPv4 network
 bytes, a prefix length and a big-endian inner MTU (576 to 1420). Append

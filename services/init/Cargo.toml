@@ -229,6 +229,7 @@ net-its = []
 net-rc = []
 table-net-probe = []
 table-vpn = []
+vpn-public = ["table-vpn"]
 # The shell with the network service and the live OpenTelemetry exporter `traced` (xtask otel-live).
 table-net-traced = []
 live-ring = ["table-net-traced", "trace", "dep:trace"]

@@ -12,6 +12,7 @@ bench = false
 
 [features]
 boot-peers = []
+restart-probe = ["boot-peers"]
 
 [[bin]]
 name = "wgd"

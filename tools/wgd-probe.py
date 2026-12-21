@@ -7,6 +7,7 @@
 import base64
 import ipaddress
 import os
+import re
 import select
 import socket
 import struct
@@ -22,7 +23,7 @@ MAC = bytes.fromhex("525400123456")
 ROUTER = bytes.fromhex("020000000002")
 
 
-def linux():
+def linux(public):
     """Exchange only encrypted UDP payloads with the outside via pipes."""
     def run(*args, data=None):
         subprocess.run(args, input=data, check=True)
@@ -33,7 +34,7 @@ def linux():
     run("ip", "link", "add", "wg0", "type", "wireguard")
     run("ip", "address", "add", "192.0.2.1/32", "dev", "wg0")
     run("wg", "set", "wg0", "private-key", "/dev/stdin", "listen-port", "51820",
-        "peer", "zo060cy2M+x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk=",
+        "peer", public,
         "allowed-ips", "203.0.113.1/32", "endpoint", "127.0.0.1:51821",
         data=base64.b64encode(bytes([1])*32)+b"\n")
     run("ip", "link", "set", "wg0", "up")
@@ -128,6 +129,7 @@ def tcp_reply(segment):
 
 
 def probe():
+    restart = sys.argv[1:2] == ["restart"]
     image = subprocess.check_output(["docker", "build", "-q", "-"], input=(
         b"FROM alpine:3.22\nRUN apk add --no-cache wireguard-tools iproute2 python3\n"
     )).decode().strip()
@@ -137,32 +139,71 @@ def probe():
         reserve.bind(("127.0.0.1", 0))
         guest = reserve.getsockname()
     link.connect(guest)
-    command = ["qemu-system-aarch64", *sys.argv[1:], "-smp", "2", "-netdev",
+    command = ["qemu-system-aarch64", *sys.argv[2 if restart else 1:], "-smp", "2", "-netdev",
                f"socket,id=n0,udp=127.0.0.1:{link.getsockname()[1]},localaddr=127.0.0.1:{guest[1]}",
                "-device", "virtio-net-device,netdev=n0,bus=virtio-mmio-bus.7,mac=52:54:00:12:34:56"]
-    vm = subprocess.Popen(command, stdin=subprocess.DEVNULL)
+    vm = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, bufsize=0)
     peer = None
+    public = None if restart else "zo060cy2M+x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk="
+    retained = completed = announced = 0
+    initiated = answered = 0
+    killed = gateway = False
+    pending = b""
     try:
         deadline = time.monotonic() + 60
         echoed = False
         while time.monotonic() < deadline and vm.poll() is None:
-            for fd in select.select([link] + ([peer.stdout] if peer else []), [], [], 1)[0]:
+            # The Ethernet socket can become readable before the UART pipe.
+            if gateway and public and not peer and (not restart or announced == completed + 1):
+                print(f"Linux: configuring peer for generation {completed + 1}", flush=True)
+                peer = subprocess.Popen(["docker", "run", "--rm", "-i", "--network", "none",
+                    "--cap-add", "NET_ADMIN", "-v", f"{os.path.abspath(__file__)}:/probe.py:ro",
+                    image, "python3", "/probe.py", "peer", public], stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE, bufsize=0)
+            for fd in select.select([link, vm.stdout] + ([peer.stdout] if peer else []), [], [], 1)[0]:
+                if fd == vm.stdout:
+                    chunk = fd.read(4096)
+                    sys.stdout.buffer.write(chunk)
+                    sys.stdout.buffer.flush()
+                    pending += chunk
+                    while b"\n" in pending:
+                        message, pending = pending.split(b"\n", 1)
+                        retained += int(b"init: retained public VPN snapshot" in message)
+                        killed |= b"init: wgd ended: killed" in message
+                        if b"probe survived kill" in message or b"stopped at probe kill" in message:
+                            raise RuntimeError("process kill failed")
+                        match = re.search(rb"wgd: generation (\d+) public key ([A-Za-z0-9+/]{43}=)", message)
+                        if match and restart:
+                            new = match[2].decode()
+                            announced = int(match[1])
+                            if announced != completed + 1 or new == public or retained != 1:
+                                raise RuntimeError("wrong generation, repeated key or snapshot")
+                            public = new
+                    continue
                 if fd != link:
                     line = fd.readline().strip()
                     if line == b"ok" and echoed:
-                        print("wgd: Linux received translated UDP, TCP and ICMP echo replies")
-                        return
+                        print("wgd: Linux received translated UDP, TCP and ICMP echo replies", flush=True)
+                        completed += 1
+                        if not restart or completed == 2:
+                            if restart and (not killed or retained != 1):
+                                raise RuntimeError("missing kill or retained snapshot")
+                            return
+                        peer.stdin.close()
+                        peer.wait(timeout=10)
+                        peer = None
+                        echoed = gateway = False
+                        continue
                     if not line:
                         raise RuntimeError("Linux peer ended")
-                    link.send(udp(CLIENT, 51820, 51820, bytes.fromhex(line.decode())))
+                    packet = bytes.fromhex(line.decode())
+                    initiated += int(packet[0] == 1)
+                    link.send(udp(CLIENT, 51820, 51820, packet))
                     continue
                 frame = link.recv(4096)
                 if frame[12:14] == b"\x08\x06" and frame[38:42] == GATEWAY:
                     link.send(MAC + ROUTER + frame[12:20] + b"\0\2" + ROUTER + GATEWAY + MAC + SERVER)
-                    if peer is None:
-                        peer = subprocess.Popen(["docker", "run", "--rm", "-i", "--network", "none",
-                            "--cap-add", "NET_ADMIN", "-v", f"{os.path.abspath(__file__)}:/probe.py:ro",
-                            image, "python3", "/probe.py", "peer"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                    gateway = True
                     continue
                 if frame[12:14] != b"\x08\x00" or frame[23] not in (1, 6, 17):
                     continue
@@ -184,16 +225,18 @@ def probe():
                     if reply:
                         link.send(reply)
                 elif ip[16:20] == CLIENT and sport == dport == 51820:
+                    answered += int(segment[8] == 2)
                     if segment[8] not in (2, 3, 4):
                         raise RuntimeError("unexpected responder output")
-                    peer.stdin.write(segment[8:].hex().encode()+b"\n")
-                    peer.stdin.flush()
+                    if peer:
+                        peer.stdin.write(segment[8:].hex().encode()+b"\n")
+                        peer.stdin.flush()
                 elif ip[16:20] == REMOTE and dport == 9000 and sport >= 49152:
                     link.send(udp(REMOTE, 9000, sport, segment[8:][::-1]))
                     echoed = True
                 else:
                     raise RuntimeError(f"unexpected destination {ipaddress.ip_address(ip[16:20])}")
-        raise RuntimeError("VPN exchange incomplete")
+        raise RuntimeError(f"VPN exchange incomplete: {completed=} {announced=} {initiated=} {answered=} {echoed=}")
     finally:
         vm.terminate()
         vm.wait(timeout=10)
@@ -204,7 +247,7 @@ def probe():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["peer"]:
-        linux()
+    if sys.argv[1:2] == ["peer"]:
+        linux(sys.argv[2])
     else:
         probe()

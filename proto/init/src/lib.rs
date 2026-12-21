@@ -324,6 +324,33 @@ pub const VPN_SERIAL_MAX: u64 = (1 << 28) - 1;
 pub const VPN_CONFIG: &str = "wgd.conf";
 pub const VPN_PAGE: usize = 4096;
 
+/// Public peer data uses the entire mapping. ServiceArgs.own carries its length.
+pub const VPN_PUBLIC: usize = 4 * VPN_PAGE;
+pub const VPN_ADDRESS: usize = 0x11_0000_0000;
+
+pub fn public_snapshot(out: &mut [u8; VPN_PUBLIC], data: &[u8]) -> Result<[u8; 4], Status> {
+    if data.is_empty() || data.len() > VPN_PUBLIC {
+        return Err(Status::BadSize);
+    }
+    out[..data.len()].copy_from_slice(data);
+    out[data.len()..].fill(0);
+    Ok((data.len() as u32).to_le_bytes())
+}
+
+#[test]
+fn public_length_is_outside_the_four_pages() {
+    let mut out = [0; VPN_PUBLIC];
+    let bytes = [0x53; 16385];
+    for n in [16384, 16383, 1] {
+        let length = public_snapshot(&mut out, &bytes[..n]).unwrap();
+        assert_eq!(u32::from_le_bytes(length) as usize, n);
+        assert_eq!(&out[..n], &bytes[..n]);
+        assert!(out[n..].iter().all(|&v| v == 0));
+    }
+    assert!(public_snapshot(&mut out, &bytes).is_err());
+    assert!(public_snapshot(&mut out, &[]).is_err());
+}
+
 pub fn vpn_snapshot(page: &mut [u8; VPN_PAGE], file: &[u8]) -> Result<(), Status> {
     page.fill(0);
     if file.is_empty() || file.len() > VPN_PAGE - 4 {

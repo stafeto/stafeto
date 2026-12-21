@@ -557,7 +557,7 @@ impl Init {
                 others += quota::need_pages(record.quota, &program);
             } else {
                 others += quota::need_with_dma(record.quota, &program, record.dma)
-                    + u64::from(record.name == table::net::WGD.name);
+                    + crate::worker::vpn_pages(record);
             }
         }
         let pool = quota::pool_pages(
@@ -1184,8 +1184,7 @@ impl Init {
         let record = &table::table()[place];
         let quota = self.quota_of(place);
         let need = self.programs[place].map_or(u64::MAX, |p| {
-            quota::need_with_dma(quota, &p, record.dma)
-                + u64::from(record.name == table::net::WGD.name)
+            quota::need_with_dma(quota, &p, record.dma) + crate::worker::vpn_pages(record)
         });
         let memory = sys::process_memory(&self.own);
         let free = memory.map_or(0, |m| m.quota.saturating_sub(m.used) / PAGE);

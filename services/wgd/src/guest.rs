@@ -14,7 +14,7 @@ use zeroize::Zeroizing;
 rt::entry!(main);
 
 const RING: usize = 0x10_0000_0000;
-const CONFIG: usize = 0x11_0000_0000;
+const CONFIG: usize = proto_init::VPN_ADDRESS;
 const L: sw::Layout = sw::Layout {
     rx_slots: 256,
     tx_slots: 64,
@@ -46,6 +46,13 @@ fn run() -> Result<()> {
     let shake = start
         .take::<Budget>("shake")
         .map_err(|_| "handshake budget")?;
+    #[cfg(feature = "boot-peers")]
+    let (generation, length) = {
+        let args = proto_init::ServiceArgs::read(start.args()).map_err(|_| "startup args")?;
+        let n = u32::from_le_bytes(args.own.try_into().map_err(|_| "snapshot length")?) as usize;
+        (u64::from(args.instance) + 1, n)
+    };
+    #[cfg(not(feature = "boot-peers"))]
     let snapshot = start
         .take::<Memory>(proto_init::VPN_CONFIG)
         .map_err(|_| "snapshot")?;
@@ -72,10 +79,11 @@ fn run() -> Result<()> {
         return Err("interface");
     }
     #[cfg(feature = "boot-peers")]
-    const SNAPSHOT: usize = 5 * 4096;
+    const SNAPSHOT: usize = proto_init::VPN_PUBLIC;
     #[cfg(not(feature = "boot-peers"))]
     const SNAPSHOT: usize = proto_init::VPN_PAGE;
     let size = SNAPSHOT as u64;
+    #[cfg(not(feature = "boot-peers"))]
     sys::mem_map(&start.process, &snapshot, 0, size, CONFIG, Access::Read)
         .map_err(|_| "map snapshot")?;
     // SAFETY: the page has no live borrowers. The kernel must reject write access.
@@ -99,8 +107,7 @@ fn run() -> Result<()> {
     .ok_or("configuration")?;
     #[cfg(feature = "boot-peers")]
     let mut tunnel = {
-        let n = u32::from_le_bytes(page[..4].try_into().unwrap()) as usize;
-        let file = page[4..].get(..n).ok_or("configuration")?;
+        let file = page.get(..length).ok_or("snapshot length")?;
         let tunnel = Tunnel::from_boot(
             file,
             &private,
@@ -115,6 +122,7 @@ fn run() -> Result<()> {
     };
     // SAFETY: Tunnel owns its state and holds no references into the page.
     unsafe { sys::mem_unmap(&start.process, CONFIG, size) }.map_err(|_| "unmap snapshot")?;
+    #[cfg(not(feature = "boot-peers"))]
     drop(snapshot);
     drop(seed);
     let mut ring = Ring {
@@ -135,6 +143,8 @@ fn run() -> Result<()> {
     rt::println!("wgd: ready");
     #[cfg(feature = "boot-peers")]
     let mut announce = 0;
+    #[cfg(feature = "restart-probe")]
+    let mut kill_at = u64::MAX;
     let mut input = [0; 1514];
     let mut output = [0; 1514];
     let mut arp_at = 0;
@@ -143,8 +153,17 @@ fn run() -> Result<()> {
         let now = rt::time::ticks_to_ns(rt::time::now());
         #[cfg(feature = "boot-peers")]
         if now >= announce {
-            rt::println!("wgd: public key {}", wgd::public_text(&tunnel.public_key()));
+            rt::println!(
+                "wgd: generation {generation} public key {}",
+                wgd::public_text(&tunnel.public_key())
+            );
             announce = now.saturating_add(3_600_000_000_000);
+        }
+        #[cfg(feature = "restart-probe")]
+        if now >= kill_at {
+            rt::println!("wgd: probe kill generation 1");
+            sys::process_kill(&start.process).map_err(|_| "probe kill")?;
+            return Err("probe survived kill");
         }
         if now >= arp_at {
             let mut arp = [0u8; 42];
@@ -203,6 +222,10 @@ fn run() -> Result<()> {
                 .map_err(|_| "restore priority")?;
         }
         if let Some(n) = send {
+            #[cfg(feature = "restart-probe")]
+            if handshake && generation == 1 && kill_at == u64::MAX {
+                kill_at = now + 5_000_000_000;
+            }
             ring.transmit(&output[..n])?;
         }
     }
