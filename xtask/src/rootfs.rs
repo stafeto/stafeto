@@ -2282,6 +2282,7 @@ pub const IMAGES: &[&str] = &[
     "boot-net-probe-static.img",
     "boot-net-rc.img",
     "boot-cwrelay.img",
+    "boot-cwrelay-early.img",
     "boot-net-probe-its.img",
     "boot-net-probe-its-static.img",
     "boot-net-its.img",
@@ -2623,7 +2624,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         // The probe of the CloudWatch reporter: the shell with the network and the boot script
         // as `net-ec2-key` has them, the root certificates with the probe CA (the fake endpoints
         // have a certificate it signed), and the routes the program built for the test takes.
-        "boot-cwrelay.img" => {
+        "boot-cwrelay.img" | "boot-cwrelay-early.img" => {
             let mut files = net_files(name);
             files.extend(rc_files());
             for f in files.iter_mut().filter(|f| f.path == "/etc/rc.d/dropbear") {
@@ -4275,7 +4276,8 @@ mod tests {
                 "boot-net.img" => crate::net::programs(),
                 "boot-ssh-probe.img" => crate::net_ssh::programs(),
                 "boot-net-rc.img" => crate::net_ec2_key::programs(),
-                "boot-cwrelay.img" => crate::cwrelay_guest::programs(),
+                "boot-cwrelay.img" => crate::cwrelay_guest::programs(false),
+                "boot-cwrelay-early.img" => crate::cwrelay_guest::programs(true),
                 "boot-aws.img" => crate::aws_programs(),
                 "boot-aws-qemu.img" => crate::aws_qemu_programs(),
                 "boot-net-vz.img" => crate::net::vz_programs(false),

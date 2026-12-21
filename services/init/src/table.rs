@@ -583,11 +583,13 @@ impl Budget {
         }
     }
 
-    /// Whether the budget takes a share of its CPU from the levels below it: a thread whose
-    /// `low` is its own level (`cwrelay`) keeps its level when the budget is spent, so the budget
-    /// only accounts and the share check leaves it out.
+    /// Whether the budget takes a share of its CPU from the levels below it. A record at level 1
+    /// (`cwrelay`) has no level below it: its budget accounts and demotes it from a level a
+    /// request lent it to 1, and the share check leaves it out. At any other level a budget
+    /// whose `low` is the record's level would never demote and would take what it likes, so the
+    /// table check refuses it (`check_budgets`).
     pub const fn takes_share(&self, priority: u8) -> bool {
-        self.low < priority
+        priority != 1
     }
 
     /// The share of its CPU the budget takes, in parts per million, rounded up.
@@ -1345,6 +1347,8 @@ fn check_budgets(table: &[Record]) -> Result<(), TableError<'static>> {
                 && b.t_ns >= abi::MIN_PERIOD_NS
                 && b.t_ns <= abi::MAX_PERIOD_NS
                 && (1..=r.priority).contains(&b.low)
+                // Only a record at level 1 may have a budget that never demotes it.
+                && (b.low < r.priority || r.priority == 1)
                 && usize::from(b.cpu) < ppm.len();
             if !fine {
                 return Err(TableError::Budget {
@@ -5922,6 +5926,48 @@ mod tests {
         // The longest T passes.
         static LONGEST: [Budget; 1] = [budget("longest", 0, 100_000, abi::MAX_PERIOD_NS)];
         assert!(check_one(budgeted("svc", &LONGEST)).is_ok());
+    }
+
+    /// A budget whose `low` is the record's own level never demotes the thread: only a record at
+    /// level 1, which has no level below it, may have one, and its budget takes no share. At any
+    /// other level the table is refused, whether the budget is small or not.
+    #[test]
+    fn a_budget_that_never_demotes_is_refused_above_level_1_and_takes_no_share_at_level_1() {
+        static SAME: [Budget; 1] = [Budget {
+            low: 40,
+            ..budget("same", 0, 10_000, 1_000_000)
+        }];
+        assert_eq!(
+            check_one(budgeted("svc", &SAME)),
+            Err(TableError::Budget {
+                record: "svc",
+                name: "same"
+            })
+        );
+        // One below the level passes.
+        static BELOW: [Budget; 1] = [Budget {
+            low: 39,
+            ..budget("below", 0, 10_000, 1_000_000)
+        }];
+        assert!(check_one(budgeted("svc", &BELOW)).is_ok());
+        // At level 1, `low` 1 passes, and even 90 % of CPU 0 takes no share.
+        static FLOOR: [Budget; 1] = [budget("floor", 0, 900_000, 1_000_000)];
+        let floor = Record {
+            budgets: &FLOOR,
+            ..service("floor", 1, 2)
+        };
+        assert!(check_one(floor).is_ok());
+        assert!(!FLOOR[0].takes_share(1));
+        assert!(FLOOR[0].takes_share(2));
+        // A record at level 2 with the same budget is over the share.
+        let two = Record {
+            budgets: &FLOOR,
+            ..service("two", 2, 3)
+        };
+        assert!(matches!(
+            check_one(two),
+            Err(TableError::BudgetShare { .. })
+        ));
     }
 
     #[test]

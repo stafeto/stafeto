@@ -1894,6 +1894,11 @@ impl Init {
     ) {
         let now = now();
         let record = &table::table()[place];
+        // `cwrelay` is never restarted: whatever ended it, nothing holds the receiving end of the
+        // channel of spans any more, and `traced` must see the channel close.
+        if record.name == "cwrelay" && verdict.is_none() {
+            crate::relay::release_receiver();
+        }
         let entry = &mut self.entries[place];
         // Its READY goes with the instance, and its own record stands at its
         // gate again for the next start; the records that wait for it and

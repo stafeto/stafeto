@@ -42,9 +42,9 @@ DIR = Path(".")
 BATCH = b"\x0a\x12relay-probe-span-1"
 
 
-def setting(name, default=None):
+def setting(name, default=None, binary=False):
     try:
-        return (DIR / name).read_text()
+        return (DIR / name).read_bytes() if binary else (DIR / name).read_text()
     except OSError:
         return default
 
@@ -98,10 +98,10 @@ class Metadata(Base):
                   "meta-data/iam/security-credentials/": "example",
                   "meta-data/iam/security-credentials/example": json.dumps(doc)}
         if name == "user-data":
-            body = setting("user-data")
+            body = setting("user-data", None, binary=True)
             code = 404 if body is None else 200
             log(f"imds GET {self.path} -> {code}")
-            return self.reply(code, (body or "").encode())
+            return self.reply(code, body or b"")
         if name.startswith("meta-data/iam/") and (DIR / "norole").exists():
             log(f"imds GET {self.path} -> 404 (no role)")
             return self.reply(404)

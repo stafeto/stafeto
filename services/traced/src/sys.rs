@@ -370,6 +370,19 @@ impl Caller for ChannelCaller {
     }
 }
 
+/// The helper thread, for the interrupt of a call that does not return.
+static HELPER: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Interrupts the call of the helper: the send returns INTERRUPTED and the wire counts the answer
+/// as none (the sender tries again).
+fn interrupt_helper() {
+    let raw = HELPER.load(core::sync::atomic::Ordering::Acquire);
+    if raw != 0 {
+        let thread = Handle::<rt::handle::Thread>::borrowed(rt::abi::Handle(raw));
+        let _ = sys::thread_interrupt(&thread);
+    }
+}
+
 struct Helper {
     shared: Arc<Shared>,
     caller: ChannelCaller,
@@ -378,6 +391,9 @@ struct Helper {
 extern "C" fn helper(arg: *mut c_void) -> *mut c_void {
     // SAFETY: `arg` is the box `start_relay` leaked for this thread alone.
     let mut own = unsafe { Box::from_raw(arg.cast::<Helper>()) };
+    if let Ok(me) = sys::self_thread_shared() {
+        HELPER.store(me.into_raw().0, core::sync::atomic::Ordering::Release);
+    }
     loop {
         if !own.shared.serve_once(&mut own.caller) {
             pause_ms(2);
@@ -416,7 +432,11 @@ pub fn start_relay(channel: Handle<Channel>) -> Option<RelayOut> {
         drop(unsafe { Box::from_raw(arg) });
         return None;
     }
-    Some(RelayWire::new(shared, put_batch as fn(&[u8])))
+    Some(RelayWire::new(
+        shared,
+        put_batch as fn(&[u8]),
+        interrupt_helper,
+    ))
 }
 
 /// The wire of the exporter: the TCP connection to a collector, or the channel to `cwrelay`.

@@ -39,12 +39,12 @@ const _: () = assert!(SERVICE_ARGS_FIXED + OWN_ARGS_MAX <= rt::startup::ARGS_MAX
 // xtask), and `Init::new` holds the structure twice (the one it builds and
 // the one it returns): the limit keeps 2 x size well below the stack, so that
 // the frames of the handlers, the start of the services and the stop of the
-// system have room. `Init` measures 24 500 bytes (the handles of the eight
+// system have room. `Init` measured 24 500 bytes with 16 records (the handles of the eight
 // DMA objects of each record's instance, table::MAX_DMA, for the network
 // service with two devices, and the ten names of each giver, since the
 // network service on EC2 holds `llq` and `msi` as well, are most of it, and
 // the state of the stop of the system, shutdown::Stop in an Option, about 40
-// bytes): 2 x 24 500 is 48 KiB of the 64, and the limit of 25 KiB allows 50. The table of the
+// bytes): 2 x 24 500 was 48 KiB of the 64. The table of the
 // layered image on EC2 has 17 records with `cwrelay` (the 17th record adds about 1.5 KiB), so the
 // stack is 80 KiB and the limit 28 KiB, which allows 56 and leaves 24 KiB for the frames.
 const _: () = assert!(core::mem::size_of::<serve::Init>() <= 28 * 1024);

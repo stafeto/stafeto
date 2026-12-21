@@ -39,6 +39,9 @@ use crate::{
 
 /// The image of the probe.
 pub const IMAGE: &str = "boot-cwrelay.img";
+/// The image whose init refuses to start `cwrelay` (the buffer is mapped for writing, feature
+/// `break-relay-write`): the program fails early and never takes the channel.
+pub const EARLY_IMAGE: &str = "boot-cwrelay-early.img";
 
 /// Where the metadata service is, and the address the three endpoints are reached at.
 const IMDS: &str = "169.254.169.254";
@@ -66,20 +69,27 @@ const STEP_WITHIN: Duration = Duration::from_secs(150);
 /// The programs of the image: those of the shell with the network service with init's table
 /// `table-net-relay` and the launcher that runs `/etc/rc`, the reporter built with the routes
 /// of the test, and the stand-in.
-pub fn programs() -> &'static [ImageProgram] {
-    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
-    LIST.get_or_init(|| {
-        let mut programs = net::programs().to_vec();
-        programs[0].3 = &["table-net-relay", "net-rc"];
-        programs.push((
-            "cwrelay",
-            "cwrelay",
-            crate::CWRELAY_STACK_SIZE,
-            &["test-routes"],
-        ));
-        programs.push(("relay-probe", "relay-probe", 64 * 1024, &[]));
-        programs
-    })
+pub fn programs(early: bool) -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<[Vec<ImageProgram>; 2]> = std::sync::OnceLock::new();
+    let lists = LIST.get_or_init(|| {
+        [false, true].map(|early| {
+            let mut programs = net::programs().to_vec();
+            programs[0].3 = if early {
+                &["table-net-relay", "net-rc", "break-relay-write"]
+            } else {
+                &["table-net-relay", "net-rc"]
+            };
+            programs.push((
+                "cwrelay",
+                "cwrelay",
+                crate::CWRELAY_STACK_SIZE,
+                &["test-routes"],
+            ));
+            programs.push(("relay-probe", "relay-probe", 64 * 1024, &[]));
+            programs
+        })
+    });
+    &lists[usize::from(early)]
 }
 
 // ---- the fakes on the host ------------------------------------------------------
@@ -93,7 +103,7 @@ struct Fake {
 }
 
 impl Fake {
-    fn start(name: &str, user_data: Option<&str>) -> Result<Fake, String> {
+    fn start(name: &str, user_data: Option<&[u8]>) -> Result<Fake, String> {
         let ca = crate::probe_ca::ensure(false)?;
         let dir = crate::target_dir().join(format!("net-cwrelay-{name}"));
         let _ = std::fs::remove_dir_all(&dir);
@@ -276,9 +286,12 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
     relibc()?;
     crate::probe_ca::ensure(false)?;
     let kernel = build(Variant::Normal)?;
-    let image = build_boot_image(IMAGE, programs(), BOOT_PROFILE)?;
+    let image = build_boot_image(IMAGE, programs(false), BOOT_PROFILE)?;
+    let early = build_boot_image(EARLY_IMAGE, programs(true), BOOT_PROFILE)?;
     let started = Instant::now();
     off(machine, &kernel.image, &kernel.elf, &image)?;
+    binary(machine, &kernel.image, &kernel.elf, &image)?;
+    early_failure(machine, &kernel.image, &kernel.elf, &early)?;
     on(machine, &kernel.image, &kernel.elf, &image)?;
     println!(
         "net-cwrelay passed in {:.0} s on {}",
@@ -382,14 +395,91 @@ fn off(
     finish(run, elf, &fake, result, "off")
 }
 
-/// Boot 2: the block, the three kinds, the secrets, the dead endpoint.
+/// Boot 2: user data that exists and has no block, a gzip body with zero bytes (as cloud-init
+/// sends): a definite answer at once, one request for it and none again, nothing else leaves.
+fn binary(
+    machine: &'static qemu::Machine,
+    kernel: &Path,
+    elf: &Path,
+    image: &Path,
+) -> Result<(), String> {
+    let fake = Fake::start(
+        "binary",
+        Some(b"\x1f\x8b\x08\x00binary user data\x00\x01\x02"),
+    )?;
+    let mut run = boot(machine, kernel, image, &fake)?;
+    let result = (|| -> Result<(), String> {
+        run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
+        // The 120 s the program waits for a metadata service that does not answer are far past.
+        run.expect_seen("cwrelay: no opt-in block, off", Duration::from_secs(60))?;
+        std::thread::sleep(Duration::from_secs(6));
+        let asked = fake.lines("GET /latest/user-data").len();
+        if asked != 1
+            || fake
+                .log()
+                .iter()
+                .any(|l| l.starts_with("tls") || l.contains("iam"))
+        {
+            return Err(format!("user data with a zero byte: {:?}", fake.log()));
+        }
+        println!(
+            "net-cwrelay: user data with zero bytes and no block: off at once, asked for once ok"
+        );
+        Ok(())
+    })();
+    finish(run, elf, &fake, result, "binary")
+}
+
+/// Boot 3: init cannot start `cwrelay` (the buffer is writable): the channel closes at once, the
+/// stand-in finds it closed and the system goes on.
+fn early_failure(
+    machine: &'static qemu::Machine,
+    kernel: &Path,
+    elf: &Path,
+    image: &Path,
+) -> Result<(), String> {
+    let fake = Fake::start("early", Some(USER_DATA_ON.as_bytes()))?;
+    let mut run = boot(machine, kernel, image, &fake)?;
+    let result = (|| -> Result<(), String> {
+        run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
+        run.expect_seen(
+            "init: the buffer of cwrelay is writable; the program does not start",
+            BOOT_WITHIN,
+        )?;
+        run.expect_seen("relay-probe: the channel is closed", STEP_WITHIN)?;
+        if run.lines().iter().any(|l| l.contains("cwrelay: starting")) {
+            return Err("the program started".into());
+        }
+        run.expect_seen(
+            "fast: no nginx-fast in this image, 8080 stays off",
+            STEP_WITHIN,
+        )?;
+        run.expect("# ", DIALOG_STEP)?;
+        run.send("S=ok")?;
+        run.expect("# ", DIALOG_STEP)?;
+        let ok = capture(&mut run, "echo alive-$S", "e1", DIALOG_STEP)?;
+        if ok != ["alive-ok"] {
+            return Err(format!("the shell after the failure: {ok:?}"));
+        }
+        if !fake.log().iter().all(|l| !l.starts_with("tls")) {
+            return Err("a request reached an endpoint".into());
+        }
+        println!(
+            "net-cwrelay: the program fails to start: the channel closes, the stand-in goes on, the shell answers ok"
+        );
+        Ok(())
+    })();
+    finish(run, elf, &fake, result, "early")
+}
+
+/// Boot 4: the block, the three kinds, the secrets, the dead endpoint.
 fn on(
     machine: &'static qemu::Machine,
     kernel: &Path,
     elf: &Path,
     image: &Path,
 ) -> Result<(), String> {
-    let fake = Fake::start("on", Some(USER_DATA_ON))?;
+    let fake = Fake::start("on", Some(USER_DATA_ON.as_bytes()))?;
     let mut run = boot(machine, kernel, image, &fake)?;
     let result = on_steps(&mut run, &fake);
     finish(run, elf, &fake, result, "on")
@@ -638,7 +728,7 @@ mod tests {
 
     #[test]
     fn the_image_is_the_net_image_with_the_reporter_built_for_the_test_and_the_stand_in() {
-        let list = programs();
+        let list = programs(false);
         assert_eq!(list[0].3, &["table-net-relay", "net-rc"]);
         let relay = list.iter().find(|p| p.0 == "cwrelay").unwrap();
         assert_eq!(relay.3, &["test-routes"]);

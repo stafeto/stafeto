@@ -109,6 +109,11 @@ static long request(struct relay *r, CURL **handle, const char *url,
             r->retry_after = delay > 300 ? 300 : (long)delay;
     }
 done:
+    /* libcurl frees its copies of the key and the secret without wiping them; let it drop them now. */
+    if (sign && c) {
+        curl_easy_setopt(c, CURLOPT_USERNAME, NULL);
+        curl_easy_setopt(c, CURLOPT_PASSWORD, NULL);
+    }
     curl_easy_reset(c);
     curl_slist_free_all(route);
     return status;
@@ -132,7 +137,7 @@ static long metadata(struct relay *r, const char *path)
     clear_headers(headers);
     if (code == 401)
         r->renew = 0;
-    return memchr(r->body, 0, r->used) ? 0 : code;
+    return code;
 }
 
 static int text(struct relay *r, char *out, size_t cap)
@@ -196,6 +201,10 @@ enum outcome load_config(struct relay *r, time_t now, int stamps, unsigned *bad_
             r->used += (size_t)got;
         }
     }
+    /* User data that holds a zero byte (gzip or a MIME archive) is no script and has no block: a
+     * definite answer, never a reason to ask again. */
+    if (memchr(r->body, 0, r->used))
+        goto done;
     *bad_line = configure(&r->config, r->body, r->used, user_data);
     if (!stamps)
         r->config.spans[0] = 0;
@@ -236,7 +245,7 @@ enum outcome prepare(struct relay *r, time_t now)
     if (get(r, path, now) != 200)
         goto done;
     wipe(&r->role, sizeof r->role);
-    if (!credentials(&r->role, r->body) || r->role.expires <= now + 900) {
+    if (memchr(r->body, 0, r->used) || !credentials(&r->role, r->body) || r->role.expires <= now + 900) {
         wipe(&r->role, sizeof r->role);
         goto done;
     }

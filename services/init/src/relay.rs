@@ -102,3 +102,13 @@ pub fn give(record: &Record, process: &Handle<Process>, giver: &mut Giver) -> Re
     }
     Ok(())
 }
+
+/// Drops init's handle with RECEIVE when the record `cwrelay` ended or did not start without
+/// taking it (a refused buffer, an error before its start data, a broken record): no program
+/// holds the end any more, so the sends of `traced` fail with PEER_CLOSED at once. A no-op once
+/// the program has taken its copy.
+pub fn release_receiver() {
+    // SAFETY: see `Cell`.
+    let o = unsafe { &mut *OBJECTS.0.get() };
+    o.receiver = None;
+}

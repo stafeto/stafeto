@@ -25,6 +25,11 @@ const IDLE: u8 = 0;
 const PENDING: u8 = 1;
 const DONE: u8 = 2;
 const CLOSED: u8 = 3;
+/// The requests in a row that find the call of an earlier request still pending after which the
+/// wire interrupts the helper's call: the deadline of the call is the link's answer deadline
+/// (`link::RELAY_READ_MS`) and one retry of it, so a relay that holds a request for good
+/// (stuck, or its receiving end held by no one) ends the wait in about half a minute.
+pub const STUCK_AFTER: u32 = 2;
 
 /// What the wire and its helper thread share.
 #[derive(Debug, Default)]
@@ -98,11 +103,14 @@ pub struct RelayWire<P: FnMut(&[u8])> {
     sent: usize,
     next: u32,
     asked: u32,
+    /// Called once when a call outlives `STUCK_AFTER` requests: it interrupts the helper's call.
+    interrupt: fn(),
+    stuck: u32,
     pub counts: Counts,
 }
 
 impl<P: FnMut(&[u8])> RelayWire<P> {
-    pub fn new(shared: Arc<Shared>, put: P) -> RelayWire<P> {
+    pub fn new(shared: Arc<Shared>, put: P, interrupt: fn()) -> RelayWire<P> {
         RelayWire {
             shared,
             put,
@@ -111,6 +119,8 @@ impl<P: FnMut(&[u8])> RelayWire<P> {
             sent: 0,
             next: 1,
             asked: 0,
+            interrupt,
+            stuck: 0,
             counts: Counts::default(),
         }
     }
@@ -166,9 +176,14 @@ impl<P: FnMut(&[u8])> Wire for RelayWire<P> {
                 // The call of a request the link gave up on has not returned: no second batch in
                 // the buffer before its answer.
                 self.counts.busy += 1;
+                self.stuck += 1;
+                if self.stuck == STUCK_AFTER {
+                    (self.interrupt)();
+                }
                 Err(WireError::Failed)
             }
             _ => {
+                self.stuck = 0;
                 self.shared.state.store(IDLE, Ordering::Release);
                 self.request.clear();
                 self.answer.clear();
@@ -262,7 +277,11 @@ mod tests {
     fn a_batch_is_put_in_the_buffer_called_and_answered_in_http() {
         let shared = Shared::new();
         let kept = RefCell::new(Vec::new());
-        let mut wire = RelayWire::new(shared.clone(), |b: &[u8]| *kept.borrow_mut() = b.to_vec());
+        let mut wire = RelayWire::new(
+            shared.clone(),
+            |b: &[u8]| *kept.borrow_mut() = b.to_vec(),
+            || {},
+        );
         let mut caller = Fixed(vec![Ok((0, relay::SENT))]);
         wire.open().unwrap();
         assert!(wire.connected().unwrap());
@@ -291,7 +310,7 @@ mod tests {
             (99, "HTTP/1.1 503 Service Unavailable"),
         ] {
             let shared = Shared::new();
-            let mut wire = RelayWire::new(shared.clone(), |_: &[u8]| {});
+            let mut wire = RelayWire::new(shared.clone(), |_: &[u8]| {}, || {});
             wire.open().unwrap();
             wire.write(&request(b"x")).unwrap();
             shared.serve_once(&mut Fixed(vec![Ok((0, outcome))]));
@@ -303,7 +322,7 @@ mod tests {
     #[test]
     fn a_batch_over_the_buffer_or_of_no_bytes_is_not_called() {
         let shared = Shared::new();
-        let mut wire = RelayWire::new(shared.clone(), |_: &[u8]| panic!("put"));
+        let mut wire = RelayWire::new(shared.clone(), |_: &[u8]| panic!("put"), || {});
         for body in [alloc::vec![0u8; relay::BATCH_MAX + 1], Vec::new()] {
             wire.open().unwrap();
             wire.write(&request(&body)).unwrap();
@@ -312,9 +331,11 @@ mod tests {
         }
         assert_eq!(wire.counts.too_big, 2);
         // The longest batch goes.
-        let mut wire = RelayWire::new(shared.clone(), |b: &[u8]| {
-            assert_eq!(b.len(), relay::BATCH_MAX)
-        });
+        let mut wire = RelayWire::new(
+            shared.clone(),
+            |b: &[u8]| assert_eq!(b.len(), relay::BATCH_MAX),
+            || {},
+        );
         wire.open().unwrap();
         wire.write(&request(&alloc::vec![7u8; relay::BATCH_MAX]))
             .unwrap();
@@ -324,7 +345,7 @@ mod tests {
     #[test]
     fn a_reply_with_the_number_of_another_batch_is_dropped_and_counted() {
         let shared = Shared::new();
-        let mut wire = RelayWire::new(shared.clone(), |_: &[u8]| {});
+        let mut wire = RelayWire::new(shared.clone(), |_: &[u8]| {}, || {});
         wire.open().unwrap();
         wire.write(&request(b"x")).unwrap();
         shared.serve_once(&mut Fixed(vec![Ok((77, relay::SENT))]));
@@ -335,7 +356,7 @@ mod tests {
     #[test]
     fn a_call_that_outlives_the_link_keeps_the_wire_closed_to_a_second_batch() {
         let shared = Shared::new();
-        let mut wire = RelayWire::new(shared.clone(), |_: &[u8]| {});
+        let mut wire = RelayWire::new(shared.clone(), |_: &[u8]| {}, || {});
         wire.open().unwrap();
         wire.write(&request(b"x")).unwrap();
         // The link gives up and closes; the call has not returned.
@@ -349,10 +370,36 @@ mod tests {
         assert_eq!(wire.read(&mut [0; 8]), Err(WireError::WouldBlock));
     }
 
+    static INTERRUPTS: AtomicU32 = AtomicU32::new(0);
+
+    #[test]
+    fn a_call_that_stays_pending_is_interrupted_once_and_the_wire_goes_on() {
+        let shared = Shared::new();
+        let mut wire = RelayWire::new(
+            shared.clone(),
+            |_: &[u8]| {},
+            || {
+                INTERRUPTS.fetch_add(1, Ordering::Relaxed);
+            },
+        );
+        wire.open().unwrap();
+        wire.write(&request(b"x")).unwrap();
+        wire.close();
+        for _ in 0..STUCK_AFTER + 3 {
+            assert_eq!(wire.open(), Err(WireError::Failed));
+        }
+        assert_eq!(INTERRUPTS.load(Ordering::Relaxed), 1);
+        // The interrupted call returns with a number that is no batch's: the wire is free again.
+        shared.serve_once(&mut Fixed(vec![Ok((9, relay::RETRY))]));
+        wire.open().unwrap();
+        wire.write(&request(b"y")).unwrap();
+        assert_eq!(shared.state.load(Ordering::Acquire), PENDING);
+    }
+
     #[test]
     fn a_closed_channel_fails_every_request() {
         let shared = Shared::new();
-        let mut wire = RelayWire::new(shared.clone(), |_: &[u8]| {});
+        let mut wire = RelayWire::new(shared.clone(), |_: &[u8]| {}, || {});
         wire.open().unwrap();
         wire.write(&request(b"x")).unwrap();
         shared.serve_once(&mut Fixed(vec![Err(Closed)]));
@@ -364,7 +411,7 @@ mod tests {
     #[test]
     fn the_numbers_count_up_from_one_and_skip_zero() {
         let shared = Shared::new();
-        let mut wire = RelayWire::new(shared.clone(), |_: &[u8]| {});
+        let mut wire = RelayWire::new(shared.clone(), |_: &[u8]| {}, || {});
         wire.next = u32::MAX;
         for want in [u32::MAX, 1, 2] {
             wire.open().unwrap();

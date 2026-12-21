@@ -522,9 +522,10 @@ pub const TRACED: Row = row(
 );
 /// The CloudWatch reporter (#1012, services/cwrelay), a POSIX program that init starts at each boot
 /// and that ends at once unless the user data opts in: level 1, the lowest a thread has, under a
-/// provisional budget of 20 ms of each second on CPU 0 whose `low` is 1 as well, so the budget only
-/// accounts (decision 0091): nothing it does can delay a thread above it, and a batch of spans
-/// from `traced` lends it the level of the sender (at most the ceiling). The ceiling is one above
+/// provisional budget of 20 ms of each second on CPU 0 whose `low` is 1 as well (decision 0091):
+/// at its own level the budget only accounts, and when a batch of spans from `traced` lends it the
+/// level of the sender (at most the ceiling) the budget demotes it to 1 once spent, so it can delay
+/// no thread above level 2 and a thread at level 2 for no more than the budget. The ceiling is one above
 /// the level: the layer's lock holders of the process sit above its main thread. The budget and
 /// the 8 MiB of its memory quota stand until the handshake CPU and the peak memory are measured on
 /// AWS.
