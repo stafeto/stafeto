@@ -160,6 +160,19 @@ fn checks(
     within: Duration,
     only: Option<String>,
 ) -> Result<(), String> {
+    if only.as_deref() == Some("boundaries") {
+        for (i, (name, limit)) in crate::limits::GUEST.into_iter().enumerate() {
+            if i > 0 {
+                run.expect("# ", DIALOG_STEP)?;
+            }
+            run.send(&format!("posix-net boundary {name} {limit}"))?;
+            let line = run.expect_line("boundary result", |l| text_of(l).is_some(), within)?;
+            if text_of(&line) != Some(&format!("{name} {limit} ok")) {
+                return Err(format!("boundary {name} {limit}: {line}"));
+            }
+        }
+        return Ok(());
+    }
     // The check `instances` runs alone, in a process that has made no socket (it is no member
     // of the list of the full run).
     let wanted: Vec<&str> = if only.as_deref() == Some(SOLO) {
@@ -212,6 +225,10 @@ fn checks(
 
 /// `cargo xtask posix-net [steps] [MACHINE]`.
 pub fn command(args: &[String]) -> Result<(), String> {
+    if args == ["boundaries"] {
+        crate::limits::host()?;
+        return probe_only(&qemu::VIRT, false, Some("boundaries".into()));
+    }
     if args.first().map(String::as_str) == Some(SOLO) {
         return instances_smp();
     }
@@ -351,6 +368,14 @@ fn probe_run(
             worst.2,
             net_probe::STEP_MAX
         );
+    }
+    if only.as_deref() == Some("boundaries") {
+        println!(
+            "posix-net boundaries: {} guest limits passed on {}",
+            crate::limits::GUEST.len(),
+            machine.name
+        );
+        return Ok(());
     }
     let took = |name: &str| {
         took_ms(&output.lines, name).map_or("no time".to_owned(), |ms| format!("{ms} ms"))

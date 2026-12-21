@@ -115,6 +115,7 @@ mod layer_tamper;
 mod layer_time;
 mod levels_doc;
 mod levels_dump;
+mod limits;
 mod limits_doc;
 mod linux_guest;
 mod local_relibc;
@@ -193,6 +194,7 @@ mod untag;
 mod users;
 mod vi_dialog;
 mod vz;
+mod wake_latency;
 mod wcet;
 mod wfc;
 mod wfd;
@@ -1312,6 +1314,13 @@ pub(crate) fn jumbo_requested() -> bool {
     std::env::var("STAFETO_JUMBO").as_deref() == Ok("1")
 }
 
+/// Whether the image of EC2 is the one of the wake-up latency measurement (`cargo xtask aws image
+/// --wake`): the program `wake-latency` replaces the power button's service, and init has no report
+/// of the CPU time.
+pub(crate) fn wake_requested() -> bool {
+    std::env::var("STAFETO_WAKE").as_deref() == Ok("1")
+}
+
 /// Whether the image of EC2 is the one of the profile of the program counter (`cargo xtask aws
 /// image --profile`): the kernel with the sampler, the capture program replacing the power
 /// button's service, and the report of the CPU time (`cost_requested`) with the serial of each
@@ -1346,6 +1355,7 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
             "init",
             INIT_STACK_SIZE,
             match (layered, cost_requested(), profile_requested()) {
+                (true, _, _) if wake_requested() => &["table-aws", "layered-root", "wake-latency"],
                 (true, _, _) if timeline => {
                     &["table-aws", "layered-root", "pc-capture", "timeline"]
                 }
@@ -1412,6 +1422,9 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
                     &["timeline"]
                 };
             programs.push(("pc-capture", "pc-capture", SVC_STACK_SIZE, capture));
+        } else if wake_requested() {
+            // The record of init's table is named `pc-capture` and runs the program of this name.
+            programs.push(("pc-capture", "wake-latency", SVC_STACK_SIZE, &[]));
         } else if profile_requested() {
             programs.push(("pc-capture", "pc-capture", SVC_STACK_SIZE, &[]));
         } else {
@@ -1477,6 +1490,8 @@ fn aws_layered_check() -> Result<(), String> {
 fn release_programs_check(programs: &[ImageProgram]) -> Result<(), String> {
     if programs.iter().any(|(_, pkg, _, features)| {
         *pkg == "pc-capture"
+            || *pkg == "wake-latency"
+            || features.contains(&"wake-latency")
             || features.contains(&"timeline")
             || features.contains(&"timeline-tail")
             || features.contains(&"pc-capture")
@@ -2861,6 +2876,7 @@ commands:
   profile LOG --elf NAME=PATH|--image-dir DIR [--process SERIAL=NAME] [--console FILE] [--unnamed NAME] [--top N] the flat profile (function, samples, percent) of a capture of the sampler of the program counter (LOG is the pcp lines of a console or the record of the capture program)
   trace-timeline  QEMU deadline capture, Perfetto conversion and early-cut control
   trace-tail      QEMU paced request capture with a forced long switch pass
+  wake-latency [--break] the wake-up latency program (aws bench --latency) on QEMU: two short phases, the records must read back with the counts adding up and the load running in the hostile phase only; with --break the measuring thread runs below the load and the check must fail
   pc-capture   the capture program of the profile (aws bench --profile) on QEMU: the record of the fold goes out on the console in the framing aws bench reads and must read back with the hot function on top
   pc-profile   the sampler of the program counter (kernel feature stamps-pc) on QEMU: a program spins in two functions, and the profile must put the hot one on top
   pc-breaks    the same probe and the host tests on a sampler with a wrong address, a fixed period and a catch-up burst: each must fail
@@ -3057,6 +3073,7 @@ commands:
             compares the versions of nginx and OpenSSL, the fingerprint of
             `nginx -T` and the SHA-256 of /www, and fetches every file
   posix-net instances  run one worker on each CPU of two, homed on the instance of its CPU
+  posix-net boundaries        check ABI limits on the host and in the guest
   posix-net [steps] [MACHINE] run `posix-net` in the guest: the limit of 1 024
             descriptors, 1 000 sockets, a fork and an exec with many
             descriptors, epoll, poll and select over many descriptors; with
@@ -3585,6 +3602,7 @@ fn main() {
         Some("tty") => tty_probe(false),
         Some("console-lines") => console_lines::probe(),
         Some("profile") => pc_profile::profile(&args[1..]),
+        Some("wake-latency") => wake_latency::check(&args[1..]),
         Some("pc-profile") => pc_profile::probe(),
         Some("pc-capture") => pc_profile::capture(),
         Some("trace-timeline") => pc_profile::timeline(),
@@ -17392,6 +17410,8 @@ fn ci_lints() -> Result<(), String> {
         "pc-probe",
         "--package",
         "pc-capture",
+        "--package",
+        "wake-latency",
         "--package",
         "entropy",
         "--package",

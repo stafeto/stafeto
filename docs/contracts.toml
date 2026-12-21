@@ -1,23 +1,26 @@
 # One activation per server period. Fields: execution ns (or "budget"),
-# deadline ns (or "none"), external release jitter ns, provenance.
+# deadline ns (or "none"), external release jitter ns, burst ns, provenance.
+# Burst is the most demand that arrives in any window of one period (sliding, not
+# aligned to the periods) as four or more separate activations (the replenishment
+# queue holds four), 0 for one activation per period. See "Bursts and the full replenishment queue" in docs/levels.md.
 # The level table gives allowances. Spending all of one is a demand assumption.
 # The switch measurement of 171 us includes preemption; see docs/levels.md.
-uart = ["budget", "none", "0", "levels.md: console driver"]
-tty = ["budget", "none", "0", "levels.md: terminal"]
-ramfs = ["budget", "none", "0", "levels.md: RAM file service"]
-pipe = ["budget", "none", "0", "levels.md: Loans and budgets; overruns observed"]
-nvme = ["budget", "none", "0", "levels.md: disk driver"]
-netd_switch = ["400000", "1000000", "0", "levels.md: The bound of an overload, within budget"]
-netd_stack0 = ["budget", "none", "0", "levels.md: network stack CPU 0"]
-netd_stack1 = ["budget", "none", "0", "levels.md: network stack CPU 1"]
-netd_switch_frame = ["budget", "1000000", "0", "levels.md: frame probe switch"]
-netd_stack0_frame = ["budget", "none", "0", "levels.md: frame stack CPU 0"]
-netd_stack1_frame = ["budget", "none", "0", "levels.md: frame stack CPU 1"]
-datafs = ["budget", "none", "0", "levels.md: Loans and budgets; overruns observed"]
-datafs_worker = ["budget", "none", "0", "levels.md: data file worker"]
-layerd = ["budget", "none", "0", "levels.md: layer loop"]
-layerd_worker = ["budget", "none", "0", "levels.md: layer worker"]
-layerd_hasher = ["budget", "none", "0", "levels.md: layer hasher"]
-layerd_data = ["budget", "none", "0", "levels.md: layer data thread"]
-layerd_changes = ["budget", "none", "0", "levels.md: layer change thread"]
-traced = ["budget", "none", "0", "levels.md: live OpenTelemetry export, 1% of CPU 0 at level 2"]
+uart = ["budget", "none", "0", "0", "levels.md: console driver"]
+tty = ["budget", "none", "0", "0", "levels.md: terminal"]
+ramfs = ["budget", "none", "0", "0", "levels.md: RAM file service"]
+pipe = ["budget", "none", "0", "0", "levels.md: Loans and budgets; overruns observed"]
+nvme = ["budget", "none", "0", "0", "levels.md: disk driver"]
+netd_switch = ["400000", "1000000", "0", "273000", "levels.md: The bound of an overload, within budget; D holds only in windows within C, burst from #969 (AWS 2026-12-18): 273 us per aligned ms, a lower bound of the sliding maximum; mean 220 to 273 us per ms at the nginx-fast ceiling"]
+netd_stack0 = ["budget", "none", "0", "0", "levels.md: network stack CPU 0"]
+netd_stack1 = ["budget", "none", "0", "0", "levels.md: network stack CPU 1"]
+netd_switch_frame = ["budget", "1000000", "0", "0", "levels.md: frame probe switch"]
+netd_stack0_frame = ["budget", "none", "0", "0", "levels.md: frame stack CPU 0"]
+netd_stack1_frame = ["budget", "none", "0", "0", "levels.md: frame stack CPU 1"]
+datafs = ["budget", "none", "0", "0", "levels.md: Loans and budgets; overruns observed"]
+datafs_worker = ["budget", "none", "0", "0", "levels.md: data file worker"]
+layerd = ["budget", "none", "0", "0", "levels.md: layer loop"]
+layerd_worker = ["budget", "none", "0", "0", "levels.md: layer worker"]
+layerd_hasher = ["budget", "none", "0", "0", "levels.md: layer hasher"]
+layerd_data = ["budget", "none", "0", "0", "levels.md: layer data thread"]
+layerd_changes = ["budget", "none", "0", "0", "levels.md: layer change thread"]
+traced = ["budget", "none", "0", "0", "levels.md: live OpenTelemetry export, 1% of CPU 0 at level 2"]

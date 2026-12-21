@@ -51,6 +51,7 @@
 #include <string.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/uio.h>
@@ -4107,8 +4108,142 @@ static const struct {
 
 extern int stafeto_fast_probe_crash(void);
 
+/* xtask takes each limit from the ABI or the service that owns it. */
+static void fill_boundary(int stream, int limit, int n)
+{
+	int f[2];
+	if (stream)
+		REQUIRE(socketpair(AF_UNIX, SOCK_STREAM, 0, f) == 0);
+	else
+		REQUIRE(pipe(f) == 0);
+	nonblock(f[0]);
+	nonblock(f[1]);
+	char data[256];
+	memset(data, 'x', sizeof data);
+	int used = 0;
+	while (used < n) {
+		int left = n - used;
+		if (left > (int)sizeof data)
+			left = sizeof data;
+		ssize_t sent = write(f[1], data, left);
+		if (used == limit) {
+			REQUIRE(sent == -1 && errno == EAGAIN);
+			break;
+		}
+		REQUIRE(sent > 0 && sent <= left);
+		used += sent;
+	}
+	REQUIRE(used == (n > limit ? limit : n));
+	while (used > 0) {
+		ssize_t got = read(f[0], data, sizeof data);
+		REQUIRE(got > 0 && got <= used);
+		for (ssize_t j = 0; j < got; j++)
+			REQUIRE(data[j] == 'x');
+		used -= got;
+	}
+	REQUIRE(read(f[0], data, 1) == -1 && errno == EAGAIN);
+	REQUIRE(close(f[0]) == 0 && close(f[1]) == 0);
+}
+
+static int boundary(const char *name, int limit)
+{
+	check = name;
+	REQUIRE(limit > 1 && limit < 65536);
+	alarm(30);
+	for (int n = limit - 1; n <= limit + 1; n++) {
+		if (strcmp(name, "descriptors") == 0) {
+			int fd = dup2(1, n - 1);
+			if (n <= limit) {
+				REQUIRE(fd == n - 1);
+				REQUIRE(close(fd) == 0);
+			} else {
+				REQUIRE(fd == -1 && errno == EBADF);
+			}
+		} else if (strcmp(name, "pipe") == 0 || strcmp(name, "stream") == 0) {
+			fill_boundary(strcmp(name, "stream") == 0, limit, n);
+		} else if (strcmp(name, "datagram") == 0) {
+			int fd = socket(AF_INET, SOCK_DGRAM, 0);
+			REQUIRE(fd >= 0);
+			struct sockaddr_in a = at(LOOPBACK, 0);
+			REQUIRE(bind(fd, (struct sockaddr *)&a, sizeof a) == 0);
+			socklen_t len = sizeof a;
+			REQUIRE(getsockname(fd, (struct sockaddr *)&a, &len) == 0);
+			char *buf = malloc(n);
+			REQUIRE(buf != NULL);
+			memset(buf, 'x', n);
+			ssize_t sent = sendto(fd, buf, n, 0, (struct sockaddr *)&a, len);
+			if (n <= limit) {
+				REQUIRE(sent == n);
+				memset(buf, 0, n);
+				REQUIRE(recv(fd, buf, n, 0) == n);
+				for (int j = 0; j < n; j++)
+					REQUIRE(buf[j] == 'x');
+			} else {
+				REQUIRE(sent == -1 && errno == EMSGSIZE);
+			}
+			free(buf);
+			REQUIRE(close(fd) == 0);
+		} else if (strcmp(name, "path") == 0) {
+			char *path = malloc(n + 1);
+			REQUIRE(path != NULL);
+			memset(path, '/', n);
+			path[n] = 0;
+			struct stat st;
+			int rc = stat(path, &st);
+			if (n <= limit)
+				REQUIRE(rc == 0 && S_ISDIR(st.st_mode));
+			else
+				REQUIRE(rc == -1 && errno == ENAMETOOLONG);
+			free(path);
+		} else if (strcmp(name, "local") == 0) {
+			struct sockaddr_un addr = { .sun_family = AF_UNIX };
+			snprintf(addr.sun_path, sizeof addr.sun_path, "/tmp/listen-%d-%d", getpid(), n);
+			int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+			REQUIRE(fd >= 0);
+			REQUIRE(bind(fd, (struct sockaddr *)&addr, sizeof addr) == 0);
+			REQUIRE(listen(fd, n) == 0);
+			int slots = n > limit ? limit : n;
+			int *clients = calloc(slots + 1, sizeof *clients);
+			REQUIRE(clients != NULL);
+			for (int i = 0; i <= slots; i++) {
+				clients[i] = socket(AF_UNIX, SOCK_STREAM, 0);
+				REQUIRE(clients[i] >= 0);
+				nonblock(clients[i]);
+				int rc = connect(clients[i], (struct sockaddr *)&addr, sizeof addr);
+				if (i == slots)
+					REQUIRE(rc == -1 && errno == EAGAIN);
+				else
+					REQUIRE(rc == 0);
+			}
+			for (int i = 0; i < slots; i++) {
+				int peer = accept(fd, NULL, NULL);
+				REQUIRE(peer >= 0 && close(peer) == 0);
+			}
+			for (int i = 0; i <= slots; i++)
+				REQUIRE(close(clients[i]) == 0);
+			free(clients);
+			REQUIRE(close(fd) == 0 && unlink(addr.sun_path) == 0);
+		} else if (strcmp(name, "listen") == 0) {
+			int fd = socket(AF_INET, SOCK_STREAM, 0);
+			REQUIRE(fd >= 0);
+			struct sockaddr_in a = at(LOOPBACK, 0);
+			REQUIRE(bind(fd, (struct sockaddr *)&a, sizeof a) == 0);
+			/* The service clamps excess backlog. The host checks the resulting size. */
+			REQUIRE(listen(fd, n) == 0);
+			REQUIRE(close(fd) == 0);
+		} else {
+			fail("unknown boundary");
+		}
+	}
+	alarm(0);
+	printf("posix-net: %s %d ok\n", name, limit);
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
+	if (argc == 4 && strcmp(argv[1], "boundary") == 0)
+		return boundary(argv[2], atoi(argv[3]));
 	if (argc == 4 && strcmp(argv[1], "nginx-burst") == 0)
 		return nginx_burst(atoi(argv[2]), atoi(argv[3]));
 	if (argc >= 2 && strcmp(argv[1], "exec-child") == 0)

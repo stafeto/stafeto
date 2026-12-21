@@ -32,6 +32,10 @@ use std::time::{Duration, Instant};
 
 #[path = "aws_bench.rs"]
 mod bench;
+#[path = "aws_latency.rs"]
+mod latency;
+#[path = "aws_outbound.rs"]
+mod outbound;
 #[path = "aws_release.rs"]
 mod release_image;
 pub(crate) use release_image::stage_disks;
@@ -42,7 +46,7 @@ const REGION: &str = "eu-central-1";
 /// smallest type of the same family for the Linux neighbour that reads the
 /// firmware's tables, and the c6g.medium of `bench` (a type without credits, so the result does
 /// not depend on the history of the instance).
-const ALLOWED_TYPES: [&str; 3] = ["t4g.small", "t4g.nano", "c6g.medium"];
+const ALLOWED_TYPES: [&str; 4] = ["t4g.small", "t4g.nano", "c6g.medium", "c6g.large"];
 const MAX_LIVE: usize = 4;
 const BLOCK: usize = 512 * 1024;
 /// The value of `Launch::extra_snapshot` that attaches an empty 1 GiB volume as /dev/sdf.
@@ -141,6 +145,7 @@ const USAGE: &str = "usage: xtask aws check
        xtask aws release VERSION --session S [--from DIR | --github] [--dry-run] [--public]
        xtask aws image [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost [--no-jumbo] [--llq [--zc [--zc-pad]] [--txsum]]] [--profile | --trace] [--ack-reads] [--fast-flush N] [--fast-round-us T] [--fast-stats] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
        xtask aws boot --ami AMI [--type T] [--end TEXT] [--timeout SECONDS] [--serial SECONDS] [--stop] [--try [--lifetime-hours N]] [--no-data-volume | --data-volume-size GIB] [--blank-volume GIB] [--session S]
+       xtask aws outbound-check --ami AMI [--session S]
        xtask aws dump [--session S] [--all]
        xtask aws neighbour [--snapshot SNAP | --blank-sdf] [--type T] [--session S]
        xtask aws pair --ami AMI [--count N] [--internet] [--serial SECONDS] [--delay S] [--gap S] [--session S]
@@ -2460,8 +2465,34 @@ fn image(args: &[String]) -> Result<(), String> {
     if half && args.iter().any(|a| a == "--trace") {
         return Err("choose one trace phase".into());
     }
-    if crate::profile_requested() || std::env::var("STAFETO_TIMELINE").as_deref() == Ok("1") {
-        return Err("select a private capture explicitly with --profile or --trace".into());
+    if crate::profile_requested()
+        || crate::wake_requested()
+        || std::env::var("STAFETO_TIMELINE").as_deref() == Ok("1")
+    {
+        return Err("select a private capture explicitly with --profile, --trace or --wake".into());
+    }
+    // The image of the wake-up latency measurement (`aws bench --latency`): the program of
+    // tests/wake-latency takes the power button's service's place; private, bench-only.
+    let wake = args.iter().any(|a| a == "--wake");
+    if wake {
+        if args.iter().any(|a| {
+            matches!(
+                a.as_str(),
+                "--public"
+                    | "--publish"
+                    | "--disk"
+                    | "--layered"
+                    | "--profile"
+                    | "--trace"
+                    | "--trace-half"
+                    | "--cost"
+            )
+        }) || !crate::layered_root()
+        {
+            return Err("--wake takes a fresh layered-root image and no other capture".into());
+        }
+        // SAFETY: image selection runs before any builder threads start.
+        unsafe { std::env::set_var("STAFETO_WAKE", "1") };
     }
     if (timeline || args.iter().any(|a| a == "--profile"))
         && args.iter().any(|a| {
@@ -2656,6 +2687,8 @@ fn image(args: &[String]) -> Result<(), String> {
         "trace"
     } else if layered {
         "layered"
+    } else if wake {
+        "wake"
     } else if profile {
         "profile"
     } else if args.iter().any(|a| a == "--cost") {
@@ -4149,6 +4182,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 | "check"
                 | "image"
                 | "boot"
+                | "outbound-check"
                 | "dump"
                 | "neighbour"
                 | "bench"
@@ -4163,6 +4197,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some("check") => check(),
         Some("image") => image(&args[1..]),
         Some("boot") => boot(&args[1..]),
+        Some("outbound-check") => outbound::run(&args[1..]),
         Some("dump") => dump(&args[1..]),
         Some("neighbour") => neighbour(&args[1..]),
         Some("bench") => bench::run(&args[1..]),

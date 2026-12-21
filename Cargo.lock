@@ -2398,6 +2398,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "wake-latency"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "pcfold",
+ "rt",
+]
+
+[[package]]
 name = "wfc"
 version = "0.1.0"
 dependencies = [
@@ -2525,6 +2534,7 @@ dependencies = [
  "pkgd",
  "pkgfmt",
  "posix-fd",
+ "posix-path",
  "posix-types",
  "proto-comp",
  "proto-data",
@@ -2533,6 +2543,7 @@ dependencies = [
  "proto-layer",
  "proto-loader",
  "proto-net",
+ "proto-pipe",
  "proto-pkg",
  "proto-wire",
  "rawframe",

@@ -67,7 +67,7 @@ The levels of the programs are 1 to 31 (the shell stands at 30). The `free` leve
 
 Run `cargo xtask rta` on the host. Each group lists zero-based indices in `init::table::ALL_TABLES` with identical server sets. The frame probe and the two explicit layered tables have labels. The scenario uses the two CPU partitions in `lib/levels`. Each record's CPU, allowance, period and low level must match its role. It includes optional devices listed in the table, even when discovery could skip them, for example the NVMe data disk. Diagnostic spinners run separately and are excluded. The calculation follows the table placement, including `uart` on CPU 0. At startup `init::table::budget_cpu` can move the console to CPU 1. Uncontracted roles show possible CPUs from record masks or explicit assumptions. Their arrival rates remain unknown.
 
-[contracts.toml](contracts.toml) gives demand C, deadline D or `none`, external release delay E and source for one activation per period T. All times are integer nanoseconds. Only the switch has a deadline, 1 ms in both variants. The scenario spends the full allowance with E = 0. Observed overruns of `pipe` and `datafs` fall outside that demand assumption.
+[contracts.toml](contracts.toml) gives demand C, deadline D or `none`, external release delay E, burst B and source for one activation per period T. B is the most demand that arrives in any window of length T (sliding, not aligned to the periods) as four or more separate activations, 0 for none; see the section on bursts below. All times are integer nanoseconds. Only the switch has a deadline, 1 ms in both variants. The scenario spends the full allowance with E = 0. Observed overruns of `pipe` and `datafs` fall outside that demand assumption.
 
 The simple periodic interference formula for a Sprunt sporadic server requires a replenishment rule that the kernel cannot guarantee under preemption. The [budget example](kani.md#limits) fits 27 foreground ticks in T = 27 with C = 14. Start with `J_j = E_j` and update every server's interference jitter to `R_j - C_j` after each pass until all agree. This admits work delayed by preemption beside a later release and permits waits longer than a period. Charge all same-CPU peers at or above the target level, including ties. `rt::lend` work is charged at base priority; the data worker uses the level with its budget bound.
 
@@ -84,28 +84,40 @@ CPU 0 in the layered set spends `0.400 + 0.200 + 0.015 + 0.015 + 0.050 + 0.015 =
 <!-- rta:start -->
 Maximum conditional response across image sets, B = 390560 ns.
 
-| Role | CPU | R (ns) | D (ns) | Slack (ns) | Result |
-|---|---:|---:|---:|---:|---|
-| `datafs` | 0 | 7365560 | - | - | no deadline |
-| `datafs-worker` | 1 | 12940560 | - | - | no deadline |
-| `layerd` | 0 | 7915560 | - | - | no deadline |
-| `layerd-changes` | 1 | 29065560 | - | - | no deadline |
-| `layerd-data` | 1 | 29065560 | - | - | no deadline |
-| `layerd-hasher` | 1 | 17240560 | - | - | no deadline |
-| `layerd-worker` | 1 | 24190560 | - | - | no deadline |
-| `netd-stack0` | 0 | 3065560 | - | - | no deadline |
-| `netd-stack0-frame` | 0 | 1315560 | - | - | no deadline |
-| `netd-stack1` | 1 | 590560 | - | - | no deadline |
-| `netd-stack1-frame` | 1 | 465560 | - | - | no deadline |
-| `netd-switch` | 0 | 940560 | 1000000 | 59440 | meets |
-| `netd-switch-frame` | 0 | 690560 | 1000000 | 309440 | meets |
-| `nvme` | 0 | 6965560 | - | - | no deadline |
-| `pipe` | 0 | 6115560 | - | - | no deadline |
-| `ramfs` | 0 | 5365560 | - | - | no deadline |
-| `traced` | 0 | 6965560 | - | - | no deadline |
-| `tty` | 0 | 1415560 | - | - | no deadline |
-| `uart` | 0 | 540560 | - | - | no deadline |
+| Role | CPU | R (ns) | D (ns) | Slack (ns) | Result | Burst (ns) | Foreground (ns) | Burst result |
+|---|---:|---:|---:|---:|---|---:|---:|---|
+| `datafs` | 0 | 7365560 | - | - | no deadline | 0 | - | - |
+| `datafs-worker` | 1 | 12940560 | - | - | no deadline | 0 | - | - |
+| `layerd` | 0 | 7915560 | - | - | no deadline | 0 | - | - |
+| `layerd-changes` | 1 | 29065560 | - | - | no deadline | 0 | - | - |
+| `layerd-data` | 1 | 29065560 | - | - | no deadline | 0 | - | - |
+| `layerd-hasher` | 1 | 17240560 | - | - | no deadline | 0 | - | - |
+| `layerd-worker` | 1 | 24190560 | - | - | no deadline | 0 | - | - |
+| `netd-stack0` | 0 | 3065560 | - | - | no deadline | 0 | - | - |
+| `netd-stack0-frame` | 0 | 1315560 | - | - | no deadline | 0 | - | - |
+| `netd-stack1` | 1 | 590560 | - | - | no deadline | 0 | - | - |
+| `netd-stack1-frame` | 1 | 465560 | - | - | no deadline | 0 | - | - |
+| `netd-switch` | 0 | 940560 | 1000000 | 59440 | meets | 273000 | 127000 | exhausts, R and D hold only within C |
+| `netd-switch-frame` | 0 | 690560 | 1000000 | 309440 | meets | 0 | - | - |
+| `nvme` | 0 | 6965560 | - | - | no deadline | 0 | - | - |
+| `pipe` | 0 | 6115560 | - | - | no deadline | 0 | - | - |
+| `ramfs` | 0 | 5365560 | - | - | no deadline | 0 | - | - |
+| `traced` | 0 | 6965560 | - | - | no deadline | 0 | - | - |
+| `tty` | 0 | 1415560 | - | - | no deadline | 0 | - | - |
+| `uart` | 0 | 540560 | - | - | no deadline | 0 | - | - |
 <!-- rta:end -->
+
+### Bursts and the full replenishment queue
+
+A sporadic server holds at most `MAX_REPLENISHMENTS` = 4 pending replenishments (`kcore/src/budget.rs`). When the thread blocks, `split` makes what it used a replenishment at its activation plus T. With four entries already pending and a remnant left, the remnant stays available and what was used merges into the last entry at `max(last.time, activation + T)`. A demand that arrives as many short activations in one period (the switch of the network service wakes about 34 times in a millisecond at the nginx-fast ceiling) therefore returns everything beyond the first two chunks together, at the last activation plus T. The last entry holds the replenishment of the third chunk, so the merging starts at the fourth activation. That time falls in the next window.
+
+The analysis models this with the burst B of a contract, the most demand that arrives in any window of length T as four or more activations. Aligned periods would miss bursts late in one period and early in the next: with B = C/2 per aligned period such a pattern exhausted the kernel server more than 50 times in 300 periods, and with no window of T holding more than B the sim shows no exhaustion at 2B <= C. The next window starts with the foreground capacity `Fg = max(0, C - B)`. The held amount is at most B: the first two chunks return on time, so the bound is exact only when the chunks are small. The server can exhaust its budget in a period when `B > Fg`, that is `2B > C`. No exhaustion is possible when `2B <= C`, however finely the burst is cut. The mean demand has no part in the condition: the switch at 22 % of the CPU (220 us in each ms, below C/T = 40 %) exhausts a budget of 400 us in most periods (#969, AWS 2026-12-18), and the contract declares B = 273 us (per aligned ms, a lower bound of the sliding maximum, so the conclusion stands), so `2B = 546 us > 400 us` and the report says "exhausts". A step 6 demand of 66 us per ms gives `2B = 132 us <= 400 us`: no exhaustion.
+
+What the merge costs the server is wait: the demand above `Fg` runs in the background at `low` or waits for the merged replenishment, so R and D hold only in windows within C (the report says "R and D hold only within C", and the Result column above is not valid while a burst exhausts). The kernel host sim in `xtask/src/rta.rs` shows waits under one period for B up to about 0.8 C and a growing backlog above that for some chunk counts; the analysis claims no bound there. The interference on the levels below is the periodic bound `ceil((w + J) / T) * C` in every case. Merging moves a replenishment later, the amounts always add up to C, and a chunk that was used returns at least T after its activation, so a full queue never brings more work into a window. J is unchanged: the merge lengthens the wait of the server, and the lag of the work it does stays as it was. The test `full_queue_interference_stays_periodic` checks this on the kernel's own `Server` for bursts of 150 to 400 us.
+
+Tests: `switch_969_mean_below_budget_still_exhausts` (mean demand 22 %, the kernel server exhausts in more than a tenth of the periods, the contract predicts it), `the_kernel_never_exhausts_when_twice_the_burst_fits`, `the_kernel_exhausts_above_half_in_fine_chunks`, `bursts_straddling_a_period_boundary_exhaust`. The deliberate break `cargo test -p xtask --features break-rta-no-merge rta::` makes the analysis ignore the merge (`held = 0`) and fails `supply_formula`, `the_kernel_exhausts_above_half_in_fine_chunks`, `bursts_straddling_a_period_boundary_exhaust`, `switch_969_mean_below_budget_still_exhausts` and the page check.
+
+Still left out: the burst is a declared bound that real arrivals stay under, the first Q - 2 chunks of a burst return on time, and the loans, the preemption by levels 60 and 63 and the background run of the switch at level 1 are not modelled.
 
 Sources: Joseph and Pandya, [Finding Response Times in a Real-Time System](https://doi.org/10.1093/comjnl/29.5.390); Audsley et al., [Applying New Scheduling Theory to Static Priority Pre-emptive Scheduling](https://www.cs.york.ac.uk/rts/publications/Audsley1993.html); Tindell, Burns and Wellings, [An Extendible Approach for Analyzing Fixed Priority Hard Real-Time Tasks](https://doi.org/10.1007/BF01088593) (1994); Sprunt, Sha and Lehoczky, [Aperiodic Task Scheduling for Hard-Real-Time Systems](https://doi.org/10.1007/BF02341920). Test examples: Burns and Wellings, [Real-Time Systems and Programming Languages](https://www.cs.york.ac.uk/rts/books/RTSBookFourthEdition.html), fourth edition, section 11.5, Task Set D table on chapter slide 39, and [Design and Analysis of Time-Critical Systems](https://embedded.cs.uni-saarland.de/lectures/acaces17/ResponseTimeAnalysis.pdf), example schedule.
 

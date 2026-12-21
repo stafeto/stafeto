@@ -101,6 +101,10 @@ cost = []
 # and the report of the CPU time (`cost`) tells the serial of the process of each record, which the
 # kernel's samples carry.
 pc-capture = ["cost"]
+# `wake-latency`: the image of the wake-up latency measurement (`cargo xtask aws image --wake`): the
+# record of tests/wake-latency takes the place of the power button's service, with no report of the
+# CPU time (no `cost`), which would print in the middle of a phase.
+wake-latency = []
 timeline = ["dep:trace"]
 table-aws-qemu = []
 table-rtbench-vz = []

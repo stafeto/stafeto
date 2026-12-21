@@ -232,7 +232,10 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # A thread waits for the table of threads outside its section, so a fork that holds the table
 # across its stop counts the waiter as stopped (#979); the wait leaves the table untaken, and the
 # lock word is readable for the probes; tagged pin-f9e06ddd.
-COMMIT = "f9e06ddd12c0a9371adcf397f71f2ffcf43538ca"
+# A name of four labels (logs.eu-central-1.amazonaws.com) goes to the name server: the dotted
+# quad is four fields of one to three digits, where every other label read as 0 (#1015); tagged
+# pin-bcf949eb.
+COMMIT = "bcf949eb1e2d1ad3259805b011859b8bd764dc47"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"

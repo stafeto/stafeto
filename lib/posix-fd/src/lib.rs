@@ -31,6 +31,9 @@ use core::{
     sync::atomic::{AtomicU32, Ordering},
 };
 
+/// Number of descriptors in the POSIX layer's full table.
+pub const OPEN_MAX: usize = 1024;
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Flags {
     pub close_on_exec: bool,
