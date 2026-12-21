@@ -342,22 +342,14 @@ fn regions() -> Result<Regions, i32> {
             offset: 0,
             shared: false,
             image: false,
+            lazy: false,
         },
         0u64,
-        false,
     ); REGIONS_MAX];
     let count = crate::allocation::regions(|map| {
         let mut count = 0;
-        // The calling thread's stack is the only lazy one the child needs:
-        // it is the child's only thread, and the stacks of the others (ended
-        // or not) are nothing it runs on, so they stay out of the copy and
-        // cost the parent no snapshot (kernel decision lazy, 2026-12-21).
-        let sp = core::ptr::addr_of!(count) as usize;
         for piece in map.inherited() {
             let object = map.object(piece.object());
-            if object.lazy && !(piece.address..piece.end()).contains(&sp) {
-                continue;
-            }
             let Some(place) = seen.get_mut(count) else {
                 break;
             };
@@ -370,29 +362,19 @@ fn regions() -> Result<Regions, i32> {
                     shared: object.shared,
                     image: object.image
                         && matches!(piece.access(), Access::Read | Access::ReadExec),
+                    lazy: object.lazy,
                 },
                 object.handle.raw().0,
-                object.lazy,
             );
             count += 1;
         }
         Ok::<usize, i32>(count)
     })?;
     let mut code = false;
-    for (region, raw, lazy) in &seen[..count] {
+    for (region, raw) in &seen[..count] {
         code |= region.access == Access::ReadExec && region.holds(at);
         let held = Handle::<Memory>::borrowed(rt::abi::Handle(*raw));
-        let mut shown = *region;
-        let copy = if *lazy {
-            // The stack of a thread is a lazy object, which stays with the
-            // process that pays for it: the child gets the pages in use in
-            // an object of its own kind, a region that may start above the
-            // parent's.
-            snapshot(region, &held).map(|(copied, handle)| {
-                shown = copied;
-                handle
-            })
-        } else if region.image {
+        let copy = if region.image {
             // The image goes on to the child as the same object: the code
             // with the right to execute, never to write.
             let exec = if region.access == Access::ReadExec {
@@ -418,95 +400,16 @@ fn regions() -> Result<Regions, i32> {
                 )
             })
         } else {
+            // A private region, a lazy stack too: the handle of a lazy object
+            // may be read in the child, which maps it read-only and takes
+            // frames of its own for the pages that have them.
             rt::sys::handle_duplicate(&*held, Rights::MAP_READ | Rights::TRANSFER)
         }
         .map_err(|_| ENOMEM)?;
-        out.regions[out.count] = Some((shown, copy));
+        out.regions[out.count] = Some((*region, copy));
         out.count += 1;
     }
     if code { Ok(out) } else { Err(ENOSYS) }
-}
-
-/// A copy of the region of a lazy object `held` for the child's loader, which
-/// cannot map the object (it maps only where its payer is): an eager object
-/// of its size in a temporary piece of the parent's room, which takes the
-/// pages of the region that have their frames (`object_info` MEMORY_PRESENT)
-/// and no other, so that the rest read as zeros in the child. Returns the
-/// handle the loader gets (MAP_READ, TRANSFER); the piece goes before this
-/// returns, and the object stays with the handle alone.
-fn snapshot(
-    region: &Region,
-    held: &Handle<Memory>,
-) -> Result<(Region, Handle<Memory>), rt::abi::Error> {
-    use rt::abi::Error;
-    const PAGE: usize = 4096;
-    // Pages below the lowest page that has a frame, less this slack, are no
-    // part of the copy: the child's stack is the part the parent used and
-    // 64 KiB under it, and a child that goes deeper faults. The copy then
-    // costs the parent the pages in use and not the size of the stack.
-    const SLACK: usize = 16;
-    let (all, offset) = (region.pages as usize, region.offset as usize);
-    let mut first = all;
-    let mut at_page = 0;
-    while at_page < all && first == all {
-        let n = (all - at_page).min(rt::abi::PRESENT_PAGES_MAX as usize);
-        let (bits, _) = rt::sys::memory_present(held, (offset + at_page) as u64, n as u64)?;
-        if bits != 0 {
-            first = at_page + bits.trailing_zeros() as usize;
-        }
-        at_page += n;
-    }
-    let lo = first.saturating_sub(SLACK).min(all.saturating_sub(SLACK));
-    let pages = all - lo;
-    let copy_region = Region {
-        address: region.address + (lo * PAGE) as u64,
-        pages: pages as u32,
-        offset: 0,
-        ..*region
-    };
-    let (index, at) = crate::allocation::heap(|state| {
-        state.make_own(
-            None,
-            pages,
-            Access::ReadWrite,
-            false,
-            crate::allocation::Source::anonymous(),
-            0,
-        )
-    })
-    .map_err(|_| Error::NoMemory)?;
-    let copied = (|| {
-        let mut done = 0;
-        while done < pages {
-            let n = (pages - done).min(rt::abi::PRESENT_PAGES_MAX as usize);
-            let (bits, _) = rt::sys::memory_present(held, (offset + lo + done) as u64, n as u64)?;
-            for k in (0..n).filter(|k| bits >> k & 1 != 0) {
-                let page = done + k;
-                // SAFETY: both pages are mapped in this process, the source
-                // is the region's and has its frame, and the destination is
-                // the temporary piece's; the other threads are stopped.
-                unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        (copy_region.address as usize + page * PAGE) as *const u8,
-                        (at + page * PAGE) as *mut u8,
-                        PAGE,
-                    );
-                }
-            }
-            done += n;
-        }
-        let raw = crate::allocation::heap(|state| state.map.object(index).handle.raw());
-        let object = Handle::<Memory>::borrowed(raw);
-        rt::sys::handle_duplicate(&*object, Rights::MAP_READ | Rights::TRANSFER)
-    })();
-    // The temporary piece goes whatever came of the copy.
-    crate::allocation::heap(|state| {
-        let _ = state.unmap(at, pages);
-        state
-            .space
-            .set(at, pages, posix_map::space::State::Unbacked);
-    });
-    copied.map(|handle| (copy_region, handle))
 }
 
 /// The parent's side of a fork: ForkStart, then Fork, Regions and Go
@@ -1111,6 +1014,7 @@ fn child() -> Result<(), &'static str> {
         handle: (!entry.continues).then(|| Handle::from_raw(rt::abi::Handle(entry.handle))),
         shared: entry.shared,
         image: entry.image,
+        lazy: entry.lazy,
     });
     // SAFETY: the child's only thread, before anything else of the layer.
     unsafe {

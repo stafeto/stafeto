@@ -13600,7 +13600,7 @@ pub fn a_touch_with_the_quota_spent_is_left_to_the_fault(_: &Boot) -> Result<(),
 
 /// A lazy object stays with its payer and never runs (kernel decision lazy,
 /// 2026-12-21): its handle carries abi::LAZY_MEMORY_RIGHTS, so a mapping RX
-/// is ACCESS_DENIED and the handle does not travel (no TRANSFER); mem_map of
+/// is ACCESS_DENIED and the handle travels (TRANSFER); mem_map of
 /// it into another process is INVALID_ARGS and maps nothing; a lazy object
 /// with another flag, with a size past a gigabyte or of no page is refused,
 /// and dma_pin refuses it. A lazy object of one page has no node: its
@@ -13664,11 +13664,11 @@ pub fn a_lazy_object_stays_with_its_payer_and_never_runs(_: &Boot) -> Result<(),
             .map(|(_, r)| r);
         check(
             rights.is_ok_and(|r| {
-                !r.contains(Rights::TRANSFER)
+                r.contains(Rights::TRANSFER)
                     && !r.contains(Rights::MAP_EXEC)
                     && r.contains(Rights::MAP_WRITE)
             }),
-            "the handle of a lazy object can travel or map RX",
+            "the handle of a lazy object lacks TRANSFER or can map RX",
         )?;
         c.close(oh)?;
         release_target(other);
@@ -14173,6 +14173,75 @@ pub fn a_map_that_runs_out_of_quota_mid_portion_leaves_no_descriptor(
         c.close(other)?;
         c.close(anchor)?;
         c.close(own)?;
+        cleanup::drain();
+        Ok(())
+    })
+}
+
+/// Another process maps a lazy object read-only and never makes a frame
+/// (kernel decision lazy, 2026-12-21, the fork of a lazy stack): of an object of
+/// 16 pages with 4 frames, a mapping RW into a second process is INVALID_ARGS,
+/// a mapping R shows the 4 pages that have frames and no other, a touch of
+/// another page there takes no frame, charges neither process and maps nothing,
+/// and the payer's own touches go on as before; the object, with the foreign
+/// mapping, goes whole.
+pub fn a_foreign_read_of_a_lazy_page_with_no_frame_faults_and_charges_nothing(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_caller(|c| {
+        let (h0, _) = make_lazy(c, 1)?;
+        c.close(h0)?;
+        cleanup::drain();
+        let (h, m) = make_lazy(c, 16)?;
+        let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
+        map_whole(c, own, h, 16, LAZY_VA, Access::ReadWrite)?;
+        check(commit(c, h, 2, 4)[0] == 0, "the commit failed")?;
+        let (other, oh) = target_of(c)?;
+        let map = Call::MemMap.number();
+        let rw = [
+            oh.0,
+            h.0,
+            0,
+            16 * PAGE_SIZE,
+            LAZY_VA as u64,
+            Access::ReadWrite.raw(),
+        ];
+        c.fails(map, &rw, Error::InvalidArgs)?;
+        map_whole(c, oh, h, 16, LAZY_VA, Access::Read)?;
+        for i in 0..16 {
+            check(
+                mapped(other, LAZY_VA + i * PAGE) == (2..6).contains(&i),
+                "the foreign mapping does not show the pages that have frames alone",
+            )?;
+        }
+        let (used, used_other, frames) = (
+            process::quota(c.process).used(),
+            process::quota(other).used(),
+            memory::info(m).pages,
+        );
+        let free = phys::free_frames();
+        let faulted = {
+            let _section = obj::lock();
+            process::lazy_fault(other, (LAZY_VA + 9 * PAGE) as u64)
+        };
+        check(
+            !faulted
+                && process::quota(c.process).used() == used
+                && process::quota(other).used() == used_other
+                && memory::info(m).pages == frames
+                && phys::free_frames() == free
+                && !mapped(other, LAZY_VA + 9 * PAGE),
+            "a foreign touch took a frame, charged or mapped",
+        )?;
+        check(
+            touch(c, LAZY_VA + 9 * PAGE),
+            "the payer's own touch did not resolve",
+        )?;
+        c.close(oh)?;
+        release_target(other);
+        unmap_whole(c, own, 16, LAZY_VA)?;
+        c.close(own)?;
+        c.close(h)?;
         cleanup::drain();
         Ok(())
     })

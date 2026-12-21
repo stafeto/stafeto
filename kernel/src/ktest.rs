@@ -507,6 +507,10 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::a_map_that_runs_out_of_quota_mid_portion_leaves_no_descriptor,
     ),
     (
+        "a_foreign_read_of_a_lazy_page_with_no_frame_faults_and_charges_nothing",
+        calls::a_foreign_read_of_a_lazy_page_with_no_frame_faults_and_charges_nothing,
+    ),
+    (
         "a_sparse_lazy_object_goes_in_bounded_portions",
         calls::a_sparse_lazy_object_goes_in_bounded_portions,
     ),

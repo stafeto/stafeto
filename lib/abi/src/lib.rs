@@ -117,10 +117,13 @@ pub const MEMORY_RIGHTS: Rights = Rights(
 );
 
 /// Rights of the handle that `mem_create` with MEM_LAZY returns (spec 7.3):
-/// mapping R or RW and DUPLICATE; the pages never run and the object never
-/// leaves its payer's process.
+/// mapping R or RW, DUPLICATE and TRANSFER; the pages never run. Another
+/// process than the payer may map the object read-only alone (`fork` gives
+/// the child the parent's stacks that way, to read the pages that have frames):
+/// a touch there takes no frame and charges nothing, and a mapping that writes
+/// or runs is INVALID_ARGS or ACCESS_DENIED.
 pub const LAZY_MEMORY_RIGHTS: Rights =
-    Rights(Rights::MAP_READ.0 | Rights::MAP_WRITE.0 | Rights::DUPLICATE.0);
+    Rights(Rights::MAP_READ.0 | Rights::MAP_WRITE.0 | Rights::DUPLICATE.0 | Rights::TRANSFER.0);
 
 /// Rights of the handle that `mem_create` with MEM_CONTIGUOUS returns
 /// (spec 7.3): its pages are a device's buffers, mapped R or RW and handed
@@ -236,8 +239,8 @@ pub const MEM_UNCACHED: u64 = 1 << 1;
 /// its payer pays for it, when a program first touches the page or when
 /// `mem_commit` names it, and not at the making. The object pays at once
 /// for the nodes of its list. Its handle carries `LAZY_MEMORY_RIGHTS`: no
-/// MAP_EXEC and no TRANSFER, and it maps only into the address space of its
-/// payer. A touch that the quota cannot pay for faults the thread as a touch
+/// MAP_EXEC; it maps for writing only into the address space of its payer,
+/// and read-only into another one's. A touch that the quota cannot pay for faults the thread as a touch
 /// of an unmapped page does.
 pub const MEM_LAZY: u64 = 1 << 2;
 

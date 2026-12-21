@@ -2583,10 +2583,10 @@ static int exec_making(void) {
  * child keeps the caller's place and number, has that one thread, opens
  * a file and forks a grandchild of its own. */
 /* Threads with stacks of 512 KiB stay alive while another thread forks. Their stacks are lazy
- * objects the child does not get (it has the forking thread alone): the fork costs the parent
- * the pages in use of one stack, and at the addresses of the others the child has no memory:
- * a touch there is SIGSEGV, where on Linux it would read what the sibling left (kernel decision
- * lazy, stafeto#1083; docs/posix-coverage.md). */
+ * objects, and the child has them whole at the same addresses (POSIX: a replica of the address
+ * space): it reads what a sibling left on its stack, the pages in use cost the child a page each
+ * and the parent nothing, and a child that goes deeper than the parent did takes frames of its
+ * own (kernel decision lazy, stafeto#1083; docs/posix-coverage.md). */
 static volatile int park_forever_go;
 static char *volatile idle_stack_address;
 static void *park_until_go(void *arg) {
@@ -2597,10 +2597,13 @@ static void *park_until_go(void *arg) {
     while (!park_forever_go) pause_ms(5);
     return (void *)(long)(here[0] != 42);
 }
-static sigjmp_buf sibling_jump;
-static void sibling_fault(int signal) {
+static volatile int deep_signal_seen;
+/* A handler with a frame of 64 KiB, on the stack the child has gone deep on. */
+static void deep_handler(int signal) {
     (void)signal;
-    siglongjmp(sibling_jump, 1);
+    volatile char frame[64 * 1024];
+    for (unsigned i = 0; i < sizeof frame; i += 4096) frame[i] = 7;
+    deep_signal_seen = frame[0] == 7 && frame[60 * 1024] == 7;
 }
 
 static void *fork_from_thread(void *arg) {
@@ -2615,17 +2618,19 @@ static void *fork_from_thread(void *arg) {
     pid_t pid = fork();
     if (pid == 0) {
         int bad = 0;
-        /* The stack of a sibling thread is no memory of the child. */
-        struct sigaction fault;
-        memset(&fault, 0, sizeof fault);
-        fault.sa_handler = sibling_fault;
-        sigemptyset(&fault.sa_mask);
-        if (sigaction(SIGSEGV, &fault, NULL) != 0) bad |= 32;
-        if (sigsetjmp(sibling_jump, 1) == 0) {
-            volatile char seen = *idle_stack_address;
-            (void)seen;
-            bad |= 16;
-        }
+        /* The stack of a sibling thread is memory of the child. */
+        if (*idle_stack_address != 42) bad |= 16;
+        /* The child goes deeper than the parent did: a frame of 400 KiB under
+         * the 300 KiB the parent used, and a signal handler's frame under it. */
+        struct sigaction deep;
+        memset(&deep, 0, sizeof deep);
+        deep.sa_handler = deep_handler;
+        sigemptyset(&deep.sa_mask);
+        if (sigaction(SIGUSR1, &deep, NULL) != 0) bad |= 32;
+        volatile char below[400 * 1024];
+        for (unsigned i = 0; i < sizeof below; i += 4096) below[i] = 1;
+        raise(SIGUSR1);
+        if (!deep_signal_seen || below[0] != 1 || below[sizeof below - 1 - 4095] != 1) bad |= 64;
         for (unsigned i = 0; i < sizeof stack_bytes; i += 4096)
             if (stack_bytes[i + 100] != (char)(i / 4096 + 1)) bad |= 8;
         if (stafeto_probe_threads() != 1 || getppid() != parent) bad |= 1;

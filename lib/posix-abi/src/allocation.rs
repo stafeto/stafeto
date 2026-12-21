@@ -345,6 +345,8 @@ pub struct ChildEntry {
     pub shared: bool,
     /// The entry shows an object of the program's image.
     pub image: bool,
+    /// The entry shows a lazy object the child made (a thread's stack).
+    pub lazy: bool,
 }
 
 /// The heap of a forked child (spec 2, 3.2): its own process `process`,
@@ -467,6 +469,7 @@ pub unsafe fn after_fork(
                                 object.image = true;
                                 object.may_write = false;
                             }
+                            object.lazy = entry.lazy;
                             if room_map == Some(entry.address) {
                                 object.kind = posix_map::Kind::RoomMap;
                             }

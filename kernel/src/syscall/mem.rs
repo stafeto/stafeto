@@ -204,10 +204,16 @@ fn map_lookups(
         Object::memory,
     )?;
     process::check_alive(target)?;
-    // A lazy object shows its pages only in the address space of the process
-    // that pays for them, so that a touch is charged to the one whose
-    // program makes it (abi::MEM_LAZY).
-    if memory::is_lazy(m) && memory::payer(m) != target && !cfg!(feature = "break-lazy-foreign-map")
+    // A lazy object shows its pages for writing only in the address space of
+    // the process that pays for them, so that a touch is charged to the one
+    // whose program makes it; another process maps it read-only (the child of
+    // a fork reads the parent's stacks that way): the pages that have frames
+    // show, and a touch of any other faults there, since `lazy_fault` takes a
+    // frame for the payer alone (abi::MEM_LAZY).
+    if memory::is_lazy(m)
+        && memory::payer(m) != target
+        && access != abi::Access::Read
+        && !cfg!(feature = "break-lazy-foreign-map")
     {
         return Err(Error::InvalidArgs);
     }
