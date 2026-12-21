@@ -392,12 +392,28 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
     let plain = build_boot_image(Kind::Plain.image(), programs(Kind::Plain), BOOT_PROFILE)?;
     let traced = build_boot_image(Kind::Traced.image(), programs(Kind::Traced), BOOT_PROFILE)?;
     let started = Instant::now();
-    off(machine, &kernel.image, &kernel.elf, &image)?;
-    binary(machine, &kernel.image, &kernel.elf, &image)?;
-    early_failure(machine, &kernel.image, &kernel.elf, &early)?;
-    plain_feed(machine, &kernel.image, &kernel.elf, &plain)?;
-    on(machine, &kernel.image, &kernel.elf, &image)?;
-    traced_run(machine, &stamps.image, &stamps.elf, &traced)?;
+    // STAFETO_CWRELAY_ONLY=off|binary|early|plain|on|traced runs one boot, for work on it.
+    let only = std::env::var("STAFETO_CWRELAY_ONLY").ok();
+    let wanted = |name: &str| only.as_deref().is_none_or(|o| o == name);
+    let (k, e) = (&kernel.image, &kernel.elf);
+    if wanted("off") {
+        off(machine, k, e, &image)?;
+    }
+    if wanted("binary") {
+        binary(machine, k, e, &image)?;
+    }
+    if wanted("early") {
+        early_failure(machine, k, e, &early)?;
+    }
+    if wanted("plain") {
+        plain_feed(machine, k, e, &plain)?;
+    }
+    if wanted("on") {
+        on(machine, k, e, &image)?;
+    }
+    if wanted("traced") {
+        traced_run(machine, &stamps.image, &stamps.elf, &traced)?;
+    }
     println!(
         "net-cwrelay passed in {:.0} s on {}",
         started.elapsed().as_secs_f64(),
