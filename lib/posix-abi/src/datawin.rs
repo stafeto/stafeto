@@ -19,10 +19,14 @@
 //!   service holds it for. A session of a new instance (the service restarted) differs, so the
 //!   next call registers again, and a part that nevertheless finds the service without a window
 //!   (NO_WINDOW) registers once and sends the part again before it goes by messages. The wait of
-//!   a thread for another's WINDOW (`claim`) is bounded (2,000 turns, then messages).
+//!   a thread for another's WINDOW (`claim`) is bounded (2,000 turns, then pauses up to 2 s, then messages).
 //! * A cell is held from the first part of a call to the last, so a second thread that makes a
-//!   large call takes the other cell, or goes by messages when both are taken. A call never waits
-//!   for a cell, and a call from a signal handler never takes one.
+//!   large call takes the other cell. A call that finds both taken waits for one of its own window
+//!   (`data::acquire_cell`: a pause of 0.25 ms at a time, at most `CELL_WAIT_NS`, since the holder's
+//!   call ends in a few jobs), and a thread that finds another asking for the window waits for it.
+//!   A call from a signal handler never takes a cell and never waits for one. What goes by messages
+//!   is a call from a handler, a call of a process with no window (refused, not made, a failed
+//!   registration), a call that found no record, and one whose wait for a cell ran out.
 //! * Every call under way has a record (`Live`) in a table, and the record holds its cell
 //!   (`posix_fs::data::CellBook`): the cell goes back by one swap of the record, whoever does it
 //!   first (the call's end, the hook of a jump, the exit of the thread), so it never goes back
@@ -74,6 +78,63 @@ static LAPSED: AtomicU64 = AtomicU64::new(0);
 static UNLEASED: AtomicU64 = AtomicU64::new(0);
 /// The parts sent again after NO_WINDOW and a new WINDOW.
 static RETRIES: AtomicU64 = AtomicU64::new(0);
+
+/// Why a call of parts went by messages (`Why`): how many calls for each reason, for the probes.
+pub(crate) const WHYS: usize = 12;
+static WHY: [AtomicU64; WHYS] = [const { AtomicU64::new(0) }; WHYS];
+
+/// The reasons a call or a part goes by messages, in the order of the counters (`probe_why`).
+#[derive(Clone, Copy)]
+#[repr(usize)]
+pub(crate) enum Why {
+    /// A signal handler runs on the thread.
+    Handler = 0,
+    /// No window: refused (STATE refused) or none made.
+    NoBase = 1,
+    /// `claim` found no window (STATE absent or refused) or waited out the time for another thread.
+    ClaimTimeout = 2,
+    /// `claim` found no window in the image.
+    ClaimNoWindow = 3,
+    /// The WINDOW this thread sent ended refused or failed.
+    SendFailed = 4,
+    /// Both cells stayed taken for the whole wait.
+    CellTimeout = 5,
+    /// The wait for a cell ended on an error of the pause or a window that is gone.
+    CellWaitBroken = 6,
+    /// No free record in `LIVE`.
+    NoRecord = 7,
+    /// The service answered NO_WINDOW twice or could not register again: the cell is given up.
+    NoWindowGiveUp = 8,
+    /// A fork inside a handler returned into the call.
+    Forked = 9,
+    /// The wait for another thread's `ask` ran out.
+    AskTimeout = 10,
+    /// Calls that went by messages from their first part, all reasons.
+    Calls = 11,
+}
+
+/// What the last WINDOW that did not end accepted met: the service's status, or 1 << 32 plus a
+/// code for a failure of the layer's own (1 the writer, 2 the copy of the handle, 3 the send, 4 the
+/// service gone, 5 the pause); 0 for none.
+static LAST_SEND: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn note_send(what: u64) {
+    LAST_SEND.store(what, Ordering::Relaxed);
+}
+
+/// The last WINDOW that did not end accepted: see `LAST_SEND`.
+pub fn probe_last_send() -> u64 {
+    LAST_SEND.load(Ordering::Relaxed)
+}
+
+pub(crate) fn why(reason: Why) {
+    WHY[reason as usize].fetch_add(1, Ordering::Relaxed);
+}
+
+/// The count of the reason `i` (see `Why`), 0 for an index past the last.
+pub fn probe_why(i: usize) -> u64 {
+    WHY.get(i).map_or(0, |c| c.load(Ordering::Relaxed))
+}
 
 /// The RELEASEs of leases that were not sent or got no answer.
 static RELEASES_DROPPED: AtomicU64 = AtomicU64::new(0);
@@ -173,6 +234,8 @@ static FAILS: AtomicU32 = AtomicU32::new(0);
 const FAILS_MAX: u32 = 4;
 /// The turns a thread waits for another's WINDOW before it goes by messages.
 const WAIT: u32 = 2000;
+/// The most a thread waits for another's WINDOW or ask, after the turns, in nanoseconds.
+const WAIT_NS: u64 = 2_000_000_000;
 
 /// A cell a call holds; it goes back when the value drops, through the record of the call (the
 /// record is cleared first, then the cell is free). A value that outlives a fork (a child that
@@ -237,6 +300,56 @@ pub(crate) fn base() -> Option<usize> {
         ABSENT => ask(),
         ASKING | REFUSED => None,
         base => Some(base),
+    }
+}
+
+/// As `base`, and a thread that finds another asking for the window waits for it (the ask is a
+/// memory object and a mapping, no round trip), then goes by messages after `WAIT` turns.
+pub(crate) fn base_waiting() -> Option<usize> {
+    let mut turns = Turns::new();
+    while let Some(turn) = turns.next() {
+        match STATE.load(Ordering::Acquire) {
+            ASKING => turns.wait(turn),
+            _ => return base(),
+        }
+    }
+    why(Why::AskTimeout);
+    None
+}
+
+/// The turns of a wait for another thread: `WAIT` looks that spin and yield, then looks 0.25 ms
+/// apart until `WAIT_NS` have passed since the first (the other thread is at a round trip to the
+/// service, which takes longer on a slow machine than a count of turns covers).
+struct Turns {
+    turn: u32,
+    end: u64,
+}
+
+impl Turns {
+    fn new() -> Turns {
+        Turns { turn: 0, end: 0 }
+    }
+
+    fn next(&mut self) -> Option<u32> {
+        if self.turn == WAIT {
+            self.end = crate::threads::sleep::now_ns().saturating_add(WAIT_NS);
+        } else if self.turn > WAIT && crate::threads::sleep::now_ns() >= self.end {
+            return None;
+        }
+        self.turn = self.turn.saturating_add(1);
+        Some(self.turn - 1)
+    }
+
+    fn wait(&self, turn: u32) {
+        if turn < WAIT {
+            if turn % 16 == 15 {
+                let _ = sys::yield_now();
+            } else {
+                core::hint::spin_loop();
+            }
+        } else {
+            let _ = crate::data::pause_for(250_000, true);
+        }
     }
 }
 
@@ -312,9 +425,11 @@ pub(crate) enum Claim {
 /// for it (a send is one round trip) and then goes by messages.
 pub(crate) fn claim(session: u64) -> Claim {
     let me = owner();
-    for turn in 0..WAIT {
+    let mut turns = Turns::new();
+    while let Some(turn) = turns.next() {
         // No window in this image (a forked child, a refusal, one not yet made): nothing to send.
         if STATE.load(Ordering::Acquire) <= REFUSED {
+            why(Why::ClaimNoWindow);
             return Claim::Unavailable;
         }
         if registered() == session {
@@ -331,12 +446,9 @@ pub(crate) fn claim(session: u64) -> Claim {
             }
             return Claim::Mine;
         }
-        if turn % 16 == 15 {
-            let _ = sys::yield_now();
-        } else {
-            core::hint::spin_loop();
-        }
+        turns.wait(turn);
     }
+    why(Why::ClaimTimeout);
     Claim::Unavailable
 }
 
@@ -359,13 +471,39 @@ pub(crate) fn done(session: u64, sent: Sent) {
             REGISTERED.store(session, Ordering::Release);
         }
         Sent::Refused => {
+            why(Why::SendFailed);
             if FAILS.fetch_add(1, Ordering::AcqRel) + 1 >= FAILS_MAX {
                 refuse();
             }
         }
-        Sent::Failed => {}
+        Sent::Failed => why(Why::SendFailed),
     }
     REGISTERING.store(0, Ordering::Release);
+}
+
+/// The calls that wait for a cell now. A call that finds one waiting does not take a cell the
+/// instant another call gives it back: it waits too, so that a thread that makes call after call
+/// cannot keep a waiter out for as long as it runs.
+static WAITERS: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn waiters() -> u32 {
+    WAITERS.load(Ordering::Acquire)
+}
+
+/// A call that waits for a cell; the count goes down when the value drops.
+pub(crate) struct Waiting;
+
+impl Waiting {
+    pub(crate) fn enter() -> Waiting {
+        WAITERS.fetch_add(1, Ordering::AcqRel);
+        Waiting
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let _ = WAITERS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
+    }
 }
 
 /// A free cell of the window for the call whose record is `live`, None when every one is taken.
@@ -393,6 +531,7 @@ pub(crate) fn after_fork() {
     REGISTERED.store(0, Ordering::Release);
     REGISTERING.store(0, Ordering::Release);
     FAILS.store(0, Ordering::Release);
+    WAITERS.store(0, Ordering::Release);
     for slot in &LIVE {
         slot.owner.store(0, Ordering::Release);
     }

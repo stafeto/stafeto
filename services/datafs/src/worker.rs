@@ -557,6 +557,12 @@ impl Device for Disk {
                 WAITED.fetch_add(rt::time::now().saturating_sub(asked), Relaxed);
                 #[cfg(feature = "steps")]
                 stretch::resume();
+                // The deliberate break of `data-posix fast-break`: a flush of the disk after every
+                // 16th write, which the count of flushes of the write phase must catch.
+                #[cfg(feature = "break-datafs-flush-each")]
+                if self.writes.is_multiple_of(16) {
+                    self.flush()?;
+                }
             }
             #[cfg(feature = "crash")]
             if stop {
@@ -941,6 +947,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             #[cfg(feature = "read-cost")]
             let cost_r = readcost::now();
             server.set_job_queued(job.queued_at.load(Acquire));
+            server.set_job_stalled(job.stalled.load(Acquire));
             stats::job_begin(job.kind, request, job.owner);
             #[cfg(feature = "count")]
             {
@@ -1227,6 +1234,7 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             #[cfg(feature = "read-cost")]
             let cost_stamp = readcost::now();
             if server.leases_owed() {
+                server.set_stalled(loop_stalled());
                 server.leases_stamp(now_ns());
                 let mut live = [0u32; proto_data::LEASES];
                 server.lease_numbers(&mut live);
@@ -2038,6 +2046,9 @@ fn next_job(server: &mut Server, volume: &mut Option<Volume>) -> Option<usize> {
     #[cfg(feature = "read-cost")]
     let cost_g = readcost::now();
     server.set_mono(now_ns());
+    if server.lease_count() > 0 {
+        server.set_stalled(loop_stalled());
+    }
     if STOPPING.load(Acquire) {
         server.leases_end_all(fs);
     } else if server.selection_trivial() {

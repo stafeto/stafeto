@@ -18,7 +18,9 @@
 //! `LEASE_CLIENT_MAX_NS`. A part that comes after a lapse is NOT run: it is answered `LAPSED` with a
 //! count of 0, and the layer returns the sum of the parts done (a short `read` or `write`). With
 //! `SYNC` the node is synced when the lease lapses, before that answer. A lease whose next part is
-//! queued does not lapse by the gap: the queue is not the holder's fault.
+//! queued does not lapse by the gap: the queue is not the holder's fault. The client's share of a gap
+//! is the gap less the time the request thread stood stalled inside it (`Server::set_stalled`): the
+//! waits of the service for its own budget are the service's.
 //!
 //! The worker does not run a job that has to wait: `Server::pick` chooses among the queued jobs the
 //! one to run, which is the oldest one that no lease holds back, and a part of the holder is put at
@@ -92,6 +94,8 @@ pub(super) struct Lease {
     /// of the lease so far: the sum of the gaps from an answer to the arrival of the next part.
     pub(super) answered: u64,
     pub(super) client: u64,
+    /// The stalled time of the loop (`Server::set_stalled`) when the lease was answered.
+    pub(super) stalled: u64,
     /// The instant the worker wakes to look at the lease again: the gap after the answer, and, while
     /// jobs of the file wait, the earlier instant the client time reaches its bound. Set by the sweep
     /// from the jobs it looked at, so that the timer never fires for a lapse that cannot come.
@@ -111,6 +115,7 @@ impl Lease {
         stamp: false,
         answered: 0,
         client: 0,
+        stalled: 0,
         expiry: 0,
     };
 }
@@ -275,6 +280,7 @@ impl Server {
             stamp: true,
             answered: self.mono,
             client: 0,
+            stalled: self.stalled,
             expiry: self.mono.saturating_add(LEASE_GAP_NS),
         };
         self.descriptions[di].refs += 1;
@@ -307,6 +313,7 @@ impl Server {
         for l in self.leases.iter_mut().filter(|l| l.used && l.stamp) {
             l.stamp = false;
             l.answered = now;
+            l.stalled = self.stalled;
             l.expiry = now.saturating_add(LEASE_GAP_NS);
         }
     }
@@ -375,8 +382,10 @@ impl Server {
                 None => self.mono,
             };
             let gap = to.saturating_sub(l.answered);
+            // The time the loop stood stalled inside the gap is the service's own.
+            let stalled = gap.min(self.stalled.saturating_sub(l.stalled));
             let lapsed = gap >= LEASE_GAP_NS
-                || (waiting && l.client.saturating_add(gap) > LEASE_CLIENT_MAX_NS);
+                || (waiting && l.client.saturating_add(gap - stalled) > LEASE_CLIENT_MAX_NS);
             if !lapsed {
                 // When to look again: the gap, and with a waiter the sooner instant its client time
                 // reaches the bound. With no waiter the bound does not apply, so the instant is never
@@ -387,7 +396,11 @@ impl Server {
                 } else {
                     LEASE_GAP_NS
                 };
-                self.leases[slot].expiry = l.answered.saturating_add(step);
+                // The stalled time moves the instant later by as much: the client's share of the gap
+                // reaches the bound that much later. The gap alone ends it at `LEASE_GAP_NS`.
+                self.leases[slot].expiry = l
+                    .answered
+                    .saturating_add(step.saturating_add(stalled).min(LEASE_GAP_NS));
             }
             if lapsed {
                 if waiting {
@@ -477,13 +490,29 @@ impl Server {
     /// The client time a part adds to its lease: the gap from the answer to the last part to the
     /// arrival of this one, by the instant the request thread queued it (`set_job_queued`).
     pub(super) fn lease_client_gap(&mut self, slot: usize) {
-        let gap = self.job_queued.saturating_sub(self.leases[slot].answered);
-        self.leases[slot].client = self.leases[slot].client.saturating_add(gap);
+        let l = &mut self.leases[slot];
+        let gap = self.job_queued.saturating_sub(l.answered);
+        let stalled = gap.min(self.job_stalled.saturating_sub(l.stalled));
+        l.client = l.client.saturating_add(gap - stalled);
     }
 
     /// Sets the instant the request thread queued the job about to run, for the client time.
     pub fn set_job_queued(&mut self, ns: u64) {
         self.job_queued = ns;
+    }
+
+    /// Sets the time the request thread (the loop) has stood stalled so far, in nanoseconds on a
+    /// counter that only grows: the time its own budget kept it from answering and from taking the
+    /// next part. The worker sets it before it chooses a job and before it stamps the leases, and the
+    /// time between two readings inside a gap is the service's: a lease charges its client the gap
+    /// less that time, so a fast client never lapses for the service's own waits.
+    pub fn set_stalled(&mut self, ns: u64) {
+        self.stalled = ns;
+    }
+
+    /// Sets the stalled time as the request thread read it when it queued the job about to run.
+    pub fn set_job_stalled(&mut self, ns: u64) {
+        self.job_stalled = ns;
     }
 
     /// The node whose unfinished tail the request would flush, and whether it is a write that goes

@@ -234,8 +234,8 @@ lane 3: nvme-persist steps
 lane 0: nvme-persist key
 lane 0: nvme-persist upgrade
 lane 0: nvme-persist shutdown
-lane 2: nvme-persist stop-handlers
-lane 2: nvme-persist stop-handlers breaks
+lane 0: nvme-persist stop-handlers
+lane 0: nvme-persist stop-handlers breaks
 lane 0: store-probe steps
 lane 1: store-crash
 lane 0: data-probe
@@ -259,7 +259,8 @@ lane 0: posix-display
 lane 0: data-posix cache-breaks
 lane 0: data-posix
 lane 0: data-posix write
-lane 2: data-fast
+lane 0: data-fast
+lane 0: data-fast breaks
 lane 0: data-atomic
 lane 0: data-steps
 lane 0: layer-names-probe
@@ -356,7 +357,7 @@ lane 0: fast-probe
 lane 1: fstack-device
 lane 0: fast-probe-crash
 lane 0: fast-layer
-lane 2: fast-nginx
+lane 0: fast-nginx
 lane 0: fast-nginx-crash
 lane 0: fast-nginx-steps
 lane 0: nginx-probe cache

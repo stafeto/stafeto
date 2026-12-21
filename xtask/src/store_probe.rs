@@ -2349,19 +2349,39 @@ const PROGRAMS_STOP: [ImageProgram; 10] = [
 /// session that went never gets to close it. With `breaks` the stop handler of `datafs` exits at once
 /// (`break-datafs-stop`) and the run must fail: the file is short or missing after the next boot.
 fn nvme_stop_handlers(breaks: bool) -> Result<(), String> {
+    if !breaks {
+        return stop_handlers_run(None);
+    }
+    for feature in ["break-datafs-stop", "break-datafs-stop-ignored"] {
+        stop_handlers_run(Some(feature))?;
+    }
+    Ok(())
+}
+
+/// One run of `nvme-persist stop-handlers`, with the break `broken` in `datafs` when there is one.
+/// The two boots run under `-icount` on one CPU: init's deadline for a service to stop (500 ms for most
+/// services, 3 s for `datafs`) is then a count of instructions, and a service that passes it has done
+/// too much work or none.
+fn stop_handlers_run(broken: Option<&'static str>) -> Result<(), String> {
+    let breaks = broken.is_some();
     if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
         relibc()?;
     }
     let mut list = PROGRAMS_STOP.to_vec();
-    if breaks {
+    if let Some(feature) = broken {
+        let features: &'static [&'static str] = Box::leak(vec![feature].into_boxed_slice());
         for program in &mut list {
             if program.0 == "datafsd" {
-                program.3 = &["break-datafs-stop"];
+                program.3 = features;
             }
         }
     }
     let programs: &'static [ImageProgram] = Box::leak(list.into_boxed_slice());
-    let tag = if breaks { "-break" } else { "" };
+    let tag = match broken {
+        None => "",
+        Some("break-datafs-stop") => "-break",
+        Some(_) => "-ignored",
+    };
     let image_name: &'static str = Box::leak(format!("boot-nvme-stop-handlers{tag}.img").into());
     let image = build_boot_image(image_name, programs, BOOT_PROFILE)?;
     let kernel = build(Variant::Normal)?;
@@ -2388,6 +2408,7 @@ fn nvme_stop_handlers(breaks: bool) -> Result<(), String> {
             file.0.display()
         ));
         cmd.args(["-device", &Shape::Plain.device()]);
+        cmd.args(qemu::ICOUNT).args(["-smp", "1"]);
         let output = run_until(cmd, WITHIN, None, &kernel.elf)?;
         qemu::expect_system_off(&output).map_err(|e| format!("{which}: {e}"))?;
         Ok(output.lines)
@@ -2459,19 +2480,33 @@ fn nvme_stop_handlers(breaks: bool) -> Result<(), String> {
             "power: SHUTDOWN refused",
         ] {
             if let Some(line) = lines.iter().find(|l| l.contains(unwanted)) {
-                // A service that passed its deadline of the stop (500 ms of the guest's time) on
-                // a slow host: the verdict of the host's pace.
-                let mark = if line.contains("did not stop in ") {
-                    TIMING_MARK
-                } else {
-                    ""
-                };
-                return Err(format!("{mark}{which}: unexpected line {line:?}"));
+                // A service that passed init's deadline of the stop (the guest's clock counts
+                // instructions here) did too much work or none: a fault.
+                return Err(format!("{which}: unexpected line {line:?}"));
             }
         }
         Ok(())
     };
     let first = boot("first boot")?;
+    if broken == Some("break-datafs-stop-ignored") {
+        // A stop notice that nothing answers: init waits for its deadline (3 s of the guest's clock) and kills the
+        // service, and the line of the kill is what the break must show, with no mark of time.
+        return match first
+            .iter()
+            .find(|l| l.contains("init: datafs did not stop in "))
+        {
+            Some(line) => {
+                println!(
+                    "nvme-persist stop-handlers breaks: a datafs that ignores the stop notice is caught by the deadline of init counted in instructions: {line:?}"
+                );
+                Ok(())
+            }
+            None => Err(
+                "nvme-persist stop-handlers breaks: a datafs that ignores the stop notice was not caught: no line `init: datafs did not stop in`"
+                    .into(),
+            ),
+        };
+    }
     if breaks {
         let second = boot("second boot")?;
         // The writer must have spoken: a silent console would let any run pass.

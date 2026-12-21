@@ -1038,6 +1038,19 @@ pub unsafe extern "C" fn stafeto_probe_data(out: *mut u64) {
         u64::from(posix_abi::probe_data_window_ready()),
         posix_abi::probe_data_window_mappings(),
         posix_abi::probe_data_leases_unrecorded(),
+        posix_abi::probe_data_last_send(),
+        posix_abi::probe_data_why(0),
+        posix_abi::probe_data_why(1),
+        posix_abi::probe_data_why(2),
+        posix_abi::probe_data_why(3),
+        posix_abi::probe_data_why(4),
+        posix_abi::probe_data_why(5),
+        posix_abi::probe_data_why(6),
+        posix_abi::probe_data_why(7),
+        posix_abi::probe_data_why(8),
+        posix_abi::probe_data_why(9),
+        posix_abi::probe_data_why(10),
+        posix_abi::probe_data_why(11),
     ];
     for (i, word) in words.into_iter().enumerate() {
         // SAFETY: the caller's contract.
