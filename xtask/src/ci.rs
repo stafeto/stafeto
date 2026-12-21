@@ -4149,10 +4149,14 @@ mod tests {
         assert!(breaks.len() > 50 && total > 0);
         let left_out = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|p| (*p).to_owned()).collect();
-            let list =
-                super::super::ci_scope::plan(&paths, super::super::ci_scope::Mode::GroupsFull, &[])
-                    .families
-                    .map(|f| f.join(","));
+            let list = super::super::ci_scope::plan(
+                &paths,
+                super::super::ci_scope::Mode::GroupsFull,
+                &[],
+                &super::super::ci_scope::World::default(),
+            )
+            .families
+            .map(|f| f.join(","));
             let skipped: Vec<&&String> = breaks
                 .iter()
                 .filter(|n| !super::super::ci_scope::break_runs(n, list.as_deref()))

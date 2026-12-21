@@ -44,6 +44,8 @@ const GRAPHICS: &[&str] = &[
     "guests-2",
     "guests-3",
     "guests-4",
+    "guests-5",
+    "guests-6",
     "budgets",
     "doom-probe",
 ];
@@ -98,7 +100,15 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     // The pin of relibc, which every guest links.
     ("tools/build-relibc", ALL),
     ("tools/relibc", ALL),
-    ("ports/", ALL),
+    ("apps/shell/", ALL),
+    // The ABI of the series is pinned by these files; the other files of packages/ are the
+    // recipes, which `World` reads.
+    ("packages/abi.txt", ALL),
+    ("packages/host.txt", ALL),
+    ("packages/published-serial.txt", TOOLING),
+    ("lib/posix-abi/", ALL),
+    // No crate of the workspace links it (the graph says nothing), so it runs everything.
+    ("lib/posix-signal-queue/", ALL),
     ("keys/", ALL),
     (".github/", ALL),
     (".cargo/", ALL),
@@ -161,10 +171,18 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     // kernel boots judge them, and the probes of the diff run in the smoke job.
     ("tests/", TOOLING),
     ("fuzz/", TOOLING),
-    // The recipes of the packages: the package probe and what links them.
-    ("packages/", PKG),
-    // The other services.
-    ("services/", SERVICE),
+    // The other services: a service with no row runs everything until it gets one (a host test).
+    ("services/clock/", SERVICE),
+    ("services/entropy/", SERVICE),
+    ("services/loader/", SERVICE),
+    ("services/pipe/", SERVICE),
+    ("services/power/", SERVICE),
+    ("services/process/", SERVICE),
+    ("services/traced/", SERVICE),
+    ("services/tty/", SERVICE),
+    ("services/uart/", SERVICE),
+    ("services/virtio-console/", SERVICE),
+    ("services/virtio-rng/", SERVICE),
 ];
 
 /// Text files that no probe reads: a path that ends so reaches the host group only, wherever it is
@@ -324,15 +342,347 @@ fn family_of(name: &str) -> Option<&'static Family> {
         .find(|f| f.names.iter().any(|p| name.starts_with(p)))
 }
 
-/// The groups or jobs a changed path reaches, with the label of the rule that decided it.
-fn reach(path: &str) -> (&'static str, &'static [&'static str]) {
+/// The groups or jobs a changed path reaches, with the label of what decided it.
+struct Reach {
+    rule: String,
+    targets: Vec<&'static str>,
+}
+
+impl Reach {
+    fn is_all(&self) -> bool {
+        self.targets.contains(&EVERYTHING)
+    }
+
+    fn is_docs(&self) -> bool {
+        self.targets == DOCS
+    }
+}
+
+fn reach(path: &str, world: &World, known: &[(String, String)]) -> Reach {
+    let fixed = |rule: &str, targets: &[&'static str]| Reach {
+        rule: rule.to_owned(),
+        targets: targets.to_vec(),
+    };
     if DOC_SUFFIXES.iter().any(|s| path.ends_with(s)) {
-        return ("*.md", DOCS);
+        return fixed("*.md", DOCS);
     }
     if let Some((prefix, targets)) = GROUP_RULES.iter().find(|(p, _)| path.starts_with(p)) {
-        return (prefix, targets);
+        // The script that builds a package reaches what the package reaches.
+        if *prefix == "tools/"
+            && let Some(derived) = world.package_reach(path)
+        {
+            return derived;
+        }
+        return fixed(prefix, targets);
     }
-    ("no rule", ALL)
+    world
+        .derived(path, known)
+        .unwrap_or_else(|| fixed("no rule", ALL))
+}
+
+/// The groups and jobs of the name of a group in a table, as the static text the rules hold.
+fn static_name(name: &str) -> Option<&'static str> {
+    START_ORDER
+        .iter()
+        .chain(EXTRAS.iter())
+        .find(|g| **g == name)
+        .copied()
+}
+
+/// What the manifests of the workspace and the recipes of the packages say about who builds with
+/// what: the paths that no row of `GROUP_RULES` names reach the groups of whatever links them.
+#[derive(Default)]
+pub struct World {
+    /// The directory of each member of the workspace and the directories of its path dependencies
+    /// (the sections `dependencies` and `build-dependencies`, not the dev ones).
+    deps: std::collections::BTreeMap<String, Vec<String>>,
+    /// The recipes of `packages/`.
+    packages: Vec<Package>,
+}
+
+struct Package {
+    name: String,
+    kind: String,
+    image: String,
+    needs: Vec<String>,
+    depends: Vec<String>,
+    build: String,
+}
+
+/// The quoted strings of the first `key = [...]` or `key = "..."` line of a text.
+fn quoted(text: &str, key: &str) -> Vec<String> {
+    let Some(line) = text
+        .lines()
+        .find(|l| l.trim_start().starts_with(&format!("{key} =")))
+    else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    let mut rest = line.split_once('=').map_or("", |(_, v)| v);
+    while let Some((_, after)) = rest.split_once('"') {
+        let Some((word, tail)) = after.split_once('"') else {
+            break;
+        };
+        out.push(word.to_owned());
+        rest = tail;
+    }
+    out
+}
+
+/// `base` joined with a relative path with `..` parts, without the file system.
+fn join(base: &str, rel: &str) -> String {
+    let mut parts: Vec<&str> = base.split('/').filter(|p| !p.is_empty()).collect();
+    for part in rel.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            p => parts.push(p),
+        }
+    }
+    parts.join("/")
+}
+
+impl World {
+    /// Reads the members of the workspace under `root` and the recipes of its packages. A file
+    /// that cannot be read is left out, which makes the paths it would explain reach everything.
+    pub fn read(root: &std::path::Path) -> World {
+        let mut world = World::default();
+        let members = std::fs::read_to_string(root.join("Cargo.toml")).unwrap_or_default();
+        let members = quoted(&members, "members");
+        for dir in members {
+            let text =
+                std::fs::read_to_string(root.join(&dir).join("Cargo.toml")).unwrap_or_default();
+            let mut in_deps = false;
+            let mut found = Vec::new();
+            for line in text.lines() {
+                let line = line.trim();
+                if line.starts_with('[') {
+                    in_deps = line.contains("dependencies") && !line.contains("dev-dependencies");
+                } else if in_deps
+                    && let Some((_, after)) = line.split_once("path = \"")
+                    && let Some((rel, _)) = after.split_once('"')
+                {
+                    found.push(join(&dir, rel));
+                }
+            }
+            world.deps.insert(dir, found);
+        }
+        if let Ok(entries) = std::fs::read_dir(root.join("packages")) {
+            let mut names: Vec<_> = entries.flatten().map(|e| e.path()).collect();
+            names.sort();
+            for path in names {
+                if path.extension().is_none_or(|e| e != "toml") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                let one = |key: &str| quoted(&text, key).into_iter().next().unwrap_or_default();
+                let mut depends = quoted(&text, "depends");
+                depends.extend(quoted(&text, "build_depends"));
+                world.packages.push(Package {
+                    name: one("name"),
+                    kind: one("kind"),
+                    image: one("image"),
+                    needs: quoted(&text, "needs"),
+                    depends,
+                    build: one("build"),
+                });
+            }
+        }
+        world
+    }
+
+    /// The member directories, which a test walks to see that none is left without a reach.
+    #[cfg(test)]
+    pub fn members(&self) -> Vec<&str> {
+        self.deps.keys().map(String::as_str).collect()
+    }
+
+    /// The names of the packages.
+    #[cfg(test)]
+    pub fn package_names(&self) -> Vec<&str> {
+        self.packages.iter().map(|p| p.name.as_str()).collect()
+    }
+
+    /// The member that holds `path`.
+    fn member_of(&self, path: &str) -> Option<&str> {
+        self.deps
+            .keys()
+            .map(String::as_str)
+            .filter(|dir| path.starts_with(&format!("{dir}/")) || path == *dir)
+            .max_by_key(|dir| dir.len())
+    }
+
+    /// Every member that links `dir`, directly or through another crate.
+    fn dependents(&self, dir: &str) -> Vec<&str> {
+        let mut found: Vec<&str> = Vec::new();
+        let mut todo: Vec<&str> = vec![dir];
+        while let Some(next) = todo.pop() {
+            for (member, deps) in &self.deps {
+                if deps.iter().any(|d| d == next) && !found.contains(&member.as_str()) {
+                    found.push(member);
+                    todo.push(member);
+                }
+            }
+        }
+        found
+    }
+
+    /// The reach of a program that links a crate: the row of its own directory, and for a probe
+    /// program the groups of the probes named after it (every guest group when none is).
+    fn program_reach(&self, dir: &str, known: &[(String, String)]) -> Option<Vec<&'static str>> {
+        if let Some((_, targets)) = GROUP_RULES
+            .iter()
+            .find(|(p, _)| format!("{dir}/").starts_with(p))
+        {
+            return Some(targets.to_vec());
+        }
+        if let Some(name) = dir.strip_prefix("tests/") {
+            let probes = probes_of(&[format!("tests/{name}/x")], known);
+            let mut out: Vec<&'static str> = vec!["host", "kernel"];
+            if probes.is_empty() {
+                out.extend(SERVICE);
+            }
+            for (_, group) in probes {
+                out.extend(static_name(&group));
+            }
+            return Some(out);
+        }
+        if dir.starts_with("xtask") || dir.starts_with("tools/") {
+            return Some(TOOLING.to_vec());
+        }
+        None
+    }
+
+    /// The reach of a path in a crate or in a recipe, from the graph; `None` when the graph says
+    /// nothing (the path then reaches every group).
+    fn derived(&self, path: &str, known: &[(String, String)]) -> Option<Reach> {
+        if let Some(dir) = self.member_of(path) {
+            let users = self.dependents(dir);
+            if users.is_empty() {
+                return None;
+            }
+            let mut targets: Vec<&'static str> = vec!["host", "kernel"];
+            for user in &users {
+                if user.starts_with("lib/") || user.starts_with("proto/") {
+                    continue;
+                }
+                for t in self.program_reach(user, known)? {
+                    if !targets.contains(&t) {
+                        targets.push(t);
+                    }
+                }
+            }
+            let covers = all_groups_static().iter().all(|g| targets.contains(g));
+            if targets.contains(&EVERYTHING) || covers {
+                return Some(Reach {
+                    rule: format!(
+                        "{dir}: linked by {} crates, among them every group's",
+                        users.len()
+                    ),
+                    targets: ALL.to_vec(),
+                });
+            }
+            return Some(Reach {
+                rule: format!("{dir}: linked by {} crates", users.len()),
+                targets,
+            });
+        }
+        self.package_reach(path)
+    }
+
+    /// The reach of a recipe of `packages/`, of the source of a port or of the script that builds a
+    /// package: the groups of what needs the package, and the package job.
+    fn package_reach(&self, path: &str) -> Option<Reach> {
+        let name = if let Some(rest) = path.strip_prefix("packages/") {
+            rest.strip_suffix(".toml")?.to_owned()
+        } else if let Some(rest) = path.strip_prefix("ports/") {
+            let port = rest.split('/').next()?;
+            match PORT_ALIASES.iter().find(|(p, _)| *p == port) {
+                Some((_, "")) => return None,
+                Some((_, rule)) => {
+                    return GROUP_RULES
+                        .iter()
+                        .find(|(p, _)| rule.starts_with(p))
+                        .map(|(_, t)| Reach {
+                            rule: format!("ports/{port}: the code of {rule}"),
+                            targets: t.to_vec(),
+                        });
+                }
+                None => port.to_owned(),
+            }
+        } else if path.starts_with("tools/build-") {
+            self.packages
+                .iter()
+                .find(|p| p.build == path)
+                .map(|p| p.name.clone())?
+        } else {
+            return None;
+        };
+        let package = self.packages.iter().find(|p| p.name == name)?;
+        let mut users: Vec<&Package> = vec![package];
+        loop {
+            let more: Vec<&Package> = self
+                .packages
+                .iter()
+                .filter(|p| !users.iter().any(|u| u.name == p.name))
+                .filter(|p| p.depends.iter().any(|d| users.iter().any(|u| &u.name == d)))
+                .collect();
+            if more.is_empty() {
+                break;
+            }
+            users.extend(more);
+        }
+        let mut targets: Vec<&'static str> = vec!["host", "kernel", "pkg"];
+        let mut add = |list: &[&'static str]| {
+            for t in list {
+                if !targets.contains(t) {
+                    targets.push(t);
+                }
+            }
+        };
+        for u in &users {
+            if u.kind == "base" && u.image == "shell" {
+                return Some(Reach {
+                    rule: format!(
+                        "{name}: part of the base that every image holds ({})",
+                        u.name
+                    ),
+                    targets: ALL.to_vec(),
+                });
+            }
+            if u.needs.iter().any(|n| n == "net") || u.image == "net" || u.image == "fstack" {
+                add(NET);
+            }
+            if u.needs.iter().any(|n| n == "display" || n == "input") || u.image == "games" {
+                add(GRAPHICS);
+            }
+            if u.name.contains("doom") || u.name == "freedoom" {
+                add(&["doom-probe"]);
+            }
+            if u.image == "shell" {
+                add(SERVICE);
+            }
+        }
+        Some(Reach {
+            rule: format!("package {name}: used by {}", users.len()),
+            targets,
+        })
+    }
+}
+
+/// The sources under `ports/` whose name is no package: the directory they belong to, or nothing
+/// (a port that no rule can place runs everything).
+const PORT_ALIASES: &[(&str, &str)] = &[("desk", "apps/desk/"), ("openwf", "lib/wfc/")];
+
+/// The guest groups of a full run, as static names.
+fn all_groups_static() -> Vec<&'static str> {
+    START_ORDER
+        .iter()
+        .copied()
+        .filter(|g| *g != "smoke" && *g != "host" && *g != "kernel")
+        .collect()
 }
 
 /// The answer for a set of changed paths.
@@ -408,7 +758,7 @@ pub fn probes_of(paths: &[String], known: &[(String, String)]) -> Vec<(String, S
 
 /// The scope of a change: `mode` is what the event asks for, `paths` are the changed paths and
 /// `known` the probes of a request with their groups.
-pub fn plan(paths: &[String], mode: Mode, known: &[(String, String)]) -> Scope {
+pub fn plan(paths: &[String], mode: Mode, known: &[(String, String)], world: &World) -> Scope {
     let everything = |tier: &'static str, notes: Vec<String>| Scope {
         tier,
         groups: all_groups(),
@@ -441,16 +791,16 @@ pub fn plan(paths: &[String], mode: Mode, known: &[(String, String)]) -> Scope {
     let mut all = false;
     let mut docs_only = true;
     for path in paths {
-        let (rule, reached) = reach(path);
-        if reached != DOCS {
+        let reached = reach(path, world, known);
+        if !reached.is_docs() {
             docs_only = false;
         }
-        if reached == ALL {
+        if reached.is_all() {
             all = true;
-            notes.push(format!("{path}: reaches every group ({rule})"));
+            notes.push(format!("{path}: reaches every group ({})", reached.rule));
         } else {
-            for t in reached {
-                if !targets.contains(t) {
+            for t in reached.targets {
+                if !targets.contains(&t) {
                     targets.push(t);
                 }
             }
@@ -458,7 +808,7 @@ pub fn plan(paths: &[String], mode: Mode, known: &[(String, String)]) -> Scope {
     }
     let wide = paths
         .iter()
-        .any(|p| all_rule(p) || WIDE_BREAKS.iter().any(|w| p.starts_with(w)));
+        .any(|p| reach(p, world, known).is_all() || WIDE_BREAKS.iter().any(|w| p.starts_with(w)));
     let families: Option<Vec<&'static str>> = if wide {
         None
     } else if docs_only {
@@ -558,11 +908,6 @@ pub fn plan(paths: &[String], mode: Mode, known: &[(String, String)]) -> Scope {
     }
 }
 
-/// Whether the rule of a path reaches every group.
-fn all_rule(path: &str) -> bool {
-    reach(path).1 == ALL
-}
-
 /// Whether the break probe `name` runs under the families `CI_BREAK_FAMILIES` lists (`all` or no
 /// value: every probe). A probe that is no break always runs, and so does a break of no family
 /// unless the value is empty (a request of documents only runs no guest anyway).
@@ -632,7 +977,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         _ => (Vec::new(), None),
     };
-    let mut scope = plan(&paths, mode, &super::ci::probe_groups());
+    let mut scope = plan(
+        &paths,
+        mode,
+        &super::ci::probe_groups(),
+        &World::read(&super::root()),
+    );
     if let Some(note) = read_note.take() {
         scope.notes.insert(0, note);
     }
@@ -716,13 +1066,22 @@ mod tests {
         super::super::ci::probe_groups()
     }
 
+    fn world() -> World {
+        World::read(&super::super::root())
+    }
+
     fn short(list: &[&str]) -> Scope {
-        plan(&paths(list), Mode::Short, &known())
+        plan(&paths(list), Mode::Short, &known(), &world())
     }
 
     #[test]
     fn a_full_run_is_every_group_and_every_job_and_every_break() {
-        let s = plan(&paths(&["docs/debugging.md"]), Mode::Everything, &known());
+        let s = plan(
+            &paths(&["docs/debugging.md"]),
+            Mode::Everything,
+            &known(),
+            &world(),
+        );
         assert_eq!(s.groups, all_groups());
         assert_eq!(s.extras, EXTRAS);
         assert_eq!(s.families, None);
@@ -757,7 +1116,6 @@ mod tests {
             "services/init/src/main.rs",
             "lib/rt/src/lib.rs",
             "tools/build-relibc.py",
-            "ports/openwf/x",
             "rust-toolchain.toml",
             ".github/workflows/ci.yml",
             "something/new.txt",
@@ -770,7 +1128,7 @@ mod tests {
 
     #[test]
     fn xtask_and_tools_alone_run_the_short_tier() {
-        let s = short(&["xtask/src/main.rs", "tools/build-busybox.py", "Cargo.lock"]);
+        let s = short(&["xtask/src/main.rs", "tools/probe-validate.sh", "Cargo.lock"]);
         assert_eq!(s.groups, ["kernel", "smoke", "host"]);
         assert!(s.extras.is_empty());
         assert_eq!(
@@ -790,10 +1148,15 @@ mod tests {
 
     #[test]
     fn a_draft_runs_the_host_group_only_whatever_it_changes() {
-        let s = plan(&paths(&["kernel/src/main.rs"]), Mode::Draft, &known());
+        let s = plan(
+            &paths(&["kernel/src/main.rs"]),
+            Mode::Draft,
+            &known(),
+            &world(),
+        );
         assert_eq!(s.groups, ["host"]);
         assert_eq!(s.tier, "draft");
-        let s = plan(&[], Mode::Draft, &known());
+        let s = plan(&[], Mode::Draft, &known(), &world());
         assert_eq!(s.groups, ["host"]);
     }
 
@@ -838,7 +1201,7 @@ mod tests {
                 ("net-wget".to_owned(), "net".to_owned())
             ]
         );
-        let s = plan(&p, Mode::Short, &known);
+        let s = plan(&p, Mode::Short, &known, &world());
         assert_eq!(s.smoke_probes, ["data-posix", "net-wget"]);
         assert!(s.groups.contains(&"smoke".to_owned()));
         // `data-steps` has no hit: `data_posix` is not its prefix.
@@ -851,17 +1214,21 @@ mod tests {
             &paths(&["services/netd/src/lib.rs"]),
             Mode::GroupsFull,
             &known(),
+            &world(),
         );
         assert_eq!(s.groups, all_groups());
         assert_eq!(s.extras.len(), 3);
         assert!(s.families.is_some_and(|f| !f.contains(&"layer")));
         let tools = paths(&["xtask/src/ci.rs"]);
-        assert_eq!(plan(&tools, Mode::GroupsFull, &known()).families, None);
+        assert_eq!(
+            plan(&tools, Mode::GroupsFull, &known(), &world()).families,
+            None
+        );
     }
 
     #[test]
     fn no_known_path_runs_everything() {
-        let s = plan(&[], Mode::Short, &known());
+        let s = plan(&[], Mode::Short, &known(), &world());
         assert_eq!(s.groups, all_groups());
         assert_eq!(s.families, None);
     }
@@ -911,6 +1278,7 @@ mod tests {
             &paths(&["services/layerd/src/lib.rs"]),
             Mode::GroupsFull,
             &known(),
+            &world(),
         );
         let list = s.families.unwrap().join(",");
         assert!(wanted("layer-steps break slots", &list));
@@ -941,29 +1309,30 @@ mod tests {
 
     const BUILD: u32 = 284;
 
+    /// The time from the start to the end of a run with enough runners: the build, then the
+    /// longest job.
+    fn longest_path(scope: &Scope) -> u32 {
+        BUILD
+            + scope
+                .groups
+                .iter()
+                .map(String::as_str)
+                .chain(scope.extras.iter().copied())
+                .map(seconds)
+                .max()
+                .unwrap_or(0)
+    }
+
     fn cost(scope: &Scope) -> u32 {
         BUILD
             + scope.groups.iter().map(|g| seconds(g)).sum::<u32>()
             + scope.extras.iter().map(|e| seconds(e)).sum::<u32>()
     }
 
-    /// The rule of the first version of the scope (a request ran the groups its paths reach, and
-    /// the tools, the build files and the workflow reached everything).
-    fn first_rule_cost(paths: &[String]) -> u32 {
-        let tooling = paths.iter().any(|p| {
-            p.starts_with("xtask/")
-                || p.starts_with("tools/")
-                || p.starts_with("Cargo.")
-                || p.starts_with(".github/")
-        });
-        let s = plan(paths, Mode::Short, &[]);
-        if tooling || s.tier != "short" {
-            return cost(&plan(paths, Mode::Everything, &[]));
-        }
-        cost(&Scope {
-            groups: s.groups.into_iter().filter(|g| g != SMOKE).collect(),
-            ..s
-        })
+    /// The short tier before the build graph gave the crates and the ports their rules: a path
+    /// with no row reached every group.
+    fn rows_only_cost(paths: &[String], known: &[(String, String)]) -> u32 {
+        cost(&plan(paths, Mode::Short, known, &World::default()))
     }
 
     /// The merged pull requests of 21 December (`xtask/ci-scope-fixtures.txt`: number and path
@@ -980,11 +1349,15 @@ mod tests {
         }
         assert!(prs.len() >= 25);
         let known = known();
-        let full = cost(&plan(&[], Mode::Everything, &known));
+        let full = cost(&plan(&[], Mode::Everything, &known, &world()));
         let (mut before, mut first, mut tiers) = (0, 0, 0);
+        let (mut longest_short, mut everything) = (0, 0);
         for (n, paths) in &prs {
-            let s = plan(paths, Mode::Short, &known);
+            let s = plan(paths, Mode::Short, &known, &world());
             let c = cost(&s);
+            for note in s.notes.iter().filter(|n| n.contains("reaches every group")) {
+                println!("    {note}");
+            }
             println!(
                 "#{n}: {} files, tier {}: {:.1} h ({})",
                 paths.len(),
@@ -994,17 +1367,114 @@ mod tests {
             );
             assert!(c <= full + seconds("smoke"), "#{n}");
             before += full;
-            first += first_rule_cost(paths);
+            first += rows_only_cost(paths, &known);
             tiers += c;
+            if s.groups.len() < all_groups().len() {
+                longest_short = longest_short.max(longest_path(&s));
+            } else {
+                everything += 1;
+            }
         }
         let h = |s: u32| f64::from(s) / 3600.0;
         println!(
-            "{} requests: every group {:.1} h, first rule {:.1} h, short tier {:.1} h of job time",
+            "{} requests: every group {:.1} h, rows only {:.1} h, with the build graph {:.1} h of job time",
             prs.len(),
             h(before),
             h(first),
             h(tiers)
         );
-        assert!(tiers < first && first < before);
+        println!(
+            "{everything} of {} run every group; the longest path of the others: {:.1} minutes",
+            prs.len(),
+            f64::from(longest_short) / 60.0
+        );
+        assert!(tiers <= first && first < before);
+        assert_eq!(
+            everything, 13,
+            "the requests that run everything are init, the relibc pin, lib/posix-abi and the workflow"
+        );
+    }
+
+    #[test]
+    fn every_crate_service_app_package_and_port_has_a_rule() {
+        let world = world();
+        let known = known();
+        let members = world.members();
+        assert!(members.len() > 150, "the workspace was not read");
+        let mut problems: Vec<String> = Vec::new();
+        for dir in members {
+            let path = format!("{dir}/src/x.rs");
+            let row = GROUP_RULES.iter().find(|(p, _)| path.starts_with(p));
+            let specific =
+                row.is_some_and(|(p, _)| *p != "tests/" && *p != "xtask/" && *p != "tools/");
+            match dir.split('/').next().unwrap() {
+                // The programs of the guests have a row of their own.
+                "services" | "apps" | "boot" | "kernel" | "kcore" | "karch" | "kboot" => assert!(
+                    specific,
+                    "{dir} has no row in GROUP_RULES: add one (a path with no rule runs every group)"
+                ),
+                // A crate that something links gets its reach from the graph; one that nothing
+                // links needs a row.
+                "lib" | "proto" if !(specific || world.derived(&path, &known).is_some()) => {
+                    problems.push(format!(
+                        "{dir} is linked by no crate and has no row in GROUP_RULES: add one"
+                    ));
+                }
+                _ => {}
+            }
+        }
+        assert!(problems.is_empty(), "{problems:#?}");
+        for name in world.package_names() {
+            assert!(
+                world
+                    .package_reach(&format!("packages/{name}.toml"))
+                    .is_some(),
+                "package {name} has no reach"
+            );
+        }
+        for entry in std::fs::read_dir(super::super::root().join("ports"))
+            .unwrap()
+            .flatten()
+        {
+            let port = entry.file_name().to_string_lossy().into_owned();
+            let reach = world.package_reach(&format!("ports/{port}/x"));
+            assert!(
+                reach.is_some(),
+                "ports/{port} is no package and has no alias in PORT_ALIASES"
+            );
+        }
+    }
+
+    #[test]
+    fn the_graph_gives_a_crate_the_groups_of_what_links_it() {
+        let world = world();
+        let known = known();
+        let users = world.dependents("lib/abi");
+        assert!(users.contains(&"services/netd") && users.contains(&"lib/posix-abi"));
+        let reach = reach("lib/virtio-net/src/lib.rs", &world, &known);
+        assert_eq!(reach.targets, NET, "an explicit row decides first");
+        // A crate that only the network service links reaches the network groups.
+        let reach = reach_of(&world, "lib/ena/src/lib.rs", &known);
+        assert!(!reach.is_all(), "{}", reach.rule);
+        assert!(reach.targets.contains(&"net") || reach.targets.contains(&"guests-1"));
+        // The ports are the packages of their names: the games reach the graphics groups and the
+        // package job, the base reaches everything.
+        let doom = reach_of(&world, "ports/doomgeneric/keys.c", &known);
+        assert!(doom.targets.contains(&"doom-probe") && doom.targets.contains(&"pkg"));
+        assert!(reach_of(&world, "packages/busybox.toml", &known).is_all());
+        assert!(reach_of(&world, "packages/musl-fts.toml", &known).is_all());
+        assert!(
+            reach_of(&world, "tools/build-nano.py", &known)
+                .targets
+                .contains(&"pkg")
+        );
+        assert!(!reach_of(&world, "packages/nano.toml", &known).is_all());
+        // An unknown path still runs everything.
+        assert!(reach_of(&world, "somewhere/new.rs", &known).is_all());
+        assert!(reach_of(&World::default(), "lib/ena/src/lib.rs", &known).is_all());
+    }
+
+    fn reach_of(world: &World, path: &str, known: &[(String, String)]) -> Reach {
+        reach(path, world, known)
     }
 }
