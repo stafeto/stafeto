@@ -74,7 +74,8 @@ static uint64_t rss_kb(void)
 }
 
 #ifdef RELAY_TEST
-extern const char *test_metadata, *test_tls, *test_ca;
+/* The routes transport.c reads in a build for the test (test.c defines them for the host test). */
+const char *test_metadata = "", *test_tls = "", *test_ca = "";
 static char test_text[512];
 
 /* The routes of the guest test (xtask cwrelay-guest): line 1 the route of the three HTTPS
