@@ -34,10 +34,6 @@ pub const CONSOLE_PA: &str = "0x107d001000";
 /// at 2 MiB) and of the device tree (which it puts near the top of RAM).
 const INITRD_AT: u64 = 0x1000_0000;
 
-/// The command `reboot` of the shell: it makes the file the power service looks for, and the
-/// service has init reset the system.
-pub const REBOOT_SCRIPT: &[u8] = b"#!/bin/ash\n: > /run/reboot\n";
-
 /// The seconds of an unattended run after which the power service stops feeding the watchdog,
 /// unless `--limit` says otherwise: the board is back in its own system by itself after them.
 const DEFAULT_LIMIT: u32 = 600;
@@ -180,9 +176,7 @@ mod tests {
     }
 
     #[test]
-    fn the_reboot_command_and_the_limit_are_files_of_the_image() {
-        assert!(REBOOT_SCRIPT.starts_with(b"#!/bin/ash\n"));
-        assert!(REBOOT_SCRIPT.ends_with(b": > /run/reboot\n"));
+    fn the_limit_is_a_file_of_the_image() {
         assert_eq!(limit_bytes(600), b"600\n");
         assert_eq!(limit_bytes(0), b"0\n");
     }
@@ -201,7 +195,7 @@ const DIALOG_LIMIT: u32 = 20;
 
 /// `cargo xtask pi5-dialog`: the shell of the board's image on QEMU, with init's table for QEMU
 /// (the same records, the machine's console, no power manager). The shell ends and comes back; the
-/// power service says that its limit has passed; `reboot` ends in init's reset line and a second
+/// power service says that its limit has passed; `touch /run/reboot` ends in init's reset line and a second
 /// boot, as on the board. What only the board shows (the watchdog, the PM page) is not tried.
 pub fn dialog() -> Result<(), String> {
     LIMIT_FILE
@@ -227,14 +221,11 @@ pub fn dialog() -> Result<(), String> {
         run.send("exit")?;
         run.expect("ash-launch: ash on tty", DIALOG_STEP)?;
         run.expect("# ", DIALOG_STEP)?;
-        run.send("ls /bin/reboot")?;
-        run.expect_line("/bin/reboot", |l| l == "/bin/reboot", DIALOG_STEP)?;
-        run.expect("# ", DIALOG_STEP)?;
         run.expect(
             "power: the time limit has passed, the watchdog is not fed any more",
             std::time::Duration::from_secs(60),
         )?;
-        run.send("reboot")?;
+        run.send("touch /run/reboot")?;
         run.expect("power: reboot", DIALOG_STEP)?;
         run.expect("init: stopping the system (reset)", DIALOG_STEP)?;
         run.expect_line(

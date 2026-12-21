@@ -54,7 +54,6 @@ fn put(c: u8) {
         unsafe {
             asm!("str {v:w}, [{a}]", a = in(reg) base, v = in(reg) u32::from(c), options(nostack, preserves_flags))
         };
-        return;
     }
     #[cfg(not(feature = "early-marks-pl011"))]
     put_16550(base, c);

@@ -17,7 +17,7 @@
 //! seconds have passed since the start the service stops feeding and the board resets by itself
 //! within the timeout, whatever the system does. A missing file, 0 or a bad number means no limit.
 //!
-//! The reset: the file `/run/reboot` (the shell's `reboot` makes it) makes the service ask init
+//! The reset: the file `/run/reboot` (`touch /run/reboot` in the shell makes it) makes the service ask init
 //! to stop the system with SHUTDOWN, kind reset. Init stops its records and exits, and the kernel
 //! calls PSCI SYSTEM_RESET. The record is named `power`, the one init answers SHUTDOWN for. When
 //! init asks the service to stop, it feeds once more, so that the board does not reset before the

@@ -390,7 +390,7 @@ static UTMPX: [u8; 96] = {
 /// The files the base system owns in the shell image (init and the
 /// services): their directories, the RAM service and the files of the
 /// accounts and the device nodes. Every other file belongs to a package.
-const SYSTEM_PATHS: [&str; 90] = [
+const SYSTEM_PATHS: [&str; 91] = [
     "/bin",
     "/lib",
     "/lib/libc.so",
@@ -436,6 +436,8 @@ const SYSTEM_PATHS: [&str; 90] = [
     "/etc/resolv.conf",
     // The image on VZ with a static address for its second device.
     "/etc/netd.conf",
+    // The image of the Raspberry Pi 5: the limit of the power service (`pi5::limit_file`).
+    "/etc/wdog-limit",
     // The boot script and the files it runs (`rc_files`).
     "/etc/rc",
     "/etc/rc.d",
@@ -2607,16 +2609,9 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             ));
             files
         }
-        // The shell of the Raspberry Pi 5: the `reboot` command, which makes the file the power
-        // service looks for, and the limit of the unattended run (xtask `pi5 --limit`).
+        // The shell of the Raspberry Pi 5: the limit of the unattended run (xtask `pi5 --limit`).
         "boot-pi5.img" => {
             let mut files = dialog(name);
-            files.push(of(
-                "/bin/reboot",
-                0o755,
-                ROOT,
-                Source::Bytes("reboot", crate::pi5::REBOOT_SCRIPT),
-            ));
             files.push(of(
                 "/etc/wdog-limit",
                 0o644,

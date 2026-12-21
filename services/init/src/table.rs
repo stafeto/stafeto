@@ -126,8 +126,10 @@ pub const NET_SERVICE: &str = "net";
 pub const ENTROPY_SERVICE: &str = "entropy";
 /// The clients init gives the RAM file service's boot profile
 /// (proto_fs::BOOT_PROFILE): the diagnostic client of the RAM service and
-/// the network service, which reads `/etc/netd.conf` as the boot root.
+/// the network service, which reads `/etc/netd.conf` as the boot root, and the power service of the
+/// Raspberry Pi 5, which reads `/etc/wdog-limit` and looks for `/run/reboot`.
 pub const BOOT_PROFILE_CLIENTS: &[&str] = &[
+    POWER_SERVICE,
     "ramfs-probe",
     NET_SERVICE,
     "layer-probe",
