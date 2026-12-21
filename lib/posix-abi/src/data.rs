@@ -1582,9 +1582,12 @@ fn acquire_cell(session: rt::abi::Handle, live: &datawin::Live) -> Option<datawi
     if datawin::registered() != session.0 && !register(session) {
         return None;
     }
-    if let Some(cell) = datawin::take(base, live) {
+    if datawin::waiters() == 0
+        && let Some(cell) = datawin::take(base, live)
+    {
         return Some(cell);
     }
+    let _waiting = datawin::Waiting::enter();
     // Both cells are held by the calls of other threads, which end in a few jobs: wait for one of
     // the window and go by messages only when the wait runs out.
     let end = crate::threads::sleep::now_ns().saturating_add(CELL_WAIT_NS);

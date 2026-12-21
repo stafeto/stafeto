@@ -481,6 +481,31 @@ pub(crate) fn done(session: u64, sent: Sent) {
     REGISTERING.store(0, Ordering::Release);
 }
 
+/// The calls that wait for a cell now. A call that finds one waiting does not take a cell the
+/// instant another call gives it back: it waits too, so that a thread that makes call after call
+/// cannot keep a waiter out for as long as it runs.
+static WAITERS: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn waiters() -> u32 {
+    WAITERS.load(Ordering::Acquire)
+}
+
+/// A call that waits for a cell; the count goes down when the value drops.
+pub(crate) struct Waiting;
+
+impl Waiting {
+    pub(crate) fn enter() -> Waiting {
+        WAITERS.fetch_add(1, Ordering::AcqRel);
+        Waiting
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        let _ = WAITERS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| n.checked_sub(1));
+    }
+}
+
 /// A free cell of the window for the call whose record is `live`, None when every one is taken.
 /// The window must be `Ready` and registered (the caller checked).
 pub(crate) fn take(base: usize, live: &Live) -> Option<Cell> {
@@ -506,6 +531,7 @@ pub(crate) fn after_fork() {
     REGISTERED.store(0, Ordering::Release);
     REGISTERING.store(0, Ordering::Release);
     FAILS.store(0, Ordering::Release);
+    WAITERS.store(0, Ordering::Release);
     for slot in &LIVE {
         slot.owner.store(0, Ordering::Release);
     }
