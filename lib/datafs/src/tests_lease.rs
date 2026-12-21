@@ -5,7 +5,9 @@
 //! order in which `Server::pick` serves the jobs, the lapse, RELEASE, the numbers, the limits, the
 //! end of a call (`SYNC`, a limit, a failure), and the end of the session.
 
-use crate::server::{Candidate, LEASE_GAP_NS};
+use crate::server::{
+    Candidate, LEASE_CLIENT_CAP_NS, LEASE_GAP_NS, LEASE_PART_BYTES, LEASE_PART_NS, gaps_allowed,
+};
 use crate::tests_perm::{ROOT, Rig, user};
 use crate::tests_window::{Reply, cells, head, pattern, volume};
 use proto_data as p;
@@ -470,65 +472,66 @@ fn the_client_time_of_a_lease_is_bounded_while_jobs_wait_for_the_file() {
     assert_eq!(pick(&fx.rig, &[(B, read_job(fx.hb))]), Some(0));
 }
 
-/// One part of a holder `who` that waits behind a throttled loop: the part is answered at `t`, the
-/// loop stands stalled for `stall` ns, and the client takes `own` ns of its own. The part is queued
-/// at `t + stall + own` and a reader waits for the file all the while.
-fn throttled_part(fx: &mut Fx, lease: u32, t: u64, stall: u64, own: u64, stalled: &mut u64) -> u64 {
+/// Sends parts of `bytes` bytes under one write lease with a reader waiting, each `gap` ns after the
+/// answer to the last, until the lease lapses or `most` parts went: the parts done under it.
+fn paced(bytes: usize, gap: u64, most: u32) -> u32 {
+    let mut fx = fixture();
+    let lease = fx.write_lease(A, fx.ha);
     let waiter = read_job(fx.hb);
-    let to = t + stall + own;
-    *stalled += stall;
-    let queued = [Candidate {
-        id: 0,
-        ticket: 1,
-        owner: B,
-        queued_at: to,
-        request: &waiter,
-    }];
-    // The worker looks at the leases while the part sits behind the stalled loop.
-    fx.rig.server.set_stalled(*stalled);
-    fx.sweep(to, &queued);
-    if fx.rig.server.lease_count() == 0 {
-        return to;
+    let mut t = 0;
+    for done in 0..most {
+        t += gap;
+        let queued = [Candidate {
+            id: 0,
+            ticket: 1,
+            owner: B,
+            queued_at: 1,
+            request: &waiter,
+        }];
+        fx.sweep(t, &queued);
+        if fx.rig.server.lease_count() == 0 {
+            let call = fx.rig.server.call_told().unwrap();
+            assert!(call.lapsed && call.write && call.max_gap == gap, "{call:?}");
+            assert_eq!(call.gaps, u64::from(done + 1) * gap);
+            assert_eq!(call.allowed, gaps_allowed(call.parts));
+            return done;
+        }
+        fx.part(A, Method::PwriteFrom, fx.ha, bytes, lease, true)
+            .unwrap();
     }
-    fx.rig.server.set_job_queued(to);
-    fx.rig.server.set_job_stalled(*stalled);
-    fx.at(to);
-    let r = fx.part(A, Method::PwriteFrom, fx.ha, 10, lease, true);
-    assert!(r.is_ok(), "{r:?}");
-    fx.rig.server.set_stalled(*stalled);
-    fx.rig.server.leases_stamp(to);
-    to
+    most
+}
+
+/// The full parts of a `pwrite` of 1 MiB by messages.
+const MIB_PARTS: u32 = (1usize << 20).div_ceil(LEASE_PART_BYTES) as u32;
+
+#[test]
+fn an_honest_call_of_many_small_parts_keeps_its_lease_on_a_slow_machine() {
+    // 5 ms from each answer to the next part, five times the mean that cut a call at 1 s: the
+    // gaps of 1 MiB add up to 5.3 s and none is long. (`break-datafs-lease-allowance` loses it at 1 s.)
+    assert_eq!(paced(LEASE_PART_BYTES, 5_000_000, MIB_PARTS), MIB_PARTS);
 }
 
 #[test]
-fn a_fast_client_keeps_its_lease_when_the_loop_stands_stalled() {
-    let mut fx = fixture();
-    let lease = fx.write_lease(A, fx.ha);
-    let mut stalled = 0;
-    // 200 parts, each behind a loop stalled for 20 ms, the client taking 1 ms of its own: 4.2 s
-    // in all and 0.2 s of the client's. Without the stalled time the gaps sum to 4.2 s and the
-    // lease lapses with a reader waiting.
-    let mut t = 0;
-    for _ in 0..200 {
-        t = throttled_part(&mut fx, lease, t, 20_000_000, 1_000_000, &mut stalled);
-        assert_eq!(fx.rig.server.lease_count(), 1, "lapsed at {t}");
-    }
+fn a_client_that_stalls_between_its_parts_loses_its_lease() {
+    // Each gap is under the single gap of 1 s: the first is inside the base, the second is over it.
+    assert_eq!(paced(LEASE_PART_BYTES, 900_000_000, 100), 1);
+    // Gaps of 100 ms: a part earns 20 ms, so the base is gone after a dozen parts.
+    assert_eq!(paced(LEASE_PART_BYTES, 100_000_000, 100), 12);
+    // The single gap ends the lease however much the parts before it have earned.
+    assert_eq!(paced(LEASE_PART_BYTES, LEASE_GAP_NS, 100), 0);
 }
 
 #[test]
-fn a_slow_client_loses_its_lease_though_the_loop_stands_stalled() {
-    let mut fx = fixture();
-    let lease = fx.write_lease(A, fx.ha);
-    let mut stalled = 0;
-    // The client takes 0.15 s a part, the loop 20 ms: the client time passes 1 s at the seventh.
-    let mut t = 0;
-    let mut parts = 0;
-    while fx.rig.server.lease_count() == 1 && parts < 20 {
-        t = throttled_part(&mut fx, lease, t, 20_000_000, 150_000_000, &mut stalled);
-        parts += 1;
-    }
-    assert_eq!(fx.rig.server.lease_count(), 0);
-    assert!((6..=8).contains(&parts), "lapsed after {parts} parts");
+fn small_parts_earn_no_time_and_the_whole_has_a_cap() {
+    // A client that sends 10 bytes at a time has the base alone.
+    assert_eq!(paced(10, 5_000_000, 1000), 200);
+    // One that spends all but a millisecond of each allowance holds the file up to the cap.
+    let gap = LEASE_PART_NS - 1_000_000;
+    assert_eq!(
+        u64::from(paced(LEASE_PART_BYTES, gap, 10_000)),
+        LEASE_CLIENT_CAP_NS / gap
+    );
 }
 
 #[test]

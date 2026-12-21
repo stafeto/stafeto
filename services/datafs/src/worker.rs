@@ -1229,6 +1229,23 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                     l.steps,
                 );
             }
+            // What a long call spent between its parts, and any call whose lease lapsed: the probes of
+            // the atomicity explain a short call by it (issue 1049).
+            #[cfg(any(feature = "steps", feature = "probe-lapse"))]
+            if let Some(c) = server.call_told()
+                && (c.lapsed || c.parts >= CALL_TOLD_PARTS)
+            {
+                rt::println!(
+                    "datafs: call {} {}: {} full parts, gaps {} us of {} us allowed, longest {} us, loop stalled {} us of them",
+                    if c.write { "write" } else { "read" },
+                    if c.lapsed { "LAPSED" } else { "whole" },
+                    c.parts,
+                    c.gaps / 1_000,
+                    c.allowed / 1_000,
+                    c.max_gap / 1_000,
+                    c.stalled / 1_000,
+                );
+            }
             // The gap of a lease a part ran under counts from the answer to it, and the request
             // thread learns which leases are live.
             #[cfg(feature = "read-cost")]
@@ -2034,6 +2051,10 @@ fn report(request: &[u8]) {
 fn now_ns() -> u64 {
     rt::time::ticks_to_ns(rt::time::now())
 }
+
+/// The full parts of a call from which on its line is told though its lease held.
+#[cfg(any(feature = "steps", feature = "probe-lapse"))]
+const CALL_TOLD_PARTS: u32 = 500;
 
 /// The job to run next. With a volume the server chooses (`Server::pick`): the leases that lapsed end
 /// first, and the oldest job that no lease holds back goes, with the parts of a lease holder at the

@@ -1897,6 +1897,13 @@ static unsigned long long now_us(void) {
     return (unsigned long long)t.tv_sec * 1000000ULL + (unsigned long long)t.tv_nsec / 1000ULL;
 }
 
+/* The CPU time of the process so far. */
+static unsigned long long cpu_us(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t);
+    return (unsigned long long)t.tv_sec * 1000000ULL + (unsigned long long)t.tv_nsec / 1000ULL;
+}
+
 /* The limit on the size of a file is 8 MiB by default; the superuser lifts it. */
 static int raise_fsize(void) {
     struct rlimit infinite = {RLIM_INFINITY, RLIM_INFINITY};
@@ -2145,9 +2152,8 @@ static void atomic_start(void) {
 
 /* The calls of one file are atomic to each other while their leases hold (docs/data.md, "Write and
  * read sizes" and "When a lease lapses"). A lease lapses when the gap after the answer to a part
- * reaches 1 s, or, while another caller waits for the file, when the client's own time between the
- * parts of the call adds up to 1 s: the time the service's loop stands stalled by its own budget is
- * the service's (issue 1051). The calls here are quick, so no lease lapses and every check is
+ * reaches 1 s, or, while another caller waits for the file, when the gaps of the call add up to more
+ * than 1 s and 20 ms for each full part (30 s at most). The calls here never stall, so no lease lapses and every check is
  * strict: a call cut short by a lapse, a read that is not one pattern, fails. Only the check that
  * stops its writer on purpose (`check_mix_lapse`) meets a lapse. */
 
@@ -2158,11 +2164,20 @@ static void atomic_start(void) {
 /* One call of a writer: 1 MiB of `buf` at offset 0. 0 when it went whole, 1 when it came back short
  * because its lease lapsed, -1 on anything else. */
 static int mix_write_once(int fd, const unsigned char *buf) {
-    unsigned long long lapsed0 = dcounts().lapsed;
+    struct dcount c0 = dcounts();
+    unsigned long long wall = now_us(), cpu = cpu_us();
     ssize_t r = pwrite(fd, buf, MIB, 0);
-    if (r == (ssize_t)MIB) return 0;
     int e = errno;
-    unsigned long long lapsed = dcounts().lapsed - lapsed0;
+    cpu = cpu_us() - cpu;
+    wall = now_us() - wall;
+    struct dcount c = dcounts();
+    unsigned long long lapsed = c.lapsed - c0.lapsed;
+    /* Where the time of a call by messages went (the service says its gaps, `datafs: call write`). */
+    if (c.inl - c0.inl >= 500 || r != (ssize_t)MIB)
+        printf("posix-data: mix: a write of 1 MiB took %llu us, %llu us of CPU of the client, %llu message parts, %llu "
+               "cell parts, calls with no window %llu\n",
+               wall, cpu, c.inl - c0.inl, c.cell - c0.cell, c.why[1] - c0.why[1]);
+    if (r == (ssize_t)MIB) return 0;
     /* What cut the call short, for the line of a mix (issue 1049: a short call with no word of it
      * read as a mix with no lapse). */
     printf("posix-data: a writer of the mix: a call of 1 MiB returned %ld (errno %d), lapsed calls %llu\n", (long)r, e,
@@ -2189,7 +2204,9 @@ static int mix_writer(unsigned salt, unsigned count) {
 }
 
 /* The writer of the single-writer form: 1 MiB of the pattern of A, then of B, at offset 0, `count`
- * times, by messages (no window): its parts are small, so the reader's parts of 128 KiB meet it at
+ * times, by messages: the ban gives the window up as a refusal does, on purpose, since a program with
+ * a window sends 16 parts where this one sends 1,062. The path stays in use (a signal handler, a
+ * refused window), and the forms with two writers go through the window. Its parts are small, so the reader's parts of 128 KiB meet it at
  * every position of the file. With `until_lapse` it writes until a call is cut short by a lapse and
  * ends there (`count` is then the most calls it makes). */
 static int mix_alternating(unsigned count, int until_lapse) {

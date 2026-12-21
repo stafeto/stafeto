@@ -4234,7 +4234,7 @@ const NVME_BREAKS: [&str; 10] = [
 /// The deliberate breaks of the data volume (`cargo xtask datafs-breaks`): each is a feature of
 /// `lib/datafs` that does one wrong thing, and its host tests (a cut of the power at every sector of a
 /// workload, the table of a new volume, the protocol) pass without it and fail with it.
-pub(crate) const DATAFS_BREAKS: [&str; 36] = [
+pub(crate) const DATAFS_BREAKS: [&str; 37] = [
     "break-datafs-sync",
     "break-datafs-consistent",
     "break-datafs-busy",
@@ -4248,6 +4248,7 @@ pub(crate) const DATAFS_BREAKS: [&str; 36] = [
     "break-datafs-lease-renew",
     "break-datafs-lease-deref",
     "break-datafs-lease-walk",
+    "break-datafs-lease-allowance",
     "break-datafs-append-end",
     "break-datafs-layers-visible",
     "break-datafs-tail-whole",

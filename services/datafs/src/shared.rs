@@ -189,9 +189,12 @@ pub static SERVE_BUDGET: AtomicU64 = AtomicU64::new(0);
 /// The time the loop has stood stalled so far, in nanoseconds on a counter that only grows: its
 /// budget (100 us in each 10 ms) ran out as many times as the kernel counted overruns, and each one
 /// kept the loop at its low level up to a period, which delays its replies and its take of the next
-/// part. The time inside a gap of a lease is the service's and not its client's
-/// (`Server::set_stalled`). One call of the kernel; 0 with no budget.
+/// part. The builds of the probes read it for the line of a call in parts (`Server::set_stalled`):
+/// one call of the kernel; 0 with no budget, and 0 in every other build.
 pub fn loop_stalled() -> u64 {
+    if !cfg!(any(feature = "steps", feature = "probe-lapse")) {
+        return 0;
+    }
     let raw = SERVE_BUDGET.load(Ordering::Acquire);
     if raw == 0 {
         return 0;

@@ -13,14 +13,15 @@
 //! lapse end the lease. The call takes the `APPEND` and `SYNC` of its description at its first part.
 //!
 //! A lease lapses when no next part has come `LEASE_GAP_NS` after the answer to the last one, and,
-//! while jobs of the file wait for it, when the time the client has taken between parts, summed over
+//! while jobs of the file wait for it, when the gaps between the parts, summed over
 //! the whole lease (the gap from the answer to a part to the arrival of the next), passes
-//! `LEASE_CLIENT_MAX_NS`. A part that comes after a lapse is NOT run: it is answered `LAPSED` with a
+//! `gaps_allowed`: `LEASE_CLIENT_BASE_NS` and `LEASE_PART_NS` for each full part done, at most
+//! `LEASE_CLIENT_CAP_NS`. A part that comes after a lapse is NOT run: it is answered `LAPSED` with a
 //! count of 0, and the layer returns the sum of the parts done (a short `read` or `write`). With
 //! `SYNC` the node is synced when the lease lapses, before that answer. A lease whose next part is
-//! queued does not lapse by the gap: the queue is not the holder's fault. The client's share of a gap
-//! is the gap less the time the request thread stood stalled inside it (`Server::set_stalled`): the
-//! waits of the service for its own budget are the service's.
+//! queued does not lapse by the gap: the queue is not the holder's fault. The allowance of a
+//! part covers the waits of the service's loop for its own budget and the scheduling of an honest client
+//! on a loaded machine, so a call of many small parts keeps its lease, and a stalled holder loses it.
 //!
 //! The worker does not run a job that has to wait: `Server::pick` chooses among the queued jobs the
 //! one to run, which is the oldest one that no lease holds back, and a part of the holder is put at
@@ -34,7 +35,7 @@
 //! than W (`docs/data.md`), as before. A job that waits for a file waits at most
 //!
 //! ```text
-//! W_lease <= W + sum over the holders ahead [ n_i * (T_part + T_job + 2 * T_slice) + LEASE_CLIENT_MAX ] + T_tail
+//! W_lease <= W + sum over the holders ahead [ n_i * (T_part + T_job + 2 * T_slice) + gaps_allowed(n_i) ] + T_tail
 //! ```
 //!
 //! where a holder ahead is a lease on the file, or an older waiting call that takes a lease (a new
@@ -61,10 +62,37 @@ use super::*;
 /// of the service, `LEASE_GAP` of the protocol text).
 pub const LEASE_GAP_NS: u64 = 1_000_000_000;
 
-/// The most client time a lease may take while jobs of its file wait for it, in nanoseconds: the sum
-/// of the gaps from the answer to a part to the arrival of the next, over the whole lease. Without a
-/// waiter the lease lives on by the gap alone.
-pub const LEASE_CLIENT_MAX_NS: u64 = 1_000_000_000;
+/// The gaps of a lease (from the answer to a part to the arrival of the next) may add up to this much
+/// while jobs of its file wait for it, whatever the number of its parts, in nanoseconds. Without a
+/// waiter the lease lives on by the single gap alone.
+pub const LEASE_CLIENT_BASE_NS: u64 = 1_000_000_000;
+
+/// What each full part adds to `LEASE_CLIENT_BASE_NS`: two periods of the budget of the request
+/// thread, one it may wait before the reply goes out and one before it takes the next part. The
+/// cost of an honest call grows with its parts, so a fixed sum cuts a long call of small parts on a
+/// slow machine (issue 1049).
+pub const LEASE_PART_NS: u64 = 20_000_000;
+
+/// The most the gaps of a lease may add up to while jobs wait, however many parts it has: what a
+/// client that spends its whole allowance can hold a file for, besides the work of its parts.
+pub const LEASE_CLIENT_CAP_NS: u64 = 30_000_000_000;
+
+/// The bytes a part moves to earn `LEASE_PART_NS`: the smallest full part of a call (a `pwrite` by
+/// messages). A client that sends a byte at a time earns nothing.
+pub const LEASE_PART_BYTES: usize = p::INLINE_PWRITE;
+
+/// What the gaps of a lease with `parts` full parts done may add up to while jobs wait for its file.
+pub const fn gaps_allowed(parts: u32) -> u64 {
+    if cfg!(feature = "break-datafs-lease-allowance") {
+        return LEASE_CLIENT_BASE_NS;
+    }
+    let sum = LEASE_CLIENT_BASE_NS + parts as u64 * LEASE_PART_NS;
+    if sum < LEASE_CLIENT_CAP_NS {
+        sum
+    } else {
+        LEASE_CLIENT_CAP_NS
+    }
+}
 
 /// The queued jobs `pick` looks at: the most it takes in one call. Every job of the table is one.
 pub const CANDIDATES_MAX: usize = 32;
@@ -94,8 +122,13 @@ pub(super) struct Lease {
     /// of the lease so far: the sum of the gaps from an answer to the arrival of the next part.
     pub(super) answered: u64,
     pub(super) client: u64,
-    /// The stalled time of the loop (`Server::set_stalled`) when the lease was answered.
+    /// The full parts done, which the allowance grows with (`gaps_allowed`).
+    pub(super) parts: u32,
+    /// For the probes: the longest gap, the stalled time of the loop (`Server::set_stalled`) when the
+    /// lease was answered, and the sum of the stalled time inside the gaps. Nothing is judged by them.
+    pub(super) max_gap: u64,
     pub(super) stalled: u64,
+    pub(super) stalled_sum: u64,
     /// A part of the lease was told WALKING and waits for the walk: the lease does not lapse while
     /// the walk is pending, and its gap starts again when the walk has ended (issue 1049).
     pub(super) walk_wait: bool,
@@ -118,10 +151,30 @@ impl Lease {
         stamp: false,
         answered: 0,
         client: 0,
+        parts: 0,
+        max_gap: 0,
         stalled: 0,
+        stalled_sum: 0,
         walk_wait: false,
         expiry: 0,
     };
+}
+
+/// What a call in parts spent between its parts, for the probes (`Server::call_told`): the next lapse
+/// is explained by these numbers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Call {
+    pub write: bool,
+    pub lapsed: bool,
+    /// The full parts done.
+    pub parts: u32,
+    /// The sum of the gaps, the longest of them, and what the sum was allowed to be, in nanoseconds.
+    pub gaps: u64,
+    pub max_gap: u64,
+    pub allowed: u64,
+    /// The part of the gaps in which the loop stood stalled by its budget (an upper bound: the
+    /// overruns times the period).
+    pub stalled: u64,
 }
 
 /// The last lapse of a lease that jobs of its file waited for, for the probes: the instants are on
@@ -284,7 +337,10 @@ impl Server {
             stamp: true,
             answered: self.mono,
             client: 0,
+            parts: 0,
+            max_gap: 0,
             stalled: self.stalled,
+            stalled_sum: 0,
             walk_wait: false,
             expiry: self.mono.saturating_add(LEASE_GAP_NS),
         };
@@ -328,6 +384,19 @@ impl Server {
         if !self.leases[slot].used {
             return;
         }
+        let l = self.leases[slot];
+        // A lapse that was not told yet is kept.
+        if !self.call.is_some_and(|c| c.lapsed) {
+            self.call = Some(Call {
+                write: l.write,
+                lapsed: false,
+                parts: l.parts,
+                gaps: l.client,
+                max_gap: l.max_gap,
+                allowed: gaps_allowed(l.parts),
+                stalled: l.stalled_sum,
+            });
+        }
         self.leases[slot].used = false;
         self.lease_unpub = true;
         if cfg!(feature = "break-datafs-lease-deref") {
@@ -356,9 +425,9 @@ impl Server {
     /// The leases that lapse end, before the worker chooses a job (`jobs` are the jobs it chooses
     /// among). A lease lapses by the gap when `LEASE_GAP_NS` has passed since the answer to the last part
     /// without the next one arriving; a lease whose next part arrived in time and is queued does not
-    /// lapse (the queue is not the holder's fault). While jobs of its file wait for it, a lease lapses too when its client
-    /// time, with the gap now running (to the arrival of its queued part, or to the present), is over
-    /// `LEASE_CLIENT_MAX_NS`. With `SYNC` the node is synced as the lease ends, so that the parts done
+    /// lapse (the queue is not the holder's fault). While jobs of its file wait for it, a lease lapses too when the
+    /// sum of its gaps, with the one now running (to the arrival of its queued part, or to the
+    /// present), is over what its parts allow (`gaps_allowed`). With `SYNC` the node is synced as the lease ends, so that the parts done
     /// are durable before the late part is answered `LAPSED`.
     pub fn leases_sweep<D: Device>(&mut self, fs: &mut Fs<'_, D>, jobs: &[Candidate<'_>]) {
         let n = jobs.len().min(CANDIDATES_MAX);
@@ -400,27 +469,32 @@ impl Server {
                 None => self.mono,
             };
             let gap = to.saturating_sub(l.answered);
-            // The time the loop stood stalled inside the gap is the service's own.
-            let stalled = gap.min(self.stalled.saturating_sub(l.stalled));
-            let lapsed = gap >= LEASE_GAP_NS
-                || (waiting && l.client.saturating_add(gap - stalled) > LEASE_CLIENT_MAX_NS);
+            let allowed = gaps_allowed(l.parts);
+            let lapsed = gap >= LEASE_GAP_NS || (waiting && l.client.saturating_add(gap) > allowed);
             if !lapsed {
-                // When to look again: the gap, and with a waiter the sooner instant its client time
+                // When to look again: the gap, and with a waiter the sooner instant the sum of its gaps
                 // reaches the bound. With no waiter the bound does not apply, so the instant is never
                 // in the past and the timer does not fire for nothing.
-                let left = LEASE_CLIENT_MAX_NS.saturating_sub(l.client);
+                let left = allowed.saturating_sub(l.client);
                 let step = if waiting {
                     LEASE_GAP_NS.min(left + 1)
                 } else {
                     LEASE_GAP_NS
                 };
-                // The stalled time moves the instant later by as much: the client's share of the gap
-                // reaches the bound that much later. The gap alone ends it at `LEASE_GAP_NS`.
-                self.leases[slot].expiry = l
-                    .answered
-                    .saturating_add(step.saturating_add(stalled).min(LEASE_GAP_NS));
+                self.leases[slot].expiry = l.answered.saturating_add(step);
             }
             if lapsed {
+                self.call = Some(Call {
+                    write: l.write,
+                    lapsed: true,
+                    parts: l.parts,
+                    gaps: l.client.saturating_add(gap),
+                    max_gap: l.max_gap.max(gap),
+                    allowed,
+                    stalled: l
+                        .stalled_sum
+                        .saturating_add(gap.min(self.stalled.saturating_sub(l.stalled))),
+                });
                 if waiting {
                     self.lapse = Lapse {
                         answered: l.answered,
@@ -537,8 +611,23 @@ impl Server {
     pub(super) fn lease_client_gap(&mut self, slot: usize) {
         let l = &mut self.leases[slot];
         let gap = self.job_queued.saturating_sub(l.answered);
+        l.client = l.client.saturating_add(gap);
+        l.max_gap = l.max_gap.max(gap);
         let stalled = gap.min(self.job_stalled.saturating_sub(l.stalled));
-        l.client = l.client.saturating_add(gap - stalled);
+        l.stalled_sum = l.stalled_sum.saturating_add(stalled);
+    }
+
+    /// A part under the lease `slot` moved `bytes`: a full one adds to what the gaps may take.
+    pub(super) fn lease_part_done(&mut self, slot: usize, bytes: usize) {
+        if bytes >= LEASE_PART_BYTES {
+            let l = &mut self.leases[slot];
+            l.parts = l.parts.saturating_add(1);
+        }
+    }
+
+    /// The numbers of the last call in parts that ended (a lapse is kept until it is told), once.
+    pub fn call_told(&mut self) -> Option<Call> {
+        self.call.take()
     }
 
     /// Sets the instant the request thread queued the job about to run, for the client time.
@@ -548,9 +637,8 @@ impl Server {
 
     /// Sets the time the request thread (the loop) has stood stalled so far, in nanoseconds on a
     /// counter that only grows: the time its own budget kept it from answering and from taking the
-    /// next part. The worker sets it before it chooses a job and before it stamps the leases, and the
-    /// time between two readings inside a gap is the service's: a lease charges its client the gap
-    /// less that time, so a fast client never lapses for the service's own waits.
+    /// next part. The builds of the probes read it, to say how much of the gaps of a call was the
+    /// service's (`Call::stalled`); no lease is judged by it.
     pub fn set_stalled(&mut self, ns: u64) {
         self.stalled = ns;
     }
