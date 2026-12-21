@@ -6,7 +6,7 @@
 //! mapped for writing (`proto_init::relay`). It sends the batches a `traced` would, in this
 //! order: one batch the relay must send up; one past the size of the buffer, one of no bytes
 //! and one message of the wrong length, each of which the relay must refuse; then a batch every
-//! three seconds, so that the test sees the outcome while the endpoint is up and while it is
+//! three seconds (and a burst of lines once /tmp/burst-go exists), so that the test sees the outcome while the endpoint is up and while it is
 //! down. A closed channel (the relay ended) ends the program with a line.
 
 #![no_std]
@@ -20,6 +20,7 @@ use rt::sys;
 static CRT: extern "C" fn(u64) -> u64 = posix_crt::crt_main;
 
 unsafe extern "C" {
+    fn access(path: *const c_char, mode: c_int) -> c_int;
     fn nanosleep(request: *const [i64; 2], rest: *mut [i64; 2]) -> c_int;
 }
 
@@ -103,6 +104,7 @@ extern "C" fn main(_: isize, _: *mut *mut c_char, _: *mut *mut c_char) -> c_int 
         return 0;
     }
     let mut tick = 0u32;
+    let mut burst = false;
     loop {
         pause_ms(3000);
         number += 1;
@@ -110,7 +112,9 @@ extern "C" fn main(_: isize, _: *mut *mut c_char, _: *mut *mut c_char) -> c_int 
         // from the logs the relay sent.
         tick += 1;
         rt::println!("relay-probe: tick {tick}");
-        if tick == 12 {
+        // SAFETY: a NUL-terminated path.
+        if !burst && unsafe { access(c"/tmp/burst-go".as_ptr(), 0) } == 0 {
+            burst = true;
             // More lines at once than the mirror of the console holds (64): the reader counts
             // the oldest as lost.
             for line in 0..3000 {
