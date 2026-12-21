@@ -684,7 +684,13 @@ mod tests {
         );
         let o = good_output().replace("PKGRC|0", "PKGRC|1");
         let rows = judge("boot", &o, &[]);
-        assert!(!rows.iter().find(|r| r.check.contains("pkg update")).unwrap().ok);
+        assert!(
+            !rows
+                .iter()
+                .find(|r| r.check.contains("pkg update"))
+                .unwrap()
+                .ok
+        );
         let o = good_output().replace("END|done\n", "");
         let rows = judge("boot", &o, &[]);
         assert!(
