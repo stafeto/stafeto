@@ -1664,6 +1664,25 @@ fn all_boot_names() -> Vec<String> {
         .collect()
 }
 
+/// The probes of `names` that run under the families of breaks the workflow chose
+/// (`CI_BREAK_FAMILIES`, set by a request from `cargo xtask ci-scope`; unset: all of them). The
+/// probes left out are named in the log.
+fn wanted_breaks(names: Vec<String>) -> Vec<String> {
+    let families = std::env::var("CI_BREAK_FAMILIES").ok();
+    let (run, left): (Vec<String>, Vec<String>) = names
+        .into_iter()
+        .partition(|n| super::ci_scope::break_runs(n, families.as_deref()));
+    if !left.is_empty() {
+        println!(
+            "BREAKS skipped ({} of the group, families run: {}): {}",
+            left.len(),
+            families.as_deref().unwrap_or(""),
+            left.join(", ")
+        );
+    }
+    run
+}
+
 fn only(list: Vec<jobs::Job>, names: &[String]) -> Vec<jobs::Job> {
     list.into_iter()
         .filter(|j| names.iter().any(|n| n == j.name()))
@@ -1849,6 +1868,13 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         budgets,
         nightly,
     } = split(&names);
+    // A request leaves out the breaks of the features its change cannot reach (`ci_scope`).
+    let (kernel, guests, net, budgets) = (
+        wanted_breaks(kernel),
+        guests.into_iter().map(wanted_breaks).collect::<Vec<_>>(),
+        wanted_breaks(net),
+        wanted_breaks(budgets),
+    );
     steps.push(step(
         "kernel",
         "kernel and image boots",
@@ -3279,13 +3305,10 @@ mod tests {
                 steps.iter().any(|s| s.group == group),
                 "{group} has no step"
             );
-            if group != "build" {
-                assert!(
-                    workflow.contains(&format!("- {group}\n")),
-                    "{group} is not in the matrix of the workflow"
-                );
-            }
         }
+        // The matrix is the answer of `ci-scope`, which lists every group of `groups()`.
+        assert!(workflow.contains("fromJSON(needs.build.outputs.groups)"));
+        assert!(workflow.contains("cargo xtask ci-scope"));
         let names: Vec<&str> = steps.iter().map(|s| s.group.as_str()).collect();
         for name in names {
             assert!(
