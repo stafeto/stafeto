@@ -131,7 +131,7 @@ trace = ["dep:trace", "trace/bss"]
 zeroize = { version = "1.8", default-features = false, optional = true }
 abi = { path = "../../lib/abi" }
 proto-net = { path = "../../proto/net" }
-proto-init = { path = "../../proto/init" }
+proto-init = { path = "../../proto/init", features = ["vpn"] }
 proto-wire = { path = "../../proto/wire" }
 proto-entropy = { path = "../../proto/entropy" }
 virtio-mmio = { path = "../../lib/virtio-mmio" }

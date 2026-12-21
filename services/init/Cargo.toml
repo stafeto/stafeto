@@ -391,7 +391,7 @@ console-line = { path = "../../lib/console-line" }
 bootimg = { path = "../../lib/bootimg" }
 proto-data = { path = "../../proto/data" }
 proto-fs = { path = "../../proto/fs" }
-proto-init = { path = "../../proto/init" }
+proto-init = { path = "../../proto/init", features = ["vpn"] }
 proto-pipe = { path = "../../proto/pipe" }
 proto-process = { path = "../../proto/process" }
 proto-wire = { path = "../../proto/wire" }

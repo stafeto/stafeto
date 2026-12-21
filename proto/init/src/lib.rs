@@ -316,84 +316,6 @@ impl Adoption {
 /// keeps the label.
 pub const BINDING_LABEL: u64 = 1 << 61;
 
-/// Network session reserved for the native VPN record. The low 28 bits
-/// identify the session and the next 32 carry the restart count.
-pub const VPN_SERIAL_MAX: u64 = (1 << 28) - 1;
-
-/// A separate read-only page: little-endian length followed by the boot file.
-pub const VPN_CONFIG: &str = "wgd.conf";
-pub const VPN_PAGE: usize = 4096;
-
-/// Public peer data uses the entire mapping. ServiceArgs.own carries its length.
-pub const VPN_PUBLIC: usize = 4 * VPN_PAGE;
-pub const VPN_ADDRESS: usize = 0x11_0000_0000;
-
-pub fn public_snapshot(out: &mut [u8; VPN_PUBLIC], data: &[u8]) -> Result<[u8; 4], Status> {
-    if data.is_empty() || data.len() > VPN_PUBLIC {
-        return Err(Status::BadSize);
-    }
-    out[..data.len()].copy_from_slice(data);
-    out[data.len()..].fill(0);
-    Ok((data.len() as u32).to_le_bytes())
-}
-
-#[test]
-fn public_length_is_outside_the_four_pages() {
-    let mut out = [0; VPN_PUBLIC];
-    let bytes = [0x53; 16385];
-    for n in [16384, 16383, 1] {
-        let length = public_snapshot(&mut out, &bytes[..n]).unwrap();
-        assert_eq!(u32::from_le_bytes(length) as usize, n);
-        assert_eq!(&out[..n], &bytes[..n]);
-        assert!(out[n..].iter().all(|&v| v == 0));
-    }
-    assert!(public_snapshot(&mut out, &bytes).is_err());
-    assert!(public_snapshot(&mut out, &[]).is_err());
-}
-
-pub fn vpn_snapshot(page: &mut [u8; VPN_PAGE], file: &[u8]) -> Result<(), Status> {
-    page.fill(0);
-    if file.is_empty() || file.len() > VPN_PAGE - 4 {
-        return Err(Status::BadSize);
-    }
-    page[..4].copy_from_slice(&(file.len() as u32).to_le_bytes());
-    page[4..4 + file.len()].copy_from_slice(file);
-    Ok(())
-}
-
-pub fn vpn_payload(page: &[u8; VPN_PAGE]) -> Result<&[u8], Status> {
-    let n = u32::from_le_bytes(page[..4].try_into().unwrap()) as usize;
-    page[4..]
-        .get(..n)
-        .filter(|p| !p.is_empty())
-        .ok_or(Status::BadSize)
-}
-
-#[test]
-fn vpn_snapshot_exposes_only_the_bounded_file() {
-    let mut page = [0xff; VPN_PAGE];
-    for n in [1, 64, VPN_PAGE - 4] {
-        let bytes = &[0xa5; VPN_PAGE][..n];
-        vpn_snapshot(&mut page, bytes).unwrap();
-        assert_eq!(vpn_payload(&page).unwrap(), bytes);
-        assert!(page[4 + n..].iter().all(|&b| b == 0));
-    }
-    for n in [0, VPN_PAGE - 3] {
-        assert!(vpn_snapshot(&mut page, &[0xa5; VPN_PAGE][..n]).is_err());
-        assert!(vpn_payload(&page).is_err());
-    }
-    page[..4].fill(0xff);
-    assert!(vpn_payload(&page).is_err());
-}
-
-pub fn vpn_mark(generation: u32) -> u64 {
-    (5 << 60) | (u64::from(generation) << 28)
-}
-
-pub fn vpn_generation(label: u64) -> Option<u32> {
-    (label >> 60 == 5).then_some((label >> 28) as u32)
-}
-
 pub const fn binding_label(i: usize) -> u64 {
     BINDING_LABEL | i as u64
 }
@@ -1420,6 +1342,11 @@ pub fn heartbeat_counter(reply: &[u8]) -> Option<u64> {
     let counter = reply.get(4..HEARTBEAT_REPLY_LEN)?;
     (status == 0).then(|| u64::from_le_bytes(counter.try_into().expect("8 bytes")))
 }
+
+#[cfg(any(feature = "vpn", test))]
+mod vpn;
+#[cfg(any(feature = "vpn", test))]
+pub use vpn::*;
 
 #[cfg(test)]
 mod tests {
