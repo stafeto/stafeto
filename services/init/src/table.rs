@@ -1771,6 +1771,7 @@ pub mod base;
 pub mod bench;
 pub mod ceiling;
 pub mod comp;
+pub mod console_flood;
 pub mod console_lines;
 pub mod cycle;
 pub mod desk;
@@ -1856,6 +1857,7 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-rtbench-posix-vz") as usize
     + cfg!(feature = "table-tty") as usize
     + cfg!(feature = "table-console-lines") as usize
+    + cfg!(feature = "table-console-flood") as usize
     + cfg!(feature = "table-pc-probe") as usize
     + cfg!(feature = "table-tty-vz") as usize
     + cfg!(feature = "table-tty-steps") as usize
@@ -2011,6 +2013,7 @@ const _: () = assert!(
     feature = "table-rtbench-posix-vz",
     feature = "table-tty",
     feature = "table-console-lines",
+    feature = "table-console-flood",
     feature = "table-pc-probe",
     feature = "table-tty-vz",
     feature = "table-tty-steps",
@@ -2221,6 +2224,8 @@ pub const TABLE: &[Record] = journal::TABLE;
 pub const TABLE: &[Record] = ramfs::TTY_TABLE;
 #[cfg(feature = "table-console-lines")]
 pub const TABLE: &[Record] = console_lines::TABLE;
+#[cfg(feature = "table-console-flood")]
+pub const TABLE: &[Record] = console_flood::TABLE;
 #[cfg(feature = "table-pc-probe")]
 pub const TABLE: &[Record] = pc_probe::TABLE;
 #[cfg(feature = "table-tty-vz")]
@@ -2392,6 +2397,7 @@ pub const ALL_TABLES: &[&[Record]] = &[
     entropy::TABLE,
     entropy::VZ_TABLE,
     console_lines::TABLE,
+    console_flood::TABLE,
     pc_probe::TABLE,
     fstack::FSTACK_TABLE,
     fstack::FSTACK_DEVICE_TABLE,

@@ -579,7 +579,7 @@ pub const WAKE_LATENCY: Record = Record {
 };
 
 /// The top level of the wake-up latency program: the highest ceiling of a record, above the
-/// console's driver (60) and the network service (58).
+/// network service (58) and the console's driver (56).
 #[cfg(feature = "wake-latency")]
 pub const WAKE_HIGH: u8 = super::MAX_CEILING;
 

@@ -17,7 +17,7 @@
 //! the registers, which it reaches through rt::mmio alone [G34]. The
 //! program ends with a code of its own when its start fails; init
 //! restarts it. The loop runs under the budget init gives (150 us of each
-//! 10 ms, then level 32): while levels 33 to 59 are saturated the driver
+//! 10 ms at level 56, then level 32): while levels 33 to 55 are saturated the driver
 //! gets only that, so the receive FIFO of the PL011 can overflow and the
 //! kernel's log ring can overwrite records, which the next batch counts.
 
@@ -196,6 +196,14 @@ impl Regs {
         Regs {
             base,
             view: layout.map(|(shift, width)| View::new(Mmio16550 { base, shift, width })),
+        }
+    }
+
+    /// Whether the transmit FIFO is full: a 16550 reads its status once for a FIFO of bytes.
+    fn tx_full(&self) -> bool {
+        match &self.view {
+            Some(view) => view.tx_full(),
+            None => self.read(FR) & FR_TXFF != 0,
         }
     }
 
@@ -550,7 +558,7 @@ impl Uart {
         self.refresh_drain();
         let regs = &self.regs;
         let output = &mut self.state.output;
-        let tx_full = || regs.read(FR) & FR_TXFF != 0;
+        let tx_full = || regs.tx_full();
         let started = self
             .irqs
             .start(output, tx_full, |b| regs.write(DR, u32::from(b)))
@@ -624,7 +632,7 @@ impl Uart {
         let limit = self.irqs.transmit_limit(mis);
         irq::transmit(
             limit,
-            || regs.read(FR) & FR_TXFF != 0,
+            || regs.tx_full(),
             |b| regs.write(DR, u32::from(b)),
             output,
         );

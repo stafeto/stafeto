@@ -1232,7 +1232,7 @@ pub const TTY_STEPS_TABLE: &[Record] = &[
 pub const SERVICE_BUDGET_TABLE: &[Record] = &[
     Record {
         // The stub of the console driver has the budget of the real driver, `CONSOLE_BUDGETS`
-        // (150 us of each 10 ms at its own level 60, then 32), and the free level of its record,
+        // (150 us of each 10 ms at its own level 56, then 32), and the free level of its record,
         // so that the probe's account of the terminal phase holds the driver to what the table
         // gives it: the probe reads what the stub ran (`BudgetInfo::ran`) for the figures it
         // prints, and bounds the driver's part of the loss by its budget. The stub binds it to

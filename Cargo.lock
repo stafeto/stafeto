@@ -147,6 +147,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "console-flood"
+version = "0.1.0"
+dependencies = [
+ "proto-init",
+ "rt",
+]
+
+[[package]]
 name = "console-line"
 version = "0.1.0"
 

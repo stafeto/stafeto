@@ -20,7 +20,7 @@ The columns:
 | `idle` | 0 | 0 | - | - | - | - | - | fixed | kernel/src/idle.rs |
 | `init` | 63 | 63 | - | - | - | - | - | fixed | services/init/src/serve.rs |
 | `init-worker` | 1 | 57 | - | - | - | - | - | set by the highest job | services/init/src/work.rs |
-| `uart` | 60 | 60 | - | 150 | 10000 | 32 | 0 | fixed | services/init/src/table/ramfs.rs |
+| `uart` | 56 | 56 | - | 150 | 10000 | 32 | 0 | fixed | services/init/src/table/ramfs.rs |
 | `posix` | 52 | 52 | 49 | - | - | - | - | lowered to the other level for terminal walks | services/init/src/table/ramfs.rs |
 | `posix-reaper` | 52 | 52 | - | - | - | - | - | set by the highest job | services/process/src/reaper.rs |
 | `posix-copy` | 52 | 52 | - | - | - | - | - | raised to the client's level | services/process/src/make.rs |
@@ -88,7 +88,7 @@ Maximum conditional response across image sets, B = 390560 ns.
 |---|---:|---:|---:|---:|---|---:|---:|---|
 | `datafs` | 0 | 7365560 | - | - | no deadline | 0 | - | - |
 | `datafs-worker` | 1 | 12940560 | - | - | no deadline | 0 | - | - |
-| `layerd` | 0 | 7915560 | - | - | no deadline | 0 | - | - |
+| `layerd` | 0 | 7515560 | - | - | no deadline | 0 | - | - |
 | `layerd-changes` | 1 | 29065560 | - | - | no deadline | 0 | - | - |
 | `layerd-data` | 1 | 29065560 | - | - | no deadline | 0 | - | - |
 | `layerd-hasher` | 1 | 17240560 | - | - | no deadline | 0 | - | - |
@@ -97,14 +97,14 @@ Maximum conditional response across image sets, B = 390560 ns.
 | `netd-stack0-frame` | 0 | 1315560 | - | - | no deadline | 0 | - | - |
 | `netd-stack1` | 1 | 590560 | - | - | no deadline | 0 | - | - |
 | `netd-stack1-frame` | 1 | 465560 | - | - | no deadline | 0 | - | - |
-| `netd-switch` | 0 | 940560 | 1000000 | 59440 | meets | 273000 | 127000 | exhausts, R and D hold only within C |
-| `netd-switch-frame` | 0 | 690560 | 1000000 | 309440 | meets | 0 | - | - |
-| `nvme` | 0 | 6965560 | - | - | no deadline | 0 | - | - |
+| `netd-switch` | 0 | 790560 | 1000000 | 209440 | meets | 273000 | 127000 | exhausts, R and D hold only within C |
+| `netd-switch-frame` | 0 | 540560 | 1000000 | 459440 | meets | 0 | - | - |
+| `nvme` | 0 | 6565560 | - | - | no deadline | 0 | - | - |
 | `pipe` | 0 | 6115560 | - | - | no deadline | 0 | - | - |
 | `ramfs` | 0 | 5365560 | - | - | no deadline | 0 | - | - |
-| `traced` | 0 | 6965560 | - | - | no deadline | 0 | - | - |
+| `traced` | 0 | 6565560 | - | - | no deadline | 0 | - | - |
 | `tty` | 0 | 1415560 | - | - | no deadline | 0 | - | - |
-| `uart` | 0 | 540560 | - | - | no deadline | 0 | - | - |
+| `uart` | 0 | 1340560 | - | - | no deadline | 0 | - | - |
 <!-- rta:end -->
 
 ### Bursts and the full replenishment queue
@@ -117,7 +117,7 @@ What the merge costs the server is wait: the demand above `Fg` runs in the backg
 
 Tests: `switch_969_mean_below_budget_still_exhausts` (mean demand 22 %, the kernel server exhausts in more than a tenth of the periods, the contract predicts it), `the_kernel_never_exhausts_when_twice_the_burst_fits`, `the_kernel_exhausts_above_half_in_fine_chunks`, `bursts_straddling_a_period_boundary_exhaust`. The deliberate break `cargo test -p xtask --features break-rta-no-merge rta::` makes the analysis ignore the merge (`held = 0`) and fails `supply_formula`, `the_kernel_exhausts_above_half_in_fine_chunks`, `bursts_straddling_a_period_boundary_exhaust`, `switch_969_mean_below_budget_still_exhausts` and the page check.
 
-Still left out: the burst is a declared bound that real arrivals stay under, the first Q - 2 chunks of a burst return on time, and the loans, the preemption by levels 60 and 63 and the background run of the switch at level 1 are not modelled.
+Still left out: the burst is a declared bound that real arrivals stay under, the first Q - 2 chunks of a burst return on time, and the loans, the preemption by level 63 and the background run of the switch at level 1 are not modelled.
 
 Sources: Joseph and Pandya, [Finding Response Times in a Real-Time System](https://doi.org/10.1093/comjnl/29.5.390); Audsley et al., [Applying New Scheduling Theory to Static Priority Pre-emptive Scheduling](https://www.cs.york.ac.uk/rts/publications/Audsley1993.html); Tindell, Burns and Wellings, [An Extendible Approach for Analyzing Fixed Priority Hard Real-Time Tasks](https://doi.org/10.1007/BF01088593) (1994); Sprunt, Sha and Lehoczky, [Aperiodic Task Scheduling for Hard-Real-Time Systems](https://doi.org/10.1007/BF02341920). Test examples: Burns and Wellings, [Real-Time Systems and Programming Languages](https://www.cs.york.ac.uk/rts/books/RTSBookFourthEdition.html), fourth edition, section 11.5, Task Set D table on chapter slide 39, and [Design and Analysis of Time-Critical Systems](https://embedded.cs.uni-saarland.de/lectures/acaces17/ResponseTimeAnalysis.pdf), example schedule.
 
@@ -125,7 +125,7 @@ Sources: Joseph and Pandya, [Finding Response Times in a Real-Time System](https
 
 The first change moves one thread and what stands around it, and nothing else:
 
-- The switch of the network service (period 1 ms, budget 400 us) stands at 58, above every service that has no deadline of its own; only `init` (63) and the console driver (60) stand above it. The stack and the first thread of the service stand at 48, the record of the service has the ceiling 58, and the worker of `init` works at 57 at most (`WORKER_MAX`), so that no job of `init` holds the switch back. The switch, its channel and its timer take the level from this table in every place of the service, the ENA service included; the deliberate fault `break-switch-below-stack` puts the switch at 47, one below the stack.
+- The switch of the network service (period 1 ms, budget 400 us) stands at 58, above every service that has no deadline of its own; only `init` (63) stands above it (the console driver stood at 60 until #1033 and now stands at 56, under the switch). The stack and the first thread of the service stand at 48, the record of the service has the ceiling 58, and the worker of `init` works at 57 at most (`WORKER_MAX`), so that no job of `init` holds the switch back. The switch, its channel and its timer take the level from this table in every place of the service, the ENA service included; the deliberate fault `break-switch-below-stack` puts the switch at 47, one below the stack.
 - A record of `init` has a field `calls_at`: the highest level of its threads that call services, at their start too (a service starts again after a failure, and the network service reads a key from the entropy service each time). Rule 6.6 holds a service to the `calls_at` of its clients and to their ceiling when it is 0. The network service says 48: its first thread and its stack call the RAM file service and the entropy service, and its switch calls none. So the RAM file service, the pipe service, the terminal service, the clock and the process service stay where they were (48 to 52), the entropy service goes up to 48, its driver to 49 and the rejoiner of the process service follows the entropy service.
 - The sum of the budgets of each CPU is the same: no budget moved.
 - The statement of the network service that its switch calls no service is held by a text test (`the_switch_thread_calls_no_service` in `xtask/src/levels_doc.rs`): the kernel lends a level to a service only up to the service's own ceiling, so a call of the switch at 58 to the RAM file service or the entropy service (48) would wait behind the levels 49 to 57.
@@ -186,7 +186,7 @@ While a consumer runs, the switch of the ENA device keeps the interrupt of the q
 
 The response of the other users of the switch, by the analysis of the level of the switch (58) under its budget C = 400 us in T = 1 ms:
 
-- **A frame of the wire for a consumer or for the stack** waits for the next pass and then for the pass: the timer is armed in `settle`, at the end of the run the timer started, so the gap between two timer passes is P plus that run (at most R_step), and the frame waits at most P + R_step for the pass to begin and R_step for it to end, R = P + 2 R_step, where R_step is the response of one step as before (the work of the step and what stands above it: `init` at 63 and the console driver at 60, B of the kernel). Before the change the frame brought an interrupt and waited for R_step alone. The bound holds while the polling runs; a polling that ends leaves the old bound.
+- **A frame of the wire for a consumer or for the stack** waits for the next pass and then for the pass: the timer is armed in `settle`, at the end of the run the timer started, so the gap between two timer passes is P plus that run (at most R_step), and the frame waits at most P + R_step for the pass to begin and R_step for it to end, R = P + 2 R_step, where R_step is the response of one step as before (the work of the step and what stands above it: `init` at 63, B of the kernel, and the console driver at 56 for the network service's stack and the first thread, which stand at 48). Before the change the frame brought an interrupt and waited for R_step alone. The bound holds while the polling runs; a polling that ends leaves the old bound.
 - **A frame a consumer wrote into its TX ring** waits at most P + R_step (the consumer's flush pokes nothing while the switch polls; the gap between timer passes is P plus the run, as above) and then R_step, so P + 2 R_step. A consumer that sleeps in the loop of the F-Stack layer (`ff_stafeto_sleep`) or in the `epoll` path of the POSIX layer (`fast_round`) pokes at once, after `vnet_port_sleep_begin` and a last look at the queues; both go through one place (`poke_before_sleep` of `ff_stafeto_if.c`). A consumer that sleeps without that poke (the probes and the VPN service of today) waits for the timer: P + 2 R_step. A race between a consumer that goes to sleep and the pass that starts the polling is closed by the timer: one more P.
 - **The demand of the switch on its budget** does not rise: the passes by the timer are at most 1 / P = 4 in a millisecond, each at most the step of today, and the passes of the interrupt (unbounded before at a frame an interrupt) fall away while the polling lasts. The interference to the levels below 58 is less than before.
 - **What the polling cannot do:** it does not start for a consumer that sleeps (that consumer is woken by the pass of the interrupt, and the interrupt opens as before), so the response of a consumer at a low rate is the old one. A consumer that runs without taking frames costs two quiet passes (2 P) and then the interrupt is open again. A consumer that is attached but died with its idle flag down counts as running (`Routed::consumer_awake`), so every interrupt polls for 2 P until it is detached.

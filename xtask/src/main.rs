@@ -59,6 +59,7 @@ mod carry;
 mod ci;
 mod clock_probe;
 mod comp_probe;
+mod console_flood;
 mod console_lines;
 mod cpus_dialog;
 mod cxx_probe;
@@ -2884,6 +2885,7 @@ commands:
   detail-breaks  check the seven deliberate detail failures
   pc-identity [BASE] compare normal, ktest, stamps, stamps-pc, init and process service executable sections with BASE (default origin/main)
   pc-identity-break a kernel with a deliberate difference in code is told apart from the plain one
+  console-flood the watchdog of the console driver under a spinner at level 31 on its CPU and a 60 s flood: init never marks the driver suspect or silent, every line that came is whole and in order
   console-lines six writers print lines of four lengths at once, one stopping after its first piece: each line comes to the console once and whole
   entropy [--hvf] run the probe of the entropy device's driver in QEMU
             under -icount: fills, a restart of the driver, its longest
@@ -3620,6 +3622,7 @@ fn main() {
         Some("posix-tty-steps") => posix_tty_probe(false, true),
         Some("tty") => tty_probe(false),
         Some("console-lines") => console_lines::probe(),
+        Some("console-flood") => console_flood::probe(),
         Some("profile") => pc_profile::profile(&args[1..]),
         Some("wake-latency") => wake_latency::check(&args[1..]),
         Some("pc-profile") => pc_profile::probe(),
@@ -13125,6 +13128,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         job("tty", || tty_probe(false)),
         job("console-lines", console_lines::probe),
+        job("console-flood", console_flood::probe),
         // The sampler of the program counter (stafeto#953): the probe on QEMU, the breaks it
         // must catch, the kernel tests under -icount with it in, and the kernel without it
         // with the code it had.
@@ -14176,7 +14180,7 @@ fn two_gib_boot() -> Result<(), String> {
 /// driver's first read and only its timer shows, comes before the crash; the driver's mark `uart:
 /// serve runs under its budget` is on the console before the burst.
 /// Then `crash uart`: the driver restarts and the shell connects
-/// again (crash_uart); `ps` shows uart running at 60/60, failed and
+/// again (crash_uart); `ps` shows uart running at 56/56, failed and
 /// restarted once, and the shell running, never failed or restarted;
 /// `echo after the crash` comes back; and
 /// a_broken_driver_gives_the_port_back. The run has no KERNEL PANIC line.
@@ -14256,7 +14260,7 @@ fn dialog(run: &mut qemu::Run) -> Result<String, String> {
     // the levels, handle limit and quota of their records.
     for (name, levels, limit) in [
         ("init", "63/63", ""),
-        ("uart", "60/60", "32"),
+        ("uart", "56/56", "32"),
         ("shell", "30/30", "32"),
     ] {
         let row = |l: &str| {
@@ -14316,7 +14320,7 @@ fn dialog(run: &mut qemu::Run) -> Result<String, String> {
     // The driver failed and restarted once; connecting again restarted
     // no shell.
     for (name, levels, counts) in [
-        ("uart", "60/60", ["1", "1"]),
+        ("uart", "56/56", ["1", "1"]),
         ("shell", "30/30", ["0", "0"]),
     ] {
         let row = |l: &str| {
@@ -17535,6 +17539,8 @@ fn ci_lints() -> Result<(), String> {
         "entropy-probe",
         "--package",
         "console-lines",
+        "--package",
+        "console-flood",
         "--package",
         "pc-probe",
         "--package",
