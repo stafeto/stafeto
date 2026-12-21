@@ -1256,6 +1256,14 @@ pub(crate) fn wall_us() -> u128 {
         .map_or(0, |d| d.as_micros())
 }
 
+/// Whether the counts of the worker say that wakes did not come: the sleeps that ended by the
+/// deadline with a frame in the ring are more than `WAKES_ALLOWED` and more than a quarter of the
+/// sleeps that found a frame.
+fn lost_wakes(w: &fast_nginx::Wakes) -> bool {
+    const WAKES_ALLOWED: u64 = 2;
+    w.deadline_found > WAKES_ALLOWED && w.deadline_found * 4 > w.bell + w.deadline_found
+}
+
 fn idle(
     run: &mut qemu::Run,
     nginx: SocketAddr,
@@ -1299,12 +1307,14 @@ fn idle(
                 .map(|b| pcap_timeline(&b))
                 .unwrap_or_default();
             let tail = frames.len().saturating_sub(40);
-            // A wake the worker did not get shows in its own count; an answer that is late with
-            // every wake in time is the host's or the switch's, which the frames of the wire tell.
-            let why = if wakes.deadline_found > 0 {
-                "the worker found frames at the end of a sleep, a wake was lost"
+            // A wake the worker does not get costs it one tick of its clock (10 ms at most), so an
+            // answer that is late by 50 ms comes from the switch, the user network or the host;
+            // the worker's count of sleeps that ended by the deadline with a frame in the ring
+            // tells a wake that did not come.
+            let why = if lost_wakes(&wakes) {
+                "the worker found frames at the end of many sleeps, wakes were lost"
             } else {
-                "the worker lost no wake"
+                "the worker lost no wake (a lost one costs it 10 ms at most)"
             };
             return Err(format!(
                 "{TIMING_MARK}after 2 s of rest an answer took {on_open:?} (open connection) and {on_new:?} (new, the connect {on_connect:?}): over {IDLE_WITHIN:?}; {why}: the worker's sleeps since the warm-up {wakes:?}; the new connection ran from {from_us} to {to_us} us; the last frames of the wire: {:?}",
@@ -1314,10 +1324,12 @@ fn idle(
     }
     let wakes = fast_nginx::wakes_line(run)?.since(&before);
     // The claim of the probe: no wake is lost. The worker counts a sleep that ended by its deadline
-    // with a frame in the ring; the time of the host plays no part in it.
-    if wakes.deadline_found > 0 {
+    // with a frame in the ring; the time of the host plays no part in it. A frame that comes as
+    // the deadline passes is counted too (up to two in a run on a Mac, none on a runner), so the
+    // rule is the one of `fast-nginx`: more than `WAKES_ALLOWED` and more than a quarter.
+    if lost_wakes(&wakes) {
         return Err(format!(
-            "{} sleeps of the worker ended by the deadline with a frame in the ring after 2 s of rest, a wake was lost: {wakes:?}",
+            "{} sleeps of the worker ended by the deadline with a frame in the ring after 2 s of rest, wakes were lost: {wakes:?}",
             wakes.deadline_found
         ));
     }
@@ -2172,6 +2184,59 @@ mod tests {
         assert_eq!(
             records.iter().map(|r| r.len()).collect::<Vec<_>>(),
             [60, 1515]
+        );
+    }
+
+    fn wakes(bell: u64, deadline_found: u64) -> fast_nginx::Wakes {
+        fast_nginx::Wakes {
+            sleeps: 1300,
+            bell,
+            deadline: 1290,
+            other: 0,
+            deadline_found,
+            poked: 1300,
+            rounds: 15,
+            round_points: 15,
+        }
+    }
+
+    #[test]
+    fn wakes_are_lost_when_the_deadline_finds_many_frames() {
+        // The runs of a Mac: one or two sleeps in a run end as a frame comes.
+        assert!(!lost_wakes(&wakes(13, 0)));
+        assert!(!lost_wakes(&wakes(10, 2)));
+        // Every request of the six after rest found its frame at the deadline.
+        assert!(lost_wakes(&wakes(8, 6)));
+        // Many sleeps with a frame, most of them woken by the bell.
+        assert!(!lost_wakes(&wakes(60, 3)));
+    }
+
+    #[test]
+    fn a_capture_is_listed_by_its_frames() {
+        let mut bytes = vec![0u8; 24];
+        // An ARP request and a SYN of port 49152 to 80 with 54 bytes.
+        let mut arp = vec![0u8; 42];
+        arp[12] = 0x08;
+        arp[13] = 0x06;
+        arp[21] = 1;
+        let mut syn = vec![0u8; 54];
+        syn[12] = 0x08;
+        syn[14] = 0x45;
+        syn[23] = 6;
+        syn[34..36].copy_from_slice(&49152u16.to_be_bytes());
+        syn[36..38].copy_from_slice(&80u16.to_be_bytes());
+        syn[47] = 2;
+        for frame in [&arp, &syn] {
+            let mut head = [0u8; 16];
+            head[..4].copy_from_slice(&7u32.to_le_bytes());
+            head[4..8].copy_from_slice(&250u32.to_le_bytes());
+            head[8..12].copy_from_slice(&(frame.len() as u32).to_le_bytes());
+            bytes.extend(head);
+            bytes.extend(frame.iter());
+        }
+        assert_eq!(
+            pcap_timeline(&bytes),
+            ["7.000250 ARP op 1 len 42", "7.000250 TCP 49152>80 S len 54"]
         );
     }
 }
