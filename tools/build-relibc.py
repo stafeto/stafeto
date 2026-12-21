@@ -247,7 +247,10 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # and ungetc, open_memstream (#1103); the fnmatch of musl and a shell-like scan of wordexp
 # (#1108); strtod leaves errno alone when there is no number, inet_ntop leaves out the first of
 # the longest runs of zeros; tagged pin-1bf8e5e6.
-COMMIT = "1bf8e5e6f1767a44cc885216c646ab6acb1a77d4"
+# The default stack of a thread is 128 KiB: the layer's stacks are lazy objects
+# whose pages take their frames at the first touch (stafeto#1084); tagged
+# pin-18b265b1.
+COMMIT = "18b265b125e72b90e754a4fcdcd4f741287d4267"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"

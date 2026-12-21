@@ -58,6 +58,16 @@ impl Account {
         }
     }
 
+    /// Raises the limit by `bytes`: the budget of a lazy memory object
+    /// takes the price of a page when its frame is taken, which the payer's
+    /// quota paid first (spec 7.3, 7.5).
+    pub fn grow(&mut self, bytes: u64) {
+        self.limit = self
+            .limit
+            .checked_add(bytes)
+            .unwrap_or_else(|| crate::fail_here!("a quota grows past u64"));
+    }
+
     /// Gives back `bytes` that a charge took.
     pub fn refund(&mut self, bytes: u64) {
         self.used = self
@@ -321,6 +331,19 @@ mod tests {
     use super::*;
 
     const KIB: u64 = 1024;
+
+    #[test]
+    fn a_grown_budget_takes_the_page_it_grew_for() {
+        let mut a = Account::new(8 * KIB);
+        assert_eq!(a.charge(8 * KIB), Ok(()));
+        assert_eq!(a.charge(1), Err(Error::NoMemory));
+        a.grow(4 * KIB);
+        assert_eq!(a.limit(), 12 * KIB);
+        assert_eq!(a.charge(4 * KIB), Ok(()));
+        a.refund(12 * KIB);
+        assert_eq!(a.return_free(), 12 * KIB);
+        assert_eq!(a.return_rest(), 0);
+    }
 
     #[test]
     fn charge_over_the_limit_is_no_memory() {

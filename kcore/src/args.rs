@@ -360,17 +360,22 @@ pub enum MemoryKind {
     /// (abi::MEM_CONTIGUOUS), Normal Non-cacheable in every mapping when
     /// `uncached` (abi::MEM_UNCACHED).
     Contiguous { order: u8, uncached: bool },
+    /// Pages whose frames come when a program first touches them
+    /// (abi::MEM_LAZY, kernel decision lazy, 2026-12-21).
+    Lazy,
 }
 
 /// The flags of `mem_create`, x1, for an object of `pages` pages, which
 /// `memory_size_arg` let through (spec 7.3): none, abi::MEM_CONTIGUOUS
 /// alone, or with abi::MEM_UNCACHED, for a power of two of pages up to
-/// abi::MAX_CONTIGUOUS_PAGES. INVALID_ARGS for any other bit, for
-/// MEM_UNCACHED alone, and for a contiguous object of another size.
+/// abi::MAX_CONTIGUOUS_PAGES, or abi::MEM_LAZY alone. INVALID_ARGS for any
+/// other bit, for MEM_UNCACHED alone, for MEM_LAZY with another flag, and for
+/// a contiguous object of another size.
 pub fn memory_kind_arg(flags: u64, pages: usize) -> Result<MemoryKind, Error> {
     const UNCACHED: u64 = abi::MEM_CONTIGUOUS | abi::MEM_UNCACHED;
     let uncached = match flags {
         0 => return Ok(MemoryKind::Pages),
+        abi::MEM_LAZY => return Ok(MemoryKind::Lazy),
         abi::MEM_CONTIGUOUS => false,
         UNCACHED => true,
         _ => return Err(Error::InvalidArgs),
@@ -380,6 +385,24 @@ pub fn memory_kind_arg(flags: u64, pages: usize) -> Result<MemoryKind, Error> {
             order: pages.trailing_zeros() as u8,
             uncached,
         })
+    } else {
+        Err(Error::InvalidArgs)
+    }
+}
+
+/// The range of `mem_commit` inside a lazy object of `pages` pages, from
+/// the offset and the length in bytes (kernel decision lazy, 2026-12-21):
+/// whole pages, the length not 0, the range inside the object. Returns the
+/// first page and the count; INVALID_ARGS otherwise.
+pub fn commit_range_arg(offset: u64, len: u64, pages: usize) -> Result<(usize, usize), Error> {
+    let inside = offset
+        .checked_add(len)
+        .is_some_and(|end| end <= pages as u64 * PAGE_SIZE);
+    if offset.is_multiple_of(PAGE_SIZE) && len.is_multiple_of(PAGE_SIZE) && len > 0 && inside {
+        Ok((
+            (offset >> PAGE_SHIFT) as usize,
+            (len >> PAGE_SHIFT) as usize,
+        ))
     } else {
         Err(Error::InvalidArgs)
     }
@@ -727,6 +750,8 @@ mod tests {
     #[test]
     fn contiguous_objects_are_powers_of_two_up_to_1024_pages() {
         assert_eq!(memory_kind_arg(0, 3), Ok(MemoryKind::Pages));
+        assert_eq!(memory_kind_arg(4, 3), Ok(MemoryKind::Lazy));
+        assert_eq!(memory_kind_arg(4, 1 << 18), Ok(MemoryKind::Lazy));
         let contiguous = |order, uncached| Ok(MemoryKind::Contiguous { order, uncached });
         assert_eq!(memory_kind_arg(1, 1), contiguous(0, false));
         assert_eq!(memory_kind_arg(3, 16), contiguous(4, true));
@@ -736,14 +761,40 @@ mod tests {
             (3, 12),
             (1, 2048),
             (2, 1),
-            (4, 1),
+            (8, 1),
             (5, 1),
+            (6, 4),
+            (7, 4),
             (1 << 63 | 1, 1),
         ] {
             assert_eq!(
                 memory_kind_arg(flags, pages),
                 Err(Error::InvalidArgs),
                 "{flags:#x} {pages}"
+            );
+        }
+    }
+
+    #[test]
+    fn commit_ranges_are_whole_pages_inside_the_object() {
+        assert_eq!(commit_range_arg(0, PAGE_SIZE, 1), Ok((0, 1)));
+        assert_eq!(
+            commit_range_arg(2 * PAGE_SIZE, 3 * PAGE_SIZE, 5),
+            Ok((2, 3))
+        );
+        for (offset, len) in [
+            (0, 0),
+            (1, PAGE_SIZE),
+            (0, PAGE_SIZE + 1),
+            (0, 6 * PAGE_SIZE),
+            (5 * PAGE_SIZE, PAGE_SIZE),
+            (PAGE_SIZE, u64::MAX - PAGE_SIZE + 1),
+            (u64::MAX - PAGE_SIZE + 1, PAGE_SIZE),
+        ] {
+            assert_eq!(
+                commit_range_arg(offset, len, 5),
+                Err(Error::InvalidArgs),
+                "{offset:#x}, {len:#x}"
             );
         }
     }

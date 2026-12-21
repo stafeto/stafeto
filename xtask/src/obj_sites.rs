@@ -20,7 +20,11 @@ use std::path::Path;
 /// commit and shows the takes of the stretches (`obj takes of kind`) with the
 /// new count.
 pub const OBJ_LOCK_SITES: &[(&str, usize)] = &[
-    ("kernel/src/arch/exceptions.rs", 1),
+    // The fault of a thread at a page of a lazy object takes it once
+    // (`lazy_touch`, kind `ENTRY_LAZY_FAULT`), and the end of a process whose
+    // thread faulted once more, in a stretch of its own after a poll for an
+    // interrupt (kernel decision lazy, 2026-12-21).
+    ("kernel/src/arch/exceptions.rs", 2),
     ("kernel/src/channel/mod.rs", 1),
     // The portions of a binding and of an MSI device take it after their
     // ITS commands (decision K3, section 5), and that of a time budget takes
@@ -43,7 +47,10 @@ pub const OBJ_LOCK_SITES: &[(&str, usize)] = &[
     ("kernel/src/qsbr.rs", 1),
     ("kernel/src/sched.rs", 1),
     ("kernel/src/smp.rs", 1),
-    ("kernel/src/syscall/mem.rs", 2),
+    // mem_commit: its first entry and the section of each of its portions
+    // (`commit_portions`), one take a stretch (kernel decision lazy,
+    // 2026-12-21).
+    ("kernel/src/syscall/mem.rs", 3),
     ("kernel/src/syscall/mod.rs", 5),
     ("kernel/src/syscall/proc.rs", 1),
     ("kernel/src/timer.rs", 1),

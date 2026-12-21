@@ -53,6 +53,9 @@ const MAX_CHUNK: usize = 16_384;
 /// A process with a quota above this (64 MiB, in bytes) may grow its room
 /// from 32 MiB to 1 GiB (`extend_room`); the others keep the small one.
 const BIG_QUOTA: u64 = 64 << 20;
+/// The quota from which a lazy stack makes the room grow past 32 MiB though the quota is
+/// not above `BIG_QUOTA`: a process with the quota of a command keeps the small room.
+const LAZY_ROOM_QUOTA: u64 = 16 << 20;
 /// The places of the table kept for objects of the program's own and the
 /// heap's chunks when freed pages lose their access.
 const RESERVE: usize = 16;
@@ -95,6 +98,11 @@ pub(crate) struct State {
     /// A piece of the arena of the file cache is being mapped: a room that is full does not take
     /// the arena's other pieces back for it.
     making_cache: bool,
+    /// A lazy stack is being mapped: the room grows past 32 MiB whatever the
+    /// quota, since the stack costs its address space and the frames of the
+    /// pages a thread touches, and not its whole size (kernel decision lazy,
+    /// 2026-12-21).
+    pub(crate) lazy_room: bool,
     /// The mappings of memfds (`memfd::remap` finds the file of a mapping here).
     pub(crate) memfd: crate::memfd::Maps,
 }
@@ -146,6 +154,7 @@ static HEAP: Heap = Heap(UnsafeCell::new(State {
     closed: [(0, 0, 0, false); CLOSED_MAX],
     closed_len: 0,
     making_cache: false,
+    lazy_room: false,
     memfd: crate::memfd::Maps::new(),
 }));
 static HEAP_LOCK: LayerLock = LayerLock::raising();
@@ -301,6 +310,8 @@ pub(crate) struct Source {
     /// The key of a new anonymous shared object for waits by address (0:
     /// none).
     pub wait_key: u64,
+    /// The object is lazy (abi::MEM_LAZY): a thread's stack.
+    pub lazy: bool,
 }
 
 impl Source {
@@ -313,6 +324,7 @@ impl Source {
             may_write: true,
             dirty: false,
             wait_key: 0,
+            lazy: false,
         }
     }
 }
@@ -333,6 +345,8 @@ pub struct ChildEntry {
     pub shared: bool,
     /// The entry shows an object of the program's image.
     pub image: bool,
+    /// The entry shows a lazy object the child made (a thread's stack).
+    pub lazy: bool,
 }
 
 /// The heap of a forked child (spec 2, 3.2): its own process `process`,
@@ -455,6 +469,7 @@ pub unsafe fn after_fork(
                                 object.image = true;
                                 object.may_write = false;
                             }
+                            object.lazy = entry.lazy;
                             if room_map == Some(entry.address) {
                                 object.kind = posix_map::Kind::RoomMap;
                             }
@@ -931,7 +946,7 @@ impl State {
         let quota = sys::process_memory(&config().process)
             .map_err(|_| ENOMEM)?
             .quota;
-        if quota <= BIG_QUOTA {
+        if quota <= BIG_QUOTA && !(self.lazy_room && quota >= LAZY_ROOM_QUOTA) {
             return Err(ENOMEM);
         }
         if self.room() == 0 || !self.map.has_room_for_object() {
@@ -1107,6 +1122,7 @@ impl State {
             may_write,
             dirty,
             wait_key,
+            lazy,
         } = source;
         let kept = match existing {
             Some(kept) => kept,
@@ -1143,6 +1159,7 @@ impl State {
                 object.may_write = may_write;
                 object.dirty = dirty;
                 object.wait_key = wait_key;
+                object.lazy = lazy;
                 object
             })
             .map_err(|_| ENOMEM)?;
