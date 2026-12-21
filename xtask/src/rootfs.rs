@@ -390,7 +390,7 @@ static UTMPX: [u8; 96] = {
 /// The files the base system owns in the shell image (init and the
 /// services): their directories, the RAM service and the files of the
 /// accounts and the device nodes. Every other file belongs to a package.
-const SYSTEM_PATHS: [&str; 90] = [
+const SYSTEM_PATHS: [&str; 91] = [
     "/bin",
     "/lib",
     "/lib/libc.so",
@@ -436,6 +436,8 @@ const SYSTEM_PATHS: [&str; 90] = [
     "/etc/resolv.conf",
     // The image on VZ with a static address for its second device.
     "/etc/netd.conf",
+    // The routes of the probe of the CloudWatch reporter (`cargo xtask net-cwrelay`).
+    "/etc/cwrelay-test",
     // The boot script and the files it runs (`rc_files`).
     "/etc/rc",
     "/etc/rc.d",
