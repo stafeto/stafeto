@@ -1115,7 +1115,7 @@ fn init_ended(state: ProcessState) -> ! {
         kcore::process::InitEnd::Off => {
             crate::panicking::take_console();
             kprintln!("stafeto: system off");
-            crate::psci::system_off()
+            crate::psci::stop_end()
         }
         kcore::process::InitEnd::Reset => {
             crate::panicking::take_console();

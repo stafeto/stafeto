@@ -28,8 +28,9 @@ pub fn set_panic_reset(reset: bool) {
     PANIC_RESET.store(reset, Ordering::Relaxed);
 }
 
-/// The end of a panic: SYSTEM_RESET when the command line asked for it, SYSTEM_OFF otherwise.
-pub fn panic_end() -> ! {
+/// The end of a panic or of a request to power off: SYSTEM_RESET when the command line asked
+/// for it (`stafeto.panic=reset`), SYSTEM_OFF otherwise.
+pub fn stop_end() -> ! {
     if PANIC_RESET.load(Ordering::Relaxed) {
         system_reset()
     } else {
