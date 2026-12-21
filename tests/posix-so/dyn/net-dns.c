@@ -34,6 +34,7 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <netinet/in.h>
+#include <arpa/inet.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -138,7 +139,7 @@ static void restore(void)
 enum {
 	S_ANSWER = 'a', S_ID = 'i', S_SOURCE = 's', S_QUESTION = 'q', S_RETRY = 'r',
 	S_SERVFAIL = 'f', S_NXDOMAIN = 'n', S_NODATA = 'd', S_SILENT = 't', S_LOOP = 'l',
-	S_EIGHT = '8', S_SIXTEEN = 'x', S_CHAIN = 'c', S_TRUNC = 'u',
+	S_EIGHT = '8', S_SIXTEEN = 'x', S_CHAIN = 'c', S_TRUNC = 'u', S_PTRBAD = 'p',
 };
 
 static const uint8_t RIGHT[4] = { 10, 1, 2, 3 };
@@ -226,6 +227,20 @@ static size_t build_many(uint8_t *out, const uint8_t *q, size_t qend, unsigned i
 		out[n++] = 10; out[n++] = 1; out[n++] = 2; out[n++] = (uint8_t)(3 + i);
 	}
 	return n;
+}
+
+/* A reply to a PTR query whose name is a label that runs past the data (#1020). */
+static size_t build_ptr_bad(uint8_t *out, const uint8_t *q, size_t qend, unsigned id)
+{
+	static const uint8_t rdata[] = { 3, 'd', 'n', 's', 6, 0, 0, 'r' };
+	size_t n = build(out, q, qend, id, 0, 0, RIGHT, 0, 0);
+	out[7] = 1;
+	out[n++] = 0xC0; out[n++] = 12;
+	out[n++] = 0; out[n++] = 12; out[n++] = 0; out[n++] = 1;
+	out[n++] = 0; out[n++] = 0; out[n++] = 0; out[n++] = 60;
+	out[n++] = 0; out[n++] = sizeof rdata;
+	memcpy(out + n, rdata, sizeof rdata);
+	return n + sizeof rdata;
 }
 
 static void put(int s, const uint8_t *buf, size_t n, const struct sockaddr_in *to)
@@ -334,6 +349,10 @@ static void responder(int rd, int wr, int s53, int s5353)
 			break;
 		case S_TRUNC:
 			n = build_many(r, q, qend, id, 8, 0, 1, 2);
+			put(s53, r, n, &from);
+			break;
+		case S_PTRBAD:
+			n = build_ptr_bad(r, q, qend, id);
 			put(s53, r, n, &from);
 			break;
 		case S_LOOP:
@@ -497,6 +516,22 @@ static void c_fourlabels(void)
 	REQUIRE(queries() == 2);
 }
 
+/* A PTR answer whose label runs past the data (#1020) does not crash the
+ * reverse lookup; the program goes on and the name is empty or absent. */
+static void c_badptr(void)
+{
+	struct sockaddr_in sa;
+	char host[64] = "x";
+	memset(&sa, 0, sizeof sa);
+	sa.sin_family = AF_INET;
+	sa.sin_addr.s_addr = htonl(0x0A010203);
+	scenario(S_PTRBAD);
+	int code = getnameinfo((struct sockaddr *)&sa, sizeof sa, host, sizeof host, NULL, 0,
+			       NI_NAMEREQD);
+	REQUIRE(code != 0 || host[0] == '\0');
+	REQUIRE(queries() >= 1);
+}
+
 static void c_answer(void)
 {
 	uint8_t a[4]; long ms;
@@ -644,6 +679,7 @@ static const struct {
 	{ "chain", c_chain },
 	{ "trunc", c_trunc },
 	{ "fourlabels", c_fourlabels },
+	{ "badptr", c_badptr },
 };
 
 static int checks(void)
