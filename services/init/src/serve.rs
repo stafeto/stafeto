@@ -1563,6 +1563,10 @@ impl Init {
     ) -> Result<Instance, Error> {
         let record = &table::table()[place];
         let watched = sys::handle_duplicate(&process, Rights::NONE)?;
+        #[cfg(feature = "uart-mirror")]
+        if (record.name, record.program) == ("cwrelay", "cwrelay") {
+            crate::worker::mirror_reader(&process)?;
+        }
         #[cfg(feature = "live-ring")]
         if (record.name, record.program) == ("traced", "traced") {
             crate::worker::live_reader(&process)?;

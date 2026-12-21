@@ -38,6 +38,80 @@ const PROGRAMS: [ImageProgram; 3] = [
     ("shell", "shell", SHELL_STACK_SIZE, &[]),
 ];
 
+pub fn mirror(args: &[String]) -> Result<(), String> {
+    const BASE: [ImageProgram; 3] = [
+        ("init", "init", INIT_STACK_SIZE, &[]),
+        ("uart", "uart", UART_STACK_SIZE, &["mirror-measure"]),
+        ("shell", "shell", SHELL_STACK_SIZE, &["mirror-load"]),
+    ];
+    const ON: [ImageProgram; 3] = [
+        ("init", "init", INIT_STACK_SIZE, &["mirror-probe"]),
+        (
+            "uart",
+            "uart",
+            UART_STACK_SIZE,
+            &["mirror-measure", "mirror"],
+        ),
+        ("shell", "shell", SHELL_STACK_SIZE, &["mirror-reader"]),
+    ];
+    const BAD: [ImageProgram; 3] = [
+        ("init", "init", INIT_STACK_SIZE, &["break-mirror-write"]),
+        ON[1],
+        ON[2],
+    ];
+    let (name, programs) = match args {
+        [mode] if mode == "base" => ("boot-mirror-base.img", &BASE),
+        [mode] if mode == "on" => ("boot-mirror-on.img", &ON),
+        [mode] if mode == "break-write" => ("boot-mirror-write.img", &BAD),
+        _ => return Err("usage: cargo xtask uart-mirror base|on|break-write".into()),
+    };
+    let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let (mut cmd, _) = probe_command(&image, false)?;
+    cmd.args(qemu::ICOUNT).args(["-smp", "2"]);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
+    let result = run.expect_line(
+        "UART measurement",
+        |l| l.contains("uart maximum ") || l.contains("writable console mirror refused"),
+        Duration::from_secs(90),
+    );
+    let output = run.stop();
+    let line = result?;
+    if line.contains("writable console mirror refused") {
+        return Err(line);
+    }
+    for prefix in [
+        "storm cpu0 ",
+        "storm cpu1 ",
+        "service storm ",
+        "terminal marker",
+    ] {
+        if !output.lines.iter().any(|l| l.contains(prefix)) {
+            return Err(format!("missing UART workload: {prefix}"));
+        }
+    }
+    if args[0] == "on"
+        && !output
+            .lines
+            .iter()
+            .any(|l| l.contains("mirror proof mask 3 hidden 16 lost "))
+    {
+        return Err("missing mirror proof".into());
+    }
+    let fields: Vec<_> = line.split_whitespace().collect();
+    if fields.len() != 9
+        || [2, 4, 6, 8]
+            .iter()
+            .any(|&i| fields[i].parse::<u64>().is_err())
+        || fields[4] == "0"
+        || fields[6] == "0"
+        || fields[8] == u64::MAX.to_string()
+    {
+        return Err(format!("incomplete UART measurement: {line}"));
+    }
+    println!("uart-mirror {}: {line}", args[0]);
+    Ok(())
+}
+
 /// The most times the driver may wake for its log in the window: the 10 safety
 /// ticks, and a reserve of 2.
 pub const WAKEUPS_MAX: u64 = 12;

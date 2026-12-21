@@ -3172,6 +3172,7 @@ commands:
   budget-journal the probe of the overruns in init's journal under -icount: one line in each 10 s for a budget that overruns in every period, none for one that does not
   never-policy [breaks] the probe of the policy for a silent service on the image kind of AWS: a service that is never restarted is kept and recovers, one that stays silent resets the machine after a shortened window, a restarted one is killed; with `breaks` the kill of every silent service must fail it
   late-connect [breaks] the probe of services whose loops start later than the watchdog's deadline after their REGISTER (a CONNECT init holds back, a long start of the loop): none is found silent; with `breaks` each of the two fixes undone must fail it and the host tests
+  uart-mirror base|on|break-write  measure console output under a two-CPU log storm and check the reader mapping
   log-quiet [icount|tcg] the quiet probe of the kernel log's wake: an idle system for 10 s wakes the console driver at most 12 times with no overrun of its budget, and the latency of a line after its write is printed
   log-wake-break the kernel built with break-log-wake (irq_ack of the log's binding looks at no ring) must fail the kernel test of the arming
   budget-breaks the deliberate breaks of the time budgets fail the probe, the kernel tests and the host tests
@@ -3366,6 +3367,7 @@ fn main() {
             Some(other) => Err(format!("late-connect: unknown argument {other:?}")),
         },
         Some("log-quiet") => log_quiet::run(&args[1..]),
+        Some("uart-mirror") => log_quiet::mirror(&args[1..]),
         Some("log-wake-break") => log_quiet::breaks(),
         Some("rtbench") => match &args[1..] {
             [flag, minutes, placing @ ..] if flag == "--minutes" => minutes
