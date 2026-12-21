@@ -341,7 +341,7 @@ fn null_device() -> RootFile {
 /// layer reads them from its generator), so the bytes are none. With
 /// `/dev/null` they are the device nodes of an image where POSIX programs
 /// run, and the image has the entropy service for them.
-fn devices() -> [RootFile; 5] {
+fn devices() -> [RootFile; 7] {
     [
         dir("/dev/pts"),
         // The names of shm_open: files here are the shared memory objects.
@@ -353,6 +353,8 @@ fn devices() -> [RootFile; 5] {
             source: None,
         },
         null_device(),
+        of("/dev/zero", 0o666, ROOT, Source::Bytes("zero", b"")),
+        of("/dev/full", 0o666, ROOT, Source::Bytes("full", b"")),
         of("/dev/random", 0o666, ROOT, Source::Bytes("random", b"")),
         of("/dev/urandom", 0o666, ROOT, Source::Bytes("urandom", b"")),
     ]
@@ -4428,7 +4430,7 @@ mod tests {
         // the directories above them (it refuses a file without its
         // parent).
         let wanted = sources(&files);
-        assert_eq!(wanted.len(), 16);
+        assert_eq!(wanted.len(), 18);
         let bytes = table(&files, 3, 3 + wanted.len() as u32 + 1).unwrap();
         let read = Rootfs::parse(&bytes, 3 + wanted.len() as u32 + 1).unwrap();
         for path in [
@@ -4525,6 +4527,8 @@ mod tests {
                 "/dev/pts",
                 "/dev/shm",
                 "/dev/null",
+                "/dev/zero",
+                "/dev/full",
                 "/dev/random",
                 "/dev/urandom",
             ] {
@@ -4541,6 +4545,8 @@ mod tests {
             "/dev/pts",
             "/dev/shm",
             "/dev/null",
+            "/dev/zero",
+            "/dev/full",
             "/dev/random",
             "/dev/urandom",
         ] {

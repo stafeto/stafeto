@@ -58,6 +58,7 @@ mod budget_journal;
 mod busybox_tests;
 mod carry;
 mod ci;
+mod ci_scope;
 mod clock_probe;
 mod comp_probe;
 mod console_flood;
@@ -2779,7 +2780,7 @@ commands:
             in target/dist from target/stafeto-release after it is signed
   ash-shell-exit  check that `exit 3` ends the machine and gives 3
   ash-dialog  check an interactive BusyBox ash dialog in QEMU
-  busybox-tests [break]  run the upstream BusyBox pass list under guest ash
+  busybox-tests [break|new|audit]  run upstream BusyBox tests under guest ash
   image base|full [run]
             build the base image (the base packages as layers) or the full
             image (all packages), and with `run` boot it in QEMU
@@ -3345,6 +3346,7 @@ fn main() {
             release_cached_private_images(run.is_err());
             run
         }
+        Some("ci-scope") => ci_scope::run(&args[1..]),
         Some("wcet") => wcet::run(&args[1..]),
         Some("hvf") => hvf(),
         Some("vz") => vz::run(),

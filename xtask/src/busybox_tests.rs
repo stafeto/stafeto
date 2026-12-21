@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! Run the old-style tests with the BusyBox build that supplied /bin.
+//! Run both upstream test formats with the BusyBox build that supplied /bin.
 
 use std::collections::BTreeSet;
 use std::sync::OnceLock;
@@ -113,17 +113,131 @@ fn check(code: i32, lines: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+const NEW: &str = include_str!("../../tools/busybox-new-cases.txt");
+const AUDIT: &str = include_str!("../../tools/busybox-audit.txt");
+/// Applets whose suite still has cases that fail or skip: only the cases of
+/// the pass list must pass, and no other case may start to pass unlisted.
+const PARTIAL: &str = include_str!("../../tools/busybox-partial.txt");
+
+fn new_script(apps: &BTreeSet<&str>) -> Result<Vec<u8>, String> {
+    let source = crate::target_dir().join("busybox-utils/source");
+    let tests = source.join("testsuite");
+    let mut script = String::from(
+        "set -e\nmkdir /tmp/bb\ncd /tmp/bb\nln -s /bin/busybox busybox\nexport bindir=$PWD\nmkdir cases\ncd cases\n",
+    );
+    let add = |out: &mut String, path: &std::path::Path, name: &str| -> Result<(), String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        if text.lines().any(|l| l == "BB_END") {
+            return Err(format!("delimiter in {name}"));
+        }
+        out.push_str(&format!("cat >{name} <<'BB_END'\n{text}"));
+        if !text.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push_str("BB_END\n");
+        Ok(())
+    };
+    add(&mut script, &source.join(".config"), "../.config")?;
+    add(&mut script, &tests.join("testing.sh"), "testing.sh")?;
+    script.push_str("export SHELL=/bin/sh\nexport OPTIONFLAGS=:$(sed -nr 's/^CONFIG_//p' ../.config | sed 's/=.*//' | xargs | sed 's/ /:/g'):\n");
+    for &app in apps {
+        if app.is_empty() || !app.bytes().all(|b| b.is_ascii_lowercase()) {
+            return Err(format!("bad applet {app}"));
+        }
+        if app == "bc" {
+            // Keep each fixture in its own compound command to bound ash's parser stack.
+            let mut paths = std::fs::read_dir(&tests)
+                .map_err(|e| e.to_string())?
+                .map(|e| e.map(|f| f.path()))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| e.to_string())?;
+            paths.sort();
+            for path in paths {
+                let name = path
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .ok_or("invalid fixture name")?;
+                if name.starts_with("bc")
+                    && (name.ends_with(".bc") || name.ends_with("_results.txt"))
+                {
+                    script.push_str("if [ \"$1\" = bc ]; then\n");
+                    add(&mut script, &path, name)?;
+                    script.push_str("fi\n");
+                }
+            }
+        }
+        script.push_str(&format!("if [ \"$1\" = {app} ]; then\n"));
+        let name = format!("{app}.tests");
+        add(&mut script, &tests.join(&name), &name)?;
+        script.push_str("fi\n");
+    }
+    script.push_str("exec sh \"$1.tests\"\n");
+    Ok(script.into_bytes())
+}
+
+fn check_new(app: &str, code: i32, lines: &[String]) -> Result<(), String> {
+    let mut expected: Vec<_> = NEW
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .filter_map(|(a, n)| (a == app).then_some(n))
+        .collect();
+    let partial = PARTIAL.lines().any(|l| l == app);
+    let mut actual = Vec::new();
+    for line in lines {
+        let line = line.trim();
+        if let Some(name) = line.strip_prefix("PASS: ") {
+            actual.push(name.trim());
+        }
+        if !partial
+            && (line.starts_with("FAIL:")
+                || line.starts_with("SKIPPED:")
+                || line.starts_with("UNTESTED:"))
+        {
+            return Err(format!("{app}: {line}"));
+        }
+    }
+    expected.sort_unstable();
+    actual.sort_unstable();
+    if (code != 0 && !partial) || expected.is_empty() || actual != expected {
+        return Err(format!(
+            "{app}: exit {code}, expected {expected:?}, saw {actual:?}"
+        ));
+    }
+    Ok(())
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
     let command = match args {
         [] => "sh /bb-tests 2>&1",
+        [mode] if mode == "new" => "new",
+        [mode] if mode == "audit" => "audit",
         [mode] if mode == "break" => "sh /bb-tests break 2>&1",
-        _ => return Err("usage: cargo xtask busybox-tests [break]".into()),
+        _ => return Err("usage: cargo xtask busybox-tests [break|new|audit]".into()),
     };
     crate::relibc()?;
     crate::busybox_build()?;
     crate::nano_build()?;
+    let apps: BTreeSet<_> = match command {
+        "audit" => AUDIT.lines().collect(),
+        "new" => NEW
+            .lines()
+            .map(|line| {
+                line.split_once(' ')
+                    .map(|(a, _)| a)
+                    .ok_or("bad BusyBox name")
+            })
+            .collect::<Result<_, _>>()?,
+        _ => BTreeSet::new(),
+    };
+    if matches!(command, "new" | "audit") && apps.is_empty() {
+        return Err("empty BusyBox suite".into());
+    }
     SCRIPT
-        .set(prepare()?)
+        .set(if apps.is_empty() {
+            prepare()?
+        } else {
+            new_script(&apps)?
+        })
         .map_err(|_| "BusyBox suite already prepared")?;
     let kernel = crate::build(Variant::Normal)?;
     static PROGRAMS: OnceLock<Vec<crate::ImageProgram>> = OnceLock::new();
@@ -141,12 +255,47 @@ pub fn run(args: &[String]) -> Result<(), String> {
         run.expect("# ", DIALOG_STEP)?;
         run.send("S=ok")?;
         run.expect("# ", DIALOG_STEP)?;
+        if !apps.is_empty() {
+            let mut failed = Vec::new();
+            for app in apps {
+                let cmd =
+                    format!("sh /bb-tests {app} 2>&1; status=$?; rm -r /tmp/bb && (exit $status)");
+                let (code, lines) =
+                    crate::net_tls::coded(&mut run, &cmd, app, Duration::from_secs(120))?;
+                let count = |prefix: &str| lines.iter().filter(|s| s.starts_with(prefix)).count();
+                let (pass, fail, skip) = (count("PASS:"), count("FAIL:"), count("SKIPPED:"));
+                println!("suite {app} pass {pass} fail {fail} skip {skip} rc {code}");
+                if command == "new" {
+                    check_new(app, code, &lines)?;
+                } else if code != 0 || fail > 0 || pass == 0 {
+                    failed.push(app);
+                }
+            }
+            if !failed.is_empty() {
+                return Err(format!("BusyBox failures: {failed:?}"));
+            }
+            return Ok(());
+        }
         let (code, lines) =
             crate::net_tls::coded(&mut run, command, "bb", Duration::from_secs(180))?;
         check(code, &lines)
     })();
     run.stop();
     result
+}
+
+#[test]
+fn new_suite_checks_names_even_when_the_count_matches() {
+    let mut lines = vec!["PASS: expand placeholder".to_string()];
+    assert!(check_new("expand", 0, &lines).is_err());
+    lines[0] = format!(
+        "PASS: {}",
+        NEW.lines().find_map(|s| s.strip_prefix("expand ")).unwrap()
+    );
+    assert!(check_new("expand", 0, &lines).is_ok());
+    assert!(check_new("expand", 1, &lines).is_err());
+    lines.push("SKIPPED: optional".into());
+    assert!(check_new("expand", 0, &lines).is_err());
 }
 
 #[test]
@@ -163,4 +312,19 @@ fn zero_exit_cannot_hide_a_missing_or_repeated_case() {
     lines.push(lines[1].clone());
     lines.push(last);
     assert!(check(0, &lines).is_err());
+}
+
+#[test]
+fn partial_applet_may_fail_cases_outside_its_list() {
+    let mut lines: Vec<String> = NEW
+        .lines()
+        .filter_map(|l| l.split_once(' '))
+        .filter(|(a, _)| *a == "sed")
+        .map(|(_, name)| format!("PASS: {name}"))
+        .collect();
+    lines.push("FAIL: sed embedded NUL".into());
+    lines.push("SKIPPED: other".into());
+    assert!(check_new("sed", 2, &lines).is_ok());
+    lines.remove(0);
+    assert!(check_new("sed", 2, &lines).is_err());
 }
