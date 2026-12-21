@@ -33,6 +33,7 @@
 //! fetches `https://example.com/` with the root certificates of Mozilla of
 //! the image with the network (`boot-net.img`).
 
+use std::io::{BufRead, BufReader};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -77,6 +78,7 @@ const CA_BUNDLE_SOURCE: &str = "CA-BUNDLE-SOURCE";
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     Normal,
+    Chains,
     Steps,
     Internet,
 }
@@ -428,10 +430,79 @@ fn versions(run: &mut qemu::Run) -> Result<(), String> {
     Ok(())
 }
 
-/// `cargo xtask net-tls [steps|internet] [MACHINE]`.
+/// Keep the fixture alive through the last guest check.
+fn chains(run: &mut qemu::Run, ca: &Path) -> Result<(), String> {
+    let mut child = Command::new("python3")
+        .arg(crate::root().join("tools/tls-chains.py"))
+        .arg(ca)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("TLS fixture: {e}"))?;
+    let result = (|| {
+        let mut ports = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut ports)
+            .map_err(|e| format!("TLS fixture ports: {e}"))?;
+        let ports = ports
+            .split_whitespace()
+            .map(str::parse::<u16>)
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| e.to_string())?;
+        let [http, h2] = ports[..] else {
+            return Err("TLS fixture failed to start".to_owned());
+        };
+        for name in [
+            "one",
+            "two",
+            "cross",
+            "long",
+            "reordered",
+            "expired",
+            "wrong",
+        ] {
+            let host = format!("{name}.stafeto.test");
+            let (code, evidence) = match name {
+                "expired" => (60, "certificate has expired".to_owned()),
+                "wrong" => (60, WRONG_NAME.to_owned()),
+                _ => (0, format!("fixture-{name}")),
+            };
+            expect_code(
+                run,
+                &format!("curl -fsS -m 15 --connect-to {host}:443:10.0.2.2:{http} https://{host}/"),
+                name,
+                code,
+                Some(&evidence),
+            )?;
+            println!("net-tls: {name}: {evidence}");
+        }
+        expect_code(
+            run,
+            &format!(
+                "openssl s_client -connect 10.0.2.2:{h2} -servername one.stafeto.test -verify_hostname one.stafeto.test -CAfile {CA_BUNDLE} -verify_return_error -alpn h2 </dev/null"
+            ),
+            "alpn",
+            0,
+            Some("ALPN protocol: h2"),
+        )?;
+        println!("net-tls: guest ALPN h2; host h2load 100 streams");
+        Ok(())
+    })();
+    // EOF stops both loopback listeners, including on a guest assertion failure.
+    drop(child.stdin.take());
+    let status = child.wait().map_err(|e| e.to_string())?;
+    result?;
+    if !status.success() {
+        return Err(format!("TLS fixture: {status}"));
+    }
+    Ok(())
+}
+
+/// `cargo xtask net-tls [steps|internet|chains] [MACHINE]`.
 pub fn command(args: &[String]) -> Result<(), String> {
     let (mode, rest) = match args.first().map(String::as_str) {
         Some("steps") => (Mode::Steps, &args[1..]),
+        Some("chains") => (Mode::Chains, &args[1..]),
         Some("internet") => (Mode::Internet, &args[1..]),
         _ => (Mode::Normal, args),
     };
@@ -442,7 +513,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
             "tcg" => &qemu::VIRT,
             other => qemu::machine(Some(&other.to_owned()))?,
         },
-        _ => return Err("usage: cargo xtask net-tls [steps|internet] [tcg|hvf]".to_owned()),
+        _ => return Err("usage: cargo xtask net-tls [steps|internet|chains] [tcg|hvf]".to_owned()),
     };
     probe(machine, mode)
 }
@@ -458,7 +529,7 @@ pub fn probe(machine: &'static qemu::Machine, mode: Mode) -> Result<(), String> 
     let ca = probe_ca::ensure(false)?;
     let kernel = build(Variant::Normal)?;
     let (name, programs) = match mode {
-        Mode::Normal => (IMAGE, net::programs()),
+        Mode::Normal | Mode::Chains => (IMAGE, net::programs()),
         Mode::Steps => (STEPS_IMAGE, net_curl::steps_programs()),
         Mode::Internet => (net::IMAGE, net::programs()),
     };
@@ -470,7 +541,7 @@ pub fn probe(machine: &'static qemu::Machine, mode: Mode) -> Result<(), String> 
         .map_err(|e| format!("the page: {e}"))?;
     std::fs::write(directory.join("256k.bin"), big_file())
         .map_err(|e| format!("the large file: {e}"))?;
-    let servers = if mode == Mode::Internet {
+    let servers = if matches!(mode, Mode::Internet | Mode::Chains) {
         None
     } else {
         let host = Command::new("openssl")
@@ -507,6 +578,9 @@ pub fn probe(machine: &'static qemu::Machine, mode: Mode) -> Result<(), String> 
         run.send("S=ok")?;
         run.expect("# ", DIALOG_STEP)?;
         versions(&mut run)?;
+        if mode == Mode::Chains {
+            return chains(&mut run, &ca);
+        }
         if mode == Mode::Internet {
             let t = step(
                 &mut run,
