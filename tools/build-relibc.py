@@ -235,7 +235,9 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # A name of four labels (logs.eu-central-1.amazonaws.com) goes to the name server: the dotted
 # quad is four fields of one to three digits, where every other label read as 0 (#1015); tagged
 # pin-bcf949eb.
-COMMIT = "bcf949eb1e2d1ad3259805b011859b8bd764dc47"
+# The reverse lookup of a PTR answer whose label runs past the data gives the empty name where it
+# panicked on an index (#1020, found by the fuzz targets); tagged pin-9787820d.
+COMMIT = "9787820da8d28f586245a7f2fa51cee74fa2f8f3"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"

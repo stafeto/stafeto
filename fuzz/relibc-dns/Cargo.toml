@@ -1,0 +1,8 @@
+[package]
+name = "relibc-dns"
+version = "0.0.0"
+publish = false
+edition = "2024"
+authors = ["Sergey Subbotin <ssubbotin@gmail.com>"]
+license = "GPL-3.0-or-later"
+description = "The DNS answer parser, the numeric-address test and the readers of /etc/hosts and /etc/resolv.conf of the pinned relibc, copied for the fuzz targets on the host"
