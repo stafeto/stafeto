@@ -19,7 +19,7 @@
 //!   service holds it for. A session of a new instance (the service restarted) differs, so the
 //!   next call registers again, and a part that nevertheless finds the service without a window
 //!   (NO_WINDOW) registers once and sends the part again before it goes by messages. The wait of
-//!   a thread for another's WINDOW (`claim`) is bounded (2,000 turns, then messages).
+//!   a thread for another's WINDOW (`claim`) is bounded (2,000 turns, then pauses up to 2 s, then messages).
 //! * A cell is held from the first part of a call to the last, so a second thread that makes a
 //!   large call takes the other cell. A call that finds both taken waits for one of its own window
 //!   (`data::acquire_cell`: a pause of 0.25 ms at a time, at most `CELL_WAIT_NS`, since the holder's
@@ -177,6 +177,8 @@ static FAILS: AtomicU32 = AtomicU32::new(0);
 const FAILS_MAX: u32 = 4;
 /// The turns a thread waits for another's WINDOW before it goes by messages.
 const WAIT: u32 = 2000;
+/// The most a thread waits for another's WINDOW or ask, after the turns, in nanoseconds.
+const WAIT_NS: u64 = 2_000_000_000;
 
 /// A cell a call holds; it goes back when the value drops, through the record of the call (the
 /// record is cleared first, then the cell is free). A value that outlives a fork (a child that
@@ -247,19 +249,50 @@ pub(crate) fn base() -> Option<usize> {
 /// As `base`, and a thread that finds another asking for the window waits for it (the ask is a
 /// memory object and a mapping, no round trip), then goes by messages after `WAIT` turns.
 pub(crate) fn base_waiting() -> Option<usize> {
-    for turn in 0..WAIT {
+    let mut turns = Turns::new();
+    while let Some(turn) = turns.next() {
         match STATE.load(Ordering::Acquire) {
-            ASKING => {
-                if turn % 16 == 15 {
-                    let _ = sys::yield_now();
-                } else {
-                    core::hint::spin_loop();
-                }
-            }
+            ASKING => turns.wait(turn),
             _ => return base(),
         }
     }
     None
+}
+
+/// The turns of a wait for another thread: `WAIT` looks that spin and yield, then looks 0.25 ms
+/// apart until `WAIT_NS` have passed since the first (the other thread is at a round trip to the
+/// service, which takes longer on a slow machine than a count of turns covers).
+struct Turns {
+    turn: u32,
+    end: u64,
+}
+
+impl Turns {
+    fn new() -> Turns {
+        Turns { turn: 0, end: 0 }
+    }
+
+    fn next(&mut self) -> Option<u32> {
+        if self.turn == WAIT {
+            self.end = crate::threads::sleep::now_ns().saturating_add(WAIT_NS);
+        } else if self.turn > WAIT && crate::threads::sleep::now_ns() >= self.end {
+            return None;
+        }
+        self.turn = self.turn.saturating_add(1);
+        Some(self.turn - 1)
+    }
+
+    fn wait(&self, turn: u32) {
+        if turn < WAIT {
+            if turn % 16 == 15 {
+                let _ = sys::yield_now();
+            } else {
+                core::hint::spin_loop();
+            }
+        } else {
+            let _ = crate::data::pause_for(250_000, true);
+        }
+    }
 }
 
 fn ask() -> Option<usize> {
@@ -334,7 +367,8 @@ pub(crate) enum Claim {
 /// for it (a send is one round trip) and then goes by messages.
 pub(crate) fn claim(session: u64) -> Claim {
     let me = owner();
-    for turn in 0..WAIT {
+    let mut turns = Turns::new();
+    while let Some(turn) = turns.next() {
         // No window in this image (a forked child, a refusal, one not yet made): nothing to send.
         if STATE.load(Ordering::Acquire) <= REFUSED {
             return Claim::Unavailable;
@@ -353,11 +387,7 @@ pub(crate) fn claim(session: u64) -> Claim {
             }
             return Claim::Mine;
         }
-        if turn % 16 == 15 {
-            let _ = sys::yield_now();
-        } else {
-            core::hint::spin_loop();
-        }
+        turns.wait(turn);
     }
     Claim::Unavailable
 }
