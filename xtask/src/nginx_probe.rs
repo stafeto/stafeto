@@ -496,6 +496,14 @@ impl Connection {
 
     /// One GET of `path`: the body of a 200 whose length the header gives.
     pub(crate) fn get(&mut self, path: &str) -> Result<Vec<u8>, String> {
+        self.get_observed(path, || {})
+    }
+
+    pub(crate) fn get_observed(
+        &mut self,
+        path: &str,
+        first_byte: impl FnOnce(),
+    ) -> Result<Vec<u8>, String> {
         self.stream
             .write_all(
                 format!(
@@ -504,6 +512,10 @@ impl Connection {
                 .as_bytes(),
             )
             .map_err(|e| format!("request: {e}"))?;
+        if self.rest.is_empty() {
+            self.fill()?;
+        }
+        first_byte();
         let end = loop {
             if let Some(at) = self.rest.windows(4).position(|w| w == b"\r\n\r\n") {
                 break at;

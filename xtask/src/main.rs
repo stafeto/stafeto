@@ -3084,6 +3084,7 @@ commands:
             against a fake of the instance metadata service on the host: the
             key file and its modes, the request without a token (401), no key,
             and a refused token
+  disk-delay [data|root]  check nginx rates and layered boot on a 600 us disk
   net-try sendfile: with STAFETO_FAST_SENDFILE=1, check file generations and TCP reset on QEMU
   net-try layered-pkg: the package cases alone (`pkg upgrade` over a file of /etc copied up into the layer of the user, with the write guard on); the job `net-try` of ci runs them with the persist cases of both images
   net-try [MACHINE] boot the closest image on QEMU to the try-out on EC2 (boot-aws-qemu.img: the
@@ -3709,6 +3710,12 @@ fn main() {
         Some("net-vz") => net_vz::command(&args[1..]),
         Some("net-wget") => net_wget::command(&args[1..]),
         Some("net-ec2-key") => net_ec2_key::command(&args[1..]),
+        Some("disk-delay") => match &args[1..] {
+            [] => nginx_cache::delayed().and_then(|()| net_try::delayed_root()),
+            [mode] if mode == "root" => net_try::delayed_root(),
+            [mode] if mode == "data" => nginx_cache::delayed(),
+            _ => Err("usage: cargo xtask disk-delay [data|root]".into()),
+        },
         Some("net-try") => net_try::command(&args[1..]),
         Some("layer-load") => layer_load::command(&args[1..]),
         Some("layer-time") => layer_time::command(&args[1..]),
