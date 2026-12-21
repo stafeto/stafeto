@@ -245,8 +245,9 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # the composite conversions (#1100); printf flags and exact %e, the limits of wcstol, hexadecimal
 # rounding of strtod and strtold by the floatscan of musl (#1104); the scanf family over getc
 # and ungetc, open_memstream (#1103); the fnmatch of musl and a shell-like scan of wordexp
-# (#1108); tagged pin-38e2044d.
-COMMIT = "38e2044dac1f9a4cfe7e5c9d0170fd146ff00706"
+# (#1108); strtod leaves errno alone when there is no number, inet_ntop leaves out the first of
+# the longest runs of zeros; tagged pin-1bf8e5e6.
+COMMIT = "1bf8e5e6f1767a44cc885216c646ab6acb1a77d4"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
