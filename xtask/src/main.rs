@@ -118,6 +118,7 @@ mod layer_tamper;
 mod layer_time;
 mod levels_doc;
 mod levels_dump;
+mod libc_test;
 mod limits;
 mod limits_doc;
 mod linux_guest;
@@ -2780,6 +2781,7 @@ commands:
             in target/dist from target/stafeto-release after it is signed
   ash-shell-exit  check that `exit 3` ends the machine and gives 3
   ash-dialog  check an interactive BusyBox ash dialog in QEMU
+  libc-test [audit]  run upstream libc-test executables against guest relibc
   busybox-tests [break|new|audit]  run upstream BusyBox tests under guest ash
   image base|full [run]
             build the base image (the base packages as layers) or the full
@@ -3593,6 +3595,7 @@ fn main() {
         Some("bash-shell-exit") => bash_dialog::bash_shell_exit(),
         Some("bash-dialog") => bash_dialog::bash_dialog(),
         Some("ash-dialog") => ash_dialog(),
+        Some("libc-test") => libc_test::run(&args[1..]),
         Some("busybox-tests") => busybox_tests::run(&args[1..]),
         Some("image") => base_image::command(&args[1..]),
         Some("image-listing") => image_listing::command(&args[1..]),
@@ -10452,8 +10455,11 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 /// grown by. relibc's pin-f9e06ddd (#979) waits for the table of threads in a
 /// function of its own, which moved the parent of the names workload from 576
 /// pages, exactly the nine tenths of 640, to 577. Measured with the old pin
-/// and the same probe: 576.
-const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 1;
+/// and the same probe: 576. The libc-test fixes of relibc (pin-1bf8e5e6: the
+/// scanf engine, the strftime and strptime rewrites, the floatscan of musl in
+/// the binary of the probe) made the parent 579 pages, measured against 577
+/// with pin-10660bcf and the same probe: two more pages.
+const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 3;
 
 /// Published concurrent snapshots must preserve the part's memory reserve.
 fn check_process_memory_reserve(lines: &[String]) -> Result<(), String> {

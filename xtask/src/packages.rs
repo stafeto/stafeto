@@ -863,6 +863,7 @@ fn of_image_with_build_only(name: &str) -> Result<Vec<Package>, String> {
             .filter(|p| [Group::Base, Group::Net, Group::Fstack].contains(&p.group()))
             .collect()),
         "boot-net.img"
+        | "boot-libc-test.img"
         | "boot-net-rc.img"
         | "boot-net-its.img"
         | "boot-ssh-probe.img"
