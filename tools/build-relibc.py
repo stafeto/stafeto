@@ -237,7 +237,10 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # pin-bcf949eb.
 # The reverse lookup of a PTR answer whose label runs past the data gives the empty name where it
 # panicked on an index (#1020, found by the fuzz targets); tagged pin-9787820d.
-COMMIT = "9787820da8d28f586245a7f2fa51cee74fa2f8f3"
+# Regular expressions find the leftmost-longest match, take empty alternatives and REG_STARTEND
+# (#1088, #1089); getopt reads "x::" and getopt_long finds options after operands (#1090); %e
+# prints values below 2.2e-16 (#1091); tagged pin-10660bcf.
+COMMIT = "10660bcfc293e0fb73b5ff5cdd804464e681104d"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
