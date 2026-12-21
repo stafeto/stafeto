@@ -202,6 +202,9 @@ impl Ram<'_> {
             return Err(OFFSET_OVERFLOW);
         }
         let file = lease.held.open.file;
+        if file.read_zeros(out) {
+            return Ok(out.len());
+        }
         let count = self.storage.read(self.token(file), offset, out)?;
         let next = offset
             .checked_add(count as u64)
@@ -240,6 +243,7 @@ impl Ram<'_> {
             if position.is_some_and(|offset| offset > i64::MAX as u64) {
                 return Err(OFFSET_OVERFLOW);
             }
+            lease.held.open.file.check_write(bytes)?;
             if bytes.is_empty() || lease.held.open.file.is_device() {
                 return Ok(None);
             }
@@ -356,6 +360,7 @@ impl Ram<'_> {
         if position.is_some_and(|offset| offset > i64::MAX as u64) || open.offset < 0 {
             return Err(OFFSET_OVERFLOW);
         }
+        open.file.check_write(bytes)?;
         let mut prep = WritePreparation {
             held: None,
             data: None,

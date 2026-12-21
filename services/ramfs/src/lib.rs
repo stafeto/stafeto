@@ -104,6 +104,8 @@ const MOTD: &[u8] = b"stafeto ramfs\n";
 const IMAGE_INODE: u64 = 6;
 /// The path of the entry of the table that is the null device.
 const NULL_DEVICE: &str = "/dev/null";
+const ZERO_DEVICE: &str = "/dev/zero";
+const FULL_DEVICE: &str = "/dev/full";
 /// The paths of the entries of the table that are the random devices (5e'):
 /// the layer of the client reads them from its own generator, the service
 /// only keeps the descriptions (writes are accepted and dropped).
@@ -122,6 +124,10 @@ fn image_file(tree: &Tree<'_>, n: u16) -> File {
         File::ImageDir(n)
     } else if path == NULL_DEVICE {
         File::Null(n)
+    } else if path == ZERO_DEVICE {
+        File::Zero(n)
+    } else if path == FULL_DEVICE {
+        File::Full(n)
     } else if RANDOM_DEVICES.contains(&path) {
         File::Random(n)
     } else {
@@ -291,6 +297,8 @@ enum File {
     /// The entry `/dev/null` of the table: writes are accepted and
     /// dropped, reads are at the end of the file.
     Null(u16),
+    Zero(u16),
+    Full(u16),
     /// The entries `/dev/random` and `/dev/urandom` of the table: writes
     /// are accepted and dropped; the bytes of a read come from the
     /// client's layer, so the service refuses to read them.
@@ -831,9 +839,27 @@ impl File {
         )
     }
 
-    /// A character device: writes are dropped, and it has no contents.
+    /// Character devices have no stored contents.
     fn is_device(self) -> bool {
-        matches!(self, Self::Null(_) | Self::Random(_))
+        matches!(
+            self,
+            Self::Null(_) | Self::Zero(_) | Self::Full(_) | Self::Random(_)
+        )
+    }
+
+    fn read_zeros(self, out: &mut [u8]) -> bool {
+        if matches!(self, Self::Zero(_) | Self::Full(_)) {
+            out.fill(0);
+            return true;
+        }
+        false
+    }
+
+    fn check_write(self, bytes: &[u8]) -> Result<(), u32> {
+        if !bytes.is_empty() && matches!(self, Self::Full(_)) {
+            return Err(NO_SPACE);
+        }
+        Ok(())
     }
 
     /// The kind of the file as the protocol numbers it.
@@ -859,6 +885,8 @@ impl File {
             Self::ImageDir(_)
             | Self::ImageRegular(_)
             | Self::Null(_)
+            | Self::Zero(_)
+            | Self::Full(_)
             | Self::Random(_)
             | Self::Node(_)
             | Self::NodeDir(_) => None,
@@ -992,7 +1020,12 @@ impl<'a> Ram<'a> {
                     generation: self.storage.state.nodes[slot as usize].generation,
                 }
             }
-            File::ImageDir(n) | File::ImageRegular(n) | File::Null(n) | File::Random(n) => Token {
+            File::ImageDir(n)
+            | File::ImageRegular(n)
+            | File::Null(n)
+            | File::Zero(n)
+            | File::Full(n)
+            | File::Random(n) => Token {
                 slot: 5 + storage::canonical(self.tree(), n),
                 generation: 1,
             },
@@ -2057,9 +2090,12 @@ impl<'a> Ram<'a> {
                 let generation = self.storage.state.nodes[5 + n as usize].generation;
                 IMAGE_INODE + u64::from(n) + ((generation.max(1) - 1) << 32)
             }
-            File::ImageDir(n) | File::ImageRegular(n) | File::Null(n) | File::Random(n) => {
-                IMAGE_INODE + u64::from(self.tree().canonical(n))
-            }
+            File::ImageDir(n)
+            | File::ImageRegular(n)
+            | File::Null(n)
+            | File::Zero(n)
+            | File::Full(n)
+            | File::Random(n) => IMAGE_INODE + u64::from(self.tree().canonical(n)),
         }
     }
 
@@ -2276,6 +2312,9 @@ impl<'a> Ram<'a> {
         }
         if i64::try_from(offset).is_err() || matches!(open.file, File::Random(_)) {
             return Err(proto_fs::INVALID_ARGUMENT);
+        }
+        if open.file.read_zeros(out) {
+            return Ok(out.len());
         }
         let n = self.storage.read(self.token(open.file), offset, out)?;
         if !out.is_empty() {
@@ -2543,6 +2582,9 @@ impl<'a> Ram<'a> {
         if matches!(open.file, File::Random(_)) {
             return Err(proto_fs::INVALID_ARGUMENT);
         }
+        if open.file.read_zeros(out) {
+            return Ok(out.len());
+        }
         let n = self
             .storage
             .read(self.token(open.file), open.offset as u64, out)?;
@@ -2569,6 +2611,7 @@ impl<'a> Ram<'a> {
         if open.flags & 3 == READ_ONLY || matches!(open.file, File::Motd | File::ImageRegular(_)) {
             return Err(BAD_FD);
         }
+        open.file.check_write(bytes)?;
         if bytes.is_empty() || open.file.is_device() {
             return Ok(bytes.len());
         }
@@ -3393,6 +3436,45 @@ mod tests {
         // takes a copy.
         assert_eq!(ram.write(&mut fds, tmp, b"abc"), Ok(3));
         assert_eq!(ram.snapshot(&fds, tmp), Ok(mutable));
+    }
+
+    #[test]
+    fn zero_sources_have_distinct_inodes_and_check_access_before_io() {
+        let bytes = test_image(&[
+            entry("/dev", DIRECTORY | 0o755, 0),
+            entry("/dev/full", REGULAR | 0o666, 2),
+            entry("/dev/zero", REGULAR | 0o666, 2),
+        ]);
+        let mut index = Index::new();
+        let mut ram = Ram::with_tree(
+            proto_fs::Timestamp::legacy_ns(10),
+            load(&bytes, &mut index).unwrap(),
+        );
+        let mut fds = Fds::default();
+        assert_ne!(
+            ram.information("/dev/zero").unwrap().inode,
+            ram.information("/dev/full").unwrap().inode
+        );
+        for path in ["/dev/full", "/dev/zero"] {
+            let fd = ram.open(&mut fds, path, READ_WRITE).unwrap();
+            let mut buf = [1; 8];
+            assert_eq!(ram.read(&mut fds, fd, &mut buf), Ok(8));
+            assert_eq!(buf, [0; 8]);
+            assert_eq!(ram.write(&mut fds, fd, &[]), Ok(0));
+            assert_eq!(
+                ram.write(&mut fds, fd, b"x"),
+                if path == "/dev/full" {
+                    Err(NO_SPACE)
+                } else {
+                    Ok(1)
+                }
+            );
+            assert_eq!(ram.size(&fds, fd), Ok(0));
+            let ro = ram.open(&mut fds, path, READ_ONLY).unwrap();
+            assert_eq!(ram.write(&mut fds, ro, b"x"), Err(BAD_FD));
+            let wo = ram.open(&mut fds, path, WRITE_ONLY).unwrap();
+            assert_eq!(ram.read(&mut fds, wo, &mut buf), Err(BAD_FD));
+        }
     }
 
     /// The null device takes any write whole and drops it, reads end at
