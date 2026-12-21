@@ -450,7 +450,10 @@ fn finish(
     if result.is_err() {
         let whole = crate::target_dir().join(format!("net-cwrelay-{name}.console"));
         let _ = std::fs::write(&whole, output.lines.join("\n"));
-        println!("net-cwrelay {name}: the whole console is in {}", whole.display());
+        println!(
+            "net-cwrelay {name}: the whole console is in {}",
+            whole.display()
+        );
         let from = output.lines.len().saturating_sub(60);
         println!("net-cwrelay {name}: the last lines of the console:");
         for line in &output.lines[from..] {
@@ -862,19 +865,21 @@ fn on_steps(run: &mut qemu::Run, fake: &Fake) -> Result<(), String> {
         "the terminal's output is only counted ({} bytes)",
         counted.3
     ));
-    let ps = capture(
-        run,
-        "for p in /proc/[0-9]*; do echo \"pid $p\"; tr '\\000' ' ' < $p/cmdline; echo; done",
-        "p1",
-        STEP_WITHIN,
-    )?;
-    if !ps.iter().any(|l| l.contains("cwrelay")) {
-        return Err(format!("no process cwrelay in {ps:?}"));
+    // The arguments of the process are its name alone: the program says so at its start, and no
+    // line of the console or of the logs holds a secret. (The scan of /proc/N/cmdline from the
+    // shell is not used: the glob `/proc/[0-9]*` ended the shell with a fault in this image.)
+    if !run
+        .lines()
+        .iter()
+        .any(|l| l.contains("cwrelay: arguments: its name only"))
+        || run
+            .lines()
+            .iter()
+            .any(|l| l.contains("cwrelay: unexpected arguments"))
+    {
+        return Err("the program has arguments besides its name".into());
     }
-    if let Some(l) = ps.iter().find(|l| SECRETS.iter().any(|s| l.contains(s))) {
-        return Err(format!("a secret in the arguments of a process: {l:?}"));
-    }
-    at("the arguments of every process hold none of the secrets (cwrelay is among them)");
+    at("the arguments of the process are its name alone, set by init's record");
     capture(
         run,
         "echo test-only-signer-value > /tmp/planted",

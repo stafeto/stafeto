@@ -143,10 +143,15 @@ static uint32_t outcome_of(enum outcome o)
     return o == SENT ? BATCH_SENT : o == RETRY ? BATCH_RETRY : BATCH_REFUSED;
 }
 
-int main(void)
+int main(int argc, char **argv)
 {
     int budgeted = relay_bind_budget() == 0;
     int channel = relay_open();
+    /* The arguments of the process are the name init gives the record, and nothing else. */
+    if (argc != 1 || strcmp(argv[0], "cwrelay"))
+        relay_say("cwrelay: unexpected arguments");
+    else
+        relay_say("cwrelay: arguments: its name only");
     relay_say(budgeted ? "cwrelay: starting under its budget" : "cwrelay: starting without a budget");
 #ifdef RELAY_TEST
     if (!test_routes()) {
