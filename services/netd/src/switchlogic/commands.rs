@@ -149,8 +149,9 @@ pub enum Back {
     /// An ATTACH the switch could not carry out (bad ring memory, number in use): the stack
     /// unmaps the object and gives the number back at once, since no flow was ever made.
     Refused { consumer: u8, generation: u32 },
-    /// A HOLD or JOIN the tables refused (the stack's books and the tables disagree).
-    Failed { group: u8 },
+    /// A HOLD or JOIN the tables refused (the stack's books and the tables disagree): `why` is
+    /// `Tables::why_hold`'s number, or 16 and `Tables::why_join`'s for a JOIN.
+    Failed { group: u8, why: u8 },
     /// The sweep finished a pass over the flow table; sent when the round counter moved
     /// (it may skip numbers when the ring was full). The stack hands it to `Blocks::swept`.
     Swept { round: u32 },
@@ -274,13 +275,15 @@ fn apply(t: &mut Tables, cmd: Command, back: &Queue<Back, RING>) {
             count,
         } => {
             if !t.hold(group, proto, first, count) {
-                send(t, back, Back::Failed { group });
+                let why = t.why_hold(group, proto, first, count);
+                send(t, back, Back::Failed { group, why });
             }
         }
         Command::Release { group } => t.release(group),
         Command::Join { group, consumer } => {
             if !t.join(group, consumer) {
-                send(t, back, Back::Failed { group });
+                let why = 16 + t.why_join(group, consumer);
+                send(t, back, Back::Failed { group, why });
             }
         }
         Command::Leave { group, consumer } => t.leave(group, consumer),
@@ -607,8 +610,8 @@ mod tests {
                 consumer: 0,
             });
             while drain(t, &q) > 0 {}
-            assert_eq!(q.to_stack.pop(), Some(Back::Failed { group: 9 }));
-            assert_eq!(q.to_stack.pop(), Some(Back::Failed { group: 31 }));
+            assert_eq!(q.to_stack.pop(), Some(Back::Failed { group: 9, why: 6 }));
+            assert_eq!(q.to_stack.pop(), Some(Back::Failed { group: 31, why: 17 }));
         });
     }
 }
