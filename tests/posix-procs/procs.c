@@ -4414,10 +4414,10 @@ static void usr1_in(int flags) {
 
 static void pipes_inherited(void);
 static void pipes(void) {
-    _Static_assert(PIPE_BUF == 512, "{PIPE_BUF} of the pipe service");
+    _Static_assert(PIPE_BUF == 4096, "{PIPE_BUF} of the pipe service");
     int p[2];
     expect("pipe", pipe(p), 0);
-    expect("fpathconf _PC_PIPE_BUF", (int)fpathconf(p[1], _PC_PIPE_BUF), 512);
+    expect("fpathconf _PC_PIPE_BUF", (int)fpathconf(p[1], _PC_PIPE_BUF), 4096);
     /* Within one process: the bytes come back, then the end of the data
      * once the write end closed. */
     char got[16] = {0};

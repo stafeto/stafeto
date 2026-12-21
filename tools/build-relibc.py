@@ -242,7 +242,8 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # pthread, semaphore, glob, regex and fpos types and the System V structures with musl's sizes, every
 # PTHREAD_*, FD_CLOEXEC 1, LC_*, the langinfo items, FNM_*, REG_* and the limits of musl's headers
 # (pathconf and sysconf keep saying what the layer enforces); tagged pin-c0f57e2b; PIPE_BUF stays 512 until the pipe writes 4096 whole (#1112), tagged pin-3757a881; the semid_ds padding is unsigned char, tagged pin-67cf84c1; the layer's limits are crate-private, tagged pin-44499502.
-COMMIT = "44499502abc6eeba40d067b09d5d5d0ac58525a0"
+# Page writes on pipes and FIFOs: PIPE_BUF and pathconf report 4096 (#1112).
+COMMIT = "c3f63a4b39096cc0ee0db8fcba2dbed6a4619d8f"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
