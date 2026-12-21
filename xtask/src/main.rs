@@ -58,6 +58,7 @@ mod budget_journal;
 mod busybox_tests;
 mod carry;
 mod ci;
+mod ci_scope;
 mod clock_probe;
 mod comp_probe;
 mod console_flood;
@@ -3345,6 +3346,7 @@ fn main() {
             release_cached_private_images(run.is_err());
             run
         }
+        Some("ci-scope") => ci_scope::run(&args[1..]),
         Some("wcet") => wcet::run(&args[1..]),
         Some("hvf") => hvf(),
         Some("vz") => vz::run(),
