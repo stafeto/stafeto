@@ -302,8 +302,14 @@ names one upstream test in a fresh guest process with a 15-second deadline.
 An unknown test, a failed assertion or a missing mio completion line fails
 the run. Ordinary request jobs skip this step.
 
-The libuv selection uses the portable poll backend, relibc headers and a
-one-thread work pool. The default pool aborted in `loop_alive`. The mio
+The libuv selection uses the portable poll backend, relibc headers and the
+default four-worker pool. The runner rejects `UV_THREADPOOL_SIZE` overrides.
+Each worker requests an 8 MiB stack. With the normal 16 MiB command quota
+`pthread_create` returned `EAGAIN` on worker two. At 64 MiB worker four
+still failed: stacks plus guards exceed the 32 MiB address range that
+`extend_room` can grow only above 64 MiB of quota. The event image alone
+allows 72 MiB per command and keeps the process service pool unchanged.
+The mio
 selection exercises epoll, eventfd, pipes and loopback sockets. Rust std
 needs executable TLS, so mio links the guest startup archive and relibc
 statically. The harness calls the upstream test bodies on the main thread.

@@ -284,7 +284,13 @@ pub fn event_suites() -> Result<(), String> {
         std::process::Command::new("python3").arg(crate::root().join("tools/event-suites.py")),
     )?;
     let kernel = build(Variant::Normal)?;
-    let image = build_boot_image("boot-event-suites.img", net::programs(), BOOT_PROFILE)?;
+    static PROGRAMS: std::sync::OnceLock<Vec<crate::ImageProgram>> = std::sync::OnceLock::new();
+    let programs = PROGRAMS.get_or_init(|| {
+        let mut programs = net::programs().to_vec();
+        programs[0].3 = &["event-suites"];
+        programs
+    });
+    let image = build_boot_image("boot-event-suites.img", programs, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS).args(qemu::net(&[]));
     let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
@@ -310,7 +316,7 @@ pub fn event_suites() -> Result<(), String> {
             let command = if name.contains("::") {
                 format!("mio-tests {name}")
             } else {
-                format!("UV_THREADPOOL_SIZE=1 uv-tests {name}")
+                format!("uv-tests {name}")
             };
             let (code, lines) = crate::net_tls::coded(
                 &mut run,
