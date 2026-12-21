@@ -9,7 +9,7 @@
 //!
 //! Booting once without touching the board's own system: copy the three files to the partition
 //! under their own names (`config.txt` and the files of the other system stay), then reboot
-//! that system with `reboot "0 tryboot"`. The firmware reads `tryboot.txt` in place of
+//! that system with `reboot "0 tryboot"`. The firmware reads `tryboot.txt` as
 //! `config.txt` for that one boot and the next reset gets the normal boot back. The file arms the
 //! hardware watchdog before the kernel starts (`kernel_watchdog_timeout`, at most 15 s: the
 //! counter of the board has 20 bits of 1/65536 s), so a kernel that hangs ends in that reset too.
