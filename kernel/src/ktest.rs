@@ -503,6 +503,10 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::a_touch_during_a_protect_resolves_and_present_checks_its_arguments,
     ),
     (
+        "a_map_that_runs_out_of_quota_mid_portion_leaves_no_descriptor",
+        calls::a_map_that_runs_out_of_quota_mid_portion_leaves_no_descriptor,
+    ),
+    (
         "a_sparse_lazy_object_goes_in_bounded_portions",
         calls::a_sparse_lazy_object_goes_in_bounded_portions,
     ),

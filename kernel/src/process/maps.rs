@@ -369,7 +369,16 @@ pub fn step_change(on: &mut Change, ready: Option<&[u64]>) -> Result<bool, Error
                     let frame = memory::lazy_frame(m.object, i);
                     if frame != 0 {
                         let at = page_address(&m, on.done + k) as usize;
-                        super::map_page(target, at, frame, attrs)?;
+                        if let Err(e) = super::map_page(target, at, frame, attrs) {
+                            // The entry keeps the pages of the portions that
+                            // ended, and no page of this one: what it mapped
+                            // goes, so that no descriptor outlives the entry
+                            // (the frames of the object go back with it).
+                            // SAFETY: the process lives, as above.
+                            unsafe { self::space(target) }
+                                .unmap_present(page_address(&m, on.done), u64::from(k));
+                            return Err(e);
+                        }
                     }
                 }
             }

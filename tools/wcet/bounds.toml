@@ -278,18 +278,6 @@ bound = 1
 why = "the portion loop of a long call: it polls for a pending interrupt between two portions (run_portions, spec 7.7), so the longest path without a poll is one portion, which is what B bounds"
 
 [[loop]]
-function = "kernel::syscall::mem::commit_portions"
-at = "*"
-bound = 1
-why = "the portion loop of a long call: it polls for a pending interrupt between two portions (run_portions, spec 7.7), so the longest path without a poll is one portion, which is what B bounds"
-
-[[loop]]
-function = "kernel::memory::commit_step"
-at = "*"
-bound = 32
-why = "looks at most COMMIT_SCAN = 32 pages and stops after the first that has no frame"
-
-[[loop]]
 function = "kernel::syscall::go_on"
 at = "0x234"
 bound = 1
@@ -1207,90 +1195,120 @@ why = "the pages of one run of MEMORY_PRESENT: abi::PRESENT_PAGES_MAX = 64, one 
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0x214"
+at = "0x25c"
 bound = 16
-why = "the pages of one portion whose TLB entries go (kcore::asid, asid.rs:53, tlb::forget_range): PORTION = 16"
+why = "the pages of one portion of a mem_map of a lazy object, those that have frames map and, when the quota falls short, those mapped so far go (process::maps, the loop of `step_change`): PORTION = 16"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0x2d0"
-bound = 16
-why = "the pages of one portion of a mem_map of a lazy object, those that have frames map (process::maps, the loop of `step_change`): PORTION = 16"
-
-[[loop]]
-function = "kernel::process::maps::step_change"
-at = "0x3ac"
+at = "0x420"
 bound = 4
-why = "the levels of the walk of `PageTable::unmap_page` for one page (kcore::paging, paging.rs:421): 3 levels and the look that ends the loop; inside the page loop of `unmap_pages`"
+why = "the levels of the walk of `PageTable::protect_page` and `unmap_page` for one page (kcore::paging, paging.rs:421): 3 levels and the look that ends the loop"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0x524"
-bound = 4
-why = "the levels of the walk of `PageTable::protect_page` for one page (kcore::paging, paging.rs:421): 3 levels and the look that ends the loop; inside the page loops of `protect_pages` and `protect_present`"
-
-[[loop]]
-function = "kernel::process::maps::step_change"
-at = "0x5f8"
+at = "0x4f4"
 bound = 16
 why = "the pages of one portion whose TLB entries go (kcore::asid, asid.rs:53, tlb::forget_range): PORTION = 16"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0x810"
+at = "0x700"
 bound = 16
 why = "the pages of one portion whose TLB entries go (kcore::asid, asid.rs:53, tlb::forget_range): PORTION = 16"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0x894"
+at = "0x758"
 bound = 16
 why = "the pages of one portion of `AddressSpace::protect_present` (aspace.rs:419, a lazy object): PORTION = 16"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0x9f0"
+at = "0x8b4"
 bound = 16
 why = "the pages of one portion of `AddressSpace::map_pages` (aspace.rs:375): PORTION = 16; it holds the zeroing of the tables a page takes, whose loops are the three entries below"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0xaa8"
+at = "0x968"
 bound = 16
 why = "the pages and the levels of `PageTable::map_user` (paging.rs:252 index): at most PORTION = 16 pages, a table for each level that lacks one; the larger of the two bounds"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0xb5c"
+at = "0xa1c"
 bound = 64
 why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 bytes (phys::zero)"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0xb84"
+at = "0xa44"
 bound = 256
 why = "zeroes a 4096-byte table 16 bytes at a time (stp of two zero registers, phys.rs:290)"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0xbd0"
+at = "0xa90"
 bound = 64
 why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 bytes (phys.rs:316)"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0xca0"
+at = "0xb68"
 bound = 16
 why = "the pages of one portion of `AddressSpace::protect_pages` (aspace.rs:436): PORTION = 16"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0xd18"
+at = "0xbe4"
 bound = 16
 why = "the pages of one portion whose TLB entries go (kcore::asid, asid.rs:53, tlb::forget_range): PORTION = 16"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0xdec"
+at = "0xcb8"
 bound = 8
 why = "the frames of one executable portion that the test hook (testpoint::code_mapped) looks up: EXEC_PORTION = 8; the kernel that ships has no such loop"
+
+[[loop]]
+function = "kernel::syscall::mem::commit_portions"
+at = "0x64"
+bound = 1
+why = "the portion loop of a long call (run_portions, cpu.rs:134): it polls for a pending interrupt between two portions (spec 7.7), so the longest path without a poll is one portion; the loops below are inside it"
+
+[[loop]]
+function = "kernel::syscall::mem::commit_portions"
+at = "0x7c"
+bound = 32
+why = "`memory::commit_step` (memory.rs:882, inlined): looks at most COMMIT_SCAN = 32 pages that have frames and stops after the first that has none"
+
+[[loop]]
+function = "kernel::syscall::mem::commit_portions"
+at = "0xf0"
+bound = 128
+why = "`process::map_placed` (inlined, maps.rs): the walk of the table of mappings for those that show the page, at most abi::MAX_MAPPINGS = 128 entries (the traces ran its header 128 times a portion)"
+
+[[loop]]
+function = "kernel::syscall::mem::commit_portions"
+at = "0x184"
+bound = 4
+why = "`process::map_placed` (inlined, maps.rs): the mappings found for the page, at most PLACED_MAPPINGS = 4"
+
+[[loop]]
+function = "kernel::syscall::mem::commit_portions"
+at = "0x18c"
+bound = 4
+why = "`process::map_placed` (inlined, maps.rs): the search of the array of found mappings for the first empty place, at most PLACED_MAPPINGS = 4"
+
+[[loop]]
+function = "<kernel::mm::aspace::AddressSpace>::unmap_present"
+at = "0x44"
+bound = 16
+why = "the pages of `AddressSpace::unmap_present` (aspace.rs): one portion of a change of a mapping or the pages a failed portion of a mem_map of a lazy object mapped, PORTION = 16 at most, each with the walk of its tables inlined"
+
+[[loop]]
+function = "<kernel::mm::aspace::AddressSpace>::unmap_present"
+at = "0x110"
+bound = 16
+why = "the TLB entries of those pages (kcore::asid, tlb::forget_range): PORTION = 16"

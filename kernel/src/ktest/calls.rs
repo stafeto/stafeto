@@ -14077,3 +14077,73 @@ pub fn a_touch_during_a_protect_resolves_and_present_checks_its_arguments(
         Ok(())
     })
 }
+
+/// A mem_map of a lazy object that runs out of quota in the middle of a portion
+/// leaves no descriptor behind (kernel decision lazy, 2026-12-21): of an object
+/// of 16 pages whose frames are all taken, mapped across the boundary of two
+/// tables with the table of the first half there and no byte of quota for the
+/// second, the call fails with NO_MEMORY, none of the 16 pages translates (the
+/// 8 it mapped went), and no mapping stays. The object and the page of the
+/// first mapping go; a mapping of other pages over the same range then succeeds,
+/// and its pages are its own.
+pub fn a_map_that_runs_out_of_quota_mid_portion_leaves_no_descriptor(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_caller(|c| {
+        let (h0, _) = make_lazy(c, 1)?;
+        c.close(h0)?;
+        cleanup::drain();
+        let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
+        // The table of the first half of the range.
+        let (anchor, _) = make_memory(c, 1)?;
+        map_whole(c, own, anchor, 1, LAZY_VA, Access::ReadWrite)?;
+        let va = LAZY_VA + 0x20_0000 - 8 * PAGE;
+        let (h, m) = make_lazy(c, 16)?;
+        check(commit(c, h, 0, 16)[0] == 0, "the commit failed")?;
+        let n = Call::MemMap.number();
+        let args = [
+            own.0,
+            h.0,
+            0,
+            16 * PAGE_SIZE,
+            va as u64,
+            Access::ReadWrite.raw(),
+        ];
+        with_quota_left(c, 0, || {
+            let mut got = c.call(n, &args);
+            while thread::long(c.thread).is_some() {
+                got = c.again(n);
+            }
+            check(
+                got[0] == Error::NoMemory.code(),
+                "the map with no quota for a table did not fail with NO_MEMORY",
+            )?;
+            for i in 0..16 {
+                check(
+                    !mapped(c.process, va + i * PAGE),
+                    "a page of a failed map stayed mapped",
+                )?;
+            }
+            check(
+                process::mapping(c.process, va, 16).is_none() && memory::info(m).mappings == 0,
+                "an entry of a failed map stayed",
+            )
+        })?;
+        // The object goes with its frames; the range is free for others.
+        c.close(h)?;
+        cleanup::drain();
+        let (other, _) = make_memory(c, 16)?;
+        map_whole(c, own, other, 16, va, Access::ReadWrite)?;
+        check(
+            (0..16).all(|i| mapped(c.process, va + i * PAGE)),
+            "the pages of the second map are not mapped",
+        )?;
+        unmap_whole(c, own, 16, va)?;
+        unmap_whole(c, own, 1, LAZY_VA)?;
+        c.close(other)?;
+        c.close(anchor)?;
+        c.close(own)?;
+        cleanup::drain();
+        Ok(())
+    })
+}
