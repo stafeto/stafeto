@@ -2153,7 +2153,15 @@ pub const TABLE: &[Record] = ramfs::OS_TEST_DATA_TABLE;
 pub const TABLE: &[Record] = ramfs::OS_TEST_LAYER_TABLE;
 #[cfg(feature = "table-busybox")]
 pub const TABLE: &[Record] = ramfs::BUSYBOX_TABLE;
-#[cfg(feature = "table-busybox-dialog")]
+#[cfg(feature = "busybox-tests")]
+pub const TABLE: &[Record] = &{
+    let mut table = [ramfs::BUSYBOX_DIALOG_TABLE[0]; ramfs::BUSYBOX_DIALOG_TABLE.len()];
+    table.copy_from_slice(ramfs::BUSYBOX_DIALOG_TABLE);
+    // runtest, its sh -e child, a command substitution and a fourth pipeline stage.
+    table[2].quota += 4 * ramfs::BUSYBOX_DIALOG_QUOTA;
+    table
+};
+#[cfg(all(feature = "table-busybox-dialog", not(feature = "busybox-tests")))]
 pub const TABLE: &[Record] = ramfs::BUSYBOX_DIALOG_TABLE;
 #[cfg(feature = "table-busybox-dialog-data")]
 pub const TABLE: &[Record] = ramfs::BUSYBOX_DIALOG_DATA_TABLE;

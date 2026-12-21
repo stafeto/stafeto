@@ -5356,6 +5356,33 @@ static int setpgid_fork(void) {
     return failures;
 }
 
+static void zero_devices(void) {
+    static unsigned char got[4096];
+    static const unsigned char zero[4096];
+    for (int full = 0; full < 2; full++) {
+        int fd = open(full ? "/dev/full" : "/dev/zero", O_RDWR | O_TRUNC);
+        expect("open zero source", fd >= 0 ? 0 : errno, 0);
+        if (fd < 0) continue;
+        struct stat st;
+        expect("zero source is a character device",
+               fstat(fd, &st) == 0 && S_ISCHR(st.st_mode) && st.st_size == 0, 1);
+        memset(got, 0xaa, sizeof got);
+        expect("read zeros", (int)read(fd, got, sizeof got), sizeof got);
+        expect("zero contents", memcmp(got, zero, sizeof got), 0);
+        expect("empty device write", (int)write(fd, got, 0), 0);
+        ssize_t n = write(fd, "x", 1);
+        expect("device write", n == -1 ? -errno : (int)n, full ? -ENOSPC : 1);
+        n = pwrite(fd, "x", 1, 8);
+        expect("positioned device write", n == -1 ? -errno : (int)n, full ? -ENOSPC : 1);
+        memset(got, 0xaa, sizeof got);
+        expect("positioned zero read", (int)pread(fd, got, 17, 8), 17);
+        expect("positioned zero contents", memcmp(got, zero, 17), 0);
+        expect("end of zero read", got[17], 0xaa);
+        expect("close zero source", close(fd), 0);
+    }
+    if (failures == 0) printf("posix-procs: zero and full ok\n");
+}
+
 /* /dev/null (5e): writes are dropped, reads end at once. */
 static void null_device(void) {
     char null_block[4096];
@@ -5791,6 +5818,7 @@ int main(int argc, char **argv) {
     run_role("/bin/procs-child", "pshkey", NULL);
     printf("posix-procs: stage null device\n");
     null_device();
+    zero_devices();
     printf("posix-procs: stage wave\n");
     wave();
     printf("posix-procs: stage faults\n");

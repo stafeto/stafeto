@@ -120,6 +120,8 @@ impl Index {
             } else if entry.is_symlink()
                 || [
                     crate::NULL_DEVICE,
+                    crate::ZERO_DEVICE,
+                    crate::FULL_DEVICE,
                     crate::RANDOM_DEVICES[0],
                     crate::RANDOM_DEVICES[1],
                 ]
@@ -142,6 +144,8 @@ impl Index {
                 && !entry.is_symlink()
                 && ![
                     crate::NULL_DEVICE,
+                    crate::ZERO_DEVICE,
+                    crate::FULL_DEVICE,
                     crate::RANDOM_DEVICES[0],
                     crate::RANDOM_DEVICES[1],
                 ]

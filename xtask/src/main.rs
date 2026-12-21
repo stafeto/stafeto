@@ -55,6 +55,7 @@ mod bash_dialog;
 mod blk_probe;
 mod budget_hog;
 mod budget_journal;
+mod busybox_tests;
 mod carry;
 mod ci;
 mod clock_probe;
@@ -2780,6 +2781,7 @@ commands:
   ash-shell-exit  check that `exit 3` ends the machine and gives 3
   ash-dialog  check an interactive BusyBox ash dialog in QEMU
   libc-test [audit]  run upstream libc-test executables against guest relibc
+  busybox-tests [break|new|audit]  run upstream BusyBox tests under guest ash
   image base|full [run]
             build the base image (the base packages as layers) or the full
             image (all packages), and with `run` boot it in QEMU
@@ -3589,6 +3591,7 @@ fn main() {
         Some("bash-dialog") => bash_dialog::bash_dialog(),
         Some("ash-dialog") => ash_dialog(),
         Some("libc-test") => libc_test::run(&args[1..]),
+        Some("busybox-tests") => busybox_tests::run(&args[1..]),
         Some("image") => base_image::command(&args[1..]),
         Some("image-listing") => image_listing::command(&args[1..]),
         Some("kernel-size") => kernel_size::command(&args[1..]),
