@@ -48,6 +48,9 @@ pub struct Job {
     pub ticket: AtomicU64,
     /// The instant the job was queued, in nanoseconds (`datafs::watch`).
     pub queued_at: AtomicU64,
+    /// The loop's stalled time when the job was queued (`loop_stalled`), for the client time of a
+    /// lease.
+    pub stalled: AtomicU64,
     pub kind: u8,
     pub owner: u64,
     /// The root the owner counts under (`roots`), as the request thread read it when it queued
@@ -73,6 +76,7 @@ impl Job {
             state: AtomicU8::new(FREE),
             ticket: AtomicU64::new(0),
             queued_at: AtomicU64::new(0),
+            stalled: AtomicU64::new(0),
             kind: REQUEST,
             owner: 0,
             root: 0,
@@ -178,3 +182,24 @@ pub fn busy() -> proto_wire::Status {
 }
 
 pub const NOT_READY: u32 = p::NOT_READY;
+
+/// The raw handle of the loop's own budget (0 while it has none).
+pub static SERVE_BUDGET: AtomicU64 = AtomicU64::new(0);
+
+/// The time the loop has stood stalled so far, in nanoseconds on a counter that only grows: its
+/// budget (100 us in each 10 ms) ran out as many times as the kernel counted overruns, and each one
+/// kept the loop at its low level up to a period, which delays its replies and its take of the next
+/// part. The time inside a gap of a lease is the service's and not its client's
+/// (`Server::set_stalled`). One call of the kernel; 0 with no budget.
+pub fn loop_stalled() -> u64 {
+    let raw = SERVE_BUDGET.load(Ordering::Acquire);
+    if raw == 0 {
+        return 0;
+    }
+    let budget = rt::Handle::<rt::handle::Budget>::borrowed(abi::Handle(raw));
+    let Ok(info) = rt::sys::budget_info(&budget) else {
+        return 0;
+    };
+    info.overruns
+        .saturating_mul(rt::time::ticks_to_ns(info.period))
+}

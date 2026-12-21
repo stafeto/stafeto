@@ -1857,6 +1857,7 @@ static int throughput_run(void) {
 /* ---- the probes of the large calls: data-fast, data-atomic and the run of the steps ---- */
 
 #include <pthread.h>
+#include <sched.h>
 #include <setjmp.h>
 
 #define MIB (1024UL * 1024UL)
@@ -2140,20 +2141,15 @@ static void atomic_start(void) {
 
 /* The calls of one file are atomic to each other while their leases hold (docs/data.md, "Write and
  * read sizes" and "When a lease lapses"). A lease lapses when the gap after the answer to a part
- * reaches 1 s, or, while another caller waits for the file, when the gaps of the call add up to 1 s.
- * A gap runs from the answer to a part to the arrival of the next one at the service, so it holds
- * the time the request waits for the service's own loop as well as the client's: a call of 1 MiB by
- * messages is about 1,060 parts (988 bytes each for a pwrite), and on two CPUs in real time the loop of the service overruns its
- * budget of 100 us in each 10 ms about once a part (issue 1049). A write whose lease lapsed returns
- * short and leaves its prefix in the file over the bytes that were there; a read whose lease lapsed
- * goes on without one. The checks below therefore tell a mix that a lapse explains (the run is told
- * and the form runs again) from a mix with no lapse (a break of atomicity, which fails). */
+ * reaches 1 s, or, while another caller waits for the file, when the client's own time between the
+ * parts of the call adds up to 1 s: the time the service's loop stands stalled by its own budget is
+ * the service's (issue 1051). The calls here are quick, so no lease lapses and every check is
+ * strict: a call cut short by a lapse, a read that is not one pattern, fails. Only the check that
+ * stops its writer on purpose (`check_mix_lapse`) meets a lapse. */
 
 /* A writer's exit status: 0, an error (1 to 3), or MIX_LAPSES + n for n calls cut short by a lapse
- * and no error. */
+ * and no error (the writer of the deliberate stop). */
 #define MIX_LAPSES 100
-/* What `mix_body` returns when a lapse explains the mix it saw. */
-#define MIX_LAPSED 23
 
 /* One call of a writer: 1 MiB of `buf` at offset 0. 0 when it went whole, 1 when it came back short
  * because its lease lapsed, -1 on anything else. */
@@ -2177,9 +2173,7 @@ static int mix_writer(unsigned salt, unsigned count) {
     fill_salt(big_buf, MIB, salt);
     unsigned lapses = 0;
     for (unsigned i = 0; i < count; i++) {
-        int r = mix_write_once(fd, big_buf);
-        if (r < 0) return 2;
-        lapses += (unsigned)r;
+        if (mix_write_once(fd, big_buf) != 0) return 2;
     }
     return mix_writer_end(fd, lapses);
 }
@@ -2196,7 +2190,7 @@ static int mix_alternating(unsigned count, int until_lapse) {
     for (unsigned i = 0; i < count; i++) {
         fill_salt(big_buf, MIB, 21u + (i & 1u));
         int r = mix_write_once(fd, big_buf);
-        if (r < 0) return 2;
+        if (r < 0 || (r > 0 && !until_lapse)) return 2;
         lapses += (unsigned)r;
         if (until_lapse && lapses != 0) break;
     }
@@ -2250,12 +2244,11 @@ static int mix_wait_writer(pid_t pid, unsigned long long *lapses) {
  * one writer's pattern in every part of the file whatever the calls do to each other (a break of the
  * leases did not show). The form with one writer that sends small parts and changes its pattern at
  * each call meets the parts of the reader at every position and sees a mix of two patterns at once
- * when the calls are not atomic to each other. A mix is a failure unless a lapse explains it: the
- * read's own lease lapsed, or a writer's call was cut short by one and the read holds what such a
- * call leaves (two runs); then the answer is MIX_LAPSED. */
+ * when the calls are not atomic to each other. A mix is a failure, and so is a lapse of any lease
+ * of the run: none is meant to happen. */
 static int mix_body(unsigned writers, unsigned writes, unsigned reads) {
     atomic_start();
-    /* A file the run before left behind (a mix that a lapse explained ends early). */
+    /* A file the run before left behind (a failed run ends early). */
     unlink("/data/mix");
     int fd = open("/data/mix", O_RDWR | O_CREAT | O_EXCL, 0644);
     DATA_CHECK(fd >= 0);
@@ -2299,13 +2292,13 @@ static int mix_body(unsigned writers, unsigned writes, unsigned reads) {
                "lapsed calls: this read %llu, the writers %llu\n",
                shape.first, mixed_read, shape.first, shape.split, shape.second,
                shape.two_runs ? " to the end" : " and more", mixed_lapses, writer_lapses);
-        DATA_CHECK(writers_ok);
-        if (mixed_lapses == 0 && !(writer_lapses != 0 && shape.two_runs)) return 20;
-        printf("posix-data: mix: a lease lapsed (docs/data.md, \"When a lease lapses\"), the form runs again\n");
-        DATA_CHECK(close(fd) == 0 && unlink("/data/mix") == 0);
-        return MIX_LAPSED;
+        return 20;
     }
     DATA_CHECK(writers_ok);
+    if (reader_lapses != 0) {
+        printf("posix-data: mix: the lease of a read lapsed with no writer stopped\n");
+        return 21;
+    }
     printf("posix-data: mix: %lu reads saw the first pattern, %lu the pattern of A, %lu the pattern of B; lapsed calls: "
            "the reads %llu, the writers %llu\n",
            seen[0], seen[1], seen[2], reader_lapses, writer_lapses);
@@ -2318,15 +2311,9 @@ static int mix_body(unsigned writers, unsigned writes, unsigned reads) {
     return 0;
 }
 
-/* A form of the mix, run again while a lapse explains the mix it saw, three times at most: a run in
- * which no lease lapsed judges the atomicity. */
+/* A form of the mix: one run judges the atomicity. */
 static int mix_form(unsigned writers, unsigned writes, unsigned reads) {
-    for (int run = 0; run < 3; run++) {
-        int r = mix_body(writers, writes, reads);
-        if (r != MIX_LAPSED) return r;
-    }
-    printf("posix-data: mix: a lease lapsed in each of three runs, nothing was judged\n");
-    return 24;
+    return mix_body(writers, writes, reads);
 }
 
 /* What the mix check meets when the lease of the single writer lapses (issue 1049), made to happen:
@@ -2675,6 +2662,61 @@ static int check_inline(void) {
     DATA_CHECK(inline_child(append_inline_body) == 0);
     DATA_CHECK(inline_child(append_vector_body) == 0);
     DATA_CHECK(inline_child(readv_inline_body) == 0);
+    return 0;
+}
+
+/* Three callers in one process (this thread and two more) write 1 MiB at once, each to a file of
+ * its own, in a process that has not made its window yet: the window is made by the first call and
+ * the others wait for it, and with two cells for three calls the third waits for a cell. Every part
+ * goes through a cell: no part is sent by messages (issue 1052). */
+#define CELLS_ROUNDS 6
+#define CELLS_CALLERS 3
+static int cells_fd[CELLS_CALLERS];
+static volatile int cells_go;
+static volatile int cells_bad[CELLS_CALLERS];
+
+static int cells_write(int k) {
+    for (int i = 0; i < CELLS_ROUNDS; i++)
+        if (pwrite(cells_fd[k], big_buf, MIB, 0) != (ssize_t)MIB) return 1;
+    return 0;
+}
+
+static void *cells_thread(void *arg) {
+    int k = (int)(intptr_t)arg;
+    while (!cells_go) sched_yield();
+    cells_bad[k] = cells_write(k);
+    return NULL;
+}
+
+static int cells_body(void) {
+    fill_salt(big_buf, MIB, 30);
+    char name[24];
+    for (int k = 0; k < CELLS_CALLERS; k++) {
+        snprintf(name, sizeof name, "/data/cells%d", k);
+        cells_fd[k] = open(name, O_RDWR | O_CREAT | O_TRUNC, 0644);
+        DATA_CHECK(cells_fd[k] >= 0);
+    }
+    pthread_attr_t attr;
+    DATA_CHECK(pthread_attr_init(&attr) == 0 && pthread_attr_setstacksize(&attr, 128 * 1024) == 0);
+    pthread_t t[CELLS_CALLERS];
+    for (int k = 1; k < CELLS_CALLERS; k++) DATA_CHECK(pthread_create(&t[k], &attr, cells_thread, (void *)(intptr_t)k) == 0);
+    struct dcount c0 = dcounts();
+    cells_go = 1;
+    cells_bad[0] = cells_write(0);
+    for (int k = 1; k < CELLS_CALLERS; k++) DATA_CHECK(pthread_join(t[k], NULL) == 0);
+    struct dcount c1 = dcounts();
+    printf("posix-data: three callers: %llu parts through cells, %llu by messages, %llu lapsed calls\n", c1.cell - c0.cell,
+           c1.inl - c0.inl, c1.lapsed - c0.lapsed);
+    for (int k = 0; k < CELLS_CALLERS; k++) {
+        DATA_CHECK(cells_bad[k] == 0);
+        DATA_CHECK(file_has_salt(cells_fd[k], MIB, 30));
+        DATA_CHECK(close(cells_fd[k]) == 0);
+        snprintf(name, sizeof name, "/data/cells%d", k);
+        DATA_CHECK(unlink(name) == 0);
+    }
+    /* 16 parts for each call of 1 MiB, and none by messages. */
+    DATA_CHECK(c1.inl == c0.inl && c1.cell - c0.cell == (unsigned long long)CELLS_CALLERS * CELLS_ROUNDS * 16);
+    DATA_CHECK(c1.lapsed == c0.lapsed);
     return 0;
 }
 
@@ -3285,6 +3327,7 @@ static int check_restart_body(void) {
     return 0;
 }
 
+static int check_cells_only(void) { return isolated(cells_body); }
 static int check_jump(void) { return isolated(check_jump_body); }
 static int check_exit(void) { return isolated(check_exit_body); }
 static int check_handler_write(void) { return isolated(check_handler_write_body); }
@@ -3307,6 +3350,7 @@ static int atomic_run(void) {
     run_check("the service keeps no cell mapped", check_unmapped);
     run_check("O_APPEND 200 KiB records whole", check_append);
     run_check("inline parts atomic", check_inline);
+    run_check("three callers of 1 MiB send cell parts only", check_cells_only);
     run_check("lease lapses after 1 s", check_lapse);
     run_check("a lapsed write leaves its prefix whole", check_mix_lapse);
     run_check("writev and readv of a program on small vectors", check_vector_small);

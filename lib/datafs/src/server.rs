@@ -410,6 +410,9 @@ pub struct Server {
     /// The instant the request thread queued the job that runs, and the parts that answered
     /// `UNLEASED` so far.
     job_queued: u64,
+    /// The loop's stalled time (`set_stalled`) now and when the job about to run was queued.
+    stalled: u64,
+    job_stalled: u64,
     unleased: u64,
     /// The last lapse that jobs of the file waited for (`lease::Lapse`), for the probes.
     lapse: lease::Lapse,
@@ -732,6 +735,8 @@ impl Server {
             #[cfg(test)]
             walks: 0,
             job_queued: 0,
+            stalled: 0,
+            job_stalled: 0,
             unleased: 0,
             lapse: lease::Lapse::EMPTY,
             tail_after: 0,

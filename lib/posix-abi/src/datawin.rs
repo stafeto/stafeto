@@ -21,8 +21,12 @@
 //!   (NO_WINDOW) registers once and sends the part again before it goes by messages. The wait of
 //!   a thread for another's WINDOW (`claim`) is bounded (2,000 turns, then messages).
 //! * A cell is held from the first part of a call to the last, so a second thread that makes a
-//!   large call takes the other cell, or goes by messages when both are taken. A call never waits
-//!   for a cell, and a call from a signal handler never takes one.
+//!   large call takes the other cell. A call that finds both taken waits for one of its own window
+//!   (`data::acquire_cell`: a pause of 0.25 ms at a time, at most `CELL_WAIT_NS`, since the holder's
+//!   call ends in a few jobs), and a thread that finds another asking for the window waits for it.
+//!   A call from a signal handler never takes a cell and never waits for one. What goes by messages
+//!   is a call from a handler, a call of a process with no window (refused, not made, a failed
+//!   registration), a call that found no record, and one whose wait for a cell ran out.
 //! * Every call under way has a record (`Live`) in a table, and the record holds its cell
 //!   (`posix_fs::data::CellBook`): the cell goes back by one swap of the record, whoever does it
 //!   first (the call's end, the hook of a jump, the exit of the thread), so it never goes back
@@ -238,6 +242,24 @@ pub(crate) fn base() -> Option<usize> {
         ASKING | REFUSED => None,
         base => Some(base),
     }
+}
+
+/// As `base`, and a thread that finds another asking for the window waits for it (the ask is a
+/// memory object and a mapping, no round trip), then goes by messages after `WAIT` turns.
+pub(crate) fn base_waiting() -> Option<usize> {
+    for turn in 0..WAIT {
+        match STATE.load(Ordering::Acquire) {
+            ASKING => {
+                if turn % 16 == 15 {
+                    let _ = sys::yield_now();
+                } else {
+                    core::hint::spin_loop();
+                }
+            }
+            _ => return base(),
+        }
+    }
+    None
 }
 
 fn ask() -> Option<usize> {

@@ -1552,18 +1552,36 @@ fn register(session: rt::abi::Handle) -> bool {
 
 /// A free cell for the call whose record is `live`, of the session `session`, with the window made
 /// and registered for it on the way. None for a call inside a signal handler, a window that is
-/// refused or not yet there, a registration that failed, and when every cell is taken: the call
-/// then goes by messages.
+/// refused or not made, a registration that failed, and when every cell stays taken for
+/// `CELL_WAIT_NS`: the call then goes by messages.
 fn acquire_cell(session: rt::abi::Handle, live: &datawin::Live) -> Option<datawin::Cell> {
     if datawin::in_handler() {
         return None;
     }
-    let base = datawin::base()?;
+    let base = datawin::base_waiting()?;
     if datawin::registered() != session.0 && !register(session) {
         return None;
     }
-    datawin::take(base, live)
+    if let Some(cell) = datawin::take(base, live) {
+        return Some(cell);
+    }
+    // Both cells are held by the calls of other threads, which end in a few jobs: wait for one of
+    // the window and go by messages only when the wait runs out.
+    let end = crate::threads::sleep::now_ns().saturating_add(CELL_WAIT_NS);
+    while crate::threads::sleep::now_ns() < end {
+        if pause_for(CELL_PAUSE_NS, true).is_err() || !datawin::ready() {
+            break;
+        }
+        if let Some(cell) = datawin::take(base, live) {
+            return Some(cell);
+        }
+    }
+    None
 }
+
+/// How long a call waits for a cell of its window when both are held, and the pause between looks.
+const CELL_WAIT_NS: u64 = 2_000_000_000;
+const CELL_PAUSE_NS: i64 = 250_000;
 
 /// RELEASE of a lease: one send, which is a blocking round trip (the layer waits for the service's
 /// answer, which the service gives at once: it does no volume work for it). The call that held the

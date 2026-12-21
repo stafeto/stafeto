@@ -45,10 +45,6 @@ const BUDGET: u64 = 4;
 const STOPPED: u64 = 5;
 const STUCK: u64 = 6;
 
-/// The handle of the loop's own budget, kept for the steps build.
-#[cfg(feature = "steps")]
-static SERVE_BUDGET: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
-
 /// Under the feature `steps`, at each heartbeat in which the loop's budget overran again: the CPU
 /// the loop's budget has charged since the last line, the time since it, and the overruns the kernel
 /// counted, `datafs: serve ran <us> us in <ms> ms, <n> overruns, <m> in this span`. The share the
@@ -195,7 +191,6 @@ fn main(_: u64) -> u64 {
     // refuses is a start error, since the thread would run without a limit.
     match rt::budget::bind("datafs", rt::budget::SERVE, serve, &s.thread) {
         Err(_) => return BUDGET,
-        #[cfg(feature = "steps")]
         Ok(Some(kept)) => {
             SERVE_BUDGET.store(kept.raw().0, Release);
             core::mem::forget(kept);
@@ -393,6 +388,11 @@ impl Datafs {
         job.request_len = bytes.len();
         job.request[..bytes.len()].copy_from_slice(bytes);
         job.ticket.store(next_ticket(), Release);
+        // The loop's stalled time at the arrival, when a lease is live: the client time of a part
+        // leaves it out. One call of the kernel, and only while a call in parts runs.
+        let live = LIVE_LEASES.iter().any(|l| l.load(Acquire) != 0);
+        job.stalled
+            .store(if live { loop_stalled() } else { 0 }, Release);
         job.queued_at.store(now_ns(), Release);
         state(i).store(QUEUED, Release);
         stats::kicked();
