@@ -6,3 +6,11 @@ poll::add_then_drop
 poll::zero_duration_polls_events
 poll::poll_registration
 unix_pipe::smoke
+waker::waker_wakeup_different_thread
+threads::raw_pthread
+threads::spawn_join
+threads::thread_local_main
+threads::thread_local_in_thread
+threads::many_threads
+threads::sigaction_layout
+threads::detachstate

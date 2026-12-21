@@ -107,12 +107,21 @@ int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t *a, const ch
     guest_crt = OUT / "guest-crt.a"
     subprocess.run([SO["llvm"]("llvm-objcopy"), "--weaken-symbol", handler, crt, guest_crt],
                    check=True)
-    args = ["--no-pie", "-static", *SO["PROGRAM_LD"], guest_crt, lib / "libc.a", compile_c(shim)]
+    # std is built for musl: its pthread_attr_t and struct sigaction are not
+    # relibc's, so the calls that take them go through tools/rust-musl-abi.c (#1063).
+    wrapped = ["pthread_attr_init", "pthread_attr_destroy", "pthread_attr_setstacksize",
+               "pthread_attr_setguardsize", "pthread_attr_setdetachstate", "pthread_attr_getdetachstate",
+               "pthread_attr_getstack", "pthread_attr_getguardsize", "pthread_getattr_np",
+               "pthread_create", "sigaction"]
+    args = ["--no-pie", "-static", *SO["PROGRAM_LD"], *(f"--wrap={f}" for f in wrapped),
+            guest_crt, lib / "libc.a", compile_c(shim), compile_c(ROOT / "tools/rust-musl-abi.c")]
     flags = ["-Ctarget-feature=-crt-static", "-Clinker=rust-lld", "-Crelocation-model=pic",
              f"-Lnative={lib}", f"-Lnative={OUT}", *(f"-Clink-arg={a}" for a in args)]
     # Dispatch each test in its own process, without libtest's worker thread.
     modules = ("events", "waker", "poll", "unix_pipe")
     examples = tree / "examples"
+    # Cases of ours (threads and TLS of a static Rust program, #1063).
+    shutil.copyfile(ROOT / "tools/rust-threads.rs", examples / "guest_threads.rs")
     for module in modules:
         text = (tree / f"tests/{module}.rs").read_text()
         text = text.replace("mod util;", '#[path = "../tests/util/mod.rs"] mod util;')
@@ -120,7 +129,7 @@ int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t *a, const ch
         (examples / f"guest_{module}.rs").write_text(text)
     cases = (ROOT / "tools/mio-pass.txt").read_text().split()
     (examples / "guest.rs").write_text("#![no_main]\n#![allow(dead_code)]\n" + "".join(
-        f'#[path = "guest_{name}.rs"] mod {name};\n' for name in modules) + """
+        f'#[path = "guest_{name}.rs"] mod {name};\n' for name in (*modules, "threads")) + """
 #[no_mangle]
 pub unsafe extern "C" fn main(argc: i32, argv: *const *const libc::c_char) -> i32 {
     if argc != 2 { return 2; }
