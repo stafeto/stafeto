@@ -9,7 +9,7 @@
 //! sample 100
 //! ```
 //!
-//! `relay on` (instead of `collector`) hands the batches to `cwrelay` through the channel init
+//! `relay on` (a directive of its own beside `collector`) hands the batches to `cwrelay` through the channel init
 //! gives both programs (`proto_init::relay`): TLS and the credentials of AWS live in `cwrelay`,
 //! and the data go to CloudWatch when its user data opts in. `collector` and `relay` exclude each
 //! other.

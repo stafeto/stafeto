@@ -87,7 +87,7 @@ pub fn give(record: &Record, process: &Handle<Process>, giver: &mut Giver) -> Re
             )
         } != Err(Error::AccessDenied)
         {
-            rt::println!("init: the buffer of cwrelay is writable, not started");
+            rt::println!("init: the buffer of cwrelay is writable; the program does not start");
             return Err(Error::AccessDenied);
         }
         // The only handle with RECEIVE leaves init with this copy.
