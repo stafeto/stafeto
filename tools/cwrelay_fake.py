@@ -150,7 +150,7 @@ class Endpoints(Base):
             with LOCK:
                 with open(DIR / "events", "a") as out:
                     for e in events:
-                        out.write(e.replace("\n", " ") + "\n")
+                        out.write(e.rstrip("\r\n").replace("\n", " ") + "\n")
             extra = (f" target={target} group={doc['logGroupName']} stream={doc['logStreamName']}"
                      f" events={json.dumps(events)}")
         elif service == "monitoring":
