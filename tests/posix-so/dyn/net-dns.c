@@ -216,7 +216,8 @@ static size_t build_many(uint8_t *out, const uint8_t *q, size_t qend, unsigned i
 	for (int i = 0; i < put_n; i++) {
 		out[n++] = 0xC0; out[n++] = (uint8_t)owner;
 		out[n++] = 0; out[n++] = 1; out[n++] = 0; out[n++] = 1;
-		out[n++] = 0; out[n++] = 0; out[n++] = 0; out[n++] = 60;
+		/* The regional endpoint fixtures use eight A records with a five-second TTL. */
+		out[n++] = 0; out[n++] = 0; out[n++] = 0; out[n++] = 5;
 		out[n++] = 0; out[n++] = 4;
 		out[n++] = 10; out[n++] = 1; out[n++] = 2; out[n++] = (uint8_t)(3 + i);
 	}
