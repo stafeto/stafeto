@@ -10448,8 +10448,11 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 /// grown by. relibc's pin-f9e06ddd (#979) waits for the table of threads in a
 /// function of its own, which moved the parent of the names workload from 576
 /// pages, exactly the nine tenths of 640, to 577. Measured with the old pin
-/// and the same probe: 576.
-const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 1;
+/// and the same probe: 576. The libc-test fixes of relibc (pin-1bf8e5e6: the
+/// scanf engine, the strftime and strptime rewrites, the floatscan of musl in
+/// the binary of the probe) made the parent 579 pages, measured against 577
+/// with pin-10660bcf and the same probe: two more pages.
+const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 3;
 
 /// Published concurrent snapshots must preserve the part's memory reserve.
 fn check_process_memory_reserve(lines: &[String]) -> Result<(), String> {
