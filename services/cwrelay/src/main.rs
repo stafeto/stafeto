@@ -48,13 +48,7 @@ fn state() -> &'static mut State {
 #[unsafe(no_mangle)]
 extern "C" fn relay_bind_budget() -> c_int {
     match (posix_crt::take_serve_budget(), sys::self_thread_shared()) {
-        (Some(budget), Ok(thread)) => {
-            if sys::thread_bind_budget(&thread, &budget).is_ok() {
-                0
-            } else {
-                -1
-            }
-        }
+        (Some(budget), Ok(thread)) if sys::thread_bind_budget(&thread, &budget).is_ok() => 0,
         _ => -1,
     }
 }
@@ -153,4 +147,11 @@ extern "C" fn relay_reply(number: u32, outcome: u32) {
         let number = if held == number { number } else { held };
         let _ = token.reply(&relay::reply(number, outcome));
     }
+}
+
+/// The memory charged to the process now, in KiB (the `used` of its quota), 0 when the kernel
+/// does not say.
+#[unsafe(no_mangle)]
+extern "C" fn relay_memory_kb() -> u64 {
+    sys::process_memory(posix_abi::allocation::process()).map_or(0, |m| m.used >> 10)
 }

@@ -1402,7 +1402,7 @@ pub mod relay {
         #[test]
         fn the_buffer_ends_before_the_live_page_of_the_ring_reader_starts_again() {
             // The live page (lib/trace) is at 0x14_0000_0000, one page long.
-            assert!(BUFFER_AT >= 0x14_0000_0000 + 4096);
+            const { assert!(BUFFER_AT >= 0x14_0000_0000 + 4096) };
         }
     }
 }

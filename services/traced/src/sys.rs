@@ -338,7 +338,7 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use proto_init::relay;
 use rt::handle::Channel;
-use traced::relay::{Caller, RelayWire, Shared};
+use traced::relay::{Caller, Closed, RelayWire, Shared};
 
 unsafe extern "C" {
     fn pthread_create(
@@ -356,15 +356,15 @@ struct ChannelCaller {
 }
 
 impl Caller for ChannelCaller {
-    fn call(&mut self, number: u32, length: u32) -> Result<(u32, u32), ()> {
+    fn call(&mut self, number: u32, length: u32) -> Result<(u32, u32), Closed> {
         match sys::send(&self.channel, &relay::request(number, length)) {
             Ok(reply) if reply.len == relay::MESSAGE_LEN => {
-                relay::words(&reply.words[0].to_le_bytes()).ok_or(())
+                relay::words(&reply.words[0].to_le_bytes()).ok_or(Closed)
             }
             // An answer of another size or a failed call is no answer to this batch: number 0 is
             // never a batch's, the wire counts it and the sender tries again.
             Ok(_) => Ok((0, relay::RETRY)),
-            Err(rt::abi::Error::PeerClosed) => Err(()),
+            Err(rt::abi::Error::PeerClosed) => Err(Closed),
             Err(_) => Ok((0, relay::RETRY)),
         }
     }
@@ -398,8 +398,11 @@ fn put_batch(batch: &[u8]) {
     buffer[..batch.len()].copy_from_slice(batch);
 }
 
+/// The wire to `cwrelay`: it copies a batch into the buffer with a plain function.
+pub type RelayOut = RelayWire<fn(&[u8])>;
+
 /// The wire to `cwrelay` over `channel` with its helper thread; None when the thread did not start.
-pub fn start_relay(channel: Handle<Channel>) -> Option<RelayWire<fn(&[u8])>> {
+pub fn start_relay(channel: Handle<Channel>) -> Option<RelayOut> {
     let shared = Shared::new();
     let arg = Box::into_raw(Box::new(Helper {
         shared: shared.clone(),
@@ -419,7 +422,7 @@ pub fn start_relay(channel: Handle<Channel>) -> Option<RelayWire<fn(&[u8])>> {
 /// The wire of the exporter: the TCP connection to a collector, or the channel to `cwrelay`.
 pub enum Out {
     Tcp(Tcp),
-    Relay(RelayWire<fn(&[u8])>),
+    Relay(RelayOut),
 }
 
 impl Wire for Out {

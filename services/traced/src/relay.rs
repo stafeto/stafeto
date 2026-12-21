@@ -37,10 +37,14 @@ pub struct Shared {
     outcome: AtomicU32,
 }
 
+/// The channel is closed: the relay ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Closed;
+
 /// One call of the channel: the request (number, length) goes, the reply (number, outcome)
 /// comes. `Err` when the channel is closed.
 pub trait Caller {
-    fn call(&mut self, number: u32, length: u32) -> Result<(u32, u32), ()>;
+    fn call(&mut self, number: u32, length: u32) -> Result<(u32, u32), Closed>;
 }
 
 impl Shared {
@@ -64,7 +68,7 @@ impl Shared {
                 self.outcome.store(outcome, Ordering::Relaxed);
                 self.state.store(DONE, Ordering::Release);
             }
-            Err(()) => self.state.store(CLOSED, Ordering::Release),
+            Err(Closed) => self.state.store(CLOSED, Ordering::Release),
         }
         true
     }
@@ -227,12 +231,12 @@ mod tests {
     use super::*;
     use core::cell::RefCell;
 
-    struct Fixed(Vec<Result<(u32, u32), ()>>);
+    struct Fixed(Vec<Result<(u32, u32), Closed>>);
 
     impl Caller for Fixed {
-        fn call(&mut self, number: u32, _: u32) -> Result<(u32, u32), ()> {
+        fn call(&mut self, number: u32, _: u32) -> Result<(u32, u32), Closed> {
             match self.0.remove(0) {
-                Ok((n, o)) if n == 0 => Ok((number, o)),
+                Ok((0, o)) => Ok((number, o)),
                 other => other,
             }
         }
@@ -308,9 +312,12 @@ mod tests {
         }
         assert_eq!(wire.counts.too_big, 2);
         // The longest batch goes.
-        let mut wire = RelayWire::new(shared.clone(), |b: &[u8]| assert_eq!(b.len(), relay::BATCH_MAX));
+        let mut wire = RelayWire::new(shared.clone(), |b: &[u8]| {
+            assert_eq!(b.len(), relay::BATCH_MAX)
+        });
         wire.open().unwrap();
-        wire.write(&request(&alloc::vec![7u8; relay::BATCH_MAX])).unwrap();
+        wire.write(&request(&alloc::vec![7u8; relay::BATCH_MAX]))
+            .unwrap();
         assert_eq!(shared.state.load(Ordering::Acquire), PENDING);
     }
 
@@ -348,7 +355,7 @@ mod tests {
         let mut wire = RelayWire::new(shared.clone(), |_: &[u8]| {});
         wire.open().unwrap();
         wire.write(&request(b"x")).unwrap();
-        shared.serve_once(&mut Fixed(vec![Err(())]));
+        shared.serve_once(&mut Fixed(vec![Err(Closed)]));
         assert!(shared.closed());
         assert_eq!(wire.read(&mut [0; 8]), Err(WireError::Failed));
         assert_eq!(wire.open(), Err(WireError::Failed));

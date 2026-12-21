@@ -322,14 +322,18 @@ fn finish(
     if faulted(&output.lines) {
         return Err(format!("{name}: the image faulted"));
     }
-    // The text the typed commands of the probe carry holds the strings (the control plants one)
-    // but no line the guest printed does.
-    if let Some(line) = output.lines.iter().find(|l| {
-        !l.contains("planted") && !l.contains("grep ") && SECRETS.iter().any(|s| l.contains(s))
-    }) {
+    if let Some(line) = leaked(&output.lines) {
         return Err(format!("{name}: a secret reached the console: {line:?}"));
     }
     Ok(())
+}
+
+/// The first line of the console that holds a secret of the fake. The lines of the commands the
+/// probe types (the planted file and the searches) hold the strings and are not the guest's.
+fn leaked(lines: &[String]) -> Option<&String> {
+    lines.iter().find(|l| {
+        !l.contains("planted") && !l.contains("grep ") && SECRETS.iter().any(|s| l.contains(s))
+    })
 }
 
 /// Boot 1: no user data, nothing leaves the guest.
@@ -560,6 +564,11 @@ fn on_steps(run: &mut qemu::Run, fake: &Fake) -> Result<(), String> {
         s.iter().filter(|x| x.2 >= 1).count() >= 4
     })?;
     let rss_after = after.last().map(|s| s.3).unwrap_or(0);
+    if rss_before < 1000 {
+        return Err(format!(
+            "the program reports {rss_before} kB: no measurement"
+        ));
+    }
     let growth = rss_after.saturating_sub(rss_before);
     println!("net-cwrelay: rss {rss_before} kB before the outage, {rss_after} kB after it");
     if growth > 64 {
@@ -593,4 +602,51 @@ pub fn command(args: &[String]) -> Result<(), String> {
         _ => return Err("usage: cargo xtask net-cwrelay [tcg|hvf]".to_owned()),
     };
     probe(machine)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(text: &[&str]) -> Vec<String> {
+        text.iter().map(|l| (*l).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_secret_on_the_console_is_found_and_the_typed_commands_are_not() {
+        let clean = lines(&[
+            "cwrelay: on, logs yes",
+            "# echo test-only-signer-value > /tmp/planted",
+        ]);
+        assert_eq!(leaked(&clean), None);
+        let grep = lines(&["# grep -rl TESTONLYIDENTIFIER /etc"]);
+        assert_eq!(leaked(&grep), None);
+        for s in SECRETS {
+            let bad = lines(&["ok", &format!("cwrelay: role {s}")]);
+            assert_eq!(leaked(&bad), Some(&bad[1]), "{s}");
+        }
+    }
+
+    #[test]
+    fn the_stat_line_is_read_and_a_line_of_another_shape_is_not() {
+        let line =
+            "cwrelay: stat sent 2 refused 1 retries 0 dropped 3 circuits 4 rss 5480 kB cpu 90 ms";
+        assert_eq!(stat(line), Some((2, 1, 4, 5480)));
+        assert_eq!(stat("cwrelay: stat sent two"), None);
+        assert_eq!(stat("cwrelay: on"), None);
+    }
+
+    #[test]
+    fn the_image_is_the_net_image_with_the_reporter_built_for_the_test_and_the_stand_in() {
+        let list = programs();
+        assert_eq!(list[0].3, &["table-net-relay", "net-rc"]);
+        let relay = list.iter().find(|p| p.0 == "cwrelay").unwrap();
+        assert_eq!(relay.3, &["test-routes"]);
+        assert!(list.iter().any(|p| p.0 == "relay-probe"));
+        // No image that ships is built with the routes of the test.
+        for shipped in [crate::aws_programs(), crate::aws_qemu_programs()] {
+            let relay = shipped.iter().find(|p| p.0 == "cwrelay").unwrap();
+            assert!(relay.3.is_empty());
+        }
+    }
 }

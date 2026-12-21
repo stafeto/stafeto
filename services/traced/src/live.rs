@@ -66,7 +66,14 @@ impl Live {
             clock: Clock::new(hz),
             exporter: Exporter::new(&config.service, host),
             sender: Sender::new(QUEUE),
-            link: Link::new(seed as u32 ^ (seed >> 32) as u32, if config.relay { link::RELAY_READ_MS } else { link::IO_MS }),
+            link: Link::new(
+                seed as u32 ^ (seed >> 32) as u32,
+                if config.relay {
+                    link::RELAY_READ_MS
+                } else {
+                    link::IO_MS
+                },
+            ),
             scratch: Vec::new(),
             named: Vec::new(),
             names: Names::new(),

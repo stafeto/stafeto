@@ -75,9 +75,8 @@ extern "C" fn main(_: isize, _: *mut *mut c_char, _: *mut *mut c_char) -> c_int 
         return 1;
     };
     // SAFETY: init mapped the buffer for writing before the program started.
-    let buffer = unsafe {
-        core::slice::from_raw_parts_mut(relay::BUFFER_AT as *mut u8, relay::BATCH_MAX)
-    };
+    let buffer =
+        unsafe { core::slice::from_raw_parts_mut(relay::BUFFER_AT as *mut u8, relay::BATCH_MAX) };
     buffer[..BATCH.len()].copy_from_slice(BATCH);
     rt::println!("relay-probe: starts");
     let mut number = 1u32;

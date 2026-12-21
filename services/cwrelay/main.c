@@ -22,6 +22,7 @@ extern void relay_say(const char *line);
 extern int relay_open(void);
 extern int relay_wait(unsigned timeout_ms, uint32_t *number, uint32_t *length);
 extern const uint8_t *relay_buffer(void);
+extern uint64_t relay_memory_kb(void);
 extern void relay_reply(uint32_t number, uint32_t outcome);
 
 enum {
@@ -56,22 +57,6 @@ static void say(const char *format, ...)
         clock_gettime(CLOCK_REALTIME, &t);
         enqueue(&relay, &queue, (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000, line, (size_t)n);
     }
-}
-
-static uint64_t rss_kb(void)
-{
-    char text[128] = {0}, path[48];
-    snprintf(path, sizeof path, "/proc/%d/statm", (int)getpid());
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0)
-        return 0;
-    ssize_t got = read(fd, text, sizeof text - 1);
-    close(fd);
-    if (got <= 0)
-        return 0;
-    char *end;
-    (void)strtoull(text, &end, 10);
-    return strtoull(end, NULL, 10) * 4;
 }
 
 #ifdef RELAY_TEST
@@ -186,7 +171,7 @@ int main(void)
         uint64_t queued = queue.count + queue.pending;
         if (relay.config.metrics && now >= metrics_at) {
             metrics_at = now + relay.config.metrics;
-            uint64_t kb = rss_kb(), cpu = cpu_ms();
+            uint64_t kb = relay_memory_kb(), cpu = cpu_ms();
             static uint8_t body[2048];
             struct timespec t;
             clock_gettime(CLOCK_REALTIME, &t);
