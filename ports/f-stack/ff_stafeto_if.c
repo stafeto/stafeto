@@ -1269,6 +1269,17 @@ poke_before_sleep(void)
     }
 }
 
+/* Whether the probe asked for the break that keeps the interrupt of the device closed in a sleep. */
+static int
+notify_irq_broken(void)
+{
+    static int broken = -1;
+
+    if (broken < 0)
+        broken = getenv("STAFETO_FAST_BREAK_NO_IRQ") != NULL;
+    return broken;
+}
+
 /* The wake flag of the device on (with a full barrier and a look at the
  * ring) or off: the interrupts of the device, or `consumer_idle` of the
  * switch's ring. `on` 2 is the poke of a caller that sleeps after `on` 1 and
@@ -1287,6 +1298,10 @@ ff_stafeto_notify(int on)
             return;
         stats.sleeps++;
         poke_before_sleep();
+    } else if (on && notify_irq_broken()) {
+        /* STAFETO_FAST_BREAK_NO_IRQ: the deliberate break of the wake count of the nginx probe
+         * (the sleep never asks for the device's interrupt, so only the deadline ends it). */
+        return;
     } else if (!port_on)
         vnet_notify(on);
     else if (on)

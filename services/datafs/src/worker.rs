@@ -557,6 +557,12 @@ impl Device for Disk {
                 WAITED.fetch_add(rt::time::now().saturating_sub(asked), Relaxed);
                 #[cfg(feature = "steps")]
                 stretch::resume();
+                // The deliberate break of `data-posix fast-break`: a flush of the disk after every
+                // 16th write, which the count of flushes of the write phase must catch.
+                #[cfg(feature = "break-datafs-flush-each")]
+                if self.writes.is_multiple_of(16) {
+                    self.flush()?;
+                }
             }
             #[cfg(feature = "crash")]
             if stop {
