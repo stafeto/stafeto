@@ -448,6 +448,9 @@ fn finish(
     let output = run.stop();
     symbolize::backtrace(&output.lines, elf);
     if result.is_err() {
+        let whole = crate::target_dir().join(format!("net-cwrelay-{name}.console"));
+        let _ = std::fs::write(&whole, output.lines.join("\n"));
+        println!("net-cwrelay {name}: the whole console is in {}", whole.display());
         let from = output.lines.len().saturating_sub(60);
         println!("net-cwrelay {name}: the last lines of the console:");
         for line in &output.lines[from..] {
