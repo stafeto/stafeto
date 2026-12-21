@@ -37,8 +37,6 @@
 //!   capture of the device), a broken ring disables its consumer alone.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::ci::TIMING_MARK;
@@ -1266,36 +1264,6 @@ fn idle(
 ) -> Result<(), String> {
     booted(run)?;
     start(run, CONF1)?;
-    // Threads that keep host CPUs busy for the run, to see what a loaded host does to the answers.
-    let spin = Arc::new(AtomicBool::new(true));
-    let burners: Vec<_> = (0..std::env::var("STAFETO_IDLE_LOAD")
-        .ok()
-        .and_then(|n| n.parse().ok())
-        .unwrap_or(0))
-        .map(|_| {
-            let on = spin.clone();
-            std::thread::spawn(move || {
-                let mut x = 1u64;
-                while on.load(Ordering::Relaxed) {
-                    x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
-                }
-            })
-        })
-        .collect();
-    let result = idle_rounds(run, nginx, pcap, notes);
-    spin.store(false, Ordering::Relaxed);
-    for b in burners {
-        let _ = b.join();
-    }
-    result
-}
-
-fn idle_rounds(
-    run: &mut qemu::Run,
-    nginx: SocketAddr,
-    pcap: &std::path::Path,
-    notes: &mut Vec<String>,
-) -> Result<(), String> {
     // Warm: a page, then rest.
     requests("the first page", nginx, "/tiny.txt", TINY, 3)?;
     let mut open = Connection::open(nginx, READ_WITHIN)?;

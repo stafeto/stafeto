@@ -3213,7 +3213,25 @@ fn screen_allowed(command: &str, mode: proto_gpu::Mode) -> Result<(), String> {
     Ok(())
 }
 
+/// `STAFETO_HOST_LOAD=N`: N threads that keep host CPUs busy while the command runs, to see what a
+/// loaded host does to a probe (a run of the probe workflow on a GitHub runner names it in `env`).
+fn spin_threads() {
+    let threads: usize = std::env::var("STAFETO_HOST_LOAD")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(0);
+    for _ in 0..threads {
+        std::thread::spawn(|| {
+            let mut x = 1u64;
+            loop {
+                x = std::hint::black_box(x.wrapping_mul(6364136223846793005).wrapping_add(1));
+            }
+        });
+    }
+}
+
 fn main() {
+    spin_threads();
     if let Err(error) = workspace_root() {
         eprintln!("xtask: {error}");
         std::process::exit(1);
