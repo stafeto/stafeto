@@ -1,0 +1,253 @@
+cat cat -e
+cat cat -v
+cat cat -n
+cat cat -b
+comm comm test 1
+comm comm test 2
+comm comm test 3
+comm comm test 4
+comm comm test 5
+comm comm test 6
+comm comm unterminated line 1
+comm comm unterminated line 2
+cp cp
+cp cp -d
+cp cp -P
+cp cp -L
+cp cp -H
+cp cp -R
+cp cp -Rd
+cp cp -RP
+cp cp -RL
+cp cp -RH
+cp cp -RHP
+cp cp -RHL
+cp cp -RLH
+cut cut '-' (stdin) and multi file handling
+cut cut -b a,a,a
+cut cut -b overlaps
+cut -b encapsulated
+cut cut high-low error
+cut cut -c a-b
+cut cut -c a-
+cut cut -c -b
+cut cut -c a
+cut cut -c a,b-c,d
+cut cut -f a-
+cut cut show whole line with no delim
+cut cut with echo, -c (a-b)
+cut cut with echo, -c (a)
+cut cut with -c (a,b,c)
+cut cut with -b (a,b,c)
+cut cut with -d -f(:) -s
+cut cut with -d -f( ) -s
+cut cut with -d -f(a) -s
+cut cut with -d -f(a) -s -n
+cut cut -DF
+cut cut empty field
+cut cut empty field 2
+diff diff of stdin
+diff diff of stdin, no newline in the file
+diff diff of stdin, twice
+diff diff of empty file against stdin
+diff diff of empty file against nonempty one
+diff diff -b treats EOF as whitespace
+diff diff -b treats all spaces as equal
+diff diff -B ignores changes whose lines are all blank
+diff diff -B does not ignore changes whose lines are not all blank
+diff diff -B ignores blank single line change
+diff diff -B does not ignore non-blank single line change
+diff diff always takes context from old file
+diff diff diff1 diff2/subdir
+diff diff dir dir2/file/-
+diff diff of dir and fifo
+diff diff of file and fifo
+diff diff -rN does not read non-regular files
+diff diff diff1 diff2/
+expand expand
+find find -type f
+find find -exec exitcode 1
+find find -exec exitcode 2
+find find -ok
+find find -exec exitcode 3
+find find -exec exitcode 4
+find find / -maxdepth 0 -name /
+find find // -maxdepth 0 -name /
+find find / -maxdepth 0 -name //
+find find // -maxdepth 0 -name //
+find find ./// -name .
+find find ./// -name .///
+fold fold -s
+fold fold -w1
+fold fold with NULs
+head head (without args)
+head head -n <positive number>
+head head -n <negative number>
+ls ls symlink_to_dir
+patch patch with old_file == new_file
+patch patch with nonexistent old_file
+patch patch -R with nonexistent old_file
+patch patch detects already applied hunk
+patch patch detects already applied hunk at the EOF
+patch patch -N ignores already applied hunk
+patch patch FILE PATCH
+patch patch at the beginning
+patch patch creates new file
+patch patch understands ...dir///dir...
+patch patch internal buffering bug?
+printf printf produces no further output 1
+printf printf produces no further output 2
+printf printf repeatedly uses pattern for each argv
+printf printf understands %b escaped_string
+printf printf understands %d '"x' "'y" "'zTAIL"
+printf printf understands %s '"x' "'y" "'zTAIL"
+printf printf understands %23.12f
+printf printf understands %*.*f
+printf printf understands %*f with negative width
+printf printf understands %.*f with negative precision
+printf printf understands %*.*f with negative width/precision
+printf printf understands %zd
+printf printf understands %ld
+printf printf understands %Ld
+printf printf understands %%
+printf printf handles positive numbers for %d
+printf printf handles positive numbers for %i
+printf printf handles positive numbers for %x
+printf printf handles positive numbers for %f
+printf printf handles %d bad_input
+printf printf aborts on bare %
+printf printf aborts on %r
+printf printf treats leading 0 as flag
+printf printf handles multiple flags
+sort sort
+sort sort #2
+sort sort stdin
+sort sort numeric
+sort sort reverse
+sort sort one key
+sort sort key range with numeric option
+sort sort key range with numeric option and global reverse
+sort sort key range with multiple options
+sort sort key range with two -k options
+sort sort with non-default leading delim 1
+sort sort with non-default leading delim 2
+sort sort with non-default leading delim 3
+sort sort with non-default leading delim 4
+sort sort with ENDCHAR
+sort glibc build sort
+sort glibc build sort unique
+sort sort -u should consider field only when discarding
+sort sort -z outputs NUL terminated lines
+sort sort key doesn't strip leading blanks, disables fallback global sort
+sort sort file in place
+sort sort -sr (stable and reverse) does NOT reverse 'stable' ordering
+sort sort -h
+sort sort -k2,2M
+sort sort -s -u
+tail tail: +N with N > file length
+tail tail: -c +N with largish N
+test test: should be false (1)
+test test '': should be false (1)
+test test !: should be true (0)
+test test a: should be true (0)
+test test --help: should be true (0)
+test test -f: should be true (0)
+test test ! -f: should be false (1)
+test test a = a: should be true (0)
+test test -lt = -gt: should be false (1)
+test test a -a !: should be true (0)
+test test -f = a -o b: should be true (0)
+test test ! a = b -a ! c = c: should be false (1)
+test test ! a = b -a ! c = d: should be true (0)
+test test '!' = '!': should be true (0)
+test test '(' = '(': should be true (0)
+test test '!' '!' = '!': should be false (1)
+test test '!' '(' = '(': should be false (1)
+time time -f trailing backslash
+time time -f trailing percent
+time time -f undefined backslash
+time time -f undefined percent
+time time -f backslash tab and newline
+time time -f percent percent
+tr tr does not treat [] in [a-z] as special
+tr tr understands 0-9A-F
+tr tr understands [:xdigit:]
+tr tr does not stop after [:digit:]
+tr tr has correct xdigit sequence
+tsort tsort
+tsort tsort -
+tsort tsort input
+tsort tsort input (w/o eol)
+tsort tsort /dev/null
+tsort tsort empty
+tsort tsort blank
+tsort tsort blanks
+tsort tsort 1-edge
+tsort tsort 2-edge
+tsort tsort empty2
+tsort tsort singleton
+tsort tsort simple
+tsort tsort 2singleton
+tsort tsort medium
+tsort tsort std.example
+tsort tsort prefixes
+tsort tsort odd
+tsort tsort odd2
+tsort tsort cycle
+uncompress uncompress < \x1f\x9d\x90 \x01 x N
+unexpand unexpand case 1
+unexpand unexpand case 2
+unexpand unexpand case 3
+unexpand unexpand case 4
+unexpand unexpand case 5
+unexpand unexpand case 6
+unexpand unexpand case 7
+unexpand unexpand case 8
+unexpand unexpand flags
+unexpand unexpand flags -f
+unexpand unexpand flags -f -t8
+unexpand unexpand flags -t8 -f
+unexpand unexpand flags -t8 --first-only
+unexpand unexpand flags -a
+unexpand unexpand flags -t8
+unexpand unexpand flags -a -t8
+unexpand unexpand flags -t4
+unexpand unexpand flags -a -t4
+unexpand unexpand flags -t4 -a
+unexpand unexpand flags -t4 -f
+unexpand unexpand flags -f -t4
+unexpand unexpand flags -t4 --first-only
+unexpand unexpand flags --first-only -t4
+uniq uniq (exit with error)
+uniq uniq (exit success)
+uniq uniq (default to stdin)
+uniq uniq - (specify stdin)
+uniq uniq input (specify file)
+uniq uniq input outfile (two files)
+uniq uniq (stdin) outfile
+uniq uniq input - (specify stdout)
+uniq uniq -c (occurrence count)
+uniq uniq -d (dups only)
+uniq uniq -f -s (skip fields and chars)
+uniq uniq -w (compare max characters)
+uniq uniq -s -w (skip fields and compare max chars)
+uniq uniq -u and -d produce no output
+uuencode uuencode sets standard input mode correctly
+uuencode uuencode correct encoding
+uuencode uuencode correct base64 encoding
+uuencode uuencode empty file
+uuencode uuencode -m empty file
+uuencode uuencode file 'A'
+uuencode uuencode -m file 'A'
+uuencode uuencode file 'AB'
+uuencode uuencode -m file 'AB'
+uuencode uuencode file 'ABC'
+uuencode uuencode -m file 'ABC'
+uuencode uuencode file 'ABCD'
+uuencode uuencode -m file 'ABCD'
+uuencode uuencode file 'ABCDE'
+uuencode uuencode -m file 'ABCDE'
+uuencode uuencode file 'ABCDEF'
+uuencode uuencode -m file 'ABCDEF'
+uuencode uuencode file 'A<NUL><0xff>Z'
+uuencode uuencode -m file 'A<NUL><0xff>Z'
