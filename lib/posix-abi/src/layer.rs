@@ -649,6 +649,10 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
             match pure::copying_ticket(raw.bytes()) {
                 Some(Ok(ticket)) => {
                     wait_copy(ticket, interruptible)?;
+                    // The wait has no window: the one of STARTING begins again.
+                    if pure::wait_outside_window(status) {
+                        busy.restart();
+                    }
                     continue;
                 }
                 _ => return Err(EIO),
@@ -663,6 +667,9 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
         {
             BUILDING_ANSWERS.fetch_add(1, Ordering::Relaxed);
             wait_event(n::READY_TICKET, interruptible, true)?;
+            if pure::wait_outside_window(status) {
+                busy.restart();
+            }
             continue;
         }
         if status == proto_fs::AUTHENTICATING && !bound {
@@ -679,6 +686,9 @@ fn call_full(request: &[u8], take: bool, interruptible: bool) -> Result<Got, i32
             WALKING_ANSWERS.fetch_add(1, Ordering::Relaxed);
             if !cfg!(feature = "break-posix-walking-no-retry") {
                 crate::data::walk_wait(&mut last_walk_wait, interruptible, KIND_WALK_LAYER)?;
+                if pure::wait_outside_window(status) {
+                    busy.restart();
+                }
                 continue;
             }
         }
