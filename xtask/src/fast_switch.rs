@@ -439,7 +439,7 @@ pub fn probe(scenario: Scenario) -> Result<(), String> {
         });
     }
     let mut net = qemu::net(&forwards);
-    if scenario == Scenario::Frames {
+    if matches!(scenario, Scenario::Frames | Scenario::Idle) {
         net.extend([
             "-object".to_owned(),
             format!("filter-dump,id=f9,netdev=n0,file={}", pcap.display()),
@@ -464,7 +464,7 @@ pub fn probe(scenario: Scenario) -> Result<(), String> {
     let talked = match scenario {
         Scenario::Plain => plain(&mut run, nginx, httpd, &mut notes),
         Scenario::Kill => kill(&mut run, nginx, &mut notes),
-        Scenario::Idle => idle(&mut run, nginx, &mut notes),
+        Scenario::Idle => idle(&mut run, nginx, &pcap, &mut notes),
         Scenario::Attach => attach(&mut run, nginx, &mut notes),
         Scenario::Steps => steps(&mut run, nginx, &mut notes),
         Scenario::Frames => frames(&mut run, &pcap, &mut notes),
@@ -1198,7 +1198,65 @@ fn attach(run: &mut qemu::Run, nginx: SocketAddr, notes: &mut Vec<String>) -> Re
     Ok(())
 }
 
-fn idle(run: &mut qemu::Run, nginx: SocketAddr, notes: &mut Vec<String>) -> Result<(), String> {
+/// The frames of a capture as lines: the time in microseconds of the host's clock, the
+/// direction as the capture saw it is not known, so the line tells the protocol, the TCP flags,
+/// the ports and the length.
+fn pcap_timeline(bytes: &[u8]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut at = 24;
+    while at + 16 <= bytes.len() {
+        let u32le =
+            |o: usize| u32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
+        let (sec, usec, len) = (u32le(at), u32le(at + 4), u32le(at + 8) as usize);
+        if at + 16 + len > bytes.len() {
+            break;
+        }
+        let f = &bytes[at + 16..at + 16 + len];
+        let what = if f.len() >= 14 && f[12] == 0x08 && f[13] == 0x06 {
+            format!("ARP op {}", f.get(21).copied().unwrap_or(0))
+        } else if f.len() >= 54 && f[12] == 0x08 && f[13] == 0x00 && f[23] == 6 {
+            let ihl = usize::from(f[14] & 15) * 4;
+            let t = 14 + ihl;
+            if f.len() >= t + 14 {
+                let flags = f[t + 13];
+                let names: String = [(2, 'S'), (16, 'A'), (8, 'P'), (1, 'F'), (4, 'R')]
+                    .iter()
+                    .filter(|(b, _)| flags & b != 0)
+                    .map(|(_, c)| *c)
+                    .collect();
+                format!(
+                    "TCP {}>{} {names}",
+                    u16::from_be_bytes([f[t], f[t + 1]]),
+                    u16::from_be_bytes([f[t + 2], f[t + 3]])
+                )
+            } else {
+                "TCP short".to_owned()
+            }
+        } else {
+            format!(
+                "type {:02x}{:02x}",
+                f.get(12).copied().unwrap_or(0),
+                f.get(13).copied().unwrap_or(0)
+            )
+        };
+        out.push(format!("{sec}.{usec:06} {what} len {len}"));
+        at += 16 + len;
+    }
+    out
+}
+
+fn wall_us() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_micros())
+}
+
+fn idle(
+    run: &mut qemu::Run,
+    nginx: SocketAddr,
+    pcap: &std::path::Path,
+    notes: &mut Vec<String>,
+) -> Result<(), String> {
     booted(run)?;
     start(run, CONF1)?;
     // Warm: a page, then rest.
@@ -1214,18 +1272,28 @@ fn idle(run: &mut qemu::Run, nginx: SocketAddr, notes: &mut Vec<String>) -> Resu
         same("the page after rest", &body, TINY)?;
         std::thread::sleep(Duration::from_secs(2));
         let at = Instant::now();
-        let body = Connection::open(nginx, READ_WITHIN).and_then(|mut c| c.get("/tiny.txt"))?;
+        let from_us = wall_us();
+        let mut fresh = Connection::open(nginx, READ_WITHIN)?;
+        let on_connect = at.elapsed();
+        let body = fresh.get("/tiny.txt")?;
         let on_new = at.elapsed();
+        let to_us = wall_us();
         same("the page of a new connection after rest", &body, TINY)?;
-        times.push((round, on_open, on_new));
+        times.push((round, on_open, on_connect, on_new));
         if on_open > IDLE_WITHIN || on_new > IDLE_WITHIN {
+            std::thread::sleep(Duration::from_millis(300));
+            let frames = std::fs::read(pcap)
+                .map(|b| pcap_timeline(&b))
+                .unwrap_or_default();
+            let tail = frames.len().saturating_sub(40);
             return Err(format!(
-                "after 2 s of rest an answer took {on_open:?} (open connection) and {on_new:?} (new): over {IDLE_WITHIN:?}; a wake was lost"
+                "after 2 s of rest an answer took {on_open:?} (open connection) and {on_new:?} (new, the connect {on_connect:?}): over {IDLE_WITHIN:?}; a wake was lost; the new connection ran from {from_us} to {to_us} us; the last frames of the wire: {:?}",
+                &frames[tail..]
             ));
         }
     }
     notes.push(format!(
-        "the answers after rest (round, open, new): {times:?}"
+        "the answers after rest (round, open, connect, new): {times:?}"
     ));
     Ok(())
 }
