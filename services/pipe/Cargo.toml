@@ -18,6 +18,8 @@ test = false
 bench = false
 
 [features]
+# Negative control for pipe_storage_and_record_boundaries.
+break-split-write = []
 # Deliberate break (`cargo xtask budget-breaks`): the service takes no budget from its start data, so its request thread runs unbound.
 break-budget-unbound = []
 # Deliberate break (`cargo xtask posix-fdx-breaks`): a MAP_MODE_ZERO grant of a memfd starts at the

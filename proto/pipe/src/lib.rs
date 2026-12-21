@@ -24,7 +24,9 @@
 //!   the body of READ_START again (and, the first time, a handle with
 //!   NOTIFY labelled k). READ_CANCEL: body k u64, the end u32; CANCELLED,
 //!   and no byte is taken.
-//! - WRITE_START: body the end u32, then 1 to MAX_WRITE bytes. Up to ATOMIC
+//! - WRITE_START: body the end u32, then 1 to MAX_WRITE bytes. Larger
+//!   writes use WRITE_PAGE_START and WRITE_PAGE_TAKE with a read-only
+//!   page and a count capped at ATOMIC + 1 in the body. Up to ATOMIC
 //!   bytes go whole or wait for room; more go as far as there is room, and
 //!   wait only for a full pipe. READY with the count u32 written; BROKEN
 //!   when no session holds the read end (EPIPE); AGAIN where the write
@@ -114,7 +116,7 @@ pub const PIPES: usize = 64;
 /// The bytes a pipe holds.
 pub const CAPACITY: usize = 4096;
 /// {PIPE_BUF}: a write of at most this many bytes goes whole or not at all.
-pub const ATOMIC: usize = 512;
+pub const ATOMIC: usize = 4096;
 /// The descriptions one session holds at most: the pipe service's own share
 /// of the layer's table.
 pub const HELD_MAX: usize = 32;
@@ -234,10 +236,15 @@ pub enum Method {
     /// MEMFD_RW (`memfd`): the end, the operation, the length, the position and the mode; the
     /// place, the count, the size and the capacity.
     MemfdRw = 53,
+    /// WRITE_START and WRITE_TAKE with a read-only page followed by the
+    /// optional notification handle. Body: optional key, endpoint, count.
+    /// ATOMIC + 1 means the page starts a longer, splittable write.
+    WritePageStart = 54,
+    WritePageTake = 55,
 }
 
 impl Method {
-    pub const ALL: [Method; 52] = [
+    pub const ALL: [Method; 54] = [
         Method::Create,
         Method::ReadStart,
         Method::ReadTake,
@@ -290,6 +297,8 @@ impl Method {
         Method::MemfdMap,
         Method::MemfdSeals,
         Method::MemfdRw,
+        Method::WritePageStart,
+        Method::WritePageTake,
     ];
 
     pub const fn number(self) -> u16 {
@@ -308,7 +317,7 @@ impl Method {
 pub const METHODS: &[u16] = &[
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
     28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
-    52, 53,
+    52, 53, 54, 55,
 ];
 
 /// READ_START or READ_TAKE: the key of a take, the end and the count.
@@ -486,7 +495,7 @@ mod tests {
 
     #[test]
     fn method_numbers_are_fixed_and_listed() {
-        for number in 0..=50u16 {
+        for number in 0..=56u16 {
             let method = Method::from_number(number);
             assert_eq!(method.is_some(), METHODS.contains(&number), "{number}");
             if let Some(m) = method {
@@ -500,8 +509,7 @@ mod tests {
     #[test]
     fn sizes_fit_a_message() {
         assert_eq!((MAX_READ, MAX_WRITE), (1016, 1004));
-        const { assert!(ATOMIC <= MAX_WRITE, "an atomic write is one message") };
-        const { assert!(ATOMIC < CAPACITY) };
+        const { assert!(ATOMIC == 4096 && ATOMIC <= CAPACITY) };
         assert_eq!(end_of(7), (3, true));
         assert_eq!(end_of(6), (3, false));
     }

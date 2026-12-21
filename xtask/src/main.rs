@@ -10815,11 +10815,11 @@ fn process_steps(machine: &qemu::Machine, branches: u32, grid: bool) -> Result<(
         ));
     }
     // Every step of the pipe service (5e) stays under term B: a copy of
-    // one message and up to 8 notifications, one description of a session
+    // one message or page and up to 8 notifications, one description of a session
     // that went, a Clone of up to 32 ends, the cancels, the flags, Stat
     // and Abandon. The probe's role steppipes makes each of them, the
     // first ones at their longest.
-    for kind in [2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 65] {
+    for kind in [2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 54, 55, 65] {
         let ticks = pipe.iter().find(|(k, ..)| *k == kind).map_or(0, |r| r.1);
         if ticks == 0 || ticks > RAM_STEP_MAX {
             return Err(format!(

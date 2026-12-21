@@ -52,7 +52,7 @@ pub const INFLIGHT_PER_ROOT: usize = 32;
 const PORT_FIRST: u32 = 49152;
 const PORT_COUNT: u32 = 16384;
 /// A write of this many bytes or fewer goes whole or waits, as a pipe's.
-const ATOMIC_SEND: usize = ATOMIC;
+const ATOMIC_SEND: usize = 512;
 /// The least a buffer may be set to (SO_RCVBUF, SO_SNDBUF): one datagram of
 /// SEND_MAX bytes with its record (4 bytes) and the longest sender's address.
 const MIN_BUF: usize = 4 + ADDR_MAX + SEND_MAX;
