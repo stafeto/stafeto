@@ -500,6 +500,14 @@ fn udp(run: &mut qemu::Run, address: &str, forward: u16) -> Result<(), String> {
         .local_addr()
         .map_err(|e| format!("udp address: {e}"))?
         .port();
+    // `NET_CURL_UDP_REST_S=N`: the guest rests N seconds first, long enough for its neighbour
+    // entry of the gateway to age (60 s in the stack) and the datagram to need an ARP request.
+    if let Some(rest) = std::env::var("NET_CURL_UDP_REST_S")
+        .ok()
+        .and_then(|n| n.parse::<u64>().ok())
+    {
+        std::thread::sleep(Duration::from_secs(rest));
+    }
     let sent_us = crate::fast_switch::wall_us();
     run.send(&format!(
         "net-sock {address} udp-send 10.0.2.2 {port} net-udp"
