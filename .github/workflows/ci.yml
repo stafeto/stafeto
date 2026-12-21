@@ -63,6 +63,11 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install
 
+      # The offline relibc dependency check walks every target, including
+      # dependencies absent from the host and bare-metal builds.
+      - name: Fetch locked workspace dependencies for all targets
+        run: cargo fetch --locked
+
       - name: cargo xtask ci --group build
         run: cargo xtask ci --group build --jobs "$CI_JOBS"
 
