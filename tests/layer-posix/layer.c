@@ -4125,9 +4125,10 @@ static void loop_tell(const char *what, long took) {
     }
 }
 
-static void loop_wait_answered(void) {
+/* Waits until both threads have been answered more often than `base` says (zeros: at all). */
+static void loop_wait_answered(const long base[LOOP_THREADS]) {
     for (int tries = 0; tries < 6000; tries++) {
-        if (loop_ok[0] > 0 && loop_ok[1] > 0) return;
+        if (loop_ok[0] > base[0] && loop_ok[1] > base[1]) return;
         struct timespec p = {0, 10000000};
         nanosleep(&p, NULL);
     }
@@ -4151,7 +4152,8 @@ static int restartloop_first(void) {
         LP_CHECK(pthread_create(&id[k], NULL, loop_stat, (void *)(intptr_t)k) == 0);
     }
     /* The first answers come when the build of the first instance ends. */
-    loop_wait_answered();
+    static const long none[LOOP_THREADS] = {0, 0};
+    loop_wait_answered(none);
     struct timespec rest = {2, 0};
     nanosleep(&rest, NULL);
     printf("layer-posix: restartloop: the first instance answers, %ld and %ld calls\n", loop_ok[0], loop_ok[1]);
@@ -4176,10 +4178,13 @@ static int restartloop_first(void) {
      * death, so the four ends of this probe must not fall inside one call: the second pair comes
      * when both threads have been answered by the instance after the first pair (#960). That
      * instance is ended once it answers, and the one after it at its build, with the threads
-     * waiting for it with a notification the service holds: they go on with the one after. */
-    loop_wait_answered();
+     * waiting for it with a notification the service holds: they go on with the one after. The
+     * count of answers is taken after the first pair ended: the answers the threads got before the
+     * ends (the count was zeroed just before them) would let the second pair come at once, inside
+     * the calls that met the first pair. */
     long base[LOOP_THREADS];
     for (int k = 0; k < LOOP_THREADS; k++) base[k] = loop_ok[k];
+    loop_wait_answered(base);
     loop_die[1] = mono_ms();
     (void)open("/etc/.die", O_WRONLY | O_TRUNC);
     (void)open("/etc/.die", O_WRONLY | O_TRUNC);
