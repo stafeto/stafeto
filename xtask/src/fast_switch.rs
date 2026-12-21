@@ -122,6 +122,7 @@ const SHARE_MIN: f64 = 0.10;
 const IDLE_WITHIN: Duration = Duration::from_millis(50);
 /// The wire's frames the capture of the probe keeps.
 const PCAP: &str = "switch-probe.pcap";
+const PCAP_IDLE: &str = "switch-idle.pcap";
 
 /// `nginx-fast.conf` of the switch with four workers, and two locations over the loopback
 /// network (R-2b): `/up/` goes to BusyBox's `httpd` of the service's stack on 127.0.0.1:8080 (a
@@ -416,7 +417,12 @@ pub fn probe(scenario: Scenario) -> Result<(), String> {
     let udp_port = free_udp_port()?;
     let dir = crate::target_dir().join("fast-switch");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    let pcap = dir.join(PCAP);
+    // Each scenario writes its own capture: probes of a group run side by side.
+    let pcap = dir.join(if scenario == Scenario::Idle {
+        PCAP_IDLE
+    } else {
+        PCAP
+    });
     let _ = std::fs::remove_file(&pcap);
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
