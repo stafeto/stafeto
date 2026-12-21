@@ -242,7 +242,7 @@ def main(argv):
     r.add_argument("--exclusive", action="store_true", help="hold every slot and the old GUEST-LOCK")
     r.add_argument("--slots", type=int, default=3)
     r.add_argument("--label", default="")
-    r.add_argument("--limit", type=int, default=30, help="minutes before the warning")
+    r.add_argument("--limit", type=float, default=30, help="minutes before the warning")
     r.add_argument("cmd", nargs=argparse.REMAINDER)
     r.set_defaults(fn=run)
     s = sub.add_parser("status", help="print who holds what")
