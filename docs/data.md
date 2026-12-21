@@ -99,6 +99,12 @@ BusyBox `vi` of the shell image edits files under `/data`. It writes a file in p
 
 ## Accounts and homes
 
+On a layered root `datakey` restores the host key and account files from
+older plain volumes, prepares the home directory, signals READY and exits.
+The live layer keeps subsequent changes, including the first host key.
+The watchers described below run only on a plain root: their RAMFS session
+can see only the lower files after copy-up.
+
 The image's `/etc/passwd`, `/etc/group` and `/etc/shadow` are immutable files of the RAM file service. The boot script (`/etc/rc`) moves an ordinary copy over each before anything else runs (the service `datakey` has placed the merge described below as `/etc/<file>.new`; an image without it gets a copy of the image's file), so `adduser`, `addgroup`, `deluser`, `delgroup`, `chpasswd`, `passwd` and `su` write ordinary files.
 
 With a volume `datakey` keeps the three files on it as `/etc/passwd`, `/etc/group` and `/etc/shadow` of the volume (the directory is 0700 and the files 0600, each written to a temporary file, synced and renamed, shadow first), once a second when they have changed and two looks agree. At each boot it merges the image's files with the volume's: an account of the image keeps its name, numbers and passwd fields, and takes the line of `/etc/shadow` (so `passwd root` stays) and the member lists of the image's groups from the volume; an account of the volume that the image lacks is accepted when its user number is 1000 or more and not 65534, no account has that number, and its group exists, and a group of the volume needs a number of 1000 or more that nobody has (what is refused is named on the console and left out); an account of the image that the volume lacks comes back with the image's locked line of `/etc/shadow`, and a group of the image that the volume lacks (when the volume has a group file) comes back with no members, so a deleted account returns locked and a `wheel` an operator emptied does not return with `user`; an entry with number 0 under a name but `root` never comes in; a line with the wrong number of fields, a name outside `[a-z_][a-z0-9_-]*` or a control character is dropped; an empty hash is a lock. A volume carried to another instance takes its accounts with it.

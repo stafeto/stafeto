@@ -6,10 +6,11 @@
 //!
 //! At the start the service reads `/ssh/dropbear_ed25519_host_key` of the volume. A key there is written
 //! to `/etc/dropbear/dropbear_ed25519_host_key` with mode 0600, and the service says READY. With a volume
-//! it then stays and keeps the account files (`keep.rs`).
+//! and a plain root it then stays and keeps the account files (`keep.rs`).
+//! On a layered root restoration ends at READY. The live layer keeps later changes.
 //! A key that is already in `/etc/dropbear` (the launcher started the boot script after its wait for this
 //! service, and the script made a key) is left as it is: the file is created with the exclusive flag.
-//! A volume with no key gets READY at once, and the service looks for the key the boot script makes
+//! A plain volume with no key gets READY at once, and the service looks for the key the boot script makes
 //! (once a second, 120 times, at its heartbeat): a file that has the same bytes in two looks in a row is
 //! written to the volume as `.tmp`, synced, and renamed to its name; the service goes on with the account
 //! files and ends when there is nothing left to keep. With no data volume (no service, or a volume that is
@@ -389,6 +390,10 @@ fn main(_: u64) -> u64 {
     }
     if let Err(why) = rt::service::ready(&s.parent) {
         rt::println!("datakey: READY refused: {why:?}");
+    }
+    // Both watchers read lower RAMFS. Only the live layer sees changes after copy-up.
+    if args.is_some_and(|a| a.own == b"layered-root") {
+        return 0;
     }
     // The service stays while a volume is there: it keeps the host key the boot script makes
     // (a volume with none) and the account files.
