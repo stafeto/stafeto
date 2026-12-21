@@ -5357,8 +5357,8 @@ static int setpgid_fork(void) {
 }
 
 static void zero_devices(void) {
-    static unsigned char got[4096];
-    static const unsigned char zero[4096];
+    unsigned char got[64];
+    unsigned char zero[64] = {0};
     for (int full = 0; full < 2; full++) {
         int fd = open(full ? "/dev/full" : "/dev/zero", O_RDWR | O_TRUNC);
         expect("open zero source", fd >= 0 ? 0 : errno, 0);
