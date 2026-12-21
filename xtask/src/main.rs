@@ -18023,12 +18023,13 @@ mod tests {
     fn the_layered_image_of_ec2_has_the_layer_service_its_table_and_the_measurement() {
         let plain = super::aws_program_list(false, false);
         assert!(plain.iter().all(|p| p.0 != "layerd" && p.0 != "layer-time"));
-        assert_eq!(plain[0].3, ["table-aws"]);
+        // The console feed of `cwrelay` is on in every image of EC2.
+        assert_eq!(plain[0].3, ["table-aws", "uart-mirror"]);
         let layered = super::aws_program_list(true, true);
         // Init is built with the table of EC2 and the layered root, which picks the table with the
         // layer service after the data file service (`init::table::aws::TABLE_LAYERED`).
         assert_eq!(layered[0].0, "init");
-        assert_eq!(layered[0].3, ["table-aws", "layered-root"]);
+        assert_eq!(layered[0].3, ["table-aws", "layered-root", "uart-mirror"]);
         let at = |n: &str| layered.iter().position(|p| p.0 == n);
         let (datafs, layerd, datakey) = (at("datafsd"), at("layerd"), at("datakey"));
         assert!(

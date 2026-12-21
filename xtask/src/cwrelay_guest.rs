@@ -1023,14 +1023,33 @@ mod tests {
     #[test]
     fn the_image_is_the_net_image_with_the_reporter_built_for_the_test_and_the_stand_in() {
         let list = programs(Kind::Mirror);
-        assert_eq!(list[0].3, &["table-net-relay", "net-rc"]);
+        assert_eq!(list[0].3, &["table-net-relay", "net-rc", "uart-mirror"]);
         let relay = list.iter().find(|p| p.0 == "cwrelay").unwrap();
-        assert_eq!(relay.3, &["test-routes"]);
+        assert_eq!(relay.3, &["test-routes", "console-mirror"]);
+        let uart = list.iter().find(|p| p.0 == "uart").unwrap();
+        assert_eq!(uart.3, &["mirror"]);
         assert!(list.iter().any(|p| p.0 == "relay-probe"));
+        // The three go together in every image that has one of them, and in no image without.
+        let feed = |l: &[crate::ImageProgram]| {
+            let has = |n: &str, f: &str| l.iter().any(|p| p.0 == n && p.3.contains(&f));
+            [
+                has("init", "uart-mirror"),
+                has("uart", "mirror"),
+                has("cwrelay", "console-mirror"),
+            ]
+        };
+        for kind in [Kind::Mirror, Kind::Traced] {
+            assert_eq!(feed(programs(kind)), [true; 3], "{kind:?}");
+        }
+        for kind in [Kind::Plain, Kind::Early] {
+            assert_eq!(feed(programs(kind)), [false; 3], "{kind:?}");
+        }
+        assert_eq!(feed(crate::aws_programs()), [true; 3]);
+        assert_eq!(feed(crate::aws_qemu_programs()), [true; 3]);
         // No image that ships is built with the routes of the test.
         for shipped in [crate::aws_programs(), crate::aws_qemu_programs()] {
             let relay = shipped.iter().find(|p| p.0 == "cwrelay").unwrap();
-            assert!(relay.3.is_empty());
+            assert!(!relay.3.contains(&"test-routes"));
         }
     }
 }

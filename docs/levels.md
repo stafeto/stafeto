@@ -87,7 +87,7 @@ Maximum conditional response across image sets, B = 390560 ns.
 
 | Role | CPU | R (ns) | D (ns) | Slack (ns) | Result | Burst (ns) | Foreground (ns) | Burst result |
 |---|---:|---:|---:|---:|---|---:|---:|---|
-| `cwrelay` | 0 | 79115560 | - | - | no deadline | 0 | - | - |
+| `cwrelay` | 0 | 78565560 | - | - | no deadline | 0 | - | - |
 | `datafs` | 0 | 7365560 | - | - | no deadline | 0 | - | - |
 | `datafs-worker` | 1 | 12940560 | - | - | no deadline | 0 | - | - |
 | `layerd` | 0 | 7515560 | - | - | no deadline | 0 | - | - |
