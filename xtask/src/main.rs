@@ -17537,6 +17537,8 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "relibc-hello",
         "--package",
+        "relay-probe",
+        "--package",
         "relibc-threads",
         "--package",
         "cxx-probe",
