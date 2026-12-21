@@ -185,6 +185,10 @@ jobs:
           rustup target add aarch64-unknown-linux-musl
           cargo xtask event-suites
 
+      - name: BusyBox upstream tests under guest ash
+        if: matrix.group == 'nightly-boots'
+        run: cargo xtask busybox-tests
+
       - name: cargo xtask ci --group of the matrix
         run: cargo xtask ci --group "$GROUP" --jobs "$CI_JOBS"
 

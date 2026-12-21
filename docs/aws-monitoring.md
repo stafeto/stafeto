@@ -36,6 +36,32 @@ Lint it with `cfn-lint tools/aws/cloudwatch-monitoring.yaml`; the template passe
 
 ## The opt-in reporter (planned for 0.10.0)
 
+The console feed for the reporter includes the kernel log and service
+`WRITE` output. Interactive terminal input and `WRITE_SOME` output stay
+out of the feed. Only the number of terminal output bytes reaches it.
+This selection applies to the mirror; the serial port still carries both.
+
+Build init with `uart-mirror` and the UART driver with `mirror` together.
+Init retains the 32 KiB object across restarts. Only UART can write it.
+At POSIX adoption init maps it read-only into `cwrelay`, checks that
+raising access fails and gives the reader no handle. UART keeps 160 KiB
+of private timestamp storage for its two byte queues. It publishes original
+bytes in output order, omitting inserted CRs and repeated prefixes. A line
+longer than 480 bytes occupies multiple records. The last contributing
+byte supplies the timestamp. The reader has no effect on UART progress.
+
+The relay integration is pending. Its Rust entry point can keep a
+`trace::mirror::Reader` and poll `Page::mapped()` every 200 ms with an
+`Anchor` for counter ticks and Unix time. A poll offers up to 64 records
+and one restart notice. Track `lost`, `malformed` and `refused` separately.
+`Page::terminal()` starts from zero on each writer restart.
+
+Run `cargo xtask uart-mirror base` and `cargo xtask uart-mirror on` for the
+two-CPU comparison. Each CPU writes 4,096 kernel records, followed by 256
+service writes from the shell. Compare the maximum step and budget overruns
+in `docs/contracts.toml`. Growth above 10% needs architectural review.
+`cargo xtask uart-mirror break-write` must fail at the mapping check.
+
 `cwrelay` is a small program in the AWS images that reports to CloudWatch. It is planned for 0.10.0 and is not in any release yet; this section describes the plan and may change.
 
 - It is off by default. It starts only when the instance has a role (the instance profile above) and a configuration: `/etc/cwrelay.conf` or a block in the user data that begins with the line `#stafeto-cloudwatch`, with the directives `logs GROUP`, `metrics SECONDS` and `spans GROUP`. An unknown line rejects the whole block, and the console says which line.

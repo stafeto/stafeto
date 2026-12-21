@@ -5,6 +5,9 @@
 # queue holds four), 0 for one activation per period. See "Bursts and the full replenishment queue" in docs/levels.md.
 # The level table gives allowances. Spending all of one is a demand assumption.
 # The switch measurement of 171 us includes preemption; see docs/levels.md.
+# uart-mirror base/on, two CPUs under QEMU -icount, one run repeated:
+# maximum 3796042/3125516 ticks, WRITE 6154/6358, budget overruns 350/379.
+# Both overload runs lost kernel records. These are observations under load.
 uart = ["budget", "none", "0", "0", "levels.md: console driver"]
 tty = ["budget", "none", "0", "0", "levels.md: terminal"]
 ramfs = ["budget", "none", "0", "0", "levels.md: RAM file service"]
