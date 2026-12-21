@@ -4093,6 +4093,20 @@ mod tests {
         assert_eq!(flaky_issue("pc-breaks"), None);
     }
 
+    #[test]
+    fn a_merge_batch_runs_every_group_and_narrows_the_breaks() {
+        let paths = vec!["services/netd/src/lib.rs".to_owned()];
+        let s = super::super::ci_scope::scoped(&paths, false, true);
+        assert_eq!(s.groups.len(), groups().len() - 1);
+        assert_eq!(s.extras.len(), 3);
+        assert!(s.families.is_some_and(|f| !f.contains(&"layer")));
+        let tools = vec!["xtask/src/ci.rs".to_owned()];
+        assert_eq!(
+            super::super::ci_scope::scoped(&tools, false, true).families,
+            None
+        );
+    }
+
     /// The seconds of break probes (by `WEIGHTS`) that a request of each kind leaves out; the
     /// numbers are printed with `--nocapture`.
     #[test]
@@ -4201,10 +4215,14 @@ mod tests {
             !workflow.contains("fail-on-cache-miss") && !fetch.contains("fail-on-cache-miss"),
             "a rerun must not stop on a cache miss"
         );
-        // The cache of 2.23 GiB is saved by the push to main only.
+        // The cache of 2.23 GiB is saved by the nightly run on main only, which calls this workflow.
         assert!(workflow.contains(
-            "if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'"
+            "if: always() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'"
         ));
+        assert!(
+            workflow.contains("branches: [\"release-*\"]"),
+            "main has no push trigger"
+        );
         assert_eq!(workflow.matches("actions/cache/save@").count(), 1);
         // An expired artifact stops the job with a clear message and builds nothing there.
         assert!(fetch.contains("the build artifact of this run expired: use Re-run all jobs"));

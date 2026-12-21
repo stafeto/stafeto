@@ -312,7 +312,15 @@ fn all_groups() -> Vec<String> {
 }
 
 /// The scope of the changed `paths`; `full` ignores them (the merge queue, main, a merge batch).
+#[cfg(test)]
 pub fn scope(paths: &[String], full: bool) -> Scope {
+    scoped(paths, full, false)
+}
+
+/// As `scope`, and with `groups_full` every group and job runs whatever the paths are, while the
+/// breaks still follow them (the merge queue and the merge batches: every product probe, and the
+/// breaks of the features the change can reach).
+pub fn scoped(paths: &[String], full: bool, groups_full: bool) -> Scope {
     let everything = Scope {
         groups: all_groups(),
         extras: EXTRAS.to_vec(),
@@ -355,6 +363,19 @@ pub fn scope(paths: &[String], full: bool) -> Scope {
         return Scope {
             notes,
             ..everything
+        };
+    }
+    if groups_full {
+        let narrowed = scoped(paths, false, false);
+        return Scope {
+            groups: everything.groups,
+            extras: everything.extras,
+            notes: narrowed
+                .notes
+                .into_iter()
+                .filter(|n| n.contains("breaks of"))
+                .collect(),
+            families: narrowed.families,
         };
     }
     let wanted = |name: &str| targets.contains(&name);
@@ -440,18 +461,21 @@ fn changed_since(base: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
-/// `cargo xtask ci-scope [--full] [--base REV | --files PATH...]`: prints the scope and, in
+/// `cargo xtask ci-scope [--full | --groups-full] [--base REV | --files PATH...]`: prints the scope and, in
 /// GitHub Actions, writes the outputs `groups`, `doom_probe`, `nginx_probe`, `pkg` and `breaks`.
 /// A change that cannot be read (no base, a failed `git diff`) is a full run.
 pub fn run(args: &[String]) -> Result<(), String> {
-    let usage = "usage: cargo xtask ci-scope [--full] [--base REV | --files PATH...]";
+    let usage =
+        "usage: cargo xtask ci-scope [--full | --groups-full] [--base REV | --files PATH...]";
     let mut full = false;
+    let mut groups_full = false;
     let mut base = None;
     let mut files: Option<Vec<String>> = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--full" => full = true,
+            "--groups-full" => groups_full = true,
             "--base" => base = Some(args.next().ok_or(usage)?.clone()),
             "--files" => files = Some(args.by_ref().cloned().collect()),
             _ => return Err(usage.to_owned()),
@@ -465,7 +489,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         },
         _ => (Vec::new(), None),
     };
-    let mut scope = scope(&paths, full);
+    let mut scope = scoped(&paths, full, groups_full);
     if let Some(note) = read_note.take() {
         scope.notes.insert(0, note);
     }

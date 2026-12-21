@@ -2,8 +2,11 @@ name: ci
 
 on:
   pull_request:
+  # A merge into main is the merge batch that already ran on the same tree, and the nightly run
+  # (nightly.yml calls this workflow on main) covers main itself; the release branches run on
+  # every push.
   push:
-    branches: [main]
+    branches: ["release-*"]
   # The merge queue of GitHub checks the merge result of a group of requests.
   merge_group:
   # The release workflow runs the same groups on the commit of a tag.
@@ -39,8 +42,9 @@ env:
 # A pull request runs the groups its changed paths can reach (`cargo xtask ci-scope`, the map
 # is `GROUP_RULES` in xtask/src/ci_scope.rs) and leaves out the deliberate breaks of the features
 # it cannot reach; the log of the step `Scope of the run` names what was skipped and why. The merge
-# queue, the pushes to main and the pull requests of a merge batch (`merge-batch-*`) run every
-# group, every job and every break.
+# queue and the pull requests of a merge batch (`merge-batch-*`) run every group and every job and
+# leave out the breaks of the features their paths cannot reach. The nightly run on main and the
+# pushes to release branches run everything, as does a change of tools/, xtask/ or this workflow.
 jobs:
   build:
     name: build
@@ -75,19 +79,26 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install
 
-      # Only a pull request that is not a merge batch is narrowed. A change that cannot be read
-      # (a base that is not fetched) runs everything.
+      # A pull request is narrowed in groups and breaks; a merge batch and the merge queue run every
+      # group and narrow the breaks only; every other event (the nightly run, a release branch) is
+      # full. A change that cannot be read (a base that is not fetched) runs everything.
       - name: Scope of the run
         id: scope
         env:
           EVENT: ${{ github.event_name }}
           HEAD_REF: ${{ github.head_ref }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
-          if [ "$EVENT" != "pull_request" ] || [[ "$HEAD_REF" == merge-batch-* ]]; then
+          mode=--full
+          if [ "$EVENT" = merge_group ] || { [ "$EVENT" = pull_request ] && [[ "$HEAD_REF" == merge-batch-* ]]; }; then
+            mode=--groups-full
+          elif [ "$EVENT" = pull_request ]; then
+            mode=
+          fi
+          if [ "$mode" = --full ]; then
             cargo xtask ci-scope --full
           elif git fetch --no-tags --depth=1 origin "$BASE_SHA"; then
-            cargo xtask ci-scope --base "$BASE_SHA"
+            cargo xtask ci-scope $mode --base "$BASE_SHA"
           else
             cargo xtask ci-scope --full
           fi
@@ -95,12 +106,12 @@ jobs:
       - name: cargo xtask ci --group build
         run: cargo xtask ci --group build --jobs "$CI_JOBS"
 
-      # Only the push to main saves the cache (2.23 GiB a run would push the
+      # Only the nightly run on main saves the cache (2.23 GiB a run would push the
       # other caches out of the limit of the repository). Pull requests and merge
       # queue runs restore main's through restore-keys and hand their build on
       # by the artifact.
       - name: Save the build cache
-        if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: always() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
