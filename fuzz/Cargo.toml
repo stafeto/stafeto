@@ -19,6 +19,8 @@ netd = { path = "../services/netd" }
 virtio-net = { path = "../lib/virtio-net" }
 proto-net = { path = "../proto/net" }
 rawframe = { path = "../lib/rawframe" }
+# The parsers of the pinned relibc: copies of its source, checked against the pin (docs/fuzzing.md).
+relibc-dns = { path = "relibc-dns" }
 # The stack of netd with the DHCP client, the same version and the patched source of the system.
 smoltcp = { path = "../third-party/smoltcp", default-features = false, features = [
     "std",
@@ -70,6 +72,34 @@ bench = false
 [[bin]]
 name = "netd_conf"
 path = "fuzz_targets/netd_conf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dns_answer"
+path = "fuzz_targets/dns_answer.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "numeric_host"
+path = "fuzz_targets/numeric_host.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hosts_file"
+path = "fuzz_targets/hosts_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "resolv_conf"
+path = "fuzz_targets/resolv_conf.rs"
 test = false
 doc = false
 bench = false

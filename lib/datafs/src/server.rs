@@ -1286,6 +1286,7 @@ impl Server {
             && changes_tree(request)
             && !cfg!(feature = "break-datafs-walking-unanswered")
         {
+            self.lease_waits_for_walk(fs, owner, request);
             return Err(p::code(p::WALKING));
         }
         let si = self.session(owner)?;
@@ -1308,6 +1309,9 @@ impl Server {
             && self.window_blocked(fs, grows(request) && !native)
         {
             self.begin_note = ("gate", fs.walk_gain(), fs.window_free(), 0);
+            // A part of a call that holds a lease keeps it through the wait, and the tail of its
+            // file is copied so that the walk can begin (issue 1049).
+            self.lease_waits_for_walk(fs, owner, request);
             self.begin_live_walk(fs);
             return Err(p::code(p::WALKING));
         }
@@ -2090,6 +2094,7 @@ impl Server {
                     }
                     held = Some(slot);
                     self.lease_client_gap(slot);
+                    self.leases[slot].walk_wait = false;
                 }
             }
         }
@@ -2150,6 +2155,11 @@ impl Server {
             match done {
                 Ok(n) if more && n == count => self.lease_renew(slot),
                 Ok(_) => self.lease_end(fs, slot),
+                // A part told WALKING wrote nothing and is sent again after the walk: the call
+                // goes on under its lease (issue 1049).
+                Err(e) if e.code() == p::WALKING && !cfg!(feature = "break-datafs-lease-walk") => {
+                    self.lease_hold_for_walk(fs, slot);
+                }
                 Err(_) => {
                     // A part that failed with nothing written ends the call: what the parts
                     // before it wrote is made durable now when the call has `SYNC`, since the

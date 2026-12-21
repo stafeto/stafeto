@@ -1796,6 +1796,7 @@ pub mod base;
 pub mod bench;
 pub mod ceiling;
 pub mod comp;
+pub mod console_flood;
 pub mod console_lines;
 pub mod cycle;
 pub mod desk;
@@ -1881,6 +1882,7 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-rtbench-posix-vz") as usize
     + cfg!(feature = "table-tty") as usize
     + cfg!(feature = "table-console-lines") as usize
+    + cfg!(feature = "table-console-flood") as usize
     + cfg!(feature = "table-pc-probe") as usize
     + cfg!(feature = "table-tty-vz") as usize
     + cfg!(feature = "table-tty-steps") as usize
@@ -2037,6 +2039,7 @@ const _: () = assert!(
     feature = "table-rtbench-posix-vz",
     feature = "table-tty",
     feature = "table-console-lines",
+    feature = "table-console-flood",
     feature = "table-pc-probe",
     feature = "table-tty-vz",
     feature = "table-tty-steps",
@@ -2177,7 +2180,15 @@ pub const TABLE: &[Record] = ramfs::OS_TEST_DATA_TABLE;
 pub const TABLE: &[Record] = ramfs::OS_TEST_LAYER_TABLE;
 #[cfg(feature = "table-busybox")]
 pub const TABLE: &[Record] = ramfs::BUSYBOX_TABLE;
-#[cfg(feature = "table-busybox-dialog")]
+#[cfg(feature = "busybox-tests")]
+pub const TABLE: &[Record] = &{
+    let mut table = [ramfs::BUSYBOX_DIALOG_TABLE[0]; ramfs::BUSYBOX_DIALOG_TABLE.len()];
+    table.copy_from_slice(ramfs::BUSYBOX_DIALOG_TABLE);
+    // runtest, its sh -e child, a command substitution and a fourth pipeline stage.
+    table[2].quota += 4 * ramfs::BUSYBOX_DIALOG_QUOTA;
+    table
+};
+#[cfg(all(feature = "table-busybox-dialog", not(feature = "busybox-tests")))]
 pub const TABLE: &[Record] = ramfs::BUSYBOX_DIALOG_TABLE;
 #[cfg(feature = "table-busybox-dialog-data")]
 pub const TABLE: &[Record] = ramfs::BUSYBOX_DIALOG_DATA_TABLE;
@@ -2248,6 +2259,8 @@ pub const TABLE: &[Record] = journal::TABLE;
 pub const TABLE: &[Record] = ramfs::TTY_TABLE;
 #[cfg(feature = "table-console-lines")]
 pub const TABLE: &[Record] = console_lines::TABLE;
+#[cfg(feature = "table-console-flood")]
+pub const TABLE: &[Record] = console_flood::TABLE;
 #[cfg(feature = "table-pc-probe")]
 pub const TABLE: &[Record] = pc_probe::TABLE;
 #[cfg(feature = "table-tty-vz")]
@@ -2276,7 +2289,9 @@ pub const TABLE: &[Record] = focus::TABLE;
 pub const TABLE: &[Record] = focus::WM_TABLE;
 #[cfg(feature = "table-focus-top")]
 pub const TABLE: &[Record] = focus::TOP_TABLE;
-#[cfg(feature = "table-net")]
+#[cfg(feature = "event-suites")]
+pub const TABLE: &[Record] = net::EVENT_TABLE;
+#[cfg(all(feature = "table-net", not(feature = "event-suites")))]
 pub const TABLE: &[Record] = net::NET_TABLE;
 #[cfg(feature = "table-net-probe")]
 pub const TABLE: &[Record] = net::NET_PROBE_TABLE;
@@ -2421,6 +2436,7 @@ pub const ALL_TABLES: &[&[Record]] = &[
     entropy::TABLE,
     entropy::VZ_TABLE,
     console_lines::TABLE,
+    console_flood::TABLE,
     pc_probe::TABLE,
     fstack::FSTACK_TABLE,
     fstack::FSTACK_DEVICE_TABLE,

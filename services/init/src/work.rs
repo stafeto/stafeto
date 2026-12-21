@@ -333,7 +333,7 @@ mod tests {
                 "ceiling {ceiling}"
             );
         }
-        let top = record(60, 60);
+        let top = record(levels::UART.level, levels::UART.ceiling);
         let mut q = Queue::new();
         q.push(Job::new(Work::Load, 1, &record(40, 40))).unwrap();
         assert_eq!(worker_level(Some(Job::new(Work::Load, 0, &top)), &q), 57);
@@ -347,8 +347,8 @@ mod tests {
         }
     }
 
-    /// The job for the network service (ceiling 58) and for the console (60) is done at the cap
-    /// under the switch, and a job below the cap by its ceiling.
+    /// The job for the network service (ceiling 58) is done at the cap under the switch, the job
+    /// for the console (56) one above its ceiling, which is the cap.
     #[test]
     fn the_job_of_the_network_service_and_of_the_console_goes_at_the_cap() {
         let net = Job::new(

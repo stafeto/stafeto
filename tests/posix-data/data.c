@@ -2161,7 +2161,13 @@ static int mix_write_once(int fd, const unsigned char *buf) {
     unsigned long long lapsed0 = dcounts().lapsed;
     ssize_t r = pwrite(fd, buf, MIB, 0);
     if (r == (ssize_t)MIB) return 0;
-    return r >= 0 && dcounts().lapsed > lapsed0 ? 1 : -1;
+    int e = errno;
+    unsigned long long lapsed = dcounts().lapsed - lapsed0;
+    /* What cut the call short, for the line of a mix (issue 1049: a short call with no word of it
+     * read as a mix with no lapse). */
+    printf("posix-data: a writer of the mix: a call of 1 MiB returned %ld (errno %d), lapsed calls %llu\n", (long)r, e,
+           lapsed);
+    return r >= 0 && lapsed > 0 ? 1 : -1;
 }
 
 static int mix_writer_end(int fd, unsigned lapses) {

@@ -173,6 +173,22 @@ jobs:
           cargo install --locked kani-verifier --version 0.68.0
           cargo kani setup
 
+      - name: Install cargo-fuzz and its nightly for the fuzz targets
+        if: matrix.group == 'nightly-stress'
+        run: |
+          rustup toolchain install nightly-2026-05-24 --profile minimal
+          cargo install --locked cargo-fuzz
+
+      - name: Guest event loop suites
+        if: matrix.group == 'nightly-boots'
+        run: |
+          rustup target add aarch64-unknown-linux-musl
+          cargo xtask event-suites
+
+      - name: BusyBox upstream tests under guest ash
+        if: matrix.group == 'nightly-boots'
+        run: cargo xtask busybox-tests
+
       - name: cargo xtask ci --group of the matrix
         run: cargo xtask ci --group "$GROUP" --jobs "$CI_JOBS"
 

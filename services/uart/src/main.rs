@@ -17,7 +17,7 @@
 //! the registers, which it reaches through rt::mmio alone [G34]. The
 //! program ends with a code of its own when its start fails; init
 //! restarts it. The loop runs under the budget init gives (150 us of each
-//! 10 ms, then level 32): while levels 33 to 59 are saturated the driver
+//! 10 ms at level 56, then level 32): while levels 33 to 55 are saturated the driver
 //! gets only that, so the receive FIFO of the PL011 can overflow and the
 //! kernel's log ring can overwrite records, which the next batch counts.
 
@@ -199,6 +199,14 @@ impl Regs {
         }
     }
 
+    /// Whether the transmit FIFO is full: a 16550 reads its status once for a FIFO of bytes.
+    fn tx_full(&self) -> bool {
+        match &self.view {
+            Some(view) => view.tx_full(),
+            None => self.read(FR) & FR_TXFF != 0,
+        }
+    }
+
     fn read(&self, reg: usize) -> u32 {
         match &self.view {
             Some(view) => view.read(reg),
@@ -235,6 +243,20 @@ fn main(_: u64) -> u64 {
         return NO_START_DATA;
     };
     let args = ServiceArgs::read(s.args()).ok();
+    #[cfg(feature = "mirror")]
+    {
+        use uart::mirror::Capture;
+        static mut CAPTURE: Capture = Capture::EMPTY;
+        // SAFETY: state() admitted only this driver thread. Init mapped the
+        // mirror before start, with this instance as the only writer.
+        let ptr = &raw mut CAPTURE;
+        let capture = unsafe { &mut *ptr };
+        capture.attach(
+            unsafe { trace::mirror::Page::mapped() },
+            args.as_ref().map_or(0, |a| a.instance),
+        );
+        state.output.mirror = Some(capture);
+    }
     let level = sys::thread_info(&s.thread).map_or(1, |info| info.base);
     let Ok(channel) = sys::channel_create(CHANNEL_PRIORITY) else {
         return NOT_REGISTERED;
@@ -374,7 +396,9 @@ fn main(_: u64) -> u64 {
     // READ, 7 READ_START, 8 READ_TAKE, 9 READ_CANCEL, 10 CLONE, 11 WRITE_SOME, 12 ROOM, 13
     // DRAIN_START, 14 DRAIN_TAKE, 15 DRAIN_RELEASE, 19 DRAIN_STATE, 20 INPUT_FLUSH, 21
     // OUTPUT_FLUSH).
-    #[cfg(feature = "steps")]
+    #[cfg(feature = "mirror-measure")]
+    rt::service::quiet_steps();
+    #[cfg(all(feature = "steps", not(feature = "mirror-measure")))]
     {
         rt::service::report_steps(18);
         rt::service::table_steps();
@@ -536,6 +560,12 @@ impl Uart {
             len: 0,
         };
         let _ = line.write_fmt(args);
+        #[cfg(feature = "mirror")]
+        let _ = self
+            .state
+            .output
+            .put_log_at(&line.bytes[..line.len], time::now_relaxed());
+        #[cfg(not(feature = "mirror"))]
         let _ = self.state.output.put_log(&line.bytes[..line.len]);
         self.kick();
     }
@@ -550,7 +580,7 @@ impl Uart {
         self.refresh_drain();
         let regs = &self.regs;
         let output = &mut self.state.output;
-        let tx_full = || regs.read(FR) & FR_TXFF != 0;
+        let tx_full = || regs.tx_full();
         let started = self
             .irqs
             .start(output, tx_full, |b| regs.write(DR, u32::from(b)))
@@ -624,7 +654,7 @@ impl Uart {
         let limit = self.irqs.transmit_limit(mis);
         irq::transmit(
             limit,
-            || regs.read(FR) & FR_TXFF != 0,
+            || regs.tx_full(),
             |b| regs.write(DR, u32::from(b)),
             output,
         );
@@ -692,6 +722,18 @@ impl Uart {
             self.left = batch.left;
             self.peak.batch(batch);
             records_taken += (batch.count as usize).min(LOG_BATCH);
+            #[cfg(feature = "mirror")]
+            uart::mirror::timed_text(records, batch, lines, |bytes, ticks| {
+                let _ = output.put_log_at(
+                    bytes,
+                    if ticks == 0 {
+                        time::now_relaxed()
+                    } else {
+                        ticks
+                    },
+                );
+            });
+            #[cfg(not(feature = "mirror"))]
             uart::log::text(records, batch, lines, |bytes| {
                 // A batch fits: take_more asked for the room of its worst.
                 let _ = output.put_log(bytes);
@@ -929,6 +971,18 @@ impl Uart {
             Ok(request) => request.bytes,
             Err(status) => return Answer::Status(status),
         };
+        #[cfg(feature = "mirror-measure")]
+        if bytes == b"mirror maximum\n" {
+            let maximum = |k| rt::service::step_maximum(k).map_or(0, |v| v.0);
+            // Include notices, the driver's own steps and departed sessions.
+            let worst = (0..=66).map(maximum).max().unwrap_or(0);
+            let overruns = self.probe_overruns().unwrap_or(u64::MAX);
+            self.say(format_args!(
+                "uart maximum {worst} write {} log {} overruns {overruns}\n",
+                maximum(1),
+                maximum(64)
+            ));
+        }
         let label = r.label();
         let Some(pending) = r.defer() else {
             return Answer::Deferred;

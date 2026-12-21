@@ -31,7 +31,7 @@ pub const SERVICE_PERIOD_NS: u64 = 5 * MS;
 pub const POSIX_CEILING: u8 = 31;
 /// The highest level of the worker thread of init: one under the switch of the network service,
 /// which no job of init may hold back. A job for a record with a higher ceiling (the network
-/// service's 58, the console's 60) is done at this level.
+/// service's 58) is done at this level.
 pub const WORKER_MAX: u8 = 57;
 /// The level of the worker thread of init with no job.
 pub const WORKER_IDLE: u8 = 1;
@@ -176,8 +176,8 @@ pub const INIT_WORKER: Row = row(
 /// The console driver (the PL011, or the 16550 of EC2).
 pub const UART: Row = row(
     "uart",
-    60,
-    60,
+    56,
+    56,
     0,
     budget(0, 150, T10, SERVICE_LOW),
     How::Fixed,

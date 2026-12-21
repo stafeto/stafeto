@@ -16,10 +16,10 @@
 pub mod input;
 pub mod irq;
 pub mod log;
+#[cfg(feature = "mirror")]
+pub mod mirror;
 pub mod output;
 pub mod probe;
-#[cfg(feature = "log-reader")]
-pub mod reader;
 pub mod regs;
 pub mod view16550;
 pub mod writes;

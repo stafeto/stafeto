@@ -106,6 +106,9 @@ pc-capture = ["cost"]
 # CPU time (no `cost`), which would print in the middle of a phase.
 wake-latency = []
 timeline = ["dep:trace"]
+uart-mirror = ["dep:trace"]
+mirror-probe = ["uart-mirror"]
+break-mirror-write = ["mirror-probe"]
 table-aws-qemu = []
 table-rtbench-vz = []
 table-rtbench-posix = []
@@ -172,6 +175,7 @@ table-os-test-data = []
 table-os-test-layer = []
 table-busybox = []
 table-busybox-dialog = []
+busybox-tests = ["table-busybox-dialog"]
 # The dialog of the shell with the data volume (xtask vi-dialog).
 table-busybox-dialog-data = []
 # The games image: the dialog with the quota of Doom (xtask doom-headless).
@@ -195,6 +199,8 @@ table-tty-vz = []
 table-tty-steps = []
 # The probe of whole lines on the console (xtask console-lines).
 table-console-lines = []
+# The probe of the console driver's watchdog under a spinner and a flood (xtask console-flood).
+table-console-flood = []
 # The probe of the sampler of the program counter (xtask pc-profile).
 table-pc-probe = []
 # The probe of the time budgets of the RAM, pipe and terminal services (xtask service-budget).
@@ -220,6 +226,7 @@ table-focus-top = []
 # The network service in the image of the shell, and the image of its probe
 # (xtask net-probe).
 table-net = []
+event-suites = ["table-net"]
 # With table-net or table-net-probe: the network service on QEMU's machine
 # with an ITS, a virtio-net-pci with a vector of MSI-X a queue (table/net.rs,
 # NETD_ITS; xtask's machine ITS).
