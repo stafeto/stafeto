@@ -1571,6 +1571,7 @@ impl Init {
         // An empty giver has room for the three and the resources
         // (rt::startup::NAMES_MAX); the checks of the table keep the names
         // apart.
+        crate::relay::give(record, &process, &mut giver)?;
         let _ = giver.give("process", process.erase());
         let _ = giver.give("thread", thread);
         let _ = giver.give(table::PROCESS_SERVICE, session.erase());

@@ -21,7 +21,7 @@ use proto_wire::Name;
 
 /// The records of a table at most: the checks, LIST and the queue of the
 /// worker stay short.
-pub const MAX_RECORDS: usize = 16;
+pub const MAX_RECORDS: usize = 18;
 /// The highest ceiling of a record: init's worker thread works one level
 /// above the ceiling of the service it works for, at most at 62, under
 /// init's 63 (spec 8).
@@ -57,7 +57,7 @@ pub fn gives_msi(r: &Record) -> bool {
 
 /// The names init gives in start data besides the DMA objects (worker.rs):
 /// no window, binding or DMA object takes one.
-pub const START_DATA_NAMES: [&str; 8] = [
+pub const START_DATA_NAMES: [&str; 9] = [
     MSI,
     "console",
     "log",
@@ -66,6 +66,7 @@ pub const START_DATA_NAMES: [&str; 8] = [
     BOOT_IMAGE,
     IDENTITY_SESSION,
     SEED,
+    proto_init::relay::CHANNEL,
 ];
 /// The name of the page of the boot seed (abi::INIT_SEED) in the start
 /// data of the entropy service: a copy with MAP_READ, MAP_WRITE and
@@ -580,6 +581,13 @@ impl Budget {
             t_ns: budget.t_ns,
             low: budget.low,
         }
+    }
+
+    /// Whether the budget takes a share of its CPU from the levels below it: a thread whose
+    /// `low` is its own level (`cwrelay`) keeps its level when the budget is spent, so the budget
+    /// only accounts and the share check leaves it out.
+    pub const fn takes_share(&self, priority: u8) -> bool {
+        self.low < priority
     }
 
     /// The share of its CPU the budget takes, in parts per million, rounded up.
@@ -1344,7 +1352,9 @@ fn check_budgets(table: &[Record]) -> Result<(), TableError<'static>> {
                     name: b.name,
                 });
             }
-            ppm[usize::from(b.cpu)] += b.share_ppm();
+            if b.takes_share(r.priority) {
+                ppm[usize::from(b.cpu)] += b.share_ppm();
+            }
         }
     }
     for (cpu, &sum) in ppm.iter().enumerate() {
@@ -1457,6 +1467,14 @@ pub fn start_data_names(r: &Record) -> usize {
         + r.budgets.len()
         + posix
         + 2 * usize::from(timeline_objects(r))
+        + usize::from(gives_relay(r))
+}
+
+/// Whether init gives `r` an end of the hand-off of span batches (`proto_init::relay`): the
+/// records `traced` and `cwrelay` of a table that has both.
+pub fn gives_relay(r: &Record) -> bool {
+    let has = |name| table().iter().any(|t| t.name == name);
+    matches!(r.name, "traced" | "cwrelay") && has("traced") && has("cwrelay")
 }
 
 /// Keep timeline rights separate from the log and scheduling policy.
@@ -1873,6 +1891,7 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-net") as usize
     + cfg!(feature = "table-net-probe") as usize
     + cfg!(feature = "table-net-traced") as usize
+    + cfg!(feature = "table-net-relay") as usize
     + cfg!(feature = "table-nginx-cache") as usize
     + cfg!(feature = "table-pci-walk-vz") as usize
     + cfg!(feature = "table-pci-walk-qemu") as usize
@@ -2028,6 +2047,7 @@ const _: () = assert!(
     feature = "table-net",
     feature = "table-net-probe",
     feature = "table-net-traced",
+    feature = "table-net-relay",
     feature = "table-nginx-cache",
     feature = "table-pci-walk-vz",
     feature = "table-pci-walk-qemu",
@@ -2255,6 +2275,8 @@ pub const TABLE: &[Record] = net::NET_TABLE;
 pub const TABLE: &[Record] = net::NET_PROBE_TABLE;
 #[cfg(feature = "table-net-traced")]
 pub const TABLE: &[Record] = net::NET_TRACED_TABLE;
+#[cfg(feature = "table-net-relay")]
+pub const TABLE: &[Record] = net::NET_RELAY_TABLE;
 #[cfg(feature = "table-nginx-cache")]
 pub const TABLE: &[Record] = net::NGINX_CACHE_TABLE;
 #[cfg(feature = "table-net-vz")]
@@ -2408,6 +2430,7 @@ pub const ALL_TABLES: &[&[Record]] = &[
     aws::QEMU_TABLE,
     net::NET_TABLE,
     net::NET_TRACED_TABLE,
+    net::NET_RELAY_TABLE,
     net::NET_TWO_TABLE,
     net::NET_VZ_TABLE,
     net::NET_VZ2_TABLE,
@@ -2583,7 +2606,13 @@ mod tests {
                     continue;
                 };
                 served += 1;
-                assert!(r.free > 0 && r.free < r.priority, "{}", r.name);
+                // A record at level 1 has no level below it: its `free` is the ceiling (0), and
+                // it runs at the floor whether or not it holds its budget (`cwrelay`).
+                assert!(
+                    (r.free > 0 && r.free < r.priority) || (r.priority == 1 && r.free == 0),
+                    "{}",
+                    r.name
+                );
                 for up in [0b0001u8, 0b0011, 0b0111, 0b1111] {
                     let (mask, _) = on_cpus(r.cpus, up);
                     let cpu = budget_cpu(r.log, mask, serve.cpu);
@@ -3155,10 +3184,11 @@ mod tests {
         assert!(check(&[service("sixteen-bytes!!!", 40, 40)]).is_ok());
         let names = [
             "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q",
+            "r", "s",
         ];
         let many = names.map(|n| service(n, 40, 40));
         assert!(check(&many[..MAX_RECORDS]).is_ok());
-        assert_eq!(refused(&many), "17 records, at most 16");
+        assert_eq!(refused(&many), "19 records, at most 18");
     }
 
     #[test]
@@ -5038,7 +5068,7 @@ mod tests {
         assert!(commands >= (30_440 + 4_096) * PAGE);
         assert_eq!(base::INIT_RESERVE_PAGES, 16_384);
         // The service of the network is the one of the network image, and the
-        // disk and package services close the table: 15 of 16 records.
+        // disk and package services close the table: 15 of 18 records.
         assert_eq!(base::BASE_TABLE[12].name, net::NETD.name);
         assert_eq!(base::BASE_TABLE.last().unwrap().name, "pkgd");
         assert_eq!(base::BASE_TABLE.len(), 15);

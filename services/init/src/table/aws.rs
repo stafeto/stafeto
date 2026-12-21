@@ -644,6 +644,7 @@ const TABLE_PLAIN: &[Record] = &[
     super::pkg::DATAFS_CLOCKED,
     super::pkg::DATAKEY,
     POWER,
+    super::net::CWRELAY,
 ];
 
 /// The table of the shell on EC2 with the layer service after the data file service.
@@ -668,6 +669,7 @@ pub const TABLE_LAYERED: &[Record] = &[
     super::pkg::LAYERD,
     super::pkg::DATAKEY,
     POWER,
+    super::net::CWRELAY,
 ];
 
 /// The closest image on QEMU to the table above (`cargo xtask net-try`): the services of the
@@ -696,6 +698,7 @@ const QEMU_TABLE_PLAIN: &[Record] = &[
     super::pkg::NVME_QEMU_DATA,
     super::pkg::DATAFS_CLOCKED,
     super::pkg::DATAKEY,
+    super::net::CWRELAY,
 ];
 
 /// The table above with the layer service after the data file service.
@@ -716,6 +719,7 @@ pub const QEMU_TABLE_LAYERED: &[Record] = &[
     super::pkg::DATAFS_CLOCKED,
     super::pkg::LAYERD,
     super::pkg::DATAKEY,
+    super::net::CWRELAY,
 ];
 
 /// The pages of RAM of a t4g.small: 2 GiB.
@@ -787,7 +791,8 @@ mod tests {
                 "datadisk",
                 "datafs",
                 "datakey",
-                "power"
+                "power",
+                "cwrelay"
             ]
         );
         // The posix record is the shell dialog's, with its larger quota; the
@@ -813,13 +818,13 @@ mod tests {
             assert!(!r.connects.contains(&"rng"));
             assert_eq!(
                 r.connects.contains(&"entropy"),
-                r.name == "busybox-probe" || r.name == "net",
+                r.name == "busybox-probe" || r.name == "net" || r.name == "cwrelay",
                 "{}",
                 r.name
             );
             assert_eq!(
                 r.connects.contains(&"net"),
-                r.name == "busybox-probe",
+                r.name == "busybox-probe" || r.name == "cwrelay",
                 "{}",
                 r.name
             );
@@ -1152,7 +1157,8 @@ mod tests {
                 "pkgd",
                 "datadisk",
                 "datafs",
-                "datakey"
+                "datakey",
+                "cwrelay"
             ]
         );
         let of =
@@ -1281,7 +1287,7 @@ mod tests {
         for table in [TABLE_PLAIN, QEMU_TABLE_PLAIN] {
             let on_zero: u64 = table
                 .iter()
-                .flat_map(|r| r.budgets.iter())
+                .flat_map(|r| r.budgets.iter().filter(|b| b.takes_share(r.priority)))
                 .filter(|b| b.cpu == 0)
                 .map(crate::table::Budget::share_ppm)
                 .sum();
@@ -1330,7 +1336,7 @@ mod tests {
             let on_zero = |table: &[Record]| -> u64 {
                 table
                     .iter()
-                    .flat_map(|r| r.budgets.iter())
+                    .flat_map(|r| r.budgets.iter().filter(|b| b.takes_share(r.priority)))
                     .filter(|b| b.cpu == 0)
                     .map(crate::table::Budget::share_ppm)
                     .sum::<u64>()
@@ -1360,7 +1366,7 @@ mod tests {
         assert_eq!(
             TABLE_LAYERED
                 .iter()
-                .flat_map(|r| r.budgets.iter())
+                .flat_map(|r| r.budgets.iter().filter(|b| b.takes_share(r.priority)))
                 .filter(|b| b.cpu == 0)
                 .map(crate::table::Budget::share_ppm)
                 .sum::<u64>()

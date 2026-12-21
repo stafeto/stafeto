@@ -74,9 +74,12 @@ static long request(struct relay *r, CURL **handle, const char *url,
     SET(WRITEDATA, r);
     SET(HTTPHEADER, headers);
 #ifdef RELAY_TEST
-    if (!append(&route, sign ? test_tls : test_metadata))
-        goto done;
-    SET(CONNECT_TO, route);
+    const char *to = sign ? test_tls : test_metadata;
+    if (*to) {
+        if (!append(&route, to))
+            goto done;
+        SET(CONNECT_TO, route);
+    }
 #endif
     if (sign) {
         SET(PROTOCOLS_STR, "https");
@@ -301,9 +304,20 @@ enum outcome deliver(struct relay *r, enum signal_kind kind, const void *data, s
                 (kind == LOGS && strstr(r->body, "rejectedLogEventsInfo")))
                 r->partial++;
             r->sent++;
+            r->failed = 0;
             return SENT;
         }
-        if (!code || code == 429 || code == 500 || code == 502 || code == 503 || code == 504)
+        if (!code) {
+            /* A dead endpoint: three failures to talk to it in a row open the circuit. */
+            if (++r->failed >= 3) {
+                r->failed = 0;
+                r->circuit = now + 30;
+                r->circuits++;
+            }
+            return RETRY;
+        }
+        r->failed = 0;
+        if (code == 429 || code == 500 || code == 502 || code == 503 || code == 504)
             return RETRY;
         r->refused++;
         return REFUSED;

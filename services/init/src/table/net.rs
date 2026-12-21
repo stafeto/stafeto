@@ -784,7 +784,58 @@ pub const TRACED: Record = Record {
     ..NET_LAUNCHER
 };
 
+/// The CloudWatch reporter (#1012, services/cwrelay): a POSIX program that init starts at each
+/// boot and that ends at once unless the user data of the instance carries the opt-in block
+/// (`#stafeto-cloudwatch`) and the instance has a role. It is the lowest thing the system runs:
+/// level 1 under a provisional budget of 20 ms of each second whose `low` is 1 as well (it
+/// accounts and never demotes), and 8 MiB of memory (decision 0091). It has a session with the
+/// network service for its HTTPS requests and the pipe service for the resolver of libcurl. It
+/// has no kernel counters and no page of any other program but the buffer `traced` hands its span
+/// batches in (init maps it read-only, `worker::relay_receiver`).
+pub const CWRELAY: Record = Record {
+    name: "cwrelay",
+    program: "cwrelay",
+    args: b"cwrelay\0",
+    connects: &[
+        "ramfs",
+        "tty",
+        "pipe",
+        "clock",
+        "posix",
+        "entropy",
+        NET_SERVICE,
+    ],
+    quota: 2048 * PAGE,
+    priority: levels::CWRELAY.level,
+    ceiling: levels::CWRELAY.ceiling,
+    console: true,
+    trace: false,
+    budgets: &[Budget::of("serve", levels::CWRELAY.budget())],
+    free: 0,
+    cpus: 0b0001,
+    root: false,
+    restart: Restart::Never,
+    waits: &[],
+    ..NET_LAUNCHER
+};
+
 const _: () = assert!(NET_TABLE.len() == 10);
+
+/// The image of the shell with the network service and the CloudWatch reporter after the
+/// launcher's records (`cargo xtask cwrelay-guest`): the table of `NET_TABLE` and `CWRELAY`.
+pub const NET_RELAY_TABLE: &[Record] = &[
+    NET_TABLE[0],
+    NET_TABLE[1],
+    NET_TABLE[2],
+    NET_TABLE[3],
+    NET_TABLE[4],
+    NET_TABLE[5],
+    NET_TABLE[6],
+    NET_TABLE[7],
+    NET_TABLE[8],
+    NET_TABLE[9],
+    CWRELAY,
+];
 
 /// The image of the shell with the network service and the live exporter after the launcher's
 /// records (`cargo xtask otel-live`): the table of `NET_TABLE` and `TRACED`.

@@ -1343,6 +1343,70 @@ pub fn heartbeat_counter(reply: &[u8]) -> Option<u64> {
     (status == 0).then(|| u64::from_le_bytes(counter.try_into().expect("8 bytes")))
 }
 
+/// The hand-off of span batches from `traced` to `cwrelay` (decision 2026-12-20, part 4): a
+/// channel and one buffer that init gives both records. The buffer is mapped at `BUFFER_AT`
+/// for writing in `traced` and read-only in `cwrelay`. `traced` puts one batch of at most
+/// `BATCH_MAX` bytes into it and calls the channel with `Request`; `cwrelay` sends the batch
+/// upstream and answers with `Reply` carrying the same number. `traced` puts no second batch in
+/// before the answer. The channel closes when `cwrelay` ends.
+pub mod relay {
+    /// The name of the channel in the start data of both records: the end with RECEIVE for
+    /// `cwrelay`, the end with SEND for `traced`.
+    pub const CHANNEL: &str = "relay";
+    /// Where the buffer is mapped in both programs.
+    pub const BUFFER_AT: usize = 0x14_0001_0000;
+    /// The size of the buffer, and the longest batch.
+    pub const BATCH_MAX: usize = 64 * 1024;
+    /// The bytes of a request (the number and the length of the batch) and of a reply (the number
+    /// and the outcome), each word low byte first.
+    pub const MESSAGE_LEN: usize = 8;
+    /// The batch went up and was accepted.
+    pub const SENT: u32 = 0;
+    /// The service refused the batch for good, or no role can send it: drop it.
+    pub const REFUSED: u32 = 1;
+    /// The batch may go again later.
+    pub const RETRY: u32 = 2;
+
+    /// The bytes of a request for the batch `number` of `len` bytes.
+    pub const fn request(number: u32, len: u32) -> [u8; MESSAGE_LEN] {
+        let (n, l) = (number.to_le_bytes(), len.to_le_bytes());
+        [n[0], n[1], n[2], n[3], l[0], l[1], l[2], l[3]]
+    }
+
+    /// The bytes of a reply for the batch `number` with `outcome`: the same layout.
+    pub const fn reply(number: u32, outcome: u32) -> [u8; MESSAGE_LEN] {
+        request(number, outcome)
+    }
+
+    /// The two words of a request or a reply, or `None` for a message of another length.
+    pub fn words(bytes: &[u8]) -> Option<(u32, u32)> {
+        let b: [u8; MESSAGE_LEN] = bytes.try_into().ok()?;
+        Some((
+            u32::from_le_bytes([b[0], b[1], b[2], b[3]]),
+            u32::from_le_bytes([b[4], b[5], b[6], b[7]]),
+        ))
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn a_request_and_a_reply_read_back_and_other_lengths_are_none() {
+            assert_eq!(words(&request(7, 65_536)), Some((7, 65_536)));
+            assert_eq!(words(&reply(7, RETRY)), Some((7, 2)));
+            assert_eq!(words(&[0; 7]), None);
+            assert_eq!(words(&[0; 9]), None);
+        }
+
+        #[test]
+        fn the_buffer_ends_before_the_live_page_of_the_ring_reader_starts_again() {
+            // The live page (lib/trace) is at 0x14_0000_0000, one page long.
+            assert!(BUFFER_AT >= 0x14_0000_0000 + 4096);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #[test]

@@ -32,6 +32,7 @@ struct relay {
     char body[BODY_MAX + 1];
     size_t used;
     uint64_t refreshes, circuits, sent, refused, partial, retries, dropped;
+    unsigned failed;
     long retry_after;
     CURLcode transport_error;
 };
@@ -59,6 +60,11 @@ struct logs {
     time_t due, deadline;
     char batch[OTLP_MAX];
 };
+
+/* The OTLP body of the relay's own counters as gauges (ExportMetricsServiceRequest), at most
+ * `cap` bytes; 0 when it does not fit. `queued` is the lines waiting, `rss_kb` the memory. */
+size_t encode_metrics(uint8_t *out, size_t cap, const struct relay *, uint64_t queued,
+                      uint64_t rss_kb, uint64_t now_ns);
 
 void enqueue(struct relay *, struct logs *, uint64_t, const char *, size_t);
 void flush_logs(struct relay *, struct logs *, time_t, unsigned jitter);

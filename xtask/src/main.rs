@@ -241,6 +241,12 @@ const SHELL_STACK_SIZE: u32 = 16 * 1024;
 /// The terminal service's stack: its state lies in its `.bss`, and a
 /// request copies up to 1 KiB.
 const TTY_STACK_SIZE: u32 = 32 * 1024;
+/// The stack of `cwrelay`: the TLS handshake of OpenSSL and the request of libcurl keep frames of
+/// tens of KiB, and the 8 MiB of the record's quota hold the stack, the image and the heap.
+const CWRELAY_STACK_SIZE: u32 = 256 * 1024;
+/// The CloudWatch reporter (services/cwrelay) in the images with the network service of EC2: the
+/// record of init's table that starts it, off until the user data opts in.
+const CWRELAY_PROGRAM: ImageProgram = ("cwrelay", "cwrelay", CWRELAY_STACK_SIZE, &[]);
 /// A program of a boot image: its file's name in the image, the package
 /// that builds it for EL0, the size of its stack and the features of the
 /// package it builds with.
@@ -1411,6 +1417,7 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
             programs.push(("layer-names", "layer-names", POSIX_STACK_SIZE, &[]));
         }
         programs.push(("datakey", "datakey", 128 * 1024, &[]));
+        programs.push(CWRELAY_PROGRAM);
         // The service of the power button (init's record `power`): the PL061 pin the EC2
         // button is wired to asks init to stop the system.
         // The image of the profile has the capture of the sampler in its place.

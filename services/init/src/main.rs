@@ -16,6 +16,7 @@
 #![no_std]
 #![no_main]
 
+mod relay;
 mod serve;
 mod worker;
 

@@ -145,6 +145,7 @@ pub const WORKER_LOW: u8 = 30;
 const T5: u64 = 5_000;
 const T10: u64 = 10_000;
 const T1: u64 = 1_000;
+const T1S: u64 = 1_000_000;
 
 const RAMFS_T: &str = "services/init/src/table/ramfs.rs";
 const PKG_T: &str = "services/init/src/table/pkg.rs";
@@ -519,6 +520,23 @@ pub const TRACED: Row = row(
     How::Fixed,
     "services/init/src/table/net.rs",
 );
+/// The CloudWatch reporter (#1012, services/cwrelay), a POSIX program that init starts at each boot
+/// and that ends at once unless the user data opts in: level 1, the lowest a thread has, under a
+/// provisional budget of 20 ms of each second on CPU 0 whose `low` is 1 as well, so the budget only
+/// accounts (decision 0091): nothing it does can delay a thread above it, and a batch of spans
+/// from `traced` lends it the level of the sender (at most the ceiling). The ceiling is one above
+/// the level: the layer's lock holders of the process sit above its main thread. The budget and
+/// the 8 MiB of its memory quota stand until the handshake CPU and the peak memory are measured on
+/// AWS.
+pub const CWRELAY: Row = row(
+    "cwrelay",
+    1,
+    2,
+    0,
+    budget(0, 20_000, T1S, 1),
+    How::Fixed,
+    "services/init/src/table/aws.rs",
+);
 /// The package service.
 pub const PKGD: Row = row("pkgd", 32, 32, 0, None, How::Fixed, PKG_T);
 /// The worker thread of the package service.
@@ -629,6 +647,7 @@ pub const TABLE: &[Row] = &[
     LAYERD_CHANGES,
     LAYERD_REGISTRAR,
     TRACED,
+    CWRELAY,
     PKGD,
     PKGD_WORKER,
     INPUT,

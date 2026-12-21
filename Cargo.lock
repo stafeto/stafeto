@@ -192,6 +192,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "cwrelay"
+version = "0.1.0"
+dependencies = [
+ "posix-abi",
+ "posix-crt",
+ "proto-init",
+ "rt",
+]
+
+[[package]]
 name = "cxx-probe"
 version = "0.1.0"
 dependencies = [
