@@ -33,6 +33,9 @@ pub const TABLE: &[Record] = &[
         handle_limit: 64,
         cpus: super::ALL_CPUS,
         log: false,
+        ceiling: super::aws::WAKE_HIGH,
+        // It calls the console only from 30 (the records go out from there).
+        calls_at: 30,
         ..PROBE
     },
 ];

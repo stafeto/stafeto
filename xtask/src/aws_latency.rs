@@ -16,7 +16,7 @@
 //! (`wake_latency::Rec`), so the group has no port open to the Mac.
 
 use super::*;
-use crate::wake_latency::{Rec, table};
+use crate::wake_latency::{Rec, STAFETO_PHASES, late_at, table};
 
 const LATENCY_LIFETIME_HOURS: u64 = 2;
 const WAIT_SECS: u64 = 60 * 60;
@@ -279,14 +279,42 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         all.extend(ubu);
         all.extend(deb);
         let mut rows: Vec<(String, Rec)> = Vec::new();
-        for label in ["stafeto", "ubuntu-stock", "debian-stock", "debian-rt"] {
+        let mut wanted: Vec<(String, String)> = STAFETO_PHASES
+            .iter()
+            .map(|(ph, _)| ("stafeto".to_string(), ph.to_string()))
+            .collect();
+        for label in ["ubuntu-stock", "debian-stock", "debian-rt"] {
             for ph in ["idle", "hostile"] {
-                if let Some(b) = all.get(&format!("{label}-{ph}.txt")) {
-                    match Rec::parse(&String::from_utf8_lossy(b)) {
-                        Ok(r) => rows.push((label.to_string(), r)),
-                        Err(e) => eprintln!("latency: {label}-{ph}.txt: {e}"),
+                wanted.push((label.to_string(), ph.to_string()));
+            }
+        }
+        for (label, ph) in &wanted {
+            if let Some(b) = all.get(&format!("{label}-{ph}.txt")) {
+                match Rec::parse(&String::from_utf8_lossy(b)) {
+                    Ok(r) => {
+                        let level = r.kv.get("level").map_or(String::new(), |l| format!(" {l}"));
+                        rows.push((format!("{label}{level}"), r));
                     }
+                    Err(e) => eprintln!("latency: {label}-{ph}.txt: {e}"),
                 }
+            }
+        }
+        let mut late = String::new();
+        for (ph, _) in STAFETO_PHASES {
+            if let Some(b) = all.get(&format!("stafeto-{ph}.txt")) {
+                let at = late_at(&String::from_utf8_lossy(b));
+                let list: Vec<String> = at
+                    .iter()
+                    .map(|(t, us)| format!("{t:.3} s {us} us"))
+                    .collect();
+                late.push_str(&format!(
+                    "- stafeto {ph}: {}\n",
+                    if list.is_empty() {
+                        "none".into()
+                    } else {
+                        list.join(", ")
+                    }
+                ));
             }
         }
         let md = format!(
@@ -297,13 +325,17 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
             image_label(&debian_ami),
             table(&rows)
         );
+        let md = format!(
+            "{md}\nstafeto wake-ups later than 50 us, by the time in the phase (the first 64 of each):\n\n{late}"
+        );
         std::fs::write(out.join("latency.md"), &md).map_err(|e| e.to_string())?;
         println!("{md}");
         println!("latency: the records and consoles are in {}", out.display());
-        if !finished || rows.len() != 8 {
+        if !finished || rows.len() != wanted.len() {
             return Err(format!(
-                "{} of 8 rows came back (finished: {finished}); see {}",
+                "{} of {} rows came back (finished: {finished}); see {}",
                 rows.len(),
+                wanted.len(),
                 out.display()
             ));
         }

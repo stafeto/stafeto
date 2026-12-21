@@ -177,6 +177,31 @@ pub fn check_record(r: &Rec, hostile: bool) -> Result<String, String> {
     ))
 }
 
+/// The phases of the stafeto program (`tests/wake-latency`, `PHASES`), with whether each runs
+/// the load: at level 30 the boot, the idle machine, the talker on the console and the load; at
+/// level 61 the last three again.
+pub const STAFETO_PHASES: [(&str, bool); 7] = [
+    ("boot", false),
+    ("idle", false),
+    ("console", false),
+    ("hostile", true),
+    ("high-idle", false),
+    ("high-console", false),
+    ("high-hostile", true),
+];
+
+/// The wake-ups later than `late_over_us` of a record, as (seconds in the phase, microseconds):
+/// the lines `late_at=<ms>.<us> <us>` of the stafeto program.
+pub fn late_at(text: &str) -> Vec<(f64, u64)> {
+    text.lines()
+        .filter_map(|l| l.trim().strip_prefix("late_at="))
+        .filter_map(|v| {
+            let (at, us) = v.split_once(' ')?;
+            Some((at.parse::<f64>().ok()? / 1000.0, us.trim().parse().ok()?))
+        })
+        .collect()
+}
+
 const PROGRAMS: [ImageProgram; 3] = [
     (
         "init",
@@ -226,11 +251,16 @@ pub fn check(args: &[String]) -> Result<(), String> {
     waited?;
     let mut records = crate::aws::records(&text);
     let mut verdicts = Vec::new();
-    for (name, hostile) in [("wake-idle.txt", false), ("wake-hostile.txt", true)] {
+    for (phase, hostile) in STAFETO_PHASES {
+        let name = format!("wake-{phase}.txt");
+        let name = name.as_str();
         let bytes = records.remove(name).ok_or_else(|| {
             format!("no record {name} came on the console (or its gzip check failed)")
         })?;
         let rec = Rec::parse(&String::from_utf8_lossy(&bytes))?;
+        if phase.ends_with("console") && rec.num("talk_lines").unwrap_or(0) == 0 {
+            return Err(format!("{name}: the talker wrote no line"));
+        }
         verdicts.push(format!(
             "{name}: {}",
             check_record(&rec, hostile).map_err(|e| format!("{name}: {e}"))?
@@ -268,6 +298,19 @@ mod tests {
         assert!(check_record(&Rec::parse(&failed).unwrap(), true).is_err());
         let idle = FIXTURE.replace("hog_rounds=5", "hog_rounds=0");
         assert!(check_record(&Rec::parse(&idle).unwrap(), true).is_err());
+    }
+
+    #[test]
+    fn the_late_lines_parse_into_seconds_and_microseconds() {
+        let text = FIXTURE.replace(
+            "worst_ns=42500\n",
+            "worst_ns=42500\nlate_over_us=50\nlate_n=2\nlate_at=1500.250 61\nlate_at=20001.000 380\n",
+        );
+        let r = Rec::parse(&text).unwrap();
+        assert_eq!(r.num("late_n"), Some(2));
+        assert!(check_record(&r, true).is_ok());
+        assert_eq!(late_at(&text), vec![(1.50025, 61), (20.001, 380)]);
+        assert!(late_at(FIXTURE).is_empty());
     }
 
     #[test]

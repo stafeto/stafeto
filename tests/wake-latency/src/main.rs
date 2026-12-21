@@ -2,16 +2,27 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! The wake-up latency of a periodic thread under a hostile load (stafeto#997), the stafeto side
-//! of `cargo xtask aws bench --latency`. The measuring thread runs at level 30, sleeps to
-//! absolute deadlines 1 ms apart on a timer of its own channel, and records how late each
-//! wake-up came, in a histogram of 1 us buckets (10 us buckets above 1 ms, and a count above
-//! 10 ms) together with the minimum, the maximum, the sum and the worst eight. It runs two
-//! phases: idle, and under the load, which is one hog (a spinning thread) and one churn thread
-//! (processes of the most threads, killed, and large memory objects, the load of rtbench 2) on
-//! every CPU of the machine, all at level 5. Each phase ends with a record `wake-<phase>.txt`
-//! between `STAFETO-BEGIN` and `STAFETO-END` (gzip and base64, the framing `cargo xtask aws
-//! bench` reads); after the last phase the records go out again twice, 30 s apart, because the
-//! console of an instance keeps its last 64 KiB. The line `wake done` ends the run.
+//! of `cargo xtask aws bench --latency`. The measuring thread sleeps to absolute deadlines 1 ms
+//! apart on a timer of its own channel, and records how late each wake-up came, in a histogram
+//! of 1 us buckets (10 us buckets above 1 ms, and a count above 10 ms) together with the
+//! minimum, the maximum, the sum, the worst eight, and the time in the phase of the first
+//! wake-ups later than 50 us.
+//!
+//! The phases (`PHASES`) run at two levels. Level 30 is the highest level of a program the
+//! tables of init allow and stands below every service (`lib/levels`: the console's driver at
+//! 60, the network service at 48 and 58, the disk and file services at 33 to 39); level 61 is
+//! the highest ceiling a record of init may have, above all of them, the place of SCHED_FIFO 80
+//! on Linux, which only a few kernel threads outrank. `boot` starts as soon as init starts the program, while the
+//! services still come up (the idle phase of the first sessions); `idle` follows the boot by a
+//! minute; `console` runs a talker thread at level 5 that writes a line to the console every
+//! 100 ms, so the console's driver works during the phase; `hostile` runs the load, which is
+//! one hog (a spinning thread) and one churn thread (processes of the most threads, killed, and
+//! large memory objects, the load of rtbench 2) on every CPU of the machine, all at level 5. Each
+//! phase ends with a record `wake-<phase>.txt` between `STAFETO-BEGIN` and `STAFETO-END` (gzip
+//! and base64, the framing `cargo xtask aws bench` reads), and a pause lets the console's driver
+//! write it out before the next phase begins; after the last phase the records go out again
+//! twice, 30 s apart, because the console of an instance keeps its last 64 KiB. The line `wake
+//! done` ends the run.
 //!
 //! A deadline missed by whole periods is counted (`missed`) and the next deadline is the first
 //! one after now, the rule of cyclictest without `-i` drift. The feature `check` shortens the
@@ -32,16 +43,62 @@ rt::entry!(main);
 
 const PAGE: u64 = 4096;
 const PERIOD_NS: u64 = 1_000_000;
-/// The level of the measuring thread and the level of the load.
-const MEASURE_LEVEL: u8 = if cfg!(feature = "break-low-measure") {
-    3
-} else {
-    30
-};
+/// The levels of the measuring thread: the highest of a program, below the services, and the
+/// highest ceiling of a record, above them (the ceiling of the record, `aws::WAKE_LATENCY`). The break
+/// puts both under the load.
+const BREAK: bool = cfg!(feature = "break-low-measure");
+const LOW: u8 = if BREAK { 3 } else { 30 };
+const HIGH: u8 = if BREAK { 3 } else { 61 };
 const LOAD_LEVEL: u8 = 5;
 /// The seconds of the phases.
 const IDLE_SECS: u64 = if cfg!(feature = "check") { 1 } else { 60 };
 const LOAD_SECS: u64 = if cfg!(feature = "check") { 2 } else { 300 };
+/// The pause after the record of a phase, for the console's driver to write it out.
+const GAP_NS: u64 = if cfg!(feature = "check") {
+    100_000_000
+} else {
+    10_000_000_000
+};
+/// The period of the talker's lines in the phases `console`.
+const TALK_NS: u64 = 100_000_000;
+/// A wake-up later than this has its time in the phase recorded, the first LATE of them.
+const LATE_NS: u64 = 50_000;
+const LATE: usize = 64;
+
+/// What a phase does: its name, its seconds, the load, the talker, the level.
+struct Spec {
+    name: &'static str,
+    secs: u64,
+    load: bool,
+    talk: bool,
+    level: u8,
+}
+
+const fn spec(name: &'static str, secs: u64, load: bool, talk: bool, level: u8) -> Spec {
+    Spec {
+        name,
+        secs,
+        load,
+        talk,
+        level,
+    }
+}
+
+const PHASES: [Spec; 7] = [
+    spec("boot", IDLE_SECS, false, false, LOW),
+    spec("idle", IDLE_SECS, false, false, LOW),
+    spec("console", IDLE_SECS, false, true, LOW),
+    spec("hostile", LOAD_SECS, true, false, LOW),
+    spec("high-idle", IDLE_SECS, false, false, HIGH),
+    spec("high-console", IDLE_SECS, false, true, HIGH),
+    spec("high-hostile", LOAD_SECS, true, false, HIGH),
+];
+/// The seconds between the boot phase and the idle phase.
+const SETTLE_NS: u64 = if cfg!(feature = "check") {
+    100_000_000
+} else {
+    60_000_000_000
+};
 /// Most CPUs the load covers.
 const CPUS_MAX: usize = 4;
 /// The quota of a child of the churn and its large object.
@@ -61,10 +118,14 @@ const COPY_GAP_NS: u64 = 30_000_000_000;
 const TEXT_MAX: usize = 48 * 1024;
 
 static RUN: AtomicBool = AtomicBool::new(false);
+static TALK: AtomicBool = AtomicBool::new(false);
+static TALKED: AtomicU64 = AtomicU64::new(0);
 static HOGS: [AtomicU64; CPUS_MAX] = [const { AtomicU64::new(0) }; CPUS_MAX];
 static CHURN: [AtomicU64; CPUS_MAX] = [const { AtomicU64::new(0) }; CPUS_MAX];
 static CHURN_FAILED: AtomicU64 = AtomicU64::new(0);
-static STACKS: [Stack<16384>; 2 * CPUS_MAX] = [const { Stack::new() }; 2 * CPUS_MAX];
+static STACKS: [Stack<16384>; 2 * CPUS_MAX + 1] = [const { Stack::new() }; 2 * CPUS_MAX + 1];
+/// The slot of the talker: after the hogs and the churn threads.
+const TALKER: usize = 2 * CPUS_MAX;
 
 struct Shared<T>(UnsafeCell<T>);
 // SAFETY: the measuring thread is the only one that touches the memory.
@@ -73,14 +134,14 @@ unsafe impl<T> Sync for Shared<T> {}
 struct Work {
     fine: [u32; FINE],
     coarse: [u32; COARSE],
-    text: [[u8; TEXT_MAX]; 2],
+    text: [[u8; TEXT_MAX]; PHASES.len()],
     zipped: [u8; pcfold::gzip_len(TEXT_MAX)],
 }
 
 static WORK: Shared<Work> = Shared(UnsafeCell::new(Work {
     fine: [0; FINE],
     coarse: [0; COARSE],
-    text: [[0; TEXT_MAX]; 2],
+    text: [[0; TEXT_MAX]; PHASES.len()],
     zipped: [0; pcfold::gzip_len(TEXT_MAX)],
 }));
 
@@ -126,6 +187,22 @@ extern "C" fn hog(arg: u64) -> ! {
             HOGS[slot].fetch_add(1, Ordering::Relaxed);
             // The hog and the churn thread of a CPU have one level: the yield lets the other run.
             let _ = sys::yield_now();
+        }
+    }
+}
+
+/// The talker: while TALK holds, a line on the console every TALK_NS, from level 5, so that the
+/// console's driver works during the phase.
+extern "C" fn talker(arg: u64) -> ! {
+    let (channel, _) = parts(arg);
+    let pace = sys::channel_create(LOAD_LEVEL).expect("talker channel");
+    let timer = sys::timer_create(&pace, LOAD_LEVEL).expect("talker timer");
+    loop {
+        let _ = sys::receive(&channel);
+        while TALK.load(Ordering::Acquire) {
+            let n = TALKED.fetch_add(1, Ordering::Relaxed);
+            println!("wake talk {n:08} abcdefghijklmnopqrstuvwxyz0123456789ABCDEFGHIJKLMN");
+            sleep(&pace, &timer, TALK_NS);
         }
     }
 }
@@ -176,7 +253,7 @@ extern "C" fn churn(arg: u64) -> ! {
 /// number of CPUs and the channels that start a phase of them.
 fn start_load(
     process: &Handle<Process>,
-    gates: &mut [Option<Handle<Channel>>; 2 * CPUS_MAX],
+    gates: &mut [Option<Handle<Channel>>; 2 * CPUS_MAX + 1],
 ) -> usize {
     let mut cpus = 0;
     for cpu in 0..CPUS_MAX {
@@ -220,6 +297,28 @@ fn start_load(
         }
         cpus += 1;
     }
+    if let Ok(gate) = sys::channel_create(LOAD_LEVEL) {
+        // SAFETY: the talker has its own stack and message-buffer page, and never ends.
+        let made = unsafe {
+            sys::thread_create_on(
+                process,
+                talker,
+                STACKS[TALKER].top(),
+                gate.raw().0,
+                LOAD_LEVEL,
+                Policy::Fifo,
+                abi::INIT_MSGBUF as usize + (TALKER + 1) * PAGE as usize,
+                None,
+                1,
+            )
+        };
+        if let Ok(thread) = made {
+            if sys::thread_start(&thread).is_ok() {
+                gates[TALKER] = Some(gate);
+            }
+            core::mem::forget(thread);
+        }
+    }
     cpus
 }
 
@@ -231,14 +330,18 @@ struct Phase {
     max: u64,
     sum: u128,
     worst: [u64; WORST],
+    /// The wake-ups later than LATE_NS: their count, and the first LATE of them as the
+    /// microseconds since the phase began and the lateness in microseconds.
+    late_n: u64,
+    late: [(u64, u64); LATE],
 }
 
-/// One phase of `secs` seconds of periodic wake-ups.
-fn measure(work: &mut Work, secs: u64) -> Phase {
+/// One phase of `secs` seconds of periodic wake-ups at `level`.
+fn measure(work: &mut Work, secs: u64, level: u8) -> Phase {
     work.fine.fill(0);
     work.coarse.fill(0);
-    let channel = sys::channel_create(MEASURE_LEVEL).expect("measuring channel");
-    let timer = sys::timer_create(&channel, MEASURE_LEVEL).expect("measuring timer");
+    let channel = sys::channel_create(level).expect("measuring channel");
+    let timer = sys::timer_create(&channel, level).expect("measuring timer");
     let mut p = Phase {
         n: 0,
         missed: 0,
@@ -247,8 +350,11 @@ fn measure(work: &mut Work, secs: u64) -> Phase {
         max: 0,
         sum: 0,
         worst: [0; WORST],
+        late_n: 0,
+        late: [(0, 0); LATE],
     };
-    let end = now_ns() + secs * 1_000_000_000;
+    let begun = now_ns();
+    let end = begun + secs * 1_000_000_000;
     let mut deadline = now_ns() + PERIOD_NS;
     while deadline < end {
         sys::timer_set(&timer, deadline).expect("arm the timer");
@@ -274,6 +380,12 @@ fn measure(work: &mut Work, secs: u64) -> Phase {
             }
             p.worst[at] = late;
         }
+        if late > LATE_NS {
+            if (p.late_n as usize) < LATE {
+                p.late[p.late_n as usize] = ((deadline - begun) / 1000, us);
+            }
+            p.late_n += 1;
+        }
         p.missed += late / PERIOD_NS;
         deadline += (late / PERIOD_NS + 1) * PERIOD_NS;
     }
@@ -283,11 +395,13 @@ fn measure(work: &mut Work, secs: u64) -> Phase {
 fn write_record(
     work: &mut Work,
     at: usize,
-    name: &str,
+    s: &Spec,
     p: &Phase,
     cpus: usize,
     rounds: (u64, u64),
+    talked: u64,
 ) -> usize {
+    let name = s.name;
     let (fine, coarse) = (&work.fine, &work.coarse);
     let mut b = Buf {
         bytes: &mut work.text[at],
@@ -297,7 +411,7 @@ fn write_record(
     let _ = writeln!(b, "phase={name}");
     let _ = writeln!(b, "hz={}", time::frequency());
     let _ = writeln!(b, "period_us={}", PERIOD_NS / 1000);
-    let _ = writeln!(b, "level={MEASURE_LEVEL}");
+    let _ = writeln!(b, "level={}", s.level);
     let _ = writeln!(b, "load_level={LOAD_LEVEL}");
     let _ = writeln!(b, "cpus={cpus}");
     let _ = writeln!(b, "n={}", p.n);
@@ -309,8 +423,14 @@ fn write_record(
     let _ = writeln!(b, "hog_rounds={}", rounds.0);
     let _ = writeln!(b, "churn_rounds={}", rounds.1);
     let _ = writeln!(b, "churn_failed={}", CHURN_FAILED.load(Ordering::Relaxed));
+    let _ = writeln!(b, "talk_lines={talked}");
     for w in p.worst.iter().filter(|w| **w != 0) {
         let _ = writeln!(b, "worst_ns={w}");
+    }
+    let _ = writeln!(b, "late_over_us={}", LATE_NS / 1000);
+    let _ = writeln!(b, "late_n={}", p.late_n);
+    for (at_us, us) in p.late.iter().take(p.late_n as usize) {
+        let _ = writeln!(b, "late_at={}.{:03} {us}", at_us / 1000, at_us % 1000);
     }
     let _ = writeln!(b, "hist=1us<1ms,10us<10ms");
     for (us, c) in fine.iter().enumerate().filter(|(_, c)| **c != 0) {
@@ -362,60 +482,75 @@ fn main(_: u64) -> u64 {
         rt::console::set(console);
     }
     let me: &Handle<Thread> = &start.thread;
-    let _ = sys::thread_set_priority(me, MEASURE_LEVEL, Policy::Fifo);
-    let mut gates: [Option<Handle<Channel>>; 2 * CPUS_MAX] = [const { None }; 2 * CPUS_MAX];
+    let _ = sys::thread_set_priority(me, LOW, Policy::Fifo);
+    let mut gates: [Option<Handle<Channel>>; 2 * CPUS_MAX + 1] = [const { None }; 2 * CPUS_MAX + 1];
     let cpus = start_load(&start.process, &mut gates);
     println!(
-        "wake start hz {} cpus {cpus} level {MEASURE_LEVEL} load {LOAD_LEVEL}",
-        time::frequency()
+        "wake start hz {} cpus {cpus} levels {LOW} {HIGH} load {LOAD_LEVEL} talker {}",
+        time::frequency(),
+        gates[TALKER].is_some()
     );
     // SAFETY: this thread is the only one that touches the memory.
     let work = unsafe { &mut *WORK.0.get() };
-    let pace_channel = sys::channel_create(MEASURE_LEVEL).expect("pacing channel");
-    let pace_timer = sys::timer_create(&pace_channel, MEASURE_LEVEL).expect("pacing timer");
+    let pace_channel = sys::channel_create(LOW).expect("pacing channel");
+    let pace_timer = sys::timer_create(&pace_channel, LOW).expect("pacing timer");
     // Let the load threads settle into their parked loops.
     sleep(&pace_channel, &pace_timer, 500_000_000);
-    let mut lens = [(0usize, ""); 2];
-    for (i, (name, secs, load)) in [("idle", IDLE_SECS, false), ("hostile", LOAD_SECS, true)]
-        .into_iter()
-        .enumerate()
-    {
+    let mut lens = [(0usize, ""); PHASES.len()];
+    for (i, s) in PHASES.iter().enumerate() {
+        if i == 1 {
+            sleep(&pace_channel, &pace_timer, SETTLE_NS);
+        }
+        let _ = sys::thread_set_priority(me, s.level, Policy::Fifo);
         let before = rounds();
-        RUN.store(load, Ordering::Release);
-        if load {
-            for gate in gates.iter().flatten() {
+        let talked = TALKED.load(Ordering::Relaxed);
+        RUN.store(s.load, Ordering::Release);
+        TALK.store(s.talk, Ordering::Release);
+        if s.load {
+            for gate in gates[..TALKER].iter().flatten() {
                 let _ = sys::notify(gate, 1);
             }
         }
-        let p = measure(work, secs);
+        if s.talk
+            && let Some(gate) = &gates[TALKER]
+        {
+            let _ = sys::notify(gate, 1);
+        }
+        let p = measure(work, s.secs, s.level);
         RUN.store(false, Ordering::Release);
+        TALK.store(false, Ordering::Release);
         let after = rounds();
-        let file = if i == 0 {
-            "wake-idle.txt"
-        } else {
-            "wake-hostile.txt"
-        };
+        let talked = TALKED.load(Ordering::Relaxed) - talked;
+        // The record goes out from the level of the services' clients, as it did before.
+        let _ = sys::thread_set_priority(me, LOW, Policy::Fifo);
         let len = write_record(
             work,
             i,
-            name,
+            s,
             &p,
             cpus,
             (after.0 - before.0, after.1 - before.1),
+            talked,
         );
+        let file = FILES[i];
         lens[i] = (len, file);
         println!(
-            "wake phase {name} n {} missed {} min {} max {} over {} hog {} churn {} failed {}",
+            "wake phase {} level {} n {} missed {} min {} max {} late {} over {} hog {} churn {} talk {} failed {}",
+            s.name,
+            s.level,
             p.n,
             p.missed,
             if p.n == 0 { 0 } else { p.min },
             p.max,
+            p.late_n,
             p.over,
             after.0 - before.0,
             after.1 - before.1,
+            talked,
             CHURN_FAILED.load(Ordering::Relaxed)
         );
         emit(work, i, file, len, (&pace_channel, &pace_timer));
+        sleep(&pace_channel, &pace_timer, GAP_NS);
     }
     for _ in 0..COPIES {
         sleep(
@@ -430,3 +565,14 @@ fn main(_: u64) -> u64 {
     println!("wake done");
     0
 }
+
+/// The record files of the phases, in the order of PHASES.
+const FILES: [&str; PHASES.len()] = [
+    "wake-boot.txt",
+    "wake-idle.txt",
+    "wake-console.txt",
+    "wake-hostile.txt",
+    "wake-high-idle.txt",
+    "wake-high-console.txt",
+    "wake-high-hostile.txt",
+];

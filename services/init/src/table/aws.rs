@@ -559,8 +559,8 @@ pub const PC_CAPTURE: Record = Record {
 };
 
 /// The program of the wake-up latency measurement (tests/wake-latency, `cargo xtask aws image
-/// --wake`): a client of init with the console, a thread at level 30 that sleeps to deadlines,
-/// and hogs and churn threads at level 5 on every CPU. It takes the place of the power button's
+/// --wake`): a client of init with the console, a thread at level 30, later 61, that sleeps to
+/// deadlines, and hogs, churn threads and a talker at level 5. It takes the place of the power button's
 /// service, as the capture of the profile does.
 #[cfg(feature = "wake-latency")]
 pub const WAKE_LATENCY: Record = Record {
@@ -570,8 +570,18 @@ pub const WAKE_LATENCY: Record = Record {
     handle_limit: 64,
     cpus: super::ALL_CPUS,
     log: false,
+    // The measuring thread runs its later phases at 61, above every service but init, the
+    // place of SCHED_FIFO 80 on Linux; it starts at 30, as before, and calls the console only
+    // from 30 (the records go out from there).
+    ceiling: WAKE_HIGH,
+    calls_at: 30,
     ..super::pc_probe::PROBE
 };
+
+/// The top level of the wake-up latency program: the highest ceiling of a record, above the
+/// console's driver (60) and the network service (58).
+#[cfg(feature = "wake-latency")]
+pub const WAKE_HIGH: u8 = super::MAX_CEILING;
 
 /// The table of the shell on EC2 with the layer service for the image of the profile: the table
 /// with the layer service, the record of the capture replacing the power service's.
