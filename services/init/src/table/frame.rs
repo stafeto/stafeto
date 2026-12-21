@@ -271,12 +271,8 @@ mod tests {
             .filter(|b| b.cpu == 0)
             .map(|b| b.share_ppm())
             .sum();
-        // netd 22.5 + ramfs 5 + pipe and tty 1.5 each, the console 1.667 + datafs 1.
-        assert_eq!(
-            ppm,
-            225_000 + 50_000 + 2 * 15_000 + 16_667 + 10_000,
-            "{ppm}"
-        );
+        // netd 22.5 + ramfs 5 + pipe, tty and the console 1.5 each + datafs 1.
+        assert_eq!(ppm, 225_000 + 50_000 + 3 * 15_000 + 10_000, "{ppm}");
     }
 
     /// The compositor needs the display driver and calls nothing above it, and

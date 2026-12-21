@@ -44,13 +44,11 @@ fn a_row_stands_inside_its_ceiling() {
 fn a_service_below_its_budget_works_at_low_or_one() {
     // The request threads that spend their budget fall to SERVICE_LOW, which stands above
     // the POSIX programs, so a service never waits for a program once its budget is gone.
-    for r in [&TTY, &RAMFS, &PIPE, &NVME, &DATAFS, &LAYERD] {
+    for r in [&UART, &TTY, &RAMFS, &PIPE, &NVME, &DATAFS, &LAYERD] {
         assert_eq!(r.budget().low, SERVICE_LOW, "{}", r.name);
     }
     assert!(SERVICE_LOW > POSIX_CEILING);
-    // The budgets of the console driver, the network service and the workers fall to 1 and run on
-    // idle time: a console write is answered once its bytes are in the driver's ring.
-    assert_eq!(UART.budget().low, CONSOLE_LOW);
+    // The budgets of the network service and the workers fall to 1 and run on idle time.
     for r in [
         &NETD_SWITCH,
         &NETD_STACK0,

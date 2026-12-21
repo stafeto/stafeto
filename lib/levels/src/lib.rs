@@ -144,11 +144,6 @@ pub const WORKER_LOW: u8 = 30;
 
 const T5: u64 = 5_000;
 const T10: u64 = 10_000;
-const T3: u64 = 3_000;
-
-/// The level the console driver falls to once its budget is spent: a console write is answered once
-/// its bytes are in the driver's ring, so no client waits on the driver's wire output.
-pub const CONSOLE_LOW: u8 = 1;
 const T1: u64 = 1_000;
 
 const RAMFS_T: &str = "services/init/src/table/ramfs.rs";
@@ -183,7 +178,7 @@ pub const UART: Row = row(
     56,
     56,
     0,
-    budget(0, 50, T3, CONSOLE_LOW),
+    budget(0, 150, T10, SERVICE_LOW),
     How::Fixed,
     RAMFS_T,
 );
@@ -438,7 +433,7 @@ pub const LAYERD: Row = row(
     33,
     34,
     0,
-    budget(0, 30, T10, SERVICE_LOW),
+    budget(0, 50, T10, SERVICE_LOW),
     How::Fixed,
     PKG_T,
 );

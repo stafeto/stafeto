@@ -1270,9 +1270,9 @@ mod tests {
     }
 
     /// The budgets on CPU 0 of the EC2 table: the network service 40 % and 20 %, the file
-    /// service 5 %, the pipe service 1.5 %, the terminal service 1.5 %, the console driver 1.667 %,
+    /// service 5 %, the pipe service 1.5 %, the terminal service 1.5 %, the console driver 1.5 %,
     /// the NVMe service 1 % and the data file service 1 %, and the reserve of 3 % for the process
-    /// service and the package service: 74.667 % under the 75 % the table allows. The 0.333 % that is
+    /// service and the package service: 74.5 % under the 75 % the table allows. The 0.5 % that is
     /// left is headroom for no known user: the process service and the package service sit inside
     /// the reserve of 3 %, so a new budget on CPU 0 has to come out of that reserve or from the
     /// cut of another record's budget.
@@ -1287,8 +1287,8 @@ mod tests {
                 .sum();
             assert_eq!(
                 on_zero + crate::table::CPU0_RESERVE_PPM,
-                746_667,
-                "40 + 20 + 5 + 1.5 + 1.5 + 1.667 + 1 + 1 + 3 per cent"
+                745_000,
+                "40 + 20 + 5 + 1.5 + 1.5 + 1.5 + 1 + 1 + 3 per cent"
             );
             assert!(on_zero + crate::table::CPU0_RESERVE_PPM <= crate::table::BUDGET_SHARE_MAX_PPM);
         }
@@ -1309,7 +1309,7 @@ mod tests {
 
     /// The tables with the layer service (the feature `layered-root`, which xtask gives the shell images by default): the
     /// service follows the data file service, the launcher waits for it and for the host key
-    /// service, and its budget of 0.3 % takes the sum of CPU 0 to just under the 75 % the budgets may take,
+    /// service, and its budget of 0.5 % takes the sum of CPU 0 to the 75 % the budgets may take,
     /// with the reserve of 3 % for the process and package services whole. The plain tables are
     /// the ones before.
     #[test]
@@ -1336,7 +1336,7 @@ mod tests {
                     .sum::<u64>()
                     + CPU0_RESERVE_PPM
             };
-            assert_eq!(on_zero(layered), on_zero(plain) + 3_000);
+            assert_eq!(on_zero(layered), on_zero(plain) + 5_000);
             assert!(on_zero(layered) <= BUDGET_SHARE_MAX_PPM);
         }
         // A command has the room it has without the layer service and the pages of the layer client
@@ -1365,8 +1365,8 @@ mod tests {
                 .map(crate::table::Budget::share_ppm)
                 .sum::<u64>()
                 + crate::table::CPU0_RESERVE_PPM,
-            749_667,
-            "74.667 % and the layer service's 0.3 %"
+            crate::table::BUDGET_SHARE_MAX_PPM,
+            "74.5 % and the layer service's 0.5 %"
         );
         // The build without the feature has the tables before.
         assert_eq!(

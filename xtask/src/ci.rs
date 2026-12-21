@@ -452,6 +452,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("kernel tests 2G icount", 1),
     ("tty", 22),
     ("console-lines", 14),
+    ("console-flood", 75),
     ("pc-profile", 10),
     ("pc-breaks", 20),
     ("pc-identity break", 6),

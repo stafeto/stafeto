@@ -724,9 +724,9 @@ fn main(_: u64) -> u64 {
 /// (`budget-hog`); the cost of one timer event is measured (`control_budget`).
 const C_US: [u64; 3] = [250, 75, 75];
 const B_K_US: u64 = 150;
-/// The budget of the console driver (`CONSOLE_BUDGETS` of init's table): 50 us of each 3 ms.
-const DRIVER_C_US: u64 = 50;
-const DRIVER_T_US: u64 = 3_000;
+/// The budget of the console driver (`CONSOLE_BUDGETS` of init's table): 150 us of each 10 ms.
+const DRIVER_C_US: u64 = 150;
+const DRIVER_T_US: u64 = 10_000;
 /// The period T of the three budgets, microseconds.
 const T_US: u64 = 5_000;
 /// One round trip of a call (C_ipc, about 2 000 ticks; the comment above `CALL_WAIT_MAX` in

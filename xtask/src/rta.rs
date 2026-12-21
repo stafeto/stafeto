@@ -477,7 +477,7 @@ mod tests {
     #[test]
     fn every_image_converges_and_the_page_tracks_the_maxima() {
         let out = report(include_str!("../../docs/contracts.toml")).unwrap();
-        assert!(out.contains("CPU 0 level 48 and above: utilization 0.697"));
+        assert!(out.contains("CPU 0 level 48 and above: utilization 0.695"));
         assert!(
             out.lines()
                 .filter(|l| l.starts_with("0 48 netd-stack0 "))

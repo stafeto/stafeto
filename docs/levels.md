@@ -20,7 +20,7 @@ The columns:
 | `idle` | 0 | 0 | - | - | - | - | - | fixed | kernel/src/idle.rs |
 | `init` | 63 | 63 | - | - | - | - | - | fixed | services/init/src/serve.rs |
 | `init-worker` | 1 | 57 | - | - | - | - | - | set by the highest job | services/init/src/work.rs |
-| `uart` | 56 | 56 | - | 50 | 3000 | 1 | 0 | fixed | services/init/src/table/ramfs.rs |
+| `uart` | 56 | 56 | - | 150 | 10000 | 32 | 0 | fixed | services/init/src/table/ramfs.rs |
 | `posix` | 52 | 52 | 49 | - | - | - | - | lowered to the other level for terminal walks | services/init/src/table/ramfs.rs |
 | `posix-reaper` | 52 | 52 | - | - | - | - | - | set by the highest job | services/process/src/reaper.rs |
 | `posix-copy` | 52 | 52 | - | - | - | - | - | raised to the client's level | services/process/src/make.rs |
@@ -45,7 +45,7 @@ The columns:
 | `datafs` | 36 | 36 | - | 100 | 10000 | 32 | 0 | fixed | services/init/src/table/pkg.rs |
 | `datafs-worker` | 30 | 33 | 33 | 3000 | 10000 | 1 | 1 | the other level once the budget is bound | services/datafs/src/worker.rs |
 | `datakey` | 30 | 30 | - | - | - | - | - | fixed | services/init/src/table/pkg.rs |
-| `layerd` | 33 | 34 | - | 30 | 10000 | 32 | 0 | fixed | services/init/src/table/pkg.rs |
+| `layerd` | 33 | 34 | - | 50 | 10000 | 32 | 0 | fixed | services/init/src/table/pkg.rs |
 | `layerd-worker` | 33 | 34 | 29 | 500 | 10000 | 30 | 1 | base level, lent the level of the highest request it serves | services/layerd/src/worker.rs |
 | `layerd-hasher` | 33 | 34 | 29 | 1500 | 10000 | 1 | 1 | base level, lent the level of the highest request it serves | services/layerd/src/hasher.rs |
 | `layerd-data` | 33 | 34 | 29 | 25 | 10000 | 30 | 1 | base level, lent the level of the highest request it serves | services/layerd/src/datathread.rs |
@@ -77,7 +77,7 @@ Following Joseph and Pandya, Audsley et al. and Tindell et al., consider jobs q 
 
 For two CPUs, [kernel blocking](non-preemptible-paths.md) is `B = (TERM_B + OBJ_HOLD_MAX) * 16 ns`. This mixes QEMU `-icount` instructions at 16 ns each with network budgets informed by N1 measurements. The figures compare demand scenarios and cannot certify hardware deadlines. The calculation assumes quiet uncontracted roles. It excludes background execution, loans, boosts, remote commands, message copying outside B, interrupts, context switches and cache refill.
 
-CPU 0 in the layered set spends `0.400 + 0.200 + 0.015 + 0.015 + 0.050 + 0.0167 = 0.697` of its long-run capacity at level 48 and above. In a synchronous example with one initial block and no further jitter, the switch, console, terminal, RAM and pipe take 850 us plus 390.56 us of blocking before the stack. After another switch activation the stack gets its first 200 us allowance in the second millisecond. Long-run capacity covers further allowances; jitter can still bunch them. The stack has no per-period deadline. The first jitter update puts `ramfs` at 4.89056 ms; the peer delays continue to grow until the fixed point below.
+CPU 0 in the layered set spends `0.400 + 0.200 + 0.015 + 0.015 + 0.050 + 0.015 = 0.695` of its long-run capacity at level 48 and above. In a synchronous example with one initial block and no further jitter, the switch, console, terminal, RAM and pipe take 950 us plus 390.56 us of blocking before the stack. After another switch activation the stack gets its first 200 us allowance in the second millisecond. Long-run capacity covers further allowances; jitter can still bunch them. The stack has no per-period deadline. The first jitter update puts `ramfs` at 4.89056 ms; the peer delays continue to grow until the fixed point below.
 
 `cargo test -p xtask rta::tests` checks the generated block and the blocking allowance. Refresh the block from the end of the command output after reviewing changes.
 
@@ -86,25 +86,25 @@ Maximum conditional response across image sets, B = 390560 ns.
 
 | Role | CPU | R (ns) | D (ns) | Slack (ns) | Result | Burst (ns) | Foreground (ns) | Burst result |
 |---|---:|---:|---:|---:|---|---:|---:|---|
-| `datafs` | 0 | 7165560 | - | - | no deadline | 0 | - | - |
+| `datafs` | 0 | 7365560 | - | - | no deadline | 0 | - | - |
 | `datafs-worker` | 1 | 12940560 | - | - | no deadline | 0 | - | - |
-| `layerd` | 0 | 7495560 | - | - | no deadline | 0 | - | - |
+| `layerd` | 0 | 7515560 | - | - | no deadline | 0 | - | - |
 | `layerd-changes` | 1 | 29065560 | - | - | no deadline | 0 | - | - |
 | `layerd-data` | 1 | 29065560 | - | - | no deadline | 0 | - | - |
 | `layerd-hasher` | 1 | 17240560 | - | - | no deadline | 0 | - | - |
 | `layerd-worker` | 1 | 24190560 | - | - | no deadline | 0 | - | - |
-| `netd-stack0` | 0 | 3015560 | - | - | no deadline | 0 | - | - |
-| `netd-stack0-frame` | 0 | 1215560 | - | - | no deadline | 0 | - | - |
+| `netd-stack0` | 0 | 3065560 | - | - | no deadline | 0 | - | - |
+| `netd-stack0-frame` | 0 | 1315560 | - | - | no deadline | 0 | - | - |
 | `netd-stack1` | 1 | 590560 | - | - | no deadline | 0 | - | - |
 | `netd-stack1-frame` | 1 | 465560 | - | - | no deadline | 0 | - | - |
 | `netd-switch` | 0 | 790560 | 1000000 | 209440 | meets | 273000 | 127000 | exhausts, R and D hold only within C |
 | `netd-switch-frame` | 0 | 540560 | 1000000 | 459440 | meets | 0 | - | - |
 | `nvme` | 0 | 6565560 | - | - | no deadline | 0 | - | - |
 | `pipe` | 0 | 6115560 | - | - | no deadline | 0 | - | - |
-| `ramfs` | 0 | 5165560 | - | - | no deadline | 0 | - | - |
+| `ramfs` | 0 | 5365560 | - | - | no deadline | 0 | - | - |
 | `traced` | 0 | 6565560 | - | - | no deadline | 0 | - | - |
-| `tty` | 0 | 1315560 | - | - | no deadline | 0 | - | - |
-| `uart` | 0 | 1240560 | - | - | no deadline | 0 | - | - |
+| `tty` | 0 | 1415560 | - | - | no deadline | 0 | - | - |
+| `uart` | 0 | 1340560 | - | - | no deadline | 0 | - | - |
 <!-- rta:end -->
 
 ### Bursts and the full replenishment queue
