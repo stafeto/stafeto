@@ -1479,7 +1479,14 @@ pub(crate) fn tls_abuse(run: &mut qemu::Run, tls: &Tls, workers: &[u32]) -> Resu
         ("idle", false, 2, 40),
     ] {
         let at = Instant::now();
-        let outcome = abuse_mode(run, tls, &pids, mode, stopped, rounds, per);
+        let mut outcome = abuse_mode(run, tls, &pids, mode, stopped, rounds, per);
+        // Control for #1021: the first page must fail while every worker is paused.
+        if stopped
+            && outcome.is_ok()
+            && std::env::var("STAFETO_TLS_BREAK").as_deref() == Ok("paused")
+        {
+            outcome = tls_page_after(tls, mode, rounds, per);
+        }
         // The workers run again on every way out of the round, an error
         // included, so that the steps after it (and the shutdown) find them
         // as they were.
