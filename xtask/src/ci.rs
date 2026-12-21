@@ -126,7 +126,11 @@ const NIGHTLY_BREAKS: [&str; 5] = [
 
 /// The name of each nightly stress case and the words after `cargo xtask`.
 /// The group runs the cases in order and fails when any case fails.
-const NIGHTLY_STRESS: &[(&str, &[&str])] = &[("kani", &["kani"]), ("interleave", &["interleave"])];
+const NIGHTLY_STRESS: &[(&str, &[&str])] = &[
+    ("kani", &["kani"]),
+    ("interleave", &["interleave"]),
+    ("fuzz dns", &["fuzz", "dns", "--seconds", "300"]),
+];
 
 /// The breaks of `lib/datafs` of part `part` (from 0) of `parts`, dealt out in turn.
 fn datafs_part(part: usize, parts: usize) -> Vec<String> {

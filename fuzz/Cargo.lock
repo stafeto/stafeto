@@ -220,6 +220,7 @@ dependencies = [
  "netd",
  "proto-net",
  "rawframe",
+ "relibc-dns",
  "smoltcp 0.14.0",
  "virtio-net",
 ]
@@ -368,6 +369,10 @@ checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 [[package]]
 name = "rawframe"
 version = "0.1.0"
+
+[[package]]
+name = "relibc-dns"
+version = "0.0.0"
 
 [[package]]
 name = "rt"
