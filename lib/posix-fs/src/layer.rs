@@ -985,6 +985,24 @@ mod tests {
         assert!(!wait_outside_window(STARTING));
         assert!(!wait_outside_window(0));
         assert!(!wait_outside_window(proto_fs::NO_ENTRY));
+        // A call that waited 10 s for its copy (the table full, the volume slow) and is then told
+        // STARTING for a moment has the window of 6.2 s whole when the wait began it again, and
+        // none left when the wait went on counting (the writers of `layer-posix copy race`).
+        let window = 6_200_000_000;
+        let (began, now) = (0, 10_000_000_000);
+        assert_eq!(
+            crate::session::window_left(began, now + 2_000_000, window),
+            0
+        );
+        let restarted = if wait_outside_window(proto_fs::COPYING) {
+            now
+        } else {
+            began
+        };
+        assert_eq!(
+            crate::session::window_left(restarted, now + 2_000_000, window),
+            window - 2_000_000
+        );
     }
 
     #[test]
