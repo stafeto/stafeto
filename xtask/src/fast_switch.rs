@@ -1263,11 +1263,16 @@ fn idle(
     notes: &mut Vec<String>,
 ) -> Result<(), String> {
     booted(run)?;
+    // The worker counts how its sleeps end: a sleep that ended by the deadline with a frame in
+    // the ring is a wake that did not come (`deadline_found`).
+    run.send("export STAFETO_FAST_WAKES=1")?;
+    run.expect("# ", DIALOG_STEP)?;
     start(run, CONF1)?;
     // Warm: a page, then rest.
     requests("the first page", nginx, "/tiny.txt", TINY, 3)?;
     let mut open = Connection::open(nginx, READ_WITHIN)?;
     same("the page", &open.get("/tiny.txt")?, TINY)?;
+    let before = fast_nginx::wakes_line(run)?;
     let mut times = Vec::new();
     for round in 0..3 {
         std::thread::sleep(Duration::from_secs(2));
@@ -1287,18 +1292,22 @@ fn idle(
         times.push((round, on_open, on_connect, on_new));
         if on_open > IDLE_WITHIN || on_new > IDLE_WITHIN {
             std::thread::sleep(Duration::from_millis(300));
+            let wakes = fast_nginx::wakes_line(run)
+                .map(|w| format!("{:?}", w.since(&before)))
+                .unwrap_or_else(|e| e);
             let frames = std::fs::read(pcap)
                 .map(|b| pcap_timeline(&b))
                 .unwrap_or_default();
             let tail = frames.len().saturating_sub(40);
             return Err(format!(
-                "after 2 s of rest an answer took {on_open:?} (open connection) and {on_new:?} (new, the connect {on_connect:?}): over {IDLE_WITHIN:?}; a wake was lost; the new connection ran from {from_us} to {to_us} us; the last frames of the wire: {:?}",
+                "after 2 s of rest an answer took {on_open:?} (open connection) and {on_new:?} (new, the connect {on_connect:?}): over {IDLE_WITHIN:?}; a wake was lost; the worker's sleeps since the warm-up {wakes}; the new connection ran from {from_us} to {to_us} us; the last frames of the wire: {:?}",
                 &frames[tail..]
             ));
         }
     }
+    let wakes = fast_nginx::wakes_line(run)?.since(&before);
     notes.push(format!(
-        "the answers after rest (round, open, connect, new): {times:?}"
+        "the answers after rest (round, open, connect, new): {times:?}; the worker's sleeps since the warm-up: {wakes:?}"
     ));
     Ok(())
 }

@@ -1626,7 +1626,7 @@ pub fn check_wakes(w: &Wakes) -> Result<(), String> {
 }
 
 /// The next line `fast: wakes` the worker says (every second).
-fn wakes_line(run: &mut qemu::Run) -> Result<Wakes, String> {
+pub fn wakes_line(run: &mut qemu::Run) -> Result<Wakes, String> {
     let line = wakes_line_text(run)?;
     parse_wakes(&line).ok_or_else(|| format!("no counters in {line:?}"))
 }
