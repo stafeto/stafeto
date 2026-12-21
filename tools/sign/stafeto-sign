@@ -14,6 +14,9 @@
 #   stafeto-sign resign
 #       Signs again, for each series that holds an anchor, the index the host serves: a new serial
 #       and a new term, the records as they were. The weekly job (a LaunchAgent) runs it.
+#   stafeto-sign seed <series>
+#       Fills the anchor of a series from the files the host serves, after the index and the list
+#       of revocations are checked against the official roots (`repo --check --official`).
 #   stafeto-sign release <tag> [--rebuild]
 #       Builds the files of the tag (or reuses the build of this commit), signs them, checks the
 #       repository, makes the archives, uploads the package files first and the index last, then
@@ -228,6 +231,63 @@ fetch_live() {
     done
 }
 
+# The anchor of a series: the files of a repository that the next release carries from and the
+# weekly signature starts from. $2 holds INDEX, INDEX.sig, revoked, revoked.sig, the package files
+# and src/; the anchor takes all of them (and nothing else) in one move.
+save_anchor() {
+    local series=$1 from=$2 new=$STATE/anchors/$series.new
+    rm -rf "$new"; mkdir -p "$new"
+    cp "$from/INDEX" "$from/INDEX.sig" "$from/revoked" "$from/revoked.sig" "$new/"
+    cp "$from"/*.stpkg "$new/"
+    if [ -d "$from/src" ]; then cp -R "$from/src" "$new/src"; fi
+    rm -rf "$STATE/anchors/$series"
+    mv "$new" "$STATE/anchors/$series"
+}
+
+# The anchor of a series from the files the host serves: they go to a directory, the repository
+# is checked there as a clients would (signatures, sizes and SHA-256 of the index, sources), and
+# only a good one becomes the anchor.
+do_seed() {
+    local series=${1:-} dir name file
+    echo "$series" | grep -Eq '^[0-9]+\.[0-9]+$' || die "usage: stafeto-sign seed <series>, like 0.9"
+    lock
+    TREE=${TREE:-}
+    if [ -z "$TREE" ]; then resign_tree; fi
+    dir=$STATE/seed/$series
+    rm -rf "$dir"; mkdir -p "$dir/src"
+    for name in INDEX INDEX.sig revoked revoked.sig; do
+        get_host "$series/$ARCH/$name" "$dir/$name" || die "the host does not serve $series/$ARCH/$name"
+    done
+    for file in $(sed -n 's/^file //p' "$dir/INDEX"); do
+        case "$file" in */*|*[!A-Za-z0-9._+-]*) die "the index names the file $file by an address or a path: only the repositories of series 0.8 and later are seeded" ;; esac
+        get_host "$series/$ARCH/$file" "$dir/$file" || die "the host does not serve $file"
+    done
+    for file in $(sed -n 's/^source //p' "$dir/INDEX"); do
+        case "$file" in src/*[!A-Za-z0-9._+/-]*|http*) continue ;; esac
+        get_host "$series/$ARCH/$file" "$dir/$file" || die "the host does not serve $file"
+    done
+    # The demonstration list of a dry run is signed by the development root, which no throwaway
+    # root vouches for, so only a real run checks the repository.
+    if [ "$DRY" = 0 ]; then
+        xtask repo --check --official --dir "$dir" >/dev/null \
+            || die "the files of $series on the host do not pass repo --check --official"
+    fi
+    save_anchor "$series" "$dir"
+    rm -rf "$dir"
+    log "seed $series: the anchor holds the files of serial $(header_field "$STATE/anchors/$series/INDEX" serial)"
+}
+
+# One file of the host into a path.
+get_host() {
+    local remote=$1 to=$2
+    mkdir -p "$(dirname "$to")"
+    if [ "$DRY" = 1 ]; then
+        cp "$FAKE_HOST/$remote" "$to"
+    else
+        curl -fsS -q --proto '=https' --tlsv1.2 --max-time 300 -o "$to" "$BASE_URL/$remote"
+    fi
+}
+
 # --- resign ----------------------------------------------------------------------
 
 do_resign() {
@@ -267,6 +327,10 @@ do_resign() {
         if [ "$DRY" = 0 ]; then
             put "$TREE/keys/revoked" "$series/$ARCH/revoked" "max-age=300"
             put "$TREE/keys/revoked.sig" "$series/$ARCH/revoked.sig" "max-age=300"
+        fi
+        # The anchor keeps the list that is on the host with the index it holds.
+        if [ "$DRY" = 0 ]; then
+            cp "$TREE/keys/revoked" "$TREE/keys/revoked.sig" "$STATE/anchors/$series/"
         fi
     done
     return $failed
@@ -353,8 +417,7 @@ do_release() {
         put "$pkg/$name" "$series/$ARCH/$name" "max-age=300"
     done
     # The anchor: the next release and the weekly signature start from this copy.
-    mkdir -p "$STATE/anchors/$series"
-    cp "$pkg/INDEX" "$pkg/INDEX.sig" "$STATE/anchors/$series/"
+    save_anchor "$series" "$pkg"
     s3 sync --only-show-errors --cache-control "max-age=300" "$dist" "s3://$RELEASES_BUCKET/$tag/"
     rm -rf "$base/dist"; cp -R "$dist" "$base/dist"
     log "release $tag: serial $(header_field "$pkg/INDEX" serial) is on the host, the archives are in s3://$RELEASES_BUCKET/$tag/ and in $base/dist"
@@ -427,8 +490,17 @@ dry_resign() {
     series=$(series_of "$(sed -n 's/^version = "\(.*\)"$/\1/p' "$SRC_REPO/Cargo.toml" | head -1)")
     xtask repo demo --out "$FAKE_HOST/$series/$ARCH" --key "$KEY_DIR/stafeto-dry-release-1.key" \
         --cert "$KEY_DIR/stafeto-dry-release-1.cert" --root "$ROOT_PUB" --serial 1 >/dev/null
-    mkdir -p "$STATE/anchors/$series"
-    cp "$FAKE_HOST/$series/$ARCH/INDEX" "$FAKE_HOST/$series/$ARCH/INDEX.sig" "$STATE/anchors/$series/"
+    do_seed "$series"
+    rmdir "$STATE/lock"
+    # What a release carries from: the index, the list, every package file and the sources.
+    local want have
+    want=$(cd "$FAKE_HOST/$series/$ARCH" && find . -type f ! -name carried.txt | sort)
+    have=$(cd "$STATE/anchors/$series" && find . -type f | sort)
+    [ "$want" = "$have" ] || die "dry run failed: the anchor holds
+$have
+and the host serves
+$want"
+    log "dry run: the anchor of $series holds the index, the list, the package files and the sources"
     log "dry run: the host holds serial $(header_field "$FAKE_HOST/$series/$ARCH/INDEX" serial) of $series"
     do_resign
     local now
@@ -450,7 +522,10 @@ case "$ACTION" in
     release)
         if [ "$DRY" = 1 ]; then dry_setup; fi
         do_release "$@" ;;
+    seed)
+        if [ "$DRY" = 1 ]; then die "--dry-run seed: use --dry-run resign, which seeds its own anchor"; fi
+        do_seed "$@" ;;
     check)
         do_check ;;
-    *) die "usage: stafeto-sign [--dry-run] resign | release <tag> [--rebuild] | check" ;;
+    *) die "usage: stafeto-sign [--dry-run] resign | seed <series> | release <tag> [--rebuild] | check" ;;
 esac

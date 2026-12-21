@@ -984,6 +984,9 @@ pub fn build(opts: &Options) -> Result<Vec<Built>, String> {
             // the anchor's when the package was carried by content.
             let recipe = kept;
             let file = PackageFile::parse(&bytes).map_err(|e| format!("{}: {e}", p.name))?;
+            if let (Some(base), Some(source)) = (&opts.previous, &source) {
+                carry::carry_source(base, &p.name, source, &out_dir, &carry::fetch)?;
+            }
             let path = out_dir.join(file_name(p));
             let temp = path.with_extension("stpkg.part");
             std::fs::write(&temp, &bytes).map_err(|e| format!("{}: {e}", temp.display()))?;
