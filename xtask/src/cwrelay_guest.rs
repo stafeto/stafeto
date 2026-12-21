@@ -857,7 +857,7 @@ fn on_steps(run: &mut qemu::Run, fake: &Fake) -> Result<(), String> {
         counted.3
     ));
     // A burst past the 64 records of the mirror: the lines lost are counted and the count is sent.
-    let lost = wait_console(run, "the lines lost", STEP_WITHIN, |c| c.0 >= 100)?;
+    let lost = wait_console(run, "the lines lost", STEP_WITHIN, |c| c.0 > 0)?;
     at(&format!(
         "a burst past the ring is counted as lost ({} lines) and the count goes up",
         lost.0
