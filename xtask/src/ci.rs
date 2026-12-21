@@ -2685,6 +2685,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         for problem in quarantine_problems(QUARANTINE, &known_probes(), today()) {
             println!("== quarantine: {problem}");
         }
+        for problem in flaky_problems(FLAKY_FILE, &known_probes()) {
+            println!("== flaky list: {problem}");
+        }
         return standalone(name);
     }
     if let Some(group) = &options.group
@@ -2703,6 +2706,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     // The host test fails on these; a run on an old branch names them in its log.
     for problem in quarantine_problems(QUARANTINE, &known_probes(), today()) {
         println!("== quarantine: {problem}");
+    }
+    for problem in flaky_problems(FLAKY_FILE, &known_probes()) {
+        println!("== flaky list: {problem}");
     }
     let label = options.group.clone().unwrap_or_else(|| "all".to_owned());
     let began = Instant::now();

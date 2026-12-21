@@ -237,6 +237,8 @@ const BREAK_FAMILIES: &[Family] = &[
             "services/compositor/",
             "proto/comp/",
             "lib/comp-client/",
+            "apps/wm/",
+            "apps/desk/",
             "tests/comp-probe/",
             "tests/wl-",
         ],
@@ -509,20 +511,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
         file.write_all(outputs.as_bytes())
             .map_err(|e| format!("GITHUB_OUTPUT: {e}"))?;
     }
-    if let Some(path) = std::env::var_os("GITHUB_STEP_SUMMARY") {
-        if let Ok(mut file) = std::fs::OpenOptions::new()
+    if let Some(path) = std::env::var_os("GITHUB_STEP_SUMMARY")
+        && let Ok(mut file) = std::fs::OpenOptions::new()
             .append(true)
             .create(true)
             .open(path)
-        {
-            let _ = writeln!(
-                file,
-                "### ci scope\n```\ngroups: {}\njobs of their own: {}\nbreaks: {breaks}\n{}\n```",
-                scope.groups.join(", "),
-                scope.extras.join(", "),
-                scope.notes.join("\n")
-            );
-        }
+    {
+        let _ = writeln!(
+            file,
+            "### ci scope\n```\ngroups: {}\njobs of their own: {}\nbreaks: {breaks}\n{}\n```",
+            scope.groups.join(", "),
+            scope.extras.join(", "),
+            scope.notes.join("\n")
+        );
     }
     Ok(())
 }

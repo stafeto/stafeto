@@ -120,8 +120,9 @@ def describe(path, name):
             return None
         return f"{name}: held with no owner file for {int(held / 60)} min"
     mode = "exclusive" if owner.get("exclusive") else "functional"
+    dead = " (STALE: the process is gone, the next waiter removes it)" if stale(path) else ""
     return (f"{name}: pid {owner.get('pid')} {mode} {owner.get('label', '?')!r} "
-            f"for {age(owner.get('start', time.time()))}")
+            f"for {age(owner.get('start', time.time()))}{dead}")
 
 
 def holders(root, n):
