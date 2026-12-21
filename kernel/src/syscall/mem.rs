@@ -233,7 +233,15 @@ fn map_reserve(thread: NonNull<Thread>, a: &Args) -> Result<Change, Error> {
     let access = access_arg(a[5])?;
     let map = Rights::MAP_READ | Rights::MAP_WRITE | Rights::MAP_EXEC;
     let offset = (a[2] / PAGE_SIZE) as u32;
-    let mapping = Mapping::new(a[4], pages as u32, offset, m, Rights(rights.0 & map.0));
+    // A lazy object in the space of another process than its payer is read
+    // alone, whatever the handle allows: a mem_protect of the mapping could
+    // not make it writable then (the payer's frames are not that process's).
+    let kept = if memory::is_lazy(m) && memory::payer(m) != target {
+        Rights::MAP_READ
+    } else {
+        Rights(rights.0 & map.0)
+    };
+    let mapping = Mapping::new(a[4], pages as u32, offset, m, kept);
     let on = process::reserve_mapping(target, mapping, access)?;
     process::retain(target);
     Ok(on)

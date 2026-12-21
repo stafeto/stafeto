@@ -1587,6 +1587,15 @@ fn lazy_copy(own: &Own, scratch: &mut Scratch, index: usize) -> Result<(), u32> 
             while k < n && bits >> k & 1 != 0 {
                 k += 1;
             }
+            // The frames of the run are the child's before a byte is copied: a
+            // quota that falls short ends the copy with NO_MEMORY, which the
+            // parent's fork answers with ENOMEM, and no write faults.
+            sys::mem_commit(
+                &m,
+                u64::from(done + start) * PAGE,
+                u64::from(k - start) * PAGE,
+            )
+            .map_err(code)?;
             fill(
                 own,
                 &parent,

@@ -2650,6 +2650,52 @@ static void *fork_from_thread(void *arg) {
     return (void *)(long)(WIFEXITED(status) ? WEXITSTATUS(status) : 100);
 }
 
+static volatile int quota_spent;
+static void *touch_stack_thread(void *arg) {
+    (void)arg;
+    /* Touch the pages of a stack of 3 MiB one by one until 8 pages of the quota are left. */
+    volatile char frame[3u << 20];
+    for (unsigned i = 0; i < sizeof frame; i += 4096) {
+        if (stafeto_probe_memory_quota() - stafeto_probe_memory_used() <= 8 * 4096ULL) break;
+        frame[i] = 1;
+    }
+    quota_spent = 1;
+    while (!park_forever_go) pause_ms(5);
+    return (void *)(long)(frame[0] != 1);
+}
+
+/* Role forkquota: a fork with the pages of a lazy stack in use and the quota nearly spent
+ * ends cleanly, by a child that ran or by ENOMEM or EAGAIN in the parent, which lives on
+ * (kernel decision lazy: the child's loader takes the frames of each run before it copies,
+ * so that no write of the copy faults). */
+static int fork_quota(void) {
+    pthread_t t;
+    pthread_attr_t wide;
+    pthread_attr_init(&wide);
+    pthread_attr_setstacksize(&wide, 4u << 20);
+    park_forever_go = 0;
+    quota_spent = 0;
+    expect("a thread that uses the quota", pthread_create(&t, &wide, touch_stack_thread, NULL), 0);
+    for (int i = 0; i < 2000 && !quota_spent; i++) pause_ms(5);
+    errno = 0;
+    pid_t pid = fork();
+    int refused = pid < 0 && (errno == ENOMEM || errno == EAGAIN);
+    int status0 = -1;
+    if (pid == 0) _exit(0);
+    int ended = pid > 0 && waitpid(pid, &status0, 0) == pid && WIFEXITED(status0) && WEXITSTATUS(status0) == 0;
+    park_forever_go = 1;
+    pthread_join(t, NULL);
+    /* The child of a fork has the quota of its parent less the image it shares, so with 8 pages
+     * left in the parent it fits and the fork succeeds; where it cannot pay, the fork is
+     * refused with ENOMEM or EAGAIN: either way the child never dies by a fault in the copy. */
+    expect("a fork with the quota nearly spent succeeds or fails with ENOMEM or EAGAIN", refused || ended, 1);
+    pid = fork();
+    if (pid == 0) _exit(0);
+    int status = -1;
+    expect("a fork once memory is back", pid > 0 && waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0, 1);
+    return failures;
+}
+
 static int fork_thread(void) {
     pthread_t t;
     void *got = NULL;
@@ -3581,6 +3627,7 @@ static int role(const char *name) {
     if (strcmp(name, "forkfull") == 0) return fork_full();
     if (strcmp(name, "forkthreads") == 0) return fork_threads();
     if (strcmp(name, "forkthread") == 0) return fork_thread();
+    if (strcmp(name, "forkquota") == 0) return fork_quota();
     if (strcmp(name, "forkwaits") == 0) return fork_waits();
     if (strcmp(name, "forkparkwait") == 0) return fork_park_wait();
     if (strcmp(name, "forkparkdefer") == 0) return fork_park_defer();
@@ -4324,6 +4371,7 @@ static void forks(void) {
 #endif
     run_role("/bin/procs-child", "forkthreads", NULL);
     run_role("/bin/procs-child", "forkthread", NULL);
+    run_role("/bin/procs-child", "forkquota", NULL);
     run_role("/bin/procs-child", "forkwaits", NULL);
     run_role("/bin/procs-child", "forkparkwait", NULL);
     run_role("/bin/procs-child", "forkparkdefer", NULL);

@@ -14237,6 +14237,22 @@ pub fn a_foreign_read_of_a_lazy_page_with_no_frame_faults_and_charges_nothing(
             touch(c, LAZY_VA + 9 * PAGE),
             "the payer's own touch did not resolve",
         )?;
+        // The foreign mapping stays read-only whatever the handle allows: a
+        // mem_protect to write is refused, and no foreign page is writable.
+        let protect = [
+            oh.0,
+            LAZY_VA as u64,
+            16 * PAGE_SIZE,
+            Access::ReadWrite.raw(),
+        ];
+        c.fails(Call::MemProtect.number(), &protect, Error::AccessDenied)?;
+        check(
+            (2..6).all(|i| {
+                process::translate(other, LAZY_VA + i * PAGE)
+                    .is_some_and(|(_, d)| d & (1 << 7) != 0)
+            }),
+            "a foreign page of a lazy object is writable",
+        )?;
         c.close(oh)?;
         release_target(other);
         unmap_whole(c, own, 16, LAZY_VA)?;
