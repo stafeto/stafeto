@@ -22,10 +22,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if !args.is_empty() && args != ["audit"] {
         return Err("usage: cargo xtask libc-test [audit]".into());
     }
+    // Package stamps use the pinned revision, so install its headers first.
+    crate::relibc()?;
     crate::busybox_build()?;
     crate::nano_build()?;
     crate::net_build()?;
-    crate::relibc()?;
     crate::libc_so()?;
     crate::run_cmd(
         std::process::Command::new("python3")
