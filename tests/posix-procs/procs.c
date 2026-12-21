@@ -2584,10 +2584,17 @@ static int exec_making(void) {
 static void *fork_from_thread(void *arg) {
     (void)arg;
     pid_t parent = getpid();
+    /* The thread's stack is a lazy object (kernel decision lazy): 300 KiB of
+     * it, past the top 64 KiB that has its frames from the start, takes them
+     * at these writes, and the child has them as the parent left them. */
+    volatile char stack_bytes[300 * 1024];
+    for (unsigned i = 0; i < sizeof stack_bytes; i += 4096) stack_bytes[i + 100] = (char)(i / 4096 + 1);
     fflush(stdout);
     pid_t pid = fork();
     if (pid == 0) {
         int bad = 0;
+        for (unsigned i = 0; i < sizeof stack_bytes; i += 4096)
+            if (stack_bytes[i + 100] != (char)(i / 4096 + 1)) bad |= 8;
         if (stafeto_probe_threads() != 1 || getppid() != parent) bad |= 1;
         int fd = open("/etc/motd", O_RDONLY);
         char b[7];
@@ -2608,7 +2615,10 @@ static void *fork_from_thread(void *arg) {
 static int fork_thread(void) {
     pthread_t t;
     void *got = NULL;
-    expect("the forking thread", pthread_create(&t, NULL, fork_from_thread, NULL), 0);
+    pthread_attr_t big;
+    pthread_attr_init(&big);
+    pthread_attr_setstacksize(&big, 1u << 20);
+    expect("the forking thread", pthread_create(&t, &big, fork_from_thread, NULL), 0);
     pthread_join(t, &got);
     expect("the status of the child of a second thread", (int)(long)got, 9);
     return failures;

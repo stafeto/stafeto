@@ -237,7 +237,10 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # pin-bcf949eb.
 # The reverse lookup of a PTR answer whose label runs past the data gives the empty name where it
 # panicked on an index (#1020, found by the fuzz targets); tagged pin-9787820d.
-COMMIT = "9787820da8d28f586245a7f2fa51cee74fa2f8f3"
+# The default stack of a thread is 128 KiB: the layer's stacks are lazy objects
+# whose pages take their frames at the first touch (stafeto#1084); tagged
+# pin-9de5c8f3.
+COMMIT = "9de5c8f37f1cf43e1d7527d1a4db557b4d3c8155"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"

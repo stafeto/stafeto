@@ -270,6 +270,7 @@ fn mmap0(
             may_write: file.may_write,
             dirty: file.writable,
             wait_key: 0,
+            lazy: false,
         },
         None => Source {
             // An anonymous shared object is named for waits by address
@@ -432,6 +433,7 @@ pub fn memory_parts(
                     may_write: writable,
                     dirty: false,
                     wait_key: 0,
+                    lazy: false,
                 };
                 state.make_own(
                     Some(base + part.at * PAGE),
@@ -611,18 +613,104 @@ pub fn stack_map(size: usize, guard: usize) -> Result<usize, i32> {
         return Err(ENOMEM);
     }
     crate::resources::future_check(size as u64)?;
+    // The pages of a stack take their frames at the first touch, but the top
+    // STACK_HOT_PAGES, which the thread's first frames use, and the whole
+    // stack of a thread that is to meet its deadlines with no fault: under
+    // `mlockall(MCL_FUTURE)` and with an explicit SCHED_FIFO or SCHED_RR
+    // policy in the attributes (kernel decision lazy, 2026-12-21).
+    let whole = crate::resources::locked_future() || crate::sched::next_is_realtime();
+    let hot = if whole {
+        pages
+    } else {
+        pages.min(STACK_HOT_PAGES)
+    };
+    let lazy = match rt::sys::mem_create_lazy(size as u64) {
+        Ok(object) => Some(object),
+        // A kernel that does not know the flag: the stack takes its frames at once.
+        Err(rt::abi::Error::InvalidArgs) => None,
+        Err(_) => return Err(ENOMEM),
+    };
     heap(|state| {
-        state.within_data(pages)?;
-        state
-            .make_own(
-                None,
-                pages,
-                Access::ReadWrite,
-                false,
-                Source::anonymous(),
-                hole,
+        // RLIMIT_DATA counts the pages that have their frames; the whole of
+        // the stack counts in the address space (`make_own`).
+        state.within_data(if lazy.is_some() { hot } else { pages })?;
+        let Some(object) = lazy else {
+            return state
+                .make_own(
+                    None,
+                    pages,
+                    Access::ReadWrite,
+                    false,
+                    Source::anonymous(),
+                    hole,
+                )
+                .map(|(_, at)| at);
+        };
+        let source = Source {
+            existing: Some(object),
+            lazy: true,
+            ..Source::anonymous()
+        };
+        state.lazy_room = true;
+        let made = state.make_own(None, pages, Access::ReadWrite, false, source, hole);
+        state.lazy_room = false;
+        let (index, at) = made?;
+        let first = (pages - hot) * PAGE;
+        if rt::sys::mem_commit(
+            &state.map.object(index).handle,
+            first as u64,
+            (hot * PAGE) as u64,
+        )
+        .is_err()
+        {
+            let _ = state.unmap(at, pages);
+            state.space.set(at, pages, Page::Unbacked);
+            return Err(ENOMEM);
+        }
+        Ok(at)
+    })
+}
+
+/// Pages of a lazy stack that take their frames when it is made: 64 KiB.
+const STACK_HOT_PAGES: usize = 16;
+
+/// Takes the frames of every page of the lazy objects of the program that
+/// has none (`mlockall(MCL_CURRENT)`, a thread's stack in a policy of real
+/// time): EAGAIN, with the pages of the objects before it taken, when the
+/// quota falls short. With `address` the piece that holds it alone.
+pub fn commit_lazy(address: Option<usize>) -> Result<(), i32> {
+    heap(|state| {
+        let commit = |piece: &posix_map::Piece| {
+            let object = state.map.object(piece.object());
+            if !object.lazy {
+                return Ok(());
+            }
+            rt::sys::mem_commit(
+                &object.handle,
+                (piece.offset() * PAGE) as u64,
+                (piece.pages() * PAGE) as u64,
             )
-            .map(|(_, at)| at)
+            .map_err(|_| EAGAIN)
+        };
+        match address {
+            Some(address) => match state.map.find(address) {
+                Some(index) => commit(state.map.piece(index)),
+                None => Ok(()),
+            },
+            None => state.map.iter().try_for_each(commit),
+        }
+    })
+}
+
+/// Whether a fault at `address`, a translation fault of a data access, is
+/// one of a lazy stack the quota could not pay for: the page is in a lazy
+/// piece with access, so the layer meant it to have a frame (SIGBUS).
+pub(crate) fn is_lazy_page(address: usize) -> bool {
+    heap(|state| {
+        state.map.find(address).is_some_and(|index| {
+            let piece = state.map.piece(index);
+            piece.access() != Access::None && state.map.object(piece.object()).lazy
+        })
     })
 }
 

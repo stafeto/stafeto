@@ -153,6 +153,17 @@ pub fn next_sched(policy: i32, priority: i32) -> Result<(), i32> {
     Ok(())
 }
 
+/// Whether the next thread of the calling thread starts in a policy of real
+/// time (an attribute object with PTHREAD_EXPLICIT_SCHED and SCHED_FIFO or
+/// SCHED_RR): its stack takes all its frames at once (kernel decision lazy,
+/// 2026-12-21).
+pub(crate) fn next_is_realtime() -> bool {
+    let next = crate::threads::own_block()
+        .next_sched
+        .load(Ordering::Relaxed);
+    next >> 63 != 0 && matches!(unpack(next).0, SCHED_FIFO | SCHED_RR)
+}
+
 /// The scheduling the thread being made takes: the creator's `sched`, or
 /// what `next_sched` set once. Returns the word, the base level and the
 /// kernel policy.
@@ -202,6 +213,12 @@ pub fn thread_set(id: u64, policy: i32, priority: i32, tail: bool) -> Result<i32
             (policy, priority),
         ) {
             return Err(EPERM);
+        }
+        // A thread that goes to a policy of real time has no fault on its
+        // path to the deadline: its stack takes the frames it has none for
+        // first, and EAGAIN leaves its policy as it was.
+        if matches!(policy, SCHED_FIFO | SCHED_RR) {
+            crate::relibc::commit_stack(id)?;
         }
         block.sched.store(pack(policy, priority), Ordering::Relaxed);
         block.policy.store(kernel as u64, Ordering::Relaxed);
