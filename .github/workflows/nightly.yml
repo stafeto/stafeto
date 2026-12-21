@@ -187,7 +187,9 @@ jobs:
 
       - name: BusyBox upstream tests under guest ash
         if: matrix.group == 'nightly-boots'
-        run: cargo xtask busybox-tests
+        run: |
+          cargo xtask busybox-tests
+          cargo xtask busybox-tests new
 
       - name: cargo xtask ci --group of the matrix
         run: cargo xtask ci --group "$GROUP" --jobs "$CI_JOBS"

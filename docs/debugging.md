@@ -337,10 +337,34 @@ appends `exit 1` to the guest copy of `cat-prints-a-file`. The harness
 printed `FAIL` and returned zero after later tests passed in the control
 run, so checking its status alone would miss the failure.
 
-The upstream `cp-copies-large-file` needs `/dev/zero`, absent from this
-image. A separate check measures an 8,193-character line, copies a file
+The old-style list excludes `cp-copies-large-file`, which originally
+needed the missing `/dev/zero`. A separate check measures an 8,193-character line, copies a file
 containing sixteen such lines (131,104 bytes with newlines), and compares
 the bytes. This check is outside the upstream pass count.
+
+`cargo xtask busybox-tests new` runs 22 complete upstream `*.tests`
+scripts under guest ash. Each runs in a fresh directory with `testing.sh`
+and the utility build's configuration. The nightly check matches all 253
+names in `tools/busybox-new-cases.txt`, including multiplicities. A skip,
+a failure or a nonzero script status fails the run.
+
+`cargo xtask busybox-tests audit` also runs the outstanding scripts in
+`tools/busybox-audit.txt` and reports failures after the last script.
+BusyBox 1.37.0 has 66 scripts. Of the 33 outside this audit, 31 lack
+configured applets, `all_sourcecode` needs the source tree and `parse`
+tests a build helper. The audit recorded 572 passes, 33 failures and 11
+optional skips. Ten scripts had failures. `ash.tests` exited zero before
+any assertions (line editing requires `script`, `hexdump` and devpts).
+
+- Missing helpers: `which` for busybox, readlink and realpath (13 failures),
+  `md5sum` for bc (2) and `seq` for xargs (1).
+- Process model: taskset could set its own mask. Querying PID 1 returned
+  `ESRCH` (1).
+- Known upstream cases: sed flags two NUL cases and a missing label with
+  `SKIP_KNOWN_BUGS` (3).
+- Open discrepancies: grep matching and empty pattern files (3), sed
+  in-place editing (6) and anchors (1), awk word boundaries (1), od
+  floating-point output (1) and xargs `-e` without an argument (1).
 
 `.github/workflows/nightly.yml` runs every night at 03:17 UTC (the quietest hours of the runners: of the last 100 runs of `ci`, 7 began between 01:00 and 06:59 UTC) and by hand (`workflow_dispatch`). It builds once and hands the tree to its groups as `ci` does (the artifact `ci-build-tree`, fetched by `.github/actions/fetch-build`). Its groups are `cargo xtask ci --list-nightly-groups`:
 
