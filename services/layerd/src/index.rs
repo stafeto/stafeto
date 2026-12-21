@@ -591,6 +591,14 @@ impl Index {
                 return NextChild::Continue(last);
             }
             *budget -= 1;
+            // The break `break-layerd-slots` makes a look cost what the doc of `SLOTS_PER_READDIR`
+            // says (about 57 ticks under `-icount`), so that the list of 1,000 marks of the probe
+            // takes a request far over the step gate: a look of 4 ticks left the break with the
+            // same longest step as the plain service, caught only by the noise of another kind.
+            #[cfg(feature = "break-layerd-slots")]
+            for k in 0..16u32 {
+                core::hint::black_box(k);
+            }
             let slot = usize::from(at) - 1;
             last = usize::from(at);
             // A mark of deletion and a gone entry are no name: they are passed here, at the cost
