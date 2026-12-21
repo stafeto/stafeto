@@ -215,6 +215,7 @@ lane 0: kernel tests 512M icount stamps-detail
 lane 0: kernel tests 2G icount
 lane 0: tty
 lane 0: console-lines
+lane 0: console-flood
 lane 0: pc-profile
 lane 0: pc-breaks
 lane 0: pc-identity break
