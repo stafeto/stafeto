@@ -556,6 +556,31 @@ fn anchor_bytes(old: &PrevEntry, fetch: Fetch<'_>) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
+/// The source archive of a carried package, copied from the directory of the
+/// index it came from to the same relative path under `into`. An archive that
+/// the index names by an address keeps that address and is not copied. The
+/// index holds no checksum of an archive, so the archive is as good as the
+/// directory it is read from.
+pub fn carry_source(
+    base: &str,
+    name: &str,
+    source: &str,
+    into: &Path,
+    fetch: Fetch<'_>,
+) -> Result<(), String> {
+    if source.starts_with("https://") {
+        return Ok(());
+    }
+    let from = address_of(base, source);
+    let bytes =
+        fetch(&from)?.ok_or_else(|| format!("{from}: the source archive of {name} is missing"))?;
+    let to = into.join(source);
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+    }
+    std::fs::write(&to, bytes).map_err(|e| format!("{}: {e}", to.display()))
+}
+
 /// The `meta` of the file says what the entry of the index says.
 fn check_anchor(
     file: &PackageFile<'_>,
@@ -1492,6 +1517,37 @@ pub(crate) mod tests {
         // The list still stands for the packages: one signed by the revoked key is built again.
         assert_eq!(previous.revocations.len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_source_archive_of_a_carried_package_is_copied_from_the_anchor() {
+        let dir = std::env::temp_dir().join(format!("stafeto-carry-src-{}", std::process::id()));
+        let out =
+            std::env::temp_dir().join(format!("stafeto-carry-src-out-{}", std::process::id()));
+        for d in [&dir, &out] {
+            let _ = std::fs::remove_dir_all(d);
+        }
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/alpha-1-1-src.tar.xz"), b"archive").unwrap();
+        let name = "src/alpha-1-1-src.tar.xz";
+        carry_source(&base(&dir), "alpha", name, &out, &fetch).unwrap();
+        assert_eq!(std::fs::read(out.join(name)).unwrap(), b"archive");
+        // An archive named by an address keeps it and is not copied.
+        carry_source(
+            &base(&dir),
+            "alpha",
+            "https://h/p/x-src.tar.xz",
+            &out,
+            &fetch,
+        )
+        .unwrap();
+        // One the anchor lacks stops the build, with the name of the package.
+        let e =
+            carry_source(&base(&dir), "beta", "src/beta-1-1-src.tar.xz", &out, &fetch).unwrap_err();
+        assert!(e.contains("source archive of beta is missing"), "{e}");
+        for d in [&dir, &out] {
+            std::fs::remove_dir_all(d).unwrap();
+        }
     }
 
     #[test]
