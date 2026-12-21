@@ -12,8 +12,8 @@
 //! write of a line (the record's time) to its take. The verdict:
 //!
 //! 1. In the window of 10 s from the first tick the driver woke at most
-//!    `WAKEUPS_MAX` times (the 10 safety ticks and a reserve) and its budget ran
-//!    out never under -icount; under TCG, whose clock is the host's, no more often than the
+//!    `WAKEUPS_MAX` times (the 10 safety ticks and a reserve) and its budget (50 us of
+//!    each 3 ms, which a heartbeat or a safety tick spends) ran out no more often than the
 //!    heartbeat and the safety tick come, none for the kernel's notifications or the drain.
 //!    The boot's own overruns lie before the window.
 //! 2. The driver says no `log wake missed` line (every run of xtask fails on one).
@@ -157,21 +157,17 @@ pub fn verdict(said: Option<Said>, latency: bool, icount: bool) -> Result<Report
             said.wakeups, said.window_ms
         ));
     }
-    // Under -icount none at all. Under TCG the clock is the host's: the step of the driver's
-    // heartbeat (a request to init each 250 ms, which init's table sets, no work of the log) and
-    // its safety tick (about 110 us under -icount, close to the budget of 150 us) run the budget
-    // out about once each, and the overruns of the other wake-ups, the kernel's notifications
+    // The step of the driver's heartbeat (a request to init each 250 ms, which init's table
+    // sets, no work of the log) and its safety tick (about 110 us under -icount, over the budget
+    // of 50 us of each 3 ms) run the budget out about once each, under -icount and TCG alike, and the overruns of the other wake-ups, the kernel's notifications
     // and the drain, never. The driver counts each overrun by the reason of the wake-up before
     // the count that showed it (the kernel counts it up to a period of 10 ms after the step),
     // so a heartbeat and a safety tick within one period are counted together: the sum of the
     // two is what the probe bounds, by the heartbeats and the ticks of the window.
     let [beat, log, safe, drain, other] = said.reasons;
-    let allowed = if icount {
-        0
-    } else {
-        said.window_ms / HEARTBEAT_MS + said.window_ms / 1000 + 4
-    };
-    if log + drain + other != 0 || beat + safe > allowed || (icount && said.overruns != 0) {
+    let allowed = said.window_ms / HEARTBEAT_MS + said.window_ms / 1000 + 4;
+    let _ = icount;
+    if log + drain + other != 0 || beat + safe > allowed {
         return Err(format!(
             "the budget of the driver ran out in the window of 10 s: {} times in all, by the heartbeat {beat} and the safety tick {safe} (at most {allowed} together), by the kernel's notification {log}, the drain {drain}, the rest {other} (none expected)",
             said.overruns
@@ -303,19 +299,22 @@ mod tests {
 
     #[test]
     fn an_overrun_in_the_window_fails_it() {
-        let e = judged(&run(10, 1, 10_000, 90, 100), true).unwrap_err();
-        assert!(e.contains("1 times in all"), "{e}");
+        // The heartbeat and the safety tick overrun the budget of 50 us (under -icount too),
+        // no more often than they come in 10 s.
+        assert!(judged(&run(10, 1, 10_000, 90, 100), true).is_ok());
+        let e = judged(&run(10, 70, 10_000, 90, 100), true).unwrap_err();
+        assert!(e.contains("70 times in all"), "{e}");
         let e = judged(&run(10, u64::MAX, 10_000, 90, 100), true).unwrap_err();
         assert!(e.contains("could not read"), "{e}");
     }
 
     #[test]
     fn under_tcg_only_the_heartbeats_may_overrun() {
-        // 40 overruns of the heartbeat pass under TCG and fail under icount.
+        // 40 overruns of the heartbeat pass under TCG and under icount.
         let beat = run(10, 40, 10_000, 90, 100);
         assert!(judged(&run(10, 50, 10_000, 90, 100), false).is_ok());
         assert!(judged(&beat, false).is_ok());
-        assert!(judged(&beat, true).is_err());
+        assert!(judged(&beat, true).is_ok());
         // One of the log's own fails under TCG too, whatever the heartbeats are.
         let mut log = run(10, 40, 10_000, 90, 100);
         log[1] = "uart: quiet reasons beat 39 log 1 safe 0 drain 0 other 0".to_owned();

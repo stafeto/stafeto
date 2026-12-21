@@ -521,12 +521,12 @@ pub const DATAFS: Record = Record {
     calls_at: 0,
 };
 
-/// The budget of the layer service's loop (`serve`): 50 us of each 10 ms on CPU 0 (0.5 %), at 33
+/// The budget of the layer service's loop (`serve`): 30 us of each 10 ms on CPU 0 (0.3 %), at 33
 /// once spent no more than the 32 of `SERVICE_LOW`, above every program of POSIX. A request is a
 /// walk of a path over the index or a batch of a listing, 17,546 ticks at most under `-icount`
 /// (the steps of `cargo xtask layer-steps`, 0.9 B), which is a few microseconds of a CPU of EC2:
-/// the budget takes eight of the longest steps of each period at the service's own level. The
-/// share is the 0.5 % that the table of EC2 left over its 74.5 % on CPU 0 (the data file service 1 %
+/// the budget takes five of the longest steps of each period at the service's own level. The
+/// share is what the table of EC2 left over its 74.667 % on CPU 0 (the data file service 1 %
 /// and the NVMe service 1 % are in it): with the layer service the sum of the table is the 75 %
 /// the budgets may take, and the reserve of 3 % for the process and package services is whole.
 pub const LAYERD_BUDGETS: &[Budget] = &[
@@ -1167,8 +1167,8 @@ mod tests {
     #[test]
     fn the_budgets_of_cpu_zero_with_the_nvme_service_stay_in_the_room_of_the_shell_image() {
         // The shell image's budgets on CPU 0 (the network service 60 %, the three services 8 %,
-        // the console driver 1.5 %) and the NVMe service's 1 %, with the reserve of 3 % for the
-        // process service and the package service: 73.5 % of the 75 % the table allows.
+        // the console driver 1.667 %) and the NVMe service's 1 %, with the reserve of 3 % for the
+        // process service and the package service: 73.667 % of the 75 % the table allows.
         let table: Vec<Record> = super::super::base::BASE_TABLE
             .iter()
             .map(|r| if r.name == "blk" { NVME_QEMU_BLK } else { *r })
@@ -1183,9 +1183,9 @@ mod tests {
         assert_eq!(
             on_zero + crate::table::CPU0_RESERVE_PPM,
             if super::super::ramfs::RAM_BUDGET_ON {
-                735_000
+                736_667
             } else {
-                685_000
+                686_667
             }
         );
         assert!(on_zero + crate::table::CPU0_RESERVE_PPM <= crate::table::BUDGET_SHARE_MAX_PPM);
@@ -1290,7 +1290,7 @@ mod tests {
             "a POSIX record connects to it"
         );
         assert_eq!(LAYERD.budgets, LAYERD_BUDGETS);
-        assert_eq!(LAYERD_BUDGETS[0].share_ppm(), 5_000);
+        assert_eq!(LAYERD_BUDGETS[0].share_ppm(), 3_000);
         assert_eq!(LAYERD_BUDGETS[0].name, "serve");
         assert_eq!(LAYERD_BUDGETS[0].low, super::super::ramfs::SERVICE_LOW);
         const { assert!(LAYERD.free < LAYERD.priority) };

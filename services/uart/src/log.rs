@@ -296,12 +296,11 @@ impl Sources {
 /// the 18,369 a service step may take, and the cost of a record is what dominates, so the fixed
 /// part of a batch is no reason to take two); one batch is about 12,900 ticks, 71 % of that
 /// bound, and xtask posix-tty-steps checks the longest tick. The driver also has a budget of
-/// 150 us of each 10 ms (9,375 ticks): the idle tick (about 110 us with the kernel's entries) fits
-/// one piece of it, a tick of 12 records (206 us) does not, so while a backlog lasts the first of
-/// the four ticks of a period (one each 2.5 ms) is cut at 150 us (0.73 of a tick) and the rest
-/// of it and of the other three run at level 32, which the CPU gives the driver only when no level
-/// from 33 to 59 runs. With those levels saturated the driver moves about 8.7 records in 10 ms,
-/// 0.87 a millisecond, and a burst of 2.5 records a millisecond loses the records the ring of 64
+/// 50 us of each 3 ms: the idle tick (about 110 us with the kernel's entries) and a tick of 12
+/// records (206 us) spend it, so the rest of a tick and the other ticks of a period run at level 1,
+/// which the CPU gives the driver only when no level from 2 to 55 runs. With those levels
+/// saturated the driver moves about 50 us of work in each 3 ms, and a burst of 2.5 records a
+/// millisecond loses the records the ring of 64
 /// cannot hold, the number the model of `run_saturated` gives (the lost count of the next batch
 /// tells it). With one batch a tick the driver can also lose a few records of the kernel's own
 /// trace burst in the trace dialog (three in the measured run), counted, within the rule that a

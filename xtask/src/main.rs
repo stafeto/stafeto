@@ -14065,7 +14065,7 @@ fn two_gib_boot() -> Result<(), String> {
 /// driver's first read and only its timer shows, comes before the crash; the driver's mark `uart:
 /// serve runs under its budget` is on the console before the burst.
 /// Then `crash uart`: the driver restarts and the shell connects
-/// again (crash_uart); `ps` shows uart running at 60/60, failed and
+/// again (crash_uart); `ps` shows uart running at 56/56, failed and
 /// restarted once, and the shell running, never failed or restarted;
 /// `echo after the crash` comes back; and
 /// a_broken_driver_gives_the_port_back. The run has no KERNEL PANIC line.
@@ -14145,7 +14145,7 @@ fn dialog(run: &mut qemu::Run) -> Result<String, String> {
     // the levels, handle limit and quota of their records.
     for (name, levels, limit) in [
         ("init", "63/63", ""),
-        ("uart", "60/60", "32"),
+        ("uart", "56/56", "32"),
         ("shell", "30/30", "32"),
     ] {
         let row = |l: &str| {
@@ -14205,7 +14205,7 @@ fn dialog(run: &mut qemu::Run) -> Result<String, String> {
     // The driver failed and restarted once; connecting again restarted
     // no shell.
     for (name, levels, counts) in [
-        ("uart", "60/60", ["1", "1"]),
+        ("uart", "56/56", ["1", "1"]),
         ("shell", "30/30", ["0", "0"]),
     ] {
         let row = |l: &str| {

@@ -44,11 +44,13 @@ fn a_row_stands_inside_its_ceiling() {
 fn a_service_below_its_budget_works_at_low_or_one() {
     // The request threads that spend their budget fall to SERVICE_LOW, which stands above
     // the POSIX programs, so a service never waits for a program once its budget is gone.
-    for r in [&UART, &TTY, &RAMFS, &PIPE, &NVME, &DATAFS, &LAYERD] {
+    for r in [&TTY, &RAMFS, &PIPE, &NVME, &DATAFS, &LAYERD] {
         assert_eq!(r.budget().low, SERVICE_LOW, "{}", r.name);
     }
     assert!(SERVICE_LOW > POSIX_CEILING);
-    // The budgets of the network service and the workers fall to 1 and run on idle time.
+    // The budgets of the console driver, the network service and the workers fall to 1 and run on
+    // idle time: a console write is answered once its bytes are in the driver's ring.
+    assert_eq!(UART.budget().low, CONSOLE_LOW);
     for r in [
         &NETD_SWITCH,
         &NETD_STACK0,
@@ -131,16 +133,19 @@ fn a_driver_stands_above_the_service_it_serves() {
     // above the display.
     assert!(DISPLAY.level > COMPOSITOR.level);
     assert!(INPUT.level > DISPLAY.level);
-    // The console is called by every service and stands above all of them.
+    // The console has no deadline: it stands under the switch of the network service and the worker
+    // of init, above the process service and every client of the console.
     for r in TABLE {
-        if r.name != "uart" && r.name != "init" && r.name != "init-worker" {
+        if r.name != "uart" && r.ceiling > UART.level {
             assert!(
-                UART.level >= r.ceiling,
+                r.name.starts_with("netd-") || r.name == "init" || r.name == "init-worker",
                 "{} stands above the console",
                 r.name
             );
         }
     }
+    assert!(UART.level > POSIX.level && UART.level > POSIX_CEILING);
+    assert!(UART.level < WORKER_MAX && WORKER_MAX < NETD_SWITCH.level);
 }
 
 #[test]
@@ -162,15 +167,15 @@ fn a_service_stands_no_lower_than_the_ceiling_of_its_clients() {
 }
 
 #[test]
-fn the_switch_stands_above_every_service_but_init_and_the_console() {
+fn the_switch_stands_above_every_service_but_init() {
     // The switch of the network service (period 1 ms) stands above every row with no deadline of
-    // its own, in both images: only `init` (63) and the console driver (60) stand above it.
+    // its own, in both images: only `init` (63) stands above it.
     for r in TABLE {
         let own = matches!(
             r.name,
             "netd-switch" | "netd-switch-frame" | "netd-stack0" | "netd-stack1"
         ) || r.name.starts_with("netd-stack");
-        if own || matches!(r.name, "init" | "uart") {
+        if own || r.name == "init" {
             continue;
         }
         assert!(
@@ -181,7 +186,7 @@ fn the_switch_stands_above_every_service_but_init_and_the_console() {
             NETD_SWITCH.level
         );
     }
-    assert!(UART.level > NETD_SWITCH.level && INIT.level > UART.level);
+    assert!(UART.level < NETD_SWITCH.level && INIT.level > NETD_SWITCH.level);
     assert_eq!(NETD_SWITCH_FRAME.level, NETD_SWITCH.level);
     // The stack stands above the services whose workers it waits for, and at the level of the
     // services it calls; its record's ceiling is the switch's level.
@@ -207,7 +212,7 @@ fn the_workers_of_init_stand_below_init() {
     assert!(INIT.level > INIT_WORKER.ceiling);
     // Init's worker works one above its service's ceiling and at most one under the switch of the
     // network service, which no job of init holds back: a record with a higher ceiling (the
-    // network service's 58, the console's 60) is served at the cap.
+    // network service's 58) is served at the cap.
     assert_eq!(WORKER_MAX, NETD_SWITCH.level - 1);
     assert_eq!(WORKER_MAX, 57);
 }

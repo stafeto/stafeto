@@ -31,7 +31,7 @@ pub const SERVICE_PERIOD_NS: u64 = 5 * MS;
 pub const POSIX_CEILING: u8 = 31;
 /// The highest level of the worker thread of init: one under the switch of the network service,
 /// which no job of init may hold back. A job for a record with a higher ceiling (the network
-/// service's 58, the console's 60) is done at this level.
+/// service's 58) is done at this level.
 pub const WORKER_MAX: u8 = 57;
 /// The level of the worker thread of init with no job.
 pub const WORKER_IDLE: u8 = 1;
@@ -144,6 +144,11 @@ pub const WORKER_LOW: u8 = 30;
 
 const T5: u64 = 5_000;
 const T10: u64 = 10_000;
+const T3: u64 = 3_000;
+
+/// The level the console driver falls to once its budget is spent: a console write is answered once
+/// its bytes are in the driver's ring, so no client waits on the driver's wire output.
+pub const CONSOLE_LOW: u8 = 1;
 const T1: u64 = 1_000;
 
 const RAMFS_T: &str = "services/init/src/table/ramfs.rs";
@@ -175,10 +180,10 @@ pub const INIT_WORKER: Row = row(
 /// The console driver (the PL011, or the 16550 of EC2).
 pub const UART: Row = row(
     "uart",
-    60,
-    60,
+    56,
+    56,
     0,
-    budget(0, 150, T10, SERVICE_LOW),
+    budget(0, 50, T3, CONSOLE_LOW),
     How::Fixed,
     RAMFS_T,
 );
@@ -433,7 +438,7 @@ pub const LAYERD: Row = row(
     33,
     34,
     0,
-    budget(0, 50, T10, SERVICE_LOW),
+    budget(0, 30, T10, SERVICE_LOW),
     How::Fixed,
     PKG_T,
 );
