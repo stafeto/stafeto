@@ -394,7 +394,10 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
     let started = Instant::now();
     // STAFETO_CWRELAY_ONLY=off|binary|early|plain|on|traced runs one boot, for work on it.
     let only = std::env::var("STAFETO_CWRELAY_ONLY").ok();
-    let wanted = |name: &str| only.as_deref().is_none_or(|o| o.split(',').any(|x| x == name));
+    let wanted = |name: &str| {
+        only.as_deref()
+            .is_none_or(|o| o.split(',').any(|x| x == name))
+    };
     let (k, e) = (&kernel.image, &kernel.elf);
     if wanted("off") {
         off(machine, k, e, &image)?;
@@ -872,7 +875,7 @@ fn on_steps(run: &mut qemu::Run, fake: &Fake) -> Result<(), String> {
         run,
         "for p in /proc/[0-9]*; do tr '\\000' ' ' < $p/cmdline; echo; done",
         "p1",
-        DIALOG_STEP,
+        STEP_WITHIN,
     )?;
     if !ps.iter().any(|l| l.contains("cwrelay")) {
         return Err(format!("no process cwrelay in {ps:?}"));
@@ -885,7 +888,7 @@ fn on_steps(run: &mut qemu::Run, fake: &Fake) -> Result<(), String> {
         run,
         "echo test-only-signer-value > /tmp/planted",
         "p2",
-        DIALOG_STEP,
+        STEP_WITHIN,
     )?;
     let found = capture(
         run,
@@ -899,7 +902,7 @@ fn on_steps(run: &mut qemu::Run, fake: &Fake) -> Result<(), String> {
             "the search for the secret found {files:?}, expected the planted file only"
         ));
     }
-    capture(run, "rm /tmp/planted", "p4", DIALOG_STEP)?;
+    capture(run, "rm /tmp/planted", "p4", STEP_WITHIN)?;
     for s in &SECRETS[1..] {
         let none = capture(
             run,
