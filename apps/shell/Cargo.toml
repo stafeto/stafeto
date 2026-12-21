@@ -24,8 +24,11 @@ bench = false
 # boot-aws.img) hold a shell without it (an xtask test checks that).
 [features]
 log-burst = []
+mirror-load = []
+mirror-reader = ["mirror-load","dep:trace"]
 
 [dependencies]
+trace = { path = "../../lib/trace", optional = true }
 abi = { path = "../../lib/abi" }
 proto-init = { path = "../../proto/init" }
 proto-uart = { path = "../../proto/uart" }

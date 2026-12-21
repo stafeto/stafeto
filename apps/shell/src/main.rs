@@ -84,6 +84,10 @@ fn main(_: u64) -> u64 {
         len: 0,
     };
     let mut greeting = CONNECTED;
+    #[cfg(feature = "mirror-load")]
+    if mirror_load(&shell, &s.process).is_err() {
+        return UART_FAILED;
+    }
     loop {
         match shell.serve(greeting) {
             Ok(never) => match never {},
@@ -101,6 +105,105 @@ fn main(_: u64) -> u64 {
         shell.len = 0;
         greeting = RECONNECTED;
     }
+}
+
+#[cfg(feature = "mirror-load")]
+fn mirror_load(shell: &Shell, process: &Handle<rt::handle::Process>) -> Result<(), Status> {
+    use core::sync::atomic::{AtomicBool, Ordering};
+    static STACK: rt::Stack<16384> = rt::Stack::new();
+    static DONE: AtomicBool = AtomicBool::new(false);
+    extern "C" fn flood(_: u64) -> ! {
+        for _ in 0..4096 {
+            println!("storm cpu1 01234567890123456789012345678901234567890123456789");
+        }
+        DONE.store(true, Ordering::Release);
+        sys::thread_exit()
+    }
+    // SAFETY: one probe thread owns STACK and the second message buffer.
+    let other = unsafe {
+        sys::thread_create_on(
+            process,
+            flood,
+            STACK.top(),
+            0,
+            30,
+            abi::Policy::Fifo,
+            abi::INIT_MSGBUF as usize + 4096,
+            None,
+            2,
+        )
+    }
+    .map_err(Status::Kernel)?;
+    sys::thread_start(&other).map_err(Status::Kernel)?;
+    for _ in 0..4096 {
+        println!("storm cpu0 01234567890123456789012345678901234567890123456789");
+    }
+    for _ in 0..256 {
+        shell.write(b"service storm 01234567890123456789012345678901234567890123456789\n")?;
+    }
+    while !DONE.load(Ordering::Acquire) {
+        core::hint::spin_loop();
+    }
+    let wait = || {
+        let until = time::now() + time::ns_to_ticks(2_000_000_000);
+        while time::now() < until {
+            core::hint::spin_loop();
+        }
+    };
+    wait();
+    println!("kernel proof");
+    shell.write(b"service proof\n")?;
+    let mut w = Writer::new();
+    WriteRequest {
+        bytes: b"terminal marker\n",
+    }
+    .write_some(&mut w)?;
+    let mut buf = [0; MESSAGE_MAX];
+    let answer = WriteReply::read(call(&shell.uart, w.as_bytes(), &mut buf)?)?;
+    if answer.written != 16 {
+        return Err(Status::BadSize);
+    }
+    wait();
+    #[cfg(feature = "mirror-reader")]
+    {
+        use trace::mirror::{Anchor, Page, Reader, Source};
+        // SAFETY: init maps the read-only object for this probe shell.
+        let page = unsafe { Page::mapped() };
+        let mut reader = Reader::default();
+        let mut mask = 0;
+        reader.poll(
+            page,
+            &Anchor {
+                ticks: 0,
+                unix_ms: 1_800_000_000_000,
+                hz: time::frequency(),
+            },
+            |ms, source, bytes| {
+                if ms > 1_800_000_000_000
+                    && source == Source::Kernel
+                    && bytes.starts_with(b"kernel proof")
+                {
+                    mask |= 1;
+                }
+                if source == Source::Service && bytes == b"service proof\n" {
+                    mask |= 2;
+                }
+                if bytes.windows(8).any(|s| s == b"terminal") {
+                    mask |= 4;
+                }
+                true
+            },
+        );
+        println!(
+            "mirror proof mask {mask} hidden {} lost {}",
+            page.terminal(),
+            reader.lost
+        );
+        if mask != 3 || page.terminal() != 16 || reader.lost == 0 {
+            return Err(Status::BadSize);
+        }
+    }
+    shell.write(b"mirror maximum\n")
 }
 
 /// A session with the driver (spec 13.4, 13.6): CONNECT waits in init

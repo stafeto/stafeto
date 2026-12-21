@@ -41,6 +41,8 @@ enum At {
 /// The output: the ring of the clients, the text of the log, and where
 /// the line stands.
 pub struct Output {
+    #[cfg(feature = "mirror")]
+    pub mirror: Option<&'static mut crate::mirror::Capture>,
     submitted: u64,
     fence: Option<u64>,
     ring: [u8; TX_RING],
@@ -80,6 +82,8 @@ impl Output {
     /// An empty output at the start of a line.
     pub const fn new() -> Output {
         Output {
+            #[cfg(feature = "mirror")]
+            mirror: None,
             submitted: 0,
             fence: None,
             ring: [0; TX_RING],
@@ -167,6 +171,10 @@ impl Output {
             let at = (self.ring_start + self.ring_len) % TX_RING;
             let n = (bytes.len() - done).min(TX_RING - at);
             self.ring[at..at + n].copy_from_slice(&bytes[done..done + n]);
+            #[cfg(feature = "mirror")]
+            if let Some(m) = &mut self.mirror {
+                m.client[at..at + n].fill(crate::mirror::now());
+            }
             self.mark(at, n, raw);
             self.ring_len += n;
             done += n;
@@ -258,6 +266,20 @@ impl Output {
 
     /// Adds `bytes` to the log's ring: false, with nothing taken, when
     /// they do not fit.
+    #[cfg(feature = "mirror")]
+    pub fn put_log_at(&mut self, bytes: &[u8], ticks: u64) -> bool {
+        if bytes.len() > self.log_room() {
+            return false;
+        }
+        if let Some(m) = &mut self.mirror {
+            let at = (self.log_start + self.log_len) % LOG_RING;
+            let first = bytes.len().min(LOG_RING - at);
+            m.log[at..at + first].fill(ticks);
+            m.log[..bytes.len() - first].fill(ticks);
+        }
+        self.put_log(bytes)
+    }
+
     pub fn put_log(&mut self, bytes: &[u8]) -> bool {
         if bytes.len() > self.log_room() {
             return false;
@@ -344,6 +366,10 @@ impl Output {
                     if self.ring_len > 0 {
                         let at = self.ring_start;
                         let raw = self.raw[at / 8] & (1 << (at % 8)) != 0;
+                        #[cfg(feature = "mirror")]
+                        if let Some(m) = &mut self.mirror {
+                            m.byte(self.ring[at], false, raw, m.client[at]);
+                        }
                         self.ring_start = (at + 1) % TX_RING;
                         self.ring_len -= 1;
                         self.submitted = self.submitted.wrapping_add(1);
@@ -358,6 +384,10 @@ impl Output {
                 At::Log => {
                     if self.log_has() {
                         let b = self.log[self.log_start];
+                        #[cfg(feature = "mirror")]
+                        if let Some(m) = &mut self.mirror {
+                            m.byte(b, true, false, m.log[self.log_start]);
+                        }
                         self.log_start = (self.log_start + 1) % LOG_RING;
                         self.log_len -= 1;
                         self.log_owed = self.log_owed.saturating_sub(1);
@@ -411,6 +441,10 @@ impl Output {
 
     /// A line cut short ends with CR LF; the next starts after them.
     fn end_line(&mut self) {
+        #[cfg(feature = "mirror")]
+        if let Some(m) = &mut self.mirror {
+            m.flush();
+        }
         self.pending_client = self.at == At::Client;
         self.pending = b"\r\n";
         self.at = At::Start;
