@@ -626,6 +626,17 @@ impl<T> JoinWaits<T> {
         }
     }
 
+    /// The JOIN of consumer `c` to `group` that has not gone into the ring ends (its description
+    /// closed): its answer, to be given an error. None when the JOIN is of another group or
+    /// is in the ring already (the LEAVE behind it undoes it).
+    pub fn end_unsent(&mut self, c: u8, group: u8) -> Option<T> {
+        let slot = self.slots.get_mut(usize::from(c))?;
+        match slot {
+            Some(wait) if !wait.queued && wait.group == group => slot.take().map(|w| w.held),
+            _ => None,
+        }
+    }
+
     /// Consumer `c` left or never had the ring: its waiting answer, to be given an error.
     pub fn end(&mut self, c: u8) -> Option<T> {
         self.slots
@@ -1157,7 +1168,15 @@ mod tests {
         assert_eq!(waits.answered(2, 6), None, "another group's word");
         assert_eq!(waits.answered(2, 5), Some(100));
         assert_eq!(waits.answered(2, 5), None, "once");
-        assert_eq!(waits.end(3), Some(102));
+        assert_eq!(waits.end_unsent(3, 6), None, "another group");
+        assert_eq!(
+            waits.end_unsent(2, 5),
+            None,
+            "queued: the LEAVE behind it undoes it"
+        );
+        assert_eq!(waits.end_unsent(3, 5), Some(102));
+        assert_eq!(waits.begin(3, 5, 103), Ok(()));
+        assert_eq!(waits.end(3), Some(103));
         assert_eq!(waits.end(3), None);
         assert!(!waits.waits(2) && !waits.waits(3));
         assert_eq!(waits.begin(200, 1, 7), Err(7), "no such consumer number");

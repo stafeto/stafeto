@@ -712,6 +712,13 @@ mod tests {
             ok
         }
 
+        /// The description of `group` closed: an unsent JOIN to it ends with an error.
+        fn close(&mut self, c: u8, group: u8) {
+            if let Some(tag) = self.waits.end_unsent(c, group) {
+                self.answers.push((tag, false));
+            }
+        }
+
         /// The consumer leaves: what waited is answered with an error, the switch is told.
         fn leave(&mut self, c: u8) {
             if let Some(tag) = self.waits.end(c) {
@@ -912,6 +919,74 @@ mod tests {
                     why: 2
                 })
             );
+        });
+    }
+
+    #[test]
+    fn an_unsent_join_ends_when_its_description_closes() {
+        with(|t, _| {
+            let q = Commands::new();
+            let rig = Rig::new(Layout::DEFAULT);
+            let mut s = Stack::new(&q);
+            let mut holds = crate::books::Holds::new();
+            let (mut tcp, mut udp) = (crate::ports::PortMap::new(), crate::ports::PortMap::new());
+            let h = |first| crate::books::Hold {
+                proto: 17,
+                count: 1,
+                first,
+                ..Default::default()
+            };
+            // The consumer asks to join while its ring is still being mapped.
+            let g = holds.free_slot().unwrap() as u8 + 3; // 1 and 2 are the fixture's
+            assert!(holds.add(g, h(6000), &mut udp));
+            q.to_switch.push(Command::Hold {
+                group: g,
+                proto: Proto::Udp,
+                first: 6000,
+                count: 1,
+            });
+            assert!(s.join(5, g, "a"));
+            // Its description closes: the books owe a LEAVE and a RELEASE (`drain_releases`).
+            let mine = crate::books::Mine {
+                number: 5,
+                generation: 9,
+            };
+            assert!(holds.closed_by(g, Some(mine), core::iter::empty()));
+            holds.closed(g);
+            while let Some((g, m)) = holds.next_leave() {
+                s.close(m.number, g);
+                q.to_switch.push(Command::Leave {
+                    group: g,
+                    consumer: m.number,
+                });
+                holds.leave_told(g, m);
+            }
+            while let Some(g) = holds.next_due() {
+                q.to_switch.push(Command::Release { group: g });
+                holds.told(g);
+            }
+            assert_eq!(s.answers, [("a", false)]);
+            while drain(t, &q) > 0 {}
+            poll(t, &q);
+            while let Some(b) = q.to_stack.pop() {
+                if let Back::Freed { group } = b {
+                    holds.freed(group, &mut tcp, &mut udp);
+                }
+            }
+            assert!(!holds.switch_has(g), "the slot is free");
+            // Another client takes the slot with its own port.
+            assert!(holds.add(g, h(51820), &mut udp));
+            q.to_switch.push(Command::Hold {
+                group: g,
+                proto: Proto::Udp,
+                first: 51820,
+                count: 1,
+            });
+            // The ring is mapped now: no JOIN is left to go.
+            s.give(5, &rig);
+            s.run(t);
+            assert_eq!(s.answers, [("a", false)], "answered once");
+            assert!(!member(t, g, 5));
         });
     }
 }

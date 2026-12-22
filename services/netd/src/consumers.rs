@@ -616,7 +616,7 @@ impl Driver<'_> {
             .entries
             .get(usize::from(c))
             .and_then(Option::as_ref)
-            .is_some_and(|e| !e.leaving);
+            .is_some_and(|e| !e.leaving && !e.unmapping);
         if !given {
             return refuse(proto_net::INVALID);
         }
@@ -819,6 +819,14 @@ impl Driver<'_> {
     /// consumers that closed their last description of a group leave it.
     pub(crate) fn drain_releases(&mut self) {
         while let Some((group, mine)) = self.inst.net.holds.next_leave() {
+            // A JOIN that has not gone into the ring ends with its description: it keeps only the
+            // number of the group, which is another's once the group is freed.
+            if self.side.owners.is_current(mine)
+                && let Some(pending) = self.side.joins.end_unsent(mine.number, group)
+            {
+                let status = code(proto_net::BAD_FD);
+                let _ = pending.answer(&proto_wire::reply(status), Outgoing::new());
+            }
             // A consumer that is gone (or whose number is another's now) has nothing to leave.
             let wanted = self.side.owners.is_current(mine) && self.inst.net.holds.switch_has(group);
             if wanted
