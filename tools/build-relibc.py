@@ -301,6 +301,9 @@ if LOCAL:
     if any(os.environ.get(name) for name in ("CI", "GITHUB_ACTIONS", "STAFETO_RELEASE")):
         sys.exit("build-relibc: STAFETO_RELIBC_LOCAL is for local work and is refused in ci and releases")
     SOURCE = Path(LOCAL).resolve()
+    # The deliberate breaks of the probes that live in relibc are its cargo
+    # features (STAFETO_RELIBC_FEATURES=break-tls-gap); only a local clone has them.
+    FEATURES = os.environ.get("STAFETO_RELIBC_FEATURES", FEATURES)
 BUILD = WORK / "build"
 SYSROOT = WORK / "sysroot"
 STAMP = WORK / "stamp"
