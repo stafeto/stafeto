@@ -249,6 +249,15 @@ net-rc = []
 table-net-probe = []
 table-vpn = []
 vpn-public = ["table-vpn"]
+# The user data of the VPN image comes from the instance metadata service through the boot data
+# operation of the network service (`BOOT_DATA`), and `wgd` waits for it; without it the data is the
+# file `wgd.conf` of the boot image (xtask net-wgd).
+vpn-boot-data = ["vpn-public", "dep:proto-net", "dep:vpn-userdata"]
+# The probe's extra calls of the boot data exchange (xtask vpn-boot-data): a deadline too far
+# ahead, an object of a wrong size, a second call after the answer.
+vpn-boot-probe = ["vpn-boot-data"]
+# `break-boot-kill-behind-worker`: init does not kill an instance of the network service that the worker's call waits on before the job of its kill is queued, as before the review. The probe of a hung network service must fail (xtask vpn-boot-data break-kill).
+break-boot-kill-behind-worker = ["vpn-boot-probe"]
 # The tunnel service on CPU 0 with its budgets there, for a machine of one CPU (xtask wgd-flood).
 vpn-one-cpu = ["table-vpn"]
 # `break-vpn-snapshot-writable`: the retained public snapshot is handed to `wgd` with a handle that
@@ -422,6 +431,8 @@ bootimg = { path = "../../lib/bootimg" }
 proto-data = { path = "../../proto/data" }
 proto-fs = { path = "../../proto/fs" }
 proto-init = { path = "../../proto/init", features = ["vpn"] }
+proto-net = { path = "../../proto/net", optional = true }
+vpn-userdata = { path = "../../lib/vpn-userdata", optional = true }
 proto-pipe = { path = "../../proto/pipe" }
 proto-process = { path = "../../proto/process" }
 proto-wire = { path = "../../proto/wire" }

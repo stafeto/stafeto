@@ -40,13 +40,13 @@ use crate::{
 
 pub use crate::net::NETD_STACK_SIZE;
 
-const RNG: ImageProgram = (
+pub(crate) const RNG: ImageProgram = (
     "virtio-rng",
     "virtio-rng",
     crate::entropy::RNG_STACK_SIZE,
     &[],
 );
-const ENTROPY: ImageProgram = (
+pub(crate) const ENTROPY: ImageProgram = (
     "entropy",
     "entropy",
     crate::entropy::ENTROPY_STACK_SIZE,
@@ -54,7 +54,7 @@ const ENTROPY: ImageProgram = (
 );
 /// The stack of the client: the roles keep tables of 64 connections.
 const PROBE_STACK_SIZE: u32 = 128 * 1024;
-const RAM: ImageProgram = ("ramfs", "ramfs", crate::RAMFS_STACK_SIZE, &[]);
+pub(crate) const RAM: ImageProgram = ("ramfs", "ramfs", crate::RAMFS_STACK_SIZE, &[]);
 
 /// Public test fixtures confined to the loopback probe.
 pub fn vpn_fixture() -> [u8; 111] {

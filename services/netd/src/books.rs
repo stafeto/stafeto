@@ -91,7 +91,7 @@ fn vpn_grant_is_exclusive_and_generation_scoped() {
         );
         assert!(book.admit(1, m.number()), "{m:?}");
     }
-    for number in [0, 44, 61, 64, u16::MAX] {
+    for number in [0, 45, 61, 64, u16::MAX] {
         assert!(proto_net::Method::from_number(number).is_none());
         assert!(!book.admit(new, number));
         assert!(book.admit(1, number));

@@ -203,6 +203,7 @@ mod symbolize;
 mod untag;
 mod users;
 mod vi_dialog;
+mod vpn_boot_data;
 mod vz;
 mod wake_latency;
 mod wcet;
@@ -3092,6 +3093,7 @@ commands:
   input-probe [--hvf] run the probe of the input service in QEMU: keys sent
             by the monitor reach the focus, the owner of the screen has it,
             and the service's steps under -icount; with --hvf under HVF
+  vpn-boot-data [break|CASE]  the boot data of the VPN image from a fake metadata service (QEMU user network)
   net-wgd [break]     the VPN service with a user-space peer: handshake, UDP and ICMP exchange, kill,
                       generation 2 with a new key, the snapshot refuses writes (no root, no Docker)
   wgd-flood --phases g:u:r:ms,... [--echo N] [--sources N] [--shift S]
@@ -3881,6 +3883,8 @@ fn main() {
         Some("layer-cli") => layer_cli::command(&args[1..]),
         Some("switch-response") => switch_response::command(&args[1..]),
         Some("net-ec2-key-imds") => net_ec2_key::imds_command(&args[1..]),
+        Some("vpn-boot-data-imds") => vpn_boot_data::imds_command(&args[1..]),
+        Some("vpn-boot-data") => vpn_boot_data::command(&args[1..]),
         Some("net-tls") => net_tls::command(&args[1..]),
         Some("probe-ca") => probe_ca::command(&args[1..]),
         Some("event-suites") => posix_net::event_suites(),
@@ -14133,6 +14137,33 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("net-wgd break-methods", || {
             net_probe::net_wgd(&["break-methods".to_owned()])
         }),
+        // The boot data of the VPN image from a fake metadata service on the host: a slow start,
+        // 404, 401, 16 KiB and one byte more, a cut connection, a restart of the network service
+        // inside the window, and a silent service for the whole window with another service
+        // restarted meanwhile; no request after the answer or the deadline. Its break keeps the
+        // latch of the network service open. Also in the group `net`.
+        job("net-vpn-data a", || {
+            vpn_boot_data::command(&[
+                "ok".to_owned(),
+                "slow".to_owned(),
+                "nodata".to_owned(),
+                "denied".to_owned(),
+            ])
+        }),
+        job("net-vpn-data b", || {
+            vpn_boot_data::command(&["big".to_owned(), "over".to_owned(), "cut".to_owned()])
+        }),
+        job("vpn-data c", || {
+            vpn_boot_data::command(&["restart".to_owned(), "silent".to_owned(), "hang".to_owned()])
+        }),
+        // The network service hangs inside its first call; with init's old order (the kill
+        // waits behind the worker's call) the probe must fail.
+        job("vpn-data break kill", || {
+            vpn_boot_data::command(&["break-kill".to_owned()])
+        }),
+        job("net-vpn-data break", || {
+            vpn_boot_data::command(&["break".to_owned()])
+        }),
         // The try-out image of EC2 on QEMU: its page on 80, 443 and 8080, a login, `pkg search`
         // and the image check. Also in the group `net`.
         job("net-try", || net_try::probe(&qemu::VIRT_2G)),
@@ -18001,6 +18032,12 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-copy-full-starting",
     "layerd/break-layerd-copy-place-unwoken",
     "netd/break-vpn-methods-open",
+    "netd/boot-peers",
+    "netd/break-boot-data-after-window",
+    "netd/boot-crash-once",
+    "netd/boot-hang-once",
+    "init/vpn-boot-probe",
+    "init/break-boot-kill-behind-worker",
 ];
 
 /// The lints of `ci`: clippy over the host crates, the programs and the

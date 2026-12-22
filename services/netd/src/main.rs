@@ -368,6 +368,11 @@ fn main(_: u64) -> u64 {
         2 + usize::from(tails_object.is_some())
     };
     let args = ServiceArgs::read(s.args()).ok();
+    #[cfg(any(feature = "boot-crash-once", feature = "boot-hang-once"))]
+    RESTARTED.store(
+        args.as_ref().is_some_and(|a| a.instance > 0),
+        core::sync::atomic::Ordering::Relaxed,
+    );
     // The own arguments: the physical addresses of the objects, which init
     // puts first in their order, then the record's, where the transports
     // are: the second device's transport or function is 0 without one.
@@ -1374,6 +1379,11 @@ struct Driver<'a> {
     timer: Handle<Timer>,
     _view: Handle<Channel>,
     ping: Option<Pending>,
+    /// BOOT_DATA: the latch, and the exchange in flight.
+    #[cfg(feature = "boot-peers")]
+    boot_gate: netd::imds::Gate,
+    #[cfg(feature = "boot-peers")]
+    boot_run: Option<BootRun>,
     mac: [u8; 6],
     /// The second device, if the record has one.
     second: Option<&'a mut Second>,
@@ -1495,6 +1505,10 @@ impl<'a> Driver<'a> {
             timer,
             _view: view,
             ping: None,
+            #[cfg(feature = "boot-peers")]
+            boot_gate: netd::imds::Gate::default(),
+            #[cfg(feature = "boot-peers")]
+            boot_run: None,
             mac,
             second: None,
             own_said: false,
@@ -1989,6 +2003,8 @@ impl Driver<'_> {
         {
             self.finish_ping(end);
         }
+        #[cfg(feature = "boot-peers")]
+        self.boot_step(now);
     }
 
     /// The first instance holds the DHCP client: the address it has goes to the others, which
@@ -2205,6 +2221,7 @@ impl Driver<'_> {
         let at = [
             self.inst.stack.next_deadline(),
             self.inst.stack.ping.as_ref().map(|p| p.deadline_ns),
+            self.boot_due(),
             sweep,
             self.inst.net.next_deadline(),
             Some(self.neighbours_at),
@@ -2713,6 +2730,223 @@ impl Driver<'_> {
     }
 }
 
+#[cfg(any(feature = "boot-crash-once", feature = "boot-hang-once"))]
+static RESTARTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The exchange of BOOT_DATA: its state and the object the user data goes to. It stays until
+/// init has read its final answer once.
+#[cfg(feature = "boot-peers")]
+struct BootRun {
+    fetch: netd::imds::Fetch,
+    object: Handle<Memory>,
+    /// The request of the current try went out.
+    sent: bool,
+    /// The exchange reached its final state and the connection was closed.
+    ended: bool,
+}
+
+#[cfg(feature = "boot-peers")]
+impl Driver<'_> {
+    /// BOOT_DATA through the session of init's boot data mark (checked by the caller). The first
+    /// call (the deadline and the object) starts the exchange and is answered IN_PROGRESS. A
+    /// call while the exchange exists is a poll (the deadline alone): IN_PROGRESS, or the final
+    /// answer once, after which the object, the text and the exchange are gone and the latch
+    /// stays closed. No call waits.
+    fn boot_data(&mut self, r: &mut Request<'_>) -> Answer {
+        let deadline = match proto_net::read_boot_data(r.body()) {
+            Ok(deadline) => deadline,
+            Err(status) => return Answer::Status(status),
+        };
+        // The probe of a hung service: the first life never answers the first call, and its
+        // heartbeats stop, so that init's watchdog has to kill it.
+        #[cfg(feature = "boot-hang-once")]
+        if self.boot_run.is_none() && !RESTARTED.load(core::sync::atomic::Ordering::Relaxed) {
+            loop {
+                core::hint::spin_loop();
+            }
+        }
+        if self.boot_run.is_some() {
+            return self.boot_poll(r, deadline);
+        }
+        if r.handles.len() != 1 {
+            return Answer::Status(Status::BadSize);
+        }
+        let rights = r.handles.info(0).map_or(Rights::NONE, |(_, rights)| rights);
+        let Ok(object) = r.handles.take::<Memory>(0) else {
+            return Answer::Status(code(proto_net::BAD_OBJECT));
+        };
+        // The size and the right are looked at before anything is mapped.
+        let size = (proto_net::BOOT_DATA_PAGES * PAGE) as u64;
+        let sized = matches!(
+            sys::memory_info(&object),
+            Ok(info) if info.size == size && info.pages * PAGE as u64 >= size
+        );
+        let wanted = Rights::MAP_READ | Rights::MAP_WRITE;
+        if !sized || rights.0 & wanted.0 != wanted.0 || self.inst.net.process.is_none() {
+            return Answer::Status(code(proto_net::BAD_OBJECT));
+        }
+        let fetch = match self.boot_gate.begin(true, now_ns(), deadline) {
+            Ok(fetch) => fetch,
+            Err(netd::imds::Error::Deadline) => return Answer::Status(code(proto_net::INVALID)),
+            Err(_) => return Answer::Status(code(proto_net::NOT_ALLOWED)),
+        };
+        self.boot_run = Some(BootRun {
+            fetch,
+            object,
+            sent: false,
+            ended: false,
+        });
+        self.want_step();
+        Answer::Status(code(proto_net::IN_PROGRESS))
+    }
+
+    /// A poll: the same deadline and no object.
+    fn boot_poll(&mut self, r: &mut Request<'_>, deadline: u64) -> Answer {
+        let Some(run) = self.boot_run.as_ref() else {
+            return Answer::Status(code(proto_net::NOT_ALLOWED));
+        };
+        if !r.handles.is_empty() || deadline != run.fetch.deadline() {
+            return Answer::Status(code(proto_net::INVALID));
+        }
+        let Some(done) = run.fetch.done() else {
+            return Answer::Status(code(proto_net::IN_PROGRESS));
+        };
+        self.boot_finish(done, r)
+    }
+
+    /// When the exchange needs the loop again: the pause before a try, the end of a try, the deadline.
+    fn boot_due(&self) -> Option<u64> {
+        self.boot_run
+            .as_ref()
+            .filter(|run| !run.ended)
+            .map(|run| run.fetch.due())
+    }
+
+    /// One bounded step of the exchange: the clock and the connection's bytes. It never waits.
+    fn boot_step(&mut self, now: u64) {
+        self.inst.stack.meta_reap();
+        let Some(run) = self.boot_run.as_mut().filter(|run| !run.ended) else {
+            return;
+        };
+        let mut again = false;
+        if run.fetch.tick(now) {
+            self.inst.stack.meta_close();
+        }
+        if run.fetch.done().is_none() {
+            if run.fetch.wants_connection(now) && self.inst.stack.lease.is_some() {
+                let opened = self.inst.stack.meta_open(([169, 254, 169, 254], 80));
+                if opened {
+                    run.fetch.opened(now);
+                    run.sent = false;
+                } else {
+                    run.fetch.opened(now);
+                    run.fetch.lost(now);
+                }
+            }
+            if run.fetch.active() {
+                let mut buffer = [0u8; 1024];
+                // At most 8 pieces of 1 KiB in a step; the step is asked for again after.
+                for _ in 0..8 {
+                    let Some(state) = self.inst.stack.meta_poll(&mut buffer) else {
+                        break;
+                    };
+                    if state.can_send && !run.sent {
+                        run.sent = self.inst.stack.meta_send(run.fetch.request());
+                    }
+                    if state.got > 0 && run.fetch.fed(now, &buffer[..state.got]) {
+                        self.inst.stack.meta_close();
+                        again = true;
+                        break;
+                    }
+                    if state.ended && state.got == 0 {
+                        run.fetch.lost(now);
+                        self.inst.stack.meta_close();
+                        break;
+                    }
+                    if state.got == 0 {
+                        break;
+                    }
+                    if state.got == buffer.len() {
+                        again = true;
+                    }
+                }
+            }
+        }
+        // The probe of a restart of the service inside the window: the first life faults once
+        // the token is in hand (feature `boot-crash-once`, `cargo xtask vpn-boot-data`).
+        #[cfg(feature = "boot-crash-once")]
+        if run.fetch.in_data_phase() && !RESTARTED.load(core::sync::atomic::Ordering::Relaxed) {
+            // SAFETY: the load is the fault the feature exists for.
+            unsafe {
+                core::arch::asm!("ldr {t}, [{a}]", t = out(reg) _, a = in(reg) 0_usize, options(nostack, readonly));
+            }
+        }
+        if run.fetch.done().is_some() {
+            // The final state: no more requests, whatever comes. The latch closes here.
+            run.ended = true;
+            self.inst.stack.meta_close();
+            self.boot_gate.end();
+        }
+        if again {
+            self.tell(TX);
+        }
+    }
+
+    /// The final answer, given once: the data copied into the object (mapped for the copy
+    /// alone), or the refusal with its status. The exchange goes with its object and its text.
+    fn boot_finish(&mut self, done: netd::imds::Done, r: &mut Request<'_>) -> Answer {
+        use netd::imds::Done;
+        let Some(run) = self.boot_run.take() else {
+            return Answer::Status(code(proto_net::NOT_ALLOWED));
+        };
+        self.inst.stack.meta_close();
+        let status = match done {
+            Done::Data(length) => {
+                let copied = self.inst.net.process.as_deref().map(|process| {
+                    let size = (proto_net::BOOT_DATA_PAGES * PAGE) as u64;
+                    let at = dma::BOOT_DATA_AT;
+                    sys::mem_map(process, &run.object, 0, size, at, Access::ReadWrite).map(|()| {
+                        // SAFETY: the object is mapped at `at` for `size` bytes, and `length`
+                        // is at most BOOT_DATA_MAX, which is less than `size`.
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(
+                                run.fetch.body(length).as_ptr(),
+                                at as *mut u8,
+                                length,
+                            );
+                        }
+                        // SAFETY: the mapping above is the one this unmaps.
+                        let _ = unsafe { sys::mem_unmap(process, at, size) };
+                    })
+                });
+                match copied {
+                    Some(Ok(())) => {
+                        proto_net::write_boot_data_reply(length as u32, r.reply()).err()
+                    }
+                    _ => Some(code(proto_net::BAD_OBJECT)),
+                }
+            }
+            Done::NoData => Some(code(proto_net::NO_DATA)),
+            Done::Refused => Some(code(proto_net::DENIED)),
+            Done::Bad => Some(code(proto_net::BAD_DATA)),
+            Done::Timeout => Some(code(proto_net::TIMEOUT)),
+        };
+        // `run` goes with this call: the object handle closes and the exchange wipes its
+        // buffers.
+        match status {
+            None => Answer::Reply(Outgoing::new()),
+            Some(status) => Answer::Status(status),
+        }
+    }
+}
+
+#[cfg(not(feature = "boot-peers"))]
+impl Driver<'_> {
+    fn boot_due(&self) -> Option<u64> {
+        None
+    }
+}
+
 /// The answer of HOME that leaves the session where it is, at the instance on CPU `here`.
 fn stays(s: &mut Session<Client, 0>, r: &mut Request<'_>, here: u32) -> Answer {
     s.data.homed = true;
@@ -2765,7 +2999,15 @@ const METHODS: &[u16] = &[
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
     27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
 ];
-#[cfg(not(any(feature = "probe", feature = "probe-dump")))]
+#[cfg(all(
+    feature = "boot-peers",
+    not(any(feature = "probe", feature = "probe-dump"))
+))]
+const METHODS: &[u16] = &[
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
+    27, 28, 29, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44,
+];
+#[cfg(not(any(feature = "probe", feature = "probe-dump", feature = "boot-peers")))]
 const METHODS: &[u16] = &[
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
     27, 28, 29, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
@@ -2810,6 +3052,18 @@ impl Driver<'_> {
         } else {
             true
         };
+        // BOOT_DATA is the one method of the session that carries init's boot data mark, and
+        // that session has no other.
+        #[cfg(feature = "boot-peers")]
+        if proto_init::is_boot_data(r.label()) || method == Method::BootData.number() {
+            if !allowed
+                || !proto_init::is_boot_data(r.label())
+                || method != Method::BootData.number()
+            {
+                return Answer::Status(code(proto_net::NOT_ALLOWED));
+            }
+            return self.boot_data(r);
+        }
         if !allowed || !self.side.tunnel.admit(r.label(), method) {
             return Answer::Status(code(proto_net::NOT_ALLOWED));
         }
