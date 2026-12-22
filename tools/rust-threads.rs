@@ -314,7 +314,7 @@ pub fn locale_default() {
         assert_eq!(__ctype_get_mb_cur_max(), 4);
         // The locale of a thread: newlocale keeps the encoding of C.UTF-8, and a locale made
         // without LC_CTYPE takes that of its base. duplocale of the global locale is a copy.
-        let utf8 = libc::newlocale(libc::LC_ALL_MASK, c"C.UTF-8".as_ptr(), core::ptr::null_mut());
+        let utf8 = libc::newlocale(0x7fff_ffff, c"C.UTF-8".as_ptr(), core::ptr::null_mut());
         assert!(!utf8.is_null());
         assert!(!libc::setlocale(libc::LC_ALL, c"C".as_ptr()).is_null());
         let old = libc::uselocale(utf8);
@@ -326,11 +326,11 @@ pub fn locale_default() {
         libc::uselocale(old);
         libc::freelocale(numeric);
         assert!(!libc::setlocale(libc::LC_ALL, c"C.UTF-8".as_ptr()).is_null());
-        let copy = libc::duplocale(libc::LC_GLOBAL_LOCALE);
+        let copy = libc::duplocale((-1isize as libc::locale_t));
         libc::setlocale(libc::LC_ALL, c"C".as_ptr());
         libc::uselocale(copy);
         assert_eq!(__ctype_get_mb_cur_max(), 4, "duplocale(LC_GLOBAL_LOCALE) copies the global locale");
-        libc::uselocale(libc::LC_GLOBAL_LOCALE);
+        libc::uselocale((-1isize as libc::locale_t));
     }
 }
 

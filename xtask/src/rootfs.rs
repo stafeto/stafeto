@@ -360,32 +360,31 @@ fn devices() -> [RootFile; 7] {
     ]
 }
 
-/// The user accounting file of the dialog's image: one record of relibc's
-/// struct utmpx (96 bytes: user 32, id 4, line 32, pid 4, type 2, padding
-/// to 8, the time as two 64-bit words): USER_PROCESS, "user" on the line
-/// "console", id "c1", process 1.
-static UTMPX: [u8; 96] = {
-    let mut record = [0u8; 96];
+/// The user accounting file of the dialog's image: one record of struct utmpx as musl lays
+/// it out (400 bytes: type 0, pid 4, line 8, id 40, user 44, host 76, session 336, time
+/// 344): USER_PROCESS, "user" on the line "console", id "c1", process 1.
+static UTMPX: [u8; 400] = {
+    let mut record = [0u8; 400];
     let user = b"user";
     let id = b"c1";
     let line = b"console";
     let mut i = 0;
     while i < user.len() {
-        record[i] = user[i];
+        record[44 + i] = user[i];
         i += 1;
     }
     i = 0;
     while i < id.len() {
-        record[32 + i] = id[i];
+        record[40 + i] = id[i];
         i += 1;
     }
     i = 0;
     while i < line.len() {
-        record[36 + i] = line[i];
+        record[8 + i] = line[i];
         i += 1;
     }
-    record[68] = 1; // ut_pid
-    record[72] = 7; // ut_type: USER_PROCESS
+    record[4] = 1; // ut_pid
+    record[0] = 7; // ut_type: USER_PROCESS
     record
 };
 
