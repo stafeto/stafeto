@@ -90,13 +90,12 @@ class Base(http.server.BaseHTTPRequestHandler):
 
 
 def slow():
-    """The fake answers late until the time in the file `imds-until` (Unix seconds): a slow start
-    of the network. The guest's client gives up after a second and asks again."""
-    until = setting("imds-until")
-    if until:
-        wait = float(until) - time.time()
-        if wait > 0:
-            time.sleep(wait)
+    """The fake answers late while the file `imds-hold` exists (at most 150 s): a slow start of the
+    network. The guest's client gives up after a second and asks again."""
+    for _ in range(300):
+        if not (DIR / "imds-hold").exists():
+            return
+        time.sleep(0.5)
 
 
 class Metadata(Base):

@@ -720,7 +720,7 @@ fn stream_after(
     boot_stream(&fake.events(), run.lines())
 }
 
-/// A slow start of the network: the metadata service answers 100 s after the guest starts, so the program reads
+/// A slow start of the network: the metadata service is silent until the stand-in has printed its lines, so the program reads
 /// the console for a long time before it knows it is on, and the stand-in prints 200 numbered
 /// lines meanwhile (more than the mirror holds). With `broken` the reader starts only once the
 /// user data has come, and the check must say that lines were lost; so it must when the mirror
@@ -735,15 +735,19 @@ fn slow_start(
 ) -> Result<(), String> {
     let broken = name != "slow";
     let fake = Fake::start(name, Some(USER_DATA_ON.as_bytes()))?;
-    let late = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_err(|e| e.to_string())?
-        .as_secs()
-        + 100;
-    fake.set("imds-until", &late.to_string())?;
+    fake.set("imds-hold", "1")?;
     let mut run = boot(machine, kernel, image, &fake)?;
     let result = (|| -> Result<(), String> {
         run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
+        // The metadata service is silent until the stand-in has printed its 200 lines: the
+        // program (which waits 120 s from its start) has read the console all that time and
+        // knows nothing of its user data.
+        run.expect_line(
+            "the last fill line",
+            |l| l.contains("relay-probe: fill 200"),
+            BOOT_WITHIN,
+        )?;
+        std::fs::remove_file(fake.dir.join("imds-hold")).map_err(|e| e.to_string())?;
         run.expect_seen(
             "cwrelay: on, logs yes, metrics every 10 s, spans yes",
             BOOT_WITHIN,
@@ -777,7 +781,7 @@ fn slow_start(
         match (broken, checked) {
             (false, Ok(())) => {
                 println!(
-                    "net-cwrelay: a slow start of the network (100 s) loses none of 200 lines, none twice ok"
+                    "net-cwrelay: a slow start of the network loses none of 200 lines, none twice ok"
                 );
                 Ok(())
             }
