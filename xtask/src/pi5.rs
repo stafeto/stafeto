@@ -441,13 +441,18 @@ pub fn feed(args: &[String]) -> Result<(), String> {
     nano_build()?;
     bash_build()?;
     let kernel = build(Variant::Normal)?;
-    let boot =
-        |image: &'static str, programs: &'static [ImageProgram]| -> Result<qemu::Run, String> {
-            let image = build_boot_image(image, programs, BOOT_PROFILE)?;
-            let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
-            cmd.args(qemu::HEADLESS);
-            qemu::Run::start(cmd, qemu::Input::Pipe)
-        };
+    let boot = |image: &'static str,
+                programs: &'static [ImageProgram],
+                cpus: usize|
+     -> Result<qemu::Run, String> {
+        let image = build_boot_image(image, programs, BOOT_PROFILE)?;
+        let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        if cpus > 1 {
+            cmd.args(["-smp", &cpus.to_string()]);
+        }
+        qemu::Run::start(cmd, qemu::Input::Pipe)
+    };
     const INIT: &[&str] = &["table-pi5", "pi5-qemu", "pi5-feed-probe"];
     const INIT_HANG: &[&str] = &[
         "table-pi5",
@@ -465,10 +470,10 @@ pub fn feed(args: &[String]) -> Result<(), String> {
     let stopped = |image: &'static str,
                    init: &'static [&'static str],
                    wdog: &'static [&'static str]|
-     -> Result<(), String> {
+     -> Result<u64, String> {
         let programs: &'static [ImageProgram] =
             Box::leak(feed_programs(init, wdog, false).into_boxed_slice());
-        let mut run = boot(image, programs)?;
+        let mut run = boot(image, programs, 1)?;
         let driven = run.expect_line(
             "a feed after 36 s of the boot",
             |l| {
@@ -482,40 +487,51 @@ pub fn feed(args: &[String]) -> Result<(), String> {
         let _ = run.expect("no such line", std::time::Duration::from_secs(30));
         let outcome = run.stop();
         driven?;
-        let times = fed_times(&outcome.lines);
-        let last = times.last().copied().unwrap_or(0);
+        // The feed times; the caller judges the last of them.
+        Ok(fed_times(&outcome.lines).last().copied().unwrap_or(0))
+    };
+    // A feed stops with init's answers at 40 s: the last one lies between 38 s and 42 s.
+    let stops_with_init = |last: u64| -> Result<(), String> {
         if last >= 42_000 {
-            return Err(format!(
+            Err(format!(
                 "the feed went on after init stopped answering: last at {last} ms"
-            ));
-        }
-        if last < 38_000 {
-            return Err(format!(
+            ))
+        } else if last < 38_000 {
+            Err(format!(
                 "the feed stopped before init did: last at {last} ms"
-            ));
+            ))
+        } else {
+            Ok(())
         }
-        Ok(())
     };
     if breaks {
         const WDOG_BREAK: &[&str] = &["feed-counter", "break-feed-unanswered"];
+        // Only the sign of the planted fault counts as caught: the feed goes on past 42 s. A failed
+        // build, a failed boot or a feed that stopped early is an error of the probe.
         return match stopped(FEED_IMAGES[3], INIT_REFUSE, WDOG_BREAK) {
-            Err(e) => {
-                println!("pi5-feed breaks: the feed with no answer is caught ({e})");
+            Ok(last) if last >= 42_000 => {
+                println!("pi5-feed breaks: the feed with no answer is caught (feeds to {last} ms)");
                 Ok(())
             }
-            Ok(()) => Err("pi5-feed breaks: the feed on no answer went unseen".into()),
+            Ok(last) => Err(format!(
+                "pi5-feed breaks: the feed on no answer stopped at {last} ms; the fault went unseen"
+            )),
+            Err(e) => Err(format!("pi5-feed breaks: the run failed: {e}")),
         };
     }
     // 1. A hung init (it blocks in its answer) and an init that refuses.
-    stopped(FEED_IMAGES[1], INIT_HANG, &["feed-counter"])?;
+    stops_with_init(stopped(FEED_IMAGES[1], INIT_HANG, &["feed-counter"])?)?;
     println!("pi5-feed: a hung init stops the feed");
-    stopped(FEED_IMAGES[2], INIT_REFUSE, &["feed-counter"])?;
+    stops_with_init(stopped(FEED_IMAGES[2], INIT_REFUSE, &["feed-counter"])?)?;
     println!("pi5-feed: an init that refuses stops the feed");
-    // 2 to 4. A program at level 31 on the CPU, a thread above the service from 15 s to 25 s, and
-    // the file service ended at 30 s and started again.
-    let programs: &'static [ImageProgram] =
-        Box::leak(feed_programs(INIT, &["feed-counter", "probe-above"], true).into_boxed_slice());
-    let mut run = boot(FEED_IMAGES[0], programs)?;
+    // 2 to 4, on 4 CPUs. A program at level 31, the top of the programs, with a thread on each CPU
+    // that spins for 20 s from 6 s (`probe-load`); a thread above the service on its CPU for
+    // 0.7 s from 28 s; the file service ended at 30 s and started again.
+    let programs: &'static [ImageProgram] = Box::leak(
+        feed_programs(INIT, &["feed-counter", "probe-above", "probe-load"], true)
+            .into_boxed_slice(),
+    );
+    let mut run = boot(FEED_IMAGES[0], programs, 4)?;
     let driven = (|| {
         run.expect("# ", BOOT_TIMEOUT)?;
         run.send("while :; do :; done &")?;
@@ -542,10 +558,30 @@ pub fn feed(args: &[String]) -> Result<(), String> {
         }
     };
     check(
-        "a program at level 31 stopped the feed",
-        fed_in(&times, 8_000, 14_000) >= 20,
+        "a program at level 31 on every CPU stopped the feed",
+        fed_in(&times, 8_000, 24_000) >= 56,
     )?;
-    println!("pi5-feed: a program at level 31 that keeps the CPU does not stop the feed");
+    // Each load thread says how long the kernel let it run on its own CPU: the loops held them all.
+    for cpu in 0..4 {
+        let prefix = format!("power: probe, load thread {cpu} on cpu {cpu} ran ");
+        let ran = outcome
+            .lines
+            .iter()
+            .find_map(|l| {
+                let rest = l.strip_prefix(prefix.as_str())?;
+                rest.split_once(" ms of ")?.0.parse::<u64>().ok()
+            })
+            .ok_or(format!(
+                "pi5-feed: the load thread of cpu {cpu} did not report"
+            ))?;
+        check(
+            &format!("the load of cpu {cpu} ran only {ran} ms of its 20000"),
+            ran >= 16_000,
+        )?;
+    }
+    println!(
+        "pi5-feed: a program at level 31 that keeps every CPU for 20 s does not stop the feed"
+    );
     // The thread above the service says when it spun; no feed falls in between, and feeds go on
     // before and after.
     let spun = outcome

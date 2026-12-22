@@ -68,6 +68,11 @@ pub const POWER: Record = Record {
     program: "wdog",
     connects: &["ramfs"],
     priority: levels::POWER.level,
+    cpus: if cfg!(feature = "pi5-feed-probe") {
+        super::ALL_CPUS
+    } else {
+        super::aws::CONSOLE.cpus
+    },
     ceiling: if cfg!(feature = "pi5-feed-probe") {
         FEED_PROBE_CEILING
     } else {

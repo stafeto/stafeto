@@ -211,6 +211,8 @@ fn main(_: u64) -> u64 {
     }
     #[cfg(feature = "probe-above")]
     start_above(&s);
+    #[cfg(feature = "probe-load")]
+    start_load(&s);
     let mut dog = Dog {
         _regs: regs,
         limit,
@@ -229,7 +231,7 @@ fn main(_: u64) -> u64 {
 }
 
 /// The probe of the feed (`probe-above`, QEMU only): a thread at level 47, above the service's 45
-/// on the CPU of its main thread, spins for 0.7 s from 15 s after the boot (init kills a service that
+/// on the CPU of its main thread, spins for 0.7 s from 28 s after the boot (init kills a service that
 /// stays silent for about a second). The step of the main thread cannot run then, and the feed
 /// stops.
 #[cfg(feature = "probe-above")]
@@ -259,8 +261,8 @@ fn start_above(s: &rt::startup::Startup) {
 extern "C" fn above(_: u64) -> ! {
     let channel = sys::channel_create_wait(47).expect("the channel of the probe");
     let timer = sys::timer_create(&channel, 47).expect("the timer of the probe");
-    // Wait for 15 s of the boot, spin until 25 s, then sleep for good.
-    let _ = sys::timer_set(&timer, 15_000_000_000);
+    // Wait for 28 s of the boot, spin for 0.7 s, then sleep for good.
+    let _ = sys::timer_set(&timer, 28_000_000_000);
     let _ = sys::receive(&channel);
     let began = since_boot();
     while since_boot() < began + 700_000_000 {
@@ -270,6 +272,71 @@ extern "C" fn above(_: u64) -> ! {
         "power: probe, the thread above the service spun from {} ms to {} ms",
         began / 1_000_000,
         since_boot() / 1_000_000
+    );
+    loop {
+        let _ = sys::receive(&channel);
+    }
+}
+
+/// The probe of the feed (`probe-load`, QEMU only): a program at level 31, the top of the programs,
+/// that keeps every CPU for 20 s from 6 s after the boot. One thread at level 31 stands on each
+/// CPU, spins, and says how long the kernel let it run: the figure proves that the loops held the
+/// CPUs. The service's step at level 45 goes on feeding.
+#[cfg(feature = "probe-load")]
+const LOAD_CPUS: usize = 4;
+#[cfg(feature = "probe-load")]
+const LOAD_FROM_NS: u64 = 6_000_000_000;
+#[cfg(feature = "probe-load")]
+const LOAD_FOR_NS: u64 = 20_000_000_000;
+#[cfg(feature = "probe-load")]
+static LOAD_STACKS: [rt::Stack<{ 16 * 1024 }>; LOAD_CPUS] = [const { rt::Stack::new() }; LOAD_CPUS];
+#[cfg(feature = "probe-load")]
+static LOAD_THREADS: [AtomicU64; LOAD_CPUS] = [const { AtomicU64::new(0) }; LOAD_CPUS];
+
+#[cfg(feature = "probe-load")]
+fn start_load(s: &rt::startup::Startup) {
+    for c in 0..LOAD_CPUS {
+        // SAFETY: each stack is one thread's own and the threads end only with the process.
+        let made = unsafe {
+            sys::thread_create_on(
+                &s.process,
+                load,
+                LOAD_STACKS[c].top(),
+                c as u64,
+                31,
+                abi::Policy::Fifo,
+                abi::INIT_MSGBUF as usize + (3 + c) * PAGE as usize,
+                None,
+                (c + 1) as u8,
+            )
+        };
+        if let Ok(thread) = made {
+            LOAD_THREADS[c].store(thread.raw().0, Ordering::Relaxed);
+            let _ = sys::thread_start(&thread);
+            core::mem::forget(thread);
+        }
+    }
+}
+
+#[cfg(feature = "probe-load")]
+extern "C" fn load(c: u64) -> ! {
+    let channel = sys::channel_create_wait(31).expect("the channel of the load");
+    let timer = sys::timer_create(&channel, 31).expect("the timer of the load");
+    let _ = sys::timer_set(&timer, LOAD_FROM_NS);
+    let _ = sys::receive(&channel);
+    let began = since_boot();
+    while since_boot() < began + LOAD_FOR_NS {
+        core::hint::spin_loop();
+    }
+    let elapsed = since_boot() - began;
+    let me = Handle::<Thread>::borrowed(abi::Handle(
+        LOAD_THREADS[c as usize].load(Ordering::Relaxed),
+    ));
+    let ran = sys::thread_ran(&me).map_or(0, rt::time::ticks_to_ns);
+    rt::println!(
+        "power: probe, load thread {c} on cpu {c} ran {} ms of {} ms",
+        ran / 1_000_000,
+        elapsed / 1_000_000
     );
     loop {
         let _ = sys::receive(&channel);

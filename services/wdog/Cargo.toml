@@ -17,7 +17,9 @@ stack-depth = []
 # under a busy program the reset request must then stay unanswered).
 break-no-lend = []
 # The probe of the feed on QEMU (`cargo xtask pi5-feed`): a line a feed with the count of feeds, and a
-# thread above the service that spins for 0.7 s from 15 s.
+# thread above the service that spins for 0.7 s from 28 s,
+# and one thread at level 31 on each of 4 CPUs that spin for 20 s from 6 s (`probe-load`).
+probe-load = []
 feed-counter = []
 probe-above = []
 # A planted fault: the feed does not wait for init's answer (`cargo xtask pi5-feed breaks`).
