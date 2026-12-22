@@ -188,7 +188,7 @@ fn leave<T>(result: Result<T, c_int>) -> Result<T, c_int> {
 /// between the two, and a signal handler that makes a call of its own in between disturbs
 /// nothing. `follow` says whether the call follows a link at the end of its path, as its walk did.
 ///
-/// A redirect counts as a link of the walk: the links the walks expanded and the redirects of one
+/// A redirect counts at least once: the links the walks expanded and the extra redirects of one
 /// call are at most `LINKS_MAX` (ELOOP past it). The walk that ends the call is not in the count:
 /// it may expand `LINKS_MAX` links of its own, so the call may pass 32 and 32.
 ///
@@ -203,7 +203,7 @@ fn follow_short<T>(
 ) -> Result<T, c_int> {
     // The common case keeps no buffer of its own: only a redirect needs one.
     match attempt(dirfd, path) {
-        Err(crate::EREDIRECT) => leave(follow_redirects(dirfd, path, follow, &mut attempt)),
+        Err(crate::EREDIRECT) => leave(follow_redirects(dirfd, path, follow, EIO, &mut attempt)),
         result => result,
     }
 }
@@ -394,6 +394,7 @@ fn follow_redirects<T>(
     dirfd: c_int,
     path: &[u8],
     follow: bool,
+    unresolved: c_int,
     attempt: &mut impl FnMut(c_int, &[u8]) -> Result<T, c_int>,
 ) -> Result<T, c_int> {
     let mut next = [0u8; MAX_PATH + 1];
@@ -419,7 +420,7 @@ fn follow_redirects<T>(
             None => {
                 // The call goes again on the same path once, and counts as a link.
                 if core::mem::replace(&mut stale, true) {
-                    return Err(EIO);
+                    return Err(unresolved);
                 }
                 used += 1;
             }
@@ -433,7 +434,8 @@ fn follow_redirects<T>(
                     return Err(EIO);
                 }
                 stale = false;
-                used = used.saturating_add(1 + redirect.links);
+                // The link that caused the redirect is already in the count.
+                used = used.saturating_add(redirect.links.max(1));
                 if used > proto_fs::LINKS_MAX {
                     return Err(ELOOP);
                 }
@@ -766,6 +768,16 @@ fn renameat_long(old_dirfd: c_int, old: &[u8], new_dirfd: c_int, new: &[u8]) -> 
 }
 
 fn renameat_once(old_dirfd: c_int, old: &[u8], new_dirfd: c_int, new: &[u8]) -> Result<(), c_int> {
+    for path in [old, new] {
+        if path.is_empty() {
+            return Err(ENOENT);
+        }
+        // Reject dot leaves before routing can simplify or redirect them.
+        let leaf = path.rsplit(|&b| b == b'/').find(|part| !part.is_empty());
+        if matches!(leaf, Some(b"." | b"..")) {
+            return Err(EINVAL);
+        }
+    }
     // A name the routes cannot read: the pair would look like two file systems (EXDEV).
     if old.len() > MAX_PATH || new.len() > MAX_PATH {
         return Err(ENAMETOOLONG);
@@ -842,6 +854,24 @@ fn linkat_once(
     if old.len() > MAX_PATH || new.len() > MAX_PATH {
         return Err(ENAMETOOLONG);
     }
+    let mut attempt = |at, path: &[u8]| link_pair(at, path, new_dirfd, new, flags);
+    match attempt(old_dirfd, old) {
+        // Retry only the source. A persistent redirect with no source
+        // redirect belongs to the destination, which stays EXDEV.
+        Err(crate::EREDIRECT) if flags & AT_SYMLINK_FOLLOW != 0 => {
+            leave(follow_redirects(old_dirfd, old, true, EXDEV, &mut attempt))
+        }
+        result => leave(result),
+    }
+}
+
+fn link_pair(
+    old_dirfd: c_int,
+    old: &[u8],
+    new_dirfd: c_int,
+    new: &[u8],
+    flags: c_int,
+) -> Result<(), c_int> {
     if let Some((from, _)) = crate::data::pair(old_dirfd, old, new_dirfd, new)? {
         return crate::data::link(&from);
     }
@@ -863,7 +893,7 @@ fn linkat_once(
         0
     };
     link.second = Some((second.base, second.path()));
-    leave(run_unit(&link))
+    run_unit(&link)
 }
 
 /// symlink: `target` is stored as it is, up to 511 bytes, empty too.

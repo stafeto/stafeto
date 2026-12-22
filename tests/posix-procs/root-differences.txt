@@ -1,9 +1,4 @@
 # Each row names the root, test and required diagnostic for exit 1.
-# issue: pending (layered open, rename and links)
-layered check_open_policy files-result check_open_policy 23
-layered names_rename gave -1 errno 18, wanted -1 and 22
-layered names_link_symlink AT_SYMLINK_FOLLOW) failed with errno 18
-layered names_limits fd >= 0 && close(fd) == 0 (errno 40)
 # #1143: symlink creation
 data names_rmdir_mkdir symlink(NAMES_ROOT "/nowhere", NAMES_ROOT "/dangling") failed with errno 1
 data names_chmod_chown symlink("f", NAMES_ROOT "/c/l") failed with errno 1

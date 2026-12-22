@@ -82,6 +82,7 @@ def portable_files(data):
         obj = OUT / f"{name}.o"
         unit.write_text(f'''#define _GNU_SOURCE
 #define NAMES_ROOT "{tmp}/nm"
+#define FILES_LAYERED {int("--layered" in sys.argv)}
 #define FILES_TMP "{tmp}"
 #define main files_ram_main
 #include "{src}/files.c"

@@ -67,7 +67,14 @@ static int check_open_policy(void) {
     fd = open("/etc/motd", O_RDONLY | O_CREAT, 0);
     if (fd < 0 || close(fd)) return 22;
     errno = 0;
-    if (open("/etc/motd", O_WRONLY | O_TRUNC) != -1 || errno != EROFS) return 23;
+    fd = open("/etc/motd", O_WRONLY | O_TRUNC);
+#if FILES_LAYERED
+    /* The writable layer copies the lower file up and truncates the copy. */
+    struct stat copied;
+    if (fd < 0 || fstat(fd, &copied) || copied.st_size != 0 || close(fd)) return 23;
+#else
+    if (fd != -1 || errno != EROFS) return 23;
+#endif
     umask(saved_mask);
     puts("posix-files: public CREATE mode, current umask, APPEND/pwrite aliases and TRUNC ok");
     return 0;
