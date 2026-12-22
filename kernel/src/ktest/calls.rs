@@ -8033,6 +8033,32 @@ impl Apart {
         Ok(apart)
     }
 
+    /// The allocator with one free block, of the highest order, and every other
+    /// block in the chain: the next frame taken splits that block MAX_ORDER times,
+    /// and the next ones take the halves it left.
+    fn scarce() -> Result<Apart, &'static str> {
+        let mut apart = Apart {
+            chain: 0,
+            blocks: [0; APART],
+        };
+        let mut kept = None;
+        for order in (0..=kcore::frames::MAX_ORDER).rev() {
+            while let Some(pa) = frames_alloc(order) {
+                if order == kcore::frames::MAX_ORDER && kept.is_none() {
+                    kept = Some(pa);
+                } else {
+                    apart.link(pa, order);
+                }
+            }
+        }
+        let Some(block) = kept else {
+            apart.rejoin();
+            return Err("no free block of the highest order");
+        };
+        frames_free(block, kcore::frames::MAX_ORDER);
+        Ok(apart)
+    }
+
     /// Puts block `pa` of `order` at the head of the chain.
     fn link(&mut self, pa: u64, order: u8) {
         let word = (LINEAR_BASE + pa as usize) as *mut u64;
@@ -8120,7 +8146,12 @@ fn frames_free(pa: u64, order: u8) {
 /// - lazy_present: the bits of 64 pages (abi::PRESENT_PAGES_MAX), one look at
 ///   each, in a section;
 /// - lazy_release: the longest portion of cleanup of that object with a page
-///   in each of its two leaves.
+///   in each of its two leaves;
+/// - lazy_touch_full: lazy_touch with a table of mappings that is full
+///   (abi::MAX_MAPPINGS entries, the lazy mapping the last, so that the scan
+///   of `Maps::holding` passes every other entry), and lazy_touch_worst: the
+///   same with the frame allocator holding one block of the highest order
+///   and nothing else (see `lazy_touch_full_ticks`);
 ///
 /// The test prints them in one line, `memory portions ticks: create=...
 /// map=... map_exec=... unmap=... protect=... protect_exec=... release=...
@@ -8148,15 +8179,69 @@ pub fn memory_portions_are_measured(_: &Boot) -> Result<(), &'static str> {
     let release = with_caller(release_ticks)?;
     let (dma_create, dma_release) = with_caller(dma_ticks)?;
     let [lazy_touch, lazy_commit, lazy_present, lazy_release] = with_caller(lazy_ticks)?;
+    let [lazy_touch_full, lazy_touch_worst] = with_caller(lazy_touch_full_ticks)?;
     let [map, map_exec, unmap, protect, protect_exec, crowded] = changes;
     kprintln!(
-        "memory portions ticks: create={create} create_high={create_high} map={map} map_exec={map_exec} unmap={unmap} protect={protect} protect_exec={protect_exec} release={release} first_map={} dma_create={dma_create} dma_release={dma_release} lazy_touch={lazy_touch} lazy_commit={lazy_commit} lazy_present={lazy_present} lazy_release={lazy_release}",
+        "memory portions ticks: create={create} create_high={create_high} map={map} map_exec={map_exec} unmap={unmap} protect={protect} protect_exec={protect_exec} release={release} first_map={} dma_create={dma_create} dma_release={dma_release} lazy_touch={lazy_touch} lazy_commit={lazy_commit} lazy_present={lazy_present} lazy_release={lazy_release} lazy_touch_full={lazy_touch_full} lazy_touch_worst={lazy_touch_worst}",
         crowded.max(fresh)
     );
     check(
         memory::in_use() == objects && phys::free_frames() + pages::taken() as u64 == memory,
         "an object or a frame of the measurements stayed",
     )
+}
+
+/// The fault of a thread at the first page of a lazy object of 1 024 pages,
+/// as `lazy_ticks` measures it, in a process whose table of mappings is full:
+/// the lazy mapping is the last of abi::MAX_MAPPINGS entries (the others map one
+/// page each of an object of the process, at addresses of one table), so that
+/// the scan for the mapping of the page passes all the others, and no table
+/// of the page exists above the leaf level of the fillers. The first measure
+/// is in the allocator as the tests leave it; the second, of the first page of
+/// another object in the same table, with the allocator holding one free block
+/// of the highest order and nothing else, so that the first frame splits it
+/// MAX_ORDER times and the others take what the splits left. The second goes in
+/// a section that no entry names, which no guard counts: it is the worst case
+/// of the code, and the row `lazy_touch_worst` counts what the section does
+/// from its first instruction to its last.
+#[cfg(feature = "icount")]
+fn lazy_touch_full_ticks(c: &Caller) -> Result<[u64; 2], &'static str> {
+    let (filler, _) = make_memory(c, 1)?;
+    let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
+    for i in 0..abi::MAX_MAPPINGS as usize - 1 {
+        map_whole(c, own, filler, 1, USER_VA + i * PAGE, Access::ReadWrite)?;
+    }
+    let (h, _) = make_lazy(c, 1024)?;
+    map_whole(c, own, h, 1024, 1 << 39, Access::ReadWrite)?;
+    check(
+        process::mappings(c.process) == abi::MAX_MAPPINGS as usize,
+        "the table of mappings of the measure is not full",
+    )?;
+    let start = timer::now();
+    let touched = touch(c, 1 << 39);
+    let full = timer::now() - start;
+    check(touched, "the touch of the measure did not resolve")?;
+    unmap_whole(c, own, 1024, 1 << 39)?;
+    c.close(h)?;
+    let (h, _) = make_lazy(c, 1024)?;
+    map_whole(c, own, h, 1024, 2 << 39, Access::ReadWrite)?;
+    check(
+        process::mappings(c.process) == abi::MAX_MAPPINGS as usize,
+        "the table of mappings of the worst case is not full",
+    )?;
+    let scarce = Apart::scarce()?;
+    let (touched, worst) = {
+        let _section = obj::lock();
+        let start = timer::now();
+        let touched = process::lazy_fault(c.process, 2 << 39);
+        (touched, timer::now() - start)
+    };
+    scarce.rejoin();
+    check(touched, "the touch of the worst case did not resolve")?;
+    c.close(h)?;
+    c.close(filler)?;
+    c.close(own)?;
+    Ok([full, worst])
 }
 
 /// The measures of the lazy paths of `memory_portions_are_measured`: the

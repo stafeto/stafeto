@@ -1738,7 +1738,7 @@ const ICOUNT_TESTS: [&str; 21] = [
 const ROUND_TRIP_ROWS: [&str; 6] = ["null", "switch", "fast", "slow", "buffer", "handles"];
 /// The rows of the line of `memory_portions_are_measured`, in its order
 /// (spec 15.3).
-const MEMORY_PORTION_ROWS: [&str; 15] = [
+const MEMORY_PORTION_ROWS: [&str; 17] = [
     "create",
     "create_high",
     "map",
@@ -1754,6 +1754,8 @@ const MEMORY_PORTION_ROWS: [&str; 15] = [
     "lazy_commit",
     "lazy_present",
     "lazy_release",
+    "lazy_touch_full",
+    "lazy_touch_worst",
 ];
 /// The rows of the line of `timer_firing_is_measured`, in its order (spec
 /// 15.3).
@@ -20354,17 +20356,17 @@ mod tests {
         assert!(ticks_of(&[], what, &ROUND_TRIP_ROWS).is_err());
     }
 
-    /// The line of the portions of memory objects gives its fifteen rows in
+    /// The line of the portions of memory objects gives its seventeen rows in
     /// order, and the round trip's does not pass for it.
     #[test]
-    fn memory_portions_line_gives_fifteen_rows() {
+    fn memory_portions_line_gives_seventeen_rows() {
         let what = "memory portions";
         let line = "memory portions ticks: create=1 create_high=2 map=3 map_exec=4 unmap=5 protect=6 \
                     protect_exec=7 release=8 first_map=9 dma_create=10 dma_release=11 lazy_touch=12 \
-                    lazy_commit=13 lazy_present=14 lazy_release=15";
+                    lazy_commit=13 lazy_present=14 lazy_release=15 lazy_touch_full=16 lazy_touch_worst=17";
         let lines = [line.to_string()];
         let ticks = ticks_of(&lines, what, &MEMORY_PORTION_ROWS);
-        assert_eq!(ticks, Ok((1..=15).collect()));
+        assert_eq!(ticks, Ok((1..=17).collect()));
         for bad in [
             "memory portions ticks: create=1 map=2 map_exec=3 unmap=4 protect=5 protect_exec=6 release=7",
             "memory portions ticks: map=2 create=1 map_exec=3 unmap=4 protect=5 protect_exec=6 release=7 first_map=8",

@@ -248,6 +248,12 @@ bound = 128
 why = "the table of mappings has at most abi::MAX_MAPPINGS = 128 entries, and the cut shifts or splits within it"
 
 [[loop]]
+function = "kernel::process::maps::lazy_fault"
+at = "0x78"
+bound = 128
+why = "the scan of the table of mappings for the mapping that holds the page (`Maps::holding`, inlined): at most abi::MAX_MAPPINGS = 128 entries, 14 instructions an entry"
+
+[[loop]]
 function = "kernel::process::maps::in_mapping"
 at = "*"
 bound = 128
@@ -633,6 +639,12 @@ measured = []
 name = "portion of mem_map, mem_unmap, mem_protect"
 symbol = "kernel::syscall::mem::portions"
 measured = []
+complete = "yes"
+
+[[path]]
+name = "fault of a thread at a lazy page"
+symbol = "kernel::process::maps::lazy_fault"
+measured = ["memory portions ticks: lazy_touch", "memory portions ticks: lazy_touch_full", "memory portions ticks: lazy_touch_worst"]
 complete = "yes"
 
 [[path]]
