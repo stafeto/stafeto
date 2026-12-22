@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com> */
 
+#define _GNU_SOURCE 1
 #include <errno.h>
 #include <fenv.h>
 #include <float.h>
@@ -144,6 +145,36 @@ static void underflow_flags(void) {
     puts("posix-math: underflow flags of asin atan atan2 fma ok");
 }
 
+/* exp10 is pow(10, x) rounded from double (the table of exact powers aside):
+ * against the binary128 exp10l over a sweep, its error is at most one ulp. */
+static void exp10_accuracy(void) {
+    double worst = 0.0, worst_float = 0.0;
+    CHECK(exp10(3.0) == 1000.0 && exp10(22.0) == 1e22 && exp10(-1.0) != 0.0);
+    for (int k = 0; k <= 20000; ++k) {
+        volatile double x = -300.0 + k * 0.03;
+        volatile long double ref = exp10l(x);
+        double got = exp10(x);
+        double ulp = (double)(ref - (long double)got) / (double)(ref * 0x1p-52L);
+        if (ulp < 0) ulp = -ulp;
+        if (ulp > worst) worst = ulp;
+        if (k % 8 == 0 && fabs(x) < 37.0) {
+            volatile float xf = (float)x;
+            long double reff = exp10l(xf);
+            float gotf = exp10f(xf);
+            double ulpf = (double)(reff - (long double)gotf) / (double)(reff * 0x1p-23L);
+            if (ulpf < 0) ulpf = -ulpf;
+            if (ulpf > worst_float) worst_float = ulpf;
+        }
+    }
+    printf("posix-math: exp10 worst error %.3f ulp, exp10f %.3f ulp\n", worst, worst_float);
+    CHECK(worst <= 1.0 && worst_float <= 1.0);
+    CHECK(pow10(2.0) == 100.0 && pow10f(2.0f) == 100.0f && pow10l(2.0L) == 100.0L);
+    CHECK(feclearexcept(FE_ALL_EXCEPT) == 0);
+    volatile double quiet = NAN;
+    CHECK(isnan(exp10(quiet)) && fetestexcept(FE_INVALID) == 0);
+    puts("posix-math: exp10 accuracy ok");
+}
+
 static double rounded(double x) {
     volatile double value = x;
     return rint(value);
@@ -270,6 +301,7 @@ int main(void) {
     long_double_limits();
     special();
     underflow_flags();
+    exp10_accuracy();
     environment();
     threads();
     puts("posix-math: done failures 0");
