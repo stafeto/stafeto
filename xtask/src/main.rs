@@ -2847,9 +2847,9 @@ commands:
   posix-el2  run the probes of POSIX processes, mprotect and interrupted IPC on the
             Cortex-A53 with the kernel entered at EL2 (as ci does)
   libc-so    build libc.so and the dynamic programs of its probe
+            (tools/build-libc-so.py) into target/libc-so
   build-kit DIR  make a relocatable C and Rust toolchain kit in a new directory
   kit-probe  build offline with a relocated kit and run the programs in QEMU
-            (tools/build-libc-so.py) into target/libc-so
   posix-so   run the dynamic programs of tests/posix-so on libc.so
   posix-map  verify mmap, munmap, mprotect, madvise and the faults of unmapped pages
   posix-resources verify account files, limits, groups and descriptor exec

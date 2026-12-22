@@ -29,6 +29,16 @@ def assemble(kit, series):
     if not unwind.is_file():
         raise SystemExit(f"install the Rust target: rustup target add {TARGET}")
     shutil.copyfile(unwind, lib / "libgcc_s.a")
+    for name in ("pthread", "rt", "dl", "util"):
+        # The symbols live in libc. An empty ar archive satisfies -lNAME.
+        (lib / f"lib{name}.a").write_bytes(b"!<arch>\n")
+    for name in ("LICENSE", "LICENSE-GCC-exception-3.1", "LICENSE-MIT"):
+        shutil.copyfile(ROOT / name, kit / name)
+    licenses = rust / "share/doc/rust/licenses"
+    (kit / "LICENSE-libunwind").write_text(
+        "libgcc_s.a is LLVM libunwind from the Rust target distribution.\n"
+        "Copyright The LLVM Project contributors. Apache-2.0 WITH LLVM-exception.\n\n"
+        + (licenses / "Apache-2.0.txt").read_text() + "\n" + (licenses / "LLVM-exception.txt").read_text())
     target = ROOT / "target/kit-crt"
     flags = ["-Ctarget-feature=+fix-cortex-a53-835769", "-Cllvm-args=--enable-machine-outliner=never"]
     for path, replacement in [(ROOT, "/stafeto"), (rust, "/rust"),
@@ -44,6 +54,10 @@ def assemble(kit, series):
     subprocess.run([SO["llvm"]("llvm-objcopy"), "--strip-debug", "--weaken-symbol", handler,
                     crt, lib / "libposix_crt.a"], check=True)
     (kit / "series").write_text(series + "\n")
+    commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    pin = (ROOT / "target/relibc/stamp").read_text().split()[0]
+    (kit / "commit").write_text(commit + "\n")
+    (kit / "relibc").write_text(pin + "\n")
     shutil.copyfile(ROOT / "docs/build-kit.md", kit / "README.md")
     shutil.copyfile(ROOT / "target/relibc/THIRD-PARTY-NOTICES", kit / "THIRD-PARTY-NOTICES")
     (kit / "bin").mkdir()

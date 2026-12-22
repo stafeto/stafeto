@@ -78,18 +78,29 @@ path = "fmt.rs"
         profile = f"(version 1)(allow default)(deny file-read* (subpath {json.dumps(str(ROOT))}))"
         prefix = ["sandbox-exec", "-p", profile]
     elif sys.platform == "linux":
-        prefix = ["bwrap", "--bind", "/", "/", "--tmpfs", str(ROOT), "--"]
+        prefix = ["bwrap", "--bind", "/", "/", "--dev", "/dev", "--tmpfs", str(ROOT), "--"]
     else:
         raise SystemExit("kit-probe requires sandbox-exec or Linux bubblewrap")
     hidden = subprocess.run([*prefix, "test", "!", "-r", ROOT / "Cargo.toml"], cwd=work, env=env)
     if hidden.returncode:
         raise SystemExit("the kit build can read the checkout or the sandbox failed")
+    def refuse(cmd, message, **extra):
+        result = subprocess.run([*prefix, *cmd], env=dict(env, **extra), cwd=work,
+                                capture_output=True, text=True)
+        if not result.returncode or message not in result.stderr:
+            raise SystemExit(f"expected {message} from {cmd}: {result.stderr}")
+
+    subprocess.run([*prefix, "stafeto-cc", "-v"], cwd=work, env=env, check=True)
+    subprocess.run([*prefix, "stafeto-cc", "-x", "c", "-", "-lpthread", "-lrt", "-ldl", "-lutil"],
+                   cwd=work, env=env, input=(work / "hello.c").read_bytes(), check=True)
+    for option in ("-pie", "-static-pie", "-shared"):
+        refuse(["stafeto-cc", option, "hello.c"], "unsupported")
+    (work / "tls.c").write_text("_Thread_local volatile int x; int main(void) {return x;}\n")
+    refuse(["stafeto-cc", "tls.c"], "dynamic TLS")
+    refuse([*commands[-1], "--bin", "kit-std"], "unset RUSTFLAGS", RUSTFLAGS="-Copt-level=1")
+    refuse(commands[0], "requested ABI series 999.0", STAFETO_SERIES="999.0")
     for cmd in commands:
         subprocess.run([*prefix, *cmd], env=env, cwd=work, check=True)
-    wrong = subprocess.run([*prefix, *commands[0]], env=dict(env, STAFETO_SERIES="999.0"), cwd=work,
-                           capture_output=True, text=True)
-    if not wrong.returncode or "requested ABI series 999.0" not in wrong.stderr:
-        raise SystemExit("kit accepted a different ABI series or gave no diagnostic")
     out = ROOT / "target/kit-probe"
     out.mkdir(exist_ok=True)
     for name in ["kit-dynamic", "kit-static", "kit-echo", "kit-std", "kit-fmt"]:
