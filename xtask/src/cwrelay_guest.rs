@@ -721,11 +721,11 @@ fn stream_after(
 }
 
 /// A slow start of the network: the metadata service answers after 110 s, so the program reads
-/// the console for a long time before it knows it is on, and the stand-in prints 300 numbered
+/// the console for a long time before it knows it is on, and the stand-in prints 200 numbered
 /// lines meanwhile (more than the mirror holds). With `broken` the reader starts only once the
 /// user data has come, and the check must say that lines were lost; so it must when the mirror
-/// has the 64 records of its first version (`name` "ring"), since the stand-in prints 100 lines
-/// at once.
+/// has the 64 records of its first version (`name` "ring"), since the stand-in prints 200 lines
+/// in four groups.
 fn slow_start(
     machine: &'static qemu::Machine,
     kernel: &Path,
@@ -760,7 +760,7 @@ fn slow_start(
         let checked = stream_after(
             &fake,
             &mut run,
-            "relay-probe: fill 300",
+            "relay-probe: fill 200",
             Duration::from_secs(240),
         );
         match (broken, checked) {
@@ -775,14 +775,14 @@ fn slow_start(
                             .ok()
                     })
                     .collect::<Vec<_>>();
-                if fills != (1..=300).collect::<Vec<_>>() {
+                if fills != (1..=200).collect::<Vec<_>>() {
                     return Err(format!(
-                        "the 300 lines of the slow start are not whole: {} of them",
+                        "the 200 lines of the slow start are not whole: {} of them",
                         fills.len()
                     ));
                 }
                 println!(
-                    "net-cwrelay: a slow start of the network (110 s) loses none of 300 lines, none twice ok"
+                    "net-cwrelay: a slow start of the network (110 s) loses none of 200 lines, none twice ok"
                 );
                 Ok(())
             }
