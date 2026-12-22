@@ -1552,6 +1552,7 @@ impl Init {
         // REGISTER (spec 13.4); a client has none.
         let watch = record
             .watch()
+            .filter(|_| !cfg!(feature = "break-no-start-watch"))
             .map(|w| w.arm(started).in_epoch(self.entries[place].restarts as u16));
         let deadline = watch.map(|w| w.deadline());
         let entry = &mut self.entries[place];

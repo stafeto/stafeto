@@ -27,6 +27,12 @@ break-stack-hot = []
 break-data-all-lazy = []
 # Deliberate break (`cargo xtask posix-resources breaks`): mlock leaves the lazy pages of its range without frames.
 break-mlock-no-commit = []
+# Deliberate breaks of the lazy stacks of threads (`cargo xtask relibc-threads breaks`): the top 64 KiB
+# of a stack wait for their first touch; a touch the quota cannot pay for stays SIGSEGV; a thread of
+# real time keeps the pages of its stack lazy, at its creation and when it goes to a real-time policy.
+break-stack-top-cold = []
+break-stack-no-bus = []
+break-realtime-lazy = []
 # Deliberate break (`cargo xtask posix-resources breaks`): a program that starts in SCHED_FIFO or SCHED_RR goes on when
 # the frames of its main stack cannot be taken.
 break-start-ignores-commit = ["probe-start-commit-fails"]
