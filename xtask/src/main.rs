@@ -7411,14 +7411,17 @@ fn relibc_hello_probe() -> Result<(), String> {
 /// child says the PID the parent's posix_spawn gave and the parent's PID,
 /// and the child that did not load got no process.
 fn posix_poll_probe() -> Result<(), String> {
-    posix_poll_run(&[], false).map(drop)
+    posix_poll_run(&[], &[], false).map(drop)
 }
 
 /// `cargo xtask posix-poll breaks`: the probe on a layer with `break-poll-labelled-timer` (a timed
 /// wait arms its timeout with a labelled copy of the channel and a timer of its own, as before #894)
-/// stops at the row that counts the timers of timed waits.
+/// stops at the row that counts the timers of timed waits; on a pipe service with
+/// `break-pipe-page-unchecked` (it maps any page a client hands over) the probe stops at the row
+/// of the pages the service cannot read; with `break-pollout-one-byte` (writable with one byte
+/// free) it stops at the row of the polling loop.
 fn posix_poll_breaks() -> Result<(), String> {
-    let lines = posix_poll_run(&["break-poll-labelled-timer"], true)?;
+    let lines = posix_poll_run(&["break-poll-labelled-timer"], &[], true)?;
     let caught = lines
         .iter()
         .any(|l| l.starts_with("posix-poll: line ") && l.contains("made == 0"));
@@ -7431,12 +7434,40 @@ fn posix_poll_breaks() -> Result<(), String> {
     println!(
         "posix-poll breaks: break-poll-labelled-timer is caught by the row of the timers of timed waits"
     );
+    for (feature, row, said) in [
+        (
+            "break-pipe-page-unchecked",
+            "row == 0",
+            "pages the service cannot read are refused",
+        ),
+        (
+            "break-pollout-one-byte",
+            "spins == 0",
+            "a pipe is writable when a whole page is free",
+        ),
+    ] {
+        let features: &'static [&'static str] = Box::leak(Box::new([feature]));
+        let lines = posix_poll_run(&[], features, true)?;
+        let caught = lines
+            .iter()
+            .any(|l| l.starts_with("posix-poll: line ") && l.contains(row));
+        if !caught || lines.iter().any(|l| l.contains(said)) {
+            return Err(format!(
+                "posix-poll breaks: {feature} was not caught by its row"
+            ));
+        }
+        println!("posix-poll breaks: {feature} is caught by its row");
+    }
     Ok(())
 }
 
 /// The probe with the features `extra` on the program; with `broken` the run ends at the first
 /// failed row and its lines come back.
-fn posix_poll_run(extra: &'static [&'static str], broken: bool) -> Result<Vec<String>, String> {
+fn posix_poll_run(
+    extra: &'static [&'static str],
+    pipe_extra: &'static [&'static str],
+    broken: bool,
+) -> Result<Vec<String>, String> {
     if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
         relibc()?;
     }
@@ -7450,7 +7481,11 @@ fn posix_poll_run(extra: &'static [&'static str], broken: bool) -> Result<Vec<St
             "pipe",
             "pipe",
             PIPE_STACK_SIZE,
-            &["quiet-steps", "die-probe"],
+            Box::leak(
+                [&["quiet-steps", "die-probe"][..], pipe_extra]
+                    .concat()
+                    .into_boxed_slice(),
+            ),
         ),
         POSIX_PROCS_PROGRAMS[3],
         POSIX_PROCS_PROGRAMS[4],
@@ -7494,6 +7529,14 @@ fn posix_poll_run(extra: &'static [&'static str], broken: bool) -> Result<Vec<St
     qemu::expect_marker(
         &output,
         "posix-poll: a handler that replaces the timer of a wait leaves the next timed wait whole",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "posix-poll: pages the service cannot read are refused, the service answers",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "posix-poll: a pipe is writable when a whole page is free",
     )?;
     qemu::expect_marker(&output, "posix-poll: ok")?;
     qemu::expect_stopped_on(
@@ -17798,7 +17841,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "layer-names",
         "--features",
-        "init/cost,netd/profile,virtio-rng/crash,virtio-rng/steps,entropy/steps,entropy/report,virtio-gpu/crash,virtio-gpu/steps,compositor/steps,compositor/calibrate,compositor/irq-trace,compositor/late-open,compositor/break-compositor-chunk-map,compositor/break-compositor-map-on-step,compositor/break-compositor-unmap-early,compositor/break-compositor-status,comp-probe/quick,focus-probe/quick,virtio-input/steps,input-probe/quick,netd/probe,netd/steps,netd/switch-response,netd/switch-stamps,netd/switch-stamps-short,netd/switch-budget-state,netd/break-switch-below-stack,virtio-blk/crash,virtio-blk/steps,nvme-blk/steps,nvme-blk/crash,nvme-blk/break-nvme-identity,nvme-blk/break-nvme-write-offset,pkgd/steps,pkgd/crash,pkgd/no-ready,datafsd/steps,datafsd/crash,layerd/steps,layerd/probe-restart,layerd/hold-lines,layerd/break-layerd-hasher-below-programs,layerd/break-layerd-lend-off,layerd/probe-lend,datafsd/wake-stats,datafsd/break-datafs-worker-at-programs,layerd/break-layerd-whiteout,layerd/break-layerd-search,layerd/break-layerd-no-mark,layerd/break-layerd-sticky,layerd/break-layerd-one-step,layerd/break-layerd-change-one-step,layerd/break-layerd-slots,layerd/break-layerd-compact-one-step,layerd/break-layerd-chain-unlink,layerd/break-layerd-epoch,layerd/break-layerd-copy-counter-ino,layerd/break-layerd-copy-attrs,layerd/break-layerd-copy-in-loop,layerd/break-layerd-copy-elf,layerd/break-layerd-copy-recheck,layerd/break-layerd-build-order,layerd/break-layerd-work-at-start,layerd/break-layerd-worker-walk-waits,layerd/break-layerd-bounce-keeps-waiters,layerd/break-layerd-bounce-ignored,layerd/break-layerd-gates-open,layerd/break-layerd-unnamed-at-start,layerd/break-layerd-walk-open-raw,layerd/break-layerd-walk-stored,layerd/break-layerd-walk-swallowed,layerd/break-layerd-move-walk-failed,layerd/break-layerd-build-over-work,layerd/break-layerd-frozen-no-mark,layerd/break-layerd-frozen-copy-source,layerd/break-layerd-freeze-writers,layerd/break-layerd-verity-descriptor,layerd/break-layerd-manifest-order,layerd/break-layerd-hash-in-loop,layerd/break-layerd-check-no-read,layerd/break-layerd-frozen-link-exdev,layerd/break-layerd-no-quiesce,layerd/break-layerd-stat-in-request,datafsd/probe-restart,datafsd/probe-disk-delay,datafsd/break-datafs-flush-each,datafsd/break-datafs-stop-ignored,datafsd/break-datafs-data-cache-off,datafsd/break-datafs-data-cache-stale,datafsd/break-datafs-step-uncapped,datafsd/break-datafs-walk-whole-tree,datafsd/break-datafs-statfs-walks,datafsd/break-datafs-alloc-unmarked,datafsd/break-datafs-walk-wait-never-holds,datafsd/break-datafs-walk-no-second-look,datafsd/break-datafs-short-pick,datafsd/break-datafs-work-skip,datafsd/break-datafs-copy-tail,datafsd/break-datafs-walk-wake-lost,datafsd/probe-pred-check,datafsd/probe-pred-map-off,datafsd/break-datafs-layers-visible,datafsd/break-datafs-files-24,layer/break-layer-check-exit,layerd/break-layerd-data-in-loop,layerd/break-layerd-data-no-check,layerd/probe-slow-build,layerd/break-layerd-build-stall-unwatched,layerd/break-layerd-own-check-holds,layerd/break-layerd-sealed-untold,layerd/break-layerd-freeze-waits-seal,layerd/break-layerd-rollback-unsealed,layerd/probe-stall-build,layerd/break-layerd-ready-unnotified,layerd/break-layerd-walk-unnotified,layerd/break-layerd-walk-end-lost,layerd/break-layerd-change-in-loop,layerd/break-layerd-reap-in-loop,layerd/break-layerd-change-resent,layerd/break-layerd-walk-spin,layerd/break-layerd-walk-blocks,layerd/break-layerd-walk-chatter,layerd/break-layerd-register-late,pipe/break-memfd-zero-floor,pipe/pipe-counters,ramfs/break-ramfs-pass-leak,pipe/break-eventfd-no-sequence,netd/break-consumer-share-over-budget,netd/break-switch-timer-cancel,netd/break-epoch-unconfirmed,netd/switch-period-trace,layerd/probe-slow-copy,layerd/break-layerd-copy-full-starting,layerd/break-layerd-copy-place-unwoken",
+        "init/cost,netd/profile,virtio-rng/crash,virtio-rng/steps,entropy/steps,entropy/report,virtio-gpu/crash,virtio-gpu/steps,compositor/steps,compositor/calibrate,compositor/irq-trace,compositor/late-open,compositor/break-compositor-chunk-map,compositor/break-compositor-map-on-step,compositor/break-compositor-unmap-early,compositor/break-compositor-status,comp-probe/quick,focus-probe/quick,virtio-input/steps,input-probe/quick,netd/probe,netd/steps,netd/switch-response,netd/switch-stamps,netd/switch-stamps-short,netd/switch-budget-state,netd/break-switch-below-stack,virtio-blk/crash,virtio-blk/steps,nvme-blk/steps,nvme-blk/crash,nvme-blk/break-nvme-identity,nvme-blk/break-nvme-write-offset,pkgd/steps,pkgd/crash,pkgd/no-ready,datafsd/steps,datafsd/crash,layerd/steps,layerd/probe-restart,layerd/hold-lines,layerd/break-layerd-hasher-below-programs,layerd/break-layerd-lend-off,layerd/probe-lend,datafsd/wake-stats,datafsd/break-datafs-worker-at-programs,layerd/break-layerd-whiteout,layerd/break-layerd-search,layerd/break-layerd-no-mark,layerd/break-layerd-sticky,layerd/break-layerd-one-step,layerd/break-layerd-change-one-step,layerd/break-layerd-slots,layerd/break-layerd-compact-one-step,layerd/break-layerd-chain-unlink,layerd/break-layerd-epoch,layerd/break-layerd-copy-counter-ino,layerd/break-layerd-copy-attrs,layerd/break-layerd-copy-in-loop,layerd/break-layerd-copy-elf,layerd/break-layerd-copy-recheck,layerd/break-layerd-build-order,layerd/break-layerd-work-at-start,layerd/break-layerd-worker-walk-waits,layerd/break-layerd-bounce-keeps-waiters,layerd/break-layerd-bounce-ignored,layerd/break-layerd-gates-open,layerd/break-layerd-unnamed-at-start,layerd/break-layerd-walk-open-raw,layerd/break-layerd-walk-stored,layerd/break-layerd-walk-swallowed,layerd/break-layerd-move-walk-failed,layerd/break-layerd-build-over-work,layerd/break-layerd-frozen-no-mark,layerd/break-layerd-frozen-copy-source,layerd/break-layerd-freeze-writers,layerd/break-layerd-verity-descriptor,layerd/break-layerd-manifest-order,layerd/break-layerd-hash-in-loop,layerd/break-layerd-check-no-read,layerd/break-layerd-frozen-link-exdev,layerd/break-layerd-no-quiesce,layerd/break-layerd-stat-in-request,datafsd/probe-restart,datafsd/probe-disk-delay,datafsd/break-datafs-flush-each,datafsd/break-datafs-stop-ignored,datafsd/break-datafs-data-cache-off,datafsd/break-datafs-data-cache-stale,datafsd/break-datafs-step-uncapped,datafsd/break-datafs-walk-whole-tree,datafsd/break-datafs-statfs-walks,datafsd/break-datafs-alloc-unmarked,datafsd/break-datafs-walk-wait-never-holds,datafsd/break-datafs-walk-no-second-look,datafsd/break-datafs-short-pick,datafsd/break-datafs-work-skip,datafsd/break-datafs-copy-tail,datafsd/break-datafs-walk-wake-lost,datafsd/probe-pred-check,datafsd/probe-pred-map-off,datafsd/break-datafs-layers-visible,datafsd/break-datafs-files-24,layer/break-layer-check-exit,layerd/break-layerd-data-in-loop,layerd/break-layerd-data-no-check,layerd/probe-slow-build,layerd/break-layerd-build-stall-unwatched,layerd/break-layerd-own-check-holds,layerd/break-layerd-sealed-untold,layerd/break-layerd-freeze-waits-seal,layerd/break-layerd-rollback-unsealed,layerd/probe-stall-build,layerd/break-layerd-ready-unnotified,layerd/break-layerd-walk-unnotified,layerd/break-layerd-walk-end-lost,layerd/break-layerd-change-in-loop,layerd/break-layerd-reap-in-loop,layerd/break-layerd-change-resent,layerd/break-layerd-walk-spin,layerd/break-layerd-walk-blocks,layerd/break-layerd-walk-chatter,layerd/break-layerd-register-late,pipe/break-memfd-zero-floor,pipe/pipe-counters,ramfs/break-ramfs-pass-leak,pipe/break-eventfd-no-sequence,pipe/break-pipe-page-unchecked,pipe/break-pollout-one-byte,netd/break-consumer-share-over-budget,netd/break-switch-timer-cancel,netd/break-epoch-unconfirmed,netd/switch-period-trace,layerd/probe-slow-copy,layerd/break-layerd-copy-full-starting,layerd/break-layerd-copy-place-unwoken",
         "--target",
         PROGRAM_TARGET,
         "--",

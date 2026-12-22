@@ -718,7 +718,11 @@ impl Pipes {
                 0
             }) | (if closed { watch::HUP } else { 0 })
         } else {
-            (if usize::from(pipe.len) < CAPACITY {
+            // A write of up to ATOMIC bytes goes whole or waits, so the end is
+            // writable when ATOMIC bytes are free.
+            (if CAPACITY - usize::from(pipe.len) >= ATOMIC
+                || cfg!(feature = "break-pollout-one-byte") && usize::from(pipe.len) < CAPACITY
+            {
                 watch::WRITE
             } else {
                 0
@@ -1065,6 +1069,23 @@ mod tests {
         let mut wakes = Wakes::default();
         p.write(&held, newwr, b"x", &mut wakes).unwrap();
         assert_eq!(woke(&wakes), [fresh]);
+    }
+
+    #[test]
+    fn writable_returns_when_the_last_byte_is_read() {
+        let mut p = pipes();
+        let mut held = Held::default();
+        let (rd, wr) = p.create(&mut held, 1, 1, 0).unwrap();
+        let mut wakes = Wakes::default();
+        assert_eq!(p.write(&held, wr, b"x", &mut wakes), Ok(Some(1)));
+        assert_eq!(p.readiness(&held, wr), 0);
+        let page = [7; ATOMIC];
+        assert_eq!(p.write(&held, wr, &page, &mut wakes), Ok(None));
+        p.wait(wr, (7, 1), |_| true).unwrap();
+        assert_eq!(p.read(&held, rd, &mut [0], &mut wakes), Ok(Some(1)));
+        assert_eq!(woke(&wakes), [(7, 1)]);
+        assert_eq!(p.readiness(&held, wr), proto_wire::watch::WRITE);
+        assert_eq!(p.write(&held, wr, &page, &mut wakes), Ok(Some(ATOMIC)));
     }
 
     #[test]

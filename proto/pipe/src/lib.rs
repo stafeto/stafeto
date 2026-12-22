@@ -109,7 +109,11 @@ pub use named::WatchSet;
 /// descriptions `event::EVENT_END | slot` made by EVENTFD_CREATE (47), and the memfds descriptions
 /// `memfd::MEMFD_END | slot` made by MEMFD_CREATE (48) with their calls (49 to 53), with no second
 /// change of the version in the series.
-pub const VERSION: u16 = 5;
+///
+/// Version 6: PIPE_BUF and ATOMIC are 4096; WRITE_PAGE_START (54) and WRITE_PAGE_TAKE (55) write
+/// from a read-only page of one committed page; the write end of a pipe is ready for writing when
+/// ATOMIC bytes are free.
+pub const VERSION: u16 = 6;
 
 /// The pipes of the service.
 pub const PIPES: usize = 64;
