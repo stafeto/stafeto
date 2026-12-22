@@ -145,7 +145,11 @@ pub(super) fn make(thread: NonNull<Thread>, m: NonNull<Memory>, entry: u64) {
 /// MANAGE), x1 (BAD_HANDLE, WRONG_TYPE, ACCESS_DENIED without MAP_READ, or
 /// MAP_WRITE for W, or MAP_EXEC for X); the process lives (BAD_STATE); the
 /// range lies in the object and touches no mapping of the process and no
-/// message buffer of its threads (INVALID_ARGS, process::check_free); then
+/// message buffer of its threads (INVALID_ARGS, process::check_free; with
+/// more than process::BUFFERS_NOW threads the buffers are looked at in the
+/// section after the one that makes the entry, process::step_change, and
+/// another call that meets the entry meanwhile gets its refusal, though this
+/// call may then end with INVALID_ARGS); then
 /// the resources, which the process pays for whoever calls: a place in its
 /// table of mappings (LIMIT_REACHED), the block of the table and the most
 /// tables the range may take (NO_MEMORY, process::reserve_mapping and fund_mapping). A call

@@ -3146,6 +3146,7 @@ mod tests {
                 }
                 "PORTION" => portion,
                 "EXEC_PORTION" => kernel("process/maps", "EXEC_PORTION"),
+                "LAZY_PORTION" => kernel("process/maps", "LAZY_PORTION"),
                 "FIRE_PORTION" => kcore::timer::FIRE_PORTION as u64,
                 "FIRE_PORTION + 1" => kcore::timer::FIRE_PORTION as u64 + 1,
                 "BUFFERS_PORTION" => kernel("process/teardown", "BUFFERS_PORTION"),
