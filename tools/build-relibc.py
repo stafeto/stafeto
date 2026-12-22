@@ -262,8 +262,8 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # pin-439b3de1. The layouts and values the generated check of musl's headers found different (aiocb,
 # utmpx, FP_*, FE_*, FTW_*, nl_item, wctype_t, regoff_t, int_fast16_t, mcontext_t and more, #1074)
 # and DNS over TCP for a truncated answer (#1017); tagged pin-669cdffe; sendfile, splice and copy_file_range get
-# their prototypes from sys/sendfile.h alone, tagged pin-6d3286db; nl_item, regoff_t, f_type and ut_session after the check, tagged pin-f3833a9f; syslog.h includes bits/valist.h, tagged pin-1a56890b; regex.h includes bits/ssize-t.h, tagged pin-67e26808; the locale of an empty environment is C.UTF-8 and only C and POSIX are single-byte, tagged pin-b0b0708c; constants with musl's types, msghdr and cmsghdr with musl's members, the names of the freeze batch (#1072), __fpclassify in openlibm, wait4 and recvmmsg declared, musl's PRI and SCN strings, __assert_fail order, sys/inotify.h with its structure and constants, getlogin_r with musl's utmpx, setlocale(LC_ALL) naming every category, tagged pin-e6b98e5f.
-COMMIT = "e6b98e5f3aa30dbd5a6d492ffedb4033458412f9"
+# their prototypes from sys/sendfile.h alone, tagged pin-6d3286db; nl_item, regoff_t, f_type and ut_session after the check, tagged pin-f3833a9f; syslog.h includes bits/valist.h, tagged pin-1a56890b; regex.h includes bits/ssize-t.h, tagged pin-67e26808; the locale of an empty environment is C.UTF-8 and only C and POSIX are single-byte, tagged pin-b0b0708c; constants with musl's types, msghdr and cmsghdr with musl's members, the names of the freeze batch (#1072), __fpclassify in openlibm, wait4 and recvmmsg declared, musl's PRI and SCN strings, __assert_fail order, sys/inotify.h with its structure and constants, getlogin_r with musl's utmpx, setlocale(LC_ALL) naming every category, newlocale with its encoding, tagged pin-9d528374.
+COMMIT = "9d528374e4b39a70304d74bb7dc050b0f34b83ba"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
