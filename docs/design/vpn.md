@@ -235,6 +235,8 @@ heavy passes, the first heavy pass of an address that has been quiet (also the c
 last authenticated address of each configured peer), and the completion of a handshake whose
 peer is identified, which no other step draws on. A test computes that the pools together fit
 the shake budget on a core as fast as the one the budget is sized for (`docs/levels.md`).
+That core speed, at least three instructions in a nanosecond, is an assumption to be measured
+on the target core before the image is published.
 Per peer, a handshake is refused before the second part of the curve work if its timestamp
 is not newer or the last one was accepted less than 20 ms ago. A frame that Ethernet padding
 makes longer than an initiation is an initiation, and never reaches the data path. `cargo

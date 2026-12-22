@@ -30,19 +30,19 @@ pub const COST_IDENTIFY: u64 = 700_000;
 pub const COST_COMPLETE: u64 = 1_850_000;
 /// How many times faster than the reference core the CPU of the image is taken to be. The
 /// emulator runs one instruction in a nanosecond; Neoverse N1 is estimated at 2.5 to 3.5
-/// instructions in a nanosecond (not yet measured on the hardware). A core slower than three
-/// uses its credit up sooner than it refills: the shake thread then runs at level 1 until the
-/// budget is replenished, and the work waits.
+/// instructions in a nanosecond (not yet measured on the hardware). On a core slower than
+/// three the work the pools admit needs more than the shake budget grants: the thread runs at
+/// level 1 until the budget is replenished, and the work waits.
 pub const SPEEDUP: u64 = 3;
 /// The pools: the most each holds in work, and its refill in ten-thousandths of the CPU.
-pub const COOKIE_MAX: u64 = 250_000;
-pub const COOKIE_SHARE: u64 = 350;
-pub const OPEN_MAX: u64 = 800_000;
-pub const OPEN_SHARE: u64 = 300;
+pub const COOKIE_MAX: u64 = 100_000;
+pub const COOKIE_SHARE: u64 = 300;
+pub const OPEN_MAX: u64 = 700_000;
+pub const OPEN_SHARE: u64 = 250;
 pub const FRESH_MAX: u64 = COST_IDENTIFY;
 pub const FRESH_SHARE: u64 = 25;
 pub const FINISH_MAX: u64 = COST_COMPLETE;
-pub const FINISH_SHARE: u64 = 100;
+pub const FINISH_SHARE: u64 = 300;
 /// Unproven initiations in this and the last window at which the service counts as loaded.
 pub const LOADED_AT: u32 = 2;
 /// How long it counts as loaded after the last sign of load.
@@ -203,9 +203,8 @@ impl Admission {
         (known && self.fresh.charge(COST_COOKIE)) || self.cookies.charge(COST_COOKIE)
     }
     /// A heavy pass for an initiation whose MAC2 has verified for `ip`. The address is charged
-    /// here and only here. An address that has been quiet, or the last address of a configured
-    /// peer, draws on the fresh pool first.
-    pub fn proven_pass(&mut self, ip: [u8; 4], ns: u64, known: bool) -> bool {
+    /// here and only here. An address that has been quiet draws on the fresh pool first.
+    pub fn proven_pass(&mut self, ip: [u8; 4], ns: u64) -> bool {
         let (quiet, ok) = {
             let s = self.source(ip, ns);
             (
@@ -217,8 +216,7 @@ impl Admission {
         if !ok {
             return false;
         }
-        let paid = ((quiet || known) && self.fresh.charge(COST_IDENTIFY))
-            || self.open.charge(COST_IDENTIFY);
+        let paid = (quiet && self.fresh.charge(COST_IDENTIFY)) || self.open.charge(COST_IDENTIFY);
         if !paid {
             return false;
         }

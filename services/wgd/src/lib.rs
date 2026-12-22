@@ -27,6 +27,8 @@ mod tests;
 type Ip = [u8; 4];
 const MAX: usize = 8;
 const PORT: u16 = 51820;
+/// The least time between two completed handshakes of one configured peer.
+const COMPLETION_GAP_NS: u64 = 500_000_000;
 
 #[derive(Clone, Copy)]
 pub struct Network {
@@ -68,6 +70,8 @@ struct Client {
     key: Key,
     peer: Peer,
     endpoint: Option<Endpoint>,
+    /// When the last handshake of this peer completed.
+    completed: Option<u64>,
     active: Option<Slot>,
     pending: Option<Slot>,
     previous: Option<Slot>,
@@ -169,6 +173,7 @@ impl Tunnel {
                 key,
                 peer: Peer::new(*private, key, row[36..].try_into().ok()?),
                 endpoint: None,
+                completed: None,
                 active: None,
                 pending: None,
                 previous: None,
@@ -218,20 +223,16 @@ impl Tunnel {
         let known = self.is_known(from.ip);
         // Only a frame whose MAC2 verifies is charged to its address.
         if msg[132..].iter().any(|b| *b != 0) && self.jar.proven(msg, &source, clock.seconds) {
-            return if self.adm.proven_pass(from.ip, clock.ns, known) {
+            return if self.adm.proven_pass(from.ip, clock.ns) {
                 Admit::Heavy
             } else {
                 Admit::Drop
             };
         }
-        let loaded = self.adm.loaded(clock.ns);
+        // The frame counts before the test, so that one frame a little over every 10 ms is load.
         self.adm.note_unproven();
-        if !loaded {
-            return if self.adm.quiet_pass() {
-                Admit::Heavy
-            } else {
-                Admit::Drop
-            };
+        if !self.adm.loaded(clock.ns) && self.adm.quiet_pass() {
+            return Admit::Heavy;
         }
         if self.adm.cookie(known) {
             Admit::Cookie
@@ -279,7 +280,14 @@ impl Tunnel {
                 // The rest of the handshake runs only for a configured peer and only when the
                 // credit holds its cost; a replay or a too early attempt fails before the
                 // curve operations and costs no more than the first step.
-                if !self.adm.can_finish() {
+                let client = self.clients[i].as_mut()?;
+                // One completion for each configured peer in 500 ms, so that one peer cannot
+                // use up the pool of the others.
+                if client
+                    .completed
+                    .is_some_and(|at| clock.ns.saturating_sub(at) < COMPLETION_GAP_NS)
+                    || !self.adm.can_finish()
+                {
                     return None;
                 }
                 let id = self.index()?;
@@ -289,6 +297,7 @@ impl Tunnel {
                     .complete(hint, id, clock.ns, &mut self.rng)
                     .ok()?;
                 self.adm.finished();
+                client.completed = Some(clock.ns);
                 client.pending = Some(Slot { index: id, session });
                 out[..92].copy_from_slice(&response);
                 Some(92)

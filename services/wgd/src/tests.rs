@@ -98,21 +98,25 @@ fn encrypted_round_trip_and_unconfirmed_rekey() {
     assert_eq!(&out[26..30], &OWN);
     let port = word(&out, 34);
     let (mut frame, n) = outer(&peer.initiate(8, [2; 12], 0, &mut rng).unwrap());
-    assert!(t.receive(19_999_999, &mut frame[..n], &mut out).is_none());
-    assert_eq!(t.receive(70_000_000, &mut frame[..n], &mut out), Some(134));
+    // Soon after the first the service asks for a cookie and completes nothing.
+    assert_ne!(t.receive(19_999_999, &mut frame[..n], &mut out), Some(134));
+    assert_eq!(
+        t.receive(1_200_000_000, &mut frame[..n], &mut out),
+        Some(134)
+    );
     let mut next = peer.finish(out[42..134].try_into().unwrap(), 0).unwrap();
     let mut reply = [0; 43];
     ethernet(&mut reply, [6; 6], MAC);
     reply[14..].copy_from_slice(&udp(REMOTE, OWN, 53, port));
     let mut second = reply;
-    let n = t.receive(71_000_000, &mut reply, &mut out).unwrap();
+    let n = t.receive(1_201_000_000, &mut reply, &mut out).unwrap();
     let p = session.open(0, &mut out[42..n]).unwrap();
     assert_eq!(&p[16..20], &INNER);
     assert_eq!(word(p, 22), 1000);
     let n = next.seal(0, &[], &mut data).unwrap();
     let (mut confirm, n) = outer(&data[..n]);
-    t.receive(72_000_000, &mut confirm[..n], &mut out);
-    let n = t.receive(73_000_000, &mut second, &mut out).unwrap();
+    t.receive(1_202_000_000, &mut confirm[..n], &mut out);
+    let n = t.receive(1_203_000_000, &mut second, &mut out).unwrap();
     assert!(next.open(0, &mut out[42..n]).is_ok());
     for s in 0..=200 {
         if let Some(n) = t.tick(s * 1_000_000_000, &mut out) {
@@ -157,9 +161,9 @@ fn cookie_precedes_peer_lookup() {
     let mut unknown = Peer::new([9; 32], t.listener.public(), [0; 32]);
     let init = unknown.initiate(27, [2; 12], 0, &mut rng).unwrap();
     let mut out = [0; 1514];
-    // A quiet service answers the first two without a cookie (an unknown key gets no reply);
-    // from the third it is loaded and asks for a cookie before the curve work.
-    for _ in 0..2 {
+    // A quiet service answers the first without a cookie (an unknown key gets no reply); from
+    // the second it is loaded and asks for a cookie before the curve work.
+    for _ in 0..1 {
         assert!(
             t.handshake(Clock::from_sample(0), &init, SRC, &mut out)
                 .is_none()

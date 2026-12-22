@@ -318,7 +318,7 @@ fn an_initiation_padded_at_layer_two_is_an_initiation() {
     }
 }
 
-// ---- floods from the review: an honest handshake beside them ----
+// ---- an honest handshake beside floods ----
 
 /// The honest peer's proven initiation from `at` at `secs`, the cookie made directly.
 fn honest_proof(
@@ -423,11 +423,11 @@ fn eight_real_addresses_at_twenty_frames_a_second_leave_an_honest_peer_its_hands
 }
 
 #[test]
-fn an_honest_peer_that_retries_in_tenths_of_a_second_still_completes_beside_them() {
+fn an_honest_peer_that_retries_in_tenths_of_a_second_completes_at_the_pace_of_the_gap() {
     // Retrying every 97 ms it is no longer a quiet address and shares the pool of heavy passes
-    // with the eight; the completion has a pool of its own, so what it is let through finishes.
+    // with the eight; a configured peer completes one handshake in 500 ms at most, and does.
     let (ok, tries) = eight_real_addresses(97 * MS, 20);
-    assert!(ok * 10 >= tries * 3, "{ok} of {tries}");
+    assert!(ok >= 25 && tries > 150, "{ok} of {tries}");
 }
 
 #[test]
@@ -530,4 +530,93 @@ fn an_identified_peer_completes_when_floods_have_used_up_the_other_pools() {
     let second = honest.initiate(2, [2; 12], 0, &mut rng).unwrap();
     let mut out = [0; 128];
     assert_eq!(t.handshake(clock(ns), &second, from(7), &mut out), Some(92));
+}
+
+#[test]
+fn one_spoofed_frame_a_little_over_every_ten_milliseconds_is_load() {
+    let (mut t, mut honest, mut rng) = tunnel();
+    let (_, m) = stranger(&t, 80, &mut rng);
+    let (mut heavy, mut frames, mut ns) = (0, 0, 0u64);
+    while ns < 5_000 * MS {
+        frames += 1;
+        if t.admit(clock(ns), &m, from(1_000 + frames % 5_000)) == Admit::Heavy {
+            heavy += 1;
+        }
+        ns += 10 * MS + 1_000;
+    }
+    // The first frames only: after that every frame is counted before the test and the service
+    // stays loaded.
+    assert!(heavy <= 1, "{heavy} heavy passes in {frames} frames");
+    // An honest unproven frame in that state is answered with a cookie.
+    let first = honest.initiate(1, [1; 12], 0, &mut rng).unwrap();
+    assert_eq!(t.admit(clock(ns), &first, from(7)), Admit::Cookie);
+}
+
+#[test]
+fn a_peer_that_opens_handshakes_as_fast_as_it_may_does_not_starve_the_others() {
+    let mut f = std::vec![0u8; 43 + 136];
+    f[..4].copy_from_slice(b"WGD1");
+    f[4..36].fill(2);
+    f[36..41].copy_from_slice(&[10, 0, 2, 0, 24]);
+    f[41..43].copy_from_slice(&1420u16.to_be_bytes());
+    let public = Responder::new([2; 32]).public();
+    let (a, b) = (
+        Peer::new([1; 32], public, [0; 32]),
+        Peer::new([5; 32], public, [0; 32]),
+    );
+    let (mut bad, mut good) = if a.public() < b.public() {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    f[43..75].copy_from_slice(&bad.public());
+    f[75..79].copy_from_slice(&[192, 0, 2, 1]);
+    f[111..143].copy_from_slice(&good.public());
+    f[143..147].copy_from_slice(&[192, 0, 2, 2]);
+    let mut t = Tunnel::new(&f, [3; 32], OWN, MAC, 64512).unwrap();
+    let mut rng = ChaCha20Rng::from_seed([9; 32]);
+    let (mut n, mut ok, mut tries, mut mine, mut out) = (0u32, 0, 0, 0, [0u8; 128]);
+    let mut go = |p: &mut Peer, t: &mut Tunnel, at: Endpoint, ns: u64| {
+        let mut mk = |p: &mut Peer| {
+            n += 1;
+            let mut ts = [0u8; 12];
+            ts[..4].copy_from_slice(&n.to_be_bytes());
+            p.initiate(n, ts, 0, &mut rng).unwrap()
+        };
+        let first = mk(p);
+        let mut r2 = ChaCha20Rng::from_seed([4; 32]);
+        let c = t
+            .jar
+            .reply(&first, &Tunnel::source(at), ns / 1_000_000_000, &mut r2)
+            .unwrap();
+        p.accept_cookie(c, 0).unwrap();
+        let m = mk(p);
+        t.handshake(clock(ns), &m, at, &mut out) == Some(92)
+    };
+    let (mut ns, mut next, mut i) = (0u64, 2_000 * MS + 13 * MS, 0u32);
+    while ns < 30_000 * MS {
+        if go(&mut bad, &mut t, from(600 + i % 4), ns) {
+            mine += 1;
+        }
+        i += 1;
+        ns += 12 * MS;
+        if ns >= next {
+            tries += 1;
+            if go(&mut good, &mut t, from(7), ns) {
+                ok += 1;
+            }
+            next += 1_103 * MS;
+        }
+    }
+    // One completion in 500 ms for the greedy peer: at most 2 a second.
+    assert!(mine <= 2 * 30 + 1, "{mine} handshakes of the greedy peer");
+    assert!(ok * 10 >= tries * 9, "{ok} of {tries}");
+}
+
+#[test]
+fn a_quiet_frame_gets_a_cookie_when_the_pool_of_heavy_passes_is_empty() {
+    let (mut t, mut honest, mut rng) = tunnel();
+    t.adm.set_open_for_test(0);
+    let m = honest.initiate(1, [1; 12], 0, &mut rng).unwrap();
+    assert_eq!(t.admit(clock(0), &m, from(7)), Admit::Cookie);
 }
