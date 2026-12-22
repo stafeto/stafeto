@@ -1,0 +1,16 @@
+[package]
+name = "tpm-wire"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "TPM 2.0 commands and bounded parsing of the answers, and the probe of the loader that derives a fingerprint from the TPM (stafeto-design tasks/2026-12-22-vpn-keys-decision.md, section 1), tested on the host"
+
+[lib]
+bench = false
+
+[dependencies]
+posix-random = { path = "../../lib/posix-random" }
+sha2 = { version = "0.11", default-features = false }
+x25519-dalek = { version = "2.0.1", default-features = false }

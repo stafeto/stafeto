@@ -17,6 +17,7 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 wg = { path = "../lib/wg" }
 wgd = { path = "../services/wgd" }
+tpm-wire = { path = "../boot/tpm-wire" }
 blake2 = { version = "0.10.6", default-features = false }
 rand_chacha = { version = "0.3", default-features = false }
 netd = { path = "../services/netd" }
@@ -125,6 +126,13 @@ bench = false
 [[bin]]
 name = "resolv_conf"
 path = "fuzz_targets/resolv_conf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tpm_answer"
+path = "fuzz_targets/tpm_answer.rs"
 test = false
 doc = false
 bench = false
