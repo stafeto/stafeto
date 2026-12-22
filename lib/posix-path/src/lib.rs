@@ -280,7 +280,7 @@ fn flush(
         if here.len() > 1 {
             asked[..here.len()].copy_from_slice(here);
         }
-        if here.len() >= 1 {
+        if !here.is_empty() {
             asked[base - 1] = b'/';
         }
         asked[base..length].copy_from_slice(text);
