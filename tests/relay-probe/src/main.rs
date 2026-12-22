@@ -6,7 +6,7 @@
 //! mapped for writing (`proto_init::relay`). It sends the batches a `traced` would, in this
 //! order: one batch the relay must send up; one past the size of the buffer, one of no bytes
 //! and one message of the wrong length, each of which the relay must refuse; then a batch every
-//! three seconds (a burst of lines once /tmp/burst-go exists; 200 numbered lines from a thread 12 s
+//! three seconds (a burst of lines once /tmp/burst-go exists; 300 numbered lines from a thread 12 s
 //! after the start), so that the test sees the outcome while the endpoint is up and while it is
 //! down. A closed channel (the relay ended) ends the program with a line.
 
@@ -76,19 +76,19 @@ fn ask(channel: &rt::Handle<rt::handle::Channel>, what: &str, bytes: &[u8]) -> b
     }
 }
 
-/// The thread that prints 200 numbered lines 12 s after the program started, in four groups of 50
-/// with pauses, so that the kernel's own ring of 64 records per CPU keeps them all: the test of a
+/// The thread that prints 300 numbered lines 12 s after the program started, in twelve groups of 25
+/// with pauses of 0.4 s (about 60 a second, more than the 256 records of the mirror in five seconds), so that the kernel's own ring of 64 records per CPU keeps them all: the test of a
 /// slow start of the network reads them back (the sends of the main thread wait for the relay,
 /// which does not receive before it knows it is on).
 extern "C" fn filler(_: *mut core::ffi::c_void) -> *mut core::ffi::c_void {
     pause_ms(12_000);
     let mut fills = 0u32;
-    for _ in 0..4 {
-        for _ in 0..50 {
+    for _ in 0..12 {
+        for _ in 0..25 {
             fills += 1;
             rt::println!("relay-probe: fill {fills}");
         }
-        pause_ms(150);
+        pause_ms(400);
     }
     core::ptr::null_mut()
 }

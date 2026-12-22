@@ -721,11 +721,11 @@ fn stream_after(
 }
 
 /// A slow start of the network: the metadata service is silent until the stand-in has printed its lines, so the program reads
-/// the console for a long time before it knows it is on, and the stand-in prints 200 numbered
+/// the console for a long time before it knows it is on, and the stand-in prints 300 numbered
 /// lines meanwhile (more than the mirror holds). With `broken` the reader starts only once the
 /// user data has come, and the check must say that lines were lost; so it must when the mirror
-/// has the 64 records of its first version (`name` "ring"), since the stand-in prints 200 lines
-/// in four groups.
+/// has the 64 records of its first version (`name` "ring"), since the stand-in prints 300 lines
+/// in twelve groups.
 fn slow_start(
     machine: &'static qemu::Machine,
     kernel: &Path,
@@ -739,12 +739,12 @@ fn slow_start(
     let mut run = boot(machine, kernel, image, &fake)?;
     let result = (|| -> Result<(), String> {
         run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
-        // The metadata service is silent until the stand-in has printed its 200 lines: the
+        // The metadata service is silent until the stand-in has printed its 300 lines: the
         // program (which waits 120 s from its start) has read the console all that time and
         // knows nothing of its user data.
         run.expect_line(
             "the last fill line",
-            |l| l.contains("relay-probe: fill 200"),
+            |l| l.contains("relay-probe: fill 300"),
             BOOT_WITHIN,
         )?;
         std::fs::remove_file(fake.dir.join("imds-hold")).map_err(|e| e.to_string())?;
@@ -755,7 +755,7 @@ fn slow_start(
         let checked = stream_after(
             &fake,
             &mut run,
-            "relay-probe: fill 200",
+            "relay-probe: fill 300",
             Duration::from_secs(240),
         )
         .and_then(|()| {
@@ -769,11 +769,11 @@ fn slow_start(
                         .ok()
                 })
                 .collect::<Vec<_>>();
-            if fills == (1..=200).collect::<Vec<_>>() {
+            if fills == (1..=300).collect::<Vec<_>>() {
                 Ok(())
             } else {
                 Err(format!(
-                    "the 200 lines of the stand-in are not whole in the stream: {} of them",
+                    "the 300 lines of the stand-in are not whole in the stream: {} of them",
                     fills.len()
                 ))
             }
@@ -781,7 +781,7 @@ fn slow_start(
         match (broken, checked) {
             (false, Ok(())) => {
                 println!(
-                    "net-cwrelay: a slow start of the network loses none of 200 lines, none twice ok"
+                    "net-cwrelay: a slow start of the network loses none of 300 lines, none twice ok"
                 );
                 Ok(())
             }
