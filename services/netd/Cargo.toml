@@ -25,6 +25,9 @@ bench = false
 # for the measurement that chose them (the defaults are the chosen ones).
 [features]
 boot-peers = ["dep:zeroize"]
+# Deliberate break (`cargo xtask net-wgd break-methods`): the session of the tunnel service is
+# let through for every method. The probe in `wgd` (feature `session-probe`) catches it.
+break-vpn-methods-open = []
 # The ENA kind of device breaks its keep-alives on purpose after the first start (the probe of the reset in place on EC2, `cargo xtask aws boot --ena-break-aenq`).
 ena-break-aenq = []
 # Deliberate breaks of the host tests (`cargo xtask ena-breaks`) of the frames the device reads

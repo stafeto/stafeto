@@ -77,6 +77,76 @@ pub fn wgd(args: &[String]) -> Result<(), String> {
         [a] if a == "restart" => true,
         _ => return Err("usage: cargo xtask wgd-probe [restart]".into()),
     };
+    wgd_run(restart, None, None).map(drop)
+}
+
+/// The deliberate breaks of `net-wgd`.
+#[derive(Clone, Copy)]
+enum Break {
+    /// The image whose snapshot of the configuration is writable.
+    Snapshot,
+    /// The network service lets the session of `wgd` through for every method.
+    Methods,
+}
+
+/// The probe of the tunnel service in the ci (`cargo xtask net-wgd [break|break-methods]`): the
+/// public configuration path of `wgd-probe restart` with a user-space peer
+/// (`lib/wg/examples/peer.rs`), which needs neither Docker nor privilege, and the probe of the
+/// session of `wgd` with the network service (`services/wgd/src/session_probe.rs`). `break`
+/// boots the image whose snapshot of the configuration is writable and requires the probe to
+/// fail on it; `break-methods` boots the image whose network service lets that session use
+/// every method and requires the probe to fail on it.
+pub fn net_wgd(args: &[String]) -> Result<(), String> {
+    let broken = match args {
+        [] => None,
+        [a] if a == "break" => Some(Break::Snapshot),
+        [a] if a == "break-methods" => Some(Break::Methods),
+        _ => return Err("usage: cargo xtask net-wgd [break|break-methods]".into()),
+    };
+    // WGD_PEER names another user-space peer with the same line protocol (an independent
+    // implementation, see docs/design/vpn.md).
+    let peer = match std::env::var_os("WGD_PEER") {
+        Some(other) => std::path::PathBuf::from(other),
+        None => {
+            crate::run_cmd(crate::cargo().args([
+                "build",
+                "--locked",
+                "-p",
+                "wg",
+                "--example",
+                "peer",
+            ]))?;
+            crate::target_dir().join("debug/examples/peer")
+        }
+    };
+    let output = wgd_run(true, Some(&peer), broken)?;
+    let (name, marker) = match broken {
+        None => return Ok(()),
+        Some(Break::Snapshot) => ("net-wgd break", "the snapshot of the tunnel can be written"),
+        Some(Break::Methods) => ("net-wgd break-methods", "wgd: session probe open:"),
+    };
+    match output {
+        None => Err(format!("{name}: the probe passed on the broken image")),
+        Some(text) if text.contains(marker) => {
+            for line in text.lines().filter(|l| l.contains("session probe")) {
+                println!("{line}");
+            }
+            println!("{name}: caught: {marker}");
+            Ok(())
+        }
+        Some(text) => Err(format!(
+            "{name}: the probe failed for another reason:\n{text}"
+        )),
+    }
+}
+
+/// Runs `tools/wgd-probe.py`. With `peer` the peer is that program. With `broken` the probe must
+/// fail, and its text is returned (`None` when it passed).
+fn wgd_run(
+    restart: bool,
+    peer: Option<&std::path::Path>,
+    broken: Option<Break>,
+) -> Result<Option<String>, String> {
     const VPN: [ImageProgram; 6] = [
         ("init", "init", INIT_STACK_SIZE, &["table-vpn"]),
         RAM,
@@ -88,23 +158,47 @@ pub fn wgd(args: &[String]) -> Result<(), String> {
     const RESTART: [ImageProgram; 6] = {
         let mut programs = VPN;
         programs[0].3 = &["vpn-public"];
-        programs[5].3 = &["restart-probe"];
+        programs[5].3 = &["restart-probe", "session-probe"];
+        programs
+    };
+    const WRITABLE: [ImageProgram; 6] = {
+        let mut programs = RESTART;
+        programs[0].3 = &["break-vpn-snapshot-writable"];
+        programs
+    };
+    const OPEN: [ImageProgram; 6] = {
+        let mut programs = RESTART;
+        programs[4].3 = &["break-vpn-methods-open"];
         programs
     };
     let kernel = build(Variant::Normal)?;
-    let name = if restart {
-        "boot-wgd-restart.img"
-    } else {
-        "boot-wgd-probe.img"
+    let (name, programs) = match (restart, broken) {
+        (_, Some(Break::Snapshot)) => ("boot-wgd-writable.img", &WRITABLE),
+        (_, Some(Break::Methods)) => ("boot-wgd-open.img", &OPEN),
+        (true, None) => ("boot-wgd-restart.img", &RESTART),
+        (false, None) => ("boot-wgd-probe.img", &VPN),
     };
-    let image = build_boot_image(name, if restart { &RESTART } else { &VPN }, BOOT_PROFILE)?;
-    crate::run_cmd(
-        std::process::Command::new("python3")
-            .arg(crate::root().join("tools/wgd-probe.py"))
-            .args(restart.then_some("restart"))
-            .args(qemu::args(&qemu::VIRT, &kernel.image, Some(&image)))
-            .args(qemu::HEADLESS),
-    )
+    let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let mut command = std::process::Command::new("python3");
+    command
+        .arg(crate::root().join("tools/wgd-probe.py"))
+        .args(restart.then_some("restart"))
+        .args(qemu::args(&qemu::VIRT, &kernel.image, Some(&image)))
+        .args(qemu::HEADLESS);
+    if let Some(peer) = peer {
+        command.env("WGD_PEER", peer);
+    }
+    if broken.is_none() {
+        return crate::run_cmd(&mut command).map(|()| None);
+    }
+    let output = command.output().map_err(|e| format!("{command:?}: {e}"))?;
+    if output.status.success() {
+        return Ok(None);
+    }
+    Ok(Some(
+        String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr),
+    ))
 }
 
 /// The probe's image: the RAM files (which hold `/etc`), the entropy device

@@ -11,11 +11,24 @@ use crate::spsc::Spsc;
 use crate::switchlogic::tables::{MAX_CONSUMERS, MAX_GROUPS};
 use proto_net::switch as sw;
 
+/// The methods the session of the tunnel service uses: it attaches to the switch, holds its
+/// UDP port and joins the group. Every other method, a method added later and a number that
+/// names no method are closed to that session until someone lists them here.
+pub const TUNNEL_METHODS: [proto_net::Method; 3] = [
+    proto_net::Method::Attach,
+    proto_net::Method::PortHold,
+    proto_net::Method::Join,
+];
+
 /// The highest native tunnel generation survives departure of its session.
 #[derive(Default)]
 pub struct TunnelGeneration(u32);
 
 impl TunnelGeneration {
+    /// Whether a request of `method` on `label` is let through. A session that carries the
+    /// tunnel mark of init (`proto_init::vpn_mark`) is let through for `TUNNEL_METHODS` alone;
+    /// the mark comes from init's table at the making of the session and the client cannot
+    /// widen it. Any other session is not limited here.
     pub fn admit(&mut self, label: u64, method: u16) -> bool {
         let Some(generation) = proto_init::vpn_generation(label) else {
             return true;
@@ -24,13 +37,8 @@ impl TunnelGeneration {
             return false;
         }
         self.0 = generation;
-        // A marked description must die with the owning session.
-        !matches!(
-            proto_net::Method::from_number(method),
-            Some(
-                proto_net::Method::Clone | proto_net::Method::CloneMore | proto_net::Method::Export
-            )
-        )
+        cfg!(feature = "break-vpn-methods-open")
+            || proto_net::Method::from_number(method).is_some_and(|m| TUNNEL_METHODS.contains(&m))
     }
 
     pub fn grants(&self, label: u64, used: bool, h: sw::Hold) -> bool {
@@ -75,13 +83,18 @@ fn vpn_grant_is_exclusive_and_generation_scoped() {
     assert!(!book.admit(old, method));
     assert!(!book.grants(old, false, h));
     assert!(book.grants(new, false, h));
-    for m in [
-        proto_net::Method::Export,
-        proto_net::Method::Clone,
-        proto_net::Method::CloneMore,
-    ] {
-        assert!(!book.admit(new, m.number()));
-        assert!(book.admit(1, m.number()));
+    for m in proto_net::Method::ALL {
+        assert_eq!(
+            book.admit(new, m.number()),
+            TUNNEL_METHODS.contains(&m),
+            "{m:?}"
+        );
+        assert!(book.admit(1, m.number()), "{m:?}");
+    }
+    for number in [0, 44, 61, 64, u16::MAX] {
+        assert!(proto_net::Method::from_number(number).is_none());
+        assert!(!book.admit(new, number));
+        assert!(book.admit(1, number));
     }
     for plain in [1, proto_net::ROOT, 1 << 63, proto_net::sockets::PASS] {
         assert!(!book.grants(plain, false, h));

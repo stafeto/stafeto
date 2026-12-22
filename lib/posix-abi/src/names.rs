@@ -195,7 +195,7 @@ fn leave<T>(result: Result<T, c_int>) -> Result<T, c_int> {
 /// The dots of the new path go first, as for every path of the layer, so a path that leaves
 /// `/data` by `..` is a path of the RAM file service. The only exit turns a redirect nobody
 /// followed into EXDEV (`leave`): the code never reaches the caller.
-pub(crate) fn follow_path<T>(
+fn follow_short<T>(
     dirfd: c_int,
     path: &[u8],
     follow: bool,
@@ -206,6 +206,178 @@ pub(crate) fn follow_path<T>(
         Err(crate::EREDIRECT) => leave(follow_redirects(dirfd, path, follow, &mut attempt)),
         result => result,
     }
+}
+
+/// `follow_short` for a pathname of up to `PATHNAME_MAX` bytes: when the call ends in ENAMETOOLONG
+/// the directory part of the pathname is resolved piece by piece to a canonical path of at most
+/// `MAX_PATH` bytes (`follow_long`) and the call is made once more with it. A pathname the services
+/// take costs one comparison on a result that is an error already.
+pub(crate) fn follow_path<T>(
+    dirfd: c_int,
+    path: &[u8],
+    follow: bool,
+    attempt: impl FnMut(c_int, &[u8]) -> Result<T, c_int>,
+) -> Result<T, c_int> {
+    follow_path_as(dirfd, path, follow, false, attempt)
+}
+
+/// `follow_path` for a call that checks the search permission of the directories with the real IDs
+/// (`access`): the walk of a long pathname checks them with the real IDs too when `real`.
+pub(crate) fn follow_path_as<T>(
+    dirfd: c_int,
+    path: &[u8],
+    follow: bool,
+    real: bool,
+    mut attempt: impl FnMut(c_int, &[u8]) -> Result<T, c_int>,
+) -> Result<T, c_int> {
+    match follow_short(dirfd, path, follow, &mut attempt) {
+        Err(ENAMETOOLONG) if !cfg!(feature = "break-long-walk") => {
+            follow_long(dirfd, path, follow, real, &mut attempt)
+        }
+        result => result,
+    }
+}
+
+/// The path of the long pathname that the services take (see `posix_path::shorten`), and the call
+/// on it. The pieces are asked by `directory_piece`, which is `follow_short`, so the walk never
+/// enters itself and holds no lock between two pieces.
+#[cold]
+#[inline(never)]
+fn follow_long<T>(
+    dirfd: c_int,
+    path: &[u8],
+    follow: bool,
+    real: bool,
+    attempt: &mut impl FnMut(c_int, &[u8]) -> Result<T, c_int>,
+) -> Result<T, c_int> {
+    let mut short = [0u8; MAX_PATH + 1];
+    let (length, at) = shorten_at(dirfd, path, &mut short, real)?;
+    follow_short(at, &short[..length], follow, attempt)
+}
+
+/// The path that the services take for the pathname `path` against `dirfd` (`AT_FDCWD` for the
+/// current directory): its length in `short` and the descriptor to use it with, `dirfd` for a
+/// relative result (nothing of the pathname needed a walk) and `AT_FDCWD` for an absolute one.
+/// For a descriptor the walk starts from the open directory itself: the first piece is asked of the
+/// service relative to the descriptor.
+#[cold]
+#[inline(never)]
+pub(crate) fn shorten_at(
+    dirfd: c_int,
+    path: &[u8],
+    short: &mut [u8; MAX_PATH + 1],
+    real: bool,
+) -> Result<(usize, c_int), c_int> {
+    let mut cwd = [0u8; MAX_PATH + 1];
+    let start = if path.first() == Some(&b'/') {
+        posix_path::Start::Directory(b"/")
+    } else if dirfd == AT_FDCWD {
+        let length = crate::shared::with_files(|files| {
+            let cwd_now = files.cwd();
+            cwd[..cwd_now.len()].copy_from_slice(cwd_now);
+            Ok(cwd_now.len())
+        })?;
+        posix_path::Start::Directory(&cwd[..length])
+    } else {
+        // A closed number or a descriptor that is no directory of a file service is the answer of
+        // the first request, as for a short path.
+        posix_path::Start::Descriptor
+    };
+    let made = posix_path::shorten(
+        start,
+        path,
+        &mut |text, out| directory_piece(dirfd, text, out, real),
+        short,
+    )?;
+    Ok((made.length, if made.absolute { AT_FDCWD } else { dirfd }))
+}
+
+/// `shorten_at` against the current directory of the caller, for a path that starts there.
+#[cold]
+#[inline(never)]
+pub(crate) fn shorten_path(
+    dirfd: c_int,
+    path: &[u8],
+    short: &mut [u8; MAX_PATH + 1],
+) -> Result<usize, c_int> {
+    shorten_at(dirfd, path, short, false).map(|(length, _)| length)
+}
+
+/// `posix_path::shorten` against the services; `start` is the canonical directory a relative
+/// pathname starts at.
+#[cold]
+#[inline(never)]
+pub(crate) fn shorten_from(
+    start: &[u8],
+    path: &[u8],
+    short: &mut [u8; MAX_PATH + 1],
+) -> Result<usize, c_int> {
+    posix_path::shorten(
+        posix_path::Start::Directory(start),
+        path,
+        &mut |text, out| directory_piece(AT_FDCWD, text, out, false),
+        short,
+    )
+    .map(|made| made.length)
+}
+
+/// The canonical path of a directory of /proc for the walk of a long pathname: the directories are
+/// made by the layer and have no links, so the simplified path is the canonical one. None for a
+/// path that is no part of /proc.
+#[cfg(feature = "procfs")]
+fn proc_directory(
+    dirfd: c_int,
+    path: &[u8],
+    out: &mut [u8; MAX_PATH + 1],
+) -> Option<Result<usize, c_int>> {
+    let absolute = if path.first() == Some(&b'/') || dirfd == AT_FDCWD {
+        crate::procfs::absolute(path)
+    } else {
+        crate::procfs::relative(dirfd, path)
+    };
+    let abs = absolute.filter(|a| a.is_under() || a.is_proc())?;
+    if abs.is_under() {
+        match crate::procfs::stat(abs.bytes()) {
+            Ok(info) if info.kind == 1 => {}
+            Ok(_) => return Some(Err(ENOTDIR)),
+            Err(error) => return Some(Err(error)),
+        }
+    }
+    let bytes = abs.bytes();
+    let length = if bytes.len() > 1 && bytes.ends_with(b"/") {
+        bytes.len() - 1
+    } else {
+        bytes.len()
+    };
+    out[..length].copy_from_slice(&bytes[..length]);
+    Some(Ok(length))
+}
+
+/// The canonical path of the directory `text` (an absolute canonical path with a piece added, or
+/// the first piece, relative to `dirfd`), as the services answer it. With `real` the directories
+/// of the text are also checked for search permission with the real IDs.
+fn directory_piece(
+    dirfd: c_int,
+    text: &[u8],
+    out: &mut [u8; MAX_PATH + 1],
+    real: bool,
+) -> Result<usize, c_int> {
+    let at = if text.first() == Some(&b'/') {
+        AT_FDCWD
+    } else {
+        dirfd
+    };
+    #[cfg(feature = "procfs")]
+    if let Some(found) = proc_directory(at, text, out) {
+        return found;
+    }
+    let length = follow_short(at, text, true, |at, text| {
+        directory_path_once_at(at, text, out)
+    })?;
+    if real && !cfg!(feature = "break-long-real") {
+        follow_short(at, text, true, |at, text| faccessat_once(at, text, 1, 0))?;
+    }
+    Ok(length)
 }
 
 /// The errno of a lookup of a redirect that failed: a signal ended it (EINTR), anything else is
@@ -309,12 +481,16 @@ pub fn mksockat(dirfd: c_int, path: &[u8], mode: u32, umask: u32) -> Result<(), 
 }
 
 pub fn faccessat(dirfd: c_int, path: &[u8], mode: c_int, flags: c_int) -> Result<(), c_int> {
-    follow_path(dirfd, path, true, |dirfd, path| {
+    follow_path_as(dirfd, path, true, flags & AT_EACCESS == 0, |dirfd, path| {
         faccessat_once(dirfd, path, mode, flags)
     })
 }
 
 pub fn symlinkat(target: &[u8], new_dirfd: c_int, linkpath: &[u8]) -> Result<(), c_int> {
+    // A long target makes no walk of the path of the link.
+    if target.len() > MAX_PATH {
+        return Err(ENAMETOOLONG);
+    }
     follow_path(new_dirfd, linkpath, false, |dirfd, path| {
         symlinkat_once(target, dirfd, path)
     })
@@ -567,6 +743,33 @@ fn faccessat_ram_once(dirfd: c_int, path: &[u8], mode: c_int, flags: c_int) -> R
 
 /// rename: `renameat2` without flags.
 pub fn renameat(old_dirfd: c_int, old: &[u8], new_dirfd: c_int, new: &[u8]) -> Result<(), c_int> {
+    match renameat_once(old_dirfd, old, new_dirfd, new) {
+        Err(ENAMETOOLONG) => renameat_long(old_dirfd, old, new_dirfd, new),
+        result => result,
+    }
+}
+
+/// `renameat` with both names brought down to the path the services take: one request with both
+/// whole paths, so the effect is as atomic as for short names.
+#[cold]
+#[inline(never)]
+fn renameat_long(old_dirfd: c_int, old: &[u8], new_dirfd: c_int, new: &[u8]) -> Result<(), c_int> {
+    let (mut first, mut second) = ([0u8; MAX_PATH + 1], [0u8; MAX_PATH + 1]);
+    let (first_length, first_at) = shorten_at(old_dirfd, old, &mut first, false)?;
+    let (second_length, second_at) = shorten_at(new_dirfd, new, &mut second, false)?;
+    renameat_once(
+        first_at,
+        &first[..first_length],
+        second_at,
+        &second[..second_length],
+    )
+}
+
+fn renameat_once(old_dirfd: c_int, old: &[u8], new_dirfd: c_int, new: &[u8]) -> Result<(), c_int> {
+    // A name the routes cannot read: the pair would look like two file systems (EXDEV).
+    if old.len() > MAX_PATH || new.len() > MAX_PATH {
+        return Err(ENAMETOOLONG);
+    }
     // Both names on the volume, or neither (EXDEV across the mount).
     if let Some((from, to)) = crate::data::pair(old_dirfd, old, new_dirfd, new)? {
         return crate::data::rename(&from, &to);
@@ -598,8 +801,46 @@ pub fn linkat(
     new: &[u8],
     flags: c_int,
 ) -> Result<(), c_int> {
+    match linkat_once(old_dirfd, old, new_dirfd, new, flags) {
+        Err(ENAMETOOLONG) => linkat_long(old_dirfd, old, new_dirfd, new, flags),
+        result => result,
+    }
+}
+
+/// `linkat` with both names brought down to the path the services take.
+#[cold]
+#[inline(never)]
+fn linkat_long(
+    old_dirfd: c_int,
+    old: &[u8],
+    new_dirfd: c_int,
+    new: &[u8],
+    flags: c_int,
+) -> Result<(), c_int> {
+    let (mut first, mut second) = ([0u8; MAX_PATH + 1], [0u8; MAX_PATH + 1]);
+    let (first_length, first_at) = shorten_at(old_dirfd, old, &mut first, false)?;
+    let (second_length, second_at) = shorten_at(new_dirfd, new, &mut second, false)?;
+    linkat_once(
+        first_at,
+        &first[..first_length],
+        second_at,
+        &second[..second_length],
+        flags,
+    )
+}
+
+fn linkat_once(
+    old_dirfd: c_int,
+    old: &[u8],
+    new_dirfd: c_int,
+    new: &[u8],
+    flags: c_int,
+) -> Result<(), c_int> {
     if flags & !AT_SYMLINK_FOLLOW != 0 {
         return Err(EINVAL);
+    }
+    if old.len() > MAX_PATH || new.len() > MAX_PATH {
+        return Err(ENAMETOOLONG);
     }
     if let Some((from, _)) = crate::data::pair(old_dirfd, old, new_dirfd, new)? {
         return crate::data::link(&from);
@@ -947,22 +1188,40 @@ fn fstatat_ram_once(dirfd: c_int, path: &[u8], flags: c_int) -> Result<proto_fs:
 /// directory: the service resolves the links, `.` and `..`, and checks that
 /// the caller may search it. The path of a name of the terminal is ENOTDIR.
 fn directory_path_once(path: &[u8], out: &mut [u8; MAX_PATH + 1]) -> Result<usize, c_int> {
-    if let Some(vol) = crate::data::route(AT_FDCWD, path)? {
+    directory_path_once_at(AT_FDCWD, path, out)
+}
+
+/// `directory_path_once` for a path that starts at the directory of `dirfd`.
+fn directory_path_once_at(
+    dirfd: c_int,
+    path: &[u8],
+    out: &mut [u8; MAX_PATH + 1],
+) -> Result<usize, c_int> {
+    if let Some(vol) = crate::data::route(dirfd, path)? {
         return crate::data::directory(&vol, out);
     }
-    if let Some(abs) = crate::layer::route(AT_FDCWD, path)? {
+    if let Some(abs) = crate::layer::route(dirfd, path)? {
         return crate::layer::directory(&abs, out);
     }
-    directory_path_ram(path, out)
+    directory_path_ram_at(dirfd, path, out)
 }
 
 /// The canonical path of a directory of the file service (the part of `directory_path_once` after
 /// the routes of the other services).
+#[cfg_attr(not(feature = "layer"), allow(dead_code))]
 pub(crate) fn directory_path_ram(
     path: &[u8],
     out: &mut [u8; MAX_PATH + 1],
 ) -> Result<usize, c_int> {
-    let placed = place(AT_FDCWD, path)?;
+    directory_path_ram_at(AT_FDCWD, path, out)
+}
+
+fn directory_path_ram_at(
+    dirfd: c_int,
+    path: &[u8],
+    out: &mut [u8; MAX_PATH + 1],
+) -> Result<usize, c_int> {
+    let placed = place(dirfd, path)?;
     let transport = crate::shared::with_files(|files| Ok(files.transport()))?;
     if virtual_leaf(transport, &placed, false)?.is_some() {
         return Err(ENOTDIR);

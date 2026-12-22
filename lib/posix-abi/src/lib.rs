@@ -323,15 +323,31 @@ fn descriptor_flags(flags: c_int) -> DescriptorFlags {
     }
 }
 
-/// The bytes of the C string at `pointer`, at most `MAX_PATH` of them.
+/// The bytes of the C string at `pointer`, at most `PATHNAME_MAX` (4095) of them. A pathname over
+/// the 511 bytes the services take is brought down by `names::follow_path` (`posix_path::shorten`).
 ///
 /// # Safety
 /// `pointer` is null or a readable, terminated C string.
 pub unsafe fn path<'a>(pointer: *const c_char) -> Result<&'a [u8], c_int> {
+    // SAFETY: the caller's promise.
+    unsafe { c_string(pointer, posix_path::PATHNAME_MAX) }
+}
+
+/// The bytes of the C string at `pointer`, at most `MAX_PATH` of them: the name of an object of
+/// IPC (a semaphore, a message queue, a memory object), which the layer keeps in 511 bytes.
+///
+/// # Safety
+/// `pointer` is null or a readable, terminated C string.
+pub unsafe fn short_path<'a>(pointer: *const c_char) -> Result<&'a [u8], c_int> {
+    // SAFETY: the caller's promise.
+    unsafe { c_string(pointer, MAX_PATH) }
+}
+
+unsafe fn c_string<'a>(pointer: *const c_char, most: usize) -> Result<&'a [u8], c_int> {
     if pointer.is_null() {
         return Err(EFAULT);
     }
-    for length in 0..=MAX_PATH {
+    for length in 0..=most {
         // SAFETY: the caller supplies a readable, terminated C string.
         if unsafe { *pointer.add(length) } == 0 {
             // SAFETY: these bytes were readable and precede the terminator.
@@ -431,20 +447,6 @@ pub fn openat_policy(
     if dirfd == names::AT_FDCWD || name.first() == Some(&b'/') {
         return open_policy(name, flags, mode, umask);
     }
-    // A name against a directory of /proc: the files of /proc are made when
-    // they are opened (procfs).
-    #[cfg(feature = "procfs")]
-    if let Some(path) = procfs::relative(dirfd, name) {
-        return procfs::open(path.bytes(), flags);
-    }
-    // A name against a directory of /data (data).
-    if let Some(vol) = data::route(dirfd, name)? {
-        return data::open(&vol, flags, mode, umask);
-    }
-    // A name against a directory of the layered root (layer).
-    if let Some(abs) = layer::route(dirfd, name)? {
-        return layer::open(&abs, flags, mode, umask);
-    }
     let given = flags;
     let flags = flags & !(O_SYNC | O_SEARCH);
     let point = threads::cancel::Point::begin();
@@ -453,14 +455,34 @@ pub fn openat_policy(
         if name.is_empty() {
             return Err(ENOENT);
         }
+        // The routes of the other services are inside the funnel, so that a pathname of more than
+        // 511 bytes is brought down for them too.
         names::follow_path(dirfd, name, follows, |at, name| {
             // The path of a redirect is absolute and starts at the root.
             if at == names::AT_FDCWD {
                 return open_policy_once(name, given, mode, umask);
             }
+            // A name against a directory of /proc: the files of /proc are made when they are
+            // opened (procfs).
+            #[cfg(feature = "procfs")]
+            if let Some(path) = procfs::relative(at, name) {
+                return procfs::open(path.bytes(), given);
+            }
+            // A name against a directory of /data (data).
+            if let Some(vol) = data::route(at, name)? {
+                return data::open(&vol, given, mode, umask);
+            }
+            // A name against a directory of the layered root (layer).
+            if let Some(abs) = layer::route(at, name)? {
+                return layer::open(&abs, given, mode, umask);
+            }
             let proto_fs::Base::Fd { fd, generation } = names::descriptor_base(at)? else {
                 return Err(EBADF);
             };
+            // More than the services take: the funnel brings it down and asks again.
+            if name.len() > MAX_PATH {
+                return Err(ENAMETOOLONG);
+            }
             shared::open_from(Some((fd, generation)), name, flags, mode, umask)
                 .map(|fd| fd as c_int)
         })

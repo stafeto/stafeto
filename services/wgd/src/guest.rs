@@ -11,6 +11,10 @@ use rt::{Handle, sys};
 use wgd::Tunnel;
 use zeroize::Zeroizing;
 
+#[cfg(feature = "session-probe")]
+#[path = "session_probe.rs"]
+mod session_probe;
+
 rt::entry!(main);
 
 const RING: usize = 0x10_0000_0000;
@@ -92,6 +96,7 @@ fn run() -> Result<()> {
     {
         return Err("writable snapshot");
     }
+    rt::println!("wgd: snapshot write refused");
     // SAFETY: init handed over a private read-only page, valid until unmap.
     let page = unsafe { &*(CONFIG as *const [u8; SNAPSHOT]) };
     #[cfg(not(feature = "boot-peers"))]
@@ -136,6 +141,8 @@ fn run() -> Result<()> {
     }
     store(sw::FILL_HEAD, L.rx_slots);
     join(&net)?;
+    #[cfg(feature = "session-probe")]
+    session_probe::run(&net);
     let thread = &start.thread;
     sys::thread_bind_budget(thread, &data).map_err(|_| "bind data")?;
     sys::thread_set_priority(thread, levels::WGD_DATA.level, Policy::Fifo)

@@ -111,6 +111,13 @@ broken ring, release the whole session and let init restart the service.
   exclusive UDP 51820 hold. Closing the session releases it through the
   switch's ordinary departure path. After seeing a newer generation the
   stack rejects requests on the older label.
+* The session that carries this mark may use three methods of the network protocol:
+  `ATTACH`, `PORT_HOLD` and `JOIN` (`TUNNEL_METHODS` in `services/netd/src/books.rs`). Every
+  other method, a method added later and a number that names no method are answered
+  `NOT_ALLOWED`. The right comes from init's table when the session is made and the client
+  cannot widen it. A host test walks `Method::ALL` against the list, and the probe `net-wgd`
+  runs the same walk from the session of `wgd`, with a socket and a connect to
+  169.254.169.254 among the requests.
 
 ### Ownership and admission
 
@@ -231,3 +238,15 @@ bytes over UDP and TCP plus the original ICMP identifier, sequence and
 payload. This checks one worker and one peer at light load. It gives
 no sustained throughput, scheduling isolation or production key custody
 evidence.
+
+`cargo xtask net-wgd` runs the same public configuration path in the group `net` of ci with a
+user-space peer, `lib/wg/examples/peer.rs`, which needs no root, no Docker and no network device.
+It checks the handshake and the exchange of a UDP datagram and an ICMP echo through the tunnel,
+the kill of generation 1, generation 2 with a new key and the same exchange again, one retained
+snapshot, and that `wgd` saw the kernel refuse a write to the snapshot in each generation. The peer
+is lib/wg itself, so the probe has the same author as the responder. `WGD_PEER=<program>` names
+another peer that reads the hex of each datagram of `wgd` from standard input, one per line, takes
+the service's public key in hex as its first argument and prints its own datagrams in the same
+way, then `ok`. A peer built on boringtun 0.7.1 (BSD-3-Clause, user space) passed the probe this
+way. `cargo xtask net-wgd break` boots an image whose snapshot handle may be written, and the
+probe must stop on `wgd: stopped at writable snapshot`.
