@@ -14,7 +14,7 @@ fn method_numbers_are_fixed() {
     assert_eq!(
         Method::ALL.map(Method::number),
         [
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19
         ]
     );
     for m in Method::ALL {
@@ -22,7 +22,7 @@ fn method_numbers_are_fixed() {
         assert_eq!(m.header(), Header::new(m.number(), VERSION));
     }
     assert_eq!(Method::from_number(0), None);
-    assert_eq!(Method::from_number(19), None);
+    assert_eq!(Method::from_number(20), None);
 }
 
 #[test]

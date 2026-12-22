@@ -10,6 +10,40 @@
 use crate::commit::{self, Device, Opened, Start};
 use crate::store::*;
 use crate::testkit::{Loss, ModelDisk};
+use core::cell::Cell;
+
+#[test]
+fn failed_read_releases_the_other_three_cells_before_the_next_run() {
+    let cells = [const { Cell::new(None) }; 4];
+    for fail in [true, false] {
+        let mut consumed = 0;
+        let result = commit::read_cells::<4>(
+            9,
+            |index, cell| {
+                assert_eq!(cells[cell].replace(Some(index)), None);
+                Ok(index)
+            },
+            |key, cell| {
+                if key == 0 {
+                    assert!(cells.iter().all(|c| c.get().is_some()));
+                }
+                assert_eq!(cells[cell].take(), Some(key));
+                if fail && key == 0 {
+                    Err(commit::Failed)
+                } else {
+                    Ok(())
+                }
+            },
+            |index, _| {
+                assert_eq!(index, consumed);
+                consumed += 1;
+            },
+        );
+        assert_eq!(result.is_err(), fail);
+        assert_eq!(consumed, if fail { 0 } else { 9 });
+        assert!(cells.iter().all(|c| c.get().is_none()));
+    }
+}
 
 const DISK: u64 = 131_072;
 

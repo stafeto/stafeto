@@ -129,6 +129,7 @@ pub const DONE: u8 = 3;
 /// The kinds of job.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JobKind {
+    VerifyStore,
     Begin,
     Commit,
     Remove,
