@@ -697,12 +697,17 @@ link programs (for a package with programs) and `build-depends <name>
   series equal to the series of the version. The check runs in `pkg-ci`.
   Every run also compares the layouts and constants of the headers of
   `libc.so` with those of musl 1.2.5 for aarch64 (`third-party/musl-headers`,
-  fixed by `PIN`): `tools/musl-abi.txt` lists the sizes, offsets and
-  values, the list becomes one C file that is compiled against each set of
-  headers, and any difference outside `tools/musl-abi-allow.txt` fails the
-  check (a name that relibc lacks passes and is listed in
-  `target/abi/musl-missing.txt`). `cargo xtask abi --musl [DIR]` runs that
-  comparison alone against the headers in `DIR`.
+  fixed by `PIN`): `tools/musl-abi-check.py` derives every row from musl's
+  headers (each macro and enumerator with its value, width and signedness, each
+  structure, union and typedef with the size, alignment and the offset, width
+  and signedness of its members, each prototype) and builds the same
+  expressions against both sets of headers, and any difference outside
+  `tools/musl-abi-allow.txt` fails the check (a line has a reason, `*` stands
+  for any characters, and an entry that no difference matches fails too). The
+  names that relibc lacks are in `tools/musl-abi-missing.txt`, and a name that
+  leaves relibc fails the check. `cargo xtask abi --musl [DIR]` runs that
+  comparison alone against the headers in `DIR`, and `--bless` writes the list
+  of absent names again.
 - `cargo xtask pkg-identity` checks that the shell, games and network images
   and the packages give the same bytes, modes and owners at the same paths
   (the notices excepted), that the repository is whole and that
