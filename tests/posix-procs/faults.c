@@ -595,6 +595,71 @@ static int f_thread_fork(void) {
     return WEXITSTATUS(status) == 7 ? 0 : 6;
 }
 
+/* #1115: the parent keeps the paint across a successful exec. Send from
+ * outside the child so even the plain handler takes an upcall. */
+static volatile sig_atomic_t f_painted;
+static void f_paint_plain(int sig) {
+    volatile char here = 0;
+    if (sig != SIGUSR1 || !f_in_alt(&here)) _exit(90);
+    f_painted = 1;
+}
+static void f_paint_info(int sig, siginfo_t *info, void *ctx) {
+    volatile char here = 0;
+    if (!info || !ctx || !f_in_alt(&here)) _exit(91);
+    if (sig == SIGUSR2) {
+        f_painted = 2;
+    } else if (f_stage == 2) {
+        if (raise(SIGUSR2) || f_painted != 2) _exit(92);
+    } else if (f_stage == 3) {
+        char *args[] = {"procs-child", "exit7", NULL};
+        char *env[] = {NULL};
+        execve("/bin/procs-child", args, env);
+        _exit(93);
+    } else {
+        f_painted = 1;
+    }
+}
+static int f_paint(void) {
+    static const char *names[] = {"plain", "siginfo", "nested", "exec"};
+    unsigned char *area = mmap(NULL, F_STACK, PROT_READ | PROT_WRITE,
+                               MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (area == MAP_FAILED) return 1;
+    for (int mode = 0; mode < 4; mode++) {
+        int ready[2];
+        if (pipe(ready)) return 2;
+        memset(area, 0xa5, F_STACK);
+        pid_t child = fork();
+        if (child < 0) return 3;
+        if (!child) {
+            close(ready[0]);
+            f_area = (char *)area;
+            f_stage = mode;
+            f_painted = 0;
+            struct sigaction sa = {.sa_handler = f_paint_plain, .sa_flags = SA_ONSTACK};
+            sigemptyset(&sa.sa_mask);
+            if (f_set_alt() || (mode ? f_catch(SIGUSR1, f_paint_info, SA_ONSTACK)
+                                     : sigaction(SIGUSR1, &sa, NULL))
+                || f_catch(SIGUSR2, f_paint_info, SA_ONSTACK)) _exit(94);
+            alarm(10);
+            if (write(ready[1], "r", 1) != 1) _exit(95);
+            while (!f_painted) {}
+            _exit(0);
+        }
+        close(ready[1]);
+        char byte;
+        int ok = read(ready[0], &byte, 1) == 1 && !kill(child, SIGUSR1);
+        close(ready[0]);
+        int st;
+        if (waitpid(child, &st, 0) != child || !ok || !WIFEXITED(st)
+            || WEXITSTATUS(st) != (mode == 3 ? 7 : 0)) return 10 + mode;
+        unsigned n = 0;
+        while (n < F_STACK && area[n] == 0xa5) n++;
+        if (!n || n == F_STACK) return 20 + mode;
+        printf("posix-procs: faults: alternate stack %s used %u bytes\n", names[mode], F_STACK - n);
+    }
+    return munmap(area, F_STACK);
+}
+
 /* #289: a stack of MINSIGSTKSZ bytes with a hole below it serves a handler
  * with a 2 KiB array, and at least 2 KiB of it stay untouched. */
 static volatile int f_array_ok;
@@ -865,6 +930,7 @@ static int faults_role(void) {
     f_child("fork in a handler off the alternate stack", f_fork_in_handler, 0, 0);
     f_child("fork in a handler of a thread that is not the main one", f_thread_fork, 0, 0);
     f_child("a handler with a 2 KiB array on MINSIGSTKSZ", f_minimum_stack, 0, 0);
+    f_child("painted alternate stack", f_paint, 0, 0);
     f_child("a misaligned stack pointer is SIGBUS at the pointer", f_misaligned_sp, 0, 0);
     f_child("classes of faults reach handlers", f_classes, 0, 0);
     f_child("undefined instruction without a handler", f_default_udf, 0, SIGILL);
