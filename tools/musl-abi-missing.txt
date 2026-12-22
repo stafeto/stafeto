@@ -761,6 +761,57 @@ E_MIPS_ARCH_32
 E_MIPS_ARCH_4
 E_MIPS_ARCH_5
 E_MIPS_ARCH_64
+Elf32_Chdr.ch_addralign
+Elf32_Chdr.ch_size
+Elf32_Chdr.ch_type
+Elf32_Lib.l_checksum
+Elf32_Lib.l_flags
+Elf32_Lib.l_name
+Elf32_Lib.l_time_stamp
+Elf32_Lib.l_version
+Elf32_Move.m_info
+Elf32_Move.m_poffset
+Elf32_Move.m_repeat
+Elf32_Move.m_stride
+Elf32_Move.m_value
+Elf32_RegInfo.ri_cprmask
+Elf32_RegInfo.ri_gp_value
+Elf32_RegInfo.ri_gprmask
+Elf32_Vernaux.vna_flags
+Elf32_Vernaux.vna_hash
+Elf32_Vernaux.vna_name
+Elf32_Vernaux.vna_next
+Elf32_Vernaux.vna_other
+Elf32_auxv_t.a_type
+Elf32_auxv_t.a_un
+Elf32_gptab.gt_entry
+Elf32_gptab.gt_header
+Elf64_Chdr.ch_addralign
+Elf64_Chdr.ch_reserved
+Elf64_Chdr.ch_size
+Elf64_Chdr.ch_type
+Elf64_Lib.l_checksum
+Elf64_Lib.l_flags
+Elf64_Lib.l_name
+Elf64_Lib.l_time_stamp
+Elf64_Lib.l_version
+Elf_MIPS_ABIFlags_v0.ases
+Elf_MIPS_ABIFlags_v0.cpr1_size
+Elf_MIPS_ABIFlags_v0.cpr2_size
+Elf_MIPS_ABIFlags_v0.flags1
+Elf_MIPS_ABIFlags_v0.flags2
+Elf_MIPS_ABIFlags_v0.fp_abi
+Elf_MIPS_ABIFlags_v0.gpr_size
+Elf_MIPS_ABIFlags_v0.isa_ext
+Elf_MIPS_ABIFlags_v0.isa_level
+Elf_MIPS_ABIFlags_v0.isa_rev
+Elf_MIPS_ABIFlags_v0.version
+Elf_Options.info
+Elf_Options.kind
+Elf_Options.section
+Elf_Options.size
+Elf_Options_Hw.hwp_flags1
+Elf_Options_Hw.hwp_flags2
 FALLOC_FL_KEEP_SIZE
 FALLOC_FL_PUNCH_HOLE
 FANOTIFY_METADATA_VERSION
@@ -1082,16 +1133,8 @@ INT16SZ
 INT32SZ
 INT8SZ
 INTBITS
-IN_ACCESS
 IN_ALL_EVENTS
-IN_ATTRIB
-IN_CLOEXEC
 IN_CLOSE
-IN_CLOSE_NOWRITE
-IN_CLOSE_WRITE
-IN_CREATE
-IN_DELETE
-IN_DELETE_SELF
 IN_DONT_FOLLOW
 IN_EXCL_UNLINK
 IN_IGNORED
@@ -1099,15 +1142,9 @@ IN_ISDIR
 IN_LOOPBACKNET
 IN_MASK_ADD
 IN_MASK_CREATE
-IN_MODIFY
 IN_MOVE
-IN_MOVED_FROM
-IN_MOVED_TO
-IN_MOVE_SELF
-IN_NONBLOCK
 IN_ONESHOT
 IN_ONLYDIR
-IN_OPEN
 IN_Q_OVERFLOW
 IN_UNMOUNT
 IP
@@ -4740,8 +4777,6 @@ WRDE_NOSYS
 WRQ
 WTMP_FILE
 WTMP_FILENAME
-XATTR_CREATE
-XATTR_REPLACE
 XCASE
 XTABS
 YXDOMAIN
@@ -4805,6 +4840,42 @@ cert_t_pgp
 cert_t_pkix
 cert_t_spki
 cert_t_url
+fn __CPU_AND_S
+fn __CPU_OR_S
+fn __CPU_XOR_S
+fn __DOUBLE_BITS
+fn __FLOAT_BITS
+fn __bswap16
+fn __bswap32
+fn __bswap64
+fn __bswap_16
+fn __bswap_32
+fn __bswap_64
+fn __fbufsize
+fn __flbf
+fn __fpclassify
+fn __freadahead
+fn __freadptr
+fn __freadptrinc
+fn __fseterr
+fn __fsetlocking
+fn __isgreater
+fn __isgreaterequal
+fn __isgreaterequalf
+fn __isgreaterequall
+fn __isgreaterf
+fn __isgreaterl
+fn __isless
+fn __islessequal
+fn __islessequalf
+fn __islessequall
+fn __islessf
+fn __islessgreater
+fn __islessgreaterf
+fn __islessgreaterl
+fn __islessl
+fn __isspace
+fn __res_state
 fn _flush_cache
 fn _flushlbf
 fn _longjmp
@@ -4819,15 +4890,12 @@ fn alloca
 fn bsd_signal
 fn cachectl
 fn cacheflush
-fn clearenv
 fn clearerr_unlocked
 fn clock_adjtime
 fn clone
 fn cuserid
 fn dlinfo
 fn dn_comp
-fn dn_expand
-fn dn_skipname
 fn drem
 fn dremf
 fn eaccess
@@ -4842,11 +4910,9 @@ fn ether_ntoa
 fn ether_ntoa_r
 fn ether_ntohost
 fn euidaccess
-fn execvpe
 fn exp10
 fn exp10f
 fn exp10l
-fn fallocate
 fn fanotify_init
 fn fanotify_mark
 fn fcvt
@@ -4861,19 +4927,15 @@ fn fgets_unlocked
 fn fgetspent
 fn fgetwc_unlocked
 fn fgetws_unlocked
-fn fgetxattr
 fn fileno_unlocked
 fn finite
 fn finitef
-fn flistxattr
 fn fopencookie
 fn fputc_unlocked
 fn fputs_unlocked
 fn fputwc_unlocked
 fn fputws_unlocked
 fn fread_unlocked
-fn fremovexattr
-fn fsetxattr
 fn fstatfs
 fn futimes
 fn futimesat
@@ -4888,27 +4950,18 @@ fn getcontext
 fn getdents
 fn getdomainname
 fn gethostbyaddr_r
-fn gethostbyname2_r
-fn gethostbyname_r
-fn getloadavg
 fn getmntent_r
 fn getopt_long_only
 fn getservbyport_r
-fn gettid
 fn getusershell
 fn getutent
 fn getutid
 fn getutline
 fn getwc_unlocked
 fn getwchar_unlocked
-fn getxattr
 fn hcreate_r
 fn hdestroy_r
 fn hsearch_r
-fn inotify_add_watch
-fn inotify_init
-fn inotify_init1
-fn inotify_rm_watch
 fn isastream
 fn issetugid
 fn j0f
@@ -4920,15 +4973,9 @@ fn lckpwdf
 fn lgamma_r
 fn lgammaf_r
 fn lgammal_r
-fn lgetxattr
-fn listxattr
-fn llistxattr
-fn lremovexattr
-fn lsetxattr
 fn lutimes
 fn makecontext
 fn membarrier
-fn mempcpy
 fn mincore
 fn mlock2
 fn mount
@@ -4943,13 +4990,10 @@ fn ns_put32
 fn ns_skiprr
 fn open_by_handle_at
 fn personality
-fn posix_spawn_file_actions_addfchdir_np
 fn pow10
 fn pow10f
 fn pow10l
-fn prctl
 fn preadv2
-fn prlimit
 fn process_vm_readv
 fn process_vm_writev
 fn pthread_getattr_default_np
@@ -4966,20 +5010,12 @@ fn pwritev2
 fn quotactl
 fn readahead
 fn reboot
-fn recvmmsg
 fn remap_file_pages
-fn removexattr
-fn res_init
 fn res_mkquery
-fn res_query
 fn res_querydomain
-fn res_search
-fn res_send
 fn scalb
 fn scalbf
 fn semtimedop
-fn sendmmsg
-fn setbuffer
 fn setcontext
 fn setdomainname
 fn setfsgid
@@ -4988,7 +5024,6 @@ fn sethostname
 fn setns
 fn setusershell
 fn setutent
-fn setxattr
 fn sgetspent
 fn sigandset
 fn sigisemptyset
@@ -5019,11 +5054,13 @@ fn utmpname
 fn versionsort
 fn vhangup
 fn vmsplice
-fn wait4
 fn wcsftime_l
 fn y0f
 fn y1f
 fn ynf
+fpregset_t.fpcr
+fpregset_t.fpsr
+fpregset_t.vregs
 header ar.h
 header arpa/ftp.h
 header arpa/nameser.h
@@ -5043,7 +5080,6 @@ header netinet/ip6.h
 header netinet/ip_icmp.h
 header netinet/udp.h
 header netpacket/packet.h
-header resolv.h
 header stdalign.h
 header stdc-predef.h
 header stropts.h
@@ -5054,13 +5090,11 @@ header sys/errno.h
 header sys/fanotify.h
 header sys/fcntl.h
 header sys/fsuid.h
-header sys/inotify.h
 header sys/klog.h
 header sys/membarrier.h
 header sys/mount.h
 header sys/mtio.h
 header sys/personality.h
-header sys/prctl.h
 header sys/quota.h
 header sys/reboot.h
 header sys/signal.h
@@ -5071,7 +5105,6 @@ header sys/termios.h
 header sys/timex.h
 header sys/ttydefaults.h
 header sys/ucontext.h
-header sys/xattr.h
 header syscall.h
 header ulimit.h
 header values.h
@@ -5221,6 +5254,17 @@ ns_uop_add
 ns_uop_delete
 ns_uop_max
 prlimit64
+siginfo_t.si_addr_lsb
+siginfo_t.si_arch
+siginfo_t.si_call_addr
+siginfo_t.si_int
+siginfo_t.si_lower
+siginfo_t.si_overrun
+siginfo_t.si_pkey
+siginfo_t.si_ptr
+siginfo_t.si_syscall
+siginfo_t.si_timerid
+siginfo_t.si_upper
 struct _IO_cookie_io_functions_t
 struct __fsid_t
 struct __jmp_buf_tag
@@ -5301,7 +5345,6 @@ struct iphdr
 struct lastlog
 struct link_map
 struct mld_hdr
-struct mmsghdr
 struct msgbuf
 struct msginfo
 struct mt_tape_info
@@ -5415,4 +5458,13 @@ type sig_t
 type sighandler_t
 type tcp_seq
 union _G_fpos64_t
+var _ns_flagdata
+var authtype_names
+var encrypt_names
+var enctype_names
+var environ
+var optreset
+var program_invocation_name
+var program_invocation_short_name
+var slc_names
 xEOF

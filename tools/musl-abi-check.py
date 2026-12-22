@@ -62,6 +62,33 @@ def run(dirs, source, extra):
     return subprocess.run(command, input=source, capture_output=True, text=True)
 
 
+# The members of siginfo_t that musl names with a macro.
+SIGINFO = ["si_signo", "si_errno", "si_code", "si_pid", "si_uid", "si_value", "si_int", "si_ptr",
+           "si_addr", "si_status", "si_band", "si_timerid", "si_overrun", "si_lower", "si_upper",
+           "si_pkey", "si_call_addr", "si_syscall", "si_arch", "si_addr_lsb"]
+# The statuses wait reports: exits, signals, a core dump, a stop, a continue.
+STATUSES = ["0", "0x100", "0xff00", "0x1", "0x0b", "0x8b", "0x40", "0x137f", "0xffff"]
+MODES = ["0", "0100000", "040000", "020000", "060000", "010000", "0120000", "0140000"]
+# Function-like macros that fold to a constant: (macro, arguments).
+CALLS = ([(m, STATUSES) for m in ("WEXITSTATUS", "WIFEXITED", "WIFSIGNALED", "WTERMSIG", "WIFSTOPPED",
+                                   "WSTOPSIG", "WCOREDUMP", "WIFCONTINUED")]
+         + [(m, MODES) for m in ("S_ISREG", "S_ISDIR", "S_ISCHR", "S_ISBLK", "S_ISFIFO", "S_ISLNK",
+                                  "S_ISSOCK")]
+         + [("major", ["0x1234567890abcdefULL", "0x0102"]), ("minor", ["0x1234567890abcdefULL", "0x0102"]),
+            ("makedev", ["0x12345, 0x6789a", "1, 2"]), ("CMSG_ALIGN", ["1", "9"]),
+            ("CMSG_SPACE", ["0", "5", "16"]), ("CMSG_LEN", ["0", "5", "16"])])
+# Function-like macros whose expansion is compared as text (they use objects).
+EXPANDED = ["FD_ZERO(s)", "FD_SET(d,s)", "FD_CLR(d,s)", "FD_ISSET(d,s)", "CMSG_DATA(c)",
+            "CMSG_FIRSTHDR(m)", "CMSG_NXTHDR(m,c)", "va_arg(ap,int)", "offsetof(T,m)",
+            "assert(x)", "errno", "stdin", "stdout", "stderr", "getc(f)"]
+# Initialisers of static objects: (macro, type), compared by their bytes.
+INITIALISERS = [("PTHREAD_MUTEX_INITIALIZER", "pthread_mutex_t"),
+                ("PTHREAD_COND_INITIALIZER", "pthread_cond_t"),
+                ("PTHREAD_RWLOCK_INITIALIZER", "pthread_rwlock_t"),
+                ("PTHREAD_ONCE_INIT", "pthread_once_t"),
+                ("IN6ADDR_ANY_INIT", "struct in6_addr"),
+                ("IN6ADDR_LOOPBACK_INIT", "struct in6_addr")]
+
 PRELUDE = "#define _GNU_SOURCE 1\n#define _ALL_SOURCE 1\n"
 
 
@@ -97,8 +124,21 @@ def declarations(dirs, good):
     attempt = run(dirs, source_of(good), ["-x", "c", "-Xclang", "-ast-dump=json", "-fsyntax-only"])
     tree = json.loads(attempt.stdout)
     enums, records, typedefs, functions = set(), {}, {}, {}
+    variables = {}
+    anonymous = {}
     for node in tree["inner"]:
         kind = node["kind"]
+        if kind == "VarDecl" and node.get("storageClass") == "extern" and not node["name"].startswith("__"):
+            variables[node["name"]] = node["type"]["qualType"]
+        if kind == "TypedefDecl":
+            # A structure with no tag has the name of its typedef.
+            for inner in node.get("inner", []):
+                owned = inner.get("ownedTagDecl", {}).get("id") or inner.get("decl", {}).get("id")
+                if owned in anonymous:
+                    records[node["name"]] = anonymous[owned]
+        if kind == "RecordDecl" and node.get("completeDefinition") and not node.get("name"):
+            anonymous[node["id"]] = [
+                c.get("name") for c in node.get("inner", []) if c["kind"] == "FieldDecl"]
         if kind == "EnumDecl":
             for constant in node.get("inner", []):
                 if constant["kind"] == "EnumConstantDecl":
@@ -110,7 +150,7 @@ def declarations(dirs, good):
         elif kind == "RecordDecl" and node.get("completeDefinition") and node.get("name"):
             records[node["tagUsed"] + " " + node["name"]] = [
                 c.get("name") for c in node.get("inner", []) if c["kind"] == "FieldDecl"]
-    return enums, records, typedefs, functions
+    return enums, records, typedefs, functions, variables
 
 
 def evaluate(dirs, good, expressions, work, tag):
@@ -140,6 +180,40 @@ def evaluate(dirs, good, expressions, work, tag):
         value = int.from_bytes(data[8 * i:8 * i + 8], "little", signed=True)
         out.append(None if i in absent or value == ABSENT else value)
     return out
+
+
+def expansions(dirs, good, names):
+    """The text each name expands to, adjacent string literals joined, spaces removed."""
+    text = source_of(good) + "".join(f"@@{i}@@ {n}\n" for i, n in enumerate(names))
+    out = run(dirs, text, ["-x", "c", "-E", "-P"]).stdout
+    found = {}
+    for line in out.split("\n"):
+        m = re.match(r"@@(\d+)@@ (.*)$", line)
+        if m:
+            body = re.sub(r'"\s*"', "", m[2])
+            body = re.sub(r"\s+", "", body)
+            if re.fullmatch(r'"[^"]*"', body):
+                # The bytes of a literal: \177 and \x7f are one byte.
+                body = '"' + body[1:-1].encode().decode("unicode_escape").encode("latin-1").decode("latin-1").encode("unicode_escape").decode() + '"'
+            # The file and the line of the call are no part of the macro.
+            body = re.sub(r'"<stdin>",\d+', "FILE,LINE", body)
+            found[names[int(m[1])]] = body
+    return found
+
+
+def initialiser_bytes(dirs, good, work, tag):
+    """The bytes of each static object the macros of INITIALISERS make (None: it does not compile)."""
+    found = {}
+    for macro, ctype in INITIALISERS:
+        obj = Path(work) / f"{tag}-init.o"
+        binary = Path(work) / f"{tag}-init.bin"
+        text = source_of(good) + (f'__attribute__((section("abi_init"),used)) const {ctype} v = {macro};\n')
+        if run(dirs, text, ["-x", "c", "-c", "-o", str(obj)]).returncode != 0:
+            found[macro] = None
+            continue
+        subprocess.check_call([OBJCOPY, "--dump-section", f"abi_init={binary}", str(obj)])
+        found[macro] = binary.read_bytes().hex()
+    return found
 
 
 def coarse(labels):
@@ -179,8 +253,8 @@ def main():
     musl_only = [h for h in wanted if h not in good_r and h not in conflict_r]
 
     mm = macros(musl_dirs, good_m)
-    enums_m, records_m, typedefs_m, functions_m = declarations(musl_dirs, good_m)
-    _, _, _, functions_r = declarations(relibc_dirs, good_r)
+    enums_m, records_m, typedefs_m, functions_m, variables_m = declarations(musl_dirs, good_m)
+    _, _, _, functions_r, variables_r = declarations(relibc_dirs, good_r)
 
     rows = []  # (label, expression)
     names = sorted(set(mm) | enums_m)
@@ -190,6 +264,8 @@ def main():
                  (name + " signed", f"((__typeof__({name}))-1 < 0)")]
     for record, fields in sorted(records_m.items()):
         rows += [(f"sizeof {record}", f"sizeof({record})"), (f"alignof {record}", f"_Alignof({record})")]
+        if record == "siginfo_t":
+            continue
         for field in fields:
             if field and (not field.startswith("__") or field == "__reserved"):
                 rows += [(f"{record}.{field} off", f"__builtin_offsetof({record},{field})"),
@@ -200,6 +276,14 @@ def main():
             continue
         rows += [(f"sizeof {typedef}", f"sizeof({typedef})"), (f"alignof {typedef}", f"_Alignof({typedef})"),
                  (f"signed {typedef}", f"(({typedef})-1 < 0)")]
+    # siginfo_t: its members sit behind macros and unions, so a written list of the expressions.
+    for field in SIGINFO:
+        rows += [(f"siginfo_t.{field} off", f"__builtin_offsetof(siginfo_t,{field})"),
+                 (f"siginfo_t.{field} size", f"sizeof((({'siginfo_t'}*)0)->{field})")]
+    # Function-like macros that fold to a number, called with the arguments of CALLS.
+    for macro, arguments in CALLS:
+        for argument in arguments:
+            rows.append((f"{macro}({argument})", f"{macro}({argument})"))
     # Values that only a use shows: the initialisers of the IPv6 addresses.
     rows += [("IN6ADDR_LOOPBACK_INIT s6_addr[15]",
               "((struct in6_addr)IN6ADDR_LOOPBACK_INIT).s6_addr[15]"),
@@ -222,15 +306,35 @@ def main():
         elif x != y:
             diffs.append([label, str(y), str(x)])
     for name, prototype in sorted(functions_m.items()):
-        if name.startswith("__"):
-            continue
         if name not in functions_r:
             missing.append(f"fn {name}")
         elif normal(prototype) != normal(functions_r[name]):
             diffs.append([f"fn {name}", functions_r[name], prototype])
+    for name, ctype in sorted(variables_m.items()):
+        if name not in variables_r:
+            missing.append(f"var {name}")
+        elif normal(ctype) != normal(variables_r[name]):
+            diffs.append([f"var {name}", variables_r[name], ctype])
+    # String macros are compared by their bytes: the object-like macros of musl that expand to
+    # a literal, and the function-like macros of EXPANDED by the text of their expansion.
+    literal = sorted(n for n in names if '"' in mm.get(n, ""))
+    calls = [c.split("(")[0] if "(" not in c or c.startswith(("errno", "std")) else c for c in EXPANDED]
+    wanted_names = literal + calls
+    xm = expansions(musl_dirs, good_m, wanted_names)
+    xr = expansions(relibc_dirs, good_r, wanted_names)
+    for name in wanted_names:
+        if name in xm and xm[name] != xr.get(name) and xr.get(name) != name:
+            diffs.append([f"{name} expansion", xr.get(name, ""), xm[name]])
+    im = initialiser_bytes(musl_dirs, good_m, work, "musl")
+    ir = initialiser_bytes(relibc_dirs, good_r, work, "relibc")
+    for macro, _ in INITIALISERS:
+        if im[macro] is not None and im[macro] != ir[macro]:
+            diffs.append([f"{macro} bytes", str(ir[macro]), str(im[macro])])
     for h in musl_only:
         missing.append(f"header {h}")
     print(f"rows\t{len(rows) + len(functions_m)}")
+    for name in sorted(functions_r):
+        print(f"declared\t{name}")
     for h in alone:
         print(f"alone\t{h}")
     for h in conflict_m:

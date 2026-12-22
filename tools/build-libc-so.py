@@ -102,6 +102,9 @@ LAYER_RUSTFLAGS = ("-C relocation-model=pic -C target-feature=+fix-cortex-a53-83
 # name carries its reason. They grow with the link errors of the programs.
 EXTRA = {
     "environ": "programs declare it; relibc's headers lack it",
+    "__fpclassify": "musl's fpclassify macro calls it for a double",
+    "__flt_rounds": "musl's FLT_ROUNDS calls it",
+    "fma": "declared in math.h; the only other definition is the weak hidden one of compiler_builtins",
     "stafeto_layer_client": "the mark of the layer client of the layered root, which xtask reads in every program of the image",
 }
 if SENDFILE:
@@ -636,6 +639,9 @@ def raise_helpers(libc_a: Path) -> Path:
     for name in archive_names(libc_a, "--defined-only", "--extern-only"):
         if HELPER.match(name) and not name.startswith("__aarch64_"):
             HELPER_KEEP[name] = "compiler helper of programs"
+    # fma: openlibm's is strong and default, the weak hidden copy of compiler_builtins in the
+    # same archive would make it hidden.
+    HELPER_KEEP["fma"] = "declared in math.h; compiler_builtins has a weak hidden copy"
     work = OUT / "libc-vis"
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir()

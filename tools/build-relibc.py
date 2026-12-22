@@ -262,8 +262,8 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # pin-439b3de1. The layouts and values the generated check of musl's headers found different (aiocb,
 # utmpx, FP_*, FE_*, FTW_*, nl_item, wctype_t, regoff_t, int_fast16_t, mcontext_t and more, #1074)
 # and DNS over TCP for a truncated answer (#1017); tagged pin-669cdffe; sendfile, splice and copy_file_range get
-# their prototypes from sys/sendfile.h alone, tagged pin-6d3286db; nl_item, regoff_t, f_type and ut_session after the check, tagged pin-f3833a9f; syslog.h includes bits/valist.h, tagged pin-1a56890b; regex.h includes bits/ssize-t.h, tagged pin-67e26808; the locale of an empty environment is C.UTF-8 and only C and POSIX are single-byte, tagged pin-b0b0708c.
-COMMIT = "b0b0708c3b8023b5b17a65544174f579ecc64e30"
+# their prototypes from sys/sendfile.h alone, tagged pin-6d3286db; nl_item, regoff_t, f_type and ut_session after the check, tagged pin-f3833a9f; syslog.h includes bits/valist.h, tagged pin-1a56890b; regex.h includes bits/ssize-t.h, tagged pin-67e26808; the locale of an empty environment is C.UTF-8 and only C and POSIX are single-byte, tagged pin-b0b0708c; constants with musl's types, msghdr and cmsghdr with musl's members, the names of the freeze batch (#1072), __fpclassify in openlibm, wait4 and recvmmsg declared, musl's PRI and SCN strings, __assert_fail order, tagged pin-b7a8badf.
+COMMIT = "b7a8badf920aafbefdd2987b221b665f085fd91d"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"

@@ -49,7 +49,7 @@ use crate::{
 };
 
 /// The checks of `net-dns`, in the order the program runs them.
-pub const CHECKS: [&str; 28] = [
+pub const CHECKS: [&str; 29] = [
     "answer",
     "id",
     "source",
@@ -78,6 +78,7 @@ pub const CHECKS: [&str; 28] = [
     "tcp-id",
     "tcp-cut",
     "tcp-stall",
+    "tcp-empty",
 ];
 
 /// The whole run may take this long (the ci group allows 120 s).

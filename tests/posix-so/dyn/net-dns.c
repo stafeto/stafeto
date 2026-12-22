@@ -140,7 +140,7 @@ enum {
 	S_SERVFAIL = 'f', S_NXDOMAIN = 'n', S_NODATA = 'd', S_SILENT = 't', S_LOOP = 'l',
 	S_EIGHT = '8', S_SIXTEEN = 'x', S_CHAIN = 'c', S_TRUNC = 'u',
 	S_MIX = 'm', S_COUNT = 'v', S_ALIASES = 'h',
-	S_EARLY = 'e', S_SHORT = 'b', S_TCP_ID = 'j', S_STALL = 'z', S_CUT = 'k',
+	S_EARLY = 'e', S_SHORT = 'b', S_TCP_ID = 'j', S_STALL = 'z', S_CUT = 'k', S_EMPTY = 'w',
 };
 
 static const uint8_t RIGHT[4] = { 10, 1, 2, 3 };
@@ -434,6 +434,14 @@ static void responder(int rd, int wr, int s53, int s5353)
 				count++;
 			}
 			break;
+		case S_EMPTY:
+			/* TC set and no record at all (a server that limits the rate of its
+			 * answers), and the TCP answer is cut short. */
+			n = build_many(r, q, qend, id, 8, 0, 1, 0);
+			put(s53, r, n, &from);
+			tcp_answer(listener, S_SHORT, q, qend, 8);
+			count++;
+			break;
 		case S_LOOP:
 			n = build(r, q, qend, id, 0, 1, RIGHT, 0, 1);
 			put(s53, r, n, &from);
@@ -575,6 +583,15 @@ static void c_tcp_early(void) { want_run(S_EARLY, 2); REQUIRE(queries() == 2); }
 static void c_tcp_short(void) { want_run(S_SHORT, 2); REQUIRE(queries() == 2); }
 static void c_tcp_id(void) { want_run(S_TCP_ID, 2); REQUIRE(queries() == 2); }
 static void c_tcp_cut(void) { want_run(S_CUT, 8); REQUIRE(queries() == 2); }
+/* An empty truncated answer and no TCP answer: the server failed, the lookup is
+ * EAI_AGAIN as in musl (it was EAI_NONAME). */
+static void c_tcp_empty(void)
+{
+	uint8_t a[4]; long ms;
+	scenario(S_EMPTY);
+	REQUIRE(ask("t.test", a, &ms) == EAI_AGAIN);
+}
+
 static void c_tcp_stall(void)
 {
 	long start = now_ms();
@@ -824,6 +841,7 @@ static const struct {
 	{ "tcp-id", c_tcp_id },
 	{ "tcp-cut", c_tcp_cut },
 	{ "tcp-stall", c_tcp_stall },
+	{ "tcp-empty", c_tcp_empty },
 };
 
 static int checks(void)

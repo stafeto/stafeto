@@ -42,6 +42,8 @@ pub struct Found {
     pub conflicts: Vec<String>,
     /// Headers that fail to compile on their own in relibc though they do in musl.
     pub alone: Vec<String>,
+    /// The functions the headers of relibc declare.
+    pub declared: BTreeSet<String>,
 }
 
 /// The lines of `tools/musl-abi-check.py`.
@@ -61,6 +63,9 @@ pub fn parse_output(text: &str) -> Result<Found, String> {
             }
             ["conflict", tree, header] => found.conflicts.push(format!("{tree}: {header}")),
             ["alone", header] => found.alone.push(header.into()),
+            ["declared", name] => {
+                found.declared.insert(name.into());
+            }
             _ => return Err(format!("musl-abi: the script printed {line:?}")),
         }
     }
@@ -68,30 +73,6 @@ pub fn parse_output(text: &str) -> Result<Found, String> {
         return Err("musl-abi: the script found no rows".into());
     }
     Ok(found)
-}
-
-/// `*` in `pattern` matches any run of characters.
-pub fn glob(pattern: &str, text: &str) -> bool {
-    let parts: Vec<&str> = pattern.split('*').collect();
-    if parts.len() == 1 {
-        return pattern == text;
-    }
-    let mut rest = text;
-    for (i, part) in parts.iter().enumerate() {
-        if i == 0 {
-            let Some(r) = rest.strip_prefix(part) else {
-                return false;
-            };
-            rest = r;
-        } else if i == parts.len() - 1 {
-            return rest.ends_with(part);
-        } else if let Some(at) = rest.find(part) {
-            rest = &rest[at + part.len()..];
-        } else {
-            return false;
-        }
-    }
-    true
 }
 
 /// An allowed difference: `label | relibc | musl | reason`.
@@ -136,7 +117,7 @@ pub fn judge(diffs: &[Diff], allow: &[Allowed]) -> Vec<String> {
     let mut failures = Vec::new();
     let mut used = vec![false; allow.len()];
     for d in diffs {
-        let Some(i) = allow.iter().position(|a| glob(&a.label, &d.label)) else {
+        let Some(i) = allow.iter().position(|a| a.label == d.label) else {
             failures.push(format!(
                 "{} (relibc {}, musl {})",
                 d.label, d.relibc, d.musl
@@ -144,7 +125,7 @@ pub fn judge(diffs: &[Diff], allow: &[Allowed]) -> Vec<String> {
             continue;
         };
         let a = &allow[i];
-        if (a.relibc != "*" && a.relibc != d.relibc) || (a.musl != "*" && a.musl != d.musl) {
+        if a.relibc != d.relibc || a.musl != d.musl {
             failures.push(format!(
                 "{} changed: relibc {}, musl {}; the list reviewed relibc {}, musl {}",
                 d.label, d.relibc, d.musl, a.relibc, a.musl
@@ -275,10 +256,52 @@ pub fn check(tree: &Path, relibc_include: &[PathBuf], bless: bool) -> Result<(),
             list_path.display()
         );
     }
+    // A function a header declares and libc.so does not export fails at the link of a program.
+    let libc = crate::target_dir().join("libc-so/libc.so");
+    let mut unexported: Vec<String> = Vec::new();
+    if libc.exists() {
+        let nm = crate::stdout_of(
+            Command::new(crate::llvm_tool("llvm-nm")?)
+                .args(["-D", "--defined-only"])
+                .arg(&libc),
+        )?;
+        let exported: BTreeSet<&str> = nm
+            .lines()
+            .filter_map(|l| l.split_whitespace().last())
+            .collect();
+        unexported = found
+            .declared
+            .iter()
+            .filter(|n| !exported.contains(n.as_str()))
+            .cloned()
+            .collect();
+    }
+    let unexported_path = tree.join("tools/musl-abi-unexported.txt");
+    if bless && libc.exists() {
+        let mut text = String::from(
+            "# Functions that relibc's headers declare and libc.so does not export, written by\n\
+             # `cargo xtask abi --musl --bless`; a function that joins them fails the check.\n",
+        );
+        for n in &unexported {
+            text.push_str(n);
+            text.push('\n');
+        }
+        std::fs::write(&unexported_path, text)
+            .map_err(|e| format!("{}: {e}", unexported_path.display()))?;
+    }
+    let known_unexported =
+        parse_list(&std::fs::read_to_string(&unexported_path).unwrap_or_default());
     let listed = parse_list(&read("musl-abi-missing.txt").unwrap_or_default());
     let mut failures = judge(&found.diffs, &allow);
     for h in &found.alone {
         failures.push(format!("<{h}> does not compile on its own in relibc"));
+    }
+    for name in &unexported {
+        if !known_unexported.contains(name) {
+            failures.push(format!(
+                "{name} is declared in a header and libc.so does not export it"
+            ));
+        }
     }
     for name in lost(&found.missing, &listed) {
         failures.push(format!(
@@ -323,17 +346,6 @@ mod tests {
         assert!(parse_output("").is_err());
     }
 
-    #[test]
-    fn a_star_matches_a_run() {
-        assert!(glob("PRI*", "PRIx16 size"));
-        assert!(glob("PRI* size", "PRIx16 size"));
-        assert!(!glob("PRI* size", "PRIx16 signed"));
-        assert!(glob("a*b*c", "aXbYc"));
-        assert!(!glob("a*b*c", "aXcYb"));
-        assert!(glob("exact", "exact"));
-        assert!(!glob("exact", "exacts"));
-    }
-
     fn diff(label: &str, relibc: &str, musl: &str) -> Diff {
         Diff {
             label: label.into(),
@@ -352,14 +364,9 @@ mod tests {
         assert_eq!(judge(&moved, &allow).len(), 1);
         let stale = parse_allow("O_RDONLY | 1 | 0 | gone\n").unwrap();
         assert_eq!(judge(&[], &stale).len(), 1);
+        // No wildcard: a label and both values are exact.
         let star = parse_allow("PRI* size | * | * | strings\n").unwrap();
-        assert!(
-            judge(
-                &[diff("PRIx8 size", "3", "2"), diff("PRId8 size", "3", "2")],
-                &star
-            )
-            .is_empty()
-        );
+        assert_eq!(judge(&[diff("PRIx8 size", "3", "2")], &star).len(), 2);
         assert!(parse_allow("a | 1 | 2\n").is_err());
         assert!(parse_allow("a | 1 | 2 | \n").is_err());
         assert!(parse_allow("a | 1 | 2 | why\na | 1 | 2 | again\n").is_err());
@@ -395,5 +402,149 @@ mod tests {
         std::fs::write(dir.join("bits/b.h"), "c").unwrap();
         assert_ne!(first, tree_digest(&dir).unwrap());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The copy of musl's headers with `from` replaced by `to` in `file`; what the script says
+    /// when it compares the copy with the original.
+    fn mutated(file: &str, from: &str, to: &str) -> Option<String> {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let original = root.join("third-party/musl-headers/include");
+        let clang = [
+            "/opt/homebrew/opt/llvm/bin/clang",
+            "/usr/bin/clang",
+            "/usr/bin/clang-18",
+        ]
+        .iter()
+        .any(|c| Path::new(c).exists());
+        if !clang {
+            return None;
+        }
+        static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let work = std::env::temp_dir().join(format!(
+            "musl-abi-mutation-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        ));
+        let _ = std::fs::remove_dir_all(&work);
+        let copy = work.join("include");
+        fn copy_tree(from: &Path, to: &Path) {
+            std::fs::create_dir_all(to).unwrap();
+            for e in std::fs::read_dir(from).unwrap() {
+                let e = e.unwrap();
+                let target = to.join(e.file_name());
+                if e.path().is_dir() {
+                    copy_tree(&e.path(), &target);
+                } else {
+                    std::fs::copy(e.path(), target).unwrap();
+                }
+            }
+        }
+        copy_tree(&original, &copy);
+        let path = copy.join(file);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains(from), "{file} has no {from:?}");
+        std::fs::write(&path, text.replacen(from, to, 1)).unwrap();
+        let out = Command::new("python3")
+            .arg(root.join("tools/musl-abi-check.py"))
+            .arg(&copy)
+            .arg(&original)
+            .arg(work.join("rows"))
+            .output()
+            .unwrap();
+        let _ = std::fs::remove_dir_all(&work);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    fn red(file: &str, from: &str, to: &str, label: &str) {
+        let Some(out) = mutated(file, from, to) else {
+            return;
+        };
+        let mark = format!("diff\t{label}\t");
+        assert!(
+            out.lines().any(|l| l.starts_with(&mark)),
+            "a changed {file} ({from:?} to {to:?}) gives no difference {label:?}:\n{out}"
+        );
+    }
+
+    #[test]
+    fn a_header_equal_to_musls_has_no_difference() {
+        if let Some(out) = mutated("stdio.h", "#include <features.h>", "#include <features.h>") {
+            assert!(!out.lines().any(|l| l.starts_with("diff\t")), "{out}");
+        }
+    }
+
+    #[test]
+    fn swapped_members_of_a_tagless_structure_are_red() {
+        red(
+            "glob.h",
+            "\tsize_t gl_pathc;\n\tchar **gl_pathv;",
+            "\tchar **gl_pathv;\n\tsize_t gl_pathc;",
+            "glob_t.gl_pathc off",
+        );
+    }
+
+    #[test]
+    fn swapped_members_of_siginfo_t_are_red() {
+        red(
+            "signal.h",
+            "int si_signo, si_errno, si_code;",
+            "int si_signo, si_code, si_errno;",
+            "siginfo_t.si_errno off",
+        );
+    }
+
+    #[test]
+    fn a_changed_pri_string_is_red() {
+        red(
+            "inttypes.h",
+            "#define PRIdFAST16 \"d\"",
+            "#define PRIdFAST16 \"ld\"",
+            "PRIdFAST16 expansion",
+        );
+    }
+
+    #[test]
+    fn a_changed_function_like_macro_is_red() {
+        red(
+            "sys/wait.h",
+            "#define WEXITSTATUS(s) (((s) & 0xff00) >> 8)",
+            "#define WEXITSTATUS(s) (((s) & 0x7f00) >> 8)",
+            "WEXITSTATUS(0xff00)",
+        );
+    }
+
+    #[test]
+    fn a_changed_initialiser_is_red() {
+        red(
+            "pthread.h",
+            "#define PTHREAD_MUTEX_INITIALIZER {{{0}}}",
+            "#define PTHREAD_MUTEX_INITIALIZER {{{1}}}",
+            "PTHREAD_MUTEX_INITIALIZER bytes",
+        );
+    }
+
+    #[test]
+    fn a_changed_variable_type_is_red() {
+        red(
+            "netinet/in.h",
+            "extern const struct in6_addr in6addr_any, in6addr_loopback;",
+            "extern struct in6_addr in6addr_any, in6addr_loopback;",
+            "var in6addr_any",
+        );
+    }
+
+    #[test]
+    fn a_changed_prototype_is_red() {
+        red(
+            "sys/socket.h",
+            "int listen (int, int);",
+            "int listen (int, unsigned);",
+            "fn listen",
+        );
     }
 }
