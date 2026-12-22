@@ -942,23 +942,21 @@ impl PipeService {
         }
         // A count of PAGE+1 selects partial progress. The ring holds at most
         // PAGE bytes, so the extra byte can never enter it.
-        let mut copy = [0u8; PAGE + 1];
-        for (i, word) in copy[..n.min(PAGE).next_multiple_of(8)]
-            .as_chunks_mut::<8>()
-            .0
-            .iter_mut()
-            .enumerate()
-        {
+        // Keep word alignment: strict-alignment builds split a store to
+        // a byte array into eight stores, exceeding the service budget.
+        let mut copy = [0u64; PAGE / 8 + 1];
+        for (i, word) in copy[..n.min(PAGE).div_ceil(8)].iter_mut().enumerate() {
             // SAFETY: the mapped page is aligned and readable throughout this
             // turn. Atomic loads tolerate a caller retaining a writable alias.
-            let v = unsafe { &*((AT + i * 8) as *const AtomicU64) }.load(Ordering::Relaxed);
-            word.copy_from_slice(&v.to_ne_bytes());
+            *word = unsafe { &*((AT + i * 8) as *const AtomicU64) }.load(Ordering::Relaxed);
         }
         // SAFETY: no reference to the page survives the copy.
         if let Err(e) = unsafe { sys::mem_unmap(&self.process, AT, PAGE as u64) } {
             return Answer::Status(Status::Kernel(e));
         }
-        self.put_write(s, r, endpoint, write.key, notify, &copy[..n])
+        // SAFETY: the local words are initialized and cover n bytes.
+        let bytes = unsafe { core::slice::from_raw_parts(copy.as_ptr().cast::<u8>(), n) };
+        self.put_write(s, r, endpoint, write.key, notify, bytes)
     }
 
     /// WRITE_START (`take` false) or WRITE_TAKE.
