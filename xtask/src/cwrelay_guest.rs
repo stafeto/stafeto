@@ -702,14 +702,21 @@ fn boot_stream(events: &[String], console: &[String]) -> Result<(), String> {
 }
 
 /// Waits for line `what` among the events and returns the check of the stream.
-fn stream_after(fake: &Fake, run: &qemu::Run, what: &str, within: Duration) -> Result<(), String> {
+fn stream_after(
+    fake: &Fake,
+    run: &mut qemu::Run,
+    what: &str,
+    within: Duration,
+) -> Result<(), String> {
     let until = Instant::now() + within;
+    // The console is read as it is waited on: the lines are pumped in by `expect_line`.
     while !fake.events().iter().any(|e| e.trim() == what) {
         if Instant::now() > until {
             return Err(format!("{what:?} did not arrive"));
         }
-        std::thread::sleep(Duration::from_millis(500));
+        let _ = run.expect_line("a new line", |_| false, Duration::from_millis(500));
     }
+    let _ = run.expect_line("a new line", |_| false, Duration::from_secs(2));
     boot_stream(&fake.events(), run.lines())
 }
 
@@ -731,7 +738,7 @@ fn ring_break(
         run.expect_seen("cwrelay: console lost ", STEP_WITHIN)?;
         match stream_after(
             &fake,
-            &run,
+            &mut run,
             "cwrelay: on, logs yes, metrics every 10 s, spans yes",
             STEP_WITHIN,
         ) {
@@ -782,7 +789,7 @@ fn slow_start(
         )?;
         let checked = stream_after(
             &fake,
-            &run,
+            &mut run,
             "relay-probe: fill 500",
             Duration::from_secs(240),
         );
