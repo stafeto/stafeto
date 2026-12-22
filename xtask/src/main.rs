@@ -15833,6 +15833,9 @@ fn measured_tests(
             TEST_TIMEOUT
         };
         let o = run_until(cmd, limit, None, &a.elf)?;
+        for line in o.lines.iter().filter(|line| line.contains("full info ")) {
+            println!("{line}");
+        }
         let r = qemu::parse_report(&o.lines);
         qemu::counted_verdict(&o, &r, None)?;
         qemu::expect_line(&o, &format!("psci       {}", m.psci()))?;

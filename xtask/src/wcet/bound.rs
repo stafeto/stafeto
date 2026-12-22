@@ -3119,6 +3119,7 @@ mod tests {
                 }
                 "CHUNK" => kcore::handles::CHUNK as u64,
                 "MAX_MAPPINGS" => u64::from(abi::MAX_MAPPINGS),
+                "MAX_THREADS" => u64::from(abi::MAX_THREADS),
                 "MAX_CPUS" => cpus,
                 "MAX_CPUS and RECLAIM_BATCH" => {
                     assert_eq!(cpus, kernel("qsbr", "RECLAIM_BATCH"));

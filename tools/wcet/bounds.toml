@@ -329,17 +329,17 @@ why = "one SGI for each CPU that has a command to take: at most kcore::bootinfo:
 function = "kernel::syscall::info::object_info"
 key = "980d24f153927ab71a43652002d8716b"
 review = "core/src/ptr/mod.rs:1101 kcore/src/sched.rs:454 kcore/src/sched.rs:480 kernel/src/process/mod.rs:816 kernel/src/sched.rs:879 kernel/src/process/mod.rs:806 kernel/src/syscall/info.rs:142 kernel/src/syscall/info.rs:78 | add:0x390;cmp:0x0;cmp:0x1;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:16;init:add:5"
-basis = "reason"
-bound = 64
-why = "object_info reads records of fixed size: the loops copy at most 12 words of a result or walk the 64 levels; the queues keep their counts, so no loop walks a queue (docs/non-preemptible-paths.md)"
+basis = "MAX_THREADS"
+bound = 128
+why = "PROCESS_TIME sums the ticks of each thread of the process under OBJ (process::cpu_time)."
 
 [[loop]]
 function = "kernel::syscall::info::object_info"
 key = "e212416923bffb99be0d97c3a3006bc6"
 review = "core/src/option.rs:743 core/src/option.rs:1435 core/src/option.rs:2348 core/src/iter/adapters/flatten.rs:809 core/src/slice/iter/macros.rs:279 core/src/iter/adapters/fuse.rs:98 core/src/iter/adapters/flatten.rs:888 core/src/iter/adapters/flatten.rs:250 core/src/iter/adapters/map.rs:128 core/src/iter/traits/accum.rs:52 core/src/iter/traits/iterator.rs:3674 core/src/iter/adapters/filter.rs:142 kernel/src/process/maps.rs:732 core/src/option.rs:1228 kernel/src/process/maps.rs:731 kernel/src/syscall/info.rs:329 kernel/src/syscall/info.rs:90 | add:0x20;cmp:0x2;cmp:0x2;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:0x9;guard:cmp:16;guard:tbnz:0xb;guard:tbz:0x37;subs:0x1"
-basis = "reason"
-bound = 64
-why = "object_info reads records of fixed size: the loops copy at most 12 words of a result or walk the 64 levels; the queues keep their counts, so no loop walks a queue (docs/non-preemptible-paths.md)"
+basis = "MAX_MAPPINGS"
+bound = 128
+why = "INFO_LOG with LOG_PEEK_SEEN counts device windows across every mapping of the caller."
 
 [[loop]]
 function = "kernel::syscall::info::object_info"
