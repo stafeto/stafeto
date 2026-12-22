@@ -130,6 +130,7 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     // One service and its protocol, library and tests.
     ("services/netd/", NET),
     ("services/wgd/", NET),
+    ("lib/vpn-userdata/", NET),
     ("lib/wg/", NET),
     ("proto/net/", NET),
     ("lib/virtio-net/", NET),

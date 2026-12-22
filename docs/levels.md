@@ -32,6 +32,7 @@ The columns:
 | `pipe-registrar` | 31 | 31 | - | - | - | - | - | held at the ceiling by the kernel | services/pipe/src/main.rs |
 | `clock` | 48 | 48 | - | - | - | - | - | fixed | services/init/src/table/ramfs.rs |
 | `power` | 45 | 45 | - | - | - | - | - | fixed | services/init/src/table/aws.rs |
+| `power-poll` | 20 | 45 | 45 | - | - | - | - | raised to the other level by its service while overdue | services/wdog/src/main.rs |
 | `blk` | 39 | 39 | - | - | - | - | - | fixed | services/init/src/table/pkg.rs |
 | `nvme` | 39 | 39 | - | 100 | 10000 | 32 | 0 | fixed | services/init/src/table/pkg.rs |
 | `rng` | 49 | 49 | - | - | - | - | - | fixed | services/init/src/table/entropy.rs |
@@ -55,7 +56,7 @@ The columns:
 | `cwrelay` | 1 | 2 | - | 20000 | 1000000 | 1 | 0 | fixed | services/init/src/table/aws.rs |
 | `wgd-main` | 33 | 44 | - | - | - | - | - | fixed | services/init/src/table/net.rs |
 | `wgd-data` | 44 | 44 | - | 300 | 1000 | 1 | 1 | fixed | services/init/src/table/net.rs |
-| `wgd-shake` | 36 | 44 | - | 1000 | 10000 | 1 | 1 | fixed | services/init/src/table/net.rs |
+| `wgd-shake` | 36 | 44 | - | 2000 | 10000 | 1 | 1 | fixed | services/init/src/table/net.rs |
 | `pkgd` | 32 | 32 | - | - | - | - | - | fixed | services/init/src/table/pkg.rs |
 | `pkgd-worker` | 30 | 30 | - | - | - | - | - | fixed | services/pkgd/src/worker.rs |
 | `input` | 34 | 34 | - | - | - | - | - | fixed | services/init/src/table/input.rs |
@@ -66,6 +67,13 @@ The columns:
 | `posix-program` | 1 | 31 | - | - | - | - | - | set by the program within its ceiling | services/init/src/table.rs |
 
 The levels of the programs are 1 to 31 (the shell stands at 30). The `free` level of a record is the highest level its threads without a budget work at. A record with no budgets has `free` 0, which means no cut: all its threads work at its own level, so `clock` (48), `entropy` (48), the process service (52), `pkgd` (32) and `netd` (48 for the stack and its first thread, 58 for the switch) stand there with every thread they make. A record that has budgets has `free` 31 (`uart`, `ramfs`, `pipe`, `tty`, `nvme`, `datafs` and `layerd`), so only its threads with no budget (the one that maps layers, the registrars, the worker and hasher while no budget is bound) stand at 31 or below, the programs' ceiling. The registrar threads take their levels from the base level of their service when they are created, and the table records the levels that result in the images of this tree. The switch of the network service takes its level from this table (`levels::NETD_SWITCH`) in every place of the service.
+
+The budget of `wgd-shake` is sized for a core that runs at least three instructions in a
+nanosecond (`SPEEDUP` in `services/wgd/src/admit.rs`; Neoverse N1 is estimated at 2.5 to 3.5
+and has not been measured). The admission of handshake work refills its credit at the share of
+the CPU that the budget grants and holds one whole handshake. On a slower core the work needs
+more than the budget: the thread runs at level 1 until the budget is replenished and the work
+waits for it. The measurement of the speed on the hardware replaces the estimate.
 
 ## Conditional response times
 
@@ -121,7 +129,7 @@ Maximum conditional response across image sets, B = 390560 ns.
 | `tty` | 0 | 1415560 | - | - | no deadline | 0 | - | - |
 | `uart` | 0 | 1340560 | - | - | no deadline | 0 | - | - |
 | `wgd-data` | 1 | 1090560 | - | - | no deadline | 0 | - | - |
-| `wgd-shake` | 1 | 3890560 | - | - | no deadline | 0 | - | - |
+| `wgd-shake` | 1 | 5890560 | - | - | no deadline | 0 | - | - |
 <!-- rta:end -->
 
 ### Bursts and the full replenishment queue

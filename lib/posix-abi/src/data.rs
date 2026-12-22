@@ -50,7 +50,7 @@
 //!   lapsed (the call stopped between parts for more than a second while others wait) ends the call
 //!   short, with the bytes of the parts before it. `rename` takes two
 //!   names of the volume (EXDEV across the mount), `link` of a file is EMLINK (a name of the volume
-//!   has one), `symlink`, `mkfifo` and `mknod` are EPERM, `unlink` of a directory is EISDIR, and
+//!   has one), `symlink`, `mkfifo`, `mknod` and `unlink` of a directory are EPERM, and
 //!   record locks are ENOLCK. A program is never run from the volume (EACCES).
 //! * Limits. At most 32 descriptions a session holds (EMFILE), a clone refused for its tree's clones
 //!   or the table (EAGAIN), at most 2,048 metadata pairs a volume and 1,024 directories (ENOSPC for
@@ -110,6 +110,11 @@ impl Vol {
         &self.bytes[..self.len]
     }
 
+    // Keep the directory requirement in the same request as the mutation.
+    fn change_path(&self) -> &[u8] {
+        &self.bytes[..self.len + usize::from(self.trailing_slash)]
+    }
+
     fn from(volume: &[u8], trailing_slash: bool) -> Option<Vol> {
         let mut out = Vol {
             bytes: [0; crate::names::MAX_PATH + 1],
@@ -117,6 +122,7 @@ impl Vol {
             trailing_slash,
         };
         out.bytes.get_mut(..volume.len())?.copy_from_slice(volume);
+        *out.bytes.get_mut(volume.len())? = b'/';
         (volume.len() <= p::MAX_PATH).then_some(out)
     }
 }
@@ -1920,18 +1926,20 @@ pub fn mkdir(vol: &Vol, mode: u32, umask: u32) -> Result<(), i32> {
     ask(|w| p::mkdir(vol.bytes(), mode, w)).map(drop)
 }
 
-/// unlink and rmdir (`directory`): a directory under unlink is EISDIR, as the RAM file service
-/// and Linux have it (XSH allows EPERM).
+/// POSIX unlink reports EPERM for a directory. The volume uses IS_DIRECTORY internally.
 pub fn unlink(vol: &Vol, directory: bool) -> Result<(), i32> {
     if is_root(vol) {
-        return Err(if directory { EBUSY } else { EISDIR });
+        return Err(if directory { EBUSY } else { EPERM });
     }
     let method = if directory {
         p::Method::Rmdir
     } else {
         p::Method::Unlink
     };
-    ask(|w| p::path_call(method, vol.bytes(), w)).map(drop)
+    match ask(|w| p::path_call(method, vol.change_path(), w)) {
+        Err(EISDIR) if !directory => Err(EPERM),
+        answer => answer.map(drop),
+    }
 }
 
 /// rename inside the volume.
@@ -1939,7 +1947,7 @@ pub fn rename(from: &Vol, to: &Vol) -> Result<(), i32> {
     if is_root(from) || is_root(to) {
         return Err(EBUSY);
     }
-    ask(|w| p::rename(from.bytes(), to.bytes(), w)).map(drop)
+    ask(|w| p::rename(from.change_path(), to.change_path(), w)).map(drop)
 }
 
 /// What a `rename` or `link` of two paths needs: the routes of both (None for a path elsewhere).

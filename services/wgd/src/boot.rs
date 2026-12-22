@@ -4,84 +4,74 @@
 //! Public boot data. Build the private WGD1 representation only inside wgd.
 
 use super::{Ip, Key, MAX, Tunnel, Zeroizing};
-use core::net::Ipv4Addr;
 
 const HEADER: usize = 43;
 const ROW: usize = 68;
 const SIZE: usize = HEADER + MAX * ROW;
 
 pub fn public_text(key: &Key) -> impl core::fmt::Display {
-    struct Public([u8; 44]);
+    struct Public([u8; vpn_userdata::KEY_TEXT]);
     impl core::fmt::Display for Public {
         fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
             f.write_str(core::str::from_utf8(&self.0).map_err(|_| core::fmt::Error)?)
         }
     }
-    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = [b'='; 44];
-    for (i, part) in key.chunks(3).enumerate() {
-        let mut word = [0; 4];
-        word[1..1 + part.len()].copy_from_slice(part);
-        let word = u32::from_be_bytes(word);
-        for j in 0..=part.len() {
-            out[i * 4 + j] = ABC[((word >> (18 - 6 * j)) & 63) as usize];
+    Public(vpn_userdata::key_text(key))
+}
+
+/// The private WGD1 file of the user data `data` (`vpn_userdata`). The network the peers cannot
+/// reach is the `vpc` line when there is one and the network of the lease (`own` with `prefix`)
+/// otherwise. `Err` holds the error of the user data, which the caller prints.
+fn parse(
+    data: &[u8],
+    own: Ip,
+    prefix: u8,
+    out: &mut [u8; SIZE],
+) -> Result<usize, vpn_userdata::Error> {
+    let read = vpn_userdata::parse(data)?;
+    let (base, bits) = match read.vpc {
+        Some(v) => (v.base, v.prefix),
+        None => {
+            let mask = u32::MAX.checked_shl(32 - u32::from(prefix)).unwrap_or(0);
+            ((u32::from_be_bytes(own) & mask).to_be_bytes(), prefix)
         }
-    }
-    Public(out)
-}
-
-fn ip(s: &str) -> Option<Ip> {
-    Some(s.parse::<Ipv4Addr>().ok()?.octets())
-}
-
-fn parse(data: &[u8], out: &mut [u8; SIZE]) -> Option<usize> {
-    if data.len() > 16 * 1024 || !data.is_ascii() {
-        return None;
-    }
-    let text = core::str::from_utf8(data).ok()?;
-    let mut lines = text.lines();
-    let header = lines.next()?.strip_prefix("VPC ")?;
-    let (base, bits) = header.split_once('/')?;
-    if bits.len() > 2 || bits.starts_with('0') || !bits.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
+    };
     out[..4].copy_from_slice(b"WGD1");
-    out[36..40].copy_from_slice(&ip(base)?);
-    out[40] = bits.parse().ok()?;
+    out[36..40].copy_from_slice(&base);
+    out[40] = bits;
     out[41..43].copy_from_slice(&1420u16.to_be_bytes());
     let mut end = HEADER;
-    for line in lines {
-        if line.len() > 85 {
-            return None;
-        }
-        let (key, addr) = line.strip_prefix("Peer ")?.split_once(' ')?;
-        if key.len() != 64 || !key.bytes().all(|b| matches!(b,b'0'..=b'9'|b'a'..=b'f')) {
-            return None;
-        }
-        let row = out.get_mut(end..end + ROW)?;
-        for (i, byte) in row[..32].iter_mut().enumerate() {
-            *byte = u8::from_str_radix(&key[i * 2..i * 2 + 2], 16).ok()?;
-        }
-        row[32..36].copy_from_slice(&ip(addr)?);
+    for peer in read.peers() {
+        let row = &mut out[end..end + ROW];
+        row[..32].copy_from_slice(&peer.key);
+        row[32..36].copy_from_slice(&peer.address);
         end += ROW;
     }
-    (end > HEADER).then_some(end)
+    Ok(end)
 }
 
 impl Tunnel {
-    /// `private` and `seed` must come from separate seeded draws.
+    /// `private` and `seed` must come from separate seeded draws. `data` is the user data
+    /// (`vpn_userdata`) and `prefix` the length of the prefix of the lease of `own`. `None` for
+    /// data that is wrong; `user_data_error` gives the reason in words.
     pub fn from_boot(
         data: &[u8],
         private: &Zeroizing<Key>,
         seed: Key,
         own: Ip,
+        prefix: u8,
         mac: [u8; 6],
         first: u16,
     ) -> Option<Self> {
         let mut file = Zeroizing::new([0; SIZE]);
-        let end = parse(data, &mut file)?;
+        let end = parse(data, own, prefix, &mut file).ok()?;
         file[4..36].copy_from_slice(private.as_ref());
         Self::new(&file[..end], seed, own, mac, first)
+    }
+
+    /// The error of the user data `data`, if there is one. Its text holds no key and no address.
+    pub fn user_data_error(data: &[u8]) -> Option<vpn_userdata::Error> {
+        vpn_userdata::parse(data).err()
     }
 
     pub fn public_key(&self) -> Key {
@@ -101,10 +91,15 @@ mod tests {
             &Zeroizing::new([secret; 32]),
             [7; 32],
             [10, 0, 2, 15],
+            24,
             [2; 6],
             64512,
         )
         .map(|t| t.public_key())
+    }
+
+    fn peer(n: u8, address: u8) -> String {
+        format!("peer {} 192.0.2.{address}\n", public_text(&[n; 32]))
     }
 
     #[test]
@@ -113,13 +108,13 @@ mod tests {
             format!("{}", public_text(&[255; 32])),
             "//////////////////////////////////////////8="
         );
-        let mut config = String::from("VPC 10.0.0.0/16\n");
+        let mut config = String::new();
         assert!(boot(config.as_bytes(), 2).is_none());
-        for n in 1..=9 {
-            config.push_str(&format!("Peer {n:064x} 192.0.2.{n}\n"));
-            assert_eq!(boot(config.as_bytes(), 2).is_some(), n <= MAX);
+        for n in 1..=9u8 {
+            config.push_str(&peer(n, n));
+            assert_eq!(boot(config.as_bytes(), 2).is_some(), usize::from(n) <= MAX);
         }
-        let good = format!("VPC 10.0.0.0/16\nPeer {:064x} 192.0.2.1\n", 1234);
+        let good = peer(7, 1);
         let first = boot(good.as_bytes(), 2).unwrap();
         assert_ne!(first, boot(good.as_bytes(), 3).unwrap());
         assert!(boot(good.as_bytes(), 0).is_none());
@@ -127,17 +122,23 @@ mod tests {
             "PrivateKey = forbidden",
             "PresharedKey = forbidden",
             "Unknown x",
-            "Peer short 192.0.2.2",
-            "VPC 10.0.0.0/16",
+            "peer short 192.0.2.2",
             "\0",
-            "",
         ] {
             assert!(boot(format!("{good}{bad}\n").as_bytes(), 2).is_none());
         }
-        for bad in ["+1", "33", "01", "0"] {
-            assert!(boot(good.replace("/16", &format!("/{bad}")).as_bytes(), 2).is_none());
-        }
         assert!(boot(&[b'a'; 16385], 2).is_none());
         assert!(boot(&[0xff; 64], 2).is_none());
+    }
+
+    #[test]
+    fn the_network_is_the_lease_or_the_vpc_line() {
+        // Without a vpc line the network of the lease (10.0.2.0/24) is the one the peers cannot reach.
+        let inside = format!("peer {} 10.0.2.9\n", public_text(&[7; 32]));
+        assert!(boot(inside.as_bytes(), 2).is_some());
+        let vpc = format!("vpc 192.0.2.0/24\n{}", peer(7, 1));
+        assert!(boot(vpc.as_bytes(), 2).is_none());
+        let wrong = format!("vpc 10.0.0.0/16\n{}", peer(7, 1));
+        assert!(boot(wrong.as_bytes(), 2).is_some());
     }
 }

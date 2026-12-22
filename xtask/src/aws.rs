@@ -143,7 +143,7 @@ const TERMINATE_TARGET: &str = "arn:aws:scheduler:::aws-sdk:ec2:terminateInstanc
 
 const USAGE: &str = "usage: xtask aws check
        xtask aws release VERSION --session S [--from DIR | --github] [--dry-run] [--public]
-       xtask aws image [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost [--no-jumbo] [--llq [--zc [--zc-pad]] [--txsum]]] [--profile | --trace] [--ack-reads] [--fast-flush N] [--fast-round-us T] [--fast-stats] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
+       xtask aws image [--tpm-probe] [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost [--no-jumbo] [--llq [--zc [--zc-pad]] [--txsum]]] [--profile | --trace] [--ack-reads] [--fast-flush N] [--fast-round-us T] [--fast-stats] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
        xtask aws boot --ami AMI [--type T] [--end TEXT] [--timeout SECONDS] [--serial SECONDS] [--stop] [--try [--lifetime-hours N]] [--no-data-volume | --data-volume-size GIB] [--blank-volume GIB] [--session S]
        xtask aws outbound-check --ami AMI [--session S]
        xtask aws dump [--session S] [--all]
@@ -2417,6 +2417,18 @@ fn direct_snapshot(s: &Session, disk: &Path, what: &str) -> Result<String, Strin
 
 /// Registers the image: the disk's snapshot as the root, and the data image's as /dev/sdf.
 fn register(s: &Session, snap: &str, data: &str, name: &str) -> Result<String, String> {
+    register_image(s, snap, data, name, false)
+}
+
+/// `register`, with NitroTPM when `tpm` (`--tpm-support v2.0`, which EC2 takes at registration
+/// only): the image of the TPM probe (`image --tpm-probe`).
+fn register_image(
+    s: &Session,
+    snap: &str,
+    data: &str,
+    name: &str,
+    tpm: bool,
+) -> Result<String, String> {
     let mut args: Vec<String> = [
         "ec2",
         "register-image",
@@ -2444,6 +2456,9 @@ fn register(s: &Session, snap: &str, data: &str, name: &str) -> Result<String, S
         // The data volume: made from the snapshot of the data image, and gone with the instance.
         data_volume_mapping(data),
     ]);
+    if tpm {
+        args.extend(["--tpm-support", "v2.0"].map(String::from));
+    }
     args.extend(s.tag_spec(&["image"]));
     args.extend(["--query", "ImageId"].map(String::from));
     s.note("intent", Kind::Image, name)?;
@@ -2656,6 +2671,20 @@ fn image(args: &[String]) -> Result<(), String> {
     if dump {
         features.push("dump");
     }
+    // The loader of the TPM probe (`boot/efi-loader`, feature `tpm-probe`) and an image
+    // registered with NitroTPM: private, never published.
+    let tpm_probe = args.iter().any(|a| a == "--tpm-probe");
+    if tpm_probe {
+        if args.iter().any(|a| {
+            matches!(
+                a.as_str(),
+                "--public" | "--publish" | "--disk" | "--layered" | "--marks" | "--dump"
+            )
+        }) {
+            return Err("--tpm-probe is a private image of the loader alone: no --public, --publish, --disk, --layered, --marks or --dump".into());
+        }
+        features.push("tpm-probe");
+    }
     let variant = if timeline {
         Variant::Stamps
     } else if profile {
@@ -2701,6 +2730,8 @@ fn image(args: &[String]) -> Result<(), String> {
         "cost"
     } else if its_align {
         "its-align4k"
+    } else if tpm_probe {
+        "tpm-probe"
     } else if dump {
         "dump"
     } else if marks {
@@ -2729,11 +2760,12 @@ fn image(args: &[String]) -> Result<(), String> {
     }
     let snap = direct_snapshot(&s, &disk, flavour)?;
     let data_snap = direct_snapshot(&s, &data_file, "data")?;
-    let ami = register(
+    let ami = register_image(
         &s,
         &snap,
         &data_snap,
         &format!("stafeto-{flavour}-{}", s.id),
+        tpm_probe,
     )?;
     println!(
         "image {} registered in {:.1} s; session {}",
@@ -4888,6 +4920,30 @@ exit 0
     }
 
     #[test]
+    fn the_image_of_the_tpm_probe_registers_with_nitrotpm_and_imds_v2() {
+        with_fake(&[], |s, dir| {
+            register_image(
+                s,
+                "snap-0123456789abcdef1",
+                "snap-0123456789abcdef2",
+                "stafeto-tpm-probe-9999",
+                true,
+            )
+            .unwrap();
+            let c = calls(dir);
+            let line = c.lines().find(|l| l.contains("register-image")).unwrap();
+            for part in [
+                "--tpm-support v2.0",
+                "--boot-mode uefi",
+                "--imds-support v2.0",
+                "--architecture arm64",
+            ] {
+                assert!(line.contains(part), "{part}: {line}");
+            }
+        });
+    }
+
+    #[test]
     fn the_image_uploads_two_snapshots_and_registers_sdf_from_the_second() {
         with_fake(&[], |s, dir| {
             // A root disk and a data image of two blocks and a few, zeros between.
@@ -4930,6 +4986,8 @@ exit 0
                 assert!(l.contains("Key=session,Value=9999-"), "{l}");
             }
             let register_line = c.lines().find(|l| l.contains("register-image")).unwrap();
+            // A product image has no NitroTPM.
+            assert!(!register_line.contains("tpm-support"), "{register_line}");
             assert!(
                 register_line.contains(
                     "DeviceName=/dev/sda1,Ebs={SnapshotId=snap-0123456789abcdef1,VolumeType=gp3,DeleteOnTermination=true}"

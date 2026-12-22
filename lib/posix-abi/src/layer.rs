@@ -1214,7 +1214,7 @@ fn run<T>(
                 }
             }
         };
-        used = used.saturating_add(1 + links);
+        used = used.saturating_add(links.max(1));
         if used > proto_fs::LINKS_MAX {
             return Err(ELOOP);
         }
@@ -1591,7 +1591,7 @@ fn change(
         paths[which] = match redirect.target {
             // A link of a layer of the user in the directory part.
             proto_fs::REDIRECT_BY_PATH => {
-                used = used.saturating_add(1 + redirect.links);
+                used = used.saturating_add(redirect.links.max(1));
                 rerouted(redirect.path, paths[which].trailing_slash)?
             }
             // A link of the lower set in the directory part: the directory is resolved here.
@@ -1618,7 +1618,10 @@ pub fn unlink(abs: &Abs, directory: bool) -> Result<Changed, i32> {
     } else {
         n::ChangeOp::Unlink
     };
-    change(op, 0, 0, abs, None, None)
+    match change(op, 0, 0, abs, None, None) {
+        Err(EISDIR) if !directory => Err(EPERM),
+        result => result,
+    }
 }
 
 /// `mkdir` of a path of the root with the mode the creation mask has been applied to.

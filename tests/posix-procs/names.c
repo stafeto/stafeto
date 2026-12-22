@@ -13,6 +13,9 @@
 #ifndef NAMES_ROOT
 #define NAMES_ROOT "/tmp/nm"
 #endif
+#ifndef NAMES_DATA
+#define NAMES_DATA 0
+#endif
 
 /* The line of the failed check is the code of the failure. */
 #define CHECK(condition)                                                       \
@@ -603,7 +606,7 @@ static int names_truncate(void) {
     FAILS(ftruncate(1, 0), EINVAL);
     int dirfd = open(NAMES_ROOT "/z", O_RDONLY | O_DIRECTORY);
     CHECK(dirfd >= 0);
-    FAILS(ftruncate(dirfd, 0), EISDIR);
+    FAILS(ftruncate(dirfd, 0), NAMES_DATA ? EINVAL : EISDIR);
     CHECK(close(dirfd) == 0);
     /* truncate by name. */
     CHECK(names_put(NAMES_ROOT "/z/t", "0123456789") == 0);
@@ -696,8 +699,18 @@ static int names_descriptor_bases(void) {
     char text[8] = {0};
     CHECK(read(fd, text, 6) == 6 && !strcmp(text, "inside"));
     CHECK(close(fd) == 0);
-    /* The directory moves: the descriptor leads to it still. */
+    /* The data volume pins the directory until the last close. */
+    if (NAMES_DATA) {
+        FAILS(rename(NAMES_ROOT "/b/dir", NAMES_ROOT "/b/moved"), EBUSY);
+        CHECK(!names_exists(NAMES_ROOT "/b/moved"));
+        fd = openat(dirfd, "in", O_RDONLY);
+        CHECK(fd >= 0 && close(fd) == 0 && close(dirfd) == 0);
+    }
     OK(rename(NAMES_ROOT "/b/dir", NAMES_ROOT "/b/moved"));
+    if (NAMES_DATA) {
+        dirfd = open(NAMES_ROOT "/b/moved", O_RDONLY | O_DIRECTORY);
+        CHECK(dirfd >= 0);
+    }
     fd = openat(dirfd, "in", O_RDONLY);
     CHECK(fd >= 0 && close(fd) == 0);
     struct stat st;

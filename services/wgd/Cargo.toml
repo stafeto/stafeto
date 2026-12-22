@@ -16,14 +16,21 @@ restart-probe = ["boot-peers"]
 # The session of the service tries every method of the network service outside its own three
 # and prints how many were refused (`cargo xtask net-wgd`).
 session-probe = []
+flood-probe = ["boot-peers"]
+# The break: the first version's global count before MAC1 (cargo test -p wgd --features break-count-before-mac1 fails).
+break-count-before-mac1 = []
 
 [[bin]]
 name = "wgd"
 test = false
 bench = false
 
+[dev-dependencies]
+levels = { path = "../../lib/levels" }
+
 [dependencies]
 wg = { path = "../../lib/wg" }
+vpn-userdata = { path = "../../lib/vpn-userdata" }
 rand_chacha = { version = "0.3", default-features = false }
 zeroize = { version = "1.8", default-features = false }
 

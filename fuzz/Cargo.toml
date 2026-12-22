@@ -13,7 +13,7 @@ cargo-fuzz = true
 # cargo-fuzz (a nightly), apart from the workspace of the system.
 [workspace]
 
-# Deliberate breaks of the parsers of the package and boot formats (`cargo xtask fuzz breaks`).
+# Deliberate breaks of the parsers of the package and boot formats and of the user data of the VPN image (`cargo xtask fuzz breaks`).
 [features]
 break-time-month-days = ["pkgfmt/break-time-month-days"]
 break-index-repeats = ["pkgfmt/break-index-repeats"]
@@ -22,11 +22,14 @@ break-verify-no-digest = ["pkgfmt/break-verify-no-digest"]
 break-package-meta-size = ["pkgfmt/break-package-meta-size"]
 break-relocate-readonly = ["dynlink/break-relocate-readonly"]
 break-fdt-value-bounds = ["kboot/break-fdt-value-bounds"]
+break-vpn-userdata-duplicate-key = ["vpn-userdata/break-duplicate-key"]
 
 [dependencies]
+vpn-userdata = { path = "../lib/vpn-userdata" }
 libfuzzer-sys = "0.4"
 wg = { path = "../lib/wg" }
 wgd = { path = "../services/wgd" }
+tpm-wire = { path = "../boot/tpm-wire" }
 blake2 = { version = "0.10.6", default-features = false }
 rand_chacha = { version = "0.3", default-features = false }
 netd = { path = "../services/netd" }
@@ -104,6 +107,13 @@ bench = false
 [[bin]]
 name = "wgd_nat"
 path = "fuzz_targets/wgd_nat.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vpn_userdata"
+path = "fuzz_targets/vpn_userdata.rs"
 test = false
 doc = false
 bench = false
@@ -188,6 +198,13 @@ bench = false
 [[bin]]
 name = "fdt_tree"
 path = "fuzz_targets/fdt_tree.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tpm_answer"
+path = "fuzz_targets/tpm_answer.rs"
 test = false
 doc = false
 bench = false

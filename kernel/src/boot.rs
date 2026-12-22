@@ -120,6 +120,103 @@ pub unsafe fn take_seed(boot: &Boot, page: *mut u8) {
     }
 }
 
+/// Moves the identity seed, the value of `/chosen/stafeto,identity-seed`, to `page`, the page of
+/// abi::INIT_IDENTITY (layout there), and clears every copy of the property in the device tree,
+/// all of its bytes, whatever its length. The state is `abi::identity_state` of the tree: READY
+/// for one seed of 32 bytes that is not all zero; FAILED for the loader's failure code, for a
+/// malformed tree (a seed of another length, a doubled or short property) and for an all-zero
+/// seed, with no seed in the page; NONE for a tree with no identity property. O(IDENTITY_BYTES),
+/// once, before init. Returns the state of the page and whether every range reads zero
+/// afterwards.
+///
+/// # Safety
+///
+/// `page` is aligned to 4 bytes, writable for `INIT_IDENTITY_AT + INIT_IDENTITY_BYTES` bytes,
+/// and nothing else uses it.
+pub unsafe fn take_identity(boot: &Boot, page: *mut u8) -> (u32, bool) {
+    let list = boot.info.identity_copies.as_slice();
+    let mut copies = [(core::ptr::null_mut::<u8>(), 0usize); kboot::bootinfo::IDENTITY_COPIES];
+    for (slot, r) in copies.iter_mut().zip(list) {
+        *slot = (
+            (LINEAR_BASE + (boot.dtb.base + r.base) as usize) as *mut u8,
+            r.size as usize,
+        );
+    }
+    // SAFETY: `parse` took the ranges from the blob, which lies in the mapped GiB, and it is
+    // RAM, so the linear map writes it; `page` is the caller's.
+    unsafe {
+        take_identity_from(
+            &copies[..list.len()],
+            boot.info.identity_bad,
+            boot.info.identity_failed,
+            page,
+        )
+    }
+}
+
+/// `take_identity` over the copies at `copies` (address and size of each) and the parser's
+/// reading of the tree, so that a test can give it a tree of its own.
+///
+/// # Safety
+///
+/// As `take_identity`; every range of `copies` is writable.
+pub unsafe fn take_identity_from(
+    copies: &[(*mut u8, usize)],
+    bad: bool,
+    failed: Option<u32>,
+    page: *mut u8,
+) -> (u32, bool) {
+    let mut seeds: [&[u8]; kboot::bootinfo::IDENTITY_COPIES] =
+        [&[]; kboot::bootinfo::IDENTITY_COPIES];
+    for (slot, (at, size)) in seeds.iter_mut().zip(copies) {
+        // SAFETY: the caller's range, read before anything is written.
+        *slot = unsafe { core::slice::from_raw_parts(*at, *size) };
+    }
+    let (state, code) = abi::identity_state(bad, failed, &seeds[..copies.len()]);
+    if state == abi::IDENTITY_READY {
+        // SAFETY: one range of 32 bytes (`identity_state`), and the room in the page.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                copies[0].0,
+                page.add(abi::INIT_IDENTITY_AT),
+                abi::INIT_IDENTITY_BYTES,
+            );
+        }
+    } else {
+        // SAFETY: the room of the seed in the page is the caller's.
+        unsafe { wipe(page.add(abi::INIT_IDENTITY_AT), abi::INIT_IDENTITY_BYTES) };
+    }
+    #[cfg(not(feature = "break-identity-wipe"))]
+    for (at, size) in copies {
+        // SAFETY: the caller's range.
+        unsafe { wipe(*at, *size) };
+    }
+    // SAFETY: the first eight bytes of the page are the caller's.
+    unsafe {
+        page.cast::<u32>().write(state.to_le());
+        page.cast::<u32>().add(1).write(code.to_le());
+    }
+    // Whether every range reads zero now: init's start says so on the console.
+    let clear = copies
+        .iter()
+        // SAFETY: the caller's range.
+        .all(|(at, size)| (0..*size).all(|i| unsafe { at.add(i).read_volatile() } == 0));
+    (state, clear)
+}
+
+/// Zeros `n` bytes at `at` with volatile stores, which the compiler keeps although nothing
+/// reads the bytes after them.
+///
+/// # Safety
+///
+/// `at` is writable for `n` bytes.
+unsafe fn wipe(at: *mut u8, n: usize) {
+    for i in 0..n {
+        // SAFETY: inside the range the caller owns.
+        unsafe { at.add(i).write_volatile(0) };
+    }
+}
+
 /// Init from the boot image (spec 3.3, 13.1), checked in full: where the
 /// image lies (memmap::check_boot_image), its header and table, that it
 /// is whole pages, which init maps as a memory object, then init's

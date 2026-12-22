@@ -88,9 +88,22 @@ pub fn firmware() -> Result<Firmware, String> {
     })
 }
 
+/// Puts a copy of `from` at `to` in one step: a reader of `to` finds the old file or the new one,
+/// never an empty one or a part. `std::fs::copy` empties its target first.
+fn copy_whole(from: &Path, to: &Path) -> Result<(), String> {
+    let part = to.with_extension(format!("part-{}", std::process::id()));
+    std::fs::copy(from, &part).map_err(|e| format!("{}: {e}", from.display()))?;
+    std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))
+}
+
 /// The loader built for the UEFI target with `features`, copied to a name of
-/// its own under target/.
+/// its own under target/. Jobs of one ci run build it at the same time: the build and its copy are
+/// one step for them, since builds with other features write the same file.
 pub fn build_loader(features: &[&str]) -> Result<PathBuf, String> {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut cmd = crate::cargo();
     cmd.args([
         "build",
@@ -111,7 +124,7 @@ pub fn build_loader(features: &[&str]) -> Result<PathBuf, String> {
         features.join("+")
     };
     let copy = crate::target_dir().join(format!("efi-loader-{tag}.efi"));
-    std::fs::copy(&built, &copy).map_err(|e| format!("{}: {e}", built.display()))?;
+    copy_whole(&built, &copy)?;
     Ok(copy)
 }
 
@@ -150,13 +163,29 @@ pub fn command(
     snapshot: bool,
     name: &str,
 ) -> Result<Command, String> {
+    command_with_entropy(m, fw, disk, snapshot, name, true)
+}
+
+/// `command`, with or without the virtio-rng device (`entropy`): without it the firmware has no
+/// `EFI_RNG_PROTOCOL` on QEMU.
+pub fn command_with_entropy(
+    m: &Machine,
+    fw: &Firmware,
+    disk: &Path,
+    snapshot: bool,
+    name: &str,
+    entropy: bool,
+) -> Result<Command, String> {
     let vars = crate::target_dir().join(format!("efi-vars-{name}.fd"));
     std::fs::copy(&fw.vars, &vars).map_err(|e| format!("{}: {e}", vars.display()))?;
     let mut c = Command::new("qemu-system-aarch64");
     c.args([
         "-machine", m.machine, "-accel", m.accel, "-cpu", m.cpu, "-m", m.memory, "-smp", "2",
     ]);
-    c.args(qemu::ENTROPY).args(qemu::NO_NIC);
+    if entropy {
+        c.args(qemu::ENTROPY);
+    }
+    c.args(qemu::NO_NIC);
     c.arg("-drive").arg(format!(
         "if=pflash,format=raw,unit=0,readonly=on,file={}",
         fw.code.display()
@@ -767,6 +796,28 @@ pub fn breaks() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reader_never_finds_a_part_of_a_file_that_is_copied_again() {
+        let dir = std::env::temp_dir().join(format!("stafeto-copy-whole-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("built.efi"), dir.join("copy.efi"));
+        std::fs::write(&from, vec![7u8; 1 << 20]).unwrap();
+        copy_whole(&from, &to).unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for _ in 0..200 {
+                    copy_whole(&from, &to).unwrap();
+                }
+                done.store(true, std::sync::atomic::Ordering::Relaxed);
+            });
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                assert_eq!(std::fs::read(&to).unwrap().len(), 1 << 20);
+            }
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_time_lines_are_read_and_checked_against_the_host() {

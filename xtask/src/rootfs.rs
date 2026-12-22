@@ -918,7 +918,13 @@ pub fn twin(name: &str) -> &str {
     if let Some(base) = small_name(name) {
         return base;
     }
-    if name == crate::pi5::QEMU_IMAGE || name == crate::pi5::WAKE_IMAGE {
+    if name == crate::pi5::QEMU_IMAGE
+        || name == crate::pi5::WAKE_IMAGE
+        || name == crate::pi5::BREAK_INIT_IMAGE
+        || name == crate::pi5::BREAK_POWER_IMAGE
+        || name == crate::pi5::FILES_LOST_IMAGE
+        || name == crate::pi5::NO_LEND_IMAGE
+    {
         return crate::pi5::IMAGE;
     }
     if crate::layer_cli::is_image(name)
@@ -3066,7 +3072,8 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         "boot-wgd-probe.img"
         | "boot-wgd-restart.img"
         | "boot-wgd-writable.img"
-        | "boot-wgd-open.img" => vec![of(
+        | "boot-wgd-open.img"
+        | "boot-wgd-flood.img" => vec![of(
             "/etc/netd.conf",
             0o644,
             ROOT,

@@ -192,6 +192,71 @@ pub const INIT_SEED_MAX: usize = 64;
 pub const INIT_SEED_RIGHTS: Rights =
     Rights(Rights::MAP_READ.0 | Rights::MAP_WRITE.0 | Rights::DUPLICATE.0 | Rights::TRANSFER.0);
 
+/// One page of memory with the identity seed of the server (stafeto-design
+/// tasks/2026-12-22-vpn-keys-decision.md, section 1), for init. Layout, little endian: a u32
+/// state at offset 0 (`IDENTITY_NONE`, `IDENTITY_READY`, `IDENTITY_FAILED`, `IDENTITY_TAKEN`),
+/// a u32 code at offset 4 (why, when the state is FAILED, else 0), and at offset 8 the
+/// `INIT_IDENTITY_BYTES` of the seed when the state is READY, zero otherwise; the rest of the
+/// page is zero. The handle is there on every platform, in the state NONE when the loader found
+/// no TPM and was not asked for one. The kernel clears the seed in the tree and keeps no copy.
+/// The handle has no DUPLICATE and no TRANSFER right, so the page is never given to another
+/// process by a handle; init could still map it into a child with `mem_map`, which init must
+/// not do (its code never does). With INIT_IDENTITY_RIGHTS.
+pub const INIT_IDENTITY: Handle = Handle::new(5, 1);
+/// The bytes of the identity seed in the page of INIT_IDENTITY.
+pub const INIT_IDENTITY_BYTES: usize = 32;
+/// The offset of the seed in the page of INIT_IDENTITY.
+pub const INIT_IDENTITY_AT: usize = 8;
+/// The loader found no TPM (no `EFI_TCG2_PROTOCOL`) or was not asked for one: the VPN service
+/// keeps a key for one boot and says so.
+pub const IDENTITY_NONE: u32 = 0;
+/// The page holds the identity seed.
+pub const IDENTITY_READY: u32 = 1;
+/// There is no identity and the reason is a failure, never a silent new key: the code says why
+/// (the `IDENTITY_FAILED_*` constants). The VPN service starts no tunnel; the owner's way out is
+/// the line `identity boot` in the user data.
+pub const IDENTITY_FAILED: u32 = 2;
+/// Init has read the seed and wiped the page. Init writes it as the last step, so that a wiped
+/// page never reads as NONE.
+pub const IDENTITY_TAKEN: u32 = 3;
+/// A command of the TPM failed or answered garbage.
+pub const IDENTITY_FAILED_COMMAND: u32 = 1;
+/// The TPM lacks a command (`TPM_RC_COMMAND_CODE`).
+pub const IDENTITY_FAILED_LACKS: u32 = 2;
+/// No source of random bytes at all.
+pub const IDENTITY_FAILED_NO_ENTROPY: u32 = 3;
+/// The protocol could not be looked up (any error but "not found"), opened or asked.
+pub const IDENTITY_FAILED_PROTOCOL: u32 = 4;
+/// The protocol is there and says that no TPM is present.
+pub const IDENTITY_FAILED_NO_TPM: u32 = 5;
+/// The kernel: the identity properties of the tree are malformed (a seed of another length, a
+/// short or doubled property).
+pub const IDENTITY_FAILED_BAD_TREE: u32 = 6;
+/// The kernel: the seed is all zero.
+pub const IDENTITY_FAILED_ZERO_SEED: u32 = 7;
+/// Rights of INIT_IDENTITY: maps R or RW and nothing else (no DUPLICATE, no TRANSFER).
+pub const INIT_IDENTITY_RIGHTS: Rights = Rights(Rights::MAP_READ.0 | Rights::MAP_WRITE.0);
+
+/// The state and the code of the page of INIT_IDENTITY from what the tree holds (the kernel's
+/// reading, held here so that the host tests reach it): `bad` the parser's flag of malformed
+/// properties, `failed` the loader's failure code, `seeds` the value of every
+/// `stafeto,identity-seed` property. A malformed tree, an all-zero seed and a failure code are
+/// FAILED; a tree with a failure code and a seed is FAILED with that code; a tree with none of
+/// them is NONE.
+pub fn identity_state(bad: bool, failed: Option<u32>, seeds: &[&[u8]]) -> (u32, u32) {
+    if bad || seeds.len() > 1 || seeds.iter().any(|s| s.len() != INIT_IDENTITY_BYTES) {
+        return (IDENTITY_FAILED, IDENTITY_FAILED_BAD_TREE);
+    }
+    if let Some(code) = failed {
+        return (IDENTITY_FAILED, code);
+    }
+    match seeds.first() {
+        None => (IDENTITY_NONE, 0),
+        Some(seed) if seed.iter().all(|&b| b == 0) => (IDENTITY_FAILED, IDENTITY_FAILED_ZERO_SEED),
+        Some(_) => (IDENTITY_READY, 0),
+    }
+}
+
 /// The first handle of a process that `process_create` made (spec 13.3):
 /// entry 0 of its fresh table. The sixth argument of `process_create`, a
 /// channel, moves there from milestone 1.3b on; without one the entry
@@ -2464,6 +2529,47 @@ mod tests {
         assert_eq!(INIT_THREAD, Handle::new(2, 1));
         assert_eq!(INIT_BOOT_IMAGE, Handle::new(3, 1));
         assert_eq!(INIT_SEED, Handle::new(4, 1));
+        assert_eq!(INIT_IDENTITY, Handle::new(5, 1));
+        assert_eq!(
+            INIT_IDENTITY_RIGHTS.0 & (Rights::DUPLICATE.0 | Rights::TRANSFER.0),
+            0
+        );
+    }
+
+    #[test]
+    fn the_identity_page_state_follows_the_tree() {
+        let seed = [7u8; 32];
+        let ok: &[&[u8]] = &[&seed];
+        assert_eq!(identity_state(false, None, &[]), (IDENTITY_NONE, 0));
+        assert_eq!(identity_state(false, None, ok), (IDENTITY_READY, 0));
+        // A failure code wins over a seed, and is kept.
+        assert_eq!(identity_state(false, Some(2), ok), (IDENTITY_FAILED, 2));
+        assert_eq!(identity_state(false, Some(5), &[]), (IDENTITY_FAILED, 5));
+        // A malformed tree: the parser's flag, a seed of another length, two seeds.
+        let bad = (IDENTITY_FAILED, IDENTITY_FAILED_BAD_TREE);
+        assert_eq!(identity_state(true, None, &[]), bad);
+        assert_eq!(identity_state(true, Some(2), ok), bad);
+        let short = [7u8; 31];
+        let long = [7u8; 33];
+        assert_eq!(identity_state(false, None, &[&short]), bad);
+        assert_eq!(identity_state(false, None, &[&long]), bad);
+        assert_eq!(identity_state(false, None, &[&seed, &seed]), bad);
+        assert_eq!(identity_state(false, None, &[&[]]), bad);
+        // An all-zero seed is no seed.
+        let zero = [0u8; 32];
+        assert_eq!(
+            identity_state(false, None, &[&zero]),
+            (IDENTITY_FAILED, IDENTITY_FAILED_ZERO_SEED)
+        );
+        // TAKEN is init's word: the kernel never gives it, and it differs from NONE.
+        assert_ne!(IDENTITY_TAKEN, IDENTITY_NONE);
+        for state in [
+            identity_state(false, None, &[]).0,
+            identity_state(false, None, ok).0,
+            identity_state(true, None, &[]).0,
+        ] {
+            assert_ne!(state, IDENTITY_TAKEN);
+        }
     }
 
     #[test]

@@ -668,6 +668,14 @@ fn sequences_843419(base: u64, code: &[u8]) -> Vec<u64> {
 /// address. Every kernel build and every program of a boot image goes
 /// through it, with the 835769 check.
 pub fn erratum_843419(elf: &Path) -> Result<(), String> {
+    match report_843419(elf)? {
+        None => Ok(()),
+        Some(message) => Err(message),
+    }
+}
+
+/// A malformed ELF or an I/O failure must stop the link immediately.
+pub fn report_843419(elf: &Path) -> Result<Option<String>, String> {
     let bytes = std::fs::read(elf).map_err(|e| format!("{}: {e}", elf.display()))?;
     let mut found = Vec::new();
     for (base, code) in
@@ -677,14 +685,14 @@ pub fn erratum_843419(elf: &Path) -> Result<(), String> {
     }
     if !found.is_empty() {
         let list: Vec<_> = found.iter().map(|a| format!("{a:#x}")).collect();
-        return Err(format!(
+        return Ok(Some(format!(
             "{}: {} erratum 843419 sequences (ADRP at the end of a page, then loads or stores): {}",
             elf.display(),
             found.len(),
             list.join(" ")
-        ));
+        )));
     }
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(test)]

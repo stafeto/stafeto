@@ -243,6 +243,24 @@ fn main() {
     ] {
         put(root, "netd_conf", name, file);
     }
+    for (name, file) in [
+        (
+            "example",
+            &b"peer xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg= 10.8.0.2\n"[..],
+        ),
+        (
+            "full",
+            b"# phone\npeer AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI= 10.8.0.2\n# laptop\npeer AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE= 10.8.0.3\nidentity boot\nvpc 172.31.0.0/16\n",
+        ),
+        ("crlf", b"\r\n# note\r\npeer AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE= 10.8.0.2\r\nidentity boot"),
+        ("repeat", b"peer AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE= 10.8.0.2\npeer AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE= 10.8.0.3\n"),
+        ("private", b"PrivateKey = AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=\n"),
+        ("hex", b"peer 0000000000000000000000000000000000000000000000000000000000000001 10.8.0.2\n"),
+        ("script", b"#!/bin/sh\n"),
+        ("tail_bits", b"peer AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQF= 10.8.0.2\n"),
+    ] {
+        put(root, "vpn_userdata", name, file);
+    }
     println!("seeds written to {}", root.display());
     formats::write_all(root);
 }

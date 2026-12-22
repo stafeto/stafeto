@@ -51,6 +51,92 @@ pub fn limit_passed(since_boot_ns: u64, limit_s: u64) -> bool {
     limit_s != 0 && since_boot_ns >= limit_s.saturating_mul(1_000_000_000)
 }
 
+/// How old the stamp of the last finished look at `/run/reboot` may get before the step of the
+/// service lends the looking thread the service's own level (see `poll_overdue`).
+pub const POLL_STALE_NS: u64 = 5_000_000_000;
+
+/// Whether the thread that looks for `/run/reboot` is overdue: its last finished look is older
+/// than `POLL_STALE_NS`. A thread below the programs that a busy program starves never finishes a
+/// look, and the step lends it the level until it does.
+pub fn poll_overdue(now_ns: u64, last_look_ns: u64) -> bool {
+    now_ns.saturating_sub(last_look_ns) > POLL_STALE_NS
+}
+
+/// The looks in a row that fail with an error other than "no such file" before the service asks
+/// for the shutdown: the file service is gone (it is never restarted) and the reset request could
+/// never come again.
+pub const LOOK_FAILS_MAX: u32 = 10;
+
+/// The seconds from the boot during which a file service that has not answered once is still
+/// taken to be starting.
+pub const LOOK_GRACE_NS: u64 = 60_000_000_000;
+
+/// What one look at `/run/reboot` found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Look {
+    /// The file exists: the shell asked for the reset.
+    Found,
+    /// The file service answered that there is no such file.
+    NoFile,
+    /// Any other error (the file service is not there, or refused).
+    Failed,
+}
+
+/// What the service does after a look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Nothing,
+    /// Ask init for the shutdown with kind reset: the shell asked for it.
+    Reboot,
+    /// Ask init for the shutdown with kind reset: the file service is gone for good.
+    FilesLost,
+}
+
+/// The looks of the service, in order.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Looks {
+    failed: u32,
+    answered: bool,
+}
+
+impl Looks {
+    pub const fn new() -> Looks {
+        Looks {
+            failed: 0,
+            answered: false,
+        }
+    }
+
+    /// Takes a look finished `since_boot_ns` after the boot. Failures count once the file service
+    /// has answered a look, or the grace of `LOOK_GRACE_NS` after the boot has passed: a file
+    /// service that starts slowly does not end the system.
+    pub fn record(&mut self, look: Look, since_boot_ns: u64) -> Verdict {
+        match look {
+            Look::Found => {
+                self.answered = true;
+                self.failed = 0;
+                Verdict::Reboot
+            }
+            Look::NoFile => {
+                self.answered = true;
+                self.failed = 0;
+                Verdict::Nothing
+            }
+            Look::Failed => {
+                if !self.answered && since_boot_ns < LOOK_GRACE_NS {
+                    return Verdict::Nothing;
+                }
+                self.failed += 1;
+                if self.failed >= LOOK_FAILS_MAX {
+                    Verdict::FilesLost
+                } else {
+                    Verdict::Nothing
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -98,5 +184,65 @@ mod tests {
         ] {
             assert_eq!(parse_limit(bad), None, "{bad:?}");
         }
+    }
+
+    #[test]
+    fn a_look_that_stays_unfinished_for_more_than_five_seconds_is_overdue() {
+        let s = 1_000_000_000;
+        assert!(!poll_overdue(5 * s, 0));
+        assert!(poll_overdue(5 * s + 1, 0));
+        assert!(!poll_overdue(10 * s, 8 * s));
+        // A stamp from the future (the clock read in another order) is not overdue.
+        assert!(!poll_overdue(3 * s, 4 * s));
+    }
+
+    #[test]
+    fn the_file_is_found_and_the_reset_is_asked() {
+        let mut looks = Looks::new();
+        assert_eq!(looks.record(Look::NoFile, 1), Verdict::Nothing);
+        assert_eq!(looks.record(Look::Found, 2), Verdict::Reboot);
+    }
+
+    #[test]
+    fn ten_failures_in_a_row_after_an_answer_ask_for_the_shutdown() {
+        let mut looks = Looks::new();
+        assert_eq!(looks.record(Look::NoFile, 1), Verdict::Nothing);
+        for _ in 0..LOOK_FAILS_MAX - 1 {
+            assert_eq!(looks.record(Look::Failed, 2), Verdict::Nothing);
+        }
+        assert_eq!(looks.record(Look::Failed, 2), Verdict::FilesLost);
+    }
+
+    #[test]
+    fn an_answer_between_failures_starts_the_count_again() {
+        let mut looks = Looks::new();
+        looks.record(Look::NoFile, 1);
+        for _ in 0..LOOK_FAILS_MAX - 1 {
+            looks.record(Look::Failed, 2);
+        }
+        assert_eq!(looks.record(Look::NoFile, 3), Verdict::Nothing);
+        for _ in 0..LOOK_FAILS_MAX - 1 {
+            assert_eq!(looks.record(Look::Failed, 4), Verdict::Nothing);
+        }
+        assert_eq!(looks.record(Look::Failed, 4), Verdict::FilesLost);
+    }
+
+    #[test]
+    fn a_file_service_that_starts_slowly_does_not_end_the_system() {
+        let mut looks = Looks::new();
+        for _ in 0..100 {
+            assert_eq!(
+                looks.record(Look::Failed, LOOK_GRACE_NS - 1),
+                Verdict::Nothing
+            );
+        }
+        // Past the grace with no answer ever, the failures count.
+        for _ in 0..LOOK_FAILS_MAX - 1 {
+            assert_eq!(looks.record(Look::Failed, LOOK_GRACE_NS), Verdict::Nothing);
+        }
+        assert_eq!(
+            looks.record(Look::Failed, LOOK_GRACE_NS),
+            Verdict::FilesLost
+        );
     }
 }

@@ -58,6 +58,7 @@ mod budget_hog;
 mod budget_journal;
 mod busybox_tests;
 mod carry;
+mod checked_lld;
 mod ci;
 mod ci_scope;
 mod clock_probe;
@@ -79,6 +80,7 @@ mod display_probe;
 mod doom;
 mod efi;
 mod efi_disk;
+mod efi_tpm;
 mod entropy;
 mod fast_layer;
 mod fast_nginx;
@@ -1950,7 +1952,7 @@ const _: () = assert!(
 );
 /// Tests the test init has (tests/init): its own count in `TESTS DONE`
 /// could drop a test with the line.
-const INIT_TESTS: u32 = 278;
+const INIT_TESTS: u32 = 279;
 /// The lines of the test init's
 /// `window_over_the_console_sends_debug_write_to_the_log` (spec 3.2): the
 /// first, written behind a window over the console's page, goes into the
@@ -2216,6 +2218,9 @@ enum Variant {
     /// device tree (kernel feature `break-seed-wipe`, `cargo xtask
     /// seed-breaks`): the test of the wipe must fail, and only it.
     SeedNoWipe,
+    /// The same with the identity seed left in the device tree (kernel feature
+    /// `break-identity-wipe`): the test `identity_seed_is_taken_and_cleared_in_the_tree` fails.
+    IdentityNoWipe,
     /// The normal kernel whose port shows the headers of the pieces of long
     /// lines (kernel feature `keep-pieces`). The probe images that have no
     /// console service run on it, so that `Untag` assembles the lines whole
@@ -2326,7 +2331,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 117] = [
+    const ALL: [Variant; 118] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2410,6 +2415,7 @@ impl Variant {
         Variant::ItsPresetBreak,
         Variant::ItsIntAlign4k,
         Variant::SeedNoWipe,
+        Variant::IdentityNoWipe,
         Variant::KeepPieces,
         Variant::BudgetOff,
         Variant::BudgetSlotKeeps,
@@ -2535,6 +2541,7 @@ impl Variant {
             Variant::ItsPresetBreak => Some("break-its-keep-firmware-lpis"),
             Variant::ItsIntAlign4k => Some("its-int,break-its-align-4k"),
             Variant::SeedNoWipe => Some("ktest,break-seed-wipe"),
+            Variant::IdentityNoWipe => Some("ktest,break-identity-wipe"),
             Variant::KeepPieces => Some("keep-pieces"),
             Variant::BudgetOff => Some("break-budget-off"),
             Variant::BudgetSlotKeeps => Some("break-budget-slot-keeps"),
@@ -2681,6 +2688,7 @@ impl Variant {
             Variant::ItsPresetBreak => "stafeto-its-preset-break",
             Variant::ItsIntAlign4k => "stafeto-its-int-align4k",
             Variant::SeedNoWipe => "stafeto-ktest-seed-no-wipe",
+            Variant::IdentityNoWipe => "stafeto-ktest-identity-no-wipe",
             Variant::KeepPieces => "stafeto-keep-pieces",
             Variant::BudgetOff => "stafeto-budget-off",
             Variant::BudgetSlotKeeps => "stafeto-budget-slot-keeps",
@@ -2931,7 +2939,7 @@ commands:
   htop-dialog  check htop in an ash dialog in QEMU: processes, CPU and memory meters, quit
   cpus-dialog [N]  check the CPUs in an ash dialog on N CPUs (4 by default): nproc, /proc/stat,
             the spread of loops over the CPUs, taskset, htop
-  script-exec [breaks]  start text files with the execute bit (with `#!`, without, nested, by a PATH name) from ash and `sh -c` and from bash in the shell image (#1131); with breaks: BusyBox moved away, which the cases must notice
+  script-exec [breaks]  start scripts on RAM and layered roots from ash and bash (#1131, #1147); with breaks: ignore the RAM interpreter line and check a script that faults
   ncdu-dialog  check ncdu in an ash dialog in QEMU: directory sizes, hard links counted once, quit
   nano-dialog  check GNU nano in an ash dialog in QEMU: typing, arrow keys, save, exit
   vi-dialog  check BusyBox vi on the data volume in an ash dialog in QEMU: type, :wq, cat, reboot of the same disk, cat
@@ -3086,6 +3094,9 @@ commands:
             and the service's steps under -icount; with --hvf under HVF
   net-wgd [break]     the VPN service with a user-space peer: handshake, UDP and ICMP exchange, kill,
                       generation 2 with a new key, the snapshot refuses writes (no root, no Docker)
+  wgd-flood --phases g:u:r:ms,... [--echo N] [--sources N] [--shift S]
+                      a flood of handshake initiations on wgd under -icount on one CPU, with an
+                      honest peer beside it (rates per second of guest time)
   wgd-probe [restart] Linux WireGuard peer and a QEMU VPN guest on an isolated link
   net-probe zc-pad   delayed completions at TX wrap on one CPU
   net-probe [steps] [MACHINE] run the probe of the network service in QEMU on
@@ -3231,6 +3242,8 @@ commands:
   layer-time [loops N] build the image of the try-out with the layered root and the measurement (the program layer-time), boot it on QEMU's EFI machine with the volume of the steps probe (8,192 names) and print the measurement: the build of the index, the first path of a fresh process, the copy up of lower files of 1 KiB, 1 MiB and 16 MiB and of an open that truncates, then the steps of C5 (freezes with and without load, a rollback, a check of all layers, a restart of the layer service); the local twin of `aws image --layered` and `aws boot --end layer-time: c5 done`
   efi-time  boot an image with the clock service through the loader under edk2 and check that the loader writes the
             firmware's time into boot-time and the clock service starts there (within 120 s of the host)
+  efi-tpm   the probe build of the EFI loader (tpm-probe) under edk2 with swtpm on QEMU: the same fingerprint over two boots of one TPM state, another with a fresh state, no TPM, a TPM without a command, a TPM that answers with errors; every boot reaches the shell
+  efi-identity the loader of the VPN image (vpn-identity) under edk2 with swtpm: the same public key over two boots of one TPM state, another with a fresh state, the TPM's random bytes in the boot seed, no TPM, a TPM without HMAC, no RNG and a TPM without GetRandom (no identity); the kernel hands the seed to init's page and clears the tree
   efi-vz    boot the disk of the EFI loader on Apple VZ (VZEFIBootLoader) to the shell
   efi-fixtures take the firmware's tables and memory map and QEMU's own tree as the samples of the host test of firmware-tree
   efi-breaks the deliberate breaks of the loader: each fails its host test and, where it can, its run under edk2
@@ -3387,10 +3400,12 @@ fn main() {
         std::process::exit(1);
     }
     let result = match args.first().map(String::as_str) {
+        Some("checked-lld") => checked_lld::run(&args[1..]),
         Some("build") => build(Variant::Normal).map(|_| ()),
         Some("aws") => aws::run(&args[1..]),
         Some("pi5") => pi5::run(&args[1..]),
         Some("pi5-dialog") => pi5::dialog(),
+        Some("pi5-dialog-break") => pi5::dialog_break(),
         Some("efi") => efi::run(&args[1..]),
         Some("efi-breaks") => efi::breaks(),
         Some("ena-breaks") => ena_breaks(),
@@ -3414,6 +3429,8 @@ fn main() {
         Some("llq-kernel") => llq_kernel(),
         Some("lazy-kernel") => lazy_kernel(),
         Some("efi-time") => efi::time(),
+        Some("efi-tpm") => efi_tpm::run(),
+        Some("efi-identity") => efi_tpm::identity(),
         Some("efi-vz") => efi::vz(),
         Some("efi-fixtures") => efi::fixtures(&args[1..]),
         Some("run") => run(&args[1..]),
@@ -3837,6 +3854,7 @@ fn main() {
         Some("net") => net::run(&args[1..]),
         Some("wgd-probe") => net_probe::wgd(&args[1..]),
         Some("net-wgd") => net_probe::net_wgd(&args[1..]),
+        Some("wgd-flood") => net_probe::wgd_flood(&args[1..]),
         Some("net-probe") => net_probe::command(&args[1..]),
         Some("net-curl") => net_curl::command(&args[1..]),
         Some("otel-live") => otel_live::command(&args[1..]),
@@ -4047,9 +4065,11 @@ const FUZZ_SETS: &[(&str, &[&str])] = &[
             "fdt_tree",
         ],
     ),
+    ("vpn", &["vpn_userdata"]),
 ];
 
-/// The longest input of a target of the set `formats`, the size the product reads: a package up to
+/// The longest input of a target of the sets `formats` and `vpn`, the size the product reads (17 KiB for
+/// the user data, whose limit is 16 KiB, so that the refusal is reached): a package up to
 /// 2 MiB (the largest of the repository is 1.1 MiB), an index of 256 KiB, a revocation list of
 /// 16 KiB (`REVOKED_FILE_MAX` of pkgd), the script of edits of a signature check, a library and a
 /// program of 4 MiB together (`libc.so` is 3.5 MiB), a device tree of 256 KiB.
@@ -4061,11 +4081,12 @@ fn fuzz_max_len(target: &str) -> Option<u32> {
         "pkg_verify" | "pkg_small" => 1024,
         "dynlink_elf" => 4 << 20,
         "fdt_tree" => 256 << 10,
+        "vpn_userdata" => 17 << 10,
         _ => return None,
     })
 }
 
-/// The deliberate breaks of the parsers of the set `formats`: the cargo feature of the fuzz crate
+/// The deliberate breaks of the parsers of the sets `formats` and `vpn`: the cargo feature of the fuzz crate
 /// and the target that must find it (`cargo xtask fuzz breaks`).
 const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-package-meta-size", "pkg_package"),
@@ -4075,13 +4096,14 @@ const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-time-month-days", "pkg_small"),
     ("break-relocate-readonly", "dynlink_elf"),
     ("break-fdt-value-bounds", "fdt_tree"),
+    ("break-vpn-userdata-duplicate-key", "vpn_userdata"),
 ];
 
 /// `cargo xtask fuzz SET [--seconds N]`: each target of the set runs for N seconds (120) from its
 /// seed corpus in a scratch corpus, and an input that crashed it fails the run (the file is left
 /// in `fuzz/artifacts/TARGET/`). The set `dns` first checks that the copies of relibc source in
 /// `fuzz/relibc-dns` are the source of the pin, and runs their tests. `cargo xtask fuzz breaks`
-/// builds each target of `formats` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
+/// builds each target of `formats` and `vpn` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
 /// when a run does not end in a crash.
 fn fuzz(args: &[String]) -> Result<(), String> {
     let usage = || {
@@ -4208,6 +4230,9 @@ const PROGRAM_EPOCH: &str = "1767225600";
 /// through here; the scripts they start inherit it.
 fn build_script(script: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut c = Command::new("python3");
+    if let Ok(exe) = std::env::current_exe() {
+        c.env("STAFETO_XTASK", exe);
+    }
     c.arg(script)
         .env("SOURCE_DATE_EPOCH", PROGRAM_EPOCH)
         .env("PYTHONHASHSEED", "0");
@@ -4327,7 +4352,7 @@ static BOOT_IMAGES: Mutex<Vec<(BootImageKey, PathBuf)>> = Mutex::new(Vec::new())
 /// init's table (`cargo xtask ena-breaks`): each is a feature of its crate that
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
-const ENA_BREAKS: [(&str, &str); 58] = [
+const ENA_BREAKS: [(&str, &str); 59] = [
     ("pci", "break-measure-console"),
     ("pci", "break-restore-command"),
     ("pci", "break-multifunction"),
@@ -4385,11 +4410,20 @@ const ENA_BREAKS: [(&str, &str); 58] = [
     ("netd", "break-msix-offset"),
     ("netd", "break-no-txwd"),
     ("netd", "break-epoch-unconfirmed"),
+    ("wgd", "break-count-before-mac1"),
     ("firmware-tree", "break-smmu-ignore"),
 ];
 
 fn ena_breaks() -> Result<(), String> {
-    for package in ["pci", "ena", "init", "netd", "virtio-net", "firmware-tree"] {
+    for package in [
+        "pci",
+        "ena",
+        "init",
+        "netd",
+        "virtio-net",
+        "firmware-tree",
+        "wgd",
+    ] {
         let mut ok = cargo();
         ok.args(["test", "--package", package, "--lib"]);
         run_cmd(&mut ok)?;
@@ -4857,6 +4891,8 @@ fn console_strip_break() -> Result<(), String> {
 
 /// The kernel test of the boot seed (spec 13.3).
 const SEED_TEST: &str = "boot_seed_is_taken_and_cleared_in_the_tree";
+/// The kernel test of the identity seed.
+const IDENTITY_TEST: &str = "identity_seed_is_taken_and_cleared_in_the_tree";
 
 /// `cargo xtask seed-breaks`: the kernel tests of the first image with the
 /// boot seed left in the device tree (`break-seed-wipe`) fail the test of
@@ -4873,6 +4909,19 @@ fn seed_breaks() -> Result<(), String> {
             println!("seed-breaks: the seed left in the tree is caught ({why})");
         }
         [] => return Err("the break (no wipe) passed the kernel tests".into()),
+        other => return Err(format!("the break failed other tests: {other:?}")),
+    }
+    // The identity seed left in the tree.
+    let a = build(Variant::IdentityNoWipe)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
+    cmd.args(qemu::HEADLESS);
+    let o = run_until(cmd, TEST_TIMEOUT, None, &a.elf)?;
+    let r = qemu::parse_report(&o.lines);
+    match r.failed.as_slice() {
+        [(name, why)] if name == IDENTITY_TEST => {
+            println!("seed-breaks: the identity seed left in the tree is caught ({why})");
+        }
+        [] => return Err("the break (no identity wipe) passed the kernel tests".into()),
         other => return Err(format!("the break failed other tests: {other:?}")),
     }
     // The loader's heap holds no byte of the seed (a heap that never frees,
@@ -4894,6 +4943,21 @@ fn seed_breaks() -> Result<(), String> {
     match broken.output() {
         Ok(o) if !o.status.success() => println!("seed-breaks: break-seed-in-heap is caught"),
         Ok(_) => return Err("break-seed-in-heap passed the heap test".into()),
+        Err(e) => return Err(e.to_string()),
+    }
+    let mut broken = cargo();
+    broken.args([
+        "test",
+        "--package",
+        "firmware-tree",
+        "--test",
+        "seed_heap",
+        "--features",
+        "break-identity-in-heap",
+    ]);
+    match broken.output() {
+        Ok(o) if !o.status.success() => println!("seed-breaks: break-identity-in-heap is caught"),
+        Ok(_) => return Err("break-identity-in-heap passed the heap test".into()),
         Err(e) => return Err(e.to_string()),
     }
     // The page of the entropy service: the host tests pass, and each break
@@ -6142,8 +6206,12 @@ fn write_elf_image(
     } else if name == "boot-wgd-restart.img"
         || name == "boot-wgd-writable.img"
         || name == "boot-wgd-open.img"
+        || name == "boot-wgd-flood.img"
     {
-        list.push(("wgd.conf", b"VPC 10.0.2.0/24\nPeer a4e09292b651c278b9772c569f5fa9bb13d906b46ab68c9df9dc2b4409f8a209 192.0.2.1\n"));
+        list.push((
+            "wgd.conf",
+            b"# the probe peer\npeer pOCSkrZRwni5dyxWn1+puxPZBrRqtoyd+dwrRAn4ogk= 192.0.2.1\n",
+        ));
     }
     let first = list.len() as u32;
     for (file, bytes) in elf_names.iter().zip(&elf_bytes) {
@@ -14241,7 +14309,14 @@ fn host_tests() -> Result<(), String> {
         "tools/test_linux_guest.py",
         "tools/test_otlp_receiver.py",
     ] {
-        run_cmd(Command::new("python3").arg(root().join(script)))?;
+        run_cmd(
+            Command::new("python3")
+                .env(
+                    "STAFETO_XTASK",
+                    std::env::current_exe().map_err(|e| e.to_string())?,
+                )
+                .arg(root().join(script)),
+        )?;
     }
     run_cmd(cargo().env("STAFETO_REQUIRE_LIBC_SO", "1").args([
         "test",

@@ -18,10 +18,24 @@ firmware-tree = { path = "../firmware-tree" }
 kboot = { path = "../../kboot" }
 posix-random = { path = "../../lib/posix-random" }
 rtc = { path = "../../lib/rtc" }
+tpm-wire = { path = "../tpm-wire", optional = true }
 uefi-raw = "0.17.0"
 uefi = { version = "0.41.0", default-features = false, features = ["alloc"] }
 
 [features]
+# Probe build, never in a product image: looks for EFI_TCG2_PROTOCOL, sends TPM2_GetCapability and
+# TPM2_GetRandom, derives the server identity of the VPN image and prints a fingerprint of its public
+# key (stafeto-design tasks/2026-12-22-vpn-keys-decision.md, section 1).
+tpm-probe = ["dep:tpm-wire"]
+# The VPN image: the loader derives the identity seed of the server from the TPM (CreatePrimary with a
+# fixed template, HMAC of a fixed label), takes TPM2_GetRandom as a second input of the boot seed, and
+# hands the identity seed to the kernel in `/chosen/stafeto,identity-seed` (stafeto-design
+# tasks/2026-12-22-vpn-keys-decision.md, sections 1 and 4). Off in every other image.
+vpn-identity = ["dep:tpm-wire", "firmware-tree/identity"]
+# Deliberate breaks of it: the tree is built with the identity seed itself, and the label of the
+# TPM's HMAC changes.
+break-identity-in-heap = ["vpn-identity", "firmware-tree/break-identity-in-heap"]
+break-identity-label = ["vpn-identity", "tpm-wire/break-identity-label"]
 # Writes the firmware's tables and memory map to \stafeto\dump on the ESP and
 # stops: the samples of the host tests (cargo xtask efi-fixtures).
 dump = []

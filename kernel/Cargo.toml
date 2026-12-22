@@ -17,7 +17,7 @@ abi = { path = "../lib/abi" }
 bootimg = { path = "../lib/bootimg" }
 console-line = { path = "../lib/console-line" }
 karch = { path = "../karch" }
-kboot = { path = "../kboot" }
+kboot = { path = "../kboot", features = ["identity"] }
 kcore = { path = "../kcore" }
 
 [features]
@@ -151,6 +151,8 @@ idle-probe = ["idle-poll", "kcore/idle-probe"]
 # with no drain of the queues, and the poll does not read ISR_EL1.
 # Deliberate breakage: the kernel leaves the boot seed in the device tree.
 break-seed-wipe = []
+# Deliberate breakage: the kernel leaves the identity seed in the device tree.
+break-identity-wipe = []
 # The port the kernel holds shows the headers of the pieces of long lines.
 # The probe kernels of images with no console service use it, and xtask
 # assembles the lines (xtask::untag); xtask console-strip-break pins that the

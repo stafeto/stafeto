@@ -440,7 +440,9 @@ dependencies = [
  "rawframe",
  "relibc-dns",
  "smoltcp 0.14.0",
+ "tpm-wire",
  "virtio-net",
+ "vpn-userdata",
  "wg",
  "wgd",
 ]
@@ -782,6 +784,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tpm-wire"
+version = "0.1.0"
+dependencies = [
+ "posix-random",
+ "sha2",
+ "x25519-dalek",
+]
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -849,6 +860,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "vpn-userdata"
+version = "0.1.0"
+
+[[package]]
 name = "wg"
 version = "0.1.0"
 dependencies = [
@@ -873,6 +888,7 @@ dependencies = [
  "proto-wire",
  "rand_chacha",
  "rt",
+ "vpn-userdata",
  "wg",
  "zeroize",
 ]

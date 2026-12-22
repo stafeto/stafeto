@@ -35,7 +35,10 @@ fn a_row_stands_inside_its_ceiling() {
             assert!(b.c_ns <= b.t_ns, "{}: budget over its period", r.name);
             assert!(b.low <= r.ceiling, "{}: low above ceiling", r.name);
         }
-        let has_other = matches!(r.how, How::Lent | How::WithBudget | How::LowersForWalks);
+        let has_other = matches!(
+            r.how,
+            How::Lent | How::WithBudget | How::LowersForWalks | How::Overdue
+        );
         assert_eq!(r.other != 0, has_other, "{}: other level and way", r.name);
     }
 }
