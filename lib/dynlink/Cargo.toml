@@ -9,3 +9,8 @@ description = "Relocations and symbol lookup of the stafeto shared library and i
 
 [lib]
 bench = false
+
+[features]
+# Deliberate break (`cargo xtask fuzz breaks`): a relocation may write into a segment that is
+# not writable.
+break-relocate-readonly = []

@@ -1525,6 +1525,11 @@ fn block<'s>(
     let cwd = shadow.cwd();
     let (descriptors, count) = shadow.descriptors()?;
     let strings: usize = argv.clone().chain(envp.clone()).map(|s| s.len() + 1).sum();
+    if cfg!(feature = "break-arg-max-64k")
+        && proto_loader::arg_size(argv.clone().count(), envp.clone().count(), strings) > 64 * 1024
+    {
+        return Err(E2BIG);
+    }
     let len = Block::len(path.len(), cwd.len(), strings) + proto_loader::DESCRIPTOR * count;
     let pages = (len.min(proto_loader::BLOCK_MAX) as u64).next_multiple_of(4096);
     let object = rt::sys::mem_create(pages).map_err(|_| ENOMEM)?;

@@ -13,6 +13,7 @@ stream step: dEQP, Mesa and libc++
 stream step: Wayland stack
 stream step: packages check
 stream step: licences
+stream step: relibc pin copies
 stream step: littlefs sources
 stream step: no transport-probe feature
 stream step: netd quota
@@ -110,6 +111,7 @@ lane 0: budget-breaks services
 lane 2: budget-breaks unbound
 lane 0: posix-poll
 lane 0: posix-poll breaks
+lane 0: posix-resources breaks
 lane 0: layer-probe
 lane 1: layer-probe steps
 lane 0: posix-fdx

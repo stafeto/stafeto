@@ -170,6 +170,8 @@ const NIGHTLY_STRESS: &[(&str, &[&str])] = &[
     ("kani", &["kani"]),
     ("interleave", &["interleave"]),
     ("fuzz dns", &["fuzz", "dns", "--seconds", "300"]),
+    ("fuzz formats", &["fuzz", "formats", "--seconds", "120"]),
+    ("fuzz breaks", &["fuzz", "breaks", "--seconds", "90"]),
 ];
 
 /// The breaks of `lib/datafs` of part `part` (from 0) of `parts`, dealt out in turn.
@@ -396,6 +398,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-map big", 49),
     ("posix-so", 31),
     ("posix-resources", 21),
+    ("posix-resources breaks", 40),
     ("posix-sync", 16),
     ("posix-math", 30),
     ("posix-park", 23),
@@ -1811,6 +1814,15 @@ fn all_steps(njobs: usize) -> Vec<Step> {
     steps.push(step("host", "packages check", &[], super::packages::check));
     steps.push(step("host", "licences", &[RELIBC], || {
         super::run_cmd(Command::new("python3").arg(super::root().join("tools/check-licenses.py")))
+    }));
+    // The copies of relibc source in fuzz/relibc-dns are the source of the pin (the nightly fuzz
+    // run checks them as well); the source is the checkout the build step left.
+    steps.push(step("host", "relibc pin copies", &[RELIBC], || {
+        super::run_cmd(
+            Command::new("python3")
+                .arg(super::root().join("fuzz/relibc-dns/check-pin.py"))
+                .arg(super::root().join("target/relibc/source")),
+        )
     }));
     // The tree of third-party/littlefs is the release plus the change its STAFETO-CHANGES.md states.
     steps.push(step("host", "littlefs sources", &[], || {

@@ -107,6 +107,17 @@ mod points {
     /// before it takes `OBJ`.
     #[inline(always)]
     pub fn line_read(_: u32) {}
+
+    /// Before the fault of a thread at a page of a lazy object takes `OBJ`
+    /// (exceptions::lazy_touch).
+    #[inline(always)]
+    pub fn lazy_pause(_: core::ptr::NonNull<crate::process::Process>, _: u64) {}
+
+    /// A touch of a lazy page was refused because the mapping is busy with a
+    /// mem_unmap or mem_map (`true`) or the process ended (`false`)
+    /// (process::maps::lazy_fault).
+    #[inline(always)]
+    pub fn lazy_refused(_: bool) {}
 }
 
 /// The test build: each point goes to the tests.
@@ -116,7 +127,17 @@ mod points {
     use crate::thread::Thread;
     use core::ptr::NonNull;
 
+    /// The fixture of the EL0 tests belongs to CPU 0, which runs their
+    /// judges: the portions of cleanup, the interrupts and the idle waits of
+    /// the other CPUs leave it alone (its lock admits one holder).
+    fn owns_fixture() -> bool {
+        crate::arch::cpu::this().index() == 0
+    }
+
     pub fn portion_done() {
+        if !owns_fixture() {
+            return;
+        }
         let _test = crate::obj::test_scope();
         el0::portion_done();
     }
@@ -139,15 +160,15 @@ mod points {
     }
 
     pub fn heads_taken(level: u8, heads: usize) {
+        if !owns_fixture() {
+            return;
+        }
         let _test = crate::obj::test_scope();
         el0::heads_taken(level, heads);
     }
 
-    /// The fixture of the EL0 tests belongs to CPU 0, which runs their
-    /// threads: the interrupts and the idle waits of the other CPUs leave
-    /// it alone (its lock admits one holder).
     pub fn timer_fired() {
-        if crate::arch::cpu::this().index() != 0 {
+        if !owns_fixture() {
             return;
         }
         let _test = crate::obj::test_scope();
@@ -155,7 +176,7 @@ mod points {
     }
 
     pub fn idle() {
-        if crate::arch::cpu::this().index() != 0 {
+        if !owns_fixture() {
             return;
         }
         let _test = crate::obj::test_scope();
@@ -223,5 +244,15 @@ mod points {
     pub fn line_read(line: u32) {
         let _test = crate::obj::test_scope();
         ktest::calls::line_read(line);
+    }
+
+    /// The test that sets a pause makes the touch wait before its section,
+    /// so that the process it races ends meanwhile.
+    pub fn lazy_pause(process: core::ptr::NonNull<crate::process::Process>, far: u64) {
+        el0::lazy_pause(process, far);
+    }
+
+    pub fn lazy_refused(busy: bool) {
+        el0::lazy_refused(busy);
     }
 }

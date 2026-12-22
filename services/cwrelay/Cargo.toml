@@ -22,6 +22,10 @@ test-routes = []
 # `uart-mirror` and the UART driver with `mirror` as well, as xtask does for the images for EC2).
 # Without it the program reads no page and the logs hold its own lines only.
 console-mirror = ["dep:trace"]
+# Deliberate breaks of `net-cwrelay`: the mirror with the 64 records of its first version, and the
+# reader that starts only once the user data has come.
+break-small-ring = ["console-mirror", "trace/break-small-ring"]
+break-poll-late = ["console-mirror"]
 
 [dependencies]
 proto-init = { path = "../../proto/init" }

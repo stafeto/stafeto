@@ -91,10 +91,15 @@ pub fn lock_check(bytes: u64) -> Result<(), i32> {
 /// mapped later.
 pub fn lock_all(current: bool, future: bool) -> Result<(), i32> {
     if current {
+        // The frames still to take are read before the memory held: a touch between the two
+        // reads counts twice, which the limit can bear.
+        let missing = crate::mmap::lazy_missing_bytes();
         let used = rt::sys::process_memory(crate::allocation::process()).map_or(0, |m| m.used);
-        lock_check(used)?;
         // The pages of the threads' stacks that no touch has reached have no
-        // frames yet: they take them now, as a lock of memory means.
+        // frames yet: they take them now, as a lock of memory means, and the
+        // limit is checked against the memory the process holds then, before
+        // any frame is taken.
+        lock_check(used.saturating_add(missing))?;
         crate::mmap::commit_lazy(None)?;
     } else {
         lock_check(0)?;
@@ -161,7 +166,7 @@ pub fn initialize_nofile() -> Result<(), i32> {
     let limit = crate::process::client().limit(NOFILE).map_err(errno)?;
     crate::shared::set_nofile_limit(limit.soft)
 }
-/// setgroups: EINVAL above the 16 places of the list, EPERM for a caller
+/// setgroups: EINVAL above the 32 places of the list, EPERM for a caller
 /// that is not the superuser.
 pub fn set_groups(list: &[u32]) -> Result<(), i32> {
     let mut groups = proto_process::Groups::EMPTY;

@@ -356,6 +356,34 @@ fn touch_stack() {
     core::hint::black_box(&mut pad);
 }
 
+/// The bytes of the stack of `main` that were ever written (the stack starts zero), printed when
+/// the number grows: the lowest word that is not zero, found from the bottom. Called every 256th
+/// step, the scan being 32 K words.
+#[cfg(feature = "steps")]
+fn report_stack_depth() {
+    use core::sync::atomic::Ordering::Relaxed;
+    static STEPS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+    static SEEN: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+    if !STEPS.fetch_add(1, Relaxed).is_multiple_of(256) {
+        return;
+    }
+    let top = rt::abi::INIT_STACK_TOP as usize;
+    let bottom = top - LAYERD_STACK_BYTES;
+    let mut at = bottom;
+    // SAFETY: the stack of the thread is mapped from `bottom` to `top`.
+    while at < top
+        && unsafe { core::sync::atomic::AtomicU64::from_ptr(at as *mut u64) }.load(Relaxed) == 0
+    {
+        at += 8;
+    }
+    let used = top - at;
+    if used > SEEN.fetch_max(used, Relaxed) {
+        rt::println!("layerd: stack used {used} of {LAYERD_STACK_BYTES}");
+    }
+}
+#[cfg(feature = "steps")]
+const LAYERD_STACK_BYTES: usize = 256 * 1024;
+
 fn main(_: u64) -> u64 {
     // The clock of the build of the index starts here: the connections, the first read of the
     // volume and the table all count (the measurement reads READY of the data file service to
@@ -4430,6 +4458,7 @@ impl Service<0> for Layerd {
 
     #[cfg(feature = "steps")]
     fn measured_step(&mut self, sample: rt::service::StepSample, _: &[Option<Session<(), 0>>]) {
+        report_stack_depth();
         LONGEST_WALL.fetch_max(sample.wall, core::sync::atomic::Ordering::Relaxed);
         // The window of the walk of the data file service.
         {

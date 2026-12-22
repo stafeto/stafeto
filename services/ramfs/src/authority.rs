@@ -9,8 +9,8 @@ use proto_process::{Credentials, Groups, WhoReply};
 /// A single paid receive advances one authentication phase.
 pub enum Admission {
     Unvouched,
-    Wire([u8; 252]),
-    RetainedWire([u8; 260]),
+    Wire([u8; proto_process::WHO_LEN]),
+    RetainedWire([u8; 8 + proto_process::WHO_LEN]),
     Vouched(WhoReply),
     RetainedVouched(proto_process::RetainedLoaderReply),
     Validated(WhoReply),
@@ -446,23 +446,29 @@ impl Identity {
             &self.groups.ids[..self.groups.count as usize],
         )
     }
-    pub fn permits(self, node: &Node, bits: u32) -> bool {
+    pub fn permits(&self, node: &Node, bits: u32) -> bool {
         posix_perm::permits(self.rules(), &attr(node), bits)
     }
-    pub fn sticky(self, parent: &Node, victim: &Node) -> bool {
+    pub fn sticky(&self, parent: &Node, victim: &Node) -> bool {
         posix_perm::sticky_allows(self.rules(), &attr(parent), &attr(victim))
     }
-    pub fn creation(self, parent: &Node, kind: u32, mode: u32, umask: u32) -> (u32, u32, u32, u32) {
+    pub fn creation(
+        &self,
+        parent: &Node,
+        kind: u32,
+        mode: u32,
+        umask: u32,
+    ) -> (u32, u32, u32, u32) {
         let created =
             posix_perm::creation(self.rules(), &attr(parent), perm_kind(kind), mode, umask);
         (kind, created.mode, created.uid, created.gid)
     }
     /// The mode a `chmod` leaves, or whether the caller may not change it.
-    pub fn chmod(self, node: &Node, requested: u32) -> Result<u32, posix_perm::Denial> {
+    pub fn chmod(&self, node: &Node, requested: u32) -> Result<u32, posix_perm::Denial> {
         posix_perm::chmod_result(self.rules(), &attr(node), requested)
     }
     pub fn chown(
-        self,
+        &self,
         node: &Node,
         uid: Option<u32>,
         gid: Option<u32>,
@@ -470,7 +476,7 @@ impl Identity {
         posix_perm::chown_result(self.rules(), &attr(node), uid, gid)
     }
     pub fn utimens(
-        self,
+        &self,
         node: &Node,
         request: posix_perm::TimesRequest,
     ) -> Result<(), posix_perm::Denial> {

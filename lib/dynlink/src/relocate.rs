@@ -239,7 +239,13 @@ fn relr_place<M: Memory + ?Sized>(
 
 /// A place is a whole word, aligned, in the read-write segment.
 fn check_place(map: &Map<'_>, place: u64) -> Result<(), Refusal> {
-    if !place.is_multiple_of(8) || !map.writable(place, 8) {
+    if !place.is_multiple_of(8)
+        || !(if cfg!(feature = "break-relocate-readonly") {
+            map.contains(place, 8)
+        } else {
+            map.writable(place, 8)
+        })
+    {
         return Err(Refusal::Place(place));
     }
     Ok(())

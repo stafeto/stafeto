@@ -1740,7 +1740,7 @@ const ICOUNT_TESTS: [&str; 21] = [
 const ROUND_TRIP_ROWS: [&str; 6] = ["null", "switch", "fast", "slow", "buffer", "handles"];
 /// The rows of the line of `memory_portions_are_measured`, in its order
 /// (spec 15.3).
-const MEMORY_PORTION_ROWS: [&str; 15] = [
+const MEMORY_PORTION_ROWS: [&str; 18] = [
     "create",
     "create_high",
     "map",
@@ -1756,6 +1756,9 @@ const MEMORY_PORTION_ROWS: [&str; 15] = [
     "lazy_commit",
     "lazy_present",
     "lazy_release",
+    "lazy_touch_full",
+    "lazy_touch_worst",
+    "lazy_commit_worst",
 ];
 /// The rows of the line of `timer_firing_is_measured`, in its order (spec
 /// 15.3).
@@ -2173,6 +2176,18 @@ enum Variant {
     TestLazyRights,
     TestLazyForeignMap,
     TestLazyNoAccess,
+    /// The EL0 half of the kernel tests with the breaks of the two-CPU tests of lazy touches
+    /// (`break-lazy-no-zero`, `break-lazy-charge-twice`, `break-lazy-offset`,
+    /// `break-lazy-stale-access`); each fails its own test on two CPUs (`cargo xtask
+    /// lazy-kernel`).
+    TestLazyNoZero,
+    TestLazyChargeTwice,
+    TestLazyOffset,
+    TestLazyStaleAccess,
+    /// As above, for the breaks of the refusals of a touch (`break-lazy-no-busy`,
+    /// `break-lazy-no-alive`).
+    TestLazyNoBusy,
+    TestLazyNoAlive,
     /// The normal kernel with the check of the mapping that reads GITS_CREADR on every call
     /// (`break-its-mapped-reads`): the image `aws image --ack-reads` is the A side of the A/B
     /// of kernel decision irq-ack, 2026-12-18.
@@ -2311,7 +2326,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 111] = [
+    const ALL: [Variant; 117] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2378,6 +2393,12 @@ impl Variant {
         Variant::TestLazyRights,
         Variant::TestLazyForeignMap,
         Variant::TestLazyNoAccess,
+        Variant::TestLazyNoZero,
+        Variant::TestLazyChargeTwice,
+        Variant::TestLazyOffset,
+        Variant::TestLazyStaleAccess,
+        Variant::TestLazyNoBusy,
+        Variant::TestLazyNoAlive,
         Variant::AckReads,
         Variant::TestIcountItsSlowEl0,
         Variant::TestIcountItsLoopEl0,
@@ -2497,6 +2518,12 @@ impl Variant {
             Variant::TestLazyRights => Some("ktest,break-lazy-rights"),
             Variant::TestLazyForeignMap => Some("ktest,break-lazy-foreign-map"),
             Variant::TestLazyNoAccess => Some("ktest,break-lazy-no-access"),
+            Variant::TestLazyNoZero => Some("ktest,el0-half,break-lazy-no-zero"),
+            Variant::TestLazyChargeTwice => Some("ktest,el0-half,break-lazy-charge-twice"),
+            Variant::TestLazyOffset => Some("ktest,el0-half,break-lazy-offset"),
+            Variant::TestLazyStaleAccess => Some("ktest,el0-half,break-lazy-stale-access"),
+            Variant::TestLazyNoBusy => Some("ktest,el0-half,break-lazy-no-busy"),
+            Variant::TestLazyNoAlive => Some("ktest,el0-half,break-lazy-no-alive"),
             Variant::AckReads => Some("break-its-mapped-reads"),
             Variant::TestIcountItsSlowEl0 => Some("icount,its-slow,el0-half"),
             Variant::TestIcountItsLoopEl0 => Some("icount,its-slow,break-its-loop,el0-half"),
@@ -2637,6 +2664,12 @@ impl Variant {
             Variant::TestLazyRights => "stafeto-ktest-lazy-rights",
             Variant::TestLazyForeignMap => "stafeto-ktest-lazy-foreign-map",
             Variant::TestLazyNoAccess => "stafeto-ktest-lazy-no-access",
+            Variant::TestLazyNoZero => "stafeto-ktest-lazy-no-zero",
+            Variant::TestLazyChargeTwice => "stafeto-ktest-lazy-charge-twice",
+            Variant::TestLazyOffset => "stafeto-ktest-lazy-offset",
+            Variant::TestLazyStaleAccess => "stafeto-ktest-lazy-stale-access",
+            Variant::TestLazyNoBusy => "stafeto-ktest-lazy-no-busy",
+            Variant::TestLazyNoAlive => "stafeto-ktest-lazy-no-alive",
             Variant::AckReads => "stafeto-ack-reads",
             Variant::TestIcountItsSlowEl0 => "stafeto-ktest-icount-its-slow-el0",
             Variant::TestIcountItsLoopEl0 => "stafeto-ktest-icount-its-loop-el0",
@@ -3250,7 +3283,7 @@ commands:
   its-int   boot the self-test of the ITS in QEMU on four CPUs: an event mapped to each CPU's collection, raised by INT, received there; with the break (every event on CPU 0) the run must report the failure
   its-mapped  the kernel tests with a check of the mapping that reads GITS_CREADR on every call, and with one that takes the commands sent for commands run: each fails its own test
   llq-kernel  the kernel tests with the breaks of the write-combined device window and of the pin of memory to a device: each fails its own test
-  lazy-kernel  the kernel tests with the breaks of the lazy memory object (rights, a mapping into another process, a touch with no access): each fails its own test
+  lazy-kernel  the kernel tests with the breaks of the lazy memory object (rights, a mapping into another process, a touch with no access, and on two CPUs a page that keeps the bytes of its frame, a second charge for a page, a wrong page after a cut, a writable page in a protected range): each fails its own test
   its-slow  the kernel tests under -icount with an ITS that seems slow: every bound holds (B_4 under 32 000), and with the teardown that waits in one portion or a wait that ignores a pending interrupt a test fails
   budget-hog [--cpus N] the probe of the time budgets under -icount on one CPU and on four (a hog at a high
             level with a budget leaves a lower level its share; the boost of a request stays and a
@@ -3565,6 +3598,9 @@ fn main() {
             Some(other) => Err(format!("posix-so [icount], not {other}")),
         },
         Some("posix-el2") => posix_el2_probes(),
+        Some("posix-resources") if args.get(1).map(String::as_str) == Some("breaks") => {
+            posix_resources_breaks()
+        }
         Some("posix-resources") => posix_resources_probe(),
         Some("posix-sync") => posix_sync_probe(),
         Some("layer-names") => layer_c_names(),
@@ -3996,26 +4032,76 @@ const FUZZ_SETS: &[(&str, &[&str])] = &[
         "dns",
         &["dns_answer", "numeric_host", "hosts_file", "resolv_conf"],
     ),
+    (
+        "formats",
+        &[
+            "pkg_package",
+            "pkg_index",
+            "pkg_revoked",
+            "pkg_verify",
+            "pkg_small",
+            "dynlink_elf",
+            "fdt_tree",
+        ],
+    ),
+];
+
+/// The longest input of a target of the set `formats`, the size the product reads: a package up to
+/// 2 MiB (the largest of the repository is 1.1 MiB), an index of 256 KiB, a revocation list of
+/// 16 KiB (`REVOKED_FILE_MAX` of pkgd), the script of edits of a signature check, a library and a
+/// program of 4 MiB together (`libc.so` is 3.5 MiB), a device tree of 256 KiB.
+fn fuzz_max_len(target: &str) -> Option<u32> {
+    Some(match target {
+        "pkg_package" => 2 << 20,
+        "pkg_index" => 256 << 10,
+        "pkg_revoked" => 16 << 10,
+        "pkg_verify" | "pkg_small" => 1024,
+        "dynlink_elf" => 4 << 20,
+        "fdt_tree" => 256 << 10,
+        _ => return None,
+    })
+}
+
+/// The deliberate breaks of the parsers of the set `formats`: the cargo feature of the fuzz crate
+/// and the target that must find it (`cargo xtask fuzz breaks`).
+const FUZZ_BREAKS: &[(&str, &str)] = &[
+    ("break-package-meta-size", "pkg_package"),
+    ("break-index-repeats", "pkg_index"),
+    ("break-revoked-repeats", "pkg_revoked"),
+    ("break-verify-no-digest", "pkg_verify"),
+    ("break-time-month-days", "pkg_small"),
+    ("break-relocate-readonly", "dynlink_elf"),
+    ("break-fdt-value-bounds", "fdt_tree"),
 ];
 
 /// `cargo xtask fuzz SET [--seconds N]`: each target of the set runs for N seconds (120) from its
 /// seed corpus in a scratch corpus, and an input that crashed it fails the run (the file is left
 /// in `fuzz/artifacts/TARGET/`). The set `dns` first checks that the copies of relibc source in
-/// `fuzz/relibc-dns` are the source of the pin, and runs their tests.
+/// `fuzz/relibc-dns` are the source of the pin, and runs their tests. `cargo xtask fuzz breaks`
+/// builds each target of `formats` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
+/// when a run does not end in a crash.
 fn fuzz(args: &[String]) -> Result<(), String> {
     let usage = || {
-        let names: Vec<&str> = FUZZ_SETS.iter().map(|(n, _)| *n).collect();
+        let mut names: Vec<&str> = FUZZ_SETS.iter().map(|(n, _)| *n).collect();
+        names.push("breaks");
         format!(
             "usage: cargo xtask fuzz {{{}}} [--seconds N]",
             names.join("|")
         )
     };
     let set = args.first().ok_or_else(usage)?;
-    let targets = FUZZ_SETS
-        .iter()
-        .find(|(name, _)| name == set)
-        .map(|(_, targets)| *targets)
-        .ok_or_else(usage)?;
+    let targets: Vec<(&str, Option<&str>)> = if set == "breaks" {
+        FUZZ_BREAKS
+            .iter()
+            .map(|(feature, target)| (*target, Some(*feature)))
+            .collect()
+    } else {
+        FUZZ_SETS
+            .iter()
+            .find(|(name, _)| name == set)
+            .map(|(_, targets)| targets.iter().map(|t| (*t, None)).collect())
+            .ok_or_else(usage)?
+    };
     let seconds = match args.get(1).map(String::as_str) {
         None => 120,
         Some("--seconds") => args
@@ -4045,7 +4131,7 @@ fn fuzz(args: &[String]) -> Result<(), String> {
         )?;
     }
     let mut failed = Vec::new();
-    for target in targets {
+    for (target, feature) in &targets {
         let corpus = dir.join("corpus").join(target);
         let _ = std::fs::remove_dir_all(&corpus);
         std::fs::create_dir_all(&corpus).map_err(|e| format!("{}: {e}", corpus.display()))?;
@@ -4057,18 +4143,32 @@ fn fuzz(args: &[String]) -> Result<(), String> {
         }
         let artifacts = dir.join("artifacts").join(target);
         let _ = std::fs::remove_dir_all(&artifacts);
-        let result = run_cmd(
-            Command::new("cargo")
-                .args([&toolchain, "fuzz", "run", target, "--"])
-                .arg(format!("-max_total_time={seconds}"))
-                .args(["-timeout=5", "-rss_limit_mb=4096"])
-                .current_dir(&dir),
-        );
+        let mut cmd = Command::new("cargo");
+        cmd.args([&toolchain, "fuzz", "run"]).current_dir(&dir);
+        if let Some(feature) = feature {
+            cmd.args(["--features", feature]);
+        }
+        cmd.arg(target)
+            .arg("--")
+            .arg(format!("-max_total_time={seconds}"))
+            .args(["-timeout=5", "-rss_limit_mb=4096"]);
+        if let Some(max) = fuzz_max_len(target) {
+            cmd.arg(format!("-max_len={max}"));
+        }
+        let result = run_cmd(&mut cmd);
         let crashes = std::fs::read_dir(&artifacts).map_or(0, |d| d.count());
-        if result.is_err() || crashes > 0 {
-            failed.push(format!(
+        match feature {
+            None if result.is_err() || crashes > 0 => failed.push(format!(
                 "{target} ({crashes} inputs in fuzz/artifacts/{target})"
-            ));
+            )),
+            Some(feature) if result.is_ok() || crashes == 0 => {
+                failed.push(format!("{feature} was not found by {target}"));
+            }
+            Some(feature) => {
+                println!("fuzz breaks: {feature} is found by {target} ({crashes} inputs)");
+                let _ = std::fs::remove_dir_all(&artifacts);
+            }
+            None => {}
         }
     }
     if failed.is_empty() {
@@ -4667,6 +4767,41 @@ fn lazy_kernel() -> Result<(), String> {
         ),
     ] {
         match kernel_tests(&qemu::VIRT, variant) {
+            Err(why) if why.contains(test) => {
+                println!("lazy-kernel: the break is caught by {test}");
+            }
+            Err(why) => return Err(format!("the break failed another way: {why}")),
+            Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
+        }
+    }
+    // The races of touches from two CPUs run in the EL0 half, on two CPUs.
+    for (variant, test) in [
+        (
+            Variant::TestLazyNoZero,
+            "lazy_touches_of_one_page_from_two_cpus_charge_it_once",
+        ),
+        (
+            Variant::TestLazyChargeTwice,
+            "lazy_touches_of_one_page_from_two_cpus_charge_it_once",
+        ),
+        (
+            Variant::TestLazyOffset,
+            "lazy_touches_race_mem_unmap_on_another_cpu",
+        ),
+        (
+            Variant::TestLazyStaleAccess,
+            "lazy_touches_race_mem_protect_on_another_cpu",
+        ),
+        (
+            Variant::TestLazyNoBusy,
+            "lazy_touches_race_mem_unmap_cycles_on_another_cpu",
+        ),
+        (
+            Variant::TestLazyNoAlive,
+            "lazy_touches_race_the_exit_of_the_process_after_a_long_delay",
+        ),
+    ] {
+        match qemu::on_cpus(2, || kernel_tests(&qemu::VIRT, variant)) {
             Err(why) if why.contains(test) => {
                 println!("lazy-kernel: the break is caught by {test}");
             }
@@ -8881,26 +9016,7 @@ fn posix_so_run(icount: bool, steps: bool) -> Result<(), String> {
 }
 
 fn posix_resources_probe() -> Result<(), String> {
-    relibc()?;
-    busybox_build()?;
-    let kernel = build(Variant::Normal)?;
-    let image = build_boot_image(
-        "boot-posix-resources.img",
-        &POSIX_RESOURCES_PROGRAMS,
-        BOOT_PROFILE,
-    )?;
-    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
-    cmd.args(qemu::HEADLESS);
-    let outcome = run_until(
-        cmd,
-        Duration::from_secs(60),
-        Some("init: posix-procs ended:"),
-        &kernel.elf,
-    )?;
-    qemu::expect_marker(
-        &outcome,
-        "init: posix-procs ended: exit code 0, not restarted",
-    )?;
+    let outcome = posix_resources_run(&[], false)?;
     for marker in [
         "posix-resources: accounts and supplementary groups ok",
         "posix-resources: NOFILE allocation and inherited limits ok",
@@ -8909,10 +9025,76 @@ fn posix_resources_probe() -> Result<(), String> {
         "posix-resources: fexecve exact inode offset and CLOEXEC ok",
         "posix-resources: F6 link limit and integer base ok",
         "posix-resources: F6 metadata statvfs and PATH ok",
+        "posix-resources: ARG_MAX 131072 and NGROUPS_MAX 32 ok",
     ] {
         qemu::expect_marker(&outcome, marker)?;
     }
     Ok(())
+}
+
+/// `cargo xtask posix-resources breaks`: the probe on a layer with `break-setgroups-16` (setgroups
+/// refuses more than 16 groups) stops at the row of the 32 groups, and with `break-arg-max-64k` (a
+/// spawn or exec refuses more than 64 KiB of arguments) at the row of 120 KiB of arguments.
+fn posix_resources_breaks() -> Result<(), String> {
+    for (feature, row) in [
+        (
+            "break-setgroups-16",
+            "posix-resources: 32 groups: set, 33 is EINVAL, fork, spawn, exec and the RAM file system's access check failed",
+        ),
+        (
+            "break-arg-max-64k",
+            "posix-resources: 120 KiB of arguments through posix_spawn failed",
+        ),
+    ] {
+        let features: &'static [&'static str] = Box::leak(Box::new([feature]));
+        let outcome = posix_resources_run(features, true)?;
+        let caught = outcome.lines.iter().any(|l| l.contains(row));
+        let finished = outcome
+            .lines
+            .iter()
+            .any(|l| l.contains("posix-resources: ARG_MAX 131072 and NGROUPS_MAX 32 ok"));
+        if !caught || finished {
+            return Err(format!(
+                "posix-resources breaks: {feature} was not caught by its row"
+            ));
+        }
+        println!("posix-resources breaks: {feature} is caught by its row");
+    }
+    Ok(())
+}
+
+fn posix_resources_run(
+    extra: &'static [&'static str],
+    broken: bool,
+) -> Result<qemu::Outcome, String> {
+    if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
+        relibc()?;
+    }
+    busybox_build()?;
+    let kernel = build(Variant::Normal)?;
+    let programs: &'static [ImageProgram] = if extra.is_empty() {
+        &POSIX_RESOURCES_PROGRAMS
+    } else {
+        let mut programs = POSIX_RESOURCES_PROGRAMS;
+        programs[5].3 = extra;
+        Box::leak(Box::new(programs))
+    };
+    let image = build_boot_image("boot-posix-resources.img", programs, BOOT_PROFILE)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let outcome = run_until(
+        cmd,
+        Duration::from_secs(60),
+        Some("init: posix-procs ended:"),
+        &kernel.elf,
+    )?;
+    if !broken {
+        qemu::expect_marker(
+            &outcome,
+            "init: posix-procs ended: exit code 0, not restarted",
+        )?;
+    }
+    Ok(outcome)
 }
 
 fn posix_sync_probe() -> Result<(), String> {
@@ -11712,6 +11894,10 @@ const UTILITY_DIALOG: &[(&str, &[&str])] = &[
         &[r#"/bin:/usr/bin"#, r#"4096"#],
     ),
     (
+        r#"getconf ARG_MAX; getconf NGROUPS_MAX"#,
+        &[r#"=131072"#, r#"=32"#],
+    ),
+    (
         r#"printf 'a 1\nb 2\n' > /tmp/jn1; printf 'a x\nb y\n' > /tmp/jn2; join /tmp/jn1 /tmp/jn2"#,
         &[r#"a 1 x"#, r#"b 2 y"#],
     ),
@@ -13170,6 +13356,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job(budget_hog::PARTS[8].0, budget_hog::PARTS[8].1),
         job("posix-poll", posix_poll_probe),
         job("posix-poll breaks", posix_poll_breaks),
+        job("posix-resources breaks", posix_resources_breaks),
         job("layer-probe", || layer_probe::dispatch(&[])),
         job("layer-probe steps", || {
             layer_probe::dispatch(&["steps".to_owned()])
@@ -15553,7 +15740,13 @@ fn measured_tests(
         | Variant::TestDmaPinTwice
         | Variant::TestLazyRights
         | Variant::TestLazyForeignMap
-        | Variant::TestLazyNoAccess => {}
+        | Variant::TestLazyNoAccess
+        | Variant::TestLazyNoZero
+        | Variant::TestLazyChargeTwice
+        | Variant::TestLazyOffset
+        | Variant::TestLazyStaleAccess
+        | Variant::TestLazyNoBusy
+        | Variant::TestLazyNoAlive => {}
         _ => measure::record(m, &lines),
     }
     Ok(passed.len())
@@ -17841,7 +18034,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "layer-names",
         "--features",
-        "init/cost,netd/profile,virtio-rng/crash,virtio-rng/steps,entropy/steps,entropy/report,virtio-gpu/crash,virtio-gpu/steps,compositor/steps,compositor/calibrate,compositor/irq-trace,compositor/late-open,compositor/break-compositor-chunk-map,compositor/break-compositor-map-on-step,compositor/break-compositor-unmap-early,compositor/break-compositor-status,comp-probe/quick,focus-probe/quick,virtio-input/steps,input-probe/quick,netd/probe,netd/steps,netd/switch-response,netd/switch-stamps,netd/switch-stamps-short,netd/switch-budget-state,netd/break-switch-below-stack,virtio-blk/crash,virtio-blk/steps,nvme-blk/steps,nvme-blk/crash,nvme-blk/break-nvme-identity,nvme-blk/break-nvme-write-offset,pkgd/steps,pkgd/crash,pkgd/no-ready,datafsd/steps,datafsd/crash,layerd/steps,layerd/probe-restart,layerd/hold-lines,layerd/break-layerd-hasher-below-programs,layerd/break-layerd-lend-off,layerd/probe-lend,datafsd/wake-stats,datafsd/break-datafs-worker-at-programs,layerd/break-layerd-whiteout,layerd/break-layerd-search,layerd/break-layerd-no-mark,layerd/break-layerd-sticky,layerd/break-layerd-one-step,layerd/break-layerd-change-one-step,layerd/break-layerd-slots,layerd/break-layerd-compact-one-step,layerd/break-layerd-chain-unlink,layerd/break-layerd-epoch,layerd/break-layerd-copy-counter-ino,layerd/break-layerd-copy-attrs,layerd/break-layerd-copy-in-loop,layerd/break-layerd-copy-elf,layerd/break-layerd-copy-recheck,layerd/break-layerd-build-order,layerd/break-layerd-work-at-start,layerd/break-layerd-worker-walk-waits,layerd/break-layerd-bounce-keeps-waiters,layerd/break-layerd-bounce-ignored,layerd/break-layerd-gates-open,layerd/break-layerd-unnamed-at-start,layerd/break-layerd-walk-open-raw,layerd/break-layerd-walk-stored,layerd/break-layerd-walk-swallowed,layerd/break-layerd-move-walk-failed,layerd/break-layerd-build-over-work,layerd/break-layerd-frozen-no-mark,layerd/break-layerd-frozen-copy-source,layerd/break-layerd-freeze-writers,layerd/break-layerd-verity-descriptor,layerd/break-layerd-manifest-order,layerd/break-layerd-hash-in-loop,layerd/break-layerd-check-no-read,layerd/break-layerd-frozen-link-exdev,layerd/break-layerd-no-quiesce,layerd/break-layerd-stat-in-request,datafsd/probe-restart,datafsd/probe-disk-delay,datafsd/break-datafs-flush-each,datafsd/break-datafs-stop-ignored,datafsd/break-datafs-data-cache-off,datafsd/break-datafs-data-cache-stale,datafsd/break-datafs-step-uncapped,datafsd/break-datafs-walk-whole-tree,datafsd/break-datafs-statfs-walks,datafsd/break-datafs-alloc-unmarked,datafsd/break-datafs-walk-wait-never-holds,datafsd/break-datafs-walk-no-second-look,datafsd/break-datafs-short-pick,datafsd/break-datafs-work-skip,datafsd/break-datafs-copy-tail,datafsd/break-datafs-walk-wake-lost,datafsd/probe-pred-check,datafsd/probe-pred-map-off,datafsd/break-datafs-layers-visible,datafsd/break-datafs-files-24,layer/break-layer-check-exit,layerd/break-layerd-data-in-loop,layerd/break-layerd-data-no-check,layerd/probe-slow-build,layerd/break-layerd-build-stall-unwatched,layerd/break-layerd-own-check-holds,layerd/break-layerd-sealed-untold,layerd/break-layerd-freeze-waits-seal,layerd/break-layerd-rollback-unsealed,layerd/probe-stall-build,layerd/break-layerd-ready-unnotified,layerd/break-layerd-walk-unnotified,layerd/break-layerd-walk-end-lost,layerd/break-layerd-change-in-loop,layerd/break-layerd-reap-in-loop,layerd/break-layerd-change-resent,layerd/break-layerd-walk-spin,layerd/break-layerd-walk-blocks,layerd/break-layerd-walk-chatter,layerd/break-layerd-register-late,pipe/break-memfd-zero-floor,pipe/pipe-counters,ramfs/break-ramfs-pass-leak,pipe/break-eventfd-no-sequence,pipe/break-pipe-page-unchecked,pipe/break-pollout-one-byte,netd/break-consumer-share-over-budget,netd/break-switch-timer-cancel,netd/break-epoch-unconfirmed,netd/switch-period-trace,layerd/probe-slow-copy,layerd/break-layerd-copy-full-starting,layerd/break-layerd-copy-place-unwoken",
+        "init/cost,netd/profile,virtio-rng/crash,virtio-rng/steps,entropy/steps,entropy/report,virtio-gpu/crash,virtio-gpu/steps,compositor/steps,compositor/calibrate,compositor/irq-trace,compositor/late-open,compositor/break-compositor-chunk-map,compositor/break-compositor-map-on-step,compositor/break-compositor-unmap-early,compositor/break-compositor-status,comp-probe/quick,focus-probe/quick,virtio-input/steps,input-probe/quick,netd/probe,netd/steps,netd/switch-response,netd/switch-stamps,netd/switch-stamps-short,netd/switch-budget-state,netd/break-switch-below-stack,virtio-blk/crash,virtio-blk/steps,nvme-blk/steps,nvme-blk/crash,nvme-blk/break-nvme-identity,nvme-blk/break-nvme-write-offset,pkgd/steps,pkgd/crash,pkgd/no-ready,datafsd/steps,datafsd/crash,layerd/steps,layerd/probe-restart,layerd/hold-lines,layerd/break-layerd-hasher-below-programs,layerd/break-layerd-lend-off,layerd/probe-lend,datafsd/wake-stats,datafsd/break-datafs-worker-at-programs,layerd/break-layerd-whiteout,layerd/break-layerd-search,layerd/break-layerd-no-mark,layerd/break-layerd-sticky,layerd/break-layerd-one-step,layerd/break-layerd-change-one-step,layerd/break-layerd-slots,layerd/break-layerd-compact-one-step,layerd/break-layerd-chain-unlink,layerd/break-layerd-epoch,layerd/break-layerd-copy-counter-ino,layerd/break-layerd-copy-attrs,layerd/break-layerd-copy-in-loop,layerd/break-layerd-copy-elf,layerd/break-layerd-copy-recheck,layerd/break-layerd-build-order,layerd/break-layerd-work-at-start,layerd/break-layerd-worker-walk-waits,layerd/break-layerd-bounce-keeps-waiters,layerd/break-layerd-bounce-ignored,layerd/break-layerd-gates-open,layerd/break-layerd-unnamed-at-start,layerd/break-layerd-walk-open-raw,layerd/break-layerd-walk-stored,layerd/break-layerd-walk-swallowed,layerd/break-layerd-move-walk-failed,layerd/break-layerd-build-over-work,layerd/break-layerd-frozen-no-mark,layerd/break-layerd-frozen-copy-source,layerd/break-layerd-freeze-writers,layerd/break-layerd-verity-descriptor,layerd/break-layerd-manifest-order,layerd/break-layerd-hash-in-loop,layerd/break-layerd-check-no-read,layerd/break-layerd-frozen-link-exdev,layerd/break-layerd-no-quiesce,layerd/break-layerd-stat-in-request,datafsd/probe-restart,datafsd/probe-disk-delay,datafsd/break-datafs-flush-each,datafsd/break-datafs-stop-ignored,datafsd/break-datafs-data-cache-off,datafsd/break-datafs-data-cache-stale,datafsd/break-datafs-step-uncapped,datafsd/break-datafs-walk-whole-tree,datafsd/break-datafs-statfs-walks,datafsd/break-datafs-alloc-unmarked,datafsd/break-datafs-walk-wait-never-holds,datafsd/break-datafs-walk-no-second-look,datafsd/break-datafs-short-pick,datafsd/break-datafs-work-skip,datafsd/break-datafs-copy-tail,datafsd/break-datafs-walk-wake-lost,datafsd/probe-pred-check,datafsd/probe-pred-map-off,datafsd/break-datafs-layers-visible,datafsd/break-datafs-files-24,layer/break-layer-check-exit,layerd/break-layerd-data-in-loop,layerd/break-layerd-data-no-check,layerd/probe-slow-build,layerd/break-layerd-build-stall-unwatched,layerd/break-layerd-own-check-holds,layerd/break-layerd-sealed-untold,layerd/break-layerd-freeze-waits-seal,layerd/break-layerd-rollback-unsealed,layerd/probe-stall-build,layerd/break-layerd-ready-unnotified,layerd/break-layerd-walk-unnotified,layerd/break-layerd-walk-end-lost,layerd/break-layerd-change-in-loop,layerd/break-layerd-reap-in-loop,layerd/break-layerd-change-resent,layerd/break-layerd-walk-spin,layerd/break-layerd-walk-blocks,layerd/break-layerd-walk-chatter,layerd/break-layerd-register-late,pipe/break-memfd-zero-floor,pipe/pipe-counters,ramfs/break-ramfs-pass-leak,ramfs/break-fastmem-step,pipe/break-eventfd-no-sequence,pipe/break-pipe-page-unchecked,pipe/break-pollout-one-byte,netd/break-consumer-share-over-budget,netd/break-switch-timer-cancel,netd/break-epoch-unconfirmed,netd/switch-period-trace,layerd/probe-slow-copy,layerd/break-layerd-copy-full-starting,layerd/break-layerd-copy-place-unwoken",
         "--target",
         PROGRAM_TARGET,
         "--",
@@ -17941,6 +18134,19 @@ fn ci_lints() -> Result<(), String> {
         "posix-ipc",
         "--package",
         "gencat",
+        "--target",
+        PROGRAM_TARGET,
+        "--",
+        "-D",
+        "warnings",
+    ]));
+    // The breaks of the limits, apart: they change posix-crt for every program linted with them.
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "posix-resources-probe",
+        "--features",
+        "break-setgroups-16,break-arg-max-64k",
         "--target",
         PROGRAM_TARGET,
         "--",
@@ -20355,17 +20561,17 @@ mod tests {
         assert!(ticks_of(&[], what, &ROUND_TRIP_ROWS).is_err());
     }
 
-    /// The line of the portions of memory objects gives its fifteen rows in
+    /// The line of the portions of memory objects gives its eighteen rows in
     /// order, and the round trip's does not pass for it.
     #[test]
-    fn memory_portions_line_gives_fifteen_rows() {
+    fn memory_portions_line_gives_eighteen_rows() {
         let what = "memory portions";
         let line = "memory portions ticks: create=1 create_high=2 map=3 map_exec=4 unmap=5 protect=6 \
                     protect_exec=7 release=8 first_map=9 dma_create=10 dma_release=11 lazy_touch=12 \
-                    lazy_commit=13 lazy_present=14 lazy_release=15";
+                    lazy_commit=13 lazy_present=14 lazy_release=15 lazy_touch_full=16 lazy_touch_worst=17 lazy_commit_worst=18";
         let lines = [line.to_string()];
         let ticks = ticks_of(&lines, what, &MEMORY_PORTION_ROWS);
-        assert_eq!(ticks, Ok((1..=15).collect()));
+        assert_eq!(ticks, Ok((1..=18).collect()));
         for bad in [
             "memory portions ticks: create=1 map=2 map_exec=3 unmap=4 protect=5 protect_exec=6 release=7",
             "memory portions ticks: map=2 create=1 map_exec=3 unmap=4 protect=5 protect_exec=6 release=7 first_map=8",

@@ -67,7 +67,7 @@
 use core::ops::Range;
 use proto_wire::{Header, Reader, Status};
 
-pub const VERSION: u16 = 9;
+pub const VERSION: u16 = 10;
 
 /// The region of the loader: 16 MiB under the top of a process's lower
 /// half (spec 2, 3.2), which no program's segment may take.
@@ -118,7 +118,7 @@ pub const FILE_LAYERED: u32 = 1 << 30;
 pub const AREA_MAX: u64 = 0x4_0000;
 /// {ARG_MAX}: the bytes of the strings of `argv` and `envp` with their NULs
 /// and of their pointers with the two NULLs (E2BIG past it).
-pub const ARG_MAX: usize = 64 * 1024;
+pub const ARG_MAX: usize = 128 * 1024;
 /// The longest path a block carries, without its NUL (proto_fs::MAX_PATH).
 pub const PATH_MAX: usize = 511;
 /// The most bytes of a block: the header, the path, the current directory
@@ -1744,10 +1744,10 @@ mod tests {
         assert_eq!(Block::read(&bad), Err(BlockError::Malformed));
     }
 
-    /// {ARG_MAX}: 64 KiB of strings and pointers pass, one byte more is
+    /// {ARG_MAX}: 128 KiB of strings and pointers pass, one byte more is
     /// E2BIG, at the writer and at the reader.
     #[test]
-    fn arg_max_is_64_kib() {
+    fn arg_max_is_128_kib() {
         let mut out = vec![0; BLOCK_MAX + 4096];
         let room = ARG_MAX - 8 * 3 - 1;
         let long = vec![b'a'; room];
@@ -1783,6 +1783,32 @@ mod tests {
             Block::write(&mut out, &deep, b"", 0, [].into_iter(), [].into_iter()),
             Err(BlockError::NameTooLong)
         );
+    }
+
+    /// The start area of the largest block {ARG_MAX} lets through, with the longest current
+    /// directory and every descriptor, lies inside AREA_MAX: 33 pages of 64.
+    #[test]
+    fn the_area_of_the_largest_block_fits_area_max() {
+        let mut out = vec![0; BLOCK_MAX + 4096];
+        // Three strings (7 bytes with their NULs besides `room`) and five pointers, two of them NULL.
+        let room = ARG_MAX - 7 - 8 * 5;
+        let long = vec![b'a'; room];
+        let mut cwd = vec![b'c'; PATH_MAX];
+        cwd[0] = b'/';
+        let len = Block::write(
+            &mut out,
+            b"/a",
+            &cwd,
+            0,
+            [&long[..], b"x"].into_iter(),
+            [&b"E=1"[..]].into_iter(),
+        )
+        .unwrap();
+        let read = Block::read(&out[..len]).unwrap();
+        let area = area_len(&read);
+        assert!(area > ARG_MAX, "{area}");
+        assert!(area as u64 <= AREA_MAX, "{area} of {AREA_MAX}");
+        assert_eq!(area_len(&read).next_multiple_of(4096), 33 * 4096);
     }
 
     #[test]
@@ -2541,7 +2567,7 @@ mod tests {
         assert_eq!(Slot::GIVEN[Slot::GIVEN.len() - 1], Slot::Layer);
         assert_eq!((Slot::Layer as usize) + 1, SLOTS);
         assert_eq!(SLOTS, 16);
-        assert_eq!((VERSION, START_VERSION), (9, 11));
+        assert_eq!((VERSION, START_VERSION), (10, 11));
         for (n, ok) in [(15, true), (16, false)] {
             let mut w = Writer::new();
             w.u32(n).unwrap();

@@ -870,7 +870,7 @@ fn native_role_mismatch_and_group_change_preserve_the_prepared_namespace() {
 
 #[test]
 fn namespace_actual_layout_keeps_paid_jobs_and_accounts_the_lock_pin() {
-    assert_eq!(core::mem::size_of::<Preparation>(), 664);
+    assert_eq!(core::mem::size_of::<Preparation>(), 728);
     assert_eq!(core::mem::size_of::<Node>(), 152);
     std::println!(
         "T4 actual layout: Preparation={} Node={} State={}",

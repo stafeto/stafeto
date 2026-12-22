@@ -28,6 +28,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <limits.h>
 #include <spawn.h>
 #include <stdint.h>
@@ -1065,6 +1066,43 @@ static int chown_by_user_body(void) {
     return 0;
 }
 
+
+/* NGROUPS_MAX 32: the 32nd supplementary group grants access on /data, the 31st does not reach it. */
+static int groups32_list(gid_t *list, int count) {
+    for (int i = 0; i < 32; i++) list[i] = (gid_t)(5000 + i);
+    return setgroups((size_t)count, list);
+}
+static int groups32_open_body(void) {
+    gid_t list[32];
+    DATA_CHECK(groups32_list(list, 32) == 0);
+    DATA_CHECK(setgid(2000) == 0 && setuid(1000) == 0);
+    int fd = open("/data/w-g32", O_RDWR);
+    DATA_CHECK(fd >= 0 && close(fd) == 0);
+    return 0;
+}
+static int groups32_refused_body(void) {
+    gid_t list[32];
+    DATA_CHECK(groups32_list(list, 31) == 0);
+    DATA_CHECK(setgid(2000) == 0 && setuid(1000) == 0);
+    errno = 0;
+    DATA_CHECK(open("/data/w-g32", O_RDWR) == -1 && errno == EACCES);
+    return 0;
+}
+static int group_32_grants_access(void) {
+    int fd = open("/data/w-g32", O_WRONLY | O_CREAT | O_EXCL, 0600);
+    DATA_CHECK(fd >= 0 && fchown(fd, 0, 5031) == 0 && fchmod(fd, 0070) == 0 && close(fd) == 0);
+    pid_t pid = fork();
+    DATA_CHECK(pid >= 0);
+    if (pid == 0) _exit(groups32_open_body() == 0 ? 0 : 31);
+    DATA_CHECK(wait_ok(pid) == 0);
+    pid = fork();
+    DATA_CHECK(pid >= 0);
+    if (pid == 0) _exit(groups32_refused_body() == 0 ? 0 : 32);
+    DATA_CHECK(wait_ok(pid) == 0);
+    DATA_CHECK(unlink("/data/w-g32") == 0);
+    return 0;
+}
+
 static int chown_by_a_user_is_refused(void) {
     DATA_CHECK(mkdir("/data/w-shared", 0777) == 0 && chmod("/data/w-shared", 0777) == 0);
     DATA_CHECK(chmod("/data", 0777) == 0);
@@ -1497,6 +1535,7 @@ static int write_run(void) {
     run_check("rmdir non-empty and cwd", rmdir_non_empty_and_cwd);
     run_check("times and chmod of an open file", times_and_chmod_of_an_open_file);
     run_check("chown by 1000", chown_by_a_user_is_refused);
+    run_check("group 32 grants access", group_32_grants_access);
     run_check("sticky directory", sticky_directory);
     run_check("a non-owner cannot write", a_non_owner_cannot_write);
     run_check("setuid then write", setuid_then_write);

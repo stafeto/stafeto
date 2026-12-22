@@ -10,6 +10,19 @@
 #![no_std]
 #![no_main]
 
+// The service copies with `ramfs::fastmem::ramfs_copy`: its steps are bounded in ticks and the copy
+// of the compiler runtime is slow. Only this binary carries the name, so the programs that link
+// relibc keep its own.
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+core::arch::global_asm!(
+    ".section .text.memcpy,\"ax\",%progbits",
+    ".global memcpy",
+    ".type memcpy,%function",
+    "memcpy:",
+    "b ramfs_copy",
+    ".size memcpy, .-memcpy",
+);
+
 use core::cell::UnsafeCell;
 use core::mem::ManuallyDrop;
 use proto_fs::{LayerOp, LayerReply, LayerStart, LayerStep, MAX_READ, MAX_WRITE, Method, VERSION};
@@ -4618,7 +4631,10 @@ impl Fs {
     }
     /// Only transport happens in this phase. Decoding the genuine Process reply
     /// is another receive, before any identity or inode effect is committed.
-    fn vouch_wire(&mut self, identity: &Handle<Channel>) -> NotaryReply<252> {
+    fn vouch_wire(
+        &mut self,
+        identity: &Handle<Channel>,
+    ) -> NotaryReply<{ proto_process::WHO_LEN }> {
         let Ok(copy) = sys::handle_duplicate(identity, Rights::NOTIFY | Rights::TRANSFER) else {
             return NotaryReply::Retry;
         };
@@ -4632,7 +4648,11 @@ impl Fs {
         let mut buffer = [0; rt::abi::MESSAGE_MAX];
         NotaryReply::read(reply.bytes(&mut buffer), reply.handles.is_empty())
     }
-    fn retained_wire(&mut self, identity: &Handle<Channel>, original: Binding) -> NotaryReply<260> {
+    fn retained_wire(
+        &mut self,
+        identity: &Handle<Channel>,
+        original: Binding,
+    ) -> NotaryReply<{ 8 + proto_process::WHO_LEN }> {
         let Some(who) = original.snapshot_ref() else {
             return NotaryReply::Denied;
         };

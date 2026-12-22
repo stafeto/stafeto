@@ -702,6 +702,15 @@ pub fn commit_lazy(address: Option<usize>) -> Result<(), i32> {
     })
 }
 
+/// The bytes the frames of the pages of the lazy objects of the program that have none yet
+/// come to: what `commit_lazy(None)` takes from the quota.
+pub fn lazy_missing_bytes() -> u64 {
+    heap(|state| {
+        let (mapped, present) = state.lazy_pages();
+        ((mapped - present) * PAGE) as u64
+    })
+}
+
 /// Whether a fault at `address`, a translation fault of a data access, is
 /// one of a lazy stack the quota could not pay for: the page is in a lazy
 /// piece with access, so the layer meant it to have a frame (SIGBUS).

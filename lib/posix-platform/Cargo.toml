@@ -33,6 +33,8 @@ layer = ["data", "posix-abi/layer"]
 # The probes of shared mappings pause the maker of an object
 # (`stafeto_probe_fill_pause`).
 map-probe = []
+# Deliberate break (`cargo xtask posix-resources breaks`): setgroups takes 16 groups, as before NGROUPS_MAX was 32.
+break-setgroups-16 = []
 # The probe of the grants of the pipe service for a shortened memfd (`stafeto_memfd_zero_probe`).
 memfd-probe = []
 # The callback of the probes at the stages of a fork (`stafeto_probe_fork_observe`).

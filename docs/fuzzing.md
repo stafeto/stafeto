@@ -1,4 +1,4 @@
-# Fuzzing the network service
+# Fuzzing the network service and the package and boot formats
 
 The switch of netd checks frames that untrusted programs put in their rings, inside the trusted
 base, and netd parses frames, DHCP messages and its own file. `fuzz/` holds the cargo-fuzz
@@ -108,6 +108,7 @@ reads the bytes the target set.
 moves, or a copy edited by hand, shows at once. After a pin move, `python3 fuzz/relibc-dns/check-pin.py --write` rewrites the copies from the new
 pin (it fetches the commit; a path of a checkout is an optional argument). `cargo test` in `fuzz/relibc-dns` runs the unit tests that came with the
 copies and the inputs the targets found (`tests/found.rs`).
+The job `host` of ci runs the check on every request, against the relibc source of the build step (`target/relibc/source`).
 
 The first campaign (21 December 2026, 10 minutes each, `nice -n 10`, seeds as the start, the captured answers of
 example.com, a four-label AWS name with eight A records, two CNAME chains, a PTR answer and two truncated datagrams):
@@ -128,3 +129,72 @@ A name of a record that holds bytes over 0x7F is longer than 255 bytes in the `S
 pin, runs the tests of the crate, then each of the four targets for 300 seconds from its seeds, and fails on a crash (the input stays in
 `fuzz/artifacts/<target>/`). `cargo xtask fuzz net` does the same for the five targets of netd and is not in the night yet. The workflow installs
 `cargo-fuzz` and `nightly-2026-05-24` for the group `nightly-stress`.
+
+## The package and boot formats (#774)
+
+Seven targets read what an untrusted package, repository, program or firmware hands over. They run on
+the host over the crates themselves (`lib/pkgfmt`, `lib/dynlink`, `kboot`), with the same profile as
+above (overflow checks and debug assertions on). `cargo xtask fuzz formats [--seconds N]` runs the
+set, `cargo xtask fuzz breaks [--seconds N]` the deliberate breaks.
+
+| Target | What it feeds | Invariant beyond "no panic" |
+|---|---|---|
+| `pkg_package` | A `.stpkg` file, up to 2 MiB (the largest package of the repository is 1.1 MiB) | A package that parses is walked whole (entries, content, manifest, policy) and its trailer never verifies against an empty trust. The entries are written again with the writer of `pkgfmt`: the new file parses, holds the same entries (path, mode, content, links that share a file keep sharing), the same `meta` and time, and a second write gives the same bytes |
+| `pkg_index` | The text of an `INDEX`, up to 256 KiB | `len` entries, names strictly ascending (so unique), each found again by `find`, and the writer gives back the text: the format has one spelling |
+| `pkg_revoked` | The text of the revocation list, up to 16 KiB (`REVOKED_FILE_MAX` of pkgd) | Names ascending without repeats, the writer gives back the text, and a key named in the list is refused by `trust::verify` for a block signed at or after the entry's time and accepted before it |
+| `pkg_verify` | A byte that picks a signed object and up to 16 edits of it (a position and a byte xored in) | The objects are the real revocation list of `keys/` with its block under the official root, the real release certificate, a package with a certificate chain, a package signed by a direct key, and a signed index. The check accepts the object as it was and refuses every object with a changed byte (in the data, the block or the certificate). A last mode hands arbitrary bytes to the block and certificate readers and `trust::verify`: a block that reads is written back byte for byte |
+| `pkg_small` | A byte that picks a reader, then its input | Public key lines, PEM private keys, blocks, certificates, times, base64, `meta` and the manifest read and written again give the input back |
+| `dynlink_elf` | A header (the bias of each module, the length of the first file) and two ELF files, the library and the program, up to 4 MiB together (`libc.so` is 3.5 MiB) | The memory is the pages of the loadable segments, as the process has them. Every write is one whole aligned word inside a read-write segment of a module, no read leaves the mapped pages, the reads of one run stay under 40 million (the work is bounded by the limits of the crate), counts stay under the limits, and a lookup is repeatable after a relocation or a refusal |
+| `fdt_tree` | A flattened device tree, up to 256 KiB | The walk keeps within `MAX_DEPTH`, every node ends, names and values lie inside the blob; the reservations end inside the blob; the seed region is in the blob; the usable memory lies inside the memory of the tree and clear of the ranges that are not mapped |
+
+### Seeds
+
+`seeds/pkg_package` holds three real packages of a build (toybox, ncompress, nbase, 32 KiB each).
+`seeds/pkg_index`, `pkg_revoked`, `pkg_verify` and `pkg_small` come from `seeds_formats.rs`, which runs
+with the other seeds (`cargo run --release --bin seeds`): indexes of the three packages, the real
+revocation list, edits at the places of a block, a certificate and a package, the real root, block and
+certificate of `keys/`. `seeds/fdt_tree` holds the nine device trees of the tests of `kboot` (the
+virtual machines of QEMU, the Raspberry Pi 5 and an Apple virtual machine) and the tree of the QEMU
+firmware fixture; the tool zeroes `kaslr-seed`, `rng-seed` and `serial-number` in each. The Raspberry Pi 5
+tree of the tests carries no serial number or address of a board. `seeds/dynlink_elf` holds the real
+`libc.so` of a build with each of three programs linked against it, cut by the tool to the
+segments' first bytes that hold the tables (250 KiB for 3.5 MiB); with `STAFETO_LIBC_SO=target/libc-so`
+set the tool writes them again, and without it keeps the files.
+
+### Deliberate breaks
+
+Each target has a break in the crate it reads, a cargo feature that `cargo xtask fuzz breaks` builds
+into the target; the run must end in a crash:
+
+| Feature | The break | Found by |
+|---|---|---|
+| `break-package-meta-size` | the reader takes a `meta` whose size is not the size of the content | `pkg_package` (the rewritten package has the right size) |
+| `break-index-repeats` | the index may repeat a name | `pkg_index` |
+| `break-revoked-repeats` | the list may repeat a name | `pkg_revoked` |
+| `break-verify-no-digest` | `trust::verify` skips the comparison of the hash | `pkg_verify` (a changed byte is accepted) |
+| `break-time-month-days` | every month has 31 days | `pkg_small` (the time does not read back) |
+| `break-relocate-readonly` | a relocation may write into a segment that is read-only | `dynlink_elf` |
+| `break-fdt-value-bounds` | the walk takes a property that ends past the block | `fdt_tree` |
+
+### First campaign (22 December 2026)
+
+Host: Apple M-series Mac, `nice -n 10`, at most two targets at a time, 30 minutes each (`-max_total_time=1800`,
+`-timeout=5`, `-rss_limit_mb=2048`, the `-max_len` above), seeds as the start, `nightly-2026-05-24`.
+Lines are those of the parser's own files in the merged corpus of the run (`cargo fuzz coverage`).
+
+| Target | Runs | cov (edges) | Lines covered of the parser | Peak RSS |
+|---|---|---|---|---|
+| `pkg_package` | 29 501 996 | 1 888 | `container.rs` 96.9 %, `manifest.rs` 91.7 %, `meta.rs` 90.3 %, `rootfs.rs` 77.8 % | 665 MiB |
+| `pkg_index` | 160 375 999 | 770 | `index.rs` 98.4 %, `text.rs` 100 % | 881 MiB |
+| `pkg_revoked` | 101 367 970 | 1 091 | `revoked.rs` 96.6 %, `time.rs` 97.9 % | 604 MiB |
+| `pkg_verify` | 9 467 920 | 2 423 | `sig.rs` 100 %, `cert.rs` 100 %, `trust.rs` 94.6 % | 430 MiB |
+| `pkg_small` | 254 457 436 | 985 | `keyfile.rs` 100 %, `b64.rs` 100 %, `time.rs` 97.9 %, `meta.rs` 90.3 % | 899 MiB |
+| `dynlink_elf` | 3 525 805 | 703 | `parse.rs` 99.0 %, `relocate.rs` 91.5 %, `symbol.rs` 96.9 %, `lib.rs` 100 % | 553 MiB |
+| `fdt_tree` | 116 160 965 | 737 | `fdt.rs` 100 %, `bootinfo.rs` 89.1 %, `memmap.rs` 63.0 % | 587 MiB |
+
+No crash, timeout or out-of-memory of a parser in the final runs. The dynamic-linking target needs the
+real files for its depth: the seeds reach a full relocation of `libc.so` and a program (about 1.5 million
+runs in the first attempt, which stopped at an overflow in the target's own page arithmetic, and a
+fresh run of 30 minutes after the fix).
+
+The nightly job runs `fuzz formats` (120 s each) and `fuzz breaks` (90 s each) after `fuzz dns`.

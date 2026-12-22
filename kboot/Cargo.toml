@@ -14,3 +14,6 @@ bench = false
 # The writer of device trees (fdt::Builder), for the boot loader, which needs
 # `alloc`; the kernel leaves it off.
 builder = []
+# Deliberate break (`cargo xtask fuzz breaks`): the walk takes a property whose value ends past
+# the structure block.
+break-fdt-value-bounds = []
