@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! `cargo xtask vpn-writes [break]`: the proof that the VPN image writes nothing to its root disk
-//! (#886, the owner's words: the image "writes no state to disk").
+//! (#886: the image "writes no state to disk").
 //!
 //! The VPN image boots under edk2 with a software TPM as the efi-identity probe does, with the
 //! root disk on an NVMe controller, the path of EBS on EC2, and with no snapshot mode: every request
@@ -24,8 +24,9 @@
 //!   sanitize, a command no list names);
 //! * the disk file before and after: its SHA-256 is the same.
 //!
-//! The trace is sampled at the first line of the kernel. Everything the firmware and the loader
-//! sent is before it; the number of commands after it is 0. The number of reads is above 0 (a
+//! The trace is sampled when the host saw the first line of the kernel. Everything the firmware and
+//! the loader sent is before it; the number of commands after it is 0. The lists hold for the whole
+//! run, wherever the sample falls. The number of reads and of admin IDENTIFY commands is above 0 (a
 //! counter that sees nothing is no proof). `break` builds the loader with a planted fault
 //! (`break-writes-sector`: it reads sector 0 and writes the same bytes back, one WRITE) and the
 //! probe must fail on the count; the file stays the same, so the count is the proof and the file's
@@ -135,6 +136,16 @@ impl Counts {
         if self.reads == 0 || reads == 0 {
             return Err(format!(
                 "the counters saw no read of the disk ({self:?}): they count nothing"
+            ));
+        }
+        if self
+            .trace
+            .admin
+            .get("NVME_ADM_CMD_IDENTIFY")
+            .is_none_or(|&n| n == 0)
+        {
+            return Err(format!(
+                "the trace saw no IDENTIFY of the controller ({self:?}): it counts no admin command"
             ));
         }
         let mut found = Vec::new();
@@ -597,6 +608,14 @@ pci_nvme_io_cmd cid 3 nsid 1 sqid 1 opc 0x2 opname 'NVME_NVM_CMD_READ'
                 .keys()
                 .all(|k| ADMIN_ALLOWED.contains(&k.as_str()))
         );
+    }
+
+    #[test]
+    fn a_trace_with_no_admin_command_is_no_proof() {
+        let mut counts = run_of("", "");
+        counts.trace.admin.clear();
+        counts.at_kernel.admin.clear();
+        assert!(counts.verdict().unwrap_err().contains("no IDENTIFY"));
     }
 
     #[test]
