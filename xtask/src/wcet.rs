@@ -16,6 +16,8 @@ use std::process::Command;
 use crate::{KERNEL_TARGET, cargo, jobs, llvm_tool, root, run_cmd, target_dir};
 
 mod bound;
+mod start;
+pub use start::start_stack;
 
 /// The entry paths of the kernel, by the symbol each one starts at: the
 /// system calls, every entry from EL0 (which ends in the scheduler's

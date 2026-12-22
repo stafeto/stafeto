@@ -114,22 +114,21 @@ fn check_ram_main_frame(text: &str) -> Result<usize, String> {
 /// The frame of `__rt_main` in the disassembly `text`: the registers it saves, the stack probe
 /// (every page of it) and the rest; an error above `limit` bytes. `what` names the service.
 fn check_main_frame(text: &str, what: &str, limit: usize) -> Result<usize, String> {
-    let (mut active, mut found, mut frame) = (false, false, 0);
+    let lines = body(text, "__rt_main").ok_or_else(|| format!("{what} main symbol missing"))?;
+    let frame = fixed_frame(lines.into_iter().filter_map(instruction), what)?;
+    if frame > limit {
+        return Err(format!("{what} main frame {frame} exceeds {limit} bytes"));
+    }
+    Ok(frame)
+}
+
+pub(crate) fn fixed_frame<'a>(
+    instructions: impl Iterator<Item = (&'a str, &'a str)>,
+    what: &str,
+) -> Result<usize, String> {
+    let mut frame = 0;
     let mut probe = None;
-    for line in text.lines() {
-        if let Some((_, name)) = line.split_once(" <")
-            && let Some(name) = name.strip_suffix(">:")
-        {
-            active = name == "__rt_main";
-            found |= active;
-            continue;
-        }
-        if !active {
-            continue;
-        }
-        let Some((mnemonic, operands)) = instruction(line) else {
-            continue;
-        };
+    for (mnemonic, operands) in instructions {
         let operands = operands
             .split_once("//")
             .map_or(operands, |(code, _)| code)
@@ -164,14 +163,8 @@ fn check_main_frame(text: &str, what: &str, limit: usize) -> Result<usize, Strin
             return Err(format!("dynamic {what} main stack adjustment"));
         }
     }
-    if !found {
-        return Err(format!("{what} main symbol missing"));
-    }
     if let Some(pages) = probe {
         frame += (pages - 1) * 4096;
-    }
-    if frame > limit {
-        return Err(format!("{what} main frame {frame} exceeds {limit} bytes"));
     }
     Ok(frame)
 }
