@@ -310,18 +310,26 @@ pub fn event_suites(overflow: bool) -> Result<(), String> {
                     std::time::Duration::from_secs(15),
                 )?;
                 println!("rust-overflow {role} {code} {lines:?}");
-                if code != 134
-                    || !lines
-                        .iter()
-                        .any(|line| line.contains("has overflowed its stack"))
-                {
+                // Rust's install_main_guard_linux_musl returns None. Only the
+                // worker has a known guard range for std's overflow report.
+                let diagnostic = lines
+                    .iter()
+                    .any(|line| line.contains("has overflowed its stack"));
+                let passed = if role == "main" {
+                    code == 139
+                        && !diagnostic
+                        && !lines.iter().any(|line| line.contains("stack overflow"))
+                } else {
+                    code == 134 && diagnostic
+                };
+                if !passed {
                     failed.push(role);
                 }
             }
             return if failed.is_empty() {
                 Ok(())
             } else {
-                Err(format!("missing std overflow diagnostic: {failed:?}"))
+                Err(format!("unexpected std overflow result: {failed:?}"))
             };
         }
         let mio = include_str!("../../tools/mio-pass.txt");
