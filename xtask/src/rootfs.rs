@@ -2830,12 +2830,17 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             }
             files
         }
-        "boot-event-suites.img" => {
+        "boot-event-suites.img" | "boot-rust-overflow.img" => {
             let mut files = net_files(name);
-            for (path, tag) in [
-                ("/bin/uv-tests", "uv-tests"),
-                ("/bin/mio-tests", "mio-tests"),
-            ] {
+            let programs: &[(&str, &str)] = if name == "boot-rust-overflow.img" {
+                &[("/bin/rust-overflow", "rust-overflow")]
+            } else {
+                &[
+                    ("/bin/uv-tests", "uv-tests"),
+                    ("/bin/mio-tests", "mio-tests"),
+                ]
+            };
+            for &(path, tag) in programs {
                 let data =
                     std::fs::read(crate::target_dir().join("event-suites").join(tag)).unwrap();
                 files.push(of(path, 0o755, ROOT, Source::Bytes(tag, data.leak())));

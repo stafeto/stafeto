@@ -143,6 +143,7 @@ __attribute__((noinline)) static void overflow(size_t length) {
 
 int main(int argc, char **argv) {
     const char *mode = argc > 1 ? argv[1] : "hello";
+    if (getauxval(51) != 16384 || sysconf(_SC_MINSIGSTKSZ) != 16384) return 89;
     if (strcmp(mode, "wait") == 0) {
         char byte;
         printf("so-hello: waiting\n");

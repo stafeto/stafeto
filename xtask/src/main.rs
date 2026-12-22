@@ -3203,6 +3203,7 @@ commands:
             compares the versions of nginx and OpenSSL, the fingerprint of
             `nginx -T` and the SHA-256 of /www, and fetches every file
   event-suites         run the libuv and mio pass lists on the network image
+  rust-overflow        check std stack overflow diagnostics on main and worker threads
   posix-net instances  run one worker on each CPU of two, homed on the instance of its CPU
   posix-net boundaries        check ABI limits on the host and in the guest
   posix-net [steps] [MACHINE] run `posix-net` in the guest: the limit of 1 024
@@ -3888,7 +3889,8 @@ fn main() {
         Some("vpn-boot-data") => vpn_boot_data::command(&args[1..]),
         Some("net-tls") => net_tls::command(&args[1..]),
         Some("probe-ca") => probe_ca::command(&args[1..]),
-        Some("event-suites") => posix_net::event_suites(),
+        Some("event-suites") => posix_net::event_suites(false),
+        Some("rust-overflow") => posix_net::event_suites(true),
         Some("posix-net") => posix_net::command(&args[1..]),
         Some("fstack-probe") if args.get(1).map(String::as_str) == Some("device") => {
             fstack_device::command(&args[2..])

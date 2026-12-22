@@ -2180,12 +2180,33 @@ fn exec_selected<'s>(
     // Back from an exec that failed before step 4: all as it was.
     crate::signals::resume_others();
     block.mask.store(mask, Ordering::SeqCst);
+    #[cfg(feature = "change-probe")]
+    crate::signals::probe_exec_signal(1);
     crate::signals::deliver_now();
+    #[cfg(feature = "change-probe")]
+    crate::signals::probe_exec_signal(4);
     result
 }
 
 /// exec once the process stopped (steps 2 to 7).
+#[inline(never)]
 fn exec_stopped<'s>(
+    source: ExecSource<'_>,
+    argv: impl Iterator<Item = &'s [u8]> + Clone,
+    envp: impl Iterator<Item = &'s [u8]> + Clone,
+    umask: u32,
+    mask: u64,
+    pending: u64,
+    probe: Probe,
+) -> Result<core::convert::Infallible, i32> {
+    Err(crate::mmap::on_exec_stack(move || {
+        let Err(error) = exec_on_private_stack(source, argv, envp, umask, mask, pending, probe);
+        error
+    }))
+}
+
+#[inline(never)]
+fn exec_on_private_stack<'s>(
     source: ExecSource<'_>,
     argv: impl Iterator<Item = &'s [u8]> + Clone,
     envp: impl Iterator<Item = &'s [u8]> + Clone,
