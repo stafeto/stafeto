@@ -433,6 +433,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("htop-dialog", 39),
     ("cpus-dialog smp 1", 66),
     ("cpus-dialog smp 4", 60),
+    ("script-exec", 40),
+    ("script-exec breaks", 40),
     ("ncdu-dialog", 3),
     ("doom-headless", 69),
     ("ash-shell-exit", 36),
@@ -785,7 +787,7 @@ const SOLO: [&str; 3] = ["nvme-persist steps", "layer-cli", "layer-cli breaks"];
 /// of 150 to 300 s, so it too judges the host's time. The interactive dialogs of the terminal
 /// (ash, nano, vi, htop, ncdu, bash and the two of the CPUs) wait for the guest's output under a
 /// timeout of the host's clock, and a host loaded by the pool let `bash-dialog` miss its `^C`.
-const QUIET: [&str; 9] = [
+const QUIET: [&str; 11] = [
     budget_hog::UNBOUND_PART,
     "ash-dialog",
     "nano-dialog",
@@ -795,6 +797,8 @@ const QUIET: [&str; 9] = [
     "bash-dialog",
     "cpus-dialog smp 1",
     "cpus-dialog smp 4",
+    "script-exec",
+    "script-exec breaks",
 ];
 
 /// How the failure of a probe is judged.

@@ -272,6 +272,69 @@ def build(utilities: bool, suid: bool = False) -> None:
             replace(SOURCE / f"coreutils/{applet}.c",
                     f"APPLET_NOEXEC({applet}, {applet}, BB_DIR_BIN, BB_SUID_DROP, {applet})",
                     f"APPLET_NOFORK({applet}, {applet}, BB_DIR_BIN, BB_SUID_DROP, {applet})")
+    # PATH decides which program a command name is (#1131). FEATURE_SH_STANDALONE makes ash take an
+    # applet at once, before any look at PATH, and start it again through CONFIG_BUSYBOX_EXEC_PATH:
+    # a program of the user's or of a package that stands earlier in PATH lost to the applet, and
+    # the process was named busybox (net-otel-live names the program httpd). Here the search of PATH
+    # comes first. A file that is no more than a link to busybox (`/bin/ls`) lets the applets that
+    # run inside the shell (NOEXEC and NOFORK) run there as before, and every other name is
+    # started as the file the search found, so that the process has the name of the file. The
+    # applet is taken at once only when the search finds nothing (the smallest images have no link).
+    # `shellexec` follows the answer of the search: it took an applet by its name again.
+    ash_c = SOURCE / "shell/ash.c"
+    replace(ash_c,
+            "#if ENABLE_FEATURE_SH_STANDALONE\n\t{\n\t\tint applet_no = find_applet_by_name(name);\n"
+            "\t\tif (applet_no >= 0) {\n\t\t\tentry->cmdtype = CMDNORMAL;\n"
+            "\t\t\tentry->u.index = -2 - applet_no;\n\t\t\treturn;\n\t\t}\n\t}\n#endif\n",
+            "#if ENABLE_FEATURE_SH_STANDALONE\n\tint applet_no = find_applet_by_name(name);\n#endif\n")
+    replace(ash_c,
+            "\t\tTRACE((\"searchexec \\\"%s\\\" returns \\\"%s\\\"\\n\", name, fullname));\n",
+            "\t\tTRACE((\"searchexec \\\"%s\\\" returns \\\"%s\\\"\\n\", name, fullname));\n"
+            "#if ENABLE_FEATURE_SH_STANDALONE\n"
+            "\t\tif (applet_no >= 0\n"
+            "\t\t && (APPLET_IS_NOFORK(applet_no) || APPLET_IS_NOEXEC(applet_no))\n"
+            "\t\t && is_busybox_link(fullname)\n"
+            "\t\t) {\n"
+            "\t\t\tidx = -2 - applet_no;\n"
+            "\t\t}\n"
+            "#endif\n")
+    replace(ash_c,
+            "\t/* We failed.  If there was an entry for this command, delete it */\n",
+            "#if ENABLE_FEATURE_SH_STANDALONE\n"
+            "\tif (applet_no >= 0) {\n"
+            "\t\tif (cmdp && updatetbl)\n"
+            "\t\t\tdelete_cmd_entry();\n"
+            "\t\tentry->cmdtype = CMDNORMAL;\n"
+            "\t\tentry->u.index = -2 - applet_no;\n"
+            "\t\treturn;\n"
+            "\t}\n"
+            "#endif\n"
+            "\t/* We failed.  If there was an entry for this command, delete it */\n")
+    replace(ash_c,
+            "\t || (applet_no = find_applet_by_name(prog)) >= 0\n",
+            "\t || (idx <= -2 && (applet_no = -2 - idx) >= 0)\n")
+    replace(ash_c,
+            "static void\nfind_command(char *name, struct cmdentry *entry, int act, const char *path)\n",
+            "#if ENABLE_FEATURE_SH_STANDALONE\n"
+            "/* Whether `path` is a symbolic link to busybox: the file of an applet. */\n"
+            "static int is_busybox_link(const char *path)\n"
+            "{\n"
+            "\tstruct stat st;\n"
+            "\tchar target[64];\n"
+            "\tssize_t n;\n"
+            "\tconst char *base;\n"
+            "\tif (lstat(path, &st) < 0 || !S_ISLNK(st.st_mode))\n"
+            "\t\treturn 0;\n"
+            "\tn = readlink(path, target, sizeof(target) - 1);\n"
+            "\tif (n <= 0)\n"
+            "\t\treturn 0;\n"
+            "\ttarget[n] = '\\0';\n"
+            "\tbase = strrchr(target, '/');\n"
+            "\tbase = base ? base + 1 : target;\n"
+            "\treturn strcmp(base, \"busybox\") == 0;\n"
+            "}\n"
+            "#endif\n\n"
+            "static void\nfind_command(char *name, struct cmdentry *entry, int act, const char *path)\n")
     # relibc next to the other C libraries of platform.h: the glibc
     # extensions it lacks, alloca from its own header, and the declaration
     replace(SOURCE / "include/platform.h",
@@ -399,6 +462,12 @@ def build(utilities: bool, suid: bool = False) -> None:
                 "#define USE_LIBC_RESOLV 1", "#define USE_LIBC_RESOLV 0")
     run("make", "allnoconfig", cwd=SOURCE)
     config = SOURCE / ".config"
+    # The shell runs a file that execve refuses with ENOEXEC through itself (POSIX XCU 2.9.1.1), and
+    # BusyBox starts itself again for an applet, both by this path. The images have no
+    # /proc/self/exe (what /proc holds are the PIDs and the files of the system), and the file of
+    # BusyBox lies at /bin/busybox in every image that has a shell (#1131).
+    replace(config, 'CONFIG_BUSYBOX_EXEC_PATH="/proc/self/exe"',
+            'CONFIG_BUSYBOX_EXEC_PATH="/bin/busybox"')
     if suid:
         # The names of SUID_NAMES are switched on below; the string of the default hash and the
         # ranges of the identifiers are set here.
