@@ -95,6 +95,11 @@ static FILES: Cell = Cell(UnsafeCell::new(MaybeUninit::uninit()));
 
 fn connect_files(parent: &Handle<Channel>) -> Result<&'static mut PosixFs, FsError> {
     let startup = StartupFiles::connect(parent, false)?;
+    // A second session of the file service whose channel the poller asks about when a look fails.
+    if let Ok(probe) = rt::service::connect(parent, "ramfs") {
+        PROBE.store(probe.raw().0, Ordering::Relaxed);
+        core::mem::forget(probe);
+    }
     // SAFETY: FILES is aligned, writable and used by nobody else; the one thread of the service
     // reaches it from here on.
     unsafe {
@@ -218,6 +223,11 @@ static POLL_STACK: rt::Stack<POLL_STACK_BYTES> = rt::Stack::new();
 static LAST_LOOK: AtomicU64 = AtomicU64::new(0);
 static LENT: AtomicBool = AtomicBool::new(false);
 static POLLER: AtomicU64 = AtomicU64::new(0);
+/// A second session with the file service, only to ask the kernel whether its channel is closed
+/// (the raw handle, 0 for none), and whether the first loan of the level has been told.
+static PROBE: AtomicU64 = AtomicU64::new(0);
+static TOLD: AtomicBool = AtomicBool::new(false);
+static STUCK: AtomicBool = AtomicBool::new(false);
 
 fn since_boot() -> u64 {
     rt::time::ticks_to_ns(rt::time::now())
@@ -304,7 +314,8 @@ extern "C" fn poller(parent: u64) -> ! {
         let look = look(files);
         let now = since_boot();
         LAST_LOOK.store(now, Ordering::Relaxed);
-        if LENT.load(Ordering::Relaxed) {
+        // The first loan only: a line at level 45 every 5 s would itself be a delay.
+        if LENT.load(Ordering::Relaxed) && !TOLD.swap(true, Ordering::Relaxed) {
             rt::println!("power: the look was overdue and ran at the service's level");
         }
         let verdict = if asked {
@@ -332,8 +343,13 @@ extern "C" fn poller(parent: u64) -> ! {
             POLL_STACK.used()
         );
         // The step lent the level: back to the base one now that a look is finished.
-        if LENT.swap(false, Ordering::Relaxed) {
-            let _ = poller_to(POLL_LEVEL);
+        if LENT.load(Ordering::Relaxed) {
+            if poller_to(POLL_LEVEL) {
+                LENT.store(false, Ordering::Relaxed);
+            } else if !STUCK.swap(true, Ordering::Relaxed) {
+                // It stays at the service's level and the next look tries again.
+                rt::println!("power: the look thread did not go back to its level");
+            }
         }
     }
 }
@@ -366,7 +382,14 @@ fn look(files: &mut PosixFs) -> Look {
             Look::Found
         }
         Err(FsError::NoEntry) => Look::NoFile,
-        Err(_) => Look::Failed,
+        Err(_) => {
+            // Only a closed channel is the end of the file service; a shortage passes.
+            let probe = PROBE.load(Ordering::Relaxed);
+            let closed = probe != 0
+                && sys::channel_info(&Handle::<Channel>::borrowed(abi::Handle(probe)))
+                    .is_ok_and(|info| info.closed);
+            if closed { Look::Closed } else { Look::Failed }
+        }
     }
 }
 
