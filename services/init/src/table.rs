@@ -21,7 +21,7 @@ use proto_wire::Name;
 
 /// The records of a table at most: the checks, LIST and the queue of the
 /// worker stay short.
-pub const MAX_RECORDS: usize = 16;
+pub const MAX_RECORDS: usize = 17;
 /// The highest ceiling of a record: init's worker thread works one level
 /// above the ceiling of the service it works for, at most at 62, under
 /// init's 63 (spec 8).
@@ -57,7 +57,7 @@ pub fn gives_msi(r: &Record) -> bool {
 
 /// The names init gives in start data besides the DMA objects (worker.rs):
 /// no window, binding or DMA object takes one.
-pub const START_DATA_NAMES: [&str; 9] = [
+pub const START_DATA_NAMES: [&str; 10] = [
     proto_init::VPN_CONFIG,
     MSI,
     "console",
@@ -67,6 +67,7 @@ pub const START_DATA_NAMES: [&str; 9] = [
     BOOT_IMAGE,
     IDENTITY_SESSION,
     SEED,
+    proto_init::relay::CHANNEL,
 ];
 /// The name of the page of the boot seed (abi::INIT_SEED) in the start
 /// data of the entropy service: a copy with MAP_READ, MAP_WRITE and
@@ -127,8 +128,10 @@ pub const NET_SERVICE: &str = "net";
 pub const ENTROPY_SERVICE: &str = "entropy";
 /// The clients init gives the RAM file service's boot profile
 /// (proto_fs::BOOT_PROFILE): the diagnostic client of the RAM service and
-/// the network service, which reads `/etc/netd.conf` as the boot root.
+/// the network service, which reads `/etc/netd.conf` as the boot root, and the power service of the
+/// Raspberry Pi 5, which reads `/etc/wdog-limit` and looks for `/run/reboot`.
 pub const BOOT_PROFILE_CLIENTS: &[&str] = &[
+    POWER_SERVICE,
     "ramfs-probe",
     NET_SERVICE,
     "layer-probe",
@@ -589,6 +592,15 @@ impl Budget {
             t_ns: budget.t_ns,
             low: budget.low,
         }
+    }
+
+    /// Whether the budget takes a share of its CPU from the levels below it. A record at level 1
+    /// (`cwrelay`) has no level below it: its budget accounts and demotes it from a level a
+    /// request lent it to 1, and the share check leaves it out. At any other level a budget
+    /// whose `low` is the record's level would never demote and would take what it likes, so the
+    /// table check refuses it (`check_budgets`).
+    pub const fn takes_share(&self, priority: u8) -> bool {
+        priority != 1
     }
 
     /// The share of its CPU the budget takes, in parts per million, rounded up.
@@ -1346,6 +1358,8 @@ fn check_budgets(table: &[Record]) -> Result<(), TableError<'static>> {
                 && b.t_ns >= abi::MIN_PERIOD_NS
                 && b.t_ns <= abi::MAX_PERIOD_NS
                 && (1..=r.priority).contains(&b.low)
+                // Only a record at level 1 may have a budget that never demotes it.
+                && (b.low < r.priority || r.priority == 1)
                 && usize::from(b.cpu) < ppm.len();
             if !fine {
                 return Err(TableError::Budget {
@@ -1353,7 +1367,9 @@ fn check_budgets(table: &[Record]) -> Result<(), TableError<'static>> {
                     name: b.name,
                 });
             }
-            ppm[usize::from(b.cpu)] += b.share_ppm();
+            if b.takes_share(r.priority) {
+                ppm[usize::from(b.cpu)] += b.share_ppm();
+            }
         }
     }
     for (cpu, &sum) in ppm.iter().enumerate() {
@@ -1467,6 +1483,17 @@ pub fn start_data_names(r: &Record) -> usize {
         + r.budgets.len()
         + posix
         + 2 * usize::from(timeline_objects(r))
+        + usize::from(gives_relay(r))
+}
+
+/// Whether init gives `r` an end of the hand-off of span batches (`proto_init::relay`): the
+/// records `cwrelay` and `traced` (or `relay-probe`, its stand-in in the guest test of
+/// `cwrelay`) of a table that has `cwrelay` and one of the others.
+pub fn gives_relay(r: &Record) -> bool {
+    let has = |name| table().iter().any(|t| t.name == name);
+    matches!(r.name, "traced" | "relay-probe" | "cwrelay")
+        && has("cwrelay")
+        && (has("traced") || has("relay-probe"))
 }
 
 /// Keep timeline rights separate from the log and scheduling policy.
@@ -1803,6 +1830,7 @@ pub mod net;
 pub mod never;
 pub mod normal;
 pub mod pc_probe;
+pub mod pi5;
 pub mod pkg;
 pub mod ramfs;
 pub mod shutdown;
@@ -1885,6 +1913,8 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-net") as usize
     + cfg!(feature = "table-net-probe") as usize
     + cfg!(feature = "table-net-traced") as usize
+    + cfg!(feature = "table-net-relay") as usize
+    + cfg!(feature = "table-net-relay-traced") as usize
     + cfg!(feature = "table-vpn") as usize
     + cfg!(feature = "table-nginx-cache") as usize
     + cfg!(feature = "table-pci-walk-vz") as usize
@@ -1944,7 +1974,8 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-shutdown") as usize
     + cfg!(feature = "table-stop-handlers") as usize
     + cfg!(feature = "table-power-button") as usize
-    + cfg!(feature = "table-aws-qemu") as usize;
+    + cfg!(feature = "table-aws-qemu") as usize
+    + cfg!(feature = "table-pi5") as usize;
 /// The kind of image this build is: the AWS image (or its stand on QEMU, `table-aws-qemu`), the image that ships (no table feature), or a
 /// probe image (`watch::Image`).
 pub const IMAGE: crate::watch::Image = if cfg!(feature = "table-aws")
@@ -2042,6 +2073,8 @@ const _: () = assert!(
     feature = "table-net",
     feature = "table-net-probe",
     feature = "table-net-traced",
+    feature = "table-net-relay",
+    feature = "table-net-relay-traced",
     feature = "table-vpn",
     feature = "table-nginx-cache",
     feature = "table-pci-walk-vz",
@@ -2102,7 +2135,8 @@ const _: () = assert!(
     feature = "table-shutdown",
     feature = "table-stop-handlers",
     feature = "table-power-button",
-    feature = "table-aws-qemu"
+    feature = "table-aws-qemu",
+    feature = "table-pi5"
 )))]
 pub const TABLE: &[Record] = normal::TABLE;
 #[cfg(feature = "table-ramfs")]
@@ -2165,12 +2199,44 @@ pub const TABLE: &[Record] = ramfs::OS_TEST_DATA_TABLE;
 pub const TABLE: &[Record] = ramfs::OS_TEST_LAYER_TABLE;
 #[cfg(feature = "table-busybox")]
 pub const TABLE: &[Record] = ramfs::BUSYBOX_TABLE;
-#[cfg(feature = "busybox-tests")]
+#[cfg(all(feature = "busybox-tests", not(feature = "busybox-tests-data")))]
 pub const TABLE: &[Record] = &{
     let mut table = [ramfs::BUSYBOX_DIALOG_TABLE[0]; ramfs::BUSYBOX_DIALOG_TABLE.len()];
     table.copy_from_slice(ramfs::BUSYBOX_DIALOG_TABLE);
     // runtest, its sh -e child, a command substitution and a fourth pipeline stage.
     table[2].quota += 4 * ramfs::BUSYBOX_DIALOG_QUOTA;
+    table
+};
+#[cfg(feature = "busybox-tests-data")]
+pub const TABLE: &[Record] = &{
+    const LEN: usize = ramfs::BUSYBOX_DIALOG_DATA_TABLE.len()
+        + cfg!(feature = "busybox-tests-layer") as usize
+        + cfg!(feature = "root-tests") as usize;
+    let mut table = [ramfs::BUSYBOX_DIALOG_DATA_TABLE[0]; LEN];
+    let mut i = 0;
+    while i < ramfs::BUSYBOX_DIALOG_DATA_TABLE.len() {
+        table[i] = ramfs::BUSYBOX_DIALOG_DATA_TABLE[i];
+        i += 1;
+    }
+    table[2].quota += 4 * ramfs::BUSYBOX_DIALOG_QUOTA;
+    #[cfg(feature = "root-tests")]
+    {
+        table[2] = net::NET_PROCESS_SERVICE;
+        table[7] = Record {
+            waits: table[7].waits,
+            ..net::NET_LAUNCHER
+        };
+        table[LEN - 1] = net::NETD_QEMU;
+    }
+    #[cfg(feature = "busybox-tests-layer")]
+    {
+        table[11] = table[7];
+        table[11].waits = &[Wait {
+            service: "layerd",
+            deadline_ms: base::LAYERD_READY_MS,
+        }];
+        table[7] = pkg::LAYERD;
+    }
     table
 };
 #[cfg(all(feature = "table-busybox-dialog", not(feature = "busybox-tests")))]
@@ -2197,6 +2263,8 @@ pub const TABLE: &[Record] = vz::TABLE;
 pub const TABLE: &[Record] = vz::POSIX_ABI_TABLE;
 #[cfg(feature = "table-busybox-dialog-vz")]
 pub const TABLE: &[Record] = vz::BUSYBOX_DIALOG_TABLE;
+#[cfg(feature = "table-pi5")]
+pub const TABLE: &[Record] = pi5::TABLE;
 #[cfg(feature = "table-aws")]
 pub const TABLE: &[Record] = aws::TABLE;
 #[cfg(feature = "table-aws-qemu")]
@@ -2280,6 +2348,10 @@ pub const TABLE: &[Record] = net::NET_TABLE;
 pub const TABLE: &[Record] = net::NET_PROBE_TABLE;
 #[cfg(feature = "table-net-traced")]
 pub const TABLE: &[Record] = net::NET_TRACED_TABLE;
+#[cfg(feature = "table-net-relay")]
+pub const TABLE: &[Record] = net::NET_RELAY_TABLE;
+#[cfg(feature = "table-net-relay-traced")]
+pub const TABLE: &[Record] = net::NET_RELAY_TRACED_TABLE;
 #[cfg(feature = "table-vpn")]
 pub const TABLE: &[Record] = net::VPN_TABLE;
 #[cfg(feature = "table-nginx-cache")]
@@ -2434,8 +2506,11 @@ pub const ALL_TABLES: &[&[Record]] = &[
     ramfs::POSIX_MAP_BIG_TABLE,
     aws::TABLE,
     aws::QEMU_TABLE,
+    pi5::TABLE,
     net::NET_TABLE,
     net::NET_TRACED_TABLE,
+    net::NET_RELAY_TABLE,
+    net::NET_RELAY_TRACED_TABLE,
     net::NET_TWO_TABLE,
     net::NET_VZ_TABLE,
     net::NET_VZ2_TABLE,
@@ -2643,7 +2718,13 @@ mod tests {
                     continue;
                 };
                 served += 1;
-                assert!(r.free > 0 && r.free < r.priority, "{}", r.name);
+                // A record at level 1 has no level below it: its `free` is the ceiling (0), and
+                // it runs at the floor whether or not it holds its budget (`cwrelay`).
+                assert!(
+                    (r.free > 0 && r.free < r.priority) || (r.priority == 1 && r.free == 0),
+                    "{}",
+                    r.name
+                );
                 for up in [0b0001u8, 0b0011, 0b0111, 0b1111] {
                     let (mask, _) = on_cpus(r.cpus, up);
                     let cpu = budget_cpu(r.log, mask, serve.cpu);
@@ -3215,10 +3296,11 @@ mod tests {
         assert!(check(&[service("sixteen-bytes!!!", 40, 40)]).is_ok());
         let names = [
             "a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q",
+            "r",
         ];
         let many = names.map(|n| service(n, 40, 40));
         assert!(check(&many[..MAX_RECORDS]).is_ok());
-        assert_eq!(refused(&many), "17 records, at most 16");
+        assert_eq!(refused(&many), "18 records, at most 17");
     }
 
     #[test]
@@ -4369,7 +4451,7 @@ mod tests {
     /// takes its key from it, so a network service has the entropy
     /// service in its image, and a POSIX process that asks for it too.
     #[test]
-    fn a_client_of_the_entropy_service_has_it_and_only_two_images_go_without_a_driver() {
+    fn a_client_of_the_entropy_service_has_it_and_only_three_images_go_without_a_driver() {
         let mut seed_only = 0;
         let tables = all_tables().into_iter().chain([entropy::SEED_TABLE]);
         for table in tables {
@@ -4394,7 +4476,10 @@ mod tests {
                 );
             }
         }
-        assert_eq!(seed_only, 2, "EC2's image and the probe of the seed");
+        assert_eq!(
+            seed_only, 3,
+            "EC2's image, the probe of the seed and the Raspberry Pi 5's image"
+        );
     }
 
     #[test]
@@ -5098,7 +5183,7 @@ mod tests {
         assert!(commands >= (30_440 + 4_096) * PAGE);
         assert_eq!(base::INIT_RESERVE_PAGES, 16_384);
         // The service of the network is the one of the network image, and the
-        // disk and package services close the table: 15 of 16 records.
+        // disk and package services close the table: 15 of 17 records.
         assert_eq!(base::BASE_TABLE[12].name, net::NETD.name);
         assert_eq!(base::BASE_TABLE.last().unwrap().name, "pkgd");
         assert_eq!(base::BASE_TABLE.len(), 15);
@@ -5949,6 +6034,48 @@ mod tests {
         // The longest T passes.
         static LONGEST: [Budget; 1] = [budget("longest", 0, 100_000, abi::MAX_PERIOD_NS)];
         assert!(check_one(budgeted("svc", &LONGEST)).is_ok());
+    }
+
+    /// A budget whose `low` is the record's own level never demotes the thread: only a record at
+    /// level 1, which has no level below it, may have one, and its budget takes no share. At any
+    /// other level the table is refused, whether the budget is small or not.
+    #[test]
+    fn a_budget_that_never_demotes_is_refused_above_level_1_and_takes_no_share_at_level_1() {
+        static SAME: [Budget; 1] = [Budget {
+            low: 40,
+            ..budget("same", 0, 10_000, 1_000_000)
+        }];
+        assert_eq!(
+            check_one(budgeted("svc", &SAME)),
+            Err(TableError::Budget {
+                record: "svc",
+                name: "same"
+            })
+        );
+        // One below the level passes.
+        static BELOW: [Budget; 1] = [Budget {
+            low: 39,
+            ..budget("below", 0, 10_000, 1_000_000)
+        }];
+        assert!(check_one(budgeted("svc", &BELOW)).is_ok());
+        // At level 1, `low` 1 passes, and even 90 % of CPU 0 takes no share.
+        static FLOOR: [Budget; 1] = [budget("floor", 0, 900_000, 1_000_000)];
+        let floor = Record {
+            budgets: &FLOOR,
+            ..service("floor", 1, 2)
+        };
+        assert!(check_one(floor).is_ok());
+        assert!(!FLOOR[0].takes_share(1));
+        assert!(FLOOR[0].takes_share(2));
+        // A record at level 2 with the same budget is over the share.
+        let two = Record {
+            budgets: &FLOOR,
+            ..service("two", 2, 3)
+        };
+        assert!(matches!(
+            check_one(two),
+            Err(TableError::BudgetShare { .. })
+        ));
     }
 
     #[test]

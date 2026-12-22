@@ -42,7 +42,10 @@ mod owed;
 mod tail;
 
 pub use deep::Prewalk;
-pub use lease::{CANDIDATES_MAX, Candidate, LEASE_CLIENT_MAX_NS, LEASE_GAP_NS, Lapse, Pick};
+pub use lease::{
+    CANDIDATES_MAX, Call, Candidate, LEASE_CLIENT_BASE_NS, LEASE_CLIENT_CAP_NS, LEASE_GAP_NS,
+    LEASE_PART_BYTES, LEASE_PART_NS, Lapse, Pick, gaps_allowed,
+};
 pub use mount::{Mounted, Recovered, StartWork, Step, bump_epoch, ensure_orphans, recover_orphans};
 use names::{denied, entry_of, split, stat_record};
 pub use owed::quiet_request;
@@ -416,6 +419,8 @@ pub struct Server {
     unleased: u64,
     /// The last lapse that jobs of the file waited for (`lease::Lapse`), for the probes.
     lapse: lease::Lapse,
+    /// The numbers of the last call in parts that ended (`call_told`).
+    call: Option<lease::Call>,
     /// The node whose copy of a tail ran a step last (`tail.rs`), and, in the tests, the steps run.
     tail_after: usize,
     /// A write ran since the last scan that found every node free of a tail (`owed.rs`).
@@ -739,6 +744,7 @@ impl Server {
             job_stalled: 0,
             unleased: 0,
             lapse: lease::Lapse::EMPTY,
+            call: None,
             tail_after: 0,
             tail_hint: false,
             lease_hint: false,
@@ -2152,6 +2158,9 @@ impl Server {
         // the last part, after a part that a limit or the end of the file stopped, and after a
         // failure: nobody waits for a call that is over.
         if let Some(slot) = held {
+            if let Ok(n) = done {
+                self.lease_part_done(slot, n);
+            }
             match done {
                 Ok(n) if more && n == count => self.lease_renew(slot),
                 Ok(_) => self.lease_end(fs, slot),

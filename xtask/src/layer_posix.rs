@@ -2043,12 +2043,9 @@ const WALKING_BREAKS: [(&str, bool, &str); 4] = [
         false,
         "layer-posix: walking: 0 answers WALKING",
     ),
-    // The client keeps asking every 20 ms: the requests in the quiet seconds are many.
-    (
-        "break-posix-walking-no-wait",
-        true,
-        "new answers WALKING in 3",
-    ),
+    // The client keeps asking every 20 ms: the requests in the quiet seconds are many. The line is
+    // the check that fails, since the length of the quiet time follows the load of the host.
+    ("break-posix-walking-no-wait", true, ": fresh <= 2 (errno"),
     // The layer service tells nobody: the wait ends by its timer.
     (
         "break-layerd-walk-unnotified",

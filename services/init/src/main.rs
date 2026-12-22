@@ -16,6 +16,7 @@
 #![no_std]
 #![no_main]
 
+mod relay;
 mod serve;
 mod worker;
 
@@ -34,17 +35,19 @@ rt::entry!(main);
 
 // The arguments init gives a record fit the start data of rt (spec 13.3).
 const _: () = assert!(SERVICE_ARGS_FIXED + OWN_ARGS_MAX <= rt::startup::ARGS_MAX);
-// Init lives on the stack of the main thread (64 KiB, INIT_STACK_SIZE of
+// Init lives on the stack of the main thread (80 KiB, INIT_STACK_SIZE of
 // xtask), and `Init::new` holds the structure twice (the one it builds and
 // the one it returns): the limit keeps 2 x size well below the stack, so that
 // the frames of the handlers, the start of the services and the stop of the
-// system have room. `Init` measures 24 500 bytes (the handles of the eight
+// system have room. `Init` measured 24 500 bytes with 16 records (the handles of the eight
 // DMA objects of each record's instance, table::MAX_DMA, for the network
 // service with two devices, and the ten names of each giver, since the
 // network service on EC2 holds `llq` and `msi` as well, are most of it, and
 // the state of the stop of the system, shutdown::Stop in an Option, about 40
-// bytes): 2 x 24 500 is 48 KiB of the 64, and the limit of 25 KiB allows 50.
-const _: () = assert!(core::mem::size_of::<serve::Init>() <= 25 * 1024);
+// bytes): 2 x 24 500 was 48 KiB of the 64. The table of the
+// layered image on EC2 has 17 records with `cwrelay` (the 17th record adds about 1.5 KiB), so the
+// stack is 80 KiB and the limit 28 KiB, which allows 56 and leaves 24 KiB for the frames.
+const _: () = assert!(core::mem::size_of::<serve::Init>() <= 28 * 1024);
 
 /// Where init maps the boot image, read-only, for as long as it lives: the
 /// programs it loads are read from there.

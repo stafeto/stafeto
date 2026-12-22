@@ -4,7 +4,7 @@
 //! PSCI calls to the firmware. The conduit (HVC or SMC) comes from `/psci` in
 //! the device tree; until it is known, power-off just parks the CPU.
 
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use kboot::bootinfo::PsciConduit;
 
 const SYSTEM_OFF: u64 = 0x8400_0008;
@@ -12,6 +12,7 @@ const SYSTEM_RESET: u64 = 0x8400_0009;
 /// CPU_ON, SMC64 calling convention (PSCI 1.x, 5.6) [G37].
 const CPU_ON: u64 = 0xC400_0003;
 static CONDUIT: AtomicU8 = AtomicU8::new(0);
+static PANIC_RESET: AtomicBool = AtomicBool::new(cfg!(feature = "stop-reset"));
 
 pub fn set_conduit(c: PsciConduit) {
     let v = match c {
@@ -20,6 +21,24 @@ pub fn set_conduit(c: PsciConduit) {
         PsciConduit::Smc => 2,
     };
     CONDUIT.store(v, Ordering::Relaxed);
+}
+
+/// Makes a panic end in SYSTEM_RESET (`BootInfo::panic_reset`). A build with the feature
+/// `stop-reset` has that from the start; the command line can only add it.
+pub fn ask_panic_reset(asked: bool) {
+    if asked {
+        PANIC_RESET.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The end of a panic or of a request to power off: SYSTEM_RESET when the command line asked
+/// for it (`stafeto.panic=reset`), SYSTEM_OFF otherwise.
+pub fn stop_end() -> ! {
+    if PANIC_RESET.load(Ordering::Relaxed) {
+        system_reset()
+    } else {
+        system_off()
+    }
 }
 
 /// Powers the machine off once the console's transmitter is idle, up to
@@ -45,8 +64,10 @@ pub fn system_off() -> ! {
 /// Resets the machine through PSCI SYSTEM_RESET once the console's
 /// transmitter is idle, up to 10 ms. When no conduit is known the CPU
 /// parks (system_off). A call that returns (SYSTEM_RESET returns only with an error)
-/// prints its status in one line and powers the machine off: a stopped
-/// machine is better than a hung one.
+/// prints its status in one line and powers the machine off: a stopped machine is better than a
+/// hung one. With `stafeto.panic=reset` (the board builds) the CPU parks and no off follows: an off
+/// would halt a board whose firmware waits for a button after one, and a watchdog can reset a
+/// parked CPU.
 pub fn system_reset() -> ! {
     crate::console::drain();
     let mut status = SYSTEM_RESET;
@@ -61,7 +82,15 @@ pub fn system_reset() -> ! {
         }
     }
     kprintln!("stafeto: PSCI SYSTEM_RESET returned {}", status as i32);
-    // system_off ends in a loop of wfe when its own call returns.
+    if PANIC_RESET.load(Ordering::Relaxed) {
+        // No SYSTEM_OFF after a refused reset on a board whose firmware halts at an off (a
+        // Raspberry Pi 5 waits for its power button): the CPU parks, and a watchdog resets it.
+        loop {
+            // SAFETY: waiting for an event has no side effects.
+            unsafe { core::arch::asm!("wfe", options(nomem, nostack)) };
+        }
+    }
+    // Elsewhere a stopped machine is better than a hung one.
     system_off()
 }
 

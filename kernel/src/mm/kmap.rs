@@ -184,15 +184,22 @@ pub fn switch_to_kernel_tables(boot: &Boot) {
         #[cfg(feature = "early-marks")]
         if let (Some(pa), None) = (crate::arch::marks::port(), info.uart_16550) {
             let page = pa & !(PAGE_SIZE - 1);
-            map(
-                &mut pt,
-                &mut mem,
-                LINEAR_BASE + page as usize,
-                page,
-                PAGE_SIZE,
-                Attrs::DEVICE,
-                "early mark port",
-            );
+            // The device loop above has mapped the page when it is the PL011 of the tree.
+            let mapped = info.uart_pl011.is_some_and(|u| {
+                let (base, size) = pages(u);
+                (base..base + size).contains(&page)
+            });
+            if !mapped {
+                map(
+                    &mut pt,
+                    &mut mem,
+                    LINEAR_BASE + page as usize,
+                    page,
+                    PAGE_SIZE,
+                    Attrs::DEVICE,
+                    "early mark port",
+                );
+            }
         }
         pt.root()
     };

@@ -5,6 +5,7 @@
 """Build individual libc-test executables against the guest sysroot."""
 
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
@@ -55,6 +56,51 @@ def compile_c(path, obj):
                      "-fPIC", "-fno-builtin", "-O2", "-mno-outline-atomics",
                      "-mfix-cortex-a53-835769", "-ffunction-sections", "-fdata-sections",
                      "-c", path, "-o", obj, capture=True, check=False)
+
+
+def portable_files(data):
+    """Link each group with its own entry so one failure cannot hide the rest."""
+    src = ROOT / "tests/posix-procs"
+    main = (src / "files.c").read_text().split("int main(void) {", 1)[1]
+    groups = re.findall(r"\b(\w+)\(\)", main)
+    groups.remove("names_all")
+    groups += re.findall(r'\{"[^"]+", (names_\w+)\}', (src / "names.c").read_text())
+    portable = (src / "portable.txt").read_text().split()
+    ram = []
+    for line in (src / "ram-only.txt").read_text().splitlines():
+        name, reason = line.split(maxsplit=1)
+        if not reason.strip():
+            raise ValueError(f"missing RAM-only reason for {name}")
+        ram.append(name)
+    if sorted(groups) != sorted(portable + ram) or set(portable) & set(ram):
+        raise ValueError(f"posix-files classification mismatch: {set(groups) ^ set(portable + ram)}")
+    tmp = "/data/lc" if data else "/tmp"
+    OUT.mkdir(exist_ok=True)
+    rows = []
+    for name in portable:
+        unit = OUT / f"{name}.c"
+        obj = OUT / f"{name}.o"
+        unit.write_text(f'''#define _GNU_SOURCE
+#define NAMES_ROOT "{tmp}/nm"
+#define FILES_TMP "{tmp}"
+#define main files_ram_main
+#include "{src}/files.c"
+#undef main
+int main(void) {{
+    umask(022);
+    if (mkdir(NAMES_ROOT, 0777) && errno != EEXIST) return 125;
+    if (chmod(NAMES_ROOT, 0777)) return 126;
+    int status = {name}();
+    printf("files-result {name} %d\\n", status);
+    return status != 0;
+}}
+''')
+        result = compile_c(unit, obj)
+        if result.returncode:
+            raise SystemExit(result.stderr)
+        SO["link_program"](OUT / name, [obj], ["--gc-sections"])
+        rows.append(f"files {name} run\n")
+    (OUT / "manifest").write_text("".join(rows))
 
 
 def build(audit):
@@ -128,4 +174,8 @@ def build(audit):
 
 
 if __name__ == "__main__":
-    build(sys.argv[1:] == ["audit"])
+    if sys.argv[1:2] == ["--files"]:
+        OUT = ROOT / "target/files-probe"
+        portable_files("--data" in sys.argv)
+    else:
+        build(sys.argv[1:] == ["audit"])

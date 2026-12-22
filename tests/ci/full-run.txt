@@ -346,6 +346,7 @@ lane 0: net-otel-live breaks
 lane 0: net-ssh
 lane 0: net-wget
 lane 0: net-ec2-key
+lane 0: net-cwrelay
 lane 0: net-try
 lane 0: net-try restart
 lane 0: users
