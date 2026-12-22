@@ -196,6 +196,8 @@ pub struct Responder {
     private: Secret,
     public: Key,
     mac1: Key,
+    /// The MAC1 function with its key block absorbed, cloned for each check.
+    mac1_state: Blake2sMac<U16>,
 }
 
 /// Single-use continuation. The claimed identity is only a lookup hint until
@@ -218,15 +220,30 @@ impl Initiation {
 impl Responder {
     pub fn new(private: Key) -> Self {
         let public = x25519(private, X25519_BASEPOINT_BYTES);
+        let mac1 = hash(b"mac1----", &public);
         Self {
             private: Secret::new(private),
             public,
-            mac1: hash(b"mac1----", &public),
+            mac1,
+            mac1_state: <Blake2sMac<U16> as Mac>::new_from_slice(&mac1).expect("32-byte key"),
         }
     }
 
     pub fn public(&self) -> Key {
         self.public
+    }
+
+    /// Whether the MAC1 of an initiation is right: one keyed hash over the first 116 bytes,
+    /// with the key block absorbed once at construction. It touches no state, so a caller
+    /// runs it before it counts, limits or queues anything.
+    pub fn mac1_valid(&self, message: &[u8; 148]) -> bool {
+        if word(&message[..4]) != 1 {
+            return false;
+        }
+        let mut m = self.mac1_state.clone();
+        Mac::update(&mut m, &message[..116]);
+        let first: [u8; 16] = m.finalize().into_bytes().into();
+        bool::from(first.ct_eq(&message[116..132]))
     }
 
     /// Apply the listener's cookie policy first. Recheck MAC1 here so a
@@ -282,9 +299,109 @@ pub struct Peer {
 
 /// Cookie key shared across peers on a listening port.
 #[derive(Default)]
-pub struct Cookies(Option<(u64, Secret)>);
+pub struct Cookies(
+    Option<(u64, Secret)>,
+    Option<Keys>,
+    // The keyed function of the current secret with its key block absorbed.
+    Option<Blake2sMac<U16>>,
+);
+
+/// The keys of a listener that the cookie functions derive from its public key.
+struct Keys {
+    mac1: Key,
+    cipher: Key,
+}
 
 impl Cookies {
+    /// A jar that keeps the keys derived from the listener's public key, so that `proven`
+    /// and `reply` hash nothing but the packet.
+    pub fn for_listener(local: &Key) -> Self {
+        Self(
+            None,
+            Some(Keys {
+                mac1: hash(b"mac1----", local),
+                cipher: hash(b"cookie--", local),
+            }),
+            None,
+        )
+    }
+
+    fn secret(&mut self, now: u64, rng: &mut impl CryptoRngCore) -> Result<(), Error> {
+        if self
+            .0
+            .as_ref()
+            .is_none_or(|(born, _)| now.wrapping_sub(*born) >= 120)
+        {
+            self.0 = Some((now, Secret::new(random(rng)?)));
+            self.2 = None;
+        }
+        if self.2.is_none() {
+            let (_, secret) = self.0.as_ref().ok_or(Error::Entropy)?;
+            self.2 = Some(
+                <Blake2sMac<U16> as Mac>::new_from_slice(&secret[..])
+                    .map_err(|_| Error::Entropy)?,
+            );
+        }
+        Ok(())
+    }
+
+    /// The cookie of `source` under the current secret.
+    fn cookie(&self, source: &[u8; 6]) -> Option<[u8; 16]> {
+        let mut m = self.2.as_ref()?.clone();
+        Mac::update(&mut m, source);
+        Some(m.finalize().into_bytes().into())
+    }
+
+    /// Whether the MAC2 of an initiation is right for `source` (network-order IP and port):
+    /// the sender has shown that it receives at that address. A packet whose MAC2 field is zero
+    /// is not proven and costs nothing to say so. The caller has checked MAC1.
+    pub fn proven(&self, packet: &[u8; 148], source: &[u8; 6], now: u64) -> bool {
+        if packet[132..].iter().all(|b| *b == 0) {
+            return false;
+        }
+        let Some((born, _)) = self.0.as_ref() else {
+            return false;
+        };
+        if now.wrapping_sub(*born) >= 120 {
+            return false;
+        }
+        let Some(cookie) = self.cookie(source) else {
+            return false;
+        };
+        bool::from(mac(&cookie, &packet[..132]).ct_eq(&packet[132..]))
+    }
+
+    /// The cookie reply for an initiation whose MAC1 the caller has checked, for the keys of
+    /// `for_listener`.
+    pub fn reply(
+        &mut self,
+        packet: &[u8; 148],
+        source: &[u8; 6],
+        now: u64,
+        rng: &mut impl CryptoRngCore,
+    ) -> Result<[u8; 64], Error> {
+        let cipher_key = self.1.as_ref().ok_or(Error::Auth)?.cipher;
+        self.secret(now, rng)?;
+        let cookie = self.cookie(source).ok_or(Error::Entropy)?;
+        let mut out = [0; 64];
+        out[0] = 3;
+        out[4..8].copy_from_slice(&packet[4..8]);
+        let nonce = random::<24>(rng)?;
+        out[8..32].copy_from_slice(&nonce);
+        out[32..48].copy_from_slice(&cookie);
+        let cipher = XChaCha20Poly1305::new((&cipher_key).into());
+        let tag = cipher
+            .encrypt_in_place_detached((&nonce).into(), &packet[116..132], &mut out[32..48])
+            .map_err(|_| Error::Auth)?;
+        out[48..].copy_from_slice(&tag);
+        Ok(out)
+    }
+
+    /// The MAC1 key kept for the listener (`for_listener`), for callers that check MAC1 here.
+    pub fn mac1_key(&self) -> Option<&Key> {
+        self.1.as_ref().map(|k| &k.mac1)
+    }
+
     /// Check MAC1 before any scalar multiplication. Source is network-order IP followed by port.
     /// A returned challenge must be sent without processing the handshake.
     pub fn check(

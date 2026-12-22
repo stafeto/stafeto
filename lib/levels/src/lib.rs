@@ -565,12 +565,17 @@ pub const WGD_DATA: Row = row(
     How::Fixed,
     NET_T,
 );
+/// The handshake work of the tunnel service. The 2 ms are sized for a core that runs at least
+/// three instructions in a nanosecond (`services/wgd/src/admit.rs`, `SPEEDUP`; Neoverse N1 is
+/// estimated at 2.5 to 3.5 and has not been measured). On a slower core the work that the
+/// admission lets in needs more than the budget: the thread runs at level 1 until the budget
+/// is replenished and the work waits for it.
 pub const WGD_SHAKE: Row = row(
     "wgd-shake",
     36,
     44,
     0,
-    budget(1, 1000, T10, 1),
+    budget(1, 2000, T10, 1),
     How::Fixed,
     NET_T,
 );

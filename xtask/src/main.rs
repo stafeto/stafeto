@@ -3093,6 +3093,9 @@ commands:
             and the service's steps under -icount; with --hvf under HVF
   net-wgd [break]     the VPN service with a user-space peer: handshake, UDP and ICMP exchange, kill,
                       generation 2 with a new key, the snapshot refuses writes (no root, no Docker)
+  wgd-flood --phases g:u:r:ms,... [--echo N] [--sources N] [--shift S]
+                      a flood of handshake initiations on wgd under -icount on one CPU, with an
+                      honest peer beside it (rates per second of guest time)
   wgd-probe [restart] Linux WireGuard peer and a QEMU VPN guest on an isolated link
   net-probe zc-pad   delayed completions at TX wrap on one CPU
   net-probe [steps] [MACHINE] run the probe of the network service in QEMU on
@@ -3849,6 +3852,7 @@ fn main() {
         Some("net") => net::run(&args[1..]),
         Some("wgd-probe") => net_probe::wgd(&args[1..]),
         Some("net-wgd") => net_probe::net_wgd(&args[1..]),
+        Some("wgd-flood") => net_probe::wgd_flood(&args[1..]),
         Some("net-probe") => net_probe::command(&args[1..]),
         Some("net-curl") => net_curl::command(&args[1..]),
         Some("otel-live") => otel_live::command(&args[1..]),
@@ -4343,7 +4347,7 @@ static BOOT_IMAGES: Mutex<Vec<(BootImageKey, PathBuf)>> = Mutex::new(Vec::new())
 /// init's table (`cargo xtask ena-breaks`): each is a feature of its crate that
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
-const ENA_BREAKS: [(&str, &str); 58] = [
+const ENA_BREAKS: [(&str, &str); 59] = [
     ("pci", "break-measure-console"),
     ("pci", "break-restore-command"),
     ("pci", "break-multifunction"),
@@ -4401,11 +4405,20 @@ const ENA_BREAKS: [(&str, &str); 58] = [
     ("netd", "break-msix-offset"),
     ("netd", "break-no-txwd"),
     ("netd", "break-epoch-unconfirmed"),
+    ("wgd", "break-count-before-mac1"),
     ("firmware-tree", "break-smmu-ignore"),
 ];
 
 fn ena_breaks() -> Result<(), String> {
-    for package in ["pci", "ena", "init", "netd", "virtio-net", "firmware-tree"] {
+    for package in [
+        "pci",
+        "ena",
+        "init",
+        "netd",
+        "virtio-net",
+        "firmware-tree",
+        "wgd",
+    ] {
         let mut ok = cargo();
         ok.args(["test", "--package", package, "--lib"]);
         run_cmd(&mut ok)?;
@@ -6188,6 +6201,7 @@ fn write_elf_image(
     } else if name == "boot-wgd-restart.img"
         || name == "boot-wgd-writable.img"
         || name == "boot-wgd-open.img"
+        || name == "boot-wgd-flood.img"
     {
         list.push((
             "wgd.conf",

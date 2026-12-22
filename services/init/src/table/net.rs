@@ -1040,6 +1040,12 @@ pub const NET_PROBE_TABLE: &[Record] = if cfg!(feature = "net-passes") {
     ]
 };
 
+/// The probe of the flood runs on one CPU: its budgets stand on CPU 0 (feature `vpn-one-cpu`).
+#[cfg(feature = "vpn-one-cpu")]
+const WGD_CPU: u8 = 0;
+#[cfg(not(feature = "vpn-one-cpu"))]
+const WGD_CPU: u8 = 1;
+
 pub const WGD: Record = Record {
     name: "wgd",
     program: "wgd",
@@ -1051,10 +1057,22 @@ pub const WGD: Record = Record {
     handle_limit: 64,
     connects: &[NET_SERVICE, "entropy"],
     restart: Restart::Always,
-    cpus: 0b10,
+    cpus: 1 << WGD_CPU,
     budgets: &[
-        Budget::of("data", levels::WGD_DATA.budget()),
-        Budget::of("shake", levels::WGD_SHAKE.budget()),
+        Budget::of(
+            "data",
+            levels::Budget {
+                cpu: WGD_CPU,
+                ..levels::WGD_DATA.budget()
+            },
+        ),
+        Budget::of(
+            "shake",
+            levels::Budget {
+                cpu: WGD_CPU,
+                ..levels::WGD_SHAKE.budget()
+            },
+        ),
     ],
     ..PROBE
 };
