@@ -510,10 +510,8 @@ pub fn render_by_image(
     out
 }
 
-/// The tenth to ninetieth percentile spread of the intervals between
-/// consecutive samples of each CPU, in tenths of `period` (0 when there are
-/// too few intervals to say).
-pub fn spread_tenths(samples: &[Sample], period: u64) -> u64 {
+/// The tenth percentile in ticks and the p10-p90 spread in tenths of a period.
+fn intervals(samples: &[Sample], period: u64) -> (u64, u64) {
     let mut deltas: Vec<u64> = Vec::new();
     let cpus: std::collections::BTreeSet<u64> = samples.iter().map(|s| s.cpu).collect();
     for cpu in cpus {
@@ -526,11 +524,11 @@ pub fn spread_tenths(samples: &[Sample], period: u64) -> u64 {
         deltas.extend(t.windows(2).map(|w| w[1] - w[0]));
     }
     if deltas.len() < 50 || period == 0 {
-        return 0;
+        return (0, 0);
     }
     deltas.sort_unstable();
     let (lo, hi) = (deltas[deltas.len() / 10], deltas[deltas.len() * 9 / 10]);
-    (hi - lo) * 10 / period
+    (lo, (hi - lo) * 10 / period)
 }
 
 /// The verdict of the probe on a capture: the hot function on top with most
@@ -618,7 +616,15 @@ pub fn verdict(cap: &Capture, f: &Flat) -> Result<String, String> {
         }
     }
     let period = cap.stats.first().map_or(0, |s| s.period);
-    let spread = spread_tenths(&cap.samples, period);
+    let (lo, spread) = intervals(&cap.samples, period);
+    // take() sets the next deadline from the same `now` stored in the
+    // sample. With a fixed draw every same-CPU gap is at least one period,
+    // even when a late interrupt or a skipped deadline inflates p90.
+    if period > 0 && lo >= period {
+        return Err(format!(
+            "no jitter: p10 {lo} ticks reaches the period {period}"
+        ));
+    }
     if spread < SPREAD_MIN_TENTHS {
         return Err(format!(
             "the intervals spread over {spread}/10 of the period, under {SPREAD_MIN_TENTHS}/10: no jitter"
@@ -755,7 +761,9 @@ fn run_probe(variant: Variant) -> Result<String, String> {
     let image = build_boot_image(IMAGE, &PROGRAMS, BOOT_PROFILE)?;
     let kernel = build(variant)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
-    cmd.args(qemu::HEADLESS);
+    // Keep the probe's timer and spin loop on the same instruction clock
+    // while the host deschedules QEMU. Live captures keep their own clock.
+    cmd.args(qemu::HEADLESS).args(qemu::ICOUNT);
     let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
     let waited = run.expect_seen("pcp done", TIMEOUT);
     let output = run.stop();
@@ -1009,6 +1017,13 @@ pub fn breaks() -> Result<(), String> {
         match run_probe(variant) {
             Ok(summary) => {
                 return Err(format!("the probe passed with {what}: {summary}"));
+            }
+            Err(e)
+                if matches!(variant, Variant::StampsPcNoJitter) && !e.starts_with("no jitter:") =>
+            {
+                return Err(format!(
+                    "fixed-period probe failed before the jitter check: {e}"
+                ));
             }
             Err(e) => println!(
                 "pc-breaks: {what} is caught ({})",
@@ -1701,11 +1716,19 @@ mod tests {
     }
 
     #[test]
+    fn late_interrupts_cannot_supply_the_short_side_of_jitter() {
+        // One in five intervals lasts three periods, as in #1048.
+        let c = cap_of(&rows(900, 90, 10), |i| (i + 2 * (i / 5)) as u64 * 24_000);
+        let f = flat(&c, &images(), &BTreeMap::new());
+        assert!(verdict(&c, &f).unwrap_err().contains("no jitter"));
+    }
+
+    #[test]
     fn a_uniform_draw_spreads_and_a_fixed_period_does_not() {
         let jittered: Vec<Sample> = cap_of(&rows(500, 0, 0), jittered).samples;
-        assert!(spread_tenths(&jittered, 24_000) >= SPREAD_MIN_TENTHS);
+        assert!(intervals(&jittered, 24_000).1 >= SPREAD_MIN_TENTHS);
         let fixed: Vec<Sample> = cap_of(&rows(500, 0, 0), |i| i as u64 * 24_000).samples;
-        assert_eq!(spread_tenths(&fixed, 24_000), 0);
+        assert_eq!(intervals(&fixed, 24_000), (24_000, 0));
     }
 
     #[test]
