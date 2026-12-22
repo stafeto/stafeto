@@ -6,8 +6,8 @@
 use std::time::Duration;
 
 use crate::{
-    BOOT_PROFILE, RTBENCH_PROGRAMS, RTBENCH_VZ_PROGRAMS, build_boot_image, hvf_host, probe_kernel,
-    qemu, vz,
+    BOOT_PROFILE, RTBENCH_PROGRAMS, RTBENCH_VZ_PROGRAMS, Variant, build, build_boot_image,
+    hvf_host, qemu, vz,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(90);
@@ -191,7 +191,8 @@ fn priority_lines(machine: &str, row: &ResultRow) {
 /// `cargo xtask layer-load`), whose worker and hasher stand on CPU 1.
 fn priority() -> Result<(), String> {
     let image = build_boot_image("rtbench.img", &RTBENCH_PROGRAMS, BOOT_PROFILE)?;
-    let normal = probe_kernel(&RTBENCH_PROGRAMS)?;
+    // The plain kernel, whatever the list: the times are those of the kernel that ships.
+    let normal = build(Variant::Normal)?;
     let mttcg = qemu::Machine {
         name: "TCG two CPUs",
         accel: "tcg,thread=multi",
@@ -228,7 +229,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         _ => return Err("usage: cargo xtask rtbench [--repeats N | priority]".into()),
     };
     let image = build_boot_image("rtbench.img", &RTBENCH_PROGRAMS, BOOT_PROFILE)?;
-    let normal = probe_kernel(&RTBENCH_VZ_PROGRAMS)?;
+    // The plain kernel for the image `RTBENCH_PROGRAMS` on QEMU TCG and HVF alike: a timing run
+    // measures the kernel that ships.
+    let normal = build(Variant::Normal)?;
     let mut machines = vec![("QEMU TCG", &qemu::VIRT_V3)];
     let native = hvf_host().is_ok();
     if native {

@@ -9548,6 +9548,9 @@ fn posix_procs_repeat(machine: &qemu::Machine, count: usize) -> Result<(), Strin
     // STAFETO_READY_GAP: the kernel waits inside every removal of a thread
     // from a ready queue, which widens the window of a CPU that reads the
     // link of a thread of another CPU (#438).
+    // The diagnostic kernel `ReadyGap` keeps no pieces: POSIX_NAMES_PROGRAMS has no console
+    // service, so a record of another writer can cut a line of that run. The plain run takes
+    // the rule.
     let kernel = if std::env::var_os("STAFETO_READY_GAP").is_some() {
         build(Variant::ReadyGap)?
     } else {

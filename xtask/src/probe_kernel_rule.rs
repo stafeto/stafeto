@@ -134,6 +134,22 @@ pub(crate) const EXCEPTIONS: &[(&str, &str, &str)] = &[
         "boot",
         "the images of the packages, with the shell",
     ),
+    // Timing runs and a window: the plain kernel, whatever the list.
+    (
+        "rtbench.rs",
+        "priority",
+        "a timing run of the image RTBENCH_PROGRAMS (no console service) on the kernel that ships",
+    ),
+    (
+        "rtbench.rs",
+        "run",
+        "a timing run of the image RTBENCH_PROGRAMS (no console service) on the kernel that ships, TCG and HVF",
+    ),
+    (
+        "desk.rs",
+        "window",
+        "the manual window inherits stdout: a kept header would reach the terminal",
+    ),
     // The images of the shell with the network, which have the driver of the UART, on the plain
     // kernel or on the kernel of the time stamps.
     (
@@ -242,22 +258,31 @@ mod tests {
     use super::*;
     use crate::{ImageProgram, Variant, probe_variant};
 
+    /// The sources of xtask, the files of the folders below `src` too, by their path under it.
     fn sources() -> Vec<(String, String)> {
-        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let mut files: Vec<_> = std::fs::read_dir(&dir)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| path.extension().is_some_and(|e| e == "rs"))
-            .collect();
-        files.sort();
-        files
-            .into_iter()
-            .map(|path| {
-                let name = path.file_name().unwrap().to_string_lossy().into_owned();
-                let text = std::fs::read_to_string(&path).unwrap();
-                (name, text)
-            })
-            .collect()
+        fn walk(dir: &Path, base: &Path, out: &mut Vec<(String, String)>) {
+            let mut entries: Vec<_> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .collect();
+            entries.sort();
+            for path in entries {
+                if path.is_dir() {
+                    walk(&path, base, out);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let name = path
+                        .strip_prefix(base)
+                        .unwrap()
+                        .to_string_lossy()
+                        .into_owned();
+                    out.push((name, std::fs::read_to_string(&path).unwrap()));
+                }
+            }
+        }
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut out = Vec::new();
+        walk(&base, &base, &mut out);
+        out
     }
 
     /// Every probe builds its kernel through `probe_kernel`: a use of `Variant::Normal` outside
@@ -265,8 +290,11 @@ mod tests {
     /// an image with no console service.
     #[test]
     fn probes_build_their_kernel_through_probe_kernel() {
+        let all = sources();
+        // The scan reaches the folders below src.
+        assert!(all.iter().any(|(name, _)| name == "ostest/full.rs"));
         let mut bad = Vec::new();
-        for (name, text) in sources() {
+        for (name, text) in all {
             if name == "probe_kernel_rule.rs" {
                 continue;
             }

@@ -28,8 +28,8 @@ pub use full::run as run_full_basic;
 
 use crate::jobs::Job;
 use crate::{
-    BOOT_PROFILE, BUILD_LOCK, ImageProgram, PROGRAM_TARGET, Variant, build, cargo, llvm_tool,
-    probe_kernel, qemu, rootfs, target_dir, write_boot_image_files,
+    BOOT_PROFILE, BUILD_LOCK, ImageProgram, PROGRAM_TARGET, cargo, llvm_tool, probe_kernel, qemu,
+    rootfs, target_dir, write_boot_image_files,
 };
 
 /// The image of a suite: the RAM files with the tests, pipes, the console

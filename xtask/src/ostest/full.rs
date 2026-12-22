@@ -291,7 +291,7 @@ pub fn run(jobs: usize) -> Result<(), String> {
         batches.push(files);
     }
     write_rows(&rows)?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&PROGRAMS)?;
     let rows = Arc::new(Mutex::new(rows));
     let contents = Arc::new(contents);
     let macros = Arc::new(macros);
