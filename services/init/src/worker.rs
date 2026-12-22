@@ -1266,6 +1266,7 @@ pub fn set_args(
         period_ns: watch.map_or(0, |w| w.period_ns),
         deadline_ns: watch.map_or(0, |w| w.deadline_ns),
         instance,
+        phase_us: table::phase_us(crate::resolve::table(), record.name),
         own: &own[..len],
     };
     let mut w = Writer::new();

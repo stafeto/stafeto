@@ -2471,6 +2471,32 @@ pub const TABLE: &[Record] = fstack::FAST_SWITCH_SCALE_VZ_TABLE;
 #[cfg(feature = "table-posix-map-big")]
 pub const TABLE: &[Record] = ramfs::POSIX_MAP_BIG_TABLE;
 
+/// The phase of the first heartbeat of the record named `name` in `table`, in microseconds: its
+/// number among the services of the table times its period over their count. The services of a
+/// period then beat at instants a period over their count apart, and a record keeps its instant
+/// through a late start, a restart and a new registration. A record that is no service, and a name
+/// that is not in the table, have 0.
+pub fn phase_us(table: &[Record], name: &str) -> u32 {
+    let mut number = 0u64;
+    let mut count = 0u64;
+    let mut mine = None;
+    for r in table {
+        if let Kind::Service(w) = r.kind {
+            if r.name == name && mine.is_none() {
+                mine = Some((number, w.period_ns));
+            }
+            number += 1;
+            count += 1;
+        }
+    }
+    match mine {
+        Some((number, period)) if count != 0 => {
+            u32::try_from(number * period / count / 1_000).unwrap_or(0)
+        }
+        _ => 0,
+    }
+}
+
 /// Every table of the images but the bench table and the ring of locks
 /// (feature-gated tables are listed as they stand in a build with no
 /// feature).
@@ -2618,6 +2644,58 @@ mod tests {
         let mut tables = ALL_TABLES.to_vec();
         tables.push(lock_ring::TABLE);
         tables
+    }
+
+    /// No two services of one period share a phase window in any table: the first heartbeats of
+    /// the records of a period stand at least `PHASE_WINDOW_US` (1 ms) apart. That is all the test
+    /// holds: services of different periods can still coincide, and the steps of services 1 ms
+    /// apart can still run into each other under load. The phases are the numbers among the
+    /// services times the period over their count, and they lie in the period.
+    #[test]
+    fn no_two_services_of_a_period_share_a_phase_window_in_any_table() {
+        const PHASE_WINDOW_US: u64 = 1_000;
+        let mut checked = 0;
+        for table in all_tables() {
+            let services: Vec<_> = table
+                .iter()
+                .filter_map(|r| r.watch().map(|w| (r.name, w.period_ns / 1_000)))
+                .collect();
+            for (i, (name, period)) in services.iter().enumerate() {
+                let phase = u64::from(phase_us(table, name));
+                assert!(
+                    phase < *period || *period == 0,
+                    "{name}: the phase is in its period"
+                );
+                for (other, other_period) in &services[i + 1..] {
+                    if other_period != period {
+                        continue;
+                    }
+                    let phase_other = u64::from(phase_us(table, other));
+                    let apart = phase_other.abs_diff(phase);
+                    let apart = apart.min(period - apart);
+                    assert!(
+                        apart >= PHASE_WINDOW_US,
+                        "{name} and {other} stand {apart} us apart (period {period} us, {} services)",
+                        services.len()
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked > 0);
+    }
+
+    /// The first record of a table stands at 0, the others at their number over the count of
+    /// services; a client and a name that is not there have 0.
+    #[test]
+    fn the_phase_of_a_record_is_its_number_over_the_count_of_services() {
+        let table = pi5::TABLE;
+        let services: Vec<_> = table.iter().filter(|r| r.watch().is_some()).collect();
+        assert_eq!(phase_us(table, services[0].name), 0);
+        let period = services[0].watch().unwrap().period_ns / 1_000;
+        let second = u64::from(phase_us(table, services[1].name));
+        assert_eq!(second, period / services.len() as u64);
+        assert_eq!(phase_us(table, "no such record"), 0);
     }
 
     /// The RAM file service redirects the name of the data volume only in a table that has the data

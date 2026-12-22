@@ -62,9 +62,9 @@ pub fn poll_overdue(now_ns: u64, last_look_ns: u64) -> bool {
     now_ns.saturating_sub(last_look_ns) > POLL_STALE_NS
 }
 
-/// The looks in a row that fail with an error other than "no such file" before the service asks
-/// for the shutdown: the file service is gone (it is never restarted) and the reset request could
-/// never come again.
+/// The looks in a row that find the channel of the file service closed before the service asks for
+/// the shutdown: the file service is gone (it is never restarted) and the reset request could
+/// never come again. Any other failure (a passing shortage of memory or slots) counts for nothing.
 pub const LOOK_FAILS_MAX: u32 = 10;
 
 /// The seconds from the boot during which a file service that has not answered once is still
@@ -78,8 +78,10 @@ pub enum Look {
     Found,
     /// The file service answered that there is no such file.
     NoFile,
-    /// Any other error (the file service is not there, or refused).
+    /// Any other error that leaves the channel of the file service open: no count.
     Failed,
+    /// The look failed and the channel of the file service is closed: its peer is gone.
+    Closed,
 }
 
 /// What the service does after a look.
@@ -122,7 +124,8 @@ impl Looks {
                 self.failed = 0;
                 Verdict::Nothing
             }
-            Look::Failed => {
+            Look::Failed => Verdict::Nothing,
+            Look::Closed => {
                 if !self.answered && since_boot_ns < LOOK_GRACE_NS {
                     return Verdict::Nothing;
                 }
@@ -134,6 +137,28 @@ impl Looks {
                 }
             }
         }
+    }
+}
+
+/// What the service does at its start about the file service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilesPlan {
+    /// No file service (the connection failed): no reset request, the default limit.
+    NoFiles,
+    /// Both sessions are there: the look thread runs.
+    Watch,
+    /// The first session is there and the second, with which the service asks whether the file
+    /// service is gone, is not: the service ends with an error, since a dead file service would
+    /// never be seen and the board would be fed with no way to reset it.
+    Refuse,
+}
+
+/// The plan for the sessions the start made.
+pub fn files_plan(files: bool, probe: bool) -> FilesPlan {
+    match (files, probe) {
+        (false, _) => FilesPlan::NoFiles,
+        (true, true) => FilesPlan::Watch,
+        (true, false) => FilesPlan::Refuse,
     }
 }
 
@@ -208,9 +233,24 @@ mod tests {
         let mut looks = Looks::new();
         assert_eq!(looks.record(Look::NoFile, 1), Verdict::Nothing);
         for _ in 0..LOOK_FAILS_MAX - 1 {
+            assert_eq!(looks.record(Look::Closed, 2), Verdict::Nothing);
+        }
+        assert_eq!(looks.record(Look::Closed, 2), Verdict::FilesLost);
+    }
+
+    #[test]
+    fn a_failure_that_leaves_the_channel_open_counts_for_nothing() {
+        let mut looks = Looks::new();
+        looks.record(Look::NoFile, 1);
+        for _ in 0..10 * LOOK_FAILS_MAX {
             assert_eq!(looks.record(Look::Failed, 2), Verdict::Nothing);
         }
-        assert_eq!(looks.record(Look::Failed, 2), Verdict::FilesLost);
+        // And it neither starts nor resets the count of closed looks.
+        for _ in 0..LOOK_FAILS_MAX - 1 {
+            assert_eq!(looks.record(Look::Closed, 3), Verdict::Nothing);
+            assert_eq!(looks.record(Look::Failed, 3), Verdict::Nothing);
+        }
+        assert_eq!(looks.record(Look::Closed, 3), Verdict::FilesLost);
     }
 
     #[test]
@@ -218,13 +258,13 @@ mod tests {
         let mut looks = Looks::new();
         looks.record(Look::NoFile, 1);
         for _ in 0..LOOK_FAILS_MAX - 1 {
-            looks.record(Look::Failed, 2);
+            looks.record(Look::Closed, 2);
         }
         assert_eq!(looks.record(Look::NoFile, 3), Verdict::Nothing);
         for _ in 0..LOOK_FAILS_MAX - 1 {
-            assert_eq!(looks.record(Look::Failed, 4), Verdict::Nothing);
+            assert_eq!(looks.record(Look::Closed, 4), Verdict::Nothing);
         }
-        assert_eq!(looks.record(Look::Failed, 4), Verdict::FilesLost);
+        assert_eq!(looks.record(Look::Closed, 4), Verdict::FilesLost);
     }
 
     #[test]
@@ -232,17 +272,25 @@ mod tests {
         let mut looks = Looks::new();
         for _ in 0..100 {
             assert_eq!(
-                looks.record(Look::Failed, LOOK_GRACE_NS - 1),
+                looks.record(Look::Closed, LOOK_GRACE_NS - 1),
                 Verdict::Nothing
             );
         }
         // Past the grace with no answer ever, the failures count.
         for _ in 0..LOOK_FAILS_MAX - 1 {
-            assert_eq!(looks.record(Look::Failed, LOOK_GRACE_NS), Verdict::Nothing);
+            assert_eq!(looks.record(Look::Closed, LOOK_GRACE_NS), Verdict::Nothing);
         }
         assert_eq!(
-            looks.record(Look::Failed, LOOK_GRACE_NS),
+            looks.record(Look::Closed, LOOK_GRACE_NS),
             Verdict::FilesLost
         );
+    }
+
+    #[test]
+    fn a_missing_second_session_ends_the_start() {
+        assert_eq!(files_plan(true, true), FilesPlan::Watch);
+        assert_eq!(files_plan(true, false), FilesPlan::Refuse);
+        assert_eq!(files_plan(false, false), FilesPlan::NoFiles);
+        assert_eq!(files_plan(false, true), FilesPlan::NoFiles);
     }
 }
