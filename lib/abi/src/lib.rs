@@ -192,6 +192,31 @@ pub const INIT_SEED_MAX: usize = 64;
 pub const INIT_SEED_RIGHTS: Rights =
     Rights(Rights::MAP_READ.0 | Rights::MAP_WRITE.0 | Rights::DUPLICATE.0 | Rights::TRANSFER.0);
 
+/// One page of memory with the identity seed of the server (stafeto-design
+/// tasks/2026-12-22-vpn-keys-decision.md, section 1), for init alone. Layout, little endian: a
+/// u32 state at offset 0 (`IDENTITY_NONE`, `IDENTITY_READY`, `IDENTITY_FAILED`), a u32 code at
+/// offset 4 (why, when the state is FAILED: the loader's code, else 0), and at offset 8 the
+/// `INIT_IDENTITY_BYTES` of the seed when the state is READY, zero otherwise; the rest of the
+/// page is zero. The handle is there on every platform, in the state NONE when the loader found
+/// no TPM and was not asked for one. The kernel clears the seed in the tree and keeps no copy;
+/// the page is not duplicated or transferred, so init alone holds the seed. With
+/// INIT_IDENTITY_RIGHTS.
+pub const INIT_IDENTITY: Handle = Handle::new(5, 1);
+/// The bytes of the identity seed in the page of INIT_IDENTITY.
+pub const INIT_IDENTITY_BYTES: usize = 32;
+/// The offset of the seed in the page of INIT_IDENTITY.
+pub const INIT_IDENTITY_AT: usize = 8;
+/// The loader asked no TPM, or found none.
+pub const IDENTITY_NONE: u32 = 0;
+/// The page holds the identity seed.
+pub const IDENTITY_READY: u32 = 1;
+/// The loader found a TPM and made no identity from it: the code says why (1 a command failed,
+/// 2 the TPM lacks a command, 3 no source of random bytes at all).
+pub const IDENTITY_FAILED: u32 = 2;
+/// Rights of INIT_IDENTITY: maps R or RW and nothing else (no DUPLICATE, no TRANSFER), so that
+/// init reads the seed and wipes the page and no other process can be given it.
+pub const INIT_IDENTITY_RIGHTS: Rights = Rights(Rights::MAP_READ.0 | Rights::MAP_WRITE.0);
+
 /// The first handle of a process that `process_create` made (spec 13.3):
 /// entry 0 of its fresh table. The sixth argument of `process_create`, a
 /// channel, moves there from milestone 1.3b on; without one the entry
@@ -2464,6 +2489,11 @@ mod tests {
         assert_eq!(INIT_THREAD, Handle::new(2, 1));
         assert_eq!(INIT_BOOT_IMAGE, Handle::new(3, 1));
         assert_eq!(INIT_SEED, Handle::new(4, 1));
+        assert_eq!(INIT_IDENTITY, Handle::new(5, 1));
+        assert_eq!(
+            INIT_IDENTITY_RIGHTS.0 & (Rights::DUPLICATE.0 | Rights::TRANSFER.0),
+            0
+        );
     }
 
     #[test]

@@ -220,6 +220,10 @@ impl Default for CpuList {
 /// The most bytes of `/chosen/rng-seed` the kernel keeps for init.
 pub const SEED_MAX: usize = 64;
 
+/// The bytes of the identity seed of `/chosen/stafeto,identity-seed` (stafeto-design
+/// tasks/2026-12-22-vpn-keys-decision.md, section 1): one X25519 private key before clamping.
+pub const IDENTITY_BYTES: usize = 32;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BootInfo {
     pub memory: RegionList<MEMORY_REGIONS>,
@@ -232,6 +236,16 @@ pub struct BootInfo {
     /// missing or empty. The kernel copies up to `SEED_MAX` bytes of it
     /// and clears the whole range (spec 13.3).
     pub seed: Option<Region>,
+    /// The value of `/chosen/stafeto,identity-seed` as a range of the blob, with the rules of
+    /// `seed`: exactly `IDENTITY_BYTES` long, or None (a property of another length is not an
+    /// identity). The kernel gives it to init alone and clears the whole range.
+    #[cfg(feature = "identity")]
+    pub identity: Option<Region>,
+    /// The value of `/chosen/stafeto,identity-failed`: the loader found a TPM and could not
+    /// derive an identity from it, and says why (a code of the loader's). None when the tree
+    /// does not say.
+    #[cfg(feature = "identity")]
+    pub identity_failed: Option<u32>,
     pub uart_pl011: Option<Region>,
     /// The first 16550 node, the console of a machine without a PL011
     /// (the loader writes it from the SPCR).
@@ -310,6 +324,10 @@ struct Node<'a> {
     bootargs: &'a [u8],
     no_map: bool,
     rng_seed: Option<Region>,
+    #[cfg(feature = "identity")]
+    identity: Option<Region>,
+    #[cfg(feature = "identity")]
+    identity_failed: Option<u32>,
 }
 
 impl<'a> Node<'a> {
@@ -331,6 +349,10 @@ impl<'a> Node<'a> {
             bootargs: &[],
             no_map: false,
             rng_seed: None,
+            #[cfg(feature = "identity")]
+            identity: None,
+            #[cfg(feature = "identity")]
+            identity_failed: None,
         }
     }
 
@@ -558,6 +580,11 @@ fn classify(
     }
     if top && node.name == "chosen" {
         info.seed = node.rng_seed;
+        #[cfg(feature = "identity")]
+        {
+            info.identity = node.identity;
+            info.identity_failed = node.identity_failed;
+        }
         info.panic_reset = has_argument(node.bootargs, "stafeto.panic=reset");
     }
     if top && node.named("psci") {
@@ -633,6 +660,10 @@ pub fn parse(fdt: &Fdt<'_>) -> Result<BootInfo, BootInfoError> {
         no_map: RegionList::new(),
         initrd: None,
         seed: None,
+        #[cfg(feature = "identity")]
+        identity: None,
+        #[cfg(feature = "identity")]
+        identity_failed: None,
         uart_pl011: None,
         uart_16550: None,
         gic: None,
@@ -683,6 +714,15 @@ pub fn parse(fdt: &Fdt<'_>) -> Result<BootInfo, BootInfoError> {
                             size: value.len() as u64,
                         })
                     }
+                    #[cfg(feature = "identity")]
+                    "stafeto,identity-seed" if value.len() == IDENTITY_BYTES => {
+                        node.identity = Some(Region {
+                            base: fdt.offset_of(value) as u64,
+                            size: value.len() as u64,
+                        })
+                    }
+                    #[cfg(feature = "identity")]
+                    "stafeto,identity-failed" => node.identity_failed = be32(value, 0).ok(),
                     _ => {}
                 }
             }
@@ -1348,6 +1388,62 @@ mod tests {
         assert_eq!(info(&tree_with_seed(&[])).unwrap().seed, None);
         assert_eq!(info(VIRT).unwrap().seed, None);
         assert_eq!(info(APPLE_VZ).unwrap().seed, None);
+    }
+
+    /// A tree with 64 MiB of RAM whose `chosen` node has the properties `props`.
+    fn tree_with_chosen(props: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut b = Builder::new()
+            .begin("")
+            .cells("#address-cells", &[2])
+            .cells("#size-cells", &[2])
+            .begin("memory@40000000")
+            .prop("device_type", b"memory\0")
+            .cells("reg", &[0, 0x4000_0000, 0, 0x400_0000])
+            .end()
+            .begin("chosen");
+        for (name, value) in props {
+            b = b.prop(name, value);
+        }
+        b.end().end().finish()
+    }
+
+    #[test]
+    fn the_identity_seed_is_a_range_of_the_blob_of_exactly_32_bytes() {
+        let value: Vec<u8> = (0..32).map(|i| i as u8 + 1).collect();
+        let tree = tree_with_chosen(&[("stafeto,identity-seed", &value)]);
+        let found = info(&tree).unwrap().identity.unwrap();
+        assert_eq!(found.size, 32);
+        let at = found.base as usize;
+        assert_eq!(&tree[at..at + 32], &value[..]);
+        // Another length is no identity, and the rng-seed is not one.
+        for bad in [&value[..31], &[value.clone(), vec![0]].concat()[..]] {
+            let tree = tree_with_chosen(&[("stafeto,identity-seed", bad)]);
+            assert_eq!(info(&tree).unwrap().identity, None);
+        }
+        let tree = tree_with_chosen(&[("rng-seed", &value)]);
+        assert_eq!(info(&tree).unwrap().identity, None);
+        assert_eq!(info(VIRT).unwrap().identity, None);
+    }
+
+    #[test]
+    fn the_identity_failure_code_is_read_from_chosen_only() {
+        let tree = tree_with_chosen(&[("stafeto,identity-failed", &[0, 0, 0, 2])]);
+        assert_eq!(info(&tree).unwrap().identity_failed, Some(2));
+        assert_eq!(info(VIRT).unwrap().identity_failed, None);
+        let tree = Builder::new()
+            .begin("")
+            .cells("#address-cells", &[2])
+            .cells("#size-cells", &[2])
+            .begin("memory@40000000")
+            .prop("device_type", b"memory\0")
+            .cells("reg", &[0, 0x4000_0000, 0, 0x400_0000])
+            .prop("stafeto,identity-seed", &[1; 32])
+            .prop("stafeto,identity-failed", &[0, 0, 0, 1])
+            .end()
+            .end()
+            .finish();
+        let i = info(&tree).unwrap();
+        assert_eq!((i.identity, i.identity_failed), (None, None));
     }
 
     #[test]

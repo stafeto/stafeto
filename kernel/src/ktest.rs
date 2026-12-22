@@ -85,6 +85,10 @@ const TESTS: &[(&str, TestFn)] = &[
         "boot_seed_is_taken_and_cleared_in_the_tree",
         boot_seed_is_taken_and_cleared_in_the_tree,
     ),
+    (
+        "identity_seed_is_taken_and_cleared_in_the_tree",
+        identity_seed_is_taken_and_cleared_in_the_tree,
+    ),
     ("gic_matches_the_device_tree", gic_matches_the_device_tree),
     ("every_line_is_group_1", every_line_is_group_1),
     (
@@ -1318,6 +1322,65 @@ fn boot_seed_is_taken_and_cleared_in_the_tree(boot: &Boot) -> Result<(), &'stati
     // SAFETY: as for `before`.
     if (0..32).any(|i| unsafe { tree.add(i).read_volatile() } != 0) {
         return Err("rng-seed is still in the tree");
+    }
+    Ok(())
+}
+
+/// The identity seed of the loader (abi::INIT_IDENTITY): `boot::take_identity_from` moves the
+/// 32 bytes of a tree of the test's own to the page, in the state READY, and leaves zeros in the
+/// tree; the loader's failure code gives the state FAILED with the code and a page with no
+/// seed; no property gives NONE. The kernel keeps no copy.
+fn identity_seed_is_taken_and_cleared_in_the_tree(_boot: &Boot) -> Result<(), &'static str> {
+    use crate::boot::take_identity_from;
+    let word = |page: &[u32; 10], i: usize| u32::from_le(page[i]);
+    let mut tree: [u8; 32] = core::array::from_fn(|i| 0x40 + i as u8);
+    let want = tree;
+    let mut page = [0u32; 10];
+    // SAFETY: the page is aligned to 4 bytes and holds 8 + 32 bytes, the tree is 32 bytes and
+    // both are this function's.
+    unsafe {
+        take_identity_from(
+            Some((tree.as_mut_ptr(), 32)),
+            None,
+            page.as_mut_ptr().cast(),
+        )
+    };
+    // SAFETY: the page is 40 bytes.
+    let bytes: &[u8] = unsafe { core::slice::from_raw_parts(page.as_ptr().cast(), 40) };
+    if word(&page, 0) != abi::IDENTITY_READY || word(&page, 1) != 0 || bytes[8..] != want {
+        return Err("the page does not hold the state READY and the seed");
+    }
+    if tree
+        .iter()
+        .any(|&b| unsafe { core::ptr::read_volatile(&b) } != 0)
+    {
+        return Err("the identity seed is still in the tree");
+    }
+    // The failure code: no seed in the page, even if the tree had one.
+    let mut tree = want;
+    let mut page = [0xffff_ffffu32; 10];
+    // SAFETY: as above.
+    unsafe {
+        take_identity_from(
+            Some((tree.as_mut_ptr(), 32)),
+            Some(2),
+            page.as_mut_ptr().cast(),
+        )
+    };
+    // SAFETY: the page is 40 bytes.
+    let bytes: &[u8] = unsafe { core::slice::from_raw_parts(page.as_ptr().cast(), 40) };
+    if word(&page, 0) != abi::IDENTITY_FAILED
+        || word(&page, 1) != 2
+        || bytes[8..].iter().any(|&b| b != 0)
+    {
+        return Err("a failed identity leaves a state other than FAILED or a seed in the page");
+    }
+    // Nothing in the tree: NONE.
+    let mut page = [0u32; 10];
+    // SAFETY: as above.
+    unsafe { take_identity_from(None, None, page.as_mut_ptr().cast()) };
+    if word(&page, 0) != abi::IDENTITY_NONE || word(&page, 1) != 0 {
+        return Err("no property is not NONE");
     }
     Ok(())
 }

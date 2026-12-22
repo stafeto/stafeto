@@ -14,3 +14,11 @@ bench = false
 # The writer of device trees (fdt::Builder), for the boot loader, which needs
 # `alloc`; the kernel leaves it off.
 builder = []
+# The identity seed of the VPN image (`BootInfo::identity`, `BootInfo::identity_failed`): the
+# kernel reads it, the loader of the VPN image checks the tree with it, and the other loaders
+# leave the parser as it was.
+identity = []
+
+[dev-dependencies]
+# The tests of the parser include the identity properties.
+kboot = { path = ".", features = ["identity", "builder"] }

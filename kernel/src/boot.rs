@@ -120,6 +120,82 @@ pub unsafe fn take_seed(boot: &Boot, page: *mut u8) {
     }
 }
 
+/// Moves the identity seed, the value of `/chosen/stafeto,identity-seed`, to `page`, the page of
+/// abi::INIT_IDENTITY (layout there), and clears the property in the device tree, all of its
+/// bytes. When the tree has the seed the state is READY; when it has only the loader's failure code,
+/// FAILED with the code; else the page stays zero (NONE). A tree that has both is the
+/// loader's error: the seed goes and the failure code stays, FAILED is the safe reading.
+/// O(IDENTITY_BYTES), once, before init. Returns the state of the page and whether the tree's
+/// range reads zero afterwards.
+///
+/// # Safety
+///
+/// `page` is aligned to 4 bytes, writable for `INIT_IDENTITY_AT + INIT_IDENTITY_BYTES` bytes,
+/// and nothing else uses it.
+pub unsafe fn take_identity(boot: &Boot, page: *mut u8) -> (u32, bool) {
+    let seed = boot.info.identity.map(|r| {
+        let at = (LINEAR_BASE + (boot.dtb.base + r.base) as usize) as *mut u8;
+        (at, r.size as usize)
+    });
+    // SAFETY: `parse` took the range from the blob, which lies in the mapped GiB, and it is
+    // RAM, so the linear map writes it; `page` is the caller's.
+    unsafe { take_identity_from(seed, boot.info.identity_failed, page) }
+}
+
+/// `take_identity` over the seed at `seed` (its address and size) and the loader's failure
+/// code, so that a test can give it a tree of its own.
+///
+/// # Safety
+///
+/// As `take_identity`; `seed` is writable for its size.
+pub unsafe fn take_identity_from(
+    seed: Option<(*mut u8, usize)>,
+    failed: Option<u32>,
+    page: *mut u8,
+) -> (u32, bool) {
+    let mut state = abi::IDENTITY_NONE;
+    let mut code = 0u32;
+    if let Some((at, size)) = seed {
+        let n = size.min(abi::INIT_IDENTITY_BYTES);
+        // SAFETY: the caller's ranges.
+        unsafe {
+            core::ptr::copy_nonoverlapping(at, page.add(abi::INIT_IDENTITY_AT), n);
+            #[cfg(not(feature = "break-identity-wipe"))]
+            wipe(at, size);
+        }
+        state = abi::IDENTITY_READY;
+    }
+    if let Some(why) = failed {
+        state = abi::IDENTITY_FAILED;
+        code = why;
+        // SAFETY: the room of the seed in the page is the caller's.
+        unsafe { wipe(page.add(abi::INIT_IDENTITY_AT), abi::INIT_IDENTITY_BYTES) };
+    }
+    // SAFETY: the first eight bytes of the page are the caller's.
+    unsafe {
+        page.cast::<u32>().write(state.to_le());
+        page.cast::<u32>().add(1).write(code.to_le());
+    }
+    // Whether the seed's range in the tree reads zero now: init's start says so on the console.
+    // SAFETY: the caller's range.
+    let clear =
+        seed.is_none_or(|(at, size)| (0..size).all(|i| unsafe { at.add(i).read_volatile() } == 0));
+    (state, clear)
+}
+
+/// Zeros `n` bytes at `at` with volatile stores, which the compiler keeps although nothing
+/// reads the bytes after them.
+///
+/// # Safety
+///
+/// `at` is writable for `n` bytes.
+unsafe fn wipe(at: *mut u8, n: usize) {
+    for i in 0..n {
+        // SAFETY: inside the range the caller owns.
+        unsafe { at.add(i).write_volatile(0) };
+    }
+}
+
 /// Init from the boot image (spec 3.3, 13.1), checked in full: where the
 /// image lies (memmap::check_boot_image), its header and table, that it
 /// is whole pages, which init maps as a memory object, then init's

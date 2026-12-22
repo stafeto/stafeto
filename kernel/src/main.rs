@@ -176,6 +176,12 @@ fn report(boot: &Boot, clock: Clock, init: &Program) {
     kprintln!("dtb        PA {:#x}", boot.dtb.base);
     // The length of the boot seed the tree holds (spec 13.3); init gets it.
     kprintln!("seed       {} bytes", info.seed.map_or(0, |r| r.size));
+    // Whether the tree holds an identity seed or the loader's failure code; no byte of it.
+    match (info.identity, info.identity_failed) {
+        (_, Some(code)) => kprintln!("identity   failed, code {code}"),
+        (Some(_), None) => kprintln!("identity   seed present"),
+        (None, None) => kprintln!("identity   none"),
+    }
     if let Some(r) = info.uart_pl011 {
         kprintln!("pl011      {:#x}", r.base);
     }

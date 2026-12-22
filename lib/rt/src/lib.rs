@@ -64,6 +64,9 @@ pub struct InitHandles {
     /// The page of the boot seed, a memory object with
     /// abi::INIT_SEED_RIGHTS (layout at abi::INIT_SEED).
     pub seed: Handle<Memory>,
+    /// The page of the identity seed, a memory object with abi::INIT_IDENTITY_RIGHTS (layout
+    /// at abi::INIT_IDENTITY): init alone holds it.
+    pub identity: Handle<Memory>,
 }
 
 /// x0 of the program's first thread, which `_start` keeps (spec 13.3): 0
@@ -95,6 +98,7 @@ pub fn init_handles() -> Option<InitHandles> {
         thread: Handle::from_raw(abi::INIT_THREAD),
         boot_image: Handle::from_raw(abi::INIT_BOOT_IMAGE),
         seed: Handle::from_raw(abi::INIT_SEED),
+        identity: Handle::from_raw(abi::INIT_IDENTITY),
     })
 }
 
