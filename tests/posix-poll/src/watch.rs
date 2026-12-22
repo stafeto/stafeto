@@ -499,3 +499,86 @@ pub extern "C" fn stafeto_watch_stats(pipe: u32, tty: u32) -> i32 {
     }
     0
 }
+
+/// One page-write request on `end` with `page` as the client's page: whether the service
+/// answered at all and with what.
+fn page_write(
+    channel: &Handle<Channel>,
+    end: u32,
+    page: Handle<rt::handle::Memory>,
+) -> Result<bool, i32> {
+    let mut w = Writer::new();
+    proto_pipe::Method::WritePageStart
+        .header()
+        .write(&mut w)
+        .map_err(|_| 5)?;
+    proto_pipe::Endpoint::anonymous(end)
+        .write(&mut w)
+        .map_err(|_| 5)?;
+    w.u32(1).map_err(|_| 5)?;
+    let reply = sys::send_handles(channel, w.as_bytes(), [page.erase()]).map_err(|_| 5)?;
+    let mut buffer = [0; rt::abi::MESSAGE_MAX];
+    Ok(matches!(
+        long::Reply::read(reply.bytes(&mut buffer)),
+        Ok(long::Reply::Ready(_))
+    ))
+}
+
+/// A client hands the pipe service the page of a write that is not one committed page of 4096
+/// bytes that it can map and read. Row `kind` of the list gives the object; the service must
+/// accept the page exactly when the object is 4096 bytes with its one page committed, and answer
+/// every other with a refusal. Returns 0 when the answer is the expected one, `kind + 1` when it
+/// is not, and the negative of 5 when the service did not answer (it ended in the request).
+#[unsafe(no_mangle)]
+pub extern "C" fn stafeto_pipe_page(fd: u32, kind: u32) -> i32 {
+    service(fd, |channel, end, terminal| {
+        if terminal {
+            return Err(22);
+        }
+        let page = match kind {
+            // Untouched lazy object of one page.
+            0 => sys::mem_create_lazy(4096),
+            // Lazy object of two pages with its first committed.
+            1 => sys::mem_create_lazy(8192).and_then(|m| {
+                sys::mem_commit(&m, 0, 4096)?;
+                Ok(m)
+            }),
+            // Lazy object of two pages with its second committed.
+            2 => sys::mem_create_lazy(8192).and_then(|m| {
+                sys::mem_commit(&m, 4096, 4096)?;
+                Ok(m)
+            }),
+            // Whole object of two pages.
+            3 => sys::mem_create(8192),
+            // Lazy object of one page, committed.
+            4 => sys::mem_create_lazy(4096).and_then(|m| {
+                sys::mem_commit(&m, 0, 4096)?;
+                Ok(m)
+            }),
+            // Whole object of one page.
+            5 => sys::mem_create(4096),
+            // Object below a page.
+            6 => sys::mem_create(512),
+            // Lazy object below a page.
+            7 => sys::mem_create_lazy(512),
+            // Without MAP_READ.
+            8 => sys::mem_create(4096)
+                .and_then(|m| sys::handle_duplicate(&m, Rights::DUPLICATE | Rights::TRANSFER)),
+            // Object of no bytes.
+            9 => sys::mem_create(0),
+            _ => return Err(22),
+        };
+        let Ok(page) = page else {
+            // The kernel refuses to make such an object: nothing to hand over.
+            return Ok(0);
+        };
+        let accepted_by_rule = kind != 8
+            && sys::memory_info(&page).is_ok_and(|info| info.size == 4096 && info.pages == 1);
+        match page_write(channel, end, page) {
+            Ok(accepted) if accepted == accepted_by_rule => Ok(0),
+            Ok(_) => Ok(kind as i32 + 1),
+            Err(_) => Err(5),
+        }
+    })
+    .unwrap_or_else(|error| -error)
+}

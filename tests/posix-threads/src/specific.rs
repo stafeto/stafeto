@@ -6,9 +6,9 @@
 use super::*;
 use ffi::{pthread_getspecific, pthread_key_create, pthread_key_delete, pthread_setspecific};
 
-static MAIN_KEY: AtomicU64 = AtomicU64::new(0);
+static MAIN_KEY: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static MAIN_CALLS: AtomicUsize = AtomicUsize::new(0);
-static KEY: AtomicU64 = AtomicU64::new(0);
+static KEY: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static TARGET_ID: AtomicU64 = AtomicU64::new(0);
 static GATE: AtomicU64 = AtomicU64::new(0);
 static READY: AtomicU64 = AtomicU64::new(0);

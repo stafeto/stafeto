@@ -18,7 +18,7 @@ use core::sync::atomic::Ordering;
 use posix_thread::flag;
 use proto_wire::{Status, Writer, long};
 use rt::abi::{Error, MESSAGE_MAX, Rights, Source};
-use rt::handle::{Channel, Handle, Incoming, Outgoing, Timer};
+use rt::handle::{Channel, Handle, Incoming, Memory, Outgoing, Timer};
 use rt::sys;
 
 /// The errno of a refusal of the service's own, which `run_with` takes;
@@ -65,6 +65,7 @@ struct Mode<'a> {
     every_handler: bool,
     /// The handles the start sends and the reply brings.
     carried: Option<&'a RefCell<Carried>>,
+    page: Option<&'a Handle<Memory>>,
     /// A start the kernel took back from the queue goes again even after a handler without
     /// SA_RESTART ended the operation (a write that may not block): the service has changed
     /// nothing. If the start then answers WAIT, the ended operation takes its way out with
@@ -82,6 +83,7 @@ impl Mode<'_> {
             check: None,
             every_handler: false,
             carried: None,
+            page: None,
             start_again: false,
         }
     }
@@ -160,6 +162,7 @@ fn call(
     duplicable: bool,
     custody: Option<&dyn Custody>,
     carried: Option<&RefCell<Carried>>,
+    page: Option<&Handle<Memory>>,
 ) -> Result<(u32, usize, u64), i32> {
     let _scope = ShortScope::enter(custody.is_some())?;
     let identity = authenticated
@@ -190,6 +193,15 @@ fn call(
         _ => None,
     };
     let reply = match (identity, handle) {
+        (None, notify) if page.is_some() => {
+            let copy = sys::handle_duplicate(page.unwrap(), Rights::MAP_READ | Rights::TRANSFER)
+                .map_err(|_| EAGAIN)?;
+            match notify {
+                Some(h) => sys::send_handles(service, request, [copy.erase(), h.erase()]),
+                None => sys::send_handles(service, request, [copy.erase()]),
+            }
+            .map_err(|refused| refused.error.into_errno())?
+        }
         _ if carrying.is_some() => {
             let (cell, out) = carrying.expect("the handles of the start");
             sys::send_handles(service, request, out).map_err(|refused| {
@@ -329,6 +341,7 @@ pub fn run_with(
 /// took back from the queue goes again whatever SA_RESTART says (`Mode::start_again`).
 pub fn run_nonblocking_start(
     service: &Handle<Channel>,
+    page: Option<&Handle<Memory>>,
     start: &[u8],
     keyed: impl Fn(bool, u64, &mut Writer) -> Result<(), Status>,
     out: &mut [u8],
@@ -342,6 +355,7 @@ pub fn run_nonblocking_start(
         refusal,
         Mode {
             start_again: true,
+            page,
             ..Mode::plain(true, false)
         },
     )
@@ -566,6 +580,7 @@ pub(crate) fn run_drain(
             check: None,
             every_handler: false,
             carried: None,
+            page: None,
             start_again: false,
         },
     )
@@ -626,6 +641,7 @@ fn run_in(
         check,
         every_handler,
         carried,
+        page,
         start_again,
     } = mode;
     // From before the first request: a handler that ran on the way back
@@ -661,6 +677,7 @@ fn run_in(
                 duplicable,
                 custody,
                 carried,
+                page,
             ),
             Start::Admission(build) => {
                 let request = build().map_err(|_| EIO)?;
@@ -674,6 +691,7 @@ fn run_in(
                     duplicable,
                     custody,
                     carried,
+                    page,
                 )
             }
         };
@@ -748,6 +766,7 @@ fn run_in(
                 duplicable,
                 custody,
                 carried,
+                page,
             ) {
                 Ok((long::READY, n, _)) => return Ok(n),
                 Ok((long::ARMED, _, _)) => {}
@@ -783,6 +802,7 @@ fn run_in(
                 duplicable,
                 custody,
                 carried,
+                page,
             );
             drop(clone_guard);
             match reply {
@@ -834,6 +854,7 @@ fn run_in(
                     duplicable,
                     custody,
                     carried,
+                    page,
                 ) {
                     Ok((long::READY, n, _)) => return Ok(n),
                     Ok((long::ARMED, _, _)) => {}
@@ -880,6 +901,7 @@ fn run_in(
             duplicable,
             custody,
             carried,
+            None,
         ) {
             Ok((long::READY, n, _)) => return Ok(n),
             Ok((long::CANCELLED, _, _)) => return Err(cancel.unwrap_or(EINTR)),

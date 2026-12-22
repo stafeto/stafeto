@@ -6,7 +6,7 @@
 use super::*;
 use ffi::{pthread_getspecific, pthread_key_create, pthread_key_delete, pthread_setspecific};
 
-static KEY: AtomicU64 = AtomicU64::new(0);
+static KEY: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
 static READY: AtomicU64 = AtomicU64::new(0);
 static RELEASE: AtomicU64 = AtomicU64::new(0);
 static ERRORS: AtomicUsize = AtomicUsize::new(0);

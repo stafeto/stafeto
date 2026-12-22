@@ -207,6 +207,31 @@ pub(crate) fn heap<R>(f: impl FnOnce(&mut State) -> R) -> R {
     result
 }
 
+/// Snapshot a pipe write under the heap lock. The transient mapping is gone
+/// before the caller can wait, and the kernel charges the page to the writer.
+pub(crate) fn pipe_page(bytes: &[u8]) -> Result<Handle<Memory>, i32> {
+    let page = sys::mem_create(PAGE as u64).map_err(|_| ENOMEM)?;
+    heap(|state| {
+        state.within_address_space(1)?;
+        let at = state.find_unbacked(1, true).ok_or(ENOMEM)?;
+        sys::mem_map(
+            &config().process,
+            &page,
+            0,
+            PAGE as u64,
+            at,
+            Access::ReadWrite,
+        )
+        .map_err(|_| ENOMEM)?;
+        // SAFETY: the lock reserves this unbacked page through the unmap.
+        unsafe {
+            core::ptr::copy_nonoverlapping(bytes.as_ptr(), at as *mut u8, bytes.len().min(PAGE));
+            sys::mem_unmap(&config().process, at, PAGE as u64).map_err(|_| ENOMEM)?;
+        }
+        Ok(page)
+    })
+}
+
 /// Whether a thread is inside the heap's section now, for the probes.
 #[cfg(feature = "thread-probe")]
 pub fn probe_inside() -> bool {

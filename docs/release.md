@@ -212,7 +212,9 @@ every system of that series, so `packages/abi.txt` holds the fingerprint of
 what a package can see: the names `libc.so` exports, the layouts and constants
 of its headers, the constants of the loader and the versions of the protocols
 of the POSIX layer. `cargo xtask abi --check` runs in the job `pkg` of `ci`
-and in `release-build`. Its file has the state `open` (the series is not
+and in `release-build`; from series 0.10 on it also compares the layouts and
+constants of the headers with those of musl 1.2.5 for aarch64
+(`docs/packages.md`). Its file has the state `open` (the series is not
 published: a difference is printed) or `frozen` (a difference fails the check
 and asks for a new minor version). `cargo xtask abi --freeze` sets `frozen`
 in the request that sets the version of a release without a suffix, and

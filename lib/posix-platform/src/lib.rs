@@ -2101,11 +2101,12 @@ unsafe fn sleep(
     }
 }
 
-/// relibc's cancellation states and types (its pthread.h).
-const PTHREAD_CANCEL_ASYNCHRONOUS: c_int = 0;
-const PTHREAD_CANCEL_ENABLE: c_int = 1;
-const PTHREAD_CANCEL_DEFERRED: c_int = 2;
-const PTHREAD_CANCEL_DISABLE: c_int = 3;
+/// relibc's cancellation states and types (its pthread.h; the values of musl
+/// 1.2.5, series 0.10).
+const PTHREAD_CANCEL_ENABLE: c_int = 0;
+const PTHREAD_CANCEL_DISABLE: c_int = 1;
+const PTHREAD_CANCEL_DEFERRED: c_int = 0;
+const PTHREAD_CANCEL_ASYNCHRONOUS: c_int = 1;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn stafeto_cancel(id: c_int) -> c_int {

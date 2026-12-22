@@ -18,6 +18,8 @@ test = false
 bench = false
 
 [features]
+# Negative control for pipe_storage_and_record_boundaries.
+break-split-write = []
 # Deliberate break (`cargo xtask budget-breaks`): the service takes no budget from its start data, so its request thread runs unbound.
 break-budget-unbound = []
 # Deliberate break (`cargo xtask posix-fdx-breaks`): a MAP_MODE_ZERO grant of a memfd starts at the
@@ -26,6 +28,11 @@ break-memfd-zero-floor = []
 # Deliberate break (`cargo xtask posix-fdx-breaks`): a write to an eventfd leaves its write sequence
 # as it was, so an edge-triggered watch is not told of a write that finds the counter not 0.
 break-eventfd-no-sequence = []
+# Deliberate break (`cargo xtask posix-poll breaks`): the service maps the page of a write whatever
+# the object is, so a lazy page never touched ends it.
+break-pipe-page-unchecked = []
+# Deliberate break (`cargo xtask posix-poll breaks`): the write end is writable with one byte free.
+break-pollout-one-byte = []
 # The longest step of the loop for each method, printed when it grows (rt
 # feature step-stats; xtask process-steps, under -icount).
 steps = ["rt/step-stats"]
