@@ -5481,7 +5481,9 @@ fn race_done(f: &Fixture, t: &Thread, race: &Race) -> Result<(), &'static str> {
         return Ok(());
     }
     let p = f.processes[0].expect("the test's process");
-    let failure = shared(f, 1);
+    // The shared page goes with the process that ended: its frame is free, and another use of
+    // it may have written it, so a test of an exit reads no word of it.
+    let failure = if race.exits { 0 } else { shared(f, 1) };
     if failure != 0 {
         kprintln!("a thread of the race stored the failure code {failure}");
         return Err(
