@@ -1208,6 +1208,7 @@ fn directory_path_once_at(
 
 /// The canonical path of a directory of the file service (the part of `directory_path_once` after
 /// the routes of the other services).
+#[cfg_attr(not(feature = "layer"), allow(dead_code))]
 pub(crate) fn directory_path_ram(
     path: &[u8],
     out: &mut [u8; MAX_PATH + 1],
