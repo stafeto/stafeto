@@ -164,14 +164,22 @@ pub fn paced_no_poll_programs() -> &'static [ImageProgram] {
 /// #1152): the service prints, every 60 s, the median and the greatest of each part.
 pub const TIME_STEPS_IMAGE: &str = "boot-pi5-timesteps.img";
 
+/// The same without the look at `/run/reboot` (`--paced --time-steps --no-poll`).
+pub const TIME_STEPS_NO_POLL_IMAGE: &str = "boot-pi5-timesteps-nopoll.img";
+
 /// The programs of the timing image.
-pub fn time_steps_programs() -> &'static [ImageProgram] {
+pub fn time_steps_programs(no_poll: bool) -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
-    LIST.get_or_init(|| {
+    static NO_POLL: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    (if no_poll { &NO_POLL } else { &LIST }).get_or_init(|| {
         let mut programs = paced_programs().to_vec();
         for p in &mut programs {
             if p.1 == "wdog" {
-                p.3 = &["time-steps"];
+                p.3 = if no_poll {
+                    &["time-steps", "no-poll"]
+                } else {
+                    &["time-steps"]
+                };
             }
         }
         programs
@@ -324,7 +332,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Variant::Pi5
     })?;
     let initrd = if time_steps && paced {
-        build_boot_image(TIME_STEPS_IMAGE, time_steps_programs(), BOOT_PROFILE)?
+        build_boot_image(
+            if no_poll {
+                TIME_STEPS_NO_POLL_IMAGE
+            } else {
+                TIME_STEPS_IMAGE
+            },
+            time_steps_programs(no_poll),
+            BOOT_PROFILE,
+        )?
     } else if no_poll && paced {
         build_boot_image(PACED_NO_POLL_IMAGE, paced_no_poll_programs(), BOOT_PROFILE)?
     } else if no_poll {

@@ -449,6 +449,8 @@ struct Phase {
     big: [(u64, u64); BIG],
     /// The nanoseconds from the start of the phase to its end.
     elapsed: u64,
+    /// The clock (nanoseconds, the scale of the timers) at the start of the phase.
+    begun: u64,
 }
 
 /// One phase of `secs` seconds of periodic wake-ups at `level`.
@@ -470,6 +472,7 @@ fn measure(work: &mut Work, secs: u64, level: u8) -> Phase {
         big_n: 0,
         big: [(0, 0); BIG],
         elapsed: 0,
+        begun: 0,
     };
     let begun = now_ns();
     let end = begun + secs * 1_000_000_000;
@@ -514,6 +517,7 @@ fn measure(work: &mut Work, secs: u64, level: u8) -> Phase {
         deadline += (late / PERIOD_NS + 1) * PERIOD_NS;
     }
     p.elapsed = now_ns() - begun;
+    p.begun = begun;
     p
 }
 
@@ -551,6 +555,7 @@ fn write_record(
     let _ = writeln!(b, "churn_rounds={}", rounds.1);
     let _ = writeln!(b, "churn_failed={}", CHURN_FAILED.load(Ordering::Relaxed));
     let _ = writeln!(b, "elapsed_ns={}", p.elapsed);
+    let _ = writeln!(b, "begun_ns={}", p.begun);
     let _ = writeln!(
         b,
         "load_mode={}",

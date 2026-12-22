@@ -923,6 +923,7 @@ pub fn twin(name: &str) -> &str {
         || name == crate::pi5::RARE_FEED_IMAGE
         || name == crate::pi5::PACED_NO_POLL_IMAGE
         || name == crate::pi5::TIME_STEPS_IMAGE
+        || name == crate::pi5::TIME_STEPS_NO_POLL_IMAGE
     {
         return crate::pi5::IMAGE;
     }

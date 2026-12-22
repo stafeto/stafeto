@@ -267,19 +267,26 @@ impl Service<0> for Dog<'_> {
         // SAFETY: a 32-bit read of the same register.
         let _ = unsafe { mmio::read32(REGS_AT + PM_WDOG) };
         let t3 = now();
-        let asked = !self.asked && self.reboot_asked();
+        let asked = !cfg!(feature = "no-poll") && !self.asked && self.reboot_asked();
         let t4 = now();
         let clock = sys::clock_now().unwrap_or(0);
         let t5 = now();
-        probe::push([
-            late,
-            ns(t0, t1),
-            ns(t1, t2),
-            ns(t2, t3),
-            ns(t3, t4),
-            ns(t4, t5),
-            ns(enter, t5),
-        ]);
+        probe::push(
+            [
+                late,
+                ns(t0, t1),
+                ns(t1, t2),
+                ns(t2, t3),
+                ns(t3, t4),
+                ns(t4, t5),
+                ns(enter, t5),
+            ],
+            (
+                ticks_to_ns(enter).saturating_sub(late),
+                ticks_to_ns(enter),
+                ticks_to_ns(t5),
+            ),
+        );
         if !self.limited && wdog::limit_passed(clock, self.limit) {
             self.limited = true;
         }
@@ -331,6 +338,7 @@ mod probe {
     use core::cell::UnsafeCell;
 
     const ROWS: usize = 240;
+    const SHOWN: usize = 8;
     const COLS: usize = 9;
     const NAMES: [&str; COLS] = [
         "late", "write", "dsb", "read", "look", "clock", "step", "beat", "beat-cpu",
@@ -341,6 +349,9 @@ mod probe {
         n: usize,
         window: u32,
         beat: (u64, u64),
+        /// The instants, in nanoseconds of the clock, of the first steps of the window:
+        /// the heartbeat due, the start of the step and its end.
+        at: [(u64, u64, u64); SHOWN],
     }
     struct Cell(UnsafeCell<State>);
     // SAFETY: the one thread of the service reaches it.
@@ -350,6 +361,7 @@ mod probe {
         n: 0,
         window: 0,
         beat: (0, 0),
+        at: [(0, 0, 0); SHOWN],
     }));
 
     fn state() -> &'static mut State {
@@ -365,10 +377,13 @@ mod probe {
         );
     }
 
-    pub fn push(parts: [u64; 7]) {
+    pub fn push(parts: [u64; 7], at: (u64, u64, u64)) {
         let st = state();
         if st.n >= ROWS {
             return;
+        }
+        if st.n < SHOWN {
+            st.at[st.n] = at;
         }
         let mut row = [0u32; COLS];
         for (c, p) in parts.iter().enumerate() {
@@ -411,6 +426,16 @@ mod probe {
                 (m % 1000) / 100,
                 g / 1000,
                 (g % 1000) / 100
+            );
+        }
+        for (i, (due, enter, exit)) in st.at.iter().enumerate() {
+            rt::println!(
+                "power-step at {} {} {} {} {}",
+                st.window,
+                i,
+                due,
+                enter.saturating_sub(*due),
+                exit.saturating_sub(*due)
             );
         }
         st.n = 0;
