@@ -22,6 +22,7 @@ bench = false
 # boot image of subproject 1 with it.
 [features]
 mirror = ["dep:trace"]
+break-small-ring = ["mirror", "trace/break-small-ring"]
 break-mirror-terminal = ["mirror"]
 mirror-measure = ["steps", "quiet-probe"]
 crash = []

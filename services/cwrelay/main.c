@@ -95,22 +95,27 @@ static int test_routes(void)
 }
 #endif
 
+static uint64_t unix_ms(void);
+static int console_line(void *, uint64_t, const uint8_t *, size_t);
+
+/* The wait for the user data. The reader of the console starts here, before the answer: the
+ * lines of the boot are in the mirror (256 records) and the wait for a slow network may be
+ * long, so they go into the queue of the log (512 lines) at once, and are dropped with it when
+ * the program turns out to be off. */
 static enum outcome wait_for_config(int spans, unsigned *bad)
 {
     time_t began = time(NULL);
     for (;;) {
         time_t now = time(NULL);
+#ifndef RELAY_BREAK_POLL_LATE
+        if (console)
+            relay_console_poll(unix_ms(), console_line, NULL);
+#endif
         enum outcome o = load_config(&relay, now, spans, bad);
         if (o != RETRY || now - began > BOOT_WAIT_S)
             return o;
         sleep(2);
     }
-}
-
-static void nap(void)
-{
-    struct timespec t = {0, TICK_MS * 1000000L};
-    nanosleep(&t, NULL);
 }
 
 /* The CPU time the process has used, in milliseconds (the measurement of the budget). */
@@ -136,6 +141,12 @@ static uint64_t unix_ms(void)
     struct timespec t;
     clock_gettime(CLOCK_REALTIME, &t);
     return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
+}
+
+static void nap(void)
+{
+    struct timespec t = {0, TICK_MS * 1000000L};
+    nanosleep(&t, NULL);
 }
 
 static uint32_t outcome_of(enum outcome o)
@@ -164,6 +175,7 @@ int main(int argc, char **argv)
         return 1;
     }
     unsigned bad = 0;
+    console = relay_console_on();
     enum outcome o = wait_for_config(channel, &bad);
     if (bad) {
         relay_say("cwrelay: the opt-in block has a line it does not know, off");
@@ -178,7 +190,6 @@ int main(int argc, char **argv)
         return 0;
     }
     enabled = 1;
-    console = relay_console_on();
     uint32_t number = 0, length = 0;
     time_t metrics_at = 0;
     /* The batch of the console, spans and metrics each run when due; the loop never waits longer

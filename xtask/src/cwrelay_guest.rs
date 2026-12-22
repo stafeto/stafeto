@@ -80,6 +80,10 @@ pub enum Kind {
     Early,
     /// The console feed on, the kernel with its time stamps and the real `traced`.
     Traced,
+    /// The mirror of 64 records (a deliberate break of the check of the boot lines).
+    BreakRing,
+    /// The reader that starts after the user data (a deliberate break of the slow start).
+    BreakPoll,
 }
 
 impl Kind {
@@ -89,21 +93,32 @@ impl Kind {
             Kind::Plain => "boot-cwrelay-plain.img",
             Kind::Early => EARLY_IMAGE,
             Kind::Traced => "boot-cwrelay-traced.img",
+            Kind::BreakRing => "boot-cwrelay-ring.img",
+            Kind::BreakPoll => "boot-cwrelay-poll.img",
         }
     }
 }
 
 pub fn programs(kind: Kind) -> &'static [ImageProgram] {
-    static LIST: std::sync::OnceLock<[Vec<ImageProgram>; 4]> = std::sync::OnceLock::new();
+    static LIST: std::sync::OnceLock<[Vec<ImageProgram>; 6]> = std::sync::OnceLock::new();
     let lists = LIST.get_or_init(|| {
-        [Kind::Mirror, Kind::Plain, Kind::Early, Kind::Traced].map(|kind| {
+        [
+            Kind::Mirror,
+            Kind::Plain,
+            Kind::Early,
+            Kind::Traced,
+            Kind::BreakRing,
+            Kind::BreakPoll,
+        ]
+        .map(|kind| {
             let mut programs = if kind == Kind::Traced {
                 crate::otel_live::programs(crate::otel_live::Fault::None).to_vec()
             } else {
                 net::programs().to_vec()
             };
             programs[0].3 = match kind {
-                Kind::Mirror => &["table-net-relay", "net-rc"],
+                Kind::Mirror | Kind::BreakPoll => &["table-net-relay", "net-rc"],
+                Kind::BreakRing => &["table-net-relay", "net-rc", "break-small-ring"],
                 Kind::Plain => &["table-net-relay", "net-rc"],
                 Kind::Early => &["table-net-relay", "net-rc", "break-relay-write"],
                 Kind::Traced => &["live-ring", "table-net-relay-traced", "net-rc"],
@@ -117,8 +132,13 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
             if kind != Kind::Traced {
                 programs.push(("relay-probe", "relay-probe", 64 * 1024, &[]));
             }
-            if matches!(kind, Kind::Mirror | Kind::Traced) {
+            if !matches!(kind, Kind::Plain | Kind::Early) {
                 crate::console_feed(&mut programs);
+            }
+            if kind == Kind::BreakRing {
+                for program in programs.iter_mut().filter(|p| p.0 == "uart") {
+                    program.3 = &["mirror", "break-small-ring"];
+                }
             }
             programs
         })
@@ -391,8 +411,18 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
     let early = build_boot_image(EARLY_IMAGE, programs(Kind::Early), BOOT_PROFILE)?;
     let plain = build_boot_image(Kind::Plain.image(), programs(Kind::Plain), BOOT_PROFILE)?;
     let traced = build_boot_image(Kind::Traced.image(), programs(Kind::Traced), BOOT_PROFILE)?;
+    let ring = build_boot_image(
+        Kind::BreakRing.image(),
+        programs(Kind::BreakRing),
+        BOOT_PROFILE,
+    )?;
+    let poll = build_boot_image(
+        Kind::BreakPoll.image(),
+        programs(Kind::BreakPoll),
+        BOOT_PROFILE,
+    )?;
     let started = Instant::now();
-    // STAFETO_CWRELAY_ONLY=off|binary|early|plain|on|traced runs one boot, for work on it.
+    // STAFETO_CWRELAY_ONLY=off|binary|early|plain|slow|ring|poll|on|traced (a comma list) runs one boot, for work on it.
     let only = std::env::var("STAFETO_CWRELAY_ONLY").ok();
     let wanted = |name: &str| {
         only.as_deref()
@@ -413,6 +443,15 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
     }
     if wanted("on") {
         on(machine, k, e, &image)?;
+    }
+    if wanted("slow") {
+        slow_start(machine, k, e, &image, false)?;
+    }
+    if wanted("ring") {
+        ring_break(machine, k, e, &ring)?;
+    }
+    if wanted("poll") {
+        slow_start(machine, k, e, &poll, true)?;
     }
     if wanted("traced") {
         traced_run(machine, &stamps.image, &stamps.elf, &traced)?;
@@ -447,9 +486,10 @@ fn finish(
 ) -> Result<(), String> {
     let output = run.stop();
     symbolize::backtrace(&output.lines, elf);
+    // The whole console of every boot is kept, for the measurements and for a failure.
+    let whole = crate::target_dir().join(format!("net-cwrelay-{name}.console"));
+    let _ = std::fs::write(&whole, output.lines.join("\n"));
     if result.is_err() {
-        let whole = crate::target_dir().join(format!("net-cwrelay-{name}.console"));
-        let _ = std::fs::write(&whole, output.lines.join("\n"));
         println!(
             "net-cwrelay {name}: the whole console is in {}",
             whole.display()
@@ -600,6 +640,188 @@ fn early_failure(
         Ok(())
     })();
     finish(run, elf, &fake, result, "early")
+}
+
+/// The lines of a boot in the stream (decision of #1153): what the log stream holds, against what
+/// the console printed.
+///
+/// * It begins with the first line the driver published: `uart: pl011 ...`. What the kernel
+///   showed on its own port before the driver started (25 lines on QEMU, about 60 on EC2: the
+///   banner and the first services) is in the kernel's rings of 64 records per CPU and not in the
+///   mirror, which the driver writes from its start; it is the same for any reader.
+/// * No line is there more often than the console printed it, and the numbered lines of the
+///   stand-in (ticks, fills) are strictly increasing.
+/// * The reader counted no line lost.
+fn boot_stream(events: &[String], console: &[String]) -> Result<(), String> {
+    let first_console = console
+        .iter()
+        .find(|l| l.starts_with("uart: "))
+        .ok_or("no line of the driver on the console")?;
+    let Some(first) = events.first() else {
+        return Err("the stream is empty".into());
+    };
+    if first.trim() != first_console.trim() {
+        return Err(format!(
+            "the stream begins with {first:?}, the first line of the driver is {first_console:?}"
+        ));
+    }
+    let mut printed = std::collections::HashMap::<&str, usize>::new();
+    for l in console {
+        *printed.entry(l.trim()).or_default() += 1;
+    }
+    let mut sent = std::collections::HashMap::<&str, usize>::new();
+    for e in events {
+        *sent.entry(e.trim()).or_default() += 1;
+    }
+    if let Some((line, n)) = sent
+        .iter()
+        .find(|(l, n)| **n > printed.get(**l).copied().unwrap_or(0))
+    {
+        return Err(format!(
+            "a line is in the stream {n} times, more than the console printed it: {line:?}"
+        ));
+    }
+    for prefix in ["relay-probe: tick ", "relay-probe: fill "] {
+        let numbers: Vec<u32> = events
+            .iter()
+            .filter_map(|e| e.strip_prefix(prefix)?.trim().parse().ok())
+            .collect();
+        if numbers.windows(2).any(|w| w[1] <= w[0]) {
+            return Err(format!(
+                "the lines {prefix:?} are twice or out of order: {numbers:?}"
+            ));
+        }
+    }
+    let lost = console
+        .iter()
+        .filter_map(|l| console_counts(std::slice::from_ref(l)))
+        .map(|c| c.0)
+        .max();
+    if lost != Some(0) {
+        return Err(format!("the reader counted lines lost: {lost:?}"));
+    }
+    Ok(())
+}
+
+/// Waits for line `what` among the events and returns the check of the stream.
+fn stream_after(fake: &Fake, run: &qemu::Run, what: &str, within: Duration) -> Result<(), String> {
+    let until = Instant::now() + within;
+    while !fake.events().iter().any(|e| e.trim() == what) {
+        if Instant::now() > until {
+            return Err(format!("{what:?} did not arrive"));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    boot_stream(&fake.events(), run.lines())
+}
+
+/// The mirror of 64 records: an ordinary boot must lose lines and the check must say so.
+fn ring_break(
+    machine: &'static qemu::Machine,
+    kernel: &Path,
+    elf: &Path,
+    image: &Path,
+) -> Result<(), String> {
+    let fake = Fake::start("ring", Some(USER_DATA_ON.as_bytes()))?;
+    let mut run = boot(machine, kernel, image, &fake)?;
+    let result = (|| -> Result<(), String> {
+        run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
+        run.expect_seen(
+            "cwrelay: on, logs yes, metrics every 10 s, spans yes",
+            BOOT_WITHIN,
+        )?;
+        run.expect_seen("cwrelay: console lost ", STEP_WITHIN)?;
+        match stream_after(
+            &fake,
+            &run,
+            "cwrelay: on, logs yes, metrics every 10 s, spans yes",
+            STEP_WITHIN,
+        ) {
+            Err(why) => {
+                println!("net-cwrelay: the break (64 records) is caught: {why}");
+                Ok(())
+            }
+            Ok(()) => Err("the check of the boot lines passed on a mirror of 64 records".into()),
+        }
+    })();
+    finish(run, elf, &fake, result, "ring")
+}
+
+/// A slow start of the network: the metadata service answers after 110 s, so the program reads
+/// the console for a long time before it knows it is on, and the stand-in prints 500 numbered
+/// lines meanwhile (more than the mirror holds). With `broken` the reader starts only once the
+/// user data has come, and the check must say that lines were lost.
+fn slow_start(
+    machine: &'static qemu::Machine,
+    kernel: &Path,
+    elf: &Path,
+    image: &Path,
+    broken: bool,
+) -> Result<(), String> {
+    let name = if broken { "poll" } else { "slow" };
+    let fake = Fake::start(name, Some(USER_DATA_ON.as_bytes()))?;
+    let late = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|e| e.to_string())?
+        .as_secs()
+        + 110;
+    fake.set("imds-until", &late.to_string())?;
+    let mut run = boot(machine, kernel, image, &fake)?;
+    let result = (|| -> Result<(), String> {
+        run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
+        run.expect_seen(
+            "fast: no nginx-fast in this image, 8080 stays off",
+            STEP_WITHIN,
+        )
+        .ok();
+        run.expect("# ", DIALOG_STEP)?;
+        run.send("S=ok")?;
+        run.expect("# ", DIALOG_STEP)?;
+        capture(&mut run, "touch /tmp/fill-go", "s1", DIALOG_STEP)?;
+        run.expect_seen(
+            "cwrelay: on, logs yes, metrics every 10 s, spans yes",
+            BOOT_WITHIN,
+        )?;
+        let checked = stream_after(
+            &fake,
+            &run,
+            "relay-probe: fill 500",
+            Duration::from_secs(240),
+        );
+        match (broken, checked) {
+            (false, Ok(())) => {
+                let fills = fake
+                    .events()
+                    .iter()
+                    .filter_map(|e| {
+                        e.strip_prefix("relay-probe: fill ")?
+                            .trim()
+                            .parse::<u32>()
+                            .ok()
+                    })
+                    .collect::<Vec<_>>();
+                if fills != (1..=500).collect::<Vec<_>>() {
+                    return Err(format!(
+                        "the 500 lines of the slow start are not whole: {} of them",
+                        fills.len()
+                    ));
+                }
+                println!(
+                    "net-cwrelay: a slow start of the network (110 s) loses none of 500 lines, none twice ok"
+                );
+                Ok(())
+            }
+            (false, Err(why)) => Err(format!("the slow start lost lines: {why}")),
+            (true, Err(why)) => {
+                println!(
+                    "net-cwrelay: the break (the reader starts after the user data) is caught: {why}"
+                );
+                Ok(())
+            }
+            (true, Ok(())) => Err("the check of the slow start passed with a late reader".into()),
+        }
+    })();
+    finish(run, elf, &fake, result, name)
 }
 
 /// The image with the console feed off: the program reads no page. The logs hold its own lines and
@@ -911,6 +1133,10 @@ fn on_steps(run: &mut qemu::Run, fake: &Fake) -> Result<(), String> {
         }
     }
     at("no secret went up as log text");
+    boot_stream(&fake.events(), run.lines())?;
+    at(
+        "the stream begins with the first line of the driver, holds no line twice, and the lost count is 0",
+    );
 
     // A burst past the 64 records of the mirror: the lines lost are counted and the count is sent.
     capture(run, "touch /tmp/burst-go", "c3", STEP_WITHIN)?;
@@ -1040,6 +1266,41 @@ mod tests {
         assert_eq!(stat(line), Some((2, 1, 4, 5480)));
         assert_eq!(stat("cwrelay: stat sent two"), None);
         assert_eq!(stat("cwrelay: on"), None);
+    }
+
+    fn v(l: &[&str]) -> Vec<String> {
+        l.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_check_of_the_boot_lines_catches_what_it_is_for() {
+        let console = v(&[
+            "stafeto 0.9.0 booting",
+            "uart: pl011 at 0x9000000",
+            "relay-probe: tick 1",
+            "relay-probe: tick 2",
+            "cwrelay: console lost 0 malformed 0 refused 0 terminal 0 bytes",
+        ]);
+        let good = v(&[
+            "uart: pl011 at 0x9000000",
+            "relay-probe: tick 1",
+            "relay-probe: tick 2",
+        ]);
+        assert_eq!(boot_stream(&good, &console), Ok(()));
+        // The first line of the driver missing: the old ring lost it.
+        assert!(boot_stream(&good[1..], &console).is_err());
+        // A line twice, a tick twice, a tick out of order.
+        let mut twice = good.clone();
+        twice.push("relay-probe: tick 2".into());
+        assert!(boot_stream(&twice, &console).is_err());
+        let mut order = good.clone();
+        order.swap(1, 2);
+        assert!(boot_stream(&order, &console).is_err());
+        // Lines lost.
+        let mut lost = console.clone();
+        lost.push("cwrelay: console lost 41 malformed 0 refused 0 terminal 0 bytes".into());
+        assert!(boot_stream(&good, &lost).is_err());
+        assert!(boot_stream(&[], &console).is_err());
     }
 
     #[test]

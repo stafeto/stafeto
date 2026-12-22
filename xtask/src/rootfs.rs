@@ -2287,6 +2287,8 @@ pub const IMAGES: &[&str] = &[
     "boot-cwrelay-early.img",
     "boot-cwrelay-plain.img",
     "boot-cwrelay-traced.img",
+    "boot-cwrelay-ring.img",
+    "boot-cwrelay-poll.img",
     "boot-net-probe-its.img",
     "boot-net-probe-its-static.img",
     "boot-net-its.img",
@@ -2641,7 +2643,9 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         "boot-cwrelay.img"
         | "boot-cwrelay-early.img"
         | "boot-cwrelay-plain.img"
-        | "boot-cwrelay-traced.img" => {
+        | "boot-cwrelay-traced.img"
+        | "boot-cwrelay-ring.img"
+        | "boot-cwrelay-poll.img" => {
             let mut files = net_files(name);
             files.extend(rc_files());
             for f in files.iter_mut().filter(|f| f.path == "/etc/rc.d/dropbear") {
@@ -4319,6 +4323,8 @@ mod tests {
                 "boot-cwrelay-early.img" => crate::cwrelay_guest::programs(Kind::Early),
                 "boot-cwrelay-plain.img" => crate::cwrelay_guest::programs(Kind::Plain),
                 "boot-cwrelay-traced.img" => crate::cwrelay_guest::programs(Kind::Traced),
+                "boot-cwrelay-ring.img" => crate::cwrelay_guest::programs(Kind::BreakRing),
+                "boot-cwrelay-poll.img" => crate::cwrelay_guest::programs(Kind::BreakPoll),
                 "boot-aws.img" => crate::aws_programs(),
                 "boot-aws-qemu.img" => crate::aws_qemu_programs(),
                 "boot-net-vz.img" => crate::net::vz_programs(false),
