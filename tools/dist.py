@@ -327,6 +327,11 @@ def package_digests(index: Path, packages: Path) -> dict[str, tuple[str, str]]:
     return out
 
 
+def build_kit(kit: Path, version: str) -> None:
+    subprocess.run([sys.executable, HERE / "build-kit.py", kit, ".".join(version.split(".")[:2])],
+                   check=True)
+
+
 def stage(args: argparse.Namespace) -> None:
     out, version = args.out, args.version
     shutil.rmtree(out, ignore_errors=True)
@@ -349,6 +354,10 @@ def stage(args: argparse.Namespace) -> None:
     shutil.copy(args.elf, kernel / "kernel.elf")
     write_tar_xz(out / f"{kernel.name}.tar.xz", kernel)
 
+    kit = work / kit_archive(version).removesuffix(".tar.xz")
+    build_kit(kit, version)
+    write_tar_xz(out / kit_archive(version), kit)
+
     sources = work / sources_archive(version).removesuffix(".tar.xz")
     stage_sources(sources, version, args.cache, sorted(names))
     write_tar_xz(out / f"{sources.name}.tar.xz", sources)
@@ -367,6 +376,7 @@ def release_files(version: str) -> list[tuple[list[str], str]]:
         rows.append(([run_archive(version, flavour)], what))
     rows += [
         ([kernel_archive(version)], "the kernel `Image` and `kernel.elf` with symbols"),
+        ([kit_archive(version)], "the C and Rust build kit with its sysroot"),
         ([sources_archive(version)],
          "the sources of the GPL packages, our tree and relibc at its pin"),
         ([sbom_name(version)],
@@ -380,6 +390,10 @@ def release_files(version: str) -> list[tuple[list[str], str]]:
 
 def run_archive(version: str, flavour: str) -> str:
     return f"stafeto-{version}-aarch64-virt-{flavour}.tar.xz"
+
+
+def kit_archive(version: str) -> str:
+    return f"stafeto-{version}-build-kit.tar.xz"
 
 
 def kernel_archive(version: str) -> str:
@@ -420,7 +434,7 @@ def pack(args: argparse.Namespace) -> None:
             image=image_name, memory=memory, about=about, release=release[0], limit=release[1]))
         shutil.copytree(staged / flavour / "LICENSES", run / "LICENSES")
         write_tar_xz(out / f"{run.name}.tar.xz", run)
-    for name in (kernel_archive(version), sources_archive(version)):
+    for name in (kernel_archive(version), kit_archive(version), sources_archive(version)):
         shutil.copy(staged / name, out / name)
     disks = [staged / f"aws-{kind}.raw.xz" for kind in ("root", "data")]
     if any(disk.exists() for disk in disks):

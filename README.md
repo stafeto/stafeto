@@ -123,6 +123,7 @@ The guide for operators and developers, with diagrams, is at https://stafeto.org
 | [docs/wayland.md](docs/wayland.md) | the Wayland stack: how libffi, libwayland, libxkbcommon and weston are built for relibc, the patches, and what the C library still lacks |
 | [docs/deqp.md](docs/deqp.md) | The dEQP test framework of VK-GL-CTS on stafeto: how it is built, the platform, the runner in batches, the baseline of the same Mesa on Linux, the departures and the deqp-smoke job |
 | [docs/packages.md](docs/packages.md) | how third-party programs are packaged |
+| [docs/build-kit.md](docs/build-kit.md) | build C and Rust programs with the relocatable sysroot |
 | [docs/release.md](docs/release.md) | versions, how a release is made, the support of series and the public AWS image |
 | [docs/release-local.md](docs/release-local.md) | signing and publishing a release on the owner's Mac, the package host on Cloudflare R2 |
 | [docs/releases/](docs/releases) | the notes of each release; [0.9.2](docs/releases/0.9.2.md) is the newest, with its known problems |

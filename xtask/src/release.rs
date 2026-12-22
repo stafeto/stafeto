@@ -241,6 +241,7 @@ pub fn build(previous: Option<String>) -> Result<(), String> {
     std::fs::copy(&kernel.elf, out.join("kernel.elf")).map_err(|e| format!("kernel.elf: {e}"))?;
     let base = pkg_probes::stage_licenses(BASE_IMAGE, "base", &packages)?;
     let full = pkg_probes::stage_licenses(FULL_IMAGE, "full", &packages)?;
+    crate::libc_so()?;
     python(
         Command::new("python3")
             .arg(crate::root().join("tools/dist.py"))

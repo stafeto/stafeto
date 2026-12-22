@@ -103,7 +103,7 @@ class Pack(unittest.TestCase):
             (self.staged / flavour / "LICENSES").mkdir(parents=True)
             (self.staged / flavour / "LICENSES" / "INDEX.txt").write_text(f"{flavour}\n")
         (self.staged / "sources.txt").write_text("busybox\n")
-        for name in ("kernel", "gpl-sources"):
+        for name in ("kernel", "build-kit", "gpl-sources"):
             part = self.dir / f"stafeto-1.2.3-{name}"
             part.mkdir()
             (part / "file").write_bytes(name.encode())
@@ -144,12 +144,13 @@ class Pack(unittest.TestCase):
             "stafeto-1.2.3-INDEX.sig",
             "stafeto-1.2.3-aarch64-virt-base.tar.xz",
             "stafeto-1.2.3-aarch64-virt-full.tar.xz",
+            "stafeto-1.2.3-build-kit.tar.xz",
             "stafeto-1.2.3-gpl-sources.tar.xz",
             "stafeto-1.2.3-kernel.tar.xz",
             "stafeto-1.2.3-sbom.spdx.json",
         ])
         sums = (self.out / "SHA256SUMS").read_text().splitlines()
-        self.assertEqual(len(sums), 7)
+        self.assertEqual(len(sums), 8)
         for line in sums:
             value, name = line.split("  ")
             self.assertEqual(value, digest((self.out / name).read_bytes()))
@@ -275,7 +276,8 @@ class Stage(unittest.TestCase):
                 licenses.mkdir()
                 (licenses / "packages.txt").write_text(f"busybox\t1-1\tGPL-2.0-only\n")
                 (licenses / "sources.txt").write_text("busybox\n" if flavour == "base" else "busybox\nnano\n")
-            real = (dist.stage_licenses, dist.stage_sources, dist.ROOT)
+            real = (dist.stage_licenses, dist.stage_sources, dist.ROOT, dist.build_kit)
+            dist.build_kit = lambda kit, version: (kit.mkdir(), (kit / "series").write_text(version))
             # A tree whose relibc stamps are the pin's.
             (tmp / "target" / "relibc").mkdir(parents=True)
             (tmp / "target" / "relibc" / "stamp").write_text("d30e1e51 nightly\n")
@@ -292,7 +294,9 @@ class Stage(unittest.TestCase):
                 dist.main()
             finally:
                 sys.argv = old
-                dist.stage_licenses, dist.stage_sources, dist.ROOT = real
+                dist.stage_licenses, dist.stage_sources, dist.ROOT, dist.build_kit = real
+            with tarfile.open(tmp / "stage" / "stafeto-9-build-kit.tar.xz") as tar:
+                self.assertEqual(tar.extractfile("stafeto-9-build-kit/series").read(), b"9")
             self.assertEqual(seen, ["licenses-base", "licenses-full"])
             self.assertEqual((tmp / "stage" / "sources.txt").read_text(), "busybox\nnano\n")
             self.assertTrue((tmp / "stage" / "base" / "LICENSES").is_dir())
