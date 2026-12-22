@@ -155,6 +155,7 @@ nothing public. Set no tag before a dry run has passed.
 | `stafeto-<version>-aarch64-virt-base.tar.xz` | `Image`, `boot-base.img`, `run.sh`, `README.md`, `LICENSES/` (the notices of the system and, in `LICENSES/packages/<name>/`, those of the packages of the image) |
 | `stafeto-<version>-aarch64-virt-full.tar.xz` | the same with `boot-full.img` and `run.sh` that starts the machine with 1024M |
 | `stafeto-<version>-kernel.tar.xz` | the kernel `Image` and `kernel.elf` with symbols |
+| `stafeto-<version>-build-kit.tar.xz` | [C and Rust build kit](build-kit.md), including the sysroot and `stafeto-cc` |
 | `stafeto-<version>-gpl-sources.tar.xz` | the original source archives of the GPL packages of both images and of the packages linked into them (URL and SHA-256 from `packages/*.toml`), the stafeto tree at the release commit with `tools/build-*.py`, the patches and compat files, and relibc at its pin (tag `pin-<commit>`) |
 | `stafeto-<version>-sbom.spdx.json` | SPDX 2.3: name, version, licence, URL and SHA-256 of stafeto, relibc and every package of both images and of what is linked into them; a package that has a file in the index carries the SHA-256 of its signed `.stpkg` as a second checksum |
 | `stafeto-<version>-INDEX`, `stafeto-<version>-INDEX.sig` | the signed index of the packages on the day of the release |

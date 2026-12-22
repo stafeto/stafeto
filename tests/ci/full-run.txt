@@ -85,6 +85,7 @@ lane 0: posix-shares smp 4
 lane 0: posix-map
 lane 0: posix-map big
 lane 0: posix-so
+lane 0: kit-probe
 lane 0: posix-resources
 lane 0: posix-sync
 lane 0: posix-math

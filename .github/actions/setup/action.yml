@@ -40,7 +40,7 @@ runs:
         bounded="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20"
         sudo timeout 300 apt-get $bounded update
         sudo timeout 300 apt-get install $bounded -y --no-install-recommends \
-          "clang-$LLVM_VERSION" "lld-$LLVM_VERSION" "llvm-$LLVM_VERSION" make python3 git curl \
+          "clang-$LLVM_VERSION" "lld-$LLVM_VERSION" "llvm-$LLVM_VERSION" make python3 git curl bubblewrap \
           ca-certificates bzip2 xz-utils patch gawk ninja-build pkg-config libglib2.0-dev libpixman-1-dev libslirp-dev python3-venv flex bison libexpat1-dev \
           nghttp2-client
         echo "/usr/lib/llvm-$LLVM_VERSION/bin" >> "$GITHUB_PATH"

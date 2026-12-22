@@ -2848,6 +2848,7 @@ commands:
             Cortex-A53 with the kernel entered at EL2 (as ci does)
   libc-so    build libc.so and the dynamic programs of its probe
   build-kit DIR  make a relocatable C and Rust toolchain kit in a new directory
+  kit-probe  build offline with a relocated kit and run the programs in QEMU
             (tools/build-libc-so.py) into target/libc-so
   posix-so   run the dynamic programs of tests/posix-so on libc.so
   posix-map  verify mmap, munmap, mprotect, madvise and the faults of unmapped pages
@@ -3616,6 +3617,7 @@ fn main() {
             Some(other) => Err(format!("posix-map: unknown argument {other}")),
         },
         Some("libc-so") => libc_so(),
+        Some("kit-probe") => posix_net::kit_probe(),
         Some("start-stack") => wcet::start_stack(),
         Some("build-kit") => match &args[1..] {
             [dir] => build_kit(Path::new(dir)),
@@ -13480,6 +13482,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-map", posix_map_probe),
         job("posix-map big", posix_map_big_probe),
         job("posix-so", posix_so_probe),
+        job("kit-probe", posix_net::kit_probe),
         job("posix-resources", posix_resources_probe),
         job("posix-sync", posix_sync_probe),
         job("posix-math", posix_math_probe),

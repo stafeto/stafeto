@@ -2831,6 +2831,25 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             }
             files
         }
+        "boot-kit.img" => {
+            let mut files = net_files(name);
+            for tag in [
+                "kit-dynamic",
+                "kit-static",
+                "kit-echo",
+                "kit-std",
+                "kit-fmt",
+            ] {
+                let data = std::fs::read(crate::target_dir().join("kit-probe").join(tag)).unwrap();
+                files.push(of(
+                    format!("/bin/{tag}").leak(),
+                    0o755,
+                    ROOT,
+                    Source::Bytes(tag, data.leak()),
+                ));
+            }
+            files
+        }
         "boot-event-suites.img" | "boot-rust-overflow.img" => {
             let mut files = net_files(name);
             let programs: &[(&str, &str)] = if name == "boot-rust-overflow.img" {

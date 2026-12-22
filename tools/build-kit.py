@@ -44,6 +44,8 @@ def assemble(kit, series):
     subprocess.run([SO["llvm"]("llvm-objcopy"), "--strip-debug", "--weaken-symbol", handler,
                     crt, lib / "libposix_crt.a"], check=True)
     (kit / "series").write_text(series + "\n")
+    shutil.copyfile(ROOT / "docs/build-kit.md", kit / "README.md")
+    shutil.copyfile(ROOT / "target/relibc/THIRD-PARTY-NOTICES", kit / "THIRD-PARTY-NOTICES")
     (kit / "bin").mkdir()
     driver = kit / "bin/stafeto-cc"
     template = (ROOT / "tools/stafeto-cc").read_text()

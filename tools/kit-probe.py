@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+"""Build the guest programs from a relocated release archive, offline."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import tomllib
+
+import dist
+
+
+ROOT = Path(__file__).resolve().parents[1]
+TARGET = "aarch64-unknown-linux-musl"
+
+
+def bitflags(work):
+    packages = tomllib.loads((ROOT / "Cargo.lock").read_text())["package"]
+    package, = [p for p in packages if p["name"] == "bitflags" and p["version"].startswith("2.")]
+    name = "bitflags-" + package["version"]
+    cache = Path(os.getenv("CARGO_HOME", Path.home() / ".cargo")) / "registry/cache"
+    for archive in cache.glob(f"*/{name}.crate"):
+        if hashlib.sha256(archive.read_bytes()).hexdigest() == package["checksum"]:
+            with tarfile.open(archive) as tar:
+                tar.extractall(work, filter="data")
+            (work / name).rename(work / "bitflags")
+            return
+    raise SystemExit(f"missing locked {name}; run cargo fetch --locked")
+
+
+def probe(work, version):
+    archive = work / dist.kit_archive(version)
+    source = work / "stage" / archive.name.removesuffix(".tar.xz")
+    dist.build_kit(source, version)
+    dist.write_tar_xz(archive, source)
+    with tarfile.open(archive) as tar:
+        tar.extractall(work, filter="data")
+    kit = work / "moved kit"
+    (work / source.name).rename(kit)
+    shutil.copytree(kit / ".cargo", work / ".cargo")
+    bitflags(work)
+    shutil.copyfile(work / "bitflags/examples/fmt.rs", work / "fmt.rs")
+    shutil.copyfile(ROOT / "tools/kit-probe.rs", work / "main.rs")
+    shutil.copyfile(ROOT / "target/busybox/source/scripts/echo.c", work / "echo.c")
+    (work / "hello.c").write_text('#include <stdio.h>\nint main(void){puts("kit c ok");return 0;}\n')
+    (work / "Cargo.toml").write_text("""[package]
+name = "kit-test"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+bitflags = { path = "bitflags" }
+[[bin]]
+name = "kit-std"
+path = "main.rs"
+[[bin]]
+name = "kit-fmt"
+path = "fmt.rs"
+""")
+    rust = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
+    paths = [kit / "bin", rust / "bin", Path("/opt/homebrew/opt/llvm/bin")]
+    paths.extend(Path(p).resolve() for p in os.get_exec_path() if p and not Path(p).resolve().is_relative_to(ROOT))
+    env = dict(PATH=os.pathsep.join(map(str, paths)), HOME=str(work), CARGO_HOME=str(work / "cargo"),
+               TMPDIR=str(work), CARGO_NET_OFFLINE="true")
+    commands = [["stafeto-cc", "hello.c", "-o", "kit-dynamic"],
+                ["stafeto-cc", "-static", "hello.c", "-o", "kit-static"],
+                ["stafeto-cc", "echo.c", "-o", "kit-echo"],
+                ["cargo", "build", "--release", "--offline"]]
+    prefix = []
+    if sys.platform == "darwin":
+        profile = f"(version 1)(allow default)(deny file-read* (subpath {json.dumps(str(ROOT))}))"
+        prefix = ["sandbox-exec", "-p", profile]
+    elif sys.platform == "linux":
+        prefix = ["bwrap", "--bind", "/", "/", "--tmpfs", str(ROOT), "--"]
+    else:
+        raise SystemExit("kit-probe requires sandbox-exec or Linux bubblewrap")
+    hidden = subprocess.run([*prefix, "test", "!", "-r", ROOT / "Cargo.toml"], cwd=work, env=env)
+    if hidden.returncode:
+        raise SystemExit("the kit build can read the checkout or the sandbox failed")
+    for cmd in commands:
+        subprocess.run([*prefix, *cmd], env=env, cwd=work, check=True)
+    wrong = subprocess.run([*prefix, *commands[0]], env=dict(env, STAFETO_SERIES="999.0"), cwd=work,
+                           capture_output=True, text=True)
+    if not wrong.returncode or "requested ABI series 999.0" not in wrong.stderr:
+        raise SystemExit("kit accepted a different ABI series or gave no diagnostic")
+    out = ROOT / "target/kit-probe"
+    out.mkdir(exist_ok=True)
+    for name in ["kit-dynamic", "kit-static", "kit-echo", "kit-std", "kit-fmt"]:
+        binary = work / name if (work / name).exists() else work / "target" / TARGET / "release" / name
+        elf = binary.read_bytes()
+        if (b"/lib/ld.so\0" in elf) != (name in ("kit-dynamic", "kit-echo")):
+            raise SystemExit(f"{name}: wrong linkage")
+        shutil.copyfile(binary, out / name)
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as tmp:
+        probe(Path(tmp).resolve(), sys.argv[1])
