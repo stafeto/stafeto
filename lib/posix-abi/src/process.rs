@@ -1622,9 +1622,18 @@ pub fn spawn_search<'s, 'a>(
     if search.is_none() && file.len() > proto_loader::PATH_MAX {
         return spawn_long(file, argv, envp, attributes, actions);
     }
-    // A program is never run from the data volume: EACCES before any request to the loader.
-    if search.is_none() && crate::data::route(crate::names::AT_FDCWD, file)?.is_some() {
-        return Err(crate::constants::EACCES);
+    // A program is never run from the data volume: EACCES before any request to the loader. A
+    // relative path that passes 511 bytes with the current directory is ENAMETOOLONG of the route:
+    // it is brought down like a long pathname.
+    if search.is_none() {
+        match crate::data::route(crate::names::AT_FDCWD, file) {
+            Err(crate::constants::ENAMETOOLONG) => {
+                return spawn_long(file, argv, envp, attributes, actions);
+            }
+            Err(error) => return Err(error),
+            Ok(Some(_)) => return Err(crate::constants::EACCES),
+            Ok(None) => {}
+        }
     }
     // A path of the layered root goes through the layer service first: the layers that delete the
     // name make it ENOENT, and a name of a layer of the user is never run.
@@ -1632,7 +1641,15 @@ pub fn spawn_search<'s, 'a>(
     // takes lower programs alone. `execvp` of the C library searches by `execve`, which runs them.
     // The loader gets the path the service approved. A name of a layer of the user that is a script
     // runs through its interpreter, as for `exec`.
-    let checked = match crate::layer::route(crate::names::AT_FDCWD, file)? {
+    let routed = match crate::layer::route(crate::names::AT_FDCWD, file) {
+        Err(crate::constants::ENAMETOOLONG) if search.is_none() => {
+            return spawn_long(file, argv, envp, attributes, actions);
+        }
+        // A name of the search is looked for in the directories of PATH: the route is no part of it.
+        Err(crate::constants::ENAMETOOLONG) => None,
+        other => other?,
+    };
+    let checked = match routed {
         Some(abs) if search.is_none() => match crate::layer::check_exec(&abs) {
             Err(crate::constants::EACCES) => {
                 return spawn_refused(file, argv, envp, attributes, actions);

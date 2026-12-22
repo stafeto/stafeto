@@ -679,6 +679,44 @@ static int long_paths_on_the_layered_root(void) {
     return 0;
 }
 
+/* A relative path under 511 bytes that passes 511 together with the current directory: the program
+ * is found by spawn and by exec, as the layer's routes and checks see the short path. */
+static int long_cwd_with_a_short_relative_path(void) {
+    char a[256], b[256], deep[600];
+    memset(a, 'a', 200); a[200] = 0;
+    memset(b, 'b', 150); b[150] = 0;
+    snprintf(deep, sizeof deep, "/tmp/%s", a);
+    LP_CHECK(mkdir(deep, 0755) == 0);
+    snprintf(deep, sizeof deep, "/tmp/%s/%s", a, b);
+    LP_CHECK(mkdir(deep, 0755) == 0);
+    char relative[512] = "";
+    for (int i = 0; i < 70; i++) strcat(relative, "./");
+    strcat(relative, "../../../bin/layer-posix");
+    LP_CHECK(strlen(relative) < 511 && strlen(deep) + 1 + strlen(relative) > 511);
+    LP_CHECK(chdir(deep) == 0);
+    pid_t pid;
+    char *argv[] = {"layer-posix", "exit0", NULL};
+    int spawned = posix_spawn(&pid, relative, NULL, NULL, argv, environ);
+    LP_CHECK(spawned == 0 && wait_ok(pid) == 0);
+    pid = fork();
+    LP_CHECK(pid >= 0);
+    if (pid == 0) {
+        execv(relative, argv);
+        _exit(2);
+    }
+    LP_CHECK(wait_ok(pid) == 0);
+    char refused[512] = "";
+    for (int i = 0; i < 70; i++) strcat(refused, "./");
+    strcat(refused, "../../../bin/layer-upper-prog");
+    LP_CHECK(posix_spawn(&pid, refused, NULL, NULL, argv, environ) == ENOEXEC);
+    LP_CHECK(chdir("/") == 0);
+    snprintf(deep, sizeof deep, "/tmp/%s/%s", a, b);
+    LP_CHECK(rmdir(deep) == 0);
+    snprintf(deep, sizeof deep, "/tmp/%s", a);
+    LP_CHECK(rmdir(deep) == 0);
+    return 0;
+}
+
 /* ---- the rights ---- */
 
 /* NGROUPS_MAX 32: the layered root counts the 32nd supplementary group. /etc/layer-own is 0640 of
@@ -1590,6 +1628,7 @@ static int first(void) {
     run_check("a file of the layer of the user is read", upper_file);
     run_check("a lower file is read", lower_file);
     run_check("pathnames of 4000 bytes on the layered root", long_paths_on_the_layered_root);
+    run_check("a short relative path with a long current directory", long_cwd_with_a_short_relative_path);
     run_check("the 32nd supplementary group counts on the layered root", group_32_of_the_layered_root);
     run_check("a name of the layer shadows the lower one", shadow_and_keep);
     run_check("the names the layer deletes are gone", deleted_names);

@@ -64,28 +64,48 @@ pub const NO_ENTRY: i32 = 2;
 /// the answer, the length of the answer or the errno.
 pub type Directory<'a> = dyn FnMut(&[u8], &mut [u8; MAX_PATH + 1]) -> Result<usize, i32> + 'a;
 
+/// Where a relative pathname starts: a canonical absolute directory, or the directory of an open
+/// descriptor, which the service reaches by a relative path of its own (the first piece is asked
+/// of it as a relative text, so the walk starts from the open directory and not from a string).
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Start<'a> {
+    Directory(&'a [u8]),
+    Descriptor,
+}
+
+/// The path `shorten` made: its length in `out`, and whether it is absolute. A relative one is the
+/// last component alone, to be used against the descriptor of `Start::Descriptor` as it is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Short {
+    pub length: usize,
+    pub absolute: bool,
+}
+
 /// A pathname of up to `PATHNAME_MAX` bytes as a path of up to `MAX_PATH` bytes that names the same
 /// object (the canonical directory of everything before the last component, the last component
-/// as written, and its slash if it had one). `start` is the canonical absolute directory a
-/// relative pathname starts at. `directory(path, out)` makes the canonical path of the directory
-/// `path` (at most `MAX_PATH` bytes with no link in it) in `out` and returns its length, or the
-/// errno of the walk of the service (ENOENT, ENOTDIR, EACCES, ELOOP, ENAMETOOLONG).
+/// as written, and its slash if it had one). `start` says where a relative pathname starts.
+/// `directory(path, out)` makes the canonical path of the directory `path` (at most `MAX_PATH`
+/// bytes with no link in it) in `out` and returns its length, or the errno of the walk of the
+/// service (ENOENT, ENOTDIR, EACCES, ELOOP, ENAMETOOLONG); for `Start::Descriptor` the first
+/// `path` it gets is relative, to the open directory.
 ///
 /// The last component is left alone, so `O_NOFOLLOW`, `O_EXCL`, `lstat`, `unlink` and `rename` keep
 /// their meaning, and a last `.` or `..` reaches the call as written. The directory is resolved in
 /// pieces that fit the room: each `..` ends a piece, and a piece that the service refuses as too
 /// long is resolved again one component at a time (a link text may take the whole room).
-/// Each component is looked up at most twice. The errors are ENAMETOOLONG for a pathname over
-/// `PATHNAME_MAX`, a component over `NAME_MAX`, one component that does not fit below its
-/// directory and a result over `MAX_PATH`, and those of `directory`.
+/// Each component is looked up at most twice. A pathname against a descriptor that has nothing to
+/// resolve (dots and slashes only before the last component) comes back relative, with no lookup.
+/// The errors are ENAMETOOLONG for a pathname over `PATHNAME_MAX`, a component over `NAME_MAX`,
+/// one component that does not fit below its directory and a result over `MAX_PATH`, and those of
+/// `directory`.
 #[cold]
 #[inline(never)]
 pub fn shorten(
-    start: &[u8],
+    start: Start<'_>,
     path: &[u8],
     directory: &mut Directory<'_>,
     out: &mut [u8; MAX_PATH + 1],
-) -> Result<usize, i32> {
+) -> Result<Short, i32> {
     if path.is_empty() {
         return Err(NO_ENTRY);
     }
@@ -95,7 +115,10 @@ pub fn shorten(
     let trimmed_end = path.iter().rposition(|&b| b != b'/').map_or(0, |at| at + 1);
     if trimmed_end == 0 {
         out[0] = b'/';
-        return Ok(1);
+        return Ok(Short {
+            length: 1,
+            absolute: true,
+        });
     }
     let slash = trimmed_end < path.len();
     let trimmed = &path[..trimmed_end];
@@ -104,17 +127,24 @@ pub fn shorten(
         Some(at) => (&trimmed[..at], &trimmed[at + 1..]),
         None => (&trimmed[..0], trimmed),
     };
+    // `here` is the canonical directory reached; length 0 means none yet (the open directory of a
+    // descriptor, which only the service knows).
     let mut here = [0u8; MAX_PATH + 1];
     let mut here_len;
     if path[0] == b'/' {
         here[0] = b'/';
         here_len = 1;
     } else {
-        if start.is_empty() || start[0] != b'/' || start.len() > MAX_PATH {
-            return Err(NAME_TOO_LONG);
+        match start {
+            Start::Directory(start) => {
+                if start.is_empty() || start[0] != b'/' || start.len() > MAX_PATH {
+                    return Err(NAME_TOO_LONG);
+                }
+                here[..start.len()].copy_from_slice(start);
+                here_len = start.len();
+            }
+            Start::Descriptor => here_len = 0,
         }
-        here[..start.len()].copy_from_slice(start);
-        here_len = start.len();
     }
     // The components gathered and not yet resolved: `piece` is their text, joined by slashes.
     let mut piece = [0u8; MAX_PATH + 1];
@@ -123,7 +153,7 @@ pub fn shorten(
         if component.is_empty() || component == b"." {
             continue;
         }
-        if component == b".." && cfg!(feature = "break-long-dotdot") {
+        if component == b".." && cfg!(feature = "break-long-dotdot") && here_len > 0 {
             // The break: the last name of the text goes, links or not.
             if let Some(at) = piece[..piece_len].iter().rposition(|&b| b == b'/') {
                 piece_len = at;
@@ -137,12 +167,16 @@ pub fn shorten(
         if component == b".." {
             flush(&mut here, &mut here_len, &piece[..piece_len], directory)?;
             piece_len = 0;
-            here_len = parent(&here, here_len);
+            if here_len == 0 {
+                // Nothing is known of the open directory: the service names its parent.
+                resolve_relative(&mut here, &mut here_len, b"..", directory)?;
+            } else {
+                here_len = parent(&here, here_len);
+            }
             continue;
         }
         // The text of `here`, a slash, the piece, a slash and the component must fit.
-        let base = if here_len == 1 { 0 } else { here_len };
-        let joined = base + 1 + piece_len + usize::from(piece_len > 0) + component.len();
+        let joined = room(here_len) + piece_len + usize::from(piece_len > 0) + component.len();
         if joined > MAX_PATH {
             if piece_len == 0 {
                 // One component below the directory that does not fit.
@@ -150,8 +184,7 @@ pub fn shorten(
             }
             flush(&mut here, &mut here_len, &piece[..piece_len], directory)?;
             piece_len = 0;
-            let base = if here_len == 1 { 0 } else { here_len };
-            if base + 1 + component.len() > MAX_PATH {
+            if room(here_len) + component.len() > MAX_PATH {
                 return Err(NAME_TOO_LONG);
             }
         }
@@ -163,6 +196,18 @@ pub fn shorten(
         piece_len += component.len();
     }
     flush(&mut here, &mut here_len, &piece[..piece_len], directory)?;
+    if here_len == 0 {
+        // Nothing to resolve: the last component against the descriptor, as it is.
+        let total = last.len() + usize::from(slash);
+        out[..last.len()].copy_from_slice(last);
+        if slash {
+            out[total - 1] = b'/';
+        }
+        return Ok(Short {
+            length: total,
+            absolute: false,
+        });
+    }
     let base = if here_len == 1 { 0 } else { here_len };
     let total = base + 1 + last.len() + usize::from(slash);
     if total > MAX_PATH {
@@ -174,7 +219,20 @@ pub fn shorten(
     if slash {
         out[total - 1] = b'/';
     }
-    Ok(total)
+    Ok(Short {
+        length: total,
+        absolute: true,
+    })
+}
+
+/// The bytes before a piece: the directory reached and a slash (the root has no text of its own;
+/// the open directory of a descriptor none and no slash).
+fn room(here_len: usize) -> usize {
+    match here_len {
+        0 => 0,
+        1 => 1,
+        n => n + 1,
+    }
 }
 
 /// The length of the canonical directory without its last name (the root has none).
@@ -184,6 +242,20 @@ fn parent(path: &[u8], length: usize) -> usize {
         at -= 1;
     }
     (at - 1).max(1)
+}
+
+/// Asks for the canonical path of the relative `text` against the open directory.
+fn resolve_relative(
+    here: &mut [u8; MAX_PATH + 1],
+    here_len: &mut usize,
+    text: &[u8],
+    directory: &mut Directory<'_>,
+) -> Result<(), i32> {
+    let mut answer = [0u8; MAX_PATH + 1];
+    let found = directory(text, &mut answer)?;
+    here[..found].copy_from_slice(&answer[..found]);
+    *here_len = found;
+    Ok(())
 }
 
 /// Resolves the gathered `piece` below `here`: `here` becomes the canonical directory. A piece of
@@ -200,14 +272,19 @@ fn flush(
     let mut asked = [0u8; MAX_PATH + 1];
     let mut answer = [0u8; MAX_PATH + 1];
     let once = |here: &[u8], text: &[u8], asked: &mut [u8; MAX_PATH + 1]| {
-        let base = if here.len() == 1 { 0 } else { here.len() };
-        if base + 1 + text.len() > MAX_PATH {
+        let length = room(here.len()) + text.len();
+        if length > MAX_PATH {
             return Err(NAME_TOO_LONG);
         }
-        asked[..base].copy_from_slice(&here[..base]);
-        asked[base] = b'/';
-        asked[base + 1..base + 1 + text.len()].copy_from_slice(text);
-        Ok(base + 1 + text.len())
+        let base = length - text.len();
+        if here.len() > 1 {
+            asked[..here.len()].copy_from_slice(here);
+        }
+        if here.len() >= 1 {
+            asked[base - 1] = b'/';
+        }
+        asked[base..length].copy_from_slice(text);
+        Ok(length)
     };
     let length = once(&here[..*here_len], piece, &mut asked)?;
     match directory(&asked[..length], &mut answer) {
@@ -487,8 +564,14 @@ mod shorten_tests {
             answer[..found.len()].copy_from_slice(found.as_bytes());
             Ok(found.len())
         };
-        let length = shorten(start.as_bytes(), path, &mut callback, &mut out)?;
-        Ok(String::from_utf8(out[..length].to_vec()).unwrap())
+        let short = shorten(
+            Start::Directory(start.as_bytes()),
+            path,
+            &mut callback,
+            &mut out,
+        )?;
+        assert!(short.absolute);
+        Ok(String::from_utf8(out[..short.length].to_vec()).unwrap())
     }
 
     fn tree() -> Model {
@@ -659,5 +742,76 @@ mod shorten_tests {
         // The last component that makes the result pass 511.
         let name = "n".repeat(100);
         assert_eq!(run(&mut m, &deep, name.as_bytes()), Err(NAME_TOO_LONG));
+    }
+
+    /// A pathname against an open directory: the first piece is asked as a relative text, so the
+    /// walk starts from the open directory and not from its path as a string.
+    fn run_fd(
+        model: &mut Model,
+        fd_dir: &str,
+        path: &[u8],
+        asked: &mut Vec<String>,
+    ) -> Result<(String, bool), i32> {
+        let mut out = [0u8; MAX_PATH + 1];
+        let mut callback = |text: &[u8], answer: &mut [u8; MAX_PATH + 1]| {
+            asked.push(String::from_utf8(text.to_vec()).unwrap());
+            let full = if text.first() == Some(&b'/') {
+                text.to_vec()
+            } else {
+                let mut joined = fd_dir.as_bytes().to_vec();
+                joined.push(b'/');
+                joined.extend_from_slice(text);
+                joined
+            };
+            let found = model.canon(&full)?;
+            answer[..found.len()].copy_from_slice(found.as_bytes());
+            Ok(found.len())
+        };
+        let short = shorten(Start::Descriptor, path, &mut callback, &mut out)?;
+        Ok((
+            String::from_utf8(out[..short.length].to_vec()).unwrap(),
+            short.absolute,
+        ))
+    }
+
+    #[test]
+    fn a_pathname_against_a_descriptor_starts_from_the_open_directory() {
+        let mut m = tree();
+        m.dir("/a/b/x");
+        m.dir("/a/b/y");
+        let mut asked = Vec::new();
+        // Dots and slashes before the last component: nothing to resolve, no lookup, relative.
+        let mut padded = Vec::new();
+        while padded.len() < 3000 {
+            padded.extend_from_slice(b"./");
+        }
+        padded.extend_from_slice(b"name");
+        assert_eq!(
+            run_fd(&mut m, "/a/b", &padded, &mut asked),
+            Ok(("name".to_string(), false))
+        );
+        assert!(asked.is_empty());
+        // The first piece is relative to the descriptor.
+        asked.clear();
+        let mut path = b"x/../y/".to_vec();
+        path.extend_from_slice(&padded);
+        assert_eq!(
+            run_fd(&mut m, "/a/b", &path, &mut asked),
+            Ok(("/a/b/y/name".to_string(), true))
+        );
+        assert_eq!(asked[0], "x");
+        // `..` first: the service names the parent of the open directory.
+        asked.clear();
+        assert_eq!(
+            run_fd(&mut m, "/a/b", b"../x/f", &mut asked),
+            Ok(("/a/x/f".to_string(), true))
+        );
+        assert_eq!(asked[0], "..");
+        // An absolute pathname needs no descriptor.
+        asked.clear();
+        assert_eq!(
+            run_fd(&mut m, "/a/b", b"/d/./f", &mut asked),
+            Ok(("/d/f".to_string(), true))
+        );
     }
 }

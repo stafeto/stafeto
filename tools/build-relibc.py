@@ -264,7 +264,8 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # and DNS over TCP for a truncated answer (#1017); tagged pin-669cdffe; sendfile, splice and copy_file_range get
 # their prototypes from sys/sendfile.h alone, tagged pin-6d3286db; nl_item, regoff_t, f_type and ut_session after the check, tagged pin-f3833a9f; syslog.h includes bits/valist.h, tagged pin-1a56890b; regex.h includes bits/ssize-t.h, tagged pin-67e26808; the locale of an empty environment is C.UTF-8 and only C and POSIX are single-byte, tagged pin-b0b0708c; constants with musl's types, msghdr and cmsghdr with musl's members, the names of the freeze batch (#1072), __fpclassify in openlibm, wait4 and recvmmsg declared, musl's PRI and SCN strings, __assert_fail order, sys/inotify.h with its structure and constants, getlogin_r with musl's utmpx, setlocale(LC_ALL) naming every category, newlocale with its encoding, SA_RESETHAND, TIOCG*, ELF and MM_NULLMC constants with musl's types, tagged pin-56e2e3c7.
 # sysconf says ARG_MAX 131072 and NGROUPS_MAX 32, as limits.h does (#1113); tagged pin-a5325c1c.
-COMMIT = "a5325c1c6b715cdfc3f5c716f8880a21b385e148"
+# pathconf(_PC_PATH_MAX) says 4096, as limits.h does (#1113); tagged pin-f53c1614.
+COMMIT = "f53c1614183b2fbf11b2ffd3add61fb391a23877"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"

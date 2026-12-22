@@ -22,6 +22,8 @@ break-arg-max-64k = []
 # Deliberate breaks of the long pathnames (`cargo xtask posix-resources breaks`): the funnel returns the
 # first ENAMETOOLONG; `..` is applied to the text before the links.
 break-long-walk = []
+# Deliberate break: the walk of a long pathname for access() checks the directories with the effective IDs only.
+break-long-real = []
 break-long-dotdot = ["posix-path/break-long-dotdot"]
 # /proc made from the process service (procfs.rs), for the shell image of the
 # utilities.

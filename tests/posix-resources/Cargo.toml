@@ -16,6 +16,7 @@ bench = false
 # Deliberate breaks (`cargo xtask posix-resources breaks`).
 break-arg-max-64k = ["posix-crt/break-arg-max-64k"]
 break-long-walk = ["posix-crt/break-long-walk"]
+break-long-real = ["posix-crt/break-long-real"]
 break-long-dotdot = ["posix-crt/break-long-dotdot"]
 break-setgroups-16 = ["posix-crt/break-setgroups-16"]
 

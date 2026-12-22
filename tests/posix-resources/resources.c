@@ -874,6 +874,107 @@ static void long_paths(void) {
     if (failures == before) puts("posix-resources: pathnames of 4000 bytes ok");
 }
 
+/* The cases of the walk that the first rows do not reach: a link at a piece boundary, access() with
+ * the real IDs, a pathname against a descriptor and the search of PATH with a long entry. */
+static void long_paths_more(void) {
+    int before = failures;
+    char a[256], b[256], text[1024];
+    memset(a, 'a', 200); a[200] = 0;
+    memset(b, 'b', 200); b[200] = 0;
+    char d1[600], d2[600];
+    snprintf(d1, sizeof d1, "/tmp/%s", a);
+    snprintf(d2, sizeof d2, "%s/%s", d1, b);
+    check("the two deep directories", mkdir(d1, 0755) == 0 && mkdir(d2, 0755) == 0);
+    snprintf(text, sizeof text, "%s/lp-c", d1);
+    check("a sibling of the deep directory", mkdir(text, 0755) == 0);
+    unlink("/tmp/lp-l");
+    check("a link to the deep directory (407 bytes of text)", symlink(d2, "/tmp/lp-l") == 0);
+    /* A link at the end of a piece: `..` is the parent of its target, not of the link. */
+    char *through = long_name("/tmp/lp-l/../lp-c", "f", 3000);
+    char *plain = through ? long_name("/tmp/lp-l", "../lp-c/f", 3000) : NULL;
+    int fd = plain ? open(plain, O_CREAT | O_EXCL | O_RDWR, 0644) : -1;
+    check("create below the physical parent of a link", fd >= 0 && close(fd) == 0);
+    snprintf(text, sizeof text, "%s/lp-c/f", d1);
+    struct stat info;
+    check("the file is in the sibling of the target, not in /tmp", stat(text, &info) == 0 && stat("/tmp/lp-c/f", &info) == -1);
+    unlink(text);
+    free(through); free(plain);
+    /* A link text of 407 bytes followed by 100 bytes of path: the walk of the service says too long
+     * for the whole piece, and the link is resolved alone. */
+    char path[1024], dir[1024];
+    snprintf(dir, sizeof dir, "%s", d2);
+    int made = 1;
+    for (int i = 0; i < 50 && made; i++) {
+        strcat(dir, "/m");
+        made = mkdir(dir, 0755) == 0;
+    }
+    check("fifty directories below the link target", made);
+    strcpy(path, "/tmp/lp-l");
+    for (int i = 0; i < 50; i++) strcat(path, "/m");
+    strcat(path, "/f");
+    fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0644);
+    check("a link and 100 bytes of path in one pathname", fd >= 0 && close(fd) == 0);
+    snprintf(text, sizeof text, "%s/f", dir);
+    check("the file is there", stat(text, &info) == 0);
+    check("and through the link", stat(path, &info) == 0);
+    unlink(text);
+    while (strlen(dir) > strlen(d2)) { rmdir(dir); *strrchr(dir, '/') = 0; }
+
+    /* access() checks the directories on the way with the real IDs: a set-ID root program started by
+     * user 1000 is refused a pathname through a directory only root may search; AT_EACCESS says the
+     * effective IDs (root) and passes. */
+    check("a directory closed to others", mkdir("/tmp/lp-closed", 0700) == 0 && mkdir("/tmp/lp-open", 0755) == 0);
+    fd = open("/tmp/lp-open/f", O_CREAT | O_RDWR, 0666);
+    check("a file in the open directory", fd >= 0 && fchmod(fd, 0666) == 0 && close(fd) == 0);
+    check("procs-child is set-user-ID root for a moment", chmod("/bin/procs-child", 04755) == 0);
+    pid_t user = fork();
+    if (user == 0) {
+        if (setuid(1000) != 0) _exit(errno);
+        char *role[] = {"resources", "access-real", NULL};
+        execv("/bin/procs-child", role);
+        _exit(errno);
+    }
+    int user_status = -1;
+    if (user > 0 && waitpid(user, &user_status, 0) != user) user_status = -1;
+    if (user_status != 0) printf("posix-resources: the set-ID child of access ended with status %#x\n", user_status);
+    check("access of a long pathname checks the directories with the real IDs", user_status == 0);
+    check("procs-child is a plain program again", chmod("/bin/procs-child", 0755) == 0);
+    /* A pathname against a descriptor starts from the open directory. */
+    check("a directory to hold", mkdir("/tmp/lp-fd", 0755) == 0 && mkdir("/tmp/lp-fd/x", 0755) == 0);
+    int dirfd = open("/tmp/lp-fd", O_RDONLY | O_DIRECTORY);
+    char relative[4096];
+    size_t at = 0;
+    memcpy(relative, "x/../", 5); at = 5;
+    while (at + 12 < 3500) { relative[at++] = '.'; relative[at++] = '/'; }
+    memcpy(relative + at, "name", 5);
+    fd = dirfd >= 0 ? openat(dirfd, relative, O_CREAT | O_EXCL | O_RDWR, 0644) : -1;
+    check("openat of a long pathname with a piece to resolve", fd >= 0 && close(fd) == 0 && stat("/tmp/lp-fd/name", &info) == 0);
+    check("renameat with both names long against a descriptor", dirfd >= 0 && renameat(dirfd, relative, dirfd, "x/moved") == 0 && stat("/tmp/lp-fd/x/moved", &info) == 0);
+    check("unlinkat of a long pathname", unlinkat(dirfd, "x/../x/moved", 0) == 0);
+    if (dirfd >= 0) close(dirfd);
+    /* The search of PATH with an entry that is long. */
+    char entry[1200];
+    strcpy(entry, "/bin");
+    while (strlen(entry) < 700) strcat(entry, "/.");
+    char *saved = getenv("PATH");
+    char keep[256];
+    snprintf(keep, sizeof keep, "%s", saved ? saved : "/bin");
+    setenv("PATH", entry, 1);
+    pid_t child;
+    char *args[] = {"resources", "long-run", NULL};
+    check("posix_spawnp finds a program by a long entry of PATH", posix_spawnp(&child, "procs-child", NULL, NULL, args, environ) == 0 && reaped(child, 0));
+    setenv("PATH", keep, 1);
+    /* Clean up. */
+    unlink("/tmp/lp-l");
+    unlink("/tmp/lp-open/f");
+    rmdir("/tmp/lp-open"); rmdir("/tmp/lp-closed");
+    rmdir("/tmp/lp-fd/x"); unlink("/tmp/lp-fd/name"); rmdir("/tmp/lp-fd");
+    snprintf(text, sizeof text, "%s/lp-c", d1);
+    rmdir(text);
+    rmdir(d2); rmdir(d1);
+    if (failures == before) puts("posix-resources: links, real IDs, descriptors and PATH with long pathnames ok");
+}
+
 static void limits_of_musl(void) {
     int before = failures;
     check("sysconf and limits.h say ARG_MAX 131072", sysconf(_SC_ARG_MAX) == 131072 && ARG_MAX == 131072);
@@ -939,6 +1040,19 @@ static void limits_of_musl(void) {
     if (failures == before) puts("posix-resources: ARG_MAX 131072 and NGROUPS_MAX 32 ok");
 }
 int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "access-real") == 0) {
+        if (geteuid() != 0 || getuid() != 1000) return 60;
+        const char *short_walk = "/tmp/lp-closed/../lp-open/f";
+        errno = 0;
+        if (access(short_walk, R_OK) != -1 || errno != EACCES) return 61;
+        if (faccessat(AT_FDCWD, short_walk, R_OK, AT_EACCESS) != 0) return 62;
+        char *walk = long_name("/tmp/lp-closed/../lp-open", "f", 3000);
+        if (!walk) return 63;
+        errno = 0;
+        if (access(walk, R_OK) != -1 || errno != EACCES) return 64;
+        if (faccessat(AT_FDCWD, walk, R_OK, AT_EACCESS) != 0) return 65;
+        return 0;
+    }
     if (argc == 2 && strcmp(argv[1], "long-run") == 0) return 0;
     if (argc == 2 && strcmp(argv[1], "long-dir") == 0) {
         char here[512];
@@ -993,5 +1107,6 @@ int main(int argc, char **argv) {
     fexec_checks();
     limits_of_musl();
     long_paths();
+    long_paths_more();
     return failures ? 1 : 0;
 }
