@@ -385,6 +385,7 @@ pub fn step_change(on: &mut Change, ready: Option<&[u64]>) -> Result<bool, Error
             Op::Protect { access } => {
                 space.protect_present(va, n.into(), memory::attrs(m.object, *access))
             }
+            Op::Unmap if cfg!(feature = "break-lazy-unmap-keeps") => {}
             Op::Unmap => space.unmap_present(va, n.into()),
         }
         on.done += n;
@@ -642,6 +643,7 @@ pub fn lazy_fault(process: NonNull<Process>, va: u64) -> bool {
     let page = va & !(PAGE_SIZE - 1);
     if super::translate(process, page as usize).is_some()
         && !cfg!(feature = "break-lazy-charge-twice")
+        && !cfg!(feature = "break-lazy-pair-taken")
     {
         // Another thread of the process took this page meanwhile.
         return true;
@@ -653,6 +655,7 @@ pub fn lazy_fault(process: NonNull<Process>, va: u64) -> bool {
     };
     let i = ((page - m.start) >> kcore::PAGE_SHIFT) as usize + offset;
     let mut frame = memory::lazy_frame(m.object, i);
+    let charged_now = frame == 0;
     if (frame == 0 || cfg!(feature = "break-lazy-charge-twice"))
         && charge(process, PAGE_SIZE).is_err()
     {
@@ -662,14 +665,18 @@ pub fn lazy_fault(process: NonNull<Process>, va: u64) -> bool {
         frame = memory::place(m.object, i);
     }
     memory::note_fault(m.object);
-    super::map_page(
+    let mapped = super::map_page(
         process,
         page as usize,
         frame,
         memory::attrs(m.object, access),
-    )
-    .is_ok()
-        || cfg!(feature = "break-lazy-charge-twice")
+    );
+    // The break gives the page's charge back when its table did not fit, so that the page keeps
+    // its frame and no charge.
+    if mapped.is_err() && charged_now && cfg!(feature = "break-lazy-fail-refund") {
+        refund(process, PAGE_SIZE);
+    }
+    mapped.is_ok() || cfg!(feature = "break-lazy-charge-twice")
 }
 
 /// Shows page `i` of the lazy object `m`, which `mem_commit` just gave the

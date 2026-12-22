@@ -236,6 +236,14 @@ break-lazy-stale-access = []
 # in the runs, so no outside effect is known.
 break-lazy-no-busy = []
 break-lazy-no-alive = []
+# The races of one page (xtask lazy-kernel, on two CPUs): a touch of a page that another CPU mapped
+# meanwhile goes on to map it again and is refused, a mem_unmap leaves the descriptors of the
+# pages that have frames, a touch whose table did not fit gives the charge of its page back while
+# the page keeps its frame: the tests lazy_pair_same_page, lazy_pair_unmap and lazy_pair_place
+# must fail.
+break-lazy-pair-taken = []
+break-lazy-unmap-keeps = []
+break-lazy-fail-refund = []
 break-idle-bell = ["idle-probe", "window-probe"]
 break-idle-drain = ["idle-probe", "window-probe"]
 break-idle-irq = ["idle-probe", "window-probe"]

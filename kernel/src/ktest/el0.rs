@@ -62,6 +62,9 @@ unsafe extern "C" {
     static el0_lazy_judge: u8;
     static el0_lazy_cycles: u8;
     static el0_lazy_prober: u8;
+    static el0_pair_here: u8;
+    static el0_pair_other: u8;
+    static el0_pair_unmapper: u8;
     static el0_mark_then_exit: u8;
     static el0_fault_load: u8;
     static el0_fault_pc: u8;
@@ -151,6 +154,9 @@ const SVC_TAKES_ALONE: u16 = 0xFF0A;
 const SVC_LOG_RACE: u16 = 0xFF0B;
 const SVC_LAZY_WAIT: u16 = 0xFF0C;
 const SVC_LAZY_PROBE: u16 = 0xFF0D;
+const SVC_LAZY_PAIR: u16 = 0xFF0E;
+
+mod lazy_pair;
 
 const _: () =
     ::core::assert!(*abi::TEST_CALLS.start() <= SVC_NOP && SVC_PEND <= *abi::TEST_CALLS.end());
@@ -485,6 +491,21 @@ const EL0_TESTS: &[El0Test] = &[
         name: "log_wake_a_writer_on_another_cpu_loses_no_wake",
         start: start_log_race,
         done: done_log_race,
+    },
+    El0Test {
+        name: "lazy_pair_touch_of_one_page_from_two_cpus_in_both_orders",
+        start: lazy_pair::start_same,
+        done: lazy_pair::done_same,
+    },
+    El0Test {
+        name: "lazy_pair_touch_races_mem_unmap_of_the_same_page",
+        start: lazy_pair::start_unmap,
+        done: lazy_pair::done_unmap,
+    },
+    El0Test {
+        name: "lazy_pair_failed_map_page_after_place_races_a_touch_of_the_same_page",
+        start: lazy_pair::start_place,
+        done: lazy_pair::done_place,
     },
     El0Test {
         name: "lazy_touches_of_one_page_from_two_cpus_charge_it_once",
@@ -1127,7 +1148,12 @@ fn end(result: Result<(), &'static str>) -> ! {
     #[cfg(feature = "stamps-detail")]
     let result = result.and_then(|()| detail_check(test(i).name));
     teardown();
-    report(test(i).name, result.and(settle()));
+    report(
+        test(i).name,
+        result
+            .and(settle())
+            .and_then(|()| lazy_pair::frames_returned()),
+    );
     start(i + 1)
 }
 
@@ -1337,6 +1363,12 @@ pub fn syscall(thread: NonNull<Thread>, number: u16) -> bool {
         // another CPU while the judge of `takes_alone` reads the fixture.
         TAKEN.fetch_add(1, Relaxed);
         drop(obj::lock());
+        syscall::set_result(thread, Ok(Values::none()));
+        return true;
+    }
+    if number == SVC_LAZY_PAIR {
+        // Both CPUs make it, and it takes no fixture.
+        lazy_pair::run(thread);
         syscall::set_result(thread, Ok(Values::none()));
         return true;
     }
