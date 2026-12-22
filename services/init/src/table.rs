@@ -1920,7 +1920,7 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-net-traced") as usize
     + cfg!(feature = "table-net-relay") as usize
     + cfg!(feature = "table-net-relay-traced") as usize
-    + cfg!(feature = "table-vpn") as usize
+    + (cfg!(feature = "table-vpn") && !cfg!(feature = "table-aws")) as usize
     + cfg!(feature = "table-nginx-cache") as usize
     + cfg!(feature = "table-pci-walk-vz") as usize
     + cfg!(feature = "table-pci-walk-qemu") as usize
@@ -2270,8 +2270,10 @@ pub const TABLE: &[Record] = vz::POSIX_ABI_TABLE;
 pub const TABLE: &[Record] = vz::BUSYBOX_DIALOG_TABLE;
 #[cfg(feature = "table-pi5")]
 pub const TABLE: &[Record] = pi5::TABLE;
-#[cfg(feature = "table-aws")]
+#[cfg(all(feature = "table-aws", not(feature = "table-aws-vpn")))]
 pub const TABLE: &[Record] = aws::TABLE;
+#[cfg(feature = "table-aws-vpn")]
+pub const TABLE: &[Record] = aws::VPN_TABLE;
 #[cfg(feature = "table-aws-qemu")]
 pub const TABLE: &[Record] = aws::QEMU_TABLE;
 #[cfg(feature = "table-shutdown")]
@@ -2357,7 +2359,7 @@ pub const TABLE: &[Record] = net::NET_TRACED_TABLE;
 pub const TABLE: &[Record] = net::NET_RELAY_TABLE;
 #[cfg(feature = "table-net-relay-traced")]
 pub const TABLE: &[Record] = net::NET_RELAY_TRACED_TABLE;
-#[cfg(feature = "table-vpn")]
+#[cfg(all(feature = "table-vpn", not(feature = "table-aws")))]
 pub const TABLE: &[Record] = net::VPN_TABLE;
 #[cfg(feature = "table-nginx-cache")]
 pub const TABLE: &[Record] = net::NGINX_CACHE_TABLE;

@@ -205,6 +205,7 @@ mod untag;
 mod users;
 mod vi_dialog;
 mod vpn_boot_data;
+mod vpn_writes;
 mod vz;
 mod wake_latency;
 mod wcet;
@@ -3298,6 +3299,7 @@ commands:
   efi-time  boot an image with the clock service through the loader under edk2 and check that the loader writes the
             firmware's time into boot-time and the clock service starts there (within 120 s of the host)
   efi-tpm   the probe build of the EFI loader (tpm-probe) under edk2 with swtpm on QEMU: the same fingerprint over two boots of one TPM state, another with a fresh state, no TPM, a TPM without a command, a TPM that answers with errors; every boot reaches the shell
+  vpn-writes [break] the VPN image (`aws image --kind vpn`) on its twin under edk2 with swtpm and the root disk on NVMe, with no snapshot mode: over a boot, two handshakes with 2 MiB through the tunnel after each, a restart of wgd and the orderly stop of the system the root disk gets no command but reads and flushes, and none after the host saw the first line of the kernel (QEMU's block statistics and the trace of the controller, counted by the host), and the file is the same. break: the loader reads sector 0 and writes it back, and the count must catch it
   efi-identity [loader|vpn|break-key] the loader of the VPN image (vpn-identity) under edk2 with swtpm: the same public key over two boots of one TPM state, another with a fresh state, the TPM's random bytes in the boot seed, no TPM, a TPM without HMAC, no RNG and a TPM without GetRandom (no identity); the kernel hands the seed to init's page and clears the tree (loader). With the VPN image (vpn): the key of the TPM reaches wgd, a handshake with a peer completes, the same public key over a restart of wgd and over a second boot, identity boot, a failed TPM with and without identity boot. break-key: init gives a restarted wgd a fresh key, which the probe catches
   efi-vz    boot the disk of the EFI loader on Apple VZ (VZEFIBootLoader) to the shell
   efi-fixtures take the firmware's tables and memory map and QEMU's own tree as the samples of the host test of firmware-tree
@@ -3488,6 +3490,7 @@ fn main() {
         Some("map-hold") => map_hold(),
         Some("efi-time") => efi::time(),
         Some("efi-tpm") => efi_tpm::run(),
+        Some("vpn-writes") => vpn_writes::run(&args[1..]),
         Some("efi-identity") => match args.get(1).map(String::as_str) {
             None => efi_tpm::identity().and_then(|()| efi_vpn::run()),
             Some("loader") => efi_tpm::identity(),
@@ -13729,6 +13732,15 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             efi_tpm::identity().and_then(|()| efi_vpn::run())
         }),
         job("efi identity break-key", efi_vpn::break_key),
+        // The VPN image writes nothing to its root disk: the host counts the requests of the
+        // NVMe controller through a boot, two handshakes, a restart of `wgd` and the orderly
+        // stop; its break writes one sector in the loader and the count must catch it. The
+        // plan of `aws image --kind vpn` builds the real image and its disk and calls no AWS.
+        job("vpn writes", || vpn_writes::run(&[])),
+        job("vpn writes break", || {
+            vpn_writes::run(&["break".to_owned()])
+        }),
+        job("vpn image plan", aws::vpn_plan),
         job("smp 4 GICv2", || smp_boot(&qemu::VIRT, GIC_V2_LINE)),
         job("smp 4 GICv3", || smp_boot(&qemu::VIRT_V3, GIC_V3_LINE)),
         job("smp 4 EL2 GICv2", || smp_boot(&qemu::VIRT_EL2, GIC_V2_LINE)),

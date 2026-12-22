@@ -643,6 +643,11 @@ impl Qmp {
     /// Sends `request` and reads until its reply (events are skipped): an
     /// error is the reply's `error`.
     fn execute(&mut self, request: &str) -> Result<(), String> {
+        self.query(request).map(drop)
+    }
+
+    /// `execute`, with the line of the reply.
+    pub(crate) fn query(&mut self, request: &str) -> Result<String, String> {
         self.reader
             .get_mut()
             .write_all(format!("{request}\n").as_bytes())
@@ -653,7 +658,7 @@ impl Qmp {
                 return Err(format!("QMP {request}: {}", line.trim()));
             }
             if line.contains("\"return\"") {
-                return Ok(());
+                return Ok(line);
             }
         }
     }
