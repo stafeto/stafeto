@@ -274,17 +274,23 @@ fn probe_only(
     probe_run(machine, steps, only)
 }
 
-pub fn event_suites() -> Result<(), String> {
+pub fn event_suites(overflow: bool) -> Result<(), String> {
     busybox_build()?;
     nano_build()?;
     crate::net_build()?;
     relibc()?;
     crate::libc_so()?;
-    crate::run_cmd(
-        std::process::Command::new("python3").arg(crate::root().join("tools/event-suites.py")),
-    )?;
+    let mut builder = std::process::Command::new("python3");
+    builder.arg(crate::root().join("tools/event-suites.py"));
+    let name = if overflow {
+        builder.arg("overflow");
+        "boot-rust-overflow.img"
+    } else {
+        "boot-event-suites.img"
+    };
+    crate::run_cmd(&mut builder)?;
     let kernel = build(Variant::Normal)?;
-    let image = build_boot_image("boot-event-suites.img", net::programs(), BOOT_PROFILE)?;
+    let image = build_boot_image(name, net::programs(), BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS).args(qemu::net(&[]));
     let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
@@ -295,6 +301,29 @@ pub fn event_suites() -> Result<(), String> {
         run.expect("# ", DIALOG_STEP)?;
         let cases = include_str!("../../tools/libuv-pass.txt");
         let mut failed = vec![];
+        if overflow {
+            for role in ["main", "worker"] {
+                let (code, lines) = crate::net_tls::coded(
+                    &mut run,
+                    &format!("rust-overflow {role} 2>&1"),
+                    &format!("overflow{role}"),
+                    std::time::Duration::from_secs(15),
+                )?;
+                println!("rust-overflow {role} {code} {lines:?}");
+                if code != 134
+                    || !lines
+                        .iter()
+                        .any(|line| line.contains("has overflowed its stack"))
+                {
+                    failed.push(role);
+                }
+            }
+            return if failed.is_empty() {
+                Ok(())
+            } else {
+                Err(format!("missing std overflow diagnostic: {failed:?}"))
+            };
+        }
         let mio = include_str!("../../tools/mio-pass.txt");
         if cases.trim().is_empty() || mio.trim().is_empty() {
             return Err("empty event suite".into());
