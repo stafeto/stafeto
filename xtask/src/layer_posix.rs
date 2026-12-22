@@ -22,7 +22,7 @@
 //! check each break is meant for must be one of the failures.
 
 use crate::{
-    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, Variant, build, qemu, run_until,
+    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, probe_kernel, qemu, run_until,
     write_boot_image_files,
 };
 use std::path::PathBuf;
@@ -334,7 +334,7 @@ pub fn plain_ash_programs() -> Vec<ImageProgram> {
 pub fn ash(machine: &qemu::Machine) -> Result<(), String> {
     crate::relibc()?;
     crate::busybox_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&ash_programs())?;
     // The shell's own program is a file of the lower set too: the write the script makes to it is
     // refused (a program is never copied up), where a write to a data file would be copied.
     let program = crate::rootfs::RootFile {
@@ -538,7 +538,7 @@ fn boot_machine(
     stop: &str,
 ) -> Result<(qemu::Outcome, u64), String> {
     crate::relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&programs(with))?;
     let image = {
         let _writing = IMAGE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let made = write_boot_image_files(

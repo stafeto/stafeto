@@ -540,6 +540,49 @@ fn describe(p: &Platform) {
     ));
 }
 
+/// The planted fault `break-writes-sector`: one sector of the loader's own volume is read and
+/// written back with the same bytes.
+#[cfg(feature = "break-writes-sector")]
+fn write_one_sector() {
+    use uefi::boot::{OpenProtocolAttributes, OpenProtocolParams};
+    use uefi::proto::loaded_image::LoadedImage;
+    use uefi::proto::media::block::BlockIO;
+    let me = boot::image_handle();
+    let params = |handle| OpenProtocolParams {
+        handle,
+        agent: me,
+        controller: None,
+    };
+    // SAFETY: the loader's own image handle and the device it was loaded from, opened without
+    // exclusivity; the protocols stay open until the exit.
+    let image = unsafe {
+        boot::open_protocol::<LoadedImage>(params(me), OpenProtocolAttributes::GetProtocol)
+    }
+    .unwrap_or_else(|e| refuse(&format!("no loaded-image protocol: {e}")));
+    let device = image
+        .device()
+        .unwrap_or_else(|| refuse(&"the loader's image has no device"));
+    // SAFETY: as above.
+    let mut block = unsafe {
+        boot::open_protocol::<BlockIO>(params(device), OpenProtocolAttributes::GetProtocol)
+    }
+    .unwrap_or_else(|e| refuse(&format!("no block protocol on the loader's volume: {e}")));
+    let (id, size) = (
+        block.media().media_id(),
+        block.media().block_size() as usize,
+    );
+    let mut sector = alloc::vec![0u8; size];
+    block
+        .read_blocks(id, 0, &mut sector)
+        .unwrap_or_else(|e| refuse(&format!("cannot read sector 0: {e}")));
+    block
+        .write_blocks(id, 0, &sector)
+        .unwrap_or_else(|e| refuse(&format!("cannot write sector 0: {e}")));
+    say("efi-loader: break: one sector written\n");
+    core::mem::forget(block);
+    core::mem::forget(image);
+}
+
 #[entry]
 fn main() -> Status {
     say("efi-loader: stafeto EFI loader\n");
@@ -551,6 +594,8 @@ fn main() -> Status {
     let boot_mpidr = cpu::mpidr() & MPIDR_AFFINITY;
 
     let mut root = open_volume();
+    #[cfg(feature = "break-writes-sector")]
+    write_one_sector();
     let mut kernel_file = open_file(&mut root, KERNEL_PATH);
     let mut image_file = open_file(&mut root, BOOT_IMAGE_PATH);
     let kernel_len = file_size(&mut kernel_file);

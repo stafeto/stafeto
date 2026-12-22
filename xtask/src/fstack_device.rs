@@ -38,7 +38,7 @@ use std::time::{Duration, Instant};
 use crate::fast_probe::{echoes, expect_all, steps_verdict};
 use crate::{
     BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, INIT_STACK_SIZE, ImageProgram, SERVICES_STARTED,
-    Variant, build, build_boot_image, busybox_build, nano_build, net, net_probe, qemu, relibc,
+    build_boot_image, busybox_build, nano_build, net, net_probe, probe_kernel, qemu, relibc,
     symbolize,
 };
 
@@ -368,7 +368,7 @@ fn session(machine: &'static qemu::Machine, steps: bool, dhcp: bool) -> Result<(
     nano_build()?;
     crate::net_build()?;
     relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs(steps))?;
     let name = match (steps, dhcp) {
         (true, _) => STEPS_IMAGE,
         (false, false) => IMAGE,

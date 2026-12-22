@@ -9,6 +9,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <mqueue.h>
 #include <pthread.h>
 #include <sched.h>
@@ -31,7 +32,6 @@
 #include <unistd.h>
 
 #define CHECK(c) do { if (!(c)) { printf("posix-ipc: line %d: %s errno %d\n", __LINE__, #c, errno); fflush(stdout); return 20; } } while (0)
-#define RUN(f) do { int r = f(); if (r) return r; printf("posix-ipc: " #f " ok\n"); fflush(stdout); } while (0)
 
 static void pause_ms(long ms) {
     struct timespec t = {0, ms * 1000000L};
@@ -44,6 +44,8 @@ static long long now_ms(void) {
     return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
+#define RUN(f) do { long long began = now_ms(); int r = f(); if (r) return r; printf("posix-ipc: " #f " ok %lld ms\n", now_ms() - began); fflush(stdout); } while (0)
+
 static struct timespec after_ms(long ms) {
     struct timespec t;
     clock_gettime(CLOCK_REALTIME, &t);
@@ -53,6 +55,22 @@ static struct timespec after_ms(long ms) {
         t.tv_sec++;
     }
     return t;
+}
+
+/* Where a refused fork stopped (step, clone step, status of the service, the
+ * errno before the mapping to EAGAIN) and the process service's counts of
+ * refused starts by reason. */
+extern unsigned long long stafeto_probe_fork_refusal(void);
+extern unsigned long stafeto_probe_start_refusals(unsigned long long *out, unsigned long n);
+static void report_fork_refusal(const char *row, int index) {
+    int err = errno;
+    unsigned long long where = stafeto_probe_fork_refusal();
+    unsigned long long refused[7] = {0};
+    unsigned long counted = stafeto_probe_start_refusals(refused, 7);
+    printf("posix-ipc: %s: fork %d gave errno %d; step %llu, clone step %llu, status %llu, raw errno %llu; refused starts (children, loaders, label, generations, pool, create, piece) of %lu:",
+           row, index, err, where & 0xff, (where >> 8) & 0xff, (where >> 16) & 0xffff, where >> 32, counted);
+    for (unsigned long k = 0; k < counted; k++) printf(" %llu", refused[k]);
+    printf("\n");
 }
 
 static int wait_ok(pid_t pid) {
@@ -494,15 +512,27 @@ static int msg_processes(void) {
     CHECK(now_ms() - began >= 20);
     CHECK(wait_ok(pid));
     /* A queue removed under a receiver that waits: EIDRM. */
+    int ready[2];
+    CHECK(pipe(ready) == 0);
     pid = fork();
     CHECK(pid >= 0);
     if (pid == 0) {
+        /* The parent removes the queue after this report. A child that
+         * starts later than the removal gets EINVAL for the removed
+         * identifier. */
+        close(ready[0]);
+        if (write(ready[1], "r", 1) != 1) _exit(2);
+        close(ready[1]);
         errno = 0;
         ssize_t got = msgrcv(id, &in, sizeof in.text, 0, 0);
         int why = errno;
         if (got != -1 || why != EIDRM) printf("posix-ipc: the waiter got %zd errno %d\n", got, why);
         _exit(got == -1 && why == EIDRM ? 0 : 1);
     }
+    close(ready[1]);
+    char go;
+    CHECK(read(ready[0], &go, 1) == 1);
+    close(ready[0]);
     pause_ms(40);
     CHECK(msgctl(id, IPC_RMID, NULL) == 0);
     CHECK(wait_ok(pid));
@@ -1163,6 +1193,7 @@ static int many_waits(void) {
     pid_t pids[CHILDREN];
     for (int c = 0; c < CHILDREN; c++) {
         pids[c] = fork();
+        if (pids[c] < 0) report_fork_refusal("many_waits", c);
         CHECK(pids[c] >= 0);
         if (pids[c] == 0) {
             pthread_t threads[EACH];
@@ -1259,8 +1290,6 @@ static int named_semaphores(void) {
     CHECK(sem_close(fresh) == 0 && sem_unlink("/ipc-sem") == 0);
     errno = 0;
     CHECK(sem_open("nameless", O_CREAT, 0600, 0) == SEM_FAILED && errno == EINVAL);
-    errno = 0;
-    CHECK(sem_open("/ipc-big", O_CREAT, 0600, 40000) == SEM_FAILED && errno == EINVAL);
     /* A process that goes with the semaphore open does not keep it. */
     for (int i = 0; i < 12; i++) {
         pid = fork();
@@ -1556,6 +1585,88 @@ static struct shared *shared_page(int named) {
     return p;
 }
 
+static int at_sem_limit(sem_t *sem) {
+    int value;
+    errno = 0;
+    return sem_post(sem) == -1 && errno == EOVERFLOW &&
+           sem_getvalue(sem, &value) == 0 && value == INT_MAX;
+}
+
+/* A separate gate per child keeps a fast poster from taking both turns. */
+static int last_unit_race(sem_t *counter) {
+    enum { ROUNDS = 1000 };
+    struct shared *gate = shared_page(0);
+    CHECK(gate != NULL);
+    sem_t *start[] = {&gate->ping, &gate->pong};
+    CHECK(sem_init(&gate->sem, 1, 0) == 0);
+    pid_t kids[2];
+    for (int i = 0; i < 2; i++) {
+        CHECK(sem_init(start[i], 1, 0) == 0);
+        kids[i] = fork();
+        CHECK(kids[i] >= 0);
+        if (kids[i] == 0) {
+            for (int round = 0; round < ROUNDS; round++) {
+                if (sem_wait(start[i]) != 0) _exit(1);
+                /* Both posters reach this round before either can post. */
+                __atomic_add_fetch(&gate->started, 1, __ATOMIC_SEQ_CST);
+                while (__atomic_load_n(&gate->started, __ATOMIC_SEQ_CST) < 2 * (round + 1))
+                    sched_yield();
+                errno = 0;
+                int rc = sem_post(counter);
+                gate->log[i] = rc == 0 ? 1 : (rc == -1 && errno == EOVERFLOW ? 0 : -1);
+                if (sem_post(&gate->sem) != 0) _exit(2);
+            }
+            _exit(0);
+        }
+    }
+    for (int round = 0; round < ROUNDS; round++) {
+        int value;
+        CHECK(sem_trywait(counter) == 0);
+        CHECK(sem_getvalue(counter, &value) == 0 && value == INT_MAX - 1);
+        CHECK(sem_post(start[0]) == 0 && sem_post(start[1]) == 0);
+        CHECK(sem_wait(&gate->sem) == 0 && sem_wait(&gate->sem) == 0);
+        CHECK(gate->log[0] + gate->log[1] == 1);
+        CHECK(sem_getvalue(counter, &value) == 0 && value == INT_MAX);
+    }
+    for (int i = 0; i < 2; i++) {
+        CHECK(wait_ok(kids[i]));
+        CHECK(sem_destroy(start[i]) == 0);
+    }
+    CHECK(sem_destroy(&gate->sem) == 0 && munmap(gate, 4096) == 0);
+    return 0;
+}
+
+static int semaphore_limits(void) {
+    CHECK(SEM_VALUE_MAX == INT_MAX && sysconf(_SC_SEM_VALUE_MAX) == INT_MAX);
+    struct shared *s = shared_page(0);
+    CHECK(s != NULL);
+    sem_unlink("/ipc-big");
+    errno = 0;
+    CHECK(sem_init(&s->sem, 1, INT_MAX + 1U) == -1 && errno == EINVAL);
+    errno = 0;
+    CHECK(sem_open("/ipc-big", O_CREAT, 0600, INT_MAX + 1U) == SEM_FAILED && errno == EINVAL);
+    CHECK(sem_init(&s->sem, 1, INT_MAX) == 0);
+    sem_t *named = sem_open("/ipc-big", O_CREAT | O_EXCL, 0600, (unsigned)INT_MAX);
+    CHECK(named != SEM_FAILED);
+    CHECK(at_sem_limit(named) && at_sem_limit(&s->sem));
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+        if (!at_sem_limit(named) || !at_sem_limit(&s->sem)) _exit(1);
+        _exit(sem_wait(named) == 0 && sem_wait(&s->sem) == 0 ? 0 : 2);
+    }
+    CHECK(wait_ok(pid));
+    int value;
+    CHECK(sem_getvalue(named, &value) == 0 && value == INT_MAX - 1);
+    CHECK(sem_getvalue(&s->sem, &value) == 0 && value == INT_MAX - 1);
+    CHECK(sem_post(named) == 0 && sem_post(&s->sem) == 0);
+    CHECK(at_sem_limit(named) && at_sem_limit(&s->sem));
+    CHECK(sem_close(named) == 0 && sem_unlink("/ipc-big") == 0);
+    CHECK(last_unit_race(&s->sem) == 0);
+    CHECK(sem_destroy(&s->sem) == 0 && munmap(s, 4096) == 0);
+    return 0;
+}
+
 static void set_priority(int priority) {
     struct sched_param param = {.sched_priority = priority};
     pthread_setschedparam(pthread_self(), SCHED_FIFO, &param);
@@ -1726,8 +1837,6 @@ static int shared_ends(int named) {
     alarm(1);
     errno = 0;
     CHECK(sem_wait(&s->sem) == -1 && errno == EINTR);
-    /* The parent runs above its children: a post does not let the waiter
-     * run before the parent has killed it. */
     set_priority(30);
     pid_t pids[2];
     for (int i = 0; i < 2; i++) {
@@ -1744,17 +1853,20 @@ static int shared_ends(int named) {
     for (int i = 0; i < 500 && s->started != 2; i++) pause_ms(10);
     CHECK(s->started == 2);
     pause_ms(300);
-    CHECK(sem_post(&s->sem) == 0);
-    CHECK(kill(pids[0], SIGKILL) == 0);
+    /* Priority cannot keep a woken child from consuming the unit while
+     * its parent waits for a service reply. Stop it before the post. */
     int status = 0;
-    CHECK(waitpid(pids[0], &status, 0) == pids[0] && WIFSIGNALED(status));
-    if (s->done == 0) {
-        /* The first was killed before it took the unit: the second gets it. */
-        for (int k = 0; k < 400 && s->done == 0; k++) pause_ms(5);
-    }
+    CHECK(kill(pids[0], SIGSTOP) == 0);
+    CHECK(waitpid(pids[0], &status, WUNTRACED) == pids[0] && WIFSTOPPED(status));
+    CHECK(sem_post(&s->sem) == 0);
+    pause_ms(40);
+    int v = -1;
+    CHECK(sem_getvalue(&s->sem, &v) == 0 && v == 1 && s->done == 0);
+    CHECK(kill(pids[0], SIGKILL) == 0);
+    CHECK(waitpid(pids[0], &status, 0) == pids[0] && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+    for (int k = 0; k < 400 && s->done == 0; k++) pause_ms(5);
     CHECK(s->done == 1);
     CHECK(wait_ok(pids[1]));
-    int v = -1;
     CHECK(sem_getvalue(&s->sem, &v) == 0 && v == 0);
     CHECK(munmap(s, 4096) == 0);
     return 0;
@@ -1853,6 +1965,7 @@ static int shared_many(void) {
     pid_t pids[CHILDREN];
     for (int c = 0; c < CHILDREN; c++) {
         pids[c] = fork();
+        if (pids[c] < 0) report_fork_refusal("shared_many", c);
         CHECK(pids[c] >= 0);
         if (pids[c] == 0) {
             pthread_t threads[EACH];
@@ -2043,6 +2156,7 @@ int main(int argc, char **argv) {
     RUN(shm_files_of_the_dead);
     RUN(many_waits);
     RUN(named_semaphores);
+    RUN(semaphore_limits);
     RUN(sem_waiters);
     RUN(named_waits);
     RUN(sem_session_ends);

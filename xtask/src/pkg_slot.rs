@@ -9,7 +9,7 @@
 //! fork, which the probe prints from the call of fork with and without it.
 
 use crate::{
-    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, Variant, build, build_boot_image, qemu, run_until,
+    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, build_boot_image, probe_kernel, qemu, run_until,
 };
 
 /// The probe's image: the services of the store probe (the disk and package services too), and the
@@ -170,7 +170,7 @@ fn run(
     image: &'static str,
 ) -> Result<qemu::Outcome, String> {
     crate::relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs)?;
     let image = build_boot_image(image, programs, BOOT_PROFILE)?;
     let disk = crate::store_probe::Disk::new("pkg-slot-break");
     crate::store_probe::write_disk(&disk, None)?;
@@ -187,7 +187,7 @@ fn run(
 /// `cargo xtask pkg-slot` and its boot in `test`.
 pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     crate::relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&PROGRAMS)?;
     let image = build_boot_image("boot-pkg-slot.img", &PROGRAMS, BOOT_PROFILE)?;
     let disk = crate::store_probe::Disk::new("pkg-slot");
     crate::store_probe::write_disk(&disk, None)?;

@@ -1699,6 +1699,27 @@ pub extern "C" fn stafeto_stack_map(size: usize, guard: usize) -> isize {
     }
 }
 
+/// The main thread's stack, which the loader made: its lowest address and its
+/// size in bytes into the two words at `out`. 0, or `-ENOENT` when the layer's
+/// map holds no such stack (a program of a boot image).
+///
+/// # Safety
+/// `out` has room for two words.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stafeto_main_stack(out: *mut usize) -> c_int {
+    match posix_abi::mmap::main_stack() {
+        Some((base, size)) => {
+            // SAFETY: the caller's promise.
+            unsafe {
+                out.write(base);
+                out.add(1).write(size);
+            }
+            0
+        }
+        None => -(posix_abi::constants::ENOENT as c_int),
+    }
+}
+
 /// Frees the stacks and blocks of the threads that ended and were released,
 /// for a `pthread_create` that found no memory for its own.
 #[unsafe(no_mangle)]

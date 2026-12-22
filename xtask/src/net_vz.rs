@@ -48,8 +48,8 @@ use crate::fast_nginx;
 use crate::fast_probe;
 use crate::net_curl;
 use crate::{
-    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, Variant, build, build_boot_image,
-    busybox_build, nano_build, net, net_probe, qemu, relibc, rootfs, vz,
+    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, build_boot_image, busybox_build,
+    nano_build, net, net_probe, probe_kernel, qemu, relibc, rootfs, vz,
 };
 
 /// The bytes the Mac sends the guest and reads back (`upload_round_trip`).
@@ -558,7 +558,6 @@ pub fn command(args: &[String]) -> Result<(), String> {
     nano_build()?;
     crate::net_build()?;
     relibc()?;
-    let kernel = build(Variant::Normal)?;
     let (name, two) = match (options.devices, options.static1, options.steps) {
         (_, _, false) if options.nginx => (fast_nginx::VZ_IMAGE, true),
         (_, _, true) if options.nginx => (fast_nginx::VZ_STEPS_IMAGE, true),
@@ -595,6 +594,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
         std::fs::create_dir_all(&ca_dir).map_err(|e| format!("{}: {e}", ca_dir.display()))?;
     }
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
     let suffix = vz::claim_suffix()?;
     let macs = [vz::mac(suffix.value, 0), vz::mac(suffix.value, 1)];
     let machine = vz::Machine {

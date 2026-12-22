@@ -44,8 +44,8 @@ use crate::net_try::{
 };
 use crate::qemu::{Forward, Proto};
 use crate::{
-    BOOT_PROFILE, ImageProgram, SERVICES_STARTED, Variant, build, busybox_build, keys, nano_build,
-    pkg_probe, probe_ca, qemu, relibc, symbolize,
+    BOOT_PROFILE, ImageProgram, SERVICES_STARTED, busybox_build, keys, nano_build, pkg_probe,
+    probe_ca, probe_kernel, qemu, relibc, symbolize,
 };
 
 /// The image of the probe, and the one with the loader that does not heal the session of the
@@ -725,7 +725,7 @@ fn run_probe(machine: &'static qemu::Machine, loader_break: bool) -> Result<Vec<
     busybox_build()?;
     nano_build()?;
     crate::net_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&programs(loader_break))?;
     probe_ca::ensure(false)?;
     keys::dev_keys(&crate::root())?;
     let image = build_image(loader_break)?;

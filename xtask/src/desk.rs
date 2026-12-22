@@ -752,6 +752,8 @@ pub fn window(args: &[String]) -> Result<(), String> {
         })?;
     }
     crate::relibc()?;
+    // The plain kernel: the window of the manual run inherits stdout, and a kept header would
+    // reach the terminal as raw bytes.
     let kernel = build(Variant::Normal)?;
     let image = build_boot_image("boot-desk-manual.img", &MANUAL_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));

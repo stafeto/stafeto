@@ -224,6 +224,9 @@ break-map-one-section = []
 break-map-late-buffers = []
 break-map-lazy-portion = []
 break-lazy-no-access = []
+# An abandoned mem_protect leaves the new access in the entry of a lazy mapping (xtask lazy-kernel):
+# the test an_abandoned_protect_of_a_lazy_mapping_puts_back_the_recorded_access.
+break-protect-abandon-new = []
 # The page a touch takes keeps the bytes its frame had (a page that needs no node of the
 # list), a touch of a page that another thread mapped meanwhile charges it again, a touch
 # in a mapping that a mem_unmap or mem_protect cut takes the wrong page of the object, a touch

@@ -114,6 +114,7 @@ impl Worker {
         // SAFETY: the main thread gives no other job and writes none while the state is not IDLE.
         let job = unsafe { &*JOB.get() };
         let (code, value) = match job.kind {
+            JobKind::VerifyStore => (0, self.verify_store(job.buffer)),
             JobKind::Begin => self.begin(job),
             JobKind::Commit => (self.commit(job), 0),
             JobKind::Remove => (self.remove(job), 0),
@@ -127,6 +128,51 @@ impl Worker {
         JOB_SLOT.store(self.open.map_or(0, |o| o.slot as u32), Release);
         JOB_STATE.store(DONE, Release);
         let _ = sys::notify(&view::<Channel>(crate::worker::WAKE), 1);
+    }
+
+    fn verify_store(&mut self, place: usize) -> u32 {
+        use crate::worker::ReadError;
+        use proto_pkg::{BUFFER_SIZE, VERIFY_ROW};
+        const _: () = assert!(PACKAGES * VERIFY_ROW <= CELL_BYTES as usize);
+        let base = buffer_at(place) + (BUFFER_SIZE - CELL_BYTES) as usize;
+        let mut count = 0;
+        if table().record(store::REVOKED_SLOT).kind == store::REVOKED_LIST && self.revoked.is_none()
+        {
+            return proto_pkg::VERIFY_NO_LIST;
+        }
+        let settings = SETTINGS_LEN.load(Acquire);
+        // The receipt table includes the records skipped before publication.
+        for slot in 0..PACKAGES {
+            if CANCEL.load(Acquire) {
+                break;
+            }
+            let record = table().record(slot);
+            if record.kind != store::PACKAGE {
+                continue;
+            }
+            let code = match self.read_package(table(), &record, slot, settings, true) {
+                Err(ReadError::Failed(code, _)) => code,
+                Err(ReadError::Invalid(fault)) => fault.code(),
+                Ok(_) if record.flags & store::REVOKED != 0 => proto_pkg::REVOKED,
+                Ok(_) => 0,
+            };
+            let mut row = [0u8; VERIFY_ROW];
+            row[..4].copy_from_slice(&(slot as u32).to_le_bytes());
+            row[4..8].copy_from_slice(&code.to_le_bytes());
+            let name = record.name_bytes();
+            row[8..8 + name.len()].copy_from_slice(name);
+            // SAFETY: the main thread retains the mapping until DONE. The
+            // worker only writes this cell and never trusts its contents.
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    row.as_ptr(),
+                    (base + count * VERIFY_ROW) as *mut u8,
+                    VERIFY_ROW,
+                );
+            }
+            count += 1;
+        }
+        count as u32
     }
 
     /// The group is over without its changes: the objects close and the windows unmap, the

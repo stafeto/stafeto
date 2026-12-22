@@ -27,7 +27,7 @@
 use std::time::Duration;
 
 use crate::{
-    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, SVC_STACK_SIZE, Variant, build, build_boot_image,
+    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, SVC_STACK_SIZE, build_boot_image, probe_kernel,
     qemu,
 };
 
@@ -105,7 +105,7 @@ pub fn verdict(lines: &[String]) -> Result<(), String> {
 
 fn probe(name: &'static str, programs: &'static [ImageProgram]) -> Result<Vec<String>, String> {
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs)?;
     let outcome = qemu::on_cpus(1, || {
         let mut cmd = qemu::command(&qemu::VIRT_V3, &kernel.image, Some(&image));
         cmd.args(qemu::HEADLESS);

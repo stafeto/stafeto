@@ -13,17 +13,14 @@
 //! of the waits due before it.
 //!
 //! The table has a place for every thread that can ask. A parked wait holds the reply of one
-//! thread of a client, and the system has `THREADS` threads at most (the table of thread numbers
+//! thread of a client, and the system has `abi::SYSTEM_THREADS` threads at most (the table of thread numbers
 //! of the kernel), so a request that cannot block finds a place whenever it can be made. The
 //! waits are kept in the order they were parked, with the count of the steps of waking at which
 //! each came; the waits that are due are always the oldest ones, so the step of waking counts
 //! once for all of them (no walk over the table) and the step `ZERO` takes the first.
 
-/// The threads of the system at most (the table of thread numbers of the kernel): each can hold
-/// one request of the service, so each can hold one place of the table.
-pub const THREADS: usize = 1024;
-/// The waits that may be parked at once: one for each thread of the system.
-pub const PARKED_MAX: usize = THREADS;
+/// Capacity of the ring, checked against the kernel's thread table below.
+pub const PARKED_MAX: usize = 1024;
 /// The due waits the step `ZERO` answers at most (`Parked::take_due` called that many times): a
 /// thread that asks for the records with no time to wait is answered in about
 /// `ceil(waits ahead of it / ZERO_BATCH)` steps `ZERO`. Each answer costs about 1,500 ticks of
@@ -32,7 +29,8 @@ pub const ZERO_BATCH: usize = 8;
 /// The steps of waking a parked wait stands.
 pub const WAKES: u8 = 3;
 
-const _: () = assert!(PARKED_MAX >= THREADS && PARKED_MAX <= u16::MAX as usize);
+const _: () =
+    assert!(PARKED_MAX >= abi::SYSTEM_THREADS as usize && PARKED_MAX <= u16::MAX as usize);
 
 /// A parked wait and the count of the steps of waking when it was parked.
 pub struct Slot<T> {
@@ -308,7 +306,7 @@ mod tests {
         // More waits than the table of sixteen places held before: each finds a place, and
         // every one is answered once after the third step of waking, in the order it came.
         let mut slots: Parked<usize, PARKED_MAX> = Parked::new();
-        let count = THREADS;
+        let count = abi::SYSTEM_THREADS as usize;
         assert!(count > 16);
         for i in 0..count {
             assert!(slots.room());

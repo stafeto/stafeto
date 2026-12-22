@@ -44,7 +44,7 @@ const PKGD_TAG: &str = "16";
 const WITHIN: Duration = Duration::from_secs(480);
 /// The kinds of the package service's steps that must come: all of its methods, the heartbeat,
 /// a notification and the departure of a session.
-const PKGD_STEP_KINDS: [(usize, &str); 20] = [
+const PKGD_STEP_KINDS: [(usize, &str); 21] = [
     (1, "List"),
     (2, "Info"),
     (3, "InstallBegin"),
@@ -62,6 +62,7 @@ const PKGD_STEP_KINDS: [(usize, &str); 20] = [
     (15, "Buffer"),
     (16, "Status"),
     (17, "WorldSet"),
+    (19, "VerifyStore"),
     (64, "the heartbeat"),
     (65, "a notification"),
     (66, "the departure of a session"),
@@ -542,7 +543,7 @@ fn run_on(
     disk: &Path,
     steps: bool,
 ) -> Result<Vec<String>, String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&PROGRAMS)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(image));
     cmd.args(qemu::HEADLESS).args(qemu::store(disk, None));
     if steps {
@@ -1283,7 +1284,7 @@ pub fn nvme_persist(args: &[String]) -> Result<(), String> {
     let name: &str = &format!("boot-nvme-persist{tag}.img");
     let esp_name = format!("efi-disk-nvme-persist{tag}.raw");
     let image = image_with(name, programs, world.files.clone(), None)?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs)?;
     let firmware = efi::firmware()?;
     let loader = efi::build_loader(&[])?;
     let esp = target_dir().join(&esp_name);
@@ -1617,7 +1618,7 @@ fn nvme_persist_key(case: KeyCase, breaks: bool) -> Result<(), String> {
     });
     let image_name: &'static str = Box::leak(format!("boot-nvme-persist-key{tag}.img").into());
     let image = write_boot_image_files(image_name, programs, BOOT_PROFILE, &[], dirs.into())?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs)?;
     let firmware = efi::firmware()?;
     let loader = efi::build_loader(&[])?;
     let esp = target_dir().join(format!("efi-disk-nvme-persist-key{tag}.raw"));
@@ -2148,7 +2149,7 @@ fn nvme_blk_probe() -> Result<(), String> {
         ("blk-probe", "blk-probe", CHILD_STACK_SIZE, &[]),
     ];
     let image = build_boot_image("boot-nvme-persist-blk-probe.img", programs, BOOT_PROFILE)?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs)?;
     let firmware = efi::firmware()?;
     let loader = efi::build_loader(&[])?;
     let esp = target_dir().join("efi-disk-nvme-persist-blk-probe.raw");
@@ -2231,7 +2232,7 @@ fn nvme_shutdown() -> Result<(), String> {
         ("svc", "test-svc", SVC_STACK_SIZE, &[]),
     ];
     let image = build_boot_image("boot-nvme-shutdown.img", programs, BOOT_PROFILE)?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs)?;
     let firmware = efi::firmware()?;
     let loader = efi::build_loader(&[])?;
     let esp = target_dir().join("efi-disk-nvme-shutdown.raw");
@@ -2384,7 +2385,7 @@ fn stop_handlers_run(broken: Option<&'static str>) -> Result<(), String> {
     };
     let image_name: &'static str = Box::leak(format!("boot-nvme-stop-handlers{tag}.img").into());
     let image = build_boot_image(image_name, programs, BOOT_PROFILE)?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs)?;
     let firmware = efi::firmware()?;
     let loader = efi::build_loader(&[])?;
     let esp = target_dir().join(format!("efi-disk-nvme-stop-handlers{tag}.raw"));
@@ -2905,7 +2906,7 @@ fn crash_point(point: u8, hello: &[u8]) -> Result<(), String> {
         world.files.clone(),
         Some(point),
     )?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&PROGRAMS_CRASH)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&crash_image));
     cmd.args(qemu::HEADLESS).args(qemu::store(&file.0, None));
     let marker = format!("pkgd: crash point {point} {name}");

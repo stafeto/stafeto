@@ -85,6 +85,7 @@ lane 0: posix-shares smp 4
 lane 0: posix-map
 lane 0: posix-map big
 lane 0: posix-so
+lane 0: kit-probe
 lane 0: posix-resources
 lane 0: posix-sync
 lane 0: posix-math
@@ -134,7 +135,7 @@ lane 2: htop-dialog
 lane 2: cpus-dialog smp 1
 lane 2: cpus-dialog smp 4
 lane 2: script-exec
-lane 2: script-exec breaks
+lane 3: script-exec breaks
 lane 2: ncdu-dialog
 lane 0: doom-headless
 lane 0: ash-shell-exit
@@ -153,6 +154,9 @@ lane 1: efi breaks
 lane 0: efi time
 lane 0: efi identity
 lane 0: efi identity break-key
+lane 0: vpn writes
+lane 0: vpn writes break
+lane 0: vpn image plan
 lane 0: smp 4 GICv2
 lane 0: smp 4 GICv3
 lane 0: smp 4 EL2 GICv2

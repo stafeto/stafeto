@@ -689,7 +689,8 @@ link programs (for a package with programs) and `build-depends <name>
   alignments, offsets, the values of the constants programs read, and
   `<stafeto/display.h>` and `<stafeto/fast.h>`); `loader` the constants of
   `proto/loader`; `protocols` the `VERSION` of each crate of `proto/` the POSIX
-  layer uses. `--explain` writes the lines of each part to `target/abi/`. In a
+  layer uses and the [system thread limit](smp.md) `abi::SYSTEM_THREADS`
+  that bounds concurrent network callers. `--explain` writes the lines of each part to `target/abi/`. In a
   series that is `open` a change is printed and passes; after `--freeze` a
   change in the series of the version of the workspace fails the check with
   the part named, and the cure is the next minor version and `--update`. A
@@ -1252,7 +1253,7 @@ descriptor 2, so `pkg list | wc -l` and redirections work. Exit codes: 0 for suc
 there is nothing to do), 1 for a refused operation, 2 for a command line that is not one.
 
 Commands: `pkg install <name>...`, `remove <name>...`, `upgrade [<name>...]`, `update`,
-`list [--all]`, `info <name>`, `search <word>`, `repo add|remove|list|save` and `check`. `install`,
+`list [--all]`, `info <name>`, `search <word>`, `repo add|remove|list|save` and `check [--verify]`. `install`,
 `remove`, `upgrade`, `update` and the `repo` commands that change the settings need the superuser: `pkg` checks it before
 the first download, so a process that is not the superuser downloads nothing, and the service
 checks it again for every request that changes the store.
@@ -1264,6 +1265,34 @@ otherwise); `/etc/pkg/keys/stafeto.pub` shows them to people, and `pkg check` sa
 not the roots of the build. The owner's repositories are the lines `<name> <https address>` of
 `repositories` in the settings layer of the service, each with its key `keys/<name>.pub`, trusted
 for that repository alone.
+
+**Offline verification.** `pkg check` reports the current state. `pkg check --verify`
+requires UID 0 and asks the worker of `pkgd` to read every package extent in the current store
+table again, including records skipped at startup. It prints the image count
+separately: the boot image has its own check and its packages have no store
+extents. Each disk record gets one line, with its name or slot and the result.
+Exit 0 means all passed, 3 means damage or a trust refusal, 1 means the check
+could not finish (no store, an unreadable or invalid stored revocation list,
+an I/O or memory error, or insufficient privileges), and 2 means bad usage.
+An incomplete check takes precedence over a bad record.
+The service validates the revocation list when it loads it; the check uses that
+copy and does not read the list from the disk again.
+
+At every start the service checks the archive hash, package identity, series,
+signature and revocation before attaching a disk package. The explicit check
+also hashes each file against the signed manifest. The worker uses the same
+bounded disk reads as startup. For an attached package it compares every
+disk chunk with the read-only package object and checks the matching bytes.
+For a skipped record it reads one temporary archive at a time.
+The request loop keeps serving reads while the worker runs. The check leaves
+the attached layers alone. Files edited in the writable upper layer belong
+to the user and count as user edits.
+
+An installed package needs neither a fresh index nor a network connection.
+The signature check uses the times in the signed data. Later expiry of an
+index or signing certificate leaves the installed archive valid. The worker
+uses the current local keys and revocations; newly published revocations
+can only reach an offline machine when its local data is updated.
 
 An index. For each repository in order `pkg` downloads the revocation list (the official one),
 the index and its signature, and accepts the index when: the list is signed by a root and

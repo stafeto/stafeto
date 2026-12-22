@@ -204,7 +204,6 @@ pub fn run(steps: bool) -> Result<Vec<String>, String> {
 /// `run`, with the bands traced when `trace` (the steps image with `trace_programs`).
 pub fn run_traced(steps: bool, trace: bool) -> Result<Vec<String>, String> {
     relibc()?;
-    let kernel = build(Variant::Normal)?;
     let (name, list) = if trace {
         (STEPS_IMAGE, trace_programs())
     } else if steps {
@@ -213,6 +212,7 @@ pub fn run_traced(steps: bool, trace: bool) -> Result<Vec<String>, String> {
         (IMAGE, programs())
     };
     let image = build_boot_image(name, list, BOOT_PROFILE)?;
+    let kernel = probe_kernel(list)?;
     let disk = std::env::temp_dir().join(format!("stafeto-frame-{}.img", crate::unique_id()));
     qemu::store_file(&disk, DISK_BYTES, true)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));

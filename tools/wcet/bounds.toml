@@ -247,48 +247,48 @@ why = "sets the CHUNK = 64 entries of a new chunk (kcore::handles::CHUNK)"
 
 [[loop]]
 function = "kernel::process::maps::cut"
-key = "69e9c93b16c28c17f79b32abf322de69"
-review = "kcore/src/maps.rs:202 core/src/slice/iter/macros.rs:384 kcore/src/maps.rs:202 kernel/src/process/maps.rs:292 | add:0x1;add:0x20;add:12;cmp:0x2;guard:adds:12;subs:0x20"
+key = "41842c3c8360ddba275ea6d6d210215e"
+review = "kcore/src/maps.rs:216 core/src/slice/iter/macros.rs:384 kcore/src/maps.rs:216 kernel/src/process/maps.rs:325 | add:0x1;add:0x20;add:12;cmp:0x2;guard:adds:12;subs:0x20"
 basis = "MAX_MAPPINGS"
 bound = 128
 why = "the table of mappings has at most abi::MAX_MAPPINGS = 128 entries, and the cut shifts or splits within it"
 
 [[loop]]
 function = "kernel::process::maps::cut"
-key = "de10fa294a0b4a32b1aebc43078bc3c7"
-review = "kcore/src/maps.rs:0 kernel/src/process/maps.rs:302 | add:0x1;add:0x20;cmp:0x1;cmp:0x2;cmp:12;guard:adds:12;guard:cmp:0x0;guard:cmp:0x0;guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x7;guard:tbz:0x0"
+key = "989047c5845c5f0335556ae1e79dfd4a"
+review = "kcore/src/maps.rs:0 kernel/src/process/maps.rs:335 | add:0x1;add:0x20;cmp:0x1;cmp:0x2;cmp:12;guard:adds:12;guard:cmp:0x0;guard:cmp:0x0;guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x7;guard:tbz:0x0"
 basis = "MAX_MAPPINGS"
 bound = 128
 why = "the table of mappings has at most abi::MAX_MAPPINGS = 128 entries, and the cut shifts or splits within it"
 
 [[loop]]
 function = "kernel::process::maps::cut"
-key = "2e0e53f1f75f7110bbfe2299be02f3bd"
-review = "core/src/ptr/non_null.rs:0 kernel/src/process/maps.rs:302 | add:0x1;add:0x20;cmp:0x1;cmp:0x2;cmp:12;guard:adds:12;guard:cmp:0x0;guard:cmp:0x0;guard:cmp:0x1;guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x7;guard:cmp:12;guard:cmp:12;guard:tbz:0x0"
+key = "67823bdef3f1eb1cea2e7fe5736f9ccc"
+review = "core/src/ptr/non_null.rs:0 kernel/src/process/maps.rs:335 | add:0x1;add:0x20;cmp:0x1;cmp:0x2;cmp:12;guard:adds:12;guard:cmp:0x0;guard:cmp:0x0;guard:cmp:0x1;guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x7;guard:cmp:12;guard:cmp:12;guard:tbz:0x0"
 basis = "MAX_MAPPINGS"
 bound = 128
 why = "the table of mappings has at most abi::MAX_MAPPINGS = 128 entries, and the cut shifts or splits within it"
 
 [[loop]]
 function = "kernel::process::maps::lazy_fault"
-key = "0d99a4fd2c4fcb39e7a9500002746b09"
-review = "core/src/option.rs:743 kcore/src/maps.rs:233 core/src/slice/iter/macros.rs:384 kcore/src/maps.rs:232 kernel/src/process/maps.rs:623 | add:0x1;add:0x20;cmp:0x2;cmp:12;subs:0x20"
+key = "b1c15881db508d8f0a1d2730a08f9c6a"
+review = "core/src/option.rs:743 kcore/src/maps.rs:247 core/src/slice/iter/macros.rs:384 kcore/src/maps.rs:246 kernel/src/process/maps.rs:682 | add:0x1;add:0x20;cmp:0x2;cmp:12;subs:0x20"
 basis = "MAX_MAPPINGS"
 bound = 128
 why = "the scan of the table of mappings for the mapping that holds the page (`Maps::holding`, inlined): at most abi::MAX_MAPPINGS = 128 entries, 12 instructions an entry"
 
 [[loop]]
 function = "kernel::process::maps::in_mapping"
-key = "dcd8181e457df0a2d4e89ad991e5623e"
-review = "core/src/option.rs:743 core/src/option.rs:1435 core/src/option.rs:2348 core/src/iter/adapters/flatten.rs:819 core/src/iter/traits/iterator.rs:2494 core/src/iter/adapters/fuse.rs:397 core/src/iter/adapters/fuse.rs:89 core/src/iter/adapters/flatten.rs:880 core/src/iter/adapters/flatten.rs:242 core/src/iter/traits/iterator.rs:2897 kcore/src/maps.rs:127 kernel/src/process/maps.rs:190 core/src/option.rs:662 kernel/src/process/maps.rs:190 | add:0x20;add:12;cmp:0x2;init:add:0x1, lsl #12;subs:0x20"
+key = "7b23ff9f93f285a0c6d926b00f781b54"
+review = "core/src/option.rs:743 core/src/option.rs:1435 core/src/option.rs:2348 core/src/iter/adapters/flatten.rs:819 core/src/iter/traits/iterator.rs:2494 core/src/iter/adapters/fuse.rs:397 core/src/iter/adapters/fuse.rs:89 core/src/iter/adapters/flatten.rs:880 core/src/iter/adapters/flatten.rs:242 core/src/iter/traits/iterator.rs:2897 kcore/src/maps.rs:131 kernel/src/process/maps.rs:213 core/src/option.rs:662 kernel/src/process/maps.rs:213 | add:0x20;add:12;cmp:0x2;init:add:0x1, lsl #12;subs:0x20"
 basis = "MAX_MAPPINGS"
 bound = 128
 why = "a walk of the table of mappings: at most abi::MAX_MAPPINGS = 128 entries"
 
 [[loop]]
 function = "kernel::process::maps::reserve_mapping"
-key = "6da0bc62ba969548883d2ad43291cfdb"
-review = "core/src/ptr/non_null.rs:614 core/src/slice/iter/macros.rs:185 core/src/iter/adapters/enumerate.rs:80 kcore/src/maps.rs:176 kernel/src/process/maps.rs:245 | add:0x1;add:0x20;add:12;ccmp:0x2;cmp:0x1;cmp:0x2;cmp:12;tst:0x1"
+key = "860eb8f2eb6987ccb375d9bf23b229e2"
+review = "core/src/ptr/non_null.rs:614 core/src/slice/iter/macros.rs:185 core/src/iter/adapters/enumerate.rs:80 kcore/src/maps.rs:180 kernel/src/process/maps.rs:245 | add:0x1;add:0x20;add:12;ccmp:0x2;cmp:0x1;cmp:0x2;cmp:12;tst:0x1"
 basis = "MAX_MAPPINGS"
 bound = 128
 why = "a walk of the table of mappings: at most abi::MAX_MAPPINGS = 128 entries"
@@ -351,8 +351,8 @@ why = "PROCESS_TIME sums the ticks of each thread of the process under OBJ (proc
 
 [[loop]]
 function = "kernel::syscall::info::object_info"
-key = "e212416923bffb99be0d97c3a3006bc6"
-review = "core/src/option.rs:743 core/src/option.rs:1435 core/src/option.rs:2348 core/src/iter/adapters/flatten.rs:809 core/src/slice/iter/macros.rs:279 core/src/iter/adapters/fuse.rs:98 core/src/iter/adapters/flatten.rs:888 core/src/iter/adapters/flatten.rs:250 core/src/iter/adapters/map.rs:128 core/src/iter/traits/accum.rs:52 core/src/iter/traits/iterator.rs:3674 core/src/iter/adapters/filter.rs:142 kernel/src/process/maps.rs:732 core/src/option.rs:1228 kernel/src/process/maps.rs:731 kernel/src/syscall/info.rs:329 kernel/src/syscall/info.rs:90 | add:0x20;cmp:0x2;cmp:0x2;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:0x9;guard:cmp:16;guard:tbnz:0xb;guard:tbz:0x37;subs:0x1"
+key = "412d741246e0ea19ca5487b1f10f07fc"
+review = "core/src/option.rs:743 core/src/option.rs:1435 core/src/option.rs:2348 core/src/iter/adapters/flatten.rs:809 core/src/slice/iter/macros.rs:279 core/src/iter/adapters/fuse.rs:98 core/src/iter/adapters/flatten.rs:888 core/src/iter/adapters/flatten.rs:250 core/src/iter/adapters/map.rs:128 core/src/iter/traits/accum.rs:52 core/src/iter/traits/iterator.rs:3674 core/src/iter/adapters/filter.rs:142 kernel/src/process/maps.rs:797 core/src/option.rs:1228 kernel/src/process/maps.rs:796 kernel/src/syscall/info.rs:329 kernel/src/syscall/info.rs:90 | add:0x20;cmp:0x2;cmp:0x2;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:0x9;guard:cmp:16;guard:tbnz:0xb;guard:tbz:0x37;subs:0x1"
 basis = "MAX_MAPPINGS"
 bound = 128
 why = "INFO_LOG with LOG_PEEK_SEEN counts device windows across every mapping of the caller."
@@ -1301,8 +1301,8 @@ why = "the units of one portion of the stage Buffers: BUFFERS_PORTION = 8 (a thr
 
 [[loop]]
 function = "kernel::cleanup::portion"
-key = "a0e146cd0be367b394a61680fc2bbeff"
-review = "core/src/mem/mod.rs:967 core/src/option.rs:1901 core/src/ops/function.rs:166 core/src/iter/adapters/filter_map.rs:49 core/src/iter/traits/iterator.rs:2494 core/src/iter/adapters/filter_map.rs:138 core/src/iter/adapters/take.rs:288 core/src/iter/adapters/take.rs:113 kcore/src/maps.rs:364 kernel/src/process/maps.rs:759 kernel/src/process/teardown.rs:412 kernel/src/cleanup.rs:389 | add:0x20;call:kernel::cleanup::push;cmp:0x2;guard:cmn:0x2;guard:cmp:0x5;guard:tbz:0x7;init:mov:0xf;sub:0x1;sub:0x1;subs:0x1;subs:0x20"
+key = "be8c1edc1e391680aa555550a81723cd"
+review = "core/src/mem/mod.rs:967 core/src/option.rs:1901 core/src/ops/function.rs:166 core/src/iter/adapters/filter_map.rs:49 core/src/iter/traits/iterator.rs:2494 core/src/iter/adapters/filter_map.rs:138 core/src/iter/adapters/take.rs:288 core/src/iter/adapters/take.rs:113 kcore/src/maps.rs:387 kernel/src/process/maps.rs:824 kernel/src/process/teardown.rs:412 kernel/src/cleanup.rs:389 | add:0x20;call:kernel::cleanup::push;cmp:0x2;guard:cmn:0x2;guard:cmp:0x5;guard:tbz:0x7;init:mov:0xf;sub:0x1;sub:0x1;subs:0x1;subs:0x20"
 basis = "MAX_MAPPINGS"
 bound = 128
 why = "the walk of the table of mappings that `Maps::drain` makes to take up to its portion of entries out (kcore::maps, `filter_map` over the entries, stopped by `take` only after the entries it took): at most abi::MAX_MAPPINGS = 128 entries"
@@ -1541,25 +1541,25 @@ why = "the handles a message carries: abi::MESSAGE_HANDLES = 4 (the walk over th
 function = "kernel::cleanup::portion"
 key = "689695ffeee7450edd2e5459094a1b41"
 review = "kcore/src/slab.rs:251 kcore/src/slab.rs:274 kernel/src/process/teardown.rs:806 kernel/src/process/teardown.rs:372 kernel/src/cleanup.rs:389 | add:0x8;adds:0x1ff;cmp:0x1ff;cmp:0x30;cmp:0x8;guard:cmn:0x2;guard:cmp:0x5;guard:cmp:0x6;guard:cmp:0x9;guard:cmp:0xb;guard:tbz:0x7;init:add:0x1;sub:0x1;sub:0x1;sub:0x1;sub:0x1;sub:9;subs:0x8"
-basis = "SCAN_STEP"
-bound = 64
-why = "a loop of the release of a list of pages or of a page log in the stage Shell (FRAMES_PER_SECTION = 6 and the look that ends the loop, kcore::pagelist): the largest bound of the loops that may be here, 64, bounds it"
+basis = "FRAMES_PER_SECTION + 1"
+bound = 7
+why = "a loop of the release of a page log in the stage Shell (slab.rs:274): FRAMES_PER_SECTION = 6 frames of a portion and the look that ends the loop"
 
 [[loop]]
 function = "kernel::cleanup::portion"
 key = "4f480e285a7c3418ceeef711e56de283"
 review = "core/src/mem/mod.rs:967 core/src/option.rs:1901 kcore/src/handles.rs:432 kernel/src/process/teardown.rs:597 kernel/src/process/teardown.rs:370 kernel/src/cleanup.rs:389 | add:0x1;add:0x20;cmn:0x1;cmp:0x8;guard:cmn:0x2;guard:cmp:0x101;guard:cmp:0x5;guard:cmp:0x5;guard:cmp:0x8;guard:tbz:0x7;sub:0x1;subs:0x1"
-basis = "CHUNK"
-bound = 64
-why = "a loop over the entries of one chunk of the handle table that a step of the stage Handles looks at: CHUNK = 64"
+basis = "HANDLES_PORTION"
+bound = 8
+why = "the entries of the handle table that one step of the stage Handles takes (handles.rs:432): HANDLES_PORTION = 8"
 
 [[loop]]
 function = "kernel::cleanup::portion"
 key = "6ca3f01e09d7a13462f23883828ecf9f"
 review = "core/src/num/uint_macros.rs:3748 kcore/src/pagelist.rs:227 kernel/src/memory.rs:734 kernel/src/cleanup.rs:412 | add:0x1;add:3;add:3;add:3;cmp:0x2;cmp:0x201;cmp:0x6;guard:cmn:0x2;guard:tbz:0x7;sub:0x1;sub:0x1;tst:0x1ff"
-basis = "SCAN_STEP"
-bound = 64
-why = "a loop of the release of a list of pages (PageList or LazyList::release_collect, 6 frames and the look that ends the loop, or 64 words of a lazy list): the largest, 64, bounds it"
+basis = "FRAMES_PER_SECTION + 1"
+bound = 7
+why = "a loop of the release of a list of pages (pagelist.rs:227): FRAMES_PER_SECTION = 6 frames and the look that ends the loop"
 
 [[loop]]
 function = "kernel::memory::place"
@@ -1653,9 +1653,9 @@ why = "the pages of one portion of `AddressSpace::map_pages` (aspace.rs:375): PO
 function = "kernel::process::maps::step_change"
 key = "0a7411a73c0fb20d2a0eb3c4512249b5"
 review = "kcore/src/paging.rs:252 kcore/src/paging.rs:397 kcore/src/paging.rs:383 kcore/src/paging.rs:350 kernel/src/mm/aspace.rs:377 kernel/src/mm/aspace.rs:264 kernel/src/mm/aspace.rs:373 kernel/src/process/maps.rs:458 | add:0x1;add:3;call:<kcore::frames::FrameAllocator<kernel::mm::phys::LinearMem>>::alloc;cmp:0x1;cmp:0x3;cmp:0x5;cmp:0x8;guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x5;guard:cmp:0x7f;guard:subs:0x5;guard:tbz:0x0;guard:tbz:0x0;guard:tbz:0x0;guard:tbz:0x10;guard:tst:0xff;guard:tst:0xff;guard:tst:0xfff;post:stp:#0x10;sub:0x1;subs:0x1;subs:0x2;subs:12;tbnz:0x0;tbnz:0x4;tst:0x3;tst:0x8"
-basis = "PORTION"
-bound = 16
-why = "the pages and the levels of `PageTable::map_user` (paging.rs:252 index): at most PORTION = 16 pages, a table for each level that lacks one; the larger of the two bounds"
+basis = "reason"
+bound = 4
+why = "the levels of the walk of `PageTable::map_user` for one page (paging.rs:383): 3 levels and the look that ends the loop; the pages of the portion are counted by the loop of `AddressSpace::map_pages`, not here"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
@@ -1723,7 +1723,7 @@ why = "the TLB entries of those pages (kcore::asid, tlb::forget_range): PORTION 
 
 [[loop]]
 function = "kernel::syscall::mem::commit_portions"
-key = "542989d43a47f23097ddb2012d903469"
+key = "07b0549878048689c63a236721a61e03"
 review = "kernel/src/syscall/mem.rs:0 | add:0x1;add:0x1;add:0x1;add:0x1;add:0x1;add:0x1;add:0x1;add:0x1;add:0x18;add:0x2;add:0x2;add:0x2;add:0x20;add:0x20;add:0x20;add:0x28;add:0x28;add:0x3;add:0x3;add:0x3;add:0x4;add:0x4;add:0x4;add:0x5;add:0x5;add:0x5;add:0x6;add:0x6;add:0x6;add:0x7;add:0x7;add:0x8;add:0x8;add:0x8;add:0x8;add:0x8;add:0xa8;add:0xe0;add:12;add:12;add:2;add:5;add:5;add:5;call:<kernel::mm::aspace::AddressSpace>::map;call:<kernel::mm::aspace::AddressSpace>::translate;call:<kernel::mm::aspace::AddressSpace>::translate;call:kernel::memory::lazy_frame;call:kernel::memory::lazy_frame;call:kernel::memory::lazy_frame;call:kernel::memory::lazy_frame;call:kernel::memory::lazy_frame;call:kernel::memory::lazy_frame;call:kernel::memory::lazy_frame;call:kernel::memory::lazy_frame;call:kernel::memory::lazy_frame;call:kernel::memory::place;call:kernel::obj::acquire;call:memcpy;cmn:0x1;cmp:0x0;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x2;cmp:0x2;cmp:0x2;cmp:0x2;cmp:0x2;cmp:0x2;cmp:0x3;cmp:0x3;cmp:0x3;cmp:0x3;cmp:0x3;cmp:0x3d;cmp:0x3d;cmp:0x4;cmp:0x4;cmp:0x4;cmp:0x4;cmp:0x4;cmp:0x4;cmp:0x5;cmp:0x5;cmp:0x5;cmp:0x7;cmp:0x8;cmp:0xff;cmp:0xff;cmp:12;guard:cmp:0xd;sub:0x1;sub:0x20;sub:0x20;tbnz:0x7;tbz:0x0;tbz:0x0;tst:0xfff0"
 basis = "reason"
 bound = 1
@@ -1731,24 +1731,24 @@ why = "the portion loop of a long call (run_portions, cpu.rs:134): it polls for 
 
 [[loop]]
 function = "kernel::syscall::mem::commit_portions"
-key = "d42cba583c9dd69aa37e8968423d771f"
-review = "core/src/option.rs:765 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/process/maps.rs:700 kernel/src/syscall/mem.rs:490 kernel/src/syscall/mod.rs:504 kernel/src/syscall/mem.rs:473 | add:0x1;add:0x20;add:0x28;add:5;cmp:0x1;cmp:0x2;cmp:0x3;cmp:0x4;cmp:12;guard:cmp:0xd;tbz:0x0;tbz:0x0"
+key = "2fd572fb2f9a600a13f98360ed4fefdc"
+review = "core/src/option.rs:765 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/process/maps.rs:765 kernel/src/syscall/mem.rs:514 kernel/src/syscall/mod.rs:504 kernel/src/syscall/mem.rs:497 | add:0x1;add:0x20;add:0x28;add:5;cmp:0x1;cmp:0x2;cmp:0x3;cmp:0x4;cmp:12;guard:cmp:0xd;tbz:0x0;tbz:0x0"
 basis = "MAX_MAPPINGS"
 bound = 128
 why = "`process::map_placed` (inlined, maps.rs): the walk of the table of mappings for those that show the page, at most abi::MAX_MAPPINGS = 128 entries (the traces ran its header 128 times a portion)"
 
 [[loop]]
 function = "kernel::syscall::mem::commit_portions"
-key = "808cbe7a9f284cfda848924023ebd725"
-review = "core/src/array/iter.rs:0 kernel/src/syscall/mem.rs:490 kernel/src/syscall/mod.rs:504 kernel/src/syscall/mem.rs:473 | add:0x1;add:0x20;add:0x8;add:12;add:5;call:<kernel::mm::aspace::AddressSpace>::translate;cmp:0x1;cmp:0x1;cmp:0x2;cmp:0x2;cmp:0x3;cmp:0x4;cmp:0x4;cmp:0x5;cmp:0xff;guard:cmp:0x1;guard:cmp:0xd;guard:cmp:12;sub:0x20"
+key = "1f65c022710aa492c759577d44271549"
+review = "core/src/array/iter.rs:0 kernel/src/syscall/mem.rs:514 kernel/src/syscall/mod.rs:504 kernel/src/syscall/mem.rs:497 | add:0x1;add:0x20;add:0x8;add:12;add:5;call:<kernel::mm::aspace::AddressSpace>::translate;cmp:0x1;cmp:0x1;cmp:0x2;cmp:0x2;cmp:0x3;cmp:0x4;cmp:0x4;cmp:0x5;cmp:0xff;guard:cmp:0x1;guard:cmp:0xd;guard:cmp:12;sub:0x20"
 basis = "PLACED_MAPPINGS"
 bound = 4
 why = "`process::map_placed` (inlined, maps.rs): the mappings found for the page, at most PLACED_MAPPINGS = 4; a portion maps one of them"
 
 [[loop]]
 function = "kernel::syscall::mem::commit_portions"
-key = "561f9060c8374362920e153245905584"
-review = "kernel/src/syscall/mod.rs:0 kernel/src/syscall/mem.rs:473 | add:0x1;add:0x20;add:0x8;add:12;add:5;call:<kernel::mm::aspace::AddressSpace>::translate;cmp:0x1;cmp:0x1;cmp:0x2;cmp:0x2;cmp:0x3;cmp:0x4;cmp:0x4;cmp:0x5;cmp:0xff;guard:cmp:0x1;guard:cmp:0x1;guard:cmp:0x1;guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x4;guard:cmp:0xd;guard:cmp:0xff;guard:cmp:12;init:mov:0xff;sub:0x20"
+key = "caac338d63a953c1f38bb763c49fce39"
+review = "kernel/src/syscall/mod.rs:0 kernel/src/syscall/mem.rs:497 | add:0x1;add:0x20;add:0x8;add:12;add:5;call:<kernel::mm::aspace::AddressSpace>::translate;cmp:0x1;cmp:0x1;cmp:0x2;cmp:0x2;cmp:0x3;cmp:0x4;cmp:0x4;cmp:0x5;cmp:0xff;guard:cmp:0x1;guard:cmp:0x1;guard:cmp:0x1;guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x4;guard:cmp:0xd;guard:cmp:0xff;guard:cmp:12;init:mov:0xff;sub:0x20"
 basis = "PLACED_MAPPINGS"
 bound = 4
 why = "`process::map_placed` (inlined, maps.rs): the mappings found for the page, at most PLACED_MAPPINGS = 4; a portion maps one of them"
@@ -1948,8 +1948,8 @@ obj = "yes"
 
 [[open]]
 function = "kernel::syscall::devices::irq_bind"
-key = "64d5acd3bcebff8202bffa8baac0811c"
-review = "core/src/option.rs:743 core/src/option.rs:1435 core/src/option.rs:2348 core/src/iter/adapters/flatten.rs:809 core/src/slice/iter/macros.rs:279 core/src/iter/adapters/fuse.rs:98 core/src/iter/adapters/flatten.rs:888 core/src/iter/adapters/flatten.rs:250 core/src/iter/adapters/map.rs:128 core/src/iter/traits/accum.rs:52 core/src/iter/traits/iterator.rs:3674 core/src/iter/adapters/filter.rs:142 kernel/src/process/maps.rs:732 core/src/option.rs:1228 kernel/src/process/maps.rs:731 kernel/src/syscall/devices.rs:164 kernel/src/syscall/devices.rs:96 kernel/src/syscall/mod.rs:328 kernel/src/syscall/devices.rs:92 | add:0x20;cmp:0x2;cmp:0x2;guard:cmn:0x1;guard:cmp:0x1;guard:cmp:0x3f;guard:cmp:0x7;guard:cmp:0x9;guard:cmp:0xff;guard:cmp:16;guard:tbz:0xb;subs:0x1"
+key = "bdf2a87b8e85f5de8c3b95860d4fc1e8"
+review = "core/src/option.rs:743 core/src/option.rs:1435 core/src/option.rs:2348 core/src/iter/adapters/flatten.rs:809 core/src/slice/iter/macros.rs:279 core/src/iter/adapters/fuse.rs:98 core/src/iter/adapters/flatten.rs:888 core/src/iter/adapters/flatten.rs:250 core/src/iter/adapters/map.rs:128 core/src/iter/traits/accum.rs:52 core/src/iter/traits/iterator.rs:3674 core/src/iter/adapters/filter.rs:142 kernel/src/process/maps.rs:797 core/src/option.rs:1228 kernel/src/process/maps.rs:796 kernel/src/syscall/devices.rs:164 kernel/src/syscall/devices.rs:96 kernel/src/syscall/mod.rs:328 kernel/src/syscall/devices.rs:92 | add:0x20;cmp:0x2;cmp:0x2;guard:cmn:0x1;guard:cmp:0x1;guard:cmp:0x3f;guard:cmp:0x7;guard:cmp:0x9;guard:cmp:0xff;guard:cmp:16;guard:tbz:0xb;subs:0x1"
 source = "kernel/src/syscall/devices.rs:92"
 path = "IrqBind (21)"
 obj = "yes"

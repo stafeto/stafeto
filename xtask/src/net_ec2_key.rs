@@ -36,8 +36,8 @@ use std::time::{Duration, Instant};
 
 use crate::net_wget::{capture, step};
 use crate::{
-    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, ImageProgram, SERVICES_STARTED, Variant, build,
-    build_boot_image, busybox_build, nano_build, net, qemu, relibc, symbolize,
+    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, ImageProgram, SERVICES_STARTED, build_boot_image,
+    busybox_build, nano_build, net, probe_kernel, qemu, relibc, symbolize,
 };
 
 /// The image of the probe.
@@ -337,7 +337,7 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
     nano_build()?;
     crate::net_build()?;
     relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs())?;
     let image = build_boot_image(IMAGE, programs(), BOOT_PROFILE)?;
     let fake = Fake::new()?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));

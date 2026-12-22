@@ -279,7 +279,7 @@ The groups hand the build to each other as the artifact `ci-build-tree` of the r
 
 ## The groups of ci and the nightly run
 
-`cargo xtask ci --list-groups` names the groups of a request: `host`, `kernel`, `os-test`, `open-posix-1` to `open-posix-3`, `guests-1` to `guests-6`, `net`, `budgets` and `smoke` (the short tier's quick check), beside the jobs `build`, `doom-probe`, `nginx-probe` and `pkg`. The guest probes outside the kernel boots, the network and the budgets are dealt into the six `guests-N` groups, longest first into the group with the least expected time. The weight of a probe (`WEIGHTS` in `xtask/src/ci.rs`) is its time in seconds: the median of its line `== ok: NAME (S s)` in the green runs of `ci` on main, with two probes at a time in a lane. `cargo xtask ci --plan --jobs 2` prints every group with its probes, lanes and weights, and the seconds the group is expected to take (the three lanes one after the other, the first two with two probes at once and never less than their longest probe, the third alone). The expected seconds of a group fall about 230 s short of its job, which is the setup of the runner (QEMU, the artifact of the build) and the unevenness of the lanes. To renew the weights, download the logs of the last green runs of main (`gh api repos/stafeto/stafeto/actions/runs/ID/logs`, one call a run), take the lines `== ok: ` of each group, and write the medians into `WEIGHTS`. A probe of the lane `SOLO` printed no time until `jobs::run_all` printed one for a single job as well; its weights come from the lines between its neighbours.
+`cargo xtask ci --list-groups` names the groups of a request. See [CI probe groups](ci.md) for the split and how to refresh the weights. `cargo xtask ci --plan --jobs 2` prints every group with its probes, lanes and weights, and the seconds the group is expected to take (the three lanes one after the other, the first two with two probes at once and never less than their longest probe, the third alone). Allow about 230 s more per job for setup and uneven lanes.
 
 The four-group split with these weights (the run of main on 3 December, 2 jobs at a time):
 
@@ -290,7 +290,7 @@ The four-group split with these weights (the run of main on 3 December, 2 jobs a
 | `guests-3` | 2250 s | 1524 s |
 | `guests-4` | | 1647 s |
 
-The longest guest group falls from 2250 s to 1647 s of probes (the job took 2428 s at the median of five runs and is expected to take about 1800 s). The job that decides the time of a request is then `net` (1774 s at the median, nothing split there) and `budgets` (1451 s, one probe of 1,297 s).
+With the December 22 medians the longest guest group has 1520 s of probes. The two network groups have 1242 and 1233 s.
 
 ### A full run on one machine
 
@@ -300,7 +300,7 @@ The longest guest group falls from 2250 s to 1647 s of probes (the job took 2428
 
 `cargo xtask ci --list-run` prints every step, probe and break that a full run executes, and `tests/ci/full-run.txt` pins that list: a host test fails when a probe, a break or a step comes or goes without the file. `cargo xtask ci --plan` prints the lanes of a full run with their weights and expected seconds.
 
-The names of the checks that GitHub shows for a request are the names of the jobs: `build`, `host`, `kernel`, `os-test`, `open-posix-1`, `open-posix-2`, `open-posix-3`, `guests-1` to `guests-6`, `net`, `budgets`, `smoke`, `doom-probe`, `nginx-probe`, `pkg` and `ci`. `guests-4` is new and no name changed. `ci` is the job that is green when all the others are, and the only check a branch rule or the merge queue needs to require; a rule that lists the groups one by one must add `guests-4`. The nightly jobs (`nightly-boots`, `nightly-breaks`, `nightly-datafs-1`, `nightly-datafs-2`, `nightly-stress`, `report`) belong to the workflow `nightly` and no rule requires them.
+The names of the checks that GitHub shows for a request are the names of the jobs: `build`, `host`, `kernel`, `os-test`, `open-posix-1`, `open-posix-2`, `open-posix-3`, `guests-1` to `guests-6`, `net-1`, `net-2`, `layer-walk`, `budgets`, `smoke`, `doom-probe`, `nginx-probe`, `pkg` and `ci`. `ci` is the job that is green when all the others are, and the only check a branch rule or the merge queue needs to require. The nightly jobs (`nightly-boots`, `nightly-breaks`, `nightly-datafs-1`, `nightly-datafs-2`, `nightly-stress`, `report`) belong to the workflow `nightly` and no rule requires them.
 
 ### Weekly file checks
 

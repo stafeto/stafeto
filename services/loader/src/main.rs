@@ -337,6 +337,8 @@ struct Kept {
     /// The object came from the table of images: another process paid for
     /// it.
     joined: bool,
+    /// A lazy object (the main stack): the map entry says so.
+    lazy: bool,
 }
 
 /// The program's segments, stack and start area, in the order `load`
@@ -353,6 +355,7 @@ fn keep_region(
     address: u64,
     len: u64,
     access: Access,
+    lazy: bool,
 ) -> Result<(), u32> {
     let mut rights = Rights::MAP_READ | Rights::DUPLICATE | Rights::TRANSFER;
     if access == Access::ReadWrite {
@@ -372,6 +375,7 @@ fn keep_region(
         access,
         handle,
         joined: false,
+        lazy,
     });
     Ok(())
 }
@@ -1917,9 +1921,23 @@ fn load(
             Some(steps::timed(kind::LINK, 0, || link(&layout, library))?)
         }
     };
-    // The stack the file asks for (PT_GNU_STACK), at least 64 KiB.
+    // The stack the file asks for (PT_GNU_STACK), 1 MiB when it asks for
+    // none: a lazy object whose top 64 KiB have their frames now and whose
+    // pages below take theirs at the first touch. A stack of 64 KiB or less
+    // is an ordinary object, and so is any stack on a kernel that does not
+    // know lazy objects.
     let stack_size = pl::stack_size(layout.stack);
-    let stack = sys::mem_create(stack_size).map_err(code)?;
+    let hot = pl::stack_hot(stack_size);
+    let lazy = match (stack_size > hot).then(|| sys::mem_create_lazy(stack_size)) {
+        Some(Ok(object)) => Some(object),
+        Some(Err(Error::InvalidArgs)) | None => None,
+        Some(Err(e)) => return Err(code(e)),
+    };
+    let is_lazy = lazy.is_some();
+    let stack = match lazy {
+        Some(object) => object,
+        None => sys::mem_create(stack_size).map_err(code)?,
+    };
     let stack_at = INIT_STACK_TOP - stack_size;
     loader::map_narrowed(
         &own.process,
@@ -1930,7 +1948,17 @@ fn load(
         Access::ReadWrite,
     )
     .map_err(code)?;
-    keep_region(&mut maps, &stack, stack_at, stack_size, Access::ReadWrite)?;
+    if is_lazy {
+        sys::mem_commit(&stack, stack_size - hot, hot).map_err(code)?;
+    }
+    keep_region(
+        &mut maps,
+        &stack,
+        stack_at,
+        stack_size,
+        Access::ReadWrite,
+        is_lazy,
+    )?;
     let area = (pl::area_len(block) as u64).next_multiple_of(PAGE);
     if area > AREA_MAX {
         return Err(pl::TOO_BIG);
@@ -1945,7 +1973,14 @@ fn load(
         Access::ReadWrite,
     )
     .map_err(code)?;
-    keep_region(&mut maps, &start, START_AREA, area, Access::ReadWrite)?;
+    keep_region(
+        &mut maps,
+        &start,
+        START_AREA,
+        area,
+        Access::ReadWrite,
+        false,
+    )?;
     Ok((layout.entry, image, maps, dynamic))
 }
 
@@ -2280,7 +2315,7 @@ fn segment(
                 access(part),
             )
             .map_err(code)?;
-            keep_region(maps, &memory, pages.start, len, access(part))?;
+            keep_region(maps, &memory, pages.start, len, access(part), false)?;
             if let Some(kept) = maps.iter_mut().flatten().last() {
                 kept.joined = true;
             }
@@ -2358,7 +2393,7 @@ fn build(
     }
     loader::map_narrowed(&own.process, &m, 0, len, pages.start as usize, access(part))
         .map_err(code)?;
-    keep_region(maps, &m, pages.start, len, access(part))
+    keep_region(maps, &m, pages.start, len, access(part), false)
 }
 
 /// What the table of images answers a Get.
@@ -2632,6 +2667,7 @@ fn finish(
         pages: 0,
         access: Access::Read,
         handle: 0,
+        lazy: false,
     }; MAP_ENTRIES];
     let mut count = 0;
     for kept in maps.iter_mut().filter_map(Option::take) {
@@ -2640,6 +2676,7 @@ fn finish(
             pages: kept.pages,
             access: kept.access,
             handle: keep(kept.handle),
+            lazy: kept.lazy,
         };
         count += 1;
     }

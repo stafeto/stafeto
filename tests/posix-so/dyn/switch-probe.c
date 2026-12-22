@@ -20,6 +20,11 @@
  *   switch-probe broken-fill     the same with FILL
  *   switch-probe hold PORT       hold TCP PORT, join, and wait 2 s (the group
  *                                is live: `joined ok`)
+ *   switch-probe hold PORT PORT ...
+ *                                one process for each port, all at once: the program
+ *                                forks them itself, so that no command of the shell
+ *                                holds the quota of its fork beside its own; it waits
+ *                                for all, and ends with 1 when one of them failed
  *   switch-probe hold-nobody     drop to nobody (65534) and hold TCP 81:
  *                                `hold-nobody ok` for the refusal (EACCES)
  *   switch-probe join-bad        JOIN with a descriptor that holds no port:
@@ -998,6 +1003,28 @@ static void orphan(uint16_t port, uint16_t from, unsigned rounds)
 	fflush(stdout);
 }
 
+/* One child for each of the `n` ports: in the child the port to hold. The
+ * parent waits for all of them and ends here. */
+static char *hold_each(int n, char **ports)
+{
+	int failed = 0;
+	int status;
+
+	for (int i = 0; i < n; i++) {
+		pid_t pid = fork();
+
+		REQUIRE(pid >= 0);
+		if (pid == 0)
+			return ports[i];
+	}
+	for (int i = 0; i < n; i++) {
+		REQUIRE(wait(&status) > 0);
+		if (status != 0)
+			failed = 1;
+	}
+	exit(failed);
+}
+
 int main(int argc, char **argv)
 {
 	const char *mode = argc > 1 ? argv[1] : "attach";
@@ -1036,6 +1063,8 @@ int main(int argc, char **argv)
 		orphan((uint16_t)atoi(argv[2]), (uint16_t)atoi(argv[3]), (unsigned)atoi(argv[4]));
 		return 0;
 	}
+	if (!strcmp(mode, "hold") && argc > 3)
+		argv[2] = hold_each(argc - 2, argv + 2);
 	if (!strcmp(mode, "saturate"))
 		pin(0xe);
 	if (!strcmp(mode, "hold-block")) {

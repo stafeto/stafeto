@@ -6,8 +6,8 @@
 //! layout (`Package::parse`), the name, the version and the series in `meta`,
 //! and the signature against the trust of the package's repository and the
 //! revocation list. The hash of the covered part and of the whole file come
-//! from the reading, which hashes as the bytes arrive; the manifest, which
-//! only an installation checks, is not here.
+//! from the reading, which hashes as the bytes arrive. Installation and
+//! explicit verification also check each file against the manifest.
 
 use crate::store::Record;
 use pkgfmt::revoked::Revoked;
@@ -88,7 +88,7 @@ pub enum Phase {
     Parsed,
     /// The signature is checked against the trust.
     Signed,
-    /// One portion of a file was hashed for the manifest (only an installation).
+    /// One portion of a file was hashed for the manifest.
     Portion,
 }
 
@@ -100,7 +100,7 @@ const PORTION: usize = 16 * 1024;
 /// the reading; `record` is what the store says of it, and `series` the
 /// system's. `revoked` is the list of revocations whole: names in it are
 /// ascending without repeats, so at most one entry names the key that signed.
-/// With `manifest` (an installation; a start from the disk relies on the signature
+/// With `manifest` (installation or verification; startup relies on the signature
 /// that covers the manifest and the bytes) the SHA-256 of each file is
 /// compared with its line in the manifest. `seen` hears each phase.
 #[allow(clippy::too_many_arguments)]

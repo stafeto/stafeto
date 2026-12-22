@@ -436,6 +436,10 @@ pub struct Init {
     overruns: &'static mut Overruns,
     /// The stop of the system, once SHUTDOWN came (`shutdown`).
     stopping: Option<Stop>,
+    /// The ends of the tunnel service the stop probe of the VPN image has seen
+    /// (feature `vpn-stop-probe`).
+    #[cfg(feature = "vpn-stop-probe")]
+    tunnel_ends: u32,
     /// The pool of the process service, sized once before the first start
     /// (`size_pool`); none for the tables that keep the quota of their record.
     pool: Option<quota::Pool>,
@@ -510,6 +514,8 @@ impl Init {
                 overruns
             },
             stopping: None,
+            #[cfg(feature = "vpn-stop-probe")]
+            tunnel_ends: 0,
             pool: None,
             #[cfg(feature = "cost")]
             cost: None,
@@ -1861,6 +1867,16 @@ impl Init {
         }
         let what = format_args!("ended: {end}");
         self.failed_with_code(place, Some(instance), lived, code, what, Work::Teardown);
+        // The probe of the stop of the VPN image: the second end of the tunnel service is the
+        // signal to stop the system, as the power button's service asks for it on EC2.
+        #[cfg(feature = "vpn-stop-probe")]
+        if table::table()[place].name == table::net::WGD.name {
+            self.tunnel_ends += 1;
+            if self.tunnel_ends == 2 && self.stopping.is_none() {
+                println!("init: probe: the tunnel service ended twice, stopping the system");
+                self.begin_stop(proto_init::SHUTDOWN_OFF);
+            }
+        }
     }
 
     /// The watchdog of the service at `place` found it silent (init::watch):

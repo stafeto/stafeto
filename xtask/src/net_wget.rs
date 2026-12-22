@@ -44,8 +44,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::{
-    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, Variant, build, build_boot_image,
-    busybox_build, nano_build, net, net_curl, qemu, relibc, rootfs, symbolize,
+    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, build_boot_image, busybox_build,
+    nano_build, net, net_curl, probe_kernel, qemu, relibc, rootfs, symbolize,
 };
 
 /// The checks of `net-dns`, in the order the program runs them.
@@ -539,7 +539,6 @@ pub fn probe(machine: &'static qemu::Machine, mode: Mode) -> Result<(), String> 
     nano_build()?;
     crate::net_build()?;
     relibc()?;
-    let kernel = build(Variant::Normal)?;
     let steps = mode == Mode::Steps;
     let (name, programs) = if steps {
         (net_curl::STEPS_IMAGE, net_curl::steps_programs())
@@ -547,6 +546,7 @@ pub fn probe(machine: &'static qemu::Machine, mode: Mode) -> Result<(), String> 
         (net::IMAGE, net::programs())
     };
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
     let http = Http::start()?;
     let tls = if mode == Mode::Internet {
         None

@@ -19,7 +19,7 @@ use std::time::Duration;
 use crate::{
     BOOT_PROFILE, BOOT_TIMEOUT, CRASHING, DIALOG_STEP, POSIX_TTY_VZ_PROGRAMS, PROMPT, RECONNECTED,
     SHELL_CONNECTED, VZ_EARLY_PROGRAMS, VZ_PROGRAMS, VZ_WATCH_PROGRAMS, Variant, build,
-    build_boot_image, qemu, root, run_cmd, target_dir,
+    build_boot_image, probe_kernel, qemu, root, run_cmd, target_dir,
 };
 
 /// The line of the Virtio console's driver at its start: device 5 of bus
@@ -200,7 +200,7 @@ pub fn command_cpus(kernel: &Path, boot: &Path, cpus: usize) -> Result<Command, 
 /// The kernel image and the boot image of VZ, and a line of the report
 /// with the kernel's size: the build that ships (spec 3.4).
 pub(crate) fn images() -> Result<(crate::Artifacts, std::path::PathBuf), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&VZ_PROGRAMS)?;
     let boot = build_boot_image("boot-vz.img", &VZ_PROGRAMS, BOOT_PROFILE)?;
     let bytes = std::fs::metadata(&kernel.image)
         .map_err(|e| format!("{}: {e}", kernel.image.display()))?
@@ -299,7 +299,7 @@ pub fn smp_asid() -> Result<(), String> {
 /// function stopped (DRIVER_LINE once more), the shell connects again,
 /// and `echo` shows input still comes through the interrupt.
 pub fn console_restart() -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&VZ_WATCH_PROGRAMS)?;
     let boot = build_boot_image("boot-vz-watch.img", &VZ_WATCH_PROGRAMS, BOOT_PROFILE)?;
     let mut run = qemu::Run::start(command(&kernel.image, &boot)?, qemu::Input::Pipe)?;
     let result = (|| {
@@ -342,7 +342,7 @@ pub fn console_restart() -> Result<(), String> {
 /// (Write::only_if), clears the command word and starts the driver again,
 /// which comes up, and the shell connects and answers `echo`.
 pub fn console_early_exit() -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&VZ_EARLY_PROGRAMS)?;
     let boot = build_boot_image("boot-vz-early.img", &VZ_EARLY_PROGRAMS, BOOT_PROFILE)?;
     let mut run = qemu::Run::start(command(&kernel.image, &boot)?, qemu::Input::Pipe)?;
     let result = (|| {
@@ -375,7 +375,7 @@ const EARLY_END: &str = "init: uart ended: exit code 8; restarts in 100 ms";
 /// service (2026-01-01) nor the host's time passes for it.
 pub fn clock() -> Result<(), String> {
     crate::relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&POSIX_TTY_VZ_PROGRAMS)?;
     let boot = build_boot_image(
         "boot-posix-tty-vz.img",
         &POSIX_TTY_VZ_PROGRAMS,

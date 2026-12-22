@@ -195,7 +195,7 @@ pub(crate) fn report_numbers(line: &str) -> Option<(u64, u64)> {
 /// from ash on a machine with no screen.
 pub fn doom_headless(machine: &'static qemu::Machine) -> Result<(), String> {
     build_games()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs())?;
     let image = build_boot_image(IMAGE, programs(), BOOT_PROFILE)?;
     image_has_doom_terms(&image, IMAGE)?;
     packages::check()?;
@@ -608,7 +608,7 @@ fn drive(run: &mut qemu::Run, scratch: &Scratch) -> Result<Seen, String> {
 /// prompts again.
 pub fn doom_probe(machine: &'static qemu::Machine) -> Result<(), String> {
     build_games()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs())?;
     let image = build_boot_image(IMAGE, programs(), BOOT_PROFILE)?;
     image_has_doom_terms(&image, IMAGE)?;
     packages::check()?;
@@ -687,7 +687,7 @@ pub fn doom_window(args: &[String]) -> Result<(), String> {
         })?;
     }
     build_games()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs())?;
     let image = build_boot_image(IMAGE, programs(), BOOT_PROFILE)?;
     image_has_doom_terms(&image, IMAGE)?;
     packages::check()?;
@@ -746,7 +746,7 @@ fn frames_per_second(tics: u64, real: u64) -> f64 {
 /// probe; they are held to 0.9 of term B.
 pub fn doom_measure(machine: &'static qemu::Machine) -> Result<(), String> {
     build_games()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(steps_programs())?;
     let image = build_boot_image(STEPS_IMAGE, steps_programs(), BOOT_PROFILE)?;
     let scratch = Scratch::new()?;
     let cmd = probe_command(machine, &kernel.image, &image, &scratch);
@@ -827,9 +827,9 @@ fn drive_slowly(run: &mut qemu::Run, scratch: &Scratch) -> Result<(), String> {
 
 /// The run under -icount that counts the steps of the two services.
 fn steps(machine: &'static qemu::Machine) -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
     let programs = steps_programs();
     let image = build_boot_image(STEPS_IMAGE, programs, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
     let scratch = Scratch::new()?;
     let mut cmd = probe_command(machine, &kernel.image, &image, &scratch);
     cmd.args(qemu::ICOUNT);

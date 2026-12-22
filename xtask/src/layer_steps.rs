@@ -23,8 +23,7 @@
 //! of the copy in the loop's own step, the same gate.
 
 use crate::{
-    BOOT_PROFILE, ImageProgram, Variant, build, layer_names, qemu, run_until,
-    write_boot_image_files,
+    BOOT_PROFILE, ImageProgram, layer_names, probe_kernel, qemu, run_until, write_boot_image_files,
 };
 
 const PREFIX: &str = "layer-names: ";
@@ -333,7 +332,7 @@ fn boot_with(
     seal: bool,
 ) -> Result<(qemu::Outcome, u64), String> {
     crate::relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&programs(features))?;
     // The jobs of `ci` run as threads of one process, and the breaks differ in the programs of the
     // same image name: the image is written and copied under a lock, and each run boots and keeps
     // files of its own (the number of the run and the process).

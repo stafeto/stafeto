@@ -91,22 +91,39 @@ pub const LIBRARY_PATH: &[u8] = b"/lib/libc.so";
 /// NUL); the loader itself plays it.
 pub const INTERP: &[u8] = b"/lib/ld.so";
 /// The program's main stack: right under abi::INIT_STACK_TOP, with the
-/// guard page below it unmapped.
-pub const STACK_SIZE: u64 = 64 * 1024;
+/// guard page below it unmapped. A file that asks for no size gets
+/// STACK_SIZE, 1 MiB.
+pub const STACK_SIZE: u64 = 1024 * 1024;
+/// The least a program's main stack holds, and the top part of it that has
+/// its frames at the start (STACK_HOT); the pages below take theirs at the
+/// first touch.
+pub const STACK_MIN: u64 = 64 * 1024;
+pub const STACK_HOT: u64 = STACK_MIN;
 /// The most a program may ask for its main stack (`PT_GNU_STACK`).
 pub const STACK_MAX: u64 = 8 * 1024 * 1024;
 
 /// The size of the main stack of a program whose file asks for `asked`
-/// bytes (0 for none): STACK_SIZE or more, whole pages, at most STACK_MAX.
+/// bytes (0 for none): STACK_SIZE for none, else `asked` in whole pages,
+/// at least STACK_MIN and at most STACK_MAX.
 pub const fn stack_size(asked: u64) -> u64 {
+    if asked == 0 {
+        return STACK_SIZE;
+    }
     let asked = asked.next_multiple_of(4096);
-    if asked < STACK_SIZE {
-        STACK_SIZE
+    if asked < STACK_MIN {
+        STACK_MIN
     } else if asked > STACK_MAX {
         STACK_MAX
     } else {
         asked
     }
+}
+
+/// The bytes of a main stack of `size` bytes that have their frames at the
+/// start: the top STACK_HOT, or all of a smaller stack. A stack bigger than
+/// this is a lazy object.
+pub const fn stack_hot(size: u64) -> u64 {
+    if size < STACK_HOT { size } else { STACK_HOT }
 }
 /// The start area (`Start`), which the loader makes and fills.
 pub const START_AREA: u64 = 0xF000_0000;
@@ -1037,7 +1054,7 @@ pub struct Start {
 }
 
 pub const START_MAGIC: [u8; 8] = *b"STAFSTRT";
-pub const START_VERSION: u32 = 11;
+pub const START_VERSION: u32 = 12;
 pub const SECURE: u32 = 1;
 /// The program is dynamic: the loader filled the auxiliary vector (`auxv`)
 /// and the libc.so is in the space, so the start takes the vector as it is
@@ -1078,28 +1095,43 @@ pub struct MapEntry {
     pub pages: u32,
     pub access: abi::Access,
     pub handle: u64,
+    /// The object is lazy (abi::MEM_LAZY): its pages take their frames at
+    /// the first touch, and the layer's map treats it as it treats a
+    /// thread's stack. Only a part mapped ReadWrite is lazy.
+    pub lazy: bool,
 }
+
+/// The bit of the access word of an entry that marks a lazy object.
+pub const MAP_LAZY: u32 = 1 << 8;
 
 impl MapEntry {
     pub fn to_bytes(self) -> [u8; MAP_ENTRY] {
         let mut out = [0; MAP_ENTRY];
         out[..8].copy_from_slice(&self.address.to_le_bytes());
         out[8..12].copy_from_slice(&self.pages.to_le_bytes());
-        out[12..16].copy_from_slice(&(self.access.raw() as u32).to_le_bytes());
+        let lazy = if self.lazy { MAP_LAZY } else { 0 };
+        out[12..16].copy_from_slice(&(self.access.raw() as u32 | lazy).to_le_bytes());
         out[16..].copy_from_slice(&self.handle.to_le_bytes());
         out
     }
 
-    /// The entry of `bytes`; None for no pages or an access that is none.
+    /// The entry of `bytes`; None for no pages, an access that is none or a
+    /// lazy object that is not ReadWrite.
     pub fn read(bytes: &[u8; MAP_ENTRY]) -> Option<MapEntry> {
         let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
         let long = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
-        let access = abi::Access::from_raw(word(12).into())?;
+        let flags = word(12);
+        let access = abi::Access::from_raw((flags & !MAP_LAZY).into())?;
+        let lazy = flags & MAP_LAZY != 0;
+        if lazy && access != abi::Access::ReadWrite {
+            return None;
+        }
         (word(8) > 0).then_some(MapEntry {
             address: long(0),
             pages: word(8),
             access,
             handle: long(16),
+            lazy,
         })
     }
 }
@@ -1944,15 +1976,23 @@ mod tests {
         assert!(copy_block(|i| good[i], len, &mut [0; 8]).is_err());
     }
 
-    /// The main stack is 64 KiB unless the file asks for more, in whole
+    /// The main stack is 1 MiB unless the file asks for a size, in whole
     /// pages, and 8 MiB at most.
     #[test]
     fn the_main_stack_follows_the_file_within_limits() {
-        assert_eq!(stack_size(0), STACK_SIZE);
-        assert_eq!(stack_size(8192), STACK_SIZE);
+        assert_eq!(stack_size(0), 1 << 20, "none asked");
+        assert_eq!(stack_size(8192), STACK_MIN);
+        assert_eq!(
+            stack_size(256 << 10),
+            256 << 10,
+            "an explicit size wins, smaller too"
+        );
         assert_eq!(stack_size(1 << 20), 1 << 20);
         assert_eq!(stack_size((1 << 20) + 1), (1 << 20) + 4096);
         assert_eq!(stack_size(1 << 40), STACK_MAX);
+        assert_eq!(stack_hot(STACK_SIZE), 64 << 10);
+        assert_eq!(stack_hot(STACK_MIN), STACK_MIN);
+        assert_eq!(stack_hot(2 * 4096), 2 * 4096);
     }
 
     /// The room of a program's segments leaves out the loader's region, the
@@ -1966,6 +2006,7 @@ mod tests {
             0x1000_0000, // the heap
             START_AREA,
             abi::INIT_STACK_TOP - STACK_SIZE,
+            abi::INIT_STACK_TOP - STACK_MAX,
             LOADER_BASE,
         ];
         for address in fixed {
@@ -2432,6 +2473,7 @@ mod tests {
             pages: i + 1,
             access,
             handle: 40 + i as u64,
+            lazy: i == 7,
         };
         let list = [
             entry(0, Access::ReadExec),
@@ -2471,6 +2513,19 @@ mod tests {
         let mut bytes = list[0].to_bytes();
         bytes[12..16].copy_from_slice(&7u32.to_le_bytes());
         assert_eq!(MapEntry::read(&bytes), None, "W and X together");
+        assert!(
+            list[7].lazy && !list[6].lazy,
+            "the flag rides with its entry"
+        );
+        let mut bytes = list[6].to_bytes();
+        bytes[12..16].copy_from_slice(&(Access::Read.raw() as u32 | MAP_LAZY).to_le_bytes());
+        assert_eq!(MapEntry::read(&bytes), None, "a lazy part is ReadWrite");
+        let mut bytes = list[7].to_bytes();
+        bytes[12..16].copy_from_slice(&(Access::ReadWrite.raw() as u32).to_le_bytes());
+        assert!(
+            !MapEntry::read(&bytes).unwrap().lazy,
+            "no bit, no lazy part"
+        );
     }
 
     fn region(address: u64, pages: u32, access: abi::Access) -> Region {
@@ -2497,7 +2552,7 @@ mod tests {
             region(0x1001_0000, 32, ReadWrite),
             region(0x1003_0000, 16, ReadWrite),
             region(START_AREA, 1, ReadWrite),
-            region(abi::INIT_STACK_TOP - STACK_SIZE, 16, ReadWrite),
+            region(abi::INIT_STACK_TOP - STACK_MIN, 16, ReadWrite),
         ]
     }
 
@@ -2570,7 +2625,7 @@ mod tests {
         assert_eq!(Slot::GIVEN[Slot::GIVEN.len() - 1], Slot::Layer);
         assert_eq!((Slot::Layer as usize) + 1, SLOTS);
         assert_eq!(SLOTS, 16);
-        assert_eq!((VERSION, START_VERSION), (10, 11));
+        assert_eq!((VERSION, START_VERSION), (10, 12));
         for (n, ok) in [(15, true), (16, false)] {
             let mut w = Writer::new();
             w.u32(n).unwrap();
@@ -2700,7 +2755,7 @@ mod tests {
     /// libc.so, the stack and the area; the dynamic flag is its own bit.
     #[test]
     fn the_start_constants_of_a_dynamic_program() {
-        assert_eq!((START_VERSION, MAP_ENTRIES, AUXV_PAIRS), (11, 8, 10));
+        assert_eq!((START_VERSION, MAP_ENTRIES, AUXV_PAIRS), (12, 8, 10));
         assert_eq!(SECURE & DYNAMIC, 0);
         assert_eq!(DYNAMIC, 2);
         let mut out = vec![0; BLOCK_MAX];
@@ -2888,7 +2943,7 @@ mod tests {
             (
                 "sp at the bottom of the stack",
                 Fork {
-                    sp: abi::INIT_STACK_TOP - STACK_SIZE,
+                    sp: abi::INIT_STACK_TOP - STACK_MIN,
                     ..fork(held.len())
                 },
             ),

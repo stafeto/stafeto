@@ -21,6 +21,9 @@ holder of the old protocol waits for it. `NO-GUESTS` in the slot directory stops
 
 A wait prints who holds what every minute. A hold past `--limit` minutes (default 30) prints a
 warning every limit; nothing is killed.
+
+GUEST-WAIT tickets order requests on this machine. Functional requests can run together
+up to the oldest exclusive ticket. Older tools still use the gate and slots directly.
 """
 
 import argparse
@@ -138,9 +141,44 @@ def say(text):
     print(f"guest-slot: {text}", file=sys.stderr, flush=True)
 
 
+def turn(root, ticket, exclusive):
+    """An exclusive request is a barrier for requests on both sides of it."""
+    waiting = False
+    for name in os.listdir(root):
+        if not name.startswith("GUEST-WAIT-") or name == ticket:
+            continue
+        try:
+            _, mode, pid = name.rsplit("-", 2)
+            pid = int(pid)
+        except ValueError:
+            continue
+        if pid <= 0 or mode not in ("F", "X"):
+            continue
+        if not alive(pid):
+            try:
+                os.unlink(os.path.join(root, name))
+            except FileNotFoundError:
+                pass
+        elif name < ticket and (exclusive or mode == "X"):
+            waiting = True
+    return not waiting
+
+
 def acquire(root, n, exclusive, owner):
-    """Returns the paths held. Waits politely; an exclusive run holds the gate while it collects."""
     os.makedirs(root, exist_ok=True)
+    mode = "X" if exclusive else "F"
+    ticket = f"GUEST-WAIT-{time.monotonic_ns():020d}-{mode}-{os.getpid()}"
+    path = os.path.join(root, ticket)
+    with open(path, "x"):
+        pass
+    try:
+        return collect(root, n, exclusive, owner, ticket)
+    finally:
+        os.unlink(path)
+
+
+def collect(root, n, exclusive, owner, ticket):
+    """Returns the paths held. Waits politely; an exclusive run holds the gate while it collects."""
     gate = os.path.join(root, "GUEST-SLOT-GATE")
     legacy = os.path.join(root, "GUEST-LOCK")
     slots = [os.path.join(root, f"GUEST-SLOT-{i}") for i in range(1, n + 1)]
@@ -154,7 +192,7 @@ def acquire(root, n, exclusive, owner):
                 drop(legacy)
             legacy_up = os.path.isdir(legacy)
             if exclusive:
-                if not have_gate:
+                if not have_gate and turn(root, ticket, exclusive):
                     have_gate = try_take(gate, owner)
                 if have_gate and not blocked:
                     if legacy not in held and not legacy_up and try_take(legacy, owner):
@@ -167,7 +205,7 @@ def acquire(root, n, exclusive, owner):
                             release(gate)
                             have_gate = False
                             return held
-            elif not blocked and not legacy_up:
+            elif not blocked and not legacy_up and turn(root, ticket, exclusive):
                 gate_up = os.path.isdir(gate) and not stale(gate)
                 if os.path.isdir(gate) and stale(gate):
                     drop(gate)

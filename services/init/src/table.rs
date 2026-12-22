@@ -641,9 +641,8 @@ pub const POSIX_SHARES: Shares = Shares {
 /// 8 192 less these.
 pub const INIT_KEEP_THREADS: u32 = 128;
 pub const INIT_KEEP_TIMERS: u32 = 1024;
-/// The system's thread numbers and timer places (abi::MAX_SYSTEM_TIMERS and
-/// the kernel's table of thread numbers), init's shares at its start.
-pub const SYSTEM_THREADS: u32 = 1024;
+/// The system's thread numbers and timer places, init's shares at its start.
+pub const SYSTEM_THREADS: u32 = abi::SYSTEM_THREADS;
 pub const SYSTEM_TIMERS: u32 = abi::MAX_SYSTEM_TIMERS;
 
 /// The CPUs of the services, the drivers and the processes of the shell
@@ -1826,7 +1825,7 @@ pub mod fstack;
 pub mod gles;
 pub mod gpu;
 pub mod input;
-#[cfg(feature = "table-budget-journal")]
+#[cfg(any(feature = "table-budget-journal", test))]
 pub mod journal;
 pub mod late;
 #[cfg(any(feature = "table-posix-lock-ring", test))]
@@ -1921,7 +1920,7 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-net-traced") as usize
     + cfg!(feature = "table-net-relay") as usize
     + cfg!(feature = "table-net-relay-traced") as usize
-    + cfg!(feature = "table-vpn") as usize
+    + (cfg!(feature = "table-vpn") && !cfg!(feature = "table-aws")) as usize
     + cfg!(feature = "table-nginx-cache") as usize
     + cfg!(feature = "table-pci-walk-vz") as usize
     + cfg!(feature = "table-pci-walk-qemu") as usize
@@ -2271,8 +2270,10 @@ pub const TABLE: &[Record] = vz::POSIX_ABI_TABLE;
 pub const TABLE: &[Record] = vz::BUSYBOX_DIALOG_TABLE;
 #[cfg(feature = "table-pi5")]
 pub const TABLE: &[Record] = pi5::TABLE;
-#[cfg(feature = "table-aws")]
+#[cfg(all(feature = "table-aws", not(feature = "table-aws-vpn")))]
 pub const TABLE: &[Record] = aws::TABLE;
+#[cfg(feature = "table-aws-vpn")]
+pub const TABLE: &[Record] = aws::VPN_TABLE;
 #[cfg(feature = "table-aws-qemu")]
 pub const TABLE: &[Record] = aws::QEMU_TABLE;
 #[cfg(feature = "table-shutdown")]
@@ -2358,7 +2359,7 @@ pub const TABLE: &[Record] = net::NET_TRACED_TABLE;
 pub const TABLE: &[Record] = net::NET_RELAY_TABLE;
 #[cfg(feature = "table-net-relay-traced")]
 pub const TABLE: &[Record] = net::NET_RELAY_TRACED_TABLE;
-#[cfg(feature = "table-vpn")]
+#[cfg(all(feature = "table-vpn", not(feature = "table-aws")))]
 pub const TABLE: &[Record] = net::VPN_TABLE;
 #[cfg(feature = "table-nginx-cache")]
 pub const TABLE: &[Record] = net::NGINX_CACHE_TABLE;
@@ -2639,9 +2640,11 @@ mod tests {
         table[1].timeline = Some(TimelineRole::Reader);
         assert!(matches!(check(&table), Err(TableError::MultipleReaders)));
     }
-    /// `ALL_TABLES` and the ring of locks, whose module only a test build or its feature has.
+    /// `ALL_TABLES`, the ring of locks and the probe of the journal, whose modules only a test
+    /// build or their features have.
     fn all_tables() -> Vec<&'static [Record]> {
         let mut tables = ALL_TABLES.to_vec();
+        tables.push(journal::TABLE);
         tables.push(lock_ring::TABLE);
         tables
     }

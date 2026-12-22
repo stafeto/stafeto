@@ -15,13 +15,20 @@ bench = false
 [features]
 # Deliberate breaks (`cargo xtask posix-resources breaks`).
 break-arg-max-64k = ["posix-crt/break-arg-max-64k"]
+break-stack-hot = ["posix-crt/break-stack-hot"]
+break-data-all-lazy = ["posix-crt/break-data-all-lazy"]
+break-mlock-no-commit = ["posix-crt/break-mlock-no-commit"]
+break-start-ignores-commit = ["probe-start-commit-fails", "posix-crt/break-start-ignores-commit"]
+probe-start-commit-fails = ["posix-crt/probe-start-commit-fails"]
 break-long-walk = ["posix-crt/break-long-walk"]
 break-long-real = ["posix-crt/break-long-real"]
 break-long-dotdot = ["posix-crt/break-long-dotdot"]
 break-setgroups-16 = ["posix-crt/break-setgroups-16"]
 
 [dependencies]
+posix-abi = { path = "../../lib/posix-abi" }
 posix-crt = { path = "../../lib/posix-crt" }
+rt = { path = "../../lib/rt" }
 
 [build-dependencies]
 pipe = { path = "../../services/pipe" }

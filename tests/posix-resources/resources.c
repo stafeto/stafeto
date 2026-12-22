@@ -11,15 +11,18 @@
 #include <pthread.h>
 #include <pwd.h>
 #include <signal.h>
+#include <sched.h>
 #include <setjmp.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <time.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -1039,9 +1042,11 @@ static void limits_of_musl(void) {
     check("32 groups: set, 33 is EINVAL, fork, spawn, exec and the RAM file system's access check", held == 0);
     if (failures == before) puts("posix-resources: ARG_MAX 131072 and NGROUPS_MAX 32 ok");
 }
+#include "main-stack.c"
 #include "boundaries.h"
 
 int main(int argc, char **argv) {
+    if (argc == 2 && strncmp(argv[1], "main-stack-", 11) == 0) return stack_role(argv[1]);
     if (argc == 2 && strcmp(argv[1], "access-real") == 0) {
         if (geteuid() != 0 || getuid() != 1000) return 60;
         const char *short_walk = "/tmp/lp-closed/../lp-open/f";
@@ -1111,5 +1116,6 @@ int main(int argc, char **argv) {
     limits_of_musl();
     long_paths();
     long_paths_more();
+    main_stack();
     return failures ? 1 : 0;
 }

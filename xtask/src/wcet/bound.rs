@@ -3103,8 +3103,12 @@ mod tests {
             declared("kernel/src/timer.rs", "FIRE_PORTION"),
             "kcore::timer::FIRE_PORTION - cfg!(feature = \"stamps\") as usize"
         );
+        let mut missing = Vec::new();
         for row in &ann.loops {
             let facts = ann.reviews[&row.id].split_once(" | ").unwrap().1;
+            if let Some(why) = named_constant_is_in_the_source(row, &ann.reviews[&row.id]) {
+                missing.push(why);
+            }
             let expected = match row.basis.as_str() {
                 "reason" => {
                     assert!(!row.why.trim().is_empty());
@@ -3178,6 +3182,90 @@ mod tests {
             };
             assert_eq!(row.bound, expected, "{} {:?}", row.basis, row.id);
         }
+        assert!(missing.is_empty(), "{}", missing.join("\n"));
+    }
+
+    /// Rows whose basis names a constant that no source file of the loop's chain
+    /// (the files of its `review`: the function and what is inlined into it)
+    /// mentions, each with the reason.
+    const BASIS_NOT_IN_SOURCE: &[(&str, &str)] = &[
+        (
+            "memcpy 94d06aec5fa2293af80ccf8e1b495e95",
+            "compiler-builtins has no source in the tree; the size is the callers' (a frame at most)",
+        ),
+        (
+            "memcpy 37401ce792b891d816c897363667dd73",
+            "compiler-builtins has no source in the tree; the size is the callers' (a frame at most)",
+        ),
+        (
+            "karch::cache::sync_icache_frames a147443a8dd584e8f7820ca038fafab5",
+            "the slice of frames is as long as the portion the caller passes (EXEC_PORTION in kernel/src/process/maps.rs)",
+        ),
+        (
+            "karch::cache::sync_icache_frames 1d1265a238a161b3bfa338c3908d75eb",
+            "the slice of frames is as long as the portion the caller passes (EXEC_PORTION in kernel/src/process/maps.rs)",
+        ),
+        (
+            "karch::cache::clean_to_memory b94b718d630540072032cde2443725f5",
+            "the length is the caller's: an ITT of ITT_MAX_BYTES in kernel/src/arch/its.rs",
+        ),
+        (
+            "kernel::memory::present_bits 7496c69f99fcfaeb4233da6550757489",
+            "the run length is checked by the caller (syscall/info.rs, PRESENT_PAGES_MAX)",
+        ),
+        (
+            "<kernel::mm::aspace::AddressSpace>::unmap_present 6f21aad230bdeb5cc9c43cb6d3f0c3b9",
+            "the page count is the portion the caller passes (PORTION in kernel/src/process/maps.rs)",
+        ),
+        (
+            "<kernel::mm::aspace::AddressSpace>::unmap_present a4bd8908f880e5af6fca2e96e13d9322",
+            "the page count is the portion the caller passes (PORTION in kernel/src/process/maps.rs)",
+        ),
+        (
+            "kernel::syscall::mem::commit_portions 1f65c022710aa492c759577d44271549",
+            "map_placed is inlined; its constant is in kernel/src/process/maps.rs, which this chain lists without a line",
+        ),
+        (
+            "kernel::syscall::mem::commit_portions caac338d63a953c1f38bb763c49fce39",
+            "map_placed is inlined; its constant is in kernel/src/process/maps.rs, which this chain lists without a line",
+        ),
+    ];
+
+    /// The constant a basis names occurs in the source of the loop's function or of
+    /// a function inlined into it (the files of the row's `review`): a row whose
+    /// basis comes from the file of a caller or from a bound of the hardware has an
+    /// exception above, with its reason.
+    fn named_constant_is_in_the_source(row: &LoopBound, review: &str) -> Option<String> {
+        let names: Vec<&str> = row
+            .basis
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .filter(|w| w.len() > 1 && w.chars().all(|c| c.is_ascii_uppercase() || c == '_'))
+            .collect();
+        if names.is_empty() || row.basis.starts_with("literal: ") {
+            return None;
+        }
+        let files: Vec<&str> = review
+            .split_once(" | ")
+            .map_or(review, |(locs, _)| locs)
+            .split(' ')
+            .filter_map(|l| l.rsplit_once(':').map(|(f, _)| f))
+            .filter(|f| {
+                f.starts_with("kernel/")
+                    || f.starts_with("kcore/")
+                    || f.starts_with("karch/")
+                    || f.starts_with("lib/")
+            })
+            .collect();
+        let found = files.iter().any(|f| {
+            std::fs::read_to_string(crate::root().join(f))
+                .is_ok_and(|text| names.iter().any(|n| text.contains(n)))
+        });
+        let id = format!("{} {}", row.id.function, row.id.key());
+        let excused = BASIS_NOT_IN_SOURCE
+            .iter()
+            .any(|(i, why)| *i == id && !why.is_empty());
+        (!found && !excused)
+            .then(|| format!("the basis {:?} of {id} is in none of {files:?}", row.basis))
     }
 
     #[test]

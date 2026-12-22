@@ -20,8 +20,8 @@
 use std::time::{Duration, Instant};
 
 use crate::{
-    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, Variant, build, build_boot_image,
-    busybox_build, nano_build, net, net_curl, net_probe, qemu, relibc, symbolize,
+    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, build_boot_image, busybox_build,
+    nano_build, net, net_curl, net_probe, probe_kernel, qemu, relibc, symbolize,
 };
 
 /// The checks of `posix-net` for stages P4a-1, P4a-2, P4a-3 and P4b-1, in the order the
@@ -274,12 +274,41 @@ fn probe_only(
     probe_run(machine, steps, only)
 }
 
-pub fn event_suites(overflow: bool) -> Result<(), String> {
+fn suite_prerequisites() -> Result<(), String> {
     busybox_build()?;
     nano_build()?;
     crate::net_build()?;
     relibc()?;
-    crate::libc_so()?;
+    crate::libc_so()
+}
+
+pub fn kit_probe() -> Result<(), String> {
+    suite_prerequisites()?;
+    crate::run_cmd(
+        crate::build_script(crate::root().join("tools/kit-probe.py"))
+            .arg(env!("CARGO_PKG_VERSION")),
+    )?;
+    run_suite("boot-kit.img", |run| {
+        for (command, expected) in [
+            ("kit-static", "kit c ok"),
+            ("kit-dynamic", "kit c ok"),
+            ("kit-echo -e 'kit\\x20echo'", "kit echo"),
+            ("kit-fmt", "A | B"),
+            ("kit-std", "kit std ok"),
+        ] {
+            let (code, lines) =
+                crate::net_tls::coded(run, command, "kitcheck", Duration::from_secs(20))?;
+            println!("{command}: {code} {lines:?}");
+            if code != 0 || !lines.iter().any(|line| line.trim() == expected) {
+                return Err(format!("{command}: expected {expected:?} and exit 0"));
+            }
+        }
+        Ok(())
+    })
+}
+
+pub fn event_suites(overflow: bool) -> Result<(), String> {
+    suite_prerequisites()?;
     let mut builder = std::process::Command::new("python3");
     builder.arg(crate::root().join("tools/event-suites.py"));
     let name = if overflow {
@@ -289,7 +318,14 @@ pub fn event_suites(overflow: bool) -> Result<(), String> {
         "boot-event-suites.img"
     };
     crate::run_cmd(&mut builder)?;
-    let kernel = build(Variant::Normal)?;
+    run_suite(name, |run| run_events(run, overflow))
+}
+
+fn run_suite(
+    name: &'static str,
+    check: impl FnOnce(&mut qemu::Run) -> Result<(), String>,
+) -> Result<(), String> {
+    let kernel = probe_kernel(net::programs())?;
     let image = build_boot_image(name, net::programs(), BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS).args(qemu::net(&[]));
@@ -299,76 +335,80 @@ pub fn event_suites(overflow: bool) -> Result<(), String> {
         run.expect("# ", DIALOG_STEP)?;
         run.send("S=ok")?;
         run.expect("# ", DIALOG_STEP)?;
-        let cases = include_str!("../../tools/libuv-pass.txt");
-        let mut failed = vec![];
-        if overflow {
-            for role in ["main", "worker"] {
-                let (code, lines) = crate::net_tls::coded(
-                    &mut run,
-                    &format!("rust-overflow {role} 2>&1"),
-                    &format!("overflow{role}"),
-                    std::time::Duration::from_secs(15),
-                )?;
-                println!("rust-overflow {role} {code} {lines:?}");
-                // Rust's install_main_guard_linux_musl returns None. Only the
-                // worker has a known guard range for std's overflow report.
-                let diagnostic = lines
-                    .iter()
-                    .any(|line| line.contains("has overflowed its stack"));
-                let passed = if role == "main" {
-                    code == 139
-                        && !diagnostic
-                        && !lines.iter().any(|line| line.contains("stack overflow"))
-                } else {
-                    code == 134 && diagnostic
-                };
-                if !passed {
-                    failed.push(role);
-                }
-            }
-            return if failed.is_empty() {
-                Ok(())
-            } else {
-                Err(format!("unexpected std overflow result: {failed:?}"))
-            };
-        }
-        let mio = include_str!("../../tools/mio-pass.txt");
-        if cases.trim().is_empty() || mio.trim().is_empty() {
-            return Err("empty event suite".into());
-        }
-        for (index, name) in cases.lines().chain(mio.lines()).enumerate() {
-            if name.is_empty()
-                || !name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':'))
-            {
-                return Err(format!("invalid event case: {name:?}"));
-            }
-            let command = if name.contains("::") {
-                format!("mio-tests {name}")
-            } else {
-                format!("uv-tests {name}")
-            };
-            let (code, lines) = crate::net_tls::coded(
-                &mut run,
-                &format!("{command} 2>&1"),
-                &format!("ev{index}"),
-                std::time::Duration::from_secs(15),
-            )?;
-            println!("events {name} {code} {lines:?}");
-            if code != 0 || name.contains("::") && !lines.iter().any(|l| l.trim() == "mio passed") {
-                failed.push(name);
-            }
-        }
-        if failed.is_empty() {
-            Ok(())
-        } else {
-            Err(format!("Failed: {failed:?}"))
-        }
+        check(&mut run)
     })();
     let output = run.stop();
     symbolize::backtrace(&output.lines, &kernel.elf);
     verdict
+}
+
+fn run_events(run: &mut qemu::Run, overflow: bool) -> Result<(), String> {
+    let cases = include_str!("../../tools/libuv-pass.txt");
+    let mut failed = vec![];
+    if overflow {
+        for role in ["main", "worker"] {
+            let (code, lines) = crate::net_tls::coded(
+                run,
+                &format!("rust-overflow {role} 2>&1"),
+                &format!("overflow{role}"),
+                std::time::Duration::from_secs(15),
+            )?;
+            println!("rust-overflow {role} {code} {lines:?}");
+            // Rust's install_main_guard_linux_musl returns None. Only the
+            // worker has a known guard range for std's overflow report.
+            let diagnostic = lines
+                .iter()
+                .any(|line| line.contains("has overflowed its stack"));
+            let passed = if role == "main" {
+                code == 139
+                    && !diagnostic
+                    && !lines.iter().any(|line| line.contains("stack overflow"))
+            } else {
+                code == 134 && diagnostic
+            };
+            if !passed {
+                failed.push(role);
+            }
+        }
+        return if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(format!("unexpected std overflow result: {failed:?}"))
+        };
+    }
+    let mio = include_str!("../../tools/mio-pass.txt");
+    if cases.trim().is_empty() || mio.trim().is_empty() {
+        return Err("empty event suite".into());
+    }
+    for (index, name) in cases.lines().chain(mio.lines()).enumerate() {
+        if name.is_empty()
+            || !name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b':'))
+        {
+            return Err(format!("invalid event case: {name:?}"));
+        }
+        let command = if name.contains("::") {
+            format!("mio-tests {name}")
+        } else {
+            format!("uv-tests {name}")
+        };
+        let (code, lines) = crate::net_tls::coded(
+            run,
+            &format!("{command} 2>&1"),
+            &format!("ev{index}"),
+            std::time::Duration::from_secs(15),
+        )?;
+        println!("events {name} {code} {lines:?}");
+        if code != 0 || name.contains("::") && !lines.iter().any(|l| l.trim() == "mio passed") {
+            failed.push(name);
+        }
+    }
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("Failed: {failed:?}"))
+    }
 }
 
 fn probe_run(
@@ -383,13 +423,13 @@ fn probe_run(
     nano_build()?;
     crate::net_build()?;
     relibc()?;
-    let kernel = build(Variant::Normal)?;
     let (name, programs) = if steps {
         (STEPS_IMAGE, steps_programs())
     } else {
         (net::IMAGE, net::programs())
     };
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
     cmd.args(qemu::net(&[]));

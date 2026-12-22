@@ -269,6 +269,10 @@ pub const START_CHANNEL: Handle = Handle::new(0, 1);
 /// (`process_create` x6, spec 7.5), after this bound and before the table.
 pub const MAX_THREADS: u32 = 128;
 
+/// Thread numbers in the kernel table for the whole system (spec 8).
+/// `MAX_THREADS` limits the live threads of one process.
+pub const SYSTEM_THREADS: u32 = 1024;
+
 /// Timers one process pays for, at most (spec 10): `timer_create` past it
 /// fails with LIMIT_REACHED. Each also comes off the share of timers of the
 /// payer's share payer (`process_create` x7, spec 7.5), after this bound.

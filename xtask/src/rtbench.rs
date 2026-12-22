@@ -191,6 +191,7 @@ fn priority_lines(machine: &str, row: &ResultRow) {
 /// `cargo xtask layer-load`), whose worker and hasher stand on CPU 1.
 fn priority() -> Result<(), String> {
     let image = build_boot_image("rtbench.img", &RTBENCH_PROGRAMS, BOOT_PROFILE)?;
+    // The plain kernel, whatever the list: the times are those of the kernel that ships.
     let normal = build(Variant::Normal)?;
     let mttcg = qemu::Machine {
         name: "TCG two CPUs",
@@ -228,6 +229,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         _ => return Err("usage: cargo xtask rtbench [--repeats N | priority]".into()),
     };
     let image = build_boot_image("rtbench.img", &RTBENCH_PROGRAMS, BOOT_PROFILE)?;
+    // The plain kernel for the image `RTBENCH_PROGRAMS` on QEMU TCG and HVF alike: a timing run
+    // measures the kernel that ships.
     let normal = build(Variant::Normal)?;
     let mut machines = vec![("QEMU TCG", &qemu::VIRT_V3)];
     let native = hvf_host().is_ok();

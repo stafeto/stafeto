@@ -587,8 +587,7 @@ pub const WAKE_HIGH: u8 = super::MAX_CEILING;
 /// with the layer service, the record of the capture replacing the power service's.
 #[cfg(any(feature = "pc-capture", feature = "wake-latency"))]
 const TABLE_PROFILE: &[Record] = &{
-    const N: usize = 16;
-    assert!(TABLE_LAYERED.len() == N);
+    const N: usize = TABLE_LAYERED.len();
     let mut out = [TABLE_LAYERED[0]; N];
     let mut at = 0;
     let mut swapped = 0;
@@ -677,6 +676,20 @@ pub const TABLE_LAYERED: &[Record] = &[
     super::net::CWRELAY,
 ];
 
+/// The table of the VPN image on EC2 (feature `table-aws-vpn`, `cargo xtask aws image --kind vpn`):
+/// the console's driver, the RAM files that carry `/etc` of the boot image, the entropy service on
+/// the boot seed, the network service with the ENA, the tunnel service and the power button's
+/// service. The image has no disk service, no data file service and no shell, so no record holds
+/// a handle to a block device (`cargo xtask vpn-writes`, the row of the image checks).
+pub const VPN_TABLE: &[Record] = &[
+    CONSOLE,
+    super::ramfs::RAM_LEGACY,
+    ENTROPY,
+    NET,
+    super::net::WGD,
+    POWER,
+];
+
 /// The closest image on QEMU to the table above (`cargo xtask net-try`): the services of the
 /// table of EC2 with the PL011 for the console, the Virtio RNG for the entropy service, and the
 /// network service on Virtio over QEMU's user network with the switch (`netd.conf` has
@@ -757,6 +770,94 @@ mod tests {
                 .iter()
                 .filter(|w| w.name == "bar")
                 .all(|w| !w.write_combine)
+        );
+    }
+
+    /// The first record of `table` that maps a window or binds an interrupt of a device other than
+    /// the ENA, the console's 16550 and the GPIO block of the power button, or holds device memory
+    /// without being the network service.
+    fn foreign_device(table: &[Record]) -> Option<String> {
+        for r in table {
+            for w in r.windows {
+                let known = match (r.name, w.at) {
+                    ("net", At::Bar { id, .. } | At::Config { id, .. }) => id == ENA_ID,
+                    ("uart", At::Fixed) => w.base == SPCR_PORT,
+                    ("power", At::Fixed) => w.base == GPIO_BASE,
+                    _ => false,
+                };
+                if !known {
+                    return Some(format!("{} maps a window of another device", r.name));
+                }
+            }
+            for b in r.bindings {
+                let known = match r.name {
+                    "net" => b.of.is_some_and(|(id, _)| id == ENA_ID),
+                    "power" => b.line == GPIO_LINE && b.of.is_none(),
+                    _ => false,
+                };
+                if !known {
+                    return Some(format!("{} binds an interrupt of another device", r.name));
+                }
+            }
+            if r.name != "net" && !r.dma.is_empty() {
+                return Some(format!("{} holds device memory", r.name));
+            }
+        }
+        None
+    }
+
+    /// Any other device fails: the data volume's NVMe function and a record of the table with a
+    /// window of a device the image has not listed.
+    #[test]
+    fn a_record_with_another_device_is_found() {
+        let mut with_disk = VPN_TABLE.to_vec();
+        with_disk.push(DATADISK);
+        assert!(foreign_device(&with_disk).is_some_and(|e| e.contains("datadisk")));
+        let mut other = VPN_TABLE.to_vec();
+        other[1].windows = POWER.windows;
+        assert!(foreign_device(&other).is_some_and(|e| e.contains("ramfs")));
+        let mut dma = VPN_TABLE.to_vec();
+        dma[4].dma = NET.dma;
+        assert!(foreign_device(&dma).is_some_and(|e| e.contains("wgd")));
+    }
+
+    /// The VPN image has the services of the tunnel and the power button and no record that serves
+    /// or holds a disk: no `datadisk`, no `blk`, no file service of a data volume, no layer service,
+    /// no package service. It passes the check of the tables and `power` stops first.
+    #[test]
+    fn the_vpn_table_has_the_tunnel_and_no_disk() {
+        let names: Vec<&str> = VPN_TABLE.iter().map(|r| r.name).collect();
+        assert_eq!(names, ["uart", "ramfs", "entropy", "net", "wgd", "power"]);
+        for r in VPN_TABLE {
+            assert!(
+                !matches!(
+                    r.program,
+                    "nvme-blk"
+                        | "virtio-blk"
+                        | "mem-blk"
+                        | "datafsd"
+                        | "layerd"
+                        | "pkgd"
+                        | "datakey"
+                ),
+                "{} runs a program that serves or uses a disk",
+                r.name
+            );
+            assert!(
+                r.connects
+                    .iter()
+                    .all(|c| !matches!(*c, "blk" | "datadisk" | "datafs" | "layerd" | "pkgd")),
+                "{} connects to a disk",
+                r.name
+            );
+        }
+        assert_eq!(foreign_device(VPN_TABLE), None);
+        assert!(crate::table::check(VPN_TABLE).is_ok());
+        let alive = (1u32 << VPN_TABLE.len()) - 1;
+        let first = crate::shutdown::wave(VPN_TABLE, alive);
+        assert_ne!(
+            first & (1 << VPN_TABLE.iter().position(|r| r.name == "power").unwrap()),
+            0
         );
     }
 

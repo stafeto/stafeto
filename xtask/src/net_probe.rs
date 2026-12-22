@@ -34,7 +34,7 @@ use std::time::{Duration, Instant};
 
 use crate::qemu::{Input, Run, marker_in};
 use crate::{
-    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, TERM_B, Variant, build, build_boot_image, qemu,
+    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, TERM_B, build_boot_image, probe_kernel, qemu,
     run_until,
 };
 
@@ -215,7 +215,6 @@ fn wgd_run(
         programs[4].3 = &["break-join-answers-early"];
         programs
     };
-    let kernel = build(Variant::Normal)?;
     let (name, programs) = match (restart, broken) {
         (_, Some(Break::Snapshot)) => ("boot-wgd-writable.img", &WRITABLE),
         (_, Some(Break::Methods)) => ("boot-wgd-open.img", &OPEN),
@@ -228,6 +227,7 @@ fn wgd_run(
         (false, None) => ("boot-wgd-probe.img", &VPN),
     };
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
     let mut command = std::process::Command::new("python3");
     command
         .arg(crate::root().join("tools/wgd-probe.py"))
@@ -279,7 +279,7 @@ pub fn wgd_flood(args: &[String]) -> Result<(), String> {
         "--example",
         "flood",
     ]))?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&FLOOD)?;
     let image = build_boot_image("boot-wgd-flood.img", &FLOOD, BOOT_PROFILE)?;
     let log = crate::target_dir().join("wgd-flood.console");
     crate::run_cmd(
@@ -1194,7 +1194,7 @@ fn run(
     roles: Roles,
     two: bool,
 ) -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs)?;
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -1281,7 +1281,7 @@ fn steps_lines_with(
     strict: bool,
     two: bool,
 ) -> Result<Vec<String>, String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs)?;
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -1490,7 +1490,7 @@ fn wire_echo_lines(
     strict: bool,
 ) -> Result<Vec<String>, String> {
     use std::net::UdpSocket;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs)?;
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
     let socket = UdpSocket::bind("127.0.0.1:0").map_err(|e| format!("udp socket: {e}"))?;
     // The forwarded port must differ from the socket the host reads on.
@@ -2372,7 +2372,7 @@ fn rates(machine: &qemu::Machine) -> Result<(), String> {
         ("netd", "netd", NETD_STACK_SIZE, &["probe"]),
         ("net-probe", "net-probe", PROBE_STACK_SIZE, &[]),
     ];
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&ECHO)?;
     let image = build_boot_image("boot-net-echo.img", &ECHO, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);

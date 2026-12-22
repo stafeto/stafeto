@@ -47,8 +47,8 @@
 
 use crate::net_try::IMAGE;
 use crate::{
-    BOOT_PROFILE, ImageProgram, Variant, build, busybox_build, efi, keys, nano_build, probe_ca,
-    qemu, relibc,
+    BOOT_PROFILE, ImageProgram, busybox_build, efi, keys, nano_build, probe_ca, probe_kernel, qemu,
+    relibc,
 };
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -508,7 +508,7 @@ fn boot(fault: Option<(&'static str, &'static str)>) -> Result<(Vec<String>, u64
     busybox_build()?;
     nano_build()?;
     crate::net_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&programs(fault))?;
     probe_ca::ensure(false)?;
     keys::dev_keys(&crate::root())?;
     let roots = crate::pkg_probe::roots_path();

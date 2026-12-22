@@ -44,8 +44,8 @@ use crate::fast_nginx::{self, Kind, TINY};
 use crate::nginx_probe::{Connection, same};
 use crate::qemu::{self, Forward, Proto};
 use crate::{
-    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, Variant, build, build_boot_image,
-    busybox_build, nano_build, net_probe, relibc,
+    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, build_boot_image, busybox_build,
+    nano_build, net_probe, probe_kernel, relibc,
 };
 
 const CONF4: &str = "/etc/nginx/nginx-fast-4.conf";
@@ -397,7 +397,6 @@ pub fn probe(scenario: Scenario) -> Result<(), String> {
     nano_build()?;
     crate::net_build()?;
     crate::probe_ca::ensure(false)?;
-    let kernel = build(Variant::Normal)?;
     let kind = kind_of(scenario);
     let (name, programs) = (
         match kind {
@@ -408,6 +407,7 @@ pub fn probe(scenario: Scenario) -> Result<(), String> {
         fast_nginx::programs(kind),
     );
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
     let ports = (
         crate::net_curl::free_tcp_port()?,
         crate::net_curl::free_tcp_port()?,
@@ -1346,10 +1346,8 @@ fn steps(run: &mut qemu::Run, nginx: SocketAddr, notes: &mut Vec<String>) -> Res
     // at most 128 pieces (the kernel's limit); its budget for rings and buffers is 108 and a
     // ring takes 11, so all eight fit.
     let from = run.lines().len();
-    run.send(
-        "for p in 9001 9002 9003 9004 9005 9006 9007 9008; do switch-probe hold $p & done; wait; echo sw-eight-\"end\"",
-    )?;
-    run.expect("sw-eight-end", Duration::from_secs(600))?;
+    run.send("switch-probe hold 9001 9002 9003 9004 9005 9006 9007 9008; echo sw-eight-\"end\"")?;
+    run.expect("sw-eight-end", Duration::from_secs(120))?;
     let joined = eight_attached(&run.lines()[from..])?;
     run.expect("# ", DIALOG_STEP)?;
     // A hold inside the consumer's own block is refused.
@@ -1402,10 +1400,9 @@ fn eight_attached(lines: &[String]) -> Result<usize, String> {
         .iter()
         .filter(|l| l.contains("switch-probe: joined ok"))
         .count();
-    let no_memory = lines.iter().filter(|l| l.contains("Out of memory")).count();
-    if joined + no_memory < 8 {
+    if joined != 8 {
         return Err(format!(
-            "{joined} of 8 simultaneous consumers attached and joined, {no_memory} programs lacked memory"
+            "{joined} of 8 simultaneous consumers attached and joined"
         ));
     }
     Ok(joined)
@@ -2055,17 +2052,14 @@ mod tests {
     }
 
     #[test]
-    fn the_eight_at_once_step_allows_a_miss_only_for_a_program_that_lacked_memory() {
+    fn the_eight_at_once_step_allows_no_miss() {
         let v = |lines: &[&str]| {
             eight_attached(&lines.iter().map(|l| (*l).to_owned()).collect::<Vec<_>>())
         };
         let ok = "switch-probe: joined ok";
         assert_eq!(v(&[ok; 8]), Ok(8));
-        assert_eq!(
-            v(&[&[ok; 7][..], &["ash: switch-probe: Out of memory"]].concat()),
-            Ok(7)
-        );
-        // A miss with no matching line, or a refusal of the switch, fails.
+        // A miss, for a program that lacked memory too, or a refusal of the switch, fails.
+        assert!(v(&[&[ok; 7][..], &["ash: switch-probe: Out of memory"]].concat()).is_err());
         assert!(v(&[ok; 7]).is_err());
         let refused = "switch-probe: stafeto_fast_attach(&claim) == 0 failed errno 16";
         assert!(v(&[&[ok; 7][..], &[refused]].concat()).is_err());

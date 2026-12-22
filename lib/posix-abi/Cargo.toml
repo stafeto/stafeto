@@ -19,6 +19,20 @@ break-posix-cache-exec = []
 # Deliberate break (`cargo xtask posix-resources breaks`): a spawn or exec refuses arguments and
 # environment above 64 KiB, as before ARG_MAX was 128 KiB.
 break-arg-max-64k = []
+# Deliberate break (`cargo xtask posix-resources breaks`): a main thread that goes to SCHED_FIFO or
+# SCHED_RR, or starts in one, leaves the pages of its stack without frames.
+break-stack-hot = []
+# Deliberate break (`cargo xtask posix-resources breaks`): RLIMIT_DATA subtracts the missing pages of
+# every lazy object, the main stack's too, which the limit never counted.
+break-data-all-lazy = []
+# Deliberate break (`cargo xtask posix-resources breaks`): mlock leaves the lazy pages of its range without frames.
+break-mlock-no-commit = []
+# Deliberate break (`cargo xtask posix-resources breaks`): a program that starts in SCHED_FIFO or SCHED_RR goes on when
+# the frames of its main stack cannot be taken.
+break-start-ignores-commit = ["probe-start-commit-fails"]
+# Probe (`cargo xtask posix-resources breaks`): the frames of the main stack of a program that starts in SCHED_FIFO or
+# SCHED_RR are never to be had, as with a quota that falls short.
+probe-start-commit-fails = []
 # Deliberate breaks of the long pathnames (`cargo xtask posix-resources breaks`): the funnel returns the
 # first ENAMETOOLONG; `..` is applied to the text before the links.
 break-long-walk = []

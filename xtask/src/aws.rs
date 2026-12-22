@@ -38,7 +38,10 @@ mod latency;
 mod outbound;
 #[path = "aws_release.rs"]
 mod release_image;
+#[path = "aws_vpn.rs"]
+pub(crate) mod vpn_image;
 pub(crate) use release_image::stage_disks;
+pub(crate) use vpn_image::plan_step as vpn_plan;
 
 const PROFILE: &str = "stafeto";
 const REGION: &str = "eu-central-1";
@@ -2429,6 +2432,23 @@ fn register_image(
     name: &str,
     tpm: bool,
 ) -> Result<String, String> {
+    let args = register_args(s, snap, Some(data), name, tpm);
+    s.note("intent", Kind::Image, name)?;
+    let ami = aws_s(&args)?;
+    s.note("created", Kind::Image, &ami)?;
+    Ok(ami)
+}
+
+/// The arguments of `ec2 register-image`: the disk's snapshot as the root, the data image's as
+/// /dev/sdf when there is one (the VPN image has none), the options of EC2 the images share
+/// (UEFI, ENA, IMDSv2 only) and NitroTPM when `tpm`.
+fn register_args(
+    s: &Session,
+    snap: &str,
+    data: Option<&str>,
+    name: &str,
+    tpm: bool,
+) -> Vec<String> {
     let mut args: Vec<String> = [
         "ec2",
         "register-image",
@@ -2448,23 +2468,18 @@ fn register_image(
     ]
     .map(String::from)
     .to_vec();
-    args.extend([
-        "--block-device-mappings".to_string(),
-        format!(
-            "DeviceName=/dev/sda1,Ebs={{SnapshotId={snap},VolumeType=gp3,DeleteOnTermination=true}}"
-        ),
-        // The data volume: made from the snapshot of the data image, and gone with the instance.
-        data_volume_mapping(data),
-    ]);
+    args.push("--block-device-mappings".to_string());
+    args.push(format!(
+        "DeviceName=/dev/sda1,Ebs={{SnapshotId={snap},VolumeType=gp3,DeleteOnTermination=true}}"
+    ));
+    // The data volume: made from the snapshot of the data image, and gone with the instance.
+    args.extend(data.map(data_volume_mapping));
     if tpm {
         args.extend(["--tpm-support", "v2.0"].map(String::from));
     }
     args.extend(s.tag_spec(&["image"]));
     args.extend(["--query", "ImageId"].map(String::from));
-    s.note("intent", Kind::Image, name)?;
-    let ami = aws_s(&args)?;
-    s.note("created", Kind::Image, &ami)?;
-    Ok(ami)
+    args
 }
 
 /// The disk of one flavour: the loader with `features`, the kernel and boot
@@ -2481,6 +2496,11 @@ fn make_disk(features: &[&str], variant: Variant, out: &Path) -> Result<Artifact
 }
 
 fn image(args: &[String]) -> Result<(), String> {
+    match flag(args, "--kind").as_deref() {
+        None => {}
+        Some("vpn") => return vpn_image::run(args),
+        Some(other) => return Err(format!("--kind takes vpn, got {other:?}")),
+    }
     let half = args.iter().any(|a| a == "--trace-half");
     let timeline = half || args.iter().any(|a| a == "--trace");
     if half && args.iter().any(|a| a == "--trace") {
@@ -4222,7 +4242,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .cloned()
         .collect();
     let args = &args[..];
+    // The plan of the VPN image builds the disk on this machine and calls no AWS service, so no sweep.
+    let local_plan = args.first().is_some_and(|a| a == "image") && vpn_image::is_plan(args);
     if let Some(command) = args.first().map(String::as_str)
+        && !local_plan
         && matches!(
             command,
             "pair"

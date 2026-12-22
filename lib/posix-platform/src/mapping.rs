@@ -607,8 +607,9 @@ pub extern "C" fn stafeto_map_check(addr: *const c_void, len: usize) -> c_int {
 
 /// `mlock`: the range is rounded out to whole pages and checked, and the
 /// caller must be allowed to lock that much (RLIMIT_MEMLOCK; EPERM at 0
-/// for anyone but the superuser, ENOMEM past it). The memory is resident
-/// already, so nothing else is done.
+/// for anyone but the superuser, ENOMEM past it). The pages of lazy objects
+/// (the stack of a thread, the main stack) take their frames, EAGAIN when
+/// the quota falls short; the other memory is resident already.
 #[unsafe(no_mangle)]
 pub extern "C" fn stafeto_mlock(addr: *const c_void, len: usize) -> c_int {
     const PAGE: usize = 4096;
@@ -622,7 +623,15 @@ pub extern "C" fn stafeto_mlock(addr: *const c_void, len: usize) -> c_int {
     if let Err(errno) = posix_abi::resources::lock_check((end - start) as u64) {
         return -errno;
     }
-    stafeto_map_check(start as *const c_void, end - start)
+    let checked = stafeto_map_check(start as *const c_void, end - start);
+    if checked != 0 {
+        return checked;
+    }
+    // A locked page is resident: the lazy pages of the range (stacks) take their frames.
+    match mmap::commit_range(start, end) {
+        Ok(()) => 0,
+        Err(errno) => -errno,
+    }
 }
 
 /// `munlock`: the range is rounded out to whole pages and checked.

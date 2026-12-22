@@ -91,7 +91,7 @@ pub fn nano_dialog() -> Result<(), String> {
     relibc()?;
     busybox_build()?;
     nano_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(shell_programs())?;
     let image = build_boot_image("boot-ash-dialog.img", shell_programs(), BOOT_PROFILE)?;
     notices::image_has_package_notices(&image, "boot-ash-dialog.img", "nano")?;
     let version = version()?;

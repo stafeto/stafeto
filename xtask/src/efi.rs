@@ -8,7 +8,7 @@
 //! `-kernel`.
 
 use crate::qemu::{self, Machine};
-use crate::{Artifacts, Variant, build, copy_whole, efi_disk};
+use crate::{Artifacts, Variant, build, copy_whole, efi_disk, probe_kernel};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -450,7 +450,7 @@ pub fn time_lines(lines: &[String], before: u64, after: u64) -> Result<(u64, u64
 pub fn time() -> Result<(), String> {
     crate::relibc()?;
     let fw = firmware()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&crate::POSIX_ABI_PROGRAMS)?;
     let boot_image = crate::build_boot_image(
         "boot-efi-time.img",
         &crate::POSIX_ABI_PROGRAMS,

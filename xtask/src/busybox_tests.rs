@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use crate::{BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, Variant, qemu};
+use crate::{BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, qemu};
 
 const CASES: &str = include_str!("../../tools/busybox-pass.txt");
 static SCRIPT: OnceLock<Vec<u8>> = OnceLock::new();
@@ -311,7 +311,6 @@ pub(crate) fn start_shell(
     DATA_VOLUME
         .set(!root.is_empty())
         .map_err(|_| "shell root already selected")?;
-    let kernel = crate::build(Variant::Normal)?;
     let files = image == "boot-root-tests.img";
     static PROGRAMS: OnceLock<Vec<crate::ImageProgram>> = OnceLock::new();
     let programs = PROGRAMS.get_or_init(|| {
@@ -345,6 +344,7 @@ pub(crate) fn start_shell(
         list
     });
     let image = crate::build_boot_image(image, programs, BOOT_PROFILE)?;
+    let kernel = crate::probe_kernel(programs)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
     if files {

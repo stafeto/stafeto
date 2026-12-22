@@ -1,0 +1,124 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+"""The kit builder fills in the ABI series and the program link flags."""
+
+import os
+from pathlib import Path
+import shlex
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+
+
+KIT = Path(__file__).resolve().parents[1]
+SYSROOT = KIT / "sysroot"
+LIB = SYSROOT / "lib"
+SERIES = "@SERIES@"
+LD_FLAGS = "@LD_FLAGS@"
+
+
+def expand(args, active=()):
+    for arg in args:
+        if not arg.startswith("@") or arg == "@":
+            yield arg
+            continue
+        path = Path(arg[1:]).resolve()
+        if path in active:
+            raise SystemExit(f"stafeto-cc: recursive response file: {path}")
+        try:
+            words = shlex.split(path.read_text())
+        except (OSError, ValueError) as error:
+            raise SystemExit(f"stafeto-cc: {path}: {error}") from error
+        yield from expand(words, (*active, path))
+
+
+def invoke(cmd):
+    # Keep the checked arguments below exec's size limit in both drivers.
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".rsp") as response:
+        for arg in cmd[1:]:
+            quoted = str(arg).replace("\\", "\\\\").replace('"', '\\"')
+            response.write(f'"{quoted}"\n')
+        response.flush()
+        result = subprocess.run([cmd[0], "@" + response.name])
+        if result.returncode:
+            raise SystemExit(result.returncode)
+
+
+def dynamic_link(cmd):
+    # Inspect the linked ELF so TLS brought in by archives is covered too.
+    output = Path("a.out")
+    for i, arg in enumerate(cmd):
+        if arg == "-o":
+            output = Path(cmd[i + 1])
+        elif isinstance(arg, str) and arg.startswith("-o") and len(arg) > 2:
+            output = Path(arg[2:])
+    discard = output == Path(os.devnull)
+    with tempfile.TemporaryDirectory(dir=None if discard else output.parent) as tmp:
+        elf = Path(tmp) / "program"
+        # Only redirect lld. Clang derives the .d path and make target from -o.
+        invoke([*cmd, "-Xlinker", "-o", "-Xlinker", elf])
+        with elf.open("rb") as f:
+            header = f.read(64)
+            if struct.unpack_from("<H", header, 16)[0] != 2:
+                raise SystemExit("stafeto-cc: only ET_EXEC programs are supported")
+            f.seek(struct.unpack_from("<Q", header, 32)[0])
+            size, count = struct.unpack_from("<HH", header, 54)
+            if any(struct.unpack_from("<I", f.read(size))[0] == 7 for _ in range(count)):
+                raise SystemExit("stafeto-cc: dynamic TLS is unsupported; use -static")
+        if not discard:
+            elf.replace(output)
+
+
+def main(args):
+    args = list(expand(args))
+    for requested in [(KIT / "series").read_text().strip(), os.getenv("STAFETO_SERIES", SERIES),
+                      *(a.split("=", 1)[1] for a in args if a.startswith("--stafeto-series="))]:
+        if requested != SERIES:
+            raise SystemExit(f"stafeto-cc: requested ABI series {requested}, kit supplies {SERIES}")
+    args = [a for a in args if not a.startswith("--stafeto-series=")]
+    if args == ["--print-sysroot"]:
+        print(SYSROOT)
+        return
+    rust = "--stafeto-rust" in args
+    if any("self-contained/" in arg and arg.endswith(("crt1.o", "libc.a")) for arg in args):
+        raise SystemExit("stafeto-cc: rustup musl startup detected; unset RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS")
+    options = {word for arg in args for word in (arg[4:].split(",") if arg.startswith("-Wl,") else [arg])}
+    if options.intersection({"-shared", "--shared"}):
+        raise SystemExit("stafeto-cc: shared libraries are unsupported; configure with --disable-shared")
+    if not rust and options.intersection({"-pie", "--pie", "-static-pie"}):
+        raise SystemExit("stafeto-cc: PIE is unsupported")
+    static = rust or "-static" in args
+    tail = [LIB / "libposix_crt.a", LIB / "libc.a", LIB / "libm.a"] if static else [LIB / "libc.so"]
+    linker = shutil.which("ld.lld")
+    if not linker:
+        raise SystemExit("stafeto-cc: put ld.lld on PATH")
+    if rust:
+        # rustc passes GNU linker arguments. The guest CRT owns _start and
+        # the static libc supplies the POSIX libraries requested by std.
+        args = [a for a in args if a not in ("--stafeto-rust", "-lc", "-lm", "-lpthread",
+                                             "-lrt", "-ldl", "-lutil", "-pie", "-Bdynamic")]
+        return invoke([linker, "-L", LIB, *args, "--no-pie", "-static", *LD_FLAGS, *tail])
+    cmd = ["clang", "--target=aarch64-linux-gnu", f"--sysroot={SYSROOT}", "-nostdinc",
+           "-isystem", SYSROOT / "include", "-fPIC", "-mno-outline-atomics",
+           "-mfix-cortex-a53-835769", "-fno-builtin"]
+    query = args == ["-v"] or any(a.startswith(("-print-", "--print-")) or
+                                  a in ("-dumpmachine", "-dumpversion", "-###", "--version", "--help") for a in args)
+    if not query and not any(a in args for a in ("-c", "-S", "-E", "-M", "-MM", "-fsyntax-only")):
+        cmd.extend(["-nostdlib", f"--ld-path={linker}", "-Wl,--gc-sections," + ",".join(LD_FLAGS),
+                    f"-L{LIB}"])
+        if not static:
+            cmd.extend(["-no-pie", "-Wl,-z,nocopyreloc,--dynamic-linker=/lib/ld.so", LIB / "crt1.o"])
+        if "-x" in args or any(arg.startswith("-x") for arg in args):
+            args.extend(["-x", "none"])
+        args.extend(tail)
+        if not static:
+            return dynamic_link(cmd + args)
+    invoke(cmd + args)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

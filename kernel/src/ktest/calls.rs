@@ -5697,6 +5697,92 @@ fn abandoned_protect(c: &Caller) -> Result<(), &'static str> {
     result
 }
 
+/// A mem_protect of a lazy mapping that is abandoned puts back the access the
+/// entry recorded before the call (#1109). The pages the call did not reach
+/// keep their descriptors and get the old access when they take a frame; of
+/// the pages it reached, those with a descriptor keep the new access and those
+/// without one get the old access when they take a frame later. A lazy object
+/// of LONG_PAGES pages is mapped R into its payer's process and the pages 5
+/// and 100 touched; a protect to None runs its checks and 0 or 2 portions
+/// (32 pages) and stops (`abandon_change`). The entry is whole, idle, with
+/// access R; page 5 has the descriptor of None after two portions and of R
+/// after none, page 100 keeps R, and a touch of page 6 (reached, no frame) and
+/// of page 101 (not reached) resolves with a read-only descriptor.
+pub fn an_abandoned_protect_of_a_lazy_mapping_puts_back_the_recorded_access(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    for portions in [0, 2] {
+        with_caller(|c| {
+            let (h, m) = make_lazy(c, LONG_PAGES)?;
+            let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
+            map_whole(c, own, h, LONG_PAGES, LAZY_VA, Access::Read)?;
+            check(
+                touch(c, LAZY_VA + 5 * PAGE) && touch(c, LAZY_VA + 100 * PAGE),
+                "the touch before the protect did not resolve",
+            )?;
+            {
+                obj::serving(obj::call_kind(Call::MemProtect.number()));
+                let _section = obj::lock();
+                let mut on =
+                    process::begin_protect(c.process, LAZY_VA as u64, LONG_PAGES, Access::None)
+                        .map_err(|_| "the protect did not begin")?;
+                for _ in 0..portions {
+                    check(
+                        process::step_change(&mut on, None) == Ok(false),
+                        "a portion of the protect did not leave pages for the next",
+                    )?;
+                }
+                check(
+                    process::mapping(c.process, LAZY_VA, LONG_PAGES)
+                        .is_some_and(|k| k.is_busy() && k.access() == Access::None),
+                    "a protect that began does not show its access in the entry",
+                )?;
+                // SAFETY: the call stops here and nothing uses it again.
+                unsafe { process::abandon_change(on, CAUSE) };
+            }
+            let kept = process::mapping(c.process, LAZY_VA, LONG_PAGES);
+            check(
+                kept.is_some_and(|k| !k.is_busy() && k.object == m),
+                "the lazy mapping of an abandoned mem_protect did not go idle",
+            )?;
+            check(
+                kept.is_some_and(|k| k.access() == Access::Read),
+                "an abandoned mem_protect left the new access in the entry of a lazy mapping",
+            )?;
+            let read_only = |page: usize| {
+                process::translate(c.process, LAZY_VA + page * PAGE)
+                    .is_some_and(|(pa, d)| d == page_descriptor(pa, Attrs::USER_RODATA))
+            };
+            check(
+                read_only(5) == (portions == 0),
+                "a page the protect reached has not the access of the call, or one it did not has",
+            )?;
+            check(
+                read_only(100),
+                "a mapped page the protect did not reach lost its access",
+            )?;
+            check(
+                touch(c, LAZY_VA + 6 * PAGE) && read_only(6),
+                "a reached page without a frame did not take the old access",
+            )?;
+            check(
+                touch(c, LAZY_VA + 101 * PAGE) && read_only(101),
+                "a page touched after an abandoned mem_protect took another access than the entry's",
+            )?;
+            check(
+                mapped(c.process, LAZY_VA + 100 * PAGE),
+                "an abandoned mem_protect lost a mapped page",
+            )?;
+            unmap_whole(c, own, LONG_PAGES, LAZY_VA)?;
+            c.close(own)?;
+            c.close(h)?;
+            cleanup::drain();
+            Ok(())
+        })?;
+    }
+    Ok(())
+}
+
 /// A target that ends between two portions of a mem_map ends the call
 /// (spec 7.7): its teardown takes the busy entry with the rest, and the
 /// next entry of the call fails with BAD_STATE in x0 alone, with no long

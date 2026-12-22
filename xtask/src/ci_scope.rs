@@ -30,13 +30,21 @@ const EVERYTHING: &str = "*";
 /// The groups that a change in a service reaches: the host tests, the boots of the kernel (the
 /// smoke test of every image), the guest probes and the budgets.
 const SERVICE: &[&str] = &[
-    "host", "kernel", "guests-1", "guests-2", "guests-3", "guests-4", "guests-5", "guests-6",
+    "host",
+    "kernel",
+    "guests-1",
+    "guests-2",
+    "guests-3",
+    "guests-4",
+    "guests-5",
+    "guests-6",
+    "layer-walk",
     "budgets",
 ];
 
 const DOCS: &[&str] = &["host"];
-const NET: &[&str] = &["host", "kernel", "net", "budgets", "nginx-probe"];
-const PKG: &[&str] = &["host", "kernel", "net", "pkg"];
+const NET: &[&str] = &["host", "kernel", "net-1", "net-2", "budgets", "nginx-probe"];
+const PKG: &[&str] = &["host", "kernel", "net-1", "net-2", "pkg"];
 const GRAPHICS: &[&str] = &[
     "host",
     "kernel",
@@ -50,8 +58,18 @@ const GRAPHICS: &[&str] = &[
     "doom-probe",
 ];
 const DATA: &[&str] = &[
-    "host", "kernel", "guests-1", "guests-2", "guests-3", "guests-4", "guests-5", "guests-6",
-    "net", "budgets",
+    "host",
+    "kernel",
+    "guests-1",
+    "guests-2",
+    "guests-3",
+    "guests-4",
+    "guests-5",
+    "guests-6",
+    "layer-walk",
+    "net-1",
+    "net-2",
+    "budgets",
 ];
 const TOOLING: &[&str] = &["host", "kernel"];
 const ALL: &[&str] = &[EVERYTHING];
@@ -69,13 +87,15 @@ const SAMPLE: [&str; 2] = ["layer-names-probe", "ash-dialog"];
 /// The groups in the order the matrix starts them: the longest first (a group that starts last
 /// ends last). By the times of 21 December: net, the guest groups, budgets, then the short ones.
 const START_ORDER: &[&str] = &[
-    "net",
+    "net-1",
+    "net-2",
     "guests-1",
     "guests-2",
     "guests-3",
     "guests-4",
     "guests-5",
     "guests-6",
+    "layer-walk",
     "budgets",
     "open-posix-1",
     "open-posix-2",
@@ -1121,7 +1141,7 @@ mod tests {
     #[test]
     fn the_matrix_starts_the_longest_groups_first() {
         let all = all_groups();
-        assert_eq!(all.first().map(String::as_str), Some("net"));
+        assert_eq!(all.first().map(String::as_str), Some("net-1"));
         assert_eq!(all.last().map(String::as_str), Some("host"));
         let at = |g: &str| all.iter().position(|a| a == g).unwrap();
         assert!(at("guests-1") < at("budgets") && at("budgets") < at("os-test"));
@@ -1218,7 +1238,10 @@ mod tests {
     #[test]
     fn a_single_service_runs_the_smoke_the_kernel_and_its_groups() {
         let s = short(&["services/netd/src/lib.rs"]);
-        assert_eq!(s.groups, ["net", "budgets", "kernel", "smoke", "host"]);
+        assert_eq!(
+            s.groups,
+            ["net-1", "net-2", "budgets", "kernel", "smoke", "host"]
+        );
         assert_eq!(s.extras, ["nginx-probe"]);
         let s = short(&["services/clock/src/lib.rs"]);
         assert!(
@@ -1230,10 +1253,10 @@ mod tests {
     #[test]
     fn the_sample_keeps_the_groups_of_narrower_paths() {
         let s = short(&["docs/x.md", "services/pkgd/src/lib.rs"]);
-        assert_eq!(s.groups, ["net", "kernel", "smoke", "host"]);
+        assert_eq!(s.groups, ["net-1", "net-2", "kernel", "smoke", "host"]);
         assert_eq!(s.extras, ["pkg"]);
         let s = short(&["docs/x.md", "services/pkgd/src/lib.rs", "kcore/src/x.rs"]);
-        assert_eq!(s.groups, ["net", "kernel", "smoke", "host"]);
+        assert_eq!(s.groups, ["net-1", "net-2", "kernel", "smoke", "host"]);
         assert_eq!(s.extras, ["pkg"]);
         assert_eq!(s.smoke_probes, SAMPLE);
     }
@@ -1241,7 +1264,7 @@ mod tests {
     #[test]
     fn a_probe_the_diff_touches_runs_in_the_smoke_job_unless_its_group_runs() {
         let known = vec![
-            ("net-wget".to_owned(), "net".to_owned()),
+            ("net-wget".to_owned(), "net-1".to_owned()),
             ("data-steps".to_owned(), "guests-3".to_owned()),
             ("data-posix".to_owned(), "guests-3".to_owned()),
         ];
@@ -1255,7 +1278,7 @@ mod tests {
             found,
             [
                 ("data-posix".to_owned(), "guests-3".to_owned()),
-                ("net-wget".to_owned(), "net".to_owned())
+                ("net-wget".to_owned(), "net-1".to_owned())
             ]
         );
         let s = plan(&p, Mode::Short, &known, &world());
@@ -1353,7 +1376,8 @@ mod tests {
             "open-posix-1" => 500,
             "open-posix-2" => 676,
             "open-posix-3" => 804,
-            "net" => 2215,
+            "net-1" | "net-2" => 230 + (2215 - 230) / 2,
+            "layer-walk" => 230 + super::super::ci::weight("layer-steps walk breaks"),
             "budgets" => 1823,
             "pkg" => 1245,
             "doom-probe" => 241,
@@ -1568,7 +1592,7 @@ mod tests {
         // A crate that only the network service links reaches the network groups.
         let reach = reach_of(&world, "lib/ena/src/lib.rs", &known);
         assert!(!reach.is_all(), "{}", reach.rule);
-        assert!(reach.targets.contains(&"net") || reach.targets.contains(&"guests-1"));
+        assert!(reach.targets.contains(&"net-1") || reach.targets.contains(&"guests-1"));
         // The ports are the packages of their names: the games reach the graphics groups and the
         // package job, the base reaches everything.
         let doom = reach_of(&world, "ports/doomgeneric/keys.c", &known);

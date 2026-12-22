@@ -379,6 +379,7 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
           BUILD: ${{ needs.build.result }}
           GROUPS_RESULT: ${{ needs.group.result }}
+          MATRIX_GROUPS: ${{ needs.build.outputs.groups }}
           DOOM: ${{ needs.doom-probe.result }}
           NGINX: ${{ needs.nginx-probe.result }}
           PKG: ${{ needs.pkg.result }}
@@ -387,6 +388,11 @@ jobs:
           test "$BUILD" = success
           narrowed=no
           if [ "$EVENT" = "pull_request" ] && [[ "$HEAD_REF" != merge-batch-* ]]; then narrowed=yes; fi
+          # The group dependency covers all matrix jobs. A full gate also
+          # requires the split jobs to be present in the emitted matrix.
+          if [ "$narrowed" = no ]; then
+            jq -e 'contains(["net-1", "net-2", "layer-walk"])' <<< "$MATRIX_GROUPS"
+          fi
           for result in "$GROUPS_RESULT" "$DOOM" "$NGINX" "$PKG"; do
             if [ "$result" = success ] || { [ "$narrowed" = yes ] && [ "$result" = skipped ]; }; then
               continue

@@ -57,7 +57,7 @@ use std::time::{Duration, Instant};
 
 use crate::{
     BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, INIT_STACK_SIZE, ImageProgram, SERVICES_STARTED,
-    Variant, build, build_boot_image, busybox_build, nano_build, net, net_probe, qemu, relibc,
+    build_boot_image, busybox_build, nano_build, net, net_probe, probe_kernel, qemu, relibc,
     symbolize,
 };
 
@@ -360,7 +360,7 @@ pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String>
     nano_build()?;
     crate::net_build()?;
     relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs(steps))?;
     let name = if steps { STEPS_IMAGE } else { IMAGE };
     let image = build_boot_image(name, programs(steps), BOOT_PROFILE)?;
     let (socket, host) = forwarded_socket(if steps { 10 } else { 2 })?;
@@ -607,7 +607,7 @@ pub fn crash(rest: &[String]) -> Result<(), String> {
     nano_build()?;
     crate::net_build()?;
     relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs_of(Kind::Crash))?;
     let image = build_boot_image(CRASH_IMAGE, programs_of(Kind::Crash), BOOT_PROFILE)?;
     let (socket, host) = forwarded_socket(2)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
