@@ -39,6 +39,10 @@ break-boot-data-after-window = ["boot-peers"]
 # 500 ms late, as a busy machine would. The probe in `wgd` that sends its handshake with the ready
 # line catches it.
 break-join-answers-early = []
+# Deliberate break of the host tests of the wire of the Ethernet controller (`netd::gemwire`): a
+# buffer of receiving that the stack gives back twice goes to the ring twice. The test
+# `a_frame_of_the_wire_reaches_the_stack_with_a_zero_header_and_the_buffer_comes_back` catches it.
+break-gem-no-held = []
 # The ENA kind of device breaks its keep-alives on purpose after the first start (the probe of the reset in place on EC2, `cargo xtask aws boot --ena-break-aenq`).
 ena-break-aenq = []
 # Deliberate breaks of the host tests (`cargo xtask ena-breaks`) of the frames the device reads
@@ -154,6 +158,8 @@ virtio-net = { path = "../../lib/virtio-net" }
 virtio-pci = { path = "../../lib/virtio-pci" }
 # The driver of the ENA device (ena_service.rs).
 ena = { path = "../../lib/ena" }
+# The driver of the Ethernet controller of the RP1 (gem_service.rs, gemwire.rs).
+gem = { path = "../../lib/gem" }
 pci = { path = "../../lib/pci" }
 trace = { path = "../../lib/trace", optional = true }
 levels = { path = "../../lib/levels" }
@@ -167,6 +173,7 @@ virtio-rng = { path = "../virtio-rng" }
 # The program alone runs on stafeto: the host tests of the library build
 # without rt, the device's crate and the stack.
 [target.'cfg(target_os = "none")'.dependencies]
+gem-hw = { path = "../../lib/gem-hw" }
 rt = { path = "../../lib/rt" }
 posix-fs = { path = "../../lib/posix-fs" }
 proto-fs = { path = "../../proto/fs" }

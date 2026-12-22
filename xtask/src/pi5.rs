@@ -111,6 +111,24 @@ pub fn gem_probe_programs() -> &'static [ImageProgram] {
     })
 }
 
+/// The image of the network service on the Ethernet controller (`cargo xtask pi5 --gem-net`):
+/// the RP1 service up to the link, then `netd` with a static address (`/etc/netd.conf`).
+pub const GEM_IMAGE: &str = "boot-pi5-gem-net.img";
+
+/// The address of the board in `/etc/netd.conf` of that image: a private network of the cable to
+/// the host, whose end is the host's alias 10.77.5.1.
+pub const GEM_NETD_CONF: &[u8] = b"address 10.77.5.2/24\n";
+
+/// The programs of that image.
+pub fn gem_net_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = rp1_service_programs(&["table-pi5", "pi5-gem-net"], &["no-cycle"]);
+        programs.push(("netd", "netd", crate::net::NETD_STACK_SIZE, &[]));
+        programs
+    })
+}
+
 /// The MAC address of the board's Ethernet controller from the board's own device tree, read over
 /// SSH at the time of the build (`host` as ssh takes it): the address goes into the image through
 /// `STAFETO_PI5_MAC`, and nowhere else. The path is found by name under the device tree.
@@ -283,7 +301,7 @@ pub fn tryboot_txt(watchdog: u32, fixed_clock: bool, rp1: bool) -> String {
     )
 }
 
-/// `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only] | --gem-probe [--mac aa:bb:cc:dd:ee:ff | --mac-from-board HOST]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
+/// `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff | --mac-from-board HOST]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut marks = false;
     let mut watchdog = WATCHDOG_MAX;
@@ -293,6 +311,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut rp1 = false;
     let mut rp1_phy = false;
     let mut gem_probe = false;
+    let mut gem_net = false;
     let mut mac = None::<String>;
     let mut read_only = false;
     let mut fixed_clock = false;
@@ -320,6 +339,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--rp1" => rp1 = true,
             "--rp1-phy" => rp1_phy = true,
             "--gem-probe" => gem_probe = true,
+            "--gem-net" => gem_net = true,
             "--mac" => mac = Some(args.next().ok_or("--mac takes aa:bb:cc:dd:ee:ff")?.clone()),
             "--mac-from-board" => {
                 mac = Some(mac_from_board(
@@ -335,16 +355,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only] | --gem-probe [--mac aa:bb:cc:dd:ee:ff | --mac-from-board HOST]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff | --mac-from-board HOST]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]"
                 ));
             }
         }
     }
-    if (rp1 || rp1_phy || gem_probe)
+    if (rp1 || rp1_phy || gem_probe || gem_net)
         && (wake
             || break_init
             || break_power
-            || [rp1, rp1_phy, gem_probe].iter().filter(|b| **b).count() > 1)
+            || [rp1, rp1_phy, gem_probe, gem_net]
+                .iter()
+                .filter(|b| **b)
+                .count()
+                > 1)
     {
         return Err(
             "pi5: --rp1 and --rp1-phy stand alone: each is an image of its own kind".into(),
@@ -353,15 +377,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if read_only && !rp1_phy {
         return Err("pi5: --read-only goes with --rp1-phy".into());
     }
-    if mac.is_some() && !gem_probe {
-        return Err("pi5: --mac and --mac-from-board go with --gem-probe".into());
+    if mac.is_some() && !(gem_probe || gem_net) {
+        return Err("pi5: --mac and --mac-from-board go with --gem-probe or --gem-net".into());
     }
     if let Some(mac) = &mac {
         // The build of init reads it (`table/pi5.rs`); xtask is a single thread here.
         // SAFETY: no other thread of this process reads the environment.
         unsafe { std::env::set_var("STAFETO_PI5_MAC", mac) };
     }
-    let rp1_any = rp1 || rp1_phy || gem_probe;
+    let rp1_any = rp1 || rp1_phy || gem_probe || gem_net;
     if break_init && break_power {
         return Err(
             "pi5: --break-init-hang and --break-power-hang are one fault each: give one".into(),
@@ -376,6 +400,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             _ if rp1 => "pi5-rp1",
             _ if rp1_phy => "pi5-rp1-phy",
             _ if gem_probe => "pi5-gem-probe",
+            _ if gem_net => "pi5-gem-net",
             _ => "pi5",
         })
     });
@@ -414,6 +439,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         build_boot_image(name, programs, BOOT_PROFILE)?
     } else if gem_probe {
         build_boot_image(GEM_PROBE_IMAGE, gem_probe_programs(), BOOT_PROFILE)?
+    } else if gem_net {
+        build_boot_image(GEM_IMAGE, gem_net_programs(), BOOT_PROFILE)?
     } else if wake {
         build_boot_image(WAKE_IMAGE, wake_programs(), BOOT_PROFILE)?
     } else {

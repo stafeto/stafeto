@@ -141,6 +141,8 @@ pi5-rp1-phy = ["table-pi5"]
 # The same with the program of step 3 (tests/gem-probe, `cargo xtask pi5 --gem-probe`): the RP1 service,
 # then a program that brings the Ethernet controller up, sends frames and shows what it receives.
 pi5-gem = ["pi5-rp1-phy"]
+# The same with the network service on the Ethernet controller (services/netd, `cargo xtask pi5 --gem-net`).
+pi5-gem-net = ["pi5-rp1-phy"]
 table-rtbench-vz = []
 table-rtbench-posix = []
 table-rtbench-posix-vz = []

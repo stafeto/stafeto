@@ -251,6 +251,12 @@ impl Rings {
         })
     }
 
+    /// Whether the controller has finished a frame the program has not taken.
+    pub fn rx_pending(&self, m: &mut impl Mem) -> bool {
+        self.rx_prod != self.rx_cons
+            && m.read(RX_AT + slot(self.rx_cons) * DESC_BYTES) & RXD_USED != 0
+    }
+
     /// Puts the frame in buffer `n` (`len` bytes from `HDR_LEN`) on the sending ring. False when
     /// the ring is full or the length is not one of a frame. The caller writes STARTTX after.
     pub fn tx_push(&mut self, m: &mut impl Mem, n: u16, len: usize) -> bool {

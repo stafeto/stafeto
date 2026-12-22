@@ -321,7 +321,10 @@ pub const RP1_SERVICE: Record = Record {
     ..super::aws::CONSOLE
 };
 
-#[cfg(all(feature = "pi5-rp1-phy", not(feature = "pi5-gem")))]
+#[cfg(all(
+    feature = "pi5-rp1-phy",
+    not(any(feature = "pi5-gem", feature = "pi5-gem-net"))
+))]
 pub const TABLE: &[Record] = &{
     const N: usize = BASE_TABLE.len();
     let mut out = [BASE_TABLE[0]; N + 1];
@@ -339,7 +342,7 @@ pub const TABLE: &[Record] = &{
 /// `STAFETO_PI5_MAC` (`cargo xtask pi5 --gem-probe --mac-from-board HOST`); the kernel passes the
 /// device tree's properties to no program, so the table carries it. Without the variable the
 /// address is a fixed one with the locally administered bit.
-#[cfg(feature = "pi5-gem")]
+#[cfg(any(feature = "pi5-gem", feature = "pi5-gem-net"))]
 pub const GEM_MAC: [u8; 6] = parse_mac(option_env!("STAFETO_PI5_MAC"));
 /// The address of the board on the cable to the host, and the address the probe's ARP requests
 /// ask for (the host's alias on that interface).
@@ -349,7 +352,7 @@ pub const GEM_ADDRESS: [u8; 4] = [10, 77, 5, 2];
 pub const GEM_PEER: [u8; 4] = [10, 77, 5, 1];
 
 /// `aa:bb:cc:dd:ee:ff` as six bytes; the fixed address when the text is absent or ill formed.
-#[cfg(feature = "pi5-gem")]
+#[cfg(any(feature = "pi5-gem", feature = "pi5-gem-net"))]
 const fn parse_mac(text: Option<&str>) -> [u8; 6] {
     const FIXED: [u8; 6] = [0x02, 0x53, 0x54, 0x41, 0x46, 0x01];
     let Some(text) = text else {
@@ -372,7 +375,7 @@ const fn parse_mac(text: Option<&str>) -> [u8; 6] {
     out
 }
 
-#[cfg(feature = "pi5-gem")]
+#[cfg(any(feature = "pi5-gem", feature = "pi5-gem-net"))]
 const fn hex(c: u8) -> u8 {
     match c {
         b'0'..=b'9' => c - b'0',
@@ -402,7 +405,7 @@ const GEM_ARGS: [u8; 14] = {
 
 /// The controller's registers: the Ethernet block of the RP1, 0x10_0000 into BAR1 as the bridge
 /// window puts it, 16 KiB. On QEMU a place in the flash bank of zeros.
-#[cfg(feature = "pi5-gem")]
+#[cfg(any(feature = "pi5-gem", feature = "pi5-gem-net"))]
 const GEM_PA: u64 = RP1_BAR1_PA + 0x10_0000;
 
 /// The DMA objects of the controller's driver: the rings (uncached, 16 KiB: two rings of 256
@@ -426,7 +429,7 @@ const GEM_DMA: &[super::Dma] = &[
 
 /// Stops the controller if the program ends: receiving and sending off (the management port
 /// stays), so that it writes no more into memory that init takes back with the DMA objects.
-#[cfg(feature = "pi5-gem")]
+#[cfg(any(feature = "pi5-gem", feature = "pi5-gem-net"))]
 const GEM_STOP: [super::Write; 1] = [super::Write {
     window: "gem",
     offset: 0,
@@ -522,5 +525,96 @@ pub const TABLE: &[Record] = &{
     }
     out[N] = RP1_SERVICE;
     out[N + 1] = GEM_PROBE;
+    out
+};
+
+/// The DMA objects of the network service on the controller: as the probe's, under the names the
+/// service takes (`gemring`; `net` is the name of the buffers of every kind of device).
+#[cfg(feature = "pi5-gem-net")]
+const GEM_NET_DMA: &[super::Dma] = &[
+    super::Dma {
+        name: "gemring",
+        size: 4 * PAGE_BYTES,
+        uncached: true,
+        duplicate: false,
+    },
+    super::Dma {
+        name: "net",
+        size: 256 * PAGE_BYTES,
+        uncached: false,
+        duplicate: false,
+    },
+];
+
+/// The network service on the Ethernet controller of the RP1 (services/netd, gem_service.rs,
+/// `cargo xtask pi5 --gem-net`, stafeto#1230 step 3): the windows of the controller and of one
+/// page of the bridge, the two DMA objects, no interrupt (the service polls). It starts when the
+/// RP1 service is ready. The address is the file `/etc/netd.conf` of the image. A stop of the
+/// instance stops the controller (`GEM_STOP`); a restart is step 5's.
+#[cfg(feature = "pi5-gem-net")]
+pub const NETD_GEM: Record = Record {
+    #[cfg(not(feature = "pi5-qemu"))]
+    windows: &[
+        Window {
+            name: "gem",
+            base: GEM_PA,
+            len: 0x4000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        Window {
+            name: "bridge",
+            base: BRIDGE_PAGE_PA,
+            len: 0x1000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+    ],
+    #[cfg(feature = "pi5-qemu")]
+    windows: &[
+        super::Window {
+            name: "gem",
+            base: 0x0430_0000,
+            len: 0x4000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        super::Window {
+            name: "bridge",
+            base: 0x0400_0000,
+            len: 0x1000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+    ],
+    bindings: &[],
+    args: &GEM_MAC,
+    dma: GEM_NET_DMA,
+    quiesce: &GEM_STOP,
+    start: &[],
+    release: &[],
+    restart: Restart::Never,
+    waits: &[super::Wait {
+        service: "rp1",
+        deadline_ms: 40_000,
+    }],
+    ..super::net::NETD
+};
+
+#[cfg(feature = "pi5-gem-net")]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 2];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = RP1_SERVICE;
+    out[N + 1] = NETD_GEM;
     out
 };

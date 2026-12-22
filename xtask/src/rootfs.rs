@@ -926,6 +926,7 @@ pub fn twin(name: &str) -> &str {
         || name == crate::pi5::RP1_PHY_RO_IMAGE
         || name == crate::pi5::RP1_PHY_QEMU_IMAGE
         || name == crate::pi5::GEM_PROBE_IMAGE
+        || name == crate::pi5::GEM_IMAGE
         || name == crate::pi5::RP1_BREAK_QEMU_IMAGE
         || name == crate::pi5::BREAK_INIT_IMAGE
         || name == crate::pi5::BREAK_POWER_IMAGE
@@ -1006,7 +1007,7 @@ pub fn layered(name: &str) -> Result<Layered, String> {
     let mut system = Vec::new();
     // The images of `switch-response` have the packages of their twin and files of their own (the
     // servers of the try-out off); the other twins take the list of the image they stand for.
-    let list = if crate::switch_response::is_image(image) {
+    let list = if crate::switch_response::is_image(image) || image == crate::pi5::GEM_IMAGE {
         image
     } else {
         name
@@ -3651,6 +3652,15 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         "rtbench-posix.img" | "rtbench-posix-vz.img" | "rtbench-posix-short.img" => rtbench(),
         _ => Vec::new(),
     };
+    // The image of the network service on the Raspberry Pi 5's Ethernet controller: its address.
+    if image == crate::pi5::GEM_IMAGE {
+        files.push(of(
+            "/etc/netd.conf",
+            0o644,
+            ROOT,
+            Source::Bytes("netd-gem.conf", crate::pi5::GEM_NETD_CONF),
+        ));
+    }
     // The VPN image has seven native programs and none of them reads an account database: its
     // files are `/etc/netd.conf` and the notice of the ENA driver.
     if matches!(name, "boot-aws-vpn.img" | "boot-vpn-writes.img") {
