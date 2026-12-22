@@ -247,7 +247,20 @@ through a single incoming block from the exit-test registers. A direct
 literal setup is the simple case. `count not traced` flags incomplete
 evidence, including multiple incoming blocks, loads and calls. The walk
 does not prove data flow through the loop or follow earlier blocks.
-A register allocation change can require another review.
+The `review` field records the header's inline chain (file and line), the
+comparison constants, direct callees, indirect call count and literal
+setup. The setup check also follows unique predecessors until a join,
+call or cycle. This catches a range cap set before a zero-trip branch
+even if the body key stays the same. It remains a partial check.
+
+Exact keys take priority. Among the remaining rows and loops, a single
+pair with the same function and review evidence carries its bound or
+open status. `key moved` lists both keys. The checker then recomputes
+the costs and checks the inventory, paths and OBJ witnesses again.
+Run `cargo xtask wcet keys` to build the icount kernel and update those
+key literals. Review the printed pairs and the diff. A refusal leaves
+the file unchanged. For a new loop, inspect the `review` line in the
+full report alongside the disassembly before recording its evidence.
 Identical bodies in one function take suffixes `:2`, `:3` and so on in
 address order. All copies must have the same bound. The check consumes
 each key exactly once, including the open loops. `llvm-symbolizer` must

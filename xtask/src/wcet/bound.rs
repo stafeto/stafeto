@@ -189,7 +189,7 @@ fn offset_of(t: &Table, what: &str) -> Result<u64, String> {
         .ok_or_else(|| format!("{what}: `at` {text:?} is no offset"))
 }
 
-#[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct LoopId {
     function: String,
     body: String,
@@ -197,6 +197,14 @@ struct LoopId {
 }
 
 impl LoopId {
+    fn key(&self) -> String {
+        if self.copy == 1 {
+            self.body.clone()
+        } else {
+            format!("{}:{}", self.body, self.copy)
+        }
+    }
+
     fn parse(t: &Table, what: &str) -> Result<Self, String> {
         let key = text_of(t, "key", what)?;
         let (body, copy) = key.split_once(':').unwrap_or((&key, "1"));
@@ -271,6 +279,7 @@ pub struct Annotations {
     pub restart: String,
     pub loops: Vec<LoopBound>,
     open: Vec<OpenLoop>,
+    reviews: BTreeMap<LoopId, String>,
     pub unreachable: Vec<Located>,
     pub indirect: Vec<Indirect>,
     pub noreturn: Vec<Located>,
@@ -301,6 +310,10 @@ impl Annotations {
         let mut a = Annotations::default();
         for (kind, t) in parse_tables(text)? {
             let what = format!("[{kind}]");
+            if matches!(kind.as_str(), "loop" | "open") && t.contains_key("review") {
+                a.reviews
+                    .insert(LoopId::parse(&t, &what)?, text_of(&t, "review", &what)?);
+            }
             let why = || text_of(&t, "why", &what);
             match kind.as_str() {
                 "calibration" => a.calibration = number_of(&t, "counter_read", &what)?,
@@ -919,6 +932,7 @@ pub struct Analyzer<'a> {
     open: Vec<usize>,
     pub issues: Issues,
     keys: BTreeMap<(usize, u64), String>,
+    evidence: BTreeMap<(usize, u64), String>,
     untraced: BTreeSet<(usize, u64)>,
     /// The blocks of each loop that no annotation bounded, for the report.
     pub bodies: BTreeMap<(usize, u64), BTreeSet<usize>>,
@@ -961,6 +975,7 @@ impl<'a> Analyzer<'a> {
             keys: BTreeMap::new(),
             untraced: BTreeSet::new(),
             bodies: BTreeMap::new(),
+            evidence: BTreeMap::new(),
             seen: BTreeMap::new(),
             takes: None,
         }
@@ -1437,6 +1452,8 @@ impl<'a> Analyzer<'a> {
             return *n;
         }
         let (body, traced) = loop_key(self.image, ctx.f, self.cfg(ctx.f), set);
+        let evidence = comparisons(self.image, ctx.f, self.cfg(ctx.f), set);
+        self.evidence.insert((ctx.f, key), evidence);
         if !traced {
             self.untraced.insert((ctx.f, key));
         }
@@ -1585,13 +1602,14 @@ fn preheader(
     cfg: &Cfg,
     blocks: &BTreeSet<usize>,
     text: &mut String,
+    mut facts: Option<&mut Vec<String>>,
 ) -> bool {
     let mut incoming = cfg
         .blocks
         .iter()
         .enumerate()
         .filter(|(n, b)| !blocks.contains(n) && b.succ.iter().any(|s| blocks.contains(s)));
-    let Some((_, before)) = incoming.next() else {
+    let Some((first, _)) = incoming.next() else {
         return false;
     };
     if incoming.next().is_some() {
@@ -1630,36 +1648,71 @@ fn preheader(
     if wanted.is_empty() {
         return false;
     }
-    for i in function.insns[before.first..before.first + before.len]
-        .iter()
-        .rev()
-    {
-        if wanted.is_empty() || matches!(i.flow(), Flow::Call | Flow::IndirectCall) {
+    // Preserve the original one-block digest. For the secondary check
+    // follow unique predecessors too: a range cap can precede a zero-trip
+    // branch and a separate block that initializes the induction variable.
+    let mut visited = blocks.clone();
+    let mut at = first;
+    loop {
+        visited.insert(at);
+        let before = &cfg.blocks[at];
+        let code = &function.insns[before.first..before.first + before.len];
+        for (index, i) in code.iter().enumerate().rev() {
+            if wanted.is_empty() || matches!(i.flow(), Flow::Call | Flow::IndirectCall) {
+                return complete && wanted.is_empty();
+            }
+            if i.flow() != Flow::Plain
+                || i.mnemonic.starts_with("st")
+                || matches!(i.mnemonic.as_str(), "cmp" | "cmn" | "tst")
+            {
+                continue;
+            }
+            let Some(dst) = reg_number(i, 0) else {
+                continue;
+            };
+            if !wanted.remove(&dst) {
+                continue;
+            }
+            if matches!(i.mnemonic.as_str(), "adr" | "adrp") {
+                complete = false;
+                continue;
+            }
+            let args = i.operands.split("//").next().unwrap().trim();
+            if let Some(out) = facts.as_deref_mut()
+                && matches!(
+                    i.mnemonic.as_str(),
+                    "add" | "sub" | "mov" | "movk" | "movz" | "movn"
+                )
+                && let Some((_, value)) = args.split_once('#')
+            {
+                let relocation = i.mnemonic == "add"
+                    && index > 0
+                    && code[index - 1].mnemonic == "adrp"
+                    && reg_number(&code[index - 1], 0) == reg_number(i, 1);
+                if !relocation {
+                    out.push(format!("init:{}:{value}", i.mnemonic));
+                }
+            }
+            text.push_str(&format!("|init {} {args}", i.mnemonic));
+            if matches!(i.mnemonic.as_str(), "mov" | "movz" | "movn") && args.contains('#') {
+                continue;
+            }
+            complete = false;
+            wanted.extend(args.split(',').skip(1).filter_map(reg));
+        }
+        if facts.is_none() || wanted.is_empty() {
             break;
         }
-        if i.flow() != Flow::Plain
-            || i.mnemonic.starts_with("st")
-            || matches!(i.mnemonic.as_str(), "cmp" | "cmn" | "tst")
-        {
-            continue;
+        let mut preds = cfg
+            .blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.succ.contains(&at));
+        let Some((prev, _)) = preds.next() else { break };
+        if preds.next().is_some() || visited.contains(&prev) {
+            break;
         }
-        let Some(dst) = reg_number(i, 0) else {
-            continue;
-        };
-        if !wanted.remove(&dst) {
-            continue;
-        }
-        if matches!(i.mnemonic.as_str(), "adr" | "adrp") {
-            complete = false;
-            continue;
-        }
-        let args = i.operands.split("//").next().unwrap().trim();
-        text.push_str(&format!("|init {} {args}", i.mnemonic));
-        if matches!(i.mnemonic.as_str(), "mov" | "movz" | "movn") && args.contains('#') {
-            continue;
-        }
-        complete = false;
-        wanted.extend(args.split(',').skip(1).filter_map(reg));
+        at = prev;
     }
     complete && wanted.is_empty()
 }
@@ -1701,7 +1754,7 @@ fn loop_key(image: &Image, f: usize, cfg: &Cfg, blocks: &BTreeSet<usize>) -> (St
             text.push(';');
         }
     }
-    let traced = preheader(function, cfg, blocks, &mut text);
+    let traced = preheader(function, cfg, blocks, &mut text, None);
     let hash = Sha256::digest(text.as_bytes());
     (
         format!(
@@ -1710,6 +1763,39 @@ fn loop_key(image: &Image, f: usize, cfg: &Cfg, blocks: &BTreeSet<usize>) -> (St
         ),
         traced,
     )
+}
+
+fn comparisons(image: &Image, f: usize, cfg: &Cfg, blocks: &BTreeSet<usize>) -> String {
+    let function = &image.functions[f];
+    let mut facts = Vec::new();
+    for &b in blocks {
+        let block = &cfg.blocks[b];
+        for i in &function.insns[block.first..block.first + block.len] {
+            match i.flow() {
+                Flow::Call => facts.push(format!(
+                    "call:{}",
+                    i.target
+                        .and_then(|a| image.containing(a))
+                        .map_or("?", |g| &image.functions[g].name)
+                )),
+                Flow::IndirectCall => facts.push("indirect".into()),
+                _ => {}
+            }
+            if matches!(
+                i.mnemonic.as_str(),
+                "cmp" | "cmn" | "ccmp" | "ccmn" | "subs" | "adds" | "ands" | "tst" | "tbz" | "tbnz"
+            ) {
+                for arg in i.operands.split("//").next().unwrap().split(',') {
+                    if let Some((_, value)) = arg.split_once('#') {
+                        facts.push(format!("{}:{value}", i.mnemonic));
+                    }
+                }
+            }
+        }
+    }
+    preheader(function, cfg, blocks, &mut String::new(), Some(&mut facts));
+    facts.sort();
+    facts.join(";")
 }
 
 fn atomic_retry(ops: &[&super::Insn]) -> bool {
@@ -1903,6 +1989,7 @@ impl Row {
 }
 
 struct Report {
+    sites: BTreeMap<LoopId, String>,
     text: String,
     summary: String,
     below: Vec<String>,
@@ -2386,13 +2473,43 @@ fn analyse(
     );
     let mut keys = frame.keys.clone();
     keys.extend(plain.keys.clone());
+    let sites = sources(
+        &target_dir().join(format!("{stem}.elf")),
+        &keys.keys().copied().collect(),
+    )?;
+    let mut reviews = BTreeMap::new();
+    for (id, pos) in inventory(image, keys.clone()) {
+        let facts = frame
+            .evidence
+            .get(&pos)
+            .or_else(|| plain.evidence.get(&pos))
+            .unwrap();
+        let chain = sites[&pos.1]
+            .lines()
+            .map(|line| {
+                let (site, _) = line.rsplit_once(':')?;
+                let (file, n) = site.rsplit_once(':')?;
+                let path = Path::new(file)
+                    .strip_prefix(root())
+                    .ok()
+                    .and_then(Path::to_str)
+                    .or_else(|| file.split_once("/library/").map(|(_, tail)| tail))?;
+                Some(format!("{path}:{n}"))
+            })
+            .collect::<Option<Vec<_>>>();
+        let review = chain.map_or_else(String::new, |lines| {
+            format!("{} | {facts}", lines.join(" "))
+        });
+        let _ = writeln!(text, "  review {} {}: {review}", id.function, id.key());
+        reviews.insert(id, review);
+    }
     let untraced = frame.untraced.union(&plain.untraced).count();
     let _ = writeln!(
         summary,
         "  count not traced: {untraced} of {} reviewed loops",
         keys.len()
     );
-    let locations = sources(&target_dir().join(format!("{stem}.elf")), &loops)?;
+    let locations = sites;
     // OBJ witnesses: dispatch acquires immediately before calling the
     // handler, or the section starts in the loop's own function. The
     // restart's QSBR walks run outside its separate locked portion.
@@ -2604,6 +2721,7 @@ fn analyse(
         let _ = writeln!(text, "{n:>8}  {}", short(&image.functions[f].name));
     }
     Ok(Report {
+        sites: reviews,
         text,
         summary,
         below,
@@ -2695,7 +2813,96 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
 /// images of the icount build.
 const IMAGES: [&str; 2] = ["stafeto-ktest-icount", "stafeto-ktest-icount-el0"];
 
-pub fn run(args: &[String]) -> Result<(), String> {
+type Reviews = BTreeMap<LoopId, String>;
+type Moves = BTreeMap<LoopId, LoopId>;
+
+// Reserve exact matches first. A permutation of existing bodies between
+// reviewed sites needs inspection even when the set of keys is unchanged.
+fn moved_keys(old: &Reviews, new: &Reviews) -> Result<Moves, String> {
+    let mut missing = BTreeMap::<_, Vec<_>>::new();
+    let mut extra = BTreeMap::<_, Vec<_>>::new();
+    for (id, review) in old {
+        if let Some(current) = new.get(id) {
+            // The body digest can stay unchanged when a cap is computed
+            // before a branch into the immediate preheader.
+            if review.split_once(" | ").map(|(_, facts)| facts)
+                != current.split_once(" | ").map(|(_, facts)| facts)
+            {
+                return Err(format!(
+                    "loop comparisons, setup or calls changed in {} at {}: {review} -> {current}",
+                    id.function,
+                    id.key()
+                ));
+            }
+            if review != current
+                && old.iter().any(|(other, r)| {
+                    other.function == id.function && r == current && new.get(other) == Some(review)
+                })
+            {
+                return Err(format!(
+                    "loop sites swapped in {} at {}",
+                    id.function,
+                    id.key()
+                ));
+            }
+        } else if !review.is_empty() {
+            missing.entry((&id.function, review)).or_default().push(id);
+        }
+    }
+    for (id, review) in new {
+        if !old.contains_key(id) {
+            extra.entry((&id.function, review)).or_default().push(id);
+        }
+    }
+    let mut moves = Moves::new();
+    for (site, rows) in missing {
+        if let [from] = rows.as_slice()
+            && let Some([to]) = extra.get(&site).map(Vec::as_slice)
+        {
+            moves.insert((*from).clone(), (*to).clone());
+        }
+    }
+    Ok(moves)
+}
+
+// Keep comments, row order and every byte outside the key literals.
+fn rewrite(text: &str, moves: &Moves) -> Result<String, String> {
+    let mut result = String::new();
+    let mut table = Table::new();
+    let mut in_loop = false;
+    let mut changed = 0;
+    for raw in text.split_inclusive('\n') {
+        let line = strip_comment(raw).trim();
+        if line.starts_with('[') {
+            table.clear();
+            in_loop = matches!(line, "[[loop]]" | "[[open]]");
+        }
+        if in_loop
+            && let Some((field, value)) = line.split_once('=')
+            && matches!(field.trim(), "function" | "key")
+        {
+            table.insert(field.trim().to_owned(), parse_value(value.trim())?);
+            if table.len() == 2 {
+                let id = LoopId::parse(&table, "loop")?;
+                if let Some(to) = moves.get(&id) {
+                    if field.trim() != "key" {
+                        return Err("wcet keys needs function before key".into());
+                    }
+                    result.push_str(&raw.replacen(value.trim(), &format!("\"{}\"", to.key()), 1));
+                    changed += 1;
+                    continue;
+                }
+            }
+        }
+        result.push_str(raw);
+    }
+    if changed != moves.len() {
+        return Err("each moved key must have exactly one annotation".into());
+    }
+    Ok(result)
+}
+
+pub fn run(args: &[String], refresh: bool) -> Result<(), String> {
     let o = parse_options(args)?;
     let ann_text = std::fs::read_to_string(&o.annotations)
         .map_err(|e| format!("{}: {e}", o.annotations.display()))?;
@@ -2704,6 +2911,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let out = target_dir().join(&o.out);
     let (traces, measured) = match &o.from {
         Some(dir) => (dir.join("bound-traces"), dir.join("measured")),
+        None if refresh => {
+            crate::build(crate::Variant::TestIcount)?;
+            (out.join("bound-traces"), out.join("measured"))
+        }
         None => {
             let traces = out.join("bound-traces");
             let measured = out.join("measured");
@@ -2736,14 +2947,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
             (traces, measured)
         }
     };
-    let kernels = read_traces(&traces, &[])?;
+    let kernels = if refresh {
+        Default::default()
+    } else {
+        read_traces(&traces, &[])?
+    };
     let mut text = String::new();
     let mut summary = String::new();
     let mut below = Vec::new();
     // The kernel of the second image is the same code with other tests: the
     // first image gives the graph, and the measures of both are the longest.
     let mut lines: Vec<String> = Vec::new();
-    for stem in IMAGES {
+    for stem in IMAGES.into_iter().filter(|_| !refresh) {
         let file = measured.join(format!("{stem}.txt"));
         lines.extend(
             std::fs::read_to_string(&file)
@@ -2755,7 +2970,39 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let stem = IMAGES[0];
     let elf = target_dir().join(format!("{stem}.elf"));
     let image = Image::load(&elf)?;
-    let report = analyse(stem, &image, &ann, &lines, kernels.get(stem))?;
+    let mut report = analyse(stem, &image, &ann, &lines, kernels.get(stem))?;
+    let moves = moved_keys(&ann.reviews, &report.sites)?;
+    let revised = rewrite(&ann_text, &moves)?;
+    if !moves.is_empty() {
+        // Solve again so every caller, OBJ count and completeness check
+        // sees the carried bounds. Parsing also rejects conflicting copies.
+        let updated = Annotations::parse(&revised)?;
+        report = analyse(stem, &image, &updated, &lines, kernels.get(stem))?;
+        for (from, to) in &moves {
+            let line = format!(
+                "key moved {} {} -> {}\n",
+                from.function,
+                from.key(),
+                to.key()
+            );
+            text += &line;
+            summary += &line;
+        }
+    }
+    if refresh {
+        if !report.refused.is_empty() {
+            return Err(report.refused.join("\n"));
+        }
+        if !moves.is_empty() {
+            let tmp = o
+                .annotations
+                .with_extension(format!("{}.tmp", crate::unique_id()));
+            std::fs::write(&tmp, revised).map_err(|e| e.to_string())?;
+            std::fs::rename(tmp, o.annotations).map_err(|e| e.to_string())?;
+        }
+        println!("{summary}{} keys updated", moves.len());
+        return Ok(());
+    }
     text += &report.text;
     summary += &report.summary;
     below.extend(report.below);
@@ -2781,6 +3028,67 @@ pub fn run(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_unique_unmatched_sites_carry_bounds() {
+        let id = |body: &str| LoopId {
+            function: "f".into(),
+            body: body.into(),
+            copy: 1,
+        };
+        let site = "a.rs:1 b.rs:2 | call:g;cmp:6";
+        let old = Reviews::from([(id("a"), site.into()), (id("b"), site.into())]);
+        let mut new = Reviews::from([(id("c"), site.into()), (id("d"), site.into())]);
+        assert!(moved_keys(&old, &new).unwrap().is_empty());
+        new.remove(&id("d"));
+        assert!(moved_keys(&old, &new).unwrap().is_empty());
+        new.insert(id("a"), site.into());
+        assert_eq!(
+            moved_keys(&old, &new).unwrap(),
+            Moves::from([(id("b"), id("c"))])
+        );
+        for changed in [
+            site.replace(":2", ":3"),
+            site.replace("call:g", "call:h"),
+            site.replace('6', "7"),
+        ] {
+            new.insert(id("c"), changed);
+            assert!(moved_keys(&old, &new).unwrap().is_empty());
+        }
+        new.insert(id("a"), site.replace('6', "7"));
+        assert!(moved_keys(&old, &new).is_err());
+    }
+
+    #[test]
+    fn swapping_reviewed_sites_with_unchanged_keys_fails() {
+        let row = |body: &str| LoopId {
+            function: "f".into(),
+            body: body.into(),
+            copy: 1,
+        };
+        let sites = |a, b| {
+            Reviews::from([
+                (row("a"), format!("f.rs:{a} | cmp:6")),
+                (row("b"), format!("f.rs:{b} | cmp:6")),
+            ])
+        };
+        assert!(moved_keys(&sites(10, 20), &sites(20, 10)).is_err());
+    }
+
+    #[test]
+    fn refreshing_a_copy_only_changes_its_key_literal() {
+        let row = |body: &str| LoopId {
+            function: "f".into(),
+            body: body.into(),
+            copy: 2,
+        };
+        let text = "[[loop]]\nfunction = \"f\"\nkey = \"a:2\" # a:2\nbound = 6\n";
+        let moves = Moves::from([(row("a"), row("b"))]);
+        assert_eq!(
+            rewrite(text, &moves).unwrap(),
+            text.replacen("a:2", "b:2", 1)
+        );
+    }
 
     #[test]
     fn lazy_fault_covers_the_last_mapping_and_both_full_table_measures() {
