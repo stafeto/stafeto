@@ -95,7 +95,7 @@ runs:
       uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
       with:
         path: ~/swtpm
-        key: swtpm-${{ runner.arch }}-libtpms-0.10.3-swtpm-0.10.2-1
+        key: swtpm-${{ runner.arch }}-libtpms-0.10.3-624b1bb12f0c-swtpm-0.10.2-f61cf6f1e9bb-1
 
     - name: Build swtpm
       if: inputs.swtpm == 'true' && steps.swtpm.outputs.cache-hit != 'true'
