@@ -8185,6 +8185,7 @@ pub fn memory_portions_are_measured(_: &Boot) -> Result<(), &'static str> {
     let [lazy_touch, lazy_commit, lazy_present, lazy_release] = with_caller(lazy_ticks)?;
     let [lazy_touch_full, lazy_touch_worst] = with_caller(lazy_touch_full_ticks)?;
     let lazy_commit_worst = with_caller(lazy_commit_worst_ticks)?;
+    with_caller(full_info_ticks)?;
     let [map, map_exec, unmap, protect, protect_exec, crowded] = changes;
     kprintln!(
         "memory portions ticks: create={create} create_high={create_high} map={map} map_exec={map_exec} unmap={unmap} protect={protect} protect_exec={protect_exec} release={release} first_map={} dma_create={dma_create} dma_release={dma_release} lazy_touch={lazy_touch} lazy_commit={lazy_commit} lazy_present={lazy_present} lazy_release={lazy_release} lazy_touch_full={lazy_touch_full} lazy_touch_worst={lazy_touch_worst} lazy_commit_worst={lazy_commit_worst}",
@@ -8194,6 +8195,59 @@ pub fn memory_portions_are_measured(_: &Boot) -> Result<(), &'static str> {
         memory::in_use() == objects && phys::free_frames() + pages::taken() as u64 == memory,
         "an object or a frame of the measurements stayed",
     )
+}
+
+#[cfg(feature = "icount")]
+fn full_info_ticks(c: &Caller) -> Result<(), &'static str> {
+    let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
+    let stats = c.insert(Object::Resource, Rights::KSTATS)?;
+    let (window, _) = window_of(c, RTC, 1)?;
+    let mut others = [None; abi::MAX_THREADS as usize - 1];
+    let result = (|| {
+        thread::give_buffer(c.thread, BUFFER as usize).map_err(|_| "no log buffer")?;
+        for slot in &mut others {
+            *slot = Some(
+                thread::create(c.process, USER_VA, USER_VA, 0, 10, Policy::Fifo)
+                    .map_err(|_| "no info thread")?,
+            );
+        }
+        for i in 0..abi::MAX_MAPPINGS as usize {
+            map_whole(c, own, window, 1, 4 * REGION + i * PAGE, Access::Read)?;
+        }
+        check(
+            process::thread_room(c.process) == Err(Error::LimitReached),
+            "thread list short",
+        )?;
+        let windows = process::device_windows(c.process);
+        check(
+            windows == abi::MAX_MAPPINGS as usize,
+            "device window table short",
+        )?;
+        let n = Call::ObjectInfo.number();
+        let report = |name: &str| {
+            let hold = obj::holds_by_kind()[n as usize];
+            let step = syscall::call_maxima()[n as usize];
+            kprintln!(
+                "full info {name}: threads={} windows={windows} max_hold={hold} max_step={step}",
+                abi::MAX_THREADS
+            );
+        };
+        report("before");
+        // The window scan precedes the lookup of the other CPU. With
+        // one CPU that lookup returns InvalidArgs.
+        let cursor = (1 << abi::LOG_OTHER_SHIFT) | abi::LOG_PEEK_SEEN | 1;
+        c.fails(n, &[stats.0, abi::INFO_LOG, cursor], Error::InvalidArgs)?;
+        report("log");
+        c.succeeds(n, &[own.0, abi::INFO_PROCESS_TIME, 0], &[0, 0])?;
+        report("time");
+        Ok(())
+    })();
+    for t in others.into_iter().flatten() {
+        // SAFETY: the test owns the reference and never ran this thread.
+        unsafe { thread::release(t, CAUSE) };
+    }
+    c.close(own)?;
+    result
 }
 
 /// The fault of a thread at the first page of a lazy object of 1 024 pages,

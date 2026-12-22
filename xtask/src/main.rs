@@ -2872,6 +2872,8 @@ commands:
             run the kernel probes under QEMU's trace plugin and list the
             blocks of the entry paths that none ran (docs/wcet.md); --all runs
             every guest probe, not the kernel group's only
+  wcet bound check reviewed loops and compare estimates with kernel measurements
+  wcet keys  build the icount kernel and refresh uniquely matched loop keys
   wcet stack [--limit BYTES]
             the deepest kernel stack of the entry paths against its size
             under -icount with a crowd of children
@@ -15831,6 +15833,9 @@ fn measured_tests(
             TEST_TIMEOUT
         };
         let o = run_until(cmd, limit, None, &a.elf)?;
+        for line in o.lines.iter().filter(|line| line.contains("full info ")) {
+            println!("{line}");
+        }
         let r = qemu::parse_report(&o.lines);
         qemu::counted_verdict(&o, &r, None)?;
         qemu::expect_line(&o, &format!("psci       {}", m.psci()))?;

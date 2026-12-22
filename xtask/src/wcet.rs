@@ -1113,8 +1113,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     match args {
         [cmd, rest @ ..] if cmd == "coverage" => coverage(rest),
         [cmd, rest @ ..] if cmd == "stack" => stack(rest),
-        [cmd, rest @ ..] if cmd == "bound" => bound::run(rest),
-        _ => Err("usage: cargo xtask wcet coverage|stack|bound".to_owned()),
+        [cmd, rest @ ..] if cmd == "bound" || cmd == "keys" => bound::run(rest, cmd == "keys"),
+        _ => Err("usage: cargo xtask wcet coverage|stack|bound|keys".to_owned()),
     }
 }
 

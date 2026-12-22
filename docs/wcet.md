@@ -209,8 +209,8 @@ takes it), and when a `[[path]]` marked `complete = "yes"` is not complete: a lo
 with no bound or a call through a register that nothing resolves lies on it, so
 the portions of cleanup, the firing of timers, the interrupt of a device and the
 portions of the long calls keep every bound. An estimate below a measure, and a
-loop without a bound on the path of a system call, are printed and leave the
-step green.
+listed open loop on the path of a system call, are printed and leave the
+step green. A missing, duplicate or stale loop row fails the check.
 
 ### The annotation file
 
@@ -224,8 +224,10 @@ reason (`why`):
 | `[[call]]` | a call by its `abi::Call` name, the functions that carry it out, `long` for a call that works in portions, `portions` for the test rows that measure it |
 | `[[path]]` | a path no call starts (symbol, test rows that measure it); `plus` names more functions that the path runs after the symbol, such as a turn of the way out of the kernel, whose bounds add to its own; `complete = "yes"` makes an incomplete path a refusal |
 | `[[stretch]]` | a function that begins a stretch of its own: the count of takes of `OBJ` leaves it out of its callers |
-| `[[loop]]` | `function`, `at` (the offset of the header block from the function's start, or `*` for every loop of it), `bound` |
-| `[atomic]` | the bound of a loop that is no more than a lock word's protocol or a compare-and-swap retry (at most six blocks, no call) |
+| `[build]` | the image whose paths are analysed (`stafeto-ktest-icount`) |
+| `[[loop]]` | `function`, `key` (body fingerprint and copy number), `bound` |
+| `[atomic]` | a ticket wait or an exclusive pair whose store status controls the retry (at most two blocks, no call) |
+| `[[open]]` | an unbounded loop with one witness path, its source location and whether that path holds OBJ. The list grants no bounds. A missing or extra loop fails the check. |
 | `[[free]]` | a prefix of function names priced at nothing: code of the test builds, the way out of the kernel |
 | `[[copy]]` | the size of the copies of a function whose call sites set no constant |
 | `[[indirect]]` | the targets of a call through a register, by the offset of the instruction |
@@ -233,8 +235,44 @@ reason (`why`):
 
 A loop on an analysed path with no bound is named in the report with the
 constants it compares against and the functions it calls, which is the hint for
-the bound. A bound that matches no loop is named too: after an edit of the
-kernel the offsets move, and the report shows which annotations to renew.
+the bound. The refusal prints the key of each extra loop. Check its
+disassembly and source before adding a row or carrying a bound forward.
+
+The key uses the first 128 bits of SHA-256 over the ordered blocks of
+the loop. It retains instructions, registers and comparison constants.
+Internal branches name blocks, calls name functions, and `adr` and `adrp`
+keep the destination register. Bit-test branches keep the bit number.
+The key also includes register definitions found by walking backwards
+through a single incoming block from the exit-test registers.
+Each bounded row has a `basis`: a literal recorded in the facts, a
+named constant or expression checked by `each_bound_has_checked_evidence`,
+or `reason` for a limit justified by the row's `why` (such as device
+behaviour). The summary counts these separately. Open loops have no
+bound and stay in their own inventory.
+The `review` field records the header's inline chain (file and line), the
+comparison constants, immediate steps (including post-index updates),
+direct callees, indirect call count and literal setup. A comparison
+outside the loop contributes its immediates when every path from the
+function entry to the loop passes its block. This applies to exact
+keys and carried keys. The setup check follows unique predecessors until a join,
+call or cycle. This catches a range cap set before a zero-trip branch
+even if the body key stays the same. It remains a partial check.
+
+Exact keys take priority. Among the remaining rows and loops, a single
+pair with the same function and review evidence carries its bound or
+open status. `key moved` lists both keys. The checker then recomputes
+the costs and checks the inventory, paths and OBJ witnesses again.
+Run `cargo xtask wcet keys` to build the icount kernel and update those
+key literals. Review the printed pairs and the diff. A refusal leaves
+the file unchanged. For a new loop, inspect the `review` line in the
+full report alongside the disassembly before recording its evidence.
+Identical bodies in one function take suffixes `:2`, `:3` and so on in
+address order. All copies must have the same bound. The check consumes
+each key exactly once, including the open loops. `llvm-symbolizer` must
+find the source line in the header's inline chain. OBJ is checked against
+the current section layout: dispatch acquires before the handler or the
+function acquires before the header. The restart's QSBR walks lie outside
+its locked portion. Review this witness rule when moving lock boundaries.
 
 ### Limits
 
@@ -254,10 +292,9 @@ kernel the offsets move, and the report shows which annotations to renew.
 - The analysis reads the first image of the icount build. The second image
   holds the EL0 tests with the same kernel code, and its measures count in the
   comparison.
-- The paths of the interrupt and of the cleanup portion reach the loops over
-  the queues of commands (`RING` = 1024 entries a queue) and the stages of the
-  teardown. Their bounds multiply along the nesting, so these estimates are far
-  above the tests.
+- The SGI drains commands in batches. A queue holds 1024 entries, but the
+  drain visits several queues and serves up to `DRAIN_BATCH` threads. The
+  open list includes the batch walks and the waits for message copies.
 - The count of takes follows the control-flow graph. A take, a poll for an
   interrupt and a second take in the same function count as two takes on one
   path unless the second is a function marked `[[stretch]]`.
