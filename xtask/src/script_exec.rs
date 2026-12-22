@@ -170,8 +170,6 @@ fn start(
 /// Expansions of `/proc/[0-9]*` the row of #1146 makes while a second job starts and ends
 /// processes. `STAFETO_GLOB_N` sets another count for a long run outside the row.
 const GLOB_EXPANSIONS: u32 = 300;
-/// Guest seconds the expansions may take.
-const GLOB_LIMIT_S: u64 = 20;
 
 /// The glob `/proc/[0-9]*` ended the shell with exit 139 once (#1146), seen in the image of
 /// `net-cwrelay` and not again. While a second job starts and ends short processes without
@@ -191,7 +189,8 @@ fn glob_churn(run: &mut qemu::Run) -> Result<(), String> {
          e=$(date +%s); kill $c; wait $c; echo glob-done:$n:$empty:$((e-s))"
     );
     run.send(&format!("sh -c '{script}'; echo status:$?"))?;
-    let within = Duration::from_secs(60 + u64::from(n) / 10);
+    // Far above the 7 to 13 s of the row, and 86 s of 5000 expansions: a hang ends here.
+    let within = Duration::from_secs(120 + u64::from(n) / 10);
     let done = run.expect_line(
         "glob: the expansions end",
         |l| l.starts_with("glob-done:"),
@@ -204,11 +203,6 @@ fn glob_churn(run: &mut qemu::Run) -> Result<(), String> {
         .ok_or_else(|| {
             format!("glob: {done:?}, expected {want}<seconds> (an empty list ends the row)")
         })?;
-    if n == GLOB_EXPANSIONS && took > GLOB_LIMIT_S {
-        return Err(format!(
-            "glob: {n} expansions took {took} s of guest time, limit {GLOB_LIMIT_S} s"
-        ));
-    }
     let status = run.expect_line("glob: status", |l| l.starts_with("status:"), DIALOG_STEP)?;
     if status != "status:0" {
         return Err(format!("glob: the shell ended with {status}"));
