@@ -111,6 +111,27 @@ pub fn periods_programs() -> &'static [ImageProgram] {
     })
 }
 
+/// The image of the comparison at an equal fixed rate of the load (`cargo xtask pi5 --paced`):
+/// the comparison image with the load paced by absolute deadlines (feature `paced` of the
+/// program), the rates of `tools/pi5-latency` on the Linux side.
+pub const PACED_IMAGE: &str = "boot-pi5-paced.img";
+
+/// The programs of the paced image.
+pub fn paced_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = wake_programs().to_vec();
+        let last = programs.len() - 1;
+        programs[last] = (
+            "pc-capture",
+            "wake-latency",
+            SVC_STACK_SIZE,
+            &["compare", "paced"],
+        );
+        programs
+    })
+}
+
 /// The programs of the comparison image.
 pub fn compare_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
@@ -160,7 +181,7 @@ pub fn tryboot_txt(watchdog: u32, fixed_clock: bool) -> String {
     )
 }
 
-/// `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--compare [--periods]] [--fixed-clock] [--out DIR]`.
+/// `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--compare [--periods]] [--paced] [--fixed-clock] [--out DIR]`.
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut marks = false;
     let mut watchdog = WATCHDOG_MAX;
@@ -169,6 +190,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut wake = false;
     let mut compare = false;
     let mut periods = false;
+    let mut paced = false;
     let mut fixed_clock = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -189,6 +211,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 );
             }
             "--periods" => periods = true,
+            "--paced" => {
+                wake = true;
+                compare = true;
+                paced = true;
+            }
             "--wake" => wake = true,
             "--compare" => {
                 wake = true;
@@ -200,7 +227,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--compare [--periods]] [--fixed-clock] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--compare [--periods]] [--paced] [--fixed-clock] [--out DIR]"
                 ));
             }
         }
@@ -228,7 +255,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     } else {
         Variant::Pi5
     })?;
-    let initrd = if periods {
+    let initrd = if paced {
+        build_boot_image(PACED_IMAGE, paced_programs(), BOOT_PROFILE)?
+    } else if periods {
         build_boot_image(PERIODS_IMAGE, periods_programs(), BOOT_PROFILE)?
     } else if compare {
         build_boot_image(COMPARE_IMAGE, compare_programs(), BOOT_PROFILE)?

@@ -143,17 +143,18 @@ const WAKE_TABLE: &[Record] = &{
 
 /// The experiment of issue #1152 (`cargo xtask pi5 --compare --periods`): the heartbeat of each
 /// service of the table has a period of its own, so that the grid the late wake-ups of the
-/// measuring thread follow names the service. Never in a product image.
+/// measuring thread follow names the service. The watchdog of a record is three periods at least
+/// (1000 ms here), so no period is above 330 ms. Never in a product image.
 #[cfg(feature = "pi5-periods")]
 pub const PERIODS: &[(&str, u64)] = &[
-    ("uart", 230),
-    ("ramfs", 270),
-    ("posix", 310),
-    ("clock", 350),
-    ("pipe", 390),
-    ("tty", 430),
-    ("entropy", 470),
-    (super::POWER_SERVICE, 510),
+    ("uart", 210),
+    ("ramfs", 230),
+    ("posix", 270),
+    ("clock", 290),
+    ("pipe", 310),
+    ("tty", 330),
+    ("entropy", 190),
+    (super::POWER_SERVICE, 170),
 ];
 
 #[cfg(feature = "pi5-periods")]

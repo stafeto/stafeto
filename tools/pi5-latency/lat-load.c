@@ -10,7 +10,14 @@
 // counts of rounds are printed at SIGTERM or SIGINT, as `hog_rounds=`, `churn_rounds=` and
 // `churn_failed=`, so that the rounds a second of the two systems can be compared.
 //
-// usage: lat-load CPUS
+// With the rates HOG_HZ and CHURN_HZ (rounds a second on each CPU) the load is paced instead of
+// saturating: each thread does one round at each of its absolute deadlines (CLOCK_MONOTONIC), a
+// deadline that is already past when the round ends is counted as missed and skipped, as the
+// paced load of tests/wake-latency does. At the end the program prints the seconds it ran, the
+// rounds, the missed deadlines and the rates achieved, which the analysis checks against the
+// stafeto side.
+//
+// usage: lat-load CPUS [HOG_HZ CHURN_HZ]
 
 #define _GNU_SOURCE
 #include <errno.h>
@@ -24,6 +31,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #define MAX_THREADS 128
@@ -33,6 +41,33 @@
 static atomic_int run = 1;
 static atomic_ulong hogs[CPUS_MAX], churns[CPUS_MAX];
 static atomic_ulong churn_failed;
+static atomic_ulong hog_missed[CPUS_MAX], churn_missed[CPUS_MAX];
+static unsigned long hog_hz, churn_hz;
+
+static uint64_t now_ns(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000000000ULL + (uint64_t)t.tv_nsec;
+}
+
+// Sleeps to the absolute `deadline`.
+static void sleep_to(uint64_t deadline) {
+    struct timespec ts = { .tv_sec = deadline / 1000000000ULL, .tv_nsec = deadline % 1000000000ULL };
+    while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) != 0) {}
+}
+
+// The next deadline after a round that began for `deadline`: one period on, and the periods that
+// have passed already are skipped and counted.
+static uint64_t advance(uint64_t deadline, uint64_t period, atomic_ulong *missed) {
+    deadline += period;
+    uint64_t now = now_ns();
+    if (now > deadline) {
+        uint64_t skipped = (now - deadline) / period + 1;
+        atomic_fetch_add(missed, skipped);
+        deadline += skipped * period;
+    }
+    return deadline;
+}
 
 static void pin(int cpu) {
     cpu_set_t set;
@@ -45,13 +80,17 @@ static void *hog(void *arg) {
     int cpu = (int)(intptr_t)arg;
     pin(cpu);
     uint64_t value = 1;
+    uint64_t period = hog_hz ? 1000000000ULL / hog_hz : 0;
+    uint64_t deadline = now_ns() + period;
     while (atomic_load(&run)) {
+        if (period) sleep_to(deadline);
         for (int i = 0; i < 4096; i++) {
             value = value * 6364136223846793005ULL + 1;
             __asm__ volatile("" : "+r"(value));
         }
         atomic_fetch_add(&hogs[cpu], 1);
-        sched_yield();
+        if (period) deadline = advance(deadline, period, &hog_missed[cpu]);
+        else sched_yield();
     }
     return NULL;
 }
@@ -90,14 +129,18 @@ static int churn_round(void) {
 static void *churn(void *arg) {
     int cpu = (int)(intptr_t)arg;
     pin(cpu);
+    uint64_t period = churn_hz ? 1000000000ULL / churn_hz : 0;
+    uint64_t deadline = now_ns() + period;
     while (atomic_load(&run)) {
+        if (period) sleep_to(deadline);
         if (churn_round() != 0) {
             atomic_fetch_add(&churn_failed, 1);
             usleep(1000);
-            continue;
+        } else {
+            atomic_fetch_add(&churns[cpu], 1);
         }
-        atomic_fetch_add(&churns[cpu], 1);
-        sched_yield();
+        if (period) deadline = advance(deadline, period, &churn_missed[cpu]);
+        else sched_yield();
     }
     return NULL;
 }
@@ -110,6 +153,11 @@ static void stop(int sig) {
 int main(int argc, char **argv) {
     int cpus = argc > 1 ? atoi(argv[1]) : 4;
     if (cpus < 1 || cpus > CPUS_MAX) return 2;
+    if (argc > 3) {
+        hog_hz = strtoul(argv[2], NULL, 10);
+        churn_hz = strtoul(argv[3], NULL, 10);
+    }
+    uint64_t began = now_ns();
     struct sigaction sa;
     memset(&sa, 0, sizeof sa);
     sa.sa_handler = stop;
@@ -123,11 +171,19 @@ int main(int argc, char **argv) {
     }
     while (atomic_load(&run)) pause();
     for (int i = 0; i < n; i++) pthread_join(th[i], NULL);
-    unsigned long h = 0, c = 0;
+    uint64_t seconds_ns = now_ns() - began;
+    unsigned long h = 0, c = 0, hm = 0, cm = 0;
     for (int i = 0; i < CPUS_MAX; i++) {
         h += atomic_load(&hogs[i]);
         c += atomic_load(&churns[i]);
+        hm += atomic_load(&hog_missed[i]);
+        cm += atomic_load(&churn_missed[i]);
     }
-    printf("hog_rounds=%lu\nchurn_rounds=%lu\nchurn_failed=%lu\n", h, c, atomic_load(&churn_failed));
+    printf("mode=%s\ncpus=%d\nseconds=%.3f\n", hog_hz ? "paced" : "saturating", cpus, (double)seconds_ns / 1e9);
+    printf("hog_hz_target=%lu\nchurn_hz_target=%lu\n", hog_hz, churn_hz);
+    printf("hog_rounds=%lu\nchurn_rounds=%lu\nchurn_failed=%lu\nhog_missed=%lu\nchurn_missed=%lu\n", h, c,
+           atomic_load(&churn_failed), hm, cm);
+    printf("hog_rate_per_cpu=%.2f\nchurn_rate_per_cpu=%.2f\n", (double)h / cpus / ((double)seconds_ns / 1e9),
+           (double)c / cpus / ((double)seconds_ns / 1e9));
     return 0;
 }

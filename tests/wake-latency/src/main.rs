@@ -133,6 +133,16 @@ const COPY_GAP_NS: u64 = if cfg!(feature = "compare") {
 /// `big_at` lines of the record), to see which of them a service at a higher level explains.
 const BIG_NS: u64 = 200_000;
 const BIG: usize = 512;
+/// The paced load (feature `paced`, for the comparison with Linux at an equal load): each hog
+/// and each churn thread does one round at each absolute deadline of its own, this many rounds a
+/// second on each CPU, as `tools/pi5-latency/lat-load.c` does with its two rates.
+const HOG_HZ: u64 = 200;
+const CHURN_HZ: u64 = 20;
+const PACED: bool = cfg!(feature = "paced");
+/// The CPU the measuring thread is pinned to (feature `compare`, which makes a thread of its own
+/// for the whole run on this CPU; Linux's `lat-measure` is pinned to the same). Without the
+/// feature the thread stays where the loader started it, which the record does not tell: -1.
+const MEASURE_CPU: i32 = if cfg!(feature = "compare") { 0 } else { -1 };
 const TEXT_MAX: usize = 48 * 1024;
 
 static RUN: AtomicBool = AtomicBool::new(false);
@@ -141,6 +151,9 @@ static TALKED: AtomicU64 = AtomicU64::new(0);
 static HOGS: [AtomicU64; CPUS_MAX] = [const { AtomicU64::new(0) }; CPUS_MAX];
 static CHURN: [AtomicU64; CPUS_MAX] = [const { AtomicU64::new(0) }; CPUS_MAX];
 static CHURN_FAILED: AtomicU64 = AtomicU64::new(0);
+/// The deadlines of the paced load that were already past when the round ended (skipped).
+static HOG_MISSED: AtomicU64 = AtomicU64::new(0);
+static CHURN_MISSED: AtomicU64 = AtomicU64::new(0);
 static STACKS: [Stack<16384>; 2 * CPUS_MAX + 1] = [const { Stack::new() }; 2 * CPUS_MAX + 1];
 /// The slot of the talker: after the hogs and the churn threads.
 const TALKER: usize = 2 * CPUS_MAX;
@@ -193,18 +206,75 @@ fn parts(arg: u64) -> (core::mem::ManuallyDrop<Handle<Channel>>, usize) {
     )
 }
 
+/// A thread's own pacing: a channel and a timer at the load's level.
+struct Pace {
+    channel: Handle<Channel>,
+    timer: Handle<rt::handle::Timer>,
+    period: u64,
+    deadline: u64,
+}
+
+impl Pace {
+    fn new(hz: u64) -> Pace {
+        let channel = sys::channel_create(LOAD_LEVEL).expect("pacing channel");
+        let timer = sys::timer_create(&channel, LOAD_LEVEL).expect("pacing timer");
+        Pace {
+            channel,
+            timer,
+            period: 1_000_000_000 / hz,
+            deadline: 0,
+        }
+    }
+
+    /// The first deadline of a phase: one period from now.
+    fn begin(&mut self) {
+        self.deadline = now_ns() + self.period;
+    }
+
+    /// Sleeps to the deadline.
+    fn wait(&self) {
+        if sys::timer_set(&self.timer, self.deadline).is_ok() {
+            let _ = sys::receive(&self.channel);
+        }
+    }
+
+    /// The next deadline after a round: one period on; the periods already past are skipped and
+    /// counted in `missed`.
+    fn next(&mut self, missed: &AtomicU64) {
+        self.deadline += self.period;
+        let now = now_ns();
+        if now > self.deadline {
+            let skipped = (now - self.deadline) / self.period + 1;
+            missed.fetch_add(skipped, Ordering::Relaxed);
+            self.deadline += skipped * self.period;
+        }
+    }
+}
+
 extern "C" fn hog(arg: u64) -> ! {
     let (channel, slot) = parts(arg);
     let mut value = 1u64;
+    let mut pace = PACED.then(|| Pace::new(HOG_HZ));
     loop {
         let _ = sys::receive(&channel);
+        if let Some(p) = pace.as_mut() {
+            p.begin();
+        }
         while RUN.load(Ordering::Acquire) {
+            if let Some(p) = pace.as_ref() {
+                p.wait();
+            }
             for _ in 0..4096 {
                 value = black_box(value.wrapping_mul(6364136223846793005).wrapping_add(1));
             }
             HOGS[slot].fetch_add(1, Ordering::Relaxed);
-            // The hog and the churn thread of a CPU have one level: the yield lets the other run.
-            let _ = sys::yield_now();
+            match pace.as_mut() {
+                Some(p) => p.next(&HOG_MISSED),
+                // The hog and the churn thread of a CPU have one level: the yield lets the other run.
+                None => {
+                    let _ = sys::yield_now();
+                }
+            }
         }
     }
 }
@@ -254,15 +324,27 @@ fn churn_round() -> Result<(), abi::Error> {
 
 extern "C" fn churn(arg: u64) -> ! {
     let (channel, slot) = parts(arg);
+    let mut pace = PACED.then(|| Pace::new(CHURN_HZ));
     loop {
         let _ = sys::receive(&channel);
+        if let Some(p) = pace.as_mut() {
+            p.begin();
+        }
         while RUN.load(Ordering::Acquire) {
+            if let Some(p) = pace.as_ref() {
+                p.wait();
+            }
             if churn_round().is_err() {
                 CHURN_FAILED.fetch_add(1, Ordering::Relaxed);
                 break;
             }
             CHURN[slot].fetch_add(1, Ordering::Relaxed);
-            let _ = sys::yield_now();
+            match pace.as_mut() {
+                Some(p) => p.next(&CHURN_MISSED),
+                None => {
+                    let _ = sys::yield_now();
+                }
+            }
         }
     }
 }
@@ -355,6 +437,8 @@ struct Phase {
     /// The wake-ups later than BIG_NS, as `late`.
     big_n: u64,
     big: [(u64, u64); BIG],
+    /// The nanoseconds from the start of the phase to its end.
+    elapsed: u64,
 }
 
 /// One phase of `secs` seconds of periodic wake-ups at `level`.
@@ -375,6 +459,7 @@ fn measure(work: &mut Work, secs: u64, level: u8) -> Phase {
         late: [(0, 0); LATE],
         big_n: 0,
         big: [(0, 0); BIG],
+        elapsed: 0,
     };
     let begun = now_ns();
     let end = begun + secs * 1_000_000_000;
@@ -418,6 +503,7 @@ fn measure(work: &mut Work, secs: u64, level: u8) -> Phase {
         p.missed += late / PERIOD_NS;
         deadline += (late / PERIOD_NS + 1) * PERIOD_NS;
     }
+    p.elapsed = now_ns() - begun;
     p
 }
 
@@ -454,6 +540,19 @@ fn write_record(
     let _ = writeln!(b, "hog_rounds={}", rounds.0);
     let _ = writeln!(b, "churn_rounds={}", rounds.1);
     let _ = writeln!(b, "churn_failed={}", CHURN_FAILED.load(Ordering::Relaxed));
+    let _ = writeln!(b, "elapsed_ns={}", p.elapsed);
+    let _ = writeln!(
+        b,
+        "load_mode={}",
+        if PACED { "paced" } else { "saturating" }
+    );
+    if PACED {
+        let _ = writeln!(b, "hog_hz_target={HOG_HZ}");
+        let _ = writeln!(b, "churn_hz_target={CHURN_HZ}");
+        let _ = writeln!(b, "hog_missed={}", HOG_MISSED.load(Ordering::Relaxed));
+        let _ = writeln!(b, "churn_missed={}", CHURN_MISSED.load(Ordering::Relaxed));
+    }
+    let _ = writeln!(b, "measure_cpu={}", MEASURE_CPU);
     let _ = writeln!(b, "talk_lines={talked}");
     for w in p.worst.iter().filter(|w| **w != 0) {
         let _ = writeln!(b, "worst_ns={w}");
@@ -562,12 +661,66 @@ fn main(_: u64) -> u64 {
     if let Ok(console) = start.take::<Resource>("console") {
         rt::console::set(console);
     }
-    let me: &Handle<Thread> = &start.thread;
+    #[cfg(not(feature = "compare"))]
+    {
+        let me: &Handle<Thread> = &start.thread;
+        run(&start.process, me)
+    }
+    // The comparison pins the measuring thread: the whole run is a thread of its own on CPU 0,
+    // as the Linux program's is, and this thread waits for ever.
+    #[cfg(feature = "compare")]
+    {
+        // SAFETY: the stack and the message buffer are the thread's own, and it never ends but
+        // with the process.
+        let made = unsafe {
+            sys::thread_create_on(
+                &start.process,
+                measurer,
+                MEASURE_STACK.top(),
+                start.process.raw().0,
+                LOW,
+                Policy::Fifo,
+                abi::INIT_MSGBUF as usize + (2 * CPUS_MAX + 2) * PAGE as usize,
+                None,
+                1,
+            )
+        };
+        let Ok(thread) = made else {
+            return 2;
+        };
+        if sys::thread_start(&thread).is_err() {
+            return 3;
+        }
+        core::mem::forget(thread);
+        let park = sys::channel_create(LOW).expect("parking channel");
+        loop {
+            let _ = sys::receive(&park);
+        }
+    }
+}
+
+/// The stack of the measuring thread of the comparison.
+#[cfg(feature = "compare")]
+static MEASURE_STACK: Stack<{ 128 * 1024 }> = Stack::new();
+
+/// The measuring thread of the comparison: the run, on its own thread and CPU, then the end of the
+/// process with its code.
+#[cfg(feature = "compare")]
+extern "C" fn measurer(arg: u64) -> ! {
+    let process = Handle::<Process>::borrowed(abi::Handle(arg));
+    let Ok(me) = sys::self_thread() else {
+        sys::process_exit(4)
+    };
+    let code = run(&process, &me);
+    sys::process_exit(code)
+}
+
+fn run(process: &Handle<Process>, me: &Handle<Thread>) -> u64 {
     let _ = sys::thread_set_priority(me, LOW, Policy::Fifo);
     let (least, mean, most) = cpu_mhz();
     println!("wake cpu-mhz least {least} mean {mean} greatest {most} (dependent addition chain)");
     let mut gates: [Option<Handle<Channel>>; 2 * CPUS_MAX + 1] = [const { None }; 2 * CPUS_MAX + 1];
-    let cpus = start_load(&start.process, &mut gates);
+    let cpus = start_load(process, &mut gates);
     println!(
         "wake start hz {} cpus {cpus} levels {LOW} {HIGH} load {LOAD_LEVEL} talker {}",
         time::frequency(),
@@ -587,6 +740,8 @@ fn main(_: u64) -> u64 {
         let _ = sys::thread_set_priority(me, s.level, Policy::Fifo);
         let before = rounds();
         let talked = TALKED.load(Ordering::Relaxed);
+        HOG_MISSED.store(0, Ordering::Relaxed);
+        CHURN_MISSED.store(0, Ordering::Relaxed);
         RUN.store(s.load, Ordering::Release);
         TALK.store(s.talk, Ordering::Release);
         if s.load {
