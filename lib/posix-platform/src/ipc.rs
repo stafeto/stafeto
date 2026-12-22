@@ -177,7 +177,7 @@ pub unsafe extern "C" fn stafeto_mq_open(
     msgsize: i64,
 ) -> c_int {
     // SAFETY: the caller's promise.
-    let name = match unsafe { posix_abi::path(name) } {
+    let name = match unsafe { posix_abi::short_path(name) } {
         Ok(name) => name,
         Err(errno) => return -errno,
     };

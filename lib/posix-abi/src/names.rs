@@ -195,7 +195,7 @@ fn leave<T>(result: Result<T, c_int>) -> Result<T, c_int> {
 /// The dots of the new path go first, as for every path of the layer, so a path that leaves
 /// `/data` by `..` is a path of the RAM file service. The only exit turns a redirect nobody
 /// followed into EXDEV (`leave`): the code never reaches the caller.
-pub(crate) fn follow_path<T>(
+fn follow_short<T>(
     dirfd: c_int,
     path: &[u8],
     follow: bool,
@@ -206,6 +206,91 @@ pub(crate) fn follow_path<T>(
         Err(crate::EREDIRECT) => leave(follow_redirects(dirfd, path, follow, &mut attempt)),
         result => result,
     }
+}
+
+/// `follow_short` for a pathname of up to `PATHNAME_MAX` bytes: when the call ends in ENAMETOOLONG
+/// the directory part of the pathname is resolved piece by piece to a canonical path of at most
+/// `MAX_PATH` bytes (`follow_long`) and the call is made once more with it. A pathname the services
+/// take costs one comparison on a result that is an error already.
+pub(crate) fn follow_path<T>(
+    dirfd: c_int,
+    path: &[u8],
+    follow: bool,
+    mut attempt: impl FnMut(c_int, &[u8]) -> Result<T, c_int>,
+) -> Result<T, c_int> {
+    match follow_short(dirfd, path, follow, &mut attempt) {
+        Err(ENAMETOOLONG) if !cfg!(feature = "break-long-walk") => {
+            follow_long(dirfd, path, follow, &mut attempt)
+        }
+        result => result,
+    }
+}
+
+/// The path of the long pathname that the services take (see `posix_path::shorten`), and the call
+/// on it. The pieces are asked by `directory_piece`, which is `follow_short`, so the walk never
+/// enters itself and holds no lock between two pieces.
+#[cold]
+#[inline(never)]
+fn follow_long<T>(
+    dirfd: c_int,
+    path: &[u8],
+    follow: bool,
+    attempt: &mut impl FnMut(c_int, &[u8]) -> Result<T, c_int>,
+) -> Result<T, c_int> {
+    let mut short = [0u8; MAX_PATH + 1];
+    let length = shorten_path(dirfd, path, &mut short)?;
+    follow_short(AT_FDCWD, &short[..length], follow, attempt)
+}
+
+/// The path that the services take for the pathname `path` against `dirfd` (`AT_FDCWD` for the
+/// current directory): `Ok` with its length in `short`.
+#[cold]
+#[inline(never)]
+pub(crate) fn shorten_path(
+    dirfd: c_int,
+    path: &[u8],
+    short: &mut [u8; MAX_PATH + 1],
+) -> Result<usize, c_int> {
+    let mut start = [0u8; MAX_PATH + 1];
+    let mut start_length = 0;
+    if path.first() != Some(&b'/') {
+        start_length = start_directory(dirfd, &mut start)?;
+    }
+    shorten_from(&start[..start_length], path, short)
+}
+
+/// `posix_path::shorten` against the services; `start` is the canonical directory a relative
+/// pathname starts at.
+#[cold]
+#[inline(never)]
+pub(crate) fn shorten_from(
+    start: &[u8],
+    path: &[u8],
+    short: &mut [u8; MAX_PATH + 1],
+) -> Result<usize, c_int> {
+    posix_path::shorten(start, path, &mut directory_piece, short)
+}
+
+/// The canonical path of the directory a relative pathname starts at: the current directory or the
+/// directory of `dirfd`.
+fn start_directory(dirfd: c_int, out: &mut [u8; MAX_PATH + 1]) -> Result<usize, c_int> {
+    if dirfd == AT_FDCWD {
+        return crate::shared::with_files(|files| {
+            let cwd = files.cwd();
+            out[..cwd.len()].copy_from_slice(cwd);
+            Ok(cwd.len())
+        });
+    }
+    let fd = u32::try_from(dirfd).map_err(|_| EBADF)?;
+    crate::shared::held(fd, |_, target| descriptor_path(target, out))
+}
+
+/// The canonical path of the directory `text` (an absolute canonical path with a piece added), as
+/// the services answer it.
+fn directory_piece(text: &[u8], out: &mut [u8; MAX_PATH + 1]) -> Result<usize, c_int> {
+    follow_short(AT_FDCWD, text, true, |_, text| {
+        directory_path_once(text, out)
+    })
 }
 
 /// The errno of a lookup of a redirect that failed: a signal ended it (EINTR), anything else is
@@ -315,6 +400,10 @@ pub fn faccessat(dirfd: c_int, path: &[u8], mode: c_int, flags: c_int) -> Result
 }
 
 pub fn symlinkat(target: &[u8], new_dirfd: c_int, linkpath: &[u8]) -> Result<(), c_int> {
+    // A long target makes no walk of the path of the link.
+    if target.len() > MAX_PATH {
+        return Err(ENAMETOOLONG);
+    }
     follow_path(new_dirfd, linkpath, false, |dirfd, path| {
         symlinkat_once(target, dirfd, path)
     })
@@ -567,6 +656,29 @@ fn faccessat_ram_once(dirfd: c_int, path: &[u8], mode: c_int, flags: c_int) -> R
 
 /// rename: `renameat2` without flags.
 pub fn renameat(old_dirfd: c_int, old: &[u8], new_dirfd: c_int, new: &[u8]) -> Result<(), c_int> {
+    match renameat_once(old_dirfd, old, new_dirfd, new) {
+        Err(ENAMETOOLONG) => renameat_long(old_dirfd, old, new_dirfd, new),
+        result => result,
+    }
+}
+
+/// `renameat` with both names brought down to the path the services take: one request with both
+/// whole paths, so the effect is as atomic as for short names.
+#[cold]
+#[inline(never)]
+fn renameat_long(old_dirfd: c_int, old: &[u8], new_dirfd: c_int, new: &[u8]) -> Result<(), c_int> {
+    let (mut first, mut second) = ([0u8; MAX_PATH + 1], [0u8; MAX_PATH + 1]);
+    let first_length = shorten_path(old_dirfd, old, &mut first)?;
+    let second_length = shorten_path(new_dirfd, new, &mut second)?;
+    renameat_once(
+        AT_FDCWD,
+        &first[..first_length],
+        AT_FDCWD,
+        &second[..second_length],
+    )
+}
+
+fn renameat_once(old_dirfd: c_int, old: &[u8], new_dirfd: c_int, new: &[u8]) -> Result<(), c_int> {
     // Both names on the volume, or neither (EXDEV across the mount).
     if let Some((from, to)) = crate::data::pair(old_dirfd, old, new_dirfd, new)? {
         return crate::data::rename(&from, &to);
@@ -592,6 +704,41 @@ pub fn renameat(old_dirfd: c_int, old: &[u8], new_dirfd: c_int, new: &[u8]) -> R
 /// link and linkat: the new name is a link to the old name itself unless
 /// AT_SYMLINK_FOLLOW says to follow a symbolic link at the old name.
 pub fn linkat(
+    old_dirfd: c_int,
+    old: &[u8],
+    new_dirfd: c_int,
+    new: &[u8],
+    flags: c_int,
+) -> Result<(), c_int> {
+    match linkat_once(old_dirfd, old, new_dirfd, new, flags) {
+        Err(ENAMETOOLONG) => linkat_long(old_dirfd, old, new_dirfd, new, flags),
+        result => result,
+    }
+}
+
+/// `linkat` with both names brought down to the path the services take.
+#[cold]
+#[inline(never)]
+fn linkat_long(
+    old_dirfd: c_int,
+    old: &[u8],
+    new_dirfd: c_int,
+    new: &[u8],
+    flags: c_int,
+) -> Result<(), c_int> {
+    let (mut first, mut second) = ([0u8; MAX_PATH + 1], [0u8; MAX_PATH + 1]);
+    let first_length = shorten_path(old_dirfd, old, &mut first)?;
+    let second_length = shorten_path(new_dirfd, new, &mut second)?;
+    linkat_once(
+        AT_FDCWD,
+        &first[..first_length],
+        AT_FDCWD,
+        &second[..second_length],
+        flags,
+    )
+}
+
+fn linkat_once(
     old_dirfd: c_int,
     old: &[u8],
     new_dirfd: c_int,

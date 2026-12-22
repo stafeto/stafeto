@@ -50,6 +50,181 @@ pub fn simplify(from: &[u8], out: &mut [u8; MAX_PATH + 1]) -> usize {
     length
 }
 
+/// The longest pathname a call of the C library takes, without its terminator ({PATH_MAX} 4096).
+/// The services take 511 bytes (`MAX_PATH`); `shorten` brings a longer pathname down to that.
+pub const PATHNAME_MAX: usize = 4095;
+/// The longest component of a pathname ({NAME_MAX}).
+pub const NAME_MAX: usize = 255;
+/// ENAMETOOLONG, the one error `shorten` makes itself.
+pub const NAME_TOO_LONG: i32 = 36;
+/// ENOENT, for an empty pathname.
+pub const NO_ENTRY: i32 = 2;
+
+/// A pathname of up to `PATHNAME_MAX` bytes as a path of up to `MAX_PATH` bytes that names the same
+/// object (the canonical directory of everything before the last component, the last component
+/// as written, and its slash if it had one). `start` is the canonical absolute directory a
+/// relative pathname starts at. `directory(path, out)` makes the canonical path of the directory
+/// `path` (at most `MAX_PATH` bytes with no link in it) in `out` and returns its length, or the
+/// errno of the walk of the service (ENOENT, ENOTDIR, EACCES, ELOOP, ENAMETOOLONG).
+///
+/// The last component is left alone, so `O_NOFOLLOW`, `O_EXCL`, `lstat`, `unlink` and `rename` keep
+/// their meaning, and a last `.` or `..` reaches the call as written. The directory is resolved in
+/// pieces that fit the room: each `..` ends a piece, and a piece that the service refuses as too
+/// long is resolved again one component at a time (a link text may take the whole room).
+/// Each component is looked up at most twice. The errors are ENAMETOOLONG for a pathname over
+/// `PATHNAME_MAX`, a component over `NAME_MAX`, one component that does not fit below its
+/// directory and a result over `MAX_PATH`, and those of `directory`.
+#[cold]
+#[inline(never)]
+pub fn shorten(
+    start: &[u8],
+    path: &[u8],
+    directory: &mut dyn FnMut(&[u8], &mut [u8; MAX_PATH + 1]) -> Result<usize, i32>,
+    out: &mut [u8; MAX_PATH + 1],
+) -> Result<usize, i32> {
+    if path.is_empty() {
+        return Err(NO_ENTRY);
+    }
+    if path.len() > PATHNAME_MAX || path.split(|&b| b == b'/').any(|c| c.len() > NAME_MAX) {
+        return Err(NAME_TOO_LONG);
+    }
+    let trimmed_end = path.iter().rposition(|&b| b != b'/').map_or(0, |at| at + 1);
+    if trimmed_end == 0 {
+        out[0] = b'/';
+        return Ok(1);
+    }
+    let slash = trimmed_end < path.len();
+    let trimmed = &path[..trimmed_end];
+    let split = trimmed.iter().rposition(|&b| b == b'/');
+    let (prefix, last) = match split {
+        Some(at) => (&trimmed[..at], &trimmed[at + 1..]),
+        None => (&trimmed[..0], trimmed),
+    };
+    let mut here = [0u8; MAX_PATH + 1];
+    let mut here_len;
+    if path[0] == b'/' {
+        here[0] = b'/';
+        here_len = 1;
+    } else {
+        if start.is_empty() || start[0] != b'/' || start.len() > MAX_PATH {
+            return Err(NAME_TOO_LONG);
+        }
+        here[..start.len()].copy_from_slice(start);
+        here_len = start.len();
+    }
+    // The components gathered and not yet resolved: `piece` is their text, joined by slashes.
+    let mut piece = [0u8; MAX_PATH + 1];
+    let mut piece_len = 0;
+    for component in prefix.split(|&b| b == b'/') {
+        if component.is_empty() || component == b"." {
+            continue;
+        }
+        if component == b".." && cfg!(feature = "break-long-dotdot") {
+            // The break: the last name of the text goes, links or not.
+            if let Some(at) = piece[..piece_len].iter().rposition(|&b| b == b'/') {
+                piece_len = at;
+            } else if piece_len > 0 {
+                piece_len = 0;
+            } else {
+                here_len = parent(&here, here_len);
+            }
+            continue;
+        }
+        if component == b".." {
+            flush(&mut here, &mut here_len, &piece[..piece_len], directory)?;
+            piece_len = 0;
+            here_len = parent(&here, here_len);
+            continue;
+        }
+        // The text of `here`, a slash, the piece, a slash and the component must fit.
+        let base = if here_len == 1 { 0 } else { here_len };
+        let joined = base + 1 + piece_len + usize::from(piece_len > 0) + component.len();
+        if joined > MAX_PATH {
+            if piece_len == 0 {
+                // One component below the directory that does not fit.
+                return Err(NAME_TOO_LONG);
+            }
+            flush(&mut here, &mut here_len, &piece[..piece_len], directory)?;
+            piece_len = 0;
+            let base = if here_len == 1 { 0 } else { here_len };
+            if base + 1 + component.len() > MAX_PATH {
+                return Err(NAME_TOO_LONG);
+            }
+        }
+        if piece_len > 0 {
+            piece[piece_len] = b'/';
+            piece_len += 1;
+        }
+        piece[piece_len..piece_len + component.len()].copy_from_slice(component);
+        piece_len += component.len();
+    }
+    flush(&mut here, &mut here_len, &piece[..piece_len], directory)?;
+    let base = if here_len == 1 { 0 } else { here_len };
+    let total = base + 1 + last.len() + usize::from(slash);
+    if total > MAX_PATH {
+        return Err(NAME_TOO_LONG);
+    }
+    out[..base].copy_from_slice(&here[..base]);
+    out[base] = b'/';
+    out[base + 1..base + 1 + last.len()].copy_from_slice(last);
+    if slash {
+        out[total - 1] = b'/';
+    }
+    Ok(total)
+}
+
+/// The length of the canonical directory without its last name (the root has none).
+fn parent(path: &[u8], length: usize) -> usize {
+    let mut at = length;
+    while at > 1 && path[at - 1] != b'/' {
+        at -= 1;
+    }
+    (at - 1).max(1)
+}
+
+/// Resolves the gathered `piece` below `here`: `here` becomes the canonical directory. A piece of
+/// several components that the service refuses as too long goes again one component at a time.
+fn flush(
+    here: &mut [u8; MAX_PATH + 1],
+    here_len: &mut usize,
+    piece: &[u8],
+    directory: &mut dyn FnMut(&[u8], &mut [u8; MAX_PATH + 1]) -> Result<usize, i32>,
+) -> Result<(), i32> {
+    if piece.is_empty() {
+        return Ok(());
+    }
+    let mut asked = [0u8; MAX_PATH + 1];
+    let mut answer = [0u8; MAX_PATH + 1];
+    let once = |here: &[u8], text: &[u8], asked: &mut [u8; MAX_PATH + 1]| {
+        let base = if here.len() == 1 { 0 } else { here.len() };
+        if base + 1 + text.len() > MAX_PATH {
+            return Err(NAME_TOO_LONG);
+        }
+        asked[..base].copy_from_slice(&here[..base]);
+        asked[base] = b'/';
+        asked[base + 1..base + 1 + text.len()].copy_from_slice(text);
+        Ok(base + 1 + text.len())
+    };
+    let length = once(&here[..*here_len], piece, &mut asked)?;
+    match directory(&asked[..length], &mut answer) {
+        Ok(found) => {
+            here[..found].copy_from_slice(&answer[..found]);
+            *here_len = found;
+            Ok(())
+        }
+        Err(NAME_TOO_LONG) if piece.contains(&b'/') => {
+            for component in piece.split(|&b| b == b'/') {
+                let length = once(&here[..*here_len], component, &mut asked)?;
+                let found = directory(&asked[..length], &mut answer)?;
+                here[..found].copy_from_slice(&answer[..found]);
+                *here_len = found;
+            }
+            Ok(())
+        }
+        Err(error) => Err(error),
+    }
+}
+
 pub struct PathState {
     cwd: [u8; MAX_PATH + 1],
     length: usize,
@@ -192,5 +367,293 @@ mod tests {
         let state = PathState::new();
         let (out, n) = resolved(&state, b"/\xff").unwrap();
         assert_eq!(&out[..n], b"/\xff");
+    }
+}
+
+#[cfg(test)]
+mod shorten_tests {
+    extern crate std;
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::string::{String, ToString};
+    use std::vec::Vec;
+
+    enum Node {
+        Dir { closed: bool },
+        Link(String),
+        File,
+    }
+
+    /// A small tree and the walk of a service over it: canonical paths of at most MAX_PATH bytes,
+    /// links expanded, `..` physical, ENAMETOOLONG for a working path over MAX_PATH.
+    struct Model {
+        nodes: BTreeMap<String, Node>,
+        lookups: usize,
+    }
+
+    impl Model {
+        fn new() -> Self {
+            let mut nodes = BTreeMap::new();
+            nodes.insert("/".to_string(), Node::Dir { closed: false });
+            Model { nodes, lookups: 0 }
+        }
+        fn dir(&mut self, path: &str) {
+            self.nodes
+                .insert(path.to_string(), Node::Dir { closed: false });
+        }
+        fn closed(&mut self, path: &str) {
+            self.nodes
+                .insert(path.to_string(), Node::Dir { closed: true });
+        }
+        fn link(&mut self, path: &str, text: &str) {
+            self.nodes
+                .insert(path.to_string(), Node::Link(text.to_string()));
+        }
+        fn file(&mut self, path: &str) {
+            self.nodes.insert(path.to_string(), Node::File);
+        }
+        /// The canonical path of the directory `text`, as the service answers a walk.
+        fn canon(&mut self, text: &[u8]) -> Result<String, i32> {
+            self.lookups += 1;
+            if text.len() > MAX_PATH {
+                return Err(NAME_TOO_LONG);
+            }
+            let mut work: Vec<String> = text
+                .split(|&b| b == b'/')
+                .rev()
+                .map(|c| String::from_utf8(c.to_vec()).unwrap())
+                .collect();
+            let mut here = String::from("/");
+            let mut links = 0;
+            while let Some(part) = work.pop() {
+                if part.is_empty() || part == "." {
+                    continue;
+                }
+                if part == ".." {
+                    let cut = here.rfind('/').unwrap();
+                    here.truncate(cut.max(1));
+                    continue;
+                }
+                let next = if here == "/" {
+                    std::format!("/{part}")
+                } else {
+                    std::format!("{here}/{part}")
+                };
+                match self.nodes.get(&next) {
+                    None => return Err(2),
+                    Some(Node::File) => return Err(20),
+                    Some(Node::Dir { closed }) => {
+                        if *closed {
+                            // The walk searches it only to go on.
+                            if !work.iter().all(|c| c.is_empty() || c == ".") {
+                                return Err(13);
+                            }
+                        }
+                        here = next;
+                    }
+                    Some(Node::Link(target)) => {
+                        links += 1;
+                        if links > 32 {
+                            return Err(40);
+                        }
+                        let rest: usize = work.iter().map(|c| c.len() + 1).sum();
+                        if target.len() + rest > MAX_PATH {
+                            return Err(NAME_TOO_LONG);
+                        }
+                        if target.starts_with('/') {
+                            here = String::from("/");
+                        }
+                        for c in target.split('/').rev() {
+                            work.push(c.to_string());
+                        }
+                    }
+                }
+            }
+            if here.len() > MAX_PATH {
+                return Err(NAME_TOO_LONG);
+            }
+            Ok(here)
+        }
+    }
+
+    fn run(model: &mut Model, start: &str, path: &[u8]) -> Result<String, i32> {
+        let mut out = [0u8; MAX_PATH + 1];
+        let mut callback = |text: &[u8], answer: &mut [u8; MAX_PATH + 1]| {
+            let found = model.canon(text)?;
+            answer[..found.len()].copy_from_slice(found.as_bytes());
+            Ok(found.len())
+        };
+        let length = shorten(start.as_bytes(), path, &mut callback, &mut out)?;
+        Ok(String::from_utf8(out[..length].to_vec()).unwrap())
+    }
+
+    fn tree() -> Model {
+        let mut m = Model::new();
+        for d in ["/a", "/a/b", "/a/x", "/d", "/c"] {
+            m.dir(d);
+        }
+        m.link("/l", "/a/b");
+        m
+    }
+
+    #[test]
+    fn dot_dot_after_a_link_is_the_physical_parent() {
+        let mut m = tree();
+        assert_eq!(run(&mut m, "/", b"l/../x/f"), Ok("/a/x/f".to_string()));
+        assert_eq!(run(&mut m, "/a", b"b/../../d/f/"), Ok("/d/f/".to_string()));
+        assert_eq!(run(&mut m, "/", b"/../../d/./f"), Ok("/d/f".to_string()));
+        assert_eq!(run(&mut m, "/", b"///"), Ok("/".to_string()));
+        assert_eq!(run(&mut m, "/", b"f"), Ok("/f".to_string()));
+        // The last component is never resolved: a link, a dot and two dots stay as written.
+        assert_eq!(run(&mut m, "/", b"a/l"), Ok("/a/l".to_string()));
+        assert_eq!(run(&mut m, "/a", b"b/.."), Ok("/a/b/..".to_string()));
+        assert_eq!(run(&mut m, "/", b"/d/."), Ok("/d/.".to_string()));
+    }
+
+    #[test]
+    fn four_thousand_bytes_of_dots_name_a_short_object() {
+        let mut m = tree();
+        let mut path = std::vec![b'd', b'/'];
+        while path.len() < 4000 {
+            path.extend_from_slice(b"./");
+        }
+        path.push(b'f');
+        assert!(path.len() >= 4000 && path.len() <= PATHNAME_MAX);
+        assert_eq!(run(&mut m, "/", &path), Ok("/d/f".to_string()));
+        // The most a pathname may take.
+        let mut edge = std::vec![b'd', b'/'];
+        while edge.len() < PATHNAME_MAX - 1 {
+            edge.extend_from_slice(b"./");
+        }
+        edge.truncate(PATHNAME_MAX - 1);
+        edge.push(b'f');
+        assert_eq!(edge.len(), PATHNAME_MAX);
+        assert_eq!(run(&mut m, "/", &edge), Ok("/d/f".to_string()));
+    }
+
+    #[test]
+    fn too_long_a_pathname_or_component_is_refused_with_no_lookup() {
+        let mut m = tree();
+        let long = std::vec![b'/'; PATHNAME_MAX + 1];
+        assert_eq!(run(&mut m, "/", &long), Err(NAME_TOO_LONG));
+        let mut name = std::vec![b'a'; NAME_MAX + 1];
+        assert_eq!(run(&mut m, "/", &name), Err(NAME_TOO_LONG));
+        name.insert(0, b'/');
+        name.extend_from_slice(b"/f");
+        assert_eq!(run(&mut m, "/", &name), Err(NAME_TOO_LONG));
+        // The last component too.
+        let mut last = b"d/".to_vec();
+        last.extend_from_slice(&std::vec![b'z'; NAME_MAX + 1]);
+        assert_eq!(run(&mut m, "/", &last), Err(NAME_TOO_LONG));
+        assert_eq!(m.lookups, 0);
+        assert_eq!(run(&mut m, "/", b""), Err(NO_ENTRY));
+    }
+
+    #[test]
+    fn two_thousand_components_cost_at_most_two_lookups_each() {
+        let mut m = tree();
+        let mut path = Vec::new();
+        let mut components = 0;
+        while path.len() < 3990 {
+            path.extend_from_slice(b"a/../");
+            components += 2;
+        }
+        path.push(b'f');
+        assert!(components >= 1500);
+        assert_eq!(run(&mut m, "/", &path), Ok("/f".to_string()));
+        assert!(m.lookups <= 2 * components, "{} lookups", m.lookups);
+        // 2,000 one-letter components in the first pieces.
+        let mut m = tree();
+        let mut path = Vec::new();
+        for _ in 0..1000 {
+            path.extend_from_slice(b"./");
+        }
+        path.extend_from_slice(b"a/b/../x/f");
+        assert_eq!(run(&mut m, "/", &path), Ok("/a/x/f".to_string()));
+        assert!(m.lookups <= 4);
+    }
+
+    #[test]
+    fn a_link_text_of_four_hundred_bytes_followed_by_two_hundred_of_path_resolves() {
+        let mut m = Model::new();
+        m.dir("/n");
+        m.dir("/n/m");
+        // 400 bytes of text for "/n/m": dots in the middle.
+        let mut text = String::from("/n/");
+        while text.len() < 396 {
+            text.push_str("./");
+        }
+        text.push_str("m");
+        m.link("/k", &text);
+        let mut below = String::from("/n/m");
+        let mut path = b"k/".to_vec();
+        for _ in 0..70 {
+            below.push_str("/m");
+            m.dir(&below);
+            path.extend_from_slice(b"m/");
+        }
+        path.extend_from_slice(b"f");
+        assert!(path.len() > 140);
+        // As one piece, the walk of the service says too long (400 bytes of text and 140 of path);
+        // one component at a time, "k" expands alone.
+        let want = std::format!("{below}/f");
+        assert_eq!(run(&mut m, "/", &path), Ok(want));
+        assert!(m.lookups > 70 && m.lookups <= 2 * 71 + 1, "{}", m.lookups);
+    }
+
+    #[test]
+    fn errors_of_the_walk_come_back_as_they_are() {
+        let mut m = tree();
+        m.closed("/c");
+        m.file("/a/file");
+        let mut long = b"nowhere/".to_vec();
+        while long.len() < 800 {
+            long.extend_from_slice(b"./");
+        }
+        long.extend_from_slice(b"f");
+        assert_eq!(run(&mut m, "/", &long), Err(2));
+        let mut closed = b"c/".to_vec();
+        closed.extend_from_slice(b"sub/");
+        while closed.len() < 700 {
+            closed.extend_from_slice(b"./");
+        }
+        closed.extend_from_slice(b"f");
+        assert_eq!(run(&mut m, "/", &closed), Err(13));
+        assert_eq!(run(&mut m, "/", b"a/file/x/f"), Err(20));
+    }
+
+    #[test]
+    fn a_working_directory_of_four_hundred_bytes_joins_with_a_long_relative_path() {
+        let mut m = Model::new();
+        let mut deep = String::new();
+        for i in 0..4 {
+            deep.push_str(&std::format!("/{}{i}", "w".repeat(95)));
+            m.dir(&deep);
+        }
+        assert!(deep.len() > 380);
+        let mut relative = Vec::new();
+        for _ in 0..80 {
+            relative.extend_from_slice(b"./");
+        }
+        relative.extend_from_slice(b"f");
+        assert!(deep.len() + 1 + relative.len() > MAX_PATH);
+        let want = std::format!("{deep}/f");
+        assert_eq!(run(&mut m, &deep, &relative), Ok(want));
+    }
+
+    #[test]
+    fn a_name_that_does_not_fit_below_its_directory_is_too_long() {
+        let mut m = Model::new();
+        let mut deep = String::new();
+        for i in 0..3 {
+            deep.push_str(&std::format!("/{}{i}", "w".repeat(160)));
+            m.dir(&deep);
+        }
+        let mut path = b"x".repeat(200);
+        path.extend_from_slice(b"/f");
+        assert_eq!(run(&mut m, &deep, &path), Err(NAME_TOO_LONG));
+        // The last component that makes the result pass 511.
+        let name = "n".repeat(100);
+        assert_eq!(run(&mut m, &deep, name.as_bytes()), Err(NAME_TOO_LONG));
     }
 }

@@ -936,9 +936,12 @@ impl Shadow {
         path: &[u8],
         out: &'o mut [u8; proto_loader::PATH_MAX],
     ) -> Result<&'o [u8], i32> {
-        use crate::constants::{ENAMETOOLONG, ENOENT};
+        use crate::constants::ENOENT;
         if path.is_empty() {
             return Err(ENOENT);
+        }
+        if path.len() > out.len() {
+            return self.absolute_long(path, out);
         }
         let parts: [&[u8]; 3] = if path[0] == b'/' {
             [path, b"", b""]
@@ -949,7 +952,7 @@ impl Shadow {
         };
         let len: usize = parts.iter().map(|p| p.len()).sum();
         if len > out.len() {
-            return Err(ENAMETOOLONG);
+            return self.absolute_long(path, out);
         }
         let mut at = 0;
         for p in parts {
@@ -957,6 +960,21 @@ impl Shadow {
             at += p.len();
         }
         Ok(&out[..len])
+    }
+
+    /// `absolute` of a path that does not fit with the current directory: the directory part is
+    /// resolved piece by piece (`names::shorten_from`) and the path that comes out fits.
+    #[cold]
+    #[inline(never)]
+    fn absolute_long<'o>(
+        &self,
+        path: &[u8],
+        out: &'o mut [u8; proto_loader::PATH_MAX],
+    ) -> Result<&'o [u8], i32> {
+        let mut short = [0; crate::names::MAX_PATH + 1];
+        let length = crate::names::shorten_from(self.cwd(), path, &mut short)?;
+        out[..length].copy_from_slice(&short[..length]);
+        Ok(&out[..length])
     }
 
     /// The final alias of a temporary open closes at this point in the
@@ -1599,6 +1617,11 @@ pub fn spawn_search<'s, 'a>(
     if file.is_empty() {
         return Err(ENOENT);
     }
+    // A pathname of more than 511 bytes: its directory part is resolved piece by piece and the
+    // checks that follow are made on the short path.
+    if search.is_none() && file.len() > proto_loader::PATH_MAX {
+        return spawn_long(file, argv, envp, attributes, actions);
+    }
     // A program is never run from the data volume: EACCES before any request to the loader.
     if search.is_none() && crate::data::route(crate::names::AT_FDCWD, file)?.is_some() {
         return Err(crate::constants::EACCES);
@@ -1620,6 +1643,22 @@ pub fn spawn_search<'s, 'a>(
     };
     let file = checked.as_ref().map_or(file, |abs| abs.bytes());
     spawn_approved(file, search, argv, envp, attributes, actions)
+}
+
+/// `spawn_search` of a pathname over 511 bytes, brought down against the current directory of the
+/// caller (`names::shorten_path`).
+#[cold]
+#[inline(never)]
+fn spawn_long<'s, 'a>(
+    file: &[u8],
+    argv: impl Iterator<Item = &'s [u8]> + Clone,
+    envp: impl Iterator<Item = &'s [u8]> + Clone,
+    attributes: SpawnAttributes,
+    actions: impl Iterator<Item = FileAction<'a>>,
+) -> Result<i32, i32> {
+    let mut short = [0; crate::names::MAX_PATH + 1];
+    let length = crate::names::shorten_path(crate::names::AT_FDCWD, file, &mut short)?;
+    spawn_search(&short[..length], None, argv, envp, attributes, actions)
 }
 
 /// `spawn_search` of a path that was refused with EACCES: a script of a layer of the user is
@@ -1666,7 +1705,18 @@ fn spawn_approved<'s, 'a>(
         .into_iter()
         .try_for_each(|action| shadow.apply(action))
         .and_then(|()| match search {
-            None => spawn_shadowed(file, argv, envp, attributes, sched, &shadow),
+            None => {
+                match spawn_shadowed(file, argv.clone(), envp.clone(), attributes, sched, &shadow) {
+                    // The path and the current directory of the child pass 511 bytes together: the
+                    // path against that directory, shortened.
+                    Err(crate::constants::ENAMETOOLONG) if file.first() != Some(&b'/') => {
+                        let mut full = [0; proto_loader::PATH_MAX];
+                        let full = shadow.absolute(file, &mut full)?;
+                        spawn_shadowed(full, argv, envp, attributes, sched, &shadow)
+                    }
+                    other => other,
+                }
+            }
             Some(search) => {
                 let mut program = [0; proto_loader::PATH_MAX];
                 let program = shadow.find_program(file, search, &mut program)?;
@@ -1748,6 +1798,29 @@ impl Shadow {
         }
     }
 
+    /// The path of `directory/file` of a candidate of the search of PATH that passes 511 bytes: the
+    /// directory is resolved (`names::shorten_from` of the directory and a last `.`) and the name
+    /// is added to its canonical path, so that a long directory takes the room of the name too.
+    #[cold]
+    #[inline(never)]
+    fn long_candidate<'o>(
+        &self,
+        directory: &[u8],
+        file: &[u8],
+        out: &'o mut [u8; proto_loader::PATH_MAX],
+    ) -> Result<&'o [u8], i32> {
+        use crate::constants::ENAMETOOLONG;
+        let mut joined = [0u8; posix_path::PATHNAME_MAX + 1];
+        let length = directory.len() + 1 + file.len();
+        if length > posix_path::PATHNAME_MAX {
+            return Err(ENAMETOOLONG);
+        }
+        joined[..directory.len()].copy_from_slice(directory);
+        joined[directory.len()] = b'/';
+        joined[directory.len() + 1..length].copy_from_slice(file);
+        self.absolute(&joined[..length], out)
+    }
+
     /// The first directory of `search` with a file `file` the caller may
     /// execute, as an absolute path against the shadow's current directory.
     fn find_program<'o>(
@@ -1766,15 +1839,21 @@ impl Shadow {
             };
             let mut candidate = [0; proto_loader::PATH_MAX];
             let length = directory.len() + 1 + file.len();
-            if length > candidate.len() {
-                continue;
-            }
-            candidate[..directory.len()].copy_from_slice(directory);
-            candidate[directory.len()] = b'/';
-            candidate[directory.len() + 1..length].copy_from_slice(file);
             let mut full = [0; proto_loader::PATH_MAX];
-            let Ok(full) = self.absolute(&candidate[..length], &mut full) else {
-                continue;
+            let full = if length > candidate.len() {
+                // A directory of PATH that is long: its canonical path first, the name after it.
+                let Ok(full) = self.long_candidate(directory, file, &mut full) else {
+                    continue;
+                };
+                full
+            } else {
+                candidate[..directory.len()].copy_from_slice(directory);
+                candidate[directory.len()] = b'/';
+                candidate[directory.len() + 1..length].copy_from_slice(file);
+                let Ok(full) = self.absolute(&candidate[..length], &mut full) else {
+                    continue;
+                };
+                full
             };
             // A candidate that execve would refuse is passed over, as execvp
             // passes it: a directory has the search permission for X_OK and
@@ -1897,6 +1976,29 @@ pub fn exec<'s>(
     // stack of a program is 64 KiB).
     match refused {
         Err(crate::constants::EACCES) => exec_refused(path, argv, envp, umask),
+        Err(crate::constants::ENAMETOOLONG) => exec_long(path, argv, envp, umask),
+        other => other,
+    }
+}
+
+/// `exec` of a pathname that the loader's block does not take (over 511 bytes with the current
+/// directory): the directory part is resolved piece by piece (`names::shorten_path`) and the
+/// program runs again by the short path. The error comes before any thread, descriptor or session
+/// is changed, so the second attempt starts from the same state. A script run this way sees the
+/// short path as its name.
+#[cold]
+#[inline(never)]
+fn exec_long<'s>(
+    path: &[u8],
+    argv: impl Iterator<Item = &'s [u8]> + Clone,
+    envp: impl Iterator<Item = &'s [u8]> + Clone,
+    umask: u32,
+) -> Result<core::convert::Infallible, i32> {
+    let mut short = [0; crate::names::MAX_PATH + 1];
+    let length = crate::names::shorten_path(crate::names::AT_FDCWD, path, &mut short)?;
+    let short = &short[..length];
+    match exec_selected(ExecSource::Path(short), argv.clone(), envp.clone(), umask) {
+        Err(crate::constants::EACCES) => exec_refused(short, argv, envp, umask),
         other => other,
     }
 }
