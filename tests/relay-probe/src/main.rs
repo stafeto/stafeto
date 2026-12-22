@@ -105,7 +105,7 @@ extern "C" fn main(_: isize, _: *mut *mut c_char, _: *mut *mut c_char) -> c_int 
     }
     let mut tick = 0u32;
     let mut burst = false;
-    // After /tmp/fill-go exists: 25 numbered lines on each of 20 ticks, 500 in all, for the test
+    // After /tmp/fill-go exists: 100 numbered lines on each of 3 ticks, 300 in all, for the test
     // of a slow start of the network (more lines than the mirror holds, spread over a minute).
     let (mut filling, mut fills) = (0u32, 0u32);
     loop {
@@ -117,11 +117,11 @@ extern "C" fn main(_: isize, _: *mut *mut c_char, _: *mut *mut c_char) -> c_int 
         rt::println!("relay-probe: tick {tick}");
         // SAFETY: a NUL-terminated path.
         if filling == 0 && unsafe { access(c"/tmp/fill-go".as_ptr(), 0) } == 0 {
-            filling = 20;
+            filling = 3;
         }
         if filling > 0 {
             filling -= 1;
-            for _ in 0..25 {
+            for _ in 0..100 {
                 fills += 1;
                 rt::println!("relay-probe: fill {fills}");
             }

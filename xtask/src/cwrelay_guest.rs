@@ -445,13 +445,13 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
         on(machine, k, e, &image)?;
     }
     if wanted("slow") {
-        slow_start(machine, k, e, &image, false)?;
+        slow_start(machine, k, e, &image, "slow")?;
     }
     if wanted("ring") {
-        ring_break(machine, k, e, &ring)?;
+        slow_start(machine, k, e, &ring, "ring")?;
     }
     if wanted("poll") {
-        slow_start(machine, k, e, &poll, true)?;
+        slow_start(machine, k, e, &poll, "poll")?;
     }
     if wanted("traced") {
         traced_run(machine, &stamps.image, &stamps.elf, &traced)?;
@@ -720,49 +720,20 @@ fn stream_after(
     boot_stream(&fake.events(), run.lines())
 }
 
-/// The mirror of 64 records: an ordinary boot must lose lines and the check must say so.
-fn ring_break(
-    machine: &'static qemu::Machine,
-    kernel: &Path,
-    elf: &Path,
-    image: &Path,
-) -> Result<(), String> {
-    let fake = Fake::start("ring", Some(USER_DATA_ON.as_bytes()))?;
-    let mut run = boot(machine, kernel, image, &fake)?;
-    let result = (|| -> Result<(), String> {
-        run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
-        run.expect_seen(
-            "cwrelay: on, logs yes, metrics every 10 s, spans yes",
-            BOOT_WITHIN,
-        )?;
-        match stream_after(
-            &fake,
-            &mut run,
-            "cwrelay: on, logs yes, metrics every 10 s, spans yes",
-            STEP_WITHIN,
-        ) {
-            Err(why) => {
-                println!("net-cwrelay: the break (64 records) is caught: {why}");
-                Ok(())
-            }
-            Ok(()) => Err("the check of the boot lines passed on a mirror of 64 records".into()),
-        }
-    })();
-    finish(run, elf, &fake, result, "ring")
-}
-
 /// A slow start of the network: the metadata service answers after 110 s, so the program reads
-/// the console for a long time before it knows it is on, and the stand-in prints 500 numbered
+/// the console for a long time before it knows it is on, and the stand-in prints 300 numbered
 /// lines meanwhile (more than the mirror holds). With `broken` the reader starts only once the
-/// user data has come, and the check must say that lines were lost.
+/// user data has come, and the check must say that lines were lost; so it must when the mirror
+/// has the 64 records of its first version (`name` "ring"), since the stand-in prints 100 lines
+/// at once.
 fn slow_start(
     machine: &'static qemu::Machine,
     kernel: &Path,
     elf: &Path,
     image: &Path,
-    broken: bool,
+    name: &str,
 ) -> Result<(), String> {
-    let name = if broken { "poll" } else { "slow" };
+    let broken = name != "slow";
     let fake = Fake::start(name, Some(USER_DATA_ON.as_bytes()))?;
     let late = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -789,7 +760,7 @@ fn slow_start(
         let checked = stream_after(
             &fake,
             &mut run,
-            "relay-probe: fill 500",
+            "relay-probe: fill 300",
             Duration::from_secs(240),
         );
         match (broken, checked) {
@@ -804,14 +775,14 @@ fn slow_start(
                             .ok()
                     })
                     .collect::<Vec<_>>();
-                if fills != (1..=500).collect::<Vec<_>>() {
+                if fills != (1..=300).collect::<Vec<_>>() {
                     return Err(format!(
-                        "the 500 lines of the slow start are not whole: {} of them",
+                        "the 300 lines of the slow start are not whole: {} of them",
                         fills.len()
                     ));
                 }
                 println!(
-                    "net-cwrelay: a slow start of the network (110 s) loses none of 500 lines, none twice ok"
+                    "net-cwrelay: a slow start of the network (110 s) loses none of 300 lines, none twice ok"
                 );
                 Ok(())
             }
@@ -822,7 +793,9 @@ fn slow_start(
                 );
                 Ok(())
             }
-            (true, Ok(())) => Err("the check of the slow start passed with a late reader".into()),
+            (true, Ok(())) => Err(format!(
+                "the check of the slow start passed in the break {name}"
+            )),
         }
     })();
     finish(run, elf, &fake, result, name)
