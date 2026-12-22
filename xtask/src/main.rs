@@ -3157,6 +3157,8 @@ commands:
   net-wgd [ready|break|break-methods|break-join|break-key]
                       the VPN service with a user-space peer: handshake, UDP and ICMP exchange, kill,
                       generation 2 with a new key, the snapshot refuses writes (no root, no Docker)
+  wgd-idle [break]    the production loop of wgd idles for 120 s of guest time under -icount on one CPU:
+                      the longest stretch of each piece of the loop, and no overrun of the data budget
   wgd-flood --phases g:u:r:ms,... [--echo N] [--sources N] [--shift S]
                       a flood of handshake initiations on wgd under -icount on one CPU, with an
                       honest peer beside it (rates per second of guest time)
@@ -3938,6 +3940,7 @@ fn main() {
         Some("wgd-probe") => net_probe::wgd(&args[1..]),
         Some("net-wgd") => net_probe::net_wgd(&args[1..]),
         Some("wgd-flood") => net_probe::wgd_flood(&args[1..]),
+        Some("wgd-idle") => net_probe::wgd_idle(&args[1..]),
         Some("net-probe") => net_probe::command(&args[1..]),
         Some("net-curl") => net_curl::command(&args[1..]),
         Some("otel-live") => otel_live::command(&args[1..]),
@@ -6403,6 +6406,7 @@ fn write_elf_image(
         || name == "boot-wgd-fresh-key.img"
         || name == "boot-wgd-late-join.img"
         || name == "boot-wgd-flood.img"
+        || name == "boot-wgd-idle.img"
     {
         list.push((
             "wgd.conf",
@@ -14456,6 +14460,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("net-wgd break-join", || {
             net_probe::net_wgd(&["break-join".to_owned()])
         }),
+        // The idle `wgd` under -icount for 120 s of guest time: the budget of the data path does
+        // not run out. Its break adds a scan of 400 us to the pass of every 100 ms.
+        job("wgd-idle", || net_probe::wgd_idle(&[])),
+        job("wgd-idle break", || {
+            net_probe::wgd_idle(&["break".to_owned()])
+        }),
         // The try-out image of EC2 on QEMU: its page on 80, 443 and 8080, a login, `pkg search`
         // and the image check. Also in the group `net`.
         job("net-try", || net_try::probe(&qemu::VIRT_2G)),
@@ -18600,7 +18610,11 @@ fn ci_lints() -> Result<(), String> {
             .args(["--target", PROGRAM_TARGET, "--", "-D", "warnings"]),
     );
     // wgd has no allocator, and the features of the services above would give it one: apart.
-    for features in ["", "restart-probe,session-probe"] {
+    for features in [
+        "",
+        "restart-probe,session-probe",
+        "idle-probe,break-idle-scan",
+    ] {
         failed.lint(
             cargo()
                 .args(["clippy", "--package", "wgd", "--features", features])

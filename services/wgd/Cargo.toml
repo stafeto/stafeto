@@ -20,6 +20,10 @@ port-probe = ["restart-probe"]
 # and prints how many were refused (`cargo xtask net-wgd`).
 session-probe = []
 flood-probe = ["boot-peers"]
+# The idle thread reports the longest stretch of each piece of its loop and the overruns of its budget (`cargo xtask wgd-idle`).
+idle-probe = ["boot-peers"]
+# The break: the pass of every 100 ms scans for 400 us of the clock, more than the budget of the data path (`cargo xtask wgd-idle break`).
+break-idle-scan = ["idle-probe"]
 # The break: the first version's global count before MAC1 (cargo test -p wgd --features break-count-before-mac1 fails).
 break-count-before-mac1 = []
 
