@@ -1240,23 +1240,24 @@ el0_pair_other:
 
 // The unmapper of the race of a touch with mem_unmap, on the other CPU from the toucher. x0 the
 // words of the shared page (word 1 holds a failure code, word 2 the round the toucher reached,
-// word 3 the round this thread reached, the words 128 and up the wait before the call of each
-// round, in turns of a loop, the words 256 and up the x0 of its calls), x1 the first byte of the lazy
-// mapping, x2 a handle to the own process, x5 the rounds, x6 the bytes one round unmaps. In
-// round r it reaches r + 1, waits until the toucher has, waits its turns, and unmaps the x6
-// bytes from x1 + r * x6.
+// word 3 the round this thread reached, word 5 the rounds to make, which the toucher raises
+// between sweeps, the words 16 and up the wait before the call of each round, in turns of a
+// loop, the words 256 and up the x0 of its calls), x1 the first byte of the lazy mapping, x2 a
+// handle to the own process, x6 the bytes one round unmaps. In round r it reaches r + 1, waits
+// until the toucher has, ends when r reached word 5, waits its turns, and unmaps the x6 bytes
+// from x1 + r * x6.
 .global el0_pair_unmapper
 el0_pair_unmapper:
     mov     x19, x0
     mov     x20, x1
     mov     x21, x2
-    mov     x24, x5
     mov     x25, x6
     mov     x28, xzr
-    add     x26, x19, #1024
+    add     x26, x19, #128
     add     x27, x19, #2048
     add     x22, x19, #16
     add     x23, x19, #24
+    add     x24, x19, #40
 pu_round:
     add     x12, x28, #1
     stlr    x12, [x23]
@@ -1275,7 +1276,10 @@ pu_round:
     mov     x0, #1
     str     x0, [x19, #8]
     b       pu_end
-2:  ldr     x14, [x26, x28, lsl #3]
+2:  ldar    x10, [x24]
+    cmp     x28, x10
+    b.hs    pu_end
+    ldr     x14, [x26, x28, lsl #3]
 3:  cbz     x14, 4f
     sub     x14, x14, #1
     b       3b
@@ -1285,10 +1289,7 @@ pu_round:
     svc     #CALL_MEM_UNMAP
     str     x0, [x27, x28, lsl #3]
     add     x28, x28, #1
-    cmp     x28, x24
-    b.lo    pu_round
-    add     x12, x28, #1
-    stlr    x12, [x23]
+    b       pu_round
 pu_end:
     svc     #CALL_THREAD_EXIT
     svc     #SVC_DONE

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! Two CPUs and one lazy page (issue 1098). Each test runs many rounds. In round r both CPUs
+//! Two CPUs and one lazy page (issue 1098). Each test runs rounds in sweeps. In round r both CPUs
 //! reach a barrier, wait a number of turns of a loop that the round fixes (the offset between
 //! them sweeps from one CPU far ahead to the other far ahead), and act on the page of the round.
 //! The tests count which of the orders happened and fail when one never did:
@@ -16,6 +16,13 @@
 //!   fails after the frame was placed and charged, and both CPUs touch the page. The order is
 //!   who placed the frame; the page keeps one frame and one charge, and a touch with the quota
 //!   restored maps it.
+//!
+//! A sweep of rounds that misses an order is repeated on fresh pages (at most `SWEEPS` sweeps
+//! and 5 s), so that a loaded machine that misses an order by chance gets more tries before the
+//! test fails.
+//!
+//! TLB maintenance is not covered: the touches call `lazy_fault` in the kernel, and the judge
+//! reads descriptors only, so a stale TLB entry after the unmap would go unseen.
 //!
 //! The touches are made in the kernel (`process::lazy_fault` in a section, as the fault of a
 //! thread does), which gives the test the outcome of each; the unmapper is a program that makes
@@ -62,25 +69,28 @@ struct Pair {
 
 const SAME: Pair = Pair {
     kind: Kind::Same,
-    rounds: 240,
+    rounds: 60,
     pages: 1024,
     chunk: 0,
 };
 const UNMAP: Pair = Pair {
     kind: Kind::Unmap,
-    rounds: 120,
-    pages: 3840,
+    rounds: 30,
+    pages: 7680,
     chunk: 32,
 };
 const PLACE: Pair = Pair {
     kind: Kind::Place,
-    rounds: 240,
+    rounds: 60,
     pages: 1024,
     chunk: 0,
 };
 
+/// The most sweeps of a test and the most time they take (the counter, in seconds).
+const SWEEPS: usize = 8;
+const SWEEP_SECONDS: u64 = 5;
 /// The most rounds of a test.
-const MAX_ROUNDS: usize = 256;
+const MAX_ROUNDS: usize = 512;
 /// Turns of a loop one step of the offset between the CPUs is, and the range of the steps
 /// (`skew`).
 const UNIT: u64 = 16;
@@ -90,7 +100,9 @@ const SPAN: u64 = 256;
 const FAILURE: usize = 1;
 const ARRIVED: [usize; 2] = [2, 3];
 const GO: usize = 4;
-const WAITS: usize = 128;
+/// The rounds the CPU with role 0 will run, which the other reads at the start of each round.
+const LIMIT: usize = 5;
+const WAITS: usize = 16;
 const RESULTS: usize = 256;
 
 /// What each side saw in each round: bit 0 the page had its frame when the touch began, bit 1
@@ -100,6 +112,8 @@ static SEEN: [[AtomicU8; MAX_ROUNDS]; 2] = [const { [const { AtomicU8::new(0) };
 static WON: [AtomicU64; MAX_ROUNDS / 64] = [const { AtomicU64::new(0) }; MAX_ROUNDS / 64];
 /// The kind, rounds and the chunk of the running test, for the calls of the CPUs and the reference.
 static KIND: AtomicU8 = AtomicU8::new(0);
+/// The rounds of a sweep.
+static CHUNK_ROUNDS: AtomicU64 = AtomicU64::new(0);
 static ROUNDS: AtomicU64 = AtomicU64::new(0);
 static CHUNK: AtomicU64 = AtomicU64::new(0);
 /// The bytes of quota the test holds back to leave the headroom of one page (`Kind::Place`).
@@ -148,6 +162,32 @@ fn page_of(r: usize) -> usize {
         }
         _ => r,
     }
+}
+
+/// How often each order happened in the first `rounds` rounds: for the touches of one page, the
+/// CPU with role 0 placed the frame first and the other did; for the unmap, the touch came before
+/// the cut, met the busy entry, came after the unmap.
+fn tally(kind: Kind, rounds: usize) -> [usize; 3] {
+    let mut n = [0; 3];
+    for r in 0..rounds {
+        let s0 = SEEN[0][r].load(Relaxed);
+        match kind {
+            Kind::Same | Kind::Place => {
+                n[0] += usize::from(s0 & 1 == 0);
+                n[1] += usize::from(SEEN[1][r].load(Relaxed) & 1 == 0);
+            }
+            Kind::Unmap if s0 & 2 != 0 => n[0] += 1,
+            Kind::Unmap if s0 & 4 != 0 => n[1] += 1,
+            Kind::Unmap => n[2] += 1,
+        }
+    }
+    n
+}
+
+/// Whether every order happened in the first `rounds` rounds.
+fn complete(kind: Kind, rounds: usize) -> bool {
+    let n = tally(kind, rounds);
+    n[0] > 0 && n[1] > 0 && (kind != Kind::Unmap || n[2] > 0)
 }
 
 fn spin(turns: u64) {
@@ -223,13 +263,24 @@ fn restore() {
 pub(super) fn run(thread: NonNull<Thread>) {
     // SAFETY: the running thread is alive; its x0 was saved by the call.
     let role = unsafe { thread.as_ref() }.regs.x[0] as usize;
-    let rounds = ROUNDS.load(Relaxed) as usize;
     let kind = kind();
-    for r in 0..rounds {
+    let sweep = CHUNK_ROUNDS.load(Relaxed) as usize;
+    let until = BEGAN.load(Relaxed) + SWEEP_SECONDS * timer::frequency();
+    let mut limit = sweep;
+    let mut r = 0;
+    loop {
         race_word(ARRIVED[role]).store(r as u64 + 1, Release);
         if !wait_for(ARRIVED[1 - role], r as u64 + 1) {
             fail(1);
             return;
+        }
+        let last = if role == 0 {
+            limit
+        } else {
+            race_word(LIMIT).load(Acquire) as usize
+        };
+        if r >= last {
+            break;
         }
         if kind == Kind::Place {
             // Both sides are past the round before: the quota leaves the page of this round
@@ -247,11 +298,19 @@ pub(super) fn run(thread: NonNull<Thread>) {
         }
         spin(wait_turns(role, r));
         touch(role, r, page_of(r));
+        r += 1;
+        if role == 0 && r == limit {
+            // Another sweep, on fresh pages, while an order is missing.
+            let sweeps = r / sweep;
+            if sweeps < SWEEPS && timer::now() < until && !complete(kind, r) {
+                limit += sweep;
+                race_word(LIMIT).store(limit as u64, Release);
+            }
+        }
     }
-    race_word(ARRIVED[role]).store(rounds as u64 + 1, Release);
-    if !wait_for(ARRIVED[1 - role], rounds as u64 + 1) {
-        fail(1);
-        return;
+    let rounds = r;
+    if role == 0 {
+        ROUNDS.store(rounds as u64, Relaxed);
     }
     if role == 0 && kind == Kind::Place {
         // The quota is whole again: a touch of each page maps it, with the frame it has.
@@ -298,6 +357,7 @@ fn start(f: &mut Fixture, pair: &Pair) -> Result<(), &'static str> {
     HITS_BUSY.store(0, Relaxed);
     KIND.store(pair.kind as u8, Relaxed);
     ROUNDS.store(pair.rounds as u64, Relaxed);
+    CHUNK_ROUNDS.store(pair.rounds as u64, Relaxed);
     CHUNK.store(pair.chunk as u64, Relaxed);
     SPARE.store(0, Relaxed);
     for side in &SEEN {
@@ -330,7 +390,8 @@ fn start(f: &mut Fixture, pair: &Pair) -> Result<(), &'static str> {
     f.handles[slot] = Some((p, made.own));
     RACE_OBJECT.store(made.object.as_ptr(), Relaxed);
     RACE_BASE.store(process::quota(p).used(), Relaxed);
-    for r in 0..pair.rounds {
+    race_word(LIMIT).store(pair.rounds as u64, Relaxed);
+    for r in 0..pair.rounds * SWEEPS {
         race_word(WAITS + r).store(wait_turns(1, r), Relaxed);
     }
     if pair.kind == Kind::Unmap {
@@ -342,7 +403,7 @@ fn start(f: &mut Fixture, pair: &Pair) -> Result<(), &'static str> {
                 made.own.0,
                 0,
                 0,
-                pair.rounds as u64,
+                0,
                 pair.chunk as u64 * PAGE_SIZE,
             ],
         );
@@ -392,7 +453,7 @@ fn judge(f: &Fixture, pair: &Pair) -> Result<(), &'static str> {
         "a touch was lost: a thread of the process faulted and the process ended",
     )?;
     let object = NonNull::new(RACE_OBJECT.load(Relaxed)).expect("the object of the pair");
-    let rounds = pair.rounds;
+    let rounds = ROUNDS.load(Relaxed) as usize;
     let seen = |side: usize, r: usize| SEEN[side][r].load(Relaxed);
     // How often each order happened.
     let (mut a_first, mut b_first, mut won, mut busy, mut gone) = (0, 0, 0, 0, 0);
@@ -420,7 +481,8 @@ fn judge(f: &Fixture, pair: &Pair) -> Result<(), &'static str> {
                 b_first += usize::from(!b_had);
             }
             kprintln!(
-                "rounds {rounds}: the CPU with role 0 placed the frame first in {a_first}, the other CPU in {b_first}"
+                "{rounds} rounds ({} sweeps): the CPU with role 0 placed the frame first in {a_first}, the other CPU in {b_first}",
+                rounds / pair.rounds
             );
             check(
                 a_first > 0 && b_first > 0,
@@ -444,7 +506,8 @@ fn judge(f: &Fixture, pair: &Pair) -> Result<(), &'static str> {
                 }
             }
             kprintln!(
-                "rounds {rounds}: the touch came before the cut in {won}, met the busy entry in {busy}, came after the unmap in {gone}"
+                "{rounds} rounds ({} sweeps): the touch came before the cut in {won}, met the busy entry in {busy}, came after the unmap in {gone}",
+                rounds / pair.rounds
             );
             check(won > 0, "the touch never came before the unmap")?;
             check(
