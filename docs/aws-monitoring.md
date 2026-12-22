@@ -69,6 +69,6 @@ in `docs/contracts.toml`. Growth above 10% needs architectural review.
 - It never blocks the services it reads from: queues have fixed sizes, a full queue drops the oldest data and counts it. Three failures to reach an endpoint in a row open a circuit for 30 s.
 - Cost: console lines and counters of one small instance stay well under 1 USD a month at list prices; spans of a debug image cost more with the load. The pricing pages of CloudWatch carry the current Frankfurt rates.
 
-`cargo xtask net-cwrelay` runs the program on QEMU against fakes of the metadata service and the three endpoints on the host: off with no block, on with it, the signatures of the three kinds, no secret outside the process, a dead endpoint. It makes no AWS call; the proof on a real instance is separate.
+On a real instance: build a private image with `cargo xtask aws image`, deploy the stack, and start it with the role and the block (`cargo xtask aws boot --try --ami AMI --iam-profile INSTANCEPROFILE --user-data FILE`); the instance reaches the endpoints over its public address. `cargo xtask net-cwrelay` runs the program on QEMU against fakes of the metadata service and the three endpoints on the host: off with no block, on with it, the signatures of the three kinds, no secret outside the process, a dead endpoint. It makes no AWS call; the proof on a real instance is separate.
 
 The design and the open points are tracked in issue #1012.

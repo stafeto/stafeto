@@ -1846,6 +1846,9 @@ struct Launch<'a> {
     expires: Option<&'a str>,
     /// The placement group (its name) the instance starts in.
     placement: Option<&'a str>,
+    /// The instance profile (its name) the instance starts with: the role of the reporter
+    /// `cwrelay` (docs/aws-monitoring.md); none for every other session.
+    iam_profile: Option<&'a str>,
 }
 
 /// Starts one instance with every guard; the journal has it and its volumes.
@@ -1924,6 +1927,9 @@ fn launch(s: &Session, l: &Launch) -> Result<(String, Instant), String> {
     }
     if let Some(k) = l.key_name {
         args.extend(["--key-name".to_string(), k.to_string()]);
+    }
+    if let Some(p) = l.iam_profile {
+        args.extend(["--iam-instance-profile".to_string(), format!("Name={p}")]);
     }
     if let Some(u) = l.user_data {
         args.extend(["--user-data".to_string(), format!("file://{}", u.display())]);
@@ -2861,6 +2867,10 @@ fn boot(args: &[String]) -> Result<(), String> {
     } else {
         expiry_for(timeout + serial_wait)
     });
+    // The reporter `cwrelay` reads the opt-in block from the user data and the credentials of the
+    // role of the instance profile: the file of the user data and the name of the profile.
+    let user_data = flag(args, "--user-data").map(std::path::PathBuf::from);
+    let iam_profile = flag(args, "--iam-profile");
     let s = Session::open(flag(args, "--session"))?;
     // The try-out session: the key pair, the group open to this host alone, a public address.
     let (group, key) = if try_out {
@@ -2884,7 +2894,7 @@ fn boot(args: &[String]) -> Result<(), String> {
         &Launch {
             ami: &ami,
             ty: &ty,
-            user_data: None,
+            user_data: user_data.as_deref(),
             extra_snapshot: if no_data {
                 Some(NO_DEVICE)
             } else {
@@ -2896,6 +2906,7 @@ fn boot(args: &[String]) -> Result<(), String> {
             key_name: key.as_deref(),
             expires: expires.as_deref(),
             placement: None,
+            iam_profile: iam_profile.as_deref(),
         },
     )?;
     let result = (|| {
@@ -3592,6 +3603,7 @@ fn neighbour(args: &[String]) -> Result<(), String> {
             key_name: None,
             expires: None,
             placement: None,
+            iam_profile: None,
         },
     )?;
     let result = (|| {
@@ -3713,6 +3725,7 @@ fn dump_run(s: &Session) -> Result<(), String> {
             key_name: None,
             expires: None,
             placement: None,
+            iam_profile: None,
         },
     )?;
     let snap = (|| {
@@ -4042,6 +4055,7 @@ fn pair(args: &[String]) -> Result<(), String> {
                     key_name: None,
                     expires: Some(&pair_expires),
                     placement: None,
+                    iam_profile: None,
                 },
             )?);
         }
@@ -4070,6 +4084,7 @@ fn pair(args: &[String]) -> Result<(), String> {
                 key_name: None,
                 expires: Some(&pair_expires),
                 placement: None,
+                iam_profile: None,
             },
         )?);
         let nid = neighbour
@@ -4639,6 +4654,7 @@ mod tests {
                     key_name: Some("stafeto-try-1"),
                     expires: None,
                     placement: None,
+                    iam_profile: None,
                 },
             )
             .unwrap();
@@ -4791,6 +4807,7 @@ exit 0
                 key_name: None,
                 expires: None,
                 placement: None,
+                iam_profile: None,
             },
         )
     }
@@ -5493,6 +5510,7 @@ exit 0
                 key_name: None,
                 expires: Some("2026-11-17T12:00:00Z"),
                 placement: None,
+                iam_profile: None,
             };
             launch(s, &l).unwrap();
             let c = calls(dir);
@@ -5681,6 +5699,7 @@ if now >= stamp.timestamp():
                 key_name: None,
                 expires: Some("2026-12-17T08:30:15Z"),
                 placement: None,
+                iam_profile: None,
             };
             launch(s, &l).unwrap();
             let c = calls(dir);
@@ -5829,6 +5848,7 @@ if now >= stamp.timestamp():
                 key_name: None,
                 expires: None,
                 placement: None,
+                iam_profile: None,
             };
             launch(s, &l).unwrap();
             let c = calls(dir);

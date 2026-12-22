@@ -224,6 +224,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
                     key_name: None,
                     expires: Some(&expires),
                     placement: None,
+                    iam_profile: None,
                 },
             )
             .map(|r| r.0)
