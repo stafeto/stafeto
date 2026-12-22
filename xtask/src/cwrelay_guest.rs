@@ -123,12 +123,12 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
                 Kind::Early => &["table-net-relay", "net-rc", "break-relay-write"],
                 Kind::Traced => &["live-ring", "table-net-relay-traced", "net-rc"],
             };
-            programs.push((
-                "cwrelay",
-                "cwrelay",
-                crate::CWRELAY_STACK_SIZE,
-                &["test-routes"],
-            ));
+            let relay: &'static [&'static str] = match kind {
+                Kind::BreakRing => &["test-routes", "break-small-ring"],
+                Kind::BreakPoll => &["test-routes", "break-poll-late"],
+                _ => &["test-routes"],
+            };
+            programs.push(("cwrelay", "cwrelay", crate::CWRELAY_STACK_SIZE, relay));
             if kind != Kind::Traced {
                 programs.push(("relay-probe", "relay-probe", 64 * 1024, &[]));
             }
