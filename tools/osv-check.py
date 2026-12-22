@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Copyright (C) 2026 Sergey Subbotin
+# Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 """Asks the OSV database (api.osv.dev, POST /v1/querybatch, no key) about the
 versions of packages/*.toml.
