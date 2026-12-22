@@ -150,6 +150,8 @@ pub fn nano_dialog() -> Result<(), String> {
         run.expect("# ", DIALOG_STEP)?;
         open(&mut run, "/tmp/k", &version, "New File")?;
         run.type_raw(CYRILLIC.as_bytes())?;
+        // nano draws the line it was given.
+        run.expect(CYRILLIC, DIALOG_STEP)?;
         save(&mut run, "/tmp/k", "Wrote 1 line")?;
         exit(&mut run)?;
         cat(&mut run, "/tmp/k", &[CYRILLIC])?;
