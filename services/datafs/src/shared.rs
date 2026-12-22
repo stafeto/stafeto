@@ -157,8 +157,8 @@ pub static SERVER: Shared<datafs::server::Server> = Shared::new(datafs::server::
 /// The memory of the volume: littlefs's state, its caches and the buffers of the open files.
 pub static STORAGE: Shared<datafs::Storage> = Shared::new(datafs::Storage::new());
 
-/// The instant, in nanoseconds, of the last disk call the worker completed (`datafs::watch`).
-pub static PROGRESS: AtomicU64 = AtomicU64::new(0);
+/// The instant of the last disk call or job the worker completed (`datafs::watch`).
+pub static PROGRESS: datafs::watch::Progress = datafs::watch::Progress::new();
 
 /// The number of the next request.
 pub static TICKET: AtomicU64 = AtomicU64::new(1);

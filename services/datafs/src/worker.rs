@@ -401,7 +401,7 @@ impl Disk {
     fn finish(&self, key: u64) -> Result<(), Status> {
         let done = self.finish_call(key);
         stats::job_disk_call();
-        PROGRESS.store(rt::time::ticks_to_ns(rt::time::now()), Release);
+        PROGRESS.disk_call(rt::time::ticks_to_ns(rt::time::now()));
         done
     }
 
@@ -1281,8 +1281,10 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
             }
             #[cfg(feature = "read-cost")]
             let cost_notify = readcost::now();
+            let ended = rt::time::ticks_to_ns(rt::time::now());
+            PROGRESS.job(ended);
             state(i).store(DONE, Release);
-            idle.last_job = rt::time::ticks_to_ns(rt::time::now());
+            idle.last_job = ended;
             LIVE_FAILED.store(false, Release);
             if STOPPING.load(Acquire) {
                 STOP_JOBS.fetch_add(1, Release);

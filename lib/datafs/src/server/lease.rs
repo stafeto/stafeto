@@ -38,7 +38,8 @@
 //! W_lease <= W + sum over the holders ahead [ n_i * (T_part + T_job + 2 * T_slice) + gaps_allowed(n_i) ] + T_tail
 //! ```
 //!
-//! where a holder ahead is a lease on the file, or an older waiting call that takes a lease (a new
+//! for holders that send each part after the answer to the last (one that queues its parts ahead has no
+//! gap and no bound of its parts, issue 1134), where a holder ahead is a lease on the file, or an older waiting call that takes a lease (a new
 //! read lease does not queue behind a waiting writer, so it is not ahead of it), `n_i` is the number of
 //! parts the holder has left, `ceil(count / 64 KiB)`, `T_part` is one job of a part, `T_job` one
 //! job of another file that runs between two parts and `T_slice` one step of a copy of a tail (a step
@@ -74,7 +75,8 @@ pub const LEASE_CLIENT_BASE_NS: u64 = 1_000_000_000;
 pub const LEASE_PART_NS: u64 = 20_000_000;
 
 /// The most the gaps of a lease may add up to while jobs wait, however many parts it has: what a
-/// client that spends its whole allowance can hold a file for, besides the work of its parts.
+/// client that sends each part after the last answer and spends its whole allowance can add to the
+/// work of its parts. Parts queued ahead of the answers have no gap and no bound (issue 1134).
 pub const LEASE_CLIENT_CAP_NS: u64 = 30_000_000_000;
 
 /// The bytes a part moves to earn `LEASE_PART_NS`: the smallest full part of a call (a `pwrite` by

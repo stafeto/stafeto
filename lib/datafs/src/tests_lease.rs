@@ -502,6 +502,52 @@ fn paced(bytes: usize, gap: u64, most: u32) -> u32 {
     most
 }
 
+/// A reader of one cached page, 19 ms from each answer to its next part, holds its lease up to the cap
+/// with a writer waiting and makes no disk call: the worker completes a job every time, so the watch
+/// lets the service be. When the jobs stop too, the watch ends it 20 s later.
+#[test]
+fn a_long_call_served_from_the_cache_is_progress_and_a_silent_worker_is_stuck() {
+    use crate::watch::{Progress, STUCK_NS, stuck};
+    let mut fx = fixture();
+    let progress = Progress::new();
+    let lease = fx
+        .part(A, Method::PreadInto, fx.ha, LEASE_PART_BYTES, 0, true)
+        .unwrap()
+        .lease;
+    let waiter = pwrite_job(fx.hb);
+    let queued_at = 1;
+    let reads = fx.rig.fs.device().reads;
+    let mut t = 0;
+    let held = loop {
+        t += LEASE_PART_NS - 1_000_000;
+        let queued = [Candidate {
+            id: 0,
+            ticket: 1,
+            owner: B,
+            queued_at,
+            request: &waiter,
+        }];
+        fx.sweep(t, &queued);
+        if fx.rig.server.lease_count() == 0 {
+            break t;
+        }
+        assert_eq!(pick(&fx.rig, &[(B, pwrite_job(fx.hb))]), None);
+        assert!(
+            !stuck(t, 0, progress.last(), [queued_at], STUCK_NS),
+            "the service ends as stuck at {t} ns beside a call that goes on"
+        );
+        fx.part(A, Method::PreadInto, fx.ha, LEASE_PART_BYTES, lease, true)
+            .unwrap();
+        progress.job(t);
+    };
+    assert!(held > STUCK_NS, "the call held the file for {held} ns");
+    assert_eq!(fx.rig.fs.device().reads, reads, "a part read the disk");
+    // No job and no disk call from here on, with the writer still in the table.
+    let last = progress.last();
+    assert!(!stuck(last + STUCK_NS, 0, last, [queued_at], STUCK_NS));
+    assert!(stuck(last + STUCK_NS + 1, 0, last, [queued_at], STUCK_NS));
+}
+
 /// The full parts of a `pwrite` of 1 MiB by messages.
 const MIB_PARTS: u32 = (1usize << 20).div_ceil(LEASE_PART_BYTES) as u32;
 
