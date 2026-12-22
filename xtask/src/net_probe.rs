@@ -161,6 +161,11 @@ fn wgd_run(
         programs[5].3 = &["restart-probe", "session-probe"];
         programs
     };
+    const PORT: [ImageProgram; 6] = {
+        let mut programs = RESTART;
+        programs[5].3 = &["port-probe", "session-probe"];
+        programs
+    };
     const WRITABLE: [ImageProgram; 6] = {
         let mut programs = RESTART;
         programs[0].3 = &["break-vpn-snapshot-writable"];
@@ -175,6 +180,9 @@ fn wgd_run(
     let (name, programs) = match (restart, broken) {
         (_, Some(Break::Snapshot)) => ("boot-wgd-writable.img", &WRITABLE),
         (_, Some(Break::Methods)) => ("boot-wgd-open.img", &OPEN),
+        (true, None) if std::env::var_os("WGD_PORT_PROBE").is_some() => {
+            ("boot-wgd-restart.img", &PORT)
+        }
         (true, None) => ("boot-wgd-restart.img", &RESTART),
         (false, None) => ("boot-wgd-probe.img", &VPN),
     };

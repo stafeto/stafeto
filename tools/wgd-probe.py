@@ -156,6 +156,9 @@ def probe():
     # With WGD_PEER the peer is that user-space program (lib/wg's example `peer`), which needs
     # neither Docker nor privilege. Without it the peer is a Linux interface in a container.
     user = os.environ.get("WGD_PEER")
+    timing = os.environ.get("WGD_PORT_PROBE")
+    if timing is not None and (not user or not restart or timing not in ("early", "kill", "key")):
+        raise ValueError("WGD_PORT_PROBE=early|kill|key requires net-wgd")
     kind = "user-space peer" if user else "Linux"
     image = None if user else subprocess.check_output(["docker", "build", "-q", "-"], input=(
         b"FROM alpine:3.22\nRUN apk add --no-cache wireguard-tools iproute2 python3\n"
@@ -174,8 +177,17 @@ def probe():
     public = None if restart else "zo060cy2M+x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk="
     retained = completed = announced = refused = closed = 0
     initiated = answered = 0
+    prepared = first = None
     killed = gateway = False
     pending = b""
+    def send_initiation(packet, event, observed):
+        nonlocal initiated
+        if len(packet) != 148 or packet[:4] != b"\1\0\0\0":
+            raise RuntimeError("expected initiation")
+        link.send(udp(CLIENT, 51820, 51820, packet))
+        initiated += 1
+        print(f"initiation {event} delay_ns={time.monotonic_ns()-observed}", flush=True)
+
     try:
         deadline = time.monotonic() + 60
         echoed = False
@@ -197,6 +209,24 @@ def probe():
                     pending += chunk
                     while b"\n" in pending:
                         message, pending = pending.split(b"\n", 1)
+                        observed = time.monotonic_ns()
+                        if timing and message.startswith(b"wgd: prepare "):
+                            prepared = message.split()[-1].decode()
+                            args = [user, base64.b64decode(prepared, validate=True).hex()]
+                            if timing == "kill":
+                                # The peer exits 1 on EOF before a handshake.
+                                start = subprocess.run(args, input=b"", stdout=subprocess.PIPE)
+                                if start.returncode != 1:
+                                    raise RuntimeError("unexpected preparation exit")
+                                first = bytes.fromhex(start.stdout.decode())
+                            else:
+                                peer = subprocess.Popen(args, stdin=subprocess.PIPE,
+                                                        stdout=subprocess.PIPE, bufsize=0)
+                                first = bytes.fromhex(peer.stdout.readline().decode())
+                                if timing == "early":
+                                    send_initiation(first, timing, observed)
+                        if timing == "kill" and b"init: wgd ended: killed" in message:
+                            send_initiation(first, timing, observed)
                         retained += int(b"init: retained public VPN snapshot" in message)
                         killed |= b"init: wgd ended: killed" in message
                         refused += int(b"wgd: snapshot write refused" in message)
@@ -214,6 +244,11 @@ def probe():
                             if announced != completed + 1 or new == public or retained != 1:
                                 raise RuntimeError("wrong generation, repeated key or snapshot")
                             public = new
+                            if timing and announced == 1:
+                                if prepared != public:
+                                    raise RuntimeError("prepared for a different generation")
+                                if timing == "key":
+                                    send_initiation(first, timing, observed)
                     continue
                 if fd != link:
                     line = fd.readline().strip()
@@ -270,6 +305,8 @@ def probe():
                         trace_inner(reply[14:], announced, "in")
                         link.send(reply)
                 elif ip[16:20] == CLIENT and sport == dport == 51820:
+                    if timing:
+                        print(f"responder t={time.monotonic_ns()} type={segment[8]}", flush=True)
                     answered += int(segment[8] == 2)
                     if segment[8] not in (2, 3, 4):
                         raise RuntimeError("unexpected responder output")

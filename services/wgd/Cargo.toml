@@ -13,6 +13,7 @@ bench = false
 [features]
 boot-peers = []
 restart-probe = ["boot-peers"]
+port-probe = ["restart-probe"]
 # The session of the service tries every method of the network service outside its own three
 # and prints how many were refused (`cargo xtask net-wgd`).
 session-probe = []
