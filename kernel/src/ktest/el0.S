@@ -20,6 +20,7 @@
 .equ SVC_TAKES_ALONE, 0xFF0A            // ktest::el0::SVC_TAKES_ALONE
 .equ SVC_PEND, 0xFF06                   // ktest::el0::SVC_PEND
 .equ SVC_LAZY_WAIT, 0xFF0C              // ktest::el0::SVC_LAZY_WAIT
+.equ SVC_LAZY_PROBE, 0xFF0D             // ktest::el0::SVC_LAZY_PROBE
 .equ CALL_HANDLE_CLOSE, 1               // abi::Call::HandleClose
 .equ CALL_SEND, 4                       // abi::Call::Send
 .equ CALL_RECEIVE, 5                    // abi::Call::Receive
@@ -1148,6 +1149,53 @@ lz_end:
 // the process, the thread on the other CPU and the cleanup, then ends.
 .global el0_lazy_judge
 el0_lazy_judge:
+    svc     #SVC_LAZY_WAIT
+    svc     #SVC_DONE
+
+// The unmapper of the test of touches against the portions of mem_unmap and mem_map (ktest::el0,
+// `Race::probe`), on the other CPU from the prober (el0_lazy_prober). x0 the word 0 (the word 1 holds
+// a failure code, the word 3 is set at the end, the word 4 is set by the prober when it begins),
+// x1 the lazy mapping, x2 a handle to the own process, x3 a handle to the lazy object, x4 the
+// cycles, x5 the pages of the mapping to unmap. Each cycle but the last unmaps the pages
+// and maps them again; the last unmaps them.
+.global el0_lazy_cycles
+el0_lazy_cycles:
+    mov     x19, x0
+    mov     x20, x1
+    mov     x21, x2
+    mov     x22, x3
+    mov     x23, x4
+    mov     x24, x5
+    add     x10, x19, #32
+0:  ldar    x9, [x10]
+    cbz     x9, 0b
+1:  mov     x0, x21
+    mov     x1, x20
+    lsl     x2, x24, #12
+    svc     #CALL_MEM_UNMAP
+    cbnz    x0, 3f
+    subs    x23, x23, #1
+    b.eq    2f
+    mov     x0, x21
+    mov     x1, x22
+    mov     x2, #0
+    lsl     x3, x24, #12
+    mov     x4, x20
+    mov     x5, #READ_WRITE
+    svc     #CALL_MEM_MAP
+    cbnz    x0, 3f
+    b       1b
+3:  str     x0, [x19, #8]
+2:  mov     x0, #1
+    str     x0, [x19, #24]
+    svc     #CALL_THREAD_EXIT
+    svc     #SVC_DONE
+
+// The prober: touches the pages from the kernel on this CPU (svc #SVC_LAZY_PROBE) while the
+// unmapper works, then waits for the other thread and ends.
+.global el0_lazy_prober
+el0_lazy_prober:
+    svc     #SVC_LAZY_PROBE
     svc     #SVC_LAZY_WAIT
     svc     #SVC_DONE
 

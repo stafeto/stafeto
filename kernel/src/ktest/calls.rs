@@ -8152,6 +8152,8 @@ fn frames_free(pa: u64, order: u8) {
 ///   of `Maps::holding` passes every other entry), and lazy_touch_worst: the
 ///   same with the frame allocator holding one block of the highest order
 ///   and nothing else (see `lazy_touch_full_ticks`);
+/// - lazy_commit_worst: the longest portion of mem_commit the code allows
+///   (see `lazy_commit_worst_ticks`);
 ///
 /// The test prints them in one line, `memory portions ticks: create=...
 /// map=... map_exec=... unmap=... protect=... protect_exec=... release=...
@@ -8180,9 +8182,10 @@ pub fn memory_portions_are_measured(_: &Boot) -> Result<(), &'static str> {
     let (dma_create, dma_release) = with_caller(dma_ticks)?;
     let [lazy_touch, lazy_commit, lazy_present, lazy_release] = with_caller(lazy_ticks)?;
     let [lazy_touch_full, lazy_touch_worst] = with_caller(lazy_touch_full_ticks)?;
+    let lazy_commit_worst = with_caller(lazy_commit_worst_ticks)?;
     let [map, map_exec, unmap, protect, protect_exec, crowded] = changes;
     kprintln!(
-        "memory portions ticks: create={create} create_high={create_high} map={map} map_exec={map_exec} unmap={unmap} protect={protect} protect_exec={protect_exec} release={release} first_map={} dma_create={dma_create} dma_release={dma_release} lazy_touch={lazy_touch} lazy_commit={lazy_commit} lazy_present={lazy_present} lazy_release={lazy_release} lazy_touch_full={lazy_touch_full} lazy_touch_worst={lazy_touch_worst}",
+        "memory portions ticks: create={create} create_high={create_high} map={map} map_exec={map_exec} unmap={unmap} protect={protect} protect_exec={protect_exec} release={release} first_map={} dma_create={dma_create} dma_release={dma_release} lazy_touch={lazy_touch} lazy_commit={lazy_commit} lazy_present={lazy_present} lazy_release={lazy_release} lazy_touch_full={lazy_touch_full} lazy_touch_worst={lazy_touch_worst} lazy_commit_worst={lazy_commit_worst}",
         crowded.max(fresh)
     );
     check(
@@ -8201,9 +8204,9 @@ pub fn memory_portions_are_measured(_: &Boot) -> Result<(), &'static str> {
 /// another object in the same table, with the allocator holding one free block
 /// of the highest order and nothing else, so that the first frame splits it
 /// MAX_ORDER times and the others take what the splits left. The second goes in
-/// a section that no entry names, which no guard counts: it is the worst case
-/// of the code, and the row `lazy_touch_worst` counts what the section does
-/// from its first instruction to its last.
+/// a section that the guard counts (`obj::serving`): it is the worst case of
+/// the code, and the row `lazy_touch_worst` counts what the section does from
+/// its first instruction to its last.
 #[cfg(feature = "icount")]
 fn lazy_touch_full_ticks(c: &Caller) -> Result<[u64; 2], &'static str> {
     let (filler, _) = make_memory(c, 1)?;
@@ -8230,6 +8233,7 @@ fn lazy_touch_full_ticks(c: &Caller) -> Result<[u64; 2], &'static str> {
         "the table of mappings of the worst case is not full",
     )?;
     let scarce = Apart::scarce()?;
+    obj::serving(obj::ENTRY_LAZY_FAULT);
     let (touched, worst) = {
         let _section = obj::lock();
         let start = timer::now();
@@ -8242,6 +8246,51 @@ fn lazy_touch_full_ticks(c: &Caller) -> Result<[u64; 2], &'static str> {
     c.close(filler)?;
     c.close(own)?;
     Ok([full, worst])
+}
+
+/// The longest portion of mem_commit, as the code allows it: the table of mappings is full and the
+/// lazy mapping, in a region with no table, is its last entry, so that `map_placed` scans all of it;
+/// the pages before the one the portion takes have frames and no descriptor, as many as the portion
+/// looks at (COMMIT_SCAN - 1), and that page lies in a leaf of the list that is not there; the
+/// frame allocator holds one block of the highest order. The first entry of the call, with an
+/// interrupt pending, is that portion; the row counts the longest entry. The guard counts its section
+/// as one of mem_commit.
+#[cfg(feature = "icount")]
+fn lazy_commit_worst_ticks(c: &Caller) -> Result<u64, &'static str> {
+    let scan = memory::COMMIT_SCAN as usize;
+    let (filler, _) = make_memory(c, 1)?;
+    let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
+    for i in 0..abi::MAX_MAPPINGS as usize - 1 {
+        map_whole(c, own, filler, 1, USER_VA + i * PAGE, Access::ReadWrite)?;
+    }
+    let (h, m) = make_lazy(c, 1024)?;
+    map_whole(c, own, h, 1024, 1 << 39, Access::ReadWrite)?;
+    for i in 512 - (scan - 1)..512 {
+        let _section = obj::lock();
+        process::charge(c.process, PAGE_SIZE).map_err(|_| "the charge of a page failed")?;
+        memory::place(m, i);
+    }
+    let first = (512 - (scan - 1)) as u64;
+    let scarce = Apart::scarce()?;
+    let n = Call::MemCommit.number();
+    let mut worst = 0;
+    let measured = with_interrupt_pending(|| {
+        let start = timer::now();
+        let mut got = c.call(n, &[h.0, first * PAGE_SIZE, scan as u64 * PAGE_SIZE]);
+        worst = timer::now() - start;
+        while thread::long(c.thread).is_some() {
+            let start = timer::now();
+            got = c.again(n);
+            worst = worst.max(timer::now() - start);
+        }
+        check(got[0] == 0, "mem_commit of the worst case failed")
+    });
+    scarce.rejoin();
+    measured?;
+    c.close(h)?;
+    c.close(filler)?;
+    c.close(own)?;
+    Ok(worst)
 }
 
 /// The measures of the lazy paths of `memory_portions_are_measured`: the
@@ -13675,6 +13724,50 @@ pub fn a_touch_with_the_quota_spent_is_left_to_the_fault(_: &Boot) -> Result<(),
                 "a page with no frame resolved with the quota spent",
             )
         })?;
+        unmap_whole(c, own, 8, LAZY_VA)?;
+        c.close(own)?;
+        c.close(h)?;
+        cleanup::drain();
+        Ok(())
+    })
+}
+
+/// A touch whose page the quota pays for and whose tables it cannot pay for keeps the page (kernel
+/// decision lazy, 2026-12-21): `place` gave the page its frame and the charge stays with it, the
+/// touch fails and maps nothing; once the quota is back a touch finds the frame, charges the page
+/// no second time and pays the tables alone.
+pub fn a_touch_that_fails_after_its_page_was_placed_keeps_the_page_and_its_charge(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_caller(|c| {
+        let (h0, _) = make_lazy(c, 1)?;
+        c.close(h0)?;
+        cleanup::drain();
+        let (h, m) = make_lazy(c, 8)?;
+        let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
+        map_whole(c, own, h, 8, LAZY_VA, Access::ReadWrite)?;
+        let before = process::quota(c.process).used();
+        // The price of the page, and none of the three tables it needs.
+        with_quota_left(c, PAGE_SIZE, || {
+            check(
+                !touch(c, LAZY_VA),
+                "a touch resolved without the price of its tables",
+            )
+        })?;
+        check(
+            lazy_frame_of(m, 0) != 0 && !mapped(c.process, LAZY_VA),
+            "the page lost its frame, or a failed touch mapped it",
+        )?;
+        let kept = process::quota(c.process).used() - before;
+        check(
+            kept == PAGE_SIZE,
+            "the charge of the placed page did not stay",
+        )?;
+        check(touch(c, LAZY_VA), "the second touch did not resolve")?;
+        check(
+            process::quota(c.process).used() - before == kept + 3 * PAGE_SIZE,
+            "the second touch charged the page again, or not its three tables",
+        )?;
         unmap_whole(c, own, 8, LAZY_VA)?;
         c.close(own)?;
         c.close(h)?;

@@ -226,6 +226,11 @@ break-lazy-no-zero = []
 break-lazy-charge-twice = []
 break-lazy-offset = []
 break-lazy-stale-access = []
+# A touch is not refused in a mapping that a mem_unmap or mem_map works on, or in a process that
+# ended (xtask lazy-kernel, on two CPUs): lazy_touches_race_mem_unmap_cycles_on_another_cpu and the
+# last of lazy_touches_race_the_exit_of_the_process must fail.
+break-lazy-no-busy = []
+break-lazy-no-alive = []
 break-idle-bell = ["idle-probe", "window-probe"]
 break-idle-drain = ["idle-probe", "window-probe"]
 break-idle-irq = ["idle-probe", "window-probe"]

@@ -611,7 +611,8 @@ pub unsafe fn abandon_change(on: Change, cause: u8) {
 /// and zeroed (`memory::place`), one page mapped.
 pub fn lazy_fault(process: NonNull<Process>, va: u64) -> bool {
     crate::obj::assert_held();
-    if check_alive(process).is_err() {
+    if check_alive(process).is_err() && !cfg!(feature = "break-lazy-no-alive") {
+        crate::testpoint::lazy_refused(false);
         return false;
     }
     // SAFETY: the thread that faulted holds its process, which lives; only
@@ -623,10 +624,11 @@ pub fn lazy_fault(process: NonNull<Process>, va: u64) -> bool {
         return false;
     };
     let m = *table.get(index);
-    if (m.is_busy() && !m.is_protecting())
-        || !memory::is_lazy(m.object)
-        || memory::payer(m.object) != process
-    {
+    if m.is_busy() && !m.is_protecting() && !cfg!(feature = "break-lazy-no-busy") {
+        crate::testpoint::lazy_refused(true);
+        return false;
+    }
+    if !memory::is_lazy(m.object) || memory::payer(m.object) != process {
         return false;
     }
     let access = if m.is_protecting() && cfg!(feature = "break-lazy-stale-access") {

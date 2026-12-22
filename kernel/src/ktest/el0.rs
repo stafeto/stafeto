@@ -60,6 +60,8 @@ unsafe extern "C" {
     static el0_mark: u8;
     static el0_lazy_round: u8;
     static el0_lazy_judge: u8;
+    static el0_lazy_cycles: u8;
+    static el0_lazy_prober: u8;
     static el0_mark_then_exit: u8;
     static el0_fault_load: u8;
     static el0_fault_pc: u8;
@@ -148,6 +150,7 @@ const SVC_TAKE: u16 = 0xFF09;
 const SVC_TAKES_ALONE: u16 = 0xFF0A;
 const SVC_LOG_RACE: u16 = 0xFF0B;
 const SVC_LAZY_WAIT: u16 = 0xFF0C;
+const SVC_LAZY_PROBE: u16 = 0xFF0D;
 
 const _: () =
     ::core::assert!(*abi::TEST_CALLS.start() <= SVC_NOP && SVC_PEND <= *abi::TEST_CALLS.end());
@@ -497,6 +500,11 @@ const EL0_TESTS: &[El0Test] = &[
         name: "lazy_touches_race_mem_unmap_on_another_cpu",
         start: start_race_unmap,
         done: done_race_unmap,
+    },
+    El0Test {
+        name: "lazy_touches_race_mem_unmap_cycles_on_another_cpu",
+        start: start_race_probe,
+        done: done_race_probe,
     },
     El0Test {
         name: "lazy_touches_race_mem_protect_on_another_cpu",
@@ -1317,6 +1325,7 @@ pub fn syscall(thread: NonNull<Thread>, number: u16) -> bool {
         SVC_TAKES_ALONE => takes_alone(),
         SVC_LOG_RACE => log_race(),
         SVC_LAZY_WAIT => lazy_wait(),
+        SVC_LAZY_PROBE => lazy_probe(),
         SVC_PENDING => {
             // The timer fires at once, and its interrupt is pending when
             // send looks.
@@ -5193,6 +5202,12 @@ struct Race {
     readonly: fn(usize) -> bool,
     /// The race ends the process (the thread on this CPU calls process_exit).
     exits: bool,
+    /// The race of touches from this CPU, in the kernel, against the portions of a mem_unmap and
+    /// a mem_map of 64 pages on the other (`el0_lazy_cycles`): some touch must meet the busy mapping.
+    probe: bool,
+    /// Of the tests of an exit, 1 the first, 2 a middle one, 3 the last: some touch of the group
+    /// must meet the ended process.
+    exit_step: u8,
 }
 
 static RACE_OBJECT: AtomicPtr<memory::Memory> = AtomicPtr::new(core::ptr::null_mut());
@@ -5203,6 +5218,63 @@ static RACE_CHARGED: AtomicU64 = AtomicU64::new(0);
 /// Set while `race_start` runs the calls that clean up (the fixture is held, which the hooks
 /// of the cleanup would take again).
 static PREPARING: AtomicBool = AtomicBool::new(false);
+/// The touches that met a busy mapping and an ended process (`lazy_refused`), the wait before the
+/// section of a touch (`lazy_pause`), the touches of the tests of an exit together, the process of
+/// a probe and the page of the shared words.
+static HITS_BUSY: AtomicU64 = AtomicU64::new(0);
+static HITS_DEAD: AtomicU64 = AtomicU64::new(0);
+static EXIT_HITS: AtomicU64 = AtomicU64::new(0);
+static LAZY_PAUSE: AtomicU64 = AtomicU64::new(0);
+static PROBE_PROCESS: AtomicPtr<Process> = AtomicPtr::new(core::ptr::null_mut());
+static RACE_DATA: AtomicUsize = AtomicUsize::new(0);
+
+/// The wait of a touch before its section, in counter ticks, when a test asks for one. Reads
+/// nothing of the fixture, since touches come from every CPU.
+pub fn lazy_pause() {
+    let ticks = LAZY_PAUSE.load(Relaxed);
+    if ticks != 0 {
+        let until = timer::now() + ticks;
+        while timer::now() < until {}
+    }
+}
+
+/// A touch was refused: the mapping was busy with a mem_unmap or mem_map, or the process had ended.
+pub fn lazy_refused(busy: bool) {
+    let hits = if busy { &HITS_BUSY } else { &HITS_DEAD };
+    hits.fetch_add(1, Relaxed);
+}
+
+/// Word `i` of the shared page of the race, through the linear map.
+fn race_word(i: usize) -> &'static AtomicU64 {
+    // SAFETY: the page belongs to the test's process and lives until its teardown; the linear map
+    // reaches it, and the programs and the kernel read and write the words atomically.
+    unsafe { &*((RACE_DATA.load(Relaxed) as *const AtomicU64).add(i)) }
+}
+
+/// `svc #SVC_LAZY_PROBE`: takes the 64 pages of the mapping with the fault of a touch, sets the word
+/// 4 for the unmapper on the other CPU, then touches them again and again, each touch in a section
+/// of its own, until the unmapper has set the word 3: the touches meet the portions of its mem_unmap
+/// and mem_map, which the busy mapping refuses.
+fn lazy_probe() {
+    let p = NonNull::new(PROBE_PROCESS.load(Relaxed)).expect("the process of the probe");
+    let touch_all = || {
+        for i in 0..64 {
+            let _section = obj::lock();
+            process::lazy_fault(p, (RACE_VA + i * PAGE) as u64);
+        }
+    };
+    touch_all();
+    race_word(4).store(1, Relaxed);
+    let until = timer::now() + 4 * timer::frequency();
+    while race_word(3).load(Relaxed) == 0 {
+        if timer::now() > until {
+            RACE_LATE.store(true, Relaxed);
+            return;
+        }
+        touch_all();
+    }
+}
+
 /// Set by `lazy_wait` when the thread on the other CPU did not end in time.
 static RACE_LATE: AtomicBool = AtomicBool::new(false);
 
@@ -5216,10 +5288,31 @@ fn race_start(f: &mut Fixture, race: &Race) -> Result<(), &'static str> {
         return Ok(());
     }
     RACE_LATE.store(false, Relaxed);
+    HITS_BUSY.store(0, Relaxed);
+    HITS_DEAD.store(0, Relaxed);
+    if race.exit_step == 1 {
+        EXIT_HITS.store(0, Relaxed);
+    }
+    // 200 microseconds before the section of a touch lets the exit of a test of an exit come first.
+    LAZY_PAUSE.store(
+        if race.exits {
+            timer::frequency() / 5000
+        } else {
+            0
+        },
+        Relaxed,
+    );
     sched_process(f)?;
     let p = f.processes[0].expect("the test's process");
-    let other = sched_thread(f, 0, &raw const el0_lazy_round, PRIORITY, FIFO)?;
-    let here_thread = sched_thread(f, 1, &raw const el0_lazy_round, PRIORITY, FIFO)?;
+    RACE_DATA.store(LINEAR_BASE + f.data as usize, Relaxed);
+    PROBE_PROCESS.store(p.as_ptr(), Relaxed);
+    let (first_entry, second_entry) = if race.probe {
+        (&raw const el0_lazy_cycles, &raw const el0_lazy_prober)
+    } else {
+        (&raw const el0_lazy_round, &raw const el0_lazy_round)
+    };
+    let other = sched_thread(f, 0, first_entry, PRIORITY, FIFO)?;
+    let here_thread = sched_thread(f, 1, second_entry, PRIORITY, FIFO)?;
     PREPARING.store(true, Relaxed);
     let prepared = calls::lazy_reference(RACE_PAGES, RACE_VA, race.script)
         .and_then(|charged| calls::lazy_dirty(RACE_DIRTY).map(|()| charged));
@@ -5235,6 +5328,22 @@ fn race_start(f: &mut Fixture, race: &Race) -> Result<(), &'static str> {
     RACE_OBJECT.store(made.object.as_ptr(), Relaxed);
     RACE_CHARGED.store(charged, Relaxed);
     RACE_BASE.store(process::quota(p).used(), Relaxed);
+    if race.probe {
+        set_args(
+            other,
+            &[
+                word(0),
+                RACE_VA as u64,
+                made.own.0,
+                made.memory.0,
+                race.rounds,
+                64,
+            ],
+        );
+        thread::set_cpu(other, usize::from(here() == 0));
+        f.ends[0] = true;
+        return Ok(());
+    }
     for (t, role, judge) in [
         (other, &race.other, 0),
         (here_thread, &race.here, u64::from(!race.exits)),
@@ -5304,7 +5413,29 @@ fn race_done(f: &Fixture, t: &Thread, race: &Race) -> Result<(), &'static str> {
         !RACE_LATE.load(Relaxed),
         "the thread on the other CPU, or the cleanup, did not end",
     )?;
+    LAZY_PAUSE.store(0, Relaxed);
+    if race.probe {
+        kprintln!(
+            "touches that met a busy mapping: {}",
+            HITS_BUSY.load(Relaxed)
+        );
+        check(
+            HITS_BUSY.load(Relaxed) > 0,
+            "no touch met a mapping busy with mem_unmap or mem_map: the race did not happen",
+        )?;
+    }
     if race.exits {
+        kprintln!(
+            "touches that met the ended process: {}",
+            HITS_DEAD.load(Relaxed)
+        );
+        EXIT_HITS.fetch_add(HITS_DEAD.load(Relaxed), Relaxed);
+        if race.exit_step == 3 {
+            check(
+                EXIT_HITS.load(Relaxed) > 0,
+                "no touch met an ended process in the tests of an exit: the race did not happen",
+            )?;
+        }
         // Every page and table the touches took was charged to the quota of the process,
         // and the teardown gives each back: what stays is the same for every delay.
         check(
@@ -5346,7 +5477,7 @@ fn race_done(f: &Fixture, t: &Thread, race: &Race) -> Result<(), &'static str> {
                 )?;
             }
             None => check(
-                frame == 0 || !(race.wants)(i),
+                frame == 0 || !(race.wants)(i) || (race.gone)(i),
                 "a touched page has no descriptor",
             )?,
         }
@@ -5401,6 +5532,8 @@ const RACE_SAME: Race = Race {
     gone: none,
     readonly: none,
     exits: false,
+    probe: false,
+    exit_step: 0,
 };
 race_test!(start_race_same, done_race_same, RACE_SAME);
 
@@ -5427,6 +5560,8 @@ const RACE_NEIGHBOURS: Race = Race {
     gone: none,
     readonly: none,
     exits: false,
+    probe: false,
+    exit_step: 0,
 };
 race_test!(start_race_neighbours, done_race_neighbours, RACE_NEIGHBOURS);
 
@@ -5458,6 +5593,8 @@ const RACE_UNMAP: Race = Race {
     gone: |i| i < 64 && i % 2 == 0,
     readonly: none,
     exits: false,
+    probe: false,
+    exit_step: 0,
 };
 race_test!(start_race_unmap, done_race_unmap, RACE_UNMAP);
 
@@ -5489,6 +5626,8 @@ const RACE_PROTECT: Race = Race {
     gone: none,
     readonly: |i| i < 1024,
     exits: false,
+    probe: false,
+    exit_step: 0,
 };
 race_test!(start_race_protect, done_race_protect, RACE_PROTECT);
 
@@ -5519,13 +5658,48 @@ const RACE_COMMIT: Race = Race {
     gone: none,
     readonly: none,
     exits: false,
+    probe: false,
+    exit_step: 0,
 };
 race_test!(start_race_commit, done_race_commit, RACE_COMMIT);
+
+/// The unmapper on the other CPU unmaps and maps again the first 64 pages 8 times (4 portions of
+/// mem_unmap and of mem_map each), the last time only unmaps; this CPU touches them from the kernel,
+/// each touch in a section of its own. A touch of a page in the mapping a portion works on must be
+/// refused, and none may leave a descriptor in the range the last mem_unmap emptied.
+const RACE_PROBE: Race = Race {
+    other: Role {
+        action: 0,
+        first: 0,
+        stride: 0,
+        count: 0,
+        tag: 0,
+    },
+    here: Role {
+        action: 0,
+        first: 0,
+        stride: 0,
+        count: 0,
+        tag: 0,
+    },
+    rounds: 8,
+    script: |each| {
+        (0..64).for_each(|i| each(LazyOp::Touch(i)));
+        each(LazyOp::Unmap(0, 64));
+    },
+    wants: |i| i < 64,
+    gone: |i| i < 64,
+    readonly: none,
+    exits: false,
+    probe: true,
+    exit_step: 0,
+};
+race_test!(start_race_probe, done_race_probe, RACE_PROBE);
 
 /// One thread touches page r in round r; in round 40 the other, after
 /// a delay of `$delay` turns of a loop, ends the process.
 macro_rules! race_exit {
-    ($name:ident, $delay:expr) => {
+    ($name:ident, $delay:expr, $step:expr) => {
         const $name: Race = Race {
             other: Role {
                 action: TOUCH,
@@ -5547,13 +5721,15 @@ macro_rules! race_exit {
             gone: none,
             readonly: none,
             exits: true,
+            probe: false,
+            exit_step: $step,
         };
     };
 }
-race_exit!(RACE_EXIT_0, 0);
-race_exit!(RACE_EXIT_1, 300);
-race_exit!(RACE_EXIT_2, 1_000);
-race_exit!(RACE_EXIT_3, 3_000);
+race_exit!(RACE_EXIT_0, 0, 1);
+race_exit!(RACE_EXIT_1, 300, 2);
+race_exit!(RACE_EXIT_2, 1_000, 2);
+race_exit!(RACE_EXIT_3, 3_000, 3);
 race_test!(start_race_exit_0, done_race_exit_0, RACE_EXIT_0);
 race_test!(start_race_exit_1, done_race_exit_1, RACE_EXIT_1);
 race_test!(start_race_exit_2, done_race_exit_2, RACE_EXIT_2);

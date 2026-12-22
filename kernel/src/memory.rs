@@ -892,7 +892,7 @@ pub fn commit_step(
 }
 
 /// Pages one portion of `mem_commit` looks at, at most.
-pub const COMMIT_SCAN: u32 = 32;
+pub const COMMIT_SCAN: u32 = 8;
 
 /// object_info MEMORY_PRESENT of the lazy object `m`, which the caller
 /// holds (abi::INFO_MEMORY_PRESENT): the pages `first` to `first + n - 1`

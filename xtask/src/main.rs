@@ -1738,7 +1738,7 @@ const ICOUNT_TESTS: [&str; 21] = [
 const ROUND_TRIP_ROWS: [&str; 6] = ["null", "switch", "fast", "slow", "buffer", "handles"];
 /// The rows of the line of `memory_portions_are_measured`, in its order
 /// (spec 15.3).
-const MEMORY_PORTION_ROWS: [&str; 17] = [
+const MEMORY_PORTION_ROWS: [&str; 18] = [
     "create",
     "create_high",
     "map",
@@ -1756,6 +1756,7 @@ const MEMORY_PORTION_ROWS: [&str; 17] = [
     "lazy_release",
     "lazy_touch_full",
     "lazy_touch_worst",
+    "lazy_commit_worst",
 ];
 /// The rows of the line of `timer_firing_is_measured`, in its order (spec
 /// 15.3).
@@ -2181,6 +2182,10 @@ enum Variant {
     TestLazyChargeTwice,
     TestLazyOffset,
     TestLazyStaleAccess,
+    /// As above, for the breaks of the refusals of a touch (`break-lazy-no-busy`,
+    /// `break-lazy-no-alive`).
+    TestLazyNoBusy,
+    TestLazyNoAlive,
     /// The normal kernel with the check of the mapping that reads GITS_CREADR on every call
     /// (`break-its-mapped-reads`): the image `aws image --ack-reads` is the A side of the A/B
     /// of kernel decision irq-ack, 2026-12-18.
@@ -2319,7 +2324,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 115] = [
+    const ALL: [Variant; 117] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2390,6 +2395,8 @@ impl Variant {
         Variant::TestLazyChargeTwice,
         Variant::TestLazyOffset,
         Variant::TestLazyStaleAccess,
+        Variant::TestLazyNoBusy,
+        Variant::TestLazyNoAlive,
         Variant::AckReads,
         Variant::TestIcountItsSlowEl0,
         Variant::TestIcountItsLoopEl0,
@@ -2513,6 +2520,8 @@ impl Variant {
             Variant::TestLazyChargeTwice => Some("ktest,el0-half,break-lazy-charge-twice"),
             Variant::TestLazyOffset => Some("ktest,el0-half,break-lazy-offset"),
             Variant::TestLazyStaleAccess => Some("ktest,el0-half,break-lazy-stale-access"),
+            Variant::TestLazyNoBusy => Some("ktest,el0-half,break-lazy-no-busy"),
+            Variant::TestLazyNoAlive => Some("ktest,el0-half,break-lazy-no-alive"),
             Variant::AckReads => Some("break-its-mapped-reads"),
             Variant::TestIcountItsSlowEl0 => Some("icount,its-slow,el0-half"),
             Variant::TestIcountItsLoopEl0 => Some("icount,its-slow,break-its-loop,el0-half"),
@@ -2657,6 +2666,8 @@ impl Variant {
             Variant::TestLazyChargeTwice => "stafeto-ktest-lazy-charge-twice",
             Variant::TestLazyOffset => "stafeto-ktest-lazy-offset",
             Variant::TestLazyStaleAccess => "stafeto-ktest-lazy-stale-access",
+            Variant::TestLazyNoBusy => "stafeto-ktest-lazy-no-busy",
+            Variant::TestLazyNoAlive => "stafeto-ktest-lazy-no-alive",
             Variant::AckReads => "stafeto-ack-reads",
             Variant::TestIcountItsSlowEl0 => "stafeto-ktest-icount-its-slow-el0",
             Variant::TestIcountItsLoopEl0 => "stafeto-ktest-icount-its-loop-el0",
@@ -4709,6 +4720,14 @@ fn lazy_kernel() -> Result<(), String> {
         (
             Variant::TestLazyStaleAccess,
             "lazy_touches_race_mem_protect_on_another_cpu",
+        ),
+        (
+            Variant::TestLazyNoBusy,
+            "lazy_touches_race_mem_unmap_cycles_on_another_cpu",
+        ),
+        (
+            Variant::TestLazyNoAlive,
+            "lazy_touches_race_the_exit_of_the_process_after_a_long_delay",
         ),
     ] {
         match qemu::on_cpus(2, || kernel_tests(&qemu::VIRT, variant)) {
@@ -15554,7 +15573,9 @@ fn measured_tests(
         | Variant::TestLazyNoZero
         | Variant::TestLazyChargeTwice
         | Variant::TestLazyOffset
-        | Variant::TestLazyStaleAccess => {}
+        | Variant::TestLazyStaleAccess
+        | Variant::TestLazyNoBusy
+        | Variant::TestLazyNoAlive => {}
         _ => measure::record(m, &lines),
     }
     Ok(passed.len())
@@ -20356,17 +20377,17 @@ mod tests {
         assert!(ticks_of(&[], what, &ROUND_TRIP_ROWS).is_err());
     }
 
-    /// The line of the portions of memory objects gives its seventeen rows in
+    /// The line of the portions of memory objects gives its eighteen rows in
     /// order, and the round trip's does not pass for it.
     #[test]
-    fn memory_portions_line_gives_seventeen_rows() {
+    fn memory_portions_line_gives_eighteen_rows() {
         let what = "memory portions";
         let line = "memory portions ticks: create=1 create_high=2 map=3 map_exec=4 unmap=5 protect=6 \
                     protect_exec=7 release=8 first_map=9 dma_create=10 dma_release=11 lazy_touch=12 \
-                    lazy_commit=13 lazy_present=14 lazy_release=15 lazy_touch_full=16 lazy_touch_worst=17";
+                    lazy_commit=13 lazy_present=14 lazy_release=15 lazy_touch_full=16 lazy_touch_worst=17 lazy_commit_worst=18";
         let lines = [line.to_string()];
         let ticks = ticks_of(&lines, what, &MEMORY_PORTION_ROWS);
-        assert_eq!(ticks, Ok((1..=17).collect()));
+        assert_eq!(ticks, Ok((1..=18).collect()));
         for bad in [
             "memory portions ticks: create=1 map=2 map_exec=3 unmap=4 protect=5 protect_exec=6 release=7",
             "memory portions ticks: map=2 create=1 map_exec=3 unmap=4 protect=5 protect_exec=6 release=7 first_map=8",

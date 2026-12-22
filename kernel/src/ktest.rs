@@ -32,6 +32,8 @@ pub mod el0 {
     pub fn fast_path() -> bool {
         true
     }
+    pub fn lazy_pause() {}
+    pub fn lazy_refused(_busy: bool) {}
 }
 mod registers;
 
@@ -477,6 +479,10 @@ const TESTS: &[(&str, TestFn)] = &[
     (
         "a_touch_with_the_quota_spent_is_left_to_the_fault",
         calls::a_touch_with_the_quota_spent_is_left_to_the_fault,
+    ),
+    (
+        "a_touch_that_fails_after_its_page_was_placed_keeps_the_page_and_its_charge",
+        calls::a_touch_that_fails_after_its_page_was_placed_keeps_the_page_and_its_charge,
     ),
     (
         "a_lazy_object_stays_with_its_payer_and_never_runs",

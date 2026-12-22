@@ -249,9 +249,9 @@ why = "the table of mappings has at most abi::MAX_MAPPINGS = 128 entries, and th
 
 [[loop]]
 function = "kernel::process::maps::lazy_fault"
-at = "0x78"
+at = "*"
 bound = 128
-why = "the scan of the table of mappings for the mapping that holds the page (`Maps::holding`, inlined): at most abi::MAX_MAPPINGS = 128 entries, 14 instructions an entry"
+why = "the scan of the table of mappings for the mapping that holds the page (`Maps::holding`, inlined): at most abi::MAX_MAPPINGS = 128 entries, 12 instructions an entry"
 
 [[loop]]
 function = "kernel::process::maps::in_mapping"
@@ -650,7 +650,7 @@ complete = "yes"
 [[path]]
 name = "portion of mem_commit"
 symbol = "kernel::syscall::mem::commit_portions"
-measured = []
+measured = ["memory portions ticks: lazy_commit", "memory portions ticks: lazy_commit_worst"]
 complete = "yes"
 
 [[path]]
