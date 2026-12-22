@@ -9133,6 +9133,7 @@ fn posix_resources_probe() -> Result<(), String> {
         "posix-resources: ARG_MAX 131072 and NGROUPS_MAX 32 ok",
         "posix-resources: pathnames of 4000 bytes ok",
         "posix-resources: links, real IDs, descriptors and PATH with long pathnames ok",
+        "posix-resources: ABI boundaries ok",
     ] {
         qemu::expect_marker(&outcome, marker)?;
     }

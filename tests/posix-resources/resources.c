@@ -1039,6 +1039,8 @@ static void limits_of_musl(void) {
     check("32 groups: set, 33 is EINVAL, fork, spawn, exec and the RAM file system's access check", held == 0);
     if (failures == before) puts("posix-resources: ARG_MAX 131072 and NGROUPS_MAX 32 ok");
 }
+#include "boundaries.h"
+
 int main(int argc, char **argv) {
     if (argc == 2 && strcmp(argv[1], "access-real") == 0) {
         if (geteuid() != 0 || getuid() != 1000) return 60;
@@ -1098,6 +1100,7 @@ int main(int argc, char **argv) {
         return fcntl(fd, F_GETFD) >= 0 && lseek(fd, 0, SEEK_CUR) == 17 ? 0 : 22;
     }
     if (argc == 2 && strcmp(argv[1], "f6-path-child") == 0) return 0;
+    if (CHECK_BOUNDARIES) boundaries();
     acceptance();
     metadata_acceptance();
     accounts();
