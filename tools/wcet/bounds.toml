@@ -1541,25 +1541,25 @@ why = "the handles a message carries: abi::MESSAGE_HANDLES = 4 (the walk over th
 function = "kernel::cleanup::portion"
 key = "689695ffeee7450edd2e5459094a1b41"
 review = "kcore/src/slab.rs:251 kcore/src/slab.rs:274 kernel/src/process/teardown.rs:806 kernel/src/process/teardown.rs:372 kernel/src/cleanup.rs:389 | add:0x8;adds:0x1ff;cmp:0x1ff;cmp:0x30;cmp:0x8;guard:cmn:0x2;guard:cmp:0x5;guard:cmp:0x6;guard:cmp:0x9;guard:cmp:0xb;guard:tbz:0x7;init:add:0x1;sub:0x1;sub:0x1;sub:0x1;sub:0x1;sub:9;subs:0x8"
-basis = "SCAN_STEP"
-bound = 64
-why = "a loop of the release of a list of pages or of a page log in the stage Shell (FRAMES_PER_SECTION = 6 and the look that ends the loop, kcore::pagelist): the largest bound of the loops that may be here, 64, bounds it"
+basis = "FRAMES_PER_SECTION + 1"
+bound = 7
+why = "a loop of the release of a page log in the stage Shell (slab.rs:274): FRAMES_PER_SECTION = 6 frames of a portion and the look that ends the loop"
 
 [[loop]]
 function = "kernel::cleanup::portion"
 key = "4f480e285a7c3418ceeef711e56de283"
 review = "core/src/mem/mod.rs:967 core/src/option.rs:1901 kcore/src/handles.rs:432 kernel/src/process/teardown.rs:597 kernel/src/process/teardown.rs:370 kernel/src/cleanup.rs:389 | add:0x1;add:0x20;cmn:0x1;cmp:0x8;guard:cmn:0x2;guard:cmp:0x101;guard:cmp:0x5;guard:cmp:0x5;guard:cmp:0x8;guard:tbz:0x7;sub:0x1;subs:0x1"
-basis = "CHUNK"
-bound = 64
-why = "a loop over the entries of one chunk of the handle table that a step of the stage Handles looks at: CHUNK = 64"
+basis = "HANDLES_PORTION"
+bound = 8
+why = "the entries of the handle table that one step of the stage Handles takes (handles.rs:432): HANDLES_PORTION = 8"
 
 [[loop]]
 function = "kernel::cleanup::portion"
 key = "6ca3f01e09d7a13462f23883828ecf9f"
 review = "core/src/num/uint_macros.rs:3748 kcore/src/pagelist.rs:227 kernel/src/memory.rs:734 kernel/src/cleanup.rs:412 | add:0x1;add:3;add:3;add:3;cmp:0x2;cmp:0x201;cmp:0x6;guard:cmn:0x2;guard:tbz:0x7;sub:0x1;sub:0x1;tst:0x1ff"
-basis = "SCAN_STEP"
-bound = 64
-why = "a loop of the release of a list of pages (PageList or LazyList::release_collect, 6 frames and the look that ends the loop, or 64 words of a lazy list): the largest, 64, bounds it"
+basis = "FRAMES_PER_SECTION + 1"
+bound = 7
+why = "a loop of the release of a list of pages (pagelist.rs:227): FRAMES_PER_SECTION = 6 frames and the look that ends the loop"
 
 [[loop]]
 function = "kernel::memory::place"
@@ -1653,9 +1653,9 @@ why = "the pages of one portion of `AddressSpace::map_pages` (aspace.rs:375): PO
 function = "kernel::process::maps::step_change"
 key = "0a7411a73c0fb20d2a0eb3c4512249b5"
 review = "kcore/src/paging.rs:252 kcore/src/paging.rs:397 kcore/src/paging.rs:383 kcore/src/paging.rs:350 kernel/src/mm/aspace.rs:377 kernel/src/mm/aspace.rs:264 kernel/src/mm/aspace.rs:373 kernel/src/process/maps.rs:458 | add:0x1;add:3;call:<kcore::frames::FrameAllocator<kernel::mm::phys::LinearMem>>::alloc;cmp:0x1;cmp:0x3;cmp:0x5;cmp:0x8;guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x5;guard:cmp:0x7f;guard:subs:0x5;guard:tbz:0x0;guard:tbz:0x0;guard:tbz:0x0;guard:tbz:0x10;guard:tst:0xff;guard:tst:0xff;guard:tst:0xfff;post:stp:#0x10;sub:0x1;subs:0x1;subs:0x2;subs:12;tbnz:0x0;tbnz:0x4;tst:0x3;tst:0x8"
-basis = "PORTION"
-bound = 16
-why = "the pages and the levels of `PageTable::map_user` (paging.rs:252 index): at most PORTION = 16 pages, a table for each level that lacks one; the larger of the two bounds"
+basis = "reason"
+bound = 4
+why = "the levels of the walk of `PageTable::map_user` for one page (paging.rs:383): 3 levels and the look that ends the loop; the pages of the portion are counted by the loop of `AddressSpace::map_pages`, not here"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
