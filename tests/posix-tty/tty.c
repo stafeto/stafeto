@@ -262,7 +262,7 @@ static int errors(void) {
      * requests that take one by value read the low half. Called here as a
      * long with bit 32 set and the int in the low half. */
     {
-        int (*dirty)(int, unsigned long, long) = (int (*)(int, unsigned long, long))ioctl;
+        int (*dirty)(int, int, long) = (int (*)(int, int, long))(void *)ioctl;
         long high = 1L << 32;
         CHECK(dirty(0, TCFLSH, high | TCIFLUSH) == 0);
         CHECK(dirty(0, TCXONC, high | TCOON) == 0);

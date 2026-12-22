@@ -175,7 +175,8 @@ pub fn put_handles(
 /// system resource with every right, init's process and its `first`
 /// thread, and the memory object over the boot image, `boot`, with
 /// abi::INIT_BOOT_IMAGE_RIGHTS, and the page of the boot seed, `seed`,
-/// with abi::INIT_SEED_RIGHTS. The values follow from the order in a
+/// with abi::INIT_SEED_RIGHTS, and the page of the identity seed, `identity`, with
+/// abi::INIT_IDENTITY_RIGHTS. The values follow from the order in a
 /// fresh table and are those abi fixes. Test builds have no init.
 #[cfg(not(feature = "ktest"))]
 pub fn install_init_handles(
@@ -183,6 +184,7 @@ pub fn install_init_handles(
     first: NonNull<super::Thread>,
     boot: NonNull<super::Memory>,
     seed: NonNull<super::Memory>,
+    identity: NonNull<super::Memory>,
 ) -> Result<(), Error> {
     crate::obj::assert_held();
     // One copy of the insertion for all of them: each inlined copy costs a
@@ -228,6 +230,12 @@ pub fn install_init_handles(
         Object::Memory(seed),
         abi::INIT_SEED_RIGHTS,
         abi::INIT_SEED,
+    )?;
+    put(
+        init,
+        Object::Memory(identity),
+        abi::INIT_IDENTITY_RIGHTS,
+        abi::INIT_IDENTITY,
     )?;
     Ok(())
 }

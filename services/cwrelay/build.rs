@@ -111,6 +111,9 @@ fn main() {
         if env::var_os("CARGO_FEATURE_TEST_ROUTES").is_some() {
             cc.arg("-DRELAY_TEST");
         }
+        if env::var_os("CARGO_FEATURE_BREAK_POLL_LATE").is_some() {
+            cc.arg("-DRELAY_BREAK_POLL_LATE");
+        }
         if env::var_os("CARGO_FEATURE_CONSOLE_MIRROR").is_some() {
             cc.arg("-DRELAY_MIRROR");
         }

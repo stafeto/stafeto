@@ -151,7 +151,7 @@ impl<'a> Package<'a> {
         for f in 3..count {
             total += file(f).len() as u64;
         }
-        if meta.size != total {
+        if meta.size != total && !cfg!(feature = "break-package-meta-size") {
             return Err(Error::BadLayout(
                 "size in meta is not the size of the content",
             ));

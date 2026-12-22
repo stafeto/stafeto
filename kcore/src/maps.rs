@@ -229,9 +229,10 @@ impl<T: Copy> Maps<T> {
 
     /// The index of the mapping that holds the page at `va`, if any.
     pub fn holding(&self, va: u64) -> Option<usize> {
-        self.entries
-            .iter()
-            .position(|m| m.is_some_and(|m| m.start <= va && va < m.end()))
+        self.entries.iter().position(|m| {
+            m.as_ref()
+                .is_some_and(|m| va.wrapping_sub(m.start) < u64::from(m.pages) << crate::PAGE_SHIFT)
+        })
     }
 
     /// Marks the mapping at `index` busy while a long call works on it, or

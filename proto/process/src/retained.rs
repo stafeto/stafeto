@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-use crate::{ExpenditureRoot, IMAGE_MAX, LoaderOf, RECORDS, WhoReply};
+use crate::{ExpenditureRoot, IMAGE_MAX, LoaderOf, RECORDS, WHO_LEN, WhoReply};
 use proto_wire::{Reader, Status, Writer};
 
-// RetainedLoader is additive in VERSION10. Vouch21 and WhoReply252 retain
-// their ordinary contract. Success is status0/kind plus Who252 (260 bytes,
+// RetainedLoader is additive in VERSION10. Vouch21 and WhoReply retain
+// their ordinary contract. Success is status0/kind plus Who (WHO_LEN bytes,
 // no handles); errors are status/nonzero plus zero (8 bytes, no handles).
 
 /// A retained snapshot accompanies a genuine loader identity capability.
@@ -96,7 +96,7 @@ impl RetainedLoaderReply {
             r.finish()?;
             return Err(Status::from_code(status));
         }
-        if bytes.len() != 260 {
+        if bytes.len() != 8 + WHO_LEN {
             return Err(Status::BadSize);
         }
         let state = match r.u32()? {
@@ -104,7 +104,7 @@ impl RetainedLoaderReply {
             2 => RetainedLoaderState::Handoff,
             _ => return Err(Status::BadSize),
         };
-        let who = WhoReply::read(r.bytes(252)?)?;
+        let who = WhoReply::read(r.bytes(WHO_LEN)?)?;
         r.finish()?;
         if who.loader.is_none() {
             return Err(Status::BadSize);
@@ -180,14 +180,14 @@ mod tests {
             };
             let mut w = Writer::new();
             reply.write(&mut w).unwrap();
-            assert_eq!(w.as_bytes().len(), 260);
+            assert_eq!(w.as_bytes().len(), 8 + WHO_LEN);
             assert_eq!(RetainedLoaderReply::read(w.as_bytes()), Ok(reply));
             assert_eq!(WhoReply::read(w.as_bytes()), Err(Status::BadSize));
             let mut bytes = w.as_bytes().to_vec();
             bytes[4..8].copy_from_slice(&3u32.to_le_bytes());
             assert_eq!(RetainedLoaderReply::read(&bytes), Err(Status::BadSize));
             assert_eq!(
-                RetainedLoaderReply::read(&w.as_bytes()[..252]),
+                RetainedLoaderReply::read(&w.as_bytes()[..WHO_LEN]),
                 Err(Status::BadSize)
             );
             let mut ordinary = reply;

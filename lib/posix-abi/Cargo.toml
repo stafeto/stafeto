@@ -16,6 +16,15 @@ fast-sendfile = ["posix-map/fast-sendfile"]
 break-posix-cache-skip-live = []
 break-posix-cache-fork = []
 break-posix-cache-exec = []
+# Deliberate break (`cargo xtask posix-resources breaks`): a spawn or exec refuses arguments and
+# environment above 64 KiB, as before ARG_MAX was 128 KiB.
+break-arg-max-64k = []
+# Deliberate breaks of the long pathnames (`cargo xtask posix-resources breaks`): the funnel returns the
+# first ENAMETOOLONG; `..` is applied to the text before the links.
+break-long-walk = []
+# Deliberate break: the walk of a long pathname for access() checks the directories with the effective IDs only.
+break-long-real = []
+break-long-dotdot = ["posix-path/break-long-dotdot"]
 # /proc made from the process service (procfs.rs), for the shell image of the
 # utilities.
 procfs = []
@@ -59,6 +68,7 @@ break-layer-fd-guard = ["layer"]
 # Deliberate breakage (cargo xtask layer-posix script breaks): the interpreter of a script of a layer of
 # the user is not checked by the layer service.
 break-layer-script = ["layer"]
+break-ram-script = []
 # Deliberate breakage (cargo xtask layer-posix restart breaks): a request that changes the file
 # system is sent again to the next instance of the service after the service went, as every request
 # was before the classification of `proto_wire::Replay`.

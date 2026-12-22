@@ -68,6 +68,9 @@ pub enum How {
     Program,
     /// Made at the service's base level, held at `ceiling` (the record's `free`) by the kernel.
     HeldAtFree,
+    /// Stands at `level`; its service lends it `other` while a task of the thread is overdue,
+    /// and it goes back when the task is done.
+    Overdue,
 }
 
 impl How {
@@ -82,6 +85,7 @@ impl How {
             How::LowersForWalks => "lowered to the other level for terminal walks",
             How::Program => "set by the program within its ceiling",
             How::HeldAtFree => "held at the ceiling by the kernel",
+            How::Overdue => "raised to the other level by its service while overdue",
         }
     }
 }
@@ -284,6 +288,19 @@ pub const POWER: Row = row(
     None,
     How::Fixed,
     "services/init/src/table/aws.rs",
+);
+/// The thread of the power service that looks for the reset request once a second
+/// (`services/wdog`). It stands below every program of the shell; the service's step moves it to
+/// the level of the service when its last finished look is older than 5 s, so that the request is
+/// answered in bounded time even under a busy program.
+pub const POWER_POLL: Row = row(
+    "power-poll",
+    20,
+    45,
+    45,
+    None,
+    How::Overdue,
+    "services/wdog/src/main.rs",
 );
 /// The disk service over virtio-blk, and over the second NVMe controller of QEMU's machine.
 pub const BLK: Row = row("blk", 39, 39, 0, None, How::Fixed, PKG_T);
@@ -548,12 +565,17 @@ pub const WGD_DATA: Row = row(
     How::Fixed,
     NET_T,
 );
+/// The handshake work of the tunnel service. The 2 ms are sized for a core that runs at least
+/// three instructions in a nanosecond (`services/wgd/src/admit.rs`, `SPEEDUP`; Neoverse N1 is
+/// estimated at 2.5 to 3.5 and has not been measured). On a slower core the work that the
+/// admission lets in needs more than the budget: the thread runs at level 1 until the budget
+/// is replenished and the work waits for it.
 pub const WGD_SHAKE: Row = row(
     "wgd-shake",
     36,
     44,
     0,
-    budget(1, 1000, T10, 1),
+    budget(1, 2000, T10, 1),
     How::Fixed,
     NET_T,
 );
@@ -647,6 +669,7 @@ pub const TABLE: &[Row] = &[
     PIPE_REGISTRAR,
     CLOCK,
     POWER,
+    POWER_POLL,
     BLK,
     NVME,
     RNG,

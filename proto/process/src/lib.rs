@@ -229,6 +229,7 @@ pub mod lifetimes;
 pub mod retry;
 pub mod sporadic;
 
+/// Version 20: `Groups` holds 32 identifiers (SetGroups, GetGroups and the reply to Vouch grow to match).
 /// Version 19: the mark LAYER joins the marks of the services that send a root with Register, and
 /// TakeRoot gives the root `ROOT_LAYER` of the layer service as it gives `ROOT_DATA`; `ROOTS` is 7.
 /// Version 17: the mark PKG joins the marks of the services that send a root with Register, with
@@ -244,7 +245,7 @@ pub mod sporadic;
 /// had) names the slot whose root it asks for in a body, and the notary marks
 /// PIPE, NET and ENTROPY join TERMINAL as the marks of a service that sends
 /// its root with Register.
-pub const VERSION: u16 = 19;
+pub const VERSION: u16 = 20;
 
 /// The bytes of the name a record keeps for `ps` (the last component of
 /// the path of its program, cut to fit, with a terminating zero).
@@ -573,7 +574,7 @@ pub enum Method {
     /// it. The reply to Get: status, the kind u32 (`IMAGE_FOUND` ...) and
     /// the pages u32.
     Image = 46,
-    /// setgroups: the body is a `Groups` (the count u32 and 16 IDs u32, the
+    /// setgroups: the body is a `Groups` (the count u32 and 32 IDs u32, the
     /// unused ones 0). PERMISSION unless the caller's effective user ID is
     /// 0, INVALID for a list that is not valid. A change raises the
     /// generation of the credentials. Reply: the status.
@@ -594,6 +595,8 @@ pub enum Method {
     RegisterLifetimes = 54,
     GetLimit = 55,
     SetLimit = 56,
+    /// The supplementary groups in steps of eight: the body is the first place u32 (0, 8, 16 or 24);
+    /// the reply is the status, the count of the list and eight IDs from that place.
     GetGroups = 57,
     /// The root of the data file service for the process (`take_root`): the body is a
     /// `LoaderRoot` and the root can be `ROOT_DATA` alone. The number is the gap at 44.
@@ -1069,6 +1072,12 @@ pub const fn generation_room(old: u64, steps: u64) -> bool {
     steps != 0 && steps <= !GENERATION_DEAD && used <= !GENERATION_DEAD - steps
 }
 
+/// The words of the reply to Vouch (`WhoReply`): the fields before the groups, the groups, six
+/// limits of four words and the root of two.
+const WHO_LIMITS: usize = 21 + SUPPLEMENTARY_MAX;
+const WHO_WORDS: usize = WHO_LIMITS + 4 * limits::LIMITS + 2;
+pub const WHO_LEN: usize = 4 * WHO_WORDS;
+
 /// The reply to Vouch: status u32 (0), the record's PID u32, the six
 /// credentials u32, the generation of the credentials u64, then 1 u32
 /// for the identity of a loader (0 for a process's), the image u32 and the
@@ -1076,7 +1085,7 @@ pub const fn generation_room(old: u64, steps: u64) -> bool {
 /// index u32 and the ceiling u32 (1 to 63: the highest level the record's
 /// process may have, which the services that order waiters cut a client's
 /// claim to), then the terminal u32 and its generation u64
-/// (u32::MAX and 0 for no attachment), current image, groups, finite limits and expenditure root: 252 bytes.
+/// (u32::MAX and 0 for no attachment), current image, groups, finite limits and expenditure root: `WHO_LEN` bytes (316 with 32 supplementary groups).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WhoReply {
     pub pid: u32,
@@ -1167,11 +1176,11 @@ impl WhoReply {
     /// BAD_SIZE out of the layout, for a PID of 0 or past the signed range,
     /// or a credential of -1.
     pub fn read(bytes: &[u8]) -> Result<Self, Status> {
-        if bytes.len() != 252 {
+        if bytes.len() != WHO_LEN {
             return Err(Status::BadSize);
         }
-        let mut wire = core::mem::MaybeUninit::<[u32; 63]>::uninit();
-        // SAFETY: exactly 252 source bytes initialize the aligned array's 63 words.
+        let mut wire = core::mem::MaybeUninit::<[u32; WHO_WORDS]>::uninit();
+        // SAFETY: exactly WHO_LEN source bytes initialize the aligned array's words.
         unsafe {
             core::ptr::copy_nonoverlapping(
                 bytes.as_ptr(),
@@ -1203,23 +1212,25 @@ impl WhoReply {
         let image = wire[19];
         let groups = Groups {
             count: wire[20],
-            ids: wire[21..37].try_into().map_err(|_| Status::BadSize)?,
+            ids: wire[21..WHO_LIMITS]
+                .try_into()
+                .map_err(|_| Status::BadSize)?,
         };
         if !groups.valid() {
             return Err(Status::BadSize);
         }
         let limits = ResourceLimits {
             values: core::array::from_fn(|i| Limit {
-                soft: wide(37 + 4 * i),
-                hard: wide(39 + 4 * i),
+                soft: wide(WHO_LIMITS + 4 * i),
+                hard: wide(WHO_LIMITS + 2 + 4 * i),
             }),
         };
         if !limits.valid() {
             return Err(Status::BadSize);
         }
         let root = ExpenditureRoot {
-            pid: wire[61],
-            generation: wire[62],
+            pid: wire[WHO_WORDS - 2],
+            generation: wire[WHO_WORDS - 1],
         };
         if generation == 0
             || generation & GENERATION_DEAD != 0
@@ -2145,7 +2156,7 @@ mod tests {
         assert!(METHODS.iter().all(|&m| m < 64));
         // The request is a header and no body.
         let header = Method::EntropyRejoin.header();
-        assert_eq!(header.version, 19);
+        assert_eq!(header.version, VERSION);
         assert_eq!(header.bytes().len(), 8);
         assert_eq!(Header::read(&mut Reader::new(&header.bytes())), Ok(header));
     }
@@ -2276,7 +2287,8 @@ mod tests {
         };
         let mut w = Writer::new();
         reply.write(&mut w).unwrap();
-        assert_eq!(w.as_bytes().len(), 252);
+        assert_eq!(w.as_bytes().len(), WHO_LEN);
+        assert_eq!(WHO_LEN, 316);
         assert_eq!(WhoReply::read(w.as_bytes()), Ok(reply));
         for resource in [CORE, FSIZE, NOFILE] {
             let mut infinite = reply;
@@ -2290,7 +2302,7 @@ mod tests {
         }
         for resource in [DATA, STACK, AS] {
             let mut bad = w.as_bytes().to_vec();
-            let start = (39 + 4 * resource) * 4;
+            let start = (WHO_LIMITS + 2 + 4 * resource) * 4;
             bad[start..start + 8].fill(0xff);
             assert_eq!(WhoReply::read(&bad), Err(Status::BadSize));
         }
@@ -2425,7 +2437,7 @@ mod tests {
         assert_eq!(Method::TakeRoot as u16, 44);
         assert!(METHODS.contains(&44));
         assert!(METHODS.iter().all(|&m| m < 64));
-        assert_eq!(VERSION, 19);
+        assert_eq!(VERSION, 20);
         let mut w = Writer::new();
         LoaderRoot { root: ROOT_DATA }.write(&mut w).unwrap();
         assert_eq!(
@@ -2495,7 +2507,7 @@ mod tests {
         long.push(0);
         assert_eq!(Held::read(&long), Err(Status::BadSize));
         assert_eq!(Held::Write.word(), HELD_WRITE);
-        assert_eq!(VERSION, 19);
+        assert_eq!(VERSION, 20);
     }
 
     #[test]

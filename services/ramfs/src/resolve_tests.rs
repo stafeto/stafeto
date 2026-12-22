@@ -240,7 +240,7 @@ fn retained_handoff_preserves_real_capture_until_genuine_startup_bind() {
     };
     let mut wire = proto_wire::Writer::new();
     handoff.write(&mut wire).unwrap();
-    assert_eq!(wire.as_bytes().len(), 260);
+    assert_eq!(wire.as_bytes().len(), 8 + proto_process::WHO_LEN);
     assert!(WhoReply::read(wire.as_bytes()).is_err());
     let mut admission = Admission::RetainedWire(wire.as_bytes().try_into().unwrap());
     let mut ram = Ram::new(proto_fs::Timestamp::legacy_ns(0));
@@ -599,8 +599,8 @@ fn owner_group_other_use_one_class_and_real_effective_supplementary_ids() {
         .permits(n, 4)
     );
     let mut groups = Groups::EMPTY;
-    groups.count = 16;
-    groups.ids = [22; 16];
+    groups.count = proto_process::SUPPLEMENTARY_MAX as u32;
+    groups.ids = [22; proto_process::SUPPLEMENTARY_MAX];
     assert!(
         Identity {
             uid: 33,
@@ -1135,29 +1135,32 @@ fn cleanup_audit_retries_unconfirmed_responses_and_rechecks_every_epoch() {
     };
     let denied = proto_wire::reply(proto_wire::Status::Unknown(proto_process::PERMISSION));
     assert!(matches!(
-        NotaryReply::<252>::read(&denied, true),
+        NotaryReply::<{ proto_process::WHO_LEN }>::read(&denied, true),
         NotaryReply::Denied
     ));
     assert!(matches!(
-        NotaryReply::<252>::read(&denied, false),
+        NotaryReply::<{ proto_process::WHO_LEN }>::read(&denied, false),
         NotaryReply::Retry
     ));
     let mut malformed = denied;
     malformed[4] = 1;
     assert!(matches!(
-        NotaryReply::<252>::read(&malformed, true),
+        NotaryReply::<{ proto_process::WHO_LEN }>::read(&malformed, true),
         NotaryReply::Retry
     ));
     assert!(matches!(
-        NotaryReply::<252>::read(&denied[..4], true),
+        NotaryReply::<{ proto_process::WHO_LEN }>::read(&denied[..4], true),
         NotaryReply::Retry
     ));
     assert!(matches!(
-        NotaryReply::<252>::read(&proto_wire::reply(proto_wire::Status::BadSize), true),
+        NotaryReply::<{ proto_process::WHO_LEN }>::read(
+            &proto_wire::reply(proto_wire::Status::BadSize),
+            true
+        ),
         NotaryReply::Retry
     ));
     assert!(matches!(
-        NotaryReply::<252>::read(
+        NotaryReply::<{ proto_process::WHO_LEN }>::read(
             &proto_wire::reply(proto_wire::Status::Unknown(proto_fs::PERMISSION)),
             true
         ),
@@ -1166,7 +1169,7 @@ fn cleanup_audit_retries_unconfirmed_responses_and_rechecks_every_epoch() {
     let mut audit = CleanupAudit::default();
     let mut admission = Admission::Unvouched;
     audit.start(&mut admission, 2);
-    admission = Admission::Wire([0; 252]);
+    admission = Admission::Wire([0; proto_process::WHO_LEN]);
     assert_eq!(
         audit.step(Binding::Active(old), &mut admission, 2),
         AuditStep::Retry
@@ -1175,7 +1178,7 @@ fn cleanup_audit_retries_unconfirmed_responses_and_rechecks_every_epoch() {
     assert!(!audit.cached(2));
     let mut wire = proto_wire::Writer::new();
     fresh.write(&mut wire).unwrap();
-    let wire: [u8; 252] = wire.as_bytes().try_into().unwrap();
+    let wire: [u8; proto_process::WHO_LEN] = wire.as_bytes().try_into().unwrap();
     for phase in 0..4 {
         audit.start(&mut admission, 2);
         admission = match phase {
@@ -1261,7 +1264,7 @@ fn retrying_binding_cursor_releases_dead_and_superseded_real_captures() {
         let session = &mut sessions[index];
         let work = if index == 1 {
             // The exact production transport adapter preserves this real preparation.
-            NotaryReply::<252>::Retry
+            NotaryReply::<{ proto_process::WHO_LEN }>::Retry
                 .admit(&mut first, Admission::Wire)
                 .unwrap()
         } else if session.binding != Binding::Cleanup {

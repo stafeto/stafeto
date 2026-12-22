@@ -89,8 +89,18 @@ class Base(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
+def slow():
+    """The fake answers late while the file `imds-hold` exists (at most 150 s): a slow start of the
+    network. The guest's client gives up after a second and asks again."""
+    for _ in range(300):
+        if not (DIR / "imds-hold").exists():
+            return
+        time.sleep(0.5)
+
+
 class Metadata(Base):
     def do_PUT(self):
+        slow()
         if self.path != "/latest/api/token":
             log(f"imds PUT {self.path} -> 404")
             return self.reply(404)
@@ -99,6 +109,7 @@ class Metadata(Base):
         self.reply(200, unit.META.encode(), [("X-aws-ec2-metadata-token-ttl-seconds", ttl or "0")])
 
     def do_GET(self):
+        slow()
         if self.headers.get("X-aws-ec2-metadata-token") != unit.META:
             log(f"imds GET {self.path} token=none -> 401")
             return self.reply(401)

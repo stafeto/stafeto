@@ -386,3 +386,38 @@ fn exact_wire_shapes() {
         assert!(parse(&buf[..len]).is_err());
     }
 }
+
+#[test]
+fn mac1_is_checked_on_its_own_and_a_cookie_proves_the_source() {
+    let (mut a, b, mut rng) = pair();
+    let responder = Responder::new([2; 32]);
+    assert_eq!(responder.public(), b.public());
+    let msg = a.initiate(7, [1; 12], 0, &mut rng).unwrap();
+    assert!(responder.mac1_valid(&msg));
+    for i in [0, 4, 8, 60, 115, 116, 131] {
+        let mut bad = msg;
+        bad[i] ^= 1;
+        assert!(!responder.mac1_valid(&bad), "byte {i}");
+    }
+    // MAC2 is outside MAC1.
+    let mut other = msg;
+    other[140] ^= 1;
+    assert!(responder.mac1_valid(&other));
+    let source = [198, 51, 100, 2, 156, 64];
+    let mut jar = Cookies::for_listener(&responder.public());
+    let mut server = ChaCha20Rng::from_seed([9; 32]);
+    // Without a secret nothing is proven, and a zero MAC2 never is.
+    assert!(!jar.proven(&msg, &source, 0));
+    let reply = jar.reply(&msg, &source, 0, &mut server).unwrap();
+    assert!(!jar.proven(&msg, &source, 0));
+    a.accept_cookie(reply, 0).unwrap();
+    let second = a.initiate(8, [2; 12], 0, &mut rng).unwrap();
+    assert!(responder.mac1_valid(&second));
+    assert!(jar.proven(&second, &source, 0));
+    // Another address, a changed packet and an old secret prove nothing.
+    assert!(!jar.proven(&second, &[198, 51, 100, 3, 156, 64], 0));
+    let mut changed = second;
+    changed[8] ^= 1;
+    assert!(!jar.proven(&changed, &source, 0));
+    assert!(!jar.proven(&second, &source, 120));
+}

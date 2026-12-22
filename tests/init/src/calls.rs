@@ -13,7 +13,7 @@ use crate::messages::{mark_at_notice, take_token};
 use crate::processes::{Kid, LEAF_QUOTA, caller_ceiling, kid_mark, reset_kid_marks};
 
 /// The tests of this module, in the order they run.
-pub(crate) const TESTS: [Test; 45] = [
+pub(crate) const TESTS: [Test; 46] = [
     ("init_starts_fifo_at_63", init_starts_fifo_at_63),
     ("init_prints_from_el0", init_prints_from_el0),
     (
@@ -27,6 +27,10 @@ pub(crate) const TESTS: [Test; 45] = [
     (
         "init_seed_page_holds_the_boot_seed",
         init_seed_page_holds_the_boot_seed,
+    ),
+    (
+        "init_identity_page_is_for_init_alone",
+        init_identity_page_is_for_init_alone,
     ),
     ("init_has_its_message_buffer", init_has_its_message_buffer),
     (
@@ -298,6 +302,35 @@ fn init_seed_page_holds_the_boot_seed() -> Outcome {
         "the seed page does not hold 32 bytes and zeros",
     )?;
     check(exec.is_err(), "the seed page mapped RX")
+}
+
+/// INIT_IDENTITY is one page of memory with the identity seed of the VPN image (abi): under QEMU's
+/// `-kernel` there is no loader that derives one, so its state is NONE (0), its code 0 and the
+/// whole page zeros. Its rights are MAP_READ and MAP_WRITE alone: a duplicate of it, with any
+/// right, is refused, so the seed cannot be given to another process.
+fn init_identity_page_is_for_init_alone() -> Outcome {
+    let identity = identity();
+    let info = sys::memory_info(&identity).map_err(|_| "MEMORY of INIT_IDENTITY failed")?;
+    check(
+        info.size == PAGE as u64 && info.pages == 1,
+        "INIT_IDENTITY is not one page of frames it owns",
+    )?;
+    map(&identity, 0, PAGE as u64, WINDOW, Access::ReadWrite)?;
+    // SAFETY: the window maps the identity page, which init alone holds.
+    let page = unsafe { (WINDOW as *const [u8; PAGE]).read_volatile() };
+    unmap(WINDOW, PAGE as u64)?;
+    check(
+        page[..4] == abi::IDENTITY_NONE.to_le_bytes() && page[4..].iter().all(|&b| b == 0),
+        "the identity page is not state NONE with zeros under -kernel",
+    )?;
+    check(
+        sys::handle_duplicate(&identity, Rights::MAP_READ).is_err(),
+        "the identity page can be duplicated",
+    )?;
+    check(
+        sys::handle_duplicate(&identity, Rights::TRANSFER).is_err(),
+        "the identity page can be given away",
+    )
 }
 
 /// The kernel mapped the first thread's message buffer at abi::INIT_MSGBUF:

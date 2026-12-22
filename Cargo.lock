@@ -90,6 +90,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d2f6c7dbe95a6ed67ad9f18e57daf93a2f034c524b99fd2b76d18fdfeb6660aa"
 dependencies = [
  "hybrid-array",
+ "zeroize",
 ]
 
 [[package]]
@@ -484,6 +485,7 @@ checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
  "block-buffer 0.12.1",
  "crypto-common 0.2.2",
+ "zeroize",
 ]
 
 [[package]]
@@ -514,6 +516,7 @@ dependencies = [
  "kboot",
  "posix-random",
  "rtc",
+ "tpm-wire",
  "uefi",
  "uefi-raw",
 ]
@@ -612,6 +615,7 @@ checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
 name = "firmware-tree"
 version = "0.1.0"
 dependencies = [
+ "firmware-tree",
  "kboot",
  "kcore",
  "posix-random",
@@ -809,6 +813,9 @@ dependencies = [
 [[package]]
 name = "kboot"
 version = "0.1.0"
+dependencies = [
+ "kboot",
+]
 
 [[package]]
 name = "kcore"
@@ -2365,6 +2372,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "tpm-wire"
+version = "0.1.0"
+dependencies = [
+ "posix-random",
+ "sha2",
+ "x25519-dalek",
+]
+
+[[package]]
 name = "trace"
 version = "0.1.0"
 
@@ -2687,6 +2703,7 @@ name = "wdog"
 version = "0.10.0-pre.0"
 dependencies = [
  "abi",
+ "levels",
  "posix-fs",
  "proto-fs",
  "proto-init",

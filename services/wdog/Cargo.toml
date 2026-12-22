@@ -7,6 +7,16 @@ repository.workspace = true
 license = "GPL-3.0-or-later"
 description = "The power service of the Raspberry Pi 5: it feeds the hardware watchdog its firmware arms, keeps a time limit and resets the machine when the shell asks"
 
+[features]
+# A planted fault for the proof that a hung power service ends in a reset: the service spins 40 s
+# after the boot and feeds no more (`cargo xtask pi5 --break-power-hang`).
+break-hang = []
+# The look thread prints the deepest use of its stack after each look (the proof of its size).
+stack-depth = []
+# A planted fault: the step never lends the look thread its level (`cargo xtask pi5-dialog-break`:
+# under a busy program the reset request must then stay unanswered).
+break-no-lend = []
+
 [lib]
 bench = false
 
@@ -17,6 +27,7 @@ bench = false
 
 [dependencies]
 abi = { path = "../../lib/abi" }
+levels = { path = "../../lib/levels" }
 posix-fs = { path = "../../lib/posix-fs" }
 proto-fs = { path = "../../proto/fs" }
 proto-init = { path = "../../proto/init" }

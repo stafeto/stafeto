@@ -115,8 +115,25 @@ pub fn usable<const N: usize>(
         }
     }
     let mut out = RegionList::new();
+    let mut open: Option<Region> = None;
     for p in &pieces[..len] {
-        out.push(*p).map_err(|_| MemMapError::TooManyRegions)?;
+        // Pieces that overlap (the memory of a tree listed twice) become one.
+        match open {
+            Some(o) if p.base < o.end() => {
+                open = Some(Region {
+                    base: o.base,
+                    size: o.end().max(p.end()) - o.base,
+                });
+            }
+            Some(o) => {
+                out.push(o).map_err(|_| MemMapError::TooManyRegions)?;
+                open = Some(*p);
+            }
+            None => open = Some(*p),
+        }
+    }
+    if let Some(o) = open {
+        out.push(o).map_err(|_| MemMapError::TooManyRegions)?;
     }
     Ok(out)
 }
@@ -187,6 +204,13 @@ mod tests {
     }
 
     const MIB: u64 = 1 << 20;
+
+    #[test]
+    fn memory_listed_twice_is_usable_once() {
+        let a = r(0x4000_0000, 16 * MIB);
+        let u = usable::<4>(&[a, a, r(0x4080_0000, 16 * MIB)], &[]).unwrap();
+        assert_eq!(u.as_slice(), [r(0x4000_0000, 24 * MIB)]);
+    }
 
     #[test]
     fn memory_without_reservations_is_usable_as_is() {

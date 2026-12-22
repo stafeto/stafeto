@@ -19,6 +19,12 @@ sha2 = { version = "0.11", default-features = false }
 [features]
 # The writers and the checks that hash whole packages, for xtask on the host.
 write = ["bootimg/write"]
+# Deliberate breaks (`cargo xtask fuzz breaks`), each found by the fuzz target of its parser.
+break-time-month-days = []
+break-index-repeats = []
+break-revoked-repeats = []
+break-verify-no-digest = []
+break-package-meta-size = []
 
 [dev-dependencies]
 bootimg = { path = "../bootimg", features = ["write"] }

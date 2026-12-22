@@ -85,6 +85,8 @@ fn blob() -> Vec<u8> {
         initrd: IMAGE,
         boot_mpidr: 0,
         seed: &[],
+        identity: &[],
+        identity_failed: None,
     })
     .unwrap()
 }

@@ -1,4 +1,4 @@
-// Copied from stafeto/relibc at commit 9787820da8d28f586245a7f2fa51cee74fa2f8f3 (tag pin-9787820d), file src/header/netdb/dns/mod.rs.
+// Copied from stafeto/relibc at commit 400f6c6211f338c0dacf24755271dc6e4c5d0fe4 (tag pin-400f6c62), file src/header/netdb/dns/mod.rs.
 // The text below the marker is that file, byte for byte; check-pin.py compares it with the
 // source of the pin, and a pin that moves needs the copy refreshed (docs/fuzzing.md).
 // ---- relibc source below ----
@@ -63,6 +63,10 @@ impl Dns {
     }
 
     pub fn parse(data: &[u8]) -> Result<Self, String> {
+        Self::parse_reply(data, false)
+    }
+
+    pub(super) fn parse_reply(data: &[u8], truncated: bool) -> Result<Self, String> {
         let mut i = 0;
 
         macro_rules! pop_u8 {
@@ -126,14 +130,23 @@ impl Dns {
 
         let mut answers = Vec::new();
         for _answer_i in 0..answers_len {
-            answers.push(DnsAnswer {
-                name: pop_name!(),
-                a_type: pop_n16!(),
-                a_class: pop_n16!(),
-                ttl_a: pop_n16!(),
-                ttl_b: pop_n16!(),
-                data: pop_data!(),
-            });
+            let answer = (|| -> Result<DnsAnswer, String> {
+                Ok(DnsAnswer {
+                    name: pop_name!(),
+                    a_type: pop_n16!(),
+                    a_class: pop_n16!(),
+                    ttl_a: pop_n16!(),
+                    ttl_b: pop_n16!(),
+                    data: pop_data!(),
+                })
+            })();
+            match answer {
+                Ok(record) => answers.push(record),
+                // Keep complete UDP records if the TCP retry fails. The
+                // header and question must always parse in full.
+                Err(_) if truncated => break,
+                Err(e) => return Err(e),
+            }
         }
 
         Ok(Dns {
@@ -223,7 +236,11 @@ mod tests {
         let long = format!("{0}.{0}.{0}.{1}", "a".repeat(63), "a".repeat(61));
         assert_eq!(long.len(), 253);
         assert!(valid_name(&long));
-        assert!(!valid_name(&format!("{0}.{0}.{0}.{1}", "a".repeat(63), "a".repeat(62))));
+        assert!(!valid_name(&format!(
+            "{0}.{0}.{0}.{1}",
+            "a".repeat(63),
+            "a".repeat(62)
+        )));
     }
 
     #[test]

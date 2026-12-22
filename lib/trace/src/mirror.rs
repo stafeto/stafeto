@@ -6,9 +6,19 @@
 use core::sync::atomic::{AtomicU64, Ordering::SeqCst};
 
 pub const AT: usize = 0x18_0000_0000;
-pub const SIZE: u64 = 32768;
+/// The object init makes for the mirror: 128 KiB, 256 records of 504 bytes and a header. The boot
+/// of an instance on EC2 prints about 105 records before the reporter starts to read (measured on
+/// the instance of 22 December: 41 of them fell off a ring of 64); 256 hold it with room, and the
+/// reader starts before it asks for the user data (services/cwrelay/main.c).
+pub const SIZE: u64 = 131072;
 pub const TEXT: usize = 480;
-const SLOTS: u64 = 64;
+/// The records the ring holds. The feature `break-small-ring` is the old size of 64, which the
+/// guest test `net-cwrelay` must catch.
+const SLOTS: u64 = if cfg!(feature = "break-small-ring") {
+    64
+} else {
+    256
+};
 const VERSION: u64 = 1;
 
 #[repr(u64)]

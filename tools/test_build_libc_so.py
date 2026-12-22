@@ -12,6 +12,7 @@ of the OpenWF names fails."""
 
 import importlib.util
 from pathlib import Path
+import tempfile
 import unittest
 
 
@@ -24,6 +25,60 @@ def load():
 
 
 MODULE = load()
+
+
+class CheckedLink(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.source = Path(work.name) / "alias.s"
+        self.obj = self.source.with_suffix(".o")
+        self.elf = self.source.with_suffix(".elf")
+        self.args = ["-Ttext=0x210000", "--fix-cortex-a53-843419", "--gc-sections",
+                     self.obj, "-o", self.elf]
+
+    def assemble(self, prefix):
+        self.source.write_text(f""".text
+.globl _start
+{prefix}
+_start:
+.space 4092
+adrp x8, _start
+ldr d8, [x9]
+add x20, sp, #48
+ldr d9, [x8]
+ret
+""")
+        MODULE.run(MODULE.llvm("clang"), "--target=aarch64-none-elf", "-c",
+                   self.source, "-o", self.obj)
+
+    def test_vector_alias_moves_and_the_link_repeats(self):
+        self.assemble("")
+        MODULE.run(MODULE.lld(), *self.args)
+        unsafe_layout = self.elf.read_bytes()
+        layouts = []
+        for _ in range(2):
+            result = MODULE.checked_lld(*self.args, capture=True)
+            self.assertIn("843419 pad 8 bytes", result.stdout)
+            layouts.append(self.elf.read_bytes())
+        self.assertNotEqual(unsafe_layout, layouts[0])
+        self.assertEqual(*layouts)
+
+    def test_clean_link_is_unchanged(self):
+        self.assemble("nop\nnop")
+        MODULE.run(MODULE.lld(), *self.args)
+        original = self.elf.read_bytes()
+        result = MODULE.checked_lld(*self.args, capture=True)
+        self.assertIn("843419 pad 0 bytes", result.stdout)
+        self.assertEqual(original, self.elf.read_bytes())
+
+    def test_alignment_defeats_every_pad(self):
+        self.assemble(".p2align 12")
+        result = MODULE.checked_lld(*self.args, capture=True, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("erratum 843419 sequences", result.stderr)
+        self.assertIn("after 8 retries", result.stderr)
+        self.assertIn("0x211ffc", result.stderr)
 
 
 class LeakedNames(unittest.TestCase):

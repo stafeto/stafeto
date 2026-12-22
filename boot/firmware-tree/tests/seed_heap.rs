@@ -77,6 +77,11 @@ fn map() -> Vec<Desc> {
 
 /// The tree with `seed` as the value of `rng-seed`, as the loader builds it.
 fn tree_with(seed: &[u8]) -> Vec<u8> {
+    tree_with_identity(seed, &[])
+}
+
+/// The tree with `identity` as the value of `stafeto,identity-seed`.
+fn tree_with_identity(seed: &[u8], identity: &[u8]) -> Vec<u8> {
     let platform = Platform::from_tables(&tables()).unwrap();
     let memory = classify(&map(), &[KERNEL, TREE, IMAGE]).unwrap();
     build(&Input {
@@ -85,6 +90,8 @@ fn tree_with(seed: &[u8]) -> Vec<u8> {
         initrd: IMAGE,
         boot_mpidr: 0,
         seed,
+        identity,
+        identity_failed: None,
     })
     .unwrap()
 }
@@ -133,7 +140,7 @@ static HEAP: Bump = Bump {
 };
 
 /// Whether any run of 16 bytes of `seed` lies in the used part of the heap.
-fn heap_holds(seed: &[u8; SEED_BYTES]) -> bool {
+fn heap_holds(seed: &[u8]) -> bool {
     let used = HEAP.used.load(Ordering::Relaxed);
     // SAFETY: the first `used` bytes of the block were handed out and are initialised.
     let heap = unsafe { core::slice::from_raw_parts(HEAP.block.0.get().cast::<u8>(), used) };
@@ -175,4 +182,33 @@ fn the_heap_holds_no_byte_of_the_seed_after_the_loaders_steps() {
     assert_eq!(&room[at..at + SEED_BYTES], &mixed);
     assert!(!heap_holds(&mixed), "a copy of the seed stays in the heap");
     posix_random::erase(&mut mixed);
+}
+
+/// The identity seed travels the same way: the tree is built with the placeholder, the real bytes
+/// go into the tree's room, and the heap holds none of them. The break
+/// `break-identity-in-heap` builds the tree with the seed itself.
+#[test]
+fn the_heap_holds_no_byte_of_the_identity_seed_after_the_loaders_steps() {
+    use firmware_tree::identity::{self, IDENTITY_BYTES};
+    let mut id: [u8; IDENTITY_BYTES] =
+        core::array::from_fn(|i| (i as u8).wrapping_mul(53).wrapping_add(0x71));
+    let mut room = [0u8; 1 << 16];
+    let mut at = 0;
+    for _ in 0..2 {
+        let placeholder = identity::for_tree(&id);
+        let mut blob = tree_with_identity(&[], &placeholder);
+        at = blob
+            .windows(IDENTITY_BYTES)
+            .position(|w| w == placeholder)
+            .expect("the placeholder is in the tree");
+        room[..blob.len()].copy_from_slice(&blob);
+        posix_random::erase(&mut blob);
+    }
+    assert!(identity::patch(&mut room, at, &id));
+    assert_eq!(&room[at..at + IDENTITY_BYTES], &id);
+    assert!(
+        !heap_holds(&id),
+        "a copy of the identity seed stays in the heap"
+    );
+    posix_random::erase(&mut id);
 }

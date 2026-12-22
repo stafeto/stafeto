@@ -3,9 +3,8 @@
 
 //! Starting a file that is no ELF program from the shell image (#1131): a text file with the
 //! execute bit, typed by name at the prompt of the interactive ash and handed to `sh -c`, then the
-//! same in bash. The files of the RAM root are scripts of the lower set: the loader answers
-//! ENOEXEC for them (`#!` or none) and the shell runs the file itself, so the shell does the
-//! work and no process may fault on the way.
+//! same in bash. The interpreter line applies on RAM and the layered root. The shell handles
+//! plain text after ENOEXEC.
 //!
 //! The ash of BusyBox runs such a file by starting itself again through `CONFIG_BUSYBOX_EXEC_PATH`
 //! (`/bin/busybox`). The images have no `/proc/self/exe`, its former value, and the failed start
@@ -30,105 +29,89 @@ struct Case {
     status: u8,
 }
 
-fn cases() -> Vec<Case> {
-    // The line of a script at the length limit of the head the process service reads: 254 bytes
-    // and the newline.
-    let mut long = String::from("#!/bin/sh");
-    long.push_str(&" ".repeat(254 - long.len()));
-    long.push_str("\\necho long-ran\\n");
-    let mut over = String::from("#!/bin/sh");
-    over.push_str(&" ".repeat(300 - over.len()));
-    over.push_str("\\necho over-ran\\n");
-    vec![
-        Case {
-            name: "pathrun",
-            body: "echo pathrun-ran:$1\\n".into(),
-            args: "p",
-            by_name: true,
-            lines: vec!["pathrun-ran:p".into()],
-            status: 0,
-        },
-        Case {
-            name: "sh",
-            body: "#!/bin/sh\\necho sh-ran:$#:$1\\n".into(),
-            args: "x",
-            by_name: false,
-            lines: vec!["sh-ran:1:x".into()],
-            status: 0,
-        },
-        Case {
-            name: "ash",
-            body: "#!/bin/ash -e\\necho ash-ran\\n".into(),
-            args: "",
-            by_name: false,
-            lines: vec!["ash-ran".into()],
-            status: 0,
-        },
-        Case {
-            name: "plain",
-            body: "echo plain-ran:$1\\nexit 3\\n".into(),
-            args: "y",
-            by_name: false,
-            lines: vec!["plain-ran:y".into()],
-            status: 3,
-        },
-        Case {
-            name: "nested",
-            body: "#!/bin/sh\\n/tmp/sh z\\n/tmp/plain w\\necho nested-done:$?\\n".into(),
-            args: "",
-            by_name: false,
-            lines: vec![
-                "sh-ran:1:z".into(),
-                "plain-ran:w".into(),
-                "nested-done:3".into(),
-            ],
-            status: 0,
-        },
-        Case {
-            name: "long",
-            body: long,
-            args: "",
-            by_name: false,
-            lines: vec!["long-ran".into()],
-            status: 0,
-        },
-        Case {
-            name: "over",
-            body: over,
-            args: "",
-            by_name: false,
-            lines: vec!["over-ran".into()],
-            status: 0,
-        },
-        // A program of the user's that stands earlier in PATH wins over an applet of the same name,
-        // one that runs inside the shell (`ls`) and one that is started as a file (`wc`).
-        Case {
-            name: "ls",
-            body: "echo mine-ls:$1\\n".into(),
-            args: "s",
-            by_name: true,
-            lines: vec!["mine-ls:s".into()],
-            status: 0,
-        },
-        Case {
-            name: "wc",
-            body: "echo mine-wc:$1\\n".into(),
-            args: "s",
-            by_name: true,
-            lines: vec!["mine-wc:s".into()],
-            status: 0,
-        },
-        // The loader does not read `#!` of the RAM root (the lower set): a file whose interpreter
-        // is missing is still no program (ENOEXEC) and the shell runs it itself.
-        Case {
-            name: "missing",
-            body: "#!/bin/no-such-interpreter\\necho missing-ran\\n".into(),
-            args: "",
-            by_name: false,
-            lines: vec!["missing-ran".into()],
-            status: 0,
-        },
-    ]
+fn cases(dir: &str) -> Vec<Case> {
+    let mut cases = Vec::new();
+    let mut add = |name, body: &str, args, status, lines: &[&str]| {
+        cases.push(Case {
+            name,
+            body: body.into(),
+            args,
+            status,
+            by_name: matches!(name, "pathrun" | "ls" | "wc"),
+            lines: lines.iter().map(|s| s.to_string()).collect(),
+        });
+    };
+    add(
+        "pathrun",
+        "echo pathrun-ran:$1\\n",
+        "p",
+        0,
+        &["pathrun-ran:p"],
+    );
+    add(
+        "sh",
+        "#!/bin/sh\\necho sh-ran:$#:$1\\n",
+        "x",
+        0,
+        &["sh-ran:1:x"],
+    );
+    add(
+        "ash",
+        "#!/bin/ash -e\\necho ash-ran\\nfalse\\nexit 42\\n",
+        "",
+        1,
+        &["ash-ran"],
+    );
+    add(
+        "plain",
+        "echo plain-ran:$1\\nexit 3\\n",
+        "y",
+        3,
+        &["plain-ran:y"],
+    );
+    add(
+        "nested",
+        &format!("#!/bin/sh\\n{dir}/sh z\\n{dir}/plain w\\necho nested-done:$?\\n"),
+        "",
+        0,
+        &["sh-ran:1:z", "plain-ran:w", "nested-done:3"],
+    );
+    // Two bytes of magic, nine of path, one newline. The extra space
+    // pushes the newline out of the head, so the shell runs the body.
+    let limit = |n: usize| format!("#!{}/bin/echo\\necho fallback\\n", " ".repeat(n - 12));
+    add("long", &limit(256), "", 0, &[&format!("{dir}/long")]);
+    add("over", &limit(257), "", 0, &["fallback"]);
+    add("ls", "echo mine-ls:$1\\n", "s", 0, &["mine-ls:s"]);
+    add("wc", "echo mine-wc:$1\\n", "s", 0, &["mine-wc:s"]);
+    add(
+        "missing",
+        "#!/bin/no-such-interpreter\\nexit 42\\n",
+        "",
+        127,
+        &[],
+    );
+    add("space", "#! /bin/sh\\nexit 13\\n", "", 13, &[]);
+    add("crlf", "#!/bin/ash -e\\r\\nfalse\\nexit 42\\n", "", 1, &[]);
+    add("directory", "#!/bin\\nexit 42\\n", "", 126, &[]);
+    add("denied", "#!/etc/motd\\nexit 42\\n", "", 126, &[]);
+    add("empty", "", "", 0, &[]);
+    add("hash", "#", "", 0, &[]);
+    add("setid", "#!/bin/sh\\nexit 17\\n", "", 17, &[]);
+    add(
+        "argv",
+        "#!/bin/printf <%s>\\\\n\\nexit 42\\n",
+        "first second",
+        0,
+        &[&format!("<{dir}/argv>"), "<first>", "<second>"],
+    );
+    add(
+        "recursive",
+        &format!("#!{dir}/ash\\nexit 19\\n"),
+        "",
+        if dir == "/tmp" { 19 } else { 126 },
+        &[],
+    );
+    cases
 }
 
 /// Types `command`, waits for the prompt `prompt` after it.
@@ -142,14 +125,15 @@ fn start(
     run: &mut qemu::Run,
     prompt: &str,
     mode: &str,
+    dir: &str,
     wrap: &dyn Fn(&str) -> String,
     cases: Vec<Case>,
 ) -> Result<(), String> {
     for case in cases {
         let command = if case.by_name {
-            wrap(&format!("PATH=/tmp:$PATH {} {}", case.name, case.args))
+            wrap(&format!("PATH={dir}:$PATH {} {}", case.name, case.args))
         } else {
-            wrap(&format!("/tmp/{} {}", case.name, case.args))
+            wrap(&format!("{dir}/{} {}", case.name, case.args))
         };
         run.send(&format!("{command}; echo status:$?"))?;
         for line in &case.lines {
@@ -159,35 +143,77 @@ fn start(
                 DIALOG_STEP,
             )?;
         }
-        let status = format!("status:{}", case.status);
-        run.expect_line(
+        // Bash 5.3 execute_cmd.c returns EX_NOEXEC after its bad-interpreter
+        // diagnostic even for ENOENT. Ash returns 127.
+        let expected = if case.name == "missing" && mode.starts_with("bash") {
+            126
+        } else {
+            case.status
+        };
+        let status = format!("status:{expected}");
+        let actual = run.expect_line(
             &format!("{mode}: {} status", case.name),
-            |l| l == status,
+            |l| l.starts_with("status:"),
             DIALOG_STEP,
         )?;
+        if actual != status {
+            return Err(format!(
+                "{mode}: {}: {actual}, expected {status}",
+                case.name
+            ));
+        }
         run.expect(prompt, DIALOG_STEP)?;
     }
     Ok(())
 }
 
 pub fn script_exec(breaks: bool) -> Result<(), String> {
+    if breaks {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let broken = std::process::Command::new(&exe)
+            .arg("script-exec")
+            .env("STAFETO_LAYER_EXTRA_FEATURES", "break-ram-script")
+            .output()
+            .map_err(|e| e.to_string())?;
+        run_cmd(std::process::Command::new(exe).arg("libc-so"))?;
+        let text = String::from_utf8_lossy(&broken.stderr);
+        if broken.status.success() || !text.contains("ash: ash: status:42, expected status:1") {
+            return Err(format!(
+                "unexpected result of ignoring the RAM script line: {text}"
+            ));
+        }
+        println!("script-exec: ignoring the RAM interpreter lost -e and returned 42");
+    }
     relibc()?;
     busybox_build()?;
     nano_build()?;
     bash_build()?;
+    dialog("/tmp", breaks)?;
+    if !breaks {
+        dialog("/home", false)?;
+    }
+    Ok(())
+}
+
+fn dialog(dir: &str, breaks: bool) -> Result<(), String> {
     let kernel = build(Variant::Normal)?;
-    let image = build_boot_image("boot-ash-dialog.img", shell_programs(), BOOT_PROFILE)?;
-    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
-    cmd.args(qemu::HEADLESS);
-    let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
+    let (mut run, _disk) = if dir == "/tmp" {
+        let image = build_boot_image("boot-ash-dialog.img", shell_programs(), BOOT_PROFILE)?;
+        let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        (qemu::Run::start(cmd, qemu::Input::Pipe)?, None)
+    } else {
+        busybox_tests::start_shell("--layered", vi_dialog::IMAGE)?
+    };
     let talked = (|| {
         run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
         run.expect("# ", DIALOG_STEP)?;
-        for case in cases() {
+        for case in cases(dir) {
             let (body, name) = (&case.body, case.name);
+            let mode = if name == "setid" { "4755" } else { "755" };
             at(
                 &mut run,
-                &format!("printf '{body}' > /tmp/{name} && chmod 755 /tmp/{name}"),
+                &format!("printf '%b' '{body}' > {dir}/{name} && chmod {mode} {dir}/{name}"),
                 "# ",
             )?;
         }
@@ -207,27 +233,29 @@ pub fn script_exec(breaks: bool) -> Result<(), String> {
                 lines: vec!["crash-ran".into()],
                 status: 0,
             };
-            return match start(&mut run, "# ", "ash", &|c| c.to_string(), vec![crash]) {
+            return match start(&mut run, "# ", "ash", dir, &|c| c.to_string(), vec![crash]) {
                 Err(_) => Ok(()),
                 Ok(()) => Err("the break (a script that ends in SIGSEGV) was not caught".into()),
             };
         }
-        start(&mut run, "# ", "ash", &|c| c.to_string(), cases())?;
+        start(&mut run, "# ", "ash", dir, &|c| c.to_string(), cases(dir))?;
         start(
             &mut run,
             "# ",
             "sh -c",
+            dir,
             &|c| format!("sh -c '{c}'"),
-            cases(),
+            cases(dir),
         )?;
         at(&mut run, "PS1='B$ ' bash --norc", "B$ ")?;
-        start(&mut run, "B$ ", "bash", &|c| c.to_string(), cases())?;
+        start(&mut run, "B$ ", "bash", dir, &|c| c.to_string(), cases(dir))?;
         start(
             &mut run,
             "B$ ",
             "bash -c",
+            dir,
             &|c| format!("bash -c '{c}'"),
-            cases(),
+            cases(dir),
         )?;
         run.type_raw(b"\x04")?;
         run.expect("# ", DIALOG_STEP)?;

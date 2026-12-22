@@ -78,7 +78,11 @@ pub fn parse(text: &str) -> Option<u64> {
     if y < 1970
         || !(1..=12).contains(&m)
         || d < 1
-        || d > month_days(y, m)
+        || d > if cfg!(feature = "break-time-month-days") {
+            31
+        } else {
+            month_days(y, m)
+        }
         || h > 23
         || mi > 59
         || s > 59

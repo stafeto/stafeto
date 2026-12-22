@@ -75,6 +75,7 @@ pub fn start(program: &Program<'_>, image: kboot::bootinfo::Region, boot: &crate
     }
     let pages = (image.size / PAGE_SIZE) as usize;
     let seed = seed_page(p, boot);
+    let identity = identity_page(p, boot);
     let section = crate::obj::lock();
     let image_object = memory::create_boot(p, image.base, pages)
         .unwrap_or_else(|e| failed("no memory object for the boot image", e));
@@ -89,7 +90,7 @@ pub fn start(program: &Program<'_>, image: kboot::bootinfo::Region, boot: &crate
     .unwrap_or_else(|e| failed("no thread", e));
     thread::give_buffer(t, abi::INIT_MSGBUF as usize)
         .unwrap_or_else(|e| failed("no message buffer", e));
-    process::install_init_handles(p, t, image_object, seed)
+    process::install_init_handles(p, t, image_object, seed, identity)
         .unwrap_or_else(|e| failed("no handles", e));
     thread::start(t).unwrap_or_else(|e| failed("its thread did not start", e));
     // SAFETY: the references `create`, `create_boot` and `create_init` handed
@@ -99,6 +100,7 @@ pub fn start(program: &Program<'_>, image: kboot::bootinfo::Region, boot: &crate
     unsafe {
         memory::release(image_object, PRIORITY);
         memory::release(seed, PRIORITY);
+        memory::release(identity, PRIORITY);
         thread::release(t, PRIORITY);
         process::release(p, PRIORITY);
     }
@@ -117,6 +119,23 @@ fn seed_page(p: NonNull<Process>, boot: &crate::boot::Boot) -> NonNull<memory::M
     // linear map reaches it; init has not started, and nothing else refers
     // to the object.
     unsafe { crate::boot::take_seed(boot, at) };
+    m
+}
+
+/// The page of the identity seed (abi::INIT_IDENTITY), a memory object that init pays for:
+/// the state, the loader's code, the seed (layout at abi::INIT_IDENTITY). The seed leaves the
+/// device tree (boot::take_identity), and the kernel keeps no copy.
+#[cfg(not(feature = "ktest"))]
+fn identity_page(p: NonNull<Process>, boot: &crate::boot::Boot) -> NonNull<memory::Memory> {
+    let m = memory::create_whole(p, 1).unwrap_or_else(|e| failed("no identity page", e));
+    let at = (LINEAR_BASE + memory::frame(m, 0) as usize) as *mut u8;
+    // SAFETY: as for the seed page.
+    let (state, clear) = unsafe { crate::boot::take_identity(boot, at) };
+    // The state and whether the tree was cleared; no byte of the seed.
+    kprintln!(
+        "identity   page state {state}, tree {}",
+        if clear { "cleared" } else { "NOT CLEARED" }
+    );
     m
 }
 

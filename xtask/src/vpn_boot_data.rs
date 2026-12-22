@@ -379,6 +379,9 @@ fn run_case(case: Case, image: Image, break_run: bool) -> Result<(), String> {
 fn steps(run: &mut qemu::Run, fake: &Fake, case: Case, break_run: bool) -> Result<(), String> {
     let wait = Duration::from_secs(150);
     run.expect("init: services started", crate::BOOT_TIMEOUT)?;
+    if break_run && case == Case::Hang {
+        return steps_break_kill(run);
+    }
     match case {
         Case::Ok | Case::Slow | Case::Big | Case::Cut | Case::Restart | Case::Hang => {
             run.expect_seen("vpn: user data read, 1 peers", Duration::from_secs(1))
@@ -514,6 +517,43 @@ fn image_of(case: Case) -> Image {
     }
 }
 
+/// The break of init's old order (the kill of the network service waits behind the worker's
+/// call): the sign of its own fault is that the watchdog fired and said it killed the service,
+/// and then no second instance of the service started and the entropy service that the probe
+/// killed did not restart, for 40 s: the worker is stuck in its call. Any other end is not
+/// this fault.
+fn steps_break_kill(run: &mut qemu::Run) -> Result<(), String> {
+    run.expect_seen("init: boot probe: killed entropy", Duration::from_secs(60))
+        .map_err(|e| format!("the probe did not start its kill: {e}"))?;
+    let fired = |lines: &[String]| {
+        lines
+            .iter()
+            .any(|l| l.starts_with("init: net went silent, killed"))
+    };
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !fired(run.lines()) {
+        if Instant::now() > deadline {
+            return Err("the watchdog did not fire on the hung network service".into());
+        }
+        let _ = run.expect("\u{1}never", Duration::from_secs(1));
+    }
+    let _ = run.expect("\u{1}never", Duration::from_secs(40));
+    let lines = run.lines().to_vec();
+    let started = count(&lines, "net: static ");
+    let killed = find(&lines, "init: boot probe: killed entropy").unwrap_or(usize::MAX);
+    let restarted_entropy = lines
+        .get(killed..)
+        .is_some_and(|l| l.iter().any(|x| x.contains("entropy: seeded")));
+    let data = lines.iter().any(|l| l.contains("vpn: "));
+    if started == 1 && !restarted_entropy && !data {
+        return Err(
+            "the kill of the network service waits behind the worker: netd not killed after the watchdog fired, the other service not restarted"
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 /// `cargo xtask vpn-boot-data [break|break-kill|CASE...]`.
 pub fn command(args: &[String]) -> Result<(), String> {
     match args {
@@ -546,7 +586,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
             Ok(()) => Err("vpn-boot-data break: the probe passed with the latch open".into()),
         },
         [a] if a == "break-kill" => match run_case(Case::Hang, Image::HangBreak, true) {
-            Err(e) if e.contains("timed out waiting") => {
+            Err(e) if e.contains("the kill of the network service waits behind the worker") => {
                 println!("vpn-boot-data break-kill: caught: {e}");
                 Ok(())
             }
