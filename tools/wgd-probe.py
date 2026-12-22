@@ -184,7 +184,7 @@ def probe():
                             raise RuntimeError("the snapshot of the tunnel can be written")
                         if b"probe survived kill" in message or b"stopped at probe kill" in message:
                             raise RuntimeError("process kill failed")
-                        match = re.search(rb"wgd: generation (\d+) public key ([A-Za-z0-9+/]{43}=)", message)
+                        match = re.search(rb"wgd: g([1-9][0-9]{0,9}) ([A-Za-z0-9+/]{43}=)\r?$", message)
                         if match and restart:
                             new = match[2].decode()
                             announced = int(match[1])

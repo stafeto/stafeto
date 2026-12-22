@@ -164,6 +164,14 @@ fn run() -> Result<()> {
         let now = rt::time::ticks_to_ns(rt::time::now());
         #[cfg(feature = "boot-peers")]
         if now >= announce {
+            // The restart image has no UART service to reassemble tagged
+            // pieces. Even a ten-digit generation fits in one debug_write.
+            #[cfg(feature = "restart-probe")]
+            rt::println!(
+                "wgd: g{generation} {}",
+                wgd::public_text(&tunnel.public_key())
+            );
+            #[cfg(not(feature = "restart-probe"))]
             rt::println!(
                 "wgd: generation {generation} public key {}",
                 wgd::public_text(&tunnel.public_key())
