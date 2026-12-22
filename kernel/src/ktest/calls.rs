@@ -5698,13 +5698,16 @@ fn abandoned_protect(c: &Caller) -> Result<(), &'static str> {
 }
 
 /// A mem_protect of a lazy mapping that is abandoned puts back the access the
-/// entry recorded before the call (#1109): the pages that take their frames
-/// later get the access of the pages the call did not reach, and the mapped
-/// ones keep the descriptors they had. A lazy object of LONG_PAGES pages is
-/// mapped R into its payer's process and the page 100 touched; a protect to
-/// None runs its checks and 0 or 2 portions and stops (`abandon_change`).
-/// The entry is whole, idle, with access R, a touch of page 101 resolves and
-/// its descriptor is read-only, and the touched page 100 keeps its mapping.
+/// entry recorded before the call (#1109). The pages the call did not reach
+/// keep their descriptors and get the old access when they take a frame; of
+/// the pages it reached, those with a descriptor keep the new access and those
+/// without one get the old access when they take a frame later. A lazy object
+/// of LONG_PAGES pages is mapped R into its payer's process and the pages 5
+/// and 100 touched; a protect to None runs its checks and 0 or 2 portions
+/// (32 pages) and stops (`abandon_change`). The entry is whole, idle, with
+/// access R; page 5 has the descriptor of None after two portions and of R
+/// after none, page 100 keeps R, and a touch of page 6 (reached, no frame) and
+/// of page 101 (not reached) resolves with a read-only descriptor.
 pub fn an_abandoned_protect_of_a_lazy_mapping_puts_back_the_recorded_access(
     _: &Boot,
 ) -> Result<(), &'static str> {
@@ -5714,7 +5717,7 @@ pub fn an_abandoned_protect_of_a_lazy_mapping_puts_back_the_recorded_access(
             let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
             map_whole(c, own, h, LONG_PAGES, LAZY_VA, Access::Read)?;
             check(
-                touch(c, LAZY_VA + 100 * PAGE),
+                touch(c, LAZY_VA + 5 * PAGE) && touch(c, LAZY_VA + 100 * PAGE),
                 "the touch before the protect did not resolve",
             )?;
             {
@@ -5746,10 +5749,24 @@ pub fn an_abandoned_protect_of_a_lazy_mapping_puts_back_the_recorded_access(
                 kept.is_some_and(|k| k.access() == Access::Read),
                 "an abandoned mem_protect left the new access in the entry of a lazy mapping",
             )?;
+            let read_only = |page: usize| {
+                process::translate(c.process, LAZY_VA + page * PAGE)
+                    .is_some_and(|(pa, d)| d == page_descriptor(pa, Attrs::USER_RODATA))
+            };
             check(
-                touch(c, LAZY_VA + 101 * PAGE)
-                    && process::translate(c.process, LAZY_VA + 101 * PAGE)
-                        .is_some_and(|(_, d)| d & (1 << 7) != 0),
+                read_only(5) == (portions == 0),
+                "a page the protect reached has not the access of the call, or one it did not has",
+            )?;
+            check(
+                read_only(100),
+                "a mapped page the protect did not reach lost its access",
+            )?;
+            check(
+                touch(c, LAZY_VA + 6 * PAGE) && read_only(6),
+                "a reached page without a frame did not take the old access",
+            )?;
+            check(
+                touch(c, LAZY_VA + 101 * PAGE) && read_only(101),
                 "a page touched after an abandoned mem_protect took another access than the entry's",
             )?;
             check(

@@ -632,9 +632,11 @@ pub unsafe fn abandon_change(on: Change, cause: u8) {
             Op::Map { .. } => table.shrink_to(index, on.done),
             Op::Unmap => table.drop_prefix(index, on.done),
             Op::Protect { .. } => {
-                // The entry shows the access of the pages the call did not
-                // reach: the pages that take their frames later get it, and
-                // the mapped ones it did not change have it (#1109).
+                // The entry shows the access it had before the call: the
+                // pages the call did not reach, mapped or not, have it. Of
+                // the pages it reached, those with a descriptor keep the new
+                // access, and those without one get the old access when
+                // they take a frame later (#1109).
                 if memory::is_lazy(table.get(index).object)
                     && !cfg!(feature = "break-protect-abandon-new")
                 {
