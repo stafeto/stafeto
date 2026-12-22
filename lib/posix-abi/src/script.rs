@@ -63,7 +63,9 @@ fn read_head(fd: i32, layered: bool) -> Result<Script, i32> {
     if info.kind != 2 || info.permissions & 0o111 == 0 {
         return Err(EACCES);
     }
-    if info.permissions & 0o6000 != 0 {
+    // A script of a layer runs with the identity of the caller, whatever its set-ID bits say (the
+    // Linux rule); the loader has refused a set-ID file of the RAM root, which stays refused.
+    if !layered && info.permissions & 0o6000 != 0 {
         return Err(ENOEXEC);
     }
     let mut head = [0u8; HEAD];
