@@ -698,6 +698,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("fast-switch-kill", 66),
     ("fast-nginx", 61),
     ("posix-net", 71),
+    ("posix-net boundaries", 25),
     ("net-curl", 75),
     ("net-otel-live", 117),
     ("net-otel-live breaks", 353),

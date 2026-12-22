@@ -377,6 +377,7 @@ lane 0: net-tls
 lane 0: posix-net
 lane 0: posix-net steps
 lane 0: posix-net wait-churn smp 2
+lane 0: posix-net boundaries
 lane 0: posix-net instances smp 2
 lane 0: fstack-probe
 lane 0: fast-probe
