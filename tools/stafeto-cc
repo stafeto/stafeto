@@ -6,6 +6,7 @@
 
 import os
 from pathlib import Path
+import shlex
 import shutil
 import struct
 import subprocess
@@ -20,6 +21,21 @@ SERIES = "@SERIES@"
 LD_FLAGS = "@LD_FLAGS@"
 
 
+def expand(args, active=()):
+    for arg in args:
+        if not arg.startswith("@") or arg == "@":
+            yield arg
+            continue
+        path = Path(arg[1:]).resolve()
+        if path in active:
+            raise SystemExit(f"stafeto-cc: recursive response file: {path}")
+        try:
+            words = shlex.split(path.read_text())
+        except (OSError, ValueError) as error:
+            raise SystemExit(f"stafeto-cc: {path}: {error}") from error
+        yield from expand(words, (*active, path))
+
+
 def dynamic_link(cmd):
     # Inspect the linked ELF so TLS brought in by archives is covered too.
     output = Path("a.out")
@@ -31,7 +47,8 @@ def dynamic_link(cmd):
     discard = output == Path(os.devnull)
     with tempfile.TemporaryDirectory(dir=None if discard else output.parent) as tmp:
         elf = Path(tmp) / "program"
-        result = subprocess.run([*cmd, "-o", elf])
+        # Only redirect lld. Clang derives the .d path and make target from -o.
+        result = subprocess.run([*cmd, "-Xlinker", "-o", "-Xlinker", elf])
         if result.returncode:
             raise SystemExit(result.returncode)
         with elf.open("rb") as f:
@@ -47,6 +64,7 @@ def dynamic_link(cmd):
 
 
 def main(args):
+    args = list(expand(args))
     for requested in [(KIT / "series").read_text().strip(), os.getenv("STAFETO_SERIES", SERIES),
                       *(a.split("=", 1)[1] for a in args if a.startswith("--stafeto-series="))]:
         if requested != SERIES:
@@ -58,7 +76,7 @@ def main(args):
     rust = "--stafeto-rust" in args
     if any("self-contained/" in arg and arg.endswith(("crt1.o", "libc.a")) for arg in args):
         raise SystemExit("stafeto-cc: rustup musl startup detected; unset RUSTFLAGS and CARGO_ENCODED_RUSTFLAGS")
-    options = {word for arg in args for word in arg.split(",")}
+    options = {word for arg in args for word in (arg[4:].split(",") if arg.startswith("-Wl,") else [arg])}
     if options.intersection({"-shared", "--shared"}):
         raise SystemExit("stafeto-cc: shared libraries are unsupported; configure with --disable-shared")
     if not rust and options.intersection({"-pie", "--pie", "-static-pie"}):
@@ -77,7 +95,9 @@ def main(args):
     cmd = ["clang", "--target=aarch64-linux-gnu", f"--sysroot={SYSROOT}", "-nostdinc",
            "-isystem", SYSROOT / "include", "-fPIC", "-mno-outline-atomics",
            "-mfix-cortex-a53-835769", "-fno-builtin"]
-    if args != ["-v"] and not any(a in args for a in ("-c", "-S", "-E", "-M", "-MM", "-fsyntax-only", "--version")):
+    query = args == ["-v"] or any(a.startswith(("-print-", "--print-")) or
+                                  a in ("-dumpmachine", "-dumpversion", "-###", "--version") for a in args)
+    if not query and not any(a in args for a in ("-c", "-S", "-E", "-M", "-MM", "-fsyntax-only")):
         cmd.extend(["-nostdlib", f"--ld-path={linker}", "-Wl,--gc-sections," + ",".join(LD_FLAGS),
                     f"-L{LIB}"])
         if not static:

@@ -91,6 +91,31 @@ path = "fmt.rs"
             raise SystemExit(f"expected {message} from {cmd}: {result.stderr}")
 
     subprocess.run([*prefix, "stafeto-cc", "-v"], cwd=work, env=env, check=True)
+    def cc(*args):
+        result = subprocess.run([*prefix, "stafeto-cc", *args], cwd=work, env=env,
+                                check=True, capture_output=True, text=True)
+        return result.stdout + result.stderr
+
+    for args, expected in [(("-dumpmachine",), "aarch64"), (("-print-resource-dir",), "clang"),
+                           (("-###", "hello.c"), "hello.c")]:
+        if expected not in cc(*args):
+            raise SystemExit(f"clang query failed: {args}")
+    (work / "compile.rsp").write_text('-c hello.c -o "hello object.o"')
+    cc("@compile.rsp")
+    if (work / "hello object.o").read_bytes()[16:18] != b"\x01\x00":
+        raise SystemExit("response file -c did not produce a relocatable object")
+    (work / "link.rsp").write_text('-o rsp -MD hello.c')
+    cc("@link.rsp")
+    if not (work / "rsp").is_file() or not (work / "rsp.d").read_text().startswith("rsp: hello.c"):
+        raise SystemExit("response file lost the output or its dependencies")
+    (work / "rust.rsp").write_text('--stafeto-rust "hello object.o" -o rust-link')
+    cc("@rust.rsp")
+    if b"/lib/ld.so\0" in (work / "rust-link").read_bytes():
+        raise SystemExit("response file lost Rust linker mode")
+    shutil.copyfile(work / "hello.c", work / "path,-shared,.c")
+    cc("path,-shared,.c", "-o", "comma")
+    (work / "bad.rsp").write_text("-Wl,-shared hello.c")
+    refuse(["stafeto-cc", "@bad.rsp"], "shared libraries are unsupported")
     subprocess.run([*prefix, "stafeto-cc", "-x", "c", "-", "-lpthread", "-lrt", "-ldl", "-lutil"],
                    cwd=work, env=env, input=(work / "hello.c").read_bytes(), check=True)
     for option in ("-pie", "-static-pie", "-shared"):

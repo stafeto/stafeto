@@ -7,7 +7,7 @@ Install [rustup](https://rustup.rs/) and the host tools:
 brew install python llvm lld
 export PATH="$(brew --prefix llvm)/bin:$(brew --prefix lld)/bin:$PATH"
 # Debian or Ubuntu
-sudo apt install python3 clang lld
+sudo apt install python3 clang llvm lld
 ```
 
 From a stafeto checkout with the build prerequisites, run
@@ -20,6 +20,7 @@ rustup toolchain install stable --target aarch64-unknown-linux-musl
 unset RUSTFLAGS CARGO_ENCODED_RUSTFLAGS
 export PATH="$PWD/kit/bin:$PATH"
 export CC_aarch64_unknown_linux_musl=stafeto-cc
+export AR_aarch64_unknown_linux_musl=llvm-ar
 export STAFETO_SERIES=0.10
 printf '%s\n' '#include <stdio.h>' 'int main(void) { puts("hello C"); return 0; }' > hello.c
 stafeto-cc hello.c -o hello-c
@@ -39,7 +40,7 @@ pin. Rust std links statically
 because it needs executable TLS. Dynamic C needs the guest's `/lib/ld.so` and
 `/lib/libc.so`. Keep the kit on PATH when moving a project.
 
-For an Autoconf project, run `CC=stafeto-cc ./configure --host=aarch64-linux-musl --disable-shared`.
+For an Autoconf project, run `CC=stafeto-cc AR=llvm-ar RANLIB=llvm-ranlib ./configure --host=aarch64-linux-musl --disable-shared`.
 The loader accepts fixed-address executables. PIE, static PIE, building shared
 libraries and dynamic executables with TLS are unsupported. Use `-static` for
 C programs with thread-local variables. Leave `RUSTFLAGS` unset: Cargo would
