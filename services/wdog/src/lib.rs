@@ -140,6 +140,28 @@ impl Looks {
     }
 }
 
+/// What the service does at its start about the file service.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilesPlan {
+    /// No file service (the connection failed): no reset request, the default limit.
+    NoFiles,
+    /// Both sessions are there: the look thread runs.
+    Watch,
+    /// The first session is there and the second, with which the service asks whether the file
+    /// service is gone, is not: the service ends with an error, since a dead file service would
+    /// never be seen and the board would be fed with no way to reset it.
+    Refuse,
+}
+
+/// The plan for the sessions the start made.
+pub fn files_plan(files: bool, probe: bool) -> FilesPlan {
+    match (files, probe) {
+        (false, _) => FilesPlan::NoFiles,
+        (true, true) => FilesPlan::Watch,
+        (true, false) => FilesPlan::Refuse,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,5 +284,13 @@ mod tests {
             looks.record(Look::Closed, LOOK_GRACE_NS),
             Verdict::FilesLost
         );
+    }
+
+    #[test]
+    fn a_missing_second_session_ends_the_start() {
+        assert_eq!(files_plan(true, true), FilesPlan::Watch);
+        assert_eq!(files_plan(true, false), FilesPlan::Refuse);
+        assert_eq!(files_plan(false, false), FilesPlan::NoFiles);
+        assert_eq!(files_plan(false, true), FilesPlan::NoFiles);
     }
 }

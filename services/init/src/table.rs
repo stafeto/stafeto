@@ -2465,9 +2465,6 @@ pub const TABLE: &[Record] = fstack::FAST_SWITCH_SCALE_VZ_TABLE;
 #[cfg(feature = "table-posix-map-big")]
 pub const TABLE: &[Record] = ramfs::POSIX_MAP_BIG_TABLE;
 
-/// Every table of the images but the bench table and the ring of locks
-/// (feature-gated tables are listed as they stand in a build with no
-/// feature).
 /// The phase of the first heartbeat of the record named `name` in `table`, in microseconds: its
 /// number among the services of the table times its period over their count. The services of a
 /// period then beat at instants a period over their count apart, and a record keeps its instant
@@ -2494,6 +2491,9 @@ pub fn phase_us(table: &[Record], name: &str) -> u32 {
     }
 }
 
+/// Every table of the images but the bench table and the ring of locks
+/// (feature-gated tables are listed as they stand in a build with no
+/// feature).
 pub const ALL_TABLES: &[&[Record]] = &[
     normal::TABLE,
     cycle::TABLE,
@@ -2641,9 +2641,10 @@ mod tests {
     }
 
     /// No two services of one period share a phase window in any table: the first heartbeats of
-    /// the records of a period stand at least `PHASE_WINDOW_US` apart, so that no chain of two
-    /// services' steps meets. The phases are the numbers among the services times the period over
-    /// their count, and they lie in the period.
+    /// the records of a period stand at least `PHASE_WINDOW_US` (1 ms) apart. That is all the test
+    /// holds: services of different periods can still coincide, and the steps of services 1 ms
+    /// apart can still run into each other under load. The phases are the numbers among the
+    /// services times the period over their count, and they lie in the period.
     #[test]
     fn no_two_services_of_a_period_share_a_phase_window_in_any_table() {
         const PHASE_WINDOW_US: u64 = 1_000;

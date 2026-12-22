@@ -73,6 +73,8 @@ const NOT_MAPPED: u64 = 4;
 const STOPPED: u64 = 5;
 /// The thread that looks for the reset request could not be made or started.
 const NO_POLLER: u64 = 6;
+/// The second session of the file service could not be made.
+const NO_PROBE: u64 = 7;
 
 /// Whether the window is mapped.
 static FED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -185,6 +187,10 @@ fn main(_: u64) -> u64 {
     }
     // The look at `/run/reboot` is a thread of its own below level 30 from here on, and the
     // thread alone uses the file service.
+    if wdog::files_plan(have_files, PROBE.load(Ordering::Relaxed) != 0) == wdog::FilesPlan::Refuse {
+        rt::println!("power: no second session with the file service, the service ends");
+        return NO_PROBE;
+    }
     if have_files && !start_poller(&s) {
         // No way to reset on request: the service ends and init starts it again (or reports it).
         return NO_POLLER;
