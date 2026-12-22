@@ -336,7 +336,7 @@ them for the licence notes of the image.
   `cargo xtask nginx-probe` checks the first page after clients close
   before TLS. `STAFETO_TLS_BREAK=paused` keeps the workers stopped
   through that request to check the failure path.
-- Dropbear 2026.94 (`/bin/dropbear`, MIT with parts under BSD-2-Clause and others: its whole
+- Dropbear 2026.95 (`/bin/dropbear`, MIT with parts under BSD-2-Clause and others: its whole
   `LICENSE` file is the package's licence) is the SSH server, an optional network package built
   by `tools/build-dropbear.py`: the server alone with its bundled LibTomCrypt and LibTomMath,
   no zlib, no PAM, no utmp, wtmp, lastlog or syslog, and the options of
