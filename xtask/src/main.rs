@@ -11874,6 +11874,7 @@ const UTILITY_DIALOG: &[(&str, &[&str])] = &[
         r#"getconf ARG_MAX; getconf NGROUPS_MAX"#,
         &[r#"=131072"#, r#"=32"#],
     ),
+    (r#"getconf PATH_MAX /"#, &[r#"=4096"#]),
     (
         r#"printf 'a 1\nb 2\n' > /tmp/jn1; printf 'a x\nb y\n' > /tmp/jn2; join /tmp/jn1 /tmp/jn2"#,
         &[r#"a 1 x"#, r#"b 2 y"#],
