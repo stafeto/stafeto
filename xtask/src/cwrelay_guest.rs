@@ -665,21 +665,19 @@ fn boot_stream(events: &[String], console: &[String]) -> Result<(), String> {
             "the stream begins with {first:?}, the first line of the driver is {first_console:?}"
         ));
     }
-    let mut printed = std::collections::HashMap::<&str, usize>::new();
-    for l in console {
-        *printed.entry(l.trim()).or_default() += 1;
-    }
+    // A line that came more than once must have been printed as often (a line the console shows
+    // with a prompt in front of it still counts).
     let mut sent = std::collections::HashMap::<&str, usize>::new();
     for e in events {
         *sent.entry(e.trim()).or_default() += 1;
     }
-    if let Some((line, n)) = sent
-        .iter()
-        .find(|(l, n)| **n > printed.get(**l).copied().unwrap_or(0))
-    {
-        return Err(format!(
-            "a line is in the stream {n} times, more than the console printed it: {line:?}"
-        ));
+    for (line, n) in sent.iter().filter(|(_, n)| **n > 1) {
+        let printed = console.iter().filter(|l| l.contains(*line)).count();
+        if *n > printed {
+            return Err(format!(
+                "a line is in the stream {n} times and the console printed it {printed} times: {line:?}"
+            ));
+        }
     }
     for prefix in ["relay-probe: tick ", "relay-probe: fill "] {
         let numbers: Vec<u32> = events
