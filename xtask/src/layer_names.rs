@@ -27,8 +27,6 @@ const IMAGE: &str = "boot-layer-names.img";
 
 /// The writing of the image: the programs of every break are built and copied to the same place.
 static IMAGE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-/// The runs of this process, for the names of the files of a run.
-static RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 /// The size of the disk file: the layout takes 1 MiB for the table, `store` half of the rest, and the
 /// data partition of 31 MiB holds the volume of the probe.
@@ -164,8 +162,7 @@ fn boot_with(
     // The jobs of `ci` run as threads of one process, and the breaks differ in the programs of the
     // same image name: the image is written and copied under a lock, and each run boots and keeps
     // files of its own.
-    let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tag = format!("{}-{run}", std::process::id());
+    let tag = crate::unique_id();
     let own = std::env::temp_dir().join(format!("stafeto-layer-names-{tag}-boot.img"));
     {
         let _writing = IMAGE_LOCK

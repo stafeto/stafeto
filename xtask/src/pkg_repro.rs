@@ -127,7 +127,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
     }
     // The running program lives in target/, which is moved: a copy builds.
     let copy: PathBuf =
-        std::env::temp_dir().join(format!("stafeto-pkg-repro-{}", std::process::id()));
+        std::env::temp_dir().join(format!("stafeto-pkg-repro-{}", crate::unique_id()));
     std::fs::create_dir_all(&copy).map_err(|e| format!("{}: {e}", copy.display()))?;
     let exe = copy.join("xtask");
     std::fs::copy(std::env::current_exe().map_err(|e| e.to_string())?, &exe)

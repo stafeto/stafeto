@@ -113,7 +113,7 @@ pub(crate) fn run_key() -> Result<PathBuf, String> {
     if let Some(good) = run.as_ref() {
         return Ok(good.clone());
     }
-    let dir = crate::target_dir().join(format!("run-key-{}", std::process::id()));
+    let dir = crate::target_dir().join(format!("run-key-{}", crate::unique_id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let (good, line) = make_key(&dir, "good")?;

@@ -500,7 +500,7 @@ pub struct Disk(pub PathBuf);
 
 impl Disk {
     pub fn new(what: &str) -> Disk {
-        Disk(std::env::temp_dir().join(format!("stafeto-store-{}-{what}.img", std::process::id())))
+        Disk(std::env::temp_dir().join(format!("stafeto-store-{}-{what}.img", crate::unique_id())))
     }
 }
 

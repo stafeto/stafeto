@@ -476,7 +476,7 @@ struct Rig {
 
 fn prepare(broken: bool) -> Result<Rig, String> {
     let name = if broken { IMAGE_BREAK } else { IMAGE };
-    let tag = format!("layer-cli-{}-{}", std::process::id(), u8::from(broken));
+    let tag = format!("layer-cli-{}-{}", crate::unique_id(), u8::from(broken));
     let dir = crate::target_dir().join(&tag);
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
