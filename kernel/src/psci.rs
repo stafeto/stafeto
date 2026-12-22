@@ -64,8 +64,10 @@ pub fn system_off() -> ! {
 /// Resets the machine through PSCI SYSTEM_RESET once the console's
 /// transmitter is idle, up to 10 ms. When no conduit is known the CPU
 /// parks (system_off). A call that returns (SYSTEM_RESET returns only with an error)
-/// prints its status in one line and parks the CPU: a power-off would halt a board whose
-/// firmware waits for a button after one, and a watchdog can reset a parked CPU.
+/// prints its status in one line and powers the machine off: a stopped machine is better than a
+/// hung one. With `stafeto.panic=reset` (the board builds) the CPU parks and no off follows: an off
+/// would halt a board whose firmware waits for a button after one, and a watchdog can reset a
+/// parked CPU.
 pub fn system_reset() -> ! {
     crate::console::drain();
     let mut status = SYSTEM_RESET;
@@ -80,12 +82,16 @@ pub fn system_reset() -> ! {
         }
     }
     kprintln!("stafeto: PSCI SYSTEM_RESET returned {}", status as i32);
-    // No SYSTEM_OFF after a refused reset: a board whose firmware halts at an off stays halted
-    // (a Raspberry Pi 5 waits for its power button). The CPU parks, and a watchdog resets it.
-    loop {
-        // SAFETY: waiting for an event has no side effects.
-        unsafe { core::arch::asm!("wfe", options(nomem, nostack)) };
+    if PANIC_RESET.load(Ordering::Relaxed) {
+        // No SYSTEM_OFF after a refused reset on a board whose firmware halts at an off (a
+        // Raspberry Pi 5 waits for its power button): the CPU parks, and a watchdog resets it.
+        loop {
+            // SAFETY: waiting for an event has no side effects.
+            unsafe { core::arch::asm!("wfe", options(nomem, nostack)) };
+        }
     }
+    // Elsewhere a stopped machine is better than a hung one.
+    system_off()
 }
 
 /// PSCI CPU_ON: starts the CPU of `mpidr` (the affinity fields) at the

@@ -951,7 +951,7 @@ mod tests {
             .finish()
     }
 
-    /// The same bus with a GIC node of `reg` in place of the console.
+    /// The same bus with a GIC node of `reg` for the console.
     fn soc_gic_tree(ranges: Option<&[u32]>, reg: &[u32]) -> Vec<u8> {
         let mut soc = Builder::new()
             .begin("")

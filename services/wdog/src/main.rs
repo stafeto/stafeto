@@ -9,13 +9,16 @@
 //! it: a kernel that hangs or a system that stops running returns the board to its own system by
 //! itself. The service maps the page of the block (window `regs`) and writes the timeout to
 //! `PM_WDOG` after every notification it takes, which with the heartbeat of its record is every
-//! 250 ms. It feeds from a notification at a low priority, so a program above that priority that
-//! keeps the CPU for the whole timeout starves it and the board resets; it does not look at the
-//! health of init (see docs/pi5-boot.md). It never stops the watchdog.
+//! 250 ms. The heartbeat is a blocking send to init that runs before the feed, so an init that
+//! hangs stops the feed and the board resets within the timeout (from reading the code; no run has shown it; the explicit rule is issue #1139). The service stands at level 45 on CPU 0,
+//! above every program of the shell (they end at 31), so no program starves it; a thread above 45
+//! on CPU 0 that keeps the CPU does, and the board resets. It never stops the watchdog.
 //!
 //! The time limit: `/etc/wdog-limit` of the file service holds a count of seconds. Once that many
-//! seconds have passed since the start the service stops feeding and the board resets by itself
-//! within the timeout, whatever the system does. A missing file, 0 or a bad number means no limit.
+//! seconds have passed since the boot (the clock itself, so a restart of the service does not
+//! start the count again) the service stops feeding and the board resets by itself within the
+//! timeout. A missing file or 0 means no limit; a file that cannot be read, or holds no number,
+//! and a missing file service mean the default of 600 s (`wdog::limit_seconds`).
 //!
 //! The reset: the file `/run/reboot` (`touch /run/reboot` in the shell makes it) makes the service ask init
 //! to stop the system with SHUTDOWN, kind reset. Init stops its records and exits, and the kernel
@@ -39,6 +42,7 @@ use proto_wire::{Header, Reader, Status, Writer};
 use rt::handle::{Channel, Memory, Resource};
 use rt::service::{Answer, Config as ServiceConfig, Heartbeat, Notice, Request, Service, Session};
 use rt::{Handle, mmio, sys};
+use wdog::LimitFile;
 
 rt::entry!(main);
 
@@ -95,24 +99,24 @@ fn connect_files(parent: &Handle<Channel>) -> Result<&'static mut PosixFs, FsErr
     }
 }
 
-/// The limit of the file service's `/etc/wdog-limit` in seconds; 0 when there is none.
+/// The limit of the file service's `/etc/wdog-limit` in seconds (wdog::limit_seconds).
 fn read_limit(files: &mut PosixFs) -> u64 {
     let fd = match files.open(LIMIT_FILE, proto_fs::READ_ONLY) {
         Ok(fd) => fd,
-        Err(FsError::NoEntry) => return 0,
+        Err(FsError::NoEntry) => return wdog::limit_seconds(LimitFile::Missing),
         Err(error) => {
-            rt::println!("power: no limit: /etc/wdog-limit cannot be opened: {error:?}");
-            return 0;
+            rt::println!("power: /etc/wdog-limit cannot be opened ({error:?}): the default limit");
+            return wdog::limit_seconds(LimitFile::Unreadable);
         }
     };
     let mut bytes = [0u8; 16];
-    let n = files.read(fd, &mut bytes).unwrap_or(0);
+    let read = files.read(fd, &mut bytes);
     let _ = files.close(fd);
-    match wdog::parse_limit(&bytes[..n]) {
-        Some(seconds) => seconds,
-        None => {
-            rt::println!("power: no limit: /etc/wdog-limit holds {n} bytes that are no count");
-            0
+    match read {
+        Ok(n) => wdog::limit_seconds(LimitFile::Bytes(&bytes[..n])),
+        Err(error) => {
+            rt::println!("power: /etc/wdog-limit cannot be read ({error:?}): the default limit");
+            wdog::limit_seconds(LimitFile::Unreadable)
         }
     }
 }
@@ -129,11 +133,14 @@ fn main(_: u64) -> u64 {
     let mut files = match connect_files(&s.parent) {
         Ok(files) => Some(files),
         Err(error) => {
-            rt::println!("power: no file service, no reboot command and no limit: {error:?}");
+            rt::println!("power: no file service, no reboot request, the default limit: {error:?}");
             None
         }
     };
-    let limit = files.as_deref_mut().map_or(0, read_limit);
+    // With no file service the limit file cannot be read: the default.
+    let limit = files
+        .as_deref_mut()
+        .map_or(wdog::limit_seconds(LimitFile::Unreadable), read_limit);
     let Ok(channel) = sys::channel_create(1) else {
         return NOT_REGISTERED;
     };
@@ -161,8 +168,7 @@ fn main(_: u64) -> u64 {
         _regs: regs,
         parent: &s.parent,
         files,
-        began: sys::clock_now().unwrap_or(0),
-        limit_ns: limit * 1_000_000_000,
+        limit,
         limited: false,
         asked: false,
     };
@@ -183,9 +189,8 @@ struct Dog<'a> {
     _regs: Option<Handle<Memory>>,
     parent: &'a Handle<Channel>,
     files: Option<&'static mut PosixFs>,
-    began: u64,
-    /// 0 for no limit.
-    limit_ns: u64,
+    /// Seconds from the boot, 0 for none.
+    limit: u64,
     /// The limit passed: no more feeding.
     limited: bool,
     /// SHUTDOWN went to init.
@@ -237,12 +242,11 @@ impl Service<0> for Dog<'_> {
     }
 
     fn between_notifications(&mut self, _: Notice) {
-        if !self.limited && self.limit_ns != 0 {
-            let passed = sys::clock_now().unwrap_or(0).saturating_sub(self.began);
-            if passed >= self.limit_ns {
-                self.limited = true;
-                rt::println!("power: the time limit has passed, the watchdog is not fed any more");
-            }
+        // The clock itself counts from the boot: an instance that init started again after a
+        // hang finds the limit passed already, and does not feed.
+        if !self.limited && wdog::limit_passed(sys::clock_now().unwrap_or(0), self.limit) {
+            self.limited = true;
+            rt::println!("power: the time limit has passed, the watchdog is not fed any more");
         }
         if !self.limited {
             feed();
