@@ -160,7 +160,7 @@ fn lazy_touch(thread: NonNull<Thread>, syndrome: u64, far: u64) -> bool {
     }
     // SAFETY: the running thread is alive and holds its process.
     let p = unsafe { thread.as_ref() }.process();
-    crate::testpoint::lazy_pause();
+    crate::testpoint::lazy_pause(p, far);
     crate::obj::serving(crate::obj::ENTRY_LAZY_FAULT);
     let resolved = {
         let _section = crate::obj::lock();

@@ -111,7 +111,7 @@ mod points {
     /// Before the fault of a thread at a page of a lazy object takes `OBJ`
     /// (exceptions::lazy_touch).
     #[inline(always)]
-    pub fn lazy_pause() {}
+    pub fn lazy_pause(_: core::ptr::NonNull<crate::process::Process>, _: u64) {}
 
     /// A touch of a lazy page was refused because the mapping is busy with a
     /// mem_unmap or mem_map (`true`) or the process ended (`false`)
@@ -238,8 +238,8 @@ mod points {
 
     /// The test that sets a pause makes the touch wait before its section,
     /// so that the process it races ends meanwhile.
-    pub fn lazy_pause() {
-        el0::lazy_pause();
+    pub fn lazy_pause(process: core::ptr::NonNull<crate::process::Process>, far: u64) {
+        el0::lazy_pause(process, far);
     }
 
     pub fn lazy_refused(busy: bool) {

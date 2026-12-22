@@ -228,7 +228,10 @@ break-lazy-offset = []
 break-lazy-stale-access = []
 # A touch is not refused in a mapping that a mem_unmap or mem_map works on, or in a process that
 # ended (xtask lazy-kernel, on two CPUs): lazy_touches_race_mem_unmap_cycles_on_another_cpu and the
-# last of lazy_touches_race_the_exit_of_the_process must fail.
+# exit tests must fail. The first shows its damage (a call of the unmapper fails, a page stays mapped
+# after the unmap); the second shows only that its branch is gone, through the count of touches that
+# met the ended process; the quota left after the end is the same with the check and without it
+# in the runs, so no outside effect is known.
 break-lazy-no-busy = []
 break-lazy-no-alive = []
 break-idle-bell = ["idle-probe", "window-probe"]

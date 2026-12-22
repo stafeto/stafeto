@@ -1154,28 +1154,37 @@ el0_lazy_judge:
 
 // The unmapper of the test of touches against the portions of mem_unmap and mem_map (ktest::el0,
 // `Race::probe`), on the other CPU from the prober (el0_lazy_prober). x0 the word 0 (the word 1 holds
-// a failure code, the word 3 is set at the end, the word 4 is set by the prober when it begins),
-// x1 the lazy mapping, x2 a handle to the own process, x3 a handle to the lazy object, x4 the
-// cycles, x5 the pages of the mapping to unmap. Each cycle but the last unmaps the pages
-// and maps them again; the last unmaps them.
+// a failure code, the word 3 is set at the end, the word 4 is set by the prober when it begins and
+// the word 5 when a touch met a busy mapping), x1 the lazy mapping, x2 a handle to the own process,
+// x3 a handle to the lazy object, x5 the pages of the mapping to unmap. It unmaps the pages and maps
+// them again until the word 5 is set or two seconds have passed, and ends with them unmapped.
 .global el0_lazy_cycles
 el0_lazy_cycles:
     mov     x19, x0
     mov     x20, x1
     mov     x21, x2
     mov     x22, x3
-    mov     x23, x4
     mov     x24, x5
     add     x10, x19, #32
 0:  ldar    x9, [x10]
     cbz     x9, 0b
+    isb
+    mrs     x30, cntvct_el0
+    movz    x13, #0x5940
+    movk    x13, #0x773, lsl #16
+    add     x30, x30, x13
+    add     x11, x19, #40
 1:  mov     x0, x21
     mov     x1, x20
     lsl     x2, x24, #12
     svc     #CALL_MEM_UNMAP
     cbnz    x0, 3f
-    subs    x23, x23, #1
-    b.eq    2f
+    ldar    x9, [x11]
+    cbnz    x9, 2f
+    isb
+    mrs     x14, cntvct_el0
+    cmp     x14, x30
+    b.hs    2f
     mov     x0, x21
     mov     x1, x22
     mov     x2, #0

@@ -32,7 +32,7 @@ pub mod el0 {
     pub fn fast_path() -> bool {
         true
     }
-    pub fn lazy_pause() {}
+    pub fn lazy_pause(_: NonNull<crate::process::Process>, _: u64) {}
     pub fn lazy_refused(_busy: bool) {}
 }
 mod registers;

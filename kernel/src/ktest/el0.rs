@@ -5205,9 +5205,6 @@ struct Race {
     /// The race of touches from this CPU, in the kernel, against the portions of a mem_unmap and
     /// a mem_map of 64 pages on the other (`el0_lazy_cycles`): some touch must meet the busy mapping.
     probe: bool,
-    /// Of the tests of an exit, 1 the first, 2 a middle one, 3 the last: some touch of the group
-    /// must meet the ended process.
-    exit_step: u8,
 }
 
 static RACE_OBJECT: AtomicPtr<memory::Memory> = AtomicPtr::new(core::ptr::null_mut());
@@ -5219,22 +5216,27 @@ static RACE_CHARGED: AtomicU64 = AtomicU64::new(0);
 /// of the cleanup would take again).
 static PREPARING: AtomicBool = AtomicBool::new(false);
 /// The touches that met a busy mapping and an ended process (`lazy_refused`), the wait before the
-/// section of a touch (`lazy_pause`), the touches of the tests of an exit together, the process of
+/// section of a touch (`lazy_pause`), the process of
 /// a probe and the page of the shared words.
 static HITS_BUSY: AtomicU64 = AtomicU64::new(0);
 static HITS_DEAD: AtomicU64 = AtomicU64::new(0);
-static EXIT_HITS: AtomicU64 = AtomicU64::new(0);
 static LAZY_PAUSE: AtomicU64 = AtomicU64::new(0);
 static PROBE_PROCESS: AtomicPtr<Process> = AtomicPtr::new(core::ptr::null_mut());
 static RACE_DATA: AtomicUsize = AtomicUsize::new(0);
 
-/// The wait of a touch before its section, in counter ticks, when a test asks for one. Reads
-/// nothing of the fixture, since touches come from every CPU.
-pub fn lazy_pause() {
-    let ticks = LAZY_PAUSE.load(Relaxed);
-    if ticks != 0 {
-        let until = timer::now() + ticks;
-        while timer::now() < until {}
+/// The wait of the touch of the page `LAZY_PAUSE` holds (0: none) before its section: until the
+/// process has ended, at most 2 s, so that the touch meets the end of its process in every run. The
+/// wait takes no lock and reads nothing of the fixture, since touches come from every CPU.
+pub fn lazy_pause(process: NonNull<Process>, far: u64) {
+    let page = LAZY_PAUSE.load(Relaxed);
+    if page != 0 && far & !(PAGE_SIZE - 1) == page {
+        let until = timer::now() + 2 * timer::frequency();
+        // SAFETY: the thread that faulted holds its process.
+        while matches!(unsafe { process.as_ref() }.state(), ProcessState::Alive)
+            && timer::now() < until
+        {
+            core::hint::spin_loop();
+        }
     }
 }
 
@@ -5259,8 +5261,13 @@ fn lazy_probe() {
     let p = NonNull::new(PROBE_PROCESS.load(Relaxed)).expect("the process of the probe");
     let touch_all = || {
         for i in 0..64 {
-            let _section = obj::lock();
-            process::lazy_fault(p, (RACE_VA + i * PAGE) as u64);
+            {
+                let _section = obj::lock();
+                process::lazy_fault(p, (RACE_VA + i * PAGE) as u64);
+            }
+            if HITS_BUSY.load(Relaxed) > 0 {
+                race_word(5).store(1, Relaxed);
+            }
         }
     };
     touch_all();
@@ -5290,13 +5297,10 @@ fn race_start(f: &mut Fixture, race: &Race) -> Result<(), &'static str> {
     RACE_LATE.store(false, Relaxed);
     HITS_BUSY.store(0, Relaxed);
     HITS_DEAD.store(0, Relaxed);
-    if race.exit_step == 1 {
-        EXIT_HITS.store(0, Relaxed);
-    }
-    // 200 microseconds before the section of a touch lets the exit of a test of an exit come first.
+    // The touch of the page the process ends at waits for the end.
     LAZY_PAUSE.store(
         if race.exits {
-            timer::frequency() / 5000
+            (RACE_VA + 40 * PAGE) as u64
         } else {
             0
         },
@@ -5429,18 +5433,15 @@ fn race_done(f: &Fixture, t: &Thread, race: &Race) -> Result<(), &'static str> {
             "touches that met the ended process: {}",
             HITS_DEAD.load(Relaxed)
         );
-        EXIT_HITS.fetch_add(HITS_DEAD.load(Relaxed), Relaxed);
-        if race.exit_step == 3 {
-            check(
-                EXIT_HITS.load(Relaxed) > 0,
-                "no touch met an ended process in the tests of an exit: the race did not happen",
-            )?;
-        }
         // Every page and table the touches took was charged to the quota of the process,
         // and the teardown gives each back: what stays is the same for every delay.
         check(
             process::quota(p).used() <= EXIT_RESIDUE,
             "a page or a table that a touch took as the process ended was not given back",
+        )?;
+        check(
+            HITS_DEAD.load(Relaxed) > 0,
+            "no touch met the ended process within 2 s: the race did not happen",
         )?;
         return check(
             matches!(state(f, 0), ProcessState::Exited { code: 0 }),
@@ -5533,7 +5534,6 @@ const RACE_SAME: Race = Race {
     readonly: none,
     exits: false,
     probe: false,
-    exit_step: 0,
 };
 race_test!(start_race_same, done_race_same, RACE_SAME);
 
@@ -5561,7 +5561,6 @@ const RACE_NEIGHBOURS: Race = Race {
     readonly: none,
     exits: false,
     probe: false,
-    exit_step: 0,
 };
 race_test!(start_race_neighbours, done_race_neighbours, RACE_NEIGHBOURS);
 
@@ -5594,7 +5593,6 @@ const RACE_UNMAP: Race = Race {
     readonly: none,
     exits: false,
     probe: false,
-    exit_step: 0,
 };
 race_test!(start_race_unmap, done_race_unmap, RACE_UNMAP);
 
@@ -5627,7 +5625,6 @@ const RACE_PROTECT: Race = Race {
     readonly: |i| i < 1024,
     exits: false,
     probe: false,
-    exit_step: 0,
 };
 race_test!(start_race_protect, done_race_protect, RACE_PROTECT);
 
@@ -5659,7 +5656,6 @@ const RACE_COMMIT: Race = Race {
     readonly: none,
     exits: false,
     probe: false,
-    exit_step: 0,
 };
 race_test!(start_race_commit, done_race_commit, RACE_COMMIT);
 
@@ -5692,14 +5688,13 @@ const RACE_PROBE: Race = Race {
     readonly: none,
     exits: false,
     probe: true,
-    exit_step: 0,
 };
 race_test!(start_race_probe, done_race_probe, RACE_PROBE);
 
 /// One thread touches page r in round r; in round 40 the other, after
 /// a delay of `$delay` turns of a loop, ends the process.
 macro_rules! race_exit {
-    ($name:ident, $delay:expr, $step:expr) => {
+    ($name:ident, $delay:expr) => {
         const $name: Race = Race {
             other: Role {
                 action: TOUCH,
@@ -5722,14 +5717,13 @@ macro_rules! race_exit {
             readonly: none,
             exits: true,
             probe: false,
-            exit_step: $step,
         };
     };
 }
-race_exit!(RACE_EXIT_0, 0, 1);
-race_exit!(RACE_EXIT_1, 300, 2);
-race_exit!(RACE_EXIT_2, 1_000, 2);
-race_exit!(RACE_EXIT_3, 3_000, 3);
+race_exit!(RACE_EXIT_0, 0);
+race_exit!(RACE_EXIT_1, 300);
+race_exit!(RACE_EXIT_2, 1_000);
+race_exit!(RACE_EXIT_3, 3_000);
 race_test!(start_race_exit_0, done_race_exit_0, RACE_EXIT_0);
 race_test!(start_race_exit_1, done_race_exit_1, RACE_EXIT_1);
 race_test!(start_race_exit_2, done_race_exit_2, RACE_EXIT_2);
