@@ -419,7 +419,12 @@ static void f_h_ret(int sig, siginfo_t *info, void *ctx) {
 }
 static void f_h_a4(int sig, siginfo_t *info, void *ctx) {
     (void)sig; (void)info; (void)ctx;
+    /* Keep the 24 KiB refusal clear of small changes in dispatcher frames.
+     * The same live handler must still fit the 28 KiB plain case. */
+    volatile unsigned char local[256];
+    for (unsigned i = 0; i < sizeof local; i++) local[i] = 0x5a;
     raise(SIGALRM);
+    for (unsigned i = 0; i < sizeof local; i++) if (local[i] != 0x5a) _exit(78);
     f_stage++;
 }
 static int f_nested_28k_plain(void) {
@@ -672,9 +677,35 @@ static int f_paint(void) {
         if (!n || n == size) return 20 + mode;
         printf("posix-procs: faults: alternate stack %s used %u bytes\n", names[mode], size - n);
         if (mode < 3 && size - n > (mode == 2 ? 24576u : 10240u)) return 30 + mode;
+        if (mode == 4 && n < 1024) return 34;
     }
     return munmap(region, F_STACK + 4096);
 }
+
+#if NAMES_PROBE
+extern void arm_exec_signal(unsigned site);
+
+static void f_exec_count(int sig, siginfo_t *info, void *ctx) {
+    (void)info;
+    (void)ctx;
+    f_stage += sig == SIGUSR1 ? 1 : 100;
+}
+
+static int f_exec_delivery(void) {
+    char *args[] = {"missing", NULL};
+    char *env[] = {NULL};
+    if (f_catch(SIGUSR1, f_exec_count, 0)) return 1;
+    for (int site = 1; site <= 4; site++) {
+        f_stage = 0;
+        arm_exec_signal(site);
+        if (execve("/bin/no-such-child", args, env) != -1 || errno != ENOENT) return 2;
+        if (f_stage != 1) return 10 + site;
+        sigset_t pending;
+        if (sigpending(&pending) || sigismember(&pending, SIGUSR1) || f_stage != 1) return 20 + site;
+    }
+    return 0;
+}
+#endif
 
 static int f_exec_limits(void) {
     const int limits[] = {RLIMIT_AS, RLIMIT_DATA};
@@ -968,6 +999,9 @@ static int faults_role(void) {
     f_child("a handler with a 2 KiB array on MINSIGSTKSZ", f_minimum_stack, 0, 0);
     f_child("painted alternate stack", f_paint, 0, 0);
     f_child("exec after stack allocation refusal", f_exec_limits, 0, 0);
+#if NAMES_PROBE
+    f_child("one delivery at each failed exec return step", f_exec_delivery, 0, 0);
+#endif
     f_child("a misaligned stack pointer is SIGBUS at the pointer", f_misaligned_sp, 0, 0);
     f_child("classes of faults reach handlers", f_classes, 0, 0);
     f_child("undefined instruction without a handler", f_default_udf, 0, SIGILL);
