@@ -169,12 +169,12 @@ fn page_of(r: usize) -> usize {
 /// the cut, met the busy entry, came after the unmap.
 fn tally(kind: Kind, rounds: usize) -> [usize; 3] {
     let mut n = [0; 3];
-    for r in 0..rounds {
-        let s0 = SEEN[0][r].load(Relaxed);
+    for (a, b) in SEEN[0].iter().zip(&SEEN[1]).take(rounds) {
+        let s0 = a.load(Relaxed);
         match kind {
             Kind::Same | Kind::Place => {
                 n[0] += usize::from(s0 & 1 == 0);
-                n[1] += usize::from(SEEN[1][r].load(Relaxed) & 1 == 0);
+                n[1] += usize::from(b.load(Relaxed) & 1 == 0);
             }
             Kind::Unmap if s0 & 2 != 0 => n[0] += 1,
             Kind::Unmap if s0 & 4 != 0 => n[1] += 1,
