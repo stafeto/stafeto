@@ -237,7 +237,20 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # pin-bcf949eb.
 # The reverse lookup of a PTR answer whose label runs past the data gives the empty name where it
 # panicked on an index (#1020, found by the fuzz targets); tagged pin-9787820d.
-COMMIT = "9787820da8d28f586245a7f2fa51cee74fa2f8f3"
+# Regular expressions find the leftmost-longest match, take empty alternatives and REG_STARTEND
+# (#1088, #1089); getopt reads "x::" and getopt_long finds options after operands (#1090); %e
+# prints values below 2.2e-16 (#1091); tagged pin-10660bcf.
+# The findings of musl's libc-test (#1023): strstr with an empty needle (#1101); inet_pton
+# without leading zeros and inet_ntop of IPv6 (#1102); strftime flags and widths, strptime of
+# the composite conversions (#1100); printf flags and exact %e, the limits of wcstol, hexadecimal
+# rounding of strtod and strtold by the floatscan of musl (#1104); the scanf family over getc
+# and ungetc, open_memstream (#1103); the fnmatch of musl and a shell-like scan of wordexp
+# (#1108); strtod leaves errno alone when there is no number, inet_ntop leaves out the first of
+# the longest runs of zeros; tagged pin-1bf8e5e6.
+# The default stack of a thread is 128 KiB: the layer's stacks are lazy objects
+# whose pages take their frames at the first touch (stafeto#1084); tagged
+# pin-18b265b1.
+COMMIT = "18b265b125e72b90e754a4fcdcd4f741287d4267"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"

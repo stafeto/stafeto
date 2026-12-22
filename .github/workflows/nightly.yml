@@ -68,7 +68,7 @@ jobs:
         with:
           build-qemu: "true"
 
-      # The cache of main (the push to main saves it, ci.yml): this run only restores it.
+      # The cache of main (the full run of the night saves it, `ci` below): this run only restores it.
       - name: Restore caches
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -185,12 +185,21 @@ jobs:
           rustup target add aarch64-unknown-linux-musl
           cargo xtask event-suites
 
+      - name: Guest libc-test pass list
+        if: matrix.group == 'nightly-boots'
+        run: cargo xtask libc-test
       - name: BusyBox upstream tests under guest ash
         if: matrix.group == 'nightly-boots'
-        run: cargo xtask busybox-tests
+        run: |
+          cargo xtask busybox-tests
+          cargo xtask busybox-tests new
 
       - name: cargo xtask ci --group of the matrix
         run: cargo xtask ci --group "$GROUP" --jobs "$CI_JOBS"
+
+      - name: Delayed disk rates and layered boot
+        if: matrix.group == 'nightly-boots'
+        run: cargo xtask disk-delay
 
       - name: Collect logs
         if: failure()
@@ -209,13 +218,21 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # The full run of ci on main: every group, every job and every deliberate break, and the save of
+  # the build cache of main (a merge into main starts no run of its own: the merge batch before it
+  # ran on the same tree).
+  ci:
+    name: ci
+    if: github.event_name == 'schedule' || inputs.group == 'all'
+    uses: ./.github/workflows/ci.yml
+
   # The report of the night. `issues: write` opens, comments on and closes the issues, and
   # `actions: read` lets it list the failed jobs of the run; nothing else is granted, and the job
   # checks nothing out and reads no secret.
   report:
     name: report
     if: always() && (github.event_name == 'schedule' || inputs.report == true)
-    needs: [build, group]
+    needs: [build, group, ci]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     permissions:
@@ -232,6 +249,7 @@ jobs:
       GROUP_INPUT: ${{ inputs.group }}
       BUILD_RESULT: ${{ needs.build.result }}
       GROUP_RESULT: ${{ needs.group.result }}
+      CI_RESULT: ${{ needs.ci.result }}
     steps:
       - name: Open, update or close the issue of the night
         run: |
@@ -251,8 +269,8 @@ jobs:
           # acceptable. A run by hand reports a failure only.
           red=no
           if [ "$EVENT" = schedule ]; then
-            if [ "$BUILD_RESULT" != success ] || [ "$GROUP_RESULT" != success ]; then red=yes; fi
-          elif [ "$BUILD_RESULT" = failure ] || [ "$GROUP_RESULT" = failure ]; then
+            if [ "$BUILD_RESULT" != success ] || [ "$GROUP_RESULT" != success ] || [ "$CI_RESULT" != success ]; then red=yes; fi
+          elif [ "$BUILD_RESULT" = failure ] || [ "$GROUP_RESULT" = failure ] || [ "$CI_RESULT" = failure ]; then
             red=yes
           fi
 

@@ -226,7 +226,6 @@ table-focus-top = []
 # The network service in the image of the shell, and the image of its probe
 # (xtask net-probe).
 table-net = []
-event-suites = ["table-net"]
 # With table-net or table-net-probe: the network service on QEMU's machine
 # with an ITS, a virtio-net-pci with a vector of MSI-X a queue (table/net.rs,
 # NETD_ITS; xtask's machine ITS).
@@ -235,6 +234,8 @@ net-its = []
 # (xtask net-ec2-key; the shell on EC2 does it always).
 net-rc = []
 table-net-probe = []
+table-vpn = []
+vpn-public = ["table-vpn"]
 # The shell with the network service and the live OpenTelemetry exporter `traced` (xtask otel-live).
 table-net-traced = []
 live-ring = ["table-net-traced", "trace", "dep:trace"]
@@ -394,7 +395,7 @@ console-line = { path = "../../lib/console-line" }
 bootimg = { path = "../../lib/bootimg" }
 proto-data = { path = "../../proto/data" }
 proto-fs = { path = "../../proto/fs" }
-proto-init = { path = "../../proto/init" }
+proto-init = { path = "../../proto/init", features = ["vpn"] }
 proto-pipe = { path = "../../proto/pipe" }
 proto-process = { path = "../../proto/process" }
 proto-wire = { path = "../../proto/wire" }

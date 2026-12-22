@@ -116,6 +116,10 @@ fn mask_of(pid: i32) -> Result<u64, i32> {
         return Err(ESRCH);
     } else if pid == 0 || pid == crate::process::getpid() {
         crate::process::page().cpus.load(Ordering::Acquire)
+    } else if pid as u32 == proto_process::INIT_PID {
+        // The process service adopts orphans itself. It has no POSIX
+        // record, and init grants it ALL_CPUS to place its children.
+        return Ok(online());
     } else {
         // The record of a process is its PID modulo the records, and the
         // first live record from that index is the process when it lives.

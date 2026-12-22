@@ -37,6 +37,7 @@ unsigned relibc_threads_waiting(void);
 int relibc_threads_info(pthread_t thread, int *base, int *priority);
 void relibc_threads_started_hook(void (*hook)(void));
 void relibc_threads_fail_next_start(void);
+int relibc_threads_lazy(unsigned long *out, int len);
 
 #define FAIL(...) do { printf("relibc-threads: " __VA_ARGS__); printf("\n"); exit(10 + __LINE__ % 80); } while (0)
 #define CHECK(cond) do { if (!(cond)) FAIL("check failed at line %d: %s", __LINE__, #cond); } while (0)
@@ -1806,6 +1807,205 @@ static void creation_has_no_inversion(void) {
     one_notice_at_a_time();
 }
 
+
+/* The stacks of threads are lazy objects (kernel decision lazy, stafeto#1083, #1084): the pages take
+ * their frames when a thread touches them, but for the top 64 KiB, and all at once for a thread of
+ * real time. */
+#define LAZY_MAX 64
+static sem_t lazy_ready, lazy_go;
+static void *lazy_addr[LAZY_MAX];
+static void *lazy_park(void *arg) {
+    long i = (long)arg;
+    int local = 0;
+    lazy_addr[i] = (void *)&local;
+    CHECK(sem_post(&lazy_ready) == 0);
+    while (sem_wait(&lazy_go) != 0 && errno == EINTR) {}
+    return NULL;
+}
+
+/* The pages, and those with frames, of the lazy stack that holds `address`; 0 when none does. */
+static unsigned long lazy_touches;
+static unsigned long lazy_stack(void *address, unsigned long *pages, unsigned long *base) {
+    unsigned long quads[4 * 96];
+    int n = relibc_threads_lazy(quads, 96);
+    for (int i = 0; i < n; i++) {
+        unsigned long at = quads[4 * i], count = quads[4 * i + 1];
+        if ((unsigned long)address >= at && (unsigned long)address < at + count * 4096) {
+            *pages = count;
+            *base = at;
+            lazy_touches = quads[4 * i + 3];
+            return quads[4 * i + 2] + 1;
+        }
+    }
+    return 0;
+}
+#define PRESENT(address, pages, base) (lazy_stack(address, &pages, &base) - 1)
+
+static void *lazy_inherit(void *arg) {
+    /* A thread made with the default attributes by a thread of real time takes its policy. */
+    pthread_t child;
+    CHECK(pthread_create(&child, NULL, lazy_park, (void *)((long)arg + 10)) == 0);
+    while (sem_wait(&lazy_go) != 0 && errno == EINTR) {}
+    CHECK(pthread_join(child, NULL) == 0);
+    return NULL;
+}
+
+/* The touches that enter the kernel when every page of the stack that holds `address` is written;
+ * the pages go one byte each, at the low end of each, far from the frames of the parked thread. */
+static unsigned long touch_all(void *address) {
+    unsigned long pages, base;
+    PRESENT(address, pages, base);
+    unsigned long before = lazy_touches;
+    for (unsigned long p = 0; p + 4 < pages; p++) *(volatile char *)(base + p * 4096 + 1) = 1;
+    PRESENT(address, pages, base);
+    return lazy_touches - before;
+}
+
+static pthread_t lazy_thread_with(long i, size_t size, int policy, void *(*body)(void *)) {
+    pthread_attr_t attr;
+    CHECK(pthread_attr_init(&attr) == 0);
+    CHECK(pthread_attr_setstacksize(&attr, size) == 0);
+    if (policy != SCHED_OTHER) {
+        struct sched_param param = {.sched_priority = 3};
+        CHECK(pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED) == 0);
+        CHECK(pthread_attr_setschedpolicy(&attr, policy) == 0);
+        CHECK(pthread_attr_setschedparam(&attr, &param) == 0);
+    }
+    pthread_t thread;
+    int made = pthread_create(&thread, &attr, body, (void *)i);
+    if (made != 0) FAIL("pthread_create of a stack of %zu bytes with policy %d gave %d", size, policy, made);
+    CHECK(pthread_attr_destroy(&attr) == 0);
+    while (sem_wait(&lazy_ready) != 0 && errno == EINTR) {}
+    return thread;
+}
+
+static pthread_t lazy_thread(long i, size_t size, int policy) {
+    return lazy_thread_with(i, size, policy, lazy_park);
+}
+
+static void lazy_release(pthread_t *threads, int n) {
+    for (int i = 0; i < n; i++) CHECK(sem_post(&lazy_go) == 0);
+    for (int i = 0; i < n; i++) CHECK(pthread_join(threads[i], NULL) == 0);
+}
+
+static sigjmp_buf bus_back;
+static volatile int bus_code, bus_signal;
+static void bus_handler(int signal, siginfo_t *info, void *context) {
+    (void)context;
+    bus_signal = signal;
+    bus_code = info->si_code;
+    siglongjmp(bus_back, 1);
+}
+
+static void lazy_stacks(void) {
+    CHECK(sem_init(&lazy_ready, 0, 0) == 0);
+    CHECK(sem_init(&lazy_go, 0, 0) == 0);
+    unsigned long pages, base, present;
+    pthread_t threads[24];
+    /* Four threads of 8 MiB and sixteen of 2 MiB, which take their stacks as the pool of libuv and
+     * the threads of Rust do: 64 MiB of address space, and the frames of what the threads touch. */
+    long total = 0;
+    for (int i = 0; i < 4; i++) threads[i] = lazy_thread(i, 8u << 20, SCHED_OTHER);
+    for (int i = 4; i < 20; i++) threads[i] = lazy_thread(i, 2u << 20, SCHED_OTHER);
+    for (int i = 0; i < 20; i++) {
+        present = PRESENT(lazy_addr[i], pages, base);
+        CHECK(pages == (i < 4 ? 2048u : 512u));
+        CHECK(present >= 16 && present <= 20);
+        total += present;
+    }
+    printf("relibc-threads: 4 stacks of 8 MiB and 16 of 2 MiB hold %ld pages with frames of %d ok\n", total, 4 * 2048 + 16 * 512);
+    CHECK(total < 20 * 20);
+    /* A touch takes one page's frame, a second touch of it none. */
+    present = PRESENT(lazy_addr[5], pages, base);
+    *(volatile char *)(base + 100 * 4096) = 1;
+    CHECK(PRESENT(lazy_addr[5], pages, base) == present + 1);
+    *(volatile char *)(base + 100 * 4096 + 17) = 2;
+    CHECK(PRESENT(lazy_addr[5], pages, base) == present + 1);
+    CHECK(*(volatile char *)(base + 200 * 4096) == 0);
+    CHECK(PRESENT(lazy_addr[5], pages, base) == present + 2);
+    /* The guard below the stack is no lazy page: it stays SEGV. */
+    struct sigaction action;
+    memset(&action, 0, sizeof action);
+    action.sa_sigaction = bus_handler;
+    action.sa_flags = SA_SIGINFO;
+    CHECK(sigaction(SIGSEGV, &action, NULL) == 0 && sigaction(SIGBUS, &action, NULL) == 0);
+    bus_signal = 0;
+    if (sigsetjmp(bus_back, 1) == 0) {
+        *(volatile char *)(base - 8) = 1;
+        FAIL("a write into the guard did not fault");
+    }
+    CHECK(bus_signal == SIGSEGV);
+    printf("relibc-threads: a touch takes the frame of its page alone, and the guard below the stack faults with SIGSEGV ok\n");
+    /* A touch the quota cannot pay for is a SIGBUS with BUS_ADRERR; after the quota is back it works. */
+    enum { CHUNKS = 4096 };
+    static void *chunks[CHUNKS];
+    static size_t sizes[CHUNKS];
+    int held = 0;
+    for (size_t size = 1u << 20; size >= 8192 && held < CHUNKS; size /= 2) {
+        void *p;
+        while (held < CHUNKS && (p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)) != MAP_FAILED) {
+            sizes[held] = size;
+            chunks[held++] = p;
+        }
+    }
+    /* What the heap cannot take is left in pieces of a page: touching the pages of a stack, one
+     * after the other, finds the end of the quota. */
+    volatile char *probe = (volatile char *)(base + 300 * 4096);
+    int touched = 0;
+    bus_signal = 0;
+    bus_code = 0;
+    if (sigsetjmp(bus_back, 1) == 0) {
+        for (; touched < 200; touched++) probe[(long)touched * 4096] = 1;
+        for (int i = 0; i < held; i++) munmap(chunks[i], sizes[i]);
+        FAIL("a touch with the quota spent did not fault (%d chunks held)", held);
+    }
+    for (int i = 0; i < held; i++) munmap(chunks[i], sizes[i]);
+    CHECK(bus_signal == SIGBUS && bus_code == BUS_ADRERR);
+    probe[(long)touched * 4096] = 1;
+    printf("relibc-threads: a touch the quota cannot pay for is SIGBUS with BUS_ADRERR (%d chunks held, %d pages touched first), and works again once memory is back ok\n", held, touched);
+    lazy_release(threads, 20);
+    /* mlockall(MCL_CURRENT) gives every stack all its frames. */
+    for (int i = 0; i < 2; i++) threads[i] = lazy_thread(i, 1u << 20, SCHED_OTHER);
+    CHECK(PRESENT(lazy_addr[0], pages, base) < pages);
+    CHECK(mlockall(MCL_CURRENT) == 0);
+    CHECK(PRESENT(lazy_addr[0], pages, base) == pages && PRESENT(lazy_addr[1], pages, base) == pages);
+    CHECK(touch_all(lazy_addr[0]) == 0 && touch_all(lazy_addr[1]) == 0);
+    CHECK(munlockall() == 0);
+    printf("relibc-threads: mlockall(MCL_CURRENT) gives the stacks of the threads all their frames ok\n");
+    /* MCL_FUTURE: a thread made after it has its whole stack at once; one made after munlockall has not. */
+    CHECK(mlockall(MCL_FUTURE) == 0);
+    threads[2] = lazy_thread(2, 1u << 20, SCHED_OTHER);
+    CHECK(PRESENT(lazy_addr[2], pages, base) == pages);
+    CHECK(touch_all(lazy_addr[2]) == 0);
+    CHECK(munlockall() == 0);
+    threads[3] = lazy_thread(3, 1u << 20, SCHED_OTHER);
+    CHECK(PRESENT(lazy_addr[3], pages, base) < pages);
+    printf("relibc-threads: under mlockall(MCL_FUTURE) a stack has all its frames from the start ok\n");
+    lazy_release(threads, 4);
+    /* An explicit real-time policy in the attributes: the whole stack, before the thread's first line. */
+    threads[0] = lazy_thread(0, 1u << 20, SCHED_FIFO);
+    CHECK(PRESENT(lazy_addr[0], pages, base) == pages);
+    /* No touch of any page enters the kernel: the pages have descriptors as well as frames. */
+    CHECK(touch_all(lazy_addr[0]) == 0);
+    threads[1] = lazy_thread(1, 1u << 20, SCHED_RR);
+    CHECK(PRESENT(lazy_addr[1], pages, base) == pages);
+    /* A thread that goes to real time later takes the rest of its stack then. */
+    threads[2] = lazy_thread(2, 1u << 20, SCHED_OTHER);
+    CHECK(PRESENT(lazy_addr[2], pages, base) < pages);
+    struct sched_param param = {.sched_priority = 3};
+    CHECK(pthread_setschedparam(threads[2], SCHED_FIFO, &param) == 0);
+    CHECK(PRESENT(lazy_addr[2], pages, base) == pages);
+    CHECK(touch_all(lazy_addr[2]) == 0);
+    /* A thread that inherits the policy of its creator has the whole of its stack as well. */
+    threads[3] = lazy_thread_with(3, 1u << 20, SCHED_FIFO, lazy_inherit);
+    CHECK(PRESENT(lazy_addr[13], pages, base) == pages && pages == 32);
+    CHECK(touch_all(lazy_addr[13]) == 0);
+    printf("relibc-threads: a stack has all its frames and no touch enters the kernel with an explicit SCHED_FIFO or SCHED_RR, once its thread goes to one, and when it inherits one ok\n");
+    /* Five threads wait: the three, the thread of real time that made another, and that one. */
+    for (int i = 0; i < 5; i++) CHECK(sem_post(&lazy_go) == 0);
+    for (int i = 0; i < 4; i++) CHECK(pthread_join(threads[i], NULL) == 0);
+}
+
 int main(void) {
     main_thread_at_its_base();
     stack_address();
@@ -1833,6 +2033,8 @@ int main(void) {
     timer_follows_the_level();
     handler_keeps_the_deadline();
     creation_has_no_inversion();
+    stage = 14;
+    lazy_stacks();
     stage = 8;
     leave_sigwait();
     stage = 9;

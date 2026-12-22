@@ -57,7 +57,8 @@ pub fn gives_msi(r: &Record) -> bool {
 
 /// The names init gives in start data besides the DMA objects (worker.rs):
 /// no window, binding or DMA object takes one.
-pub const START_DATA_NAMES: [&str; 8] = [
+pub const START_DATA_NAMES: [&str; 9] = [
+    proto_init::VPN_CONFIG,
     MSI,
     "console",
     "log",
@@ -154,6 +155,14 @@ pub static LAYERED_ROOT_MARK: [u8; 20] = *b"stafeto-layered-root";
 /// its session with the service from the process service and binds it with a copy of its identity
 /// session, and never gets the label.
 pub const DATA_SERVICE_CLIENTS: &[&str] = &["datakey", "data-probe", "stop-writer", LAYER_SERVICE];
+
+pub fn vpn_mark(client: &Record, service: &[u8], generation: u32) -> Option<u64> {
+    (client.name == "wgd"
+        && client.program == "wgd"
+        && !client.is_posix()
+        && service == NET_SERVICE.as_bytes())
+    .then(|| proto_init::vpn_mark(generation))
+}
 
 /// The label mark of the session that `client` gets by asking for `service`: the data file
 /// service's `SERVICE` for a native client of `DATA_SERVICE_CLIENTS`, none for any other client
@@ -1451,6 +1460,7 @@ pub fn start_data_names(r: &Record) -> usize {
     resources
         + usize::from(image)
         + usize::from(r.name == ENTROPY_SERVICE)
+        + usize::from(r.name == net::WGD.name)
         + r.windows.iter().filter(|w| is_start_window(w)).count()
         + usize::from(gives_msi(r))
         + r.dma.len()
@@ -1875,6 +1885,7 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-net") as usize
     + cfg!(feature = "table-net-probe") as usize
     + cfg!(feature = "table-net-traced") as usize
+    + cfg!(feature = "table-vpn") as usize
     + cfg!(feature = "table-nginx-cache") as usize
     + cfg!(feature = "table-pci-walk-vz") as usize
     + cfg!(feature = "table-pci-walk-qemu") as usize
@@ -2031,6 +2042,7 @@ const _: () = assert!(
     feature = "table-net",
     feature = "table-net-probe",
     feature = "table-net-traced",
+    feature = "table-vpn",
     feature = "table-nginx-cache",
     feature = "table-pci-walk-vz",
     feature = "table-pci-walk-qemu",
@@ -2262,14 +2274,14 @@ pub const TABLE: &[Record] = focus::TABLE;
 pub const TABLE: &[Record] = focus::WM_TABLE;
 #[cfg(feature = "table-focus-top")]
 pub const TABLE: &[Record] = focus::TOP_TABLE;
-#[cfg(feature = "event-suites")]
-pub const TABLE: &[Record] = net::EVENT_TABLE;
-#[cfg(all(feature = "table-net", not(feature = "event-suites")))]
+#[cfg(feature = "table-net")]
 pub const TABLE: &[Record] = net::NET_TABLE;
 #[cfg(feature = "table-net-probe")]
 pub const TABLE: &[Record] = net::NET_PROBE_TABLE;
 #[cfg(feature = "table-net-traced")]
 pub const TABLE: &[Record] = net::NET_TRACED_TABLE;
+#[cfg(feature = "table-vpn")]
+pub const TABLE: &[Record] = net::VPN_TABLE;
 #[cfg(feature = "table-nginx-cache")]
 pub const TABLE: &[Record] = net::NGINX_CACHE_TABLE;
 #[cfg(feature = "table-net-vz")]
@@ -2476,10 +2488,42 @@ pub const ALL_TABLES: &[&[Record]] = &[
     ramfs::POSIX_SOCK_TABLE,
     ramfs::POSIX_IPC_TABLE,
     ramfs::POSIX_PTY_TABLE,
+    net::VPN_TABLE,
 ];
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_the_native_vpn_client_gets_a_port_mark() {
+        check(net::VPN_TABLE).unwrap();
+        assert_eq!(net::WGD.connects, &[NET_SERVICE, ENTROPY_SERVICE]);
+        assert!(!BOOT_PROFILE_CLIENTS.contains(&net::WGD.name));
+        assert_eq!(start_data_names(&net::WGD), 4);
+        let mut grants = 0;
+        for records in all_tables() {
+            for r in records {
+                for target in r.connects {
+                    if let Some(mark) = vpn_mark(r, target.as_bytes(), 17) {
+                        assert_eq!((r.name, *target), ("wgd", NET_SERVICE));
+                        assert_eq!(proto_init::vpn_generation(mark | 42), Some(17));
+                        assert!(
+                            records
+                                .iter()
+                                .map(|r| r.name)
+                                .eq(net::VPN_TABLE.iter().map(|r| r.name))
+                        );
+                        grants += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!(grants, 1);
+        let posix = Record {
+            connects: &[PROCESS_SERVICE, NET_SERVICE],
+            ..net::WGD
+        };
+        assert_eq!(vpn_mark(&posix, b"net", 0), None);
+    }
     #[cfg(feature = "timeline")]
     #[test]
     fn timeline_gate_has_one_writer() {

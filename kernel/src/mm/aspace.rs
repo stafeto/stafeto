@@ -396,6 +396,35 @@ impl AddressSpace {
         tlb::forget_range(&self.tag, va, pages, &mut Cpu);
     }
 
+    /// `unmap_pages` for the pages of a lazy object (spec 7.3): a page that
+    /// has not taken its frame maps nothing and is skipped.
+    pub fn unmap_present(&mut self, va: u64, pages: u64) {
+        with_tables(|mem| {
+            for i in 0..pages {
+                match self.tables.unmap_page(mem, va + i * PAGE_SIZE) {
+                    Ok(_) | Err(MapError::NotMapped) => {}
+                    Err(e) => ::core::panic!("a page of a lazy mapping does not unmap: {e:?}"),
+                }
+            }
+        });
+        tlb::forget_range(&self.tag, va, pages, &mut Cpu);
+    }
+
+    /// `protect_pages` for the pages of a lazy object (spec 7.3): a page
+    /// that has not taken its frame maps nothing and is skipped; it gets the
+    /// new access from the mapping when it does.
+    pub fn protect_present(&mut self, va: u64, pages: u64, attrs: Attrs) {
+        with_tables(|mem| {
+            for i in 0..pages {
+                match self.tables.protect_page(mem, va + i * PAGE_SIZE, attrs) {
+                    Ok(_) | Err(MapError::NotMapped) => {}
+                    Err(e) => ::core::panic!("a page of a lazy mapping does not protect: {e:?}"),
+                }
+            }
+        });
+        tlb::forget_range(&self.tag, va, pages, &mut Cpu);
+    }
+
     /// Gives the `pages` pages from `va`, each of which a page maps, the
     /// access of `attrs`, a program's that keep W^X, and drops their TLB
     /// entries as `unmap_pages` does: only the permissions change, so the

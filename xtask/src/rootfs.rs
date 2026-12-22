@@ -341,7 +341,7 @@ fn null_device() -> RootFile {
 /// layer reads them from its generator), so the bytes are none. With
 /// `/dev/null` they are the device nodes of an image where POSIX programs
 /// run, and the image has the entropy service for them.
-fn devices() -> [RootFile; 5] {
+fn devices() -> [RootFile; 7] {
     [
         dir("/dev/pts"),
         // The names of shm_open: files here are the shared memory objects.
@@ -353,6 +353,8 @@ fn devices() -> [RootFile; 5] {
             source: None,
         },
         null_device(),
+        of("/dev/zero", 0o666, ROOT, Source::Bytes("zero", b"")),
+        of("/dev/full", 0o666, ROOT, Source::Bytes("full", b"")),
         of("/dev/random", 0o666, ROOT, Source::Bytes("random", b"")),
         of("/dev/urandom", 0o666, ROOT, Source::Bytes("urandom", b"")),
     ]
@@ -2749,6 +2751,16 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             }
             files
         }
+        "boot-libc-test.img" => {
+            let mut files = net_files(name);
+            files.push(dir("/lc"));
+            files.push(dir("/lc/src"));
+            files.push(dir("/lc/src/functional"));
+            for &(path, tag, bytes) in crate::libc_test::files() {
+                files.push(of(path, 0o755, ROOT, Source::Bytes(tag, bytes)));
+            }
+            files
+        }
         "boot-net.img"
         | "boot-net-its.img"
         | "boot-net-curl-steps.img"
@@ -2962,6 +2974,15 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             files.push(file("/bin/fast-echo", 0o755, ROOT, "fast-echo"));
             files
         }
+        "boot-wgd-probe.img" | "boot-wgd-restart.img" => vec![of(
+            "/etc/netd.conf",
+            0o644,
+            ROOT,
+            Source::Bytes(
+                "netd.conf",
+                b"address 10.0.2.15/24\ngateway 10.0.2.2\nswitch 1\n",
+            ),
+        )],
         "boot-net-probe-static.img" | "boot-net-probe-its-static.img" => vec![of(
             "/etc/netd.conf",
             0o644,
@@ -4428,7 +4449,7 @@ mod tests {
         // the directories above them (it refuses a file without its
         // parent).
         let wanted = sources(&files);
-        assert_eq!(wanted.len(), 16);
+        assert_eq!(wanted.len(), 18);
         let bytes = table(&files, 3, 3 + wanted.len() as u32 + 1).unwrap();
         let read = Rootfs::parse(&bytes, 3 + wanted.len() as u32 + 1).unwrap();
         for path in [
@@ -4525,6 +4546,8 @@ mod tests {
                 "/dev/pts",
                 "/dev/shm",
                 "/dev/null",
+                "/dev/zero",
+                "/dev/full",
                 "/dev/random",
                 "/dev/urandom",
             ] {
@@ -4541,6 +4564,8 @@ mod tests {
             "/dev/pts",
             "/dev/shm",
             "/dev/null",
+            "/dev/zero",
+            "/dev/full",
             "/dev/random",
             "/dev/urandom",
         ] {

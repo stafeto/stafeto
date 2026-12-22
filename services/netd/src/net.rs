@@ -116,6 +116,7 @@ pub const OWN: u64 = proto_pipe::OWN;
 /// What the service keeps for a client.
 #[derive(Default)]
 pub struct Client {
+    pub tunnel_hold: bool,
     pub held: Held,
     pub long: LongSession,
     /// Whether the session took the descriptions Clone made it with.

@@ -1,0 +1,388 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+use abi::{Access, Error, MESSAGE_MAX, Policy, Rights};
+use core::sync::atomic::{AtomicU32, Ordering};
+use proto_net::switch as sw;
+use proto_wire::{Status, Writer, long};
+use rt::handle::{Budget, Channel, Memory, Resource};
+use rt::wait::{Waited, Waiter};
+use rt::{Handle, sys};
+use wgd::Tunnel;
+use zeroize::Zeroizing;
+
+rt::entry!(main);
+
+const RING: usize = 0x10_0000_0000;
+const CONFIG: usize = proto_init::VPN_ADDRESS;
+const L: sw::Layout = sw::Layout {
+    rx_slots: 256,
+    tx_slots: 64,
+};
+const LEVEL: u8 = levels::WGD_MAIN.level;
+
+fn main(_: u64) -> u64 {
+    match run() {
+        Ok(()) => 0,
+        Err(e) => {
+            rt::println!("wgd: stopped at {e}");
+            #[cfg(feature = "boot-peers")]
+            if e == "NO_ENTROPY" {
+                return 2;
+            }
+            1
+        }
+    }
+}
+
+type Result<T> = core::result::Result<T, &'static str>;
+
+fn run() -> Result<()> {
+    let mut start = rt::startup().map_err(|_| "startup")?;
+    if let Ok(console) = start.take::<Resource>("console") {
+        rt::console::set(console);
+    }
+    let data = start.take::<Budget>("data").map_err(|_| "data budget")?;
+    let shake = start
+        .take::<Budget>("shake")
+        .map_err(|_| "handshake budget")?;
+    #[cfg(feature = "boot-peers")]
+    let (generation, length) = {
+        let args = proto_init::ServiceArgs::read(start.args()).map_err(|_| "startup args")?;
+        let n = u32::from_le_bytes(args.own.try_into().map_err(|_| "snapshot length")?) as usize;
+        (u64::from(args.instance) + 1, n)
+    };
+    #[cfg(not(feature = "boot-peers"))]
+    let snapshot = start
+        .take::<Memory>(proto_init::VPN_CONFIG)
+        .map_err(|_| "snapshot")?;
+    let channel = sys::channel_create(LEVEL).map_err(|_| "channel")?;
+    let wait = Waiter::new(&channel, 0, LEVEL).map_err(|_| "timer")?;
+    #[cfg(feature = "boot-peers")]
+    let private = Zeroizing::new(entropy(&start.parent).map_err(|_| "NO_ENTROPY")?);
+    let seed = Zeroizing::new(entropy(&start.parent)?);
+    let net = rt::service::connect(&start.parent, "net").map_err(|_| "network")?;
+    let object = sys::mem_create(L.total() as u64).map_err(|_| "ring")?;
+    sys::mem_map(
+        &start.process,
+        &object,
+        0,
+        L.total() as u64,
+        RING,
+        Access::ReadWrite,
+    )
+    .map_err(|_| "map ring")?;
+    let (attached, gate) = attach(&net, &object, &channel, &wait)?;
+    let cfg = attached.config;
+    let gateway = cfg.gateway.ok_or("gateway")?;
+    if attached.block_count != 512 || attached.mtu != 1500 {
+        return Err("interface");
+    }
+    #[cfg(feature = "boot-peers")]
+    const SNAPSHOT: usize = proto_init::VPN_PUBLIC;
+    #[cfg(not(feature = "boot-peers"))]
+    const SNAPSHOT: usize = proto_init::VPN_PAGE;
+    let size = SNAPSHOT as u64;
+    #[cfg(not(feature = "boot-peers"))]
+    sys::mem_map(&start.process, &snapshot, 0, size, CONFIG, Access::Read)
+        .map_err(|_| "map snapshot")?;
+    // SAFETY: the page has no live borrowers. The kernel must reject write access.
+    if unsafe { sys::mem_protect(&start.process, CONFIG, size, Access::ReadWrite) }
+        != Err(Error::AccessDenied)
+    {
+        return Err("writable snapshot");
+    }
+    // SAFETY: init handed over a private read-only page, valid until unmap.
+    let page = unsafe { &*(CONFIG as *const [u8; SNAPSHOT]) };
+    #[cfg(not(feature = "boot-peers"))]
+    let file = proto_init::vpn_payload(page).map_err(|_| "snapshot length")?;
+    #[cfg(not(feature = "boot-peers"))]
+    let mut tunnel = Tunnel::new(
+        file,
+        *seed,
+        cfg.address,
+        cfg.mac,
+        attached.block_first.try_into().map_err(|_| "block")?,
+    )
+    .ok_or("configuration")?;
+    #[cfg(feature = "boot-peers")]
+    let mut tunnel = {
+        let file = page.get(..length).ok_or("snapshot length")?;
+        let tunnel = Tunnel::from_boot(
+            file,
+            &private,
+            *seed,
+            cfg.address,
+            cfg.mac,
+            attached.block_first.try_into().map_err(|_| "block")?,
+        )
+        .ok_or("configuration")?;
+        drop(private);
+        tunnel
+    };
+    // SAFETY: Tunnel owns its state and holds no references into the page.
+    unsafe { sys::mem_unmap(&start.process, CONFIG, size) }.map_err(|_| "unmap snapshot")?;
+    #[cfg(not(feature = "boot-peers"))]
+    drop(snapshot);
+    drop(seed);
+    let mut ring = Ring {
+        tail: 0,
+        fill: L.rx_slots,
+        head: 0,
+        gate,
+    };
+    for i in 0..L.rx_slots {
+        store(L.fill_entry(i), i);
+    }
+    store(sw::FILL_HEAD, L.rx_slots);
+    join(&net)?;
+    let thread = &start.thread;
+    sys::thread_bind_budget(thread, &data).map_err(|_| "bind data")?;
+    sys::thread_set_priority(thread, levels::WGD_DATA.level, Policy::Fifo)
+        .map_err(|_| "data priority")?;
+    rt::println!("wgd: ready");
+    #[cfg(feature = "boot-peers")]
+    let mut announce = 0;
+    #[cfg(feature = "restart-probe")]
+    let mut kill_at = u64::MAX;
+    let mut input = [0; 1514];
+    let mut output = [0; 1514];
+    let mut arp_at = 0;
+    let mut tick_at = 0;
+    loop {
+        let now = rt::time::ticks_to_ns(rt::time::now());
+        #[cfg(feature = "boot-peers")]
+        if now >= announce {
+            rt::println!(
+                "wgd: generation {generation} public key {}",
+                wgd::public_text(&tunnel.public_key())
+            );
+            announce = now.saturating_add(3_600_000_000_000);
+        }
+        #[cfg(feature = "restart-probe")]
+        if now >= kill_at {
+            rt::println!("wgd: probe kill generation 1");
+            sys::process_kill(&start.process).map_err(|_| "probe kill")?;
+            return Err("probe survived kill");
+        }
+        if now >= arp_at {
+            let mut arp = [0u8; 42];
+            arp[..6].fill(255);
+            arp[6..12].copy_from_slice(&cfg.mac);
+            arp[12..22].copy_from_slice(&[8, 6, 0, 1, 8, 0, 6, 4, 0, 1]);
+            arp[22..28].copy_from_slice(&cfg.mac);
+            arp[28..32].copy_from_slice(&cfg.address);
+            arp[38..].copy_from_slice(&gateway);
+            ring.transmit(&arp)?;
+            arp_at = now + 5_000_000_000;
+        }
+        if now >= tick_at {
+            if let Ok(sys::Received::Notification { bits, .. }) = sys::try_receive(&channel)
+                && bits & (sw::WAKE_BROKEN | sw::WAKE_ADDRESS | sw::WAKE_GONE | abi::CLIENT_GONE)
+                    != 0
+            {
+                return Err("network changed");
+            }
+            if let Some(n) = tunnel.tick(now, &mut output) {
+                ring.transmit(&output[..n])?;
+            }
+            tick_at = now + 100_000_000;
+        }
+        let Some(n) = ring.receive(&mut input)? else {
+            store(sw::CONSUMER_IDLE, 1);
+            core::sync::atomic::fence(Ordering::SeqCst);
+            if load(sw::SWITCH_IDLE) == sw::SWITCH_POLLING {
+                sys::notify(&ring.gate, 1).map_err(|_| "switch gone")?;
+            }
+            if load(sw::DONE_HEAD) == ring.tail
+                && let Waited::Got(sys::Received::Notification { bits, .. }) = wait
+                    .receive_until(&channel, now + 1_000_000)
+                    .map_err(|_| "wait")?
+                && bits & (sw::WAKE_BROKEN | sw::WAKE_ADDRESS | sw::WAKE_GONE | abi::CLIENT_GONE)
+                    != 0
+            {
+                return Err("network changed");
+            }
+            store(sw::CONSUMER_IDLE, 0);
+            continue;
+        };
+        let frame = &mut input[..n];
+        tunnel.learn_gateway(frame, gateway);
+        let handshake = Tunnel::is_handshake(frame);
+        // A single ring owner switches accounting before doing any handshake work.
+        if handshake {
+            sys::thread_set_priority(thread, levels::WGD_SHAKE.level, Policy::Fifo)
+                .map_err(|_| "shake priority")?;
+            sys::thread_rebind_budget(thread, &shake, &data).map_err(|_| "bind shake")?;
+        }
+        let send = tunnel.receive(now, frame, &mut output);
+        if handshake {
+            sys::thread_rebind_budget(thread, &data, &shake).map_err(|_| "restore data")?;
+            sys::thread_set_priority(thread, levels::WGD_DATA.level, Policy::Fifo)
+                .map_err(|_| "restore priority")?;
+        }
+        if let Some(n) = send {
+            #[cfg(feature = "restart-probe")]
+            if handshake && generation == 1 && kill_at == u64::MAX {
+                kill_at = now + 5_000_000_000;
+            }
+            ring.transmit(&output[..n])?;
+        }
+    }
+}
+
+fn entropy(parent: &Handle<Channel>) -> Result<[u8; 32]> {
+    let service = rt::service::connect(parent, "entropy").map_err(|_| "entropy")?;
+    let mut w = Writer::new();
+    proto_entropy::Seed {
+        flags: proto_entropy::NONBLOCK,
+    }
+    .write(&mut w)
+    .map_err(|_| "seed request")?;
+    let mut buffer = Zeroizing::new([0; MESSAGE_MAX]);
+    let reply = sys::send(&service, w.as_bytes()).map_err(|_| "seed")?;
+    let long::Reply::Ready(bytes) =
+        long::Reply::read(reply.bytes(&mut buffer)).map_err(|_| "entropy unavailable")?
+    else {
+        return Err("entropy unavailable");
+    };
+    bytes.try_into().map_err(|_| "seed size")
+}
+
+fn attach(
+    net: &Handle<Channel>,
+    ring: &Handle<Memory>,
+    channel: &Handle<Channel>,
+    wait: &Waiter,
+) -> Result<(sw::Attached, Handle<Channel>)> {
+    let mut w = Writer::new();
+    sw::write_attach(L, &mut w).map_err(|_| "attach request")?;
+    for label in 1..=2000 {
+        let notify = sys::handle_label(channel, Rights::NOTIFY | Rights::TRANSFER, label, LEVEL)
+            .map_err(|_| "notify")?;
+        let copy = sys::handle_duplicate(
+            ring,
+            Rights::MAP_READ | Rights::MAP_WRITE | Rights::TRANSFER,
+        )
+        .map_err(|_| "ring copy")?;
+        let mut reply = sys::send_handles(net, w.as_bytes(), [copy.erase(), notify.erase()])
+            .map_err(|_| "attach call")?;
+        match sw::Attached::read(reply.bytes(&mut [0; MESSAGE_MAX])) {
+            Ok(a) => {
+                return Ok((
+                    a,
+                    reply
+                        .handles
+                        .take::<Channel>(0)
+                        .map_err(|_| "switch gate")?,
+                ));
+            }
+            Err(s) if s.code() == proto_net::NET_DOWN || s.code() == proto_net::SWEEPING => {
+                let deadline = sys::clock_now().map_err(|_| "clock")? + 10_000_000;
+                while let Waited::Got(_) = wait
+                    .receive_until(channel, deadline)
+                    .map_err(|_| "address wait")?
+                {}
+            }
+            Err(_) => return Err("attach refused"),
+        }
+    }
+    Err("address timeout")
+}
+
+fn join(net: &Handle<Channel>) -> Result<()> {
+    let mut w = Writer::new();
+    sw::write_port_hold(
+        &sw::Hold {
+            protocol: 17,
+            first: 51820,
+            count: 1,
+            flags: 0,
+        },
+        &mut w,
+    )
+    .map_err(|_| "hold request")?;
+    let reply = sys::send(net, w.as_bytes()).map_err(|_| "hold")?;
+    let place =
+        sw::read_place_reply(reply.bytes(&mut [0; MESSAGE_MAX])).map_err(|_| "hold refused")?;
+    let mut w = Writer::new();
+    sw::write_join(place, &mut w).map_err(|_| "join request")?;
+    let reply = sys::send(net, w.as_bytes()).map_err(|_| "join")?;
+    if reply.bytes(&mut [0; MESSAGE_MAX]) != proto_wire::reply(Status::Ok) {
+        return Err("join refused");
+    }
+    Ok(())
+}
+
+struct Ring {
+    tail: u32,
+    fill: u32,
+    head: u32,
+    gate: Handle<Channel>,
+}
+fn load(offset: usize) -> u32 {
+    // SAFETY: all counters and slot words are aligned inside the mapped layout.
+    unsafe { &*((RING + offset) as *const AtomicU32) }.load(Ordering::Acquire)
+}
+fn store(offset: usize, value: u32) {
+    // SAFETY: only the consumer publishes these aligned words.
+    unsafe { &*((RING + offset) as *const AtomicU32) }.store(value, Ordering::Release);
+}
+impl Ring {
+    fn receive(&mut self, out: &mut [u8]) -> Result<Option<usize>> {
+        let available = load(sw::DONE_HEAD).wrapping_sub(self.tail);
+        if available == 0 {
+            return Ok(None);
+        }
+        if available > L.rx_slots {
+            return Err("done head");
+        }
+        let at = L.done_entry(self.tail);
+        let first = load(at);
+        let cell = first & 65535;
+        let n = (first >> 16) as usize;
+        if cell >= L.rx_slots || n > out.len() || load(at + 4) & u32::from(sw::DONE_MORE) != 0 {
+            return Err("done entry");
+        }
+        // SAFETY: the checked cell belongs to this consumer until FILL is published.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                (RING + L.rx_cell(cell)) as *const u8,
+                out.as_mut_ptr(),
+                n,
+            );
+        }
+        self.tail = self.tail.wrapping_add(1);
+        store(sw::DONE_TAIL, self.tail);
+        store(L.fill_entry(self.fill), cell);
+        self.fill = self.fill.wrapping_add(1);
+        store(sw::FILL_HEAD, self.fill);
+        Ok(Some(n))
+    }
+    fn transmit(&mut self, frame: &[u8]) -> Result<()> {
+        if self.head.wrapping_sub(load(sw::TX_TAIL)) >= L.tx_slots {
+            return Ok(());
+        }
+        if frame.len() > sw::FRAME_MAX {
+            return Err("TX size");
+        }
+        // SAFETY: the switch released this slot; publish the head after the frame.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                frame.as_ptr(),
+                (RING + L.tx_cell(self.head)) as *mut u8,
+                frame.len(),
+            );
+        }
+        store(L.tx_entry(self.head), frame.len() as u32);
+        store(L.tx_entry(self.head) + 4, 0);
+        self.head = self.head.wrapping_add(1);
+        store(sw::TX_HEAD, self.head);
+        // N9: publish, then sample the switch's idle flag after a full barrier.
+        core::sync::atomic::fence(Ordering::SeqCst);
+        if load(sw::SWITCH_IDLE) == sw::SWITCH_ASLEEP {
+            sys::notify(&self.gate, 1).map_err(|_| "switch gone")?;
+        }
+        Ok(())
+    }
+}

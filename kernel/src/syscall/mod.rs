@@ -54,7 +54,7 @@ use budget::{budget_create, thread_bind_budget};
 use devices::{device_window_create, dma_pin, dma_unpin, irq_ack, irq_bind, msi_create};
 use handles::{handle_close, handle_duplicate};
 use info::{debug_write, object_info};
-use mem::{change, change_map, mem_create, mem_protect, mem_unmap};
+use mem::{change, change_map, mem_commit, mem_create, mem_protect, mem_unmap};
 use messages::{channel_create, notify, receive, reply, reply_receive, send};
 use proc::{
     process_control, process_create, process_exit, process_kill, thread_create, thread_exit,
@@ -270,6 +270,7 @@ fn dispatch_inner(thread: NonNull<Thread>, number: u16) {
         Some(Call::Notify) => objects(|| notify(thread, &args)),
         Some(Call::MemCreate) => return mem_create(thread, &args),
         Some(Call::MemMap) => return change_map(thread, &args),
+        Some(Call::MemCommit) => return mem_commit(thread, &args),
         Some(Call::MemUnmap) => return change(thread, &args, mem_unmap),
         Some(Call::MemProtect) => return change(thread, &args, mem_protect),
         Some(Call::ProcessCreate) => {
@@ -462,6 +463,7 @@ pub(super) fn go_on(thread: NonNull<Thread>, long: Long, number: u16) {
         Long::Spawn(child) => proc::process_create_second(thread, child, entry),
         Long::Quiet { epoch, limit } => quiet(thread, epoch, limit),
         Long::Receive(handle) => messages::receive_second(thread, handle, entry),
+        Long::Commit { .. } => mem::commit_portions(thread, long, entry),
     }
 }
 

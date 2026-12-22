@@ -761,15 +761,6 @@ const fn network_table(launcher: Record) -> [Record; 10] {
     ]
 }
 
-// Four 8 MiB worker stacks plus guards exceed the small 32 MiB address
-// room. The POSIX allocator can extend it only above 64 MiB of quota.
-// Keep the process pool fixed: this image runs one command at a time.
-#[cfg(feature = "event-suites")]
-pub const EVENT_TABLE: &[Record] = &network_table(Record {
-    quota: 72 << 20,
-    ..NET_LAUNCHER
-});
-
 /// The live OpenTelemetry exporter (#952, services/traced): a POSIX program with the kernel's
 /// counters (`trace`), at level 2 under a budget of 100 us of each 10 ms on CPU 0. It reads
 /// `/etc/otel.conf` and sends nothing without a `collector` line. It has a session with the
@@ -957,6 +948,33 @@ pub const NET_PROBE_TABLE: &[Record] = if cfg!(feature = "net-passes") {
         PROBE,
     ]
 };
+
+pub const WGD: Record = Record {
+    name: "wgd",
+    program: "wgd",
+    args: b"",
+    priority: levels::WGD_MAIN.level,
+    ceiling: levels::WGD_DATA.level,
+    calls_at: levels::WGD_DATA.level,
+    quota: 1024 * PAGE,
+    handle_limit: 64,
+    connects: &[NET_SERVICE, "entropy"],
+    restart: Restart::Always,
+    cpus: 0b10,
+    budgets: &[
+        Budget::of("data", levels::WGD_DATA.budget()),
+        Budget::of("shake", levels::WGD_SHAKE.budget()),
+    ],
+    ..PROBE
+};
+
+pub const VPN_TABLE: &[Record] = &[
+    super::ramfs::RAM_LEGACY,
+    super::entropy::RNG,
+    super::entropy::ENTROPY,
+    NETD,
+    WGD,
+];
 
 /// The probe's image with both network devices on QEMU (role `c` and
 /// `k`): the lease of each and their first interrupts are what the run of

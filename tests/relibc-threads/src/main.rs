@@ -125,6 +125,31 @@ unsafe extern "C" fn relibc_threads_info(
     0
 }
 
+/// The lazy objects of the program (the stacks of its threads) as quadruples of
+/// the address of their first page, their pages, the pages with frames and the touches that entered the kernel, up
+/// to `len` of them; returns how many it wrote.
+///
+/// # Safety
+/// `out` has room for `len` quadruples.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn relibc_threads_lazy(out: *mut u64, len: c_int) -> c_int {
+    // SAFETY: the caller's promise.
+    let out = unsafe { core::slice::from_raw_parts_mut(out.cast::<[u64; 4]>(), len as usize) };
+    let mut n = 0;
+    posix_abi::allocation::regions(|map| {
+        for piece in map.iter() {
+            let object = map.object(piece.object());
+            if object.lazy && n < out.len() {
+                let present = rt::sys::memory_info(&object.handle).map_or(0, |info| info.pages);
+                let faults = rt::sys::memory_faults(&object.handle).unwrap_or(0);
+                out[n] = [piece.address as u64, piece.pages() as u64, present, faults];
+                n += 1;
+            }
+        }
+    });
+    n as c_int
+}
+
 /// Sets (or clears) a function that runs in each new thread once its TCB is
 /// set up, before its start routine.
 #[unsafe(no_mangle)]
