@@ -678,8 +678,19 @@ const STACK_HOT_PAGES: usize = 16;
 /// has none (`mlockall(MCL_CURRENT)`, a thread's stack in a policy of real
 /// time): EAGAIN, with the pages of the objects before it taken, when the
 /// quota falls short. With `address` the piece that holds it alone.
-pub fn commit_lazy(address: Option<usize>) -> Result<(), i32> {
+fn commit_lazy(address: Option<usize>, limit: u64) -> Result<(), i32> {
     heap(|state| {
+        // Keep the set of mappings stable until the commit finishes. A fault
+        // between these reads can only overestimate the cost.
+        if limit != u64::MAX {
+            let missing = state.lazy_missing().map_err(|_| EAGAIN)?;
+            let used = rt::sys::process_memory(crate::allocation::process())
+                .map_err(|_| EAGAIN)?
+                .used;
+            if used.saturating_add((missing * PAGE) as u64) > limit {
+                return Err(ENOMEM);
+            }
+        }
         let commit = |piece: &posix_map::Piece| {
             let object = state.map.object(piece.object());
             if !object.lazy {
@@ -702,13 +713,12 @@ pub fn commit_lazy(address: Option<usize>) -> Result<(), i32> {
     })
 }
 
-/// The bytes the frames of the pages of the lazy objects of the program that have none yet
-/// come to: what `commit_lazy(None)` takes from the quota.
-pub fn lazy_missing_bytes() -> u64 {
-    heap(|state| {
-        let (mapped, present) = state.lazy_pages();
-        ((mapped - present) * PAGE) as u64
-    })
+pub(crate) fn commit_current(limit: u64) -> Result<(), i32> {
+    commit_lazy(None, limit)
+}
+
+pub(crate) fn commit_stack(address: usize) -> Result<(), i32> {
+    commit_lazy(Some(address), u64::MAX)
 }
 
 /// Whether a fault at `address`, a translation fault of a data access, is

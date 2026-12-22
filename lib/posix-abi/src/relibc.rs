@@ -140,7 +140,7 @@ pub(crate) fn commit_stack(id: u64) -> Result<(), i32> {
     };
     match STACK_AT[index].load(Ordering::Relaxed) {
         0 => Ok(()),
-        sp => crate::mmap::commit_lazy(Some(sp - 1)),
+        sp => crate::mmap::commit_stack(sp - 1),
     }
 }
 
