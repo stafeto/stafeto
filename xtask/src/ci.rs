@@ -833,14 +833,23 @@ const HEAVY: [&str; 14] = [
 /// image without the key of its run (stafeto/stafeto#847). After the other lanes no job of the group
 /// runs beside them, whatever else is found shared. They need no port of the host, so the lane costs
 /// them only their place in the line.
-const SOLO: [&str; 3] = ["nvme-persist steps", "layer-cli", "layer-cli breaks"];
+///
+/// `script-exec breaks` starts a second xtask that builds libc.so with a break and an image under
+/// the same `target/`. The locks of the builds hold within one process, so a job beside it can
+/// take the broken library, or leave its own init in the image of the probe.
+const SOLO: [&str; 4] = [
+    "nvme-persist steps",
+    "layer-cli",
+    "layer-cli breaks",
+    "script-exec breaks",
+];
 
 /// The probes besides `TIMING` that a full run leaves for the quiet lane: the share probe of the
 /// network service that binds no budget runs on four CPUs with no `-icount` and waits for a silence
 /// of 150 to 300 s, so it too judges the host's time. The interactive dialogs of the terminal
 /// (ash, nano, vi, htop, ncdu, bash and the two of the CPUs) wait for the guest's output under a
 /// timeout of the host's clock, and a host loaded by the pool let `bash-dialog` miss its `^C`.
-const QUIET: [&str; 11] = [
+const QUIET: [&str; 10] = [
     budget_hog::UNBOUND_PART,
     "ash-dialog",
     "nano-dialog",
@@ -851,7 +860,6 @@ const QUIET: [&str; 11] = [
     "cpus-dialog smp 1",
     "cpus-dialog smp 4",
     "script-exec",
-    "script-exec breaks",
 ];
 
 /// How the failure of a probe is judged.

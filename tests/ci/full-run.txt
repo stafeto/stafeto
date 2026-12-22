@@ -135,7 +135,7 @@ lane 2: htop-dialog
 lane 2: cpus-dialog smp 1
 lane 2: cpus-dialog smp 4
 lane 2: script-exec
-lane 2: script-exec breaks
+lane 3: script-exec breaks
 lane 2: ncdu-dialog
 lane 0: doom-headless
 lane 0: ash-shell-exit
