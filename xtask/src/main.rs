@@ -2813,6 +2813,7 @@ commands:
             with --short, one round of them on TCG; with --short --icount, as
             ci runs it, under -icount, where the instructions of S5 stay under
             S5_ICOUNT_MAX; with --marks added, the segments of that path
+  svc-break-start-watch  the service tests on an init whose watchdog arms at the REGISTER of a service: `mute`, which hangs before its REGISTER, is never found silent and its test must not pass
   smp-test-breaks  the two breaks of the test init itself (the drain check of the place
             test and the timer of a wait channel), each must fail its test
   smp-console  four CPUs write lines at once, with and without a window over the
@@ -3549,6 +3550,7 @@ fn main() {
         Some("smp-window") => smp_window(),
         Some("smp-idle-bell") => smp_idle_bell(),
         Some("smp-test-breaks") => smp_test_breaks(),
+        Some("svc-break-start-watch") => svc_break_start_watch(),
         Some("smp-asid") => smp_asid(args.get(1).map(String::as_str)),
         Some("smp-hvf") => smp_hvf(),
         Some("smp-measure") => smpmeasure::run(&args[1..]),
@@ -13969,6 +13971,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             init_tests(&qemu::VIRT_2G, true).map(drop)
         }),
         job("service tests 512M", || svc_tests(&qemu::VIRT).map(drop)),
+        job("svc-break-start-watch", svc_break_start_watch),
         job("service tests GICv3", || {
             svc_tests(&qemu::VIRT_V3).map(drop)
         }),
@@ -17637,6 +17640,41 @@ fn svc_tests(m: &qemu::Machine) -> Result<usize, String> {
     Ok(r.passed.len())
 }
 
+/// The service tests on an init built with `break-no-start-watch`: its watchdog arms at the
+/// REGISTER of a service, so `mute`, which hangs before its REGISTER, is never found silent (spec
+/// 13.4). The test `a_service_that_never_registers_is_killed` must not pass and init must print no
+/// line of a silent `mute`; the tests before it pass, so that the run shows the break and no
+/// broken image.
+fn svc_break_start_watch() -> Result<(), String> {
+    const TEST: &str = "a_service_that_never_registers_is_killed";
+    let mut programs = SVC_PROGRAMS;
+    programs[0].3 = &["table-test", "break-no-start-watch"];
+    let programs: &'static [ImageProgram] = Box::leak(Box::new(programs));
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image("boot-svc-no-start-watch.img", programs, TEST_PROFILE)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let output = run_until(cmd, TEST_TIMEOUT, Some(CHECKER_END), &kernel.elf)?;
+    let report = qemu::parse_report(&output.lines);
+    if report.passed.is_empty() {
+        return Err("svc-break-start-watch: no test passed, the image did not run".to_owned());
+    }
+    if report.passed.iter().any(|name| name == TEST)
+        || output
+            .lines
+            .iter()
+            .any(|line| line.starts_with("init: mute went silent"))
+    {
+        return Err(format!(
+            "svc-break-start-watch: {TEST} passed with no watchdog before the REGISTER"
+        ));
+    }
+    println!(
+        "svc-break-start-watch: mute is never found silent and {TEST} does not pass, as it must"
+    );
+    Ok(())
+}
+
 /// Spec 13.4, 16.2: init prints one line for each failure of `crash` of
 /// its test table, with its reason, a fault at address 0 with the
 /// syndrome and the address of the load, and its decision, those of
@@ -18262,6 +18300,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/break-identity-order",
     "init/break-identity-keep",
     "init/break-vpn-fresh-key",
+    "init/break-no-start-watch",
     "posix-shared-probe/input-probe",
     "posix-process-service/adoption-refusals",
     "posix-abi/rtbench",

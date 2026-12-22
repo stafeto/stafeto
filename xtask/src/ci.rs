@@ -503,6 +503,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("init tests 512M icount", 3),
     ("init tests 2G icount", 3),
     ("service tests 512M", 3),
+    ("svc-break-start-watch", 70),
     ("service tests GICv3", 3),
     ("bad tables", 1),
     ("kernel tests 512M", 1),
