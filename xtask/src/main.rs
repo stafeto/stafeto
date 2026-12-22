@@ -2783,6 +2783,7 @@ commands:
   kernel-test [machine [icount|icount-stamps|icount-its-slow|icount-its-loop]] run only the kernel test image in QEMU (512M by default), under -icount with `icount`, with the time stamps of the kernel in as well with `icount-stamps`, with an ITS that seems slow with `icount-its-slow` (the bounds hold), and with that ITS and a teardown that waits in one portion with `icount-its-loop` (a bound fails)
   init-test [machine] run only the EL0 init test image in QEMU (512M by default)
   gdb       boot in QEMU halted at the first instruction, debugger on :1234
+  ci-weights DIR [--write]  report probe medians and plans from saved job logs; update WEIGHTS on request
   ci [--jobs N] formatting, clippy, then everything `test` does, in one pool of N guests
             (6 by default; --group NAME runs one group, --list-run names every check of a full run)
   hvf       boot checks, the console dialog, init tests and kernel tests
@@ -3538,6 +3539,7 @@ fn main() {
             run
         }
         Some("ci-scope") => ci_scope::run(&args[1..]),
+        Some("ci-weights") => ci::weights::run(&args[1..]),
         Some("wcet") => wcet::run(&args[1..]),
         Some("hvf") => hvf(),
         Some("vz") => vz::run(),

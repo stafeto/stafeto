@@ -34,9 +34,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{Variant, budget_hog, jobs};
 
-/// Groups of the guest probes, equal in expected time. Four: the weights are the medians of the
-/// green runs of main (`WEIGHTS`), and with the nightly cases gone three groups of that list
-/// would still run past 30 minutes of boots.
+#[path = "ci_weights.rs"]
+pub mod weights;
+
+/// Groups of the guest probes, balanced by expected time.
 const GUEST_GROUPS: usize = 6;
 /// Parts of the Open POSIX run, equal in expected time.
 const OPEN_POSIX_PARTS: usize = 3;
@@ -1590,6 +1591,10 @@ impl Lanes {
 /// lanes run one after the other, the first two with `njobs` probes at once (never less than their
 /// longest probe) and the third with one.
 fn predicted_seconds(names: &[String], njobs: usize) -> [u32; 3] {
+    seconds_with(names, njobs, weight)
+}
+
+fn seconds_with(names: &[String], njobs: usize, weight: impl Fn(&str) -> u32) -> [u32; 3] {
     let mut load = [0u32; 3];
     let mut longest = [0u32; 3];
     for name in names {
@@ -1682,6 +1687,10 @@ pub(crate) fn weight(name: &str) -> u32 {
 /// The names of the boots of `ci` outside os-test, in their order, split:
 /// longest first into the group with the least expected time.
 fn split(names: &[String]) -> Split {
+    split_with(names, weight)
+}
+
+fn split_with(names: &[String], weight: impl Fn(&str) -> u32) -> Split {
     let (nightly, names): (Vec<&String>, Vec<&String>) = names.iter().partition(|n| is_nightly(n));
     let (budgets, names): (Vec<&String>, Vec<&String>) =
         names.into_iter().partition(|n| is_budget(n));
@@ -3004,9 +3013,7 @@ mod tests {
         assert!(*high * 10 <= *low * 11 + 100, "{loads:?}");
     }
 
-    /// The largest-first split keeps the heaviest group within the heaviest single probe of the
-    /// mean, and the probes added with the layer freeze carry the weights measured on the CI
-    /// machine (run 46234328399), so none of the groups nears the 60-minute limit of a job.
+    /// The largest-first split keeps the heaviest group within one probe of the mean.
     #[test]
     fn the_largest_group_is_within_one_probe_of_the_mean() {
         let Split { guests, .. } = split(&all_boot_names());
@@ -3018,9 +3025,17 @@ mod tests {
         let biggest = guests.iter().flatten().map(|n| weight(n)).max().unwrap();
         assert!(*loads.iter().max().unwrap() <= mean + biggest, "{loads:?}");
         // The weights are seconds: the longest probe of a group stays far below the job's limit.
-        assert!(weight("layer-steps") >= 250);
-        assert!(weight("layer-steps break hash-in-loop") >= 200);
-        assert!(weight("layer-posix freeze breaks") >= 150);
+        for probe in [
+            "layer-steps",
+            "layer-steps break hash-in-loop",
+            "layer-posix freeze breaks",
+        ] {
+            assert!(
+                WEIGHTS
+                    .iter()
+                    .any(|&(name, seconds)| name == probe && seconds > 0)
+            );
+        }
         assert!(guests.iter().flatten().all(|n| weight(n) < 600));
     }
 
