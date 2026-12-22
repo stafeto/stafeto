@@ -1718,10 +1718,10 @@ pub(crate) fn set_phase(args: &[u8]) {
     let us = args
         .get(20..24)
         .map(|b| u32::from_le_bytes(b.try_into().unwrap_or([0; 4])));
-    if let (Some(period), Some(us)) = (period, us) {
-        if period != 0 {
-            PHASE_NS.store(u64::from(us) * 1000, core::sync::atomic::Ordering::Relaxed);
-        }
+    if let (Some(period), Some(us)) = (period, us)
+        && period != 0
+    {
+        PHASE_NS.store(u64::from(us) * 1000, core::sync::atomic::Ordering::Relaxed);
     }
 }
 
