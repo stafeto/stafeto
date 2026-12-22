@@ -2182,6 +2182,9 @@ enum Variant {
     TestLazyRights,
     TestLazyForeignMap,
     TestLazyNoAccess,
+    /// An abandoned mem_protect leaves the new access in the entry of a lazy mapping
+    /// (`break-protect-abandon-new`, `cargo xtask lazy-kernel`).
+    TestProtectAbandonNew,
     /// The EL0 half of the kernel tests with the breaks of the two-CPU tests of lazy touches
     /// (`break-lazy-no-zero`, `break-lazy-charge-twice`, `break-lazy-offset`,
     /// `break-lazy-stale-access`); each fails its own test on two CPUs (`cargo xtask
@@ -2350,7 +2353,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 125] = [
+    const ALL: [Variant; 126] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2417,6 +2420,7 @@ impl Variant {
         Variant::TestLazyRights,
         Variant::TestLazyForeignMap,
         Variant::TestLazyNoAccess,
+        Variant::TestProtectAbandonNew,
         Variant::TestLazyNoZero,
         Variant::TestLazyChargeTwice,
         Variant::TestLazyOffset,
@@ -2550,6 +2554,7 @@ impl Variant {
             Variant::TestLazyRights => Some("ktest,break-lazy-rights"),
             Variant::TestLazyForeignMap => Some("ktest,break-lazy-foreign-map"),
             Variant::TestLazyNoAccess => Some("ktest,break-lazy-no-access"),
+            Variant::TestProtectAbandonNew => Some("ktest,break-protect-abandon-new"),
             Variant::TestLazyNoZero => Some("ktest,el0-half,break-lazy-no-zero"),
             Variant::TestLazyChargeTwice => Some("ktest,el0-half,break-lazy-charge-twice"),
             Variant::TestLazyOffset => Some("ktest,el0-half,break-lazy-offset"),
@@ -2705,6 +2710,7 @@ impl Variant {
             Variant::TestLazyRights => "stafeto-ktest-lazy-rights",
             Variant::TestLazyForeignMap => "stafeto-ktest-lazy-foreign-map",
             Variant::TestLazyNoAccess => "stafeto-ktest-lazy-no-access",
+            Variant::TestProtectAbandonNew => "stafeto-ktest-protect-abandon-new",
             Variant::TestLazyNoZero => "stafeto-ktest-lazy-no-zero",
             Variant::TestLazyChargeTwice => "stafeto-ktest-lazy-charge-twice",
             Variant::TestLazyOffset => "stafeto-ktest-lazy-offset",
@@ -4882,6 +4888,10 @@ fn lazy_kernel() -> Result<(), String> {
         (
             Variant::TestLazyNoAccess,
             "protect_and_unmap_skip_the_lazy_pages_that_have_no_frame",
+        ),
+        (
+            Variant::TestProtectAbandonNew,
+            "an_abandoned_protect_of_a_lazy_mapping_puts_back_the_recorded_access",
         ),
     ] {
         match kernel_tests(&qemu::VIRT, variant) {
@@ -16091,6 +16101,7 @@ fn measured_tests(
         | Variant::TestLazyRights
         | Variant::TestLazyForeignMap
         | Variant::TestLazyNoAccess
+        | Variant::TestProtectAbandonNew
         | Variant::TestLazyNoZero
         | Variant::TestLazyChargeTwice
         | Variant::TestLazyOffset

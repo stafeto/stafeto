@@ -342,8 +342,7 @@ fn cut(target: NonNull<Process>, va: u64, pages: u64, op: Op) -> Result<Change, 
         && memory::is_lazy(m.object)
     {
         // The entry of the range stays at `index` (`Maps::split`).
-        table.set_access(index, access);
-        table.set_protecting(index);
+        table.set_protecting(index, access);
     }
     Ok(Change {
         target,
@@ -615,7 +614,8 @@ pub fn map_whole(
 /// the pages it mapped, and leaves the table without one; mem_unmap's
 /// loses the pages it unmapped, and leaves without one left; mem_protect's
 /// goes idle with some pages of the new access and the rest of the old,
-/// each within the rights of the entry and W^X. An entry that went leaves
+/// each within the rights of the entry and W^X, and a lazy entry records the
+/// access it had before the call. An entry that went leaves
 /// its reference to the object at `cause`. A process that ended keeps its
 /// entries for its stage Mappings, and the call touches none of its tables.
 /// What mem_map did not spend on tables goes back to the quota either way.
@@ -631,9 +631,16 @@ pub unsafe fn abandon_change(on: Change, cause: u8) {
         let gone = match on.op {
             Op::Map { .. } => table.shrink_to(index, on.done),
             Op::Unmap => table.drop_prefix(index, on.done),
-            Op::Protect { access } => {
-                if on.done > 0 {
-                    table.set_access(index, access);
+            Op::Protect { .. } => {
+                // The entry shows the access it had before the call: the
+                // pages the call did not reach, mapped or not, have it. Of
+                // the pages it reached, those with a descriptor keep the new
+                // access, and those without one get the old access when
+                // they take a frame later (#1109).
+                if memory::is_lazy(table.get(index).object)
+                    && !cfg!(feature = "break-protect-abandon-new")
+                {
+                    table.restore_access(index);
                 }
                 table.set_busy(index, false);
                 None

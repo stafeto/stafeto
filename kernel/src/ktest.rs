@@ -683,6 +683,10 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::abandoned_protect_goes_idle,
     ),
     (
+        "an_abandoned_protect_of_a_lazy_mapping_puts_back_the_recorded_access",
+        calls::an_abandoned_protect_of_a_lazy_mapping_puts_back_the_recorded_access,
+    ),
+    (
         "abandoned_map_releases_through_the_point",
         calls::abandoned_map_releases_through_the_point,
     ),
