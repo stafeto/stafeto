@@ -2386,6 +2386,12 @@ fn analyse(
     );
     let mut keys = frame.keys.clone();
     keys.extend(plain.keys.clone());
+    let untraced = frame.untraced.union(&plain.untraced).count();
+    let _ = writeln!(
+        summary,
+        "  count not traced: {untraced} of {} reviewed loops",
+        keys.len()
+    );
     let locations = sources(&target_dir().join(format!("{stem}.elf")), &loops)?;
     // OBJ witnesses: dispatch acquires immediately before calling the
     // handler, or the section starts in the loop's own function. The
@@ -2775,6 +2781,26 @@ pub fn run(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lazy_fault_covers_the_last_mapping_and_both_full_table_measures() {
+        let ann = Annotations::parse(include_str!("../../../tools/wcet/bounds.toml")).unwrap();
+        let name = "kernel::process::maps::lazy_fault";
+        let path = ann.paths.iter().find(|p| p.symbol == name).unwrap();
+        assert!(path.complete);
+        for row in ["lazy_touch_full", "lazy_touch_worst"] {
+            assert!(
+                path.measured
+                    .contains(&format!("memory portions ticks: {row}"))
+            );
+        }
+        let scan = ann
+            .loops
+            .iter()
+            .find(|l| l.id.function == name && l.why.contains("Maps::holding"))
+            .unwrap();
+        assert_eq!(scan.bound, u64::from(abi::MAX_MAPPINGS));
+    }
 
     const LISTING: &str = "\
 ffffffffc0000000 <looped>:
