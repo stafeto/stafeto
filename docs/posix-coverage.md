@@ -1,5 +1,12 @@
 # POSIX interface inventory
 
+**Alternate stack exception to musl compatibility (#1115).** Plain and
+`SA_SIGINFO` delivery each touched 10064 bytes in the AArch64 release probe.
+`sigaltstack` returns `ENOMEM` for 6144 through 12287 bytes. The headers keep
+`MINSIGSTKSZ` at 12288 and `SIGSTKSZ` at 49152. Static and dynamic programs
+receive a 16384-byte allowance through `AT_MINSIGSTKSZ` (51). Nested signals
+and the handler's own work can require more space.
+
 `cargo xtask coverage` compares exported names in relibc's `libc.a` and stafeto's `libposix_crt.a` with [POSIX.1-2024 System Interfaces](https://pubs.opengroup.org/onlinepubs/9799919799/functions/contents.html). It also preprocesses available headers for macro names and checks the [Base Definitions header inventory](https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/contents.html). The command writes `target/measure/posix-coverage.tsv` and `target/measure/posix-headers.tsv`, and builds both archives when run without arguments. For an existing build, use `cargo xtask coverage --libc path/to/libc.a --crt path/to/libposix_crt.a`; relibc's sources are read from `source/` beside `sysroot/` of that `libc.a`.
 
 A function that exists but answers ENOSYS on stafeto is a stub (availability `stub-enosys`) and does not count as covered. The stubs come from relibc's sources (`xtask/src/stubs.rs`): a platform method whose whole body is `Err(Errno(ENOSYS))`, a trait default that only calls stubs, and a public function that only hands its arguments to stubs. A public function is a stub when every call it makes is a stub (through `Sys::` or a function of relibc), with opening and closing a descriptor not counting, so `statvfs` (over its stubs) is found. A short list of stubs the reading misses (`mkdtemp`, `realpath`) is kept by hand in `xtask/src/stubs.rs`. A function that answers ENOSYS for some arguments only, or does more work around a stub, is not found. The summary prints the coverage as exported symbols plus header macros over the interfaces of each requirement level.

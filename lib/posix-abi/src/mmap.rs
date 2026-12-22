@@ -674,6 +674,39 @@ pub fn stack_map(size: usize, guard: usize) -> Result<usize, i32> {
 /// Pages of a lazy stack that take their frames when it is made: 64 KiB.
 const STACK_HOT_PAGES: usize = 16;
 
+/// Exec has masked signals and stopped the other threads. Use the private
+/// mmap path with a dedicated object and a guard below it. On failure the
+/// caller is back on its original stack before the object is released.
+#[inline(never)]
+pub(crate) fn on_exec_stack(body: impl FnOnce() -> i32) -> i32 {
+    const PAGES: usize = 16;
+    load_limits();
+    if crate::resources::future_check((PAGES * PAGE) as u64).is_err() {
+        return ENOMEM;
+    }
+    let Ok((_, at)) = heap(|state| {
+        state.within_data(PAGES)?;
+        state.make_own(
+            None,
+            PAGES,
+            Access::ReadWrite,
+            false,
+            Source::anonymous(),
+            1,
+        )
+    }) else {
+        return ENOMEM;
+    };
+    let mut error = ENOMEM;
+    // SAFETY: the fresh guarded mapping is exclusive until the call returns.
+    unsafe { crate::altstack::on_stack((at + PAGES * PAGE) as u64, || error = body()) };
+    heap(|state| {
+        state.unmap(at, PAGES).expect("private exec stack");
+        state.space.set(at, PAGES, Page::Unbacked);
+    });
+    error
+}
+
 /// Takes the frames of every page of the lazy objects of the program that
 /// has none (`mlockall(MCL_CURRENT)`, a thread's stack in a policy of real
 /// time): EAGAIN, with the pages of the objects before it taken, when the
