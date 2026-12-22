@@ -2839,6 +2839,8 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
                 "kit-echo",
                 "kit-std",
                 "kit-fmt",
+                "kit-tls",
+                "kit-align",
             ] {
                 let data = std::fs::read(crate::target_dir().join("kit-probe").join(tag)).unwrap();
                 files.push(of(
