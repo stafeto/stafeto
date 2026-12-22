@@ -25,8 +25,9 @@
 //! | STATUS (16) | all | none | `generation` u64, `blocks` u64, `free` u64, `disk` u32, `image` u32, `flags` u32 |
 //! | WORLD_SET (17) | UID 0 | the package name, `world` u32 (1 the world, 0 a dependency); the identity session | long: none |
 //! | VERIFY_SESSION (18) | the root session (`ROOT`) alone | the header alone and one channel with SEND and TRANSFER | status 0 and a new clone with no buffer, receipt or group, charged to the offered session's own label when it is a live session of the service (a copy of its channel with the label of an init client's session or of a clone) and to the root (`ROOT_CLONES` at most) otherwise, and the offered channel is closed, so that a channel that is not the service's never receives a request and a session whose copy the caller keeps is never the program's; BAD_SIZE for a body, no channel or more than one, or a channel without the two rights; ACCESS_DENIED from any session other than the root, and for any other method through the root |
+//! | VERIFY_STORE (19) | UID 0 | the identity session | long: row count or `VERIFY_NO_LIST` |
 //!
-//! VERIFY_STORE (19) takes the header alone. Its long result is the number
+//! VERIFY_STORE requires UID 0. Its long result is the number
 //! of rows in the last buffer cell: slot u32, verdict u32, name padded to
 //! 64 bytes with zeros. A verdict of zero means the archive passed.
 //!
@@ -68,6 +69,8 @@ pub const CELLS: u32 = 4;
 pub const CELL_BYTES: u32 = 16_384;
 pub const BUFFER_SIZE: u32 = CELLS * CELL_BYTES;
 pub const VERIFY_ROW: usize = 72;
+/// The store has a revocation list that the service could not validate.
+pub const VERIFY_NO_LIST: u32 = u32::MAX;
 /// The most entries one LIST reply holds.
 pub const LIST_MAX: u32 = 4;
 /// The most bytes of `meta` one INFO reply holds.

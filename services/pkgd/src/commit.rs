@@ -23,6 +23,43 @@ use crate::store::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Failed;
 
+/// Every successful issue needs a TAKE, including the tail after an error.
+pub fn read_cells<const N: usize>(
+    total: u64,
+    mut issue: impl FnMut(u64, usize) -> Result<u64, Failed>,
+    mut take: impl FnMut(u64, usize) -> Result<(), Failed>,
+    mut consume: impl FnMut(u64, usize),
+) -> Result<(), Failed> {
+    let mut keys = [0; N];
+    let mut issued = 0;
+    let mut taken = 0;
+    let mut failed = false;
+    while taken < total {
+        while !failed && issued < total && issued - taken < N as u64 {
+            let cell = (issued % N as u64) as usize;
+            match issue(issued, cell) {
+                Ok(key) => {
+                    keys[cell] = key;
+                    issued += 1;
+                }
+                Err(_) => failed = true,
+            }
+        }
+        if taken == issued {
+            return Err(Failed);
+        }
+        let cell = (taken % N as u64) as usize;
+        if take(keys[cell], cell).is_err() {
+            failed = true;
+        }
+        if !failed {
+            consume(taken, cell);
+        }
+        taken += 1;
+    }
+    if failed { Err(Failed) } else { Ok(()) }
+}
+
 /// The places of the plan a crash test stops at (`store-crash`, pk3-design R17),
 /// in the order of the table of the note; the number is the one the build for the
 /// crash gets.

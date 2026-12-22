@@ -1097,7 +1097,12 @@ impl Tool {
     }
 
     fn verify_store(&self) -> Result<i32, Line> {
-        let problem = |s| service(s, "the store", &Detail::default());
+        let problem = |s| match s {
+            Status::Unknown(p::VERIFY_NO_LIST) => {
+                "pkg: incomplete check: cannot validate the stored revocation list".into()
+            }
+            _ => service(s, "the store", &Detail::default()),
+        };
         let stat = self.client.status().map_err(problem)?;
         sys::out(&format!(
             "image: {} packages covered by the image check",

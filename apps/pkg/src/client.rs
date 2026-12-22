@@ -176,7 +176,11 @@ impl Client {
     }
 
     pub fn verify_store(&self) -> Result<Vec<(String, u32)>, Status> {
-        let count = self.change(&Method::VerifyStore.header().bytes(), false)? as usize;
+        let count = self.change(&Method::VerifyStore.header().bytes(), true)?;
+        if count == p::VERIFY_NO_LIST {
+            return Err(Status::Unknown(p::VERIFY_NO_LIST));
+        }
+        let count = count as usize;
         if count > p::CELL_BYTES as usize / p::VERIFY_ROW {
             return Err(Status::BadSize);
         }

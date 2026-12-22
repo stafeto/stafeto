@@ -1079,8 +1079,14 @@ fn full(pkgd: &Pkgd, index: &Index, steps: bool) -> Result<(), Fail> {
     hello()?;
     say!("hello installed: the path is there, the program runs, the space is the package's");
     if steps {
+        if !is(
+            pkgd.change(&Method::VerifyStore.header().bytes(), false, false),
+            pkg::NOT_ALLOWED,
+        ) {
+            return Err("VERIFY_STORE without identity");
+        }
         let count = pkgd
-            .change(&Method::VerifyStore.header().bytes(), false, true)
+            .change(&Method::VerifyStore.header().bytes(), true, true)
             .map_err(|_| "VERIFY_STORE")?;
         // SAFETY: TAKE completed and the mapped last cell holds a report row.
         let row = unsafe { core::slice::from_raw_parts(cell(pkg::CELLS - 1), pkg::VERIFY_ROW) };

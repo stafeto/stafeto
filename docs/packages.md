@@ -1266,12 +1266,13 @@ not the roots of the build. The owner's repositories are the lines `<name> <http
 for that repository alone.
 
 **Offline verification.** `pkg check` reports the current state. `pkg check --verify`
-asks the worker of `pkgd` to read every package extent in the current store
+requires UID 0 and asks the worker of `pkgd` to read every package extent in the current store
 table again, including records skipped at startup. It prints the image count
 separately: the boot image has its own check and its packages have no store
 extents. Each disk record gets one line, with its name or slot and the result.
 Exit 0 means all passed, 3 means damage or a trust refusal, 1 means the check
-could not finish (including an I/O or memory error), and 2 means bad usage.
+could not finish (no store, an unreadable or invalid stored revocation list,
+an I/O or memory error, or insufficient privileges), and 2 means bad usage.
 An incomplete check takes precedence over a bad record.
 
 At every start the service checks the archive hash, package identity, series,

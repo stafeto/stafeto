@@ -254,37 +254,30 @@ impl Disk {
         blocks: u64,
         mut sink: impl FnMut(u64, &[u8]),
     ) -> Result<(), Failed> {
-        let mut issued = 0;
-        let mut taken = 0;
-        let mut keys = [0u64; CELLS as usize];
-        let total = blocks.div_ceil(CELL_BLOCKS);
-        while taken < total {
-            while issued < total && issued - taken < u64::from(CELLS) {
+        commit::read_cells::<{ CELLS as usize }>(
+            blocks.div_ceil(CELL_BLOCKS),
+            |issued, cell| {
                 let at = issued * CELL_BLOCKS;
                 let count = (blocks - at).min(CELL_BLOCKS) as u32 * BLOCK_SECTORS;
-                let cell = (issued % u64::from(CELLS)) as u32;
-                keys[cell as usize] = self
-                    .io(
-                        Blk::Read,
-                        cell,
-                        count,
-                        (first + at) * u64::from(BLOCK_SECTORS),
-                    )
-                    .map_err(|_| Failed)?;
-                issued += 1;
-            }
-            let cell = (taken % u64::from(CELLS)) as usize;
-            self.finish(keys[cell], cell).map_err(|_| Failed)?;
-            let at = taken * CELL_BLOCKS;
-            let len = (blocks - at).min(CELL_BLOCKS) as usize * BLOCK;
-            // SAFETY: the cell lies in the mapped buffer, READY: the service wrote it and
-            // no request of this cell is in flight.
-            sink(at, unsafe {
-                core::slice::from_raw_parts(Self::cell(cell), len)
-            });
-            taken += 1;
-        }
-        Ok(())
+                self.io(
+                    Blk::Read,
+                    cell as u32,
+                    count,
+                    (first + at) * u64::from(BLOCK_SECTORS),
+                )
+                .map_err(|_| Failed)
+            },
+            |key, cell| self.finish(key, cell).map_err(|_| Failed),
+            |taken, cell| {
+                let at = taken * CELL_BLOCKS;
+                let len = (blocks - at).min(CELL_BLOCKS) as usize * BLOCK;
+                // SAFETY: the cell lies in the mapped buffer, READY: the service wrote it and
+                // no request of this cell is in flight.
+                sink(at, unsafe {
+                    core::slice::from_raw_parts(Self::cell(cell), len)
+                });
+            },
+        )
     }
 }
 

@@ -576,6 +576,14 @@ impl Pkgd {
     /// the superuser (NOT_ALLOWED otherwise, and without a session or when the process
     /// service refuses), the store is read, it can be written, and the device flushes.
     fn gate(&mut self, r: &mut Request<'_>) -> Result<(), Answer> {
+        self.store_access(r)?;
+        if READ_ONLY.load(Acquire) {
+            return Err(refuse(proto_pkg::NO_FLUSH));
+        }
+        Ok(())
+    }
+
+    fn store_access(&mut self, r: &mut Request<'_>) -> Result<(), Answer> {
         let identity = (r.handles.len() == 1)
             .then(|| r.handles.take::<Channel>(0).ok())
             .flatten();
@@ -591,9 +599,6 @@ impl Pkgd {
         }
         if DAMAGED.load(Acquire) {
             return Err(refuse(proto_pkg::DAMAGED));
-        }
-        if READ_ONLY.load(Acquire) {
-            return Err(refuse(proto_pkg::NO_FLUSH));
         }
         Ok(())
     }
@@ -850,24 +855,17 @@ impl Pkgd {
     }
 
     fn verify_store(&mut self, s: &mut Session<Sess, 0>, r: &mut Request<'_>) -> Answer {
-        if r.body().finish().is_err() || !r.handles.is_empty() {
+        if r.body().finish().is_err() {
             return answer(Status::BadSize);
+        }
+        if let Err(refused) = self.store_access(r) {
+            return refused;
         }
         let Some(place) = s.data.buffer.map(usize::from) else {
             return refuse(proto_pkg::NO_BUFFER);
         };
-        if STARTING.load(Acquire)
-            || !self.job_free()
-            || GROUP_OWNER.load(Acquire) != 0
-            || self.reports[place].is_some()
-        {
+        if !self.job_free() || GROUP_OWNER.load(Acquire) != 0 || self.reports[place].is_some() {
             return refuse(proto_pkg::BUSY);
-        }
-        if NO_STORE.load(Acquire) {
-            return refuse(proto_pkg::IO);
-        }
-        if DAMAGED.load(Acquire) {
-            return refuse(proto_pkg::DAMAGED);
         }
         // SAFETY: the job cell is idle and the buffer stays mapped until DONE.
         unsafe {

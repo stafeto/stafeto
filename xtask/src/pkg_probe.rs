@@ -1166,7 +1166,7 @@ fn manage(run: &mut qemu::Run, ctx: &mut Ctx<'_>) -> Result<(), String> {
     Ok(())
 }
 
-/// The second boot, on the same disk: what was installed is there; Doom goes with its notices.
+/// Exercise damage before and after attachment on private copies of the store.
 fn damaged_store(ctx: &mut Ctx<'_>) -> Result<(), String> {
     use pkgd::{commit, host::FileDevice, store};
     let copy = ctx.store.with_extension("damaged.img");
@@ -1191,21 +1191,48 @@ fn damaged_store(ctx: &mut Ctx<'_>) -> Result<(), String> {
         .map(|i| table.record(i))
         .find(|r| r.kind == store::PACKAGE && r.name_bytes() == b"hello")
         .ok_or("verify: missing hello record")?;
-    let offset = hello.first * store::BLOCK as u64 + 128;
-    let mut byte = [0];
-    disk.file
-        .read_exact_at(&mut byte, offset)
-        .map_err(|e| e.to_string())?;
-    disk.file
-        .write_all_at(&[byte[0] ^ 1], offset)
-        .map_err(|e| e.to_string())?;
-    drop(disk);
+    let list = table.record(store::REVOKED_SLOT);
+    if list.kind != store::REVOKED_LIST {
+        return Err("verify: missing revocation list".into());
+    }
+    let flip = |record: store::Record| -> Result<(), String> {
+        let offset = record.first * store::BLOCK as u64;
+        let mut byte = [0];
+        disk.file
+            .read_exact_at(&mut byte, offset)
+            .map_err(|e| e.to_string())?;
+        disk.file
+            .write_all_at(&[byte[0] ^ 1], offset)
+            .map_err(|e| e.to_string())?;
+        disk.file.sync_data().map_err(|e| e.to_string())
+    };
     let clean = std::mem::replace(&mut ctx.store, copy);
-    let result = guest_with_skip(
-        ctx,
-        Some("pkgd: hello: not the file of the table, skipped"),
-        |run, ctx| verify_archives(run, ctx, true),
-    );
+    let result = (|| {
+        guest(ctx, |run, ctx| {
+            let lines = expect_code(run, "pkg list", "attached", 0, DIALOG_STEP)?;
+            need(&lines, "hello 2.0-1 stafeto", "attached")?;
+            flip(hello)?;
+            verify_archives(run, ctx, true)
+        })?;
+        guest_with_skip(
+            ctx,
+            Some("pkgd: hello: not the file of the table, skipped"),
+            |run, ctx| verify_archives(run, ctx, true),
+        )?;
+        flip(hello)?;
+        flip(list)?;
+        guest(ctx, |run, ctx| {
+            let lines = expect_code(run, "pkg check --verify", "bad-list", 1, INSTALL_WITHIN)?;
+            need(
+                &lines,
+                "cannot validate the stored revocation list",
+                "bad-list",
+            )?;
+            ctx.report
+                .push("damaged revocation list: incomplete check, exit 1".into());
+            Ok(())
+        })
+    })();
     ctx.store = clean;
     result
 }
@@ -1242,6 +1269,7 @@ fn verify_archives(run: &mut qemu::Run, ctx: &mut Ctx<'_>, damaged: bool) -> Res
     Ok(())
 }
 
+/// The second boot on the original disk: Doom goes with its notices.
 fn second_boot(run: &mut qemu::Run, ctx: &mut Ctx<'_>) -> Result<(), String> {
     verify_archives(run, ctx, false)?;
     let lines = without_notices(&expect_code(run, "pkg list", "b2-list", 0, DIALOG_STEP)?);

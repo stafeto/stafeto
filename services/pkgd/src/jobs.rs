@@ -136,9 +136,16 @@ impl Worker {
         const _: () = assert!(PACKAGES * VERIFY_ROW <= CELL_BYTES as usize);
         let base = buffer_at(place) + (BUFFER_SIZE - CELL_BYTES) as usize;
         let mut count = 0;
+        if table().record(store::REVOKED_SLOT).kind == store::REVOKED_LIST && self.revoked.is_none()
+        {
+            return proto_pkg::VERIFY_NO_LIST;
+        }
         let settings = SETTINGS_LEN.load(Acquire);
         // The receipt table includes the records skipped before publication.
         for slot in 0..PACKAGES {
+            if CANCEL.load(Acquire) {
+                break;
+            }
             let record = table().record(slot);
             if record.kind != store::PACKAGE {
                 continue;
