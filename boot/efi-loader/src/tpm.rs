@@ -8,21 +8,11 @@
 //! derived value that is said is a hash of a public key. No TPM, a TPM that fails and a TPM that
 //! answers with errors each end in a line, and the boot goes on.
 
+use crate::tcg::Protocol;
 use alloc::format;
-use tpm_wire::probe::{self, Tpm};
+use tpm_wire::probe;
 use uefi::boot;
 use uefi::proto::tcg::v2::Tcg;
-
-/// `SubmitCommand` of the protocol as the way to the TPM.
-struct Protocol<'a>(&'a mut Tcg);
-
-impl Tpm for Protocol<'_> {
-    fn submit(&mut self, command: &[u8], answer: &mut [u8]) -> Result<(), u64> {
-        self.0
-            .submit_command(command, answer)
-            .map_err(|e| e.status().0 as u64)
-    }
-}
 
 /// The probe, to be called while the boot services run.
 pub fn probe() {

@@ -18,8 +18,12 @@ extern crate alloc;
 
 mod arena;
 mod cpu;
+#[cfg(feature = "vpn-identity")]
+mod identity;
 mod port;
 mod rng;
+#[cfg(any(feature = "tpm-probe", feature = "vpn-identity"))]
+mod tcg;
 #[cfg(feature = "tpm-probe")]
 mod tpm;
 
@@ -409,6 +413,20 @@ fn write_tree(blob: &[u8], at: Region) {
     dest[blob.len()..].fill(0);
 }
 
+/// What the tree gets of the identity seed of the VPN image, kept in statics so that the
+/// functions of every other image keep their shape: whether the seed's placeholder (32 zeros)
+/// goes into the tree, and the failure code (0 for none).
+#[cfg(feature = "vpn-identity")]
+static IDENTITY_PLACEHOLDER: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+#[cfg(feature = "vpn-identity")]
+static IDENTITY_FAILED: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// Where the identity seed lies in the blob of the last `make_tree` (0 for none): the offset
+/// the kernel's own parser found it at.
+#[cfg(feature = "vpn-identity")]
+static IDENTITY_AT: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
 /// The tree for `map`, checked as the kernel will read it.
 fn make_tree(
     platform: &Platform,
@@ -432,6 +450,17 @@ fn make_tree(
         initrd: loaded.image,
         boot_mpidr,
         seed,
+        #[cfg(feature = "vpn-identity")]
+        identity: if IDENTITY_PLACEHOLDER.load(core::sync::atomic::Ordering::Relaxed) {
+            &[0; firmware_tree::identity::IDENTITY_BYTES]
+        } else {
+            &[]
+        },
+        #[cfg(feature = "vpn-identity")]
+        identity_failed: match IDENTITY_FAILED.load(core::sync::atomic::Ordering::Relaxed) {
+            0 => None,
+            code => Some(code),
+        },
     })
     .unwrap_or_else(|e| refuse(&e));
     let at = Placement {
@@ -443,6 +472,14 @@ fn make_tree(
         boot_image: loaded.image,
     };
     let (summary, info) = check::check(&blob, &at).unwrap_or_else(|e| refuse(&e));
+    #[cfg(feature = "vpn-identity")]
+    IDENTITY_AT.store(
+        info.identity_copies
+            .as_slice()
+            .first()
+            .map_or(0, |r| r.base),
+        core::sync::atomic::Ordering::Relaxed,
+    );
     (blob, classified, summary, info.seed)
 }
 
@@ -635,7 +672,15 @@ fn main() -> Status {
     // The sources of random bytes, while the boot services are alive: the
     // seed goes to `/chosen/rng-seed` and the kernel clears it there. The
     // line names the sources and no byte.
-    let mut found = rng::collect(CONDUIT.load(core::sync::atomic::Ordering::Relaxed));
+    // The VPN image asks the TPM first: its random bytes are a source of the seed, and its
+    // identity goes to `/chosen/stafeto,identity-seed`.
+    #[cfg(feature = "vpn-identity")]
+    let mut id = identity::collect();
+    let mut found = rng::collect(
+        CONDUIT.load(core::sync::atomic::Ordering::Relaxed),
+        #[cfg(feature = "vpn-identity")]
+        id.random.take(),
+    );
     match &found.seed {
         Some(seed) => say(&format!(
             "efi-loader: boot seed {} bytes ({})\n",
@@ -646,12 +691,41 @@ fn main() -> Status {
             "efi-loader: no source of random bytes (efi-rng, smccc-trng, rndr): the kernel gets no boot seed\n",
         ),
     }
+    // No source of random bytes at all: no identity either, and the code says why. The VPN
+    // service then starts no tunnel and answers nothing (stafeto-design
+    // tasks/2026-12-22-vpn-keys-decision.md, section 4).
+    #[cfg(feature = "vpn-identity")]
+    if found.seed.is_none()
+        && let Some(withheld) = id.seed.as_mut()
+    {
+        // Erased where it lies: `take` would leave the bytes behind in `id`.
+        posix_random::erase(withheld);
+        id.seed = None;
+        id.failed = Some(identity::NO_ENTROPY);
+        say("efi-loader: identity: no source of random bytes at all: the identity is withheld\n");
+    }
+    #[cfg(feature = "vpn-identity")]
+    if let Some(seed) = &id.seed {
+        identity::announce(seed);
+    }
     // The heap never frees: the tree is built with a placeholder of zeros, and
     // the seed is written into the tree's room as the last step.
-    let mut seed = found.seed.take();
-    let placeholder: Vec<u8> = seed
+    // The seed stays in `found` and is erased there (a `take` would leave the bytes in `found`).
+    let placeholder: Vec<u8> = found
+        .seed
         .as_ref()
         .map_or_else(Vec::new, |s| firmware_tree::seed::for_tree(s).to_vec());
+
+    // The tree is built with 32 zeros for the identity seed (the heap never frees), and the
+    // real bytes are written into the room as the last step.
+    #[cfg(feature = "vpn-identity")]
+    {
+        IDENTITY_PLACEHOLDER.store(id.seed.is_some(), core::sync::atomic::Ordering::Relaxed);
+        IDENTITY_FAILED.store(
+            id.failed.unwrap_or(0),
+            core::sync::atomic::Ordering::Relaxed,
+        );
+    }
 
     // The trial tree from the map as it is now, with the boot services alive.
     let trial = snapshot(buf);
@@ -674,7 +748,7 @@ fn main() -> Status {
     let (mut blob, _, _, at) = make_tree(&platform, &final_map, &loaded, boot_mpidr, &placeholder);
     write_tree(&blob, loaded.tree);
     posix_random::erase(&mut blob);
-    if let Some(bytes) = seed.as_mut() {
+    if let Some(bytes) = found.seed.as_mut() {
         // No property to patch only under `break-no-seed`, which leaves it out.
         if let Some(at) = at {
             // SAFETY: the tree's room, allocated for it and ours.
@@ -689,6 +763,20 @@ fn main() -> Status {
                 "the seed does not fit the tree"
             );
         }
+        posix_random::erase(bytes);
+    }
+    // The identity seed goes into the tree's room the same way, and its stack copy is erased.
+    #[cfg(feature = "vpn-identity")]
+    if let Some(bytes) = id.seed.as_mut() {
+        let at = IDENTITY_AT.load(core::sync::atomic::Ordering::Relaxed);
+        // SAFETY: the tree's room, allocated for it and ours.
+        let room = unsafe {
+            core::slice::from_raw_parts_mut(loaded.tree.base as *mut u8, efimap::TREE_ROOM as usize)
+        };
+        ensure!(
+            at != 0 && firmware_tree::identity::patch(room, at as usize, bytes),
+            "the identity seed does not fit the tree"
+        );
         posix_random::erase(bytes);
     }
     // The part of the kernel's own check that the tree's size decides was

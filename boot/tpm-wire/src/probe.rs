@@ -16,6 +16,10 @@ use posix_random::erase;
 /// the tests. `Err` carries the firmware's status.
 pub trait Tpm {
     fn submit(&mut self, command: &[u8], answer: &mut [u8]) -> Result<(), u64>;
+
+    /// Waits `millis` milliseconds between two attempts (the loader stalls the firmware's
+    /// clock); the tests count the waits.
+    fn pause(&mut self, _millis: u32) {}
 }
 
 /// The lines go to a function of the caller (the loader's console).
@@ -267,9 +271,10 @@ fn random(tpm: &mut dyn Tpm, buf: &mut [u8; MAX_RESPONSE], say: Say<'_>) -> bool
     ok
 }
 
-/// One derivation: the primary key, the HMAC of the label, the flush, the key and its
-/// fingerprint. The primary key is flushed whatever the HMAC did.
-fn derive_once(
+/// One derivation up to the identity seed: the primary key, the HMAC of the label, the flush and
+/// the HKDF. The primary key is flushed whatever the HMAC did. The seed is secret: the caller
+/// erases it.
+fn derive_seed(
     tpm: &mut dyn Tpm,
     buf: &mut [u8; MAX_RESPONSE],
     say: Say<'_>,
@@ -307,11 +312,113 @@ fn derive_once(
             return Err(e);
         }
     };
-    let mut private = derive::private_key(&mac);
+    let seed = derive::private_key(&mac);
     erase(&mut mac);
+    Ok(seed)
+}
+
+/// One derivation: the identity seed and the fingerprint of its public key.
+fn derive_once(
+    tpm: &mut dyn Tpm,
+    buf: &mut [u8; MAX_RESPONSE],
+    say: Say<'_>,
+) -> Result<[u8; 32], Fail> {
+    let mut private = derive_seed(tpm, buf, say)?;
     let fingerprint = derive::fingerprint(&private);
     erase(&mut private);
     Ok(fingerprint)
+}
+
+/// Why `identity_seed` gave none: a command failed or answered garbage.
+pub const FAILED_COMMAND: u32 = 1;
+/// Why `identity_seed` gave none: the TPM does not implement a command (`TPM_RC_COMMAND_CODE`).
+pub const FAILED_LACKS: u32 = 2;
+/// How many times a derivation is tried before it is given up.
+pub const ATTEMPTS: usize = 3;
+/// The pause between two attempts, in milliseconds. A try that fails at once (a TPM that is still
+/// starting) gets a moment before the next; the pauses of one call add up to at most
+/// `(ATTEMPTS - 1) * PAUSE_MS`, and a loader that derives the identity and asks for random
+/// bytes waits at most twice that, `MAX_WAIT_MS`, in all.
+pub const PAUSE_MS: u32 = 100;
+/// The most the pauses of the identity and the random bytes add up to, in milliseconds.
+pub const MAX_WAIT_MS: u32 = 2 * (ATTEMPTS as u32 - 1) * PAUSE_MS;
+
+/// The identity failure code (`abi::IDENTITY_FAILED_PROTOCOL`): the protocol could not be
+/// looked up, opened or asked.
+pub const FAILED_PROTOCOL: u32 = 4;
+/// The identity failure code (`abi::IDENTITY_FAILED_NO_TPM`): the protocol is there and says
+/// that no TPM is present.
+pub const FAILED_NO_TPM: u32 = 5;
+/// `EFI_NOT_FOUND`: the status of a lookup of a protocol no handle has.
+pub const EFI_NOT_FOUND: u64 = (1 << 63) | 14;
+
+/// What a failed lookup of `EFI_TCG2_PROTOCOL` with firmware status `status` means: only
+/// NOT_FOUND is "no TPM on this machine" (`None`: the server keeps a key for one boot and says
+/// so); every other error is a failure with a code of its own. A key must never change without
+/// the owner asking.
+pub fn lookup_failure(status: u64) -> Option<u32> {
+    (status != EFI_NOT_FOUND).then_some(FAILED_PROTOCOL)
+}
+
+/// What the protocol's answer to `GetCapability` means for the identity: a TPM that is said not
+/// to be present is a failure (`FAILED_NO_TPM`); "no TPM" is the lookup alone.
+pub fn presence_failure(present: bool) -> Option<u32> {
+    (!present).then_some(FAILED_NO_TPM)
+}
+
+/// The identity seed for the loader: `derive_seed` up to `ATTEMPTS` times, each failure said. The
+/// seed is secret and the caller erases it; on failure the code is `FAILED_LACKS` when the last
+/// answer said the command is not implemented, `FAILED_COMMAND` otherwise.
+pub fn identity_seed(tpm: &mut dyn Tpm, say: Say<'_>) -> Result<[u8; 32], u32> {
+    let mut buf = [0u8; MAX_RESPONSE];
+    let mut code = FAILED_COMMAND;
+    for attempt in 1..=ATTEMPTS {
+        if attempt > 1 {
+            tpm.pause(PAUSE_MS);
+        }
+        match derive_seed(tpm, &mut buf, say) {
+            Ok(seed) => {
+                erase(&mut buf);
+                return Ok(seed);
+            }
+            Err(e) => {
+                code = if matches!(e, Fail::Rc(0x143)) {
+                    FAILED_LACKS
+                } else {
+                    FAILED_COMMAND
+                };
+                say(format_args!(
+                    "tpm: identity attempt {attempt} of {ATTEMPTS} failed: {e}\n"
+                ));
+            }
+        }
+    }
+    erase(&mut buf);
+    Err(code)
+}
+
+/// 32 bytes of `TPM2_GetRandom` for the loader's entropy seed, up to `ATTEMPTS` times. Secret:
+/// the caller erases them.
+pub fn random_bytes(tpm: &mut dyn Tpm, say: Say<'_>) -> Option<[u8; 32]> {
+    let mut buf = [0u8; MAX_RESPONSE];
+    let mut out = [0u8; 32];
+    for attempt in 1..=ATTEMPTS {
+        if attempt > 1 {
+            tpm.pause(PAUSE_MS);
+        }
+        match random32(tpm, &mut buf, &mut out) {
+            Ok(()) => {
+                erase(&mut buf);
+                return Some(out);
+            }
+            Err(e) => say(format_args!(
+                "tpm: GetRandom attempt {attempt} of {ATTEMPTS} failed: {e}\n"
+            )),
+        }
+    }
+    erase(&mut buf);
+    erase(&mut out);
+    None
 }
 
 struct Hex<'a>(&'a [u8]);
