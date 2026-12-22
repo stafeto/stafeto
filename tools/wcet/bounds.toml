@@ -231,319 +231,447 @@ why = "the receive half of reply_receive: the call polls for an interrupt after 
 function = "kernel::syscall::proc::process_create_second"
 why = "the second portion of process_create: the first entry calls it after the poll for an interrupt that follows its first section (syscall::proc::process_create), and go_on after the entry that starts over"
 
-# Bounds of loops. `at` is the offset of the loop's header block from the start of
-# its function, or `*` for every loop of the function. A bound is the most times the
-# header runs for one entry into the loop.
+# One row per loop in the analysed kernel. Equal bodies in the same
+# function use :2, :3, ... in address order. Each bound limits the number
+# of header visits per entry. The key format is in docs/wcet.md.
+[build]
+image = "stafeto-ktest-icount"
 
 [[loop]]
 function = "<kcore::handles::HandleTable<kernel::object::Object>>::grow::<kernel::object::Chunks>"
-at = "*"
+key = "b20a716b27ed53e582a14963357c5271"
 bound = 64
 why = "sets the CHUNK = 64 entries of a new chunk (kcore::handles::CHUNK)"
 
 [[loop]]
 function = "kernel::process::maps::cut"
-at = "*"
+key = "69e9c93b16c28c17f79b32abf322de69"
+bound = 128
+why = "the table of mappings has at most abi::MAX_MAPPINGS = 128 entries, and the cut shifts or splits within it"
+
+[[loop]]
+function = "kernel::process::maps::cut"
+key = "de10fa294a0b4a32b1aebc43078bc3c7"
+bound = 128
+why = "the table of mappings has at most abi::MAX_MAPPINGS = 128 entries, and the cut shifts or splits within it"
+
+[[loop]]
+function = "kernel::process::maps::cut"
+key = "2e0e53f1f75f7110bbfe2299be02f3bd"
 bound = 128
 why = "the table of mappings has at most abi::MAX_MAPPINGS = 128 entries, and the cut shifts or splits within it"
 
 [[loop]]
 function = "kernel::process::maps::lazy_fault"
-at = "*"
+key = "0d99a4fd2c4fcb39e7a9500002746b09"
 bound = 128
 why = "the scan of the table of mappings for the mapping that holds the page (`Maps::holding`, inlined): at most abi::MAX_MAPPINGS = 128 entries, 12 instructions an entry"
 
 [[loop]]
 function = "kernel::process::maps::in_mapping"
-at = "*"
+key = "dcd8181e457df0a2d4e89ad991e5623e"
 bound = 128
 why = "a walk of the table of mappings: at most abi::MAX_MAPPINGS = 128 entries"
 
 [[loop]]
 function = "kernel::process::maps::reserve_mapping"
-at = "*"
+key = "9d5f93ffa980e1752e732714bd71c094"
 bound = 128
 why = "a walk of the table of mappings: at most abi::MAX_MAPPINGS = 128 entries"
 
 [[loop]]
 function = "kernel::syscall::mem::change_map"
-at = "*"
+key = "a103c6ed06d26390958248a340b74a97"
 bound = 128
 why = "a walk of the table of mappings: at most abi::MAX_MAPPINGS = 128 entries"
 
 [[loop]]
 function = "kernel::syscall::mem::portions"
-at = "0x54"
+key = "bf590f898db9d0799123cba527cc2125"
 bound = 1
 why = "the portion loop of a long call: it polls for a pending interrupt between two portions (run_portions, spec 7.7), so the longest path without a poll is one portion, which is what B bounds, and one take of OBJ"
 
 [[loop]]
 function = "kernel::syscall::mem::make"
-at = "*"
+key = "a1d09bd8fcfc08c1f8f96f3ab5a606e8"
 bound = 1
 why = "the portion loop of a long call: it polls for a pending interrupt between two portions (run_portions, spec 7.7), so the longest path without a poll is one portion, which is what B bounds"
 
 [[loop]]
 function = "kernel::syscall::go_on"
-at = "0x234"
-bound = 1
-why = "a wait for another CPU's copy of a message to end (numbers.copying), outside OBJ: the other CPU's time, which B does not hold"
-
-[[loop]]
-function = "kernel::syscall::go_on"
-at = "0x27c"
+key = "43c767808158503f36c4181938f61e72"
 bound = 8
 why = "one SGI for each CPU that has a command to take: at most kcore::bootinfo::MAX_CPUS = 8"
 
 [[loop]]
 function = "kernel::syscall::info::object_info"
-at = "*"
+key = "980d24f153927ab71a43652002d8716b"
+bound = 64
+why = "object_info reads records of fixed size: the loops copy at most 12 words of a result or walk the 64 levels; the queues keep their counts, so no loop walks a queue (docs/non-preemptible-paths.md)"
+
+[[loop]]
+function = "kernel::syscall::info::object_info"
+key = "e212416923bffb99be0d97c3a3006bc6"
+bound = 64
+why = "object_info reads records of fixed size: the loops copy at most 12 words of a result or walk the 64 levels; the queues keep their counts, so no loop walks a queue (docs/non-preemptible-paths.md)"
+
+[[loop]]
+function = "kernel::syscall::info::object_info"
+key = "888a8c65ed449652634fa061a4248f77"
+bound = 64
+why = "object_info reads records of fixed size: the loops copy at most 12 words of a result or walk the 64 levels; the queues keep their counts, so no loop walks a queue (docs/non-preemptible-paths.md)"
+
+[[loop]]
+function = "kernel::syscall::info::object_info"
+key = "284ede1c560b2d2b99e306cee664eb9c"
+bound = 64
+why = "object_info reads records of fixed size: the loops copy at most 12 words of a result or walk the 64 levels; the queues keep their counts, so no loop walks a queue (docs/non-preemptible-paths.md)"
+
+[[loop]]
+function = "kernel::syscall::info::object_info"
+key = "83ea7e30668ced4cf998de983d2b9ada"
+bound = 64
+why = "object_info reads records of fixed size: the loops copy at most 12 words of a result or walk the 64 levels; the queues keep their counts, so no loop walks a queue (docs/non-preemptible-paths.md)"
+
+[[loop]]
+function = "kernel::syscall::info::object_info"
+key = "c54b61d65f975ba14d64e97626386229"
+bound = 64
+why = "object_info reads records of fixed size: the loops copy at most 12 words of a result or walk the 64 levels; the queues keep their counts, so no loop walks a queue (docs/non-preemptible-paths.md)"
+
+[[loop]]
+function = "kernel::syscall::info::object_info"
+key = "35e27d1ea3c5e8e2cc74ae03691287ed"
+bound = 64
+why = "object_info reads records of fixed size: the loops copy at most 12 words of a result or walk the 64 levels; the queues keep their counts, so no loop walks a queue (docs/non-preemptible-paths.md)"
+
+[[loop]]
+function = "kernel::syscall::info::object_info"
+key = "a840eceee777ea96949453928983c649"
+bound = 64
+why = "object_info reads records of fixed size: the loops copy at most 12 words of a result or walk the 64 levels; the queues keep their counts, so no loop walks a queue (docs/non-preemptible-paths.md)"
+
+[[loop]]
+function = "kernel::syscall::info::object_info"
+key = "245cfd800a2a8d28565c4fda8ab913ab"
+bound = 64
+why = "object_info reads records of fixed size: the loops copy at most 12 words of a result or walk the 64 levels; the queues keep their counts, so no loop walks a queue (docs/non-preemptible-paths.md)"
+
+[[loop]]
+function = "kernel::syscall::info::object_info"
+key = "3e0405aa84ea31fed5ef2f3e6f5cc46e"
+bound = 64
+why = "object_info reads records of fixed size: the loops copy at most 12 words of a result or walk the 64 levels; the queues keep their counts, so no loop walks a queue (docs/non-preemptible-paths.md)"
+
+[[loop]]
+function = "kernel::syscall::info::object_info"
+key = "39445a0bb2c8b414ebe90dc5e0d4ed4b"
+bound = 64
+why = "object_info reads records of fixed size: the loops copy at most 12 words of a result or walk the 64 levels; the queues keep their counts, so no loop walks a queue (docs/non-preemptible-paths.md)"
+
+[[loop]]
+function = "kernel::syscall::info::object_info"
+key = "3e779c18447f671975fdde9d0eb2e63b"
 bound = 64
 why = "object_info reads records of fixed size: the loops copy at most 12 words of a result or walk the 64 levels; the queues keep their counts, so no loop walks a queue (docs/non-preemptible-paths.md)"
 
 [[loop]]
 function = "<kcore::frames::FrameAllocator<kernel::mm::phys::LinearMem>>::alloc"
-at = "*"
+key = "c31fe4567a0a6813bba23eaf2d619f68"
+bound = 11
+why = "walks the free lists by order, 0 to kcore::frames::MAX_ORDER = 10"
+
+[[loop]]
+function = "<kcore::frames::FrameAllocator<kernel::mm::phys::LinearMem>>::alloc"
+key = "86740b9a49f85bcc21b9302d41231aa9"
 bound = 11
 why = "walks the free lists by order, 0 to kcore::frames::MAX_ORDER = 10"
 
 [[loop]]
 function = "<kcore::frames::FrameAllocator<kernel::mm::phys::LinearMem>>::free_block"
-at = "*"
+key = "27ec22b294dc631fdfeccce6887d4f4a"
 bound = 11
 why = "merges with the buddy up to order kcore::frames::MAX_ORDER = 10"
 
 [[loop]]
 function = "<kcore::timer::Heap<kernel::timer::Entry>>::remove"
-at = "*"
+key = "5e846224506e8c164f481c6b04afd010"
+bound = 32
+why = "a climb or a descent in a binary heap whose positions are 32 bits: at most 32 levels"
+
+[[loop]]
+function = "<kcore::timer::Heap<kernel::timer::Entry>>::remove"
+key = "537ed6096422d6a8b9a406abd0f55ad3"
+bound = 32
+why = "a climb or a descent in a binary heap whose positions are 32 bits: at most 32 levels"
+
+[[loop]]
+function = "<kcore::timer::Heap<kernel::timer::Entry>>::remove"
+key = "a01332d067e1bdcd3509ff9ffce69cd7"
 bound = 32
 why = "a climb or a descent in a binary heap whose positions are 32 bits: at most 32 levels"
 
 [[loop]]
 function = "<kcore::timer::Levels<kernel::timer::Entry>>::insert"
-at = "*"
+key = "a2f23614e840a2ccf33cbb4b4b4f409c"
+bound = 32
+why = "a climb or a descent in a binary heap whose positions are 32 bits: at most 32 levels"
+
+[[loop]]
+function = "<kcore::timer::Levels<kernel::timer::Entry>>::insert"
+key = "330071f7f74e38a0157c415fc5687e7a"
 bound = 32
 why = "a climb or a descent in a binary heap whose positions are 32 bits: at most 32 levels"
 
 [[loop]]
 function = "<kcore::timer::Levels<kernel::timer::Entry>>::left"
-at = "*"
+key = "f0bcb99e8f23eac7fb5d04962065d461"
 bound = 63
 why = "walks the levels 1-63 that have timers"
 
 [[loop]]
-function = "<kernel::mm::aspace::SpaceRelease>::step"
-at = "*"
-bound = 512
-why = "one step reads at most 512 entries of a table (SpaceRelease::step)"
-
-[[loop]]
-function = "<kernel::mm::aspace::SpaceRelease>::drop_asid"
-at = "*"
-bound = 8
-why = "visits each CPU once: at most MAX_CPUS = 8"
-
-[[loop]]
 function = "<kernel::mm::aspace::AddressSpace>::destroy"
-at = "*"
+key = "1d88eb166a505f24ec0c5a6bb2223cc7"
 bound = 4
 why = "for a space that was never given to a process or has no mappings: its root table and the few tables of the first mapping, one table a step"
 
 [[loop]]
-function = "<kernel::cmd::Ring>::push"
-at = "*"
-bound = 1
-why = "waits for another CPU to take entries when the queue of RING = 1024 is full: that CPU's time, which a stop of the kernel ends after two seconds"
+function = "kernel::process::stop"
+key = "32f90a84bf1f5eed88b9c88da294b51d"
+bound = 8
+why = "one SGI for each CPU that has something to take: at most kcore::bootinfo::MAX_CPUS = 8"
 
 [[loop]]
 function = "kernel::process::stop"
-at = "*"
+key = "579bd7eb25108a9ca0a042d2a7637007"
 bound = 8
 why = "one SGI for each CPU that has something to take: at most kcore::bootinfo::MAX_CPUS = 8"
 
 [[loop]]
 function = "kernel::syscall::process_control_waited"
-at = "*"
+key = "769bb8c799924e924ba86df33a6bdc02"
 bound = 8
 why = "one SGI for each CPU that has something to take: at most kcore::bootinfo::MAX_CPUS = 8"
 
 [[loop]]
-function = "kernel::qsbr::retire"
-at = "*"
+function = "kernel::syscall::process_control_waited"
+key = "579bd7eb25108a9ca0a042d2a7637007"
 bound = 8
 why = "one SGI for each CPU that has something to take: at most kcore::bootinfo::MAX_CPUS = 8"
 
 [[loop]]
 function = "kernel::sched::request_upcall"
-at = "*"
+key = "f7fa4cf1b8a5bcb7c8e099d0f75c7b3e"
+bound = 4
+why = "a message carries up to four handles: the loops go over them (and over the slots that hold them), or retry the release of one"
+
+[[loop]]
+function = "kernel::sched::request_upcall"
+key = "a1c35b88d56bc13a37214664677efed7"
 bound = 4
 why = "a message carries up to four handles: the loops go over them (and over the slots that hold them), or retry the release of one"
 
 [[loop]]
 function = "kernel::sched::interrupt"
-at = "*"
+key = "21376d536907c3bfe7c017c885d0b501"
+bound = 4
+why = "a message carries up to four handles: the loops go over them (and over the slots that hold them), or retry the release of one"
+
+[[loop]]
+function = "kernel::sched::interrupt"
+key = "822aaf5d1e1a13c738d8cf8efa89f40b"
 bound = 4
 why = "a message carries up to four handles: the loops go over them (and over the slots that hold them), or retry the release of one"
 
 [[loop]]
 function = "kernel::thread::drop_transit"
-at = "*"
+key = "6b9f053645a0ece2c834b2b73507ef3f"
+bound = 4
+why = "a message carries up to four handles: the loops go over them (and over the slots that hold them), or retry the release of one"
+
+[[loop]]
+function = "kernel::thread::drop_transit"
+key = "fbac6dca4f1646093a736e08697dfb95"
 bound = 4
 why = "a message carries up to four handles: the loops go over them (and over the slots that hold them), or retry the release of one"
 
 [[loop]]
 function = "kernel::channel::message::drop_handles"
-at = "*"
+key = "5e9f4b1ff2b609b190d8fadb1da9cbad"
+bound = 4
+why = "a message carries up to four handles: the loops go over them (and over the slots that hold them), or retry the release of one"
+
+[[loop]]
+function = "kernel::channel::message::drop_handles"
+key = "c105560933a6f5c0e8cd52ce1df2c3dc"
 bound = 4
 why = "a message carries up to four handles: the loops go over them (and over the slots that hold them), or retry the release of one"
 
 [[loop]]
 function = "kernel::channel::message::receive"
-at = "*"
+key = "ca9451994d95111789e3c7e6bb8d8e06"
 bound = 4
 why = "a message carries up to four handles: the loops go over them (and over the slots that hold them), or retry the release of one"
 
 [[loop]]
-function = "kernel::syscall::messages::reply"
-at = "*"
+function = "kernel::channel::message::receive"
+key = "2e719ee8a400cbb8ecee97ef2dd71b7f"
 bound = 4
 why = "a message carries up to four handles: the loops go over them (and over the slots that hold them), or retry the release of one"
 
 [[loop]]
 function = "kernel::syscall::messages::reply_receive"
-at = "*"
+key = "5556e80b894f62ca39710cd577df6799"
 bound = 4
 why = "the reply half of the call is the reply's: a message carries up to four handles, and the loops go over them (and over the slots that hold them)"
 
 [[loop]]
-function = "kernel::syscall::messages::receive_second"
-at = "*"
+function = "kernel::channel::message::deliver"
+key = "2ca9e73d1cf3886539022b8c07b8013f"
 bound = 4
-why = "the receive half of the call is the receive's: a message carries up to four handles"
+why = "a message carries up to four handles: the loops go over them (and over the slots that hold them), or retry the release of one"
 
 [[loop]]
 function = "kernel::channel::message::deliver"
-at = "*"
+key = "bdeb419f677a8d496d177288f5f3a9a2"
 bound = 4
 why = "a message carries up to four handles: the loops go over them (and over the slots that hold them), or retry the release of one"
 
 [[loop]]
 function = "kernel::thread::drop_buffer"
-at = "0x98"
+key = "e0c4e4d18fc306a48c1af5918a6beec0"
 bound = 4
 why = "a message carries up to four handles"
 
 [[loop]]
 function = "kernel::thread::drop_buffer"
-at = "0x9c"
+key = "15a04b752c3046682fe4a088e01d881b"
 bound = 4
 why = "a message carries up to four handles"
 
 [[loop]]
 function = "kernel::thread::drop_buffer"
-at = "0x11c"
+key = "7e0580beae342fbe0311b98fb659b48a"
 bound = 1
 why = "a wait for another CPU's copy of a message to end (numbers.copying), outside OBJ: the other CPU's time"
 
 [[loop]]
-function = "kernel::channel::message::requeue"
-at = "*"
-bound = 8
-why = "moves a slot behind at most LIFT_DEPTH = 8 servers (spec 6.6)"
-
-[[loop]]
 function = "kernel::channel::message::lift_servers"
-at = "*"
+key = "001a869929b48b1f6e36cecd71c0d0ca"
 bound = 8
 why = "moves a slot behind at most LIFT_DEPTH = 8 servers (spec 6.6): called from requeue, and from send when a request queues behind a server whose budget is gone (lift_holder)"
 
 [[loop]]
 function = "kernel::channel::message::reply_on"
-at = "*"
+key = "ad2f324c9655c940a28f8fb7fa7eeaee"
+bound = 4
+why = "a message carries up to four handles: the loops go over them (and over the slots that hold them), or retry the release of one"
+
+[[loop]]
+function = "kernel::channel::message::reply_on"
+key = "2e719ee8a400cbb8ecee97ef2dd71b7f"
+bound = 4
+why = "a message carries up to four handles: the loops go over them (and over the slots that hold them), or retry the release of one"
+
+[[loop]]
+function = "kernel::channel::message::reply_on"
+key = "e58f3305780e7c2affb735da5ae9c38a"
+bound = 4
+why = "a message carries up to four handles: the loops go over them (and over the slots that hold them), or retry the release of one"
+
+[[loop]]
+function = "kernel::channel::message::reply_on"
+key = "7a0e955a42fec5e3ef4693c8340886fe"
 bound = 4
 why = "a message carries up to four handles: the loops go over them (and over the slots that hold them), or retry the release of one"
 
 [[loop]]
 function = "kernel::syscall::upcall::thread_upcall_return"
-at = "*"
+key = "8851a3907aaf8b7873e3d4ca43be5fc5"
+bound = 32
+why = "restores the 31 general registers or the 32 vector registers of a context"
+
+[[loop]]
+function = "kernel::syscall::upcall::thread_upcall_return"
+key = "920c85b78f33a6d154908ce3629ea811"
 bound = 32
 why = "restores the 31 general registers or the 32 vector registers of a context"
 
 [[loop]]
 function = "kernel::syscall::time::timer_set"
-at = "*"
+key = "25118dced61946d30e2d7552b4a6ec62"
 bound = 64
 why = "walks the levels 0-63 of the timers"
 
 [[loop]]
-function = "kernel::syscall::devices::device_window_create"
-at = "*"
-bound = 16
-why = "checks the window against the regions the kernel keeps for itself: RAM regions and the GIC, at most 16"
+function = "karch::gic::mask"
+key = "bb595950086a072f686068d3eabce228"
+bound = 1
+why = "polls the register that says the write is done: the write is done at the first look; the count of 10^6 looks is the guard of a failure, which stops the kernel"
 
 [[loop]]
 function = "karch::gic::mask"
-at = "*"
+key = "22f7b1c4b21032a08aa8e6cc482ded7a"
 bound = 1
 why = "polls the register that says the write is done: the write is done at the first look; the count of 10^6 looks is the guard of a failure, which stops the kernel"
 
 [[loop]]
 function = "kernel::console::write_bytes"
-at = "0x88"
+key = "131f853a30af64979fd8ec4da3d8b664"
 bound = 64
 why = "debug_write takes at most 64 bytes (eight words of x2-x9); a longer text of the kernel's own goes through this loop in pieces of a line"
 
 [[loop]]
 function = "kernel::console::write_bytes"
-at = "0xa4"
+key = "ee2cc4f084674779f6fe62ead02e63e0"
 bound = 1
 why = "waits for room in the transmit FIFO of the UART, a device's time (QEMU's never fills)"
 
 [[loop]]
 function = "kernel::console::write_bytes"
-at = "0xd0"
+key = "ee2cc4f084674779f6fe62ead02e63e0:2"
 bound = 1
 why = "waits for room in the transmit FIFO of the UART, a device's time (QEMU's never fills)"
 
 [[loop]]
 function = "memcpy"
-at = "0x28"
+key = "94433c06d45665fd0ceb3651ba3dfe9e"
 bound = 7
 why = "head of an unaligned copy: up to 7 bytes"
 
 [[loop]]
 function = "memcpy"
-at = "0x5c"
+key = "94d06aec5fa2293af80ccf8e1b495e95"
 bound = 512
 why = "words of an unaligned source: a copy is at most one frame, 4096 bytes"
 
 [[loop]]
 function = "memcpy"
-at = "0xd8"
+key = "37401ce792b891d816c897363667dd73"
 bound = 512
 why = "words of an aligned copy: a copy is at most one frame, 4096 bytes"
 
 [[loop]]
 function = "memcpy"
-at = "0xfc"
+key = "c455b561f7c827cc6692e157565bad4a"
 bound = 15
 why = "the tail, or a copy below 16 bytes: at most 15 bytes"
 
 [[loop]]
 function = "kernel::cmd::flush"
-at = "0x90"
+key = "979d175cd08c2a1b73d805f926b69921"
 bound = 96
 why = "the commands a section posts: at most OUTBOX = 96"
 
 [[loop]]
 function = "kernel::cmd::flush"
-at = "0xf8"
+key = "dec2ea83a7edc373c7471ef279b223d2"
 bound = 8
 why = "one ring (idle::ring: a bell, and an SGI when the CPU does not poll) for each CPU with a command: at most MAX_CPUS = 8"
 
 [[loop]]
 function = "kernel::cmd::flush"
-at = "0x100"
+key = "19a364e6ec026fdae80fd9efd8e51a64"
 bound = 8
 why = "one ring (idle::ring: a bell, and an SGI when the CPU does not poll) for each CPU with a command: at most MAX_CPUS = 8"
 
@@ -574,19 +702,19 @@ why = "no object the kernel moves or fills is larger than a frame"
 
 [[loop]]
 function = "<kernel::mm::aspace::Charged as kcore::paging::TableMemory>::alloc_table"
-at = "0xcc"
+key = "1a4556362690a72ecef203cd4654d9a0"
 bound = 256
 why = "zeroes a 4096-byte frame 16 bytes at a time (stp of two zero registers)"
 
 [[loop]]
 function = "<kernel::mm::aspace::Charged as kcore::paging::TableMemory>::alloc_table"
-at = "0xf0"
+key = "d8b7c69d530a6564a15955a314cc6ae9"
 bound = 64
 why = "zeroes a 4096-byte frame by blocks of `dc zva`, 64 bytes on the CPUs of the targets, fewer blocks when the block is larger"
 
 [[loop]]
 function = "<kernel::mm::aspace::Charged as kcore::paging::TableMemory>::alloc_table"
-at = "0x13c"
+key = "41f5e36d32b8131bb5d08b696b4d996d"
 bound = 256
 why = "the tail of a zeroing by blocks: at most 4096 bytes in steps of 16"
 
@@ -673,99 +801,15 @@ complete = "yes"
 
 [[loop]]
 function = "kernel::timer::expire"
-at = "0x4c"
+key = "611ac076d34276c564908929e81be02b"
 bound = 63
 why = "the levels 1-63 of the timers: at most 63 (spec 10)"
 
 [[loop]]
 function = "kernel::timer::expire"
-at = "0xb0"
+key = "14f92032a16b1ddc22e4132961facb05"
 bound = 63
 why = "one item of the cleanup queue for each level that expired: at most 63 (spec 10)"
-
-[[loop]]
-function = "kernel::smp::handle"
-at = "0xac"
-bound = 1
-why = "a wait for another CPU (a command or an acknowledgement it owes), which its own hold bounds: not work of this CPU"
-
-[[loop]]
-function = "kernel::smp::handle"
-at = "0x3a0"
-bound = 1
-why = "a wait for another CPU (a command or an acknowledgement it owes), which its own hold bounds: not work of this CPU"
-
-[[loop]]
-function = "kernel::smp::handle"
-at = "0x9c4"
-bound = 1
-why = "a wait for another CPU (a command or an acknowledgement it owes), which its own hold bounds: not work of this CPU"
-
-[[loop]]
-function = "kernel::smp::handle"
-at = "0xaa8"
-bound = 1
-why = "a wait for another CPU (a command or an acknowledgement it owes), which its own hold bounds: not work of this CPU"
-
-[[loop]]
-function = "kernel::smp::handle"
-at = "0xc04"
-bound = 1
-why = "a wait for another CPU (a command or an acknowledgement it owes), which its own hold bounds: not work of this CPU"
-
-[[loop]]
-function = "kernel::smp::handle"
-at = "0xaa0"
-bound = 8
-why = "one ring (idle::ring: a bell, and an SGI when the CPU does not poll) for each CPU with a command: at most MAX_CPUS = 8"
-
-[[loop]]
-function = "kernel::syscall::mem::portions"
-at = "0x48"
-bound = 1
-why = "the portion loop of a long call: it polls for a pending interrupt between two portions (run_portions, spec 7.7), so the longest path without a poll is one portion, which is what B bounds"
-
-[[loop]]
-function = "kernel::cleanup::lift"
-at = "0x3c"
-bound = 8
-why = "looks again at the queue of the CPU that owns the item, which another CPU may have changed meanwhile: at most one change for each of the 8 CPUs"
-
-[[loop]]
-function = "kernel::process::control::control"
-at = "0x94"
-bound = 8
-why = "looks again at the queue of the CPU that owns the item, which another CPU may have changed meanwhile: at most one change for each of the 8 CPUs"
-
-[[loop]]
-function = "kernel::process::teardown::begin"
-at = "0xac"
-bound = 8
-why = "looks again at the queue of the CPU that owns the item, which another CPU may have changed meanwhile: at most one change for each of the 8 CPUs"
-
-[[loop]]
-function = "kernel::smp::handle"
-at = "0xa4"
-bound = 8
-why = "the other CPUs, whose queues of commands this CPU takes: at most MAX_CPUS = 8"
-
-[[loop]]
-function = "kernel::smp::handle"
-at = "0x110"
-bound = 1024
-why = "the commands in one queue: at most RING = 1024 entries (kernel::cmd), and a thread stands in the queues once at most"
-
-[[loop]]
-function = "kernel::smp::handle"
-at = "0x9bc"
-bound = 8
-why = "the CPUs: at most MAX_CPUS = 8"
-
-[[loop]]
-function = "kernel::smp::handle"
-at = "0xbfc"
-bound = 8
-why = "one ring (idle::ring: a bell, and an SGI when the CPU does not poll) for each CPU with a command: at most MAX_CPUS = 8"
 
 [[free]]
 prefix = "kernel::smp::lock_rounds"
@@ -773,241 +817,271 @@ why = "the rounds of the lock probe, which the probe builds (smp-probe) run on r
 
 [[loop]]
 function = "kernel::memory::fill"
-at = "0x108"
+key = "df7497f0cc3f193def5331bd29dd6eff"
 bound = 384
 why = "`dc civac` on the lines of the frames of one portion of a contiguous object: CREATE_PORTION = 6 frames of 64 lines (clean_invalidate_frames)"
 
 [[loop]]
 function = "kernel::memory::fill"
-at = "0x1b0"
+key = "2e8dd3d158b33e6cf1c2c765a091e79e"
 bound = 6
 why = "the frames of one portion of a contiguous object: CREATE_PORTION = 6"
 
 [[loop]]
 function = "kernel::memory::fill"
-at = "0x158"
+key = "ff279a1655a23b3cfe150754596d1451"
 bound = 8
 why = "zeroes a frame by blocks of `dc zva`, eight a pass: 4096 bytes in blocks of at least 64 bytes make at most 8 passes"
 
 [[loop]]
 function = "kernel::memory::fill"
-at = "0x20c"
+key = "15f29586baf8b3481e43b2bd78567663"
 bound = 256
 why = "zeroes a frame 16 bytes at a time (stp of two zero registers): 4096 / 16"
 
 [[loop]]
 function = "kernel::memory::fill"
-at = "0x224"
+key = "0f9f12113c2db98bcae054dd5e3d8f90"
 bound = 64
 why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 bytes"
 
 [[loop]]
 function = "kernel::memory::fill"
-at = "0x378"
+key = "3cb6453d2ef06e54c09957e381210c96"
 bound = 8
 why = "the frames one portion of an object of pages takes: FRAMES_PER_SECTION = 6 pages and the 2 nodes of their list (memory::Taken)"
 
 [[loop]]
 function = "kernel::memory::fill"
-at = "0x328"
+key = "691ff5ae23925ae71a40a7fff251f283"
 bound = 8
 why = "zeroes a frame by blocks of `dc zva`, eight a pass: 4096 bytes in blocks of at least 64 bytes make at most 8 passes"
 
 [[loop]]
 function = "kernel::memory::fill"
-at = "0x3d0"
+key = "029ccb3af054ccfb97b05cea17eb0168"
 bound = 256
 why = "zeroes a frame 16 bytes at a time (stp of two zero registers): 4096 / 16"
 
 [[loop]]
 function = "kernel::memory::fill"
-at = "0x3e8"
+key = "6c29f435e88f780610ee53390b7dd973"
 bound = 64
 why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 bytes"
 
 [[loop]]
 function = "kernel::memory::fill"
-at = "0x4b8"
+key = "a94250e83cf1846bc9780122e4b2d480"
 bound = 8
 why = "the pages and nodes one portion adds to a list: CREATE_PORTION = 6 pages and the 2 nodes (kcore::pagelist::PageList::fill)"
 
 [[loop]]
 function = "kernel::mm::phys::alloc_zeroed"
-at = "0xe4"
+key = "740f91ca14e0c571889934556c075bbc"
 bound = 256
 why = "zeroes a 4096-byte frame 16 bytes at a time (stp of two zero registers)"
 
 [[loop]]
 function = "kernel::mm::phys::alloc_zeroed"
-at = "0x114"
+key = "2a81ec9c940b317f8acde884f6eebd4f"
 bound = 8
 why = "zeroes a frame by blocks of `dc zva`, eight a pass: 4096 bytes in blocks of at least 64 bytes make at most 8 passes"
 
 [[loop]]
 function = "kernel::mm::phys::alloc_zeroed"
-at = "0x160"
+key = "b67669fe9d9e3cf0962532c917892062"
 bound = 64
 why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 bytes"
 
 [[loop]]
 function = "kernel::memory::frames"
-at = "0xec"
+key = "8927d2f427eccc1786e14267fb180dcb"
 bound = 16
 why = "the frames of one portion of a change of a mapping, read from the leaves of a list: PORTION = 16 and the 16 pages of DMA_PAGES (kcore::pagelist::PageList::frames)"
 
 [[loop]]
 function = "kernel::memory::frames"
-at = "0x160"
+key = "b84167066be70882299a9f07fab0e96a"
 bound = 16
 why = "the frames of one portion of a change of a mapping: PORTION = 16 and the 16 pages of DMA_PAGES (an object over the boot image or a device window)"
 
 [[loop]]
 function = "kernel::memory::frames"
-at = "0x1cc"
+key = "d8ae1158aafbee1c1bc7a06695808007"
 bound = 16
 why = "the frames of one portion of a change of a mapping: PORTION = 16 and the 16 pages of DMA_PAGES (a contiguous object)"
 
 [[loop]]
 function = "karch::cache::sync_icache_frames"
-at = "0x50"
+key = "a147443a8dd584e8f7820ca038fafab5"
 bound = 8
 why = "the frames of one executable portion: EXEC_PORTION = 8"
 
 [[loop]]
 function = "karch::cache::sync_icache_frames"
-at = "0x74"
+key = "297b8c048c7f4482bd7be769b7028327"
 bound = 64
 why = "the 64 cache lines of one page"
 
 [[loop]]
 function = "karch::cache::sync_icache_frames"
-at = "0xb0"
+key = "1d1265a238a161b3bfa338c3908d75eb"
 bound = 8
 why = "the frames of one executable portion: EXEC_PORTION = 8"
 
 [[loop]]
 function = "karch::cache::sync_icache_frames"
-at = "0xd4"
+key = "c48c880c00fe1436ee49f2a4f82cae73"
 bound = 64
 why = "the 64 cache lines of one page"
 
 [[loop]]
-function = "kernel::syscall::mem::portions"
-at = "0x330"
-bound = 1
-why = "the halt after a call that never returns (wfe, b): a stop of the kernel, no path of the analysis"
-
-[[loop]]
 function = "kernel::timer::post_fired"
-at = "0x48"
+key = "5ede84e33009d52b6613cedbfe8774e7"
 bound = 8
-why = "the timers of one portion of a level's firing: kcore::timer::FIRE_PORTION = 8; this offset (0x48) is the loop of the production kernel"
-
-[[loop]]
-function = "kernel::timer::post_fired"
-at = "0x50"
-bound = 8
-why = "the same loop in the build of the kernel tests (feature ktest), where the firing of a budget counts itself: eight bytes further, so this offset (0x50) belongs to that build and 0x48 to the production kernel"
+why = "the timers of one portion of a level's firing: kcore::timer::FIRE_PORTION = 8"
 
 [[loop]]
 function = "kernel::timer::fire_at"
-at = "0x64"
+key = "c74c3c8c08b64a2643a787aa1405e5dd"
 bound = 9
 why = "the timers a portion of a level's firing takes out of the heap: kcore::timer::FIRE_PORTION = 8, and the look that ends the loop (Firing::next)"
 
 [[loop]]
 function = "kernel::timer::fire_at"
-at = "0x118"
+key = "6ab608331799b454b7dd7f64457bcdab"
 bound = 63
 why = "the walk over the levels that renews the nearest deadline once a level settles: at most 63 (spec 10), as in `Levels::left`"
 
 [[loop]]
-function = "kernel::timer::fire_at"
-at = "0x284"
-bound = 63
-why = "the levels 1-63 of the timers: at most 63 (spec 10)"
-
-[[loop]]
 function = "<kernel::mm::aspace::SpaceRelease>::collect"
-at = "0x94"
+key = "8aaafc8ef33311bbfd81d8e61d479070"
 bound = 512
 why = "one step reads at most 512 entries of a table (SpaceRelease::collect)"
 
 [[loop]]
 function = "<kcore::asid::AsidAllocator>::release"
-at = "0x3c"
+key = "7f17e2726f5ee4a73ecdbb91fb9f6670"
 bound = 8
 why = "the ASIDs the CPUs reserved: one for each CPU, at most MAX_CPUS = 8"
 
 [[loop]]
 function = "kernel::qsbr::reclaim"
-at = "*"
+key = "dc9feab1c3fe2848886230b6efb9b222"
+bound = 8
+why = "the loops of a turn of the way out that frees retired objects: the epochs of the CPUs, at most MAX_CPUS = 8 (qsbr::GRACE), and the objects of one turn, RECLAIM_BATCH = 8"
+
+[[loop]]
+function = "kernel::qsbr::reclaim"
+key = "d71ed2681c92562a68934596f36feee5"
+bound = 8
+why = "the loops of a turn of the way out that frees retired objects: the epochs of the CPUs, at most MAX_CPUS = 8 (qsbr::GRACE), and the objects of one turn, RECLAIM_BATCH = 8"
+
+[[loop]]
+function = "kernel::qsbr::reclaim"
+key = "d71ed2681c92562a68934596f36feee5:2"
+bound = 8
+why = "the loops of a turn of the way out that frees retired objects: the epochs of the CPUs, at most MAX_CPUS = 8 (qsbr::GRACE), and the objects of one turn, RECLAIM_BATCH = 8"
+
+[[loop]]
+function = "kernel::qsbr::reclaim"
+key = "d71ed2681c92562a68934596f36feee5:3"
+bound = 8
+why = "the loops of a turn of the way out that frees retired objects: the epochs of the CPUs, at most MAX_CPUS = 8 (qsbr::GRACE), and the objects of one turn, RECLAIM_BATCH = 8"
+
+[[loop]]
+function = "kernel::qsbr::reclaim"
+key = "d71ed2681c92562a68934596f36feee5:4"
+bound = 8
+why = "the loops of a turn of the way out that frees retired objects: the epochs of the CPUs, at most MAX_CPUS = 8 (qsbr::GRACE), and the objects of one turn, RECLAIM_BATCH = 8"
+
+[[loop]]
+function = "kernel::qsbr::reclaim"
+key = "d71ed2681c92562a68934596f36feee5:5"
+bound = 8
+why = "the loops of a turn of the way out that frees retired objects: the epochs of the CPUs, at most MAX_CPUS = 8 (qsbr::GRACE), and the objects of one turn, RECLAIM_BATCH = 8"
+
+[[loop]]
+function = "kernel::qsbr::reclaim"
+key = "d71ed2681c92562a68934596f36feee5:6"
+bound = 8
+why = "the loops of a turn of the way out that frees retired objects: the epochs of the CPUs, at most MAX_CPUS = 8 (qsbr::GRACE), and the objects of one turn, RECLAIM_BATCH = 8"
+
+[[loop]]
+function = "kernel::qsbr::reclaim"
+key = "7c61d4d8be7c174e3660b7870cb4158d"
+bound = 8
+why = "the loops of a turn of the way out that frees retired objects: the epochs of the CPUs, at most MAX_CPUS = 8 (qsbr::GRACE), and the objects of one turn, RECLAIM_BATCH = 8"
+
+[[loop]]
+function = "kernel::qsbr::reclaim"
+key = "b9944bdf1795fd4c0b08ee09bbaefada"
 bound = 8
 why = "the loops of a turn of the way out that frees retired objects: the epochs of the CPUs, at most MAX_CPUS = 8 (qsbr::GRACE), and the objects of one turn, RECLAIM_BATCH = 8"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1b48"
+key = "1c8f9e7452c55e3c10df74927562ee11"
 bound = 8
 why = "the epochs of the CPUs a retired object waits for: at most MAX_CPUS = 8 (qsbr::GRACE)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1b70"
+key = "35387f37732419e9feeab98f0193d0c4"
 bound = 8
 why = "one ring (idle::ring: a bell, and an SGI when the CPU does not poll) for each CPU that has something to take: at most MAX_CPUS = 8"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x21e8"
+key = "d7549d860ea3d4b5d1cabc144e4f0575"
 bound = 8
 why = "one ring (idle::ring: a bell, and an SGI when the CPU does not poll) for each CPU that has something to take: at most MAX_CPUS = 8"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1c28"
+key = "8f2d43ea22fb7c52516dd1aee57dc1d4"
 bound = 7
 why = "the frames of one portion that go back to the allocator: FRAMES_PER_SECTION = 6 (memory::clean, the stage Shell)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1c8c"
+key = "7cb200c433d78cbea7eab799bf138c1f"
 bound = 8
 why = "the units of one portion of the stage Buffers: BUFFERS_PORTION = 8 (a thread is two units at least)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1d2c"
+key = "a0e146cd0be367b394a61680fc2bbeff"
 bound = 8
 why = "looks again at the queue of the CPU that owns the item, which another CPU may have changed meanwhile: at most one change for each of the 8 CPUs (cleanup::lift, process::begin)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1d98"
+key = "c317c9cea4debac1e5bd95c78c3c18df"
 bound = 128
 why = "the entries of the table of mappings that the stage Mappings looks at in a portion: abi::MAX_MAPPINGS = 128"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1e08"
+key = "00b6584f4714833e9dfc684520640fa4"
 bound = 33
 why = "the clients of one portion of the stage Replies: REPLIES_PORTION = 32 and the look that ends the loop"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x229c"
+key = "58490951ba23724f54f99cf054a3e2ea"
 bound = 13
 why = "the units of one portion of the stage Threads: THREADS_PORTION = 12 and the look that ends the loop"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x2370"
+key = "bb293279d92d32d0def152abf8d68ebc"
 bound = 33
 why = "the threads of one portion of the continuation of a suspended process: UNPARK_PORTION = 32 and the look that ends the loop"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x2020"
+key = "b4f02b508c7d48097429022c6f41f947"
 bound = 128
 why = "the slots of one page of a pool that the stage Shell looks at before the page goes back: a page of 4096 bytes holds at most 128 slots of 32 bytes (kcore::slab)"
 
@@ -1019,55 +1093,55 @@ why = "the function a retired object was given at qsbr::retire: the binding of a
 
 [[loop]]
 function = "kernel::msi::clean"
-at = "0x30"
+key = "ce095dbe8dd9a5d0d27e8a95894a79a8"
 bound = 65
 why = "the places of DEVICES, the table of MSI devices by DeviceID: msi::MAX_DEVICES = 64 and the look that ends the loop"
 
 [[loop]]
 function = "kernel::arch::its::wait_once"
-at = "0x48"
+key = "efb18a0056a6a838f69aaa50c97d4f61"
 bound = 33
 why = "one segment of a wait for the ITS: POLLS = 32 reads of GITS_CREADR and the look that ends the loop; the loop also ends at a pending interrupt (decision K3, section 5; irq_bind waits one segment and no more, a portion of cleanup looks once)"
 
 [[loop]]
 function = "kernel::irq::clean"
-at = "0xf4"
+key = "d5cfd52925845baa018cc641ef1243ef"
 bound = 8
 why = "one ring (idle::ring: a bell, and an SGI when the CPU does not poll) for each CPU that has something to take: at most MAX_CPUS = 8"
 
 [[loop]]
 function = "kernel::irq::clean"
-at = "0x114"
+key = "f9126a4d0b2d371d65c985d1363dbe97"
 bound = 8
 why = "the second header of the loop over the CPUs that has something to take (the one at 0xf4): the same counter below MAX_CPUS = 8, entered a second way after a CPU that holds nothing"
 
 [[loop]]
 function = "karch::cache::clean_to_memory"
-at = "0x2c"
+key = "b94b718d630540072032cde2443725f5"
 bound = 65
 why = "cleans at most 1 KiB (an ITT, kcore::its::ITT_MAX_BYTES; a command of the ITS is 32 bytes and a byte of the property table one) in lines of at least 16 bytes, and the look that ends the loop"
 
 [[loop]]
 function = "kernel::syscall::devices::msi_create"
-at = "0x4dc"
+key = "754581d71d85a3b90fbadabf83b05876"
 bound = 65
 why = "looks for the DeviceID among the places of DEVICES (msi::create): msi::MAX_DEVICES = 64 and the look that ends the loop"
 
 [[loop]]
 function = "kernel::syscall::devices::msi_create"
-at = "0x504"
+key = "25fc7ae6327eb3baf407e9cceaeb69cc"
 bound = 65
 why = "looks for a free place of DEVICES (msi::create): msi::MAX_DEVICES = 64 and the look that ends the loop"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1b90"
+key = "99bc7e1508dfa16d0ca088552263ea0c"
 bound = 8
 why = "the second header of the loop over the CPUs that has something to take (the one at 0x1980): the same counter below MAX_CPUS = 8, entered a second way after a CPU that holds nothing"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x2208"
+key = "c47cfbbf233517c1004909042a1005f8"
 bound = 8
 why = "the second header of the loop over the CPUs that has something to take (the one at 0x1f94): the same counter below MAX_CPUS = 8, entered a second way after a CPU that holds nothing"
 
@@ -1081,253 +1155,525 @@ why = "the second header of the loop over the CPUs that has something to take (t
 
 [[loop]]
 function = "<kcore::budget::Server>::unblock"
-at = "0x120"
+key = "759b16d4ec81b6f39d7ac4b7f1c734d5"
 bound = 4
 why = "the replenishments of a budget that arrive while its thread runs merge into the first one: at most three, and the look that ends the loop (Server::unblock, MAX_REPLENISHMENTS = 4)"
 
 [[loop]]
 function = "<kcore::budget::Server>::check"
-at = "0x6c"
+key = "a738d88ae5e744d8d82fa71886e70d13"
 bound = 9
 why = "the chunks the usage of a budget used up go back at the tail: at most twice the queue, 2 * MAX_REPLENISHMENTS = 8, and the look that ends the loop (Server::check)"
 
 [[loop]]
 function = "<kcore::budget::Server>::check"
-at = "0xc0"
+key = "cc3648411bba07949204e24063503c3b"
 bound = 5
 why = "the insertion of a replenishment in time order: at most MAX_REPLENISHMENTS = 4 places and the look that ends the loop (Server::add)"
 
 [[loop]]
 function = "<kcore::budget::Server>::split"
-at = "0xac"
+key = "90ecf4dfc83dc159eba2bcf9f6d93c8a"
 bound = 5
 why = "the insertion of a replenishment in time order: at most MAX_REPLENISHMENTS = 4 places and the look that ends the loop (Server::add)"
 
 [[loop]]
 function = "<kcore::budget::Server>::split"
-at = "0x174"
+key = "fdbe8022552215190bacd6520ae66690"
 bound = 5
 why = "the insertion of a replenishment in time order: at most MAX_REPLENISHMENTS = 4 places and the look that ends the loop (Server::add)"
 
 [[loop]]
 function = "kernel::msi::clean"
-at = "0x68"
+key = "ec8a20ab646e8f5cffc71f032c667dbb"
 bound = 17
 why = "the pins of a device that goes, a reference to a memory object each, given back in its last portion (msi::release_pins): abi::DMA_PINS_MAX = 16 and the look that ends the loop; each release is constant (kernel decision llq, 2026-12-18)"
 
 [[loop]]
 function = "kernel::syscall::devices::dma_unpin"
-at = "0x164"
+key = "c698450f28b7cbc44780f510f640594a"
 bound = 17
 why = "dma_unpin with DMA_UNPIN_ALL gives back the pins of the device, at most abi::DMA_PINS_MAX = 16, each one release of a reference, and the look that ends the loop (msi::release_pins)"
 
 [[loop]]
 function = "kernel::memory::frames"
-at = "0x48"
+key = "93ac488b6c9dca2aa19a0025b262640d"
 bound = 16
 why = "the frames of one run of a lazy object, one look each: PORTION = 16 and the 16 pages of DMA_PAGES (memory::frames)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x4b0"
+key = "66f5eb751db97585172c53839d9e0014"
 bound = 9
 why = "the passes of `LazyList::release_collect` in the portion of a lazy object (kcore/src/lazylist.rs, the loop over the words of the list), outer part: with the loop at 0x4d0 (at most SCAN_STEP = 64 words) 9 x 64 covers its 66 passes"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x4d8"
+key = "a31268a095aa1cf25f2fb1495322a65e"
 bound = 64
 why = "the words one pass of `LazyList::release_collect` reads (kcore/src/lazylist.rs): SCAN_STEP = 64"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x77c"
+key = "73e2b819d4e7deded29544332ca8a1fb"
 bound = 9
 why = "the units of one portion of the stage Close of a channel (cleanup.rs): CLOSE_PORTION = 8 units and the look that ends the loop"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x974"
+key = "c71b5245a04e92761e2c62367525dba2"
 bound = 4
 why = "the handles a message carries: abi::MESSAGE_HANDLES = 4 (the release of a message, cleanup.rs)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x984"
+key = "c35caabaafd9315af4f90468452687d3"
 bound = 4
 why = "the handles a message carries: abi::MESSAGE_HANDLES = 4 (the walk over the empty places of the array)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0xbec"
+key = "689695ffeee7450edd2e5459094a1b41"
 bound = 64
 why = "a loop of the release of a list of pages or of a page log in the stage Shell (FRAMES_PER_SECTION = 6 and the look that ends the loop, kcore::pagelist): the largest bound of the loops that may be here, 64, bounds it"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0xf04"
+key = "4f480e285a7c3418ceeef711e56de283"
 bound = 64
 why = "a loop over the entries of one chunk of the handle table that a step of the stage Handles looks at: CHUNK = 64"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0xf78"
+key = "6ca3f01e09d7a13462f23883828ecf9f"
 bound = 64
 why = "a loop of the release of a list of pages (PageList or LazyList::release_collect, 6 frames and the look that ends the loop, or 64 words of a lazy list): the largest, 64, bounds it"
 
 [[loop]]
 function = "kernel::memory::place"
-at = "0xb0"
+key = "25878650162cce60cbd1d81a64e6993c"
 bound = 3
 why = "the frames a lazy page takes: the page and the root and a leaf of its list (memory::place)"
 
 [[loop]]
 function = "kernel::memory::place"
-at = "0x154"
+key = "1a4556362690a72ecef203cd4654d9a0"
 bound = 64
 why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 bytes"
 
 [[loop]]
 function = "kernel::memory::place"
-at = "0x174"
+key = "d8b7c69d530a6564a15955a314cc6ae9"
 bound = 256
 why = "zeroes a frame 16 bytes at a time (stp of two zero registers): 4096 / 16"
 
 [[loop]]
 function = "kernel::memory::place"
-at = "0x1c0"
+key = "41f5e36d32b8131bb5d08b696b4d996d"
 bound = 64
 why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 bytes"
 
 [[loop]]
 function = "kernel::memory::present_bits"
-at = "0x98"
+key = "7496c69f99fcfaeb4233da6550757489"
 bound = 64
 why = "the pages of one run of MEMORY_PRESENT: abi::PRESENT_PAGES_MAX = 64, one look at each"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0x25c"
+key = "87f3247e992d35d0a6becc198314d1ea"
 bound = 16
 why = "the pages of one portion of a mem_map of a lazy object, those that have frames map and, when the quota falls short, those mapped so far go (process::maps, the loop of `step_change`): PORTION = 16"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0x420"
+key = "a69fd316ad9111c2dcba96308962ecad"
 bound = 4
 why = "the levels of the walk of `PageTable::protect_page` and `unmap_page` for one page (kcore::paging, paging.rs:421): 3 levels and the look that ends the loop"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0x4f4"
+key = "4f22f83076daa0d89f5028496864fd00"
 bound = 16
 why = "the pages of one portion whose TLB entries go (kcore::asid, asid.rs:53, tlb::forget_range): PORTION = 16"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0x700"
+key = "4f22f83076daa0d89f5028496864fd00:2"
 bound = 16
 why = "the pages of one portion whose TLB entries go (kcore::asid, asid.rs:53, tlb::forget_range): PORTION = 16"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0x758"
+key = "8afd2cbfb61d628602704522989ac1c3"
 bound = 16
 why = "the pages of one portion of `AddressSpace::protect_present` (aspace.rs:419, a lazy object): PORTION = 16"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0x8b4"
+key = "b53e8e5d1864595659e4110c3cfc0977"
 bound = 16
 why = "the pages of one portion of `AddressSpace::map_pages` (aspace.rs:375): PORTION = 16; it holds the zeroing of the tables a page takes, whose loops are the three entries below"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0x968"
+key = "2778cfad97e1ad3303d6794b33a22d9f"
 bound = 16
 why = "the pages and the levels of `PageTable::map_user` (paging.rs:252 index): at most PORTION = 16 pages, a table for each level that lacks one; the larger of the two bounds"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0xa1c"
+key = "1a4556362690a72ecef203cd4654d9a0"
 bound = 64
 why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 bytes (phys::zero)"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0xa44"
+key = "d8b7c69d530a6564a15955a314cc6ae9"
 bound = 256
 why = "zeroes a 4096-byte table 16 bytes at a time (stp of two zero registers, phys.rs:290)"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0xa90"
+key = "41f5e36d32b8131bb5d08b696b4d996d"
 bound = 64
 why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 bytes (phys.rs:316)"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0xb68"
+key = "9293ec23a761d0589cb67cbd5ffbe667"
 bound = 16
 why = "the pages of one portion of `AddressSpace::protect_pages` (aspace.rs:436): PORTION = 16"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0xbe4"
+key = "4f22f83076daa0d89f5028496864fd00:3"
 bound = 16
 why = "the pages of one portion whose TLB entries go (kcore::asid, asid.rs:53, tlb::forget_range): PORTION = 16"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
-at = "0xcb8"
+key = "6babf0fc2c4fe9c62c31a44c2dd68ff4"
 bound = 8
 why = "the frames of one executable portion that the test hook (testpoint::code_mapped) looks up: EXEC_PORTION = 8; the kernel that ships has no such loop"
 
 [[loop]]
 function = "<kernel::mm::aspace::AddressSpace>::unmap_present"
-at = "0x44"
+key = "6f21aad230bdeb5cc9c43cb6d3f0c3b9"
 bound = 16
 why = "the pages of `AddressSpace::unmap_present` (aspace.rs): one portion of a change of a mapping or the pages a failed portion of a mem_map of a lazy object mapped, PORTION = 16 at most, each with the walk of its tables inlined"
 
 [[loop]]
 function = "<kernel::mm::aspace::AddressSpace>::unmap_present"
-at = "0x110"
+key = "a4bd8908f880e5af6fca2e96e13d9322"
 bound = 16
 why = "the TLB entries of those pages (kcore::asid, tlb::forget_range): PORTION = 16"
 
 [[loop]]
 function = "kernel::syscall::mem::commit_portions"
-at = "0x68"
+key = "542989d43a47f23097ddb2012d903469"
 bound = 1
 why = "the portion loop of a long call (run_portions, cpu.rs:134): it polls for a pending interrupt between two portions (spec 7.7), so the longest path without a poll is one portion; the loops below are inside it"
 
 [[loop]]
 function = "kernel::syscall::mem::commit_portions"
-at = "0xcc"
+key = "d42cba583c9dd69aa37e8968423d771f"
 bound = 128
 why = "`process::map_placed` (inlined, maps.rs): the walk of the table of mappings for those that show the page, at most abi::MAX_MAPPINGS = 128 entries (the traces ran its header 128 times a portion)"
 
 [[loop]]
 function = "kernel::syscall::mem::commit_portions"
-at = "0x164"
+key = "808cbe7a9f284cfda848924023ebd725"
 bound = 4
 why = "`process::map_placed` (inlined, maps.rs): the mappings found for the page, at most PLACED_MAPPINGS = 4; a portion maps one of them"
 
 [[loop]]
 function = "kernel::syscall::mem::commit_portions"
-at = "0x680"
+key = "561f9060c8374362920e153245905584"
 bound = 4
 why = "`process::map_placed` (inlined, maps.rs): the mappings found for the page, at most PLACED_MAPPINGS = 4; a portion maps one of them"
 
 [[loop]]
 function = "kernel::syscall::mem::commit_portions"
-at = "0x16c"
+key = "1e30d80f1cd4a9f9d895efe00c6d852d"
 bound = 4
 why = "`process::map_placed` (inlined, maps.rs): the search of the array of found mappings, at most PLACED_MAPPINGS = 4"
 
 [[loop]]
 function = "kernel::syscall::mem::commit_portions"
-at = "0x688"
+key = "1e30d80f1cd4a9f9d895efe00c6d852d:2"
 bound = 4
 why = "`process::map_placed` (inlined, maps.rs): the search of the array of found mappings, at most PLACED_MAPPINGS = 4"
 
+[[loop]]
+function = "kernel::cleanup::lift"
+key = "74094bf68b0e7ea01d61605b2f657a7f"
+bound = 8
+why = "cleanup.rs:260 checks the queue owner again after locking it; at most one change per CPU (MAX_CPUS = 8)"
+
+[[loop]]
+function = "kernel::cleanup::remove"
+key = "c82fbc4431b2634695c59c1a6de3517c"
+bound = 8
+why = "cleanup.rs:206 repeats the same owner check as lift under OBJ, at most one change per CPU (MAX_CPUS = 8)"
+
+[[loop]]
+function = "kernel::smp::handle"
+key = "b3421f907795204a7484160faaec8476"
+bound = 8
+why = "ping_all visits the other CPUs: the range has at most MAX_CPUS = 8 entries"
+
+[[loop]]
+function = "kernel::smp::handle"
+key = "1d9ef35f3b64de03805382d89643a5ff"
+bound = 8
+why = "ping_all filters out the current CPU from the range: the range has at most MAX_CPUS = 8 entries"
+
+[[loop]]
+function = "kernel::smp::handle"
+key = "8190e725e0e3ef8f273e4466a7af5804"
+bound = 8
+why = "SGI_PING visits the other CPUs: the range has at most MAX_CPUS = 8 entries"
+
+[[loop]]
+function = "kernel::smp::handle"
+key = "94d5ca817341cf835fea39b161b0ef6d"
+bound = 8
+why = "SGI_PING filters out the current CPU from the range: the range has at most MAX_CPUS = 8 entries"
+
+[[loop]]
+function = "kernel::smp::handle"
+key = "0012ee81b4c3f7f7365226f7241457d1"
+bound = 8
+why = "SGI_PONG visits the other CPUs: the range has at most MAX_CPUS = 8 entries"
+
+[[loop]]
+function = "kernel::smp::handle"
+key = "9754b72d6e421248e3b5cdadbac75f94"
+bound = 8
+why = "SGI_PONG filters out the current CPU from the range: the range has at most MAX_CPUS = 8 entries"
+
+# Open loops, OBJ first. The path is one witness; these rows grant no bound.
+[[open]]
+function = "kernel::cmd::serve_all"
+key = "973c6955919bbce49d6c04393c9b9239"
+source = "kernel/src/cmd.rs:402"
+path = "commands from other CPUs (SGI)"
+obj = "yes"
+
+[[open]]
+function = "kernel::timer::create"
+key = "93eaa7f928401af739bb9d5f9a9a30f6"
+source = "kernel/src/timer.rs:243"
+path = "TimerCreate (24)"
+obj = "yes"
+
+[[open]]
+function = "kernel::budget::create"
+key = "37678eb5a60a6f558d38e97fa24977c3"
+source = "kernel/src/budget.rs:102"
+path = "BudgetCreate (38)"
+obj = "yes"
+
+[[open]]
+function = "kernel::console::write_bytes"
+key = "79273b95ff48e79fa4793c00a52b42dd"
+source = "kernel/src/console.rs:112"
+path = "DebugWrite (28)"
+obj = "yes"
+
+[[open]]
+function = "kernel::console::write_bytes"
+key = "c854f1dbef998073407d7bdf7ed18e49"
+source = "kernel/src/console.rs:120"
+path = "DebugWrite (28)"
+obj = "yes"
+
+[[open]]
+function = "kernel::console::write_bytes"
+key = "16d30934f1d1bd1a7d6b09f0416ec565"
+source = "kernel/src/console.rs:311"
+path = "DebugWrite (28)"
+obj = "yes"
+
+[[open]]
+function = "kernel::console::write_bytes"
+key = "48644366414f2f50cba339a3e5e6ae49"
+source = "kernel/src/console.rs:313"
+path = "DebugWrite (28)"
+obj = "yes"
+
+[[open]]
+function = "kernel::console::write_bytes"
+key = "48644366414f2f50cba339a3e5e6ae49:2"
+source = "kernel/src/console.rs:315"
+path = "DebugWrite (28)"
+obj = "yes"
+
+[[open]]
+function = "kernel::mm::phys::alloc_zeroed"
+key = "2c6519801b5cf3d31d5ca087d5ef8244"
+source = "kernel/src/mm/phys.rs:248"
+path = "ThreadCreate (15)"
+obj = "yes"
+
+[[open]]
+function = "kernel::channel::message::send"
+key = "ad2f324c9655c940a28f8fb7fa7eeaee"
+source = "kernel/src/channel/message.rs:326"
+path = "Send (4)"
+obj = "yes"
+
+[[open]]
+function = "kernel::channel::message::send"
+key = "2e719ee8a400cbb8ecee97ef2dd71b7f"
+source = "kernel/src/channel/message.rs:326"
+path = "Send (4)"
+obj = "yes"
+
+[[open]]
+function = "kernel::channel::message::send"
+key = "ad2f324c9655c940a28f8fb7fa7eeaee:2"
+source = "kernel/src/channel/message.rs:332"
+path = "Send (4)"
+obj = "yes"
+
+[[open]]
+function = "kernel::channel::message::send"
+key = "2e719ee8a400cbb8ecee97ef2dd71b7f:2"
+source = "kernel/src/channel/message.rs:332"
+path = "Send (4)"
+obj = "yes"
+
+[[open]]
+function = "kernel::process::table::take_handles"
+key = "631b3777f27c943f4345d4837718707a"
+source = "kernel/src/process/table.rs:133"
+path = "Send (4)"
+obj = "yes"
+
+[[open]]
+function = "kernel::syscall::devices::irq_bind"
+key = "64d5acd3bcebff8202bffa8baac0811c"
+source = "kernel/src/syscall/devices.rs:92"
+path = "IrqBind (21)"
+obj = "yes"
+
+[[open]]
+function = "kernel::syscall::messages::send"
+key = "7d413554636eadc80a5f13c366d6937f"
+source = "kernel/src/syscall/messages.rs:285"
+path = "Send (4)"
+obj = "yes"
+
+[[open]]
+function = "<kcore::time::Clock>::ns_to_ticks"
+key = "0ccd0364ceb2a12129374523c5835f4b"
+source = "kcore/src/time.rs:40"
+path = "BudgetCreate (38)"
+obj = "yes"
+
+[[open]]
+function = "kcore::window::check"
+key = "b02a500fda94a499d50f2e24954b34fc"
+source = "kcore/src/window.rs:60"
+path = "DeviceWindowCreate (20)"
+obj = "yes"
+
+[[open]]
+function = "kernel::cmd::serve_batch"
+key = "002315a8ef5693d43b1cd5a9d6cc591a"
+source = "kernel/src/cmd.rs:390"
+path = "commands from other CPUs (SGI)"
+obj = "no"
+
+[[open]]
+function = "kernel::cmd::serve_batch"
+key = "fad7a6dfa48ed94c2aac0c1cb299ca58"
+source = "kernel/src/cmd.rs:384"
+path = "commands from other CPUs (SGI)"
+obj = "no"
+
+[[open]]
+function = "kernel::cmd::serve_batch"
+key = "47f59d153e6dfada5ded1dc163204bd3"
+source = "kernel/src/cmd.rs:384"
+path = "commands from other CPUs (SGI)"
+obj = "no"
+
+[[open]]
+function = "kernel::cmd::serve_batch"
+key = "71d1df92ec9a8a04cb4bad390c695f1a"
+source = "kernel/src/cmd.rs:384"
+path = "commands from other CPUs (SGI)"
+obj = "no"
+
+[[open]]
+function = "kernel::cmd::serve_batch"
+key = "628d821bc635fcfa32bd0493c612da5e"
+source = "kernel/src/cmd.rs:384"
+path = "commands from other CPUs (SGI)"
+obj = "no"
+
+[[open]]
+function = "kernel::cmd::serve_batch"
+key = "3013ab13600d6202842cc3d1b2de5769"
+source = "kernel/src/cmd.rs:384"
+path = "commands from other CPUs (SGI)"
+obj = "no"
+
+[[open]]
+function = "kernel::cmd::serve_batch"
+key = "bcf6c22fe24b946a22f99f3781db885f"
+source = "kernel/src/cmd.rs:384"
+path = "commands from other CPUs (SGI)"
+obj = "no"
+
+[[open]]
+function = "kernel::cmd::serve_batch"
+key = "4d985bb4bbcd36eae894348bda2326c7"
+source = "kernel/src/cmd.rs:384"
+path = "commands from other CPUs (SGI)"
+obj = "no"
+
+[[open]]
+function = "kernel::cmd::serve_batch"
+key = "12e5967ad8154dbf4ebefd2c50dc7a44"
+source = "kernel/src/cmd.rs:384"
+path = "commands from other CPUs (SGI)"
+obj = "no"
+
+[[open]]
+function = "kernel::cmd::drain"
+key = "cd1fe575915d3e98ffa4e370ddb26937"
+source = "kernel/src/cmd.rs:333"
+path = "commands from other CPUs (SGI)"
+obj = "no"
+
+[[open]]
+function = "kernel::cmd::drain"
+key = "588f444223ea96e2b1ed7306ef9d5d06"
+source = "kernel/src/cmd.rs:347"
+path = "commands from other CPUs (SGI)"
+obj = "no"
+
+[[open]]
+function = "kernel::cmd::drain"
+key = "5cd8c83b8d5e6ce35c4feb943b3795da"
+source = "kernel/src/cmd.rs:347"
+path = "commands from other CPUs (SGI)"
+obj = "no"
+
+[[open]]
+function = "kernel::syscall::go_on"
+key = "1b1e8ff0a9a6ff657bfcb74df0e8ba59"
+source = "kernel/src/qsbr.rs:215"
+path = "ProcessControl (36)"
+obj = "no"
+
+[[open]]
+function = "kernel::syscall::go_on"
+key = "6333f0c977b7c77fb518374d899005ca"
+source = "kernel/src/qsbr.rs:222"
+path = "ProcessControl (36)"
+obj = "no"
