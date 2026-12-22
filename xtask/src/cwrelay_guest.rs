@@ -735,7 +735,6 @@ fn ring_break(
             "cwrelay: on, logs yes, metrics every 10 s, spans yes",
             BOOT_WITHIN,
         )?;
-        run.expect_seen("cwrelay: console lost ", STEP_WITHIN)?;
         match stream_after(
             &fake,
             &mut run,

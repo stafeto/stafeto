@@ -108,8 +108,21 @@ static enum outcome wait_for_config(int spans, unsigned *bad)
     for (;;) {
         time_t now = time(NULL);
 #ifndef RELAY_BREAK_POLL_LATE
-        if (console)
+        if (console) {
+#ifdef RELAY_TEST
+            static uint64_t early_ms;
+            uint64_t at = unix_ms(), c[4];
+            relay_console_poll(at, console_line, NULL);
+            relay_console_counts(c);
+            if (c[0])
+                relay_say("cwrelay: the reader lost lines before the user data came");
+            if (early_ms && at - early_ms > 4000)
+                relay_say("cwrelay: a gap of the early reader");
+            early_ms = at;
+#else
             relay_console_poll(unix_ms(), console_line, NULL);
+#endif
+        }
 #endif
         enum outcome o = load_config(&relay, now, spans, bad);
         if (o != RETRY || now - began > BOOT_WAIT_S)
@@ -206,8 +219,23 @@ int main(int argc, char **argv)
             channel = 0;
             say("cwrelay: the channel of traced is closed");
         }
-        if (console && relay.config.logs[0])
+        if (console && relay.config.logs[0]) {
+#ifdef RELAY_TEST
+            /* The test build says when the reader lost lines and how long it had not read. */
+            static uint64_t last_lost, last_ms;
+            uint64_t at = unix_ms(), c[4];
+            relay_console_poll(at, console_line, NULL);
+            relay_console_counts(c);
+            if (c[0] != last_lost) {
+                say("cwrelay: reader lost %llu more, %llu ms since the poll before",
+                    (unsigned long long)(c[0] - last_lost), (unsigned long long)(at - last_ms));
+                last_lost = c[0];
+            }
+            last_ms = at;
+#else
             relay_console_poll(unix_ms(), console_line, NULL);
+#endif
+        }
         uint64_t counts[4];
         relay_console_counts(counts);
         uint64_t queued = queue.count + queue.pending;
