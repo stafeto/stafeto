@@ -1635,16 +1635,30 @@ impl Server {
                 Ok(())
             }
             Method::Unlink | Method::Rmdir => {
-                let n = canonical(r.bytes(r.left())?, &mut path)?;
+                let raw = r.bytes(r.left())?;
+                let n = canonical(raw, &mut path)?;
                 visible(&path[..n], native)?;
-                self.do_remove(fs, &caller, method == Method::Rmdir, &path[..n])
+                self.do_remove(
+                    fs,
+                    &caller,
+                    method == Method::Rmdir,
+                    &path[..n],
+                    raw.ends_with(b"/"),
+                )
             }
             Method::Rename => {
                 let (from, to) = p::read_rename(r)?;
                 let mut other = [0u8; MAX_PATH];
                 let n = canonical(from, &mut path)?;
                 let m = canonical(to, &mut other)?;
-                self.do_rename(fs, &caller, native, &path[..n], &other[..m])
+                self.do_rename(
+                    fs,
+                    &caller,
+                    native,
+                    &path[..n],
+                    &other[..m],
+                    from.ends_with(b"/") || to.ends_with(b"/"),
+                )
             }
             Method::Readdir => {
                 let di = self.find(si, r.u32()?)?;

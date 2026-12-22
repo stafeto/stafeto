@@ -567,8 +567,18 @@ fn faccessat_ram_once(dirfd: c_int, path: &[u8], mode: c_int, flags: c_int) -> R
 
 /// rename: `renameat2` without flags.
 pub fn renameat(old_dirfd: c_int, old: &[u8], new_dirfd: c_int, new: &[u8]) -> Result<(), c_int> {
+    if old.is_empty() || new.is_empty() {
+        return Err(ENOENT);
+    }
     // Both names on the volume, or neither (EXDEV across the mount).
     if let Some((from, to)) = crate::data::pair(old_dirfd, old, new_dirfd, new)? {
+        // Routing simplifies dot components. Rename needs the original leaf.
+        for path in [old, new] {
+            let leaf = path.rsplit(|&b| b == b'/').find(|part| !part.is_empty());
+            if matches!(leaf, Some(b"." | b"..")) {
+                return Err(EINVAL);
+            }
+        }
         return crate::data::rename(&from, &to);
     }
     // Both names of the layered root, or neither: a name of the root and one of another service

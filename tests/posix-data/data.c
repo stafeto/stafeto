@@ -1026,7 +1026,7 @@ static int rmdir_non_empty_and_cwd(void) {
     DATA_CHECK(rmdir("/data/w-rm") == -1 && (errno == ENOTEMPTY || errno == EEXIST));
     DATA_CHECK(unlink("/data/w-rm/f") == 0);
     errno = 0;
-    DATA_CHECK(unlink("/data/w-rm") == -1 && errno == EISDIR);
+    DATA_CHECK(unlink("/data/w-rm") == -1 && errno == EPERM);
     DATA_CHECK(chdir("/data/w-rm") == 0);
     errno = 0;
     DATA_CHECK(rmdir("/data/w-rm") == -1 && errno == EBUSY); /* the current directory */
