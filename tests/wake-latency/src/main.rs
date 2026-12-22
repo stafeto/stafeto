@@ -136,7 +136,7 @@ const BIG: usize = 512;
 /// The paced load (feature `paced`, for the comparison with Linux at an equal load): each hog
 /// and each churn thread does one round at each absolute deadline of its own, this many rounds a
 /// second on each CPU, as `tools/pi5-latency/lat-load.c` does with its two rates.
-const HOG_HZ: u64 = 200;
+const HOG_HZ: u64 = 50;
 const CHURN_HZ: u64 = 20;
 const PACED: bool = cfg!(feature = "paced");
 /// The CPU the measuring thread is pinned to (feature `compare`, which makes a thread of its own
@@ -334,9 +334,19 @@ extern "C" fn churn(arg: u64) -> ! {
             if let Some(p) = pace.as_ref() {
                 p.wait();
             }
-            if churn_round().is_err() {
-                CHURN_FAILED.fetch_add(1, Ordering::Relaxed);
-                break;
+            if let Err(e) = churn_round() {
+                if CHURN_FAILED.fetch_add(1, Ordering::Relaxed) == 0 {
+                    println!("wake churn round failed: {e:?} (slot {slot})");
+                }
+                match pace.as_mut() {
+                    // The paced load goes on with the next deadline: a thread that stopped at its
+                    // first failure would make the rate of the phase lower than the target.
+                    Some(p) => {
+                        p.next(&CHURN_MISSED);
+                        continue;
+                    }
+                    None => break,
+                }
             }
             CHURN[slot].fetch_add(1, Ordering::Relaxed);
             match pace.as_mut() {

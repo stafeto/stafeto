@@ -116,7 +116,9 @@ pub const TABLE: &[Record] = BASE_TABLE;
 pub const WAKE: Record = Record {
     name: "pc-capture",
     program: "pc-capture",
-    quota: 4096 * crate::PAGE,
+    // The churn thread of each of the 4 CPUs holds a child of 512 pages and an object of 1024: the
+    // 4096 pages of the EC2 record (2 CPUs) leave the fourth one without memory (NoMemory).
+    quota: 8192 * crate::PAGE,
     handle_limit: 64,
     cpus: super::ALL_CPUS,
     log: false,

@@ -116,6 +116,50 @@ pub fn periods_programs() -> &'static [ImageProgram] {
 /// program), the rates of `tools/pi5-latency` on the Linux side.
 pub const PACED_IMAGE: &str = "boot-pi5-paced.img";
 
+/// The experiment of issue #1152 without the look at `/run/reboot` in the power service
+/// (`cargo xtask pi5 --compare --no-poll`): the comparison image, with the program `wdog` built
+/// with its feature `no-poll`.
+pub const NO_POLL_IMAGE: &str = "boot-pi5-nopoll.img";
+
+/// The same with the register written at every tenth notification (`--rare-feed`).
+pub const RARE_FEED_IMAGE: &str = "boot-pi5-rarefeed.img";
+
+/// The programs of the no-poll image.
+pub fn no_poll_programs(rare_feed: bool) -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    static RARE: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    (if rare_feed { &RARE } else { &LIST }).get_or_init(|| {
+        let mut programs = compare_programs().to_vec();
+        for p in &mut programs {
+            if p.1 == "wdog" {
+                p.3 = if rare_feed {
+                    &["no-poll", "rare-feed"]
+                } else {
+                    &["no-poll"]
+                };
+            }
+        }
+        programs
+    })
+}
+
+/// The paced image with the power service of the experiment (`--paced --no-poll`).
+pub const PACED_NO_POLL_IMAGE: &str = "boot-pi5-paced-nopoll.img";
+
+/// The programs of the paced image without the look at `/run/reboot`.
+pub fn paced_no_poll_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = paced_programs().to_vec();
+        for p in &mut programs {
+            if p.1 == "wdog" {
+                p.3 = &["no-poll"];
+            }
+        }
+        programs
+    })
+}
+
 /// The programs of the paced image.
 pub fn paced_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
@@ -181,7 +225,7 @@ pub fn tryboot_txt(watchdog: u32, fixed_clock: bool) -> String {
     )
 }
 
-/// `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--compare [--periods]] [--paced] [--fixed-clock] [--out DIR]`.
+/// `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--compare [--periods]] [--paced] [--no-poll [--rare-feed]] [--fixed-clock] [--out DIR]`.
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut marks = false;
     let mut watchdog = WATCHDOG_MAX;
@@ -191,6 +235,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut compare = false;
     let mut periods = false;
     let mut paced = false;
+    let mut no_poll = false;
+    let mut rare_feed = false;
     let mut fixed_clock = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -211,6 +257,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 );
             }
             "--periods" => periods = true,
+            "--no-poll" => no_poll = true,
+            "--rare-feed" => rare_feed = true,
             "--paced" => {
                 wake = true;
                 compare = true;
@@ -233,7 +281,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
     }
     // The wake-up measurement takes about 19 minutes (seven phases, two copies of the records).
-    if periods && !compare {
+    if (periods || no_poll) && !compare {
         return Err("pi5: --periods goes with --compare".into());
     }
     let limit = limit.unwrap_or(if compare {
@@ -255,7 +303,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
     } else {
         Variant::Pi5
     })?;
-    let initrd = if paced {
+    let initrd = if no_poll && paced {
+        build_boot_image(PACED_NO_POLL_IMAGE, paced_no_poll_programs(), BOOT_PROFILE)?
+    } else if no_poll {
+        build_boot_image(
+            if rare_feed {
+                RARE_FEED_IMAGE
+            } else {
+                NO_POLL_IMAGE
+            },
+            no_poll_programs(rare_feed),
+            BOOT_PROFILE,
+        )?
+    } else if paced {
         build_boot_image(PACED_IMAGE, paced_programs(), BOOT_PROFILE)?
     } else if periods {
         build_boot_image(PERIODS_IMAGE, periods_programs(), BOOT_PROFILE)?

@@ -171,6 +171,7 @@ fn main(_: u64) -> u64 {
         limit,
         limited: false,
         asked: false,
+        notices: 0,
     };
     let config = ServiceConfig {
         issued: 0,
@@ -195,6 +196,8 @@ struct Dog<'a> {
     limited: bool,
     /// SHUTDOWN went to init.
     asked: bool,
+    /// The notifications taken (for the experiment `rare-feed`).
+    notices: u32,
 }
 
 impl Dog<'_> {
@@ -248,10 +251,11 @@ impl Service<0> for Dog<'_> {
             self.limited = true;
             rt::println!("power: the time limit has passed, the watchdog is not fed any more");
         }
-        if !self.limited {
+        self.notices = self.notices.wrapping_add(1);
+        if !self.limited && (!cfg!(feature = "rare-feed") || self.notices.is_multiple_of(10)) {
             feed();
         }
-        if !self.asked && self.reboot_asked() {
+        if !cfg!(feature = "no-poll") && !self.asked && self.reboot_asked() {
             rt::println!("power: reboot");
             if self.ask() {
                 self.asked = true;
