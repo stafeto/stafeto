@@ -331,3 +331,149 @@ impl Wire for Tcp {
         }
     }
 }
+
+// ---- the hand-off of batches to cwrelay -----------------------------------------------
+
+use alloc::boxed::Box;
+use alloc::sync::Arc;
+use proto_init::relay;
+use rt::handle::Channel;
+use traced::relay::{Caller, Closed, RelayWire, Shared};
+
+unsafe extern "C" {
+    fn pthread_create(
+        thread: *mut usize,
+        attr: *const c_void,
+        start: extern "C" fn(*mut c_void) -> *mut c_void,
+        arg: *mut c_void,
+    ) -> c_int;
+}
+
+/// The call of the channel `cwrelay` receives on: the request goes, the answer of the relay comes
+/// when it has sent the batch upstream.
+struct ChannelCaller {
+    channel: Handle<Channel>,
+}
+
+impl Caller for ChannelCaller {
+    fn call(&mut self, number: u32, length: u32) -> Result<(u32, u32), Closed> {
+        match sys::send(&self.channel, &relay::request(number, length)) {
+            Ok(reply) if reply.len == relay::MESSAGE_LEN => {
+                relay::words(&reply.words[0].to_le_bytes()).ok_or(Closed)
+            }
+            // An answer of another size or a failed call is no answer to this batch: number 0 is
+            // never a batch's, the wire counts it and the sender tries again.
+            Ok(_) => Ok((0, relay::RETRY)),
+            Err(rt::abi::Error::PeerClosed) => Err(Closed),
+            Err(_) => Ok((0, relay::RETRY)),
+        }
+    }
+}
+
+/// The helper thread, for the interrupt of a call that does not return.
+static HELPER: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Interrupts the call of the helper: the send returns INTERRUPTED and the wire counts the answer
+/// as none (the sender tries again).
+fn interrupt_helper() {
+    let raw = HELPER.load(core::sync::atomic::Ordering::Acquire);
+    if raw != 0 {
+        let thread = Handle::<rt::handle::Thread>::borrowed(rt::abi::Handle(raw));
+        let _ = sys::thread_interrupt(&thread);
+    }
+}
+
+struct Helper {
+    shared: Arc<Shared>,
+    caller: ChannelCaller,
+}
+
+extern "C" fn helper(arg: *mut c_void) -> *mut c_void {
+    // SAFETY: `arg` is the box `start_relay` leaked for this thread alone.
+    let mut own = unsafe { Box::from_raw(arg.cast::<Helper>()) };
+    if let Ok(me) = sys::self_thread_shared() {
+        HELPER.store(me.into_raw().0, core::sync::atomic::Ordering::Release);
+    }
+    loop {
+        if !own.shared.serve_once(&mut own.caller) {
+            pause_ms(2);
+        }
+        if own.shared.closed() {
+            rt::println!("traced: the channel to cwrelay is closed, nothing more goes up");
+            return core::ptr::null_mut();
+        }
+    }
+}
+
+/// Copies a batch into the buffer init mapped for writing.
+fn put_batch(batch: &[u8]) {
+    // SAFETY: init mapped `relay::BATCH_MAX` bytes at the address for writing before the program
+    // started, and the wire puts no second batch before the helper has the answer of the first.
+    let buffer =
+        unsafe { core::slice::from_raw_parts_mut(relay::BUFFER_AT as *mut u8, relay::BATCH_MAX) };
+    buffer[..batch.len()].copy_from_slice(batch);
+}
+
+/// The wire to `cwrelay`: it copies a batch into the buffer with a plain function.
+pub type RelayOut = RelayWire<fn(&[u8])>;
+
+/// The wire to `cwrelay` over `channel` with its helper thread; None when the thread did not start.
+pub fn start_relay(channel: Handle<Channel>) -> Option<RelayOut> {
+    let shared = Shared::new();
+    let arg = Box::into_raw(Box::new(Helper {
+        shared: shared.clone(),
+        caller: ChannelCaller { channel },
+    }));
+    let mut thread = 0usize;
+    // SAFETY: a valid thread slot, the default attributes and a function that takes the box.
+    let r = unsafe { pthread_create(&mut thread, core::ptr::null(), helper, arg.cast()) };
+    if r != 0 {
+        // SAFETY: the thread did not start, so the box is ours again.
+        drop(unsafe { Box::from_raw(arg) });
+        return None;
+    }
+    Some(RelayWire::new(
+        shared,
+        put_batch as fn(&[u8]),
+        interrupt_helper,
+    ))
+}
+
+/// The wire of the exporter: the TCP connection to a collector, or the channel to `cwrelay`.
+pub enum Out {
+    Tcp(Tcp),
+    Relay(RelayOut),
+}
+
+impl Wire for Out {
+    fn open(&mut self) -> Result<(), WireError> {
+        match self {
+            Out::Tcp(w) => w.open(),
+            Out::Relay(w) => w.open(),
+        }
+    }
+    fn connected(&mut self) -> Result<bool, WireError> {
+        match self {
+            Out::Tcp(w) => w.connected(),
+            Out::Relay(w) => w.connected(),
+        }
+    }
+    fn write(&mut self, bytes: &[u8]) -> Result<usize, WireError> {
+        match self {
+            Out::Tcp(w) => w.write(bytes),
+            Out::Relay(w) => w.write(bytes),
+        }
+    }
+    fn read(&mut self, out: &mut [u8]) -> Result<usize, WireError> {
+        match self {
+            Out::Tcp(w) => w.read(out),
+            Out::Relay(w) => w.read(out),
+        }
+    }
+    fn close(&mut self) {
+        match self {
+            Out::Tcp(w) => w.close(),
+            Out::Relay(w) => w.close(),
+        }
+    }
+}

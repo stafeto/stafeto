@@ -61,7 +61,8 @@ fn park() -> ! {
     }
 }
 
-/// Powers the machine off through PSCI SYSTEM_OFF after reporting the panic.
+/// Powers the machine off through PSCI SYSTEM_OFF after reporting the panic, or resets it
+/// through SYSTEM_RESET when the command line says `stafeto.panic=reset`.
 pub(crate) fn stop() -> ! {
-    crate::psci::system_off()
+    crate::psci::stop_end()
 }

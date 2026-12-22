@@ -319,9 +319,16 @@ mod tests {
         // The layer service, with the feature `layered-root`, is a client of the data file service
         // and stops with the programs.
         let first = if cfg!(feature = "layered-root") {
-            vec!["posix", "busybox-probe", "layerd", "datakey", "power"]
+            vec![
+                "posix",
+                "busybox-probe",
+                "layerd",
+                "datakey",
+                "power",
+                "cwrelay",
+            ]
         } else {
-            vec!["posix", "busybox-probe", "datakey", "power"]
+            vec!["posix", "busybox-probe", "datakey", "power", "cwrelay"]
         };
         assert_eq!(
             waves,

@@ -47,7 +47,7 @@
 //!   in the few instructions between taking a cell and recording it still loses the cell to the
 //!   process until `exec`.
 //! * A large call from a signal handler on a file whose lease the interrupted call holds waits for
-//!   that lease (up to `LEASE_CLIENT_MAX`, 1 s, when it is waited for) and the interrupted call
+//!   that lease (up to 1 s, the single gap a lease may have) and the interrupted call
 //!   returns short with the lapse (`LAPSED`); the handler's call goes by messages (no cell).
 //! * A forked child has neither the piece (`Map::inherited` leaves it out) nor the cells, and asks
 //!   for its own; its session is a clone the service knows nothing of. A fork inside a handler

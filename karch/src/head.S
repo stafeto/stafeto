@@ -35,6 +35,31 @@
 // letter \ch goes to the byte 16550 whose physical address the loader left in
 // x22, by polling LSR at most 1000 times. MARK_PA runs with the MMU off,
 // MARK_VA with the linear map. Clobbers x16 and x17.
+.ifdef EARLY_PL011
+// The port is a PL011: wait while FR.TXFF (bit 5) is set, at most 65535 reads, then write DR.
+.macro PUT_PA ch
+    mov     x17, #65535
+.Lpoll\@:
+    ldr     w16, [x22, #0x18]
+    tbz     w16, #5, .Lroom\@
+    subs    x17, x17, #1
+    b.ne    .Lpoll\@
+.Lroom\@:
+    mov     w16, #\ch
+    str     w16, [x22]
+.endm
+.macro PUT_VA ch
+    mov     x17, #65535
+.Lpoll\@:
+    ldr     w15, [x16, #0x18]
+    tbz     w15, #5, .Lroom\@
+    subs    x17, x17, #1
+    b.ne    .Lpoll\@
+.Lroom\@:
+    mov     w15, #\ch
+    str     w15, [x16]
+.endm
+.else
 .macro PUT_PA ch
     mov     x17, #1000
 .Lpoll\@:
@@ -57,6 +82,7 @@
     mov     w15, #\ch
     strb    w15, [x16]
 .endm
+.endif
 // The console of EC2 shows a line once it is complete: a letter is followed by a line end.
 .macro MARK_PA ch
     cbz     x22, .Lmark\@
@@ -97,6 +123,11 @@ _head:
 primary_entry:
 .ifdef EARLY_MARKS
     mov     x22, x1                 // the loader's port of the stage marks, or 0
+.ifdef EARLY_PL011
+    cbnz    x22, 1f
+    ldr     x22, =EARLY_PL011                 // a loader with no port to give: the one of the build
+1:
+.endif
 .endif
     MARK_PA 'A'
     msr     daifset, #0xf
@@ -153,7 +184,9 @@ at_el1:
     // Linear map: devices in the first GiB, RAM for the kernel's and the device tree's GiBs.
     // Nothing reaches a device through the first GiB any more: the early port went (spec 3.2),
     // and the kernel tables map the devices of the tree. It stays until the boot tables are
-    // reworked, and keeps a device tree out of GiB 0 (kcore::layout::dtb_gib_is_mappable).
+    // reworked. A kernel in GiB 0 (the Raspberry Pi 5) turns that block into RAM below, and its
+    // device tree lies in it too; with the kernel elsewhere a device tree stays out of GiB 0
+    // (kcore::layout::dtb_gib_is_mapped).
     ldr     x9, =BLOCK_DEVICE
     str     x9, [x3]
     ldr     x9, =BLOCK_RAM
@@ -161,7 +194,8 @@ at_el1:
     lsl     x11, x10, #30
     orr     x11, x11, x9
     str     x11, [x3, x10, lsl #3]
-    // Device tree GiB index must be 1..511: keep in sync with kcore::layout::dtb_gib_is_mappable.
+    // A device tree in GiB 1..511 gets its own block; one in GiB 0 lies in the kernel's (kernel_main
+    // checks it, kcore::layout::dtb_gib_is_mapped).
     lsr     x10, x19, #30
     cbz     x10, 3f
     cmp     x10, #511

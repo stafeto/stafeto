@@ -1,0 +1,3 @@
+# #1144: recursive copy with -H
+cp cp -RH
+cp cp -RHP

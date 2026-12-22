@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+/dts-v1/;
+
+/*
+ * The parts of the tree the firmware of the Raspberry Pi 5 (1 GB, BCM2712)
+ * hands to the kernel that the boot reads: the SoC bus at 0x10_0000_0000 with
+ * the GIC-400 and the console PL011 behind its ranges, an RP1 UART that is
+ * disabled, PSCI through SMC, four Cortex-A76, the memory node with the part
+ * the VideoCore keeps left out, the firmware's reserved memory (a region of
+ * the BL31 that is not mapped, a CMA pool with no reg, a disabled node, the
+ * bootloader's configuration) and a memreserve.
+ */
+/memreserve/ 0x3fc00000 0x400000;
+
+/ {
+	compatible = "raspberrypi,5-model-b", "brcm,bcm2712";
+	#address-cells = <2>;
+	#size-cells = <2>;
+	interrupt-parent = <&gic>;
+
+	chosen {
+		stdout-path = "serial10:115200n8";
+		bootargs = "console=serial0,115200 stafeto.panic=reset";
+		linux,initrd-start = <0x08000000>;
+		linux,initrd-end = <0x08400000>;
+	};
+
+	memory@0 {
+		device_type = "memory";
+		reg = <0x0 0x0 0x0 0x3fc00000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		linux,cma {
+			compatible = "shared-dma-pool";
+			size = <0x0 0x4000000>;
+			alloc-ranges = <0x0 0x0 0x0 0x40000000>;
+			reusable;
+			linux,cma-default;
+		};
+
+		atf@0 {
+			reg = <0x0 0x0 0x0 0x80000>;
+			no-map;
+		};
+
+		nvram@0 {
+			compatible = "raspberrypi,bootloader-config", "nvmem-rmem";
+			#address-cells = <1>;
+			#size-cells = <1>;
+			reg = <0x0 0x3fd19ac0 0x0 0x3d>;
+			no-map;
+			status = "okay";
+		};
+
+		nvram@1 {
+			compatible = "raspberrypi,bootloader-public-key", "nvmem-rmem";
+			#address-cells = <1>;
+			#size-cells = <1>;
+			reg = <0x0 0x0 0x0 0x0>;
+			no-map;
+			status = "disabled";
+		};
+	};
+
+	soc@107c000000 {
+		compatible = "simple-bus";
+		#address-cells = <1>;
+		#size-cells = <1>;
+		ranges = <0x0 0x10 0x0 0x80000000>;
+
+		serial@7d001000 {
+			compatible = "arm,pl011-axi", "arm,pl011", "arm,primecell";
+			reg = <0x7d001000 0x200>;
+			interrupts = <0 0x78 4>;
+			status = "okay";
+		};
+
+		gic: interrupt-controller@7fff9000 {
+			compatible = "arm,gic-400";
+			#interrupt-cells = <3>;
+			#address-cells = <0>;
+			interrupt-controller;
+			reg = <0x7fff9000 0x1000>, <0x7fffa000 0x2000>, <0x7fffc000 0x2000>, <0x7fffe000 0x2000>;
+			interrupts = <1 9 0xf04>;
+		};
+	};
+
+	axi {
+		compatible = "simple-bus";
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges = <0x0 0x0 0x10 0x0 0x0 0x40000000>;
+
+		serial@30000 {
+			compatible = "arm,pl011-axi";
+			reg = <0xc0 0x40030000 0x0 0x100>;
+			status = "disabled";
+		};
+	};
+
+	psci {
+		compatible = "arm,psci-1.0", "arm,psci-0.2";
+		method = "smc";
+	};
+
+	cpus {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		cpu@0 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a76";
+			reg = <0x0>;
+			enable-method = "psci";
+		};
+		cpu@1 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a76";
+			reg = <0x100>;
+			enable-method = "psci";
+		};
+		cpu@2 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a76";
+			reg = <0x200>;
+			enable-method = "psci";
+		};
+		cpu@3 {
+			device_type = "cpu";
+			compatible = "arm,cortex-a76";
+			reg = <0x300>;
+			enable-method = "psci";
+		};
+	};
+
+	timer {
+		compatible = "arm,armv8-timer";
+		interrupts = <1 13 0xf08>, <1 14 0xf08>, <1 11 0xf08>, <1 10 0xf08>;
+	};
+};

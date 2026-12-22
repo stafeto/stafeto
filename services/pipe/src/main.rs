@@ -930,6 +930,16 @@ impl PipeService {
         } else {
             None
         };
+        // The service reads the page with no way to answer a fault, so it maps
+        // only an object of exactly one page whose frame exists. No call
+        // shrinks an object or takes a committed frame from it (the frames
+        // stay until the last reference goes, and this handle is one), so the
+        // answer holds for the mapping and the read that follow.
+        let sound =
+            sys::memory_info(&page).is_ok_and(|info| info.size == PAGE as u64 && info.pages == 1);
+        if !sound && !cfg!(feature = "break-pipe-page-unchecked") {
+            return Answer::Status(Status::BadSize);
+        }
         if let Err(e) = sys::mem_map(
             &self.process,
             &page,

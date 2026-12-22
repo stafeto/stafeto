@@ -133,6 +133,8 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     ("proto/net/", NET),
     ("lib/virtio-net/", NET),
     ("tests/net-probe/", NET),
+    ("tests/relay-probe/", NET),
+    ("services/cwrelay/", NET),
     ("services/pkgd/", PKG),
     ("proto/pkg/", PKG),
     ("lib/pkgfmt/", PKG),
@@ -182,6 +184,7 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     ("services/traced/", SERVICE),
     ("services/tty/", SERVICE),
     ("services/uart/", SERVICE),
+    ("services/wdog/", SERVICE),
     ("services/virtio-console/", SERVICE),
     ("services/virtio-rng/", SERVICE),
 ];
@@ -252,11 +255,13 @@ const BREAK_FAMILIES: &[Family] = &[
         paths: &[
             "services/netd/",
             "services/traced/",
+            "services/cwrelay/",
             "proto/net/",
             "lib/virtio-net/",
             "lib/otlp/",
             "lib/trace/",
             "tests/net-probe/",
+            "tests/relay-probe/",
         ],
     },
     Family {
