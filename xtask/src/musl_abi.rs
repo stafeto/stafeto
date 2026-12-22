@@ -40,6 +40,8 @@ pub struct Found {
     pub diffs: Vec<Diff>,
     pub missing: BTreeSet<String>,
     pub conflicts: Vec<String>,
+    /// Headers that fail to compile on their own in relibc though they do in musl.
+    pub alone: Vec<String>,
 }
 
 /// The lines of `tools/musl-abi-check.py`.
@@ -58,6 +60,7 @@ pub fn parse_output(text: &str) -> Result<Found, String> {
                 found.missing.insert(label.into());
             }
             ["conflict", tree, header] => found.conflicts.push(format!("{tree}: {header}")),
+            ["alone", header] => found.alone.push(header.into()),
             _ => return Err(format!("musl-abi: the script printed {line:?}")),
         }
     }
@@ -274,6 +277,9 @@ pub fn check(tree: &Path, relibc_include: &[PathBuf], bless: bool) -> Result<(),
     }
     let listed = parse_list(&read("musl-abi-missing.txt").unwrap_or_default());
     let mut failures = judge(&found.diffs, &allow);
+    for h in &found.alone {
+        failures.push(format!("<{h}> does not compile on its own in relibc"));
+    }
     for name in lost(&found.missing, &listed) {
         failures.push(format!(
             "{name} is absent from relibc and not in musl-abi-missing.txt"

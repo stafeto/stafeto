@@ -610,11 +610,22 @@ def digest(*parts) -> str:
     return sha.hexdigest()
 
 
-def build_stamp(libc_a: Path, layer_a: Path) -> str:
-    """The inputs of libc.so: both archives, this script, the programs' recipe
+def headers_digest(include: Path) -> str:
+    """The digest of the headers the sysroot copies: a change of a header alone changes the
+    sysroot (the check against musl's headers and the programs read it)."""
+    sha = hashlib.sha256()
+    for header in sorted(p for p in include.rglob("*") if p.is_file()):
+        sha.update(header.relative_to(include).as_posix().encode())
+        sha.update(header.read_bytes())
+    return sha.hexdigest()
+
+
+def build_stamp(libc_a: Path, layer_a: Path, include: Path) -> str:
+    """The inputs of libc.so: both archives, the headers, this script, the programs' recipe
     (the same script), and the tools that link."""
     tools = run(lld(), "--version", capture=True).stdout
-    return "\n".join((digest(libc_a), digest(layer_a), digest(Path(__file__)), tools.strip(),
+    return "\n".join((digest(libc_a), digest(layer_a), headers_digest(include),
+                      digest(Path(__file__)), tools.strip(),
                       TOOLCHAIN, f"break-window-so={BREAK_WINDOW_SO}", f"extra={EXTRA_FEATURES}")) + "\n"
 
 
@@ -648,7 +659,7 @@ def build(source: Path | None) -> None:
     libc_a = sysroot / "lib" / "libc.a"
     layer_a = build_layer()
     # What libc.so is made of: a change of any of it builds it again.
-    wanted = build_stamp(libc_a, layer_a)
+    wanted = build_stamp(libc_a, layer_a, sysroot / "include")
     if (STAMP.exists() and STAMP.read_text() == wanted and (OUT / "libc.so").exists()
             and (SYSROOT / "lib" / "libc.so").exists() and (SYSROOT / "lib" / "crt1.o").exists()):
         print(f"libc.so is up to date: {SYSROOT / 'lib' / 'libc.so'}")

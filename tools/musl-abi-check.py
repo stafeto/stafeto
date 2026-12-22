@@ -19,7 +19,7 @@ The same expression is compiled against relibc's headers, and a row that does no
 there is `absent`. Nothing runs: the values are read from a data section.
 
 usage: musl-abi-check.py RELIBC_INCLUDE[:MORE...] MUSL_INCLUDE WORKDIR
-prints tab-separated lines: `rows N`, `conflict TREE HEADER` (a header that one tree cannot
+prints tab-separated lines: `rows N`, `alone HEADER` (a header that musl includes alone and relibc does not), `conflict TREE HEADER` (a header that one tree cannot
 include after the others), `diff LABEL RELIBC MUSL` and `missing LABEL` (a name of musl that
 relibc lacks, a header too).
 """
@@ -170,6 +170,12 @@ def main():
                     if not h.startswith("bits/") and h not in SKIP)
     good_m, conflict_m = usable(musl_dirs, wanted)
     good_r, conflict_r = usable(relibc_dirs, wanted)
+    # A header must stand alone as it does in musl: one include and nothing before it.
+    alone = []
+    for h in good_m:
+        if h in good_r and run(musl_dirs, PRELUDE + f"#include <{h}>\n", ["-x", "c", "-fsyntax-only"]).returncode == 0:
+            if run(relibc_dirs, PRELUDE + f"#include <{h}>\n", ["-x", "c", "-fsyntax-only"]).returncode != 0:
+                alone.append(h)
     musl_only = [h for h in wanted if h not in good_r and h not in conflict_r]
 
     mm = macros(musl_dirs, good_m)
@@ -225,6 +231,8 @@ def main():
     for h in musl_only:
         missing.append(f"header {h}")
     print(f"rows\t{len(rows) + len(functions_m)}")
+    for h in alone:
+        print(f"alone\t{h}")
     for h in conflict_m:
         print(f"conflict\tmusl\t{h}")
     for h in conflict_r:

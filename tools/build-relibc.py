@@ -262,8 +262,8 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # pin-439b3de1. The layouts and values the generated check of musl's headers found different (aiocb,
 # utmpx, FP_*, FE_*, FTW_*, nl_item, wctype_t, regoff_t, int_fast16_t, mcontext_t and more, #1074)
 # and DNS over TCP for a truncated answer (#1017); tagged pin-669cdffe; sendfile, splice and copy_file_range get
-# their prototypes from sys/sendfile.h alone, tagged pin-6d3286db; nl_item, regoff_t, f_type and ut_session after the check, tagged pin-f3833a9f; syslog.h includes bits/valist.h, tagged pin-1a56890b.
-COMMIT = "1a56890bc90cea77a1ab979a81246c54c7ad9934"
+# their prototypes from sys/sendfile.h alone, tagged pin-6d3286db; nl_item, regoff_t, f_type and ut_session after the check, tagged pin-f3833a9f; syslog.h includes bits/valist.h, tagged pin-1a56890b; regex.h includes bits/ssize-t.h, tagged pin-67e26808.
+COMMIT = "67e26808aea43ce12e9a8a10a4c9d664560e0a2a"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
