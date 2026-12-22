@@ -8095,6 +8095,15 @@ const fn ipc_programs(steps: &'static [&'static str]) -> [ImageProgram; 11] {
 static IPC_PROGRAMS: [ImageProgram; 11] = ipc_programs(&[]);
 static IPC_PROGRAMS_STEPS: [ImageProgram; 11] = ipc_programs(&["steps"]);
 
+/// The clock of the posix-ipc guest: the steps run counts instructions
+/// (`-icount`) on one CPU. With two CPUs or more `-icount` runs the vCPUs
+/// in turn, and the rows with many waiters and forks take ten to a hundred
+/// times their guest time on one CPU (shared_many does not end in 450 s),
+/// so the plain probe runs them under MTTCG, as `layer-load` does.
+fn ipc_under_icount(steps: bool, cpus: usize) -> bool {
+    steps || cpus <= 1
+}
+
 fn posix_ipc_run(steps: bool) -> Result<Vec<String>, String> {
     if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
         relibc()?;
@@ -8107,10 +8116,13 @@ fn posix_ipc_run(steps: bool) -> Result<Vec<String>, String> {
     };
     let image = build_boot_image("boot-posix-ipc.img", programs, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
-    cmd.args(qemu::HEADLESS).args(qemu::ICOUNT);
+    cmd.args(qemu::HEADLESS);
+    if ipc_under_icount(steps, qemu::cpus()) {
+        cmd.args(qemu::ICOUNT);
+    }
     let output = run_until_all(
         cmd,
-        BOOT_TIMEOUT,
+        boot_timeout(),
         &["init: posix-ipc ended: ", "posix-ipc: ok"],
         &kernel.elf,
     )?;
@@ -18738,6 +18750,15 @@ fn ci_lints() -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn posix_ipc_counts_instructions_on_one_cpu_or_in_the_steps_run() {
+        assert!(ipc_under_icount(false, 1));
+        assert!(ipc_under_icount(true, 1));
+        assert!(ipc_under_icount(true, 2));
+        assert!(!ipc_under_icount(false, 2));
+        assert!(!ipc_under_icount(false, 4));
+    }
+
     const HZ: u64 = 24_000_000;
 
     fn run(idle: u64, lower: u64) -> S5xRun {
