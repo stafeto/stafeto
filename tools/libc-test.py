@@ -139,7 +139,7 @@ def build(audit):
         result = compile_c(path, obj)
         if result.returncode:
             raise SystemExit(result.stderr)
-        SO["run"](SO["lld"](), "-shared", "-o", OUT / (path.stem + ".so"), obj)
+        SO["checked_lld"]("-shared", "-o", OUT / (path.stem + ".so"), obj)
     rows = []
     for case in selected:
         path = paths[case]

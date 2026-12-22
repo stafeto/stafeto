@@ -1275,14 +1275,7 @@ impl ProbeLink {
         args[self.search] = dir.display().to_string();
         args[self.output] = elf.display().to_string();
         args.extend(extra.iter().map(|arg| (*arg).to_owned()));
-        let mut lld = Command::new(&self.lld);
-        if args.first().is_none_or(|arg| arg != "-flavor") {
-            lld.args(["-flavor", "gnu"]);
-        }
-        lld.args(&args);
-        let output = lld
-            .output()
-            .map_err(|e| format!("run native linker: {e}"))?;
+        let output = crate::checked_lld::link(&self.lld, &args, elf)?;
         crate::out::write(&String::from_utf8_lossy(&output.stdout), false);
         crate::out::write(&String::from_utf8_lossy(&output.stderr), true);
         if output.status.success() {
