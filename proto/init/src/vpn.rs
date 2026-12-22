@@ -80,3 +80,21 @@ pub fn vpn_mark(generation: u32) -> u64 {
 pub fn vpn_generation(label: u64) -> Option<u32> {
     (label >> 60 == 5).then_some((label >> 28) as u32)
 }
+
+/// The mark of the one session that may ask the network service for the boot data (BOOT_DATA):
+/// init gives it to its own worker and to no record of its table, and closes the session after
+/// the answer or the deadline.
+pub const BOOT_DATA_MARK: u64 = 6 << 60;
+
+/// Whether `label` carries `BOOT_DATA_MARK`.
+pub fn is_boot_data(label: u64) -> bool {
+    label >> 60 == 6
+}
+
+#[test]
+fn the_boot_data_mark_is_apart_from_the_tunnel_mark() {
+    assert!(is_boot_data(BOOT_DATA_MARK | 77));
+    assert_eq!(vpn_generation(BOOT_DATA_MARK | 77), None);
+    assert!(!is_boot_data(vpn_mark(3) | 77));
+    assert!(!is_boot_data(1) && !is_boot_data(1 << 63 | 1 << 60) && !is_boot_data(1 << 62));
+}

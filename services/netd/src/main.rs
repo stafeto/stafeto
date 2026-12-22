@@ -1374,6 +1374,11 @@ struct Driver<'a> {
     timer: Handle<Timer>,
     _view: Handle<Channel>,
     ping: Option<Pending>,
+    /// BOOT_DATA: the latch, and the exchange in flight.
+    #[cfg(feature = "boot-peers")]
+    boot_gate: netd::imds::Gate,
+    #[cfg(feature = "boot-peers")]
+    boot_run: Option<BootRun>,
     mac: [u8; 6],
     /// The second device, if the record has one.
     second: Option<&'a mut Second>,
@@ -1495,6 +1500,10 @@ impl<'a> Driver<'a> {
             timer,
             _view: view,
             ping: None,
+            #[cfg(feature = "boot-peers")]
+            boot_gate: netd::imds::Gate::default(),
+            #[cfg(feature = "boot-peers")]
+            boot_run: None,
             mac,
             second: None,
             own_said: false,
@@ -1989,6 +1998,8 @@ impl Driver<'_> {
         {
             self.finish_ping(end);
         }
+        #[cfg(feature = "boot-peers")]
+        self.boot_step(now);
     }
 
     /// The first instance holds the DHCP client: the address it has goes to the others, which
@@ -2205,6 +2216,7 @@ impl Driver<'_> {
         let at = [
             self.inst.stack.next_deadline(),
             self.inst.stack.ping.as_ref().map(|p| p.deadline_ns),
+            self.boot_due(),
             sweep,
             self.inst.net.next_deadline(),
             Some(self.neighbours_at),
@@ -2713,6 +2725,183 @@ impl Driver<'_> {
     }
 }
 
+/// The exchange of BOOT_DATA in flight: its state, the reply it owes and the object the user data
+/// goes to.
+#[cfg(feature = "boot-peers")]
+struct BootRun {
+    fetch: netd::imds::Fetch,
+    pending: Pending,
+    object: Handle<Memory>,
+    /// The request of the current try went out.
+    sent: bool,
+}
+
+#[cfg(feature = "boot-peers")]
+impl Driver<'_> {
+    /// BOOT_DATA: the deadline and the object. The label is init's boot data mark (checked by the
+    /// caller). The reply comes from `boot_step`.
+    fn boot_data(&mut self, r: &mut Request<'_>) -> Answer {
+        let deadline = match proto_net::read_boot_data(r.body()) {
+            Ok(deadline) => deadline,
+            Err(status) => return Answer::Status(status),
+        };
+        if r.handles.len() != 1 {
+            return Answer::Status(Status::BadSize);
+        }
+        let rights = r.handles.info(0).map_or(Rights::NONE, |(_, rights)| rights);
+        let Ok(object) = r.handles.take::<Memory>(0) else {
+            return Answer::Status(code(proto_net::BAD_OBJECT));
+        };
+        // The size and the right are looked at before anything is mapped.
+        let size = (proto_net::BOOT_DATA_PAGES * PAGE) as u64;
+        let sized = matches!(
+            sys::memory_info(&object),
+            Ok(info) if info.size == size && info.pages * PAGE as u64 >= size
+        );
+        let wanted = Rights::MAP_WRITE;
+        if !sized || rights.0 & wanted.0 != wanted.0 || self.inst.net.process.is_none() {
+            return Answer::Status(code(proto_net::BAD_OBJECT));
+        }
+        let now = now_ns();
+        let fetch = match self.boot_gate.begin(true, now, deadline) {
+            Ok(fetch) => fetch,
+            Err(netd::imds::Error::Deadline) => return Answer::Status(code(proto_net::INVALID)),
+            Err(_) => return Answer::Status(code(proto_net::NOT_ALLOWED)),
+        };
+        let Some(pending) = r.defer() else {
+            self.boot_gate.end();
+            return Answer::Status(Status::Kernel(abi::Error::BadState));
+        };
+        self.boot_run = Some(BootRun {
+            fetch,
+            pending,
+            object,
+            sent: false,
+        });
+        self.want_step();
+        Answer::Deferred
+    }
+
+    /// When the exchange needs the loop again: the pause before a try, the end of a try, the deadline.
+    fn boot_due(&self) -> Option<u64> {
+        self.boot_run.as_ref().map(|run| run.fetch.due())
+    }
+
+    /// One bounded step of the exchange: the clock, the connection's bytes, the answer when it is
+    /// final. It never waits.
+    fn boot_step(&mut self, now: u64) {
+        self.inst.stack.meta_reap();
+        let Some(run) = self.boot_run.as_mut() else {
+            return;
+        };
+        let mut again = false;
+        if run.fetch.tick(now) {
+            self.inst.stack.meta_close();
+        }
+        if run.fetch.done().is_none() {
+            if run.fetch.wants_connection(now) && self.inst.stack.lease.is_some() {
+                if self.inst.stack.meta_open(([169, 254, 169, 254], 80)) {
+                    run.fetch.opened(now);
+                    run.sent = false;
+                } else {
+                    run.fetch.opened(now);
+                    run.fetch.lost(now);
+                }
+            }
+            if run.fetch.active() {
+                let mut buffer = [0u8; 1024];
+                // At most 8 pieces of 1 KiB in a step; the step is asked for again after.
+                for _ in 0..8 {
+                    let Some(state) = self.inst.stack.meta_poll(&mut buffer) else {
+                        break;
+                    };
+                    if state.can_send && !run.sent {
+                        run.sent = self.inst.stack.meta_send(run.fetch.request());
+                    }
+                    if state.got > 0 && run.fetch.fed(now, &buffer[..state.got]) {
+                        self.inst.stack.meta_close();
+                        again = true;
+                        break;
+                    }
+                    if state.ended && state.got == 0 {
+                        run.fetch.lost(now);
+                        self.inst.stack.meta_close();
+                        break;
+                    }
+                    if state.got == 0 {
+                        break;
+                    }
+                    if state.got == buffer.len() {
+                        again = true;
+                    }
+                }
+            }
+        }
+        let done = run.fetch.done();
+        if again {
+            self.tell(TX);
+        }
+        if let Some(done) = done {
+            self.boot_finish(done);
+        }
+    }
+
+    /// The final answer: the data copied into the object (mapped for the copy alone), or the
+    /// refusal with its status. The latch closes, the connection goes and the state is wiped.
+    fn boot_finish(&mut self, done: netd::imds::Done) {
+        use netd::imds::Done;
+        let Some(run) = self.boot_run.take() else {
+            return;
+        };
+        self.inst.stack.meta_close();
+        self.boot_gate.end();
+        let mut w = Writer::new();
+        let status = match done {
+            Done::Data(length) => {
+                let copied = self.inst.net.process.as_deref().map(|process| {
+                    let size = (proto_net::BOOT_DATA_PAGES * PAGE) as u64;
+                    let at = dma::BOOT_DATA_AT;
+                    sys::mem_map(process, &run.object, 0, size, at, Access::ReadWrite).map(|()| {
+                        // SAFETY: the object is mapped at `at` for `size` bytes, and `length`
+                        // is at most BOOT_DATA_MAX, which is less than `size`.
+                        unsafe {
+                            core::ptr::copy_nonoverlapping(
+                                run.fetch.body(length).as_ptr(),
+                                at as *mut u8,
+                                length,
+                            );
+                        }
+                        // SAFETY: the mapping above is the one this unmaps.
+                        let _ = unsafe { sys::mem_unmap(process, at, size) };
+                    })
+                });
+                match copied {
+                    Some(Ok(())) => proto_net::write_boot_data_reply(length as u32, &mut w).err(),
+                    _ => Some(code(proto_net::BAD_OBJECT)),
+                }
+            }
+            Done::NoData => Some(code(proto_net::NO_DATA)),
+            Done::Refused => Some(code(proto_net::DENIED)),
+            Done::Bad => Some(code(proto_net::BAD_DATA)),
+            Done::Timeout => Some(code(proto_net::TIMEOUT)),
+        };
+        let _ = match status {
+            None => run.pending.answer(w.as_bytes(), Outgoing::new()),
+            Some(status) => run
+                .pending
+                .answer(&proto_wire::reply(status), Outgoing::new()),
+        };
+        // `run` goes: the object handle closes and the exchange wipes its buffers.
+    }
+}
+
+#[cfg(not(feature = "boot-peers"))]
+impl Driver<'_> {
+    fn boot_due(&self) -> Option<u64> {
+        None
+    }
+}
+
 /// The answer of HOME that leaves the session where it is, at the instance on CPU `here`.
 fn stays(s: &mut Session<Client, 0>, r: &mut Request<'_>, here: u32) -> Answer {
     s.data.homed = true;
@@ -2765,7 +2954,15 @@ const METHODS: &[u16] = &[
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
     27, 28, 29, 30, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
 ];
-#[cfg(not(any(feature = "probe", feature = "probe-dump")))]
+#[cfg(all(
+    feature = "boot-peers",
+    not(any(feature = "probe", feature = "probe-dump"))
+))]
+const METHODS: &[u16] = &[
+    1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
+    27, 28, 29, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44,
+];
+#[cfg(not(any(feature = "probe", feature = "probe-dump", feature = "boot-peers")))]
 const METHODS: &[u16] = &[
     1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26,
     27, 28, 29, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43,
@@ -2810,6 +3007,18 @@ impl Driver<'_> {
         } else {
             true
         };
+        // BOOT_DATA is the one method of the session that carries init's boot data mark, and
+        // that session has no other.
+        #[cfg(feature = "boot-peers")]
+        if proto_init::is_boot_data(r.label()) || method == Method::BootData.number() {
+            if !allowed
+                || !proto_init::is_boot_data(r.label())
+                || method != Method::BootData.number()
+            {
+                return Answer::Status(code(proto_net::NOT_ALLOWED));
+            }
+            return self.boot_data(r);
+        }
         if !allowed || !self.side.tunnel.admit(r.label(), method) {
             return Answer::Status(code(proto_net::NOT_ALLOWED));
         }
