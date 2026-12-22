@@ -10,8 +10,7 @@
 //! itself. The service maps the page of the block (window `regs`) and writes the timeout to
 //! `PM_WDOG` after every notification it takes, which with the heartbeat of its record is every
 //! 250 ms. The heartbeat is a blocking send to init that runs before the feed, so an init that
-//! hangs stops the feed and the board resets within the timeout (from reading the code, not yet
-//! shown by a run; the explicit rule is issue #1139). The service stands at level 45 on CPU 0,
+//! hangs stops the feed and the board resets within the timeout (from reading the code; no run has shown it; the explicit rule is issue #1139). The service stands at level 45 on CPU 0,
 //! above every program of the shell (they end at 31), so no program starves it; a thread above 45
 //! on CPU 0 that keeps the CPU does, and the board resets. It never stops the watchdog.
 //!
