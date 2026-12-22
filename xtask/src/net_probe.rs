@@ -231,6 +231,49 @@ fn wgd_run(
     ))
 }
 
+/// `cargo xtask wgd-flood --phases g:u:r:ms,... [--echo N] [--sources N] [--shift S]`: a flood of
+/// handshake initiations on `wgd` under -icount on one CPU, with an honest peer beside it
+/// (`tools/wgd-flood.py`, `lib/wg/examples/flood.rs`). Rates are per second of guest time.
+pub fn wgd_flood(args: &[String]) -> Result<(), String> {
+    const FLOOD: [ImageProgram; 6] = [
+        (
+            "init",
+            "init",
+            INIT_STACK_SIZE,
+            &["vpn-public", "vpn-one-cpu"],
+        ),
+        RAM,
+        RNG,
+        ENTROPY,
+        ("netd", "netd", NETD_STACK_SIZE, &[]),
+        ("wgd", "wgd", 512 * 1024, &["flood-probe"]),
+    ];
+    crate::run_cmd(crate::cargo().args([
+        "build",
+        "--locked",
+        "--release",
+        "-p",
+        "wg",
+        "--example",
+        "flood",
+    ]))?;
+    let kernel = build(Variant::Normal)?;
+    let image = build_boot_image("boot-wgd-flood.img", &FLOOD, BOOT_PROFILE)?;
+    let log = crate::target_dir().join("wgd-flood.console");
+    crate::run_cmd(
+        std::process::Command::new("python3")
+            .arg(crate::root().join("tools/wgd-flood.py"))
+            .arg("--peer")
+            .arg(crate::target_dir().join("release/examples/flood"))
+            .arg("--log")
+            .arg(log)
+            .args(args)
+            .arg("--")
+            .args(qemu::args(&qemu::VIRT, &kernel.image, Some(&image)))
+            .args(qemu::HEADLESS),
+    )
+}
+
 /// The probe's image: the RAM files (which hold `/etc`), the entropy device
 /// and service, the network service with PING and CRASH, the client.
 pub const PROGRAMS: [ImageProgram; 6] = [

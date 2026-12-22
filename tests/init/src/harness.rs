@@ -29,8 +29,8 @@ pub(crate) type Test = (&'static str, fn() -> Outcome);
 
 /// The values of init's first handles (rt::init_handles), which `main`
 /// keeps for the whole run: the system resource, which the console owns,
-/// init's process, its first thread, the boot image and the seed page.
-static INIT: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
+/// init's process, its first thread, the boot image, the seed page and the identity page.
+static INIT: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
 
 /// Keeps init's first handles for the whole run; the resource goes to the
 /// console, which owns it from then on.
@@ -40,6 +40,7 @@ pub(crate) fn keep(init: rt::InitHandles) {
     INIT[2].store(init.thread.into_raw().0, Relaxed);
     INIT[3].store(init.boot_image.into_raw().0, Relaxed);
     INIT[4].store(init.seed.into_raw().0, Relaxed);
+    INIT[5].store(init.identity.into_raw().0, Relaxed);
     rt::console::set(init.resource);
 }
 
@@ -71,6 +72,11 @@ pub(crate) fn image() -> ManuallyDrop<Handle<Memory>> {
 /// A view of the page of the boot seed.
 pub(crate) fn seed() -> ManuallyDrop<Handle<Memory>> {
     kept(4)
+}
+
+/// A view of the page of the identity seed.
+pub(crate) fn identity() -> ManuallyDrop<Handle<Memory>> {
+    kept(5)
 }
 
 /// Counter ticks of the counted loop the run starts with (main.rs,

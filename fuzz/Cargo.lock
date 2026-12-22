@@ -440,6 +440,7 @@ dependencies = [
  "rawframe",
  "relibc-dns",
  "smoltcp 0.14.0",
+ "tpm-wire",
  "virtio-net",
  "vpn-userdata",
  "wg",
@@ -780,6 +781,15 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "tpm-wire"
+version = "0.1.0"
+dependencies = [
+ "posix-random",
+ "sha2",
+ "x25519-dalek",
 ]
 
 [[package]]

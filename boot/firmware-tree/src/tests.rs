@@ -274,6 +274,8 @@ fn tree_of(p: &Platform, memory: &Classified) -> Result<Vec<u8>, Error> {
         initrd: IMAGE,
         boot_mpidr: 0,
         seed: &[],
+        identity: &[],
+        identity_failed: None,
     })
 }
 
@@ -352,6 +354,8 @@ fn the_boot_cpu_goes_first_and_an_unknown_one_is_refused() {
         initrd: IMAGE,
         boot_mpidr: 1,
         seed: &[],
+        identity: &[],
+        identity_failed: None,
     })
     .unwrap();
     assert_eq!(
@@ -364,6 +368,8 @@ fn the_boot_cpu_goes_first_and_an_unknown_one_is_refused() {
         initrd: IMAGE,
         boot_mpidr: 7,
         seed: &[],
+        identity: &[],
+        identity_failed: None,
     });
     assert!(matches!(refused, Err(Error::Unsupported(_))));
 }
@@ -667,6 +673,8 @@ fn the_seed_goes_into_the_trees_chosen_node_and_the_kernel_finds_it() {
         initrd: IMAGE,
         boot_mpidr: 0,
         seed: &seed,
+        identity: &[],
+        identity_failed: None,
     })
     .unwrap();
     let (_, info) = check(&blob, &placement()).unwrap();
@@ -677,4 +685,54 @@ fn the_seed_goes_into_the_trees_chosen_node_and_the_kernel_finds_it() {
     // No seed, no property.
     let (_, info) = run(&Machine::qemu()).unwrap();
     assert_eq!(info.seed, None);
+}
+
+/// The identity seed goes to `/chosen/stafeto,identity-seed` as the placeholder the loader
+/// builds with and the kernel's parser finds it, 32 bytes where the kernel will clear it; the
+/// failure code goes to `/chosen/stafeto,identity-failed`; with neither, no property.
+#[test]
+fn the_identity_goes_into_the_trees_chosen_node_and_the_kernel_finds_it() {
+    let p = Machine::qemu().platform().unwrap();
+    let build_with = |identity: &[u8], failed| {
+        build(&Input {
+            platform: &p,
+            memory: &memory(),
+            initrd: IMAGE,
+            boot_mpidr: 0,
+            seed: &[],
+            identity,
+            identity_failed: failed,
+        })
+        .unwrap()
+    };
+    let seed = [0x5au8; 32];
+    let placeholder = crate::identity::for_tree(&seed);
+    assert_eq!(placeholder, [0; 32]);
+    let blob = build_with(&placeholder, None);
+    let (_, info) = check(&blob, &placement()).unwrap();
+    let found = *info
+        .identity_copies
+        .as_slice()
+        .first()
+        .expect("the kernel finds no identity seed in the tree");
+    assert_eq!(found.size, 32);
+    assert_eq!(info.identity_failed, None);
+    let mut room = blob.clone();
+    assert!(crate::identity::patch(
+        &mut room,
+        found.base as usize,
+        &seed
+    ));
+    assert_eq!(&room[found.base as usize..][..32], &seed);
+    // Too far in the room: refused.
+    assert!(!crate::identity::patch(&mut room[..40], 20, &seed));
+    // A failure code, and no seed.
+    let blob = build_with(&[], Some(3));
+    let (_, info) = check(&blob, &placement()).unwrap();
+    assert!(info.identity_copies.as_slice().is_empty() && !info.identity_bad);
+    assert_eq!(info.identity_failed, Some(3));
+    // Neither.
+    let (_, info) = run(&Machine::qemu()).unwrap();
+    assert!(info.identity_copies.as_slice().is_empty() && !info.identity_bad);
+    assert_eq!(info.identity_failed, None);
 }

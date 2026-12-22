@@ -142,6 +142,7 @@ pub struct Found {
 
 /// Reads every source (the conduit is the FADT's: 0 none, 1 HVC, 2 SMC) and
 /// mixes the ones that count. The bytes of each source are erased once mixed.
+#[cfg(not(feature = "vpn-identity"))]
 pub fn collect(conduit: u8) -> Found {
     let mut gathered: Vec<(&'static str, Vec<u8>)> = Vec::new();
     if let Some(bytes) = efi_rng() {
@@ -153,6 +154,45 @@ pub fn collect(conduit: u8) -> Found {
     if let Some(bytes) = rndr() {
         gathered.push(("rndr", bytes));
     }
+    let mut sources = Vec::new();
+    let mut counted: Vec<&[u8]> = Vec::new();
+    for (name, bytes) in &gathered {
+        if seed::counts(bytes) {
+            sources.push(*name);
+            counted.push(bytes);
+        }
+    }
+    let seed = seed::mix(&counted);
+    for (_, bytes) in gathered.iter_mut() {
+        posix_random::erase(bytes);
+    }
+    Found { seed, sources }
+}
+
+/// `collect` of the VPN image: the same sources and 32 bytes of `TPM2_GetRandom` as a fourth,
+/// the second input of the boot seed beside `EFI_RNG_PROTOCOL` (stafeto-design
+/// tasks/2026-12-22-vpn-keys-decision.md, section 4). The product images keep `collect` as it is.
+#[cfg(feature = "vpn-identity")]
+pub fn collect(conduit: u8, tpm_random: Option<Vec<u8>>) -> Found {
+    let mut gathered: Vec<(&'static str, Vec<u8>)> = Vec::new();
+    if let Some(bytes) = efi_rng() {
+        gathered.push(("efi-rng", bytes));
+    }
+    if let Some(bytes) = tpm_random {
+        gathered.push(("tpm-random", bytes));
+    }
+    if let Some(bytes) = trng(conduit) {
+        gathered.push(("smccc-trng", bytes));
+    }
+    if let Some(bytes) = rndr() {
+        gathered.push(("rndr", bytes));
+    }
+    mix_and_erase(gathered)
+}
+
+/// The sources that count, mixed; every source's bytes are erased in place.
+#[cfg(feature = "vpn-identity")]
+fn mix_and_erase(mut gathered: Vec<(&'static str, Vec<u8>)>) -> Found {
     let mut sources = Vec::new();
     let mut counted: Vec<&[u8]> = Vec::new();
     for (name, bytes) in &gathered {

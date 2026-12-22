@@ -17,3 +17,11 @@ builder = []
 # Deliberate break (`cargo xtask fuzz breaks`): the walk takes a property whose value ends past
 # the structure block.
 break-fdt-value-bounds = []
+# The identity seed of the VPN image (`BootInfo::identity`, `BootInfo::identity_failed`): the
+# kernel reads it, the loader of the VPN image checks the tree with it, and the other loaders
+# leave the parser as it was.
+identity = []
+
+[dev-dependencies]
+# The tests of the parser include the identity properties.
+kboot = { path = ".", features = ["identity", "builder"] }

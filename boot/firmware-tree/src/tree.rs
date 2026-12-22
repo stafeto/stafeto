@@ -27,6 +27,14 @@ pub struct Input<'a> {
     pub boot_mpidr: u64,
     /// The seed for `/chosen/rng-seed` (`seed::mix`); empty for none.
     pub seed: &'a [u8],
+    /// The identity seed for `/chosen/stafeto,identity-seed` (`identity::for_tree` while the
+    /// tree is built, the real bytes patched in after); empty for none.
+    #[cfg(feature = "identity")]
+    pub identity: &'a [u8],
+    /// The code for `/chosen/stafeto,identity-failed`: the loader found a TPM and made no
+    /// identity from it.
+    #[cfg(feature = "identity")]
+    pub identity_failed: Option<u32>,
 }
 
 fn hi(v: u64) -> u32 {
@@ -76,6 +84,15 @@ pub fn build(input: &Input<'_>) -> Result<Vec<u8>, Error> {
     b = wide(b, "linux,initrd-end", &[input.initrd.end()]);
     if !input.seed.is_empty() && !cfg!(feature = "break-no-seed") {
         b = b.prop("rng-seed", input.seed);
+    }
+    #[cfg(feature = "identity")]
+    {
+        if !input.identity.is_empty() {
+            b = b.prop("stafeto,identity-seed", input.identity);
+        }
+        if let Some(code) = input.identity_failed {
+            b = b.cells("stafeto,identity-failed", &[code]);
+        }
     }
     let console = p.uart.as_ref().and_then(console_node);
     if let Some((name, _)) = &console {

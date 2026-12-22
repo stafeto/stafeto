@@ -16,6 +16,8 @@ pub mod check;
 pub mod console;
 pub mod efimap;
 pub mod error;
+#[cfg(feature = "identity")]
+pub mod identity;
 pub mod platform;
 pub mod seed;
 pub mod tree;

@@ -68,10 +68,8 @@ pub fn run_suite(args: &[String], portable: bool) -> Result<(), String> {
         crate::net_build()?;
     }
     crate::libc_so()?;
-    let mut command = std::process::Command::new("python3");
-    command
-        .arg(crate::root().join("tools/libc-test.py"))
-        .args(args);
+    let mut command = crate::build_script(crate::root().join("tools/libc-test.py"));
+    command.args(args);
     if portable {
         command.arg("--files").arg(root.unwrap());
     }
