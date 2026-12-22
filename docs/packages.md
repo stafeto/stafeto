@@ -700,12 +700,19 @@ link programs (for a package with programs) and `build-depends <name>
   fixed by `PIN`): `tools/musl-abi-check.py` derives every row from musl's
   headers (each macro and enumerator with its value, width and signedness, each
   structure, union and typedef with the size, alignment and the offset, width
-  and signedness of its members, each prototype) and builds the same
-  expressions against both sets of headers, and any difference outside
-  `tools/musl-abi-allow.txt` fails the check (a line has a reason, `*` stands
-  for any characters, and an entry that no difference matches fails too). The
-  names that relibc lacks are in `tools/musl-abi-missing.txt`, and a name that
-  leaves relibc fails the check. `cargo xtask abi --musl [DIR]` runs that
+  and signedness of its members, a structure with no tag by its typedef,
+  `siginfo_t` by a written list of members, each prototype and variable, each
+  string macro and the expansion of the function-like macros that use objects,
+  the values of those that fold to a number, and the bytes of the static
+  initialisers) and builds the same expressions against both sets of headers.
+  Any difference outside `tools/musl-abi-allow.txt` fails the check (a line has
+  a reason and the exact values of both sides, with no wildcard, and an entry
+  that no difference matches fails too), and so does a function that a header
+  declares and `libc.so` does not export (the known ones are in
+  `tools/musl-abi-unexported.txt`). The names that relibc lacks are in
+  `tools/musl-abi-missing.txt`, and a name that leaves relibc fails the check.
+  A test of xtask changes a copy of musl's headers for each class of
+  difference and expects the check to go red. `cargo xtask abi --musl [DIR]` runs that
   comparison alone against the headers in `DIR`, and `--bless` writes the list
   of absent names again.
 - `cargo xtask pkg-identity` checks that the shell, games and network images
