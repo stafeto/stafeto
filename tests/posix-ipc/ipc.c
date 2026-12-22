@@ -9,6 +9,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <mqueue.h>
 #include <pthread.h>
 #include <sched.h>
@@ -1259,8 +1260,6 @@ static int named_semaphores(void) {
     CHECK(sem_close(fresh) == 0 && sem_unlink("/ipc-sem") == 0);
     errno = 0;
     CHECK(sem_open("nameless", O_CREAT, 0600, 0) == SEM_FAILED && errno == EINVAL);
-    errno = 0;
-    CHECK(sem_open("/ipc-big", O_CREAT, 0600, 40000) == SEM_FAILED && errno == EINVAL);
     /* A process that goes with the semaphore open does not keep it. */
     for (int i = 0; i < 12; i++) {
         pid = fork();
@@ -1554,6 +1553,43 @@ static struct shared *shared_page(int named) {
     if (p == MAP_FAILED) return NULL;
     memset(p, 0, 4096);
     return p;
+}
+
+static int at_sem_limit(sem_t *sem) {
+    int value;
+    errno = 0;
+    return sem_post(sem) == -1 && errno == EOVERFLOW &&
+           sem_getvalue(sem, &value) == 0 && value == INT_MAX;
+}
+
+static int semaphore_limits(void) {
+    CHECK(SEM_VALUE_MAX == INT_MAX && sysconf(_SC_SEM_VALUE_MAX) == INT_MAX);
+    struct shared *s = shared_page(0);
+    CHECK(s != NULL);
+    sem_unlink("/ipc-big");
+    errno = 0;
+    CHECK(sem_init(&s->sem, 1, INT_MAX + 1U) == -1 && errno == EINVAL);
+    errno = 0;
+    CHECK(sem_open("/ipc-big", O_CREAT, 0600, INT_MAX + 1U) == SEM_FAILED && errno == EINVAL);
+    CHECK(sem_init(&s->sem, 1, INT_MAX) == 0);
+    sem_t *named = sem_open("/ipc-big", O_CREAT | O_EXCL, 0600, (unsigned)INT_MAX);
+    CHECK(named != SEM_FAILED);
+    CHECK(at_sem_limit(named) && at_sem_limit(&s->sem));
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+        if (!at_sem_limit(named) || !at_sem_limit(&s->sem)) _exit(1);
+        _exit(sem_wait(named) == 0 && sem_wait(&s->sem) == 0 ? 0 : 2);
+    }
+    CHECK(wait_ok(pid));
+    int value;
+    CHECK(sem_getvalue(named, &value) == 0 && value == INT_MAX - 1);
+    CHECK(sem_getvalue(&s->sem, &value) == 0 && value == INT_MAX - 1);
+    CHECK(sem_post(named) == 0 && sem_post(&s->sem) == 0);
+    CHECK(at_sem_limit(named) && at_sem_limit(&s->sem));
+    CHECK(sem_close(named) == 0 && sem_unlink("/ipc-big") == 0);
+    CHECK(sem_destroy(&s->sem) == 0 && munmap(s, 4096) == 0);
+    return 0;
 }
 
 static void set_priority(int priority) {
@@ -2043,6 +2079,7 @@ int main(int argc, char **argv) {
     RUN(shm_files_of_the_dead);
     RUN(many_waits);
     RUN(named_semaphores);
+    RUN(semaphore_limits);
     RUN(sem_waiters);
     RUN(named_waits);
     RUN(sem_session_ends);

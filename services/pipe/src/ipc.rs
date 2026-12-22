@@ -21,7 +21,9 @@
 //! of one in a step. Every operation here is O(1) or bounded by the tables.
 
 use super::*;
-use proto_pipe::ipc::{Answer, Call, Cred, MQ_KIND, NAME_MAX, TEXT_MAX, WORDS_MAX, Who, op};
+use proto_pipe::ipc::{
+    Answer, Call, Cred, MQ_KIND, NAME_MAX, NSEM_VALUE_MAX, TEXT_MAX, WORDS_MAX, Who, op,
+};
 
 /// The queues of POSIX and XSI together.
 pub const QUEUES: usize = 16;
@@ -36,7 +38,7 @@ pub const MSGS: usize = 64;
 pub const QUEUE_MSGS: usize = 16;
 /// The semaphores of a set at most.
 pub const SEMS_MAX: usize = 16;
-/// {SEMVMX}: the value of a semaphore at most.
+/// {SEMVMX}: XSI sets use unsigned shorts in GETALL and SETALL.
 pub const SEM_VALUE_MAX: u32 = 32767;
 /// The operations of one `semop` at most.
 pub const SEMOPS_MAX: usize = 8;
@@ -355,6 +357,7 @@ struct SemSet {
     era: u32,
     /// A named semaphore of POSIX.
     named: bool,
+    named_value: u32,
     perm: Perm,
     name: [u8; NAME_MAX + 1],
     name_len: u8,
@@ -374,6 +377,7 @@ impl SemSet {
         live: false,
         era: 0,
         named: false,
+        named_value: 0,
         perm: Perm::NONE,
         name: [0; NAME_MAX + 1],
         name_len: 0,
@@ -1209,8 +1213,8 @@ impl Ipc {
                 b.state = Wait::Granted;
             }
             None => {
-                let v = &mut self.sems[s].vals[0];
-                *v = (u32::from(*v) + 1).min(SEM_VALUE_MAX) as u16;
+                let v = &mut self.sems[s].named_value;
+                *v = (*v + 1).min(NSEM_VALUE_MAX);
             }
         }
         true
@@ -2246,7 +2250,7 @@ impl Ipc {
                 if oflag & O_CREAT == 0 {
                     return Err(fail(ENOENT));
                 }
-                if w[2] > u64::from(SEM_VALUE_MAX) {
+                if w[2] > u64::from(NSEM_VALUE_MAX) {
                     return Err(fail(EINVAL));
                 }
                 let s = self.set_alloc(root)?;
@@ -2256,7 +2260,7 @@ impl Ipc {
                 set.name[..name.len()].copy_from_slice(name);
                 set.name_len = name.len() as u8;
                 set.nsems = 1;
-                set.vals[0] = w[2] as u16;
+                set.named_value = w[2] as u32;
                 set.ctime = c.now;
                 s
             }
@@ -2347,8 +2351,8 @@ impl Ipc {
             }
         }
         let set = &mut self.sems[s];
-        if set.vals[0] > 0 {
-            set.vals[0] -= 1;
+        if set.named_value > 0 {
+            set.named_value -= 1;
             set.pids[0] = c.pid;
             return Ok(Flow::Done);
         }
@@ -2384,7 +2388,7 @@ impl Ipc {
         }
         self.nsem_held(label, s)?;
         let set = &mut self.sems[s];
-        if u32::from(set.vals[0]) >= SEM_VALUE_MAX {
+        if set.named_value >= NSEM_VALUE_MAX {
             return Err(fail(EOVERFLOW));
         }
         set.pids[0] = c.pid;
@@ -2700,7 +2704,7 @@ impl Pipes {
                 if self.ipc.sems[s].named {
                     self.ipc.nsem_held(label, s)?;
                 }
-                out.word(u64::from(self.ipc.sems[s].vals[0]));
+                out.word(u64::from(self.ipc.sems[s].named_value));
                 Ok(Flow::Done)
             }
             _ => Err(fail(EINVAL)),
@@ -3746,6 +3750,26 @@ mod tests {
         while p.ipc_step(&mut w) {}
         // The segment went with the session that held it.
         assert_eq!(p.ipc.segs.iter().filter(|s| s.live).count(), 0);
+    }
+
+    #[test]
+    fn named_counts_check_the_entire_wire_word_before_narrowing() {
+        let (mut p, mut r) = (pipes(), Run::new());
+        let max = i32::MAX as u64;
+        let open = |value| with_cred(&[O_CREAT | O_EXCL, 0o600, value]);
+        for value in [max + 1, 1 << 32, u64::MAX] {
+            assert_eq!(r.err(&mut p, op::NSEM_OPEN, &open(value), b"/s"), EINVAL);
+        }
+        let id = r.ok(&mut p, op::NSEM_OPEN, &open(max), b"/s").words[0];
+        assert_eq!(
+            r.err(&mut p, op::NSEM_POST, &with_cred(&[id]), b""),
+            EOVERFLOW
+        );
+        assert_eq!(r.ok(&mut p, op::NSEM_VALUE, &[id], b"").words[0], max);
+        r.ok(&mut p, op::NSEM_WAIT, &with_cred(&[id, 1]), b"");
+        assert_eq!(r.ok(&mut p, op::NSEM_VALUE, &[id], b"").words[0], max - 1);
+        r.ok(&mut p, op::NSEM_POST, &with_cred(&[id]), b"");
+        assert_eq!(r.ok(&mut p, op::NSEM_VALUE, &[id], b"").words[0], max);
     }
 
     #[test]
