@@ -6,8 +6,9 @@
 # (300 s) of tests/wake-latency, the measuring thread of lat-measure.c at SCHED_FIFO 80 on CPU 0
 # and, in the hostile phase, the load of lat-load.c at SCHED_OTHER on all CPUs. As root.
 #
-# usage: run-linux.sh DIR     (lat-measure and lat-load in /tmp)
+# usage: run-linux.sh DIR     (lat-measure and lat-load beside this script)
 set -u
+BIN=$(dirname "$(readlink -f "$0")")
 D=${1:?directory}
 mkdir -p "$D"
 temp() { echo "$(date +%s.%N) $(vcgencmd measure_temp 2>/dev/null) $(vcgencmd get_throttled 2>/dev/null) $(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null)"; }
@@ -23,12 +24,12 @@ echo performance | tee /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor > /
 } > "$D/env.txt"
 temp > "$D/temp-start.txt"
 sleep 20
-/tmp/lat-measure 60 idle 0 > "$D/rec-idle.txt"
+"$BIN"/lat-measure 60 idle 0 > "$D/rec-idle.txt"
 temp > "$D/temp-after-idle.txt"
-/tmp/lat-load 4 > "$D/load.txt" &
+"$BIN"/lat-load 4 > "$D/load.txt" &
 LOAD=$!
 date +%s.%N > "$D/load-start.txt"
-/tmp/lat-measure 300 hostile 0 mhz > "$D/rec-hostile.txt"
+"$BIN"/lat-measure 300 hostile 0 mhz > "$D/rec-hostile.txt"
 temp > "$D/temp-end-load.txt"
 date +%s.%N > "$D/load-stop.txt"
 kill -TERM $LOAD

@@ -421,6 +421,7 @@ fn measure(work: &mut Work, secs: u64, level: u8) -> Phase {
     p
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_record(
     work: &mut Work,
     at: usize,
