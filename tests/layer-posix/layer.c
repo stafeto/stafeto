@@ -4349,11 +4349,12 @@ static int restartloop_first(void) {
     loop_tell("restart", first - die);
     long restart_errors = loop_errors[0] + loop_errors[1];
     long restart_eio = loop_eio[0] + loop_eio[1];
-    /* The program is quiet for 3 s, so that the service starts its own check of all the layers, and
-     * the ROLLBACK comes while the check runs: the check gives way to it (#891). */
+    /* The program is quiet for 4 s (2 s of silence, the wait for the next heartbeat of the service
+     * and a margin), so that the service starts its own check of all the layers, and the ROLLBACK
+     * comes while the check runs: the check gives way to it (#891). */
     loop_pause = 1;
-    struct timespec quiet3 = {3, 0};
-    nanosleep(&quiet3, NULL);
+    struct timespec quiet4 = {4, 0};
+    nanosleep(&quiet4, NULL);
     loop_pause = 0;
     struct timespec brief = {0, 300000000};
     nanosleep(&brief, NULL);

@@ -1321,21 +1321,26 @@ fn kernel_sources_differ(here: &std::path::Path, base_ref: &str) -> Result<bool,
     }
 }
 
-/// The programs among init and the process service whose sources differ from `base_ref`: a tree
-/// that changes one of them on purpose differs there for that reason alone, so that program is
-/// left out of the comparison and named on a line.
+/// The programs among init and the process service whose sources differ from `base_ref`, with the
+/// runtime library and the protocols they are built with: a tree that changes one of them on
+/// purpose differs there for that reason alone, so that program is left out of the comparison and
+/// named on a line.
 fn program_sources_differ(
     here: &std::path::Path,
     base_ref: &str,
 ) -> Result<Vec<&'static str>, String> {
     let mut changed = Vec::new();
-    for (package, dir) in [
-        ("init", "services/init"),
-        ("posix-process-service", "services/process"),
+    for (package, dirs) in [
+        ("init", ["services/init", "lib/rt", "proto"]),
+        (
+            "posix-process-service",
+            ["services/process", "lib/rt", "proto"],
+        ),
     ] {
         let status = Command::new("git")
             .current_dir(here)
-            .args(["diff", "--quiet", base_ref, "--", dir])
+            .args(["diff", "--quiet", base_ref, "--"])
+            .args(dirs)
             .status()
             .map_err(|e| format!("git diff: {e}"))?;
         match status.code() {
