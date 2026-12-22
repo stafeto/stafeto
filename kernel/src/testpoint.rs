@@ -142,6 +142,7 @@ mod points {
         if ktest::calls::kill_armed() {
             ktest::calls::portion_taken();
         }
+        el0::portion_pause();
     }
 
     pub fn section_done(number: usize) {

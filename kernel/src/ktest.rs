@@ -17,6 +17,7 @@ pub mod el0 {
     use core::ptr::NonNull;
 
     pub fn portion_done() {}
+    pub fn portion_pause() {}
     pub fn heads_taken(_level: u8, _heads: usize) {}
     pub fn timer_fired() {}
     pub fn note_idle_stack() {}

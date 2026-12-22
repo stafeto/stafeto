@@ -35,6 +35,7 @@
 .equ CALL_YIELD, 19                     // abi::Call::Yield
 .equ CALL_DEBUG_WRITE, 28             // abi::Call::DebugWrite
 .equ SVC_LOG_RACE, 0xFF0B               // ktest::el0::SVC_LOG_RACE
+.equ SVC_EXIT_ASK, 0xFF0E               // ktest::el0::SVC_EXIT_ASK
 .equ CALL_OBJECT_INFO, 27               // abi::Call::ObjectInfo
 .equ CALL_UPCALL_CONTROL, 32            // abi::Call::ThreadUpcallControl
 .equ UPCALL_ENABLE, 1                   // abi::UpcallControl::Enable
@@ -248,6 +249,21 @@ el0_log_writer:
 .global el0_log_judge
 el0_log_judge:
     svc     #SVC_LOG_RACE
+    svc     #SVC_DONE
+
+// Waits for the word at x0, then ends its process with process_exit.
+.global el0_wait_then_exit
+el0_wait_then_exit:
+1:  ldr     x2, [x0]
+    cbz     x2, 1b
+    mov     x0, #0
+    svc     #CALL_PROCESS_EXIT
+    svc     #SVC_DONE
+
+// The judge of the same test (svc #SVC_EXIT_ASK).
+.global el0_exit_ask
+el0_exit_ask:
+    svc     #SVC_EXIT_ASK
     svc     #SVC_DONE
 
 // Counts the takes of OBJ of this CPU (svc #SVC_TAKES_ALONE), sets the word
