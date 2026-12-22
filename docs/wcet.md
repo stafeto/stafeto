@@ -243,13 +243,18 @@ the loop. It retains instructions, registers and comparison constants.
 Internal branches name blocks, calls name functions, and `adr` and `adrp`
 keep the destination register. Bit-test branches keep the bit number.
 The key also includes register definitions found by walking backwards
-through a single incoming block from the exit-test registers. A direct
-literal setup is the simple case. `count not traced` flags incomplete
-evidence, including multiple incoming blocks, loads and calls. The walk
-does not prove data flow through the loop or follow earlier blocks.
+through a single incoming block from the exit-test registers.
+Each bounded row has a `basis`: a literal recorded in the facts, a
+named constant or expression checked by `each_bound_has_checked_evidence`,
+or `reason` for a limit justified by the row's `why` (such as device
+behaviour). The summary counts these separately. Open loops have no
+bound and stay in their own inventory.
 The `review` field records the header's inline chain (file and line), the
-comparison constants, direct callees, indirect call count and literal
-setup. The setup check also follows unique predecessors until a join,
+comparison constants, immediate steps (including post-index updates),
+direct callees, indirect call count and literal setup. A comparison
+outside the loop contributes its immediates when every path from the
+function entry to the loop passes its block. This applies to exact
+keys and carried keys. The setup check follows unique predecessors until a join,
 call or cycle. This catches a range cap set before a zero-trip branch
 even if the body key stays the same. It remains a partial check.
 

@@ -220,6 +220,7 @@ impl LoopId {
 
 pub struct LoopBound {
     id: LoopId,
+    basis: String,
     pub bound: u64,
     pub why: String,
 }
@@ -324,6 +325,7 @@ impl Annotations {
                 "build" if text_of(&t, "image", &what)? == IMAGES[0] => (),
                 "loop" => a.loops.push(LoopBound {
                     id: LoopId::parse(&t, &what)?,
+                    basis: text_of(&t, "basis", &what).unwrap_or_default(),
                     bound: u64::try_from(number_of(&t, "bound", &what)?)
                         .ok()
                         .filter(|&b| b >= 1)
@@ -933,7 +935,6 @@ pub struct Analyzer<'a> {
     pub issues: Issues,
     keys: BTreeMap<(usize, u64), String>,
     evidence: BTreeMap<(usize, u64), String>,
-    untraced: BTreeSet<(usize, u64)>,
     /// The blocks of each loop that no annotation bounded, for the report.
     pub bodies: BTreeMap<(usize, u64), BTreeSet<usize>>,
     /// Every loop on the paths analysed: its bound (1 for none), the header of
@@ -973,7 +974,6 @@ impl<'a> Analyzer<'a> {
             open: Vec::new(),
             issues: Issues::default(),
             keys: BTreeMap::new(),
-            untraced: BTreeSet::new(),
             bodies: BTreeMap::new(),
             evidence: BTreeMap::new(),
             seen: BTreeMap::new(),
@@ -1451,12 +1451,9 @@ impl<'a> Analyzer<'a> {
         {
             return *n;
         }
-        let (body, traced) = loop_key(self.image, ctx.f, self.cfg(ctx.f), set);
+        let body = loop_key(self.image, ctx.f, self.cfg(ctx.f), set);
         let evidence = comparisons(self.image, ctx.f, self.cfg(ctx.f), set);
         self.evidence.insert((ctx.f, key), evidence);
-        if !traced {
-            self.untraced.insert((ctx.f, key));
-        }
         let body = self.keys.entry((ctx.f, key)).or_insert(body);
         if let Some(row) = self
             .ann
@@ -1595,28 +1592,26 @@ struct Solve<'a> {
     complete: &'a mut bool,
 }
 
-/// Walk a straight-line preheader back from each exit register. Keep
-/// partial evidence too, but only call a literal initialization traced.
+/// Walk a straight-line preheader back from each exit register.
 fn preheader(
     function: &super::Function,
     cfg: &Cfg,
     blocks: &BTreeSet<usize>,
     text: &mut String,
     mut facts: Option<&mut Vec<String>>,
-) -> bool {
+) {
     let mut incoming = cfg
         .blocks
         .iter()
         .enumerate()
         .filter(|(n, b)| !blocks.contains(n) && b.succ.iter().any(|s| blocks.contains(s)));
     let Some((first, _)) = incoming.next() else {
-        return false;
+        return;
     };
     if incoming.next().is_some() {
-        return false;
+        return;
     }
     let mut wanted = BTreeSet::new();
-    let mut complete = true;
     for &n in blocks {
         let b = &cfg.blocks[n];
         let body = &function.insns[b.first..b.first + b.len];
@@ -1628,14 +1623,12 @@ fn preheader(
         }
         let test = if last.mnemonic.starts_with("b.") {
             let Some(i) = body.iter().rev().nth(1) else {
-                complete = false;
                 continue;
             };
             if !matches!(
                 i.mnemonic.as_str(),
                 "cmp" | "cmn" | "tst" | "subs" | "adds" | "ands"
             ) {
-                complete = false;
                 continue;
             }
             i
@@ -1646,7 +1639,7 @@ fn preheader(
         wanted.extend(test.operands.split(',').skip(skip).filter_map(reg));
     }
     if wanted.is_empty() {
-        return false;
+        return;
     }
     // Preserve the original one-block digest. For the secondary check
     // follow unique predecessors too: a range cap can precede a zero-trip
@@ -1659,7 +1652,7 @@ fn preheader(
         let code = &function.insns[before.first..before.first + before.len];
         for (index, i) in code.iter().enumerate().rev() {
             if wanted.is_empty() || matches!(i.flow(), Flow::Call | Flow::IndirectCall) {
-                return complete && wanted.is_empty();
+                return;
             }
             if i.flow() != Flow::Plain
                 || i.mnemonic.starts_with("st")
@@ -1674,7 +1667,6 @@ fn preheader(
                 continue;
             }
             if matches!(i.mnemonic.as_str(), "adr" | "adrp") {
-                complete = false;
                 continue;
             }
             let args = i.operands.split("//").next().unwrap().trim();
@@ -1684,20 +1676,14 @@ fn preheader(
                     "add" | "sub" | "mov" | "movk" | "movz" | "movn"
                 )
                 && let Some((_, value)) = args.split_once('#')
+                && !address_offset(code, index)
             {
-                let relocation = i.mnemonic == "add"
-                    && index > 0
-                    && code[index - 1].mnemonic == "adrp"
-                    && reg_number(&code[index - 1], 0) == reg_number(i, 1);
-                if !relocation {
-                    out.push(format!("init:{}:{value}", i.mnemonic));
-                }
+                out.push(format!("init:{}:{value}", i.mnemonic));
             }
             text.push_str(&format!("|init {} {args}", i.mnemonic));
             if matches!(i.mnemonic.as_str(), "mov" | "movz" | "movn") && args.contains('#') {
                 continue;
             }
-            complete = false;
             wanted.extend(args.split(',').skip(1).filter_map(reg));
         }
         if facts.is_none() || wanted.is_empty() {
@@ -1714,7 +1700,6 @@ fn preheader(
         }
         at = prev;
     }
-    complete && wanted.is_empty()
 }
 
 fn branch_args(operands: &str) -> &str {
@@ -1724,7 +1709,7 @@ fn branch_args(operands: &str) -> &str {
 
 /// Keep operands, constants and the shape of the control flow. Local
 /// branch targets are block numbers; calls use the callee's symbol.
-fn loop_key(image: &Image, f: usize, cfg: &Cfg, blocks: &BTreeSet<usize>) -> (String, bool) {
+fn loop_key(image: &Image, f: usize, cfg: &Cfg, blocks: &BTreeSet<usize>) -> String {
     use std::fmt::Write;
     let mut text = String::new();
     let function = &image.functions[f];
@@ -1754,23 +1739,57 @@ fn loop_key(image: &Image, f: usize, cfg: &Cfg, blocks: &BTreeSet<usize>) -> (St
             text.push(';');
         }
     }
-    let traced = preheader(function, cfg, blocks, &mut text, None);
+    preheader(function, cfg, blocks, &mut text, None);
     let hash = Sha256::digest(text.as_bytes());
-    (
-        format!(
-            "{:032x}",
-            u128::from_be_bytes(hash[..16].try_into().unwrap())
-        ),
-        traced,
+    format!(
+        "{:032x}",
+        u128::from_be_bytes(hash[..16].try_into().unwrap())
     )
+}
+
+fn comparison(i: &super::Insn) -> bool {
+    matches!(
+        i.mnemonic.as_str(),
+        "cmp" | "cmn" | "ccmp" | "ccmn" | "subs" | "adds" | "ands" | "tst" | "tbz" | "tbnz"
+    )
+}
+
+// A block outside the loop dominates its entries if omitting it cuts
+// every path from the function entry to the loop, including side entries.
+fn dominates(cfg: &Cfg, blocks: &BTreeSet<usize>, candidate: usize) -> bool {
+    let mut seen = vec![false; cfg.blocks.len()];
+    seen[candidate] = true;
+    let mut work = vec![0];
+    while let Some(at) = work.pop() {
+        if core::mem::replace(&mut seen[at], true) {
+            continue;
+        }
+        if blocks.contains(&at) {
+            return false;
+        }
+        work.extend(&cfg.blocks[at].succ);
+    }
+    true
 }
 
 fn comparisons(image: &Image, f: usize, cfg: &Cfg, blocks: &BTreeSet<usize>) -> String {
     let function = &image.functions[f];
     let mut facts = Vec::new();
-    for &b in blocks {
-        let block = &cfg.blocks[b];
-        for i in &function.insns[block.first..block.first + block.len] {
+    for (b, block) in cfg.blocks.iter().enumerate() {
+        let code = &function.insns[block.first..block.first + block.len];
+        let guard = !blocks.contains(&b);
+        if guard
+            && (!code
+                .iter()
+                .any(|i| comparison(i) && i.operands.contains('#'))
+                || !dominates(cfg, blocks, b))
+        {
+            continue;
+        }
+        for (index, i) in code.iter().enumerate() {
+            if guard && !comparison(i) {
+                continue;
+            }
             match i.flow() {
                 Flow::Call => facts.push(format!(
                     "call:{}",
@@ -1781,13 +1800,18 @@ fn comparisons(image: &Image, f: usize, cfg: &Cfg, blocks: &BTreeSet<usize>) -> 
                 Flow::IndirectCall => facts.push("indirect".into()),
                 _ => {}
             }
-            if matches!(
-                i.mnemonic.as_str(),
-                "cmp" | "cmn" | "ccmp" | "ccmn" | "subs" | "adds" | "ands" | "tst" | "tbz" | "tbnz"
-            ) {
-                for arg in i.operands.split("//").next().unwrap().split(',') {
+            let args = i.operands.split("//").next().unwrap().trim();
+            if let Some((_, step)) = args.split_once("],")
+                && step.trim().starts_with('#')
+            {
+                facts.push(format!("post:{}:{}", i.mnemonic, step.trim()));
+            }
+            let arithmetic = matches!(i.mnemonic.as_str(), "add" | "sub");
+            if comparison(i) || arithmetic && !address_offset(code, index) {
+                let prefix = if guard { "guard:" } else { "" };
+                for arg in args.split(',') {
                     if let Some((_, value)) = arg.split_once('#') {
-                        facts.push(format!("{}:{value}", i.mnemonic));
+                        facts.push(format!("{prefix}{}:{}", i.mnemonic, value.trim()));
                     }
                 }
             }
@@ -1796,6 +1820,13 @@ fn comparisons(image: &Image, f: usize, cfg: &Cfg, blocks: &BTreeSet<usize>) -> 
     preheader(function, cfg, blocks, &mut String::new(), Some(&mut facts));
     facts.sort();
     facts.join(";")
+}
+
+fn address_offset(code: &[super::Insn], index: usize) -> bool {
+    index > 0
+        && code[index].mnemonic == "add"
+        && code[index - 1].mnemonic == "adrp"
+        && reg_number(&code[index - 1], 0) == reg_number(&code[index], 1)
 }
 
 fn atomic_retry(ops: &[&super::Insn]) -> bool {
@@ -2503,11 +2534,21 @@ fn analyse(
         let _ = writeln!(text, "  review {} {}: {review}", id.function, id.key());
         reviews.insert(id, review);
     }
-    let untraced = frame.untraced.union(&plain.untraced).count();
+    let mut counts = [0; 3];
+    for row in &ann.loops {
+        match row.basis.as_str() {
+            "reason" if !row.why.trim().is_empty() => counts[2] += 1,
+            "" | "reason" => {
+                let _ = writeln!(summary, "WARNING missing bound evidence: {:?}", row.id);
+            }
+            basis if basis.starts_with("literal: ") => counts[0] += 1,
+            _ => counts[1] += 1,
+        }
+    }
     let _ = writeln!(
         summary,
-        "  count not traced: {untraced} of {} reviewed loops",
-        keys.len()
+        "  bound evidence: {} literal, {} named constant, {} reason",
+        counts[0], counts[1], counts[2]
     );
     let locations = sites;
     // OBJ witnesses: dispatch acquires immediately before calling the
@@ -2660,16 +2701,11 @@ fn analyse(
         });
         let _ = writeln!(
             text,
-            "  {} bound {}{inside}, {} blocks{}{}",
+            "  {} bound {}{inside}, {} blocks{}",
             locate(image, f, at),
             s.bound,
             s.blocks,
             if s.bounded { "" } else { " (no bound)" },
-            if frame.untraced.contains(&(f, at)) || plain.untraced.contains(&(f, at)) {
-                " (count not traced)"
-            } else {
-                ""
-            }
         );
     }
     if let Some(t) = traced {
@@ -3029,6 +3065,147 @@ pub fn run(args: &[String], refresh: bool) -> Result<(), String> {
 mod tests {
     use super::*;
 
+    // The bare-metal binary cannot be linked into a host test. Read its
+    // simple declarations and require explicit review of new expressions.
+    fn declared(file: &str, name: &str) -> String {
+        let text = std::fs::read_to_string(root().join(file)).unwrap();
+        let (_, tail) = text.split_once(&format!("const {name}:")).unwrap();
+        tail.split_once('=')
+            .unwrap()
+            .1
+            .split_once(';')
+            .unwrap()
+            .0
+            .trim()
+            .to_owned()
+    }
+
+    #[test]
+    fn each_bound_has_checked_evidence() {
+        let ann = Annotations::parse(include_str!("../../../tools/wcet/bounds.toml")).unwrap();
+        let kernel = |file: &str, name: &str| -> u64 {
+            declared(&format!("kernel/src/{file}.rs"), name)
+                .parse()
+                .unwrap()
+        };
+        let cpus: u64 = declared("kboot/src/bootinfo.rs", "MAX_CPUS")
+            .parse()
+            .unwrap();
+        let frames = kcore::pagelist::FRAMES_PER_SECTION as u64;
+        let page = kcore::PAGE_SIZE;
+        let portion = kernel("process/maps", "PORTION");
+        let replenishments = kcore::budget::MAX_REPLENISHMENTS as u64;
+        assert_eq!(
+            declared("kernel/src/memory.rs", "CREATE_PORTION"),
+            "FRAMES_PER_SECTION"
+        );
+        assert_eq!(
+            declared("kernel/src/timer.rs", "FIRE_PORTION"),
+            "kcore::timer::FIRE_PORTION - cfg!(feature = \"stamps\") as usize"
+        );
+        for row in &ann.loops {
+            let facts = ann.reviews[&row.id].split_once(" | ").unwrap().1;
+            let expected = match row.basis.as_str() {
+                "reason" => {
+                    assert!(!row.why.trim().is_empty());
+                    continue;
+                }
+                "literal: guard:cmp:0x10" | "literal: cmp:0x200" => {
+                    let literal = row.basis.strip_prefix("literal: ").unwrap();
+                    assert!(facts.split(';').any(|fact| fact == literal));
+                    let limit =
+                        u64::from_str_radix(literal.rsplit_once("0x").unwrap().1, 16).unwrap();
+                    limit - u64::from(literal.starts_with("guard:"))
+                }
+                "CHUNK" => kcore::handles::CHUNK as u64,
+                "MAX_MAPPINGS" => u64::from(abi::MAX_MAPPINGS),
+                "MAX_CPUS" => cpus,
+                "MAX_CPUS and RECLAIM_BATCH" => {
+                    assert_eq!(cpus, kernel("qsbr", "RECLAIM_BATCH"));
+                    cpus
+                }
+                "MAX_ORDER + 1" => u64::from(kcore::frames::MAX_ORDER) + 1,
+                "LEVELS" => kcore::timer::LEVELS as u64,
+                "LEVELS + 1" => kcore::timer::LEVELS as u64 + 1,
+                "MESSAGE_HANDLES" => abi::MESSAGE_HANDLES as u64,
+                "LIFT_DEPTH" => kernel("channel/message", "LIFT_DEPTH"),
+                "PAGE_SIZE / 8" => page / 8,
+                "PAGE_SIZE / 16" => page / 16,
+                "PAGE_SIZE / 32" => page / 32,
+                "PAGE_SIZE / 64" => page / 64,
+                "PAGE_SIZE / 512" => page / 512,
+                "OUTBOX" => kernel("cmd", "OUTBOX"),
+                "CREATE_PORTION * 64" => frames * (page / 64),
+                "CREATE_PORTION" => frames,
+                "FRAMES_PER_SECTION + 2" | "CREATE_PORTION + 2" => frames + 2,
+                "FRAMES_PER_SECTION + 1" => frames + 1,
+                "PORTION and DMA_PAGES_MAX" => {
+                    assert_eq!(portion, abi::DMA_PAGES_MAX);
+                    portion
+                }
+                "PORTION" => portion,
+                "EXEC_PORTION" => kernel("process/maps", "EXEC_PORTION"),
+                "FIRE_PORTION" => kcore::timer::FIRE_PORTION as u64,
+                "FIRE_PORTION + 1" => kcore::timer::FIRE_PORTION as u64 + 1,
+                "BUFFERS_PORTION" => kernel("process/teardown", "BUFFERS_PORTION"),
+                "REPLIES_PORTION + 1" => {
+                    let expr = declared("kernel/src/process/teardown.rs", "REPLIES_PORTION");
+                    expr.strip_prefix("if cfg!(feature = \"stamps\") { 24 } else { ")
+                        .unwrap()
+                        .strip_suffix(" }")
+                        .unwrap()
+                        .parse::<u64>()
+                        .unwrap()
+                        + 1
+                }
+                "THREADS_PORTION + 1" => kernel("process/teardown", "THREADS_PORTION") + 1,
+                "UNPARK_PORTION + 1" => kernel("process/control", "UNPARK_PORTION") + 1,
+                "MAX_DEVICES + 1" => kernel("msi", "MAX_DEVICES") + 1,
+                "POLLS + 1" => kernel("arch/its", "POLLS") + 1,
+                "ITT_MAX_BYTES / 16 + 1" => kcore::its::ITT_MAX_BYTES as u64 / 16 + 1,
+                "MAX_REPLENISHMENTS" => replenishments,
+                "2 * MAX_REPLENISHMENTS + 1" => 2 * replenishments + 1,
+                "MAX_REPLENISHMENTS + 1" => replenishments + 1,
+                "DMA_PINS_MAX + 1" => abi::DMA_PINS_MAX + 1,
+                "SCAN_STEP" => kcore::lazylist::SCAN_STEP as u64,
+                "CLOSE_PORTION + 1" => kernel("channel/mod", "CLOSE_PORTION") + 1,
+                "PRESENT_PAGES_MAX" => abi::PRESENT_PAGES_MAX,
+                "PLACED_MAPPINGS" => kernel("process/maps", "PLACED_MAPPINGS"),
+                other => panic!("unchecked basis {other:?} for {:?}", row.id),
+            };
+            assert_eq!(row.bound, expected, "{} {:?}", row.basis, row.id);
+        }
+    }
+
+    #[test]
+    fn a_changed_step_or_dominating_guard_loses_the_review() {
+        let listing = "100 <looped>:\n100:\tcmp\tx1, #0x20\n104:\tb.hi\t0x120\n108:\tmov\tx0, #0x0\n10c:\tldr\tx2, [x3], #0x8\n110:\tadd\tx0, x0, #0x1\n114:\tsub\tx4, x4, #0x4\n118:\tcmp\tx0, x1\n11c:\tb.lo\t0x10c\n120:\tret\n";
+        let inspect = |text: &str| {
+            let image = Image::parse(text).unwrap();
+            let ann = Annotations::parse(BOUNDS).unwrap();
+            let mut a = Analyzer::new(&image, &ann);
+            a.wcet(0);
+            let (id, pos) = inventory(&image, a.keys).pop_first().unwrap();
+            Reviews::from([(id, format!("f.rs:1 | {}", a.evidence[&pos]))])
+        };
+        let old = inspect(listing);
+        for (from, to) in [
+            ("#0x1", "#0x2"),
+            ("#0x4", "#0x5"),
+            ("#0x8", "#0x10"),
+            ("#0x20", "#0x21"),
+        ] {
+            let new = inspect(&listing.replace(from, to));
+            if from == "#0x20" {
+                assert!(old.keys().eq(new.keys()));
+                assert!(moved_keys(&old, &new).is_err());
+            } else {
+                assert!(old.keys().ne(new.keys()));
+                assert!(moved_keys(&old, &new).unwrap().is_empty());
+            }
+        }
+    }
+
     #[test]
     fn only_unique_unmatched_sites_carry_bounds() {
         let id = |body: &str| LoopId {
@@ -3210,7 +3387,7 @@ ffffffffc000004c:      \tret
                 );
                 let image = Image::parse(&listing).unwrap();
                 let cfg = Cfg::build(&image, 0, &Annotations::parse(BOUNDS).unwrap());
-                loop_key(&image, 0, &cfg, &BTreeSet::from([0])).0
+                loop_key(&image, 0, &cfg, &BTreeSet::from([0]))
             };
             assert_ne!(key(3, 256), key(5, 256));
         }
