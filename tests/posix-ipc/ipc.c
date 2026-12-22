@@ -32,7 +32,6 @@
 #include <unistd.h>
 
 #define CHECK(c) do { if (!(c)) { printf("posix-ipc: line %d: %s errno %d\n", __LINE__, #c, errno); fflush(stdout); return 20; } } while (0)
-#define RUN(f) do { int r = f(); if (r) return r; printf("posix-ipc: " #f " ok\n"); fflush(stdout); } while (0)
 
 static void pause_ms(long ms) {
     struct timespec t = {0, ms * 1000000L};
@@ -44,6 +43,8 @@ static long long now_ms(void) {
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (long long)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
+
+#define RUN(f) do { long long began = now_ms(); int r = f(); if (r) return r; printf("posix-ipc: " #f " ok %lld ms\n", now_ms() - began); fflush(stdout); } while (0)
 
 static struct timespec after_ms(long ms) {
     struct timespec t;
@@ -495,15 +496,27 @@ static int msg_processes(void) {
     CHECK(now_ms() - began >= 20);
     CHECK(wait_ok(pid));
     /* A queue removed under a receiver that waits: EIDRM. */
+    int ready[2];
+    CHECK(pipe(ready) == 0);
     pid = fork();
     CHECK(pid >= 0);
     if (pid == 0) {
+        /* The parent removes the queue after this report. A child that
+         * starts later than the removal gets EINVAL for the removed
+         * identifier. */
+        close(ready[0]);
+        if (write(ready[1], "r", 1) != 1) _exit(2);
+        close(ready[1]);
         errno = 0;
         ssize_t got = msgrcv(id, &in, sizeof in.text, 0, 0);
         int why = errno;
         if (got != -1 || why != EIDRM) printf("posix-ipc: the waiter got %zd errno %d\n", got, why);
         _exit(got == -1 && why == EIDRM ? 0 : 1);
     }
+    close(ready[1]);
+    char go;
+    CHECK(read(ready[0], &go, 1) == 1);
+    close(ready[0]);
     pause_ms(40);
     CHECK(msgctl(id, IPC_RMID, NULL) == 0);
     CHECK(wait_ok(pid));
