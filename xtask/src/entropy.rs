@@ -957,7 +957,11 @@ pub fn random_restart_breaks() -> Result<(), String> {
             crate::BOOT_TIMEOUT,
         )?;
         qemu::expect_marker(&output, "init: posix-random ended: exit code 20")?;
-        if output.lines.iter().any(|l| l == "posix-random: restart ok") {
+        if output
+            .lines
+            .iter()
+            .any(|l| qemu::marker_in(l, "posix-random: restart ok"))
+        {
             return Err(format!("the probe passed with {what}"));
         }
         println!("random-restart-breaks: {what} is caught");
@@ -1039,7 +1043,11 @@ pub fn random_breaks() -> Result<(), String> {
         &kernel.elf,
     )?;
     qemu::expect_marker(&output, "init: posix-random ended: exit code 20")?;
-    if output.lines.iter().any(|l| l == "posix-random: ok") {
+    if output
+        .lines
+        .iter()
+        .any(|l| qemu::marker_in(l, "posix-random: ok"))
+    {
         return Err("the loader that gives zeros passed the probe".into());
     }
     qemu::expect_marker(&output, "check failed at line")?;

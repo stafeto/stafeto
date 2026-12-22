@@ -266,7 +266,8 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # sysconf says ARG_MAX 131072 and NGROUPS_MAX 32, as limits.h does (#1113); tagged pin-a5325c1c.
 # A locale name the program gives and no data has fails (ENOENT, NULL), tagged pin-5824e511.
 # pathconf(_PC_PATH_MAX) says 4096, as limits.h does (#1113); tagged pin-400f6c62.
-COMMIT = "400f6c6211f338c0dacf24755271dc6e4c5d0fe4"
+# sysconf(_SC_MINSIGSTKSZ) reads AT_MINSIGSTKSZ (#1115); tagged pin-c05bda04.
+COMMIT = "c05bda04df0e5069455ec976653044fdf5afd232"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"

@@ -230,8 +230,9 @@ pub const STEPS_CHECKS: [&str; 6] = [
 ];
 
 /// The checks of the read role.
-pub const READ_CHECKS: [&str; 32] = [
+pub const READ_CHECKS: [&str; 33] = [
     "no layer service is not waited for",
+    "startup stack under signals",
     "read pub whole",
     "pread",
     "lseek",
@@ -551,9 +552,10 @@ fn boot_with(
         &[("STAFETO_DATA_POSIX_MODE", mode.role())],
         Vec::new(),
     )?;
+    // A probe and its breaks run at once in one process with one role: each boot has its own disk.
     let disk = Disk(std::env::temp_dir().join(format!(
         "stafeto-data-posix-{}-{}.img",
-        std::process::id(),
+        crate::unique_id(),
         mode.role()
     )));
     crate::data_image::make_posix_volume(&disk.0, disk_bytes(mode))?;
@@ -1473,7 +1475,7 @@ fn sectors_of_the_sequence(
 ) -> Result<u64, String> {
     let disk = Disk(std::env::temp_dir().join(format!(
         "stafeto-data-posix-{}-count.img",
-        std::process::id()
+        crate::unique_id()
     )));
     crate::data_image::make_posix_volume(&disk.0, DISK_BYTES)?;
     let lines = crash_boot(
@@ -1560,7 +1562,7 @@ fn crash_point(
 ) -> Result<(), String> {
     let disk = Disk(std::env::temp_dir().join(format!(
         "stafeto-data-posix-{}-crash-{point}.img",
-        std::process::id()
+        crate::unique_id()
     )));
     crate::data_image::make_posix_volume(&disk.0, DISK_BYTES)?;
     let marker = format!("datafs: crash point {point}");

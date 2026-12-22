@@ -113,7 +113,7 @@ mod auxv {
 /// (relibc builds the static TLS from `PT_TLS`), the page size and, for
 /// a set-ID program, AT_SECURE, and, with `random`, AT_RANDOM (the address
 /// of the 16 bytes in the start area, `proto_loader::RANDOM_AT`); then
-/// AT_NULL. Six pairs, seven with `random`.
+/// AT_NULL. Seven pairs, eight with `random`.
 #[cfg(not(feature = "shared"))]
 fn auxiliary(out: &mut [usize], secure: bool, random: bool) {
     use auxv::*;
@@ -132,6 +132,10 @@ fn auxiliary(out: &mut [usize], secure: bool, random: bool) {
         (AT_PHNUM, phnum),
         (AT_PAGESZ, 4096),
         (AT_SECURE, usize::from(secure)),
+        (
+            proto_loader::auxv::AT_MINSIGSTKSZ as usize,
+            proto_loader::auxv::SIGNAL_STACK_BYTES as usize,
+        ),
         if random {
             (AT_RANDOM, proto_loader::RANDOM_AT as usize)
         } else {

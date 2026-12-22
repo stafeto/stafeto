@@ -924,6 +924,7 @@ pub fn twin(name: &str) -> &str {
         || name == crate::pi5::BREAK_POWER_IMAGE
         || name == crate::pi5::FILES_LOST_IMAGE
         || name == crate::pi5::NO_LEND_IMAGE
+        || crate::pi5::FEED_IMAGES.contains(&name)
     {
         return crate::pi5::IMAGE;
     }
@@ -2830,12 +2831,17 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             }
             files
         }
-        "boot-event-suites.img" => {
+        "boot-event-suites.img" | "boot-rust-overflow.img" => {
             let mut files = net_files(name);
-            for (path, tag) in [
-                ("/bin/uv-tests", "uv-tests"),
-                ("/bin/mio-tests", "mio-tests"),
-            ] {
+            let programs: &[(&str, &str)] = if name == "boot-rust-overflow.img" {
+                &[("/bin/rust-overflow", "rust-overflow")]
+            } else {
+                &[
+                    ("/bin/uv-tests", "uv-tests"),
+                    ("/bin/mio-tests", "mio-tests"),
+                ]
+            };
+            for &(path, tag) in programs {
                 let data =
                     std::fs::read(crate::target_dir().join("event-suites").join(tag)).unwrap();
                 files.push(of(path, 0o755, ROOT, Source::Bytes(tag, data.leak())));
@@ -3073,6 +3079,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-wgd-restart.img"
         | "boot-wgd-writable.img"
         | "boot-wgd-open.img"
+        | "boot-wgd-late-join.img"
         | "boot-wgd-flood.img" => vec![of(
             "/etc/netd.conf",
             0o644,
@@ -3081,6 +3088,16 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
                 "netd.conf",
                 b"address 10.0.2.15/24\ngateway 10.0.2.2\nswitch 1\n",
             ),
+        )],
+        "boot-vpn-data.img"
+        | "boot-vpn-data-crash.img"
+        | "boot-vpn-data-break.img"
+        | "boot-vpn-data-hang.img"
+        | "boot-vpn-data-hangbreak.img" => vec![of(
+            "/etc/netd.conf",
+            0o644,
+            ROOT,
+            Source::Bytes("netd.conf", crate::vpn_boot_data::NETD_CONF),
         )],
         "boot-net-probe-static.img" | "boot-net-probe-its-static.img" => vec![of(
             "/etc/netd.conf",

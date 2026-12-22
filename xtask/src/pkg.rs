@@ -165,20 +165,31 @@ fn program_bytes(package: &str, program: &str) -> Result<Vec<u8>, String> {
     };
     let work = crate::target_dir().join("pkg/work").join(package);
     std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
-    let elf = work.join(program);
-    std::fs::copy(&built, &elf).map_err(|e| format!("{}: {e}", built.display()))?;
+    crate::publish(&work.join(program), |elf| {
+        stripped_program(&built, elf, program)
+    })
+}
+
+fn stripped_program(built: &Path, elf: &Path, program: &str) -> Result<Vec<u8>, String> {
+    std::fs::copy(built, elf).map_err(|e| format!("{}: {e}", built.display()))?;
     let objdump = crate::llvm_tool("llvm-objdump")?;
-    crate::disasm::erratum_835769(&elf, &objdump)?;
-    crate::disasm::erratum_843419(&elf)?;
+    crate::disasm::erratum_835769(elf, &objdump)?;
+    crate::disasm::erratum_843419(elf)?;
     let stack = crate::static_stack(program);
     if let Some(stack) = stack {
-        crate::check_static_elf(&elf, stack)?;
+        crate::check_static_elf(elf, stack)?;
     }
-    crate::strip_elf(&elf, &crate::llvm_tool("llvm-objcopy")?)?;
+    crate::strip_elf(elf, &crate::llvm_tool("llvm-objcopy")?)?;
     if stack.is_some() {
-        crate::no_build_path(&elf, &crate::root())?;
+        crate::no_build_path(elf, &crate::root())?;
     }
-    std::fs::read(&elf).map_err(|e| format!("{}: {e}", elf.display()))
+    std::fs::read(elf).map_err(|e| format!("{}: {e}", elf.display()))
+}
+
+fn publish_package(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    crate::publish(path, |part| {
+        std::fs::write(part, bytes).map_err(|e| format!("{}: {e}", part.display()))
+    })
 }
 
 /// The builds the programs of `selected` need: the names of the dynamic
@@ -988,9 +999,7 @@ pub fn build(opts: &Options) -> Result<Vec<Built>, String> {
                 carry::carry_source(base, &p.name, source, &out_dir, &carry::fetch)?;
             }
             let path = out_dir.join(file_name(p));
-            let temp = path.with_extension("stpkg.part");
-            std::fs::write(&temp, &bytes).map_err(|e| format!("{}: {e}", temp.display()))?;
-            std::fs::rename(&temp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+            publish_package(&path, &bytes)?;
             if opts.out.is_none() {
                 BUILT
                     .lock()
@@ -1116,9 +1125,7 @@ pub fn build(opts: &Options) -> Result<Vec<Built>, String> {
             )
         })?;
         let path = out_dir.join(file_name(p));
-        let temp = path.with_extension("stpkg.part");
-        std::fs::write(&temp, &bytes).map_err(|e| format!("{}: {e}", temp.display()))?;
-        std::fs::rename(&temp, &path).map_err(|e| format!("{}: {e}", path.display()))?;
+        publish_package(&path, &bytes)?;
         if opts.out.is_none() {
             BUILT
                 .lock()

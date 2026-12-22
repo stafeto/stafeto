@@ -1686,15 +1686,15 @@ impl Guest {
         if self.sys == System::F1 {
             return self.fs_profile();
         }
-        let last = parse_profile(&self.run.text()).map_or(0, |(id, _)| id);
+        let last = parse_profile(self.run.lines()).map_or(0, |(id, _)| id);
         crate::net_tls::capture(&mut self.run, "posix-net stat", "profile", DIALOG_STEP)?;
         for _ in 0..20 {
-            let text = self.run.text();
-            if let Some((id, mut pairs)) = parse_profile(&text)
+            let text = self.run.lines();
+            if let Some((id, mut pairs)) = parse_profile(text)
                 && id > last
             {
                 // The file service's counters ride with the network service's.
-                pairs.extend(parse_fs_profile(&text).unwrap_or_default());
+                pairs.extend(parse_fs_profile(text).unwrap_or_default());
                 return Ok(pairs);
             }
             crate::net_tls::capture(&mut self.run, "sleep 1", "profwait", DIALOG_STEP)?;
@@ -1708,7 +1708,7 @@ impl Guest {
     fn fs_profile(&mut self) -> Result<Vec<(String, u64)>, String> {
         crate::net_tls::capture(&mut self.run, "sleep 2", "fsprof", DIALOG_STEP)?;
         // A service that made no call has printed nothing: its counters are zero.
-        Ok(parse_fs_profile(&self.run.text()).unwrap_or_else(|| {
+        Ok(parse_fs_profile(self.run.lines()).unwrap_or_else(|| {
             ["fs_calls", "fs_reads", "fs_snaps"]
                 .iter()
                 .map(|n| ((*n).to_owned(), 0))
@@ -1776,7 +1776,7 @@ impl Guest {
         let settle = |run: &mut qemu::Run, what: &str, prefix: &str| -> Result<(), String> {
             let began = Instant::now();
             let count =
-                |run: &qemu::Run| run.text().iter().filter(|l| l.starts_with(prefix)).count();
+                |run: &qemu::Run| run.lines().iter().filter(|l| l.starts_with(prefix)).count();
             let mut last = (count(run), Instant::now());
             while last.1.elapsed() < Duration::from_secs(5) {
                 crate::net_tls::capture(run, "sleep 1", "pump", wait)?;
@@ -1806,7 +1806,7 @@ impl Guest {
         for _ in 0..160 {
             crate::net_tls::capture(&mut self.run, "posix-net stat", "trace-n", wait)?;
             crate::net_tls::capture(&mut self.run, "sleep 1", "pump", wait)?;
-            let text = self.run.text();
+            let text = self.run.lines();
             if text
                 .iter()
                 .any(|l| matches!(l.trim(), "tr k done" | "tr k none"))
@@ -1947,7 +1947,11 @@ fn boot_linux(prep: &Prepared, sys: System, tls: bool) -> Result<Guest, String> 
             .trim_start_matches("linux-guest: features ")
             .trim()
             .to_owned();
-        run.expect_line("ready", |l| l == "linux-guest: ready", DIALOG_STEP)?;
+        run.expect_line(
+            "ready",
+            |l| qemu::marker_in(l, "linux-guest: ready"),
+            DIALOG_STEP,
+        )?;
         run.expect("# ", DIALOG_STEP)?;
         linux_guest::workers_up(&mut run, DIALOG_STEP, 4)?;
         let conf = if tls {

@@ -73,7 +73,48 @@ impl fmt::Debug for UserData {
     }
 }
 
+/// The bytes the canonical text of any `UserData` needs at most: 8 peer lines of at most 66
+/// bytes, `identity boot` and a `vpc` line.
+pub const CANONICAL_MAX: usize = MAX_PEERS * 66 + 14 + 24;
+
+struct Cursor<'a> {
+    out: &'a mut [u8],
+    at: usize,
+}
+
+impl fmt::Write for Cursor<'_> {
+    fn write_str(&mut self, s: &str) -> fmt::Result {
+        let end = self.at.checked_add(s.len()).ok_or(fmt::Error)?;
+        self.out
+            .get_mut(self.at..end)
+            .ok_or(fmt::Error)?
+            .copy_from_slice(s.as_bytes());
+        self.at = end;
+        Ok(())
+    }
+}
+
 impl UserData {
+    /// Writes the data as the one text `parse` reads back to the same set: the peers in order,
+    /// `identity boot`, `vpc`. Returns the length, or None when `out` is too short
+    /// (`CANONICAL_MAX` bytes always fit).
+    pub fn write_canonical(&self, out: &mut [u8]) -> Option<usize> {
+        use fmt::Write;
+        let mut w = Cursor { out, at: 0 };
+        for p in self.peers() {
+            let key = key_text(&p.key);
+            let key = core::str::from_utf8(&key).ok()?;
+            writeln!(w, "peer {key} {}", Ipv4Addr::from(p.address)).ok()?;
+        }
+        if self.identity_boot {
+            writeln!(w, "identity boot").ok()?;
+        }
+        if let Some(v) = self.vpc {
+            writeln!(w, "vpc {}/{}", Ipv4Addr::from(v.base), v.prefix).ok()?;
+        }
+        Some(w.at)
+    }
+
     /// The peers in ascending order of key, 1 to 8 of them.
     pub fn peers(&self) -> &[Peer] {
         &self.peers[..self.count]

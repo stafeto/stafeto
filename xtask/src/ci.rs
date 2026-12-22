@@ -58,7 +58,7 @@ pub fn groups() -> Vec<String> {
 /// The probes that the job `smoke` of a short request always runs, besides the probes that the
 /// diff adds or edits (`CI_SMOKE_PROBES`, from `cargo xtask ci-scope`). The kernel boots and the
 /// init tests are the group `kernel`, which a request always runs.
-const SMOKE: [&str; 3] = ["posix-procs", "net-try", "data-posix"];
+pub(crate) const SMOKE: [&str; 3] = ["posix-procs", "net-try", "data-posix"];
 
 /// Every probe of a request with its group: the names the short tier looks the diff up in.
 pub fn probe_groups() -> Vec<(String, String)> {
@@ -701,6 +701,13 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("net-wgd", 70),
     ("net-wgd break", 10),
     ("net-wgd break-methods", 10),
+    ("net-vpn-data a", 240),
+    ("net-vpn-data b", 170),
+    ("vpn-data c", 260),
+    ("vpn-data break kill", 200),
+    ("net-vpn-data break", 50),
+    ("net-wgd ready", 40),
+    ("net-wgd break-join", 40),
     ("power button", 9),
     ("init end off", 9),
     ("power button GICv3", 7),
@@ -1662,7 +1669,7 @@ fn run_lanes_in(names: &[String], lanes: Lanes, env: Env) -> Result<(), String> 
     }
 }
 
-fn weight(name: &str) -> u32 {
+pub(crate) fn weight(name: &str) -> u32 {
     WEIGHTS
         .iter()
         .find(|(n, _)| *n == name)
@@ -2911,6 +2918,11 @@ mod tests {
                 "net-wgd",
                 "net-wgd break",
                 "net-wgd break-methods",
+                "net-vpn-data a",
+                "net-vpn-data b",
+                "net-vpn-data break",
+                "net-wgd ready",
+                "net-wgd break-join",
                 "net-try",
                 "net-try restart",
                 "net-tls",

@@ -55,10 +55,9 @@ fn run() -> Result<()> {
         .take::<Budget>("shake")
         .map_err(|_| "handshake budget")?;
     #[cfg(feature = "boot-peers")]
-    let (generation, length) = {
+    let generation = {
         let args = proto_init::ServiceArgs::read(start.args()).map_err(|_| "startup args")?;
-        let n = u32::from_le_bytes(args.own.try_into().map_err(|_| "snapshot length")?) as usize;
-        (u64::from(args.instance) + 1, n)
+        u64::from(args.instance) + 1
     };
     #[cfg(not(feature = "boot-peers"))]
     let snapshot = start
@@ -66,6 +65,10 @@ fn run() -> Result<()> {
         .map_err(|_| "snapshot")?;
     let channel = sys::channel_create(LEVEL).map_err(|_| "channel")?;
     let wait = Waiter::new(&channel, 0, LEVEL).map_err(|_| "timer")?;
+    // The user data may still be on its way from the metadata service: nothing is attached, no
+    // key is drawn and nothing answers until the snapshot is ready.
+    #[cfg(feature = "boot-peers")]
+    snapshot_ready(&channel, &wait);
     #[cfg(feature = "boot-peers")]
     let private = Zeroizing::new(entropy(&start.parent).map_err(|_| "NO_ENTROPY")?);
     let seed = Zeroizing::new(entropy(&start.parent)?);
@@ -116,7 +119,7 @@ fn run() -> Result<()> {
     .ok_or("configuration")?;
     #[cfg(feature = "boot-peers")]
     let mut tunnel = {
-        let file = page.get(..length).ok_or("snapshot length")?;
+        let file = proto_init::public_data(page).map_err(|_| "snapshot length")?;
         if let Some(error) = Tunnel::user_data_error(file) {
             rt::println!("vpn: {error}");
         }
@@ -148,6 +151,16 @@ fn run() -> Result<()> {
         store(L.fill_entry(i), i);
     }
     store(sw::FILL_HEAD, L.rx_slots);
+    #[cfg(feature = "port-probe")]
+    if generation == 1 {
+        // Give the host time to prepare the first initiation before JOIN.
+        rt::println!("wgd: prepare {}", wgd::public_text(&tunnel.public_key()));
+        let deadline = sys::clock_now().map_err(|_| "clock")? + 100_000_000;
+        while let Waited::Got(_) = wait
+            .receive_until(&channel, deadline)
+            .map_err(|_| "prepare")?
+        {}
+    }
     join(&net)?;
     #[cfg(feature = "session-probe")]
     session_probe::run(&net);
@@ -312,6 +325,28 @@ fn run() -> Result<()> {
         if handshake {
             let spent = rt::time::ticks_to_ns(rt::time::now().saturating_sub(began));
             probe.handshake(class, spent, send.map(|_| output[42]));
+        }
+    }
+}
+
+/// Waits until init says the snapshot at `CONFIG` is ready (its state word, read with Acquire
+/// order, goes from pending to ready or failed once). The wait is on the timer, a tenth of a
+/// second at a time, never a spin. In the state failed init has printed the reason, and this
+/// process stays idle: it attaches to nothing and is no reason for a restart.
+#[cfg(feature = "boot-peers")]
+fn snapshot_ready(channel: &Handle<Channel>, wait: &Waiter) {
+    // SAFETY: init mapped the page, aligned, read-only, before this process ran.
+    let state = unsafe { &*(CONFIG as *const AtomicU32) };
+    loop {
+        let wake = rt::time::ticks_to_ns(rt::time::now()) + 100_000_000;
+        match state.load(Ordering::Acquire) {
+            proto_init::VPN_READY => return,
+            proto_init::VPN_FAILED => {
+                let _ = wait.receive_until(channel, wake + 900_000_000);
+            }
+            _ => {
+                let _ = wait.receive_until(channel, wake);
+            }
         }
     }
 }

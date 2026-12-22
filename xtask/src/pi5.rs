@@ -380,6 +380,240 @@ pub fn dialog_break() -> Result<(), String> {
     Ok(())
 }
 
+/// The images of the probe of the feed (`cargo xtask pi5-feed`): a program at 31, a thread above
+/// the service and a restart of the file service; a hung init; an init that refuses; the same with
+/// the planted fault that feeds on no answer.
+pub const FEED_IMAGES: [&str; 4] = [
+    "boot-pi5-feed-load.img",
+    "boot-pi5-feed-hang.img",
+    "boot-pi5-feed-refuse.img",
+    "boot-pi5-feed-break.img",
+];
+
+fn feed_programs(
+    init: &'static [&'static str],
+    wdog: &'static [&'static str],
+    ramfs: bool,
+) -> Vec<ImageProgram> {
+    let mut programs = qemu_programs().to_vec();
+    programs[0] = ("init", "init", INIT_STACK_SIZE, init);
+    for p in &mut programs {
+        if p.1 == "wdog" {
+            p.3 = wdog;
+        }
+        if p.1 == "ramfs" && ramfs {
+            p.3 = &["break-exit-late"];
+        }
+    }
+    programs
+}
+
+/// The guest times (ms) of the lines `power: fed N at MS ms`.
+fn fed_times(lines: &[String]) -> Vec<u64> {
+    lines
+        .iter()
+        .filter_map(|l| {
+            let rest = l.strip_prefix("power: fed ")?;
+            let (_, at) = rest.split_once(" at ")?;
+            at.strip_suffix(" ms")?.trim().parse().ok()
+        })
+        .collect()
+}
+
+fn fed_in(times: &[u64], from: u64, to: u64) -> usize {
+    times.iter().filter(|&&t| t >= from && t <= to).count()
+}
+
+/// `cargo xtask pi5-feed [breaks]`: the rule that the power service feeds the watchdog only on
+/// init's answer to its last HEARTBEAT with status 0 and while the limit from the boot has not
+/// passed, on QEMU, with a counter standing for the register (`feed-counter`; a line a feed).
+/// Four things: a hung init stops the feed (and one that refuses every heartbeat); a program at
+/// level 31 that keeps the CPU does not; a thread above the service on its CPU does; a restart of
+/// the file service does not. `breaks` runs the init that refuses with the planted fault
+/// `break-feed-unanswered` and wants the probe to fail.
+pub fn feed(args: &[String]) -> Result<(), String> {
+    let breaks = args.first().is_some_and(|a| a == "breaks");
+    LIMIT_FILE
+        .set(limit_bytes(0))
+        .map_err(|_| "pi5-feed: the limit is set twice")?;
+    relibc()?;
+    busybox_build()?;
+    nano_build()?;
+    bash_build()?;
+    let kernel = build(Variant::Normal)?;
+    let boot = |image: &'static str,
+                programs: &'static [ImageProgram],
+                cpus: usize|
+     -> Result<qemu::Run, String> {
+        let image = build_boot_image(image, programs, BOOT_PROFILE)?;
+        let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        if cpus > 1 {
+            cmd.args(["-smp", &cpus.to_string()]);
+        }
+        qemu::Run::start(cmd, qemu::Input::Pipe)
+    };
+    const INIT: &[&str] = &["table-pi5", "pi5-qemu", "pi5-feed-probe"];
+    const INIT_HANG: &[&str] = &[
+        "table-pi5",
+        "pi5-qemu",
+        "pi5-feed-probe",
+        "break-heartbeat-hang",
+    ];
+    const INIT_REFUSE: &[&str] = &[
+        "table-pi5",
+        "pi5-qemu",
+        "pi5-feed-probe",
+        "break-heartbeat-refuse",
+    ];
+    // The init that stops answering: the feed stops at 40 s of the boot, and stays stopped.
+    let stopped = |image: &'static str,
+                   init: &'static [&'static str],
+                   wdog: &'static [&'static str]|
+     -> Result<u64, String> {
+        let programs: &'static [ImageProgram] =
+            Box::leak(feed_programs(init, wdog, false).into_boxed_slice());
+        let mut run = boot(image, programs, 1)?;
+        let driven = run.expect_line(
+            "a feed after 36 s of the boot",
+            |l| {
+                fed_times(&[l.to_string()])
+                    .first()
+                    .is_some_and(|&t| t >= 36_000)
+            },
+            std::time::Duration::from_secs(120),
+        );
+        // The guest runs on after 40 s with no line from the service; the wait is wall time.
+        let _ = run.expect("no such line", std::time::Duration::from_secs(30));
+        let outcome = run.stop();
+        driven?;
+        // The feed times; the caller judges the last of them.
+        Ok(fed_times(&outcome.lines).last().copied().unwrap_or(0))
+    };
+    // A feed stops with init's answers at 40 s: the last one lies between 38 s and 42 s.
+    let stops_with_init = |last: u64| -> Result<(), String> {
+        if last >= 42_000 {
+            Err(format!(
+                "the feed went on after init stopped answering: last at {last} ms"
+            ))
+        } else if last < 38_000 {
+            Err(format!(
+                "the feed stopped before init did: last at {last} ms"
+            ))
+        } else {
+            Ok(())
+        }
+    };
+    if breaks {
+        const WDOG_BREAK: &[&str] = &["feed-counter", "break-feed-unanswered"];
+        // Only the sign of the planted fault counts as caught: the feed goes on past 42 s. A failed
+        // build, a failed boot or a feed that stopped early is an error of the probe.
+        return match stopped(FEED_IMAGES[3], INIT_REFUSE, WDOG_BREAK) {
+            Ok(last) if last >= 42_000 => {
+                println!("pi5-feed breaks: the feed with no answer is caught (feeds to {last} ms)");
+                Ok(())
+            }
+            Ok(last) => Err(format!(
+                "pi5-feed breaks: the feed on no answer stopped at {last} ms; the fault went unseen"
+            )),
+            Err(e) => Err(format!("pi5-feed breaks: the run failed: {e}")),
+        };
+    }
+    // 1. A hung init (it blocks in its answer) and an init that refuses.
+    stops_with_init(stopped(FEED_IMAGES[1], INIT_HANG, &["feed-counter"])?)?;
+    println!("pi5-feed: a hung init stops the feed");
+    stops_with_init(stopped(FEED_IMAGES[2], INIT_REFUSE, &["feed-counter"])?)?;
+    println!("pi5-feed: an init that refuses stops the feed");
+    // 2 to 4, on 4 CPUs. A program at level 31, the top of the programs, with a thread on each CPU
+    // that spins for 20 s from 6 s (`probe-load`); a thread above the service on its CPU for
+    // 0.7 s from 28 s; the file service ended at 30 s and started again.
+    let programs: &'static [ImageProgram] = Box::leak(
+        feed_programs(INIT, &["feed-counter", "probe-above", "probe-load"], true)
+            .into_boxed_slice(),
+    );
+    let mut run = boot(FEED_IMAGES[0], programs, 4)?;
+    let driven = (|| {
+        run.expect("# ", BOOT_TIMEOUT)?;
+        run.send("while :; do :; done &")?;
+        run.send("while :; do :; done &")?;
+        run.expect_line(
+            "a feed after 44 s of the boot",
+            |l| {
+                fed_times(&[l.to_string()])
+                    .first()
+                    .is_some_and(|&t| t >= 44_000)
+            },
+            std::time::Duration::from_secs(150),
+        )
+        .map(drop)
+    })();
+    let outcome = run.stop();
+    driven?;
+    let times = fed_times(&outcome.lines);
+    let check = |what: &str, ok: bool| -> Result<(), String> {
+        if ok {
+            Ok(())
+        } else {
+            Err(format!("pi5-feed: {what}; feeds at {times:?}"))
+        }
+    };
+    check(
+        "a program at level 31 on every CPU stopped the feed",
+        fed_in(&times, 8_000, 24_000) >= 56,
+    )?;
+    // Each load thread says how long the kernel let it run on its own CPU: the loops held them all.
+    for cpu in 0..4 {
+        let prefix = format!("power: probe, load thread {cpu} on cpu {cpu} ran ");
+        let ran = outcome
+            .lines
+            .iter()
+            .find_map(|l| {
+                let rest = l.strip_prefix(prefix.as_str())?;
+                rest.split_once(" ms of ")?.0.parse::<u64>().ok()
+            })
+            .ok_or(format!(
+                "pi5-feed: the load thread of cpu {cpu} did not report"
+            ))?;
+        check(
+            &format!("the load of cpu {cpu} ran only {ran} ms of its 20000"),
+            ran >= 16_000,
+        )?;
+    }
+    println!(
+        "pi5-feed: a program at level 31 that keeps every CPU for 20 s does not stop the feed"
+    );
+    // The thread above the service says when it spun; no feed falls in between, and feeds go on
+    // before and after.
+    let spun = outcome
+        .lines
+        .iter()
+        .find_map(|l| {
+            let rest = l.strip_prefix("power: probe, the thread above the service spun from ")?;
+            let (from, to) = rest.split_once(" ms to ")?;
+            Some((
+                from.parse::<u64>().ok()?,
+                to.strip_suffix(" ms")?.parse::<u64>().ok()?,
+            ))
+        })
+        .ok_or("pi5-feed: the thread above the service did not spin")?;
+    check(
+        "the thread above the service did not stop the feed",
+        fed_in(&times, spun.0 + 50, spun.0 + 690) == 0 && spun.1 - spun.0 >= 690,
+    )?;
+    check(
+        "the feed did not come back after the thread above",
+        fed_in(&times, spun.0.saturating_sub(2_000), spun.0) >= 6
+            && fed_in(&times, spun.0 + 720, spun.0 + 2_700) >= 6,
+    )?;
+    println!("pi5-feed: a thread above the service on its CPU stops the feed, and it comes back");
+    check(
+        "the restart of the file service stopped the feed",
+        fed_in(&times, 32_000, 40_000) >= 20,
+    )?;
+    println!("pi5-feed: a restart of the file service does not stop the feed");
+    Ok(())
+}
+
 /// The programs of the QEMU image whose file service ends 30 s after the boot.
 fn files_lost_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();

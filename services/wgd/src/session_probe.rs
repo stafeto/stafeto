@@ -15,11 +15,17 @@ use rt::handle::Channel;
 use rt::sys;
 
 const USED: [Method; 3] = [Method::Attach, Method::PortHold, Method::Join];
-const NONE: [u16; 4] = [0, 44, 61, 64];
+const NONE: [u16; 4] = [0, 45, 61, 64];
 /// The methods of the protocol that only a probe build of the network service serves. The
 /// service answers UNKNOWN_METHOD to them and to the numbers of `NONE` before any session is
 /// asked for a right; every other method is answered NOT_ALLOWED.
-const PROBE_ONLY: [Method; 4] = [Method::Hold, Method::PingWire, Method::Ping, Method::Crash];
+const PROBE_ONLY: [Method; 5] = [
+    Method::Hold,
+    Method::PingWire,
+    Method::Ping,
+    Method::Crash,
+    Method::BootData,
+];
 
 /// The status of the answer and the word after it, when the answer has one.
 fn code(net: &Handle<Channel>, request: &[u8]) -> (Option<u32>, Option<u32>) {
@@ -37,12 +43,9 @@ pub fn run(net: &Handle<Channel>) {
     let mut check = |what: &dyn core::fmt::Debug, unserved: bool, request: &[u8]| {
         tried += 1;
         let (answer, word) = code(net, request);
-        let closed = if unserved {
-            proto_wire::UNKNOWN_METHOD
-        } else {
-            proto_net::NOT_ALLOWED
-        };
-        if answer != Some(closed) {
+        let closed = answer == Some(proto_net::NOT_ALLOWED)
+            || (unserved && answer == Some(proto_wire::UNKNOWN_METHOD));
+        if !closed {
             open += 1;
             rt::println!("wgd: session probe open: {what:?} answered {answer:?}");
         }

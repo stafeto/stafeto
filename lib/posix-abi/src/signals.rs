@@ -2109,10 +2109,50 @@ pub(crate) fn attach_native(page: *mut u8) -> Result<(), i32> {
     Ok(())
 }
 
+#[cfg(feature = "change-probe")]
+static EXEC_SITE: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(feature = "change-probe")]
+pub fn arm_exec_signal(site: u32) {
+    EXEC_SITE.store(site + 4, Ordering::SeqCst);
+}
+
+#[cfg(feature = "change-probe")]
+pub(crate) fn probe_exec_signal(site: u32) {
+    if site == 1 {
+        let armed = EXEC_SITE.load(Ordering::SeqCst);
+        if armed > 4 {
+            EXEC_SITE.store(armed - 4, Ordering::SeqCst);
+        }
+    }
+    if EXEC_SITE
+        .compare_exchange(site, 0, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        // SIGUSR1. Before the check model a signal already pending while
+        // masked. After the snapshot use the native wake of a remote sender.
+        assign(own(), 10, 0, false);
+        if site >= 3 {
+            let thread = sys::self_thread_shared().expect("exec probe thread");
+            sys::thread_upcall_request(&thread).expect("exec probe entry");
+        }
+    }
+}
+
 /// Delivers the calling thread's pending unblocked signals now, with no call
 /// of the kernel; inside a critical section, at its end.
 pub(crate) fn deliver_now() {
     if posix_sync::defer_entry() {
+        return;
+    }
+    #[cfg(feature = "change-probe")]
+    probe_exec_signal(2);
+    // As in dispatch, consume no wake here. A sender publishes pending
+    // before checking the mask. If we miss its store after unmasking, it
+    // sees the open mask and requests an upcall. Process wakes stay armed.
+    if idle(own()) {
+        #[cfg(feature = "change-probe")]
+        probe_exec_signal(3);
         return;
     }
     // SAFETY: an attached thread outside every critical section.
@@ -2127,6 +2167,9 @@ pub(crate) fn deliver_deferred() {
 }
 
 unsafe extern "C" fn dispatch(native: *mut upcall::Context, flags: u64) {
+    #[cfg(feature = "change-probe")]
+    // SAFETY: dispatch receives the live context of this native entry.
+    crate::mmap::exec_watermark::entry(unsafe { &*native });
     marks::mark(2);
     if flags & upcall::ENTRY_FAULT != 0 {
         // SAFETY: the entry's frame; the entry is a fault of the thread.

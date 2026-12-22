@@ -1692,11 +1692,76 @@ fn retry<W: Beating>(wire: &mut W, tally: &mut Tally) -> Note {
     tally.armed_or_send(outcome)
 }
 
+/// Whether init answered the last HEARTBEAT of this process with status 0 (the first four bytes of
+/// the reply, `proto_init::heartbeat_reply`). A send that failed, a refusal and a reply too short
+/// are no answer. False until the first HEARTBEAT has gone.
+static LAST_BEAT_ANSWERED: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// Whether the last HEARTBEAT of the process was answered by init with status 0. A service reads
+/// it in `between_notifications`; a program that depends on init's judgement (the feed of the
+/// hardware watchdog) acts on it alone.
+pub fn last_beat_answered() -> bool {
+    LAST_BEAT_ANSWERED.load(core::sync::atomic::Ordering::Acquire)
+}
+
+/// Whether the bytes of a reply to HEARTBEAT hold status 0.
+fn answered_ok(reply: &[u8]) -> bool {
+    reply
+        .get(..4)
+        .and_then(|b| <[u8; 4]>::try_from(b).ok())
+        .is_some_and(|b| u32::from_le_bytes(b) == 0)
+}
+
 /// The t0 of a heartbeat of `period` registered at `now`: now, or with
 /// the feature beat-grid the start of the period `now` is in, so that the
 /// services of one period send their HEARTBEATs at the same instants.
 fn grid_start(now: u64, period: u64) -> u64 {
-    start_on(cfg!(feature = "beat-grid"), now, period)
+    match phase_ns(period) {
+        // The probe of the worst phase (`beat-grid`) wants every service on one grid.
+        Some(phase) if !cfg!(feature = "beat-grid") => phase_start(now, period, phase),
+        _ => start_on(cfg!(feature = "beat-grid"), now, period),
+    }
+}
+
+/// The phase of the first heartbeat init gave in the start data (`ServiceArgs::phase_us`), in
+/// ns, and the period it stands in; a period of 0 is no phase.
+static PHASE_NS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static PHASE_PERIOD_NS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// Reads the period and the phase of the heartbeat from the arguments of the start (bytes 0..8 and
+/// 20..24, `ServiceArgs::period_ns` and `phase_us`). Every program comes through here, also one
+/// whose arguments have another form: its bytes count only for a heartbeat of the period they name.
+pub(crate) fn set_phase(args: &[u8]) {
+    let (period, phase) = phase_of(args).unwrap_or((0, 0));
+    PHASE_NS.store(phase, core::sync::atomic::Ordering::Relaxed);
+    PHASE_PERIOD_NS.store(period, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// The period and the phase in ns that `args` hold, when they are long enough and the phase lies
+/// in the period.
+fn phase_of(args: &[u8]) -> Option<(u64, u64)> {
+    let period = u64::from_le_bytes(args.get(..8)?.try_into().ok()?);
+    let us = u32::from_le_bytes(args.get(20..24)?.try_into().ok()?);
+    let phase = u64::from(us) * 1000;
+    (phase < period).then_some((period, phase))
+}
+
+/// The phase of a heartbeat of `period`, when init gave one for this period.
+fn phase_ns(period: u64) -> Option<u64> {
+    let given = PHASE_PERIOD_NS.load(core::sync::atomic::Ordering::Relaxed);
+    (period != 0 && given == period).then(|| PHASE_NS.load(core::sync::atomic::Ordering::Relaxed))
+}
+
+/// The t0 of a heartbeat of `period` with the phase `phase`: the start of the period `now` is in,
+/// and the phase after it, on the grid of the clock itself. Every start of the record, a late one
+/// and a restart included, finds the same instants of its period, and the deadlines t0 + k *
+/// period of the heartbeat are never set from the instant of a start or of a late expiry.
+fn phase_start(now: u64, period: u64, phase: u64) -> u64 {
+    if period == 0 {
+        return now;
+    }
+    now - now % period + phase % period
 }
 
 fn start_on(grid: bool, now: u64, period: u64) -> u64 {
@@ -1898,7 +1963,13 @@ impl Beating for Wire<'_> {
     }
 
     fn send(&mut self) -> Result<(), Error> {
-        sys::send_beat(self.to, &Method::Heartbeat.header().bytes()).map(drop)
+        let outcome = sys::send_beat(self.to, &Method::Heartbeat.header().bytes());
+        let answered = outcome.as_ref().is_ok_and(|reply| {
+            let mut buffer = [0; MESSAGE_MAX];
+            answered_ok(reply.bytes(&mut buffer))
+        });
+        LAST_BEAT_ANSWERED.store(answered, core::sync::atomic::Ordering::Release);
+        outcome.map(drop)
     }
 
     fn arm_again(&mut self) -> Result<(), Error> {
@@ -2362,7 +2433,8 @@ mod long_portion_tests {
 #[cfg(test)]
 mod beat_tests {
     use super::{
-        Beating, Error, Ms, Note, Probe, Tally, expiry, first_beat, next_release, retry, start_on,
+        Beating, Error, Ms, Note, Probe, Tally, answered_ok, expiry, first_beat, next_release,
+        phase_of, phase_start, retry, start_on,
     };
     extern crate std;
     use std::string::ToString;
@@ -2700,6 +2772,83 @@ mod beat_tests {
         assert_eq!(next_release(a, period, now), next_release(b, period, now));
         assert_eq!(start_on(false, 3_017_000_123, period), 3_017_000_123);
         assert_eq!(start_on(true, 5, 0), 5, "no period, no grid");
+    }
+
+    #[test]
+    fn only_a_reply_with_status_zero_is_an_answer() {
+        assert!(answered_ok(&proto_init::heartbeat_reply(5)));
+        assert!(answered_ok(&[0, 0, 0, 0]));
+        assert!(!answered_ok(&[]));
+        assert!(!answered_ok(&[0, 0, 0]));
+        assert!(!answered_ok(&[1, 0, 0, 0, 9, 9, 9, 9, 9, 9, 9, 9]));
+    }
+
+    /// The arguments of the test server of the init tests are its role, its period and its level:
+    /// the first word is no period, and a phase read from it moved the second beat right behind the
+    /// first.
+    #[test]
+    fn arguments_of_another_form_give_no_phase_for_the_period_of_the_heartbeat() {
+        let bytes = |words: [u64; 3]| {
+            let mut b = [0; 24];
+            for (to, w) in b.chunks_mut(8).zip(words) {
+                to.copy_from_slice(&w.to_le_bytes());
+            }
+            b
+        };
+        let period = 250_000_000;
+        let init = bytes([period, 1_000_000_000, 31_250 << 32]);
+        assert_eq!(phase_of(&init), Some((period, 31_250_000)));
+        let server = bytes([33, 20_000_000, 45]);
+        assert_ne!(phase_of(&server).map(|(p, _)| p), Some(20_000_000));
+        assert_eq!(phase_of(&bytes([0, 0, 0])), None, "a client");
+        assert_eq!(phase_of(&init[..23]), None, "short arguments");
+        assert_eq!(
+            phase_of(&bytes([1000, 0, 2 << 32])),
+            None,
+            "a phase past the period"
+        );
+    }
+
+    #[test]
+    fn a_phase_puts_the_first_beat_on_the_grid_of_the_clock_after_the_start_of_the_period() {
+        let period = 250_000_000;
+        let phase = 31_250_000;
+        // Any start in a period: the same t0, so that a late start and a restart keep the phase.
+        assert_eq!(
+            phase_start(3_017_000_123, period, phase),
+            3_000_000_000 + phase
+        );
+        assert_eq!(
+            phase_start(3_249_999_999, period, phase),
+            3_000_000_000 + phase
+        );
+        assert_eq!(
+            phase_start(3_250_000_000, period, phase),
+            3_250_000_000 + phase
+        );
+        assert_eq!(phase_start(5, 0, phase), 5, "no period, no grid");
+        // The deadlines come from the grid, never from the instant of an expiry or a start.
+        let t0 = phase_start(3_017_000_123, period, phase);
+        assert_eq!(
+            next_release(t0, period, 3_017_000_123),
+            3_000_000_000 + phase
+        );
+        assert_eq!(
+            next_release(t0, period, 3_040_000_000),
+            3_000_000_000 + phase + period
+        );
+        assert_eq!(
+            next_release(t0, period, 3_281_250_001),
+            3_000_000_000 + phase + 2 * period
+        );
+        assert_eq!(
+            next_release(
+                phase_start(3_001_000_000, period, phase),
+                period,
+                3_001_000_000
+            ),
+            3_031_250_000
+        );
     }
 }
 

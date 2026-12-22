@@ -37,6 +37,12 @@ break-budget-share = []
 # A planted fault for the proof that a hung init ends in a reset (`cargo xtask pi5 --break-init-hang`):
 # init blocks in a call in its answer to a heartbeat 40 s after the boot and answers none after that.
 break-heartbeat-hang = []
+# A planted fault for the proof of the feed rule on QEMU (`cargo xtask pi5-feed`): 40 s after the boot init
+# answers every heartbeat with a refusal.
+break-heartbeat-refuse = []
+# The tables of the probe of the feed on QEMU: the power service may have a thread at level 50 and the
+# file service is started again when it ends.
+pi5-feed-probe = ["pi5-qemu"]
 # Rule 6.6 compares a service with the ceiling of its clients and ignores their `calls_at` (`cargo xtask budget-breaks`).
 break-calls-at-ignored = []
 # Init passes no `free` level to process_create (`cargo xtask budget-breaks`).
@@ -249,6 +255,15 @@ net-rc = []
 table-net-probe = []
 table-vpn = []
 vpn-public = ["table-vpn"]
+# The user data of the VPN image comes from the instance metadata service through the boot data
+# operation of the network service (`BOOT_DATA`), and `wgd` waits for it; without it the data is the
+# file `wgd.conf` of the boot image (xtask net-wgd).
+vpn-boot-data = ["vpn-public", "dep:proto-net", "dep:vpn-userdata"]
+# The probe's extra calls of the boot data exchange (xtask vpn-boot-data): a deadline too far
+# ahead, an object of a wrong size, a second call after the answer.
+vpn-boot-probe = ["vpn-boot-data"]
+# `break-boot-kill-behind-worker`: init does not kill an instance of the network service that the worker's call waits on before the job of its kill is queued, as before the review. The probe of a hung network service must fail (xtask vpn-boot-data break-kill).
+break-boot-kill-behind-worker = ["vpn-boot-probe"]
 # The tunnel service on CPU 0 with its budgets there, for a machine of one CPU (xtask wgd-flood).
 vpn-one-cpu = ["table-vpn"]
 # `break-vpn-snapshot-writable`: the retained public snapshot is handed to `wgd` with a handle that
@@ -422,6 +437,8 @@ bootimg = { path = "../../lib/bootimg" }
 proto-data = { path = "../../proto/data" }
 proto-fs = { path = "../../proto/fs" }
 proto-init = { path = "../../proto/init", features = ["vpn"] }
+proto-net = { path = "../../proto/net", optional = true }
+vpn-userdata = { path = "../../lib/vpn-userdata", optional = true }
 proto-pipe = { path = "../../proto/pipe" }
 proto-process = { path = "../../proto/process" }
 proto-wire = { path = "../../proto/wire" }

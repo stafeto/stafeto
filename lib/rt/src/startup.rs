@@ -251,6 +251,7 @@ impl Collected {
         let (Some(process), Some(thread)) = (self.process, self.thread) else {
             return Err(StartError::Missing);
         };
+        crate::service::set_phase(&self.args[..self.args_len]);
         Ok(Startup {
             process,
             thread,

@@ -53,6 +53,7 @@
 //! | HOLD (30) | one u32: 1 holds the steps of the stack, 0 lets them go, 2 marks every group of sockets as having work (the effect of a change of address), 3 drops the next frame the stack sends to itself (a test of the timers), 4 prints the send queues and the interest records of the streams to the console, 5 holds the steps of waking and of the answers of the waits that cannot block; only a service built with the feature `probe` has it (the value 4 also one built with `probe-dump`) | status |
 //! | PING_WIRE (31) | as PING; the echo request carries 1 472 bytes, a frame of 1 514; only a service built with the feature `probe` has it | as PING |
 //! | VERIFY_SESSION (43) | the header alone and one channel with SEND and TRANSFER, through the root session (`ROOT`) alone | status 0 and the channel itself when it is a live session of the service (a copy of its channel with the label of an init client's session or of a clone), a new clone with no descriptions otherwise, so that a channel that is not the service's never receives a request; BAD_SIZE for a body, no channel or more than one, or a channel without the two rights; NOT_ALLOWED from any session other than the root, and for any other method through the root |
+//! | BOOT_DATA (44) | a deadline (u64, nanoseconds of the monotonic clock: not past, at most `BOOT_DATA_WINDOW_NS` ahead) and one Memory handle of `BOOT_DATA_PAGES` pages with MAP_READ, MAP_WRITE and TRANSFER (the first call of an exchange only; a poll has the deadline alone), through the session of init's boot data mark (`proto_init::BOOT_DATA_MARK`) alone, once with success for each life of the service | the reply is at once: IN_PROGRESS while the exchange runs (the first call starts it), then once the final answer: status 0 and the length (u32) of the user data, which the service wrote at the start of the object and then forgot, or NO_DATA, DENIED, BAD_DATA, TIMEOUT (the deadline came); BAD_OBJECT for an object of a wrong size or rights, INVALID for a deadline that is past, too far ahead or not the exchange's own; NOT_ALLOWED from any other session and after the final answer; only a service built with the feature `boot-peers` has it |
 //! | CRASH (63) | the header alone | none: the service ends with a fault; only a service built with the feature `probe` has it |
 //!
 //! An address on the wire is the family (u32, INET = 2 for IPv4; 0 for
@@ -127,12 +128,13 @@ pub enum Method {
     Home = 41,
     HomeMake = 42,
     VerifySession = 43,
+    BootData = 44,
     Ping = 62,
     Crash = 63,
 }
 
 impl Method {
-    pub const ALL: [Method; 45] = [
+    pub const ALL: [Method; 46] = [
         Method::Socket,
         Method::Bind,
         Method::Listen,
@@ -176,6 +178,7 @@ impl Method {
         Method::Home,
         Method::HomeMake,
         Method::VerifySession,
+        Method::BootData,
         Method::Ping,
         Method::Crash,
     ];
@@ -233,10 +236,19 @@ pub const BUSY: u32 = 734;
 /// ATTACH: no consumer number is usable yet, but some wait for the sweep of the flow table that
 /// ends their old flows; the same request succeeds once the sweep has gone on.
 pub const SWEEPING: u32 = 735;
+/// BOOT_DATA: the metadata service has no user data (it answered 404).
+pub const NO_DATA: u32 = 736;
+/// BOOT_DATA: the metadata service refused the request (401 or 403 after the token).
+pub const DENIED: u32 = 737;
+/// BOOT_DATA: the answer is no user data: a framing error, a body over `BOOT_DATA_MAX`, or a
+/// length that did not match.
+pub const BAD_DATA: u32 = 738;
+/// BOOT_DATA: the Memory object is not `BOOT_DATA_PAGES` pages long, or lacks MAP_WRITE.
+pub const BAD_OBJECT: u32 = 739;
 
 /// Every code of the service, for the checks that none repeats and none
 /// is a code of the wire (below 512).
-pub const CODES: [u32; 29] = [
+pub const CODES: [u32; 33] = [
     BAD_FD,
     AGAIN,
     MFILE,
@@ -266,6 +278,10 @@ pub const CODES: [u32; 29] = [
     NO_SPACE,
     BUSY,
     SWEEPING,
+    NO_DATA,
+    DENIED,
+    BAD_DATA,
+    BAD_OBJECT,
 ];
 
 pub const fn code(code: u32) -> Status {
@@ -334,6 +350,42 @@ pub const HOLD_DUMP: u32 = 4;
 /// with the feature `probe`): the table of those waits (`netd::zero`) fills while the calls come.
 /// HOLD_OFF lets them go.
 pub const HOLD_WAKE: u32 = 5;
+
+/// The bytes of the user data BOOT_DATA gives at most, and the pages of the object that holds them.
+pub const BOOT_DATA_MAX: usize = 16 * 1024;
+pub const BOOT_DATA_PAGES: usize = 4;
+/// The farthest a deadline of BOOT_DATA may lie ahead of the clock.
+pub const BOOT_DATA_WINDOW_NS: u64 = 60_000_000_000;
+
+/// The request BOOT_DATA's body: the deadline. The Memory handle travels with the message.
+pub fn write_boot_data(deadline: u64, w: &mut Writer) -> Result<(), Status> {
+    Method::BootData.header().write(w)?;
+    w.u64(deadline)
+}
+
+pub fn read_boot_data(mut body: Reader<'_>) -> Result<u64, Status> {
+    let deadline = body.u64()?;
+    body.finish()?;
+    Ok(deadline)
+}
+
+/// BOOT_DATA's reply: status 0 and the length of the user data.
+pub fn write_boot_data_reply(length: u32, w: &mut Writer) -> Result<(), Status> {
+    w.u32(Status::Ok.code())?;
+    w.u32(length)
+}
+
+/// The length of a reply of `write_boot_data_reply`; a refusal is the error.
+pub fn read_boot_data_reply(reply: &[u8]) -> Result<u32, Status> {
+    let mut r = Reader::new(reply);
+    match Status::from_code(r.u32()?) {
+        Status::Ok => {}
+        status => return Err(status),
+    }
+    let length = r.u32()?;
+    r.finish()?;
+    Ok(length)
+}
 
 /// The request HOLD with its argument.
 pub fn write_hold(value: u32, w: &mut Writer) -> Result<(), Status> {
@@ -609,14 +661,14 @@ mod tests {
     #[test]
     fn the_methods_keep_their_numbers() {
         let numbers: Vec<_> = Method::ALL.iter().map(|m| m.number()).collect();
-        let mut expected: Vec<u16> = (1..=43).collect();
+        let mut expected: Vec<u16> = (1..=44).collect();
         expected.extend([62, 63]);
         assert_eq!(numbers, expected);
         for m in Method::ALL {
             assert_eq!(Method::from_number(m.number()), Some(m));
         }
         assert_eq!(Method::from_number(0), None);
-        assert_eq!(Method::from_number(44), None);
+        assert_eq!(Method::from_number(45), None);
         assert_eq!(Method::from_number(61), None);
         // The steps of the service loop count the methods below the notice.
         assert!(Method::ALL.iter().all(|m| m.number() < 64));

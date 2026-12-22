@@ -2056,10 +2056,15 @@ static void lazy_accounting(void) {
     CHECK(setuid(1000) == 0);
     rlim_t held = smallest(lock_fits, old_lock.rlim_max < (rlim_t)1 << 28 ? old_lock.rlim_max : (rlim_t)1 << 28);
     for (int i = 0; i < 4; i++) threads[i] = lazy_thread(i, 2u << 20, SCHED_OTHER);
-    CHECK(PRESENT(lazy_addr[0], pages, base) < pages);
+    unsigned long before[4];
+    for (int i = 0; i < 4; i++) {
+        before[i] = PRESENT(lazy_addr[i], pages, base);
+        CHECK(before[i] < pages);
+    }
     CHECK(!lock_fits(held + (1u << 20)));
     CHECK(errno == ENOMEM);
-    for (int i = 0; i < 4; i++) CHECK(PRESENT(lazy_addr[i], pages, base) < pages);
+    for (int i = 0; i < 4; i++) CHECK(PRESENT(lazy_addr[i], pages, base) == before[i]);
+    CHECK(msync((void *)base, 4096, MS_SYNC | MS_INVALIDATE) == 0);
     CHECK(lock_fits(held + (16u << 20)));
     CHECK(mlockall(MCL_CURRENT) == 0);
     for (int i = 0; i < 4; i++) CHECK(PRESENT(lazy_addr[i], pages, base) == pages);
@@ -2077,8 +2082,23 @@ static void lazy_accounting(void) {
     threads[4] = lazy_thread(4, 8u << 20, SCHED_OTHER);
     rlim_t five = smallest(map_fits, old_data.rlim_max < (rlim_t)1 << 28 ? old_data.rlim_max : (rlim_t)1 << 28);
     CHECK(five >= four && five - four < 32 * 4096);
+    unsigned long quads[4 * 96];
+    int stacks = relibc_threads_lazy(quads, 96);
+    CHECK(stacks >= 5);
+    CHECK(map_fits(old_data.rlim_max));
+    CHECK(map_fits(five));
+    for (int i = 0; i < 5; i++) {
+        unsigned long present = PRESENT(lazy_addr[i], pages, base);
+        *(volatile char *)(base + 4096) = 1;
+        CHECK(PRESENT(lazy_addr[i], pages, base) == present + 1);
+        rlim_t exact = five + (i + 1) * 4096;
+        CHECK(!map_fits(exact - 1));
+        CHECK(map_fits(exact));
+    }
     CHECK(setrlimit(RLIMIT_DATA, &old_data) == 0);
     lazy_release(threads, 5);
+    printf("relibc-threads: %d lazy mappings, DATA hard limit %lu, five touches added 20480 bytes\n",
+           stacks, (unsigned long)old_data.rlim_max);
     printf("relibc-threads: RLIMIT_DATA counts five stacks of 8 MiB by their pages with frames (%lu KiB with four, %lu with five) ok\n", (unsigned long)four / 1024, (unsigned long)five / 1024);
 }
 

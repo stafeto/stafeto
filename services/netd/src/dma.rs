@@ -81,6 +81,9 @@ const _: () = assert!(
 /// `i` of `netd::buffers` at `BUFFERS_AT + i * BUFFER_SPAN`, above the
 /// windows and the objects of the devices.
 pub const BUFFERS_AT: usize = 0x11_0000_0000;
+/// Where the service maps the object of BOOT_DATA for the copy of the user data.
+#[cfg(feature = "boot-peers")]
+pub const BOOT_DATA_AT: usize = 0x16_0000_0000;
 pub const BUFFER_SPAN: usize = proto_net::BUFFER_SIZE;
 
 pub const fn buffer_at(i: usize) -> usize {
