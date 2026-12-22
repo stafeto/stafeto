@@ -1,0 +1,77 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+"""Assemble the relocatable sysroot after xtask has built both libc variants."""
+
+import os
+from pathlib import Path
+import runpy
+import shutil
+import subprocess
+import sys
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SO = runpy.run_path(str(ROOT / "tools/build-libc-so.py"))
+TARGET = "aarch64-unknown-linux-musl"
+
+
+def assemble(kit, series):
+    sysroot = kit / "sysroot"
+    lib = sysroot / "lib"
+    shutil.copytree(ROOT / "target/relibc/sysroot", sysroot)
+    for name in ("libc.so", "crt1.o"):
+        shutil.copyfile(SO["SYSROOT"] / "lib" / name, lib / name)
+    rust = Path(subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip())
+    unwind = rust / "lib/rustlib" / TARGET / "lib/self-contained/libunwind.a"
+    if not unwind.is_file():
+        raise SystemExit(f"install the Rust target: rustup target add {TARGET}")
+    shutil.copyfile(unwind, lib / "libgcc_s.a")
+    target = ROOT / "target/kit-crt"
+    flags = ["-Ctarget-feature=+fix-cortex-a53-835769", "-Cllvm-args=--enable-machine-outliner=never"]
+    for path, replacement in [(ROOT, "/stafeto"), (rust, "/rust"),
+                              (os.environ.get("CARGO_HOME", Path.home() / ".cargo"), "/cargo")]:
+        flags.append(f"--remap-path-prefix={path}={replacement}")
+    subprocess.run(["cargo", "build", "--locked", "--release", "-p", "posix-crt",
+                    "--target", "aarch64-unknown-none", "--target-dir", target],
+                   cwd=ROOT, check=True, env=dict(os.environ, CARGO_ENCODED_RUSTFLAGS="\x1f".join(flags)))
+    crt = target / "aarch64-unknown-none/release/libposix_crt.a"
+    # A Rust program supplies its own panic handler; C keeps the CRT default.
+    symbols = subprocess.check_output([SO["llvm"]("llvm-nm"), "--defined-only", crt], text=True)
+    handler, = [s.split()[-1] for s in symbols.splitlines() if s.endswith("rust_begin_unwind")]
+    subprocess.run([SO["llvm"]("llvm-objcopy"), "--strip-debug", "--weaken-symbol", handler,
+                    crt, lib / "libposix_crt.a"], check=True)
+    (kit / "series").write_text(series + "\n")
+    (kit / "bin").mkdir()
+    driver = kit / "bin/stafeto-cc"
+    template = (ROOT / "tools/stafeto-cc").read_text()
+    driver.write_text(template.replace("@SERIES@", series).replace('"@LD_FLAGS@"', repr(SO["PROGRAM_LD"])))
+    driver.chmod(0o755)
+    (kit / ".cargo").mkdir()
+    (kit / ".cargo/config.toml").write_text(f"""[build]
+target = "{TARGET}"
+
+[target.{TARGET}]
+linker = "stafeto-cc"
+rustflags = [
+    "-Clink-self-contained=no", "-Clinker-flavor=ld",
+    "-Ctarget-feature=-crt-static,+fix-cortex-a53-835769", "-Crelocation-model=pic",
+    "-Clink-arg=--stafeto-rust", "-Clink-arg=--stafeto-series={series}",
+]
+""")
+    for file in kit.rglob("*"):
+        if file.is_file() and os.fsencode(ROOT) in file.read_bytes():
+            raise SystemExit(f"build directory embedded in {file.name}")
+
+
+if __name__ == "__main__":
+    destination = Path(sys.argv[1]).absolute()
+    if destination.exists():
+        raise SystemExit(f"kit destination already exists: {destination}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
+        kit = Path(tmp) / "kit"
+        assemble(kit, sys.argv[2])
+        kit.rename(destination)

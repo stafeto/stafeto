@@ -2847,6 +2847,7 @@ commands:
   posix-el2  run the probes of POSIX processes, mprotect and interrupted IPC on the
             Cortex-A53 with the kernel entered at EL2 (as ci does)
   libc-so    build libc.so and the dynamic programs of its probe
+  build-kit DIR  make a relocatable C and Rust toolchain kit in a new directory
             (tools/build-libc-so.py) into target/libc-so
   posix-so   run the dynamic programs of tests/posix-so on libc.so
   posix-map  verify mmap, munmap, mprotect, madvise and the faults of unmapped pages
@@ -3616,6 +3617,10 @@ fn main() {
         },
         Some("libc-so") => libc_so(),
         Some("start-stack") => wcet::start_stack(),
+        Some("build-kit") => match &args[1..] {
+            [dir] => build_kit(Path::new(dir)),
+            _ => Err("usage: cargo xtask build-kit DIR".into()),
+        },
         Some("posix-so") => match args.get(1).map(String::as_str) {
             None => posix_so_run(false, false),
             // Instructions count as time, so the times of the spawns repeat.
@@ -7399,6 +7404,15 @@ fn libc_so() -> Result<(), String> {
         }
         Ok(())
     })
+}
+
+fn build_kit(dir: &Path) -> Result<(), String> {
+    libc_so()?;
+    run_cmd(
+        build_script(root().join("tools/build-kit.py"))
+            .arg(dir)
+            .arg(pkg::series()),
+    )
 }
 
 /// Whether an entry of an image's program list is a dynamically linked
