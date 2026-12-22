@@ -1717,7 +1717,7 @@ fn answered_ok(reply: &[u8]) -> bool {
 /// the feature beat-grid the start of the period `now` is in, so that the
 /// services of one period send their HEARTBEATs at the same instants.
 fn grid_start(now: u64, period: u64) -> u64 {
-    match phase_ns() {
+    match phase_ns(period) {
         // The probe of the worst phase (`beat-grid`) wants every service on one grid.
         Some(phase) if !cfg!(feature = "beat-grid") => phase_start(now, period, phase),
         _ => start_on(cfg!(feature = "beat-grid"), now, period),
@@ -1725,32 +1725,32 @@ fn grid_start(now: u64, period: u64) -> u64 {
 }
 
 /// The phase of the first heartbeat init gave in the start data (`ServiceArgs::phase_us`), in
-/// ns, with `NO_PHASE` for a program that got none.
-static PHASE_NS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(NO_PHASE);
-const NO_PHASE: u64 = u64::MAX;
+/// ns, and the period it stands in; a period of 0 is no phase.
+static PHASE_NS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+static PHASE_PERIOD_NS: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
-/// Reads the phase of the heartbeat from the arguments of the start (bytes 20..24, the
-/// microseconds of `ServiceArgs::phase_us`): a record with a heartbeat has them, a client has 0
-/// period and no phase to keep.
+/// Reads the period and the phase of the heartbeat from the arguments of the start (bytes 0..8 and
+/// 20..24, `ServiceArgs::period_ns` and `phase_us`). Every program comes through here, also one
+/// whose arguments have another form: its bytes count only for a heartbeat of the period they name.
 pub(crate) fn set_phase(args: &[u8]) {
-    let period = args
-        .get(..8)
-        .map(|b| u64::from_le_bytes(b.try_into().unwrap_or([0; 8])));
-    let us = args
-        .get(20..24)
-        .map(|b| u32::from_le_bytes(b.try_into().unwrap_or([0; 4])));
-    if let (Some(period), Some(us)) = (period, us)
-        && period != 0
-    {
-        PHASE_NS.store(u64::from(us) * 1000, core::sync::atomic::Ordering::Relaxed);
-    }
+    let (period, phase) = phase_of(args).unwrap_or((0, 0));
+    PHASE_NS.store(phase, core::sync::atomic::Ordering::Relaxed);
+    PHASE_PERIOD_NS.store(period, core::sync::atomic::Ordering::Relaxed);
 }
 
-fn phase_ns() -> Option<u64> {
-    match PHASE_NS.load(core::sync::atomic::Ordering::Relaxed) {
-        NO_PHASE => None,
-        phase => Some(phase),
-    }
+/// The period and the phase in ns that `args` hold, when they are long enough and the phase lies
+/// in the period.
+fn phase_of(args: &[u8]) -> Option<(u64, u64)> {
+    let period = u64::from_le_bytes(args.get(..8)?.try_into().ok()?);
+    let us = u32::from_le_bytes(args.get(20..24)?.try_into().ok()?);
+    let phase = u64::from(us) * 1000;
+    (phase < period).then_some((period, phase))
+}
+
+/// The phase of a heartbeat of `period`, when init gave one for this period.
+fn phase_ns(period: u64) -> Option<u64> {
+    let given = PHASE_PERIOD_NS.load(core::sync::atomic::Ordering::Relaxed);
+    (period != 0 && given == period).then(|| PHASE_NS.load(core::sync::atomic::Ordering::Relaxed))
 }
 
 /// The t0 of a heartbeat of `period` with the phase `phase`: the start of the period `now` is in,
@@ -2434,7 +2434,7 @@ mod long_portion_tests {
 mod beat_tests {
     use super::{
         Beating, Error, Ms, Note, Probe, Tally, answered_ok, expiry, first_beat, next_release,
-        phase_start, retry, start_on,
+        phase_of, phase_start, retry, start_on,
     };
     extern crate std;
     use std::string::ToString;
@@ -2781,6 +2781,32 @@ mod beat_tests {
         assert!(!answered_ok(&[]));
         assert!(!answered_ok(&[0, 0, 0]));
         assert!(!answered_ok(&[1, 0, 0, 0, 9, 9, 9, 9, 9, 9, 9, 9]));
+    }
+
+    /// The arguments of the test server of the init tests are its role, its period and its level:
+    /// the first word is no period, and a phase read from it moved the second beat right behind the
+    /// first.
+    #[test]
+    fn arguments_of_another_form_give_no_phase_for_the_period_of_the_heartbeat() {
+        let bytes = |words: [u64; 3]| {
+            let mut b = [0; 24];
+            for (to, w) in b.chunks_mut(8).zip(words) {
+                to.copy_from_slice(&w.to_le_bytes());
+            }
+            b
+        };
+        let period = 250_000_000;
+        let init = bytes([period, 1_000_000_000, 31_250 << 32]);
+        assert_eq!(phase_of(&init), Some((period, 31_250_000)));
+        let server = bytes([33, 20_000_000, 45]);
+        assert_ne!(phase_of(&server).map(|(p, _)| p), Some(20_000_000));
+        assert_eq!(phase_of(&bytes([0, 0, 0])), None, "a client");
+        assert_eq!(phase_of(&init[..23]), None, "short arguments");
+        assert_eq!(
+            phase_of(&bytes([1000, 0, 2 << 32])),
+            None,
+            "a phase past the period"
+        );
     }
 
     #[test]

@@ -1744,7 +1744,7 @@ pub fn restartloop(machine: &qemu::Machine) -> Result<(), String> {
         .next_back()
         .ok_or("no line of the end of the build of the new instance")?;
     loop_bounds(&loops, ready.saturating_sub(die))?;
-    // The program was quiet for 3 s, so the service's own check was running when the ROLLBACK came:
+    // The program was quiet for 4 s, so the service's own check was running when the ROLLBACK came:
     // it gave way, and the ROLLBACK took what it takes with no check (about 0.1 s) and at most the
     // longest hash of one file of the volume (2 s under QEMU) more.
     // On a fast host the check of the 8,192 names is over within the silence, and the service says
