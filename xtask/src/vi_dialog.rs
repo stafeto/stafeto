@@ -111,7 +111,7 @@ pub fn vi_dialog() -> Result<(), String> {
     relibc()?;
     busybox_build()?;
     nano_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs())?;
     let image = build_boot_image(IMAGE, programs(), BOOT_PROFILE)?;
     let disk = std::env::temp_dir().join(format!("stafeto-vi-dialog-{}.img", crate::unique_id()));
     let result: Result<(), String> = (|| {

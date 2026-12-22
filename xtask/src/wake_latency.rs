@@ -19,8 +19,8 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::{
-    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, SVC_STACK_SIZE, UART_STACK_SIZE, Variant, build,
-    build_boot_image, qemu, target_dir,
+    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, SVC_STACK_SIZE, UART_STACK_SIZE, build_boot_image,
+    probe_kernel, qemu, target_dir,
 };
 
 /// One record: the keys, the buckets in the order they came, and the worst values of the stafeto
@@ -228,7 +228,7 @@ pub fn check(args: &[String]) -> Result<(), String> {
     let broken = args.iter().any(|a| a == "--break");
     let programs = if broken { &BROKEN } else { &PROGRAMS };
     let image = build_boot_image("boot-wake-latency.img", programs, BOOT_PROFILE)?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
     let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;

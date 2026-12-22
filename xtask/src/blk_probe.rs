@@ -276,7 +276,7 @@ fn run_probe(
 /// judged.
 pub fn probe(machine: &qemu::Machine, steps: bool) -> Result<(), String> {
     let files = Files::new(machine, "probe");
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&PROGRAMS)?;
     let image = build_boot_image(image_name(machine, "probe"), &PROGRAMS, BOOT_PROFILE)?;
     qemu::store_file(&files.disk, DISK_BYTES, true)?;
     let icount = steps && !machine.is_hvf();
@@ -312,7 +312,7 @@ pub fn probe(machine: &qemu::Machine, steps: bool) -> Result<(), String> {
 /// Run 3 on `machine`: the host's errors reach the client.
 pub fn faults(machine: &qemu::Machine) -> Result<(), String> {
     let files = Files::new(machine, "faults");
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&PROGRAMS)?;
     let image = build_boot_image(image_name(machine, "faults"), &PROGRAMS, BOOT_PROFILE)?;
     qemu::store_file(&files.faults, DISK_BYTES, true)?;
     {

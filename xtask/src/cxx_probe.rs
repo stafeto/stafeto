@@ -9,8 +9,8 @@
 //! destructors at exit.
 
 use crate::{
-    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, PIPE_STACK_SIZE, RAMFS_STACK_SIZE, Variant, build,
-    build_boot_image, qemu, run_until,
+    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, PIPE_STACK_SIZE, RAMFS_STACK_SIZE,
+    build_boot_image, probe_kernel, qemu, run_until,
 };
 use std::time::Duration;
 
@@ -176,7 +176,7 @@ pub fn require_eh_frame_header(bytes: &[u8]) -> Result<(), String> {
 /// `cargo xtask cxx-probe`.
 pub fn probe(machine: &qemu::Machine) -> Result<(), String> {
     crate::libcxx()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&PROGRAMS)?;
     let image = build_boot_image("boot-cxx-probe.img", &PROGRAMS, BOOT_PROFILE)?;
     let elf = crate::cargo_output(
         &crate::target_dir(),

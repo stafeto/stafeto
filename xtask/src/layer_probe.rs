@@ -11,7 +11,7 @@
 
 use crate::{
     BOOT_PROFILE, BOOT_TIMEOUT, INIT_STACK_SIZE, ImageProgram, POSIX_STACK_SIZE, PROGRAM_TARGET,
-    RAMFS_STACK_SIZE, TERM_B, Variant, build, cargo, cargo_output, longest_steps, qemu, relibc,
+    RAMFS_STACK_SIZE, TERM_B, cargo, cargo_output, longest_steps, probe_kernel, qemu, relibc,
     rootfs, run_cmd, run_until, target_dir, write_boot_image_files,
 };
 use std::path::PathBuf;
@@ -351,7 +351,7 @@ fn run(steps: bool) -> Result<Vec<String>, String> {
     if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
         relibc()?;
     }
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(if steps { &PROGRAMS_STEPS } else { &PROGRAMS })?;
     let (image, machine) = image(steps)?;
     let mut cmd = qemu::command(&machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);

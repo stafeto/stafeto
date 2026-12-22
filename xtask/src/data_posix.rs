@@ -15,7 +15,7 @@
 //! A caller at 31 on one CPU is not staged here.
 
 use crate::{
-    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, Variant, build, qemu, run_until,
+    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, probe_kernel, qemu, run_until,
     write_boot_image_files,
 };
 use std::path::PathBuf;
@@ -543,7 +543,6 @@ fn boot_with(
     stop_on: Option<(&[String], std::time::Duration)>,
 ) -> Result<(qemu::Outcome, u64), String> {
     crate::relibc()?;
-    let kernel = build(Variant::Normal)?;
     let programs = programs_of(mode, breaks);
     let image = write_boot_image_files(
         mode.image(),
@@ -552,6 +551,7 @@ fn boot_with(
         &[("STAFETO_DATA_POSIX_MODE", mode.role())],
         Vec::new(),
     )?;
+    let kernel = probe_kernel(&programs)?;
     // A probe and its breaks run at once in one process with one role: each boot has its own disk.
     let disk = Disk(std::env::temp_dir().join(format!(
         "stafeto-data-posix-{}-{}.img",
@@ -1607,7 +1607,7 @@ fn crash_point(
 /// the argument names.
 pub fn crash(args: &[String], machine: &qemu::Machine) -> Result<(), String> {
     crate::relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&PROGRAMS)?;
     let points: Vec<u64> = match args.first() {
         Some(n) => vec![
             n.parse()

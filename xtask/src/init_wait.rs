@@ -145,7 +145,7 @@ fn run(which: Run) -> Result<u64, String> {
     )?;
     let disk = store_probe::Disk::new(which.name());
     store_probe::write_disk(&disk, None)?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs(which))?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS).args(qemu::store(&disk.0, None));
     let output = run_until(cmd, BOOT_TIMEOUT * 4, Some(ENDED), &kernel.elf)?;

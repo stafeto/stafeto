@@ -14,7 +14,7 @@
 //! `breaks` builds the layer service with `break-layerd-epoch`, whose instances all carry one epoch,
 //! so the description of the old instance is not told STALE: the probe must fail on it.
 
-use crate::{BOOT_PROFILE, Variant, build, layer_names, qemu, run_until, write_boot_image_files};
+use crate::{BOOT_PROFILE, layer_names, probe_kernel, qemu, run_until, write_boot_image_files};
 
 const PREFIX: &str = "layer-names: ";
 const ENDS: &str = "init: layer-names ended: ";
@@ -64,7 +64,7 @@ fn boot(
     layerd: &'static [&'static str],
 ) -> Result<(qemu::Outcome, u64), String> {
     crate::relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&programs(layerd))?;
     let image = write_boot_image_files(
         IMAGE,
         &programs(layerd),

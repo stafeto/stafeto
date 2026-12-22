@@ -15,7 +15,7 @@
 //! probe must fail, and the check each break is meant for must be one of the failures.
 
 use crate::{
-    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, Variant, build, qemu, run_until,
+    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, probe_kernel, qemu, run_until,
     write_boot_image_files,
 };
 use std::path::PathBuf;
@@ -158,7 +158,7 @@ fn boot_with(
     icount: bool,
 ) -> Result<(qemu::Outcome, u64), String> {
     crate::relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&programs(features, &[]))?;
     // The jobs of `ci` run as threads of one process, and the breaks differ in the programs of the
     // same image name: the image is written and copied under a lock, and each run boots and keeps
     // files of its own.

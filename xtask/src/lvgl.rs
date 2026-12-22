@@ -575,7 +575,7 @@ fn memory_note(report: &Report) -> String {
 pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
     build_lvgl()?;
     let host = reference()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(lvgl_image::programs())?;
     let image = build_boot_image(lvgl_image::IMAGE, lvgl_image::programs(), BOOT_PROFILE)?;
     packages::check()?;
     let scratch = Scratch::new()?;
@@ -655,7 +655,7 @@ const INPUT_TAG: &str = "13";
 /// host's, no screenshots, and the longest steps of the three services under
 /// the bounds.
 fn steps(machine: &'static qemu::Machine, host: &Report) -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(lvgl_image::steps_programs())?;
     let image = build_boot_image(
         lvgl_image::STEPS_IMAGE,
         lvgl_image::steps_programs(),
@@ -746,7 +746,7 @@ pub fn window(args: &[String]) -> Result<(), String> {
         })?;
     }
     build_lvgl()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(lvgl_image::programs())?;
     let image = build_boot_image(lvgl_image::IMAGE, lvgl_image::programs(), BOOT_PROFILE)?;
     packages::check()?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));

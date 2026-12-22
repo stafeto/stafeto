@@ -20,8 +20,8 @@
 use std::time::{Duration, Instant};
 
 use crate::{
-    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, Variant, build, build_boot_image,
-    busybox_build, nano_build, net, net_curl, net_probe, qemu, relibc, symbolize,
+    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, build_boot_image, busybox_build,
+    nano_build, net, net_curl, net_probe, probe_kernel, qemu, relibc, symbolize,
 };
 
 /// The checks of `posix-net` for stages P4a-1, P4a-2, P4a-3 and P4b-1, in the order the
@@ -289,7 +289,7 @@ pub fn event_suites(overflow: bool) -> Result<(), String> {
         "boot-event-suites.img"
     };
     crate::run_cmd(&mut builder)?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(net::programs())?;
     let image = build_boot_image(name, net::programs(), BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS).args(qemu::net(&[]));
@@ -383,13 +383,13 @@ fn probe_run(
     nano_build()?;
     crate::net_build()?;
     relibc()?;
-    let kernel = build(Variant::Normal)?;
     let (name, programs) = if steps {
         (STEPS_IMAGE, steps_programs())
     } else {
         (net::IMAGE, net::programs())
     };
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
     cmd.args(qemu::net(&[]));

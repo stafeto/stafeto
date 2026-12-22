@@ -31,8 +31,8 @@ use std::time::{Duration, Instant};
 use crate::nginx_probe::{self, Connection};
 use crate::qemu::{self, Forward, Proto};
 use crate::{
-    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, ImageProgram, SERVICES_STARTED, Variant, build,
-    build_boot_image, symbolize, target_dir,
+    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, ImageProgram, SERVICES_STARTED, build_boot_image,
+    probe_kernel, symbolize, target_dir,
 };
 
 /// The images of the probe and of its run with the break.
@@ -300,7 +300,7 @@ pub fn run(machine: &'static qemu::Machine, broken: bool) -> Result<Measured, St
     crate::nano_build()?;
     crate::net_build()?;
     crate::probe_ca::ensure(false)?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs(broken))?;
     let name = if broken { BREAK_IMAGE } else { IMAGE };
     let image = build_boot_image(name, programs(broken), BOOT_PROFILE)?;
     let port = crate::net_curl::free_tcp_port()?;

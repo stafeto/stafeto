@@ -270,7 +270,7 @@ pub fn dialog() -> Result<(), String> {
     busybox_build()?;
     nano_build()?;
     bash_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(qemu_programs())?;
     let image = build_boot_image(QEMU_IMAGE, qemu_programs(), BOOT_PROFILE)?;
     let cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     let mut cmd = cmd;
@@ -358,7 +358,7 @@ pub fn dialog_break() -> Result<(), String> {
     busybox_build()?;
     nano_build()?;
     bash_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(no_lend_programs())?;
     let image = build_boot_image(NO_LEND_IMAGE, no_lend_programs(), BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -440,12 +440,12 @@ pub fn feed(args: &[String]) -> Result<(), String> {
     busybox_build()?;
     nano_build()?;
     bash_build()?;
-    let kernel = build(Variant::Normal)?;
     let boot = |image: &'static str,
                 programs: &'static [ImageProgram],
                 cpus: usize|
      -> Result<qemu::Run, String> {
         let image = build_boot_image(image, programs, BOOT_PROFILE)?;
+        let kernel = probe_kernel(programs)?;
         let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
         cmd.args(qemu::HEADLESS);
         if cpus > 1 {

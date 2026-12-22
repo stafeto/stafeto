@@ -63,8 +63,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::nginx_probe::{self, Connection};
 use crate::qemu::{Forward, Proto};
 use crate::{
-    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, ImageProgram, SERVICES_STARTED, Variant, build,
-    build_boot_image, net, net_vz, qemu, target_dir, vz,
+    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, ImageProgram, SERVICES_STARTED, build_boot_image, net,
+    net_vz, probe_kernel, qemu, target_dir, vz,
 };
 
 /// The images of the measurement: on QEMU and on VZ, with the shared
@@ -1415,7 +1415,7 @@ fn guest(options: &Options) -> Result<(), String> {
     crate::busybox_build()?;
     crate::nano_build()?;
     crate::net_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs(vz))?;
     let name = image_of(vz, options.buffers);
     let image = build_boot_image(name, programs(vz), BOOT_PROFILE)?;
     let what = format!(

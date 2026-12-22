@@ -31,8 +31,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::nginx_probe::{self, Connection};
 use crate::{
-    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, ImageProgram, SERVICES_STARTED, Variant, build,
-    build_boot_image, net, net_vz, qemu, root, run_cmd, target_dir, vz,
+    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, ImageProgram, SERVICES_STARTED, build_boot_image, net,
+    net_vz, probe_kernel, qemu, root, run_cmd, target_dir, vz,
 };
 
 /// The image of stafeto in the measurement: the network image of VZ with the
@@ -1038,7 +1038,7 @@ fn run_stafeto() -> Result<(), String> {
     crate::busybox_build()?;
     crate::nano_build()?;
     crate::net_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(bench_programs())?;
     let image = build_image()?;
     let suffix = vz::claim_suffix()?;
     println!("linux-guest: MAC suffix {}", suffix.value);
@@ -1144,7 +1144,7 @@ fn check_stafeto(expected: &(String, String)) -> Result<Guest, String> {
     crate::busybox_build()?;
     crate::nano_build()?;
     crate::net_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(bench_programs())?;
     let image = build_image()?;
     let suffix = vz::claim_suffix()?;
     let mut report = Report {

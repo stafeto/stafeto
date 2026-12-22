@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 use std::time::Duration;
 
-use crate::{BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, Variant, net, qemu};
+use crate::{BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, net, qemu};
 
 type File = (&'static str, &'static str, &'static [u8]);
 static FILES: OnceLock<Vec<File>> = OnceLock::new();
@@ -116,7 +116,7 @@ pub fn run_suite(args: &[String], portable: bool) -> Result<(), String> {
     let (mut run, _disk) = if let Some(root) = root {
         crate::busybox_tests::start_shell(root, "boot-root-tests.img")?
     } else {
-        let kernel = crate::build(Variant::Normal)?;
+        let kernel = crate::probe_kernel(net::programs())?;
         let image = crate::build_boot_image("boot-libc-test.img", net::programs(), BOOT_PROFILE)?;
         let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
         cmd.args(qemu::HEADLESS).args(qemu::net(&[]));

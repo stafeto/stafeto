@@ -51,7 +51,7 @@ use crate::fast_probe::expect_all;
 use crate::fstack_device::{PAGE_BYTES, fetch, free_port};
 use crate::{
     BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, INIT_STACK_SIZE, ImageProgram, SERVICES_STARTED,
-    Variant, build, build_boot_image, busybox_build, nano_build, net, qemu, relibc, symbolize,
+    build_boot_image, busybox_build, nano_build, net, probe_kernel, qemu, relibc, symbolize,
 };
 
 pub const IMAGE: &str = "boot-fast-layer.img";
@@ -418,7 +418,7 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
     nano_build()?;
     crate::net_build()?;
     relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs())?;
     let image = build_boot_image(IMAGE, programs(), BOOT_PROFILE)?;
     let echo_host = free_port(true)?;
     let page_host = free_port(true)?;

@@ -71,7 +71,7 @@ fn dialog(cpus: usize) -> Result<(), String> {
     relibc()?;
     busybox_build()?;
     nano_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(shell_programs())?;
     let image = build_boot_image("boot-ash-dialog.img", shell_programs(), BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);

@@ -158,7 +158,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     nano_build()?;
     net_build()?;
     relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs())?;
     let image = build_boot_image(IMAGE, programs(), BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args([
@@ -218,7 +218,7 @@ fn run_vz(devices: usize) -> Result<(), String> {
     nano_build()?;
     net_build()?;
     relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(vz_programs(devices == 2))?;
     let image = build_boot_image(
         if devices == 2 { VZ2_IMAGE } else { VZ_IMAGE },
         vz_programs(devices == 2),

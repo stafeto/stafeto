@@ -13,7 +13,9 @@
 
 use std::time::Duration;
 
-use crate::{BOOT_PROFILE, BUDGET_HOG_PROGRAMS, Variant, build, build_boot_image, qemu};
+use crate::{
+    BOOT_PROFILE, BUDGET_HOG_PROGRAMS, Variant, build, build_boot_image, probe_kernel, qemu,
+};
 
 const TIMEOUT: Duration = Duration::from_secs(180);
 
@@ -384,7 +386,13 @@ pub fn verdict(n: &Numbers, cpus: usize) -> Result<(), String> {
 /// One run of the probe on `cpus` CPUs with the kernel of `variant`.
 pub fn probe(variant: Variant, cpus: usize) -> Result<Numbers, String> {
     let image = build_boot_image("budget-hog.img", &BUDGET_HOG_PROGRAMS, BOOT_PROFILE)?;
-    let kernel = build(variant)?;
+    // The plain kernel goes through the rule of the probe images. The kernels with a break of
+    // their own keep it: init alone prints the lines of this probe, one thread at a time.
+    let kernel = if variant == Variant::Normal {
+        probe_kernel(&BUDGET_HOG_PROGRAMS)?
+    } else {
+        build(variant)?
+    };
     let outcome = qemu::on_cpus(cpus, || {
         let mut cmd = qemu::command(&qemu::VIRT_V3, &kernel.image, Some(&image));
         cmd.args(qemu::HEADLESS);

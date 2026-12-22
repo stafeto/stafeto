@@ -34,8 +34,8 @@ use crate::net_tls::{capture, coded};
 use crate::pkg_states;
 use crate::rootfs;
 use crate::{
-    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, STORE_BYTES, Variant, base_image,
-    build, keys, packages, pkg, probe_ca, qemu, repo, root, symbolize, target_dir,
+    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, STORE_BYTES, base_image, keys,
+    packages, pkg, probe_ca, probe_kernel, qemu, repo, root, symbolize, target_dir,
 };
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader};
@@ -566,7 +566,6 @@ fn scenario(machine: &'static qemu::Machine, full: bool, memory: bool) -> Result
     base_image::prepare()?;
     let ca = probe_ca::ensure(false)?;
     keys::dev_keys(&root())?;
-    let kernel = build(Variant::Normal)?;
     // The repositories: the states and the links the mirrors serve.
     let dir = target_dir().join("pkg-probe");
     let states_dir = dir.join("states");
@@ -600,6 +599,7 @@ fn scenario(machine: &'static qemu::Machine, full: bool, memory: bool) -> Result
         &[("STAFETO_PKG_ROOTS", &roots_text)],
         test_files()?,
     )?;
+    let kernel = probe_kernel(programs)?;
     let prepared = started.elapsed();
     let mirror = Mirror::start(
         &www,

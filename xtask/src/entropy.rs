@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use crate::{
     BOOT_PROFILE, CHILD_STACK_SIZE, INIT_STACK_SIZE, ImageProgram, RAM_STEP_MAX, UART_STACK_SIZE,
-    Variant, build, build_boot_image, longest_steps, qemu, run_until, vz,
+    Variant, build, build_boot_image, longest_steps, probe_kernel, qemu, run_until, vz,
 };
 
 /// The stack of the entropy device's driver: its loop's table of sessions
@@ -349,7 +349,7 @@ pub fn seed_verdict(lines: &[String]) -> Result<(), String> {
 /// break, a service that never reads the page, finds no source, says so,
 /// and the probe waits for its first key until the run is cut.
 pub fn seed_probe() -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&SEED_PROGRAMS)?;
     let image = build_boot_image("boot-entropy-seed.img", &SEED_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -382,7 +382,7 @@ pub fn seed_probe() -> Result<(), String> {
 /// `cargo xtask entropy-vz`: the probe on Apple VZ, where the driver goes
 /// through the Virtio PCI function, and init watches the old DMA object.
 pub fn probe_vz() -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&VZ_PROGRAMS)?;
     let boot = build_boot_image("boot-entropy-vz.img", &VZ_PROGRAMS, BOOT_PROFILE)?;
     let mut run = qemu::Run::start(vz::command(&kernel.image, &boot)?, qemu::Input::Pipe)?;
     let result = run

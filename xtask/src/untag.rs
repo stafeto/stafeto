@@ -189,6 +189,44 @@ mod tests {
         }
     }
 
+    /// Two writers at once (#711). The plain kernel writes each record of a long line without its
+    /// header, so the bytes of the second writer land inside the first one's line and nothing can
+    /// put it back. The kernel that keeps the headers (`keep-pieces`) delivers the same records
+    /// with them, and `Untag` returns both lines whole. This is the case of 22.12: a record of the
+    /// network service cut a checked line of the probe `net-probe` on an image with no console
+    /// service.
+    #[test]
+    fn two_writers_cut_a_line_on_the_plain_kernel_and_not_on_the_keeping_one() {
+        let first = b"net-probe: config 10.0.2.15/24 gw 10.0.2.2 dns 10.0.2.3 macnet: frames rx 0 listen_sho 52:54:00:12:34:56\n";
+        let second =
+            b"virtio-net: virtio-mmio at 0xa000e00, line 55, status 0x0, mac 52:54:00:12:34:56\n";
+        let p = pieces(21, first);
+        let q = pieces(22, second);
+        assert!(p.len() >= 2 && q.len() >= 2);
+        // The order in which the records reached the port: the writers alternate.
+        let order: Vec<&Vec<u8>> = p.iter().zip(&q).flat_map(|(a, b)| [a, b]).collect();
+        let keeping: Vec<u8> = order.iter().flat_map(|r| r.iter().copied()).collect();
+        let plain: Vec<u8> = order
+            .iter()
+            .flat_map(|r| r[console_line::HEADER..].iter().copied())
+            .collect();
+        let mut u = Untag::default();
+        let mut kept = u.feed(&keeping);
+        kept.extend(u.finish());
+        let kept = String::from_utf8_lossy(&kept).into_owned();
+        assert!(kept.contains(std::str::from_utf8(first).unwrap()), "{kept}");
+        assert!(
+            kept.contains(std::str::from_utf8(second).unwrap()),
+            "{kept}"
+        );
+        let mut u = Untag::default();
+        let mut cut = u.feed(&plain);
+        cut.extend(u.finish());
+        let cut = String::from_utf8_lossy(&cut).into_owned();
+        assert!(!cut.contains(std::str::from_utf8(first).unwrap()), "{cut}");
+        assert!(!cut.contains(std::str::from_utf8(second).unwrap()), "{cut}");
+    }
+
     #[test]
     fn text_without_pieces_is_as_it_is() {
         let mut u = Untag::default();

@@ -14,7 +14,7 @@
 
 use crate::net_try::IMAGE;
 use crate::{
-    BOOT_PROFILE, Variant, build, busybox_build, efi, keys, nano_build, probe_ca, qemu, relibc,
+    BOOT_PROFILE, busybox_build, efi, keys, nano_build, probe_ca, probe_kernel, qemu, relibc,
 };
 use std::time::{Duration, Instant};
 
@@ -351,7 +351,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
     busybox_build()?;
     nano_build()?;
     crate::net_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(crate::aws_qemu_programs())?;
     // The image of EC2 with the measurement passes the gate `aws image` runs before it registers
     // the disk (the image check, no private key, the notices).
     let aws_image = crate::aws_boot_image()?;

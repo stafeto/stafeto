@@ -36,7 +36,7 @@ use crate::monitor::Monitor;
 use crate::qemu::{Input, Run};
 use crate::{
     BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, POSIX_STACK_SIZE, Variant, build,
-    build_boot_image, comp_probe, input_probe, qemu,
+    build_boot_image, comp_probe, input_probe, probe_kernel, qemu,
 };
 
 /// The programs the images of the desk share: the services of the POSIX
@@ -752,7 +752,7 @@ pub fn window(args: &[String]) -> Result<(), String> {
         })?;
     }
     crate::relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&MANUAL_PROGRAMS)?;
     let image = build_boot_image("boot-desk-manual.img", &MANUAL_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     if cfg!(target_os = "macos") {

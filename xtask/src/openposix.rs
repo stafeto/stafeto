@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use crate::ostest::{self, Ended, ProbeLink};
-use crate::{Variant, build, llvm_tool, rootfs, target_dir};
+use crate::{llvm_tool, probe_kernel, rootfs, target_dir};
 
 /// The tests that pass: the run fails when one of them does not.
 const PASSING: &str = "tests/open-posix/pass.txt";
@@ -757,7 +757,7 @@ fn run_inner(
         batches.len(),
         begun.elapsed().as_secs_f64()
     );
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&ostest::PROGRAMS)?;
     let rows = Arc::new(Mutex::new(rows));
     let problems = Arc::new(Mutex::new(Vec::new()));
     let mut boots = Vec::new();
@@ -1109,7 +1109,7 @@ pub fn data_save() -> Result<(), String> {
     ))?;
     let work = target_dir().join("open-posix");
     ostest::use_licence(LICENCE, work.join("source/COPYING"));
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&ostest::PROGRAMS_DATA)?;
     let disk = std::env::temp_dir().join(format!("stafeto-data-save-{}.img", crate::unique_id()));
     let boot = |script: &str, name: &str, fresh: bool| -> Result<String, String> {
         crate::qemu::store_file(&disk, DATA_DISK_BYTES, fresh)?;

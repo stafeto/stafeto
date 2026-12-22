@@ -68,8 +68,8 @@ use crate::nginx_probe::{
 };
 use crate::qemu::{Forward, Proto};
 use crate::{
-    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, ImageProgram, SERVICES_STARTED, Variant, build,
-    build_boot_image, busybox_build, nano_build, net, net_probe, qemu, relibc, rootfs, symbolize,
+    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, ImageProgram, SERVICES_STARTED, build_boot_image,
+    busybox_build, nano_build, net, net_probe, probe_kernel, qemu, relibc, rootfs, symbolize,
 };
 
 pub const IMAGE: &str = "boot-fast-nginx.img";
@@ -973,7 +973,7 @@ pub fn probe(machine: &'static qemu::Machine, kind: Kind) -> Result<(), String> 
     nano_build()?;
     crate::net_build()?;
     let ca = crate::probe_ca::ensure(false)?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs(kind))?;
     let image = build_boot_image(image_of(kind), programs(kind), BOOT_PROFILE)?;
     for package in ["nginx-fast", "f-stack"] {
         crate::notices::image_has_package_notices(&image, image_of(kind), package)?;
