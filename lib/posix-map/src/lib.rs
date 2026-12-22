@@ -190,6 +190,10 @@ pub struct Object<H> {
     /// processes (0: none). A forked child shows the same object with the
     /// same key.
     pub wait_key: u64,
+    /// An object of lazy pages (abi::MEM_LAZY): a thread's stack, whose
+    /// pages take their frames at the first touch. `fork` copies the pages
+    /// that have them, and `mlockall` and a real-time policy take the rest.
+    pub lazy: bool,
 }
 
 impl<H> Object<H> {
@@ -203,6 +207,7 @@ impl<H> Object<H> {
             image: false,
             kind: Kind::Plain,
             wait_key: 0,
+            lazy: false,
         }
     }
 

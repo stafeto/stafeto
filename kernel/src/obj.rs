@@ -70,7 +70,7 @@ static BY_KIND: [AtomicU64; KINDS] = [const { AtomicU64::new(0) }; KINDS];
 /// The kinds: calls by number (below 40), then the entries other than a
 /// call, as `serving` names them.
 #[cfg(any(feature = "measure", feature = "stamps-detail"))]
-pub const KINDS: usize = 60;
+pub const KINDS: usize = 62;
 pub const ENTRY_INTERRUPT: u64 = 40;
 pub const ENTRY_CLEANUP: u64 = 41;
 pub const ENTRY_FAULT: u64 = 42;
@@ -98,6 +98,12 @@ pub const CLEAN_BUDGET: u64 = 57;
 /// above took for their kinds.
 pub const CALL_DMA_PIN: u64 = 58;
 pub const CALL_DMA_UNPIN: u64 = 59;
+/// The fault of a thread at a page of a lazy memory object, which takes the
+/// page's frame (process::lazy_fault).
+pub const ENTRY_LAZY_FAULT: u64 = 60;
+/// The call mem_commit, whose number (43) the entries took for a kind of the
+/// name `other`.
+pub const CALL_MEM_COMMIT: u64 = 61;
 
 /// The kind of the section of the call `number`: the number below 40, and
 /// for the calls whose numbers the entries took, the kind of their own.
@@ -106,6 +112,7 @@ pub const fn call_kind(number: u16) -> u64 {
     match number {
         41 => CALL_DMA_PIN,
         42 => CALL_DMA_UNPIN,
+        43 => CALL_MEM_COMMIT,
         n => n as u64,
     }
 }

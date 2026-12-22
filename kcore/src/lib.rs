@@ -25,6 +25,7 @@ pub mod handles;
 pub mod idlepoll;
 pub mod its;
 pub mod layout;
+pub mod lazylist;
 pub mod log;
 pub mod maps;
 pub mod notify;

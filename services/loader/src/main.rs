@@ -1464,6 +1464,10 @@ fn copy(own: &Own, fork: &Fork, scratch: &mut Scratch) -> Result<(), u32> {
             share(own, scratch, group.start)?;
             continue;
         }
+        if first.lazy {
+            lazy_copy(own, scratch, group.start)?;
+            continue;
+        }
         let len = last.end() - first.address;
         let at = first.address as usize;
         let m = steps::timed(kind::MEM_CREATE, len, || sys::mem_create(len)).map_err(code)?;
@@ -1537,6 +1541,7 @@ fn copy(own: &Own, fork: &Fork, scratch: &mut Scratch) -> Result<(), u32> {
                 continues: done != 0,
                 shared: false,
                 image: false,
+                lazy: false,
             });
             scratch.kept += 1;
             done += pages;
@@ -1546,6 +1551,108 @@ fn copy(own: &Own, fork: &Fork, scratch: &mut Scratch) -> Result<(), u32> {
         // goes to the child's table as a raw value.
         let _ = kept.into_raw();
     }
+    Ok(())
+}
+
+/// The pages of the lazy region whose frames `commit_run` refuses under the feature
+/// `fork-commit-fails`: a thread stack of this size in the posix-procs probe.
+#[cfg(feature = "fork-commit-fails")]
+const FORK_COMMIT_FAILS_PAGES: u32 = 481;
+
+/// `sys::mem_commit` of one run of a lazy region of `region_pages` pages. Under the feature
+/// `fork-commit-fails` (test only) a region of FORK_COMMIT_FAILS_PAGES pages gets NO_MEMORY, which
+/// is what the kernel answers when the child's quota falls short.
+fn commit_run(m: &Handle<Memory>, offset: u64, len: u64, region_pages: u32) -> Result<(), Error> {
+    #[cfg(feature = "fork-commit-fails")]
+    if region_pages == FORK_COMMIT_FAILS_PAGES {
+        return Err(Error::NoMemory);
+    }
+    #[cfg(not(feature = "fork-commit-fails"))]
+    let _ = region_pages;
+    sys::mem_commit(m, offset, len)
+}
+
+/// A lazy region (a thread's stack, kernel decision lazy): the child makes a
+/// lazy object of the region's size, the new process paying, maps it at the
+/// parent's address, and copies the pages the parent's object reports as having
+/// frames, each of which takes a frame of its own at the first write and
+/// charges the child a page. The parent's handle is a read-only duplicate, which
+/// the kernel lets another process map: a page with no frame is not copied, and
+/// stays lazy in the child, at the same address and with its full size.
+fn lazy_copy(own: &Own, scratch: &mut Scratch, index: usize) -> Result<(), u32> {
+    let region = scratch.regions()[index];
+    let parent =
+        Handle::<Memory>::from_raw(abi::Handle(core::mem::take(&mut scratch.parents[index])));
+    let len = u64::from(region.pages) * PAGE;
+    let at = region.address as usize;
+    let m = steps::timed(kind::MEM_CREATE, len, || sys::mem_create_lazy(len)).map_err(code)?;
+    steps::timed(kind::MAP_NEW, len, || {
+        loader::map_narrowed(&own.process, &m, 0, len, at, Access::ReadWrite)
+    })
+    .map_err(code)?;
+    let mut done = 0u32;
+    while done < region.pages {
+        let n = (region.pages - done).min(abi::PRESENT_PAGES_MAX as u32);
+        let (bits, _) = sys::memory_present(&parent, u64::from(region.offset + done), u64::from(n))
+            .map_err(code)?;
+        let mut k = 0;
+        while k < n {
+            if bits >> k & 1 == 0 {
+                k += 1;
+                continue;
+            }
+            let start = k;
+            while k < n && bits >> k & 1 != 0 {
+                k += 1;
+            }
+            // The frames of the run are the child's before a byte is copied: a
+            // quota that falls short ends the copy with NO_MEMORY, which the
+            // parent's fork answers with ENOMEM, and no write faults.
+            commit_run(
+                &m,
+                u64::from(done + start) * PAGE,
+                u64::from(k - start) * PAGE,
+                region.pages,
+            )
+            .map_err(code)?;
+            fill(
+                own,
+                &parent,
+                u64::from(region.offset + done + start) * PAGE,
+                u64::from(k - start) * PAGE,
+                region.address + u64::from(done + start) * PAGE,
+            )?;
+        }
+        done += n;
+    }
+    if region.access == Access::None {
+        steps::timed(kind::REMAP, len, || {
+            // SAFETY: the child's own mapping, which nothing uses.
+            unsafe { sys::mem_protect(&own.process, at, len, Access::None) }.map_err(code)
+        })?;
+    }
+    let kept = steps::timed(kind::DUPLICATE, len, || {
+        sys::handle_duplicate(
+            &m,
+            Rights::MAP_READ | Rights::MAP_WRITE | Rights::DUPLICATE | Rights::TRANSFER,
+        )
+    })
+    .map_err(code)?;
+    scratch.map[scratch.kept].write(pl::ForkEntry {
+        address: region.address,
+        pages: region.pages,
+        access: region.access,
+        handle: kept.raw().0,
+        offset: 0,
+        continues: false,
+        shared: false,
+        image: false,
+        lazy: true,
+    });
+    scratch.kept += 1;
+    // The handle's value lives in the entry; the Handle itself goes to the
+    // child's table as a raw value.
+    let _ = kept.into_raw();
     Ok(())
 }
 
@@ -1589,6 +1696,7 @@ fn share(own: &Own, scratch: &mut Scratch, index: usize) -> Result<(), u32> {
         continues: false,
         shared: region.shared,
         image: region.image,
+        lazy: false,
     });
     scratch.kept += 1;
     Ok(())
