@@ -157,8 +157,8 @@ def probe():
     # neither Docker nor privilege. Without it the peer is a Linux interface in a container.
     user = os.environ.get("WGD_PEER")
     timing = os.environ.get("WGD_PORT_PROBE")
-    if timing is not None and (not user or not restart or timing not in ("early", "kill", "key")):
-        raise ValueError("WGD_PORT_PROBE=early|kill|key requires net-wgd")
+    if timing is not None and (not user or not restart or timing not in ("early", "kill", "key", "ready")):
+        raise ValueError("WGD_PORT_PROBE=early|kill|key|ready requires net-wgd")
     kind = "user-space peer" if user else "Linux"
     image = None if user else subprocess.check_output(["docker", "build", "-q", "-"], input=(
         b"FROM alpine:3.22\nRUN apk add --no-cache wireguard-tools iproute2 python3\n"
@@ -178,7 +178,7 @@ def probe():
     retained = completed = announced = refused = closed = 0
     initiated = answered = 0
     prepared = first = None
-    killed = gateway = False
+    killed = gateway = ready_sent = False
     pending = b""
     def send_initiation(packet, event, observed):
         nonlocal initiated
@@ -225,6 +225,11 @@ def probe():
                                 first = bytes.fromhex(peer.stdout.readline().decode())
                                 if timing == "early":
                                     send_initiation(first, timing, observed)
+                        if timing == "ready" and not ready_sent and message.rstrip().endswith(b"wgd: ready"):
+                            # The first handshake goes out with the ready line, whatever the
+                            # load: the answer to JOIN says the membership is in force.
+                            ready_sent = True
+                            send_initiation(first, timing, observed)
                         if timing == "kill" and b"init: wgd ended: killed" in message:
                             send_initiation(first, timing, observed)
                         retained += int(b"init: retained public VPN snapshot" in message)
@@ -290,6 +295,8 @@ def probe():
                 if ip[12:16] != SERVER or checksum(ip[:20]) or checksum(pseudo + segment):
                     raise RuntimeError("invalid translated IPv4 or transport checksum")
                 if ip[9] == 1:
+                    if segment[0] == 3:
+                        raise RuntimeError(f"port unreachable after ready: ICMP {segment[0]}/{segment[1]} to {ipaddress.ip_address(ip[16:20])}")
                     if (ip[16:20] != REMOTE or segment[:2] != b"\x08\0"
                             or int.from_bytes(segment[4:6], "big") < 49152):
                         raise RuntimeError("unexpected echo request")

@@ -3072,7 +3072,8 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         "boot-wgd-probe.img"
         | "boot-wgd-restart.img"
         | "boot-wgd-writable.img"
-        | "boot-wgd-open.img" => vec![of(
+        | "boot-wgd-open.img"
+        | "boot-wgd-late-join.img" => vec![of(
             "/etc/netd.conf",
             0o644,
             ROOT,

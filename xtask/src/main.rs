@@ -3084,7 +3084,8 @@ commands:
   input-probe [--hvf] run the probe of the input service in QEMU: keys sent
             by the monitor reach the focus, the owner of the screen has it,
             and the service's steps under -icount; with --hvf under HVF
-  net-wgd [break]     the VPN service with a user-space peer: handshake, UDP and ICMP exchange, kill,
+  net-wgd [ready|break|break-methods|break-join]
+                      the VPN service with a user-space peer: handshake, UDP and ICMP exchange, kill,
                       generation 2 with a new key, the snapshot refuses writes (no root, no Docker)
   wgd-probe [restart] Linux WireGuard peer and a QEMU VPN guest on an isolated link
   net-probe zc-pad   delayed completions at TX wrap on one CPU
@@ -6147,6 +6148,7 @@ fn write_elf_image(
     } else if name == "boot-wgd-restart.img"
         || name == "boot-wgd-writable.img"
         || name == "boot-wgd-open.img"
+        || name == "boot-wgd-late-join.img"
     {
         list.push((
             "wgd.conf",
@@ -14073,6 +14075,15 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("net-wgd break-methods", || {
             net_probe::net_wgd(&["break-methods".to_owned()])
         }),
+        // The first handshake of the peer goes out with the ready line: the answer to JOIN says
+        // the membership is in force (#1198). Its break answers a JOIN at once while the switch
+        // applies it late: the handshake finds no member and gets a port unreachable.
+        job("net-wgd ready", || {
+            net_probe::net_wgd(&["ready".to_owned()])
+        }),
+        job("net-wgd break-join", || {
+            net_probe::net_wgd(&["break-join".to_owned()])
+        }),
         // The try-out image of EC2 on QEMU: its page on 80, 443 and 8080, a login, `pkg search`
         // and the image check. Also in the group `net`.
         job("net-try", || net_try::probe(&qemu::VIRT_2G)),
@@ -17934,6 +17945,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-copy-full-starting",
     "layerd/break-layerd-copy-place-unwoken",
     "netd/break-vpn-methods-open",
+    "netd/break-join-answers-early",
 ];
 
 /// The lints of `ci`: clippy over the host crates, the programs and the

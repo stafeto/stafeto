@@ -77,7 +77,7 @@ pub fn wgd(args: &[String]) -> Result<(), String> {
         [a] if a == "restart" => true,
         _ => return Err("usage: cargo xtask wgd-probe [restart]".into()),
     };
-    wgd_run(restart, None, None).map(drop)
+    wgd_run(restart, None, None, false).map(drop)
 }
 
 /// The deliberate breaks of `net-wgd`.
@@ -87,21 +87,31 @@ enum Break {
     Snapshot,
     /// The network service lets the session of `wgd` through for every method.
     Methods,
+    /// The network service answers a JOIN when the command is queued, and the switch applies it
+    /// late: the first handshake of the probe, sent with the ready line, finds no member.
+    Join,
 }
 
-/// The probe of the tunnel service in the ci (`cargo xtask net-wgd [break|break-methods]`): the
+/// The probe of the tunnel service in the ci (`cargo xtask net-wgd [ready|break|break-methods|break-join]`): the
 /// public configuration path of `wgd-probe restart` with a user-space peer
 /// (`lib/wg/examples/peer.rs`), which needs neither Docker nor privilege, and the probe of the
 /// session of `wgd` with the network service (`services/wgd/src/session_probe.rs`). `break`
 /// boots the image whose snapshot of the configuration is writable and requires the probe to
 /// fail on it; `break-methods` boots the image whose network service lets that session use
-/// every method and requires the probe to fail on it.
+/// every method and requires the probe to fail on it. `ready` sends the first handshake of the
+/// peer with the line `wgd: ready` (the answer to JOIN says the membership is in force, #1198), and
+/// `break-join` runs that on the image whose network service answers a JOIN at once and applies it
+/// late; the probe must fail on it.
 pub fn net_wgd(args: &[String]) -> Result<(), String> {
-    let broken = match args {
-        [] => None,
-        [a] if a == "break" => Some(Break::Snapshot),
-        [a] if a == "break-methods" => Some(Break::Methods),
-        _ => return Err("usage: cargo xtask net-wgd [break|break-methods]".into()),
+    let (broken, ready) = match args {
+        [] => (None, false),
+        [a] if a == "ready" => (None, true),
+        [a] if a == "break" => (Some(Break::Snapshot), false),
+        [a] if a == "break-methods" => (Some(Break::Methods), false),
+        [a] if a == "break-join" => (Some(Break::Join), true),
+        _ => {
+            return Err("usage: cargo xtask net-wgd [ready|break|break-methods|break-join]".into());
+        }
     };
     // WGD_PEER names another user-space peer with the same line protocol (an independent
     // implementation, see docs/design/vpn.md).
@@ -119,11 +129,12 @@ pub fn net_wgd(args: &[String]) -> Result<(), String> {
             crate::target_dir().join("debug/examples/peer")
         }
     };
-    let output = wgd_run(true, Some(&peer), broken)?;
+    let output = wgd_run(true, Some(&peer), broken, ready)?;
     let (name, marker) = match broken {
         None => return Ok(()),
         Some(Break::Snapshot) => ("net-wgd break", "the snapshot of the tunnel can be written"),
         Some(Break::Methods) => ("net-wgd break-methods", "wgd: session probe open:"),
+        Some(Break::Join) => ("net-wgd break-join", "port unreachable after ready"),
     };
     match output {
         None => Err(format!("{name}: the probe passed on the broken image")),
@@ -141,11 +152,13 @@ pub fn net_wgd(args: &[String]) -> Result<(), String> {
 }
 
 /// Runs `tools/wgd-probe.py`. With `peer` the peer is that program. With `broken` the probe must
-/// fail, and its text is returned (`None` when it passed).
+/// fail, and its text is returned (`None` when it passed). With `ready` the probe sends the
+/// first handshake with the line `wgd: ready` (`WGD_PORT_PROBE=ready`).
 fn wgd_run(
     restart: bool,
     peer: Option<&std::path::Path>,
     broken: Option<Break>,
+    ready: bool,
 ) -> Result<Option<String>, String> {
     const VPN: [ImageProgram; 6] = [
         ("init", "init", INIT_STACK_SIZE, &["table-vpn"]),
@@ -176,11 +189,17 @@ fn wgd_run(
         programs[4].3 = &["break-vpn-methods-open"];
         programs
     };
+    const LATE_JOIN: [ImageProgram; 6] = {
+        let mut programs = PORT;
+        programs[4].3 = &["break-join-answers-early"];
+        programs
+    };
     let kernel = build(Variant::Normal)?;
     let (name, programs) = match (restart, broken) {
         (_, Some(Break::Snapshot)) => ("boot-wgd-writable.img", &WRITABLE),
         (_, Some(Break::Methods)) => ("boot-wgd-open.img", &OPEN),
-        (true, None) if std::env::var_os("WGD_PORT_PROBE").is_some() => {
+        (_, Some(Break::Join)) => ("boot-wgd-late-join.img", &LATE_JOIN),
+        (true, None) if ready || std::env::var_os("WGD_PORT_PROBE").is_some() => {
             ("boot-wgd-restart.img", &PORT)
         }
         (true, None) => ("boot-wgd-restart.img", &RESTART),
@@ -195,6 +214,9 @@ fn wgd_run(
         .args(qemu::HEADLESS);
     if let Some(peer) = peer {
         command.env("WGD_PEER", peer);
+    }
+    if ready {
+        command.env("WGD_PORT_PROBE", "ready");
     }
     if broken.is_none() {
         return crate::run_cmd(&mut command).map(|()| None);
