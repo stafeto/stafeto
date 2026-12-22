@@ -124,7 +124,7 @@ const BASE_TABLE: &[Record] = &[
 
 /// The shell and its services, as the build makes them: with the program of the wake-up latency
 /// measurement when init is built with the feature `pi5-wake`.
-#[cfg(not(any(feature = "pi5-wake", feature = "pi5-rp1")))]
+#[cfg(not(any(feature = "pi5-wake", feature = "pi5-rp1", feature = "pi5-rp1-phy")))]
 pub const TABLE: &[Record] = BASE_TABLE;
 
 /// The wake-up latency program (tests/wake-latency, `cargo xtask pi5 --wake`): a client of init
@@ -243,5 +243,93 @@ pub const TABLE: &[Record] = &{
         at += 1;
     }
     out[N] = RP1_PROBE;
+    out
+};
+
+/// The registers of the PCIe bridge from 0x4000 of its block: one page, the status and the window
+/// registers. The external configuration registers lie outside it.
+#[cfg(feature = "pi5-rp1-phy")]
+pub const BRIDGE_PAGE_PA: u64 = BRIDGE_PA_BASE + 0x4000;
+#[cfg(feature = "pi5-rp1-phy")]
+const BRIDGE_PA_BASE: u64 = 0x10_0012_0000;
+/// BAR1 of the RP1 as the bridge window puts it (the base the firmware leaves, step 1): its start
+/// to the end of the first page of the Ethernet controller (0x10_1000 bytes).
+#[cfg(feature = "pi5-rp1-phy")]
+pub const RP1_BAR1_PA: u64 = 0x1c_0000_0000;
+
+/// The RP1 service (services/rp1, `cargo xtask pi5 --rp1-phy`, stafeto#1230 step 2): a client of
+/// init with the console and two windows. It ends by itself. On QEMU the windows lie over the
+/// second flash bank, backed by zeros: the link reads down and the service stops at once.
+#[cfg(feature = "pi5-rp1-phy")]
+pub const RP1_SERVICE: Record = Record {
+    name: "rp1",
+    program: "rp1",
+    kind: super::Kind::Service(crate::watch::Watch {
+        period_ns: 6_000_000_000,
+        deadline_ns: 30_000_000_000,
+    }),
+    priority: 30,
+    ceiling: 30,
+    quota: 32 * crate::PAGE,
+    handle_limit: 32,
+    restart: Restart::Never,
+    console: true,
+    log: false,
+    #[cfg(not(feature = "pi5-qemu"))]
+    windows: &[
+        Window {
+            name: "bridge",
+            base: BRIDGE_PAGE_PA,
+            len: 0x1000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        Window {
+            name: "rp1",
+            base: RP1_BAR1_PA,
+            len: 0x10_1000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+    ],
+    #[cfg(feature = "pi5-qemu")]
+    windows: &[
+        super::Window {
+            name: "bridge",
+            base: 0x0400_0000,
+            len: 0x1000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        super::Window {
+            name: "rp1",
+            base: 0x0410_0000,
+            len: 0x10_1000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+    ],
+    bindings: &[],
+    connects: &[],
+    args: &[],
+    budgets: &[],
+    free: 0,
+    ..super::aws::CONSOLE
+};
+
+#[cfg(feature = "pi5-rp1-phy")]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 1];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = RP1_SERVICE;
     out
 };

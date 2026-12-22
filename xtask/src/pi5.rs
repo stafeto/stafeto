@@ -92,6 +92,56 @@ pub const RP1_IMAGE: &str = "boot-pi5-rp1.img";
 /// second flash bank, backed by a file of zeros, and there is no CPU window.
 pub const RP1_QEMU_IMAGE: &str = "boot-pi5-rp1-qemu.img";
 
+/// The RP1 service of step 2 (`cargo xtask pi5 --rp1-phy [--read-only]`): the board's image with
+/// the program of services/rp1; `read-only` builds it to print the state and write nothing.
+pub const RP1_PHY_IMAGE: &str = "boot-pi5-rp1-phy.img";
+pub const RP1_PHY_RO_IMAGE: &str = "boot-pi5-rp1-phy-ro.img";
+pub const RP1_PHY_QEMU_IMAGE: &str = "boot-pi5-rp1-phy-qemu.img";
+/// The probe of step 1 with the planted fault `break-ignore-link`, on QEMU.
+pub const RP1_BREAK_QEMU_IMAGE: &str = "boot-pi5-rp1-break-qemu.img";
+
+fn rp1_service_programs(
+    init: &'static [&'static str],
+    features: &'static [&'static str],
+) -> Vec<ImageProgram> {
+    let mut programs = programs().to_vec();
+    programs[0] = ("init", "init", INIT_STACK_SIZE, init);
+    programs.push(("rp1", "rp1", SVC_STACK_SIZE, features));
+    programs
+}
+
+/// The programs of the service's image for the board.
+pub fn rp1_phy_programs(read_only: bool) -> &'static [ImageProgram] {
+    static RW: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    static RO: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    let init: &[&str] = &["table-pi5", "pi5-rp1-phy"];
+    if read_only {
+        RO.get_or_init(|| rp1_service_programs(init, &["read-only"]))
+    } else {
+        RW.get_or_init(|| rp1_service_programs(init, &[]))
+    }
+}
+
+/// The programs of the service's image for QEMU.
+pub fn rp1_phy_qemu_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| rp1_service_programs(&["table-pi5", "pi5-qemu", "pi5-rp1-phy"], &[]))
+}
+
+/// The programs of the image of the probe with the planted fault.
+pub fn rp1_break_qemu_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = rp1_programs_with(&["table-pi5", "pi5-qemu", "pi5-rp1"]);
+        for p in &mut programs {
+            if p.1 == "rp1-probe" {
+                p.3 = &["break-ignore-link"];
+            }
+        }
+        programs
+    })
+}
+
 /// The limit of a run of the probe, in seconds: the board is back in its own system by itself
 /// after it.
 const RP1_LIMIT: u32 = 120;
@@ -193,7 +243,7 @@ pub fn tryboot_txt(watchdog: u32, fixed_clock: bool, rp1: bool) -> String {
     )
 }
 
-/// `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
+/// `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut marks = false;
     let mut watchdog = WATCHDOG_MAX;
@@ -201,6 +251,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut limit = None;
     let mut wake = false;
     let mut rp1 = false;
+    let mut rp1_phy = false;
+    let mut read_only = false;
     let mut fixed_clock = false;
     let mut break_init = false;
     let mut break_power = false;
@@ -224,6 +276,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             "--wake" => wake = true,
             "--rp1" => rp1 = true,
+            "--rp1-phy" => rp1_phy = true,
+            "--read-only" => read_only = true,
             "--break-init-hang" => break_init = true,
             "--break-power-hang" => break_power = true,
             "--fixed-clock" => fixed_clock = true,
@@ -232,14 +286,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]"
                 ));
             }
         }
     }
-    if rp1 && (wake || break_init || break_power) {
-        return Err("pi5: --rp1 stands alone: it is an image of its own kind".into());
+    if (rp1 || rp1_phy) && (wake || break_init || break_power || (rp1 && rp1_phy)) {
+        return Err(
+            "pi5: --rp1 and --rp1-phy stand alone: each is an image of its own kind".into(),
+        );
     }
+    if read_only && !rp1_phy {
+        return Err("pi5: --read-only goes with --rp1-phy".into());
+    }
+    let rp1_any = rp1 || rp1_phy;
     if break_init && break_power {
         return Err(
             "pi5: --break-init-hang and --break-power-hang are one fault each: give one".into(),
@@ -252,13 +312,14 @@ pub fn run(args: &[String]) -> Result<(), String> {
             (true, _) => "pi5-break-init",
             (_, true) => "pi5-break-power",
             _ if rp1 => "pi5-rp1",
+            _ if rp1_phy => "pi5-rp1-phy",
             _ => "pi5",
         })
     });
     // The wake-up measurement takes about 19 minutes (seven phases, two copies of the records).
     let limit = limit.unwrap_or(if wake {
         WAKE_LIMIT
-    } else if rp1 {
+    } else if rp1_any {
         RP1_LIMIT
     } else {
         DEFAULT_LIMIT
@@ -281,6 +342,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
         build_boot_image(BREAK_POWER_IMAGE, break_power_programs(), BOOT_PROFILE)?
     } else if rp1 {
         build_boot_image(RP1_IMAGE, rp1_programs(), BOOT_PROFILE)?
+    } else if rp1_phy {
+        let (name, programs) = if read_only {
+            (RP1_PHY_RO_IMAGE, rp1_phy_programs(true))
+        } else {
+            (RP1_PHY_IMAGE, rp1_phy_programs(false))
+        };
+        build_boot_image(name, programs, BOOT_PROFILE)?
     } else if wake {
         build_boot_image(WAKE_IMAGE, wake_programs(), BOOT_PROFILE)?
     } else {
@@ -294,8 +362,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     std::fs::write(out.join(CMDLINE_NAME), CMDLINE)
         .map_err(|e| format!("{}: {e}", out.join(CMDLINE_NAME).display()))?;
     let tryboot = out.join("tryboot.txt");
-    std::fs::write(&tryboot, tryboot_txt(watchdog, fixed_clock || wake, rp1))
-        .map_err(|e| format!("{}: {e}", tryboot.display()))?;
+    std::fs::write(
+        &tryboot,
+        tryboot_txt(watchdog, fixed_clock || wake, rp1_any),
+    )
+    .map_err(|e| format!("{}: {e}", tryboot.display()))?;
     println!("pi5: files in {}", out.display());
     println!(
         "pi5: copy {KERNEL_NAME}, {INITRD_NAME}, {CMDLINE_NAME} and tryboot.txt to the first partition of the card, then `reboot \"0 tryboot\"`"
@@ -303,12 +374,19 @@ pub fn run(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// `cargo xtask pi5-rp1`: the probe of the RP1 on QEMU's virt machine, whose bridge window lies
-/// over the second flash bank, backed by a file of zeros (a read of unassigned space there ends in
-/// an external abort of the program): every register reads 0, so the link is down and the probe says so and
-/// reads nothing else. It proves the start (the window arrives and maps), the printing and the
-/// end; what the board shows (the registers) is not tried.
-pub fn rp1_qemu() -> Result<(), String> {
+/// `cargo xtask pi5-rp1 [break | phy]`: the program of the RP1 on QEMU's virt machine, whose
+/// bridge window lies over the second flash bank, backed by a file of zeros (a read of unassigned
+/// space there ends in an external abort of the program): every register reads 0, so the link is
+/// down and the program says so and goes no further. It proves the start (the windows arrive and
+/// map), the printing, the end and that nothing is read or written past a link that is down; what
+/// the board shows (the registers) is not tried. With no argument the step 1 probe runs; `phy` runs
+/// the service of step 2 (no write may appear); `break` runs the probe with the planted fault
+/// `break-ignore-link`, which must be caught.
+pub fn rp1_qemu(args: &[String]) -> Result<(), String> {
+    let mode = args.first().map(String::as_str).unwrap_or("");
+    if !["", "break", "phy"].contains(&mode) {
+        return Err("pi5-rp1: usage: cargo xtask pi5-rp1 [break | phy]".into());
+    }
     LIMIT_FILE
         .set(limit_bytes(RP1_LIMIT))
         .map_err(|_| "pi5-rp1: the limit is set twice")?;
@@ -316,36 +394,75 @@ pub fn rp1_qemu() -> Result<(), String> {
     busybox_build()?;
     nano_build()?;
     bash_build()?;
-    let kernel = probe_kernel(rp1_qemu_programs())?;
-    let image = build_boot_image(RP1_QEMU_IMAGE, rp1_qemu_programs(), BOOT_PROFILE)?;
+    let (name, programs) = match mode {
+        "phy" => (RP1_PHY_QEMU_IMAGE, rp1_phy_qemu_programs()),
+        "break" => (RP1_BREAK_QEMU_IMAGE, rp1_break_qemu_programs()),
+        _ => (RP1_QEMU_IMAGE, rp1_qemu_programs()),
+    };
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let zeros = target_dir().join("pi5-rp1-flash.img");
+    std::fs::File::create(&zeros)
+        .and_then(|f| f.set_len(64 << 20))
+        .map_err(|e| format!("{}: {e}", zeros.display()))?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
+    cmd.args([
+        "-drive",
+        &format!("if=pflash,format=raw,unit=1,file={}", zeros.display()),
+    ]);
     let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
+    let down = if mode == "phy" {
+        "rp1: the link is down, nothing is read or written"
+    } else {
+        "rp1: the link is down, nothing else is read"
+    };
     let driven = (|| {
         run.expect(
-            "rp1: probe starts, cpu windows 1c false 1f false",
+            if mode == "phy" {
+                "rp1: service starts"
+            } else {
+                "rp1: probe starts, cpu windows 1c false 1f false"
+            },
             BOOT_TIMEOUT,
         )?;
         run.expect(
             "rp1: link status 0x00000000 phylinkup 0 dl_active 0",
             DIALOG_STEP,
         )?;
-        run.expect("rp1: the link is down, nothing else is read", DIALOG_STEP)?;
+        run.expect(down, DIALOG_STEP)?;
         run.expect("rp1: done, LinkDown", DIALOG_STEP)?;
         run.expect("# ", BOOT_TIMEOUT)?;
         Ok::<(), String>(())
     })();
     let outcome = run.stop();
+    if mode == "break" {
+        // The planted fault lets the probe past the link check: the run must not pass.
+        return match driven {
+            Err(_) if outcome.lines.iter().any(|l| l.starts_with("rp1: ext cfg")) => {
+                println!("pi5-rp1 break: the probe went past a link that is down, and is caught");
+                Ok(())
+            }
+            Err(e) => Err(format!("pi5-rp1 break: the run failed some other way: {e}")),
+            Ok(()) => Err("pi5-rp1 break: the planted fault went unseen".into()),
+        };
+    }
     driven?;
-    // Nothing past the link check printed: the probe read no function and no chip.
-    for word in ["rp1: ext cfg", "rp1: BAR1 at", "rp1 2", "gem "] {
+    // Nothing past the link check printed: no function, no chip and no write.
+    for word in [
+        "rp1: ext cfg",
+        "rp1: BAR1 at",
+        "rp1 2",
+        "gem ",
+        "rp1: write",
+    ] {
         if let Some(line) = outcome.lines.iter().find(|l| l.starts_with(word)) {
             return Err(format!(
-                "pi5-rp1: the probe went past a link that is down: {line}"
+                "pi5-rp1: the program went past a link that is down: {line}"
             ));
         }
     }
-    println!("pi5-rp1: the probe starts, finds the link down and stops there");
+    println!("pi5-rp1: the program starts, finds the link down and stops there");
     Ok(())
 }
 
@@ -795,6 +912,17 @@ mod tests {
             assert!(list.iter().any(|p| p.1 == "wdog"));
         }
         assert_eq!(RP1_LIMIT, 120);
+        let rw = rp1_phy_programs(false);
+        let ro = rp1_phy_programs(true);
+        assert_eq!(rw[0].3, ["table-pi5", "pi5-rp1-phy"]);
+        assert!(rw.iter().any(|p| p.1 == "rp1" && p.3.is_empty()));
+        assert!(ro.iter().any(|p| p.1 == "rp1" && p.3 == ["read-only"]));
+        assert!(rp1_phy_qemu_programs()[0].3.contains(&"pi5-qemu"));
+        assert!(
+            rp1_break_qemu_programs()
+                .iter()
+                .any(|p| p.3 == ["break-ignore-link"])
+        );
     }
 
     #[test]

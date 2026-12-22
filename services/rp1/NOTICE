@@ -1,0 +1,41 @@
+The register offsets and bit positions in src/lib.rs are facts read from these
+files, distributed under the ISC licence, at the revision named (the PCIe
+bridge's status and window registers, the enable bit of a clock of the RP1 and
+the address of its control registers, the registers of the GPIO banks of the
+RP1: the control register of a pin, the RIO output and output-enable registers,
+the pad register, and the order of the steps that make a pin an output):
+
+  OpenBSD sys/dev/fdt/bcm2711_pcie.c
+    commit 796bc5cb48da
+    Copyright (c) 2020, 2025 Mark Kettenis <kettenis@openbsd.org>
+  OpenBSD sys/arch/arm64/dev/rpiclock.c
+    commit 796bc5cb48da
+    Copyright (c) 2025 Marcus Glocker <mglocker@openbsd.org>
+    Copyright (c) 2025 Mark Kettenis <kettenis@openbsd.org>
+  OpenBSD sys/arch/arm64/dev/rpigpio.c
+    commit 796bc5cb48da
+    Copyright (c) 2024 Patrick Wildt <patrick@blueri.se>
+  OpenBSD sys/dev/fdt/if_cad.c (the order and the durations of the PHY reset)
+    commit 796bc5cb48da
+    Copyright (c) 2021-2022 Visa Hankala
+
+The addresses of the blocks of the RP1 (clocks, the GPIO banks, the Ethernet
+controller) and the reset pin of the PHY (GPIO 32, active low, 5 ms) come from
+the device tree of the board.
+
+Only numbers were carried over: no function body of that tree is part of this
+service.
+
+The licence text:
+
+Permission to use, copy, modify, and distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.

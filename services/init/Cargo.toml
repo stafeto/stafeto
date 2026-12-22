@@ -136,6 +136,8 @@ pi5-qemu = ["table-pi5"]
 pi5-wake = ["table-pi5"]
 # The Raspberry Pi 5 image with the probe of the RP1 (tests/rp1-probe, `cargo xtask pi5 --rp1`).
 pi5-rp1 = ["table-pi5"]
+# The Raspberry Pi 5 image with the RP1 service of step 2 (services/rp1, `cargo xtask pi5 --rp1-phy`).
+pi5-rp1-phy = ["table-pi5"]
 table-rtbench-vz = []
 table-rtbench-posix = []
 table-rtbench-posix-vz = []

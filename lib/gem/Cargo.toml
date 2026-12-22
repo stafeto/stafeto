@@ -1,0 +1,11 @@
+[package]
+name = "gem"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The Cadence GEM Ethernet controller of the RP1: its management interface (MDIO) and the decoding of a PHY's standard registers (stafeto#1230)"
+
+[lib]
+bench = false

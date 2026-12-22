@@ -1,0 +1,28 @@
+[package]
+name = "rp1"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The RP1 service of the Raspberry Pi 5: the clocks, the PHY reset pin and the management port of the Ethernet controller (stafeto#1230, step 2)"
+
+[features]
+# Read and print the state, write nothing (the first boot of a step on the board).
+read-only = []
+# A planted fault: the writes need no proof that the PCIe link is up. The host test
+# `no_write_goes_out_while_the_link_is_down` catches it.
+break-ungated = []
+
+[lib]
+bench = false
+
+[[bin]]
+name = "rp1"
+test = false
+bench = false
+
+[dependencies]
+abi = { path = "../../lib/abi" }
+gem = { path = "../../lib/gem" }
+rt = { path = "../../lib/rt" }
