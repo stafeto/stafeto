@@ -204,7 +204,7 @@ struct Scratch(PathBuf);
 
 impl Scratch {
     fn new() -> Result<Scratch, String> {
-        let dir = std::env::temp_dir().join(format!("stafeto-input-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("stafeto-input-{}", crate::unique_id()));
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         Ok(Scratch(dir))
     }

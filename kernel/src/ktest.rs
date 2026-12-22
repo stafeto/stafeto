@@ -691,6 +691,18 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::dying_target_ends_the_map,
     ),
     (
+        "map_looks_at_many_buffers_in_a_section_of_its_own",
+        calls::map_looks_at_many_buffers_in_a_section_of_its_own,
+    ),
+    (
+        "a_buffer_cannot_join_a_range_between_the_sections",
+        calls::a_buffer_cannot_join_a_range_between_the_sections,
+    ),
+    (
+        "a_target_that_ends_before_the_buffers_are_looked_at_ends_the_map",
+        calls::a_target_that_ends_before_the_buffers_are_looked_at_ends_the_map,
+    ),
+    (
         "exec_mapping_syncs_the_instruction_cache",
         calls::exec_mapping_syncs_the_instruction_cache,
     ),

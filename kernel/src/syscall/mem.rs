@@ -7,10 +7,10 @@ use super::{Args, Values, caller, cause, lookup, objects, restart, run_portions,
 use crate::arch::timer as clock;
 use crate::memory::{self, Memory};
 use crate::object::Object;
-use crate::process::{self, Change, Frames};
+use crate::process::{self, BUFFERS_NOW, Change, Frames};
 use crate::thread::{self, Long, Thread};
 use crate::{arch, cleanup, sched};
-use abi::{DMA_MEMORY_RIGHTS, Error, Handle, LAZY_MEMORY_RIGHTS, MEMORY_RIGHTS, Rights};
+use abi::{Call, DMA_MEMORY_RIGHTS, Error, Handle, LAZY_MEMORY_RIGHTS, MEMORY_RIGHTS, Rights};
 use core::ptr::NonNull;
 use kcore::PAGE_SIZE;
 use kcore::args::{
@@ -100,6 +100,7 @@ pub(super) fn make(thread: NonNull<Thread>, m: NonNull<Memory>, entry: u64) {
     // A portion fills the object (one section for its frames); once it is
     // whole, the stretch after the next poll puts its handle in the table.
     let Some((_, start)) = run_portions(thread, entry, || {
+        crate::obj::serving(crate::obj::call_kind(Call::MemCreate.number()));
         if memory::is_whole(m) {
             Ok(true)
         } else {
@@ -144,7 +145,11 @@ pub(super) fn make(thread: NonNull<Thread>, m: NonNull<Memory>, entry: u64) {
 /// MANAGE), x1 (BAD_HANDLE, WRONG_TYPE, ACCESS_DENIED without MAP_READ, or
 /// MAP_WRITE for W, or MAP_EXEC for X); the process lives (BAD_STATE); the
 /// range lies in the object and touches no mapping of the process and no
-/// message buffer of its threads (INVALID_ARGS, process::check_free); then
+/// message buffer of its threads (INVALID_ARGS, process::check_free; with
+/// more than process::BUFFERS_NOW threads the buffers are looked at in the
+/// section after the one that makes the entry, process::step_change, and
+/// another call that meets the entry meanwhile gets its refusal, though this
+/// call may then end with INVALID_ARGS); then
 /// the resources, which the process pays for whoever calls: a place in its
 /// table of mappings (LIMIT_REACHED), the block of the table and the most
 /// tables the range may take (NO_MEMORY, process::reserve_mapping and fund_mapping). A call
@@ -229,7 +234,15 @@ fn map_lookups(
 /// (LIMIT_REACHED).
 fn map_reserve(thread: NonNull<Thread>, a: &Args) -> Result<Change, Error> {
     let (target, m, rights, pages) = map_lookups(thread, a)?;
-    process::check_buffers(target, a[4], pages)?;
+    // A process of few threads has its buffers looked at here, before the
+    // entry is made. One of many has them looked at in the section after
+    // this (`process::step_change`), which the entry's range makes safe, and
+    // a call that fails here for want of room looks first, so that the
+    // buffer that overlaps is the error it was.
+    let now = cfg!(feature = "break-map-one-section") || process::threads(target) <= BUFFERS_NOW;
+    if now {
+        process::check_buffers(target, a[4], pages)?;
+    }
     let access = access_arg(a[5])?;
     let map = Rights::MAP_READ | Rights::MAP_WRITE | Rights::MAP_EXEC;
     let offset = (a[2] / PAGE_SIZE) as u32;
@@ -242,7 +255,14 @@ fn map_reserve(thread: NonNull<Thread>, a: &Args) -> Result<Change, Error> {
         Rights(rights.0 & map.0)
     };
     let mapping = Mapping::new(a[4], pages as u32, offset, m, kept);
-    let on = process::reserve_mapping(target, mapping, access)?;
+    let on = match process::reserve_mapping(target, mapping, access, now) {
+        Ok(on) => on,
+        Err(e @ (Error::LimitReached | Error::NoMemory)) if !now => {
+            process::check_buffers(target, a[4], pages)?;
+            return Err(e);
+        }
+        Err(e) => return Err(e),
+    };
     process::retain(target);
     Ok(on)
 }
@@ -372,6 +392,10 @@ pub(super) fn portions(
     mut ready: Option<Frames>,
 ) {
     let Some((_, start)) = run_portions(thread, entry, || {
+        // A section a call takes after its first names its kind again: the
+        // end of the one before cleared the name, and an unnamed section
+        // counts toward no bound (obj::serving).
+        crate::obj::serving(crate::obj::call_kind(on.call().number()));
         let section = crate::obj::lock();
         let step = process::step_change(&mut on, process::frames_of(&ready.take()));
         match step {

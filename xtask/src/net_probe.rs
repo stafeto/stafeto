@@ -87,6 +87,8 @@ enum Break {
     Snapshot,
     /// The network service lets the session of `wgd` through for every method.
     Methods,
+    /// The image whose init gives every instance of `wgd` a fresh key.
+    Key,
     /// The network service answers a JOIN when the command is queued, and the switch applies it
     /// late: the first handshake of the probe, sent with the ready line, finds no member.
     Join,
@@ -109,31 +111,26 @@ pub fn net_wgd(args: &[String]) -> Result<(), String> {
         [a] if a == "break" => (Some(Break::Snapshot), false),
         [a] if a == "break-methods" => (Some(Break::Methods), false),
         [a] if a == "break-join" => (Some(Break::Join), true),
+        [a] if a == "break-key" => (Some(Break::Key), false),
         _ => {
-            return Err("usage: cargo xtask net-wgd [ready|break|break-methods|break-join]".into());
+            return Err(
+                "usage: cargo xtask net-wgd [ready|break|break-methods|break-join|break-key]"
+                    .into(),
+            );
         }
     };
     // WGD_PEER names another user-space peer with the same line protocol (an independent
     // implementation, see docs/design/vpn.md).
-    let peer = match std::env::var_os("WGD_PEER") {
-        Some(other) => std::path::PathBuf::from(other),
-        None => {
-            crate::run_cmd(crate::cargo().args([
-                "build",
-                "--locked",
-                "-p",
-                "wg",
-                "--example",
-                "peer",
-            ]))?;
-            crate::target_dir().join("debug/examples/peer")
-        }
-    };
+    let peer = peer_binary()?;
     let output = wgd_run(true, Some(&peer), broken, ready)?;
     let (name, marker) = match broken {
         None => return Ok(()),
         Some(Break::Snapshot) => ("net-wgd break", "the snapshot of the tunnel can be written"),
         Some(Break::Methods) => ("net-wgd break-methods", "wgd: session probe open:"),
+        Some(Break::Key) => (
+            "net-wgd break-key",
+            "the key of the tunnel changed after a restart of the service",
+        ),
         Some(Break::Join) => ("net-wgd break-join", "port unreachable after ready"),
     };
     match output {
@@ -148,6 +145,25 @@ pub fn net_wgd(args: &[String]) -> Result<(), String> {
         Some(text) => Err(format!(
             "{name}: the probe failed for another reason:\n{text}"
         )),
+    }
+}
+
+/// The user-space peer of the probes (`lib/wg/examples/peer.rs`): `WGD_PEER` when it is set, else
+/// the example built here.
+pub fn peer_binary() -> Result<std::path::PathBuf, String> {
+    match std::env::var_os("WGD_PEER") {
+        Some(other) => Ok(std::path::PathBuf::from(other)),
+        None => {
+            crate::run_cmd(crate::cargo().args([
+                "build",
+                "--locked",
+                "-p",
+                "wg",
+                "--example",
+                "peer",
+            ]))?;
+            Ok(crate::target_dir().join("debug/examples/peer"))
+        }
     }
 }
 
@@ -184,6 +200,11 @@ fn wgd_run(
         programs[0].3 = &["break-vpn-snapshot-writable"];
         programs
     };
+    const FRESH: [ImageProgram; 6] = {
+        let mut programs = RESTART;
+        programs[0].3 = &["break-vpn-fresh-key"];
+        programs
+    };
     const OPEN: [ImageProgram; 6] = {
         let mut programs = RESTART;
         programs[4].3 = &["break-vpn-methods-open"];
@@ -198,6 +219,7 @@ fn wgd_run(
     let (name, programs) = match (restart, broken) {
         (_, Some(Break::Snapshot)) => ("boot-wgd-writable.img", &WRITABLE),
         (_, Some(Break::Methods)) => ("boot-wgd-open.img", &OPEN),
+        (_, Some(Break::Key)) => ("boot-wgd-fresh-key.img", &FRESH),
         (_, Some(Break::Join)) => ("boot-wgd-late-join.img", &LATE_JOIN),
         (true, None) if ready || std::env::var_os("WGD_PORT_PROBE").is_some() => {
             ("boot-wgd-restart.img", &PORT)

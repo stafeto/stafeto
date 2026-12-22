@@ -151,6 +151,8 @@ lane 0: efi EFI
 lane 0: efi EFI_EL2
 lane 1: efi breaks
 lane 0: efi time
+lane 0: efi identity
+lane 0: efi identity break-key
 lane 0: smp 4 GICv2
 lane 0: smp 4 GICv3
 lane 0: smp 4 EL2 GICv2
@@ -169,6 +171,7 @@ lane 0: its slow
 lane 0: its mapped
 lane 0: llq kernel
 lane 0: lazy kernel
+lane 0: map hold
 lane 2: smp 4 window
 lane 1: smp 4 asid
 lane 0: smp 4 probes GICv2
@@ -354,6 +357,7 @@ lane 0: net-cwrelay
 lane 0: net-wgd
 lane 0: net-wgd break
 lane 0: net-wgd break-methods
+lane 0: vpn-key break
 lane 0: net-vpn-data a
 lane 0: net-vpn-data b
 lane 0: vpn-data c

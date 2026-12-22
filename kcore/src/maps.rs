@@ -158,6 +158,16 @@ impl<T: Copy> Maps<T> {
         Ok(index)
     }
 
+    /// The first mapping of a table `new` just made: place 0, with no look
+    /// at the other places (there is no other mapping to share a page with,
+    /// and the table has room). A table that holds a mapping stops the
+    /// kernel.
+    pub fn insert_first(&mut self, mapping: Mapping<T>) -> usize {
+        assert!(self.entries[0].is_none(), "a table that is not fresh");
+        self.entries[0] = Some(mapping);
+        0
+    }
+
     /// `check_free` and `insert_free` in one pass over the table: INVALID_ARGS
     /// when `mapping` shares a page with another, else its index, with
     /// LIMIT_REACHED when MAX_MAPPINGS are there (the order of spec 11).
@@ -389,6 +399,22 @@ mod tests {
         assert_eq!(core::mem::size_of::<Mapping<NonNull<u8>>>(), 32);
         assert_eq!(core::mem::size_of::<Maps<NonNull<u8>>>(), 4096);
         assert_eq!(core::mem::size_of::<Maps<u32>>(), 4096);
+    }
+
+    #[test]
+    fn insert_first_takes_place_0_of_a_fresh_table() {
+        let mut maps = Maps::new();
+        assert_eq!(maps.insert_first(mapping(0, 1, 1)), 0);
+        assert_eq!(maps.len(), 1);
+        assert_eq!(maps.insert_checked(mapping(PAGE, 1, 1)), Ok(1));
+    }
+
+    #[test]
+    #[should_panic(expected = "a table that is not fresh")]
+    fn insert_first_stops_on_a_table_that_holds_a_mapping() {
+        let mut maps = Maps::new();
+        maps.insert_first(mapping(0, 1, 1));
+        maps.insert_first(mapping(PAGE, 1, 1));
     }
 
     #[test]

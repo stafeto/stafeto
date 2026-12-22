@@ -463,7 +463,7 @@ fn run_batch(
             // A layered volume of its own for each boot, removed afterwards.
             let disk = std::env::temp_dir().join(format!(
                 "stafeto-open-posix-layer-{}-{part}-{number}-{attempt}.img",
-                std::process::id()
+                crate::unique_id()
             ));
             let made = crate::data_image::make_layer_blank_volume(&disk, LAYER_DISK_BYTES)
                 .and_then(|()| {
@@ -482,7 +482,7 @@ fn run_batch(
             // A disk of its own for each boot, blank, removed afterwards.
             let disk = std::env::temp_dir().join(format!(
                 "stafeto-open-posix-data-{}-{part}-{number}-{attempt}.img",
-                std::process::id()
+                crate::unique_id()
             ));
             let made = crate::qemu::store_file(&disk, DATA_DISK_BYTES, true).and_then(|()| {
                 ostest::boot_with(
@@ -1110,7 +1110,7 @@ pub fn data_save() -> Result<(), String> {
     let work = target_dir().join("open-posix");
     ostest::use_licence(LICENCE, work.join("source/COPYING"));
     let kernel = build(Variant::Normal)?;
-    let disk = std::env::temp_dir().join(format!("stafeto-data-save-{}.img", std::process::id()));
+    let disk = std::env::temp_dir().join(format!("stafeto-data-save-{}.img", crate::unique_id()));
     let boot = |script: &str, name: &str, fresh: bool| -> Result<String, String> {
         crate::qemu::store_file(&disk, DATA_DISK_BYTES, fresh)?;
         let (log, _) = ostest::boot_with(

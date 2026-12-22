@@ -69,6 +69,7 @@ mod teardown;
 pub(crate) use control::UNPARK_PORTION;
 pub(crate) use control::unlist as unlist_parked;
 pub use control::{control, gated_thread, park_if_suspended, park_selected};
+pub use maps::BUFFERS_NOW;
 #[cfg(feature = "icount")]
 pub use maps::EXEC_PORTION;
 #[cfg(feature = "ktest")]
@@ -76,7 +77,7 @@ pub use maps::PORTION;
 pub use maps::{
     Change, Frames, abandon_change, begin_protect, begin_unmap, check_buffers, device_windows,
     exec_frames, finish_change, frames_of, in_mapping, lazy_fault, map_placed, map_whole,
-    reserve_mapping, step_change,
+    reserve_mapping, step_change, threads,
 };
 #[cfg(not(feature = "ktest"))]
 pub use table::install_init_handles;

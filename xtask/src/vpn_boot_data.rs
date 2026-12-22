@@ -37,11 +37,19 @@ use crate::{
 const IMDS: &str = "169.254.169.254";
 const TOKEN: &str = "AQAEAVPNTOKENxtask0123456789abcdefghijklmnopqrstuvwxyz==";
 const K1: &str = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=";
+/// The public key of the peer `lib/wg/examples/peer.rs` (private key 0x01 repeated).
+pub const PEER: &str = "pOCSkrZRwni5dyxWn1+puxPZBrRqtoyd+dwrRAn4ogk=";
 const K2: &str = "AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=";
 
 /// `/etc/netd.conf` of the images: an address on a /28 of QEMU's network, so that the metadata
 /// service is off the link.
 pub const NETD_CONF: &[u8] = b"address 169.254.169.5/28\ngateway 169.254.169.2\nswitch 1\n";
+
+/// `/etc/netd.conf` of the image of `efi-identity`: the network of QEMU's user mode is
+/// 169.0.0.0/8, so that the metadata service (169.254.169.254) is behind `guestfwd` and the host
+/// the peer's datagrams come from (169.0.0.2) is outside 169.254.0.0/16, to which the switch
+/// refuses every frame of the tunnel service.
+pub const NETD_CONF_WIDE: &[u8] = b"address 169.0.0.5/8\ngateway 169.0.0.2\nswitch 1\n";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Case {
@@ -91,6 +99,13 @@ impl Case {
 
 /// The user data of the case: two peers, or the size that is asked for.
 fn user_data(case: &str) -> Vec<u8> {
+    // The cases of `efi-identity`: the peer of `lib/wg/examples/peer.rs`, with and without the
+    // line `identity boot`.
+    match case {
+        "identity" => return format!("peer {PEER} 10.8.0.2\n").into_bytes(),
+        "identity-boot" => return format!("identity boot\npeer {PEER} 10.8.0.2\n").into_bytes(),
+        _ => {}
+    }
     let mut text = format!("# the probe\npeer {K2} 10.8.0.2\npeer {K1} 10.8.0.3\n").into_bytes();
     let size = match case {
         "big" => 16384,
@@ -231,21 +246,26 @@ pub fn imds_command(args: &[String]) -> Result<(), String> {
 
 // ---- the probe ----------------------------------------------------------------------
 
-struct Fake {
+pub struct Fake {
     dir: PathBuf,
 }
 
 impl Fake {
     fn new(case: Case) -> Result<Fake, String> {
-        let dir = crate::root().join("target").join("vpn-boot-data");
+        Fake::in_dir("vpn-boot-data", case.name())
+    }
+
+    /// The fake in `target/<name>` serving the case `mode` (`user_data`).
+    pub fn in_dir(name: &str, mode: &str) -> Result<Fake, String> {
+        let dir = crate::root().join("target").join(name);
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        std::fs::write(dir.join("mode"), case.name()).map_err(|e| format!("mode: {e}"))?;
+        std::fs::write(dir.join("mode"), mode).map_err(|e| format!("mode: {e}"))?;
         std::fs::write(dir.join("log"), "").map_err(|e| format!("log: {e}"))?;
         Ok(Fake { dir })
     }
 
-    fn log(&self) -> Vec<String> {
+    pub fn log(&self) -> Vec<String> {
         std::fs::read_to_string(self.dir.join("log"))
             .unwrap_or_default()
             .lines()
@@ -253,7 +273,13 @@ impl Fake {
             .collect()
     }
 
-    fn netdev(&self) -> Result<String, String> {
+    pub fn netdev(&self) -> Result<String, String> {
+        self.netdev_in("169.254.169.0/24")
+    }
+
+    /// The user network `net` with the metadata service behind `guestfwd`. The address of the
+    /// metadata service must lie in `net`.
+    pub fn netdev_in(&self, net: &str) -> Result<String, String> {
         let exe = std::env::current_exe().map_err(|e| format!("the path of xtask: {e}"))?;
         let command = format!(
             "{} vpn-boot-data-imds {}",
@@ -264,7 +290,7 @@ impl Fake {
             return Err(format!("a comma in the command of the fake: {command}"));
         }
         Ok(format!(
-            "user,id=n0,net=169.254.169.0/24,guestfwd=tcp:{IMDS}:80-cmd:{command}"
+            "user,id=n0,net={net},guestfwd=tcp:{IMDS}:80-cmd:{command}"
         ))
     }
 }

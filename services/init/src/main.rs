@@ -90,6 +90,9 @@ fn main(_: u64) -> u64 {
             return REFUSED;
         }
     };
+    // The identity of the server is read first and once: the key leaves the page before any
+    // service runs (`worker::identity_start`).
+    worker::identity_start(&init.process, init.identity);
     // An image with no entropy service has no use for the boot seed: the page
     // is wiped and its handle closed.
     let seed = if table.iter().any(|r| r.name == table::ENTROPY_SERVICE) {

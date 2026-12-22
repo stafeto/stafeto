@@ -1079,7 +1079,7 @@ fn code_sections(elf: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
     if names.is_empty() {
         return Err(format!("{}: no section with code", elf.display()));
     }
-    let scratch = std::env::temp_dir().join(format!("pc-identity-{}", std::process::id()));
+    let scratch = std::env::temp_dir().join(format!("pc-identity-{}", crate::unique_id()));
     std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
     let mut sections = BTreeMap::new();
     for name in names {

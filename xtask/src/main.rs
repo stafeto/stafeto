@@ -81,6 +81,7 @@ mod doom;
 mod efi;
 mod efi_disk;
 mod efi_tpm;
+mod efi_vpn;
 mod entropy;
 mod fast_layer;
 mod fast_nginx;
@@ -2191,6 +2192,21 @@ enum Variant {
     /// `break-lazy-no-alive`).
     TestLazyNoBusy,
     TestLazyNoAlive,
+    /// The breaks of the races of one page on two CPUs (`break-lazy-pair-taken`,
+    /// `break-lazy-unmap-keeps`, `break-lazy-fail-refund`), each failing its own test of
+    /// `ktest::el0::lazy_pair` (`cargo xtask lazy-kernel`).
+    TestLazyPairTaken,
+    TestLazyUnmapKeeps,
+    TestLazyFailRefund,
+    /// The kernel tests with the breaks of the hold of OBJ in mem_map (#753): the look at the
+    /// buffers of many threads back in the first section (`break-map-one-section`) and no look
+    /// in the section after the entry (`break-map-late-buffers`), which a test catches, and 16
+    /// pages of a lazy object a portion (`break-map-lazy-portion`), which the longest hold of
+    /// the icount run catches (`cargo xtask map-hold`).
+    TestMapOneSection,
+    TestIcountMapLazyPortion,
+    TestIcountMapLazyPortionEl0,
+    TestMapLateBuffers,
     /// The normal kernel with the check of the mapping that reads GITS_CREADR on every call
     /// (`break-its-mapped-reads`): the image `aws image --ack-reads` is the A side of the A/B
     /// of kernel decision irq-ack, 2026-12-18.
@@ -2332,7 +2348,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 118] = [
+    const ALL: [Variant; 125] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2405,6 +2421,13 @@ impl Variant {
         Variant::TestLazyStaleAccess,
         Variant::TestLazyNoBusy,
         Variant::TestLazyNoAlive,
+        Variant::TestLazyPairTaken,
+        Variant::TestLazyUnmapKeeps,
+        Variant::TestLazyFailRefund,
+        Variant::TestMapOneSection,
+        Variant::TestIcountMapLazyPortion,
+        Variant::TestIcountMapLazyPortionEl0,
+        Variant::TestMapLateBuffers,
         Variant::AckReads,
         Variant::TestIcountItsSlowEl0,
         Variant::TestIcountItsLoopEl0,
@@ -2531,6 +2554,13 @@ impl Variant {
             Variant::TestLazyStaleAccess => Some("ktest,el0-half,break-lazy-stale-access"),
             Variant::TestLazyNoBusy => Some("ktest,el0-half,break-lazy-no-busy"),
             Variant::TestLazyNoAlive => Some("ktest,el0-half,break-lazy-no-alive"),
+            Variant::TestLazyPairTaken => Some("ktest,el0-half,break-lazy-pair-taken"),
+            Variant::TestLazyUnmapKeeps => Some("ktest,el0-half,break-lazy-unmap-keeps"),
+            Variant::TestLazyFailRefund => Some("ktest,el0-half,break-lazy-fail-refund"),
+            Variant::TestMapOneSection => Some("ktest,break-map-one-section"),
+            Variant::TestIcountMapLazyPortion => Some("icount,break-map-lazy-portion"),
+            Variant::TestIcountMapLazyPortionEl0 => Some("icount,break-map-lazy-portion,el0-half"),
+            Variant::TestMapLateBuffers => Some("ktest,break-map-late-buffers"),
             Variant::AckReads => Some("break-its-mapped-reads"),
             Variant::TestIcountItsSlowEl0 => Some("icount,its-slow,el0-half"),
             Variant::TestIcountItsLoopEl0 => Some("icount,its-slow,break-its-loop,el0-half"),
@@ -2596,6 +2626,7 @@ impl Variant {
             Variant::TestStampsPc => Some(Variant::TestStampsPcEl0),
             Variant::TestIcountItsSlow => Some(Variant::TestIcountItsSlowEl0),
             Variant::TestIcountItsLoop => Some(Variant::TestIcountItsLoopEl0),
+            Variant::TestIcountMapLazyPortion => Some(Variant::TestIcountMapLazyPortionEl0),
             _ => None,
         }
     }
@@ -2678,6 +2709,13 @@ impl Variant {
             Variant::TestLazyStaleAccess => "stafeto-ktest-lazy-stale-access",
             Variant::TestLazyNoBusy => "stafeto-ktest-lazy-no-busy",
             Variant::TestLazyNoAlive => "stafeto-ktest-lazy-no-alive",
+            Variant::TestLazyPairTaken => "stafeto-ktest-lazy-pair-taken",
+            Variant::TestLazyUnmapKeeps => "stafeto-ktest-lazy-unmap-keeps",
+            Variant::TestLazyFailRefund => "stafeto-ktest-lazy-fail-refund",
+            Variant::TestMapOneSection => "stafeto-ktest-map-one-section",
+            Variant::TestIcountMapLazyPortion => "stafeto-ktest-icount-map-lazy-portion",
+            Variant::TestIcountMapLazyPortionEl0 => "stafeto-ktest-icount-map-lazy-portion-el0",
+            Variant::TestMapLateBuffers => "stafeto-ktest-map-late-buffers",
             Variant::AckReads => "stafeto-ack-reads",
             Variant::TestIcountItsSlowEl0 => "stafeto-ktest-icount-its-slow-el0",
             Variant::TestIcountItsLoopEl0 => "stafeto-ktest-icount-its-loop-el0",
@@ -2872,6 +2910,8 @@ commands:
             run the kernel probes under QEMU's trace plugin and list the
             blocks of the entry paths that none ran (docs/wcet.md); --all runs
             every guest probe, not the kernel group's only
+  wcet bound check reviewed loops and compare estimates with kernel measurements
+  wcet keys  build the icount kernel and refresh uniquely matched loop keys
   wcet stack [--limit BYTES]
             the deepest kernel stack of the entry paths against its size
             under -icount with a crowd of children
@@ -3094,7 +3134,7 @@ commands:
             by the monitor reach the focus, the owner of the screen has it,
             and the service's steps under -icount; with --hvf under HVF
   vpn-boot-data [break|CASE]  the boot data of the VPN image from a fake metadata service (QEMU user network)
-  net-wgd [ready|break|break-methods|break-join]
+  net-wgd [ready|break|break-methods|break-join|break-key]
                       the VPN service with a user-space peer: handshake, UDP and ICMP exchange, kill,
                       generation 2 with a new key, the snapshot refuses writes (no root, no Docker)
   wgd-flood --phases g:u:r:ms,... [--echo N] [--sources N] [--shift S]
@@ -3248,7 +3288,7 @@ commands:
   efi-time  boot an image with the clock service through the loader under edk2 and check that the loader writes the
             firmware's time into boot-time and the clock service starts there (within 120 s of the host)
   efi-tpm   the probe build of the EFI loader (tpm-probe) under edk2 with swtpm on QEMU: the same fingerprint over two boots of one TPM state, another with a fresh state, no TPM, a TPM without a command, a TPM that answers with errors; every boot reaches the shell
-  efi-identity the loader of the VPN image (vpn-identity) under edk2 with swtpm: the same public key over two boots of one TPM state, another with a fresh state, the TPM's random bytes in the boot seed, no TPM, a TPM without HMAC, no RNG and a TPM without GetRandom (no identity); the kernel hands the seed to init's page and clears the tree
+  efi-identity [loader|vpn|break-key] the loader of the VPN image (vpn-identity) under edk2 with swtpm: the same public key over two boots of one TPM state, another with a fresh state, the TPM's random bytes in the boot seed, no TPM, a TPM without HMAC, no RNG and a TPM without GetRandom (no identity); the kernel hands the seed to init's page and clears the tree (loader). With the VPN image (vpn): the key of the TPM reaches wgd, a handshake with a peer completes, the same public key over a restart of wgd and over a second boot, identity boot, a failed TPM with and without identity boot. break-key: init gives a restarted wgd a fresh key, which the probe catches
   efi-vz    boot the disk of the EFI loader on Apple VZ (VZEFIBootLoader) to the shell
   efi-fixtures take the firmware's tables and memory map and QEMU's own tree as the samples of the host test of firmware-tree
   efi-breaks the deliberate breaks of the loader: each fails its host test and, where it can, its run under edk2
@@ -3303,7 +3343,8 @@ commands:
   its-int   boot the self-test of the ITS in QEMU on four CPUs: an event mapped to each CPU's collection, raised by INT, received there; with the break (every event on CPU 0) the run must report the failure
   its-mapped  the kernel tests with a check of the mapping that reads GITS_CREADR on every call, and with one that takes the commands sent for commands run: each fails its own test
   llq-kernel  the kernel tests with the breaks of the write-combined device window and of the pin of memory to a device: each fails its own test
-  lazy-kernel  the kernel tests with the breaks of the lazy memory object (rights, a mapping into another process, a touch with no access, and on two CPUs a page that keeps the bytes of its frame, a second charge for a page, a wrong page after a cut, a writable page in a protected range): each fails its own test
+  map-hold  the kernel tests with the breaks of the hold of OBJ in mem_map (the buffers of many threads looked at in the section of the entry, no second look at the buffers, 16 pages of a lazy object a portion): the first two fail a test of the sections of the call, the third pushes the longest hold past OBJ_HOLD_MAX
+  lazy-kernel  the kernel tests with the breaks of the lazy memory object (rights, a mapping into another process, a touch with no access, and on two CPUs a page that keeps the bytes of its frame, a second charge for a page, a wrong page after a cut, a writable page in a protected range, the races of one page: a touch that maps a mapped page again, an unmap that leaves descriptors, a failed table that gives the charge back): each fails its own test
   its-slow  the kernel tests under -icount with an ITS that seems slow: every bound holds (B_4 under 32 000), and with the teardown that waits in one portion or a wait that ignores a pending interrupt a test fails
   budget-hog [--cpus N] the probe of the time budgets under -icount on one CPU and on four (a hog at a high
             level with a budget leaves a lower level its share; the boost of a request stays and a
@@ -3434,9 +3475,16 @@ fn main() {
         Some("its-mapped") => its_mapped(),
         Some("llq-kernel") => llq_kernel(),
         Some("lazy-kernel") => lazy_kernel(),
+        Some("map-hold") => map_hold(),
         Some("efi-time") => efi::time(),
         Some("efi-tpm") => efi_tpm::run(),
-        Some("efi-identity") => efi_tpm::identity(),
+        Some("efi-identity") => match args.get(1).map(String::as_str) {
+            None => efi_tpm::identity().and_then(|()| efi_vpn::run()),
+            Some("loader") => efi_tpm::identity(),
+            Some("vpn") => efi_vpn::run(),
+            Some("break-key") => efi_vpn::break_key(),
+            Some(_) => Err("usage: cargo xtask efi-identity [loader|vpn|break-key]".into()),
+        },
         Some("efi-vz") => efi::vz(),
         Some("efi-fixtures") => efi::fixtures(&args[1..]),
         Some("run") => run(&args[1..]),
@@ -4868,6 +4916,18 @@ fn lazy_kernel() -> Result<(), String> {
             Variant::TestLazyNoAlive,
             "lazy_touches_race_the_exit_of_the_process_after_a_long_delay",
         ),
+        (
+            Variant::TestLazyPairTaken,
+            "lazy_pair_touch_of_one_page_from_two_cpus_in_both_orders",
+        ),
+        (
+            Variant::TestLazyUnmapKeeps,
+            "lazy_pair_touch_races_mem_unmap_of_the_same_page",
+        ),
+        (
+            Variant::TestLazyFailRefund,
+            "lazy_pair_failed_map_page_after_place_races_a_touch_of_the_same_page",
+        ),
     ] {
         match qemu::on_cpus(2, || kernel_tests(&qemu::VIRT, variant)) {
             Err(why) if why.contains(test) => {
@@ -4878,6 +4938,39 @@ fn lazy_kernel() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// `cargo xtask map-hold`: the breaks of the hold of OBJ in mem_map (#753). The look at the
+/// buffers of many threads in the section that makes the entry fails the test that counts the
+/// sections of the call, and the look left out makes a map over the page of a buffer, on which the
+/// kernel stops inside that test; 16 pages of a lazy object a portion push the longest
+/// hold of the icount run past OBJ_HOLD_MAX (the row `map_lazy_present`).
+fn map_hold() -> Result<(), String> {
+    let test = "map_looks_at_many_buffers_in_a_section_of_its_own";
+    match kernel_tests(&qemu::VIRT, Variant::TestMapOneSection) {
+        Err(why) if why.contains(test) => {
+            println!("map-hold: the break is caught by {test}");
+        }
+        Err(why) => return Err(format!("the break failed another way: {why}")),
+        Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
+    }
+    // A map that skips the look maps over the page of a buffer, which the table walk stops the
+    // kernel on, inside the same test.
+    match kernel_tests(&qemu::VIRT, Variant::TestMapLateBuffers) {
+        Err(why) if why.contains(test) || why.contains("mm/aspace.rs") => {
+            println!("map-hold: the break is caught in {test}: {why}");
+        }
+        Err(why) => return Err(format!("the break failed another way: {why}")),
+        Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
+    }
+    match kernel_tests(&qemu::VIRT, Variant::TestIcountMapLazyPortion) {
+        Err(why) if why.contains("MemMap=") && why.contains("past OBJ_HOLD_MAX") => {
+            println!("map-hold: the break is caught by the longest hold: {why}");
+            Ok(())
+        }
+        Err(why) => Err(format!("the break failed another way: {why}")),
+        Ok(_) => Err("the break passed the kernel tests".into()),
+    }
 }
 
 /// `cargo xtask its-mapped`: the check of the mapping of an event that reads
@@ -5633,7 +5726,6 @@ fn image_lock(name: &str) -> Arc<Mutex<()>> {
 /// copies of one image name differ by the number of the call, so two jobs never boot one file. A
 /// copy that is a day old is removed when the first one of a run is made.
 fn private_image(name: &str, shared: &Path) -> Result<PathBuf, String> {
-    static COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static PRUNE: std::sync::Once = std::sync::Once::new();
     let dir = target_dir().join("private-images");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -5651,9 +5743,8 @@ fn private_image(name: &str, shared: &Path) -> Result<PathBuf, String> {
             }
         }
     });
-    let n = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let stem = name.strip_suffix(".img").unwrap_or(name);
-    let own = dir.join(format!("{stem}-{}-{n}.img", std::process::id()));
+    let own = dir.join(format!("{stem}-{}.img", unique_id()));
     std::fs::copy(shared, &own).map_err(|e| format!("{}: {e}", shared.display()))?;
     Ok(own)
 }
@@ -6236,6 +6327,7 @@ fn write_elf_image(
     } else if name == "boot-wgd-restart.img"
         || name == "boot-wgd-writable.img"
         || name == "boot-wgd-open.img"
+        || name == "boot-wgd-fresh-key.img"
         || name == "boot-wgd-late-join.img"
         || name == "boot-wgd-flood.img"
     {
@@ -9389,7 +9481,7 @@ fn posix_procs_repeat(machine: &qemu::Machine, count: usize) -> Result<(), Strin
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
             "stafeto-posix-procs-{}-{stamp}",
-            std::process::id()
+            crate::unique_id()
         ));
         std::fs::create_dir(&path).map_err(|error| error.to_string())?;
         println!("posix-procs repeated console logs: {}", path.display());
@@ -13557,6 +13649,16 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("efi EFI_EL2", || efi::run(&["EFI_EL2".to_string()])),
         job("efi breaks", efi::breaks),
         job("efi time", efi::time),
+        // The server key of the VPN image from the TPM to a completed handshake: the loader of
+        // `vpn-identity` and the kernel under edk2 with swtpm (eight boots to the shell), then the
+        // VPN image on the same route with the fake of the metadata service and the user-space
+        // peer of lib/wg (five boots): the same public key over a restart of `wgd` and over a
+        // second boot of one TPM state, `identity boot`, a TPM that failed. Its break gives every
+        // instance of `wgd` a fresh key and the probe must see it.
+        job("efi identity", || {
+            efi_tpm::identity().and_then(|()| efi_vpn::run())
+        }),
+        job("efi identity break-key", efi_vpn::break_key),
         job("smp 4 GICv2", || smp_boot(&qemu::VIRT, GIC_V2_LINE)),
         job("smp 4 GICv3", || smp_boot(&qemu::VIRT_V3, GIC_V3_LINE)),
         job("smp 4 EL2 GICv2", || smp_boot(&qemu::VIRT_EL2, GIC_V2_LINE)),
@@ -13577,6 +13679,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("its mapped", its_mapped),
         job("llq kernel", llq_kernel),
         job("lazy kernel", lazy_kernel),
+        job("map hold", map_hold),
         job("smp 4 window", smp_window),
         job("smp 4 asid", || smp_asid(None)),
         // The tests of SMP stage 4 on four CPUs, with the whole test init
@@ -14164,6 +14267,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // session in `wgd` must report it.
         job("net-wgd break-methods", || {
             net_probe::net_wgd(&["break-methods".to_owned()])
+        }),
+        // init gives every instance of `wgd` a fresh key: generation 2 must show another key
+        // than generation 1 and the probe must fail on it. Not in the group `net` (full).
+        job("vpn-key break", || {
+            net_probe::net_wgd(&["break-key".to_owned()])
         }),
         // The boot data of the VPN image from a fake metadata service on the host: a slow start,
         // 404, 401, 16 KiB and one byte more, a cut connection, a restart of the network service
@@ -15811,6 +15919,7 @@ fn measured_tests(
             | Variant::TestIcountStampsPc
             | Variant::TestIcountItsSlow
             | Variant::TestIcountItsLoop
+            | Variant::TestIcountMapLazyPortion
     );
     // The tests of a kind of build run in two images: the first holds the
     // tests of the calls, the second the EL0 tests (Variant::el0_half).
@@ -15831,6 +15940,9 @@ fn measured_tests(
             TEST_TIMEOUT
         };
         let o = run_until(cmd, limit, None, &a.elf)?;
+        for line in o.lines.iter().filter(|line| line.contains("full info ")) {
+            println!("{line}");
+        }
         let r = qemu::parse_report(&o.lines);
         qemu::counted_verdict(&o, &r, None)?;
         qemu::expect_line(&o, &format!("psci       {}", m.psci()))?;
@@ -15951,7 +16063,13 @@ fn measured_tests(
         | Variant::TestLazyOffset
         | Variant::TestLazyStaleAccess
         | Variant::TestLazyNoBusy
-        | Variant::TestLazyNoAlive => {}
+        | Variant::TestLazyNoAlive
+        | Variant::TestLazyPairTaken
+        | Variant::TestLazyUnmapKeeps
+        | Variant::TestLazyFailRefund
+        | Variant::TestMapOneSection
+        | Variant::TestIcountMapLazyPortion
+        | Variant::TestMapLateBuffers => {}
         _ => measure::record(m, &lines),
     }
     Ok(passed.len())
@@ -17929,6 +18047,9 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "test-init/break-timer-low",
     "init/break-init-follow-counted",
     "init/break-vpn-snapshot-writable",
+    "init/break-identity-order",
+    "init/break-identity-keep",
+    "init/break-vpn-fresh-key",
     "posix-shared-probe/input-probe",
     "posix-process-service/adoption-refusals",
     "posix-abi/rtbench",
@@ -20777,6 +20898,50 @@ mod tests {
                 files.push(path);
             }
         }
+    }
+
+    #[test]
+    fn probe_scratch_names_use_the_job_sequence() {
+        let src = root().join("xtask/src");
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        assert!(!files.is_empty());
+        let mut found = Vec::new();
+        for path in files {
+            let name = path.strip_prefix(&src).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mut test_only = false;
+            let mut previous = "";
+            let mut function = "";
+            for (index, line) in text.lines().enumerate() {
+                // Tagged host fixtures in top-level test modules have their own names.
+                if previous == "#[cfg(test)]" && line.contains("mod ") && line.ends_with('{') {
+                    test_only = true;
+                } else if line == "}" {
+                    test_only = false;
+                    function = "";
+                }
+                previous = line;
+                if let Some((_, rest)) = line.split_once("fn ") {
+                    function = rest.split('(').next().unwrap();
+                }
+                if !test_only
+                    && line
+                        .split_whitespace()
+                        .collect::<String>()
+                        .contains(concat!("process::", "id("))
+                    && !matches!(
+                        (name.to_str().unwrap(), function),
+                        ("main.rs", "unique_id")
+                            | ("keys.rs", "temp_beside")
+                            | ("otel_live.rs", "run_name")
+                    )
+                {
+                    found.push(format!("{}:{} {function}", name.display(), index + 1));
+                }
+            }
+        }
+        assert!(found.is_empty(), "use crate::unique_id(): {found:?}");
     }
 
     /// Each access of arch::mmio and rt::mmio is one plain `ldr` or `str`

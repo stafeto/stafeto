@@ -210,7 +210,7 @@ pub fn command_qemu(args: &[String]) -> Result<(), String> {
     let kernel = build(Variant::Normal)?;
     let boot = build_boot_image("boot-pci-walk-qemu.img", &PROGRAMS_QEMU, BOOT_PROFILE)?;
     // One file per run, so that runs side by side share no disk.
-    let store = std::env::temp_dir().join(format!("stafeto-pci-walk-{}.img", std::process::id()));
+    let store = std::env::temp_dir().join(format!("stafeto-pci-walk-{}.img", crate::unique_id()));
     let result = qemu::store_file(&store, 1 << 20, true)
         .and_then(|()| walk(machines, &kernel, &boot, &store));
     let _ = std::fs::remove_file(&store);

@@ -8,6 +8,9 @@ inputs:
   build-qemu:
     description: Build QEMU when the cache has none (otherwise a cache miss is an error).
     default: "false"
+  swtpm:
+    description: Build swtpm and libtpms (pinned, from source, cached) for the probes that boot a software TPM (`efi identity`). Ubuntu 24.04 has swtpm 0.7.3, whose swtpm_setup has no `--profile`.
+    default: "false"
 
 runs:
   using: composite
@@ -77,6 +80,46 @@ runs:
       run: |
         echo "$HOME/qemu/bin" >> "$GITHUB_PATH"
         "$HOME/qemu/bin/qemu-system-aarch64" --version
+
+    - name: Install the packages swtpm needs
+      if: inputs.swtpm == 'true'
+      shell: bash
+      run: |
+        bounded="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20"
+        sudo timeout 300 apt-get install $bounded -y --no-install-recommends \
+          autoconf automake libtool libtool-bin libssl-dev libgmp-dev libtasn1-6-dev libjson-glib-dev libgnutls28-dev libseccomp-dev iproute2 expect socat gnutls-bin
+
+    - name: Restore swtpm
+      id: swtpm
+      if: inputs.swtpm == 'true'
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: ~/swtpm
+        key: swtpm-${{ runner.arch }}-libtpms-0.10.3-624b1bb12f0c-swtpm-0.10.2-f61cf6f1e9bb-1
+
+    - name: Build swtpm
+      if: inputs.swtpm == 'true' && steps.swtpm.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        # The sources are pinned by SHA-256: a download that differs fails the step.
+        fetch() {
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 --connect-timeout 20 "$1" -o "$RUNNER_TEMP/$2.tar.gz"
+          echo "$3  $RUNNER_TEMP/$2.tar.gz" | sha256sum -c -
+          mkdir "$RUNNER_TEMP/$2-src"
+          tar -xzf "$RUNNER_TEMP/$2.tar.gz" -C "$RUNNER_TEMP/$2-src" --strip-components=1
+        }
+        fetch https://github.com/stefanberger/libtpms/archive/refs/tags/v0.10.3.tar.gz libtpms 624b1bb12f0c491c1bcad7ea5255997a3b2620a05daae3d6ad0f803891cb4723
+        fetch https://github.com/stefanberger/swtpm/archive/refs/tags/v0.10.2.tar.gz swtpm f61cf6f1e9bbcb4cefb30b70cafaf1c4df54c6961e65cfa63830e8ad0e220134
+        (cd "$RUNNER_TEMP/libtpms-src" && ./autogen.sh --prefix="$HOME/swtpm" --with-openssl --with-tpm2 && make -j"$(nproc)" && make install)
+        (cd "$RUNNER_TEMP/swtpm-src" && PKG_CONFIG_PATH="$HOME/swtpm/lib/pkgconfig" LDFLAGS="-Wl,-rpath,$HOME/swtpm/lib" ./autogen.sh --prefix="$HOME/swtpm" --without-cuse && make -j"$(nproc)" && make install)
+
+    - name: Put swtpm on PATH
+      if: inputs.swtpm == 'true'
+      shell: bash
+      run: |
+        echo "$HOME/swtpm/bin" >> "$GITHUB_PATH"
+        "$HOME/swtpm/bin/swtpm" --version
+        "$HOME/swtpm/bin/swtpm_setup" --help | grep -q -- --profile
 
     - name: Install rustup
       shell: bash
