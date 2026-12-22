@@ -753,25 +753,29 @@ fn slow_start(
             &mut run,
             "relay-probe: fill 200",
             Duration::from_secs(240),
-        );
+        )
+        .and_then(|()| {
+            let fills = fake
+                .events()
+                .iter()
+                .filter_map(|e| {
+                    e.strip_prefix("relay-probe: fill ")?
+                        .trim()
+                        .parse::<u32>()
+                        .ok()
+                })
+                .collect::<Vec<_>>();
+            if fills == (1..=200).collect::<Vec<_>>() {
+                Ok(())
+            } else {
+                Err(format!(
+                    "the 200 lines of the stand-in are not whole in the stream: {} of them",
+                    fills.len()
+                ))
+            }
+        });
         match (broken, checked) {
             (false, Ok(())) => {
-                let fills = fake
-                    .events()
-                    .iter()
-                    .filter_map(|e| {
-                        e.strip_prefix("relay-probe: fill ")?
-                            .trim()
-                            .parse::<u32>()
-                            .ok()
-                    })
-                    .collect::<Vec<_>>();
-                if fills != (1..=200).collect::<Vec<_>>() {
-                    return Err(format!(
-                        "the 200 lines of the slow start are not whole: {} of them",
-                        fills.len()
-                    ));
-                }
                 println!(
                     "net-cwrelay: a slow start of the network (100 s) loses none of 200 lines, none twice ok"
                 );
@@ -779,9 +783,7 @@ fn slow_start(
             }
             (false, Err(why)) => Err(format!("the slow start lost lines: {why}")),
             (true, Err(why)) => {
-                println!(
-                    "net-cwrelay: the break (the reader starts after the user data) is caught: {why}"
-                );
+                println!("net-cwrelay: the break {name} is caught: {why}");
                 Ok(())
             }
             (true, Ok(())) => Err(format!(
