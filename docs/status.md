@@ -162,7 +162,7 @@ limits, [notes/m5b-processes.md](../notes/m5b-processes.md) and
 before.
 
 Pipes live in their own service (`services/pipe`): 64 pipes with a ring
-of 4 KiB each, `PIPE_BUF` 512, blocking reads and writes as long
+of 4 KiB each, atomic writes through 4096 bytes, blocking reads and writes as long
 operations in two steps that a signal cancels (`SA_RESTART` continues them),
 `SIGPIPE` before `EPIPE`, `O_NONBLOCK` as a flag of the description. Ends
 cross `fork`, `posix_spawn` (`adddup2`) and `exec`, and the service sees a
