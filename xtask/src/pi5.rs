@@ -97,6 +97,46 @@ pub const RP1_QEMU_IMAGE: &str = "boot-pi5-rp1-qemu.img";
 pub const RP1_PHY_IMAGE: &str = "boot-pi5-rp1-phy.img";
 pub const RP1_PHY_RO_IMAGE: &str = "boot-pi5-rp1-phy-ro.img";
 pub const RP1_PHY_QEMU_IMAGE: &str = "boot-pi5-rp1-phy-qemu.img";
+/// The probe of step 3 (`cargo xtask pi5 --gem-probe`): the RP1 service up to the link, then the
+/// program of tests/gem-probe that brings the Ethernet controller up and shows its frames.
+pub const GEM_PROBE_IMAGE: &str = "boot-pi5-gem-probe.img";
+
+/// The programs of the probe's image: the service without the power cycle, and the probe.
+pub fn gem_probe_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = rp1_service_programs(&["table-pi5", "pi5-gem"], &["no-cycle"]);
+        programs.push(("gem-probe", "gem-probe", SVC_STACK_SIZE, &[]));
+        programs
+    })
+}
+
+/// The MAC address of the board's Ethernet controller from the board's own device tree, read over
+/// SSH at the time of the build (`host` as ssh takes it): the address goes into the image through
+/// `STAFETO_PI5_MAC`, and nowhere else. The path is found by name under the device tree.
+fn mac_from_board(host: &str) -> Result<String, String> {
+    let out = Command::new("ssh")
+        .args([
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ConnectTimeout=10",
+            host,
+            "f=$(find -L /proc/device-tree -path '*ethernet@*' -name local-mac-address | head -n 1); od -An -tx1 -v \"$f\"",
+        ])
+        .output()
+        .map_err(|e| format!("pi5: ssh {host}: {e}"))?;
+    if !out.status.success() {
+        return Err(format!("pi5: ssh {host} failed: {}", out.status));
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let bytes: Vec<&str> = text.split_whitespace().collect();
+    if bytes.len() != 6 || bytes.iter().any(|b| b.len() != 2) {
+        return Err("pi5: the board's device tree has no local-mac-address of 6 bytes".into());
+    }
+    Ok(bytes.join(":"))
+}
+
 /// The probe of step 1 with the planted fault `break-ignore-link`, on QEMU.
 pub const RP1_BREAK_QEMU_IMAGE: &str = "boot-pi5-rp1-break-qemu.img";
 
@@ -243,7 +283,7 @@ pub fn tryboot_txt(watchdog: u32, fixed_clock: bool, rp1: bool) -> String {
     )
 }
 
-/// `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
+/// `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only] | --gem-probe [--mac aa:bb:cc:dd:ee:ff | --mac-from-board HOST]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut marks = false;
     let mut watchdog = WATCHDOG_MAX;
@@ -252,6 +292,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut wake = false;
     let mut rp1 = false;
     let mut rp1_phy = false;
+    let mut gem_probe = false;
+    let mut mac = None::<String>;
     let mut read_only = false;
     let mut fixed_clock = false;
     let mut break_init = false;
@@ -277,6 +319,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--wake" => wake = true,
             "--rp1" => rp1 = true,
             "--rp1-phy" => rp1_phy = true,
+            "--gem-probe" => gem_probe = true,
+            "--mac" => mac = Some(args.next().ok_or("--mac takes aa:bb:cc:dd:ee:ff")?.clone()),
+            "--mac-from-board" => {
+                mac = Some(mac_from_board(
+                    args.next().ok_or("--mac-from-board takes the ssh host")?,
+                )?);
+            }
             "--read-only" => read_only = true,
             "--break-init-hang" => break_init = true,
             "--break-power-hang" => break_power = true,
@@ -286,12 +335,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only] | --gem-probe [--mac aa:bb:cc:dd:ee:ff | --mac-from-board HOST]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]"
                 ));
             }
         }
     }
-    if (rp1 || rp1_phy) && (wake || break_init || break_power || (rp1 && rp1_phy)) {
+    if (rp1 || rp1_phy || gem_probe)
+        && (wake
+            || break_init
+            || break_power
+            || [rp1, rp1_phy, gem_probe].iter().filter(|b| **b).count() > 1)
+    {
         return Err(
             "pi5: --rp1 and --rp1-phy stand alone: each is an image of its own kind".into(),
         );
@@ -299,7 +353,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
     if read_only && !rp1_phy {
         return Err("pi5: --read-only goes with --rp1-phy".into());
     }
-    let rp1_any = rp1 || rp1_phy;
+    if mac.is_some() && !gem_probe {
+        return Err("pi5: --mac and --mac-from-board go with --gem-probe".into());
+    }
+    if let Some(mac) = &mac {
+        // The build of init reads it (`table/pi5.rs`); xtask is a single thread here.
+        // SAFETY: no other thread of this process reads the environment.
+        unsafe { std::env::set_var("STAFETO_PI5_MAC", mac) };
+    }
+    let rp1_any = rp1 || rp1_phy || gem_probe;
     if break_init && break_power {
         return Err(
             "pi5: --break-init-hang and --break-power-hang are one fault each: give one".into(),
@@ -313,6 +375,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             (_, true) => "pi5-break-power",
             _ if rp1 => "pi5-rp1",
             _ if rp1_phy => "pi5-rp1-phy",
+            _ if gem_probe => "pi5-gem-probe",
             _ => "pi5",
         })
     });
@@ -349,6 +412,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
             (RP1_PHY_IMAGE, rp1_phy_programs(false))
         };
         build_boot_image(name, programs, BOOT_PROFILE)?
+    } else if gem_probe {
+        build_boot_image(GEM_PROBE_IMAGE, gem_probe_programs(), BOOT_PROFILE)?
     } else if wake {
         build_boot_image(WAKE_IMAGE, wake_programs(), BOOT_PROFILE)?
     } else {

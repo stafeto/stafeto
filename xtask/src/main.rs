@@ -18306,6 +18306,7 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
 const SERVICE_LINT_FEATURES: &[&str] = &[
     "rp1-probe/break-ignore-link",
     "rp1/break-ungated",
+    "rp1/no-cycle",
     "gem/break-no-clean",
     "gem/break-no-invalidate-before",
     "gem/break-no-invalidate-after",

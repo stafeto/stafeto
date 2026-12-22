@@ -363,6 +363,18 @@ pub fn run<H: Hw, W: Write>(hw: &mut H, out: &mut W) -> Outcome {
     if id != PHY_ID {
         return Outcome::NoPhy(id);
     }
+    // The delays of RGMII (`rgmii-id` of the board's device tree) are the PHY's. The PHY was just
+    // reset, so its shadow registers hold the strapped values: set both delays before the link
+    // comes up and carries data.
+    match phy::set_rgmii_delays(&mut GemBus(&mut a), PHY, true, true) {
+        Ok(n) => {
+            let _ = writeln!(a.out, "rp1: phy rgmii delays rx and tx, {n} writes");
+        }
+        Err(e) => {
+            let _ = writeln!(a.out, "rp1: phy rgmii delays failed: {e:?}");
+            return Outcome::NoPhy(id);
+        }
+    }
     let link = wait_link(&mut a, true);
     say_link(&mut a, link);
     let Ok(regs) = read_phy(&mut a) else {
@@ -373,7 +385,8 @@ pub fn run<H: Hw, W: Write>(hw: &mut H, out: &mut W) -> Outcome {
         "rp1: phy bmcr {:#06x} bmsr {:#06x} anar {:#06x} anlpar {:#06x} gbcr {:#06x} gbsr {:#06x}",
         regs.bmcr, regs.bmsr, regs.anar, regs.anlpar, regs.gbcr, regs.gbsr
     );
-    if matches!(link, Link::Down) {
+    if matches!(link, Link::Down) || cfg!(feature = "no-cycle") {
+        let _ = writeln!(a.out, "rp1: {} writes made", a.writes);
         return Outcome::Done {
             id,
             cycled: false,
@@ -558,6 +571,21 @@ mod tests {
         assert!(text.contains("phy 1 id 0x600d84a2"));
         assert!(text.contains("link up 1000 full"));
         assert!(text.contains("link down"));
+    }
+
+    #[test]
+    fn the_rgmii_delays_are_written_to_the_phy_before_the_link_is_waited_for() {
+        let mut b = Board::new();
+        let (_, text) = go(&mut b);
+        assert!(
+            text.contains("rp1: phy rgmii delays rx and tx, 4 writes"),
+            "{text}"
+        );
+        let at = |s: &str| text.find(s).unwrap();
+        assert!(at("rgmii delays") < at("link up 1000 full"));
+        // The last writes of the two shadow registers carry the write-enable bit and the delay.
+        assert_eq!(b.phy[phy::AUXCTL as usize] & 0x8200, 0x8200);
+        assert_eq!(b.phy[phy::SHADOW_1C as usize] & 0x8200, 0x8200);
     }
 
     #[test]

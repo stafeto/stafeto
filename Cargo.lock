@@ -668,6 +668,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "gem-probe"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "gem",
+ "gem-hw",
+ "proto-init",
+ "rt",
+]
+
+[[package]]
 name = "gencat"
 version = "0.1.0"
 dependencies = [

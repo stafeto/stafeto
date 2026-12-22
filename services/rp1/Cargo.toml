@@ -10,6 +10,9 @@ description = "The RP1 service of the Raspberry Pi 5: the clocks, the PHY reset 
 [features]
 # Read and print the state, write nothing (the first boot of a step on the board).
 read-only = []
+# Stop after the link came up: no power-down cycle (the image that runs the Ethernet driver
+# afterwards wants the link kept).
+no-cycle = []
 # A planted fault: the writes need no proof that the PCIe link is up. The host test
 # `no_write_goes_out_while_the_link_is_down` catches it.
 break-ungated = []

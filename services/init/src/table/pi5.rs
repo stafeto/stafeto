@@ -321,7 +321,7 @@ pub const RP1_SERVICE: Record = Record {
     ..super::aws::CONSOLE
 };
 
-#[cfg(feature = "pi5-rp1-phy")]
+#[cfg(all(feature = "pi5-rp1-phy", not(feature = "pi5-gem")))]
 pub const TABLE: &[Record] = &{
     const N: usize = BASE_TABLE.len();
     let mut out = [BASE_TABLE[0]; N + 1];
@@ -331,5 +331,196 @@ pub const TABLE: &[Record] = &{
         at += 1;
     }
     out[N] = RP1_SERVICE;
+    out
+};
+
+/// The MAC address of the board's Ethernet controller. The image builder reads it from the
+/// firmware's device tree of the board (`local-mac-address`) and gives it to the build in
+/// `STAFETO_PI5_MAC` (`cargo xtask pi5 --gem-probe --mac-from-board HOST`); the kernel passes the
+/// device tree's properties to no program, so the table carries it. Without the variable the
+/// address is a fixed one with the locally administered bit.
+#[cfg(feature = "pi5-gem")]
+pub const GEM_MAC: [u8; 6] = parse_mac(option_env!("STAFETO_PI5_MAC"));
+/// The address of the board on the cable to the host, and the address the probe's ARP requests
+/// ask for (the host's alias on that interface).
+#[cfg(feature = "pi5-gem")]
+pub const GEM_ADDRESS: [u8; 4] = [10, 77, 5, 2];
+#[cfg(feature = "pi5-gem")]
+pub const GEM_PEER: [u8; 4] = [10, 77, 5, 1];
+
+/// `aa:bb:cc:dd:ee:ff` as six bytes; the fixed address when the text is absent or ill formed.
+#[cfg(feature = "pi5-gem")]
+const fn parse_mac(text: Option<&str>) -> [u8; 6] {
+    const FIXED: [u8; 6] = [0x02, 0x53, 0x54, 0x41, 0x46, 0x01];
+    let Some(text) = text else {
+        return FIXED;
+    };
+    let t = text.as_bytes();
+    if t.len() != 17 {
+        return FIXED;
+    }
+    let mut out = [0u8; 6];
+    let mut i = 0;
+    while i < 6 {
+        let (hi, lo) = (hex(t[i * 3]), hex(t[i * 3 + 1]));
+        if hi > 15 || lo > 15 || (i < 5 && t[i * 3 + 2] != b':') {
+            return FIXED;
+        }
+        out[i] = hi << 4 | lo;
+        i += 1;
+    }
+    out
+}
+
+#[cfg(feature = "pi5-gem")]
+const fn hex(c: u8) -> u8 {
+    match c {
+        b'0'..=b'9' => c - b'0',
+        b'a'..=b'f' => c - b'a' + 10,
+        b'A'..=b'F' => c - b'A' + 10,
+        _ => 0xff,
+    }
+}
+
+/// The own arguments of the probe after the two physical addresses: the MAC, the board's address
+/// and the address the requests ask for.
+#[cfg(feature = "pi5-gem")]
+const GEM_ARGS: [u8; 14] = {
+    let mut a = [0u8; 14];
+    let mut i = 0;
+    while i < 6 {
+        a[i] = GEM_MAC[i];
+        i += 1;
+    }
+    while i < 10 {
+        a[i] = GEM_ADDRESS[i - 6];
+        a[i + 4] = GEM_PEER[i - 6];
+        i += 1;
+    }
+    a
+};
+
+/// The controller's registers: the Ethernet block of the RP1, 0x10_0000 into BAR1 as the bridge
+/// window puts it, 16 KiB. On QEMU a place in the flash bank of zeros.
+#[cfg(feature = "pi5-gem")]
+const GEM_PA: u64 = RP1_BAR1_PA + 0x10_0000;
+
+/// The DMA objects of the controller's driver: the rings (uncached, 16 KiB: two rings of 256
+/// descriptors of 16 bytes and the dummies of the queues that stay unused) and the 512 buffers
+/// of frames (cached, 1 MiB).
+#[cfg(feature = "pi5-gem")]
+const GEM_DMA: &[super::Dma] = &[
+    super::Dma {
+        name: "ring",
+        size: 4 * PAGE_BYTES,
+        uncached: true,
+        duplicate: false,
+    },
+    super::Dma {
+        name: "net",
+        size: 256 * PAGE_BYTES,
+        uncached: false,
+        duplicate: false,
+    },
+];
+
+/// Stops the controller if the program ends: receiving and sending off (the management port
+/// stays), so that it writes no more into memory that init takes back with the DMA objects.
+#[cfg(feature = "pi5-gem")]
+const GEM_STOP: [super::Write; 1] = [super::Write {
+    window: "gem",
+    offset: 0,
+    bits: 32,
+    value: 0x10,
+    settled: 0xffff_ffff,
+    only_if: None,
+    confirm: None,
+}];
+
+/// The probe of the Ethernet controller (tests/gem-probe, `cargo xtask pi5 --gem-probe`,
+/// stafeto#1230 step 3): a client of init with the console, the controller's registers and a
+/// page of the bridge, and the two DMA objects of the driver. It starts when the RP1 service is
+/// ready (the PHY is out of reset with its delays set and the link up), runs 25 s and ends.
+#[cfg(feature = "pi5-gem")]
+pub const GEM_PROBE: Record = Record {
+    name: "gem-probe",
+    program: "gem-probe",
+    kind: super::Kind::Service(crate::watch::Watch {
+        period_ns: 20_000_000_000,
+        deadline_ns: 60_000_000_000,
+    }),
+    priority: 30,
+    ceiling: 30,
+    quota: 96 * crate::PAGE,
+    handle_limit: 32,
+    restart: Restart::Never,
+    console: true,
+    log: false,
+    trusted: true,
+    #[cfg(not(feature = "pi5-qemu"))]
+    windows: &[
+        Window {
+            name: "gem",
+            base: GEM_PA,
+            len: 0x4000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        Window {
+            name: "bridge",
+            base: BRIDGE_PAGE_PA,
+            len: 0x1000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+    ],
+    #[cfg(feature = "pi5-qemu")]
+    windows: &[
+        super::Window {
+            name: "gem",
+            base: 0x0430_0000,
+            len: 0x4000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        super::Window {
+            name: "bridge",
+            base: 0x0400_0000,
+            len: 0x1000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+    ],
+    bindings: &[],
+    connects: &[],
+    args: &GEM_ARGS,
+    dma: GEM_DMA,
+    quiesce: &GEM_STOP,
+    start: &[],
+    release: &[],
+    waits: &[super::Wait {
+        service: "rp1",
+        deadline_ms: 40_000,
+    }],
+    budgets: &[],
+    free: 0,
+    ..super::aws::CONSOLE
+};
+
+#[cfg(feature = "pi5-gem")]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 2];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = RP1_SERVICE;
+    out[N + 1] = GEM_PROBE;
     out
 };
