@@ -13,6 +13,8 @@ bench = false
 [features]
 boot-peers = []
 restart-probe = ["boot-peers"]
+# Every instance ends 5 s after its first handshake; with restart-probe alone only the first does (xtask vpn-writes).
+stop-probe = ["restart-probe"]
 port-probe = ["restart-probe"]
 # The session of the service tries every method of the network service outside its own three
 # and prints how many were refused (`cargo xtask net-wgd`).

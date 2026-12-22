@@ -3100,11 +3100,21 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             ROOT,
             Source::Bytes("netd.conf", crate::vpn_boot_data::NETD_CONF),
         )],
-        "boot-vpn-identity.img" | "boot-vpn-identity-break.img" => vec![of(
+        "boot-vpn-identity.img" | "boot-vpn-identity-break.img" | "boot-vpn-writes.img" => {
+            vec![of(
+                "/etc/netd.conf",
+                0o644,
+                ROOT,
+                Source::Bytes("netd.conf", crate::vpn_boot_data::NETD_CONF_WIDE),
+            )]
+        }
+        // The VPN image of EC2: the address comes from DHCP; the tunnel service is the one consumer
+        // of the switch.
+        "boot-aws-vpn.img" => vec![of(
             "/etc/netd.conf",
             0o644,
             ROOT,
-            Source::Bytes("netd.conf", crate::vpn_boot_data::NETD_CONF_WIDE),
+            Source::Bytes("netd.conf", crate::vpn_boot_data::NETD_CONF_AWS),
         )],
         "boot-net-probe-static.img" | "boot-net-probe-its-static.img" => vec![of(
             "/etc/netd.conf",

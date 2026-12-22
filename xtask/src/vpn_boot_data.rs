@@ -51,6 +51,10 @@ pub const NETD_CONF: &[u8] = b"address 169.254.169.5/28\ngateway 169.254.169.2\n
 /// refuses every frame of the tunnel service.
 pub const NETD_CONF_WIDE: &[u8] = b"address 169.0.0.5/8\ngateway 169.0.0.2\nswitch 1\n";
 
+/// `/etc/netd.conf` of the VPN image of EC2: the lease gives the address, the switch has the one
+/// consumer, the tunnel service.
+pub const NETD_CONF_AWS: &[u8] = b"switch 1\n";
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Case {
     Ok,

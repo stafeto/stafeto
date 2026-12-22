@@ -240,7 +240,7 @@ fn run() -> Result<()> {
         }
         #[cfg(feature = "restart-probe")]
         if now >= kill_at {
-            rt::println!("wgd: probe kill generation 1");
+            rt::println!("wgd: probe kill generation {generation}");
             sys::process_kill(&start.process).map_err(|_| "probe kill")?;
             return Err("probe survived kill");
         }
@@ -336,7 +336,8 @@ fn run() -> Result<()> {
         }
         if let Some(n) = send {
             #[cfg(feature = "restart-probe")]
-            if handshake && generation == 1 && kill_at == u64::MAX {
+            if handshake && (generation == 1 || cfg!(feature = "stop-probe")) && kill_at == u64::MAX
+            {
                 kill_at = now + 5_000_000_000;
             }
             #[cfg(feature = "flood-probe")]

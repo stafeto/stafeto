@@ -38,7 +38,7 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
-const WAIT: Duration = Duration::from_secs(300);
+pub(crate) const WAIT: Duration = Duration::from_secs(300);
 
 fn programs(broken: bool) -> &'static [ImageProgram] {
     let init: &'static [&'static str] = if broken {
@@ -65,7 +65,7 @@ struct Seen {
 }
 
 /// The text of base64 in a word: 43 characters and `=`.
-fn is_key(word: &str) -> bool {
+pub(crate) fn is_key(word: &str) -> bool {
     word.len() == 44
         && word.ends_with('=')
         && word[..43]
@@ -110,7 +110,7 @@ fn unhex(text: &str) -> Result<Vec<u8>, String> {
 /// `port` of the host, which QEMU forwards to the guest. The peer sends its initiation, the
 /// service answers, and the peer opens the answer: it then writes its first sealed packets, which
 /// no one could make without the key that answered.
-fn handshake(peer: &Path, public: &str, port: u16) -> Result<(), String> {
+pub(crate) fn handshake(peer: &Path, public: &str, port: u16) -> Result<(), String> {
     let key = unbase64(public)?;
     let mut last = String::new();
     // The guest answers an initiation slowly under emulation (the curve operations run on the
@@ -168,7 +168,7 @@ fn handshake(peer: &Path, public: &str, port: u16) -> Result<(), String> {
     Err(format!("no handshake: {last}"))
 }
 
-fn free_port() -> Result<u16, String> {
+pub(crate) fn free_port() -> Result<u16, String> {
     UdpSocket::bind("127.0.0.1:0")
         .and_then(|s| s.local_addr())
         .map(|a| a.port())
@@ -177,7 +177,7 @@ fn free_port() -> Result<u16, String> {
 
 /// Which line of the server key init says, and what `wgd` does after it.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Expect {
+pub(crate) enum Expect {
     /// The key of the TPM: the public key `wgd` says is the one the loader said.
     Tpm,
     /// The user data say `identity boot`.
@@ -255,7 +255,7 @@ fn boot(
     Ok(Seen { loader, wgd })
 }
 
-type Keys = (Option<String>, Vec<String>);
+pub(crate) type Keys = (Option<String>, Vec<String>);
 
 fn generation_key(line: &str, generation: u32) -> Option<String> {
     // The restart image (`restart-probe`) says `wgd: g<N> <key>`, other builds `wgd: generation
@@ -271,12 +271,25 @@ fn generation_key(line: &str, generation: u32) -> Option<String> {
     is_key(key).then(|| key.to_owned())
 }
 
-fn steps(
+pub(crate) fn steps(
     run: &mut Run,
     peer: &Path,
     port: u16,
     expect: Expect,
     restart: bool,
+) -> Result<Keys, String> {
+    steps_with(run, peer, port, expect, restart, &mut || Ok(()))
+}
+
+/// `steps`, with `after_said` called once init has said where the server key comes from: the
+/// kernel and init are running by then.
+pub(crate) fn steps_with(
+    run: &mut Run,
+    peer: &Path,
+    port: u16,
+    expect: Expect,
+    restart: bool,
+    after_said: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<Keys, String> {
     let mut loader = None;
     if expect == Expect::Tpm || expect == Expect::Boot {
@@ -304,6 +317,7 @@ fn steps(
         }
     };
     run.expect_seen(said, WAIT)?;
+    after_said()?;
     if expect == Expect::NoTunnel {
         // The tunnel service stays idle: no ready line, no key, for as long as a start takes.
         let _ = run.expect("\u{1}never", Duration::from_secs(20));
