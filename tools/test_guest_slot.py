@@ -52,6 +52,52 @@ class SlotTests(unittest.TestCase):
     def slot(self, n):
         return os.path.join(self.root, f"GUEST-SLOT-{n}")
 
+    def ticket(self, p):
+        return any(name.startswith("GUEST-WAIT-") and name.endswith(f"-{p.pid}")
+                   for name in os.listdir(self.root))
+
+    def test_exclusive_runs_cannot_pass_an_older_functional_waiter(self):
+        first = start(self.root, "--exclusive", sleep="3")
+        self.assertTrue(wait_for(lambda: os.path.isdir(self.slot(3))))
+        older = start(self.root, sleep="3")
+        self.assertTrue(wait_for(lambda: self.ticket(older)))
+        newer = start(self.root, "--exclusive", sleep="0")
+        self.assertTrue(wait_for(lambda: self.ticket(newer)))
+        self.assertEqual(first.wait(timeout=10), 0)
+        self.assertTrue(wait_for(lambda: any(
+            (self.mod.read_owner(self.slot(i)) or {}).get("pid") == older.pid
+            for i in (1, 2, 3))))
+        self.assertTrue(self.ticket(newer))
+        for p in (older, newer):
+            self.assertEqual(p.wait(timeout=20), 0)
+
+    def test_a_later_functional_waits_even_before_an_exclusive_has_the_gate(self):
+        pause = os.path.join(self.root, "NO-GUESTS")
+        open(pause, "w").close()
+        older = start(self.root, sleep="1")
+        self.assertTrue(wait_for(lambda: self.ticket(older)))
+        barrier = start(self.root, "--exclusive", sleep="2")
+        self.assertTrue(wait_for(lambda: self.ticket(barrier)))
+        later = start(self.root, sleep="0")
+        self.assertTrue(wait_for(lambda: self.ticket(later)))
+        os.unlink(pause)
+        self.assertTrue(wait_for(lambda: not self.ticket(barrier), 15))
+        self.assertTrue(self.ticket(later))
+        for p in (older, barrier, later):
+            self.assertEqual(p.wait(timeout=20), 0)
+
+    def test_a_killed_waiter_leaves_no_barrier(self):
+        pause = os.path.join(self.root, "NO-GUESTS")
+        open(pause, "w").close()
+        older = start(self.root)
+        self.assertTrue(wait_for(lambda: self.ticket(older)))
+        older.kill()
+        older.wait(timeout=10)
+        os.unlink(pause)
+        follower = start(self.root, "--exclusive", sleep="0")
+        self.assertEqual(follower.wait(timeout=10), 0)
+        self.assertFalse(self.ticket(older))
+
     def test_three_functional_runs_hold_three_slots_and_the_fourth_waits(self):
         procs = [start(self.root, sleep="3") for _ in range(3)]
         self.assertTrue(wait_for(lambda: all(os.path.isdir(self.slot(i)) for i in (1, 2, 3))))
