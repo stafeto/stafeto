@@ -511,20 +511,27 @@ fn public_reader(process: &Handle<Process>) -> Result<[u8; 4], Error> {
         // SAFETY: the copy returned no references into the temporary window.
         unsafe { sys::mem_unmap(&own, LOADER_WINDOW, size) }?;
         let n = u32::from_le_bytes(result.map_err(|_| Error::InvalidArgs)?);
-        let page = sys::handle_duplicate(
-            &object,
-            Rights::MAP_READ | Rights::DUPLICATE | Rights::TRANSFER,
-        )?;
+        #[cfg(not(feature = "break-vpn-snapshot-writable"))]
+        let rights = Rights::MAP_READ | Rights::DUPLICATE | Rights::TRANSFER;
+        #[cfg(feature = "break-vpn-snapshot-writable")]
+        let rights = Rights::MAP_READ | Rights::MAP_WRITE | Rights::DUPLICATE | Rights::TRANSFER;
+        let page = sys::handle_duplicate(&object, rights)?;
         object.close()?;
         LENGTH.store(n.into(), Ordering::Relaxed);
         VPN_OBJECT.store(page.into_raw().0, Ordering::Release);
         rt::println!("init: retained public VPN snapshot");
     }
     let page = Handle::<Memory>::borrowed(abi::Handle(VPN_OBJECT.load(Ordering::Acquire)));
-    loader::map_narrowed(process, &page, 0, size, VPN_ADDRESS, Access::Read)?;
+    let access = if cfg!(feature = "break-vpn-snapshot-writable") {
+        Access::ReadWrite
+    } else {
+        Access::Read
+    };
+    loader::map_narrowed(process, &page, 0, size, VPN_ADDRESS, access)?;
     // SAFETY: this instance has yet to run.
-    if unsafe { sys::mem_protect(process, VPN_ADDRESS, size, Access::ReadWrite) }
-        != Err(Error::AccessDenied)
+    if !cfg!(feature = "break-vpn-snapshot-writable")
+        && unsafe { sys::mem_protect(process, VPN_ADDRESS, size, Access::ReadWrite) }
+            != Err(Error::AccessDenied)
     {
         return Err(Error::AccessDenied);
     }

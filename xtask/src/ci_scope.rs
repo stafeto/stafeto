@@ -130,6 +130,7 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     // One service and its protocol, library and tests.
     ("services/netd/", NET),
     ("services/wgd/", NET),
+    ("lib/wg/", NET),
     ("proto/net/", NET),
     ("lib/virtio-net/", NET),
     ("tests/net-probe/", NET),
@@ -248,6 +249,7 @@ const BREAK_FAMILIES: &[Family] = &[
         name: "net",
         names: &[
             "net-otel-live",
+            "net-wgd",
             "late-connect",
             "nginx-probe cache",
             "never-policy",
@@ -256,8 +258,10 @@ const BREAK_FAMILIES: &[Family] = &[
             "services/netd/",
             "services/traced/",
             "services/cwrelay/",
+            "services/wgd/",
             "proto/net/",
             "lib/virtio-net/",
+            "lib/wg/",
             "lib/otlp/",
             "lib/trace/",
             "tests/net-probe/",
