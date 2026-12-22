@@ -13,7 +13,12 @@ cargo-fuzz = true
 # cargo-fuzz (a nightly), apart from the workspace of the system.
 [workspace]
 
+# Deliberate break of the parser of the user data of the VPN image (`cargo +nightly fuzz run --features break-vpn-userdata-duplicate-key vpn_userdata` must find it).
+[features]
+break-vpn-userdata-duplicate-key = ["vpn-userdata/break-duplicate-key"]
+
 [dependencies]
+vpn-userdata = { path = "../lib/vpn-userdata" }
 libfuzzer-sys = "0.4"
 wg = { path = "../lib/wg" }
 wgd = { path = "../services/wgd" }
@@ -90,6 +95,13 @@ bench = false
 [[bin]]
 name = "wgd_nat"
 path = "fuzz_targets/wgd_nat.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vpn_userdata"
+path = "fuzz_targets/vpn_userdata.rs"
 test = false
 doc = false
 bench = false

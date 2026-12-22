@@ -3999,6 +3999,7 @@ const FUZZ_SETS: &[(&str, &[&str])] = &[
         "dns",
         &["dns_answer", "numeric_host", "hosts_file", "resolv_conf"],
     ),
+    ("vpn", &["vpn_userdata"]),
 ];
 
 /// `cargo xtask fuzz SET [--seconds N]`: each target of the set runs for N seconds (120) from its
@@ -6008,7 +6009,10 @@ fn write_elf_image(
         || name == "boot-wgd-writable.img"
         || name == "boot-wgd-open.img"
     {
-        list.push(("wgd.conf", b"VPC 10.0.2.0/24\nPeer a4e09292b651c278b9772c569f5fa9bb13d906b46ab68c9df9dc2b4409f8a209 192.0.2.1\n"));
+        list.push((
+            "wgd.conf",
+            b"# the probe peer\npeer pOCSkrZRwni5dyxWn1+puxPZBrRqtoyd+dwrRAn4ogk= 192.0.2.1\n",
+        ));
     }
     let first = list.len() as u32;
     for (file, bytes) in elf_names.iter().zip(&elf_bytes) {
