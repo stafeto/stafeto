@@ -87,6 +87,11 @@ mod cleanup;
 mod data_stages;
 #[cfg(feature = "names-probe")]
 mod names_fork;
+#[cfg(feature = "names-probe")]
+#[unsafe(no_mangle)]
+extern "C" fn arm_exec_signal(site: u32) {
+    posix_abi::signals::arm_exec_signal(site);
+}
 #[cfg(feature = "names-loss")]
 mod names_loss;
 #[cfg(feature = "stages")]

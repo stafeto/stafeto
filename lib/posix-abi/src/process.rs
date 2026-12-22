@@ -2180,7 +2180,11 @@ fn exec_selected<'s>(
     // Back from an exec that failed before step 4: all as it was.
     crate::signals::resume_others();
     block.mask.store(mask, Ordering::SeqCst);
+    #[cfg(feature = "change-probe")]
+    crate::signals::probe_exec_signal(1);
     crate::signals::deliver_now();
+    #[cfg(feature = "change-probe")]
+    crate::signals::probe_exec_signal(4);
     result
 }
 
