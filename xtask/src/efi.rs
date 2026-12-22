@@ -8,7 +8,7 @@
 //! `-kernel`.
 
 use crate::qemu::{self, Machine};
-use crate::{Artifacts, Variant, build, efi_disk};
+use crate::{Artifacts, Variant, build, copy_whole, efi_disk};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -86,14 +86,6 @@ pub fn firmware() -> Result<Firmware, String> {
         code: find(CODE_FILE)?,
         vars: find(VARS_FILE)?,
     })
-}
-
-/// Puts a copy of `from` at `to` in one step: a reader of `to` finds the old file or the new one,
-/// never an empty one or a part. `std::fs::copy` empties its target first.
-fn copy_whole(from: &Path, to: &Path) -> Result<(), String> {
-    let part = to.with_extension(format!("part-{}", std::process::id()));
-    std::fs::copy(from, &part).map_err(|e| format!("{}: {e}", from.display()))?;
-    std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))
 }
 
 /// The loader built for the UEFI target with `features`, copied to a name of
