@@ -28,6 +28,11 @@ boot-peers = ["dep:zeroize"]
 # Deliberate break (`cargo xtask net-wgd break-methods`): the session of the tunnel service is
 # let through for every method. The probe in `wgd` (feature `session-probe`) catches it.
 break-vpn-methods-open = []
+# Deliberate break (`cargo xtask net-wgd break-join`): the network service answers a JOIN as soon
+# as the command is queued, which says nothing about the switch, and the switch applies the JOIN
+# 500 ms late, as a busy machine would. The probe in `wgd` that sends its handshake with the ready
+# line catches it.
+break-join-answers-early = []
 # The ENA kind of device breaks its keep-alives on purpose after the first start (the probe of the reset in place on EC2, `cargo xtask aws boot --ena-break-aenq`).
 ena-break-aenq = []
 # Deliberate breaks of the host tests (`cargo xtask ena-breaks`) of the frames the device reads

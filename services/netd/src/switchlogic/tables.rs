@@ -616,6 +616,9 @@ pub struct Tables<'a> {
     /// The frames of consumers the rules of the transmit check ran over (`route::check_tx`,
     /// `check_tx_head`): a frame is checked once.
     pub checks: u64,
+    /// The JOIN the break `break-join-answers-early` holds back, and when (`now_ms`) it is applied.
+    #[cfg(feature = "break-join-answers-early")]
+    pub late_join: Option<(super::commands::Command, u32)>,
     pub guard: Guard,
 }
 
@@ -648,6 +651,8 @@ impl<'a> Tables<'a> {
             owed: [None; 16],
             zc_leaving: 0,
             checks: 0,
+            #[cfg(feature = "break-join-answers-early")]
+            late_join: None,
             guard: Guard { tag, owner: None },
         }
     }
@@ -961,10 +966,10 @@ impl<'a> Tables<'a> {
         if first == 0 || u32::from(first) + u32::from(count) > 65536 || count == 0 {
             return false;
         }
-        // A port an instance holds cannot be a group's.
-        let claimed = self.claims.is_some_and(|c| {
-            (first..first + u16::from(count)).any(|p| c.owner(proto, p).is_some())
-        });
+        // The stack claimed the ports (in the claims of the instances) before it asked, and
+        // settled any other instance's right to them then; the claim in the claims is the
+        // stack's own, so a check of it here would refuse a HOLD whenever this thread runs
+        // after the stack's next step.
         let Some(slot) = self.groups.get_mut(usize::from(number).wrapping_sub(1)) else {
             return false;
         };
@@ -985,9 +990,6 @@ impl<'a> Tables<'a> {
                 {
                     return false;
                 }
-                if claimed {
-                    return false;
-                }
                 *slot = Some(Group {
                     proto,
                     first,
@@ -1005,15 +1007,12 @@ impl<'a> Tables<'a> {
 
     /// Why `hold` of these arguments says no, as a number for the stack's log: 1 the arguments,
     /// 2 no such group number, 3 the group is draining, 4 the holders are at their limit, 5 the
-    /// group holds other ports, 6 a port is marked, 7 an instance holds a port, 0 it would say yes.
+    /// group holds other ports, 6 a port is marked, 0 it would say yes.
     /// Read only: the tables are as `hold` left them.
     pub fn why_hold(&self, number: u8, proto: Proto, first: u16, count: u8) -> u8 {
         if first == 0 || u32::from(first) + u32::from(count) > 65536 || count == 0 {
             return 1;
         }
-        let claimed = self.claims.is_some_and(|c| {
-            (first..first + u16::from(count)).any(|p| c.owner(proto, p).is_some())
-        });
         let Some(slot) = self.groups.get(usize::from(number).wrapping_sub(1)) else {
             return 2;
         };
@@ -1034,8 +1033,6 @@ impl<'a> Tables<'a> {
                     .any(|&b| b != 0)
                 {
                     6
-                } else if claimed {
-                    7
                 } else {
                     0
                 }
@@ -1992,7 +1989,13 @@ pub(crate) mod tests {
             assert!(t.attach_instance(1, None).is_some());
             assert_eq!(t.port(Proto::Tcp, 8085), OWN_MARK + 1);
             assert_eq!(t.port(Proto::Udp, 8085), 0, "the other protocol");
-            // A group cannot hold ports the table has no byte for but an instance has.
+            // The stack claims the ports of a HOLD before it asks, so the claim of the stack's
+            // own instance never makes the switch refuse it, whichever thread runs first
+            // (#1198: reason 7 once in ten runs under load).
+            assert!(claims.claim(Proto::Udp, 51820, 0));
+            assert!(t.hold(7, Proto::Udp, 51820, 1));
+            assert_eq!(t.why_hold(7, Proto::Udp, 51820, 1), 0);
+            assert_eq!(t.port(Proto::Udp, 51820), 7, "the group's mark wins");
             assert!(t.detach_instance(1));
             assert_eq!(
                 t.port(Proto::Tcp, 8085),

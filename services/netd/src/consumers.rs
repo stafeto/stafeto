@@ -17,7 +17,8 @@ use crate::switch;
 use crate::{Driver, dma};
 use abi::{Access, Error, Rights};
 use netd::books::{
-    Chunks, Hold, Leave, Mappings, Owners, hold_ports, leave_by, ports_free_of_blocks,
+    Chunks, Hold, JoinWaits, Leave, Mappings, Owners, hold_ports, join_refusal, leave_by,
+    ports_free_of_blocks,
 };
 use netd::ports::{Binding, Proto, conflicts};
 use netd::switchlogic::commands::{Back, Command};
@@ -26,7 +27,7 @@ use proto_net::switch::{self as sw, Attached};
 use proto_net::{Config, code};
 use proto_wire::Status;
 use rt::handle::{Channel, Handle, Memory, MsiDevice, Outgoing};
-use rt::service::{Answer, Request, Session};
+use rt::service::{Answer, Pending, Request, Session};
 use rt::sys;
 use virtio_mmio::PAGE;
 
@@ -112,6 +113,8 @@ pub struct Side {
     /// The generation of each consumer number in use: a session's pair that does not match
     /// names a consumer that has gone.
     pub owners: Owners,
+    /// The JOINs whose answers wait for the switch thread, one for each consumer.
+    joins: JoinWaits<Pending>,
     /// Consumers whose DETACH did not fit in the ring of commands.
     detach_due: u8,
     /// A copy of the switch's channel with NOTIFY and DUPLICATE, which the copies for the
@@ -134,6 +137,7 @@ impl Side {
             blocks: Blocks::new(),
             entries: [const { None }; MAX_CONSUMERS],
             owners: Owners::new(),
+            joins: JoinWaits::new(),
             detach_due: 0,
             gate,
             level,
@@ -374,6 +378,17 @@ impl Driver<'_> {
             } else if e.pending.is_some() {
                 left = true;
             }
+            // A JOIN that waited for the ring goes behind the ATTACH.
+            if let Some(group) = self.side.joins.unsent(c as u8, e.given && !e.leaving) {
+                if switch::command(Command::Join {
+                    group,
+                    consumer: c as u8,
+                }) {
+                    self.side.joins.sent(c as u8);
+                } else {
+                    left = true;
+                }
+            }
         }
         for c in 0..MAX_CONSUMERS as u8 {
             if failed & (1 << c) != 0 {
@@ -513,11 +528,6 @@ impl Driver<'_> {
             first,
             count,
         };
-        if !switch::command(command) {
-            self.inst.net.places.free(place);
-            self.inst.net.socks[place] = crate::net::Sock::EMPTY;
-            return limit();
-        }
         let book = Hold {
             proto: hold.protocol as u8,
             count,
@@ -532,6 +542,11 @@ impl Driver<'_> {
             udp_ports,
             ..
         } = &mut *self.inst.net;
+        // The registry takes the ports (their claim in the claims of the instances) before the
+        // switch is asked: the claim settles the right to them against the other instances at
+        // once, and the switch, which applies the command whenever its thread runs, does not
+        // look at the claims at all (a check there refused the HOLD when it ran after this
+        // thread's next lines, #1198).
         let taken = holds.add(
             group,
             book,
@@ -542,12 +557,22 @@ impl Driver<'_> {
             },
         );
         if !taken {
-            // Another instance took a port of the group after the check above: the switch's
-            // group goes at once (a holder less), and the call fails.
-            let _ = switch::command(Command::Release { group });
+            // Another instance took a port of the group after the check above.
             self.inst.net.places.free(place);
             self.inst.net.socks[place] = crate::net::Sock::EMPTY;
             return refuse(proto_net::IN_USE);
+        }
+        if !switch::command(command) {
+            let Net {
+                holds,
+                tcp_ports,
+                udp_ports,
+                ..
+            } = &mut *self.inst.net;
+            holds.unhold(group, tcp_ports, udp_ports);
+            self.inst.net.places.free(place);
+            self.inst.net.socks[place] = crate::net::Sock::EMPTY;
+            return limit();
         }
         self.inst.net.places.hold(place);
         s.data.held.add(place);
@@ -582,13 +607,59 @@ impl Driver<'_> {
         if group == 0 {
             return refuse(proto_net::BAD_FD);
         }
+        // A JOIN of this consumer waits for its answer: one at a time.
+        if self.side.joins.waits(c) {
+            return refuse(proto_net::BUSY);
+        }
+        let given = self
+            .side
+            .entries
+            .get(usize::from(c))
+            .and_then(Option::as_ref)
+            .is_some_and(|e| !e.leaving);
+        if !given {
+            return refuse(proto_net::INVALID);
+        }
         // A LEAVE this session owes for the group (it closed its last description a moment ago)
         // would undo the join that follows it.
         self.inst.net.holds.cancel_leave(group, mine);
-        if !switch::command(Command::Join { group, consumer: c }) {
+        let Some(pending) = r.defer() else {
+            return Answer::Status(Status::Kernel(Error::BadState));
+        };
+        if cfg!(feature = "break-join-answers-early") {
+            // The old answer: the JOIN is queued, nothing says it is in force.
+            let _ = switch::command(Command::Join { group, consumer: c });
+            let _ = pending.answer(&proto_wire::reply(Status::Ok), Outgoing::new());
+            return Answer::Deferred;
+        }
+        // The answer is held until the switch has applied the JOIN, which it does behind the
+        // ATTACH and the HOLD in the ring of commands: the consumer is a member then, and a
+        // packet to the port reaches it.
+        if self.side.joins.begin(c, group, pending).is_err() {
             return refuse(proto_net::BUSY);
         }
-        Answer::Status(Status::Ok)
+        let go = self.side.entries[usize::from(c)]
+            .as_ref()
+            .is_some_and(|e| e.given);
+        if go && self.side.joins.unsent(c, true).is_some() {
+            if switch::command(Command::Join { group, consumer: c }) {
+                self.side.joins.sent(c);
+            } else {
+                // The ring is full: the step of the answers tries again.
+                self.tell(crate::BACK);
+            }
+        } else {
+            self.tell(crate::BACK);
+        }
+        Answer::Deferred
+    }
+
+    /// The answer to the JOIN of consumer `c` that waits, as `status`; the client may be
+    /// gone, which no one needs to know.
+    fn answer_join(&mut self, c: u8, status: Status) {
+        if let Some(pending) = self.side.joins.end(c) {
+            let _ = pending.answer(&proto_wire::reply(status), Outgoing::new());
+        }
     }
 
     /// The session of a consumer went: the consumer leaves the switch.
@@ -609,9 +680,12 @@ impl Driver<'_> {
         if core::mem::replace(&mut e.leaving, true) {
             return;
         }
+        let given = e.given;
+        // A JOIN that waits for the switch is over: its client gets an error (or is gone).
+        self.answer_join(c, code(proto_net::INVALID));
         self.side.owners.drop_number(c);
         self.side.blocks.release(c, seconds());
-        if leave_by(e.given) == Leave::Free {
+        if leave_by(given) == Leave::Free {
             // The switch never had the ring: no flow of it, the number is free at once.
             let swept = self.side.blocks.swept_round();
             self.side.blocks.detached(c, swept);
@@ -627,6 +701,7 @@ impl Driver<'_> {
     /// The ring of consumer `c` goes out of the service's map in the steps that follow, and
     /// its channel closes with its entry.
     fn start_unmap(&mut self, c: u8) {
+        self.answer_join(c, code(proto_net::INVALID));
         if let Some(Some(e)) = self.side.entries.get_mut(usize::from(c)) {
             e.unmapping = true;
             e.pending = None;
@@ -706,6 +781,25 @@ impl Driver<'_> {
                     let _ = sys::notify(&e.notify, sw::WAKE_BROKEN);
                 }
                 self.leave(consumer);
+            }
+            Back::Joined {
+                group,
+                consumer,
+                why,
+            } => {
+                if why != 0 {
+                    rt::println!(
+                        "net: switch refused a join to group {group} (consumer {consumer}, reason {why})"
+                    );
+                }
+                if let Some(pending) = self.side.joins.answered(consumer, group) {
+                    let status = if why == 0 {
+                        Status::Ok
+                    } else {
+                        code(join_refusal(why))
+                    };
+                    let _ = pending.answer(&proto_wire::reply(status), Outgoing::new());
+                }
             }
             Back::Freed { group } => {
                 let net = &mut *self.inst.net;
