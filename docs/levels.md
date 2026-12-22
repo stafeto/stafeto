@@ -32,6 +32,7 @@ The columns:
 | `pipe-registrar` | 31 | 31 | - | - | - | - | - | held at the ceiling by the kernel | services/pipe/src/main.rs |
 | `clock` | 48 | 48 | - | - | - | - | - | fixed | services/init/src/table/ramfs.rs |
 | `power` | 45 | 45 | - | - | - | - | - | fixed | services/init/src/table/aws.rs |
+| `power-poll` | 20 | 45 | 45 | - | - | - | - | raised to the other level by its service while overdue | services/wdog/src/main.rs |
 | `blk` | 39 | 39 | - | - | - | - | - | fixed | services/init/src/table/pkg.rs |
 | `nvme` | 39 | 39 | - | 100 | 10000 | 32 | 0 | fixed | services/init/src/table/pkg.rs |
 | `rng` | 49 | 49 | - | - | - | - | - | fixed | services/init/src/table/entropy.rs |

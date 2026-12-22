@@ -108,8 +108,10 @@ pub fn programs() -> &'static [ImageProgram] {
 }
 
 /// The images with a planted fault, for the proof that a hung init and a hung power service each
-/// end in a reset within the limit (`--break-init-hang`, `--break-power-hang`): init stops answering
-/// heartbeats 40 s after the boot, or the power service spins and feeds no more at the same time.
+/// end in a reset within the limit (`--break-init-hang`, `--break-power-hang`, one of them): init
+/// blocks in a call and answers no heartbeat after 40 s of the boot, or the power service spins
+/// and feeds no more at the same time. The files go to `target/pi5-break-init` and
+/// `target/pi5-break-power`.
 pub const BREAK_INIT_IMAGE: &str = "boot-pi5-break-init.img";
 pub const BREAK_POWER_IMAGE: &str = "boot-pi5-break-power.img";
 
@@ -161,7 +163,7 @@ pub fn tryboot_txt(watchdog: u32, fixed_clock: bool) -> String {
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut marks = false;
     let mut watchdog = WATCHDOG_MAX;
-    let mut out = target_dir().join("pi5");
+    let mut out = None::<PathBuf>;
     let mut limit = None;
     let mut wake = false;
     let mut fixed_clock = false;
@@ -190,7 +192,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--break-power-hang" => break_power = true,
             "--fixed-clock" => fixed_clock = true,
             "--out" => {
-                out = PathBuf::from(args.next().ok_or("--out takes a directory")?);
+                out = Some(PathBuf::from(args.next().ok_or("--out takes a directory")?));
             }
             other => {
                 return Err(format!(
@@ -199,6 +201,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
         }
     }
+    if break_init && break_power {
+        return Err(
+            "pi5: --break-init-hang and --break-power-hang are one fault each: give one".into(),
+        );
+    }
+    // A planted-fault image has a directory of its own, so that it never lands over the files of
+    // the normal image.
+    let out = out.unwrap_or_else(|| {
+        target_dir().join(match (break_init, break_power) {
+            (true, _) => "pi5-break-init",
+            (_, true) => "pi5-break-power",
+            _ => "pi5",
+        })
+    });
     // The wake-up measurement takes about 19 minutes (seven phases, two copies of the records).
     let limit = limit.unwrap_or(if wake { WAKE_LIMIT } else { DEFAULT_LIMIT });
     LIMIT_FILE
@@ -274,8 +290,21 @@ pub fn dialog() -> Result<(), String> {
             "power: the time limit has passed, the watchdog is not fed any more",
             std::time::Duration::from_secs(60),
         )?;
+        // A busy program on the only CPU, above the thread that looks for the request: the look
+        // comes late, the step lends the thread the service's level after 5 s, and the request
+        // is answered within the bound of the page (6.5 s) and a margin for the emulator.
+        run.send("while :; do :; done &")?;
         run.send("touch /run/reboot")?;
+        let asked = std::time::Instant::now();
+        run.expect(
+            "power: the look was overdue and ran at the service's level",
+            std::time::Duration::from_secs(20),
+        )?;
         run.expect("power: reboot", DIALOG_STEP)?;
+        println!(
+            "pi5-dialog: the request under a busy loop took {:?}",
+            asked.elapsed()
+        );
         run.expect("init: stopping the system (reset)", DIALOG_STEP)?;
         run.expect_line(
             "the reset line",
@@ -288,7 +317,121 @@ pub fn dialog() -> Result<(), String> {
     let outcome = run.stop();
     symbolize::backtrace(&outcome.lines, &kernel.elf);
     driven.and(qemu::expect_system_reset(&outcome.lines))?;
+    // The request goes to init once: one SHUTDOWN, one stop of the system.
+    for line in ["power: reboot", "init: stopping the system (reset)"] {
+        let n = outcome.lines.iter().filter(|l| l.contains(line)).count();
+        if n != 1 {
+            return Err(format!(
+                "pi5-dialog: {line:?} appears {n} times, once is the rule"
+            ));
+        }
+    }
     println!("pi5-dialog: the shell comes back, the limit passes, reboot resets the machine");
+    files_lost(&kernel)
+}
+
+pub const FILES_LOST_IMAGE: &str = "boot-pi5-files-lost.img";
+
+pub const NO_LEND_IMAGE: &str = "boot-pi5-no-lend.img";
+
+fn no_lend_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = qemu_programs().to_vec();
+        for p in &mut programs {
+            if p.1 == "wdog" {
+                p.3 = &["break-no-lend"];
+            }
+        }
+        programs
+    })
+}
+
+/// `cargo xtask pi5-dialog-break`: the QEMU image whose step never lends the look thread its level.
+/// Under a busy program the reset request must stay unanswered for 20 s, which shows that the
+/// check of `pi5-dialog` can fail.
+pub fn dialog_break() -> Result<(), String> {
+    LIMIT_FILE
+        .set(limit_bytes(DIALOG_LIMIT))
+        .map_err(|_| "pi5-dialog-break: the limit is set twice")?;
+    relibc()?;
+    busybox_build()?;
+    nano_build()?;
+    bash_build()?;
+    let kernel = build(Variant::Normal)?;
+    let image = build_boot_image(NO_LEND_IMAGE, no_lend_programs(), BOOT_PROFILE)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
+    let driven = (|| {
+        run.expect("# ", BOOT_TIMEOUT)?;
+        run.send("while :; do :; done &")?;
+        run.send("touch /run/reboot")?;
+        match run.expect("power: reboot", std::time::Duration::from_secs(20)) {
+            Err(_) => Ok(()),
+            Ok(()) => {
+                Err("the request was answered with no lend: the check cannot fail".to_string())
+            }
+        }
+    })();
+    drop(run.stop());
+    driven?;
+    println!("pi5-dialog-break: with no lend the request stays unanswered under a busy loop");
+    Ok(())
+}
+
+/// The programs of the QEMU image whose file service ends 30 s after the boot.
+fn files_lost_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = qemu_programs().to_vec();
+        for p in &mut programs {
+            if p.1 == "ramfs" {
+                p.3 = &["break-exit-late"];
+            }
+        }
+        programs
+    })
+}
+
+/// The file service is gone (it is never restarted): after ten looks that fail the power service
+/// asks init for the shutdown, once, and the machine resets. A slow start of the file service
+/// does not do that (the host tests of `wdog` hold the rule; here the boot of the service passes
+/// first).
+fn files_lost(kernel: &Artifacts) -> Result<(), String> {
+    let image = build_boot_image(FILES_LOST_IMAGE, files_lost_programs(), BOOT_PROFILE)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
+    let driven = (|| {
+        run.expect("power: feeding the watchdog every 250 ms", BOOT_TIMEOUT)?;
+        run.expect(
+            "power: the file service is gone, the system is reset",
+            std::time::Duration::from_secs(90),
+        )?;
+        run.expect("init: stopping the system (reset)", DIALOG_STEP)?;
+        run.expect_line(
+            "the reset line",
+            |l| l == qemu::SYSTEM_RESET_LINE,
+            DIALOG_STEP,
+        )?;
+        run.expect_line("the second banner", qemu::is_banner, BOOT_TIMEOUT)?;
+        Ok::<(), String>(())
+    })();
+    let outcome = run.stop();
+    driven.and(qemu::expect_system_reset(&outcome.lines))?;
+    for line in [
+        "power: the file service is gone",
+        "init: stopping the system (reset)",
+    ] {
+        let n = outcome.lines.iter().filter(|l| l.contains(line)).count();
+        if n != 1 {
+            return Err(format!(
+                "pi5-dialog: {line:?} appears {n} times, once is the rule"
+            ));
+        }
+    }
+    println!("pi5-dialog: a dead file service ends in one SHUTDOWN and a reset");
     Ok(())
 }
 

@@ -2671,6 +2671,10 @@ impl Service<0> for Fs {
     }
 
     fn between_notifications(&mut self, notice: rt::service::Notice) {
+        #[cfg(feature = "break-exit-late")]
+        if rt::time::ticks_to_ns(rt::time::now()) > 30_000_000_000 {
+            sys::process_exit(1);
+        }
         if notice.source == rt::abi::Source::Unlabeled && notice.label == 0 {
             // The one cursor dispatch and its statistics have ended. An own
             // queued notice must not monopolize equal-priority FIFO services.
