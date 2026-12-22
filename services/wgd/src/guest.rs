@@ -92,6 +92,7 @@ fn run() -> Result<()> {
     {
         return Err("writable snapshot");
     }
+    rt::println!("wgd: snapshot write refused");
     // SAFETY: init handed over a private read-only page, valid until unmap.
     let page = unsafe { &*(CONFIG as *const [u8; SNAPSHOT]) };
     #[cfg(not(feature = "boot-peers"))]

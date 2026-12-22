@@ -245,6 +245,10 @@ net-rc = []
 table-net-probe = []
 table-vpn = []
 vpn-public = ["table-vpn"]
+# `break-vpn-snapshot-writable`: the retained public snapshot is handed to `wgd` with a handle that
+# may be written, and init skips its own check. The refusal of `wgd` must stop the tunnel (xtask
+# net-wgd break).
+break-vpn-snapshot-writable = ["vpn-public"]
 # The shell with the network service and the live OpenTelemetry exporter `traced` (xtask otel-live).
 table-net-traced = []
 # The shell with the network service and the CloudWatch reporter `cwrelay` (xtask cwrelay-guest).

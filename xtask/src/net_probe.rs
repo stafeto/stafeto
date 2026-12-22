@@ -77,6 +77,56 @@ pub fn wgd(args: &[String]) -> Result<(), String> {
         [a] if a == "restart" => true,
         _ => return Err("usage: cargo xtask wgd-probe [restart]".into()),
     };
+    wgd_run(restart, None, false).map(drop)
+}
+
+/// The probe of the tunnel service in the ci (`cargo xtask net-wgd [break]`): the public
+/// configuration path of `wgd-probe restart` with a user-space peer (`lib/wg/examples/peer.rs`),
+/// which needs neither Docker nor privilege. `break` boots the image whose snapshot of the
+/// configuration is writable and requires the probe to fail on it.
+pub fn net_wgd(args: &[String]) -> Result<(), String> {
+    let broken = match args {
+        [] => false,
+        [a] if a == "break" => true,
+        _ => return Err("usage: cargo xtask net-wgd [break]".into()),
+    };
+    // WGD_PEER names another user-space peer with the same line protocol (an independent
+    // implementation, see docs/design/vpn.md).
+    let peer = match std::env::var_os("WGD_PEER") {
+        Some(other) => std::path::PathBuf::from(other),
+        None => {
+            crate::run_cmd(crate::cargo().args([
+                "build",
+                "--locked",
+                "-p",
+                "wg",
+                "--example",
+                "peer",
+            ]))?;
+            crate::target_dir().join("debug/examples/peer")
+        }
+    };
+    let output = wgd_run(true, Some(&peer), broken)?;
+    match (broken, output) {
+        (false, _) => Ok(()),
+        (true, None) => Err("net-wgd break: the probe passed with a writable snapshot".into()),
+        (true, Some(text)) if text.contains("the snapshot of the tunnel can be written") => {
+            println!("net-wgd break: caught: the probe refused the writable snapshot");
+            Ok(())
+        }
+        (true, Some(text)) => Err(format!(
+            "net-wgd break: the probe failed for another reason:\n{text}"
+        )),
+    }
+}
+
+/// Runs `tools/wgd-probe.py`. With `peer` the peer is that program. With `broken` the probe must
+/// fail, and its text is returned (`None` when it passed).
+fn wgd_run(
+    restart: bool,
+    peer: Option<&std::path::Path>,
+    broken: bool,
+) -> Result<Option<String>, String> {
     const VPN: [ImageProgram; 6] = [
         ("init", "init", INIT_STACK_SIZE, &["table-vpn"]),
         RAM,
@@ -91,20 +141,38 @@ pub fn wgd(args: &[String]) -> Result<(), String> {
         programs[5].3 = &["restart-probe"];
         programs
     };
-    let kernel = build(Variant::Normal)?;
-    let name = if restart {
-        "boot-wgd-restart.img"
-    } else {
-        "boot-wgd-probe.img"
+    const WRITABLE: [ImageProgram; 6] = {
+        let mut programs = RESTART;
+        programs[0].3 = &["break-vpn-snapshot-writable"];
+        programs
     };
-    let image = build_boot_image(name, if restart { &RESTART } else { &VPN }, BOOT_PROFILE)?;
-    crate::run_cmd(
-        std::process::Command::new("python3")
-            .arg(crate::root().join("tools/wgd-probe.py"))
-            .args(restart.then_some("restart"))
-            .args(qemu::args(&qemu::VIRT, &kernel.image, Some(&image)))
-            .args(qemu::HEADLESS),
-    )
+    let kernel = build(Variant::Normal)?;
+    let (name, programs) = match (restart, broken) {
+        (_, true) => ("boot-wgd-writable.img", &WRITABLE),
+        (true, false) => ("boot-wgd-restart.img", &RESTART),
+        (false, false) => ("boot-wgd-probe.img", &VPN),
+    };
+    let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let mut command = std::process::Command::new("python3");
+    command
+        .arg(crate::root().join("tools/wgd-probe.py"))
+        .args(restart.then_some("restart"))
+        .args(qemu::args(&qemu::VIRT, &kernel.image, Some(&image)))
+        .args(qemu::HEADLESS);
+    if let Some(peer) = peer {
+        command.env("WGD_PEER", peer);
+    }
+    if !broken {
+        return crate::run_cmd(&mut command).map(|()| None);
+    }
+    let output = command.output().map_err(|e| format!("{command:?}: {e}"))?;
+    if output.status.success() {
+        return Ok(None);
+    }
+    Ok(Some(
+        String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr),
+    ))
 }
 
 /// The probe's image: the RAM files (which hold `/etc`), the entropy device
