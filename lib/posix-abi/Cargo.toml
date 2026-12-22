@@ -59,6 +59,7 @@ break-layer-fd-guard = ["layer"]
 # Deliberate breakage (cargo xtask layer-posix script breaks): the interpreter of a script of a layer of
 # the user is not checked by the layer service.
 break-layer-script = ["layer"]
+break-ram-script = []
 # Deliberate breakage (cargo xtask layer-posix restart breaks): a request that changes the file
 # system is sent again to the next instance of the service after the service went, as every request
 # was before the classification of `proto_wire::Replay`.

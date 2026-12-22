@@ -1891,24 +1891,29 @@ pub fn exec<'s>(
     // a program costs no more than before and the frame of `exec_selected` is as it was (the main
     // stack of a program is 64 KiB).
     match refused {
-        Err(crate::constants::EACCES) => exec_refused(path, argv, envp, umask),
+        Err(crate::constants::ENOEXEC) if !cfg!(feature = "break-ram-script") => {
+            exec_refused(path, argv, envp, umask, true)
+        }
+        Err(crate::constants::EACCES) => exec_refused(path, argv, envp, umask, false),
         other => other,
     }
 }
 
-/// `exec` of a path that was refused with EACCES: a script of a layer of the user runs, anything
-/// else stays refused. Apart from `exec` so that its frame (the script) is not in `exec`'s.
+/// Keep the script head off the ordinary ELF start's stack.
 #[inline(never)]
 fn exec_refused<'s>(
     path: &[u8],
     argv: impl Iterator<Item = &'s [u8]> + Clone,
     envp: impl Iterator<Item = &'s [u8]> + Clone,
     umask: u32,
+    lower: bool,
 ) -> Result<core::convert::Infallible, i32> {
-    match script_of(path)? {
-        Some(script) => exec_script(path, &script, argv, envp, umask),
-        None => Err(crate::constants::EACCES),
-    }
+    let script = if lower {
+        crate::script::read_lower(path)?
+    } else {
+        script_of(path)?.ok_or(crate::constants::EACCES)?
+    };
+    exec_script(path, &script, argv, envp, umask)
 }
 
 /// The script a refused `exec` of `path` is, when the path is a name of a layer of the user that

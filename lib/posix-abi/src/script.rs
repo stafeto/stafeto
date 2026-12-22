@@ -1,10 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH GCC-exception-3.1
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! Scripts of a layer of the user. The loader runs ELF programs of the lower set and nothing else
-//! (a script of the lower set is ENOEXEC, which a shell answers by running it itself), and no
-//! program runs from a layer of the user (`layer::check_exec`). A script that starts with `#!` in a
-//! layer of the user does run: this layer reads the line through the layered root, checks the right
+//! Scripts of the RAM root and user layers. After the loader refuses a lower file with ENOEXEC
+//! or the layered root refuses a user file with EACCES, this layer checks the right
 //! to execute the file, and runs the interpreter with the arguments the line gives, then the path
 //! of the script, then the program's own arguments (the Linux rule, one optional argument).
 //!
@@ -14,11 +12,12 @@
 //! is opened by the loader at its canonical path. The loader takes `libc.so` and the other
 //! libraries of a dynamic program from the lower set alone, whatever the layers hold.
 
-use crate::constants::{O_CLOEXEC, O_RDONLY};
+use crate::constants::{EACCES, ENOEXEC, O_CLOEXEC, O_NONBLOCK, O_RDONLY};
+use crate::names::{AT_EACCESS, AT_EMPTY_PATH, AT_FDCWD, faccessat, fstatat};
 
 pub use posix_fs::script::{HEAD, Line, parse};
 
-/// The script a program of a layer of the user is: its head and the line in it.
+/// The head of a script and its parsed line.
 pub struct Script {
     head: [u8; HEAD],
     length: usize,
@@ -42,26 +41,43 @@ impl Script {
 /// errno of the layer, the open and the read otherwise (EINTR and EIO stay what they are).
 pub fn read(abs: &crate::layer::Abs) -> Result<Script, i32> {
     crate::layer::may_run_script(abs)?;
-    let fd = crate::open(abs.bytes(), O_RDONLY | O_CLOEXEC)?;
+    read_path(abs.bytes(), true)
+}
+
+/// The loader has already tried the ELF path. Only a regular executable can
+/// reach the interpreter. Never give a set-ID file a second execution path.
+pub fn read_lower(path: &[u8]) -> Result<Script, i32> {
+    faccessat(AT_FDCWD, path, 1, AT_EACCESS)?;
+    read_path(path, false)
+}
+
+fn read_path(path: &[u8], layered: bool) -> Result<Script, i32> {
+    let fd = crate::open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK)?;
+    let result = read_head(fd, layered);
+    let _ = crate::close(fd);
+    result
+}
+
+fn read_head(fd: i32, layered: bool) -> Result<Script, i32> {
+    let info = fstatat(fd, None, AT_EMPTY_PATH)?;
+    if info.kind != 2 || info.permissions & 0o111 == 0 {
+        return Err(EACCES);
+    }
+    if info.permissions & 0o6000 != 0 {
+        return Err(ENOEXEC);
+    }
     let mut head = [0u8; HEAD];
     let mut length = 0;
-    let got = loop {
-        match crate::read(fd, &mut head[length..]) {
-            Ok(0) => break Ok(()),
-            Ok(n) => {
-                length += n;
-                if length == HEAD || head[..length].contains(&b'\n') {
-                    break Ok(());
-                }
-            }
-            Err(errno) => break Err(errno),
+    while length < HEAD {
+        let n = crate::read(fd, &mut head[length..])?;
+        length += n;
+        if n == 0 || head[..length].contains(&b'\n') {
+            break;
         }
-    };
-    let _ = crate::close(fd);
-    got?;
-    if head[..length].starts_with(b"\x7fELF") {
-        return Err(crate::constants::EACCES);
     }
-    let line = parse(&head[..length]).ok_or(crate::constants::ENOEXEC)?;
+    if layered && head[..length].starts_with(b"\x7fELF") {
+        return Err(EACCES);
+    }
+    let line = parse(&head[..length]).ok_or(ENOEXEC)?;
     Ok(Script { head, length, line })
 }

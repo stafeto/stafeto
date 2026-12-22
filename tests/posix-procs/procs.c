@@ -768,7 +768,20 @@ static int exec_fail(void) {
     pause_ms(20);
     char *next[] = {"procs-child", "child", NULL};
     char *env[] = {NULL};
-    if (execve("/bin/script", next, env) != -1 || errno != ENOEXEC) return 2;
+    int script = open("/bin/script", O_RDONLY);
+    if (script < 0 || fexecve(script, next, env) != -1 || errno != ENOEXEC) return 5;
+    if (close(script)) return 6;
+    const char *path = "/tmp/exec-fail-script";
+    const char *lines[] = {"#!/bin/missing-interpreter\n", "#!/bin\n", "#!/bin/data\n",
+                           "#!/bin/script\n", "exit 42\n", "#", ""};
+    const int errors[] = {ENOENT, EACCES, EACCES, ENOEXEC, ENOEXEC, ENOEXEC, ENOEXEC};
+    for (unsigned i = 0; i < sizeof lines / sizeof lines[0]; i++) {
+        int out = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0755);
+        ssize_t n = (ssize_t)strlen(lines[i]);
+        if (out < 0 || write(out, lines[i], n) != n || close(out) || chmod(path, 0755)) return 7;
+        if (execve(path, next, env) != -1 || errno != errors[i]) return 10 + i;
+    }
+    if (unlink(path)) return 2;
     int before = spins;
     pause_ms(50);
     if (spins == before) return 3;
