@@ -60,7 +60,7 @@ CONFIGURE = (
     "--disable-ftp", "--disable-ldap", "--disable-ldaps", "--disable-rtsp", "--disable-dict",
     "--disable-telnet", "--disable-tftp", "--disable-pop3", "--disable-imap", "--disable-smb",
     "--disable-smtp", "--disable-gopher", "--disable-mqtt", "--disable-ipfs",
-    "--disable-ntlm", "--disable-tls-srp", "--disable-manual", "--disable-docs",
+    "--disable-tls-srp", "--disable-manual", "--disable-docs",
     "--disable-libcurl-option",
     "--without-libpsl", "--without-libidn2", "--without-nghttp2", "--without-zlib",
     "--without-brotli", "--without-zstd", "--without-librtmp", "--without-libssh2",
