@@ -10,6 +10,8 @@
 #![no_std]
 #![no_main]
 
+mod fastmem;
+
 use core::cell::UnsafeCell;
 use core::mem::ManuallyDrop;
 use proto_fs::{LayerOp, LayerReply, LayerStart, LayerStep, MAX_READ, MAX_WRITE, Method, VERSION};
