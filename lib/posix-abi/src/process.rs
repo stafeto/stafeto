@@ -1737,6 +1737,13 @@ fn spawn_approved<'s, 'a>(
             Some(search) => {
                 let mut program = [0; proto_loader::PATH_MAX];
                 let program = shadow.find_program(file, search, &mut program)?;
+                // The loader opens a lower name. Resolve PATH aliases such as
+                // /bin/echo through the same view as a direct spawn.
+                let checked = crate::layer::route(crate::names::AT_FDCWD, program)?
+                    .as_ref()
+                    .map(crate::layer::check_exec)
+                    .transpose()?;
+                let program = checked.as_ref().map_or(program, |abs| abs.bytes());
                 spawn_shadowed(program, argv, envp, attributes, sched, &shadow)
             }
         });

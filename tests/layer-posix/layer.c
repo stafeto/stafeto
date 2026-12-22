@@ -1187,7 +1187,7 @@ static int deletions(void) {
     /* The marks are no names. */
     LP_CHECK(listed("/etc", ".wh.layer-lower", 0) && FAILS(stat("/etc/.wh.layer-lower", &st), ENOENT));
     LP_CHECK(FAILS(unlink("/etc/layer-lower"), ENOENT) && FAILS(unlink("/etc/never"), ENOENT));
-    LP_CHECK(FAILS(unlink("/etc"), EISDIR) && FAILS(unlink("/plain"), EISDIR));
+    LP_CHECK(FAILS(unlink("/etc"), EPERM) && FAILS(unlink("/plain"), EPERM));
     /* The name made again is a new file, with the mark out of the way. */
     LP_CHECK(put_file("/etc/layer-lower", "recreated\n", 0644) == 0);
     LP_CHECK(has_bytes("/etc/layer-lower", "recreated\n") && listed("/etc", "layer-lower", 1));
@@ -1335,6 +1335,9 @@ static int symbolic_links(void) {
 static int reserved_names_and_limits(void) {
     struct stat st;
     LP_CHECK(FAILS(link("/etc/layer-world", "/etc/w-hard"), EMLINK));
+    LP_CHECK(symlink("/etc/layer-world", "/tmp/w-source") == 0);
+    LP_CHECK(FAILS(linkat(AT_FDCWD, "/tmp/w-source", AT_FDCWD, "/tmp/w-hard", AT_SYMLINK_FOLLOW), EXDEV));
+    LP_CHECK(FAILS(lstat("/tmp/w-hard", &st), ENOENT) && unlink("/tmp/w-source") == 0);
     LP_CHECK(FAILS(open("/etc/.wh.x", O_CREAT | O_WRONLY, 0644), EINVAL));
     LP_CHECK(FAILS(open("/etc/.wh..wh..opq", O_CREAT | O_WRONLY, 0644), EINVAL));
     LP_CHECK(FAILS(mkdir("/etc/.wh.x", 0755), EINVAL) && FAILS(symlink("x", "/etc/.wh.y"), EINVAL));
