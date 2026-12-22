@@ -2,11 +2,11 @@
 
 ## Supported versions
 
-Only the latest release series receives security fixes. That is the series 0.8 today. There are no installed systems to keep running, so fixes are not backported to older series.
+Only the latest release series receives security fixes. That is the series 0.10, from release 0.10.0. There are no installed systems to keep running, so fixes are not backported to older series.
 
 ## Reporting a vulnerability
 
-Send an email to security@stafeto.org with:
+Report it in one of two ways: send an email to security@stafeto.org, or open a private report on GitHub (the tab Security of the repository, "Report a vulnerability"). Either way, include:
 
 - the version of stafeto (the release, or the commit of `main`),
 - the steps that reproduce the problem,
@@ -20,4 +20,4 @@ Please keep the report private until a fix ships. Do not open a public issue for
 - A fix in the next release.
 - Credit in the release notes, if you want it. Say so in your report.
 
-There is no PGP key for this address. Send the report in plain email.
+There is no PGP key for the address. Send an email report in plain text.
