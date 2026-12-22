@@ -125,8 +125,11 @@ pub const WAKE: Record = Record {
     ..super::pc_probe::PROBE
 };
 
+#[cfg(all(feature = "pi5-wake", not(feature = "pi5-periods")))]
+pub const TABLE: &[Record] = WAKE_TABLE;
+
 #[cfg(feature = "pi5-wake")]
-pub const TABLE: &[Record] = &{
+const WAKE_TABLE: &[Record] = &{
     const N: usize = BASE_TABLE.len();
     let mut out = [BASE_TABLE[0]; N + 1];
     let mut at = 0;
@@ -135,5 +138,68 @@ pub const TABLE: &[Record] = &{
         at += 1;
     }
     out[N] = WAKE;
+    out
+};
+
+/// The experiment of issue #1152 (`cargo xtask pi5 --compare --periods`): the heartbeat of each
+/// service of the table has a period of its own, so that the grid the late wake-ups of the
+/// measuring thread follow names the service. Never in a product image.
+#[cfg(feature = "pi5-periods")]
+pub const PERIODS: &[(&str, u64)] = &[
+    ("uart", 230),
+    ("ramfs", 270),
+    ("posix", 310),
+    ("clock", 350),
+    ("pipe", 390),
+    ("tty", 430),
+    ("entropy", 470),
+    (super::POWER_SERVICE, 510),
+];
+
+#[cfg(feature = "pi5-periods")]
+const fn same_name(a: &str, b: &str) -> bool {
+    let (a, b) = (a.as_bytes(), b.as_bytes());
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+#[cfg(feature = "pi5-periods")]
+const fn with_period(r: Record) -> Record {
+    let mut i = 0;
+    while i < PERIODS.len() {
+        if same_name(PERIODS[i].0, r.name)
+            && let super::Kind::Service(w) = r.kind
+        {
+            return Record {
+                kind: super::Kind::Service(crate::watch::Watch {
+                    period_ns: PERIODS[i].1 * 1_000_000,
+                    ..w
+                }),
+                ..r
+            };
+        }
+        i += 1;
+    }
+    r
+}
+
+#[cfg(feature = "pi5-periods")]
+pub const TABLE: &[Record] = &{
+    const N: usize = WAKE_TABLE.len();
+    let mut out = [WAKE_TABLE[0]; N];
+    let mut at = 0;
+    while at < N {
+        out[at] = with_period(WAKE_TABLE[at]);
+        at += 1;
+    }
     out
 };

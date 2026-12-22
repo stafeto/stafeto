@@ -92,6 +92,25 @@ pub fn wake_programs() -> &'static [ImageProgram] {
 /// equivalent of.
 pub const COMPARE_IMAGE: &str = "boot-pi5-compare.img";
 
+/// The image of the experiment of issue #1152 (`cargo xtask pi5 --compare --periods`): the
+/// comparison image with a heartbeat period of its own for each service.
+pub const PERIODS_IMAGE: &str = "boot-pi5-periods.img";
+
+/// The programs of the experiment's image.
+pub fn periods_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = compare_programs().to_vec();
+        programs[0] = (
+            "init",
+            "init",
+            INIT_STACK_SIZE,
+            &["table-pi5", "pi5-wake", "pi5-periods"],
+        );
+        programs
+    })
+}
+
 /// The programs of the comparison image.
 pub fn compare_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
@@ -141,7 +160,7 @@ pub fn tryboot_txt(watchdog: u32, fixed_clock: bool) -> String {
     )
 }
 
-/// `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--compare] [--fixed-clock] [--out DIR]`.
+/// `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--compare [--periods]] [--fixed-clock] [--out DIR]`.
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut marks = false;
     let mut watchdog = WATCHDOG_MAX;
@@ -149,6 +168,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut limit = None;
     let mut wake = false;
     let mut compare = false;
+    let mut periods = false;
     let mut fixed_clock = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -168,6 +188,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                         .ok_or("--limit takes a count of seconds, 0 for none")?,
                 );
             }
+            "--periods" => periods = true,
             "--wake" => wake = true,
             "--compare" => {
                 wake = true;
@@ -179,12 +200,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--compare] [--fixed-clock] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--compare [--periods]] [--fixed-clock] [--out DIR]"
                 ));
             }
         }
     }
     // The wake-up measurement takes about 19 minutes (seven phases, two copies of the records).
+    if periods && !compare {
+        return Err("pi5: --periods goes with --compare".into());
+    }
     let limit = limit.unwrap_or(if compare {
         COMPARE_LIMIT
     } else if wake {
@@ -204,7 +228,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     } else {
         Variant::Pi5
     })?;
-    let initrd = if compare {
+    let initrd = if periods {
+        build_boot_image(PERIODS_IMAGE, periods_programs(), BOOT_PROFILE)?
+    } else if compare {
         build_boot_image(COMPARE_IMAGE, compare_programs(), BOOT_PROFILE)?
     } else if wake {
         build_boot_image(WAKE_IMAGE, wake_programs(), BOOT_PROFILE)?

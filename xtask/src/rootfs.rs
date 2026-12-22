@@ -917,6 +917,7 @@ pub fn twin(name: &str) -> &str {
     if name == crate::pi5::QEMU_IMAGE
         || name == crate::pi5::WAKE_IMAGE
         || name == crate::pi5::COMPARE_IMAGE
+        || name == crate::pi5::PERIODS_IMAGE
     {
         return crate::pi5::IMAGE;
     }

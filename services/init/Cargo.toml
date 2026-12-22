@@ -116,6 +116,8 @@ table-pi5 = []
 pi5-qemu = ["table-pi5"]
 # The Raspberry Pi 5 image with the wake-up latency program (`cargo xtask pi5 --wake`).
 pi5-wake = ["table-pi5"]
+# The wake-up image with a heartbeat period of its own for each service (issue #1152, never shipped).
+pi5-periods = ["pi5-wake"]
 table-rtbench-vz = []
 table-rtbench-posix = []
 table-rtbench-posix-vz = []
