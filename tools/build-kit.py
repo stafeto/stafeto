@@ -6,6 +6,7 @@
 
 import os
 from pathlib import Path
+import re
 import runpy
 import shutil
 import subprocess
@@ -16,6 +17,27 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 SO = runpy.run_path(str(ROOT / "tools/build-libc-so.py"))
 TARGET = "aarch64-unknown-linux-musl"
+
+
+def stable_member_names(archive, pin):
+    # Cargo hashes path-dependent remap flags into the object filenames.
+    # Change only the GNU ar long-name table, preserving every byte offset.
+    revision = pin.removeprefix("local:")[:16].encode()
+    if not re.fullmatch(rb"[0-9a-f]{16}", revision):
+        raise SystemExit(f"invalid relibc revision: {pin}")
+    with archive.open("r+b") as stream:
+        if stream.read(8) != b"!<arch>\n":
+            raise SystemExit(f"invalid archive: {archive}")
+        while header := stream.read(60):
+            size = int(header[48:58])
+            if header[:16].rstrip() == b"//":
+                start = stream.tell()
+                names = stream.read(size)
+                stream.seek(start)
+                stream.write(re.sub(rb"(?m)^relibc-[0-9a-f]{16}(?=\.)", b"relibc-" + revision, names))
+                return
+            stream.seek(size + size % 2, os.SEEK_CUR)
+    raise SystemExit(f"missing GNU ar name table: {archive}")
 
 
 def assemble(kit, series):
@@ -56,6 +78,7 @@ def assemble(kit, series):
     (kit / "series").write_text(series + "\n")
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     pin = (ROOT / "target/relibc/stamp").read_text().split()[0]
+    stable_member_names(lib / "libc.a", pin)
     (kit / "commit").write_text(commit + "\n")
     (kit / "relibc").write_text(pin + "\n")
     shutil.copyfile(ROOT / "docs/build-kit.md", kit / "README.md")
