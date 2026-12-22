@@ -347,7 +347,7 @@ key = "980d24f153927ab71a43652002d8716b"
 review = "core/src/ptr/mod.rs:1101 kcore/src/sched.rs:454 kcore/src/sched.rs:480 kernel/src/process/mod.rs:816 kernel/src/sched.rs:879 kernel/src/process/mod.rs:806 kernel/src/syscall/info.rs:142 kernel/src/syscall/info.rs:78 | add:0x390;cmp:0x0;cmp:0x1;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:16;init:add:5"
 basis = "MAX_THREADS"
 bound = 128
-why = "PROCESS_TIME sums the ticks of each thread of the process under OBJ (process::cpu_time)."
+why = "PROCESS_TIME sums the ticks of each thread of the process under OBJ (process::cpu_time): at most abi::MAX_THREADS = 128 threads"
 
 [[loop]]
 function = "kernel::syscall::info::object_info"
@@ -363,7 +363,7 @@ key = "888a8c65ed449652634fa061a4248f77"
 review = "core/src/sync/atomic.rs:3890 core/src/sync/atomic.rs:2856 kernel/src/syscall/mod.rs:137 core/src/ops/function.rs:310 core/src/option.rs:1163 core/src/iter/adapters/map.rs:107 core/src/iter/traits/iterator.rs:2706 core/src/iter/traits/iterator.rs:3354 core/src/iter/traits/iterator.rs:3255 kernel/src/syscall/mod.rs:138 core/src/ops/try_trait.rs:415 core/src/array/mod.rs:913 core/src/array/mod.rs:155 core/src/array/mod.rs:114 kernel/src/syscall/mod.rs:134 kernel/src/syscall/info.rs:156 kernel/src/syscall/info.rs:79 | add:0x1;add:0x8;cmp:0x2c;guard:cmn:0x1;guard:cmp:0x1;guard:cmp:0x1;guard:cmp:0x1;guard:cmp:0x16;guard:cmp:0x9;guard:cmp:16;guard:tbnz:0xb"
 basis = "reason"
 bound = 64
-why = "object_info reads records of fixed size: the loops copy at most 12 words of a result or walk the 64 levels; the queues keep their counts, so no loop walks a queue (docs/non-preemptible-paths.md)"
+why = "the copy of the maxima of the calls (`call_maxima`, KERNEL_STATS x2 = 1): abi::KERNEL_CALL_SLOTS = 44 words; 64 with room"
 
 [[loop]]
 function = "kernel::syscall::info::object_info"
@@ -371,7 +371,7 @@ key = "284ede1c560b2d2b99e306cee664eb9c"
 review = "kernel/src/thread.rs:872 kernel/src/log.rs:234 kcore/src/log.rs:379 kernel/src/log.rs:233 kernel/src/syscall/info.rs:340 kernel/src/syscall/info.rs:90 | add:0x1;add:0x1;add:0x28;add:0x50;cmp:0x1;cmp:0xb;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:0x9;guard:cmp:16;guard:subs:0x40;guard:tbnz:0xb;init:sub:0x1"
 basis = "reason"
 bound = 64
-why = "object_info reads records of fixed size: the loops copy at most 12 words of a result or walk the 64 levels; the queues keep their counts, so no loop walks a queue (docs/non-preemptible-paths.md)"
+why = "the 8 words of the text of a record that `Record::words` puts together (LOG_TEXT = 64 bytes), for a record `object_info` LOG writes: 8 passes, 64 with room"
 
 [[loop]]
 function = "kernel::syscall::info::object_info"
@@ -379,7 +379,7 @@ key = "83ea7e30668ced4cf998de983d2b9ada"
 review = "kcore/src/log.rs:142 kcore/src/log.rs:350 kernel/src/log.rs:227 kernel/src/syscall/info.rs:338 kernel/src/syscall/info.rs:90 | add:0x1;add:0x1;add:0x50;add:2;cmp:0x1;cmp:0xc;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:0x9;guard:cmp:16;guard:subs:0x40;guard:tbnz:0xb;sub:0x1;tbnz:0x0"
 basis = "reason"
 bound = 64
-why = "object_info reads records of fixed size: the loops copy at most 12 words of a result or walk the 64 levels; the queues keep their counts, so no loop walks a queue (docs/non-preemptible-paths.md)"
+why = "the records `Ring::take` looks at, shown ones included, from the oldest left to the head: at most LOG_RECORDS = 64 of the build the analysis reads (the feature `trace` has 256 and is not analysed)"
 
 [[loop]]
 function = "kernel::syscall::info::object_info"
@@ -387,7 +387,7 @@ key = "c54b61d65f975ba14d64e97626386229"
 review = "kcore/src/log.rs:142 kcore/src/log.rs:359 core/src/iter/adapters/filter.rs:138 core/src/iter/adapters/map.rs:88 core/src/iter/traits/iterator.rs:2671 core/src/iter/adapters/map.rs:128 core/src/iter/traits/accum.rs:52 core/src/iter/traits/iterator.rs:3674 core/src/iter/adapters/filter.rs:142 kcore/src/log.rs:359 kernel/src/log.rs:227 kernel/src/syscall/info.rs:338 kernel/src/syscall/info.rs:90 | add:0x1;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:0x2;guard:cmp:0x9;guard:cmp:16;guard:subs:0x40;guard:tbnz:0x0;guard:tbnz:0xb"
 basis = "reason"
 bound = 64
-why = "object_info reads records of fixed size: the loops copy at most 12 words of a result or walk the 64 levels; the queues keep their counts, so no loop walks a queue (docs/non-preemptible-paths.md)"
+why = "the records `Ring::take` counts as left (`filter` over the records from the cursor to the head): at most LOG_RECORDS = 64 of the build the analysis reads (the feature `trace` has 256 and is not analysed)"
 
 [[loop]]
 function = "kernel::syscall::info::object_info"
@@ -395,7 +395,7 @@ key = "35e27d1ea3c5e8e2cc74ae03691287ed"
 review = "core/src/iter/range.rs:900 core/src/iter/range.rs:985 core/src/iter/traits/iterator.rs:2493 core/src/iter/adapters/filter.rs:157 core/src/iter/traits/iterator.rs:334 core/src/iter/traits/iterator.rs:343 core/src/iter/traits/iterator.rs:389 kernel/src/log.rs:250 kernel/src/syscall/info.rs:332 core/src/option.rs:1542 kernel/src/syscall/info.rs:332 kernel/src/syscall/info.rs:90 | add:0x1;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:0x9;guard:cmp:16;guard:subs:0x1;guard:tbnz:0xb;guard:tbz:0x37;init:add:0x1"
 basis = "reason"
 bound = 64
-why = "object_info reads records of fixed size: the loops copy at most 12 words of a result or walk the 64 levels; the queues keep their counts, so no loop walks a queue (docs/non-preemptible-paths.md)"
+why = "the walk over the CPUs for the kth other than this one (`peek_other`, `nth`): at most MAX_CPUS = 8; 64 with room"
 
 [[loop]]
 function = "kernel::syscall::info::object_info"
@@ -403,7 +403,7 @@ key = "a840eceee777ea96949453928983c649"
 review = "core/src/cmp.rs:1916 core/src/iter/range.rs:900 core/src/iter/range.rs:985 core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 core/src/iter/traits/iterator.rs:390 kernel/src/log.rs:250 kernel/src/syscall/info.rs:332 core/src/option.rs:1542 kernel/src/syscall/info.rs:332 kernel/src/syscall/info.rs:90 | add:0x1;cmn:0x1;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:0x9;guard:cmp:16;guard:subs:0x1;guard:tbnz:0xb;guard:tbz:0x37;init:sub:0x1"
 basis = "reason"
 bound = 64
-why = "object_info reads records of fixed size: the loops copy at most 12 words of a result or walk the 64 levels; the queues keep their counts, so no loop walks a queue (docs/non-preemptible-paths.md)"
+why = "the walk over the CPUs for the kth other than this one (`peek_other`, `nth`): at most MAX_CPUS = 8; 64 with room"
 
 [[loop]]
 function = "kernel::syscall::info::object_info"
@@ -411,7 +411,7 @@ key = "245cfd800a2a8d28565c4fda8ab913ab"
 review = "core/src/sync/atomic.rs:3891 core/src/sync/atomic.rs:2856 kcore/src/log.rs:320 kcore/src/log.rs:220 kernel/src/log.rs:255 kernel/src/syscall/info.rs:332 core/src/option.rs:1542 kernel/src/syscall/info.rs:332 kernel/src/syscall/info.rs:90 | guard:cmn:0x1;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:0x7;guard:cmp:0x9;guard:cmp:16;guard:subs:0x1;guard:tbnz:0xb;guard:tbz:0x37;tbnz:0x0"
 basis = "reason"
 bound = 64
-why = "object_info reads records of fixed size: the loops copy at most 12 words of a result or walk the 64 levels; the queues keep their counts, so no loop walks a queue (docs/non-preemptible-paths.md)"
+why = "the retry of a look at the sequence number of the log ring of another CPU (`Log::stable` with no budget) while its owner writes a record: the push is a few instructions with interrupts off, so a pass or two; 64 with room, the other CPU's time"
 
 [[loop]]
 function = "kernel::syscall::info::object_info"
@@ -419,7 +419,7 @@ key = "3e0405aa84ea31fed5ef2f3e6f5cc46e"
 review = "kcore/src/log.rs:0 kernel/src/log.rs:255 kernel/src/syscall/info.rs:332 core/src/option.rs:1542 kernel/src/syscall/info.rs:332 kernel/src/syscall/info.rs:90 | add:0x1;add:0x1;add:0x1;add:0x50;add:2;cmp:0x1;cmp:0x20;cmp:0xc;cmp:12;guard:cmn:0x1;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:0x7;guard:cmp:0x9;guard:cmp:16;guard:subs:0x1;guard:subs:0x40;guard:tbnz:0x0;guard:tbnz:0xb;guard:tbz:0x37;init:mov:0x1d18;subs:0x40;tbnz:0x0"
 basis = "reason"
 bound = 64
-why = "object_info reads records of fixed size: the loops copy at most 12 words of a result or walk the 64 levels; the queues keep their counts, so no loop walks a queue (docs/non-preemptible-paths.md)"
+why = "the records `Ring::peek_shared` looks at, those written over meanwhile included: from the oldest left to the head, at most LOG_RECORDS = 64 of the build the analysis reads (the feature `trace` has 256 and is not analysed); the count of those it gives is at most LOG_BATCH = 12"
 
 [[loop]]
 function = "kernel::syscall::info::object_info"
@@ -427,7 +427,7 @@ key = "39445a0bb2c8b414ebe90dc5e0d4ed4b"
 review = "core/src/sync/atomic.rs:3891 core/src/sync/atomic.rs:2856 kcore/src/log.rs:320 kcore/src/log.rs:230 kernel/src/log.rs:255 kernel/src/syscall/info.rs:332 core/src/option.rs:1542 kernel/src/syscall/info.rs:332 kernel/src/syscall/info.rs:90 | guard:cmn:0x1;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:0x7;guard:cmp:0x9;guard:cmp:16;guard:subs:0x1;guard:subs:0x40;guard:tbnz:0x0;guard:tbnz:0xb;guard:tbz:0x37;tbnz:0x0"
 basis = "reason"
 bound = 64
-why = "object_info reads records of fixed size: the loops copy at most 12 words of a result or walk the 64 levels; the queues keep their counts, so no loop walks a queue (docs/non-preemptible-paths.md)"
+why = "the retry of a look at the sequence number of the log ring of another CPU (`Log::stable` with no budget) while its owner writes a record: the push is a few instructions with interrupts off, so a pass or two; 64 with room, the other CPU's time"
 
 [[loop]]
 function = "kernel::syscall::info::object_info"
@@ -435,7 +435,7 @@ key = "3e779c18447f671975fdde9d0eb2e63b"
 review = "kcore/src/log.rs:142 kcore/src/log.rs:359 core/src/iter/adapters/filter.rs:138 core/src/iter/adapters/map.rs:88 core/src/iter/traits/iterator.rs:2671 core/src/iter/adapters/map.rs:128 core/src/iter/traits/accum.rs:52 core/src/iter/traits/iterator.rs:3674 core/src/iter/adapters/filter.rs:142 kcore/src/log.rs:359 kernel/src/log.rs:227 kernel/src/syscall/info.rs:338 kernel/src/syscall/info.rs:90 | add:0x1;add:0x2;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:0x2;guard:cmp:0x3f;guard:cmp:0x9;guard:cmp:16;guard:subs:0x40;guard:tbnz:0x0;guard:tbnz:0xb;subs:0x2"
 basis = "reason"
 bound = 64
-why = "object_info reads records of fixed size: the loops copy at most 12 words of a result or walk the 64 levels; the queues keep their counts, so no loop walks a queue (docs/non-preemptible-paths.md)"
+why = "the records `Ring::take` counts as left (`filter` over the records from the cursor to the head): at most LOG_RECORDS = 64 of the build the analysis reads (the feature `trace` has 256 and is not analysed)"
 
 [[loop]]
 function = "<kcore::frames::FrameAllocator<kernel::mm::phys::LinearMem>>::alloc"
@@ -515,7 +515,7 @@ key = "e1dc5a6deabd7be691eb18b9626ddc08"
 review = "kernel/src/mm/aspace.rs:608 kernel/src/mm/aspace.rs:525 | call:<kcore::frames::FrameAllocator<kernel::mm::phys::LinearMem>>::free;call:<kernel::mm::aspace::SpaceRelease>::collect;cmp:0x1;cmp:0x1;cmp:0xfff;guard:cmp:0x1;guard:tbz:0x0;sub:0x1;sub:12"
 basis = "reason"
 bound = 4
-why = "for a space that was never given to a process or has no mappings: its root table and the few tables of the first mapping, one table a step"
+why = "for a space that was never given to a process or has no mappings (the stage Space of the teardown has given the rest back): its root table and the few tables of the first mapping, one table a step; a bound of the callers, which the loop does not show"
 
 [[loop]]
 function = "kernel::process::stop"
@@ -675,7 +675,7 @@ key = "7e0580beae342fbe0311b98fb659b48a"
 review = "core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/common.rs:14 core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/mod.rs:144 core/src/hint.rs:293 kernel/src/thread.rs:637 | add:0x487;guard:cmn:0x1;guard:cmp:0x1;init:add:0x487"
 basis = "reason"
 bound = 1
-why = "a wait for another CPU's copy of a message to end (numbers.copying), outside OBJ: the other CPU's time"
+why = "a wait, under OBJ, while another CPU ends a copy of at most 960 bytes of a message (numbers.copying): the other CPU's time, one take of OBJ"
 
 [[loop]]
 function = "kernel::channel::message::lift_servers"
@@ -737,9 +737,9 @@ why = "restores the 31 general registers or the 32 vector registers of a context
 function = "kernel::syscall::time::timer_set"
 key = "25118dced61946d30e2d7552b4a6ec62"
 review = "lib/abi/src/time.rs:58 lib/abi/src/time.rs:88 lib/abi/src/time.rs:98 kcore/src/time.rs:40 kernel/src/syscall/time.rs:64 | add:0x1;cmn:0x1;cmp:0x0;guard:cmn:0x1;guard:cmp:0x0;guard:cmp:0x2;guard:cmp:0x4;guard:cmp:16;guard:tbnz:0x0;guard:tst:0x40;init:mov:-0x2;tst:0x40"
-basis = "LEVELS + 1"
+basis = "reason"
 bound = 64
-why = "walks the levels 0-63 of the timers"
+why = "the loop of `Clock::ns_to_ticks` (lib/abi/src/time.rs), which steps the estimate up to the first tick that is not before the deadline: at most three steps for counters up to 1 GHz; 64 with room"
 
 [[loop]]
 function = "karch::gic::mask"
@@ -884,7 +884,7 @@ key = "41f5e36d32b8131bb5d08b696b4d996d"
 review = "kernel/src/mm/phys.rs:316 kernel/src/mm/phys.rs:244 kernel/src/mm/phys.rs:227 kernel/src/mm/kmap.rs:31 kernel/src/mm/aspace.rs:163 | guard:cmn:0x1;guard:cmn:12;guard:cmp:0x1;guard:cmp:0x5;guard:cmp:0x8;guard:tbnz:0x0;guard:tbnz:0x4;guard:tst:0x8;init:mov:-0x1000000000000;init:movk:0xffff, lsl #48"
 basis = "PAGE_SIZE / 16"
 bound = 256
-why = "the tail of a zeroing by blocks: at most 4096 bytes in steps of 16"
+why = "the loop of one `dc zva` a pass for a block above 512 bytes (phys.rs:316): at most 4096 / 1024 = 4 passes; 256 with room"
 
 [[indirect]]
 function = "kernel::syscall::mem::change"
@@ -1303,17 +1303,17 @@ why = "the units of one portion of the stage Buffers: BUFFERS_PORTION = 8 (a thr
 function = "kernel::cleanup::portion"
 key = "a0e146cd0be367b394a61680fc2bbeff"
 review = "core/src/mem/mod.rs:967 core/src/option.rs:1901 core/src/ops/function.rs:166 core/src/iter/adapters/filter_map.rs:49 core/src/iter/traits/iterator.rs:2494 core/src/iter/adapters/filter_map.rs:138 core/src/iter/adapters/take.rs:288 core/src/iter/adapters/take.rs:113 kcore/src/maps.rs:364 kernel/src/process/maps.rs:759 kernel/src/process/teardown.rs:412 kernel/src/cleanup.rs:389 | add:0x20;call:kernel::cleanup::push;cmp:0x2;guard:cmn:0x2;guard:cmp:0x5;guard:tbz:0x7;init:mov:0xf;sub:0x1;sub:0x1;subs:0x1;subs:0x20"
-basis = "MAX_CPUS"
-bound = 8
-why = "looks again at the queue of the CPU that owns the item, which another CPU may have changed meanwhile: at most one change for each of the 8 CPUs (cleanup::lift, process::begin)"
+basis = "MAX_MAPPINGS"
+bound = 128
+why = "the walk of the table of mappings that `Maps::drain` makes to take up to its portion of entries out (kcore::maps, `filter_map` over the entries, stopped by `take` only after the entries it took): at most abi::MAX_MAPPINGS = 128 entries"
 
 [[loop]]
 function = "kernel::cleanup::portion"
 key = "c317c9cea4debac1e5bd95c78c3c18df"
 review = "core/src/option.rs:765 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/process/teardown.rs:611 kernel/src/process/teardown.rs:407 kernel/src/cleanup.rs:389 | add:0x18;call:kernel::object::release;cmn:0x1;guard:cmn:0x2;guard:cmp:0x5;guard:tbz:0x7;init:mov:0xc0;sub:0x18"
-basis = "MAX_MAPPINGS"
-bound = 128
-why = "the entries of the table of mappings that the stage Mappings looks at in a portion: abi::MAX_MAPPINGS = 128"
+basis = "HANDLES_PORTION"
+bound = 8
+why = "the handles of one portion of the stage Handles, each let go at the level of the caller (`release_handles`): HANDLES_PORTION = 8"
 
 [[loop]]
 function = "kernel::cleanup::portion"
@@ -1343,9 +1343,9 @@ why = "the threads of one portion of the continuation of a suspended process: UN
 function = "kernel::cleanup::portion"
 key = "b4f02b508c7d48097429022c6f41f947"
 review = "core/src/slice/iter/macros.rs:180 core/src/slice/iter/macros.rs:314 kcore/src/maps.rs:112 kcore/src/maps.rs:365 kernel/src/process/maps.rs:759 kernel/src/process/teardown.rs:412 kernel/src/cleanup.rs:389 | add:0x20;cmp:0x1;cmp:0x2;cmp:12;guard:cmn:0x2;guard:cmp:0x2;guard:cmp:0x5;guard:tbz:0x7"
-basis = "PAGE_SIZE / 32"
+basis = "MAX_MAPPINGS"
 bound = 128
-why = "the slots of one page of a pool that the stage Shell looks at before the page goes back: a page of 4096 bytes holds at most 128 slots of 32 bytes (kcore::slab)"
+why = "the walk of the table of mappings that the stage Mappings makes to see whether it is empty (`Maps::is_empty`, `release_all`): abi::MAX_MAPPINGS = 128 entries"
 
 [[indirect]]
 function = "kernel::qsbr::reclaim"
@@ -1573,9 +1573,9 @@ why = "the frames a lazy page takes: the page and the root and a leaf of its lis
 function = "kernel::memory::place"
 key = "1a4556362690a72ecef203cd4654d9a0"
 review = "core/src/iter/adapters/step_by.rs:446 core/src/iter/adapters/step_by.rs:59 kernel/src/mm/phys.rs:248 kernel/src/mm/phys.rs:227 kernel/src/memory.rs:834 | guard:cmn:0x1;guard:cmn:0x1;guard:cmn:12;guard:cmn:12;guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x4;guard:tbnz:0x0;guard:tbnz:0x4;guard:tbz:0x0;post:stp:#0x10;subs:0x2"
-basis = "PAGE_SIZE / 64"
-bound = 64
-why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 bytes"
+basis = "PAGE_SIZE / 16"
+bound = 256
+why = "the word stores of `phys::zero_range` when the range is not whole blocks of `dc zva`: 16 bytes a pass (`stp`) over at most one page of 4096 bytes"
 
 [[loop]]
 function = "kernel::memory::place"
@@ -1583,7 +1583,7 @@ key = "d8b7c69d530a6564a15955a314cc6ae9"
 review = "kernel/src/mm/phys.rs:290 kernel/src/mm/phys.rs:244 kernel/src/mm/phys.rs:227 kernel/src/memory.rs:834 | guard:cmn:0x1;guard:cmn:0x1;guard:cmn:12;guard:cmn:12;guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x4;guard:cmp:0x5;guard:cmp:0x8;guard:tbnz:0x0;guard:tbnz:0x4;guard:tbz:0x0;guard:tst:0x8"
 basis = "PAGE_SIZE / 16"
 bound = 256
-why = "zeroes a frame 16 bytes at a time (stp of two zero registers): 4096 / 16"
+why = "the loop of eight `dc zva` a pass (phys.rs:290): 4096 / (8 * 64) = 8 passes for the 64-byte block of the targets, 4096 / (8 * 4) = 128 for the least block the architecture allows; 256 with room"
 
 [[loop]]
 function = "kernel::memory::place"
@@ -1661,9 +1661,9 @@ why = "the pages and the levels of `PageTable::map_user` (paging.rs:252 index): 
 function = "kernel::process::maps::step_change"
 key = "1766597d6bcb4d3b7c2433080c87abe4"
 review = "core/src/iter/adapters/step_by.rs:446 core/src/iter/adapters/step_by.rs:59 kernel/src/mm/phys.rs:248 kernel/src/mm/phys.rs:227 kernel/src/mm/kmap.rs:31 kernel/src/mm/aspace.rs:244 kcore/src/paging.rs:402 kcore/src/paging.rs:383 kcore/src/paging.rs:350 kernel/src/mm/aspace.rs:377 kernel/src/mm/aspace.rs:264 kernel/src/mm/aspace.rs:373 kernel/src/process/maps.rs:458 | guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x5;guard:cmp:0x7f;guard:subs:0x1;guard:subs:0x5;guard:subs:12;guard:tbnz:0x0;guard:tbnz:0x4;guard:tbz:0x0;guard:tbz:0x0;guard:tbz:0x0;guard:tbz:0x10;guard:tst:0x3;guard:tst:0xff;guard:tst:0xff;guard:tst:0xfff;post:stp:#0x10;subs:0x2"
-basis = "PAGE_SIZE / 64"
-bound = 64
-why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 bytes (phys::zero)"
+basis = "PAGE_SIZE / 16"
+bound = 256
+why = "the word stores of `phys::zero_range` when the range is not whole blocks of `dc zva`: 16 bytes a pass (`stp`) over at most one page of 4096 bytes"
 
 [[loop]]
 function = "kernel::process::maps::step_change"
@@ -1671,7 +1671,7 @@ key = "ab89606da3bcdc7f656a4d5a76f1fd32"
 review = "kernel/src/mm/phys.rs:290 kernel/src/mm/phys.rs:244 kernel/src/mm/phys.rs:227 kernel/src/mm/kmap.rs:31 kernel/src/mm/aspace.rs:244 kcore/src/paging.rs:402 kcore/src/paging.rs:383 kcore/src/paging.rs:350 kernel/src/mm/aspace.rs:377 kernel/src/mm/aspace.rs:264 kernel/src/mm/aspace.rs:373 kernel/src/process/maps.rs:458 | guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x5;guard:cmp:0x5;guard:cmp:0x7f;guard:cmp:0x8;guard:subs:0x1;guard:subs:0x5;guard:subs:12;guard:tbnz:0x0;guard:tbnz:0x4;guard:tbz:0x0;guard:tbz:0x0;guard:tbz:0x0;guard:tbz:0x10;guard:tst:0x3;guard:tst:0x8;guard:tst:0xff;guard:tst:0xff;guard:tst:0xfff;init:movk:0xffff, lsl #48"
 basis = "PAGE_SIZE / 16"
 bound = 256
-why = "zeroes a 4096-byte table 16 bytes at a time (stp of two zero registers, phys.rs:290)"
+why = "the loop of eight `dc zva` a pass (phys.rs:290): 4096 / (8 * 64) = 8 passes for the 64-byte block of the targets, 4096 / (8 * 4) = 128 for the least block the architecture allows; 256 with room"
 
 [[loop]]
 function = "kernel::process::maps::step_change"

@@ -188,7 +188,7 @@ when the pages become executable, with how far they came kept in the
 calling thread and the mapping marked busy meanwhile, so that other calls
 on it fail with `BAD_STATE`; each chunk first checks that the process
 lives. A process has at most 128 mappings in one paid page of its page log.
-A check of a range walks them and the message buffers of at most 128 threads; `mem_map` of a target of more than 16 threads walks the buffers in a section after the one that makes its entry, which the entry's range makes safe (no other call takes the range or puts a buffer in it meanwhile). What another call sees between the two sections: a `thread_create` with its buffer in the range is `INVALID_ARGS`, a call on the busy entry is `BAD_STATE`, even when the `mem_map` ends with `INVALID_ARGS` afterwards. `mem_map` charges the process whose space it is
+A check of a range walks them and the message buffers of at most 128 threads; `mem_map` of a target of more than 16 threads walks the buffers in a section after the one that makes its entry, which the entry's range makes safe (no other call takes the range or puts a buffer in it meanwhile). What another call sees between the two sections: a `thread_create` with its buffer in the range is `INVALID_ARGS`, and so is a second `mem_map` that overlaps the range (the entry is in the table), even when the first `mem_map` ends with `INVALID_ARGS` afterwards; a `mem_unmap` or `mem_protect` of the busy entry is `BAD_STATE`. `mem_map` charges the process whose space it is
 for the most tables its range may take up front, and gives back what its
 chunks did not take at its end, so its chunks never fail; tables stay
 until the space goes. A chunk that makes pages executable first makes the
