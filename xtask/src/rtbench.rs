@@ -215,9 +215,34 @@ fn priority() -> Result<(), String> {
     Ok(())
 }
 
+/// `cargo xtask rtbench lazy`: the cost of the first touch of a lazy page on QEMU HVF (one CPU),
+/// from the line `RTBENCH lazy_touch` of the benchmark.
+fn lazy() -> Result<(), String> {
+    hvf_host()?;
+    let image = build_boot_image("rtbench.img", &RTBENCH_PROGRAMS, BOOT_PROFILE)?;
+    let normal = build(Variant::Normal)?;
+    let mut cmd = qemu::command(&qemu::HVF_V3, &normal.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    println!("rtbench: QEMU HVF");
+    let outcome = qemu::run_until(cmd, TIMEOUT, Some("RTBENCH DONE"))?;
+    if outcome.timed_out || !outcome.stopped_on_marker {
+        return Err(format!("HVF did not finish: {:?}", outcome.lines.last()));
+    }
+    let line = outcome
+        .lines
+        .iter()
+        .find(|line| line.starts_with("RTBENCH lazy_touch "))
+        .ok_or("no RTBENCH lazy_touch line")?;
+    println!("  {line}");
+    Ok(())
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
     if args == ["priority"] {
         return priority();
+    }
+    if args == ["lazy"] {
+        return lazy();
     }
     let repeats = match args {
         [] => 3,
@@ -226,7 +251,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             .ok()
             .filter(|&count| (1..=20).contains(&count))
             .ok_or("rtbench --repeats expects 1..=20")?,
-        _ => return Err("usage: cargo xtask rtbench [--repeats N | priority]".into()),
+        _ => return Err("usage: cargo xtask rtbench [--repeats N | priority | lazy]".into()),
     };
     let image = build_boot_image("rtbench.img", &RTBENCH_PROGRAMS, BOOT_PROFILE)?;
     // The plain kernel for the image `RTBENCH_PROGRAMS` on QEMU TCG and HVF alike: a timing run

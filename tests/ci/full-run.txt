@@ -69,6 +69,7 @@ lane 0: posix-tty-control-steps
 lane 0: posix-tty-steps
 lane 0: relibc-hello
 lane 0: relibc-threads
+lane 0: relibc-threads breaks
 lane 0: cxx-probe
 lane 0: gles-probe
 lane 0: gles-probe steps
@@ -209,6 +210,7 @@ lane 0: shipping init
 lane 0: init tests 512M icount
 lane 0: init tests 2G icount
 lane 0: service tests 512M
+lane 0: svc-break-start-watch
 lane 0: service tests GICv3
 lane 0: bad tables
 lane 0: init end off
@@ -369,6 +371,8 @@ lane 0: vpn-data break kill
 lane 0: net-vpn-data break
 lane 0: net-wgd ready
 lane 0: net-wgd break-join
+lane 0: wgd-idle
+lane 0: wgd-idle break
 lane 0: net-try
 lane 0: net-try restart
 lane 0: users
@@ -376,6 +380,7 @@ lane 0: net-tls
 lane 0: posix-net
 lane 0: posix-net steps
 lane 0: posix-net wait-churn smp 2
+lane 0: posix-net boundaries
 lane 0: posix-net instances smp 2
 lane 0: fstack-probe
 lane 0: fast-probe

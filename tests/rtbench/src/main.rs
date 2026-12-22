@@ -238,6 +238,90 @@ fn allocation() {
     println!("RTBENCH allocation ops={} ns={}", ops, now_ns() - start);
 }
 
+/// Where the lazy object of `lazy_touch` is shown (free in the address space of init).
+const LAZY_WINDOW: usize = 0x40_0000_0000;
+const LAZY_PAGES: usize = 1024;
+
+fn ticks_ns(ticks: u64) -> u64 {
+    time::ticks_to_ns(ticks)
+}
+
+/// The cost of the first touch of a lazy page (`MEM_LAZY`): a store to each of 1024 pages with no
+/// frame (the fault takes the frame and the quota pays), against a store to each of 1024 pages
+/// whose frames `mem_commit` took before (no fault), timed in batches of 16 stores because one
+/// counter tick is 41 ns, and against one `mem_commit` call for one page. Each sample is one
+/// counter read before and after.
+fn lazy_touch(process: &Handle<Process>) {
+    let bytes = (LAZY_PAGES * PAGE) as u64;
+    let setup = || -> Result<_, abi::Error> {
+        let cold = sys::mem_create_lazy(bytes)?;
+        sys::mem_map(
+            process,
+            &cold,
+            0,
+            bytes,
+            LAZY_WINDOW,
+            abi::Access::ReadWrite,
+        )?;
+        let warm = sys::mem_create_lazy(bytes)?;
+        sys::mem_map(
+            process,
+            &warm,
+            0,
+            bytes,
+            LAZY_WINDOW + LAZY_PAGES * PAGE,
+            abi::Access::ReadWrite,
+        )?;
+        Ok((cold, warm))
+    };
+    let Ok((cold, warm)) = setup() else {
+        println!("RTBENCH lazy_touch unavailable");
+        return;
+    };
+    let mut touch = [0u64; LAZY_PAGES];
+    for (page, slot) in touch.iter_mut().enumerate() {
+        let address = (LAZY_WINDOW + page * PAGE) as *mut u8;
+        let begin = time::now();
+        unsafe { address.write_volatile(1) };
+        *slot = time::now().saturating_sub(begin);
+    }
+    touch.sort_unstable();
+    let mut commit = [0u64; LAZY_PAGES];
+    for (page, slot) in commit.iter_mut().enumerate() {
+        let begin = time::now();
+        sys::mem_commit(&warm, (page * PAGE) as u64, PAGE as u64).expect("commit one page");
+        *slot = time::now().saturating_sub(begin);
+    }
+    commit.sort_unstable();
+    const BATCH: usize = 16;
+    let mut batches = [0u64; LAZY_PAGES / BATCH];
+    for (index, slot) in batches.iter_mut().enumerate() {
+        let begin = time::now();
+        for page in index * BATCH..(index + 1) * BATCH {
+            let address = (LAZY_WINDOW + (LAZY_PAGES + page) * PAGE) as *mut u8;
+            unsafe { address.write_volatile(1) };
+        }
+        *slot = time::now().saturating_sub(begin);
+    }
+    batches.sort_unstable();
+    println!(
+        "RTBENCH lazy_touch n={} p50ns={} p99ns={} maxns={} commit_p50ns={} commit_maxns={} \
+         warm_batch{}_p50ns={} warm_batch{}_maxns={}",
+        LAZY_PAGES,
+        ticks_ns(touch[LAZY_PAGES / 2]),
+        ticks_ns(touch[LAZY_PAGES * 99 / 100]),
+        ticks_ns(touch[LAZY_PAGES - 1]),
+        ticks_ns(commit[LAZY_PAGES / 2]),
+        ticks_ns(commit[LAZY_PAGES - 1]),
+        BATCH,
+        ticks_ns(batches[batches.len() / 2]),
+        BATCH,
+        ticks_ns(batches[batches.len() - 1]),
+    );
+    drop(cold);
+    drop(warm);
+}
+
 fn synchronization() {
     let channel = sys::channel_create(MAIN_PRIORITY).expect("synchronization channel");
     let start = now_ns();
@@ -427,6 +511,7 @@ fn main(_: u64) -> u64 {
     messages(&process, &me);
     synchronization();
     allocation();
+    lazy_touch(&process);
     timer_wakeup(&process, &me, false);
     timer_wakeup(&process, &me, true);
     priority(&process, &me);

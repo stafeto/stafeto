@@ -4,21 +4,28 @@ description: The build of the job `build`, from the artifact of this run (a reru
 runs:
   using: composite
   steps:
-    - name: Download the build
-      id: download
-      continue-on-error: true
-      uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
-      with:
-        name: ci-build-tree
-        path: ${{ runner.temp }}/ci-build-tree
-
+    # The artifact action has no limit of its own: one download hung for 58 minutes until the limit
+    # of the job, and others ended with a cut archive. Each try here has a limit, and the archive
+    # is read to its end before it is unpacked.
+    #
     # No build is made in a test job: a job of this size cannot do it within its
     # limit, and a half-restored cache would make it rebuild everything.
-    - name: Stop when the artifact is gone
-      if: steps.download.outcome != 'success'
+    - name: Download the build
       shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
       run: |
-        echo "::error title=ci: the build artifact expired::the build artifact of this run expired: use Re-run all jobs"
+        dir="$RUNNER_TEMP/ci-build-tree"
+        for try in 1 2 3; do
+          rm -rf "$dir"
+          if timeout -k 10 300 gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n ci-build-tree -D "$dir" \
+            && zstd -tq "$dir/build.tar.zst"; then
+            exit 0
+          fi
+          echo "::warning title=ci: the build artifact::try $try of 3 to download the build failed"
+          sleep $((try * 10))
+        done
+        echo "::error title=ci: no build artifact::the build of this run did not download: use Re-run failed jobs, or Re-run all jobs when the artifact expired"
         exit 1
 
     - name: Unpack the build

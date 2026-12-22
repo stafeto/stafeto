@@ -2839,6 +2839,8 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
                 "kit-echo",
                 "kit-std",
                 "kit-fmt",
+                "kit-tls",
+                "kit-align",
             ] {
                 let data = std::fs::read(crate::target_dir().join("kit-probe").join(tag)).unwrap();
                 files.push(of(
@@ -3100,7 +3102,8 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-wgd-open.img"
         | "boot-wgd-fresh-key.img"
         | "boot-wgd-late-join.img"
-        | "boot-wgd-flood.img" => vec![of(
+        | "boot-wgd-flood.img"
+        | "boot-wgd-idle.img" => vec![of(
             "/etc/netd.conf",
             0o644,
             ROOT,

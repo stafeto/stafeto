@@ -296,6 +296,95 @@ pub fn wgd_flood(args: &[String]) -> Result<(), String> {
     )
 }
 
+/// `cargo xtask wgd-idle [break]`: the production loop of `wgd` (the feature `idle-probe` only
+/// adds the counts of the thread) idles for 120 s of guest time under -icount on one CPU with no
+/// traffic. The lines `wgd-idle:` give, for each 10 s, the longest stretch of each piece of the
+/// loop and the overruns the kernel counts for the data budget. The verdict is the budget `data`
+/// with no overrun. Under -icount an instruction takes 16 ns, so the 300 us of the budget are
+/// 18 750 instructions here and about 900 000 on a core of three instructions in a nanosecond: a
+/// pass of the idle loop that fits here fits there by a factor of 48. `break` adds a scan of 400 us
+/// of guest time to the pass that runs every 100 ms (the feature `break-idle-scan`): the budget
+/// must run out.
+pub fn wgd_idle(args: &[String]) -> Result<(), String> {
+    const IDLE: [ImageProgram; 6] = idle_programs(&["idle-probe"]);
+    const BROKEN: [ImageProgram; 6] = idle_programs(&["idle-probe", "break-idle-scan"]);
+    const fn idle_programs(wgd: &'static [&'static str]) -> [ImageProgram; 6] {
+        [
+            (
+                "init",
+                "init",
+                INIT_STACK_SIZE,
+                &["vpn-public", "vpn-one-cpu"],
+            ),
+            RAM,
+            RNG,
+            ENTROPY,
+            ("netd", "netd", NETD_STACK_SIZE, &[]),
+            ("wgd", "wgd", 512 * 1024, wgd),
+        ]
+    }
+    let broken = match args {
+        [] => false,
+        [a] if a == "break" => true,
+        _ => return Err("usage: cargo xtask wgd-idle [break]".into()),
+    };
+    let programs: &'static [ImageProgram] = if broken { &BROKEN } else { &IDLE };
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image("boot-wgd-idle.img", programs, BOOT_PROFILE)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    // The wire leads to a port nobody reads: the service has its static address and no traffic.
+    let (peer, own) = (free_tcp_port()?, free_tcp_port()?);
+    cmd.args([
+        "-netdev",
+        &format!("socket,id=n0,udp=127.0.0.1:{peer},localaddr=127.0.0.1:{own}"),
+        "-device",
+        "virtio-net-device,netdev=n0,bus=virtio-mmio-bus.7,mac=52:54:00:12:34:56",
+    ]);
+    cmd.args(qemu::ICOUNT);
+    cmd.args(["-smp", "1"]);
+    let output = run_until(
+        cmd,
+        crate::BOOT_TIMEOUT * 40,
+        Some("wgd-idle: end"),
+        &kernel.elf,
+    )?;
+    let (mut overruns, mut wakes) = (0, 0);
+    for line in output.lines.iter().filter(|l| l.contains("wgd-idle: at=")) {
+        println!("{line}");
+        let field = |name: &str| {
+            line.split_whitespace()
+                .find_map(|f| f.strip_prefix(name))
+                .and_then(|v| v.parse::<u64>().ok())
+                .ok_or_else(|| format!("{line}: no {name}"))
+        };
+        overruns = field("overruns=")?;
+        wakes = field("wakes=")?;
+    }
+    if !output.lines.iter().any(|l| l.contains("wgd-idle: end")) {
+        return Err("wgd-idle: the run ended before 120 s of guest time".into());
+    }
+    if wakes < 100_000 {
+        return Err(format!(
+            "wgd-idle: {wakes} passes of the loop in 120 s, 100000 expected"
+        ));
+    }
+    match (broken, overruns) {
+        (false, 0) => {
+            println!("wgd-idle: no overrun of the data budget in {wakes} passes of 120 s");
+            Ok(())
+        }
+        (false, n) => Err(format!(
+            "wgd-idle: the data budget of the idle service overran {n} times in 120 s"
+        )),
+        (true, 0) => Err("wgd-idle break: the scan of 400 us did not run the budget out".into()),
+        (true, n) => {
+            println!("wgd-idle break: caught: {n} overruns");
+            Ok(())
+        }
+    }
+}
+
 /// The probe's image: the RAM files (which hold `/etc`), the entropy device
 /// and service, the network service with PING and CRASH, the client.
 pub const PROGRAMS: [ImageProgram; 6] = [

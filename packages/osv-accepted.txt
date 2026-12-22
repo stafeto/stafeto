@@ -1,0 +1,4 @@
+# Findings of `tools/osv-check.py` that are accepted for the version of a package.
+# Format: <package> <OSV id> <date YYYY-MM-DD> <reason up to the end of the line>
+# An entry goes stale when the package or the id is no longer reported for
+# the version in packages/<package>.toml, or when it is older than 180 days.

@@ -28,7 +28,7 @@ spec.loader.exec_module(builder)
 
 TMP = tempfile.TemporaryDirectory()
 SOURCE = cport.unpack(cport.fetch(builder.URL, builder.SHA256, builder.CACHE), Path(TMP.name) / "xkbcommon")
-XKC = cport.unpack(cport.fetch(builder.XKC_URL, builder.XKC_SHA256, builder.CACHE), Path(TMP.name) / "xkc")
+XKC = cport.unpack(cport.fetch_tar(builder.XKC_URL, builder.XKC_SHA256, builder.CACHE), Path(TMP.name) / "xkc")
 MESON = (SOURCE / "meson.build").read_text()
 
 
@@ -37,7 +37,7 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(builder.VERSION, "1.13.2")
         self.assertEqual(builder.SHA256, "acc4d5f7c3cbba5f9f8d08d8bdbeede84ecede46792f47929aa9321873385528")
         self.assertEqual(builder.XKC_VERSION, "2.49")
-        self.assertEqual(builder.XKC_SHA256, "deda99f75a41532db85661cac01793c9b48b5e68a78ecd259fe8b3a7d8fddd61")
+        self.assertEqual(builder.XKC_SHA256, "3ca6c77a74f467276b477ad1d20e934b4cfa7d897cf3ed004e64283152199fc0")
 
     def test_the_library_list_is_the_one_of_meson_build(self):
         block = cport.meson_block(MESON, "libxkbcommon_sources = [")

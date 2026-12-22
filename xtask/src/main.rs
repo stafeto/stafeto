@@ -2813,6 +2813,7 @@ commands:
             with --short, one round of them on TCG; with --short --icount, as
             ci runs it, under -icount, where the instructions of S5 stay under
             S5_ICOUNT_MAX; with --marks added, the segments of that path
+  svc-break-start-watch  the service tests on an init whose watchdog arms at the REGISTER of a service: `mute`, which hangs before its REGISTER, is never found silent and its test must not pass
   smp-test-breaks  the two breaks of the test init itself (the drain check of the place
             test and the timer of a wait channel), each must fail its test
   smp-console  four CPUs write lines at once, with and without a window over the
@@ -2897,7 +2898,7 @@ commands:
             CRCs the programs print and with the host's frame of the scene that turns the cube's
             window by 90 degrees and scales it by one half; then the same scene under -icount
   relibc-hello run the first C program on relibc over the Rust POSIX layer
-  relibc-threads [break-create-waits-child] run relibc's pthreads, waits, cancellation and signals
+  relibc-threads [break-create-waits-child | breaks] run relibc's pthreads, waits, cancellation and signals
   sporadic-probe SCHED_SPORADIC in 0.5.0 through relibc and the layer: refused for root and for a user
             over the Rust POSIX layer
   posix-el2  run the probes of POSIX processes, mprotect and interrupted IPC on the
@@ -2905,7 +2906,7 @@ commands:
   libc-so    build libc.so and the dynamic programs of its probe
             (tools/build-libc-so.py) into target/libc-so
   build-kit DIR  make a relocatable C and Rust toolchain kit in a new directory
-  kit-probe  build offline with a relocated kit and run the programs in QEMU
+  kit-probe [break-tls-gap]  build offline with a relocated kit and run the programs in QEMU (static programs with thread-locals aligned to 64 and 128 included); the break keeps relibc's gap between the thread pointer and the TLS block at 16, needs STAFETO_RELIBC_LOCAL, and must fail those two programs alone
   posix-so   run the dynamic programs of tests/posix-so on libc.so
   posix-map  verify mmap, munmap, mprotect, madvise and the faults of unmapped pages
   posix-resources verify account files, limits, groups and descriptor exec
@@ -3157,6 +3158,8 @@ commands:
   net-wgd [ready|break|break-methods|break-join|break-key]
                       the VPN service with a user-space peer: handshake, UDP and ICMP exchange, kill,
                       generation 2 with a new key, the snapshot refuses writes (no root, no Docker)
+  wgd-idle [break]    the production loop of wgd idles for 120 s of guest time under -icount on one CPU:
+                      the longest stretch of each piece of the loop, and no overrun of the data budget
   wgd-flood --phases g:u:r:ms,... [--echo N] [--sources N] [--shift S]
                       a flood of handshake initiations on wgd under -icount on one CPU, with an
                       honest peer beside it (rates per second of guest time)
@@ -3549,6 +3552,7 @@ fn main() {
         Some("smp-window") => smp_window(),
         Some("smp-idle-bell") => smp_idle_bell(),
         Some("smp-test-breaks") => smp_test_breaks(),
+        Some("svc-break-start-watch") => svc_break_start_watch(),
         Some("smp-asid") => smp_asid(args.get(1).map(String::as_str)),
         Some("smp-hvf") => smp_hvf(),
         Some("smp-measure") => smpmeasure::run(&args[1..]),
@@ -3686,7 +3690,11 @@ fn main() {
             Some(other) => Err(format!("posix-map: unknown argument {other}")),
         },
         Some("libc-so") => libc_so(),
-        Some("kit-probe") => posix_net::kit_probe(),
+        Some("kit-probe") => match args.get(1).map(String::as_str) {
+            None => posix_net::kit_probe(),
+            Some("break-tls-gap") => posix_net::kit_probe_break_tls_gap(),
+            Some(_) => Err("kit-probe [break-tls-gap]".to_owned()),
+        },
         Some("start-stack") => wcet::start_stack(),
         Some("build-kit") => match &args[1..] {
             [dir] => build_kit(Path::new(dir)),
@@ -3780,7 +3788,8 @@ fn main() {
         Some("relibc-threads") => match args.get(1).map(String::as_str) {
             None => relibc_threads_probe(&qemu::VIRT),
             Some("break-create-waits-child") => relibc_threads_break_probe(),
-            Some(_) => Err("relibc-threads [break-create-waits-child]".to_owned()),
+            Some("breaks") => relibc_threads_lazy_breaks(),
+            Some(_) => Err("relibc-threads [break-create-waits-child | breaks]".to_owned()),
         },
         Some("sporadic-probe") => sporadic_probe(),
         Some("relibc-threads-hvf") => match hvf_host() {
@@ -3938,6 +3947,7 @@ fn main() {
         Some("wgd-probe") => net_probe::wgd(&args[1..]),
         Some("net-wgd") => net_probe::net_wgd(&args[1..]),
         Some("wgd-flood") => net_probe::wgd_flood(&args[1..]),
+        Some("wgd-idle") => net_probe::wgd_idle(&args[1..]),
         Some("net-probe") => net_probe::command(&args[1..]),
         Some("net-curl") => net_curl::command(&args[1..]),
         Some("otel-live") => otel_live::command(&args[1..]),
@@ -6403,6 +6413,7 @@ fn write_elf_image(
         || name == "boot-wgd-fresh-key.img"
         || name == "boot-wgd-late-join.img"
         || name == "boot-wgd-flood.img"
+        || name == "boot-wgd-idle.img"
     {
         list.push((
             "wgd.conf",
@@ -11822,6 +11833,65 @@ fn relibc_threads_break_probe() -> Result<(), String> {
     Ok(())
 }
 
+/// `cargo xtask relibc-threads breaks`: the rules of the lazy stacks, each with a break of the layer
+/// that the row of the probe built for it must catch. The probe runs on the layer with
+/// `break-stack-top-cold` (the top 64 KiB of a stack wait for their touch), `break-stack-no-bus` (a
+/// touch the quota cannot pay for is SIGSEGV) and `break-realtime-lazy` (a thread of real time keeps
+/// its stack lazy): the row of the break fails (a line `check failed` and no `ok` line of the row),
+/// and the row before it passes.
+fn relibc_threads_lazy_breaks() -> Result<(), String> {
+    relibc()?;
+    for (feature, before, row) in [
+        (
+            "break-stack-top-cold",
+            "relibc-threads: a thread ran on the stack given to pthread_attr_setstack",
+            "relibc-threads: 4 stacks of 8 MiB and 16 of 2 MiB hold",
+        ),
+        (
+            "break-stack-no-bus",
+            "relibc-threads: a touch takes the frame of its page alone, and the guard below the stack faults with SIGSEGV ok",
+            "relibc-threads: a touch the quota cannot pay for is SIGBUS with BUS_ADRERR",
+        ),
+        (
+            "break-realtime-lazy",
+            "relibc-threads: under mlockall(MCL_FUTURE) a stack has all its frames from the start ok",
+            "relibc-threads: a stack has all its frames and no touch enters the kernel with an explicit SCHED_FIFO or SCHED_RR",
+        ),
+    ] {
+        let features: &'static [&'static str] = Box::leak(Box::new([feature]));
+        let mut programs = RELIBC_THREADS_PROGRAMS;
+        programs[4].3 = features;
+        let programs: &'static [ImageProgram] = Box::leak(Box::new(programs));
+        let kernel = probe_kernel(programs)?;
+        let image = build_boot_image("boot-relibc-threads-break.img", programs, BOOT_PROFILE)?;
+        let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        let output = run_until(
+            cmd,
+            RELIBC_THREADS_TIMEOUT,
+            Some("init: relibc-threads ended"),
+            &kernel.elf,
+        )?;
+        qemu::expect_marker(&output, before)?;
+        let failed = output
+            .lines
+            .iter()
+            .any(|line| line.contains("relibc-threads: check failed at line"));
+        let passed = output.lines.iter().any(|line| line.contains(row));
+        let finished = output
+            .lines
+            .iter()
+            .any(|line| line.contains("relibc-threads: ok"));
+        if !failed || passed || finished {
+            return Err(format!(
+                "relibc-threads breaks: {feature} was not caught by its row"
+            ));
+        }
+        println!("relibc-threads breaks: {feature} fails its row, as it must");
+    }
+    Ok(())
+}
+
 fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     relibc()?;
     let kernel = probe_kernel(&RELIBC_THREADS_PROGRAMS)?;
@@ -13677,6 +13747,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-tty-steps", || posix_tty_probe(false, true)),
         job("relibc-hello", relibc_hello_probe),
         job("relibc-threads", || relibc_threads_probe(&qemu::VIRT)),
+        job("relibc-threads breaks", relibc_threads_lazy_breaks),
         job("cxx-probe", || cxx_probe::probe(&qemu::VIRT)),
         job("gles-probe", || gles_probe::probe(&qemu::VIRT_1G, false)),
         job("gles-probe steps", || gles_probe::steps(&qemu::VIRT_1G)),
@@ -13914,6 +13985,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             init_tests(&qemu::VIRT_2G, true).map(drop)
         }),
         job("service tests 512M", || svc_tests(&qemu::VIRT).map(drop)),
+        job("svc-break-start-watch", svc_break_start_watch),
         job("service tests GICv3", || {
             svc_tests(&qemu::VIRT_V3).map(drop)
         }),
@@ -14462,6 +14534,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("net-wgd break-join", || {
             net_probe::net_wgd(&["break-join".to_owned()])
         }),
+        // The idle `wgd` under -icount for 120 s of guest time: the budget of the data path does
+        // not run out. Its break adds a scan of 400 us to the pass of every 100 ms.
+        job("wgd-idle", || net_probe::wgd_idle(&[])),
+        job("wgd-idle break", || {
+            net_probe::wgd_idle(&["break".to_owned()])
+        }),
         // The try-out image of EC2 on QEMU: its page on 80, 443 and 8080, a login, `pkg search`
         // and the image check. Also in the group `net`.
         job("net-try", || net_try::probe(&qemu::VIRT_2G)),
@@ -14489,6 +14567,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-net steps", || posix_net::probe(&qemu::VIRT, true)),
         // Many waits with late answers on two CPUs: none fails with EAGAIN.
         job("posix-net wait-churn smp 2", posix_net::wait_churn_smp),
+        job("posix-net boundaries", || {
+            posix_net::command(&["boundaries".to_owned()])
+        }),
         job("posix-net instances smp 2", posix_net::instances_smp),
         // The TCP/IP stack of FreeBSD 15 (F-Stack) in a process, on its own
         // loopback: 16 MiB, 1 000 connections, its clock. Also in the group
@@ -17579,6 +17660,41 @@ fn svc_tests(m: &qemu::Machine) -> Result<usize, String> {
     Ok(r.passed.len())
 }
 
+/// The service tests on an init built with `break-no-start-watch`: its watchdog arms at the
+/// REGISTER of a service, so `mute`, which hangs before its REGISTER, is never found silent (spec
+/// 13.4). The test `a_service_that_never_registers_is_killed` must not pass and init must print no
+/// line of a silent `mute`; the tests before it pass, so that the run shows the break and no
+/// broken image.
+fn svc_break_start_watch() -> Result<(), String> {
+    const TEST: &str = "a_service_that_never_registers_is_killed";
+    let mut programs = SVC_PROGRAMS;
+    programs[0].3 = &["table-test", "break-no-start-watch"];
+    let programs: &'static [ImageProgram] = Box::leak(Box::new(programs));
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image("boot-svc-no-start-watch.img", programs, TEST_PROFILE)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let output = run_until(cmd, TEST_TIMEOUT, Some(CHECKER_END), &kernel.elf)?;
+    let report = qemu::parse_report(&output.lines);
+    if report.passed.is_empty() {
+        return Err("svc-break-start-watch: no test passed, the image did not run".to_owned());
+    }
+    if report.passed.iter().any(|name| name == TEST)
+        || output
+            .lines
+            .iter()
+            .any(|line| line.starts_with("init: mute went silent"))
+    {
+        return Err(format!(
+            "svc-break-start-watch: {TEST} passed with no watchdog before the REGISTER"
+        ));
+    }
+    println!(
+        "svc-break-start-watch: mute is never found silent and {TEST} does not pass, as it must"
+    );
+    Ok(())
+}
+
 /// Spec 13.4, 16.2: init prints one line for each failure of `crash` of
 /// its test table, with its reason, a fault at address 0 with the
 /// syndrome and the address of the load, and its decision, those of
@@ -18204,6 +18320,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/break-identity-order",
     "init/break-identity-keep",
     "init/break-vpn-fresh-key",
+    "init/break-no-start-watch",
     "posix-shared-probe/input-probe",
     "posix-process-service/adoption-refusals",
     "posix-abi/rtbench",
@@ -18606,7 +18723,11 @@ fn ci_lints() -> Result<(), String> {
             .args(["--target", PROGRAM_TARGET, "--", "-D", "warnings"]),
     );
     // wgd has no allocator, and the features of the services above would give it one: apart.
-    for features in ["", "restart-probe,session-probe"] {
+    for features in [
+        "",
+        "restart-probe,session-probe",
+        "idle-probe,break-idle-scan",
+    ] {
         failed.lint(
             cargo()
                 .args(["clippy", "--package", "wgd", "--features", features])
@@ -18719,6 +18840,18 @@ fn ci_lints() -> Result<(), String> {
         "posix-resources-probe",
         "--features",
         "break-setgroups-16,break-arg-max-64k,break-long-walk,break-long-dotdot,break-long-real,break-stack-hot,break-data-all-lazy,break-mlock-no-commit,break-start-ignores-commit",
+        "--target",
+        PROGRAM_TARGET,
+        "--",
+        "-D",
+        "warnings",
+    ]));
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "relibc-threads",
+        "--features",
+        "break-create-waits-child,break-stack-top-cold,break-stack-no-bus,break-realtime-lazy",
         "--target",
         PROGRAM_TARGET,
         "--",

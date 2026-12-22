@@ -28,6 +28,9 @@ steps = ["rt/step-stats"]
 steps-grid = ["steps", "rt/beat-grid"]
 # Deliberate breaks the host tests catch (`cargo xtask ena-breaks`).
 break-bar-size = []
+# Deliberate break (`cargo xtask svc-break-start-watch`): the watchdog of a service arms at its REGISTER only;
+# a service that hangs before it is never found silent.
+break-no-start-watch = []
 # `break-init-follow-counted`: the ends a record follows (`Record::follows_exit`) count toward the five
 # failures in a minute again (`cargo test -p init --lib --features break-init-follow-counted` fails
 # `the_ends_of_the_data_service_never_mark_the_layer_service_broken`).
