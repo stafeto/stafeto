@@ -167,6 +167,53 @@ fn start(
     Ok(())
 }
 
+/// Expansions of `/proc/[0-9]*` the row of #1146 makes while a second job starts and ends
+/// processes. `STAFETO_GLOB_N` sets another count for a long run outside the row.
+const GLOB_EXPANSIONS: u32 = 300;
+
+/// The glob `/proc/[0-9]*` ended the shell with exit 139 once (#1146), seen in the image of
+/// `net-cwrelay` and not again. While a second job starts and ends short processes without
+/// pause, a shell expands the glob and reads every `cmdline` of the list a fixed number of times:
+/// the shell exits with 0, no process faults, the list is never empty. A process that ended
+/// between the list and the read is an error message of the read and nothing else.
+fn glob_churn(run: &mut qemu::Run) -> Result<(), String> {
+    let n = std::env::var("STAFETO_GLOB_N")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(GLOB_EXPANSIONS);
+    let script = format!(
+        "( while :; do cat /dev/null; done ) & c=$!; s=$(date +%s); n=0; empty=0; \
+         while [ $n -lt {n} ]; do set -- /proc/[0-9]*; \
+         if [ \"$1\" = \"/proc/[0-9]*\" ]; then empty=$((empty+1)); fi; \
+         for p; do read x < $p/cmdline; done; n=$((n+1)); done; \
+         e=$(date +%s); kill $c; wait $c; echo glob-done:$n:$empty:$((e-s))"
+    );
+    run.send(&format!("sh -c '{script}'; echo status:$?"))?;
+    // Far above the 7 to 13 s of the row, and 86 s of 5000 expansions: a hang ends here.
+    let within = Duration::from_secs(120 + u64::from(n) / 10);
+    let done = run.expect_line(
+        "glob: the expansions end",
+        |l| l.starts_with("glob-done:"),
+        within,
+    )?;
+    let want = format!("glob-done:{n}:0:");
+    let took = done
+        .strip_prefix(&want)
+        .and_then(|t| t.parse::<u64>().ok())
+        .ok_or_else(|| {
+            format!("glob: {done:?}, expected {want}<seconds> (an empty list ends the row)")
+        })?;
+    let status = run.expect_line("glob: status", |l| l.starts_with("status:"), DIALOG_STEP)?;
+    if status != "status:0" {
+        return Err(format!("glob: the shell ended with {status}"));
+    }
+    run.expect("# ", DIALOG_STEP)?;
+    println!(
+        "script-exec: {n} expansions of /proc/[0-9]* beside a job that starts processes: {took} s, exit 0"
+    );
+    Ok(())
+}
+
 pub fn script_exec(breaks: bool) -> Result<(), String> {
     if breaks {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -247,6 +294,9 @@ fn dialog(dir: &str, breaks: bool) -> Result<(), String> {
             &|c| format!("sh -c '{c}'"),
             cases(dir),
         )?;
+        if dir == "/tmp" {
+            glob_churn(&mut run)?;
+        }
         at(&mut run, "PS1='B$ ' bash --norc", "B$ ")?;
         start(&mut run, "B$ ", "bash", dir, &|c| c.to_string(), cases(dir))?;
         start(
