@@ -361,9 +361,9 @@ needed the missing `/dev/zero`. A separate check measures an 8,193-character lin
 containing sixteen such lines (131,104 bytes with newlines), and compares
 the bytes. This check is outside the upstream pass count.
 
-`cargo xtask busybox-tests new` runs 22 complete upstream `*.tests`
+`cargo xtask busybox-tests new` runs 23 complete upstream `*.tests`
 scripts under guest ash. Each runs in a fresh directory with `testing.sh`
-and the utility build's configuration. The nightly check matches all 253
+and the utility build's configuration. The nightly check matches all 256
 names in `tools/busybox-new-cases.txt`, including multiplicities. A skip,
 a failure or a nonzero script status fails the run.
 
@@ -371,14 +371,14 @@ a failure or a nonzero script status fails the run.
 `tools/busybox-audit.txt` and reports failures after the last script.
 BusyBox 1.37.0 has 66 scripts. Of the 33 outside this audit, 31 lack
 configured applets, `all_sourcecode` needs the source tree and `parse`
-tests a build helper. The audit recorded 572 passes, 33 failures and 11
+tests a build helper. The initial audit recorded 572 passes, 33 failures and 11
 optional skips. Ten scripts had failures. `ash.tests` exited zero before
 any assertions (line editing requires `script`, `hexdump` and devpts).
 
 - Missing helpers: `which` for busybox, readlink and realpath (13 failures),
   `md5sum` for bc (2) and `seq` for xargs (1).
-- Process model: taskset could set its own mask. Querying PID 1 returned
-  `ESRCH` (1).
+- Process model: the PID 1 query returned `ESRCH` (1). The layer now
+  reports the reaper's online CPU mask and the nightly list includes taskset.
 - Known upstream cases: sed flags two NUL cases and a missing label with
   `SKIP_KNOWN_BUGS` (3).
 - Open discrepancies: grep matching and empty pattern files (3), sed
