@@ -268,7 +268,8 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # pathconf(_PC_PATH_MAX) says 4096, as limits.h does (#1113); tagged pin-400f6c62.
 # sysconf(_SC_MINSIGSTKSZ) reads AT_MINSIGSTKSZ (#1115); tagged pin-c05bda04.
 # pthread_getattr_np of the main thread gives the stack the loader made (#1204); tagged pin-8d0c1e00.
-COMMIT = "8d0c1e00cf775479b880b1c7c0d908a8287e500d"
+# Semaphore posts are checked atomically against INT_MAX (#1116); tagged pin-5f9431b7.
+COMMIT = "5f9431b7549352839f9184a51954168aa201426a"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
