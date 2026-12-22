@@ -9,6 +9,7 @@
 /* From the program's Rust side (src/main.rs): the pages of the main stack, those with frames, the
  * touches of its pages that entered the kernel and the address of its lowest page. */
 int stafeto_probe_main_stack(unsigned long long *out);
+int stafeto_probe_lazy_at(unsigned long address, unsigned long long *out);
 unsigned long long stafeto_probe_memory_used(void);
 unsigned long long stafeto_probe_memory_quota(void);
 
@@ -88,6 +89,7 @@ static int stack_quota_role(void);
 static int stack_data_role(void);
 static int stack_attr_role(void);
 static int stack_idle_role(void);
+static int stack_mlock_role(void);
 
 static int stack_role(const char *role) {
     stack_leaf = stack_deep_leaf;
@@ -120,6 +122,7 @@ static int stack_role(const char *role) {
     if (strcmp(role, "main-stack-data") == 0) return stack_data_role();
     if (strcmp(role, "main-stack-attr") == 0) return stack_attr_role();
     if (strcmp(role, "main-stack-idle") == 0) return stack_idle_role();
+    if (strcmp(role, "main-stack-mlock") == 0) return stack_mlock_role();
     return 99;
 }
 
@@ -284,8 +287,74 @@ static int stack_idle_role(void) {
     return 0;
 }
 
+static volatile int stack_park_done;
+static void *stack_park(void *arg) {
+    (void)arg;
+    while (!stack_park_done) {
+        struct timespec ms = {0, 1000000};
+        nanosleep(&ms, NULL);
+    }
+    return NULL;
+}
+
+/* mlock takes the frames of the lazy pages of its range, in the main stack and in the stack of a
+ * thread, and with the quota spent it is EAGAIN and takes none. The touches stay where they were:
+ * no frame comes from a fault. */
+static int stack_mlock_role(void) {
+    enum { CHUNKS = 4096 };
+    static void *chunks[CHUNKS];
+    static size_t sizes[CHUNKS];
+    unsigned long long was[4], now[4];
+    if (!stack_counters(was)) return 120;
+    char *base = (char *)(uintptr_t)was[3];
+    if (mlock(base + 30 * STACK_PAGE, 50 * STACK_PAGE)) return 121;
+    if (!stack_counters(now) || now[1] != was[1] + 50 || now[2] != was[2]) return 122;
+    for (int page = 30; page < 80; page++) base[page * STACK_PAGE + 7] = 1;
+    if (!stack_counters(now) || now[2] != was[2]) return 123;
+    if (munlock(base + 30 * STACK_PAGE, 50 * STACK_PAGE)) return 124;
+    pthread_attr_t attr;
+    pthread_t thread;
+    void *tbase = NULL;
+    size_t tsize = 0;
+    if (pthread_attr_init(&attr) || pthread_attr_setstacksize(&attr, 1u << 20)) return 125;
+    if (pthread_create(&thread, &attr, stack_park, NULL)) return 126;
+    unsigned long long thread_was[4], thread_now[4];
+    int result = 0;
+    pthread_attr_t seen;
+    if (pthread_getattr_np(thread, &seen) || pthread_attr_getstack(&seen, &tbase, &tsize)) result = 127;
+    else if (!stafeto_probe_lazy_at((unsigned long)tbase, thread_was)) result = 128;
+    else if (mlock(tbase, 100 * STACK_PAGE)) result = 129;
+    else if (!stafeto_probe_lazy_at((unsigned long)tbase, thread_now) || thread_now[1] != thread_was[1] + 100
+             || thread_now[2] != thread_was[2]) result = 130;
+    stack_park_done = 1;
+    pthread_join(thread, NULL);
+    printf("posix-resources: main stack: mlock took 50 pages of the main stack and 100 of a thread's, touches %llu before and %llu after\n",
+           was[2], now[2]);
+    if (result) return result;
+    /* The quota spent: 100 more pages of the stack are EAGAIN and none is taken. */
+    int held = 0;
+    for (size_t size = 1u << 20; size >= 8192 && held < CHUNKS; size /= 2) {
+        void *p;
+        while (held < CHUNKS && (p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)) != MAP_FAILED) {
+            sizes[held] = size;
+            chunks[held++] = p;
+        }
+    }
+    unsigned long long before[4], after[4];
+    int have = stack_counters(before);
+    errno = 0;
+    int locked = mlock(base + 150 * STACK_PAGE, 100 * STACK_PAGE);
+    int error = errno;
+    int have_after = stack_counters(after);
+    for (int i = 0; i < held; i++) munmap(chunks[i], sizes[i]);
+    printf("posix-resources: main stack: with %d chunks held mlock of 100 pages gave %d errno %d, frames %llu before and %llu after\n",
+           held, locked, error, before[1], after[1]);
+    if (!have || !have_after || locked != -1 || error != EAGAIN || after[1] > before[1] + 1) return 131;
+    return 0;
+}
+
 /* A child that starts in SCHED_FIFO at priority 1. */
-static int stack_row_fifo(const char *role) {
+__attribute__((unused)) static int stack_row_fifo(const char *role) {
     char *args[] = {"resources", (char *)role, NULL};
     struct sched_param param = {.sched_priority = 1};
     posix_spawnattr_t attr;
@@ -316,6 +385,24 @@ static int stack_row(const char *role, int code, int signal) {
     return good;
 }
 
+/* A child that must not start in SCHED_FIFO: it ends with a code of the start, and its role never runs. */
+__attribute__((unused)) static int stack_row_fifo_fails(const char *role) {
+    char *args[] = {"resources", (char *)role, NULL};
+    struct sched_param param = {.sched_priority = 1};
+    posix_spawnattr_t attr;
+    pid_t child;
+    int status = 0;
+    posix_spawnattr_init(&attr);
+    posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSCHEDULER);
+    posix_spawnattr_setschedpolicy(&attr, SCHED_FIFO);
+    posix_spawnattr_setschedparam(&attr, &param);
+    int error = posix_spawn(&child, "/bin/procs-child", NULL, &attr, args, environ);
+    posix_spawnattr_destroy(&attr);
+    if (error || waitpid(child, &status, 0) != child) return 0;
+    printf("posix-resources: a start in SCHED_FIFO without frames ended with status 0x%x\n", status);
+    return WIFEXITED(status) && WEXITSTATUS(status) != 0 && WEXITSTATUS(status) != 63 && WEXITSTATUS(status) != 64;
+}
+
 static void main_stack(void) {
     int before = failures;
     struct rlimit stack;
@@ -328,7 +415,13 @@ static void main_stack(void) {
     check("main stack: fork at 600 KiB, the child goes 300 KiB deeper", stack_row("main-stack-fork", 0, 0));
     check("main stack: mlockall, no touch after it", stack_row("main-stack-lock", 0, 0));
     check("main stack: SCHED_FIFO set, no touch after it", stack_row("main-stack-fifo", 0, 0));
+#if START_FAILS
+    /* The frames of the stack cannot be had: the start fails, and the program never runs. */
+    check("main stack: a start in SCHED_FIFO without frames for the stack fails", stack_row_fifo_fails("main-stack-inherit"));
+#else
     check("main stack: SCHED_FIFO inherited, the frames are there at the start", stack_row_fifo("main-stack-inherit"));
+#endif
+    check("main stack: mlock takes the frames of the range, EAGAIN with the quota spent", stack_row("main-stack-mlock", 0, 0));
     check("main stack: a touch the quota cannot pay for is SIGBUS on the alternate stack", stack_row("main-stack-quota", 0, 0));
     check("main stack: RLIMIT_DATA counts none of its pages", stack_row("main-stack-data", 0, 0));
     check("main stack: pthread_getattr_np names the stack the loader made", stack_row("main-stack-attr", 0, 0));

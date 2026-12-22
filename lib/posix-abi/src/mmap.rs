@@ -814,6 +814,28 @@ pub(crate) fn commit_main_stack() -> Result<(), i32> {
     commit_lazy(Some(rt::abi::INIT_STACK_TOP as usize - 1), u64::MAX)
 }
 
+/// `mlock` of the range from `start` to `end` (whole pages): the pages of the
+/// lazy objects in it take their frames now, since a locked page is resident
+/// (a thread's stack, the main stack). EAGAIN when the quota falls short for
+/// a piece, with nothing taken from that piece.
+pub fn commit_range(start: usize, end: usize) -> Result<(), i32> {
+    if cfg!(feature = "break-mlock-no-commit") {
+        return Ok(());
+    }
+    heap(|state| {
+        for piece in state.map.iter() {
+            let object = state.map.object(piece.object());
+            let (from, to) = (start.max(piece.address), end.min(piece.end()));
+            if !object.lazy || piece.access() == Access::None || from >= to {
+                continue;
+            }
+            let offset = (piece.offset() * PAGE + (from - piece.address)) as u64;
+            rt::sys::mem_commit(&object.handle, offset, (to - from) as u64).map_err(|_| EAGAIN)?;
+        }
+        Ok(())
+    })
+}
+
 /// The lowest address and the size of the main thread's stack, the stack the
 /// loader made right under `abi::INIT_STACK_TOP`: None when the map holds no
 /// piece there (a program of a boot image has its stack outside the map).

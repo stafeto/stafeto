@@ -234,7 +234,9 @@ const CHILD_STACK_SIZE: u32 = 16 * 1024;
 /// more than a child's.
 const RAMFS_PROBE_STACK_SIZE: u32 = 32 * 1024;
 /// The main stack of a POSIX program: its requests on its files run on its
-/// own stack, under the lock of the layer, with no file worker.
+/// own stack, under the lock of the layer, with no file worker. A program of a
+/// boot image keeps this size (init maps it, the loader's 1 MiB is for programs
+/// started from a file), and `RLIMIT_STACK` says 1 MiB for it all the same.
 const POSIX_STACK_SIZE: u32 = 64 * 1024;
 /// The stack of a test service (tests/svc), which init's loader maps.
 const SVC_STACK_SIZE: u32 = 16 * 1024;
@@ -9148,13 +9150,19 @@ fn posix_resources_probe() -> Result<(), String> {
 /// with `break-long-dotdot` (`..` applied to the text before the links) at the row of the dots, with
 /// `break-stack-hot` (a main thread that goes to SCHED_FIFO keeps its stack lazy) at the row of the
 /// FIFO stack and with `break-data-all-lazy` (RLIMIT_DATA subtracts the missing pages of every lazy
-/// object) at the row of the data limit.
+/// object) at the row of the data limit, with `break-mlock-no-commit` (mlock leaves lazy pages without
+/// frames) at the row of mlock and with `break-start-ignores-commit` (a start in SCHED_FIFO goes on without
+/// the frames of its stack) at the row of the failed start.
 fn posix_resources_breaks() -> Result<(), String> {
     const LIMITS_OK: &str = "posix-resources: ARG_MAX 131072 and NGROUPS_MAX 32 ok";
     const PATHS_OK: &str = "posix-resources: pathnames of 4000 bytes ok";
     const MORE_OK: &str =
         "posix-resources: links, real IDs, descriptors and PATH with long pathnames ok";
     const STACK_OK: &str = "posix-resources: main stack of 1 MiB ok";
+    // A start in SCHED_FIFO whose stack cannot get its frames fails (the probe's hook says so).
+    let outcome = posix_resources_run(&["probe-start-commit-fails"], false)?;
+    qemu::expect_marker(&outcome, STACK_OK)?;
+    println!("posix-resources breaks: a start in SCHED_FIFO with no frames for the stack fails");
     for (feature, row, ok) in [
         (
             "break-setgroups-16",
@@ -9189,6 +9197,16 @@ fn posix_resources_breaks() -> Result<(), String> {
         (
             "break-data-all-lazy",
             "posix-resources: main stack: RLIMIT_DATA counts none of its pages failed",
+            STACK_OK,
+        ),
+        (
+            "break-mlock-no-commit",
+            "posix-resources: main stack: mlock takes the frames of the range, EAGAIN with the quota spent failed",
+            STACK_OK,
+        ),
+        (
+            "break-start-ignores-commit",
+            "posix-resources: main stack: a start in SCHED_FIFO without frames for the stack fails failed",
             STACK_OK,
         ),
     ] {
@@ -18458,7 +18476,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-resources-probe",
         "--features",
-        "break-setgroups-16,break-arg-max-64k,break-long-walk,break-long-dotdot,break-long-real,break-stack-hot,break-data-all-lazy",
+        "break-setgroups-16,break-arg-max-64k,break-long-walk,break-long-dotdot,break-long-real,break-stack-hot,break-data-all-lazy,break-mlock-no-commit,break-start-ignores-commit",
         "--target",
         PROGRAM_TARGET,
         "--",

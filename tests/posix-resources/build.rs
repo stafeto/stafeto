@@ -44,6 +44,10 @@ fn main() {
     run(Command::new(tools.join("clang"))
         .args([
             format!("-DCHECK_BOUNDARIES={}", u8::from(!breaks)),
+            format!(
+                "-DSTART_FAILS={}",
+                u8::from(env::var_os("CARGO_FEATURE_PROBE_START_COMMIT_FAILS").is_some())
+            ),
             format!("-DLIMIT_BACKLOG={}", proto_pipe::sock::BACKLOG_MAX),
             format!("-DLIMIT_ENTRIES={}", ramfs::storage::DENTRY_SHARE),
             format!("-DLIMIT_DGRAM={}", proto_pipe::sock::SEND_MAX),
