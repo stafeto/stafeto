@@ -620,6 +620,11 @@ percent and function, with the unresolved samples in the denominator.
 `cargo xtask pc-profile` runs the probe on QEMU and requires the busy function on
 top; `cargo xtask pc-breaks` shows that a wrong address, a fixed period and a
 catch-up burst each fail. Profiled runs stay out of throughput medians.
+The probe uses QEMU's instruction clock for the spin loop and timer.
+It checks both the p10-p90 spread and a p10 below one period
+for gaps between samples on the same CPU. A fixed draw schedules the
+next sample at least one period from the recorded tick. Host delays
+can widen the spread while preserving that lower bound.
 
 On AWS the machine has no way out but its console, so the program `tests/pc-capture`
 (library `lib/pcfold`) folds the samples in the guest by CPU, process, thread and
