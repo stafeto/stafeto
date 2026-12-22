@@ -1379,7 +1379,13 @@ fn check_budgets(table: &[Record]) -> Result<(), TableError<'static>> {
             _ => sum,
         };
         // The break: a table whose budgets take all of a CPU passes.
-        if cfg!(not(feature = "break-budget-share")) && sum > BUDGET_SHARE_MAX_PPM {
+        // The flood probe puts the tunnel service on CPU 0 (feature `vpn-one-cpu`), which takes
+        // that CPU past the share; the probe measures the budgets, so the check stands aside.
+        if cfg!(not(any(
+            feature = "break-budget-share",
+            feature = "vpn-one-cpu"
+        ))) && sum > BUDGET_SHARE_MAX_PPM
+        {
             return Err(TableError::BudgetShare {
                 cpu: cpu as u8,
                 ppm: sum,

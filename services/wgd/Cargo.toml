@@ -13,6 +13,7 @@ bench = false
 [features]
 boot-peers = []
 restart-probe = ["boot-peers"]
+flood-probe = ["boot-peers"]
 
 [[bin]]
 name = "wgd"
