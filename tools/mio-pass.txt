@@ -19,3 +19,4 @@ threads::futex_condvar_timeout
 threads::futex_park_timeout
 threads::futex_wake_bitset
 threads::msghdr_padding
+threads::locale_default

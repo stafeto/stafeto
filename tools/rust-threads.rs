@@ -286,3 +286,31 @@ pub fn msghdr_padding() {
         assert!(fd > 2 && libc::fcntl(fd, libc::F_GETFD) >= 0, "no descriptor came: {fd}");
     }
 }
+
+// The locale of a program (stafeto#1105): one that never calls setlocale is in the single-byte
+// "C" locale as in musl, and setlocale(LC_ALL, "") with LC_ALL, LC_CTYPE and LANG unset takes
+// "C.UTF-8", where MB_CUR_MAX is 4 and a two-byte character is one wide character.
+extern "C" {
+    fn __ctype_get_mb_cur_max() -> usize;
+    fn mbrtowc(wc: *mut u32, s: *const u8, n: usize, state: *mut libc::c_void) -> usize;
+}
+
+pub fn locale_default() {
+    unsafe {
+        assert_eq!(__ctype_get_mb_cur_max(), 1, "no setlocale: the locale C");
+        for name in [c"LC_ALL", c"LC_CTYPE", c"LANG"] {
+            libc::unsetenv(name.as_ptr());
+        }
+        assert!(!libc::setlocale(libc::LC_ALL, c"".as_ptr()).is_null());
+        assert_eq!(__ctype_get_mb_cur_max(), 4, "setlocale(LC_ALL, \"\") with an empty environment");
+        let mut wc = 0u32;
+        // The Cyrillic small letter de, U+0434.
+        let n = mbrtowc(&mut wc, b"\xd0\xb4".as_ptr(), 2, core::ptr::null_mut());
+        assert_eq!((n, wc), (2, 0x434));
+        assert!(!libc::setlocale(libc::LC_ALL, c"C".as_ptr()).is_null());
+        assert_eq!(__ctype_get_mb_cur_max(), 1);
+        // A name with no file keeps the encoding UTF-8, as in musl.
+        assert!(!libc::setlocale(libc::LC_ALL, c"ru_RU".as_ptr()).is_null());
+        assert_eq!(__ctype_get_mb_cur_max(), 4);
+    }
+}
