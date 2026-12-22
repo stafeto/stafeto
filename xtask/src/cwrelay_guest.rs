@@ -108,12 +108,12 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
                 Kind::Early => &["table-net-relay", "net-rc", "break-relay-write"],
                 Kind::Traced => &["live-ring", "table-net-relay-traced", "net-rc"],
             };
-            let routes: &'static [&'static str] = if matches!(kind, Kind::Mirror | Kind::Traced) {
-                &["test-routes"]
-            } else {
-                &["test-routes"]
-            };
-            programs.push(("cwrelay", "cwrelay", crate::CWRELAY_STACK_SIZE, routes));
+            programs.push((
+                "cwrelay",
+                "cwrelay",
+                crate::CWRELAY_STACK_SIZE,
+                &["test-routes"],
+            ));
             if kind != Kind::Traced {
                 programs.push(("relay-probe", "relay-probe", 64 * 1024, &[]));
             }

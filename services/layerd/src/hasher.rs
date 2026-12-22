@@ -470,6 +470,38 @@ pub fn start(start: Start<'_>) -> Result<(), &'static str> {
     Ok(())
 }
 
+/// `probe-slow-check`: the first check job waits this long before it starts, so that the check of
+/// the service, which begins at a quiet moment, runs for longer than the window of the calls that
+/// wait for the ROLLBACK queued behind it (`cargo xtask layer-posix restartloop breaks`).
+#[cfg(feature = "probe-slow-check")]
+const PROBE_SLOW_CHECK_NS: u64 = 15_000_000_000;
+#[cfg(feature = "probe-slow-check")]
+static SLOWED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// A pause of `ns` nanoseconds on a timer of a channel of the thread's own.
+#[cfg(feature = "probe-slow-check")]
+fn pause(ns: u64) {
+    let level = levels::LAYERD_HASHER.level;
+    let Ok(channel) = sys::channel_create(level) else {
+        let _ = sys::yield_now();
+        return;
+    };
+    let Ok(timer) = sys::timer_create(&channel, level) else {
+        let _ = sys::yield_now();
+        return;
+    };
+    let until = rt::time::ticks_to_ns(rt::time::now()) + ns;
+    if sys::timer_set(&timer, until).is_err() {
+        let _ = sys::yield_now();
+        return;
+    }
+    while !rt::time::reached(until) {
+        if sys::receive(&channel).is_err() {
+            break;
+        }
+    }
+}
+
 fn moves() -> Moves {
     Moves::from_raw(0, DATA.load(Acquire), MEMORY.load(Acquire), WINDOW_AT)
 }
@@ -570,6 +602,12 @@ fn hash_turn(moves: &mut Moves, running: &mut Option<Running>) -> bool {
                 RUNNING.store(1, Release);
             }
             Kind::Check => {
+                // The first check job waits, so the check of the service is still in work when the
+                // probe sends its ROLLBACK, whatever the speed of the host (`probe-slow-check`).
+                #[cfg(feature = "probe-slow-check")]
+                if !SLOWED.swap(true, Release) {
+                    pause(PROBE_SLOW_CHECK_NS);
+                }
                 check.start(order.layer, order.root);
                 check.set_chain(&order.roots[..usize::from(order.roots_n)], order.chain);
                 RUNNING.store(2, Release);

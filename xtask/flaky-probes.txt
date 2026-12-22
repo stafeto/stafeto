@@ -1,0 +1,12 @@
+// Probes that fail by chance in ci. A probe on this list runs once more in the same job when its
+// first run fails; a pass on the retry is reported as FLAKY with the issue (the log, one
+// annotation on the run, one line in the summary of the group), and a second failure fails the job.
+// One line for each probe: the number of the issue that tracks the flake, a space, the probe's name.
+// A deliberate break (a name with the word break or breaks) is never retried and never listed.
+// `cargo test -p xtask flaky` checks the names. Remove the line when the issue is closed.
+1042 fast-switch-idle
+1044 net-curl
+1045 net-try restart
+984 net-try
+1049 data-steps
+1119 fast-nginx

@@ -538,6 +538,25 @@ pub const CWRELAY: Row = row(
     How::Fixed,
     "services/init/src/table/aws.rs",
 );
+pub const WGD_MAIN: Row = row("wgd-main", 33, 44, 0, None, How::Fixed, NET_T);
+pub const WGD_DATA: Row = row(
+    "wgd-data",
+    44,
+    44,
+    0,
+    budget(1, 300, T1, 1),
+    How::Fixed,
+    NET_T,
+);
+pub const WGD_SHAKE: Row = row(
+    "wgd-shake",
+    36,
+    44,
+    0,
+    budget(1, 1000, T10, 1),
+    How::Fixed,
+    NET_T,
+);
 /// The package service.
 pub const PKGD: Row = row("pkgd", 32, 32, 0, None, How::Fixed, PKG_T);
 /// The worker thread of the package service.
@@ -649,6 +668,9 @@ pub const TABLE: &[Row] = &[
     LAYERD_REGISTRAR,
     TRACED,
     CWRELAY,
+    WGD_MAIN,
+    WGD_DATA,
+    WGD_SHAKE,
     PKGD,
     PKGD_WORKER,
     INPUT,

@@ -647,6 +647,11 @@ const TABLE_PLAIN: &[Record] = &[
     super::net::CWRELAY,
 ];
 
+const DATAKEY_LAYERED: Record = Record {
+    args: b"layered-root",
+    ..super::pkg::DATAKEY
+};
+
 /// The table of the shell on EC2 with the layer service after the data file service.
 pub const TABLE_LAYERED: &[Record] = &[
     CONSOLE,
@@ -667,7 +672,7 @@ pub const TABLE_LAYERED: &[Record] = &[
     DATADISK,
     super::pkg::DATAFS_CLOCKED,
     super::pkg::LAYERD,
-    super::pkg::DATAKEY,
+    DATAKEY_LAYERED,
     POWER,
     super::net::CWRELAY,
 ];
@@ -718,7 +723,7 @@ pub const QEMU_TABLE_LAYERED: &[Record] = &[
     super::pkg::NVME_QEMU_DATA,
     super::pkg::DATAFS_CLOCKED,
     super::pkg::LAYERD,
-    super::pkg::DATAKEY,
+    DATAKEY_LAYERED,
     super::net::CWRELAY,
 ];
 
@@ -1357,6 +1362,10 @@ mod tests {
             (QEMU_TABLE_PLAIN, QEMU_TABLE_LAYERED),
         ] {
             assert!(plain.iter().all(|r| r.name != "layerd"));
+            let datakey =
+                |table: &[Record]| table.iter().find(|r| r.name == "datakey").unwrap().args;
+            assert!(datakey(plain).is_empty());
+            assert_eq!(datakey(layered), b"layered-root");
             let names: Vec<&str> = layered.iter().map(|r| r.name).collect();
             let at = |n: &str| names.iter().position(|x| *x == n).unwrap();
             assert_eq!(layered.len(), plain.len() + 1);

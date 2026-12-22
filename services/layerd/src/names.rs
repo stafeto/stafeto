@@ -1156,7 +1156,12 @@ impl<'a, V: Volume, L: Lower> Core<'a, V, L> {
 
     /// The reaper has work it can do now (not while the data service walks its volume).
     pub fn reap_runnable(&self) -> bool {
-        self.reaping() && !self.walk_hold && !self.reap_waits
+        // The break `break-layerd-walk-end-lost`: the reaper waits for an end of the walk that is
+        // gone, whatever the timing of the walk and of the threads: it never runs.
+        !cfg!(feature = "break-layerd-walk-end-lost")
+            && self.reaping()
+            && !self.walk_hold
+            && !self.reap_waits
     }
 
     /// Whether the last step of the emptying of `work/` came back WALKING: the step is asked for

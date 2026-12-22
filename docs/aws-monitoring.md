@@ -61,8 +61,6 @@ service writes from the shell. Compare the maximum step and budget overruns
 in `docs/contracts.toml`. Growth above 10% needs architectural review.
 `cargo xtask uart-mirror break-write` must fail at the mapping check.
 
-`cwrelay` is a small program in the AWS images that reports to CloudWatch. It is planned for 0.10.0 and is not in any release yet; this section describes the plan and may change.
-
 `cwrelay` (services/cwrelay) is a small program in the AWS images that reports to CloudWatch. It is planned for 0.10.0 and is not in any release yet; this section describes the program as the tree has it and may change.
 
 - It is off by default. Init starts the program at each boot (the record `cwrelay` of the table, level 1, provisional budget of 20 ms of each second that only accounts, 8 MiB of memory) and the program ends at once, with one console line and nothing sent, unless the instance has a role (the instance profile above) and a configuration: `/etc/cwrelay.conf` or a block in the user data that begins with the line `#stafeto-cloudwatch`, with the directives `logs GROUP`, `metrics SECONDS` and `spans GROUP`. An unknown line rejects the whole block, and the console says so. An ended program stays ended until the next boot.

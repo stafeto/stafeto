@@ -1183,11 +1183,15 @@ fn run_probe(machine: &'static qemu::Machine, persist_only: bool) -> Result<(), 
 /// The image of the try-out on QEMU, plain or with the layered root (the parameter makes the list
 /// of programs; no variable of the environment is read or set), checked as `run_probe` checks it.
 fn build_image(layered: bool) -> Result<PathBuf, String> {
+    image_with_programs(&crate::aws_qemu_program_list(layered, false))
+}
+
+fn image_with_programs(programs: &[crate::ImageProgram]) -> Result<PathBuf, String> {
     let roots = pkg_probe::roots_path();
     let roots_text = roots.display().to_string();
     let image = crate::write_boot_image_files(
         IMAGE,
-        &crate::aws_qemu_program_list(layered, false),
+        programs,
         BOOT_PROFILE,
         &[("STAFETO_PKG_ROOTS", &roots_text)],
         Vec::new(),
@@ -1387,6 +1391,127 @@ const LEFT_ALONE: &str = "nvme: datadisk is not the data volume, left alone";
 /// The line of the boot script that gives the fingerprint of the host key.
 const KEY_LINE: &str = "ssh: host key SHA256:";
 
+/// Time the boot on a fresh local disk, then check persistence on the same disk.
+pub fn delayed_root() -> Result<(), String> {
+    relibc()?;
+    busybox_build()?;
+    nano_build()?;
+    crate::net_build()?;
+    let mut kernel = build(Variant::Normal)?;
+    let mut programs = crate::aws_qemu_program_list(true, false);
+    let data = programs
+        .iter_mut()
+        .find(|p| p.1 == "datafsd")
+        .ok_or("missing datafsd")?;
+    data.3 = &["probe-disk-delay"];
+    kernel.boot_image = image_with_programs(&programs)?;
+    let firmware = efi::firmware()?;
+    let loader = efi::build_loader(&[])?;
+    let dir = crate::target_dir().join(format!("disk-delay-{}", std::process::id()));
+    std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
+    let esp = dir.join("esp.raw");
+    let disk = dir.join("data.raw");
+    efi::make_disk(&loader, &kernel, &esp)?;
+    qemu::store_file(&disk, VOLUME_BYTES, true)?;
+    let mut first = None;
+    let mut verdict = Ok(());
+    for (case, volume) in [
+        ("cold", "data volume formatted"),
+        ("warm", "data volume mounted"),
+    ] {
+        let mut cmd = efi::command(
+            &efi::EFI_2G,
+            &firmware,
+            &esp,
+            true,
+            &format!("disk-delay-{case}"),
+        )?;
+        data_drive(&mut cmd, DATA_SERIAL, &disk);
+        cmd.args(qemu::net(&[]));
+        let began = Instant::now();
+        let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+        let result = (|| {
+            run.expect_line("host key", |l| l.contains(KEY_LINE), KEY_LIMIT)?;
+            let elapsed = began.elapsed();
+            console_lines(
+                &mut run,
+                &[
+                    ("volume", volume),
+                    ("server", "dropbear: dropbear -F"),
+                    ("guard", "layerd: write guard of the root on"),
+                    ("delay", "datafs: read floor 600 us"),
+                ],
+                BOOT_WITHIN,
+            )?;
+            println!(
+                "disk-delay: layered {case} boot to host key {:.3} s",
+                elapsed.as_secs_f64()
+            );
+            // On the layered root the live layer persists the file itself.
+            // Keep watching through datakey's 120 one-second checks (#994).
+            if case == "cold"
+                && !run.lines().iter().any(|l| l.contains(KEY_TIMEOUT))
+                && let Err(e) = qemu::exact(|| {
+                    run.expect_line(
+                        "late host key warning",
+                        |l| l.contains(KEY_TIMEOUT),
+                        Duration::from_secs(125),
+                    )
+                })
+                && !e.starts_with("timed out waiting")
+            {
+                return Err(e);
+            }
+            Ok::<_, String>(elapsed)
+        })();
+        let output = run.stop();
+        verdict = verdict.and(boot_gate(&output.lines, result?));
+        let boot = Booted {
+            lines: output.lines,
+            seen: String::new(),
+            extra: String::new(),
+        };
+        let fingerprint = boot.fingerprint()?;
+        if let Some(previous) = first.as_ref()
+            && previous != &fingerprint
+        {
+            return Err("disk-delay: layered boot fingerprint changed".into());
+        }
+        first = Some(fingerprint);
+    }
+    println!("disk-delay: layered fingerprint stable after reboot");
+    verdict
+}
+
+const KEY_TIMEOUT: &str = "datakey: no host key appeared";
+const KEY_LIMIT: Duration = Duration::from_secs(120);
+
+fn boot_gate(lines: &[String], elapsed: Duration) -> Result<(), String> {
+    if elapsed >= KEY_LIMIT {
+        return Err(format!("disk-delay: host key deadline at {elapsed:?}"));
+    }
+    if let Some(line) = lines.iter().find(|l| {
+        l.contains(KEY_TIMEOUT)
+            || l.contains("process fault:")
+            || l.contains("KERNEL PANIC")
+            || l.contains("; restarts in ")
+    }) {
+        return Err(format!("disk-delay: {line}"));
+    }
+    Ok(())
+}
+
+fn data_drive(cmd: &mut Command, serial: &str, file: &Path) {
+    cmd.arg("-drive").arg(format!(
+        "file={},if=none,format=raw,id=data,cache=writeback,werror=report,rerror=report",
+        file.display()
+    ));
+    cmd.args([
+        "-device",
+        &format!("nvme,serial={serial},bus=pcie.0,addr=0x4,drive=data"),
+    ]);
+}
+
 /// What the machine has as the second NVMe controller.
 enum Volume<'a> {
     /// No second controller.
@@ -1492,14 +1617,7 @@ fn boot_forwarded(
     let vars = format!("net-try-{case}");
     let mut cmd = efi::command(&efi::EFI_2G, firmware, esp, true, &vars)?;
     if let Volume::Serial(serial, file) = volume {
-        cmd.arg("-drive").arg(format!(
-            "file={},if=none,format=raw,id=data,cache=writeback,werror=report,rerror=report",
-            file.display()
-        ));
-        cmd.args([
-            "-device",
-            &format!("nvme,serial={serial},bus=pcie.0,addr=0x4,drive=data"),
-        ]);
+        data_drive(&mut cmd, serial, file);
     }
     cmd.args(qemu::net(&forwards));
     let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
@@ -2010,6 +2128,15 @@ fn layered_persist(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_timely_fingerprint_does_not_hide_a_late_warning() {
+        let mut lines = vec![format!("{KEY_LINE}example")];
+        assert!(boot_gate(&lines, Duration::from_secs(15)).is_ok());
+        assert!(boot_gate(&lines, KEY_LIMIT).is_err());
+        lines.push("datakey: no host key appeared in 120 s, nothing is kept".into());
+        assert!(boot_gate(&lines, Duration::from_secs(15)).is_err());
+    }
 
     #[test]
     fn the_body_of_an_http1_answer_is_cut_at_the_head() {
