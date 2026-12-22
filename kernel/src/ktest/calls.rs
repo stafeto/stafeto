@@ -5750,6 +5750,276 @@ pub fn dying_target_ends_the_map(_: &Boot) -> Result<(), &'static str> {
     )
 }
 
+/// `threads` threads of `t`, each with a message buffer of its own above
+/// BUFFERS_FAR; with `clash` the first buffer lies in the second page of the range
+/// that `BUFFER_RANGE` names. The test holds the references, which `release`
+/// gives back.
+fn buffered_threads(
+    t: NonNull<Process>,
+    threads: usize,
+    clash: bool,
+) -> Result<[Option<NonNull<Thread>>; abi::MAX_THREADS as usize], &'static str> {
+    let mut made = [None; abi::MAX_THREADS as usize];
+    for (i, slot) in made.iter_mut().take(threads).enumerate() {
+        let x =
+            thread::create(t, USER_VA, USER_VA, 0, 10, Policy::Fifo).map_err(|_| "no thread")?;
+        *slot = Some(x);
+        let at = if clash && i == 0 {
+            BUFFER_RANGE + PAGE
+        } else {
+            BUFFERS_FAR + i * PAGE
+        };
+        thread::give_buffer(x, at).map_err(|_| "no buffer")?;
+    }
+    Ok(made)
+}
+
+/// The range that the mem_map of `buffered_threads` takes: 4 pages.
+const BUFFER_RANGE: usize = 0x80_0000_0000;
+
+/// Where the buffers of `buffered_threads` and the fillers of `map_entries` lie.
+const BUFFERS_FAR: usize = 0x200_0000_0000;
+const FILLERS_FAR: usize = 0x400_0000_0000;
+
+fn release_threads(made: [Option<NonNull<Thread>>; abi::MAX_THREADS as usize]) {
+    for t in made.into_iter().flatten() {
+        // SAFETY: the test owns the reference, and the thread never ran.
+        unsafe { thread::release(t, CAUSE) };
+    }
+}
+
+/// The mem_map of 4 pages of `h` into a process of `threads` threads with an
+/// interrupt pending all along, so that each section is an entry: x0 of the
+/// last entry and the number of entries. With `clash` a buffer lies in the
+/// range, with `full` the table of mappings is full.
+fn map_entries(
+    c: &Caller,
+    h: Handle,
+    threads: usize,
+    clash: bool,
+    full: bool,
+) -> Result<(u64, usize), &'static str> {
+    let (t, th) = target_of(c)?;
+    let made = buffered_threads(t, threads, clash);
+    let result = made.as_ref().map_err(|e| *e).and_then(|_| {
+        if full {
+            let single = memory::create_whole(t, 1).map_err(|_| "no object")?;
+            let filled = (0..abi::MAX_MAPPINGS as usize).try_for_each(|i| {
+                process::map_whole(t, single, FILLERS_FAR + i * PAGE, Access::Read)
+                    .map_err(|_| "a filler did not map")
+            });
+            // SAFETY: the reference of `create_whole` goes; the mappings hold it.
+            unsafe { memory::release(single, CAUSE) };
+            filled?;
+        }
+        let n = Call::MemMap.number();
+        let args = [
+            th.0,
+            h.0,
+            0,
+            4 * PAGE_SIZE,
+            BUFFER_RANGE as u64,
+            Access::ReadWrite.raw(),
+        ];
+        let (mut x0, mut entries) = (0, 1);
+        with_interrupt_pending(|| {
+            x0 = c.call(n, &args)[0];
+            while thread::long(c.thread).is_some() {
+                x0 = c.again(n)[0];
+                entries += 1;
+            }
+            Ok(())
+        })?;
+        check(
+            process::mapping(t, BUFFER_RANGE, 4).is_some() == (x0 == 0),
+            "the table of mappings does not show the result",
+        )?;
+        Ok((x0, entries))
+    });
+    if let Ok(made) = made {
+        release_threads(made);
+    }
+    c.close(th)?;
+    release_target(t);
+    result
+}
+
+/// A mem_map of a process of more than process::BUFFERS_NOW threads looks at
+/// their message buffers in a section of its own after the one that makes
+/// its entry (#753): with an interrupt pending all along, the process of
+/// BUFFERS_NOW threads takes the entries of a call of 4 pages, and the one of
+/// one thread more takes one entry more. A buffer in the range ends the
+/// call with INVALID_ARGS either way and leaves no entry, and where the
+/// table is full a buffer in the range is INVALID_ARGS and none is
+/// LIMIT_REACHED, as it is with few threads.
+pub fn map_looks_at_many_buffers_in_a_section_of_its_own(_: &Boot) -> Result<(), &'static str> {
+    let objects = memory::in_use();
+    with_caller(|c| {
+        let (h, m) = make_memory(c, 4)?;
+        let few = process::BUFFERS_NOW as usize;
+        let (x0, base) = map_entries(c, h, few, false, false)?;
+        check(x0 == 0, "a map with no buffer in its range failed")?;
+        let (x0, more) = map_entries(c, h, few + 1, false, false)?;
+        check(
+            x0 == 0,
+            "a map of many threads with no buffer in its range failed",
+        )?;
+        check(
+            more == base + 1,
+            "the buffers of many threads were not looked at in a section of their own",
+        )?;
+        for threads in [few, few + 1, abi::MAX_THREADS as usize] {
+            let (x0, entries) = map_entries(c, h, threads, true, false)?;
+            check(
+                x0 == Error::InvalidArgs.code(),
+                "a buffer in the range did not end the map with INVALID_ARGS",
+            )?;
+            check(
+                entries == if threads > few { 2 } else { 1 },
+                "a buffer in the range ended the map at the wrong entry",
+            )?;
+            for clash in [false, true] {
+                let want = if clash {
+                    Error::InvalidArgs
+                } else {
+                    Error::LimitReached
+                };
+                let (x0, _) = map_entries(c, h, threads, clash, true)?;
+                check(
+                    x0 == want.code(),
+                    "a full table did not give the error of spec 11",
+                )?;
+            }
+        }
+        check(
+            memory::info(m).mappings == 0,
+            "a failed map kept its reference",
+        )?;
+        c.close(h)
+    })?;
+    check(memory::in_use() == objects, "the object stayed")
+}
+
+/// Between the section that makes the entry of a mem_map of many threads
+/// and the one that looks at their buffers, another thread cannot put a
+/// buffer in the range (#753): its `thread_create` is INVALID_ARGS, the
+/// range being taken, and the map ends with 0.
+pub fn a_buffer_cannot_join_a_range_between_the_sections(_: &Boot) -> Result<(), &'static str> {
+    let objects = memory::in_use();
+    with_caller(|c| {
+        let other = Caller::new()?;
+        let result = (|| {
+            let (h, m) = make_memory(c, 4)?;
+            let (t, th) = target_of(c)?;
+            let made = buffered_threads(t, process::BUFFERS_NOW as usize + 1, false)?;
+            let owner = other.insert(Object::Process(t), OWNER_RIGHTS)?;
+            let n = Call::MemMap.number();
+            let args = [
+                th.0,
+                h.0,
+                0,
+                4 * PAGE_SIZE,
+                BUFFER_RANGE as u64,
+                Access::ReadWrite.raw(),
+            ];
+            let mut x0 = u64::MAX;
+            with_interrupt_pending(|| {
+                c.call(n, &args);
+                check(
+                    thread::long(c.thread).is_some() && process::mappings(t) == 1,
+                    "the first entry of mem_map did not make its entry",
+                )?;
+                let at = (BUFFER_RANGE + 2 * PAGE) as u64;
+                let made = [
+                    owner.0,
+                    USER_VA as u64,
+                    USER_VA as u64,
+                    0,
+                    1,
+                    FIFO,
+                    at,
+                    0,
+                    0,
+                ];
+                other.fails(Call::ThreadCreate.number(), &made, Error::InvalidArgs)?;
+                while thread::long(c.thread).is_some() {
+                    x0 = c.again(n)[0];
+                }
+                Ok(())
+            })?;
+            check(x0 == 0, "the map did not end with 0")?;
+            check(
+                process::mapping(t, BUFFER_RANGE, 4).is_some_and(|k| !k.is_busy()),
+                "the mapping is not idle",
+            )?;
+            let mappings = memory::info(m).mappings;
+            release_threads(made);
+            other.close(owner)?;
+            c.close(th)?;
+            c.close(h)?;
+            release_target(t);
+            check(mappings == 1, "the object lost its mapping")
+        })();
+        other.release();
+        result
+    })?;
+    check(memory::in_use() == objects, "the object stayed")
+}
+
+/// A target of many threads that ends between the section that makes the
+/// entry of a mem_map and the one that looks at the buffers ends the call
+/// with BAD_STATE (#753), as one that ends between two portions does: no
+/// entry, no long call and no object stay, and the quota of the target goes
+/// back whole.
+pub fn a_target_that_ends_before_the_buffers_are_looked_at_ends_the_map(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    let (objects, processes) = (memory::in_use(), process::in_use());
+    with_caller(|c| {
+        let (h, m) = make_memory(c, 4)?;
+        let (t, th) = target_of(c)?;
+        let made = buffered_threads(t, process::BUFFERS_NOW as usize + 1, false)?;
+        let n = Call::MemMap.number();
+        let args = [
+            th.0,
+            h.0,
+            0,
+            4 * PAGE_SIZE,
+            BUFFER_RANGE as u64,
+            Access::ReadWrite.raw(),
+        ];
+        let mut last = [0; 10];
+        with_interrupt_pending(|| {
+            c.call(n, &args);
+            check(
+                thread::long(c.thread).is_some() && process::mappings(t) == 1,
+                "the first entry of mem_map did not make its entry",
+            )?;
+            // SAFETY: the test holds a reference to the process.
+            unsafe { process::end(t, ProcessState::Killed, CAUSE) };
+            cleanup::drain();
+            last = c.again(n);
+            Ok(())
+        })?;
+        let mappings = memory::info(m).mappings;
+        release_threads(made);
+        c.close(th)?;
+        c.close(h)?;
+        release_target(t);
+        let mut want = with_marks(&args);
+        want[0] = Error::BadState.code();
+        check(
+            last == want && thread::long(c.thread).is_none(),
+            "the call did not end with BAD_STATE alone",
+        )?;
+        check(mappings == 0, "the teardown of the target kept the entry")
+    })?;
+    check(
+        memory::in_use() == objects && process::in_use() == processes,
+        "the object or the target stayed",
+    )
+}
+
 /// What `exec_mapping_syncs_the_instruction_cache` watches through the
 /// test points code_synced and code_mapped (arch::cache,
 /// process::maps): the frames made coherent so far, the frames whose
@@ -14542,9 +14812,10 @@ pub fn a_touch_during_a_protect_resolves_and_present_checks_its_arguments(
 /// A mem_map of a lazy object that runs out of quota in the middle of a portion
 /// leaves no descriptor behind (kernel decision lazy, 2026-12-21): of an object
 /// of 16 pages whose frames are all taken, mapped across the boundary of two
-/// tables with the table of the first half there and no byte of quota for the
-/// second, the call fails with NO_MEMORY, none of the 16 pages translates (the
-/// 8 it mapped went), and no mapping stays. The object and the page of the
+/// tables 4 pages into its first portion of process::LAZY_PORTION pages, with
+/// the table of the first side there and no byte of quota for the second, the
+/// call fails with NO_MEMORY, none of the 16 pages translates (the 4 it mapped
+/// went), and no mapping stays. The object and the page of the
 /// first mapping go; a mapping of other pages over the same range then succeeds,
 /// and its pages are its own.
 pub fn a_map_that_runs_out_of_quota_mid_portion_leaves_no_descriptor(
@@ -14558,7 +14829,7 @@ pub fn a_map_that_runs_out_of_quota_mid_portion_leaves_no_descriptor(
         // The table of the first half of the range.
         let (anchor, _) = make_memory(c, 1)?;
         map_whole(c, own, anchor, 1, LAZY_VA, Access::ReadWrite)?;
-        let va = LAZY_VA + 0x20_0000 - 8 * PAGE;
+        let va = LAZY_VA + 0x20_0000 - 4 * PAGE;
         let (h, m) = make_lazy(c, 16)?;
         check(commit(c, h, 0, 16)[0] == 0, "the commit failed")?;
         let n = Call::MemMap.number();

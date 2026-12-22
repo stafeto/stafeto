@@ -7,7 +7,7 @@ use super::{Args, Values, caller, cause, lookup, objects, restart, run_portions,
 use crate::arch::timer as clock;
 use crate::memory::{self, Memory};
 use crate::object::Object;
-use crate::process::{self, Change, Frames};
+use crate::process::{self, BUFFERS_NOW, Change, Frames};
 use crate::thread::{self, Long, Thread};
 use crate::{arch, cleanup, sched};
 use abi::{Call, DMA_MEMORY_RIGHTS, Error, Handle, LAZY_MEMORY_RIGHTS, MEMORY_RIGHTS, Rights};
@@ -230,7 +230,15 @@ fn map_lookups(
 /// (LIMIT_REACHED).
 fn map_reserve(thread: NonNull<Thread>, a: &Args) -> Result<Change, Error> {
     let (target, m, rights, pages) = map_lookups(thread, a)?;
-    process::check_buffers(target, a[4], pages)?;
+    // A process of few threads has its buffers looked at here, before the
+    // entry is made. One of many has them looked at in the section after
+    // this (`process::step_change`), which the entry's range makes safe, and
+    // a call that fails here for want of room looks first, so that the
+    // buffer that overlaps is the error it was.
+    let now = cfg!(feature = "break-map-one-section") || process::threads(target) <= BUFFERS_NOW;
+    if now {
+        process::check_buffers(target, a[4], pages)?;
+    }
     let access = access_arg(a[5])?;
     let map = Rights::MAP_READ | Rights::MAP_WRITE | Rights::MAP_EXEC;
     let offset = (a[2] / PAGE_SIZE) as u32;
@@ -243,7 +251,14 @@ fn map_reserve(thread: NonNull<Thread>, a: &Args) -> Result<Change, Error> {
         Rights(rights.0 & map.0)
     };
     let mapping = Mapping::new(a[4], pages as u32, offset, m, kept);
-    let on = process::reserve_mapping(target, mapping, access)?;
+    let on = match process::reserve_mapping(target, mapping, access, now) {
+        Ok(on) => on,
+        Err(e @ (Error::LimitReached | Error::NoMemory)) if !now => {
+            process::check_buffers(target, a[4], pages)?;
+            return Err(e);
+        }
+        Err(e) => return Err(e),
+    };
     process::retain(target);
     Ok(on)
 }
