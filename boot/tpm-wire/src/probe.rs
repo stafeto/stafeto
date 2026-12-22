@@ -16,6 +16,10 @@ use posix_random::erase;
 /// the tests. `Err` carries the firmware's status.
 pub trait Tpm {
     fn submit(&mut self, command: &[u8], answer: &mut [u8]) -> Result<(), u64>;
+
+    /// Waits `millis` milliseconds between two attempts (the loader stalls the firmware's
+    /// clock); the tests count the waits.
+    fn pause(&mut self, _millis: u32) {}
 }
 
 /// The lines go to a function of the caller (the loader's console).
@@ -331,6 +335,36 @@ pub const FAILED_COMMAND: u32 = 1;
 pub const FAILED_LACKS: u32 = 2;
 /// How many times a derivation is tried before it is given up.
 pub const ATTEMPTS: usize = 3;
+/// The pause between two attempts, in milliseconds. A try that fails at once (a TPM that is still
+/// starting) gets a moment before the next; the pauses of one call add up to at most
+/// `(ATTEMPTS - 1) * PAUSE_MS`, and a loader that derives the identity and asks for random
+/// bytes waits at most twice that, `MAX_WAIT_MS`, in all.
+pub const PAUSE_MS: u32 = 100;
+/// The most the pauses of the identity and the random bytes add up to, in milliseconds.
+pub const MAX_WAIT_MS: u32 = 2 * (ATTEMPTS as u32 - 1) * PAUSE_MS;
+
+/// The identity failure code (`abi::IDENTITY_FAILED_PROTOCOL`): the protocol could not be
+/// looked up, opened or asked.
+pub const FAILED_PROTOCOL: u32 = 4;
+/// The identity failure code (`abi::IDENTITY_FAILED_NO_TPM`): the protocol is there and says
+/// that no TPM is present.
+pub const FAILED_NO_TPM: u32 = 5;
+/// `EFI_NOT_FOUND`: the status of a lookup of a protocol no handle has.
+pub const EFI_NOT_FOUND: u64 = (1 << 63) | 14;
+
+/// What a failed lookup of `EFI_TCG2_PROTOCOL` with firmware status `status` means: only
+/// NOT_FOUND is "no TPM on this machine" (`None`: the server keeps a key for one boot and says
+/// so); every other error is a failure with a code of its own. A key must never change without
+/// the owner asking.
+pub fn lookup_failure(status: u64) -> Option<u32> {
+    (status != EFI_NOT_FOUND).then_some(FAILED_PROTOCOL)
+}
+
+/// What the protocol's answer to `GetCapability` means for the identity: a TPM that is said not
+/// to be present is a failure (`FAILED_NO_TPM`), not "no TPM".
+pub fn presence_failure(present: bool) -> Option<u32> {
+    (!present).then_some(FAILED_NO_TPM)
+}
 
 /// The identity seed for the loader: `derive_seed` up to `ATTEMPTS` times, each failure said. The
 /// seed is secret and the caller erases it; on failure the code is `FAILED_LACKS` when the last
@@ -339,6 +373,9 @@ pub fn identity_seed(tpm: &mut dyn Tpm, say: Say<'_>) -> Result<[u8; 32], u32> {
     let mut buf = [0u8; MAX_RESPONSE];
     let mut code = FAILED_COMMAND;
     for attempt in 1..=ATTEMPTS {
+        if attempt > 1 {
+            tpm.pause(PAUSE_MS);
+        }
         match derive_seed(tpm, &mut buf, say) {
             Ok(seed) => {
                 erase(&mut buf);
@@ -366,6 +403,9 @@ pub fn random_bytes(tpm: &mut dyn Tpm, say: Say<'_>) -> Option<[u8; 32]> {
     let mut buf = [0u8; MAX_RESPONSE];
     let mut out = [0u8; 32];
     for attempt in 1..=ATTEMPTS {
+        if attempt > 1 {
+            tpm.pause(PAUSE_MS);
+        }
         match random32(tpm, &mut buf, &mut out) {
             Ok(()) => {
                 erase(&mut buf);

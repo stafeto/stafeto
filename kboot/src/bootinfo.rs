@@ -224,6 +224,10 @@ pub const SEED_MAX: usize = 64;
 /// tasks/2026-12-22-vpn-keys-decision.md, section 1): one X25519 private key before clamping.
 pub const IDENTITY_BYTES: usize = 32;
 
+/// The most identity-seed properties the parser records (`BootInfo::identity_copies`).
+#[cfg(feature = "identity")]
+pub const IDENTITY_COPIES: usize = 4;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BootInfo {
     pub memory: RegionList<MEMORY_REGIONS>,
@@ -236,16 +240,21 @@ pub struct BootInfo {
     /// missing or empty. The kernel copies up to `SEED_MAX` bytes of it
     /// and clears the whole range (spec 13.3).
     pub seed: Option<Region>,
-    /// The value of `/chosen/stafeto,identity-seed` as a range of the blob, with the rules of
-    /// `seed`: exactly `IDENTITY_BYTES` long, or None (a property of another length is not an
-    /// identity). The kernel gives it to init alone and clears the whole range.
+    /// Every `/chosen/stafeto,identity-seed` property of the tree, whatever its length (at
+    /// most `IDENTITY_COPIES`, more is `identity_bad`): the kernel clears all of them. A
+    /// well-formed tree has none, or one of exactly `IDENTITY_BYTES`.
     #[cfg(feature = "identity")]
-    pub identity: Option<Region>,
+    pub identity_copies: RegionList<IDENTITY_COPIES>,
     /// The value of `/chosen/stafeto,identity-failed`: the loader found a TPM and could not
     /// derive an identity from it, and says why (a code of the loader's). None when the tree
-    /// does not say.
+    /// does not say, or when the property is malformed (then `identity_bad`).
     #[cfg(feature = "identity")]
     pub identity_failed: Option<u32>,
+    /// The identity properties are malformed: a seed of another length, more than one seed, a
+    /// failure code that is not 4 bytes, or more than one failure code. The kernel reads this
+    /// as a failure, never as no identity.
+    #[cfg(feature = "identity")]
+    pub identity_bad: bool,
     pub uart_pl011: Option<Region>,
     /// The first 16550 node, the console of a machine without a PL011
     /// (the loader writes it from the SPCR).
@@ -325,9 +334,13 @@ struct Node<'a> {
     no_map: bool,
     rng_seed: Option<Region>,
     #[cfg(feature = "identity")]
-    identity: Option<Region>,
+    identity_copies: RegionList<IDENTITY_COPIES>,
     #[cfg(feature = "identity")]
     identity_failed: Option<u32>,
+    #[cfg(feature = "identity")]
+    identity_failed_seen: bool,
+    #[cfg(feature = "identity")]
+    identity_bad: bool,
 }
 
 impl<'a> Node<'a> {
@@ -350,9 +363,13 @@ impl<'a> Node<'a> {
             no_map: false,
             rng_seed: None,
             #[cfg(feature = "identity")]
-            identity: None,
+            identity_copies: RegionList::new(),
             #[cfg(feature = "identity")]
             identity_failed: None,
+            #[cfg(feature = "identity")]
+            identity_failed_seen: false,
+            #[cfg(feature = "identity")]
+            identity_bad: false,
         }
     }
 
@@ -582,8 +599,9 @@ fn classify(
         info.seed = node.rng_seed;
         #[cfg(feature = "identity")]
         {
-            info.identity = node.identity;
+            info.identity_copies = node.identity_copies;
             info.identity_failed = node.identity_failed;
+            info.identity_bad = node.identity_bad;
         }
         info.panic_reset = has_argument(node.bootargs, "stafeto.panic=reset");
     }
@@ -661,9 +679,11 @@ pub fn parse(fdt: &Fdt<'_>) -> Result<BootInfo, BootInfoError> {
         initrd: None,
         seed: None,
         #[cfg(feature = "identity")]
-        identity: None,
+        identity_copies: RegionList::new(),
         #[cfg(feature = "identity")]
         identity_failed: None,
+        #[cfg(feature = "identity")]
+        identity_bad: false,
         uart_pl011: None,
         uart_16550: None,
         gic: None,
@@ -715,14 +735,30 @@ pub fn parse(fdt: &Fdt<'_>) -> Result<BootInfo, BootInfoError> {
                         })
                     }
                     #[cfg(feature = "identity")]
-                    "stafeto,identity-seed" if value.len() == IDENTITY_BYTES => {
-                        node.identity = Some(Region {
+                    "stafeto,identity-seed" => {
+                        // Every copy is recorded, so that the kernel clears it; a seed of
+                        // another length, a second seed or one too many to record is bad.
+                        let region = Region {
                             base: fdt.offset_of(value) as u64,
                             size: value.len() as u64,
-                        })
+                        };
+                        if value.len() != IDENTITY_BYTES
+                            || !node.identity_copies.as_slice().is_empty()
+                            || node.identity_copies.push(region).is_err()
+                        {
+                            node.identity_bad = true;
+                            // Still recorded when there is room: it is cleared all the same.
+                            let _ = node.identity_copies.push(region);
+                        }
                     }
                     #[cfg(feature = "identity")]
-                    "stafeto,identity-failed" => node.identity_failed = be32(value, 0).ok(),
+                    "stafeto,identity-failed" => {
+                        if value.len() != 4 || node.identity_failed_seen {
+                            node.identity_bad = true;
+                        }
+                        node.identity_failed_seen = true;
+                        node.identity_failed = be32(value, 0).ok();
+                    }
                     _ => {}
                 }
             }
@@ -1411,24 +1447,90 @@ mod tests {
     fn the_identity_seed_is_a_range_of_the_blob_of_exactly_32_bytes() {
         let value: Vec<u8> = (0..32).map(|i| i as u8 + 1).collect();
         let tree = tree_with_chosen(&[("stafeto,identity-seed", &value)]);
-        let found = info(&tree).unwrap().identity.unwrap();
+        let i = info(&tree).unwrap();
+        assert!(!i.identity_bad);
+        let [found] = i.identity_copies.as_slice() else {
+            panic!("one copy");
+        };
         assert_eq!(found.size, 32);
         let at = found.base as usize;
         assert_eq!(&tree[at..at + 32], &value[..]);
-        // Another length is no identity, and the rng-seed is not one.
-        for bad in [&value[..31], &[value.clone(), vec![0]].concat()[..]] {
-            let tree = tree_with_chosen(&[("stafeto,identity-seed", bad)]);
-            assert_eq!(info(&tree).unwrap().identity, None);
-        }
+        // The rng-seed is not an identity, and a tree with neither says nothing.
         let tree = tree_with_chosen(&[("rng-seed", &value)]);
-        assert_eq!(info(&tree).unwrap().identity, None);
-        assert_eq!(info(VIRT).unwrap().identity, None);
+        let i = info(&tree).unwrap();
+        assert!(i.identity_copies.as_slice().is_empty() && !i.identity_bad);
+        let i = info(VIRT).unwrap();
+        assert!(i.identity_copies.as_slice().is_empty() && !i.identity_bad);
+    }
+
+    /// A seed of another length, a doubled seed, a short or doubled failure code: the tree is
+    /// malformed, and every copy of a seed is still recorded, so that the kernel clears it.
+    #[test]
+    fn a_malformed_identity_is_flagged_and_every_copy_is_recorded() {
+        let v32 = [9u8; 32];
+        let bad = |props: &[(&str, &[u8])]| {
+            let tree = tree_with_chosen(props);
+            let i = info(&tree).unwrap();
+            (
+                i.identity_bad,
+                i.identity_copies.as_slice().len(),
+                i.identity_failed,
+            )
+        };
+        // Wrong lengths.
+        assert_eq!(
+            bad(&[("stafeto,identity-seed", &v32[..31])]),
+            (true, 1, None)
+        );
+        assert_eq!(
+            bad(&[("stafeto,identity-seed", &[v32.to_vec(), vec![1]].concat())]),
+            (true, 1, None)
+        );
+        assert_eq!(bad(&[("stafeto,identity-seed", &[])]), (true, 1, None));
+        // A doubled seed (the builder keeps both properties).
+        assert_eq!(
+            bad(&[
+                ("stafeto,identity-seed", &v32),
+                ("stafeto,identity-seed", &v32)
+            ]),
+            (true, 2, None)
+        );
+        // More than the parser records: still bad, the first four recorded.
+        let many: Vec<(&str, &[u8])> = (0..6)
+            .map(|_| ("stafeto,identity-seed", &v32[..]))
+            .collect();
+        assert_eq!(bad(&many), (true, 4, None));
+        // A failure code of 3 or 5 bytes, and a doubled one.
+        assert_eq!(
+            bad(&[("stafeto,identity-failed", &[0, 0, 2])]),
+            (true, 0, None)
+        );
+        assert_eq!(
+            bad(&[("stafeto,identity-failed", &[0, 0, 0, 0, 2])]),
+            (true, 0, Some(0))
+        );
+        assert_eq!(
+            bad(&[
+                ("stafeto,identity-failed", &[0, 0, 0, 2]),
+                ("stafeto,identity-failed", &[0, 0, 0, 3])
+            ]),
+            (true, 0, Some(3))
+        );
+        // A good seed with a good failure code: not malformed here (the kernel reads the code).
+        assert_eq!(
+            bad(&[
+                ("stafeto,identity-seed", &v32),
+                ("stafeto,identity-failed", &[0, 0, 0, 2])
+            ]),
+            (false, 1, Some(2))
+        );
     }
 
     #[test]
     fn the_identity_failure_code_is_read_from_chosen_only() {
         let tree = tree_with_chosen(&[("stafeto,identity-failed", &[0, 0, 0, 2])]);
-        assert_eq!(info(&tree).unwrap().identity_failed, Some(2));
+        let i = info(&tree).unwrap();
+        assert_eq!((i.identity_failed, i.identity_bad), (Some(2), false));
         assert_eq!(info(VIRT).unwrap().identity_failed, None);
         let tree = Builder::new()
             .begin("")
@@ -1443,7 +1545,8 @@ mod tests {
             .end()
             .finish();
         let i = info(&tree).unwrap();
-        assert_eq!((i.identity, i.identity_failed), (None, None));
+        assert!(i.identity_copies.as_slice().is_empty());
+        assert_eq!((i.identity_failed, i.identity_bad), (None, false));
     }
 
     #[test]

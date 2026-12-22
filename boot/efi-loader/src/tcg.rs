@@ -15,4 +15,8 @@ impl Tpm for Protocol<'_> {
             .submit_command(command, answer)
             .map_err(|e| e.status().0 as u64)
     }
+
+    fn pause(&mut self, millis: u32) {
+        uefi::boot::stall(core::time::Duration::from_millis(u64::from(millis)));
+    }
 }

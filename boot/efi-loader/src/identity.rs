@@ -23,6 +23,9 @@ use uefi::proto::tcg::v2::Tcg;
 /// identity is given then (`abi::IDENTITY_FAILED`).
 pub const NO_ENTROPY: u32 = 3;
 
+// The other codes are those of `tpm_wire::probe` (1 a command failed, 2 the TPM lacks one, 4 the
+// protocol could not be used, 5 it says no TPM is present); `abi::IDENTITY_FAILED_*` names all.
+
 /// What the TPM gave.
 pub struct Found {
     /// The identity seed, secret: moved into the tree and erased by the caller.
@@ -37,53 +40,66 @@ fn say(text: &str) {
     crate::say(text);
 }
 
-/// Looks for the TPM and asks it. No protocol, or a protocol that reports no TPM present, gives
-/// nothing and no failure code: the server then keeps a key for one boot (the VPN service says
-/// so). A TPM that fails gives the code, and the VPN service starts no tunnel.
+/// Looks for the TPM and asks it. No handle with the protocol gives nothing and no failure
+/// code: the server then keeps a key for one boot (the VPN service says so). Anything else that
+/// goes wrong gives a code, and the VPN service starts no tunnel.
 pub fn collect() -> Found {
     let none = Found {
         seed: None,
         failed: None,
         random: None,
     };
+    // Only "no handle has the protocol" is "no TPM on this machine". Every other error of the
+    // lookup, an open that fails, a protocol that cannot be asked and a protocol that says
+    // no TPM is present are failures with a code of their own: the key never changes without
+    // the owner asking, and `identity boot` in the user data is the way out.
+    let fail = |code: u32, why: &str| {
+        say(&format!(
+            "efi-loader: identity: {why} (code {code}): the VPN will not start; the line `identity boot` in the user data gives a key for one boot\n"
+        ));
+        Found {
+            seed: None,
+            failed: Some(code),
+            random: None,
+        }
+    };
     let handle = match boot::get_handle_for_protocol::<Tcg>() {
         Ok(handle) => handle,
         Err(e) => {
-            say(&format!(
-                "efi-loader: identity: no EFI_TCG2_PROTOCOL ({:?}): no TPM on this machine, no identity seed\n",
-                e.status()
-            ));
-            return none;
+            return match probe::lookup_failure(e.status().0 as u64) {
+                None => {
+                    say(
+                        "efi-loader: identity: no EFI_TCG2_PROTOCOL: no TPM on this machine, no identity seed\n",
+                    );
+                    none
+                }
+                Some(code) => fail(
+                    code,
+                    &format!("the lookup of EFI_TCG2_PROTOCOL failed ({:?})", e.status()),
+                ),
+            };
         }
     };
     let mut tcg = match boot::open_protocol_exclusive::<Tcg>(handle) {
         Ok(tcg) => tcg,
         Err(e) => {
-            say(&format!(
-                "efi-loader: identity: EFI_TCG2_PROTOCOL not opened ({:?})\n",
-                e.status()
-            ));
-            return Found {
-                failed: Some(probe::FAILED_COMMAND),
-                ..none
-            };
+            return fail(
+                probe::FAILED_PROTOCOL,
+                &format!("EFI_TCG2_PROTOCOL not opened ({:?})", e.status()),
+            );
         }
     };
     match tcg.get_capability() {
-        Ok(c) if c.tpm_present() => {}
-        Ok(_) => {
-            say("efi-loader: identity: the protocol reports no TPM present, no identity seed\n");
-            return none;
+        Ok(c) => {
+            if let Some(code) = probe::presence_failure(c.tpm_present()) {
+                return fail(code, "the protocol says that no TPM is present");
+            }
         }
         Err(e) => {
-            say(&format!(
-                "efi-loader: identity: protocol GetCapability failed ({:?})\n",
-                e.status()
-            ));
-            return Found {
-                failed: Some(probe::FAILED_COMMAND),
-                ..none
-            };
+            return fail(
+                probe::FAILED_PROTOCOL,
+                &format!("the protocol's GetCapability failed ({:?})", e.status()),
+            );
         }
     }
     let mut log = |args: core::fmt::Arguments<'_>| say(&format!("efi-loader: {args}"));
@@ -106,7 +122,7 @@ pub fn collect() -> Found {
         },
         Err(code) => {
             say(&format!(
-                "efi-loader: identity: a TPM is there and gave no identity (code {code}): the VPN will not start\n"
+                "efi-loader: identity: a TPM is there and gave no identity (code {code}): the VPN will not start; the line `identity boot` in the user data gives a key for one boot\n"
             ));
             Found {
                 seed: None,

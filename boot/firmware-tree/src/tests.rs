@@ -710,8 +710,10 @@ fn the_identity_goes_into_the_trees_chosen_node_and_the_kernel_finds_it() {
     assert_eq!(placeholder, [0; 32]);
     let blob = build_with(&placeholder, None);
     let (_, info) = check(&blob, &placement()).unwrap();
-    let found = info
-        .identity
+    let found = *info
+        .identity_copies
+        .as_slice()
+        .first()
         .expect("the kernel finds no identity seed in the tree");
     assert_eq!(found.size, 32);
     assert_eq!(info.identity_failed, None);
@@ -727,8 +729,10 @@ fn the_identity_goes_into_the_trees_chosen_node_and_the_kernel_finds_it() {
     // A failure code, and no seed.
     let blob = build_with(&[], Some(3));
     let (_, info) = check(&blob, &placement()).unwrap();
-    assert_eq!((info.identity, info.identity_failed), (None, Some(3)));
+    assert!(info.identity_copies.as_slice().is_empty() && !info.identity_bad);
+    assert_eq!(info.identity_failed, Some(3));
     // Neither.
     let (_, info) = run(&Machine::qemu()).unwrap();
-    assert_eq!((info.identity, info.identity_failed), (None, None));
+    assert!(info.identity_copies.as_slice().is_empty() && !info.identity_bad);
+    assert_eq!(info.identity_failed, None);
 }

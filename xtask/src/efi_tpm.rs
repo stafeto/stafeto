@@ -437,6 +437,11 @@ pub fn identity() -> Result<(), String> {
         "TPM without HMAC",
         "a TPM is there and gave no identity (code 2)",
     )?;
+    expect(
+        &h,
+        "TPM without HMAC",
+        "the line `identity boot` in the user data",
+    )?;
     expect(&h, "TPM without HMAC", "identity   failed, code 2")?;
     expect(
         &h,

@@ -177,10 +177,15 @@ fn report(boot: &Boot, clock: Clock, init: &Program) {
     // The length of the boot seed the tree holds (spec 13.3); init gets it.
     kprintln!("seed       {} bytes", info.seed.map_or(0, |r| r.size));
     // Whether the tree holds an identity seed or the loader's failure code; no byte of it.
-    match (info.identity, info.identity_failed) {
-        (_, Some(code)) => kprintln!("identity   failed, code {code}"),
-        (Some(_), None) => kprintln!("identity   seed present"),
-        (None, None) => kprintln!("identity   none"),
+    match (
+        info.identity_bad,
+        info.identity_failed,
+        info.identity_copies.as_slice().len(),
+    ) {
+        (true, _, _) => kprintln!("identity   malformed in the tree"),
+        (_, Some(code), _) => kprintln!("identity   failed, code {code}"),
+        (_, None, 0) => kprintln!("identity   none"),
+        (_, None, _) => kprintln!("identity   seed present"),
     }
     if let Some(r) = info.uart_pl011 {
         kprintln!("pl011      {:#x}", r.base);

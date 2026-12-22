@@ -121,65 +121,86 @@ pub unsafe fn take_seed(boot: &Boot, page: *mut u8) {
 }
 
 /// Moves the identity seed, the value of `/chosen/stafeto,identity-seed`, to `page`, the page of
-/// abi::INIT_IDENTITY (layout there), and clears the property in the device tree, all of its
-/// bytes. When the tree has the seed the state is READY; when it has only the loader's failure code,
-/// FAILED with the code; else the page stays zero (NONE). A tree that has both is the
-/// loader's error: the seed goes and the failure code stays, FAILED is the safe reading.
-/// O(IDENTITY_BYTES), once, before init. Returns the state of the page and whether the tree's
-/// range reads zero afterwards.
+/// abi::INIT_IDENTITY (layout there), and clears every copy of the property in the device tree,
+/// all of its bytes, whatever its length. The state is `abi::identity_state` of the tree: READY
+/// for one seed of 32 bytes that is not all zero; FAILED for the loader's failure code, for a
+/// malformed tree (a seed of another length, a doubled or short property) and for an all-zero
+/// seed, with no seed in the page; NONE for a tree with no identity property. O(IDENTITY_BYTES),
+/// once, before init. Returns the state of the page and whether every range reads zero
+/// afterwards.
 ///
 /// # Safety
 ///
 /// `page` is aligned to 4 bytes, writable for `INIT_IDENTITY_AT + INIT_IDENTITY_BYTES` bytes,
 /// and nothing else uses it.
 pub unsafe fn take_identity(boot: &Boot, page: *mut u8) -> (u32, bool) {
-    let seed = boot.info.identity.map(|r| {
-        let at = (LINEAR_BASE + (boot.dtb.base + r.base) as usize) as *mut u8;
-        (at, r.size as usize)
-    });
-    // SAFETY: `parse` took the range from the blob, which lies in the mapped GiB, and it is
+    let list = boot.info.identity_copies.as_slice();
+    let mut copies = [(core::ptr::null_mut::<u8>(), 0usize); kboot::bootinfo::IDENTITY_COPIES];
+    for (slot, r) in copies.iter_mut().zip(list) {
+        *slot = (
+            (LINEAR_BASE + (boot.dtb.base + r.base) as usize) as *mut u8,
+            r.size as usize,
+        );
+    }
+    // SAFETY: `parse` took the ranges from the blob, which lies in the mapped GiB, and it is
     // RAM, so the linear map writes it; `page` is the caller's.
-    unsafe { take_identity_from(seed, boot.info.identity_failed, page) }
+    unsafe {
+        take_identity_from(
+            &copies[..list.len()],
+            boot.info.identity_bad,
+            boot.info.identity_failed,
+            page,
+        )
+    }
 }
 
-/// `take_identity` over the seed at `seed` (its address and size) and the loader's failure
-/// code, so that a test can give it a tree of its own.
+/// `take_identity` over the copies at `copies` (address and size of each) and the parser's
+/// reading of the tree, so that a test can give it a tree of its own.
 ///
 /// # Safety
 ///
-/// As `take_identity`; `seed` is writable for its size.
+/// As `take_identity`; every range of `copies` is writable.
 pub unsafe fn take_identity_from(
-    seed: Option<(*mut u8, usize)>,
+    copies: &[(*mut u8, usize)],
+    bad: bool,
     failed: Option<u32>,
     page: *mut u8,
 ) -> (u32, bool) {
-    let mut state = abi::IDENTITY_NONE;
-    let mut code = 0u32;
-    if let Some((at, size)) = seed {
-        let n = size.min(abi::INIT_IDENTITY_BYTES);
-        // SAFETY: the caller's ranges.
-        unsafe {
-            core::ptr::copy_nonoverlapping(at, page.add(abi::INIT_IDENTITY_AT), n);
-            #[cfg(not(feature = "break-identity-wipe"))]
-            wipe(at, size);
-        }
-        state = abi::IDENTITY_READY;
+    let mut seeds: [&[u8]; kboot::bootinfo::IDENTITY_COPIES] =
+        [&[]; kboot::bootinfo::IDENTITY_COPIES];
+    for (slot, (at, size)) in seeds.iter_mut().zip(copies) {
+        // SAFETY: the caller's range, read before anything is written.
+        *slot = unsafe { core::slice::from_raw_parts(*at, *size) };
     }
-    if let Some(why) = failed {
-        state = abi::IDENTITY_FAILED;
-        code = why;
+    let (state, code) = abi::identity_state(bad, failed, &seeds[..copies.len()]);
+    if state == abi::IDENTITY_READY {
+        // SAFETY: one range of 32 bytes (`identity_state`), and the room in the page.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                copies[0].0,
+                page.add(abi::INIT_IDENTITY_AT),
+                abi::INIT_IDENTITY_BYTES,
+            );
+        }
+    } else {
         // SAFETY: the room of the seed in the page is the caller's.
         unsafe { wipe(page.add(abi::INIT_IDENTITY_AT), abi::INIT_IDENTITY_BYTES) };
+    }
+    #[cfg(not(feature = "break-identity-wipe"))]
+    for (at, size) in copies {
+        // SAFETY: the caller's range.
+        unsafe { wipe(*at, *size) };
     }
     // SAFETY: the first eight bytes of the page are the caller's.
     unsafe {
         page.cast::<u32>().write(state.to_le());
         page.cast::<u32>().add(1).write(code.to_le());
     }
-    // Whether the seed's range in the tree reads zero now: init's start says so on the console.
-    // SAFETY: the caller's range.
-    let clear =
-        seed.is_none_or(|(at, size)| (0..size).all(|i| unsafe { at.add(i).read_volatile() } == 0));
+    // Whether every range reads zero now: init's start says so on the console.
+    let clear = copies
+        .iter()
+        // SAFETY: the caller's range.
+        .all(|(at, size)| (0..*size).all(|i| unsafe { at.add(i).read_volatile() } == 0));
     (state, clear)
 }
 

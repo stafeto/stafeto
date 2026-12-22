@@ -474,7 +474,10 @@ fn make_tree(
     let (summary, info) = check::check(&blob, &at).unwrap_or_else(|e| refuse(&e));
     #[cfg(feature = "vpn-identity")]
     IDENTITY_AT.store(
-        info.identity.map_or(0, |r| r.base),
+        info.identity_copies
+            .as_slice()
+            .first()
+            .map_or(0, |r| r.base),
         core::sync::atomic::Ordering::Relaxed,
     );
     (blob, classified, summary, info.seed)
@@ -693,9 +696,11 @@ fn main() -> Status {
     // tasks/2026-12-22-vpn-keys-decision.md, section 4).
     #[cfg(feature = "vpn-identity")]
     if found.seed.is_none()
-        && let Some(mut withheld) = id.seed.take()
+        && let Some(withheld) = id.seed.as_mut()
     {
-        posix_random::erase(&mut withheld);
+        // Erased where it lies: `take` would leave the bytes behind in `id`.
+        posix_random::erase(withheld);
+        id.seed = None;
         id.failed = Some(identity::NO_ENTROPY);
         say("efi-loader: identity: no source of random bytes at all: the identity is withheld\n");
     }
@@ -705,8 +710,9 @@ fn main() -> Status {
     }
     // The heap never frees: the tree is built with a placeholder of zeros, and
     // the seed is written into the tree's room as the last step.
-    let mut seed = found.seed.take();
-    let placeholder: Vec<u8> = seed
+    // The seed stays in `found` and is erased there (a `take` would leave the bytes in `found`).
+    let placeholder: Vec<u8> = found
+        .seed
         .as_ref()
         .map_or_else(Vec::new, |s| firmware_tree::seed::for_tree(s).to_vec());
 
@@ -742,7 +748,7 @@ fn main() -> Status {
     let (mut blob, _, _, at) = make_tree(&platform, &final_map, &loaded, boot_mpidr, &placeholder);
     write_tree(&blob, loaded.tree);
     posix_random::erase(&mut blob);
-    if let Some(bytes) = seed.as_mut() {
+    if let Some(bytes) = found.seed.as_mut() {
         // No property to patch only under `break-no-seed`, which leaves it out.
         if let Some(at) = at {
             // SAFETY: the tree's room, allocated for it and ours.

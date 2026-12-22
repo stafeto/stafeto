@@ -265,6 +265,8 @@ struct Model {
     /// The counter that makes GetRandom differ.
     ticks: u8,
     sent: Vec<u32>,
+    /// The waits between attempts, in milliseconds.
+    pauses: Vec<u32>,
 }
 
 fn answer(tag: u16, code: u32, handles: &[u32], params: &[u8]) -> Vec<u8> {
@@ -294,6 +296,7 @@ impl Model {
             mode,
             ticks: 0,
             sent: Vec::new(),
+            pauses: Vec::new(),
         }
     }
 
@@ -370,6 +373,10 @@ impl Model {
 }
 
 impl Tpm for Model {
+    fn pause(&mut self, millis: u32) {
+        self.pauses.push(millis);
+    }
+
     fn submit(&mut self, command: &[u8], out: &mut [u8]) -> Result<(), u64> {
         if let Mode::Down(status) = self.mode {
             return Err(status);
@@ -652,4 +659,46 @@ fn the_random_bytes_of_the_tpm_come_in_32_and_a_failure_is_none() {
         probe::random_bytes(&mut Model::new(1, Mode::Rc(0x101)), &mut |_| {}),
         None
     );
+}
+
+#[test]
+fn only_not_found_is_no_tpm_and_a_tpm_said_absent_is_a_failure() {
+    // The status the firmware gives for no handle with the protocol.
+    assert_eq!(probe::lookup_failure(probe::EFI_NOT_FOUND), None);
+    // Every other error of the lookup is a failure with a code of its own.
+    for status in [
+        0x8000_0000_0000_0002u64, // INVALID_PARAMETER
+        0x8000_0000_0000_0007,    // DEVICE_ERROR, any error
+        0x8000_0000_0000_000f,    // ACCESS_DENIED
+        0x8000_0000_0000_0009,    // BUFFER_TOO_SMALL
+        0,
+    ] {
+        assert_eq!(
+            probe::lookup_failure(status),
+            Some(probe::FAILED_PROTOCOL),
+            "{status:#x}"
+        );
+    }
+    assert_eq!(probe::presence_failure(true), None);
+    assert_eq!(probe::presence_failure(false), Some(probe::FAILED_NO_TPM));
+    assert_ne!(probe::FAILED_NO_TPM, probe::FAILED_PROTOCOL);
+}
+
+#[test]
+fn the_attempts_wait_between_them_and_the_wait_is_bounded() {
+    let mut m = Model::new(1, Mode::Rc(0x101));
+    assert_eq!(
+        probe::identity_seed(&mut m, &mut |_| {}),
+        Err(probe::FAILED_COMMAND)
+    );
+    assert_eq!(m.pauses, [probe::PAUSE_MS; probe::ATTEMPTS - 1]);
+    let mut m = Model::new(1, Mode::Rc(0x101));
+    assert_eq!(probe::random_bytes(&mut m, &mut |_| {}), None);
+    assert_eq!(m.pauses.len(), probe::ATTEMPTS - 1);
+    // A first try that works waits not at all.
+    let mut m = Model::new(1, Mode::Good);
+    probe::identity_seed(&mut m, &mut |_| {}).unwrap();
+    assert!(m.pauses.is_empty());
+    // The bound the loader's whole wait has: both calls failing.
+    assert_eq!(probe::MAX_WAIT_MS, 400);
 }
