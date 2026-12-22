@@ -686,19 +686,13 @@ fn traced_run(
             "traced: handing batches to cwrelay as cwrelay-t, one call in 1",
             STEP_WITHIN,
         )?;
-        // Some IPC for the spans to be made of.
-        for round in 0..6 {
-            capture(
-                &mut run,
-                "for f in /bin/*; do ls -l $f > /dev/null; done",
-                &format!("t2{round}"),
-                STEP_WITHIN,
-            )?;
-            if fake.log().iter().any(|l| l.contains("tls service=xray")) {
-                break;
-            }
+        // Some IPC for the spans to be made of; the console is busy with the lines of the
+        // kernel's counters in this image, so the commands are sent and not waited for.
+        for _ in 0..4 {
+            run.send("ls -l /bin > /dev/null")?;
+            std::thread::sleep(Duration::from_secs(2));
         }
-        let spans = fake.wait("spans of traced", STEP_WITHIN, |l| {
+        let spans = fake.wait("spans of traced", Duration::from_secs(240), |l| {
             l.contains("tls service=xray")
         })?;
         if !spans.contains("sig=ok")
