@@ -1337,8 +1337,10 @@ fn identity_seed_is_taken_and_cleared_in_the_tree(_boot: &Boot) -> Result<(), &'
     let word = |page: &[u32; 10], i: usize| u32::from_le(page[i]);
     let want: [u8; 32] = core::array::from_fn(|i| 0x40 + i as u8);
     let zero_tree = |t: &[u8]| {
-        t.iter()
-            .all(|&b| unsafe { core::ptr::read_volatile(&b) } == 0)
+        t.iter().all(|b| {
+            // SAFETY: a reference to a byte of the tree of this test is valid for a read.
+            unsafe { core::ptr::read_volatile(b) == 0 }
+        })
     };
     // READY: the seed in the page, the tree cleared.
     let mut tree = want;
@@ -1370,7 +1372,10 @@ fn identity_seed_is_taken_and_cleared_in_the_tree(_boot: &Boot) -> Result<(), &'
     let (mut a1, mut a2, mut b1, mut b2) = (want, want, want, want);
     let mut short = [0x41u8; 31];
     let mut long = [0x42u8; 33];
-    let cases: [(&str, &mut [&mut [u8]], bool, Option<u32>, u32); 5] = [
+    /// The name, the copies of the seed in the tree, the parser's flag, the loader's code and the
+    /// code that the page must hold.
+    type Case<'a, 'b> = (&'a str, &'a mut [&'b mut [u8]], bool, Option<u32>, u32);
+    let cases: [Case; 5] = [
         ("code", &mut [&mut a1], false, Some(2), 2),
         (
             "short",
