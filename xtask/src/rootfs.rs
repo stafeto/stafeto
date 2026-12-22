@@ -919,7 +919,11 @@ pub fn twin(name: &str) -> &str {
     if let Some(base) = small_name(name) {
         return base;
     }
-    if name == crate::pi5::QEMU_IMAGE || name == crate::pi5::WAKE_IMAGE {
+    if name == crate::pi5::QEMU_IMAGE
+        || name == crate::pi5::WAKE_IMAGE
+        || name == crate::pi5::BREAK_INIT_IMAGE
+        || name == crate::pi5::BREAK_POWER_IMAGE
+    {
         return crate::pi5::IMAGE;
     }
     if crate::layer_cli::is_image(name)

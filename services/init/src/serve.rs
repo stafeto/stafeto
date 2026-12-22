@@ -2541,6 +2541,13 @@ impl Init {
             return refuse(Error::BadState);
         }
         let at = now();
+        #[cfg(feature = "break-heartbeat-hang")]
+        if at > 40 * 1_000_000_000 {
+            // The planted fault: init spins here and never answers a heartbeat again.
+            loop {
+                core::hint::spin_loop();
+            }
+        }
         if let Some(silent_ns) = entry.watch.as_mut().and_then(|w| w.recovered(at)) {
             println!(
                 "init: {} recovered after {} ms",
