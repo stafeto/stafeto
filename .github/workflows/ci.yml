@@ -1,7 +1,9 @@
 name: ci
 
 on:
+  # `ready_for_review` runs a draft again once it is ready.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   # A merge into main is the merge batch that already ran on the same tree, and the nightly run
   # (nightly.yml calls this workflow on main) covers main itself; the release branches run on
   # every push.
@@ -39,12 +41,15 @@ env:
 # the others do. `ci` is green when `build` and all the groups are. The long cases that
 # no request runs are in nightly.yml.
 #
-# A pull request runs the groups its changed paths can reach (`cargo xtask ci-scope`, the map
-# is `GROUP_RULES` in xtask/src/ci_scope.rs) and leaves out the deliberate breaks of the features
-# it cannot reach; the log of the step `Scope of the run` names what was skipped and why. The merge
-# queue and the pull requests of a merge batch (`merge-batch-*`) run every group and every job and
-# leave out the breaks of the features their paths cannot reach. The nightly run on main and the
-# pushes to release branches run everything, as does a change of tools/, xtask/ or this workflow.
+# A pull request is a short tier and the merge batch is the only full gate (`cargo xtask ci-scope`,
+# the map is `GROUP_RULES` in xtask/src/ci_scope.rs): build, lint, the host tests, the kernel boots, a
+# smoke of guests, the groups its changed paths can reach and the probes its diff adds or edits. A
+# change of the kernel, kcore, the ABI, init or the pin of relibc runs every group once, and so does
+# the label `full-ci` (read when the run starts: add it before a push or re-run the jobs). A draft
+# runs build, lint and the host tests only. The merge queue, the pull requests of a merge batch
+# (`merge-batch-*`) and the release branches run every group and job, and the batch and the queue
+# leave out the breaks of the features their paths cannot reach; the nightly run on main runs
+# everything. The log of the step `Scope of the run` names the tier and what was skipped and why.
 jobs:
   build:
     name: build
@@ -56,6 +61,7 @@ jobs:
       nginx_probe: ${{ steps.scope.outputs.nginx_probe }}
       pkg: ${{ steps.scope.outputs.pkg }}
       breaks: ${{ steps.scope.outputs.breaks }}
+      smoke_probes: ${{ steps.scope.outputs.smoke_probes }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -79,14 +85,22 @@ jobs:
       - name: Install the pinned toolchain
         run: rustup toolchain install
 
-      # A pull request is narrowed in groups and breaks; a merge batch and the merge queue run every
-      # group and narrow the breaks only; every other event (the nightly run, a release branch) is
-      # full. A change that cannot be read (a base that is not fetched) runs everything.
+      # The offline relibc dependency check walks every target, including
+      # dependencies absent from the host and bare-metal builds.
+      - name: Fetch locked workspace dependencies for all targets
+        run: cargo fetch --locked
+
+      # The tier: a pull request is the short tier (a draft: host only, the label `full-ci`: every
+      # group); a merge batch and the merge queue run every group and narrow the breaks only; every
+      # other event (the nightly run, a release branch) is full. A change that cannot be read (a
+      # base that is not fetched) runs everything.
       - name: Scope of the run
         id: scope
         env:
           EVENT: ${{ github.event_name }}
           HEAD_REF: ${{ github.head_ref }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+          FULL_CI_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'full-ci') }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
         run: |
           mode=--full
@@ -94,9 +108,11 @@ jobs:
             mode=--groups-full
           elif [ "$EVENT" = pull_request ]; then
             mode=
+            if [ "$DRAFT" = true ]; then mode=--draft; fi
+            if [ "$FULL_CI_LABEL" = true ]; then mode=--groups-full; fi
           fi
-          if [ "$mode" = --full ]; then
-            cargo xtask ci-scope --full
+          if [ "$mode" = --full ] || [ "$mode" = --draft ]; then
+            cargo xtask ci-scope $mode
           elif git fetch --no-tags --depth=1 origin "$BASE_SHA"; then
             cargo xtask ci-scope $mode --base "$BASE_SHA"
           else
@@ -182,6 +198,7 @@ jobs:
         group: ${{ fromJSON(needs.build.outputs.groups) }}
     env:
       CI_BREAK_FAMILIES: ${{ needs.build.outputs.breaks }}
+      CI_SMOKE_PROBES: ${{ needs.build.outputs.smoke_probes }}
     steps:
       # The second at which the job should have ended its work: the limit of the
       # job (60 minutes) less 5 for the logs. A Timing probe that failed is run

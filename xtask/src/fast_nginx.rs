@@ -1162,7 +1162,9 @@ fn scenario(
             slow * 100.0
         ));
         // The counters judge the wake: a lost wake is a fault of the code.
-        let wakes = wakes_line(run)?.since(&before);
+        let after = wakes_line(run)?;
+        println!("fast-nginx: 5: counters before {before:?}, after {after:?}");
+        let wakes = after.since(&before);
         check_wakes(&wakes)?;
         notes.push(format!(
             "5: {} sleeps of the worker during the pauses, {} ended by a notification ({:.1} for each of {WAKE_REQUESTS} answers, at least {BELLS_PER_ANSWER_MIN}), {} by the deadline ({} of those with a frame already in the ring, at most 1 %), {} by another descriptor",
@@ -1630,9 +1632,29 @@ pub fn wakes_line(run: &mut qemu::Run) -> Result<Wakes, String> {
     parse_wakes(&line).ok_or_else(|| format!("no counters in {line:?}"))
 }
 
+/// The command of the ask `n`: its reply differs from its echo by the quotes.
+fn wakes_mark_command(n: u32) -> String {
+    format!("echo wakes-\"mark\"-{n}-end")
+}
+
+/// The reply of the shell to the command of the ask `n`.
+fn wakes_mark_reply(n: u32) -> String {
+    format!("wakes-mark-{n}-end")
+}
+
+/// The marks of the asks for the counters of the worker, so that each ask has a mark of its own.
+static WAKES_MARKS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// The line `fast: wakes` that the worker prints after the shell has run the command of this ask.
+/// The mark is the reply of the shell (a pair of quotes in the command tells it from the echo of
+/// the input) and has a number of its own: on a loaded host the reply of an earlier ask can come
+/// after the line that ask took, and a mark without a number would take that reply for this ask's,
+/// so the line was one printed in the middle of the step the counters bound (16 rounds of 30
+/// answers).
 fn wakes_line_text(run: &mut qemu::Run) -> Result<String, String> {
-    run.send("echo wakes-mark")?;
-    run.expect("wakes-mark", DIALOG_STEP)?;
+    let n = WAKES_MARKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+    run.send(&wakes_mark_command(n))?;
+    run.expect(&wakes_mark_reply(n), DIALOG_STEP)?;
     run.expect_line(
         "the counters of the sleeps",
         |l| l.contains("fast: wakes "),
@@ -1815,6 +1837,34 @@ pub fn vz_run(
 
 #[cfg(test)]
 mod tests {
+    /// The ask for the counters takes the line that comes after the reply of its own command, though
+    /// the line of the ask before it came between the echo of its command and its reply (a loaded
+    /// host): the old mark `wakes-mark` took that reply for the next ask and gave a line in the
+    /// middle of the step.
+    #[test]
+    fn the_ask_for_the_counters_takes_a_line_after_its_own_reply() {
+        let mut t = qemu::Transcript::new(
+            format!(
+                "{}\r\nfast: wakes sleeps=1\r\n{}\r\nfast: wakes sleeps=2\r\n{}\r\nfast: wakes sleeps=3\r\n{}\r\nfast: wakes sleeps=4\r\n",
+                wakes_mark_command(1),
+                wakes_mark_reply(1),
+                wakes_mark_command(2),
+                wakes_mark_reply(2)
+            )
+            .as_bytes(),
+        );
+        assert!(t.find(&wakes_mark_reply(1)));
+        assert_eq!(
+            t.find_line(|l| l.contains("fast: wakes ")).as_deref(),
+            Some("fast: wakes sleeps=2")
+        );
+        assert!(t.find(&wakes_mark_reply(2)));
+        assert_eq!(
+            t.find_line(|l| l.contains("fast: wakes ")).as_deref(),
+            Some("fast: wakes sleeps=4")
+        );
+    }
+
     use super::*;
 
     #[test]

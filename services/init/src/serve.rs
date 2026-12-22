@@ -556,7 +556,8 @@ impl Init {
             } else if record.is_posix() {
                 others += quota::need_pages(record.quota, &program);
             } else {
-                others += quota::need_with_dma(record.quota, &program, record.dma);
+                others += quota::need_with_dma(record.quota, &program, record.dma)
+                    + crate::worker::vpn_pages(record);
             }
         }
         let pool = quota::pool_pages(
@@ -1182,8 +1183,9 @@ impl Init {
     fn quota_fits(&mut self, place: usize) -> bool {
         let record = &table::table()[place];
         let quota = self.quota_of(place);
-        let need =
-            self.programs[place].map_or(u64::MAX, |p| quota::need_with_dma(quota, &p, record.dma));
+        let need = self.programs[place].map_or(u64::MAX, |p| {
+            quota::need_with_dma(quota, &p, record.dma) + crate::worker::vpn_pages(record)
+        });
         let memory = sys::process_memory(&self.own);
         let free = memory.map_or(0, |m| m.quota.saturating_sub(m.used) / PAGE);
         // The shares of the record come off init's own (spec 7.5): free
@@ -2452,6 +2454,13 @@ impl Init {
                     },
                 duplicate: false,
             }
+        } else if let Some(mark) =
+            table::vpn_mark(client, name.as_bytes(), self.entries[place].restarts)
+        {
+            Grant {
+                mark,
+                duplicate: false,
+            }
         } else if let Some(mark) = table::data_mark(client, name.as_bytes()) {
             Grant {
                 mark,
@@ -2727,7 +2736,13 @@ fn session(
     priority: u8,
     grant: Grant,
 ) -> Result<Handle<Channel>, Error> {
-    let label = labels.next().expect("init gave every label") | grant.mark;
+    let serial = labels.next().expect("init gave every label");
+    if proto_init::vpn_generation(serial).is_some()
+        || (proto_init::vpn_generation(grant.mark).is_some() && serial > proto_init::VPN_SERIAL_MAX)
+    {
+        return Err(Error::LimitReached);
+    }
+    let label = serial | grant.mark;
     let rights = if grant.duplicate {
         Rights::SEND | Rights::TRANSFER | Rights::DUPLICATE
     } else {

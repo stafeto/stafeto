@@ -9,6 +9,84 @@
 use crate::ports::{Binding, PortMap, Proto};
 use crate::spsc::Spsc;
 use crate::switchlogic::tables::{MAX_CONSUMERS, MAX_GROUPS};
+use proto_net::switch as sw;
+
+/// The highest native tunnel generation survives departure of its session.
+#[derive(Default)]
+pub struct TunnelGeneration(u32);
+
+impl TunnelGeneration {
+    pub fn admit(&mut self, label: u64, method: u16) -> bool {
+        let Some(generation) = proto_init::vpn_generation(label) else {
+            return true;
+        };
+        if generation < self.0 {
+            return false;
+        }
+        self.0 = generation;
+        // A marked description must die with the owning session.
+        !matches!(
+            proto_net::Method::from_number(method),
+            Some(
+                proto_net::Method::Clone | proto_net::Method::CloneMore | proto_net::Method::Export
+            )
+        )
+    }
+
+    pub fn grants(&self, label: u64, used: bool, h: sw::Hold) -> bool {
+        proto_init::vpn_generation(label) == Some(self.0)
+            && !used
+            && h == sw::Hold {
+                protocol: 17,
+                first: 51820,
+                count: 1,
+                flags: 0,
+            }
+    }
+}
+
+#[test]
+fn vpn_grant_is_exclusive_and_generation_scoped() {
+    let mut book = TunnelGeneration::default();
+    let h = sw::Hold {
+        protocol: 17,
+        first: 51820,
+        count: 1,
+        flags: 0,
+    };
+    let old = proto_init::vpn_mark(0) | 1;
+    let new = proto_init::vpn_mark(1) | 2;
+    let method = proto_net::Method::PortHold.number();
+    assert!(book.admit(old, method));
+    assert!(book.grants(old, false, h));
+    assert!(!book.grants(old, true, h));
+    for other in [
+        sw::Hold { protocol: 6, ..h },
+        sw::Hold { first: 51821, ..h },
+        sw::Hold { count: 2, ..h },
+        sw::Hold {
+            flags: sw::REUSEPORT,
+            ..h
+        },
+    ] {
+        assert!(!book.grants(old, false, other));
+    }
+    assert!(book.admit(new, method));
+    assert!(!book.admit(old, method));
+    assert!(!book.grants(old, false, h));
+    assert!(book.grants(new, false, h));
+    for m in [
+        proto_net::Method::Export,
+        proto_net::Method::Clone,
+        proto_net::Method::CloneMore,
+    ] {
+        assert!(!book.admit(new, m.number()));
+        assert!(book.admit(1, m.number()));
+    }
+    for plain in [1, proto_net::ROOT, 1 << 63, proto_net::sockets::PASS] {
+        assert!(!book.grants(plain, false, h));
+    }
+}
 
 /// The ports of a group, `first` to `first + count - 1`, without a sum that can pass 65 535
 /// in 16 bits (`first` 65 535 and `count` 1 is a whole group).
@@ -910,6 +988,28 @@ mod tests {
             holds.told(g);
         }
         assert!(holds.list.iter().all(|h| !h.used));
+    }
+
+    #[test]
+    fn tunnel_restart_waits_for_release_of_the_exclusive_group() {
+        let mut holds = Holds::new();
+        let (mut tcp, mut udp) = (PortMap::new(), PortMap::new());
+        let h = Hold {
+            proto: 17,
+            first: 51820,
+            count: 1,
+            uid: u32::MAX,
+            ..Hold::default()
+        };
+        assert!(holds.add(1, h, &mut udp));
+        assert_eq!(holds.same(17, 51820, 1, true, h.uid), None);
+        holds.closed(1);
+        assert_eq!(holds.next_due(), Some(1));
+        holds.told(1);
+        assert!(udp.held(51820));
+        holds.freed(1, &mut tcp, &mut udp);
+        assert!(!udp.held(51820));
+        assert!(holds.add(1, h, &mut udp));
     }
 
     #[test]
