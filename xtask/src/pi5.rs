@@ -38,6 +38,10 @@ const INITRD_AT: u64 = 0x1000_0000;
 /// unless `--limit` says otherwise: the board is back in its own system by itself after them.
 const DEFAULT_LIMIT: u32 = 600;
 
+/// The limit of the wake-up measurement: its seven phases, the settling and the copies of the
+/// records take about 1150 s.
+const WAKE_LIMIT: u32 = 1500;
+
 static LIMIT_FILE: std::sync::OnceLock<&'static [u8]> = std::sync::OnceLock::new();
 
 /// The bytes of `/etc/wdog-limit` of the image: the limit of this run of xtask.
@@ -63,6 +67,22 @@ const CMDLINE: &str = "stafeto.panic=reset";
 /// The image of the same shell on QEMU's virt machine (`cargo xtask pi5-dialog`): init's table
 /// has the machine's own console and no window over the power manager.
 pub const QEMU_IMAGE: &str = "boot-pi5-qemu.img";
+
+/// The image of the wake-up latency measurement (`cargo xtask pi5 --wake`): the board's with the
+/// program of tests/wake-latency, as `aws image --wake` has it.
+pub const WAKE_IMAGE: &str = "boot-pi5-wake.img";
+
+/// The programs of the wake-up image: the board's, init's table with the record of the program,
+/// and the program itself under the name its record runs.
+pub fn wake_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = programs().to_vec();
+        programs[0] = ("init", "init", INIT_STACK_SIZE, &["table-pi5", "pi5-wake"]);
+        programs.push(("pc-capture", "wake-latency", SVC_STACK_SIZE, &[]));
+        programs
+    })
+}
 
 /// The programs of the QEMU image: those of the board's, with init's table for QEMU.
 pub fn qemu_programs() -> &'static [ImageProgram] {
@@ -90,18 +110,26 @@ pub fn programs() -> &'static [ImageProgram] {
 /// The `tryboot.txt` of a boot of the files under their names: the 64-bit kernel and its boot
 /// image at their addresses, no check of the kernel's name against a device tree of its own
 /// (`os_check=0`), the firmware's UART on, and the watchdog.
-pub fn tryboot_txt(watchdog: u32) -> String {
+pub fn tryboot_txt(watchdog: u32, fixed_clock: bool) -> String {
+    // The CPU at 2400 MHz and kept there: `force_turbo` stops the firmware from scaling it.
+    let clock = if fixed_clock {
+        "arm_freq=2400\nforce_turbo=1\n"
+    } else {
+        ""
+    };
     format!(
-        "arm_64bit=1\nkernel={KERNEL_NAME}\ninitramfs {INITRD_NAME} {INITRD_AT:#x}\ncmdline={CMDLINE_NAME}\nos_check=0\nenable_uart=1\nkernel_watchdog_timeout={watchdog}\n"
+        "arm_64bit=1\nkernel={KERNEL_NAME}\ninitramfs {INITRD_NAME} {INITRD_AT:#x}\ncmdline={CMDLINE_NAME}\nos_check=0\nenable_uart=1\nkernel_watchdog_timeout={watchdog}\n{clock}"
     )
 }
 
-/// `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--out DIR]`.
+/// `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--fixed-clock] [--out DIR]`.
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut marks = false;
     let mut watchdog = WATCHDOG_MAX;
     let mut out = target_dir().join("pi5");
-    let mut limit = DEFAULT_LIMIT;
+    let mut limit = None;
+    let mut wake = false;
+    let mut fixed_clock = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -114,21 +142,26 @@ pub fn run(args: &[String]) -> Result<(), String> {
                     .ok_or(format!("--watchdog takes 1 to {WATCHDOG_MAX} seconds"))?;
             }
             "--limit" => {
-                limit = args
-                    .next()
-                    .and_then(|n| n.parse().ok())
-                    .ok_or("--limit takes a count of seconds, 0 for none")?;
+                limit = Some(
+                    args.next()
+                        .and_then(|n| n.parse().ok())
+                        .ok_or("--limit takes a count of seconds, 0 for none")?,
+                );
             }
+            "--wake" => wake = true,
+            "--fixed-clock" => fixed_clock = true,
             "--out" => {
                 out = PathBuf::from(args.next().ok_or("--out takes a directory")?);
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--fixed-clock] [--out DIR]"
                 ));
             }
         }
     }
+    // The wake-up measurement takes about 19 minutes (seven phases, two copies of the records).
+    let limit = limit.unwrap_or(if wake { WAKE_LIMIT } else { DEFAULT_LIMIT });
     LIMIT_FILE
         .set(limit_bytes(limit))
         .map_err(|_| "pi5: the limit is set twice")?;
@@ -141,7 +174,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     } else {
         Variant::Pi5
     })?;
-    let initrd = build_boot_image(IMAGE, programs(), BOOT_PROFILE)?;
+    let initrd = if wake {
+        build_boot_image(WAKE_IMAGE, wake_programs(), BOOT_PROFILE)?
+    } else {
+        build_boot_image(IMAGE, programs(), BOOT_PROFILE)?
+    };
     std::fs::create_dir_all(&out).map_err(|e| format!("{}: {e}", out.display()))?;
     for (from, name) in [(&kernel.image, KERNEL_NAME), (&initrd, INITRD_NAME)] {
         std::fs::copy(from, out.join(name))
@@ -150,44 +187,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
     std::fs::write(out.join(CMDLINE_NAME), CMDLINE)
         .map_err(|e| format!("{}: {e}", out.join(CMDLINE_NAME).display()))?;
     let tryboot = out.join("tryboot.txt");
-    std::fs::write(&tryboot, tryboot_txt(watchdog))
+    std::fs::write(&tryboot, tryboot_txt(watchdog, fixed_clock || wake))
         .map_err(|e| format!("{}: {e}", tryboot.display()))?;
     println!("pi5: files in {}", out.display());
     println!(
         "pi5: copy {KERNEL_NAME}, {INITRD_NAME}, {CMDLINE_NAME} and tryboot.txt to the first partition of the card, then `reboot \"0 tryboot\"`"
     );
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tryboot_txt_names_the_files_the_address_and_the_watchdog() {
-        let t = tryboot_txt(12);
-        assert!(t.contains("kernel=stafeto-kernel.img\n"));
-        assert!(t.contains("initramfs stafeto-initrd.img 0x10000000\n"));
-        assert!(t.contains("kernel_watchdog_timeout=12\n"));
-        assert!(t.contains("os_check=0\n"));
-        assert!(t.contains("cmdline=stafeto-cmdline.txt\n"));
-        assert_eq!(CMDLINE, "stafeto.panic=reset");
-        assert!(t.lines().all(|l| !l.starts_with("config")));
-    }
-
-    #[test]
-    fn the_limit_is_a_file_of_the_image() {
-        assert_eq!(limit_bytes(600), b"600\n");
-        assert_eq!(limit_bytes(0), b"0\n");
-    }
-
-    #[test]
-    fn the_image_has_the_boards_table_and_no_virtio_driver() {
-        let programs = programs();
-        assert_eq!(programs[0].3, ["table-pi5"]);
-        assert!(programs.iter().all(|p| p.0 != "virtio-rng"));
-        assert!(programs.iter().any(|p| p.0 == "entropy"));
-    }
 }
 
 /// How long the dialog gives the limit of the image to pass, in seconds of the guest.
@@ -241,4 +247,37 @@ pub fn dialog() -> Result<(), String> {
     driven.and(qemu::expect_system_reset(&outcome.lines))?;
     println!("pi5-dialog: the shell comes back, the limit passes, reboot resets the machine");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tryboot_txt_names_the_files_the_address_and_the_watchdog() {
+        let t = tryboot_txt(12, false);
+        assert!(!t.contains("force_turbo"));
+        assert!(tryboot_txt(12, true).contains("arm_freq=2400\nforce_turbo=1\n"));
+        assert!(t.contains("kernel=stafeto-kernel.img\n"));
+        assert!(t.contains("initramfs stafeto-initrd.img 0x10000000\n"));
+        assert!(t.contains("kernel_watchdog_timeout=12\n"));
+        assert!(t.contains("os_check=0\n"));
+        assert!(t.contains("cmdline=stafeto-cmdline.txt\n"));
+        assert_eq!(CMDLINE, "stafeto.panic=reset");
+        assert!(t.lines().all(|l| !l.starts_with("config")));
+    }
+
+    #[test]
+    fn the_limit_is_a_file_of_the_image() {
+        assert_eq!(limit_bytes(600), b"600\n");
+        assert_eq!(limit_bytes(0), b"0\n");
+    }
+
+    #[test]
+    fn the_image_has_the_boards_table_and_no_virtio_driver() {
+        let programs = programs();
+        assert_eq!(programs[0].3, ["table-pi5"]);
+        assert!(programs.iter().all(|p| p.0 != "virtio-rng"));
+        assert!(programs.iter().any(|p| p.0 == "entropy"));
+    }
 }

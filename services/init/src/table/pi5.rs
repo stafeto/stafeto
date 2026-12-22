@@ -83,7 +83,7 @@ pub const POWER: Record = Record {
 };
 
 /// The shell and its services: the dialog's without the PL031 and the Virtio RNG.
-pub const TABLE: &[Record] = &[
+const BASE_TABLE: &[Record] = &[
     CONSOLE,
     named(DIALOG, "ramfs"),
     named(DIALOG, "posix"),
@@ -98,3 +98,40 @@ pub const TABLE: &[Record] = &[
     super::aws::ENTROPY,
     POWER,
 ];
+
+/// The shell and its services, as the build makes them: with the program of the wake-up latency
+/// measurement when init is built with the feature `pi5-wake`.
+#[cfg(not(feature = "pi5-wake"))]
+pub const TABLE: &[Record] = BASE_TABLE;
+
+/// The wake-up latency program (tests/wake-latency, `cargo xtask pi5 --wake`): a client of init
+/// with the console, a thread at level 30, later 61, that sleeps to deadlines, and hogs, churn
+/// threads and a talker at level 5, as on EC2 (`aws::WAKE_LATENCY`). The record is named for the
+/// program `pc-capture` of the image, which the measurement shares with the profile's capture. The
+/// power service stays: its level, 45, is above the load's, so the watchdog is fed in the hostile
+/// phases, and below the measuring thread's 61 of the later phases, which sleeps between wake-ups.
+#[cfg(feature = "pi5-wake")]
+pub const WAKE: Record = Record {
+    name: "pc-capture",
+    program: "pc-capture",
+    quota: 4096 * crate::PAGE,
+    handle_limit: 64,
+    cpus: super::ALL_CPUS,
+    log: false,
+    ceiling: super::MAX_CEILING,
+    calls_at: 30,
+    ..super::pc_probe::PROBE
+};
+
+#[cfg(feature = "pi5-wake")]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 1];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = WAKE;
+    out
+};

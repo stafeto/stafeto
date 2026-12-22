@@ -474,6 +474,48 @@ fn rounds() -> (u64, u64) {
     )
 }
 
+/// 16 dependent additions a round, `rounds` rounds: one cycle each on a core whose integer
+/// addition has a latency of one (the Cortex-A76 and the Neoverse cores), the loop's own counter
+/// off the chain.
+fn add_chain(rounds: u64) -> u64 {
+    let mut x: u64 = 0;
+    // SAFETY: register arithmetic only.
+    unsafe {
+        core::arch::asm!(
+            "2:",
+            "add {x}, {x}, #1", "add {x}, {x}, #1", "add {x}, {x}, #1", "add {x}, {x}, #1",
+            "add {x}, {x}, #1", "add {x}, {x}, #1", "add {x}, {x}, #1", "add {x}, {x}, #1",
+            "add {x}, {x}, #1", "add {x}, {x}, #1", "add {x}, {x}, #1", "add {x}, {x}, #1",
+            "add {x}, {x}, #1", "add {x}, {x}, #1", "add {x}, {x}, #1", "add {x}, {x}, #1",
+            "subs {n}, {n}, #1",
+            "b.ne 2b",
+            x = inout(reg) x,
+            n = inout(reg) rounds => _,
+            options(nomem, nostack),
+        );
+    }
+    x
+}
+
+/// The clock of the CPU in MHz from 50 runs of `add_chain` against the counter: the least, the
+/// mean and the greatest (a run that a wake-up of the load cut in two reads low).
+fn cpu_mhz() -> (u64, u64, u64) {
+    let hz = time::frequency();
+    let (mut least, mut most, mut sum) = (u64::MAX, 0, 0);
+    const RUNS: u64 = 50;
+    for _ in 0..RUNS {
+        let from = time::now();
+        let cycles = black_box(add_chain(500_000));
+        let ticks = time::now().saturating_sub(from).max(1);
+        // cycles / (ticks / hz) / 1e6
+        let mhz = cycles * hz / ticks / 1_000_000;
+        least = least.min(mhz);
+        most = most.max(mhz);
+        sum += mhz;
+    }
+    (least, sum / RUNS, most)
+}
+
 fn main(_: u64) -> u64 {
     let Ok(mut start) = rt::startup() else {
         return 1;
@@ -483,6 +525,8 @@ fn main(_: u64) -> u64 {
     }
     let me: &Handle<Thread> = &start.thread;
     let _ = sys::thread_set_priority(me, LOW, Policy::Fifo);
+    let (least, mean, most) = cpu_mhz();
+    println!("wake cpu-mhz least {least} mean {mean} greatest {most} (dependent addition chain)");
     let mut gates: [Option<Handle<Channel>>; 2 * CPUS_MAX + 1] = [const { None }; 2 * CPUS_MAX + 1];
     let cpus = start_load(&start.process, &mut gates);
     println!(

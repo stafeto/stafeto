@@ -114,6 +114,8 @@ table-aws-qemu = []
 table-pi5 = []
 # The table of the Raspberry Pi 5 on QEMU's virt machine: its console and no watchdog window.
 pi5-qemu = ["table-pi5"]
+# The Raspberry Pi 5 image with the wake-up latency program (`cargo xtask pi5 --wake`).
+pi5-wake = ["table-pi5"]
 table-rtbench-vz = []
 table-rtbench-posix = []
 table-rtbench-posix-vz = []
