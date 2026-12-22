@@ -2931,7 +2931,7 @@ commands:
   htop-dialog  check htop in an ash dialog in QEMU: processes, CPU and memory meters, quit
   cpus-dialog [N]  check the CPUs in an ash dialog on N CPUs (4 by default): nproc, /proc/stat,
             the spread of loops over the CPUs, taskset, htop
-  script-exec [breaks]  start text files with the execute bit (with `#!`, without, nested, by a PATH name) from ash and `sh -c` and from bash in the shell image (#1131); with breaks: BusyBox moved away, which the cases must notice
+  script-exec [breaks]  start scripts on RAM and layered roots from ash and bash (#1131, #1147); with breaks: ignore the RAM interpreter line and check a script that faults
   ncdu-dialog  check ncdu in an ash dialog in QEMU: directory sizes, hard links counted once, quit
   nano-dialog  check GNU nano in an ash dialog in QEMU: typing, arrow keys, save, exit
   vi-dialog  check BusyBox vi on the data volume in an ash dialog in QEMU: type, :wq, cat, reboot of the same disk, cat
