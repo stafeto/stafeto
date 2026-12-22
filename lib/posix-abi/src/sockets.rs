@@ -934,7 +934,8 @@ fn rights(
     // `at` passes the end after the last message when the buffer is no multiple of 8 (a buffer
     // of CMSG_LEN for one descriptor is 20 bytes): the rest is then none.
     while control.len().saturating_sub(at) >= CMSG_HEADER {
-        let len = usize::from_ne_bytes(control[at..at + 8].try_into().unwrap());
+        // The low 32 bits are musl's `socklen_t`; the 4 bytes after it are padding a program may leave unwritten.
+        let len = u32::from_ne_bytes(control[at..at + 4].try_into().unwrap()) as usize;
         let level = i32::from_ne_bytes(control[at + 8..at + 12].try_into().unwrap());
         let ty = i32::from_ne_bytes(control[at + 12..at + 16].try_into().unwrap());
         // `len` is the sender's: tested against what is left of the buffer, since a sum with

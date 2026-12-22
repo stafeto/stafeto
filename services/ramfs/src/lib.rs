@@ -20,6 +20,7 @@ pub mod data;
 pub mod directory;
 #[cfg(test)]
 mod directory_tests;
+pub mod fastmem;
 #[cfg(test)]
 mod fd_lifetime_tests;
 pub mod fifo;

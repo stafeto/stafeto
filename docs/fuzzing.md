@@ -108,6 +108,7 @@ reads the bytes the target set.
 moves, or a copy edited by hand, shows at once. After a pin move, `python3 fuzz/relibc-dns/check-pin.py --write` rewrites the copies from the new
 pin (it fetches the commit; a path of a checkout is an optional argument). `cargo test` in `fuzz/relibc-dns` runs the unit tests that came with the
 copies and the inputs the targets found (`tests/found.rs`).
+The job `host` of ci runs the check on every request, against the relibc source of the build step (`target/relibc/source`).
 
 The first campaign (21 December 2026, 10 minutes each, `nice -n 10`, seeds as the start, the captured answers of
 example.com, a four-label AWS name with eight A records, two CNAME chains, a PTR answer and two truncated datagrams):

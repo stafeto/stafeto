@@ -19,6 +19,8 @@
 .equ SVC_TAKE, 0xFF09                   // ktest::el0::SVC_TAKE
 .equ SVC_TAKES_ALONE, 0xFF0A            // ktest::el0::SVC_TAKES_ALONE
 .equ SVC_PEND, 0xFF06                   // ktest::el0::SVC_PEND
+.equ SVC_LAZY_WAIT, 0xFF0C              // ktest::el0::SVC_LAZY_WAIT
+.equ SVC_LAZY_PROBE, 0xFF0D             // ktest::el0::SVC_LAZY_PROBE
 .equ CALL_HANDLE_CLOSE, 1               // abi::Call::HandleClose
 .equ CALL_SEND, 4                       // abi::Call::Send
 .equ CALL_RECEIVE, 5                    // abi::Call::Receive
@@ -28,6 +30,7 @@
 .equ CALL_MEM_MAP, 9                    // abi::Call::MemMap
 .equ CALL_MEM_UNMAP, 10                 // abi::Call::MemUnmap
 .equ CALL_MEM_PROTECT, 11               // abi::Call::MemProtect
+.equ CALL_MEM_COMMIT, 43                // abi::Call::MemCommit
 .equ CALL_PROCESS_KILL, 13              // abi::Call::ProcessKill
 .equ CALL_PROCESS_EXIT, 14              // abi::Call::ProcessExit
 .equ CALL_THREAD_EXIT, 17               // abi::Call::ThreadExit
@@ -1007,6 +1010,214 @@ el0_suspend_send:
 .global el0_continue_crowd
 el0_continue_crowd:
     svc     #SVC_CONTINUE_CROWD
+    svc     #SVC_DONE
+
+
+// The thread of a test of touches of lazy memory from two CPUs (ktest::el0, `Race`). The two
+// threads of a test run the same rounds in step: each round begins when both have arrived at
+// the word 0 of the shared page (a count that grows by 2 a round), then each makes its action
+// on its pages and the next round waits for both. The arguments: x0 the word 0 (the words 1
+// and 2 are the failure code and a count nobody reads), x1 the first byte of the lazy mapping,
+// x2 a handle to the own process, x3 a handle to the lazy object, x4 the action, x5 the rounds,
+// x6 the first page, x7 the stride in pages, x8 the pages (or the delay of an exit), x9 the
+// tag a toucher writes (1 or 2), x10 nonzero for the thread that judges (it waits in
+// svc #SVC_LAZY_WAIT for the thread on the other CPU, then ends with svc #SVC_DONE; the other
+// ends with thread_exit). The page of round r is x6 + r * x7. Actions: 0 touches the x8 pages
+// from it (a load that must see 0 or the other tag, a store of the tag, a load back that must
+// see a tag), 1 loads only, 2 mem_unmap of the x8 pages, 3 mem_protect of them to Read, 4
+// mem_commit of them, 5 waits in the round x6 until the word 6 is set (by the touch of the other thread, in the kernel, `lazy_pause`) or two seconds have passed, then x8 turns of a loop, and ends the process. Any
+// failure stores its code in the word 1 (1 a wait past its time, 2 stale data, 3 a store that
+// did not hold, else the x0 of the failed call) and the thread ends as above.
+.equ LZ_TOUCH, 0
+.equ LZ_LOAD, 1
+.equ LZ_UNMAP, 2
+.equ LZ_PROTECT, 3
+.equ LZ_COMMIT, 4
+.global el0_lazy_round
+el0_lazy_round:
+    mov     x19, x0
+    mov     x20, x1
+    mov     x21, x2
+    mov     x22, x3
+    mov     x23, x4
+    mov     x24, x5
+    mov     x25, x6
+    mov     x26, x7
+    mov     x27, x8
+    mov     x29, x9
+    mov     x18, x10
+    mov     x28, xzr
+lz_round:
+1:  ldaxr   x10, [x19]
+    add     x10, x10, #1
+    stlxr   w11, x10, [x19]
+    cbnz    w11, 1b
+    add     x12, x28, #1
+    lsl     x12, x12, #1
+    isb
+    mrs     x30, cntvct_el0
+    movz    x13, #0x5940
+    movk    x13, #0x773, lsl #16
+    add     x30, x30, x13
+2:  ldar    x10, [x19]
+    cmp     x10, x12
+    b.hs    3f
+    isb
+    mrs     x14, cntvct_el0
+    cmp     x14, x30
+    b.lo    2b
+    mov     x0, #1
+    b       lz_bad
+3:  cmp     x28, x24
+    b.eq    lz_end
+    madd    x15, x28, x26, x25
+    add     x14, x20, x15, lsl #12
+    cmp     x23, #LZ_TOUCH
+    b.eq    lz_touch
+    cmp     x23, #LZ_LOAD
+    b.eq    lz_touch
+    cmp     x23, #LZ_UNMAP
+    b.eq    lz_unmap
+    cmp     x23, #LZ_PROTECT
+    b.eq    lz_protect
+    cmp     x23, #LZ_COMMIT
+    b.eq    lz_commit
+    cmp     x28, x25
+    b.ne    lz_next
+    add     x16, x19, #48
+    isb
+    mrs     x17, cntvct_el0
+    movz    x13, #0x5940
+    movk    x13, #0x773, lsl #16
+    add     x17, x17, x13
+6:  ldar    x10, [x16]
+    cbnz    x10, 4f
+    isb
+    mrs     x14, cntvct_el0
+    cmp     x14, x17
+    b.lo    6b
+4:  subs    x27, x27, #1
+    b.hs    4b
+    mov     x0, #0
+    svc     #CALL_PROCESS_EXIT
+    b       lz_next
+lz_touch:
+    mov     x16, x27
+    mov     x17, x14
+5:  ldr     x10, [x17]
+    cmp     x10, #2
+    b.hi    lz_stale
+    cmp     x23, #LZ_LOAD
+    b.eq    6f
+    str     x29, [x17]
+    ldr     x10, [x17]
+    cmp     x10, #1
+    b.lo    lz_lost
+    cmp     x10, #2
+    b.hi    lz_lost
+6:  add     x17, x17, #4096
+    subs    x16, x16, #1
+    b.ne    5b
+    b       lz_next
+lz_unmap:
+    mov     x0, x21
+    mov     x1, x14
+    lsl     x2, x27, #12
+    svc     #CALL_MEM_UNMAP
+    cbnz    x0, lz_bad
+    b       lz_next
+lz_protect:
+    mov     x0, x21
+    mov     x1, x14
+    lsl     x2, x27, #12
+    mov     x3, #READ
+    svc     #CALL_MEM_PROTECT
+    cbnz    x0, lz_bad
+    b       lz_next
+lz_commit:
+    mov     x0, x22
+    lsl     x1, x15, #12
+    lsl     x2, x27, #12
+    svc     #CALL_MEM_COMMIT
+    cbnz    x0, lz_bad
+lz_next:
+    add     x28, x28, #1
+    b       lz_round
+lz_stale:
+    mov     x0, #2
+    b       lz_bad
+lz_lost:
+    mov     x0, #3
+lz_bad:
+    str     x0, [x19, #8]
+lz_end:
+    cbz     x18, 7f
+    svc     #SVC_LAZY_WAIT
+    svc     #SVC_DONE
+7:  svc     #CALL_THREAD_EXIT
+    svc     #SVC_DONE
+
+// The judge of a test that ends its process (`Race::exits`): waits in svc #SVC_LAZY_WAIT for
+// the process, the thread on the other CPU and the cleanup, then ends.
+.global el0_lazy_judge
+el0_lazy_judge:
+    svc     #SVC_LAZY_WAIT
+    svc     #SVC_DONE
+
+// The unmapper of the test of touches against the portions of mem_unmap and mem_map (ktest::el0,
+// `Race::probe`), on the other CPU from the prober (el0_lazy_prober). x0 the word 0 (the word 1 holds
+// a failure code, the word 3 is set at the end, the word 4 is set by the prober when it begins and
+// the word 5 when a touch met a busy mapping), x1 the lazy mapping, x2 a handle to the own process,
+// x3 a handle to the lazy object, x5 the pages of the mapping to unmap. It unmaps the pages and maps
+// them again until the word 5 is set or two seconds have passed, and ends with them unmapped.
+.global el0_lazy_cycles
+el0_lazy_cycles:
+    mov     x19, x0
+    mov     x20, x1
+    mov     x21, x2
+    mov     x22, x3
+    mov     x24, x5
+    add     x10, x19, #32
+0:  ldar    x9, [x10]
+    cbz     x9, 0b
+    isb
+    mrs     x30, cntvct_el0
+    movz    x13, #0x5940
+    movk    x13, #0x773, lsl #16
+    add     x30, x30, x13
+    add     x11, x19, #40
+1:  mov     x0, x21
+    mov     x1, x20
+    lsl     x2, x24, #12
+    svc     #CALL_MEM_UNMAP
+    cbnz    x0, 3f
+    ldar    x9, [x11]
+    cbnz    x9, 2f
+    isb
+    mrs     x14, cntvct_el0
+    cmp     x14, x30
+    b.hs    2f
+    mov     x0, x21
+    mov     x1, x22
+    mov     x2, #0
+    lsl     x3, x24, #12
+    mov     x4, x20
+    mov     x5, #READ_WRITE
+    svc     #CALL_MEM_MAP
+    cbnz    x0, 3f
+    b       1b
+3:  str     x0, [x19, #8]
+2:  mov     x0, #1
+    str     x0, [x19, #24]
+    svc     #CALL_THREAD_EXIT
+    svc     #SVC_DONE
+
+// The prober: touches the pages from the kernel on this CPU (svc #SVC_LAZY_PROBE) while the
+// unmapper works, then waits for the other thread and ends.
+.global el0_lazy_prober
+el0_lazy_prober:
+    svc     #SVC_LAZY_PROBE
+    svc     #SVC_LAZY_WAIT
     svc     #SVC_DONE
 
 el0_programs_end:

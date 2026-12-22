@@ -611,7 +611,8 @@ pub unsafe fn abandon_change(on: Change, cause: u8) {
 /// and zeroed (`memory::place`), one page mapped.
 pub fn lazy_fault(process: NonNull<Process>, va: u64) -> bool {
     crate::obj::assert_held();
-    if check_alive(process).is_err() {
+    if check_alive(process).is_err() && !cfg!(feature = "break-lazy-no-alive") {
+        crate::testpoint::lazy_refused(false);
         return false;
     }
     // SAFETY: the thread that faulted holds its process, which lives; only
@@ -623,27 +624,41 @@ pub fn lazy_fault(process: NonNull<Process>, va: u64) -> bool {
         return false;
     };
     let m = *table.get(index);
-    if (m.is_busy() && !m.is_protecting())
-        || !memory::is_lazy(m.object)
-        || memory::payer(m.object) != process
-    {
+    if m.is_busy() && !m.is_protecting() && !cfg!(feature = "break-lazy-no-busy") {
+        crate::testpoint::lazy_refused(true);
         return false;
     }
-    let access = m.access();
+    if !memory::is_lazy(m.object) || memory::payer(m.object) != process {
+        return false;
+    }
+    let access = if m.is_protecting() && cfg!(feature = "break-lazy-stale-access") {
+        Access::ReadWrite
+    } else {
+        m.access()
+    };
     if access == Access::None && !cfg!(feature = "break-lazy-no-access") {
         return false;
     }
     let page = va & !(PAGE_SIZE - 1);
-    if super::translate(process, page as usize).is_some() {
+    if super::translate(process, page as usize).is_some()
+        && !cfg!(feature = "break-lazy-charge-twice")
+    {
         // Another thread of the process took this page meanwhile.
         return true;
     }
-    let i = ((page - m.start) >> kcore::PAGE_SHIFT) as usize + m.offset as usize;
+    let offset = if cfg!(feature = "break-lazy-offset") {
+        0
+    } else {
+        m.offset as usize
+    };
+    let i = ((page - m.start) >> kcore::PAGE_SHIFT) as usize + offset;
     let mut frame = memory::lazy_frame(m.object, i);
+    if (frame == 0 || cfg!(feature = "break-lazy-charge-twice"))
+        && charge(process, PAGE_SIZE).is_err()
+    {
+        return false;
+    }
     if frame == 0 {
-        if charge(process, PAGE_SIZE).is_err() {
-            return false;
-        }
         frame = memory::place(m.object, i);
     }
     memory::note_fault(m.object);
@@ -654,6 +669,7 @@ pub fn lazy_fault(process: NonNull<Process>, va: u64) -> bool {
         memory::attrs(m.object, access),
     )
     .is_ok()
+        || cfg!(feature = "break-lazy-charge-twice")
 }
 
 /// Shows page `i` of the lazy object `m`, which `mem_commit` just gave the
