@@ -1614,7 +1614,9 @@ dependencies = [
 name = "posix-resources-probe"
 version = "0.1.0"
 dependencies = [
+ "posix-abi",
  "posix-crt",
+ "rt",
 ]
 
 [[package]]

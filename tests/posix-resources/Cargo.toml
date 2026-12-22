@@ -21,4 +21,6 @@ break-long-dotdot = ["posix-crt/break-long-dotdot"]
 break-setgroups-16 = ["posix-crt/break-setgroups-16"]
 
 [dependencies]
+posix-abi = { path = "../../lib/posix-abi" }
 posix-crt = { path = "../../lib/posix-crt" }
+rt = { path = "../../lib/rt" }

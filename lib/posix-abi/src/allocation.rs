@@ -297,8 +297,8 @@ fn config() -> &'static Config {
 }
 
 /// Adds an object the loader mapped to the memory map: `pages` pages at
-/// `address` with `access`, `handle` the layer's. The handle goes if the
-/// map refuses it.
+/// `address` with `access`, `handle` the layer's, `lazy` for an object of
+/// lazy pages (the main stack). The handle goes if the map refuses it.
 ///
 /// # Safety
 /// Called while startup has exclusive access, after `init`: no other
@@ -308,6 +308,7 @@ pub unsafe fn adopt(
     pages: usize,
     access: Access,
     handle: Handle<Memory>,
+    lazy: bool,
 ) -> Result<(), Refused> {
     // SAFETY: the caller's promise gives this borrow alone.
     let state = unsafe { &mut *HEAP.0.get() };
@@ -318,6 +319,7 @@ pub unsafe fn adopt(
         object.image = true;
         object.may_write = false;
     }
+    object.lazy = lazy;
     state.map.push(address, pages, access, 0, object).map(drop)
 }
 
