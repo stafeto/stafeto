@@ -116,7 +116,17 @@ mod points {
     use crate::thread::Thread;
     use core::ptr::NonNull;
 
+    /// The fixture of the EL0 tests belongs to CPU 0, which runs their
+    /// judges: the portions of cleanup, the interrupts and the idle waits of
+    /// the other CPUs leave it alone (its lock admits one holder).
+    fn owns_fixture() -> bool {
+        crate::arch::cpu::this().index() == 0
+    }
+
     pub fn portion_done() {
+        if !owns_fixture() {
+            return;
+        }
         let _test = crate::obj::test_scope();
         el0::portion_done();
     }
@@ -139,15 +149,15 @@ mod points {
     }
 
     pub fn heads_taken(level: u8, heads: usize) {
+        if !owns_fixture() {
+            return;
+        }
         let _test = crate::obj::test_scope();
         el0::heads_taken(level, heads);
     }
 
-    /// The fixture of the EL0 tests belongs to CPU 0, which runs their
-    /// threads: the interrupts and the idle waits of the other CPUs leave
-    /// it alone (its lock admits one holder).
     pub fn timer_fired() {
-        if crate::arch::cpu::this().index() != 0 {
+        if !owns_fixture() {
             return;
         }
         let _test = crate::obj::test_scope();
@@ -155,7 +165,7 @@ mod points {
     }
 
     pub fn idle() {
-        if crate::arch::cpu::this().index() != 0 {
+        if !owns_fixture() {
             return;
         }
         let _test = crate::obj::test_scope();

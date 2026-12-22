@@ -6519,7 +6519,9 @@ pub fn log_race_listener(
                 core::hint::spin_loop();
             }
             c.succeeds(Call::IrqAck.number(), &[b.0], &[])?;
-            let limit = timer::now() + timer::frequency() / 5;
+            // The host may take the other CPU away for a while (more than 200 ms was seen with
+            // 40 busy processes): the limit is one only a lost wake reaches.
+            let limit = timer::now() + 10 * timer::frequency();
             loop {
                 pump();
                 let got = c.call(receive, &[h.0, NO_WAIT]);

@@ -993,6 +993,9 @@ fn start(first: usize) -> ! {
                     Relaxed,
                 );
                 for t in threads.into_iter().flatten() {
+                    // A thread of the test that started before may run on
+                    // another CPU by now.
+                    let _section = obj::lock();
                     thread::start(t).expect("a new thread starts");
                 }
                 sched::resume()
@@ -1007,17 +1010,58 @@ fn start(first: usize) -> ! {
     report(
         "el0_tests_return_their_objects",
         check(
-            process::in_use() == 0
-                && thread::in_use() == 0
-                && channel::in_use() == 0
-                && session::in_use() == 0
-                && timers::in_use() == 0
-                && memory::in_use() == 0
-                && irq::in_use() == 0,
+            pools_empty(),
             "a process, a thread, a channel, a session, a timer, a memory object or a binding of the EL0 tests stayed in its pool",
         ),
     );
     finish()
+}
+
+/// Whether the pools hold no object of the EL0 tests.
+fn pools_empty() -> bool {
+    process::in_use() == 0
+        && thread::in_use() == 0
+        && channel::in_use() == 0
+        && session::in_use() == 0
+        && timers::in_use() == 0
+        && memory::in_use() == 0
+        && irq::in_use() == 0
+}
+
+/// Waits until every CPU let go of what the test before made. A thread of a
+/// test on another CPU ends there, and that CPU takes it and its process
+/// apart, while the next test builds its objects with no section under
+/// `OBJ`: both would change the same data. The pools are empty and nothing
+/// waits for a quiescent period; one more period then ends whatever section
+/// a CPU was still in. At most 10 s of the counter, which the host may take
+/// from a CPU of the machine for a while; once a test left an object for
+/// good, the tests after it do not wait.
+fn settle() -> Result<(), &'static str> {
+    static LEFT: AtomicBool = AtomicBool::new(false);
+    let until = timer::now() + 10 * timer::frequency();
+    let quiet = || pools_empty() && !crate::qsbr::pending();
+    while !LEFT.load(Relaxed) {
+        cleanup::drain();
+        // The commands of the portions, such as the end of a thread of
+        // another CPU, go out as on the way out of the kernel.
+        crate::cmd::flush_posted();
+        if quiet() {
+            let epoch = crate::qsbr::begin_wait();
+            while !crate::qsbr::passed(epoch) && timer::now() < until {
+                crate::qsbr::mark();
+            }
+            let passed = crate::qsbr::passed(epoch);
+            crate::qsbr::end_wait();
+            if passed && quiet() {
+                return Ok(());
+            }
+        }
+        if timer::now() > until {
+            LEFT.store(true, Relaxed);
+            return Err("an object of the test stayed in its pool");
+        }
+    }
+    Ok(())
 }
 
 /// Ends the running test with `result` and starts the next one.
@@ -1025,8 +1069,8 @@ fn end(result: Result<(), &'static str>) -> ! {
     let i = FIXTURE.lock().test;
     #[cfg(feature = "stamps-detail")]
     let result = result.and_then(|()| detail_check(test(i).name));
-    report(test(i).name, result);
     teardown();
+    report(test(i).name, result.and(settle()));
     start(i + 1)
 }
 
@@ -1173,7 +1217,10 @@ fn detail_check(name: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Drops what the test built. The kernel's timer stays the scheduler's:
+/// Drops what the test built. A thread of the test on another CPU may be in
+/// its thread_exit meanwhile, which changes the same counts of references and
+/// the same table of thread numbers: each change here is a section under
+/// `OBJ`, as in a call. The kernel's timer stays the scheduler's:
 /// the next decision arms it for the next test. A timer that goes leaves
 /// the heap with its portion.
 fn teardown() {
@@ -1189,27 +1236,38 @@ fn teardown() {
         )
     };
     for t in timers.into_iter().chain([alarm]).flatten() {
+        let _section = obj::lock();
         // SAFETY: the test's reference goes, and nothing uses it afterwards.
         unsafe { timers::release(t, CAUSE) };
     }
     for (p, h) in handles.into_iter().flatten() {
+        let _section = obj::lock();
         // A handle the test closed itself is bad by now, which is fine.
         let _ = process::close_handle(p, h, CAUSE);
     }
     for t in threads.into_iter().chain(crowd).flatten() {
+        let _section = obj::lock();
         // SAFETY: the test's references go with it; the thread leaves the
         // scheduler first, and a thread that runs stops being the running
         // one.
         unsafe {
             // A thread that ended on another CPU stands as that CPU left it,
-            // and a second end would ask that CPU for its number again.
+            // and a second end would ask that CPU for its number again. One
+            // that still runs there may be anywhere in the kernel: its
+            // process ends as process_kill ends it, and the stage Threads
+            // waits until that CPU left the kernel.
             if t.as_ref().sched.state() != State::Dead {
-                sched::exit(t, CAUSE);
+                if thread::is_started(t) && !sched::is_local(t) {
+                    process::end(t.as_ref().process(), ProcessState::Killed, CAUSE);
+                } else {
+                    sched::exit(t, CAUSE);
+                }
             }
             thread::release(t, CAUSE);
         }
     }
     for p in processes.into_iter().flatten() {
+        let _section = obj::lock();
         // SAFETY: as above; the threads released their references first.
         unsafe { process::release(p, CAUSE) };
     }
@@ -1487,9 +1545,10 @@ fn done(thread: NonNull<Thread>) -> ! {
         Ok(()) if !all => {
             // SAFETY: the running thread is alive.
             let cause = unsafe { thread.as_ref() }.priority();
+            let section = obj::lock();
             // SAFETY: the test still holds its own reference to the thread.
             unsafe { sched::exit(thread, cause) };
-            sched::resume()
+            sched::resume_from(section)
         }
         result => end(result),
     }
@@ -5118,7 +5177,8 @@ static TAKEN: AtomicU64 = AtomicU64::new(0);
 /// of about 1 ms, in which the other CPU takes it many times.
 fn takes_alone() {
     let begun = timer::now();
-    let limit = 100 * (timer::frequency() / 1000);
+    // The host may hold the other CPU back for a while.
+    let limit = 10 * timer::frequency();
     while TAKEN.load(Relaxed) == 0 {
         if timer::now().wrapping_sub(begun) > limit {
             TAKES_ALONE.store(2, Relaxed);
