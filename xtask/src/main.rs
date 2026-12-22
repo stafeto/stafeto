@@ -2191,6 +2191,12 @@ enum Variant {
     /// `break-lazy-no-alive`).
     TestLazyNoBusy,
     TestLazyNoAlive,
+    /// The breaks of the races of one page on two CPUs (`break-lazy-pair-taken`,
+    /// `break-lazy-unmap-keeps`, `break-lazy-fail-refund`), each failing its own test of
+    /// `ktest::el0::lazy_pair` (`cargo xtask lazy-kernel`).
+    TestLazyPairTaken,
+    TestLazyUnmapKeeps,
+    TestLazyFailRefund,
     /// The normal kernel with the check of the mapping that reads GITS_CREADR on every call
     /// (`break-its-mapped-reads`): the image `aws image --ack-reads` is the A side of the A/B
     /// of kernel decision irq-ack, 2026-12-18.
@@ -2332,7 +2338,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 118] = [
+    const ALL: [Variant; 121] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2405,6 +2411,9 @@ impl Variant {
         Variant::TestLazyStaleAccess,
         Variant::TestLazyNoBusy,
         Variant::TestLazyNoAlive,
+        Variant::TestLazyPairTaken,
+        Variant::TestLazyUnmapKeeps,
+        Variant::TestLazyFailRefund,
         Variant::AckReads,
         Variant::TestIcountItsSlowEl0,
         Variant::TestIcountItsLoopEl0,
@@ -2531,6 +2540,9 @@ impl Variant {
             Variant::TestLazyStaleAccess => Some("ktest,el0-half,break-lazy-stale-access"),
             Variant::TestLazyNoBusy => Some("ktest,el0-half,break-lazy-no-busy"),
             Variant::TestLazyNoAlive => Some("ktest,el0-half,break-lazy-no-alive"),
+            Variant::TestLazyPairTaken => Some("ktest,el0-half,break-lazy-pair-taken"),
+            Variant::TestLazyUnmapKeeps => Some("ktest,el0-half,break-lazy-unmap-keeps"),
+            Variant::TestLazyFailRefund => Some("ktest,el0-half,break-lazy-fail-refund"),
             Variant::AckReads => Some("break-its-mapped-reads"),
             Variant::TestIcountItsSlowEl0 => Some("icount,its-slow,el0-half"),
             Variant::TestIcountItsLoopEl0 => Some("icount,its-slow,break-its-loop,el0-half"),
@@ -2678,6 +2690,9 @@ impl Variant {
             Variant::TestLazyStaleAccess => "stafeto-ktest-lazy-stale-access",
             Variant::TestLazyNoBusy => "stafeto-ktest-lazy-no-busy",
             Variant::TestLazyNoAlive => "stafeto-ktest-lazy-no-alive",
+            Variant::TestLazyPairTaken => "stafeto-ktest-lazy-pair-taken",
+            Variant::TestLazyUnmapKeeps => "stafeto-ktest-lazy-unmap-keeps",
+            Variant::TestLazyFailRefund => "stafeto-ktest-lazy-fail-refund",
             Variant::AckReads => "stafeto-ack-reads",
             Variant::TestIcountItsSlowEl0 => "stafeto-ktest-icount-its-slow-el0",
             Variant::TestIcountItsLoopEl0 => "stafeto-ktest-icount-its-loop-el0",
@@ -3303,7 +3318,7 @@ commands:
   its-int   boot the self-test of the ITS in QEMU on four CPUs: an event mapped to each CPU's collection, raised by INT, received there; with the break (every event on CPU 0) the run must report the failure
   its-mapped  the kernel tests with a check of the mapping that reads GITS_CREADR on every call, and with one that takes the commands sent for commands run: each fails its own test
   llq-kernel  the kernel tests with the breaks of the write-combined device window and of the pin of memory to a device: each fails its own test
-  lazy-kernel  the kernel tests with the breaks of the lazy memory object (rights, a mapping into another process, a touch with no access, and on two CPUs a page that keeps the bytes of its frame, a second charge for a page, a wrong page after a cut, a writable page in a protected range): each fails its own test
+  lazy-kernel  the kernel tests with the breaks of the lazy memory object (rights, a mapping into another process, a touch with no access, and on two CPUs a page that keeps the bytes of its frame, a second charge for a page, a wrong page after a cut, a writable page in a protected range, the races of one page: a touch that maps a mapped page again, an unmap that leaves descriptors, a failed table that gives the charge back): each fails its own test
   its-slow  the kernel tests under -icount with an ITS that seems slow: every bound holds (B_4 under 32 000), and with the teardown that waits in one portion or a wait that ignores a pending interrupt a test fails
   budget-hog [--cpus N] the probe of the time budgets under -icount on one CPU and on four (a hog at a high
             level with a budget leaves a lower level its share; the boost of a request stays and a
@@ -4867,6 +4882,18 @@ fn lazy_kernel() -> Result<(), String> {
         (
             Variant::TestLazyNoAlive,
             "lazy_touches_race_the_exit_of_the_process_after_a_long_delay",
+        ),
+        (
+            Variant::TestLazyPairTaken,
+            "lazy_pair_touch_of_one_page_from_two_cpus_in_both_orders",
+        ),
+        (
+            Variant::TestLazyUnmapKeeps,
+            "lazy_pair_touch_races_mem_unmap_of_the_same_page",
+        ),
+        (
+            Variant::TestLazyFailRefund,
+            "lazy_pair_failed_map_page_after_place_races_a_touch_of_the_same_page",
         ),
     ] {
         match qemu::on_cpus(2, || kernel_tests(&qemu::VIRT, variant)) {
@@ -15949,7 +15976,10 @@ fn measured_tests(
         | Variant::TestLazyOffset
         | Variant::TestLazyStaleAccess
         | Variant::TestLazyNoBusy
-        | Variant::TestLazyNoAlive => {}
+        | Variant::TestLazyNoAlive
+        | Variant::TestLazyPairTaken
+        | Variant::TestLazyUnmapKeeps
+        | Variant::TestLazyFailRefund => {}
         _ => measure::record(m, &lines),
     }
     Ok(passed.len())

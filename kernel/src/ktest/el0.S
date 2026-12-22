@@ -21,6 +21,7 @@
 .equ SVC_PEND, 0xFF06                   // ktest::el0::SVC_PEND
 .equ SVC_LAZY_WAIT, 0xFF0C              // ktest::el0::SVC_LAZY_WAIT
 .equ SVC_LAZY_PROBE, 0xFF0D             // ktest::el0::SVC_LAZY_PROBE
+.equ SVC_LAZY_PAIR, 0xFF0E              // ktest::el0::SVC_LAZY_PAIR
 .equ CALL_HANDLE_CLOSE, 1               // abi::Call::HandleClose
 .equ CALL_SEND, 4                       // abi::Call::Send
 .equ CALL_RECEIVE, 5                    // abi::Call::Receive
@@ -1218,6 +1219,79 @@ el0_lazy_cycles:
 el0_lazy_prober:
     svc     #SVC_LAZY_PROBE
     svc     #SVC_LAZY_WAIT
+    svc     #SVC_DONE
+
+// The programs of the pair tests (ktest::el0::lazy_pair): two threads on two CPUs that run the
+// rounds of one race in the kernel (svc #SVC_LAZY_PAIR; x0 says which of the two is calling),
+// or, for the race with mem_unmap, a thread that makes the calls itself.
+.global el0_pair_here
+el0_pair_here:
+    mov     x0, #0
+    svc     #SVC_LAZY_PAIR
+    svc     #SVC_LAZY_WAIT
+    svc     #SVC_DONE
+
+.global el0_pair_other
+el0_pair_other:
+    mov     x0, #1
+    svc     #SVC_LAZY_PAIR
+    svc     #CALL_THREAD_EXIT
+    svc     #SVC_DONE
+
+// The unmapper of the race of a touch with mem_unmap, on the other CPU from the toucher. x0 the
+// words of the shared page (word 1 holds a failure code, word 2 the round the toucher reached,
+// word 3 the round this thread reached, word 5 the rounds to make, which the toucher raises
+// between sweeps, the words 16 and up the wait before the call of each round, in turns of a
+// loop, the words 256 and up the x0 of its calls), x1 the first byte of the lazy mapping, x2 a
+// handle to the own process, x6 the bytes one round unmaps. In round r it reaches r + 1, waits
+// until the toucher has, ends when r reached word 5, waits its turns, and unmaps the x6 bytes
+// from x1 + r * x6.
+.global el0_pair_unmapper
+el0_pair_unmapper:
+    mov     x19, x0
+    mov     x20, x1
+    mov     x21, x2
+    mov     x25, x6
+    mov     x28, xzr
+    add     x26, x19, #128
+    add     x27, x19, #2048
+    add     x22, x19, #16
+    add     x23, x19, #24
+    add     x24, x19, #40
+pu_round:
+    add     x12, x28, #1
+    stlr    x12, [x23]
+    isb
+    mrs     x30, cntvct_el0
+    movz    x13, #0x5940
+    movk    x13, #0x773, lsl #16
+    add     x30, x30, x13
+1:  ldar    x10, [x22]
+    cmp     x10, x12
+    b.hs    2f
+    isb
+    mrs     x14, cntvct_el0
+    cmp     x14, x30
+    b.lo    1b
+    mov     x0, #1
+    str     x0, [x19, #8]
+    b       pu_end
+2:  ldar    x10, [x24]
+    cmp     x28, x10
+    b.hs    pu_end
+    ldr     x14, [x26, x28, lsl #3]
+3:  cbz     x14, 4f
+    sub     x14, x14, #1
+    b       3b
+4:  madd    x1, x28, x25, x20
+    mov     x0, x21
+    mov     x2, x25
+    svc     #CALL_MEM_UNMAP
+    str     x0, [x27, x28, lsl #3]
+    add     x28, x28, #1
+    b       pu_round
+pu_end:
+    svc     #CALL_THREAD_EXIT
     svc     #SVC_DONE
 
 el0_programs_end:
