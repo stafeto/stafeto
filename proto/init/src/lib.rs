@@ -26,7 +26,7 @@
 //! start data of each record of its table: bytes 0..8 the period of its
 //! heartbeat in nanoseconds, 8..16 the deadline of its watchdog, 16..20 its
 //! instance (0 for the first start of the record, one more for each
-//! restart), 20..24 zeros, then its own arguments, at most OWN_ARGS_MAX
+//! restart), 20..24 the phase of its first heartbeat in microseconds (`phase_us`; 0 for a client), then its own arguments, at most OWN_ARGS_MAX
 //! bytes. A client has 0 in all of them.
 //!
 //! REGISTER: a service gives init its channel (spec 13.4); the request is
@@ -1041,6 +1041,10 @@ pub struct ServiceArgs<'a> {
     /// The count of starts of the record before this one: 0 for the first
     /// process of the record, one more for each restart. A client has 0.
     pub instance: u32,
+    /// Where the first heartbeat of the record stands in the period, in microseconds: its number
+    /// among the services of the table times the period over their count, so that the services
+    /// do not beat at the same instant (`services/init` `table::phase_us`).
+    pub phase_us: u32,
     pub own: &'a [u8],
 }
 
@@ -1053,7 +1057,7 @@ impl<'a> ServiceArgs<'a> {
         w.u64(self.period_ns)?;
         w.u64(self.deadline_ns)?;
         w.u32(self.instance)?;
-        w.u32(0)?;
+        w.u32(self.phase_us)?;
         w.bytes(self.own)
     }
 
@@ -1063,7 +1067,7 @@ impl<'a> ServiceArgs<'a> {
         let mut r = Reader::new(bytes);
         let (period_ns, deadline_ns) = (r.u64()?, r.u64()?);
         let instance = r.u32()?;
-        let _reserved = r.u32()?;
+        let phase_us = r.u32()?;
         let own = r.bytes(r.left())?;
         if own.len() > OWN_ARGS_MAX {
             return Err(Status::BadSize);
@@ -1072,6 +1076,7 @@ impl<'a> ServiceArgs<'a> {
             period_ns,
             deadline_ns,
             instance,
+            phase_us,
             own,
         })
     }
@@ -1787,6 +1792,7 @@ mod tests {
             period_ns: 20_000_000,
             deadline_ns: 100_000_000,
             instance: 7,
+            phase_us: 31_250,
             own: &own,
         };
         let mut w = Writer::new();
@@ -1796,13 +1802,14 @@ mod tests {
         assert_eq!(bytes[..8], 20_000_000u64.to_le_bytes());
         assert_eq!(bytes[8..16], 100_000_000u64.to_le_bytes());
         assert_eq!(bytes[16..20], 7u32.to_le_bytes());
-        assert_eq!(bytes[20..24], [0; 4]);
+        assert_eq!(bytes[20..24], 31_250u32.to_le_bytes());
         assert_eq!(ServiceArgs::read(bytes), Ok(args));
         // A client: both numbers 0, and no arguments of its own.
         let client = ServiceArgs {
             period_ns: 0,
             deadline_ns: 0,
             instance: 0,
+            phase_us: 0,
             own: &[],
         };
         let mut w = Writer::new();
@@ -1924,6 +1931,7 @@ mod tests {
             period_ns: 1,
             deadline_ns: 3,
             instance: 0,
+            phase_us: 0,
             own: &own,
         };
         assert_eq!(args.write(&mut Writer::new()), Err(Status::BadSize));

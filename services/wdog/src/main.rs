@@ -8,12 +8,16 @@
 //! (`kernel_watchdog_timeout` of the boot configuration), and the board resets when nobody feeds
 //! it: a kernel that hangs or a system that stops running returns the board to its own system by
 //! itself. The service maps the page of the block (window `regs`) and writes the timeout to
-//! `PM_WDOG` after every notification it takes, which with the heartbeat of its record is every
-//! 250 ms. The heartbeat is a blocking send to init that runs before the feed, so an init that
-//! hangs stops the feed and the board resets within the timeout (from reading the code; the proof
-//! on the board is `--break-init-hang`). The service stands at level 45, above every program of
-//! the shell (they end at 31), so no program starves it; a service above 45 or a real-time
-//! thread that keeps its CPU does, and the board then resets. It never stops the watchdog.
+//! `PM_WDOG` at each step it takes, which with the heartbeat of its record is every 250 ms. The
+//! feed follows one rule (`wdog::may_feed`): init answered the last HEARTBEAT with status 0
+//! (`rt::service::last_beat_answered`), and the time limit from the boot has not passed. No answer,
+//! an error or a refusal means no feed, so an init that hangs or refuses stops it and the board
+//! resets within the timeout (`cargo xtask pi5-feed` shows it on QEMU, `--break-init-hang` on the
+//! board). The look at `/run/reboot` and the file service have no part in the feed. The service
+//! stands at level 45, above every program of the shell (they end at 31) and above the level a
+//! service falls to when its budget is spent (32), so no program starves it; a service above 45 or
+//! a real-time thread on its CPU that keeps the CPU does, and the board then resets. It never
+//! stops the watchdog.
 //!
 //! The step at each heartbeat is the clock (a read of the counter) and the store to the register,
 //! and nothing else: it calls no other service, so it holds its CPU for a
@@ -73,11 +77,23 @@ const NOT_MAPPED: u64 = 4;
 const STOPPED: u64 = 5;
 /// The thread that looks for the reset request could not be made or started.
 const NO_POLLER: u64 = 6;
+/// The second session of the file service could not be made.
+const NO_PROBE: u64 = 7;
 
 /// Whether the window is mapped.
 static FED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
+/// The feeds counted, for the probe on QEMU, where no watchdog register stands (`feed-counter`):
+/// one line a feed with the count and the clock of the boot.
+#[cfg(feature = "feed-counter")]
+static FEEDS: AtomicU64 = AtomicU64::new(0);
+
 fn feed() {
+    #[cfg(feature = "feed-counter")]
+    {
+        let n = FEEDS.fetch_add(1, Ordering::Relaxed) + 1;
+        rt::println!("power: fed {n} at {} ms", since_boot() / 1_000_000);
+    }
     if !FED.load(core::sync::atomic::Ordering::Relaxed) {
         return;
     }
@@ -95,6 +111,11 @@ static FILES: Cell = Cell(UnsafeCell::new(MaybeUninit::uninit()));
 
 fn connect_files(parent: &Handle<Channel>) -> Result<&'static mut PosixFs, FsError> {
     let startup = StartupFiles::connect(parent, false)?;
+    // A second session of the file service whose channel the poller asks about when a look fails.
+    if let Ok(probe) = rt::service::connect(parent, "ramfs") {
+        PROBE.store(probe.raw().0, Ordering::Relaxed);
+        core::mem::forget(probe);
+    }
     // SAFETY: FILES is aligned, writable and used by nobody else; the one thread of the service
     // reaches it from here on.
     unsafe {
@@ -180,10 +201,18 @@ fn main(_: u64) -> u64 {
     }
     // The look at `/run/reboot` is a thread of its own below level 30 from here on, and the
     // thread alone uses the file service.
+    if wdog::files_plan(have_files, PROBE.load(Ordering::Relaxed) != 0) == wdog::FilesPlan::Refuse {
+        rt::println!("power: no second session with the file service, the service ends");
+        return NO_PROBE;
+    }
     if have_files && !start_poller(&s) {
         // No way to reset on request: the service ends and init starts it again (or reports it).
         return NO_POLLER;
     }
+    #[cfg(feature = "probe-above")]
+    start_above(&s);
+    #[cfg(feature = "probe-load")]
+    start_load(&s);
     let mut dog = Dog {
         _regs: regs,
         limit,
@@ -199,6 +228,119 @@ fn main(_: u64) -> u64 {
     };
     let _ = rt::service::run::<Dog, 1, 0>(&channel, &mut dog, config);
     STOPPED
+}
+
+/// The probe of the feed (`probe-above`, QEMU only): a thread at level 47, above the service's 45
+/// on the CPU of its main thread, spins for 0.7 s from 28 s after the boot (init kills a service that
+/// stays silent for about a second). The step of the main thread cannot run then, and the feed
+/// stops.
+#[cfg(feature = "probe-above")]
+static ABOVE_STACK: rt::Stack<{ 16 * 1024 }> = rt::Stack::new();
+
+#[cfg(feature = "probe-above")]
+fn start_above(s: &rt::startup::Startup) {
+    // SAFETY: the stack is the thread's own and the thread ends only with the process.
+    let made = unsafe {
+        sys::thread_create(
+            &s.process,
+            above,
+            ABOVE_STACK.top(),
+            0,
+            47,
+            abi::Policy::Fifo,
+            abi::INIT_MSGBUF as usize + 2 * PAGE as usize,
+        )
+    };
+    if let Ok(thread) = made {
+        let _ = sys::thread_start(&thread);
+        core::mem::forget(thread);
+    }
+}
+
+#[cfg(feature = "probe-above")]
+extern "C" fn above(_: u64) -> ! {
+    let channel = sys::channel_create_wait(47).expect("the channel of the probe");
+    let timer = sys::timer_create(&channel, 47).expect("the timer of the probe");
+    // Wait for 28 s of the boot, spin for 0.7 s, then sleep for good.
+    let _ = sys::timer_set(&timer, 28_000_000_000);
+    let _ = sys::receive(&channel);
+    let began = since_boot();
+    while since_boot() < began + 700_000_000 {
+        core::hint::spin_loop();
+    }
+    rt::println!(
+        "power: probe, the thread above the service spun from {} ms to {} ms",
+        began / 1_000_000,
+        since_boot() / 1_000_000
+    );
+    loop {
+        let _ = sys::receive(&channel);
+    }
+}
+
+/// The probe of the feed (`probe-load`, QEMU only): a program at level 31, the top of the programs,
+/// that keeps every CPU for 20 s from 6 s after the boot. One thread at level 31 stands on each
+/// CPU, spins, and says how long the kernel let it run: the figure proves that the loops held the
+/// CPUs. The service's step at level 45 goes on feeding.
+#[cfg(feature = "probe-load")]
+const LOAD_CPUS: usize = 4;
+#[cfg(feature = "probe-load")]
+const LOAD_FROM_NS: u64 = 6_000_000_000;
+#[cfg(feature = "probe-load")]
+const LOAD_FOR_NS: u64 = 20_000_000_000;
+#[cfg(feature = "probe-load")]
+static LOAD_STACKS: [rt::Stack<{ 16 * 1024 }>; LOAD_CPUS] = [const { rt::Stack::new() }; LOAD_CPUS];
+#[cfg(feature = "probe-load")]
+static LOAD_THREADS: [AtomicU64; LOAD_CPUS] = [const { AtomicU64::new(0) }; LOAD_CPUS];
+
+#[cfg(feature = "probe-load")]
+fn start_load(s: &rt::startup::Startup) {
+    for c in 0..LOAD_CPUS {
+        // SAFETY: each stack is one thread's own and the threads end only with the process.
+        let made = unsafe {
+            sys::thread_create_on(
+                &s.process,
+                load,
+                LOAD_STACKS[c].top(),
+                c as u64,
+                31,
+                abi::Policy::Fifo,
+                abi::INIT_MSGBUF as usize + (3 + c) * PAGE as usize,
+                None,
+                (c + 1) as u8,
+            )
+        };
+        if let Ok(thread) = made {
+            LOAD_THREADS[c].store(thread.raw().0, Ordering::Relaxed);
+            let _ = sys::thread_start(&thread);
+            core::mem::forget(thread);
+        }
+    }
+}
+
+#[cfg(feature = "probe-load")]
+extern "C" fn load(c: u64) -> ! {
+    let channel = sys::channel_create_wait(31).expect("the channel of the load");
+    let timer = sys::timer_create(&channel, 31).expect("the timer of the load");
+    let _ = sys::timer_set(&timer, LOAD_FROM_NS);
+    let _ = sys::receive(&channel);
+    let began = since_boot();
+    while since_boot() < began + LOAD_FOR_NS {
+        core::hint::spin_loop();
+    }
+    let elapsed = since_boot() - began;
+    let me = Handle::<Thread>::borrowed(abi::Handle(
+        LOAD_THREADS[c as usize].load(Ordering::Relaxed),
+    ));
+    let ran = sys::thread_ran(&me).map_or(0, rt::time::ticks_to_ns);
+    rt::println!(
+        "power: probe, load thread {c} on cpu {c} ran {} ms of {} ms",
+        ran / 1_000_000,
+        elapsed / 1_000_000
+    );
+    loop {
+        let _ = sys::receive(&channel);
+    }
 }
 
 /// The level of the thread that looks for the file: below the measuring threads of a program at
@@ -218,6 +360,11 @@ static POLL_STACK: rt::Stack<POLL_STACK_BYTES> = rt::Stack::new();
 static LAST_LOOK: AtomicU64 = AtomicU64::new(0);
 static LENT: AtomicBool = AtomicBool::new(false);
 static POLLER: AtomicU64 = AtomicU64::new(0);
+/// A second session with the file service, only to ask the kernel whether its channel is closed
+/// (the raw handle, 0 for none), and whether the first loan of the level has been told.
+static PROBE: AtomicU64 = AtomicU64::new(0);
+static TOLD: AtomicBool = AtomicBool::new(false);
+static STUCK: AtomicBool = AtomicBool::new(false);
 
 fn since_boot() -> u64 {
     rt::time::ticks_to_ns(rt::time::now())
@@ -304,7 +451,8 @@ extern "C" fn poller(parent: u64) -> ! {
         let look = look(files);
         let now = since_boot();
         LAST_LOOK.store(now, Ordering::Relaxed);
-        if LENT.load(Ordering::Relaxed) {
+        // The first loan only: a line at level 45 every 5 s would itself be a delay.
+        if LENT.load(Ordering::Relaxed) && !TOLD.swap(true, Ordering::Relaxed) {
             rt::println!("power: the look was overdue and ran at the service's level");
         }
         let verdict = if asked {
@@ -332,8 +480,13 @@ extern "C" fn poller(parent: u64) -> ! {
             POLL_STACK.used()
         );
         // The step lent the level: back to the base one now that a look is finished.
-        if LENT.swap(false, Ordering::Relaxed) {
-            let _ = poller_to(POLL_LEVEL);
+        if LENT.load(Ordering::Relaxed) {
+            if poller_to(POLL_LEVEL) {
+                LENT.store(false, Ordering::Relaxed);
+            } else if !STUCK.swap(true, Ordering::Relaxed) {
+                // It stays at the service's level and the next look tries again.
+                rt::println!("power: the look thread did not go back to its level");
+            }
         }
     }
 }
@@ -366,7 +519,14 @@ fn look(files: &mut PosixFs) -> Look {
             Look::Found
         }
         Err(FsError::NoEntry) => Look::NoFile,
-        Err(_) => Look::Failed,
+        Err(_) => {
+            // Only a closed channel is the end of the file service; a shortage passes.
+            let probe = PROBE.load(Ordering::Relaxed);
+            let closed = probe != 0
+                && sys::channel_info(&Handle::<Channel>::borrowed(abi::Handle(probe)))
+                    .is_ok_and(|info| info.closed);
+            if closed { Look::Closed } else { Look::Failed }
+        }
     }
 }
 
@@ -405,7 +565,12 @@ impl Service<0> for Dog {
             self.limited = true;
             rt::println!("power: the time limit has passed, the watchdog is not fed any more");
         }
-        if !self.limited {
+        // The feed needs init's answer to the last HEARTBEAT with status 0, and the limit from
+        // the boot not passed (`wdog::may_feed`). The look at `/run/reboot`, the file service and
+        // the programs have no part in it.
+        // The planted fault `break-feed-unanswered` feeds on no answer.
+        let answered = cfg!(feature = "break-feed-unanswered") || rt::service::last_beat_answered();
+        if !self.limited && wdog::may_feed(since_boot, self.limit, answered) {
             feed();
         }
         help_poller(since_boot);

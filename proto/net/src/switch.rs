@@ -8,7 +8,7 @@
 //! |---|---|---|
 //! | ATTACH (39) | version (u32, `VERSION`), `rx_slots`, `tx_slots`, cell size (u32 each); two handles: the ring object (MAP_READ, MAP_WRITE) and a copy of the caller thread's channel (NOTIFY) with the label it wants | status, `Attached` (the last word says whether the device offloads the TCP sums: only then may a TX entry say `TX_SUM`); one handle: a copy of the switch thread's channel (NOTIFY alone) with the consumer's label. LIMIT_REACHED (no place, or the session has a consumer), SWEEPING (no number is usable yet, and some wait for the sweep of the flow table: ask again), INVALID (sizes, rights, the object is smaller than the layout), NET_DOWN (no address) |
 //! | PORT_HOLD (38) | protocol (u32, 6 or 17), first port, count (1..=`HOLD_MAX`), flags (u32, `REUSEPORT`); a handle: a copy of the identity session | status, place (u32, as SOCKET's description). NOT_ALLOWED (below 1024 without the superuser), IN_USE (the port is held), LIMIT_REACHED (no group) |
-//! | JOIN (40) | place (u32) | status. INVALID (the session has no consumer, or no such place) |
+//! | JOIN (40) | place (u32) | status, sent when the switch has applied the JOIN behind the consumer's ATTACH and the group's HOLD: OK says the consumer is a member and its frames for the port arrive. INVALID (the session has no consumer, it left before the answer, or the ATTACH was refused), BAD_FD (no such place, or the HOLD was refused), IN_USE (the group is ending), NO_SPACE (no room for a member), BUSY (the session has a JOIN waiting) |
 //!
 //! The ring object: page 0 holds lines of `LINE` bytes (the u32 of each at
 //! its start), then the FILL ring (u32 cells), the DONE ring (8 bytes), the

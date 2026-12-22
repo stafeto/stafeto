@@ -1,0 +1,148 @@
+# ELF | instruction | count | caller | reason for the boundary
+# Run cargo xtask start-stack and compare target/start-stack-*.txt with the previous reports.
+# Inspect new callers and extra transfers in the disassembly, then update counts and reasons here.
+posix-data-probe | br | 1 | <core::option::Option<(posix_fs::Target, posix_fd::Flags)>>::is_some_and::<<posix_fd::Table<posix_fs::Target, 64, posix_fs::open::Recovery, (), posix_fs::control::Recovery, 15>>::start_close::{closure#1}> | local dispatch or tail transfer
+posix-data-probe | br | 1 | <core::option::Option<posix_fd::Entry<posix_fs::Target>>>::filter::<<posix_fd::Table<posix_fs::Target, 64, posix_fs::open::Recovery, (), posix_fs::control::Recovery, 15>>::replace::{closure#0}> | local dispatch or tail transfer
+posix-data-probe | br | 1 | <posix_abi::process::Shadow>::descriptors | local dispatch or tail transfer
+posix-data-probe | br | 1 | <posix_fd::Table<posix_fs::Target, 64, posix_fs::open::Recovery, (), posix_fs::control::Recovery, 15>>::abandon_hold | local dispatch or tail transfer
+posix-data-probe | br | 3 | <posix_fd::Table<posix_fs::Target, 64, posix_fs::open::Recovery, (), posix_fs::control::Recovery, 15>>::closing_references | local dispatch or tail transfer
+posix-data-probe | blr | 1 | <posix_fd::Table<posix_fs::Target, 64, posix_fs::open::Recovery, (), posix_fs::control::Recovery, 15>>::left | descriptor operation callback
+posix-data-probe | br | 1 | <posix_fd::Table<posix_fs::Target, 64, posix_fs::open::Recovery, (), posix_fs::control::Recovery, 15>>::left | local dispatch or tail transfer
+posix-data-probe | br | 2 | <posix_fd::Table<posix_fs::Target, 64, posix_fs::open::Recovery, (), posix_fs::control::Recovery, 15>>::referenced | local dispatch or tail transfer
+posix-data-probe | br | 1 | <posix_fd::Table<posix_fs::Target, 64, posix_fs::open::Recovery, (), posix_fs::control::Recovery, 15>>::scalar_pinned | local dispatch or tail transfer
+posix-data-probe | br | 2 | <posix_fd::Table<posix_fs::Target, 64, posix_fs::open::Recovery, (), posix_fs::control::Recovery, 15>>::start_close | local dispatch or tail transfer
+posix-data-probe | br | 1 | <posix_fd::Table<posix_fs::Target, 64, posix_fs::open::Recovery, (), posix_fs::control::Recovery, 15>>::unhold | local dispatch or tail transfer
+posix-data-probe | br | 1 | <posix_fs::PosixFs>::abandon_open_record | local dispatch or tail transfer
+posix-data-probe | blr | 1 | <posix_fs::PosixFs>::begin_fifo_io | descriptor operation callback
+posix-data-probe | br | 1 | <posix_fs::Target as core::cmp::PartialEq>::eq | local dispatch or tail transfer
+posix-data-probe | br | 1 | <posix_fs::Transport>::descriptor_information | local dispatch or tail transfer
+posix-data-probe | blr | 2 | <posix_fs::Transport>::release | descriptor operation callback
+posix-data-probe | br | 1 | <posix_fs::Transport>::release | local dispatch or tail transfer
+posix-data-probe | br | 1 | <proto_loader::Descriptor>::bytes | local dispatch or tail transfer
+posix-data-probe | br | 2 | <proto_net::sockets::Request>::write | local dispatch or tail transfer
+posix-data-probe | br | 1 | <proto_wire::Status>::code | local dispatch or tail transfer
+posix-data-probe | blr | 1 | <relibc::header::unistd::path::PathSearchIter as core::iter::traits::iterator::Iterator>::next | path search callback
+posix-data-probe | blr | 1 | <relibc::ld_so::linker::Linker>::fini | library finalizers
+posix-data-probe | blr | 2 | __cxa_finalize | registered destructor
+posix-data-probe | br | 1 | __relibc__RNvXs0_NtC3log13___private_apiNtB5_12GlobalLoggerNtB7_3Log3log | local dispatch or tail transfer
+posix-data-probe | blr | 4 | core::fmt::write | formatting callback
+posix-data-probe | br | 1 | core::fmt::write | local dispatch or tail transfer
+posix-data-probe | blr | 3 | exit | process exit hooks
+posix-data-probe | blr | 3 | fork | registered atfork handler
+posix-data-probe | blr | 2 | posix_abi::clock::gettime | clock source hook
+posix-data-probe | br | 1 | posix_abi::close_driver::operation | local dispatch or tail transfer
+posix-data-probe | br | 1 | posix_abi::close_driver::step | local dispatch or tail transfer
+posix-data-probe | blr | 1 | posix_abi::fastnet::absorb | network backend hook
+posix-data-probe | blr | 2 | posix_abi::fastnet::close_cold | network backend hook
+posix-data-probe | blr | 1 | posix_abi::fastnet::notify | network backend hook
+posix-data-probe | blr | 1 | posix_abi::fastnet::pass | network backend hook
+posix-data-probe | blr | 1 | posix_abi::fastnet::read_cold | network backend hook
+posix-data-probe | blr | 1 | posix_abi::fastnet::write_cold | network backend hook
+posix-data-probe | blr | 1 | posix_abi::fork::fork_held | fork hook
+posix-data-probe | br | 1 | posix_abi::fork::point | local dispatch or tail transfer
+posix-data-probe | blr | 5 | posix_abi::layer::wait_on | wait callback
+posix-data-probe | blr | 3 | posix_abi::long::call | long operation callback
+posix-data-probe | blr | 1 | posix_abi::relibc::cancel_exit | thread lifecycle hook
+posix-data-probe | blr | 3 | posix_abi::relibc::collect_pass | thread lifecycle hook
+posix-data-probe | blr | 1 | posix_abi::relibc::detach_open_owner | thread lifecycle hook
+posix-data-probe | blr | 2 | posix_abi::sched::propagate | priority hook
+posix-data-probe | br | 1 | posix_abi::shared::dispatch | local dispatch or tail transfer
+posix-data-probe | br | 1 | posix_abi::shared::number_operation | local dispatch or tail transfer
+posix-data-probe | br | 1 | posix_abi::shared::process_state::<(), posix_abi::drain_driver::cleanup_step::{closure#8}> | local dispatch or tail transfer
+posix-data-probe | blr | 2 | posix_abi::signals::claim_thread_info | signal delivery hook
+posix-data-probe | blr | 1 | posix_abi::signals::deliver_signal::{closure#1} | installed signal action
+posix-data-probe | blr | 2 | posix_abi::signals::deliver_signal::{closure#2} | installed signal action
+posix-data-probe | blr | 1 | posix_abi::signals::send_to_thread | signal delivery hook
+posix-data-probe | blr | 1 | posix_abi::signals::take_from_page | signal delivery hook
+posix-data-probe | br | 1 | posix_fs::layer::errno_of | local dispatch or tail transfer
+posix-data-probe | blr | 2 | posix_path::flush | path callback
+posix-data-probe | blr | 1 | posix_path::shorten | path callback
+posix-data-probe | blr | 3 | posix_sync::futex_wait | wait or wake hook
+posix-data-probe | blr | 2 | posix_sync::futex_wake | wait or wake hook
+posix-data-probe | br | 1 | posix_sync::leave | local dispatch or tail transfer
+posix-data-probe | blr | 1 | relibc::header::pthread::tls::run_all_destructors | thread teardown hook
+posix-data-probe | blr | 2 | relibc::pthread::exit_current_thread | thread teardown hook
+posix-data-probe | br | 1 | rt::upcall::run_exit_hook | local dispatch or tail transfer
+posix-data-probe | blr | 1 | stafeto_call_on | thunk on a separate stack
+posix-data-probe | blr | 2 | stafeto_cancel | cancellation hook
+posix-data-probe | blr | 2 | stafeto_protect_enter | priority hook
+posix-data-probe | blr | 1 | stafeto_protect_leave | priority hook
+libc.so | br | 1 | <core::option::Option<(posix_fs::Target, posix_fd::Flags)>>::is_some_and::<<posix_fd::Table<posix_fs::Target, 64, posix_fs::open::Recovery, (), posix_fs::control::Recovery, 15>>::start_close::{closure#1}> | local dispatch or tail transfer
+libc.so | br | 1 | <core::option::Option<posix_fd::Entry<posix_fs::Target>>>::filter::<<posix_fd::Table<posix_fs::Target, 64, posix_fs::open::Recovery, (), posix_fs::control::Recovery, 15>>::replace::{closure#0}> | local dispatch or tail transfer
+libc.so | br | 1 | <posix_abi::process::Shadow>::descriptors | local dispatch or tail transfer
+libc.so | br | 1 | <posix_fd::Table<posix_fs::Target, 64, posix_fs::open::Recovery, (), posix_fs::control::Recovery, 15>>::abandon_hold | local dispatch or tail transfer
+libc.so | br | 1 | <posix_fd::Table<posix_fs::Target, 64, posix_fs::open::Recovery, (), posix_fs::control::Recovery, 15>>::abandon_open_with_recovery | local dispatch or tail transfer
+libc.so | blr | 1 | <posix_fd::Table<posix_fs::Target, 64, posix_fs::open::Recovery, (), posix_fs::control::Recovery, 15>>::begin_io | descriptor operation callback
+libc.so | br | 3 | <posix_fd::Table<posix_fs::Target, 64, posix_fs::open::Recovery, (), posix_fs::control::Recovery, 15>>::closing_references | local dispatch or tail transfer
+libc.so | br | 1 | <posix_fd::Table<posix_fs::Target, 64, posix_fs::open::Recovery, (), posix_fs::control::Recovery, 15>>::finish_close_release | local dispatch or tail transfer
+libc.so | blr | 1 | <posix_fd::Table<posix_fs::Target, 64, posix_fs::open::Recovery, (), posix_fs::control::Recovery, 15>>::left | descriptor operation callback
+libc.so | br | 1 | <posix_fd::Table<posix_fs::Target, 64, posix_fs::open::Recovery, (), posix_fs::control::Recovery, 15>>::left | local dispatch or tail transfer
+libc.so | br | 2 | <posix_fd::Table<posix_fs::Target, 64, posix_fs::open::Recovery, (), posix_fs::control::Recovery, 15>>::referenced | local dispatch or tail transfer
+libc.so | br | 1 | <posix_fd::Table<posix_fs::Target, 64, posix_fs::open::Recovery, (), posix_fs::control::Recovery, 15>>::scalar_pinned | local dispatch or tail transfer
+libc.so | br | 2 | <posix_fd::Table<posix_fs::Target, 64, posix_fs::open::Recovery, (), posix_fs::control::Recovery, 15>>::start_close | local dispatch or tail transfer
+libc.so | br | 1 | <posix_fd::Table<posix_fs::Target, 64, posix_fs::open::Recovery, (), posix_fs::control::Recovery, 15>>::unhold | local dispatch or tail transfer
+libc.so | br | 1 | <posix_fd::Table<posix_fs::Target, 64, posix_fs::open::Recovery, (), posix_fs::control::Recovery, 15>>::update_control_cleanup::<<posix_fs::PosixFs>::confirm_drain_release::{closure#0}> | local dispatch or tail transfer
+libc.so | blr | 1 | <posix_fs::PosixFs>::after_fork | registered atfork handler
+libc.so | br | 1 | <posix_fs::PosixFs>::closes_alias_with_no_record_lock | local dispatch or tail transfer
+libc.so | br | 2 | <posix_fs::Target as core::cmp::PartialEq>::eq | local dispatch or tail transfer
+libc.so | br | 1 | <posix_fs::Transport>::descriptor_information | local dispatch or tail transfer
+libc.so | blr | 4 | <posix_fs::Transport>::release | descriptor operation callback
+libc.so | br | 1 | <posix_fs::Transport>::release | local dispatch or tail transfer
+libc.so | br | 1 | <proto_loader::Descriptor>::bytes | local dispatch or tail transfer
+libc.so | br | 2 | <proto_net::sockets::Request>::write | local dispatch or tail transfer
+libc.so | br | 1 | <proto_wire::Status>::code | local dispatch or tail transfer
+libc.so | blr | 1 | <relibc::header::unistd::path::PathSearchIter as core::iter::traits::iterator::Iterator>::next | path search callback
+libc.so | blr | 1 | <relibc::ld_so::linker::Linker>::fini | library finalizers
+libc.so | blr | 2 | __cxa_finalize | registered destructor
+libc.so | br | 1 | __relibc__RNvXs0_NtC3log13___private_apiNtB5_12GlobalLoggerNtB7_3Log3log | local dispatch or tail transfer
+libc.so | blr | 3 | core::fmt::write | formatting callback
+libc.so | br | 1 | core::fmt::write | local dispatch or tail transfer
+libc.so | blr | 3 | exit | process exit hooks
+libc.so | blr | 3 | fork | registered atfork handler
+libc.so | blr | 2 | posix_abi::cpu::thread_ns_of | thread clock hook
+libc.so | blr | 1 | posix_abi::fastnet::absorb | network backend hook
+libc.so | blr | 2 | posix_abi::fastnet::close | network backend hook
+libc.so | blr | 1 | posix_abi::fastnet::notify | network backend hook
+libc.so | blr | 1 | posix_abi::fastnet::pass | network backend hook
+libc.so | blr | 1 | posix_abi::fastnet::read | network backend hook
+libc.so | blr | 1 | posix_abi::fastnet::write | network backend hook
+libc.so | blr | 1 | posix_abi::fork::fork_held | fork hook
+libc.so | br | 1 | posix_abi::fork::point | local dispatch or tail transfer
+libc.so | blr | 5 | posix_abi::layer::wait_on | wait callback
+libc.so | blr | 3 | posix_abi::long::call | long operation callback
+libc.so | blr | 2 | posix_abi::long::run_in::<posix_abi::console_read::{closure#3}> | long operation callback
+libc.so | blr | 2 | posix_abi::long::run_in::<posix_abi::net::run<posix_abi::net::read::{closure#0}>::{closure#1}> | long operation callback
+libc.so | blr | 2 | posix_abi::long::run_in::<posix_abi::net::run<posix_abi::net::recv_cell::{closure#0}>::{closure#1}> | long operation callback
+libc.so | blr | 2 | posix_abi::long::run_in::<posix_abi::net::run<posix_abi::net::send_cell::{closure#0}>::{closure#1}> | long operation callback
+libc.so | blr | 2 | posix_abi::long::run_in::<posix_abi::net::run<posix_abi::net::send_once::{closure#0}>::{closure#1}> | long operation callback
+libc.so | blr | 2 | posix_abi::long::run_in::<posix_abi::pipes::read_endpoint::{closure#1}> | long operation callback
+libc.so | blr | 2 | posix_abi::long::run_in::<posix_abi::pipes::write_once::{closure#1}> | long operation callback
+libc.so | blr | 2 | posix_abi::long::run_in::<posix_abi::random::key::{closure#1}> | long operation callback
+libc.so | blr | 2 | posix_abi::long::run_in::<posix_abi::terminal::read::{closure#0}::{closure#1}> | long operation callback
+libc.so | blr | 2 | posix_abi::long::run_in::<posix_abi::terminal::write_once::{closure#0}::{closure#1}> | long operation callback
+libc.so | br | 1 | posix_abi::procfs::carried | local dispatch or tail transfer
+libc.so | br | 1 | posix_abi::procfs::make_text | local dispatch or tail transfer
+libc.so | br | 1 | posix_abi::procfs::stat_node | local dispatch or tail transfer
+libc.so | blr | 2 | posix_abi::relibc::cancel | thread lifecycle hook
+libc.so | blr | 1 | posix_abi::relibc::cancel_exit | thread lifecycle hook
+libc.so | blr | 3 | posix_abi::relibc::collect_pass | thread lifecycle hook
+libc.so | blr | 1 | posix_abi::relibc::detach_open_owner | thread lifecycle hook
+libc.so | blr | 2 | posix_abi::sched::propagate | priority hook
+libc.so | blr | 2 | posix_abi::sched::protect_enter | priority hook
+libc.so | blr | 1 | posix_abi::sched::protect_leave | priority hook
+libc.so | br | 1 | posix_abi::shared::held::<(), posix_abi::shared::read_reply::{closure#0}> | local dispatch or tail transfer
+libc.so | blr | 2 | posix_abi::signals::claim_thread_info | signal delivery hook
+libc.so | blr | 1 | posix_abi::signals::deliver_signal::{closure#1} | installed signal action
+libc.so | blr | 2 | posix_abi::signals::deliver_signal::{closure#2} | installed signal action
+libc.so | blr | 1 | posix_abi::signals::send_to_thread | signal delivery hook
+libc.so | blr | 1 | posix_abi::signals::take_from_page | signal delivery hook
+libc.so | br | 1 | posix_fs::layer::errno_of | local dispatch or tail transfer
+libc.so | blr | 2 | posix_path::flush | path callback
+libc.so | blr | 1 | posix_path::shorten | path callback
+libc.so | blr | 3 | posix_sync::futex_wait | wait or wake hook
+libc.so | blr | 2 | posix_sync::futex_wake | wait or wake hook
+libc.so | br | 1 | posix_sync::leave | local dispatch or tail transfer
+libc.so | blr | 1 | relibc::header::pthread::tls::run_all_destructors | thread teardown hook
+libc.so | blr | 2 | relibc::pthread::exit_current_thread | thread teardown hook
+libc.so | br | 1 | rt::upcall::run_exit_hook | local dispatch or tail transfer
+libc.so | blr | 1 | stafeto_call_on | thunk on a separate stack

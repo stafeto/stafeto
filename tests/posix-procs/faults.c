@@ -83,12 +83,16 @@ static void f_h_eperm(int sig, siginfo_t *info, void *ctx) {
 }
 
 static int f_api(void) {
+    if (getauxval(51) != 16384 || sysconf(_SC_MINSIGSTKSZ) != 16384 ||
+        sysconf(_SC_SIGSTKSZ) != 49152) return 20;
     stack_t ss, old;
     if (sigaltstack(NULL, &old)) return 1;
     if (old.ss_flags != SS_DISABLE) return 2;
     ss.ss_sp = f_area;
-    ss.ss_size = MINSIGSTKSZ - 1;
     ss.ss_flags = 0;
+    ss.ss_size = 6144;
+    if (sigaltstack(&ss, NULL) != -1 || errno != ENOMEM) return 21;
+    ss.ss_size = MINSIGSTKSZ - 1;
     if (sigaltstack(&ss, NULL) != -1 || errno != ENOMEM) return 3;
     ss.ss_size = F_STACK;
     ss.ss_flags = 4;
@@ -415,7 +419,12 @@ static void f_h_ret(int sig, siginfo_t *info, void *ctx) {
 }
 static void f_h_a4(int sig, siginfo_t *info, void *ctx) {
     (void)sig; (void)info; (void)ctx;
+    /* Keep the 24 KiB refusal clear of small changes in dispatcher frames.
+     * The same live handler must still fit the 28 KiB plain case. */
+    volatile unsigned char local[256];
+    for (unsigned i = 0; i < sizeof local; i++) local[i] = 0x5a;
     raise(SIGALRM);
+    for (unsigned i = 0; i < sizeof local; i++) if (local[i] != 0x5a) _exit(78);
     f_stage++;
 }
 static int f_nested_28k_plain(void) {
@@ -593,6 +602,185 @@ static int f_thread_fork(void) {
     if (waitpid(f_fork_pid, &status, 0) != f_fork_pid) return 5;
     if (!WIFEXITED(status)) return 100 + WTERMSIG(status);
     return WEXITSTATUS(status) == 7 ? 0 : 6;
+}
+
+/* #1115: the parent keeps the paint across a successful exec. Send from
+ * outside the child so even the plain handler takes an upcall. */
+static volatile sig_atomic_t f_painted;
+static void f_paint_plain(int sig) {
+    volatile char here = 0;
+    if (sig != SIGUSR1 || !f_in_alt(&here)) _exit(90);
+    f_painted = 1;
+}
+static void f_paint_info(int sig, siginfo_t *info, void *ctx) {
+    volatile char here = 0;
+    if (!info || !ctx || !f_in_alt(&here)) _exit(91);
+    if (sig == SIGUSR2) {
+        f_painted = 2;
+    } else if (f_stage == 2) {
+        if (raise(SIGUSR2) || f_painted != 2) _exit(92);
+    } else if (f_stage >= 3) {
+        char *args[] = {"procs-child", "exit7", NULL};
+        char *env[] = {NULL};
+        if (f_stage == 4) {
+            if (execve("/bin/no-such-child", args, env) != -1 || errno != ENOENT) _exit(96);
+            f_painted = 1;
+            return;
+        }
+        execve("/bin/procs-child", args, env);
+        _exit(93);
+    } else {
+        f_painted = 1;
+    }
+}
+static int f_paint(void) {
+    static const char *names[] = {"plain", "siginfo", "nested", "exec", "failed exec"};
+    unsigned char *region = mmap(NULL, F_STACK + 4096, PROT_READ | PROT_WRITE,
+                               MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (region == MAP_FAILED || mprotect(region, 4096, PROT_NONE)) return 1;
+    unsigned char *area = region + 4096;
+    for (int mode = 0; mode < 5; mode++) {
+        unsigned size = mode >= 3 ? 16384 : F_STACK;
+        int ready[2];
+        if (pipe(ready)) return 2;
+        memset(area, 0xa5, size);
+        pid_t child = fork();
+        if (child < 0) return 3;
+        if (!child) {
+            close(ready[0]);
+            f_area = (char *)area;
+            f_stage = mode;
+            f_painted = 0;
+            struct sigaction sa = {.sa_handler = f_paint_plain, .sa_flags = SA_ONSTACK};
+            sigemptyset(&sa.sa_mask);
+            stack_t ss = {.ss_sp = area, .ss_size = size};
+            if (sigaltstack(&ss, NULL) || (mode ? f_catch(SIGUSR1, f_paint_info, SA_ONSTACK)
+                                     : sigaction(SIGUSR1, &sa, NULL))
+                || f_catch(SIGUSR2, f_paint_info, SA_ONSTACK)) _exit(94);
+            alarm(10);
+            if (write(ready[1], "r", 1) != 1) _exit(95);
+            while (!f_painted) {}
+            _exit(0);
+        }
+        close(ready[1]);
+        char byte;
+        int ok = read(ready[0], &byte, 1) == 1 && !kill(child, SIGUSR1);
+        close(ready[0]);
+        int st = 0;
+        if (waitpid(child, &st, 0) != child || !ok || !WIFEXITED(st)
+            || WEXITSTATUS(st) != (mode == 3 ? 7 : 0)) {
+            printf("posix-procs: faults: %s on %u bytes failed, status %d\n", names[mode], size, st);
+            return 10 + mode;
+        }
+        unsigned n = 0;
+        while (n < size && area[n] == 0xa5) n++;
+        if (!n || n == size) return 20 + mode;
+        printf("posix-procs: faults: alternate stack %s used %u bytes\n", names[mode], size - n);
+        if (mode < 3 && size - n > (mode == 2 ? 24576u : 10240u)) return 30 + mode;
+        if (mode == 4 && n < 1024) return 34;
+    }
+    return munmap(region, F_STACK + 4096);
+}
+
+#if NAMES_PROBE
+extern void arm_exec_signal(unsigned site);
+extern unsigned long exec_watermark(void);
+
+static volatile sig_atomic_t f_router_hits;
+
+static void f_router(int sig, siginfo_t *info, void *ctx) {
+    (void)sig;
+    (void)info;
+    (void)ctx;
+    f_router_hits++;
+}
+
+static void f_exec_busy(int sig, siginfo_t *info, void *ctx) {
+    (void)sig;
+    (void)info;
+    volatile unsigned char guard[512];
+    unsigned char saved[sizeof(ucontext_t)];
+    char name[] = "missing", arg[] = "live argument";
+    char *args[] = {name, arg, NULL}, *env[] = {NULL};
+    if (!f_in_alt(guard) || !f_in_alt(ctx)) _exit(41);
+    memcpy(saved, ctx, sizeof saved);
+    for (unsigned i = 0; i < sizeof guard; i++) guard[i] = i ^ 0x5a;
+    for (int attempt = 0; attempt < 64; attempt++) {
+        if (execve("/bin/no-such-child", args, env) != -1 || errno != ENOENT) _exit(42);
+        if (memcmp(saved, ctx, sizeof saved)) _exit(43);
+        if (memcmp(name, "missing", sizeof name) || memcmp(arg, "live argument", sizeof arg)) _exit(44);
+        for (unsigned i = 0; i < sizeof guard; i++)
+            if (guard[i] != (unsigned char)(i ^ 0x5a)) _exit(45);
+    }
+    f_stage = 1;
+}
+
+static int f_exec_router(void) {
+    if (f_set_alt() || f_catch(SIGUSR1, f_exec_busy, SA_ONSTACK) || f_catch(SIGUSR2, f_router, 0))
+        return 1;
+    f_stage = f_router_hits = 0;
+    exec_watermark();
+    pid_t parent = getpid(), sender = fork();
+    if (sender < 0) return 2;
+    if (!sender) {
+        struct timespec gap = {.tv_nsec = 1000000};
+        for (int i = 0; i < 128; i++) {
+            if (kill(parent, SIGUSR2)) _exit(3);
+            nanosleep(&gap, NULL);
+        }
+        _exit(0);
+    }
+    if (raise(SIGUSR1)) return 4;
+    int status;
+    pid_t got;
+    do got = waitpid(sender, &status, 0); while (got < 0 && errno == EINTR);
+    if (got != sender || status || f_stage != 1 || !f_router_hits) return 5;
+    unsigned long mark = exec_watermark();
+    unsigned depth = mark, entries = mark >> 32;
+    printf("posix-procs: faults: private exec stack %u bytes, %u nested entries\n", depth, entries);
+    return entries && depth && depth < 65536 ? 0 : 6;
+}
+
+static void f_exec_count(int sig, siginfo_t *info, void *ctx) {
+    (void)info;
+    (void)ctx;
+    f_stage += sig == SIGUSR1 ? 1 : 100;
+}
+
+static int f_exec_delivery(void) {
+    char *args[] = {"missing", NULL};
+    char *env[] = {NULL};
+    if (f_catch(SIGUSR1, f_exec_count, 0)) return 1;
+    for (int site = 1; site <= 4; site++) {
+        f_stage = 0;
+        arm_exec_signal(site);
+        if (execve("/bin/no-such-child", args, env) != -1 || errno != ENOENT) return 2;
+        if (f_stage != 1) return 10 + site;
+        sigset_t pending;
+        if (sigpending(&pending) || sigismember(&pending, SIGUSR1) || f_stage != 1) return 20 + site;
+    }
+    return 0;
+}
+#endif
+
+static int f_exec_limits(void) {
+    const int limits[] = {RLIMIT_AS, RLIMIT_DATA};
+    char *args[] = {"procs-child", "exit7", NULL};
+    char *env[] = {NULL};
+    for (int i = 0; i < 2; i++) {
+        struct rlimit saved, low;
+        if (getrlimit(limits[i], &saved)) return 1;
+        low = saved;
+        low.rlim_cur = 4096;
+        if (setrlimit(limits[i], &low)) return 2;
+        if (execve("/bin/procs-child", args, env) != -1 || errno != ENOMEM) return 3 + i;
+        if (setrlimit(limits[i], &saved)) return 5;
+    }
+    if (f_set_alt() || f_catch(SIGUSR1, f_h_eperm, SA_ONSTACK)) return 6;
+    f_stage = 0;
+    if (raise(SIGUSR1) || f_stage != 1) return 8;
+    if (execve("/bin/no-such-child", args, env) != -1 || errno != ENOENT) return 9;
+    return 0;
 }
 
 /* #289: a stack of MINSIGSTKSZ bytes with a hole below it serves a handler
@@ -865,6 +1053,12 @@ static int faults_role(void) {
     f_child("fork in a handler off the alternate stack", f_fork_in_handler, 0, 0);
     f_child("fork in a handler of a thread that is not the main one", f_thread_fork, 0, 0);
     f_child("a handler with a 2 KiB array on MINSIGSTKSZ", f_minimum_stack, 0, 0);
+    f_child("painted alternate stack", f_paint, 0, 0);
+    f_child("exec after stack allocation refusal", f_exec_limits, 0, 0);
+#if NAMES_PROBE
+    f_child("one delivery at each failed exec return step", f_exec_delivery, 0, 0);
+    f_child("router entry during exec on the alternate stack", f_exec_router, 0, 0);
+#endif
     f_child("a misaligned stack pointer is SIGBUS at the pointer", f_misaligned_sp, 0, 0);
     f_child("classes of faults reach handlers", f_classes, 0, 0);
     f_child("undefined instruction without a handler", f_default_udf, 0, SIGILL);

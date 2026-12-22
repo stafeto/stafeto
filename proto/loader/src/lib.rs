@@ -1064,7 +1064,7 @@ pub const DYNAMIC: u32 = 2;
 /// auxiliary vector gives their address, `RANDOM_AT`.
 pub const RANDOM: u32 = 4;
 /// The pairs of the auxiliary vector the start may fill.
-pub const AUXV_PAIRS: usize = 9;
+pub const AUXV_PAIRS: usize = 10;
 /// The bytes of the header.
 pub const START_SIZE: usize = core::mem::size_of::<Start>();
 const _: () = assert!(START_SIZE == 240);
@@ -1276,13 +1276,15 @@ pub mod auxv {
     pub const AT_SECURE: u64 = 23;
     /// The address of 16 random bytes (Linux's AT_RANDOM): `Start.random`.
     pub const AT_RANDOM: u64 = 25;
+    pub const AT_MINSIGSTKSZ: u64 = 51;
+    pub const SIGNAL_STACK_BYTES: u64 = 16_384;
     /// The address of the `PT_TLS` header of libc.so in its space (the one
     /// static TLS module); the number is the C library's too.
     pub const AT_STAFETO_TLS: u64 = 0x7374_0001;
 }
 
 /// The pairs of the auxiliary vector of a dynamic program, in the order
-/// PHDR, PHENT, PHNUM, PAGESZ, SECURE, BASE, STAFETO_TLS, RANDOM, NULL: the
+/// PHDR, PHENT, PHNUM, PAGESZ, SECURE, BASE, STAFETO_TLS, MINSIGSTKSZ, RANDOM, NULL: the
 /// program headers in memory (`phdr`), the bytes of one (`phent`), their
 /// count, the secure mode (0 or 1), libc.so's base address, the address of
 /// its TLS header and, with `random`, that of the 16 bytes of AT_RANDOM
@@ -1304,6 +1306,7 @@ pub const fn dynamic_auxv(
         (auxv::AT_SECURE, secure as u64),
         (auxv::AT_BASE, LIBRARY_BASE),
         (auxv::AT_STAFETO_TLS, tls_header),
+        (auxv::AT_MINSIGSTKSZ, auxv::SIGNAL_STACK_BYTES),
         if random {
             (auxv::AT_RANDOM, RANDOM_AT)
         } else {
@@ -2752,7 +2755,7 @@ mod tests {
     /// libc.so, the stack and the area; the dynamic flag is its own bit.
     #[test]
     fn the_start_constants_of_a_dynamic_program() {
-        assert_eq!((START_VERSION, MAP_ENTRIES, AUXV_PAIRS), (12, 8, 9));
+        assert_eq!((START_VERSION, MAP_ENTRIES, AUXV_PAIRS), (12, 8, 10));
         assert_eq!(SECURE & DYNAMIC, 0);
         assert_eq!(DYNAMIC, 2);
         let mut out = vec![0; BLOCK_MAX];
@@ -2807,11 +2810,13 @@ mod tests {
     fn the_dynamic_vector_is_in_order() {
         let pairs = dynamic_auxv(0x20_0040, 56, 7, true, 0x0440_0000, true);
         let keys: Vec<u64> = pairs.iter().map(|p| p.0).collect();
-        assert_eq!(keys, [3, 4, 5, 6, 23, 7, 0x7374_0001, 25, 0]);
-        assert_eq!(pairs[7].1, RANDOM_AT);
+        assert_eq!(keys, [3, 4, 5, 6, 23, 7, 0x7374_0001, 51, 25, 0]);
+        assert_eq!(pairs[7].1, 16384);
+        assert_eq!(pairs[8].1, RANDOM_AT);
         // Without the bytes the pair is AT_NULL, and the vector ends there.
         let none = dynamic_auxv(0x20_0040, 56, 7, true, 0x0440_0000, false);
-        assert_eq!((none[7], none[8]), ((0, 0), (0, 0)));
+        assert_eq!(none[7], (51, 16384));
+        assert_eq!((none[8], none[9]), ((0, 0), (0, 0)));
         assert_eq!(pairs.last(), Some(&(auxv::AT_NULL, 0)));
         assert_eq!(pairs[0].1, 0x20_0040);
         assert_eq!((pairs[1].1, pairs[2].1, pairs[3].1), (56, 7, 4096));

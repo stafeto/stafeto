@@ -1043,6 +1043,7 @@ static void limits_of_musl(void) {
     if (failures == before) puts("posix-resources: ARG_MAX 131072 and NGROUPS_MAX 32 ok");
 }
 #include "main-stack.c"
+#include "boundaries.h"
 
 int main(int argc, char **argv) {
     if (argc == 2 && strncmp(argv[1], "main-stack-", 11) == 0) return stack_role(argv[1]);
@@ -1104,6 +1105,7 @@ int main(int argc, char **argv) {
         return fcntl(fd, F_GETFD) >= 0 && lseek(fd, 0, SEEK_CUR) == 17 ? 0 : 22;
     }
     if (argc == 2 && strcmp(argv[1], "f6-path-child") == 0) return 0;
+    if (CHECK_BOUNDARIES) boundaries();
     acceptance();
     metadata_acceptance();
     accounts();
