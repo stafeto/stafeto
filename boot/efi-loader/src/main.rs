@@ -20,6 +20,8 @@ mod arena;
 mod cpu;
 mod port;
 mod rng;
+#[cfg(feature = "tpm-probe")]
+mod tpm;
 
 use alloc::format;
 use alloc::string::String;
@@ -505,6 +507,10 @@ fn describe(p: &Platform) {
 fn main() -> Status {
     say("efi-loader: stafeto EFI loader\n");
     summary_cpu();
+    // The probe build asks the TPM first, while the boot services are alive and before any
+    // file is read, so that a disk with the loader alone shows the probe.
+    #[cfg(feature = "tpm-probe")]
+    tpm::probe();
     let boot_mpidr = cpu::mpidr() & MPIDR_AFFINITY;
 
     let mut root = open_volume();

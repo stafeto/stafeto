@@ -106,6 +106,7 @@ The guide for operators and developers, with diagrams, is at https://stafeto.org
 | [docs/smp.md](docs/smp.md) | the model for several CPUs, its limits and how to measure them |
 | [docs/wcet.md](docs/wcet.md) | the worst-case timing tools |
 | [docs/pi5-boot.md](docs/pi5-boot.md) | booting the shell on a Raspberry Pi 5: the files, how a boot ends, the power service with its time limit and its reset |
+| [docs/tpm-probe.md](docs/tpm-probe.md) | the probe build of the EFI loader that asks a TPM 2.0 for random bytes and a derived fingerprint: what it prints, the proof on QEMU with swtpm, and the steps of the run on AWS |
 | [docs/kani.md](docs/kani.md) | the Kani proofs of small kernel properties: what each proves, its bound and run time, and what lies outside it |
 | [docs/verification.md](docs/verification.md) | bounded two-CPU models, sequential checks and reproducible negative controls |
 | [docs/fuzzing.md](docs/fuzzing.md) | the fuzz targets of the network switch and the network service: how to run them, the seeds and the results of the first campaign |
@@ -152,7 +153,7 @@ The guide for operators and developers, with diagrams, is at https://stafeto.org
 | `proto/` | message protocols between programs and services |
 | `services/` | `init`, drivers and the system services (`process`, `ramfs`, `pipe`, `tty`, `netd`, `datafs`, `layerd`, `pkgd`, `compositor` and others) |
 | `apps/` | the native shell, the commands `layer` and `pkg`, the window manager `desk` and the demos of graphics |
-| `boot/` | the EFI loader and the firmware tree for AWS EC2 |
+| `boot/` | the EFI loader, the firmware tree for AWS EC2 and `tpm-wire`, the TPM 2.0 commands of the loader's probe build |
 | `keys/` | the public keys and the revocation list of the release |
 | `ports/` | the C sources and patches of programs ported to stafeto (`desk`, Mesa, F-Stack, libc++, OpenWF and others) |
 | `third-party/` | the vendored littlefs and smoltcp with the changes of stafeto, and the headers of musl 1.2.5 that `cargo xtask abi` compares with |
