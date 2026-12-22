@@ -399,6 +399,12 @@ def build(utilities: bool, suid: bool = False) -> None:
                 "#define USE_LIBC_RESOLV 1", "#define USE_LIBC_RESOLV 0")
     run("make", "allnoconfig", cwd=SOURCE)
     config = SOURCE / ".config"
+    # The shell runs a file that execve refuses with ENOEXEC through itself (POSIX XCU 2.9.1.1), and
+    # BusyBox starts itself again for an applet, both by this path. The images have no
+    # /proc/self/exe (what /proc holds are the PIDs and the files of the system), and the file of
+    # BusyBox lies at /bin/busybox in every image that has a shell (#1131).
+    replace(config, 'CONFIG_BUSYBOX_EXEC_PATH="/proc/self/exe"',
+            'CONFIG_BUSYBOX_EXEC_PATH="/bin/busybox"')
     if suid:
         # The names of SUID_NAMES are switched on below; the string of the default hash and the
         # ranges of the identifiers are set here.

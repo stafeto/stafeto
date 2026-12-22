@@ -186,6 +186,7 @@ mod rtbench;
 mod rtbench2;
 mod rtbench_check;
 mod scan_replay;
+mod script_exec;
 mod service_budget;
 mod smpmeasure;
 mod store_probe;
@@ -2866,6 +2867,7 @@ commands:
   htop-dialog  check htop in an ash dialog in QEMU: processes, CPU and memory meters, quit
   cpus-dialog [N]  check the CPUs in an ash dialog on N CPUs (4 by default): nproc, /proc/stat,
             the spread of loops over the CPUs, taskset, htop
+  script-exec [breaks]  start text files with the execute bit (with `#!`, without, nested, by a PATH name) from ash and `sh -c` and from bash in the shell image (#1131); with breaks: BusyBox moved away, which the cases must notice
   ncdu-dialog  check ncdu in an ash dialog in QEMU: directory sizes, hard links counted once, quit
   nano-dialog  check GNU nano in an ash dialog in QEMU: typing, arrow keys, save, exit
   vi-dialog  check BusyBox vi on the data volume in an ash dialog in QEMU: type, :wq, cat, reboot of the same disk, cat
@@ -3667,6 +3669,7 @@ fn main() {
                 n.parse().map_err(|_| format!("{n}: not a number"))
             })
             .and_then(cpus_dialog::cpus_dialog),
+        Some("script-exec") => script_exec::script_exec(args.get(1).is_some_and(|a| a == "breaks")),
         Some("ncdu-dialog") => ncdu_dialog::ncdu_dialog(),
         Some("doom-headless") => qemu::machine(args.get(1)).and_then(doom::doom_headless),
         Some("doom-probe") => qemu::machine(args.get(1)).and_then(doom::doom_probe),
@@ -13102,6 +13105,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("htop-dialog", htop_dialog::htop_dialog),
         job("cpus-dialog smp 1", || cpus_dialog::cpus_dialog(1)),
         job("cpus-dialog smp 4", || cpus_dialog::cpus_dialog(SMP_CPUS)),
+        job("script-exec", || script_exec::script_exec(false)),
+        job("script-exec breaks", || script_exec::script_exec(true)),
         job("ncdu-dialog", ncdu_dialog::ncdu_dialog),
         job("doom-headless", || doom::doom_headless(&qemu::VIRT)),
         job("ash-shell-exit", ash_shell_exit),
