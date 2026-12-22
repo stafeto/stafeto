@@ -1,3 +1,4 @@
+# #868: open file description locks
 io/ofd-getlk-rd	fcntl: F_OFD_GETLK: ENOLCK
 io/ofd-getlk-un	fcntl: F_OFD_GETLK: ENOLCK
 io/ofd-getlk-wr	fcntl: F_OFD_GETLK: ENOLCK
@@ -30,6 +31,7 @@ io/ofd-setlk-wr-un-dup-wr	fcntl: F_OFD_SETLK:_F_RDLCK: ENOLCK
 io/ofd-setlk-wr-un-reopen	fcntl: F_OFD_SETLK:_F_RDLCK: ENOLCK
 io/ofd-setlk-wr-un-reopen-rd	fcntl: F_OFD_SETLK:_F_RDLCK: ENOLCK
 io/ofd-setlk-wr-un-reopen-wr	fcntl: F_OFD_SETLK:_F_RDLCK: ENOLCK
+# #1142: O_DIRECTORY on a regular file
 io/open-mkstemp-rdonly-trunc-directory	open: EISDIR
 io/open-mkstemp-wronly-directory	open: EISDIR
 io/open-mkstemp-wronly-trunc-directory	open: EISDIR

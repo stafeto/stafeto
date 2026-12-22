@@ -302,8 +302,8 @@ The names of the checks that GitHub shows for a request are the names of the job
 
 ### Weekly file checks
 
-`python3 tools/root-matrix.py` runs `open-posix --files`, `os-test` and
-`busybox-tests new` on RAM, the layered root and the data volume, in
+`python3 tools/root-matrix.py` runs `open-posix --files`, `os-test`,
+`busybox-tests new`, `libc-test` and `posix-files` on RAM, the layered root and the data volume, in
 sequence. The Sunday workflow saves the logs and sorted pass lists in
 `target/measure/roots`. A repeated BusyBox name counts each time it runs.
 The comparison prints both gains and losses against RAM.
@@ -318,6 +318,15 @@ Each os-test and BusyBox variant uses the RAM list less its named
 `*-differences.txt` entries. Each listed difference must still run and
 fail with the recorded outcome. A missing case fails the check.
 Open POSIX uses its existing lists for each root.
+
+For `libc-test` and `posix-files`, select `--ramfs`, `--layered` or
+`--data`. The data runs use `/data/lc` for the working directory and
+`TMPDIR`. The two `*root-differences.txt` lists require exit 1 and
+the recorded diagnostic. The portable file checks run one group per
+process with terminal output for the descriptor checks. The build
+compares the groups in `files.c` and `names.c` against `portable.txt`
+and `ram-only.txt` in `tests/posix-procs`. The native `posix-files`
+probe still runs separately with its RAM service sessions.
 
 ### The nightly run
 

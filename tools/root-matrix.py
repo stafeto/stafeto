@@ -14,6 +14,13 @@ VARIANTS = {"ramfs": [], "layered": ["--layered"], "data": ["--data"]}
 
 
 def results(suite, log):
+    if suite in ("libc-test", "posix-files"):
+        for line in log.splitlines():
+            if line.startswith("root-case\t"):
+                _, name, status = line.split("\t")
+                if status == "0":
+                    yield name
+        return
     if suite == "busybox-tests":
         for line in log.splitlines():
             if line.startswith("bb-case\t"):
@@ -35,11 +42,15 @@ def results(suite, log):
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     failed = False
-    for suite in ("open-posix", "os-test", "busybox-tests"):
+    for suite in ("open-posix", "os-test", "busybox-tests", "libc-test", "posix-files"):
         passes = {}
         for root, flags in VARIANTS.items():
-            args = ["new", *flags] if suite == "busybox-tests" else [
-                *flags, *(["--files"] if suite == "open-posix" else []), "--jobs", "1"]
+            if suite in ("libc-test", "posix-files"):
+                args = [f"--{root}"]
+            elif suite == "busybox-tests":
+                args = ["new", *flags]
+            else:
+                args = [*flags, *(["--files"] if suite == "open-posix" else []), "--jobs", "1"]
             print(suite, root, flush=True)
             run = subprocess.run(["cargo", "xtask", suite, *args], cwd=ROOT,
                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -61,6 +72,9 @@ def main():
                 for a, b in (("ramfs", root), (root, "ramfs")):
                     for name in sorted((passes[a] - passes[b]).elements()):
                         print(f"{suite}: passes on {a}, absent from {b} passes: {name}")
+    # The native image also exercises the RAM-specific groups.
+    if subprocess.run(["cargo", "xtask", "posix-files"], cwd=ROOT).returncode:
+        failed = True
     return int(failed)
 
 

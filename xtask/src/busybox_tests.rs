@@ -260,9 +260,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
         _ => ("", args),
     };
     let tmp = if root == "--data" { "/data" } else { "/tmp" };
-    DATA_VOLUME
-        .set(!root.is_empty())
-        .map_err(|_| "BusyBox root already selected")?;
     let command = match args {
         [] => "sh /bb-tests 2>&1",
         [mode] if mode == "new" => "new",
@@ -295,7 +292,27 @@ pub fn run(args: &[String]) -> Result<(), String> {
             new_script(&apps, tmp)?
         })
         .map_err(|_| "BusyBox suite already prepared")?;
+    let (run, _disk) = start_shell(root, "boot-busybox-tests.img")?;
+    run_cases(run, command, apps, tmp, root)
+}
+
+pub(crate) struct Disk(std::path::PathBuf);
+
+impl Drop for Disk {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+pub(crate) fn start_shell(
+    root: &str,
+    image: &'static str,
+) -> Result<(qemu::Run, Option<Disk>), String> {
+    DATA_VOLUME
+        .set(!root.is_empty())
+        .map_err(|_| "shell root already selected")?;
     let kernel = crate::build(Variant::Normal)?;
+    let files = image == "boot-root-tests.img";
     static PROGRAMS: OnceLock<Vec<crate::ImageProgram>> = OnceLock::new();
     let programs = PROGRAMS.get_or_init(|| {
         let mut list = if root.is_empty() {
@@ -303,29 +320,58 @@ pub fn run(args: &[String]) -> Result<(), String> {
         } else {
             crate::vi_dialog::programs().to_vec()
         };
+        if files {
+            list.push((
+                "netd",
+                "netd",
+                crate::net::NETD_STACK_SIZE,
+                &["instances-2"],
+            ));
+        }
         list[0].3 = match root {
             "--layered" => {
                 list.push(("layerd", "layerd", crate::LAYERD_STACK_SIZE, &[]));
-                &["busybox-tests-layer"]
+                if files {
+                    &["root-tests", "busybox-tests-layer"]
+                } else {
+                    &["busybox-tests-layer"]
+                }
             }
+            "--data" if files => &["root-tests", "busybox-tests-data"],
             "--data" => &["busybox-tests-data"],
+            _ if files => &["table-net"],
             _ => &["busybox-tests"],
         };
         list
     });
-    let image = crate::build_boot_image("boot-busybox-tests.img", programs, BOOT_PROFILE)?;
+    let image = crate::build_boot_image(image, programs, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
-    let disk = crate::target_dir().join(format!("bb-{}.img", crate::unique_id()));
-    if !root.is_empty() {
+    if files {
+        cmd.args(qemu::net(&[]));
+    }
+    let disk = if root.is_empty() {
+        None
+    } else {
+        let disk = crate::target_dir().join(format!("bb-{}.img", crate::unique_id()));
         if root == "--layered" {
             crate::data_image::make_layer_blank_volume(&disk, 256 << 20)?;
         } else {
             qemu::store_file(&disk, 64 << 20, true)?;
         }
         cmd.args(qemu::store(&disk, None));
-    }
-    let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
+        Some(Disk(disk))
+    };
+    Ok((qemu::Run::start(cmd, qemu::Input::Pipe)?, disk))
+}
+
+fn run_cases(
+    mut run: qemu::Run,
+    command: &str,
+    apps: BTreeSet<&str>,
+    tmp: &str,
+    root: &str,
+) -> Result<(), String> {
     let result = (|| {
         run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
         run.expect("# ", DIALOG_STEP)?;
@@ -366,9 +412,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
         check(code, &lines)
     })();
     run.stop();
-    if !root.is_empty() {
-        let _ = std::fs::remove_file(disk);
-    }
     result
 }
 

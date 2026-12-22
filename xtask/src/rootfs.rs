@@ -896,7 +896,8 @@ pub struct LayerPackage {
 pub fn has_data_service(name: &str) -> bool {
     is_aws_image(name)
         || name == crate::vi_dialog::IMAGE
-        || (name == "boot-busybox-tests.img" && crate::busybox_tests::has_volume())
+        || (matches!(name, "boot-busybox-tests.img" | "boot-root-tests.img")
+            && crate::busybox_tests::has_volume())
 }
 
 /// The images of the try-out on EC2 and on QEMU.
@@ -2774,8 +2775,12 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             }
             files
         }
-        "boot-libc-test.img" => {
-            let mut files = net_files(name);
+        "boot-libc-test.img" | "boot-root-tests.img" => {
+            let mut files = if name == "boot-root-tests.img" {
+                dialog(name)
+            } else {
+                net_files(name)
+            };
             files.push(dir("/lc"));
             files.push(dir("/lc/src"));
             files.push(dir("/lc/src/functional"));

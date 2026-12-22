@@ -2808,7 +2808,7 @@ commands:
             in target/dist from target/stafeto-release after it is signed
   ash-shell-exit  check that `exit 3` ends the machine and gives 3
   ash-dialog  check an interactive BusyBox ash dialog in QEMU
-  libc-test [audit]  run upstream libc-test executables against guest relibc
+  libc-test [audit|--ramfs|--layered|--data]  run upstream libc-test executables against guest relibc
   busybox-tests [break|new|audit]  run upstream BusyBox tests under guest ash
   image base|full [run]
             build the base image (the base packages as layers) or the full
@@ -3519,6 +3519,7 @@ fn main() {
         Some("layer-names") => layer_c_names(),
         Some("coverage") => coverage::run(&args[1..]),
         Some("relibc-hello") => relibc_hello_probe(),
+        Some("posix-files") if args.len() > 1 => libc_test::run_suite(&args[1..], true),
         Some("posix-files") => posix_files_probe(),
         Some("ramfs-cleanup") => ramfs_cleanup_probe(),
         Some("ramfs-gc") => ramfs_gc_probe(),

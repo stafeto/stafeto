@@ -2175,16 +2175,25 @@ pub const TABLE: &[Record] = &{
 };
 #[cfg(feature = "busybox-tests-data")]
 pub const TABLE: &[Record] = &{
-    #[cfg(not(feature = "busybox-tests-layer"))]
-    let mut table = [ramfs::BUSYBOX_DIALOG_DATA_TABLE[0]; 11];
-    #[cfg(feature = "busybox-tests-layer")]
-    let mut table = [ramfs::BUSYBOX_DIALOG_DATA_TABLE[0]; 12];
+    const LEN: usize = ramfs::BUSYBOX_DIALOG_DATA_TABLE.len()
+        + cfg!(feature = "busybox-tests-layer") as usize
+        + cfg!(feature = "root-tests") as usize;
+    let mut table = [ramfs::BUSYBOX_DIALOG_DATA_TABLE[0]; LEN];
     let mut i = 0;
     while i < ramfs::BUSYBOX_DIALOG_DATA_TABLE.len() {
         table[i] = ramfs::BUSYBOX_DIALOG_DATA_TABLE[i];
         i += 1;
     }
     table[2].quota += 4 * ramfs::BUSYBOX_DIALOG_QUOTA;
+    #[cfg(feature = "root-tests")]
+    {
+        table[2] = net::NET_PROCESS_SERVICE;
+        table[7] = Record {
+            waits: table[7].waits,
+            ..net::NET_LAUNCHER
+        };
+        table[LEN - 1] = net::NETD_QEMU;
+    }
     #[cfg(feature = "busybox-tests-layer")]
     {
         table[11] = table[7];

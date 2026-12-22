@@ -849,7 +849,11 @@ pub fn finish(plan: Plan) -> Result<(), String> {
         for line in &differences {
             println!("os-test {root} differs from RAM: {line}");
         }
-        if differences.iter().map(String::as_str).ne(expected.lines()) {
+        if differences
+            .iter()
+            .map(String::as_str)
+            .ne(expected.lines().filter(|l| !l.starts_with('#')))
+        {
             return Err(format!("os-test {root}: changed differences from RAM"));
         }
         (Vec::new(), Vec::new())

@@ -1,3 +1,4 @@
+# #1141: directory opens
 io/open-tmpdir-rdonly-trunc	open: EROFS
 io/open-tmpdir-rdwr	open: EROFS
 io/open-tmpdir-rdwr-append	open: EROFS

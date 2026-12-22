@@ -1,3 +1,4 @@
+# #1143: symbolic links and named pipes
 cp cp
 cp cp -d
 cp cp -P
