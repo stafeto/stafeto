@@ -674,12 +674,105 @@ pub fn stack_map(size: usize, guard: usize) -> Result<usize, i32> {
 /// Pages of a lazy stack that take their frames when it is made: 64 KiB.
 const STACK_HOT_PAGES: usize = 16;
 
+#[cfg(feature = "change-probe")]
+pub mod exec_watermark {
+    use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+
+    pub(super) static BASE: AtomicUsize = AtomicUsize::new(0);
+    pub static DEPTH: AtomicUsize = AtomicUsize::new(0);
+    pub static ENTRIES: AtomicUsize = AtomicUsize::new(0);
+
+    pub(crate) fn entry(frame: &rt::upcall::Context) {
+        let base = BASE.load(Relaxed);
+        if base != 0 && (frame.sp as usize).wrapping_sub(base) < super::EXEC_PAGES * super::PAGE {
+            let at = core::ptr::from_ref(frame) as usize;
+            assert!(
+                at.wrapping_sub(base) < super::EXEC_PAGES * super::PAGE,
+                "entry outside private exec stack"
+            );
+            ENTRIES.fetch_add(1, Relaxed);
+        }
+    }
+}
+
+const EXEC_PAGES: usize = 16;
+
+/// Exec has masked signals and stopped the other threads. Use the private
+/// mmap path with a dedicated object and a guard below it. On failure the
+/// caller is back on its original stack before the object is released.
+#[inline(never)]
+pub(crate) fn on_exec_stack(body: impl FnOnce() -> i32) -> i32 {
+    const PAGES: usize = EXEC_PAGES;
+    load_limits();
+    if crate::resources::future_check((PAGES * PAGE) as u64).is_err() {
+        return ENOMEM;
+    }
+    let Ok((_, at)) = heap(|state| {
+        state.within_data(PAGES)?;
+        state.make_own(
+            None,
+            PAGES,
+            Access::ReadWrite,
+            false,
+            Source::anonymous(),
+            1,
+        )
+    }) else {
+        return ENOMEM;
+    };
+    let mut error = ENOMEM;
+    let alternate = crate::altstack::range().is_some();
+    #[cfg(feature = "change-probe")]
+    if alternate {
+        // SAFETY: the new private object has no live frames yet.
+        unsafe { core::ptr::write_bytes(at as *mut u8, 0xa5, PAGES * PAGE) };
+        exec_watermark::BASE.store(at, Ordering::Relaxed);
+    }
+    // The POSIX mask leaves router entries enabled. A private SP outside
+    // the alternate range would start them over a live handler at its top.
+    if alternate && rt::upcall::set_stack(0, 0).is_err() {
+        error = EIO;
+    } else {
+        // SAFETY: the fresh guarded mapping is exclusive until the call returns.
+        unsafe { crate::altstack::on_stack((at + PAGES * PAGE) as u64, || error = body()) };
+        if alternate {
+            crate::altstack::reinstate().expect("restore the validated alternate stack");
+        }
+    }
+    #[cfg(feature = "change-probe")]
+    if exec_watermark::BASE.swap(0, Ordering::Relaxed) == at {
+        let end = at + PAGES * PAGE;
+        let mut p = at;
+        // SAFETY: the stack is inactive and still mapped.
+        while p < end && unsafe { (p as *const u8).read_volatile() } == 0xa5 {
+            p += 1;
+        }
+        exec_watermark::DEPTH.fetch_max(end - p, Ordering::Relaxed);
+    }
+    heap(|state| {
+        state.unmap(at, PAGES).expect("private exec stack");
+        state.space.set(at, PAGES, Page::Unbacked);
+    });
+    error
+}
+
 /// Takes the frames of every page of the lazy objects of the program that
 /// has none (`mlockall(MCL_CURRENT)`, a thread's stack in a policy of real
 /// time): EAGAIN, with the pages of the objects before it taken, when the
 /// quota falls short. With `address` the piece that holds it alone.
-pub fn commit_lazy(address: Option<usize>) -> Result<(), i32> {
+fn commit_lazy(address: Option<usize>, limit: u64) -> Result<(), i32> {
     heap(|state| {
+        // Keep the set of mappings stable until the commit finishes. A fault
+        // between these reads can only overestimate the cost.
+        if limit != u64::MAX {
+            let missing = state.lazy_missing().map_err(|_| EAGAIN)?;
+            let used = rt::sys::process_memory(crate::allocation::process())
+                .map_err(|_| EAGAIN)?
+                .used;
+            if used.saturating_add((missing * PAGE) as u64) > limit {
+                return Err(ENOMEM);
+            }
+        }
         let commit = |piece: &posix_map::Piece| {
             let object = state.map.object(piece.object());
             if !object.lazy {
@@ -702,13 +795,12 @@ pub fn commit_lazy(address: Option<usize>) -> Result<(), i32> {
     })
 }
 
-/// The bytes the frames of the pages of the lazy objects of the program that have none yet
-/// come to: what `commit_lazy(None)` takes from the quota.
-pub fn lazy_missing_bytes() -> u64 {
-    heap(|state| {
-        let (mapped, present) = state.lazy_pages();
-        ((mapped - present) * PAGE) as u64
-    })
+pub(crate) fn commit_current(limit: u64) -> Result<(), i32> {
+    commit_lazy(None, limit)
+}
+
+pub(crate) fn commit_stack(address: usize) -> Result<(), i32> {
+    commit_lazy(Some(address), u64::MAX)
 }
 
 /// Whether a fault at `address`, a translation fault of a data access, is

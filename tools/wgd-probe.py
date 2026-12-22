@@ -99,6 +99,29 @@ def checksum(data):
     return total ^ 65535
 
 
+def trace_inner(ip, generation, direction):
+    proto = ip[9]
+    body = ip[20:]
+    detail = ""
+    if proto == 1 and len(body) >= 8:
+        kind, code, _, ident, seq = struct.unpack_from("!BBHHH", body)
+        detail = f"icmp={kind}/{code} id={ident} seq={seq}"
+        if kind in (3, 11, 12) and len(body) >= 36:
+            quoted = body[8:]
+            detail += (f" quoted={ipaddress.ip_address(quoted[12:16])}"
+                       f"->{ipaddress.ip_address(quoted[16:20])} proto={quoted[9]}")
+            if quoted[9] == 17:
+                detail += " ports=%d->%d" % struct.unpack_from("!HH", quoted, 20)
+    elif proto in (6, 17) and len(body) >= 4:
+        detail = "ports=%d->%d" % struct.unpack_from("!HH", body)
+        if proto == 6 and len(body) >= 8:
+            detail += f" seq={int.from_bytes(body[4:8], 'big')}"
+    print(f"inner t={time.monotonic_ns()} generation={generation} {direction} "
+          f"{ipaddress.ip_address(ip[12:16])}->{ipaddress.ip_address(ip[16:20])} "
+          f"ip_id={int.from_bytes(ip[4:6], 'big')} proto={proto} len={len(ip)} {detail}",
+          flush=True)
+
+
 def ipv4(src, proto, segment):
     ip = struct.pack("!BBHHHBBH4s4s", 69, 0, 20 + len(segment), 0, 0,
                      64, proto, 0, src, SERVER)
@@ -133,6 +156,9 @@ def probe():
     # With WGD_PEER the peer is that user-space program (lib/wg's example `peer`), which needs
     # neither Docker nor privilege. Without it the peer is a Linux interface in a container.
     user = os.environ.get("WGD_PEER")
+    timing = os.environ.get("WGD_PORT_PROBE")
+    if timing is not None and (not user or not restart or timing not in ("early", "kill", "key", "ready")):
+        raise ValueError("WGD_PORT_PROBE=early|kill|key|ready requires net-wgd")
     kind = "user-space peer" if user else "Linux"
     image = None if user else subprocess.check_output(["docker", "build", "-q", "-"], input=(
         b"FROM alpine:3.22\nRUN apk add --no-cache wireguard-tools iproute2 python3\n"
@@ -151,8 +177,17 @@ def probe():
     public = None if restart else "zo060cy2M+x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk="
     retained = completed = announced = refused = closed = 0
     initiated = answered = 0
-    killed = gateway = False
+    prepared = first = None
+    killed = gateway = ready_sent = False
     pending = b""
+    def send_initiation(packet, event, observed):
+        nonlocal initiated
+        if len(packet) != 148 or packet[:4] != b"\1\0\0\0":
+            raise RuntimeError("expected initiation")
+        link.send(udp(CLIENT, 51820, 51820, packet))
+        initiated += 1
+        print(f"initiation {event} delay_ns={time.monotonic_ns()-observed}", flush=True)
+
     try:
         deadline = time.monotonic() + 60
         echoed = False
@@ -174,6 +209,29 @@ def probe():
                     pending += chunk
                     while b"\n" in pending:
                         message, pending = pending.split(b"\n", 1)
+                        observed = time.monotonic_ns()
+                        if timing and message.startswith(b"wgd: prepare "):
+                            prepared = message.split()[-1].decode()
+                            args = [user, base64.b64decode(prepared, validate=True).hex()]
+                            if timing == "kill":
+                                # The peer exits 1 on EOF before a handshake.
+                                start = subprocess.run(args, input=b"", stdout=subprocess.PIPE)
+                                if start.returncode != 1:
+                                    raise RuntimeError("unexpected preparation exit")
+                                first = bytes.fromhex(start.stdout.decode())
+                            else:
+                                peer = subprocess.Popen(args, stdin=subprocess.PIPE,
+                                                        stdout=subprocess.PIPE, bufsize=0)
+                                first = bytes.fromhex(peer.stdout.readline().decode())
+                                if timing == "early":
+                                    send_initiation(first, timing, observed)
+                        if timing == "ready" and not ready_sent and message.rstrip().endswith(b"wgd: ready"):
+                            # The first handshake goes out with the ready line, whatever the
+                            # load: the answer to JOIN says the membership is in force.
+                            ready_sent = True
+                            send_initiation(first, timing, observed)
+                        if timing == "kill" and b"init: wgd ended: killed" in message:
+                            send_initiation(first, timing, observed)
                         retained += int(b"init: retained public VPN snapshot" in message)
                         killed |= b"init: wgd ended: killed" in message
                         refused += int(b"wgd: snapshot write refused" in message)
@@ -184,7 +242,7 @@ def probe():
                             raise RuntimeError("the snapshot of the tunnel can be written")
                         if b"probe survived kill" in message or b"stopped at probe kill" in message:
                             raise RuntimeError("process kill failed")
-                        match = re.search(rb"wgd: generation (\d+) public key ([A-Za-z0-9+/]{43}=)", message)
+                        match = re.search(rb"wgd: g([1-9][0-9]{0,9}) ([A-Za-z0-9+/]{43}=)\r?$", message)
                         if match and restart:
                             new = match[2].decode()
                             announced = int(match[1])
@@ -193,6 +251,11 @@ def probe():
                             if public is not None and new != public:
                                 raise RuntimeError("the key of the tunnel changed after a restart of the service")
                             public = new
+                            if timing and announced == 1:
+                                if prepared != public:
+                                    raise RuntimeError("prepared for a different generation")
+                                if timing == "key":
+                                    send_initiation(first, timing, observed)
                     continue
                 if fd != link:
                     line = fd.readline().strip()
@@ -228,22 +291,31 @@ def probe():
                     continue
                 ip = frame[14:14+int.from_bytes(frame[16:18], "big")]
                 segment = ip[20:]
+                if ip[9] != 17 or ip[16:20] != CLIENT:
+                    trace_inner(ip, announced, "out")
                 pseudo = b"" if ip[9] == 1 else ip[12:20] + struct.pack("!HH", ip[9], len(segment))
                 if ip[12:16] != SERVER or checksum(ip[:20]) or checksum(pseudo + segment):
                     raise RuntimeError("invalid translated IPv4 or transport checksum")
                 if ip[9] == 1:
+                    if segment[0] == 3:
+                        raise RuntimeError(f"port unreachable after ready: ICMP {segment[0]}/{segment[1]} to {ipaddress.ip_address(ip[16:20])}")
                     if (ip[16:20] != REMOTE or segment[:2] != b"\x08\0"
                             or int.from_bytes(segment[4:6], "big") < 49152):
                         raise RuntimeError("unexpected echo request")
                     reply = bytes(4) + segment[4:]
-                    link.send(ipv4(REMOTE, 1, bytes(2) + struct.pack("!H", checksum(reply)) + reply[4:]))
+                    frame = ipv4(REMOTE, 1, bytes(2) + struct.pack("!H", checksum(reply)) + reply[4:])
+                    trace_inner(frame[14:], announced, "in")
+                    link.send(frame)
                     continue
                 sport, dport = struct.unpack("!HH", segment[:4])
                 if ip[9] == 6 and ip[16:20] == REMOTE and dport == 9001 and sport >= 49152:
                     reply = tcp_reply(segment)
                     if reply:
+                        trace_inner(reply[14:], announced, "in")
                         link.send(reply)
                 elif ip[16:20] == CLIENT and sport == dport == 51820:
+                    if timing:
+                        print(f"responder t={time.monotonic_ns()} type={segment[8]}", flush=True)
                     answered += int(segment[8] == 2)
                     if segment[8] not in (2, 3, 4):
                         raise RuntimeError("unexpected responder output")
@@ -254,7 +326,9 @@ def probe():
                         except BrokenPipeError:
                             pass  # the user-space peer ends once it has its replies
                 elif ip[16:20] == REMOTE and dport == 9000 and sport >= 49152:
-                    link.send(udp(REMOTE, 9000, sport, segment[8:][::-1]))
+                    frame = udp(REMOTE, 9000, sport, segment[8:][::-1])
+                    trace_inner(frame[14:], announced, "in")
+                    link.send(frame)
                     echoed = True
                 else:
                     raise RuntimeError(f"unexpected destination {ipaddress.ip_address(ip[16:20])}")

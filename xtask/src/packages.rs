@@ -887,6 +887,7 @@ fn of_image_with_build_only(name: &str) -> Result<Vec<Package>, String> {
         | "boot-net-tls-steps.img"
         | "boot-posix-net-steps.img"
         | "boot-event-suites.img"
+        | "boot-rust-overflow.img"
         | "boot-net-vz.img"
         | "boot-net-vz2.img"
         | "boot-net-vz2-static.img"

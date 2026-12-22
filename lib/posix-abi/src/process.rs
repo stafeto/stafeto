@@ -778,22 +778,31 @@ fn hold_descriptor(
 }
 
 impl Shadow {
+    /// A shadow with no descriptor, for `take` to fill where it lies: the table is about 9 KiB, and
+    /// a second copy of it does not fit beside a signal on the main stack of a program (64 KiB).
+    const EMPTY: Shadow = Shadow {
+        slots: [None; SHADOW_MAX],
+        opened: [None; SHADOW_MAX],
+        cwd: [0; proto_loader::PATH_MAX],
+        cwd_len: 0,
+        umask: 0,
+        terminal_opens: [proto_loader::TerminalAction {
+            token: 0,
+            kind: 0,
+            number: 0,
+            flags: 0,
+        }; proto_loader::TERMINAL_ACTIONS],
+        terminal_count: 0,
+        terminal_open_count: 0,
+        real_ids: false,
+    };
+
     /// The caller's descriptors without FD_CLOEXEC and its current
     /// directory, the files held. ENOMEM when more than the places there are
     /// stay open across the exec or spawn.
-    fn take() -> Result<Shadow, i32> {
-        let mut shadow = Shadow {
-            slots: [None; SHADOW_MAX],
-            opened: [None; SHADOW_MAX],
-            cwd: [0; proto_loader::PATH_MAX],
-            cwd_len: 0,
-            umask: 0,
-            terminal_opens: [proto_loader::TerminalAction::default();
-                proto_loader::TERMINAL_ACTIONS],
-            terminal_count: 0,
-            terminal_open_count: 0,
-            real_ids: false,
-        };
+    #[inline(never)]
+    fn take(&mut self) -> Result<(), i32> {
+        let shadow = self;
         let owner = crate::relibc::open_owner()
             .ok()
             .and_then(|owner| posix_fd::OwnerToken::new(owner).ok());
@@ -834,7 +843,7 @@ impl Shadow {
             shadow.finish();
             return Err(error);
         }
-        Ok(shadow)
+        Ok(())
     }
 
     fn find(&self, fd: u32) -> Option<usize> {
@@ -1714,7 +1723,8 @@ fn spawn_approved<'s, 'a>(
     // made: EINVAL for a policy or priority out of range, EPERM for a
     // rise the caller may not make.
     let sched = crate::sched::for_child(attributes.sched)?;
-    let mut shadow = Shadow::take()?;
+    let mut shadow = Shadow::EMPTY;
+    shadow.take()?;
     shadow.umask = attributes.umask;
     shadow.real_ids = attributes.flags & proto_process::SPAWN_RESETIDS != 0
         && (geteuid() != getuid() || getegid() != getgid());
@@ -1736,19 +1746,32 @@ fn spawn_approved<'s, 'a>(
             }
             Some(search) => {
                 let mut program = [0; proto_loader::PATH_MAX];
-                let program = shadow.find_program(file, search, &mut program)?;
-                // The loader opens a lower name. Resolve PATH aliases such as
-                // /bin/echo through the same view as a direct spawn.
-                let checked = crate::layer::route(crate::names::AT_FDCWD, program)?
-                    .as_ref()
-                    .map(crate::layer::check_exec)
-                    .transpose()?;
-                let program = checked.as_ref().map_or(program, |abs| abs.bytes());
+                let length = shadow.find_program(file, search, &mut program)?.len();
+                let length = lower_name(&mut program, length)?;
+                let program = &program[..length];
                 spawn_shadowed(program, argv, envp, attributes, sched, &shadow)
             }
         });
     shadow.finish();
     spawned
+}
+
+/// The loader opens a lower name: the program that PATH found (the first `length` bytes of
+/// `program`) goes through the same view as a direct spawn, which resolves aliases such as
+/// /bin/echo. Gives the length of the name now in `program`. Apart from `spawn_approved`, so that
+/// the two paths of the walk are gone from the stack before the child is made.
+#[inline(never)]
+fn lower_name(program: &mut [u8; proto_loader::PATH_MAX], length: usize) -> Result<usize, i32> {
+    let Some(abs) = crate::layer::route(crate::names::AT_FDCWD, &program[..length])? else {
+        return Ok(length);
+    };
+    let lower = crate::layer::check_exec(&abs)?;
+    let bytes = lower.bytes();
+    program
+        .get_mut(..bytes.len())
+        .ok_or(crate::constants::ENAMETOOLONG)?
+        .copy_from_slice(bytes);
+    Ok(bytes.len())
 }
 
 /// `spawn_file` of the interpreter of `script`, the path of the script and the caller's own
@@ -2157,12 +2180,33 @@ fn exec_selected<'s>(
     // Back from an exec that failed before step 4: all as it was.
     crate::signals::resume_others();
     block.mask.store(mask, Ordering::SeqCst);
+    #[cfg(feature = "change-probe")]
+    crate::signals::probe_exec_signal(1);
     crate::signals::deliver_now();
+    #[cfg(feature = "change-probe")]
+    crate::signals::probe_exec_signal(4);
     result
 }
 
 /// exec once the process stopped (steps 2 to 7).
+#[inline(never)]
 fn exec_stopped<'s>(
+    source: ExecSource<'_>,
+    argv: impl Iterator<Item = &'s [u8]> + Clone,
+    envp: impl Iterator<Item = &'s [u8]> + Clone,
+    umask: u32,
+    mask: u64,
+    pending: u64,
+    probe: Probe,
+) -> Result<core::convert::Infallible, i32> {
+    Err(crate::mmap::on_exec_stack(move || {
+        let Err(error) = exec_on_private_stack(source, argv, envp, umask, mask, pending, probe);
+        error
+    }))
+}
+
+#[inline(never)]
+fn exec_on_private_stack<'s>(
     source: ExecSource<'_>,
     argv: impl Iterator<Item = &'s [u8]> + Clone,
     envp: impl Iterator<Item = &'s [u8]> + Clone,
@@ -2202,7 +2246,8 @@ fn exec_stopped<'s>(
     if staying > proto_loader::DESCRIPTORS {
         return Err(crate::constants::ENOMEM);
     }
-    let mut shadow = Shadow::take()?;
+    let mut shadow = Shadow::EMPTY;
+    shadow.take()?;
     let carried = proto_loader::Carried {
         pending,
         timers: 0,
@@ -2884,9 +2929,10 @@ fn pool_reply() -> Option<(u64, [u64; proto_process::REFUSALS])> {
 /// whatever the action's flags say. 1 when it does, 0 when it does not, the negated
 /// errno of a failure.
 pub fn probe_addopen_cloexec(path: &[u8]) -> i32 {
-    let Ok(mut shadow) = Shadow::take() else {
+    let mut shadow = Shadow::EMPTY;
+    if shadow.take().is_err() {
         return -crate::constants::EIO;
-    };
+    }
     let result = match shadow.apply(FileAction::Open {
         fd: 20,
         path,

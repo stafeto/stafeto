@@ -350,7 +350,8 @@ fn run_placed(place: Place, body: impl FnOnce()) {
                 crate::signals::sys_exit_signal(SIGSEGV)
             }
             let before = alt.active.swap(true, Ordering::Relaxed);
-            on_stack(top, body);
+            // SAFETY: the live alternate stack has the reserve checked above.
+            unsafe { on_stack(top, body) };
             alt.active.store(before, Ordering::Relaxed);
         }
         Place::Interrupted { sp, frame } => {
@@ -369,7 +370,8 @@ fn run_placed(place: Place, body: impl FnOnce()) {
             };
             alt.top.store(&raw const level as u64, Ordering::Relaxed);
             let _ = rt::upcall::set_stack(low, end.saturating_sub(low));
-            on_stack(sp, body);
+            // SAFETY: return to the interrupted stack below its live frames.
+            unsafe { on_stack(sp, body) };
             alt.top.store(level.prev, Ordering::Relaxed);
             let _ = rt::upcall::set_stack(low, alt.end().saturating_sub(low));
         }
@@ -410,7 +412,10 @@ pub(crate) fn jump(outer: u64, target: u64) -> bool {
 
 /// Calls `body` with the stack pointer at `sp` (16-aligned), then goes
 /// back to the caller's stack.
-fn on_stack<F: FnOnce()>(sp: u64, body: F) {
+///
+/// # Safety
+/// The caller owns sufficient writable stack space below `sp` for `body`.
+pub(crate) unsafe fn on_stack<F: FnOnce()>(sp: u64, body: F) {
     let mut slot = Some(body);
     // SAFETY: `thunk` runs the closure once, on the new stack; `stafeto_call_on`
     // restores the old stack pointer. A body that leaves by a long jump

@@ -12,6 +12,7 @@ fn run(cmd: &mut Command) {
 
 fn main() {
     println!("cargo:rerun-if-changed=resources.c");
+    println!("cargo:rerun-if-changed=boundaries.h");
     println!("cargo:rerun-if-env-changed=STAFETO_RELIBC_SYSROOT");
     println!("cargo:rerun-if-env-changed=STAFETO_C_TOOL_DIR");
     let manifest =
@@ -37,7 +38,26 @@ fn main() {
     );
     println!("cargo:rerun-if-changed={}", lib.join("libc.a").display());
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
+    let breaks =
+        env::vars_os().any(|(key, _)| key.to_string_lossy().starts_with("CARGO_FEATURE_BREAK_"));
     run(Command::new(tools.join("clang"))
+        .args([
+            format!("-DCHECK_BOUNDARIES={}", u8::from(!breaks)),
+            format!("-DLIMIT_BACKLOG={}", proto_pipe::sock::BACKLOG_MAX),
+            format!("-DLIMIT_ENTRIES={}", ramfs::storage::DENTRY_SHARE),
+            format!("-DLIMIT_DGRAM={}", proto_pipe::sock::SEND_MAX),
+            format!("-DLIMIT_RIGHTS={}", proto_pipe::sock::FDS_MAX),
+            format!("-DLIMIT_TEXT={}", proto_pipe::ipc::TEXT_MAX),
+            format!("-DLIMIT_SEM={}", pipe::ipc::SEM_VALUE_MAX),
+            format!("-DLIMIT_OPS={}", pipe::ipc::SEMOPS_MAX),
+            format!("-DLIMIT_GROUPS={}", proto_process::SUPPLEMENTARY_MAX),
+            format!("-DLIMIT_FDS={}", posix_fd::OPEN_MAX),
+            format!("-DLIMIT_PATH={}", posix_path::PATHNAME_MAX),
+            format!("-DLIMIT_NAME={}", posix_path::NAME_MAX),
+            format!("-DLIMIT_LINKS={}", proto_fs::LINKS_MAX),
+            format!("-DLIMIT_ARGS={}", proto_loader::ARG_MAX),
+            format!("-DLIMIT_GUARD={}", posix_map::space::ROOM_PAGES),
+        ])
         .args([
             // The Linux C ABI relibc's headers describe.
             "--target=aarch64-linux-gnu",

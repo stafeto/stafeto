@@ -175,6 +175,16 @@ fn run() -> Result<()> {
         store(L.fill_entry(i), i);
     }
     store(sw::FILL_HEAD, L.rx_slots);
+    #[cfg(feature = "port-probe")]
+    if generation == 1 {
+        // Give the host time to prepare the first initiation before JOIN.
+        rt::println!("wgd: prepare {}", wgd::public_text(&tunnel.public_key()));
+        let deadline = sys::clock_now().map_err(|_| "clock")? + 100_000_000;
+        while let Waited::Got(_) = wait
+            .receive_until(&channel, deadline)
+            .map_err(|_| "prepare")?
+        {}
+    }
     join(&net)?;
     #[cfg(feature = "session-probe")]
     session_probe::run(&net);
@@ -214,6 +224,14 @@ fn run() -> Result<()> {
         let now = rt::time::ticks_to_ns(rt::time::now());
         #[cfg(feature = "boot-peers")]
         if now >= announce {
+            // The restart image has no UART service to reassemble tagged
+            // pieces. Even a ten-digit generation fits in one debug_write.
+            #[cfg(feature = "restart-probe")]
+            rt::println!(
+                "wgd: g{generation} {}",
+                wgd::public_text(&tunnel.public_key())
+            );
+            #[cfg(not(feature = "restart-probe"))]
             rt::println!(
                 "wgd: generation {generation} public key {}",
                 wgd::public_text(&tunnel.public_key())

@@ -3095,7 +3095,8 @@ commands:
             by the monitor reach the focus, the owner of the screen has it,
             and the service's steps under -icount; with --hvf under HVF
   vpn-boot-data [break|CASE]  the boot data of the VPN image from a fake metadata service (QEMU user network)
-  net-wgd [break|break-methods|break-key]     the VPN service with a user-space peer: handshake, UDP and ICMP exchange, kill,
+  net-wgd [ready|break|break-methods|break-join|break-key]
+                      the VPN service with a user-space peer: handshake, UDP and ICMP exchange, kill,
                       generation 2 with a new key, the snapshot refuses writes (no root, no Docker)
   wgd-flood --phases g:u:r:ms,... [--echo N] [--sources N] [--shift S]
                       a flood of handshake initiations on wgd under -icount on one CPU, with an
@@ -3203,6 +3204,8 @@ commands:
             compares the versions of nginx and OpenSSL, the fingerprint of
             `nginx -T` and the SHA-256 of /www, and fetches every file
   event-suites         run the libuv and mio pass lists on the network image
+  rust-overflow        check std stack overflow diagnostics on main and worker threads
+  start-stack          check the direct call paths of spawn, exec and fork
   posix-net instances  run one worker on each CPU of two, homed on the instance of its CPU
   posix-net boundaries        check ABI limits on the host and in the guest
   posix-net [steps] [MACHINE] run `posix-net` in the guest: the limit of 1 024
@@ -3409,6 +3412,7 @@ fn main() {
         Some("pi5") => pi5::run(&args[1..]),
         Some("pi5-dialog") => pi5::dialog(),
         Some("pi5-dialog-break") => pi5::dialog_break(),
+        Some("pi5-feed") => pi5::feed(&args[1..]),
         Some("efi") => efi::run(&args[1..]),
         Some("efi-breaks") => efi::breaks(),
         Some("ena-breaks") => ena_breaks(),
@@ -3618,6 +3622,7 @@ fn main() {
             Some(other) => Err(format!("posix-map: unknown argument {other}")),
         },
         Some("libc-so") => libc_so(),
+        Some("start-stack") => wcet::start_stack(),
         Some("posix-so") => match args.get(1).map(String::as_str) {
             None => posix_so_run(false, false),
             // Instructions count as time, so the times of the spawns repeat.
@@ -3894,7 +3899,8 @@ fn main() {
         Some("vpn-boot-data") => vpn_boot_data::command(&args[1..]),
         Some("net-tls") => net_tls::command(&args[1..]),
         Some("probe-ca") => probe_ca::command(&args[1..]),
-        Some("event-suites") => posix_net::event_suites(),
+        Some("event-suites") => posix_net::event_suites(false),
+        Some("rust-overflow") => posix_net::event_suites(true),
         Some("posix-net") => posix_net::command(&args[1..]),
         Some("fstack-probe") if args.get(1).map(String::as_str) == Some("device") => {
             fstack_device::command(&args[2..])
@@ -3992,8 +3998,6 @@ fn root() -> PathBuf {
     workspace_root().expect("xtask requires a current stafeto source workspace")
 }
 
-/// Where cargo writes its builds: CARGO_TARGET_DIR when it is set, else
-/// target/ of the workspace.
 /// A name that no other job of this run takes: the process and a count. Two jobs of one run that
 /// name their scratch disk by the process alone would write the same file when they run together.
 fn unique_id() -> String {
@@ -4005,6 +4009,29 @@ fn unique_id() -> String {
     )
 }
 
+/// Keep the writer's file beside the destination so the final rename is atomic.
+/// Each thread needs its own file even when both build the same package.
+fn publish<T>(to: &Path, write: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
+    let part = to.with_extension(format!("part-{}", unique_id()));
+    let result = write(&part).and_then(|value| {
+        std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))?;
+        Ok(value)
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(part);
+    }
+    result
+}
+
+fn copy_whole(from: &Path, to: &Path) -> Result<(), String> {
+    publish(to, |part| {
+        std::fs::copy(from, part).map_err(|e| format!("{}: {e}", from.display()))?;
+        Ok(())
+    })
+}
+
+/// Where cargo writes its builds: CARGO_TARGET_DIR when it is set, else
+/// target/ of the workspace.
 fn target_dir() -> PathBuf {
     target_dir_of(std::env::var_os("CARGO_TARGET_DIR"), &root())
 }
@@ -5290,8 +5317,7 @@ fn build_kernel(variant: Variant) -> Result<Artifacts, String> {
         let _building = lock.lock().unwrap_or_else(PoisonError::into_inner);
         run_cmd(&mut cmd)?;
         let built = cargo_output(&build_dir, KERNEL_TARGET, Profile::Release, "kernel");
-        std::fs::copy(&built, &elf)
-            .map_err(|e| format!("{} -> {}: {e}", built.display(), elf.display()))?;
+        copy_whole(&built, &elf)?;
     }
     disasm::erratum_835769(&elf, &llvm_tool("llvm-objdump")?)?;
     disasm::erratum_843419(&elf)?;
@@ -6218,6 +6244,7 @@ fn write_elf_image(
         || name == "boot-wgd-writable.img"
         || name == "boot-wgd-open.img"
         || name == "boot-wgd-fresh-key.img"
+        || name == "boot-wgd-late-join.img"
         || name == "boot-wgd-flood.img"
     {
         list.push((
@@ -9114,6 +9141,7 @@ fn posix_resources_probe() -> Result<(), String> {
         "posix-resources: ARG_MAX 131072 and NGROUPS_MAX 32 ok",
         "posix-resources: pathnames of 4000 bytes ok",
         "posix-resources: links, real IDs, descriptors and PATH with long pathnames ok",
+        "posix-resources: ABI boundaries ok",
     ] {
         qemu::expect_marker(&outcome, marker)?;
     }
@@ -14187,6 +14215,15 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("net-vpn-data break", || {
             vpn_boot_data::command(&["break".to_owned()])
         }),
+        // The first handshake of the peer goes out with the ready line: the answer to JOIN says
+        // the membership is in force (#1198). Its break answers a JOIN at once while the switch
+        // applies it late: the handshake finds no member and gets a port unreachable.
+        job("net-wgd ready", || {
+            net_probe::net_wgd(&["ready".to_owned()])
+        }),
+        job("net-wgd break-join", || {
+            net_probe::net_wgd(&["break-join".to_owned()])
+        }),
         // The try-out image of EC2 on QEMU: its page on 80, 443 and 8080, a login, `pkg search`
         // and the image check. Also in the group `net`.
         job("net-try", || net_try::probe(&qemu::VIRT_2G)),
@@ -14337,6 +14374,7 @@ fn host_tests() -> Result<(), String> {
     // The tests of lib/dynlink read the real libc.so and the programs of
     // its probe: here their absence is a failure, not a skip.
     libc_so()?;
+    wcet::start_stack()?;
     for script in [
         "tools/test_os_test_build.py",
         "tools/test_open_posix_build.py",
@@ -18064,6 +18102,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/boot-hang-once",
     "init/vpn-boot-probe",
     "init/break-boot-kill-behind-worker",
+    "netd/break-join-answers-early",
 ];
 
 /// The lints of `ci`: clippy over the host crates, the programs and the

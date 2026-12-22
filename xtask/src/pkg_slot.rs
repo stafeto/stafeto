@@ -137,7 +137,7 @@ pub fn breaks(machine: &qemu::Machine) -> Result<(), String> {
     let Some(last) = LINES.last() else {
         return Err("no lines".into());
     };
-    if output.lines.iter().any(|l| l == last) {
+    if output.lines.iter().any(|l| qemu::marker_in(l, last)) {
         return Err(format!(
             "pkg-slot breaks: break-no-reserve did not fail the probe at {last:?}"
         ));

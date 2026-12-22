@@ -279,7 +279,11 @@ pub const PIPE_REGISTRAR: Row = row(
 );
 /// The clock service.
 pub const CLOCK: Row = row("clock", 48, 48, 0, None, How::Fixed, RAMFS_T);
-/// The power service (EC2).
+/// The power service (EC2 and the Raspberry Pi 5, `services/init/src/table/pi5.rs`). Level 45 is
+/// above every program (1 to 31) and above the level a service falls to when its budget is spent
+/// (32), so a long computation of a program never stops the feed of the watchdog, and below the
+/// core services (48 and up), so a service that keeps its CPU for good stops it. Real-time
+/// threads above 45 stand on CPUs 2 and 3, apart from the CPUs of the services.
 pub const POWER: Row = row(
     "power",
     45,
