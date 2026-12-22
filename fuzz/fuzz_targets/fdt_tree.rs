@@ -60,11 +60,16 @@ fuzz_target!(|data: &[u8]| {
             assert!(r.size > 0);
             assert!(i == 0 || r.base >= last_end, "in order, no overlap");
             last_end = r.end();
-            assert!(
-                memory
+            // Ranges that overlap are joined, so a region may span several of them.
+            let mut at = r.base;
+            while at < r.end() {
+                at = memory
                     .iter()
-                    .any(|m| m.base <= r.base && r.end() <= m.end())
-            );
+                    .filter(|m| m.base <= at && at < m.end())
+                    .map(|m| m.end())
+                    .max()
+                    .expect("every byte of a region is memory");
+            }
             assert!(
                 no_map
                     .iter()
