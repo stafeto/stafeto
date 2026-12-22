@@ -87,8 +87,9 @@ impl Groups {
         let count = r.u32()?;
         let raw = r.bytes(4 * SUPPLEMENTARY_MAX)?;
         let mut ids = [0; SUPPLEMENTARY_MAX];
-        for (id, word) in ids.iter_mut().zip(raw.chunks_exact(4)) {
-            *id = u32::from_le_bytes([word[0], word[1], word[2], word[3]]);
+        let (words, _) = raw.as_chunks::<4>();
+        for (id, word) in ids.iter_mut().zip(words) {
+            *id = u32::from_le_bytes(*word);
         }
         let groups = Self { count, ids };
         if !groups.valid() {
