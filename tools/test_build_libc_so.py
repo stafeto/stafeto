@@ -26,6 +26,26 @@ def load():
 MODULE = load()
 
 
+class PageAddress(unittest.TestCase):
+    def test_fflush_keeps_the_page_under_a_load_bias(self):
+        # fflush at 4cde49e66 with relibc first. llvm-objdump decodes the
+        # replacement as adr x8, 0x4014000 at the original link address.
+        for bias in (0, 0x200000):
+            self.assertEqual(MODULE.page_adr(0x4099ffc + bias, 0xf0fffbc8, 0xfd446128),
+                             0x10bd0028)
+
+    def test_only_the_vector_alias_at_the_page_end(self):
+        for offset, load in ((0xff4, 0xfd400128), (0xffc, 0xfd400127),
+                             (0xffc, 0xf9400128), (0xffc, 0xfd000128)):
+            self.assertIsNone(MODULE.page_adr(offset, 0x90000008, load))
+        # adrp x8, next page; ldr q8, [x9]. The page starts eight bytes ahead.
+        self.assertEqual(MODULE.page_adr(0xff8, 0xb0000008, 0x3dc00128), 0x10000048)
+
+    def test_a_page_out_of_adr_range_stays_visible_to_the_checker(self):
+        # +257 pages from the page base leaves 1 MiB + 4 bytes from the PC.
+        self.assertIsNone(MODULE.page_adr(0xffc, 0xb0000808, 0xfd400128))
+
+
 class LeakedNames(unittest.TestCase):
     def test_the_window_library_passes(self):
         self.assertEqual(

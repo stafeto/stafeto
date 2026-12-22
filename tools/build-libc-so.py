@@ -474,14 +474,60 @@ def raise_visibility(libc_a: Path, layer_a: Path) -> tuple[Path, int]:
     return result, len(shared)
 
 
+def page_adr(pc: int, adrp: int, load: int) -> int | None:
+    """Relax a page-end ADRP followed by LDR Vn with the same register number.
+
+    LLD's doesLoadStoreWriteToReg counts a load into D8 as writing X8.
+    Keep the independent 843419 check strict even for unknown load alignment.
+    ADR can reach the same page under every page-aligned load bias.
+    """
+    if pc & 4095 not in (0xff8, 0xffc) or adrp & 0x9f000000 != 0x90000000:
+        return None
+    rd = adrp & 31
+    # SIMD/FP LDR (unsigned immediate), including Q loads.
+    if rd == 31 or load & 0x3f40001f != 0x3d400000 | rd:
+        return None
+    pages = ((adrp >> 5) & 0x7ffff) << 2 | ((adrp >> 29) & 3)
+    if pages & (1 << 20):
+        pages -= 1 << 21
+    delta = (pages << 12) - (pc & 4095)
+    if not -(1 << 20) <= delta < 1 << 20:
+        return None
+    return 0x10000000 | ((delta & 3) << 29) | (((delta >> 2) & 0x7ffff) << 5) | rd
+
+
+def finish_link(output: Path) -> None:
+    elf = Elf(output)
+    # Only a static ADR_PREL_PG_HI21 relocation identifies an instruction
+    # here. A literal pool may contain the same bytes.
+    rela = elf.sections[".rela.text"]
+    text = elf.sections[".text"]
+    with output.open("r+b") as linked:
+        for at in range(rela["offset"], rela["offset"] + rela["size"], 24):
+            pc, kind = struct.unpack_from("<QI", elf.data, at)
+            if kind != 275 or pc & 4095 < 0xff8:
+                continue
+            pos = pc - text["addr"]
+            if not 0 <= pos <= text["size"] - 8:
+                continue
+            offset = text["offset"] + pos
+            adr = page_adr(pc, *struct.unpack_from("<II", elf.data, offset))
+            if adr is not None:
+                print(f"843419: relaxed ADRP at {pc:#x} to ADR")
+                linked.seek(offset)
+                linked.write(struct.pack("<I", adr))
+    # Remove the linker's extra static relocations. The loader uses .rela.dyn.
+    remove = [f"--remove-section={name}" for name, s in elf.sections.items()
+              if s["type"] == 4 and not s["flags"] & 2]
+    run(llvm("llvm-objcopy"), "--strip-debug", *remove, output)
+
+
 def link_so(output: Path, libc_a: Path, layer_a: Path, extra: list) -> Path:
-    # The layer comes first: with relibc first, one ADRP of fflush lands on the last word of a page
-    # and the linker leaves the erratum 843419 sequence there (xtask disasm refuses it).
     run(lld(), "-shared", "-soname", "libc.so", f"--image-base={LIBRARY_BASE:#x}", "-Bsymbolic",
         "-z", "now", "-z", "defs", "-z", "norelro", "-z", "separate-loadable-segments",
         "-z", "max-page-size=4096", "--hash-style=gnu", "--gc-sections",
         "--fix-cortex-a53-843419", *extra, *(f"--undefined={n}" for n in HELPER_KEEP),
-        "-o", output, "--whole-archive", layer_a, libc_a,
+        "-o", output, "--whole-archive", libc_a, layer_a,
         "--no-whole-archive")
     return output
 
@@ -665,8 +711,8 @@ def build(source: Path | None) -> None:
                       + " local: *; };\n")
     final = OUT / "libc.so.new"
     link_so(final, libc_a, layer_a,
-            ["-z", "pack-relative-relocs", f"--version-script={script}"])
-    run(llvm("llvm-objcopy"), "--strip-debug", final)
+            ["-z", "pack-relative-relocs", "--emit-relocs", f"--version-script={script}"])
+    finish_link(final)
     notes = check_library(final, names, layer_a, libc_a)
     for line in notes:
         print("check:", line)
