@@ -241,12 +241,20 @@ disassembly and source before adding a row or carrying a bound forward.
 The key uses the first 128 bits of SHA-256 over the ordered blocks of
 the loop. It retains instructions, registers and comparison constants.
 Internal branches name blocks, calls name functions, and `adr` and `adrp`
-keep the destination register. Code moving outside a loop can leave this
-key unchanged. A register allocation change can require another review.
+keep the destination register. Bit-test branches keep the bit number.
+The key also includes register definitions found by walking backwards
+through a single incoming block from the exit-test registers. A direct
+literal setup is the simple case. `count not traced` flags incomplete
+evidence, including multiple incoming blocks, loads and calls. The walk
+does not prove data flow through the loop or follow earlier blocks.
+A register allocation change can require another review.
 Identical bodies in one function take suffixes `:2`, `:3` and so on in
 address order. All copies must have the same bound. The check consumes
-each key exactly once, including the open loops. The source line is a
-review aid: inlining can give several loops the same line.
+each key exactly once, including the open loops. `llvm-symbolizer` must
+find the source line in the header's inline chain. OBJ is checked against
+the current section layout: dispatch acquires before the handler or the
+function acquires before the header. The restart's QSBR walks lie outside
+its locked portion. Review this witness rule when moving lock boundaries.
 
 ### Limits
 

@@ -16,6 +16,7 @@
 
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::process::Command;
 
 use super::{Flow, Image, parse_hex};
 
@@ -218,6 +219,8 @@ pub struct LoopBound {
 struct OpenLoop {
     id: LoopId,
     path: String,
+    source: String,
+    obj: bool,
 }
 
 pub struct Located {
@@ -324,6 +327,8 @@ impl Annotations {
                     a.open.push(OpenLoop {
                         id: LoopId::parse(&t, &what)?,
                         path: text_of(&t, "path", &what)?,
+                        source,
+                        obj: text_of(&t, "obj", &what)? == "yes",
                     });
                 }
                 "unreachable" => {
@@ -914,6 +919,7 @@ pub struct Analyzer<'a> {
     open: Vec<usize>,
     pub issues: Issues,
     keys: BTreeMap<(usize, u64), String>,
+    untraced: BTreeSet<(usize, u64)>,
     /// The blocks of each loop that no annotation bounded, for the report.
     pub bodies: BTreeMap<(usize, u64), BTreeSet<usize>>,
     /// Every loop on the paths analysed: its bound (1 for none), the header of
@@ -953,6 +959,7 @@ impl<'a> Analyzer<'a> {
             open: Vec::new(),
             issues: Issues::default(),
             keys: BTreeMap::new(),
+            untraced: BTreeSet::new(),
             bodies: BTreeMap::new(),
             seen: BTreeMap::new(),
             takes: None,
@@ -1429,7 +1436,10 @@ impl<'a> Analyzer<'a> {
         {
             return *n;
         }
-        let body = loop_key(self.image, ctx.f, self.cfg(ctx.f), set);
+        let (body, traced) = loop_key(self.image, ctx.f, self.cfg(ctx.f), set);
+        if !traced {
+            self.untraced.insert((ctx.f, key));
+        }
         let body = self.keys.entry((ctx.f, key)).or_insert(body);
         if let Some(row) = self
             .ann
@@ -1568,9 +1578,100 @@ struct Solve<'a> {
     complete: &'a mut bool,
 }
 
+/// Walk a straight-line preheader back from each exit register. Keep
+/// partial evidence too, but only call a literal initialization traced.
+fn preheader(
+    function: &super::Function,
+    cfg: &Cfg,
+    blocks: &BTreeSet<usize>,
+    text: &mut String,
+) -> bool {
+    let mut incoming = cfg
+        .blocks
+        .iter()
+        .enumerate()
+        .filter(|(n, b)| !blocks.contains(n) && b.succ.iter().any(|s| blocks.contains(s)));
+    let Some((_, before)) = incoming.next() else {
+        return false;
+    };
+    if incoming.next().is_some() {
+        return false;
+    }
+    let mut wanted = BTreeSet::new();
+    let mut complete = true;
+    for &n in blocks {
+        let b = &cfg.blocks[n];
+        let body = &function.insns[b.first..b.first + b.len];
+        let Some(last) = body.last() else { continue };
+        if last.flow() != Flow::Branch
+            || b.exits.is_empty() && b.succ.iter().all(|s| blocks.contains(s))
+        {
+            continue;
+        }
+        let test = if last.mnemonic.starts_with("b.") {
+            let Some(i) = body.iter().rev().nth(1) else {
+                complete = false;
+                continue;
+            };
+            if !matches!(
+                i.mnemonic.as_str(),
+                "cmp" | "cmn" | "tst" | "subs" | "adds" | "ands"
+            ) {
+                complete = false;
+                continue;
+            }
+            i
+        } else {
+            last
+        };
+        let skip = usize::from(matches!(test.mnemonic.as_str(), "subs" | "adds" | "ands"));
+        wanted.extend(test.operands.split(',').skip(skip).filter_map(reg));
+    }
+    if wanted.is_empty() {
+        return false;
+    }
+    for i in function.insns[before.first..before.first + before.len]
+        .iter()
+        .rev()
+    {
+        if wanted.is_empty() || matches!(i.flow(), Flow::Call | Flow::IndirectCall) {
+            break;
+        }
+        if i.flow() != Flow::Plain
+            || i.mnemonic.starts_with("st")
+            || matches!(i.mnemonic.as_str(), "cmp" | "cmn" | "tst")
+        {
+            continue;
+        }
+        let Some(dst) = reg_number(i, 0) else {
+            continue;
+        };
+        if !wanted.remove(&dst) {
+            continue;
+        }
+        if matches!(i.mnemonic.as_str(), "adr" | "adrp") {
+            complete = false;
+            continue;
+        }
+        let args = i.operands.split("//").next().unwrap().trim();
+        text.push_str(&format!("|init {} {args}", i.mnemonic));
+        if matches!(i.mnemonic.as_str(), "mov" | "movz" | "movn") && args.contains('#') {
+            continue;
+        }
+        complete = false;
+        wanted.extend(args.split(',').skip(1).filter_map(reg));
+    }
+    complete && wanted.is_empty()
+}
+
+fn branch_args(operands: &str) -> &str {
+    let code = operands.split(" <").next().unwrap();
+    code.rsplit_once("0x").map_or("", |(args, _)| args)
+}
+
 /// Keep operands, constants and the shape of the control flow. Local
 /// branch targets are block numbers; calls use the callee's symbol.
-fn loop_key(image: &Image, f: usize, cfg: &Cfg, blocks: &BTreeSet<usize>) -> String {
+fn loop_key(image: &Image, f: usize, cfg: &Cfg, blocks: &BTreeSet<usize>) -> (String, bool) {
     use std::fmt::Write;
     let mut text = String::new();
     let function = &image.functions[f];
@@ -1581,7 +1682,7 @@ fn loop_key(image: &Image, f: usize, cfg: &Cfg, blocks: &BTreeSet<usize>) -> Str
             text.push_str(&i.mnemonic);
             text.push(' ');
             if let Some(target) = i.target {
-                let args = i.operands.split("0x").next().unwrap_or("");
+                let args = branch_args(&i.operands);
                 text.push_str(args);
                 if let Some(index) = blocks.iter().position(|&n| cfg.blocks[n].start == target) {
                     write!(text, "@{index}").unwrap();
@@ -1600,10 +1701,14 @@ fn loop_key(image: &Image, f: usize, cfg: &Cfg, blocks: &BTreeSet<usize>) -> Str
             text.push(';');
         }
     }
+    let traced = preheader(function, cfg, blocks, &mut text);
     let hash = Sha256::digest(text.as_bytes());
-    format!(
-        "{:032x}",
-        u128::from_be_bytes(hash[..16].try_into().unwrap())
+    (
+        format!(
+            "{:032x}",
+            u128::from_be_bytes(hash[..16].try_into().unwrap())
+        ),
+        traced,
     )
 }
 
@@ -1844,12 +1949,47 @@ fn inventory(
     found
 }
 
+/// Match any inline frame of the header, including the outer call site.
+fn sources(elf: &Path, loops: &BTreeSet<(usize, u64)>) -> Result<BTreeMap<u64, String>, String> {
+    if loops.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let brew = Path::new("/opt/homebrew/opt/llvm/bin/llvm-symbolizer");
+    let tool = crate::llvm_tool("llvm-symbolizer").unwrap_or_else(|_| {
+        if brew.exists() {
+            brew.into()
+        } else {
+            "llvm-symbolizer".into()
+        }
+    });
+    let result = Command::new(tool)
+        .arg("--functions=none")
+        .arg("--obj")
+        .arg(elf)
+        .args(loops.iter().map(|(_, at)| format!("{at:#x}")))
+        .output()
+        .map_err(|e| format!("llvm-symbolizer: {e}"))?;
+    let text = String::from_utf8_lossy(&result.stdout);
+    let rows: Vec<_> = text.trim().split("\n\n").collect();
+    if !result.status.success() || rows.len() != loops.len() {
+        return Err(format!(
+            "cannot resolve open loop headers: {}",
+            String::from_utf8_lossy(&result.stderr)
+        ));
+    }
+    Ok(loops
+        .iter()
+        .zip(rows)
+        .map(|(&(_, at), row)| (at, row.to_owned()))
+        .collect())
+}
+
 fn check_inventory(
     image: &Image,
     ann: &Annotations,
     mut remaining: BTreeMap<LoopId, (usize, u64)>,
     loops: &BTreeSet<(usize, u64)>,
-    on_path: impl Fn(&str, (usize, u64)) -> bool,
+    on_path: impl Fn(&OpenLoop, (usize, u64)) -> bool,
     refused: &mut Vec<String>,
 ) -> Vec<String> {
     let mut unused = Vec::new();
@@ -1862,11 +2002,11 @@ fn check_inventory(
     for item in &ann.open {
         if !remaining
             .remove(&item.id)
-            .is_some_and(|pos| on_path(&item.path, pos))
+            .is_some_and(|pos| on_path(item, pos))
         {
             refused.push(format!(
-                "unmatched open loop on {}: {:?}",
-                item.path, item.id
+                "unmatched open loop on {} at {} (OBJ {}): {:?}",
+                item.path, item.source, item.obj, item.id
             ));
         }
     }
@@ -2246,16 +2386,52 @@ fn analyse(
     );
     let mut keys = frame.keys.clone();
     keys.extend(plain.keys.clone());
+    let locations = sources(&target_dir().join(format!("{stem}.elf")), &loops)?;
+    // OBJ witnesses: dispatch acquires immediately before calling the
+    // handler, or the section starts in the loop's own function. The
+    // restart's QSBR walks run outside its separate locked portion.
+    let lock = image.functions[acquire].start;
+    let locked: BTreeSet<_> = image.functions[dispatch]
+        .insns
+        .iter()
+        .filter(|i| i.flow() == Flow::Call)
+        .filter_map(|i| i.target)
+        .collect::<Vec<_>>()
+        .windows(2)
+        .filter(|pair| pair[0] == lock)
+        .map(|pair| pair[1])
+        .collect();
     let unused = check_inventory(
         image,
         ann,
         inventory(image, keys),
         &loops,
-        |path, pos| {
-            calls
-                .iter()
-                .chain(&paths)
-                .any(|row| row.name == path && row.open_loops.contains(&pos))
+        |item, pos @ (f, at)| {
+            let local = f != restart
+                && image.functions[f]
+                    .insns
+                    .iter()
+                    .take_while(|i| i.addr < at)
+                    .any(|i| i.target == Some(lock));
+            let held = local
+                || handlers
+                    .get(item.path.split(" (").next().unwrap())
+                    .is_some_and(|list| {
+                        list.iter()
+                            .any(|&h| locked.contains(&image.functions[h].start))
+                    });
+            let source = locations.get(&at).is_some_and(|row| {
+                row.lines().any(|line| {
+                    line.rsplit_once(':')
+                        .is_some_and(|(location, _)| Path::new(location).ends_with(&item.source))
+                })
+            });
+            source
+                && held == item.obj
+                && calls
+                    .iter()
+                    .chain(&paths)
+                    .any(|row| row.name == item.path && row.open_loops.contains(&pos))
         },
         &mut refused,
     );
@@ -2361,11 +2537,16 @@ fn analyse(
         });
         let _ = writeln!(
             text,
-            "  {} bound {}{inside}, {} blocks{}",
+            "  {} bound {}{inside}, {} blocks{}{}",
             locate(image, f, at),
             s.bound,
             s.blocks,
-            if s.bounded { "" } else { " (no bound)" }
+            if s.bounded { "" } else { " (no bound)" },
+            if frame.untraced.contains(&(f, at)) || plain.untraced.contains(&(f, at)) {
+                " (count not traced)"
+            } else {
+                ""
+            }
         );
     }
     if let Some(t) = traced {
@@ -2625,7 +2806,7 @@ restart = \"leaf\"
 
 [[loop]]
 function = \"looped\"
-key = \"253e78ea604f17f7558f11ce89228108\"
+key = \"2e89a6a4ff6e314f19df011c26bdb1a2\"
 bound = 8
 why = \"a test\"
 ";
@@ -2687,6 +2868,31 @@ ffffffffc000004c:      \tret
     }
 
     #[test]
+    fn branch_keys_keep_bit_numbers_and_drop_only_the_address() {
+        for op in ["tbz", "tbnz"] {
+            let key = |bit, at| {
+                let listing = format!(
+                    "100 <looped>:\n100:\t{op}\tw8, #0x{bit}, 0x{at:x} <looped+0x0>\n104:\tret\n"
+                );
+                let image = Image::parse(&listing).unwrap();
+                let cfg = Cfg::build(&image, 0, &Annotations::parse(BOUNDS).unwrap());
+                loop_key(&image, 0, &cfg, &BTreeSet::from([0])).0
+            };
+            assert_ne!(key(3, 256), key(5, 256));
+        }
+        assert_eq!(branch_args("x9, 0x123 <cbz+0x9>"), "x9, ");
+        assert_eq!(branch_args("0x123 <b.eq+0x4>"), "");
+    }
+
+    #[test]
+    fn changed_preheader_loses_its_bound() {
+        assert!(
+            check_listing(&LISTING.replace("mov\tx0, #0x0", "mov\tx0, #0x40"))
+                .contains("unmatched bound")
+        );
+    }
+
+    #[test]
     fn the_same_loop_can_move() {
         let moved = format!(
             "100 <added>:\n100:\tret\n{}",
@@ -2724,7 +2930,7 @@ ffffffffc000004c:      \tret
 
     #[test]
     fn a_second_copy_needs_its_own_row() {
-        let twice = "100 <looped>:\n100:\tadd\tx0, x0, #0x1\n104:\tcmp\tx0, #0x8\n108:\tb.lo\t0x100\n10c:\tadd\tx0, x0, #0x1\n110:\tcmp\tx0, #0x8\n114:\tb.lo\t0x10c\n118:\tret\n";
+        let twice = "100 <looped>:\n100:\tmov\tx0, #0x0\n104:\tadd\tx0, x0, #0x1\n108:\tcmp\tx0, #0x8\n10c:\tb.lo\t0x104\n110:\tmov\tx0, #0x0\n114:\tadd\tx0, x0, #0x1\n118:\tcmp\tx0, #0x8\n11c:\tb.lo\t0x114\n120:\tret\n";
         assert!(check_listing(twice).contains("extra copy"));
     }
 
@@ -2872,7 +3078,7 @@ ffffffffc0000088:      \tret
         let image = Image::parse(TAKES).unwrap();
         let ann = Annotations::parse(
             "[dispatch]\nfunction = \"once\"\nrestart = \"once\"\n\
-             [[loop]]\nfunction = \"looped\"\nkey = \"a5e5ae3fe474bc46aa268a90cb396fac\"\nbound = 8\nwhy = \"a test\"\n",
+             [[loop]]\nfunction = \"looped\"\nkey = \"2dc846bf5f03985d688a7534f0511e02\"\nbound = 8\nwhy = \"a test\"\n",
         )
         .unwrap();
         let acquire = image.by_name("acquire").unwrap();
