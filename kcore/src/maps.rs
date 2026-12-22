@@ -40,6 +40,9 @@ pub struct Mapping<T> {
     /// The busy call is a mem_protect: a touch of a lazy page in the mapping
     /// takes its frame with the access the call gave it (`set_protecting`).
     protecting: bool,
+    /// The access the mapping had when the busy mem_protect began, which an
+    /// abandoned call puts back (`restore_access`).
+    before: u8,
 }
 
 impl<T> Mapping<T> {
@@ -54,6 +57,7 @@ impl<T> Mapping<T> {
             busy: false,
             access: abi::Access::ReadWrite as u8,
             protecting: false,
+            before: abi::Access::ReadWrite as u8,
         }
     }
 
@@ -255,12 +259,21 @@ impl<T: Copy> Maps<T> {
         }
     }
 
-    /// Marks the busy mapping at `index` as one a mem_protect works on.
-    pub fn set_protecting(&mut self, index: usize) {
-        self.entries[index]
-            .as_mut()
-            .must("a mapping at the index")
-            .protecting = true;
+    /// Marks the busy mapping at `index` as one a mem_protect to `access`
+    /// works on: the entry shows `access` from now on, and keeps the access
+    /// it had for `restore_access`.
+    pub fn set_protecting(&mut self, index: usize, access: abi::Access) {
+        let m = self.entries[index].as_mut().must("a mapping at the index");
+        m.before = m.access;
+        m.access = access as u8;
+        m.protecting = true;
+    }
+
+    /// Gives the mapping at `index` the access it had when `set_protecting`
+    /// marked it, for a mem_protect that stops for good.
+    pub fn restore_access(&mut self, index: usize) {
+        let m = self.entries[index].as_mut().must("a mapping at the index");
+        m.access = m.before;
     }
 
     /// Cuts the mapping at `index` so that exactly `pages` pages from
@@ -583,6 +596,22 @@ mod tests {
         maps.set_access(i, abi::Access::ReadWrite);
         maps.split(i, 0x12 * PAGE, 2).unwrap();
         assert!(maps.iter().all(|m| m.access() == abi::Access::ReadWrite));
+    }
+
+    #[test]
+    fn a_protect_that_stops_gives_the_entry_its_access_back() {
+        let mut maps = Maps::new();
+        let i = maps
+            .insert(Mapping::new(0x10 * PAGE, 8, 0, 1, RW).with_access(abi::Access::Read))
+            .unwrap();
+        maps.set_busy(i, true);
+        maps.set_protecting(i, abi::Access::None);
+        assert!(maps.get(i).is_protecting());
+        assert_eq!(maps.get(i).access(), abi::Access::None);
+        maps.restore_access(i);
+        maps.set_busy(i, false);
+        assert_eq!(maps.get(i).access(), abi::Access::Read);
+        assert!(!maps.get(i).is_protecting());
     }
 
     #[test]
