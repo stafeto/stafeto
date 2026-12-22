@@ -4415,7 +4415,16 @@ mod tests {
         );
         assert_eq!(workflow.matches("actions/cache/save@").count(), 1);
         // An expired artifact stops the job with a clear message and builds nothing there.
-        assert!(fetch.contains("the build artifact of this run expired: use Re-run all jobs"));
+        assert!(fetch.contains(
+            "the build of this run did not download: use Re-run failed jobs, or Re-run all jobs when the artifact expired"
+        ));
+        // A download has a limit and is made again: one hung until the limit of the job, others
+        // ended with a cut archive.
+        assert!(fetch.contains("for try in 1 2 3"));
+        assert!(fetch.contains("timeout -k 10 300 gh run download"));
+        assert!(fetch.contains("zstd -tq"));
+        assert!(!fetch.contains("download-artifact@"));
+        assert!(workflow.contains("\n  actions: read\n"));
         assert!(!fetch.contains("xtask"), "no build inside a test job");
         assert!(
             !fetch.contains("cache/restore"),
@@ -4425,7 +4434,7 @@ mod tests {
         assert!(workflow.contains("timeout-minutes: 60\n    strategy:"));
         assert!(workflow.contains("CI_DEADLINE_S=$(( $(date +%s) + 3300 ))"));
         assert!(workflow.contains("name: ci-build-tree"));
-        assert!(fetch.contains("name: ci-build-tree"));
+        assert!(fetch.contains("-n ci-build-tree"));
         assert_eq!(
             workflow
                 .matches("uses: ./.github/actions/fetch-build")
