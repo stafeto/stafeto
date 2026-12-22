@@ -232,8 +232,9 @@ a child of `fork`; `EGL_NOT_INITIALIZED` after `eglTerminate`.
   `gles-cube --window` checks each of these.
 - A thread that makes GL calls needs a large stack: the compiler of GLSL
   recurses deeper than 64 KiB. The main stack of a program is the size its file
-  asks for (`-z stack-size`; a copy a spawn starts gets 64 KiB otherwise), so a
-  program that links Mesa asks for 1 MiB (`apps/gles-cube/build.rs`; a host test
+  asks for (`-z stack-size`; a program that asks for none gets 1 MiB, of which
+  the top 64 KiB have frames at the start), so a program that links Mesa asks
+  for 1 MiB in its file (`apps/gles-cube/build.rs`; a host test
   of xtask reads `PT_GNU_STACK` of the built program and compares it with the
   stack the image gives), and a thread that compiles shaders is created with a
   stack of the same size or more (`pthread_attr_setstacksize`).

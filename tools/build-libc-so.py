@@ -939,8 +939,9 @@ PROGRAM_LINK = {"fstack-probe": ("-z", "nostart-stop-gc"),
                 # the stack and OpenSSL (TLS under HTTP/2) run on the one
                 # thread of the worker.
                 "nginx-fast": ("-z", "nostart-stop-gc", "-z", "stack-size=1048576"),
-                # A main stack of 1 MiB (the default is 64 KiB): the stack
-                # of FreeBSD runs on the thread's stack under the program's.
+                # A main stack of 1 MiB, asked for in the file (it is the
+                # default too): the stack of FreeBSD runs on the thread's
+                # stack under the program's.
                 "fast-layer": ("-z", "nostart-stop-gc", "-z", "stack-size=1048576")}
 
 
