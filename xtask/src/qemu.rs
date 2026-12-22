@@ -815,7 +815,7 @@ impl Transcript {
     /// starts after its LF.
     #[cfg(test)]
     pub fn find_line(&mut self, wanted: impl Fn(&str) -> bool) -> Option<String> {
-        self.find_line_resuming(wanted, &mut 0)
+        self.find_line_resuming(wanted, &mut 0, &mut Rejoin::default())
     }
 
     /// `find_line` for a wait that asks again and again with the one `wanted`: `seen` is where
@@ -825,19 +825,22 @@ impl Transcript {
         &mut self,
         wanted: impl Fn(&str) -> bool,
         seen: &mut usize,
+        rejoin: &mut Rejoin,
     ) -> Option<String> {
         let mut start = self.from;
         if start > 0 && self.bytes[start - 1] != b'\n' {
             start += self.bytes[start..].iter().position(|&b| b == b'\n')? + 1;
         }
         start = start.max(*seen);
+        let mut complete = Vec::new();
         while let Some(len) = self.bytes[start..].iter().position(|&b| b == b'\n') {
             let bytes = &self.bytes[start..start + len];
             let line = String::from_utf8_lossy(bytes.strip_suffix(b"\r").unwrap_or(bytes));
             start += len + 1;
-            if wanted(&line) {
+            rejoin.push(line.into_owned(), &mut complete);
+            if let Some(line) = complete.pop().filter(|l| wanted(l)) {
                 self.from = start;
-                return Some(line.into_owned());
+                return Some(line);
             }
         }
         *seen = start;
@@ -1049,8 +1052,12 @@ impl Run {
     ) -> Result<String, String> {
         let deadline = Instant::now() + guard(timeout);
         let mut seen = 0;
+        let mut rejoin = Rejoin::default();
         loop {
-            if let Some(line) = self.transcript.find_line_resuming(&wanted, &mut seen) {
+            if let Some(line) = self
+                .transcript
+                .find_line_resuming(&wanted, &mut seen, &mut rejoin)
+            {
                 return Ok(line);
             }
             self.wait_on(deadline, what)?;
@@ -1090,7 +1097,7 @@ impl Run {
     /// found too; the next search still starts where it did.
     pub fn expect_seen(&mut self, line: &str, timeout: Duration) -> Result<(), String> {
         let deadline = Instant::now() + guard(timeout);
-        while !self.lines.iter().any(|l| l == line || l.ends_with(line)) {
+        while !self.lines.iter().any(|l| marker_in(l, line)) {
             self.wait_on(deadline, &format!("{line:?} anywhere"))?;
         }
         Ok(())
@@ -1520,7 +1527,7 @@ pub fn expect_stopped_on(o: &Outcome, line: &str) -> Result<(), String> {
 
 /// Some line must be `line`, whole.
 pub fn expect_line(o: &Outcome, line: &str) -> Result<(), String> {
-    if o.lines.iter().any(|l| l == line) {
+    if o.lines.iter().any(|l| marker_in(l, line)) {
         Ok(())
     } else {
         Err(format!(
@@ -2045,6 +2052,23 @@ const INTRUDERS: [&str; 13] = [
 /// holds such a start in the middle and no other writer cut into it cannot be told from a cut
 /// line, so no program prints one.
 fn intruder_at(line: &str) -> Option<usize> {
+    // Direct debug_write strips the tags of a long line. At a piece
+    // boundary another writer can acquire the port before the next call.
+    for at in (console_line::PAYLOAD..line.len()).step_by(console_line::PAYLOAD) {
+        if let Some(rest) = line.get(at..)
+            && [
+                "datafs: serve ran ",
+                "layerd: serve ran ",
+                "net: frames ",
+                "net-probe: ",
+                "virtio-net: ",
+            ]
+            .iter()
+            .any(|tag| rest.starts_with(tag))
+        {
+            return Some(at);
+        }
+    }
     INTRUDERS
         .iter()
         .flat_map(|tag| {
@@ -2055,6 +2079,26 @@ fn intruder_at(line: &str) -> Option<usize> {
             })
         })
         .min()
+}
+
+/// Match the entire marker. A recognisable unfinished record can precede
+/// it on the same physical line. A quotation or an arbitrary suffix cannot.
+pub(crate) fn marker_in(line: &str, marker: &str) -> bool {
+    line == marker
+        || (!marker.is_empty()
+            && line.strip_suffix(marker).is_some_and(|head| {
+                [
+                    "net: frames ",
+                    "service step: ",
+                    "ramfs: prof ",
+                    "datafs: serve ran ",
+                    "layerd: serve ran ",
+                ]
+                .iter()
+                .any(|tag| head.starts_with(tag))
+                    && marker.contains(": ")
+                    && !head.contains(['"', '\'', '`'])
+            }))
 }
 
 /// Puts back the lines that another writer cut into, as the lines of a run come in one by one:
@@ -2114,6 +2158,35 @@ mod tests {
 
     fn owned(v: &[&str]) -> Vec<String> {
         v.iter().map(|l| (*l).to_owned()).collect()
+    }
+
+    #[test]
+    fn live_wait_and_final_output_recover_a_cut_service_line() {
+        // batch-19-fix-guests-2.log, two CPUs sharing the debug port.
+        let first = "layer-names: links with long names made and removed make thdatafs: serve ran 1246 us in 249 ms, 4279 overruns, 13 in this span";
+        let rest = "e arena compact ok";
+        let wanted =
+            "layer-names: links with long names made and removed make the arena compact ok";
+        let mut t = Transcript::new(format!("{first}\r\n").as_bytes());
+        let mut seen = 0;
+        let mut join = Rejoin::default();
+        let matches = |l: &str| marker_in(l, wanted);
+        assert!(
+            t.find_line_resuming(matches, &mut seen, &mut join)
+                .is_none()
+        );
+        t.extend(format!("{rest}\r\n").as_bytes());
+        assert_eq!(
+            t.find_line_resuming(matches, &mut seen, &mut join)
+                .as_deref(),
+            Some(wanted)
+        );
+        let lines = rejoin_lines(&owned(&[first, rest]));
+        assert_eq!(lines, [&first[console_line::PAYLOAD..], wanted]);
+        let bad = rejoin_lines(&owned(&[first, "e arena compact FAILED"]));
+        assert!(!bad.iter().any(|l| matches(l)));
+        assert!(bad[1].ends_with("FAILED"));
+        assert!(!matches(&format!("wrong: {wanted}")));
     }
 
     /// A client line cut by each kind of intruder is whole again, the intruder out of it.

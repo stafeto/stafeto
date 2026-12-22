@@ -5,8 +5,8 @@
 //!
 //! A pull request is a short tier and the merge batch is the only full gate. The short tier runs
 //! the host group, the kernel boots, a small smoke of guests (`ci::SMOKE`), the groups its changed
-//! paths can reach and the probes its diff adds or edits; a change of the kernel, kcore, the ABI,
-//! init or the relibc pin runs every group once; a label `full-ci` and a draft change this
+//! narrower paths reach and the probes its diff adds or edits. A wide change adds a sample
+//! of images to the smoke job. A label `full-ci` and a draft change this
 //! (`--groups-full`, `--draft`). The merge queue, the merge batches and the release branches run
 //! every group (`--groups-full`, `--full`). The map from paths to groups is data (`GROUP_RULES`):
 //! the first rule whose prefix starts a changed path decides that path, and a path that no rule
@@ -62,6 +62,9 @@ const WIDE_BREAKS: &[&str] = &["xtask/", "tools/", ".github/"];
 
 /// The guest groups of the short tier's smoke job.
 const SMOKE: &str = "smoke";
+
+// The fixed smoke already runs posix-procs on RAM, net-try and data-posix.
+const SAMPLE: [&str; 2] = ["layer-names-probe", "ash-dialog"];
 
 /// The groups in the order the matrix starts them: the longest first (a group that starts last
 /// ends last). By the times of 21 December: net, the guest groups, budgets, then the short ones.
@@ -130,6 +133,8 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     // One service and its protocol, library and tests.
     ("services/netd/", NET),
     ("services/wgd/", NET),
+    ("lib/vpn-userdata/", NET),
+    ("lib/wg/", NET),
     ("proto/net/", NET),
     ("lib/virtio-net/", NET),
     ("tests/net-probe/", NET),
@@ -248,6 +253,10 @@ const BREAK_FAMILIES: &[Family] = &[
         name: "net",
         names: &[
             "net-otel-live",
+            "net-wgd",
+            "net-vpn-data a",
+            "net-vpn-data b",
+            "net-vpn-data break",
             "late-connect",
             "nginx-probe cache",
             "never-policy",
@@ -256,8 +265,10 @@ const BREAK_FAMILIES: &[Family] = &[
             "services/netd/",
             "services/traced/",
             "services/cwrelay/",
+            "services/wgd/",
             "proto/net/",
             "lib/virtio-net/",
+            "lib/wg/",
             "lib/otlp/",
             "lib/trace/",
             "tests/net-probe/",
@@ -794,15 +805,24 @@ pub fn plan(paths: &[String], mode: Mode, known: &[(String, String)], world: &Wo
     }
     let mut targets: Vec<&'static str> = Vec::new();
     let mut notes = Vec::new();
-    let mut all = false;
+    let mut sample = false;
     let mut docs_only = true;
     for path in paths {
         let reached = reach(path, world, known);
+        if mode == Mode::Short
+            && (reached.rule == "no rule"
+                || matches!(
+                    path.as_str(),
+                    ".github/workflows/ci.yml" | "xtask/src/ci_scope.rs"
+                ))
+        {
+            return everything("full", vec![format!("{path}: run every group")]);
+        }
         if !reached.is_docs() {
             docs_only = false;
         }
         if reached.is_all() {
-            all = true;
+            sample = true;
             notes.push(format!("{path}: reaches every group ({})", reached.rule));
         } else {
             for t in reached.targets {
@@ -812,9 +832,10 @@ pub fn plan(paths: &[String], mode: Mode, known: &[(String, String)], world: &Wo
             }
         }
     }
-    let wide = paths
-        .iter()
-        .any(|p| reach(p, world, known).is_all() || WIDE_BREAKS.iter().any(|w| p.starts_with(w)));
+    let wide = sample
+        || paths
+            .iter()
+            .any(|p| WIDE_BREAKS.iter().any(|w| p.starts_with(w)));
     let families: Option<Vec<&'static str>> = if wide {
         None
     } else if docs_only {
@@ -849,12 +870,6 @@ pub fn plan(paths: &[String], mode: Mode, known: &[(String, String)], world: &Wo
         };
     }
     // The short tier of a pull request.
-    if all {
-        return Scope {
-            families,
-            ..everything("short, every group (the change reaches all of them)", notes)
-        };
-    }
     let mut wanted: Vec<&'static str> = vec!["host"];
     if !docs_only {
         wanted.extend(["kernel", SMOKE]);
@@ -877,10 +892,24 @@ pub fn plan(paths: &[String], mode: Mode, known: &[(String, String)], world: &Wo
         .filter(|e| wanted.contains(e))
         .collect();
     let mut smoke_probes = Vec::new();
+    if sample {
+        for name in SAMPLE {
+            if !known
+                .iter()
+                .any(|(probe, group)| probe == name && groups.contains(group))
+            {
+                smoke_probes.push(name.to_owned());
+            }
+        }
+        notes.push(format!(
+            "sample: fixed smoke plus {}; the merge batch is the full gate",
+            SAMPLE.join(", ")
+        ));
+    }
     for (name, group) in probes_of(paths, known) {
         if groups.contains(&group) {
             notes.push(format!("probe {name}: its group {group} runs"));
-        } else {
+        } else if !smoke_probes.contains(&name) {
             notes.push(format!(
                 "probe {name}: added to the smoke job (the diff touches it)"
             ));
@@ -892,20 +921,16 @@ pub fn plan(paths: &[String], mode: Mode, known: &[(String, String)], world: &Wo
     }
     for group in all_groups() {
         if !groups.contains(&group) {
-            notes.push(format!(
-                "skipped {group}: the merge batch runs it, no changed path reaches it"
-            ));
+            notes.push(format!("skipped {group}: the merge batch runs it"));
         }
     }
     for extra in EXTRAS {
         if !extras.contains(&extra) {
-            notes.push(format!(
-                "skipped {extra}: the merge batch runs it, no changed path reaches it"
-            ));
+            notes.push(format!("skipped {extra}: the merge batch runs it"));
         }
     }
     Scope {
-        tier: "short",
+        tier: if sample { "short sample" } else { "short" },
         groups,
         extras,
         smoke_probes,
@@ -1114,7 +1139,7 @@ mod tests {
     }
 
     #[test]
-    fn the_kernel_the_abi_init_and_the_relibc_pin_reach_everything_once() {
+    fn wide_changes_sample_images_only_on_the_short_tier() {
         for path in [
             "kernel/src/main.rs",
             "kcore/src/lib.rs",
@@ -1123,10 +1148,34 @@ mod tests {
             "lib/rt/src/lib.rs",
             "tools/build-relibc.py",
             "rust-toolchain.toml",
-            ".github/workflows/ci.yml",
-            "something/new.txt",
+            "lib/levels/src/lib.rs",
+            "lib/posix-abi/src/lib.rs",
         ] {
             let s = short(&[path]);
+            assert_eq!(s.groups, ["kernel", "smoke", "host"], "{path}");
+            assert_eq!(s.smoke_probes, SAMPLE, "{path}");
+            assert!(s.extras.is_empty());
+            assert!(cost(&s) <= 5400 && longest_path(&s) <= 1500);
+            for mode in [Mode::GroupsFull, Mode::Everything] {
+                assert_eq!(
+                    plan(&paths(&[path]), mode, &known(), &world()).groups,
+                    all_groups()
+                );
+            }
+        }
+        for name in SAMPLE {
+            assert!(known().iter().any(|(probe, _)| probe == name));
+        }
+    }
+
+    #[test]
+    fn unknown_paths_and_gate_changes_keep_the_full_run() {
+        for path in [
+            ".github/workflows/ci.yml",
+            "xtask/src/ci_scope.rs",
+            "something/new.txt",
+        ] {
+            let s = short(&["kernel/src/main.rs", path]);
             assert_eq!(s.groups, all_groups(), "{path}");
             assert_eq!(s.extras, EXTRAS, "{path}");
         }
@@ -1179,12 +1228,14 @@ mod tests {
     }
 
     #[test]
-    fn the_union_of_the_paths_decides_and_one_wide_path_is_everything() {
+    fn the_sample_keeps_the_groups_of_narrower_paths() {
         let s = short(&["docs/x.md", "services/pkgd/src/lib.rs"]);
         assert_eq!(s.groups, ["net", "kernel", "smoke", "host"]);
         assert_eq!(s.extras, ["pkg"]);
         let s = short(&["docs/x.md", "services/pkgd/src/lib.rs", "kcore/src/x.rs"]);
-        assert_eq!(s.groups, all_groups());
+        assert_eq!(s.groups, ["net", "kernel", "smoke", "host"]);
+        assert_eq!(s.extras, ["pkg"]);
+        assert_eq!(s.smoke_probes, SAMPLE);
     }
 
     #[test]
@@ -1324,14 +1375,26 @@ mod tests {
                 .iter()
                 .map(String::as_str)
                 .chain(scope.extras.iter().copied())
-                .map(seconds)
+                .map(|job| priced(scope, job))
                 .max()
                 .unwrap_or(0)
     }
 
+    fn priced(scope: &Scope, job: &str) -> u32 {
+        let mut total = seconds(job);
+        if job == SMOKE {
+            for name in &scope.smoke_probes {
+                if !crate::ci::SMOKE.contains(&name.as_str()) {
+                    total += crate::ci::weight(name);
+                }
+            }
+        }
+        total
+    }
+
     fn cost(scope: &Scope) -> u32 {
         BUILD
-            + scope.groups.iter().map(|g| seconds(g)).sum::<u32>()
+            + scope.groups.iter().map(|g| priced(scope, g)).sum::<u32>()
             + scope.extras.iter().map(|e| seconds(e)).sum::<u32>()
     }
 
@@ -1395,10 +1458,53 @@ mod tests {
             f64::from(longest_short) / 60.0
         );
         assert!(tiers <= first && first < before);
-        assert_eq!(
-            everything, 13,
-            "the requests that run everything are init, the relibc pin, lib/posix-abi and the workflow"
-        );
+        assert!(everything < 13);
+    }
+
+    /// 22 December: git diff --name-only MERGE^1 MERGE for each numbered
+    /// merge into batches 66 through 74. Joint merges count as one diff.
+    #[test]
+    fn price_the_sample_on_both_days_of_merges() {
+        let known = known();
+        let world = world();
+        let full = cost(&plan(&[], Mode::Everything, &known, &world));
+        for (day, data) in [
+            (21, include_str!("../ci-scope-fixtures.txt")),
+            (22, include_str!("../ci-scope-22.txt")),
+        ] {
+            let mut merges = std::collections::BTreeMap::<_, Vec<String>>::new();
+            for line in data.lines() {
+                let (id, path) = line.split_once(' ').unwrap();
+                merges.entry(id).or_default().push(path.to_owned());
+            }
+            let (mut old, mut new) = (0, 0);
+            for (id, paths) in &merges {
+                let scope = plan(paths, Mode::Short, &known, &world);
+                let before = if paths.iter().any(|p| reach(p, &world, &known).is_all()) {
+                    full
+                } else if paths.iter().any(|p| p == "xtask/src/ci_scope.rs") {
+                    let mut previous = paths.clone();
+                    for p in &mut previous {
+                        if p == "xtask/src/ci_scope.rs" {
+                            *p = "xtask/src/tool.rs".to_owned();
+                        }
+                    }
+                    cost(&plan(&previous, Mode::Short, &known, &world))
+                } else {
+                    cost(&scope)
+                };
+                old += before;
+                new += cost(&scope);
+                println!(
+                    "price {day} {id} {before} {} {} {}",
+                    cost(&scope),
+                    longest_path(&scope),
+                    scope.tier
+                );
+            }
+            println!("day {day} {} {old} {new}", merges.len());
+            assert!(merges.len() >= 25 && new < old);
+        }
     }
 
     #[test]

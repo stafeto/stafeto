@@ -1152,6 +1152,28 @@ fn a_directory_holds_a_bounded_number_of_entries() {
 }
 
 #[test]
+fn rename_with_a_trailing_slash_requires_a_directory() {
+    let mut rig = Rig::new();
+    let fd = rig.open(ROOT, b"/b", p::WRITE | p::CREATE, 0o644).unwrap();
+    rig.close(ROOT, fd);
+    for (from, to) in [(b"/b/".as_slice(), b"/z".as_slice()), (b"/b", b"/z/")] {
+        assert_eq!(
+            rig.call(ROOT, |w| p::rename(from, to, w)).err(),
+            Some(p::code(p::NOT_DIRECTORY))
+        );
+        assert!(rig.stat(ROOT, b"/b").is_ok());
+        assert_eq!(rig.stat(ROOT, b"/z").err(), Some(p::code(p::NO_ENTRY)));
+    }
+    assert_eq!(
+        rig.call(ROOT, |w| p::path_call(p::Method::Unlink, b"/b/", w))
+            .err(),
+        Some(p::code(p::NOT_DIRECTORY))
+    );
+    rig.mkdir(ROOT, b"/dir", 0o755).unwrap();
+    rig.ok(ROOT, |w| p::rename(b"/dir/", b"/moved/", w));
+}
+
+#[test]
 fn a_directory_with_an_open_directory_description_below_it_is_busy_for_rename_and_rmdir() {
     let mut rig = Rig::new();
     rig.mkdir(ROOT, b"/a", 0o777).unwrap();

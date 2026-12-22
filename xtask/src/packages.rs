@@ -678,6 +678,8 @@ pub fn check() -> Result<(), String> {
         "boot-cwrelay-early.img",
         "boot-cwrelay-plain.img",
         "boot-cwrelay-traced.img",
+        "boot-cwrelay-ring.img",
+        "boot-cwrelay-poll.img",
         "boot-net-curl-steps.img",
         "boot-net-vz.img",
         "boot-net-vz2.img",
@@ -876,6 +878,8 @@ fn of_image_with_build_only(name: &str) -> Result<Vec<Package>, String> {
         | "boot-cwrelay-early.img"
         | "boot-cwrelay-plain.img"
         | "boot-cwrelay-traced.img"
+        | "boot-cwrelay-ring.img"
+        | "boot-cwrelay-poll.img"
         | "boot-net-its.img"
         | "boot-ssh-probe.img"
         | "boot-net-curl-steps.img"

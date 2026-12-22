@@ -130,7 +130,11 @@ def tcp_reply(segment):
 
 def probe():
     restart = sys.argv[1:2] == ["restart"]
-    image = subprocess.check_output(["docker", "build", "-q", "-"], input=(
+    # With WGD_PEER the peer is that user-space program (lib/wg's example `peer`), which needs
+    # neither Docker nor privilege. Without it the peer is a Linux interface in a container.
+    user = os.environ.get("WGD_PEER")
+    kind = "user-space peer" if user else "Linux"
+    image = None if user else subprocess.check_output(["docker", "build", "-q", "-"], input=(
         b"FROM alpine:3.22\nRUN apk add --no-cache wireguard-tools iproute2 python3\n"
     )).decode().strip()
     link = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -145,7 +149,7 @@ def probe():
     vm = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, bufsize=0)
     peer = None
     public = None if restart else "zo060cy2M+x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk="
-    retained = completed = announced = 0
+    retained = completed = announced = refused = closed = 0
     initiated = answered = 0
     killed = gateway = False
     pending = b""
@@ -155,10 +159,12 @@ def probe():
         while time.monotonic() < deadline and vm.poll() is None:
             # The Ethernet socket can become readable before the UART pipe.
             if gateway and public and not peer and (not restart or announced == completed + 1):
-                print(f"Linux: configuring peer for generation {completed + 1}", flush=True)
-                peer = subprocess.Popen(["docker", "run", "--rm", "-i", "--network", "none",
+                print(f"{kind}: configuring peer for generation {completed + 1}", flush=True)
+                command = [user, base64.b64decode(public).hex()] if user else [
+                    "docker", "run", "--rm", "-i", "--network", "none",
                     "--cap-add", "NET_ADMIN", "-v", f"{os.path.abspath(__file__)}:/probe.py:ro",
-                    image, "python3", "/probe.py", "peer", public], stdin=subprocess.PIPE,
+                    image, "python3", "/probe.py", "peer", public]
+                peer = subprocess.Popen(command, stdin=subprocess.PIPE,
                     stdout=subprocess.PIPE, bufsize=0)
             for fd in select.select([link, vm.stdout] + ([peer.stdout] if peer else []), [], [], 1)[0]:
                 if fd == vm.stdout:
@@ -170,9 +176,15 @@ def probe():
                         message, pending = pending.split(b"\n", 1)
                         retained += int(b"init: retained public VPN snapshot" in message)
                         killed |= b"init: wgd ended: killed" in message
+                        refused += int(b"wgd: snapshot write refused" in message)
+                        closed += int(b"wgd: session probe closed " in message)
+                        if b"wgd: session probe left open" in message:
+                            raise RuntimeError("the session of the tunnel service uses a method outside its list")
+                        if b"wgd: stopped at writable snapshot" in message:
+                            raise RuntimeError("the snapshot of the tunnel can be written")
                         if b"probe survived kill" in message or b"stopped at probe kill" in message:
                             raise RuntimeError("process kill failed")
-                        match = re.search(rb"wgd: generation (\d+) public key ([A-Za-z0-9+/]{43}=)", message)
+                        match = re.search(rb"wgd: g([1-9][0-9]{0,9}) ([A-Za-z0-9+/]{43}=)\r?$", message)
                         if match and restart:
                             new = match[2].decode()
                             announced = int(match[1])
@@ -183,13 +195,18 @@ def probe():
                 if fd != link:
                     line = fd.readline().strip()
                     if line == b"ok" and echoed:
-                        print("wgd: Linux received translated UDP, TCP and ICMP echo replies", flush=True)
+                        print(f"wgd: {kind} received translated {'UDP and ICMP echo' if user else 'UDP, TCP and ICMP echo'} replies", flush=True)
                         completed += 1
                         if not restart or completed == 2:
-                            if restart and (not killed or retained != 1):
-                                raise RuntimeError("missing kill or retained snapshot")
+                            if restart and (not killed or retained != 1 or refused != 2 or closed != 2):
+                                raise RuntimeError(f"missing kill, retained snapshot, refused write or closed session: {killed=} {retained=} {refused=} {closed=}")
+                            if restart:
+                                print("wgd: two generations, two keys, one snapshot, write refused twice", flush=True)
                             return
-                        peer.stdin.close()
+                        try:
+                            peer.stdin.close()
+                        except BrokenPipeError:
+                            pass
                         peer.wait(timeout=10)
                         peer = None
                         echoed = gateway = False
@@ -229,8 +246,11 @@ def probe():
                     if segment[8] not in (2, 3, 4):
                         raise RuntimeError("unexpected responder output")
                     if peer:
-                        peer.stdin.write(segment[8:].hex().encode()+b"\n")
-                        peer.stdin.flush()
+                        try:
+                            peer.stdin.write(segment[8:].hex().encode()+b"\n")
+                            peer.stdin.flush()
+                        except BrokenPipeError:
+                            pass  # the user-space peer ends once it has its replies
                 elif ip[16:20] == REMOTE and dport == 9000 and sport >= 49152:
                     link.send(udp(REMOTE, 9000, sport, segment[8:][::-1]))
                     echoed = True
@@ -241,7 +261,10 @@ def probe():
         vm.terminate()
         vm.wait(timeout=10)
         if peer:
-            peer.stdin.close()
+            try:
+                peer.stdin.close()
+            except BrokenPipeError:
+                pass
             peer.wait(timeout=10)
         link.close()
 

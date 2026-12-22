@@ -15,6 +15,9 @@ bench = false
 [features]
 on = []
 break-live-torn = []
+# The mirror of the console has 64 records, as it had before the boot lines were kept (a deliberate
+# break of `net-cwrelay`).
+break-small-ring = []
 # `bss`: the ring is in `.bss` (the network service); without it a process gives the ring its
 # memory with `install`.
 bss = ["on"]

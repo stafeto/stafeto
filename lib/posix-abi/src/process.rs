@@ -778,22 +778,31 @@ fn hold_descriptor(
 }
 
 impl Shadow {
+    /// A shadow with no descriptor, for `take` to fill where it lies: the table is about 9 KiB, and
+    /// a second copy of it does not fit beside a signal on the main stack of a program (64 KiB).
+    const EMPTY: Shadow = Shadow {
+        slots: [None; SHADOW_MAX],
+        opened: [None; SHADOW_MAX],
+        cwd: [0; proto_loader::PATH_MAX],
+        cwd_len: 0,
+        umask: 0,
+        terminal_opens: [proto_loader::TerminalAction {
+            token: 0,
+            kind: 0,
+            number: 0,
+            flags: 0,
+        }; proto_loader::TERMINAL_ACTIONS],
+        terminal_count: 0,
+        terminal_open_count: 0,
+        real_ids: false,
+    };
+
     /// The caller's descriptors without FD_CLOEXEC and its current
     /// directory, the files held. ENOMEM when more than the places there are
     /// stay open across the exec or spawn.
-    fn take() -> Result<Shadow, i32> {
-        let mut shadow = Shadow {
-            slots: [None; SHADOW_MAX],
-            opened: [None; SHADOW_MAX],
-            cwd: [0; proto_loader::PATH_MAX],
-            cwd_len: 0,
-            umask: 0,
-            terminal_opens: [proto_loader::TerminalAction::default();
-                proto_loader::TERMINAL_ACTIONS],
-            terminal_count: 0,
-            terminal_open_count: 0,
-            real_ids: false,
-        };
+    #[inline(never)]
+    fn take(&mut self) -> Result<(), i32> {
+        let shadow = self;
         let owner = crate::relibc::open_owner()
             .ok()
             .and_then(|owner| posix_fd::OwnerToken::new(owner).ok());
@@ -834,7 +843,7 @@ impl Shadow {
             shadow.finish();
             return Err(error);
         }
-        Ok(shadow)
+        Ok(())
     }
 
     fn find(&self, fd: u32) -> Option<usize> {
@@ -936,9 +945,12 @@ impl Shadow {
         path: &[u8],
         out: &'o mut [u8; proto_loader::PATH_MAX],
     ) -> Result<&'o [u8], i32> {
-        use crate::constants::{ENAMETOOLONG, ENOENT};
+        use crate::constants::ENOENT;
         if path.is_empty() {
             return Err(ENOENT);
+        }
+        if path.len() > out.len() {
+            return self.absolute_long(path, out);
         }
         let parts: [&[u8]; 3] = if path[0] == b'/' {
             [path, b"", b""]
@@ -949,7 +961,7 @@ impl Shadow {
         };
         let len: usize = parts.iter().map(|p| p.len()).sum();
         if len > out.len() {
-            return Err(ENAMETOOLONG);
+            return self.absolute_long(path, out);
         }
         let mut at = 0;
         for p in parts {
@@ -957,6 +969,21 @@ impl Shadow {
             at += p.len();
         }
         Ok(&out[..len])
+    }
+
+    /// `absolute` of a path that does not fit with the current directory: the directory part is
+    /// resolved piece by piece (`names::shorten_from`) and the path that comes out fits.
+    #[cold]
+    #[inline(never)]
+    fn absolute_long<'o>(
+        &self,
+        path: &[u8],
+        out: &'o mut [u8; proto_loader::PATH_MAX],
+    ) -> Result<&'o [u8], i32> {
+        let mut short = [0; crate::names::MAX_PATH + 1];
+        let length = crate::names::shorten_from(self.cwd(), path, &mut short)?;
+        out[..length].copy_from_slice(&short[..length]);
+        Ok(&out[..length])
     }
 
     /// The final alias of a temporary open closes at this point in the
@@ -1525,6 +1552,11 @@ fn block<'s>(
     let cwd = shadow.cwd();
     let (descriptors, count) = shadow.descriptors()?;
     let strings: usize = argv.clone().chain(envp.clone()).map(|s| s.len() + 1).sum();
+    if cfg!(feature = "break-arg-max-64k")
+        && proto_loader::arg_size(argv.clone().count(), envp.clone().count(), strings) > 64 * 1024
+    {
+        return Err(E2BIG);
+    }
     let len = Block::len(path.len(), cwd.len(), strings) + proto_loader::DESCRIPTOR * count;
     let pages = (len.min(proto_loader::BLOCK_MAX) as u64).next_multiple_of(4096);
     let object = rt::sys::mem_create(pages).map_err(|_| ENOMEM)?;
@@ -1594,9 +1626,23 @@ pub fn spawn_search<'s, 'a>(
     if file.is_empty() {
         return Err(ENOENT);
     }
-    // A program is never run from the data volume: EACCES before any request to the loader.
-    if search.is_none() && crate::data::route(crate::names::AT_FDCWD, file)?.is_some() {
-        return Err(crate::constants::EACCES);
+    // A pathname of more than 511 bytes: its directory part is resolved piece by piece and the
+    // checks that follow are made on the short path.
+    if search.is_none() && file.len() > proto_loader::PATH_MAX {
+        return spawn_long(file, argv, envp, attributes, actions);
+    }
+    // A program is never run from the data volume: EACCES before any request to the loader. A
+    // relative path that passes 511 bytes with the current directory is ENAMETOOLONG of the route:
+    // it is brought down like a long pathname.
+    if search.is_none() {
+        match crate::data::route(crate::names::AT_FDCWD, file) {
+            Err(crate::constants::ENAMETOOLONG) => {
+                return spawn_long(file, argv, envp, attributes, actions);
+            }
+            Err(error) => return Err(error),
+            Ok(Some(_)) => return Err(crate::constants::EACCES),
+            Ok(None) => {}
+        }
     }
     // A path of the layered root goes through the layer service first: the layers that delete the
     // name make it ENOENT, and a name of a layer of the user is never run.
@@ -1604,7 +1650,15 @@ pub fn spawn_search<'s, 'a>(
     // takes lower programs alone. `execvp` of the C library searches by `execve`, which runs them.
     // The loader gets the path the service approved. A name of a layer of the user that is a script
     // runs through its interpreter, as for `exec`.
-    let checked = match crate::layer::route(crate::names::AT_FDCWD, file)? {
+    let routed = match crate::layer::route(crate::names::AT_FDCWD, file) {
+        Err(crate::constants::ENAMETOOLONG) if search.is_none() => {
+            return spawn_long(file, argv, envp, attributes, actions);
+        }
+        // A name of the search is looked for in the directories of PATH: the route is no part of it.
+        Err(crate::constants::ENAMETOOLONG) => None,
+        other => other?,
+    };
+    let checked = match routed {
         Some(abs) if search.is_none() => match crate::layer::check_exec(&abs) {
             Err(crate::constants::EACCES) => {
                 return spawn_refused(file, argv, envp, attributes, actions);
@@ -1615,6 +1669,22 @@ pub fn spawn_search<'s, 'a>(
     };
     let file = checked.as_ref().map_or(file, |abs| abs.bytes());
     spawn_approved(file, search, argv, envp, attributes, actions)
+}
+
+/// `spawn_search` of a pathname over 511 bytes, brought down against the current directory of the
+/// caller (`names::shorten_path`).
+#[cold]
+#[inline(never)]
+fn spawn_long<'s, 'a>(
+    file: &[u8],
+    argv: impl Iterator<Item = &'s [u8]> + Clone,
+    envp: impl Iterator<Item = &'s [u8]> + Clone,
+    attributes: SpawnAttributes,
+    actions: impl Iterator<Item = FileAction<'a>>,
+) -> Result<i32, i32> {
+    let mut short = [0; crate::names::MAX_PATH + 1];
+    let length = crate::names::shorten_path(crate::names::AT_FDCWD, file, &mut short)?;
+    spawn_search(&short[..length], None, argv, envp, attributes, actions)
 }
 
 /// `spawn_search` of a path that was refused with EACCES: a script of a layer of the user is
@@ -1653,7 +1723,8 @@ fn spawn_approved<'s, 'a>(
     // made: EINVAL for a policy or priority out of range, EPERM for a
     // rise the caller may not make.
     let sched = crate::sched::for_child(attributes.sched)?;
-    let mut shadow = Shadow::take()?;
+    let mut shadow = Shadow::EMPTY;
+    shadow.take()?;
     shadow.umask = attributes.umask;
     shadow.real_ids = attributes.flags & proto_process::SPAWN_RESETIDS != 0
         && (geteuid() != getuid() || getegid() != getgid());
@@ -1661,15 +1732,46 @@ fn spawn_approved<'s, 'a>(
         .into_iter()
         .try_for_each(|action| shadow.apply(action))
         .and_then(|()| match search {
-            None => spawn_shadowed(file, argv, envp, attributes, sched, &shadow),
+            None => {
+                match spawn_shadowed(file, argv.clone(), envp.clone(), attributes, sched, &shadow) {
+                    // The path and the current directory of the child pass 511 bytes together: the
+                    // path against that directory, shortened.
+                    Err(crate::constants::ENAMETOOLONG) if file.first() != Some(&b'/') => {
+                        let mut full = [0; proto_loader::PATH_MAX];
+                        let full = shadow.absolute(file, &mut full)?;
+                        spawn_shadowed(full, argv, envp, attributes, sched, &shadow)
+                    }
+                    other => other,
+                }
+            }
             Some(search) => {
                 let mut program = [0; proto_loader::PATH_MAX];
-                let program = shadow.find_program(file, search, &mut program)?;
+                let length = shadow.find_program(file, search, &mut program)?.len();
+                let length = lower_name(&mut program, length)?;
+                let program = &program[..length];
                 spawn_shadowed(program, argv, envp, attributes, sched, &shadow)
             }
         });
     shadow.finish();
     spawned
+}
+
+/// The loader opens a lower name: the program that PATH found (the first `length` bytes of
+/// `program`) goes through the same view as a direct spawn, which resolves aliases such as
+/// /bin/echo. Gives the length of the name now in `program`. Apart from `spawn_approved`, so that
+/// the two paths of the walk are gone from the stack before the child is made.
+#[inline(never)]
+fn lower_name(program: &mut [u8; proto_loader::PATH_MAX], length: usize) -> Result<usize, i32> {
+    let Some(abs) = crate::layer::route(crate::names::AT_FDCWD, &program[..length])? else {
+        return Ok(length);
+    };
+    let lower = crate::layer::check_exec(&abs)?;
+    let bytes = lower.bytes();
+    program
+        .get_mut(..bytes.len())
+        .ok_or(crate::constants::ENAMETOOLONG)?
+        .copy_from_slice(bytes);
+    Ok(bytes.len())
 }
 
 /// `spawn_file` of the interpreter of `script`, the path of the script and the caller's own
@@ -1743,6 +1845,29 @@ impl Shadow {
         }
     }
 
+    /// The path of `directory/file` of a candidate of the search of PATH that passes 511 bytes: the
+    /// directory is resolved (`names::shorten_from` of the directory and a last `.`) and the name
+    /// is added to its canonical path, so that a long directory takes the room of the name too.
+    #[cold]
+    #[inline(never)]
+    fn long_candidate<'o>(
+        &self,
+        directory: &[u8],
+        file: &[u8],
+        out: &'o mut [u8; proto_loader::PATH_MAX],
+    ) -> Result<&'o [u8], i32> {
+        use crate::constants::ENAMETOOLONG;
+        let mut joined = [0u8; posix_path::PATHNAME_MAX + 1];
+        let length = directory.len() + 1 + file.len();
+        if length > posix_path::PATHNAME_MAX {
+            return Err(ENAMETOOLONG);
+        }
+        joined[..directory.len()].copy_from_slice(directory);
+        joined[directory.len()] = b'/';
+        joined[directory.len() + 1..length].copy_from_slice(file);
+        self.absolute(&joined[..length], out)
+    }
+
     /// The first directory of `search` with a file `file` the caller may
     /// execute, as an absolute path against the shadow's current directory.
     fn find_program<'o>(
@@ -1761,15 +1886,21 @@ impl Shadow {
             };
             let mut candidate = [0; proto_loader::PATH_MAX];
             let length = directory.len() + 1 + file.len();
-            if length > candidate.len() {
-                continue;
-            }
-            candidate[..directory.len()].copy_from_slice(directory);
-            candidate[directory.len()] = b'/';
-            candidate[directory.len() + 1..length].copy_from_slice(file);
             let mut full = [0; proto_loader::PATH_MAX];
-            let Ok(full) = self.absolute(&candidate[..length], &mut full) else {
-                continue;
+            let full = if length > candidate.len() {
+                // A directory of PATH that is long: its canonical path first, the name after it.
+                let Ok(full) = self.long_candidate(directory, file, &mut full) else {
+                    continue;
+                };
+                full
+            } else {
+                candidate[..directory.len()].copy_from_slice(directory);
+                candidate[directory.len()] = b'/';
+                candidate[directory.len() + 1..length].copy_from_slice(file);
+                let Ok(full) = self.absolute(&candidate[..length], &mut full) else {
+                    continue;
+                };
+                full
             };
             // A candidate that execve would refuse is passed over, as execvp
             // passes it: a directory has the search permission for X_OK and
@@ -1891,24 +2022,55 @@ pub fn exec<'s>(
     // a program costs no more than before and the frame of `exec_selected` is as it was (the main
     // stack of a program is 64 KiB).
     match refused {
-        Err(crate::constants::EACCES) => exec_refused(path, argv, envp, umask),
+        Err(crate::constants::ENOEXEC) if !cfg!(feature = "break-ram-script") => {
+            exec_refused(path, argv, envp, umask, true)
+        }
+        Err(crate::constants::EACCES) => exec_refused(path, argv, envp, umask, false),
+        Err(crate::constants::ENAMETOOLONG) => exec_long(path, argv, envp, umask),
         other => other,
     }
 }
 
-/// `exec` of a path that was refused with EACCES: a script of a layer of the user runs, anything
-/// else stays refused. Apart from `exec` so that its frame (the script) is not in `exec`'s.
+/// `exec` of a pathname that the loader's block does not take (over 511 bytes with the current
+/// directory): the directory part is resolved piece by piece (`names::shorten_path`) and the
+/// program runs again by the short path. The error comes before any thread, descriptor or session
+/// is changed, so the second attempt starts from the same state. A script run this way sees the
+/// short path as its name.
+#[cold]
+#[inline(never)]
+fn exec_long<'s>(
+    path: &[u8],
+    argv: impl Iterator<Item = &'s [u8]> + Clone,
+    envp: impl Iterator<Item = &'s [u8]> + Clone,
+    umask: u32,
+) -> Result<core::convert::Infallible, i32> {
+    let mut short = [0; crate::names::MAX_PATH + 1];
+    let length = crate::names::shorten_path(crate::names::AT_FDCWD, path, &mut short)?;
+    let short = &short[..length];
+    match exec_selected(ExecSource::Path(short), argv.clone(), envp.clone(), umask) {
+        Err(crate::constants::ENOEXEC) if !cfg!(feature = "break-ram-script") => {
+            exec_refused(short, argv, envp, umask, true)
+        }
+        Err(crate::constants::EACCES) => exec_refused(short, argv, envp, umask, false),
+        other => other,
+    }
+}
+
+/// Keep the script head off the ordinary ELF start's stack.
 #[inline(never)]
 fn exec_refused<'s>(
     path: &[u8],
     argv: impl Iterator<Item = &'s [u8]> + Clone,
     envp: impl Iterator<Item = &'s [u8]> + Clone,
     umask: u32,
+    lower: bool,
 ) -> Result<core::convert::Infallible, i32> {
-    match script_of(path)? {
-        Some(script) => exec_script(path, &script, argv, envp, umask),
-        None => Err(crate::constants::EACCES),
-    }
+    let script = if lower {
+        crate::script::read_lower(path)?
+    } else {
+        script_of(path)?.ok_or(crate::constants::EACCES)?
+    };
+    exec_script(path, &script, argv, envp, umask)
 }
 
 /// The script a refused `exec` of `path` is, when the path is a name of a layer of the user that
@@ -2063,7 +2225,8 @@ fn exec_stopped<'s>(
     if staying > proto_loader::DESCRIPTORS {
         return Err(crate::constants::ENOMEM);
     }
-    let mut shadow = Shadow::take()?;
+    let mut shadow = Shadow::EMPTY;
+    shadow.take()?;
     let carried = proto_loader::Carried {
         pending,
         timers: 0,
@@ -2745,9 +2908,10 @@ fn pool_reply() -> Option<(u64, [u64; proto_process::REFUSALS])> {
 /// whatever the action's flags say. 1 when it does, 0 when it does not, the negated
 /// errno of a failure.
 pub fn probe_addopen_cloexec(path: &[u8]) -> i32 {
-    let Ok(mut shadow) = Shadow::take() else {
+    let mut shadow = Shadow::EMPTY;
+    if shadow.take().is_err() {
         return -crate::constants::EIO;
-    };
+    }
     let result = match shadow.apply(FileAction::Open {
         fd: 20,
         path,

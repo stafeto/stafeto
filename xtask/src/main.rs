@@ -58,6 +58,7 @@ mod budget_hog;
 mod budget_journal;
 mod busybox_tests;
 mod carry;
+mod checked_lld;
 mod ci;
 mod ci_scope;
 mod clock_probe;
@@ -79,6 +80,7 @@ mod display_probe;
 mod doom;
 mod efi;
 mod efi_disk;
+mod efi_tpm;
 mod entropy;
 mod fast_layer;
 mod fast_nginx;
@@ -201,6 +203,7 @@ mod symbolize;
 mod untag;
 mod users;
 mod vi_dialog;
+mod vpn_boot_data;
 mod vz;
 mod wake_latency;
 mod wcet;
@@ -1740,7 +1743,7 @@ const ICOUNT_TESTS: [&str; 21] = [
 const ROUND_TRIP_ROWS: [&str; 6] = ["null", "switch", "fast", "slow", "buffer", "handles"];
 /// The rows of the line of `memory_portions_are_measured`, in its order
 /// (spec 15.3).
-const MEMORY_PORTION_ROWS: [&str; 15] = [
+const MEMORY_PORTION_ROWS: [&str; 18] = [
     "create",
     "create_high",
     "map",
@@ -1756,6 +1759,9 @@ const MEMORY_PORTION_ROWS: [&str; 15] = [
     "lazy_commit",
     "lazy_present",
     "lazy_release",
+    "lazy_touch_full",
+    "lazy_touch_worst",
+    "lazy_commit_worst",
 ];
 /// The rows of the line of `timer_firing_is_measured`, in its order (spec
 /// 15.3).
@@ -1947,7 +1953,7 @@ const _: () = assert!(
 );
 /// Tests the test init has (tests/init): its own count in `TESTS DONE`
 /// could drop a test with the line.
-const INIT_TESTS: u32 = 278;
+const INIT_TESTS: u32 = 279;
 /// The lines of the test init's
 /// `window_over_the_console_sends_debug_write_to_the_log` (spec 3.2): the
 /// first, written behind a window over the console's page, goes into the
@@ -2173,6 +2179,18 @@ enum Variant {
     TestLazyRights,
     TestLazyForeignMap,
     TestLazyNoAccess,
+    /// The EL0 half of the kernel tests with the breaks of the two-CPU tests of lazy touches
+    /// (`break-lazy-no-zero`, `break-lazy-charge-twice`, `break-lazy-offset`,
+    /// `break-lazy-stale-access`); each fails its own test on two CPUs (`cargo xtask
+    /// lazy-kernel`).
+    TestLazyNoZero,
+    TestLazyChargeTwice,
+    TestLazyOffset,
+    TestLazyStaleAccess,
+    /// As above, for the breaks of the refusals of a touch (`break-lazy-no-busy`,
+    /// `break-lazy-no-alive`).
+    TestLazyNoBusy,
+    TestLazyNoAlive,
     /// The normal kernel with the check of the mapping that reads GITS_CREADR on every call
     /// (`break-its-mapped-reads`): the image `aws image --ack-reads` is the A side of the A/B
     /// of kernel decision irq-ack, 2026-12-18.
@@ -2201,6 +2219,9 @@ enum Variant {
     /// device tree (kernel feature `break-seed-wipe`, `cargo xtask
     /// seed-breaks`): the test of the wipe must fail, and only it.
     SeedNoWipe,
+    /// The same with the identity seed left in the device tree (kernel feature
+    /// `break-identity-wipe`): the test `identity_seed_is_taken_and_cleared_in_the_tree` fails.
+    IdentityNoWipe,
     /// The normal kernel whose port shows the headers of the pieces of long
     /// lines (kernel feature `keep-pieces`). The probe images that have no
     /// console service run on it, so that `Untag` assembles the lines whole
@@ -2311,7 +2332,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 111] = [
+    const ALL: [Variant; 118] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2378,6 +2399,12 @@ impl Variant {
         Variant::TestLazyRights,
         Variant::TestLazyForeignMap,
         Variant::TestLazyNoAccess,
+        Variant::TestLazyNoZero,
+        Variant::TestLazyChargeTwice,
+        Variant::TestLazyOffset,
+        Variant::TestLazyStaleAccess,
+        Variant::TestLazyNoBusy,
+        Variant::TestLazyNoAlive,
         Variant::AckReads,
         Variant::TestIcountItsSlowEl0,
         Variant::TestIcountItsLoopEl0,
@@ -2389,6 +2416,7 @@ impl Variant {
         Variant::ItsPresetBreak,
         Variant::ItsIntAlign4k,
         Variant::SeedNoWipe,
+        Variant::IdentityNoWipe,
         Variant::KeepPieces,
         Variant::BudgetOff,
         Variant::BudgetSlotKeeps,
@@ -2497,6 +2525,12 @@ impl Variant {
             Variant::TestLazyRights => Some("ktest,break-lazy-rights"),
             Variant::TestLazyForeignMap => Some("ktest,break-lazy-foreign-map"),
             Variant::TestLazyNoAccess => Some("ktest,break-lazy-no-access"),
+            Variant::TestLazyNoZero => Some("ktest,el0-half,break-lazy-no-zero"),
+            Variant::TestLazyChargeTwice => Some("ktest,el0-half,break-lazy-charge-twice"),
+            Variant::TestLazyOffset => Some("ktest,el0-half,break-lazy-offset"),
+            Variant::TestLazyStaleAccess => Some("ktest,el0-half,break-lazy-stale-access"),
+            Variant::TestLazyNoBusy => Some("ktest,el0-half,break-lazy-no-busy"),
+            Variant::TestLazyNoAlive => Some("ktest,el0-half,break-lazy-no-alive"),
             Variant::AckReads => Some("break-its-mapped-reads"),
             Variant::TestIcountItsSlowEl0 => Some("icount,its-slow,el0-half"),
             Variant::TestIcountItsLoopEl0 => Some("icount,its-slow,break-its-loop,el0-half"),
@@ -2508,6 +2542,7 @@ impl Variant {
             Variant::ItsPresetBreak => Some("break-its-keep-firmware-lpis"),
             Variant::ItsIntAlign4k => Some("its-int,break-its-align-4k"),
             Variant::SeedNoWipe => Some("ktest,break-seed-wipe"),
+            Variant::IdentityNoWipe => Some("ktest,break-identity-wipe"),
             Variant::KeepPieces => Some("keep-pieces"),
             Variant::BudgetOff => Some("break-budget-off"),
             Variant::BudgetSlotKeeps => Some("break-budget-slot-keeps"),
@@ -2637,6 +2672,12 @@ impl Variant {
             Variant::TestLazyRights => "stafeto-ktest-lazy-rights",
             Variant::TestLazyForeignMap => "stafeto-ktest-lazy-foreign-map",
             Variant::TestLazyNoAccess => "stafeto-ktest-lazy-no-access",
+            Variant::TestLazyNoZero => "stafeto-ktest-lazy-no-zero",
+            Variant::TestLazyChargeTwice => "stafeto-ktest-lazy-charge-twice",
+            Variant::TestLazyOffset => "stafeto-ktest-lazy-offset",
+            Variant::TestLazyStaleAccess => "stafeto-ktest-lazy-stale-access",
+            Variant::TestLazyNoBusy => "stafeto-ktest-lazy-no-busy",
+            Variant::TestLazyNoAlive => "stafeto-ktest-lazy-no-alive",
             Variant::AckReads => "stafeto-ack-reads",
             Variant::TestIcountItsSlowEl0 => "stafeto-ktest-icount-its-slow-el0",
             Variant::TestIcountItsLoopEl0 => "stafeto-ktest-icount-its-loop-el0",
@@ -2648,6 +2689,7 @@ impl Variant {
             Variant::ItsPresetBreak => "stafeto-its-preset-break",
             Variant::ItsIntAlign4k => "stafeto-its-int-align4k",
             Variant::SeedNoWipe => "stafeto-ktest-seed-no-wipe",
+            Variant::IdentityNoWipe => "stafeto-ktest-identity-no-wipe",
             Variant::KeepPieces => "stafeto-keep-pieces",
             Variant::BudgetOff => "stafeto-budget-off",
             Variant::BudgetSlotKeeps => "stafeto-budget-slot-keeps",
@@ -2898,7 +2940,7 @@ commands:
   htop-dialog  check htop in an ash dialog in QEMU: processes, CPU and memory meters, quit
   cpus-dialog [N]  check the CPUs in an ash dialog on N CPUs (4 by default): nproc, /proc/stat,
             the spread of loops over the CPUs, taskset, htop
-  script-exec [breaks]  start text files with the execute bit (with `#!`, without, nested, by a PATH name) from ash and `sh -c` and from bash in the shell image (#1131); with breaks: BusyBox moved away, which the cases must notice
+  script-exec [breaks]  start scripts on RAM and layered roots from ash and bash (#1131, #1147); with breaks: ignore the RAM interpreter line and check a script that faults
   ncdu-dialog  check ncdu in an ash dialog in QEMU: directory sizes, hard links counted once, quit
   nano-dialog  check GNU nano in an ash dialog in QEMU: typing, arrow keys, save, exit
   vi-dialog  check BusyBox vi on the data volume in an ash dialog in QEMU: type, :wq, cat, reboot of the same disk, cat
@@ -3051,6 +3093,12 @@ commands:
   input-probe [--hvf] run the probe of the input service in QEMU: keys sent
             by the monitor reach the focus, the owner of the screen has it,
             and the service's steps under -icount; with --hvf under HVF
+  vpn-boot-data [break|CASE]  the boot data of the VPN image from a fake metadata service (QEMU user network)
+  net-wgd [break]     the VPN service with a user-space peer: handshake, UDP and ICMP exchange, kill,
+                      generation 2 with a new key, the snapshot refuses writes (no root, no Docker)
+  wgd-flood --phases g:u:r:ms,... [--echo N] [--sources N] [--shift S]
+                      a flood of handshake initiations on wgd under -icount on one CPU, with an
+                      honest peer beside it (rates per second of guest time)
   wgd-probe [restart] Linux WireGuard peer and a QEMU VPN guest on an isolated link
   net-probe zc-pad   delayed completions at TX wrap on one CPU
   net-probe [steps] [MACHINE] run the probe of the network service in QEMU on
@@ -3196,6 +3244,8 @@ commands:
   layer-time [loops N] build the image of the try-out with the layered root and the measurement (the program layer-time), boot it on QEMU's EFI machine with the volume of the steps probe (8,192 names) and print the measurement: the build of the index, the first path of a fresh process, the copy up of lower files of 1 KiB, 1 MiB and 16 MiB and of an open that truncates, then the steps of C5 (freezes with and without load, a rollback, a check of all layers, a restart of the layer service); the local twin of `aws image --layered` and `aws boot --end layer-time: c5 done`
   efi-time  boot an image with the clock service through the loader under edk2 and check that the loader writes the
             firmware's time into boot-time and the clock service starts there (within 120 s of the host)
+  efi-tpm   the probe build of the EFI loader (tpm-probe) under edk2 with swtpm on QEMU: the same fingerprint over two boots of one TPM state, another with a fresh state, no TPM, a TPM without a command, a TPM that answers with errors; every boot reaches the shell
+  efi-identity the loader of the VPN image (vpn-identity) under edk2 with swtpm: the same public key over two boots of one TPM state, another with a fresh state, the TPM's random bytes in the boot seed, no TPM, a TPM without HMAC, no RNG and a TPM without GetRandom (no identity); the kernel hands the seed to init's page and clears the tree
   efi-vz    boot the disk of the EFI loader on Apple VZ (VZEFIBootLoader) to the shell
   efi-fixtures take the firmware's tables and memory map and QEMU's own tree as the samples of the host test of firmware-tree
   efi-breaks the deliberate breaks of the loader: each fails its host test and, where it can, its run under edk2
@@ -3250,7 +3300,7 @@ commands:
   its-int   boot the self-test of the ITS in QEMU on four CPUs: an event mapped to each CPU's collection, raised by INT, received there; with the break (every event on CPU 0) the run must report the failure
   its-mapped  the kernel tests with a check of the mapping that reads GITS_CREADR on every call, and with one that takes the commands sent for commands run: each fails its own test
   llq-kernel  the kernel tests with the breaks of the write-combined device window and of the pin of memory to a device: each fails its own test
-  lazy-kernel  the kernel tests with the breaks of the lazy memory object (rights, a mapping into another process, a touch with no access): each fails its own test
+  lazy-kernel  the kernel tests with the breaks of the lazy memory object (rights, a mapping into another process, a touch with no access, and on two CPUs a page that keeps the bytes of its frame, a second charge for a page, a wrong page after a cut, a writable page in a protected range): each fails its own test
   its-slow  the kernel tests under -icount with an ITS that seems slow: every bound holds (B_4 under 32 000), and with the teardown that waits in one portion or a wait that ignores a pending interrupt a test fails
   budget-hog [--cpus N] the probe of the time budgets under -icount on one CPU and on four (a hog at a high
             level with a budget leaves a lower level its share; the boost of a request stays and a
@@ -3352,6 +3402,7 @@ fn main() {
         std::process::exit(1);
     }
     let result = match args.first().map(String::as_str) {
+        Some("checked-lld") => checked_lld::run(&args[1..]),
         Some("build") => build(Variant::Normal).map(|_| ()),
         Some("aws") => aws::run(&args[1..]),
         Some("pi5") => pi5::run(&args[1..]),
@@ -3381,6 +3432,8 @@ fn main() {
         Some("llq-kernel") => llq_kernel(),
         Some("lazy-kernel") => lazy_kernel(),
         Some("efi-time") => efi::time(),
+        Some("efi-tpm") => efi_tpm::run(),
+        Some("efi-identity") => efi_tpm::identity(),
         Some("efi-vz") => efi::vz(),
         Some("efi-fixtures") => efi::fixtures(&args[1..]),
         Some("run") => run(&args[1..]),
@@ -3567,6 +3620,9 @@ fn main() {
             Some(other) => Err(format!("posix-so [icount], not {other}")),
         },
         Some("posix-el2") => posix_el2_probes(),
+        Some("posix-resources") if args.get(1).map(String::as_str) == Some("breaks") => {
+            posix_resources_breaks()
+        }
         Some("posix-resources") => posix_resources_probe(),
         Some("posix-sync") => posix_sync_probe(),
         Some("layer-names") => layer_c_names(),
@@ -3800,6 +3856,8 @@ fn main() {
         },
         Some("net") => net::run(&args[1..]),
         Some("wgd-probe") => net_probe::wgd(&args[1..]),
+        Some("net-wgd") => net_probe::net_wgd(&args[1..]),
+        Some("wgd-flood") => net_probe::wgd_flood(&args[1..]),
         Some("net-probe") => net_probe::command(&args[1..]),
         Some("net-curl") => net_curl::command(&args[1..]),
         Some("otel-live") => otel_live::command(&args[1..]),
@@ -3826,6 +3884,8 @@ fn main() {
         Some("layer-cli") => layer_cli::command(&args[1..]),
         Some("switch-response") => switch_response::command(&args[1..]),
         Some("net-ec2-key-imds") => net_ec2_key::imds_command(&args[1..]),
+        Some("vpn-boot-data-imds") => vpn_boot_data::imds_command(&args[1..]),
+        Some("vpn-boot-data") => vpn_boot_data::command(&args[1..]),
         Some("net-tls") => net_tls::command(&args[1..]),
         Some("probe-ca") => probe_ca::command(&args[1..]),
         Some("event-suites") => posix_net::event_suites(),
@@ -3926,8 +3986,6 @@ fn root() -> PathBuf {
     workspace_root().expect("xtask requires a current stafeto source workspace")
 }
 
-/// Where cargo writes its builds: CARGO_TARGET_DIR when it is set, else
-/// target/ of the workspace.
 /// A name that no other job of this run takes: the process and a count. Two jobs of one run that
 /// name their scratch disk by the process alone would write the same file when they run together.
 fn unique_id() -> String {
@@ -3939,6 +3997,29 @@ fn unique_id() -> String {
     )
 }
 
+/// Keep the writer's file beside the destination so the final rename is atomic.
+/// Each thread needs its own file even when both build the same package.
+fn publish<T>(to: &Path, write: impl FnOnce(&Path) -> Result<T, String>) -> Result<T, String> {
+    let part = to.with_extension(format!("part-{}", unique_id()));
+    let result = write(&part).and_then(|value| {
+        std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))?;
+        Ok(value)
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(part);
+    }
+    result
+}
+
+fn copy_whole(from: &Path, to: &Path) -> Result<(), String> {
+    publish(to, |part| {
+        std::fs::copy(from, part).map_err(|e| format!("{}: {e}", from.display()))?;
+        Ok(())
+    })
+}
+
+/// Where cargo writes its builds: CARGO_TARGET_DIR when it is set, else
+/// target/ of the workspace.
 fn target_dir() -> PathBuf {
     target_dir_of(std::env::var_os("CARGO_TARGET_DIR"), &root())
 }
@@ -3998,26 +4079,80 @@ const FUZZ_SETS: &[(&str, &[&str])] = &[
         "dns",
         &["dns_answer", "numeric_host", "hosts_file", "resolv_conf"],
     ),
+    (
+        "formats",
+        &[
+            "pkg_package",
+            "pkg_index",
+            "pkg_revoked",
+            "pkg_verify",
+            "pkg_small",
+            "dynlink_elf",
+            "fdt_tree",
+        ],
+    ),
+    ("vpn", &["vpn_userdata"]),
+];
+
+/// The longest input of a target of the sets `formats` and `vpn`, the size the product reads (17 KiB for
+/// the user data, whose limit is 16 KiB, so that the refusal is reached): a package up to
+/// 2 MiB (the largest of the repository is 1.1 MiB), an index of 256 KiB, a revocation list of
+/// 16 KiB (`REVOKED_FILE_MAX` of pkgd), the script of edits of a signature check, a library and a
+/// program of 4 MiB together (`libc.so` is 3.5 MiB), a device tree of 256 KiB.
+fn fuzz_max_len(target: &str) -> Option<u32> {
+    Some(match target {
+        "pkg_package" => 2 << 20,
+        "pkg_index" => 256 << 10,
+        "pkg_revoked" => 16 << 10,
+        "pkg_verify" | "pkg_small" => 1024,
+        "dynlink_elf" => 4 << 20,
+        "fdt_tree" => 256 << 10,
+        "vpn_userdata" => 17 << 10,
+        _ => return None,
+    })
+}
+
+/// The deliberate breaks of the parsers of the sets `formats` and `vpn`: the cargo feature of the fuzz crate
+/// and the target that must find it (`cargo xtask fuzz breaks`).
+const FUZZ_BREAKS: &[(&str, &str)] = &[
+    ("break-package-meta-size", "pkg_package"),
+    ("break-index-repeats", "pkg_index"),
+    ("break-revoked-repeats", "pkg_revoked"),
+    ("break-verify-no-digest", "pkg_verify"),
+    ("break-time-month-days", "pkg_small"),
+    ("break-relocate-readonly", "dynlink_elf"),
+    ("break-fdt-value-bounds", "fdt_tree"),
+    ("break-vpn-userdata-duplicate-key", "vpn_userdata"),
 ];
 
 /// `cargo xtask fuzz SET [--seconds N]`: each target of the set runs for N seconds (120) from its
 /// seed corpus in a scratch corpus, and an input that crashed it fails the run (the file is left
 /// in `fuzz/artifacts/TARGET/`). The set `dns` first checks that the copies of relibc source in
-/// `fuzz/relibc-dns` are the source of the pin, and runs their tests.
+/// `fuzz/relibc-dns` are the source of the pin, and runs their tests. `cargo xtask fuzz breaks`
+/// builds each target of `formats` and `vpn` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
+/// when a run does not end in a crash.
 fn fuzz(args: &[String]) -> Result<(), String> {
     let usage = || {
-        let names: Vec<&str> = FUZZ_SETS.iter().map(|(n, _)| *n).collect();
+        let mut names: Vec<&str> = FUZZ_SETS.iter().map(|(n, _)| *n).collect();
+        names.push("breaks");
         format!(
             "usage: cargo xtask fuzz {{{}}} [--seconds N]",
             names.join("|")
         )
     };
     let set = args.first().ok_or_else(usage)?;
-    let targets = FUZZ_SETS
-        .iter()
-        .find(|(name, _)| name == set)
-        .map(|(_, targets)| *targets)
-        .ok_or_else(usage)?;
+    let targets: Vec<(&str, Option<&str>)> = if set == "breaks" {
+        FUZZ_BREAKS
+            .iter()
+            .map(|(feature, target)| (*target, Some(*feature)))
+            .collect()
+    } else {
+        FUZZ_SETS
+            .iter()
+            .find(|(name, _)| name == set)
+            .map(|(_, targets)| targets.iter().map(|t| (*t, None)).collect())
+            .ok_or_else(usage)?
+    };
     let seconds = match args.get(1).map(String::as_str) {
         None => 120,
         Some("--seconds") => args
@@ -4047,7 +4182,7 @@ fn fuzz(args: &[String]) -> Result<(), String> {
         )?;
     }
     let mut failed = Vec::new();
-    for target in targets {
+    for (target, feature) in &targets {
         let corpus = dir.join("corpus").join(target);
         let _ = std::fs::remove_dir_all(&corpus);
         std::fs::create_dir_all(&corpus).map_err(|e| format!("{}: {e}", corpus.display()))?;
@@ -4059,18 +4194,32 @@ fn fuzz(args: &[String]) -> Result<(), String> {
         }
         let artifacts = dir.join("artifacts").join(target);
         let _ = std::fs::remove_dir_all(&artifacts);
-        let result = run_cmd(
-            Command::new("cargo")
-                .args([&toolchain, "fuzz", "run", target, "--"])
-                .arg(format!("-max_total_time={seconds}"))
-                .args(["-timeout=5", "-rss_limit_mb=4096"])
-                .current_dir(&dir),
-        );
+        let mut cmd = Command::new("cargo");
+        cmd.args([&toolchain, "fuzz", "run"]).current_dir(&dir);
+        if let Some(feature) = feature {
+            cmd.args(["--features", feature]);
+        }
+        cmd.arg(target)
+            .arg("--")
+            .arg(format!("-max_total_time={seconds}"))
+            .args(["-timeout=5", "-rss_limit_mb=4096"]);
+        if let Some(max) = fuzz_max_len(target) {
+            cmd.arg(format!("-max_len={max}"));
+        }
+        let result = run_cmd(&mut cmd);
         let crashes = std::fs::read_dir(&artifacts).map_or(0, |d| d.count());
-        if result.is_err() || crashes > 0 {
-            failed.push(format!(
+        match feature {
+            None if result.is_err() || crashes > 0 => failed.push(format!(
                 "{target} ({crashes} inputs in fuzz/artifacts/{target})"
-            ));
+            )),
+            Some(feature) if result.is_ok() || crashes == 0 => {
+                failed.push(format!("{feature} was not found by {target}"));
+            }
+            Some(feature) => {
+                println!("fuzz breaks: {feature} is found by {target} ({crashes} inputs)");
+                let _ = std::fs::remove_dir_all(&artifacts);
+            }
+            None => {}
         }
     }
     if failed.is_empty() {
@@ -4107,6 +4256,9 @@ const PROGRAM_EPOCH: &str = "1767225600";
 /// through here; the scripts they start inherit it.
 fn build_script(script: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut c = Command::new("python3");
+    if let Ok(exe) = std::env::current_exe() {
+        c.env("STAFETO_XTASK", exe);
+    }
     c.arg(script)
         .env("SOURCE_DATE_EPOCH", PROGRAM_EPOCH)
         .env("PYTHONHASHSEED", "0");
@@ -4226,7 +4378,7 @@ static BOOT_IMAGES: Mutex<Vec<(BootImageKey, PathBuf)>> = Mutex::new(Vec::new())
 /// init's table (`cargo xtask ena-breaks`): each is a feature of its crate that
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
-const ENA_BREAKS: [(&str, &str); 58] = [
+const ENA_BREAKS: [(&str, &str); 59] = [
     ("pci", "break-measure-console"),
     ("pci", "break-restore-command"),
     ("pci", "break-multifunction"),
@@ -4284,11 +4436,20 @@ const ENA_BREAKS: [(&str, &str); 58] = [
     ("netd", "break-msix-offset"),
     ("netd", "break-no-txwd"),
     ("netd", "break-epoch-unconfirmed"),
+    ("wgd", "break-count-before-mac1"),
     ("firmware-tree", "break-smmu-ignore"),
 ];
 
 fn ena_breaks() -> Result<(), String> {
-    for package in ["pci", "ena", "init", "netd", "virtio-net", "firmware-tree"] {
+    for package in [
+        "pci",
+        "ena",
+        "init",
+        "netd",
+        "virtio-net",
+        "firmware-tree",
+        "wgd",
+    ] {
         let mut ok = cargo();
         ok.args(["test", "--package", package, "--lib"]);
         run_cmd(&mut ok)?;
@@ -4676,6 +4837,41 @@ fn lazy_kernel() -> Result<(), String> {
             Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
         }
     }
+    // The races of touches from two CPUs run in the EL0 half, on two CPUs.
+    for (variant, test) in [
+        (
+            Variant::TestLazyNoZero,
+            "lazy_touches_of_one_page_from_two_cpus_charge_it_once",
+        ),
+        (
+            Variant::TestLazyChargeTwice,
+            "lazy_touches_of_one_page_from_two_cpus_charge_it_once",
+        ),
+        (
+            Variant::TestLazyOffset,
+            "lazy_touches_race_mem_unmap_on_another_cpu",
+        ),
+        (
+            Variant::TestLazyStaleAccess,
+            "lazy_touches_race_mem_protect_on_another_cpu",
+        ),
+        (
+            Variant::TestLazyNoBusy,
+            "lazy_touches_race_mem_unmap_cycles_on_another_cpu",
+        ),
+        (
+            Variant::TestLazyNoAlive,
+            "lazy_touches_race_the_exit_of_the_process_after_a_long_delay",
+        ),
+    ] {
+        match qemu::on_cpus(2, || kernel_tests(&qemu::VIRT, variant)) {
+            Err(why) if why.contains(test) => {
+                println!("lazy-kernel: the break is caught by {test}");
+            }
+            Err(why) => return Err(format!("the break failed another way: {why}")),
+            Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
+        }
+    }
     Ok(())
 }
 
@@ -4721,6 +4917,8 @@ fn console_strip_break() -> Result<(), String> {
 
 /// The kernel test of the boot seed (spec 13.3).
 const SEED_TEST: &str = "boot_seed_is_taken_and_cleared_in_the_tree";
+/// The kernel test of the identity seed.
+const IDENTITY_TEST: &str = "identity_seed_is_taken_and_cleared_in_the_tree";
 
 /// `cargo xtask seed-breaks`: the kernel tests of the first image with the
 /// boot seed left in the device tree (`break-seed-wipe`) fail the test of
@@ -4737,6 +4935,19 @@ fn seed_breaks() -> Result<(), String> {
             println!("seed-breaks: the seed left in the tree is caught ({why})");
         }
         [] => return Err("the break (no wipe) passed the kernel tests".into()),
+        other => return Err(format!("the break failed other tests: {other:?}")),
+    }
+    // The identity seed left in the tree.
+    let a = build(Variant::IdentityNoWipe)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
+    cmd.args(qemu::HEADLESS);
+    let o = run_until(cmd, TEST_TIMEOUT, None, &a.elf)?;
+    let r = qemu::parse_report(&o.lines);
+    match r.failed.as_slice() {
+        [(name, why)] if name == IDENTITY_TEST => {
+            println!("seed-breaks: the identity seed left in the tree is caught ({why})");
+        }
+        [] => return Err("the break (no identity wipe) passed the kernel tests".into()),
         other => return Err(format!("the break failed other tests: {other:?}")),
     }
     // The loader's heap holds no byte of the seed (a heap that never frees,
@@ -4758,6 +4969,21 @@ fn seed_breaks() -> Result<(), String> {
     match broken.output() {
         Ok(o) if !o.status.success() => println!("seed-breaks: break-seed-in-heap is caught"),
         Ok(_) => return Err("break-seed-in-heap passed the heap test".into()),
+        Err(e) => return Err(e.to_string()),
+    }
+    let mut broken = cargo();
+    broken.args([
+        "test",
+        "--package",
+        "firmware-tree",
+        "--test",
+        "seed_heap",
+        "--features",
+        "break-identity-in-heap",
+    ]);
+    match broken.output() {
+        Ok(o) if !o.status.success() => println!("seed-breaks: break-identity-in-heap is caught"),
+        Ok(_) => return Err("break-identity-in-heap passed the heap test".into()),
         Err(e) => return Err(e.to_string()),
     }
     // The page of the entropy service: the host tests pass, and each break
@@ -5079,8 +5305,7 @@ fn build_kernel(variant: Variant) -> Result<Artifacts, String> {
         let _building = lock.lock().unwrap_or_else(PoisonError::into_inner);
         run_cmd(&mut cmd)?;
         let built = cargo_output(&build_dir, KERNEL_TARGET, Profile::Release, "kernel");
-        std::fs::copy(&built, &elf)
-            .map_err(|e| format!("{} -> {}: {e}", built.display(), elf.display()))?;
+        copy_whole(&built, &elf)?;
     }
     disasm::erratum_835769(&elf, &llvm_tool("llvm-objdump")?)?;
     disasm::erratum_843419(&elf)?;
@@ -6003,8 +6228,15 @@ fn write_elf_image(
     let vpn_fixture = net_probe::vpn_fixture();
     if name == "boot-wgd-probe.img" {
         list.push(("wgd.conf", &vpn_fixture));
-    } else if name == "boot-wgd-restart.img" {
-        list.push(("wgd.conf", b"VPC 10.0.2.0/24\nPeer a4e09292b651c278b9772c569f5fa9bb13d906b46ab68c9df9dc2b4409f8a209 192.0.2.1\n"));
+    } else if name == "boot-wgd-restart.img"
+        || name == "boot-wgd-writable.img"
+        || name == "boot-wgd-open.img"
+        || name == "boot-wgd-flood.img"
+    {
+        list.push((
+            "wgd.conf",
+            b"# the probe peer\npeer pOCSkrZRwni5dyxWn1+puxPZBrRqtoyd+dwrRAn4ogk= 192.0.2.1\n",
+        ));
     }
     let first = list.len() as u32;
     for (file, bytes) in elf_names.iter().zip(&elf_bytes) {
@@ -8883,26 +9115,7 @@ fn posix_so_run(icount: bool, steps: bool) -> Result<(), String> {
 }
 
 fn posix_resources_probe() -> Result<(), String> {
-    relibc()?;
-    busybox_build()?;
-    let kernel = build(Variant::Normal)?;
-    let image = build_boot_image(
-        "boot-posix-resources.img",
-        &POSIX_RESOURCES_PROGRAMS,
-        BOOT_PROFILE,
-    )?;
-    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
-    cmd.args(qemu::HEADLESS);
-    let outcome = run_until(
-        cmd,
-        Duration::from_secs(60),
-        Some("init: posix-procs ended:"),
-        &kernel.elf,
-    )?;
-    qemu::expect_marker(
-        &outcome,
-        "init: posix-procs ended: exit code 0, not restarted",
-    )?;
+    let outcome = posix_resources_run(&[], false)?;
     for marker in [
         "posix-resources: accounts and supplementary groups ok",
         "posix-resources: NOFILE allocation and inherited limits ok",
@@ -8911,10 +9124,117 @@ fn posix_resources_probe() -> Result<(), String> {
         "posix-resources: fexecve exact inode offset and CLOEXEC ok",
         "posix-resources: F6 link limit and integer base ok",
         "posix-resources: F6 metadata statvfs and PATH ok",
+        "posix-resources: ARG_MAX 131072 and NGROUPS_MAX 32 ok",
+        "posix-resources: pathnames of 4000 bytes ok",
+        "posix-resources: links, real IDs, descriptors and PATH with long pathnames ok",
     ] {
         qemu::expect_marker(&outcome, marker)?;
     }
     Ok(())
+}
+
+/// `cargo xtask posix-resources breaks`: the probe on a layer with `break-setgroups-16` (setgroups
+/// refuses more than 16 groups) stops at the row of the 32 groups, and with `break-arg-max-64k` (a
+/// spawn or exec refuses more than 64 KiB of arguments) at the row of 120 KiB of arguments, with
+/// `break-long-walk` (the funnel returns the first ENAMETOOLONG) at the row of a long pathname and
+/// with `break-long-dotdot` (`..` applied to the text before the links) at the row of the dots.
+fn posix_resources_breaks() -> Result<(), String> {
+    const LIMITS_OK: &str = "posix-resources: ARG_MAX 131072 and NGROUPS_MAX 32 ok";
+    const PATHS_OK: &str = "posix-resources: pathnames of 4000 bytes ok";
+    const MORE_OK: &str =
+        "posix-resources: links, real IDs, descriptors and PATH with long pathnames ok";
+    for (feature, row, ok) in [
+        (
+            "break-setgroups-16",
+            "posix-resources: 32 groups: set, 33 is EINVAL, fork, spawn, exec and the RAM file system's access check failed",
+            LIMITS_OK,
+        ),
+        (
+            "break-arg-max-64k",
+            "posix-resources: 120 KiB of arguments through posix_spawn failed",
+            LIMITS_OK,
+        ),
+        (
+            "break-long-walk",
+            "posix-resources: open with O_CREAT of a 4000-byte pathname failed",
+            PATHS_OK,
+        ),
+        (
+            "break-long-dotdot",
+            "posix-resources: a path spelled with many .. goes through a missing directory failed",
+            PATHS_OK,
+        ),
+        (
+            "break-long-real",
+            "posix-resources: access of a long pathname checks the directories with the real IDs failed",
+            MORE_OK,
+        ),
+    ] {
+        let features: &'static [&'static str] = Box::leak(Box::new([feature]));
+        let outcome = posix_resources_run(features, true)?;
+        let caught = outcome.lines.iter().any(|l| l.contains(row));
+        let finished = outcome.lines.iter().any(|l| l.contains(ok));
+        if !caught || finished {
+            return Err(format!(
+                "posix-resources breaks: {feature} was not caught by its row"
+            ));
+        }
+        println!("posix-resources breaks: {feature} is caught by its row");
+    }
+    // The host tests of the pure walk fail with `..` applied to the text.
+    let out = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+        .current_dir(root())
+        .args([
+            "test",
+            "-p",
+            "posix-path",
+            "--features",
+            "break-long-dotdot",
+        ])
+        .output()
+        .map_err(|e| format!("cargo test: {e}"))?;
+    if out.status.success() {
+        return Err(
+            "posix-resources breaks: the host tests of posix-path passed with break-long-dotdot"
+                .into(),
+        );
+    }
+    println!("posix-resources breaks: break-long-dotdot fails the host tests of posix-path");
+    Ok(())
+}
+
+fn posix_resources_run(
+    extra: &'static [&'static str],
+    broken: bool,
+) -> Result<qemu::Outcome, String> {
+    if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
+        relibc()?;
+    }
+    busybox_build()?;
+    let kernel = build(Variant::Normal)?;
+    let programs: &'static [ImageProgram] = if extra.is_empty() {
+        &POSIX_RESOURCES_PROGRAMS
+    } else {
+        let mut programs = POSIX_RESOURCES_PROGRAMS;
+        programs[5].3 = extra;
+        Box::leak(Box::new(programs))
+    };
+    let image = build_boot_image("boot-posix-resources.img", programs, BOOT_PROFILE)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let outcome = run_until(
+        cmd,
+        Duration::from_secs(60),
+        Some("init: posix-procs ended:"),
+        &kernel.elf,
+    )?;
+    if !broken {
+        qemu::expect_marker(
+            &outcome,
+            "init: posix-procs ended: exit code 0, not restarted",
+        )?;
+    }
+    Ok(outcome)
 }
 
 fn posix_sync_probe() -> Result<(), String> {
@@ -11714,6 +12034,11 @@ const UTILITY_DIALOG: &[(&str, &[&str])] = &[
         &[r#"/bin:/usr/bin"#, r#"4096"#],
     ),
     (
+        r#"getconf ARG_MAX; getconf NGROUPS_MAX"#,
+        &[r#"=131072"#, r#"=32"#],
+    ),
+    (r#"getconf PATH_MAX /"#, &[r#"=4096"#]),
+    (
         r#"printf 'a 1\nb 2\n' > /tmp/jn1; printf 'a x\nb y\n' > /tmp/jn2; join /tmp/jn1 /tmp/jn2"#,
         &[r#"a 1 x"#, r#"b 2 y"#],
     ),
@@ -13172,6 +13497,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job(budget_hog::PARTS[8].0, budget_hog::PARTS[8].1),
         job("posix-poll", posix_poll_probe),
         job("posix-poll breaks", posix_poll_breaks),
+        job("posix-resources breaks", posix_resources_breaks),
         job("layer-probe", || layer_probe::dispatch(&[])),
         job("layer-probe steps", || {
             layer_probe::dispatch(&["steps".to_owned()])
@@ -13819,6 +14145,46 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // service (IMDSv2) on the host, written for the SSH server. Also in the group `net`.
         job("net-ec2-key", || net_ec2_key::probe(&qemu::VIRT)),
         job("net-cwrelay", || cwrelay_guest::probe(&qemu::VIRT)),
+        // The VPN service `wgd` with a user-space peer of `lib/wg` (no root): the exchange over UDP
+        // and ICMP, the kill, generation 2 with a new key and the exchange again, and the
+        // snapshot that refuses a write. Its break (a snapshot that may be written) must stop the
+        // tunnel. Also in the group `net`.
+        job("net-wgd", || net_probe::net_wgd(&[])),
+        job("net-wgd break", || {
+            net_probe::net_wgd(&["break".to_owned()])
+        }),
+        // The network service that lets the session of `wgd` use every method: the probe of the
+        // session in `wgd` must report it.
+        job("net-wgd break-methods", || {
+            net_probe::net_wgd(&["break-methods".to_owned()])
+        }),
+        // The boot data of the VPN image from a fake metadata service on the host: a slow start,
+        // 404, 401, 16 KiB and one byte more, a cut connection, a restart of the network service
+        // inside the window, and a silent service for the whole window with another service
+        // restarted meanwhile; no request after the answer or the deadline. Its break keeps the
+        // latch of the network service open. Also in the group `net`.
+        job("net-vpn-data a", || {
+            vpn_boot_data::command(&[
+                "ok".to_owned(),
+                "slow".to_owned(),
+                "nodata".to_owned(),
+                "denied".to_owned(),
+            ])
+        }),
+        job("net-vpn-data b", || {
+            vpn_boot_data::command(&["big".to_owned(), "over".to_owned(), "cut".to_owned()])
+        }),
+        job("vpn-data c", || {
+            vpn_boot_data::command(&["restart".to_owned(), "silent".to_owned(), "hang".to_owned()])
+        }),
+        // The network service hangs inside its first call; with init's old order (the kill
+        // waits behind the worker's call) the probe must fail.
+        job("vpn-data break kill", || {
+            vpn_boot_data::command(&["break-kill".to_owned()])
+        }),
+        job("net-vpn-data break", || {
+            vpn_boot_data::command(&["break".to_owned()])
+        }),
         // The try-out image of EC2 on QEMU: its page on 80, 443 and 8080, a login, `pkg search`
         // and the image check. Also in the group `net`.
         job("net-try", || net_try::probe(&qemu::VIRT_2G)),
@@ -13995,7 +14361,14 @@ fn host_tests() -> Result<(), String> {
         "tools/test_linux_guest.py",
         "tools/test_otlp_receiver.py",
     ] {
-        run_cmd(Command::new("python3").arg(root().join(script)))?;
+        run_cmd(
+            Command::new("python3")
+                .env(
+                    "STAFETO_XTASK",
+                    std::env::current_exe().map_err(|e| e.to_string())?,
+                )
+                .arg(root().join(script)),
+        )?;
     }
     run_cmd(cargo().env("STAFETO_REQUIRE_LIBC_SO", "1").args([
         "test",
@@ -15555,7 +15928,13 @@ fn measured_tests(
         | Variant::TestDmaPinTwice
         | Variant::TestLazyRights
         | Variant::TestLazyForeignMap
-        | Variant::TestLazyNoAccess => {}
+        | Variant::TestLazyNoAccess
+        | Variant::TestLazyNoZero
+        | Variant::TestLazyChargeTwice
+        | Variant::TestLazyOffset
+        | Variant::TestLazyStaleAccess
+        | Variant::TestLazyNoBusy
+        | Variant::TestLazyNoAlive => {}
         _ => measure::record(m, &lines),
     }
     Ok(passed.len())
@@ -17443,6 +17822,245 @@ fn no_transport_probe() -> Result<(), String> {
     Ok(())
 }
 
+/// The packages `ci_lints` checks as one command with `SERVICE_LINT_FEATURES`.
+const SERVICE_LINT_PACKAGES: &[&str] = &[
+    "proto-init",
+    "proto-fs",
+    "proto-uart",
+    "proto-wire",
+    "proto-clock",
+    "proto-pipe",
+    "rt",
+    "posix-fs",
+    "posix-signal-queue",
+    "entries",
+    "rtc",
+    "levels",
+    "posix-abi",
+    "posix-crt",
+    "posix-abi-probe",
+    "posix-clock",
+    "posix-clock-service",
+    "posix-process-service",
+    "process-client",
+    "posix-clock-peer",
+    "posix-tls-probe",
+    "posix-thread",
+    "posix-sync",
+    "posix-thread-probe",
+    "posix-shared-probe",
+    "ext4ro",
+    "init",
+    "ramfs",
+    "pipe",
+    "shell",
+    "uart",
+    "virtio-console",
+    "loader",
+    "test-init",
+    "test-child",
+    "ext4ro-probe",
+    "ramfs-probe",
+    "service-budget",
+    "test-svc",
+    "rtbench",
+    "rtbench-posix",
+    "rtbench-load",
+    "tty",
+    "tty-probe",
+    "virtio-rng",
+    "entropy-probe",
+    "console-lines",
+    "console-flood",
+    "pc-probe",
+    "pc-capture",
+    "wake-latency",
+    "entropy",
+    "virtio-gpu",
+    "compositor",
+    "wm",
+    "frame-load",
+    "gpu-probe",
+    "comp-probe",
+    "focus-probe",
+    "virtio-input",
+    "input-probe",
+    "netd",
+    "net-probe",
+    "pci-walk",
+    "virtio-blk",
+    "nvme-blk",
+    "datafsd",
+    "data-probe",
+    "blk-probe",
+    "pkgd",
+    "store-probe",
+    "pkg",
+    "layer",
+    "runas",
+    "layerd",
+    "layer-names",
+];
+
+/// The features `ci_lints` checks the services and their probes with, one to a line so that branches that add one
+/// merge.
+const SERVICE_LINT_FEATURES: &[&str] = &[
+    "uart/crash",
+    "virtio-console/crash",
+    "init/dma-watch",
+    "test-init/break-place-sent-late",
+    "test-init/break-timer-low",
+    "init/break-init-follow-counted",
+    "init/break-vpn-snapshot-writable",
+    "posix-shared-probe/input-probe",
+    "posix-process-service/adoption-refusals",
+    "posix-abi/rtbench",
+    "init/cost",
+    "netd/profile",
+    "virtio-rng/crash",
+    "virtio-rng/steps",
+    "entropy/steps",
+    "entropy/report",
+    "virtio-gpu/crash",
+    "virtio-gpu/steps",
+    "compositor/steps",
+    "compositor/calibrate",
+    "compositor/irq-trace",
+    "compositor/late-open",
+    "compositor/break-compositor-chunk-map",
+    "compositor/break-compositor-map-on-step",
+    "compositor/break-compositor-unmap-early",
+    "compositor/break-compositor-status",
+    "comp-probe/quick",
+    "focus-probe/quick",
+    "virtio-input/steps",
+    "input-probe/quick",
+    "netd/probe",
+    "netd/steps",
+    "netd/switch-response",
+    "netd/switch-stamps",
+    "netd/switch-stamps-short",
+    "netd/switch-budget-state",
+    "netd/break-switch-below-stack",
+    "virtio-blk/crash",
+    "virtio-blk/steps",
+    "nvme-blk/steps",
+    "nvme-blk/crash",
+    "nvme-blk/break-nvme-identity",
+    "nvme-blk/break-nvme-write-offset",
+    "pkgd/steps",
+    "pkgd/crash",
+    "pkgd/no-ready",
+    "datafsd/steps",
+    "datafsd/crash",
+    "layerd/steps",
+    "layerd/probe-restart",
+    "layerd/hold-lines",
+    "layerd/break-layerd-hasher-below-programs",
+    "layerd/break-layerd-lend-off",
+    "layerd/probe-lend",
+    "datafsd/wake-stats",
+    "datafsd/break-datafs-worker-at-programs",
+    "layerd/break-layerd-whiteout",
+    "layerd/break-layerd-search",
+    "layerd/break-layerd-no-mark",
+    "layerd/break-layerd-sticky",
+    "layerd/break-layerd-one-step",
+    "layerd/break-layerd-change-one-step",
+    "layerd/break-layerd-slots",
+    "layerd/break-layerd-compact-one-step",
+    "layerd/break-layerd-chain-unlink",
+    "layerd/break-layerd-epoch",
+    "layerd/break-layerd-copy-counter-ino",
+    "layerd/break-layerd-copy-attrs",
+    "layerd/break-layerd-copy-in-loop",
+    "layerd/break-layerd-copy-elf",
+    "layerd/break-layerd-copy-recheck",
+    "layerd/break-layerd-build-order",
+    "layerd/break-layerd-work-at-start",
+    "layerd/break-layerd-worker-walk-waits",
+    "layerd/break-layerd-bounce-keeps-waiters",
+    "layerd/break-layerd-bounce-ignored",
+    "layerd/break-layerd-gates-open",
+    "layerd/break-layerd-unnamed-at-start",
+    "layerd/break-layerd-walk-open-raw",
+    "layerd/break-layerd-walk-stored",
+    "layerd/break-layerd-walk-swallowed",
+    "layerd/break-layerd-move-walk-failed",
+    "layerd/break-layerd-build-over-work",
+    "layerd/break-layerd-frozen-no-mark",
+    "layerd/break-layerd-frozen-copy-source",
+    "layerd/break-layerd-freeze-writers",
+    "layerd/break-layerd-verity-descriptor",
+    "layerd/break-layerd-manifest-order",
+    "layerd/break-layerd-hash-in-loop",
+    "layerd/break-layerd-check-no-read",
+    "layerd/break-layerd-frozen-link-exdev",
+    "layerd/break-layerd-no-quiesce",
+    "layerd/break-layerd-stat-in-request",
+    "datafsd/probe-restart",
+    "datafsd/probe-disk-delay",
+    "datafsd/break-datafs-flush-each",
+    "datafsd/break-datafs-stop-ignored",
+    "datafsd/break-datafs-data-cache-off",
+    "datafsd/break-datafs-data-cache-stale",
+    "datafsd/break-datafs-step-uncapped",
+    "datafsd/break-datafs-walk-whole-tree",
+    "datafsd/break-datafs-statfs-walks",
+    "datafsd/break-datafs-alloc-unmarked",
+    "datafsd/break-datafs-walk-wait-never-holds",
+    "datafsd/break-datafs-walk-no-second-look",
+    "datafsd/break-datafs-short-pick",
+    "datafsd/break-datafs-work-skip",
+    "datafsd/break-datafs-copy-tail",
+    "datafsd/break-datafs-walk-wake-lost",
+    "datafsd/probe-pred-check",
+    "datafsd/probe-pred-map-off",
+    "datafsd/break-datafs-layers-visible",
+    "datafsd/break-datafs-files-24",
+    "layer/break-layer-check-exit",
+    "layerd/break-layerd-data-in-loop",
+    "layerd/break-layerd-data-no-check",
+    "layerd/probe-slow-build",
+    "layerd/break-layerd-build-stall-unwatched",
+    "layerd/break-layerd-own-check-holds",
+    "layerd/break-layerd-sealed-untold",
+    "layerd/break-layerd-freeze-waits-seal",
+    "layerd/break-layerd-rollback-unsealed",
+    "layerd/probe-stall-build",
+    "layerd/break-layerd-ready-unnotified",
+    "layerd/break-layerd-walk-unnotified",
+    "layerd/break-layerd-walk-end-lost",
+    "layerd/break-layerd-change-in-loop",
+    "layerd/break-layerd-reap-in-loop",
+    "layerd/break-layerd-change-resent",
+    "layerd/break-layerd-walk-spin",
+    "layerd/break-layerd-walk-blocks",
+    "layerd/break-layerd-walk-chatter",
+    "layerd/break-layerd-register-late",
+    "pipe/break-memfd-zero-floor",
+    "pipe/pipe-counters",
+    "ramfs/break-ramfs-pass-leak",
+    "ramfs/break-fastmem-step",
+    "pipe/break-eventfd-no-sequence",
+    "pipe/break-pipe-page-unchecked",
+    "pipe/break-pollout-one-byte",
+    "netd/break-consumer-share-over-budget",
+    "netd/break-switch-timer-cancel",
+    "netd/break-epoch-unconfirmed",
+    "netd/switch-period-trace",
+    "layerd/probe-slow-copy",
+    "layerd/break-layerd-copy-full-starting",
+    "layerd/break-layerd-copy-place-unwoken",
+    "netd/break-vpn-methods-open",
+    "netd/boot-peers",
+    "netd/break-boot-data-after-window",
+    "netd/boot-crash-once",
+    "netd/boot-hang-once",
+    "init/vpn-boot-probe",
+    "init/break-boot-kill-behind-worker",
+];
+
 /// The lints of `ci`: clippy over the host crates, the programs and the
 /// kernel. All of them run and the error names those that failed.
 fn ci_lints() -> Result<(), String> {
@@ -17686,170 +18304,22 @@ fn ci_lints() -> Result<(), String> {
         "-D",
         "clippy::undocumented_unsafe_blocks",
     ]));
-    failed.lint(cargo().args([
-        "clippy",
-        "--package",
-        "proto-init",
-        "--package",
-        "proto-fs",
-        "--package",
-        "proto-uart",
-        "--package",
-        "proto-wire",
-        "--package",
-        "proto-clock",
-        "--package",
-        "proto-pipe",
-        "--package",
-        "rt",
-        "--package",
-        "posix-fs",
-        "--package",
-        "posix-signal-queue",
-        "--package",
-        "entries",
-        "--package",
-        "rtc",
-        "--package",
-        "levels",
-        "--package",
-        "posix-abi",
-        "--package",
-        "posix-crt",
-        "--package",
-        "posix-abi-probe",
-        "--package",
-        "posix-clock",
-        "--package",
-        "posix-clock-service",
-        "--package",
-        "posix-process-service",
-        "--package",
-        "process-client",
-        "--package",
-        "posix-clock-peer",
-        "--package",
-        "posix-tls-probe",
-        "--package",
-        "posix-thread",
-        "--package",
-        "posix-sync",
-        "--package",
-        "posix-thread-probe",
-        "--package",
-        "posix-shared-probe",
-        "--package",
-        "ext4ro",
-        "--package",
-        "init",
-        "--package",
-        "ramfs",
-        "--package",
-        "pipe",
-        "--package",
-        "shell",
-        "--package",
-        "uart",
-        "--package",
-        "virtio-console",
-        "--features",
-        "uart/crash,virtio-console/crash,init/dma-watch,test-init/break-place-sent-late,test-init/break-timer-low,init/break-init-follow-counted,posix-shared-probe/input-probe,posix-process-service/adoption-refusals,posix-abi/rtbench",
-        "--package",
-        "loader",
-        "--package",
-        "test-init",
-        "--package",
-        "test-child",
-        "--package",
-        "ext4ro-probe",
-        "--package",
-        "ramfs-probe",
-        "--package",
-        "service-budget",
-        "--package",
-        "test-svc",
-        "--package",
-        "rtbench",
-        "--package",
-        "rtbench-posix",
-        "--package",
-        "rtbench-load",
-        "--package",
-        "tty",
-        "--package",
-        "tty-probe",
-        "--package",
-        "virtio-rng",
-        "--package",
-        "entropy-probe",
-        "--package",
-        "console-lines",
-        "--package",
-        "console-flood",
-        "--package",
-        "pc-probe",
-        "--package",
-        "pc-capture",
-        "--package",
-        "wake-latency",
-        "--package",
-        "entropy",
-        "--package",
-        "virtio-gpu",
-        "--package",
-        "compositor",
-        "--package",
-        "wm",
-        "--package",
-        "frame-load",
-        "--package",
-        "gpu-probe",
-        "--package",
-        "comp-probe",
-        "--package",
-        "focus-probe",
-        "--package",
-        "virtio-input",
-        "--package",
-        "input-probe",
-        "--package",
-        "netd",
-        "--package",
-        "net-probe",
-        "--package",
-        "pci-walk",
-        "--package",
-        "virtio-blk",
-        "--package",
-        "nvme-blk",
-        "--package",
-        "datafsd",
-        "--package",
-        "data-probe",
-        "--package",
-        "blk-probe",
-        "--package",
-        "pkgd",
-        "--package",
-        "store-probe",
-        "--package",
-        "pkg",
-        "--package",
-        "layer",
-        "--package",
-        "runas",
-        "--package",
-        "layerd",
-        "--package",
-        "layer-names",
-        "--features",
-        "init/cost,netd/profile,virtio-rng/crash,virtio-rng/steps,entropy/steps,entropy/report,virtio-gpu/crash,virtio-gpu/steps,compositor/steps,compositor/calibrate,compositor/irq-trace,compositor/late-open,compositor/break-compositor-chunk-map,compositor/break-compositor-map-on-step,compositor/break-compositor-unmap-early,compositor/break-compositor-status,comp-probe/quick,focus-probe/quick,virtio-input/steps,input-probe/quick,netd/probe,netd/steps,netd/switch-response,netd/switch-stamps,netd/switch-stamps-short,netd/switch-budget-state,netd/break-switch-below-stack,virtio-blk/crash,virtio-blk/steps,nvme-blk/steps,nvme-blk/crash,nvme-blk/break-nvme-identity,nvme-blk/break-nvme-write-offset,pkgd/steps,pkgd/crash,pkgd/no-ready,datafsd/steps,datafsd/crash,layerd/steps,layerd/probe-restart,layerd/hold-lines,layerd/break-layerd-hasher-below-programs,layerd/break-layerd-lend-off,layerd/probe-lend,datafsd/wake-stats,datafsd/break-datafs-worker-at-programs,layerd/break-layerd-whiteout,layerd/break-layerd-search,layerd/break-layerd-no-mark,layerd/break-layerd-sticky,layerd/break-layerd-one-step,layerd/break-layerd-change-one-step,layerd/break-layerd-slots,layerd/break-layerd-compact-one-step,layerd/break-layerd-chain-unlink,layerd/break-layerd-epoch,layerd/break-layerd-copy-counter-ino,layerd/break-layerd-copy-attrs,layerd/break-layerd-copy-in-loop,layerd/break-layerd-copy-elf,layerd/break-layerd-copy-recheck,layerd/break-layerd-build-order,layerd/break-layerd-work-at-start,layerd/break-layerd-worker-walk-waits,layerd/break-layerd-bounce-keeps-waiters,layerd/break-layerd-bounce-ignored,layerd/break-layerd-gates-open,layerd/break-layerd-unnamed-at-start,layerd/break-layerd-walk-open-raw,layerd/break-layerd-walk-stored,layerd/break-layerd-walk-swallowed,layerd/break-layerd-move-walk-failed,layerd/break-layerd-build-over-work,layerd/break-layerd-frozen-no-mark,layerd/break-layerd-frozen-copy-source,layerd/break-layerd-freeze-writers,layerd/break-layerd-verity-descriptor,layerd/break-layerd-manifest-order,layerd/break-layerd-hash-in-loop,layerd/break-layerd-check-no-read,layerd/break-layerd-frozen-link-exdev,layerd/break-layerd-no-quiesce,layerd/break-layerd-stat-in-request,datafsd/probe-restart,datafsd/probe-disk-delay,datafsd/break-datafs-flush-each,datafsd/break-datafs-stop-ignored,datafsd/break-datafs-data-cache-off,datafsd/break-datafs-data-cache-stale,datafsd/break-datafs-step-uncapped,datafsd/break-datafs-walk-whole-tree,datafsd/break-datafs-statfs-walks,datafsd/break-datafs-alloc-unmarked,datafsd/break-datafs-walk-wait-never-holds,datafsd/break-datafs-walk-no-second-look,datafsd/break-datafs-short-pick,datafsd/break-datafs-work-skip,datafsd/break-datafs-copy-tail,datafsd/break-datafs-walk-wake-lost,datafsd/probe-pred-check,datafsd/probe-pred-map-off,datafsd/break-datafs-layers-visible,datafsd/break-datafs-files-24,layer/break-layer-check-exit,layerd/break-layerd-data-in-loop,layerd/break-layerd-data-no-check,layerd/probe-slow-build,layerd/break-layerd-build-stall-unwatched,layerd/break-layerd-own-check-holds,layerd/break-layerd-sealed-untold,layerd/break-layerd-freeze-waits-seal,layerd/break-layerd-rollback-unsealed,layerd/probe-stall-build,layerd/break-layerd-ready-unnotified,layerd/break-layerd-walk-unnotified,layerd/break-layerd-walk-end-lost,layerd/break-layerd-change-in-loop,layerd/break-layerd-reap-in-loop,layerd/break-layerd-change-resent,layerd/break-layerd-walk-spin,layerd/break-layerd-walk-blocks,layerd/break-layerd-walk-chatter,layerd/break-layerd-register-late,pipe/break-memfd-zero-floor,pipe/pipe-counters,ramfs/break-ramfs-pass-leak,pipe/break-eventfd-no-sequence,pipe/break-pipe-page-unchecked,pipe/break-pollout-one-byte,netd/break-consumer-share-over-budget,netd/break-switch-timer-cancel,netd/break-epoch-unconfirmed,netd/switch-period-trace,layerd/probe-slow-copy,layerd/break-layerd-copy-full-starting,layerd/break-layerd-copy-place-unwoken",
-        "--target",
-        PROGRAM_TARGET,
-        "--",
-        "-D",
-        "warnings",
-    ]));
+    let packages = SERVICE_LINT_PACKAGES.iter().flat_map(|p| ["--package", p]);
+    failed.lint(
+        cargo()
+            .arg("clippy")
+            .args(packages)
+            .args(["--features", &SERVICE_LINT_FEATURES.join(",")])
+            .args(["--target", PROGRAM_TARGET, "--", "-D", "warnings"]),
+    );
+    // wgd has no allocator, and the features of the services above would give it one: apart.
+    for features in ["", "restart-probe,session-probe"] {
+        failed.lint(
+            cargo()
+                .args(["clippy", "--package", "wgd", "--features", features])
+                .args(["--target", PROGRAM_TARGET, "--", "-D", "warnings"]),
+        );
+    }
     // Init as it ships, without the feature of the probe of a stop.
     failed.lint(cargo().args([
         "clippy",
@@ -17943,6 +18413,19 @@ fn ci_lints() -> Result<(), String> {
         "posix-ipc",
         "--package",
         "gencat",
+        "--target",
+        PROGRAM_TARGET,
+        "--",
+        "-D",
+        "warnings",
+    ]));
+    // The breaks of the limits, apart: they change posix-crt for every program linted with them.
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "posix-resources-probe",
+        "--features",
+        "break-setgroups-16,break-arg-max-64k,break-long-walk,break-long-dotdot,break-long-real",
         "--target",
         PROGRAM_TARGET,
         "--",
@@ -20357,17 +20840,17 @@ mod tests {
         assert!(ticks_of(&[], what, &ROUND_TRIP_ROWS).is_err());
     }
 
-    /// The line of the portions of memory objects gives its fifteen rows in
+    /// The line of the portions of memory objects gives its eighteen rows in
     /// order, and the round trip's does not pass for it.
     #[test]
-    fn memory_portions_line_gives_fifteen_rows() {
+    fn memory_portions_line_gives_eighteen_rows() {
         let what = "memory portions";
         let line = "memory portions ticks: create=1 create_high=2 map=3 map_exec=4 unmap=5 protect=6 \
                     protect_exec=7 release=8 first_map=9 dma_create=10 dma_release=11 lazy_touch=12 \
-                    lazy_commit=13 lazy_present=14 lazy_release=15";
+                    lazy_commit=13 lazy_present=14 lazy_release=15 lazy_touch_full=16 lazy_touch_worst=17 lazy_commit_worst=18";
         let lines = [line.to_string()];
         let ticks = ticks_of(&lines, what, &MEMORY_PORTION_ROWS);
-        assert_eq!(ticks, Ok((1..=15).collect()));
+        assert_eq!(ticks, Ok((1..=18).collect()));
         for bad in [
             "memory portions ticks: create=1 map=2 map_exec=3 unmap=4 protect=5 protect_exec=6 release=7",
             "memory portions ticks: map=2 create=1 map_exec=3 unmap=4 protect=5 protect_exec=6 release=7 first_map=8",
@@ -21709,5 +22192,23 @@ mod entropy_in_images_tests {
             proto_gpu::Mode::new(480, 480),
             qemu::needs_large_buffers
         ));
+    }
+}
+
+#[cfg(test)]
+mod lint_tests {
+    use super::{SERVICE_LINT_FEATURES, SERVICE_LINT_PACKAGES};
+
+    /// cargo refuses the whole command when a feature names a package that is not selected, and
+    /// then no package of the list is checked.
+    #[test]
+    fn every_lint_feature_names_a_listed_package() {
+        for feature in SERVICE_LINT_FEATURES {
+            let (package, _) = feature.split_once('/').expect("package/feature");
+            assert!(
+                SERVICE_LINT_PACKAGES.contains(&package),
+                "{feature}: add {package} to SERVICE_LINT_PACKAGES or lint it apart"
+            );
+        }
     }
 }

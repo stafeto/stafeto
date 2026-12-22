@@ -360,32 +360,31 @@ fn devices() -> [RootFile; 7] {
     ]
 }
 
-/// The user accounting file of the dialog's image: one record of relibc's
-/// struct utmpx (96 bytes: user 32, id 4, line 32, pid 4, type 2, padding
-/// to 8, the time as two 64-bit words): USER_PROCESS, "user" on the line
-/// "console", id "c1", process 1.
-static UTMPX: [u8; 96] = {
-    let mut record = [0u8; 96];
+/// The user accounting file of the dialog's image: one record of struct utmpx as musl lays
+/// it out (400 bytes: type 0, pid 4, line 8, id 40, user 44, host 76, session 336, time
+/// 344): USER_PROCESS, "user" on the line "console", id "c1", process 1.
+static UTMPX: [u8; 400] = {
+    let mut record = [0u8; 400];
     let user = b"user";
     let id = b"c1";
     let line = b"console";
     let mut i = 0;
     while i < user.len() {
-        record[i] = user[i];
+        record[44 + i] = user[i];
         i += 1;
     }
     i = 0;
     while i < id.len() {
-        record[32 + i] = id[i];
+        record[40 + i] = id[i];
         i += 1;
     }
     i = 0;
     while i < line.len() {
-        record[36 + i] = line[i];
+        record[8 + i] = line[i];
         i += 1;
     }
-    record[68] = 1; // ut_pid
-    record[72] = 7; // ut_type: USER_PROCESS
+    record[4] = 1; // ut_pid
+    record[0] = 7; // ut_type: USER_PROCESS
     record
 };
 
@@ -2323,6 +2322,8 @@ pub const IMAGES: &[&str] = &[
     "boot-cwrelay-early.img",
     "boot-cwrelay-plain.img",
     "boot-cwrelay-traced.img",
+    "boot-cwrelay-ring.img",
+    "boot-cwrelay-poll.img",
     "boot-net-probe-its.img",
     "boot-net-probe-its-static.img",
     "boot-net-its.img",
@@ -2689,7 +2690,9 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         "boot-cwrelay.img"
         | "boot-cwrelay-early.img"
         | "boot-cwrelay-plain.img"
-        | "boot-cwrelay-traced.img" => {
+        | "boot-cwrelay-traced.img"
+        | "boot-cwrelay-ring.img"
+        | "boot-cwrelay-poll.img" => {
             let mut files = net_files(name);
             files.extend(rc_files());
             for f in files.iter_mut().filter(|f| f.path == "/etc/rc.d/dropbear") {
@@ -3067,7 +3070,11 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             files.push(file("/bin/fast-echo", 0o755, ROOT, "fast-echo"));
             files
         }
-        "boot-wgd-probe.img" | "boot-wgd-restart.img" => vec![of(
+        "boot-wgd-probe.img"
+        | "boot-wgd-restart.img"
+        | "boot-wgd-writable.img"
+        | "boot-wgd-open.img"
+        | "boot-wgd-flood.img" => vec![of(
             "/etc/netd.conf",
             0o644,
             ROOT,
@@ -3075,6 +3082,16 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
                 "netd.conf",
                 b"address 10.0.2.15/24\ngateway 10.0.2.2\nswitch 1\n",
             ),
+        )],
+        "boot-vpn-data.img"
+        | "boot-vpn-data-crash.img"
+        | "boot-vpn-data-break.img"
+        | "boot-vpn-data-hang.img"
+        | "boot-vpn-data-hangbreak.img" => vec![of(
+            "/etc/netd.conf",
+            0o644,
+            ROOT,
+            Source::Bytes("netd.conf", crate::vpn_boot_data::NETD_CONF),
         )],
         "boot-net-probe-static.img" | "boot-net-probe-its-static.img" => vec![of(
             "/etc/netd.conf",
@@ -4382,6 +4399,8 @@ mod tests {
                 "boot-cwrelay-early.img" => crate::cwrelay_guest::programs(Kind::Early),
                 "boot-cwrelay-plain.img" => crate::cwrelay_guest::programs(Kind::Plain),
                 "boot-cwrelay-traced.img" => crate::cwrelay_guest::programs(Kind::Traced),
+                "boot-cwrelay-ring.img" => crate::cwrelay_guest::programs(Kind::BreakRing),
+                "boot-cwrelay-poll.img" => crate::cwrelay_guest::programs(Kind::BreakPoll),
                 "boot-aws.img" => crate::aws_programs(),
                 "boot-aws-qemu.img" => crate::aws_qemu_programs(),
                 "boot-net-vz.img" => crate::net::vz_programs(false),

@@ -20,8 +20,8 @@
 //! stops the watchdog.
 //!
 //! The step at each heartbeat is the clock (a read of the counter) and the store to the register,
-//! and nothing else: it calls no other service, so it holds its CPU for about 11 us (measured on
-//! the loaded board, issue #1152) and a thread below level 45 waits that long at most.
+//! and nothing else: it calls no other service, so it holds its CPU for a
+//! short time only (issue #1152), and a thread below level 45 waits no longer for it.
 //!
 //! The time limit: `/etc/wdog-limit` of the file service holds a count of seconds. Once that many
 //! seconds have passed since the boot (the clock itself, so a restart of the service does not

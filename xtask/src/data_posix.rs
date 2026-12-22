@@ -266,7 +266,7 @@ pub const READ_CHECKS: [&str; 32] = [
 ];
 
 /// The checks of the write role.
-pub const WRITE_CHECKS: [&str; 21] = [
+pub const WRITE_CHECKS: [&str; 23] = [
     "create with umask 027",
     "create owner is the effective uid",
     "write pwrite and read back",
@@ -280,6 +280,8 @@ pub const WRITE_CHECKS: [&str; 21] = [
     "rmdir non-empty and cwd",
     "times and chmod of an open file",
     "chown by 1000",
+    "group 32 grants access",
+    "pathnames of 4000 bytes",
     "sticky directory",
     "a non-owner cannot write",
     "setuid then write",

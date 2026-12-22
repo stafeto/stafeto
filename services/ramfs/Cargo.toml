@@ -16,6 +16,8 @@ test = false
 bench = false
 
 [features]
+# Deliberate break (the host tests of the crate and `cargo xtask budget-breaks host`): the copy of the RAM file service advances the destination by nine bytes after eight.
+break-fastmem-step = []
 # Deliberate break (`cargo xtask pi5-dialog`): the file service ends 30 s after the boot, as a crashed one
 # does (its record is never restarted), for the proof that the power service then asks for the reset.
 break-exit-late = []

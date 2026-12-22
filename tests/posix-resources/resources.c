@@ -2,11 +2,13 @@
 /* Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com> */
 
 #define _GNU_SOURCE
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <pthread.h>
 #include <pwd.h>
 #include <signal.h>
 #include <setjmp.h>
@@ -262,13 +264,13 @@ static void accounts(void) {
     struct group *first_group = getgrent();
     check("group rewind", first_group && strcmp(first_group->gr_name, "root") == 0);
     endgrent();
-    check("reported supplementary group capacity", sysconf(_SC_NGROUPS_MAX) == 16);
-    gid_t groups[16];
-    for (unsigned i = 0; i < 16; i++) groups[i] = 12345;
+    check("reported supplementary group capacity", sysconf(_SC_NGROUPS_MAX) == 32 && NGROUPS_MAX == 32);
+    gid_t groups[32];
+    for (unsigned i = 0; i < 32; i++) groups[i] = 12345;
     int group_count = getgroups(0, NULL);
     check("supplementary group count from actual root credentials", group_count == 1);
     check("zero size does not write", getgroups(0, groups) == group_count && groups[0] == 12345);
-    check("supplementary root group", getgroups(16, groups) == group_count && groups[0] == 0);
+    check("supplementary root group", getgroups(32, groups) == group_count && groups[0] == 0);
     errno = 0;
     check("negative group array size", getgroups(-1, groups) == -1 && errno == EINVAL);
     struct stat info;
@@ -619,7 +621,447 @@ static void memlock(void) {
     check("restore MEMLOCK", setrlimit(RLIMIT_MEMLOCK, &(struct rlimit){RLIM_INFINITY, RLIM_INFINITY}) == 0);
     if (failures == before) puts("posix-resources: MEMLOCK through fork, spawn and exec ok");
 }
+
+/* The limits of musl that the layer takes: limits.h, sysconf and the layer agree. */
+#define G32_BASE 5000
+static int groups_are_the_32(void) {
+    gid_t got[33];
+    if (getgroups(0, NULL) != 32 || getgroups(33, got) != 32) return 0;
+    for (int i = 0; i < 32; i++) if (got[i] != (gid_t)(G32_BASE + i)) return 0;
+    return 1;
+}
+static int argmax_len(void) {
+    /* argv of three strings and an empty environment: 5 pointers, two of them NULL. */
+    int mode = (int)strlen("argmax-") + 6 + 1;
+    return ARG_MAX - 8 * 5 - (int)strlen("resources") - 1 - mode - 1;
+}
+static char *argmax_text(int len) {
+    char *text = malloc((size_t)len + 1);
+    if (!text) return NULL;
+    for (int i = 0; i < len; i++) text[i] = (char)('a' + i % 26);
+    text[len] = 0;
+    return text;
+}
+static int argmax_ok(const char *mode, const char *text) {
+    int len = atoi(mode + strlen("argmax-"));
+    if ((int)strlen(text) != len || environ[0] != NULL) return 0;
+    for (int i = 0; i < len; i++) if (text[i] != (char)('a' + i % 26)) return 0;
+    return 1;
+}
+/* One spawn or exec of the program with a text of `len` bytes: the status it ends with, or the error. */
+static int argmax_run(int len, int by_exec) {
+    char mode[32];
+    snprintf(mode, sizeof mode, "argmax-%06d", len);
+    char *text = argmax_text(len);
+    if (!text) return -1;
+    char *args[] = {"resources", mode, text, NULL};
+    char *empty[] = {NULL};
+    int result;
+    if (by_exec) {
+        pid_t child = fork();
+        if (child == 0) {
+            execve("/bin/procs-child", args, empty);
+            _exit(errno == E2BIG ? 99 : 98);
+        }
+        int status = 0;
+        if (child < 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status)) result = -1;
+        else result = WEXITSTATUS(status) == 99 ? E2BIG : WEXITSTATUS(status) == 98 ? -2 : WEXITSTATUS(status);
+    } else {
+        pid_t child;
+        int error = posix_spawn(&child, "/bin/procs-child", NULL, NULL, args, empty);
+        if (error) result = error;
+        else {
+            int status = 0;
+            if (waitpid(child, &status, 0) != child || !WIFEXITED(status)) result = -1;
+            else result = WEXITSTATUS(status);
+        }
+    }
+    free(text);
+    return result;
+}
+
+/* Pathnames of up to 4095 bytes (PATH_MAX 4096): the library brings them down to the 511 bytes the
+ * services take. The objects have short canonical paths; the length is made by "./" and slashes. */
+static char *long_name(const char *dir, const char *name, size_t total) {
+    size_t d = strlen(dir), n = strlen(name);
+    char *text = malloc(total + 1);
+    if (!text) return NULL;
+    memcpy(text, dir, d);
+    size_t at = d;
+    if (d == 0 || dir[d - 1] != '/') text[at++] = '/';
+    while (at + n + 2 <= total) { text[at++] = '.'; text[at++] = '/'; }
+    while (at + n < total) text[at++] = '/';
+    memcpy(text + at, name, n);
+    at += n;
+    text[at] = 0;
+    return text;
+}
+static int long_exists(const char *path) {
+    struct stat info;
+    return stat(path, &info) == 0;
+}
+
+static void *small_stack_open(void *arg) {
+    const char *path = arg;
+    int fd = open(path, O_RDONLY);
+    int ok = fd >= 0;
+    if (fd >= 0) close(fd);
+    struct stat info;
+    ok = ok && stat(path, &info) == 0;
+    return (void *)(long)ok;
+}
+static void long_paths(void) {
+    int before = failures;
+    const char *dir = "/tmp";
+    char *file = long_name(dir, "lp-file", 4000);
+    char *other = long_name(dir, "lp-other", 3000);
+    char *folder = long_name(dir, "lp-dir", 3500);
+    char *linkname = long_name(dir, "lp-link", 3200);
+    char *symname = long_name(dir, "lp-sym", 3300);
+    check("pathnames built", file && other && folder && linkname && symname);
+    if (!(file && other && folder && linkname && symname)) return;
+    check("a 4000-byte pathname is under PATH_MAX", strlen(file) == 4000 && PATH_MAX == 4096);
+    unlink("/tmp/lp-file"); unlink("/tmp/lp-file2"); unlink("/tmp/lp-other"); unlink("/tmp/lp-link");
+    unlink("/tmp/lp-sym"); rmdir("/tmp/lp-dir");
+    int fd = open(file, O_CREAT | O_EXCL | O_RDWR, 0644);
+    check("open with O_CREAT of a 4000-byte pathname", fd >= 0 && write(fd, "x", 1) == 1 && close(fd) == 0);
+    errno = 0;
+    check("O_CREAT|O_EXCL of the same name is EEXIST", open(file, O_CREAT | O_EXCL | O_RDWR, 0644) == -1 && errno == EEXIST);
+    check("the object has its short path", long_exists("/tmp/lp-file"));
+    struct stat info;
+    check("stat", stat(file, &info) == 0 && info.st_size == 1);
+    check("lstat", lstat(file, &info) == 0 && S_ISREG(info.st_mode));
+    check("access", access(file, R_OK | W_OK) == 0);
+    check("chmod", chmod(file, 0600) == 0 && stat("/tmp/lp-file", &info) == 0 && (info.st_mode & 0777) == 0600);
+    fd = open(file, O_RDONLY);
+    char byte = 0;
+    check("open of the existing file", fd >= 0 && read(fd, &byte, 1) == 1 && byte == 'x' && close(fd) == 0);
+    check("pathconf says PATH_MAX", pathconf("/", _PC_PATH_MAX) == PATH_MAX && PATH_MAX == 4096);
+    {
+        pthread_attr_t attr;
+        pthread_t thread;
+        void *result = NULL;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 16384);
+        check("a thread with a stack of 16 KiB", pthread_create(&thread, &attr, small_stack_open, file) == 0
+              && pthread_join(thread, &result) == 0 && result == (void *)1);
+    }
+    errno = 0;
+    check("O_NOFOLLOW of a file is no error", (fd = open(file, O_RDONLY | O_NOFOLLOW)) >= 0 && close(fd) == 0);
+    check("mkdir", mkdir(folder, 0755) == 0 && long_exists("/tmp/lp-dir"));
+    check("rmdir", rmdir(folder) == 0 && !long_exists("/tmp/lp-dir"));
+    check("rename, the old name long", rename(file, "/tmp/lp-file2") == 0 && long_exists("/tmp/lp-file2") && !long_exists("/tmp/lp-file"));
+    check("rename, the new name long", rename("/tmp/lp-file2", file) == 0 && long_exists("/tmp/lp-file"));
+    check("rename, both names long", rename(file, other) == 0 && long_exists("/tmp/lp-other") && !long_exists("/tmp/lp-file"));
+    check("link with two long names", link(other, linkname) == 0 && stat("/tmp/lp-other", &info) == 0 && info.st_nlink == 2);
+    check("symlink with a long name", symlink("lp-other", symname) == 0);
+    char target[64] = {0};
+    check("readlink of a long name", readlink(symname, target, sizeof target - 1) == 8 && strcmp(target, "lp-other") == 0);
+    check("lstat of a long link name is the link", lstat(symname, &info) == 0 && S_ISLNK(info.st_mode));
+    errno = 0;
+    check("O_NOFOLLOW of a link is ELOOP", open(symname, O_RDONLY | O_NOFOLLOW) == -1 && errno == ELOOP);
+    check("stat through a link", stat(symname, &info) == 0 && S_ISREG(info.st_mode));
+    char *real = realpath(other, NULL);
+    check("realpath", real && strcmp(real, "/tmp/lp-other") == 0);
+    free(real);
+    check("unlink of a long link", unlink(symname) == 0 && unlink(linkname) == 0 && !long_exists("/tmp/lp-link"));
+    errno = 0;
+    check("a name that does not exist is ENOENT", stat(file, &info) == -1 && errno == ENOENT);
+    /* A directory in the middle: ENOTDIR through a file, ENOENT for a missing one. */
+    char *through = long_name("/tmp/lp-other", "x", 2000);
+    errno = 0;
+    check("a file in the middle is ENOTDIR", through && stat(through, &info) == -1 && errno == ENOTDIR);
+    free(through);
+    char *missing = long_name("/tmp/lp-missing-dir/a", "x", 2000);
+    errno = 0;
+    check("a missing directory in the middle is ENOENT", missing && stat(missing, &info) == -1 && errno == ENOENT);
+    free(missing);
+    char *dotdot = malloc(4001);
+    if (dotdot) {
+        size_t at = 0;
+        memcpy(dotdot, "/tmp/", 5); at = 5;
+        while (at + 12 < 3990) { memcpy(dotdot + at, "lp-dir/../", 10); at += 10; }
+        memcpy(dotdot + at, "lp-other", 9);
+        errno = 0;
+        check("a path spelled with many .. goes through a missing directory", stat(dotdot, &info) == -1 && errno == ENOENT);
+        free(dotdot);
+    }
+    /* chdir, getcwd, opendir and a directory descriptor. */
+    char *home = long_name("/tmp", "", 3800);
+    char cwd_before[512];
+    check("getcwd before", getcwd(cwd_before, sizeof cwd_before) != NULL);
+    check("chdir by a long pathname", home && chdir(home) == 0);
+    char here[512];
+    check("getcwd after", getcwd(here, sizeof here) && strcmp(here, "/tmp") == 0);
+    check("chdir back", chdir(cwd_before) == 0);
+    DIR *directory = home ? opendir(home) : NULL;
+    check("opendir", directory != NULL);
+    if (directory) closedir(directory);
+    int dirfd = open("/tmp", O_RDONLY | O_DIRECTORY);
+    char *relative = long_name("", "lp-other", 3000);
+    check("openat against a descriptor", dirfd >= 0 && relative && (fd = openat(dirfd, relative + 1, O_RDONLY)) >= 0 && close(fd) == 0);
+    check("fstatat against a descriptor", relative && fstatat(dirfd, relative + 1, &info, 0) == 0 && S_ISREG(info.st_mode));
+    if (dirfd >= 0) close(dirfd);
+    free(relative);
+    free(home);
+    /* Running a program by a long path. */
+    char *program = long_name("/bin", "procs-child", 3900);
+    char *args[] = {"resources", "long-run", NULL};
+    pid_t child;
+    check("posix_spawn by a long path", program && posix_spawn(&child, program, NULL, NULL, args, environ) == 0 && reaped(child, 0));
+    pid_t execed = fork();
+    if (execed == 0) {
+        if (program) execv(program, args);
+        _exit(2);
+    }
+    check("execv by a long path", execed > 0 && reaped(execed, 0));
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    char *start = long_name("/bin", "", 3600);
+    char *output = long_name("/tmp", "lp-out", 3000);
+    posix_spawn_file_actions_addchdir(&actions, start);
+    posix_spawn_file_actions_addopen(&actions, 7, output, O_CREAT | O_WRONLY, 0644);
+    char *args_dir[] = {"resources", "long-dir", NULL};
+    check("posix_spawn with a Chdir and an Open action of long pathnames",
+          start && output && posix_spawn(&child, "/bin/procs-child", &actions, NULL, args_dir, environ) == 0 && reaped(child, 0) && long_exists("/tmp/lp-out"));
+    posix_spawn_file_actions_destroy(&actions);
+    unlink("/tmp/lp-out");
+    free(start); free(output); free(program);
+    /* A name whose canonical path passes 511 bytes is ENAMETOOLONG and leaves nothing behind. */
+    char a[256], b[256];
+    memset(a, 'a', 240); a[240] = 0;
+    memset(b, 'b', 240); b[240] = 0;
+    char deep[600];
+    snprintf(deep, sizeof deep, "/tmp/%s", a);
+    check("a deep directory", mkdir(deep, 0755) == 0);
+    snprintf(deep, sizeof deep, "/tmp/%s/%s", a, b);
+    check("a deeper directory", mkdir(deep, 0755) == 0);
+    char *over = long_name(deep, "name-past-the-limit-of-the-path-xxxxxx", 1200);
+    errno = 0;
+    check("creating past the limit is ENAMETOOLONG", over && open(over, O_CREAT | O_EXCL | O_RDWR, 0644) == -1 && errno == ENAMETOOLONG);
+    DIR *listing = opendir(deep);
+    int entries = 0;
+    if (listing) {
+        struct dirent *entry;
+        while ((entry = readdir(listing)) != NULL) if (entry->d_name[0] != '.') entries++;
+        closedir(listing);
+    }
+    check("nothing was left behind", listing != NULL && entries == 0);
+    /* A current directory of 400 bytes and a relative path of 300 bytes that names a short object. */
+    char *deepdir = malloc(512);
+    snprintf(deepdir, 512, "/tmp/%.200s", a);
+    check("the parent of the 400-byte directory", mkdir(deepdir, 0755) == 0);
+    snprintf(deepdir, 512, "/tmp/%.200s/%.150s", a, b);
+    check("the 400-byte directory", mkdir(deepdir, 0755) == 0);
+    check("chdir into it", chdir(deepdir) == 0);
+    char *rel = long_name("", "lp-rel", 300);
+    char *name = rel ? rel + 1 : NULL;
+    fd = name ? open(name, O_CREAT | O_EXCL | O_RDWR, 0644) : -1;
+    check("a relative pathname of 300 bytes against a directory of 359", fd >= 0 && close(fd) == 0 && stat("lp-rel", &info) == 0);
+    check("unlink of it", name && unlink(name) == 0);
+    chdir("/");
+    free(rel); free(deepdir); free(over);
+    snprintf(deep, sizeof deep, "/tmp/%.200s/%.150s", a, b);
+    rmdir(deep);
+    snprintf(deep, sizeof deep, "/tmp/%s/%s", a, b);
+    rmdir(deep);
+    snprintf(deep, sizeof deep, "/tmp/%s", a);
+    rmdir(deep);
+    snprintf(deep, sizeof deep, "/tmp/%.200s", a);
+    rmdir(deep);
+    unlink("/tmp/lp-other");
+    free(file); free(other); free(folder); free(linkname); free(symname);
+    if (failures == before) puts("posix-resources: pathnames of 4000 bytes ok");
+}
+
+/* The cases of the walk that the first rows do not reach: a link at a piece boundary, access() with
+ * the real IDs, a pathname against a descriptor and the search of PATH with a long entry. */
+static void long_paths_more(void) {
+    int before = failures;
+    char a[256], b[256], text[1024];
+    memset(a, 'a', 200); a[200] = 0;
+    memset(b, 'b', 200); b[200] = 0;
+    char d1[600], d2[600];
+    snprintf(d1, sizeof d1, "/tmp/%s", a);
+    snprintf(d2, sizeof d2, "%s/%s", d1, b);
+    check("the two deep directories", mkdir(d1, 0755) == 0 && mkdir(d2, 0755) == 0);
+    snprintf(text, sizeof text, "%s/lp-c", d1);
+    check("a sibling of the deep directory", mkdir(text, 0755) == 0);
+    unlink("/tmp/lp-l");
+    check("a link to the deep directory (407 bytes of text)", symlink(d2, "/tmp/lp-l") == 0);
+    /* A link at the end of a piece: `..` is the parent of its target, not of the link. */
+    char *through = long_name("/tmp/lp-l/../lp-c", "f", 3000);
+    char *plain = through ? long_name("/tmp/lp-l", "../lp-c/f", 3000) : NULL;
+    int fd = plain ? open(plain, O_CREAT | O_EXCL | O_RDWR, 0644) : -1;
+    check("create below the physical parent of a link", fd >= 0 && close(fd) == 0);
+    snprintf(text, sizeof text, "%s/lp-c/f", d1);
+    struct stat info;
+    check("the file is in the sibling of the target, not in /tmp", stat(text, &info) == 0 && stat("/tmp/lp-c/f", &info) == -1);
+    unlink(text);
+    free(through); free(plain);
+    /* A link text of 407 bytes followed by 100 bytes of path: the walk of the service says too long
+     * for the whole piece, and the link is resolved alone. */
+    char path[1024], dir[1024];
+    snprintf(dir, sizeof dir, "%s", d2);
+    int made = 1;
+    for (int i = 0; i < 50 && made; i++) {
+        strcat(dir, "/m");
+        made = mkdir(dir, 0755) == 0;
+    }
+    check("fifty directories below the link target", made);
+    strcpy(path, "/tmp/lp-l");
+    for (int i = 0; i < 50; i++) strcat(path, "/m");
+    strcat(path, "/f");
+    fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0644);
+    check("a link and 100 bytes of path in one pathname", fd >= 0 && close(fd) == 0);
+    snprintf(text, sizeof text, "%s/f", dir);
+    check("the file is there", stat(text, &info) == 0);
+    check("and through the link", stat(path, &info) == 0);
+    unlink(text);
+    while (strlen(dir) > strlen(d2)) { rmdir(dir); *strrchr(dir, '/') = 0; }
+
+    /* access() checks the directories on the way with the real IDs: a set-ID root program started by
+     * user 1000 is refused a pathname through a directory only root may search; AT_EACCESS says the
+     * effective IDs (root) and passes. */
+    check("a directory closed to others", mkdir("/tmp/lp-closed", 0700) == 0 && mkdir("/tmp/lp-open", 0755) == 0);
+    fd = open("/tmp/lp-open/f", O_CREAT | O_RDWR, 0666);
+    check("a file in the open directory", fd >= 0 && fchmod(fd, 0666) == 0 && close(fd) == 0);
+    check("procs-child is set-user-ID root for a moment", chmod("/bin/procs-child", 04755) == 0);
+    pid_t user = fork();
+    if (user == 0) {
+        if (setuid(1000) != 0) _exit(errno);
+        char *role[] = {"resources", "access-real", NULL};
+        execv("/bin/procs-child", role);
+        _exit(errno);
+    }
+    int user_status = -1;
+    if (user > 0 && waitpid(user, &user_status, 0) != user) user_status = -1;
+    if (user_status != 0) printf("posix-resources: the set-ID child of access ended with status %#x\n", user_status);
+    check("access of a long pathname checks the directories with the real IDs", user_status == 0);
+    check("procs-child is a plain program again", chmod("/bin/procs-child", 0755) == 0);
+    /* A pathname against a descriptor starts from the open directory. */
+    check("a directory to hold", mkdir("/tmp/lp-fd", 0755) == 0 && mkdir("/tmp/lp-fd/x", 0755) == 0);
+    int dirfd = open("/tmp/lp-fd", O_RDONLY | O_DIRECTORY);
+    char relative[4096];
+    size_t at = 0;
+    memcpy(relative, "x/../", 5); at = 5;
+    while (at + 12 < 3500) { relative[at++] = '.'; relative[at++] = '/'; }
+    memcpy(relative + at, "name", 5);
+    fd = dirfd >= 0 ? openat(dirfd, relative, O_CREAT | O_EXCL | O_RDWR, 0644) : -1;
+    check("openat of a long pathname with a piece to resolve", fd >= 0 && close(fd) == 0 && stat("/tmp/lp-fd/name", &info) == 0);
+    check("renameat with both names long against a descriptor", dirfd >= 0 && renameat(dirfd, relative, dirfd, "x/moved") == 0 && stat("/tmp/lp-fd/x/moved", &info) == 0);
+    check("unlinkat of a long pathname", unlinkat(dirfd, "x/../x/moved", 0) == 0);
+    if (dirfd >= 0) close(dirfd);
+    /* The search of PATH with an entry that is long. */
+    char entry[1200];
+    strcpy(entry, "/bin");
+    while (strlen(entry) < 700) strcat(entry, "/.");
+    char *saved = getenv("PATH");
+    char keep[256];
+    snprintf(keep, sizeof keep, "%s", saved ? saved : "/bin");
+    setenv("PATH", entry, 1);
+    pid_t child;
+    char *args[] = {"resources", "long-run", NULL};
+    check("posix_spawnp finds a program by a long entry of PATH", posix_spawnp(&child, "procs-child", NULL, NULL, args, environ) == 0 && reaped(child, 0));
+    setenv("PATH", keep, 1);
+    /* Clean up. */
+    unlink("/tmp/lp-l");
+    unlink("/tmp/lp-open/f");
+    rmdir("/tmp/lp-open"); rmdir("/tmp/lp-closed");
+    rmdir("/tmp/lp-fd/x"); unlink("/tmp/lp-fd/name"); rmdir("/tmp/lp-fd");
+    snprintf(text, sizeof text, "%s/lp-c", d1);
+    rmdir(text);
+    rmdir(d2); rmdir(d1);
+    if (failures == before) puts("posix-resources: links, real IDs, descriptors and PATH with long pathnames ok");
+}
+
+static void limits_of_musl(void) {
+    int before = failures;
+    check("sysconf and limits.h say ARG_MAX 131072", sysconf(_SC_ARG_MAX) == 131072 && ARG_MAX == 131072);
+    check("sysconf and limits.h say NGROUPS_MAX 32", sysconf(_SC_NGROUPS_MAX) == 32 && NGROUPS_MAX == 32);
+    int top = argmax_len();
+    check("120 KiB of arguments through posix_spawn", argmax_run(120 * 1024, 0) == 0);
+    check("120 KiB of arguments through exec", argmax_run(120 * 1024, 1) == 0);
+    check("the whole ARG_MAX through posix_spawn", argmax_run(top, 0) == 0);
+    check("the whole ARG_MAX through exec", argmax_run(top, 1) == 0);
+    check("ARG_MAX and one byte: posix_spawn says E2BIG", argmax_run(top + 1, 0) == E2BIG);
+    check("ARG_MAX and one byte: exec says E2BIG", argmax_run(top + 1, 1) == E2BIG);
+    pid_t holder = fork();
+    if (holder == 0) {
+        gid_t list[33];
+        for (int i = 0; i < 33; i++) list[i] = (gid_t)(G32_BASE + i);
+        if (setgroups(32, list) != 0 || !groups_are_the_32()) _exit(1);
+        errno = 0;
+        if (setgroups(33, list) != -1 || errno != EINVAL || !groups_are_the_32()) _exit(2);
+        pid_t forked = fork();
+        if (forked == 0) _exit(groups_are_the_32() ? 0 : 3);
+        int status = 0;
+        if (forked < 0 || waitpid(forked, &status, 0) != forked || !WIFEXITED(status) || WEXITSTATUS(status)) _exit(4);
+        char *args[] = {"resources", "groups32-child", NULL};
+        pid_t spawned;
+        if (posix_spawn(&spawned, "/bin/procs-child", NULL, NULL, args, environ) != 0 || !reaped(spawned, 0)) _exit(5);
+        /* Group 32 grants access to a file of mode 070 on the RAM file system. */
+        const char *path = "/tmp/groups32-file";
+        unlink(path);
+        int fd = open(path, O_CREAT | O_RDWR, 0600);
+        if (fd < 0 || fchown(fd, 0, (gid_t)(G32_BASE + 31)) != 0 || fchmod(fd, 0070) != 0 || close(fd) != 0) _exit(6);
+        pid_t user = fork();
+        if (user == 0) {
+            if (setgid(2000) != 0 || setuid(1000) != 0) _exit(10);
+            if (!groups_are_the_32()) _exit(11);
+            int granted = open(path, O_RDWR);
+            if (granted < 0) _exit(12);
+            close(granted);
+            _exit(0);
+        }
+        int ustatus = 0;
+        if (user < 0 || waitpid(user, &ustatus, 0) != user) _exit(7);
+        if (!WIFEXITED(ustatus) || WEXITSTATUS(ustatus)) _exit(100 + (WIFEXITED(ustatus) ? WEXITSTATUS(ustatus) : 50));
+        /* Without group 32 in the list the same user is refused. */
+        pid_t denied = fork();
+        if (denied == 0) {
+            if (setgroups(31, list) != 0 || setgid(2000) != 0 || setuid(1000) != 0) _exit(20);
+            errno = 0;
+            if (open(path, O_RDWR) != -1 || errno != EACCES) _exit(21);
+            _exit(0);
+        }
+        int dstatus = 0;
+        if (denied < 0 || waitpid(denied, &dstatus, 0) != denied) _exit(8);
+        if (!WIFEXITED(dstatus) || WEXITSTATUS(dstatus)) _exit(150 + (WIFEXITED(dstatus) ? WEXITSTATUS(dstatus) : 50));
+        unlink(path);
+        char *exec_args[] = {"resources", "groups32-exec", NULL};
+        execv("/bin/procs-child", exec_args);
+        _exit(9);
+    }
+    int held = -1;
+    if (holder > 0 && waitpid(holder, &held, 0) != holder) held = -1;
+    if (held != 0) printf("posix-resources: the holder of 32 groups ended with status %#x\n", held);
+    check("32 groups: set, 33 is EINVAL, fork, spawn, exec and the RAM file system's access check", held == 0);
+    if (failures == before) puts("posix-resources: ARG_MAX 131072 and NGROUPS_MAX 32 ok");
+}
 int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "access-real") == 0) {
+        if (geteuid() != 0 || getuid() != 1000) return 60;
+        const char *short_walk = "/tmp/lp-closed/../lp-open/f";
+        errno = 0;
+        if (access(short_walk, R_OK) != -1 || errno != EACCES) return 61;
+        if (faccessat(AT_FDCWD, short_walk, R_OK, AT_EACCESS) != 0) return 62;
+        char *walk = long_name("/tmp/lp-closed/../lp-open", "f", 3000);
+        if (!walk) return 63;
+        errno = 0;
+        if (access(walk, R_OK) != -1 || errno != EACCES) return 64;
+        if (faccessat(AT_FDCWD, walk, R_OK, AT_EACCESS) != 0) return 65;
+        return 0;
+    }
+    if (argc == 2 && strcmp(argv[1], "long-run") == 0) return 0;
+    if (argc == 2 && strcmp(argv[1], "long-dir") == 0) {
+        char here[512];
+        return getcwd(here, sizeof here) && strcmp(here, "/bin") == 0 && fcntl(7, F_GETFD) >= 0 ? 0 : 50;
+    }
+    if (argc == 2 && strcmp(argv[1], "groups32-child") == 0) return groups_are_the_32() ? 0 : 40;
+    if (argc == 2 && strcmp(argv[1], "groups32-exec") == 0) return groups_are_the_32() ? 0 : 41;
+    if (argc == 3 && strncmp(argv[1], "argmax-", 7) == 0) return argmax_ok(argv[1], argv[2]) ? 0 : 42;
+
     if (argc == 2 && strcmp(argv[1], "memlock-child") == 0) {
         struct rlimit lock = {111, 222};
         return same_limit(RLIMIT_MEMLOCK, &lock) ? 0 : 30;
@@ -663,5 +1105,8 @@ int main(int argc, char **argv) {
     fsize();
     memlock();
     fexec_checks();
+    limits_of_musl();
+    long_paths();
+    long_paths_more();
     return failures ? 1 : 0;
 }

@@ -2006,6 +2006,102 @@ static void lazy_stacks(void) {
     for (int i = 0; i < 4; i++) CHECK(pthread_join(threads[i], NULL) == 0);
 }
 
+/* RLIMIT_DATA counts the stacks of threads by their pages that have frames, and mlockall(MCL_CURRENT)
+ * checks RLIMIT_MEMLOCK against what the process holds once the frames of the stacks are taken
+ * (stafeto#1097). The limits are found by bisection, since the memory the program holds is not known. */
+static struct rlimit old_data, old_lock;
+
+static int map_fits(rlim_t limit) {
+    struct rlimit r = old_data;
+    r.rlim_cur = limit;
+    CHECK(setrlimit(RLIMIT_DATA, &r) == 0);
+    void *p = mmap(NULL, 64 * 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) {
+        CHECK(errno == ENOMEM);
+        return 0;
+    }
+    CHECK(munmap(p, 64 * 4096) == 0);
+    return 1;
+}
+
+static int lock_fits(rlim_t limit) {
+    struct rlimit r = old_lock;
+    r.rlim_cur = limit;
+    CHECK(setrlimit(RLIMIT_MEMLOCK, &r) == 0);
+    int made = mlockall(MCL_CURRENT);
+    if (made != 0) {
+        if (errno != ENOMEM && errno != EPERM) FAIL("mlockall under a limit of %lu bytes gave errno %d", (unsigned long)limit, errno);
+        return 0;
+    }
+    CHECK(munlockall() == 0);
+    return 1;
+}
+
+static rlim_t smallest(int (*fits)(rlim_t), rlim_t high) {
+    rlim_t low = 0;
+    CHECK(fits(high));
+    while (high - low > 4096) {
+        rlim_t middle = (low + high) / 2 / 4096 * 4096;
+        if (fits(middle)) high = middle; else low = middle;
+    }
+    return high;
+}
+
+static void lazy_accounting(void) {
+    unsigned long pages, base;
+    pthread_t threads[5];
+    CHECK(getrlimit(RLIMIT_DATA, &old_data) == 0 && getrlimit(RLIMIT_MEMLOCK, &old_lock) == 0);
+    /* The limit of locked memory, for a program that is not the superuser's: the frames the stacks
+     * are to take count before they are taken. */
+    CHECK(setuid(1000) == 0);
+    rlim_t held = smallest(lock_fits, old_lock.rlim_max < (rlim_t)1 << 28 ? old_lock.rlim_max : (rlim_t)1 << 28);
+    for (int i = 0; i < 4; i++) threads[i] = lazy_thread(i, 2u << 20, SCHED_OTHER);
+    unsigned long before[4];
+    for (int i = 0; i < 4; i++) {
+        before[i] = PRESENT(lazy_addr[i], pages, base);
+        CHECK(before[i] < pages);
+    }
+    CHECK(!lock_fits(held + (1u << 20)));
+    CHECK(errno == ENOMEM);
+    for (int i = 0; i < 4; i++) CHECK(PRESENT(lazy_addr[i], pages, base) == before[i]);
+    CHECK(msync((void *)base, 4096, MS_SYNC | MS_INVALIDATE) == 0);
+    CHECK(lock_fits(held + (16u << 20)));
+    CHECK(mlockall(MCL_CURRENT) == 0);
+    for (int i = 0; i < 4; i++) CHECK(PRESENT(lazy_addr[i], pages, base) == pages);
+    CHECK(munlockall() == 0);
+    lazy_release(threads, 4);
+    CHECK(setrlimit(RLIMIT_MEMLOCK, &old_lock) == 0);
+    printf("relibc-threads: mlockall(MCL_CURRENT) checks RLIMIT_MEMLOCK against the frames the stacks take, and takes none past it ok\n");
+    /* RLIMIT_DATA: the least limit that lets a mapping of 64 pages through grows by the pages with
+     * frames of a stack of 8 MiB (the 16 of the top, a few more of the thread's own work), and
+     * by no part of its 2048. */
+    for (int i = 0; i < 4; i++) threads[i] = lazy_thread(i, 8u << 20, SCHED_OTHER);
+    for (int i = 0; i < 4; i++) CHECK(PRESENT(lazy_addr[i], pages, base) < 64 && pages == 2048);
+    rlim_t four = smallest(map_fits, old_data.rlim_max < (rlim_t)1 << 28 ? old_data.rlim_max : (rlim_t)1 << 28);
+    CHECK(four < (rlim_t)2 << 20);
+    threads[4] = lazy_thread(4, 8u << 20, SCHED_OTHER);
+    rlim_t five = smallest(map_fits, old_data.rlim_max < (rlim_t)1 << 28 ? old_data.rlim_max : (rlim_t)1 << 28);
+    CHECK(five >= four && five - four < 32 * 4096);
+    unsigned long quads[4 * 96];
+    int stacks = relibc_threads_lazy(quads, 96);
+    CHECK(stacks >= 5);
+    CHECK(map_fits(old_data.rlim_max));
+    CHECK(map_fits(five));
+    for (int i = 0; i < 5; i++) {
+        unsigned long present = PRESENT(lazy_addr[i], pages, base);
+        *(volatile char *)(base + 4096) = 1;
+        CHECK(PRESENT(lazy_addr[i], pages, base) == present + 1);
+        rlim_t exact = five + (i + 1) * 4096;
+        CHECK(!map_fits(exact - 1));
+        CHECK(map_fits(exact));
+    }
+    CHECK(setrlimit(RLIMIT_DATA, &old_data) == 0);
+    lazy_release(threads, 5);
+    printf("relibc-threads: %d lazy mappings, DATA hard limit %lu, five touches added 20480 bytes\n",
+           stacks, (unsigned long)old_data.rlim_max);
+    printf("relibc-threads: RLIMIT_DATA counts five stacks of 8 MiB by their pages with frames (%lu KiB with four, %lu with five) ok\n", (unsigned long)four / 1024, (unsigned long)five / 1024);
+}
+
 int main(void) {
     main_thread_at_its_base();
     stack_address();
@@ -2048,6 +2144,8 @@ int main(void) {
     cancel_when_enabled();
     stage = 13;
     timed_waits_across_a_second();
+    stage = 15;
+    lazy_accounting();
     printf("relibc-threads: ok\n");
     return 0;
 }

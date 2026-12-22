@@ -2285,8 +2285,8 @@ mod tests {
         let parent = add(&mut records).unwrap();
         let i = parent.index as usize;
         let mut groups = proto_process::Groups::EMPTY;
-        groups.count = 16;
-        groups.ids = [42; 16];
+        groups.count = proto_process::SUPPLEMENTARY_MAX as u32;
+        groups.ids = [42; proto_process::SUPPLEMENTARY_MAX];
         let limits = proto_process::ResourceLimits::initial(3 * 1024 * 1024);
         let root = records.get(i).unwrap().root;
         records.get_mut(i).unwrap().groups = groups;

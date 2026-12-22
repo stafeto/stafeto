@@ -69,8 +69,15 @@ static LOCKED_ALL: AtomicBool = AtomicBool::new(false);
 /// superuser always; another within RLIMIT_MEMLOCK, which is EPERM at 0 and
 /// ENOMEM past it.
 pub fn lock_check(bytes: u64) -> Result<(), i32> {
+    if bytes > lock_limit()? {
+        return Err(crate::constants::ENOMEM);
+    }
+    Ok(())
+}
+
+fn lock_limit() -> Result<u64, i32> {
     if crate::process::geteuid() == 0 {
-        return Ok(());
+        return Ok(u64::MAX);
     }
     let soft = {
         let _guard = Guard::lock();
@@ -81,8 +88,7 @@ pub fn lock_check(bytes: u64) -> Result<(), i32> {
     };
     match soft {
         0 => Err(EPERM),
-        soft if bytes > soft => Err(crate::constants::ENOMEM),
-        _ => Ok(()),
+        _ => Ok(soft),
     }
 }
 
@@ -90,14 +96,9 @@ pub fn lock_check(bytes: u64) -> Result<(), i32> {
 /// (MCL_FUTURE): the check of what is mapped now, and the mark for what is
 /// mapped later.
 pub fn lock_all(current: bool, future: bool) -> Result<(), i32> {
+    let limit = lock_limit()?;
     if current {
-        let used = rt::sys::process_memory(crate::allocation::process()).map_or(0, |m| m.used);
-        lock_check(used)?;
-        // The pages of the threads' stacks that no touch has reached have no
-        // frames yet: they take them now, as a lock of memory means.
-        crate::mmap::commit_lazy(None)?;
-    } else {
-        lock_check(0)?;
+        crate::mmap::commit_current(limit)?;
     }
     LOCK_FUTURE.store(future, Ordering::Relaxed);
     LOCKED_ALL.store(true, Ordering::Relaxed);
@@ -161,7 +162,7 @@ pub fn initialize_nofile() -> Result<(), i32> {
     let limit = crate::process::client().limit(NOFILE).map_err(errno)?;
     crate::shared::set_nofile_limit(limit.soft)
 }
-/// setgroups: EINVAL above the 16 places of the list, EPERM for a caller
+/// setgroups: EINVAL above the 32 places of the list, EPERM for a caller
 /// that is not the superuser.
 pub fn set_groups(list: &[u32]) -> Result<(), i32> {
     let mut groups = proto_process::Groups::EMPTY;

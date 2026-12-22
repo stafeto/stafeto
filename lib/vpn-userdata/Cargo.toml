@@ -1,0 +1,15 @@
+[package]
+name = "vpn-userdata"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "Reader of the user data of the VPN image: one line for each peer, no allocation, no network"
+
+[lib]
+bench = false
+
+[features]
+# Deliberate break (`cargo test -p vpn-userdata`, `cargo xtask fuzz`): a repeated key is accepted.
+break-duplicate-key = []

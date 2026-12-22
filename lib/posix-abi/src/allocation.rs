@@ -931,14 +931,32 @@ impl State {
     /// RLIMIT_DATA.
     pub(crate) fn within_data(&self, pages: usize) -> Result<(), i32> {
         let limit = LIMIT_DATA.load(Ordering::Relaxed);
-        if limit != u64::MAX {
-            let used =
-                self.space.count(Page::User) + self.space.count(Page::Own) - self.map.guard_pages();
-            if ((used + pages) * PAGE) as u64 > limit {
-                return Err(ENOMEM);
-            }
+        if limit == u64::MAX {
+            return Ok(());
+        }
+        let upper = self.space.count(Page::User) + self.space.count(Page::Own)
+            - self.map.guard_pages()
+            + pages;
+        let allowed = limit / PAGE as u64;
+        if upper as u64 <= allowed {
+            return Ok(());
+        }
+        let missing = self.lazy_missing().map_err(|_| ENOMEM)?;
+        if upper.saturating_sub(missing) as u64 > allowed {
+            return Err(ENOMEM);
         }
         Ok(())
+    }
+
+    /// A missing frame reduces the DATA charge and increases the cost of MCL_CURRENT.
+    pub(crate) fn lazy_missing(&self) -> Result<usize, rt::abi::Error> {
+        let mut missing = 0;
+        for (index, object) in self.map.objects().filter(|(_, object)| object.lazy) {
+            let pages: usize = self.map.pieces_of(index).map(|piece| piece.pages()).sum();
+            let held = sys::memory_info(&object.handle)?.pages as usize;
+            missing += pages.saturating_sub(held);
+        }
+        Ok(missing)
     }
 
     /// A run of `pages` unbacked pages of the room, from the bottom or the

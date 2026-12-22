@@ -43,7 +43,8 @@ const _: () = assert!(netd::places::SOCKETS_LIMIT.is_multiple_of(GROUP));
 pub type GroupSet = netd::groups::GroupMask<{ GROUPS.div_ceil(64) }>;
 const _: () = assert!(netd::places::SOCKETS_LIMIT <= netd::places::SOCKETS_MAX);
 /// The sockets of the service itself: the DHCP client and the ICMP socket.
-const SERVICE_SLOTS: usize = 2;
+/// With BOOT_DATA: the connection that is open and the one that was just aborted.
+const SERVICE_SLOTS: usize = if cfg!(feature = "boot-peers") { 4 } else { 2 };
 
 /// A socket of a description: the set it is in and its handle there.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -65,6 +66,11 @@ pub struct Storage<'a> {
     rx_data: [u8; ICMP_BYTES],
     tx_meta: [icmp::PacketMetadata; 4],
     tx_data: [u8; ICMP_BYTES],
+    /// The buffers of the one TCP socket of BOOT_DATA.
+    #[cfg(feature = "boot-peers")]
+    meta_rx: [u8; netd::imds::ANSWER],
+    #[cfg(feature = "boot-peers")]
+    meta_tx: [u8; netd::imds::HEAD],
 }
 
 impl Storage<'_> {
@@ -126,6 +132,14 @@ impl<'a> IcmpStorage<'a> {
         let _ = socket.bind(icmp::Endpoint::Ident(IDENT));
         socket
     }
+}
+
+/// What the connection of BOOT_DATA has to say.
+#[cfg(feature = "boot-peers")]
+pub struct MetaState {
+    pub can_send: bool,
+    pub got: usize,
+    pub ended: bool,
 }
 
 /// The identifier of the echo requests of PING.
@@ -220,6 +234,17 @@ pub struct Stack<'a> {
     service_ran: bool,
     pub lease: Option<Lease>,
     pub ping: Option<Ping>,
+    /// The TCP socket of BOOT_DATA, in the service's set, and where its buffers are.
+    #[cfg(feature = "boot-peers")]
+    meta: Option<SocketHandle>,
+    #[cfg(feature = "boot-peers")]
+    meta_dying: Option<SocketHandle>,
+    #[cfg(feature = "boot-peers")]
+    meta_next: u16,
+    #[cfg(feature = "boot-peers")]
+    meta_rx: *mut [u8; netd::imds::ANSWER],
+    #[cfg(feature = "boot-peers")]
+    meta_tx: *mut [u8; netd::imds::HEAD],
     #[cfg_attr(not(feature = "probe"), allow(dead_code))]
     seq: u16,
 }
@@ -268,6 +293,8 @@ impl<'a> Stack<'a> {
             tx_data: &raw mut storage.tx_data,
             borrowed: core::marker::PhantomData,
         };
+        #[cfg(feature = "boot-peers")]
+        let (meta_rx, meta_tx) = (&raw mut storage.meta_rx, &raw mut storage.meta_tx);
         // The four buffers of the ICMP socket are reached through these pointers alone, from here
         // on (`IcmpStorage::socket`); the destructuring below leaves them out.
         let Storage {
@@ -297,6 +324,16 @@ impl<'a> Stack<'a> {
             service_ran: false,
             lease: None,
             ping: None,
+            #[cfg(feature = "boot-peers")]
+            meta: None,
+            #[cfg(feature = "boot-peers")]
+            meta_dying: None,
+            #[cfg(feature = "boot-peers")]
+            meta_next: 0,
+            #[cfg(feature = "boot-peers")]
+            meta_rx,
+            #[cfg(feature = "boot-peers")]
+            meta_tx,
             seq: 0,
         }
     }
@@ -631,6 +668,116 @@ impl<'a> Stack<'a> {
         let socket = self.icmp_storage.socket();
         self.icmp = self.service.add(socket);
         self.group_at[GROUPS] = Self::deadline(self.iface.poll_at(instant(now_ns), &self.service));
+    }
+
+    /// The local port of the next connection of BOOT_DATA: one of 1000 above 50 000, the next
+    /// each time, so that a connection in its closing never meets a new one of the same name.
+    #[cfg(feature = "boot-peers")]
+    fn meta_port(&mut self) -> u16 {
+        self.meta_next = (self.meta_next + 1) % 1000;
+        50_000 + self.meta_next
+    }
+
+    /// A connection of BOOT_DATA to `remote`, from the interface's own address: a TCP socket in the
+    /// service's set over the buffers of the storage. False when one is open, or the stack
+    /// refuses.
+    #[cfg(feature = "boot-peers")]
+    pub fn meta_open(&mut self, remote: ([u8; 4], u16)) -> bool {
+        if self.meta.is_some() {
+            return false;
+        }
+        // SAFETY: the buffers are parts of the storage the stack borrows for 'a; only this
+        // socket reaches them, and it is removed (`meta_close`) before another is made.
+        let mut socket = unsafe {
+            tcp::Socket::new(
+                tcp::SocketBuffer::new((&mut *self.meta_rx).as_mut_slice()),
+                tcp::SocketBuffer::new((&mut *self.meta_tx).as_mut_slice()),
+            )
+        };
+        let remote = smoltcp::wire::IpEndpoint::new(IpAddress::Ipv4(ipv4(remote.0)), remote.1);
+        // From the interface's own address: with none the stack finds no source for a remote
+        // outside the link.
+        let Some(own) = self.lease.map(|l| l.address) else {
+            return false;
+        };
+        let local = smoltcp::wire::IpListenEndpoint {
+            addr: Some(IpAddress::Ipv4(ipv4(own))),
+            port: self.meta_port(),
+        };
+        if socket.connect(self.iface.context(), remote, local).is_err() {
+            return false;
+        }
+        self.meta = Some(self.service.add(socket));
+        self.service_due = true;
+        true
+    }
+
+    /// What the connection of BOOT_DATA has: whether it may send, the bytes that arrived
+    /// (moved into `into`, the count is returned), and whether it ended.
+    #[cfg(feature = "boot-peers")]
+    pub fn meta_poll(&mut self, into: &mut [u8]) -> Option<MetaState> {
+        let handle = self.meta?;
+        let socket = self.service.get_mut::<tcp::Socket>(handle);
+        let got = if socket.can_recv() {
+            socket.recv_slice(into).unwrap_or(0)
+        } else {
+            0
+        };
+        let ended = matches!(
+            socket.state(),
+            tcp::State::Closed
+                | tcp::State::TimeWait
+                | tcp::State::CloseWait
+                | tcp::State::Closing
+                | tcp::State::LastAck
+        ) && !socket.can_recv();
+        Some(MetaState {
+            can_send: socket.may_send() && socket.can_send(),
+            got,
+            ended,
+        })
+    }
+
+    /// Sends the request of BOOT_DATA; true when the whole of it was queued.
+    #[cfg(feature = "boot-peers")]
+    pub fn meta_send(&mut self, bytes: &[u8]) -> bool {
+        let Some(handle) = self.meta else {
+            return false;
+        };
+        let socket = self.service.get_mut::<tcp::Socket>(handle);
+        let queued = socket.send_slice(bytes).unwrap_or(0) == bytes.len();
+        self.service_due = true;
+        queued
+    }
+
+    /// Ends the connection of BOOT_DATA at once and wipes its buffers.
+    #[cfg(feature = "boot-peers")]
+    pub fn meta_close(&mut self) {
+        if let Some(handle) = self.meta.take() {
+            self.service.get_mut::<tcp::Socket>(handle).abort();
+            self.service_due = true;
+            // The reset goes out in the next pass of the service's set; the socket is removed
+            // after it, in the step that finds it closed (`meta_reap`), and the buffers are
+            // wiped here, so no byte of the text stays.
+            self.meta_dying = Some(handle);
+        }
+        // SAFETY: the socket that held the buffers has `abort`ed and takes no more bytes.
+        unsafe {
+            (*self.meta_rx).fill(0);
+            (*self.meta_tx).fill(0);
+        }
+    }
+
+    /// Removes the aborted socket once its reset went out.
+    #[cfg(feature = "boot-peers")]
+    pub fn meta_reap(&mut self) {
+        if let Some(handle) = self.meta_dying {
+            let closed = self.service.get::<tcp::Socket>(handle).state() == tcp::State::Closed;
+            if closed {
+                drop(self.service.remove(handle));
+                self.meta_dying = None;
+            }
+        }
     }
 
     /// How the PING in flight ended, if it did: the reply is in the socket

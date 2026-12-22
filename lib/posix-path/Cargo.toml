@@ -7,5 +7,10 @@ repository.workspace = true
 license = "GPL-3.0-or-later WITH GCC-exception-3.1"
 description = "Single-process path state for the stafeto Rust POSIX library"
 
+[features]
+# Deliberate break (`cargo xtask posix-resources breaks`, the host tests of this crate): `..` is applied to
+# the text of a long pathname before the links in it are resolved.
+break-long-dotdot = []
+
 [dependencies]
 proto-fs = { path = "../../proto/fs" }

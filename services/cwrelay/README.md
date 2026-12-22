@@ -32,7 +32,7 @@ handshake CPU, full and resumed, and the peak memory are measured on AWS.
 - Logs: the console, read from the mirror that init maps read-only (feature `console-mirror`, with
   init's `uart-mirror` and the driver's `mirror`): the kernel's log and the output of services in
   order, every 200 ms. The output of the terminal session is not in the mirror; its bytes are
-  counted and the count goes up as a metric. A burst that wraps the 64 records loses the oldest;
+  counted and the count goes up as a metric. A burst that wraps the 256 records loses the oldest; the reader starts before the user data is fetched, so the lines of the boot are kept (queued, up to 512, and dropped when the program turns out to be off);
   the reader counts them (`cwrelay.console_lost`). Without the feature the logs hold the
   program's own lines. Stream named by the instance id, `CreateLogStream` and `PutLogEvents` in
   batches under the 1 MiB rule.

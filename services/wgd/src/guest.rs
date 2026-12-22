@@ -11,7 +11,15 @@ use rt::{Handle, sys};
 use wgd::Tunnel;
 use zeroize::Zeroizing;
 
+#[cfg(feature = "session-probe")]
+#[path = "session_probe.rs"]
+mod session_probe;
+
 rt::entry!(main);
+
+#[cfg(feature = "flood-probe")]
+#[path = "flood.rs"]
+mod flood;
 
 const RING: usize = 0x10_0000_0000;
 const CONFIG: usize = proto_init::VPN_ADDRESS;
@@ -47,10 +55,9 @@ fn run() -> Result<()> {
         .take::<Budget>("shake")
         .map_err(|_| "handshake budget")?;
     #[cfg(feature = "boot-peers")]
-    let (generation, length) = {
+    let generation = {
         let args = proto_init::ServiceArgs::read(start.args()).map_err(|_| "startup args")?;
-        let n = u32::from_le_bytes(args.own.try_into().map_err(|_| "snapshot length")?) as usize;
-        (u64::from(args.instance) + 1, n)
+        u64::from(args.instance) + 1
     };
     #[cfg(not(feature = "boot-peers"))]
     let snapshot = start
@@ -58,6 +65,10 @@ fn run() -> Result<()> {
         .map_err(|_| "snapshot")?;
     let channel = sys::channel_create(LEVEL).map_err(|_| "channel")?;
     let wait = Waiter::new(&channel, 0, LEVEL).map_err(|_| "timer")?;
+    // The user data may still be on its way from the metadata service: nothing is attached, no
+    // key is drawn and nothing answers until the snapshot is ready.
+    #[cfg(feature = "boot-peers")]
+    snapshot_ready(&channel, &wait);
     #[cfg(feature = "boot-peers")]
     let private = Zeroizing::new(entropy(&start.parent).map_err(|_| "NO_ENTROPY")?);
     let seed = Zeroizing::new(entropy(&start.parent)?);
@@ -92,6 +103,7 @@ fn run() -> Result<()> {
     {
         return Err("writable snapshot");
     }
+    rt::println!("wgd: snapshot write refused");
     // SAFETY: init handed over a private read-only page, valid until unmap.
     let page = unsafe { &*(CONFIG as *const [u8; SNAPSHOT]) };
     #[cfg(not(feature = "boot-peers"))]
@@ -107,12 +119,16 @@ fn run() -> Result<()> {
     .ok_or("configuration")?;
     #[cfg(feature = "boot-peers")]
     let mut tunnel = {
-        let file = page.get(..length).ok_or("snapshot length")?;
+        let file = proto_init::public_data(page).map_err(|_| "snapshot length")?;
+        if let Some(error) = Tunnel::user_data_error(file) {
+            rt::println!("vpn: {error}");
+        }
         let tunnel = Tunnel::from_boot(
             file,
             &private,
             *seed,
             cfg.address,
+            cfg.prefix.try_into().map_err(|_| "prefix")?,
             cfg.mac,
             attached.block_first.try_into().map_err(|_| "block")?,
         )
@@ -136,15 +152,36 @@ fn run() -> Result<()> {
     }
     store(sw::FILL_HEAD, L.rx_slots);
     join(&net)?;
+    #[cfg(feature = "session-probe")]
+    session_probe::run(&net);
     let thread = &start.thread;
     sys::thread_bind_budget(thread, &data).map_err(|_| "bind data")?;
     sys::thread_set_priority(thread, levels::WGD_DATA.level, Policy::Fifo)
         .map_err(|_| "data priority")?;
     rt::println!("wgd: ready");
+    #[cfg(feature = "flood-probe")]
+    {
+        flood::bench();
+        let began = rt::time::now();
+        for _ in 0..20 {
+            sys::thread_set_priority(thread, levels::WGD_SHAKE.level, Policy::Fifo)
+                .map_err(|_| "shake priority")?;
+            sys::thread_rebind_budget(thread, &shake, &data).map_err(|_| "bind shake")?;
+            sys::thread_rebind_budget(thread, &data, &shake).map_err(|_| "restore data")?;
+            sys::thread_set_priority(thread, levels::WGD_DATA.level, Policy::Fifo)
+                .map_err(|_| "restore priority")?;
+        }
+        rt::println!(
+            "wgd-cost: switch={}",
+            rt::time::ticks_to_ns(rt::time::now().saturating_sub(began)) / 20
+        );
+    }
     #[cfg(feature = "boot-peers")]
     let mut announce = 0;
     #[cfg(feature = "restart-probe")]
     let mut kill_at = u64::MAX;
+    #[cfg(feature = "flood-probe")]
+    let mut probe = flood::Probe::new(cfg.address, cfg.mac, [2, 0, 0, 0, 0, 2]);
     let mut input = [0; 1514];
     let mut output = [0; 1514];
     let mut arp_at = 0;
@@ -153,6 +190,14 @@ fn run() -> Result<()> {
         let now = rt::time::ticks_to_ns(rt::time::now());
         #[cfg(feature = "boot-peers")]
         if now >= announce {
+            // The restart image has no UART service to reassemble tagged
+            // pieces. Even a ten-digit generation fits in one debug_write.
+            #[cfg(feature = "restart-probe")]
+            rt::println!(
+                "wgd: g{generation} {}",
+                wgd::public_text(&tunnel.public_key())
+            );
+            #[cfg(not(feature = "restart-probe"))]
             rt::println!(
                 "wgd: generation {generation} public key {}",
                 wgd::public_text(&tunnel.public_key())
@@ -164,6 +209,14 @@ fn run() -> Result<()> {
             rt::println!("wgd: probe kill generation 1");
             sys::process_kill(&start.process).map_err(|_| "probe kill")?;
             return Err("probe survived kill");
+        }
+        #[cfg(feature = "flood-probe")]
+        {
+            let mut marker = [0; 50];
+            if probe.due(now, &mut marker) {
+                ring.transmit(&marker)?;
+            }
+            probe.report(now);
         }
         if now >= arp_at {
             let mut arp = [0u8; 42];
@@ -188,6 +241,8 @@ fn run() -> Result<()> {
             }
             tick_at = now + 100_000_000;
         }
+        #[cfg(feature = "flood-probe")]
+        probe.backlog(load(sw::DONE_HEAD).wrapping_sub(ring.tail));
         let Some(n) = ring.receive(&mut input)? else {
             store(sw::CONSUMER_IDLE, 1);
             core::sync::atomic::fence(Ordering::SeqCst);
@@ -206,17 +261,41 @@ fn run() -> Result<()> {
             store(sw::CONSUMER_IDLE, 0);
             continue;
         };
+        #[cfg(feature = "flood-probe")]
+        let began = rt::time::now();
         let frame = &mut input[..n];
         tunnel.learn_gateway(frame, gateway);
         let handshake = Tunnel::is_handshake(frame);
-        // A single ring owner switches accounting before doing any handshake work.
-        if handshake {
+        #[cfg(feature = "flood-probe")]
+        let class = if handshake {
+            flood::Probe::class(frame)
+        } else {
+            0
+        };
+        // Length, type and MAC1 are checked at the level and budget of the data path, and
+        // nothing is counted for a frame that fails them. A single ring owner switches
+        // accounting only for an initiation that is admitted to answer.
+        let admit = if handshake {
+            tunnel.admit_frame(now, frame)
+        } else {
+            wgd::Admit::Drop
+        };
+        let work = admit != wgd::Admit::Drop;
+        if work {
             sys::thread_set_priority(thread, levels::WGD_SHAKE.level, Policy::Fifo)
                 .map_err(|_| "shake priority")?;
             sys::thread_rebind_budget(thread, &shake, &data).map_err(|_| "bind shake")?;
         }
-        let send = tunnel.receive(now, frame, &mut output);
-        if handshake {
+        let send = if handshake {
+            if work {
+                tunnel.answer_frame(now, frame, &mut output, admit)
+            } else {
+                None
+            }
+        } else {
+            tunnel.receive_data(now, frame, &mut output)
+        };
+        if work {
             sys::thread_rebind_budget(thread, &data, &shake).map_err(|_| "restore data")?;
             sys::thread_set_priority(thread, levels::WGD_DATA.level, Policy::Fifo)
                 .map_err(|_| "restore priority")?;
@@ -226,7 +305,38 @@ fn run() -> Result<()> {
             if handshake && generation == 1 && kill_at == u64::MAX {
                 kill_at = now + 5_000_000_000;
             }
+            #[cfg(feature = "flood-probe")]
+            if !handshake {
+                probe.data(now, &output[14..n]);
+            }
             ring.transmit(&output[..n])?;
+        }
+        #[cfg(feature = "flood-probe")]
+        if handshake {
+            let spent = rt::time::ticks_to_ns(rt::time::now().saturating_sub(began));
+            probe.handshake(class, spent, send.map(|_| output[42]));
+        }
+    }
+}
+
+/// Waits until init says the snapshot at `CONFIG` is ready (its state word, read with Acquire
+/// order, goes from pending to ready or failed once). The wait is on the timer, a tenth of a
+/// second at a time, never a spin. In the state failed init has printed the reason, and this
+/// process stays idle: it attaches to nothing and is no reason for a restart.
+#[cfg(feature = "boot-peers")]
+fn snapshot_ready(channel: &Handle<Channel>, wait: &Waiter) {
+    // SAFETY: init mapped the page, aligned, read-only, before this process ran.
+    let state = unsafe { &*(CONFIG as *const AtomicU32) };
+    loop {
+        let wake = rt::time::ticks_to_ns(rt::time::now()) + 100_000_000;
+        match state.load(Ordering::Acquire) {
+            proto_init::VPN_READY => return,
+            proto_init::VPN_FAILED => {
+                let _ = wait.receive_until(channel, wake + 900_000_000);
+            }
+            _ => {
+                let _ = wait.receive_until(channel, wake);
+            }
         }
     }
 }

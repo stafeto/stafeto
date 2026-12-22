@@ -911,6 +911,9 @@ pub enum Work {
     /// Shows what is left of the kernel log once its reader, the
     /// console's driver, ended for good.
     ShowLog = 4,
+    /// One poll of the boot data exchange with the network service (`BOOT_DATA`): a call that
+    /// never waits.
+    BootData = 5,
 }
 
 impl Work {
@@ -919,9 +922,15 @@ impl Work {
     }
 
     pub fn from_byte(byte: u8) -> Option<Work> {
-        [Work::Load, Work::Teardown, Work::Kill, Work::ShowLog]
-            .into_iter()
-            .find(|w| w.byte() == byte)
+        [
+            Work::Load,
+            Work::Teardown,
+            Work::Kill,
+            Work::ShowLog,
+            Work::BootData,
+        ]
+        .into_iter()
+        .find(|w| w.byte() == byte)
     }
 }
 
@@ -1741,8 +1750,8 @@ mod tests {
         assert_eq!(w.as_bytes()[80..82], [0, 0]);
         assert_eq!(Stats::read(w.as_bytes()), Ok(idle));
         // A work without its record, a record without its work, a work
-        // past the four, and a byte that must be zero.
-        for (at, byte) in [(81, 0), (80, 0), (80, 5), (86, 2), (87, 1), (4, 1)] {
+        // past the five, and a byte that must be zero.
+        for (at, byte) in [(81, 0), (80, 0), (80, 6), (86, 2), (87, 1), (4, 1)] {
             let mut bad = bytes.to_vec();
             bad[at] = byte;
             assert_eq!(Stats::read(&bad), Err(Status::BadSize), "byte {at}");

@@ -53,7 +53,13 @@ impl<'a> Revoked<'a> {
         let mut previous: Option<Name> = None;
         while let Some((n, line)) = next(&mut lines)? {
             let r = parse_entry(line).ok_or(bad(n))?;
-            if previous.is_some_and(|p| p.as_str() >= r.name.as_str()) {
+            if previous.is_some_and(|p| {
+                if cfg!(feature = "break-revoked-repeats") {
+                    p.as_str() > r.name.as_str()
+                } else {
+                    p.as_str() >= r.name.as_str()
+                }
+            }) {
                 return Err(bad(n));
             }
             previous = Some(r.name);

@@ -1,3 +1,1 @@
 # Start from libc-test-pass.txt on every root. Each row requires exit 1 and the diagnostic.
-# issue: pending (layered posix_spawnp of echo returns EACCES)
-layered functional/spawn failed, got 13 want 0

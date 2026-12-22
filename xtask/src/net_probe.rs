@@ -32,7 +32,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::qemu::{Input, Run};
+use crate::qemu::{Input, Run, marker_in};
 use crate::{
     BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, TERM_B, Variant, build, build_boot_image, qemu,
     run_until,
@@ -40,13 +40,13 @@ use crate::{
 
 pub use crate::net::NETD_STACK_SIZE;
 
-const RNG: ImageProgram = (
+pub(crate) const RNG: ImageProgram = (
     "virtio-rng",
     "virtio-rng",
     crate::entropy::RNG_STACK_SIZE,
     &[],
 );
-const ENTROPY: ImageProgram = (
+pub(crate) const ENTROPY: ImageProgram = (
     "entropy",
     "entropy",
     crate::entropy::ENTROPY_STACK_SIZE,
@@ -54,7 +54,7 @@ const ENTROPY: ImageProgram = (
 );
 /// The stack of the client: the roles keep tables of 64 connections.
 const PROBE_STACK_SIZE: u32 = 128 * 1024;
-const RAM: ImageProgram = ("ramfs", "ramfs", crate::RAMFS_STACK_SIZE, &[]);
+pub(crate) const RAM: ImageProgram = ("ramfs", "ramfs", crate::RAMFS_STACK_SIZE, &[]);
 
 /// Public test fixtures confined to the loopback probe.
 pub fn vpn_fixture() -> [u8; 111] {
@@ -77,6 +77,76 @@ pub fn wgd(args: &[String]) -> Result<(), String> {
         [a] if a == "restart" => true,
         _ => return Err("usage: cargo xtask wgd-probe [restart]".into()),
     };
+    wgd_run(restart, None, None).map(drop)
+}
+
+/// The deliberate breaks of `net-wgd`.
+#[derive(Clone, Copy)]
+enum Break {
+    /// The image whose snapshot of the configuration is writable.
+    Snapshot,
+    /// The network service lets the session of `wgd` through for every method.
+    Methods,
+}
+
+/// The probe of the tunnel service in the ci (`cargo xtask net-wgd [break|break-methods]`): the
+/// public configuration path of `wgd-probe restart` with a user-space peer
+/// (`lib/wg/examples/peer.rs`), which needs neither Docker nor privilege, and the probe of the
+/// session of `wgd` with the network service (`services/wgd/src/session_probe.rs`). `break`
+/// boots the image whose snapshot of the configuration is writable and requires the probe to
+/// fail on it; `break-methods` boots the image whose network service lets that session use
+/// every method and requires the probe to fail on it.
+pub fn net_wgd(args: &[String]) -> Result<(), String> {
+    let broken = match args {
+        [] => None,
+        [a] if a == "break" => Some(Break::Snapshot),
+        [a] if a == "break-methods" => Some(Break::Methods),
+        _ => return Err("usage: cargo xtask net-wgd [break|break-methods]".into()),
+    };
+    // WGD_PEER names another user-space peer with the same line protocol (an independent
+    // implementation, see docs/design/vpn.md).
+    let peer = match std::env::var_os("WGD_PEER") {
+        Some(other) => std::path::PathBuf::from(other),
+        None => {
+            crate::run_cmd(crate::cargo().args([
+                "build",
+                "--locked",
+                "-p",
+                "wg",
+                "--example",
+                "peer",
+            ]))?;
+            crate::target_dir().join("debug/examples/peer")
+        }
+    };
+    let output = wgd_run(true, Some(&peer), broken)?;
+    let (name, marker) = match broken {
+        None => return Ok(()),
+        Some(Break::Snapshot) => ("net-wgd break", "the snapshot of the tunnel can be written"),
+        Some(Break::Methods) => ("net-wgd break-methods", "wgd: session probe open:"),
+    };
+    match output {
+        None => Err(format!("{name}: the probe passed on the broken image")),
+        Some(text) if text.contains(marker) => {
+            for line in text.lines().filter(|l| l.contains("session probe")) {
+                println!("{line}");
+            }
+            println!("{name}: caught: {marker}");
+            Ok(())
+        }
+        Some(text) => Err(format!(
+            "{name}: the probe failed for another reason:\n{text}"
+        )),
+    }
+}
+
+/// Runs `tools/wgd-probe.py`. With `peer` the peer is that program. With `broken` the probe must
+/// fail, and its text is returned (`None` when it passed).
+fn wgd_run(
+    restart: bool,
+    peer: Option<&std::path::Path>,
+    broken: Option<Break>,
+) -> Result<Option<String>, String> {
     const VPN: [ImageProgram; 6] = [
         ("init", "init", INIT_STACK_SIZE, &["table-vpn"]),
         RAM,
@@ -88,20 +158,87 @@ pub fn wgd(args: &[String]) -> Result<(), String> {
     const RESTART: [ImageProgram; 6] = {
         let mut programs = VPN;
         programs[0].3 = &["vpn-public"];
-        programs[5].3 = &["restart-probe"];
+        programs[5].3 = &["restart-probe", "session-probe"];
+        programs
+    };
+    const WRITABLE: [ImageProgram; 6] = {
+        let mut programs = RESTART;
+        programs[0].3 = &["break-vpn-snapshot-writable"];
+        programs
+    };
+    const OPEN: [ImageProgram; 6] = {
+        let mut programs = RESTART;
+        programs[4].3 = &["break-vpn-methods-open"];
         programs
     };
     let kernel = build(Variant::Normal)?;
-    let name = if restart {
-        "boot-wgd-restart.img"
-    } else {
-        "boot-wgd-probe.img"
+    let (name, programs) = match (restart, broken) {
+        (_, Some(Break::Snapshot)) => ("boot-wgd-writable.img", &WRITABLE),
+        (_, Some(Break::Methods)) => ("boot-wgd-open.img", &OPEN),
+        (true, None) => ("boot-wgd-restart.img", &RESTART),
+        (false, None) => ("boot-wgd-probe.img", &VPN),
     };
-    let image = build_boot_image(name, if restart { &RESTART } else { &VPN }, BOOT_PROFILE)?;
+    let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let mut command = std::process::Command::new("python3");
+    command
+        .arg(crate::root().join("tools/wgd-probe.py"))
+        .args(restart.then_some("restart"))
+        .args(qemu::args(&qemu::VIRT, &kernel.image, Some(&image)))
+        .args(qemu::HEADLESS);
+    if let Some(peer) = peer {
+        command.env("WGD_PEER", peer);
+    }
+    if broken.is_none() {
+        return crate::run_cmd(&mut command).map(|()| None);
+    }
+    let output = command.output().map_err(|e| format!("{command:?}: {e}"))?;
+    if output.status.success() {
+        return Ok(None);
+    }
+    Ok(Some(
+        String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr),
+    ))
+}
+
+/// `cargo xtask wgd-flood --phases g:u:r:ms,... [--echo N] [--sources N] [--shift S]`: a flood of
+/// handshake initiations on `wgd` under -icount on one CPU, with an honest peer beside it
+/// (`tools/wgd-flood.py`, `lib/wg/examples/flood.rs`). Rates are per second of guest time.
+pub fn wgd_flood(args: &[String]) -> Result<(), String> {
+    const FLOOD: [ImageProgram; 6] = [
+        (
+            "init",
+            "init",
+            INIT_STACK_SIZE,
+            &["vpn-public", "vpn-one-cpu"],
+        ),
+        RAM,
+        RNG,
+        ENTROPY,
+        ("netd", "netd", NETD_STACK_SIZE, &[]),
+        ("wgd", "wgd", 512 * 1024, &["flood-probe"]),
+    ];
+    crate::run_cmd(crate::cargo().args([
+        "build",
+        "--locked",
+        "--release",
+        "-p",
+        "wg",
+        "--example",
+        "flood",
+    ]))?;
+    let kernel = build(Variant::Normal)?;
+    let image = build_boot_image("boot-wgd-flood.img", &FLOOD, BOOT_PROFILE)?;
+    let log = crate::target_dir().join("wgd-flood.console");
     crate::run_cmd(
         std::process::Command::new("python3")
-            .arg(crate::root().join("tools/wgd-probe.py"))
-            .args(restart.then_some("restart"))
+            .arg(crate::root().join("tools/wgd-flood.py"))
+            .arg("--peer")
+            .arg(crate::target_dir().join("release/examples/flood"))
+            .arg("--log")
+            .arg(log)
+            .args(args)
+            .arg("--")
             .args(qemu::args(&qemu::VIRT, &kernel.image, Some(&image)))
             .args(qemu::HEADLESS),
     )
@@ -669,17 +806,6 @@ pub const CONNECT_MAX_US: u64 = 200_000;
 /// The longest chain the table of destinations may walk in a run.
 const DEMUX_PROBE_MAX: u64 = netd::demux::PROBE_LIMIT as u64;
 
-/// Whether `line` holds the line `marker`. The service works under a time budget, so a program
-/// below it can run while it is part way through a line of the console, and a line is written in
-/// pieces of at most 64 bytes: a line of the client may come after the start of a line of the
-/// service (the marker ends the line), and one of the client that the service cut in two has
-/// its first 48 bytes whole.
-fn marker_in(line: &str, marker: &str) -> bool {
-    line == marker
-        || line.ends_with(marker)
-        || (marker.len() > 48 && marker.is_char_boundary(48) && line.contains(&marker[..48]))
-}
-
 /// Waits for a line that holds `marker` (`marker_in`: the console may glue it to the end of
 /// another line). A timeout that finds the marker as a substring of a collected line says so.
 fn expect_marker_line(
@@ -704,10 +830,10 @@ fn expect_marker_line(
 pub fn verdict(lines: &[String], mode: Mode, roles: Roles) -> Result<(), String> {
     let count = |marker: &str| lines.iter().filter(|l| marker_in(l, marker)).count();
     let has_prefix = |prefix: &str| lines.iter().any(|l| l.contains(prefix));
-    if let Some(failed) = lines.iter().find(|l| l.starts_with("net-probe: failed")) {
+    if let Some(failed) = lines.iter().find(|l| l.contains("net-probe: failed")) {
         return Err(failed.clone());
     }
-    if lines.iter().any(|l| l == "net: tell from a request") {
+    if lines.iter().any(|l| l.contains("net: tell from a request")) {
         return Err("a request told a wait of an interest set itself".to_owned());
     }
     let (addressed, other) = match mode {
@@ -2273,10 +2399,13 @@ mod tests {
             &format!("net: frames rx 304 tx 307 listen{long}"),
             long
         ));
-        assert!(marker_in(
-            "net-probe: after restart config 10.0.2.15/24 gw 10.0.2.2 dnnet: frames rx 2 tx 4",
-            long
-        ));
+        let head =
+            "net-probe: after restart config 10.0.2.15/24 gw 10.0.2.2 dnnet: frames rx 2 tx 4";
+        assert!(!marker_in(head, long));
+        let recovered =
+            qemu::rejoin_lines(&[head.into(), "s 10.0.2.3 mac 52:54:00:12:34:56".into()]);
+        assert!(recovered.iter().any(|l| marker_in(l, long)));
+        assert!(!marker_in(&format!("{}wrong MAC", &long[..59]), long));
         // Another line of the client, or a short line cut short, is not it.
         assert!(!marker_in(
             "net-probe: config 10.0.2.15/24 gw 10.0.2.2 dns 10.0.2.3",

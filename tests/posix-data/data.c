@@ -28,6 +28,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <limits.h>
 #include <spawn.h>
 #include <stdint.h>
@@ -1025,7 +1026,7 @@ static int rmdir_non_empty_and_cwd(void) {
     DATA_CHECK(rmdir("/data/w-rm") == -1 && (errno == ENOTEMPTY || errno == EEXIST));
     DATA_CHECK(unlink("/data/w-rm/f") == 0);
     errno = 0;
-    DATA_CHECK(unlink("/data/w-rm") == -1 && errno == EISDIR);
+    DATA_CHECK(unlink("/data/w-rm") == -1 && errno == EPERM);
     DATA_CHECK(chdir("/data/w-rm") == 0);
     errno = 0;
     DATA_CHECK(rmdir("/data/w-rm") == -1 && errno == EBUSY); /* the current directory */
@@ -1062,6 +1063,117 @@ static int chown_by_user_body(void) {
     DATA_CHECK(chown("/data/w-owned", 2000, (gid_t)-1) == -1 && errno == EPERM);
     DATA_CHECK(chown("/data/w-owned", (uid_t)-1, 100) == 0); /* its own group */
     DATA_CHECK(chmod("/data/w-owned", 0600) == 0);
+    return 0;
+}
+
+
+/* NGROUPS_MAX 32: the 32nd supplementary group grants access on /data, the 31st does not reach it. */
+static int groups32_list(gid_t *list, int count) {
+    for (int i = 0; i < 32; i++) list[i] = (gid_t)(5000 + i);
+    return setgroups((size_t)count, list);
+}
+static int groups32_open_body(void) {
+    gid_t list[32];
+    DATA_CHECK(groups32_list(list, 32) == 0);
+    DATA_CHECK(setgid(2000) == 0 && setuid(1000) == 0);
+    int fd = open("/data/w-g32", O_RDWR);
+    DATA_CHECK(fd >= 0 && close(fd) == 0);
+    return 0;
+}
+static int groups32_refused_body(void) {
+    gid_t list[32];
+    DATA_CHECK(groups32_list(list, 31) == 0);
+    DATA_CHECK(setgid(2000) == 0 && setuid(1000) == 0);
+    errno = 0;
+    DATA_CHECK(open("/data/w-g32", O_RDWR) == -1 && errno == EACCES);
+    return 0;
+}
+static int group_32_grants_access(void) {
+    int fd = open("/data/w-g32", O_WRONLY | O_CREAT | O_EXCL, 0600);
+    DATA_CHECK(fd >= 0 && fchown(fd, 0, 5031) == 0 && fchmod(fd, 0070) == 0 && close(fd) == 0);
+    pid_t pid = fork();
+    DATA_CHECK(pid >= 0);
+    if (pid == 0) _exit(groups32_open_body() == 0 ? 0 : 31);
+    DATA_CHECK(wait_ok(pid) == 0);
+    pid = fork();
+    DATA_CHECK(pid >= 0);
+    if (pid == 0) _exit(groups32_refused_body() == 0 ? 0 : 32);
+    DATA_CHECK(wait_ok(pid) == 0);
+    DATA_CHECK(unlink("/data/w-g32") == 0);
+    return 0;
+}
+
+/* Pathnames of up to 4095 bytes below /data: the library resolves the directory part in pieces. */
+static char *dl_name(const char *dir, const char *name, size_t total) {
+    size_t d = strlen(dir), n = strlen(name);
+    char *text = malloc(total + 1);
+    if (!text) return NULL;
+    memcpy(text, dir, d);
+    size_t at = d;
+    if (d == 0 || dir[d - 1] != '/') text[at++] = '/';
+    while (at + n + 2 <= total) { text[at++] = '.'; text[at++] = '/'; }
+    while (at + n < total) text[at++] = '/';
+    memcpy(text + at, name, n);
+    text[at + n] = 0;
+    return text;
+}
+static int dl_exists(const char *path) {
+    struct stat info;
+    return stat(path, &info) == 0;
+}
+static int long_paths_on_data(void) {
+    char *file = dl_name("/data", "w-lp-file", 4000);
+    char *other = dl_name("/data", "w-lp-other", 3000);
+    char *folder = dl_name("/data", "w-lp-dir", 3500);
+    DATA_CHECK(file && other && folder);
+    int fd = open(file, O_CREAT | O_EXCL | O_RDWR, 0644);
+    DATA_CHECK(fd >= 0 && write(fd, "x", 1) == 1 && close(fd) == 0);
+    errno = 0;
+    DATA_CHECK(open(file, O_CREAT | O_EXCL | O_RDWR, 0644) == -1 && errno == EEXIST);
+    struct stat info;
+    DATA_CHECK(dl_exists("/data/w-lp-file") && stat(file, &info) == 0 && info.st_size == 1);
+    DATA_CHECK(lstat(file, &info) == 0 && access(file, R_OK) == 0);
+    DATA_CHECK(chmod(file, 0600) == 0 && stat("/data/w-lp-file", &info) == 0 && (info.st_mode & 0777) == 0600);
+    fd = open(file, O_RDONLY);
+    DATA_CHECK(fd >= 0 && close(fd) == 0);
+    DATA_CHECK(mkdir(folder, 0755) == 0 && dl_exists("/data/w-lp-dir") && rmdir(folder) == 0);
+    DATA_CHECK(rename(file, "/data/w-lp-file2") == 0 && dl_exists("/data/w-lp-file2") && !dl_exists("/data/w-lp-file"));
+    DATA_CHECK(rename("/data/w-lp-file2", file) == 0 && dl_exists("/data/w-lp-file"));
+    DATA_CHECK(rename(file, other) == 0 && dl_exists("/data/w-lp-other"));
+    char *real = realpath(other, NULL);
+    DATA_CHECK(real && strcmp(real, "/data/w-lp-other") == 0);
+    free(real);
+    char *home = dl_name("/data", "", 3800);
+    char here[512];
+    DATA_CHECK(home && chdir(home) == 0 && getcwd(here, sizeof here) && strcmp(here, "/data") == 0);
+    DATA_CHECK(chdir("/") == 0);
+    DIR *directory = opendir(home);
+    DATA_CHECK(directory != NULL && closedir(directory) == 0);
+    free(home);
+    DATA_CHECK(unlink(other) == 0 && !dl_exists("/data/w-lp-other"));
+    /* A name past 511 bytes is ENAMETOOLONG and leaves nothing behind. */
+    char a[256], b[256], deep[600];
+    memset(a, 'a', 240); a[240] = 0;
+    memset(b, 'b', 240); b[240] = 0;
+    snprintf(deep, sizeof deep, "/data/%s", a);
+    DATA_CHECK(mkdir(deep, 0755) == 0);
+    snprintf(deep, sizeof deep, "/data/%s/%s", a, b);
+    DATA_CHECK(mkdir(deep, 0755) == 0);
+    char *over = dl_name(deep, "name-past-the-limit-of-the-path-xxxxxx", 1200);
+    errno = 0;
+    DATA_CHECK(over && open(over, O_CREAT | O_EXCL | O_RDWR, 0644) == -1 && errno == ENAMETOOLONG);
+    DIR *listing = opendir(deep);
+    int entries = 0;
+    DATA_CHECK(listing != NULL);
+    for (struct dirent *entry; (entry = readdir(listing)) != NULL;) if (entry->d_name[0] != '.') entries++;
+    closedir(listing);
+    DATA_CHECK(entries == 0);
+    free(over);
+    snprintf(deep, sizeof deep, "/data/%s/%s", a, b);
+    DATA_CHECK(rmdir(deep) == 0);
+    snprintf(deep, sizeof deep, "/data/%s", a);
+    DATA_CHECK(rmdir(deep) == 0);
+    free(file); free(other); free(folder);
     return 0;
 }
 
@@ -1497,6 +1609,8 @@ static int write_run(void) {
     run_check("rmdir non-empty and cwd", rmdir_non_empty_and_cwd);
     run_check("times and chmod of an open file", times_and_chmod_of_an_open_file);
     run_check("chown by 1000", chown_by_a_user_is_refused);
+    run_check("group 32 grants access", group_32_grants_access);
+    run_check("pathnames of 4000 bytes", long_paths_on_data);
     run_check("sticky directory", sticky_directory);
     run_check("a non-owner cannot write", a_non_owner_cannot_write);
     run_check("setuid then write", setuid_then_write);
@@ -3562,10 +3676,10 @@ static int calls_through_a_link_follow(void) {
         snprintf(from, sizeof from, "/lnk2/c%d", i);
         DATA_CHECK(unlink(from) == 0);
     }
-    /* Twenty links that go back and forth: two of the budget each, 40 in all. */
-    for (int i = 0; i < 20; i++) {
+    /* 33 links that go back and forth: each counts once, 32 are followed (LINKS_MAX) and the 33rd is ELOOP. */
+    for (int i = 0; i < 33; i++) {
         snprintf(from, sizeof from, "/lnk2/d%d", i);
-        if (i == 19) snprintf(to, sizeof to, "/data/pub");
+        if (i == 32) snprintf(to, sizeof to, "/data/pub");
         else snprintf(to, sizeof to, "/data/../lnk2/d%d", i + 1);
         DATA_CHECK(symlink(to, from) == 0);
     }
@@ -3573,9 +3687,9 @@ static int calls_through_a_link_follow(void) {
     DATA_CHECK(open("/lnk2/d0", O_RDONLY) == -1 && errno == ELOOP);
     errno = 0;
     DATA_CHECK(stat("/lnk2/d0", &st) == -1 && errno == ELOOP);
-    /* Within the budget from the middle of the chain. */
-    DATA_CHECK(stat("/lnk2/d10", &st) == 0 && st.st_size == 5000);
-    for (int i = 0; i < 20; i++) {
+    /* The whole budget, from the second link of the chain. */
+    DATA_CHECK(stat("/lnk2/d1", &st) == 0 && st.st_size == 5000);
+    for (int i = 0; i < 33; i++) {
         snprintf(from, sizeof from, "/lnk2/d%d", i);
         DATA_CHECK(unlink(from) == 0);
     }

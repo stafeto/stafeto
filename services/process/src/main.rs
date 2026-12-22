@@ -5240,7 +5240,7 @@ impl Service<0> for Processes {
                 let (Ok(first), Ok(())) = (body.u32(), body.finish()) else {
                     return Answer::Status(Status::BadSize);
                 };
-                if !matches!(first, 0 | 8) {
+                if first as usize >= proto_process::SUPPLEMENTARY_MAX || first % 8 != 0 {
                     return refuse(proto_process::INVALID);
                 }
                 let groups = self.records.get(index).expect("groups caller").groups;

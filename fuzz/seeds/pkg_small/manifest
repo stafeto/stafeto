@@ -1,0 +1,9 @@
+- 0 040755 - /bin
+9d75f0d7c398df565d7ac04c6819b62d6d8f9560f5eb4672596ecd8f7e96ae91 7 120777 - /bin/file
+9d75f0d7c398df565d7ac04c6819b62d6d8f9560f5eb4672596ecd8f7e96ae91 7 120777 - /bin/iconv
+- 0 040755 - /usr
+- 0 040755 - /usr/share
+- 0 040755 - /usr/share/licenses
+- 0 040755 - /usr/share/licenses/toybox
+948039f91e7e23916019047a035c69214447323c5fc272aefc0fd21e505bf41d 666 100644 - /usr/share/licenses/toybox/LICENSE
+ce46c46e5918c062a82b575af9824e949f44202f18c72f920bfd08fa4f58f849 401 100644 - /usr/share/licenses/toybox/SOURCE

@@ -102,6 +102,9 @@ LAYER_RUSTFLAGS = ("-C relocation-model=pic -C target-feature=+fix-cortex-a53-83
 # name carries its reason. They grow with the link errors of the programs.
 EXTRA = {
     "environ": "programs declare it; relibc's headers lack it",
+    "__fpclassify": "musl's fpclassify macro calls it for a double",
+    "__flt_rounds": "musl's FLT_ROUNDS calls it",
+    "fma": "declared in math.h; the only other definition is the weak hidden one of compiler_builtins",
     "stafeto_layer_client": "the mark of the layer client of the layered root, which xtask reads in every program of the image",
 }
 if SENDFILE:
@@ -474,14 +477,22 @@ def raise_visibility(libc_a: Path, layer_a: Path) -> tuple[Path, int]:
     return result, len(shared)
 
 
+def checked_lld(*args, capture=False, check=True):
+    """Final AArch64 links share the strict checker and retry policy with native probes."""
+    xtask = os.environ.get("STAFETO_XTASK")
+    command = [xtask] if xtask else ["cargo", "xtask"]
+    result = run(*command, "checked-lld", lld(), *args, capture=capture, check=check)
+    if capture and result.stdout:
+        print(result.stdout, end="")
+    return result
+
+
 def link_so(output: Path, libc_a: Path, layer_a: Path, extra: list) -> Path:
-    # The layer comes first: with relibc first, one ADRP of fflush lands on the last word of a page
-    # and the linker leaves the erratum 843419 sequence there (xtask disasm refuses it).
-    run(lld(), "-shared", "-soname", "libc.so", f"--image-base={LIBRARY_BASE:#x}", "-Bsymbolic",
+    checked_lld("-shared", "-soname", "libc.so", f"--image-base={LIBRARY_BASE:#x}", "-Bsymbolic",
         "-z", "now", "-z", "defs", "-z", "norelro", "-z", "separate-loadable-segments",
         "-z", "max-page-size=4096", "--hash-style=gnu", "--gc-sections",
         "--fix-cortex-a53-843419", *extra, *(f"--undefined={n}" for n in HELPER_KEEP),
-        "-o", output, "--whole-archive", layer_a, libc_a,
+        "-o", output, "--whole-archive", libc_a, layer_a,
         "--no-whole-archive")
     return output
 
@@ -610,11 +621,22 @@ def digest(*parts) -> str:
     return sha.hexdigest()
 
 
-def build_stamp(libc_a: Path, layer_a: Path) -> str:
-    """The inputs of libc.so: both archives, this script, the programs' recipe
+def headers_digest(include: Path) -> str:
+    """The digest of the headers the sysroot copies: a change of a header alone changes the
+    sysroot (the check against musl's headers and the programs read it)."""
+    sha = hashlib.sha256()
+    for header in sorted(p for p in include.rglob("*") if p.is_file()):
+        sha.update(header.relative_to(include).as_posix().encode())
+        sha.update(header.read_bytes())
+    return sha.hexdigest()
+
+
+def build_stamp(libc_a: Path, layer_a: Path, include: Path) -> str:
+    """The inputs of libc.so: both archives, the headers, this script, the programs' recipe
     (the same script), and the tools that link."""
     tools = run(lld(), "--version", capture=True).stdout
-    return "\n".join((digest(libc_a), digest(layer_a), digest(Path(__file__)), tools.strip(),
+    return "\n".join((digest(libc_a), digest(layer_a), headers_digest(include),
+                      digest(Path(__file__)), tools.strip(),
                       TOOLCHAIN, f"break-window-so={BREAK_WINDOW_SO}", f"extra={EXTRA_FEATURES}")) + "\n"
 
 
@@ -625,6 +647,9 @@ def raise_helpers(libc_a: Path) -> Path:
     for name in archive_names(libc_a, "--defined-only", "--extern-only"):
         if HELPER.match(name) and not name.startswith("__aarch64_"):
             HELPER_KEEP[name] = "compiler helper of programs"
+    # fma: openlibm's is strong and default, the weak hidden copy of compiler_builtins in the
+    # same archive would make it hidden.
+    HELPER_KEEP["fma"] = "declared in math.h; compiler_builtins has a weak hidden copy"
     work = OUT / "libc-vis"
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir()
@@ -648,7 +673,7 @@ def build(source: Path | None) -> None:
     libc_a = sysroot / "lib" / "libc.a"
     layer_a = build_layer()
     # What libc.so is made of: a change of any of it builds it again.
-    wanted = build_stamp(libc_a, layer_a)
+    wanted = build_stamp(libc_a, layer_a, sysroot / "include")
     if (STAMP.exists() and STAMP.read_text() == wanted and (OUT / "libc.so").exists()
             and (SYSROOT / "lib" / "libc.so").exists() and (SYSROOT / "lib" / "crt1.o").exists()):
         print(f"libc.so is up to date: {SYSROOT / 'lib' / 'libc.so'}")
@@ -695,7 +720,7 @@ def link_program(output: Path, inputs: list, extra: list | None = None,
     """The recipe of 3.12.3 for a program: ET_EXEC at 0x200000, one
     DT_NEEDED, no copy relocations, crt1.o first and libc.so last."""
     library = library or SYSROOT / "lib" / "libc.so"
-    return run(lld(), "-z", "nocopyreloc", *PROGRAM_LD, "--dynamic-linker=/lib/ld.so",
+    return checked_lld("-z", "nocopyreloc", *PROGRAM_LD, "--dynamic-linker=/lib/ld.so",
                *(extra or []), "-o", output, SYSROOT / "lib" / "crt1.o", *inputs, library,
                capture=capture, check=not capture)
 
@@ -812,7 +837,7 @@ def build_probes() -> list:
     link_program(PROBES / "bad-interp", [work / "bad-interp.o"], ["--dynamic-linker=/lib/other.so"])
     # bad-copy: code without -fPIC refers to environ, copy relocations allowed.
     compile_c(SOURCES / "bad-copy.c", work / "bad-copy.o", fpic=False)
-    run(lld(), *PROGRAM_LD, "--dynamic-linker=/lib/ld.so", "-o", PROBES / "bad-copy",
+    checked_lld(*PROGRAM_LD, "--dynamic-linker=/lib/ld.so", "-o", PROBES / "bad-copy",
         SYSROOT / "lib" / "crt1.o", work / "bad-copy.o", SYSROOT / "lib" / "libc.so")
     # bad-tls: a thread-local variable gives the program a PT_TLS.
     compile_c(SOURCES / "bad-tls.c", work / "bad-tls.o")
@@ -820,7 +845,7 @@ def build_probes() -> list:
     # bad-needed: a second library in DT_NEEDED.
     (work / "libx.c").write_text("int libx_value(void) { return 1; }\n")
     compile_c(work / "libx.c", work / "libx.o")
-    run(lld(), "-shared", "-soname", "libx.so", "-o", PROBES / "libx.so", work / "libx.o")
+    checked_lld("-shared", "-soname", "libx.so", "-o", PROBES / "libx.so", work / "libx.o")
     compile_c(SOURCES / "bad-needed.c", work / "bad-needed.o")
     link_program(PROBES / "bad-needed", [work / "bad-needed.o", PROBES / "libx.so"])
     # bad-symbol: a strong reference to a name libc.so lacks, linked against
@@ -830,7 +855,7 @@ def build_probes() -> list:
                                  ".type stafeto_start, %function\nstafeto_start:\n ret\n"
                                  ".globl printf\n.type printf, %function\nprintf:\n ret\n")
     run(llvm("clang"), "--target=aarch64-linux-gnu", "-c", work / "stub.S", "-o", work / "stub.o")
-    run(lld(), "-shared", "-soname", "libc.so", "-o", work / "libc-stub.so", work / "stub.o")
+    checked_lld("-shared", "-soname", "libc.so", "-o", work / "libc-stub.so", work / "stub.o")
     compile_c(SOURCES / "bad-symbol.c", work / "bad-symbol.o")
     link_program(PROBES / "bad-symbol", [work / "bad-symbol.o"], library=work / "libc-stub.so")
     # bad-ifunc: an ifunc gives an IRELATIVE relocation.

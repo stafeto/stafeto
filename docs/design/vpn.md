@@ -111,6 +111,24 @@ broken ring, release the whole session and let init restart the service.
   exclusive UDP 51820 hold. Closing the session releases it through the
   switch's ordinary departure path. After seeing a newer generation the
   stack rejects requests on the older label.
+* The session that carries this mark may use three methods of the network protocol:
+  `ATTACH`, `PORT_HOLD` and `JOIN` (`TUNNEL_METHODS` in `services/netd/src/books.rs`). Every
+  other method, a method added later and a number that names no method are answered
+  `NOT_ALLOWED`. The right comes from init's table when the session is made and the client
+  cannot widen it. A host test walks `Method::ALL` against the list, and the probe `net-wgd`
+  runs the same walk from the session of `wgd`, with a socket and a connect to
+  169.254.169.254 among the requests.
+
+### Boot data operation: wire format and authority (task 4)
+
+1. Method `BOOT_DATA` (44) of the network protocol. The request is the header, a deadline (u64, nanoseconds of the monotonic clock) and one Memory handle of 4 pages with MAP_WRITE and TRANSFER, which init makes and charges to itself. Address, port, paths, methods and header names are constants of `services/netd/src/imds.rs`; the caller chooses none of them and gets no socket.
+2. The call never waits. The first call (the deadline and the object) starts the exchange and is answered IN_PROGRESS. Every later call is a poll (the deadline alone, the same one): IN_PROGRESS, or the final answer once, after which netd drops the object and its buffers and the latch stays closed. netd refuses a deadline that is past, too far ahead or not the exchange's own (`INVALID`), checks the size and the rights of the object before it maps it (`BAD_OBJECT`), writes only the body, and unmaps the object on every path. The final answer is status 0 and the length (u32), or NO_DATA (404), DENIED (401 or 403), BAD_DATA (framing, a body over 16 384 bytes, a bad token), TIMEOUT (the deadline came). `MESSAGE_MAX` (1024) is why the body goes through the object. Exactly 16 384 bytes fit, one more is BAD_DATA.
+3. The deadline is absolute, set by init once, 60 s after the first registration of netd, and passed again unchanged after a restart of netd. netd makes the whole exchange in bounded steps of its main loop (a segment in, a timer): the token request (PUT), then the data request (GET) with the token, tries of 5 s with a pause of 250 ms.
+4. Authority: the right lies in a session of its own kind, whose label carries `BOOT_DATA_MARK` (`proto_init`, top nibble 6; the tunnel mark is 5). Init opens that session for this call alone, to nobody else and to no record of its table, and closes it after the answer or the deadline. netd accepts BOOT_DATA on that kind alone and that kind for BOOT_DATA alone; any other session, wgd's included, gets NOT_ALLOWED. The latch (`imds::Gate`) allows one call with success for each life of netd and closes at the answer or the deadline; a closed latch answers NOT_ALLOWED and sends nothing to the metadata service. Only a netd built with the feature `boot-peers` (the VPN image) has the method.
+5. init: its main thread arms a timer of 100 ms and gives the worker one poll job at a time (`Work::BootData`, `init::bootdata::Schedule`: at most one job in the queue, at most 601 jobs in the window plus one for each life of netd, none after the end). The worker thread makes the call, which returns at once, so loads and restarts of every other record go on while the metadata service is silent. A new life of netd gets a new session and a fresh object, with the same deadline. After the final answer or at the deadline init closes the session and wipes and drops the object. The worker parses the body with `vpn_userdata::parse` at once, keeps the parsed set only, and writes it in the canonical text into the retained snapshot page: the data and the length first, the state word (pending, then ready or failed, once) last with Release order. `wgd` reads the state with Acquire order before it attaches to anything, waits on its timer while it is pending, stays idle when it is failed, and reads the same page when it restarts, so it has the same peers.
+6. With no valid data (404, 401, a parse error, the deadline) init prints one line a person can act on, `vpn: user data line N: ...` or `vpn: no user data: add one line "peer <public key> 10.8.0.2" and start the instance again`, marks the snapshot failed, and `wgd` stays idle, so nothing answers a packet.
+7. Probe: the fake metadata service of `net_ec2_key` (guestfwd to a command on the host) (`cargo xtask vpn-boot-data`) with the cases slow start, 404, 401, 16 384 bytes and 16 385, a connection cut in the middle, a restart of netd inside the window, a silent service for the whole window with the entropy service killed and restarted meanwhile, a deadline too far ahead, a wrong object size and a second call after success; its log counts every request, which stays at the same number after the answer and after the deadline. The break `break-boot-data-after-window` keeps the latch open and the probe fails on that count.
+8. Generation 2 of wgd reads the same snapshot and so has the same peers. Its key still comes from `entropy` at each start (#1065). Task 5 needs one page that init holds, in which the first wgd writes the key of the boot and the next ones read it.
 
 ### Ownership and admission
 
@@ -122,8 +140,13 @@ port, then unmaps and closes it. It cannot connect to `ramfs`. The boot
 image still contains the original bytes. Services holding the complete
 image remain inside the trust boundary for key provisioning.
 
-The `vpn-public` init build and `boot-peers` responder use a separate
-format. The restart probe supplies public configuration in the boot image.
+The `vpn-public` init build and `boot-peers` responder read the user data format of
+`lib/vpn-userdata`: one line `peer <base64 key> <address>` for each peer (up to 8),
+an optional `identity boot` and an optional `vpc <network>/<bits>`, with `#` comments
+and blank lines in any order. The reader keeps the whole data or refuses it with the
+number of the first wrong line and a text that holds no key and no address; a
+private key or a preshared key has its own message. Without a `vpc` line the peers
+cannot reach the network of the lease. The restart probe supplies public configuration in the boot image.
 Init retains four pages until reboot, closes the original writable handle
 and maps a read-only view into each new instance. The four-byte length
 travels in the service startup arguments, leaving all 16 KiB for data.
@@ -210,16 +233,30 @@ echo identifiers, every port of the top block and every block base.
 | Role | Level | CPU | Budget / period | Exhausted level |
 | --- | ---: | --- | --- | ---: |
 | wgd-data | 44 | worker CPU | 300 us / 1 ms | 1 |
-| wgd-shake | 36 | CPU 1 | 1 ms / 10 ms | 1 |
+| wgd-shake | 36 | CPU 1 | 2 ms / 10 ms | 1 |
 | wgd-main | 33 | CPU 1 | startup | n/a |
 
-One ring owner on CPU 1 switches budget and priority for handshake work.
-It samples the monotonic counter on the `ClockNow` scale once per pass.
-Every 10 ms window allows 32 initiation attempts, eight per source IP.
-From attempt five the responder requires a cookie before identification.
-An authenticated peer can complete one handshake every 20 ms. Handshake
-work can still delay queued data. `cargo xtask rta` models the two roles
-as separate demands. It gives no packet latency guarantee.
+One ring owner on CPU 1 serves both roles and switches budget and priority only for an
+initiation that is admitted to answer. It samples the monotonic counter on the `ClockNow`
+scale once per pass.
+
+Admission (`services/wgd/src/admit.rs`) follows the order WireGuard intends. Length, type and
+MAC1 come first, at the level and in the budget of the data path, before any counter, bucket or
+credit is touched. A frame is charged to its IPv4 address only after its MAC2 has verified, and
+only such a frame writes the table of sources (256 entries, 64 salted sets of four). A frame
+with a right MAC1 and no right MAC2 passes while the service is quiet; while the service is
+loaded, and for a second after the last sign of load, it gets a cookie reply and nothing more.
+The work is paid from separate credits that refill at fixed shares of the CPU: cookie replies,
+heavy passes, the first heavy pass of an address that has been quiet (also the cookies of the
+last authenticated address of each configured peer), and the completion of a handshake whose
+peer is identified, which no other step draws on. A test computes that the pools together fit
+the shake budget on a core as fast as the one the budget is sized for (`docs/levels.md`).
+That core speed, at least three instructions in a nanosecond, is an assumption to be measured
+on the target core before the image is published.
+Per peer, a handshake is refused before the second part of the curve work if its timestamp
+is not newer or the last one was accepted less than 20 ms ago. A frame that Ethernet padding
+makes longer than an initiation is an initiation, and never reaches the data path. `cargo
+xtask rta` models the two roles as separate demands. It gives no packet latency guarantee.
 
 `cargo test -p wgd` exercises the state machines. `cargo xtask wgd-probe`
 requires QEMU, Python 3 and Docker with Linux WireGuard and NET_ADMIN.
@@ -231,3 +268,18 @@ bytes over UDP and TCP plus the original ICMP identifier, sequence and
 payload. This checks one worker and one peer at light load. It gives
 no sustained throughput, scheduling isolation or production key custody
 evidence.
+
+`cargo xtask net-wgd` runs the same public configuration path in the group `net` of ci with a
+user-space peer, `lib/wg/examples/peer.rs`, which needs no root, no Docker and no network device.
+It checks the handshake and the exchange of a UDP datagram and an ICMP echo through the tunnel,
+the kill of generation 1, generation 2 with a new key and the same exchange again, one retained
+snapshot, and that `wgd` saw the kernel refuse a write to the snapshot in each generation. The peer
+is lib/wg itself, so the probe has the same author as the responder. `WGD_PEER=<program>` names
+another peer that reads the hex of each datagram of `wgd` from standard input, one per line, takes
+the service's public key in hex as its first argument and prints its own datagrams in the same
+way, then `ok`. A peer built on boringtun 0.7.1 (BSD-3-Clause, user space) passed the probe this
+way. `cargo xtask net-wgd break` boots an image whose snapshot handle may be written, and the
+probe must stop on `wgd: stopped at writable snapshot`.
+
+`cargo xtask wgd-flood --phases g:u:r:ms,... [--echo N] [--sources N] [--shift S]` floods `wgd` with handshake initiations under -icount on one CPU and keeps one honest peer beside the flood. The kinds are `g` (garbage of the right length), `u` (a right MAC1 from an unknown static key) and `r` (replays of the honest peer's first initiation). The rates are per second of guest time: the guest sends a marker datagram every millisecond of its clock and `lib/wg/examples/flood.rs` paces its datagrams by those markers. The honest peer sends UDP echo at a fixed rate and tries one new handshake in the middle of each phase. The guest prints once a second the guest time spent on the frames of each kind and outcome, the frames waiting in the ring and the age of the honest echo when it is processed. The probe image sets the feature `vpn-one-cpu` of init, which puts the service and its budgets on CPU 0 and lifts the check of the budget share there. Shares and waits on several CPUs under -icount are not valid, and the command runs one CPU only.
+

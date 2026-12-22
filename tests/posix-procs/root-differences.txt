@@ -1,21 +1,15 @@
 # Each row names the root, test and required diagnostic for exit 1.
-# issue: pending (layered open, rename and links)
-layered check_open_policy files-result check_open_policy 23
-layered names_rename gave -1 errno 18, wanted -1 and 22
-layered names_link_symlink AT_SYMLINK_FOLLOW) failed with errno 18
-layered names_limits fd >= 0 && close(fd) == 0 (errno 40)
 # #1143: symlink creation
 data names_rmdir_mkdir symlink(NAMES_ROOT "/nowhere", NAMES_ROOT "/dangling") failed with errno 1
 data names_chmod_chown symlink("f", NAMES_ROOT "/c/l") failed with errno 1
 data names_times symlink("f", NAMES_ROOT "/t/l") failed with errno 1
 data names_directories symlink("one/two", NAMES_ROOT "/w/link") failed with errno 1
 data names_limits symlink(target, name) failed with errno 1
-# issue: pending (directory operations and hard links)
-data names_unlink gave -1 errno 21, wanted -1 and 1
-data names_rename gave 0 errno 0, wanted -1 and 20
+# #1143: symlink creation after the directory checks (#1173)
+data names_rename symlink(NAMES_ROOT "/r/q/b", NAMES_ROOT "/r/l1") failed with errno 1
+# issue: pending (hard links)
+data names_unlink link(NAMES_ROOT "/u2", NAMES_ROOT "/u3") failed with errno 31
 data names_link_symlink link(NAMES_ROOT "/k/f", NAMES_ROOT "/k/g") failed with errno 31
-data names_descriptor_bases rename(NAMES_ROOT "/b/dir", NAMES_ROOT "/b/moved") failed with errno 16
-data names_truncate ftruncate(dirfd, 0) gave -1 errno 22, wanted -1 and 21
 # issue: pending (access, free node accounting and timestamps)
 data names_access access(NAMES_ROOT "/a/f", X_OK) failed with errno 13
 data names_statvfs measured (errno 0)

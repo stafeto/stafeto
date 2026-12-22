@@ -480,6 +480,7 @@ impl Server {
         caller: &Caller,
         rmdir: bool,
         path: &[u8],
+        trailing_slash: bool,
     ) -> Res<()> {
         if path == b"/" {
             return Err(p::code(p::BUSY));
@@ -497,7 +498,7 @@ impl Server {
         .map_err(denied)?;
         match (rmdir, info.kind) {
             (false, Kind::Directory) => return Err(p::code(p::IS_DIRECTORY)),
-            (true, Kind::File) => return Err(p::code(p::NOT_DIRECTORY)),
+            (_, Kind::File) if rmdir || trailing_slash => return Err(p::code(p::NOT_DIRECTORY)),
             _ => {}
         }
         if info.kind == Kind::Directory {
@@ -535,6 +536,7 @@ impl Server {
         native: bool,
         from: &[u8],
         to: &[u8],
+        directory_required: bool,
     ) -> Res<()> {
         if from == b"/" || to == b"/" {
             return Err(p::code(p::INVALID));
@@ -550,6 +552,9 @@ impl Server {
         let from_attr = from_record.attr.perm(Kind::Directory);
         let to_attr = to_record.attr.perm(Kind::Directory);
         let (source, source_entry) = from_found.last.ok_or_else(|| p::code(p::NO_ENTRY))?;
+        if directory_required && source.kind != Kind::Directory {
+            return Err(p::code(p::NOT_DIRECTORY));
+        }
         // A directory into its own subtree is INVALID; a file has no subtree (a path through it
         // already failed the search with NOT_DIRECTORY).
         if source.kind == Kind::Directory && within(to, from) && to != from {

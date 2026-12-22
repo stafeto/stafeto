@@ -13,6 +13,7 @@ stream step: dEQP, Mesa and libc++
 stream step: Wayland stack
 stream step: packages check
 stream step: licences
+stream step: relibc pin copies
 stream step: littlefs sources
 stream step: no transport-probe feature
 stream step: netd quota
@@ -110,6 +111,7 @@ lane 0: budget-breaks services
 lane 2: budget-breaks unbound
 lane 0: posix-poll
 lane 0: posix-poll breaks
+lane 0: posix-resources breaks
 lane 0: layer-probe
 lane 1: layer-probe steps
 lane 0: posix-fdx
@@ -349,6 +351,14 @@ lane 0: net-ssh
 lane 0: net-wget
 lane 0: net-ec2-key
 lane 0: net-cwrelay
+lane 0: net-wgd
+lane 0: net-wgd break
+lane 0: net-wgd break-methods
+lane 0: net-vpn-data a
+lane 0: net-vpn-data b
+lane 0: vpn-data c
+lane 0: vpn-data break kill
+lane 0: net-vpn-data break
 lane 0: net-try
 lane 0: net-try restart
 lane 0: users

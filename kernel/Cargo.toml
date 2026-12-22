@@ -17,7 +17,7 @@ abi = { path = "../lib/abi" }
 bootimg = { path = "../lib/bootimg" }
 console-line = { path = "../lib/console-line" }
 karch = { path = "../karch" }
-kboot = { path = "../kboot" }
+kboot = { path = "../kboot", features = ["identity"] }
 kcore = { path = "../kcore" }
 
 [features]
@@ -151,6 +151,8 @@ idle-probe = ["idle-poll", "kcore/idle-probe"]
 # with no drain of the queues, and the poll does not read ISR_EL1.
 # Deliberate breakage: the kernel leaves the boot seed in the device tree.
 break-seed-wipe = []
+# Deliberate breakage: the kernel leaves the identity seed in the device tree.
+break-identity-wipe = []
 # The port the kernel holds shows the headers of the pieces of long lines.
 # The probe kernels of images with no console service use it, and xtask
 # assembles the lines (xtask::untag); xtask console-strip-break pins that the
@@ -215,6 +217,25 @@ break-dma-pin-twice = []
 break-lazy-rights = []
 break-lazy-foreign-map = []
 break-lazy-no-access = []
+# The page a touch takes keeps the bytes its frame had (a page that needs no node of the
+# list), a touch of a page that another thread mapped meanwhile charges it again, a touch
+# in a mapping that a mem_unmap or mem_protect cut takes the wrong page of the object, a touch
+# in a mapping that a mem_protect works on maps the page writable (xtask lazy-kernel, on two
+# CPUs): the tests lazy_touches_of_one_page_from_two_cpus_charge_it_once,
+# lazy_touches_race_mem_unmap_on_another_cpu and lazy_touches_race_mem_protect_on_another_cpu
+# must fail.
+break-lazy-no-zero = []
+break-lazy-charge-twice = []
+break-lazy-offset = []
+break-lazy-stale-access = []
+# A touch is not refused in a mapping that a mem_unmap or mem_map works on, or in a process that
+# ended (xtask lazy-kernel, on two CPUs): lazy_touches_race_mem_unmap_cycles_on_another_cpu and the
+# exit tests must fail. The first shows its damage (a call of the unmapper fails, a page stays mapped
+# after the unmap); the second shows only that its branch is gone, through the count of touches that
+# met the ended process; the quota left after the end is the same with the check and without it
+# in the runs, so no outside effect is known.
+break-lazy-no-busy = []
+break-lazy-no-alive = []
 break-idle-bell = ["idle-probe", "window-probe"]
 break-idle-drain = ["idle-probe", "window-probe"]
 break-idle-irq = ["idle-probe", "window-probe"]

@@ -5,7 +5,7 @@
 
 use proto_wire::{Reader, Status, Writer};
 
-pub const SUPPLEMENTARY_MAX: usize = 16;
+pub const SUPPLEMENTARY_MAX: usize = 32;
 pub const LIMITS: usize = 6;
 pub const CORE: usize = 0;
 pub const DATA: usize = 1;
@@ -18,11 +18,20 @@ pub const AS: usize = 5;
 pub const MEMLOCK: usize = 6;
 
 #[repr(C)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug)]
 pub struct Groups {
     pub count: u32,
     pub ids: [u32; SUPPLEMENTARY_MAX],
 }
+/// Two lists are equal when their counts and the places in use are: a valid list has zeros after
+/// them, so this is the comparison of the whole array at the cost of the used part.
+impl PartialEq for Groups {
+    fn eq(&self, other: &Self) -> bool {
+        let used = (self.count as usize).min(SUPPLEMENTARY_MAX);
+        self.count == other.count && self.ids[..used] == other.ids[..used]
+    }
+}
+impl Eq for Groups {}
 impl Groups {
     pub const EMPTY: Self = Self {
         count: 0,
@@ -43,12 +52,10 @@ impl Groups {
         self.ids[..self.count as usize].contains(&gid)
     }
     pub fn valid(&self) -> bool {
-        if self.count == 0 {
-            return self.ids == [0; SUPPLEMENTARY_MAX];
-        }
-        self.count as usize <= SUPPLEMENTARY_MAX
-            && !self.ids[..self.count as usize].contains(&u32::MAX)
-            && self.ids[self.count as usize..].iter().all(|&id| id == 0)
+        let count = self.count as usize;
+        count <= SUPPLEMENTARY_MAX
+            && !self.ids[..count].contains(&u32::MAX)
+            && self.ids[count..].iter().all(|&id| id == 0)
     }
     pub fn write(&self, w: &mut Writer) -> Result<(), Status> {
         if !self.valid() {
@@ -57,11 +64,14 @@ impl Groups {
         #[cfg(target_endian = "little")]
         {
             const {
-                assert!(core::mem::size_of::<Groups>() == 68);
+                assert!(core::mem::size_of::<Groups>() == 4 + 4 * SUPPLEMENTARY_MAX);
             }
-            // SAFETY: repr(C) has 17 initialized u32 words and no padding, in wire byte order.
+            // SAFETY: repr(C) has 1 + SUPPLEMENTARY_MAX initialized u32 words and no padding, in wire byte order.
             w.bytes(unsafe {
-                core::slice::from_raw_parts(core::ptr::from_ref(self).cast::<u8>(), 68)
+                core::slice::from_raw_parts(
+                    core::ptr::from_ref(self).cast::<u8>(),
+                    4 + 4 * SUPPLEMENTARY_MAX,
+                )
             })
         }
         #[cfg(target_endian = "big")]
@@ -75,9 +85,11 @@ impl Groups {
     }
     pub fn read(r: &mut Reader<'_>) -> Result<Self, Status> {
         let count = r.u32()?;
+        let raw = r.bytes(4 * SUPPLEMENTARY_MAX)?;
         let mut ids = [0; SUPPLEMENTARY_MAX];
-        for id in &mut ids {
-            *id = r.u32()?;
+        let (words, _) = raw.as_chunks::<4>();
+        for (id, word) in ids.iter_mut().zip(words) {
+            *id = u32::from_le_bytes(*word);
         }
         let groups = Self { count, ids };
         if !groups.valid() {
@@ -225,17 +237,17 @@ mod tests {
         }
     }
     #[test]
-    fn sixteen_groups_and_finite_limits_round_trip_and_reject_malformed_bounds() {
+    fn full_groups_and_finite_limits_round_trip_and_reject_malformed_bounds() {
         let groups = Groups {
-            count: 16,
-            ids: [42; 16],
+            count: SUPPLEMENTARY_MAX as u32,
+            ids: [42; SUPPLEMENTARY_MAX],
         };
         let mut w = Writer::new();
         groups.write(&mut w).unwrap();
         assert_eq!(Groups::read(&mut Reader::new(w.as_bytes())), Ok(groups));
         assert!(
             !Groups {
-                count: 17,
+                count: SUPPLEMENTARY_MAX as u32 + 1,
                 ..groups
             }
             .valid()

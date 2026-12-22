@@ -1,0 +1,16 @@
+format 1
+repository stafeto
+series 0.10
+arch aarch64
+serial 12
+expires 2027-01-15T08:00:00Z
+
+name toybox
+version 0.8.15-1
+license 0BSD
+size 32768
+sha256 6a78de49b1d57cc00f56d9b912d8f3fb97b2ddb43c2487fbf0e6223c7b046f9d
+recipe 0a34c2ff7209158aadbd84bc8fa0b424590b70d629f1c4b841947d75fefce3c3
+file toybox-0.8.15-1.stpkg
+source src/toybox-0.8.15-1-src.tar.xz
+summary Toybox utilities
