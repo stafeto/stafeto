@@ -11,6 +11,11 @@ use crate::{BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, Variant, 
 
 const CASES: &str = include_str!("../../tools/busybox-pass.txt");
 static SCRIPT: OnceLock<Vec<u8>> = OnceLock::new();
+static DATA_VOLUME: OnceLock<bool> = OnceLock::new();
+
+pub fn has_volume() -> bool {
+    DATA_VOLUME.get().copied().unwrap_or(false)
+}
 
 pub fn script() -> &'static [u8] {
     SCRIPT
@@ -119,12 +124,18 @@ const AUDIT: &str = include_str!("../../tools/busybox-audit.txt");
 /// the pass list must pass, and no other case may start to pass unlisted.
 const PARTIAL: &str = include_str!("../../tools/busybox-partial.txt");
 
-fn new_script(apps: &BTreeSet<&str>) -> Result<Vec<u8>, String> {
+fn new_script(apps: &BTreeSet<&str>, tmp: &str) -> Result<Vec<u8>, String> {
     let source = crate::target_dir().join("busybox-utils/source");
     let tests = source.join("testsuite");
-    let mut script = String::from(
-        "set -e\nmkdir /tmp/bb\ncd /tmp/bb\nln -s /bin/busybox busybox\nexport bindir=$PWD\nmkdir cases\ncd cases\n",
-    );
+    // The data volume cannot create the harness symlink. Its cases can
+    // still invoke the same BusyBox binary from the image.
+    let bindir = if tmp == "/data" {
+        "export bindir=$PWD"
+    } else {
+        "ln -s /bin/busybox busybox\nexport bindir=$PWD"
+    };
+    let mut script =
+        format!("set -e\nmkdir {tmp}/bb\ncd {tmp}/bb\n{bindir}\nmkdir cases\ncd cases\n",);
     let add = |out: &mut String, path: &std::path::Path, name: &str| -> Result<(), String> {
         let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
         if text.lines().any(|l| l == "BB_END") {
@@ -175,18 +186,49 @@ fn new_script(apps: &BTreeSet<&str>) -> Result<Vec<u8>, String> {
     Ok(script.into_bytes())
 }
 
+#[cfg(test)]
 fn check_new(app: &str, code: i32, lines: &[String]) -> Result<(), String> {
+    check_variant("", app, code, lines)
+}
+
+fn check_variant(root: &str, app: &str, code: i32, lines: &[String]) -> Result<(), String> {
     let mut expected: Vec<_> = NEW
         .lines()
         .filter_map(|l| l.split_once(' '))
         .filter_map(|(a, n)| (a == app).then_some(n))
         .collect();
     let partial = PARTIAL.lines().any(|l| l == app);
+    let differences = match root {
+        "--data" => include_str!("../../tools/busybox-data-differences.txt"),
+        "--layered" => include_str!("../../tools/busybox-layered-differences.txt"),
+        _ => "",
+    };
+    let mut failures = Vec::new();
+    for name in differences
+        .lines()
+        .filter_map(|line| line.split_once(' '))
+        .filter_map(|(a, n)| (a == app).then_some(n))
+    {
+        let pos = expected
+            .iter()
+            .position(|&n| n == name)
+            .ok_or_else(|| format!("unknown {app} case: {name}"))?;
+        expected.remove(pos);
+        failures.push(name);
+    }
+    let expected_code = failures.len() as i32;
     let mut actual = Vec::new();
     for line in lines {
         let line = line.trim();
         if let Some(name) = line.strip_prefix("PASS: ") {
             actual.push(name.trim());
+        }
+        if let Some(name) = line.strip_prefix("FAIL: ")
+            && let Some(pos) = failures.iter().position(|&n| n == name.trim())
+        {
+            failures.remove(pos);
+            println!("BusyBox {root} differs from RAM: {app} {name}");
+            continue;
         }
         if !partial
             && (line.starts_with("FAIL:")
@@ -198,7 +240,11 @@ fn check_new(app: &str, code: i32, lines: &[String]) -> Result<(), String> {
     }
     expected.sort_unstable();
     actual.sort_unstable();
-    if (code != 0 && !partial) || expected.is_empty() || actual != expected {
+    if !failures.is_empty()
+        || (code != expected_code && !partial)
+        || (expected.is_empty() && expected_code == 0)
+        || actual != expected
+    {
         return Err(format!(
             "{app}: exit {code}, expected {expected:?}, saw {actual:?}"
         ));
@@ -207,6 +253,13 @@ fn check_new(app: &str, code: i32, lines: &[String]) -> Result<(), String> {
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
+    let (root, args) = match args {
+        [mode, flag] if mode == "new" && matches!(flag.as_str(), "--data" | "--layered") => {
+            (flag.as_str(), &args[..1])
+        }
+        _ => ("", args),
+    };
+    let tmp = if root == "--data" { "/data" } else { "/tmp" };
     let command = match args {
         [] => "sh /bb-tests 2>&1",
         [mode] if mode == "new" => "new",
@@ -236,20 +289,89 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .set(if apps.is_empty() {
             prepare()?
         } else {
-            new_script(&apps)?
+            new_script(&apps, tmp)?
         })
         .map_err(|_| "BusyBox suite already prepared")?;
+    let (run, _disk) = start_shell(root, "boot-busybox-tests.img")?;
+    run_cases(run, command, apps, tmp, root)
+}
+
+pub(crate) struct Disk(std::path::PathBuf);
+
+impl Drop for Disk {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+pub(crate) fn start_shell(
+    root: &str,
+    image: &'static str,
+) -> Result<(qemu::Run, Option<Disk>), String> {
+    DATA_VOLUME
+        .set(!root.is_empty())
+        .map_err(|_| "shell root already selected")?;
     let kernel = crate::build(Variant::Normal)?;
+    let files = image == "boot-root-tests.img";
     static PROGRAMS: OnceLock<Vec<crate::ImageProgram>> = OnceLock::new();
     let programs = PROGRAMS.get_or_init(|| {
-        let mut list = crate::shell_program_list();
-        list[0].3 = &["busybox-tests"];
+        let mut list = if root.is_empty() {
+            crate::shell_program_list()
+        } else {
+            crate::vi_dialog::programs().to_vec()
+        };
+        if files {
+            list.push((
+                "netd",
+                "netd",
+                crate::net::NETD_STACK_SIZE,
+                &["instances-2"],
+            ));
+        }
+        list[0].3 = match root {
+            "--layered" => {
+                list.push(("layerd", "layerd", crate::LAYERD_STACK_SIZE, &[]));
+                if files {
+                    &["root-tests", "busybox-tests-layer"]
+                } else {
+                    &["busybox-tests-layer"]
+                }
+            }
+            "--data" if files => &["root-tests", "busybox-tests-data"],
+            "--data" => &["busybox-tests-data"],
+            _ if files => &["table-net"],
+            _ => &["busybox-tests"],
+        };
         list
     });
-    let image = crate::build_boot_image("boot-busybox-tests.img", programs, BOOT_PROFILE)?;
+    let image = crate::build_boot_image(image, programs, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
-    let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
+    if files {
+        cmd.args(qemu::net(&[]));
+    }
+    let disk = if root.is_empty() {
+        None
+    } else {
+        let disk = crate::target_dir().join(format!("bb-{}.img", crate::unique_id()));
+        if root == "--layered" {
+            crate::data_image::make_layer_blank_volume(&disk, 256 << 20)?;
+        } else {
+            qemu::store_file(&disk, 64 << 20, true)?;
+        }
+        cmd.args(qemu::store(&disk, None));
+        Some(Disk(disk))
+    };
+    Ok((qemu::Run::start(cmd, qemu::Input::Pipe)?, disk))
+}
+
+fn run_cases(
+    mut run: qemu::Run,
+    command: &str,
+    apps: BTreeSet<&str>,
+    tmp: &str,
+    root: &str,
+) -> Result<(), String> {
     let result = (|| {
         run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
         run.expect("# ", DIALOG_STEP)?;
@@ -259,16 +381,25 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let mut failed = Vec::new();
             for app in apps {
                 let cmd =
-                    format!("sh /bb-tests {app} 2>&1; status=$?; rm -r /tmp/bb && (exit $status)");
+                    format!("sh /bb-tests {app} 2>&1; status=$?; rm -r {tmp}/bb && (exit $status)");
                 let (code, lines) =
                     crate::net_tls::coded(&mut run, &cmd, app, Duration::from_secs(120))?;
                 let count = |prefix: &str| lines.iter().filter(|s| s.starts_with(prefix)).count();
                 let (pass, fail, skip) = (count("PASS:"), count("FAIL:"), count("SKIPPED:"));
                 println!("suite {app} pass {pass} fail {fail} skip {skip} rc {code}");
+                for line in &lines {
+                    if let Some((status, name)) = line.trim().split_once(": ")
+                        && matches!(status, "PASS" | "FAIL" | "SKIPPED" | "UNTESTED")
+                    {
+                        println!("bb-case\t{app}\t{status}\t{name}");
+                    }
+                }
                 if command == "new" {
-                    check_new(app, code, &lines)?;
+                    if let Err(e) = check_variant(root, app, code, &lines) {
+                        failed.push(e);
+                    }
                 } else if code != 0 || fail > 0 || pass == 0 {
-                    failed.push(app);
+                    failed.push(app.to_owned());
                 }
             }
             if !failed.is_empty() {
@@ -282,6 +413,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
     })();
     run.stop();
     result
+}
+
+#[test]
+fn data_requires_the_expected_failure_to_run() {
+    assert!(check_variant("--data", "ls", 0, &[]).is_err());
+    assert!(check_variant("--data", "ls", 1, &["FAIL: ls symlink_to_dir".into()]).is_ok());
+    assert!(check_variant("--data", "ls", 1, &["FAIL: unrelated".into()]).is_err());
 }
 
 #[test]
