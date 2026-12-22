@@ -45,8 +45,6 @@ def libuv():
     headers = ("fcntl time termios signal sys/socket sys/stat sys/ioctl sys/resource "
                "netinet/in netinet/tcp unistd pthread").split()
     platform.write_text("".join(f"#include <{h}.h>\n" for h in headers) + """
-int pthread_setname_np(pthread_t, const char *);
-int pthread_getname_np(pthread_t, char *, size_t);
 int setgroups(size_t, const gid_t *);
 #undef __linux__
 #include "uv/posix.h"
@@ -61,7 +59,6 @@ int setgroups(size_t, const gid_t *);
     runner = OUT / "runner.c"
     runner.write_text('#include <string.h>\n#include <errno.h>\n#include <pthread.h>\n'
                       '#include <stdlib.h>\n'
-                      'int pthread_setname_np(pthread_t t, const char *s) { return ENOSYS; }\n'
                       'int main(int argc, char **argv) {\n'
                       '  if (argc != 2 || getenv("UV_THREADPOOL_SIZE")) return 2;\n' + "".join(
                           f'  extern int run_test_{name}(void);\n'
@@ -83,18 +80,6 @@ def mio():
     unwind = sysroot / "lib/rustlib" / TARGET / "lib/self-contained/libunwind.a"
     if not (OUT / "libgcc_s.a").exists():
         (OUT / "libgcc_s.a").symlink_to(unwind)
-    shim = OUT / "mio-abi.c"
-    shim.write_text("""
-#include <string.h>
-#include <errno.h>
-#include <pthread.h>
-#include <spawn.h>
-int __xpg_strerror_r(int n, char *s, size_t len) { return strerror_r(n, s, len); }
-int pthread_setname_np(pthread_t t, const char *s) { return ENOSYS; }
-int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t *a, const char *s) {
-    return ENOSYS;
-}
-""")
     # A dynamic executable cannot carry a TLS template. Rust std has its
     # own TLS, so link the guest startup and relibc archives statically.
     lib = ROOT / "target/relibc/sysroot/lib"
@@ -107,14 +92,8 @@ int posix_spawn_file_actions_addchdir_np(posix_spawn_file_actions_t *a, const ch
     guest_crt = OUT / "guest-crt.a"
     subprocess.run([SO["llvm"]("llvm-objcopy"), "--weaken-symbol", handler, crt, guest_crt],
                    check=True)
-    # std is built for musl: its pthread_attr_t and struct sigaction are not
-    # relibc's, so the calls that take them go through tools/rust-musl-abi.c (#1063).
-    wrapped = ["pthread_attr_init", "pthread_attr_destroy", "pthread_attr_setstacksize",
-               "pthread_attr_setguardsize", "pthread_attr_setdetachstate", "pthread_attr_getdetachstate",
-               "pthread_attr_getstack", "pthread_attr_getguardsize", "pthread_getattr_np",
-               "pthread_create", "sigaction"]
-    args = ["--no-pie", "-static", *SO["PROGRAM_LD"], *(f"--wrap={f}" for f in wrapped),
-            guest_crt, lib / "libc.a", compile_c(shim), compile_c(ROOT / "tools/rust-musl-abi.c")]
+    # std is built for musl and relibc has musl's layouts: the calls go to relibc as they are.
+    args = ["--no-pie", "-static", *SO["PROGRAM_LD"], guest_crt, lib / "libc.a"]
     flags = ["-Ctarget-feature=-crt-static", "-Clinker=rust-lld", "-Crelocation-model=pic",
              f"-Lnative={lib}", f"-Lnative={OUT}", *(f"-Clink-arg={a}" for a in args)]
     # Dispatch each test in its own process, without libtest's worker thread.

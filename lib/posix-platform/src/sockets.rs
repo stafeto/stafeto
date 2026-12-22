@@ -18,6 +18,9 @@ pub struct IoVec {
     len: usize,
 }
 
+/// relibc's `struct msghdr` keeps `msg_iovlen` and `msg_controllen` at 8 bytes, where musl
+/// has an `int` and a `socklen_t` with 4 bytes of padding: a program built for musl may leave
+/// the padding unwritten, so the calls take the low 32 bits (`iovlen()`, `controllen()`).
 #[repr(C)]
 pub struct MsgHdr {
     name: *mut u8,
@@ -27,6 +30,17 @@ pub struct MsgHdr {
     control: *mut u8,
     controllen: usize,
     flags: c_int,
+}
+
+impl MsgHdr {
+    /// `msg_iovlen` as musl's `int`.
+    fn iovlen(&self) -> usize {
+        self.iovlen as u32 as usize
+    }
+    /// `msg_controllen` as musl's `socklen_t`.
+    fn controllen(&self) -> usize {
+        self.controllen as u32 as usize
+    }
 }
 
 const _: () = {
@@ -273,11 +287,11 @@ pub unsafe extern "C" fn stafeto_sendmsg(fd: c_int, message: *const MsgHdr, flag
     }
     // SAFETY: the caller's promise.
     let m = unsafe { &*message };
-    if m.iovlen > IOV_MAX {
+    if m.iovlen() > IOV_MAX {
         return -(EINVAL as isize);
     }
     let mut parts: [&[u8]; IOV_MAX] = [&[]; IOV_MAX];
-    for (k, part) in parts.iter_mut().enumerate().take(m.iovlen) {
+    for (k, part) in parts.iter_mut().enumerate().take(m.iovlen()) {
         // SAFETY: the caller's promise.
         let v = unsafe { &*m.iov.add(k) };
         *part = match unsafe { input(v.base, v.len) } {
@@ -286,7 +300,7 @@ pub unsafe extern "C" fn stafeto_sendmsg(fd: c_int, message: *const MsgHdr, flag
         };
     }
     // SAFETY: the caller's promise.
-    let control = match unsafe { input(m.control, m.controllen) } {
+    let control = match unsafe { input(m.control, m.controllen()) } {
         Ok(bytes) => bytes,
         Err(errno) => return -(errno as isize),
     };
@@ -299,9 +313,9 @@ pub unsafe extern "C" fn stafeto_sendmsg(fd: c_int, message: *const MsgHdr, flag
             Err(errno) => return -(errno as isize),
         }
     };
-    let sent =
-        value(call(|| layer::send(fd, flags, name, &parts[..m.iovlen], control)).map(|n| n as i64))
-            as isize;
+    let sent = value(
+        call(|| layer::send(fd, flags, name, &parts[..m.iovlen()], control)).map(|n| n as i64),
+    ) as isize;
     if sent == -(posix_abi::constants::EAGAIN as isize) {
         posix_abi::epoll::would_block(fd, true);
     }
@@ -376,11 +390,11 @@ pub unsafe extern "C" fn stafeto_recvmsg(fd: c_int, message: *mut MsgHdr, flags:
     }
     // SAFETY: the caller's promise.
     let m = unsafe { &mut *message };
-    if m.iovlen > IOV_MAX {
+    if m.iovlen() > IOV_MAX {
         return -(EINVAL as isize);
     }
     let mut parts: [&mut [u8]; IOV_MAX] = core::array::from_fn(|_| &mut [][..]);
-    for (k, part) in parts.iter_mut().enumerate().take(m.iovlen) {
+    for (k, part) in parts.iter_mut().enumerate().take(m.iovlen()) {
         // SAFETY: the caller's promise.
         let v = unsafe { &*m.iov.add(k) };
         *part = match unsafe { output(v.base, v.len) } {
@@ -389,7 +403,7 @@ pub unsafe extern "C" fn stafeto_recvmsg(fd: c_int, message: *mut MsgHdr, flags:
         };
     }
     // SAFETY: the caller's promise.
-    let control = match unsafe { output(m.control, m.controllen) } {
+    let control = match unsafe { output(m.control, m.controllen()) } {
         Ok(bytes) => bytes,
         Err(errno) => return -(errno as isize),
     };
@@ -402,7 +416,7 @@ pub unsafe extern "C" fn stafeto_recvmsg(fd: c_int, message: *mut MsgHdr, flags:
             Err(errno) => return -(errno as isize),
         }
     };
-    match call(|| layer::recv(fd, flags, name, &mut parts[..m.iovlen], control)) {
+    match call(|| layer::recv(fd, flags, name, &mut parts[..m.iovlen()], control)) {
         Ok(got) => {
             if !m.name.is_null() {
                 m.namelen = got.name_len as u32;
