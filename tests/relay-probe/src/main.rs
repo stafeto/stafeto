@@ -117,7 +117,7 @@ extern "C" fn main(_: isize, _: *mut *mut c_char, _: *mut *mut c_char) -> c_int 
             burst = true;
             // More lines at once than the mirror of the console holds (64): the reader counts
             // the oldest as lost.
-            for line in 0..3000 {
+            for line in 0..6000 {
                 rt::println!("relay-probe: burst {line}");
             }
         }
