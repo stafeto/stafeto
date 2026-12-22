@@ -128,7 +128,22 @@ broken ring, release the whole session and let init restart the service.
 5. init: its main thread arms a timer of 100 ms and gives the worker one poll job at a time (`Work::BootData`, `init::bootdata::Schedule`: at most one job in the queue, at most 601 jobs in the window plus one for each life of netd, none after the end). The worker thread makes the call, which returns at once, so loads and restarts of every other record go on while the metadata service is silent. A new life of netd gets a new session and a fresh object, with the same deadline. After the final answer or at the deadline init closes the session and wipes and drops the object. The worker parses the body with `vpn_userdata::parse` at once, keeps the parsed set only, and writes it in the canonical text into the retained snapshot page: the data and the length first, the state word (pending, then ready or failed, once) last with Release order. `wgd` reads the state with Acquire order before it attaches to anything, waits on its timer while it is pending, stays idle when it is failed, and reads the same page when it restarts, so it has the same peers.
 6. With no valid data (404, 401, a parse error, the deadline) init prints one line a person can act on, `vpn: user data line N: ...` or `vpn: no user data: add one line "peer <public key> 10.8.0.2" and start the instance again`, marks the snapshot failed, and `wgd` stays idle, so nothing answers a packet.
 7. Probe: the fake metadata service of `net_ec2_key` (guestfwd to a command on the host) (`cargo xtask vpn-boot-data`) with the cases slow start, 404, 401, 16 384 bytes and 16 385, a connection cut in the middle, a restart of netd inside the window, a silent service for the whole window with the entropy service killed and restarted meanwhile, a deadline too far ahead, a wrong object size and a second call after success; its log counts every request, which stays at the same number after the answer and after the deadline. The break `break-boot-data-after-window` keeps the latch open and the probe fails on that count.
-8. Generation 2 of wgd reads the same snapshot and so has the same peers. Its key still comes from `entropy` at each start (#1065). Task 5 needs one page that init holds, in which the first wgd writes the key of the boot and the next ones read it.
+8. Generation 2 of wgd reads the same snapshot and so has the same peers, and the same server key: see the next section.
+
+### The server key of a boot (task 6, init half)
+
+1. Init reads the identity page of the kernel (`abi::INIT_IDENTITY`) first and once, before it loads any service (`worker::identity_start`, the decisions in `init::identity`). It reads the state word first. In the state READY it copies the 32 bytes, stores TAKEN with Release order, runs a full barrier, and wipes the key bytes of the page and only those: a late reader of the page sees READY over the whole key or TAKEN, never READY over a key that is partly gone (host test `a_late_reader_never_sees_ready_over_a_wiped_key`, with the break `break-identity-order`). It then unmaps and closes the page. The work is one map, 32 bytes and one unmap.
+2. In an image with the VPN service the key goes to a page of its own, the key page (`proto_init::KeyPage`), an object that init makes and keeps for the whole boot, because a restarted `wgd` needs the same key. It is separate from the public snapshot. Its state word says what `wgd` does: `KEY_READY` (the key of the TPM), `KEY_DRAW` (the first instance of the boot draws a key from the entropy service, stores it, and stores `KEY_READY` last), `KEY_NONE` (no key, no tunnel). An instance that ends in the middle of the draw leaves `KEY_DRAW`, and the next one draws again. Every other image wipes the key as `identity_start` returns.
+3. Init decides when the user data are known (`init::identity::decide`), before it stores the state ready of the snapshot, so `wgd` never sees an undecided page:
+
+| Identity page | no `identity boot` | `identity boot` |
+|---|---|---|
+| READY | the key of the TPM | a key for this boot (the key of the TPM is wiped) |
+| NONE (no TPM) | a key for this boot, the line says no TPM | a key for this boot |
+| FAILED, TAKEN or an unknown state | no key, no tunnel, the line names the reason and the way out | a key for this boot, the line names the reason |
+
+4. The lines are `vpn: the server key comes from the TPM of this instance`, `vpn: this server key lasts until the next boot: no TPM on this instance`, `... identity boot is set in the user data`, `... identity boot is set and the TPM gave no identity (reason)` and `vpn: no tunnel: the TPM gave no identity (reason); stop and start the instance once, and only if the TPM fails again add the line "identity boot" to the user data` (the line gives a new key at every boot, which every client must take). No line holds a byte of a key; the types that hold one have no `Debug`; init and `wgd` wipe the copies they no longer need with volatile stores; a key of zeros is refused by init, by the key page and by the tunnel.
+5. `wgd` maps the key page, reads the state with Acquire order after the snapshot is ready, copies the key into memory that is wiped when it goes, and unmaps the page. Generation 2 has the same key as generation 1 (`cargo xtask net-wgd`), and so has the second boot of one TPM state (`cargo xtask efi-identity`). `cargo xtask efi-identity break-key` and `cargo xtask net-wgd break-key` boot an init that gives every instance a fresh key; both probes must see the key change.
 
 ### Ownership and admission
 
@@ -151,15 +166,16 @@ Init retains four pages until reboot, closes the original writable handle
 and maps a read-only view into each new instance. The four-byte length
 travels in the service startup arguments, leaving all 16 KiB for data.
 Both init and the responder require the kernel to deny write access.
-The responder unmaps the snapshot after parsing it. Each start draws a
-fresh private key and prints the generation and public key at startup
-and every hour. Update the server public key on every client after a
-restart or reboot. No client READY message is required.
+The responder unmaps the snapshot after parsing it. Every instance of a boot
+has the same private key (the section on the server key of a boot) and prints
+the generation and public key at startup and every hour. The key changes at a
+reboot only when the boot has no TPM key (no TPM, or `identity boot`). No
+client READY message is required.
 
 `cargo xtask wgd-probe restart` runs the public configuration path on an
 isolated link. A probe-only build kills the first instance five seconds
 after a handshake response. The host checks init's kill report, a single
-snapshot, successive generations and distinct keys. A Linux peer configured
+snapshot, successive generations and one key. A Linux peer configured
 with each announced key must receive UDP, TCP and ICMP replies. This test
 uses a local public file and makes no metadata requests.
 
@@ -272,7 +288,7 @@ evidence.
 `cargo xtask net-wgd` runs the same public configuration path in the group `net` of ci with a
 user-space peer, `lib/wg/examples/peer.rs`, which needs no root, no Docker and no network device.
 It checks the handshake and the exchange of a UDP datagram and an ICMP echo through the tunnel,
-the kill of generation 1, generation 2 with a new key and the same exchange again, one retained
+the kill of generation 1, generation 2 with the same key and the same exchange again, one retained
 snapshot, and that `wgd` saw the kernel refuse a write to the snapshot in each generation. The peer
 is lib/wg itself, so the probe has the same author as the responder. `WGD_PEER=<program>` names
 another peer that reads the hex of each datagram of `wgd` from standard input, one per line, takes

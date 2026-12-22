@@ -81,6 +81,7 @@ mod doom;
 mod efi;
 mod efi_disk;
 mod efi_tpm;
+mod efi_vpn;
 mod entropy;
 mod fast_layer;
 mod fast_nginx;
@@ -3109,7 +3110,7 @@ commands:
             by the monitor reach the focus, the owner of the screen has it,
             and the service's steps under -icount; with --hvf under HVF
   vpn-boot-data [break|CASE]  the boot data of the VPN image from a fake metadata service (QEMU user network)
-  net-wgd [ready|break|break-methods|break-join]
+  net-wgd [ready|break|break-methods|break-join|break-key]
                       the VPN service with a user-space peer: handshake, UDP and ICMP exchange, kill,
                       generation 2 with a new key, the snapshot refuses writes (no root, no Docker)
   wgd-flood --phases g:u:r:ms,... [--echo N] [--sources N] [--shift S]
@@ -3263,7 +3264,7 @@ commands:
   efi-time  boot an image with the clock service through the loader under edk2 and check that the loader writes the
             firmware's time into boot-time and the clock service starts there (within 120 s of the host)
   efi-tpm   the probe build of the EFI loader (tpm-probe) under edk2 with swtpm on QEMU: the same fingerprint over two boots of one TPM state, another with a fresh state, no TPM, a TPM without a command, a TPM that answers with errors; every boot reaches the shell
-  efi-identity the loader of the VPN image (vpn-identity) under edk2 with swtpm: the same public key over two boots of one TPM state, another with a fresh state, the TPM's random bytes in the boot seed, no TPM, a TPM without HMAC, no RNG and a TPM without GetRandom (no identity); the kernel hands the seed to init's page and clears the tree
+  efi-identity [loader|vpn|break-key] the loader of the VPN image (vpn-identity) under edk2 with swtpm: the same public key over two boots of one TPM state, another with a fresh state, the TPM's random bytes in the boot seed, no TPM, a TPM without HMAC, no RNG and a TPM without GetRandom (no identity); the kernel hands the seed to init's page and clears the tree (loader). With the VPN image (vpn): the key of the TPM reaches wgd, a handshake with a peer completes, the same public key over a restart of wgd and over a second boot, identity boot, a failed TPM with and without identity boot. break-key: init gives a restarted wgd a fresh key, which the probe catches
   efi-vz    boot the disk of the EFI loader on Apple VZ (VZEFIBootLoader) to the shell
   efi-fixtures take the firmware's tables and memory map and QEMU's own tree as the samples of the host test of firmware-tree
   efi-breaks the deliberate breaks of the loader: each fails its host test and, where it can, its run under edk2
@@ -3451,7 +3452,13 @@ fn main() {
         Some("lazy-kernel") => lazy_kernel(),
         Some("efi-time") => efi::time(),
         Some("efi-tpm") => efi_tpm::run(),
-        Some("efi-identity") => efi_tpm::identity(),
+        Some("efi-identity") => match args.get(1).map(String::as_str) {
+            None => efi_tpm::identity().and_then(|()| efi_vpn::run()),
+            Some("loader") => efi_tpm::identity(),
+            Some("vpn") => efi_vpn::run(),
+            Some("break-key") => efi_vpn::break_key(),
+            Some(_) => Err("usage: cargo xtask efi-identity [loader|vpn|break-key]".into()),
+        },
         Some("efi-vz") => efi::vz(),
         Some("efi-fixtures") => efi::fixtures(&args[1..]),
         Some("run") => run(&args[1..]),
@@ -6261,6 +6268,7 @@ fn write_elf_image(
     } else if name == "boot-wgd-restart.img"
         || name == "boot-wgd-writable.img"
         || name == "boot-wgd-open.img"
+        || name == "boot-wgd-fresh-key.img"
         || name == "boot-wgd-late-join.img"
         || name == "boot-wgd-flood.img"
     {
@@ -13582,6 +13590,16 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("efi EFI_EL2", || efi::run(&["EFI_EL2".to_string()])),
         job("efi breaks", efi::breaks),
         job("efi time", efi::time),
+        // The server key of the VPN image from the TPM to a completed handshake: the loader of
+        // `vpn-identity` and the kernel under edk2 with swtpm (eight boots to the shell), then the
+        // VPN image on the same route with the fake of the metadata service and the user-space
+        // peer of lib/wg (five boots): the same public key over a restart of `wgd` and over a
+        // second boot of one TPM state, `identity boot`, a TPM that failed. Its break gives every
+        // instance of `wgd` a fresh key and the probe must see it.
+        job("efi identity", || {
+            efi_tpm::identity().and_then(|()| efi_vpn::run())
+        }),
+        job("efi identity break-key", efi_vpn::break_key),
         job("smp 4 GICv2", || smp_boot(&qemu::VIRT, GIC_V2_LINE)),
         job("smp 4 GICv3", || smp_boot(&qemu::VIRT_V3, GIC_V3_LINE)),
         job("smp 4 EL2 GICv2", || smp_boot(&qemu::VIRT_EL2, GIC_V2_LINE)),
@@ -14189,6 +14207,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // session in `wgd` must report it.
         job("net-wgd break-methods", || {
             net_probe::net_wgd(&["break-methods".to_owned()])
+        }),
+        // init gives every instance of `wgd` a fresh key: generation 2 must show another key
+        // than generation 1 and the probe must fail on it. Not in the group `net` (full).
+        job("vpn-key break", || {
+            net_probe::net_wgd(&["break-key".to_owned()])
         }),
         // The boot data of the VPN image from a fake metadata service on the host: a slow start,
         // 404, 401, 16 KiB and one byte more, a cut connection, a restart of the network service
@@ -17957,6 +17980,9 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "test-init/break-timer-low",
     "init/break-init-follow-counted",
     "init/break-vpn-snapshot-writable",
+    "init/break-identity-order",
+    "init/break-identity-keep",
+    "init/break-vpn-fresh-key",
     "posix-shared-probe/input-probe",
     "posix-process-service/adoption-refusals",
     "posix-abi/rtbench",

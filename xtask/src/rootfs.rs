@@ -3079,6 +3079,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-wgd-restart.img"
         | "boot-wgd-writable.img"
         | "boot-wgd-open.img"
+        | "boot-wgd-fresh-key.img"
         | "boot-wgd-late-join.img"
         | "boot-wgd-flood.img" => vec![of(
             "/etc/netd.conf",
@@ -3098,6 +3099,12 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             0o644,
             ROOT,
             Source::Bytes("netd.conf", crate::vpn_boot_data::NETD_CONF),
+        )],
+        "boot-vpn-identity.img" | "boot-vpn-identity-break.img" => vec![of(
+            "/etc/netd.conf",
+            0o644,
+            ROOT,
+            Source::Bytes("netd.conf", crate::vpn_boot_data::NETD_CONF_WIDE),
         )],
         "boot-net-probe-static.img" | "boot-net-probe-its-static.img" => vec![of(
             "/etc/netd.conf",

@@ -246,8 +246,10 @@ def probe():
                         if match and restart:
                             new = match[2].decode()
                             announced = int(match[1])
-                            if announced != completed + 1 or new == public or retained != 1:
-                                raise RuntimeError("wrong generation, repeated key or snapshot")
+                            if announced != completed + 1 or retained != 1:
+                                raise RuntimeError("wrong generation or snapshot")
+                            if public is not None and new != public:
+                                raise RuntimeError("the key of the tunnel changed after a restart of the service")
                             public = new
                             if timing and announced == 1:
                                 if prepared != public:
@@ -264,7 +266,7 @@ def probe():
                             if restart and (not killed or retained != 1 or refused != 2 or closed != 2):
                                 raise RuntimeError(f"missing kill, retained snapshot, refused write or closed session: {killed=} {retained=} {refused=} {closed=}")
                             if restart:
-                                print("wgd: two generations, two keys, one snapshot, write refused twice", flush=True)
+                                print("wgd: two generations, one key, one snapshot, write refused twice", flush=True)
                             return
                         try:
                             peer.stdin.close()

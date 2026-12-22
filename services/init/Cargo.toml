@@ -264,6 +264,16 @@ vpn-boot-data = ["vpn-public", "dep:proto-net", "dep:vpn-userdata"]
 vpn-boot-probe = ["vpn-boot-data"]
 # `break-boot-kill-behind-worker`: init does not kill an instance of the network service that the worker's call waits on before the job of its kill is queued, as before the review. The probe of a hung network service must fail (xtask vpn-boot-data break-kill).
 break-boot-kill-behind-worker = ["vpn-boot-probe"]
+# `break-identity-order`: init wipes the key bytes of the identity page before it stores TAKEN, the
+# order of the first draft. `cargo test -p init --lib --features break-identity-order` fails.
+break-identity-order = []
+# `break-identity-keep`: init leaves the key bytes in the identity page after it read them.
+# `cargo test -p init --lib --features break-identity-keep` fails.
+break-identity-keep = []
+# `break-vpn-fresh-key`: init makes the server key a fresh draw every time it loads `wgd`, so a
+# restarted `wgd` has another key. The probes that restart `wgd` (`cargo xtask net-wgd break-key`,
+# `cargo xtask efi-identity break-key`) fail.
+break-vpn-fresh-key = ["vpn-public"]
 # The tunnel service on CPU 0 with its budgets there, for a machine of one CPU (xtask wgd-flood).
 vpn-one-cpu = ["table-vpn"]
 # `break-vpn-snapshot-writable`: the retained public snapshot is handed to `wgd` with a handle that

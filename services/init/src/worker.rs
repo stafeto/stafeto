@@ -26,7 +26,7 @@ use abi::{Access, Error, Policy, Rights};
 use bootimg::Program;
 use core::cell::UnsafeCell;
 use core::mem::ManuallyDrop;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use init::overrun;
 use init::table::{
     self, BOOT_IMAGE, CLOCK_SERVICE, Confirm, ENTROPY_SERVICE, Gate, MAX_DMA, PACKAGE_SERVICE,
@@ -480,7 +480,16 @@ fn boot_drop_object() {
 #[cfg(feature = "vpn-boot-data")]
 fn boot_failed(line: core::fmt::Arguments) {
     rt::println!("vpn: {line}");
+    boot_ended_failed();
+}
+
+/// The end of a failed exchange, once its line is said: the snapshot is failed, the server key
+/// is dropped (no tunnel starts, so nothing needs it), the session is closed and the object
+/// wiped.
+#[cfg(feature = "vpn-boot-data")]
+fn boot_ended_failed() {
     let _ = vpn_object().and_then(|_| vpn_write(None, proto_init::VPN_FAILED));
+    key_discard();
     boot_close();
     BOOT_OUTCOME.store(1, Ordering::Release);
 }
@@ -597,14 +606,19 @@ fn boot_accept(length: usize) {
     let mut canonical = [0u8; vpn_userdata::CANONICAL_MAX];
     let parsed = vpn_userdata::parse(text).map(|data| {
         let n = data.write_canonical(&mut canonical);
-        (data.peers().len(), n)
+        (data.peers().len(), n, data.identity_boot)
     });
     // SAFETY: the same window: the text is wiped as soon as it was read.
     unsafe { core::ptr::write_bytes(LOADER_WINDOW as *mut u8, 0, size as usize) };
     // SAFETY: the mapping above.
     let _ = unsafe { sys::mem_unmap(&own, LOADER_WINDOW, size) };
     match parsed {
-        Ok((peers, Some(n))) => {
+        Ok((_, Some(_), identity_boot)) if !identity_apply(identity_boot) => {
+            // The line of the reason and of the way out is said; there is no key, so no tunnel.
+            canonical.fill(0);
+            boot_ended_failed();
+        }
+        Ok((peers, Some(n), _)) => {
             if vpn_object()
                 .and_then(|_| vpn_write(Some(&canonical[..n]), proto_init::VPN_READY))
                 .is_err()
@@ -618,7 +632,7 @@ fn boot_accept(length: usize) {
             boot_close();
             BOOT_OUTCOME.store(1, Ordering::Release);
         }
-        Ok((_, None)) => boot_failed(format_args!("init cannot keep the user data")),
+        Ok((_, None, _)) => boot_failed(format_args!("init cannot keep the user data")),
         Err(error) => boot_failed(format_args!("{error}")),
     }
 }
@@ -791,7 +805,13 @@ fn vpn_object() -> Result<ManuallyDrop<Handle<Memory>>, Error> {
                 .files()
                 .find(|f| f.name == proto_init::VPN_CONFIG)
                 .ok_or(Error::InvalidArgs)?;
-            vpn_write(Some(file.data), proto_init::VPN_READY)?;
+            // The file of the image holds no `identity boot` line init reads: a TPM key is used
+            // when there is one, and a failed identity leaves the tunnel off.
+            if identity_apply(false) {
+                vpn_write(Some(file.data), proto_init::VPN_READY)?;
+            } else {
+                vpn_write(None, proto_init::VPN_FAILED)?;
+            }
             rt::println!("init: retained public VPN snapshot");
         }
     }
@@ -846,8 +866,186 @@ fn public_reader(process: &Handle<Process>) -> Result<[u8; 4], Error> {
     if !cfg!(feature = "break-vpn-snapshot-writable") && protect != Err(Error::AccessDenied) {
         return Err(Error::AccessDenied);
     }
+    key_reader(process)?;
     // The length is in the page; the argument stays for the layout of the start data.
     Ok([0; 4])
+}
+
+/// The key page of this boot (`proto_init::KeyPage`), the same object for every instance of `wgd`
+/// of the boot, mapped for reading and writing: the first instance writes the key of a boot that
+/// has none from the TPM, and every later one reads it.
+#[cfg(feature = "vpn-public")]
+fn key_reader(process: &Handle<Process>) -> Result<(), Error> {
+    use proto_init::{KEY_DRAW, KEY_READY, VPN_KEY_ADDRESS, VPN_PAGE};
+    let raw = KEY_OBJECT.load(Ordering::Acquire);
+    if raw == 0 {
+        return Err(Error::InvalidArgs);
+    }
+    if cfg!(feature = "break-vpn-fresh-key") {
+        // The break: every instance starts on a key of its own.
+        with_key_page(|page| {
+            if page.state() == KEY_READY {
+                page.wipe_key();
+                page.decide(KEY_DRAW);
+            }
+        })?;
+    }
+    let page = Handle::<Memory>::borrowed(abi::Handle(raw));
+    loader::map_narrowed(
+        process,
+        &page,
+        0,
+        VPN_PAGE as u64,
+        VPN_KEY_ADDRESS,
+        Access::ReadWrite,
+    )
+}
+
+/// The key object of the boot: made by `identity_start` before the worker runs, and kept for the
+/// whole boot, because a restarted `wgd` needs the same key. Zero for none.
+#[cfg(feature = "vpn-public")]
+static KEY_OBJECT: AtomicU64 = AtomicU64::new(0);
+
+/// What init saw in the identity page, from `identity_start`: the kind and the code.
+static ID_KIND: AtomicU32 = AtomicU32::new(0);
+static ID_CODE: AtomicU32 = AtomicU32::new(0);
+
+/// Where init maps the identity page (the one read of its life) and the key page (before the
+/// worker runs).
+const IDENTITY_WINDOW: usize = 0x65_0000_0000;
+#[cfg(feature = "vpn-public")]
+const KEY_WINDOW: usize = 0x66_0000_0000;
+
+/// The first thing init does with the identity of the server: reads the page of
+/// `abi::INIT_IDENTITY` once, state word first (`init::identity::take`: copy, TAKEN, barrier,
+/// wipe), closes the page, and keeps the 32 bytes for the tunnel service in the key page when the
+/// image has one (`vpn-public`); every other image wipes them as the function returns. The
+/// worker runs after it, so the windows are init's main thread's own. The bounded work of a
+/// map, 32 bytes and an unmap. Nothing here prints a byte of the key.
+pub fn identity_start(own: &Handle<Process>, page: Handle<Memory>) {
+    use init::identity::{Key, Page, Seen, take};
+    let mut key = Key::new();
+    let seen = if sys::mem_map(own, &page, 0, PAGE, IDENTITY_WINDOW, Access::ReadWrite).is_ok() {
+        // SAFETY: the window maps the identity page, which init alone holds, aligned to a page.
+        let seen = take(unsafe { &mut *(IDENTITY_WINDOW as *mut Page) }, &mut key);
+        // SAFETY: the window above, no borrow of it is left.
+        let _ = unsafe { sys::mem_unmap(own, IDENTITY_WINDOW, PAGE) };
+        seen
+    } else {
+        Seen::Unknown(u32::MAX)
+    };
+    // The page is closed whatever happened: init reads it once.
+    drop(page);
+    let (kind, code) = match seen {
+        Seen::Ready => (1, 0),
+        Seen::None => (2, 0),
+        Seen::Failed(code) => (3, code),
+        Seen::Taken => (4, 0),
+        Seen::Unknown(state) => (5, state),
+    };
+    ID_CODE.store(code, Ordering::Relaxed);
+    ID_KIND.store(kind, Ordering::Release);
+    #[cfg(feature = "vpn-public")]
+    keep_key(own, seen, &key);
+}
+
+/// What `identity_start` saw.
+#[cfg(feature = "vpn-public")]
+fn identity_seen() -> init::identity::Seen {
+    use init::identity::Seen;
+    let code = ID_CODE.load(Ordering::Relaxed);
+    match ID_KIND.load(Ordering::Acquire) {
+        1 => Seen::Ready,
+        2 => Seen::None,
+        3 => Seen::Failed(code),
+        4 => Seen::Taken,
+        _ => Seen::Unknown(code),
+    }
+}
+
+/// Makes the key object and puts the key in it (the state stays pending until `identity_apply`).
+#[cfg(feature = "vpn-public")]
+fn keep_key(own: &Handle<Process>, seen: init::identity::Seen, key: &init::identity::Key) {
+    use proto_init::{KeyPage, VPN_PAGE};
+    let Ok(object) = sys::mem_create(VPN_PAGE as u64) else {
+        rt::println!("vpn: init has no memory for the server key");
+        return;
+    };
+    if sys::mem_map(
+        own,
+        &object,
+        0,
+        VPN_PAGE as u64,
+        KEY_WINDOW,
+        Access::ReadWrite,
+    )
+    .is_err()
+    {
+        rt::println!("vpn: init cannot map the page of the server key");
+        return;
+    }
+    if seen == init::identity::Seen::Ready {
+        // SAFETY: the window maps the fresh page (zeros, so state pending), aligned to a page.
+        unsafe { &mut *(KEY_WINDOW as *mut KeyPage) }.set_key(key.bytes());
+    }
+    // SAFETY: the window above, no borrow of it is left.
+    let _ = unsafe { sys::mem_unmap(own, KEY_WINDOW, VPN_PAGE as u64) };
+    KEY_OBJECT.store(object.into_raw().0, Ordering::Release);
+}
+
+/// Runs `f` over the key page through the worker's window.
+#[cfg(feature = "vpn-public")]
+fn with_key_page(f: impl FnOnce(&mut proto_init::KeyPage)) -> Result<(), Error> {
+    use proto_init::{KeyPage, VPN_PAGE};
+    let raw = KEY_OBJECT.load(Ordering::Acquire);
+    if raw == 0 {
+        return Err(Error::InvalidArgs);
+    }
+    let object = Handle::<Memory>::borrowed(abi::Handle(raw));
+    let own = view::<Process>(OWN);
+    let size = VPN_PAGE as u64;
+    sys::mem_map(&own, &object, 0, size, LOADER_WINDOW, Access::ReadWrite)?;
+    // SAFETY: the worker's window maps the key page; wgd does not look at it before the snapshot
+    // says ready, and init decides before that.
+    f(unsafe { &mut *(LOADER_WINDOW as *mut KeyPage) });
+    // SAFETY: the window above.
+    unsafe { sys::mem_unmap(&own, LOADER_WINDOW, size) }
+}
+
+/// The decision about the key, once the user data are known: the plan of `init::identity::decide`
+/// for what the identity page held and the line `identity boot`, applied to the key page, and its
+/// line said. False when there is no key and so no tunnel.
+#[cfg(feature = "vpn-public")]
+fn identity_apply(identity_boot: bool) -> bool {
+    use init::identity::{Use, decide};
+    use proto_init::{KEY_DRAW, KEY_NONE, KEY_READY};
+    let plan = decide(identity_seen(), identity_boot);
+    let applied = with_key_page(|page| match plan.key {
+        Use::Tpm => page.decide(KEY_READY),
+        Use::Draw => {
+            page.wipe_key();
+            page.decide(KEY_DRAW);
+        }
+        Use::Nothing => {
+            page.wipe_key();
+            page.decide(KEY_NONE);
+        }
+    });
+    if applied.is_err() {
+        rt::println!("vpn: no tunnel: init cannot use the page of the server key");
+        return false;
+    }
+    rt::println!("vpn: {}", plan.line);
+    plan.key != Use::Nothing
+}
+
+/// No tunnel starts: the key is wiped and the page says there is none.
+#[cfg(feature = "vpn-boot-data")]
+fn key_discard() {
+    let _ = with_key_page(|page| {
+        page.wipe_key();
+        page.decide(proto_init::KEY_NONE);
+    });
 }
 
 #[cfg(all(feature = "table-vpn", not(feature = "vpn-public")))]
