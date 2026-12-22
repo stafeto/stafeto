@@ -1225,10 +1225,7 @@ fn scenario(
 
 /// The last record of the file service's counters on the console: calls, reads, snapshots.
 fn ramfs_record(run: &qemu::Run) -> Option<(u64, u64, u64, u64)> {
-    let line = run
-        .text()
-        .into_iter()
-        .rfind(|l| l.contains("ramfs: prof "))?;
+    let line = run.lines().iter().rfind(|l| l.contains("ramfs: prof "))?;
     let words: Vec<&str> = line.split_whitespace().collect();
     let at = words.iter().position(|w| *w == "prof")?;
     let number = |name: &str| -> Option<u64> {
