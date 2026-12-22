@@ -3357,6 +3357,7 @@ fn main() {
         Some("pi5") => pi5::run(&args[1..]),
         Some("pi5-dialog") => pi5::dialog(),
         Some("pi5-dialog-break") => pi5::dialog_break(),
+        Some("pi5-feed") => pi5::feed(&args[1..]),
         Some("efi") => efi::run(&args[1..]),
         Some("efi-breaks") => efi::breaks(),
         Some("ena-breaks") => ena_breaks(),

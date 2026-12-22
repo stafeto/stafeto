@@ -8,12 +8,16 @@
 //! (`kernel_watchdog_timeout` of the boot configuration), and the board resets when nobody feeds
 //! it: a kernel that hangs or a system that stops running returns the board to its own system by
 //! itself. The service maps the page of the block (window `regs`) and writes the timeout to
-//! `PM_WDOG` after every notification it takes, which with the heartbeat of its record is every
-//! 250 ms. The heartbeat is a blocking send to init that runs before the feed, so an init that
-//! hangs stops the feed and the board resets within the timeout (from reading the code; the proof
-//! on the board is `--break-init-hang`). The service stands at level 45, above every program of
-//! the shell (they end at 31), so no program starves it; a service above 45 or a real-time
-//! thread that keeps its CPU does, and the board then resets. It never stops the watchdog.
+//! `PM_WDOG` at each step it takes, which with the heartbeat of its record is every 250 ms. The
+//! feed follows one rule (`wdog::may_feed`): init answered the last HEARTBEAT with status 0
+//! (`rt::service::last_beat_answered`), and the time limit from the boot has not passed. No answer,
+//! an error or a refusal means no feed, so an init that hangs or refuses stops it and the board
+//! resets within the timeout (`cargo xtask pi5-feed` shows it on QEMU, `--break-init-hang` on the
+//! board). The look at `/run/reboot` and the file service have no part in the feed. The service
+//! stands at level 45, above every program of the shell (they end at 31) and above the level a
+//! service falls to when its budget is spent (32), so no program starves it; a service above 45 or
+//! a real-time thread on its CPU that keeps the CPU does, and the board then resets. It never
+//! stops the watchdog.
 //!
 //! The step at each heartbeat is the clock (a read of the counter) and the store to the register,
 //! and nothing else: it calls no other service, so it holds its CPU for about 11 us (measured on
@@ -79,7 +83,17 @@ const NO_PROBE: u64 = 7;
 /// Whether the window is mapped.
 static FED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
+/// The feeds counted, for the probe on QEMU, where no watchdog register stands (`feed-counter`):
+/// one line a feed with the count and the clock of the boot.
+#[cfg(feature = "feed-counter")]
+static FEEDS: AtomicU64 = AtomicU64::new(0);
+
 fn feed() {
+    #[cfg(feature = "feed-counter")]
+    {
+        let n = FEEDS.fetch_add(1, Ordering::Relaxed) + 1;
+        rt::println!("power: fed {n} at {} ms", since_boot() / 1_000_000);
+    }
     if !FED.load(core::sync::atomic::Ordering::Relaxed) {
         return;
     }
@@ -195,6 +209,8 @@ fn main(_: u64) -> u64 {
         // No way to reset on request: the service ends and init starts it again (or reports it).
         return NO_POLLER;
     }
+    #[cfg(feature = "probe-above")]
+    start_above(&s);
     let mut dog = Dog {
         _regs: regs,
         limit,
@@ -210,6 +226,54 @@ fn main(_: u64) -> u64 {
     };
     let _ = rt::service::run::<Dog, 1, 0>(&channel, &mut dog, config);
     STOPPED
+}
+
+/// The probe of the feed (`probe-above`, QEMU only): a thread at level 47, above the service's 45
+/// on the CPU of its main thread, spins for 0.7 s from 15 s after the boot (init kills a service that
+/// stays silent for about a second). The step of the main thread cannot run then, and the feed
+/// stops.
+#[cfg(feature = "probe-above")]
+static ABOVE_STACK: rt::Stack<{ 16 * 1024 }> = rt::Stack::new();
+
+#[cfg(feature = "probe-above")]
+fn start_above(s: &rt::startup::Startup) {
+    // SAFETY: the stack is the thread's own and the thread ends only with the process.
+    let made = unsafe {
+        sys::thread_create(
+            &s.process,
+            above,
+            ABOVE_STACK.top(),
+            0,
+            47,
+            abi::Policy::Fifo,
+            abi::INIT_MSGBUF as usize + 2 * PAGE as usize,
+        )
+    };
+    if let Ok(thread) = made {
+        let _ = sys::thread_start(&thread);
+        core::mem::forget(thread);
+    }
+}
+
+#[cfg(feature = "probe-above")]
+extern "C" fn above(_: u64) -> ! {
+    let channel = sys::channel_create_wait(47).expect("the channel of the probe");
+    let timer = sys::timer_create(&channel, 47).expect("the timer of the probe");
+    // Wait for 15 s of the boot, spin until 25 s, then sleep for good.
+    let _ = sys::timer_set(&timer, 15_000_000_000);
+    let _ = sys::receive(&channel);
+    let began = since_boot();
+    while since_boot() < began + 700_000_000 {
+        core::hint::spin_loop();
+    }
+    rt::println!(
+        "power: probe, the thread above the service spun from {} ms to {} ms",
+        began / 1_000_000,
+        since_boot() / 1_000_000
+    );
+    loop {
+        let _ = sys::receive(&channel);
+    }
 }
 
 /// The level of the thread that looks for the file: below the measuring threads of a program at
@@ -434,7 +498,12 @@ impl Service<0> for Dog {
             self.limited = true;
             rt::println!("power: the time limit has passed, the watchdog is not fed any more");
         }
-        if !self.limited {
+        // The feed needs init's answer to the last HEARTBEAT with status 0, and the limit from
+        // the boot not passed (`wdog::may_feed`). The look at `/run/reboot`, the file service and
+        // the programs have no part in it.
+        // The planted fault `break-feed-unanswered` feeds on no answer.
+        let answered = cfg!(feature = "break-feed-unanswered") || rt::service::last_beat_answered();
+        if !self.limited && wdog::may_feed(since_boot, self.limit, answered) {
             feed();
         }
         help_poller(since_boot);

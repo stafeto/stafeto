@@ -296,6 +296,8 @@ fn main(_: u64) -> u64 {
         return 7;
     };
     let period_ns = args.period_ns;
+    #[cfg(feature = "break-exit-late")]
+    FIRST_START.store(args.instance == 0, core::sync::atomic::Ordering::Relaxed);
     let Ok((mode, mount, layered)) = ramfs::time_source::parse_args(args.own) else {
         return 7;
     };
@@ -2567,6 +2569,9 @@ impl Fs {
     }
 }
 
+#[cfg(feature = "break-exit-late")]
+static FIRST_START: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 impl Service<0> for Fs {
     const VERSION: u16 = VERSION;
     const METHODS: &'static [u16] = METHODS;
@@ -2672,7 +2677,10 @@ impl Service<0> for Fs {
 
     fn between_notifications(&mut self, notice: rt::service::Notice) {
         #[cfg(feature = "break-exit-late")]
-        if rt::time::ticks_to_ns(rt::time::now()) > 30_000_000_000 {
+        // Only the first start of the record ends: the restarted file service stays.
+        if FIRST_START.load(core::sync::atomic::Ordering::Relaxed)
+            && rt::time::ticks_to_ns(rt::time::now()) > 30_000_000_000
+        {
             sys::process_exit(1);
         }
         if notice.source == rt::abi::Source::Unlabeled && notice.label == 0 {

@@ -16,6 +16,12 @@ stack-depth = []
 # A planted fault: the step never lends the look thread its level (`cargo xtask pi5-dialog-break`:
 # under a busy program the reset request must then stay unanswered).
 break-no-lend = []
+# The probe of the feed on QEMU (`cargo xtask pi5-feed`): a line a feed with the count of feeds, and a
+# thread above the service that spins for 0.7 s from 15 s.
+feed-counter = []
+probe-above = []
+# A planted fault: the feed does not wait for init's answer (`cargo xtask pi5-feed breaks`).
+break-feed-unanswered = []
 
 [lib]
 bench = false

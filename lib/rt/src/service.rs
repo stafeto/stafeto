@@ -1692,6 +1692,27 @@ fn retry<W: Beating>(wire: &mut W, tally: &mut Tally) -> Note {
     tally.armed_or_send(outcome)
 }
 
+/// Whether init answered the last HEARTBEAT of this process with status 0 (the first four bytes of
+/// the reply, `proto_init::heartbeat_reply`). A send that failed, a refusal and a reply too short
+/// are no answer. False until the first HEARTBEAT has gone.
+static LAST_BEAT_ANSWERED: core::sync::atomic::AtomicBool =
+    core::sync::atomic::AtomicBool::new(false);
+
+/// Whether the last HEARTBEAT of the process was answered by init with status 0. A service reads
+/// it in `between_notifications`; a program that depends on init's judgement (the feed of the
+/// hardware watchdog) acts on it alone.
+pub fn last_beat_answered() -> bool {
+    LAST_BEAT_ANSWERED.load(core::sync::atomic::Ordering::Acquire)
+}
+
+/// Whether the bytes of a reply to HEARTBEAT hold status 0.
+fn answered_ok(reply: &[u8]) -> bool {
+    reply
+        .get(..4)
+        .and_then(|b| <[u8; 4]>::try_from(b).ok())
+        .is_some_and(|b| u32::from_le_bytes(b) == 0)
+}
+
 /// The t0 of a heartbeat of `period` registered at `now`: now, or with
 /// the feature beat-grid the start of the period `now` is in, so that the
 /// services of one period send their HEARTBEATs at the same instants.
@@ -1942,7 +1963,13 @@ impl Beating for Wire<'_> {
     }
 
     fn send(&mut self) -> Result<(), Error> {
-        sys::send_beat(self.to, &Method::Heartbeat.header().bytes()).map(drop)
+        let outcome = sys::send_beat(self.to, &Method::Heartbeat.header().bytes());
+        let answered = outcome.as_ref().is_ok_and(|reply| {
+            let mut buffer = [0; MESSAGE_MAX];
+            answered_ok(reply.bytes(&mut buffer))
+        });
+        LAST_BEAT_ANSWERED.store(answered, core::sync::atomic::Ordering::Release);
+        outcome.map(drop)
     }
 
     fn arm_again(&mut self) -> Result<(), Error> {
@@ -2406,8 +2433,8 @@ mod long_portion_tests {
 #[cfg(test)]
 mod beat_tests {
     use super::{
-        Beating, Error, Ms, Note, Probe, Tally, expiry, first_beat, next_release, phase_start,
-        retry, start_on,
+        Beating, Error, Ms, Note, Probe, Tally, answered_ok, expiry, first_beat, next_release,
+        phase_start, retry, start_on,
     };
     extern crate std;
     use std::string::ToString;
@@ -2745,6 +2772,15 @@ mod beat_tests {
         assert_eq!(next_release(a, period, now), next_release(b, period, now));
         assert_eq!(start_on(false, 3_017_000_123, period), 3_017_000_123);
         assert_eq!(start_on(true, 5, 0), 5, "no period, no grid");
+    }
+
+    #[test]
+    fn only_a_reply_with_status_zero_is_an_answer() {
+        assert!(answered_ok(&proto_init::heartbeat_reply(5)));
+        assert!(answered_ok(&[0, 0, 0, 0]));
+        assert!(!answered_ok(&[]));
+        assert!(!answered_ok(&[0, 0, 0]));
+        assert!(!answered_ok(&[1, 0, 0, 0, 9, 9, 9, 9, 9, 9, 9, 9]));
     }
 
     #[test]

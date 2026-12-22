@@ -2541,6 +2541,11 @@ impl Init {
             return refuse(Error::BadState);
         }
         let at = now();
+        #[cfg(feature = "break-heartbeat-refuse")]
+        if at > 40 * 1_000_000_000 {
+            // The planted fault: init answers every heartbeat with a refusal from now on.
+            return refuse(Error::BadState);
+        }
         #[cfg(feature = "break-heartbeat-hang")]
         if at > 40 * 1_000_000_000 {
             // The planted fault: init blocks here in a call nobody answers, as a real hang does,
