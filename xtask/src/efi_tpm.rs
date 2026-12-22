@@ -21,7 +21,7 @@ use std::time::Duration;
 /// A TPM profile (libtpms 0.10) that has every command the probe uses, except the ones named.
 /// `Commands` lists the allowed command codes as ranges, which may name implemented commands
 /// only: the list below is the one of the profile of libtpms 0.9 (swtpm_setup prints it).
-fn profile_without(cc: &[u32]) -> String {
+pub(crate) fn profile_without(cc: &[u32]) -> String {
     let implemented = [
         (0x11f, 0x122),
         (0x124, 0x12e),
@@ -61,7 +61,7 @@ fn profile_without(cc: &[u32]) -> String {
 
 /// A TPM state directory made by `swtpm_setup`, with `profile` when given. The tool starts a
 /// swtpm of its own and sometimes times out on a loaded host: three attempts.
-fn new_state(dir: &Path, profile: Option<&str>) -> Result<(), String> {
+pub(crate) fn new_state(dir: &Path, profile: Option<&str>) -> Result<(), String> {
     let mut last = Err(String::new());
     for _ in 0..3 {
         last = new_state_once(dir, profile);
@@ -99,7 +99,7 @@ fn new_state_once(dir: &Path, profile: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-struct Swtpm {
+pub(crate) struct Swtpm {
     child: Child,
 }
 
@@ -111,7 +111,7 @@ impl Drop for Swtpm {
     }
 }
 
-fn start_swtpm(dir: &Path, sock: &Path) -> Result<Swtpm, String> {
+pub(crate) fn start_swtpm(dir: &Path, sock: &Path) -> Result<Swtpm, String> {
     let _ = std::fs::remove_file(sock);
     let child = Command::new("swtpm")
         .args(["socket", "--tpm2", "--terminate", "--tpmstate"])
@@ -191,7 +191,7 @@ fn fingerprint(lines: &[String]) -> Option<String> {
 }
 
 /// A 64-digit hexadecimal run in a line: what a 32-byte secret would print as.
-fn long_hex(line: &str) -> bool {
+pub(crate) fn long_hex(line: &str) -> bool {
     let mut run = 0;
     for c in line.chars() {
         if c.is_ascii_hexdigit() {
@@ -316,7 +316,7 @@ pub fn run() -> Result<(), String> {
 }
 
 /// The public key and the fingerprint the loader of the VPN image says, if it says them.
-fn identity_line(lines: &[String]) -> Option<(String, String)> {
+pub(crate) fn identity_line(lines: &[String]) -> Option<(String, String)> {
     lines.iter().find_map(|l| {
         let rest = l.split("efi-loader: identity: public key ").nth(1)?;
         let mut words = rest.split_whitespace();
