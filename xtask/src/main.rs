@@ -841,7 +841,12 @@ const POSIX_PROCS_PROGRAMS: [ImageProgram; 10] = [
         &["pending-open", "names-probe"],
     ),
     // Pieces of 64 KiB: the probe's forks copy regions past one piece.
-    ("loader", "loader", 0, &["small-pieces", "fork-commit-fails"]),
+    (
+        "loader",
+        "loader",
+        0,
+        &["small-pieces", "fork-commit-fails"],
+    ),
     ("busybox-probe", "busybox-probe", 0, &["dynamic"]),
     ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
     ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
