@@ -1562,6 +1562,50 @@ static int at_sem_limit(sem_t *sem) {
            sem_getvalue(sem, &value) == 0 && value == INT_MAX;
 }
 
+/* A separate gate per child keeps a fast poster from taking both turns. */
+static int last_unit_race(sem_t *counter) {
+    enum { ROUNDS = 1000 };
+    struct shared *gate = shared_page(0);
+    CHECK(gate != NULL);
+    sem_t *start[] = {&gate->ping, &gate->pong};
+    CHECK(sem_init(&gate->sem, 1, 0) == 0);
+    pid_t kids[2];
+    for (int i = 0; i < 2; i++) {
+        CHECK(sem_init(start[i], 1, 0) == 0);
+        kids[i] = fork();
+        CHECK(kids[i] >= 0);
+        if (kids[i] == 0) {
+            for (int round = 0; round < ROUNDS; round++) {
+                if (sem_wait(start[i]) != 0) _exit(1);
+                /* Both posters reach this round before either can post. */
+                __atomic_add_fetch(&gate->started, 1, __ATOMIC_SEQ_CST);
+                while (__atomic_load_n(&gate->started, __ATOMIC_SEQ_CST) < 2 * (round + 1))
+                    sched_yield();
+                errno = 0;
+                int rc = sem_post(counter);
+                gate->log[i] = rc == 0 ? 1 : (rc == -1 && errno == EOVERFLOW ? 0 : -1);
+                if (sem_post(&gate->sem) != 0) _exit(2);
+            }
+            _exit(0);
+        }
+    }
+    for (int round = 0; round < ROUNDS; round++) {
+        int value;
+        CHECK(sem_trywait(counter) == 0);
+        CHECK(sem_getvalue(counter, &value) == 0 && value == INT_MAX - 1);
+        CHECK(sem_post(start[0]) == 0 && sem_post(start[1]) == 0);
+        CHECK(sem_wait(&gate->sem) == 0 && sem_wait(&gate->sem) == 0);
+        CHECK(gate->log[0] + gate->log[1] == 1);
+        CHECK(sem_getvalue(counter, &value) == 0 && value == INT_MAX);
+    }
+    for (int i = 0; i < 2; i++) {
+        CHECK(wait_ok(kids[i]));
+        CHECK(sem_destroy(start[i]) == 0);
+    }
+    CHECK(sem_destroy(&gate->sem) == 0 && munmap(gate, 4096) == 0);
+    return 0;
+}
+
 static int semaphore_limits(void) {
     CHECK(SEM_VALUE_MAX == INT_MAX && sysconf(_SC_SEM_VALUE_MAX) == INT_MAX);
     struct shared *s = shared_page(0);
@@ -1588,6 +1632,7 @@ static int semaphore_limits(void) {
     CHECK(sem_post(named) == 0 && sem_post(&s->sem) == 0);
     CHECK(at_sem_limit(named) && at_sem_limit(&s->sem));
     CHECK(sem_close(named) == 0 && sem_unlink("/ipc-big") == 0);
+    CHECK(last_unit_race(&s->sem) == 0);
     CHECK(sem_destroy(&s->sem) == 0 && munmap(s, 4096) == 0);
     return 0;
 }
