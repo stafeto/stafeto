@@ -5504,13 +5504,23 @@ fn large_image(
 fn relibc_packages(root: &Path) -> Result<Vec<String>, String> {
     let mut names = Vec::new();
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    let tree = std::process::Command::new(cargo)
-        .args(["tree", "--invert", "posix-crt", "--workspace"])
-        .args(["--edges", "normal", "--target", "all", "--offline"])
-        .args(["--prefix", "depth"])
-        .current_dir(root)
-        .output()
-        .map_err(|e| format!("cargo tree: {e}"))?;
+    let ask = || {
+        std::process::Command::new(&cargo)
+            .args(["tree", "--invert", "posix-crt", "--workspace"])
+            .args(["--edges", "normal", "--target", "all", "--offline"])
+            .args(["--prefix", "depth"])
+            .current_dir(root)
+            .output()
+            .map_err(|e| format!("cargo tree: {e}"))
+    };
+    let mut tree = ask()?;
+    if !tree.status.success() {
+        // The tree of every target names packages no build here has needed, so a registry with
+        // nothing cached lacks them: the locked packages are fetched once.
+        let mut fetch = std::process::Command::new(&cargo);
+        run_cmd(fetch.args(["fetch", "--locked"]).current_dir(root))?;
+        tree = ask()?;
+    }
     if !tree.status.success() {
         return Err(format!(
             "cargo tree failed, the packages on relibc are unknown: {}",

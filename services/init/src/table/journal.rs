@@ -61,4 +61,8 @@ pub const TABLE: &[Record] = &[Record {
             low: 1,
         },
     ],
+    free: 0,
+    broken_after: None,
+    follows_exit: None,
+    calls_at: 0,
 }];
