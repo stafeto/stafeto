@@ -170,7 +170,7 @@ static void run_one(const char *name, const char *dir, const char *rel, const ch
         return;
     }
     char path[512];
-    snprintf(path, sizeof path, "./%s", rel);
+    snprintf(path, sizeof path, "%s%s", rel[0] == '/' ? "" : "./", rel);
     char *argv[] = {path, (char *)arg, NULL};
     pid_t pid;
     posix_spawnattr_t attr;

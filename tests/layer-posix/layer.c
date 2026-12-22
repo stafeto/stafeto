@@ -4033,9 +4033,12 @@ static int walking_opens(void) {
     }
     stat_longest = stat_lower > stat_layer ? stat_lower : stat_layer;
     printf("layer-posix: walking: %d pairs of STAT answered during the walk, the longest STAT %ld ms (lower name %ld ms, layer name %ld ms)\n", stats, stat_longest, stat_lower, stat_layer);
-    LP_CHECK(stat_longest < 5000);
     unsigned fresh = lp_walking_answers() - before_quiet;
     printf("layer-posix: walking: %u new answers WALKING in %ld ms while two threads wait\n", fresh, mono_ms() - quiet_from);
+    /* The wait is one request for each thread, whatever the length of the walk. This check comes
+     * before the bound on the STAT: a client that keeps asking also slows the STAT down. */
+    LP_CHECK(fresh <= 2);
+    LP_CHECK(stat_longest < 5000);
     /* The signal goes to the thread with the handler in the middle of the walk. */
     if (!b.done) pthread_kill(tb, SIGUSR1);
     LP_CHECK(pthread_join(tb, NULL) == 0);
@@ -4046,8 +4049,6 @@ static int walking_opens(void) {
     printf("layer-posix: walking: the thread with the handler ended with rc %d errno %d after %ld ms (handler ran %d times); the other opened after %ld ms with rc %d errno %d\n",
            b.rc, b.err, b_done, walking_handled, a_done, a.rc, a.err);
     LP_CHECK(lp_walking_answers() >= 2);
-    /* The wait is one request for each thread, whatever the length of the walk. */
-    LP_CHECK(fresh <= 2);
     /* The wait that the walk's end closed was told by the service, no timer found it. */
     printf("layer-posix: walking: waits ended by notification %u, by the timer %u\n", lp_walk_wait_ends(0), lp_walk_wait_ends(1));
     LP_CHECK(lp_walk_wait_ends(0) >= 1 && lp_walk_wait_ends(1) == 0);

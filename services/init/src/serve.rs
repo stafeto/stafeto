@@ -1577,6 +1577,7 @@ impl Init {
         // An empty giver has room for the three and the resources
         // (rt::startup::NAMES_MAX); the checks of the table keep the names
         // apart.
+        crate::relay::give(record, &process, &mut giver)?;
         let _ = giver.give("process", process.erase());
         let _ = giver.give("thread", thread);
         let _ = giver.give(table::PROCESS_SERVICE, session.erase());
@@ -1584,10 +1585,11 @@ impl Init {
             let _ = giver.give(table::IDENTITY_SESSION, identity.erase());
         }
         crate::worker::resources(record, &mut giver, &self.resource)?;
-        // Only the build with `trace` gives a POSIX program its budgets (`traced` runs under one):
-        // any other keeps the start data it had.
-        #[cfg(feature = "trace")]
-        crate::worker::posix_budgets(record, &mut giver, &self.resource)?;
+        // A POSIX record with a budget gets it in its start data (`traced` of the build with
+        // `trace` and `cwrelay` run under one): a record with none keeps the start data it had.
+        if !record.budgets.is_empty() {
+            crate::worker::posix_budgets(record, &mut giver, &self.resource)?;
+        }
         crate::worker::set_args(record, self.entries[place].restarts, &mut giver, &[])?;
         Ok(Instance {
             process: watched,
@@ -1898,6 +1900,11 @@ impl Init {
     ) {
         let now = now();
         let record = &table::table()[place];
+        // `cwrelay` is never restarted: whatever ended it, nothing holds the receiving end of the
+        // channel of spans any more, and `traced` must see the channel close.
+        if record.name == "cwrelay" && verdict.is_none() {
+            crate::relay::release_receiver();
+        }
         let entry = &mut self.entries[place];
         // Its READY goes with the instance, and its own record stands at its
         // gate again for the next start; the records that wait for it and

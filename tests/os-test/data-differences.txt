@@ -1,0 +1,37 @@
+# #868: open file description locks
+io/ofd-getlk-rd	fcntl: F_OFD_GETLK: ENOLCK
+io/ofd-getlk-un	fcntl: F_OFD_GETLK: ENOLCK
+io/ofd-getlk-wr	fcntl: F_OFD_GETLK: ENOLCK
+io/ofd-setlk-rd	fcntl: F_OFD_SETLK: ENOLCK
+io/ofd-setlk-rd-dup	fcntl: F_OFD_SETLK: ENOLCK
+io/ofd-setlk-rd-dup-rd	fcntl: F_OFD_SETLK: ENOLCK
+io/ofd-setlk-rd-dup-wr	fcntl: F_OFD_SETLK: ENOLCK
+io/ofd-setlk-rd-reopen	fcntl: F_OFD_SETLK: ENOLCK
+io/ofd-setlk-rd-reopen-rd	fcntl: F_OFD_SETLK: ENOLCK
+io/ofd-setlk-rd-reopen-wr	fcntl: F_OFD_SETLK: ENOLCK
+io/ofd-setlk-rd-un	fcntl: F_OFD_SETLK:_F_RDLCK: ENOLCK
+io/ofd-setlk-rd-un-dup	fcntl: F_OFD_SETLK:_F_RDLCK: ENOLCK
+io/ofd-setlk-rd-un-dup-rd	fcntl: F_OFD_SETLK:_F_RDLCK: ENOLCK
+io/ofd-setlk-rd-un-dup-wr	fcntl: F_OFD_SETLK:_F_RDLCK: ENOLCK
+io/ofd-setlk-rd-un-reopen	fcntl: F_OFD_SETLK:_F_RDLCK: ENOLCK
+io/ofd-setlk-rd-un-reopen-rd	fcntl: F_OFD_SETLK:_F_RDLCK: ENOLCK
+io/ofd-setlk-rd-un-reopen-wr	fcntl: F_OFD_SETLK:_F_RDLCK: ENOLCK
+io/ofd-setlk-un	fcntl: F_OFD_SETLK: F_UNLCK: ENOLCK
+io/ofd-setlk-wr	fcntl: F_OFD_SETLK: F_WRLCK: ENOLCK
+io/ofd-setlk-wr-dup	fcntl: F_OFD_SETLK: F_WRLCK: ENOLCK
+io/ofd-setlk-wr-dup-rd	fcntl: F_OFD_SETLK: F_WRLCK: ENOLCK
+io/ofd-setlk-wr-dup-wr	fcntl: F_OFD_SETLK: F_WRLCK: ENOLCK
+io/ofd-setlk-wr-reopen	fcntl: F_OFD_SETLK: F_WRLCK: ENOLCK
+io/ofd-setlk-wr-reopen-rd	fcntl: F_OFD_SETLK: F_WRLCK: ENOLCK
+io/ofd-setlk-wr-reopen-wr	fcntl: F_OFD_SETLK: F_WRLCK: ENOLCK
+io/ofd-setlk-wr-un	fcntl: F_OFD_SETLK:_F_RDLCK: ENOLCK
+io/ofd-setlk-wr-un-dup	fcntl: F_OFD_SETLK:_F_RDLCK: ENOLCK
+io/ofd-setlk-wr-un-dup-rd	fcntl: F_OFD_SETLK:_F_RDLCK: ENOLCK
+io/ofd-setlk-wr-un-dup-wr	fcntl: F_OFD_SETLK:_F_RDLCK: ENOLCK
+io/ofd-setlk-wr-un-reopen	fcntl: F_OFD_SETLK:_F_RDLCK: ENOLCK
+io/ofd-setlk-wr-un-reopen-rd	fcntl: F_OFD_SETLK:_F_RDLCK: ENOLCK
+io/ofd-setlk-wr-un-reopen-wr	fcntl: F_OFD_SETLK:_F_RDLCK: ENOLCK
+# #1142: O_DIRECTORY on a regular file
+io/open-mkstemp-rdonly-trunc-directory	open: EISDIR
+io/open-mkstemp-wronly-directory	open: EISDIR
+io/open-mkstemp-wronly-trunc-directory	open: EISDIR

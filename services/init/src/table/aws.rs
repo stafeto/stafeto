@@ -644,6 +644,7 @@ const TABLE_PLAIN: &[Record] = &[
     super::pkg::DATAFS_CLOCKED,
     super::pkg::DATAKEY,
     POWER,
+    super::net::CWRELAY,
 ];
 
 const DATAKEY_LAYERED: Record = Record {
@@ -673,6 +674,7 @@ pub const TABLE_LAYERED: &[Record] = &[
     super::pkg::LAYERD,
     DATAKEY_LAYERED,
     POWER,
+    super::net::CWRELAY,
 ];
 
 /// The closest image on QEMU to the table above (`cargo xtask net-try`): the services of the
@@ -701,6 +703,7 @@ const QEMU_TABLE_PLAIN: &[Record] = &[
     super::pkg::NVME_QEMU_DATA,
     super::pkg::DATAFS_CLOCKED,
     super::pkg::DATAKEY,
+    super::net::CWRELAY,
 ];
 
 /// The table above with the layer service after the data file service.
@@ -721,6 +724,7 @@ pub const QEMU_TABLE_LAYERED: &[Record] = &[
     super::pkg::DATAFS_CLOCKED,
     super::pkg::LAYERD,
     DATAKEY_LAYERED,
+    super::net::CWRELAY,
 ];
 
 /// The pages of RAM of a t4g.small: 2 GiB.
@@ -792,7 +796,8 @@ mod tests {
                 "datadisk",
                 "datafs",
                 "datakey",
-                "power"
+                "power",
+                "cwrelay"
             ]
         );
         // The posix record is the shell dialog's, with its larger quota; the
@@ -810,6 +815,37 @@ mod tests {
         assert_eq!(launcher.args, b"ash-launch\0/etc/rc\0");
     }
 
+    /// What init gives `cwrelay` and no more (decision 2026-12-21, Q1, and 2026-12-20, part 4): the
+    /// console to print with, the budget it binds, the channel of spans and, mapped read-only, the
+    /// mirror of the console (`worker::mirror_reader`) and the buffer of the hand-off. No KSTATS
+    /// (`log`, `trace`), no device (windows, bindings, DMA), no root, no handle to any mirror.
+    #[test]
+    fn cwrelay_has_the_capabilities_the_decision_grants_and_no_others() {
+        for table in [
+            TABLE_PLAIN,
+            TABLE_LAYERED,
+            QEMU_TABLE_PLAIN,
+            QEMU_TABLE_LAYERED,
+        ] {
+            let r = table.iter().find(|r| r.name == "cwrelay").unwrap();
+            assert!(r.console && !r.log && !r.trace && !r.trusted && !r.root);
+            assert!(r.windows.is_empty() && r.bindings.is_empty() && r.dma.is_empty());
+            assert!(r.quiesce.is_empty() && r.start.is_empty() && r.release.is_empty());
+            assert_eq!(r.budgets.len(), 1);
+            assert_eq!(r.budgets[0].name, "serve");
+            assert_eq!(
+                r.connects,
+                ["ramfs", "tty", "pipe", "clock", "posix", "entropy", "net"]
+            );
+            assert_eq!((r.priority, r.ceiling), (1, 2));
+            assert_eq!(r.quota, 2048 * PAGE);
+            assert_eq!(r.restart, Restart::Never);
+            // The start data besides the process and the thread: the console, the two sessions
+            // of the process service, the budget. No table of EC2 has `traced`, so no channel.
+            assert_eq!(crate::table::start_data_names(r), 4);
+        }
+    }
+
     #[test]
     fn only_the_launcher_connects_to_net_the_launcher_and_net_to_entropy_and_only_net_and_datadisk_have_pci_windows()
      {
@@ -818,13 +854,13 @@ mod tests {
             assert!(!r.connects.contains(&"rng"));
             assert_eq!(
                 r.connects.contains(&"entropy"),
-                r.name == "busybox-probe" || r.name == "net",
+                r.name == "busybox-probe" || r.name == "net" || r.name == "cwrelay",
                 "{}",
                 r.name
             );
             assert_eq!(
                 r.connects.contains(&"net"),
-                r.name == "busybox-probe",
+                r.name == "busybox-probe" || r.name == "cwrelay",
                 "{}",
                 r.name
             );
@@ -1157,7 +1193,8 @@ mod tests {
                 "pkgd",
                 "datadisk",
                 "datafs",
-                "datakey"
+                "datakey",
+                "cwrelay"
             ]
         );
         let of =
@@ -1286,7 +1323,7 @@ mod tests {
         for table in [TABLE_PLAIN, QEMU_TABLE_PLAIN] {
             let on_zero: u64 = table
                 .iter()
-                .flat_map(|r| r.budgets.iter())
+                .flat_map(|r| r.budgets.iter().filter(|b| b.takes_share(r.priority)))
                 .filter(|b| b.cpu == 0)
                 .map(crate::table::Budget::share_ppm)
                 .sum();
@@ -1339,7 +1376,7 @@ mod tests {
             let on_zero = |table: &[Record]| -> u64 {
                 table
                     .iter()
-                    .flat_map(|r| r.budgets.iter())
+                    .flat_map(|r| r.budgets.iter().filter(|b| b.takes_share(r.priority)))
                     .filter(|b| b.cpu == 0)
                     .map(crate::table::Budget::share_ppm)
                     .sum::<u64>()
@@ -1369,7 +1406,7 @@ mod tests {
         assert_eq!(
             TABLE_LAYERED
                 .iter()
-                .flat_map(|r| r.budgets.iter())
+                .flat_map(|r| r.budgets.iter().filter(|b| b.takes_share(r.priority)))
                 .filter(|b| b.cpu == 0)
                 .map(crate::table::Budget::share_ppm)
                 .sum::<u64>()

@@ -123,9 +123,9 @@ pub fn programs(fault: Fault) -> &'static [ImageProgram] {
     let mut programs = net::programs().to_vec();
     // Init and the process service serve the serials of their processes (SERIALS).
     programs[0].3 = match fault {
-        Fault::InitShift => &["live-ring", "break-serials-shift"],
-        _ if cfg!(feature = "break-live-write") => &["break-live-write"],
-        _ => &["live-ring"],
+        Fault::InitShift => &["live-ring", "table-net-traced", "break-serials-shift"],
+        _ if cfg!(feature = "break-live-write") => &["break-live-write", "table-net-traced"],
+        _ => &["live-ring", "table-net-traced"],
     };
     for program in &mut programs {
         if program.1 == "netd" {

@@ -53,7 +53,7 @@ static int check_wait_for_places(void) {
     return 0;
 }
 
-int main(void) {
+static int check_identity(void) {
     int fd = open("/tmp/probe", O_WRONLY);
     if (fd < 0 || close(fd) || geteuid() != 0) return 1;
     if (files_fake_identity()) return 2;
@@ -66,24 +66,50 @@ int main(void) {
     if (seteuid(0)) return 6;
     fd = open("/tmp/probe", O_WRONLY);
     if (fd < 0 || close(fd)) return 7;
-    fd = open("/etc/../etc/./motd", O_RDONLY);
+    return 0;
+}
+
+static int check_motd(void) {
+    int fd = open("/etc/../etc/./motd", O_RDONLY);
     char bytes[7] = {0};
     if (fd < 0 || read(fd, bytes, 6) != 6 || memcmp(bytes,"stafet",6) || close(fd)) return 8;
+    return 0;
+}
+
+static int check_byte_paths(void) {
     const char invalid[] = {'/',(char)255,0}; errno = 0;
     if (open(invalid, O_RDONLY) != -1 || errno != ENOENT) return 9;
     char name[257]; name[0] = '/'; memset(name+1,'x',255); name[256]=0; errno = 0;
     if (open(name,O_RDONLY) != -1 || errno != ENOENT) return 10;
     name[255]='x'; char over[258]; memcpy(over,name,256);over[256]='x';over[257]=0;errno=0;
     if (open(over,O_RDONLY) != -1 || errno != ENAMETOOLONG) return 11;
-    fd = open("/dev/null", O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0600);
+    return 0;
+}
+
+static int check_devices(void) {
+    int fd = open("/dev/null", O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0600);
     if (fd < 0 || write(fd, "null", 4) != 4 || close(fd)) return 15;
     fd = open("/dev/urandom", O_WRONLY | O_APPEND);
     if (fd < 0 || write(fd, "random", 6) != 6 || close(fd)) return 16;
+    return 0;
+}
+
+static int check_existing(void) {
     errno = 0;
-    fd = open("/etc/motd", O_RDONLY | O_CREAT, 0600);
+    int fd = open("/etc/motd", O_RDONLY | O_CREAT, 0600);
     if (fd < 0 || close(fd)) return 17;
     errno = 0;
-    if (open("/tmp/changes-missing", O_WRONLY | O_TRUNC, 0600) != -1 || errno != ENOENT) return 18;
+    if (open(FILES_TMP "/changes-missing", O_WRONLY | O_TRUNC, 0600) != -1 || errno != ENOENT) return 18;
+    return 0;
+}
+
+int main(void) {
+    int result = check_identity();
+    if (!result) result = check_motd();
+    if (!result) result = check_byte_paths();
+    if (!result) result = check_devices();
+    if (!result) result = check_existing();
+    if (result) return result;
     puts("posix-files: device flags and existing CREATE ok");
     int policy = check_open_policy();
     if (policy) { printf("posix-files: public Open policy failed %d\n", policy); return 23; }

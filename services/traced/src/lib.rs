@@ -22,6 +22,7 @@ pub mod live;
 pub mod merge;
 pub mod names;
 pub mod reader;
+pub mod relay;
 
 #[cfg(test)]
 mod tests;
