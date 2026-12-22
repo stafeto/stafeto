@@ -88,9 +88,22 @@ pub fn firmware() -> Result<Firmware, String> {
     })
 }
 
+/// Puts a copy of `from` at `to` in one step: a reader of `to` finds the old file or the new one,
+/// never an empty one or a part. `std::fs::copy` empties its target first.
+fn copy_whole(from: &Path, to: &Path) -> Result<(), String> {
+    let part = to.with_extension(format!("part-{}", std::process::id()));
+    std::fs::copy(from, &part).map_err(|e| format!("{}: {e}", from.display()))?;
+    std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))
+}
+
 /// The loader built for the UEFI target with `features`, copied to a name of
-/// its own under target/.
+/// its own under target/. Jobs of one ci run build it at the same time: the build and its copy are
+/// one step for them, since builds with other features write the same file.
 pub fn build_loader(features: &[&str]) -> Result<PathBuf, String> {
+    static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = ONE_AT_A_TIME
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut cmd = crate::cargo();
     cmd.args([
         "build",
@@ -111,7 +124,7 @@ pub fn build_loader(features: &[&str]) -> Result<PathBuf, String> {
         features.join("+")
     };
     let copy = crate::target_dir().join(format!("efi-loader-{tag}.efi"));
-    std::fs::copy(&built, &copy).map_err(|e| format!("{}: {e}", built.display()))?;
+    copy_whole(&built, &copy)?;
     Ok(copy)
 }
 
@@ -767,6 +780,28 @@ pub fn breaks() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reader_never_finds_a_part_of_a_file_that_is_copied_again() {
+        let dir = std::env::temp_dir().join(format!("stafeto-copy-whole-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("built.efi"), dir.join("copy.efi"));
+        std::fs::write(&from, vec![7u8; 1 << 20]).unwrap();
+        copy_whole(&from, &to).unwrap();
+        let done = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                for _ in 0..200 {
+                    copy_whole(&from, &to).unwrap();
+                }
+                done.store(true, std::sync::atomic::Ordering::Relaxed);
+            });
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                assert_eq!(std::fs::read(&to).unwrap().len(), 1 << 20);
+            }
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_time_lines_are_read_and_checked_against_the_host() {
