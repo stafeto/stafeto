@@ -774,6 +774,54 @@ mod tests {
         );
     }
 
+    /// The first record of `table` that maps a window or binds an interrupt of a device other than
+    /// the ENA, the console's 16550 and the GPIO block of the power button, or holds device memory
+    /// without being the network service.
+    fn foreign_device(table: &[Record]) -> Option<String> {
+        for r in table {
+            for w in r.windows {
+                let known = match (r.name, w.at) {
+                    ("net", At::Bar { id, .. } | At::Config { id, .. }) => id == ENA_ID,
+                    ("uart", At::Fixed) => w.base == SPCR_PORT,
+                    ("power", At::Fixed) => w.base == GPIO_BASE,
+                    _ => false,
+                };
+                if !known {
+                    return Some(format!("{} maps a window of another device", r.name));
+                }
+            }
+            for b in r.bindings {
+                let known = match r.name {
+                    "net" => b.of.is_some_and(|(id, _)| id == ENA_ID),
+                    "power" => b.line == GPIO_LINE && b.of.is_none(),
+                    _ => false,
+                };
+                if !known {
+                    return Some(format!("{} binds an interrupt of another device", r.name));
+                }
+            }
+            if r.name != "net" && !r.dma.is_empty() {
+                return Some(format!("{} holds device memory", r.name));
+            }
+        }
+        None
+    }
+
+    /// Any other device fails: the data volume's NVMe function and a record of the table with a
+    /// window of a device the image has not listed.
+    #[test]
+    fn a_record_with_another_device_is_found() {
+        let mut with_disk = VPN_TABLE.to_vec();
+        with_disk.push(DATADISK);
+        assert!(foreign_device(&with_disk).is_some_and(|e| e.contains("datadisk")));
+        let mut other = VPN_TABLE.to_vec();
+        other[1].windows = POWER.windows;
+        assert!(foreign_device(&other).is_some_and(|e| e.contains("ramfs")));
+        let mut dma = VPN_TABLE.to_vec();
+        dma[4].dma = NET.dma;
+        assert!(foreign_device(&dma).is_some_and(|e| e.contains("wgd")));
+    }
+
     /// The VPN image has the services of the tunnel and the power button and no record that serves
     /// or holds a disk: no `datadisk`, no `blk`, no file service of a data volume, no layer service,
     /// no package service. It passes the check of the tables and `power` stops first.
@@ -803,21 +851,8 @@ mod tests {
                 "{} connects to a disk",
                 r.name
             );
-            assert!(
-                r.windows.iter().all(|w| !matches!(
-                    w.at,
-                    At::Bar {
-                        id: EBS_NVME_ID,
-                        ..
-                    } | At::Config {
-                        id: EBS_NVME_ID,
-                        ..
-                    }
-                )),
-                "{} maps an NVMe function",
-                r.name
-            );
         }
+        assert_eq!(foreign_device(VPN_TABLE), None);
         assert!(crate::table::check(VPN_TABLE).is_ok());
         let alive = (1u32 << VPN_TABLE.len()) - 1;
         let first = crate::shutdown::wave(VPN_TABLE, alive);

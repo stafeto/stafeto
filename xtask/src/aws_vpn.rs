@@ -61,8 +61,9 @@ const SHELL_PROGRAMS: [&str; 6] = [
 ];
 
 /// The files of the boot image that are no programs: the table of the files of the RAM file
-/// service, the notice of the ENA driver and the three files of the accounts (all locked).
-const DATA_FILES: [&str; 5] = ["rootfs", "ENA-NOTICE", "passwd", "group", "shadow"];
+/// service (`/etc/netd.conf` and the notice of the ENA driver). The image has no account files:
+/// none of its programs reads one.
+const DATA_FILES: [&str; 3] = ["rootfs", "ENA-NOTICE", "netd.conf"];
 
 /// What the options of the command say.
 struct Options {
@@ -274,6 +275,16 @@ mod tests {
         let mut short = names();
         short.pop();
         assert!(check_programs(&short).is_err());
+    }
+
+    #[test]
+    fn the_files_of_the_image_have_the_netd_settings_and_no_account_database() {
+        let files = crate::rootfs::files_of("boot-aws-vpn.img");
+        let paths: Vec<&str> = files.iter().map(|f| f.path).collect();
+        assert!(paths.contains(&"/etc/netd.conf"));
+        for gone in ["/etc/passwd", "/etc/group", "/etc/shadow"] {
+            assert!(!paths.contains(&gone), "{gone}");
+        }
     }
 
     #[test]

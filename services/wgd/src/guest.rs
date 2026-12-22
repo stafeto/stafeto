@@ -299,6 +299,12 @@ fn run() -> Result<()> {
         let began = rt::time::now();
         let frame = &mut input[..n];
         tunnel.learn_gateway(frame, gateway);
+        // The probe of the stop ends the instance after 5 s with no IPv4 frame: the data the probe
+        // sends through the tunnel keeps it alive.
+        #[cfg(feature = "stop-probe")]
+        if kill_at != u64::MAX && n >= 34 && frame[12..14] == [8, 0] {
+            kill_at = now + 5_000_000_000;
+        }
         let handshake = Tunnel::is_handshake(frame);
         #[cfg(feature = "flood-probe")]
         let class = if handshake {

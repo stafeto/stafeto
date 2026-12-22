@@ -73,7 +73,7 @@ pub(crate) fn is_key(word: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/')
 }
 
-fn unbase64(text: &str) -> Result<Vec<u8>, String> {
+pub(crate) fn unbase64(text: &str) -> Result<Vec<u8>, String> {
     let value = |c: u8| match c {
         b'A'..=b'Z' => Some(c - b'A'),
         b'a'..=b'z' => Some(c - b'a' + 26),
@@ -96,7 +96,7 @@ fn unbase64(text: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -278,18 +278,21 @@ pub(crate) fn steps(
     expect: Expect,
     restart: bool,
 ) -> Result<Keys, String> {
-    steps_with(run, peer, port, expect, restart, &mut || Ok(()))
+    steps_with(run, expect, restart, &mut || Ok(()), &mut |key| {
+        handshake(peer, key, port)
+    })
 }
 
 /// `steps`, with `after_said` called once init has said where the server key comes from: the
 /// kernel and init are running by then.
+/// `exchange` is called with the public key `wgd` said, for each generation, and makes whatever
+/// the peer does with the tunnel (at least one handshake).
 pub(crate) fn steps_with(
     run: &mut Run,
-    peer: &Path,
-    port: u16,
     expect: Expect,
     restart: bool,
     after_said: &mut dyn FnMut() -> Result<(), String>,
+    exchange: &mut dyn FnMut(&str) -> Result<(), String>,
 ) -> Result<Keys, String> {
     let mut loader = None;
     if expect == Expect::Tpm || expect == Expect::Boot {
@@ -356,7 +359,7 @@ pub(crate) fn steps_with(
             return Err("identity boot gave the key of the TPM".into());
         }
         run.expect_times("wgd: ready", generation as usize, WAIT)?;
-        handshake(peer, &key, port)?;
+        exchange(&key)?;
         println!(
             "efi-identity: generation {generation}: a handshake with the public key {key} completed"
         );
