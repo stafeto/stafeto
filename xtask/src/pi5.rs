@@ -236,6 +236,41 @@ pub fn programs() -> &'static [ImageProgram] {
     })
 }
 
+/// The images with a planted fault, for the proof that a hung init and a hung power service each
+/// end in a reset within the limit (`--break-init-hang`, `--break-power-hang`): init stops answering
+/// heartbeats 40 s after the boot, or the power service spins and feeds no more at the same time.
+pub const BREAK_INIT_IMAGE: &str = "boot-pi5-break-init.img";
+pub const BREAK_POWER_IMAGE: &str = "boot-pi5-break-power.img";
+
+/// The programs of the image with the planted fault in init.
+pub fn break_init_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = programs().to_vec();
+        programs[0] = (
+            "init",
+            "init",
+            INIT_STACK_SIZE,
+            &["table-pi5", "break-heartbeat-hang"],
+        );
+        programs
+    })
+}
+
+/// The programs of the image with the planted fault in the power service.
+pub fn break_power_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = programs().to_vec();
+        for p in &mut programs {
+            if p.1 == "wdog" {
+                p.3 = &["break-hang"];
+            }
+        }
+        programs
+    })
+}
+
 /// The `tryboot.txt` of a boot of the files under their names: the 64-bit kernel and its boot
 /// image at their addresses, no check of the kernel's name against a device tree of its own
 /// (`os_check=0`), the firmware's UART on, and the watchdog.
@@ -265,6 +300,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut rare_feed = false;
     let mut time_steps = false;
     let mut fixed_clock = false;
+    let mut break_init = false;
+    let mut break_power = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -297,13 +334,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 wake = true;
                 compare = true;
             }
+            "--break-init-hang" => break_init = true,
+            "--break-power-hang" => break_power = true,
             "--fixed-clock" => fixed_clock = true,
             "--out" => {
                 out = PathBuf::from(args.next().ok_or("--out takes a directory")?);
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--compare [--periods]] [--paced] [--fixed-clock] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--compare [--periods]] [--paced] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]"
                 ));
             }
         }
@@ -331,7 +370,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     } else {
         Variant::Pi5
     })?;
-    let initrd = if time_steps && paced {
+    let initrd = if break_init {
+        build_boot_image(BREAK_INIT_IMAGE, break_init_programs(), BOOT_PROFILE)?
+    } else if break_power {
+        build_boot_image(BREAK_POWER_IMAGE, break_power_programs(), BOOT_PROFILE)?
+    } else if time_steps && paced {
         build_boot_image(
             if no_poll {
                 TIME_STEPS_NO_POLL_IMAGE

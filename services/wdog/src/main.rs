@@ -21,7 +21,10 @@
 //! and a missing file service mean the default of 600 s (`wdog::limit_seconds`).
 //!
 //! The reset: the file `/run/reboot` (`touch /run/reboot` in the shell makes it) makes the service ask init
-//! to stop the system with SHUTDOWN, kind reset. Init stops its records and exits, and the kernel
+//! to stop the system with SHUTDOWN, kind reset. A thread of its own below level 30 looks for the
+//! file once a second (`poller`), so that the step of the service at its heartbeat is the feed and
+//! the clock alone and holds the CPU for a few microseconds; the request to the file service of the
+//! look, which runs above level 30, comes once a second from a thread no program waits for. Init stops its records and exits, and the kernel
 //! calls PSCI SYSTEM_RESET. The record is named `power`, the one init answers SHUTDOWN for. When
 //! init asks the service to stop, it feeds once more, so that the board does not reset before the
 //! stop is over.
@@ -130,7 +133,7 @@ fn main(_: u64) -> u64 {
     }
     let args = ServiceArgs::read(s.args()).ok();
     let level = sys::thread_info(&s.thread).map_or(1, |info| info.base);
-    let mut files = match connect_files(&s.parent) {
+    let files = match connect_files(&s.parent) {
         Ok(files) => Some(files),
         Err(error) => {
             rt::println!("power: no file service, no reboot request, the default limit: {error:?}");
@@ -138,9 +141,11 @@ fn main(_: u64) -> u64 {
         }
     };
     // With no file service the limit file cannot be read: the default.
-    let limit = files
-        .as_deref_mut()
-        .map_or(wdog::limit_seconds(LimitFile::Unreadable), read_limit);
+    let have_files = files.is_some();
+    let limit = match files {
+        Some(files) => read_limit(files),
+        None => wdog::limit_seconds(LimitFile::Unreadable),
+    };
     let Ok(channel) = sys::channel_create(1) else {
         return NOT_REGISTERED;
     };
@@ -164,15 +169,18 @@ fn main(_: u64) -> u64 {
             "power: feeding the watchdog every 250 ms for {limit} s, then the board resets"
         );
     }
+    // The look at `/run/reboot` is a thread of its own below level 30 from here on, and the
+    // thread alone uses the file service.
+    // (The experiment `no-poll` of issue #1152 starts no such thread.)
+    if have_files && !cfg!(feature = "no-poll") {
+        start_poller(&s);
+    }
     #[cfg(feature = "time-steps")]
     rt::service::step_after(probe::report);
     let mut dog = Dog {
         _regs: regs,
-        parent: &s.parent,
-        files,
         limit,
         limited: false,
-        asked: false,
         notices: 0,
     };
     let config = ServiceConfig {
@@ -187,57 +195,119 @@ fn main(_: u64) -> u64 {
     STOPPED
 }
 
+/// The level of the thread that looks for the file: below the measuring threads of a program at
+/// level 30 and the shell's programs (31 at most), so that it runs when nothing else wants the CPU.
+const POLL_LEVEL: u8 = 20;
+/// The time between two looks.
+const POLL_NS: u64 = 1_000_000_000;
+/// The stack of the thread: the file service's calls are of the depth of a few frames.
+static POLL_STACK: rt::Stack<{ 64 * 1024 }> = rt::Stack::new();
+
+/// Starts the thread that looks for `/run/reboot`.
+fn start_poller(s: &rt::startup::Startup) {
+    // SAFETY: the stack and the message buffer are the thread's own, the thread never ends but
+    // with the process, and it takes the file service for itself: nothing else in the process
+    // uses it after the limit has been read.
+    let made = unsafe {
+        sys::thread_create(
+            &s.process,
+            poller,
+            POLL_STACK.top(),
+            s.parent.raw().0,
+            POLL_LEVEL,
+            abi::Policy::Fifo,
+            abi::INIT_MSGBUF as usize + PAGE as usize,
+        )
+    };
+    match made {
+        Ok(thread) => {
+            if sys::thread_start(&thread).is_err() {
+                rt::println!("power: the thread that looks for /run/reboot did not start");
+            }
+            core::mem::forget(thread);
+        }
+        Err(error) => rt::println!("power: no thread for /run/reboot: {error:?}"),
+    }
+}
+
+/// The thread that looks for `/run/reboot` once a second and asks init to reset the system when
+/// it finds the file. It stands below level 30, and it is the only user of the file service after
+/// the start. The request to the file service of each look still runs at the file service's level
+/// (above 30); it comes once a second and no heartbeat of the service waits for it.
+extern "C" fn poller(parent: u64) -> ! {
+    let parent = Handle::<Channel>::borrowed(abi::Handle(parent));
+    // SAFETY: `connect_files` made the table before this thread started and nothing else uses it.
+    let files = unsafe { (*FILES.0.get()).assume_init_mut() };
+    let channel = sys::channel_create(POLL_LEVEL).expect("the channel of the look");
+    let timer = sys::timer_create(&channel, POLL_LEVEL).expect("the timer of the look");
+    let mut asked = false;
+    loop {
+        let due = sys::clock_now().unwrap_or(0).saturating_add(POLL_NS);
+        if sys::timer_set(&timer, due).is_ok() {
+            let _ = sys::receive(&channel);
+        }
+        #[cfg(feature = "time-steps")]
+        let began = rt::time::now();
+        let found = !asked && reboot_asked(files);
+        #[cfg(feature = "time-steps")]
+        rt::println!(
+            "power-step poller look {}",
+            rt::time::ticks_to_ns(rt::time::now().saturating_sub(began))
+        );
+        if !found {
+            continue;
+        }
+        rt::println!("power: reboot");
+        if ask(&parent) {
+            asked = true;
+        } else {
+            rt::println!("power: SHUTDOWN refused");
+        }
+    }
+}
+
+/// SHUTDOWN with kind reset to init; true when init took it.
+fn ask(parent: &Handle<Channel>) -> bool {
+    let mut w = Writer::new();
+    let ask = ShutdownAsk {
+        kind: SHUTDOWN_RESET,
+        flags: 0,
+    };
+    let written = Header::new(Method::Shutdown.number(), proto_init::VERSION)
+        .write(&mut w)
+        .and_then(|()| ask.write(&mut w));
+    if written.is_err() {
+        return false;
+    }
+    let reply = sys::send(parent, w.as_bytes()).map(|reply| {
+        let mut buffer = [0; abi::MESSAGE_MAX];
+        Reader::new(reply.bytes(&mut buffer)).u32()
+    });
+    reply == Ok(Ok(Status::Ok.code()))
+}
+
+fn reboot_asked(files: &mut PosixFs) -> bool {
+    match files.open(REBOOT_FILE, proto_fs::READ_ONLY) {
+        Ok(fd) => {
+            let _ = files.close(fd);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
 /// The service: the window stays mapped for its life.
-struct Dog<'a> {
+struct Dog {
     _regs: Option<Handle<Memory>>,
-    parent: &'a Handle<Channel>,
-    files: Option<&'static mut PosixFs>,
     /// Seconds from the boot, 0 for none.
     limit: u64,
     /// The limit passed: no more feeding.
     limited: bool,
-    /// SHUTDOWN went to init.
-    asked: bool,
-    /// The notifications taken (for the experiment `rare-feed`).
+    /// The notifications taken (for the experiment `rare-feed` of issue #1152).
     notices: u32,
 }
 
-impl Dog<'_> {
-    /// SHUTDOWN with kind reset to init; true when init took it.
-    fn ask(&self) -> bool {
-        let mut w = Writer::new();
-        let ask = ShutdownAsk {
-            kind: SHUTDOWN_RESET,
-            flags: 0,
-        };
-        let written = Header::new(Method::Shutdown.number(), proto_init::VERSION)
-            .write(&mut w)
-            .and_then(|()| ask.write(&mut w));
-        if written.is_err() {
-            return false;
-        }
-        let reply = sys::send(self.parent, w.as_bytes()).map(|reply| {
-            let mut buffer = [0; abi::MESSAGE_MAX];
-            Reader::new(reply.bytes(&mut buffer)).u32()
-        });
-        reply == Ok(Ok(Status::Ok.code()))
-    }
-
-    fn reboot_asked(&mut self) -> bool {
-        let Some(files) = self.files.as_deref_mut() else {
-            return false;
-        };
-        match files.open(REBOOT_FILE, proto_fs::READ_ONLY) {
-            Ok(fd) => {
-                let _ = files.close(fd);
-                true
-            }
-            Err(_) => false,
-        }
-    }
-}
-
-impl Service<0> for Dog<'_> {
+impl Service<0> for Dog {
     const VERSION: u16 = 1;
     const METHODS: &'static [u16] = &[];
     type Data = ();
@@ -246,6 +316,8 @@ impl Service<0> for Dog<'_> {
         Answer::Status(Status::UnknownMethod)
     }
 
+    /// The step at each heartbeat: the clock (a read of the counter, no call), and the feed, one
+    /// store to the power manager. Nothing else: no call to another service.
     #[cfg(feature = "time-steps")]
     fn measured_step(&mut self, sample: rt::service::StepSample, _: &[Option<Session<(), 0>>]) {
         probe::beat(sample.whole, sample.took);
@@ -267,7 +339,6 @@ impl Service<0> for Dog<'_> {
         // SAFETY: a 32-bit read of the same register.
         let _ = unsafe { mmio::read32(REGS_AT + PM_WDOG) };
         let t3 = now();
-        let asked = !cfg!(feature = "no-poll") && !self.asked && self.reboot_asked();
         let t4 = now();
         let clock = sys::clock_now().unwrap_or(0);
         let t5 = now();
@@ -290,30 +361,27 @@ impl Service<0> for Dog<'_> {
         if !self.limited && wdog::limit_passed(clock, self.limit) {
             self.limited = true;
         }
-        if asked && self.ask() {
-            self.asked = true;
-        }
     }
 
     #[cfg(not(feature = "time-steps"))]
     fn between_notifications(&mut self, _: Notice) {
         // The clock itself counts from the boot: an instance that init started again after a
         // hang finds the limit passed already, and does not feed.
-        if !self.limited && wdog::limit_passed(sys::clock_now().unwrap_or(0), self.limit) {
+        let since_boot = rt::time::ticks_to_ns(rt::time::now());
+        #[cfg(feature = "break-hang")]
+        if since_boot > HANG_AFTER_NS {
+            // A planted fault: the service spins above every program and feeds no more.
+            loop {
+                core::hint::spin_loop();
+            }
+        }
+        if !self.limited && wdog::limit_passed(since_boot, self.limit) {
             self.limited = true;
             rt::println!("power: the time limit has passed, the watchdog is not fed any more");
         }
         self.notices = self.notices.wrapping_add(1);
         if !self.limited && (!cfg!(feature = "rare-feed") || self.notices.is_multiple_of(10)) {
             feed();
-        }
-        if !cfg!(feature = "no-poll") && !self.asked && self.reboot_asked() {
-            rt::println!("power: reboot");
-            if self.ask() {
-                self.asked = true;
-            } else {
-                rt::println!("power: SHUTDOWN refused");
-            }
         }
     }
 
@@ -326,6 +394,10 @@ impl Service<0> for Dog<'_> {
         sys::process_exit(0)
     }
 }
+
+/// When the planted fault of the feature `break-hang` starts: 40 s after the boot.
+#[cfg(feature = "break-hang")]
+const HANG_AFTER_NS: u64 = 40_000_000_000;
 
 /// The timing of each part of the step (feature `time-steps`, issue #1152, never shipped): the
 /// clock of the counter around the write of the register, a barrier after it, a read back, the

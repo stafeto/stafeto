@@ -1,0 +1,36 @@
+# The differences between relibc and musl 1.2.5 for aarch64 that were reviewed
+# (series 0.10; stafeto-design/tasks/2026-12-21-rust-abi-decision.md): `cargo
+# xtask abi` fails on every other difference, and on an entry whose values no
+# longer match. Names that relibc does not define pass without an entry (they
+# are listed in target/abi/musl-missing.txt). Each line is
+#   label | relibc | musl | reason
+# with the values as the check prints them.
+
+# Extensions of stafeto (POSIX.1-2024) with values that musl leaves free.
+O_CLOFORK | 16777216 | absent | POSIX.1-2024 close-on-fork flag of stafeto; musl does not define it and leaves the bit free
+FD_CLOFORK | 16777216 | absent | the descriptor flag of O_CLOFORK
+F_DUPFD_CLOFORK | 1100 | absent | POSIX.1-2024 command of stafeto; musl does not define it and leaves the number free
+SCHED_SPORADIC | 4 | absent | POSIX policy refused at run time (EINVAL, ENOTSUP); musl does not define it and leaves the number free
+
+# Same bits, other spelling.
+EPOLLET | -2147483648 | 2147483648 | the bit 31 in a signed int and in an unsigned constant
+O_ACCMODE | 3 | 2097155 | musl adds O_PATH (O_SEARCH) to the mask; the access modes are equal
+SIGRTMIN | 35 | absent | musl defines it as a call that answers 35
+SIGRTMAX | 64 | absent | musl defines it as a call that answers 64
+
+# The signal set holds the signals 1 to 64: its first eight bytes are those of musl's 128, and the mask of a sigaction has musl's offsets and its 128 bytes.
+sizeof sigset_t | 8 | 128 | the set of 64 signals; musl's first eight bytes are the same set
+struct sigaction.sa_mask size | 8 | 128 | the first eight of the 128 bytes are the set; the offsets and the size of the structure are musl's
+ucontext_t.uc_sigmask size | 8 | 128 | the first eight of the 128 bytes are the set; the offset of uc_mcontext is musl's
+
+# Control messages: the members are 8 bytes where musl has 4 and 4 of padding; on a little-endian machine they agree while the padding is zero.
+struct msghdr.msg_iovlen size | 8 | 4 | musl has an int and 4 bytes of padding at the same offset
+struct msghdr.msg_controllen size | 8 | 4 | musl has a socklen_t and 4 bytes of padding at the same offset
+struct cmsghdr.cmsg_len size | 8 | 4 | musl has a socklen_t and 4 bytes of padding at the same offset
+alignof struct cmsghdr | 8 | 4 | the size and the offsets are equal
+
+# Limits whose enforcement is the layer's.
+MINSIGSTKSZ | 12288 | 6144 | the layer's delivery needs 12288 bytes (sigaltstack answers ENOMEM below), which sysconf(_SC_MINSIGSTKSZ) says
+SIGSTKSZ | 49152 | 12288 | a handler that starts a program needs about 36 KiB (os-test signal/sigaltstack-raise-exec faults on 12288); sysconf(_SC_SIGSTKSZ) says 49152
+SEM_VALUE_MAX | 32767 | 2147483647 | the semaphores of the pipe service count to 32767 in 16 bits
+SYMLOOP_MAX | 32 | 40 | the file service follows 32 links

@@ -1,0 +1,31 @@
+[package]
+name = "cwrelay"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The reporter of an AWS instance to CloudWatch (#1012): libcurl with SigV4 over verified TLS, a statically linked C program on relibc"
+build = "build.rs"
+
+[[bin]]
+name = "cwrelay"
+test = false
+bench = false
+
+[features]
+# The image of the guest test (`cargo xtask cwrelay-guest`): the three HTTPS endpoints are reached
+# at the address of `/etc/cwrelay-test` and the certificate of that file is the only one trusted.
+# No image that ships has it.
+test-routes = []
+# The console feed: the reader of the console mirror that init maps read-only (build init with
+# `uart-mirror` and the UART driver with `mirror` as well, as xtask does for the images for EC2).
+# Without it the program reads no page and the logs hold its own lines only.
+console-mirror = ["dep:trace"]
+
+[dependencies]
+proto-init = { path = "../../proto/init" }
+posix-abi = { path = "../../lib/posix-abi" }
+posix-crt = { path = "../../lib/posix-crt" }
+rt = { path = "../../lib/rt" }
+trace = { path = "../../lib/trace", optional = true }

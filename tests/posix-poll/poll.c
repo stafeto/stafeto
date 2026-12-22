@@ -26,6 +26,7 @@ int stafeto_watch_full_tty(uint32_t, uint32_t);
 void stafeto_watch_close_channel(void);
 int stafeto_watch_stats(uint32_t, uint32_t);
 int stafeto_watch_kill_pipe(uint32_t);
+int stafeto_pipe_page(uint32_t, uint32_t);
 int stafeto_poll_level(uint32_t);
 uint64_t stafeto_poll_leaks(void);
 uint64_t stafeto_poll_queued(void);
@@ -800,6 +801,89 @@ static int handler_replaces_the_timer(void) {
     return 0;
 }
 
+/* A client hands the pipe service pages it cannot read without a fault (an untouched lazy
+ * object, an object of the wrong size, a handle that cannot map): the service refuses each and
+ * keeps answering on the pipe, which holds the byte of the one page it accepts. */
+static int pages_the_service_cannot_read(void) {
+    int ends[2];
+    CHECK(pipe(ends) == 0);
+    char byte;
+    for (uint32_t kind = 0; kind <= 9; kind++) {
+        int row = stafeto_pipe_page(ends[1], kind);
+        if (row != 0) printf("posix-poll: page kind %u answers %d\n", kind, row);
+        CHECK(row == 0);
+        /* Kinds 4 and 5 are accepted and leave one byte; every other leaves none. */
+        struct pollfd item = {ends[0], POLLIN, 0};
+        int held = (kind == 4 || kind == 5);
+        CHECK(poll(&item, 1, 0) == held);
+        if (held) CHECK(read(ends[0], &byte, 1) == 1);
+        CHECK(write(ends[1], "y", 1) == 1 && read(ends[0], &byte, 1) == 1 && byte == 'y');
+    }
+    CHECK(close(ends[0]) == 0 && close(ends[1]) == 0);
+    printf("posix-poll: pages the service cannot read are refused, the service answers\n");
+    return 0;
+}
+
+static void *block_write_page(void *arg) {
+    static char page[4096];
+    return (void *)(intptr_t)write(*(int *)arg, page, sizeof page);
+}
+
+/* A pipe is writable when a write of PIPE_BUF bytes goes whole: with one byte held poll,
+ * select and epoll (level and edge) say no, a loop that polls and writes never meets EAGAIN
+ * after a yes, and the byte read brings the answer yes and wakes a blocked writer. */
+static int writable_means_a_whole_page(void) {
+    static char page[4096];
+    int ends[2];
+    CHECK(pipe(ends) == 0 && fcntl(ends[1], F_SETFL, O_NONBLOCK) == 0);
+    CHECK(write(ends[1], "x", 1) == 1);
+    int ep = epoll_create1(0), edge = epoll_create1(0);
+    struct epoll_event ev = {.events = EPOLLOUT, .data.fd = ends[1]}, out;
+    CHECK(ep >= 0 && epoll_ctl(ep, EPOLL_CTL_ADD, ends[1], &ev) == 0);
+    ev.events = EPOLLOUT | EPOLLET;
+    CHECK(edge >= 0 && epoll_ctl(edge, EPOLL_CTL_ADD, ends[1], &ev) == 0);
+    int turns = 0, spins = 0;
+    for (; turns < 50; turns++) {
+        struct pollfd item = {ends[1], POLLOUT, 0};
+        if (poll(&item, 1, 0) != 0) {
+            errno = 0;
+            if (write(ends[1], page, sizeof page) < 0 && errno == EAGAIN) spins++;
+        }
+    }
+    printf("posix-poll: polling a pipe with one byte held: %d turns, %d spins\n", turns, spins);
+    CHECK(spins == 0);
+    fd_set writes;
+    struct timeval none = {0, 0};
+    FD_ZERO(&writes); FD_SET(ends[1], &writes);
+    CHECK(select(ends[1] + 1, NULL, &writes, NULL, &none) == 0);
+    CHECK(epoll_wait(ep, &out, 1, 0) == 0);
+    CHECK(epoll_wait(edge, &out, 1, 0) == 0);
+    errno = 0;
+    CHECK(write(ends[1], page, sizeof page) == -1 && errno == EAGAIN);
+    char byte;
+    CHECK(read(ends[0], &byte, 1) == 1);
+    struct pollfd item = {ends[1], POLLOUT, 0};
+    CHECK(poll(&item, 1, 0) == 1 && (item.revents & POLLOUT) != 0);
+    FD_ZERO(&writes); FD_SET(ends[1], &writes);
+    CHECK(select(ends[1] + 1, NULL, &writes, NULL, &none) == 1);
+    CHECK(epoll_wait(ep, &out, 1, 0) == 1 && (out.events & EPOLLOUT) != 0);
+    CHECK(epoll_wait(edge, &out, 1, 100) == 1 && (out.events & EPOLLOUT) != 0);
+    CHECK(write(ends[1], page, sizeof page) == (ssize_t)sizeof page);
+    CHECK(close(ep) == 0 && close(edge) == 0 && close(ends[0]) == 0 && close(ends[1]) == 0);
+    /* A blocked writer of a whole page wakes when the reader takes the one byte. */
+    CHECK(pipe(ends) == 0 && write(ends[1], "x", 1) == 1);
+    pthread_t writer;
+    CHECK(pthread_create(&writer, NULL, block_write_page, &ends[1]) == 0);
+    struct timespec delay = {0, 100000000};
+    CHECK(nanosleep(&delay, NULL) == 0);
+    CHECK(read(ends[0], &byte, 1) == 1);
+    void *outcome;
+    CHECK(pthread_join(writer, &outcome) == 0 && (intptr_t)outcome == (intptr_t)sizeof page);
+    CHECK(close(ends[0]) == 0 && close(ends[1]) == 0);
+    printf("posix-poll: a pipe is writable when a whole page is free\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     /* A file-loaded image supplies the region map required by fork. */
     if (argc == 1) {
@@ -831,6 +915,8 @@ int main(int argc, char **argv) {
     CHECK(stafeto_watch_stats(ends[0], tty) == 0);
     CHECK(close(ends[0]) == 0 && close(ends[1]) == 0 && close(tty) == 0);
     stafeto_watch_close_channel();
+    CHECK(pages_the_service_cannot_read() == 0);
+    CHECK(writable_means_a_whole_page() == 0);
     CHECK(server_gone() == 0);
     printf("posix-poll: ok\n");
     fflush(stdout);

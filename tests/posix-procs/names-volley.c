@@ -25,6 +25,8 @@ extern unsigned files_volley_full_repeats(void);
 extern int files_volley_admission(void);
 extern int files_volley_read_dir_index(const char *path, unsigned index);
 
+/* The stack these probes ask for: PTHREAD_STACK_MIN is musl's 2048, which no thread starts on. */
+#define STACK_64K (64 * 1024)
 #include <dirent.h>
 
 #define VZ "/tmp/vz"
@@ -730,7 +732,7 @@ static int vz_child_run(void) {
          * just joined (its frames go back to the quota) and tries again, so
          * that stack counts as remaining too. */
         size_t refused_stack = (size_t)(remaining / 4096 + 1) * 4096;
-        VZ_CHECK(refused_stack >= PTHREAD_STACK_MIN);
+        VZ_CHECK(refused_stack >= STACK_64K);
         {
             char line[512];
             int length = snprintf(line, sizeof line,

@@ -15,6 +15,9 @@ rare-feed = []
 
 # The timing of each part of the step of the service, printed every 60 s (issue #1152, never shipped).
 time-steps = ["rt/step-stats"]
+# A planted fault for the proof that a hung power service ends in a reset: the service spins 40 s
+# after the boot and feeds no more (`cargo xtask pi5 --break-power-hang`).
+break-hang = []
 
 [lib]
 bench = false

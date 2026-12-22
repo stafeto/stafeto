@@ -8,19 +8,48 @@
 //! whole file system that fills the allocator's window: the first one after the mount, the refresh
 //! walk after many removals, and the one a write or `Statfs` makes when it arrives first; a volume
 //! of 2 GiB takes 14 to 50 s at 10,000 reads a second), so the age of a job tells nothing. What a
-//! healthy worker does all the time is complete disk calls. The worker stamps the instant of every
-//! completed disk call, and the request thread ends the service when a job is in the table and no
-//! disk call has completed for `STUCK_NS`: init starts a new instance, which mounts the volume
-//! again.
+//! healthy worker does all the time is complete disk calls and jobs. The worker stamps the instant of
+//! each (`Progress`), and the request thread ends the service when a job is in the table and neither a
+//! disk call nor a job has completed for `STUCK_NS`: init starts a new instance, which mounts the
+//! volume again. The jobs count because a call in parts that is served from the cache makes no disk
+//! call, and the job that waits for its lease may be in the table for longer than `STUCK_NS`.
 
-/// The longest the worker may go without completing a disk call while a job is in the table: 20 s.
+use core::sync::atomic::{AtomicU64, Ordering};
+
+/// The longest the worker may go without completing a disk call or a job while a job is in the table: 20 s.
 /// One disk call (at most 16 KiB, or a flush) takes milliseconds on a healthy volume and a bounded
 /// wait of the disk service on a failing one, so 20 s is far above the time of one call.
 pub const STUCK_NS: u64 = 20_000_000_000;
 
-/// Whether the worker is stuck at `now`: a job was queued at one of the `queued` instants and no disk
-/// call has completed for more than `limit`. The silence counts from the latest of `progress` (the
-/// last completed disk call), `since` (the instant the worker finished its start, which has its own
+/// The instant, in nanoseconds, of the last disk call or job the worker completed.
+pub struct Progress(AtomicU64);
+
+impl Progress {
+    #[allow(clippy::new_without_default)]
+    pub const fn new() -> Progress {
+        Progress(AtomicU64::new(0))
+    }
+
+    /// A disk call completed at `now`.
+    pub fn disk_call(&self, now: u64) {
+        self.0.store(now, Ordering::Release);
+    }
+
+    /// A job completed at `now`, with or without a disk call.
+    pub fn job(&self, now: u64) {
+        if !cfg!(feature = "break-datafs-watch-jobs") {
+            self.0.store(now, Ordering::Release);
+        }
+    }
+
+    pub fn last(&self) -> u64 {
+        self.0.load(Ordering::Acquire)
+    }
+}
+
+/// Whether the worker is stuck at `now`: a job was queued at one of the `queued` instants and neither a
+/// disk call nor a job has completed for more than `limit`. The silence counts from the latest of `progress` (the
+/// last completed disk call or job, `Progress::last`), `since` (the instant the worker finished its start, which has its own
 /// limits) and the queueing of the oldest job (an idle worker has no call to complete). With no job
 /// in the table the worker is not stuck. Times are nanoseconds.
 pub fn stuck(

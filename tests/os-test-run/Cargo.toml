@@ -18,6 +18,6 @@ posix-crt = { path = "../../lib/posix-crt", features = ["uart-input"] }
 
 [features]
 # The paths under /data go to the data file service (xtask open-posix --data).
-data = ["posix-crt/data"]
+data = ["posix-crt/layer"]
 # The paths of the root go to the layer service (xtask open-posix --layered).
 layer = ["posix-crt/layer"]

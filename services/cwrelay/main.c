@@ -1,0 +1,224 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com> */
+
+/* The program: init starts it at each boot; it ends at once unless the instance has a role and
+ * the user data carries the opt-in block (or /etc/cwrelay.conf exists). With the block it keeps
+ * the three kinds of CloudWatch data going: its own console lines (the console reader of #1012
+ * T3 joins later), its own counters as metrics, and the span batches of `traced`, which come
+ * through the channel init gives both programs (relay_wait). */
+
+#include "relay.h"
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+/* The calls of the Rust side (src/main.rs). */
+extern int relay_bind_budget(void);
+extern void relay_say(const char *line);
+extern int relay_open(void);
+extern int relay_wait(unsigned timeout_ms, uint32_t *number, uint32_t *length);
+extern const uint8_t *relay_buffer(void);
+extern uint64_t relay_memory_kb(void);
+extern int relay_console_on(void);
+extern void relay_console_poll(uint64_t unix_ms, int (*offer)(void *, uint64_t, const uint8_t *, size_t),
+                               void *context);
+extern void relay_console_counts(uint64_t out[4]);
+extern void relay_reply(uint32_t number, uint32_t outcome);
+
+enum {
+    /* proto_init::relay outcomes. */
+    BATCH_SENT = 0,
+    BATCH_REFUSED = 1,
+    BATCH_RETRY = 2,
+    /* How long the program waits at the start for the network and the metadata service. */
+    BOOT_WAIT_S = 120,
+    TICK_MS = 200,
+};
+
+static struct relay relay;
+static struct logs queue;
+static int enabled, console;
+
+/* The console line `text` and, once the program is on, a log event of the same text. */
+static void say(const char *format, ...)
+{
+    char line[LOG_LINE + 1];
+    va_list ap;
+    va_start(ap, format);
+    int n = vsnprintf(line, sizeof line, format, ap);
+    va_end(ap);
+    if (n <= 0)
+        return;
+    if ((size_t)n >= sizeof line)
+        n = sizeof line - 1;
+    relay_say(line);
+    /* With the console feed on, the line comes back through the mirror: it is not queued twice. */
+    if (enabled && !console) {
+        struct timespec t;
+        clock_gettime(CLOCK_REALTIME, &t);
+        enqueue(&relay, &queue, (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000, line, (size_t)n);
+    }
+}
+
+#ifdef RELAY_TEST
+/* The routes transport.c reads in a build for the test (test.c defines them for the host test). */
+const char *test_metadata = "", *test_tls = "", *test_ca = "";
+static char test_text[512];
+
+/* The routes of the guest test (xtask cwrelay-guest): line 1 the route of the three HTTPS
+ * endpoints (curl's connect-to, `::ADDRESS:PORT`), line 2 the file of the trusted certificate.
+ * Only an image built with the feature `test-routes` has this code. */
+static int test_routes(void)
+{
+    int fd = open("/etc/cwrelay-test", O_RDONLY | O_CLOEXEC);
+    ssize_t got = fd < 0 ? -1 : read(fd, test_text, sizeof test_text - 1);
+    if (fd >= 0)
+        close(fd);
+    if (got <= 0)
+        return 0;
+    char *nl = strchr(test_text, '\n');
+    if (!nl)
+        return 0;
+    *nl = 0;
+    char *ca = nl + 1;
+    nl = strchr(ca, '\n');
+    if (nl)
+        *nl = 0;
+    test_metadata = "";
+    test_tls = test_text;
+    test_ca = ca;
+    return 1;
+}
+#endif
+
+static enum outcome wait_for_config(int spans, unsigned *bad)
+{
+    time_t began = time(NULL);
+    for (;;) {
+        time_t now = time(NULL);
+        enum outcome o = load_config(&relay, now, spans, bad);
+        if (o != RETRY || now - began > BOOT_WAIT_S)
+            return o;
+        sleep(2);
+    }
+}
+
+static void nap(void)
+{
+    struct timespec t = {0, TICK_MS * 1000000L};
+    nanosleep(&t, NULL);
+}
+
+/* The CPU time the process has used, in milliseconds (the measurement of the budget). */
+static uint64_t cpu_ms(void)
+{
+    struct timespec t;
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &t))
+        return 0;
+    return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
+}
+
+/* One line of the console mirror, offered by the Rust side. A queue that is full drops the
+ * oldest line and counts it (`dropped`); the mirror's own losses are counted by its reader. */
+static int console_line(void *context, uint64_t ms, const uint8_t *text, size_t n)
+{
+    (void)context;
+    enqueue(&relay, &queue, ms, (const char *)text, n);
+    return 1;
+}
+
+static uint64_t unix_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_REALTIME, &t);
+    return (uint64_t)t.tv_sec * 1000 + (uint64_t)t.tv_nsec / 1000000;
+}
+
+static uint32_t outcome_of(enum outcome o)
+{
+    return o == SENT ? BATCH_SENT : o == RETRY ? BATCH_RETRY : BATCH_REFUSED;
+}
+
+int main(int argc, char **argv)
+{
+    int budgeted = relay_bind_budget() == 0;
+    int channel = relay_open();
+    /* The arguments of the process are the name init gives the record, and nothing else. */
+    if (argc != 1 || strcmp(argv[0], "cwrelay"))
+        relay_say("cwrelay: unexpected arguments");
+    else
+        relay_say("cwrelay: arguments: its name only");
+    relay_say(budgeted ? "cwrelay: starting under its budget" : "cwrelay: starting without a budget");
+#ifdef RELAY_TEST
+    if (!test_routes()) {
+        relay_say("cwrelay: no routes of the test, off");
+        return 0;
+    }
+#endif
+    if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
+        relay_say("cwrelay: libcurl did not start, off");
+        return 1;
+    }
+    unsigned bad = 0;
+    enum outcome o = wait_for_config(channel, &bad);
+    if (bad) {
+        relay_say("cwrelay: the opt-in block has a line it does not know, off");
+        return 0;
+    }
+    if (o != SENT) {
+        relay_say(o == RETRY ? "cwrelay: no metadata service, off" : "cwrelay: no opt-in block, off");
+        return 0;
+    }
+    if (prepare(&relay, time(NULL)) == NO_ROLE) {
+        relay_say("cwrelay: the instance has no role, off");
+        return 0;
+    }
+    enabled = 1;
+    console = relay_console_on();
+    uint32_t number = 0, length = 0;
+    time_t metrics_at = 0;
+    /* The batch of the console, spans and metrics each run when due; the loop never waits longer
+     * than TICK_MS for the channel. */
+    say("cwrelay: on, logs %s, metrics every %u s, spans %s", relay.config.logs[0] ? "yes" : "no",
+        relay.config.metrics, relay.config.spans[0] && channel ? "yes" : "no");
+    for (;;) {
+        int got = channel ? relay_wait(TICK_MS, &number, &length) : (nap(), 0);
+        time_t now = time(NULL);
+        if (got > 0) {
+            enum outcome sent = deliver(&relay, SPANS, relay_buffer(), length, now);
+            relay_reply(number, outcome_of(sent));
+        } else if (got < 0) {
+            channel = 0;
+            say("cwrelay: the channel of traced is closed");
+        }
+        if (console && relay.config.logs[0])
+            relay_console_poll(unix_ms(), console_line, NULL);
+        uint64_t counts[4];
+        relay_console_counts(counts);
+        uint64_t queued = queue.count + queue.pending;
+        if (relay.config.metrics && now >= metrics_at) {
+            metrics_at = now + relay.config.metrics;
+            uint64_t kb = relay_memory_kb(), cpu = cpu_ms();
+            static uint8_t body[2048];
+            struct timespec t;
+            clock_gettime(CLOCK_REALTIME, &t);
+            size_t n = encode_metrics(body, sizeof body, &relay, queued, kb, cpu, counts,
+                                      (uint64_t)t.tv_sec * 1000000000ULL + (uint64_t)t.tv_nsec);
+            if (n)
+                deliver(&relay, METRICS, body, n, now);
+            say("cwrelay: console lost %llu malformed %llu refused %llu terminal %llu bytes",
+                (unsigned long long)counts[0], (unsigned long long)counts[1],
+                (unsigned long long)counts[2], (unsigned long long)counts[3]);
+            say("cwrelay: stat sent %llu refused %llu retries %llu dropped %llu circuits %llu rss %llu kB cpu %llu ms",
+                (unsigned long long)relay.sent, (unsigned long long)relay.refused,
+                (unsigned long long)relay.retries, (unsigned long long)relay.dropped,
+                (unsigned long long)relay.circuits, (unsigned long long)kb,
+                (unsigned long long)cpu);
+        }
+        flush_logs(&relay, &queue, now, (unsigned)now);
+    }
+}

@@ -392,7 +392,7 @@ static UTMPX: [u8; 96] = {
 /// The files the base system owns in the shell image (init and the
 /// services): their directories, the RAM service and the files of the
 /// accounts and the device nodes. Every other file belongs to a package.
-const SYSTEM_PATHS: [&str; 91] = [
+const SYSTEM_PATHS: [&str; 92] = [
     "/bin",
     "/lib",
     "/lib/libc.so",
@@ -440,6 +440,8 @@ const SYSTEM_PATHS: [&str; 91] = [
     "/etc/netd.conf",
     // The image of the Raspberry Pi 5: the limit of the power service (`pi5::limit_file`).
     "/etc/wdog-limit",
+    // The routes of the probe of the CloudWatch reporter (`cargo xtask net-cwrelay`).
+    "/etc/cwrelay-test",
     // The boot script and the files it runs (`rc_files`).
     "/etc/rc",
     "/etc/rc.d",
@@ -896,7 +898,10 @@ pub struct LayerPackage {
 
 /// The shell images whose init table has the data file service: the images of the try-out.
 pub fn has_data_service(name: &str) -> bool {
-    is_aws_image(name) || name == crate::vi_dialog::IMAGE
+    is_aws_image(name)
+        || name == crate::vi_dialog::IMAGE
+        || (matches!(name, "boot-busybox-tests.img" | "boot-root-tests.img")
+            && crate::busybox_tests::has_volume())
 }
 
 /// The images of the try-out on EC2 and on QEMU.
@@ -924,6 +929,8 @@ pub fn twin(name: &str) -> &str {
         || name == crate::pi5::PACED_NO_POLL_IMAGE
         || name == crate::pi5::TIME_STEPS_IMAGE
         || name == crate::pi5::TIME_STEPS_NO_POLL_IMAGE
+        || name == crate::pi5::BREAK_INIT_IMAGE
+        || name == crate::pi5::BREAK_POWER_IMAGE
     {
         return crate::pi5::IMAGE;
     }
@@ -1437,6 +1444,27 @@ fn rtbench() -> Vec<RootFile> {
 /// the rest of the run of xtask.
 pub fn os_test(tests: &[(String, Vec<u8>)]) -> Vec<RootFile> {
     os_test_with_fixtures(tests, &[])
+}
+
+/// Keep executable files on the image while exercising a writable data cwd.
+pub fn os_test_data(tests: &[(String, Vec<u8>)]) -> Vec<RootFile> {
+    let mut files = os_test(tests);
+    let mut list = String::from("mkdir /data/tmp\nenv TMPDIR /data/tmp\n");
+    for (name, _) in tests {
+        // These upstream cases spawn themselves through a relative path.
+        // Their executable tree lives on the image; TMPDIR stays on data.
+        if name.starts_with("basic/spawn/") || name.starts_with("basic/unistd/") {
+            list.push_str(&format!("{name} /os-test/basic {}\n", &name[6..]));
+        } else {
+            list.push_str(&format!("{name} /data/tmp /os-test/{name}\n"));
+        }
+    }
+    let entry = files
+        .iter_mut()
+        .find(|f| f.path == "/os-test/list")
+        .unwrap();
+    entry.source = Some(Source::Bytes("list", list.into_bytes().leak()));
+    files
 }
 
 /// The databases of `netdb.h` that the images of os-test carry in `/etc`.
@@ -2296,6 +2324,10 @@ pub const IMAGES: &[&str] = &[
     "boot-net-probe.img",
     "boot-net-probe-static.img",
     "boot-net-rc.img",
+    "boot-cwrelay.img",
+    "boot-cwrelay-early.img",
+    "boot-cwrelay-plain.img",
+    "boot-cwrelay-traced.img",
     "boot-net-probe-its.img",
     "boot-net-probe-its-static.img",
     "boot-net-its.img",
@@ -2656,6 +2688,41 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             ));
             files
         }
+        // The probe of the CloudWatch reporter: the shell with the network and the boot script
+        // as `net-ec2-key` has them, the root certificates with the probe CA (the fake endpoints
+        // have a certificate it signed), and the routes the program built for the test takes.
+        "boot-cwrelay.img"
+        | "boot-cwrelay-early.img"
+        | "boot-cwrelay-plain.img"
+        | "boot-cwrelay-traced.img" => {
+            let mut files = net_files(name);
+            files.extend(rc_files());
+            for f in files.iter_mut().filter(|f| f.path == "/etc/rc.d/dropbear") {
+                f.source = Some(Source::Bytes("dropbear-off", b"# off in this image\n"));
+            }
+            for f in files
+                .iter_mut()
+                .filter(|f| f.path == crate::net_tls::CA_BUNDLE)
+            {
+                f.source = Some(Source::Bytes(
+                    "bundle-with-ca.crt",
+                    crate::probe_ca::bundle_with_ca(),
+                ));
+            }
+            files.push(of(
+                "/etc/netd.conf",
+                0o644,
+                ROOT,
+                Source::Bytes("netd.conf", crate::net_ec2_key::NETD_CONF),
+            ));
+            files.push(of(
+                "/etc/cwrelay-test",
+                0o644,
+                ROOT,
+                Source::Bytes("cwrelay-test", crate::cwrelay_guest::ROUTES),
+            ));
+            files
+        }
         // The base image has no package that makes /usr and /usr/share,
         // which the time zones stand in.
         // The probe of the package tool (crate::pkg_probe) is the base image with the probe CA
@@ -2778,8 +2845,12 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             }
             files
         }
-        "boot-libc-test.img" => {
-            let mut files = net_files(name);
+        "boot-libc-test.img" | "boot-root-tests.img" => {
+            let mut files = if name == "boot-root-tests.img" {
+                dialog(name)
+            } else {
+                net_files(name)
+            };
             files.push(dir("/lc"));
             files.push(dir("/lc/src"));
             files.push(dir("/lc/src/functional"));
@@ -4293,6 +4364,7 @@ mod tests {
 
     #[test]
     fn every_list_names_programs_of_its_image() {
+        use crate::cwrelay_guest::Kind;
         let shell = crate::shell_programs();
         let programs_of = |image: &str| -> Vec<&str> {
             let list: &[crate::ImageProgram] = match image {
@@ -4311,6 +4383,10 @@ mod tests {
                 "boot-net.img" => crate::net::programs(),
                 "boot-ssh-probe.img" => crate::net_ssh::programs(),
                 "boot-net-rc.img" => crate::net_ec2_key::programs(),
+                "boot-cwrelay.img" => crate::cwrelay_guest::programs(Kind::Mirror),
+                "boot-cwrelay-early.img" => crate::cwrelay_guest::programs(Kind::Early),
+                "boot-cwrelay-plain.img" => crate::cwrelay_guest::programs(Kind::Plain),
+                "boot-cwrelay-traced.img" => crate::cwrelay_guest::programs(Kind::Traced),
                 "boot-aws.img" => crate::aws_programs(),
                 "boot-aws-qemu.img" => crate::aws_qemu_programs(),
                 "boot-net-vz.img" => crate::net::vz_programs(false),

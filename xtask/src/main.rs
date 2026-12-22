@@ -65,6 +65,7 @@ mod comp_probe;
 mod console_flood;
 mod console_lines;
 mod cpus_dialog;
+mod cwrelay_guest;
 mod cxx_probe;
 mod cyrillic;
 mod data_image;
@@ -131,6 +132,7 @@ mod lvgl_image;
 mod lvgl_scenario;
 mod measure;
 mod monitor;
+mod musl_abi;
 mod nano_dialog;
 mod native_scopes;
 #[cfg(test)]
@@ -186,6 +188,7 @@ mod rtbench;
 mod rtbench2;
 mod rtbench_check;
 mod scan_replay;
+mod script_exec;
 mod service_budget;
 mod smpmeasure;
 mod store_probe;
@@ -219,7 +222,7 @@ const KERNEL_TARGET: &str = "aarch64-unknown-none-softfloat";
 const PROGRAM_TARGET: &str = "aarch64-unknown-none";
 /// The stack of init's first thread, in bytes, which init's program asks
 /// the kernel for (lib/bootimg); the size is ours.
-const INIT_STACK_SIZE: u32 = 64 * 1024;
+const INIT_STACK_SIZE: u32 = 80 * 1024;
 /// The stack of a child of the test init (tests/child), which its loader
 /// maps (rt::loader).
 const CHILD_STACK_SIZE: u32 = 16 * 1024;
@@ -246,6 +249,32 @@ const SHELL_STACK_SIZE: u32 = 16 * 1024;
 /// The terminal service's stack: its state lies in its `.bss`, and a
 /// request copies up to 1 KiB.
 const TTY_STACK_SIZE: u32 = 32 * 1024;
+/// The stack of `cwrelay`: the TLS handshake of OpenSSL and the request of libcurl keep frames of
+/// tens of KiB, and the 8 MiB of the record's quota hold the stack, the image and the heap.
+const CWRELAY_STACK_SIZE: u32 = 256 * 1024;
+/// The CloudWatch reporter (services/cwrelay) in the images with the network service of EC2: the
+/// record of init's table that starts it, off until the user data opts in.
+const CWRELAY_PROGRAM: ImageProgram = ("cwrelay", "cwrelay", CWRELAY_STACK_SIZE, &[]);
+/// Turns the console feed of `cwrelay` on in a list of programs: init keeps the mirror of the
+/// console and maps it read-only into the reporter (`uart-mirror`), the UART driver writes it
+/// (`mirror`), and the reporter reads it (`console-mirror`).
+fn console_feed(programs: &mut [ImageProgram]) {
+    for program in programs {
+        let more = match program.0 {
+            "init" => "uart-mirror",
+            "uart" => "mirror",
+            "cwrelay" => "console-mirror",
+            _ => continue,
+        };
+        if program.3.contains(&more) {
+            continue;
+        }
+        let mut features = program.3.to_vec();
+        features.push(more);
+        program.3 = Box::leak(features.into_boxed_slice());
+    }
+}
+
 /// A program of a boot image: its file's name in the image, the package
 /// that builds it for EL0, the size of its stack and the features of the
 /// package it builds with.
@@ -1228,6 +1257,7 @@ pub(crate) fn aws_qemu_program_list(layered: bool, timed: bool) -> Vec<ImageProg
         &["table-aws-qemu"]
     };
     programs.extend(SHELL_SERVICES_LAST.iter().filter(|p| p.0 == "virtio-rng"));
+    console_feed(&mut programs);
     programs
 }
 
@@ -1421,6 +1451,8 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
             programs.push(("layer-names", "layer-names", POSIX_STACK_SIZE, &[]));
         }
         programs.push(("datakey", "datakey", 128 * 1024, &[]));
+        programs.push(CWRELAY_PROGRAM);
+        console_feed(&mut programs);
         // The service of the power button (init's record `power`): the PL061 pin the EC2
         // button is wired to asks init to stop the system.
         // The image of the profile has the capture of the sampler in its place.
@@ -2820,7 +2852,7 @@ commands:
             in target/dist from target/stafeto-release after it is signed
   ash-shell-exit  check that `exit 3` ends the machine and gives 3
   ash-dialog  check an interactive BusyBox ash dialog in QEMU
-  libc-test [audit]  run upstream libc-test executables against guest relibc
+  libc-test [audit|--ramfs|--layered|--data]  run upstream libc-test executables against guest relibc
   busybox-tests [break|new|audit]  run upstream BusyBox tests under guest ash
   image base|full [run]
             build the base image (the base packages as layers) or the full
@@ -2866,6 +2898,7 @@ commands:
   htop-dialog  check htop in an ash dialog in QEMU: processes, CPU and memory meters, quit
   cpus-dialog [N]  check the CPUs in an ash dialog on N CPUs (4 by default): nproc, /proc/stat,
             the spread of loops over the CPUs, taskset, htop
+  script-exec [breaks]  start text files with the execute bit (with `#!`, without, nested, by a PATH name) from ash and `sh -c` and from bash in the shell image (#1131); with breaks: BusyBox moved away, which the cases must notice
   ncdu-dialog  check ncdu in an ash dialog in QEMU: directory sizes, hard links counted once, quit
   nano-dialog  check GNU nano in an ash dialog in QEMU: typing, arrow keys, save, exit
   vi-dialog  check BusyBox vi on the data volume in an ash dialog in QEMU: type, :wq, cat, reboot of the same disk, cat
@@ -2883,7 +2916,7 @@ commands:
   ls        run BusyBox ls against the RAM file service in QEMU
   layer-names  check that the layer's libraries export no C name
   coverage  compare POSIX.1-2024 XSH names with relibc and the POSIX startup archive
-  os-test [--jobs N] run os-test's io, malloc, process, signal and basic spawn,
+  os-test [--layered | --data] [--jobs N] run os-test's io, malloc, process, signal and basic spawn,
             exec and fork tests on relibc, a boot a suite with the tests started from
             files, N boots at a time;
             the table goes to target/measure/os-test.txt; fails when a
@@ -2894,7 +2927,8 @@ commands:
   data-save a file saved the way sed -i saves it (temporary file, mode, fsync, rename) under /data and
             read back after a second boot on the same disk (the Open POSIX runner's image with the data
             file service); replaces the plan's vi scenario
-  open-posix [--data | --layered] [--full | --only PREFIX] [--jobs N] run the Open POSIX Test Suite (LTP 20260930)
+  open-posix [--data | --layered] [--full | --files | --only PREFIX] [--jobs N] run the Open POSIX Test Suite (LTP 20260930)
+            --files selects the data volume's file sections on any root
             on relibc in bounded batches, N boots at a time; without --full only
             the tests of tests/open-posix/pass.txt, which must all pass; --only
             runs the tests whose names start with PREFIX and shows their logs; the
@@ -3126,6 +3160,10 @@ commands:
             descriptors, 1 000 sockets, a fork and an exec with many
             descriptors, epoll, poll and select over many descriptors; with
             `steps` the service counts its steps (TCG only)
+  net-cwrelay [MACHINE] boot the shell with the CloudWatch reporter `cwrelay` and the fakes of the
+            metadata service and of the three endpoints (tools/cwrelay_fake.py): off with no
+            opt-in block; on with it, the logs, metrics and spans arrive signed, no secret leaves
+            the process, a dead endpoint opens the circuit with no growth of memory
   net-ec2-key [MACHINE] boot the shell with the boot script of EC2 (`/etc/rc`, `/etc/rc.d/ec2-key`)
             against a fake of the instance metadata service on the host: the
             key file and its modes, the request without a token (401), no key,
@@ -3468,6 +3506,10 @@ fn main() {
         Some("gles-window") => gles_window::probe(&qemu::VIRT_1G),
         Some("gles-probe") => gles_probe::command(&args[1..], &qemu::VIRT_1G),
         Some("os-test") => match &args[1..] {
+            [flag, rest @ ..] if flag == "--layered" || flag == "--data" => {
+                jobs::parse_jobs("os-test", rest)
+                    .and_then(|jobs| ostest::run_variant(flag == "--layered", jobs))
+            }
             [flag, rest @ ..] if flag == "--full-basic" => {
                 jobs::parse_jobs("os-test --full-basic", rest).and_then(ostest::run_full_basic)
             }
@@ -3493,6 +3535,7 @@ fn main() {
             };
             let (select, rest) = match args {
                 [flag, rest @ ..] if flag == "--full" => (openposix::Select::Full, rest),
+                [flag, rest @ ..] if flag == "--files" => (openposix::Select::Files, rest),
                 [flag, prefix, rest @ ..] if flag == "--only" => {
                     (openposix::Select::Prefix(prefix.clone()), rest)
                 }
@@ -3527,6 +3570,7 @@ fn main() {
         Some("layer-names") => layer_c_names(),
         Some("coverage") => coverage::run(&args[1..]),
         Some("relibc-hello") => relibc_hello_probe(),
+        Some("posix-files") if args.len() > 1 => libc_test::run_suite(&args[1..], true),
         Some("posix-files") => posix_files_probe(),
         Some("ramfs-cleanup") => ramfs_cleanup_probe(),
         Some("ramfs-gc") => ramfs_gc_probe(),
@@ -3667,6 +3711,7 @@ fn main() {
                 n.parse().map_err(|_| format!("{n}: not a number"))
             })
             .and_then(cpus_dialog::cpus_dialog),
+        Some("script-exec") => script_exec::script_exec(args.get(1).is_some_and(|a| a == "breaks")),
         Some("ncdu-dialog") => ncdu_dialog::ncdu_dialog(),
         Some("doom-headless") => qemu::machine(args.get(1)).and_then(doom::doom_headless),
         Some("doom-probe") => qemu::machine(args.get(1)).and_then(doom::doom_probe),
@@ -3766,6 +3811,7 @@ fn main() {
         Some("net-vz") => net_vz::command(&args[1..]),
         Some("net-wget") => net_wget::command(&args[1..]),
         Some("net-ec2-key") => net_ec2_key::command(&args[1..]),
+        Some("net-cwrelay") => cwrelay_guest::command(&args[1..]),
         Some("disk-delay") => match &args[1..] {
             [] => nginx_cache::delayed().and_then(|()| net_try::delayed_root()),
             [mode] if mode == "root" => net_try::delayed_root(),
@@ -4291,7 +4337,7 @@ const NVME_BREAKS: [&str; 10] = [
 /// The deliberate breaks of the data volume (`cargo xtask datafs-breaks`): each is a feature of
 /// `lib/datafs` that does one wrong thing, and its host tests (a cut of the power at every sector of a
 /// workload, the table of a new volume, the protocol) pass without it and fail with it.
-pub(crate) const DATAFS_BREAKS: [&str; 36] = [
+pub(crate) const DATAFS_BREAKS: [&str; 38] = [
     "break-datafs-sync",
     "break-datafs-consistent",
     "break-datafs-busy",
@@ -4305,6 +4351,8 @@ pub(crate) const DATAFS_BREAKS: [&str; 36] = [
     "break-datafs-lease-renew",
     "break-datafs-lease-deref",
     "break-datafs-lease-walk",
+    "break-datafs-lease-allowance",
+    "break-datafs-watch-jobs",
     "break-datafs-append-end",
     "break-datafs-layers-visible",
     "break-datafs-tail-whole",
@@ -7363,14 +7411,17 @@ fn relibc_hello_probe() -> Result<(), String> {
 /// child says the PID the parent's posix_spawn gave and the parent's PID,
 /// and the child that did not load got no process.
 fn posix_poll_probe() -> Result<(), String> {
-    posix_poll_run(&[], false).map(drop)
+    posix_poll_run(&[], &[], false).map(drop)
 }
 
 /// `cargo xtask posix-poll breaks`: the probe on a layer with `break-poll-labelled-timer` (a timed
 /// wait arms its timeout with a labelled copy of the channel and a timer of its own, as before #894)
-/// stops at the row that counts the timers of timed waits.
+/// stops at the row that counts the timers of timed waits; on a pipe service with
+/// `break-pipe-page-unchecked` (it maps any page a client hands over) the probe stops at the row
+/// of the pages the service cannot read; with `break-pollout-one-byte` (writable with one byte
+/// free) it stops at the row of the polling loop.
 fn posix_poll_breaks() -> Result<(), String> {
-    let lines = posix_poll_run(&["break-poll-labelled-timer"], true)?;
+    let lines = posix_poll_run(&["break-poll-labelled-timer"], &[], true)?;
     let caught = lines
         .iter()
         .any(|l| l.starts_with("posix-poll: line ") && l.contains("made == 0"));
@@ -7383,12 +7434,40 @@ fn posix_poll_breaks() -> Result<(), String> {
     println!(
         "posix-poll breaks: break-poll-labelled-timer is caught by the row of the timers of timed waits"
     );
+    for (feature, row, said) in [
+        (
+            "break-pipe-page-unchecked",
+            "row == 0",
+            "pages the service cannot read are refused",
+        ),
+        (
+            "break-pollout-one-byte",
+            "spins == 0",
+            "a pipe is writable when a whole page is free",
+        ),
+    ] {
+        let features: &'static [&'static str] = Box::leak(Box::new([feature]));
+        let lines = posix_poll_run(&[], features, true)?;
+        let caught = lines
+            .iter()
+            .any(|l| l.starts_with("posix-poll: line ") && l.contains(row));
+        if !caught || lines.iter().any(|l| l.contains(said)) {
+            return Err(format!(
+                "posix-poll breaks: {feature} was not caught by its row"
+            ));
+        }
+        println!("posix-poll breaks: {feature} is caught by its row");
+    }
     Ok(())
 }
 
 /// The probe with the features `extra` on the program; with `broken` the run ends at the first
 /// failed row and its lines come back.
-fn posix_poll_run(extra: &'static [&'static str], broken: bool) -> Result<Vec<String>, String> {
+fn posix_poll_run(
+    extra: &'static [&'static str],
+    pipe_extra: &'static [&'static str],
+    broken: bool,
+) -> Result<Vec<String>, String> {
     if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
         relibc()?;
     }
@@ -7402,7 +7481,11 @@ fn posix_poll_run(extra: &'static [&'static str], broken: bool) -> Result<Vec<St
             "pipe",
             "pipe",
             PIPE_STACK_SIZE,
-            &["quiet-steps", "die-probe"],
+            Box::leak(
+                [&["quiet-steps", "die-probe"][..], pipe_extra]
+                    .concat()
+                    .into_boxed_slice(),
+            ),
         ),
         POSIX_PROCS_PROGRAMS[3],
         POSIX_PROCS_PROGRAMS[4],
@@ -7446,6 +7529,14 @@ fn posix_poll_run(extra: &'static [&'static str], broken: bool) -> Result<Vec<St
     qemu::expect_marker(
         &output,
         "posix-poll: a handler that replaces the timer of a wait leaves the next timed wait whole",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "posix-poll: pages the service cannot read are refused, the service answers",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "posix-poll: a pipe is writable when a whole page is free",
     )?;
     qemu::expect_marker(&output, "posix-poll: ok")?;
     qemu::expect_stopped_on(
@@ -10558,8 +10649,11 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 /// joins them with the lazy thread stacks (#1083, #1084; pin-18b265b1 and the
 /// layer's `stack_map`) the parent of the names workload is 580 pages, measured
 /// with `process-steps 4` and `process-steps 7`: four pages over the 576 of the
-/// nine tenths.
-const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 4;
+/// nine tenths. With the layouts and constants of musl (#1073), the pipe that
+/// writes 4096 bytes whole (#1112) and batch 65 the parent is 582 pages, measured
+/// with `process-steps 4` (582 passes with six, fails with five) and
+/// `process-steps 7`: six pages over the 576.
+const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 6;
 
 /// Published concurrent snapshots must preserve the part's memory reserve.
 fn check_process_memory_reserve(lines: &[String]) -> Result<(), String> {
@@ -10923,11 +11017,11 @@ fn process_steps(machine: &qemu::Machine, branches: u32, grid: bool) -> Result<(
         ));
     }
     // Every step of the pipe service (5e) stays under term B: a copy of
-    // one message and up to 8 notifications, one description of a session
+    // one message or page and up to 8 notifications, one description of a session
     // that went, a Clone of up to 32 ends, the cancels, the flags, Stat
     // and Abandon. The probe's role steppipes makes each of them, the
     // first ones at their longest.
-    for kind in [2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 65] {
+    for kind in [2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 54, 55, 65] {
         let ticks = pipe.iter().find(|(k, ..)| *k == kind).map_or(0, |r| r.1);
         if ticks == 0 || ticks > RAM_STEP_MAX {
             return Err(format!(
@@ -13100,6 +13194,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("htop-dialog", htop_dialog::htop_dialog),
         job("cpus-dialog smp 1", || cpus_dialog::cpus_dialog(1)),
         job("cpus-dialog smp 4", || cpus_dialog::cpus_dialog(SMP_CPUS)),
+        job("script-exec", || script_exec::script_exec(false)),
+        job("script-exec breaks", || script_exec::script_exec(true)),
         job("ncdu-dialog", ncdu_dialog::ncdu_dialog),
         job("doom-headless", || doom::doom_headless(&qemu::VIRT)),
         job("ash-shell-exit", ash_shell_exit),
@@ -13720,6 +13816,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The boot script of EC2: the key of the instance from a fake of the metadata
         // service (IMDSv2) on the host, written for the SSH server. Also in the group `net`.
         job("net-ec2-key", || net_ec2_key::probe(&qemu::VIRT)),
+        job("net-cwrelay", || cwrelay_guest::probe(&qemu::VIRT)),
         // The try-out image of EC2 on QEMU: its page on 80, 443 and 8080, a login, `pkg search`
         // and the image check. Also in the group `net`.
         job("net-try", || net_try::probe(&qemu::VIRT_2G)),
@@ -17744,7 +17841,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "layer-names",
         "--features",
-        "init/cost,netd/profile,virtio-rng/crash,virtio-rng/steps,entropy/steps,entropy/report,virtio-gpu/crash,virtio-gpu/steps,compositor/steps,compositor/calibrate,compositor/irq-trace,compositor/late-open,compositor/break-compositor-chunk-map,compositor/break-compositor-map-on-step,compositor/break-compositor-unmap-early,compositor/break-compositor-status,comp-probe/quick,focus-probe/quick,virtio-input/steps,input-probe/quick,netd/probe,netd/steps,netd/switch-response,netd/switch-stamps,netd/switch-stamps-short,netd/switch-budget-state,netd/break-switch-below-stack,virtio-blk/crash,virtio-blk/steps,nvme-blk/steps,nvme-blk/crash,nvme-blk/break-nvme-identity,nvme-blk/break-nvme-write-offset,pkgd/steps,pkgd/crash,pkgd/no-ready,datafsd/steps,datafsd/crash,layerd/steps,layerd/probe-restart,layerd/hold-lines,layerd/break-layerd-hasher-below-programs,layerd/break-layerd-lend-off,layerd/probe-lend,datafsd/wake-stats,datafsd/break-datafs-worker-at-programs,layerd/break-layerd-whiteout,layerd/break-layerd-search,layerd/break-layerd-no-mark,layerd/break-layerd-sticky,layerd/break-layerd-one-step,layerd/break-layerd-change-one-step,layerd/break-layerd-slots,layerd/break-layerd-compact-one-step,layerd/break-layerd-chain-unlink,layerd/break-layerd-epoch,layerd/break-layerd-copy-counter-ino,layerd/break-layerd-copy-attrs,layerd/break-layerd-copy-in-loop,layerd/break-layerd-copy-elf,layerd/break-layerd-copy-recheck,layerd/break-layerd-build-order,layerd/break-layerd-work-at-start,layerd/break-layerd-worker-walk-waits,layerd/break-layerd-bounce-keeps-waiters,layerd/break-layerd-bounce-ignored,layerd/break-layerd-gates-open,layerd/break-layerd-unnamed-at-start,layerd/break-layerd-walk-open-raw,layerd/break-layerd-walk-stored,layerd/break-layerd-walk-swallowed,layerd/break-layerd-move-walk-failed,layerd/break-layerd-build-over-work,layerd/break-layerd-frozen-no-mark,layerd/break-layerd-frozen-copy-source,layerd/break-layerd-freeze-writers,layerd/break-layerd-verity-descriptor,layerd/break-layerd-manifest-order,layerd/break-layerd-hash-in-loop,layerd/break-layerd-check-no-read,layerd/break-layerd-frozen-link-exdev,layerd/break-layerd-no-quiesce,layerd/break-layerd-stat-in-request,datafsd/probe-restart,datafsd/probe-disk-delay,datafsd/break-datafs-flush-each,datafsd/break-datafs-stop-ignored,datafsd/break-datafs-data-cache-off,datafsd/break-datafs-data-cache-stale,datafsd/break-datafs-step-uncapped,datafsd/break-datafs-walk-whole-tree,datafsd/break-datafs-statfs-walks,datafsd/break-datafs-alloc-unmarked,datafsd/break-datafs-walk-wait-never-holds,datafsd/break-datafs-walk-no-second-look,datafsd/break-datafs-short-pick,datafsd/break-datafs-work-skip,datafsd/break-datafs-copy-tail,datafsd/break-datafs-walk-wake-lost,datafsd/probe-pred-check,datafsd/probe-pred-map-off,datafsd/break-datafs-layers-visible,datafsd/break-datafs-files-24,layer/break-layer-check-exit,layerd/break-layerd-data-in-loop,layerd/break-layerd-data-no-check,layerd/probe-slow-build,layerd/break-layerd-build-stall-unwatched,layerd/break-layerd-own-check-holds,layerd/break-layerd-sealed-untold,layerd/break-layerd-freeze-waits-seal,layerd/break-layerd-rollback-unsealed,layerd/probe-stall-build,layerd/break-layerd-ready-unnotified,layerd/break-layerd-walk-unnotified,layerd/break-layerd-walk-end-lost,layerd/break-layerd-change-in-loop,layerd/break-layerd-reap-in-loop,layerd/break-layerd-change-resent,layerd/break-layerd-walk-spin,layerd/break-layerd-walk-blocks,layerd/break-layerd-walk-chatter,layerd/break-layerd-register-late,pipe/break-memfd-zero-floor,pipe/pipe-counters,ramfs/break-ramfs-pass-leak,pipe/break-eventfd-no-sequence,netd/break-consumer-share-over-budget,netd/break-switch-timer-cancel,netd/break-epoch-unconfirmed,netd/switch-period-trace,layerd/probe-slow-copy,layerd/break-layerd-copy-full-starting,layerd/break-layerd-copy-place-unwoken",
+        "init/cost,netd/profile,virtio-rng/crash,virtio-rng/steps,entropy/steps,entropy/report,virtio-gpu/crash,virtio-gpu/steps,compositor/steps,compositor/calibrate,compositor/irq-trace,compositor/late-open,compositor/break-compositor-chunk-map,compositor/break-compositor-map-on-step,compositor/break-compositor-unmap-early,compositor/break-compositor-status,comp-probe/quick,focus-probe/quick,virtio-input/steps,input-probe/quick,netd/probe,netd/steps,netd/switch-response,netd/switch-stamps,netd/switch-stamps-short,netd/switch-budget-state,netd/break-switch-below-stack,virtio-blk/crash,virtio-blk/steps,nvme-blk/steps,nvme-blk/crash,nvme-blk/break-nvme-identity,nvme-blk/break-nvme-write-offset,pkgd/steps,pkgd/crash,pkgd/no-ready,datafsd/steps,datafsd/crash,layerd/steps,layerd/probe-restart,layerd/hold-lines,layerd/break-layerd-hasher-below-programs,layerd/break-layerd-lend-off,layerd/probe-lend,datafsd/wake-stats,datafsd/break-datafs-worker-at-programs,layerd/break-layerd-whiteout,layerd/break-layerd-search,layerd/break-layerd-no-mark,layerd/break-layerd-sticky,layerd/break-layerd-one-step,layerd/break-layerd-change-one-step,layerd/break-layerd-slots,layerd/break-layerd-compact-one-step,layerd/break-layerd-chain-unlink,layerd/break-layerd-epoch,layerd/break-layerd-copy-counter-ino,layerd/break-layerd-copy-attrs,layerd/break-layerd-copy-in-loop,layerd/break-layerd-copy-elf,layerd/break-layerd-copy-recheck,layerd/break-layerd-build-order,layerd/break-layerd-work-at-start,layerd/break-layerd-worker-walk-waits,layerd/break-layerd-bounce-keeps-waiters,layerd/break-layerd-bounce-ignored,layerd/break-layerd-gates-open,layerd/break-layerd-unnamed-at-start,layerd/break-layerd-walk-open-raw,layerd/break-layerd-walk-stored,layerd/break-layerd-walk-swallowed,layerd/break-layerd-move-walk-failed,layerd/break-layerd-build-over-work,layerd/break-layerd-frozen-no-mark,layerd/break-layerd-frozen-copy-source,layerd/break-layerd-freeze-writers,layerd/break-layerd-verity-descriptor,layerd/break-layerd-manifest-order,layerd/break-layerd-hash-in-loop,layerd/break-layerd-check-no-read,layerd/break-layerd-frozen-link-exdev,layerd/break-layerd-no-quiesce,layerd/break-layerd-stat-in-request,datafsd/probe-restart,datafsd/probe-disk-delay,datafsd/break-datafs-flush-each,datafsd/break-datafs-stop-ignored,datafsd/break-datafs-data-cache-off,datafsd/break-datafs-data-cache-stale,datafsd/break-datafs-step-uncapped,datafsd/break-datafs-walk-whole-tree,datafsd/break-datafs-statfs-walks,datafsd/break-datafs-alloc-unmarked,datafsd/break-datafs-walk-wait-never-holds,datafsd/break-datafs-walk-no-second-look,datafsd/break-datafs-short-pick,datafsd/break-datafs-work-skip,datafsd/break-datafs-copy-tail,datafsd/break-datafs-walk-wake-lost,datafsd/probe-pred-check,datafsd/probe-pred-map-off,datafsd/break-datafs-layers-visible,datafsd/break-datafs-files-24,layer/break-layer-check-exit,layerd/break-layerd-data-in-loop,layerd/break-layerd-data-no-check,layerd/probe-slow-build,layerd/break-layerd-build-stall-unwatched,layerd/break-layerd-own-check-holds,layerd/break-layerd-sealed-untold,layerd/break-layerd-freeze-waits-seal,layerd/break-layerd-rollback-unsealed,layerd/probe-stall-build,layerd/break-layerd-ready-unnotified,layerd/break-layerd-walk-unnotified,layerd/break-layerd-walk-end-lost,layerd/break-layerd-change-in-loop,layerd/break-layerd-reap-in-loop,layerd/break-layerd-change-resent,layerd/break-layerd-walk-spin,layerd/break-layerd-walk-blocks,layerd/break-layerd-walk-chatter,layerd/break-layerd-register-late,pipe/break-memfd-zero-floor,pipe/pipe-counters,ramfs/break-ramfs-pass-leak,pipe/break-eventfd-no-sequence,pipe/break-pipe-page-unchecked,pipe/break-pollout-one-byte,netd/break-consumer-share-over-budget,netd/break-switch-timer-cancel,netd/break-epoch-unconfirmed,netd/switch-period-trace,layerd/probe-slow-copy,layerd/break-layerd-copy-full-starting,layerd/break-layerd-copy-place-unwoken",
         "--target",
         PROGRAM_TARGET,
         "--",
@@ -17782,6 +17879,8 @@ fn ci_lints() -> Result<(), String> {
         "posix-platform",
         "--package",
         "relibc-hello",
+        "--package",
+        "relay-probe",
         "--package",
         "relibc-threads",
         "--package",
@@ -18123,12 +18222,13 @@ mod tests {
     fn the_layered_image_of_ec2_has_the_layer_service_its_table_and_the_measurement() {
         let plain = super::aws_program_list(false, false);
         assert!(plain.iter().all(|p| p.0 != "layerd" && p.0 != "layer-time"));
-        assert_eq!(plain[0].3, ["table-aws"]);
+        // The console feed of `cwrelay` is on in every image of EC2.
+        assert_eq!(plain[0].3, ["table-aws", "uart-mirror"]);
         let layered = super::aws_program_list(true, true);
         // Init is built with the table of EC2 and the layered root, which picks the table with the
         // layer service after the data file service (`init::table::aws::TABLE_LAYERED`).
         assert_eq!(layered[0].0, "init");
-        assert_eq!(layered[0].3, ["table-aws", "layered-root"]);
+        assert_eq!(layered[0].3, ["table-aws", "layered-root", "uart-mirror"]);
         let at = |n: &str| layered.iter().position(|p| p.0 == n);
         let (datafs, layerd, datakey) = (at("datafsd"), at("layerd"), at("datakey"));
         assert!(
@@ -18799,8 +18899,8 @@ mod tests {
         };
         assert!(check_process_memory_reserve(&[workload(90, 100)]).is_ok());
         // Nine tenths of the quota and SNAPSHOT_BUDGET_GROWTH_PAGES pages more.
-        assert!(check_process_memory_reserve(&[workload(94, 100)]).is_ok());
-        assert!(check_process_memory_reserve(&[workload(95, 100)]).is_err());
+        assert!(check_process_memory_reserve(&[workload(96, 100)]).is_ok());
+        assert!(check_process_memory_reserve(&[workload(97, 100)]).is_err());
         assert!(check_process_memory_reserve(&[workload(0, 0)]).is_err());
         assert!(check_process_memory_reserve(&[]).is_err());
         assert!(check_process_memory_reserve(&[boundary(99, 100)]).is_err());

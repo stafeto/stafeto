@@ -34,6 +34,9 @@ break-bar-size = []
 break-init-follow-counted = []
 # A table whose budgets take all of a CPU passes the check (`cargo xtask budget-breaks`).
 break-budget-share = []
+# A planted fault for the proof that a hung init ends in a reset (`cargo xtask pi5 --break-init-hang`):
+# init spins in its answer to a heartbeat 40 s after the boot and answers none after that.
+break-heartbeat-hang = []
 # Rule 6.6 compares a service with the ceiling of its clients and ignores their `calls_at` (`cargo xtask budget-breaks`).
 break-calls-at-ignored = []
 # Init passes no `free` level to process_create (`cargo xtask budget-breaks`).
@@ -184,6 +187,9 @@ table-os-test-layer = []
 table-busybox = []
 table-busybox-dialog = []
 busybox-tests = ["table-busybox-dialog"]
+busybox-tests-data = ["busybox-tests"]
+busybox-tests-layer = ["busybox-tests-data"]
+root-tests = ["busybox-tests"]
 # The dialog of the shell with the data volume (xtask vi-dialog).
 table-busybox-dialog-data = []
 # The games image: the dialog with the quota of Doom (xtask doom-headless).
@@ -246,8 +252,15 @@ table-vpn = []
 vpn-public = ["table-vpn"]
 # The shell with the network service and the live OpenTelemetry exporter `traced` (xtask otel-live).
 table-net-traced = []
-live-ring = ["table-net-traced", "trace", "dep:trace"]
+# The shell with the network service and the CloudWatch reporter `cwrelay` (xtask cwrelay-guest).
+table-net-relay = []
+# The same with the live exporter `traced` as well (xtask net-cwrelay, the run of the real `traced`).
+table-net-relay-traced = []
+live-ring = ["trace", "dep:trace"]
 break-live-write = ["live-ring"]
+# `break-relay-write`: the buffer of the hand-off of spans is mapped for writing in `cwrelay`, which
+# init's check of the mapping must catch (xtask cwrelay-guest breaks).
+break-relay-write = []
 # `trace`: init serves SERIALS, the serials the kernel gave to the processes of its records and the
 # names of the records, to a record with the resource `trace` (the names of the spans of `traced`,
 # #952). The normal build has none of it.

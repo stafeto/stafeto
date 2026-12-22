@@ -52,6 +52,7 @@ The columns:
 | `layerd-changes` | 33 | 34 | 29 | 25 | 10000 | 30 | 1 | base level, lent the level of the highest request it serves | services/layerd/src/changethread.rs |
 | `layerd-registrar` | 31 | 31 | - | - | - | - | - | held at the ceiling by the kernel | services/layerd/src/main.rs |
 | `traced` | 2 | 3 | - | 100 | 10000 | 1 | 0 | fixed | services/init/src/table/net.rs |
+| `cwrelay` | 1 | 2 | - | 20000 | 1000000 | 1 | 0 | fixed | services/init/src/table/aws.rs |
 | `wgd-main` | 33 | 44 | - | - | - | - | - | fixed | services/init/src/table/net.rs |
 | `wgd-data` | 44 | 44 | - | 300 | 1000 | 1 | 1 | fixed | services/init/src/table/net.rs |
 | `wgd-shake` | 36 | 44 | - | 1000 | 10000 | 1 | 1 | fixed | services/init/src/table/net.rs |
@@ -99,6 +100,7 @@ Maximum conditional response across image sets, B = 390560 ns.
 
 | Role | CPU | R (ns) | D (ns) | Slack (ns) | Result | Burst (ns) | Foreground (ns) | Burst result |
 |---|---:|---:|---:|---:|---|---:|---:|---|
+| `cwrelay` | 0 | 78565560 | - | - | no deadline | 0 | - | - |
 | `datafs` | 0 | 7365560 | - | - | no deadline | 0 | - | - |
 | `datafs-worker` | 1 | 12940560 | - | - | no deadline | 0 | - | - |
 | `layerd` | 0 | 7515560 | - | - | no deadline | 0 | - | - |

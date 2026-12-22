@@ -54,7 +54,7 @@ const F_GETFL: c_int = 3;
 const F_SETFL: c_int = 4;
 const F_DUPFD_CLOEXEC: c_int = 1030;
 const F_DUPFD_CLOFORK: c_int = 1100;
-const FD_CLOEXEC: c_int = 0x8_0000;
+const FD_CLOEXEC: c_int = 1;
 const FD_CLOFORK: c_int = 0x100_0000;
 const O_RDWR_: c_int = 2;
 

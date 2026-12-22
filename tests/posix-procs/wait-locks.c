@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+/* The stack these probes ask for: PTHREAD_STACK_MIN is musl's 2048, which no thread starts on. */
+#ifndef STACK_64K
+#define STACK_64K (64 * 1024)
+#endif
 /* Included only by lifetime.c: one real child PID blocker for public WAIT. */
 extern void wait_driver_arm(unsigned mode);
 extern void wait_driver_disarm(void);
@@ -61,7 +65,7 @@ static void public_wait_locks(void) {
     action.sa_handler = wait_signal; sigemptyset(&action.sa_mask);
     pthread_attr_t attributes;
     expect("WAIT pthread attrs", pthread_attr_init(&attributes), 0);
-    expect("WAIT actual 64 KiB allocation", pthread_attr_setstacksize(&attributes, PTHREAD_STACK_MIN), 0);
+    expect("WAIT actual 64 KiB allocation", pthread_attr_setstacksize(&attributes, STACK_64K), 0);
     for (unsigned mode = 1; mode <= 5; ++mode) {
         expect("child establishes genuine conflicting PID lock", wait_holder_exchange(commands[1], replies[0], 'L'), 1);
         action.sa_flags = mode == 3 ? SA_RESTART : 0;
@@ -172,7 +176,7 @@ static void public_wait_quiet_signals(void) {
     pthread_t threads[2];
     pthread_attr_t attributes;
     expect("quiet attrs", pthread_attr_init(&attributes), 0);
-    expect("quiet 64 KiB allocation", pthread_attr_setstacksize(&attributes, PTHREAD_STACK_MIN), 0);
+    expect("quiet 64 KiB allocation", pthread_attr_setstacksize(&attributes, STACK_64K), 0);
     struct timespec pause = {0, 150000000};
     sigset_t quiet, before;
     sigemptyset(&quiet);

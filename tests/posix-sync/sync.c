@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 /* Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com> */
 
+/* The stack these probes ask for: PTHREAD_STACK_MIN is musl's 2048, which no thread starts on. */
+#define STACK_64K (64 * 1024)
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
@@ -57,7 +59,7 @@ static void full_io_pool(int file, int directory) {
     struct full_pool work = {.file = file, .directory = directory};
     pthread_attr_t attr;
     check("loan attributes", pthread_attr_init(&attr) == 0);
-    check("loan stack", pthread_attr_setstacksize(&attr, PTHREAD_STACK_MIN) == 0);
+    check("loan stack", pthread_attr_setstacksize(&attr, STACK_64K) == 0);
     pthread_t worker;
     int failed = pthread_create(&worker, &attr, full_pool_worker, &work);
     pthread_attr_destroy(&attr);
@@ -87,7 +89,7 @@ static void cancellations(int file) {
     int failed = 0;
     pthread_attr_t attr;
     check("cancel attributes", pthread_attr_init(&attr) == 0);
-    check("cancel small stacks", pthread_attr_setstacksize(&attr, PTHREAD_STACK_MIN) == 0);
+    check("cancel small stacks", pthread_attr_setstacksize(&attr, STACK_64K) == 0);
     for (int data = 0; data < 2; data++) {
         struct cancellation state = {.fd = file, .data = data};
         pthread_t worker;

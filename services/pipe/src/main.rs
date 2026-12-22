@@ -891,6 +891,84 @@ impl PipeService {
         }
     }
 
+    /// A page is borrowed for one turn. A blocked writer resends it on TAKE.
+    #[inline(never)]
+    fn write_page(
+        &mut self,
+        s: &mut Session<Client, 0>,
+        r: &mut Request<'_>,
+        take: bool,
+    ) -> Answer {
+        let (write, endpoint) = match Write::parse_endpoint(r.body(), take) {
+            Ok(pair) => pair,
+            Err(e) => return Answer::Status(e),
+        };
+        let Ok(count) = <[u8; 4]>::try_from(write.bytes) else {
+            return Answer::Status(Status::BadSize);
+        };
+        let n = u32::from_le_bytes(count) as usize;
+        const PAGE: usize = proto_pipe::ATOMIC;
+        const AT: usize = 0x0F20_0000;
+        if !(1..=PAGE + 1).contains(&n)
+            || endpoint.is_sock()
+            || endpoint.is_event()
+            || endpoint.is_memfd()
+            || !self.take_ok(s, write.key, endpoint)
+            || r.handles.len() > 1 + usize::from(take)
+        {
+            return Answer::Status(Status::BadSize);
+        }
+        let page = match r.handles.take::<Memory>(0) {
+            Ok(h) => h,
+            Err(e) => return Answer::Status(Status::Kernel(e)),
+        };
+        let notify = if r.handles.len() == 2 {
+            match r.handles.take::<Channel>(1) {
+                Ok(h) => Some(h),
+                Err(e) => return Answer::Status(Status::Kernel(e)),
+            }
+        } else {
+            None
+        };
+        // The service reads the page with no way to answer a fault, so it maps
+        // only an object of exactly one page whose frame exists. No call
+        // shrinks an object or takes a committed frame from it (the frames
+        // stay until the last reference goes, and this handle is one), so the
+        // answer holds for the mapping and the read that follow.
+        let sound =
+            sys::memory_info(&page).is_ok_and(|info| info.size == PAGE as u64 && info.pages == 1);
+        if !sound && !cfg!(feature = "break-pipe-page-unchecked") {
+            return Answer::Status(Status::BadSize);
+        }
+        if let Err(e) = sys::mem_map(
+            &self.process,
+            &page,
+            0,
+            PAGE as u64,
+            AT,
+            rt::abi::Access::Read,
+        ) {
+            return Answer::Status(Status::Kernel(e));
+        }
+        // A count of PAGE+1 selects partial progress. The ring holds at most
+        // PAGE bytes, so the extra byte can never enter it.
+        // Keep word alignment: strict-alignment builds split a store to
+        // a byte array into eight stores, exceeding the service budget.
+        let mut copy = [0u64; PAGE / 8 + 1];
+        for (i, word) in copy[..n.min(PAGE).div_ceil(8)].iter_mut().enumerate() {
+            // SAFETY: the mapped page is aligned and readable throughout this
+            // turn. Atomic loads tolerate a caller retaining a writable alias.
+            *word = unsafe { &*((AT + i * 8) as *const AtomicU64) }.load(Ordering::Relaxed);
+        }
+        // SAFETY: no reference to the page survives the copy.
+        if let Err(e) = unsafe { sys::mem_unmap(&self.process, AT, PAGE as u64) } {
+            return Answer::Status(Status::Kernel(e));
+        }
+        // SAFETY: the local words are initialized and cover n bytes.
+        let bytes = unsafe { core::slice::from_raw_parts(copy.as_ptr().cast::<u8>(), n) };
+        self.put_write(s, r, endpoint, write.key, notify, bytes)
+    }
+
     /// WRITE_START (`take` false) or WRITE_TAKE.
     fn write(&mut self, s: &mut Session<Client, 0>, r: &mut Request<'_>, take: bool) -> Answer {
         let (write, endpoint) = match Write::parse_endpoint(r.body(), take) {
@@ -909,21 +987,33 @@ impl PipeService {
         {
             return Answer::Status(Status::Kernel(Error::BadState));
         }
+        self.put_write(s, r, endpoint, write.key, notify, write.bytes)
+    }
+
+    fn put_write(
+        &mut self,
+        s: &mut Session<Client, 0>,
+        r: &mut Request<'_>,
+        endpoint: Endpoint,
+        key: Option<u64>,
+        notify: Option<Handle<Channel>>,
+        bytes: &[u8],
+    ) -> Answer {
         let mut wakes = Wakes::default();
         let put = self
             .pipes
-            .write_endpoint(&s.data.held, endpoint, write.bytes, &mut wakes);
+            .write_endpoint(&s.data.held, endpoint, bytes, &mut wakes);
         self.tell(&wakes);
         match put {
             Ok(Some(n)) => {
-                self.finish(s, write.key, write.end);
+                self.finish(s, key, endpoint.id);
                 long_answer(r, long::Reply::Ready(&(n as u32).to_le_bytes()))
             }
             Err(code) => {
-                self.finish(s, write.key, write.end);
+                self.finish(s, key, endpoint.id);
                 status(code)
             }
-            Ok(None) => self.wait(s, r, write.key, endpoint, notify, None),
+            Ok(None) => self.wait(s, r, key, endpoint, notify, None),
         }
     }
 
@@ -2112,6 +2202,8 @@ const PROBE_METHODS: &[u16] = &[
     51,
     52,
     53,
+    54,
+    55,
     #[cfg(feature = "die-probe")]
     0x7ff0,
 ];
@@ -2213,6 +2305,8 @@ impl Service<0> for PipeService {
             Some(Method::ReadTake) => self.read(s, r, true),
             Some(Method::WriteStart) => self.write(s, r, false),
             Some(Method::WriteTake) => self.write(s, r, true),
+            Some(Method::WritePageStart) => self.write_page(s, r, false),
+            Some(Method::WritePageTake) => self.write_page(s, r, true),
             Some(Method::ReadCancel | Method::WriteCancel) => self.cancel(s, r),
             Some(Method::Close) => {
                 let (end, _) = match end_body(r, false) {
