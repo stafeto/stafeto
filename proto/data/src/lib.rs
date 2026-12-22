@@ -421,9 +421,9 @@
 //! 0). Any other bit is BAD_SIZE in a reply, and so is `UNLEASED` with a lease number. A lease ends
 //! when the last part is answered, at RELEASE, when the session goes or runs a new image, at the
 //! stop, or when the service lets it lapse (the policy of the service): after `LEASE_GAP` of 1 second
-//! with no next part, and, while jobs of the file wait for it, when the client time (the sum of the
-//! gaps from the answer to a part to the arrival of the next, over the whole lease) passes
-//! `LEASE_CLIENT_MAX` of 1 second. A lease whose next part has arrived in time and waits in the queue
+//! with no next part, and, while jobs of the file wait for it, when the sum of the gaps from the
+//! answer to a part to the arrival of the next, over the whole lease, passes 1 second and 20 ms for
+//! each full part done (30 seconds at most). A lease whose next part has arrived in time and waits in the queue
 //! does not lapse. With `SYNC` the node is synced when the lease lapses, before the part that finds it
 //! is answered. RELEASE with a lease that is not the session's is BAD_HANDLE, one of an earlier
 //! instance STALE, one that ended nothing. The limits `LEASES_PER_SESSION` (4) and `LEASES` (64) are

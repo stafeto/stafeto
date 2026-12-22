@@ -157,8 +157,8 @@ pub static SERVER: Shared<datafs::server::Server> = Shared::new(datafs::server::
 /// The memory of the volume: littlefs's state, its caches and the buffers of the open files.
 pub static STORAGE: Shared<datafs::Storage> = Shared::new(datafs::Storage::new());
 
-/// The instant, in nanoseconds, of the last disk call the worker completed (`datafs::watch`).
-pub static PROGRESS: AtomicU64 = AtomicU64::new(0);
+/// The instant of the last disk call or job the worker completed (`datafs::watch`).
+pub static PROGRESS: datafs::watch::Progress = datafs::watch::Progress::new();
 
 /// The number of the next request.
 pub static TICKET: AtomicU64 = AtomicU64::new(1);
@@ -189,9 +189,12 @@ pub static SERVE_BUDGET: AtomicU64 = AtomicU64::new(0);
 /// The time the loop has stood stalled so far, in nanoseconds on a counter that only grows: its
 /// budget (100 us in each 10 ms) ran out as many times as the kernel counted overruns, and each one
 /// kept the loop at its low level up to a period, which delays its replies and its take of the next
-/// part. The time inside a gap of a lease is the service's and not its client's
-/// (`Server::set_stalled`). One call of the kernel; 0 with no budget.
+/// part. The builds of the probes read it for the line of a call in parts (`Server::set_stalled`):
+/// one call of the kernel; 0 with no budget, and 0 in every other build.
 pub fn loop_stalled() -> u64 {
+    if !cfg!(any(feature = "steps", feature = "probe-lapse")) {
+        return 0;
+    }
     let raw = SERVE_BUDGET.load(Ordering::Acquire);
     if raw == 0 {
         return 0;
