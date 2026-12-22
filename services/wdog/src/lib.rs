@@ -51,6 +51,14 @@ pub fn limit_passed(since_boot_ns: u64, limit_s: u64) -> bool {
     limit_s != 0 && since_boot_ns >= limit_s.saturating_mul(1_000_000_000)
 }
 
+/// Whether the power service feeds the watchdog at this step: init answered the last HEARTBEAT
+/// with status 0 (`beat_answered`) and the time limit from the boot has not passed. The limit wins
+/// over the answer, and the answer is the only proof of health the feed needs: the look at
+/// `/run/reboot`, the file service and the programs have no part in it.
+pub fn may_feed(since_boot_ns: u64, limit_s: u64, beat_answered: bool) -> bool {
+    beat_answered && !limit_passed(since_boot_ns, limit_s)
+}
+
 /// How old the stamp of the last finished look at `/run/reboot` may get before the step of the
 /// service lends the looking thread the service's own level (see `poll_overdue`).
 pub const POLL_STALE_NS: u64 = 5_000_000_000;
@@ -284,6 +292,21 @@ mod tests {
             looks.record(Look::Closed, LOOK_GRACE_NS),
             Verdict::FilesLost
         );
+    }
+
+    #[test]
+    fn the_feed_needs_init_s_answer_and_a_limit_that_has_not_passed() {
+        let s = 1_000_000_000;
+        // An answered heartbeat and no limit, or a limit ahead: feed.
+        assert!(may_feed(10 * s, 0, true));
+        assert!(may_feed(10 * s, 600, true));
+        // No answer, or an error: no feed, whatever the limit says.
+        assert!(!may_feed(10 * s, 0, false));
+        assert!(!may_feed(10 * s, 600, false));
+        // The limit from the boot wins over an answer, and over a restart at any later time.
+        assert!(!may_feed(600 * s, 600, true));
+        assert!(!may_feed(900 * s, 600, true));
+        assert!(!may_feed(900 * s, 600, false));
     }
 
     #[test]

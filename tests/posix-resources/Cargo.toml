@@ -22,3 +22,14 @@ break-setgroups-16 = ["posix-crt/break-setgroups-16"]
 
 [dependencies]
 posix-crt = { path = "../../lib/posix-crt" }
+
+[build-dependencies]
+pipe = { path = "../../services/pipe" }
+posix-fd = { path = "../../lib/posix-fd" }
+posix-map = { path = "../../lib/posix-map" }
+posix-path = { path = "../../lib/posix-path" }
+proto-fs = { path = "../../proto/fs" }
+proto-loader = { path = "../../proto/loader" }
+proto-pipe = { path = "../../proto/pipe" }
+proto-process = { path = "../../proto/process" }
+ramfs = { path = "../../services/ramfs" }

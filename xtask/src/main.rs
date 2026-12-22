@@ -3413,6 +3413,7 @@ fn main() {
         Some("pi5") => pi5::run(&args[1..]),
         Some("pi5-dialog") => pi5::dialog(),
         Some("pi5-dialog-break") => pi5::dialog_break(),
+        Some("pi5-feed") => pi5::feed(&args[1..]),
         Some("efi") => efi::run(&args[1..]),
         Some("efi-breaks") => efi::breaks(),
         Some("ena-breaks") => ena_breaks(),
@@ -9134,6 +9135,7 @@ fn posix_resources_probe() -> Result<(), String> {
         "posix-resources: ARG_MAX 131072 and NGROUPS_MAX 32 ok",
         "posix-resources: pathnames of 4000 bytes ok",
         "posix-resources: links, real IDs, descriptors and PATH with long pathnames ok",
+        "posix-resources: ABI boundaries ok",
     ] {
         qemu::expect_marker(&outcome, marker)?;
     }
