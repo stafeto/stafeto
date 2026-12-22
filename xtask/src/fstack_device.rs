@@ -114,6 +114,33 @@ pub(crate) fn is_full_queue(e: &std::io::Error) -> bool {
     )
 }
 
+/// Whether `e` is what the first write or read on a connection of a forward gives when the host
+/// reset it in the queue: the reset itself, or EINVAL for a socket option set after the reset.
+pub(crate) fn is_reset_before_answer(e: &std::io::Error) -> bool {
+    is_full_queue(e) || e.kind() == std::io::ErrorKind::InvalidInput
+}
+
+/// Makes `attempt` (connect, send the request, read the first byte of the answer) again for up to
+/// `within` while it fails with a reset of the forward, and gives the result with the number of
+/// resets seen. Only a request that is safe to send twice may use it: the forward resets a
+/// connection that it has not accepted, so the request has not reached the server.
+pub(crate) fn again_before_answer<T>(
+    within: Duration,
+    mut attempt: impl FnMut() -> std::io::Result<T>,
+) -> (std::io::Result<T>, usize) {
+    let deadline = Instant::now() + within;
+    let mut resets = 0;
+    loop {
+        match attempt() {
+            Err(e) if is_reset_before_answer(&e) && Instant::now() < deadline => {
+                resets += 1;
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            other => return (other, resets),
+        }
+    }
+}
+
 /// A connection to a port the machine forwards, made again for up to `within` while the host
 /// resets it. The forward of QEMU listens with a queue of one and accepts in its own loop, so a
 /// second connection that arrives before it has accepted the first gets a reset on macOS.
