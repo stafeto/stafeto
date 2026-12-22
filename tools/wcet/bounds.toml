@@ -285,13 +285,7 @@ why = "the portion loop of a long call: it polls for a pending interrupt between
 
 [[loop]]
 function = "kernel::syscall::go_on"
-at = "0x234"
-bound = 1
-why = "a wait for another CPU's copy of a message to end (numbers.copying), outside OBJ: the other CPU's time, which B does not hold"
-
-[[loop]]
-function = "kernel::syscall::go_on"
-at = "0x27c"
+at = "0x390"
 bound = 8
 why = "one SGI for each CPU that has a command to take: at most kcore::bootinfo::MAX_CPUS = 8"
 
@@ -332,28 +326,10 @@ bound = 63
 why = "walks the levels 1-63 that have timers"
 
 [[loop]]
-function = "<kernel::mm::aspace::SpaceRelease>::step"
-at = "*"
-bound = 512
-why = "one step reads at most 512 entries of a table (SpaceRelease::step)"
-
-[[loop]]
-function = "<kernel::mm::aspace::SpaceRelease>::drop_asid"
-at = "*"
-bound = 8
-why = "visits each CPU once: at most MAX_CPUS = 8"
-
-[[loop]]
 function = "<kernel::mm::aspace::AddressSpace>::destroy"
 at = "*"
 bound = 4
 why = "for a space that was never given to a process or has no mappings: its root table and the few tables of the first mapping, one table a step"
-
-[[loop]]
-function = "<kernel::cmd::Ring>::push"
-at = "*"
-bound = 1
-why = "waits for another CPU to take entries when the queue of RING = 1024 is full: that CPU's time, which a stop of the kernel ends after two seconds"
 
 [[loop]]
 function = "kernel::process::stop"
@@ -363,12 +339,6 @@ why = "one SGI for each CPU that has something to take: at most kcore::bootinfo:
 
 [[loop]]
 function = "kernel::syscall::process_control_waited"
-at = "*"
-bound = 8
-why = "one SGI for each CPU that has something to take: at most kcore::bootinfo::MAX_CPUS = 8"
-
-[[loop]]
-function = "kernel::qsbr::retire"
 at = "*"
 bound = 8
 why = "one SGI for each CPU that has something to take: at most kcore::bootinfo::MAX_CPUS = 8"
@@ -404,22 +374,10 @@ bound = 4
 why = "a message carries up to four handles: the loops go over them (and over the slots that hold them), or retry the release of one"
 
 [[loop]]
-function = "kernel::syscall::messages::reply"
-at = "*"
-bound = 4
-why = "a message carries up to four handles: the loops go over them (and over the slots that hold them), or retry the release of one"
-
-[[loop]]
 function = "kernel::syscall::messages::reply_receive"
 at = "*"
 bound = 4
 why = "the reply half of the call is the reply's: a message carries up to four handles, and the loops go over them (and over the slots that hold them)"
-
-[[loop]]
-function = "kernel::syscall::messages::receive_second"
-at = "*"
-bound = 4
-why = "the receive half of the call is the receive's: a message carries up to four handles"
 
 [[loop]]
 function = "kernel::channel::message::deliver"
@@ -446,12 +404,6 @@ bound = 1
 why = "a wait for another CPU's copy of a message to end (numbers.copying), outside OBJ: the other CPU's time"
 
 [[loop]]
-function = "kernel::channel::message::requeue"
-at = "*"
-bound = 8
-why = "moves a slot behind at most LIFT_DEPTH = 8 servers (spec 6.6)"
-
-[[loop]]
 function = "kernel::channel::message::lift_servers"
 at = "*"
 bound = 8
@@ -476,12 +428,6 @@ bound = 64
 why = "walks the levels 0-63 of the timers"
 
 [[loop]]
-function = "kernel::syscall::devices::device_window_create"
-at = "*"
-bound = 16
-why = "checks the window against the regions the kernel keeps for itself: RAM regions and the GIC, at most 16"
-
-[[loop]]
 function = "karch::gic::mask"
 at = "*"
 bound = 1
@@ -489,19 +435,19 @@ why = "polls the register that says the write is done: the write is done at the 
 
 [[loop]]
 function = "kernel::console::write_bytes"
-at = "0x88"
+at = "0x200"
 bound = 64
 why = "debug_write takes at most 64 bytes (eight words of x2-x9); a longer text of the kernel's own goes through this loop in pieces of a line"
 
 [[loop]]
 function = "kernel::console::write_bytes"
-at = "0xa4"
+at = "0x21c"
 bound = 1
 why = "waits for room in the transmit FIFO of the UART, a device's time (QEMU's never fills)"
 
 [[loop]]
 function = "kernel::console::write_bytes"
-at = "0xd0"
+at = "0x248"
 bound = 1
 why = "waits for room in the transmit FIFO of the UART, a device's time (QEMU's never fills)"
 
@@ -683,90 +629,6 @@ at = "0xb0"
 bound = 63
 why = "one item of the cleanup queue for each level that expired: at most 63 (spec 10)"
 
-[[loop]]
-function = "kernel::smp::handle"
-at = "0xac"
-bound = 1
-why = "a wait for another CPU (a command or an acknowledgement it owes), which its own hold bounds: not work of this CPU"
-
-[[loop]]
-function = "kernel::smp::handle"
-at = "0x3a0"
-bound = 1
-why = "a wait for another CPU (a command or an acknowledgement it owes), which its own hold bounds: not work of this CPU"
-
-[[loop]]
-function = "kernel::smp::handle"
-at = "0x9c4"
-bound = 1
-why = "a wait for another CPU (a command or an acknowledgement it owes), which its own hold bounds: not work of this CPU"
-
-[[loop]]
-function = "kernel::smp::handle"
-at = "0xaa8"
-bound = 1
-why = "a wait for another CPU (a command or an acknowledgement it owes), which its own hold bounds: not work of this CPU"
-
-[[loop]]
-function = "kernel::smp::handle"
-at = "0xc04"
-bound = 1
-why = "a wait for another CPU (a command or an acknowledgement it owes), which its own hold bounds: not work of this CPU"
-
-[[loop]]
-function = "kernel::smp::handle"
-at = "0xaa0"
-bound = 8
-why = "one ring (idle::ring: a bell, and an SGI when the CPU does not poll) for each CPU with a command: at most MAX_CPUS = 8"
-
-[[loop]]
-function = "kernel::syscall::mem::portions"
-at = "0x48"
-bound = 1
-why = "the portion loop of a long call: it polls for a pending interrupt between two portions (run_portions, spec 7.7), so the longest path without a poll is one portion, which is what B bounds"
-
-[[loop]]
-function = "kernel::cleanup::lift"
-at = "0x3c"
-bound = 8
-why = "looks again at the queue of the CPU that owns the item, which another CPU may have changed meanwhile: at most one change for each of the 8 CPUs"
-
-[[loop]]
-function = "kernel::process::control::control"
-at = "0x94"
-bound = 8
-why = "looks again at the queue of the CPU that owns the item, which another CPU may have changed meanwhile: at most one change for each of the 8 CPUs"
-
-[[loop]]
-function = "kernel::process::teardown::begin"
-at = "0xac"
-bound = 8
-why = "looks again at the queue of the CPU that owns the item, which another CPU may have changed meanwhile: at most one change for each of the 8 CPUs"
-
-[[loop]]
-function = "kernel::smp::handle"
-at = "0xa4"
-bound = 8
-why = "the other CPUs, whose queues of commands this CPU takes: at most MAX_CPUS = 8"
-
-[[loop]]
-function = "kernel::smp::handle"
-at = "0x110"
-bound = 1024
-why = "the commands in one queue: at most RING = 1024 entries (kernel::cmd), and a thread stands in the queues once at most"
-
-[[loop]]
-function = "kernel::smp::handle"
-at = "0x9bc"
-bound = 8
-why = "the CPUs: at most MAX_CPUS = 8"
-
-[[loop]]
-function = "kernel::smp::handle"
-at = "0xbfc"
-bound = 8
-why = "one ring (idle::ring: a bell, and an SGI when the CPU does not poll) for each CPU with a command: at most MAX_CPUS = 8"
-
 [[free]]
 prefix = "kernel::smp::lock_rounds"
 why = "the rounds of the lock probe, which the probe builds (smp-probe) run on request; the kernel that ships does not call them"
@@ -833,19 +695,19 @@ why = "the pages and nodes one portion adds to a list: CREATE_PORTION = 6 pages 
 
 [[loop]]
 function = "kernel::mm::phys::alloc_zeroed"
-at = "0xe4"
+at = "0xf4"
 bound = 256
 why = "zeroes a 4096-byte frame 16 bytes at a time (stp of two zero registers)"
 
 [[loop]]
 function = "kernel::mm::phys::alloc_zeroed"
-at = "0x114"
+at = "0x148"
 bound = 8
 why = "zeroes a frame by blocks of `dc zva`, eight a pass: 4096 bytes in blocks of at least 64 bytes make at most 8 passes"
 
 [[loop]]
 function = "kernel::mm::phys::alloc_zeroed"
-at = "0x160"
+at = "0x194"
 bound = 64
 why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 bytes"
 
@@ -892,22 +754,10 @@ bound = 64
 why = "the 64 cache lines of one page"
 
 [[loop]]
-function = "kernel::syscall::mem::portions"
-at = "0x330"
-bound = 1
-why = "the halt after a call that never returns (wfe, b): a stop of the kernel, no path of the analysis"
-
-[[loop]]
 function = "kernel::timer::post_fired"
 at = "0x48"
 bound = 8
-why = "the timers of one portion of a level's firing: kcore::timer::FIRE_PORTION = 8; this offset (0x48) is the loop of the production kernel"
-
-[[loop]]
-function = "kernel::timer::post_fired"
-at = "0x50"
-bound = 8
-why = "the same loop in the build of the kernel tests (feature ktest), where the firing of a budget counts itself: eight bytes further, so this offset (0x50) belongs to that build and 0x48 to the production kernel"
+why = "the timers of one portion of a level's firing: kcore::timer::FIRE_PORTION = 8"
 
 [[loop]]
 function = "kernel::timer::fire_at"
@@ -920,12 +770,6 @@ function = "kernel::timer::fire_at"
 at = "0x118"
 bound = 63
 why = "the walk over the levels that renews the nearest deadline once a level settles: at most 63 (spec 10), as in `Levels::left`"
-
-[[loop]]
-function = "kernel::timer::fire_at"
-at = "0x284"
-bound = 63
-why = "the levels 1-63 of the timers: at most 63 (spec 10)"
 
 [[loop]]
 function = "<kernel::mm::aspace::SpaceRelease>::collect"
@@ -1025,7 +869,7 @@ why = "the places of DEVICES, the table of MSI devices by DeviceID: msi::MAX_DEV
 
 [[loop]]
 function = "kernel::arch::its::wait_once"
-at = "0x48"
+at = "0x54"
 bound = 33
 why = "one segment of a wait for the ITS: POLLS = 32 reads of GITS_CREADR and the look that ends the loop; the loop also ends at a pending interrupt (decision K3, section 5; irq_bind waits one segment and no more, a portion of cleanup looks once)"
 
@@ -1331,3 +1175,44 @@ at = "0x688"
 bound = 4
 why = "`process::map_placed` (inlined, maps.rs): the search of the array of found mappings, at most PLACED_MAPPINGS = 4"
 
+[[loop]]
+function = "kernel::cleanup::lift"
+at = "0x38"
+bound = 8
+why = "cleanup.rs:260 checks the queue owner again after locking it; at most one change per CPU (MAX_CPUS = 8)"
+
+[[loop]]
+function = "kernel::smp::handle"
+at = "0xc8"
+bound = 8
+why = "ping_all visits the other CPUs: the range has at most MAX_CPUS = 8 entries"
+
+[[loop]]
+function = "kernel::smp::handle"
+at = "0xd0"
+bound = 8
+why = "ping_all filters out the current CPU from the range: the range has at most MAX_CPUS = 8 entries"
+
+[[loop]]
+function = "kernel::smp::handle"
+at = "0x240"
+bound = 8
+why = "SGI_PING visits the other CPUs: the range has at most MAX_CPUS = 8 entries"
+
+[[loop]]
+function = "kernel::smp::handle"
+at = "0x248"
+bound = 8
+why = "SGI_PING filters out the current CPU from the range: the range has at most MAX_CPUS = 8 entries"
+
+[[loop]]
+function = "kernel::smp::handle"
+at = "0x388"
+bound = 8
+why = "SGI_PONG visits the other CPUs: the range has at most MAX_CPUS = 8 entries"
+
+[[loop]]
+function = "kernel::smp::handle"
+at = "0x390"
+bound = 8
+why = "SGI_PONG filters out the current CPU from the range: the range has at most MAX_CPUS = 8 entries"
