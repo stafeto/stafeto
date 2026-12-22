@@ -1812,6 +1812,15 @@ fn all_steps(njobs: usize) -> Vec<Step> {
     steps.push(step("host", "licences", &[RELIBC], || {
         super::run_cmd(Command::new("python3").arg(super::root().join("tools/check-licenses.py")))
     }));
+    // The copies of relibc source in fuzz/relibc-dns are the source of the pin (the nightly fuzz
+    // run checks them as well); the source is the checkout the build step left.
+    steps.push(step("host", "relibc pin copies", &[RELIBC], || {
+        super::run_cmd(
+            Command::new("python3")
+                .arg(super::root().join("fuzz/relibc-dns/check-pin.py"))
+                .arg(super::root().join("target/relibc/source")),
+        )
+    }));
     // The tree of third-party/littlefs is the release plus the change its STAFETO-CHANGES.md states.
     steps.push(step("host", "littlefs sources", &[], || {
         super::run_cmd(Command::new("python3").arg(super::root().join("tools/check-littlefs.py")))
