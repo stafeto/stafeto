@@ -947,67 +947,67 @@ why = "the loops of a turn of the way out that frees retired objects: the epochs
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1b34"
+at = "0x1b48"
 bound = 8
 why = "the epochs of the CPUs a retired object waits for: at most MAX_CPUS = 8 (qsbr::GRACE)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1b5c"
+at = "0x1b70"
 bound = 8
 why = "one ring (idle::ring: a bell, and an SGI when the CPU does not poll) for each CPU that has something to take: at most MAX_CPUS = 8"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x2170"
+at = "0x21e8"
 bound = 8
 why = "one ring (idle::ring: a bell, and an SGI when the CPU does not poll) for each CPU that has something to take: at most MAX_CPUS = 8"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1c08"
+at = "0x1c28"
 bound = 7
 why = "the frames of one portion that go back to the allocator: FRAMES_PER_SECTION = 6 (memory::clean, the stage Shell)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1c6c"
+at = "0x1c8c"
 bound = 8
 why = "the units of one portion of the stage Buffers: BUFFERS_PORTION = 8 (a thread is two units at least)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1d08"
+at = "0x1d2c"
 bound = 8
 why = "looks again at the queue of the CPU that owns the item, which another CPU may have changed meanwhile: at most one change for each of the 8 CPUs (cleanup::lift, process::begin)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1d74"
+at = "0x1d98"
 bound = 128
 why = "the entries of the table of mappings that the stage Mappings looks at in a portion: abi::MAX_MAPPINGS = 128"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1de8"
+at = "0x1e08"
 bound = 33
 why = "the clients of one portion of the stage Replies: REPLIES_PORTION = 32 and the look that ends the loop"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x221c"
+at = "0x229c"
 bound = 13
 why = "the units of one portion of the stage Threads: THREADS_PORTION = 12 and the look that ends the loop"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x22e4"
+at = "0x2370"
 bound = 33
 why = "the threads of one portion of the continuation of a suspended process: UNPARK_PORTION = 32 and the look that ends the loop"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1fc4"
+at = "0x2020"
 bound = 128
 why = "the slots of one page of a pool that the stage Shell looks at before the page goes back: a page of 4096 bytes holds at most 128 slots of 32 bytes (kcore::slab)"
 
@@ -1061,13 +1061,13 @@ why = "looks for a free place of DEVICES (msi::create): msi::MAX_DEVICES = 64 an
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1b7c"
+at = "0x1b90"
 bound = 8
 why = "the second header of the loop over the CPUs that has something to take (the one at 0x1980): the same counter below MAX_CPUS = 8, entered a second way after a CPU that holds nothing"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x2190"
+at = "0x2208"
 bound = 8
 why = "the second header of the loop over the CPUs that has something to take (the one at 0x1f94): the same counter below MAX_CPUS = 8, entered a second way after a CPU that holds nothing"
 
@@ -1129,49 +1129,49 @@ why = "the frames of one run of a lazy object, one look each: PORTION = 16 and t
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x4a8"
+at = "0x4b0"
 bound = 9
 why = "the passes of `LazyList::release_collect` in the portion of a lazy object (kcore/src/lazylist.rs, the loop over the words of the list), outer part: with the loop at 0x4d0 (at most SCAN_STEP = 64 words) 9 x 64 covers its 66 passes"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x4d0"
+at = "0x4d8"
 bound = 64
 why = "the words one pass of `LazyList::release_collect` reads (kcore/src/lazylist.rs): SCAN_STEP = 64"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x774"
+at = "0x77c"
 bound = 9
 why = "the units of one portion of the stage Close of a channel (cleanup.rs): CLOSE_PORTION = 8 units and the look that ends the loop"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x96c"
+at = "0x974"
 bound = 4
 why = "the handles a message carries: abi::MESSAGE_HANDLES = 4 (the release of a message, cleanup.rs)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x97c"
+at = "0x984"
 bound = 4
 why = "the handles a message carries: abi::MESSAGE_HANDLES = 4 (the walk over the empty places of the array)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0xbe4"
+at = "0xbec"
 bound = 64
 why = "a loop of the release of a list of pages or of a page log in the stage Shell (FRAMES_PER_SECTION = 6 and the look that ends the loop, kcore::pagelist): the largest bound of the loops that may be here, 64, bounds it"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0xefc"
+at = "0xf04"
 bound = 64
 why = "a loop over the entries of one chunk of the handle table that a step of the stage Handles looks at: CHUNK = 64"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0xf70"
+at = "0xf78"
 bound = 64
 why = "a loop of the release of a list of pages (PageList or LazyList::release_collect, 6 frames and the look that ends the loop, or 64 words of a lazy list): the largest, 64, bounds it"
 
