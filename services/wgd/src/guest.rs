@@ -17,6 +17,10 @@ mod session_probe;
 
 rt::entry!(main);
 
+#[cfg(feature = "flood-probe")]
+#[path = "flood.rs"]
+mod flood;
+
 const RING: usize = 0x10_0000_0000;
 const CONFIG: usize = proto_init::VPN_ADDRESS;
 const L: sw::Layout = sw::Layout {
@@ -152,6 +156,8 @@ fn run() -> Result<()> {
     let mut announce = 0;
     #[cfg(feature = "restart-probe")]
     let mut kill_at = u64::MAX;
+    #[cfg(feature = "flood-probe")]
+    let mut probe = flood::Probe::new(cfg.address, cfg.mac, [2, 0, 0, 0, 0, 2]);
     let mut input = [0; 1514];
     let mut output = [0; 1514];
     let mut arp_at = 0;
@@ -171,6 +177,14 @@ fn run() -> Result<()> {
             rt::println!("wgd: probe kill generation 1");
             sys::process_kill(&start.process).map_err(|_| "probe kill")?;
             return Err("probe survived kill");
+        }
+        #[cfg(feature = "flood-probe")]
+        {
+            let mut marker = [0; 50];
+            if probe.due(now, &mut marker) {
+                ring.transmit(&marker)?;
+            }
+            probe.report(now);
         }
         if now >= arp_at {
             let mut arp = [0u8; 42];
@@ -195,6 +209,8 @@ fn run() -> Result<()> {
             }
             tick_at = now + 100_000_000;
         }
+        #[cfg(feature = "flood-probe")]
+        probe.backlog(load(sw::DONE_HEAD).wrapping_sub(ring.tail));
         let Some(n) = ring.receive(&mut input)? else {
             store(sw::CONSUMER_IDLE, 1);
             core::sync::atomic::fence(Ordering::SeqCst);
@@ -213,9 +229,17 @@ fn run() -> Result<()> {
             store(sw::CONSUMER_IDLE, 0);
             continue;
         };
+        #[cfg(feature = "flood-probe")]
+        let began = rt::time::now();
         let frame = &mut input[..n];
         tunnel.learn_gateway(frame, gateway);
         let handshake = Tunnel::is_handshake(frame);
+        #[cfg(feature = "flood-probe")]
+        let class = if handshake {
+            flood::Probe::class(frame)
+        } else {
+            0
+        };
         // A single ring owner switches accounting before doing any handshake work.
         if handshake {
             sys::thread_set_priority(thread, levels::WGD_SHAKE.level, Policy::Fifo)
@@ -233,7 +257,16 @@ fn run() -> Result<()> {
             if handshake && generation == 1 && kill_at == u64::MAX {
                 kill_at = now + 5_000_000_000;
             }
+            #[cfg(feature = "flood-probe")]
+            if !handshake {
+                probe.data(now, &output[14..n]);
+            }
             ring.transmit(&output[..n])?;
+        }
+        #[cfg(feature = "flood-probe")]
+        if handshake {
+            let spent = rt::time::ticks_to_ns(rt::time::now().saturating_sub(began));
+            probe.handshake(class, spent, send.map(|_| output[42]));
         }
     }
 }

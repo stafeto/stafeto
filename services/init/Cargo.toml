@@ -246,6 +246,8 @@ net-rc = []
 table-net-probe = []
 table-vpn = []
 vpn-public = ["table-vpn"]
+# The tunnel service on CPU 0 with its budgets there, for a machine of one CPU (xtask wgd-flood).
+vpn-one-cpu = ["table-vpn"]
 # `break-vpn-snapshot-writable`: the retained public snapshot is handed to `wgd` with a handle that
 # may be written, and init skips its own check. The refusal of `wgd` must stop the tunnel (xtask
 # net-wgd break).
