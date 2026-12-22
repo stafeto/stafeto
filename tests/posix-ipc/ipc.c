@@ -57,6 +57,22 @@ static struct timespec after_ms(long ms) {
     return t;
 }
 
+/* Where a refused fork stopped (step, clone step, status of the service, the
+ * errno before the mapping to EAGAIN) and the process service's counts of
+ * refused starts by reason. */
+extern unsigned long long stafeto_probe_fork_refusal(void);
+extern unsigned long stafeto_probe_start_refusals(unsigned long long *out, unsigned long n);
+static void report_fork_refusal(const char *row, int index) {
+    int err = errno;
+    unsigned long long where = stafeto_probe_fork_refusal();
+    unsigned long long refused[7] = {0};
+    unsigned long counted = stafeto_probe_start_refusals(refused, 7);
+    printf("posix-ipc: %s: fork %d gave errno %d; step %llu, clone step %llu, status %llu, raw errno %llu; refused starts (children, loaders, label, generations, pool, create, piece) of %lu:",
+           row, index, err, where & 0xff, (where >> 8) & 0xff, (where >> 16) & 0xffff, where >> 32, counted);
+    for (unsigned long k = 0; k < counted; k++) printf(" %llu", refused[k]);
+    printf("\n");
+}
+
 static int wait_ok(pid_t pid) {
     int status = 0;
     return waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0;
@@ -1177,6 +1193,7 @@ static int many_waits(void) {
     pid_t pids[CHILDREN];
     for (int c = 0; c < CHILDREN; c++) {
         pids[c] = fork();
+        if (pids[c] < 0) report_fork_refusal("many_waits", c);
         CHECK(pids[c] >= 0);
         if (pids[c] == 0) {
             pthread_t threads[EACH];
@@ -1948,6 +1965,7 @@ static int shared_many(void) {
     pid_t pids[CHILDREN];
     for (int c = 0; c < CHILDREN; c++) {
         pids[c] = fork();
+        if (pids[c] < 0) report_fork_refusal("shared_many", c);
         CHECK(pids[c] >= 0);
         if (pids[c] == 0) {
             pthread_t threads[EACH];
