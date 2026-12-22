@@ -300,6 +300,34 @@ The longest guest group falls from 2250 s to 1647 s of probes (the job took 2428
 
 The names of the checks that GitHub shows for a request are the names of the jobs: `build`, `host`, `kernel`, `os-test`, `open-posix-1`, `open-posix-2`, `open-posix-3`, `guests-1` to `guests-6`, `net`, `budgets`, `smoke`, `doom-probe`, `nginx-probe`, `pkg` and `ci`. `guests-4` is new and no name changed. `ci` is the job that is green when all the others are, and the only check a branch rule or the merge queue needs to require; a rule that lists the groups one by one must add `guests-4`. The nightly jobs (`nightly-boots`, `nightly-breaks`, `nightly-datafs-1`, `nightly-datafs-2`, `nightly-stress`, `report`) belong to the workflow `nightly` and no rule requires them.
 
+### Weekly file checks
+
+`python3 tools/root-matrix.py` runs `open-posix --files`, `os-test`,
+`busybox-tests new`, `libc-test` and `posix-files` on RAM, the layered root and the data volume, in
+sequence. The Sunday workflow saves the logs and sorted pass lists in
+`target/measure/roots`. A repeated BusyBox name counts each time it runs.
+The comparison prints both gains and losses against RAM.
+
+The Open POSIX selection covers the pinned file sections, including
+`mmap/1-2`. Its volume tests use `TMPDIR=/data/tmp`. On the data volume
+os-test also changes directory there except for spawn and unistd tests
+that run their own relative executable paths. BusyBox creates its case
+directory under `/data/bb`. Absolute paths in upstream tests stay intact.
+
+Each os-test and BusyBox variant uses the RAM list less its named
+`*-differences.txt` entries. Each listed difference must still run and
+fail with the recorded outcome. A missing case fails the check.
+Open POSIX uses its existing lists for each root.
+
+For `libc-test` and `posix-files`, select `--ramfs`, `--layered` or
+`--data`. The data runs use `/data/lc` for the working directory and
+`TMPDIR`. The two `*root-differences.txt` lists require exit 1 and
+the recorded diagnostic. The portable file checks run one group per
+process with terminal output for the descriptor checks. The build
+compares the groups in `files.c` and `names.c` against `portable.txt`
+and `ram-only.txt` in `tests/posix-procs`. The native `posix-files`
+probe still runs separately with its RAM service sessions.
+
 ### The nightly run
 
 `nightly-boots` also runs `cargo xtask event-suites` as a separate step.
@@ -550,6 +578,8 @@ sample 100
 
 `collector` takes an IPv4 address and a port, with no name lookup. `service` is the `service.name` of the resource (default `stafeto`; letters, digits, `.`, `_`, `-`, at most 64). `sample N` keeps one call in N (default 100, 1 keeps all); the choice depends on the number of the request and a seed of the boot, so the same load gives the same selection from a given seed. A line the parser does not know rejects the whole file, so a mistyped directive gives no export. Each state is told once on the console: `traced: no /etc/otel.conf, nothing is sent`, `traced: no collector in /etc/otel.conf, nothing is sent`, `traced: /etc/otel.conf line N is wrong, nothing is sent`, and, when it starts, `traced: sending to HOST:PORT as NAME, one call in N`. The file is read once when the program starts sending; to change it, restart the image.
 
+`relay on` takes the place of `collector` in an image that also has the CloudWatch reporter `cwrelay` (services/cwrelay, #1012): `traced` then hands each batch of spans to the reporter over the channel and the 64 KiB buffer that init gives both programs, and the reporter sends it to the X-Ray endpoint with TLS and the credentials of the instance role, when the user data of the instance opts in (`spans GROUP` in the block `#stafeto-cloudwatch`). TLS and the credentials stay in the reporter. `traced` puts one batch in the buffer and calls the channel; the call returns when the reporter has sent the batch (200) or not (a refusal for good is a 400, a try that may be repeated a 503, both as the exporter reads an HTTP answer), and the exporter keeps its retries, the lifetime of a batch and its circuit. The deadline of the answer is 12 s. A reporter that ended closes the channel and `traced` says so once: `traced: the channel to cwrelay is closed, nothing more goes up`. `collector` and `relay` exclude each other in one file.
+
 On QEMU's user network the host is 10.0.2.2. Any OTLP/HTTP receiver on port 4318 takes the posts. With the OpenTelemetry Collector (`otelcol-contrib`):
 
 ```yaml
@@ -620,6 +650,11 @@ percent and function, with the unresolved samples in the denominator.
 `cargo xtask pc-profile` runs the probe on QEMU and requires the busy function on
 top; `cargo xtask pc-breaks` shows that a wrong address, a fixed period and a
 catch-up burst each fail. Profiled runs stay out of throughput medians.
+The probe uses QEMU's instruction clock for the spin loop and timer.
+It checks both the p10-p90 spread and a p10 below one period
+for gaps between samples on the same CPU. A fixed draw schedules the
+next sample at least one period from the recorded tick. Host delays
+can widen the spread while preserving that lower bound.
 
 On AWS the machine has no way out but its console, so the program `tests/pc-capture`
 (library `lib/pcfold`) folds the samples in the guest by CPU, process, thread and

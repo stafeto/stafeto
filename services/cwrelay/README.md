@@ -1,0 +1,66 @@
+# CloudWatch reporter (#1012)
+
+`cwrelay` is a program of the images for EC2 that reports to CloudWatch. It is off unless the
+instance opts in. This directory holds the C core (libcurl with SigV4 over verified TLS), the
+main loop of the program (`main.c`), and the Rust part that runs it on stafeto (`src/main.rs`,
+`build.rs`).
+
+## Start
+
+Init has a record `cwrelay` in the tables of the images for EC2 and starts the program at each
+boot. The program fetches the user data of the instance through IMDSv2 (or reads
+`/etc/cwrelay.conf` when that file exists) and ends at once, with one console line, unless it
+finds the block `#stafeto-cloudwatch` with at least one of `logs GROUP`, `metrics SECONDS` and
+`spans GROUP` and the instance has a role:
+
+```text
+cwrelay: no opt-in block, off            the user data has no block (or none at all)
+cwrelay: the opt-in block has a line it does not know, off
+cwrelay: no metadata service, off        no answer in 120 s (not an EC2 instance)
+cwrelay: the instance has no role, off
+cwrelay: on, logs yes, metrics every 10 s, spans yes
+```
+
+An unknown line rejects the whole block. The record is `Restart::Never`: an ended program
+stays ended until the next boot. Its level is 1 (the lowest) under a budget of 20 ms of each
+second whose `low` is 1 as well: the budget only accounts, and the program can delay no thread
+above it. The memory quota is 8 MiB. Budget and quota are provisional (decision 0091) until the
+handshake CPU, full and resumed, and the peak memory are measured on AWS.
+
+## What it sends
+
+- Logs: the console, read from the mirror that init maps read-only (feature `console-mirror`, with
+  init's `uart-mirror` and the driver's `mirror`): the kernel's log and the output of services in
+  order, every 200 ms. The output of the terminal session is not in the mirror; its bytes are
+  counted and the count goes up as a metric. A burst that wraps the 64 records loses the oldest;
+  the reader counts them (`cwrelay.console_lost`). Without the feature the logs hold the
+  program's own lines. Stream named by the instance id, `CreateLogStream` and `PutLogEvents` in
+  batches under the 1 MiB rule.
+- Metrics: its own counters as OTLP gauges (`cwrelay.sent`, `.refused`, `.retries`, `.dropped`,
+  `.partial`, `.refreshes`, `.circuits`, `.log_lines_queued`, `.rss_kb`) every `metrics` seconds,
+  and one console line `cwrelay: stat ...` with the same numbers.
+- Spans: the batches `traced` hands it (`proto_init::relay`): init gives both programs one
+  channel and one 64 KiB buffer, mapped for writing in `traced` and read-only here. `traced`
+  puts a batch in the buffer and calls the channel with the batch number and its length; the
+  relay sends the batch to the X-Ray endpoint with the headers `x-aws-log-group` and
+  `x-aws-log-stream` and answers with the number and the outcome (sent, refused for good, may be
+  repeated). A request of another size, a batch past the buffer or an empty one is refused. The
+  relay keeps no queue of spans: the retries belong to `traced`. When the relay ends, the channel
+  closes and `traced` sees it.
+
+The credentials of the role live in the memory of the program: never in an argument, a file or a
+log line. A dead endpoint (three failures to talk to it in a row) opens a circuit for 30 s; a 403
+drops the credentials and opens the circuit for 5 minutes after the second one.
+
+## Tests
+
+- `python3 services/cwrelay/test.py`: the core against local servers (host, needs libcurl with
+  SigV4 and OpenSSL).
+- `cargo test -p traced`, `cargo test -p init`: the wire of `traced` to the relay, the table.
+- `cargo xtask net-cwrelay`: two boots on QEMU with a fake metadata service and fake
+  endpoints on the host (`tools/cwrelay_fake.py`): off by default; on with the block, the three
+  kinds arrive signed, no secret leaves the process, a dead endpoint opens the circuit without
+  growth of memory. The program of that image is built with the feature `test-routes`, which
+  sends the HTTPS requests to the fake's address; no other image has the feature.
+
+Pending: measured CPU and memory on AWS.

@@ -308,6 +308,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "cwrelay"
+version = "0.1.0"
+dependencies = [
+ "posix-abi",
+ "posix-crt",
+ "proto-init",
+ "rt",
+ "trace",
+]
+
+[[package]]
 name = "cxx-probe"
 version = "0.1.0"
 dependencies = [
@@ -2030,6 +2041,16 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "relay-probe"
+version = "0.1.0"
+dependencies = [
+ "posix-abi",
+ "posix-crt",
+ "proto-init",
+ "rt",
+]
 
 [[package]]
 name = "relibc-hello"

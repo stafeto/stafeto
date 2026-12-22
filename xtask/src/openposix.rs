@@ -576,6 +576,8 @@ pub enum Select {
     Pinned,
     /// Every test.
     Full,
+    /// The pinned RAM passes from the six file sections on each root.
+    Files,
     /// The tests whose name starts with this text (to look at a failure;
     /// PASSING is not enforced).
     Prefix(String),
@@ -636,6 +638,11 @@ fn run_inner(
     let wanted_name = |name: &str, listed: &BTreeSet<&str>| match &select {
         Select::Pinned => {
             listed.contains(name) || expected_names.iter().any(|(listed, _)| listed == name)
+        }
+        Select::Files => {
+            DATA_SECTIONS.iter().any(|s| name.starts_with(s))
+                && (listed.contains(name)
+                    || expected_names.iter().any(|(listed, _)| listed == name))
         }
         Select::Full if data => DATA_SECTIONS.iter().any(|s| name.starts_with(s)),
         Select::Full => true,
@@ -786,6 +793,14 @@ fn run_inner(
         ));
     }
     write_rows(&rows)?;
+    let list = if matches!(select, Select::Files) {
+        list.lines()
+            .filter(|line| wanted_name(line.trim(), &listed))
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        list
+    };
     let (lost, new) = compare(&list, &rows);
     let partial = matches!(select, Select::Prefix(_));
     if !pinned && !partial {

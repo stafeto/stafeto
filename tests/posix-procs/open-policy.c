@@ -3,6 +3,10 @@
 #include <pthread.h>
 #include <sys/stat.h>
 
+#ifndef FILES_TMP
+#define FILES_TMP "/tmp"
+#endif
+
 static void *policy_mask_worker(void *argument) {
     mode_t *previous = argument;
     *previous = umask(0137);
@@ -22,24 +26,24 @@ static int check_open_policy(void) {
     pthread_t setter;
     if (pthread_create(&setter, NULL, policy_mask_worker, &previous) || pthread_join(setter, NULL)) return 1;
     if (previous != 0022) return 2;
-    int fd = open("/tmp/public-policy-mode", O_RDWR | O_CREAT | O_EXCL, 0777);
+    int fd = open(FILES_TMP "/public-policy-mode", O_RDWR | O_CREAT | O_EXCL, 0777);
     if (fd < 0 || fstat(fd, &info) || (info.st_mode & 07777) != 0640 || info.st_uid != geteuid() || info.st_gid != getegid()) return 3;
     if (write(fd, "mode", 4) != 4 || close(fd)) return 4;
     errno = 0;
-    if (open("/tmp/public-policy-mode", O_RDONLY | O_CREAT | O_EXCL, 0) != -1 || errno != EEXIST) return 5;
-    fd = open("/tmp/public-policy-mode", O_RDONLY | O_CREAT, 0);
+    if (open(FILES_TMP "/public-policy-mode", O_RDONLY | O_CREAT | O_EXCL, 0) != -1 || errno != EEXIST) return 5;
+    fd = open(FILES_TMP "/public-policy-mode", O_RDONLY | O_CREAT, 0);
     if (fd < 0 || fstat(fd, &info) || info.st_size != 4 || (info.st_mode & 07777) != 0640 || close(fd)) return 6;
     umask(0);
-    fd = open("/tmp/public-policy-zero", O_RDWR | O_CREAT | O_EXCL, 0);
+    fd = open(FILES_TMP "/public-policy-zero", O_RDWR | O_CREAT | O_EXCL, 0);
     if (fd < 0 || fstat(fd, &info) || (info.st_mode & 07777) != 0 || write(fd, "zero", 4) != 4) return 7;
     if (seteuid(65533)) return 8;
     errno = 0;
-    int other = open("/tmp/public-policy-zero", O_RDONLY);
+    int other = open(FILES_TMP "/public-policy-zero", O_RDONLY);
     if (other != -1 || errno != EACCES || write(fd, "held", 4) != 4) return 9;
     if (seteuid(0) || close(fd)) return 10;
     umask(0);
-    fd = open("/tmp/public-policy-append", O_RDWR | O_CREAT | O_EXCL | O_APPEND, 0600);
-    other = open("/tmp/public-policy-append", O_WRONLY | O_APPEND);
+    fd = open(FILES_TMP "/public-policy-append", O_RDWR | O_CREAT | O_EXCL | O_APPEND, 0600);
+    other = open(FILES_TMP "/public-policy-append", O_WRONLY | O_APPEND);
     if (fd < 0 || other < 0) return 11;
     struct policy_writer writers[2] = {{fd, 10, 0, 'A'}, {other, 10, 0, 'B'}};
     pthread_t threads[2];
@@ -54,12 +58,12 @@ static int check_open_policy(void) {
     int a = 0, b = 0;
     for (unsigned i = 1; i < sizeof bytes; ++i) { if (bytes[i] == 'A') ++a; else if (bytes[i] == 'B') ++b; else return 17; }
     if (a + b != 19 || a < 9 || b < 9 || close(alias) || close(other) || close(fd)) return 18;
-    fd = open("/tmp/public-policy-append", O_RDWR | O_TRUNC);
+    fd = open(FILES_TMP "/public-policy-append", O_RDWR | O_TRUNC);
     if (fd < 0 || fstat(fd, &info) || info.st_size != 0 || write(fd, "new", 3) != 3 || close(fd)) return 19;
     errno = 0;
-    if (open("/tmp", O_RDONLY | O_CREAT, 0600) != -1 || errno != EISDIR) return 20;
+    if (open(FILES_TMP, O_RDONLY | O_CREAT, 0600) != -1 || errno != EISDIR) return 20;
     errno = 0;
-    if (open("/tmp", O_RDONLY | O_CREAT | O_EXCL, 0600) != -1 || errno != EEXIST) return 21;
+    if (open(FILES_TMP, O_RDONLY | O_CREAT | O_EXCL, 0600) != -1 || errno != EEXIST) return 21;
     fd = open("/etc/motd", O_RDONLY | O_CREAT, 0);
     if (fd < 0 || close(fd)) return 22;
     errno = 0;
