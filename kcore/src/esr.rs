@@ -79,6 +79,12 @@ pub fn fault_status_name(esr: u64) -> &'static str {
     }
 }
 
+/// Whether the abort is a translation fault, at any level: the page has no
+/// valid descriptor (DFSC/IFSC 0x04..=0x07).
+pub fn is_translation_fault(esr: u64) -> bool {
+    matches!(esr & 0x3F, 0x04..=0x07)
+}
+
 /// Translation table level of an address size, translation, access flag or
 /// permission fault (ISS[1:0], DFSC/IFSC 0x00..=0x0F); other fault statuses
 /// carry no level.
@@ -119,6 +125,16 @@ mod tests {
         assert_eq!(fault_status_name(0x10), "synchronous external abort");
         assert_eq!(fault_status_name(0x21), "alignment fault");
         assert_eq!(fault_status_name(0x3F), "other fault");
+    }
+
+    #[test]
+    fn only_a_translation_fault_at_a_level_is_one() {
+        for status in 0x04..=0x07 {
+            assert!(is_translation_fault(status | 1 << 6 | 1 << 8));
+        }
+        for status in [0x00, 0x03, 0x08, 0x0B, 0x0C, 0x0F, 0x10, 0x21, 0x3F] {
+            assert!(!is_translation_fault(status), "{status:#x}");
+        }
     }
 
     #[test]

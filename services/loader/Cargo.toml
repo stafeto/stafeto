@@ -40,6 +40,11 @@ image-info-probe = ["image-gates"]
 # that the copy of a region past one piece, with an offset into the
 # parent's object, runs within a record's quota of 2 MiB.
 small-pieces = []
+# Test-only fault injection (posix-procs, role forkcommit): the frames of a run in a lazy region
+# of FORK_COMMIT_FAILS_PAGES pages are refused with NO_MEMORY, the answer of a child whose quota
+# fell short while the loader took the frames before its copy. A small quota cannot reach that
+# point: the child of a fork has the parent's quota less the image it shares.
+fork-commit-fails = []
 # The steps of a copy with their ticks (rt::println; xtask process-steps,
 # under -icount).
 steps = []

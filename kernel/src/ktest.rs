@@ -471,6 +471,50 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::object_pays_its_budget_back_to_the_payer,
     ),
     (
+        "a_lazy_page_takes_its_frame_and_its_charge_at_the_touch",
+        calls::a_lazy_page_takes_its_frame_and_its_charge_at_the_touch,
+    ),
+    (
+        "a_touch_with_the_quota_spent_is_left_to_the_fault",
+        calls::a_touch_with_the_quota_spent_is_left_to_the_fault,
+    ),
+    (
+        "a_lazy_object_stays_with_its_payer_and_never_runs",
+        calls::a_lazy_object_stays_with_its_payer_and_never_runs,
+    ),
+    (
+        "mem_commit_takes_the_missing_pages_and_charges_them_whole",
+        calls::mem_commit_takes_the_missing_pages_and_charges_them_whole,
+    ),
+    (
+        "an_abandoned_commit_gives_back_the_pages_it_did_not_take",
+        calls::an_abandoned_commit_gives_back_the_pages_it_did_not_take,
+    ),
+    (
+        "protect_and_unmap_skip_the_lazy_pages_that_have_no_frame",
+        calls::protect_and_unmap_skip_the_lazy_pages_that_have_no_frame,
+    ),
+    (
+        "committed_pages_have_descriptors_and_no_touch_enters_the_kernel",
+        calls::committed_pages_have_descriptors_and_no_touch_enters_the_kernel,
+    ),
+    (
+        "a_touch_during_a_protect_resolves_and_present_checks_its_arguments",
+        calls::a_touch_during_a_protect_resolves_and_present_checks_its_arguments,
+    ),
+    (
+        "a_map_that_runs_out_of_quota_mid_portion_leaves_no_descriptor",
+        calls::a_map_that_runs_out_of_quota_mid_portion_leaves_no_descriptor,
+    ),
+    (
+        "a_foreign_read_of_a_lazy_page_with_no_frame_faults_and_charges_nothing",
+        calls::a_foreign_read_of_a_lazy_page_with_no_frame_faults_and_charges_nothing,
+    ),
+    (
+        "a_sparse_lazy_object_goes_in_bounded_portions",
+        calls::a_sparse_lazy_object_goes_in_bounded_portions,
+    ),
+    (
         "upcall_operations_5_to_12_are_invalid_and_change_nothing",
         calls::upcall_operations_5_to_12_are_invalid_and_change_nothing,
     ),

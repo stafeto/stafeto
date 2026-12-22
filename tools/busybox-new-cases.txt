@@ -382,6 +382,9 @@ sort sort -k2,2M
 sort sort -s -u
 tail tail: +N with N > file length
 tail tail: -c +N with largish N
+taskset taskset (get from pid 1)
+taskset taskset (invalid pid)
+taskset taskset (set_aff, needs CAP_SYS_NICE)
 test test: should be false (1)
 test test '': should be false (1)
 test test !: should be true (0)

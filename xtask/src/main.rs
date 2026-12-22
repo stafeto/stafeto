@@ -118,6 +118,7 @@ mod layer_tamper;
 mod layer_time;
 mod levels_doc;
 mod levels_dump;
+mod libc_test;
 mod limits;
 mod limits_doc;
 mod linux_guest;
@@ -840,7 +841,12 @@ const POSIX_PROCS_PROGRAMS: [ImageProgram; 10] = [
         &["pending-open", "names-probe"],
     ),
     // Pieces of 64 KiB: the probe's forks copy regions past one piece.
-    ("loader", "loader", 0, &["small-pieces"]),
+    (
+        "loader",
+        "loader",
+        0,
+        &["small-pieces", "fork-commit-fails"],
+    ),
     ("busybox-probe", "busybox-probe", 0, &["dynamic"]),
     ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
     ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
@@ -1701,7 +1707,7 @@ const ICOUNT_TESTS: [&str; 21] = [
 const ROUND_TRIP_ROWS: [&str; 6] = ["null", "switch", "fast", "slow", "buffer", "handles"];
 /// The rows of the line of `memory_portions_are_measured`, in its order
 /// (spec 15.3).
-const MEMORY_PORTION_ROWS: [&str; 11] = [
+const MEMORY_PORTION_ROWS: [&str; 15] = [
     "create",
     "create_high",
     "map",
@@ -1713,6 +1719,10 @@ const MEMORY_PORTION_ROWS: [&str; 11] = [
     "first_map",
     "dma_create",
     "dma_release",
+    "lazy_touch",
+    "lazy_commit",
+    "lazy_present",
+    "lazy_release",
 ];
 /// The rows of the line of `timer_firing_is_measured`, in its order (spec
 /// 15.3).
@@ -2116,6 +2126,15 @@ enum Variant {
     TestDmaPinNoRef,
     TestDmaPinWindow,
     TestDmaPinTwice,
+    /// The kernel tests with the breaks of the lazy memory object (kernel
+    /// decision lazy, 2026-12-21): the handle with the rights of an eager
+    /// object (`break-lazy-rights`), a mapping into another process
+    /// (`break-lazy-foreign-map`), a touch in a mapping with no access
+    /// (`break-lazy-no-access`); each fails its own test (`cargo xtask
+    /// lazy-kernel`).
+    TestLazyRights,
+    TestLazyForeignMap,
+    TestLazyNoAccess,
     /// The normal kernel with the check of the mapping that reads GITS_CREADR on every call
     /// (`break-its-mapped-reads`): the image `aws image --ack-reads` is the A side of the A/B
     /// of kernel decision irq-ack, 2026-12-18.
@@ -2254,7 +2273,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 106] = [
+    const ALL: [Variant; 109] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2316,6 +2335,9 @@ impl Variant {
         Variant::TestDmaPinNoRef,
         Variant::TestDmaPinWindow,
         Variant::TestDmaPinTwice,
+        Variant::TestLazyRights,
+        Variant::TestLazyForeignMap,
+        Variant::TestLazyNoAccess,
         Variant::AckReads,
         Variant::TestIcountItsSlowEl0,
         Variant::TestIcountItsLoopEl0,
@@ -2430,6 +2452,9 @@ impl Variant {
             Variant::TestDmaPinNoRef => Some("ktest,break-dma-pin-no-ref"),
             Variant::TestDmaPinWindow => Some("ktest,break-dma-pin-window"),
             Variant::TestDmaPinTwice => Some("ktest,break-dma-pin-twice"),
+            Variant::TestLazyRights => Some("ktest,break-lazy-rights"),
+            Variant::TestLazyForeignMap => Some("ktest,break-lazy-foreign-map"),
+            Variant::TestLazyNoAccess => Some("ktest,break-lazy-no-access"),
             Variant::AckReads => Some("break-its-mapped-reads"),
             Variant::TestIcountItsSlowEl0 => Some("icount,its-slow,el0-half"),
             Variant::TestIcountItsLoopEl0 => Some("icount,its-slow,break-its-loop,el0-half"),
@@ -2565,6 +2590,9 @@ impl Variant {
             Variant::TestDmaPinNoRef => "stafeto-ktest-dma-pin-no-ref",
             Variant::TestDmaPinWindow => "stafeto-ktest-dma-pin-window",
             Variant::TestDmaPinTwice => "stafeto-ktest-dma-pin-twice",
+            Variant::TestLazyRights => "stafeto-ktest-lazy-rights",
+            Variant::TestLazyForeignMap => "stafeto-ktest-lazy-foreign-map",
+            Variant::TestLazyNoAccess => "stafeto-ktest-lazy-no-access",
             Variant::AckReads => "stafeto-ack-reads",
             Variant::TestIcountItsSlowEl0 => "stafeto-ktest-icount-its-slow-el0",
             Variant::TestIcountItsLoopEl0 => "stafeto-ktest-icount-its-loop-el0",
@@ -2780,6 +2808,7 @@ commands:
             in target/dist from target/stafeto-release after it is signed
   ash-shell-exit  check that `exit 3` ends the machine and gives 3
   ash-dialog  check an interactive BusyBox ash dialog in QEMU
+  libc-test [audit]  run upstream libc-test executables against guest relibc
   busybox-tests [break|new|audit]  run upstream BusyBox tests under guest ash
   image base|full [run]
             build the base image (the base packages as layers) or the full
@@ -3171,6 +3200,7 @@ commands:
   its-int   boot the self-test of the ITS in QEMU on four CPUs: an event mapped to each CPU's collection, raised by INT, received there; with the break (every event on CPU 0) the run must report the failure
   its-mapped  the kernel tests with a check of the mapping that reads GITS_CREADR on every call, and with one that takes the commands sent for commands run: each fails its own test
   llq-kernel  the kernel tests with the breaks of the write-combined device window and of the pin of memory to a device: each fails its own test
+  lazy-kernel  the kernel tests with the breaks of the lazy memory object (rights, a mapping into another process, a touch with no access): each fails its own test
   its-slow  the kernel tests under -icount with an ITS that seems slow: every bound holds (B_4 under 32 000), and with the teardown that waits in one portion or a wait that ignores a pending interrupt a test fails
   budget-hog [--cpus N] the probe of the time budgets under -icount on one CPU and on four (a hog at a high
             level with a budget leaves a lower level its share; the boost of a request stays and a
@@ -3295,6 +3325,7 @@ fn main() {
         Some("its-slow") => its_slow(),
         Some("its-mapped") => its_mapped(),
         Some("llq-kernel") => llq_kernel(),
+        Some("lazy-kernel") => lazy_kernel(),
         Some("efi-time") => efi::time(),
         Some("efi-vz") => efi::vz(),
         Some("efi-fixtures") => efi::fixtures(&args[1..]),
@@ -3595,6 +3626,7 @@ fn main() {
         Some("bash-shell-exit") => bash_dialog::bash_shell_exit(),
         Some("bash-dialog") => bash_dialog::bash_dialog(),
         Some("ash-dialog") => ash_dialog(),
+        Some("libc-test") => libc_test::run(&args[1..]),
         Some("busybox-tests") => busybox_tests::run(&args[1..]),
         Some("image") => base_image::command(&args[1..]),
         Some("image-listing") => image_listing::command(&args[1..]),
@@ -4547,6 +4579,34 @@ fn llq_kernel() -> Result<(), String> {
         match kernel_tests(&qemu::VIRT_ITS, variant) {
             Err(why) if why.contains(test) => {
                 println!("llq-kernel: the break is caught by {test}");
+            }
+            Err(why) => return Err(format!("the break failed another way: {why}")),
+            Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
+        }
+    }
+    Ok(())
+}
+
+/// `cargo xtask lazy-kernel`: each break of the kernel decision lazy,
+/// 2026-12-21 fails the test that names it.
+fn lazy_kernel() -> Result<(), String> {
+    for (variant, test) in [
+        (
+            Variant::TestLazyRights,
+            "a_lazy_object_stays_with_its_payer_and_never_runs",
+        ),
+        (
+            Variant::TestLazyForeignMap,
+            "a_lazy_object_stays_with_its_payer_and_never_runs",
+        ),
+        (
+            Variant::TestLazyNoAccess,
+            "protect_and_unmap_skip_the_lazy_pages_that_have_no_frame",
+        ),
+    ] {
+        match kernel_tests(&qemu::VIRT, variant) {
+            Err(why) if why.contains(test) => {
+                println!("lazy-kernel: the break is caught by {test}");
             }
             Err(why) => return Err(format!("the break failed another way: {why}")),
             Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
@@ -10474,8 +10534,15 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 /// grown by. relibc's pin-f9e06ddd (#979) waits for the table of threads in a
 /// function of its own, which moved the parent of the names workload from 576
 /// pages, exactly the nine tenths of 640, to 577. Measured with the old pin
-/// and the same probe: 576.
-const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 1;
+/// and the same probe: 576. The libc-test fixes of relibc (pin-1bf8e5e6: the
+/// scanf engine, the strftime and strptime rewrites, the floatscan of musl in
+/// the binary of the probe) made the parent 579 pages, measured against 577
+/// with pin-10660bcf and the same probe: two more pages. On the tree that
+/// joins them with the lazy thread stacks (#1083, #1084; pin-18b265b1 and the
+/// layer's `stack_map`) the parent of the names workload is 580 pages, measured
+/// with `process-steps 4` and `process-steps 7`: four pages over the 576 of the
+/// nine tenths.
+const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 4;
 
 /// Published concurrent snapshots must preserve the part's memory reserve.
 fn check_process_memory_reserve(lines: &[String]) -> Result<(), String> {
@@ -11131,6 +11198,30 @@ fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     qemu::expect_marker(
         &output,
         "relibc-threads: a thread that lowers itself first thing runs below its creator",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: 4 stacks of 8 MiB and 16 of 2 MiB hold",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: a touch takes the frame of its page alone, and the guard below the stack faults with SIGSEGV ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: a touch the quota cannot pay for is SIGBUS with BUS_ADRERR",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: mlockall(MCL_CURRENT) gives the stacks of the threads all their frames ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: under mlockall(MCL_FUTURE) a stack has all its frames from the start ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: a stack has all its frames and no touch enters the kernel with an explicit SCHED_FIFO or SCHED_RR, once its thread goes to one, and when it inherits one ok",
     )?;
     qemu::expect_marker(
         &output,
@@ -13037,6 +13128,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("its slow", its_slow),
         job("its mapped", its_mapped),
         job("llq kernel", llq_kernel),
+        job("lazy kernel", lazy_kernel),
         job("smp 4 window", smp_window),
         job("smp 4 asid", || smp_asid(None)),
         // The tests of SMP stage 4 on four CPUs, with the whole test init
@@ -15344,7 +15436,10 @@ fn measured_tests(
         | Variant::TestWindowWcConsole
         | Variant::TestDmaPinNoRef
         | Variant::TestDmaPinWindow
-        | Variant::TestDmaPinTwice => {}
+        | Variant::TestDmaPinTwice
+        | Variant::TestLazyRights
+        | Variant::TestLazyForeignMap
+        | Variant::TestLazyNoAccess => {}
         _ => measure::record(m, &lines),
     }
     Ok(passed.len())
@@ -15367,7 +15462,7 @@ const PORTION_LINES: [&str; 7] = [
 /// (kernel/src/obj.rs): a call by its number below 40, then the entries
 /// and the cleanup of each kind of object.
 fn obj_kind_name(kind: usize) -> String {
-    const ENTRIES: [&str; 20] = [
+    const ENTRIES: [&str; 22] = [
         "interrupt",
         "cleanup",
         "fault",
@@ -15388,6 +15483,8 @@ fn obj_kind_name(kind: usize) -> String {
         "clean budget",
         "dma_pin",
         "dma_unpin",
+        "lazy fault",
+        "mem_commit",
     ];
     match kind {
         0..40 => abi::Call::from_number(kind as u16)
@@ -18684,8 +18781,9 @@ mod tests {
             format!("posix-procs: names capacity memory: {used} pages, quota {quota} pages")
         };
         assert!(check_process_memory_reserve(&[workload(90, 100)]).is_ok());
-        assert!(check_process_memory_reserve(&[workload(91, 100)]).is_ok());
-        assert!(check_process_memory_reserve(&[workload(92, 100)]).is_err());
+        // Nine tenths of the quota and SNAPSHOT_BUDGET_GROWTH_PAGES pages more.
+        assert!(check_process_memory_reserve(&[workload(94, 100)]).is_ok());
+        assert!(check_process_memory_reserve(&[workload(95, 100)]).is_err());
         assert!(check_process_memory_reserve(&[workload(0, 0)]).is_err());
         assert!(check_process_memory_reserve(&[]).is_err());
         assert!(check_process_memory_reserve(&[boundary(99, 100)]).is_err());
@@ -20140,16 +20238,17 @@ mod tests {
         assert!(ticks_of(&[], what, &ROUND_TRIP_ROWS).is_err());
     }
 
-    /// The line of the portions of memory objects gives its eleven rows in
+    /// The line of the portions of memory objects gives its fifteen rows in
     /// order, and the round trip's does not pass for it.
     #[test]
-    fn memory_portions_line_gives_eleven_rows() {
+    fn memory_portions_line_gives_fifteen_rows() {
         let what = "memory portions";
         let line = "memory portions ticks: create=1 create_high=2 map=3 map_exec=4 unmap=5 protect=6 \
-                    protect_exec=7 release=8 first_map=9 dma_create=10 dma_release=11";
+                    protect_exec=7 release=8 first_map=9 dma_create=10 dma_release=11 lazy_touch=12 \
+                    lazy_commit=13 lazy_present=14 lazy_release=15";
         let lines = [line.to_string()];
         let ticks = ticks_of(&lines, what, &MEMORY_PORTION_ROWS);
-        assert_eq!(ticks, Ok((1..=11).collect()));
+        assert_eq!(ticks, Ok((1..=15).collect()));
         for bad in [
             "memory portions ticks: create=1 map=2 map_exec=3 unmap=4 protect=5 protect_exec=6 release=7",
             "memory portions ticks: map=2 create=1 map_exec=3 unmap=4 protect=5 protect_exec=6 release=7 first_map=8",
