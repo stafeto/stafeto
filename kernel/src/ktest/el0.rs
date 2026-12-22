@@ -5296,6 +5296,15 @@ fn race_start(f: &mut Fixture, race: &Race) -> Result<(), &'static str> {
     if crate::smp::cpus() < 2 {
         return Ok(());
     }
+    // A thread of the test before, on the other CPU, may still be ending: its end and the calls
+    // that make the objects of this test take the same data, and the calls of the test
+    // are made outside the section. Wait until the pools are empty (at most 2 s).
+    PREPARING.store(true, Relaxed);
+    let until = timer::now() + 2 * timer::frequency();
+    while (thread::in_use() != 0 || process::in_use() != 0) && timer::now() < until {
+        cleanup::drain();
+    }
+    PREPARING.store(false, Relaxed);
     RACE_LATE.store(false, Relaxed);
     HITS_BUSY.store(0, Relaxed);
     HITS_DEAD.store(0, Relaxed);
