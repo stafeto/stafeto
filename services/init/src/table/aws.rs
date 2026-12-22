@@ -587,8 +587,7 @@ pub const WAKE_HIGH: u8 = super::MAX_CEILING;
 /// with the layer service, the record of the capture replacing the power service's.
 #[cfg(any(feature = "pc-capture", feature = "wake-latency"))]
 const TABLE_PROFILE: &[Record] = &{
-    const N: usize = 16;
-    assert!(TABLE_LAYERED.len() == N);
+    const N: usize = TABLE_LAYERED.len();
     let mut out = [TABLE_LAYERED[0]; N];
     let mut at = 0;
     let mut swapped = 0;

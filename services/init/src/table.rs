@@ -1826,7 +1826,6 @@ pub mod fstack;
 pub mod gles;
 pub mod gpu;
 pub mod input;
-#[cfg(feature = "table-budget-journal")]
 pub mod journal;
 pub mod late;
 #[cfg(any(feature = "table-posix-lock-ring", test))]
@@ -2524,6 +2523,7 @@ pub const ALL_TABLES: &[&[Record]] = &[
     entropy::VZ_TABLE,
     console_lines::TABLE,
     console_flood::TABLE,
+    journal::TABLE,
     pc_probe::TABLE,
     fstack::FSTACK_TABLE,
     fstack::FSTACK_DEVICE_TABLE,
