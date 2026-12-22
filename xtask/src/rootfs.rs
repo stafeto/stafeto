@@ -341,7 +341,7 @@ fn null_device() -> RootFile {
 /// layer reads them from its generator), so the bytes are none. With
 /// `/dev/null` they are the device nodes of an image where POSIX programs
 /// run, and the image has the entropy service for them.
-fn devices() -> [RootFile; 5] {
+fn devices() -> [RootFile; 7] {
     [
         dir("/dev/pts"),
         // The names of shm_open: files here are the shared memory objects.
@@ -353,6 +353,8 @@ fn devices() -> [RootFile; 5] {
             source: None,
         },
         null_device(),
+        of("/dev/zero", 0o666, ROOT, Source::Bytes("zero", b"")),
+        of("/dev/full", 0o666, ROOT, Source::Bytes("full", b"")),
         of("/dev/random", 0o666, ROOT, Source::Bytes("random", b"")),
         of("/dev/urandom", 0o666, ROOT, Source::Bytes("urandom", b"")),
     ]
@@ -2593,6 +2595,16 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             files.extend(devices());
             files
         }
+        "boot-busybox-tests.img" => {
+            let mut files = dialog(name);
+            files.push(of(
+                "/bb-tests",
+                0o444,
+                ROOT,
+                Source::Bytes("bb-tests", crate::busybox_tests::script()),
+            ));
+            files
+        }
         "boot-ash-dialog.img"
         | "boot-vi-dialog.img"
         | "boot-doom.img"
@@ -2724,6 +2736,28 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
                         }
                     }
                 }
+            }
+            files
+        }
+        "boot-event-suites.img" => {
+            let mut files = net_files(name);
+            for (path, tag) in [
+                ("/bin/uv-tests", "uv-tests"),
+                ("/bin/mio-tests", "mio-tests"),
+            ] {
+                let data =
+                    std::fs::read(crate::target_dir().join("event-suites").join(tag)).unwrap();
+                files.push(of(path, 0o755, ROOT, Source::Bytes(tag, data.leak())));
+            }
+            files
+        }
+        "boot-libc-test.img" => {
+            let mut files = net_files(name);
+            files.push(dir("/lc"));
+            files.push(dir("/lc/src"));
+            files.push(dir("/lc/src/functional"));
+            for &(path, tag, bytes) in crate::libc_test::files() {
+                files.push(of(path, 0o755, ROOT, Source::Bytes(tag, bytes)));
             }
             files
         }
@@ -4406,7 +4440,7 @@ mod tests {
         // the directories above them (it refuses a file without its
         // parent).
         let wanted = sources(&files);
-        assert_eq!(wanted.len(), 16);
+        assert_eq!(wanted.len(), 18);
         let bytes = table(&files, 3, 3 + wanted.len() as u32 + 1).unwrap();
         let read = Rootfs::parse(&bytes, 3 + wanted.len() as u32 + 1).unwrap();
         for path in [
@@ -4503,6 +4537,8 @@ mod tests {
                 "/dev/pts",
                 "/dev/shm",
                 "/dev/null",
+                "/dev/zero",
+                "/dev/full",
                 "/dev/random",
                 "/dev/urandom",
             ] {
@@ -4519,6 +4555,8 @@ mod tests {
             "/dev/pts",
             "/dev/shm",
             "/dev/null",
+            "/dev/zero",
+            "/dev/full",
             "/dev/random",
             "/dev/urandom",
         ] {

@@ -16,6 +16,8 @@
 pub mod input;
 pub mod irq;
 pub mod log;
+#[cfg(feature = "mirror")]
+pub mod mirror;
 pub mod output;
 pub mod probe;
 pub mod regs;

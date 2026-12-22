@@ -1318,6 +1318,10 @@ pub struct Region {
     /// child maps the same object and copies nothing. Only with the access
     /// Read or ReadExec and not shared.
     pub image: bool,
+    /// The region is a lazy object (abi::MEM_LAZY, a thread's stack): the
+    /// handle is a read-only duplicate, and the child makes a lazy object of
+    /// its own at the same address and copies the pages that have frames.
+    pub lazy: bool,
 }
 
 /// Flag of an entry of Regions: the object is shared with the child.
@@ -1325,6 +1329,9 @@ pub const REGION_SHARED: u32 = 1;
 /// Flag of an entry of Regions: the object is the program's image, shared
 /// with the child without a copy.
 pub const REGION_IMAGE: u32 = 2;
+/// Flag of an entry of Regions: the object is lazy, and the child makes a
+/// lazy object of its own and copies the pages that have frames.
+pub const REGION_LAZY: u32 = 4;
 
 impl Region {
     /// The first address past the region.
@@ -1338,7 +1345,9 @@ impl Region {
         w.u32(self.access.raw() as u32)?;
         w.u32(self.offset)?;
         w.u32(
-            if self.shared { REGION_SHARED } else { 0 } | if self.image { REGION_IMAGE } else { 0 },
+            if self.shared { REGION_SHARED } else { 0 }
+                | if self.image { REGION_IMAGE } else { 0 }
+                | if self.lazy { REGION_LAZY } else { 0 },
         )
     }
 
@@ -1348,7 +1357,11 @@ impl Region {
         let (address, pages, access) = (r.u64()?, r.u32()?, r.u32()?);
         let (offset, flags) = (r.u32()?, r.u32()?);
         let access = abi::Access::from_raw(access.into()).ok_or(Status::BadSize)?;
-        if pages == 0 || flags & !(REGION_SHARED | REGION_IMAGE) != 0 {
+        if pages == 0 || flags & !(REGION_SHARED | REGION_IMAGE | REGION_LAZY) != 0 {
+            return Err(Status::BadSize);
+        }
+        // A lazy object stays with its payer: neither shared nor the image.
+        if flags & REGION_LAZY != 0 && flags & (REGION_SHARED | REGION_IMAGE) != 0 {
             return Err(Status::BadSize);
         }
         let image = flags & REGION_IMAGE != 0;
@@ -1365,6 +1378,7 @@ impl Region {
             offset,
             shared: flags & REGION_SHARED != 0,
             image,
+            lazy: flags & REGION_LAZY != 0,
         })
     }
 
@@ -1489,6 +1503,7 @@ pub fn check_fork(fork: &Fork, held: &[Region]) -> Result<(), Status> {
 pub fn groupable(region: &Region) -> bool {
     !region.shared
         && !region.image
+        && !region.lazy
         && matches!(region.access, abi::Access::ReadWrite | abi::Access::None)
 }
 
@@ -1534,6 +1549,8 @@ pub const ENTRY_SHARED: u32 = 2;
 /// Flag of a `ForkEntry`: the object is the program's image (code or
 /// read-only data), the same object the parent maps.
 pub const ENTRY_IMAGE: u32 = 4;
+/// Flag of a `ForkEntry`: the object is a lazy one the child made (a stack).
+pub const ENTRY_LAZY: u32 = 8;
 
 /// One entry (one kernel mapping) of a copy's memory map.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1546,6 +1563,7 @@ pub struct ForkEntry {
     pub continues: bool,
     pub shared: bool,
     pub image: bool,
+    pub lazy: bool,
 }
 
 impl ForkEntry {
@@ -1558,7 +1576,8 @@ impl ForkEntry {
         out[24..28].copy_from_slice(&self.offset.to_le_bytes());
         let flags = (u32::from(self.continues) * ENTRY_CONTINUES)
             | (u32::from(self.shared) * ENTRY_SHARED)
-            | (u32::from(self.image) * ENTRY_IMAGE);
+            | (u32::from(self.image) * ENTRY_IMAGE)
+            | (u32::from(self.lazy) * ENTRY_LAZY);
         out[28..].copy_from_slice(&flags.to_le_bytes());
         out
     }
@@ -1569,7 +1588,7 @@ impl ForkEntry {
         let long = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
         let access = abi::Access::from_raw(word(12).into())?;
         let flags = word(28);
-        let known = ENTRY_CONTINUES | ENTRY_SHARED | ENTRY_IMAGE;
+        let known = ENTRY_CONTINUES | ENTRY_SHARED | ENTRY_IMAGE | ENTRY_LAZY;
         // As Region::read: an image is read-only and not shared.
         let image = flags & ENTRY_IMAGE != 0;
         let allowed = !image
@@ -1584,6 +1603,7 @@ impl ForkEntry {
             continues: flags & ENTRY_CONTINUES != 0,
             shared: flags & ENTRY_SHARED != 0,
             image: flags & ENTRY_IMAGE != 0,
+            lazy: flags & ENTRY_LAZY != 0,
         })
     }
 }
@@ -2432,6 +2452,7 @@ mod tests {
             offset: 0,
             shared: false,
             image: false,
+            lazy: false,
         }
     }
 
@@ -2905,6 +2926,7 @@ mod tests {
                 continues: i % 2 == 1,
                 shared: i % 5 == 0,
                 image: false,
+                lazy: false,
             })
             .collect();
         let handles = [1, 2, 3, 4, 5, 0, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16];
@@ -2936,6 +2958,7 @@ mod tests {
             continues: false,
             shared,
             image: true,
+            lazy: false,
         };
         for ok in [
             entry(abi::Access::Read, false),
@@ -2963,6 +2986,7 @@ mod tests {
             offset: 5,
             shared: true,
             image: false,
+            lazy: false,
         };
         let mut w = Writer::new();
         r.write(&mut w).unwrap();
@@ -3188,5 +3212,57 @@ mod fifo_identity_tests {
             assert_eq!(actual, expected);
         }
         assert_eq!(DESCRIPTOR * DESCRIPTORS, 1792);
+    }
+
+    #[test]
+    fn a_lazy_region_is_private_and_stays_its_own_group() {
+        let lazy = Region {
+            address: 0x1000_0000,
+            pages: 32,
+            access: abi::Access::ReadWrite,
+            offset: 0,
+            shared: false,
+            image: false,
+            lazy: true,
+        };
+        let mut w = proto_wire::Writer::new();
+        lazy.write(&mut w).unwrap();
+        assert_eq!(Region::read(&mut Reader::new(w.as_bytes())), Ok(lazy));
+        for bad in [
+            Region {
+                shared: true,
+                ..lazy
+            },
+            Region {
+                image: true,
+                access: abi::Access::Read,
+                ..lazy
+            },
+        ] {
+            let mut w = proto_wire::Writer::new();
+            bad.write(&mut w).unwrap();
+            assert!(Region::read(&mut Reader::new(w.as_bytes())).is_err());
+        }
+        // Next to a private writable region of the heap it takes no part in its object.
+        let heap = Region {
+            address: lazy.end(),
+            lazy: false,
+            ..lazy
+        };
+        assert!(!groupable(&lazy) && groupable(&heap));
+        let regions = [lazy, heap];
+        assert_eq!(groups(&regions).collect::<Vec<_>>(), vec![0..1, 1..2]);
+        let entry = ForkEntry {
+            address: lazy.address,
+            pages: 32,
+            access: abi::Access::ReadWrite,
+            handle: 7,
+            offset: 0,
+            continues: false,
+            shared: false,
+            image: false,
+            lazy: true,
+        };
+        assert_eq!(ForkEntry::read(&entry.to_bytes()), Some(entry));
     }
 }

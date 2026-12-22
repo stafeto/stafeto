@@ -852,7 +852,9 @@ fn of_image_with_build_only(name: &str) -> Result<Vec<Package>, String> {
             .collect()),
         "boot-full.img" => load(),
         other if without_name(other).is_some() => without(load()?, without_name(other).unwrap()),
-        "boot-ash-dialog.img" | "boot-vi-dialog.img" => of(&[Group::Base, Group::Addon]),
+        "boot-ash-dialog.img" | "boot-vi-dialog.img" | "boot-busybox-tests.img" => {
+            of(&[Group::Base, Group::Addon])
+        }
         // The try-out on EC2 (and its image on QEMU): the base packages, the network ones
         // (nginx, OpenSSL, curl, Dropbear) and the F-Stack ones (`nginx-fast`, a consumer of the
         // switch, which `of` leaves out for the images with no second device).
@@ -861,6 +863,7 @@ fn of_image_with_build_only(name: &str) -> Result<Vec<Package>, String> {
             .filter(|p| [Group::Base, Group::Net, Group::Fstack].contains(&p.group()))
             .collect()),
         "boot-net.img"
+        | "boot-libc-test.img"
         | "boot-net-rc.img"
         | "boot-net-its.img"
         | "boot-ssh-probe.img"
@@ -868,6 +871,7 @@ fn of_image_with_build_only(name: &str) -> Result<Vec<Package>, String> {
         | "boot-net-tls.img"
         | "boot-net-tls-steps.img"
         | "boot-posix-net-steps.img"
+        | "boot-event-suites.img"
         | "boot-net-vz.img"
         | "boot-net-vz2.img"
         | "boot-net-vz2-static.img"

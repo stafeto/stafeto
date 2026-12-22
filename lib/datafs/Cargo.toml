@@ -64,6 +64,9 @@ break-datafs-lease-place = []
 break-datafs-lease-reader = []
 break-datafs-lease-renew = []
 break-datafs-lease-deref = []
+# `break-datafs-lease-walk`: a part of a call told WALKING lets its lease lapse while it waits for the
+# walk, so the call comes back short and a reader of the file reads its prefix (issue 1049).
+break-datafs-lease-walk = []
 # `break-datafs-append-end`: a call on an `O_APPEND` description takes no lease, so each of its parts
 # takes the end of the file on its own and the parts of two calls mix.
 break-datafs-append-end = []

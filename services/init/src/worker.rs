@@ -46,6 +46,32 @@ const LOADER_WINDOW: usize = 0x60_0000_0000;
 #[cfg(feature = "live-ring")]
 static LIVE_PAGE: AtomicU64 = AtomicU64::new(0);
 
+#[cfg(feature = "uart-mirror")]
+static MIRROR: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(feature = "uart-mirror")]
+pub fn mirror_reader(process: &Handle<Process>) -> Result<(), Error> {
+    use trace::mirror::{AT, SIZE};
+    let raw = MIRROR.load(Ordering::Acquire);
+    if raw == 0 {
+        return Err(Error::BadState);
+    }
+    let page = Handle::<Memory>::borrowed(abi::Handle(raw));
+    let access = if cfg!(feature = "break-mirror-write") {
+        Access::ReadWrite
+    } else {
+        Access::Read
+    };
+    loader::map_narrowed(process, &page, 0, SIZE, AT, access)?;
+    // SAFETY: validate the access ceiling before the reader can execute.
+    if unsafe { sys::mem_protect(process, AT, SIZE, Access::ReadWrite) } != Err(Error::AccessDenied)
+    {
+        rt::println!("init: writable console mirror refused");
+        return Err(Error::AccessDenied);
+    }
+    Ok(())
+}
+
 #[cfg(feature = "live-ring")]
 pub fn live_reader(process: &Handle<Process>) -> Result<(), Error> {
     use trace::live::{AT, SIZE};
@@ -460,6 +486,20 @@ fn start_data(
 ) -> Result<(Kept, Option<Handle<MsiDevice>>), Error> {
     let resource = view::<Resource>(RESOURCE);
     resources(record, &mut spawned.giver, &resource)?;
+    #[cfg(feature = "uart-mirror")]
+    if (record.name, record.program) == ("uart", "uart") {
+        use trace::mirror::{AT, SIZE};
+        // The loader worker serializes writer starts. Init retains the object.
+        if MIRROR.load(Ordering::Relaxed) == 0 {
+            MIRROR.store(sys::mem_create(SIZE)?.into_raw().0, Ordering::Release);
+        }
+        let page = Handle::<Memory>::borrowed(abi::Handle(MIRROR.load(Ordering::Relaxed)));
+        loader::map_narrowed(&spawned.process, &page, 0, SIZE, AT, Access::ReadWrite)?;
+    }
+    #[cfg(feature = "mirror-probe")]
+    if (record.name, record.program) == ("shell", "shell") {
+        mirror_reader(&spawned.process)?;
+    }
     #[cfg(feature = "live-ring")]
     if (record.name, record.program) == ("net", "netd") {
         use trace::live::{AT, SIZE};

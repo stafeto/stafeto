@@ -320,6 +320,22 @@ them for the licence notes of the image.
   `CURL-SOURCE`, `CA-BUNDLE-LICENSE`, `CA-BUNDLE-SOURCE`). The images of the
   probe of TLS (`cargo xtask net-tls`) replace the bytes of the CA file with
   the same roots plus the probe CA of `cargo xtask probe-ca`.
+  `cargo xtask net-tls chains` additionally needs Python 3.9+, OpenSSL,
+  `nghttpd` and `h2load` on the host. Guest curl checks one and two
+  intermediates, a cross-signed CA, a reordered chain and over 16 KiB
+  of DER, with RSA and EC certificates selected by SNI. An expired
+  intermediate and a wrong name must each give exit 60 and their own
+  diagnostic. Guest curl lacks HTTP/2 support. Guest `openssl s_client`
+  verifies the name and negotiates `h2`; host `h2load` drives 100 streams
+  on one connection with 65,535-byte initial windows. The listeners bind
+  to loopback and the temporary certificates leave with the fixture.
+  Set `STAFETO_TLS_BREAK` to `two`, `cross`, `long` or `reordered` to
+  omit an issuer, `expired` or `wrong` to make a rejection case valid,
+  `sni` to pin the first certificate or `alpn` to select the HTTP/1.1
+  server. Each run must fail at the corresponding check. Separately,
+  `cargo xtask nginx-probe` checks the first page after clients close
+  before TLS. `STAFETO_TLS_BREAK=paused` keeps the workers stopped
+  through that request to check the failure path.
 - Dropbear 2026.94 (`/bin/dropbear`, MIT with parts under BSD-2-Clause and others: its whole
   `LICENSE` file is the package's licence) is the SSH server, an optional network package built
   by `tools/build-dropbear.py`: the server alone with its bundled LibTomCrypt and LibTomMath,

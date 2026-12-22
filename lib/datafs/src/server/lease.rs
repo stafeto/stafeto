@@ -96,6 +96,9 @@ pub(super) struct Lease {
     pub(super) client: u64,
     /// The stalled time of the loop (`Server::set_stalled`) when the lease was answered.
     pub(super) stalled: u64,
+    /// A part of the lease was told WALKING and waits for the walk: the lease does not lapse while
+    /// the walk is pending, and its gap starts again when the walk has ended (issue 1049).
+    pub(super) walk_wait: bool,
     /// The instant the worker wakes to look at the lease again: the gap after the answer, and, while
     /// jobs of the file wait, the earlier instant the client time reaches its bound. Set by the sweep
     /// from the jobs it looked at, so that the timer never fires for a lapse that cannot come.
@@ -116,6 +119,7 @@ impl Lease {
         answered: 0,
         client: 0,
         stalled: 0,
+        walk_wait: false,
         expiry: 0,
     };
 }
@@ -281,6 +285,7 @@ impl Server {
             answered: self.mono,
             client: 0,
             stalled: self.stalled,
+            walk_wait: false,
             expiry: self.mono.saturating_add(LEASE_GAP_NS),
         };
         self.descriptions[di].refs += 1;
@@ -362,6 +367,19 @@ impl Server {
             if !l.used || l.stamp {
                 continue;
             }
+            // A part told WALKING waits for the walk, which is the service's work: the lease holds
+            // while the walk is pending, and the gap starts again when it has ended.
+            if l.walk_wait {
+                let pending = self.walk_pending(fs);
+                let lease = &mut self.leases[slot];
+                if !pending {
+                    lease.walk_wait = false;
+                    lease.answered = self.mono;
+                    lease.stalled = self.stalled;
+                }
+                lease.expiry = self.mono.saturating_add(LEASE_GAP_NS);
+                continue;
+            }
             // The next part of this lease, if it is queued, and who waits for the file.
             let mut part_at = None;
             let mut waiting = false;
@@ -426,6 +444,33 @@ impl Server {
                 }
             }
         }
+    }
+
+    /// The request is a part of a live lease of `owner` that is told WALKING before it runs: the lease
+    /// waits for the walk (`lease_hold_for_walk`).
+    pub(super) fn lease_waits_for_walk<D: Device>(
+        &mut self,
+        fs: &mut Fs<'_, D>,
+        owner: u64,
+        request: &[u8],
+    ) {
+        if cfg!(feature = "break-datafs-lease-walk") {
+            return;
+        }
+        if let Some(slot) = self.wants(owner, request).holder {
+            self.lease_hold_for_walk(fs, slot);
+        }
+    }
+
+    /// A part of the lease `slot` was told WALKING: its client waits for the walk and sends the part
+    /// again. The lease holds through the wait (the sweep lets it be while the walk is pending), so
+    /// that no other call on the file runs inside the call, and the tail of a rewrite on its file is
+    /// copied in steps now, since the walk cannot begin while a file holds one.
+    pub(super) fn lease_hold_for_walk<D: Device>(&mut self, fs: &mut Fs<'_, D>, slot: usize) {
+        self.leases[slot].walk_wait = true;
+        self.leases[slot].stamp = false;
+        self.leases[slot].expiry = self.mono.saturating_add(LEASE_GAP_NS);
+        self.tail_begin(fs, usize::from(self.leases[slot].node));
     }
 
     /// The instant the worker wakes to look at the leases again, None when none is held: the first

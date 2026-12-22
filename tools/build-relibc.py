@@ -237,12 +237,26 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # pin-bcf949eb.
 # The reverse lookup of a PTR answer whose label runs past the data gives the empty name where it
 # panicked on an index (#1020, found by the fuzz targets); tagged pin-9787820d.
+# Regular expressions find the leftmost-longest match, take empty alternatives and REG_STARTEND
+# (#1088, #1089); getopt reads "x::" and getopt_long finds options after operands (#1090); %e
+# prints values below 2.2e-16 (#1091); tagged pin-10660bcf.
+# The findings of musl's libc-test (#1023): strstr with an empty needle (#1101); inet_pton
+# without leading zeros and inet_ntop of IPv6 (#1102); strftime flags and widths, strptime of
+# the composite conversions (#1100); printf flags and exact %e, the limits of wcstol, hexadecimal
+# rounding of strtod and strtold by the floatscan of musl (#1104); the scanf family over getc
+# and ungetc, open_memstream (#1103); the fnmatch of musl and a shell-like scan of wordexp
+# (#1108); strtod leaves errno alone when there is no number, inet_ntop leaves out the first of
+# the longest runs of zeros; tagged pin-1bf8e5e6.
+# The default stack of a thread is 128 KiB: the layer's stacks are lazy objects
+# whose pages take their frames at the first touch (stafeto#1084); tagged
+# pin-18b265b1.
 # Series 0.10 takes the layouts and constants of musl 1.2.5 for aarch64 (#1073): pthread_attr_t 56
 # bytes, posix_spawnattr_t 336, struct sigaction 152, addrinfo with ai_addr first, the opaque
 # pthread, semaphore, glob, regex and fpos types and the System V structures with musl's sizes, every
 # PTHREAD_*, FD_CLOEXEC 1, LC_*, the langinfo items, FNM_*, REG_* and the limits of musl's headers
-# (pathconf and sysconf keep saying what the layer enforces); tagged pin-c0f57e2b; PIPE_BUF stays 512 until the pipe writes 4096 whole (#1112), tagged pin-3757a881; the semid_ds padding is unsigned char, tagged pin-67cf84c1; the layer's limits are crate-private, tagged pin-44499502.
-COMMIT = "44499502abc6eeba40d067b09d5d5d0ac58525a0"
+# (pathconf and sysconf keep saying what the layer enforces); PIPE_BUF stays 512 until the pipe writes
+# 4096 whole (#1112); the chain with the musl layouts on the lazy stacks is tagged pin-7fea811b.
+COMMIT = "7fea811bab1fb0d7abca4764c82ec03755419877"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"

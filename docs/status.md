@@ -17,7 +17,7 @@ on four kinds of machine:
 - AWS EC2 Graviton (t4g.small, 2 vCPUs, in `eu-central-1`), booted through an
   EFI loader, with the ENA network device and an NVMe data volume.
 
-**Kernel.** 40 system calls, the same on every machine, over 64-bit handles
+**Kernel.** 41 system calls, the same on every machine, over 64-bit handles
 with rights: processes, threads, channels, sessions, timers, memory
 objects, device windows, interrupt bindings, MSI devices and time budgets. Synchronous requests and replies carry up to 1 KiB and
 four handles; a service runs at its client's priority under its own
@@ -30,7 +30,7 @@ is never writable and executable at once, and long operations run in
 bounded portions. Device interrupts reach drivers as notifications, and
 a driver gets contiguous, optionally uncached memory for DMA. The kernel
 drives no device with DMA. A fault ends only its own process. The kernel
-image is 221,189 bytes, as measured by `cargo xtask kernel-size`; it has no
+image is 229,381 bytes, as measured by `cargo xtask kernel-size`; it has no
 fixed size limit, and growth over the record fails the build. `cargo xtask build`
 prints the size and its difference from the record in `kernel/size.txt`, fails
 on a difference of more than 4 KiB either way, and fails when `.data` of the
@@ -345,7 +345,7 @@ These figures describe that workload and give no general ranking. `docs/net-benc
 
 **Packages and AWS.** Programs are packages with one description file each,
 signed, with a signed index per series (`docs/packages.md`,
-`docs/release.md`). The public AWS image of 0.9.1 (`ami-0715eb8f8b3b8437d` in `eu-central-1`; the image of 0.9.0 is closed) is described in the notes of 0.9.0 and 0.9.1 (a t4g.small, a second
+`docs/release.md`). The public AWS image of 0.9.2 (`ami-0c0439a3d2463aa6e` in `eu-central-1`; the image of 0.9.1 is closed) is described in the notes of 0.9.0 and 0.9.2 (a t4g.small, a second
 2 GiB data volume that keeps the SSH host key, the accounts and the layers,
 SSH as `user` with `doas`; the notes say what a launcher meets and which root the image has). The packages of the series 0.8 and 0.9 are published from a host of their own under the owner's domain and signed with a new release key that the root key certifies; the notes of 0.8.0 say how the series 0.6 and 0.7 stay, and the series 0.9 is published there the same way. A series of packages
 is supported while it gets the weekly signature: the newest and each older one

@@ -744,18 +744,22 @@ pub const NET_PROCESS_SERVICE: Record = Record {
 
 /// The image of the shell with the network service: the shell's programs
 /// have a session with it (the place `Net`), and `httpd` serves from it.
-pub const NET_TABLE: &[Record] = &[
-    super::ramfs::BUSYBOX_DIALOG_TABLE[0],
-    super::ramfs::BUSYBOX_DIALOG_TABLE[1],
-    NET_PROCESS_SERVICE,
-    super::ramfs::BUSYBOX_DIALOG_TABLE[3],
-    super::ramfs::BUSYBOX_DIALOG_TABLE[4],
-    NET_LAUNCHER,
-    super::ramfs::BUSYBOX_DIALOG_TABLE[6],
-    super::ramfs::BUSYBOX_DIALOG_TABLE[7],
-    super::ramfs::BUSYBOX_DIALOG_TABLE[8],
-    NETD_QEMU,
-];
+pub const NET_TABLE: &[Record] = &network_table(NET_LAUNCHER);
+
+const fn network_table(launcher: Record) -> [Record; 10] {
+    [
+        super::ramfs::BUSYBOX_DIALOG_TABLE[0],
+        super::ramfs::BUSYBOX_DIALOG_TABLE[1],
+        NET_PROCESS_SERVICE,
+        super::ramfs::BUSYBOX_DIALOG_TABLE[3],
+        super::ramfs::BUSYBOX_DIALOG_TABLE[4],
+        launcher,
+        super::ramfs::BUSYBOX_DIALOG_TABLE[6],
+        super::ramfs::BUSYBOX_DIALOG_TABLE[7],
+        super::ramfs::BUSYBOX_DIALOG_TABLE[8],
+        NETD_QEMU,
+    ]
+}
 
 /// The live OpenTelemetry exporter (#952, services/traced): a POSIX program with the kernel's
 /// counters (`trace`), at level 2 under a budget of 100 us of each 10 ms on CPU 0. It reads
