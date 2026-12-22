@@ -396,6 +396,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-map big", 49),
     ("posix-so", 31),
     ("posix-resources", 21),
+    ("posix-resources breaks", 40),
     ("posix-sync", 16),
     ("posix-math", 30),
     ("posix-park", 23),

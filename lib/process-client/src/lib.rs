@@ -144,7 +144,7 @@ impl Client {
     }
     pub fn groups(&self) -> Result<proto_process::Groups, Status> {
         let mut groups = proto_process::Groups::EMPTY;
-        for first in [0, 8] {
+        for first in (0..proto_process::SUPPLEMENTARY_MAX).step_by(8) {
             let mut w = Writer::new();
             Method::GetGroups.header().write(&mut w)?;
             w.u32(first as u32)?;

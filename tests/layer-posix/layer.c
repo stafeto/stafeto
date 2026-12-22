@@ -33,6 +33,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <limits.h>
 #include <pthread.h>
 #include <signal.h>
@@ -622,6 +623,34 @@ static int fork_binds_its_own_identity(void) {
 }
 
 /* ---- the rights ---- */
+
+/* NGROUPS_MAX 32: the layered root counts the 32nd supplementary group. /etc/layer-own is 0640 of
+ * 1000:1000, so a user of another group reads it only with 1000 in the list, here in the last place. */
+static int group_32_of_the_layered_root(void) {
+    pid_t pid = fork();
+    LP_CHECK(pid >= 0);
+    if (pid == 0) {
+        gid_t list[32];
+        for (int i = 0; i < 31; i++) list[i] = (gid_t)(5000 + i);
+        list[31] = 1000;
+        if (setgroups(32, list) != 0 || setgid(2000) != 0 || setuid(2000) != 0) _exit(1);
+        if (!has_bytes("/etc/layer-own", OWN_BYTES)) _exit(2);
+        if (access("/etc/layer-own", R_OK) != 0) _exit(3);
+        _exit(0);
+    }
+    LP_CHECK(wait_ok(pid) == 0);
+    pid = fork();
+    LP_CHECK(pid >= 0);
+    if (pid == 0) {
+        gid_t list[31];
+        for (int i = 0; i < 31; i++) list[i] = (gid_t)(5000 + i);
+        if (setgroups(31, list) != 0 || setgid(2000) != 0 || setuid(2000) != 0) _exit(1);
+        if (!FAILS(open("/etc/layer-own", O_RDONLY), EACCES)) _exit(2);
+        _exit(0);
+    }
+    LP_CHECK(wait_ok(pid) == 0);
+    return 0;
+}
 
 static int rights_of_another_user(void) {
     pid_t pid = fork();
@@ -1503,6 +1532,7 @@ static int first(void) {
     }
     run_check("a file of the layer of the user is read", upper_file);
     run_check("a lower file is read", lower_file);
+    run_check("the 32nd supplementary group counts on the layered root", group_32_of_the_layered_root);
     run_check("a name of the layer shadows the lower one", shadow_and_keep);
     run_check("the names the layer deletes are gone", deleted_names);
     run_check("stat of paths and the layered device", stat_of_paths);

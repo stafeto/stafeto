@@ -166,7 +166,7 @@ pub fn initialize_nofile() -> Result<(), i32> {
     let limit = crate::process::client().limit(NOFILE).map_err(errno)?;
     crate::shared::set_nofile_limit(limit.soft)
 }
-/// setgroups: EINVAL above the 16 places of the list, EPERM for a caller
+/// setgroups: EINVAL above the 32 places of the list, EPERM for a caller
 /// that is not the superuser.
 pub fn set_groups(list: &[u32]) -> Result<(), i32> {
     let mut groups = proto_process::Groups::EMPTY;

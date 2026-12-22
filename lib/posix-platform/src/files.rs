@@ -1295,14 +1295,19 @@ pub unsafe extern "C" fn stafeto_getgroups(size: c_int, out: *mut u32) -> c_int 
 }
 
 /// setgroups: the process service keeps the list (EPERM for a caller that
-/// is not the superuser, EINVAL above 16 groups).
+/// is not the superuser, EINVAL above 32 groups).
 ///
 /// # Safety
 /// `list` holds `size` readable gid_t values when size is positive.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn stafeto_setgroups(size: usize, list: *const u32) -> c_int {
     value(call(|| {
-        if size > proto_process::SUPPLEMENTARY_MAX {
+        let most = if cfg!(feature = "break-setgroups-16") {
+            16
+        } else {
+            proto_process::SUPPLEMENTARY_MAX
+        };
+        if size > most {
             return Err(EINVAL);
         }
         if size != 0 && list.is_null() {

@@ -89,8 +89,9 @@ pub fn layerd_main_frame(elf: &Path, objdump: &Path) -> Result<(), String> {
 }
 
 /// The most the frame of the layer service's `main` may be, in bytes. The stack of the service
-/// (`LAYERD_STACK_SIZE`) holds this and `LAYERD_BELOW_MAIN`.
-pub const LAYERD_FRAME_MAX: usize = 102 * 1024;
+/// (`LAYERD_STACK_SIZE`) holds this and `LAYERD_BELOW_MAIN`. The frame of the one `Core` was 99,472
+/// bytes with 16 supplementary groups in each copy of an identity and is 125,072 with 32 (#1113).
+pub const LAYERD_FRAME_MAX: usize = 128 * 1024;
 
 /// What the stack of the layer service keeps for the calls below `main`: the 64 KiB frame of
 /// `touch_stack` and the deepest path of a request (the stack of 288 KiB held 91 KiB of them
@@ -705,10 +706,10 @@ mod tests {
             super::check_main_frame(layerd, "layerd", super::LAYERD_FRAME_MAX),
             Ok(99_184)
         );
-        let grown = layerd.replace("#0x18, lsl #12", "#0x1a, lsl #12");
+        let grown = layerd.replace("#0x18, lsl #12", "#0x22, lsl #12");
         assert_eq!(
             super::check_main_frame(&grown, "layerd", super::LAYERD_FRAME_MAX),
-            Err("layerd main frame 107376 exceeds 104448 bytes".into())
+            Err("layerd main frame 140144 exceeds 131072 bytes".into())
         );
         assert!(
             super::check_ram_main_frame(

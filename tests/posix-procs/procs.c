@@ -47,7 +47,7 @@
  * program through the RAM file service. /bin/ls lists /etc (the first goal
  * of 5c) and is waited for; a child gets argv and envp; ENOENT, EACCES
  * (a file without execute), ENOEXEC (a file that is no program), E2BIG
- * (65 KiB of arguments) and ENOMEM (a program bigger than the child's
+ * (130 KiB of arguments) and ENOMEM (a program bigger than the child's
  * quota) come from posix_spawn with no PID; POSIX_SPAWN_SETSIGMASK and
  * POSIX_SPAWN_SETSIGDEF reach the child; the child holds no handle of its
  * loader; a process that is no loader gets EPERM from OpenExec. Once the
@@ -4074,10 +4074,13 @@ static void files(void) {
     refused("spawn of a file that is no program", "/bin/script", child, ENOEXEC);
     refused("spawn of a program past the quota", "/bin/procs-big", child, ENOMEM);
     refused("spawn of a directory", "/bin", child, EACCES);
-    static char big[65 * 1024];
-    memset(big, 'a', sizeof big - 1);
-    char *huge[] = {"procs-child", big, NULL};
-    refused("spawn with 65 KiB of arguments", "/bin/procs-child", huge, E2BIG);
+    /* 130 strings of 1 KiB, one text named 130 times: 130 KiB and more than {ARG_MAX} with the pointers. */
+    static char piece[1024];
+    memset(piece, 'a', sizeof piece - 1);
+    char *huge[132] = {"procs-child"};
+    for (int i = 1; i < 131; i++) huge[i] = piece;
+    huge[131] = NULL;
+    refused("spawn with 130 KiB of arguments", "/bin/procs-child", huge, E2BIG);
 
     /* The child's mask is that of the attribute, the caller's aside. */
     posix_spawnattr_t attr;
