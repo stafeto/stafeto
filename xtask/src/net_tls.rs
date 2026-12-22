@@ -328,7 +328,7 @@ pub(crate) fn capture(
         "echo begin-$S-{marker}; {command}; echo end-$S-{marker}"
     ))?;
     run.expect_line(&end, |l| l.trim() == end, within)?;
-    let text = run.text();
+    let text = run.lines();
     let first = text
         .iter()
         .rposition(|l| l.trim() == begin)
@@ -338,7 +338,9 @@ pub(crate) fn capture(
         .rposition(|l| l.trim() == end)
         .ok_or_else(|| format!("no {end} line"))?;
     // The lines of the counted steps of the service come at any time.
-    Ok(text[first + 1..last]
+    Ok(text
+        .get(first + 1..last)
+        .ok_or_else(|| format!("{end} came before {begin}"))?
         .iter()
         .filter(|l| !l.starts_with("service "))
         .cloned()

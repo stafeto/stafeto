@@ -32,7 +32,7 @@
 
 use std::time::{Duration, Instant};
 
-use crate::qemu::{Input, Run};
+use crate::qemu::{Input, Run, marker_in};
 use crate::{
     BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, TERM_B, Variant, build, build_boot_image, qemu,
     run_until,
@@ -806,17 +806,6 @@ pub const CONNECT_MAX_US: u64 = 200_000;
 /// The longest chain the table of destinations may walk in a run.
 const DEMUX_PROBE_MAX: u64 = netd::demux::PROBE_LIMIT as u64;
 
-/// Whether `line` holds the line `marker`. The service works under a time budget, so a program
-/// below it can run while it is part way through a line of the console, and a line is written in
-/// pieces of at most 64 bytes: a line of the client may come after the start of a line of the
-/// service (the marker ends the line), and one of the client that the service cut in two has
-/// its first 48 bytes whole.
-fn marker_in(line: &str, marker: &str) -> bool {
-    line == marker
-        || line.ends_with(marker)
-        || (marker.len() > 48 && marker.is_char_boundary(48) && line.contains(&marker[..48]))
-}
-
 /// Waits for a line that holds `marker` (`marker_in`: the console may glue it to the end of
 /// another line). A timeout that finds the marker as a substring of a collected line says so.
 fn expect_marker_line(
@@ -841,10 +830,10 @@ fn expect_marker_line(
 pub fn verdict(lines: &[String], mode: Mode, roles: Roles) -> Result<(), String> {
     let count = |marker: &str| lines.iter().filter(|l| marker_in(l, marker)).count();
     let has_prefix = |prefix: &str| lines.iter().any(|l| l.contains(prefix));
-    if let Some(failed) = lines.iter().find(|l| l.starts_with("net-probe: failed")) {
+    if let Some(failed) = lines.iter().find(|l| l.contains("net-probe: failed")) {
         return Err(failed.clone());
     }
-    if lines.iter().any(|l| l == "net: tell from a request") {
+    if lines.iter().any(|l| l.contains("net: tell from a request")) {
         return Err("a request told a wait of an interest set itself".to_owned());
     }
     let (addressed, other) = match mode {
@@ -2410,10 +2399,13 @@ mod tests {
             &format!("net: frames rx 304 tx 307 listen{long}"),
             long
         ));
-        assert!(marker_in(
-            "net-probe: after restart config 10.0.2.15/24 gw 10.0.2.2 dnnet: frames rx 2 tx 4",
-            long
-        ));
+        let head =
+            "net-probe: after restart config 10.0.2.15/24 gw 10.0.2.2 dnnet: frames rx 2 tx 4";
+        assert!(!marker_in(head, long));
+        let recovered =
+            qemu::rejoin_lines(&[head.into(), "s 10.0.2.3 mac 52:54:00:12:34:56".into()]);
+        assert!(recovered.iter().any(|l| marker_in(l, long)));
+        assert!(!marker_in(&format!("{}wrong MAC", &long[..59]), long));
         // Another line of the client, or a short line cut short, is not it.
         assert!(!marker_in(
             "net-probe: config 10.0.2.15/24 gw 10.0.2.2 dns 10.0.2.3",
