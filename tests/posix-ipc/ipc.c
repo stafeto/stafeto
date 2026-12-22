@@ -1726,8 +1726,6 @@ static int shared_ends(int named) {
     alarm(1);
     errno = 0;
     CHECK(sem_wait(&s->sem) == -1 && errno == EINTR);
-    /* The parent runs above its children: a post does not let the waiter
-     * run before the parent has killed it. */
     set_priority(30);
     pid_t pids[2];
     for (int i = 0; i < 2; i++) {
@@ -1744,17 +1742,20 @@ static int shared_ends(int named) {
     for (int i = 0; i < 500 && s->started != 2; i++) pause_ms(10);
     CHECK(s->started == 2);
     pause_ms(300);
-    CHECK(sem_post(&s->sem) == 0);
-    CHECK(kill(pids[0], SIGKILL) == 0);
+    /* Priority cannot keep a woken child from consuming the unit while
+     * its parent waits for a service reply. Stop it before the post. */
     int status = 0;
-    CHECK(waitpid(pids[0], &status, 0) == pids[0] && WIFSIGNALED(status));
-    if (s->done == 0) {
-        /* The first was killed before it took the unit: the second gets it. */
-        for (int k = 0; k < 400 && s->done == 0; k++) pause_ms(5);
-    }
+    CHECK(kill(pids[0], SIGSTOP) == 0);
+    CHECK(waitpid(pids[0], &status, WUNTRACED) == pids[0] && WIFSTOPPED(status));
+    CHECK(sem_post(&s->sem) == 0);
+    pause_ms(40);
+    int v = -1;
+    CHECK(sem_getvalue(&s->sem, &v) == 0 && v == 1 && s->done == 0);
+    CHECK(kill(pids[0], SIGKILL) == 0);
+    CHECK(waitpid(pids[0], &status, 0) == pids[0] && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+    for (int k = 0; k < 400 && s->done == 0; k++) pause_ms(5);
     CHECK(s->done == 1);
     CHECK(wait_ok(pids[1]));
-    int v = -1;
     CHECK(sem_getvalue(&s->sem, &v) == 0 && v == 0);
     CHECK(munmap(s, 4096) == 0);
     return 0;
