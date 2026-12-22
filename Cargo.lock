@@ -2657,7 +2657,7 @@ dependencies = [
 
 [[package]]
 name = "wdog"
-version = "0.9.0"
+version = "0.10.0-pre.0"
 dependencies = [
  "abi",
  "posix-fs",
