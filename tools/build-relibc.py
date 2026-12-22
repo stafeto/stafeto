@@ -259,8 +259,11 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # Page writes on pipes and FIFOs: PIPE_BUF and pathconf report 4096 (#1112); tagged pin-7fbf53e8.
 # FUTEX_WAIT_BITSET and FUTEX_WAKE_BITSET (#1077); MB_CUR_MAX 1 in the C locale, the single-byte C locale
 # and the resumption of mbrtowc (#1105); the names Rust std and the libc crate link (#1078); tagged
-# pin-439b3de1.
-COMMIT = "439b3de1121cc9313cdad6b2d11da30a8a2b2f8d"
+# pin-439b3de1. The layouts and values the generated check of musl's headers found different (aiocb,
+# utmpx, FP_*, FE_*, FTW_*, nl_item, wctype_t, regoff_t, int_fast16_t, mcontext_t and more, #1074)
+# and DNS over TCP for a truncated answer (#1017); tagged pin-669cdffe; sendfile, splice and copy_file_range get
+# their prototypes from sys/sendfile.h alone, tagged pin-6d3286db; nl_item, regoff_t, f_type and ut_session after the check, tagged pin-f3833a9f.
+COMMIT = "f3833a9f9dc15d5da61ea2c09060d64d7c28b7d6"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"

@@ -5063,7 +5063,6 @@ header sys/personality.h
 header sys/prctl.h
 header sys/quota.h
 header sys/reboot.h
-header sys/sendfile.h
 header sys/signal.h
 header sys/statfs.h
 header sys/stropts.h
@@ -5341,7 +5340,6 @@ struct sigcontext
 struct sockaddr_ll
 struct statfs.f_fsid
 struct statfs.f_spare
-struct statvfs.f_type
 struct statx
 struct statx_timestamp
 struct str_list
@@ -5362,10 +5360,6 @@ struct tftphdr
 struct timestamp
 struct timex
 struct udphdr
-struct utmpx.ut_addr_v6
-struct utmpx.ut_exit
-struct utmpx.ut_host
-struct utmpx.ut_session
 telcmds
 type Elf32_Chdr
 type Elf32_Conflict
