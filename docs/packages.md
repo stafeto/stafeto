@@ -1275,6 +1275,8 @@ Exit 0 means all passed, 3 means damage or a trust refusal, 1 means the check
 could not finish (no store, an unreadable or invalid stored revocation list,
 an I/O or memory error, or insufficient privileges), and 2 means bad usage.
 An incomplete check takes precedence over a bad record.
+The service validates the revocation list when it loads it; the check uses that
+copy and does not read the list from the disk again.
 
 At every start the service checks the archive hash, package identity, series,
 signature and revocation before attaching a disk package. The explicit check
