@@ -2810,7 +2810,7 @@ impl Driver<'_> {
         } else {
             true
         };
-        if !allowed {
+        if !allowed || !self.side.tunnel.admit(r.label(), method) {
             return Answer::Status(code(proto_net::NOT_ALLOWED));
         }
         trace::point(P_N_REQ_BEGIN, u32::from(method));

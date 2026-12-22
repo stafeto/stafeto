@@ -52,6 +52,9 @@ The columns:
 | `layerd-changes` | 33 | 34 | 29 | 25 | 10000 | 30 | 1 | base level, lent the level of the highest request it serves | services/layerd/src/changethread.rs |
 | `layerd-registrar` | 31 | 31 | - | - | - | - | - | held at the ceiling by the kernel | services/layerd/src/main.rs |
 | `traced` | 2 | 3 | - | 100 | 10000 | 1 | 0 | fixed | services/init/src/table/net.rs |
+| `wgd-main` | 33 | 44 | - | - | - | - | - | fixed | services/init/src/table/net.rs |
+| `wgd-data` | 44 | 44 | - | 300 | 1000 | 1 | 1 | fixed | services/init/src/table/net.rs |
+| `wgd-shake` | 36 | 44 | - | 1000 | 10000 | 1 | 1 | fixed | services/init/src/table/net.rs |
 | `pkgd` | 32 | 32 | - | - | - | - | - | fixed | services/init/src/table/pkg.rs |
 | `pkgd-worker` | 30 | 30 | - | - | - | - | - | fixed | services/pkgd/src/worker.rs |
 | `input` | 34 | 34 | - | - | - | - | - | fixed | services/init/src/table/input.rs |
@@ -64,6 +67,16 @@ The columns:
 The levels of the programs are 1 to 31 (the shell stands at 30). The `free` level of a record is the highest level its threads without a budget work at. A record with no budgets has `free` 0, which means no cut: all its threads work at its own level, so `clock` (48), `entropy` (48), the process service (52), `pkgd` (32) and `netd` (48 for the stack and its first thread, 58 for the switch) stand there with every thread they make. A record that has budgets has `free` 31 (`uart`, `ramfs`, `pipe`, `tty`, `nvme`, `datafs` and `layerd`), so only its threads with no budget (the one that maps layers, the registrars, the worker and hasher while no budget is bound) stand at 31 or below, the programs' ceiling. The registrar threads take their levels from the base level of their service when they are created, and the table records the levels that result in the images of this tree. The switch of the network service takes its level from this table (`levels::NETD_SWITCH`) in every place of the service.
 
 ## Conditional response times
+
+The VPN switch checks the metadata address once per consumer IPv4 wire
+header. Echo steering takes one UDP port lookup and at most one consumer
+slot check. No payload scan, allocation or extra sweep runs in the switch.
+TCP admission compares a generation's existing count against half the
+usable capacity, including reassignments to a new owner. The usable
+capacity is half the hash slots. The checks run within the existing
+250 us consumer share of the 400 us switch budget per millisecond.
+The share is checked between entries. A final entry can cross that
+boundary. The response calculation assumes demand within budget.
 
 Run `cargo xtask rta` on the host. Each group lists zero-based indices in `init::table::ALL_TABLES` with identical server sets. The frame probe and the two explicit layered tables have labels. The scenario uses the two CPU partitions in `lib/levels`. Each record's CPU, allowance, period and low level must match its role. It includes optional devices listed in the table, even when discovery could skip them, for example the NVMe data disk. Diagnostic spinners run separately and are excluded. The calculation follows the table placement, including `uart` on CPU 0. At startup `init::table::budget_cpu` can move the console to CPU 1. Uncontracted roles show possible CPUs from record masks or explicit assumptions. Their arrival rates remain unknown.
 
@@ -105,6 +118,8 @@ Maximum conditional response across image sets, B = 390560 ns.
 | `traced` | 0 | 6565560 | - | - | no deadline | 0 | - | - |
 | `tty` | 0 | 1415560 | - | - | no deadline | 0 | - | - |
 | `uart` | 0 | 1340560 | - | - | no deadline | 0 | - | - |
+| `wgd-data` | 1 | 1090560 | - | - | no deadline | 0 | - | - |
+| `wgd-shake` | 1 | 3890560 | - | - | no deadline | 0 | - | - |
 <!-- rta:end -->
 
 ### Bursts and the full replenishment queue

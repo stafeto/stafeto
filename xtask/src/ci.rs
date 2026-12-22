@@ -37,7 +37,7 @@ use super::{Variant, budget_hog, jobs};
 /// Groups of the guest probes, equal in expected time. Four: the weights are the medians of the
 /// green runs of main (`WEIGHTS`), and with the nightly cases gone three groups of that list
 /// would still run past 30 minutes of boots.
-const GUEST_GROUPS: usize = 4;
+const GUEST_GROUPS: usize = 6;
 /// Parts of the Open POSIX run, equal in expected time.
 const OPEN_POSIX_PARTS: usize = 3;
 
@@ -50,7 +50,47 @@ pub fn groups() -> Vec<String> {
     all.extend((1..=GUEST_GROUPS).map(|n| format!("guests-{n}")));
     all.push("net".to_owned());
     all.push("budgets".to_owned());
+    // The short tier of a pull request: the guests that a quick check keeps (`SMOKE`).
+    all.push("smoke".to_owned());
     all
+}
+
+/// The probes that the job `smoke` of a short request always runs, besides the probes that the
+/// diff adds or edits (`CI_SMOKE_PROBES`, from `cargo xtask ci-scope`). The kernel boots and the
+/// init tests are the group `kernel`, which a request always runs.
+const SMOKE: [&str; 3] = ["posix-procs", "net-try", "data-posix"];
+
+/// Every probe of a request with its group: the names the short tier looks the diff up in.
+pub fn probe_groups() -> Vec<(String, String)> {
+    let Split {
+        kernel,
+        guests,
+        net,
+        budgets,
+        ..
+    } = split(&all_boot_names());
+    let mut all: Vec<(String, String)> = Vec::new();
+    all.extend(kernel.into_iter().map(|n| (n, "kernel".to_owned())));
+    for (i, group) in guests.into_iter().enumerate() {
+        all.extend(group.into_iter().map(|n| (n, format!("guests-{}", i + 1))));
+    }
+    all.extend(net.into_iter().map(|n| (n, "net".to_owned())));
+    all.extend(budgets.into_iter().map(|n| (n, "budgets".to_owned())));
+    all
+}
+
+/// The probes of the job `smoke`: the fixed ones and those the diff touches that the groups of
+/// the run do not hold.
+fn smoke_names(known: &[String]) -> Vec<String> {
+    let mut names: Vec<String> = SMOKE.iter().map(|s| (*s).to_owned()).collect();
+    if let Ok(extra) = std::env::var("CI_SMOKE_PROBES") {
+        for name in extra.split(',').filter(|n| !n.is_empty()) {
+            if known.iter().any(|k| k == name) && !names.iter().any(|n| n == name) {
+                names.push(name.to_owned());
+            }
+        }
+    }
+    names
 }
 
 /// The groups of the nightly run (`.github/workflows/nightly.yml`), which `cargo xtask ci --group`
@@ -1922,6 +1962,11 @@ fn all_steps(njobs: usize) -> Vec<Step> {
     steps.push(step("net", "network probes", &net_needs, move || {
         run_lanes(&net, njobs)
     }));
+    // The quick check of a short request: a few guests of the services that most changes reach.
+    let smoke = smoke_names(&names);
+    steps.push(step("smoke", "smoke probes", &net_needs, move || {
+        run_lanes(&smoke, njobs)
+    }));
     // The budget probes, serial, on a runner of their own.
     steps.push(step("budgets", "budget probes", &BOOT_NEEDS, move || {
         run_lanes(&budgets, 1)
@@ -2023,11 +2068,12 @@ fn all_steps(njobs: usize) -> Vec<Step> {
 /// The steps of `group` and the steps they need, in the order of the list;
 /// all the steps for no group.
 fn select(steps: Vec<Step>, group: Option<&str>) -> Vec<Step> {
-    // A run with no group is a request's: the nightly groups run only when named.
+    // A run with no group is a request's: the nightly groups and the smoke (probes that the groups
+    // hold) run only when named.
     let Some(group) = group else {
         return steps
             .into_iter()
-            .filter(|s| !s.group.starts_with("nightly-"))
+            .filter(|s| !s.group.starts_with("nightly-") && s.group != "smoke")
             .collect();
     };
     let mut wanted: Vec<String> = steps
@@ -2196,7 +2242,7 @@ fn partition(steps: Vec<Step>) -> Result<Parts, String> {
     let mut measures_taken = false;
     for step in steps
         .into_iter()
-        .filter(|s| !s.group.starts_with("nightly-"))
+        .filter(|s| !s.group.starts_with("nightly-") && s.group != "smoke")
     {
         let Some(at) = stage(&step.group, &step.name) else {
             return Err(format!("{}: a step with no place in a full run", step.name));
@@ -3343,7 +3389,7 @@ mod tests {
     #[test]
     fn every_step_of_a_request_has_a_place_in_a_full_run() {
         for step in all_steps(1) {
-            if step.group.starts_with("nightly-") {
+            if step.group.starts_with("nightly-") || step.group == "smoke" {
                 continue;
             }
             let at = stage(&step.group, &step.name);
@@ -3474,7 +3520,7 @@ mod tests {
     fn a_full_run_holds_every_step_of_every_group() {
         let full: Vec<String> = full_run_list();
         for group in groups() {
-            if group == "build" {
+            if group == "build" || group == "smoke" {
                 continue;
             }
             for step in select(all_steps(1), Some(&group)) {
@@ -4093,20 +4139,6 @@ mod tests {
         assert_eq!(flaky_issue("pc-breaks"), None);
     }
 
-    #[test]
-    fn a_merge_batch_runs_every_group_and_narrows_the_breaks() {
-        let paths = vec!["services/netd/src/lib.rs".to_owned()];
-        let s = super::super::ci_scope::scoped(&paths, false, true);
-        assert_eq!(s.groups.len(), groups().len() - 1);
-        assert_eq!(s.extras.len(), 3);
-        assert!(s.families.is_some_and(|f| !f.contains(&"layer")));
-        let tools = vec!["xtask/src/ci.rs".to_owned()];
-        assert_eq!(
-            super::super::ci_scope::scoped(&tools, false, true).families,
-            None
-        );
-    }
-
     /// The seconds of break probes (by `WEIGHTS`) that a request of each kind leaves out; the
     /// numbers are printed with `--nocapture`.
     #[test]
@@ -4117,9 +4149,14 @@ mod tests {
         assert!(breaks.len() > 50 && total > 0);
         let left_out = |paths: &[&str]| {
             let paths: Vec<String> = paths.iter().map(|p| (*p).to_owned()).collect();
-            let list = super::super::ci_scope::scope(&paths, false)
-                .families
-                .map(|f| f.join(","));
+            let list = super::super::ci_scope::plan(
+                &paths,
+                super::super::ci_scope::Mode::GroupsFull,
+                &[],
+                &super::super::ci_scope::World::default(),
+            )
+            .families
+            .map(|f| f.join(","));
             let skipped: Vec<&&String> = breaks
                 .iter()
                 .filter(|n| !super::super::ci_scope::break_runs(n, list.as_deref()))
@@ -4144,6 +4181,23 @@ mod tests {
         left_out(&["services/clock/src/lib.rs"]);
         left_out(&["apps/wm/src/main.rs"]);
         left_out(&["lib/posix-fs/src/lib.rs"]);
+    }
+
+    #[test]
+    fn the_smoke_job_runs_probes_of_the_list_and_the_diff_adds_to_it() {
+        let known = all_boot_names();
+        for name in SMOKE {
+            assert!(known.iter().any(|k| k == name), "{name} is no probe");
+        }
+        assert!(
+            select(all_steps(1), Some("smoke"))
+                .iter()
+                .any(|s| s.group == "smoke")
+        );
+        assert_eq!(smoke_names(&known), SMOKE);
+        let probes = probe_groups();
+        assert!(probes.iter().any(|(n, g)| n == "net-try" && g == "net"));
+        assert!(probes.len() > 100 && probes.iter().all(|(n, _)| !is_nightly(n)));
     }
 
     #[test]

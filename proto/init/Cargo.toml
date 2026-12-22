@@ -10,6 +10,9 @@ description = "The protocol of init: its method numbers and the start data of a 
 [lib]
 bench = false
 
+[features]
+vpn = []
+
 [dependencies]
 abi = { path = "../../lib/abi" }
 proto-wire = { path = "../wire" }

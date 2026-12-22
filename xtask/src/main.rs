@@ -842,7 +842,12 @@ const POSIX_PROCS_PROGRAMS: [ImageProgram; 10] = [
         &["pending-open", "names-probe"],
     ),
     // Pieces of 64 KiB: the probe's forks copy regions past one piece.
-    ("loader", "loader", 0, &["small-pieces", "fork-commit-fails"]),
+    (
+        "loader",
+        "loader",
+        0,
+        &["small-pieces", "fork-commit-fails"],
+    ),
     ("busybox-probe", "busybox-probe", 0, &["dynamic"]),
     ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
     ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
@@ -3001,6 +3006,7 @@ commands:
   input-probe [--hvf] run the probe of the input service in QEMU: keys sent
             by the monitor reach the focus, the owner of the screen has it,
             and the service's steps under -icount; with --hvf under HVF
+  wgd-probe [restart] Linux WireGuard peer and a QEMU VPN guest on an isolated link
   net-probe zc-pad   delayed completions at TX wrap on one CPU
   net-probe [steps] [MACHINE] run the probe of the network service in QEMU on
             the user network (MACHINE is tcg or hvf): the address by DHCP and
@@ -3113,6 +3119,7 @@ commands:
             against a fake of the instance metadata service on the host: the
             key file and its modes, the request without a token (401), no key,
             and a refused token
+  disk-delay [data|root]  check nginx rates and layered boot on a 600 us disk
   net-try sendfile: with STAFETO_FAST_SENDFILE=1, check file generations and TCP reset on QEMU
   net-try layered-pkg: the package cases alone (`pkg upgrade` over a file of /etc copied up into the layer of the user, with the write guard on); the job `net-try` of ci runs them with the persist cases of both images
   net-try [MACHINE] boot the closest image on QEMU to the try-out on EC2 (boot-aws-qemu.img: the
@@ -3732,6 +3739,7 @@ fn main() {
             Some(_) => Err("gpu-probe [--hvf | refuse]".to_owned()),
         },
         Some("net") => net::run(&args[1..]),
+        Some("wgd-probe") => net_probe::wgd(&args[1..]),
         Some("net-probe") => net_probe::command(&args[1..]),
         Some("net-curl") => net_curl::command(&args[1..]),
         Some("otel-live") => otel_live::command(&args[1..]),
@@ -3745,6 +3753,12 @@ fn main() {
         Some("net-vz") => net_vz::command(&args[1..]),
         Some("net-wget") => net_wget::command(&args[1..]),
         Some("net-ec2-key") => net_ec2_key::command(&args[1..]),
+        Some("disk-delay") => match &args[1..] {
+            [] => nginx_cache::delayed().and_then(|()| net_try::delayed_root()),
+            [mode] if mode == "root" => net_try::delayed_root(),
+            [mode] if mode == "data" => nginx_cache::delayed(),
+            _ => Err("usage: cargo xtask disk-delay [data|root]".into()),
+        },
         Some("net-try") => net_try::command(&args[1..]),
         Some("layer-load") => layer_load::command(&args[1..]),
         Some("layer-time") => layer_time::command(&args[1..]),
@@ -5389,7 +5403,11 @@ fn write_shared_boot_image(
             "the image {name} starts {program}, a program on relibc, and has no entropy service"
         ));
     }
-    let mut cmd = programs_command(profile, programs, env);
+    // Keep virtio-drivers' zerocopy/alloc feature out of the heapless
+    // responder's rand_chacha dependency graph.
+    let (heapless, drivers): (Vec<_>, Vec<_>) =
+        programs.iter().copied().partition(|p| p.1 == "wgd");
+    let mut cmd = programs_command(profile, &drivers, env);
     let target = target_dir();
     let mut sources = Vec::new();
     // An image with the layer service sends the paths of every POSIX program of it through that
@@ -5402,6 +5420,9 @@ fn write_shared_boot_image(
     };
     {
         let _building = BUILD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        if !heapless.is_empty() {
+            run_cmd(&mut programs_command(profile, &heapless, env))?;
+        }
         run_cmd(&mut cmd)?;
         let dynamic: Vec<&str> = programs
             .iter()
@@ -5912,6 +5933,12 @@ fn write_elf_image(
             .any(|(file, _, _)| *file == "posix-clock-service")
     {
         list.push((rtc::SEED_FILE, seed.as_slice()));
+    }
+    let vpn_fixture = net_probe::vpn_fixture();
+    if name == "boot-wgd-probe.img" {
+        list.push(("wgd.conf", &vpn_fixture));
+    } else if name == "boot-wgd-restart.img" {
+        list.push(("wgd.conf", b"VPC 10.0.2.0/24\nPeer a4e09292b651c278b9772c569f5fa9bb13d906b46ab68c9df9dc2b4409f8a209 192.0.2.1\n"));
     }
     let first = list.len() as u32;
     for (file, bytes) in elf_names.iter().zip(&elf_bytes) {

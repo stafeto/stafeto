@@ -477,7 +477,7 @@ impl Disk {
 /// How long a read of the disk takes at the least in a build with `probe-disk-delay`, in microseconds
 /// from the request that goes out (a gp3 volume answers in about 600).
 #[cfg(feature = "probe-disk-delay")]
-const PROBE_DISK_DELAY_US: u64 = 600;
+pub(crate) const PROBE_DISK_DELAY_US: u64 = 600;
 
 impl Device for Disk {
     fn sectors(&self) -> u64 {

@@ -113,6 +113,11 @@ pub fn check_sent(frame: &[u8], v: Verdict) {
         "a frame with a foreign source MAC passed"
     );
     if frame[12..14] == [8, 0] {
+        assert_ne!(frame[30..34], [169, 254, 169, 254]);
+        if frame[23] == 1 {
+            assert_eq!(&frame[34..36], &[8, 0]);
+            assert!(u16::from_be_bytes([frame[38], frame[39]]) >= 49152);
+        }
         assert_eq!(
             frame[26..30],
             OWN.ip,

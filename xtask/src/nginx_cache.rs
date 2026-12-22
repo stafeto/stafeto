@@ -221,13 +221,20 @@ fn requests(connections: &mut [Connection], requests: usize) -> Result<Duration,
 }
 
 /// The first request, which waits for nginx to listen.
-fn first(address: SocketAddr) -> Result<(), String> {
+fn first(address: SocketAddr, tag: &str) -> Result<(), String> {
     let started = Instant::now();
     loop {
-        let answer =
-            Connection::open(address, Duration::from_secs(2)).and_then(|mut c| c.get("/page.html"));
+        let mut latency = Duration::ZERO;
+        let answer = Connection::open(address, Duration::from_secs(2)).and_then(|mut c| {
+            let sent = Instant::now();
+            c.get_observed("/page.html", || latency = sent.elapsed())
+        });
         match answer {
-            Ok(body) => return nginx_probe::same("the first page", &body, page()),
+            Ok(body) => {
+                nginx_probe::same("the first page", &body, page())?;
+                println!("nginx-cache: {tag} first byte {} us", latency.as_micros());
+                return Ok(());
+            }
             Err(_) if started.elapsed() < Duration::from_secs(60) => {
                 std::thread::sleep(Duration::from_millis(300))
             }
@@ -239,7 +246,7 @@ fn first(address: SocketAddr) -> Result<(), String> {
 /// A warm batch and a counted batch against `address`, the counts of the service from the console
 /// between the marks the shell prints.
 fn measure(run: &mut qemu::Run, address: SocketAddr, tag: &str) -> Result<Batch, String> {
-    first(address)?;
+    first(address, tag)?;
     // reuseport can route new connections to workers with cold file caches.
     let mut connections = (0..CONNECTIONS)
         .map(|_| Connection::open(address, Duration::from_secs(30)))
@@ -352,6 +359,13 @@ pub fn run(machine: &'static qemu::Machine, broken: bool) -> Result<Measured, St
     let output = guest.stop();
     symbolize::backtrace(&output.lines, &kernel.elf);
     let measured = talked?;
+    if !output
+        .lines
+        .iter()
+        .any(|l| l.contains("datafs: read floor 600 us"))
+    {
+        return Err("nginx-cache: missing 600 us disk delay".into());
+    }
     nginx_probe::verdict(&output.lines)?;
     let elapsed = started.elapsed();
     if elapsed > RUN_WITHIN {
@@ -382,6 +396,31 @@ fn print(label: &str, b: &Batch) {
         b.data_hits(),
         b.rate()
     );
+}
+
+/// The nightly compares two otherwise identical batches on the same host.
+pub fn delayed() -> Result<(), String> {
+    let measured = run(&qemu::VIRT, false)?;
+    print("data volume", &measured.data);
+    print("RAM files", &measured.reference);
+    rate_gate(&measured)
+}
+
+fn rate_gate(m: &Measured) -> Result<(), String> {
+    verdict(m)?;
+    let data = m.data.rate();
+    let ram = m.reference.rate();
+    if !ram.is_finite() || ram <= 0.0 || !data.is_finite() || data < ram * 0.5 {
+        return Err(format!(
+            "disk-delay: {data:.1} answers/s below half the RAM rate of {ram:.1} answers/s or invalid measurement"
+        ));
+    }
+    println!(
+        "disk-delay: {data:.1} answers/s, {:.1}% of RAM, {:.5} reads/request",
+        100.0 * data / ram,
+        m.data.reads_per_request()
+    );
+    Ok(())
 }
 
 /// `cargo xtask nginx-probe cache [break] [MACHINE]`.
@@ -487,6 +526,14 @@ mod tests {
             reference: b,
         };
         assert!(verdict(&ok).is_ok());
+        assert!(rate_gate(&ok).is_ok());
+        assert!(
+            rate_gate(&Measured {
+                data: Batch { seconds: 4.01, ..b },
+                reference: b
+            })
+            .is_err()
+        );
         let two = Batch {
             after: Counts {
                 reads: before.reads + 4000,

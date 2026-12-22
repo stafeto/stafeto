@@ -1629,7 +1629,10 @@ pub fn restartloop_breaks(machine: &qemu::Machine) -> Result<(), String> {
             None => &["phase-restartloop"],
         };
         let layerd: &'static [&'static str] = match layerd_break {
-            Some(b) => Box::leak(vec!["probe-restart", b].into_boxed_slice()),
+            // The check of the service waits at its start, so it is in work when the ROLLBACK
+            // comes on a host of any speed (a fast host ends the check of 8,192 names within
+            // the silence of the probe, and the break would hold nothing).
+            Some(b) => Box::leak(vec!["probe-restart", "probe-slow-check", b].into_boxed_slice()),
             None => &["probe-restart"],
         };
         let disk = building_disk()?;
