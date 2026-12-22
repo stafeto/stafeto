@@ -668,6 +668,9 @@ pub fn log_peek_other(
     next: u64,
     records: &mut [[u8; LOG_RECORD]; LOG_BATCH],
 ) -> Result<(LogBatch, u64), Error> {
+    if k == abi::LOG_BOOT {
+        return Err(Error::InvalidArgs);
+    }
     peek_other(resource, k, next, 0, records)
 }
 
@@ -682,6 +685,18 @@ pub fn log_peek_console(
     records: &mut [[u8; LOG_RECORD]; LOG_BATCH],
 ) -> Result<(LogBatch, u64), Error> {
     peek_other(resource, k, next, abi::LOG_PEEK_SEEN, records)
+}
+
+/// `log_peek_other` for the boot log (abi::LOG_BOOT): what the kernel wrote on
+/// its own port before a driver took it, from the record `next - 1`, as one
+/// log for the whole system. `lost` of the answer is the records that did not
+/// fit. INVALID_ARGS for `next` 0.
+pub fn log_peek_boot(
+    resource: &Handle<Resource>,
+    next: u64,
+    records: &mut [[u8; LOG_RECORD]; LOG_BATCH],
+) -> Result<(LogBatch, u64), Error> {
+    peek_other(resource, abi::LOG_BOOT, next, 0, records)
 }
 
 fn peek_other(

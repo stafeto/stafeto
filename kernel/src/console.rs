@@ -26,6 +26,9 @@
 //! out in one write when it fits. The wait for the lock is at most the
 //! lines the other CPUs write ahead, each of up to `LINE` bytes; the panic
 //! path waits for it a bounded time and writes without it after that.
+//! What goes out on the port is also appended to the boot log (`write_bytes`,
+//! crate::log::boot_add) until the first device window over the port or the
+//! report of a panic.
 //! Interrupts are masked in the kernel: atomics stand for a lock.
 
 use crate::arch::{mmio, timer};
@@ -66,6 +69,9 @@ static WINDOWS: AtomicU32 = AtomicU32::new(0);
 static RETURNED: AtomicBool = AtomicBool::new(false);
 /// A report that ends in a panic took the port: its CPU writes to it.
 static TAKEN: AtomicBool = AtomicBool::new(false);
+/// The first device window over the port was made: the boot log takes no more
+/// bytes, and giving the port back does not open it again.
+static BOOT_CLOSED: AtomicBool = AtomicBool::new(false);
 /// The lock of the port: held by the CPU that puts bytes on it.
 static PORT_LOCK: AtomicBool = AtomicBool::new(false);
 /// A panic waited for `PORT_LOCK` for the whole bound: whoever holds it is
@@ -232,6 +238,7 @@ pub fn covers_port(base: u64, pages: u64) -> bool {
 /// port from the kernel (spec 3.2, 9). O(1).
 pub fn window_made(base: u64, pages: u64) {
     if covers(port(), base, pages) {
+        BOOT_CLOSED.store(true, Relaxed);
         WINDOWS.fetch_add(1, Relaxed);
     }
 }
@@ -298,8 +305,15 @@ fn putc_16550(byte: u8) {
 /// when the last window over it went since the last write (spec 3.2).
 /// Nothing without a port.
 pub fn write_bytes(bytes: &[u8]) {
-    let _held = lock_port();
+    let held = lock_port();
     put_bytes(bytes);
+    // The boot log keeps what the kernel put on its port until a driver took
+    // it (spec 3.2): under the port's lock, so its order is the port's, and
+    // only with the lock really held, with no report that ends in a panic
+    // writing and no device window made so far. O(LINE).
+    if held.0 && port().size > 0 && !TAKEN.load(Relaxed) && !BOOT_CLOSED.load(Relaxed) {
+        crate::log::boot_add(bytes);
+    }
 }
 
 /// The bytes of `write_bytes`, with the lock taken.
