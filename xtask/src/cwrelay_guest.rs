@@ -720,7 +720,7 @@ fn stream_after(
     boot_stream(&fake.events(), run.lines())
 }
 
-/// A slow start of the network: the metadata service answers after 110 s, so the program reads
+/// A slow start of the network: the metadata service answers 70 s after the shell is up, so the program reads
 /// the console for a long time before it knows it is on, and the stand-in prints 200 numbered
 /// lines meanwhile (more than the mirror holds). With `broken` the reader starts only once the
 /// user data has come, and the check must say that lines were lost; so it must when the mirror
@@ -739,7 +739,7 @@ fn slow_start(
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| e.to_string())?
         .as_secs()
-        + 110;
+        + 3600;
     fake.set("imds-until", &late.to_string())?;
     let mut run = boot(machine, kernel, image, &fake)?;
     let result = (|| -> Result<(), String> {
@@ -753,6 +753,15 @@ fn slow_start(
         run.send("S=ok")?;
         run.expect("# ", DIALOG_STEP)?;
         capture(&mut run, "touch /tmp/fill-go", "s1", DIALOG_STEP)?;
+        // The metadata service stays silent until now, and answers 70 s from now: the stand-in
+        // prints its lines in that time, and the program (which waits 120 s from its start) has
+        // not read the user data yet.
+        let answer_at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(|e| e.to_string())?
+            .as_secs()
+            + 70;
+        fake.set("imds-until", &answer_at.to_string())?;
         run.expect_seen(
             "cwrelay: on, logs yes, metrics every 10 s, spans yes",
             BOOT_WITHIN,
@@ -782,7 +791,7 @@ fn slow_start(
                     ));
                 }
                 println!(
-                    "net-cwrelay: a slow start of the network (110 s) loses none of 200 lines, none twice ok"
+                    "net-cwrelay: a slow start of the network (70 s) loses none of 200 lines, none twice ok"
                 );
                 Ok(())
             }
