@@ -176,6 +176,8 @@ table-os-test-layer = []
 table-busybox = []
 table-busybox-dialog = []
 busybox-tests = ["table-busybox-dialog"]
+busybox-tests-data = ["busybox-tests"]
+busybox-tests-layer = ["busybox-tests-data"]
 # The dialog of the shell with the data volume (xtask vi-dialog).
 table-busybox-dialog-data = []
 # The games image: the dialog with the quota of Doom (xtask doom-headless).

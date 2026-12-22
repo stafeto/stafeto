@@ -2842,7 +2842,7 @@ commands:
   ls        run BusyBox ls against the RAM file service in QEMU
   layer-names  check that the layer's libraries export no C name
   coverage  compare POSIX.1-2024 XSH names with relibc and the POSIX startup archive
-  os-test [--jobs N] run os-test's io, malloc, process, signal and basic spawn,
+  os-test [--layered | --data] [--jobs N] run os-test's io, malloc, process, signal and basic spawn,
             exec and fork tests on relibc, a boot a suite with the tests started from
             files, N boots at a time;
             the table goes to target/measure/os-test.txt; fails when a
@@ -2853,7 +2853,8 @@ commands:
   data-save a file saved the way sed -i saves it (temporary file, mode, fsync, rename) under /data and
             read back after a second boot on the same disk (the Open POSIX runner's image with the data
             file service); replaces the plan's vi scenario
-  open-posix [--data | --layered] [--full | --only PREFIX] [--jobs N] run the Open POSIX Test Suite (LTP 20260930)
+  open-posix [--data | --layered] [--full | --files | --only PREFIX] [--jobs N] run the Open POSIX Test Suite (LTP 20260930)
+            --files selects the data volume's file sections on any root
             on relibc in bounded batches, N boots at a time; without --full only
             the tests of tests/open-posix/pass.txt, which must all pass; --only
             runs the tests whose names start with PREFIX and shows their logs; the
@@ -3423,6 +3424,10 @@ fn main() {
         Some("gles-window") => gles_window::probe(&qemu::VIRT_1G),
         Some("gles-probe") => gles_probe::command(&args[1..], &qemu::VIRT_1G),
         Some("os-test") => match &args[1..] {
+            [flag, rest @ ..] if flag == "--layered" || flag == "--data" => {
+                jobs::parse_jobs("os-test", rest)
+                    .and_then(|jobs| ostest::run_variant(flag == "--layered", jobs))
+            }
             [flag, rest @ ..] if flag == "--full-basic" => {
                 jobs::parse_jobs("os-test --full-basic", rest).and_then(ostest::run_full_basic)
             }
@@ -3448,6 +3453,7 @@ fn main() {
             };
             let (select, rest) = match args {
                 [flag, rest @ ..] if flag == "--full" => (openposix::Select::Full, rest),
+                [flag, rest @ ..] if flag == "--files" => (openposix::Select::Files, rest),
                 [flag, prefix, rest @ ..] if flag == "--only" => {
                     (openposix::Select::Prefix(prefix.clone()), rest)
                 }

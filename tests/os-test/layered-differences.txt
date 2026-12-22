@@ -1,0 +1,11 @@
+io/open-tmpdir-rdonly-trunc	open: EROFS
+io/open-tmpdir-rdwr	open: EROFS
+io/open-tmpdir-rdwr-append	open: EROFS
+io/open-tmpdir-rdwr-creat	open: EROFS
+io/open-tmpdir-rdwr-directory	open: EROFS
+io/open-tmpdir-rdwr-trunc	open: EROFS
+io/open-tmpdir-wronly	open: EROFS
+io/open-tmpdir-wronly-append	open: EROFS
+io/open-tmpdir-wronly-creat	open: EROFS
+io/open-tmpdir-wronly-directory	open: EROFS
+io/open-tmpdir-wronly-trunc	open: EROFS

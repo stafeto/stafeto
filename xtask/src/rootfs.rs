@@ -894,7 +894,9 @@ pub struct LayerPackage {
 
 /// The shell images whose init table has the data file service: the images of the try-out.
 pub fn has_data_service(name: &str) -> bool {
-    is_aws_image(name) || name == crate::vi_dialog::IMAGE
+    is_aws_image(name)
+        || name == crate::vi_dialog::IMAGE
+        || (name == "boot-busybox-tests.img" && crate::busybox_tests::has_volume())
 }
 
 /// The images of the try-out on EC2 and on QEMU.
@@ -1422,6 +1424,27 @@ fn rtbench() -> Vec<RootFile> {
 /// the rest of the run of xtask.
 pub fn os_test(tests: &[(String, Vec<u8>)]) -> Vec<RootFile> {
     os_test_with_fixtures(tests, &[])
+}
+
+/// Keep executable files on the image while exercising a writable data cwd.
+pub fn os_test_data(tests: &[(String, Vec<u8>)]) -> Vec<RootFile> {
+    let mut files = os_test(tests);
+    let mut list = String::from("mkdir /data/tmp\nenv TMPDIR /data/tmp\n");
+    for (name, _) in tests {
+        // These upstream cases spawn themselves through a relative path.
+        // Their executable tree lives on the image; TMPDIR stays on data.
+        if name.starts_with("basic/spawn/") || name.starts_with("basic/unistd/") {
+            list.push_str(&format!("{name} /os-test/basic {}\n", &name[6..]));
+        } else {
+            list.push_str(&format!("{name} /data/tmp /os-test/{name}\n"));
+        }
+    }
+    let entry = files
+        .iter_mut()
+        .find(|f| f.path == "/os-test/list")
+        .unwrap();
+    entry.source = Some(Source::Bytes("list", list.into_bytes().leak()));
+    files
 }
 
 /// The databases of `netdb.h` that the images of os-test carry in `/etc`.

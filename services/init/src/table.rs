@@ -2165,12 +2165,35 @@ pub const TABLE: &[Record] = ramfs::OS_TEST_DATA_TABLE;
 pub const TABLE: &[Record] = ramfs::OS_TEST_LAYER_TABLE;
 #[cfg(feature = "table-busybox")]
 pub const TABLE: &[Record] = ramfs::BUSYBOX_TABLE;
-#[cfg(feature = "busybox-tests")]
+#[cfg(all(feature = "busybox-tests", not(feature = "busybox-tests-data")))]
 pub const TABLE: &[Record] = &{
     let mut table = [ramfs::BUSYBOX_DIALOG_TABLE[0]; ramfs::BUSYBOX_DIALOG_TABLE.len()];
     table.copy_from_slice(ramfs::BUSYBOX_DIALOG_TABLE);
     // runtest, its sh -e child, a command substitution and a fourth pipeline stage.
     table[2].quota += 4 * ramfs::BUSYBOX_DIALOG_QUOTA;
+    table
+};
+#[cfg(feature = "busybox-tests-data")]
+pub const TABLE: &[Record] = &{
+    #[cfg(not(feature = "busybox-tests-layer"))]
+    let mut table = [ramfs::BUSYBOX_DIALOG_DATA_TABLE[0]; 11];
+    #[cfg(feature = "busybox-tests-layer")]
+    let mut table = [ramfs::BUSYBOX_DIALOG_DATA_TABLE[0]; 12];
+    let mut i = 0;
+    while i < ramfs::BUSYBOX_DIALOG_DATA_TABLE.len() {
+        table[i] = ramfs::BUSYBOX_DIALOG_DATA_TABLE[i];
+        i += 1;
+    }
+    table[2].quota += 4 * ramfs::BUSYBOX_DIALOG_QUOTA;
+    #[cfg(feature = "busybox-tests-layer")]
+    {
+        table[11] = table[7];
+        table[11].waits = &[Wait {
+            service: "layerd",
+            deadline_ms: base::LAYERD_READY_MS,
+        }];
+        table[7] = pkg::LAYERD;
+    }
     table
 };
 #[cfg(all(feature = "table-busybox-dialog", not(feature = "busybox-tests")))]

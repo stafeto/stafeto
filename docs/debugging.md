@@ -300,6 +300,25 @@ The longest guest group falls from 2250 s to 1647 s of probes (the job took 2428
 
 The names of the checks that GitHub shows for a request are the names of the jobs: `build`, `host`, `kernel`, `os-test`, `open-posix-1`, `open-posix-2`, `open-posix-3`, `guests-1` to `guests-6`, `net`, `budgets`, `smoke`, `doom-probe`, `nginx-probe`, `pkg` and `ci`. `guests-4` is new and no name changed. `ci` is the job that is green when all the others are, and the only check a branch rule or the merge queue needs to require; a rule that lists the groups one by one must add `guests-4`. The nightly jobs (`nightly-boots`, `nightly-breaks`, `nightly-datafs-1`, `nightly-datafs-2`, `nightly-stress`, `report`) belong to the workflow `nightly` and no rule requires them.
 
+### Weekly file checks
+
+`python3 tools/root-matrix.py` runs `open-posix --files`, `os-test` and
+`busybox-tests new` on RAM, the layered root and the data volume, in
+sequence. The Sunday workflow saves the logs and sorted pass lists in
+`target/measure/roots`. A repeated BusyBox name counts each time it runs.
+The comparison prints both gains and losses against RAM.
+
+The Open POSIX selection covers the pinned file sections, including
+`mmap/1-2`. Its volume tests use `TMPDIR=/data/tmp`. On the data volume
+os-test also changes directory there except for spawn and unistd tests
+that run their own relative executable paths. BusyBox creates its case
+directory under `/data/bb`. Absolute paths in upstream tests stay intact.
+
+Each os-test and BusyBox variant uses the RAM list less its named
+`*-differences.txt` entries. Each listed difference must still run and
+fail with the recorded outcome. A missing case fails the check.
+Open POSIX uses its existing lists for each root.
+
 ### The nightly run
 
 `nightly-boots` also runs `cargo xtask event-suites` as a separate step.

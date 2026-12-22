@@ -664,6 +664,25 @@ pub fn licence() -> Result<(&'static str, Vec<u8>), String> {
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
+// The probe link plan and boot table must select the same filesystem.
+// Both live for one xtask invocation, including the retry of a lost test.
+static VARIANT: OnceLock<&'static str> = OnceLock::new();
+
+fn suite_files(tests: &[(String, Vec<u8>)]) -> Vec<rootfs::RootFile> {
+    if VARIANT.get() == Some(&"data") {
+        rootfs::os_test_data(tests)
+    } else {
+        rootfs::os_test(tests)
+    }
+}
+
+pub fn run_variant(layered: bool, jobs: usize) -> Result<(), String> {
+    VARIANT
+        .set(if layered { "layer" } else { "data" })
+        .map_err(|_| "os-test root already selected")?;
+    run_in_budget(jobs)
+}
+
 /// The suites within BUDGET (`cargo xtask os-test`), `jobs` boots at a
 /// time: the run stops once the budget is spent, and the tests of PASSING
 /// pass.
@@ -814,7 +833,29 @@ pub fn finish(plan: Plan) -> Result<(), String> {
         None => list,
     };
     let (lost, new) = compare(&list, &rows);
-    let (lost, floated) = retry_lost(lost)?;
+    let (lost, floated) = if let Some(root) = VARIANT.get() {
+        let expected = match *root {
+            "layer" => include_str!("../../tests/os-test/layered-differences.txt"),
+            _ => include_str!("../../tests/os-test/data-differences.txt"),
+        };
+        let mut differences = Vec::new();
+        for name in lost {
+            let Some((_, Verdict::Fail, detail)) = rows.iter().find(|r| r.0 == name) else {
+                return Err(format!("os-test {root}: missing or incomplete {name}"));
+            };
+            differences.push(format!("{name}\t{}", detail.trim_end()));
+        }
+        differences.sort();
+        for line in &differences {
+            println!("os-test {root} differs from RAM: {line}");
+        }
+        if differences.iter().map(String::as_str).ne(expected.lines()) {
+            return Err(format!("os-test {root}: changed differences from RAM"));
+        }
+        (Vec::new(), Vec::new())
+    } else {
+        retry_lost(lost)?
+    };
     let held = exceptions_not_held(&read_exceptions()?, &rows, plan.suite.as_deref());
     if !held.is_empty() {
         return Err(format!(
@@ -898,12 +939,7 @@ fn retry_lost(lost: Vec<String>) -> Result<(Vec<String>, Vec<String>), String> {
         return Ok((lost, Vec::new()));
     }
     let kernel = build(Variant::Normal)?;
-    let (log, _) = boot(
-        &kernel,
-        "os-test-again.img",
-        rootfs::os_test(&files),
-        TIMEOUT,
-    )?;
+    let (log, _) = boot(&kernel, "os-test-again.img", suite_files(&files), TIMEOUT)?;
     let mut still = Vec::new();
     let mut floated = Vec::new();
     for name in lost {
@@ -1326,7 +1362,10 @@ fn test_elf(test: &Test, object: &str, elfs: &Path) -> Result<Vec<u8>, String> {
     static LINK: OnceLock<Result<ProbeLink, String>> = OnceLock::new();
     let work = elfs.parent().unwrap_or(elfs).join("link");
     let link = LINK
-        .get_or_init(|| ProbeLink::new(object, &work))
+        .get_or_init(|| match VARIANT.get() {
+            Some(feature) => ProbeLink::new_with(object, &work, &[*feature]),
+            None => ProbeLink::new(object, &work),
+        })
         .as_ref()
         .map_err(Clone::clone)?;
     let name = test.name.replace('/', "__");
@@ -1352,7 +1391,19 @@ pub(crate) fn boot(
     files: Vec<rootfs::RootFile>,
     timeout: Duration,
 ) -> Result<(String, Vec<String>), String> {
-    boot_with(kernel, image, &PROGRAMS, files, timeout, None)
+    let Some(&variant) = VARIANT.get() else {
+        return boot_with(kernel, image, &PROGRAMS, files, timeout, None);
+    };
+    let disk = target_dir().join(format!("os-test-{}.img", crate::unique_id()));
+    let result = if variant == "layer" {
+        crate::data_image::make_layer_blank_volume(&disk, 256 << 20)
+            .and_then(|()| boot_with(kernel, image, &PROGRAMS_LAYER, files, timeout, Some(&disk)))
+    } else {
+        crate::qemu::store_file(&disk, 64 << 20, true)
+            .and_then(|()| boot_with(kernel, image, &PROGRAMS_DATA, files, timeout, Some(&disk)))
+    };
+    let _ = std::fs::remove_file(disk);
+    result
 }
 
 /// `boot` with the programs of the image and, for the Open POSIX tests on the data volume, the
@@ -1458,7 +1509,7 @@ fn suite_jobs(
                 let (log, _) = boot(
                     &kernel,
                     &image,
-                    rootfs::os_test(&files),
+                    suite_files(&files),
                     left(&format!("in {suite}"))?.min(TIMEOUT),
                 )?;
                 // A group the runner could not empty in 3 s (#342): the
