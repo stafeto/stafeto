@@ -9053,6 +9053,7 @@ fn posix_math_probe() -> Result<(), String> {
         "posix-math: long double constants of binary128 ok",
         "posix-math: NaN and signed zero ok",
         "posix-math: rounding and exceptions ok",
+        "posix-math: underflow flags of asin atan atan2 fma ok",
         "posix-math: thread floating-point isolation ok",
         "posix-math: done failures 0",
         "init: posix-procs ended: exit code 0, not restarted",

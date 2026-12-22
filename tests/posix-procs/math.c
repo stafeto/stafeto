@@ -77,6 +77,73 @@ static void special(void) {
     puts("posix-math: NaN and signed zero ok");
 }
 
+/* Tiny results raise UNDERFLOW with INEXACT (C23 F.10, libc-test math/asin,
+ * atan, atan2 and fma): the argument is subnormal, the answer is the argument
+ * or a subnormal. Each call runs with clear flags. */
+static int raised(int mask) {
+    int flags = fetestexcept(FE_ALL_EXCEPT);
+    return (flags & mask) == mask && (flags & (FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW)) == 0;
+}
+
+static void underflow_flags(void) {
+    volatile double dmin = 0x0.0000000000001p-1022, dhalf = 0x0.8p-1022;
+    volatile float fmin = 0x1p-149f, fhalf = 0x1p-127f;
+    volatile double one = 1.0, big = 0x1p1023;
+    volatile float fone = 1.0f, fbig = 0x1p127f;
+    const int both = FE_UNDERFLOW | FE_INEXACT;
+    CHECK(fesetround(FE_TONEAREST) == 0);
+#define FLAGS(name, call) do { \
+    CHECK(feclearexcept(FE_ALL_EXCEPT) == 0); \
+    volatile double r_ = (double)(call); (void)r_; \
+    if (!raised(both)) { \
+        printf("posix-math: FAIL line %d: %s flags %#x\n", __LINE__, name, \
+               fetestexcept(FE_ALL_EXCEPT)); \
+        fflush(stdout); _exit(1); \
+    } \
+} while (0)
+    FLAGS("asin", asin(dmin));
+    FLAGS("asin", asin(-dhalf));
+    FLAGS("asinf", asinf(fmin));
+    FLAGS("asinf", asinf(-fhalf));
+    FLAGS("atan", atan(dmin));
+    FLAGS("atan", atan(-dhalf));
+    FLAGS("atanf", atanf(fmin));
+    FLAGS("atan2", atan2(dhalf, one));
+    FLAGS("atan2", atan2(one, big));
+    FLAGS("atan2f", atan2f(fhalf, fone));
+    FLAGS("atan2f", atan2f(fone, fbig));
+    /* A normal result of the same functions raises INEXACT only. */
+    CHECK(feclearexcept(FE_ALL_EXCEPT) == 0);
+    volatile double quarter = asin(0.25); (void)quarter;
+    CHECK(fetestexcept(FE_ALL_EXCEPT) == FE_INEXACT);
+    /* fma: the tiny result of a fused operation under each rounding mode. */
+    const int modes[] = {FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
+    for (unsigned i = 0; i < 4; ++i) {
+        CHECK(fesetround(modes[i]) == 0);
+        volatile double a = 0x1.000000001p-1000, b = 0x1.000000001p-30, c = -0x0.00000000001p-1022;
+        FLAGS("fma", fma(a, b, c));
+    }
+    for (unsigned i = 0; i < 4; ++i) {
+        CHECK(fesetround(modes[i]) == 0);
+        volatile float af = 0x1p-120f, bf = 0x1p-120f, cf = 0x1p-149f;
+        FLAGS("fmaf", fmaf(af, bf, cf));
+    }
+    CHECK(fesetround(FE_TONEAREST) == 0);
+    CHECK(feclearexcept(FE_ALL_EXCEPT) == 0);
+    /* fmal rounds once at 113 bits: (1+2^-112)^2-1 is 2^-111 plus a tie that
+     * goes to the even neighbour. Binary128 arithmetic is software and rounds
+     * to nearest only, so the directed modes are not checked for it. */
+    volatile long double e = 0x1p-112L, x = 1.0L + e, m = -1.0L;
+    CHECK(fmal(x, x, m) == 0x1p-111L);
+    /* A subnormal binary128 result keeps all its bits: 2^-16400 + 2^-16494. */
+    volatile long double tiny = 0x1p-8200L, least = 0x1p-16494L;
+    CHECK(fmal(tiny, tiny, least) == 0x1p-16400L + 0x1p-16494L);
+    CHECK(fesetround(FE_TONEAREST) == 0);
+    CHECK(feclearexcept(FE_ALL_EXCEPT) == 0);
+#undef FLAGS
+    puts("posix-math: underflow flags of asin atan atan2 fma ok");
+}
+
 static double rounded(double x) {
     volatile double value = x;
     return rint(value);
@@ -202,6 +269,7 @@ int main(void) {
     scalar();
     long_double_limits();
     special();
+    underflow_flags();
     environment();
     threads();
     puts("posix-math: done failures 0");
