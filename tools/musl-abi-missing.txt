@@ -5320,7 +5320,6 @@ struct igmp
 struct in6_pktinfo
 struct in6_rtmsg
 struct in_pktinfo
-struct inotify_event
 struct ip
 struct ip6_dest
 struct ip6_ext
