@@ -907,13 +907,32 @@ impl State {
     pub(crate) fn within_data(&self, pages: usize) -> Result<(), i32> {
         let limit = LIMIT_DATA.load(Ordering::Relaxed);
         if limit != u64::MAX {
-            let used =
-                self.space.count(Page::User) + self.space.count(Page::Own) - self.map.guard_pages();
+            let (lazy, present) = self.lazy_pages();
+            let used = (self.space.count(Page::User) + self.space.count(Page::Own)
+                - self.map.guard_pages())
+            .saturating_sub(lazy)
+                + present;
             if ((used + pages) * PAGE) as u64 > limit {
                 return Err(ENOMEM);
             }
         }
         Ok(())
+    }
+
+    /// The pages of the lazy objects the program maps (a thread's stacks), and how many of
+    /// them have frames (`object_info` MEMORY of each object; an object the kernel cannot
+    /// tell about counts whole). The quota pays for the frames alone, and so do
+    /// RLIMIT_DATA and the room `mlockall` has to lock.
+    pub(crate) fn lazy_pages(&self) -> (usize, usize) {
+        let (mut mapped, mut present) = (0, 0);
+        for (index, object) in self.map.objects().filter(|(_, object)| object.lazy) {
+            let pages: usize = self.map.pieces_of(index).map(|piece| piece.pages()).sum();
+            let held = rt::sys::memory_info(&object.handle)
+                .map_or(pages, |info| (info.pages as usize).min(pages));
+            mapped += pages;
+            present += held;
+        }
+        (mapped, present)
     }
 
     /// A run of `pages` unbacked pages of the room, from the bottom or the

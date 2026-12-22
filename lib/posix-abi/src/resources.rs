@@ -92,9 +92,11 @@ pub fn lock_check(bytes: u64) -> Result<(), i32> {
 pub fn lock_all(current: bool, future: bool) -> Result<(), i32> {
     if current {
         let used = rt::sys::process_memory(crate::allocation::process()).map_or(0, |m| m.used);
-        lock_check(used)?;
         // The pages of the threads' stacks that no touch has reached have no
-        // frames yet: they take them now, as a lock of memory means.
+        // frames yet: they take them now, as a lock of memory means, and the
+        // limit is checked against the memory the process holds then, before
+        // any frame is taken.
+        lock_check(used.saturating_add(crate::mmap::lazy_missing_bytes()))?;
         crate::mmap::commit_lazy(None)?;
     } else {
         lock_check(0)?;
