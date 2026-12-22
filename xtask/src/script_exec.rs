@@ -100,6 +100,24 @@ fn cases() -> Vec<Case> {
             lines: vec!["over-ran".into()],
             status: 0,
         },
+        // A program of the user's that stands earlier in PATH wins over an applet of the same name,
+        // one that runs inside the shell (`ls`) and one that is started as a file (`wc`).
+        Case {
+            name: "ls",
+            body: "echo mine-ls:$1\\n".into(),
+            args: "s",
+            by_name: true,
+            lines: vec!["mine-ls:s".into()],
+            status: 0,
+        },
+        Case {
+            name: "wc",
+            body: "echo mine-wc:$1\\n".into(),
+            args: "s",
+            by_name: true,
+            lines: vec!["mine-wc:s".into()],
+            status: 0,
+        },
         // The loader does not read `#!` of the RAM root (the lower set): a file whose interpreter
         // is missing is still no program (ENOEXEC) and the shell runs it itself.
         Case {
