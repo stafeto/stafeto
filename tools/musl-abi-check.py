@@ -262,6 +262,15 @@ def main():
     for name in names:
         rows += [(name, name), (name + " size", f"sizeof(({name}))"),
                  (name + " signed", f"((__typeof__({name}))-1 < 0)")]
+    # Floating-point constants: the class of the type (float, double, long double) and the bits
+    # of the value, which an integer conversion would hide (DBL_EPSILON as 0.25).
+    for name in names:
+        body = mm.get(name, "")
+        if re.fullmatch(r"\(?-?(\d+\.\d*|\.\d+|\d+[eE][-+]?\d+|0x[0-9a-fA-F.]+p[-+]?\d+)([eE][-+]?\d+)?[fFlL]?\)?", body.strip()):
+            rows += [(name + " kind", f"_Generic(({name}), float: 1, double: 2, long double: 3, default: 0)"),
+                     (name + " bits", f"(long long)__builtin_bit_cast(unsigned __int128, (long double)({name}))"),
+                     (name + " bits high",
+                      f"(long long)(__builtin_bit_cast(unsigned __int128, (long double)({name})) >> 64)")]
     for record, fields in sorted(records_m.items()):
         rows += [(f"sizeof {record}", f"sizeof({record})"), (f"alignof {record}", f"_Alignof({record})")]
         if record == "siginfo_t":

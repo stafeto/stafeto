@@ -113,10 +113,36 @@ pub fn parse_allow(text: &str) -> Result<Vec<Allowed>, String> {
 
 /// The failures of a run: a difference nobody allowed, an allowed one whose values moved, and
 /// an entry that no difference matches.
+/// A width or a flag of an integer type: 0, 1, 2, 4, 8 or 16 (the size of a string macro is
+/// any length and goes with its expansion).
+fn integer_width(value: &str) -> bool {
+    matches!(value, "0" | "1" | "2" | "4" | "8" | "16")
+}
+
+/// `NAME size` and `NAME signed` of a macro or enumerator (not `sizeof T`, `alignof T`,
+/// `signed T` or a member `struct S.f size`).
+fn constant_type(label: &str) -> bool {
+    let Some((name, kind)) = label.split_once(' ') else {
+        return false;
+    };
+    (kind == "size" || kind == "signed")
+        && !matches!(name, "sizeof" | "alignof" | "signed")
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 pub fn judge(diffs: &[Diff], allow: &[Allowed]) -> Vec<String> {
     let mut failures = Vec::new();
     let mut used = vec![false; allow.len()];
     for d in diffs {
+        // The type of a constant (its width or signedness) is ABI: it decides the conversions
+        // compiled into a program (`n == UINT_MAX`), so no entry of the list can accept it.
+        if constant_type(&d.label) && integer_width(&d.relibc) && integer_width(&d.musl) {
+            failures.push(format!(
+                "{} (relibc {}, musl {}): the type of a constant cannot be allowed",
+                d.label, d.relibc, d.musl
+            ));
+            continue;
+        }
         let Some(i) = allow.iter().position(|a| a.label == d.label) else {
             failures.push(format!(
                 "{} (relibc {}, musl {})",
@@ -468,6 +494,25 @@ mod tests {
         assert!(
             out.lines().any(|l| l.starts_with(&mark)),
             "a changed {file} ({from:?} to {to:?}) gives no difference {label:?}:\n{out}"
+        );
+    }
+
+    #[test]
+    fn the_type_of_a_constant_cannot_be_allowed() {
+        let allow = parse_allow("UINT_MAX size | 8 | 4 | no\n").unwrap();
+        assert_eq!(judge(&[diff("UINT_MAX size", "8", "4")], &allow).len(), 2);
+        assert!(constant_type("EPOLLET signed"));
+        assert!(!constant_type("sizeof struct stat"));
+        assert!(!constant_type("struct stat.st_mode size"));
+    }
+
+    #[test]
+    fn a_floating_point_constant_is_compared_by_its_bits() {
+        red(
+            "float.h",
+            "#define DBL_EPSILON 2.22044604925031308085e-16",
+            "#define DBL_EPSILON 0.25",
+            "DBL_EPSILON bits high",
         );
     }
 

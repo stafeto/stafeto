@@ -11,37 +11,13 @@ IPPROTO_MAX | 255 | 263 | the number of protocols of the header
 L_ctermid | 9 | 20 | the size of a buffer: the names fit relibc's
 L_cuserid | 9 | 20 | the size of a buffer: the names fit relibc's
 MINSIGSTKSZ | 12288 | 6144 | the layer's delivery needs this stack (#1115)
-MM_NULLMC size | 4 | 8 | the same bits in another type of the constant
 O_ACCMODE | 3 | 2097155 | musl adds O_PATH (O_SEARCH) to the mask; the access modes are equal
-PF_MASKPROC signed | 1 | 0 | the same bits in another type of the constant
-PF_MASKPROC size | 8 | 4 | the same bits in another type of the constant
 R_X86_64_NUM | 39 | 43 | count sentinel of a table of elf.h; it follows the version of the header
-SA_RESETHAND signed | 1 | 0 | the same bits in another type of the constant
-SA_RESETHAND size | 8 | 4 | the same bits in another type of the constant
 SEM_VALUE_MAX | 32767 | 2147483647 | the semaphores of the pipe service count to 32767 (#1116)
-SHF_EXCLUDE signed | 1 | 0 | the same bits in another type of the constant
-SHF_EXCLUDE | -2147483648 | 2147483648 | the same bits in another type of the constant
-SHF_MASKPROC signed | 1 | 0 | the same bits in another type of the constant
-SHF_MASKPROC size | 8 | 4 | the same bits in another type of the constant
-SHT_HIUSER signed | 1 | 0 | the same bits in another type of the constant
-SHT_HIUSER size | 8 | 4 | the same bits in another type of the constant
-SHT_LOUSER signed | 1 | 0 | the same bits in another type of the constant
-SHT_LOUSER size | 8 | 4 | the same bits in another type of the constant
 SHT_NUM | 19 | 20 | count sentinel of a table of elf.h; it follows the version of the header
 SIGSTKSZ | 49152 | 12288 | a handler that starts a program needs this stack (#1115)
 SYMLOOP_MAX | 32 | 40 | the file service follows 32 links (#1116)
-TIOCGDEV signed | 1 | 0 | the same bits in another type of the constant
-TIOCGDEV size | 8 | 4 | the same bits in another type of the constant
-TIOCGEXCL signed | 1 | 0 | the same bits in another type of the constant
-TIOCGEXCL size | 8 | 4 | the same bits in another type of the constant
-TIOCGPKT signed | 1 | 0 | the same bits in another type of the constant
-TIOCGPKT size | 8 | 4 | the same bits in another type of the constant
-TIOCGPTLCK signed | 1 | 0 | the same bits in another type of the constant
-TIOCGPTLCK size | 8 | 4 | the same bits in another type of the constant
-TIOCGPTN signed | 1 | 0 | the same bits in another type of the constant
-TIOCGPTN size | 8 | 4 | the same bits in another type of the constant
 _PATH_DEFPATH expansion | "/bin:/usr/bin" | "/usr/local/bin:/bin:/usr/bin" | the image has no /usr/local/bin
-_PATH_DEFPATH size | 14 | 29 | a string or its length: the conversion is the same
 _POSIX_ASYNCHRONOUS_IO | 202405 | 200809 | relibc says POSIX.1-2024 (202405)
 _POSIX_BARRIERS | 202405 | 200809 | relibc says POSIX.1-2024 (202405)
 _POSIX_CPUTIME | 202405 | 200809 | relibc says POSIX.1-2024 (202405)
@@ -183,3 +159,5 @@ var stderr | FILE * | FILE *const | musl declares the stream pointers const (FIL
 var stdin | FILE * | FILE *const | musl declares the stream pointers const (FILE *const); the object is the same pointer
 var stdout | FILE * | FILE *const | musl declares the stream pointers const (FILE *const); the object is the same pointer
 var tzname | TzName | char *[2] | relibc names the array type (TzName), the same two char pointers
+
+_PATH_DEFPATH size | 14 | 29 | the image has no /usr/local/bin (the length follows the expansion)
