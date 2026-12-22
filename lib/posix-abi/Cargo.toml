@@ -16,6 +16,9 @@ fast-sendfile = ["posix-map/fast-sendfile"]
 break-posix-cache-skip-live = []
 break-posix-cache-fork = []
 break-posix-cache-exec = []
+# Deliberate break (`cargo xtask posix-resources breaks`): a spawn or exec refuses arguments and
+# environment above 64 KiB, as before ARG_MAX was 128 KiB.
+break-arg-max-64k = []
 # /proc made from the process service (procfs.rs), for the shell image of the
 # utilities.
 procfs = []

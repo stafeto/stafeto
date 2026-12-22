@@ -110,6 +110,7 @@ lane 0: budget-breaks services
 lane 2: budget-breaks unbound
 lane 0: posix-poll
 lane 0: posix-poll breaks
+lane 0: posix-resources breaks
 lane 0: layer-probe
 lane 1: layer-probe steps
 lane 0: posix-fdx

@@ -262,13 +262,13 @@ static void accounts(void) {
     struct group *first_group = getgrent();
     check("group rewind", first_group && strcmp(first_group->gr_name, "root") == 0);
     endgrent();
-    check("reported supplementary group capacity", sysconf(_SC_NGROUPS_MAX) == 16);
-    gid_t groups[16];
-    for (unsigned i = 0; i < 16; i++) groups[i] = 12345;
+    check("reported supplementary group capacity", sysconf(_SC_NGROUPS_MAX) == 32 && NGROUPS_MAX == 32);
+    gid_t groups[32];
+    for (unsigned i = 0; i < 32; i++) groups[i] = 12345;
     int group_count = getgroups(0, NULL);
     check("supplementary group count from actual root credentials", group_count == 1);
     check("zero size does not write", getgroups(0, groups) == group_count && groups[0] == 12345);
-    check("supplementary root group", getgroups(16, groups) == group_count && groups[0] == 0);
+    check("supplementary root group", getgroups(32, groups) == group_count && groups[0] == 0);
     errno = 0;
     check("negative group array size", getgroups(-1, groups) == -1 && errno == EINVAL);
     struct stat info;
@@ -619,7 +619,133 @@ static void memlock(void) {
     check("restore MEMLOCK", setrlimit(RLIMIT_MEMLOCK, &(struct rlimit){RLIM_INFINITY, RLIM_INFINITY}) == 0);
     if (failures == before) puts("posix-resources: MEMLOCK through fork, spawn and exec ok");
 }
+
+/* The limits of musl that the layer takes: limits.h, sysconf and the layer agree. */
+#define G32_BASE 5000
+static int groups_are_the_32(void) {
+    gid_t got[33];
+    if (getgroups(0, NULL) != 32 || getgroups(33, got) != 32) return 0;
+    for (int i = 0; i < 32; i++) if (got[i] != (gid_t)(G32_BASE + i)) return 0;
+    return 1;
+}
+static int argmax_len(void) {
+    /* argv of three strings and an empty environment: 5 pointers, two of them NULL. */
+    int mode = (int)strlen("argmax-") + 6 + 1;
+    return ARG_MAX - 8 * 5 - (int)strlen("resources") - 1 - mode - 1;
+}
+static char *argmax_text(int len) {
+    char *text = malloc((size_t)len + 1);
+    if (!text) return NULL;
+    for (int i = 0; i < len; i++) text[i] = (char)('a' + i % 26);
+    text[len] = 0;
+    return text;
+}
+static int argmax_ok(const char *mode, const char *text) {
+    int len = atoi(mode + strlen("argmax-"));
+    if ((int)strlen(text) != len || environ[0] != NULL) return 0;
+    for (int i = 0; i < len; i++) if (text[i] != (char)('a' + i % 26)) return 0;
+    return 1;
+}
+/* One spawn or exec of the program with a text of `len` bytes: the status it ends with, or the error. */
+static int argmax_run(int len, int by_exec) {
+    char mode[32];
+    snprintf(mode, sizeof mode, "argmax-%06d", len);
+    char *text = argmax_text(len);
+    if (!text) return -1;
+    char *args[] = {"resources", mode, text, NULL};
+    char *empty[] = {NULL};
+    int result;
+    if (by_exec) {
+        pid_t child = fork();
+        if (child == 0) {
+            execve("/bin/procs-child", args, empty);
+            _exit(errno == E2BIG ? 99 : 98);
+        }
+        int status = 0;
+        if (child < 0 || waitpid(child, &status, 0) != child || !WIFEXITED(status)) result = -1;
+        else result = WEXITSTATUS(status) == 99 ? E2BIG : WEXITSTATUS(status) == 98 ? -2 : WEXITSTATUS(status);
+    } else {
+        pid_t child;
+        int error = posix_spawn(&child, "/bin/procs-child", NULL, NULL, args, empty);
+        if (error) result = error;
+        else {
+            int status = 0;
+            if (waitpid(child, &status, 0) != child || !WIFEXITED(status)) result = -1;
+            else result = WEXITSTATUS(status);
+        }
+    }
+    free(text);
+    return result;
+}
+static void limits_of_musl(void) {
+    int before = failures;
+    check("sysconf and limits.h say ARG_MAX 131072", sysconf(_SC_ARG_MAX) == 131072 && ARG_MAX == 131072);
+    check("sysconf and limits.h say NGROUPS_MAX 32", sysconf(_SC_NGROUPS_MAX) == 32 && NGROUPS_MAX == 32);
+    int top = argmax_len();
+    check("120 KiB of arguments through posix_spawn", argmax_run(120 * 1024, 0) == 0);
+    check("120 KiB of arguments through exec", argmax_run(120 * 1024, 1) == 0);
+    check("the whole ARG_MAX through posix_spawn", argmax_run(top, 0) == 0);
+    check("the whole ARG_MAX through exec", argmax_run(top, 1) == 0);
+    check("ARG_MAX and one byte: posix_spawn says E2BIG", argmax_run(top + 1, 0) == E2BIG);
+    check("ARG_MAX and one byte: exec says E2BIG", argmax_run(top + 1, 1) == E2BIG);
+    pid_t holder = fork();
+    if (holder == 0) {
+        gid_t list[33];
+        for (int i = 0; i < 33; i++) list[i] = (gid_t)(G32_BASE + i);
+        if (setgroups(32, list) != 0 || !groups_are_the_32()) _exit(1);
+        errno = 0;
+        if (setgroups(33, list) != -1 || errno != EINVAL || !groups_are_the_32()) _exit(2);
+        pid_t forked = fork();
+        if (forked == 0) _exit(groups_are_the_32() ? 0 : 3);
+        int status = 0;
+        if (forked < 0 || waitpid(forked, &status, 0) != forked || !WIFEXITED(status) || WEXITSTATUS(status)) _exit(4);
+        char *args[] = {"resources", "groups32-child", NULL};
+        pid_t spawned;
+        if (posix_spawn(&spawned, "/bin/procs-child", NULL, NULL, args, environ) != 0 || !reaped(spawned, 0)) _exit(5);
+        /* Group 32 grants access to a file of mode 070 on the RAM file system. */
+        const char *path = "/tmp/groups32-file";
+        unlink(path);
+        int fd = open(path, O_CREAT | O_RDWR, 0600);
+        if (fd < 0 || fchown(fd, 0, (gid_t)(G32_BASE + 31)) != 0 || fchmod(fd, 0070) != 0 || close(fd) != 0) _exit(6);
+        pid_t user = fork();
+        if (user == 0) {
+            if (setgid(2000) != 0 || setuid(1000) != 0) _exit(10);
+            if (!groups_are_the_32()) _exit(11);
+            int granted = open(path, O_RDWR);
+            if (granted < 0) _exit(12);
+            close(granted);
+            _exit(0);
+        }
+        int ustatus = 0;
+        if (user < 0 || waitpid(user, &ustatus, 0) != user) _exit(7);
+        if (!WIFEXITED(ustatus) || WEXITSTATUS(ustatus)) _exit(100 + (WIFEXITED(ustatus) ? WEXITSTATUS(ustatus) : 50));
+        /* Without group 32 in the list the same user is refused. */
+        pid_t denied = fork();
+        if (denied == 0) {
+            if (setgroups(31, list) != 0 || setgid(2000) != 0 || setuid(1000) != 0) _exit(20);
+            errno = 0;
+            if (open(path, O_RDWR) != -1 || errno != EACCES) _exit(21);
+            _exit(0);
+        }
+        int dstatus = 0;
+        if (denied < 0 || waitpid(denied, &dstatus, 0) != denied) _exit(8);
+        if (!WIFEXITED(dstatus) || WEXITSTATUS(dstatus)) _exit(150 + (WIFEXITED(dstatus) ? WEXITSTATUS(dstatus) : 50));
+        unlink(path);
+        char *exec_args[] = {"resources", "groups32-exec", NULL};
+        execv("/bin/procs-child", exec_args);
+        _exit(9);
+    }
+    int held = -1;
+    if (holder > 0 && waitpid(holder, &held, 0) != holder) held = -1;
+    if (held != 0) printf("posix-resources: the holder of 32 groups ended with status %#x\n", held);
+    check("32 groups: set, 33 is EINVAL, fork, spawn, exec and the RAM file system's access check", held == 0);
+    if (failures == before) puts("posix-resources: ARG_MAX 131072 and NGROUPS_MAX 32 ok");
+}
 int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "groups32-child") == 0) return groups_are_the_32() ? 0 : 40;
+    if (argc == 2 && strcmp(argv[1], "groups32-exec") == 0) return groups_are_the_32() ? 0 : 41;
+    if (argc == 3 && strncmp(argv[1], "argmax-", 7) == 0) return argmax_ok(argv[1], argv[2]) ? 0 : 42;
+
     if (argc == 2 && strcmp(argv[1], "memlock-child") == 0) {
         struct rlimit lock = {111, 222};
         return same_limit(RLIMIT_MEMLOCK, &lock) ? 0 : 30;
@@ -663,5 +789,6 @@ int main(int argc, char **argv) {
     fsize();
     memlock();
     fexec_checks();
+    limits_of_musl();
     return failures ? 1 : 0;
 }

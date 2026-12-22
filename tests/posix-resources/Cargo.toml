@@ -12,5 +12,10 @@ name = "posix-resources-probe"
 test = false
 bench = false
 
+[features]
+# Deliberate breaks (`cargo xtask posix-resources breaks`).
+break-arg-max-64k = ["posix-crt/break-arg-max-64k"]
+break-setgroups-16 = ["posix-crt/break-setgroups-16"]
+
 [dependencies]
 posix-crt = { path = "../../lib/posix-crt" }
