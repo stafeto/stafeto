@@ -65,8 +65,8 @@ license = "Apache-2.0"
 
 [[package]]
 name = "nginx"
-version = "1.30.7-r0"
-sha256 = "ec34912913d550beb102cc046a10771befedd556826889b5d91adf10ac4df123"
+version = "1.30.9-r0"
+sha256 = "024aa6d1a3e99eb9d5b7d00907d871d4701961997d90594decb27e061e754965"
 license = "BSD-2-Clause"
 
 [[package]]

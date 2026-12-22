@@ -384,7 +384,7 @@ them for the licence notes of the image.
   `delgroup` and `chpasswd` (the applets root runs; identifiers 100 to 999 for system accounts and 1000 to 60000 for the
   others). `cargo xtask users` runs the probe: the modes above, `doas` for a member and a non-member of `wheel`, and `su` and
   `passwd` with the identifiers they keep.
-- nginx 1.30.7 (`/bin/nginx`, BSD-2-Clause, with `/etc/nginx/mime.types` and
+- nginx 1.30.9 (`/bin/nginx`, BSD-2-Clause, with `/etc/nginx/mime.types` and
   `/etc/nginx/nginx.conf`) and PCRE2 10.50 (BSD-3-Clause with the PCRE2
   exception, linked into nginx, no file of its own) are network packages
   too. An image with nginx carries `NGINX-LICENSE`, `NGINX-SOURCE`,
