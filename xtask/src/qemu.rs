@@ -1097,7 +1097,7 @@ impl Run {
     /// found too; the next search still starts where it did.
     pub fn expect_seen(&mut self, line: &str, timeout: Duration) -> Result<(), String> {
         let deadline = Instant::now() + guard(timeout);
-        while !self.lines.iter().any(|l| marker_in(l, line)) {
+        while !self.lines.iter().any(|l| ends_in(l, line)) {
             self.wait_on(deadline, &format!("{line:?} anywhere"))?;
         }
         Ok(())
@@ -2081,6 +2081,12 @@ fn intruder_at(line: &str) -> Option<usize> {
         .min()
 }
 
+/// The wait of `expect_seen`: the marker is the line or its end. What stands before it can be the
+/// echo of a command that the shell was still printing, which no list of tags can name.
+fn ends_in(line: &str, marker: &str) -> bool {
+    line.ends_with(marker)
+}
+
 /// Match the entire marker. A recognisable unfinished record can precede
 /// it on the same physical line. A quotation or an arbitrary suffix cannot.
 pub(crate) fn marker_in(line: &str, marker: &str) -> bool {
@@ -2187,6 +2193,16 @@ mod tests {
         assert!(!bad.iter().any(|l| matches(l)));
         assert!(bad[1].ends_with("FAILED"));
         assert!(!matches(&format!("wrong: {wanted}")));
+    }
+
+    /// The echo of a command of `users` was cut by the line of another program, which came whole.
+    #[test]
+    fn a_wait_sees_a_marker_behind_a_cut_echo() {
+        let wanted = "ec2-key: the key of the probe is placed";
+        assert!(ends_in(&format!("/ # echo begin-$S{wanted}"), wanted));
+        assert!(ends_in(wanted, wanted));
+        assert!(!ends_in(&format!("echo '{wanted}'"), wanted));
+        assert!(!ends_in("ec2-key: the key of the probe is", wanted));
     }
 
     /// A client line cut by each kind of intruder is whole again, the intruder out of it.
