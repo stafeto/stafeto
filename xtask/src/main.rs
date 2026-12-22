@@ -79,6 +79,7 @@ mod display_probe;
 mod doom;
 mod efi;
 mod efi_disk;
+mod efi_tpm;
 mod entropy;
 mod fast_layer;
 mod fast_nginx;
@@ -3196,6 +3197,7 @@ commands:
   layer-time [loops N] build the image of the try-out with the layered root and the measurement (the program layer-time), boot it on QEMU's EFI machine with the volume of the steps probe (8,192 names) and print the measurement: the build of the index, the first path of a fresh process, the copy up of lower files of 1 KiB, 1 MiB and 16 MiB and of an open that truncates, then the steps of C5 (freezes with and without load, a rollback, a check of all layers, a restart of the layer service); the local twin of `aws image --layered` and `aws boot --end layer-time: c5 done`
   efi-time  boot an image with the clock service through the loader under edk2 and check that the loader writes the
             firmware's time into boot-time and the clock service starts there (within 120 s of the host)
+  efi-tpm   the probe build of the EFI loader (tpm-probe) under edk2 with swtpm on QEMU: the same fingerprint over two boots of one TPM state, another with a fresh state, no TPM, a TPM without a command, a TPM that answers with errors; every boot reaches the shell
   efi-vz    boot the disk of the EFI loader on Apple VZ (VZEFIBootLoader) to the shell
   efi-fixtures take the firmware's tables and memory map and QEMU's own tree as the samples of the host test of firmware-tree
   efi-breaks the deliberate breaks of the loader: each fails its host test and, where it can, its run under edk2
@@ -3379,6 +3381,7 @@ fn main() {
         Some("llq-kernel") => llq_kernel(),
         Some("lazy-kernel") => lazy_kernel(),
         Some("efi-time") => efi::time(),
+        Some("efi-tpm") => efi_tpm::run(),
         Some("efi-vz") => efi::vz(),
         Some("efi-fixtures") => efi::fixtures(&args[1..]),
         Some("run") => run(&args[1..]),
