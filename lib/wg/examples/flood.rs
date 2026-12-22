@@ -7,7 +7,7 @@
 //! tries one new handshake in the middle of every phase. Beside it the program emits handshake
 //! initiations at set rates, open loop on the clock of the guest: the harness forwards the
 //! guest's marker datagrams as `T <ns>` lines, and every line is paced from them. Three kinds of
-//! flood: `g` garbage of the length of an initiation (a wrong MAC1), `u` an initiation made by a
+//! flood (a fifth number `f` of a phase is a fourth kind, a right MAC1 with a wrong MAC2): `g` garbage of the length of an initiation (a wrong MAC1), `u` an initiation made by a
 //! static key the service does not know, with a right MAC1, and `r` replays of the honest
 //! peer's first initiation.
 //!
@@ -66,11 +66,11 @@ fn percentile(sorted: &[u64], per_mille: usize) -> u64 {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let public: [u8; 32] = unhex(&args[1]).try_into().expect("32 bytes");
-    let phases: Vec<[u64; 4]> = args[2]
+    let phases: Vec<[u64; 5]> = args[2]
         .split(',')
         .map(|p| {
             let n: Vec<u64> = p.split(':').map(|v| v.parse().expect("number")).collect();
-            [n[0], n[1], n[2], n[3]]
+            [n[0], n[1], n[2], n[3], n.get(4).copied().unwrap_or(0)]
         })
         .collect();
     let echo_rate: u64 = args[3].parse().expect("echo rate");
@@ -103,7 +103,8 @@ fn main() {
     let mut last = 0u64;
     let mut start: Option<u64> = None;
     let mut phase = usize::MAX;
-    let mut carry = [0.0f64; 4];
+    let mut carry = [0.0f64; 5];
+    let mut echo_carry = 0.0f64;
     let mut counter = 0usize;
     let mut seq = 0u32;
     let mut sent = 0u64;
@@ -266,9 +267,9 @@ fn main() {
             shake = Some((began, attempts + 1, now));
         }
         // The honest echo.
-        carry[3] += echo_rate as f64 * dt as f64 / 1e9;
-        while carry[3] >= 1.0 {
-            carry[3] -= 1.0;
+        echo_carry += echo_rate as f64 * dt as f64 / 1e9;
+        while echo_carry >= 1.0 {
+            echo_carry -= 1.0;
             let mut payload = Vec::with_capacity(16);
             payload.extend_from_slice(b"FLD1");
             payload.extend_from_slice(&now.to_be_bytes());
@@ -285,7 +286,7 @@ fn main() {
             }
         }
         // The flood.
-        for kind in 0..3 {
+        for kind in [0usize, 1, 2, 4] {
             carry[kind] += phases[phase][kind] as f64 * dt as f64 / 1e9;
             while carry[kind] >= 1.0 {
                 carry[kind] -= 1.0;
@@ -298,6 +299,12 @@ fn main() {
                         g.to_vec()
                     }
                     1 => pool[counter % pool.len()].to_vec(),
+                    4 => {
+                        // A right MAC1 and a MAC2 that is wrong: the service must hash it.
+                        let mut f = pool[counter % pool.len()];
+                        rng.fill_bytes(&mut f[132..]);
+                        f.to_vec()
+                    }
                     _ => first.to_vec(),
                 };
                 writeln!(

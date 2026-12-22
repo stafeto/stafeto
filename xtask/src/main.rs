@@ -4231,7 +4231,7 @@ static BOOT_IMAGES: Mutex<Vec<(BootImageKey, PathBuf)>> = Mutex::new(Vec::new())
 /// init's table (`cargo xtask ena-breaks`): each is a feature of its crate that
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
-const ENA_BREAKS: [(&str, &str); 58] = [
+const ENA_BREAKS: [(&str, &str); 59] = [
     ("pci", "break-measure-console"),
     ("pci", "break-restore-command"),
     ("pci", "break-multifunction"),
@@ -4289,11 +4289,20 @@ const ENA_BREAKS: [(&str, &str); 58] = [
     ("netd", "break-msix-offset"),
     ("netd", "break-no-txwd"),
     ("netd", "break-epoch-unconfirmed"),
+    ("wgd", "break-count-before-mac1"),
     ("firmware-tree", "break-smmu-ignore"),
 ];
 
 fn ena_breaks() -> Result<(), String> {
-    for package in ["pci", "ena", "init", "netd", "virtio-net", "firmware-tree"] {
+    for package in [
+        "pci",
+        "ena",
+        "init",
+        "netd",
+        "virtio-net",
+        "firmware-tree",
+        "wgd",
+    ] {
         let mut ok = cargo();
         ok.args(["test", "--package", package, "--lib"]);
         run_cmd(&mut ok)?;

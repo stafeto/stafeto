@@ -553,7 +553,7 @@ pub const WGD_SHAKE: Row = row(
     36,
     44,
     0,
-    budget(1, 1000, T10, 1),
+    budget(1, 2000, T10, 1),
     How::Fixed,
     NET_T,
 );

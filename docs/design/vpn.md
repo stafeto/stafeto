@@ -210,16 +210,38 @@ echo identifiers, every port of the top block and every block base.
 | Role | Level | CPU | Budget / period | Exhausted level |
 | --- | ---: | --- | --- | ---: |
 | wgd-data | 44 | worker CPU | 300 us / 1 ms | 1 |
-| wgd-shake | 36 | CPU 1 | 1 ms / 10 ms | 1 |
+| wgd-shake | 36 | CPU 1 | 2 ms / 10 ms | 1 |
 | wgd-main | 33 | CPU 1 | startup | n/a |
 
-One ring owner on CPU 1 switches budget and priority for handshake work.
-It samples the monotonic counter on the `ClockNow` scale once per pass.
-Every 10 ms window allows 32 initiation attempts, eight per source IP.
-From attempt five the responder requires a cookie before identification.
-An authenticated peer can complete one handshake every 20 ms. Handshake
-work can still delay queued data. `cargo xtask rta` models the two roles
-as separate demands. It gives no packet latency guarantee.
+One ring owner on CPU 1 serves both roles and switches budget and priority only for an
+initiation that is admitted to answer. It samples the monotonic counter on the `ClockNow`
+scale once per pass.
+
+Admission (`services/wgd/src/admit.rs`) follows the order WireGuard intends. Length, type and
+MAC1 come first, at the level and in the budget of the data path, and a frame that fails them
+touches no counter, bucket or credit that an honest peer shares. A frame with a right MAC1 and
+a right MAC2 has shown that its sender receives at its address; it draws on a token bucket of
+its own IPv4 address, then on the shared credit. A frame with a right MAC1 and no right MAC2
+passes at once while the service is quiet; while it is loaded (two such frames in the last
+two windows of 10 ms) it gets a cookie reply and nothing more, drawn on a bucket of its
+source address and on the shared credit. A MAC2 check is itself limited, per source address and
+by 64 checks in a window. The table of sources is bounded (256 entries, four ways in 64 sets,
+salted). Evicting an entry only gives that address full buckets again, so a flood that cycles
+the table resets the limits of its own addresses and cannot spend from the bucket of a proven
+honest address, which only a frame that proves the address draws on. The shared credit
+refills at 5 percent of the CPU and holds one whole honest handshake and the room of the
+cookie replies. It is the shake budget in units of work: a window spends at most what is
+held plus one window of refill, and a test computes that this fits the budget of 2 ms in 10 ms
+on a core twice as fast as the emulator's one instruction in a nanosecond (Neoverse N1 is
+estimated at 2.5 to 3.5, not measured). On the emulator's own clock one honest handshake
+overruns the budget once.
+Cookie replies leave one whole honest handshake in the credit. Per peer, a handshake is
+refused before the second part of the curve work if its timestamp is not newer or the last
+one was accepted less than 20 ms ago.
+
+Handshake work in a pass still delays the data frames behind it in the ring. A second thread
+for handshakes would remove that delay and is not built. `cargo xtask rta` models the two roles as separate
+demands. It gives no packet latency guarantee.
 
 `cargo test -p wgd` exercises the state machines. `cargo xtask wgd-probe`
 requires QEMU, Python 3 and Docker with Linux WireGuard and NET_ADMIN.

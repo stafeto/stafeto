@@ -55,7 +55,7 @@ The columns:
 | `cwrelay` | 1 | 2 | - | 20000 | 1000000 | 1 | 0 | fixed | services/init/src/table/aws.rs |
 | `wgd-main` | 33 | 44 | - | - | - | - | - | fixed | services/init/src/table/net.rs |
 | `wgd-data` | 44 | 44 | - | 300 | 1000 | 1 | 1 | fixed | services/init/src/table/net.rs |
-| `wgd-shake` | 36 | 44 | - | 1000 | 10000 | 1 | 1 | fixed | services/init/src/table/net.rs |
+| `wgd-shake` | 36 | 44 | - | 2000 | 10000 | 1 | 1 | fixed | services/init/src/table/net.rs |
 | `pkgd` | 32 | 32 | - | - | - | - | - | fixed | services/init/src/table/pkg.rs |
 | `pkgd-worker` | 30 | 30 | - | - | - | - | - | fixed | services/pkgd/src/worker.rs |
 | `input` | 34 | 34 | - | - | - | - | - | fixed | services/init/src/table/input.rs |
@@ -121,7 +121,7 @@ Maximum conditional response across image sets, B = 390560 ns.
 | `tty` | 0 | 1415560 | - | - | no deadline | 0 | - | - |
 | `uart` | 0 | 1340560 | - | - | no deadline | 0 | - | - |
 | `wgd-data` | 1 | 1090560 | - | - | no deadline | 0 | - | - |
-| `wgd-shake` | 1 | 3890560 | - | - | no deadline | 0 | - | - |
+| `wgd-shake` | 1 | 5890560 | - | - | no deadline | 0 | - | - |
 <!-- rta:end -->
 
 ### Bursts and the full replenishment queue
