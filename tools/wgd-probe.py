@@ -149,7 +149,7 @@ def probe():
     vm = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, bufsize=0)
     peer = None
     public = None if restart else "zo060cy2M+x7cMF4FKXHbs0CloUFDTRHRboFhw5YfVk="
-    retained = completed = announced = refused = 0
+    retained = completed = announced = refused = closed = 0
     initiated = answered = 0
     killed = gateway = False
     pending = b""
@@ -177,6 +177,9 @@ def probe():
                         retained += int(b"init: retained public VPN snapshot" in message)
                         killed |= b"init: wgd ended: killed" in message
                         refused += int(b"wgd: snapshot write refused" in message)
+                        closed += int(b"wgd: session probe closed " in message)
+                        if b"wgd: session probe left open" in message:
+                            raise RuntimeError("the session of the tunnel service uses a method outside its list")
                         if b"wgd: stopped at writable snapshot" in message:
                             raise RuntimeError("the snapshot of the tunnel can be written")
                         if b"probe survived kill" in message or b"stopped at probe kill" in message:
@@ -195,8 +198,8 @@ def probe():
                         print(f"wgd: {kind} received translated {'UDP and ICMP echo' if user else 'UDP, TCP and ICMP echo'} replies", flush=True)
                         completed += 1
                         if not restart or completed == 2:
-                            if restart and (not killed or retained != 1 or refused != 2):
-                                raise RuntimeError(f"missing kill, retained snapshot or refused write: {killed=} {retained=} {refused=}")
+                            if restart and (not killed or retained != 1 or refused != 2 or closed != 2):
+                                raise RuntimeError(f"missing kill, retained snapshot, refused write or closed session: {killed=} {retained=} {refused=} {closed=}")
                             if restart:
                                 print("wgd: two generations, two keys, one snapshot, write refused twice", flush=True)
                             return

@@ -111,6 +111,13 @@ broken ring, release the whole session and let init restart the service.
   exclusive UDP 51820 hold. Closing the session releases it through the
   switch's ordinary departure path. After seeing a newer generation the
   stack rejects requests on the older label.
+* The session that carries this mark may use three methods of the network protocol:
+  `ATTACH`, `PORT_HOLD` and `JOIN` (`TUNNEL_METHODS` in `services/netd/src/books.rs`). Every
+  other method, a method added later and a number that names no method are answered
+  `NOT_ALLOWED`. The right comes from init's table when the session is made and the client
+  cannot widen it. A host test walks `Method::ALL` against the list, and the probe `net-wgd`
+  runs the same walk from the session of `wgd`, with a socket and a connect to
+  169.254.169.254 among the requests.
 
 ### Ownership and admission
 
