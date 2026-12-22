@@ -140,6 +140,7 @@ enum {
 	S_SERVFAIL = 'f', S_NXDOMAIN = 'n', S_NODATA = 'd', S_SILENT = 't', S_LOOP = 'l',
 	S_EIGHT = '8', S_SIXTEEN = 'x', S_CHAIN = 'c', S_TRUNC = 'u',
 	S_MIX = 'm', S_COUNT = 'v', S_ALIASES = 'h',
+	S_EARLY = 'e', S_SHORT = 'b', S_TCP_ID = 'j', S_STALL = 'z', S_CUT = 'k',
 };
 
 static const uint8_t RIGHT[4] = { 10, 1, 2, 3 };
@@ -229,10 +230,54 @@ static void put(int s, const uint8_t *buf, size_t n, const struct sockaddr_in *t
 	sendto(s, buf, n, 0, (const struct sockaddr *)to, sizeof *to);
 }
 
+static void transfer(int fd, uint8_t *buf, size_t n, int sending)
+{
+	while (n) {
+		ssize_t k = sending ? write(fd, buf, n) : read(fd, buf, n);
+		if (k <= 0) _exit(3);
+		buf += k;
+		n -= (size_t)k;
+	}
+}
+
+static void tcp_answer(int listener, int mode, const uint8_t *q, size_t len, int records)
+{
+	int fd = accept(listener, NULL, NULL);
+	uint8_t size[2], query[512], reply[512 + 64 * 16];
+	if (fd < 0) _exit(4);
+	transfer(fd, size, 2, 0);
+	if (((size_t)size[0] << 8 | size[1]) != len) _exit(5);
+	transfer(fd, query, len, 0);
+	if (memcmp(query, q, len)) _exit(6);
+	unsigned id = (unsigned)q[0] << 8 | q[1];
+	size_t n = build_many(reply, q, len, id ^ (mode == S_TCP_ID), records, 0, 0, 0);
+	if (mode == S_STALL) {
+		sleep(6);
+	} else {
+		if (mode == S_SHORT) n = 8;
+		size[0] = (uint8_t)(n >> 8);
+		size[1] = (uint8_t)n;
+		transfer(fd, size, 1, 1);
+		nanosleep(&(struct timespec){0, 2000000}, NULL);
+		transfer(fd, size + 1, 1, 1);
+		if (mode == S_SHORT) {
+			close(fd);
+			return;
+		}
+		transfer(fd, reply, 7, 1);
+		if (mode != S_EARLY) {
+			nanosleep(&(struct timespec){0, 2000000}, NULL);
+			transfer(fd, reply + 7, n - 7, 1);
+		}
+	}
+	close(fd);
+}
+
 /* The child: answers on 53 as the scenario says, counts the queries. */
 static void responder(int rd, int wr, int s53, int s5353)
 {
 	int scenario = S_ANSWER;
+	int listener = -1;
 	unsigned count = 0;
 	/* At most 512 question bytes, eight aliases and 64 compressed A records. */
 	uint8_t q[512], r[512 + (8 + 64) * 16];
@@ -252,6 +297,13 @@ static void responder(int rd, int wr, int s53, int s5353)
 			} else {
 				scenario = c;
 				count = 0;
+				/* The refusal check runs before the first TCP scenario. */
+				if (listener < 0 && c == S_COUNT) {
+					struct sockaddr_in a = at(LOOPBACK, 53);
+					listener = socket(AF_INET, SOCK_STREAM, 0);
+					if (listener < 0 || bind(listener, (struct sockaddr *)&a, sizeof a)
+					    || listen(listener, 4)) _exit(7);
+				}
 			}
 		}
 		if (p[2].revents) {
@@ -346,6 +398,10 @@ static void responder(int rd, int wr, int s53, int s5353)
 				    || errno != EMSGSIZE)
 					_exit(2);
 				n = build_many(r, q, qend, id, k, 0, 1, 48);
+				put(s53, r, n, &from);
+				tcp_answer(listener, scenario, q, qend, k);
+				count++;
+				break;
 			}
 			put(s53, r, n, &from);
 			break;
@@ -361,9 +417,22 @@ static void responder(int rd, int wr, int s53, int s5353)
 			n += 28;
 			put(s53, r, n, &from);
 			break;
+		case S_EARLY:
+		case S_SHORT:
+		case S_TCP_ID:
+		case S_STALL:
+		case S_CUT:
 		case S_TRUNC:
 			n = build_many(r, q, qend, id, 8, 0, 1, 2);
+			if (scenario == S_CUT || scenario == S_EARLY) {
+				r[7] = 3;
+				r[n++] = 0xc0;
+			}
 			put(s53, r, n, &from);
+			if (scenario != S_TRUNC) {
+				tcp_answer(listener, scenario, q, qend, 8);
+				count++;
+			}
 			break;
 		case S_LOOP:
 			n = build(r, q, qend, id, 0, 1, RIGHT, 0, 1);
@@ -497,9 +566,22 @@ static void c_counts(void)
 		char name[32];
 		snprintf(name, sizeof name, "n%02d.test", i);
 		/* nNN.test: 26 + 16*48 = 794 bytes, 49 records need 810. */
-		want_list(name, i <= 48 ? i : 48);
+		want_list(name, i);
 	}
-	REQUIRE(queries() == 64);
+	REQUIRE(queries() == 64 + 16);
+}
+
+static void c_tcp_early(void) { want_run(S_EARLY, 2); REQUIRE(queries() == 2); }
+static void c_tcp_short(void) { want_run(S_SHORT, 2); REQUIRE(queries() == 2); }
+static void c_tcp_id(void) { want_run(S_TCP_ID, 2); REQUIRE(queries() == 2); }
+static void c_tcp_cut(void) { want_run(S_CUT, 8); REQUIRE(queries() == 2); }
+static void c_tcp_stall(void)
+{
+	long start = now_ms();
+	want_run(S_STALL, 2);
+	long elapsed = now_ms() - start;
+	REQUIRE(elapsed >= 4500 && elapsed < 5900);
+	REQUIRE(queries() == 2);
 }
 
 static void c_aliases(void)
@@ -737,6 +819,11 @@ static const struct {
 	{ "aliases", c_aliases },
 	{ "sizes", c_sizes },
 	{ "counts", c_counts },
+	{ "tcp-early", c_tcp_early },
+	{ "tcp-short", c_tcp_short },
+	{ "tcp-id", c_tcp_id },
+	{ "tcp-cut", c_tcp_cut },
+	{ "tcp-stall", c_tcp_stall },
 };
 
 static int checks(void)
