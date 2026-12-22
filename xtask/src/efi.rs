@@ -150,13 +150,29 @@ pub fn command(
     snapshot: bool,
     name: &str,
 ) -> Result<Command, String> {
+    command_with_entropy(m, fw, disk, snapshot, name, true)
+}
+
+/// `command`, with or without the virtio-rng device (`entropy`): without it the firmware has no
+/// `EFI_RNG_PROTOCOL` on QEMU.
+pub fn command_with_entropy(
+    m: &Machine,
+    fw: &Firmware,
+    disk: &Path,
+    snapshot: bool,
+    name: &str,
+    entropy: bool,
+) -> Result<Command, String> {
     let vars = crate::target_dir().join(format!("efi-vars-{name}.fd"));
     std::fs::copy(&fw.vars, &vars).map_err(|e| format!("{}: {e}", vars.display()))?;
     let mut c = Command::new("qemu-system-aarch64");
     c.args([
         "-machine", m.machine, "-accel", m.accel, "-cpu", m.cpu, "-m", m.memory, "-smp", "2",
     ]);
-    c.args(qemu::ENTROPY).args(qemu::NO_NIC);
+    if entropy {
+        c.args(qemu::ENTROPY);
+    }
+    c.args(qemu::NO_NIC);
     c.arg("-drive").arg(format!(
         "if=pflash,format=raw,unit=0,readonly=on,file={}",
         fw.code.display()

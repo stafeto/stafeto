@@ -136,9 +136,22 @@ fn start_swtpm(dir: &Path, sock: &Path) -> Result<Swtpm, String> {
 /// One boot of the probe disk to the shell; `tpm` is the state directory of the TPM, None for a
 /// machine with no TPM device. The lines of the console.
 fn boot(fw: &Firmware, disk: &Path, tpm: Option<&Path>, name: &str) -> Result<Vec<String>, String> {
+    boot_with(fw, disk, tpm, name, true, "efi-loader: tpm:")
+}
+
+/// `boot`, with or without the virtio-rng device (`entropy`), printing the lines that hold
+/// `show`.
+fn boot_with(
+    fw: &Firmware,
+    disk: &Path,
+    tpm: Option<&Path>,
+    name: &str,
+    entropy: bool,
+    show: &str,
+) -> Result<Vec<String>, String> {
     let sock = crate::target_dir().join(format!("swtpm-{name}.sock"));
     let _swtpm;
-    let mut cmd = efi::command(&EFI, fw, disk, true, name)?;
+    let mut cmd = efi::command_with_entropy(&EFI, fw, disk, true, name, entropy)?;
     if let Some(dir) = tpm {
         _swtpm = Some(start_swtpm(dir, &sock)?);
         cmd.arg("-chardev")
@@ -155,7 +168,7 @@ fn boot(fw: &Firmware, disk: &Path, tpm: Option<&Path>, name: &str) -> Result<Ve
             o.lines.iter().rev().take(15).collect::<Vec<_>>()
         ));
     }
-    for l in tpm_lines(&o.lines) {
+    for l in o.lines.iter().filter(|l| l.contains(show)) {
         println!("efi-tpm: [{name}] {l}");
     }
     Ok(o.lines)
@@ -299,5 +312,154 @@ pub fn run() -> Result<(), String> {
     println!(
         "efi-tpm: a TPM that answers with errors: each step has its line, the boot reaches the shell"
     );
+    Ok(())
+}
+
+/// The public key and the fingerprint the loader of the VPN image says, if it says them.
+fn identity_line(lines: &[String]) -> Option<(String, String)> {
+    lines.iter().find_map(|l| {
+        let rest = l.split("efi-loader: identity: public key ").nth(1)?;
+        let mut words = rest.split_whitespace();
+        let key = words.next()?.to_string();
+        let fingerprint = words.nth(1)?.to_string();
+        Some((key, fingerprint))
+    })
+}
+
+/// The lines hold nothing a secret could be: no 64-digit hexadecimal run but the fingerprint, no
+/// run of 43 base64 characters and a `=` but the public key, in a line the loader or the
+/// kernel says about the identity or the TPM.
+fn identity_quiet(lines: &[String], what: &str) -> Result<(), String> {
+    for l in lines {
+        let ours = l.contains("efi-loader: identity")
+            || l.contains("efi-loader: tpm")
+            || l.starts_with("identity ");
+        if ours && long_hex(l) && !l.contains("fingerprint") {
+            return Err(format!(
+                "{what}: a line holds a long hexadecimal number: {l}"
+            ));
+        }
+        if ours && l.contains("boot seed") && long_hex(l) {
+            return Err(format!(
+                "{what}: the boot seed line holds hexadecimal digits: {l}"
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `cargo xtask efi-identity`: the loader of the VPN image (feature `vpn-identity`) and the
+/// kernel under edk2 with swtpm (stafeto-design tasks/2026-12-22-vpn-keys-decision.md, section 1
+/// and 4, row 6 of section 6): the same public key over two boots of one TPM state, another on a
+/// fresh state, the TPM's random bytes as a source of the boot seed, no TPM, a TPM without HMAC,
+/// no random source at all (no identity), and a machine with no RNG but the TPM. Every boot
+/// reaches the shell; the kernel says it moved the seed to init's page and cleared the tree.
+pub fn identity() -> Result<(), String> {
+    crate::relibc()?;
+    let fw = efi::firmware()?;
+    let a: Artifacts = build(Variant::Normal)?;
+    let loader = efi::build_loader(&["vpn-identity"])?;
+    let disk = crate::target_dir().join("efi-disk-identity.raw");
+    efi::make_disk(&loader, &a, &disk)?;
+    let work = crate::target_dir().join("efi-identity");
+    let (state_a, state_b, state_c, state_d) = (
+        work.join("a"),
+        work.join("b"),
+        work.join("no-hmac"),
+        work.join("no-random"),
+    );
+    new_state(&state_a, None)?;
+    new_state(&state_b, None)?;
+    new_state(&state_c, Some(&profile_without(&[0x155])))?;
+    new_state(&state_d, Some(&profile_without(&[0x17b])))?;
+    let show = "efi-loader: identity";
+    let b = |name, tpm: Option<&Path>, entropy| boot_with(&fw, &disk, tpm, name, entropy, show);
+
+    // One state, two boots: the same public key and fingerprint; the TPM's random bytes are a
+    // source of the boot seed beside EFI_RNG_PROTOCOL; the kernel took the seed and cleared it.
+    let a1 = b("id-a1", Some(&state_a), true)?;
+    let (key1, fp1) = identity_line(&a1).ok_or("state A, boot 1: no public key line")?;
+    expect(
+        &a1,
+        "state A, boot 1",
+        "boot seed 64 bytes (efi-rng, tpm-random",
+    )?;
+    expect(&a1, "state A, boot 1", "identity   seed present")?;
+    expect(
+        &a1,
+        "state A, boot 1",
+        "identity   page state 1, tree cleared",
+    )?;
+    identity_quiet(&a1, "state A, boot 1")?;
+    if key1.len() != 44 || !key1.ends_with('=') {
+        return Err(format!(
+            "the public key is not 44 characters of base64: {key1}"
+        ));
+    }
+    let a2 = b("id-a2", Some(&state_a), true)?;
+    let (key2, fp2) = identity_line(&a2).ok_or("state A, boot 2: no public key line")?;
+    if (&key1, &fp1) != (&key2, &fp2) {
+        return Err("the same TPM state gave two identities".into());
+    }
+    println!("efi-identity: one TPM state, two boots: the same public key {key1}");
+    // A fresh state: another identity.
+    let b1 = b("id-b1", Some(&state_b), true)?;
+    let (key3, _) = identity_line(&b1).ok_or("state B: no public key line")?;
+    if key3 == key1 {
+        return Err("a fresh TPM state gave the identity of another".into());
+    }
+    println!("efi-identity: a fresh state: another public key");
+    // No RNG device: the TPM's random bytes are the only source, and the identity is there.
+    let r = b("id-no-rng", Some(&state_a), false)?;
+    expect(&r, "no RNG, a TPM", "boot seed 64 bytes (tpm-random)")?;
+    let (key4, _) = identity_line(&r).ok_or("no RNG, a TPM: no public key line")?;
+    if key4 != key1 {
+        return Err("the identity depends on the RNG device".into());
+    }
+    println!(
+        "efi-identity: no RNG device: the TPM is the one source of the boot seed, same identity"
+    );
+    // No TPM: no identity, the kernel says none; the boot goes on.
+    let n = b("id-no-tpm", None, true)?;
+    expect(&n, "no TPM", "no EFI_TCG2_PROTOCOL")?;
+    expect(&n, "no TPM", "identity   none")?;
+    expect(&n, "no TPM", "identity   page state 0, tree cleared")?;
+    if identity_line(&n).is_some() {
+        return Err("no TPM, and a public key".into());
+    }
+    println!(
+        "efi-identity: no TPM: the loader and the kernel say none, the boot reaches the shell"
+    );
+    // A TPM without HMAC: a failure code, no identity, no silent new key.
+    let h = b("id-no-hmac", Some(&state_c), true)?;
+    expect(
+        &h,
+        "TPM without HMAC",
+        "a TPM is there and gave no identity (code 2)",
+    )?;
+    expect(&h, "TPM without HMAC", "identity   failed, code 2")?;
+    expect(
+        &h,
+        "TPM without HMAC",
+        "identity   page state 2, tree cleared",
+    )?;
+    if identity_line(&h).is_some() {
+        return Err("a TPM without HMAC gave a public key".into());
+    }
+    println!("efi-identity: a TPM without HMAC: code 2, no identity, the boot reaches the shell");
+    // No source of random bytes at all (no RNG device, a TPM without GetRandom): the identity
+    // is withheld, the boot seed is missing.
+    let e = b("id-no-entropy", Some(&state_d), false)?;
+    expect(
+        &e,
+        "no entropy",
+        "no source of random bytes at all: the identity is withheld",
+    )?;
+    expect(&e, "no entropy", "the kernel gets no boot seed")?;
+    expect(&e, "no entropy", "identity   failed, code 3")?;
+    if identity_line(&e).is_some() {
+        return Err("no entropy, and a public key".into());
+    }
+    println!("efi-identity: no source of random bytes: no identity (code 3), no boot seed");
     Ok(())
 }

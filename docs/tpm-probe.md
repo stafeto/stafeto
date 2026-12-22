@@ -163,3 +163,34 @@ One private image (`--tpm-support v2.0`, `--boot-mode uefi`, `--imds-support v2.
 * The fingerprint of instance A was the same in all four boots: the first boot, a start after a stop of over two minutes, a reboot and a start after a second stop of over two minutes. Each boot also derived it twice with the same result. Instance B, from the same image, gave another fingerprint. The endorsement key (`get-instance-tpm-ek-pub`) of A was the same before and after the stops and starts, and B's differed.
 * The reset count of A grew by one per boot (2, 3, 4, 5): the TPM state of an instance lives through reboots and through stop and start. B started at 2.
 * The commands are not timed by the probe.
+
+## The identity of the VPN image (feature `vpn-identity`)
+
+The cargo feature `vpn-identity` of `boot/efi-loader` is the product use of what the probe proved (stafeto-design `tasks/2026-12-22-vpn-keys-decision.md`, sections 1 and 4, row 6 of section 6). It is for the VPN image only. A loader built without it has the same code as before (the disassembly of the release build matches instruction for instruction; the data differ only in the line numbers of panic locations), and `kboot` and `firmware-tree` keep their parsing and tree building as they were unless the feature `identity` is on, which the kernel and this loader turn on.
+
+What the loader does, before `ExitBootServices`:
+
+* It looks for `EFI_TCG2_PROTOCOL`. Without it, or when the protocol reports no TPM, it says so and gives the kernel nothing: the state of the page for init is NONE, and the VPN service keeps a key for one boot.
+* It asks the TPM for 32 bytes of `TPM2_GetRandom` (three tries) and mixes them as a fourth source into the boot seed of `/chosen/rng-seed`, beside `EFI_RNG_PROTOCOL` (`rng::collect` of the VPN image; the line `boot seed 64 bytes (efi-rng, tpm-random)` names the sources and no byte).
+* It derives the identity seed: `TPM2_CreatePrimary` in the owner hierarchy with the fixed keyed-hash template, `TPM2_HMAC` of the label `stafeto vpn identity 1` (purpose and version), `TPM2_FlushContext`, then HKDF-SHA-256 with a zero salt and the info `stafeto vpn x25519 1`. The 32 bytes are the X25519 private key before clamping. Three tries; a TPM that is there and fails gives the code 1 (a command failed or answered garbage) or 2 (the TPM lacks a command), and the tree then holds `/chosen/stafeto,identity-failed` and no seed. A failure is never turned into a new key.
+* With no source of random bytes at all, the identity is withheld (code 3): no key and no answers.
+* It prints `efi-loader: identity: public key <44 characters of base64> fingerprint <64 hex digits>`: the X25519 public key and SHA-256 of a label and that key. Both are public.
+* The seed goes to `/chosen/stafeto,identity-seed` the way the boot seed does: the tree is built with 32 zeros, and the bytes are written into the tree's room as the last step.
+
+The kernel (`boot::take_identity`) moves the property into a page of its own, `abi::INIT_IDENTITY` (handle 5), and clears the property in the tree with volatile stores; it keeps no copy and says on the console `identity   page state N, tree cleared` (the state and whether the tree reads zero, no byte of the seed). The page has the layout of `abi::INIT_IDENTITY`: a u32 state (NONE 0, READY 1, FAILED 2), a u32 code, and the 32 bytes at offset 8. Its rights are map-read and map-write only: no duplicate and no transfer, so no process but init can hold it.
+
+Where each copy of the seed is wiped:
+
+| Place | Wiped by |
+|---|---|
+| The TPM's HMAC answer in the loader's buffer | `erase` of the buffer in `tpm-wire` (`derive_seed`), and again at the end of `identity_seed` |
+| The HMAC output and the intermediate keys of HMAC and HKDF | `erase` in `tpm-wire::derive` |
+| The seed on the loader's stack | `posix_random::erase` after the patch into the tree's room (`main`) |
+| The random bytes | `posix_random::erase` in `rng::mix_and_erase` after mixing |
+| The loader's heap | never holds it: the tree is built with a placeholder (`firmware-tree` test `seed_heap`, with the break `break-identity-in-heap`) |
+| The device tree in RAM | the kernel, `boot::take_identity_from` (kernel test `identity_seed_is_taken_and_cleared_in_the_tree`, with the break `break-identity-wipe`) |
+| The page of init | init, after it has copied the seed to the snapshot of `wgd` (not part of this change) |
+
+What the firmware's own driver keeps of the command and the answer is outside the loader's reach.
+
+Proof: `cargo xtask efi-identity` (QEMU with swtpm): the same public key over two boots of one TPM state, another on a fresh state, the same key on a machine with no RNG device (the TPM's bytes are the only source), no TPM (`identity   none`), a TPM without HMAC (code 2), and no source at all (code 3, no boot seed); every boot reaches the shell. Host tests with fixed vectors computed apart from the code (`boot/tpm-wire`, the break `break-identity-label`), the tests of `kboot` and `firmware-tree`, the kernel test, `cargo xtask seed-breaks` for the breaks, and a test of init (`init_identity_page_is_for_init_alone`).

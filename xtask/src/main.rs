@@ -1948,7 +1948,7 @@ const _: () = assert!(
 );
 /// Tests the test init has (tests/init): its own count in `TESTS DONE`
 /// could drop a test with the line.
-const INIT_TESTS: u32 = 278;
+const INIT_TESTS: u32 = 279;
 /// The lines of the test init's
 /// `window_over_the_console_sends_debug_write_to_the_log` (spec 3.2): the
 /// first, written behind a window over the console's page, goes into the
@@ -2202,6 +2202,9 @@ enum Variant {
     /// device tree (kernel feature `break-seed-wipe`, `cargo xtask
     /// seed-breaks`): the test of the wipe must fail, and only it.
     SeedNoWipe,
+    /// The same with the identity seed left in the device tree (kernel feature
+    /// `break-identity-wipe`): the test `identity_seed_is_taken_and_cleared_in_the_tree` fails.
+    IdentityNoWipe,
     /// The normal kernel whose port shows the headers of the pieces of long
     /// lines (kernel feature `keep-pieces`). The probe images that have no
     /// console service run on it, so that `Untag` assembles the lines whole
@@ -2312,7 +2315,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 111] = [
+    const ALL: [Variant; 112] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2390,6 +2393,7 @@ impl Variant {
         Variant::ItsPresetBreak,
         Variant::ItsIntAlign4k,
         Variant::SeedNoWipe,
+        Variant::IdentityNoWipe,
         Variant::KeepPieces,
         Variant::BudgetOff,
         Variant::BudgetSlotKeeps,
@@ -2509,6 +2513,7 @@ impl Variant {
             Variant::ItsPresetBreak => Some("break-its-keep-firmware-lpis"),
             Variant::ItsIntAlign4k => Some("its-int,break-its-align-4k"),
             Variant::SeedNoWipe => Some("ktest,break-seed-wipe"),
+            Variant::IdentityNoWipe => Some("ktest,break-identity-wipe"),
             Variant::KeepPieces => Some("keep-pieces"),
             Variant::BudgetOff => Some("break-budget-off"),
             Variant::BudgetSlotKeeps => Some("break-budget-slot-keeps"),
@@ -2649,6 +2654,7 @@ impl Variant {
             Variant::ItsPresetBreak => "stafeto-its-preset-break",
             Variant::ItsIntAlign4k => "stafeto-its-int-align4k",
             Variant::SeedNoWipe => "stafeto-ktest-seed-no-wipe",
+            Variant::IdentityNoWipe => "stafeto-ktest-identity-no-wipe",
             Variant::KeepPieces => "stafeto-keep-pieces",
             Variant::BudgetOff => "stafeto-budget-off",
             Variant::BudgetSlotKeeps => "stafeto-budget-slot-keeps",
@@ -3198,6 +3204,7 @@ commands:
   efi-time  boot an image with the clock service through the loader under edk2 and check that the loader writes the
             firmware's time into boot-time and the clock service starts there (within 120 s of the host)
   efi-tpm   the probe build of the EFI loader (tpm-probe) under edk2 with swtpm on QEMU: the same fingerprint over two boots of one TPM state, another with a fresh state, no TPM, a TPM without a command, a TPM that answers with errors; every boot reaches the shell
+  efi-identity the loader of the VPN image (vpn-identity) under edk2 with swtpm: the same public key over two boots of one TPM state, another with a fresh state, the TPM's random bytes in the boot seed, no TPM, a TPM without HMAC, no RNG and a TPM without GetRandom (no identity); the kernel hands the seed to init's page and clears the tree
   efi-vz    boot the disk of the EFI loader on Apple VZ (VZEFIBootLoader) to the shell
   efi-fixtures take the firmware's tables and memory map and QEMU's own tree as the samples of the host test of firmware-tree
   efi-breaks the deliberate breaks of the loader: each fails its host test and, where it can, its run under edk2
@@ -3382,6 +3389,7 @@ fn main() {
         Some("lazy-kernel") => lazy_kernel(),
         Some("efi-time") => efi::time(),
         Some("efi-tpm") => efi_tpm::run(),
+        Some("efi-identity") => efi_tpm::identity(),
         Some("efi-vz") => efi::vz(),
         Some("efi-fixtures") => efi::fixtures(&args[1..]),
         Some("run") => run(&args[1..]),
@@ -4722,6 +4730,8 @@ fn console_strip_break() -> Result<(), String> {
 
 /// The kernel test of the boot seed (spec 13.3).
 const SEED_TEST: &str = "boot_seed_is_taken_and_cleared_in_the_tree";
+/// The kernel test of the identity seed.
+const IDENTITY_TEST: &str = "identity_seed_is_taken_and_cleared_in_the_tree";
 
 /// `cargo xtask seed-breaks`: the kernel tests of the first image with the
 /// boot seed left in the device tree (`break-seed-wipe`) fail the test of
@@ -4738,6 +4748,19 @@ fn seed_breaks() -> Result<(), String> {
             println!("seed-breaks: the seed left in the tree is caught ({why})");
         }
         [] => return Err("the break (no wipe) passed the kernel tests".into()),
+        other => return Err(format!("the break failed other tests: {other:?}")),
+    }
+    // The identity seed left in the tree.
+    let a = build(Variant::IdentityNoWipe)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
+    cmd.args(qemu::HEADLESS);
+    let o = run_until(cmd, TEST_TIMEOUT, None, &a.elf)?;
+    let r = qemu::parse_report(&o.lines);
+    match r.failed.as_slice() {
+        [(name, why)] if name == IDENTITY_TEST => {
+            println!("seed-breaks: the identity seed left in the tree is caught ({why})");
+        }
+        [] => return Err("the break (no identity wipe) passed the kernel tests".into()),
         other => return Err(format!("the break failed other tests: {other:?}")),
     }
     // The loader's heap holds no byte of the seed (a heap that never frees,
@@ -4759,6 +4782,21 @@ fn seed_breaks() -> Result<(), String> {
     match broken.output() {
         Ok(o) if !o.status.success() => println!("seed-breaks: break-seed-in-heap is caught"),
         Ok(_) => return Err("break-seed-in-heap passed the heap test".into()),
+        Err(e) => return Err(e.to_string()),
+    }
+    let mut broken = cargo();
+    broken.args([
+        "test",
+        "--package",
+        "firmware-tree",
+        "--test",
+        "seed_heap",
+        "--features",
+        "break-identity-in-heap",
+    ]);
+    match broken.output() {
+        Ok(o) if !o.status.success() => println!("seed-breaks: break-identity-in-heap is caught"),
+        Ok(_) => return Err("break-identity-in-heap passed the heap test".into()),
         Err(e) => return Err(e.to_string()),
     }
     // The page of the entropy service: the host tests pass, and each break
