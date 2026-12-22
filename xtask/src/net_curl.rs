@@ -220,12 +220,17 @@ fn connect_again<T>(
     }
 }
 
+/// The resets of the host's forward that one request may meet before its answer begins. A guest
+/// that resets every connection goes past it.
+const MOST_RESETS_OF_A_REQUEST: usize = 5;
+
 /// `get`, giving up after `within` on each step.
 pub fn get_within(address: SocketAddr, within: Duration) -> Result<(Vec<u8>, Duration), String> {
     let started = Instant::now();
     // A connection the forward has queued but not yet accepted may be reset on macOS when another
     // one arrives, before the first byte of the answer: the request is then made again.
-    let (got, _) = crate::fstack_device::again_before_answer(within, || {
+    // An answer that ends early is an error of the guest and is never asked for again.
+    let (got, resets) = crate::fstack_device::again_before_answer(within, || {
         pace_forward(&address);
         let mut stream = TcpStream::connect_timeout(&address, within)?;
         stream
@@ -237,11 +242,19 @@ pub fn get_within(address: SocketAddr, within: Duration) -> Result<(Vec<u8>, Dur
         let mut answer = vec![0u8; 1];
         stream.read_exact(&mut answer)?;
         let before = answer.len();
-        stream.read_to_end(&mut answer).map_err(|e| {
-            std::io::Error::new(e.kind(), format!("response after {before} bytes: {e}"))
-        })?;
+        stream
+            .read_to_end(&mut answer)
+            .map_err(|e| std::io::Error::other(format!("response after {before} bytes: {e}")))?;
         Ok(answer)
     });
+    if resets > 0 {
+        println!("net-curl: {resets} connections reset before the first byte of the answer");
+    }
+    if resets > MOST_RESETS_OF_A_REQUEST {
+        return Err(format!(
+            "{resets} connections of one request reset before the first byte of the answer"
+        ));
+    }
     let answer = got.map_err(|e| format!("request: {e}"))?;
     let elapsed = started.elapsed();
     let body = body_of(&answer)?;

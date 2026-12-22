@@ -122,8 +122,9 @@ pub(crate) fn is_reset_before_answer(e: &std::io::Error) -> bool {
 
 /// Makes `attempt` (connect, send the request, read the first byte of the answer) again for up to
 /// `within` while it fails with a reset of the forward, and gives the result with the number of
-/// resets seen. Only a request that is safe to send twice may use it: the forward resets a
-/// connection that it has not accepted, so the request has not reached the server.
+/// resets seen. Only a request that is safe to send twice may use it. The host's forward resets
+/// a connection that it has not accepted; a reset by the server looks the same here, so the caller
+/// judges the number of resets, and an error after the first byte must have another kind.
 pub(crate) fn again_before_answer<T>(
     within: Duration,
     mut attempt: impl FnMut() -> std::io::Result<T>,
