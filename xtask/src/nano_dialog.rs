@@ -48,6 +48,8 @@ pub fn nano_terms() -> Result<(Vec<u8>, Vec<u8>, String), String> {
 const LEFT: &[u8] = b"\x1bOD";
 const UP: &[u8] = b"\x1bOA";
 const DOWN: &[u8] = b"\x1bOB";
+/// "privet mir" in Cyrillic (the repository holds no Cyrillic letter, so the escapes).
+const CYRILLIC: &str = "\u{43f}\u{440}\u{438}\u{432}\u{435}\u{442} \u{43c}\u{438}\u{440}";
 const CTRL_O: &[u8] = b"\x0f";
 const CTRL_X: &[u8] = b"\x18";
 
@@ -139,6 +141,18 @@ pub fn nano_dialog() -> Result<(), String> {
         // Leaving a file nobody changed asks nothing.
         open(&mut run, "/tmp/g", &version, "Read 2 lines")?;
         exit(&mut run)?;
+        // A line of Cyrillic text, typed as UTF-8 bytes with no LANG, LC_ALL or LC_CTYPE in the
+        // environment (as in the SSH and console sessions): nano takes the locale of the
+        // environment, which is C.UTF-8 as in musl, so the bytes arrive as one line of letters
+        // and the file holds them.
+        run.send("echo lang=[$LANG$LC_ALL$LC_CTYPE]")?;
+        run.expect_line("the empty environment", |l| l == "lang=[]", DIALOG_STEP)?;
+        run.expect("# ", DIALOG_STEP)?;
+        open(&mut run, "/tmp/k", &version, "New File")?;
+        run.type_raw(CYRILLIC.as_bytes())?;
+        save(&mut run, "/tmp/k", "Wrote 1 line")?;
+        exit(&mut run)?;
+        cat(&mut run, "/tmp/k", &[CYRILLIC])?;
         // Ctrl-D on an empty line ends ash.
         run.type_raw(b"\x04")?;
         run.expect(

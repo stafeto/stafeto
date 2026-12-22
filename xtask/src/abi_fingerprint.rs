@@ -541,12 +541,18 @@ pub fn command(args: &[String]) -> Result<(), String> {
     // headers of DIR (the sysroot of libc.so by default).
     if args.first().map(String::as_str) == Some("--musl") {
         let tree = crate::root();
-        let mut includes = vec![args.get(1).map_or_else(
-            || crate::target_dir().join("libc-so/sysroot/include"),
-            PathBuf::from,
-        )];
+        let mut includes = vec![
+            args.iter()
+                .skip(1)
+                .find(|a| !a.starts_with("--"))
+                .map_or_else(
+                    || crate::target_dir().join("libc-so/sysroot/include"),
+                    PathBuf::from,
+                ),
+        ];
         includes.push(tree.join("lib/posix-crt/include"));
-        return crate::musl_abi::check(&tree, &includes);
+        let bless = args.iter().any(|a| a == "--bless");
+        return crate::musl_abi::check(&tree, &includes, bless);
     }
     for a in args {
         match a.as_str() {
@@ -574,6 +580,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
             crate::target_dir().join("libc-so/sysroot/include"),
             tree.join("lib/posix-crt/include"),
         ],
+        false,
     )?;
     let explained = crate::target_dir().join("abi");
     let accepted = explained.join("accepted");

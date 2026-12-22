@@ -14,3 +14,10 @@ threads::thread_local_in_thread
 threads::many_threads
 threads::sigaction_layout
 threads::detachstate
+threads::futex_mutex_wait
+threads::futex_condvar_timeout
+threads::futex_park_timeout
+threads::futex_wake_bitset
+threads::msghdr_padding
+threads::locale_default
+threads::names_batch

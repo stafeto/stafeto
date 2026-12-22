@@ -43,6 +43,16 @@ pub fn programs() -> &'static [ImageProgram] {
 
 const ESC: &[u8] = b"\x1b";
 
+/// "privet mir" in Cyrillic (the repository holds no Cyrillic letter, so the escapes).
+const CYRILLIC: &str = "\u{43f}\u{440}\u{438}\u{432}\u{435}\u{442} \u{43c}\u{438}\u{440}";
+const LINES: [&str; 5] = [
+    "first line",
+    "second line",
+    "third line",
+    "fourth line",
+    CYRILLIC,
+];
+
 /// Starts `vi file` and waits for its status line, `reads` being the position in it (`1/3`:
 /// the first of three lines).
 fn open(run: &mut qemu::Run, reads: &str) -> Result<(), String> {
@@ -121,19 +131,15 @@ pub fn vi_dialog() -> Result<(), String> {
             run.type_raw(b"G")?;
             run.type_raw(b"o")?;
             run.type_raw(b"fourth line")?;
+            // A line of Cyrillic text typed as UTF-8 bytes, with no LANG in the environment:
+            // vi keeps the bytes.
+            run.type_raw(b"\r")?;
+            run.type_raw(CYRILLIC.as_bytes())?;
             save_and_quit(run)?;
-            cat(
-                run,
-                &["first line", "second line", "third line", "fourth line"],
-            )
+            cat(run, &LINES)
         })?;
         // The second boot of the same disk: the volume is mounted and the file is there.
-        let lines = boot(&kernel, &image, &disk, |run| {
-            cat(
-                run,
-                &["first line", "second line", "third line", "fourth line"],
-            )
-        })?;
+        let lines = boot(&kernel, &image, &disk, |run| cat(run, &LINES))?;
         if lines.iter().any(|l| l.contains("data volume formatted")) {
             return Err("the second boot formatted the volume again".into());
         }
