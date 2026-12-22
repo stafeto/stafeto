@@ -97,10 +97,12 @@ path = "fmt.rs"
         return result.stdout + result.stderr
 
     for args, expected in [(("-dumpmachine",), "aarch64"), (("-print-resource-dir",), "clang"),
-                           (("-###", "hello.c"), "hello.c")]:
+                           (("-###", "hello.c"), "hello.c"), (("--help",), "USAGE:")]:
         if expected not in cc(*args):
             raise SystemExit(f"clang query failed: {args}")
-    (work / "compile.rsp").write_text('-c hello.c -o "hello object.o"')
+    # Each list exceeds 2.5 MiB even after response-file parsing.
+    long_options = ("-L" + "x" * 220 + "\n") * 12000
+    (work / "compile.rsp").write_text(long_options + '-c hello.c -o "hello object.o"')
     cc("@compile.rsp")
     if (work / "hello object.o").read_bytes()[16:18] != b"\x01\x00":
         raise SystemExit("response file -c did not produce a relocatable object")
@@ -108,7 +110,7 @@ path = "fmt.rs"
     cc("@link.rsp")
     if not (work / "rsp").is_file() or not (work / "rsp.d").read_text().startswith("rsp: hello.c"):
         raise SystemExit("response file lost the output or its dependencies")
-    (work / "rust.rsp").write_text('--stafeto-rust "hello object.o" -o rust-link')
+    (work / "rust.rsp").write_text(long_options + '--stafeto-rust "hello object.o" -o rust-link')
     cc("@rust.rsp")
     if b"/lib/ld.so\0" in (work / "rust-link").read_bytes():
         raise SystemExit("response file lost Rust linker mode")

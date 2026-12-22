@@ -36,6 +36,18 @@ def expand(args, active=()):
         yield from expand(words, (*active, path))
 
 
+def invoke(cmd):
+    # Keep the checked arguments below exec's size limit in both drivers.
+    with tempfile.NamedTemporaryFile(mode="w", suffix=".rsp") as response:
+        for arg in cmd[1:]:
+            quoted = str(arg).replace("\\", "\\\\").replace('"', '\\"')
+            response.write(f'"{quoted}"\n')
+        response.flush()
+        result = subprocess.run([cmd[0], "@" + response.name])
+        if result.returncode:
+            raise SystemExit(result.returncode)
+
+
 def dynamic_link(cmd):
     # Inspect the linked ELF so TLS brought in by archives is covered too.
     output = Path("a.out")
@@ -48,9 +60,7 @@ def dynamic_link(cmd):
     with tempfile.TemporaryDirectory(dir=None if discard else output.parent) as tmp:
         elf = Path(tmp) / "program"
         # Only redirect lld. Clang derives the .d path and make target from -o.
-        result = subprocess.run([*cmd, "-Xlinker", "-o", "-Xlinker", elf])
-        if result.returncode:
-            raise SystemExit(result.returncode)
+        invoke([*cmd, "-Xlinker", "-o", "-Xlinker", elf])
         with elf.open("rb") as f:
             header = f.read(64)
             if struct.unpack_from("<H", header, 16)[0] != 2:
@@ -91,12 +101,12 @@ def main(args):
         # the static libc supplies the POSIX libraries requested by std.
         args = [a for a in args if a not in ("--stafeto-rust", "-lc", "-lm", "-lpthread",
                                              "-lrt", "-ldl", "-lutil", "-pie", "-Bdynamic")]
-        os.execv(linker, [linker, "-L", LIB, *args, "--no-pie", "-static", *LD_FLAGS, *tail])
+        return invoke([linker, "-L", LIB, *args, "--no-pie", "-static", *LD_FLAGS, *tail])
     cmd = ["clang", "--target=aarch64-linux-gnu", f"--sysroot={SYSROOT}", "-nostdinc",
            "-isystem", SYSROOT / "include", "-fPIC", "-mno-outline-atomics",
            "-mfix-cortex-a53-835769", "-fno-builtin"]
     query = args == ["-v"] or any(a.startswith(("-print-", "--print-")) or
-                                  a in ("-dumpmachine", "-dumpversion", "-###", "--version") for a in args)
+                                  a in ("-dumpmachine", "-dumpversion", "-###", "--version", "--help") for a in args)
     if not query and not any(a in args for a in ("-c", "-S", "-E", "-M", "-MM", "-fsyntax-only")):
         cmd.extend(["-nostdlib", f"--ld-path={linker}", "-Wl,--gc-sections," + ",".join(LD_FLAGS),
                     f"-L{LIB}"])
@@ -107,7 +117,7 @@ def main(args):
         args.extend(tail)
         if not static:
             return dynamic_link(cmd + args)
-    os.execvp("clang", cmd + args)
+    invoke(cmd + args)
 
 
 if __name__ == "__main__":
