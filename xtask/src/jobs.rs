@@ -363,6 +363,43 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_package_writers_keep_their_own_bytes_until_publish() {
+        let path = std::env::temp_dir().join(format!("pkg-{}.stpkg", crate::unique_id()));
+        std::fs::write(&path, b"old").unwrap();
+        let (a, first) = std::sync::mpsc::channel();
+        let (b, second) = std::sync::mpsc::channel();
+        let writer = |name: &'static str,
+                      tx: std::sync::mpsc::Sender<std::path::PathBuf>,
+                      rx: std::sync::mpsc::Receiver<std::path::PathBuf>| {
+            let path = path.clone();
+            job(name, move || {
+                crate::publish(&path, |part| {
+                    std::fs::write(part, name).unwrap();
+                    tx.send(part.to_owned()).unwrap();
+                    let other = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap();
+                    assert_ne!(part, other);
+                    assert_eq!(std::fs::read_to_string(part).unwrap(), name);
+                    Ok(())
+                })
+            })
+        };
+        let jobs = vec![
+            writer("net-try", a, second),
+            writer("net-try restart", b, first),
+        ];
+        run_all(jobs, 2).unwrap();
+        let kept = std::fs::read_to_string(&path).unwrap();
+        assert!(matches!(kept.as_str(), "net-try" | "net-try restart"));
+        let failed = crate::publish(&path, |part| {
+            std::fs::write(part, "partial").unwrap();
+            Err::<(), _>("interrupted".to_owned())
+        });
+        assert!(failed.is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), kept);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
     fn a_failure_is_named() {
         let jobs = vec![ok("a"), job("b", || Err("broken".to_owned()))];
         let e = run_all(jobs, 3).unwrap_err();
