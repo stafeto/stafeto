@@ -267,7 +267,7 @@ pub const READ_CHECKS: [&str; 33] = [
 ];
 
 /// The checks of the write role.
-pub const WRITE_CHECKS: [&str; 23] = [
+pub const WRITE_CHECKS: [&str; 24] = [
     "create with umask 027",
     "create owner is the effective uid",
     "write pwrite and read back",
@@ -291,6 +291,7 @@ pub const WRITE_CHECKS: [&str; 23] = [
     "link symlink lock and exec refused",
     "scm_rights passes a data descriptor",
     "access W_OK utimensat and O_EXCL",
+    "1,024 entries in a directory",
 ];
 
 const PREFIX: &str = "posix-data: ";
