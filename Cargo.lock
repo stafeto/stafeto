@@ -660,6 +660,14 @@ name = "gem"
 version = "0.10.0-pre.0"
 
 [[package]]
+name = "gem-hw"
+version = "0.10.0-pre.0"
+dependencies = [
+ "gem",
+ "rt",
+]
+
+[[package]]
 name = "gencat"
 version = "0.1.0"
 dependencies = [

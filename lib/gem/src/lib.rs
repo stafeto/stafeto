@@ -1,16 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! The management interface (MDIO) of the Cadence GEM controller of the RP1, and the decoding of
-//! the standard registers of a PHY (stafeto#1230, step 2). The rings, the DMA and the interrupt
-//! of the controller come with later steps. The register offsets and bits are listed in `NOTICE`.
+//! The Cadence GEM controller of the RP1 (stafeto#1230): the management interface (MDIO) and the
+//! decoding of the standard registers of a PHY (step 2), the rings with the cache maintenance of
+//! their buffers (`ring`), the order of the bring-up (`up`) and the inbound window of the PCIe
+//! bridge (`inbound`) (step 3). The interrupt comes with a later step. The register offsets and
+//! bits are listed in `NOTICE`.
 //!
 //! The controller's registers reach the code through [`Bus`], so that the host tests run the
 //! sequence against a model of the controller.
 
 #![no_std]
 
+pub mod inbound;
+#[cfg(test)]
+mod model_tests;
 pub mod phy;
+pub mod regs;
+pub mod ring;
+pub mod up;
 
 /// The network control register: bit 4 enables the management port.
 pub const NETCTL: usize = 0x00;

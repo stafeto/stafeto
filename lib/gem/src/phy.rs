@@ -32,6 +32,67 @@ pub const AN_100_HALF: u16 = 1 << 7;
 pub const AN_10_FULL: u16 = 1 << 6;
 pub const AN_10_HALF: u16 = 1 << 5;
 
+/// The auxiliary control register and the shadow select of the Broadcom PHYs (the BCM54213PE of
+/// the board): the facts of OpenBSD brgphyreg.h, ISC. Shadow 7 of register 0x18 holds the
+/// receive-clock skew, shadow 3 of register 0x1c the transmit-clock delay; either puts the 2 ns
+/// of the RGMII delay in the PHY (`rgmii-id`).
+pub const AUXCTL: u32 = 0x18;
+pub const AUXCTL_SHADOW_MISC: u16 = 0x07;
+pub const AUXCTL_READ_SHIFT: u32 = 12;
+pub const AUXCTL_DATA_MASK: u16 = 0x7ff8;
+pub const AUXCTL_WRITE_EN: u16 = 0x8000;
+pub const AUXCTL_RGMII_SKEW_EN: u16 = 0x0200;
+pub const SHADOW_1C: u32 = 0x1c;
+pub const SHADOW_1C_WRITE_EN: u16 = 0x8000;
+pub const SHADOW_1C_CLK_CTRL: u16 = 0x03 << 10;
+pub const SHADOW_1C_DATA_MASK: u16 = 0x03ff;
+pub const SHADOW_1C_GTXCLK_EN: u16 = 0x0200;
+
+/// Puts the RGMII delays in the PHY at address `addr`: `rx` the delay of the received clock
+/// (register 0x18, shadow 7), `tx` that of the transmitted one (register 0x1c, shadow 3). Each
+/// read-modify-write keeps the other bits of its shadow register. Returns the number of writes
+/// made to the PHY.
+pub fn set_rgmii_delays(
+    bus: &mut impl crate::Bus,
+    addr: u32,
+    rx: bool,
+    tx: bool,
+) -> Result<u32, crate::MdioError> {
+    use crate::{mii_read, mii_write};
+    mii_write(
+        bus,
+        addr,
+        AUXCTL,
+        AUXCTL_SHADOW_MISC | AUXCTL_SHADOW_MISC << AUXCTL_READ_SHIFT,
+    )?;
+    let mut val = mii_read(bus, addr, AUXCTL)? & AUXCTL_DATA_MASK;
+    if rx {
+        val |= AUXCTL_RGMII_SKEW_EN;
+    } else {
+        val &= !AUXCTL_RGMII_SKEW_EN;
+    }
+    mii_write(
+        bus,
+        addr,
+        AUXCTL,
+        AUXCTL_WRITE_EN | AUXCTL_SHADOW_MISC | val,
+    )?;
+    mii_write(bus, addr, SHADOW_1C, SHADOW_1C_CLK_CTRL)?;
+    let mut val = mii_read(bus, addr, SHADOW_1C)? & SHADOW_1C_DATA_MASK;
+    if tx {
+        val |= SHADOW_1C_GTXCLK_EN;
+    } else {
+        val &= !SHADOW_1C_GTXCLK_EN;
+    }
+    mii_write(
+        bus,
+        addr,
+        SHADOW_1C,
+        SHADOW_1C_WRITE_EN | SHADOW_1C_CLK_CTRL | val,
+    )?;
+    Ok(4)
+}
+
 /// The 32-bit identifier of the PHY from its two identifier registers.
 pub fn id(id1: u16, id2: u16) -> u32 {
     u32::from(id1) << 16 | u32::from(id2)

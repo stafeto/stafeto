@@ -18306,6 +18306,12 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
 const SERVICE_LINT_FEATURES: &[&str] = &[
     "rp1-probe/break-ignore-link",
     "rp1/break-ungated",
+    "gem/break-no-clean",
+    "gem/break-no-invalidate-before",
+    "gem/break-no-invalidate-after",
+    "gem/break-no-barrier",
+    "gem/break-early-enable",
+    "gem/break-window-early",
     "uart/crash",
     "virtio-console/crash",
     "init/dma-watch",

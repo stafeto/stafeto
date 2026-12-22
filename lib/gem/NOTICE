@@ -8,6 +8,23 @@ ISC licence:
     commit 796bc5cb48da
     Copyright (c) 2021-2022 Visa Hankala
 
+The registers and bits of the data path in src/regs.rs, the layout of the
+descriptors and the order of the hand-over in src/ring.rs, and the order and the
+values of the bring-up in src/up.rs are facts read from the same file
+(`cad_reset`, `cad_up`, `cad_encap`, `cad_rxeof`, `cad_rxfill`).
+
+The registers and the size field of the inbound window in src/inbound.rs are
+facts read from this file, distributed under the ISC licence:
+
+  OpenBSD sys/dev/fdt/bcm2711_pcie.c
+    commit 796bc5cb48da
+    Copyright (c) 2020, 2025 Mark Kettenis
+
+The shadow registers of the PHY's RGMII delays in src/phy.rs (`set_rgmii_delays`)
+are facts read from the header sys/dev/mii/brgphyreg.h of the same commit (Copyright (c) 2000 Bill Paul)
+(register numbers, select values and bit positions only; the code of the PHY
+driver, which carries a different licence, was not copied).
+
 The registers of a PHY in src/phy.rs are those of IEEE 802.3 clause 22 and
 clause 40 (basic control and status, auto-negotiation advertisement and partner
 ability, 1000BASE-T control and status).
