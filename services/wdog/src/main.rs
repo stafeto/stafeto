@@ -10,9 +10,14 @@
 //! itself. The service maps the page of the block (window `regs`) and writes the timeout to
 //! `PM_WDOG` after every notification it takes, which with the heartbeat of its record is every
 //! 250 ms. The heartbeat is a blocking send to init that runs before the feed, so an init that
-//! hangs stops the feed and the board resets within the timeout (from reading the code; no run has shown it; the explicit rule is issue #1139). The service stands at level 45 on CPU 0,
-//! above every program of the shell (they end at 31), so no program starves it; a thread above 45
-//! on CPU 0 that keeps the CPU does, and the board resets. It never stops the watchdog.
+//! hangs stops the feed and the board resets within the timeout (from reading the code; the proof
+//! on the board is `--break-init-hang`). The service stands at level 45, above every program of
+//! the shell (they end at 31), so no program starves it; a service above 45 or a real-time
+//! thread that keeps its CPU does, and the board then resets. It never stops the watchdog.
+//!
+//! The step at each heartbeat is the clock (a read of the counter) and the store to the register,
+//! and nothing else: it calls no other service, so it holds its CPU for about 11 us (measured on
+//! the loaded board, issue #1152) and a thread below level 45 waits that long at most.
 //!
 //! The time limit: `/etc/wdog-limit` of the file service holds a count of seconds. Once that many
 //! seconds have passed since the boot (the clock itself, so a restart of the service does not
@@ -20,14 +25,13 @@
 //! timeout. A missing file or 0 means no limit; a file that cannot be read, or holds no number,
 //! and a missing file service mean the default of 600 s (`wdog::limit_seconds`).
 //!
-//! The reset: the file `/run/reboot` (`touch /run/reboot` in the shell makes it) makes the service ask init
-//! to stop the system with SHUTDOWN, kind reset. A thread of its own below level 30 looks for the
-//! file once a second (`poller`), so that the step of the service at its heartbeat is the feed and
-//! the clock alone and holds the CPU for a few microseconds; the request to the file service of the
-//! look, which runs above level 30, comes once a second from a thread no program waits for. Init stops its records and exits, and the kernel
-//! calls PSCI SYSTEM_RESET. The record is named `power`, the one init answers SHUTDOWN for. When
-//! init asks the service to stop, it feeds once more, so that the board does not reset before the
-//! stop is over.
+//! The reset: the file `/run/reboot` (`touch /run/reboot` in the shell makes it) makes the service
+//! ask init to stop the system with SHUTDOWN, kind reset. A thread of the service at level 20
+//! looks for the file once a second (`poller`); the look is a call to the file service, which runs
+//! above level 30, so it stays out of the step at the heartbeat. Init stops its records and
+//! exits, and the kernel calls PSCI SYSTEM_RESET. The record is named `power`, the one init
+//! answers SHUTDOWN for. When init asks the service to stop, it feeds once more, so that the
+//! board does not reset before the stop is over.
 //!
 //! The registers are those of the power manager of the Raspberry Pi SoCs (the layout of the
 //! `bcm2835_wdt` driver of Linux): `PM_WDOG` at 0x24 holds the ticks left, 1/65536 s each, in
