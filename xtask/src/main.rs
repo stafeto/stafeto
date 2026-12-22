@@ -10541,8 +10541,10 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 /// joins them with the lazy thread stacks (#1083, #1084; pin-18b265b1 and the
 /// layer's `stack_map`) the parent of the names workload is 580 pages, measured
 /// with `process-steps 4` and `process-steps 7`: four pages over the 576 of the
-/// nine tenths.
-const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 4;
+/// nine tenths. Atomic page writes (#1112) grow the probe's executable
+/// segment from 937656 to 940516 bytes (229 to 230 pages). The names
+/// parent uses 581 pages with `process-steps 4` and `process-steps 7`.
+const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 5;
 
 /// Published concurrent snapshots must preserve the part's memory reserve.
 fn check_process_memory_reserve(lines: &[String]) -> Result<(), String> {
@@ -18782,8 +18784,8 @@ mod tests {
         };
         assert!(check_process_memory_reserve(&[workload(90, 100)]).is_ok());
         // Nine tenths of the quota and SNAPSHOT_BUDGET_GROWTH_PAGES pages more.
-        assert!(check_process_memory_reserve(&[workload(94, 100)]).is_ok());
-        assert!(check_process_memory_reserve(&[workload(95, 100)]).is_err());
+        assert!(check_process_memory_reserve(&[workload(581, 640)]).is_ok());
+        assert!(check_process_memory_reserve(&[workload(582, 640)]).is_err());
         assert!(check_process_memory_reserve(&[workload(0, 0)]).is_err());
         assert!(check_process_memory_reserve(&[]).is_err());
         assert!(check_process_memory_reserve(&[boundary(99, 100)]).is_err());
