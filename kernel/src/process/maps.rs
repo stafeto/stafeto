@@ -45,6 +45,16 @@ pub const PORTION: u32 = 16;
 /// of them first (spec 7.4, 7.7).
 pub const EXEC_PORTION: u32 = 8;
 
+/// Pages a portion of mem_map takes at most when its object is lazy: the
+/// pages that have frames map with their tables, up to six for 16 pages,
+/// which would hold OBJ past its bound.
+pub const LAZY_PORTION: u32 = 8;
+
+/// Threads a process may have for mem_map to look at their buffers in the
+/// section that makes the entry; with more it looks in a section of its own
+/// (`step_change`), after the entry stands.
+pub const BUFFERS_NOW: u32 = 16;
+
 /// What a long call does to its entry (spec 7.4, 7.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Op {
@@ -65,8 +75,12 @@ pub enum Op {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Change {
     pub target: NonNull<Process>,
-    index: u32,
     done: u32,
+    /// The place of the entry in the table, at most MAX_MAPPINGS.
+    index: u16,
+    /// False for a mem_map until the message buffers of the threads of the
+    /// process have been looked at against its range (`step_change`).
+    buffers_checked: bool,
     op: Op,
 }
 
@@ -161,9 +175,17 @@ pub fn check_buffers(process: NonNull<Process>, va: u64, pages: u64) -> Result<(
     Ok(())
 }
 
+/// The number of threads of `process`, which the caller holds.
+pub fn threads(process: NonNull<Process>) -> u32 {
+    // SAFETY: the caller holds a reference to the process; only the count
+    // is read.
+    unsafe { (*process.as_ptr()).thread_count }
+}
+
 /// The table of mappings of `target`, made when it has none: NO_MEMORY when
 /// its quota falls short for the page, which is the table's afterwards.
-fn make_table(target: NonNull<Process>) -> Result<(), Error> {
+/// True when the table is new, and holds no mapping.
+fn make_table(target: NonNull<Process>) -> Result<bool, Error> {
     crate::obj::assert_held();
     let p = target.as_ptr();
     // SAFETY: the caller's promise; only these fields are borrowed.
@@ -176,9 +198,10 @@ fn make_table(target: NonNull<Process>) -> Result<(), Error> {
             let t = page.cast::<Table>();
             t.write(Table::new());
             (*p).maps = Some(t);
+            return Ok(true);
         }
     }
-    Ok(())
+    Ok(false)
 }
 
 /// Whether page `va` of `process`, which the caller holds, lies in one of
@@ -191,8 +214,9 @@ pub fn in_mapping(process: NonNull<Process>, va: usize) -> bool {
 }
 
 /// The entry of mem_map, steps (5) and (6), `mapping`: INVALID_ARGS when its
-/// range shares a page with a mapping (the buffers of the threads the call
-/// checked, `check_buffers`, in the same section), LIMIT_REACHED when
+/// range shares a page with a mapping (the buffers of the threads are
+/// checked in this section when `buffers_checked`, else in the next,
+/// `step_change`), LIMIT_REACHED when
 /// `target` has abi::MAX_MAPPINGS mappings, NO_MEMORY when its quota falls
 /// short for the page of its table at its first mapping, which then stays
 /// the table's. The entry goes in, busy, with a new reference to its object:
@@ -205,19 +229,27 @@ pub fn reserve_mapping(
     target: NonNull<Process>,
     mapping: Mapping<NonNull<Memory>>,
     access: Access,
+    buffers_checked: bool,
 ) -> Result<Change, Error> {
     crate::obj::assert_held();
     #[cfg(feature = "window-probe")]
     crate::window::map_checked();
-    make_table(target)?;
+    let fresh = make_table(target)?;
     // SAFETY: as above; the table was just made.
     let table = unsafe { table(target) }.must("the table was just made");
-    let index = table.insert_checked(mapping.with_access(access))?;
+    // A table that was just made holds no mapping, so the range shares no
+    // page with one and the table has room: the first place takes it.
+    let index = if fresh {
+        table.insert_first(mapping.with_access(access))
+    } else {
+        table.insert_checked(mapping.with_access(access))?
+    };
     table.set_busy(index, true);
     memory::retain_mapping(mapping.object);
     Ok(Change {
         target,
-        index: index as u32,
+        index: index as u16,
+        buffers_checked,
         done: 0,
         op: Op::Map { access, prepaid: 0 },
     })
@@ -247,7 +279,8 @@ pub fn add_mapping(
     mapping: Mapping<NonNull<Memory>>,
     access: Access,
 ) -> Result<Change, Error> {
-    let mut on = reserve_mapping(target, mapping, access)?;
+    // The callers checked the buffers with the range (`check_free`).
+    let mut on = reserve_mapping(target, mapping, access, true)?;
     if let Err(e) = fund_mapping(&mut on) {
         // SAFETY: nothing uses the change afterwards.
         unsafe { abandon_change(on, 1) };
@@ -314,7 +347,8 @@ fn cut(target: NonNull<Process>, va: u64, pages: u64, op: Op) -> Result<Change, 
     }
     Ok(Change {
         target,
-        index: index as u32,
+        index: index as u16,
+        buffers_checked: true,
         done: 0,
         op,
     })
@@ -346,6 +380,18 @@ pub fn step_change(on: &mut Change, ready: Option<&[u64]>) -> Result<bool, Error
     // mem_map, after the poll that follows its checks.
     // SAFETY: the process lives, and the entry is the call's.
     let (m, space) = unsafe { (entry(on), space(on.target)) };
+    // The message buffers of the threads of a process of many threads are
+    // looked at in a section of their own, which maps no page. The entry
+    // that stands takes the range from every other call (`thread_create`
+    // looks at the table under OBJ), so no buffer joins it meanwhile, and the
+    // ones there are the ones there were. A buffer in the range ends the
+    // call with INVALID_ARGS, which gives the entry up.
+    if !on.buffers_checked {
+        #[cfg(not(feature = "break-map-late-buffers"))]
+        check_buffers(on.target, m.start, m.pages.into())?;
+        on.buffers_checked = true;
+        return Ok(false);
+    }
     // The pages of a lazy object map when they are touched, and the tables
     // are charged then (`lazy_fault`): its mem_map pays for none and maps
     // none, and its unmap and protect skip the pages that have no frame.
@@ -435,10 +481,17 @@ fn portion_size(on: &Change, m: &Mapping<NonNull<Memory>>) -> (u32, bool) {
     // 5.2, 9), so this excludes it on its own; the check stands so that
     // cache::sync_icache_frames never walks a page outside the linear map.
     let exec = access == Some(Access::ReadExec) && !memory::is_window(m.object);
-    (
-        if exec { EXEC_PORTION } else { PORTION }.min(m.pages - on.done),
-        exec,
-    )
+    let lazy_map = matches!(on.op, Op::Map { .. })
+        && memory::is_lazy(m.object)
+        && !cfg!(feature = "break-map-lazy-portion");
+    let most = if exec {
+        EXEC_PORTION
+    } else if lazy_map {
+        LAZY_PORTION
+    } else {
+        PORTION
+    };
+    (most.min(m.pages - on.done), exec)
 }
 
 /// The frames of the object that the next pages of `on` map to, for mem_map
@@ -469,7 +522,7 @@ pub fn frames_of(ready: &Option<Frames>) -> Option<&[u64]> {
 /// the process again.
 pub fn exec_frames(on: &Change) -> Option<Frames> {
     crate::obj::assert_held();
-    if !on.is_executable() {
+    if !on.is_executable() || !on.buffers_checked {
         return None;
     }
     // SAFETY: the process lives, and the entry is the call's.

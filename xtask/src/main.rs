@@ -2198,6 +2198,15 @@ enum Variant {
     TestLazyPairTaken,
     TestLazyUnmapKeeps,
     TestLazyFailRefund,
+    /// The kernel tests with the breaks of the hold of OBJ in mem_map (#753): the look at the
+    /// buffers of many threads back in the first section (`break-map-one-section`) and no look
+    /// in the section after the entry (`break-map-late-buffers`), which a test catches, and 16
+    /// pages of a lazy object a portion (`break-map-lazy-portion`), which the longest hold of
+    /// the icount run catches (`cargo xtask map-hold`).
+    TestMapOneSection,
+    TestIcountMapLazyPortion,
+    TestIcountMapLazyPortionEl0,
+    TestMapLateBuffers,
     /// The normal kernel with the check of the mapping that reads GITS_CREADR on every call
     /// (`break-its-mapped-reads`): the image `aws image --ack-reads` is the A side of the A/B
     /// of kernel decision irq-ack, 2026-12-18.
@@ -2339,7 +2348,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 121] = [
+    const ALL: [Variant; 125] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2415,6 +2424,10 @@ impl Variant {
         Variant::TestLazyPairTaken,
         Variant::TestLazyUnmapKeeps,
         Variant::TestLazyFailRefund,
+        Variant::TestMapOneSection,
+        Variant::TestIcountMapLazyPortion,
+        Variant::TestIcountMapLazyPortionEl0,
+        Variant::TestMapLateBuffers,
         Variant::AckReads,
         Variant::TestIcountItsSlowEl0,
         Variant::TestIcountItsLoopEl0,
@@ -2544,6 +2557,10 @@ impl Variant {
             Variant::TestLazyPairTaken => Some("ktest,el0-half,break-lazy-pair-taken"),
             Variant::TestLazyUnmapKeeps => Some("ktest,el0-half,break-lazy-unmap-keeps"),
             Variant::TestLazyFailRefund => Some("ktest,el0-half,break-lazy-fail-refund"),
+            Variant::TestMapOneSection => Some("ktest,break-map-one-section"),
+            Variant::TestIcountMapLazyPortion => Some("icount,break-map-lazy-portion"),
+            Variant::TestIcountMapLazyPortionEl0 => Some("icount,break-map-lazy-portion,el0-half"),
+            Variant::TestMapLateBuffers => Some("ktest,break-map-late-buffers"),
             Variant::AckReads => Some("break-its-mapped-reads"),
             Variant::TestIcountItsSlowEl0 => Some("icount,its-slow,el0-half"),
             Variant::TestIcountItsLoopEl0 => Some("icount,its-slow,break-its-loop,el0-half"),
@@ -2609,6 +2626,7 @@ impl Variant {
             Variant::TestStampsPc => Some(Variant::TestStampsPcEl0),
             Variant::TestIcountItsSlow => Some(Variant::TestIcountItsSlowEl0),
             Variant::TestIcountItsLoop => Some(Variant::TestIcountItsLoopEl0),
+            Variant::TestIcountMapLazyPortion => Some(Variant::TestIcountMapLazyPortionEl0),
             _ => None,
         }
     }
@@ -2694,6 +2712,10 @@ impl Variant {
             Variant::TestLazyPairTaken => "stafeto-ktest-lazy-pair-taken",
             Variant::TestLazyUnmapKeeps => "stafeto-ktest-lazy-unmap-keeps",
             Variant::TestLazyFailRefund => "stafeto-ktest-lazy-fail-refund",
+            Variant::TestMapOneSection => "stafeto-ktest-map-one-section",
+            Variant::TestIcountMapLazyPortion => "stafeto-ktest-icount-map-lazy-portion",
+            Variant::TestIcountMapLazyPortionEl0 => "stafeto-ktest-icount-map-lazy-portion-el0",
+            Variant::TestMapLateBuffers => "stafeto-ktest-map-late-buffers",
             Variant::AckReads => "stafeto-ack-reads",
             Variant::TestIcountItsSlowEl0 => "stafeto-ktest-icount-its-slow-el0",
             Variant::TestIcountItsLoopEl0 => "stafeto-ktest-icount-its-loop-el0",
@@ -2888,6 +2910,8 @@ commands:
             run the kernel probes under QEMU's trace plugin and list the
             blocks of the entry paths that none ran (docs/wcet.md); --all runs
             every guest probe, not the kernel group's only
+  wcet bound check reviewed loops and compare estimates with kernel measurements
+  wcet keys  build the icount kernel and refresh uniquely matched loop keys
   wcet stack [--limit BYTES]
             the deepest kernel stack of the entry paths against its size
             under -icount with a crowd of children
@@ -3319,6 +3343,7 @@ commands:
   its-int   boot the self-test of the ITS in QEMU on four CPUs: an event mapped to each CPU's collection, raised by INT, received there; with the break (every event on CPU 0) the run must report the failure
   its-mapped  the kernel tests with a check of the mapping that reads GITS_CREADR on every call, and with one that takes the commands sent for commands run: each fails its own test
   llq-kernel  the kernel tests with the breaks of the write-combined device window and of the pin of memory to a device: each fails its own test
+  map-hold  the kernel tests with the breaks of the hold of OBJ in mem_map (the buffers of many threads looked at in the section of the entry, no second look at the buffers, 16 pages of a lazy object a portion): the first two fail a test of the sections of the call, the third pushes the longest hold past OBJ_HOLD_MAX
   lazy-kernel  the kernel tests with the breaks of the lazy memory object (rights, a mapping into another process, a touch with no access, and on two CPUs a page that keeps the bytes of its frame, a second charge for a page, a wrong page after a cut, a writable page in a protected range, the races of one page: a touch that maps a mapped page again, an unmap that leaves descriptors, a failed table that gives the charge back): each fails its own test
   its-slow  the kernel tests under -icount with an ITS that seems slow: every bound holds (B_4 under 32 000), and with the teardown that waits in one portion or a wait that ignores a pending interrupt a test fails
   budget-hog [--cpus N] the probe of the time budgets under -icount on one CPU and on four (a hog at a high
@@ -3450,6 +3475,7 @@ fn main() {
         Some("its-mapped") => its_mapped(),
         Some("llq-kernel") => llq_kernel(),
         Some("lazy-kernel") => lazy_kernel(),
+        Some("map-hold") => map_hold(),
         Some("efi-time") => efi::time(),
         Some("efi-tpm") => efi_tpm::run(),
         Some("efi-identity") => match args.get(1).map(String::as_str) {
@@ -4912,6 +4938,39 @@ fn lazy_kernel() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// `cargo xtask map-hold`: the breaks of the hold of OBJ in mem_map (#753). The look at the
+/// buffers of many threads in the section that makes the entry fails the test that counts the
+/// sections of the call, and the look left out makes a map over the page of a buffer, on which the
+/// kernel stops inside that test; 16 pages of a lazy object a portion push the longest
+/// hold of the icount run past OBJ_HOLD_MAX (the row `map_lazy_present`).
+fn map_hold() -> Result<(), String> {
+    let test = "map_looks_at_many_buffers_in_a_section_of_its_own";
+    match kernel_tests(&qemu::VIRT, Variant::TestMapOneSection) {
+        Err(why) if why.contains(test) => {
+            println!("map-hold: the break is caught by {test}");
+        }
+        Err(why) => return Err(format!("the break failed another way: {why}")),
+        Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
+    }
+    // A map that skips the look maps over the page of a buffer, which the table walk stops the
+    // kernel on, inside the same test.
+    match kernel_tests(&qemu::VIRT, Variant::TestMapLateBuffers) {
+        Err(why) if why.contains(test) || why.contains("mm/aspace.rs") => {
+            println!("map-hold: the break is caught in {test}: {why}");
+        }
+        Err(why) => return Err(format!("the break failed another way: {why}")),
+        Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
+    }
+    match kernel_tests(&qemu::VIRT, Variant::TestIcountMapLazyPortion) {
+        Err(why) if why.contains("MemMap=") && why.contains("past OBJ_HOLD_MAX") => {
+            println!("map-hold: the break is caught by the longest hold: {why}");
+            Ok(())
+        }
+        Err(why) => Err(format!("the break failed another way: {why}")),
+        Ok(_) => Err("the break passed the kernel tests".into()),
+    }
 }
 
 /// `cargo xtask its-mapped`: the check of the mapping of an event that reads
@@ -13620,6 +13679,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("its mapped", its_mapped),
         job("llq kernel", llq_kernel),
         job("lazy kernel", lazy_kernel),
+        job("map hold", map_hold),
         job("smp 4 window", smp_window),
         job("smp 4 asid", || smp_asid(None)),
         // The tests of SMP stage 4 on four CPUs, with the whole test init
@@ -15859,6 +15919,7 @@ fn measured_tests(
             | Variant::TestIcountStampsPc
             | Variant::TestIcountItsSlow
             | Variant::TestIcountItsLoop
+            | Variant::TestIcountMapLazyPortion
     );
     // The tests of a kind of build run in two images: the first holds the
     // tests of the calls, the second the EL0 tests (Variant::el0_half).
@@ -15879,6 +15940,9 @@ fn measured_tests(
             TEST_TIMEOUT
         };
         let o = run_until(cmd, limit, None, &a.elf)?;
+        for line in o.lines.iter().filter(|line| line.contains("full info ")) {
+            println!("{line}");
+        }
         let r = qemu::parse_report(&o.lines);
         qemu::counted_verdict(&o, &r, None)?;
         qemu::expect_line(&o, &format!("psci       {}", m.psci()))?;
@@ -16002,7 +16066,10 @@ fn measured_tests(
         | Variant::TestLazyNoAlive
         | Variant::TestLazyPairTaken
         | Variant::TestLazyUnmapKeeps
-        | Variant::TestLazyFailRefund => {}
+        | Variant::TestLazyFailRefund
+        | Variant::TestMapOneSection
+        | Variant::TestIcountMapLazyPortion
+        | Variant::TestMapLateBuffers => {}
         _ => measure::record(m, &lines),
     }
     Ok(passed.len())

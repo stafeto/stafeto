@@ -216,6 +216,13 @@ break-dma-pin-twice = []
 # protect_and_unmap_skip_the_lazy_pages_that_have_no_frame must fail.
 break-lazy-rights = []
 break-lazy-foreign-map = []
+# The first mapping of a process of many threads looks at their buffers in
+# the section that makes its entry (`break-map-one-section`), skips that look
+# (`break-map-late-buffers`), or takes 16 pages of a lazy object a portion
+# (`break-map-lazy-portion`): xtask map-hold.
+break-map-one-section = []
+break-map-late-buffers = []
+break-map-lazy-portion = []
 break-lazy-no-access = []
 # The page a touch takes keeps the bytes its frame had (a page that needs no node of the
 # list), a touch of a page that another thread mapped meanwhile charges it again, a touch

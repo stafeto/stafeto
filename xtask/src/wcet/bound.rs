@@ -14,7 +14,9 @@
 //! entry into the loop. A path that ends in a call that does not return (a
 //! panic, which stops the machine) is no path of the analysis.
 
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::process::Command;
 
 use super::{Flow, Image, parse_hex};
 
@@ -183,22 +185,51 @@ fn list_of(t: &Table, key: &str) -> Vec<String> {
 /// start of its function.
 fn offset_of(t: &Table, what: &str) -> Result<u64, String> {
     let text = text_of(t, "at", what)?;
-    // `*`: every loop of the function.
-    if text == "*" {
-        return Ok(ANY);
-    }
     parse_hex(text.trim_start_matches('+'))
         .ok_or_else(|| format!("{what}: `at` {text:?} is no offset"))
 }
 
-/// The offset of a loop annotation that names every loop of the function.
-const ANY: u64 = u64::MAX;
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct LoopId {
+    function: String,
+    body: String,
+    copy: usize,
+}
+
+impl LoopId {
+    fn key(&self) -> String {
+        if self.copy == 1 {
+            self.body.clone()
+        } else {
+            format!("{}:{}", self.body, self.copy)
+        }
+    }
+
+    fn parse(t: &Table, what: &str) -> Result<Self, String> {
+        let key = text_of(t, "key", what)?;
+        let (body, copy) = key.split_once(':').unwrap_or((&key, "1"));
+        Ok(Self {
+            function: text_of(t, "function", what)?,
+            body: body.to_owned(),
+            copy: copy
+                .parse()
+                .map_err(|_| format!("invalid loop key {key}"))?,
+        })
+    }
+}
 
 pub struct LoopBound {
-    pub function: String,
-    pub at: u64,
+    id: LoopId,
+    basis: String,
     pub bound: u64,
     pub why: String,
+}
+
+struct OpenLoop {
+    id: LoopId,
+    path: String,
+    source: String,
+    obj: bool,
 }
 
 pub struct Located {
@@ -248,6 +279,8 @@ pub struct Annotations {
     pub dispatch: String,
     pub restart: String,
     pub loops: Vec<LoopBound>,
+    open: Vec<OpenLoop>,
+    reviews: BTreeMap<LoopId, String>,
     pub unreachable: Vec<Located>,
     pub indirect: Vec<Indirect>,
     pub noreturn: Vec<Located>,
@@ -278,6 +311,10 @@ impl Annotations {
         let mut a = Annotations::default();
         for (kind, t) in parse_tables(text)? {
             let what = format!("[{kind}]");
+            if matches!(kind.as_str(), "loop" | "open") && t.contains_key("review") {
+                a.reviews
+                    .insert(LoopId::parse(&t, &what)?, text_of(&t, "review", &what)?);
+            }
             let why = || text_of(&t, "why", &what);
             match kind.as_str() {
                 "calibration" => a.calibration = number_of(&t, "counter_read", &what)?,
@@ -285,15 +322,30 @@ impl Annotations {
                     a.dispatch = text_of(&t, "function", &what)?;
                     a.restart = text_of(&t, "restart", &what)?;
                 }
+                "build" if text_of(&t, "image", &what)? == IMAGES[0] => (),
                 "loop" => a.loops.push(LoopBound {
-                    function: text_of(&t, "function", &what)?,
-                    at: offset_of(&t, &what)?,
+                    id: LoopId::parse(&t, &what)?,
+                    basis: text_of(&t, "basis", &what).unwrap_or_default(),
                     bound: u64::try_from(number_of(&t, "bound", &what)?)
                         .ok()
                         .filter(|&b| b >= 1)
                         .ok_or_else(|| format!("{what}: `bound` must be at least 1"))?,
                     why: why()?,
                 }),
+                "open" => {
+                    let source = text_of(&t, "source", &what)?;
+                    if !source.contains(".rs:")
+                        || !matches!(text_of(&t, "obj", &what)?.as_str(), "yes" | "no")
+                    {
+                        return Err(format!("invalid open loop at {source}"));
+                    }
+                    a.open.push(OpenLoop {
+                        id: LoopId::parse(&t, &what)?,
+                        path: text_of(&t, "path", &what)?,
+                        source,
+                        obj: text_of(&t, "obj", &what)? == "yes",
+                    });
+                }
                 "unreachable" => {
                     why()?;
                     a.unreachable.push(Located {
@@ -355,6 +407,16 @@ impl Annotations {
                     complete: matches!(t.get("complete"), Some(Value::Text(s)) if s == "yes"),
                 }),
                 other => return Err(format!("unknown table [{other}]")),
+            }
+        }
+        // Equal bodies share a cost during traversal. Check their exact
+        // multiplicity in address order once all paths have been visited.
+        let mut costs = BTreeMap::new();
+        for row in &a.loops {
+            if let Some(old) = costs.insert((&row.id.function, &row.id.body), row.bound)
+                && old != row.bound
+            {
+                return Err(format!("conflicting bounds for {:?}", row.id));
             }
         }
         if a.dispatch.is_empty() {
@@ -871,8 +933,8 @@ pub struct Analyzer<'a> {
     memo: BTreeMap<usize, Wcet>,
     open: Vec<usize>,
     pub issues: Issues,
-    /// The loops the annotations bounded and the blocks they matched.
-    pub used: BTreeSet<(usize, u64)>,
+    keys: BTreeMap<(usize, u64), String>,
+    evidence: BTreeMap<(usize, u64), String>,
     /// The blocks of each loop that no annotation bounded, for the report.
     pub bodies: BTreeMap<(usize, u64), BTreeSet<usize>>,
     /// Every loop on the paths analysed: its bound (1 for none), the header of
@@ -911,8 +973,9 @@ impl<'a> Analyzer<'a> {
             memo: BTreeMap::new(),
             open: Vec::new(),
             issues: Issues::default(),
-            used: BTreeSet::new(),
+            keys: BTreeMap::new(),
             bodies: BTreeMap::new(),
+            evidence: BTreeMap::new(),
             seen: BTreeMap::new(),
             takes: None,
         }
@@ -1379,29 +1442,26 @@ impl<'a> Analyzer<'a> {
 
     /// The bound of the loop at `key` (the address of its header, of the
     /// first of its ways in when it has several) over the blocks `set`: the
-    /// annotation of the loop or of the whole function, or the one that
+    /// annotation of the loop, or the one that
     /// stands for a lock word's protocol; 1 and a name in the issues when none.
     fn bound_of(&mut self, ctx: &mut Solve, key: u64, set: &BTreeSet<usize>, several: bool) -> u64 {
         let function = &self.image.functions[ctx.f];
-        let offset = key - function.start;
-        let named = |at: u64| {
-            self.ann
-                .loops
-                .iter()
-                .find(|l| l.function == function.name && l.at == at)
-                .map(|l| l.bound)
-        };
-        // The loop's own annotation, then the one for a lock word's protocol,
-        // then the one for the whole function.
-        let found = named(offset)
-            .or_else(|| {
-                let (n, _) = self.ann.atomic.as_ref()?;
-                self.holds_atomic(ctx.f, set).then_some(*n)
-            })
-            .or_else(|| named(ANY));
-        if found.is_some() {
-            self.used.insert((ctx.f, key));
-            return found.unwrap_or(1);
+        if let Some((n, _)) = self.ann.atomic.as_ref()
+            && self.holds_atomic(ctx.f, set)
+        {
+            return *n;
+        }
+        let body = loop_key(self.image, ctx.f, self.cfg(ctx.f), set);
+        let evidence = comparisons(self.image, ctx.f, self.cfg(ctx.f), set);
+        self.evidence.insert((ctx.f, key), evidence);
+        let body = self.keys.entry((ctx.f, key)).or_insert(body);
+        if let Some(row) = self
+            .ann
+            .loops
+            .iter()
+            .find(|l| l.id.function == function.name && l.id.body == *body)
+        {
+            return row.bound;
         }
         self.issues.loops.insert((ctx.f, key));
         if self.takes.is_some() && set.iter().any(|&b| ctx.cost[b] > 0) {
@@ -1415,28 +1475,22 @@ impl<'a> Analyzer<'a> {
         1
     }
 
-    /// Whether the blocks are no more than the protocol of a lock word or the
-    /// retry of a compare-and-swap: at most six blocks that call nothing, one
-    /// of which has a store-exclusive or a wait for an event.
+    /// Recognise the complete retry, including its back edge. An enclosing
+    /// loop can contain a ticket lock and still retry on unrelated data.
     fn holds_atomic(&mut self, f: usize, blocks: &BTreeSet<usize>) -> bool {
         let function = &self.image.functions[f];
         let cfg = self.cfg(f);
-        if blocks.len() > 6 || blocks.iter().any(|&b| !cfg.blocks[b].calls.is_empty()) {
+        if blocks.len() > 2 || blocks.iter().any(|&b| !cfg.blocks[b].calls.is_empty()) {
             return false;
         }
-        blocks.iter().any(|&b| {
-            let blk = &cfg.blocks[b];
-            function.insns[blk.first..blk.first + blk.len]
-                .iter()
-                .any(|i| {
-                    let m = i.mnemonic.as_str();
-                    m.starts_with("ldx")
-                        || m.starts_with("ldax")
-                        || m.starts_with("stx")
-                        || m.starts_with("stlx")
-                        || m == "wfe"
-                })
-        })
+        let ops: Vec<_> = blocks
+            .iter()
+            .flat_map(|&b| {
+                let block = &cfg.blocks[b];
+                &function.insns[block.first..block.first + block.len]
+            })
+            .collect();
+        atomic_retry(&ops)
     }
 
     /// The path reaches block `t` with `cost`, or `Leave`s: inside the region it
@@ -1536,6 +1590,308 @@ struct Solve<'a> {
     dead: &'a [bool],
     tails: &'a [u64],
     complete: &'a mut bool,
+}
+
+/// Walk a straight-line preheader back from each exit register.
+fn preheader(
+    function: &super::Function,
+    cfg: &Cfg,
+    blocks: &BTreeSet<usize>,
+    text: &mut String,
+    mut facts: Option<&mut Vec<String>>,
+) {
+    let mut incoming = cfg
+        .blocks
+        .iter()
+        .enumerate()
+        .filter(|(n, b)| !blocks.contains(n) && b.succ.iter().any(|s| blocks.contains(s)));
+    let Some((first, _)) = incoming.next() else {
+        return;
+    };
+    if incoming.next().is_some() {
+        return;
+    }
+    let mut wanted = BTreeSet::new();
+    for &n in blocks {
+        let b = &cfg.blocks[n];
+        let body = &function.insns[b.first..b.first + b.len];
+        let Some(last) = body.last() else { continue };
+        if last.flow() != Flow::Branch
+            || b.exits.is_empty() && b.succ.iter().all(|s| blocks.contains(s))
+        {
+            continue;
+        }
+        let test = if last.mnemonic.starts_with("b.") {
+            let Some(i) = body.iter().rev().nth(1) else {
+                continue;
+            };
+            if !matches!(
+                i.mnemonic.as_str(),
+                "cmp" | "cmn" | "tst" | "subs" | "adds" | "ands"
+            ) {
+                continue;
+            }
+            i
+        } else {
+            last
+        };
+        let skip = usize::from(matches!(test.mnemonic.as_str(), "subs" | "adds" | "ands"));
+        wanted.extend(test.operands.split(',').skip(skip).filter_map(reg));
+    }
+    if wanted.is_empty() {
+        return;
+    }
+    // Preserve the original one-block digest. For the secondary check
+    // follow unique predecessors too: a range cap can precede a zero-trip
+    // branch and a separate block that initializes the induction variable.
+    let mut visited = blocks.clone();
+    let mut at = first;
+    loop {
+        visited.insert(at);
+        let before = &cfg.blocks[at];
+        let code = &function.insns[before.first..before.first + before.len];
+        for (index, i) in code.iter().enumerate().rev() {
+            if wanted.is_empty() || matches!(i.flow(), Flow::Call | Flow::IndirectCall) {
+                return;
+            }
+            if i.flow() != Flow::Plain
+                || i.mnemonic.starts_with("st")
+                || matches!(i.mnemonic.as_str(), "cmp" | "cmn" | "tst")
+            {
+                continue;
+            }
+            let Some(dst) = reg_number(i, 0) else {
+                continue;
+            };
+            if !wanted.remove(&dst) {
+                continue;
+            }
+            if matches!(i.mnemonic.as_str(), "adr" | "adrp") {
+                continue;
+            }
+            let args = i.operands.split("//").next().unwrap().trim();
+            if let Some(out) = facts.as_deref_mut()
+                && matches!(
+                    i.mnemonic.as_str(),
+                    "add" | "sub" | "mov" | "movk" | "movz" | "movn"
+                )
+                && let Some((_, value)) = args.split_once('#')
+                && !address_offset(code, index)
+            {
+                out.push(format!("init:{}:{value}", i.mnemonic));
+            }
+            text.push_str(&format!("|init {} {args}", i.mnemonic));
+            if matches!(i.mnemonic.as_str(), "mov" | "movz" | "movn") && args.contains('#') {
+                continue;
+            }
+            wanted.extend(args.split(',').skip(1).filter_map(reg));
+        }
+        if facts.is_none() || wanted.is_empty() {
+            break;
+        }
+        let mut preds = cfg
+            .blocks
+            .iter()
+            .enumerate()
+            .filter(|(_, b)| b.succ.contains(&at));
+        let Some((prev, _)) = preds.next() else { break };
+        if preds.next().is_some() || visited.contains(&prev) {
+            break;
+        }
+        at = prev;
+    }
+}
+
+fn branch_args(operands: &str) -> &str {
+    let code = operands.split(" <").next().unwrap();
+    code.rsplit_once("0x").map_or("", |(args, _)| args)
+}
+
+/// Keep operands, constants and the shape of the control flow. Local
+/// branch targets are block numbers; calls use the callee's symbol.
+fn loop_key(image: &Image, f: usize, cfg: &Cfg, blocks: &BTreeSet<usize>) -> String {
+    use std::fmt::Write;
+    let mut text = String::new();
+    let function = &image.functions[f];
+    for &b in blocks {
+        let block = &cfg.blocks[b];
+        text.push('|');
+        for i in &function.insns[block.first..block.first + block.len] {
+            text.push_str(&i.mnemonic);
+            text.push(' ');
+            if let Some(target) = i.target {
+                let args = branch_args(&i.operands);
+                text.push_str(args);
+                if let Some(index) = blocks.iter().position(|&n| cfg.blocks[n].start == target) {
+                    write!(text, "@{index}").unwrap();
+                } else if let Some(g) = image.containing(target)
+                    && g != f
+                {
+                    text.push_str(&image.functions[g].name);
+                } else {
+                    text.push_str("exit");
+                }
+            } else if matches!(i.mnemonic.as_str(), "adr" | "adrp") {
+                text.push_str(i.operands.split(',').next().unwrap_or(""));
+            } else {
+                text.push_str(i.operands.split("//").next().unwrap_or("").trim());
+            }
+            text.push(';');
+        }
+    }
+    preheader(function, cfg, blocks, &mut text, None);
+    let hash = Sha256::digest(text.as_bytes());
+    format!(
+        "{:032x}",
+        u128::from_be_bytes(hash[..16].try_into().unwrap())
+    )
+}
+
+fn comparison(i: &super::Insn) -> bool {
+    matches!(
+        i.mnemonic.as_str(),
+        "cmp" | "cmn" | "ccmp" | "ccmn" | "subs" | "adds" | "ands" | "tst" | "tbz" | "tbnz"
+    )
+}
+
+// A block outside the loop dominates its entries if omitting it cuts
+// every path from the function entry to the loop, including side entries.
+fn dominates(cfg: &Cfg, blocks: &BTreeSet<usize>, candidate: usize) -> bool {
+    let mut seen = vec![false; cfg.blocks.len()];
+    seen[candidate] = true;
+    let mut work = vec![0];
+    while let Some(at) = work.pop() {
+        if core::mem::replace(&mut seen[at], true) {
+            continue;
+        }
+        if blocks.contains(&at) {
+            return false;
+        }
+        work.extend(&cfg.blocks[at].succ);
+    }
+    true
+}
+
+fn comparisons(image: &Image, f: usize, cfg: &Cfg, blocks: &BTreeSet<usize>) -> String {
+    let function = &image.functions[f];
+    let mut facts = Vec::new();
+    for (b, block) in cfg.blocks.iter().enumerate() {
+        let code = &function.insns[block.first..block.first + block.len];
+        let guard = !blocks.contains(&b);
+        if guard
+            && (!code
+                .iter()
+                .any(|i| comparison(i) && i.operands.contains('#'))
+                || !dominates(cfg, blocks, b))
+        {
+            continue;
+        }
+        for (index, i) in code.iter().enumerate() {
+            if guard && !comparison(i) {
+                continue;
+            }
+            match i.flow() {
+                Flow::Call => facts.push(format!(
+                    "call:{}",
+                    i.target
+                        .and_then(|a| image.containing(a))
+                        .map_or("?", |g| &image.functions[g].name)
+                )),
+                Flow::IndirectCall => facts.push("indirect".into()),
+                _ => {}
+            }
+            let args = i.operands.split("//").next().unwrap().trim();
+            if let Some((_, step)) = args.split_once("],")
+                && step.trim().starts_with('#')
+            {
+                facts.push(format!("post:{}:{}", i.mnemonic, step.trim()));
+            }
+            let arithmetic = matches!(i.mnemonic.as_str(), "add" | "sub");
+            if comparison(i) || arithmetic && !address_offset(code, index) {
+                let prefix = if guard { "guard:" } else { "" };
+                for arg in args.split(',') {
+                    if let Some((_, value)) = arg.split_once('#') {
+                        facts.push(format!("{prefix}{}:{}", i.mnemonic, value.trim()));
+                    }
+                }
+            }
+        }
+    }
+    preheader(function, cfg, blocks, &mut String::new(), Some(&mut facts));
+    facts.sort();
+    facts.join(";")
+}
+
+fn address_offset(code: &[super::Insn], index: usize) -> bool {
+    index > 0
+        && code[index].mnemonic == "add"
+        && code[index - 1].mnemonic == "adrp"
+        && reg_number(&code[index - 1], 0) == reg_number(&code[index], 1)
+}
+
+fn atomic_retry(ops: &[&super::Insn]) -> bool {
+    let [first, .., last] = ops else { return false };
+    if last.target != Some(first.addr) {
+        return false;
+    }
+    fn reg(i: &super::Insn) -> &str {
+        i.operands.split(',').next().unwrap_or("")
+    }
+    if let [wait, load, cmp, branch] = ops
+        && wait.mnemonic == "wfe"
+    {
+        return load.mnemonic == "ldaxrh"
+            && cmp.mnemonic == "cmp"
+            && reg(load) == reg(cmp)
+            && branch.mnemonic == "b.ne";
+    }
+    let [.., store, retry] = ops else {
+        return false;
+    };
+    if retry.mnemonic != "cbnz" || reg(store) != reg(retry) {
+        return false;
+    }
+    let ops = match ops {
+        [page, add, rest @ ..] if page.mnemonic == "adrp" && add.mnemonic == "add" => rest,
+        _ => ops,
+    };
+    let [load, middle @ .., _, _] = ops else {
+        return false;
+    };
+    fn suffix<'a>(name: &'a str, plain: &str, ordered: &str) -> Option<&'a str> {
+        name.strip_prefix(plain)
+            .or_else(|| name.strip_prefix(ordered))
+    }
+    let width = suffix(&load.mnemonic, "ldxr", "ldaxr");
+    if width.is_none()
+        || width != suffix(&store.mnemonic, "stxr", "stlxr")
+        || load.operands.split_once('[').map(|(_, s)| s)
+            != store.operands.split_once('[').map(|(_, s)| s)
+    {
+        return false;
+    }
+    match middle {
+        [] => true,
+        [op] => {
+            matches!(op.mnemonic.as_str(), "add" | "sub" | "orr" | "and")
+                && reg_number(op, 1) == reg_number(load, 0)
+                && reg_number(store, 1) == reg_number(op, 0)
+        }
+        [cmp, select] => {
+            cmp.mnemonic == "cmp"
+                && reg(cmp) == reg(load)
+                && (select.mnemonic == "csel"
+                    || (select.mnemonic == "b.ne"
+                        && select
+                            .target
+                            .is_some_and(|t| ops.iter().all(|i| i.addr != t))))
+        }
+        _ => false,
+    }
+}
+
+fn reg_number(i: &super::Insn, at: usize) -> Option<u32> {
+    reg(i.operands.split(", ").nth(at)?)
 }
 
 /// The addresses of the counter reads (`mrs ..., CNTVCT_EL0`) of a function.
@@ -1664,6 +2020,7 @@ impl Row {
 }
 
 struct Report {
+    sites: BTreeMap<LoopId, String>,
     text: String,
     summary: String,
     below: Vec<String>,
@@ -1686,6 +2043,105 @@ fn locate(image: &Image, f: usize, addr: u64) -> String {
         short(&image.functions[f].name),
         addr - image.functions[f].start
     )
+}
+
+fn inventory(
+    image: &Image,
+    keys: BTreeMap<(usize, u64), String>,
+) -> BTreeMap<LoopId, (usize, u64)> {
+    let mut counts = BTreeMap::new();
+    let mut found = BTreeMap::new();
+    for ((f, at), body) in keys {
+        let function = image.functions[f].name.clone();
+        let copy = counts.entry((function.clone(), body.clone())).or_insert(0);
+        *copy += 1;
+        found.insert(
+            LoopId {
+                function,
+                body,
+                copy: *copy,
+            },
+            (f, at),
+        );
+    }
+    found
+}
+
+/// Match any inline frame of the header, including the outer call site.
+fn sources(elf: &Path, loops: &BTreeSet<(usize, u64)>) -> Result<BTreeMap<u64, String>, String> {
+    if loops.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let brew = Path::new("/opt/homebrew/opt/llvm/bin/llvm-symbolizer");
+    let tool = crate::llvm_tool("llvm-symbolizer").unwrap_or_else(|_| {
+        if brew.exists() {
+            brew.into()
+        } else {
+            "llvm-symbolizer".into()
+        }
+    });
+    let result = Command::new(tool)
+        .arg("--functions=none")
+        .arg("--obj")
+        .arg(elf)
+        .args(loops.iter().map(|(_, at)| format!("{at:#x}")))
+        .output()
+        .map_err(|e| format!("llvm-symbolizer: {e}"))?;
+    let text = String::from_utf8_lossy(&result.stdout);
+    let rows: Vec<_> = text.trim().split("\n\n").collect();
+    if !result.status.success() || rows.len() != loops.len() {
+        return Err(format!(
+            "cannot resolve open loop headers: {}",
+            String::from_utf8_lossy(&result.stderr)
+        ));
+    }
+    Ok(loops
+        .iter()
+        .zip(rows)
+        .map(|(&(_, at), row)| (at, row.to_owned()))
+        .collect())
+}
+
+fn check_inventory(
+    image: &Image,
+    ann: &Annotations,
+    mut remaining: BTreeMap<LoopId, (usize, u64)>,
+    loops: &BTreeSet<(usize, u64)>,
+    on_path: impl Fn(&OpenLoop, (usize, u64)) -> bool,
+    refused: &mut Vec<String>,
+) -> Vec<String> {
+    let mut unused = Vec::new();
+    for row in &ann.loops {
+        if remaining.remove(&row.id).is_none() {
+            unused.push(format!("unmatched bound {:?}: {}", row.id, row.why));
+        }
+    }
+    refused.extend(unused.iter().cloned());
+    for item in &ann.open {
+        if !remaining
+            .remove(&item.id)
+            .is_some_and(|pos| on_path(item, pos))
+        {
+            refused.push(format!(
+                "unmatched open loop on {} at {} (OBJ {}): {:?}",
+                item.path, item.source, item.obj, item.id
+            ));
+        }
+    }
+    for (id, (f, at)) in remaining {
+        let kind = if loops.contains(&(f, at)) {
+            "unlisted open loop"
+        } else {
+            "extra copy of bounded loop"
+        };
+        refused.push(format!(
+            "{kind}: {} key {}:{}",
+            locate(image, f, at),
+            id.body,
+            id.copy
+        ));
+    }
+    unused
 }
 
 fn analyse(
@@ -2046,6 +2502,103 @@ fn analyse(
         "\n== loops without a bound in tools/wcet/bounds.toml: {}",
         loops.len()
     );
+    let mut keys = frame.keys.clone();
+    keys.extend(plain.keys.clone());
+    let sites = sources(
+        &target_dir().join(format!("{stem}.elf")),
+        &keys.keys().copied().collect(),
+    )?;
+    let mut reviews = BTreeMap::new();
+    for (id, pos) in inventory(image, keys.clone()) {
+        let facts = frame
+            .evidence
+            .get(&pos)
+            .or_else(|| plain.evidence.get(&pos))
+            .unwrap();
+        let chain = sites[&pos.1]
+            .lines()
+            .map(|line| {
+                let (site, _) = line.rsplit_once(':')?;
+                let (file, n) = site.rsplit_once(':')?;
+                let path = Path::new(file)
+                    .strip_prefix(root())
+                    .ok()
+                    .and_then(Path::to_str)
+                    .or_else(|| file.split_once("/library/").map(|(_, tail)| tail))?;
+                Some(format!("{path}:{n}"))
+            })
+            .collect::<Option<Vec<_>>>();
+        let review = chain.map_or_else(String::new, |lines| {
+            format!("{} | {facts}", lines.join(" "))
+        });
+        let _ = writeln!(text, "  review {} {}: {review}", id.function, id.key());
+        reviews.insert(id, review);
+    }
+    let mut counts = [0; 3];
+    for row in &ann.loops {
+        match row.basis.as_str() {
+            "reason" if !row.why.trim().is_empty() => counts[2] += 1,
+            "" | "reason" => {
+                let _ = writeln!(summary, "WARNING missing bound evidence: {:?}", row.id);
+            }
+            basis if basis.starts_with("literal: ") => counts[0] += 1,
+            _ => counts[1] += 1,
+        }
+    }
+    let _ = writeln!(
+        summary,
+        "  bound evidence: {} literal, {} named constant, {} reason",
+        counts[0], counts[1], counts[2]
+    );
+    let locations = sites;
+    // OBJ witnesses: dispatch acquires immediately before calling the
+    // handler, or the section starts in the loop's own function. The
+    // restart's QSBR walks run outside its separate locked portion.
+    let lock = image.functions[acquire].start;
+    let locked: BTreeSet<_> = image.functions[dispatch]
+        .insns
+        .iter()
+        .filter(|i| i.flow() == Flow::Call)
+        .filter_map(|i| i.target)
+        .collect::<Vec<_>>()
+        .windows(2)
+        .filter(|pair| pair[0] == lock)
+        .map(|pair| pair[1])
+        .collect();
+    let unused = check_inventory(
+        image,
+        ann,
+        inventory(image, keys),
+        &loops,
+        |item, pos @ (f, at)| {
+            let local = f != restart
+                && image.functions[f]
+                    .insns
+                    .iter()
+                    .take_while(|i| i.addr < at)
+                    .any(|i| i.target == Some(lock));
+            let held = local
+                || handlers
+                    .get(item.path.split(" (").next().unwrap())
+                    .is_some_and(|list| {
+                        list.iter()
+                            .any(|&h| locked.contains(&image.functions[h].start))
+                    });
+            let source = locations.get(&at).is_some_and(|row| {
+                row.lines().any(|line| {
+                    line.rsplit_once(':')
+                        .is_some_and(|(location, _)| Path::new(location).ends_with(&item.source))
+                })
+            });
+            source
+                && held == item.obj
+                && calls
+                    .iter()
+                    .chain(&paths)
+                    .any(|row| row.name == item.path && row.open_loops.contains(&pos))
+        },
+        &mut refused,
+    );
     for &(f, at) in &loops {
         let hint = loop_hint(image, f, bodies.get(&(f, at)));
         let ran = traced
@@ -2134,18 +2687,6 @@ fn analyse(
             .map(|&(f, at)| locate(image, f, at))
             .collect(),
     );
-    let used: BTreeSet<(usize, u64)> = frame.used.union(&plain.used).copied().collect();
-    let unused: Vec<String> = ann
-        .loops
-        .iter()
-        .filter(|l| {
-            !used.iter().any(|&(f, at)| {
-                image.functions[f].name == l.function
-                    && (l.at == ANY || at - image.functions[f].start == l.at)
-            })
-        })
-        .map(|l| format!("loop {} +{:#x}: {}", short(&l.function), l.at, l.why))
-        .collect();
     section("bounds that no loop on the analysed paths matched", unused);
     let mut seen: BTreeMap<(usize, u64), Seen> = frame.seen.clone();
     seen.extend(plain.seen.clone());
@@ -2164,7 +2705,7 @@ fn analyse(
             locate(image, f, at),
             s.bound,
             s.blocks,
-            if s.bounded { "" } else { " (no bound)" }
+            if s.bounded { "" } else { " (no bound)" },
         );
     }
     if let Some(t) = traced {
@@ -2216,6 +2757,7 @@ fn analyse(
         let _ = writeln!(text, "{n:>8}  {}", short(&image.functions[f].name));
     }
     Ok(Report {
+        sites: reviews,
         text,
         summary,
         below,
@@ -2307,7 +2849,96 @@ fn parse_options(args: &[String]) -> Result<Options, String> {
 /// images of the icount build.
 const IMAGES: [&str; 2] = ["stafeto-ktest-icount", "stafeto-ktest-icount-el0"];
 
-pub fn run(args: &[String]) -> Result<(), String> {
+type Reviews = BTreeMap<LoopId, String>;
+type Moves = BTreeMap<LoopId, LoopId>;
+
+// Reserve exact matches first. A permutation of existing bodies between
+// reviewed sites needs inspection even when the set of keys is unchanged.
+fn moved_keys(old: &Reviews, new: &Reviews) -> Result<Moves, String> {
+    let mut missing = BTreeMap::<_, Vec<_>>::new();
+    let mut extra = BTreeMap::<_, Vec<_>>::new();
+    for (id, review) in old {
+        if let Some(current) = new.get(id) {
+            // The body digest can stay unchanged when a cap is computed
+            // before a branch into the immediate preheader.
+            if review.split_once(" | ").map(|(_, facts)| facts)
+                != current.split_once(" | ").map(|(_, facts)| facts)
+            {
+                return Err(format!(
+                    "loop comparisons, setup or calls changed in {} at {}: {review} -> {current}",
+                    id.function,
+                    id.key()
+                ));
+            }
+            if review != current
+                && old.iter().any(|(other, r)| {
+                    other.function == id.function && r == current && new.get(other) == Some(review)
+                })
+            {
+                return Err(format!(
+                    "loop sites swapped in {} at {}",
+                    id.function,
+                    id.key()
+                ));
+            }
+        } else if !review.is_empty() {
+            missing.entry((&id.function, review)).or_default().push(id);
+        }
+    }
+    for (id, review) in new {
+        if !old.contains_key(id) {
+            extra.entry((&id.function, review)).or_default().push(id);
+        }
+    }
+    let mut moves = Moves::new();
+    for (site, rows) in missing {
+        if let [from] = rows.as_slice()
+            && let Some([to]) = extra.get(&site).map(Vec::as_slice)
+        {
+            moves.insert((*from).clone(), (*to).clone());
+        }
+    }
+    Ok(moves)
+}
+
+// Keep comments, row order and every byte outside the key literals.
+fn rewrite(text: &str, moves: &Moves) -> Result<String, String> {
+    let mut result = String::new();
+    let mut table = Table::new();
+    let mut in_loop = false;
+    let mut changed = 0;
+    for raw in text.split_inclusive('\n') {
+        let line = strip_comment(raw).trim();
+        if line.starts_with('[') {
+            table.clear();
+            in_loop = matches!(line, "[[loop]]" | "[[open]]");
+        }
+        if in_loop
+            && let Some((field, value)) = line.split_once('=')
+            && matches!(field.trim(), "function" | "key")
+        {
+            table.insert(field.trim().to_owned(), parse_value(value.trim())?);
+            if table.len() == 2 {
+                let id = LoopId::parse(&table, "loop")?;
+                if let Some(to) = moves.get(&id) {
+                    if field.trim() != "key" {
+                        return Err("wcet keys needs function before key".into());
+                    }
+                    result.push_str(&raw.replacen(value.trim(), &format!("\"{}\"", to.key()), 1));
+                    changed += 1;
+                    continue;
+                }
+            }
+        }
+        result.push_str(raw);
+    }
+    if changed != moves.len() {
+        return Err("each moved key must have exactly one annotation".into());
+    }
+    Ok(result)
+}
+
+pub fn run(args: &[String], refresh: bool) -> Result<(), String> {
     let o = parse_options(args)?;
     let ann_text = std::fs::read_to_string(&o.annotations)
         .map_err(|e| format!("{}: {e}", o.annotations.display()))?;
@@ -2316,6 +2947,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let out = target_dir().join(&o.out);
     let (traces, measured) = match &o.from {
         Some(dir) => (dir.join("bound-traces"), dir.join("measured")),
+        None if refresh => {
+            crate::build(crate::Variant::TestIcount)?;
+            (out.join("bound-traces"), out.join("measured"))
+        }
         None => {
             let traces = out.join("bound-traces");
             let measured = out.join("measured");
@@ -2348,14 +2983,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
             (traces, measured)
         }
     };
-    let kernels = read_traces(&traces, &[])?;
+    let kernels = if refresh {
+        Default::default()
+    } else {
+        read_traces(&traces, &[])?
+    };
     let mut text = String::new();
     let mut summary = String::new();
     let mut below = Vec::new();
     // The kernel of the second image is the same code with other tests: the
     // first image gives the graph, and the measures of both are the longest.
     let mut lines: Vec<String> = Vec::new();
-    for stem in IMAGES {
+    for stem in IMAGES.into_iter().filter(|_| !refresh) {
         let file = measured.join(format!("{stem}.txt"));
         lines.extend(
             std::fs::read_to_string(&file)
@@ -2367,7 +3006,39 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let stem = IMAGES[0];
     let elf = target_dir().join(format!("{stem}.elf"));
     let image = Image::load(&elf)?;
-    let report = analyse(stem, &image, &ann, &lines, kernels.get(stem))?;
+    let mut report = analyse(stem, &image, &ann, &lines, kernels.get(stem))?;
+    let moves = moved_keys(&ann.reviews, &report.sites)?;
+    let revised = rewrite(&ann_text, &moves)?;
+    if !moves.is_empty() {
+        // Solve again so every caller, OBJ count and completeness check
+        // sees the carried bounds. Parsing also rejects conflicting copies.
+        let updated = Annotations::parse(&revised)?;
+        report = analyse(stem, &image, &updated, &lines, kernels.get(stem))?;
+        for (from, to) in &moves {
+            let line = format!(
+                "key moved {} {} -> {}\n",
+                from.function,
+                from.key(),
+                to.key()
+            );
+            text += &line;
+            summary += &line;
+        }
+    }
+    if refresh {
+        if !report.refused.is_empty() {
+            return Err(report.refused.join("\n"));
+        }
+        if !moves.is_empty() {
+            let tmp = o
+                .annotations
+                .with_extension(format!("{}.tmp", crate::unique_id()));
+            std::fs::write(&tmp, revised).map_err(|e| e.to_string())?;
+            std::fs::rename(tmp, o.annotations).map_err(|e| e.to_string())?;
+        }
+        println!("{summary}{} keys updated", moves.len());
+        return Ok(());
+    }
     text += &report.text;
     summary += &report.summary;
     below.extend(report.below);
@@ -2393,6 +3064,231 @@ pub fn run(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The bare-metal binary cannot be linked into a host test. Read its
+    // simple declarations and require explicit review of new expressions.
+    fn declared(file: &str, name: &str) -> String {
+        let text = std::fs::read_to_string(root().join(file)).unwrap();
+        let (_, tail) = text.split_once(&format!("const {name}:")).unwrap();
+        tail.split_once('=')
+            .unwrap()
+            .1
+            .split_once(';')
+            .unwrap()
+            .0
+            .trim()
+            .to_owned()
+    }
+
+    #[test]
+    fn each_bound_has_checked_evidence() {
+        let ann = Annotations::parse(include_str!("../../../tools/wcet/bounds.toml")).unwrap();
+        let kernel = |file: &str, name: &str| -> u64 {
+            declared(&format!("kernel/src/{file}.rs"), name)
+                .parse()
+                .unwrap()
+        };
+        let cpus: u64 = declared("kboot/src/bootinfo.rs", "MAX_CPUS")
+            .parse()
+            .unwrap();
+        let frames = kcore::pagelist::FRAMES_PER_SECTION as u64;
+        let page = kcore::PAGE_SIZE;
+        let portion = kernel("process/maps", "PORTION");
+        let replenishments = kcore::budget::MAX_REPLENISHMENTS as u64;
+        assert_eq!(
+            declared("kernel/src/memory.rs", "CREATE_PORTION"),
+            "FRAMES_PER_SECTION"
+        );
+        assert_eq!(
+            declared("kernel/src/timer.rs", "FIRE_PORTION"),
+            "kcore::timer::FIRE_PORTION - cfg!(feature = \"stamps\") as usize"
+        );
+        for row in &ann.loops {
+            let facts = ann.reviews[&row.id].split_once(" | ").unwrap().1;
+            let expected = match row.basis.as_str() {
+                "reason" => {
+                    assert!(!row.why.trim().is_empty());
+                    continue;
+                }
+                "literal: guard:cmp:0x10" | "literal: cmp:0x200" => {
+                    let literal = row.basis.strip_prefix("literal: ").unwrap();
+                    assert!(facts.split(';').any(|fact| fact == literal));
+                    let limit =
+                        u64::from_str_radix(literal.rsplit_once("0x").unwrap().1, 16).unwrap();
+                    limit - u64::from(literal.starts_with("guard:"))
+                }
+                "CHUNK" => kcore::handles::CHUNK as u64,
+                "MAX_MAPPINGS" => u64::from(abi::MAX_MAPPINGS),
+                "MAX_THREADS" => u64::from(abi::MAX_THREADS),
+                "MAX_CPUS" => cpus,
+                "MAX_CPUS and RECLAIM_BATCH" => {
+                    assert_eq!(cpus, kernel("qsbr", "RECLAIM_BATCH"));
+                    cpus
+                }
+                "MAX_ORDER + 1" => u64::from(kcore::frames::MAX_ORDER) + 1,
+                "LEVELS" => kcore::timer::LEVELS as u64,
+                "LEVELS + 1" => kcore::timer::LEVELS as u64 + 1,
+                "MESSAGE_HANDLES" => abi::MESSAGE_HANDLES as u64,
+                "LIFT_DEPTH" => kernel("channel/message", "LIFT_DEPTH"),
+                "PAGE_SIZE / 8" => page / 8,
+                "PAGE_SIZE / 16" => page / 16,
+                "PAGE_SIZE / 32" => page / 32,
+                "PAGE_SIZE / 64" => page / 64,
+                "PAGE_SIZE / 512" => page / 512,
+                "OUTBOX" => kernel("cmd", "OUTBOX"),
+                "CREATE_PORTION * 64" => frames * (page / 64),
+                "CREATE_PORTION" => frames,
+                "FRAMES_PER_SECTION + 2" | "CREATE_PORTION + 2" => frames + 2,
+                "FRAMES_PER_SECTION + 1" => frames + 1,
+                "PORTION and DMA_PAGES_MAX" => {
+                    assert_eq!(portion, abi::DMA_PAGES_MAX);
+                    portion
+                }
+                "PORTION" => portion,
+                "EXEC_PORTION" => kernel("process/maps", "EXEC_PORTION"),
+                "HANDLES_PORTION" => kernel("process/teardown", "HANDLES_PORTION"),
+                "LAZY_PORTION" => kernel("process/maps", "LAZY_PORTION"),
+                "FIRE_PORTION" => kcore::timer::FIRE_PORTION as u64,
+                "FIRE_PORTION + 1" => kcore::timer::FIRE_PORTION as u64 + 1,
+                "BUFFERS_PORTION" => kernel("process/teardown", "BUFFERS_PORTION"),
+                "REPLIES_PORTION + 1" => {
+                    let expr = declared("kernel/src/process/teardown.rs", "REPLIES_PORTION");
+                    expr.strip_prefix("if cfg!(feature = \"stamps\") { 24 } else { ")
+                        .unwrap()
+                        .strip_suffix(" }")
+                        .unwrap()
+                        .parse::<u64>()
+                        .unwrap()
+                        + 1
+                }
+                "THREADS_PORTION + 1" => kernel("process/teardown", "THREADS_PORTION") + 1,
+                "UNPARK_PORTION + 1" => kernel("process/control", "UNPARK_PORTION") + 1,
+                "MAX_DEVICES + 1" => kernel("msi", "MAX_DEVICES") + 1,
+                "POLLS + 1" => kernel("arch/its", "POLLS") + 1,
+                "ITT_MAX_BYTES / 16 + 1" => kcore::its::ITT_MAX_BYTES as u64 / 16 + 1,
+                "MAX_REPLENISHMENTS" => replenishments,
+                "2 * MAX_REPLENISHMENTS + 1" => 2 * replenishments + 1,
+                "MAX_REPLENISHMENTS + 1" => replenishments + 1,
+                "DMA_PINS_MAX + 1" => abi::DMA_PINS_MAX + 1,
+                "SCAN_STEP" => kcore::lazylist::SCAN_STEP as u64,
+                "CLOSE_PORTION + 1" => kernel("channel/mod", "CLOSE_PORTION") + 1,
+                "PRESENT_PAGES_MAX" => abi::PRESENT_PAGES_MAX,
+                "PLACED_MAPPINGS" => kernel("process/maps", "PLACED_MAPPINGS"),
+                other => panic!("unchecked basis {other:?} for {:?}", row.id),
+            };
+            assert_eq!(row.bound, expected, "{} {:?}", row.basis, row.id);
+        }
+    }
+
+    #[test]
+    fn a_changed_step_or_dominating_guard_loses_the_review() {
+        let listing = "100 <looped>:\n100:\tcmp\tx1, #0x20\n104:\tb.hi\t0x120\n108:\tmov\tx0, #0x0\n10c:\tldr\tx2, [x3], #0x8\n110:\tadd\tx0, x0, #0x1\n114:\tsub\tx4, x4, #0x4\n118:\tcmp\tx0, x1\n11c:\tb.lo\t0x10c\n120:\tret\n";
+        let inspect = |text: &str| {
+            let image = Image::parse(text).unwrap();
+            let ann = Annotations::parse(BOUNDS).unwrap();
+            let mut a = Analyzer::new(&image, &ann);
+            a.wcet(0);
+            let (id, pos) = inventory(&image, a.keys).pop_first().unwrap();
+            Reviews::from([(id, format!("f.rs:1 | {}", a.evidence[&pos]))])
+        };
+        let old = inspect(listing);
+        for (from, to) in [
+            ("#0x1", "#0x2"),
+            ("#0x4", "#0x5"),
+            ("#0x8", "#0x10"),
+            ("#0x20", "#0x21"),
+        ] {
+            let new = inspect(&listing.replace(from, to));
+            if from == "#0x20" {
+                assert!(old.keys().eq(new.keys()));
+                assert!(moved_keys(&old, &new).is_err());
+            } else {
+                assert!(old.keys().ne(new.keys()));
+                assert!(moved_keys(&old, &new).unwrap().is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn only_unique_unmatched_sites_carry_bounds() {
+        let id = |body: &str| LoopId {
+            function: "f".into(),
+            body: body.into(),
+            copy: 1,
+        };
+        let site = "a.rs:1 b.rs:2 | call:g;cmp:6";
+        let old = Reviews::from([(id("a"), site.into()), (id("b"), site.into())]);
+        let mut new = Reviews::from([(id("c"), site.into()), (id("d"), site.into())]);
+        assert!(moved_keys(&old, &new).unwrap().is_empty());
+        new.remove(&id("d"));
+        assert!(moved_keys(&old, &new).unwrap().is_empty());
+        new.insert(id("a"), site.into());
+        assert_eq!(
+            moved_keys(&old, &new).unwrap(),
+            Moves::from([(id("b"), id("c"))])
+        );
+        for changed in [
+            site.replace(":2", ":3"),
+            site.replace("call:g", "call:h"),
+            site.replace('6', "7"),
+        ] {
+            new.insert(id("c"), changed);
+            assert!(moved_keys(&old, &new).unwrap().is_empty());
+        }
+        new.insert(id("a"), site.replace('6', "7"));
+        assert!(moved_keys(&old, &new).is_err());
+    }
+
+    #[test]
+    fn swapping_reviewed_sites_with_unchanged_keys_fails() {
+        let row = |body: &str| LoopId {
+            function: "f".into(),
+            body: body.into(),
+            copy: 1,
+        };
+        let sites = |a, b| {
+            Reviews::from([
+                (row("a"), format!("f.rs:{a} | cmp:6")),
+                (row("b"), format!("f.rs:{b} | cmp:6")),
+            ])
+        };
+        assert!(moved_keys(&sites(10, 20), &sites(20, 10)).is_err());
+    }
+
+    #[test]
+    fn refreshing_a_copy_only_changes_its_key_literal() {
+        let row = |body: &str| LoopId {
+            function: "f".into(),
+            body: body.into(),
+            copy: 2,
+        };
+        let text = "[[loop]]\nfunction = \"f\"\nkey = \"a:2\" # a:2\nbound = 6\n";
+        let moves = Moves::from([(row("a"), row("b"))]);
+        assert_eq!(
+            rewrite(text, &moves).unwrap(),
+            text.replacen("a:2", "b:2", 1)
+        );
+    }
+
+    #[test]
+    fn lazy_fault_covers_the_last_mapping_and_both_full_table_measures() {
+        let ann = Annotations::parse(include_str!("../../../tools/wcet/bounds.toml")).unwrap();
+        let name = "kernel::process::maps::lazy_fault";
+        let path = ann.paths.iter().find(|p| p.symbol == name).unwrap();
+        assert!(path.complete);
+        for row in ["lazy_touch_full", "lazy_touch_worst"] {
+            assert!(
+                path.measured
+                    .contains(&format!("memory portions ticks: {row}"))
+            );
+        }
+        let scan = ann
+            .loops
+            .iter()
+            .find(|l| l.id.function == name && l.why.contains("Maps::holding"))
+            .unwrap();
+        assert_eq!(scan.bound, u64::from(abi::MAX_MAPPINGS));
+    }
 
     const LISTING: &str = "\
 ffffffffc0000000 <looped>:
@@ -2424,7 +3320,7 @@ restart = \"leaf\"
 
 [[loop]]
 function = \"looped\"
-at = \"+0x4\"
+key = \"2e89a6a4ff6e314f19df011c26bdb1a2\"
 bound = 8
 why = \"a test\"
 ";
@@ -2486,10 +3382,85 @@ ffffffffc000004c:      \tret
     }
 
     #[test]
+    fn branch_keys_keep_bit_numbers_and_drop_only_the_address() {
+        for op in ["tbz", "tbnz"] {
+            let key = |bit, at| {
+                let listing = format!(
+                    "100 <looped>:\n100:\t{op}\tw8, #0x{bit}, 0x{at:x} <looped+0x0>\n104:\tret\n"
+                );
+                let image = Image::parse(&listing).unwrap();
+                let cfg = Cfg::build(&image, 0, &Annotations::parse(BOUNDS).unwrap());
+                loop_key(&image, 0, &cfg, &BTreeSet::from([0]))
+            };
+            assert_ne!(key(3, 256), key(5, 256));
+        }
+        assert_eq!(branch_args("x9, 0x123 <cbz+0x9>"), "x9, ");
+        assert_eq!(branch_args("0x123 <b.eq+0x4>"), "");
+    }
+
+    #[test]
+    fn changed_preheader_loses_its_bound() {
+        assert!(
+            check_listing(&LISTING.replace("mov\tx0, #0x0", "mov\tx0, #0x40"))
+                .contains("unmatched bound")
+        );
+    }
+
+    #[test]
+    fn the_same_loop_can_move() {
+        let moved = format!(
+            "100 <added>:\n100:\tret\n{}",
+            LISTING.replace("ffffffffc000", "ffffffffc001")
+        );
+        assert!(check_listing(&moved).is_empty());
+    }
+
+    fn check_listing(listing: &str) -> String {
+        let image = Image::parse(listing).unwrap();
+        let ann = Annotations::parse(BOUNDS).unwrap();
+        let mut a = Analyzer::new(&image, &ann);
+        a.wcet(image.by_name("looped").unwrap());
+        let mut errors = Vec::new();
+        check_inventory(
+            &image,
+            &ann,
+            inventory(&image, a.keys),
+            &a.issues.loops,
+            |_, _| false,
+            &mut errors,
+        );
+        errors.join("\n")
+    }
+
+    #[test]
+    fn changed_trip_test_loses_its_bound() {
+        assert!(check_listing(&LISTING.replace("#0x8", "#0x9")).contains("unmatched bound"));
+    }
+
+    #[test]
+    fn removed_back_edge_leaves_a_stale_row() {
+        assert!(check_listing(&LISTING.replace("b.lo", "nop")).contains("unmatched bound"));
+    }
+
+    #[test]
+    fn a_second_copy_needs_its_own_row() {
+        let twice = "100 <looped>:\n100:\tmov\tx0, #0x0\n104:\tadd\tx0, x0, #0x1\n108:\tcmp\tx0, #0x8\n10c:\tb.lo\t0x104\n110:\tmov\tx0, #0x0\n114:\tadd\tx0, x0, #0x1\n118:\tcmp\tx0, #0x8\n11c:\tb.lo\t0x114\n120:\tret\n";
+        assert!(check_listing(twice).contains("extra copy"));
+    }
+
+    #[test]
+    fn only_the_exclusive_retry_gets_the_atomic_default() {
+        let image = Image::parse("100 <outer>:\n100:\tldxr\tw1, [x0]\n104:\tadd\tw2, w1, #1\n108:\tstxr\tw3, w2, [x0]\n10c:\tcbnz\tw3, 0x100\n110:\tldr\tw4, [x5]\n114:\tcbnz\tw4, 0x100\n").unwrap();
+        let ops = image.functions[0].insns.iter().collect::<Vec<_>>();
+        assert!(atomic_retry(&ops[..4]));
+        assert!(!atomic_retry(&ops));
+    }
+
+    #[test]
     fn annotations_parse_the_subset_of_toml() {
         let a = Annotations::parse(BOUNDS).unwrap();
         assert_eq!(a.loops.len(), 1);
-        assert_eq!((a.loops[0].at, a.loops[0].bound), (4, 8));
+        assert_eq!(a.loops[0].bound, 8);
         assert_eq!(a.dispatch, "looped");
         let list = parse_tables("a = [\"x, y\", \"z\"] # c\nb = -3\n[t]\nc = \"q#r\"\n");
         assert!(list.is_err(), "a key before any table");
@@ -2621,7 +3592,7 @@ ffffffffc0000088:      \tret
         let image = Image::parse(TAKES).unwrap();
         let ann = Annotations::parse(
             "[dispatch]\nfunction = \"once\"\nrestart = \"once\"\n\
-             [[loop]]\nfunction = \"looped\"\nat = \"+0x8\"\nbound = 8\nwhy = \"a test\"\n",
+             [[loop]]\nfunction = \"looped\"\nkey = \"2dc846bf5f03985d688a7534f0511e02\"\nbound = 8\nwhy = \"a test\"\n",
         )
         .unwrap();
         let acquire = image.by_name("acquire").unwrap();
