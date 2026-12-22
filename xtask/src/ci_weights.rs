@@ -44,15 +44,15 @@ fn report(label: &str, names: &[String], w: impl Fn(&str) -> u32 + Copy) {
     let split = split_with(names, w);
     let mut groups = vec![
         ("kernel".to_owned(), split.kernel),
-        ("net".to_owned(), split.net),
         ("budgets".to_owned(), split.budgets),
     ];
+    groups.extend(super::networks(&split.net, w));
     groups.extend(
         split
             .guests
             .into_iter()
             .enumerate()
-            .map(|(i, g)| (format!("guests-{}", i + 1), g)),
+            .map(|(i, g)| (super::guest_name(i), g)),
     );
     let mut longest = (0, String::new());
     let mut guest = longest.clone();
@@ -98,6 +98,29 @@ fn rewrite(source: &str, mut updates: BTreeMap<String, u32>) -> Result<String, S
     Ok(format!("{text}];{tail}"))
 }
 
+fn read_run(dir: &std::path::Path, samples: &mut Samples) -> Result<(), String> {
+    // Retries in one run contribute a single median to the cross-run sample.
+    let mut run: Samples = samples.keys().cloned().map(|name| (name, vec![])).collect();
+    for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.is_file() {
+            let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+            collect(&String::from_utf8_lossy(&bytes), &mut run);
+        }
+    }
+    for (name, mut times) in run {
+        if !times.is_empty() {
+            times.sort_by(f64::total_cmp);
+            let n = times.len();
+            samples
+                .entry(name)
+                .or_default()
+                .push((times[(n - 1) / 2] + times[n / 2]) / 2.0);
+        }
+    }
+    Ok(())
+}
+
 pub fn run(args: &[String]) -> Result<(), String> {
     let (dir, write) = match args {
         [dir] => (dir, false),
@@ -106,11 +129,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
     };
     let names = all_boot_names();
     let mut samples: Samples = names.iter().cloned().map(|n| (n, vec![])).collect();
+    read_run(std::path::Path::new(dir), &mut samples)?;
     for entry in fs::read_dir(dir).map_err(|e| e.to_string())? {
         let path = entry.map_err(|e| e.to_string())?.path();
-        if path.is_file() {
-            let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            collect(&String::from_utf8_lossy(&bytes), &mut samples);
+        if path.is_dir() {
+            read_run(&path, &mut samples)?;
         }
     }
     let mut updates = BTreeMap::new();
@@ -120,6 +143,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
         }
         let (median, slowest) = stats(times);
         let old = weight(name);
+        if times.len() == 1 {
+            println!("{name}: one sample {slowest:.1} s; keeping {old} s");
+            continue;
+        }
         let drift = if old.abs_diff(median) * 10 > old * 3 {
             " drift>30%"
         } else {
@@ -132,11 +159,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
         );
         updates.insert(name.clone(), median);
     }
-    if updates.is_empty() {
+    if samples.values().all(Vec::is_empty) {
         return Err("no successful probe timings found".into());
     }
     println!(
-        "{} measured, {} retained; guest groups: {GUEST_GROUPS} unchanged",
+        "{} measured, {} retained; {GUEST_GROUPS} guest groups, layer-walk and two network groups",
         updates.len(),
         samples.len() - updates.len()
     );
@@ -165,13 +192,21 @@ mod tests {
             ("posix-threads".into(), vec![]),
             ("layer-steps walk breaks".into(), vec![]),
         ]);
-        collect(include_str!("../ci-weights.log"), &mut samples);
+        collect(include_str!("../../tests/ci/ci-weights.log"), &mut samples);
         assert_eq!(samples.len(), 2);
         assert_eq!(stats(samples.get_mut("posix-threads").unwrap()), (10, 70.9));
         assert_eq!(
             stats(samples.get_mut("layer-steps walk breaks").unwrap()),
             (313, 525.7)
         );
+    }
+
+    #[test]
+    fn repeated_timings_count_once_per_run() {
+        let mut samples = Samples::from([("posix-threads".into(), vec![20.1])]);
+        read_run(&crate::root().join("tests/ci"), &mut samples).unwrap();
+        assert_eq!(samples["posix-threads"], [20.1, 10.1]);
+        assert_eq!(stats(samples.get_mut("posix-threads").unwrap()), (15, 20.1));
     }
 
     #[test]

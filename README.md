@@ -140,6 +140,7 @@ The guide for operators and developers, with diagrams, is at https://stafeto.org
 | [docs/linux-guest.md](docs/linux-guest.md) | the Linux guest of the network measurement |
 | [docs/zoneinfo.md](docs/zoneinfo.md) | time zones in programs |
 | [docs/debugging.md](docs/debugging.md) | debugging hangs and crashes |
+| [docs/ci.md](docs/ci.md) | CI probe groups and timing estimates |
 
 ## Repository layout
 
