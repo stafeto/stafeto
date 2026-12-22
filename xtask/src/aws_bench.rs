@@ -1626,6 +1626,7 @@ fn run_pair(
                             key_name: key,
                             expires: Some(&expires),
                             placement: Some(&pg),
+                            iam_profile: None,
                         },
                     );
                     match made {
