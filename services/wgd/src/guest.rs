@@ -151,6 +151,16 @@ fn run() -> Result<()> {
         store(L.fill_entry(i), i);
     }
     store(sw::FILL_HEAD, L.rx_slots);
+    #[cfg(feature = "port-probe")]
+    if generation == 1 {
+        // Give the host time to prepare the first initiation before JOIN.
+        rt::println!("wgd: prepare {}", wgd::public_text(&tunnel.public_key()));
+        let deadline = sys::clock_now().map_err(|_| "clock")? + 100_000_000;
+        while let Waited::Got(_) = wait
+            .receive_until(&channel, deadline)
+            .map_err(|_| "prepare")?
+        {}
+    }
     join(&net)?;
     #[cfg(feature = "session-probe")]
     session_probe::run(&net);

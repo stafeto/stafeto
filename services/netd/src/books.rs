@@ -463,6 +463,27 @@ impl Holds {
         }
     }
 
+    /// A holder `add` counted goes before the switch heard of it (its command did not fit the
+    /// ring): the ports of a group with no holder left go with it.
+    pub fn unhold(&mut self, group: u8, tcp: &mut PortMap, udp: &mut PortMap) {
+        let book = &mut self.list[usize::from(group) - 1];
+        if !book.used {
+            return;
+        }
+        book.holders = book.holders.saturating_sub(1);
+        if book.holders > 0 {
+            return;
+        }
+        let (proto, first, count, failed) = (book.proto(), book.first, book.count, book.failed);
+        *book = Hold::default();
+        if !failed {
+            let map = if proto == Proto::Tcp { tcp } else { udp };
+            for port in hold_ports(first, count) {
+                map.release(port);
+            }
+        }
+    }
+
     /// The switch refused the group's HOLD: it has no tables for it, so no `Freed` will come.
     /// The ports are free at once; the slot goes when the descriptions that name it have
     /// closed (`told`), so that a close never counts against a group made later in the slot.
@@ -520,6 +541,114 @@ impl Holds {
 impl Default for Holds {
     fn default() -> Holds {
         Holds::new()
+    }
+}
+
+/// The code a JOIN the switch refused is answered with (`why` is `Tables::why_join`'s number).
+pub const fn join_refusal(why: u8) -> u32 {
+    match why {
+        2 => proto_net::BAD_FD,
+        3 => proto_net::IN_USE,
+        4 => proto_net::NO_SPACE,
+        _ => proto_net::INVALID,
+    }
+}
+
+/// One JOIN whose answer waits for the switch.
+struct JoinWait<T> {
+    group: u8,
+    /// What answers the client (the deferred reply).
+    held: T,
+    /// The JOIN went into the ring of commands, behind the consumer's ATTACH.
+    queued: bool,
+}
+
+/// The JOINs whose answers wait for the switch thread: one for each consumer number, so the
+/// state is bound by `MAX_CONSUMERS`. The answer to a JOIN says the membership is in force: it
+/// is given when the switch has applied the JOIN, which it does after the ATTACH of the
+/// consumer and the HOLD of the group that went into the same ring before it (the ring is in
+/// order), so one answer covers all three. The JOIN itself goes into the ring only after the
+/// ATTACH did (`unsent`), since the ATTACH waits for the ring to be mapped.
+pub struct JoinWaits<T> {
+    slots: [Option<JoinWait<T>>; MAX_CONSUMERS],
+}
+
+impl<T> JoinWaits<T> {
+    pub const fn new() -> JoinWaits<T> {
+        JoinWaits {
+            slots: [const { None }; MAX_CONSUMERS],
+        }
+    }
+
+    /// Keeps the answer of consumer `c`'s JOIN of `group`. The answer comes back as the error
+    /// when the consumer has a JOIN waiting already.
+    pub fn begin(&mut self, c: u8, group: u8, held: T) -> Result<(), T> {
+        match self.slots.get_mut(usize::from(c)) {
+            Some(slot @ None) => {
+                *slot = Some(JoinWait {
+                    group,
+                    held,
+                    queued: false,
+                });
+                Ok(())
+            }
+            _ => Err(held),
+        }
+    }
+
+    /// Whether consumer `c` has a JOIN waiting.
+    pub fn waits(&self, c: u8) -> bool {
+        self.slots.get(usize::from(c)).is_some_and(Option::is_some)
+    }
+
+    /// The group of the JOIN of consumer `c` that is to go into the ring of commands now: it
+    /// has not gone and the consumer's ATTACH is in the ring (`attached`).
+    pub fn unsent(&self, c: u8, attached: bool) -> Option<u8> {
+        let wait = self.slots.get(usize::from(c))?.as_ref()?;
+        (attached && !wait.queued).then_some(wait.group)
+    }
+
+    /// The JOIN of consumer `c` went into the ring of commands.
+    pub fn sent(&mut self, c: u8) {
+        if let Some(Some(wait)) = self.slots.get_mut(usize::from(c)) {
+            wait.queued = true;
+        }
+    }
+
+    /// The switch applied (or refused) the JOIN of consumer `c` to `group`: the answer that
+    /// waited. None when no JOIN of that group was in the ring (a late word about a consumer
+    /// that left).
+    pub fn answered(&mut self, c: u8, group: u8) -> Option<T> {
+        let slot = self.slots.get_mut(usize::from(c))?;
+        match slot {
+            Some(wait) if wait.queued && wait.group == group => slot.take().map(|w| w.held),
+            _ => None,
+        }
+    }
+
+    /// The JOIN of consumer `c` to `group` that has not gone into the ring ends (its description
+    /// closed): its answer, to be given an error. None when the JOIN is of another group or
+    /// is in the ring already (the LEAVE behind it undoes it).
+    pub fn end_unsent(&mut self, c: u8, group: u8) -> Option<T> {
+        let slot = self.slots.get_mut(usize::from(c))?;
+        match slot {
+            Some(wait) if !wait.queued && wait.group == group => slot.take().map(|w| w.held),
+            _ => None,
+        }
+    }
+
+    /// Consumer `c` left or never had the ring: its waiting answer, to be given an error.
+    pub fn end(&mut self, c: u8) -> Option<T> {
+        self.slots
+            .get_mut(usize::from(c))?
+            .take()
+            .map(|wait| wait.held)
+    }
+}
+
+impl<T> Default for JoinWaits<T> {
+    fn default() -> JoinWaits<T> {
+        JoinWaits::new()
     }
 }
 
@@ -1001,6 +1130,56 @@ mod tests {
             holds.told(g);
         }
         assert!(holds.list.iter().all(|h| !h.used));
+    }
+
+    #[test]
+    fn a_hold_the_ring_could_not_take_goes_back_with_its_ports() {
+        let mut holds = Holds::new();
+        let (mut tcp, mut udp) = (PortMap::new(), PortMap::new());
+        let h = Hold {
+            proto: 17,
+            count: 1,
+            first: 51820,
+            ..Hold::default()
+        };
+        assert!(holds.add(1, h, &mut udp));
+        assert!(udp.held(51820));
+        // A second holder of the same group goes back first: the group stays.
+        assert!(holds.add(1, h, &mut udp));
+        holds.unhold(1, &mut tcp, &mut udp);
+        assert!(udp.held(51820) && holds.switch_has(1));
+        holds.unhold(1, &mut tcp, &mut udp);
+        assert!(!udp.held(51820) && !holds.switch_has(1));
+        assert_eq!(holds.free_slot(), Some(0));
+    }
+
+    #[test]
+    fn a_consumer_has_one_waiting_join_and_an_old_word_answers_nothing() {
+        let mut waits = JoinWaits::<u32>::new();
+        assert!(waits.begin(2, 5, 100).is_ok());
+        assert_eq!(waits.begin(2, 6, 101), Err(101), "one for each consumer");
+        assert!(waits.begin(3, 5, 102).is_ok());
+        // The JOIN goes behind the ATTACH only.
+        assert_eq!(waits.unsent(2, false), None);
+        assert_eq!(waits.unsent(2, true), Some(5));
+        assert_eq!(waits.answered(2, 5), None, "nothing was queued yet");
+        waits.sent(2);
+        assert_eq!(waits.unsent(2, true), None);
+        assert_eq!(waits.answered(2, 6), None, "another group's word");
+        assert_eq!(waits.answered(2, 5), Some(100));
+        assert_eq!(waits.answered(2, 5), None, "once");
+        assert_eq!(waits.end_unsent(3, 6), None, "another group");
+        assert_eq!(
+            waits.end_unsent(2, 5),
+            None,
+            "queued: the LEAVE behind it undoes it"
+        );
+        assert_eq!(waits.end_unsent(3, 5), Some(102));
+        assert_eq!(waits.begin(3, 5, 103), Ok(()));
+        assert_eq!(waits.end(3), Some(103));
+        assert_eq!(waits.end(3), None);
+        assert!(!waits.waits(2) && !waits.waits(3));
+        assert_eq!(waits.begin(200, 1, 7), Err(7), "no such consumer number");
     }
 
     #[test]
