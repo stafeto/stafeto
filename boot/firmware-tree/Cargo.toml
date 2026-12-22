@@ -16,6 +16,9 @@ kcore = { path = "../../kcore" }
 posix-random = { path = "../../lib/posix-random" }
 
 [features]
+# The identity seed of the VPN image: `Input::identity` and `Input::identity_failed` and the
+# properties they make. Off in every other image, whose loader stays as it was.
+identity = ["kboot/identity"]
 # Deliberate breaks, for the tests and the loader runs that must catch them
 # (stafeto-design tasks/2026-11-12-aws-efi-loader.md, section 7).
 break-merge = []
@@ -27,3 +30,9 @@ break-dtb-gib = []
 break-no-seed = []
 # The tree is built with the seed itself, which leaves copies in the heap (the test of the heap fails).
 break-seed-in-heap = []
+# The tree is built with the identity seed itself, which leaves copies in the heap.
+break-identity-in-heap = ["identity"]
+
+[dev-dependencies]
+# The tests build the tree with the identity fields.
+firmware-tree = { path = ".", features = ["identity"] }

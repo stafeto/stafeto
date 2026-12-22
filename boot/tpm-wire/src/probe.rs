@@ -267,9 +267,10 @@ fn random(tpm: &mut dyn Tpm, buf: &mut [u8; MAX_RESPONSE], say: Say<'_>) -> bool
     ok
 }
 
-/// One derivation: the primary key, the HMAC of the label, the flush, the key and its
-/// fingerprint. The primary key is flushed whatever the HMAC did.
-fn derive_once(
+/// One derivation up to the identity seed: the primary key, the HMAC of the label, the flush and
+/// the HKDF. The primary key is flushed whatever the HMAC did. The seed is secret: the caller
+/// erases it.
+fn derive_seed(
     tpm: &mut dyn Tpm,
     buf: &mut [u8; MAX_RESPONSE],
     say: Say<'_>,
@@ -307,11 +308,77 @@ fn derive_once(
             return Err(e);
         }
     };
-    let mut private = derive::private_key(&mac);
+    let seed = derive::private_key(&mac);
     erase(&mut mac);
+    Ok(seed)
+}
+
+/// One derivation: the identity seed and the fingerprint of its public key.
+fn derive_once(
+    tpm: &mut dyn Tpm,
+    buf: &mut [u8; MAX_RESPONSE],
+    say: Say<'_>,
+) -> Result<[u8; 32], Fail> {
+    let mut private = derive_seed(tpm, buf, say)?;
     let fingerprint = derive::fingerprint(&private);
     erase(&mut private);
     Ok(fingerprint)
+}
+
+/// Why `identity_seed` gave none: a command failed or answered garbage.
+pub const FAILED_COMMAND: u32 = 1;
+/// Why `identity_seed` gave none: the TPM does not implement a command (`TPM_RC_COMMAND_CODE`).
+pub const FAILED_LACKS: u32 = 2;
+/// How many times a derivation is tried before it is given up.
+pub const ATTEMPTS: usize = 3;
+
+/// The identity seed for the loader: `derive_seed` up to `ATTEMPTS` times, each failure said. The
+/// seed is secret and the caller erases it; on failure the code is `FAILED_LACKS` when the last
+/// answer said the command is not implemented, `FAILED_COMMAND` otherwise.
+pub fn identity_seed(tpm: &mut dyn Tpm, say: Say<'_>) -> Result<[u8; 32], u32> {
+    let mut buf = [0u8; MAX_RESPONSE];
+    let mut code = FAILED_COMMAND;
+    for attempt in 1..=ATTEMPTS {
+        match derive_seed(tpm, &mut buf, say) {
+            Ok(seed) => {
+                erase(&mut buf);
+                return Ok(seed);
+            }
+            Err(e) => {
+                code = if matches!(e, Fail::Rc(0x143)) {
+                    FAILED_LACKS
+                } else {
+                    FAILED_COMMAND
+                };
+                say(format_args!(
+                    "tpm: identity attempt {attempt} of {ATTEMPTS} failed: {e}\n"
+                ));
+            }
+        }
+    }
+    erase(&mut buf);
+    Err(code)
+}
+
+/// 32 bytes of `TPM2_GetRandom` for the loader's entropy seed, up to `ATTEMPTS` times. Secret:
+/// the caller erases them.
+pub fn random_bytes(tpm: &mut dyn Tpm, say: Say<'_>) -> Option<[u8; 32]> {
+    let mut buf = [0u8; MAX_RESPONSE];
+    let mut out = [0u8; 32];
+    for attempt in 1..=ATTEMPTS {
+        match random32(tpm, &mut buf, &mut out) {
+            Ok(()) => {
+                erase(&mut buf);
+                return Some(out);
+            }
+            Err(e) => say(format_args!(
+                "tpm: GetRandom attempt {attempt} of {ATTEMPTS} failed: {e}\n"
+            )),
+        }
+    }
+    erase(&mut buf);
+    erase(&mut out);
+    None
 }
 
 struct Hex<'a>(&'a [u8]);

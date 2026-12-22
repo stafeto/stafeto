@@ -10,7 +10,15 @@ use sha2::{Digest, Sha256};
 use x25519_dalek::{X25519_BASEPOINT_BYTES, x25519};
 
 /// The string the TPM's key is asked to authenticate: one fixed input gives one fixed output.
-pub const LABEL: &[u8] = b"stafeto vpn identity 1";
+///
+/// The label names the purpose and the version: a change of the derivation takes a new label,
+/// so that two versions never give one key. The break `break-identity-label` changes it, which
+/// the fixed vectors of the tests catch.
+pub const LABEL: &[u8] = if cfg!(feature = "break-identity-label") {
+    b"stafeto vpn identity 2"
+} else {
+    b"stafeto vpn identity 1"
+};
 /// The `info` of the HKDF step that makes the X25519 private key.
 const INFO: &[u8] = b"stafeto vpn x25519 1";
 /// The prefix of the hash that is printed.
@@ -61,18 +69,46 @@ pub fn hkdf_sha256(salt: &[u8], ikm: &[u8], info: &[u8]) -> [u8; 32] {
     out
 }
 
-/// The X25519 private key made from the 32 bytes the TPM's HMAC gave.
+/// The identity seed made from the 32 bytes the TPM's HMAC gave: the X25519 private key before
+/// clamping (`x25519-dalek` clamps in its function, and so does `wgd`).
 pub fn private_key(tpm_output: &[u8; 32]) -> [u8; 32] {
     hkdf_sha256(&[0u8; 32], tpm_output, INFO)
 }
 
-/// SHA-256 of the label and the X25519 public key of `private`: a value that says which key
-/// this is and gives no way back to it.
-pub fn fingerprint(private: &[u8; 32]) -> [u8; 32] {
-    let mut public = x25519(*private, X25519_BASEPOINT_BYTES);
+/// The X25519 public key of the identity seed `private`.
+pub fn public_key(private: &[u8; 32]) -> [u8; 32] {
+    x25519(*private, X25519_BASEPOINT_BYTES)
+}
+
+/// SHA-256 of the label and an X25519 public key: a value that says which key this is and gives
+/// no way back to it.
+pub fn fingerprint_of(public: &[u8; 32]) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.update(FINGERPRINT_LABEL);
     hash.update(public);
-    erase(&mut public);
     hash.finalize().into()
+}
+
+/// `fingerprint_of` the public key of `private`.
+pub fn fingerprint(private: &[u8; 32]) -> [u8; 32] {
+    let mut public = public_key(private);
+    let out = fingerprint_of(&public);
+    erase(&mut public);
+    out
+}
+
+/// The standard base64 of 32 bytes, 44 characters with one `=`, as `wg pubkey` prints a key.
+pub fn base64(bytes: &[u8; 32]) -> [u8; 44] {
+    const DIGITS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = [b'='; 44];
+    for (i, chunk) in bytes.chunks(3).enumerate() {
+        let n = chunk.len();
+        let v = (u32::from(chunk[0]) << 16)
+            | (u32::from(*chunk.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        for j in 0..=n {
+            out[4 * i + j] = DIGITS[((v >> (18 - 6 * j)) & 63) as usize];
+        }
+    }
+    out
 }

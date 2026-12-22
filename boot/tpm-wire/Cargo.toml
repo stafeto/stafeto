@@ -14,3 +14,8 @@ bench = false
 posix-random = { path = "../../lib/posix-random" }
 sha2 = { version = "0.11", default-features = false }
 x25519-dalek = { version = "2.0.1", default-features = false }
+
+[features]
+# A deliberate break: the label of the TPM's HMAC changes, so that the fixed vectors of the tests
+# fail.
+break-identity-label = []

@@ -549,3 +549,107 @@ fn random_and_mutated_answers_never_panic() {
         let _ = run(&mut Model::new(1, Mode::Garbage(leaked)));
     }
 }
+
+// ---- the identity seed for the loader, with fixed vectors ---------------------------------
+//
+// The vectors come from an independent computation (Python's hmac and hashlib, and the X25519
+// ladder of RFC 7748 written out): HKDF-SHA-256 with a zero salt and the info `stafeto vpn
+// x25519 1` over the TPM's HMAC output, the X25519 public key, and the fingerprint
+// SHA-256("stafeto tpm fingerprint 1" || public key).
+
+#[test]
+fn the_derivation_matches_the_fixed_vectors() {
+    let mac: [u8; 32] = core::array::from_fn(|i| i as u8);
+    let seed = derive::private_key(&mac);
+    assert_eq!(
+        seed.to_vec(),
+        hex("e25f72f3d0ab5d0465c2291f5db2b3908fc64228c0804e302721fa6af410f14c")
+    );
+    let public = derive::public_key(&seed);
+    assert_eq!(
+        public.to_vec(),
+        hex("b389896731bcb7a095f76af2518405071f2c14b1a3423334346478e954000d2f")
+    );
+    assert_eq!(
+        derive::fingerprint_of(&public).to_vec(),
+        hex("004fa94b08b0cd9ad0ca0df5541fa99e335f50518cb391f219e7b82f0c4c9c29")
+    );
+    assert_eq!(derive::fingerprint(&seed), derive::fingerprint_of(&public));
+    assert_eq!(
+        std::str::from_utf8(&derive::base64(&public)).unwrap(),
+        "s4mJZzG8t6CV92ryUYQFBx8sFLGjQjM0NGR46VQADS8="
+    );
+}
+
+/// The label names the purpose and the version, and a change of it is a change of the key: the
+/// vector of the whole chain through the model TPM, whose HMAC key is `[1; 32]`. With the break
+/// `break-identity-label` this test fails.
+#[test]
+fn the_label_and_the_whole_chain_match_the_fixed_vector() {
+    assert_eq!(derive::LABEL, b"stafeto vpn identity 1");
+    let mut model = Model::new(1, Mode::Good);
+    let seed = probe::identity_seed(&mut model, &mut |_| {}).unwrap();
+    assert_eq!(
+        seed.to_vec(),
+        hex("b71e3e08bcbc51b8280b2df763da1135f92388b4fbda484c32f7ff20b9f86159")
+    );
+    assert_eq!(
+        derive::fingerprint(&seed).to_vec(),
+        hex("4da979a11ce0e27accdc61596e1fdd900eea9c1997a928da176eae0acceab39d")
+    );
+    // The primary key is flushed after the derivation.
+    assert_eq!(model.sent.last(), Some(&CC_FLUSH_CONTEXT));
+}
+
+#[test]
+fn another_tpm_gives_another_seed_and_the_same_tpm_the_same() {
+    let a = probe::identity_seed(&mut Model::new(1, Mode::Good), &mut |_| {}).unwrap();
+    let again = probe::identity_seed(&mut Model::new(1, Mode::Good), &mut |_| {}).unwrap();
+    let b = probe::identity_seed(&mut Model::new(2, Mode::Good), &mut |_| {}).unwrap();
+    assert_eq!(a, again);
+    assert_ne!(a, b);
+}
+
+#[test]
+fn a_failing_tpm_gives_a_code_after_three_attempts_and_no_seed() {
+    let mut text = String::new();
+    let mut say = |args: core::fmt::Arguments<'_>| {
+        use std::fmt::Write;
+        text.write_fmt(args).unwrap();
+    };
+    // A TPM without HMAC: the code says the command is missing.
+    let mut m = Model::new(1, Mode::Lacks(&[CC_HMAC]));
+    assert_eq!(
+        probe::identity_seed(&mut m, &mut say),
+        Err(probe::FAILED_LACKS)
+    );
+    assert_eq!(
+        m.sent.iter().filter(|&&c| c == CC_CREATE_PRIMARY).count(),
+        probe::ATTEMPTS
+    );
+    // Errors, garbage and an unreachable TPM: the command code.
+    for mode in [Mode::Rc(0x101), Mode::Garbage(&[1, 2, 3]), Mode::Down(5)] {
+        assert_eq!(
+            probe::identity_seed(&mut Model::new(1, mode), &mut say),
+            Err(probe::FAILED_COMMAND)
+        );
+    }
+    assert!(text.contains("identity attempt 3 of 3 failed"));
+}
+
+#[test]
+fn the_random_bytes_of_the_tpm_come_in_32_and_a_failure_is_none() {
+    let bytes = probe::random_bytes(&mut Model::new(1, Mode::Good), &mut |_| {}).unwrap();
+    assert_ne!(bytes, [0; 32]);
+    assert_eq!(
+        probe::random_bytes(
+            &mut Model::new(1, Mode::Lacks(&[CC_GET_RANDOM])),
+            &mut |_| {}
+        ),
+        None
+    );
+    assert_eq!(
+        probe::random_bytes(&mut Model::new(1, Mode::Rc(0x101)), &mut |_| {}),
+        None
+    );
+}
