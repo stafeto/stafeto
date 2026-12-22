@@ -641,9 +641,8 @@ pub const POSIX_SHARES: Shares = Shares {
 /// 8 192 less these.
 pub const INIT_KEEP_THREADS: u32 = 128;
 pub const INIT_KEEP_TIMERS: u32 = 1024;
-/// The system's thread numbers and timer places (abi::MAX_SYSTEM_TIMERS and
-/// the kernel's table of thread numbers), init's shares at its start.
-pub const SYSTEM_THREADS: u32 = 1024;
+/// The system's thread numbers and timer places, init's shares at its start.
+pub const SYSTEM_THREADS: u32 = abi::SYSTEM_THREADS;
 pub const SYSTEM_TIMERS: u32 = abi::MAX_SYSTEM_TIMERS;
 
 /// The CPUs of the services, the drivers and the processes of the shell
