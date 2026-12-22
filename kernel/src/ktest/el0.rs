@@ -5568,6 +5568,11 @@ fn race_done(f: &Fixture, t: &Thread, race: &Race) -> Result<(), &'static str> {
             "the race paid {paid} bytes, the same steps one after the other {}",
             RACE_CHARGED.load(Relaxed)
         );
+        // What was charged past the steps goes back, so that the teardown of the test finds a
+        // quota that adds up.
+        if paid > RACE_CHARGED.load(Relaxed) {
+            process::refund(p, paid - RACE_CHARGED.load(Relaxed));
+        }
         return Err("the quota paid other than the same steps one after the other");
     }
     Ok(())
