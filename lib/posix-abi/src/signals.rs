@@ -2167,6 +2167,9 @@ pub(crate) fn deliver_deferred() {
 }
 
 unsafe extern "C" fn dispatch(native: *mut upcall::Context, flags: u64) {
+    #[cfg(feature = "change-probe")]
+    // SAFETY: dispatch receives the live context of this native entry.
+    crate::mmap::exec_watermark::entry(unsafe { &*native });
     marks::mark(2);
     if flags & upcall::ENTRY_FAULT != 0 {
         // SAFETY: the entry's frame; the entry is a fault of the thread.

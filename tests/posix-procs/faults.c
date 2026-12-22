@@ -684,6 +684,62 @@ static int f_paint(void) {
 
 #if NAMES_PROBE
 extern void arm_exec_signal(unsigned site);
+extern unsigned long exec_watermark(void);
+
+static volatile sig_atomic_t f_router_hits;
+
+static void f_router(int sig, siginfo_t *info, void *ctx) {
+    (void)sig;
+    (void)info;
+    (void)ctx;
+    f_router_hits++;
+}
+
+static void f_exec_busy(int sig, siginfo_t *info, void *ctx) {
+    (void)sig;
+    (void)info;
+    volatile unsigned char guard[512];
+    unsigned char saved[sizeof(ucontext_t)];
+    char name[] = "missing", arg[] = "live argument";
+    char *args[] = {name, arg, NULL}, *env[] = {NULL};
+    if (!f_in_alt(guard) || !f_in_alt(ctx)) _exit(41);
+    memcpy(saved, ctx, sizeof saved);
+    for (unsigned i = 0; i < sizeof guard; i++) guard[i] = i ^ 0x5a;
+    for (int attempt = 0; attempt < 64; attempt++) {
+        if (execve("/bin/no-such-child", args, env) != -1 || errno != ENOENT) _exit(42);
+        if (memcmp(saved, ctx, sizeof saved)) _exit(43);
+        if (memcmp(name, "missing", sizeof name) || memcmp(arg, "live argument", sizeof arg)) _exit(44);
+        for (unsigned i = 0; i < sizeof guard; i++)
+            if (guard[i] != (unsigned char)(i ^ 0x5a)) _exit(45);
+    }
+    f_stage = 1;
+}
+
+static int f_exec_router(void) {
+    if (f_set_alt() || f_catch(SIGUSR1, f_exec_busy, SA_ONSTACK) || f_catch(SIGUSR2, f_router, 0))
+        return 1;
+    f_stage = f_router_hits = 0;
+    exec_watermark();
+    pid_t parent = getpid(), sender = fork();
+    if (sender < 0) return 2;
+    if (!sender) {
+        struct timespec gap = {.tv_nsec = 1000000};
+        for (int i = 0; i < 128; i++) {
+            if (kill(parent, SIGUSR2)) _exit(3);
+            nanosleep(&gap, NULL);
+        }
+        _exit(0);
+    }
+    if (raise(SIGUSR1)) return 4;
+    int status;
+    pid_t got;
+    do got = waitpid(sender, &status, 0); while (got < 0 && errno == EINTR);
+    if (got != sender || status || f_stage != 1 || !f_router_hits) return 5;
+    unsigned long mark = exec_watermark();
+    unsigned depth = mark, entries = mark >> 32;
+    printf("posix-procs: faults: private exec stack %u bytes, %u nested entries\n", depth, entries);
+    return entries && depth && depth < 65536 ? 0 : 6;
+}
 
 static void f_exec_count(int sig, siginfo_t *info, void *ctx) {
     (void)info;
@@ -1001,6 +1057,7 @@ static int faults_role(void) {
     f_child("exec after stack allocation refusal", f_exec_limits, 0, 0);
 #if NAMES_PROBE
     f_child("one delivery at each failed exec return step", f_exec_delivery, 0, 0);
+    f_child("router entry during exec on the alternate stack", f_exec_router, 0, 0);
 #endif
     f_child("a misaligned stack pointer is SIGBUS at the pointer", f_misaligned_sp, 0, 0);
     f_child("classes of faults reach handlers", f_classes, 0, 0);

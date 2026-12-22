@@ -10,7 +10,7 @@ EM_NUM | 192 | 259 | count sentinel of a table of elf.h; it follows the version 
 IPPROTO_MAX | 255 | 263 | the number of protocols of the header
 L_ctermid | 9 | 20 | the size of a buffer: the names fit relibc's
 L_cuserid | 9 | 20 | the size of a buffer: the names fit relibc's
-MINSIGSTKSZ | 12288 | 6144 | delivery touched 10064 bytes; sigaltstack rejects 6144..12287 with ENOMEM (#1115)
+MINSIGSTKSZ | 12288 | 6144 | delivery touched 10048 bytes; sigaltstack rejects 6144..12287 with ENOMEM (#1115)
 O_ACCMODE | 3 | 2097155 | musl adds O_PATH (O_SEARCH) to the mask; the access modes are equal
 R_X86_64_NUM | 39 | 43 | count sentinel of a table of elf.h; it follows the version of the header
 SEM_VALUE_MAX | 32767 | 2147483647 | the semaphores of the pipe service count to 32767 (#1116)

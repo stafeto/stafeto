@@ -1,13 +1,13 @@
 # POSIX interface inventory
 
 **Alternate stack exception to musl compatibility (#1115).** Plain and
-`SA_SIGINFO` delivery each touched 10064 bytes in the AArch64 release probe.
+`SA_SIGINFO` delivery each touched 10048 bytes in the AArch64 release probe.
 `sigaltstack` returns `ENOMEM` for 6144 through 12287 bytes. The headers keep
 `MINSIGSTKSZ` at 12288 and `SIGSTKSZ` at 49152. Static and dynamic programs
 receive a 16384-byte allowance through `AT_MINSIGSTKSZ` (51). Nested signals
 and the handler's own work can require more space.
 
-Rust std's Linux-musl startup has no main-thread guard range (`install_main_guard_linux_musl`): overflow ends main by `SIGSEGV` without a diagnostic, while a spawned thread reports the overflow and aborts.
+Rust's standard library on Linux with musl has no main-thread guard range (`install_main_guard_linux_musl`): overflow ends main by `SIGSEGV` without a diagnostic, while a spawned thread reports the overflow and aborts.
 
 `cargo xtask coverage` compares exported names in relibc's `libc.a` and stafeto's `libposix_crt.a` with [POSIX.1-2024 System Interfaces](https://pubs.opengroup.org/onlinepubs/9799919799/functions/contents.html). It also preprocesses available headers for macro names and checks the [Base Definitions header inventory](https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/contents.html). The command writes `target/measure/posix-coverage.tsv` and `target/measure/posix-headers.tsv`, and builds both archives when run without arguments. For an existing build, use `cargo xtask coverage --libc path/to/libc.a --crt path/to/libposix_crt.a`; relibc's sources are read from `source/` beside `sysroot/` of that `libc.a`.
 
