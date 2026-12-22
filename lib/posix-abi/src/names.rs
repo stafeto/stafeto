@@ -679,6 +679,10 @@ fn renameat_long(old_dirfd: c_int, old: &[u8], new_dirfd: c_int, new: &[u8]) -> 
 }
 
 fn renameat_once(old_dirfd: c_int, old: &[u8], new_dirfd: c_int, new: &[u8]) -> Result<(), c_int> {
+    // A name the routes cannot read: the pair would look like two file systems (EXDEV).
+    if old.len() > MAX_PATH || new.len() > MAX_PATH {
+        return Err(ENAMETOOLONG);
+    }
     // Both names on the volume, or neither (EXDEV across the mount).
     if let Some((from, to)) = crate::data::pair(old_dirfd, old, new_dirfd, new)? {
         return crate::data::rename(&from, &to);
@@ -747,6 +751,9 @@ fn linkat_once(
 ) -> Result<(), c_int> {
     if flags & !AT_SYMLINK_FOLLOW != 0 {
         return Err(EINVAL);
+    }
+    if old.len() > MAX_PATH || new.len() > MAX_PATH {
+        return Err(ENAMETOOLONG);
     }
     if let Some((from, _)) = crate::data::pair(old_dirfd, old, new_dirfd, new)? {
         return crate::data::link(&from);

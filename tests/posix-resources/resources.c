@@ -8,6 +8,7 @@
 #include <grp.h>
 #include <inttypes.h>
 #include <limits.h>
+#include <pthread.h>
 #include <pwd.h>
 #include <signal.h>
 #include <setjmp.h>
@@ -699,6 +700,16 @@ static int long_exists(const char *path) {
     struct stat info;
     return stat(path, &info) == 0;
 }
+
+static void *small_stack_open(void *arg) {
+    const char *path = arg;
+    int fd = open(path, O_RDONLY);
+    int ok = fd >= 0;
+    if (fd >= 0) close(fd);
+    struct stat info;
+    ok = ok && stat(path, &info) == 0;
+    return (void *)(long)ok;
+}
 static void long_paths(void) {
     int before = failures;
     const char *dir = "/tmp";
@@ -725,6 +736,16 @@ static void long_paths(void) {
     fd = open(file, O_RDONLY);
     char byte = 0;
     check("open of the existing file", fd >= 0 && read(fd, &byte, 1) == 1 && byte == 'x' && close(fd) == 0);
+    check("pathconf says PATH_MAX", pathconf("/", _PC_PATH_MAX) == PATH_MAX && PATH_MAX == 4096);
+    {
+        pthread_attr_t attr;
+        pthread_t thread;
+        void *result = NULL;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 16384);
+        check("a thread with a stack of 16 KiB", pthread_create(&thread, &attr, small_stack_open, file) == 0
+              && pthread_join(thread, &result) == 0 && result == (void *)1);
+    }
     errno = 0;
     check("O_NOFOLLOW of a file is no error", (fd = open(file, O_RDONLY | O_NOFOLLOW)) >= 0 && close(fd) == 0);
     check("mkdir", mkdir(folder, 0755) == 0 && long_exists("/tmp/lp-dir"));

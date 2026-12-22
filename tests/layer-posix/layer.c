@@ -622,6 +622,63 @@ static int fork_binds_its_own_identity(void) {
     return 0;
 }
 
+
+/* ---- pathnames of up to 4095 bytes ---- */
+
+static char *lp_long(const char *dir, const char *name, size_t total) {
+    size_t d = strlen(dir), n = strlen(name);
+    char *text = malloc(total + 1);
+    if (!text) return NULL;
+    memcpy(text, dir, d);
+    size_t at = d;
+    if (d == 0 || dir[d - 1] != '/') text[at++] = '/';
+    while (at + n + 2 <= total) { text[at++] = '.'; text[at++] = '/'; }
+    while (at + n < total) text[at++] = '/';
+    memcpy(text + at, name, n);
+    text[at + n] = 0;
+    return text;
+}
+
+/* The layered root takes a pathname of 4000 bytes: the library brings it down to the canonical path,
+ * and the checks of the layer (the rights, the names of the layers of the user that are no program)
+ * apply to the short path. */
+static int long_paths_on_the_layered_root(void) {
+    char *own = lp_long("/etc", "layer-own", 4000);
+    char *etc = lp_long("/etc", "", 3800);
+    char *program = lp_long("/bin", "layer-posix", 3900);
+    char *upper = lp_long("/bin", "layer-upper-prog", 3900);
+    LP_CHECK(own && etc && program && upper);
+    struct stat st;
+    LP_CHECK(has_bytes(own, OWN_BYTES));
+    LP_CHECK(stat(own, &st) == 0 && st.st_dev == LAYERED_DEVICE);
+    LP_CHECK(lstat(own, &st) == 0 && access(own, R_OK) == 0);
+    char *real = realpath(own, NULL);
+    LP_CHECK(real && strcmp(real, "/etc/layer-own") == 0);
+    free(real);
+    char here[512];
+    LP_CHECK(chdir(etc) == 0 && getcwd(here, sizeof here) && strcmp(here, "/etc") == 0);
+    LP_CHECK(chdir("/") == 0);
+    DIR *directory = opendir(etc);
+    LP_CHECK(directory != NULL && closedir(directory) == 0);
+    errno = 0;
+    char *missing = lp_long("/etc", "layer-hidden", 3000);
+    LP_CHECK(missing && FAILS(stat(missing, &st), ENOENT));
+    free(missing);
+    pid_t pid;
+    char *argv[] = {"layer-posix", "exit0", NULL};
+    LP_CHECK(posix_spawn(&pid, program, NULL, NULL, argv, environ) == 0 && wait_ok(pid) == 0);
+    LP_CHECK(posix_spawn(&pid, upper, NULL, NULL, argv, environ) == ENOEXEC);
+    pid = fork();
+    LP_CHECK(pid >= 0);
+    if (pid == 0) {
+        execv(upper, argv);
+        _exit(errno == ENOEXEC ? 0 : 1);
+    }
+    LP_CHECK(wait_ok(pid) == 0);
+    free(own); free(etc); free(program); free(upper);
+    return 0;
+}
+
 /* ---- the rights ---- */
 
 /* NGROUPS_MAX 32: the layered root counts the 32nd supplementary group. /etc/layer-own is 0640 of
@@ -1532,6 +1589,7 @@ static int first(void) {
     }
     run_check("a file of the layer of the user is read", upper_file);
     run_check("a lower file is read", lower_file);
+    run_check("pathnames of 4000 bytes on the layered root", long_paths_on_the_layered_root);
     run_check("the 32nd supplementary group counts on the layered root", group_32_of_the_layered_root);
     run_check("a name of the layer shadows the lower one", shadow_and_keep);
     run_check("the names the layer deletes are gone", deleted_names);
