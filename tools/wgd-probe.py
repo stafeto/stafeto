@@ -99,6 +99,29 @@ def checksum(data):
     return total ^ 65535
 
 
+def trace_inner(ip, generation, direction):
+    proto = ip[9]
+    body = ip[20:]
+    detail = ""
+    if proto == 1 and len(body) >= 8:
+        kind, code, _, ident, seq = struct.unpack_from("!BBHHH", body)
+        detail = f"icmp={kind}/{code} id={ident} seq={seq}"
+        if kind in (3, 11, 12) and len(body) >= 36:
+            quoted = body[8:]
+            detail += (f" quoted={ipaddress.ip_address(quoted[12:16])}"
+                       f"->{ipaddress.ip_address(quoted[16:20])} proto={quoted[9]}")
+            if quoted[9] == 17:
+                detail += " ports=%d->%d" % struct.unpack_from("!HH", quoted, 20)
+    elif proto in (6, 17) and len(body) >= 4:
+        detail = "ports=%d->%d" % struct.unpack_from("!HH", body)
+        if proto == 6 and len(body) >= 8:
+            detail += f" seq={int.from_bytes(body[4:8], 'big')}"
+    print(f"inner t={time.monotonic_ns()} generation={generation} {direction} "
+          f"{ipaddress.ip_address(ip[12:16])}->{ipaddress.ip_address(ip[16:20])} "
+          f"ip_id={int.from_bytes(ip[4:6], 'big')} proto={proto} len={len(ip)} {detail}",
+          flush=True)
+
+
 def ipv4(src, proto, segment):
     ip = struct.pack("!BBHHHBBH4s4s", 69, 0, 20 + len(segment), 0, 0,
                      64, proto, 0, src, SERVER)
@@ -226,6 +249,8 @@ def probe():
                     continue
                 ip = frame[14:14+int.from_bytes(frame[16:18], "big")]
                 segment = ip[20:]
+                if ip[9] != 17 or ip[16:20] != CLIENT:
+                    trace_inner(ip, announced, "out")
                 pseudo = b"" if ip[9] == 1 else ip[12:20] + struct.pack("!HH", ip[9], len(segment))
                 if ip[12:16] != SERVER or checksum(ip[:20]) or checksum(pseudo + segment):
                     raise RuntimeError("invalid translated IPv4 or transport checksum")
@@ -234,12 +259,15 @@ def probe():
                             or int.from_bytes(segment[4:6], "big") < 49152):
                         raise RuntimeError("unexpected echo request")
                     reply = bytes(4) + segment[4:]
-                    link.send(ipv4(REMOTE, 1, bytes(2) + struct.pack("!H", checksum(reply)) + reply[4:]))
+                    frame = ipv4(REMOTE, 1, bytes(2) + struct.pack("!H", checksum(reply)) + reply[4:])
+                    trace_inner(frame[14:], announced, "in")
+                    link.send(frame)
                     continue
                 sport, dport = struct.unpack("!HH", segment[:4])
                 if ip[9] == 6 and ip[16:20] == REMOTE and dport == 9001 and sport >= 49152:
                     reply = tcp_reply(segment)
                     if reply:
+                        trace_inner(reply[14:], announced, "in")
                         link.send(reply)
                 elif ip[16:20] == CLIENT and sport == dport == 51820:
                     answered += int(segment[8] == 2)
@@ -252,7 +280,9 @@ def probe():
                         except BrokenPipeError:
                             pass  # the user-space peer ends once it has its replies
                 elif ip[16:20] == REMOTE and dport == 9000 and sport >= 49152:
-                    link.send(udp(REMOTE, 9000, sport, segment[8:][::-1]))
+                    frame = udp(REMOTE, 9000, sport, segment[8:][::-1])
+                    trace_inner(frame[14:], announced, "in")
+                    link.send(frame)
                     echoed = True
                 else:
                     raise RuntimeError(f"unexpected destination {ipaddress.ip_address(ip[16:20])}")
