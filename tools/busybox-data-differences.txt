@@ -1,0 +1,19 @@
+# #1143: symbolic links and named pipes
+cp cp
+cp cp -d
+cp cp -P
+cp cp -L
+cp cp -H
+cp cp -R
+cp cp -Rd
+cp cp -RP
+cp cp -RL
+cp cp -RH
+cp cp -RHP
+cp cp -RHL
+cp cp -RLH
+diff diff of dir and fifo
+diff diff of file and fifo
+diff diff -rN does not read non-regular files
+grep grep -r on symlink to dir
+ls ls symlink_to_dir

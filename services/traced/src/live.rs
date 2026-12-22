@@ -9,7 +9,7 @@ use crate::calls::{Builder, Call};
 use crate::clock::{Anchored, Clock};
 use crate::config::Config;
 use crate::export::{Exporter, Named};
-use crate::link::{Link, Wire};
+use crate::link::{self, Link, Wire};
 use crate::merge::Merger;
 use crate::names::{Directory, Names};
 use crate::reader::{Reader, Rings};
@@ -44,9 +44,16 @@ pub struct Live {
 }
 
 impl Live {
-    /// None when the file names no collector: nothing is read and nothing is sent.
+    /// None when the file names no collector and no relay: nothing is read and nothing is sent.
+    /// With a relay the `Host` of the requests is its name (the wire to `cwrelay` reads the body
+    /// of each request and gives the answer an HTTP server would), and the answer may take as
+    /// long as the relay's own transfer (`link::RELAY_READ_MS`).
     pub fn new(config: &Config, hz: u64, cpus: usize, seed: u64) -> Option<Live> {
-        let collector = config.collector?;
+        let host = match (config.collector, config.relay) {
+            (Some(collector), _) => collector.host(),
+            (None, true) => String::from("cwrelay"),
+            (None, false) => return None,
+        };
         Some(Live {
             observations: Vec::new(),
             released: 0,
@@ -57,9 +64,16 @@ impl Live {
             merger: Merger::new(cpus),
             builder: Builder::new(seed, config.sample),
             clock: Clock::new(hz),
-            exporter: Exporter::new(&config.service, collector.host()),
+            exporter: Exporter::new(&config.service, host),
             sender: Sender::new(QUEUE),
-            link: Link::new(seed as u32 ^ (seed >> 32) as u32),
+            link: Link::new(
+                seed as u32 ^ (seed >> 32) as u32,
+                if config.relay {
+                    link::RELAY_READ_MS
+                } else {
+                    link::IO_MS
+                },
+            ),
             scratch: Vec::new(),
             named: Vec::new(),
             names: Names::new(),

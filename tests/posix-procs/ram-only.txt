@@ -1,0 +1,14 @@
+check_identity Requires the RAM probe's bound session and its preinstalled /tmp/probe.
+check_motd Verifies the exact contents of the RAM boot fixture.
+files_open_stages Uses RAMFS staged Open tickets and a hidden descriptor.
+files_data_stages Checks RAMFS Data replay and lease accounting.
+files_change_stages Exercises raw RAMFS Change requests.
+files_names_stages Requires RAMFS job slots and protocol replies.
+check_wait_for_places Holds all sixteen RAMFS job slots.
+names_entries Expects the exact four entries of the RAM fixture's /etc.
+names_loss_all Injects lost replies in RAMFS.
+files_full_sessions Fills the RAMFS session and descriptor pools.
+files_loader_abort Needs the dedicated loader abort image and uncommitted RAMFS sessions.
+check_pending_dup Requires a RAMFS Pending descriptor.
+check_pending_claimant Tests RAMFS Pending ownership transfer.
+check_pending_ended Checks RAMFS Pending cleanup after exit.

@@ -10,7 +10,9 @@
 #include <sys/statvfs.h>
 #include <sys/resource.h>
 
+#ifndef NAMES_ROOT
 #define NAMES_ROOT "/tmp/nm"
+#endif
 
 /* The line of the failed check is the code of the failure. */
 #define CHECK(condition)                                                       \

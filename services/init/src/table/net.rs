@@ -788,7 +788,98 @@ pub const TRACED: Record = Record {
     ..NET_LAUNCHER
 };
 
+/// The CloudWatch reporter (#1012, services/cwrelay): a POSIX program that init starts at each
+/// boot and that ends at once unless the user data of the instance carries the opt-in block
+/// (`#stafeto-cloudwatch`) and the instance has a role. It is the lowest thing the system runs:
+/// level 1 under a provisional budget of 20 ms of each second whose `low` is 1 as well (it
+/// accounts and never demotes), and 8 MiB of memory (decision 0091). It has a session with the
+/// network service for its HTTPS requests and the pipe service for the resolver of libcurl. It
+/// has no kernel counters and no page of any other program but the buffer `traced` hands its span
+/// batches in (init maps it read-only, `worker::relay_receiver`).
+pub const CWRELAY: Record = Record {
+    name: "cwrelay",
+    program: "cwrelay",
+    args: b"cwrelay\0",
+    connects: &[
+        "ramfs",
+        "tty",
+        "pipe",
+        "clock",
+        "posix",
+        "entropy",
+        NET_SERVICE,
+    ],
+    quota: 2048 * PAGE,
+    priority: levels::CWRELAY.level,
+    ceiling: levels::CWRELAY.ceiling,
+    console: true,
+    trace: false,
+    budgets: &[Budget::of("serve", levels::CWRELAY.budget())],
+    free: 0,
+    cpus: 0b0001,
+    root: false,
+    restart: Restart::Never,
+    waits: &[],
+    ..NET_LAUNCHER
+};
+
+/// The stand-in for `traced` in the guest test of `cwrelay` (tests/relay-probe): it holds the end
+/// that sends of the hand-off of span batches and sends the batches the test needs. It works at
+/// level 2 as `traced` does, and ends with the channel.
+pub const RELAY_PROBE: Record = Record {
+    name: "relay-probe",
+    program: "relay-probe",
+    args: b"relay-probe\0",
+    connects: &["ramfs", "tty", "clock", "posix", "entropy"],
+    quota: 256 * PAGE,
+    priority: levels::TRACED.level,
+    ceiling: levels::TRACED.ceiling,
+    console: true,
+    trace: false,
+    budgets: &[],
+    free: 0,
+    cpus: 0b0001,
+    root: false,
+    restart: Restart::Never,
+    waits: &[],
+    ..NET_LAUNCHER
+};
+
 const _: () = assert!(NET_TABLE.len() == 10);
+
+/// The table of `NET_RELAY_TABLE` with the real `traced` in place of the stand-in
+/// (`cargo xtask net-cwrelay`, the run of `traced` through the channel).
+pub const NET_RELAY_TRACED_TABLE: &[Record] = &[
+    NET_TABLE[0],
+    NET_TABLE[1],
+    NET_TABLE[2],
+    NET_TABLE[3],
+    NET_TABLE[4],
+    NET_TABLE[5],
+    NET_TABLE[6],
+    NET_TABLE[7],
+    NET_TABLE[8],
+    NET_TABLE[9],
+    TRACED,
+    CWRELAY,
+];
+
+/// The image of the shell with the network service and the CloudWatch reporter after the
+/// launcher's records (`cargo xtask net-cwrelay`): the table of `NET_TABLE`, the stand-in for `traced` and `CWRELAY`.
+pub const NET_RELAY_TABLE: &[Record] = &[
+    NET_TABLE[0],
+    NET_TABLE[1],
+    NET_TABLE[2],
+    NET_TABLE[3],
+    NET_TABLE[4],
+    NET_TABLE[5],
+    NET_TABLE[6],
+    NET_TABLE[7],
+    NET_TABLE[8],
+    NET_TABLE[9],
+    RELAY_PROBE,
+    CWRELAY,
+];
 
 /// The image of the shell with the network service and the live exporter after the launcher's
 /// records (`cargo xtask otel-live`): the table of `NET_TABLE` and `TRACED`.

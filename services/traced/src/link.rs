@@ -13,6 +13,9 @@ use otlp::sender::{Outcome, Sender};
 
 pub const CONNECT_MS: u64 = 1000;
 pub const IO_MS: u64 = 1000;
+/// The deadline of the answer of `cwrelay`: its own transfer to CloudWatch may take a connect of
+/// 2 s, a transfer of 5 s and a refresh of the credentials of 3 s, with room.
+pub const RELAY_READ_MS: u64 = 12_000;
 pub const CIRCUIT_AFTER: u32 = 3;
 pub const COOLDOWN_MS: u64 = 5000;
 const HEADERS_MAX: usize = 8192;
@@ -54,6 +57,8 @@ enum State {
 }
 
 pub struct Link {
+    /// The deadline of the answer.
+    read_ms: u64,
     state: State,
     out: Vec<u8>,
     headers: Vec<u8>,
@@ -66,8 +71,9 @@ pub struct Link {
 }
 
 impl Link {
-    pub fn new(seed: u32) -> Link {
+    pub fn new(seed: u32, read_ms: u64) -> Link {
         Link {
+            read_ms,
             state: State::Idle,
             out: Vec::new(),
             headers: Vec::new(),
@@ -235,7 +241,7 @@ impl Link {
                             }
                         }
                         Err(WireError::WouldBlock) => {
-                            if now.saturating_sub(since) > IO_MS {
+                            if now.saturating_sub(since) > self.read_ms {
                                 self.counts.timeouts += 1;
                                 self.fail(now, wire, sender);
                             }

@@ -1,0 +1,24 @@
+name: weekly root comparison
+on:
+  schedule:
+    - cron: "37 1 * * 0"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  roots:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: ./.github/actions/setup
+        with:
+          build-qemu: "true"
+      - run: rustup toolchain install
+      - run: python3 tools/root-matrix.py
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: root-comparison
+          path: target/measure/roots
+          if-no-files-found: error

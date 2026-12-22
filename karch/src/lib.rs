@@ -33,6 +33,13 @@ pub mod user;
 
 #[cfg(feature = "early-marks")]
 core::arch::global_asm!(".equ EARLY_MARKS, 1", options(raw));
+// The marks go to a PL011 and, when the loader gives no port, to the physical address the
+// build names in STAFETO_EARLY_PL011 (a debug build for a board whose firmware passes none).
+#[cfg(feature = "early-marks-pl011")]
+core::arch::global_asm!(
+    concat!(".equ EARLY_PL011, ", env!("STAFETO_EARLY_PL011")),
+    options(raw)
+);
 core::arch::global_asm!(include_str!("head.S"), options(raw));
 core::arch::global_asm!(include_str!("vectors.S"), options(raw));
 core::arch::global_asm!(include_str!("mmu.S"), options(raw));
