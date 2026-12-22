@@ -53,7 +53,7 @@ fn wait_for_config() -> Config {
         let state = match sys::read_file(CONFIG, config::MAX_FILE) {
             None => State::NoFile,
             Some(bytes) => match core::str::from_utf8(&bytes).map(config::parse) {
-                Ok(Ok(c)) if c.collector.is_some() => return c,
+                Ok(Ok(c)) if c.collector.is_some() || c.relay => return c,
                 Ok(Ok(_)) => State::NoCollector,
                 Ok(Err(config::Error(line))) => State::Wrong(line),
                 Err(_) => State::NotText,
@@ -128,6 +128,7 @@ extern "C" fn main(_: isize, _: *mut *mut c_char, _: *mut *mut c_char) -> c_int 
     let config = if cfg!(feature = "break-ignore-config") {
         // The deliberate break: the program sends to 10.0.2.2:4318, file or none.
         Config {
+            relay: false,
             collector: Some(config::Collector {
                 address: [10, 0, 2, 2],
                 port: 4318,
@@ -137,9 +138,9 @@ extern "C" fn main(_: isize, _: *mut *mut c_char, _: *mut *mut c_char) -> c_int 
     } else {
         wait_for_config()
     };
-    let Some(collector) = config.collector else {
+    if config.collector.is_none() && !config.relay {
         idle()
-    };
+    }
     let Some(resource) = posix_crt::take_trace() else {
         rt::println!("traced: no kernel counters in this image, nothing is sent");
         idle()
@@ -155,13 +156,30 @@ extern "C" fn main(_: isize, _: *mut *mut c_char, _: *mut *mut c_char) -> c_int 
     let Some(mut live) = Live::new(&config, hz, rings.cpus(), seed) else {
         idle()
     };
-    let mut wire = sys::Tcp::new(collector);
-    rt::println!(
-        "traced: sending to {} as {}, one call in {}",
-        collector.host(),
-        config.service,
-        config.sample
-    );
+    let mut wire = match (config.collector, config.relay) {
+        (Some(collector), _) => {
+            rt::println!(
+                "traced: sending to {} as {}, one call in {}",
+                collector.host(),
+                config.service,
+                config.sample
+            );
+            sys::Out::Tcp(sys::Tcp::new(collector))
+        }
+        _ => {
+            let relay = posix_crt::take_relay_channel().and_then(sys::start_relay);
+            let Some(relay) = relay else {
+                rt::println!("traced: no channel to cwrelay in this image, nothing is sent");
+                idle()
+            };
+            rt::println!(
+                "traced: handing batches to cwrelay as {}, one call in {}",
+                config.service,
+                config.sample
+            );
+            sys::Out::Relay(relay)
+        }
+    };
     anchor(&mut live);
     #[cfg(feature = "live-ring")]
     let mut cursors = [0; 2];

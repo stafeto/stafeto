@@ -392,7 +392,7 @@ static UTMPX: [u8; 96] = {
 /// The files the base system owns in the shell image (init and the
 /// services): their directories, the RAM service and the files of the
 /// accounts and the device nodes. Every other file belongs to a package.
-const SYSTEM_PATHS: [&str; 91] = [
+const SYSTEM_PATHS: [&str; 92] = [
     "/bin",
     "/lib",
     "/lib/libc.so",
@@ -440,6 +440,8 @@ const SYSTEM_PATHS: [&str; 91] = [
     "/etc/netd.conf",
     // The image of the Raspberry Pi 5: the limit of the power service (`pi5::limit_file`).
     "/etc/wdog-limit",
+    // The routes of the probe of the CloudWatch reporter (`cargo xtask net-cwrelay`).
+    "/etc/cwrelay-test",
     // The boot script and the files it runs (`rc_files`).
     "/etc/rc",
     "/etc/rc.d",
@@ -2286,6 +2288,10 @@ pub const IMAGES: &[&str] = &[
     "boot-net-probe.img",
     "boot-net-probe-static.img",
     "boot-net-rc.img",
+    "boot-cwrelay.img",
+    "boot-cwrelay-early.img",
+    "boot-cwrelay-plain.img",
+    "boot-cwrelay-traced.img",
     "boot-net-probe-its.img",
     "boot-net-probe-its-static.img",
     "boot-net-its.img",
@@ -2643,6 +2649,41 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
                 0o644,
                 ROOT,
                 Source::Bytes("netd.conf", crate::net_ec2_key::NETD_CONF),
+            ));
+            files
+        }
+        // The probe of the CloudWatch reporter: the shell with the network and the boot script
+        // as `net-ec2-key` has them, the root certificates with the probe CA (the fake endpoints
+        // have a certificate it signed), and the routes the program built for the test takes.
+        "boot-cwrelay.img"
+        | "boot-cwrelay-early.img"
+        | "boot-cwrelay-plain.img"
+        | "boot-cwrelay-traced.img" => {
+            let mut files = net_files(name);
+            files.extend(rc_files());
+            for f in files.iter_mut().filter(|f| f.path == "/etc/rc.d/dropbear") {
+                f.source = Some(Source::Bytes("dropbear-off", b"# off in this image\n"));
+            }
+            for f in files
+                .iter_mut()
+                .filter(|f| f.path == crate::net_tls::CA_BUNDLE)
+            {
+                f.source = Some(Source::Bytes(
+                    "bundle-with-ca.crt",
+                    crate::probe_ca::bundle_with_ca(),
+                ));
+            }
+            files.push(of(
+                "/etc/netd.conf",
+                0o644,
+                ROOT,
+                Source::Bytes("netd.conf", crate::net_ec2_key::NETD_CONF),
+            ));
+            files.push(of(
+                "/etc/cwrelay-test",
+                0o644,
+                ROOT,
+                Source::Bytes("cwrelay-test", crate::cwrelay_guest::ROUTES),
             ));
             files
         }
@@ -4283,6 +4324,7 @@ mod tests {
 
     #[test]
     fn every_list_names_programs_of_its_image() {
+        use crate::cwrelay_guest::Kind;
         let shell = crate::shell_programs();
         let programs_of = |image: &str| -> Vec<&str> {
             let list: &[crate::ImageProgram] = match image {
@@ -4301,6 +4343,10 @@ mod tests {
                 "boot-net.img" => crate::net::programs(),
                 "boot-ssh-probe.img" => crate::net_ssh::programs(),
                 "boot-net-rc.img" => crate::net_ec2_key::programs(),
+                "boot-cwrelay.img" => crate::cwrelay_guest::programs(Kind::Mirror),
+                "boot-cwrelay-early.img" => crate::cwrelay_guest::programs(Kind::Early),
+                "boot-cwrelay-plain.img" => crate::cwrelay_guest::programs(Kind::Plain),
+                "boot-cwrelay-traced.img" => crate::cwrelay_guest::programs(Kind::Traced),
                 "boot-aws.img" => crate::aws_programs(),
                 "boot-aws-qemu.img" => crate::aws_qemu_programs(),
                 "boot-net-vz.img" => crate::net::vz_programs(false),

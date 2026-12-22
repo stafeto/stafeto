@@ -65,6 +65,7 @@ mod comp_probe;
 mod console_flood;
 mod console_lines;
 mod cpus_dialog;
+mod cwrelay_guest;
 mod cxx_probe;
 mod cyrillic;
 mod data_image;
@@ -220,7 +221,7 @@ const KERNEL_TARGET: &str = "aarch64-unknown-none-softfloat";
 const PROGRAM_TARGET: &str = "aarch64-unknown-none";
 /// The stack of init's first thread, in bytes, which init's program asks
 /// the kernel for (lib/bootimg); the size is ours.
-const INIT_STACK_SIZE: u32 = 64 * 1024;
+const INIT_STACK_SIZE: u32 = 80 * 1024;
 /// The stack of a child of the test init (tests/child), which its loader
 /// maps (rt::loader).
 const CHILD_STACK_SIZE: u32 = 16 * 1024;
@@ -247,6 +248,32 @@ const SHELL_STACK_SIZE: u32 = 16 * 1024;
 /// The terminal service's stack: its state lies in its `.bss`, and a
 /// request copies up to 1 KiB.
 const TTY_STACK_SIZE: u32 = 32 * 1024;
+/// The stack of `cwrelay`: the TLS handshake of OpenSSL and the request of libcurl keep frames of
+/// tens of KiB, and the 8 MiB of the record's quota hold the stack, the image and the heap.
+const CWRELAY_STACK_SIZE: u32 = 256 * 1024;
+/// The CloudWatch reporter (services/cwrelay) in the images with the network service of EC2: the
+/// record of init's table that starts it, off until the user data opts in.
+const CWRELAY_PROGRAM: ImageProgram = ("cwrelay", "cwrelay", CWRELAY_STACK_SIZE, &[]);
+/// Turns the console feed of `cwrelay` on in a list of programs: init keeps the mirror of the
+/// console and maps it read-only into the reporter (`uart-mirror`), the UART driver writes it
+/// (`mirror`), and the reporter reads it (`console-mirror`).
+fn console_feed(programs: &mut [ImageProgram]) {
+    for program in programs {
+        let more = match program.0 {
+            "init" => "uart-mirror",
+            "uart" => "mirror",
+            "cwrelay" => "console-mirror",
+            _ => continue,
+        };
+        if program.3.contains(&more) {
+            continue;
+        }
+        let mut features = program.3.to_vec();
+        features.push(more);
+        program.3 = Box::leak(features.into_boxed_slice());
+    }
+}
+
 /// A program of a boot image: its file's name in the image, the package
 /// that builds it for EL0, the size of its stack and the features of the
 /// package it builds with.
@@ -1229,6 +1256,7 @@ pub(crate) fn aws_qemu_program_list(layered: bool, timed: bool) -> Vec<ImageProg
         &["table-aws-qemu"]
     };
     programs.extend(SHELL_SERVICES_LAST.iter().filter(|p| p.0 == "virtio-rng"));
+    console_feed(&mut programs);
     programs
 }
 
@@ -1422,6 +1450,8 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
             programs.push(("layer-names", "layer-names", POSIX_STACK_SIZE, &[]));
         }
         programs.push(("datakey", "datakey", 128 * 1024, &[]));
+        programs.push(CWRELAY_PROGRAM);
+        console_feed(&mut programs);
         // The service of the power button (init's record `power`): the PL061 pin the EC2
         // button is wired to asks init to stop the system.
         // The image of the profile has the capture of the sampler in its place.
@@ -3128,6 +3158,10 @@ commands:
             descriptors, 1 000 sockets, a fork and an exec with many
             descriptors, epoll, poll and select over many descriptors; with
             `steps` the service counts its steps (TCG only)
+  net-cwrelay [MACHINE] boot the shell with the CloudWatch reporter `cwrelay` and the fakes of the
+            metadata service and of the three endpoints (tools/cwrelay_fake.py): off with no
+            opt-in block; on with it, the logs, metrics and spans arrive signed, no secret leaves
+            the process, a dead endpoint opens the circuit with no growth of memory
   net-ec2-key [MACHINE] boot the shell with the boot script of EC2 (`/etc/rc`, `/etc/rc.d/ec2-key`)
             against a fake of the instance metadata service on the host: the
             key file and its modes, the request without a token (401), no key,
@@ -3769,6 +3803,7 @@ fn main() {
         Some("net-vz") => net_vz::command(&args[1..]),
         Some("net-wget") => net_wget::command(&args[1..]),
         Some("net-ec2-key") => net_ec2_key::command(&args[1..]),
+        Some("net-cwrelay") => cwrelay_guest::command(&args[1..]),
         Some("disk-delay") => match &args[1..] {
             [] => nginx_cache::delayed().and_then(|()| net_try::delayed_root()),
             [mode] if mode == "root" => net_try::delayed_root(),
@@ -13727,6 +13762,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The boot script of EC2: the key of the instance from a fake of the metadata
         // service (IMDSv2) on the host, written for the SSH server. Also in the group `net`.
         job("net-ec2-key", || net_ec2_key::probe(&qemu::VIRT)),
+        job("net-cwrelay", || cwrelay_guest::probe(&qemu::VIRT)),
         // The try-out image of EC2 on QEMU: its page on 80, 443 and 8080, a login, `pkg search`
         // and the image check. Also in the group `net`.
         job("net-try", || net_try::probe(&qemu::VIRT_2G)),
@@ -17790,6 +17826,8 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "relibc-hello",
         "--package",
+        "relay-probe",
+        "--package",
         "relibc-threads",
         "--package",
         "cxx-probe",
@@ -18130,12 +18168,13 @@ mod tests {
     fn the_layered_image_of_ec2_has_the_layer_service_its_table_and_the_measurement() {
         let plain = super::aws_program_list(false, false);
         assert!(plain.iter().all(|p| p.0 != "layerd" && p.0 != "layer-time"));
-        assert_eq!(plain[0].3, ["table-aws"]);
+        // The console feed of `cwrelay` is on in every image of EC2.
+        assert_eq!(plain[0].3, ["table-aws", "uart-mirror"]);
         let layered = super::aws_program_list(true, true);
         // Init is built with the table of EC2 and the layered root, which picks the table with the
         // layer service after the data file service (`init::table::aws::TABLE_LAYERED`).
         assert_eq!(layered[0].0, "init");
-        assert_eq!(layered[0].3, ["table-aws", "layered-root"]);
+        assert_eq!(layered[0].3, ["table-aws", "layered-root", "uart-mirror"]);
         let at = |n: &str| layered.iter().position(|p| p.0 == n);
         let (datafs, layerd, datakey) = (at("datafsd"), at("layerd"), at("datakey"));
         assert!(

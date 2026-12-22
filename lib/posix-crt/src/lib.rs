@@ -288,10 +288,21 @@ static PARENT: AtomicU64 = AtomicU64::new(0);
 /// boot image (the record's `trace` and its budget), 0 for none. `traced` takes them.
 static TRACE: AtomicU64 = AtomicU64::new(0);
 static SERVE: AtomicU64 = AtomicU64::new(0);
+/// The channel `proto_init::relay::CHANNEL` of a program that init gave one (`traced` with the
+/// end that sends, `cwrelay` with the end that receives), 0 for none.
+static RELAY: AtomicU64 = AtomicU64::new(0);
 
 /// The resource with KSTATS of the record's `trace` flag, once.
 pub fn take_trace() -> Option<Handle<Resource>> {
     match TRACE.swap(0, Ordering::AcqRel) {
+        0 => None,
+        raw => Some(Handle::from_raw(rt::abi::Handle(raw))),
+    }
+}
+
+/// The channel of the hand-off of span batches (`proto_init::relay`), once.
+pub fn take_relay_channel() -> Option<Handle<Channel>> {
+    match RELAY.swap(0, Ordering::AcqRel) {
         0 => None,
         raw => Some(Handle::from_raw(rt::abi::Handle(raw))),
     }
@@ -717,6 +728,9 @@ fn init_main() -> u64 {
     }
     if let Ok(serve) = start.take::<Budget>("serve") {
         SERVE.store(serve.into_raw().0, Ordering::Release);
+    }
+    if let Ok(relay) = start.take::<Channel>(proto_init::relay::CHANNEL) {
+        RELAY.store(relay.into_raw().0, Ordering::Release);
     }
     let mut arguments = [ptr::null_mut(); 17];
     let mut bytes = [0; 256];
