@@ -3676,10 +3676,10 @@ static int calls_through_a_link_follow(void) {
         snprintf(from, sizeof from, "/lnk2/c%d", i);
         DATA_CHECK(unlink(from) == 0);
     }
-    /* Twenty links that go back and forth: two of the budget each, 40 in all. */
-    for (int i = 0; i < 20; i++) {
+    /* 33 links that go back and forth: each counts once, 32 are followed (LINKS_MAX) and the 33rd is ELOOP. */
+    for (int i = 0; i < 33; i++) {
         snprintf(from, sizeof from, "/lnk2/d%d", i);
-        if (i == 19) snprintf(to, sizeof to, "/data/pub");
+        if (i == 32) snprintf(to, sizeof to, "/data/pub");
         else snprintf(to, sizeof to, "/data/../lnk2/d%d", i + 1);
         DATA_CHECK(symlink(to, from) == 0);
     }
@@ -3687,9 +3687,9 @@ static int calls_through_a_link_follow(void) {
     DATA_CHECK(open("/lnk2/d0", O_RDONLY) == -1 && errno == ELOOP);
     errno = 0;
     DATA_CHECK(stat("/lnk2/d0", &st) == -1 && errno == ELOOP);
-    /* Within the budget from the middle of the chain. */
-    DATA_CHECK(stat("/lnk2/d10", &st) == 0 && st.st_size == 5000);
-    for (int i = 0; i < 20; i++) {
+    /* The whole budget, from the second link of the chain. */
+    DATA_CHECK(stat("/lnk2/d1", &st) == 0 && st.st_size == 5000);
+    for (int i = 0; i < 33; i++) {
         snprintf(from, sizeof from, "/lnk2/d%d", i);
         DATA_CHECK(unlink(from) == 0);
     }
