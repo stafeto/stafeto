@@ -69,9 +69,21 @@ fn run() -> Result<()> {
     // key is drawn and nothing answers until the snapshot is ready.
     #[cfg(feature = "boot-peers")]
     snapshot_ready(&channel, &wait);
+    // The server key of the boot, from init's key page: the same bytes for every instance of
+    // the boot (the TPM's, or the first instance's draw).
     #[cfg(feature = "boot-peers")]
-    let private = Zeroizing::new(entropy(&start.parent).map_err(|_| "NO_ENTROPY")?);
-    let seed = Zeroizing::new(entropy(&start.parent)?);
+    let private = server_key(&start.parent)?;
+    // SAFETY: the window is this process's own; init maps the key page into every instance and
+    // this image has no use for it.
+    #[cfg(not(feature = "boot-peers"))]
+    let _ = unsafe {
+        sys::mem_unmap(
+            &start.process,
+            proto_init::VPN_KEY_ADDRESS,
+            proto_init::VPN_PAGE as u64,
+        )
+    };
+    let seed = entropy(&start.parent)?;
     let net = rt::service::connect(&start.parent, "net").map_err(|_| "network")?;
     let object = sys::mem_create(L.total() as u64).map_err(|_| "ring")?;
     sys::mem_map(
@@ -136,6 +148,18 @@ fn run() -> Result<()> {
         drop(private);
         tunnel
     };
+    // The key page is not needed any more: init holds the key for a restart, and this process
+    // keeps only what the tunnel holds.
+    // SAFETY: `server_key`'s reference ended; no borrow of the page is left.
+    #[cfg(feature = "boot-peers")]
+    unsafe {
+        sys::mem_unmap(
+            &start.process,
+            proto_init::VPN_KEY_ADDRESS,
+            proto_init::VPN_PAGE as u64,
+        )
+    }
+    .map_err(|_| "unmap key")?;
     // SAFETY: Tunnel owns its state and holds no references into the page.
     unsafe { sys::mem_unmap(&start.process, CONFIG, size) }.map_err(|_| "unmap snapshot")?;
     #[cfg(not(feature = "boot-peers"))]
@@ -333,7 +357,33 @@ fn snapshot_ready(channel: &Handle<Channel>, wait: &Waiter) {
     }
 }
 
-fn entropy(parent: &Handle<Channel>) -> Result<[u8; 32]> {
+/// The key of this boot (`proto_init::KeyPage::obtain`): read from the page when init or an
+/// earlier instance put it there, drawn from the entropy service by the first instance of a boot
+/// that has none from the TPM. A key of zeros is refused. Nothing here prints a byte.
+#[cfg(feature = "boot-peers")]
+fn server_key(parent: &Handle<Channel>) -> Result<Zeroizing<[u8; 32]>> {
+    use proto_init::KeyError;
+    // SAFETY: init mapped the key page, aligned and writable, before this process ran; this is
+    // the only reference to it and it ends with the call.
+    let page = unsafe { &mut *(proto_init::VPN_KEY_ADDRESS as *mut proto_init::KeyPage) };
+    let mut key = Zeroizing::new([0u8; 32]);
+    page.obtain(&mut key, |out| match entropy(parent) {
+        Ok(bytes) => {
+            *out = *bytes;
+            true
+        }
+        Err(_) => false,
+    })
+    .map_err(|e| match e {
+        KeyError::Draw => "NO_ENTROPY",
+        KeyError::NoKey => "no server key this boot",
+        KeyError::NotDecided => "server key not decided",
+        KeyError::Zero => "zero server key",
+    })?;
+    Ok(key)
+}
+
+fn entropy(parent: &Handle<Channel>) -> Result<Zeroizing<[u8; 32]>> {
     let service = rt::service::connect(parent, "entropy").map_err(|_| "entropy")?;
     let mut w = Writer::new();
     proto_entropy::Seed {
@@ -348,7 +398,12 @@ fn entropy(parent: &Handle<Channel>) -> Result<[u8; 32]> {
     else {
         return Err("entropy unavailable");
     };
-    bytes.try_into().map_err(|_| "seed size")
+    let mut seed = Zeroizing::new([0u8; 32]);
+    if bytes.len() != 32 {
+        return Err("seed size");
+    }
+    seed.copy_from_slice(bytes);
+    Ok(seed)
 }
 
 fn attach(
