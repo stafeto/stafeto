@@ -1990,17 +1990,23 @@ static int map_growth(const char *who) {
 /* What a program from a file starts with: its segments (code RX and data
  * RW below the layer's addresses), its stack and its start area, all of
  * them in the map, none past the loader's region or with no pages, and
- * no more pages than the process is charged for. */
+ * no more pages than the process is charged for. The stack is 1 MiB, of
+ * which the top 64 KiB have their frames at the start: the pages below take
+ * theirs at the first touch and are no part of the charge. */
 static int map_start(void) {
     size_t n = map_read();
     int code = 0, data = 0, stack = 0, area = 0;
+    unsigned long long untouched = 0;
     for (size_t i = 0; i < n; i++) {
         unsigned long long at = regions[3 * i], pages = regions[3 * i + 1], access = regions[3 * i + 2];
         if (pages == 0 || at % PAGE != 0 || (access != 1 && access != 3 && access != 5)) return 1;
         if (at + pages * PAGE > 0x0001000000000000ull - 0x1000000ull) return 2;
         if (at < 0x2000000ull && access == 5) code++;
         if (at < 0x2000000ull && access == 3) data++;
-        if (at == 0x100000000ull - 64 * 1024 && pages == 16 && access == 3) stack++;
+        if (at == 0x100000000ull - 1024 * 1024 && pages == 256 && access == 3) {
+            stack++;
+            untouched = pages - 16;
+        }
         if (at == 0xF0000000ull && access == 3) area++;
     }
     if (code != 1 || data != 1 || stack != 1 || area != 1) {
@@ -2008,7 +2014,7 @@ static int map_start(void) {
                data, stack, area, (int)n);
         return 3;
     }
-    if (map_pages(n) * PAGE > stafeto_probe_memory_used()) return 4;
+    if ((map_pages(n) - untouched) * PAGE > stafeto_probe_memory_used()) return 4;
     printf("posix-procs: memory map %d regions %llu pages\n", (int)n, map_pages(n));
     return 0;
 }

@@ -290,7 +290,7 @@ pub(crate) const START: u64 = 1 << 63;
 
 /// The main thread of a new image applies the scheduling its parent chose
 /// (`Page::start_sched`): the checks were the parent's.
-pub(crate) fn start_apply(word: u64) {
+pub(crate) fn start_apply(word: u64) -> Result<(), i32> {
     // A process that nobody gave a scheduling starts as SCHED_OTHER, below
     // the real-time priorities.
     let word = if word & START == 0 {
@@ -307,14 +307,29 @@ pub(crate) fn start_apply(word: u64) {
         TOP_INHERITED.store(true, Ordering::Relaxed);
     }
     let Ok((level, kernel)) = level_of(policy, priority) else {
-        return;
+        return Ok(());
     };
     let block = crate::threads::own_block();
     block.sched.store(pack(policy, priority), Ordering::Relaxed);
     block.policy.store(kernel as u64, Ordering::Relaxed);
+    // A policy of real time the parent chose: the main stack takes its frames
+    // before `main`, as it does when the thread goes to the policy later. A
+    // quota that falls short fails the start (EAGAIN): a program that is to
+    // meet deadlines does not run with a stack that can fault.
+    if matches!(policy, SCHED_FIFO | SCHED_RR) {
+        let committed = if cfg!(feature = "probe-start-commit-fails") {
+            Err(crate::constants::EAGAIN)
+        } else {
+            crate::mmap::commit_main_stack()
+        };
+        if !cfg!(feature = "break-start-ignores-commit") {
+            committed?;
+        }
+    }
     if level != block.base_level.load(Ordering::Relaxed) as u8 || kernel != Policy::RoundRobin {
         let _ = crate::threads::move_to(level, kernel, false);
     }
+    Ok(())
 }
 
 /// pthread_getschedparam: the policy and priority of the thread `id`.

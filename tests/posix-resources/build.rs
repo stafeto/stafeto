@@ -12,6 +12,7 @@ fn run(cmd: &mut Command) {
 
 fn main() {
     println!("cargo:rerun-if-changed=resources.c");
+    println!("cargo:rerun-if-changed=main-stack.c");
     println!("cargo:rerun-if-changed=boundaries.h");
     println!("cargo:rerun-if-env-changed=STAFETO_RELIBC_SYSROOT");
     println!("cargo:rerun-if-env-changed=STAFETO_C_TOOL_DIR");
@@ -43,6 +44,10 @@ fn main() {
     run(Command::new(tools.join("clang"))
         .args([
             format!("-DCHECK_BOUNDARIES={}", u8::from(!breaks)),
+            format!(
+                "-DSTART_FAILS={}",
+                u8::from(env::var_os("CARGO_FEATURE_PROBE_START_COMMIT_FAILS").is_some())
+            ),
             format!("-DLIMIT_BACKLOG={}", proto_pipe::sock::BACKLOG_MAX),
             format!("-DLIMIT_ENTRIES={}", ramfs::storage::DENTRY_SHARE),
             format!("-DLIMIT_DGRAM={}", proto_pipe::sock::SEND_MAX),

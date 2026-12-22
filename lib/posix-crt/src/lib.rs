@@ -505,6 +505,7 @@ unsafe fn adopt_map(area: &proto_loader::Start) -> Result<(), &'static str> {
                 entry.pages as usize,
                 entry.access,
                 Handle::from_raw(rt::abi::Handle(entry.handle)),
+                entry.lazy,
             )
         }
         .map_err(|_| "memory map entry refused")?;

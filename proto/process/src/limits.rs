@@ -126,9 +126,11 @@ impl ResourceLimits {
             soft: 1024,
             hard: 1024,
         };
+        // The main stack of a program the loader starts: 1 MiB unless the file asks for a size,
+        // 8 MiB at most (`proto_loader::STACK_SIZE` and `STACK_MAX`).
         values[STACK] = Limit {
-            soft: 64 * 1024,
-            hard: 64 * 1024,
+            soft: 1024 * 1024,
+            hard: 8 * 1024 * 1024,
         };
         Self { values }
     }
@@ -272,7 +274,13 @@ mod tests {
             assert_eq!(bad.write(&mut Writer::new()), Err(Status::BadSize));
         }
         assert_eq!(limits.values[CORE].hard, 0);
-        assert_eq!(limits.values[STACK].hard, 64 * 1024);
+        assert_eq!(
+            limits.values[STACK],
+            Limit {
+                soft: 1 << 20,
+                hard: 8 << 20
+            }
+        );
         assert_eq!(limits.values[NOFILE].hard, 1024);
     }
 

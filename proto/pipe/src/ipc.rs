@@ -51,6 +51,8 @@ pub const WORDS_MAX: usize = 32;
 pub const TEXT_MAX: usize = 512;
 /// The bytes of a name at most.
 pub const NAME_MAX: usize = 47;
+/// POSIX named semaphore counts occupy the low 31 bits of a wire word.
+pub const NSEM_VALUE_MAX: u32 = i32::MAX as u32;
 
 /// The operations. Words of the request (`w0` ...) and of the answer
 /// (`=>`); `cred` is the time of the caller in

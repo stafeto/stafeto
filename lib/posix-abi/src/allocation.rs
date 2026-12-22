@@ -297,8 +297,8 @@ fn config() -> &'static Config {
 }
 
 /// Adds an object the loader mapped to the memory map: `pages` pages at
-/// `address` with `access`, `handle` the layer's. The handle goes if the
-/// map refuses it.
+/// `address` with `access`, `handle` the layer's, `lazy` for an object of
+/// lazy pages (the main stack). The handle goes if the map refuses it.
 ///
 /// # Safety
 /// Called while startup has exclusive access, after `init`: no other
@@ -308,6 +308,7 @@ pub unsafe fn adopt(
     pages: usize,
     access: Access,
     handle: Handle<Memory>,
+    lazy: bool,
 ) -> Result<(), Refused> {
     // SAFETY: the caller's promise gives this borrow alone.
     let state = unsafe { &mut *HEAP.0.get() };
@@ -318,6 +319,7 @@ pub unsafe fn adopt(
         object.image = true;
         object.may_write = false;
     }
+    object.lazy = lazy;
     state.map.push(address, pages, access, 0, object).map(drop)
 }
 
@@ -941,17 +943,29 @@ impl State {
         if upper as u64 <= allowed {
             return Ok(());
         }
-        let missing = self.lazy_missing().map_err(|_| ENOMEM)?;
+        let missing = self.lazy_missing(true).map_err(|_| ENOMEM)?;
         if upper.saturating_sub(missing) as u64 > allowed {
             return Err(ENOMEM);
         }
         Ok(())
     }
 
-    /// A missing frame reduces the DATA charge and increases the cost of MCL_CURRENT.
-    pub(crate) fn lazy_missing(&self) -> Result<usize, rt::abi::Error> {
+    /// The pages of the lazy objects that have no frame yet: a missing frame
+    /// reduces the DATA charge and increases the cost of MCL_CURRENT. With
+    /// `counted` only the objects the room holds count (the stacks of the
+    /// threads): the pages of the main stack, which lies outside the room, are
+    /// no part of what RLIMIT_DATA counts, so no frame they lack lowers it.
+    pub(crate) fn lazy_missing(&self, counted: bool) -> Result<usize, rt::abi::Error> {
         let mut missing = 0;
         for (index, object) in self.map.objects().filter(|(_, object)| object.lazy) {
+            let in_room = |piece: &posix_map::Piece| self.space.get(piece.address).is_some();
+            // The break counts every lazy object, the main stack too.
+            let counts = !counted
+                || cfg!(feature = "break-data-all-lazy")
+                || self.map.pieces_of(index).next().is_some_and(in_room);
+            if !counts {
+                continue;
+            }
             let pages: usize = self.map.pieces_of(index).map(|piece| piece.pages()).sum();
             let held = sys::memory_info(&object.handle)?.pages as usize;
             missing += pages.saturating_sub(held);

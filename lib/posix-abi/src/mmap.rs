@@ -765,7 +765,7 @@ fn commit_lazy(address: Option<usize>, limit: u64) -> Result<(), i32> {
         // Keep the set of mappings stable until the commit finishes. A fault
         // between these reads can only overestimate the cost.
         if limit != u64::MAX {
-            let missing = state.lazy_missing().map_err(|_| EAGAIN)?;
+            let missing = state.lazy_missing(false).map_err(|_| EAGAIN)?;
             let used = rt::sys::process_memory(crate::allocation::process())
                 .map_err(|_| EAGAIN)?
                 .used;
@@ -801,6 +801,50 @@ pub(crate) fn commit_current(limit: u64) -> Result<(), i32> {
 
 pub(crate) fn commit_stack(address: usize) -> Result<(), i32> {
     commit_lazy(Some(address), u64::MAX)
+}
+
+/// The main thread's stack, which the loader made right under
+/// `abi::INIT_STACK_TOP` (a lazy object unless the program is small), takes
+/// the frames of all its pages: the main thread goes to, or starts in, a
+/// policy of real time. EAGAIN when the quota falls short.
+pub(crate) fn commit_main_stack() -> Result<(), i32> {
+    if cfg!(feature = "break-stack-hot") {
+        return Ok(());
+    }
+    commit_lazy(Some(rt::abi::INIT_STACK_TOP as usize - 1), u64::MAX)
+}
+
+/// `mlock` of the range from `start` to `end` (whole pages): the pages of the
+/// lazy objects in it take their frames now, since a locked page is resident
+/// (a thread's stack, the main stack). EAGAIN when the quota falls short for
+/// a piece, with nothing taken from that piece.
+pub fn commit_range(start: usize, end: usize) -> Result<(), i32> {
+    if cfg!(feature = "break-mlock-no-commit") {
+        return Ok(());
+    }
+    heap(|state| {
+        for piece in state.map.iter() {
+            let object = state.map.object(piece.object());
+            let (from, to) = (start.max(piece.address), end.min(piece.end()));
+            if !object.lazy || piece.access() == Access::None || from >= to {
+                continue;
+            }
+            let offset = (piece.offset() * PAGE + (from - piece.address)) as u64;
+            rt::sys::mem_commit(&object.handle, offset, (to - from) as u64).map_err(|_| EAGAIN)?;
+        }
+        Ok(())
+    })
+}
+
+/// The lowest address and the size of the main thread's stack, the stack the
+/// loader made right under `abi::INIT_STACK_TOP`: None when the map holds no
+/// piece there (a program of a boot image has its stack outside the map).
+pub fn main_stack() -> Option<(usize, usize)> {
+    let top = rt::abi::INIT_STACK_TOP as usize;
+    heap(|state| {
+        let piece = state.map.piece(state.map.find(top - 1)?);
+        Some((piece.address, top - piece.address))
+    })
 }
 
 /// Whether a fault at `address`, a translation fault of a data access, is

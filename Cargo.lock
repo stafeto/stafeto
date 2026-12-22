@@ -1615,6 +1615,7 @@ name = "posix-resources-probe"
 version = "0.1.0"
 dependencies = [
  "pipe",
+ "posix-abi",
  "posix-crt",
  "posix-fd",
  "posix-map",
@@ -1624,6 +1625,7 @@ dependencies = [
  "proto-pipe",
  "proto-process",
  "ramfs",
+ "rt",
 ]
 
 [[package]]
