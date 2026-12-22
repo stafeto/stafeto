@@ -1,0 +1,16 @@
+name toybox
+version 0.8.15
+release 1
+arch aarch64
+series 0.10
+license 0BSD
+depends -
+provides -
+needs -
+summary Toybox utilities
+url https://landley.net/toybox/downloads/toybox-0.8.15.tar.gz
+sha256 323e8466849c40740ed1a061aa63260b72c6c4ab797858fedbd7028d256c28f9
+recipe 0a34c2ff7209158aadbd84bc8fa0b424590b70d629f1c4b841947d75fefce3c3
+commit 3031bb67dc55c6e668d2987fcb0b662e0c2b7b75
+relibc -
+size 1074

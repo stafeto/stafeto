@@ -3995,26 +3995,76 @@ const FUZZ_SETS: &[(&str, &[&str])] = &[
         "dns",
         &["dns_answer", "numeric_host", "hosts_file", "resolv_conf"],
     ),
+    (
+        "formats",
+        &[
+            "pkg_package",
+            "pkg_index",
+            "pkg_revoked",
+            "pkg_verify",
+            "pkg_small",
+            "dynlink_elf",
+            "fdt_tree",
+        ],
+    ),
+];
+
+/// The longest input of a target of the set `formats`, the size the product reads: a package up to
+/// 2 MiB (the largest of the repository is 1.1 MiB), an index of 256 KiB, a revocation list of
+/// 16 KiB (`REVOKED_FILE_MAX` of pkgd), the script of edits of a signature check, a library and a
+/// program of 4 MiB together (`libc.so` is 3.5 MiB), a device tree of 256 KiB.
+fn fuzz_max_len(target: &str) -> Option<u32> {
+    Some(match target {
+        "pkg_package" => 2 << 20,
+        "pkg_index" => 256 << 10,
+        "pkg_revoked" => 16 << 10,
+        "pkg_verify" | "pkg_small" => 1024,
+        "dynlink_elf" => 4 << 20,
+        "fdt_tree" => 256 << 10,
+        _ => return None,
+    })
+}
+
+/// The deliberate breaks of the parsers of the set `formats`: the cargo feature of the fuzz crate
+/// and the target that must find it (`cargo xtask fuzz breaks`).
+const FUZZ_BREAKS: &[(&str, &str)] = &[
+    ("break-package-meta-size", "pkg_package"),
+    ("break-index-repeats", "pkg_index"),
+    ("break-revoked-repeats", "pkg_revoked"),
+    ("break-verify-no-digest", "pkg_verify"),
+    ("break-time-month-days", "pkg_small"),
+    ("break-relocate-readonly", "dynlink_elf"),
+    ("break-fdt-value-bounds", "fdt_tree"),
 ];
 
 /// `cargo xtask fuzz SET [--seconds N]`: each target of the set runs for N seconds (120) from its
 /// seed corpus in a scratch corpus, and an input that crashed it fails the run (the file is left
 /// in `fuzz/artifacts/TARGET/`). The set `dns` first checks that the copies of relibc source in
-/// `fuzz/relibc-dns` are the source of the pin, and runs their tests.
+/// `fuzz/relibc-dns` are the source of the pin, and runs their tests. `cargo xtask fuzz breaks`
+/// builds each target of `formats` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
+/// when a run does not end in a crash.
 fn fuzz(args: &[String]) -> Result<(), String> {
     let usage = || {
-        let names: Vec<&str> = FUZZ_SETS.iter().map(|(n, _)| *n).collect();
+        let mut names: Vec<&str> = FUZZ_SETS.iter().map(|(n, _)| *n).collect();
+        names.push("breaks");
         format!(
             "usage: cargo xtask fuzz {{{}}} [--seconds N]",
             names.join("|")
         )
     };
     let set = args.first().ok_or_else(usage)?;
-    let targets = FUZZ_SETS
-        .iter()
-        .find(|(name, _)| name == set)
-        .map(|(_, targets)| *targets)
-        .ok_or_else(usage)?;
+    let targets: Vec<(&str, Option<&str>)> = if set == "breaks" {
+        FUZZ_BREAKS
+            .iter()
+            .map(|(feature, target)| (*target, Some(*feature)))
+            .collect()
+    } else {
+        FUZZ_SETS
+            .iter()
+            .find(|(name, _)| name == set)
+            .map(|(_, targets)| targets.iter().map(|t| (*t, None)).collect())
+            .ok_or_else(usage)?
+    };
     let seconds = match args.get(1).map(String::as_str) {
         None => 120,
         Some("--seconds") => args
@@ -4044,7 +4094,7 @@ fn fuzz(args: &[String]) -> Result<(), String> {
         )?;
     }
     let mut failed = Vec::new();
-    for target in targets {
+    for (target, feature) in &targets {
         let corpus = dir.join("corpus").join(target);
         let _ = std::fs::remove_dir_all(&corpus);
         std::fs::create_dir_all(&corpus).map_err(|e| format!("{}: {e}", corpus.display()))?;
@@ -4056,18 +4106,32 @@ fn fuzz(args: &[String]) -> Result<(), String> {
         }
         let artifacts = dir.join("artifacts").join(target);
         let _ = std::fs::remove_dir_all(&artifacts);
-        let result = run_cmd(
-            Command::new("cargo")
-                .args([&toolchain, "fuzz", "run", target, "--"])
-                .arg(format!("-max_total_time={seconds}"))
-                .args(["-timeout=5", "-rss_limit_mb=4096"])
-                .current_dir(&dir),
-        );
+        let mut cmd = Command::new("cargo");
+        cmd.args([&toolchain, "fuzz", "run"]).current_dir(&dir);
+        if let Some(feature) = feature {
+            cmd.args(["--features", feature]);
+        }
+        cmd.arg(target)
+            .arg("--")
+            .arg(format!("-max_total_time={seconds}"))
+            .args(["-timeout=5", "-rss_limit_mb=4096"]);
+        if let Some(max) = fuzz_max_len(target) {
+            cmd.arg(format!("-max_len={max}"));
+        }
+        let result = run_cmd(&mut cmd);
         let crashes = std::fs::read_dir(&artifacts).map_or(0, |d| d.count());
-        if result.is_err() || crashes > 0 {
-            failed.push(format!(
+        match feature {
+            None if result.is_err() || crashes > 0 => failed.push(format!(
                 "{target} ({crashes} inputs in fuzz/artifacts/{target})"
-            ));
+            )),
+            Some(feature) if result.is_ok() || crashes == 0 => {
+                failed.push(format!("{feature} was not found by {target}"));
+            }
+            Some(feature) => {
+                println!("fuzz breaks: {feature} is found by {target} ({crashes} inputs)");
+                let _ = std::fs::remove_dir_all(&artifacts);
+            }
+            None => {}
         }
     }
     if failed.is_empty() {

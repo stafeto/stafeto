@@ -7,6 +7,8 @@
 //! the files of `netd.conf` the host tests use. `cargo run --release --bin seeds` from `fuzz/`.
 
 use rawframe::{ACK, FIN, RST, SYN, Segment, arp_reply, arp_request};
+#[path = "seeds_formats.rs"]
+mod formats;
 use std::fs;
 use std::path::Path;
 
@@ -242,4 +244,5 @@ fn main() {
         put(root, "netd_conf", name, file);
     }
     println!("seeds written to {}", root.display());
+    formats::write_all(root);
 }

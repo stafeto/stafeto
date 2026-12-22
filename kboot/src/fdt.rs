@@ -168,7 +168,7 @@ impl<'a> Fdt<'a> {
                     let nameoff = be32(data, off + 4)? as usize;
                     off += 8;
                     let value_end = off.checked_add(len).ok_or(FdtError::Truncated)?;
-                    if value_end > end {
+                    if value_end > end && !cfg!(feature = "break-fdt-value-bounds") {
                         return Err(FdtError::Truncated);
                     }
                     let name = strings

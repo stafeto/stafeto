@@ -170,6 +170,8 @@ const NIGHTLY_STRESS: &[(&str, &[&str])] = &[
     ("kani", &["kani"]),
     ("interleave", &["interleave"]),
     ("fuzz dns", &["fuzz", "dns", "--seconds", "300"]),
+    ("fuzz formats", &["fuzz", "formats", "--seconds", "120"]),
+    ("fuzz breaks", &["fuzz", "breaks", "--seconds", "90"]),
 ];
 
 /// The breaks of `lib/datafs` of part `part` (from 0) of `parts`, dealt out in turn.
