@@ -1182,6 +1182,12 @@ bound = 8
 why = "cleanup.rs:260 checks the queue owner again after locking it; at most one change per CPU (MAX_CPUS = 8)"
 
 [[loop]]
+function = "kernel::cleanup::remove"
+at = "0x30"
+bound = 8
+why = "cleanup.rs:206 repeats the same owner check as lift under OBJ, at most one change per CPU (MAX_CPUS = 8)"
+
+[[loop]]
 function = "kernel::smp::handle"
 at = "0xc8"
 bound = 8
@@ -1216,3 +1222,228 @@ function = "kernel::smp::handle"
 at = "0x390"
 bound = 8
 why = "SGI_PONG filters out the current CPU from the range: the range has at most MAX_CPUS = 8 entries"
+
+# Open loops, OBJ first. The path is one witness; these rows grant no bound.
+[[open]]
+function = "kernel::cmd::serve_all"
+at = "0x74"
+source = "kernel/src/cmd.rs:402"
+path = "commands from other CPUs (SGI)"
+obj = "yes"
+
+[[open]]
+function = "kernel::timer::create"
+at = "0x64"
+source = "kernel/src/timer.rs:243"
+path = "TimerCreate (24)"
+obj = "yes"
+
+[[open]]
+function = "kernel::budget::create"
+at = "0x48"
+source = "kernel/src/budget.rs:102"
+path = "BudgetCreate (38)"
+obj = "yes"
+
+[[open]]
+function = "kernel::console::write_bytes"
+at = "0x44"
+source = "kernel/src/console.rs:112"
+path = "DebugWrite (28)"
+obj = "yes"
+
+[[open]]
+function = "kernel::console::write_bytes"
+at = "0x90"
+source = "kernel/src/console.rs:120"
+path = "DebugWrite (28)"
+obj = "yes"
+
+[[open]]
+function = "kernel::console::write_bytes"
+at = "0x278"
+source = "kernel/src/console.rs:311"
+path = "DebugWrite (28)"
+obj = "yes"
+
+[[open]]
+function = "kernel::console::write_bytes"
+at = "0x2a8"
+source = "kernel/src/console.rs:313"
+path = "DebugWrite (28)"
+obj = "yes"
+
+[[open]]
+function = "kernel::console::write_bytes"
+at = "0x310"
+source = "kernel/src/console.rs:315"
+path = "DebugWrite (28)"
+obj = "yes"
+
+[[open]]
+function = "kernel::mm::phys::alloc_zeroed"
+at = "0xe4"
+source = "kernel/src/mm/phys.rs:248"
+path = "ThreadCreate (15)"
+obj = "yes"
+
+[[open]]
+function = "kernel::channel::message::send"
+at = "0xb8"
+source = "kernel/src/channel/message.rs:326"
+path = "Send (4)"
+obj = "yes"
+
+[[open]]
+function = "kernel::channel::message::send"
+at = "0xbc"
+source = "kernel/src/channel/message.rs:326"
+path = "Send (4)"
+obj = "yes"
+
+[[open]]
+function = "kernel::channel::message::send"
+at = "0x51c"
+source = "kernel/src/channel/message.rs:332"
+path = "Send (4)"
+obj = "yes"
+
+[[open]]
+function = "kernel::channel::message::send"
+at = "0x520"
+source = "kernel/src/channel/message.rs:332"
+path = "Send (4)"
+obj = "yes"
+
+[[open]]
+function = "kernel::process::table::take_handles"
+at = "0x78"
+source = "kernel/src/process/table.rs:133"
+path = "Send (4)"
+obj = "yes"
+
+[[open]]
+function = "kernel::syscall::devices::irq_bind"
+at = "0x3b8"
+source = "kernel/src/syscall/devices.rs:92"
+path = "IrqBind (21)"
+obj = "yes"
+
+[[open]]
+function = "kernel::syscall::messages::send"
+at = "0x204"
+source = "kernel/src/syscall/messages.rs:285"
+path = "Send (4)"
+obj = "yes"
+
+[[open]]
+function = "<kcore::time::Clock>::ns_to_ticks"
+at = "0x68"
+source = "kcore/src/time.rs:40"
+path = "BudgetCreate (38)"
+obj = "yes"
+
+[[open]]
+function = "kcore::window::check"
+at = "0x3c"
+source = "kcore/src/window.rs:60"
+path = "DeviceWindowCreate (20)"
+obj = "yes"
+
+[[open]]
+function = "kernel::cmd::serve_batch"
+at = "0xf0"
+source = "kernel/src/cmd.rs:390"
+path = "commands from other CPUs (SGI)"
+obj = "no"
+
+[[open]]
+function = "kernel::cmd::serve_batch"
+at = "0x1a8"
+source = "kernel/src/cmd.rs:384"
+path = "commands from other CPUs (SGI)"
+obj = "no"
+
+[[open]]
+function = "kernel::cmd::serve_batch"
+at = "0x1e0"
+source = "kernel/src/cmd.rs:384"
+path = "commands from other CPUs (SGI)"
+obj = "no"
+
+[[open]]
+function = "kernel::cmd::serve_batch"
+at = "0x200"
+source = "kernel/src/cmd.rs:384"
+path = "commands from other CPUs (SGI)"
+obj = "no"
+
+[[open]]
+function = "kernel::cmd::serve_batch"
+at = "0x220"
+source = "kernel/src/cmd.rs:384"
+path = "commands from other CPUs (SGI)"
+obj = "no"
+
+[[open]]
+function = "kernel::cmd::serve_batch"
+at = "0x240"
+source = "kernel/src/cmd.rs:384"
+path = "commands from other CPUs (SGI)"
+obj = "no"
+
+[[open]]
+function = "kernel::cmd::serve_batch"
+at = "0x260"
+source = "kernel/src/cmd.rs:384"
+path = "commands from other CPUs (SGI)"
+obj = "no"
+
+[[open]]
+function = "kernel::cmd::serve_batch"
+at = "0x280"
+source = "kernel/src/cmd.rs:384"
+path = "commands from other CPUs (SGI)"
+obj = "no"
+
+[[open]]
+function = "kernel::cmd::serve_batch"
+at = "0x2a0"
+source = "kernel/src/cmd.rs:384"
+path = "commands from other CPUs (SGI)"
+obj = "no"
+
+[[open]]
+function = "kernel::cmd::drain"
+at = "0xa8"
+source = "kernel/src/cmd.rs:345"
+path = "commands from other CPUs (SGI)"
+obj = "no"
+
+[[open]]
+function = "kernel::cmd::drain"
+at = "0xb0"
+source = "kernel/src/cmd.rs:347"
+path = "commands from other CPUs (SGI)"
+obj = "no"
+
+[[open]]
+function = "kernel::cmd::drain"
+at = "0xb8"
+source = "kernel/src/cmd.rs:347"
+path = "commands from other CPUs (SGI)"
+obj = "no"
+
+[[open]]
+function = "kernel::syscall::go_on"
+at = "0x358"
+source = "kernel/src/qsbr.rs:215"
+path = "ProcessControl (36)"
+obj = "no"
+
+[[open]]
+function = "kernel::syscall::go_on"
+at = "0x3b0"
+source = "kernel/src/qsbr.rs:222"
+path = "ProcessControl (36)"
+obj = "no"

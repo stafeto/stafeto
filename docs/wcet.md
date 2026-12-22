@@ -225,7 +225,8 @@ reason (`why`):
 | `[[path]]` | a path no call starts (symbol, test rows that measure it); `plus` names more functions that the path runs after the symbol, such as a turn of the way out of the kernel, whose bounds add to its own; `complete = "yes"` makes an incomplete path a refusal |
 | `[[stretch]]` | a function that begins a stretch of its own: the count of takes of `OBJ` leaves it out of its callers |
 | `[[loop]]` | `function`, `at` (the offset of the header block from the function's start, or `*` for every loop of it), `bound` |
-| `[atomic]` | the bound of a loop that is no more than a lock word's protocol or a compare-and-swap retry (at most six blocks, no call) |
+| `[atomic]` | a ticket wait or an exclusive pair whose store status controls the retry (at most two blocks, no call) |
+| `[[open]]` | an unbounded loop with one witness path, its source location and whether that path holds OBJ. The list grants no bounds. A missing or extra loop fails the check. |
 | `[[free]]` | a prefix of function names priced at nothing: code of the test builds, the way out of the kernel |
 | `[[copy]]` | the size of the copies of a function whose call sites set no constant |
 | `[[indirect]]` | the targets of a call through a register, by the offset of the instruction |

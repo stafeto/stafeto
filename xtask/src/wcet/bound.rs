@@ -201,6 +201,12 @@ pub struct LoopBound {
     pub why: String,
 }
 
+struct OpenLoop {
+    function: String,
+    at: u64,
+    path: String,
+}
+
 pub struct Located {
     pub function: String,
     pub at: u64,
@@ -248,6 +254,7 @@ pub struct Annotations {
     pub dispatch: String,
     pub restart: String,
     pub loops: Vec<LoopBound>,
+    open: Vec<OpenLoop>,
     pub unreachable: Vec<Located>,
     pub indirect: Vec<Indirect>,
     pub noreturn: Vec<Located>,
@@ -294,6 +301,19 @@ impl Annotations {
                         .ok_or_else(|| format!("{what}: `bound` must be at least 1"))?,
                     why: why()?,
                 }),
+                "open" => {
+                    let source = text_of(&t, "source", &what)?;
+                    if !source.contains(".rs:")
+                        || !matches!(text_of(&t, "obj", &what)?.as_str(), "yes" | "no")
+                    {
+                        return Err(format!("invalid open loop at {source}"));
+                    }
+                    a.open.push(OpenLoop {
+                        function: text_of(&t, "function", &what)?,
+                        at: offset_of(&t, &what)?,
+                        path: text_of(&t, "path", &what)?,
+                    });
+                }
                 "unreachable" => {
                     why()?;
                     a.unreachable.push(Located {
@@ -1415,28 +1435,22 @@ impl<'a> Analyzer<'a> {
         1
     }
 
-    /// Whether the blocks are no more than the protocol of a lock word or the
-    /// retry of a compare-and-swap: at most six blocks that call nothing, one
-    /// of which has a store-exclusive or a wait for an event.
+    /// Recognise the complete retry, including its back edge. An enclosing
+    /// loop can contain a ticket lock and still retry on unrelated data.
     fn holds_atomic(&mut self, f: usize, blocks: &BTreeSet<usize>) -> bool {
         let function = &self.image.functions[f];
         let cfg = self.cfg(f);
-        if blocks.len() > 6 || blocks.iter().any(|&b| !cfg.blocks[b].calls.is_empty()) {
+        if blocks.len() > 2 || blocks.iter().any(|&b| !cfg.blocks[b].calls.is_empty()) {
             return false;
         }
-        blocks.iter().any(|&b| {
-            let blk = &cfg.blocks[b];
-            function.insns[blk.first..blk.first + blk.len]
-                .iter()
-                .any(|i| {
-                    let m = i.mnemonic.as_str();
-                    m.starts_with("ldx")
-                        || m.starts_with("ldax")
-                        || m.starts_with("stx")
-                        || m.starts_with("stlx")
-                        || m == "wfe"
-                })
-        })
+        let ops: Vec<_> = blocks
+            .iter()
+            .flat_map(|&b| {
+                let block = &cfg.blocks[b];
+                &function.insns[block.first..block.first + block.len]
+            })
+            .collect();
+        atomic_retry(&ops)
     }
 
     /// The path reaches block `t` with `cost`, or `Leave`s: inside the region it
@@ -1536,6 +1550,71 @@ struct Solve<'a> {
     dead: &'a [bool],
     tails: &'a [u64],
     complete: &'a mut bool,
+}
+
+fn atomic_retry(ops: &[&super::Insn]) -> bool {
+    let [first, .., last] = ops else { return false };
+    if last.target != Some(first.addr) {
+        return false;
+    }
+    fn reg(i: &super::Insn) -> &str {
+        i.operands.split(',').next().unwrap_or("")
+    }
+    if let [wait, load, cmp, branch] = ops
+        && wait.mnemonic == "wfe"
+    {
+        return load.mnemonic == "ldaxrh"
+            && cmp.mnemonic == "cmp"
+            && reg(load) == reg(cmp)
+            && branch.mnemonic == "b.ne";
+    }
+    let [.., store, retry] = ops else {
+        return false;
+    };
+    if retry.mnemonic != "cbnz" || reg(store) != reg(retry) {
+        return false;
+    }
+    let ops = match ops {
+        [page, add, rest @ ..] if page.mnemonic == "adrp" && add.mnemonic == "add" => rest,
+        _ => ops,
+    };
+    let [load, middle @ .., _, _] = ops else {
+        return false;
+    };
+    fn suffix<'a>(name: &'a str, plain: &str, ordered: &str) -> Option<&'a str> {
+        name.strip_prefix(plain)
+            .or_else(|| name.strip_prefix(ordered))
+    }
+    let width = suffix(&load.mnemonic, "ldxr", "ldaxr");
+    if width.is_none()
+        || width != suffix(&store.mnemonic, "stxr", "stlxr")
+        || load.operands.split_once('[').map(|(_, s)| s)
+            != store.operands.split_once('[').map(|(_, s)| s)
+    {
+        return false;
+    }
+    match middle {
+        [] => true,
+        [op] => {
+            matches!(op.mnemonic.as_str(), "add" | "sub" | "orr" | "and")
+                && reg_number(op, 1) == reg_number(load, 0)
+                && reg_number(store, 1) == reg_number(op, 0)
+        }
+        [cmp, select] => {
+            cmp.mnemonic == "cmp"
+                && reg(cmp) == reg(load)
+                && (select.mnemonic == "csel"
+                    || (select.mnemonic == "b.ne"
+                        && select
+                            .target
+                            .is_some_and(|t| ops.iter().all(|i| i.addr != t))))
+        }
+        _ => false,
+    }
+}
+
+fn reg_number(i: &super::Insn, at: usize) -> Option<u32> {
+    reg(i.operands.split(", ").nth(at)?)
 }
 
 /// The addresses of the counter reads (`mrs ..., CNTVCT_EL0`) of a function.
@@ -2046,6 +2125,29 @@ fn analyse(
         "\n== loops without a bound in tools/wcet/bounds.toml: {}",
         loops.len()
     );
+    let mut remaining = loops.clone();
+    for item in &ann.open {
+        let f = named(&item.function)?;
+        let at = image.functions[f]
+            .start
+            .checked_add(item.at)
+            .ok_or("open loop address overflow")?;
+        if !remaining.remove(&(f, at))
+            || !calls
+                .iter()
+                .chain(&paths)
+                .any(|row| row.name == item.path && row.open_loops.contains(&(f, at)))
+        {
+            refused.push(format!(
+                "unmatched open loop on {}: {}",
+                item.path,
+                locate(image, f, at)
+            ));
+        }
+    }
+    for &(f, at) in &remaining {
+        refused.push(format!("unlisted open loop: {}", locate(image, f, at)));
+    }
     for &(f, at) in &loops {
         let hint = loop_hint(image, f, bodies.get(&(f, at)));
         let ran = traced
@@ -2483,6 +2585,14 @@ ffffffffc000004c:      \tret
         assert!(jumps.values().any(
             |j| matches!(j, Jump::Table(targets) if *targets == [0xffff_ffff_c000_0040, 0xffff_ffff_c000_004c])
         ));
+    }
+
+    #[test]
+    fn only_the_exclusive_retry_gets_the_atomic_default() {
+        let image = Image::parse("100 <outer>:\n100:\tldxr\tw1, [x0]\n104:\tadd\tw2, w1, #1\n108:\tstxr\tw3, w2, [x0]\n10c:\tcbnz\tw3, 0x100\n110:\tldr\tw4, [x5]\n114:\tcbnz\tw4, 0x100\n").unwrap();
+        let ops = image.functions[0].insns.iter().collect::<Vec<_>>();
+        assert!(atomic_retry(&ops[..4]));
+        assert!(!atomic_retry(&ops));
     }
 
     #[test]
