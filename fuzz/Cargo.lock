@@ -878,6 +878,7 @@ dependencies = [
  "proto-wire",
  "rand_chacha",
  "rt",
+ "vpn-userdata",
  "wg",
  "zeroize",
 ]
