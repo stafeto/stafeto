@@ -68,30 +68,42 @@ cp target/aws/$S/console.log console-A1.txt
 A=$(awk -F'\t' '$1=="created" && $2=="instance" {print $3}' target/aws/$S/ledger.tsv | head -1)
 aws ec2 get-instance-tpm-ek-pub --instance-id $A --key-type rsa-2048 --key-format der --query KeyValue --output text | shasum -a 256 > ek-A-1
 
-# 3. Instance A, boot 2: after the stop of step 2, a start (the "stop and start" case).
+# 3. Instance A, boot 2: leave A stopped for at least two minutes (step 2 stopped it), then start it.
+sleep 150
+N=$(aws ec2 get-console-output --instance-id $A --latest --output json | jq -r .Output | grep -ac 'efi-loader: stafeto EFI loader')
 T=$(date -u +%s); aws ec2 start-instances --instance-ids $A; aws ec2 wait instance-running --instance-ids $A
-console_after $A $T boot2                                                 # paste the function below into the shell first
+console_after $A $T boot2 $N                                              # paste the function below into the shell first
 
 # 4. Instance A, boot 3: a reboot.
+N=$(aws ec2 get-console-output --instance-id $A --latest --output json | jq -r .Output | grep -ac 'efi-loader: stafeto EFI loader')
 T=$(date -u +%s); aws ec2 reboot-instances --instance-ids $A
-console_after $A $T boot3
+console_after $A $T boot3 $N
+
+# 4b. Instance A, boot 4: a second stop of at least two minutes, then a start.
+aws ec2 stop-instances --instance-ids $A; aws ec2 wait instance-stopped --instance-ids $A; sleep 150
+N=$(aws ec2 get-console-output --instance-id $A --latest --output json | jq -r .Output | grep -ac 'efi-loader: stafeto EFI loader')
+T=$(date -u +%s); aws ec2 start-instances --instance-ids $A; aws ec2 wait instance-running --instance-ids $A
+console_after $A $T boot4 $N
 aws ec2 get-instance-tpm-ek-pub --instance-id $A --key-type rsa-2048 --key-format der --query KeyValue --output text | shasum -a 256 > ek-A-2
 
-# 5. Instance B from the same image, one boot; the command prints the console and terminates it.
-cargo xtask aws boot --ami $AMI --session $S --end "tpm: summary" --timeout 900
+# 5. Instance B from the same image, one boot. --stop keeps B so that its endorsement key can be read before the removal.
+cargo xtask aws boot --ami $AMI --session $S --end "tpm: summary" --timeout 900 --stop
 cp target/aws/$S/console.log console-B.txt
+B=$(awk -F'\t' '$1=="created" && $2=="instance" {print $3}' target/aws/$S/ledger.tsv | sed -n 2p)
+aws ec2 get-instance-tpm-ek-pub --instance-id $B --key-type rsa-2048 --key-format der --query KeyValue --output text | shasum -a 256 > ek-B
 
 # 6. Compare (the commands below the function).
 ```
 
-`console_after INSTANCE EPOCH NAME` waits for output newer than the action, because the buffer of the API keeps the text of the previous boot until the new one is posted. It is a function to paste into the shell:
+`console_after INSTANCE EPOCH NAME STARTS` waits for output that holds more boots than before the action. A newer `Timestamp` alone is not enough: after the reboot of the run on 22 December 2026 the timestamp moved while the text still held the old boot, and the new boot was posted about two minutes later, appended to the old one (after a stop and start the buffer was empty at the start and held the one new boot). `STARTS` is the number of lines `efi-loader: stafeto EFI loader` in the buffer before the action. The function is to paste into the shell:
 
 ```
 console_after() {
   for i in $(seq 1 80); do
     aws ec2 get-console-output --instance-id "$1" --latest --output json > "$3.json"
     ts=$(jq -r '.Timestamp | sub("\\.[0-9]+";"") | sub("\\+00:00$";"Z") | fromdateiso8601' "$3.json" 2>/dev/null)
-    if [ -n "$ts" ] && [ "$ts" -gt "$2" ] && jq -r .Output "$3.json" | grep -q 'tpm: summary'; then
+    if [ -n "$ts" ] && [ "$ts" -gt "$2" ] && jq -r .Output "$3.json" | grep -q 'tpm: summary' \
+       && [ "$(jq -r .Output "$3.json" | grep -c 'efi-loader: stafeto EFI loader')" -gt "$4" ]; then
       jq -r .Output "$3.json" | tr -d '\r' > "$3.txt"; return 0
     fi
     sleep 15
@@ -100,7 +112,7 @@ console_after() {
 }
 ```
 
-The format of `Timestamp` is read from the first answer (`jq .Timestamp boot2.json`); adjust the `sub` calls if it differs. Each `boot` command writes the console to `target/aws/$S/console.log` and overwrites it, so the steps copy it after step 2 and after step 5.
+`Timestamp` looks like `2026-12-22T09:31:14+00:00`; the `sub` calls above fit it. When the buffer holds two boots, `boot3.txt` holds both: the new one is the last. Each `boot` command writes the console to `target/aws/$S/console.log` and overwrites it, so the steps copy it after step 2 and after step 5.
 
 For each boot, the evidence is the three lines `tpm: ReadClock: ok, reset count R, restart count N`, `tpm: identity fingerprint F` and `tpm: second derivation in this boot: same fingerprint`, and the lines `EFI_TCG2_PROTOCOL found` and `GetRandom: ok`:
 
@@ -122,20 +134,32 @@ for f in console-A1.txt boot2.txt boot3.txt console-B.txt; do grep -h 'efi-loade
 ### Removal and price
 
 ```
-cargo xtask aws clean --session $S      # terminates the instances, deregisters the image, deletes the snapshots, the timer and its group
-cargo xtask aws sweep                   # lists anything tagged project=stafeto: must print nothing
-aws ec2 describe-instances --filters Name=tag:project,Values=stafeto Name=instance-state-name,Values=pending,running,stopping,stopped --query 'Reservations[].Instances[].InstanceId'
-aws ec2 describe-images --owners self --filters Name=tag:project,Values=stafeto --query 'Images[].ImageId'
-aws ec2 describe-snapshots --owner-ids self --filters Name=tag:project,Values=stafeto --query 'Snapshots[].SnapshotId'
-aws ec2 describe-volumes --filters Name=tag:project,Values=stafeto --query 'Volumes[].VolumeId'
+cargo xtask aws clean --session $S      # terminates the instances, deregisters the image, deletes the snapshots, the volumes, the group and the timer
+cargo xtask aws sweep                   # lists anything tagged project=stafeto, other sessions' resources included
+aws ec2 describe-instances --filters Name=tag:session,Values=$S Name=instance-state-name,Values=pending,running,stopping,stopped --query 'Reservations[].Instances[].InstanceId'
+aws ec2 describe-images --owners self --filters Name=tag:session,Values=$S --query 'Images[].ImageId'
+aws ec2 describe-snapshots --owner-ids self --filters Name=tag:session,Values=$S --query 'Snapshots[].SnapshotId'
+aws ec2 describe-volumes --filters Name=tag:session,Values=$S --query 'Volumes[].VolumeId'
 ```
 
-The timer terminates any instance two hours after its launch even if nobody runs `clean`; a stopped instance A must be started and read inside that time (steps 2 to 4 take about 25 minutes).
+The profile of the repo's AWS commands has no right for the tagging API (`tag:GetResources` is denied), so a listing over all kinds goes through the per-kind calls above, plus `describe-security-groups`, `describe-key-pairs`, `describe-network-interfaces` and `aws scheduler list-schedule-groups --name-prefix stafeto-$S` with the same session tag or name. A schedule group stays visible for about a minute after its deletion. The run creates no bucket, stack or role. Terminated instances show for about an hour with the state `terminated`.
 
-Price, with the figures of the repo (t4g.small 0.0184 USD per hour in eu-central-1, `PRICE_SMALL` in `xtask/src/aws.rs`, itself marked unverified): instance A runs about 30 minutes in all and B about 5 minutes, so the instances cost under 0.02 USD. Two gp3 volumes per instance (1 GiB root, 2 GiB data from the image) for an hour are under 0.001 USD, the two snapshots (3 GiB, mostly zero blocks, direct API) about 0.01 USD for a day, the `PutSnapshotBlock` calls (a few hundred) under 0.01 USD. NitroTPM is free. The whole run is under 0.10 USD.
+The timer terminates any instance two hours after its launch even if nobody runs `clean`; a stopped instance A must be started and read inside that time (steps 2 to 5 took about 35 minutes of the run on 22 December 2026, apart from the build of the image, which took about 10 minutes).
+
+Price, with the figures of the repo (t4g.small 0.0184 USD per hour in eu-central-1, `PRICE_SMALL` in `xtask/src/aws.rs`, itself marked unverified): instance A ran about 30 minutes in all and B about 2 minutes, so the instances cost under 0.02 USD. Two gp3 volumes per instance (1 GiB root, 2 GiB data from the image) for an hour are under 0.001 USD, the two snapshots (3 GiB, mostly zero blocks, direct API) about 0.01 USD for a day, the `PutSnapshotBlock` calls (a few hundred) under 0.01 USD. NitroTPM is free. The whole run is under 0.05 USD.
 
 ### Open points of the run
 
-* The probe uses the owner hierarchy with an empty authorization. If NitroTPM sets an owner password, `CreatePrimary` answers `TPM_RC_BAD_AUTH` (0x98E) and the line shows the code; the probe has no other hierarchy to try.
+* The probe uses the owner hierarchy with an empty authorization. NitroTPM accepted it. If a TPM sets an owner password, `CreatePrimary` answers `TPM_RC_BAD_AUTH` (0x98E) and the line shows the code.
 * swtpm proves the encodings and the logic. NitroTPM may answer `GetCapability(commands)` or the `TPM2_HMAC` of a keyed-hash primary in another way, and only the AWS run shows that.
-* `TPM_PT_*` values and the command list are those of TPM 2.0 library revision 1.38 and later; an older revision may lack `ReadClock` fields, which the parser rejects with a line.
+* The probe does not time the commands: the console lines carry no time stamps.
+
+## Result of the run on AWS (22 December 2026)
+
+One private image (`--tpm-support v2.0`, `--boot-mode uefi`, `--imds-support v2.0`, arm64), two `t4g.small` instances of it in `eu-central-1`, `HttpTokens=required`, no key pair, a security group with no rule. `describe-instances` shows `TpmSupport v2.0` on the instances. The console lines are in stafeto-design `reports/2026-12-22-nitrotpm-probe-console.txt`.
+
+* The firmware of Graviton offers `EFI_TCG2_PROTOCOL` to the loader: protocol 1.1, TPM present, manufacturer id `0x4e5a4d41` ("AMZN"), TPM family 2.0, revision 1.62, SHA-1 excluded (hash algorithms `0xe`: SHA-256, SHA-384, SHA-512), maximum command and response 4096 bytes.
+* Every command the probe uses is listed by the TPM and answered with response code 0: GetCapability (properties and commands), ReadClock, GetRandom, CreatePrimary in the owner hierarchy with empty authorization, HMAC, FlushContext. `GetRandom` gave 2 x 32 bytes that differ and are not constant.
+* The fingerprint of instance A was the same in all four boots: the first boot, a start after a stop of over two minutes, a reboot and a start after a second stop of over two minutes. Each boot also derived it twice with the same result. Instance B, from the same image, gave another fingerprint. The endorsement key (`get-instance-tpm-ek-pub`) of A was the same before and after the stops and starts, and B's differed.
+* The reset count of A grew by one per boot (2, 3, 4, 5): the TPM state of an instance lives through reboots and through stop and start. B started at 2.
+* The commands are not timed by the probe.
