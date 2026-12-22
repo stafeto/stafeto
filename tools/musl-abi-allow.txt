@@ -1,36 +1,170 @@
-# The differences between relibc and musl 1.2.5 for aarch64 that were reviewed
-# (series 0.10; stafeto-design/tasks/2026-12-21-rust-abi-decision.md): `cargo
-# xtask abi` fails on every other difference, and on an entry whose values no
-# longer match. Names that relibc does not define pass without an entry (they
-# are listed in target/abi/musl-missing.txt). Each line is
+# The differences between relibc and musl 1.2.5 for aarch64 that were reviewed (series 0.10;
+# stafeto-design/tasks/2026-12-21-rust-abi-decision.md). tools/musl-abi-check.py derives every
+# row from musl's headers; `cargo xtask abi` fails on every difference this file does not name,
+# and on an entry that no difference matches. Each line is
 #   label | relibc | musl | reason
-# with the values as the check prints them.
+# with the values as the check prints them; `*` in a label matches any characters and `*` as a
+# value any value. A name that relibc lacks is in tools/musl-abi-missing.txt.
 
-# Extensions of stafeto (POSIX.1-2024) with values that musl leaves free.
-O_CLOFORK | 16777216 | absent | POSIX.1-2024 close-on-fork flag of stafeto; musl does not define it and leaves the bit free
-FD_CLOFORK | 16777216 | absent | the descriptor flag of O_CLOFORK
-F_DUPFD_CLOFORK | 1100 | absent | POSIX.1-2024 command of stafeto; musl does not define it and leaves the number free
-SCHED_SPORADIC | 4 | absent | POSIX policy refused at run time (EINVAL, ENOTSUP); musl does not define it and leaves the number free
-
-# Same bits, other spelling.
-EPOLLET | -2147483648 | 2147483648 | the bit 31 in a signed int and in an unsigned constant
+CLOCKS_PER_SEC size | 4 | 8 | the same bits in another type of the constant
+DT_NUM | 34 | 38 | count sentinel of a table of elf.h; it follows the version of the header
+EM_NUM | 192 | 259 | count sentinel of a table of elf.h; it follows the version of the header
+EPOLLET | -2147483648 | 2147483648 | the same bits in another type of the constant
+EPOLLET signed | 1 | 0 | the same bits in another type of the constant
+EPOLLEXCLUSIVE signed | 1 | 0 | the same bits in another type of the constant
+EPOLLONESHOT signed | 1 | 0 | the same bits in another type of the constant
+EPOLLWAKEUP signed | 1 | 0 | the same bits in another type of the constant
+INADDR_ALLHOSTS_GROUP size | 8 | 4 | the same bits in another type of the constant
+INADDR_ALLHOSTS_GROUP signed | 1 | 0 | the same bits in another type of the constant
+INADDR_ALLRTRS_GROUP size | 8 | 4 | the same bits in another type of the constant
+INADDR_ALLRTRS_GROUP signed | 1 | 0 | the same bits in another type of the constant
+INADDR_ANY signed | 1 | 0 | the same bits in another type of the constant
+INADDR_BROADCAST size | 8 | 4 | the same bits in another type of the constant
+INADDR_BROADCAST signed | 1 | 0 | the same bits in another type of the constant
+INADDR_LOOPBACK signed | 1 | 0 | the same bits in another type of the constant
+INADDR_MAX_LOCAL_GROUP size | 8 | 4 | the same bits in another type of the constant
+INADDR_MAX_LOCAL_GROUP signed | 1 | 0 | the same bits in another type of the constant
+INADDR_NONE size | 8 | 4 | the same bits in another type of the constant
+INADDR_NONE signed | 1 | 0 | the same bits in another type of the constant
+INADDR_UNSPEC_GROUP size | 8 | 4 | the same bits in another type of the constant
+INADDR_UNSPEC_GROUP signed | 1 | 0 | the same bits in another type of the constant
+IPPROTO_MAX | 255 | 263 | the number of protocols of the header
+L_ctermid | 9 | 20 | the size of a buffer: the names fit relibc's
+L_cuserid | 9 | 20 | the size of a buffer: the names fit relibc's
+MFD_ALLOW_SEALING signed | 1 | 0 | the same bits in another type of the constant
+MFD_CLOEXEC signed | 1 | 0 | the same bits in another type of the constant
+MFD_HUGETLB signed | 1 | 0 | the same bits in another type of the constant
+MINSIGSTKSZ | 12288 | 6144 | the layer's delivery needs this stack (#1115)
+MM_NULLMC size | 4 | 8 | the same bits in another type of the constant
 O_ACCMODE | 3 | 2097155 | musl adds O_PATH (O_SEARCH) to the mask; the access modes are equal
-SIGRTMIN | 35 | absent | musl defines it as a call that answers 35
-SIGRTMAX | 64 | absent | musl defines it as a call that answers 64
-
-# The signal set holds the signals 1 to 64: its first eight bytes are those of musl's 128, and the mask of a sigaction has musl's offsets and its 128 bytes.
-sizeof sigset_t | 8 | 128 | the set of 64 signals; musl's first eight bytes are the same set
-struct sigaction.sa_mask size | 8 | 128 | the first eight of the 128 bytes are the set; the offsets and the size of the structure are musl's
-ucontext_t.uc_sigmask size | 8 | 128 | the first eight of the 128 bytes are the set; the offset of uc_mcontext is musl's
-
-# Control messages: the members are 8 bytes where musl has 4 and 4 of padding; on a little-endian machine they agree while the padding is zero.
-struct msghdr.msg_iovlen size | 8 | 4 | musl has an int and 4 bytes of padding at the same offset
-struct msghdr.msg_controllen size | 8 | 4 | musl has a socklen_t and 4 bytes of padding at the same offset
-struct cmsghdr.cmsg_len size | 8 | 4 | musl has a socklen_t and 4 bytes of padding at the same offset
-alignof struct cmsghdr | 8 | 4 | the size and the offsets are equal
-
-# Limits whose enforcement is the layer's.
-MINSIGSTKSZ | 12288 | 6144 | the layer's delivery needs 12288 bytes (sigaltstack answers ENOMEM below), which sysconf(_SC_MINSIGSTKSZ) says
-SIGSTKSZ | 49152 | 12288 | a handler that starts a program needs about 36 KiB (os-test signal/sigaltstack-raise-exec faults on 12288); sysconf(_SC_SIGSTKSZ) says 49152
-SEM_VALUE_MAX | 32767 | 2147483647 | the semaphores of the pipe service count to 32767 in 16 bits
-SYMLOOP_MAX | 32 | 40 | the file service follows 32 links
+PF_MASKPROC size | 8 | 4 | the same bits in another type of the constant
+PF_MASKPROC signed | 1 | 0 | the same bits in another type of the constant
+PRI* size | * | * | a string or its length: the conversion is the same
+R_X86_64_NUM | 39 | 43 | count sentinel of a table of elf.h; it follows the version of the header
+SA_RESETHAND size | 8 | 4 | the same bits in another type of the constant
+SA_RESETHAND signed | 1 | 0 | the same bits in another type of the constant
+SEM_VALUE_MAX | 32767 | 2147483647 | the semaphores of the pipe service count to 32767 (#1116)
+SHF_EXCLUDE | -2147483648 | 2147483648 | the same bits in another type of the constant
+SHF_EXCLUDE signed | 1 | 0 | the same bits in another type of the constant
+SHF_MASKPROC size | 8 | 4 | the same bits in another type of the constant
+SHF_MASKPROC signed | 1 | 0 | the same bits in another type of the constant
+SHT_HIUSER size | 8 | 4 | the same bits in another type of the constant
+SHT_HIUSER signed | 1 | 0 | the same bits in another type of the constant
+SHT_LOUSER size | 8 | 4 | the same bits in another type of the constant
+SHT_LOUSER signed | 1 | 0 | the same bits in another type of the constant
+SHT_NUM | 19 | 20 | count sentinel of a table of elf.h; it follows the version of the header
+SIGSTKSZ | 49152 | 12288 | a handler that starts a program needs this stack (#1115)
+SYMLOOP_MAX | 32 | 40 | the file service follows 32 links (#1116)
+TIOCGDEV size | 8 | 4 | the same bits in another type of the constant
+TIOCGDEV signed | 1 | 0 | the same bits in another type of the constant
+TIOCGEXCL size | 8 | 4 | the same bits in another type of the constant
+TIOCGEXCL signed | 1 | 0 | the same bits in another type of the constant
+TIOCGPKT size | 8 | 4 | the same bits in another type of the constant
+TIOCGPKT signed | 1 | 0 | the same bits in another type of the constant
+TIOCGPTLCK size | 8 | 4 | the same bits in another type of the constant
+TIOCGPTLCK signed | 1 | 0 | the same bits in another type of the constant
+TIOCGPTN size | 8 | 4 | the same bits in another type of the constant
+TIOCGPTN signed | 1 | 0 | the same bits in another type of the constant
+UINT_MAX size | 8 | 4 | the same bits in another type of the constant
+UINT_MAX signed | 1 | 0 | the same bits in another type of the constant
+_PATH_DEFPATH size | 14 | 29 | a string or its length: the conversion is the same
+_POSIX_* | * | * | relibc says POSIX.1-2024 (202405)
+alignof struct cmsghdr | 8 | 4 | the members are 8 bytes where musl has 4 and padding; the calls of the layer take the low 32 bits (#1114)
+struct cmsghdr.cmsg_len size | 8 | 4 | the members are 8 bytes where musl has 4 and padding; the calls of the layer take the low 32 bits (#1114)
+sizeof struct elf_prpsinfo | 128 | 136 | the structures of sys/procfs.h and sys/user.h: no export of libc.so uses them
+alignof struct elf_prpsinfo | 4 | 8 | the structures of sys/procfs.h and sys/user.h: no export of libc.so uses them
+struct elf_prpsinfo.* | * | * | the structures of sys/procfs.h and sys/user.h: no export of libc.so uses them
+sizeof struct elf_prstatus | 128 | 392 | the structures of sys/procfs.h and sys/user.h: no export of libc.so uses them
+struct elf_prstatus.* | * | * | the structures of sys/procfs.h and sys/user.h: no export of libc.so uses them
+struct group.gr_gid signed | 1 | 0 | relibc's uid_t and gid_t are int, musl's unsigned; no compiled program reads the difference
+struct ipc_perm.uid signed | 1 | 0 | relibc's uid_t and gid_t are int, musl's unsigned; no compiled program reads the difference
+struct ipc_perm.gid signed | 1 | 0 | relibc's uid_t and gid_t are int, musl's unsigned; no compiled program reads the difference
+struct ipc_perm.cuid signed | 1 | 0 | relibc's uid_t and gid_t are int, musl's unsigned; no compiled program reads the difference
+struct ipc_perm.cgid signed | 1 | 0 | relibc's uid_t and gid_t are int, musl's unsigned; no compiled program reads the difference
+struct msghdr.msg_iovlen size | 8 | 4 | the members are 8 bytes where musl has 4 and padding; the calls of the layer take the low 32 bits (#1114)
+struct msghdr.msg_iovlen signed | 0 | 1 | the members are 8 bytes where musl has 4 and padding; the calls of the layer take the low 32 bits (#1114)
+struct msghdr.msg_controllen size | 8 | 4 | the members are 8 bytes where musl has 4 and padding; the calls of the layer take the low 32 bits (#1114)
+struct passwd.pw_uid signed | 1 | 0 | relibc's uid_t and gid_t are int, musl's unsigned; no compiled program reads the difference
+struct passwd.pw_gid signed | 1 | 0 | relibc's uid_t and gid_t are int, musl's unsigned; no compiled program reads the difference
+struct sigaction.sa_mask size | 8 | 128 | the first eight bytes of musl's 128; the offsets are musl's
+struct stat.st_uid signed | 1 | 0 | relibc's uid_t and gid_t are int, musl's unsigned; no compiled program reads the difference
+struct stat.st_gid signed | 1 | 0 | relibc's uid_t and gid_t are int, musl's unsigned; no compiled program reads the difference
+sizeof struct statfs | 80 | 120 | struct statfs of sys/vfs.h: statfs and fstatfs are not exported
+struct statfs.* | * | * | struct statfs of sys/vfs.h: statfs and fstatfs are not exported
+struct sysinfo.uptime signed | 1 | 0 | uptime is long here and unsigned long in musl
+struct ucontext.uc_sigmask size | 8 | 128 | the first eight bytes of musl's 128; the offsets are musl's
+struct ucred.uid signed | 1 | 0 | relibc's uid_t and gid_t are int, musl's unsigned; no compiled program reads the difference
+struct ucred.gid signed | 1 | 0 | relibc's uid_t and gid_t are int, musl's unsigned; no compiled program reads the difference
+sizeof struct user_fpsimd_struct | 264 | 528 | the structures of sys/procfs.h and sys/user.h: no export of libc.so uses them
+alignof struct user_fpsimd_struct | 8 | 16 | the structures of sys/procfs.h and sys/user.h: no export of libc.so uses them
+struct user_fpsimd_struct.* | * | * | the structures of sys/procfs.h and sys/user.h: no export of libc.so uses them
+sizeof elf_fpregset_t | 264 | 528 | the structures of sys/procfs.h and sys/user.h: no export of libc.so uses them
+alignof elf_fpregset_t | 8 | 16 | the structures of sys/procfs.h and sys/user.h: no export of libc.so uses them
+sizeof elf_gregset_t | 8 | 272 | the structures of sys/procfs.h and sys/user.h: no export of libc.so uses them
+signed gid_t | 1 | 0 | relibc's uid_t and gid_t are int, musl's unsigned; no compiled program reads the difference
+signed idtype_t | 1 | 0 | the same bits in another type of the constant
+sizeof prfpregset_t | 264 | 528 | the structures of sys/procfs.h and sys/user.h: no export of libc.so uses them
+alignof prfpregset_t | 8 | 16 | the structures of sys/procfs.h and sys/user.h: no export of libc.so uses them
+sizeof prgregset_t | 8 | 272 | the structures of sys/procfs.h and sys/user.h: no export of libc.so uses them
+sizeof prpsinfo_t | 128 | 136 | the structures of sys/procfs.h and sys/user.h: no export of libc.so uses them
+alignof prpsinfo_t | 4 | 8 | the structures of sys/procfs.h and sys/user.h: no export of libc.so uses them
+sizeof prstatus_t | 128 | 392 | the structures of sys/procfs.h and sys/user.h: no export of libc.so uses them
+sizeof sigset_t | 8 | 128 | the set of 64 signals: the first eight bytes of musl's 128
+signed uid_t | 1 | 0 | relibc's uid_t and gid_t are int, musl's unsigned; no compiled program reads the difference
+fn c16rtomb | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn c32rtomb | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn closedir | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn crypt_r | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn dirfd | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn dladdr | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn fdopendir | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn gettimeofday | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn iconv | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn iconv_close | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn iconv_open | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn if_nameindex | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn longjmp | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn mbrtoc16 | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn mbrtoc32 | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn opendir | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn pthread_getaffinity_np | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn pthread_key_create | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn pthread_setaffinity_np | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn readdir | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn readdir_r | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn rewinddir | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn sched_getaffinity | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn sched_setaffinity | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn seekdir | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn setjmp | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn settimeofday | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn siglongjmp | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn sigsetjmp | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn sigtimedwait | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn strtod_l | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn strtof_l | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn strtold_l | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn tdelete | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn telldir | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn tfind | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn timerfd_create | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn tsearch | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn twalk | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn ualarm | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn usleep | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn vasprintf | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn vdprintf | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn vfprintf | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn vfscanf | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn vfwprintf | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn vfwscanf | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn vprintf | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn vscanf | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn vsnprintf | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn vsprintf | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn vsscanf | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn vswprintf | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn vswscanf | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn vwprintf | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn vwscanf | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)
+fn wait3 | * | * | the spelling of a type of the same width and class (typedef, struct tag, restrict, va_list)

@@ -154,3 +154,135 @@ pub fn detachstate() {
         assert_eq!(libc::pthread_attr_destroy(&mut attr), 0);
     }
 }
+
+// Waits of std (stafeto#1077): std sleeps on futex(FUTEX_WAIT_BITSET) with an absolute
+// deadline. When relibc answers ENOSYS, std takes it for a wake and loops, so a thread that waits
+// 100 ms uses the processor for 100 ms. The cases measure the CPU time of the waiter.
+
+fn thread_cpu_ns() -> u64 {
+    let mut t: libc::timespec = unsafe { core::mem::zeroed() };
+    assert_eq!(unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut t) }, 0);
+    t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+}
+
+/// The most CPU time a waiter of 100 ms may use.
+const WAIT_CPU_LIMIT_NS: u64 = 20_000_000;
+
+pub fn futex_mutex_wait() {
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+    let mutex = Arc::new(Mutex::new(0));
+    let held = mutex.lock().unwrap();
+    let other = mutex.clone();
+    let waiter = thread::spawn(move || {
+        let before = thread_cpu_ns();
+        *other.lock().unwrap() += 1;
+        thread_cpu_ns() - before
+    });
+    thread::sleep(Duration::from_millis(100));
+    drop(held);
+    let used = waiter.join().unwrap();
+    assert!(used < WAIT_CPU_LIMIT_NS, "the waiter of a Mutex used {used} ns of CPU in 100 ms");
+    assert_eq!(*mutex.lock().unwrap(), 1);
+}
+
+pub fn futex_condvar_timeout() {
+    use std::sync::{Condvar, Mutex};
+    use std::time::Duration;
+    let pair = (Mutex::new(false), Condvar::new());
+    let before = thread_cpu_ns();
+    let (guard, result) = pair
+        .1
+        .wait_timeout_while(pair.0.lock().unwrap(), Duration::from_millis(100), |ready| !*ready)
+        .unwrap();
+    let used = thread_cpu_ns() - before;
+    assert!(result.timed_out() && !*guard);
+    assert!(used < WAIT_CPU_LIMIT_NS, "a Condvar wait of 100 ms used {used} ns of CPU");
+}
+
+pub fn futex_park_timeout() {
+    use std::time::{Duration, Instant};
+    let start = Instant::now();
+    let before = thread_cpu_ns();
+    thread::park_timeout(Duration::from_millis(100));
+    let used = thread_cpu_ns() - before;
+    assert!(start.elapsed() >= Duration::from_millis(90), "the park ended early");
+    assert!(used < WAIT_CPU_LIMIT_NS, "park_timeout of 100 ms used {used} ns of CPU");
+}
+
+pub fn futex_wake_bitset() {
+    // The mask of every bit wakes and waits; another mask is EINVAL.
+    let word = std::sync::atomic::AtomicU32::new(0);
+    let addr = word.as_ptr();
+    unsafe {
+        let wake = |mask: u32| {
+            libc::syscall(libc::SYS_futex, addr, libc::FUTEX_WAKE_BITSET | libc::FUTEX_PRIVATE_FLAG,
+                1, core::ptr::null::<libc::timespec>(), core::ptr::null::<u32>(), mask)
+        };
+        assert_eq!(wake(u32::MAX), 0);
+        assert_eq!(wake(1), -1);
+        assert_eq!(*libc::__errno_location(), libc::EINVAL);
+        // A wait whose value differs from the word is EAGAIN.
+        let r = libc::syscall(libc::SYS_futex, addr, libc::FUTEX_WAIT_BITSET | libc::FUTEX_PRIVATE_FLAG,
+            1u32, core::ptr::null::<libc::timespec>(), core::ptr::null::<u32>(), u32::MAX);
+        assert_eq!((r, *libc::__errno_location()), (-1, libc::EAGAIN));
+        // A deadline in the past ends at once with ETIMEDOUT.
+        let past = libc::timespec { tv_sec: 0, tv_nsec: 1 };
+        let r = libc::syscall(libc::SYS_futex, addr, libc::FUTEX_WAIT_BITSET | libc::FUTEX_PRIVATE_FLAG,
+            0u32, &past, core::ptr::null::<u32>(), u32::MAX);
+        assert_eq!((r, *libc::__errno_location()), (-1, libc::ETIMEDOUT));
+    }
+}
+
+// The padding of struct msghdr and struct cmsghdr (stafeto#1114): musl's msg_iovlen and
+// msg_controllen are 4 bytes and cmsg_len is 4 bytes, each followed by 4 bytes a program may leave
+// as they are. The case fills them with 0xff.
+pub fn msghdr_padding() {
+    assert_eq!(core::mem::size_of::<libc::msghdr>(), 56);
+    assert_eq!(core::mem::size_of::<libc::cmsghdr>(), 16);
+    unsafe {
+        let mut pair = [0i32; 2];
+        assert_eq!(libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, pair.as_mut_ptr()), 0);
+        let mut pipe = [0i32; 2];
+        assert_eq!(libc::pipe(pipe.as_mut_ptr()), 0);
+        let rubbish = |at: *mut u8, offset: usize| at.add(offset).cast::<u32>().write_unaligned(u32::MAX);
+
+        let mut byte = *b"x";
+        let mut iov = libc::iovec { iov_base: byte.as_mut_ptr().cast(), iov_len: 1 };
+        let mut control = [0u64; 8];
+        let mut message: libc::msghdr = core::mem::zeroed();
+        message.msg_iov = &mut iov;
+        message.msg_iovlen = 1;
+        message.msg_control = control.as_mut_ptr().cast();
+        message.msg_controllen = libc::CMSG_SPACE(4) as _;
+        let header = libc::CMSG_FIRSTHDR(&message);
+        (*header).cmsg_level = libc::SOL_SOCKET;
+        (*header).cmsg_type = libc::SCM_RIGHTS;
+        (*header).cmsg_len = libc::CMSG_LEN(4) as _;
+        libc::CMSG_DATA(header).cast::<i32>().write_unaligned(pipe[0]);
+        // iovlen at 24 and controllen at 40 are followed by 4 bytes of padding; cmsg_len at 0.
+        rubbish(core::ptr::addr_of_mut!(message).cast(), 28);
+        rubbish(core::ptr::addr_of_mut!(message).cast(), 44);
+        rubbish(header.cast(), 4);
+        assert_eq!(libc::sendmsg(pair[0], &message, 0), 1);
+
+        let mut got = [0u8; 1];
+        let mut iov = libc::iovec { iov_base: got.as_mut_ptr().cast(), iov_len: 1 };
+        let mut control = [0xffu64; 8];
+        let mut message: libc::msghdr = core::mem::zeroed();
+        message.msg_iov = &mut iov;
+        message.msg_iovlen = 1;
+        message.msg_control = control.as_mut_ptr().cast();
+        message.msg_controllen = libc::CMSG_SPACE(4) as _;
+        rubbish(core::ptr::addr_of_mut!(message).cast(), 28);
+        rubbish(core::ptr::addr_of_mut!(message).cast(), 44);
+        assert_eq!(libc::recvmsg(pair[1], &mut message, 0), 1);
+        assert_eq!(got, *b"x");
+        let header = libc::CMSG_FIRSTHDR(&message);
+        assert!(!header.is_null());
+        assert_eq!(((*header).cmsg_level, (*header).cmsg_type), (libc::SOL_SOCKET, libc::SCM_RIGHTS));
+        assert_eq!((*header).cmsg_len as u32, libc::CMSG_LEN(4));
+        let fd = libc::CMSG_DATA(header).cast::<i32>().read_unaligned();
+        assert!(fd > 2 && libc::fcntl(fd, libc::F_GETFD) >= 0, "no descriptor came: {fd}");
+    }
+}

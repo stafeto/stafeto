@@ -257,7 +257,10 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # (pathconf and sysconf keep saying what the layer enforces); the chain with the musl layouts on the
 # lazy stacks is tagged pin-7fea811b.
 # Page writes on pipes and FIFOs: PIPE_BUF and pathconf report 4096 (#1112); tagged pin-7fbf53e8.
-COMMIT = "7fbf53e8eeaaf1a9307fd5131bfdf9fdd8c0c95a"
+# FUTEX_WAIT_BITSET and FUTEX_WAKE_BITSET (#1077); MB_CUR_MAX 1 in the C locale, the single-byte C locale
+# and the resumption of mbrtowc (#1105); the names Rust std and the libc crate link (#1078); tagged
+# pin-439b3de1.
+COMMIT = "439b3de1121cc9313cdad6b2d11da30a8a2b2f8d"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
