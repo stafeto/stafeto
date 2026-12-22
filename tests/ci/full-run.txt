@@ -13,6 +13,7 @@ stream step: dEQP, Mesa and libc++
 stream step: Wayland stack
 stream step: packages check
 stream step: licences
+stream step: relibc pin copies
 stream step: littlefs sources
 stream step: no transport-probe feature
 stream step: netd quota
