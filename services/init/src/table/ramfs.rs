@@ -1638,8 +1638,14 @@ pub const POSIX_IPC_TABLE: &[Record] = &[
         // six-process wait take 21 x 17 more. Measured on the tree that
         // joins the lazy stacks with the libc-test fixes of relibc: the
         // probe passes with 336 pages more and fails with 320; 352 keeps
-        // one step of 16 pages.
-        quota: LOADER_CHANNELS_TABLE[6].quota + 352 * PAGE,
+        // one step of 16 pages. The main stack of 1 MiB (#1204) is a lazy
+        // object whose pages the main thread takes all at once when it goes
+        // to a policy of real time, and a forked child copies them: 256
+        // pages more in the parent and in each of the five children. With
+        // 352 + 256 = 608 the probe passes; it fails with 576 and with 560
+        // (the parent makes its 21 threads, the children make fewer than the
+        // wait needs).
+        quota: LOADER_CHANNELS_TABLE[6].quota + 608 * PAGE,
         ..LOADER_CHANNELS_TABLE[6]
     },
     LOADER_CHANNELS_TABLE[7],
