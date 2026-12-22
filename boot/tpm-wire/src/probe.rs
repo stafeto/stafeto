@@ -361,7 +361,7 @@ pub fn lookup_failure(status: u64) -> Option<u32> {
 }
 
 /// What the protocol's answer to `GetCapability` means for the identity: a TPM that is said not
-/// to be present is a failure (`FAILED_NO_TPM`), not "no TPM".
+/// to be present is a failure (`FAILED_NO_TPM`); "no TPM" is the lookup alone.
 pub fn presence_failure(present: bool) -> Option<u32> {
     (!present).then_some(FAILED_NO_TPM)
 }
