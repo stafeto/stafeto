@@ -84,6 +84,37 @@ pub fn wake_programs() -> &'static [ImageProgram] {
     })
 }
 
+/// The image of the probe of the RP1 (`cargo xtask pi5 --rp1`, stafeto#1230 step 1): the board's
+/// with the program of tests/rp1-probe and a record for it in init's table.
+pub const RP1_IMAGE: &str = "boot-pi5-rp1.img";
+
+/// The same on QEMU's virt machine (`cargo xtask pi5-rp1`): the bridge window lies over the
+/// second flash bank, backed by a file of zeros, and there is no CPU window.
+pub const RP1_QEMU_IMAGE: &str = "boot-pi5-rp1-qemu.img";
+
+/// The limit of a run of the probe, in seconds: the board is back in its own system by itself
+/// after it.
+const RP1_LIMIT: u32 = 120;
+
+fn rp1_programs_with(features: &'static [&'static str]) -> Vec<ImageProgram> {
+    let mut programs = programs().to_vec();
+    programs[0] = ("init", "init", INIT_STACK_SIZE, features);
+    programs.push(("rp1-probe", "rp1-probe", SVC_STACK_SIZE, &[]));
+    programs
+}
+
+/// The programs of the probe's image for the board.
+pub fn rp1_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| rp1_programs_with(&["table-pi5", "pi5-rp1"]))
+}
+
+/// The programs of the probe's image for QEMU.
+pub fn rp1_qemu_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| rp1_programs_with(&["table-pi5", "pi5-qemu", "pi5-rp1"]))
+}
+
 /// The programs of the QEMU image: those of the board's, with init's table for QEMU.
 pub fn qemu_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
@@ -147,25 +178,29 @@ pub fn break_power_programs() -> &'static [ImageProgram] {
 /// The `tryboot.txt` of a boot of the files under their names: the 64-bit kernel and its boot
 /// image at their addresses, no check of the kernel's name against a device tree of its own
 /// (`os_check=0`), the firmware's UART on, and the watchdog.
-pub fn tryboot_txt(watchdog: u32, fixed_clock: bool) -> String {
+/// `rp1` adds `pciex4_reset=0`: the firmware then leaves the PCIe bridge and the RP1 as its
+/// bootloader brought them up (this file only; `config.txt` and the EEPROM stay as they are).
+pub fn tryboot_txt(watchdog: u32, fixed_clock: bool, rp1: bool) -> String {
     // The CPU at 2400 MHz and kept there: `force_turbo` stops the firmware from scaling it.
     let clock = if fixed_clock {
         "arm_freq=2400\nforce_turbo=1\n"
     } else {
         ""
     };
+    let rp1 = if rp1 { "pciex4_reset=0\n" } else { "" };
     format!(
-        "arm_64bit=1\nkernel={KERNEL_NAME}\ninitramfs {INITRD_NAME} {INITRD_AT:#x}\ncmdline={CMDLINE_NAME}\nos_check=0\nenable_uart=1\nkernel_watchdog_timeout={watchdog}\n{clock}"
+        "arm_64bit=1\nkernel={KERNEL_NAME}\ninitramfs {INITRD_NAME} {INITRD_AT:#x}\ncmdline={CMDLINE_NAME}\nos_check=0\nenable_uart=1\nkernel_watchdog_timeout={watchdog}\n{rp1}{clock}"
     )
 }
 
-/// `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
+/// `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut marks = false;
     let mut watchdog = WATCHDOG_MAX;
     let mut out = None::<PathBuf>;
     let mut limit = None;
     let mut wake = false;
+    let mut rp1 = false;
     let mut fixed_clock = false;
     let mut break_init = false;
     let mut break_power = false;
@@ -188,6 +223,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 );
             }
             "--wake" => wake = true,
+            "--rp1" => rp1 = true,
             "--break-init-hang" => break_init = true,
             "--break-power-hang" => break_power = true,
             "--fixed-clock" => fixed_clock = true,
@@ -196,10 +232,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]"
                 ));
             }
         }
+    }
+    if rp1 && (wake || break_init || break_power) {
+        return Err("pi5: --rp1 stands alone: it is an image of its own kind".into());
     }
     if break_init && break_power {
         return Err(
@@ -212,11 +251,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
         target_dir().join(match (break_init, break_power) {
             (true, _) => "pi5-break-init",
             (_, true) => "pi5-break-power",
+            _ if rp1 => "pi5-rp1",
             _ => "pi5",
         })
     });
     // The wake-up measurement takes about 19 minutes (seven phases, two copies of the records).
-    let limit = limit.unwrap_or(if wake { WAKE_LIMIT } else { DEFAULT_LIMIT });
+    let limit = limit.unwrap_or(if wake {
+        WAKE_LIMIT
+    } else if rp1 {
+        RP1_LIMIT
+    } else {
+        DEFAULT_LIMIT
+    });
     LIMIT_FILE
         .set(limit_bytes(limit))
         .map_err(|_| "pi5: the limit is set twice")?;
@@ -233,6 +279,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
         build_boot_image(BREAK_INIT_IMAGE, break_init_programs(), BOOT_PROFILE)?
     } else if break_power {
         build_boot_image(BREAK_POWER_IMAGE, break_power_programs(), BOOT_PROFILE)?
+    } else if rp1 {
+        build_boot_image(RP1_IMAGE, rp1_programs(), BOOT_PROFILE)?
     } else if wake {
         build_boot_image(WAKE_IMAGE, wake_programs(), BOOT_PROFILE)?
     } else {
@@ -246,12 +294,58 @@ pub fn run(args: &[String]) -> Result<(), String> {
     std::fs::write(out.join(CMDLINE_NAME), CMDLINE)
         .map_err(|e| format!("{}: {e}", out.join(CMDLINE_NAME).display()))?;
     let tryboot = out.join("tryboot.txt");
-    std::fs::write(&tryboot, tryboot_txt(watchdog, fixed_clock || wake))
+    std::fs::write(&tryboot, tryboot_txt(watchdog, fixed_clock || wake, rp1))
         .map_err(|e| format!("{}: {e}", tryboot.display()))?;
     println!("pi5: files in {}", out.display());
     println!(
         "pi5: copy {KERNEL_NAME}, {INITRD_NAME}, {CMDLINE_NAME} and tryboot.txt to the first partition of the card, then `reboot \"0 tryboot\"`"
     );
+    Ok(())
+}
+
+/// `cargo xtask pi5-rp1`: the probe of the RP1 on QEMU's virt machine, whose bridge window lies
+/// over the second flash bank, backed by a file of zeros (a read of unassigned space there ends in
+/// an external abort of the program): every register reads 0, so the link is down and the probe says so and
+/// reads nothing else. It proves the start (the window arrives and maps), the printing and the
+/// end; what the board shows (the registers) is not tried.
+pub fn rp1_qemu() -> Result<(), String> {
+    LIMIT_FILE
+        .set(limit_bytes(RP1_LIMIT))
+        .map_err(|_| "pi5-rp1: the limit is set twice")?;
+    relibc()?;
+    busybox_build()?;
+    nano_build()?;
+    bash_build()?;
+    let kernel = probe_kernel(rp1_qemu_programs())?;
+    let image = build_boot_image(RP1_QEMU_IMAGE, rp1_qemu_programs(), BOOT_PROFILE)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Pipe)?;
+    let driven = (|| {
+        run.expect(
+            "rp1: probe starts, cpu windows 1c false 1f false",
+            BOOT_TIMEOUT,
+        )?;
+        run.expect(
+            "rp1: link status 0x00000000 phylinkup 0 dl_active 0",
+            DIALOG_STEP,
+        )?;
+        run.expect("rp1: the link is down, nothing else is read", DIALOG_STEP)?;
+        run.expect("rp1: done, LinkDown", DIALOG_STEP)?;
+        run.expect("# ", BOOT_TIMEOUT)?;
+        Ok::<(), String>(())
+    })();
+    let outcome = run.stop();
+    driven?;
+    // Nothing past the link check printed: the probe read no function and no chip.
+    for word in ["rp1: ext cfg", "rp1: BAR1 at", "rp1 2", "gem "] {
+        if let Some(line) = outcome.lines.iter().find(|l| l.starts_with(word)) {
+            return Err(format!(
+                "pi5-rp1: the probe went past a link that is down: {line}"
+            ));
+        }
+    }
+    println!("pi5-rp1: the probe starts, finds the link down and stops there");
     Ok(())
 }
 
@@ -675,9 +769,11 @@ mod tests {
 
     #[test]
     fn tryboot_txt_names_the_files_the_address_and_the_watchdog() {
-        let t = tryboot_txt(12, false);
+        let t = tryboot_txt(12, false, false);
         assert!(!t.contains("force_turbo"));
-        assert!(tryboot_txt(12, true).contains("arm_freq=2400\nforce_turbo=1\n"));
+        assert!(!t.contains("pciex4_reset"));
+        assert!(tryboot_txt(12, false, true).contains("pciex4_reset=0\n"));
+        assert!(tryboot_txt(12, true, false).contains("arm_freq=2400\nforce_turbo=1\n"));
         assert!(t.contains("kernel=stafeto-kernel.img\n"));
         assert!(t.contains("initramfs stafeto-initrd.img 0x10000000\n"));
         assert!(t.contains("kernel_watchdog_timeout=12\n"));
@@ -685,6 +781,20 @@ mod tests {
         assert!(t.contains("cmdline=stafeto-cmdline.txt\n"));
         assert_eq!(CMDLINE, "stafeto.panic=reset");
         assert!(t.lines().all(|l| !l.starts_with("config")));
+    }
+
+    #[test]
+    fn the_probe_image_has_the_probe_and_its_own_table() {
+        assert_eq!(rp1_programs()[0].3, ["table-pi5", "pi5-rp1"]);
+        assert_eq!(
+            rp1_qemu_programs()[0].3,
+            ["table-pi5", "pi5-qemu", "pi5-rp1"]
+        );
+        for list in [rp1_programs(), rp1_qemu_programs()] {
+            assert_eq!(list.iter().filter(|p| p.1 == "rp1-probe").count(), 1);
+            assert!(list.iter().any(|p| p.1 == "wdog"));
+        }
+        assert_eq!(RP1_LIMIT, 120);
     }
 
     #[test]

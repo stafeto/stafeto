@@ -920,6 +920,8 @@ pub fn twin(name: &str) -> &str {
     }
     if name == crate::pi5::QEMU_IMAGE
         || name == crate::pi5::WAKE_IMAGE
+        || name == crate::pi5::RP1_IMAGE
+        || name == crate::pi5::RP1_QEMU_IMAGE
         || name == crate::pi5::BREAK_INIT_IMAGE
         || name == crate::pi5::BREAK_POWER_IMAGE
         || name == crate::pi5::FILES_LOST_IMAGE

@@ -2097,6 +2097,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "rp1-probe"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "rt",
+]
+
+[[package]]
 name = "rt"
 version = "0.1.0"
 dependencies = [

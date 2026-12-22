@@ -124,7 +124,7 @@ const BASE_TABLE: &[Record] = &[
 
 /// The shell and its services, as the build makes them: with the program of the wake-up latency
 /// measurement when init is built with the feature `pi5-wake`.
-#[cfg(not(feature = "pi5-wake"))]
+#[cfg(not(any(feature = "pi5-wake", feature = "pi5-rp1")))]
 pub const TABLE: &[Record] = BASE_TABLE;
 
 /// The wake-up latency program (tests/wake-latency, `cargo xtask pi5 --wake`): a client of init
@@ -156,5 +156,92 @@ pub const TABLE: &[Record] = &{
         at += 1;
     }
     out[N] = WAKE;
+    out
+};
+
+/// The registers of the PCIe bridge to the RP1 (`pcie@1000120000`): 0x9310 bytes, rounded up.
+#[cfg(feature = "pi5-rp1")]
+pub const BRIDGE_PA: u64 = 0x10_0012_0000;
+/// The CPU side of the bridge's outbound window: the firmware's base (0x1c_0000_0000) and the one
+/// of the Linux tree (0x1f_0000_0000), 8 MiB each. The probe reads through one of them only when
+/// the bridge's registers put the RP1 there.
+#[cfg(feature = "pi5-rp1")]
+pub const CPU_WINDOWS: [u64; 2] = [0x1c_0000_0000, 0x1f_0000_0000];
+
+/// The probe of the RP1 (tests/rp1-probe, `cargo xtask pi5 --rp1`, stafeto#1230 step 1): a client
+/// of init with the console and windows over the bridge, which reads and writes nothing else. It
+/// ends by itself; a table made for it never restarts it. The watch has room for the pauses before
+/// the risky reads. On QEMU the bridge window lies over the second flash bank of the virt machine, which
+/// `cargo xtask pi5-rp1` backs with a file of zeros (a read of unassigned space ends in an external
+/// abort), and there is no CPU window.
+#[cfg(feature = "pi5-rp1")]
+pub const RP1_PROBE: Record = Record {
+    name: "rp1-probe",
+    program: "rp1-probe",
+    kind: super::Kind::Service(crate::watch::Watch {
+        period_ns: 2_000_000_000,
+        deadline_ns: 8_000_000_000,
+    }),
+    priority: 30,
+    ceiling: 30,
+    quota: 32 * crate::PAGE,
+    handle_limit: 32,
+    restart: Restart::Never,
+    console: true,
+    log: false,
+    #[cfg(not(feature = "pi5-qemu"))]
+    windows: &[
+        Window {
+            name: "bridge",
+            base: BRIDGE_PA,
+            len: 0xa000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        Window {
+            name: "cpu1c",
+            base: CPU_WINDOWS[0],
+            len: 0x80_0000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        Window {
+            name: "cpu1f",
+            base: CPU_WINDOWS[1],
+            len: 0x80_0000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+    ],
+    #[cfg(feature = "pi5-qemu")]
+    windows: &[super::Window {
+        name: "bridge",
+        base: 0x0400_0000,
+        len: 0xa000,
+        duplicate: false,
+        write_combine: false,
+        at: super::At::Fixed,
+    }],
+    bindings: &[],
+    connects: &[],
+    args: &[],
+    budgets: &[],
+    free: 0,
+    ..super::aws::CONSOLE
+};
+
+#[cfg(feature = "pi5-rp1")]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 1];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = RP1_PROBE;
     out
 };

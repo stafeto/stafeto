@@ -3475,6 +3475,7 @@ fn main() {
         Some("aws") => aws::run(&args[1..]),
         Some("pi5") => pi5::run(&args[1..]),
         Some("pi5-dialog") => pi5::dialog(),
+        Some("pi5-rp1") => pi5::rp1_qemu(),
         Some("pi5-dialog-break") => pi5::dialog_break(),
         Some("pi5-feed") => pi5::feed(&args[1..]),
         Some("efi") => efi::run(&args[1..]),
@@ -18270,6 +18271,7 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
     "pc-probe",
     "pc-capture",
     "wake-latency",
+    "rp1-probe",
     "entropy",
     "virtio-gpu",
     "compositor",
@@ -18300,6 +18302,7 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
 /// The features `ci_lints` checks the services and their probes with, one to a line so that branches that add one
 /// merge.
 const SERVICE_LINT_FEATURES: &[&str] = &[
+    "rp1-probe/break-ignore-link",
     "uart/crash",
     "virtio-console/crash",
     "init/dma-watch",
