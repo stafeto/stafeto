@@ -471,6 +471,7 @@ pub(super) fn commit_portions(thread: NonNull<Thread>, long: Long, entry: u64) {
         unreachable!("the portions of a mem_commit hold its long call");
     };
     let Some((_, start)) = run_portions(thread, entry, || {
+        crate::obj::serving(crate::obj::CALL_MEM_COMMIT);
         let section = crate::obj::lock();
         // A portion takes the frame of one page, or shows the page that took
         // its frame in one more of the payer's mappings: the descriptors come
