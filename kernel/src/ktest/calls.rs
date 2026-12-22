@@ -5721,7 +5721,7 @@ pub fn an_abandoned_protect_of_a_lazy_mapping_puts_back_the_recorded_access(
                 "the touch before the protect did not resolve",
             )?;
             {
-                obj::serving(obj::call_kind(Call::MemProtect.number() as u16));
+                obj::serving(obj::call_kind(Call::MemProtect.number()));
                 let _section = obj::lock();
                 let mut on =
                     process::begin_protect(c.process, LAZY_VA as u64, LONG_PAGES, Access::None)

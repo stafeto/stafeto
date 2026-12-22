@@ -1826,6 +1826,7 @@ pub mod fstack;
 pub mod gles;
 pub mod gpu;
 pub mod input;
+#[cfg(any(feature = "table-budget-journal", test))]
 pub mod journal;
 pub mod late;
 #[cfg(any(feature = "table-posix-lock-ring", test))]
@@ -2523,7 +2524,6 @@ pub const ALL_TABLES: &[&[Record]] = &[
     entropy::VZ_TABLE,
     console_lines::TABLE,
     console_flood::TABLE,
-    journal::TABLE,
     pc_probe::TABLE,
     fstack::FSTACK_TABLE,
     fstack::FSTACK_DEVICE_TABLE,
@@ -2639,9 +2639,11 @@ mod tests {
         table[1].timeline = Some(TimelineRole::Reader);
         assert!(matches!(check(&table), Err(TableError::MultipleReaders)));
     }
-    /// `ALL_TABLES` and the ring of locks, whose module only a test build or its feature has.
+    /// `ALL_TABLES`, the ring of locks and the probe of the journal, whose modules only a test
+    /// build or their features have.
     fn all_tables() -> Vec<&'static [Record]> {
         let mut tables = ALL_TABLES.to_vec();
+        tables.push(journal::TABLE);
         tables.push(lock_ring::TABLE);
         tables
     }
