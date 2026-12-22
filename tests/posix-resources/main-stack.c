@@ -287,6 +287,9 @@ static int stack_row(const char *role, int code, int signal) {
 
 static void main_stack(void) {
     int before = failures;
+    struct rlimit stack;
+    check("main stack: RLIMIT_STACK is 1 MiB with a hard limit of 8 MiB",
+          getrlimit(RLIMIT_STACK, &stack) == 0 && stack.rlim_cur == 1u << 20 && stack.rlim_max == 8u << 20);
     check("main stack: 900 KiB of frames", stack_row("main-stack-deep", 0, 0));
     check("main stack: posix_spawnp under a timer of 1 ms at 512 KiB of frames",
           stack_row("main-stack-spawn", 0, 0));
