@@ -2180,6 +2180,19 @@ unsafe fn fault_entry(native: *mut upcall::Context) {
         fault.signal = SIGBUS;
         fault.code = posix_types::constants::BUS_ADRERR;
     }
+    // A touch of a page of a lazy stack that the quota could not pay for:
+    // the page has its place and no memory to take (kernel decision lazy,
+    // 2026-12-21), SIGBUS as for a page the system cannot supply; a touch
+    // past the end of the stack falls into the hole below it, which is
+    // no piece, and stays SIGSEGV.
+    if fault.signal == SIGSEGV
+        && fault.code == posix_types::constants::SEGV_MAPERR
+        && (cause.esr >> 26) & 0x3f == 0x24
+        && crate::mmap::is_lazy_page(fault.address as usize)
+    {
+        fault.signal = SIGBUS;
+        fault.code = posix_types::constants::BUS_ADRERR;
+    }
     let block = own();
     let bit = posix_signals::bit(fault.signal).expect("a signal of the table");
     if crate::altstack::overflowed(sp)

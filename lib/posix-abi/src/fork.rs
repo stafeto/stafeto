@@ -342,13 +342,17 @@ fn regions() -> Result<Regions, i32> {
             offset: 0,
             shared: false,
             image: false,
+            lazy: false,
         },
         0u64,
     ); REGIONS_MAX];
     let count = crate::allocation::regions(|map| {
         let mut count = 0;
-        for (place, piece) in seen.iter_mut().zip(map.inherited()) {
+        for piece in map.inherited() {
             let object = map.object(piece.object());
+            let Some(place) = seen.get_mut(count) else {
+                break;
+            };
             *place = (
                 Region {
                     address: piece.address as u64,
@@ -358,6 +362,7 @@ fn regions() -> Result<Regions, i32> {
                     shared: object.shared,
                     image: object.image
                         && matches!(piece.access(), Access::Read | Access::ReadExec),
+                    lazy: object.lazy,
                 },
                 object.handle.raw().0,
             );
@@ -395,6 +400,9 @@ fn regions() -> Result<Regions, i32> {
                 )
             })
         } else {
+            // A private region, a lazy stack too: the handle of a lazy object
+            // may be read in the child, which maps it read-only and takes
+            // frames of its own for the pages that have them.
             rt::sys::handle_duplicate(&*held, Rights::MAP_READ | Rights::TRANSFER)
         }
         .map_err(|_| ENOMEM)?;
@@ -1006,6 +1014,7 @@ fn child() -> Result<(), &'static str> {
         handle: (!entry.continues).then(|| Handle::from_raw(rt::abi::Handle(entry.handle))),
         shared: entry.shared,
         image: entry.image,
+        lazy: entry.lazy,
     });
     // SAFETY: the child's only thread, before anything else of the layer.
     unsafe {

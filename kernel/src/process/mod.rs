@@ -75,7 +75,8 @@ pub use maps::EXEC_PORTION;
 pub use maps::PORTION;
 pub use maps::{
     Change, Frames, abandon_change, begin_protect, begin_unmap, check_buffers, device_windows,
-    exec_frames, finish_change, frames_of, in_mapping, map_whole, reserve_mapping, step_change,
+    exec_frames, finish_change, frames_of, in_mapping, lazy_fault, map_placed, map_whole,
+    reserve_mapping, step_change,
 };
 #[cfg(not(feature = "ktest"))]
 pub use table::install_init_handles;

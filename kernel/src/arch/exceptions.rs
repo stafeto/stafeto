@@ -142,6 +142,43 @@ pub fn fault_enters(mut thread: NonNull<Thread>, syndrome: u64, far: u64) -> boo
     upcall.fault(syndrome, esr::fault_address(syndrome, far), long)
 }
 
+/// A touch of a page of a lazy memory object that has no frame yet (kernel
+/// decision lazy, 2026-12-21): a translation fault of a data access from EL0
+/// at an address the fault register holds. True when the page now has its
+/// frame and its descriptor, and the instruction runs again; false for any
+/// other fault, and for a touch the quota of the process cannot pay for,
+/// which goes the way of a fault outside any mapping. The section is the
+/// one of `process::lazy_fault`.
+#[inline(never)]
+fn lazy_touch(thread: NonNull<Thread>, syndrome: u64, far: u64) -> bool {
+    if esr::ec(syndrome) != esr::EC_DABT_LOWER || !esr::is_translation_fault(syndrome) {
+        return false;
+    }
+    let far = esr::fault_address(syndrome, far);
+    if far == 0 {
+        return false;
+    }
+    // SAFETY: the running thread is alive and holds its process.
+    let p = unsafe { thread.as_ref() }.process();
+    crate::obj::serving(crate::obj::ENTRY_LAZY_FAULT);
+    let resolved = {
+        let _section = crate::obj::lock();
+        process::lazy_fault(p, far)
+    };
+    if !resolved {
+        // The fault goes on to its entry or to the end of its process, which
+        // take OBJ in a stretch of their own, after a poll for an interrupt
+        // as between the portions of a long call: with one pending the access
+        // is made again, and the fault comes back once it is served.
+        crate::sched::entry_polled();
+        if crate::arch::irq_pending() {
+            return true;
+        }
+        crate::sched::entry_started();
+    }
+    resolved
+}
+
 /// A fault of the program at EL0 enters the thread's open entry when the
 /// thread asked for faults (`ThreadUpcallControl` Faults): the thread goes
 /// on at the entry, with ESR and FAR for `Query` and the faulting PC for
@@ -158,6 +195,9 @@ pub fn fault_enters(mut thread: NonNull<Thread>, syndrome: u64, far: u64) -> boo
 #[inline(never)]
 fn user_fault(thread: NonNull<Thread>, syndrome: u64) {
     let far = registers::far_el1();
+    if lazy_touch(thread, syndrome, far) {
+        return;
+    }
     let entered = fault_enters(thread, syndrome, far);
     #[cfg(feature = "stamps-detail")]
     {

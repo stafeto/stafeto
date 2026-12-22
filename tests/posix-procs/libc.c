@@ -341,9 +341,10 @@ static int lc_memory_streams(void) {
         goto end;
     }
     if (fputs("abc", out) < 0 || fflush(out) != 0 || size != 3 || strcmp(text, "abc") != 0) result = 8;
-    /* The size is the position when that is before the end: "aX". */
+    /* The size is the position when that is before the end, and the data after the position
+     * stay (as in musl; stafeto#1103): the size is 2 and the text "aXc". */
     if (fseek(out, 1, SEEK_SET) != 0 || fputc('X', out) == EOF || fflush(out) != 0) result = 9;
-    if (size != 2 || strcmp(text, "aX") != 0) result = 10;
+    if (size != 2 || strcmp(text, "aXc") != 0) result = 10;
     if (fseek(out, 0, SEEK_END) != 0 || fputs("def", out) < 0 || fclose(out) != 0) result = 11;
     if (size != 6 || strcmp(text, "aXcdef") != 0) result = 12;
     free(text);

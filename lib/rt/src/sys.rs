@@ -903,6 +903,16 @@ pub fn memory_info(memory: &Handle<Memory>) -> Result<MemoryInfo, Error> {
     Ok(MemoryInfo::from_words([x[1], x[2], x[3], x[4]]))
 }
 
+/// object_info(MEMORY_PRESENT) x2: the touches of the pages of a lazy object that
+/// entered the kernel and took a descriptor, which a program that locked its
+/// memory reads before and after its deadline path (kernel decision lazy,
+/// 2026-12-21).
+pub fn memory_faults(memory: &Handle<Memory>) -> Result<u64, Error> {
+    let args = [memory.raw().0, abi::INFO_MEMORY_PRESENT, 0, 0, 1];
+    let x = call::<{ Call::ObjectInfo.number() }>(&args)?;
+    Ok(x[2])
+}
+
 /// object_info(THREAD_STATE): what the thread does now, with what it waits
 /// for, its base and effective priorities and its policy.
 pub fn thread_info(thread: &Handle<Thread>) -> Result<ThreadInfo, Error> {
@@ -1269,6 +1279,47 @@ pub fn irq_ack(irq: &Handle<Interrupt>) -> Result<(), Error> {
 pub fn mem_create(size: u64) -> Result<Handle<Memory>, Error> {
     let x = call::<{ Call::MemCreate.number() }>(&[size, 0])?;
     Ok(returned(&x))
+}
+
+/// mem_create with abi::MEM_LAZY: a memory object of `size` bytes whose
+/// pages take their frames, and the caller's quota pays for them, when the
+/// program first touches them or `mem_commit` names them (spec 7.3, kernel
+/// decision lazy, 2026-12-21); only the nodes of its list are paid at once.
+/// The handle carries abi::LAZY_MEMORY_RIGHTS, and the object maps only into
+/// the caller's own address space. INVALID_ARGS from a kernel that does not
+/// know the flag.
+pub fn mem_create_lazy(size: u64) -> Result<Handle<Memory>, Error> {
+    let x = call::<{ Call::MemCreate.number() }>(&[size, abi::MEM_LAZY])?;
+    Ok(returned(&x))
+}
+
+/// mem_commit: takes the frames of the pages of the `len` bytes from byte
+/// `offset` of the lazy object `memory` that have none, now, and charges
+/// them to the caller's quota; NO_MEMORY, with nothing taken, when the quota
+/// falls short for the whole range (abi::Call::MemCommit).
+pub fn mem_commit(memory: &Handle<Memory>, offset: u64, len: u64) -> Result<(), Error> {
+    call::<{ Call::MemCommit.number() }>(&[memory.raw().0, offset, len]).map(drop)
+}
+
+/// object_info(MEMORY_PRESENT): which of the pages `first` to
+/// `first + count - 1` (1 to abi::PRESENT_PAGES_MAX) of the lazy object
+/// `memory` have their frames, as bits (bit k of the word is page `first + k`),
+/// and how many do.
+pub fn memory_present(
+    memory: &Handle<Memory>,
+    first: u64,
+    count: u64,
+) -> Result<(u64, u64), Error> {
+    let x = call::<{ Call::ObjectInfo.number() }>(&[
+        memory.raw().0,
+        abi::INFO_MEMORY_PRESENT,
+        0,
+        first,
+        count,
+    ])?;
+    let mut bytes = [0; 8];
+    msgbuf::read(0, &mut bytes);
+    Ok((u64::from_le_bytes(bytes), x[1]))
 }
 
 /// mem_create with abi::MEM_CONTIGUOUS and `uncached` for abi::MEM_UNCACHED
