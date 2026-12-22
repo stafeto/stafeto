@@ -10544,7 +10544,8 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 /// with `process-steps 4` and `process-steps 7`: four pages over the 576 of the
 /// nine tenths. With the layouts and constants of musl (#1073), the pipe that
 /// writes 4096 bytes whole (#1112) and batch 65 the parent is 582 pages, measured
-/// with the same two commands: six pages over the 576.
+/// with `process-steps 4` (582 passes with six, fails with five) and
+/// `process-steps 7`: six pages over the 576.
 const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 6;
 
 /// Published concurrent snapshots must preserve the part's memory reserve.
