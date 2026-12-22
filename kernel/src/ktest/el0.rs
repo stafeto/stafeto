@@ -5224,12 +5224,14 @@ static LAZY_PAUSE: AtomicU64 = AtomicU64::new(0);
 static PROBE_PROCESS: AtomicPtr<Process> = AtomicPtr::new(core::ptr::null_mut());
 static RACE_DATA: AtomicUsize = AtomicUsize::new(0);
 
-/// The wait of the touch of the page `LAZY_PAUSE` holds (0: none) before its section: until the
+/// The wait of the touch of the page `LAZY_PAUSE` holds (0: none) before its section: it sets the
+/// word 6, on which the thread that ends the process waits, and goes on when the
 /// process has ended, at most 2 s, so that the touch meets the end of its process in every run. The
 /// wait takes no lock and reads nothing of the fixture, since touches come from every CPU.
 pub fn lazy_pause(process: NonNull<Process>, far: u64) {
     let page = LAZY_PAUSE.load(Relaxed);
     if page != 0 && far & !(PAGE_SIZE - 1) == page {
+        race_word(6).store(1, Relaxed);
         let until = timer::now() + 2 * timer::frequency();
         // SAFETY: the thread that faulted holds its process.
         while matches!(unsafe { process.as_ref() }.state(), ProcessState::Alive)
