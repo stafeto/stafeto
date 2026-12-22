@@ -8197,6 +8197,7 @@ fn posix_ipc_run(steps: bool) -> Result<Vec<String>, String> {
         &["init: posix-ipc ended: ", "posix-ipc: ok"],
         &kernel.elf,
     )?;
+    qemu::expect_marker(&output, "posix-ipc: shm_cancel_point ok")?;
     qemu::expect_marker(&output, "posix-ipc: ok")?;
     qemu::expect_stopped_on(&output, "init: posix-ipc ended: exit code 0, not restarted")?;
     Ok(output.lines)
@@ -9063,6 +9064,8 @@ fn posix_math_probe() -> Result<(), String> {
         "posix-math: float double and binary128 long double ok",
         "posix-math: long double constants of binary128 ok",
         "posix-math: NaN and signed zero ok",
+        "posix-math: underflow flags of asin atan atan2 fma ok",
+        "posix-math: exp10 accuracy ok",
         "posix-math: rounding and exceptions ok",
         "posix-math: thread floating-point isolation ok",
         "posix-math: done failures 0",
@@ -11924,6 +11927,10 @@ fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     qemu::expect_marker(
         &output,
         "relibc-threads: a request acts when asynchronous cancellation is enabled ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: pthread_join of an ended thread acts on a pending request ok",
     )?;
     qemu::expect_marker(
         &output,

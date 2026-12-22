@@ -269,7 +269,10 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # sysconf(_SC_MINSIGSTKSZ) reads AT_MINSIGSTKSZ (#1115); tagged pin-c05bda04.
 # pthread_getattr_np of the main thread gives the stack the loader made (#1204); tagged pin-8d0c1e00.
 # Semaphore posts are checked atomically against INT_MAX (#1116); tagged pin-5f9431b7.
-COMMIT = "5f9431b7549352839f9184a51954168aa201426a"
+# pthread_join acts on a pending cancellation and shm_open does not (#1106); asin, atan and atan2f raise underflow,
+# fma and fmaf are one instruction, fmal keeps subnormal results, math.h declares musl's BSD and GNU names (#1107);
+# the TLS block of a static program starts at the thread pointer plus its alignment (#1225); tagged pin-30eb6338.
+COMMIT = "30eb63387e71a31d68d854397c2cb40ef3164de3"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
