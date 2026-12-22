@@ -385,6 +385,8 @@ pub fn protocol_lines(crates: &[(String, PathBuf)]) -> Result<Vec<String>, Strin
     if v.is_empty() {
         return Err("abi: no protocol crate under proto/ in the closure of the layer".into());
     }
+    // The network service promises space for every outstanding caller.
+    v.push(format!("abi::SYSTEM_THREADS {}", abi::SYSTEM_THREADS));
     v.sort();
     Ok(v)
 }
@@ -802,11 +804,12 @@ mod tests {
         let crates = proto_crates(&tree, &root);
         assert_eq!(crates.len(), 2);
         let p = protocol_lines(&crates).unwrap();
-        assert_eq!(p.len(), 2);
-        assert!(p[0].starts_with("proto-fs "));
+        assert_eq!(p.len(), 3);
+        assert_eq!(p[0], "abi::SYSTEM_THREADS 1024");
+        assert!(p[1].starts_with("proto-fs "));
         // A change of one version changes the digest.
         let mut q = p.clone();
-        q[1] = "proto-net 99".into();
+        q[2] = "proto-net 99".into();
         assert_ne!(digest(&p), digest(&q));
     }
 

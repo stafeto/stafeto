@@ -689,7 +689,8 @@ link programs (for a package with programs) and `build-depends <name>
   alignments, offsets, the values of the constants programs read, and
   `<stafeto/display.h>` and `<stafeto/fast.h>`); `loader` the constants of
   `proto/loader`; `protocols` the `VERSION` of each crate of `proto/` the POSIX
-  layer uses. `--explain` writes the lines of each part to `target/abi/`. In a
+  layer uses and the [system thread limit](smp.md) `abi::SYSTEM_THREADS`
+  that bounds concurrent network callers. `--explain` writes the lines of each part to `target/abi/`. In a
   series that is `open` a change is printed and passes; after `--freeze` a
   change in the series of the version of the workspace fails the check with
   the part named, and the cure is the next minor version and `--update`. A

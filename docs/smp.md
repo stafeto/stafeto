@@ -262,6 +262,11 @@ thread whose wake is on its way (`info_in_flight`).
   switch or a second device, one instance starts and every session stays on it (the methods of
   both are the first instance's alone); forwarding them to the first instance, so that the
   others serve sockets in such images, is left for later.
+- **System thread limit (#842).** `abi::SYSTEM_THREADS` sets the size of
+  the kernel's thread table and the initial share of `init` (1,024).
+  Each parked request holds one caller's reply. `netd` checks at compile
+  time that its ring can hold one request per system thread. The separate
+  `abi::MAX_THREADS` limit of 128 applies to each process.
 - **The shares of thread numbers and timers (#354).** The 1,024 thread
   numbers of the system and its 8,192 timers are shared out like the memory
   quota (kernel spec 7.5): a process created with `x6` and `x7` has counts of

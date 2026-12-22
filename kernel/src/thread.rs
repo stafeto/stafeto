@@ -251,7 +251,7 @@ unsafe impl Send for Thread {}
 /// Threads the system has at most (spec 8): the entries of the table of
 /// thread numbers, which thread_create takes and a thread gives back as it
 /// ends, or with its portion of cleanup when it never started.
-pub const THREADS: usize = 1024;
+pub const THREADS: usize = abi::SYSTEM_THREADS as usize;
 
 // SAFETY: the node is a field of the thread and lives as long as it does.
 unsafe impl Schedulable for Thread {
