@@ -477,14 +477,22 @@ def raise_visibility(libc_a: Path, layer_a: Path) -> tuple[Path, int]:
     return result, len(shared)
 
 
+def checked_lld(*args, capture=False, check=True):
+    """Final AArch64 links share the strict checker and retry policy with native probes."""
+    xtask = os.environ.get("STAFETO_XTASK")
+    command = [xtask] if xtask else ["cargo", "xtask"]
+    result = run(*command, "checked-lld", lld(), *args, capture=capture, check=check)
+    if capture and result.stdout:
+        print(result.stdout, end="")
+    return result
+
+
 def link_so(output: Path, libc_a: Path, layer_a: Path, extra: list) -> Path:
-    # The layer comes first: with relibc first, one ADRP of fflush lands on the last word of a page
-    # and the linker leaves the erratum 843419 sequence there (xtask disasm refuses it).
-    run(lld(), "-shared", "-soname", "libc.so", f"--image-base={LIBRARY_BASE:#x}", "-Bsymbolic",
+    checked_lld("-shared", "-soname", "libc.so", f"--image-base={LIBRARY_BASE:#x}", "-Bsymbolic",
         "-z", "now", "-z", "defs", "-z", "norelro", "-z", "separate-loadable-segments",
         "-z", "max-page-size=4096", "--hash-style=gnu", "--gc-sections",
         "--fix-cortex-a53-843419", *extra, *(f"--undefined={n}" for n in HELPER_KEEP),
-        "-o", output, "--whole-archive", layer_a, libc_a,
+        "-o", output, "--whole-archive", libc_a, layer_a,
         "--no-whole-archive")
     return output
 
@@ -712,7 +720,7 @@ def link_program(output: Path, inputs: list, extra: list | None = None,
     """The recipe of 3.12.3 for a program: ET_EXEC at 0x200000, one
     DT_NEEDED, no copy relocations, crt1.o first and libc.so last."""
     library = library or SYSROOT / "lib" / "libc.so"
-    return run(lld(), "-z", "nocopyreloc", *PROGRAM_LD, "--dynamic-linker=/lib/ld.so",
+    return checked_lld("-z", "nocopyreloc", *PROGRAM_LD, "--dynamic-linker=/lib/ld.so",
                *(extra or []), "-o", output, SYSROOT / "lib" / "crt1.o", *inputs, library,
                capture=capture, check=not capture)
 
@@ -829,7 +837,7 @@ def build_probes() -> list:
     link_program(PROBES / "bad-interp", [work / "bad-interp.o"], ["--dynamic-linker=/lib/other.so"])
     # bad-copy: code without -fPIC refers to environ, copy relocations allowed.
     compile_c(SOURCES / "bad-copy.c", work / "bad-copy.o", fpic=False)
-    run(lld(), *PROGRAM_LD, "--dynamic-linker=/lib/ld.so", "-o", PROBES / "bad-copy",
+    checked_lld(*PROGRAM_LD, "--dynamic-linker=/lib/ld.so", "-o", PROBES / "bad-copy",
         SYSROOT / "lib" / "crt1.o", work / "bad-copy.o", SYSROOT / "lib" / "libc.so")
     # bad-tls: a thread-local variable gives the program a PT_TLS.
     compile_c(SOURCES / "bad-tls.c", work / "bad-tls.o")
@@ -837,7 +845,7 @@ def build_probes() -> list:
     # bad-needed: a second library in DT_NEEDED.
     (work / "libx.c").write_text("int libx_value(void) { return 1; }\n")
     compile_c(work / "libx.c", work / "libx.o")
-    run(lld(), "-shared", "-soname", "libx.so", "-o", PROBES / "libx.so", work / "libx.o")
+    checked_lld("-shared", "-soname", "libx.so", "-o", PROBES / "libx.so", work / "libx.o")
     compile_c(SOURCES / "bad-needed.c", work / "bad-needed.o")
     link_program(PROBES / "bad-needed", [work / "bad-needed.o", PROBES / "libx.so"])
     # bad-symbol: a strong reference to a name libc.so lacks, linked against
@@ -847,7 +855,7 @@ def build_probes() -> list:
                                  ".type stafeto_start, %function\nstafeto_start:\n ret\n"
                                  ".globl printf\n.type printf, %function\nprintf:\n ret\n")
     run(llvm("clang"), "--target=aarch64-linux-gnu", "-c", work / "stub.S", "-o", work / "stub.o")
-    run(lld(), "-shared", "-soname", "libc.so", "-o", work / "libc-stub.so", work / "stub.o")
+    checked_lld("-shared", "-soname", "libc.so", "-o", work / "libc-stub.so", work / "stub.o")
     compile_c(SOURCES / "bad-symbol.c", work / "bad-symbol.o")
     link_program(PROBES / "bad-symbol", [work / "bad-symbol.o"], library=work / "libc-stub.so")
     # bad-ifunc: an ifunc gives an IRELATIVE relocation.

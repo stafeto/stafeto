@@ -58,6 +58,7 @@ mod budget_hog;
 mod budget_journal;
 mod busybox_tests;
 mod carry;
+mod checked_lld;
 mod ci;
 mod ci_scope;
 mod clock_probe;
@@ -3385,6 +3386,7 @@ fn main() {
         std::process::exit(1);
     }
     let result = match args.first().map(String::as_str) {
+        Some("checked-lld") => checked_lld::run(&args[1..]),
         Some("build") => build(Variant::Normal).map(|_| ()),
         Some("aws") => aws::run(&args[1..]),
         Some("pi5") => pi5::run(&args[1..]),
@@ -4205,6 +4207,9 @@ const PROGRAM_EPOCH: &str = "1767225600";
 /// through here; the scripts they start inherit it.
 fn build_script(script: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut c = Command::new("python3");
+    if let Ok(exe) = std::env::current_exe() {
+        c.env("STAFETO_XTASK", exe);
+    }
     c.arg(script)
         .env("SOURCE_DATE_EPOCH", PROGRAM_EPOCH)
         .env("PYTHONHASHSEED", "0");
@@ -14180,7 +14185,14 @@ fn host_tests() -> Result<(), String> {
         "tools/test_linux_guest.py",
         "tools/test_otlp_receiver.py",
     ] {
-        run_cmd(Command::new("python3").arg(root().join(script)))?;
+        run_cmd(
+            Command::new("python3")
+                .env(
+                    "STAFETO_XTASK",
+                    std::env::current_exe().map_err(|e| e.to_string())?,
+                )
+                .arg(root().join(script)),
+        )?;
     }
     run_cmd(cargo().env("STAFETO_REQUIRE_LIBC_SO", "1").args([
         "test",
