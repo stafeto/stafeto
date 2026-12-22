@@ -308,7 +308,7 @@ them for the licence notes of the image.
   Apple VZ with `wrk`.
 - The images with the network service (`boot-net.img` of `cargo xtask net`,
   the images of the network probes) hold the shell image's packages and the
-  network packages: OpenSSL 3.5.9 (`/bin/openssl`, Apache-2.0), curl 8.23.0
+  network packages: OpenSSL 3.5.10 (`/bin/openssl`, Apache-2.0), curl 8.24.0
   (`/bin/curl`, curl) and `ca-bundle`, the root certificates of Mozilla
   (`/etc/ssl/certs/ca-certificates.crt`, MPL-2.0). OpenSSL is built into the
   static archives `libcrypto.a` and `libssl.a`, which curl and `openssl` link
@@ -336,7 +336,7 @@ them for the licence notes of the image.
   `cargo xtask nginx-probe` checks the first page after clients close
   before TLS. `STAFETO_TLS_BREAK=paused` keeps the workers stopped
   through that request to check the failure path.
-- Dropbear 2026.94 (`/bin/dropbear`, MIT with parts under BSD-2-Clause and others: its whole
+- Dropbear 2026.95 (`/bin/dropbear`, MIT with parts under BSD-2-Clause and others: its whole
   `LICENSE` file is the package's licence) is the SSH server, an optional network package built
   by `tools/build-dropbear.py`: the server alone with its bundled LibTomCrypt and LibTomMath,
   no zlib, no PAM, no utmp, wtmp, lastlog or syslog, and the options of
@@ -384,8 +384,8 @@ them for the licence notes of the image.
   `delgroup` and `chpasswd` (the applets root runs; identifiers 100 to 999 for system accounts and 1000 to 60000 for the
   others). `cargo xtask users` runs the probe: the modes above, `doas` for a member and a non-member of `wheel`, and `su` and
   `passwd` with the identifiers they keep.
-- nginx 1.30.7 (`/bin/nginx`, BSD-2-Clause, with `/etc/nginx/mime.types` and
-  `/etc/nginx/nginx.conf`) and PCRE2 10.49 (BSD-3-Clause with the PCRE2
+- nginx 1.30.9 (`/bin/nginx`, BSD-2-Clause, with `/etc/nginx/mime.types` and
+  `/etc/nginx/nginx.conf`) and PCRE2 10.50 (BSD-3-Clause with the PCRE2
   exception, linked into nginx, no file of its own) are network packages
   too. An image with nginx carries `NGINX-LICENSE`, `NGINX-SOURCE`,
   `PCRE2-LICENCE` and `PCRE2-SOURCE`. nginx's `configure` runs its probes for
