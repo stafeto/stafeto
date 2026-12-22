@@ -10,7 +10,18 @@
 #![no_std]
 #![no_main]
 
-mod fastmem;
+// The service copies with `ramfs::fastmem::ramfs_copy`: its steps are bounded in ticks and the copy
+// of the compiler runtime is slow. Only this binary carries the name, so the programs that link
+// relibc keep its own.
+#[cfg(all(target_arch = "aarch64", target_os = "none"))]
+core::arch::global_asm!(
+    ".section .text.memcpy,\"ax\",%progbits",
+    ".global memcpy",
+    ".type memcpy,%function",
+    "memcpy:",
+    "b ramfs_copy",
+    ".size memcpy, .-memcpy",
+);
 
 use core::cell::UnsafeCell;
 use core::mem::ManuallyDrop;

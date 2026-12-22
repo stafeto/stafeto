@@ -698,6 +698,25 @@ fn host_breaks() -> Result<(), String> {
         println!("budget-breaks: {feature} fails the host tests");
     }
     stint_visit_host_break()?;
+    // The copy of the RAM file service: the host test against a plain copy fails when the tail
+    // advances the destination by nine bytes after eight.
+    let out = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+        .current_dir(crate::root())
+        .args([
+            "test",
+            "-p",
+            "ramfs",
+            "--lib",
+            "--features",
+            "break-fastmem-step",
+            "fastmem",
+        ])
+        .output()
+        .map_err(|e| format!("cargo test: {e}"))?;
+    if out.status.success() {
+        return Err("the host test of the copy of ramfs passed with break-fastmem-step".into());
+    }
+    println!("budget-breaks: break-fastmem-step fails the host test of the copy of ramfs");
     // init's table check: budgets that take all of a CPU must be refused, and a service below the
     // `calls_at` of its client must be refused (rule 6.6 holds a service to `calls_at` and the
     // ceiling of the client's record is no measure).
