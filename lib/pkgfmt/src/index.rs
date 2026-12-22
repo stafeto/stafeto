@@ -244,7 +244,13 @@ impl<'a> Index<'a> {
             }
             let start = lines.number() + 1;
             let entry = read_entry(&mut lines)?;
-            if previous.is_some_and(|p| p >= entry.name) {
+            if previous.is_some_and(|p| {
+                if cfg!(feature = "break-index-repeats") {
+                    p > entry.name
+                } else {
+                    p >= entry.name
+                }
+            }) {
                 return Err(bad(start));
             }
             previous = Some(entry.name);

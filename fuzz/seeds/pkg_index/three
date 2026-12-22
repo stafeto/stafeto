@@ -1,0 +1,36 @@
+format 1
+repository stafeto
+series 0.10
+arch aarch64
+serial 12
+expires 2027-01-15T08:00:00Z
+
+name nbase
+version 10.1.0.29-1
+depends toybox
+license BSD-3-Clause
+size 32768
+sha256 ec7cfd8efb942364ad0ce3134a4209a012aa18fd8a21c4f628a2cf9278750f4a
+recipe ba2291676998bf95f3ab5fcb6a74cdd6c98fee1531e921467ab4341b01b032ad
+file nbase-10.1.0.29-1.stpkg
+summary NetBSD base utilities (nbase)
+
+name ncompress
+version 5.0-1
+needs display input
+license Unlicense
+size 32768
+sha256 5f6f8c59b65f785e89161fe5563cfbecc5275044c79e9176f3755656fd05e51b
+recipe 5ab0f63ff38491e40dd14b396062a6c24db3cf6813a96eaadb73a251d50443af
+file ncompress-5.0-1.stpkg
+summary compress and uncompress (ncompress)
+
+name toybox
+version 0.8.15-1
+license 0BSD
+size 32768
+sha256 6a78de49b1d57cc00f56d9b912d8f3fb97b2ddb43c2487fbf0e6223c7b046f9d
+recipe 0a34c2ff7209158aadbd84bc8fa0b424590b70d629f1c4b841947d75fefce3c3
+file toybox-0.8.15-1.stpkg
+source src/toybox-0.8.15-1-src.tar.xz
+summary Toybox utilities

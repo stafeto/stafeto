@@ -13,6 +13,16 @@ cargo-fuzz = true
 # cargo-fuzz (a nightly), apart from the workspace of the system.
 [workspace]
 
+# Deliberate breaks of the parsers of the package and boot formats (`cargo xtask fuzz breaks`).
+[features]
+break-time-month-days = ["pkgfmt/break-time-month-days"]
+break-index-repeats = ["pkgfmt/break-index-repeats"]
+break-revoked-repeats = ["pkgfmt/break-revoked-repeats"]
+break-verify-no-digest = ["pkgfmt/break-verify-no-digest"]
+break-package-meta-size = ["pkgfmt/break-package-meta-size"]
+break-relocate-readonly = ["dynlink/break-relocate-readonly"]
+break-fdt-value-bounds = ["kboot/break-fdt-value-bounds"]
+
 [dependencies]
 libfuzzer-sys = "0.4"
 wg = { path = "../lib/wg" }
@@ -25,6 +35,10 @@ proto-net = { path = "../proto/net" }
 rawframe = { path = "../lib/rawframe" }
 # The parsers of the pinned relibc: copies of its source, checked against the pin (docs/fuzzing.md).
 relibc-dns = { path = "relibc-dns" }
+# The parsers of the package and boot formats.
+pkgfmt = { path = "../lib/pkgfmt", features = ["write"] }
+dynlink = { path = "../lib/dynlink" }
+kboot = { path = "../kboot" }
 # The stack of netd with the DHCP client, the same version and the patched source of the system.
 smoltcp = { path = "../third-party/smoltcp", default-features = false, features = [
     "std",
@@ -125,6 +139,55 @@ bench = false
 [[bin]]
 name = "resolv_conf"
 path = "fuzz_targets/resolv_conf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pkg_package"
+path = "fuzz_targets/pkg_package.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pkg_index"
+path = "fuzz_targets/pkg_index.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pkg_revoked"
+path = "fuzz_targets/pkg_revoked.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pkg_verify"
+path = "fuzz_targets/pkg_verify.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pkg_small"
+path = "fuzz_targets/pkg_small.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dynlink_elf"
+path = "fuzz_targets/dynlink_elf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fdt_tree"
+path = "fuzz_targets/fdt_tree.rs"
 test = false
 doc = false
 bench = false

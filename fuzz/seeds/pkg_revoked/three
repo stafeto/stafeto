@@ -1,0 +1,5 @@
+format 1
+serial 7
+revoke a-key 1970-01-01T00:00:00Z
+revoke stafeto-release-2026 2027-01-15T08:00:00Z
+revoke z-key 2096-10-02T07:06:40Z

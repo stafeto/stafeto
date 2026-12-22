@@ -61,7 +61,7 @@ pub fn verify(
     if block.covered != covered {
         return Err(Error::LengthMismatch);
     }
-    if block.digest != *digest {
+    if block.digest != *digest && !cfg!(feature = "break-verify-no-digest") {
         return Err(Error::BadHash);
     }
     let (public, root) = match &block.certificate {
