@@ -39,6 +39,9 @@
 #include <sched.h>
 #include <spawn.h>
 #include <stdio.h>
+#include <semaphore.h>
+#include <glob.h>
+#include <regex.h>
 #include <stafeto/display.h>
 #include <stafeto/fast.h>
 
@@ -77,6 +80,11 @@ const struct row stafeto_abi[] __attribute__((section(".stafeto_abi"), used)) = 
     S(pthread_rwlock_t)
     S(pthread_once_t)
     S(pthread_key_t)
+    S(pthread_mutexattr_t) S(pthread_condattr_t) S(pthread_rwlockattr_t)
+    S(pthread_barrier_t) S(pthread_barrierattr_t) S(pthread_spinlock_t)
+    S(sem_t) S(posix_spawn_file_actions_t) S(fpos_t) S(glob_t) S(regex_t)
+    O(struct addrinfo, ai_addr) O(struct addrinfo, ai_canonname) O(struct addrinfo, ai_next)
+    O(glob_t, gl_pathc) O(glob_t, gl_pathv) O(glob_t, gl_offs) O(regex_t, re_nsub)
     S(struct stafeto_display) S(struct stafeto_key)
     S(struct stafeto_fast_object) S(struct stafeto_fast_config) S(struct stafeto_fast_claim)
     O(struct stat, st_dev) O(struct stat, st_ino) O(struct stat, st_nlink)

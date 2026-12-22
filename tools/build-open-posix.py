@@ -88,6 +88,38 @@ SOURCE_FIXES = {
         "\tint fork;\n\tint *pBool;\n};",
         "\tint fork;\n\tint *pBool;\n\tclockid_t cid;\n};",
     ),
+    'conformance/interfaces/testfrmw/threads_scenarii.c': (
+        '\tminstacksize = sysconf(_SC_THREAD_STACK_MIN);\n',
+        "\tminstacksize = sysconf(_SC_THREAD_STACK_MIN);\n\t/* musl's PTHREAD_STACK_MIN (2048) is no multiple of a page and no stack a thread starts on: scenarios use 64 KiB. */\n\tif (minstacksize < 65536)\n\t\tminstacksize = 65536;\n",
+    ),
+    'stress/threads/pthread_exit/threads_scenarii.c': (
+        '\tminstacksize = sysconf(_SC_THREAD_STACK_MIN);\n',
+        "\tminstacksize = sysconf(_SC_THREAD_STACK_MIN);\n\t/* musl's PTHREAD_STACK_MIN (2048) is no multiple of a page and no stack a thread starts on: scenarios use 64 KiB. */\n\tif (minstacksize < 65536)\n\t\tminstacksize = 65536;\n",
+    ),
+    'stress/threads/pthread_self/threads_scenarii.c': (
+        '\tminstacksize = sysconf(_SC_THREAD_STACK_MIN);\n',
+        "\tminstacksize = sysconf(_SC_THREAD_STACK_MIN);\n\t/* musl's PTHREAD_STACK_MIN (2048) is no multiple of a page and no stack a thread starts on: scenarios use 64 KiB. */\n\tif (minstacksize < 65536)\n\t\tminstacksize = 65536;\n",
+    ),
+    'stress/threads/pthread_create/threads_scenarii.c': (
+        '\tminstacksize = sysconf(_SC_THREAD_STACK_MIN);\n',
+        "\tminstacksize = sysconf(_SC_THREAD_STACK_MIN);\n\t/* musl's PTHREAD_STACK_MIN (2048) is no multiple of a page and no stack a thread starts on: scenarios use 64 KiB. */\n\tif (minstacksize < 65536)\n\t\tminstacksize = 65536;\n",
+    ),
+    'conformance/interfaces/pthread_attr_setstack/6-1.c': (
+        '#define STACKSIZE PTHREAD_STACK_MIN - sysconf(_SC_PAGE_SIZE)',
+        '#define STACKSIZE (PTHREAD_STACK_MIN - 1)',
+    ),
+    'conformance/interfaces/pthread_attr_setstacksize/4-1.c': (
+        '#define STACKSIZE PTHREAD_STACK_MIN - sysconf(_SC_PAGE_SIZE)',
+        '#define STACKSIZE (PTHREAD_STACK_MIN - 1)',
+    ),
+    'conformance/interfaces/pthread_create/1-5.c': (
+        '/* The overflow function is used to test the stack overflow */',
+        "/* The overflow function is used to test the stack overflow */\n/* musl's PTHREAD_STACK_MIN is 2048: the tests fill the 64 KiB of the scenarios. */\n#define sysconf(n) ((n) == _SC_THREAD_STACK_MIN ? (sysconf(n) < 65536 ? 65536L : sysconf(n)) : sysconf(n))",
+    ),
+    'conformance/interfaces/pthread_create/3-2.c': (
+        '/* The overflow function is used to test the stack overflow */',
+        "/* The overflow function is used to test the stack overflow */\n/* musl's PTHREAD_STACK_MIN is 2048: the tests fill the 64 KiB of the scenarios. */\n#define sysconf(n) ((n) == _SC_THREAD_STACK_MIN ? (sysconf(n) < 65536 ? 65536L : sysconf(n)) : sysconf(n))",
+    ),
 }
 
 

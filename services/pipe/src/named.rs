@@ -695,35 +695,36 @@ mod tests {
             })
             .collect();
         let bytes = [0x5a; ATOMIC];
-        for _ in 0..(CAPACITY / ATOMIC - 1) {
-            assert_eq!(
-                p.write_endpoint(&held, writers[0], &bytes, &mut wakes),
-                Ok(Some(ATOMIC))
-            );
-        }
+        // Leave the second writer one byte short of a whole record.
+        let prefix = CAPACITY - ATOMIC + 1;
         assert_eq!(
-            p.write_endpoint(&held, writers[0], &bytes[..ATOMIC / 2], &mut wakes),
-            Ok(Some(ATOMIC / 2))
+            p.write_endpoint(&held, writers[0], &bytes[..prefix], &mut wakes),
+            Ok(Some(prefix))
         );
-        let before = p.stat_endpoint(&held, read).unwrap().1;
+        let record = [0x33; ATOMIC];
         assert_eq!(
-            p.write_endpoint(&held, writers[1], &[0x33; ATOMIC], &mut wakes),
+            p.write_endpoint(&held, writers[1], &record, &mut wakes),
             Err(AGAIN)
         );
-        assert_eq!(p.stat_endpoint(&held, read).unwrap().1, before);
+        p.set_flags_endpoint(&held, writers[1], 0).unwrap();
+        assert_eq!(
+            p.write_endpoint(&held, writers[1], &record, &mut wakes),
+            Ok(None)
+        );
+        assert_eq!(p.stat_endpoint(&held, read).unwrap().1 as usize, prefix);
         let mut out = [0; CAPACITY];
         assert_eq!(
             p.read_endpoint(&held, read, &mut out, &mut wakes),
-            Ok(Some(before as usize))
+            Ok(Some(prefix))
         );
-        assert!(out[..before as usize].iter().all(|&b| b == 0x5a));
+        assert_eq!(out[..prefix], bytes[..prefix]);
         p.close_endpoint(&mut held, writers[0], &mut wakes).unwrap();
         assert_eq!(
             p.read_endpoint(&held, read, &mut out, &mut wakes),
             Err(AGAIN)
         );
         assert_eq!(
-            p.write_endpoint(&held, writers[1], &bytes, &mut wakes),
+            p.write_endpoint(&held, writers[1], &record, &mut wakes),
             Ok(Some(ATOMIC))
         );
         p.close_endpoint(&mut held, writers[1], &mut wakes).unwrap();
@@ -731,6 +732,7 @@ mod tests {
             p.read_endpoint(&held, read, &mut out, &mut wakes),
             Ok(Some(ATOMIC))
         );
+        assert_eq!(out[..ATOMIC], record);
         assert_eq!(
             p.read_endpoint(&held, read, &mut out, &mut wakes),
             Ok(Some(0))

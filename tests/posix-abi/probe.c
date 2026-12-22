@@ -28,9 +28,9 @@ extern char **environ;
 
 _Static_assert(sizeof(pthread_t) == 8, "pthread ID ABI");
 _Static_assert(sizeof(sigset_t) == 8, "signal set ABI");
-_Static_assert(sizeof(struct sigaction) == 32, "signal action ABI");
-_Static_assert(offsetof(struct sigaction, sa_flags) == 8, "signal flags offset");
-_Static_assert(offsetof(struct sigaction, sa_mask) == 24, "signal mask offset");
+_Static_assert(sizeof(struct sigaction) == 152, "signal action ABI of musl");
+_Static_assert(offsetof(struct sigaction, sa_flags) == 136, "signal flags offset");
+_Static_assert(offsetof(struct sigaction, sa_mask) == 8, "signal mask offset");
 _Static_assert(sizeof(stack_t) == 24, "signal stack ABI");
 _Static_assert(sizeof(mcontext_t) == 4384, "machine context ABI");
 _Static_assert(_Alignof(mcontext_t) == 16, "machine context alignment");
@@ -50,7 +50,7 @@ _Static_assert(offsetof(struct stat, st_atim) == 72, "stat timestamp offset");
 _Static_assert(sizeof(struct timespec) == 16, "timespec ABI");
 _Static_assert(offsetof(struct dirent, d_name) == 19, "dirent64 name offset");
 _Static_assert(O_DIRECTORY == 040000, "arm64 O_DIRECTORY");
-_Static_assert(PTHREAD_STACK_MIN == 65536, "minimum stack");
+_Static_assert(PTHREAD_STACK_MIN == 2048, "minimum stack of musl");
 
 static volatile sig_atomic_t signal_calls;
 static volatile sig_atomic_t signal_bad;
@@ -1170,12 +1170,13 @@ static int probe(int argc, char **argv) {
     if (read(fd, NULL, 0) != -1 || errno != EBADF || close(copy) != 0) return 6;
     if (open("/missing", O_RDONLY) != -1 || errno != ENOENT) return 7;
     if (open("/etc/motd", O_ACCMODE) != -1 || errno != EINVAL) return 9;
-    /* PATH_MAX is 512 with the terminator: 511 bytes of path are the most. */
+    /* The layer takes 512 bytes with the terminator: 511 bytes of path are the most
+       (PATH_MAX is 4096, musl's, and pathconf says 512). */
     char too_long[513 + 1];
     too_long[0] = '/';
     for (size_t i = 1; i < sizeof(too_long) - 1; i++) too_long[i] = 'x';
     too_long[512] = 0;
-    if (PATH_MAX != 512 || open(too_long, O_RDONLY) != -1 || errno != ENAMETOOLONG) return 10;
+    if (open(too_long, O_RDONLY) != -1 || errno != ENAMETOOLONG) return 10;
     too_long[511] = 0;
     /* Keep this PATH_MAX fixture within NAME_MAX for each component. */
     too_long[255] = '/';

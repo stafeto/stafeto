@@ -132,6 +132,7 @@ mod lvgl_image;
 mod lvgl_scenario;
 mod measure;
 mod monitor;
+mod musl_abi;
 mod nano_dialog;
 mod native_scopes;
 #[cfg(test)]
@@ -10605,8 +10606,11 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 /// joins them with the lazy thread stacks (#1083, #1084; pin-18b265b1 and the
 /// layer's `stack_map`) the parent of the names workload is 580 pages, measured
 /// with `process-steps 4` and `process-steps 7`: four pages over the 576 of the
-/// nine tenths.
-const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 4;
+/// nine tenths. With the layouts and constants of musl (#1073), the pipe that
+/// writes 4096 bytes whole (#1112) and batch 65 the parent is 582 pages, measured
+/// with `process-steps 4` (582 passes with six, fails with five) and
+/// `process-steps 7`: six pages over the 576.
+const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 6;
 
 /// Published concurrent snapshots must preserve the part's memory reserve.
 fn check_process_memory_reserve(lines: &[String]) -> Result<(), String> {
@@ -10970,11 +10974,11 @@ fn process_steps(machine: &qemu::Machine, branches: u32, grid: bool) -> Result<(
         ));
     }
     // Every step of the pipe service (5e) stays under term B: a copy of
-    // one message and up to 8 notifications, one description of a session
+    // one message or page and up to 8 notifications, one description of a session
     // that went, a Clone of up to 32 ends, the cancels, the flags, Stat
     // and Abandon. The probe's role steppipes makes each of them, the
     // first ones at their longest.
-    for kind in [2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 65] {
+    for kind in [2, 3, 4, 5, 6, 7, 9, 10, 11, 12, 13, 54, 55, 65] {
         let ticks = pipe.iter().find(|(k, ..)| *k == kind).map_or(0, |r| r.1);
         if ticks == 0 || ticks > RAM_STEP_MAX {
             return Err(format!(
@@ -18852,8 +18856,8 @@ mod tests {
         };
         assert!(check_process_memory_reserve(&[workload(90, 100)]).is_ok());
         // Nine tenths of the quota and SNAPSHOT_BUDGET_GROWTH_PAGES pages more.
-        assert!(check_process_memory_reserve(&[workload(94, 100)]).is_ok());
-        assert!(check_process_memory_reserve(&[workload(95, 100)]).is_err());
+        assert!(check_process_memory_reserve(&[workload(96, 100)]).is_ok());
+        assert!(check_process_memory_reserve(&[workload(97, 100)]).is_err());
         assert!(check_process_memory_reserve(&[workload(0, 0)]).is_err());
         assert!(check_process_memory_reserve(&[]).is_err());
         assert!(check_process_memory_reserve(&[boundary(99, 100)]).is_err());

@@ -12,16 +12,20 @@ use posix_abi::constants::EINVAL;
 use posix_abi::signals::{SigAction, SigSet};
 use posix_types::Timespec;
 
-/// relibc's `struct sigaction` (Linux AArch64): handler, flags, restorer,
-/// mask.
+/// relibc's `struct sigaction` (musl 1.2.5 for aarch64, series 0.10): the
+/// handler, the mask (128 bytes, of which the layer reads the first eight),
+/// the flags, the restorer.
 #[repr(C)]
 pub struct LinuxSigaction {
     handler: usize,
+    mask: u64,
+    mask_rest: [u64; 15],
     flags: c_int,
     restorer: usize,
-    mask: u64,
 }
-const _: () = assert!(core::mem::size_of::<LinuxSigaction>() == 32);
+const _: () = assert!(core::mem::size_of::<LinuxSigaction>() == 152);
+const _: () = assert!(core::mem::offset_of!(LinuxSigaction, flags) == 136);
+const _: () = assert!(core::mem::offset_of!(LinuxSigaction, restorer) == 144);
 
 /// Linux's SA_ flags the layer has, with the layer's values.
 const FLAGS: [(u32, i32); 7] = [
@@ -76,6 +80,7 @@ pub unsafe extern "C" fn stafeto_sigaction(
             flags: to_linux_flags(previous.flags),
             restorer: 0,
             mask: previous.mask,
+            mask_rest: [0; 15],
         };
     }
     0

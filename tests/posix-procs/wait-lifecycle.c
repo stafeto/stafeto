@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+/* The stack these probes ask for: PTHREAD_STACK_MIN is musl's 2048, which no thread starts on. */
+#ifndef STACK_64K
+#define STACK_64K (64 * 1024)
+#endif
 /* Only included by lifetime.c, after wait-locks.c. A wait that ends by a handler that
  * leaves the thread, by a jump, by exec in a forked child or by the death of its
  * process leaves nothing in the service: the holder lets go and takes the range again by
@@ -91,7 +95,7 @@ static void lifecycle_turns(unsigned mode) {
     expect("lifecycle handler", sigaction(SIGUSR1, &action, &previous), 0);
     pthread_attr_t attr;
     expect("lifecycle attrs", pthread_attr_init(&attr), 0);
-    expect("lifecycle 64 KiB", pthread_attr_setstacksize(&attr, PTHREAD_STACK_MIN), 0);
+    expect("lifecycle 64 KiB", pthread_attr_setstacksize(&attr, STACK_64K), 0);
     lifecycle_mode = (int)mode;
     for (unsigned turn = 0; turn < 20; turn++) {
         lifecycle_seen = 0; lifecycle_result = 777;
