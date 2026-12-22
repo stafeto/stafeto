@@ -732,6 +732,17 @@ pub(crate) fn commit_main_stack() -> Result<(), i32> {
     commit_lazy(Some(rt::abi::INIT_STACK_TOP as usize - 1), u64::MAX)
 }
 
+/// The lowest address and the size of the main thread's stack, the stack the
+/// loader made right under `abi::INIT_STACK_TOP`: None when the map holds no
+/// piece there (a program of a boot image has its stack outside the map).
+pub fn main_stack() -> Option<(usize, usize)> {
+    let top = rt::abi::INIT_STACK_TOP as usize;
+    heap(|state| {
+        let piece = state.map.piece(state.map.find(top - 1)?);
+        Some((piece.address, top - piece.address))
+    })
+}
+
 /// Whether a fault at `address`, a translation fault of a data access, is
 /// one of a lazy stack the quota could not pay for: the page is in a lazy
 /// piece with access, so the layer meant it to have a frame (SIGBUS).

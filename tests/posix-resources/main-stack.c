@@ -9,6 +9,8 @@
 /* From the program's Rust side (src/main.rs): the pages of the main stack, those with frames, the
  * touches of its pages that entered the kernel and the address of its lowest page. */
 int stafeto_probe_main_stack(unsigned long long *out);
+unsigned long long stafeto_probe_memory_used(void);
+unsigned long long stafeto_probe_memory_quota(void);
 
 #define STACK_PAGE 4096
 #define STACK_LEVEL 4096
@@ -84,6 +86,8 @@ static int stack_fifo_role(void);
 static int stack_inherit_role(void);
 static int stack_quota_role(void);
 static int stack_data_role(void);
+static int stack_attr_role(void);
+static int stack_idle_role(void);
 
 static int stack_role(const char *role) {
     stack_leaf = stack_deep_leaf;
@@ -114,6 +118,8 @@ static int stack_role(const char *role) {
     if (strcmp(role, "main-stack-inherit") == 0) return stack_inherit_role();
     if (strcmp(role, "main-stack-quota") == 0) return stack_quota_role();
     if (strcmp(role, "main-stack-data") == 0) return stack_data_role();
+    if (strcmp(role, "main-stack-attr") == 0) return stack_attr_role();
+    if (strcmp(role, "main-stack-idle") == 0) return stack_idle_role();
     return 99;
 }
 
@@ -253,6 +259,31 @@ static int stack_data_role(void) {
     return untouched == touched && touched == locked ? 0 : 93;
 }
 
+/* pthread_getattr_np of the main thread names the stack the loader made: 1 MiB right under 4 GiB,
+ * with the address of a local in it. */
+static int stack_attr_role(void) {
+    pthread_attr_t attr;
+    void *base = NULL;
+    size_t size = 0;
+    int local = 0;
+    unsigned long long now[4];
+    if (pthread_getattr_np(pthread_self(), &attr) || pthread_attr_getstack(&attr, &base, &size)) return 100;
+    if (!stack_counters(now)) return 101;
+    printf("posix-resources: main stack: pthread_getattr_np gives base %p size %lu\n", base, (unsigned long)size);
+    uintptr_t top = (uintptr_t)base + size;
+    if (top != 0x100000000UL || size != 1u << 20 || (uintptr_t)base != now[3]) return 102;
+    return (uintptr_t)&local >= (uintptr_t)base && (uintptr_t)&local < top ? 0 : 103;
+}
+
+/* What an idle process holds: the bytes its quota has paid for, and the stack's pages with frames. */
+static int stack_idle_role(void) {
+    unsigned long long now[4];
+    if (!stack_counters(now)) return 110;
+    printf("posix-resources: main stack: an idle process holds %llu bytes of its quota of %llu, %llu pages of the stack among them\n",
+           stafeto_probe_memory_used(), stafeto_probe_memory_quota(), now[1]);
+    return 0;
+}
+
 /* A child that starts in SCHED_FIFO at priority 1. */
 static int stack_row_fifo(const char *role) {
     char *args[] = {"resources", (char *)role, NULL};
@@ -300,5 +331,7 @@ static void main_stack(void) {
     check("main stack: SCHED_FIFO inherited, the frames are there at the start", stack_row_fifo("main-stack-inherit"));
     check("main stack: a touch the quota cannot pay for is SIGBUS on the alternate stack", stack_row("main-stack-quota", 0, 0));
     check("main stack: RLIMIT_DATA counts none of its pages", stack_row("main-stack-data", 0, 0));
+    check("main stack: pthread_getattr_np names the stack the loader made", stack_row("main-stack-attr", 0, 0));
+    check("main stack: an idle process", stack_row("main-stack-idle", 0, 0));
     if (failures == before) puts("posix-resources: main stack of 1 MiB ok");
 }

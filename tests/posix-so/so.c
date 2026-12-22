@@ -396,6 +396,17 @@ static void stack_protector(void) {
 }
 
 
+/* 15: the stack of the main thread: pthread_getattr_np of a dynamic program names the 1 MiB the
+ * loader made, base and size. */
+static void main_stack(void) {
+    char buf[512];
+    int status = -1;
+    char *argv[] = {(char *)"/bin/so-hello", (char *)"stack", NULL};
+    int error = run(argv, buf, sizeof buf, &status);
+    check(16384, "pthread_getattr_np of the main thread of a dynamic program gives its stack",
+          error == 0 && exited_with(status, 0));
+}
+
 /* A pathname of 4000 bytes under /proc: the library brings it down to the 511 bytes the services
  * take, and the files of /proc are made as for the short name. */
 static void long_proc(void) {
@@ -458,6 +469,7 @@ int main(int argc, char **argv) {
     secure();
     dl();
     stack_protector();
+    main_stack();
     rewrite();
     spawn_times();
     long_proc();

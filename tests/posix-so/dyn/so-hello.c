@@ -6,6 +6,7 @@
  * stdout, errno in two threads, the order of the constructors, a weak
  * undefined symbol. "wait" waits for a byte on its input; "fork" and "exec"
  * go through fork and execv of itself. The output is one line per mode. */
+#define _GNU_SOURCE
 #include <stdint.h>
 #include <dlfcn.h>
 #include <elf.h>
@@ -150,6 +151,18 @@ int main(int argc, char **argv) {
         return read(0, &byte, 1) == 1 ? 0 : 1;
     }
     if (strcmp(mode, "dl") == 0) return dl();
+    if (strcmp(mode, "stack") == 0) {
+        /* pthread_getattr_np of the main thread: the stack the loader made, 1 MiB right under
+         * 4 GiB, and the address of a local lies in it. */
+        pthread_attr_t attr;
+        void *base;
+        size_t size;
+        int local = 0;
+        if (pthread_getattr_np(pthread_self(), &attr) || pthread_attr_getstack(&attr, &base, &size)) return 1;
+        uintptr_t top = (uintptr_t)base + size;
+        return top == 0x100000000UL && size == 1u << 20 && (uintptr_t)&local >= (uintptr_t)base
+                       && (uintptr_t)&local < top ? 0 : 2;
+    }
     if (strcmp(mode, "guard") == 0)
         return __stack_chk_guard != 0 && (__stack_chk_guard & 0xff) == 0 ? 0 : 1;
     if (strcmp(mode, "smash") == 0) {
