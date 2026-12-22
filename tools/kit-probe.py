@@ -51,6 +51,8 @@ def probe(work, version):
     shutil.copyfile(ROOT / "tools/kit-probe.rs", work / "main.rs")
     shutil.copyfile(ROOT / "tools/kit-align.rs", work / "align.rs")
     shutil.copyfile(ROOT / "tools/kit-tls.c", work / "tls-align.c")
+    shutil.copyfile(ROOT / "tools/kit-math.c", work / "math-gnu.c")
+    shutil.copyfile(ROOT / "tools/kit-c11.c", work / "math-c11.c")
     shutil.copyfile(ROOT / "target/busybox/source/scripts/echo.c", work / "echo.c")
     (work / "hello.c").write_text('#include <stdio.h>\nint main(void){puts("kit c ok");return 0;}\n')
     (work / "Cargo.toml").write_text("""[package]
@@ -78,6 +80,8 @@ path = "align.rs"
                 ["stafeto-cc", "-static", "hello.c", "-o", "kit-static"],
                 ["stafeto-cc", "echo.c", "-o", "kit-echo"],
                 ["stafeto-cc", "-static", "tls-align.c", "-o", "kit-tls", "-lpthread"],
+                ["stafeto-cc", "-D_GNU_SOURCE", "-Wall", "-Werror", "math-gnu.c", "-o", "kit-math"],
+                ["stafeto-cc", "-std=c11", "-Wall", "-Werror", "math-c11.c", "-o", "kit-c11"],
                 ["cargo", "build", "--release", "--offline"]]
     prefix = []
     if sys.platform == "darwin":
@@ -136,10 +140,10 @@ path = "align.rs"
         subprocess.run([*prefix, *cmd], env=env, cwd=work, check=True)
     out = ROOT / "target/kit-probe"
     out.mkdir(exist_ok=True)
-    for name in ["kit-dynamic", "kit-static", "kit-echo", "kit-std", "kit-fmt", "kit-tls", "kit-align"]:
+    for name in ["kit-dynamic", "kit-static", "kit-echo", "kit-std", "kit-fmt", "kit-tls", "kit-align", "kit-math", "kit-c11"]:
         binary = work / name if (work / name).exists() else work / "target" / TARGET / "release" / name
         elf = binary.read_bytes()
-        if (b"/lib/ld.so\0" in elf) != (name in ("kit-dynamic", "kit-echo")):
+        if (b"/lib/ld.so\0" in elf) != (name in ("kit-dynamic", "kit-echo", "kit-math", "kit-c11")):
             raise SystemExit(f"{name}: wrong linkage")
         shutil.copyfile(binary, out / name)
 
