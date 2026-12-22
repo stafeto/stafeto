@@ -3,8 +3,9 @@
 
 //! The Ethernet controller of the RP1 with no network stack (stafeto#1230, step 3): the program
 //! reads the link from the PHY (the `rp1` service brought it up), brings the controller up with
-//! `gem::up::bring_up` over the rings and buffers of its two DMA objects, sends frames
-//! (broadcast ARP requests of five lengths, once a second) for `RUN_S` seconds. It then stops the controller, closes the inbound window and prints the
+//! `gem::up::bring_up` over the rings and buffers of its two DMA objects, sends a few frames
+//! (broadcast ARP requests of five lengths, then once a second) and shows the frames it receives,
+//! for `RUN_S` seconds. It then stops the controller, closes the inbound window and prints the
 //! controller's counters.
 //!
 //! Records: windows `gem` (the controller's registers, 16 KiB) and `bridge` (one page of the PCIe
@@ -201,7 +202,7 @@ fn main(_: u64) -> u64 {
     );
 
     let start = time::now();
-    let (mut sent, mut done, mut bad) = (0u32, 0u32, 0u32);
+    let (mut sent, mut done, mut got_frames, mut bad, mut shown) = (0u32, 0u32, 0u32, 0u32, 0u32);
     let mut next_send = SEND_FROM_S;
     let mut tx_free: [u16; 256] = [0; 256];
     for (i, slot) in tx_free.iter_mut().enumerate() {
@@ -244,13 +245,40 @@ fn main(_: u64) -> u64 {
             tx_free[tx_have] = tx.n;
             tx_have += 1;
         }
+        while let Some(rx) = rings.rx_take(&mut mem) {
+            got_frames += 1;
+            if !rx.ok {
+                bad += 1;
+            }
+            if shown < 24 {
+                shown += 1;
+                // SAFETY: the buffer is the program's again (`rx_take`).
+                let frame = unsafe {
+                    core::slice::from_raw_parts(
+                        (NET_AT + rx.n as usize * BUFFER_LEN + HDR_LEN) as *const u8,
+                        rx.len.min(64),
+                    )
+                };
+                let ethertype = if frame.len() >= 14 {
+                    u16::from_be_bytes([frame[12], frame[13]])
+                } else {
+                    0
+                };
+                let _ = writeln!(
+                    out,
+                    "gem-probe: rx len {} ethertype {ethertype:#06x} ok {}",
+                    rx.len, rx.ok
+                );
+            }
+            let _ = rings.rx_give(&mut mem, rx.n);
+        }
         pause_us(200);
     }
     let idle = up.stop(&mut regs, &mut window);
     let stats = up::stats(&mut regs);
     let _ = writeln!(
         out,
-        "gem-probe: sent {sent} done {done} bad {bad}, transmitter idle {idle}, window closed {}",
+        "gem-probe: sent {sent} done {done} received {got_frames} bad {bad}, transmitter idle {idle}, window closed {}",
         !window.is_open()
     );
     let _ = writeln!(
