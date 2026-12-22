@@ -3762,12 +3762,67 @@ static int redirect_under_signals(void) {
     return 0;
 }
 
+static volatile sig_atomic_t starting, delivered;
+
+static void startup_signal(int sig) {
+    if (sig == SIGALRM && starting) delivered++;
+}
+
+/* This runs in a fresh copy of the main thread. Paint only below the
+ * current SP, before starting the timer. Keep the timer live across every
+ * attempt, including the masked part of exec and the return to the caller. */
+static int startup_depth(int spawn) {
+    char *args[] = {"posix-data", "stack-child", NULL};
+    struct sigaction action = {.sa_handler = startup_signal, .sa_flags = SA_RESTART};
+    sigemptyset(&action.sa_mask);
+    DATA_CHECK(sigaction(SIGALRM, &action, NULL) == 0);
+    timer_t timer;
+    struct sigevent event = {.sigev_notify = SIGEV_SIGNAL, .sigev_signo = SIGALRM};
+    DATA_CHECK(timer_create(CLOCK_MONOTONIC, &event, &timer) == 0);
+    struct itimerspec tick = {.it_interval = {0, 1000000}, .it_value = {0, 1000000}};
+    uintptr_t sp;
+    __asm__ volatile("mov %0, sp" : "=r"(sp) :: "memory");
+    const uintptr_t top = 0x100000000UL, low = top - 65536;
+    DATA_CHECK(sp > low && sp < top);
+    for (uintptr_t p = low; p < sp; p++) *(volatile unsigned char *)p = 0xa5;
+    unsigned long long begin = now_us();
+    DATA_CHECK(timer_settime(timer, 0, &tick, NULL) == 0);
+    for (int i = 0; i < 64 && delivered < 4; i++) {
+        pid_t pid = 0;
+        starting = 1;
+        if (spawn) {
+            DATA_CHECK(posix_spawnp(&pid, "/bin/posix-data", NULL, NULL, args, environ) == 0);
+        } else {
+            DATA_CHECK(execve("/bin/no-stack-child", args, environ) == -1 && errno == ENOENT);
+        }
+        starting = 0;
+        if (spawn) DATA_CHECK(wait_ok(pid) == 0);
+    }
+    DATA_CHECK(timer_delete(timer) == 0);
+    uintptr_t p = low;
+    while (p < sp && *(volatile unsigned char *)p == 0xa5) p++;
+    printf("posix-data: %s with %d signals used %lu bytes, %lu free, %llu us\n",
+           spawn ? "posix_spawnp" : "execve", delivered, top - p, p - low, now_us() - begin);
+    DATA_CHECK(delivered >= 4 && p > low && p < sp);
+    return 0;
+}
+
+static int startup_stack(void) {
+    for (int spawn = 0; spawn <= 1; spawn++) {
+        pid_t pid = fork();
+        if (!pid) _exit(startup_depth(spawn));
+        DATA_CHECK(pid > 0 && wait_ok(pid) == 0);
+    }
+    return 0;
+}
+
 static int first(void) {
     if (getuid() != 0) {
         printf("posix-data: the probe is not user 0\n");
         return 20;
     }
     run_check("no layer service is not waited for", no_layer_service_is_not_waited_for);
+    run_check("startup stack under signals", startup_stack);
     run_check("read pub whole", read_whole);
     run_check("pread", read_by_pread);
     run_check("lseek", seeking);
@@ -3844,6 +3899,7 @@ static int launcher(void) {
 }
 
 int main(int argc, char **argv) {
+    if (argc > 1 && strcmp(argv[1], "stack-child") == 0) return 0;
     if (argc > 2 && strcmp(argv[1], "cache-exec") == 0) return cache_exec(atoi(argv[2]));
     if (argc > 2 && strcmp(argv[1], "append-child") == 0) return append_lines("/data/w-append", argv[2][0]);
     if (argc > 2 && strcmp(argv[1], "child-write") == 0) return child_write(argv);

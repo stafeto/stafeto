@@ -230,8 +230,9 @@ pub const STEPS_CHECKS: [&str; 6] = [
 ];
 
 /// The checks of the read role.
-pub const READ_CHECKS: [&str; 32] = [
+pub const READ_CHECKS: [&str; 33] = [
     "no layer service is not waited for",
+    "startup stack under signals",
     "read pub whole",
     "pread",
     "lseek",

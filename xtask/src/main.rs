@@ -3204,6 +3204,7 @@ commands:
             `nginx -T` and the SHA-256 of /www, and fetches every file
   event-suites         run the libuv and mio pass lists on the network image
   rust-overflow        check std stack overflow diagnostics on main and worker threads
+  start-stack          check the direct call paths of spawn, exec and fork
   posix-net instances  run one worker on each CPU of two, homed on the instance of its CPU
   posix-net boundaries        check ABI limits on the host and in the guest
   posix-net [steps] [MACHINE] run `posix-net` in the guest: the limit of 1 024
@@ -3613,6 +3614,7 @@ fn main() {
             Some(other) => Err(format!("posix-map: unknown argument {other}")),
         },
         Some("libc-so") => libc_so(),
+        Some("start-stack") => wcet::start_stack(),
         Some("posix-so") => match args.get(1).map(String::as_str) {
             None => posix_so_run(false, false),
             // Instructions count as time, so the times of the spawns repeat.
@@ -14347,6 +14349,7 @@ fn host_tests() -> Result<(), String> {
     // The tests of lib/dynlink read the real libc.so and the programs of
     // its probe: here their absence is a failure, not a skip.
     libc_so()?;
+    wcet::start_stack()?;
     for script in [
         "tools/test_os_test_build.py",
         "tools/test_open_posix_build.py",
