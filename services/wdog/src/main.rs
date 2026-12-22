@@ -330,8 +330,12 @@ impl Service<0> for Dog {
         let enter = now();
         let late = ticks_to_ns(enter).saturating_sub(rt::service::last_due_ns());
         let t0 = now();
-        // SAFETY: the window maps the page of the power manager at REGS_AT; one aligned store.
-        unsafe { mmio::write32(REGS_AT + PM_WDOG, FEED) };
+        // The time limit holds in the timing build too: after it the register is not written (a
+        // build that fed for ever left the board without a way to reset it).
+        if !self.limited {
+            // SAFETY: the window maps the page of the power manager at REGS_AT; one aligned store.
+            unsafe { mmio::write32(REGS_AT + PM_WDOG, FEED) };
+        }
         let t1 = now();
         // SAFETY: a barrier has no other effect.
         unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
