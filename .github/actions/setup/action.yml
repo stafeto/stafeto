@@ -46,6 +46,9 @@ runs:
           "clang-$LLVM_VERSION" "lld-$LLVM_VERSION" "llvm-$LLVM_VERSION" make python3 git curl bubblewrap \
           ca-certificates bzip2 xz-utils patch gawk ninja-build pkg-config libglib2.0-dev libpixman-1-dev libslirp-dev python3-venv flex bison libexpat1-dev \
           nghttp2-client
+        # Ubuntu denies user namespaces to a program with no AppArmor profile, and bubblewrap
+        # (kit-probe) needs one. The runner is thrown away after the job.
+        sudo sysctl -w -e kernel.apparmor_restrict_unprivileged_userns=0
         echo "/usr/lib/llvm-$LLVM_VERSION/bin" >> "$GITHUB_PATH"
         "/usr/lib/llvm-$LLVM_VERSION/bin/clang" --version | head -1
 
