@@ -629,21 +629,34 @@ pub fn lazy_fault(process: NonNull<Process>, va: u64) -> bool {
     {
         return false;
     }
-    let access = m.access();
+    let access = if m.is_protecting() && cfg!(feature = "break-lazy-stale-access") {
+        Access::ReadWrite
+    } else {
+        m.access()
+    };
     if access == Access::None && !cfg!(feature = "break-lazy-no-access") {
         return false;
     }
     let page = va & !(PAGE_SIZE - 1);
-    if super::translate(process, page as usize).is_some() {
+    if super::translate(process, page as usize).is_some()
+        && !cfg!(feature = "break-lazy-charge-twice")
+    {
         // Another thread of the process took this page meanwhile.
         return true;
     }
-    let i = ((page - m.start) >> kcore::PAGE_SHIFT) as usize + m.offset as usize;
+    let offset = if cfg!(feature = "break-lazy-offset") {
+        0
+    } else {
+        m.offset as usize
+    };
+    let i = ((page - m.start) >> kcore::PAGE_SHIFT) as usize + offset;
     let mut frame = memory::lazy_frame(m.object, i);
+    if (frame == 0 || cfg!(feature = "break-lazy-charge-twice"))
+        && charge(process, PAGE_SIZE).is_err()
+    {
+        return false;
+    }
     if frame == 0 {
-        if charge(process, PAGE_SIZE).is_err() {
-            return false;
-        }
         frame = memory::place(m.object, i);
     }
     memory::note_fault(m.object);
@@ -654,6 +667,7 @@ pub fn lazy_fault(process: NonNull<Process>, va: u64) -> bool {
         memory::attrs(m.object, access),
     )
     .is_ok()
+        || cfg!(feature = "break-lazy-charge-twice")
 }
 
 /// Shows page `i` of the lazy object `m`, which `mem_commit` just gave the

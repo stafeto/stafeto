@@ -14262,3 +14262,151 @@ pub fn a_foreign_read_of_a_lazy_page_with_no_frame_faults_and_charges_nothing(
         Ok(())
     })
 }
+
+// The support of the two-CPU tests of lazy touches (ktest::el0, `Race`).
+
+/// One step of the script that a reference run replays (`lazy_reference`):
+/// a touch of a page, a mem_unmap, a mem_protect to Read or a mem_commit of
+/// `(first page, pages)`.
+pub(super) enum LazyOp {
+    Touch(usize),
+    Unmap(usize, usize),
+    Protect(usize, usize),
+    Commit(usize, usize),
+}
+
+/// What `lazy_race_setup` made in the process of a race: the handle to the
+/// process itself (OWNER_RIGHTS, which the teardown of the test closes), the
+/// handle to the lazy object and the object.
+pub(super) struct LazyRace {
+    pub own: Handle,
+    pub memory: Handle,
+    pub object: NonNull<Memory>,
+}
+
+/// A lazy object of `pages` pages in process `p`, mapped whole at `va`
+/// with read and write, made for `thread` of `p`, which has not started.
+pub(super) fn lazy_race_setup(
+    p: NonNull<Process>,
+    thread: NonNull<Thread>,
+    pages: u64,
+    va: usize,
+) -> Result<LazyRace, &'static str> {
+    let c = Caller { process: p, thread };
+    let (memory, object) = make_lazy(&c, pages)?;
+    let own = c.insert(Object::Process(p), OWNER_RIGHTS)?;
+    map_whole(&c, own, memory, pages, va, Access::ReadWrite)?;
+    Ok(LazyRace {
+        own,
+        memory,
+        object,
+    })
+}
+
+/// Runs `op` in `c` as the call or the touch it names, on the lazy object
+/// `h` mapped at `va` of the process behind `own`.
+fn lazy_apply(
+    c: &Caller,
+    own: Handle,
+    h: Handle,
+    va: usize,
+    op: LazyOp,
+) -> Result<(), &'static str> {
+    let long = |n: u16, args: &[u64]| {
+        let mut got = c.call(n, args);
+        while thread::long(c.thread).is_some() {
+            got = c.again(n);
+        }
+        check(got[0] == 0, "a call of the reference run failed")
+    };
+    match op {
+        LazyOp::Touch(page) => check(
+            touch(c, va + page * PAGE),
+            "a touch of the reference run did not resolve",
+        ),
+        LazyOp::Unmap(first, pages) => long(
+            Call::MemUnmap.number(),
+            &[own.0, (va + first * PAGE) as u64, (pages * PAGE) as u64],
+        ),
+        LazyOp::Protect(first, pages) => long(
+            Call::MemProtect.number(),
+            &[
+                own.0,
+                (va + first * PAGE) as u64,
+                (pages * PAGE) as u64,
+                Access::Read.raw(),
+            ],
+        ),
+        LazyOp::Commit(first, pages) => long(
+            Call::MemCommit.number(),
+            &[h.0, (first * PAGE) as u64, (pages * PAGE) as u64],
+        ),
+    }
+}
+
+/// What the quota of a process pays for the steps of `script` made one after
+/// the other, in a process of its own with a lazy object of `pages` pages
+/// mapped at `va`: the bytes charged from the mapping to the last step. The
+/// steps of a race, made by two threads at once, charge the same.
+pub(super) fn lazy_reference(
+    pages: u64,
+    va: usize,
+    script: fn(&mut dyn FnMut(LazyOp)),
+) -> Result<u64, &'static str> {
+    with_caller(|c| {
+        let (h, _) = make_lazy(c, pages)?;
+        let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
+        // The process of a race has pages mapped, which hold the tables above
+        // the leaf tables of the lazy mapping; this one gets a page of its own
+        // first, so that the steps pay the same.
+        let (page, _) = make_memory(c, 1)?;
+        map_whole(c, own, page, 1, USER_VA, Access::ReadWrite)?;
+        map_whole(c, own, h, pages, va, Access::ReadWrite)?;
+        let before = process::quota(c.process).used();
+        let mut result = Ok(());
+        script(&mut |op| {
+            if result.is_ok() {
+                result = lazy_apply(c, own, h, va, op);
+            }
+        });
+        let charged = process::quota(c.process).used().wrapping_sub(before);
+        c.close(own)?;
+        c.close(page)?;
+        c.close(h)?;
+        cleanup::drain();
+        result.map(|()| charged)
+    })
+}
+
+/// Gives `pages` frames back to the allocator with a pattern in them, so
+/// that a page a later touch takes shows what the kernel left it: a lazy
+/// object of a process of its own takes its pages, the test writes the
+/// pattern through the linear map, and the object goes.
+pub(super) fn lazy_dirty(pages: u64) -> Result<(), &'static str> {
+    with_caller(|c| {
+        let (h, m) = make_lazy(c, pages)?;
+        let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
+        map_whole(c, own, h, pages, LAZY_VA, Access::ReadWrite)?;
+        for i in 0..pages as usize {
+            check(
+                touch(c, LAZY_VA + i * PAGE),
+                "a touch of a dirty page failed",
+            )?;
+            let frame = lazy_frame_of(m, i);
+            // SAFETY: the frame belongs to the object of this test, and the
+            // linear map reaches it; nothing else uses it.
+            unsafe {
+                core::slice::from_raw_parts_mut(
+                    (LINEAR_BASE + frame as usize) as *mut u64,
+                    PAGE / 8,
+                )
+                .fill(0xA5A5_A5A5_A5A5_A5A5);
+            }
+        }
+        unmap_whole(c, own, pages, LAZY_VA)?;
+        c.close(own)?;
+        c.close(h)?;
+        cleanup::drain();
+        Ok(())
+    })
+}

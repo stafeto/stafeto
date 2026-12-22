@@ -828,8 +828,11 @@ pub fn place(m: NonNull<Memory>, i: usize) -> u64 {
         *slot = frame
             .expect("the budget of a memory object covers its frames")
             .into_raw();
-        // SAFETY: the frame was just handed out, and nothing else reaches it.
-        unsafe { phys::zero(*slot, 0) };
+        // The break leaves the bytes of a page that needs no node of the list.
+        if need > 1 || !cfg!(feature = "break-lazy-no-zero") {
+            // SAFETY: the frame was just handed out, and nothing else reaches it.
+            unsafe { phys::zero(*slot, 0) };
+        }
     }
     let frame = list.place(&mut taken, i);
     // The zeros are stores to a frame that a descriptor is about to show. The

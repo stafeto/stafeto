@@ -58,6 +58,8 @@ unsafe extern "C" {
     static el0_wait_loop: u8;
     static el0_pattern_yield: u8;
     static el0_mark: u8;
+    static el0_lazy_round: u8;
+    static el0_lazy_judge: u8;
     static el0_mark_then_exit: u8;
     static el0_fault_load: u8;
     static el0_fault_pc: u8;
@@ -145,6 +147,7 @@ const SVC_CONTINUE_CROWD: u16 = 0xFF08;
 const SVC_TAKE: u16 = 0xFF09;
 const SVC_TAKES_ALONE: u16 = 0xFF0A;
 const SVC_LOG_RACE: u16 = 0xFF0B;
+const SVC_LAZY_WAIT: u16 = 0xFF0C;
 
 const _: () =
     ::core::assert!(*abi::TEST_CALLS.start() <= SVC_NOP && SVC_PEND <= *abi::TEST_CALLS.end());
@@ -160,6 +163,7 @@ const _: () = ::core::assert!(
         && Call::MemMap.number() == 9
         && Call::MemUnmap.number() == 10
         && Call::MemProtect.number() == 11
+        && Call::MemCommit.number() == 43
         && Call::ProcessKill.number() == 13
         && Call::ProcessExit.number() == 14
         && Call::ThreadExit.number() == 17
@@ -478,6 +482,51 @@ const EL0_TESTS: &[El0Test] = &[
         name: "log_wake_a_writer_on_another_cpu_loses_no_wake",
         start: start_log_race,
         done: done_log_race,
+    },
+    El0Test {
+        name: "lazy_touches_of_one_page_from_two_cpus_charge_it_once",
+        start: start_race_same,
+        done: done_race_same,
+    },
+    El0Test {
+        name: "lazy_touches_of_neighbouring_pages_from_two_cpus_charge_each_once",
+        start: start_race_neighbours,
+        done: done_race_neighbours,
+    },
+    El0Test {
+        name: "lazy_touches_race_mem_unmap_on_another_cpu",
+        start: start_race_unmap,
+        done: done_race_unmap,
+    },
+    El0Test {
+        name: "lazy_touches_race_mem_protect_on_another_cpu",
+        start: start_race_protect,
+        done: done_race_protect,
+    },
+    El0Test {
+        name: "lazy_touches_race_mem_commit_of_the_same_range_on_another_cpu",
+        start: start_race_commit,
+        done: done_race_commit,
+    },
+    El0Test {
+        name: "lazy_touches_race_the_exit_of_the_process_at_once",
+        start: start_race_exit_0,
+        done: done_race_exit_0,
+    },
+    El0Test {
+        name: "lazy_touches_race_the_exit_of_the_process_after_a_short_delay",
+        start: start_race_exit_1,
+        done: done_race_exit_1,
+    },
+    El0Test {
+        name: "lazy_touches_race_the_exit_of_the_process_after_a_longer_delay",
+        start: start_race_exit_2,
+        done: done_race_exit_2,
+    },
+    El0Test {
+        name: "lazy_touches_race_the_exit_of_the_process_after_a_long_delay",
+        start: start_race_exit_3,
+        done: done_race_exit_3,
     },
     El0Test {
         name: "obj_takes_count_this_cpu_alone",
@@ -1267,6 +1316,7 @@ pub fn syscall(thread: NonNull<Thread>, number: u16) -> bool {
         }
         SVC_TAKES_ALONE => takes_alone(),
         SVC_LOG_RACE => log_race(),
+        SVC_LAZY_WAIT => lazy_wait(),
         SVC_PENDING => {
             // The timer fires at once, and its interrupt is pending when
             // send looks.
@@ -1433,6 +1483,9 @@ pub fn note_idle_stack() {
 /// finds it at the next poll. Every `interrupt_every` portions another
 /// interrupt comes the same way, with no alarm.
 pub fn portion_done() {
+    if PREPARING.load(Relaxed) {
+        return;
+    }
     let (alarm, now) = {
         let mut f = FIXTURE.lock();
         f.portions += 1;
@@ -1460,6 +1513,9 @@ pub fn portion_done() {
 /// the test counts it, with the most heads one took and the level it ran
 /// at.
 pub fn heads_taken(level: u8, heads: usize) {
+    if PREPARING.load(Relaxed) {
+        return;
+    }
     let mut f = FIXTURE.lock();
     let (portions, most, levels) = f.taken;
     f.taken = (portions + 1, most.max(heads), levels | 1 << level);
@@ -5084,6 +5140,424 @@ fn start_exit_remote(f: &mut Fixture) -> Result<(), &'static str> {
     f.ends[2] = true;
     Ok(())
 }
+
+// Touches of lazy memory from two CPUs (kernel decision lazy, 2026-12-21). Two threads of one
+// process run the rounds of el0_lazy_round in step on two CPUs; the page they touch, the call
+// the other makes at that moment and the pages that must come out are the `Race` of the test.
+// What each proves: no touch is lost (the process lives, no thread stored a failure code), each
+// page that has a frame has the one frame of its place in the object and a descriptor that
+// shows it (or none where the pages were unmapped), a page of a protected range is read only,
+// nobody sees the bytes a frame had before (the allocator holds frames with a pattern, which a
+// page must not show), and the quota of the process paid exactly what the same steps made one
+// after the other pay (`calls::lazy_reference`): one page for each page that has a frame, its
+// tables and the entries of the table of mappings. Ends at once on a machine with one CPU.
+
+/// The pages of the lazy object of a race, and the address its mapping begins at.
+const RACE_PAGES: u64 = 1024;
+const RACE_VA: usize = 0x400_0000;
+/// What the quota of an ended process still holds (measured: 4 pages, the same after every
+/// touch the tests of the exit make).
+const EXIT_RESIDUE: u64 = 4 * PAGE_SIZE;
+/// The frames the allocator holds with a pattern when a race begins.
+const RACE_DIRTY: u64 = 700;
+
+/// What one thread of a race does in each round (el0_lazy_round).
+struct Role {
+    action: u64,
+    first: u64,
+    stride: u64,
+    count: u64,
+    tag: u64,
+}
+
+const TOUCH: u64 = 0;
+const LOAD: u64 = 1;
+const UNMAP: u64 = 2;
+const PROTECT: u64 = 3;
+const COMMIT: u64 = 4;
+const EXIT: u64 = 5;
+
+struct Race {
+    /// The thread on the other CPU.
+    other: Role,
+    /// The thread on this CPU.
+    here: Role,
+    rounds: u64,
+    /// The steps of both threads, one after the other, for the reference run.
+    script: fn(&mut dyn FnMut(super::calls::LazyOp)),
+    /// The pages that must have a frame at the end.
+    wants: fn(usize) -> bool,
+    /// The pages that must have no descriptor at the end.
+    gone: fn(usize) -> bool,
+    /// The pages whose descriptor, if there is one, must not allow a store.
+    readonly: fn(usize) -> bool,
+    /// The race ends the process (the thread on this CPU calls process_exit).
+    exits: bool,
+}
+
+static RACE_OBJECT: AtomicPtr<memory::Memory> = AtomicPtr::new(core::ptr::null_mut());
+/// The bytes the process had paid when the threads began, and what the
+/// reference run paid.
+static RACE_BASE: AtomicU64 = AtomicU64::new(0);
+static RACE_CHARGED: AtomicU64 = AtomicU64::new(0);
+/// Set while `race_start` runs the calls that clean up (the fixture is held, which the hooks
+/// of the cleanup would take again).
+static PREPARING: AtomicBool = AtomicBool::new(false);
+/// Set by `lazy_wait` when the thread on the other CPU did not end in time.
+static RACE_LATE: AtomicBool = AtomicBool::new(false);
+
+fn none(_: usize) -> bool {
+    false
+}
+
+fn race_start(f: &mut Fixture, race: &Race) -> Result<(), &'static str> {
+    use super::calls;
+    if crate::smp::cpus() < 2 {
+        return Ok(());
+    }
+    RACE_LATE.store(false, Relaxed);
+    sched_process(f)?;
+    let p = f.processes[0].expect("the test's process");
+    let other = sched_thread(f, 0, &raw const el0_lazy_round, PRIORITY, FIFO)?;
+    let here_thread = sched_thread(f, 1, &raw const el0_lazy_round, PRIORITY, FIFO)?;
+    PREPARING.store(true, Relaxed);
+    let prepared = calls::lazy_reference(RACE_PAGES, RACE_VA, race.script)
+        .and_then(|charged| calls::lazy_dirty(RACE_DIRTY).map(|()| charged));
+    PREPARING.store(false, Relaxed);
+    let charged = prepared?;
+    let made = calls::lazy_race_setup(p, here_thread, RACE_PAGES, RACE_VA)?;
+    let slot = f
+        .handles
+        .iter()
+        .position(Option::is_none)
+        .expect("room for a handle");
+    f.handles[slot] = Some((p, made.own));
+    RACE_OBJECT.store(made.object.as_ptr(), Relaxed);
+    RACE_CHARGED.store(charged, Relaxed);
+    RACE_BASE.store(process::quota(p).used(), Relaxed);
+    for (t, role, judge) in [
+        (other, &race.other, 0),
+        (here_thread, &race.here, u64::from(!race.exits)),
+    ] {
+        set_args(
+            t,
+            &[
+                word(0),
+                RACE_VA as u64,
+                made.own.0,
+                made.memory.0,
+                role.action,
+                race.rounds,
+                role.first,
+                role.stride,
+                role.count,
+                role.tag,
+                judge,
+            ],
+        );
+    }
+    thread::set_cpu(other, usize::from(here() == 0));
+    f.ends[0] = true;
+    if race.exits {
+        f.ends[1] = true;
+        let judge = spawn(f, 2, &raw const el0_lazy_judge, 0)?;
+        sched::set_priority(judge, JUDGE, FIFO, false).map_err(|_| "no judge")?;
+    }
+    Ok(())
+}
+
+/// `svc #SVC_LAZY_WAIT`: waits until the thread in slot 0, which runs on the
+/// other CPU, has ended and the cleanup queue is empty (a process that ended
+/// is torn down by then), at most 4 s.
+fn lazy_wait() {
+    let thread = FIXTURE.lock().threads[0];
+    let Some(thread) = thread else { return };
+    let until = timer::now() + 4 * timer::frequency();
+    loop {
+        // SAFETY: the test holds a reference to its thread.
+        let ended = unsafe { thread.as_ref() }.sched.state() == State::Dead;
+        if ended && cleanup::len() == 0 {
+            return;
+        }
+        if timer::now() > until {
+            RACE_LATE.store(true, Relaxed);
+            return;
+        }
+        crate::qsbr::mark();
+        core::hint::spin_loop();
+    }
+}
+
+fn race_done(f: &Fixture, t: &Thread, race: &Race) -> Result<(), &'static str> {
+    if f.threads[0].is_none() || f.slot(t) != if race.exits { 2 } else { 1 } {
+        return Ok(());
+    }
+    let p = f.processes[0].expect("the test's process");
+    let failure = shared(f, 1);
+    if failure != 0 {
+        kprintln!("a thread of the race stored the failure code {failure}");
+        return Err(
+            "a thread of the race failed: its wait ran out, it read stale bytes or lost a store, or a call failed",
+        );
+    }
+    check(
+        !RACE_LATE.load(Relaxed),
+        "the thread on the other CPU, or the cleanup, did not end",
+    )?;
+    if race.exits {
+        // Every page and table the touches took was charged to the quota of the process,
+        // and the teardown gives each back: what stays is the same for every delay.
+        check(
+            process::quota(p).used() <= EXIT_RESIDUE,
+            "a page or a table that a touch took as the process ended was not given back",
+        )?;
+        return check(
+            matches!(state(f, 0), ProcessState::Exited { code: 0 }),
+            "the process did not end with its exit",
+        );
+    }
+    check(
+        matches!(state(f, 0), ProcessState::Alive),
+        "a touch was lost: a thread of the process faulted and the process ended",
+    )?;
+    let object = NonNull::new(RACE_OBJECT.load(Relaxed)).expect("the object of the race");
+    let mut frames = 0;
+    for i in 0..RACE_PAGES as usize {
+        let frame = {
+            let _section = obj::lock();
+            memory::lazy_frame(object, i)
+        };
+        let shown = process::translate(p, RACE_VA + i * PAGE);
+        check(
+            (frame != 0) == (race.wants)(i),
+            "a page has a frame it should not have, or lacks the one it should have",
+        )?;
+        frames += u64::from(frame != 0);
+        match shown {
+            Some((pa, descriptor)) => {
+                check(
+                    frame != 0 && pa == frame,
+                    "a page shows a frame other than the one of its place in the object",
+                )?;
+                check(!(race.gone)(i), "a page that was unmapped is mapped")?;
+                check(
+                    !(race.readonly)(i) || descriptor & (1 << 7) != 0,
+                    "a page of a protected range allows a store",
+                )?;
+            }
+            None => check(
+                frame == 0 || !(race.wants)(i),
+                "a touched page has no descriptor",
+            )?,
+        }
+    }
+    check(
+        memory::info(object).pages == frames,
+        "the object counts other pages than the ones that have a frame",
+    )?;
+    let paid = process::quota(p).used() - RACE_BASE.load(Relaxed);
+    if paid != RACE_CHARGED.load(Relaxed) {
+        kprintln!(
+            "the race paid {paid} bytes, the same steps one after the other {}",
+            RACE_CHARGED.load(Relaxed)
+        );
+        return Err("the quota paid other than the same steps one after the other");
+    }
+    Ok(())
+}
+
+macro_rules! race_test {
+    ($start:ident, $done:ident, $race:expr) => {
+        fn $start(f: &mut Fixture) -> Result<(), &'static str> {
+            race_start(f, &$race)
+        }
+        fn $done(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
+            race_done(f, t, &$race)
+        }
+    };
+}
+
+use super::calls::LazyOp;
+
+/// Both threads touch page 1 + r in round r, a store after a load.
+const RACE_SAME: Race = Race {
+    other: Role {
+        action: TOUCH,
+        first: 1,
+        stride: 1,
+        count: 1,
+        tag: 1,
+    },
+    here: Role {
+        action: TOUCH,
+        first: 1,
+        stride: 1,
+        count: 1,
+        tag: 2,
+    },
+    rounds: 64,
+    script: |each| (1..65).for_each(|i| each(LazyOp::Touch(i))),
+    wants: |i| (1..65).contains(&i),
+    gone: none,
+    readonly: none,
+    exits: false,
+};
+race_test!(start_race_same, done_race_same, RACE_SAME);
+
+/// One thread touches page 480 + 2r and the other 481 + 2r: the pair of
+/// round 16 are the last page of a table of 512 pages and the first of the next.
+const RACE_NEIGHBOURS: Race = Race {
+    other: Role {
+        action: TOUCH,
+        first: 480,
+        stride: 2,
+        count: 1,
+        tag: 1,
+    },
+    here: Role {
+        action: TOUCH,
+        first: 481,
+        stride: 2,
+        count: 1,
+        tag: 2,
+    },
+    rounds: 64,
+    script: |each| (480..608).for_each(|i| each(LazyOp::Touch(i))),
+    wants: |i| (480..608).contains(&i),
+    gone: none,
+    readonly: none,
+    exits: false,
+};
+race_test!(start_race_neighbours, done_race_neighbours, RACE_NEIGHBOURS);
+
+/// One thread touches page 2r + 1 while the other unmaps page 2r: the
+/// mapping is cut around the page the first one touches.
+const RACE_UNMAP: Race = Race {
+    other: Role {
+        action: TOUCH,
+        first: 1,
+        stride: 2,
+        count: 1,
+        tag: 1,
+    },
+    here: Role {
+        action: UNMAP,
+        first: 0,
+        stride: 2,
+        count: 1,
+        tag: 0,
+    },
+    rounds: 32,
+    script: |each| {
+        for r in 0..32 {
+            each(LazyOp::Touch(2 * r + 1));
+            each(LazyOp::Unmap(2 * r, 1));
+        }
+    },
+    wants: |i| i < 64 && i % 2 == 1,
+    gone: |i| i < 64 && i % 2 == 0,
+    readonly: none,
+    exits: false,
+};
+race_test!(start_race_unmap, done_race_unmap, RACE_UNMAP);
+
+/// One thread loads the 64 pages that the other protects to Read in round r: 4 portions
+/// of mem_protect (process::maps::PORTION), so that a load comes between two of them.
+const RACE_PROTECT: Race = Race {
+    other: Role {
+        action: LOAD,
+        first: 0,
+        stride: 64,
+        count: 64,
+        tag: 1,
+    },
+    here: Role {
+        action: PROTECT,
+        first: 0,
+        stride: 64,
+        count: 64,
+        tag: 0,
+    },
+    rounds: 16,
+    script: |each| {
+        for r in 0..16 {
+            (64 * r..64 * r + 64).for_each(|i| each(LazyOp::Touch(i)));
+            each(LazyOp::Protect(64 * r, 64));
+        }
+    },
+    wants: |i| i < 1024,
+    gone: none,
+    readonly: |i| i < 1024,
+    exits: false,
+};
+race_test!(start_race_protect, done_race_protect, RACE_PROTECT);
+
+/// One thread touches the 8 pages that the other commits in round r.
+const RACE_COMMIT: Race = Race {
+    other: Role {
+        action: TOUCH,
+        first: 0,
+        stride: 8,
+        count: 8,
+        tag: 1,
+    },
+    here: Role {
+        action: COMMIT,
+        first: 0,
+        stride: 8,
+        count: 8,
+        tag: 0,
+    },
+    rounds: 32,
+    script: |each| {
+        for r in 0..32 {
+            (8 * r..8 * r + 8).for_each(|i| each(LazyOp::Touch(i)));
+            each(LazyOp::Commit(8 * r, 8));
+        }
+    },
+    wants: |i| i < 256,
+    gone: none,
+    readonly: none,
+    exits: false,
+};
+race_test!(start_race_commit, done_race_commit, RACE_COMMIT);
+
+/// One thread touches page r in round r; in round 40 the other, after
+/// a delay of `$delay` turns of a loop, ends the process.
+macro_rules! race_exit {
+    ($name:ident, $delay:expr) => {
+        const $name: Race = Race {
+            other: Role {
+                action: TOUCH,
+                first: 0,
+                stride: 1,
+                count: 1,
+                tag: 1,
+            },
+            here: Role {
+                action: EXIT,
+                first: 40,
+                stride: 0,
+                count: $delay,
+                tag: 0,
+            },
+            rounds: 400,
+            script: |_| {},
+            wants: none,
+            gone: none,
+            readonly: none,
+            exits: true,
+        };
+    };
+}
+race_exit!(RACE_EXIT_0, 0);
+race_exit!(RACE_EXIT_1, 300);
+race_exit!(RACE_EXIT_2, 1_000);
+race_exit!(RACE_EXIT_3, 3_000);
+race_test!(start_race_exit_0, done_race_exit_0, RACE_EXIT_0);
+race_test!(start_race_exit_1, done_race_exit_1, RACE_EXIT_1);
+race_test!(start_race_exit_2, done_race_exit_2, RACE_EXIT_2);
+race_test!(start_race_exit_3, done_race_exit_3, RACE_EXIT_3);
 
 /// The count of the takes of `OBJ` (`obj::takes`) is this CPU's, whatever
 /// the other CPUs take meanwhile. A thread on another CPU takes `OBJ` over and
