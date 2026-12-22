@@ -2668,6 +2668,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "vpn-userdata"
+version = "0.1.0"
+
+[[package]]
 name = "wake-latency"
 version = "0.1.0"
 dependencies = [
@@ -2764,6 +2768,7 @@ dependencies = [
  "proto-wire",
  "rand_chacha",
  "rt",
+ "vpn-userdata",
  "wg",
  "zeroize",
 ]

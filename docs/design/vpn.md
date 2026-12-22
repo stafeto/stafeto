@@ -129,8 +129,13 @@ port, then unmaps and closes it. It cannot connect to `ramfs`. The boot
 image still contains the original bytes. Services holding the complete
 image remain inside the trust boundary for key provisioning.
 
-The `vpn-public` init build and `boot-peers` responder use a separate
-format. The restart probe supplies public configuration in the boot image.
+The `vpn-public` init build and `boot-peers` responder read the user data format of
+`lib/vpn-userdata`: one line `peer <base64 key> <address>` for each peer (up to 8),
+an optional `identity boot` and an optional `vpc <network>/<bits>`, with `#` comments
+and blank lines in any order. The reader keeps the whole data or refuses it with the
+number of the first wrong line and a text that holds no key and no address; a
+private key or a preshared key has its own message. Without a `vpc` line the peers
+cannot reach the network of the lease. The restart probe supplies public configuration in the boot image.
 Init retains four pages until reboot, closes the original writable handle
 and maps a read-only view into each new instance. The four-byte length
 travels in the service startup arguments, leaving all 16 KiB for data.

@@ -113,11 +113,15 @@ fn run() -> Result<()> {
     #[cfg(feature = "boot-peers")]
     let mut tunnel = {
         let file = page.get(..length).ok_or("snapshot length")?;
+        if let Some(error) = Tunnel::user_data_error(file) {
+            rt::println!("vpn: {error}");
+        }
         let tunnel = Tunnel::from_boot(
             file,
             &private,
             *seed,
             cfg.address,
+            cfg.prefix.try_into().map_err(|_| "prefix")?,
             cfg.mac,
             attached.block_first.try_into().map_err(|_| "block")?,
         )

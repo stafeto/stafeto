@@ -441,6 +441,7 @@ dependencies = [
  "relibc-dns",
  "smoltcp 0.14.0",
  "virtio-net",
+ "vpn-userdata",
  "wg",
  "wgd",
 ]
@@ -847,6 +848,10 @@ version = "0.1.0"
 dependencies = [
  "pci",
 ]
+
+[[package]]
+name = "vpn-userdata"
+version = "0.1.0"
 
 [[package]]
 name = "wg"

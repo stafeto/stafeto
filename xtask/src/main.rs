@@ -4047,9 +4047,11 @@ const FUZZ_SETS: &[(&str, &[&str])] = &[
             "fdt_tree",
         ],
     ),
+    ("vpn", &["vpn_userdata"]),
 ];
 
-/// The longest input of a target of the set `formats`, the size the product reads: a package up to
+/// The longest input of a target of the sets `formats` and `vpn`, the size the product reads (17 KiB for
+/// the user data, whose limit is 16 KiB, so that the refusal is reached): a package up to
 /// 2 MiB (the largest of the repository is 1.1 MiB), an index of 256 KiB, a revocation list of
 /// 16 KiB (`REVOKED_FILE_MAX` of pkgd), the script of edits of a signature check, a library and a
 /// program of 4 MiB together (`libc.so` is 3.5 MiB), a device tree of 256 KiB.
@@ -4061,11 +4063,12 @@ fn fuzz_max_len(target: &str) -> Option<u32> {
         "pkg_verify" | "pkg_small" => 1024,
         "dynlink_elf" => 4 << 20,
         "fdt_tree" => 256 << 10,
+        "vpn_userdata" => 17 << 10,
         _ => return None,
     })
 }
 
-/// The deliberate breaks of the parsers of the set `formats`: the cargo feature of the fuzz crate
+/// The deliberate breaks of the parsers of the sets `formats` and `vpn`: the cargo feature of the fuzz crate
 /// and the target that must find it (`cargo xtask fuzz breaks`).
 const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-package-meta-size", "pkg_package"),
@@ -4075,13 +4078,14 @@ const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-time-month-days", "pkg_small"),
     ("break-relocate-readonly", "dynlink_elf"),
     ("break-fdt-value-bounds", "fdt_tree"),
+    ("break-vpn-userdata-duplicate-key", "vpn_userdata"),
 ];
 
 /// `cargo xtask fuzz SET [--seconds N]`: each target of the set runs for N seconds (120) from its
 /// seed corpus in a scratch corpus, and an input that crashed it fails the run (the file is left
 /// in `fuzz/artifacts/TARGET/`). The set `dns` first checks that the copies of relibc source in
 /// `fuzz/relibc-dns` are the source of the pin, and runs their tests. `cargo xtask fuzz breaks`
-/// builds each target of `formats` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
+/// builds each target of `formats` and `vpn` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
 /// when a run does not end in a crash.
 fn fuzz(args: &[String]) -> Result<(), String> {
     let usage = || {
@@ -6143,7 +6147,10 @@ fn write_elf_image(
         || name == "boot-wgd-writable.img"
         || name == "boot-wgd-open.img"
     {
-        list.push(("wgd.conf", b"VPC 10.0.2.0/24\nPeer a4e09292b651c278b9772c569f5fa9bb13d906b46ab68c9df9dc2b4409f8a209 192.0.2.1\n"));
+        list.push((
+            "wgd.conf",
+            b"# the probe peer\npeer pOCSkrZRwni5dyxWn1+puxPZBrRqtoyd+dwrRAn4ogk= 192.0.2.1\n",
+        ));
     }
     let first = list.len() as u32;
     for (file, bytes) in elf_names.iter().zip(&elf_bytes) {
