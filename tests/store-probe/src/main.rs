@@ -1078,6 +1078,17 @@ fn full(pkgd: &Pkgd, index: &Index, steps: bool) -> Result<(), Fail> {
     }
     hello()?;
     say!("hello installed: the path is there, the program runs, the space is the package's");
+    if steps {
+        let count = pkgd
+            .change(&Method::VerifyStore.header().bytes(), false, true)
+            .map_err(|_| "VERIFY_STORE")?;
+        // SAFETY: TAKE completed and the mapped last cell holds a report row.
+        let row = unsafe { core::slice::from_raw_parts(cell(pkg::CELLS - 1), pkg::VERIFY_ROW) };
+        if count != 1 || row[4..8] != [0; 4] || &row[8..14] != b"hello\0" || !snap(pkgd)?.same(&one)
+        {
+            return Err("VERIFY_STORE result or state");
+        }
+    }
     // 2. Each refusal leaves the state as it was.
     let refusals: [(&[u8], u32, &str); 5] = [
         (b"bad-sig", pkg::BAD_SIGNATURE, "BAD_SIGNATURE"),

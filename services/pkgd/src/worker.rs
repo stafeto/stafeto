@@ -591,6 +591,11 @@ pub struct Worker {
     pub first_write: bool,
 }
 
+pub enum ReadError {
+    Invalid(Fault),
+    Failed(u32, &'static str),
+}
+
 /// A line of text built on the stack, for a line that must go out in one write.
 struct Line {
     bytes: [u8; 192],
@@ -848,34 +853,77 @@ impl Worker {
         if record.flags & store::REVOKED != 0 && self.revoked.is_none() {
             return Err("key revoked");
         }
+        let (memory, mut entry) = self
+            .read_package(table, record, slot, settings_len, false)
+            .map_err(|why| match why {
+                ReadError::Invalid(fault) => fault.words(),
+                ReadError::Failed(_, words) => words,
+            })?;
+        // SAFETY: the thread's.
+        unsafe { (*OBJECTS.get())[slot] = Some(memory) };
+        if let Err(code) = self.disk.attach(slot) {
+            // SAFETY: as above.
+            unsafe { (*OBJECTS.get())[slot] = None };
+            return Err(match code {
+                proto_pkg::CONFLICT => "conflict",
+                proto_pkg::NO_SPACE => "no space for a layer",
+                _ => "not attached",
+            });
+        }
+        // SAFETY: as above.
+        entry.layer = unsafe { (*LAYER_OF.get())[slot] };
+        Ok(entry)
+    }
+
+    /// Reread the extent. Compare each cell with the attached object when
+    /// available, so checking a large layer needs no second copy of it.
+    pub fn read_package(
+        &mut self,
+        table: &Table,
+        record: &Record,
+        slot: usize,
+        settings_len: usize,
+        manifest: bool,
+    ) -> Result<(Handle<Memory>, Entry), ReadError> {
         let len = record.length;
-        let memory = sys::mem_create(len).map_err(|_| "no memory")?;
+        // SAFETY: only this worker manages the objects. No receipt is open
+        // during verification and startup has yet to publish the slot.
+        let attached = unsafe { &(*OBJECTS.get())[slot] }
+            .as_ref()
+            .filter(|_| manifest);
+        let (memory, access) = match attached {
+            Some(object) => (
+                sys::handle_duplicate(object, Rights::MAP_READ),
+                Access::Read,
+            ),
+            None => (sys::mem_create(len), Access::ReadWrite),
+        };
+        let memory = memory.map_err(|_| ReadError::Failed(proto_pkg::NO_MEMORY, "no memory"))?;
         let at = window(slot);
-        sys::mem_map(&self.process, &memory, 0, len, at, Access::ReadWrite)
-            .map_err(|_| "not mapped")?;
+        sys::mem_map(&self.process, &memory, 0, len, at, access)
+            .map_err(|_| ReadError::Failed(proto_pkg::NO_MEMORY, "not mapped"))?;
         let blocks = u64::from(record.blocks);
         let mut stream = Stream::new();
         let mut covered = [0u8; 32];
+        let mut differs = false;
         let read = self.disk.read_run(record.first, blocks, |first, bytes| {
-            // SAFETY: the window holds `len` bytes and this is the thread's alone.
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    bytes.as_ptr(),
-                    (at + first as usize * BLOCK) as *mut u8,
-                    bytes.len(),
-                )
-            };
+            let address = (at + first as usize * BLOCK) as *mut u8;
+            if attached.is_none() {
+                // SAFETY: a fresh window is writable and private to the worker.
+                unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), address, bytes.len()) };
+            }
             let last = first + (bytes.len() / BLOCK) as u64 == blocks;
             let body = if last {
                 bytes.len() - BLOCK
             } else {
                 bytes.len()
             };
-            // The hash is of the copy in the window.
-            // SAFETY: the bytes were copied to the window just above.
-            let copy = unsafe {
-                core::slice::from_raw_parts((at + first as usize * BLOCK) as *const u8, bytes.len())
-            };
+            // SAFETY: the validated extent fits the mapped object. An
+            // attached object is immutable for the duration of the job.
+            let copy = unsafe { core::slice::from_raw_parts(address, bytes.len()) };
+            if attached.is_some() {
+                differs |= copy != bytes;
+            }
             let hashing = Stopwatch::new();
             stream.update(&copy[..body]);
             if last {
@@ -890,7 +938,11 @@ impl Worker {
         };
         if read.is_err() {
             unmap();
-            return Err("read failed");
+            return Err(ReadError::Failed(proto_pkg::IO, "read failed"));
+        }
+        if differs {
+            unmap();
+            return Err(ReadError::Invalid(Fault::BadHash));
         }
         let whole = stream.finish();
         // SAFETY: the window holds the whole file, no one writes it now.
@@ -910,7 +962,7 @@ impl Worker {
             record,
             &trust,
             self.revoked.as_ref(),
-            false,
+            manifest,
         );
         let entry = match checked {
             Ok(checked) => {
@@ -931,21 +983,7 @@ impl Worker {
             Err(fault) => Err(fault),
         };
         unmap();
-        let mut entry = entry.map_err(Fault::words)?;
-        // SAFETY: the thread's.
-        unsafe { (*OBJECTS.get())[slot] = Some(memory) };
-        if let Err(code) = self.disk.attach(slot) {
-            // SAFETY: as above.
-            unsafe { (*OBJECTS.get())[slot] = None };
-            return Err(match code {
-                proto_pkg::CONFLICT => "conflict",
-                proto_pkg::NO_SPACE => "no space for a layer",
-                _ => "not attached",
-            });
-        }
-        // SAFETY: as above.
-        entry.layer = unsafe { (*LAYER_OF.get())[slot] };
-        Ok(entry)
+        Ok((memory, entry.map_err(ReadError::Invalid)?))
     }
 }
 

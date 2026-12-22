@@ -44,7 +44,7 @@ const PKGD_TAG: &str = "16";
 const WITHIN: Duration = Duration::from_secs(480);
 /// The kinds of the package service's steps that must come: all of its methods, the heartbeat,
 /// a notification and the departure of a session.
-const PKGD_STEP_KINDS: [(usize, &str); 20] = [
+const PKGD_STEP_KINDS: [(usize, &str); 21] = [
     (1, "List"),
     (2, "Info"),
     (3, "InstallBegin"),
@@ -62,6 +62,7 @@ const PKGD_STEP_KINDS: [(usize, &str); 20] = [
     (15, "Buffer"),
     (16, "Status"),
     (17, "WorldSet"),
+    (19, "VerifyStore"),
     (64, "the heartbeat"),
     (65, "a notification"),
     (66, "the departure of a session"),

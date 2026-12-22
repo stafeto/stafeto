@@ -77,6 +77,7 @@ fn run(args: &[String], env: &[(String, String)]) -> i32 {
         "info" if rest.len() == 1 => with_tool(env, |t| t.info(&rest[0])),
         "search" if rest.len() == 1 => with_tool(env, |t| t.search(&rest[0])),
         "check" if rest.is_empty() => with_tool_raw(env, |t| t.check()),
+        "check" if rest == ["--verify"] => with_tool_raw(env, |t| t.verify_store()),
         "remove" if !rest.is_empty() => with_tool(env, |t| t.remove(rest)),
         "upgrade" => with_tool(env, |t| t.upgrade(rest)),
         "repo" => match rest.iter().map(String::as_str).collect::<Vec<_>>()[..] {
@@ -1093,6 +1094,47 @@ impl Tool {
             sys::out(&line);
         }
         Ok(pkg::exit_of_reading(refused))
+    }
+
+    fn verify_store(&self) -> Result<i32, Line> {
+        let problem = |s| service(s, "the store", &Detail::default());
+        let stat = self.client.status().map_err(problem)?;
+        sys::out(&format!(
+            "image: {} packages covered by the image check",
+            stat.image
+        ));
+        if stat.flags & p::STATUS_DAMAGED != 0 {
+            sys::err("pkg: damaged store table");
+            return Ok(pkg::EXIT_DAMAGED);
+        }
+        let mut damaged = false;
+        let mut failed = false;
+        for (name, code) in self.client.verify_store().map_err(problem)? {
+            let reason = match code {
+                0 => "good",
+                p::BAD_HASH => "bad hash",
+                p::BAD_MANIFEST => "bad manifest",
+                p::BAD_SIGNATURE => "bad signature",
+                p::BAD_PACKAGE => "bad package",
+                p::WRONG_SERIES => "wrong series",
+                p::UNTRUSTED_KEY => "untrusted key",
+                p::REVOKED => "revoked",
+                _ => {
+                    sys::err(&service(Status::Unknown(code), &name, &Detail::default()));
+                    failed = true;
+                    continue;
+                }
+            };
+            sys::out(&format!("{name}: {reason}"));
+            damaged |= code != 0;
+        }
+        Ok(if failed {
+            EXIT_REFUSED
+        } else if damaged {
+            pkg::EXIT_DAMAGED
+        } else {
+            EXIT_OK
+        })
     }
 
     fn check(&mut self) -> Result<i32, Line> {

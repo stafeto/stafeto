@@ -31,6 +31,7 @@ pub mod baked {
 pub const EXIT_OK: i32 = 0;
 pub const EXIT_REFUSED: i32 = 1;
 pub const EXIT_USAGE: i32 = 2;
+pub const EXIT_DAMAGED: i32 = 3;
 
 pub const USAGE_REPO: &str =
     "usage: pkg repo add <name> <https address> <key file> | remove <name> | list | save";

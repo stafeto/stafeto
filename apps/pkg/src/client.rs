@@ -175,6 +175,29 @@ impl Client {
         }
     }
 
+    pub fn verify_store(&self) -> Result<Vec<(String, u32)>, Status> {
+        let count = self.change(&Method::VerifyStore.header().bytes(), false)? as usize;
+        if count > p::CELL_BYTES as usize / p::VERIFY_ROW {
+            return Err(Status::BadSize);
+        }
+        // SAFETY: the session owns the last cell, and TAKE returned READY.
+        let bytes =
+            unsafe { core::slice::from_raw_parts(cell(p::CELLS - 1), count * p::VERIFY_ROW) };
+        let mut results = Vec::with_capacity(count);
+        for row in bytes.as_chunks::<{ p::VERIFY_ROW }>().0 {
+            let mut r = Reader::new(row);
+            let slot = r.u32()?;
+            let code = r.u32()?;
+            let name = r.bytes(64)?.split(|&b| b == 0).next().unwrap_or_default();
+            let subject = match core::str::from_utf8(name) {
+                Ok(s) if !s.is_empty() => String::from(s),
+                _ => alloc::format!("slot {slot}"),
+            };
+            results.push((subject, code));
+        }
+        Ok(results)
+    }
+
     /// The `meta` of the installed package `name`, whole.
     pub fn meta(&self, name: &str) -> Result<String, Status> {
         let mut meta = Vec::new();

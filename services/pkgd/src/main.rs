@@ -200,6 +200,7 @@ fn main(_: u64) -> u64 {
         level,
         buffers: [None; BUFFERS],
         stale: [false; BUFFERS],
+        reports: [None; BUFFERS],
         kick,
         ops: LongOps::new(),
         pending: None,
@@ -274,6 +275,8 @@ struct Pkgd {
     buffers: [Option<u64>; BUFFERS],
     /// The buffer of a session that went while a job might read it: unmapped when the job is done.
     stale: [bool; BUFFERS],
+    // A reader that delays TAKE must leave the worker available for updates.
+    reports: [Option<(u64, u32)>; BUFFERS],
     /// A copy of the worker's channel that wakes it.
     kick: Handle<Channel>,
     ops: LongOps<OPERATIONS>,
@@ -846,6 +849,38 @@ impl Pkgd {
         })
     }
 
+    fn verify_store(&mut self, s: &mut Session<Sess, 0>, r: &mut Request<'_>) -> Answer {
+        if r.body().finish().is_err() || !r.handles.is_empty() {
+            return answer(Status::BadSize);
+        }
+        let Some(place) = s.data.buffer.map(usize::from) else {
+            return refuse(proto_pkg::NO_BUFFER);
+        };
+        if STARTING.load(Acquire)
+            || !self.job_free()
+            || GROUP_OWNER.load(Acquire) != 0
+            || self.reports[place].is_some()
+        {
+            return refuse(proto_pkg::BUSY);
+        }
+        if NO_STORE.load(Acquire) {
+            return refuse(proto_pkg::IO);
+        }
+        if DAMAGED.load(Acquire) {
+            return refuse(proto_pkg::DAMAGED);
+        }
+        // SAFETY: the job cell is idle and the buffer stays mapped until DONE.
+        unsafe {
+            *JOB.get() = JobArgs {
+                kind: JobKind::VerifyStore,
+                owner: r.label(),
+                buffer: place,
+                ..JobArgs::EMPTY
+            };
+        }
+        self.give(s, r)
+    }
+
     /// The job the worker finished: the receipt of a package that began is the session's, and
     /// the client whose operation it was is told. A job whose session went is over.
     fn settle(&mut self) {
@@ -867,6 +902,14 @@ impl Pkgd {
                     });
                 }
                 self.ops.tell(label, key);
+                if kind == JobKind::VerifyStore {
+                    // SAFETY: DONE publishes the worker's writes to the last cell.
+                    let place = unsafe { (*JOB.get()).buffer };
+                    self.reports[place] = Some((key, JOB_VALUE.load(Acquire)));
+                    self.pending = None;
+                    JOB_STATE.store(IDLE, Release);
+                    self.release_stale();
+                }
             }
             None => {
                 // A begin that finished for a session that went opened a group no one owns.
@@ -921,9 +964,19 @@ impl Pkgd {
         if !self.ops.waits(label, key) {
             return answer(Status::Kernel(Error::BadState));
         }
-        if self.pending == Some((label, key)) && JOB_STATE.load(Acquire) == DONE {
-            // The receipt of a begin is the session's before the client has its number.
+        let complete = self.pending == Some((label, key)) && JOB_STATE.load(Acquire) == DONE;
+        if complete {
             self.settle();
+        }
+        if let Some(place) = s.data.buffer.map(usize::from)
+            && let Some((held, count)) = self.reports[place]
+            && held == key
+        {
+            self.reports[place] = None;
+            self.ops.finish(&mut s.data.long, label, key);
+            return long_answer(r, long::Reply::Ready(&count.to_le_bytes()));
+        }
+        if complete {
             let c = JOB_CODE.load(Acquire);
             let value = JOB_VALUE.load(Acquire);
             // SAFETY: the worker is done with the cell.
@@ -1070,6 +1123,7 @@ const METHODS: &[u16] = &[
     Method::Status.number(),
     Method::WorldSet.number(),
     Method::VerifySession.number(),
+    Method::VerifyStore.number(),
 ];
 
 impl Service<0> for Pkgd {
@@ -1106,6 +1160,7 @@ impl Service<0> for Pkgd {
             Some(Method::Status) => self.status(r),
             Some(Method::WorldSet) => self.world_set(s, r),
             Some(Method::VerifySession) => self.verify_session(r),
+            Some(Method::VerifyStore) => self.verify_store(s, r),
             None => Answer::Status(Status::UnknownMethod),
         }
     }
@@ -1127,6 +1182,7 @@ impl Service<0> for Pkgd {
             self.wake();
         }
         if let Some(place) = s.data.buffer.take() {
+            self.reports[usize::from(place)] = None;
             self.stale[usize::from(place)] = true;
         }
         // A job that is done and has no one to take it is idle again.

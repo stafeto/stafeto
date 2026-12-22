@@ -40,6 +40,7 @@ use crate::{
 use std::ffi::OsStr;
 use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
+use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
@@ -403,6 +404,14 @@ fn guest(
     ctx: &mut Ctx<'_>,
     body: impl FnOnce(&mut qemu::Run, &mut Ctx<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
+    guest_with_skip(ctx, None, body)
+}
+
+fn guest_with_skip(
+    ctx: &mut Ctx<'_>,
+    expected: Option<&str>,
+    body: impl FnOnce(&mut qemu::Run, &mut Ctx<'_>) -> Result<(), String>,
+) -> Result<(), String> {
     let mut cmd = qemu::command(ctx.machine, &ctx.kernel.image, Some(&ctx.image));
     cmd.args(qemu::HEADLESS);
     if ctx.memory {
@@ -421,14 +430,19 @@ fn guest(
     }) {
         return Err(format!("the guest faulted: {line}"));
     }
-    if let Some(line) = output
+    let skipped: Vec<_> = output
         .lines
         .iter()
-        .find(|l| l.contains("pkgd: ") && l.contains("skipped"))
-    {
-        return Err(format!(
-            "the package service skipped a package at the start: {line}"
-        ));
+        .filter(|l| l.contains("pkgd: ") && l.contains("skipped"))
+        .collect();
+    match (expected, skipped.as_slice()) {
+        (None, []) => {}
+        (Some(text), [line]) if line.contains(text) => {}
+        _ => {
+            return Err(format!(
+                "expected startup skip {expected:?}, got {skipped:?}"
+            ));
+        }
     }
     Ok(())
 }
@@ -636,6 +650,7 @@ fn scenario(machine: &'static qemu::Machine, full: bool, memory: bool) -> Result
     guest(&mut ctx, |run, ctx| first_boot(run, ctx, full))?;
     if full {
         ctx.state(&states.next)?;
+        damaged_store(&mut ctx)?;
         guest(&mut ctx, second_boot)?;
         guest(&mut ctx, third_boot)?;
     }
@@ -1152,7 +1167,83 @@ fn manage(run: &mut qemu::Run, ctx: &mut Ctx<'_>) -> Result<(), String> {
 }
 
 /// The second boot, on the same disk: what was installed is there; Doom goes with its notices.
+fn damaged_store(ctx: &mut Ctx<'_>) -> Result<(), String> {
+    use pkgd::{commit, host::FileDevice, store};
+    let copy = ctx.store.with_extension("damaged.img");
+    std::fs::copy(&ctx.store, &copy).map_err(|e| e.to_string())?;
+    let file = std::fs::File::options()
+        .read(true)
+        .write(true)
+        .open(&copy)
+        .map_err(|e| e.to_string())?;
+    let mut disk = FileDevice {
+        file,
+        blocks: STORE_BYTES / store::BLOCK as u64,
+    };
+    let mut table = store::Table::zeroed();
+    if !matches!(
+        commit::open(&mut disk, &mut table),
+        Ok(commit::Start::Store(_))
+    ) {
+        return Err("verify: cannot open the probe store".into());
+    }
+    let hello = (0..store::PACKAGES)
+        .map(|i| table.record(i))
+        .find(|r| r.kind == store::PACKAGE && r.name_bytes() == b"hello")
+        .ok_or("verify: missing hello record")?;
+    let offset = hello.first * store::BLOCK as u64 + 128;
+    let mut byte = [0];
+    disk.file
+        .read_exact_at(&mut byte, offset)
+        .map_err(|e| e.to_string())?;
+    disk.file
+        .write_all_at(&[byte[0] ^ 1], offset)
+        .map_err(|e| e.to_string())?;
+    drop(disk);
+    let clean = std::mem::replace(&mut ctx.store, copy);
+    let result = guest_with_skip(
+        ctx,
+        Some("pkgd: hello: not the file of the table, skipped"),
+        |run, ctx| verify_archives(run, ctx, true),
+    );
+    ctx.store = clean;
+    result
+}
+
+fn verify_archives(run: &mut qemu::Run, ctx: &mut Ctx<'_>, damaged: bool) -> Result<(), String> {
+    let mark = ctx.mirror.mark();
+    let lines = expect_code(
+        run,
+        "pkg check --verify",
+        "verify",
+        if damaged { 3 } else { 0 },
+        INSTALL_WITHIN,
+    )?;
+    no_gets(&ctx.mirror.requests(mark), "verify", "archive check")?;
+    need(
+        &lines,
+        &format!("image: {} packages", ctx.image_count),
+        "verify",
+    )?;
+    for name in ["hello", "hello-games", "doomgeneric", "freedoom"] {
+        let verdict = if damaged && name == "hello" {
+            "bad hash"
+        } else {
+            "good"
+        };
+        let expected = format!("{name}: {verdict}");
+        if lines.iter().filter(|line| line.trim() == expected).count() != 1 {
+            return Err(format!("verify: expected one {expected:?} in {lines:?}"));
+        }
+    }
+    ctx.report.push(format!(
+        "offline verify: damaged={damaged}, four records checked, no downloads"
+    ));
+    Ok(())
+}
+
 fn second_boot(run: &mut qemu::Run, ctx: &mut Ctx<'_>) -> Result<(), String> {
+    verify_archives(run, ctx, false)?;
     let lines = without_notices(&expect_code(run, "pkg list", "b2-list", 0, DIALOG_STEP)?);
     need(&lines, "doomgeneric e257a095-1 stafeto", "boot 2")?;
     need(&lines, "freedoom 0.13.0-1 stafeto [dependency]", "boot 2")?;

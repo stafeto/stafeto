@@ -26,6 +26,10 @@
 //! | WORLD_SET (17) | UID 0 | the package name, `world` u32 (1 the world, 0 a dependency); the identity session | long: none |
 //! | VERIFY_SESSION (18) | the root session (`ROOT`) alone | the header alone and one channel with SEND and TRANSFER | status 0 and a new clone with no buffer, receipt or group, charged to the offered session's own label when it is a live session of the service (a copy of its channel with the label of an init client's session or of a clone) and to the root (`ROOT_CLONES` at most) otherwise, and the offered channel is closed, so that a channel that is not the service's never receives a request and a session whose copy the caller keeps is never the program's; BAD_SIZE for a body, no channel or more than one, or a channel without the two rights; ACCESS_DENIED from any session other than the root, and for any other method through the root |
 //!
+//! VERIFY_STORE (19) takes the header alone. Its long result is the number
+//! of rows in the last buffer cell: slot u32, verdict u32, name padded to
+//! 64 bytes with zeros. A verdict of zero means the archive passed.
+//!
 //! A string is one byte of length and the bytes. The buffer is CELLS cells
 //! of CELL_BYTES, the client's object, as in proto_blk. The service has four
 //! places for buffers: the two first are for sessions of the superuser, whom
@@ -63,6 +67,7 @@ pub const ROOT_CLONES: usize = 64;
 pub const CELLS: u32 = 4;
 pub const CELL_BYTES: u32 = 16_384;
 pub const BUFFER_SIZE: u32 = CELLS * CELL_BYTES;
+pub const VERIFY_ROW: usize = 72;
 /// The most entries one LIST reply holds.
 pub const LIST_MAX: u32 = 4;
 /// The most bytes of `meta` one INFO reply holds.
@@ -165,10 +170,11 @@ pub enum Method {
     Status = 16,
     WorldSet = 17,
     VerifySession = 18,
+    VerifyStore = 19,
 }
 
 impl Method {
-    pub const ALL: [Method; 18] = [
+    pub const ALL: [Method; 19] = [
         Method::List,
         Method::Info,
         Method::InstallBegin,
@@ -187,6 +193,7 @@ impl Method {
         Method::Status,
         Method::WorldSet,
         Method::VerifySession,
+        Method::VerifyStore,
     ];
 
     pub const fn number(self) -> u16 {
