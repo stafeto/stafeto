@@ -21,8 +21,8 @@ use std::time::Duration;
 
 use crate::qemu::{Forward, Proto};
 use crate::{
-    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, Variant, build, build_boot_image,
-    busybox_build, nano_build, net_ssh, net_tls, qemu, relibc, symbolize,
+    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, build_boot_image, busybox_build,
+    nano_build, net_ssh, net_tls, probe_kernel, qemu, relibc, symbolize,
 };
 
 /// The image of the run.
@@ -260,7 +260,7 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
     nano_build()?;
     crate::net_build()?;
     relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(net_ssh::programs())?;
     let dir = crate::target_dir().join("users");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;

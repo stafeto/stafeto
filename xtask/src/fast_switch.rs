@@ -44,8 +44,8 @@ use crate::fast_nginx::{self, Kind, TINY};
 use crate::nginx_probe::{Connection, same};
 use crate::qemu::{self, Forward, Proto};
 use crate::{
-    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, Variant, build, build_boot_image,
-    busybox_build, nano_build, net_probe, relibc,
+    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, build_boot_image, busybox_build,
+    nano_build, net_probe, probe_kernel, relibc,
 };
 
 const CONF4: &str = "/etc/nginx/nginx-fast-4.conf";
@@ -397,7 +397,6 @@ pub fn probe(scenario: Scenario) -> Result<(), String> {
     nano_build()?;
     crate::net_build()?;
     crate::probe_ca::ensure(false)?;
-    let kernel = build(Variant::Normal)?;
     let kind = kind_of(scenario);
     let (name, programs) = (
         match kind {
@@ -408,6 +407,7 @@ pub fn probe(scenario: Scenario) -> Result<(), String> {
         fast_nginx::programs(kind),
     );
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
     let ports = (
         crate::net_curl::free_tcp_port()?,
         crate::net_curl::free_tcp_port()?,

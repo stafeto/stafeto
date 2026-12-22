@@ -113,8 +113,8 @@ use std::time::{Duration, Instant};
 
 use crate::qemu::{Forward, Proto};
 use crate::{
-    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, ImageProgram, SERVICES_STARTED, Variant, build,
-    build_boot_image, net, packages, qemu, rootfs, symbolize, target_dir,
+    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, ImageProgram, SERVICES_STARTED, build_boot_image, net,
+    packages, probe_kernel, qemu, rootfs, symbolize, target_dir,
 };
 
 /// The images of the probe and of its run with the counted steps.
@@ -2009,7 +2009,6 @@ fn run_probe(
     crate::nano_build()?;
     crate::net_build()?;
     let ca = crate::probe_ca::ensure(false)?;
-    let kernel = build(Variant::Normal)?;
     let (name, programs) = if let Some(broken) = burst_break {
         let mut list = programs().to_vec();
         for p in &mut list {
@@ -2031,6 +2030,7 @@ fn run_probe(
         (IMAGE, programs())
     };
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
     crate::notices::image_has_package_notices(&image, name, "nginx")?;
     let port = crate::net_curl::free_tcp_port()?;
     let address: SocketAddr = ([127, 0, 0, 1], port).into();

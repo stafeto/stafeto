@@ -243,7 +243,7 @@ pub fn script_exec(breaks: bool) -> Result<(), String> {
 }
 
 fn dialog(dir: &str, breaks: bool) -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(shell_programs())?;
     let (mut run, _disk) = if dir == "/tmp" {
         let image = build_boot_image("boot-ash-dialog.img", shell_programs(), BOOT_PROFILE)?;
         let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));

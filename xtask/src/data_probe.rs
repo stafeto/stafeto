@@ -532,7 +532,7 @@ fn synced(lines: &[String]) -> u32 {
 /// The run on a disk of zeros and the run on the same file after the machine ended.
 pub fn probe() -> Result<(), String> {
     let built = Built {
-        kernel: build(Variant::Normal)?,
+        kernel: probe_kernel(&PROGRAMS)?,
     };
     let disk = Disk::new("probe");
     qemu::store_file(&disk.0, DISK_BYTES, true)?;
@@ -688,7 +688,7 @@ fn crash_point(built: &Built, point: u64) -> Result<(), String> {
 
 pub fn crash(args: &[String]) -> Result<(), String> {
     let built = Built {
-        kernel: build(Variant::Normal)?,
+        kernel: probe_kernel(&PROGRAMS)?,
     };
     let points: Vec<u64> = match args.first() {
         Some(n) => vec![
@@ -749,7 +749,7 @@ fn report(lines: &[String], what: &str) {
 /// reads a second and the time of a walk).
 pub fn fill() -> Result<(), String> {
     let built = Built {
-        kernel: build(Variant::Normal)?,
+        kernel: probe_kernel(&PROGRAMS)?,
     };
     // One CPU first: no budget `work`, no cross-CPU hand-off, the device rate to put in the table of
     // the limit of the volume; then two, where the worker has its budget on CPU 1 and the line `walk
@@ -776,7 +776,7 @@ pub fn fill_breaks() -> Result<(), String> {
     for (k, feature) in FILL_BREAKS.iter().enumerate() {
         FILL_BREAK.store(k + 1, std::sync::atomic::Ordering::Relaxed);
         let built = Built {
-            kernel: build(Variant::Normal)?,
+            kernel: probe_kernel(&PROGRAMS)?,
         };
         let caught = qemu::on_cpus(1, || fill_on(&built, 1).map(|_| ()));
         FILL_BREAK.store(0, std::sync::atomic::Ordering::Relaxed);

@@ -33,7 +33,7 @@
 
 use std::time::Duration;
 
-use crate::{BOOT_PROFILE, Variant, build, build_boot_image, qemu};
+use crate::{BOOT_PROFILE, Variant, build, build_boot_image, probe_kernel, qemu};
 
 /// The arithmetic of the starvation gate, the file the probe prints its terms with: its host
 /// tests run here, and the gate reads the loss and its bound through it.
@@ -267,18 +267,27 @@ fn run_image(
     name: &'static str,
     programs: &'static [crate::ImageProgram],
 ) -> Result<Vec<String>, String> {
-    run_image_on(name, programs, 2, Variant::Normal)
+    run_image_on(name, programs, 2)
 }
 
-/// `run_image` on `cpus` CPUs with the kernel of `variant`.
+/// `run_image` on `cpus` CPUs.
 fn run_image_on(
     name: &'static str,
     programs: &'static [crate::ImageProgram],
     cpus: usize,
-    variant: Variant,
+) -> Result<Vec<String>, String> {
+    let kernel = probe_kernel(programs)?;
+    run_image_on_kernel(name, programs, cpus, &kernel)
+}
+
+/// `run_image_on` on the kernel `kernel` (a kernel with a deliberate break of its own).
+fn run_image_on_kernel(
+    name: &'static str,
+    programs: &'static [crate::ImageProgram],
+    cpus: usize,
+    kernel: &crate::Artifacts,
 ) -> Result<Vec<String>, String> {
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
-    let kernel = build(variant)?;
     let outcome = qemu::on_cpus(cpus, || {
         let mut cmd = qemu::command(&qemu::VIRT_V3, &kernel.image, Some(&image));
         cmd.args(qemu::HEADLESS);
@@ -666,7 +675,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
         "boot-service-budget-1.img",
         &crate::SERVICE_BUDGET_PROGRAMS,
         1,
-        Variant::Normal,
     )?;
     require_service_budget_lines(&lines)?;
     let all = parse_one(&lines)?;
@@ -746,7 +754,7 @@ pub fn breaks(only: Option<&str>) -> Result<(), String> {
         if only.is_some_and(|only| only != service) {
             continue;
         }
-        let lines = run_image_on(name, programs, 1, Variant::Normal)
+        let lines = run_image_on(name, programs, 1)
             .map_err(|e| format!("the one-CPU probe on the unbound {service}: {e}"))?;
         match require_service_budget_lines(&lines) {
             Err(e) => println!("budget-breaks: {service} that binds no budget is caught ({e})"),
@@ -791,11 +799,12 @@ pub fn breaks(only: Option<&str>) -> Result<(), String> {
         if only.is_some_and(|only| only != key) {
             continue;
         }
-        let lines = run_image_on(
+        let kernel = build(variant)?;
+        let lines = run_image_on_kernel(
             "boot-service-budget-1.img",
             &crate::SERVICE_BUDGET_PROGRAMS,
             1,
-            variant,
+            &kernel,
         )
         .map_err(|e| format!("the one-CPU probe on the kernel with {what}: {e}"))?;
         // Printed for information: the worst request of the level-40 phase of the pipe moves by more

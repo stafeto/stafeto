@@ -179,6 +179,8 @@ mod posix_fdx;
 mod posix_net;
 mod posix_window;
 mod probe_ca;
+#[cfg(test)]
+mod probe_kernel_rule;
 mod qemu;
 mod release;
 mod release_docs;
@@ -2148,6 +2150,9 @@ enum Variant {
     /// treated as non-shareable (kernel features `its-page-64k`,
     /// `its-nonshare`; `cargo xtask efi EFI its-64k`).
     ItsProbe,
+    /// `ItsProbe` that also keeps the headers of line pieces (the features of both): the probe
+    /// images with no console service under `STAFETO_ITS_PROBE` (`probe_kernel`).
+    ItsProbeKeepPieces,
     /// The kernel tests under `-icount` with an ITS that seems slow (kernel
     /// feature `its-slow`): the bounds must hold when the commands of
     /// teardown run late (`cargo xtask its-slow`), and with the break that
@@ -2354,7 +2359,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 126] = [
+    const ALL: [Variant; 127] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2408,6 +2413,7 @@ impl Variant {
         Variant::Pi5Marks,
         Variant::Pi5,
         Variant::ItsProbe,
+        Variant::ItsProbeKeepPieces,
         Variant::TestIcountItsSlow,
         Variant::TestIcountItsLoop,
         Variant::TestItsWaitNoPoll,
@@ -2542,6 +2548,7 @@ impl Variant {
             Variant::Pi5Marks => Some("early-marks-pl011,stop-reset"),
             Variant::Pi5 => Some("stop-reset"),
             Variant::ItsProbe => Some("its-page-64k,its-nonshare"),
+            Variant::ItsProbeKeepPieces => Some("its-page-64k,its-nonshare,keep-pieces"),
             Variant::TestIcountItsSlow => Some("icount,its-slow"),
             Variant::TestIcountItsLoop => Some("icount,its-slow,break-its-loop"),
             Variant::TestItsWaitNoPoll => Some("ktest,its-slow,break-its-wait-no-poll"),
@@ -2698,6 +2705,7 @@ impl Variant {
             Variant::Pi5Marks => "stafeto-pi5-marks",
             Variant::Pi5 => "stafeto-pi5",
             Variant::ItsProbe => "stafeto-its-probe",
+            Variant::ItsProbeKeepPieces => "stafeto-its-probe-keep-pieces",
             Variant::TestIcountItsSlow => "stafeto-ktest-icount-its-slow",
             Variant::TestIcountItsLoop => "stafeto-ktest-icount-its-loop",
             Variant::TestItsWaitNoPoll => "stafeto-ktest-its-wait-no-poll",
@@ -5369,12 +5377,43 @@ fn build(variant: Variant) -> Result<Artifacts, String> {
     // STAFETO_ITS_PROBE=1 runs the probes of the ITS (`net-probe ITS`,
     // `net-curl ITS`) on the kernel with the 64 KiB ladder and the tables
     // treated as non-shareable (Variant::ItsProbe).
-    let variant = if variant == Variant::Normal && std::env::var_os("STAFETO_ITS_PROBE").is_some() {
-        Variant::ItsProbe
-    } else {
-        variant
+    let its = std::env::var_os("STAFETO_ITS_PROBE").is_some();
+    let variant = match variant {
+        Variant::Normal if its => Variant::ItsProbe,
+        Variant::KeepPieces if its => Variant::ItsProbeKeepPieces,
+        other => other,
     };
     once(&BUILDS, variant, || build_kernel(variant))
+}
+
+/// The programs that print the console of an image: the driver of the UART and the driver of
+/// the virtio console. An image with one of them has the console service, which assembles the
+/// pieces of a long line.
+const CONSOLE_SERVICES: [&str; 2] = ["uart", "virtio-console"];
+
+/// Whether `programs` start a console service.
+fn has_console_service(programs: &[ImageProgram]) -> bool {
+    programs
+        .iter()
+        .any(|program| CONSOLE_SERVICES.contains(&program.0))
+}
+
+/// The variant of the kernel that a probe image built from `programs` runs on: the plain
+/// kernel when the image has a console service, and the kernel that keeps the headers of line
+/// pieces (`Variant::KeepPieces`) when it has none, so that `Untag` puts a line back whole
+/// when another writer's record lands between its pieces (#702, #711).
+fn probe_variant(programs: &[ImageProgram]) -> Variant {
+    if has_console_service(programs) {
+        Variant::Normal
+    } else {
+        Variant::KeepPieces
+    }
+}
+
+/// The kernel of a probe image built from `programs`. Every probe that runs on the plain
+/// kernel builds it through this function (the host test `probes_build_their_kernel_through_probe_kernel`).
+fn probe_kernel(programs: &[ImageProgram]) -> Result<Artifacts, String> {
+    build(probe_variant(programs))
 }
 
 fn build_kernel(variant: Variant) -> Result<Artifacts, String> {
@@ -6649,7 +6688,7 @@ fn run_machine(
 /// First ext4 slice: the guest reads the checked-in e2fsprogs image
 /// through ext4-view. The image is embedded until a block service exists.
 fn ext4ro_probe() -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&EXT4RO_PROGRAMS)?;
     let image = build_boot_image("boot-ext4ro.img", &EXT4RO_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -6660,7 +6699,7 @@ fn ext4ro_probe() -> Result<(), String> {
 }
 
 fn ramfs_probe() -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&RAMFS_PROGRAMS)?;
     let image = build_boot_image("boot-ramfs.img", &RAMFS_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -6699,7 +6738,7 @@ fn posix_abi_probe() -> Result<(), String> {
 /// The first two boots of `posix-abi`: the C main on the layer, and the
 /// thread-local errno.
 fn posix_abi_boots() -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&POSIX_ABI_PROGRAMS)?;
     let image = build_boot_image("boot-posix-abi.img", &POSIX_ABI_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -6729,7 +6768,7 @@ fn probe_command_on(
     vz: bool,
     machine: Option<&qemu::Machine>,
 ) -> Result<(Command, Artifacts), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&POSIX_ORPHAN_PROGRAMS)?;
     let cmd = if vz {
         vz::command(&kernel.image, image)?
     } else {
@@ -6934,7 +6973,7 @@ fn posix_cancel_input_probe(vz: bool) -> Result<(), String> {
 }
 
 fn posix_shared_probe() -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&POSIX_SHARED_PROGRAMS)?;
     let image = build_boot_image(
         "boot-posix-shared.img",
         &POSIX_SHARED_PROGRAMS,
@@ -6990,7 +7029,7 @@ fn posix_input_probe(vz: bool) -> Result<(), String> {
 /// Measures the full terminal control interval against a PTY in memory.
 fn posix_tty_control_steps() -> Result<(), String> {
     relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&POSIX_TTY_CONTROL_PROGRAMS)?;
     let image = build_boot_image(
         "boot-posix-tty-control-steps.img",
         &POSIX_TTY_CONTROL_PROGRAMS,
@@ -7726,7 +7765,7 @@ fn image_has_notices(path: &Path) -> Result<(), String> {
 
 fn relibc_hello_probe() -> Result<(), String> {
     relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&RELIBC_PROGRAMS)?;
     let image = build_boot_image("boot-relibc.img", &RELIBC_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -7846,7 +7885,6 @@ fn posix_poll_run(
     if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
         relibc()?;
     }
-    let kernel = build(Variant::Normal)?;
     let programs: [ImageProgram; 11] = [
         ("init", "init", INIT_STACK_SIZE, &["table-posix-poll"]),
         ("uart", "uart", UART_STACK_SIZE, &[]),
@@ -7875,6 +7913,7 @@ fn posix_poll_run(
         // The break of the poll probe is told by a row of the probe, and builds light.
         if broken { Profile::Light } else { BOOT_PROFILE },
     )?;
+    let kernel = probe_kernel(&programs)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS).args(qemu::ICOUNT);
     if broken {
@@ -7987,13 +8026,13 @@ fn posix_sock_run(steps: bool) -> Result<Vec<String>, String> {
     if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
         relibc()?;
     }
-    let kernel = build(Variant::Normal)?;
     let programs: &[ImageProgram] = if steps {
         &SOCK_PROGRAMS_STEPS
     } else {
         &SOCK_PROGRAMS
     };
     let image = build_boot_image("boot-posix-sock.img", programs, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS).args(qemu::ICOUNT);
     let output = run_until_all(
@@ -8120,13 +8159,13 @@ fn posix_ipc_run(steps: bool) -> Result<Vec<String>, String> {
     if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
         relibc()?;
     }
-    let kernel = build(Variant::Normal)?;
     let programs: &[ImageProgram] = if steps {
         &IPC_PROGRAMS_STEPS
     } else {
         &IPC_PROGRAMS
     };
     let image = build_boot_image("boot-posix-ipc.img", programs, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS).args(qemu::ICOUNT);
     let output = run_until_all(
@@ -8152,7 +8191,7 @@ fn posix_pty_probe_in(steps: bool) -> Result<(), String> {
         relibc()?;
     }
     busybox_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(if steps { &STEPS } else { &PROGRAMS })?;
     const PROGRAMS: [ImageProgram; 12] = [
         ("init", "init", INIT_STACK_SIZE, &["table-posix-pty"]),
         ("uart", "uart", UART_STACK_SIZE, &[]),
@@ -8313,7 +8352,7 @@ fn posix_jobs_probe() -> Result<(), String> {
         relibc()?;
     }
     busybox_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&PROGRAMS)?;
     const PROGRAMS: [ImageProgram; 10] = {
         let mut programs = POSIX_PROCS_PROGRAMS;
         programs[5].3 = &["jobs"];
@@ -8336,7 +8375,7 @@ fn loader_channels_probe() -> Result<(), String> {
     if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
         relibc()?;
     }
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&PROGRAMS)?;
     const PROGRAMS: [ImageProgram; 11] = [
         ("init", "init", INIT_STACK_SIZE, &["table-loader-channels"]),
         ("uart", "uart", UART_STACK_SIZE, &[]),
@@ -8380,7 +8419,7 @@ fn loader_channels_probe() -> Result<(), String> {
 
 fn ramfs_gc_probe() -> Result<(), String> {
     relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&RAMFS_GC_PROGRAMS)?;
     let image = build_boot_image("boot-ramfs-gc.img", &RAMFS_GC_PROGRAMS, BOOT_PROFILE)?;
     let mut command = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     command.args(qemu::HEADLESS).args(qemu::ICOUNT);
@@ -8415,7 +8454,6 @@ fn ramfs_gc_probe() -> Result<(), String> {
 
 fn image_gates_probe(measured: bool, normal: bool) -> Result<(), String> {
     relibc()?;
-    let kernel = build(Variant::Normal)?;
     const MEASURED: [ImageProgram; 8] = {
         let mut programs = IMAGE_GATES_PROGRAMS;
         programs[1].3 = &["image-gates", "steps"];
@@ -8438,6 +8476,7 @@ fn image_gates_probe(measured: bool, normal: bool) -> Result<(), String> {
         ("boot-image-gates.img", &IMAGE_GATES_PROGRAMS)
     };
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
     let mut command = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     command.args(qemu::HEADLESS);
     if measured {
@@ -8482,7 +8521,7 @@ fn image_gates_probe(measured: bool, normal: bool) -> Result<(), String> {
 
 fn loader_info_probe() -> Result<(), String> {
     relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&PROGRAMS)?;
     const PROGRAMS: [ImageProgram; 8] = {
         let mut programs = LOADER_ABORT_PROGRAMS;
         programs[0].3 = &["table-posix-files", "loader-info"];
@@ -8516,7 +8555,6 @@ fn loader_info_probe() -> Result<(), String> {
 
 fn loader_abort_probe(measured: bool) -> Result<(), String> {
     relibc()?;
-    let kernel = build(Variant::Normal)?;
     const MEASURED: [ImageProgram; 8] = {
         let mut programs = LOADER_ABORT_PROGRAMS;
         programs[1].3 = &["auth-probe", "steps"];
@@ -8528,6 +8566,7 @@ fn loader_abort_probe(measured: bool) -> Result<(), String> {
         ("boot-loader-abort.img", &LOADER_ABORT_PROGRAMS)
     };
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
     let mut command = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     command.args(qemu::HEADLESS);
     if measured {
@@ -8572,7 +8611,7 @@ fn loader_abort_probe(measured: bool) -> Result<(), String> {
 /// C operations observe the real Process identities and Files proofs.
 fn ramfs_cleanup_probe() -> Result<(), String> {
     relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&RAMFS_CLEANUP_PROGRAMS)?;
     let image = build_boot_image(
         "boot-ramfs-cleanup.img",
         &RAMFS_CLEANUP_PROGRAMS,
@@ -8603,7 +8642,6 @@ fn posix_files_run(measured: bool) -> Result<(), String> {
 
 fn posix_files_run_profile(measured: bool, data: bool) -> Result<(), String> {
     relibc()?;
-    let kernel = build(Variant::Normal)?;
     const MEASURED: [ImageProgram; 7] = {
         let mut programs = POSIX_FILES_PROGRAMS;
         programs[1].3 = &["steps"];
@@ -8631,6 +8669,7 @@ fn posix_files_run_profile(measured: bool, data: bool) -> Result<(), String> {
         "boot-posix-files.img"
     };
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
     if measured {
@@ -8680,7 +8719,7 @@ fn posix_files_run_profile(measured: bool, data: bool) -> Result<(), String> {
 fn posix_lock_ring_probe(machine: &qemu::Machine) -> Result<(), String> {
     relibc()?;
     run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&POSIX_LOCK_RING_PROGRAMS)?;
     let image = build_boot_image(
         "boot-posix-lock-ring.img",
         &POSIX_LOCK_RING_PROGRAMS,
@@ -8845,7 +8884,6 @@ fn fragment_release_report(lines: &[String]) -> Result<(), String> {
 fn posix_lifetimes_run(machine: &qemu::Machine, probe: LifetimeProbe) -> Result<(), String> {
     relibc()?;
     run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
-    let kernel = build(Variant::Normal)?;
     let programs = match probe {
         LifetimeProbe::Full => &POSIX_LIFETIMES_PROGRAMS,
         LifetimeProbe::Rules => &POSIX_LOCK_LIFECYCLE_PROGRAMS,
@@ -8861,6 +8899,7 @@ fn posix_lifetimes_run(machine: &qemu::Machine, probe: LifetimeProbe) -> Result<
         LifetimeProbe::Fifo => "boot-posix-lock-fifo.img",
     };
     let image = build_boot_image(image_name, programs, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
     cmd.args(qemu::ICOUNT);
@@ -8987,7 +9026,7 @@ fn posix_math_probe() -> Result<(), String> {
         relibc()?;
     }
     busybox_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&POSIX_MATH_PROGRAMS)?;
     let image = build_boot_image("boot-posix-math.img", &POSIX_MATH_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -9015,7 +9054,7 @@ fn posix_park_probe() -> Result<(), String> {
     if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
         relibc()?;
     }
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&POSIX_PARK_PROGRAMS)?;
     let image = build_boot_image("boot-posix-park.img", &POSIX_PARK_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -9049,7 +9088,11 @@ fn posix_fifo_run(steps: bool) -> Result<(), String> {
         relibc()?;
     }
     busybox_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(if steps {
+        &POSIX_FIFO_STEPS_PROGRAMS
+    } else {
+        &POSIX_FIFO_PROGRAMS
+    })?;
     let image = build_boot_image(
         if steps {
             "boot-posix-fifo-steps.img"
@@ -9151,7 +9194,7 @@ fn posix_map_probe() -> Result<(), String> {
 fn posix_map_on(machine: &qemu::Machine) -> Result<(), String> {
     relibc()?;
     busybox_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&POSIX_MAP_PROGRAMS)?;
     let image = build_boot_image("boot-posix-map.img", &POSIX_MAP_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -9179,7 +9222,7 @@ fn posix_map_on(machine: &qemu::Machine) -> Result<(), String> {
 fn posix_map_big_probe() -> Result<(), String> {
     relibc()?;
     busybox_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&POSIX_MAP_BIG_PROGRAMS)?;
     let image = build_boot_image(
         "boot-posix-map-big.img",
         &POSIX_MAP_BIG_PROGRAMS,
@@ -9218,7 +9261,11 @@ fn posix_so_probe() -> Result<(), String> {
 fn posix_so_run(icount: bool, steps: bool) -> Result<(), String> {
     libc_so()?;
     busybox_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(if steps {
+        &POSIX_SO_STEPS_PROGRAMS
+    } else {
+        &POSIX_SO_PROGRAMS
+    })?;
     let image = build_boot_image(
         "boot-posix-so.img",
         if steps {
@@ -9384,7 +9431,6 @@ fn posix_resources_run(
         relibc()?;
     }
     busybox_build()?;
-    let kernel = build(Variant::Normal)?;
     let programs: &'static [ImageProgram] = if extra.is_empty() {
         &POSIX_RESOURCES_PROGRAMS
     } else {
@@ -9393,6 +9439,7 @@ fn posix_resources_run(
         Box::leak(Box::new(programs))
     };
     let image = build_boot_image("boot-posix-resources.img", programs, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
     let outcome = run_until(
@@ -9413,7 +9460,7 @@ fn posix_resources_run(
 fn posix_sync_probe() -> Result<(), String> {
     relibc()?;
     busybox_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&POSIX_SYNC_PROGRAMS)?;
     let image = build_boot_image("boot-posix-sync.img", &POSIX_SYNC_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -9443,7 +9490,7 @@ fn posix_sync_probe() -> Result<(), String> {
 fn posix_spawn_churn_probe(machine: &qemu::Machine) -> Result<(), String> {
     relibc()?;
     run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&POSIX_SPAWN_CHURN_PROGRAMS)?;
     let image = build_boot_image(
         "boot-posix-spawn-churn.img",
         &POSIX_SPAWN_CHURN_PROGRAMS,
@@ -9476,7 +9523,7 @@ fn posix_spawn_churn_probe(machine: &qemu::Machine) -> Result<(), String> {
 fn posix_shares_probe(machine: &qemu::Machine) -> Result<(), String> {
     relibc()?;
     run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&POSIX_SHARES_PROGRAMS)?;
     let image = build_boot_image(
         "boot-posix-shares.img",
         &POSIX_SHARES_PROGRAMS,
@@ -9542,11 +9589,14 @@ fn posix_procs_repeat(machine: &qemu::Machine, count: usize) -> Result<(), Strin
     // STAFETO_READY_GAP: the kernel waits inside every removal of a thread
     // from a ready queue, which widens the window of a CPU that reads the
     // link of a thread of another CPU (#438).
-    let kernel = build(if std::env::var_os("STAFETO_READY_GAP").is_some() {
-        Variant::ReadyGap
+    // The diagnostic kernel `ReadyGap` keeps no pieces: POSIX_NAMES_PROGRAMS has no console
+    // service, so a record of another writer can cut a line of that run. The plain run takes
+    // the rule.
+    let kernel = if std::env::var_os("STAFETO_READY_GAP").is_some() {
+        build(Variant::ReadyGap)?
     } else {
-        Variant::Normal
-    })?;
+        probe_kernel(&POSIX_NAMES_PROGRAMS)?
+    };
     let image = build_boot_image("boot-posix-procs.img", &POSIX_NAMES_PROGRAMS, BOOT_PROFILE)?;
     let directory = if count > 1 {
         let stamp = std::time::SystemTime::now()
@@ -11297,7 +11347,6 @@ fn process_steps(machine: &qemu::Machine, branches: u32, grid: bool) -> Result<(
     if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
         relibc()?;
     }
-    let kernel = build(Variant::Normal)?;
     // The files of the image go by its name (rootfs::files_of), so the grid
     // image keeps it.
     let programs = if grid {
@@ -11311,6 +11360,7 @@ fn process_steps(machine: &qemu::Machine, branches: u32, grid: bool) -> Result<(
         BOOT_PROFILE,
         &[("STEPS_BRANCHES", &branches.to_string())],
     )?;
+    let kernel = probe_kernel(programs)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
     cmd.args(qemu::ICOUNT);
@@ -11691,7 +11741,7 @@ fn widest_gap(lines: &[String]) -> Option<(String, usize, u64, u64)> {
 /// refused for root and for a user, and no budget can be bound.
 fn sporadic_probe() -> Result<(), String> {
     relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&SPORADIC_PROGRAMS)?;
     let image = build_boot_image("boot-sporadic.img", &SPORADIC_PROGRAMS, BOOT_PROFILE)?;
     let output = qemu::on_cpus(4, || {
         let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
@@ -11729,7 +11779,7 @@ const SPORADIC_MARKERS: [&str; 5] = [
 /// spinner) must fail, and the probe must not reach its end.
 fn relibc_threads_break_probe() -> Result<(), String> {
     relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&RELIBC_THREADS_BREAK_PROGRAMS)?;
     let image = build_boot_image(
         "boot-relibc-threads-break.img",
         &RELIBC_THREADS_BREAK_PROGRAMS,
@@ -11760,7 +11810,7 @@ fn relibc_threads_break_probe() -> Result<(), String> {
 
 fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&RELIBC_THREADS_PROGRAMS)?;
     let image = build_boot_image(
         "boot-relibc-threads.img",
         &RELIBC_THREADS_PROGRAMS,
@@ -11882,7 +11932,7 @@ fn busybox_probe() -> Result<(), String> {
     if std::env::var_os("STAFETO_BUSYBOX_ROOT").is_none() {
         busybox_build()?;
     }
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&BUSYBOX_PROGRAMS)?;
     let image = build_boot_image("boot-busybox.img", &BUSYBOX_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -11901,7 +11951,7 @@ fn busybox_probe() -> Result<(), String> {
 fn ash_probe() -> Result<(), String> {
     relibc()?;
     busybox_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&ASH_PROGRAMS)?;
     let image = build_boot_image("boot-ash.img", &ASH_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -12586,7 +12636,7 @@ fn ash_dialog() -> Result<(), String> {
     busybox_build()?;
     nano_build()?;
     bash_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(shell_programs())?;
     clock_probe::date_images_back()?;
     let image = build_boot_image("boot-ash-dialog.img", shell_programs(), BOOT_PROFILE)?;
     image_has_notices(&image)?;
@@ -13398,7 +13448,7 @@ fn ash_shell() -> Result<(), String> {
     busybox_build()?;
     nano_build()?;
     bash_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(shell_programs())?;
     let image = build_boot_image("boot-ash-dialog.img", shell_programs(), BOOT_PROFILE)?;
     let cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     // The end of the shell ends the machine, and the command returns the
@@ -13427,7 +13477,7 @@ fn ash_shell_exit() -> Result<(), String> {
     busybox_build()?;
     nano_build()?;
     bash_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(shell_programs())?;
     let image = build_boot_image("boot-ash-dialog.img", shell_programs(), BOOT_PROFILE)?;
     let cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     let feed = Box::new(
@@ -13497,7 +13547,7 @@ fn os_test_headers(args: &[String]) -> Result<(), String> {
 fn ls_probe() -> Result<(), String> {
     relibc()?;
     busybox_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&LS_PROGRAMS)?;
     let image = build_boot_image("boot-ls.img", &LS_PROGRAMS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -13526,6 +13576,7 @@ fn test(jobs: usize) -> Result<(), String> {
         busybox_build()?;
         for variant in [
             Variant::Normal,
+            Variant::KeepPieces,
             Variant::Test,
             Variant::TestEl0,
             Variant::TestIcount,
@@ -16668,7 +16719,7 @@ fn smp_test_breaks() -> Result<(), String> {
             "the timer of a wait channel at the level of its receiver",
         ),
     ] {
-        let a = build(Variant::Normal)?;
+        let a = probe_kernel(programs)?;
         let image = build_boot_image(name, programs, TEST_PROFILE)?;
         let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&image));
         cmd.args(["-smp", &SMP_CPUS.to_string()]);
@@ -17490,7 +17541,7 @@ fn log_markers(o: &qemu::Outcome) -> Result<(), String> {
 /// `a_client_that_ends_is_not_restarted`). Gives the number of tests that
 /// passed.
 fn svc_tests(m: &qemu::Machine) -> Result<usize, String> {
-    let a = build(Variant::Normal)?;
+    let a = probe_kernel(&SVC_PROGRAMS)?;
     let image = build_boot_image("boot-svc.img", &SVC_PROGRAMS, TEST_PROFILE)?;
     let mut cmd = qemu::command(m, &a.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -17585,9 +17636,9 @@ fn a_client_that_ends_is_not_restarted(o: &qemu::Outcome) -> Result<(), String> 
 /// the reason line whole and ends with init's exit with code 2, which the
 /// kernel ends with a panic after it (qemu::expect_init_exit).
 fn bad_tables_are_refused() -> Result<(), String> {
-    let a = build(Variant::Normal)?;
     for (name, programs, reason) in REFUSED {
         let image = build_boot_image(name, programs, TEST_PROFILE)?;
+        let a = probe_kernel(programs)?;
         let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&image));
         cmd.args(qemu::HEADLESS);
         let o = run_until(cmd, BOOT_TIMEOUT, None, &a.elf)?;
@@ -17601,7 +17652,7 @@ fn bad_tables_are_refused() -> Result<(), String> {
 /// Spec 7.9: init's exit with abi::INIT_END_OFF powers the machine off
 /// with one line and no panic, and QEMU exits with status 0 in time.
 fn init_end_off() -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&END_OFF_PROGRAMS)?;
     let image = build_boot_image("boot-end-off.img", &END_OFF_PROGRAMS, TEST_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -17617,7 +17668,7 @@ fn init_end_off() -> Result<(), String> {
 /// QEMU through the monitor.
 fn init_end_reset() -> Result<(), String> {
     const WITHIN: Duration = Duration::from_secs(60);
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&END_RESET_PROGRAMS)?;
     let image = build_boot_image("boot-end-reset.img", &END_RESET_PROGRAMS, TEST_PROFILE)?;
     let scratch = gpu_probe::Scratch::new()?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));

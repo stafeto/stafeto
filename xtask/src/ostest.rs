@@ -28,13 +28,13 @@ pub use full::run as run_full_basic;
 
 use crate::jobs::Job;
 use crate::{
-    BOOT_PROFILE, BUILD_LOCK, ImageProgram, PROGRAM_TARGET, Variant, build, cargo, llvm_tool, qemu,
+    BOOT_PROFILE, BUILD_LOCK, ImageProgram, PROGRAM_TARGET, cargo, llvm_tool, probe_kernel, qemu,
     rootfs, target_dir, write_boot_image_files,
 };
 
 /// The image of a suite: the RAM files with the tests, pipes, the console
 /// and terminal, process and clock services, the loader and the runner.
-const PROGRAMS: [ImageProgram; 13] = [
+pub(crate) const PROGRAMS: [ImageProgram; 13] = [
     ("init", "init", crate::INIT_STACK_SIZE, &["table-os-test"]),
     ("uart", "uart", crate::UART_STACK_SIZE, &[]),
     ("tty", "tty", crate::TTY_STACK_SIZE, &[]),
@@ -760,7 +760,7 @@ fn plan_suite(suite: Option<&str>) -> Result<(Vec<Job>, Plan), String> {
         Some(suite) => select_suite(tests, suite)?,
         None => tests,
     };
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&PROGRAMS)?;
     let mut places: Vec<Option<Row>> = Vec::new();
     for test in &tests {
         let source = source_of(&work, test)?;
@@ -942,7 +942,7 @@ fn retry_lost(lost: Vec<String>) -> Result<(Vec<String>, Vec<String>), String> {
     if files.is_empty() {
         return Ok((lost, Vec::new()));
     }
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&PROGRAMS)?;
     let (log, _) = boot(&kernel, "os-test-again.img", suite_files(&files), TIMEOUT)?;
     let mut still = Vec::new();
     let mut floated = Vec::new();
@@ -1546,7 +1546,7 @@ pub fn runner_check_job() -> Job {
             crate::relibc()?;
             crate::busybox_build()?;
         }
-        runner_check(&build(Variant::Normal)?)
+        runner_check(&probe_kernel(&PROGRAMS)?)
     })
 }
 
@@ -1571,7 +1571,7 @@ pub fn run_one(name: &str) -> Result<(), String> {
     if test.built.starts_with('!') {
         return Err(format!("{name} did not compile: {}", test.built));
     }
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&PROGRAMS)?;
     let file = (test.name.clone(), test_elf(test, &test.built, &elfs)?);
     let (log, _) = boot(
         &kernel,

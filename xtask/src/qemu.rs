@@ -1248,6 +1248,12 @@ impl Run {
         if let Some(warning) = table_volume_warning(&lines) {
             println!("{warning}");
         }
+        // What the decoder found wrong with the pieces (lines that never got their last piece,
+        // pieces with no beginning) goes into the lines after the truncation at the marker, in
+        // front of the last line, so that a line that stopped the run stays the last. A run
+        // stopped at its marker can leave a line open legitimately; the report is no failure.
+        let at = lines.len().saturating_sub(1);
+        lines.splice(at..at, self.untag.report().iter().cloned());
         Outcome {
             lines,
             status,
@@ -3186,6 +3192,29 @@ ffffffffc0001200 t kernel::testpoint::skip_brk
             o.lines
                 .contains(&"probe: a long line that was cut".to_owned())
         );
+    }
+
+    /// A run stopped at its marker with a line still open: the report of the decoder survives the
+    /// cut at the marker and stands in front of the marker's line, which stays the last.
+    #[test]
+    fn a_line_left_open_at_the_marker_is_reported_and_the_marker_stays_last() {
+        // A first piece of three bytes (mark 0x1C, identifier ABC, length byte 0x43), then the
+        // marker's line.
+        let o = run_until(
+            sh("printf 'before\\n\\034ABCCxyz'; printf 'the marker\\n'; sleep 5"),
+            Duration::from_secs(20),
+            Some("the marker"),
+        )
+        .unwrap();
+        assert!(o.stopped_on_marker, "{:?}", o.lines);
+        assert_eq!(o.lines.last().map(String::as_str), Some("the marker"));
+        let report: Vec<_> = o
+            .lines
+            .iter()
+            .filter(|l| l.contains("never got its last piece"))
+            .collect();
+        assert_eq!(report.len(), 1, "{:?}", o.lines);
+        assert!(report[0].contains("xyz"), "{}", report[0]);
     }
 
     /// Every run of every image with layers: the line of ramfs that says a

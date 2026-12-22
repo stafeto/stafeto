@@ -17,7 +17,7 @@
 
 use crate::{
     BOOT_PROFILE, BOOT_TIMEOUT, INIT_STACK_SIZE, ImageProgram, PIPE_STACK_SIZE, POSIX_STACK_SIZE,
-    Profile, TERM_B, Variant, build, build_boot_image, longest_steps, qemu, relibc, root,
+    Profile, TERM_B, build_boot_image, longest_steps, probe_kernel, qemu, relibc, root,
     run_until_all, step_line,
 };
 use std::collections::BTreeMap;
@@ -387,7 +387,7 @@ fn run_programs(
     if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
         relibc()?;
     }
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs)?;
     let image = build_boot_image(name, programs, profile)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS).args(qemu::ICOUNT);

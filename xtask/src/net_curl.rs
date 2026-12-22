@@ -36,8 +36,8 @@ use std::time::{Duration, Instant};
 
 use crate::qemu::{Forward, Proto};
 use crate::{
-    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, Variant, build, build_boot_image,
-    busybox_build, nano_build, net, qemu, relibc, rootfs, symbolize,
+    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, build_boot_image, busybox_build,
+    nano_build, net, probe_kernel, qemu, relibc, rootfs, symbolize,
 };
 
 /// The checks of `net-sock`, in the order the program runs them.
@@ -605,7 +605,6 @@ pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String>
     nano_build()?;
     crate::net_build()?;
     relibc()?;
-    let kernel = build(Variant::Normal)?;
     let (name, programs) = if steps {
         (STEPS_IMAGE, steps_programs())
     } else if machine.msi() {
@@ -614,6 +613,7 @@ pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String>
         (net::IMAGE, net::programs())
     };
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
     let tcp = free_tcp_port()?;
     let udp_port = free_udp_port()?;
     let closed_port = free_tcp_port()?;

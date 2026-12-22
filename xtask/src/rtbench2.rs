@@ -17,8 +17,8 @@ use std::time::Duration;
 
 use crate::{
     BOOT_PROFILE, ImageProgram, RTBENCH_POSIX_PROGRAMS, RTBENCH_POSIX_VZ_PROGRAMS, S4_ICOUNT_MAX,
-    S5_ICOUNT_KEEP, S5_ICOUNT_MAX, S5_ICOUNT_SLACK, Variant, build, guard_lower_hint, guard_margin,
-    hvf_host, qemu, target_dir, vz, write_boot_image_with,
+    S5_ICOUNT_KEEP, S5_ICOUNT_MAX, S5_ICOUNT_SLACK, guard_lower_hint, guard_margin, hvf_host,
+    probe_kernel, qemu, target_dir, vz, write_boot_image_with,
 };
 
 /// The rows of a run, in its order: each comes once, as numbers or as
@@ -374,9 +374,9 @@ pub fn run(minutes: u64, placing: Placing) -> Result<(), String> {
     // The `ls` and `cat` of S22 are BusyBox's.
     crate::relibc()?;
     crate::busybox_build()?;
-    let kernel = build(Variant::Normal)?;
     let image_qemu = image("rtbench-posix.img", &RTBENCH_POSIX_PROGRAMS, seconds)?;
     let image_vz = image("rtbench-posix-vz.img", &RTBENCH_POSIX_VZ_PROGRAMS, seconds)?;
+    let kernel = probe_kernel(&RTBENCH_POSIX_PROGRAMS)?;
     let mut hvf = qemu::command(&qemu::HVF_V3, &kernel.image, Some(&image_qemu));
     hvf.args(qemu::HEADLESS);
     let vz = vz::command(&kernel.image, &image_vz)?;
@@ -525,7 +525,6 @@ fn marks_summary(lines: &[String]) -> Result<Vec<String>, String> {
 pub fn short(how: Short) -> Result<(), String> {
     crate::relibc()?;
     crate::busybox_build()?;
-    let kernel = build(Variant::Normal)?;
     let mut programs = RTBENCH_POSIX_PROGRAMS;
     if how == Short::Marks {
         let at = programs
@@ -535,6 +534,7 @@ pub fn short(how: Short) -> Result<(), String> {
         programs[at].3 = &["rtbench-marks"];
     }
     let image = image("rtbench-posix-short.img", &programs, 0)?;
+    let kernel = probe_kernel(&programs)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
     if how == Short::Plain {

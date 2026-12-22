@@ -25,6 +25,10 @@ pub struct Untag {
     open: Vec<(u32, Vec<u8>)>,
     /// The pieces taken so far.
     count: usize,
+    /// The pieces that came with no first piece before them: the identifier and the text.
+    lost_start: Vec<(u32, Vec<u8>)>,
+    /// What `finish` found wrong with the stream, one line each (`report`).
+    report: Vec<String>,
 }
 
 impl Untag {
@@ -57,6 +61,9 @@ impl Untag {
                     let text = &rest[HEADER..HEADER + len];
                     let at = self.open.iter().position(|(k, _)| *k == id);
                     let at = at.unwrap_or_else(|| {
+                        if mark != FIRST {
+                            self.lost_start.push((id, text.to_vec()));
+                        }
                         self.open.push((id, Vec::new()));
                         self.open.len() - 1
                     });
@@ -83,15 +90,45 @@ impl Untag {
     }
 
     /// What is left at the end of the output: the lines without a last
-    /// piece, as they stand, and the bytes of a piece cut short.
+    /// piece, as they stand, and the bytes of a piece cut short. It also
+    /// writes the report (`report`).
     pub fn finish(&mut self) -> Vec<u8> {
         let mut out = Vec::new();
-        for (_, text) in self.open.drain(..) {
+        for (id, text) in self.open.drain(..) {
+            self.report.push(format!(
+                "xtask: console: the line of writer {id} never got its last piece ({} bytes): {}",
+                text.len(),
+                shown(&text)
+            ));
             out.extend_from_slice(&text);
+        }
+        for (id, text) in self.lost_start.drain(..) {
+            self.report.push(format!(
+                "xtask: console: a piece of writer {id} came with no first piece before it: {}",
+                shown(&text)
+            ));
         }
         out.append(&mut self.held);
         out
     }
+
+    /// The lines that `finish` found wrong with the stream: lines that never got their last
+    /// piece and pieces with no beginning. A run stopped at its marker can leave one line open
+    /// legitimately, so a report is no failure of the probe; it is a line of the run's output
+    /// for whoever reads it.
+    pub fn report(&self) -> &[String] {
+        &self.report
+    }
+}
+
+/// The start of `text` as a line of a report shows it.
+fn shown(text: &[u8]) -> String {
+    let text = String::from_utf8_lossy(text);
+    let mut shown: String = text.chars().take(80).collect();
+    if text.chars().count() > 80 {
+        shown.push_str("...");
+    }
+    format!("{shown:?}")
 }
 
 #[cfg(test)]
@@ -187,6 +224,73 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Two writers at once (#711). The plain kernel writes each record of a long line without its
+    /// header, so the bytes of the second writer land inside the first one's line and nothing can
+    /// put it back. The kernel that keeps the headers (`keep-pieces`) delivers the same records
+    /// with them, and `Untag` returns both lines whole. This is the case of 22.12: a record of the
+    /// network service cut a checked line of the probe `net-probe` on an image with no console
+    /// service.
+    #[test]
+    fn two_writers_cut_a_line_on_the_plain_kernel_and_not_on_the_keeping_one() {
+        let first = b"net-probe: config 10.0.2.15/24 gw 10.0.2.2 dns 10.0.2.3 macnet: frames rx 0 listen_sho 52:54:00:12:34:56\n";
+        let second =
+            b"virtio-net: virtio-mmio at 0xa000e00, line 55, status 0x0, mac 52:54:00:12:34:56\n";
+        let p = pieces(21, first);
+        let q = pieces(22, second);
+        assert!(p.len() >= 2 && q.len() >= 2);
+        // The order in which the records reached the port: the writers alternate.
+        let order: Vec<&Vec<u8>> = p.iter().zip(&q).flat_map(|(a, b)| [a, b]).collect();
+        let keeping: Vec<u8> = order.iter().flat_map(|r| r.iter().copied()).collect();
+        let plain: Vec<u8> = order
+            .iter()
+            .flat_map(|r| r[console_line::HEADER..].iter().copied())
+            .collect();
+        let mut u = Untag::default();
+        let mut kept = u.feed(&keeping);
+        kept.extend(u.finish());
+        let kept = String::from_utf8_lossy(&kept).into_owned();
+        assert!(kept.contains(std::str::from_utf8(first).unwrap()), "{kept}");
+        assert!(
+            kept.contains(std::str::from_utf8(second).unwrap()),
+            "{kept}"
+        );
+        let mut u = Untag::default();
+        let mut cut = u.feed(&plain);
+        cut.extend(u.finish());
+        let cut = String::from_utf8_lossy(&cut).into_owned();
+        assert!(!cut.contains(std::str::from_utf8(first).unwrap()), "{cut}");
+        assert!(!cut.contains(std::str::from_utf8(second).unwrap()), "{cut}");
+    }
+
+    #[test]
+    fn a_line_without_its_last_piece_and_a_piece_without_its_first_are_reported() {
+        let line = b"wfd-demo: no device while the screen of the first revision is open, and its buffer is untouched\n";
+        let p = pieces(31, line);
+        assert!(p.len() >= 2);
+        // The first piece only: the line stays open.
+        let mut u = Untag::default();
+        assert!(u.feed(&p[0]).is_empty());
+        let rest = u.finish();
+        assert!(!rest.is_empty());
+        assert_eq!(u.report().len(), 1, "{:?}", u.report());
+        assert!(u.report()[0].contains("never got its last piece"));
+        assert!(u.report()[0].contains("wfd-demo"));
+        // The last piece only: its text comes out as it stands, and the report names it.
+        let mut u = Untag::default();
+        let out = u.feed(p.last().unwrap());
+        assert!(!out.is_empty());
+        assert!(u.finish().is_empty());
+        assert_eq!(u.report().len(), 1, "{:?}", u.report());
+        assert!(u.report()[0].contains("no first piece"));
+        // A whole line reports nothing.
+        let mut u = Untag::default();
+        for piece in &p {
+            u.feed(piece);
+        }
+        u.finish();
+        assert!(u.report().is_empty());
     }
 
     #[test]

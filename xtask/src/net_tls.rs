@@ -41,8 +41,8 @@ use std::time::{Duration, Instant};
 
 use crate::net_wget::{step, steps_verdict};
 use crate::{
-    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, Variant, build, build_boot_image,
-    busybox_build, nano_build, net, net_curl, packages, probe_ca, qemu, relibc, rootfs, symbolize,
+    BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, SERVICES_STARTED, build_boot_image, busybox_build,
+    nano_build, net, net_curl, packages, probe_ca, probe_kernel, qemu, relibc, rootfs, symbolize,
 };
 
 /// The image of the probe and that of its run with the counted steps.
@@ -534,13 +534,13 @@ pub fn probe(machine: &'static qemu::Machine, mode: Mode) -> Result<(), String> 
     crate::net_build()?;
     relibc()?;
     let ca = probe_ca::ensure(false)?;
-    let kernel = build(Variant::Normal)?;
     let (name, programs) = match mode {
         Mode::Normal | Mode::Chains => (IMAGE, net::programs()),
         Mode::Steps => (STEPS_IMAGE, net_curl::steps_programs()),
         Mode::Internet => (net::IMAGE, net::programs()),
     };
     let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
     image_has_tls_files(&image, name)?;
     let directory = crate::target_dir().join("net-tls");
     std::fs::create_dir_all(&directory).map_err(|e| format!("{directory:?}: {e}"))?;

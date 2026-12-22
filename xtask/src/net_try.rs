@@ -47,8 +47,8 @@ use crate::net_ssh::{Client, host_ssh, run_for};
 use crate::qemu::{Forward, Proto};
 use crate::rootfs::{RootFile, Source};
 use crate::{
-    Artifacts, BOOT_PROFILE, SERVICES_STARTED, Variant, build, busybox_build, efi, keys,
-    nano_build, packages, pkg_probe, probe_ca, qemu, relibc, rootfs, symbolize,
+    Artifacts, BOOT_PROFILE, SERVICES_STARTED, busybox_build, efi, keys, nano_build, packages,
+    pkg_probe, probe_ca, probe_kernel, qemu, relibc, rootfs, symbolize,
 };
 
 /// The image of the run.
@@ -908,7 +908,7 @@ fn run_probe(machine: &'static qemu::Machine, persist_only: bool) -> Result<(), 
     busybox_build()?;
     nano_build()?;
     crate::net_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&crate::aws_qemu_program_list(true, false))?;
     // The mirror of the probe: one small base package, signed by the development keys.
     let ca = probe_ca::ensure(false)?;
     keys::dev_keys(&crate::root())?;
@@ -1226,7 +1226,7 @@ fn layered_pkg_probe() -> Result<(), String> {
     busybox_build()?;
     nano_build()?;
     crate::net_build()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&crate::aws_qemu_program_list(true, false))?;
     let image = build_image(true)?;
     layered_pkg_cases(&kernel, &image, &dir, &good)
 }
@@ -1397,13 +1397,13 @@ pub fn delayed_root() -> Result<(), String> {
     busybox_build()?;
     nano_build()?;
     crate::net_build()?;
-    let mut kernel = build(Variant::Normal)?;
     let mut programs = crate::aws_qemu_program_list(true, false);
     let data = programs
         .iter_mut()
         .find(|p| p.1 == "datafsd")
         .ok_or("missing datafsd")?;
     data.3 = &["probe-disk-delay"];
+    let mut kernel = probe_kernel(&programs)?;
     kernel.boot_image = image_with_programs(&programs)?;
     let firmware = efi::firmware()?;
     let loader = efi::build_loader(&[])?;

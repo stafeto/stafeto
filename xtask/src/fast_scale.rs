@@ -43,7 +43,7 @@ use crate::nginx_probe::replaced;
 use crate::qemu::{self, Forward, Proto};
 use crate::rootfs::{RootFile, Source};
 use crate::{
-    BOOT_PROFILE, Variant, build, build_boot_image, busybox_build, nano_build, net_probe, relibc,
+    BOOT_PROFILE, build_boot_image, busybox_build, nano_build, net_probe, probe_kernel, relibc,
 };
 
 /// When the probe began, for the budget of the whole run.
@@ -335,7 +335,7 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
     nano_build()?;
     crate::net_build()?;
     raise_files();
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(crate::fast_nginx::programs(crate::fast_nginx::Kind::Scale))?;
     let image = build_boot_image(
         IMAGE,
         crate::fast_nginx::programs(crate::fast_nginx::Kind::Scale),

@@ -1855,6 +1855,7 @@ fn all_steps(njobs: usize) -> Vec<Step> {
     steps.push(step("build", KERNELS, &[], || {
         for variant in [
             Variant::Normal,
+            Variant::KeepPieces,
             Variant::Test,
             Variant::TestEl0,
             Variant::TestIcount,

@@ -207,7 +207,7 @@ pub fn command_qemu(args: &[String]) -> Result<(), String> {
         }
         _ => return Err("usage: cargo xtask pci-walk [--hvf]".into()),
     };
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&PROGRAMS_QEMU)?;
     let boot = build_boot_image("boot-pci-walk-qemu.img", &PROGRAMS_QEMU, BOOT_PROFILE)?;
     // One file per run, so that runs side by side share no disk.
     let store = std::env::temp_dir().join(format!("stafeto-pci-walk-{}.img", crate::unique_id()));
@@ -248,7 +248,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
             .ok_or("--net takes 0, 1 or 2")?,
         _ => return Err("usage: cargo xtask pci-walk-vz [--net N]".into()),
     };
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&PROGRAMS_VZ)?;
     let boot = build_boot_image("boot-pci-walk-vz.img", &PROGRAMS_VZ, BOOT_PROFILE)?;
     let suffix = if net > 0 {
         Some(vz::claim_suffix()?)

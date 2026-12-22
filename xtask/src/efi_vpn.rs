@@ -30,7 +30,7 @@ use crate::efi_tpm::{identity_line, new_state, profile_without, start_swtpm};
 use crate::net_probe::{ENTROPY, RAM, RNG, peer_binary};
 use crate::qemu::{self, Input, Run};
 use crate::vpn_boot_data::Fake;
-use crate::{Artifacts, BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, Variant, build};
+use crate::{Artifacts, BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, probe_kernel};
 use crate::{build_boot_image, net::NETD_STACK_SIZE};
 use std::io::{BufRead, BufReader, Write};
 use std::net::UdpSocket;
@@ -373,7 +373,7 @@ pub(crate) fn steps_with(
 
 /// Builds the disk of the VPN image: the loader of `vpn-identity`, the kernel and the image.
 fn disk(broken: bool) -> Result<std::path::PathBuf, String> {
-    let a: Artifacts = build(Variant::Normal)?;
+    let a: Artifacts = probe_kernel(programs(broken))?;
     let name = if broken {
         "boot-vpn-identity-break.img"
     } else {

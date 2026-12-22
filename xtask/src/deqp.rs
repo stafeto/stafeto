@@ -22,8 +22,8 @@ pub use baseline::{
 pub use reference::reference;
 
 use crate::{
-    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, PIPE_STACK_SIZE, RAMFS_STACK_SIZE, Variant, build,
-    gpu_probe, qemu, rootfs, run_until, write_boot_image_files,
+    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, PIPE_STACK_SIZE, RAMFS_STACK_SIZE, gpu_probe,
+    probe_kernel, qemu, rootfs, run_until, write_boot_image_files,
 };
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -380,7 +380,7 @@ fn start(
     *ARGS.lock().unwrap_or_else(|e| e.into_inner()) = args_text(module, args);
     *CASES.lock().unwrap_or_else(|e| e.into_inner()) = cases.join("\n") + "\n";
     crate::deqp()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&programs(module))?;
     // Written afresh every time: the files of the image (the arguments, the case
     // list) change from start to start, and `build_boot_image` keeps the first.
     let image = write_boot_image_files(

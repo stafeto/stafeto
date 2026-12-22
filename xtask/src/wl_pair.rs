@@ -20,7 +20,7 @@
 
 use crate::{
     BOOT_PROFILE, BOOT_TIMEOUT, INIT_STACK_SIZE, ImageProgram, PIPE_STACK_SIZE, POSIX_STACK_SIZE,
-    Profile, TTY_STACK_SIZE, UART_STACK_SIZE, Variant, build, build_boot_image, build_script, qemu,
+    Profile, TTY_STACK_SIZE, UART_STACK_SIZE, build_boot_image, build_script, probe_kernel, qemu,
     relibc, root, run_cmd, run_until_all,
 };
 
@@ -371,7 +371,7 @@ fn stress() -> Result<(), String> {
     if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
         relibc()?;
     }
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(&PROGRAMS_STRESS)?;
     let image = build_boot_image("boot-wl-stress.img", &PROGRAMS_STRESS, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -409,7 +409,7 @@ fn run_image(
     profile: Profile,
 ) -> Result<Vec<String>, String> {
     libraries()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs)?;
     let image = build_boot_image(name, programs, profile)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);

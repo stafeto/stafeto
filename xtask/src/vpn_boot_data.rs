@@ -30,8 +30,8 @@ use std::time::{Duration, Instant};
 
 use crate::net_probe::{ENTROPY, RAM, RNG};
 use crate::{
-    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, Variant, build, build_boot_image,
-    net::NETD_STACK_SIZE, qemu,
+    BOOT_PROFILE, INIT_STACK_SIZE, ImageProgram, build_boot_image, net::NETD_STACK_SIZE,
+    probe_kernel, qemu,
 };
 
 const IMDS: &str = "169.254.169.254";
@@ -361,9 +361,9 @@ fn count(lines: &[String], what: &str) -> usize {
 
 /// Boots the image with the fake in `case` and checks what the case says.
 fn run_case(case: Case, image: Image, break_run: bool) -> Result<(), String> {
-    let kernel = build(Variant::Normal)?;
     let programs: &'static [ImageProgram] = Box::leak(programs(image).into_boxed_slice());
     let image_path = build_boot_image(image_name(image), programs, BOOT_PROFILE)?;
+    let kernel = probe_kernel(programs)?;
     let fake = Fake::new(case)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image_path));
     cmd.args(["-smp", "2"]);

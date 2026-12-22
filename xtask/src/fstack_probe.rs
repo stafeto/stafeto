@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use crate::{
     BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, INIT_STACK_SIZE, ImageProgram, SERVICES_STARTED,
-    Variant, build, build_boot_image, busybox_build, nano_build, qemu, relibc, shell_programs,
+    build_boot_image, busybox_build, nano_build, probe_kernel, qemu, relibc, shell_programs,
     symbolize,
 };
 
@@ -164,7 +164,7 @@ pub fn probe(machine: &'static qemu::Machine, blocking: bool) -> Result<(), Stri
     busybox_build()?;
     nano_build()?;
     relibc()?;
-    let kernel = build(Variant::Normal)?;
+    let kernel = probe_kernel(programs())?;
     let image = build_boot_image(IMAGE, programs(), BOOT_PROFILE)?;
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
