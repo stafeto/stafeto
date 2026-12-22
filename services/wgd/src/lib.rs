@@ -16,6 +16,10 @@ use zeroize::Zeroizing;
 mod boot;
 #[cfg(feature = "boot-peers")]
 pub use boot::public_text;
+mod admit;
+pub use admit::Admit;
+#[cfg(test)]
+mod admit_tests;
 pub mod nat;
 #[cfg(test)]
 mod tests;
@@ -117,9 +121,7 @@ pub struct Tunnel {
     own: Ip,
     mac: [u8; 6],
     gateway: Option<[u8; 6]>,
-    window: u64,
-    attempts: u32,
-    sources: [Option<(Ip, u8)>; 32],
+    adm: admit::Admission,
 }
 
 impl Tunnel {
@@ -145,6 +147,9 @@ impl Tunnel {
             return None;
         }
         let listener = Responder::new(*private);
+        let public = listener.public();
+        let mut rng = ChaCha20Rng::from_seed(seed);
+        let salt = rng.next_u32();
         let mut clients: [Option<Client>; MAX] = core::array::from_fn(|_| None);
         let mut addresses = [[0; 4]; MAX];
         let mut last = [0; 32];
@@ -175,15 +180,13 @@ impl Tunnel {
             clients,
             addresses,
             count: records.len(),
-            jar: Cookies::default(),
-            rng: ChaCha20Rng::from_seed(seed),
+            jar: Cookies::for_listener(&public),
+            rng,
             nat: Nat::new(first, own, vpc, word(file, 41))?,
             own,
             mac,
             gateway: None,
-            window: 0,
-            attempts: 0,
-            sources: [None; 32],
+            adm: admit::Admission::new(salt),
         })
     }
     fn index(&mut self) -> Option<u32> {
@@ -197,6 +200,101 @@ impl Tunnel {
                     .any(|s| s.index == id)
         })
     }
+    /// The decision on one initiation, before anything is answered: length, type and MAC1
+    /// first, and only then anything that counts or limits (`admit.rs`).
+    fn admit(&mut self, clock: Clock, msg: &[u8; 148], from: Endpoint) -> Admit {
+        #[cfg(feature = "break-count-before-mac1")]
+        {
+            self.adm.tick(clock.ns);
+            if !self.adm.count_before_mac1() {
+                return Admit::Drop;
+            }
+        }
+        if !self.listener.mac1_valid(msg) {
+            return Admit::Drop;
+        }
+        self.adm.tick(clock.ns);
+        let source = Self::source(from);
+        let known = self.is_known(from.ip);
+        // Only a frame whose MAC2 verifies is charged to its address.
+        if msg[132..].iter().any(|b| *b != 0) && self.jar.proven(msg, &source, clock.seconds) {
+            return if self.adm.proven_pass(from.ip, clock.ns, known) {
+                Admit::Heavy
+            } else {
+                Admit::Drop
+            };
+        }
+        let loaded = self.adm.loaded(clock.ns);
+        self.adm.note_unproven();
+        if !loaded {
+            return if self.adm.quiet_pass() {
+                Admit::Heavy
+            } else {
+                Admit::Drop
+            };
+        }
+        if self.adm.cookie(known) {
+            Admit::Cookie
+        } else {
+            Admit::Drop
+        }
+    }
+    /// Whether `ip` is the last authenticated address of a configured peer.
+    fn is_known(&self, ip: Ip) -> bool {
+        self.clients[..self.count]
+            .iter()
+            .flatten()
+            .any(|c| c.endpoint.is_some_and(|e| e.ip == ip))
+    }
+    fn source(from: Endpoint) -> [u8; 6] {
+        let mut source = [0; 6];
+        source[..4].copy_from_slice(&from.ip);
+        source[4..].copy_from_slice(&from.port.to_be_bytes());
+        source
+    }
+    /// The work an admitted initiation costs: a cookie reply, or the curve operations.
+    fn answer(
+        &mut self,
+        clock: Clock,
+        msg: &[u8; 148],
+        from: Endpoint,
+        admit: Admit,
+        out: &mut [u8],
+    ) -> Option<usize> {
+        match admit {
+            Admit::Drop => None,
+            Admit::Cookie => {
+                let cookie = self
+                    .jar
+                    .reply(msg, &Self::source(from), clock.seconds, &mut self.rng)
+                    .ok()?;
+                out[..64].copy_from_slice(&cookie);
+                Some(64)
+            }
+            Admit::Heavy => {
+                let hint = self.listener.identify(*msg).ok()?;
+                let i = self.clients[..self.count]
+                    .binary_search_by_key(hint.claimed_key(), |c| c.as_ref().unwrap().key)
+                    .ok()?;
+                // The rest of the handshake runs only for a configured peer and only when the
+                // credit holds its cost; a replay or a too early attempt fails before the
+                // curve operations and costs no more than the first step.
+                if !self.adm.can_finish() {
+                    return None;
+                }
+                let id = self.index()?;
+                let client = self.clients[i].as_mut()?;
+                let (response, session) = client
+                    .peer
+                    .complete(hint, id, clock.ns, &mut self.rng)
+                    .ok()?;
+                self.adm.finished();
+                client.pending = Some(Slot { index: id, session });
+                out[..92].copy_from_slice(&response);
+                Some(92)
+            }
+        }
+    }
     fn handshake(
         &mut self,
         clock: Clock,
@@ -204,56 +302,8 @@ impl Tunnel {
         from: Endpoint,
         out: &mut [u8],
     ) -> Option<usize> {
-        let mut source = [0; 6];
-        source[..4].copy_from_slice(&from.ip);
-        source[4..].copy_from_slice(&from.port.to_be_bytes());
-        if clock.ns.saturating_sub(self.window) >= 10_000_000 {
-            self.window = clock.ns;
-            self.attempts = 0;
-            self.sources.fill(None);
-        }
-        self.attempts = self.attempts.saturating_add(1);
-        if self.attempts > 32 {
-            return None;
-        }
-        let bucket = self
-            .sources
-            .iter_mut()
-            .find(|s| s.is_none_or(|(ip, _)| ip == from.ip))?;
-        let (_, count) = bucket.get_or_insert((from.ip, 0));
-        *count += 1;
-        if *count > 8 {
-            return None;
-        }
-        if let Some(cookie) = self
-            .jar
-            .check(
-                &self.listener.public(),
-                msg,
-                &source,
-                self.attempts > 4,
-                clock.seconds,
-                &mut self.rng,
-            )
-            .ok()?
-        {
-            out[..64].copy_from_slice(&cookie);
-            return Some(64);
-        }
-        let hint = self.listener.identify(*msg).ok()?;
-        let i = self.clients[..self.count]
-            .binary_search_by_key(hint.claimed_key(), |c| c.as_ref().unwrap().key)
-            .ok()?;
-        let id = self.index()?;
-        let client = self.clients[i].as_mut()?;
-        debug_assert_eq!(clock.seconds, clock.ns / 1_000_000_000);
-        let (response, session) = client
-            .peer
-            .complete(hint, id, clock.ns, &mut self.rng)
-            .ok()?;
-        client.pending = Some(Slot { index: id, session });
-        out[..92].copy_from_slice(&response);
-        Some(92)
+        let admit = self.admit(clock, msg, from);
+        self.answer(clock, msg, from, admit, out)
     }
     /// Call periodically even without inbound frames. The responder never starts a handshake.
     pub fn tick(&mut self, ns: u64, out: &mut [u8; 1514]) -> Option<usize> {
@@ -272,12 +322,73 @@ impl Tunnel {
         None
     }
     pub fn is_handshake(frame: &[u8]) -> bool {
-        frame.len() >= 46
+        frame.len() >= 190
             && frame[23] == 17
             && word(frame, 36) == PORT
             && frame[42..46] == [1, 0, 0, 0]
     }
+    /// The sender and the message of an initiation frame addressed to the tunnel port.
+    fn initiation(&self, frame: &mut [u8]) -> Option<(Endpoint, [u8; 148])> {
+        if frame.len() < 42 || frame[..6] != self.mac || frame[12..14] != [8, 0] {
+            return None;
+        }
+        let mac = frame[6..12].try_into().ok()?;
+        let p = packet(&mut frame[14..])?;
+        if p[16..20] != self.own || p[9] != 17 || word(p, 22) != PORT || word(p, 20) == 0 {
+            return None;
+        }
+        let from = Endpoint {
+            ip: p[12..16].try_into().ok()?,
+            port: word(p, 20),
+            mac,
+        };
+        match parse(&p[28..]).ok()? {
+            Message::Initiation(request) => Some((from, *request)),
+            _ => None,
+        }
+    }
+    /// The decision on an initiation frame, which costs no more than the length, the type and
+    /// MAC1 for a frame that fails them. The caller raises its budget and priority only for
+    /// `Cookie` and `Heavy`, then calls `answer_frame`.
+    pub fn admit_frame(&mut self, ns: u64, frame: &mut [u8]) -> Admit {
+        match self.initiation(frame) {
+            Some((from, msg)) => self.admit(Clock::from_sample(ns), &msg, from),
+            None => Admit::Drop,
+        }
+    }
+    /// The work of an admitted initiation frame, as `receive` does it.
+    pub fn answer_frame(
+        &mut self,
+        ns: u64,
+        frame: &mut [u8],
+        out: &mut [u8; 1514],
+        admit: Admit,
+    ) -> Option<usize> {
+        let (from, msg) = self.initiation(frame)?;
+        let n = self.answer(Clock::from_sample(ns), &msg, from, admit, &mut out[42..])?;
+        Some(encapsulate(out, self.mac, self.own, from, n))
+    }
     pub fn receive(&mut self, ns: u64, frame: &mut [u8], out: &mut [u8; 1514]) -> Option<usize> {
+        self.inbound(ns, frame, out, true)
+    }
+    /// What the service does with every frame but an initiation: the caller sends initiations
+    /// through `admit_frame` and `answer_frame`, at the budget they are admitted for, and a
+    /// frame that `is_handshake` misses (padding, an odd length) is not answered here either.
+    pub fn receive_data(
+        &mut self,
+        ns: u64,
+        frame: &mut [u8],
+        out: &mut [u8; 1514],
+    ) -> Option<usize> {
+        self.inbound(ns, frame, out, false)
+    }
+    fn inbound(
+        &mut self,
+        ns: u64,
+        frame: &mut [u8],
+        out: &mut [u8; 1514],
+        initiations: bool,
+    ) -> Option<usize> {
         let clock = Clock::from_sample(ns);
         if frame.len() < 42 || frame[..6] != self.mac || frame[12..14] != [8, 0] {
             return None;
@@ -299,6 +410,9 @@ impl Tunnel {
             let body = &mut p[28..];
             match parse(body).ok()? {
                 Message::Initiation(request) => {
+                    if !initiations {
+                        return None;
+                    }
                     let n = self.handshake(clock, request, from, &mut out[42..])?;
                     return Some(encapsulate(out, self.mac, self.own, from, n));
                 }

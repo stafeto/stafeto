@@ -217,16 +217,28 @@ echo identifiers, every port of the top block and every block base.
 | Role | Level | CPU | Budget / period | Exhausted level |
 | --- | ---: | --- | --- | ---: |
 | wgd-data | 44 | worker CPU | 300 us / 1 ms | 1 |
-| wgd-shake | 36 | CPU 1 | 1 ms / 10 ms | 1 |
+| wgd-shake | 36 | CPU 1 | 2 ms / 10 ms | 1 |
 | wgd-main | 33 | CPU 1 | startup | n/a |
 
-One ring owner on CPU 1 switches budget and priority for handshake work.
-It samples the monotonic counter on the `ClockNow` scale once per pass.
-Every 10 ms window allows 32 initiation attempts, eight per source IP.
-From attempt five the responder requires a cookie before identification.
-An authenticated peer can complete one handshake every 20 ms. Handshake
-work can still delay queued data. `cargo xtask rta` models the two roles
-as separate demands. It gives no packet latency guarantee.
+One ring owner on CPU 1 serves both roles and switches budget and priority only for an
+initiation that is admitted to answer. It samples the monotonic counter on the `ClockNow`
+scale once per pass.
+
+Admission (`services/wgd/src/admit.rs`) follows the order WireGuard intends. Length, type and
+MAC1 come first, at the level and in the budget of the data path, before any counter, bucket or
+credit is touched. A frame is charged to its IPv4 address only after its MAC2 has verified, and
+only such a frame writes the table of sources (256 entries, 64 salted sets of four). A frame
+with a right MAC1 and no right MAC2 passes while the service is quiet; while the service is
+loaded, and for a second after the last sign of load, it gets a cookie reply and nothing more.
+The work is paid from separate credits that refill at fixed shares of the CPU: cookie replies,
+heavy passes, the first heavy pass of an address that has been quiet (also the cookies of the
+last authenticated address of each configured peer), and the completion of a handshake whose
+peer is identified, which no other step draws on. A test computes that the pools together fit
+the shake budget on a core as fast as the one the budget is sized for (`docs/levels.md`).
+Per peer, a handshake is refused before the second part of the curve work if its timestamp
+is not newer or the last one was accepted less than 20 ms ago. A frame that Ethernet padding
+makes longer than an initiation is an initiation, and never reaches the data path. `cargo
+xtask rta` models the two roles as separate demands. It gives no packet latency guarantee.
 
 `cargo test -p wgd` exercises the state machines. `cargo xtask wgd-probe`
 requires QEMU, Python 3 and Docker with Linux WireGuard and NET_ADMIN.

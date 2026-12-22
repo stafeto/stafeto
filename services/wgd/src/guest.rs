@@ -152,6 +152,23 @@ fn run() -> Result<()> {
     sys::thread_set_priority(thread, levels::WGD_DATA.level, Policy::Fifo)
         .map_err(|_| "data priority")?;
     rt::println!("wgd: ready");
+    #[cfg(feature = "flood-probe")]
+    {
+        flood::bench();
+        let began = rt::time::now();
+        for _ in 0..20 {
+            sys::thread_set_priority(thread, levels::WGD_SHAKE.level, Policy::Fifo)
+                .map_err(|_| "shake priority")?;
+            sys::thread_rebind_budget(thread, &shake, &data).map_err(|_| "bind shake")?;
+            sys::thread_rebind_budget(thread, &data, &shake).map_err(|_| "restore data")?;
+            sys::thread_set_priority(thread, levels::WGD_DATA.level, Policy::Fifo)
+                .map_err(|_| "restore priority")?;
+        }
+        rt::println!(
+            "wgd-cost: switch={}",
+            rt::time::ticks_to_ns(rt::time::now().saturating_sub(began)) / 20
+        );
+    }
     #[cfg(feature = "boot-peers")]
     let mut announce = 0;
     #[cfg(feature = "restart-probe")]
@@ -240,14 +257,30 @@ fn run() -> Result<()> {
         } else {
             0
         };
-        // A single ring owner switches accounting before doing any handshake work.
-        if handshake {
+        // Length, type and MAC1 are checked at the level and budget of the data path, and
+        // nothing is counted for a frame that fails them. A single ring owner switches
+        // accounting only for an initiation that is admitted to answer.
+        let admit = if handshake {
+            tunnel.admit_frame(now, frame)
+        } else {
+            wgd::Admit::Drop
+        };
+        let work = admit != wgd::Admit::Drop;
+        if work {
             sys::thread_set_priority(thread, levels::WGD_SHAKE.level, Policy::Fifo)
                 .map_err(|_| "shake priority")?;
             sys::thread_rebind_budget(thread, &shake, &data).map_err(|_| "bind shake")?;
         }
-        let send = tunnel.receive(now, frame, &mut output);
-        if handshake {
+        let send = if handshake {
+            if work {
+                tunnel.answer_frame(now, frame, &mut output, admit)
+            } else {
+                None
+            }
+        } else {
+            tunnel.receive_data(now, frame, &mut output)
+        };
+        if work {
             sys::thread_rebind_budget(thread, &data, &shake).map_err(|_| "restore data")?;
             sys::thread_set_priority(thread, levels::WGD_DATA.level, Policy::Fifo)
                 .map_err(|_| "restore priority")?;

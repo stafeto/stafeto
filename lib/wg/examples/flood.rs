@@ -7,11 +7,11 @@
 //! tries one new handshake in the middle of every phase. Beside it the program emits handshake
 //! initiations at set rates, open loop on the clock of the guest: the harness forwards the
 //! guest's marker datagrams as `T <ns>` lines, and every line is paced from them. Three kinds of
-//! flood: `g` garbage of the length of an initiation (a wrong MAC1), `u` an initiation made by a
+//! flood (a fifth number `f` of a phase is a fourth kind, a right MAC1 with a wrong MAC2): `g` garbage of the length of an initiation (a wrong MAC1), `u` an initiation made by a
 //! static key the service does not know, with a right MAC1, and `r` replays of the honest
 //! peer's first initiation.
 //!
-//! Arguments: the service's public key in hex, the phases `g:u:r:ms,...` (rates in datagrams
+//! Arguments: the service's public key in hex, the phases `g:u:r:ms[:f[:s[:t[:a]]]],...` (`f` a right MAC1 with a wrong MAC2, `s` frames with a right MAC1 from the honest address, `t` the same with a wrong MAC2, `a` frames a second in all from eight real addresses that prove themselves) (rates in datagrams
 //! per second of guest time, the length of the phase in milliseconds of guest time), the rate
 //! of the honest echo per second and the number of flood sources.
 //!
@@ -66,11 +66,12 @@ fn percentile(sorted: &[u64], per_mille: usize) -> u64 {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     let public: [u8; 32] = unhex(&args[1]).try_into().expect("32 bytes");
-    let phases: Vec<[u64; 4]> = args[2]
+    let phases: Vec<[u64; 8]> = args[2]
         .split(',')
         .map(|p| {
             let n: Vec<u64> = p.split(':').map(|v| v.parse().expect("number")).collect();
-            [n[0], n[1], n[2], n[3]]
+            let at = |i: usize| n.get(i).copied().unwrap_or(0);
+            [n[0], n[1], n[2], n[3], at(4), at(5), at(6), at(7)]
         })
         .collect();
     let echo_rate: u64 = args[3].parse().expect("echo rate");
@@ -103,7 +104,13 @@ fn main() {
     let mut last = 0u64;
     let mut start: Option<u64> = None;
     let mut phase = usize::MAX;
-    let mut carry = [0.0f64; 4];
+    let mut carry = [0.0f64; 8];
+    // Eight real addresses that prove themselves with a cookie and then flood with the proof.
+    let mut attackers: Vec<(Peer, Option<[u8; 148]>, u64)> = (0..8u8)
+        .map(|i| (Peer::new([60 + i; 32], public, [0; 32]), None, 0))
+        .collect();
+    let mut attacker_index = 5_000u32;
+    let mut echo_carry = 0.0f64;
     let mut counter = 0usize;
     let mut seq = 0u32;
     let mut sent = 0u64;
@@ -120,6 +127,27 @@ fn main() {
     for line in std::io::stdin().lock().lines() {
         let line = line.expect("line");
         let (kind, rest) = line.split_once(' ').unwrap_or((line.as_str(), ""));
+        if kind == "E" {
+            // A reply to attacker `i`: a cookie makes its next initiation a proven one.
+            let (i, hexed) = rest.split_once(' ').unwrap_or(("0", ""));
+            let i: usize = i.parse().unwrap_or(0);
+            let datagram = unhex(hexed.trim());
+            if let Ok(Message::Cookie(cookie)) = parse(&datagram)
+                && attackers[i]
+                    .0
+                    .accept_cookie(*cookie, now / 1_000_000_000)
+                    .is_ok()
+            {
+                attacker_index += 1;
+                let mut ts = [0; 12];
+                ts[..4].copy_from_slice(&attacker_index.to_be_bytes());
+                attackers[i].1 = attackers[i]
+                    .0
+                    .initiate(attacker_index, ts, now / 1_000_000_000, &mut rng)
+                    .ok();
+            }
+            continue;
+        }
         if kind == "D" {
             let mut datagram = unhex(rest.trim());
             let size = datagram.len();
@@ -266,9 +294,9 @@ fn main() {
             shake = Some((began, attempts + 1, now));
         }
         // The honest echo.
-        carry[3] += echo_rate as f64 * dt as f64 / 1e9;
-        while carry[3] >= 1.0 {
-            carry[3] -= 1.0;
+        echo_carry += echo_rate as f64 * dt as f64 / 1e9;
+        while echo_carry >= 1.0 {
+            echo_carry -= 1.0;
             let mut payload = Vec::with_capacity(16);
             payload.extend_from_slice(b"FLD1");
             payload.extend_from_slice(&now.to_be_bytes());
@@ -285,7 +313,7 @@ fn main() {
             }
         }
         // The flood.
-        for kind in 0..3 {
+        for kind in [0usize, 1, 2, 4, 5, 6] {
             carry[kind] += phases[phase][kind] as f64 * dt as f64 / 1e9;
             while carry[kind] >= 1.0 {
                 carry[kind] -= 1.0;
@@ -298,6 +326,18 @@ fn main() {
                         g.to_vec()
                     }
                     1 => pool[counter % pool.len()].to_vec(),
+                    4 => {
+                        // A right MAC1 and a MAC2 that is wrong: the service must hash it.
+                        let mut f = pool[counter % pool.len()];
+                        rng.fill_bytes(&mut f[132..]);
+                        f.to_vec()
+                    }
+                    5 => pool[counter % pool.len()].to_vec(),
+                    6 => {
+                        let mut f = pool[counter % pool.len()];
+                        rng.fill_bytes(&mut f[132..]);
+                        f.to_vec()
+                    }
                     _ => first.to_vec(),
                 };
                 writeln!(
@@ -307,6 +347,32 @@ fn main() {
                     hex(&packet)
                 )
                 .unwrap();
+            }
+        }
+        // The eight real addresses: a first initiation each second until a cookie comes, then the
+        // proven initiation at the rate of the phase.
+        if phases[phase][7] > 0 {
+            for (i, a) in attackers.iter_mut().enumerate() {
+                match a.1 {
+                    None if now.saturating_sub(a.2) >= 1_000_000_000 => {
+                        attacker_index += 1;
+                        let mut ts = [0; 12];
+                        ts[..4].copy_from_slice(&attacker_index.to_be_bytes());
+                        let m =
+                            a.0.initiate(attacker_index, ts, now / 1_000_000_000, &mut rng)
+                                .expect("attacker initiation");
+                        a.2 = now;
+                        writeln!(out, "A {i} {}", hex(&m)).unwrap();
+                    }
+                    Some(m) => {
+                        carry[7] += phases[phase][7] as f64 * dt as f64 / 1e9 / 8.0;
+                        while carry[7] >= 1.0 {
+                            carry[7] -= 1.0;
+                            writeln!(out, "A {i} {}", hex(&m)).unwrap();
+                        }
+                    }
+                    None => {}
+                }
             }
         }
         out.flush().unwrap();

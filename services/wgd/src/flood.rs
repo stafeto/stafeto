@@ -4,14 +4,14 @@
 //! Measurement hooks of the flood probe (feature `flood-probe`, `cargo xtask wgd-flood`).
 //!
 //! Every handshake initiation is classed by the UDP source port the probe's flood peer gave it
-//! (40001 garbage, 40002 right MAC1 with an unknown static key, 40003 replay, anything else is
+//! (40001 garbage, 40002 right MAC1 with an unknown static key, 40003 replay, 40005 a right MAC1 with a wrong MAC2, 40006 and 40007 the same from the honest address without and with a wrong MAC2, 40008 the proven frames of eight real addresses, anything else is
 //! the honest peer). The hooks sum the guest time of the whole pass over each frame, count the
 //! cookie replies and the responses it produced, and keep a histogram of the age of the honest
 //! echo datagrams (their stamp is the guest time of the marker the peer saw last). Once a second
 //! of guest time one console line carries the sums and the histogram, and a marker datagram
 //! leaves each millisecond so that the peer can pace itself by the guest's own clock.
 
-pub const CLASSES: usize = 4;
+pub const CLASSES: usize = 8;
 const BIN_NS: u64 = 50_000;
 const BINS: usize = 401;
 const MARK_NS: u64 = 1_000_000;
@@ -70,6 +70,10 @@ impl Probe {
             40001 => 0,
             40002 => 1,
             40003 => 2,
+            40005 => 4,
+            40006 => 5,
+            40007 => 6,
+            40008 => 7,
             _ => 3,
         }
     }
@@ -155,7 +159,7 @@ impl Probe {
         self.seconds += 1;
         let c = &self.classes;
         rt::print!("wgd-flood: t={} at={}", self.seconds, now);
-        for (name, k) in ["g", "u", "r", "h"].iter().zip(c) {
+        for (name, k) in ["g", "u", "r", "h", "f", "s", "t", "a"].iter().zip(c) {
             rt::print!(" {name}=");
             for (i, o) in k.iter().enumerate() {
                 rt::print!(
@@ -185,4 +189,49 @@ impl Probe {
         self.backlog_sum = 0;
         self.backlog_n = 0;
     }
+}
+
+/// The guest time of the pieces of an admission, in nanoseconds, each the mean of 100 calls on
+/// a message the probe makes (`wgd-cost:` line, once at start).
+pub fn bench() {
+    use rand_chacha::{ChaCha20Rng, rand_core::SeedableRng};
+    let responder = wg::Responder::new([7; 32]);
+    let public = responder.public();
+    let mut rng = ChaCha20Rng::from_seed([5; 32]);
+    let mut stranger = wg::Peer::new([9; 32], public, [0; 32]);
+    let msg = stranger
+        .initiate(1, [1; 12], 0, &mut rng)
+        .unwrap_or([0; 148]);
+    let mut forged = msg;
+    forged[140] = 1;
+    let source = [198, 51, 100, 2, 0x9c, 0x40];
+    let mut jar = wg::Cookies::for_listener(&public);
+    let _ = jar.reply(&msg, &source, 0, &mut rng);
+    let mut old = wg::Cookies::default();
+    let each = |f: &mut dyn FnMut()| {
+        let began = rt::time::now();
+        for _ in 0..100 {
+            f();
+        }
+        rt::time::ticks_to_ns(rt::time::now().saturating_sub(began)) / 100
+    };
+    let mac1 = each(&mut || {
+        core::hint::black_box(responder.mac1_valid(core::hint::black_box(&msg)));
+    });
+    let proof = each(&mut || {
+        core::hint::black_box(jar.proven(core::hint::black_box(&forged), &source, 0));
+    });
+    let reply = {
+        let mut rng = ChaCha20Rng::from_seed([6; 32]);
+        each(&mut || {
+            let _ = core::hint::black_box(jar.reply(&msg, &source, 0, &mut rng));
+        })
+    };
+    let first = {
+        let mut rng = ChaCha20Rng::from_seed([6; 32]);
+        each(&mut || {
+            let _ = core::hint::black_box(old.check(&public, &msg, &source, true, 0, &mut rng));
+        })
+    };
+    rt::println!("wgd-cost: mac1={mac1} proof={proof} reply={reply} first_version_cookie={first}");
 }

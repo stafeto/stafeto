@@ -51,7 +51,7 @@ def parse_report(line):
     out = {"at": int(fields["at"]), "dmax": int(fields["dmax"]), "bins": {}}
     top, total, count = (int(v) for v in fields["bl"].split("/"))
     out["bl"] = (top, total, count)
-    for name in "gurh":
+    for name in "gurhfsta":
         out[name] = [dict(zip(("n", "ns", "max"), (int(v) for v in o.split("/"))))
                      for o in fields[name].split(",")]
     for item in fields.get("bins", "").split(","):
@@ -94,7 +94,7 @@ def summarize(args, reports, events):
                 if prev >= p["start"] + 500_000_000 and r["at"] <= p["end"]]
         span = sum(r["at"] for r in mine[-1:]) - (mine[0]["at"] - 1_000_000_000) if mine else 0
         print(f"phase {i} rates(g:u:r:ms) {p.get('rates')}  lines {len(mine)}")
-        for name, label in (("g", "garbage"), ("u", "unknown key"), ("r", "replay"), ("h", "honest hs")):
+        for name, label in (("g", "garbage"), ("u", "unknown key"), ("r", "replay"), ("h", "honest hs"), ("f", "wrong MAC2"), ("s", "honest ip no MAC2"), ("t", "honest ip wrong MAC2"), ("a", "8 proven addrs")):
             for k, kind in enumerate(("dropped cheaply", "refused after the heavy work", "cookie reply", "response")):
                 n = sum(r[name][k]["n"] for r in mine)
                 if not n:
@@ -171,6 +171,8 @@ def main():
                         text = message.decode(errors="replace").strip()
                         if args.verbose:
                             print(text, flush=True)
+                        if text.startswith("wgd-cost:"):
+                            print(text, flush=True)
                         if text.startswith("wgd-flood:"):
                             reports.append(parse_report(text))
                         elif "init: wgd budget" in text:
@@ -195,6 +197,8 @@ def main():
                     if dst == MARKER and dport == 9999:
                         seen["marker"] += 1
                         peer.stdin.write(b"T %d\n" % struct.unpack("!Q", body[:8]))
+                    elif sport == 51820 and dst[:3] == bytes([203, 0, 113]) and 100 <= dst[3] < 108:
+                        peer.stdin.write(b"E %d " % (dst[3] - 100) + body.hex().encode() + b"\n")
                     elif sport == 51820 and dst == CLIENT:
                         peer.stdin.write(b"D " + body.hex().encode() + b"\n")
                     elif sport == 51820 and body[:1] == b"\x03":
@@ -211,8 +215,15 @@ def main():
                         if fields[0] == "H":
                             link.send(udp(CLIENT, 51820, 51820, bytes.fromhex(fields[1])))
                         elif fields[0] == "F":
-                            link.send(udp(source(int(fields[2])), 40001 + int(fields[1]), 51820,
-                                          bytes.fromhex(fields[3])))
+                            kind = int(fields[1])
+                            if kind >= 5:
+                                link.send(udp(CLIENT, 40001 + kind, 51820, bytes.fromhex(fields[3])))
+                            else:
+                                link.send(udp(source(int(fields[2])), 40001 + kind if kind < 4 else 40005, 51820,
+                                              bytes.fromhex(fields[3])))
+                        elif fields[0] == "A":
+                            link.send(udp(bytes([203, 0, 113, 100 + int(fields[1])]), 40008, 51820,
+                                          bytes.fromhex(fields[2])))
                         elif fields[0] == "P":
                             print(line.decode(), flush=True)
                             events.append(line.decode())
