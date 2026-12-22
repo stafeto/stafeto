@@ -46,6 +46,10 @@ pub const CONSOLE: Record = Record {
     ..super::normal::TABLE[0]
 };
 
+/// The ceiling of the power service in the probe of the feed: its thread above the service's level
+/// is made there (a test image, never shipped).
+const FEED_PROBE_CEILING: u8 = 47;
+
 /// The page of the watchdog of the power manager (`watchdog@7d200000`).
 pub const POWER_PA: u64 = 0x10_7d20_0000;
 
@@ -64,7 +68,16 @@ pub const POWER: Record = Record {
     program: "wdog",
     connects: &["ramfs"],
     priority: levels::POWER.level,
-    ceiling: levels::POWER.ceiling,
+    cpus: if cfg!(feature = "pi5-feed-probe") {
+        super::ALL_CPUS
+    } else {
+        super::aws::CONSOLE.cpus
+    },
+    ceiling: if cfg!(feature = "pi5-feed-probe") {
+        FEED_PROBE_CEILING
+    } else {
+        levels::POWER.ceiling
+    },
     log: false,
     #[cfg(not(feature = "pi5-qemu"))]
     windows: &[Window {
@@ -87,7 +100,15 @@ pub const POWER: Record = Record {
 /// The shell and its services: the dialog's without the PL031 and the Virtio RNG.
 const BASE_TABLE: &[Record] = &[
     CONSOLE,
-    named(DIALOG, "ramfs"),
+    // The probe of the feed (`cargo xtask pi5-feed`) ends the file service once and starts it again.
+    if cfg!(feature = "pi5-feed-probe") {
+        Record {
+            restart: Restart::Always,
+            ..named(DIALOG, "ramfs")
+        }
+    } else {
+        named(DIALOG, "ramfs")
+    },
     named(DIALOG, "posix"),
     named(super::ramfs::POSIX_ABI_TABLE, "clock"),
     named(DIALOG, "pipe"),

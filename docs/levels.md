@@ -75,6 +75,10 @@ the CPU that the budget grants and holds one whole handshake. On a slower core t
 more than the budget: the thread runs at level 1 until the budget is replenished and the work
 waits for it. The measurement of the speed on the hardware replaces the estimate.
 
+### The power service (`power`, level 45)
+
+The row `power` stands for the power service of EC2 and of the Raspberry Pi 5 (`services/wdog`). Level 45 is above every program (1 to 31) and above the level a service falls to when its budget is spent (32), so a long computation of a program never stops the feed of the hardware watchdog; it is below the core services (48 and up), so a service that keeps its CPU for good stops the feed, and the board resets. Real-time threads above 45 belong on CPUs 2 and 3. The feed itself follows one rule (`docs/pi5-boot.md`): init answered the last HEARTBEAT with status 0 and the time limit from the boot has not passed. The thread `power-poll` is the look at `/run/reboot`, and no part of the feed.
+
 ## Conditional response times
 
 The VPN switch checks the metadata address once per consumer IPv4 wire
