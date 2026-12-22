@@ -1,5 +1,6 @@
 functional/argv
 functional/basename
+functional/clocale_mbfuncs
 functional/clock_gettime
 functional/dirname
 functional/fcntl
@@ -12,6 +13,7 @@ functional/inet_pton
 functional/ipc_msg
 functional/ipc_sem
 functional/ipc_shm
+functional/mbc
 functional/memstream
 functional/popen
 functional/pthread_cancel
