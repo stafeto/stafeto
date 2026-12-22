@@ -13,6 +13,9 @@ no-poll = []
 # The experiment of issue #1152: the register is written at every tenth notification (never shipped).
 rare-feed = []
 
+# The timing of each part of the step of the service, printed every 60 s (issue #1152, never shipped).
+time-steps = ["rt/step-stats"]
+
 [lib]
 bench = false
 

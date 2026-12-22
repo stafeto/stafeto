@@ -1892,12 +1892,26 @@ impl Wire<'_> {
     }
 }
 
+/// The deadline of the heartbeat that expired last (nanoseconds of the clock; feature `step-stats`).
+#[cfg(feature = "step-stats")]
+static LAST_DUE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// When the heartbeat that expired last was due, in nanoseconds of the clock (feature
+/// `step-stats`): the start of a step of the service is late by the difference.
+#[cfg(feature = "step-stats")]
+pub fn last_due_ns() -> u64 {
+    LAST_DUE.load(core::sync::atomic::Ordering::Relaxed)
+}
+
 impl Beating for Wire<'_> {
     fn reached(&self) -> bool {
         time::reached(self.deadline)
     }
 
     fn send(&mut self) -> Result<(), Error> {
+        // The instant the heartbeat was due, for a service that measures its late start.
+        #[cfg(feature = "step-stats")]
+        LAST_DUE.store(self.deadline, core::sync::atomic::Ordering::Relaxed);
         sys::send_beat(self.to, &Method::Heartbeat.header().bytes()).map(drop)
     }
 

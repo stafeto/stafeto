@@ -160,6 +160,24 @@ pub fn paced_no_poll_programs() -> &'static [ImageProgram] {
     })
 }
 
+/// The paced image whose power service times each part of its step (`--paced --time-steps`, issue
+/// #1152): the service prints, every 60 s, the median and the greatest of each part.
+pub const TIME_STEPS_IMAGE: &str = "boot-pi5-timesteps.img";
+
+/// The programs of the timing image.
+pub fn time_steps_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = paced_programs().to_vec();
+        for p in &mut programs {
+            if p.1 == "wdog" {
+                p.3 = &["time-steps"];
+            }
+        }
+        programs
+    })
+}
+
 /// The programs of the paced image.
 pub fn paced_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
@@ -225,7 +243,7 @@ pub fn tryboot_txt(watchdog: u32, fixed_clock: bool) -> String {
     )
 }
 
-/// `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--compare [--periods]] [--paced] [--no-poll [--rare-feed]] [--fixed-clock] [--out DIR]`.
+/// `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--compare [--periods]] [--paced [--time-steps]] [--no-poll [--rare-feed]] [--fixed-clock] [--out DIR]`.
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut marks = false;
     let mut watchdog = WATCHDOG_MAX;
@@ -237,6 +255,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut paced = false;
     let mut no_poll = false;
     let mut rare_feed = false;
+    let mut time_steps = false;
     let mut fixed_clock = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -259,6 +278,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--periods" => periods = true,
             "--no-poll" => no_poll = true,
             "--rare-feed" => rare_feed = true,
+            "--time-steps" => time_steps = true,
             "--paced" => {
                 wake = true;
                 compare = true;
@@ -303,7 +323,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     } else {
         Variant::Pi5
     })?;
-    let initrd = if no_poll && paced {
+    let initrd = if time_steps && paced {
+        build_boot_image(TIME_STEPS_IMAGE, time_steps_programs(), BOOT_PROFILE)?
+    } else if no_poll && paced {
         build_boot_image(PACED_NO_POLL_IMAGE, paced_no_poll_programs(), BOOT_PROFILE)?
     } else if no_poll {
         build_boot_image(

@@ -164,6 +164,8 @@ fn main(_: u64) -> u64 {
             "power: feeding the watchdog every 250 ms for {limit} s, then the board resets"
         );
     }
+    #[cfg(feature = "time-steps")]
+    rt::service::step_after(probe::report);
     let mut dog = Dog {
         _regs: regs,
         parent: &s.parent,
@@ -244,6 +246,49 @@ impl Service<0> for Dog<'_> {
         Answer::Status(Status::UnknownMethod)
     }
 
+    #[cfg(feature = "time-steps")]
+    fn measured_step(&mut self, sample: rt::service::StepSample, _: &[Option<Session<(), 0>>]) {
+        probe::beat(sample.whole, sample.took);
+    }
+
+    #[cfg(feature = "time-steps")]
+    fn between_notifications(&mut self, _: Notice) {
+        use rt::time::{now, ticks_to_ns};
+        let ns = |a: u64, b: u64| ticks_to_ns(b.saturating_sub(a));
+        let enter = now();
+        let late = ticks_to_ns(enter).saturating_sub(rt::service::last_due_ns());
+        let t0 = now();
+        // SAFETY: the window maps the page of the power manager at REGS_AT; one aligned store.
+        unsafe { mmio::write32(REGS_AT + PM_WDOG, FEED) };
+        let t1 = now();
+        // SAFETY: a barrier has no other effect.
+        unsafe { core::arch::asm!("dsb sy", options(nostack, preserves_flags)) };
+        let t2 = now();
+        // SAFETY: a 32-bit read of the same register.
+        let _ = unsafe { mmio::read32(REGS_AT + PM_WDOG) };
+        let t3 = now();
+        let asked = !self.asked && self.reboot_asked();
+        let t4 = now();
+        let clock = sys::clock_now().unwrap_or(0);
+        let t5 = now();
+        probe::push([
+            late,
+            ns(t0, t1),
+            ns(t1, t2),
+            ns(t2, t3),
+            ns(t3, t4),
+            ns(t4, t5),
+            ns(enter, t5),
+        ]);
+        if !self.limited && wdog::limit_passed(clock, self.limit) {
+            self.limited = true;
+        }
+        if asked && self.ask() {
+            self.asked = true;
+        }
+    }
+
+    #[cfg(not(feature = "time-steps"))]
     fn between_notifications(&mut self, _: Notice) {
         // The clock itself counts from the boot: an instance that init started again after a
         // hang finds the limit passed already, and does not feed.
@@ -272,5 +317,102 @@ impl Service<0> for Dog<'_> {
             feed();
         }
         sys::process_exit(0)
+    }
+}
+
+/// The timing of each part of the step (feature `time-steps`, issue #1152, never shipped): the
+/// clock of the counter around the write of the register, a barrier after it, a read back, the
+/// look at the file and the call of the clock, with the time from the instant the heartbeat was
+/// due to the start of the step and the dispatch of the heartbeat itself (the sample of the
+/// loop). A window of 240 steps (60 s) prints the median and the greatest of each part, after
+/// the step, and starts over.
+#[cfg(feature = "time-steps")]
+mod probe {
+    use core::cell::UnsafeCell;
+
+    const ROWS: usize = 240;
+    const COLS: usize = 9;
+    const NAMES: [&str; COLS] = [
+        "late", "write", "dsb", "read", "look", "clock", "step", "beat", "beat-cpu",
+    ];
+
+    struct State {
+        rows: [[u32; COLS]; ROWS],
+        n: usize,
+        window: u32,
+        beat: (u64, u64),
+    }
+    struct Cell(UnsafeCell<State>);
+    // SAFETY: the one thread of the service reaches it.
+    unsafe impl Sync for Cell {}
+    static STATE: Cell = Cell(UnsafeCell::new(State {
+        rows: [[0; COLS]; ROWS],
+        n: 0,
+        window: 0,
+        beat: (0, 0),
+    }));
+
+    fn state() -> &'static mut State {
+        // SAFETY: as above.
+        unsafe { &mut *STATE.0.get() }
+    }
+
+    /// The sample of the dispatch of the heartbeat that came with this notification, in ns.
+    pub fn beat(whole_ticks: u64, took_ticks: u64) {
+        state().beat = (
+            rt::time::ticks_to_ns(whole_ticks),
+            rt::time::ticks_to_ns(took_ticks),
+        );
+    }
+
+    pub fn push(parts: [u64; 7]) {
+        let st = state();
+        if st.n >= ROWS {
+            return;
+        }
+        let mut row = [0u32; COLS];
+        for (c, p) in parts.iter().enumerate() {
+            row[c] = (*p).min(u64::from(u32::MAX)) as u32;
+        }
+        row[7] = st.beat.0.min(u64::from(u32::MAX)) as u32;
+        row[8] = st.beat.1.min(u64::from(u32::MAX)) as u32;
+        st.rows[st.n] = row;
+        st.n += 1;
+    }
+
+    /// After each step: the window that is full goes out.
+    pub fn report() {
+        let st = state();
+        if st.n < ROWS {
+            return;
+        }
+        st.window += 1;
+        let mut line = [0u32; 2 * COLS];
+        for c in 0..COLS {
+            let mut v = [0u32; ROWS];
+            for (i, r) in st.rows.iter().enumerate() {
+                v[i] = r[c];
+            }
+            v.sort_unstable();
+            line[2 * c] = v[ROWS / 2];
+            line[2 * c + 1] = v[ROWS - 1];
+        }
+        rt::println!(
+            "power-step window {} (microseconds, median and greatest of {} steps):",
+            st.window,
+            ROWS
+        );
+        for c in 0..COLS {
+            let (m, g) = (line[2 * c], line[2 * c + 1]);
+            rt::println!(
+                "power-step {} {}.{} {}.{}",
+                NAMES[c],
+                m / 1000,
+                (m % 1000) / 100,
+                g / 1000,
+                (g % 1000) / 100
+            );
+        }
+        st.n = 0;
     }
 }
