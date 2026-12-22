@@ -1631,6 +1631,15 @@ pub const POSIX_IPC_TABLE: &[Record] = &[
         name: "posix-ipc",
         program: "posix-ipc",
         args: b"posix-ipc\0",
+        // The default stack of a thread is 128 KiB (kernel decision lazy,
+        // 2026-12-21), and the process runs in a policy of real time, so that
+        // a thread it makes takes all of it at once, with the page of its
+        // node: 34 pages a thread where 17 were. The 21 threads of the
+        // six-process wait take 21 x 17 more. Measured on the tree that
+        // joins the lazy stacks with the libc-test fixes of relibc: the
+        // probe passes with 336 pages more and fails with 320; 352 keeps
+        // one step of 16 pages.
+        quota: LOADER_CHANNELS_TABLE[6].quota + 352 * PAGE,
         ..LOADER_CHANNELS_TABLE[6]
     },
     LOADER_CHANNELS_TABLE[7],

@@ -68,11 +68,12 @@ pub fn thread_local_in_thread() {
 }
 
 pub fn many_threads() {
-    let handles: Vec<_> = (0..8)
+    let handles: Vec<_> = (0..16)
         .map(|i| {
-            // Small stacks: the process's memory holds eight of 64 KiB, not of 2 MiB.
+            // Stacks of 2 MiB, Rust's default: the layer's stacks are lazy objects, so the
+            // process's quota pays for the pages a thread touches.
             thread::Builder::new()
-                .stack_size(64 * 1024)
+                .stack_size(2 << 20)
                 .spawn(move || {
                     COUNTER.with(|c| c.set(c.get() + i));
                     SEEN.fetch_add(COUNTER.with(Cell::get), Ordering::SeqCst);
@@ -83,7 +84,7 @@ pub fn many_threads() {
     for h in handles {
         h.join().unwrap();
     }
-    assert_eq!(SEEN.load(Ordering::SeqCst), 8 * 7 + 28);
+    assert_eq!(SEEN.load(Ordering::SeqCst), 16 * 7 + 120);
 }
 
 fn say(s: &str) {

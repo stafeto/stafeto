@@ -36,6 +36,17 @@
 //! Linux leaves it for dma_alloc_coherent: after `fill` the kernel never
 //! touches the block's frames, so prefetches through it can only bring in
 //! clean lines of what `fill` cleaned [G6, G18].
+//!
+//! A lazy object (`create_lazy`, abi::MEM_LAZY, kernel decision lazy,
+//! 2026-12-21) takes no frame when it is made but the nodes of its list,
+//! which its payer pays for at once. A page takes its frame, and the payer's
+//! quota pays for it (`place`), when a program touches it (the fault of
+//! process::maps::lazy_fault) or `mem_commit` names it; the object's budget
+//! grows by the price of the page first, so that its budget still equals
+//! what the payer paid for it. A page's frame is taken, zeroed and linked
+//! in one section under OBJ, one page at a time: at most 3 frames, the page
+//! with the root and a leaf of its list when they are not there yet. The
+//! frames stay until the object goes, in the portions of every other kind.
 
 use crate::arch::cache;
 use crate::cleanup::{self, Item};
@@ -47,6 +58,7 @@ use core::ptr::NonNull;
 use kboot::bootinfo::BootInfo;
 use kcore::PAGE_SIZE;
 use kcore::frames::PhysMem;
+use kcore::lazylist::LazyList;
 use kcore::must::Must;
 use kcore::pagelist::{self, FRAMES_PER_SECTION, ListMemory, PageList};
 use kcore::paging::Attrs;
@@ -75,6 +87,10 @@ pub struct Memory {
     /// Its mappings now (object_info MEMORY): only `retain_mapping` and
     /// `release_mapping` change it.
     mappings: u32,
+    /// The touches of its pages that entered the kernel and took a descriptor
+    /// (`note_fault`): the count a program that must run with none reads
+    /// (object_info MEMORY_PRESENT x2).
+    faults: u32,
     /// The process whose pool holds it and whose quota paid its budget; the
     /// object holds its shell until the place goes back.
     payer: NonNull<Process>,
@@ -108,6 +124,9 @@ enum Backing {
         uncached: bool,
         filled: usize,
     },
+    /// Frames of its own that its pages take one at a time, in any order,
+    /// once a program touches them or `mem_commit` names them (abi::MEM_LAZY).
+    Lazy(LazyList),
 }
 
 // SAFETY: memory objects are reached under the kernel's rules (spec 8.1):
@@ -216,6 +235,38 @@ pub fn create(payer: NonNull<Process>, pages: usize) -> Result<NonNull<Memory>, 
         budget: Account::new(bytes),
         refs: Refs::one(),
         mappings: 0,
+        faults: 0,
+        payer,
+        cleanup: Item::new(),
+    };
+    let m = process::paid_alloc(payer, memory)?;
+    if let Err(e) = process::charge(payer, bytes) {
+        // SAFETY: the object was just made, nothing else refers to it, and
+        // its list holds no frame.
+        unsafe { process::paid_free(payer, m) };
+        return Err(e);
+    }
+    process::retain_shell(payer);
+    LIVE.made();
+    Ok(m)
+}
+
+/// A lazy object of `pages` pages, 1 to kcore::pagelist::MAX_PAGES, which
+/// `payer`, the process of the thread that makes it, pays for as far as
+/// the nodes of its list go (kcore::pagelist::nodes), at once, with its
+/// place in the payer's pool of memory objects; the pages pay when they take
+/// their frames (`place`, `commit_pages`). NO_MEMORY when the quota falls
+/// short for either, and nothing stays but a page of the pool. The object
+/// holds the payer's shell; the caller gets the first reference, and the
+/// object is whole at once (`is_whole`).
+pub fn create_lazy(payer: NonNull<Process>, pages: usize) -> Result<NonNull<Memory>, Error> {
+    let bytes = pagelist::nodes(pages) as u64 * PAGE_SIZE;
+    let memory = Memory {
+        backing: Backing::Lazy(LazyList::new(pages)),
+        budget: Account::new(bytes),
+        refs: Refs::one(),
+        mappings: 0,
+        faults: 0,
         payer,
         cleanup: Item::new(),
     };
@@ -270,7 +321,7 @@ pub fn fill(m: NonNull<Memory>) -> bool {
             *filled = end;
             end == 1 << *order
         }
-        Backing::Boot { .. } | Backing::Device { .. } => true,
+        Backing::Boot { .. } | Backing::Device { .. } | Backing::Lazy(_) => true,
     }
 }
 
@@ -336,6 +387,7 @@ pub fn create_contiguous(
         budget: Account::new(bytes),
         refs: Refs::one(),
         mappings: 0,
+        faults: 0,
         payer,
         cleanup: Item::new(),
     };
@@ -425,6 +477,7 @@ fn create_over(payer: NonNull<Process>, backing: Backing) -> Result<NonNull<Memo
         budget: Account::new(0),
         refs: Refs::one(),
         mappings: 0,
+        faults: 0,
         payer,
         cleanup: Item::new(),
     };
@@ -440,6 +493,7 @@ pub fn pages(m: NonNull<Memory>) -> usize {
     // read.
     match unsafe { &(*m.as_ptr()).backing } {
         Backing::Owned(list) => list.pages(),
+        Backing::Lazy(list) => list.pages(),
         Backing::Boot { pages, .. } | Backing::Device { pages, .. } => *pages,
         Backing::Contiguous { order, .. } => 1 << *order,
     }
@@ -458,6 +512,22 @@ pub fn is_boot(m: NonNull<Memory>) -> bool {
     // SAFETY: the caller holds a reference to the object; only the field is
     // read.
     matches!(unsafe { &(*m.as_ptr()).backing }, Backing::Boot { .. })
+}
+
+/// Whether `m`, which the caller holds, is a lazy object (abi::MEM_LAZY).
+pub fn is_lazy(m: NonNull<Memory>) -> bool {
+    // SAFETY: the caller holds a reference to the object; only the field is
+    // read.
+    matches!(unsafe { &(*m.as_ptr()).backing }, Backing::Lazy(_))
+}
+
+/// The process that pays for `m`, which the caller holds: its quota pays
+/// for the frames of the object, and a lazy object maps only into its
+/// address space.
+pub fn payer(m: NonNull<Memory>) -> NonNull<Process> {
+    // SAFETY: the caller holds a reference to the object; only the field is
+    // read.
+    unsafe { (*m.as_ptr()).payer }
 }
 
 /// Whether `m`, which the caller holds, is a write-combined device window
@@ -509,6 +579,11 @@ pub fn frame(m: NonNull<Memory>, i: usize) -> u64 {
             let mem = unsafe { LinearMem::new() };
             list.frame(&mem, i)
         }
+        Backing::Lazy(list) => {
+            // SAFETY: as above.
+            let mem = unsafe { LinearMem::new() };
+            list.frame(&mem, i)
+        }
         Backing::Boot { base, .. }
         | Backing::Device { base, .. }
         | Backing::Contiguous { base, .. } => base + i as u64 * PAGE_SIZE,
@@ -528,6 +603,13 @@ pub fn frames(m: NonNull<Memory>, first: usize, out: &mut [u64]) {
             // map covers.
             let mem = unsafe { LinearMem::new() };
             list.frames(&mem, first, out);
+        }
+        Backing::Lazy(list) => {
+            // SAFETY: as above.
+            let mem = unsafe { LinearMem::new() };
+            for (k, slot) in out.iter_mut().enumerate() {
+                *slot = list.frame(&mem, first + k);
+            }
         }
         Backing::Boot { base, .. }
         | Backing::Device { base, .. }
@@ -556,6 +638,7 @@ pub fn info(m: NonNull<Memory>) -> MemoryInfo {
     };
     let owned = match backing {
         Backing::Owned(list) => list.filled(),
+        Backing::Lazy(list) => list.present(),
         Backing::Contiguous { filled, .. } => *filled,
         Backing::Boot { .. } | Backing::Device { .. } => 0,
     };
@@ -651,6 +734,10 @@ pub unsafe fn clean(m: NonNull<Memory>, level: u8) {
             collected = list.release_collect(&Words, &mut batch);
             list.released()
         }
+        Backing::Lazy(list) => {
+            collected = list.release_collect(&Words, &mut batch);
+            list.released()
+        }
         Backing::Boot { .. } | Backing::Contiguous { .. } => true,
         Backing::Device { base, pages, .. } => {
             crate::console::window_gone(*base, *pages as u64);
@@ -693,6 +780,135 @@ pub unsafe fn clean(m: NonNull<Memory>, level: u8) {
     unsafe { process::release_shell(payer, level) };
 }
 
+/// The frame of page `i` of the lazy object `m`, which the caller holds, in
+/// a section: 0 when the page has none.
+pub fn lazy_frame(m: NonNull<Memory>, i: usize) -> u64 {
+    crate::obj::assert_held();
+    // SAFETY: the caller holds a reference to the object and a section;
+    // only the field is read.
+    match unsafe { &(*m.as_ptr()).backing } {
+        Backing::Lazy(list) => {
+            // SAFETY: the list reads only its own nodes, which the linear
+            // map covers.
+            let mem = unsafe { LinearMem::new() };
+            list.frame(&mem, i)
+        }
+        _ => unreachable!("a lazy page of an object that is not lazy"),
+    }
+}
+
+/// Gives page `i` of the lazy object `m`, which the caller holds, a frame
+/// it has none yet, in a section under OBJ, and returns it: the page, and
+/// the root and a leaf of the list when they are not there, are taken
+/// (at most 3 frames, `phys::alloc` charged to the object's budget) and
+/// zeroed, and the list links them. The caller has charged the page's price
+/// to the payer's quota, and the budget grows by it first, so that the
+/// frames find their charge. Constant: at most 3 frames, 2 reads of the
+/// list and 3 writes.
+pub fn place(m: NonNull<Memory>, i: usize) -> u64 {
+    crate::obj::assert_held();
+    let p = m.as_ptr();
+    // SAFETY: the caller holds the object and a section; only the fields
+    // are borrowed.
+    let (backing, budget) = unsafe { (&mut (*p).backing, &mut (*p).budget) };
+    let Backing::Lazy(list) = backing else {
+        unreachable!("a lazy page of an object that is not lazy");
+    };
+    // SAFETY: the list reads only its own nodes, which the linear map covers.
+    let need = list.needs(&unsafe { LinearMem::new() }, i);
+    assert!(need > 0, "a page that has its frame is placed");
+    budget.grow(PAGE_SIZE);
+    let mut taken = Taken {
+        frames: [0; FRAMES_PER_SECTION + 2],
+        len: need,
+        next: 0,
+    };
+    for slot in &mut taken.frames[..need] {
+        let frame = phys::alloc(0, budget);
+        *slot = frame
+            .expect("the budget of a memory object covers its frames")
+            .into_raw();
+        // SAFETY: the frame was just handed out, and nothing else reaches it.
+        unsafe { phys::zero(*slot, 0) };
+    }
+    let frame = list.place(&mut taken, i);
+    // The zeros are stores to a frame that a descriptor is about to show. The
+    // descriptor is written by the caller's next stores (`lazy_fault`,
+    // `map_placed`), and a thread of the process on another CPU may reach the
+    // page through it with no fault, before any lock release between the two
+    // orders them. `dmb ishst` keeps the zeroing of the frame (`dc zva` and the
+    // stores of `phys::zero`) ahead of the descriptor for every observer, so
+    // that a walker that sees the descriptor sees zeros and no bytes of the
+    // frame's last owner.
+    // SAFETY: a barrier; it touches no memory.
+    unsafe { core::arch::asm!("dmb ishst", options(nostack, preserves_flags)) };
+    frame
+}
+
+/// Counts a touch of a page of `m`, which the caller holds in a section, that
+/// entered the kernel and gave the page a descriptor.
+pub fn note_fault(m: NonNull<Memory>) {
+    crate::obj::assert_held();
+    // SAFETY: the caller holds the object and a section; only the field is
+    // changed.
+    unsafe { (*m.as_ptr()).faults = (*m.as_ptr()).faults.wrapping_add(1) };
+}
+
+/// The touches of `m`'s pages that entered the kernel (`note_fault`).
+pub fn faults(m: NonNull<Memory>) -> u32 {
+    // SAFETY: the caller holds a reference to the object; only the field is
+    // read.
+    unsafe { (*m.as_ptr()).faults }
+}
+
+/// The portion of `mem_commit` of the lazy object `m`, which the caller
+/// holds: from page `*next`, scanning at most COMMIT_SCAN pages, takes the
+/// frame of the first page that has none (`place`) and stops after it; a
+/// page that has its frame counts in `*skipped`, whose price the call
+/// charged and gives back. `*next` moves past the pages looked at. In a
+/// section under OBJ; constant: COMMIT_SCAN looks and one `place`.
+pub fn commit_step(
+    m: NonNull<Memory>,
+    next: &mut u32,
+    end: u32,
+    skipped: &mut u32,
+) -> Option<(usize, u64)> {
+    crate::obj::assert_held();
+    let mut looked = 0;
+    while *next < end && looked < COMMIT_SCAN {
+        let i = *next as usize;
+        *next += 1;
+        looked += 1;
+        if lazy_frame(m, i) != 0 {
+            *skipped += 1;
+        } else {
+            return Some((i, place(m, i)));
+        }
+    }
+    None
+}
+
+/// Pages one portion of `mem_commit` looks at, at most.
+pub const COMMIT_SCAN: u32 = 32;
+
+/// object_info MEMORY_PRESENT of the lazy object `m`, which the caller
+/// holds (abi::INFO_MEMORY_PRESENT): the pages `first` to `first + n - 1`
+/// that have a frame as bits into `out`, and how many have one.
+pub fn present_bits(m: NonNull<Memory>, first: usize, n: usize, out: &mut [u64]) -> usize {
+    crate::obj::assert_held();
+    // SAFETY: the caller holds a reference to the object; only the field is
+    // read.
+    match unsafe { &(*m.as_ptr()).backing } {
+        Backing::Lazy(list) => {
+            // SAFETY: the list reads only its own nodes, which the linear
+            // map covers.
+            let mem = unsafe { LinearMem::new() };
+            list.present_bits(&mem, first, n, out)
+        }
+        _ => unreachable!("the present pages of an object that is not lazy"),
+    }
+}
+
 /// Whether `m`, which the caller holds, has every frame it will have: the
 /// making of it is over (`fill`). Always for an object over the boot image
 /// or a device window.
@@ -702,7 +918,7 @@ pub fn is_whole(m: NonNull<Memory>) -> bool {
     match unsafe { &(*m.as_ptr()).backing } {
         Backing::Owned(list) => list.filled() == list.pages(),
         Backing::Contiguous { order, filled, .. } => *filled == 1 << *order,
-        Backing::Boot { .. } | Backing::Device { .. } => true,
+        Backing::Boot { .. } | Backing::Device { .. } | Backing::Lazy(_) => true,
     }
 }
 
@@ -710,7 +926,7 @@ pub fn is_whole(m: NonNull<Memory>) -> bool {
 const _: () = ::core::assert!(core::mem::offset_of!(Memory, refs) >= 8);
 
 #[cfg(feature = "ktest")]
-pub use test_access::{filled, in_use, payer};
+pub use test_access::{filled, in_use};
 
 /// What the kernel tests read here (crate::ktest).
 #[cfg(feature = "ktest")]
@@ -725,12 +941,5 @@ mod test_access {
     /// The pages of `m`, which the test knows alive, that have their frames.
     pub fn filled(m: NonNull<Memory>) -> usize {
         info(m).pages as usize
-    }
-
-    /// The process that pays for `m`, which the test holds.
-    pub fn payer(m: NonNull<Memory>) -> NonNull<Process> {
-        // SAFETY: the test holds a reference to the object; only the field is
-        // read.
-        unsafe { (*m.as_ptr()).payer }
     }
 }

@@ -166,6 +166,7 @@ lane 0: entropy seed
 lane 0: its slow
 lane 0: its mapped
 lane 0: llq kernel
+lane 0: lazy kernel
 lane 2: smp 4 window
 lane 1: smp 4 asid
 lane 0: smp 4 probes GICv2

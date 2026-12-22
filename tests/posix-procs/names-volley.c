@@ -741,6 +741,21 @@ static int vz_child_run(void) {
             VZ_CHECK(write(STDOUT_FILENO, line, (size_t)length) == length);
         }
         VZ_CHECK(pthread_attr_setstacksize(&attr, refused_stack + stack_size) == 0);
+        /* A stack takes only its top 64 KiB when it is made (kernel decision
+         * lazy, stafeto#1083): a creation that the quota cannot pay for needs a
+         * thread of real time, whose stack takes all its frames at once. An
+         * ordinary thread with the same stack is made and costs its 64 KiB. */
+        {
+            pthread_t ordinary;
+            pthread_attr_t lazy_attr = attr;
+            VZ_CHECK(pthread_attr_setstacksize(&lazy_attr, stack_size) == 0);
+            VZ_CHECK(pthread_create(&ordinary, &lazy_attr, vz_idle, NULL) == 0);
+            VZ_CHECK(pthread_join(ordinary, NULL) == 0);
+        }
+        struct sched_param realtime = {.sched_priority = 1};
+        VZ_CHECK(pthread_attr_setinheritsched(&attr, PTHREAD_EXPLICIT_SCHED) == 0);
+        VZ_CHECK(pthread_attr_setschedpolicy(&attr, SCHED_FIFO) == 0);
+        VZ_CHECK(pthread_attr_setschedparam(&attr, &realtime) == 0);
         int e = pthread_create(&eighth, &attr, vz_idle, NULL);
         if (e != EAGAIN) {
             printf("posix-procs: volley: the eighth thread of process %d gave %d, wanted EAGAIN\n", process, e);

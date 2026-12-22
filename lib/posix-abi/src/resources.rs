@@ -93,6 +93,9 @@ pub fn lock_all(current: bool, future: bool) -> Result<(), i32> {
     if current {
         let used = rt::sys::process_memory(crate::allocation::process()).map_or(0, |m| m.used);
         lock_check(used)?;
+        // The pages of the threads' stacks that no touch has reached have no
+        // frames yet: they take them now, as a lock of memory means.
+        crate::mmap::commit_lazy(None)?;
     } else {
         lock_check(0)?;
     }
@@ -105,6 +108,12 @@ pub fn lock_all(current: bool, future: bool) -> Result<(), i32> {
 /// undone it): MS_INVALIDATE of a locked page is EBUSY.
 pub fn locked_all() -> bool {
     LOCKED_ALL.load(Ordering::Relaxed)
+}
+
+/// Whether `mlockall(MCL_FUTURE)` is on: the stacks of the threads made from
+/// now on take all their frames at once (kernel decision lazy, 2026-12-21).
+pub fn locked_future() -> bool {
+    LOCK_FUTURE.load(Ordering::Relaxed)
 }
 
 /// `munlockall`: later mappings are no longer to be locked.

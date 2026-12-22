@@ -17,7 +17,7 @@ on four kinds of machine:
 - AWS EC2 Graviton (t4g.small, 2 vCPUs, in `eu-central-1`), booted through an
   EFI loader, with the ENA network device and an NVMe data volume.
 
-**Kernel.** 40 system calls, the same on every machine, over 64-bit handles
+**Kernel.** 41 system calls, the same on every machine, over 64-bit handles
 with rights: processes, threads, channels, sessions, timers, memory
 objects, device windows, interrupt bindings, MSI devices and time budgets. Synchronous requests and replies carry up to 1 KiB and
 four handles; a service runs at its client's priority under its own
@@ -30,7 +30,7 @@ is never writable and executable at once, and long operations run in
 bounded portions. Device interrupts reach drivers as notifications, and
 a driver gets contiguous, optionally uncached memory for DMA. The kernel
 drives no device with DMA. A fault ends only its own process. The kernel
-image is 221,189 bytes, as measured by `cargo xtask kernel-size`; it has no
+image is 229,381 bytes, as measured by `cargo xtask kernel-size`; it has no
 fixed size limit, and growth over the record fails the build. `cargo xtask build`
 prints the size and its difference from the record in `kernel/size.txt`, fails
 on a difference of more than 4 KiB either way, and fails when `.data` of the
