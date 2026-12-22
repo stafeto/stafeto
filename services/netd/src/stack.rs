@@ -240,6 +240,8 @@ pub struct Stack<'a> {
     #[cfg(feature = "boot-peers")]
     meta_dying: Option<SocketHandle>,
     #[cfg(feature = "boot-peers")]
+    meta_next: u16,
+    #[cfg(feature = "boot-peers")]
     meta_rx: *mut [u8; netd::imds::ANSWER],
     #[cfg(feature = "boot-peers")]
     meta_tx: *mut [u8; netd::imds::HEAD],
@@ -326,6 +328,8 @@ impl<'a> Stack<'a> {
             meta: None,
             #[cfg(feature = "boot-peers")]
             meta_dying: None,
+            #[cfg(feature = "boot-peers")]
+            meta_next: 0,
             #[cfg(feature = "boot-peers")]
             meta_rx,
             #[cfg(feature = "boot-peers")]
@@ -666,6 +670,14 @@ impl<'a> Stack<'a> {
         self.group_at[GROUPS] = Self::deadline(self.iface.poll_at(instant(now_ns), &self.service));
     }
 
+    /// The local port of the next connection of BOOT_DATA: one of 1000 above 50 000, the next
+    /// each time, so that a connection in its closing never meets a new one of the same name.
+    #[cfg(feature = "boot-peers")]
+    fn meta_port(&mut self) -> u16 {
+        self.meta_next = (self.meta_next + 1) % 1000;
+        50_000 + self.meta_next
+    }
+
     /// A connection of BOOT_DATA to `remote`, from the interface's own address: a TCP socket in the
     /// service's set over the buffers of the storage. False when one is open, or the stack
     /// refuses.
@@ -683,7 +695,15 @@ impl<'a> Stack<'a> {
             )
         };
         let remote = smoltcp::wire::IpEndpoint::new(IpAddress::Ipv4(ipv4(remote.0)), remote.1);
-        let local = smoltcp::wire::IpListenEndpoint::default();
+        // From the interface's own address: with none the stack finds no source for a remote
+        // outside the link.
+        let Some(own) = self.lease.map(|l| l.address) else {
+            return false;
+        };
+        let local = smoltcp::wire::IpListenEndpoint {
+            addr: Some(IpAddress::Ipv4(ipv4(own))),
+            port: self.meta_port(),
+        };
         if socket.connect(self.iface.context(), remote, local).is_err() {
             return false;
         }

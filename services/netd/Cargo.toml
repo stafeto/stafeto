@@ -29,6 +29,8 @@ boot-peers = ["dep:zeroize"]
 # let through for every method. The probe in `wgd` (feature `session-probe`) catches it.
 break-vpn-methods-open = []
 # Deliberate break (`cargo xtask vpn-boot-data break`): the latch of BOOT_DATA stays open after the answer or the deadline, and a second call goes out to the metadata service.
+# The probe of a restart of the service inside the window (`cargo xtask vpn-boot-data`): the first life of the service faults once it holds the token.
+boot-crash-once = ["boot-peers"]
 break-boot-data-after-window = ["boot-peers"]
 # The ENA kind of device breaks its keep-alives on purpose after the first start (the probe of the reset in place on EC2, `cargo xtask aws boot --ena-break-aenq`).
 ena-break-aenq = []

@@ -11,6 +11,7 @@
 
 #![cfg_attr(not(test), no_std)]
 
+pub mod bootdata;
 #[cfg(feature = "cost")]
 pub mod cost;
 pub mod device;

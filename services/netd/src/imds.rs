@@ -184,6 +184,16 @@ impl Fetch {
         }
     }
 
+    /// The token is in hand and the user data is asked for.
+    pub fn in_data_phase(&self) -> bool {
+        self.phase == Phase::Data
+    }
+
+    /// The deadline the exchange was started with.
+    pub fn deadline(&self) -> u64 {
+        self.deadline
+    }
+
     /// A connection is open for a try.
     pub fn active(&self) -> bool {
         self.active

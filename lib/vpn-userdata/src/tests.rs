@@ -407,6 +407,24 @@ fn sixteen_kib_of_any_shape_is_read_within_a_bound() {
 }
 
 #[test]
+fn the_canonical_text_reads_back_and_fits_its_bound() {
+    let mut text = String::from("vpc 172.31.0.0/16\nidentity boot\n");
+    for n in 1..=8u8 {
+        text.push_str(&format!(
+            "peer {} 10.255.255.{}\n",
+            std::str::from_utf8(&key_text(&[n; 32])).unwrap(),
+            n + 100
+        ));
+    }
+    let data = parse(text.as_bytes()).unwrap();
+    let mut out = [0u8; CANONICAL_MAX];
+    let n = data.write_canonical(&mut out).unwrap();
+    assert_eq!(parse(&out[..n]).unwrap(), data);
+    assert!(n <= CANONICAL_MAX);
+    assert!(data.write_canonical(&mut out[..n - 1]).is_none());
+}
+
+#[test]
 fn a_parsed_set_writes_back_and_reads_the_same() {
     let text =
         format!("peer {K3} 10.8.0.4\nidentity boot\nvpc 172.31.0.0/16\npeer {K1} 10.8.0.2\n");

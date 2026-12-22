@@ -251,6 +251,10 @@ const BREAK_FAMILIES: &[Family] = &[
         names: &[
             "net-otel-live",
             "net-wgd",
+            "net-vpn-data a",
+            "net-vpn-data b",
+            "net-vpn-data c",
+            "net-vpn-data break",
             "late-connect",
             "nginx-probe cache",
             "never-policy",

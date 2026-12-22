@@ -765,6 +765,7 @@ dependencies = [
  "proto-fs",
  "proto-gpu",
  "proto-init",
+ "proto-net",
  "proto-pipe",
  "proto-process",
  "proto-wire",
@@ -772,6 +773,7 @@ dependencies = [
  "trace",
  "uart",
  "virtio-pci",
+ "vpn-userdata",
 ]
 
 [[package]]

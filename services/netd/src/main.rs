@@ -368,6 +368,11 @@ fn main(_: u64) -> u64 {
         2 + usize::from(tails_object.is_some())
     };
     let args = ServiceArgs::read(s.args()).ok();
+    #[cfg(feature = "boot-crash-once")]
+    RESTARTED.store(
+        args.as_ref().is_some_and(|a| a.instance > 0),
+        core::sync::atomic::Ordering::Relaxed,
+    );
     // The own arguments: the physical addresses of the objects, which init
     // puts first in their order, then the record's, where the transports
     // are: the second device's transport or function is 0 without one.
@@ -2725,26 +2730,36 @@ impl Driver<'_> {
     }
 }
 
-/// The exchange of BOOT_DATA in flight: its state, the reply it owes and the object the user data
-/// goes to.
+#[cfg(feature = "boot-crash-once")]
+static RESTARTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The exchange of BOOT_DATA: its state and the object the user data goes to. It stays until
+/// init has read its final answer once.
 #[cfg(feature = "boot-peers")]
 struct BootRun {
     fetch: netd::imds::Fetch,
-    pending: Pending,
     object: Handle<Memory>,
     /// The request of the current try went out.
     sent: bool,
+    /// The exchange reached its final state and the connection was closed.
+    ended: bool,
 }
 
 #[cfg(feature = "boot-peers")]
 impl Driver<'_> {
-    /// BOOT_DATA: the deadline and the object. The label is init's boot data mark (checked by the
-    /// caller). The reply comes from `boot_step`.
+    /// BOOT_DATA through the session of init's boot data mark (checked by the caller). The first
+    /// call (the deadline and the object) starts the exchange and is answered IN_PROGRESS. A
+    /// call while the exchange exists is a poll (the deadline alone): IN_PROGRESS, or the final
+    /// answer once, after which the object, the text and the exchange are gone and the latch
+    /// stays closed. No call waits.
     fn boot_data(&mut self, r: &mut Request<'_>) -> Answer {
         let deadline = match proto_net::read_boot_data(r.body()) {
             Ok(deadline) => deadline,
             Err(status) => return Answer::Status(status),
         };
+        if self.boot_run.is_some() {
+            return self.boot_poll(r, deadline);
+        }
         if r.handles.len() != 1 {
             return Answer::Status(Status::BadSize);
         }
@@ -2758,40 +2773,51 @@ impl Driver<'_> {
             sys::memory_info(&object),
             Ok(info) if info.size == size && info.pages * PAGE as u64 >= size
         );
-        let wanted = Rights::MAP_WRITE;
+        let wanted = Rights::MAP_READ | Rights::MAP_WRITE;
         if !sized || rights.0 & wanted.0 != wanted.0 || self.inst.net.process.is_none() {
             return Answer::Status(code(proto_net::BAD_OBJECT));
         }
-        let now = now_ns();
-        let fetch = match self.boot_gate.begin(true, now, deadline) {
+        let fetch = match self.boot_gate.begin(true, now_ns(), deadline) {
             Ok(fetch) => fetch,
             Err(netd::imds::Error::Deadline) => return Answer::Status(code(proto_net::INVALID)),
             Err(_) => return Answer::Status(code(proto_net::NOT_ALLOWED)),
         };
-        let Some(pending) = r.defer() else {
-            self.boot_gate.end();
-            return Answer::Status(Status::Kernel(abi::Error::BadState));
-        };
         self.boot_run = Some(BootRun {
             fetch,
-            pending,
             object,
             sent: false,
+            ended: false,
         });
         self.want_step();
-        Answer::Deferred
+        Answer::Status(code(proto_net::IN_PROGRESS))
+    }
+
+    /// A poll: the same deadline and no object.
+    fn boot_poll(&mut self, r: &mut Request<'_>, deadline: u64) -> Answer {
+        let Some(run) = self.boot_run.as_ref() else {
+            return Answer::Status(code(proto_net::NOT_ALLOWED));
+        };
+        if !r.handles.is_empty() || deadline != run.fetch.deadline() {
+            return Answer::Status(code(proto_net::INVALID));
+        }
+        let Some(done) = run.fetch.done() else {
+            return Answer::Status(code(proto_net::IN_PROGRESS));
+        };
+        self.boot_finish(done, r)
     }
 
     /// When the exchange needs the loop again: the pause before a try, the end of a try, the deadline.
     fn boot_due(&self) -> Option<u64> {
-        self.boot_run.as_ref().map(|run| run.fetch.due())
+        self.boot_run
+            .as_ref()
+            .filter(|run| !run.ended)
+            .map(|run| run.fetch.due())
     }
 
-    /// One bounded step of the exchange: the clock, the connection's bytes, the answer when it is
-    /// final. It never waits.
+    /// One bounded step of the exchange: the clock and the connection's bytes. It never waits.
     fn boot_step(&mut self, now: u64) {
         self.inst.stack.meta_reap();
-        let Some(run) = self.boot_run.as_mut() else {
+        let Some(run) = self.boot_run.as_mut().filter(|run| !run.ended) else {
             return;
         };
         let mut again = false;
@@ -2800,7 +2826,8 @@ impl Driver<'_> {
         }
         if run.fetch.done().is_none() {
             if run.fetch.wants_connection(now) && self.inst.stack.lease.is_some() {
-                if self.inst.stack.meta_open(([169, 254, 169, 254], 80)) {
+                let opened = self.inst.stack.meta_open(([169, 254, 169, 254], 80));
+                if opened {
                     run.fetch.opened(now);
                     run.sent = false;
                 } else {
@@ -2837,25 +2864,34 @@ impl Driver<'_> {
                 }
             }
         }
-        let done = run.fetch.done();
+        // The probe of a restart of the service inside the window: the first life faults once
+        // the token is in hand (feature `boot-crash-once`, `cargo xtask vpn-boot-data`).
+        #[cfg(feature = "boot-crash-once")]
+        if run.fetch.in_data_phase() && !RESTARTED.load(core::sync::atomic::Ordering::Relaxed) {
+            // SAFETY: the load is the fault the feature exists for.
+            unsafe {
+                core::arch::asm!("ldr {t}, [{a}]", t = out(reg) _, a = in(reg) 0_usize, options(nostack, readonly));
+            }
+        }
+        if run.fetch.done().is_some() {
+            // The final state: no more requests, whatever comes. The latch closes here.
+            run.ended = true;
+            self.inst.stack.meta_close();
+            self.boot_gate.end();
+        }
         if again {
             self.tell(TX);
         }
-        if let Some(done) = done {
-            self.boot_finish(done);
-        }
     }
 
-    /// The final answer: the data copied into the object (mapped for the copy alone), or the
-    /// refusal with its status. The latch closes, the connection goes and the state is wiped.
-    fn boot_finish(&mut self, done: netd::imds::Done) {
+    /// The final answer, given once: the data copied into the object (mapped for the copy
+    /// alone), or the refusal with its status. The exchange goes with its object and its text.
+    fn boot_finish(&mut self, done: netd::imds::Done, r: &mut Request<'_>) -> Answer {
         use netd::imds::Done;
         let Some(run) = self.boot_run.take() else {
-            return;
+            return Answer::Status(code(proto_net::NOT_ALLOWED));
         };
         self.inst.stack.meta_close();
-        self.boot_gate.end();
-        let mut w = Writer::new();
         let status = match done {
             Done::Data(length) => {
                 let copied = self.inst.net.process.as_deref().map(|process| {
@@ -2876,7 +2912,9 @@ impl Driver<'_> {
                     })
                 });
                 match copied {
-                    Some(Ok(())) => proto_net::write_boot_data_reply(length as u32, &mut w).err(),
+                    Some(Ok(())) => {
+                        proto_net::write_boot_data_reply(length as u32, r.reply()).err()
+                    }
                     _ => Some(code(proto_net::BAD_OBJECT)),
                 }
             }
@@ -2885,13 +2923,12 @@ impl Driver<'_> {
             Done::Bad => Some(code(proto_net::BAD_DATA)),
             Done::Timeout => Some(code(proto_net::TIMEOUT)),
         };
-        let _ = match status {
-            None => run.pending.answer(w.as_bytes(), Outgoing::new()),
-            Some(status) => run
-                .pending
-                .answer(&proto_wire::reply(status), Outgoing::new()),
-        };
-        // `run` goes: the object handle closes and the exchange wipes its buffers.
+        // `run` goes with this call: the object handle closes and the exchange wipes its
+        // buffers.
+        match status {
+            None => Answer::Reply(Outgoing::new()),
+            Some(status) => Answer::Status(status),
+        }
     }
 }
 

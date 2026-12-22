@@ -123,6 +123,13 @@ enum Order {
     Kill { place: usize },
     /// Show what is left of the kernel log (`show_log`).
     ShowLog,
+    /// One poll of the boot data exchange (`boot_poll`): the session of a new life of the
+    /// network service when there is one, and the deadline of the exchange.
+    #[cfg(feature = "vpn-boot-data")]
+    BootData {
+        session: Option<Handle<Channel>>,
+        deadline: u64,
+    },
 }
 
 /// What a load leaves the main thread: the instance, its thread not
@@ -295,6 +302,12 @@ impl Worker {
         self.give(Order::ShowLog, None)
     }
 
+    /// Gives the worker one poll of the boot data exchange (`boot_poll`).
+    #[cfg(feature = "vpn-boot-data")]
+    pub fn boot_data(&self, session: Option<Handle<Channel>>, deadline: u64) -> Result<(), Error> {
+        self.give(Order::BootData { session, deadline }, None)
+    }
+
     /// Puts `order` and `gone` into the cell and wakes the worker. The
     /// main thread gives a job only once it took the outcome of the one
     /// before (`take`).
@@ -374,6 +387,11 @@ extern "C" fn work(_: u64) -> ! {
                 show_log();
                 None
             }
+            #[cfg(feature = "vpn-boot-data")]
+            Order::BootData { session, deadline } => {
+                boot_poll(session, deadline);
+                None
+            }
             Order::Kill { place } => {
                 if let Some(gone) = gone {
                     // The process goes, its device stops, then its handles
@@ -396,6 +414,256 @@ extern "C" fn work(_: u64) -> ! {
         // The main thread lives as long as init's channel.
         let _ = sys::notify(&tell, 1);
     }
+}
+
+/// How the last `boot_poll` ended, for the main thread (`take_boot_outcome`).
+#[cfg(feature = "vpn-boot-data")]
+static BOOT_OUTCOME: AtomicU8 = AtomicU8::new(0);
+
+/// What the worker keeps of the exchange between polls: the session of this life of the network
+/// service and init's handle of the object it gave (`0` for none). Only the worker touches them.
+#[cfg(feature = "vpn-boot-data")]
+static BOOT_SESSION: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "vpn-boot-data")]
+static BOOT_OBJECT: AtomicU64 = AtomicU64::new(0);
+
+/// The outcome of the last poll job, once, for the main thread.
+#[cfg(feature = "vpn-boot-data")]
+pub fn take_boot_outcome() -> init::bootdata::Outcome {
+    use init::bootdata::Outcome;
+    match BOOT_OUTCOME.swap(0, Ordering::AcqRel) {
+        1 => Outcome::Final,
+        2 => Outcome::Lost,
+        _ => Outcome::Pending,
+    }
+}
+
+/// The code of a reply of the network service: its first word.
+#[cfg(feature = "vpn-boot-data")]
+fn reply_code(reply: &rt::sys::Reply) -> u32 {
+    let mut buffer = [0; abi::MESSAGE_MAX];
+    proto_wire::Reader::new(reply.bytes(&mut buffer))
+        .u32()
+        .unwrap_or(u32::MAX)
+}
+
+/// Closes the session and wipes and drops the object of the exchange.
+#[cfg(feature = "vpn-boot-data")]
+fn boot_close() {
+    let session = BOOT_SESSION.swap(0, Ordering::AcqRel);
+    if session != 0 {
+        drop(Handle::<Channel>::from_raw(abi::Handle(session)));
+    }
+    boot_drop_object();
+}
+
+/// Wipes the object and closes init's handle of it.
+#[cfg(feature = "vpn-boot-data")]
+fn boot_drop_object() {
+    let raw = BOOT_OBJECT.swap(0, Ordering::AcqRel);
+    if raw == 0 {
+        return;
+    }
+    let object = Handle::<Memory>::from_raw(abi::Handle(raw));
+    let size = (proto_net::BOOT_DATA_PAGES * 4096) as u64;
+    let own = view::<Process>(OWN);
+    if sys::mem_map(&own, &object, 0, size, LOADER_WINDOW, Access::ReadWrite).is_ok() {
+        // SAFETY: the worker's window maps the object for `size` bytes.
+        unsafe { core::ptr::write_bytes(LOADER_WINDOW as *mut u8, 0, size as usize) };
+        // SAFETY: the mapping above.
+        let _ = unsafe { sys::mem_unmap(&own, LOADER_WINDOW, size) };
+    }
+}
+
+/// The final failure: one line a person can act on, the snapshot marked failed (so that `wgd`
+/// attaches to nothing), the session closed and the object wiped.
+#[cfg(feature = "vpn-boot-data")]
+fn boot_failed(line: core::fmt::Arguments) {
+    rt::println!("vpn: {line}");
+    let _ = vpn_object().and_then(|_| vpn_write(None, proto_init::VPN_FAILED));
+    boot_close();
+    BOOT_OUTCOME.store(1, Ordering::Release);
+}
+
+/// One poll of the exchange with the network service. It never waits: the first call of a life
+/// hands over a fresh object and the deadline, every other call asks for the state, and the
+/// network service answers at once. The final answer is read once; then the object is wiped,
+/// the session is closed and the exchange is over. At the deadline init stops asking whatever
+/// the service says.
+#[cfg(feature = "vpn-boot-data")]
+fn boot_poll(session: Option<Handle<Channel>>, deadline: u64) {
+    use proto_net::{BAD_DATA, DENIED, NO_DATA, TIMEOUT, write_boot_data};
+    let now = rt::time::ticks_to_ns(rt::time::now());
+    if let Some(session) = session {
+        // A new life of the service: the old session and object go, and the exchange starts
+        // over with the same deadline.
+        boot_close();
+        BOOT_SESSION.store(session.into_raw().0, Ordering::Release);
+    }
+    if now >= deadline {
+        return boot_failed(format_args!(
+            "the metadata service did not answer for 60 seconds"
+        ));
+    }
+    let raw = BOOT_SESSION.load(Ordering::Acquire);
+    if raw == 0 {
+        BOOT_OUTCOME.store(2, Ordering::Release);
+        return;
+    }
+    let channel = Handle::<Channel>::borrowed(abi::Handle(raw));
+    let mut w = Writer::new();
+    if write_boot_data(deadline, &mut w).is_err() {
+        return boot_failed(format_args!("the boot data request cannot be written"));
+    }
+    let size = (proto_net::BOOT_DATA_PAGES * 4096) as u64;
+    let first = BOOT_OBJECT.load(Ordering::Acquire) == 0;
+    let reply = if first {
+        let Ok(object) = sys::mem_create(size) else {
+            return boot_failed(format_args!("init has no memory for the user data"));
+        };
+        #[cfg(feature = "vpn-boot-probe")]
+        boot_probe_before(&channel, &object, deadline);
+        let Ok(copy) = sys::handle_duplicate(
+            &object,
+            Rights::MAP_READ | Rights::MAP_WRITE | Rights::TRANSFER,
+        ) else {
+            return boot_failed(format_args!("init has no memory for the user data"));
+        };
+        BOOT_OBJECT.store(object.into_raw().0, Ordering::Release);
+        sys::send_handles(&channel, w.as_bytes(), [copy.erase()]).map_err(|_| ())
+    } else {
+        sys::send(&channel, w.as_bytes()).map_err(|_| ())
+    };
+    let Ok(reply) = reply else {
+        // The network service ended: this life is over, and so is its object.
+        boot_drop_object();
+        BOOT_OUTCOME.store(2, Ordering::Release);
+        return;
+    };
+    let code = reply_code(&reply);
+    let mut buffer = [0; abi::MESSAGE_MAX];
+    match code {
+        c if c == proto_net::IN_PROGRESS => {}
+        0 => {
+            let Ok(length) = proto_net::read_boot_data_reply(reply.bytes(&mut buffer)) else {
+                return boot_failed(format_args!("the answer of the network service is wrong"));
+            };
+            boot_accept(length as usize);
+        }
+        NO_DATA => boot_failed(format_args!(
+            "no user data: add one line \"peer <public key> 10.8.0.2\" and start the instance again"
+        )),
+        DENIED => boot_failed(format_args!(
+            "the metadata service refused the request: allow IMDSv2 on the instance and start it again"
+        )),
+        BAD_DATA => boot_failed(format_args!(
+            "the user data is not a text of at most 16 KiB: replace it with peer lines and start the instance again"
+        )),
+        TIMEOUT => boot_failed(format_args!(
+            "the metadata service did not answer for 60 seconds"
+        )),
+        other => boot_failed(format_args!(
+            "the network service refused the boot data ({other})"
+        )),
+    }
+}
+
+/// The final answer with data: read the text from the object once, parse it, keep the parsed
+/// set only, and wipe and drop the object.
+#[cfg(feature = "vpn-boot-data")]
+fn boot_accept(length: usize) {
+    let raw = BOOT_OBJECT.load(Ordering::Acquire);
+    let size = (proto_net::BOOT_DATA_PAGES * 4096) as u64;
+    if raw == 0 || length > proto_net::BOOT_DATA_MAX {
+        return boot_failed(format_args!(
+            "the user data is not a text of at most 16 KiB: replace it with peer lines and start the instance again"
+        ));
+    }
+    let object = Handle::<Memory>::borrowed(abi::Handle(raw));
+    let own = view::<Process>(OWN);
+    if sys::mem_map(&own, &object, 0, size, LOADER_WINDOW, Access::ReadWrite).is_err() {
+        return boot_failed(format_args!("init cannot read the user data"));
+    }
+    // SAFETY: the window maps the object for `size` bytes, and `length` is at most 16 KiB.
+    let text = unsafe { core::slice::from_raw_parts(LOADER_WINDOW as *const u8, length) };
+    let mut canonical = [0u8; vpn_userdata::CANONICAL_MAX];
+    let parsed = vpn_userdata::parse(text).map(|data| {
+        let n = data.write_canonical(&mut canonical);
+        (data.peers().len(), n)
+    });
+    // SAFETY: the same window: the text is wiped as soon as it was read.
+    unsafe { core::ptr::write_bytes(LOADER_WINDOW as *mut u8, 0, size as usize) };
+    // SAFETY: the mapping above.
+    let _ = unsafe { sys::mem_unmap(&own, LOADER_WINDOW, size) };
+    match parsed {
+        Ok((peers, Some(n))) => {
+            if vpn_object()
+                .and_then(|_| vpn_write(Some(&canonical[..n]), proto_init::VPN_READY))
+                .is_err()
+            {
+                return boot_failed(format_args!("init cannot keep the user data"));
+            }
+            canonical.fill(0);
+            rt::println!("vpn: user data read, {peers} peers");
+            #[cfg(feature = "vpn-boot-probe")]
+            boot_probe_after();
+            boot_close();
+            BOOT_OUTCOME.store(1, Ordering::Release);
+        }
+        Ok((_, None)) => boot_failed(format_args!("init cannot keep the user data")),
+        Err(error) => boot_failed(format_args!("{error}")),
+    }
+}
+
+/// The calls of the probe that the network service must refuse, made before the real one: a
+/// deadline too far ahead and an object of a wrong size. Neither uses up the latch.
+#[cfg(all(feature = "vpn-boot-data", feature = "vpn-boot-probe"))]
+fn boot_probe_before(channel: &Handle<Channel>, object: &Handle<Memory>, deadline: u64) {
+    let now = rt::time::ticks_to_ns(rt::time::now());
+    let ask = |at: u64, object: &Handle<Memory>| {
+        let mut w = Writer::new();
+        let _ = proto_net::write_boot_data(at, &mut w);
+        let Ok(copy) = sys::handle_duplicate(
+            object,
+            Rights::MAP_READ | Rights::MAP_WRITE | Rights::TRANSFER,
+        ) else {
+            return u32::MAX;
+        };
+        sys::send_handles(channel, w.as_bytes(), [copy.erase()])
+            .map_or(u32::MAX, |reply| reply_code(&reply))
+    };
+    let far = ask(now + proto_net::BOOT_DATA_WINDOW_NS + 5_000_000_000, object);
+    rt::println!("init: boot probe: a deadline too far ahead is answered {far}");
+    if let Ok(small) = sys::mem_create(2 * 4096) {
+        let wrong = ask(deadline, &small);
+        rt::println!("init: boot probe: an object of a wrong size is answered {wrong}");
+    }
+}
+
+/// After the data came: a second call with a new object must be refused, and the refusal must
+/// not send a request to the metadata service (the probe counts them on the host).
+#[cfg(all(feature = "vpn-boot-data", feature = "vpn-boot-probe"))]
+fn boot_probe_after() {
+    let raw = BOOT_SESSION.load(Ordering::Acquire);
+    if raw == 0 {
+        return;
+    }
+    let channel = Handle::<Channel>::borrowed(abi::Handle(raw));
+    let now = rt::time::ticks_to_ns(rt::time::now());
+    let Ok(object) = sys::mem_create(proto_net::BOOT_DATA_PAGES as u64 * 4096) else {
+        return;
+    };
+    let mut w = Writer::new();
+    let _ = proto_net::write_boot_data(now + 30_000_000_000, &mut w);
+    let Ok(copy) = sys::handle_duplicate(
+        &object,
+        Rights::MAP_READ | Rights::MAP_WRITE | Rights::TRANSFER,
+    ) else {
+        return;
+    };
+    let code = sys::send_handles(&channel, w.as_bytes(), [copy.erase()])
+        .map_or(u32::MAX, |reply| reply_code(&reply));
+    rt::println!("init: boot probe: a second call after the answer is answered {code}");
 }
 
 /// The CPU mask of an instance of `record` (process_create x8, kernel spec
@@ -468,8 +736,14 @@ fn load(
     }
 }
 
+/// The retained snapshot of the user data, which `wgd` maps read-only: the object made for it
+/// with the handle that has no write right (`VPN_OBJECT`), and the writer's handle, which only
+/// the worker thread uses (`VPN_WRITER`). The page starts pending; the worker stores the state
+/// last, with Release order, once the data and the length are in, and the state never goes back.
 #[cfg(feature = "vpn-public")]
 static VPN_OBJECT: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "vpn-public")]
+static VPN_WRITER: AtomicU64 = AtomicU64::new(0);
 
 pub fn vpn_pages(record: &Record) -> u64 {
     if record.name != table::net::WGD.name {
@@ -485,43 +759,74 @@ pub fn vpn_pages(record: &Record) -> u64 {
     1
 }
 
+/// The snapshot object, made once by the worker: pending, and in the build that reads the boot
+/// image (`vpn-boot-data` off) ready with the file of the image as it is.
+#[cfg(feature = "vpn-public")]
+fn vpn_object() -> Result<ManuallyDrop<Handle<Memory>>, Error> {
+    use proto_init::VPN_PUBLIC;
+    if VPN_OBJECT.load(Ordering::Acquire) == 0 {
+        let size = VPN_PUBLIC as u64;
+        let object = sys::mem_create(size)?;
+        let rights = Rights::MAP_READ | Rights::DUPLICATE | Rights::TRANSFER;
+        #[cfg(feature = "break-vpn-snapshot-writable")]
+        let rights = rights | Rights::MAP_WRITE;
+        let page = sys::handle_duplicate(&object, rights)?;
+        VPN_WRITER.store(object.into_raw().0, Ordering::Release);
+        VPN_OBJECT.store(page.into_raw().0, Ordering::Release);
+        #[cfg(not(feature = "vpn-boot-data"))]
+        {
+            let len = sys::memory_info(&view::<Memory>(BOOT))?.size as usize;
+            // SAFETY: the boot image remains mapped read-only for init's lifetime.
+            let bytes = unsafe { core::slice::from_raw_parts(crate::IMAGE as *const u8, len) };
+            let image = bootimg::BootImage::parse(bytes).map_err(|_| Error::InvalidArgs)?;
+            let file = image
+                .files()
+                .find(|f| f.name == proto_init::VPN_CONFIG)
+                .ok_or(Error::InvalidArgs)?;
+            vpn_write(Some(file.data), proto_init::VPN_READY)?;
+            rt::println!("init: retained public VPN snapshot");
+        }
+    }
+    Ok(Handle::<Memory>::borrowed(abi::Handle(
+        VPN_OBJECT.load(Ordering::Acquire),
+    )))
+}
+
+/// Writes `data` (when there is some) and then the state into the snapshot page, through a
+/// window of the worker that is unmapped again.
+#[cfg(feature = "vpn-public")]
+fn vpn_write(data: Option<&[u8]>, state: u32) -> Result<(), Error> {
+    use core::sync::atomic::AtomicU32;
+    use proto_init::{VPN_PUBLIC, public_fill};
+    let size = VPN_PUBLIC as u64;
+    let writer = Handle::<Memory>::borrowed(abi::Handle(VPN_WRITER.load(Ordering::Acquire)));
+    let own = view::<Process>(OWN);
+    sys::mem_map(&own, &writer, 0, size, LOADER_WINDOW, Access::ReadWrite)?;
+    // SAFETY: this worker's window is the page's only writable mapping.
+    let page = unsafe { &mut *(LOADER_WINDOW as *mut [u8; VPN_PUBLIC]) };
+    let filled = data.map_or(Ok(()), |d| {
+        public_fill(page, d).map_err(|_| Error::InvalidArgs)
+    });
+    // The state is the last store and has Release order: a reader that sees it sees the data.
+    // SAFETY: the page is aligned and mapped.
+    unsafe { &*(LOADER_WINDOW as *const AtomicU32) }.store(
+        if filled.is_ok() {
+            state
+        } else {
+            proto_init::VPN_FAILED
+        },
+        Ordering::Release,
+    );
+    // SAFETY: the window above is the one this unmaps.
+    unsafe { sys::mem_unmap(&own, LOADER_WINDOW, size) }?;
+    filled
+}
+
 #[cfg(feature = "vpn-public")]
 fn public_reader(process: &Handle<Process>) -> Result<[u8; 4], Error> {
     use proto_init::{VPN_ADDRESS, VPN_PUBLIC};
-    static LENGTH: AtomicU64 = AtomicU64::new(0);
     let size = VPN_PUBLIC as u64;
-    // The single loader worker owns the temporary mapping and publishes
-    // only the narrowed handle. It stays open across all subsequent loads.
-    if VPN_OBJECT.load(Ordering::Acquire) == 0 {
-        let len = sys::memory_info(&view::<Memory>(BOOT))?.size as usize;
-        // SAFETY: the boot image remains mapped read-only for init's lifetime.
-        let bytes = unsafe { core::slice::from_raw_parts(crate::IMAGE as *const u8, len) };
-        let image = bootimg::BootImage::parse(bytes).map_err(|_| Error::InvalidArgs)?;
-        let file = image
-            .files()
-            .find(|f| f.name == proto_init::VPN_CONFIG)
-            .ok_or(Error::InvalidArgs)?;
-        let object = sys::mem_create(size)?;
-        let own = view::<Process>(OWN);
-        sys::mem_map(&own, &object, 0, size, LOADER_WINDOW, Access::ReadWrite)?;
-        // SAFETY: this is the sole mapping of the new object.
-        let result = unsafe {
-            proto_init::public_snapshot(&mut *(LOADER_WINDOW as *mut [u8; VPN_PUBLIC]), file.data)
-        };
-        // SAFETY: the copy returned no references into the temporary window.
-        unsafe { sys::mem_unmap(&own, LOADER_WINDOW, size) }?;
-        let n = u32::from_le_bytes(result.map_err(|_| Error::InvalidArgs)?);
-        #[cfg(not(feature = "break-vpn-snapshot-writable"))]
-        let rights = Rights::MAP_READ | Rights::DUPLICATE | Rights::TRANSFER;
-        #[cfg(feature = "break-vpn-snapshot-writable")]
-        let rights = Rights::MAP_READ | Rights::MAP_WRITE | Rights::DUPLICATE | Rights::TRANSFER;
-        let page = sys::handle_duplicate(&object, rights)?;
-        object.close()?;
-        LENGTH.store(n.into(), Ordering::Relaxed);
-        VPN_OBJECT.store(page.into_raw().0, Ordering::Release);
-        rt::println!("init: retained public VPN snapshot");
-    }
-    let page = Handle::<Memory>::borrowed(abi::Handle(VPN_OBJECT.load(Ordering::Acquire)));
+    let page = vpn_object()?;
     let access = if cfg!(feature = "break-vpn-snapshot-writable") {
         Access::ReadWrite
     } else {
@@ -535,7 +840,8 @@ fn public_reader(process: &Handle<Process>) -> Result<[u8; 4], Error> {
     {
         return Err(Error::AccessDenied);
     }
-    Ok((LENGTH.load(Ordering::Relaxed) as u32).to_le_bytes())
+    // The length is in the page; the argument stays for the layout of the start data.
+    Ok([0; 4])
 }
 
 #[cfg(all(feature = "table-vpn", not(feature = "vpn-public")))]

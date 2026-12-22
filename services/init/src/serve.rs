@@ -442,6 +442,24 @@ pub struct Init {
     /// The timer of the report of the CPU time of the records (feature `cost`).
     #[cfg(feature = "cost")]
     cost: Option<Cost>,
+    /// The boot data exchange of the VPN image: the schedule of its poll jobs and its timer.
+    #[cfg(feature = "vpn-boot-data")]
+    boot: Option<Boot>,
+}
+
+/// The schedule of the boot data exchange (`init::bootdata`), the label of its timer, the timer
+/// and the view of init's channel it is made through, and the life of the network service
+/// (its count of starts) the session of the worker belongs to.
+#[cfg(feature = "vpn-boot-data")]
+struct Boot {
+    schedule: init::bootdata::Schedule,
+    label: u64,
+    timer: Handle<Timer>,
+    _view: Handle<Channel>,
+    life: Option<u32>,
+    /// The probe's kill of another service, 5 s into the window, once.
+    #[cfg(feature = "vpn-boot-probe")]
+    killed: bool,
 }
 
 /// The report of the CPU time of the records, every `COST_NS` (feature `cost`, the images of the
@@ -495,6 +513,8 @@ impl Init {
             pool: None,
             #[cfg(feature = "cost")]
             cost: None,
+            #[cfg(feature = "vpn-boot-data")]
+            boot: None,
         }
     }
 
@@ -525,6 +545,8 @@ impl Init {
         self.size_pool();
         #[cfg(feature = "cost")]
         self.start_cost();
+        #[cfg(feature = "vpn-boot-data")]
+        self.start_boot();
         for &place in order.as_slice() {
             self.launch(place);
         }
@@ -1115,6 +1137,163 @@ impl Init {
         own + children * PAGE
     }
 
+    /// The timer of the boot data exchange, made once at the start: it is armed by the
+    /// registration of the network service.
+    #[cfg(feature = "vpn-boot-data")]
+    fn start_boot(&mut self) {
+        let Some(label) = self.labels.next() else {
+            return;
+        };
+        let made = sys::handle_label(&self.channel, Rights::RECEIVE, label, MAIN)
+            .and_then(|view| sys::timer_create(&view, MAIN).map(|timer| (view, timer)));
+        if let Ok((view, timer)) = made {
+            self.boot = Some(Boot {
+                schedule: init::bootdata::Schedule::new(),
+                label,
+                timer,
+                _view: view,
+                life: None,
+                #[cfg(feature = "vpn-boot-probe")]
+                killed: false,
+            });
+        }
+    }
+
+    /// The place of the network service in the table.
+    #[cfg(feature = "vpn-boot-data")]
+    fn net_place() -> Option<usize> {
+        table::table()
+            .iter()
+            .position(|r| r.name == table::NET_SERVICE)
+    }
+
+    /// The network service registered: the exchange starts, or starts over with the same
+    /// deadline, and the timer is armed.
+    #[cfg(feature = "vpn-boot-data")]
+    fn boot_registered(&mut self) {
+        let Some(boot) = self.boot.as_mut() else {
+            return;
+        };
+        if boot.schedule.registered(now()) {
+            let _ = sys::timer_set(&boot.timer, now());
+        }
+    }
+
+    /// The timer of the exchange expired: a poll job, the last job, or nothing.
+    #[cfg(feature = "vpn-boot-data")]
+    fn boot_tick(&mut self) {
+        use init::bootdata::{Outcome, POLL_NS, Tick};
+        let (Some(place), Some(boot)) = (Self::net_place(), self.boot.as_mut()) else {
+            return;
+        };
+        let at = now();
+        // The probe of a restart of another service while the metadata service is silent:
+        // the entropy service is killed once, 5 s into the window, and init restarts it by
+        // the ordinary path (an exit, a teardown and a load in the worker).
+        #[cfg(feature = "vpn-boot-probe")]
+        if !boot.killed
+            && boot
+                .schedule
+                .deadline()
+                .is_some_and(|d| at + init::bootdata::WINDOW_NS >= d + 5_000_000_000)
+            && boot.schedule.keeps_time()
+        {
+            boot.killed = true;
+            if let Some(p) = table::table()
+                .iter()
+                .position(|r| r.name == table::ENTROPY_SERVICE)
+                && let Some(instance) = self.entries[p].held.running()
+            {
+                let _ = sys::process_kill(instance.process());
+                println!("init: boot probe: killed entropy");
+            }
+        }
+        let tick = boot.schedule.tick(at);
+        if boot.schedule.keeps_time() {
+            let _ = sys::timer_set(&boot.timer, at + POLL_NS);
+        }
+        if tick == Tick::Quiet {
+            return;
+        }
+        // The job has no weight of its own: the level of the idle worker, so that every load
+        // and restart of another record comes first.
+        let job = Job {
+            work: Work::BootData,
+            record: place,
+            ceiling: 0,
+        };
+        let queued = match self.jobs.push(job) {
+            Ok(Some(level)) => {
+                let _ = self.worker.set_level(level);
+                true
+            }
+            Ok(None) => {
+                self.next();
+                true
+            }
+            // A job of the record waits (its own teardown or load): this poll is skipped.
+            Err(_) => false,
+        };
+        if !queued && let Some(boot) = self.boot.as_mut() {
+            boot.schedule.done(Outcome::Pending);
+        }
+    }
+
+    /// Whether the job of a poll can go: the network service runs and has registered. Otherwise
+    /// the poll is lost, and the next registration starts the exchange over.
+    #[cfg(feature = "vpn-boot-data")]
+    fn boot_ready(&mut self, place: usize) -> bool {
+        if open(&self.entries[place]).is_some() {
+            return true;
+        }
+        if let Some(boot) = self.boot.as_mut() {
+            boot.schedule.done(init::bootdata::Outcome::Lost);
+        }
+        false
+    }
+
+    /// Gives the worker the poll: with a new session when this is a new life of the network
+    /// service. The session carries init's boot data mark; no record of the table has it.
+    #[cfg(feature = "vpn-boot-data")]
+    fn give_boot_data(&mut self, place: usize) -> Result<(), Error> {
+        let life = self.entries[place].restarts;
+        let fresh = self.boot.as_ref().is_some_and(|b| b.life != Some(life));
+        let deadline = self
+            .boot
+            .as_ref()
+            .and_then(|b| b.schedule.deadline())
+            .unwrap_or(0);
+        let session = if fresh {
+            let Some(channel) = open(&self.entries[place]) else {
+                return Err(Error::BadState);
+            };
+            let grant = Grant {
+                mark: proto_init::BOOT_DATA_MARK,
+                duplicate: false,
+            };
+            Some(session(&mut self.labels, channel, WORKER_IDLE, grant)?)
+        } else {
+            None
+        };
+        if let (true, Some(boot)) = (fresh, self.boot.as_mut()) {
+            boot.life = Some(life);
+        }
+        self.worker.boot_data(session, deadline)
+    }
+
+    /// The worker finished a poll: its outcome goes to the schedule, and a final one stops the
+    /// timer.
+    #[cfg(feature = "vpn-boot-data")]
+    fn boot_done(&mut self) {
+        let outcome = crate::worker::take_boot_outcome();
+        if let Some(boot) = self.boot.as_mut() {
+            boot.schedule.done(outcome);
+            if boot.schedule.is_over() {
+                let _ = sys::timer_set(&boot.timer, u64::MAX);
+            }
+        }
+    }
+
     /// Puts `job` in the queue. With the worker at a job, its level goes
     /// up to that of the jobs that wait at once (init::work::Jobs::push);
     /// an idle worker gets the next job.
@@ -1146,6 +1325,13 @@ impl Init {
                 }
                 Work::Load if !self.quota_fits(place) => continue,
                 Work::Load | Work::ShowLog => None,
+                #[cfg(feature = "vpn-boot-data")]
+                Work::BootData => {
+                    if !self.boot_ready(place) {
+                        continue;
+                    }
+                    None
+                }
                 _ => match self.entries[place].held.take_gone() {
                     Some(gone) => Some(gone),
                     None => continue,
@@ -1170,6 +1356,10 @@ impl Init {
                     .worker
                     .kill(place, gone.expect("a kill carries its instance")),
                 Work::ShowLog => self.worker.show_log(),
+                #[cfg(feature = "vpn-boot-data")]
+                Work::BootData => self.give_boot_data(place),
+                #[cfg(not(feature = "vpn-boot-data"))]
+                Work::BootData => Ok(()),
             };
             return;
         }
@@ -1273,6 +1463,8 @@ impl Init {
             Some(result) => self.loaded(job.record, result),
             // The log it showed is the last job of its record.
             None if job.work == Work::ShowLog => {}
+            #[cfg(feature = "vpn-boot-data")]
+            None if job.work == Work::BootData => self.boot_done(),
             None => self.torn_down(job.record),
         }
         self.next();
@@ -2272,6 +2464,8 @@ impl Init {
             instance.channel = Some(channel);
         }
         entry.state = State::Running;
+        #[cfg(feature = "vpn-boot-data")]
+        let netd_registered = record.name == table::NET_SERVICE;
         // From REGISTER on, the watchdog counts the heartbeats (spec 13.4); a CONNECT of the
         // service that init still holds back stays held.
         let at = now();
@@ -2290,6 +2484,10 @@ impl Init {
         }
         if let Some(at) = deadline {
             self.set_deadline(place, at);
+        }
+        #[cfg(feature = "vpn-boot-data")]
+        if netd_registered {
+            self.boot_registered();
         }
         Answer::Reply(handles)
     }
@@ -2870,6 +3068,10 @@ impl Service<1> for Init {
             #[cfg(feature = "cost")]
             Source::Timer if self.cost.as_ref().is_some_and(|c| c.label == n.label) => {
                 self.say_cost();
+            }
+            #[cfg(feature = "vpn-boot-data")]
+            Source::Timer if self.boot.as_ref().is_some_and(|b| b.label == n.label) => {
+                self.boot_tick();
             }
             Source::Timer => {
                 if let Some(place) = self.timed(n.label) {
