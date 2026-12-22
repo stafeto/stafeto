@@ -46,6 +46,10 @@ impl Job {
 pub struct Queue {
     /// By the place of the record: the job and when it came.
     jobs: [Option<(Job, u64)>; MAX_RECORDS],
+    /// The poll of the boot data exchange (`Work::BootData`) has a place of its own: it is the
+    /// job of the network service's record, whose teardown or kill must never find the place
+    /// taken, or the instance would not be torn down and never come back.
+    poll: Option<(Job, u64)>,
     came: u64,
 }
 
@@ -53,13 +57,24 @@ impl Queue {
     pub const fn new() -> Queue {
         Queue {
             jobs: [None; MAX_RECORDS],
+            poll: None,
             came: 0,
         }
     }
 
     /// Puts `job` in the queue; it comes back when a job of its record
-    /// waits already, or its record is past MAX_RECORDS.
+    /// waits already (a poll, when a poll waits), or its record is past MAX_RECORDS.
     pub fn push(&mut self, job: Job) -> Result<(), Job> {
+        if job.work == Work::BootData {
+            return match self.poll {
+                None => {
+                    self.poll = Some((job, self.came));
+                    self.came += 1;
+                    Ok(())
+                }
+                Some(_) => Err(job),
+            };
+        }
         match self.jobs.get_mut(job.record) {
             Some(slot @ None) => {
                 *slot = Some((job, self.came));
@@ -72,13 +87,18 @@ impl Queue {
 
     /// Takes the next job out of the queue.
     pub fn pop(&mut self) -> Option<Job> {
-        let (place, _) = self
+        let key = |job: &Job, came: u64| (job.ceiling, u64::MAX - came);
+        let best = self
             .jobs
             .iter()
             .enumerate()
-            .filter_map(|(p, j)| j.map(|(job, came)| (p, (job.ceiling, u64::MAX - came))))
+            .filter_map(|(p, j)| j.map(|(job, came)| (Some(p), key(&job, came))))
+            .chain(self.poll.map(|(job, came)| (None, key(&job, came))))
             .max_by_key(|&(_, key)| key)?;
-        self.jobs[place].take().map(|(job, _)| job)
+        match best.0 {
+            Some(place) => self.jobs[place].take().map(|(job, _)| job),
+            None => self.poll.take().map(|(job, _)| job),
+        }
     }
 
     /// Whether a job of the record at `place` waits.
@@ -87,7 +107,7 @@ impl Queue {
     }
 
     pub fn len(&self) -> usize {
-        self.jobs.iter().flatten().count()
+        self.jobs.iter().flatten().count() + usize::from(self.poll.is_some())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -96,7 +116,12 @@ impl Queue {
 
     /// The highest ceiling among the jobs that wait.
     pub fn top(&self) -> Option<u8> {
-        self.jobs.iter().flatten().map(|(job, _)| job.ceiling).max()
+        self.jobs
+            .iter()
+            .flatten()
+            .chain(self.poll.iter())
+            .map(|(job, _)| job.ceiling)
+            .max()
     }
 }
 
@@ -227,6 +252,32 @@ mod tests {
 
     fn drain(q: &mut Queue) -> Vec<usize> {
         core::iter::from_fn(|| q.pop()).map(|j| j.record).collect()
+    }
+
+    #[test]
+    fn a_poll_has_a_slot_of_its_own_and_never_takes_the_place_of_a_kill() {
+        let table = [record(20, 20), record(30, 40), record(35, 35)];
+        let poll = Job::new(Work::BootData, 1, &table[1]);
+        let kill = Job::new(Work::Kill, 1, &table[1]);
+        let teardown = Job::new(Work::Teardown, 1, &table[1]);
+        // The network service ends with a poll in the queue: its kill is queued as well.
+        let mut q = Queue::new();
+        assert_eq!(q.push(poll), Ok(()));
+        assert_eq!(q.push(kill), Ok(()), "the kill finds its place free");
+        assert_eq!(q.push(poll), Err(poll), "one poll waits at most");
+        assert_eq!(q.len(), 2);
+        assert!(q.holds(1), "the kill holds the place of its record");
+        let mut works: Vec<u8> = core::iter::from_fn(|| q.pop())
+            .map(|j| j.work.byte())
+            .collect();
+        works.sort_unstable();
+        assert_eq!(works, [Work::Kill.byte(), Work::BootData.byte()]);
+        // A poll alone does not hold the record.
+        let mut q = Queue::new();
+        q.push(poll).unwrap();
+        assert!(!q.holds(1));
+        assert_eq!(q.push(teardown), Ok(()));
+        assert_eq!(q.top(), Some(40));
     }
 
     #[test]

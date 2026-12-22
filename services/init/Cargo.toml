@@ -252,6 +252,8 @@ vpn-boot-data = ["vpn-public", "dep:proto-net", "dep:vpn-userdata"]
 # The probe's extra calls of the boot data exchange (xtask vpn-boot-data): a deadline too far
 # ahead, an object of a wrong size, a second call after the answer.
 vpn-boot-probe = ["vpn-boot-data"]
+# `break-boot-kill-behind-worker`: init does not kill an instance of the network service that the worker's call waits on before the job of its kill is queued, as before the review. The probe of a hung network service must fail (xtask vpn-boot-data break-kill).
+break-boot-kill-behind-worker = ["vpn-boot-probe"]
 # `break-vpn-snapshot-writable`: the retained public snapshot is handed to `wgd` with a handle that
 # may be written, and init skips its own check. The refusal of `wgd` must stop the tunnel (xtask
 # net-wgd break).

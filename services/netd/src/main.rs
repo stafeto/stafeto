@@ -368,7 +368,7 @@ fn main(_: u64) -> u64 {
         2 + usize::from(tails_object.is_some())
     };
     let args = ServiceArgs::read(s.args()).ok();
-    #[cfg(feature = "boot-crash-once")]
+    #[cfg(any(feature = "boot-crash-once", feature = "boot-hang-once"))]
     RESTARTED.store(
         args.as_ref().is_some_and(|a| a.instance > 0),
         core::sync::atomic::Ordering::Relaxed,
@@ -2730,7 +2730,7 @@ impl Driver<'_> {
     }
 }
 
-#[cfg(feature = "boot-crash-once")]
+#[cfg(any(feature = "boot-crash-once", feature = "boot-hang-once"))]
 static RESTARTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// The exchange of BOOT_DATA: its state and the object the user data goes to. It stays until
@@ -2757,6 +2757,14 @@ impl Driver<'_> {
             Ok(deadline) => deadline,
             Err(status) => return Answer::Status(status),
         };
+        // The probe of a hung service: the first life never answers the first call, and its
+        // heartbeats stop, so that init's watchdog has to kill it.
+        #[cfg(feature = "boot-hang-once")]
+        if self.boot_run.is_none() && !RESTARTED.load(core::sync::atomic::Ordering::Relaxed) {
+            loop {
+                core::hint::spin_loop();
+            }
+        }
         if self.boot_run.is_some() {
             return self.boot_poll(r, deadline);
         }

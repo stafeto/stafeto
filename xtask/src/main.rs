@@ -13860,8 +13860,13 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("net-vpn-data b", || {
             vpn_boot_data::command(&["big".to_owned(), "over".to_owned(), "cut".to_owned()])
         }),
-        job("net-vpn-data c", || {
-            vpn_boot_data::command(&["restart".to_owned(), "silent".to_owned()])
+        job("vpn-data c", || {
+            vpn_boot_data::command(&["restart".to_owned(), "silent".to_owned(), "hang".to_owned()])
+        }),
+        // The network service hangs inside its first call; with init's old order (the kill
+        // waits behind the worker's call) the probe must fail.
+        job("vpn-data break kill", || {
+            vpn_boot_data::command(&["break-kill".to_owned()])
         }),
         job("net-vpn-data break", || {
             vpn_boot_data::command(&["break".to_owned()])

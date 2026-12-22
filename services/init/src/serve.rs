@@ -457,7 +457,7 @@ struct Boot {
     timer: Handle<Timer>,
     _view: Handle<Channel>,
     life: Option<u32>,
-    /// The probe's kill of another service, 5 s into the window, once.
+    /// The probe's kill of another service, 1 s into the window, once.
     #[cfg(feature = "vpn-boot-probe")]
     killed: bool,
 }
@@ -1188,14 +1188,14 @@ impl Init {
         };
         let at = now();
         // The probe of a restart of another service while the metadata service is silent:
-        // the entropy service is killed once, 5 s into the window, and init restarts it by
+        // the entropy service is killed once, 1 s into the window, and init restarts it by
         // the ordinary path (an exit, a teardown and a load in the worker).
         #[cfg(feature = "vpn-boot-probe")]
         if !boot.killed
             && boot
                 .schedule
                 .deadline()
-                .is_some_and(|d| at + init::bootdata::WINDOW_NS >= d + 5_000_000_000)
+                .is_some_and(|d| at + init::bootdata::WINDOW_NS >= d + 1_000_000_000)
             && boot.schedule.keeps_time()
         {
             boot.killed = true;
@@ -1243,7 +1243,14 @@ impl Init {
     /// the poll is lost, and the next registration starts the exchange over.
     #[cfg(feature = "vpn-boot-data")]
     fn boot_ready(&mut self, place: usize) -> bool {
-        if open(&self.entries[place]).is_some() {
+        // The last job, at the deadline, needs no service: the worker marks the snapshot failed,
+        // wipes the object and closes the session whatever the network service does.
+        let expired = self
+            .boot
+            .as_ref()
+            .and_then(|b| b.schedule.deadline())
+            .is_some_and(|d| now() >= d);
+        if expired || open(&self.entries[place]).is_some() {
             return true;
         }
         if let Some(boot) = self.boot.as_mut() {
@@ -1263,7 +1270,8 @@ impl Init {
             .as_ref()
             .and_then(|b| b.schedule.deadline())
             .unwrap_or(0);
-        let session = if fresh {
+        let expired = deadline != 0 && now() >= deadline;
+        let session = if fresh && !expired {
             let Some(channel) = open(&self.entries[place]) else {
                 return Err(Error::BadState);
             };
@@ -1298,6 +1306,21 @@ impl Init {
     /// up to that of the jobs that wait at once (init::work::Jobs::push);
     /// an idle worker gets the next job.
     fn push(&mut self, job: Job) {
+        // The worker may be in a call to the service whose instance ends (a poll of the boot
+        // data exchange): a kill or a teardown that waits behind it would wait for ever, so the
+        // process is killed here, which ends the call with PEER_CLOSED. Only the kernel call is
+        // made on the main thread, and no wait.
+        #[cfg(feature = "vpn-boot-data")]
+        if matches!(job.work, Work::Kill | Work::Teardown)
+            && !cfg!(feature = "break-boot-kill-behind-worker")
+            && self
+                .jobs
+                .current()
+                .is_some_and(|c| c.work == Work::BootData && c.record == job.record)
+            && let Held::Gone(instance) = &self.entries[job.record].held
+        {
+            let _ = sys::process_kill(instance.process());
+        }
         // The queue has a place for each record, and a record has one job
         // at a time: its load comes after the teardown of its instance.
         match self.jobs.push(job) {
@@ -1340,7 +1363,7 @@ impl Init {
             let level = self.jobs.start(job);
             let _ = self.worker.set_level(level);
             // The worker's channel lives as long as init.
-            let _ = match job.work {
+            let given = match job.work {
                 Work::Load => {
                     let label = self.labels.next().expect("init gave every label");
                     let program =
@@ -1361,6 +1384,17 @@ impl Init {
                 #[cfg(not(feature = "vpn-boot-data"))]
                 Work::BootData => Ok(()),
             };
+            // A poll that could not be given is not the worker's job: it ends here, so that it
+            // does not stay the current job for ever, and the exchange sees the service lost.
+            #[cfg(feature = "vpn-boot-data")]
+            if given.is_err() && job.work == Work::BootData {
+                self.jobs.done();
+                if let Some(boot) = self.boot.as_mut() {
+                    boot.schedule.done(init::bootdata::Outcome::Lost);
+                }
+                continue;
+            }
+            let _ = given;
             return;
         }
         let _ = self.worker.set_level(WORKER_IDLE);

@@ -354,7 +354,8 @@ lane 0: net-wgd break
 lane 0: net-wgd break-methods
 lane 0: net-vpn-data a
 lane 0: net-vpn-data b
-lane 0: net-vpn-data c
+lane 0: vpn-data c
+lane 0: vpn-data break kill
 lane 0: net-vpn-data break
 lane 0: net-try
 lane 0: net-try restart

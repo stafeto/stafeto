@@ -3072,7 +3072,11 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
                 b"address 10.0.2.15/24\ngateway 10.0.2.2\nswitch 1\n",
             ),
         )],
-        "boot-vpn-data.img" | "boot-vpn-data-crash.img" | "boot-vpn-data-break.img" => vec![of(
+        "boot-vpn-data.img"
+        | "boot-vpn-data-crash.img"
+        | "boot-vpn-data-break.img"
+        | "boot-vpn-data-hang.img"
+        | "boot-vpn-data-hangbreak.img" => vec![of(
             "/etc/netd.conf",
             0o644,
             ROOT,

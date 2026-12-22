@@ -13,11 +13,9 @@ pub const POLL_NS: u64 = 100_000_000;
 /// The whole window: the deadline is this long after the first registration of the network
 /// service and stays the same through restarts of that service.
 pub const WINDOW_NS: u64 = 60_000_000_000;
-/// The most jobs the schedule gives in the window: one for each poll, one more for the end, and
-/// one for each life of the network service that starts the exchange over.
-pub const fn jobs_bound(lives: u64) -> u64 {
-    WINDOW_NS / POLL_NS + 1 + lives
-}
+/// The most jobs the schedule gives in the window: one for each tick of the timer, which comes
+/// every `POLL_NS` however many lives the network service has, and the last one at the deadline.
+pub const JOBS_BOUND: u64 = WINDOW_NS / POLL_NS + 1;
 
 /// How a poll job ended.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -48,9 +46,10 @@ pub struct Schedule {
     deadline: Option<u64>,
     up: bool,
     queued: bool,
+    /// The job in the queue or at the worker is the last one (the deadline came).
+    expiring: bool,
     over: bool,
     jobs: u64,
-    lives: u64,
 }
 
 impl Schedule {
@@ -59,9 +58,9 @@ impl Schedule {
             deadline: None,
             up: false,
             queued: false,
+            expiring: false,
             over: false,
             jobs: 0,
-            lives: 0,
         }
     }
 
@@ -74,7 +73,6 @@ impl Schedule {
         }
         self.deadline.get_or_insert(now.saturating_add(WINDOW_NS));
         self.up = true;
-        self.lives += 1;
         true
     }
 
@@ -101,6 +99,7 @@ impl Schedule {
         }
         if now >= deadline {
             self.queued = true;
+            self.expiring = true;
             self.jobs += 1;
             return Tick::Expire;
         }
@@ -112,9 +111,15 @@ impl Schedule {
         Tick::Poll
     }
 
-    /// The job of the last `tick` ended.
+    /// The job of the last `tick` ended. The last job ends the exchange whatever its outcome:
+    /// it needs no service, and a job that was lost or could not be given is no reason for
+    /// another.
     pub fn done(&mut self, outcome: Outcome) {
         self.queued = false;
+        if self.expiring {
+            self.over = true;
+            return;
+        }
         match outcome {
             Outcome::Pending => {}
             Outcome::Final => self.over = true,
@@ -179,8 +184,7 @@ mod tests {
         let (most, jobs, s) = run(0, None);
         assert_eq!(most, 1);
         assert!(s.is_over());
-        assert!(jobs <= jobs_bound(1), "{jobs} jobs");
-        assert_eq!(jobs, WINDOW_NS / POLL_NS + 1);
+        assert_eq!(jobs, JOBS_BOUND);
     }
 
     #[test]
@@ -189,10 +193,31 @@ mod tests {
             let (most, jobs, s) = run(every, None);
             assert_eq!(most, 1);
             assert!(s.is_over());
-            let lives = 1 + (WINDOW_NS / POLL_NS) / (every + 3);
-            assert!(jobs <= jobs_bound(lives), "every {every}: {jobs} jobs");
+            assert!(jobs <= JOBS_BOUND, "every {every}: {jobs} jobs");
             assert_eq!(s.deadline(), Some(WINDOW_NS));
         }
+    }
+
+    #[test]
+    fn the_last_job_ends_the_exchange_whatever_its_outcome() {
+        // The deadline comes while the service is down, and the job comes back lost or could
+        // not be given: no second last job, no job for ever.
+        for outcome in [Outcome::Lost, Outcome::Pending, Outcome::Final] {
+            let mut s = Schedule::new();
+            s.registered(0);
+            s.done(Outcome::Lost);
+            assert_eq!(s.tick(WINDOW_NS), Tick::Expire);
+            assert_eq!(s.tick(WINDOW_NS + POLL_NS), Tick::Quiet);
+            s.done(outcome);
+            assert!(s.is_over() && !s.keeps_time());
+            for t in 1..1000 {
+                assert_eq!(s.tick(WINDOW_NS + t * POLL_NS), Tick::Quiet);
+            }
+            assert_eq!(s.jobs(), 1);
+        }
+        // A service that never registers again: the polls stop at its loss, the deadline ends.
+        let (_, jobs, s) = run(1, None);
+        assert!(s.is_over() && jobs <= JOBS_BOUND);
     }
 
     #[test]

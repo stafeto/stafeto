@@ -54,10 +54,11 @@ enum Case {
     Cut,
     Restart,
     Silent,
+    Hang,
 }
 
 impl Case {
-    const ALL: [Case; 9] = [
+    const ALL: [Case; 10] = [
         Case::Ok,
         Case::Slow,
         Case::NoData,
@@ -67,6 +68,7 @@ impl Case {
         Case::Cut,
         Case::Restart,
         Case::Silent,
+        Case::Hang,
     ];
 
     fn name(self) -> &'static str {
@@ -80,6 +82,7 @@ impl Case {
             Case::Cut => "cut",
             Case::Restart => "restart",
             Case::Silent => "silent",
+            Case::Hang => "hang",
         }
     }
 }
@@ -271,6 +274,10 @@ enum Image {
     Plain,
     Crash,
     Break,
+    /// The network service hangs inside the first call and init kills it.
+    Hang,
+    /// The same with init's old order: the kill waits behind the worker's call.
+    HangBreak,
 }
 
 fn programs(image: Image) -> Vec<ImageProgram> {
@@ -278,14 +285,18 @@ fn programs(image: Image) -> Vec<ImageProgram> {
         Image::Plain => &["boot-peers"],
         Image::Crash => &["boot-crash-once"],
         Image::Break => &["break-boot-data-after-window"],
+        Image::Hang | Image::HangBreak => &["boot-hang-once"],
+    };
+    let init: &'static [&'static str] = match image {
+        Image::HangBreak => &[
+            "table-vpn",
+            "vpn-boot-probe",
+            "break-boot-kill-behind-worker",
+        ],
+        _ => &["table-vpn", "vpn-boot-probe"],
     };
     vec![
-        (
-            "init",
-            "init",
-            INIT_STACK_SIZE,
-            &["table-vpn", "vpn-boot-probe"],
-        ),
+        ("init", "init", INIT_STACK_SIZE, init),
         RAM,
         RNG,
         ENTROPY,
@@ -299,6 +310,8 @@ fn image_name(image: Image) -> &'static str {
         Image::Plain => "boot-vpn-data.img",
         Image::Crash => "boot-vpn-data-crash.img",
         Image::Break => "boot-vpn-data-break.img",
+        Image::Hang => "boot-vpn-data-hang.img",
+        Image::HangBreak => "boot-vpn-data-hangbreak.img",
     }
 }
 
@@ -367,7 +380,7 @@ fn steps(run: &mut qemu::Run, fake: &Fake, case: Case, break_run: bool) -> Resul
     let wait = Duration::from_secs(150);
     run.expect("init: services started", crate::BOOT_TIMEOUT)?;
     match case {
-        Case::Ok | Case::Slow | Case::Big | Case::Cut | Case::Restart => {
+        Case::Ok | Case::Slow | Case::Big | Case::Cut | Case::Restart | Case::Hang => {
             run.expect_seen("vpn: user data read, 1 peers", Duration::from_secs(1))
                 .ok();
             let peers = 2;
@@ -409,6 +422,24 @@ fn steps(run: &mut qemu::Run, fake: &Fake, case: Case, break_run: bool) -> Resul
                 }
                 Case::Cut if count(&log, "-> cut") != 1 => {
                     return Err(format!("the cut did not happen once: {log:?}"));
+                }
+                Case::Hang => {
+                    // The hung life answered nothing and sent nothing: one exchange in the log.
+                    if log.len() != 2 {
+                        return Err(format!("the exchange after the hang: {log:?}"));
+                    }
+                    let lines = run.lines();
+                    let ended = find(lines, "init: net ")
+                        .ok_or("init did not act on the hung network service")?;
+                    let data = find(lines, "vpn: user data read").ok_or("no user data")?;
+                    if ended > data {
+                        return Err("the data came before init acted on the network service".into());
+                    }
+                    let kill = find(lines, "init: boot probe: killed entropy")
+                        .ok_or("the probe did not restart another service")?;
+                    if !lines[kill..].iter().any(|l| l.contains("entropy: seeded")) {
+                        return Err("another service did not restart while the service hung".into());
+                    }
                 }
                 Case::Restart => {
                     if count(&log, "PUT token -> 200") < 2 {
@@ -475,17 +506,21 @@ fn steps(run: &mut qemu::Run, fake: &Fake, case: Case, break_run: bool) -> Resul
     Ok(())
 }
 
-/// `cargo xtask vpn-boot-data [break]`.
+fn image_of(case: Case) -> Image {
+    match case {
+        Case::Restart => Image::Crash,
+        Case::Hang => Image::Hang,
+        _ => Image::Plain,
+    }
+}
+
+/// `cargo xtask vpn-boot-data [break|break-kill|CASE...]`.
 pub fn command(args: &[String]) -> Result<(), String> {
     match args {
         [] => {
             let start = Instant::now();
             for case in Case::ALL {
-                let image = if case == Case::Restart {
-                    Image::Crash
-                } else {
-                    Image::Plain
-                };
+                let image = image_of(case);
                 run_case(case, image, false)
                     .map_err(|e| format!("vpn-boot-data {}: {e}", case.name()))?;
                 println!("vpn-boot-data {}: ok", case.name());
@@ -510,6 +545,18 @@ pub fn command(args: &[String]) -> Result<(), String> {
             )),
             Ok(()) => Err("vpn-boot-data break: the probe passed with the latch open".into()),
         },
+        [a] if a == "break-kill" => match run_case(Case::Hang, Image::HangBreak, true) {
+            Err(e) if e.contains("timed out waiting") => {
+                println!("vpn-boot-data break-kill: caught: {e}");
+                Ok(())
+            }
+            Err(e) => Err(format!(
+                "vpn-boot-data break-kill: the probe failed for another reason: {e}"
+            )),
+            Ok(()) => Err(
+                "vpn-boot-data break-kill: the probe passed with the kill behind the worker".into(),
+            ),
+        },
         names => {
             for name in names {
                 let case = Case::ALL
@@ -521,11 +568,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
                             Case::ALL.map(Case::name).join(" ")
                         )
                     })?;
-                let image = if case == Case::Restart {
-                    Image::Crash
-                } else {
-                    Image::Plain
-                };
+                let image = image_of(case);
                 run_case(case, image, false)
                     .map_err(|e| format!("vpn-boot-data {}: {e}", case.name()))?;
                 println!("vpn-boot-data {}: ok", case.name());

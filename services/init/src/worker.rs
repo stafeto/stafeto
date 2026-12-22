@@ -530,15 +530,23 @@ fn boot_poll(session: Option<Handle<Channel>>, deadline: u64) {
             return boot_failed(format_args!("init has no memory for the user data"));
         };
         BOOT_OBJECT.store(object.into_raw().0, Ordering::Release);
-        sys::send_handles(&channel, w.as_bytes(), [copy.erase()]).map_err(|_| ())
+        sys::send_handles(&channel, w.as_bytes(), [copy.erase()]).map_err(|r| r.error)
     } else {
-        sys::send(&channel, w.as_bytes()).map_err(|_| ())
+        sys::send(&channel, w.as_bytes())
     };
-    let Ok(reply) = reply else {
-        // The network service ended: this life is over, and so is its object.
-        boot_drop_object();
-        BOOT_OUTCOME.store(2, Ordering::Release);
-        return;
+    let reply = match reply {
+        Ok(reply) => reply,
+        Err(Error::PeerClosed) => {
+            // The network service ended: this life is over, and so is its object.
+            boot_drop_object();
+            BOOT_OUTCOME.store(2, Ordering::Release);
+            return;
+        }
+        Err(error) => {
+            return boot_failed(format_args!(
+                "the request to the network service failed ({error:?})"
+            ));
+        }
     };
     let code = reply_code(&reply);
     let mut buffer = [0; abi::MESSAGE_MAX];
@@ -833,11 +841,9 @@ fn public_reader(process: &Handle<Process>) -> Result<[u8; 4], Error> {
         Access::Read
     };
     loader::map_narrowed(process, &page, 0, size, VPN_ADDRESS, access)?;
-    // SAFETY: this instance has yet to run.
-    if !cfg!(feature = "break-vpn-snapshot-writable")
-        && unsafe { sys::mem_protect(process, VPN_ADDRESS, size, Access::ReadWrite) }
-            != Err(Error::AccessDenied)
-    {
+    // SAFETY: this instance has yet to run: no one else maps the page.
+    let protect = unsafe { sys::mem_protect(process, VPN_ADDRESS, size, Access::ReadWrite) };
+    if !cfg!(feature = "break-vpn-snapshot-writable") && protect != Err(Error::AccessDenied) {
         return Err(Error::AccessDenied);
     }
     // The length is in the page; the argument stays for the layout of the start data.
