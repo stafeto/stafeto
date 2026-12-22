@@ -475,11 +475,13 @@ def raise_visibility(libc_a: Path, layer_a: Path) -> tuple[Path, int]:
 
 
 def link_so(output: Path, libc_a: Path, layer_a: Path, extra: list) -> Path:
+    # The layer comes first: with relibc first, one ADRP of fflush lands on the last word of a page
+    # and the linker leaves the erratum 843419 sequence there (xtask disasm refuses it).
     run(lld(), "-shared", "-soname", "libc.so", f"--image-base={LIBRARY_BASE:#x}", "-Bsymbolic",
         "-z", "now", "-z", "defs", "-z", "norelro", "-z", "separate-loadable-segments",
         "-z", "max-page-size=4096", "--hash-style=gnu", "--gc-sections",
         "--fix-cortex-a53-843419", *extra, *(f"--undefined={n}" for n in HELPER_KEEP),
-        "-o", output, "--whole-archive", libc_a, layer_a,
+        "-o", output, "--whole-archive", layer_a, libc_a,
         "--no-whole-archive")
     return output
 

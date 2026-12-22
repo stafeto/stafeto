@@ -16,20 +16,23 @@ use core::sync::atomic::AtomicU32;
 /// relibc's `pthread_t`, a pointer, as a number.
 pub type pthread_t = u64;
 /// relibc's `pthread_key_t`.
-pub type pthread_key_t = u64;
+pub type pthread_key_t = u32;
 /// A thread's start routine.
 pub type Start = unsafe extern "C" fn(*mut c_void) -> *mut c_void;
 
-pub const PTHREAD_CANCEL_ASYNCHRONOUS: c_int = 0;
-pub const PTHREAD_CANCEL_ENABLE: c_int = 1;
-pub const PTHREAD_CANCEL_DEFERRED: c_int = 2;
-pub const PTHREAD_CANCEL_DISABLE: c_int = 3;
-pub const PTHREAD_CREATE_DETACHED: c_int = 0;
-pub const PTHREAD_CREATE_JOINABLE: c_int = 1;
+// The values of musl 1.2.5 for aarch64 (series 0.10).
+pub const PTHREAD_CANCEL_ENABLE: c_int = 0;
+pub const PTHREAD_CANCEL_DISABLE: c_int = 1;
+pub const PTHREAD_CANCEL_DEFERRED: c_int = 0;
+pub const PTHREAD_CANCEL_ASYNCHRONOUS: c_int = 1;
+pub const PTHREAD_CREATE_JOINABLE: c_int = 0;
+pub const PTHREAD_CREATE_DETACHED: c_int = 1;
+pub const PTHREAD_MUTEX_NORMAL: c_int = 0;
 pub const PTHREAD_MUTEX_DEFAULT: c_int = 0;
-pub const PTHREAD_MUTEX_ERRORCHECK: c_int = 1;
-pub const PTHREAD_MUTEX_NORMAL: c_int = 2;
-pub const PTHREAD_MUTEX_RECURSIVE: c_int = 3;
+pub const PTHREAD_MUTEX_RECURSIVE: c_int = 1;
+pub const PTHREAD_MUTEX_ERRORCHECK: c_int = 2;
+/// The smallest stack the probes ask for (musl's PTHREAD_STACK_MIN is 2048; the
+/// probes keep the 64 KiB they were written for).
 pub const PTHREAD_STACK_MIN: usize = 65536;
 pub const O_RDONLY: c_int = 0;
 pub const O_RDWR: c_int = 2;
@@ -39,12 +42,12 @@ pub const PTHREAD_DESTRUCTOR_ITERATIONS: u32 = 4;
 /// `pthread_join`'s value of a cancelled thread.
 pub const CANCELED: *mut c_void = usize::MAX as *mut c_void;
 
-/// `pthread_attr_t`: 96 bytes (the scheduling parameters are held whole, 16 bytes are reserved).
+/// `pthread_attr_t`: 56 bytes (musl's).
 #[repr(C, align(8))]
-pub struct Attr([u8; 96]);
+pub struct Attr([u8; 56]);
 impl Attr {
     pub const fn new() -> Self {
-        Self([0; 96])
+        Self([0; 56])
     }
 }
 impl Default for Attr {
@@ -53,15 +56,15 @@ impl Default for Attr {
     }
 }
 
-/// `pthread_mutex_t`: 12 bytes, `PTHREAD_MUTEX_INITIALIZER` all zero; the
+/// `pthread_mutex_t`: 40 bytes, `PTHREAD_MUTEX_INITIALIZER` all zero; the
 /// first word is the lock word.
-#[repr(C, align(4))]
-pub struct Mutex(UnsafeCell<[u8; 12]>);
+#[repr(C, align(8))]
+pub struct Mutex(UnsafeCell<[u8; 40]>);
 // SAFETY: relibc's mutex is made to be shared between threads.
 unsafe impl Sync for Mutex {}
 impl Mutex {
     pub const fn new() -> Self {
-        Self(UnsafeCell::new([0; 12]))
+        Self(UnsafeCell::new([0; 40]))
     }
     /// The lock word: 0 free, the owner's number, bit 31 a waiter.
     pub fn word(&self) -> &AtomicU32 {
@@ -78,12 +81,12 @@ impl Default for Mutex {
     }
 }
 
-/// `pthread_mutexattr_t`: 20 bytes.
+/// `pthread_mutexattr_t`: 4 bytes.
 #[repr(C, align(4))]
-pub struct MutexAttr([u8; 20]);
+pub struct MutexAttr([u8; 4]);
 impl MutexAttr {
     pub const fn new() -> Self {
-        Self([0; 20])
+        Self([0; 4])
     }
 }
 impl Default for MutexAttr {

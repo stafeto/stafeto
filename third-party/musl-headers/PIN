@@ -1,0 +1,6 @@
+musl 1.2.5
+source https://musl.libc.org/releases/musl-1.2.5.tar.gz
+source-sha256 a9a118bbe84d8764da0ea0d28b3ab3fae8477fc7e4085d90102b8596fc7c75e4
+made-by make ARCH=aarch64 prefix=<directory> install-headers (in the unpacked source)
+files 218
+tree-sha256 9d2b8fb278e013f6b505d3be077ed1ecc080b491188ab9f1a27515fae05c5104

@@ -138,7 +138,7 @@ static void *atomic_writer(void *argument) {
     struct atomic_writer *job = argument;
     int fd = open("/tmp/fifo-a", O_WRONLY);
     if (fd < 0) { job->error = errno; return NULL; }
-    char record[512];
+    char record[4096];
     memset(record, job->value, sizeof(record));
     for (int i = 0; i < 8; ++i) {
         if (write(fd, record, sizeof(record)) != (ssize_t)sizeof(record)) {
@@ -157,8 +157,13 @@ static void atomic_records(int r) {
     int counts[2] = {0, 0};
     for (int i = 0; i < 2; ++i) CHECK(pthread_create(&threads[i], NULL, atomic_writer, &jobs[i]) == 0);
     for (int i = 0; i < 16; ++i) {
-        char record[512];
-        CHECK(read(r, record, sizeof(record)) == (ssize_t)sizeof(record));
+        char record[4096];
+        for (size_t at = 0; at < sizeof(record);) {
+            ssize_t n = read(r, record + at, sizeof(record) - at);
+            CHECK(n > 0);
+            if (n <= 0) return;
+            at += (size_t)n;
+        }
         CHECK(record[0] == 'A' || record[0] == 'B');
         if (record[0] == 'A') ++counts[0];
         if (record[0] == 'B') ++counts[1];
@@ -196,6 +201,8 @@ static void independent(void) {
     CHECK(write(w, buffer, 256) == 256);
     errno = 0;
     CHECK(write(w, buffer, 512) == -1 && errno == EAGAIN);
+    char page[4096] = {0};
+    CHECK(write(w, page, sizeof(page)) == -1 && errno == EAGAIN);
     for (int i = 0; i < 7; ++i) CHECK(read(r, received, 512) == 512);
     CHECK(read(r, received, 512) == 256);
     atomic_records(r);

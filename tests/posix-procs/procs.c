@@ -135,12 +135,12 @@
  * F_GETFL the access mode; a dup keeps the writer, and the end of the data
  * comes after the last one's close; a thread blocked in read takes what
  * another writes; SIGUSR1 in a read without SA_RESTART gives EINTR, with
- * it the read goes on; {PIPE_BUF} (512) bytes with 511 free wait whole
+ * it the read goes on; 4096 bytes with 511 free wait whole
  * and a signal leaves none of them in the pipe, while 8 KiB give the count
  * of the part that went; a write without a reader gives EPIPE after the
  * handler of SIGPIPE ran, SIG_IGN gives EPIPE alone and the default ends
  * the process (role sigpipe); O_NONBLOCK gives EAGAIN for an empty pipe, a
- * full one and 512 bytes with less room, and a part of 600. The role
+ * full one and 4096 bytes with less room, and a part of 4097. The role
  * pipefork: a child reads to the end what its parent writes; the end of
  * the data comes when a writer exits or SIGKILL ends it; three children
  * write records of 512 bytes, none of which mixes; a write after the last
@@ -1263,13 +1263,13 @@ static int steps_pipes(void) {
     for (int t = 0; t < 8; t++) {
         if (waitpid(readers[t], &status, 0) != readers[t]) return 74;
     }
-    char full[4096];
+    char full[4096] = {0};
     if (write(ends_of_steps[1][1], full, sizeof full) != (ssize_t)sizeof full) return 75;
     for (int t = 0; t < 8; t++) {
         writers[t] = fork();
         if (writers[t] == 0) {
             keep_one(ends_of_steps[1][1]);
-            char bytes[512];
+            char bytes[t < 4 ? 512 : 4096];
             memset(bytes, 's', sizeof bytes);
             _exit(write(ends_of_steps[1][1], bytes, sizeof bytes) == (ssize_t)sizeof bytes ? 0 : 1);
         }
@@ -1277,7 +1277,7 @@ static int steps_pipes(void) {
     }
     pause_ms(200);
     char bytes[1016];
-    int left = 4096 + 8 * 512;
+    int left = 4096 + 4 * (512 + 4096);
     while (left > 0) {
         int n = (int)read(ends_of_steps[1][0], bytes, sizeof bytes);
         if (n <= 0) return 77;
@@ -4592,10 +4592,10 @@ static void usr1_in(int flags) {
 
 static void pipes_inherited(void);
 static void pipes(void) {
-    _Static_assert(PIPE_BUF == 512, "{PIPE_BUF} of the pipe service");
+    _Static_assert(PIPE_BUF == 4096, "{PIPE_BUF} of the pipe service");
     int p[2];
     expect("pipe", pipe(p), 0);
-    expect("fpathconf _PC_PIPE_BUF", (int)fpathconf(p[1], _PC_PIPE_BUF), 512);
+    expect("fpathconf _PC_PIPE_BUF", (int)fpathconf(p[1], _PC_PIPE_BUF), 4096);
     /* Within one process: the bytes come back, then the end of the data
      * once the write end closed. */
     char got[16] = {0};
@@ -4665,15 +4665,15 @@ static void pipes(void) {
     pthread_join(writer, NULL);
     expect("the handler in the read with SA_RESTART", handled, 1);
 
-    /* {PIPE_BUF} bytes with 511 free wait whole; SIGUSR1 ends the wait
+    /* 4096 bytes with 511 free wait whole; SIGUSR1 ends the wait
      * with EINTR and no byte of them in the pipe. */
     expect("the pipe filled but 511", fill(p[1], 511), 4096 - 511);
     char block[8192];
     memset(block, 'w', sizeof block);
     usr1_in(0);
     pthread_create(&helper, NULL, poke, NULL);
-    n = (int)write(p[1], block, 512);
-    expect("a write of 512 in a signal", n == -1 ? errno : 0, EINTR);
+    n = (int)write(p[1], block, 4096);
+    expect("a write of 4096 in a signal", n == -1 ? errno : 0, EINTR);
     pthread_join(helper, NULL);
     expect("the bytes after EINTR", drain(p[0], 4096 - 511), 4096 - 511);
     /* 8 KiB: the first 4 KiB go, the signal ends the wait for the rest
@@ -4744,7 +4744,10 @@ static void pipes(void) {
     n = (int)write(p[1], block, 512);
     expect("512 bytes with less room and O_NONBLOCK", n == -1 ? errno : 0, EAGAIN);
     n = (int)write(p[1], block, 600);
-    expect("600 bytes with 100 free and O_NONBLOCK", n, 100);
+    expect("600 bytes with 100 free and O_NONBLOCK", n == -1 ? errno : 0, EAGAIN);
+    n = (int)write(p[1], block, 4096);
+    expect("4096 bytes with 100 free and O_NONBLOCK", n == -1 ? errno : 0, EAGAIN);
+    expect("4097 bytes still find all 100 free", (int)write(p[1], block, 4097), 100);
     expect("F_SETFL without O_NONBLOCK", fcntl(p[1], F_SETFL, 0), 0);
     expect("F_GETFL after F_SETFL", fcntl(p[1], F_GETFL) & O_NONBLOCK, 0);
     expect("the read end shares nothing of it", fcntl(p[0], F_GETFL) & O_NONBLOCK, O_NONBLOCK);
@@ -5081,8 +5084,48 @@ static int read_to_end(int fd, int records[256], int chunk) {
     return total;
 }
 
+/* A reader checks records across read boundaries. The oversized case
+ * checks byte totals only, since writers may interleave above 4096. */
+static void pipe_records(int size) {
+    int p[2];
+    if (pipe(p)) { expect("record pipe", -1, 0); return; }
+    pid_t writers[4];
+    for (int w = 0; w < 4; w++) {
+        writers[w] = fork();
+        if (writers[w] == 0) {
+            close(p[0]);
+            char data[4097];
+            memset(data, 'a' + w, size);
+            for (int i = 0; i < 8; i++)
+                if (write(p[1], data, size) != size) _exit(1);
+            _exit(0);
+        }
+    }
+    close(p[1]);
+    char bytes[953], first = 0;
+    int counts[4] = {0}, total = 0, mixed = 0, n;
+    while ((n = (int)read(p[0], bytes, sizeof bytes)) > 0) {
+        for (int i = 0; i < n; i++, total++) {
+            if (total % size == 0) first = bytes[i];
+            if (size <= 4096 && bytes[i] != first) mixed++;
+            unsigned id = (unsigned)(bytes[i] - 'a');
+            if (id < 4) counts[id]++;
+        }
+    }
+    close(p[0]);
+    expect("record EOF", n, 0);
+    expect("record byte count", total, 32 * size);
+    expect("torn pipe record", mixed, 0);
+    for (int w = 0; w < 4; w++) {
+        expect("record writer byte count", counts[w], 8 * size);
+        if (writers[w] > 0) reap("record writer", writers[w], 0, 0);
+    }
+}
+
 /* Role pipefork (5e): pipes across fork. */
 static int pipe_fork(void) {
+    const int sizes[] = {1, 511, 512, 513, 4095, 4096, 4097};
+    for (unsigned i = 0; i < sizeof sizes / sizeof sizes[0]; i++) pipe_records(sizes[i]);
     int p[2];
     /* The parent writes 10 KiB, the child reads them to the end. */
     expect("pipe before fork", pipe(p), 0);
@@ -5151,7 +5194,7 @@ static int pipe_fork(void) {
     expect("their records", records_k['k'], 8);
     close(p[0]);
 
-    /* Three writers of 16 records of {PIPE_BUF} bytes each into a pipe
+    /* Three writers of 16 records of 512 bytes each into a pipe
      * that fills before the reader starts, which then frees 100 bytes at
      * a time: no record of one mixes with another's, whether write gives
      * it whole or writev in two parts of 256 bytes. */

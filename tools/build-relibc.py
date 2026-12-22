@@ -250,7 +250,14 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # The default stack of a thread is 128 KiB: the layer's stacks are lazy objects
 # whose pages take their frames at the first touch (stafeto#1084); tagged
 # pin-18b265b1.
-COMMIT = "18b265b125e72b90e754a4fcdcd4f741287d4267"
+# Series 0.10 takes the layouts and constants of musl 1.2.5 for aarch64 (#1073): pthread_attr_t 56
+# bytes, posix_spawnattr_t 336, struct sigaction 152, addrinfo with ai_addr first, the opaque
+# pthread, semaphore, glob, regex and fpos types and the System V structures with musl's sizes, every
+# PTHREAD_*, FD_CLOEXEC 1, LC_*, the langinfo items, FNM_*, REG_* and the limits of musl's headers
+# (pathconf and sysconf keep saying what the layer enforces); the chain with the musl layouts on the
+# lazy stacks is tagged pin-7fea811b.
+# Page writes on pipes and FIFOs: PIPE_BUF and pathconf report 4096 (#1112); tagged pin-7fbf53e8.
+COMMIT = "7fbf53e8eeaaf1a9307fd5131bfdf9fdd8c0c95a"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"

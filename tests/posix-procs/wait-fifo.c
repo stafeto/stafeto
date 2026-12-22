@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+/* The stack these probes ask for: PTHREAD_STACK_MIN is musl's 2048, which no thread starts on. */
+#ifndef STACK_64K
+#define STACK_64K (64 * 1024)
+#endif
 extern void wait_fifo_hooks_begin(void), wait_fifo_hooks_end(void);
 extern int wait_fifo_pending(unsigned index);
 static _Thread_local unsigned fifo_index;
@@ -11,7 +15,7 @@ struct fifo_worker {unsigned index;int fd;short kind;long long start,length;int 
 static void *fifo_worker(void *pointer) {
     struct fifo_worker *worker=pointer;fifo_index=worker->index;
     pthread_attr_t attr;void *base=NULL;size_t size=0;
-    if (pthread_getattr_np(pthread_self(),&attr) || pthread_attr_getstack(&attr,&base,&size) || pthread_attr_destroy(&attr) || size!=PTHREAD_STACK_MIN) {worker->result=778;return NULL;}
+    if (pthread_getattr_np(pthread_self(),&attr) || pthread_attr_getstack(&attr,&base,&size) || pthread_attr_destroy(&attr) || size!=STACK_64K) {worker->result=778;return NULL;}
     uintptr_t here;__asm__ volatile("mov %0, sp":"=r"(here));uintptr_t painted=here-512,top=(uintptr_t)base+size;
     if (painted<(uintptr_t)base || here>top) {worker->result=779;return NULL;}
     for (uintptr_t p=(uintptr_t)base;p<painted;p++) *(volatile unsigned char *)p=0xa7;
@@ -38,7 +42,7 @@ static void public_wait_fifo(void) {
     close(commands[0]);close(replies[1]);if(holder<0){close(commands[1]);close(replies[0]);close(fd);return;}
     struct sigaction saved_signal, cancel_signal={.sa_handler=fifo_cancel_signal};
     sigemptyset(&cancel_signal.sa_mask);expect("FIFO cancellation signal handler",sigaction(SIGUSR1,&cancel_signal,&saved_signal),0);
-    pthread_attr_t attributes;expect("FIFO attrs",pthread_attr_init(&attributes),0);expect("FIFO actual64K allocation",pthread_attr_setstacksize(&attributes,PTHREAD_STACK_MIN),0);
+    pthread_attr_t attributes;expect("FIFO attrs",pthread_attr_init(&attributes),0);expect("FIFO actual64K allocation",pthread_attr_setstacksize(&attributes,STACK_64K),0);
     for(unsigned mode=1;mode<=2;mode++){
         expect("FIFO child adjacent Read/Write blockers",wait_holder_exchange(commands[1],replies[0],'L'),1);
         struct fifo_worker workers[2]={{.index=1,.fd=-1,.kind=mode==1?F_RDLCK:F_WRLCK,.start=0,.length=8,.result=777},{.index=2,.fd=-1,.kind=F_RDLCK,.start=4,.length=4,.result=777}};

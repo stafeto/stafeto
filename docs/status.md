@@ -162,7 +162,7 @@ limits, [notes/m5b-processes.md](../notes/m5b-processes.md) and
 before.
 
 Pipes live in their own service (`services/pipe`): 64 pipes with a ring
-of 4 KiB each, `PIPE_BUF` 512, blocking reads and writes as long
+of 4 KiB each, atomic writes through 4096 bytes, blocking reads and writes as long
 operations in two steps that a signal cancels (`SA_RESTART` continues them),
 `SIGPIPE` before `EPIPE`, `O_NONBLOCK` as a flag of the description. Ends
 cross `fork`, `posix_spawn` (`adddup2`) and `exec`, and the service sees a
@@ -224,8 +224,9 @@ programs as signals on an alternate stack when asked. `SCHED_SPORADIC` is define
 compilation and refused: `EINVAL` from `sched_setscheduler`, `sched_setparam` and
 `posix_spawn`, `ENOTSUP` from `pthread_setschedparam` and `pthread_attr_setschedpolicy`,
 and `_POSIX_SPORADIC_SERVER` and `_POSIX_THREAD_SPORADIC_SERVER` are -1
-(docs/posix-coverage.md). The C layouts of `struct sched_param` (48 bytes), `pthread_attr_t`
-and `posix_spawnattr_t` (96 bytes) are final, and the ABI series 0.5, 0.6, 0.7, 0.8 and 0.9 are frozen.
+(docs/posix-coverage.md). `struct sched_param` is 48 bytes. The C layouts of `pthread_attr_t`
+and `posix_spawnattr_t` (96 bytes) are those of the series 0.5 to 0.9, which are frozen; series 0.10 takes the layouts and constants of musl 1.2.5
+for aarch64 (`pthread_attr_t` 56 bytes, `posix_spawnattr_t` 336) and `cargo xtask abi` compares the headers with musl's.
 
 **Sockets and message passing.** AF_UNIX stream and datagram sockets
 (`socketpair`, names in the file system, `SCM_RIGHTS`) and the IPv4 loopback

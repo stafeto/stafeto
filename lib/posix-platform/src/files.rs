@@ -630,10 +630,8 @@ const UNSUPPORTED_STATUS: u64 = 0o2000 | 0o4000;
 const F_DUPFD_CLOEXEC: c_int = 1030;
 /// relibc's F_DUPFD_CLOFORK of stafeto (POSIX 2024; Linux has none).
 const F_DUPFD_CLOFORK: c_int = 1100;
-/// relibc's FD_CLOEXEC (its fcntl.h), which differs from Linux's 1: both
-/// are taken, relibc's comes back.
-const FD_CLOEXEC: c_int = 0x8_0000;
-const LINUX_FD_CLOEXEC: c_int = 1;
+/// relibc's FD_CLOEXEC (its fcntl.h): Linux's and musl's 1.
+const FD_CLOEXEC: c_int = 1;
 /// relibc's FD_CLOFORK of stafeto (POSIX 2024; Linux has none).
 const FD_CLOFORK: c_int = 0x100_0000;
 /// Access modes for F_GETFL.
@@ -736,8 +734,7 @@ pub extern "C" fn stafeto_fcntl(fd: c_int, command: c_int, argument: u64) -> c_i
                     }
                     F_SETFD => {
                         let mut flags = files.descriptor_flags(fd).map_err(error)?;
-                        flags.close_on_exec =
-                            argument as c_int & (FD_CLOEXEC | LINUX_FD_CLOEXEC) != 0;
+                        flags.close_on_exec = argument as c_int & FD_CLOEXEC != 0;
                         flags.close_on_fork = argument as c_int & FD_CLOFORK != 0;
                         files.set_descriptor_flags(fd, flags).map_err(error)?;
                         Ok(0)
