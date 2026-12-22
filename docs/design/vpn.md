@@ -119,6 +119,19 @@ broken ring, release the whole session and let init restart the service.
   runs the same walk from the session of `wgd`, with a socket and a connect to
   169.254.169.254 among the requests.
 
+### Boot data operation: wire format and authority (task 4, proposed)
+
+1. Method `BOOT_DATA` (44) of the network protocol, version 3. The request is the header, one u32 `remaining_ms` (at most 60 000) and one Memory handle of 4 pages with MAP_WRITE and TRANSFER. No address, path or header travels: they are constants of `services/netd/src/imds.rs`.
+2. The reply is deferred (`Answer::Deferred`) and sent once: status 0 and a u32 length with the body written at the start of the Memory, or one of NO_DATA (the service answered 404), DENIED (401 or 403), BAD_DATA (framing, length over 16 384, a cut connection) or TIMEOUT (the window ended). The reply is the only answer, and `MESSAGE_MAX` (1024) is why the body goes through the Memory.
+3. Authority: the session label carries a mark (`BOOT_DATA_MARK`, a bit that no other mark, `ROOT` or `PASS` uses) that only init gives, and only to its own worker thread, minted with `session()`; no record of the table receives it, and `vpn_mark` stays the wgd mark. Any other label, wgd's included, gets NOT_ALLOWED before the latch is looked at.
+4. The latch (`imds::Once`) closes on the final answer or at the end of the window, whichever comes first. A closed latch answers NOT_ALLOWED, and no frame to 169.254.0.0/16 leaves: the internal stack allows that range for the one connection of the exchange and for nothing else.
+5. The window is 60 s, in exchanges of 5 s with a pause (`Exchange`). `remaining_ms` lets init keep one window across a restart of netd: a new instance starts a latch of `min(remaining_ms, 60 000)` ms, and init does not ask again after its own 60 s or after any final answer.
+6. netd takes one bounded step per wake (a segment in, a timer): the exchange is a state of the main loop and never blocks it.
+7. init: a worker thread (the main thread never waits for netd) asks after the lease. It parses the body with `vpn_userdata::parse` at once, zeroes the Memory and the buffer, keeps the parsed set only and writes it, in the canonical text that `parse` reads back, into the retained snapshot of `vpn-public`. wgd and every restart of wgd in the boot read that snapshot.
+8. No valid data (404, 401, parse error, window over): init prints one line, `vpn: user data line N: ...` or `vpn: no user data: add one line "peer <public key> 10.8.0.2" and start the instance again`, retains no snapshot and does not start wgd, so nothing answers a packet.
+9. Probe: the fake metadata service of `net_ec2_key` (guestfwd to a command on the host) with the modes slow start, 404, 401, 16 384 bytes and 16 385, a cut connection, and a restart of netd inside the window; its log counts every request, which is 0 after the window and after the answer. The break `break-boot-data-after-window` keeps the latch open and the probe fails on the counter.
+10. Generation 2 of wgd reads the same snapshot and so has the same peers. Its key still comes from `entropy` at each start (#1065); task 5 needs one page in init that holds the key of the boot, written by the first wgd and read by the next.
+
 ### Ownership and admission
 
 The binary probe image supplies `wgd.conf` outside the RAM file tree. Init copies
