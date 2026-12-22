@@ -618,8 +618,11 @@ pub fn stack_map(size: usize, guard: usize) -> Result<usize, i32> {
     // stack of a thread that is to meet its deadlines with no fault: under
     // `mlockall(MCL_FUTURE)` and with an explicit SCHED_FIFO or SCHED_RR
     // policy in the attributes (kernel decision lazy, 2026-12-21).
-    let whole = crate::resources::locked_future() || crate::sched::next_is_realtime();
-    let hot = if whole {
+    let realtime = !cfg!(feature = "break-realtime-lazy") && crate::sched::next_is_realtime();
+    let whole = crate::resources::locked_future() || realtime;
+    let hot = if cfg!(feature = "break-stack-top-cold") {
+        0
+    } else if whole {
         pages
     } else {
         pages.min(STACK_HOT_PAGES)
@@ -656,12 +659,13 @@ pub fn stack_map(size: usize, guard: usize) -> Result<usize, i32> {
         state.lazy_room = false;
         let (index, at) = made?;
         let first = (pages - hot) * PAGE;
-        if rt::sys::mem_commit(
-            &state.map.object(index).handle,
-            first as u64,
-            (hot * PAGE) as u64,
-        )
-        .is_err()
+        if hot > 0
+            && rt::sys::mem_commit(
+                &state.map.object(index).handle,
+                first as u64,
+                (hot * PAGE) as u64,
+            )
+            .is_err()
         {
             let _ = state.unmap(at, pages);
             state.space.set(at, pages, Page::Unbacked);
@@ -800,6 +804,9 @@ pub(crate) fn commit_current(limit: u64) -> Result<(), i32> {
 }
 
 pub(crate) fn commit_stack(address: usize) -> Result<(), i32> {
+    if cfg!(feature = "break-realtime-lazy") {
+        return Ok(());
+    }
     commit_lazy(Some(address), u64::MAX)
 }
 

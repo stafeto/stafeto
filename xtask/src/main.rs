@@ -2897,7 +2897,7 @@ commands:
             CRCs the programs print and with the host's frame of the scene that turns the cube's
             window by 90 degrees and scales it by one half; then the same scene under -icount
   relibc-hello run the first C program on relibc over the Rust POSIX layer
-  relibc-threads [break-create-waits-child] run relibc's pthreads, waits, cancellation and signals
+  relibc-threads [break-create-waits-child | breaks] run relibc's pthreads, waits, cancellation and signals
   sporadic-probe SCHED_SPORADIC in 0.5.0 through relibc and the layer: refused for root and for a user
             over the Rust POSIX layer
   posix-el2  run the probes of POSIX processes, mprotect and interrupted IPC on the
@@ -3780,7 +3780,8 @@ fn main() {
         Some("relibc-threads") => match args.get(1).map(String::as_str) {
             None => relibc_threads_probe(&qemu::VIRT),
             Some("break-create-waits-child") => relibc_threads_break_probe(),
-            Some(_) => Err("relibc-threads [break-create-waits-child]".to_owned()),
+            Some("breaks") => relibc_threads_lazy_breaks(),
+            Some(_) => Err("relibc-threads [break-create-waits-child | breaks]".to_owned()),
         },
         Some("sporadic-probe") => sporadic_probe(),
         Some("relibc-threads-hvf") => match hvf_host() {
@@ -11820,6 +11821,65 @@ fn relibc_threads_break_probe() -> Result<(), String> {
     Ok(())
 }
 
+/// `cargo xtask relibc-threads breaks`: the rules of the lazy stacks, each with a break of the layer
+/// that the row of the probe built for it must catch. The probe runs on the layer with
+/// `break-stack-top-cold` (the top 64 KiB of a stack wait for their touch), `break-stack-no-bus` (a
+/// touch the quota cannot pay for is SIGSEGV) and `break-realtime-lazy` (a thread of real time keeps
+/// its stack lazy): the row of the break fails (a line `check failed` and no `ok` line of the row),
+/// and the row before it passes.
+fn relibc_threads_lazy_breaks() -> Result<(), String> {
+    relibc()?;
+    for (feature, before, row) in [
+        (
+            "break-stack-top-cold",
+            "relibc-threads: a thread ran on the stack given to pthread_attr_setstack",
+            "relibc-threads: 4 stacks of 8 MiB and 16 of 2 MiB hold",
+        ),
+        (
+            "break-stack-no-bus",
+            "relibc-threads: a touch takes the frame of its page alone, and the guard below the stack faults with SIGSEGV ok",
+            "relibc-threads: a touch the quota cannot pay for is SIGBUS with BUS_ADRERR",
+        ),
+        (
+            "break-realtime-lazy",
+            "relibc-threads: under mlockall(MCL_FUTURE) a stack has all its frames from the start ok",
+            "relibc-threads: a stack has all its frames and no touch enters the kernel with an explicit SCHED_FIFO or SCHED_RR",
+        ),
+    ] {
+        let features: &'static [&'static str] = Box::leak(Box::new([feature]));
+        let mut programs = RELIBC_THREADS_PROGRAMS;
+        programs[4].3 = features;
+        let programs: &'static [ImageProgram] = Box::leak(Box::new(programs));
+        let kernel = probe_kernel(programs)?;
+        let image = build_boot_image("boot-relibc-threads-break.img", programs, BOOT_PROFILE)?;
+        let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        let output = run_until(
+            cmd,
+            RELIBC_THREADS_TIMEOUT,
+            Some("init: relibc-threads ended"),
+            &kernel.elf,
+        )?;
+        qemu::expect_marker(&output, before)?;
+        let failed = output
+            .lines
+            .iter()
+            .any(|line| line.contains("relibc-threads: check failed at line"));
+        let passed = output.lines.iter().any(|line| line.contains(row));
+        let finished = output
+            .lines
+            .iter()
+            .any(|line| line.contains("relibc-threads: ok"));
+        if !failed || passed || finished {
+            return Err(format!(
+                "relibc-threads breaks: {feature} was not caught by its row"
+            ));
+        }
+        println!("relibc-threads breaks: {feature} fails its row, as it must");
+    }
+    Ok(())
+}
+
 fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     relibc()?;
     let kernel = probe_kernel(&RELIBC_THREADS_PROGRAMS)?;
@@ -13671,6 +13731,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-tty-steps", || posix_tty_probe(false, true)),
         job("relibc-hello", relibc_hello_probe),
         job("relibc-threads", || relibc_threads_probe(&qemu::VIRT)),
+        job("relibc-threads breaks", relibc_threads_lazy_breaks),
         job("cxx-probe", || cxx_probe::probe(&qemu::VIRT)),
         job("gles-probe", || gles_probe::probe(&qemu::VIRT_1G, false)),
         job("gles-probe steps", || gles_probe::steps(&qemu::VIRT_1G)),
@@ -18713,6 +18774,18 @@ fn ci_lints() -> Result<(), String> {
         "posix-resources-probe",
         "--features",
         "break-setgroups-16,break-arg-max-64k,break-long-walk,break-long-dotdot,break-long-real,break-stack-hot,break-data-all-lazy,break-mlock-no-commit,break-start-ignores-commit",
+        "--target",
+        PROGRAM_TARGET,
+        "--",
+        "-D",
+        "warnings",
+    ]));
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "relibc-threads",
+        "--features",
+        "break-create-waits-child,break-stack-top-cold,break-stack-no-bus,break-realtime-lazy",
         "--target",
         PROGRAM_TARGET,
         "--",

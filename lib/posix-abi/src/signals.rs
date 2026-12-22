@@ -2231,6 +2231,7 @@ unsafe fn fault_entry(native: *mut upcall::Context) {
     if fault.signal == SIGSEGV
         && fault.code == posix_types::constants::SEGV_MAPERR
         && (cause.esr >> 26) & 0x3f == 0x24
+        && !cfg!(feature = "break-stack-no-bus")
         && crate::mmap::is_lazy_page(fault.address as usize)
     {
         fault.signal = SIGBUS;
