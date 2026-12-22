@@ -124,6 +124,26 @@ static TABLE: [Place; PLACES] = [const {
     }
 }; PLACES];
 
+/// The stack pointer each thread that relibc made started with, 0 for a place
+/// that holds none: an address in the thread's stack, which `commit_stack`
+/// finds the stack's piece by. Not a field of `Place`, whose size is the
+/// layer's interface.
+static STACK_AT: [AtomicUsize; PLACES] = [const { AtomicUsize::new(0) }; PLACES];
+
+/// Gives the pages of the stack of thread `id` that have no frame their
+/// frames (`mem_commit`): a thread goes to a policy of real time, and the
+/// stack of such a thread takes no fault. EAGAIN when the quota falls short;
+/// nothing for a thread whose stack is no lazy object of the layer's.
+pub(crate) fn commit_stack(id: u64) -> Result<(), i32> {
+    let Some(index) = (id as usize).checked_sub(1).filter(|i| *i < PLACES) else {
+        return Ok(());
+    };
+    match STACK_AT[index].load(Ordering::Relaxed) {
+        0 => Ok(()),
+        sp => crate::mmap::commit_lazy(Some(sp - 1)),
+    }
+}
+
 /// How many senders (`pthread_kill`, `pthread_cancel`) pinned each place:
 /// the collector never frees a pinned place and tries again on its next
 /// pass. A place is 64 bytes, so the counts are a table of their own.
@@ -1001,6 +1021,7 @@ pub unsafe fn create(
     place.stack.store(0, Ordering::Relaxed);
     place.stack_len.store(0, Ordering::Relaxed);
     place.floating.store(floating(), Ordering::Relaxed);
+    STACK_AT[index].store(stack, Ordering::Relaxed);
     crate::signals::reset_taken_before_live(id);
     place.state.set_flags(LIVE);
     crate::process::page()

@@ -312,11 +312,10 @@ the run. Ordinary request jobs skip this step.
 
 The libuv selection uses the portable poll backend, relibc headers and the
 default four-worker pool. The runner rejects `UV_THREADPOOL_SIZE` overrides.
-Each worker requests an 8 MiB stack. With the normal 16 MiB command quota
-`pthread_create` returned `EAGAIN` on worker two. At 64 MiB worker four
-still failed: stacks plus guards exceed the 32 MiB address range that
-`extend_room` can grow only above 64 MiB of quota. The event image alone
-allows 72 MiB per command and keeps the process service pool unchanged.
+Each worker requests an 8 MiB stack, a lazy object whose pages take their
+frames when a thread touches them, so the normal command quota carries the
+four workers (stafeto#1085). The mio selection runs `many_threads` with 16
+threads of 2 MiB stacks.
 The mio
 selection exercises epoll, eventfd, pipes and loopback sockets. Rust std
 needs executable TLS, so mio links the guest startup archive and relibc
@@ -325,6 +324,24 @@ The stock test worker and `waker_wakeup_different_thread` exited with
 signal 11 in QEMU. Cross-thread Rust wakes remain outside the pass list.
 The test binaries return `ENOSYS` for unsupported thread naming and the
 spawn change-directory extension. These lists cover selected cases only.
+
+`cargo xtask libc-test` boots the network image with the executables
+listed in `tools/libc-test-pass.txt`. Each runs in a separate guest process
+with a ten-second timeout. The build pins libc-test at
+`63e36e934e8f2bedf645303a90b64098e2af6c8f` from `https://repo.or.cz/libc-test.git`,
+uses the relibc sysroot with `-nostdinc` and `-fno-builtin`, and links with
+the guest startup object and libc.so. The source checkout keeps the original
+licences. `/lc/COPYRIGHT` includes the authors and math vector notices.
+
+`cargo xtask libc-test audit` attempts all functional and math programs
+and three regex regressions. The companion shared objects are fixtures.
+The audit reports build errors, empty vector tables and process failures
+by area and exits with an error after the last test if any remain. Build
+diagnostics are in `target/libc-test/*.log`. The guest prints up to 400
+bytes of output per process. The verdict follows the upstream exit code;
+some math cases print `X` for tolerated differences. The build rejects
+empty tables because upstream omits some long-double vectors on binary128.
+The suite excludes API compilation probes and the remaining regressions.
 
 `cargo xtask busybox-tests` runs in `nightly-boots`. A fresh shell image
 expands `testsuite/runtest`, `testing.sh`, the utilities build's `.config`

@@ -287,6 +287,10 @@ pub(super) fn dma_pin(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error
     if memory::is_boot(object) && !cfg!(feature = "break-dma-pin-window") {
         return Err(Error::InvalidArgs);
     }
+    // The pages of a lazy object have no frame until a touch gives one.
+    if memory::is_lazy(object) {
+        return Err(Error::InvalidArgs);
+    }
     let number = msi::pin(device, object)?;
     Ok(Values::new(&[u64::from(number)]))
 }

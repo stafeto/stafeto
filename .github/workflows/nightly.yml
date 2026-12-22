@@ -185,6 +185,9 @@ jobs:
           rustup target add aarch64-unknown-linux-musl
           cargo xtask event-suites
 
+      - name: Guest libc-test pass list
+        if: matrix.group == 'nightly-boots'
+        run: cargo xtask libc-test
       - name: BusyBox upstream tests under guest ash
         if: matrix.group == 'nightly-boots'
         run: |

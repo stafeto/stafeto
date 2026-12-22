@@ -44,6 +44,12 @@ portions = ["memory portions ticks: create", "memory portions ticks: create_high
 handlers = ["kernel::syscall::mem::mem_create"]
 
 [[call]]
+name = "MemCommit"
+long = "yes"
+portions = ["memory portions ticks: lazy_commit"]
+handlers = ["kernel::syscall::mem::mem_commit"]
+
+[[call]]
 name = "MemMap"
 long = "yes"
 portions = ["memory portions ticks: map", "memory portions ticks: map_exec", "memory portions ticks: first_map"]
@@ -212,6 +218,10 @@ why = "the portions of mem_map, mem_unmap and mem_protect: the first entry calls
 [[stretch]]
 function = "kernel::syscall::mem::make"
 why = "the portions of mem_create: the first entry calls it after the poll for an interrupt that follows its checks (syscall::mem::mem_create), and go_on after the entry that starts over"
+
+[[stretch]]
+function = "kernel::syscall::mem::commit_portions"
+why = "the portions of mem_commit: the first entry calls it after the poll for an interrupt that follows its checks (syscall::mem::mem_commit), and go_on after the entry that starts over"
 
 [[stretch]]
 function = "kernel::syscall::messages::receive_second"
@@ -626,6 +636,12 @@ measured = []
 complete = "yes"
 
 [[path]]
+name = "portion of mem_commit"
+symbol = "kernel::syscall::mem::commit_portions"
+measured = []
+complete = "yes"
+
+[[path]]
 name = "portion of mem_create"
 symbol = "kernel::syscall::mem::make"
 measured = []
@@ -745,55 +761,55 @@ why = "the rounds of the lock probe, which the probe builds (smp-probe) run on r
 
 [[loop]]
 function = "kernel::memory::fill"
-at = "0x10c"
+at = "0x108"
 bound = 384
 why = "`dc civac` on the lines of the frames of one portion of a contiguous object: CREATE_PORTION = 6 frames of 64 lines (clean_invalidate_frames)"
 
 [[loop]]
 function = "kernel::memory::fill"
-at = "0x1b4"
+at = "0x1b0"
 bound = 6
 why = "the frames of one portion of a contiguous object: CREATE_PORTION = 6"
 
 [[loop]]
 function = "kernel::memory::fill"
-at = "0x15c"
+at = "0x158"
 bound = 8
 why = "zeroes a frame by blocks of `dc zva`, eight a pass: 4096 bytes in blocks of at least 64 bytes make at most 8 passes"
 
 [[loop]]
 function = "kernel::memory::fill"
-at = "0x210"
+at = "0x20c"
 bound = 256
 why = "zeroes a frame 16 bytes at a time (stp of two zero registers): 4096 / 16"
 
 [[loop]]
 function = "kernel::memory::fill"
-at = "0x228"
+at = "0x224"
 bound = 64
 why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 bytes"
 
 [[loop]]
 function = "kernel::memory::fill"
-at = "0x37c"
+at = "0x378"
 bound = 8
 why = "the frames one portion of an object of pages takes: FRAMES_PER_SECTION = 6 pages and the 2 nodes of their list (memory::Taken)"
 
 [[loop]]
 function = "kernel::memory::fill"
-at = "0x32c"
+at = "0x328"
 bound = 8
 why = "zeroes a frame by blocks of `dc zva`, eight a pass: 4096 bytes in blocks of at least 64 bytes make at most 8 passes"
 
 [[loop]]
 function = "kernel::memory::fill"
-at = "0x3d4"
+at = "0x3d0"
 bound = 256
 why = "zeroes a frame 16 bytes at a time (stp of two zero registers): 4096 / 16"
 
 [[loop]]
 function = "kernel::memory::fill"
-at = "0x3ec"
+at = "0x3e8"
 bound = 64
 why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 bytes"
 
@@ -822,80 +838,20 @@ bound = 64
 why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 bytes"
 
 [[loop]]
-function = "kernel::process::maps::step_change"
-at = "0x210"
-bound = 16
-why = "the pages of one portion of a change of a mapping: PORTION = 16 (kernel::process::maps)"
-
-[[loop]]
-function = "kernel::process::maps::step_change"
-at = "0x2e8"
-bound = 16
-why = "the pages of one portion of a change of a mapping: PORTION = 16 (kernel::process::maps)"
-
-[[loop]]
-function = "kernel::process::maps::step_change"
-at = "0x5bc"
-bound = 16
-why = "the pages of one portion of a change of a mapping: PORTION = 16 (kernel::process::maps)"
-
-[[loop]]
-function = "kernel::process::maps::step_change"
-at = "0x668"
-bound = 16
-why = "the pages of one portion of a change of a mapping: PORTION = 16 (kernel::process::maps)"
-
-[[loop]]
-function = "kernel::process::maps::step_change"
-at = "0x71c"
-bound = 16
-why = "the pages of one portion of a change of a mapping: PORTION = 16 (kernel::process::maps)"
-
-[[loop]]
-function = "kernel::process::maps::step_change"
-at = "0x744"
-bound = 4
-why = "the levels of the page tables a page of the portion walks, a table taken for each level that lacks one: 4 levels"
-
-[[loop]]
-function = "kernel::process::maps::step_change"
-at = "0x790"
-bound = 256
-why = "zeroes a 4096-byte table 16 bytes at a time (stp of two zero registers)"
-
-[[loop]]
-function = "kernel::process::maps::step_change"
-at = "0x8f8"
-bound = 8
-why = "zeroes a table by blocks of `dc zva`, eight a pass: 4096 bytes in blocks of at least 64 bytes make at most 8 passes"
-
-[[loop]]
-function = "kernel::process::maps::step_change"
-at = "0xa34"
-bound = 64
-why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 bytes"
-
-[[loop]]
-function = "kernel::process::maps::step_change"
-at = "0xb0c"
-bound = 8
-why = "the frames of one executable portion that the test hook (testpoint::code_mapped) looks up: EXEC_PORTION = 8; the kernel that ships has no such loop"
-
-[[loop]]
 function = "kernel::memory::frames"
-at = "0x8c"
+at = "0xec"
 bound = 16
 why = "the frames of one portion of a change of a mapping, read from the leaves of a list: PORTION = 16 and the 16 pages of DMA_PAGES (kcore::pagelist::PageList::frames)"
 
 [[loop]]
 function = "kernel::memory::frames"
-at = "0xf4"
+at = "0x160"
 bound = 16
 why = "the frames of one portion of a change of a mapping: PORTION = 16 and the 16 pages of DMA_PAGES (an object over the boot image or a device window)"
 
 [[loop]]
 function = "kernel::memory::frames"
-at = "0x12c"
+at = "0x1cc"
 bound = 16
 why = "the frames of one portion of a change of a mapping: PORTION = 16 and the 16 pages of DMA_PAGES (a contiguous object)"
 
@@ -979,103 +935,67 @@ why = "the loops of a turn of the way out that frees retired objects: the epochs
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x4b4"
-bound = 9
-why = "the waiters of one portion of the stage Close of a channel: CLOSE_PORTION = 8 units, one for each head at least, and the look that ends the loop (channel::clean)"
-
-[[loop]]
-function = "kernel::cleanup::portion"
-at = "0x6ec"
-bound = 4
-why = "the handles a message carries: abi::MESSAGE_HANDLES = 4"
-
-[[loop]]
-function = "kernel::cleanup::portion"
-at = "0x8e8"
-bound = 4
-why = "the handles a message carries: abi::MESSAGE_HANDLES = 4 (the walk over the empty places of the array)"
-
-[[loop]]
-function = "kernel::cleanup::portion"
-at = "0x8f8"
-bound = 7
-why = "the frames one step of a page list gives back: FRAMES_PER_SECTION = 6 and the look that ends the loop (kcore::pagelist::PageList::release_collect)"
-
-[[loop]]
-function = "kernel::cleanup::portion"
-at = "0xb60"
-bound = 7
-why = "the pages one step of a page log gives back: FRAMES_PER_SECTION = 6 and the look that ends the loop (the stage Shell)"
-
-[[loop]]
-function = "kernel::cleanup::portion"
-at = "0xf04"
-bound = 64
-why = "the entries of one chunk of the handle table that a step of the stage Handles looks at: CHUNK = 64"
-
-[[loop]]
-function = "kernel::cleanup::portion"
-at = "0x195c"
+at = "0x1b34"
 bound = 8
 why = "the epochs of the CPUs a retired object waits for: at most MAX_CPUS = 8 (qsbr::GRACE)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1984"
+at = "0x1b5c"
 bound = 8
 why = "one ring (idle::ring: a bell, and an SGI when the CPU does not poll) for each CPU that has something to take: at most MAX_CPUS = 8"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1f98"
+at = "0x2170"
 bound = 8
 why = "one ring (idle::ring: a bell, and an SGI when the CPU does not poll) for each CPU that has something to take: at most MAX_CPUS = 8"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1a30"
+at = "0x1c08"
 bound = 7
 why = "the frames of one portion that go back to the allocator: FRAMES_PER_SECTION = 6 (memory::clean, the stage Shell)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1a94"
+at = "0x1c6c"
 bound = 8
 why = "the units of one portion of the stage Buffers: BUFFERS_PORTION = 8 (a thread is two units at least)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1b30"
+at = "0x1d08"
 bound = 8
 why = "looks again at the queue of the CPU that owns the item, which another CPU may have changed meanwhile: at most one change for each of the 8 CPUs (cleanup::lift, process::begin)"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1b9c"
+at = "0x1d74"
 bound = 128
 why = "the entries of the table of mappings that the stage Mappings looks at in a portion: abi::MAX_MAPPINGS = 128"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1c10"
+at = "0x1de8"
 bound = 33
 why = "the clients of one portion of the stage Replies: REPLIES_PORTION = 32 and the look that ends the loop"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x2044"
+at = "0x221c"
 bound = 13
 why = "the units of one portion of the stage Threads: THREADS_PORTION = 12 and the look that ends the loop"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x210c"
+at = "0x22e4"
 bound = 33
 why = "the threads of one portion of the continuation of a suspended process: UNPARK_PORTION = 32 and the look that ends the loop"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1dec"
+at = "0x1fc4"
 bound = 128
 why = "the slots of one page of a pool that the stage Shell looks at before the page goes back: a page of 4096 bytes holds at most 128 slots of 32 bytes (kcore::slab)"
 
@@ -1129,13 +1049,13 @@ why = "looks for a free place of DEVICES (msi::create): msi::MAX_DEVICES = 64 an
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x19a4"
+at = "0x1b7c"
 bound = 8
 why = "the second header of the loop over the CPUs that has something to take (the one at 0x1980): the same counter below MAX_CPUS = 8, entered a second way after a CPU that holds nothing"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-at = "0x1fb8"
+at = "0x2190"
 bound = 8
 why = "the second header of the loop over the CPUs that has something to take (the one at 0x1f94): the same counter below MAX_CPUS = 8, entered a second way after a CPU that holds nothing"
 
@@ -1188,3 +1108,219 @@ function = "kernel::syscall::devices::dma_unpin"
 at = "0x164"
 bound = 17
 why = "dma_unpin with DMA_UNPIN_ALL gives back the pins of the device, at most abi::DMA_PINS_MAX = 16, each one release of a reference, and the look that ends the loop (msi::release_pins)"
+
+[[loop]]
+function = "kernel::memory::frames"
+at = "0x48"
+bound = 16
+why = "the frames of one run of a lazy object, one look each: PORTION = 16 and the 16 pages of DMA_PAGES (memory::frames)"
+
+[[loop]]
+function = "kernel::cleanup::portion"
+at = "0x4a8"
+bound = 9
+why = "the passes of `LazyList::release_collect` in the portion of a lazy object (kcore/src/lazylist.rs, the loop over the words of the list), outer part: with the loop at 0x4d0 (at most SCAN_STEP = 64 words) 9 x 64 covers its 66 passes"
+
+[[loop]]
+function = "kernel::cleanup::portion"
+at = "0x4d0"
+bound = 64
+why = "the words one pass of `LazyList::release_collect` reads (kcore/src/lazylist.rs): SCAN_STEP = 64"
+
+[[loop]]
+function = "kernel::cleanup::portion"
+at = "0x774"
+bound = 9
+why = "the units of one portion of the stage Close of a channel (cleanup.rs): CLOSE_PORTION = 8 units and the look that ends the loop"
+
+[[loop]]
+function = "kernel::cleanup::portion"
+at = "0x96c"
+bound = 4
+why = "the handles a message carries: abi::MESSAGE_HANDLES = 4 (the release of a message, cleanup.rs)"
+
+[[loop]]
+function = "kernel::cleanup::portion"
+at = "0x97c"
+bound = 4
+why = "the handles a message carries: abi::MESSAGE_HANDLES = 4 (the walk over the empty places of the array)"
+
+[[loop]]
+function = "kernel::cleanup::portion"
+at = "0xbe4"
+bound = 64
+why = "a loop of the release of a list of pages or of a page log in the stage Shell (FRAMES_PER_SECTION = 6 and the look that ends the loop, kcore::pagelist): the largest bound of the loops that may be here, 64, bounds it"
+
+[[loop]]
+function = "kernel::cleanup::portion"
+at = "0xefc"
+bound = 64
+why = "a loop over the entries of one chunk of the handle table that a step of the stage Handles looks at: CHUNK = 64"
+
+[[loop]]
+function = "kernel::cleanup::portion"
+at = "0xf70"
+bound = 64
+why = "a loop of the release of a list of pages (PageList or LazyList::release_collect, 6 frames and the look that ends the loop, or 64 words of a lazy list): the largest, 64, bounds it"
+
+[[loop]]
+function = "kernel::memory::place"
+at = "0xb0"
+bound = 3
+why = "the frames a lazy page takes: the page and the root and a leaf of its list (memory::place)"
+
+[[loop]]
+function = "kernel::memory::place"
+at = "0x154"
+bound = 64
+why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 bytes"
+
+[[loop]]
+function = "kernel::memory::place"
+at = "0x174"
+bound = 256
+why = "zeroes a frame 16 bytes at a time (stp of two zero registers): 4096 / 16"
+
+[[loop]]
+function = "kernel::memory::place"
+at = "0x1c0"
+bound = 64
+why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 bytes"
+
+[[loop]]
+function = "kernel::memory::present_bits"
+at = "0x98"
+bound = 64
+why = "the pages of one run of MEMORY_PRESENT: abi::PRESENT_PAGES_MAX = 64, one look at each"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0x25c"
+bound = 16
+why = "the pages of one portion of a mem_map of a lazy object, those that have frames map and, when the quota falls short, those mapped so far go (process::maps, the loop of `step_change`): PORTION = 16"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0x420"
+bound = 4
+why = "the levels of the walk of `PageTable::protect_page` and `unmap_page` for one page (kcore::paging, paging.rs:421): 3 levels and the look that ends the loop"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0x4f4"
+bound = 16
+why = "the pages of one portion whose TLB entries go (kcore::asid, asid.rs:53, tlb::forget_range): PORTION = 16"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0x700"
+bound = 16
+why = "the pages of one portion whose TLB entries go (kcore::asid, asid.rs:53, tlb::forget_range): PORTION = 16"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0x758"
+bound = 16
+why = "the pages of one portion of `AddressSpace::protect_present` (aspace.rs:419, a lazy object): PORTION = 16"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0x8b4"
+bound = 16
+why = "the pages of one portion of `AddressSpace::map_pages` (aspace.rs:375): PORTION = 16; it holds the zeroing of the tables a page takes, whose loops are the three entries below"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0x968"
+bound = 16
+why = "the pages and the levels of `PageTable::map_user` (paging.rs:252 index): at most PORTION = 16 pages, a table for each level that lacks one; the larger of the two bounds"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0xa1c"
+bound = 64
+why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 bytes (phys::zero)"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0xa44"
+bound = 256
+why = "zeroes a 4096-byte table 16 bytes at a time (stp of two zero registers, phys.rs:290)"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0xa90"
+bound = 64
+why = "the tail of a zeroing by blocks of `dc zva`: at most 64 blocks of 64 bytes (phys.rs:316)"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0xb68"
+bound = 16
+why = "the pages of one portion of `AddressSpace::protect_pages` (aspace.rs:436): PORTION = 16"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0xbe4"
+bound = 16
+why = "the pages of one portion whose TLB entries go (kcore::asid, asid.rs:53, tlb::forget_range): PORTION = 16"
+
+[[loop]]
+function = "kernel::process::maps::step_change"
+at = "0xcb8"
+bound = 8
+why = "the frames of one executable portion that the test hook (testpoint::code_mapped) looks up: EXEC_PORTION = 8; the kernel that ships has no such loop"
+
+[[loop]]
+function = "<kernel::mm::aspace::AddressSpace>::unmap_present"
+at = "0x44"
+bound = 16
+why = "the pages of `AddressSpace::unmap_present` (aspace.rs): one portion of a change of a mapping or the pages a failed portion of a mem_map of a lazy object mapped, PORTION = 16 at most, each with the walk of its tables inlined"
+
+[[loop]]
+function = "<kernel::mm::aspace::AddressSpace>::unmap_present"
+at = "0x110"
+bound = 16
+why = "the TLB entries of those pages (kcore::asid, tlb::forget_range): PORTION = 16"
+
+[[loop]]
+function = "kernel::syscall::mem::commit_portions"
+at = "0x60"
+bound = 1
+why = "the portion loop of a long call (run_portions, cpu.rs:134): it polls for a pending interrupt between two portions (spec 7.7), so the longest path without a poll is one portion; the loops below are inside it"
+
+[[loop]]
+function = "kernel::syscall::mem::commit_portions"
+at = "0xb8"
+bound = 128
+why = "`process::map_placed` (inlined, maps.rs): the walk of the table of mappings for those that show the page, at most abi::MAX_MAPPINGS = 128 entries (the traces ran its header 128 times a portion)"
+
+[[loop]]
+function = "kernel::syscall::mem::commit_portions"
+at = "0x14c"
+bound = 4
+why = "`process::map_placed` (inlined, maps.rs): the mappings found for the page, at most PLACED_MAPPINGS = 4; a portion maps one of them"
+
+[[loop]]
+function = "kernel::syscall::mem::commit_portions"
+at = "0x550"
+bound = 4
+why = "`process::map_placed` (inlined, maps.rs): the mappings found for the page, at most PLACED_MAPPINGS = 4; a portion maps one of them"
+
+[[loop]]
+function = "kernel::syscall::mem::commit_portions"
+at = "0x154"
+bound = 4
+why = "`process::map_placed` (inlined, maps.rs): the search of the array of found mappings, at most PLACED_MAPPINGS = 4"
+
+[[loop]]
+function = "kernel::syscall::mem::commit_portions"
+at = "0x558"
+bound = 4
+why = "`process::map_placed` (inlined, maps.rs): the search of the array of found mappings, at most PLACED_MAPPINGS = 4"
+
+[[loop]]
+function = "kernel::syscall::mem::commit_portions"
+at = "0x208"
+bound = 32
+why = "`memory::commit_step` (memory.rs, inlined): looks at most COMMIT_SCAN = 32 pages that have frames and stops after the first that has none"

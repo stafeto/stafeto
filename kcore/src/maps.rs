@@ -33,6 +33,13 @@ pub struct Mapping<T> {
     /// how far `mem_protect` may take it (spec 5.2).
     pub rights: Rights,
     busy: bool,
+    /// What the pages of a lazy object get when a touch gives them frames
+    /// (abi::Access, spec 7.4): the access of the mapping, which mem_protect
+    /// changes. An eager object's pages carry their access in the tables.
+    access: u8,
+    /// The busy call is a mem_protect: a touch of a lazy page in the mapping
+    /// takes its frame with the access the call gave it (`set_protecting`).
+    protecting: bool,
 }
 
 impl<T> Mapping<T> {
@@ -45,7 +52,20 @@ impl<T> Mapping<T> {
             offset,
             rights,
             busy: false,
+            access: abi::Access::ReadWrite as u8,
+            protecting: false,
         }
+    }
+
+    /// The same mapping with the access its lazy pages get.
+    pub fn with_access(mut self, access: abi::Access) -> Mapping<T> {
+        self.access = access as u8;
+        self
+    }
+
+    /// What the pages of a lazy object get when they take their frames.
+    pub fn access(&self) -> abi::Access {
+        abi::Access::from_raw(u64::from(self.access)).must("a stored access is one of the four")
     }
 
     /// The first address past it.
@@ -56,6 +76,11 @@ impl<T> Mapping<T> {
     /// Whether a long call works on it.
     pub fn is_busy(&self) -> bool {
         self.busy
+    }
+
+    /// Whether the long call that works on it is a mem_protect.
+    pub fn is_protecting(&self) -> bool {
+        self.busy && self.protecting
     }
 
     /// Whether it shares a page with `pages` pages from `start`.
@@ -193,13 +218,38 @@ impl<T: Copy> Maps<T> {
         self.entries[index].as_ref().must("a mapping at the index")
     }
 
-    /// Marks the mapping at `index` busy while a long call works on it, or
-    /// idle once the call ended.
-    pub fn set_busy(&mut self, index: usize, busy: bool) {
+    /// Gives the pages of the mapping at `index` that take their frames
+    /// later the access `access` (mem_protect).
+    pub fn set_access(&mut self, index: usize, access: abi::Access) {
         self.entries[index]
             .as_mut()
             .must("a mapping at the index")
-            .busy = busy;
+            .access = access as u8;
+    }
+
+    /// The index of the mapping that holds the page at `va`, if any.
+    pub fn holding(&self, va: u64) -> Option<usize> {
+        self.entries
+            .iter()
+            .position(|m| m.is_some_and(|m| m.start <= va && va < m.end()))
+    }
+
+    /// Marks the mapping at `index` busy while a long call works on it, or
+    /// idle once the call ended.
+    pub fn set_busy(&mut self, index: usize, busy: bool) {
+        let m = self.entries[index].as_mut().must("a mapping at the index");
+        m.busy = busy;
+        if !busy {
+            m.protecting = false;
+        }
+    }
+
+    /// Marks the busy mapping at `index` as one a mem_protect works on.
+    pub fn set_protecting(&mut self, index: usize) {
+        self.entries[index]
+            .as_mut()
+            .must("a mapping at the index")
+            .protecting = true;
     }
 
     /// Cuts the mapping at `index` so that exactly `pages` pages from
@@ -487,6 +537,25 @@ mod tests {
                 "{start:#x}, {pages}"
             );
         }
+    }
+
+    #[test]
+    fn holding_finds_the_mapping_of_a_page_and_access_follows_a_cut() {
+        let mut maps = Maps::new();
+        let i = maps
+            .insert(Mapping::new(0x10 * PAGE, 8, 3, 1, RW).with_access(abi::Access::Read))
+            .unwrap();
+        assert_eq!(maps.holding(0x10 * PAGE), Some(i));
+        assert_eq!(maps.holding(0x18 * PAGE - 1), Some(i));
+        assert_eq!(maps.holding(0x18 * PAGE), None);
+        assert_eq!(maps.holding(0x0F * PAGE), None);
+        assert_eq!(maps.get(i).access(), abi::Access::Read);
+        maps.set_access(i, abi::Access::None);
+        assert_eq!(maps.get(i).access(), abi::Access::None);
+        // The edges of a cut keep what the cut mapping had.
+        maps.set_access(i, abi::Access::ReadWrite);
+        maps.split(i, 0x12 * PAGE, 2).unwrap();
+        assert!(maps.iter().all(|m| m.access() == abi::Access::ReadWrite));
     }
 
     #[test]
