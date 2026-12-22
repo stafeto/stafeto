@@ -11,12 +11,14 @@
 #include <pthread.h>
 #include <pwd.h>
 #include <signal.h>
+#include <sched.h>
 #include <setjmp.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>

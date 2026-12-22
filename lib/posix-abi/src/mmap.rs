@@ -683,7 +683,7 @@ fn commit_lazy(address: Option<usize>, limit: u64) -> Result<(), i32> {
         // Keep the set of mappings stable until the commit finishes. A fault
         // between these reads can only overestimate the cost.
         if limit != u64::MAX {
-            let missing = state.lazy_missing().map_err(|_| EAGAIN)?;
+            let missing = state.lazy_missing(false).map_err(|_| EAGAIN)?;
             let used = rt::sys::process_memory(crate::allocation::process())
                 .map_err(|_| EAGAIN)?
                 .used;
@@ -719,6 +719,17 @@ pub(crate) fn commit_current(limit: u64) -> Result<(), i32> {
 
 pub(crate) fn commit_stack(address: usize) -> Result<(), i32> {
     commit_lazy(Some(address), u64::MAX)
+}
+
+/// The main thread's stack, which the loader made right under
+/// `abi::INIT_STACK_TOP` (a lazy object unless the program is small), takes
+/// the frames of all its pages: the main thread goes to, or starts in, a
+/// policy of real time. EAGAIN when the quota falls short.
+pub(crate) fn commit_main_stack() -> Result<(), i32> {
+    if cfg!(feature = "break-stack-hot") {
+        return Ok(());
+    }
+    commit_lazy(Some(rt::abi::INIT_STACK_TOP as usize - 1), u64::MAX)
 }
 
 /// Whether a fault at `address`, a translation fault of a data access, is

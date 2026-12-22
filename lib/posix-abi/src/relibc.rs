@@ -132,13 +132,15 @@ static STACK_AT: [AtomicUsize; PLACES] = [const { AtomicUsize::new(0) }; PLACES]
 
 /// Gives the pages of the stack of thread `id` that have no frame their
 /// frames (`mem_commit`): a thread goes to a policy of real time, and the
-/// stack of such a thread takes no fault. EAGAIN when the quota falls short;
-/// nothing for a thread whose stack is no lazy object of the layer's.
+/// stack of such a thread takes no fault. The main thread (number 1) has the
+/// stack the loader made. EAGAIN when the quota falls short; nothing for a
+/// thread whose stack is no lazy object of the layer's.
 pub(crate) fn commit_stack(id: u64) -> Result<(), i32> {
     let Some(index) = (id as usize).checked_sub(1).filter(|i| *i < PLACES) else {
         return Ok(());
     };
     match STACK_AT[index].load(Ordering::Relaxed) {
+        0 if id == 1 => crate::mmap::commit_main_stack(),
         0 => Ok(()),
         sp => crate::mmap::commit_stack(sp - 1),
     }

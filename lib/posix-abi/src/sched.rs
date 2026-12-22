@@ -312,6 +312,12 @@ pub(crate) fn start_apply(word: u64) {
     let block = crate::threads::own_block();
     block.sched.store(pack(policy, priority), Ordering::Relaxed);
     block.policy.store(kernel as u64, Ordering::Relaxed);
+    // A policy of real time the parent chose: the main stack takes its frames
+    // before `main`, as it does when the thread goes to the policy later. A
+    // quota that falls short leaves the stack lazy.
+    if matches!(policy, SCHED_FIFO | SCHED_RR) {
+        let _ = crate::mmap::commit_main_stack();
+    }
     if level != block.base_level.load(Ordering::Relaxed) as u8 || kernel != Policy::RoundRobin {
         let _ = crate::threads::move_to(level, kernel, false);
     }

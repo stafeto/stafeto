@@ -9137,12 +9137,16 @@ fn posix_resources_probe() -> Result<(), String> {
 /// refuses more than 16 groups) stops at the row of the 32 groups, and with `break-arg-max-64k` (a
 /// spawn or exec refuses more than 64 KiB of arguments) at the row of 120 KiB of arguments, with
 /// `break-long-walk` (the funnel returns the first ENAMETOOLONG) at the row of a long pathname and
-/// with `break-long-dotdot` (`..` applied to the text before the links) at the row of the dots.
+/// with `break-long-dotdot` (`..` applied to the text before the links) at the row of the dots, with
+/// `break-stack-hot` (a main thread that goes to SCHED_FIFO keeps its stack lazy) at the row of the
+/// FIFO stack and with `break-data-all-lazy` (RLIMIT_DATA subtracts the missing pages of every lazy
+/// object) at the row of the data limit.
 fn posix_resources_breaks() -> Result<(), String> {
     const LIMITS_OK: &str = "posix-resources: ARG_MAX 131072 and NGROUPS_MAX 32 ok";
     const PATHS_OK: &str = "posix-resources: pathnames of 4000 bytes ok";
     const MORE_OK: &str =
         "posix-resources: links, real IDs, descriptors and PATH with long pathnames ok";
+    const STACK_OK: &str = "posix-resources: main stack of 1 MiB ok";
     for (feature, row, ok) in [
         (
             "break-setgroups-16",
@@ -9168,6 +9172,16 @@ fn posix_resources_breaks() -> Result<(), String> {
             "break-long-real",
             "posix-resources: access of a long pathname checks the directories with the real IDs failed",
             MORE_OK,
+        ),
+        (
+            "break-stack-hot",
+            "posix-resources: main stack: SCHED_FIFO set, no touch after it failed",
+            STACK_OK,
+        ),
+        (
+            "break-data-all-lazy",
+            "posix-resources: main stack: RLIMIT_DATA counts none of its pages failed",
+            STACK_OK,
         ),
     ] {
         let features: &'static [&'static str] = Box::leak(Box::new([feature]));
@@ -18425,7 +18439,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-resources-probe",
         "--features",
-        "break-setgroups-16,break-arg-max-64k,break-long-walk,break-long-dotdot,break-long-real",
+        "break-setgroups-16,break-arg-max-64k,break-long-walk,break-long-dotdot,break-long-real,break-stack-hot,break-data-all-lazy",
         "--target",
         PROGRAM_TARGET,
         "--",
