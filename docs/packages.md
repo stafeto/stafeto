@@ -308,7 +308,7 @@ them for the licence notes of the image.
   Apple VZ with `wrk`.
 - The images with the network service (`boot-net.img` of `cargo xtask net`,
   the images of the network probes) hold the shell image's packages and the
-  network packages: OpenSSL 3.5.9 (`/bin/openssl`, Apache-2.0), curl 8.23.0
+  network packages: OpenSSL 3.5.10 (`/bin/openssl`, Apache-2.0), curl 8.23.0
   (`/bin/curl`, curl) and `ca-bundle`, the root certificates of Mozilla
   (`/etc/ssl/certs/ca-certificates.crt`, MPL-2.0). OpenSSL is built into the
   static archives `libcrypto.a` and `libssl.a`, which curl and `openssl` link

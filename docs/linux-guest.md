@@ -9,7 +9,7 @@ ground. The measurement itself (ladders, rates, tables) is the next part.
 
 Alpine Linux 3.24, aarch64, from the packages that
 `tools/linux-guest/alpine.lock` pins by SHA-256: `linux-virt` 6.18.60,
-nginx 1.30.7 and OpenSSL 3.5.9 (the versions of `packages/nginx.toml` and
+nginx 1.30.7 and OpenSSL 3.5.10 (the versions of `packages/nginx.toml` and
 `packages/openssl.toml`), musl, BusyBox, PCRE2, zlib, iperf3 and the
 `alpine-baselayout-data` files and the `openssl` program. The build resolves no dependency: it takes
 exactly the files of the lock, and every `DT_NEEDED` of every ELF file must be
@@ -114,7 +114,7 @@ built into the two nginx differs, and the report of a measurement names it:
 | modules built in | `gzip`, `gunzip`, `gzip_static`, `sub`, `addition`, `realip`, `dav`, `flv`, `mp4`, `slice`, `secure_link`, `auth_request`, `stub_status`, `v3`, dynamic modules | `--without-http_gzip_module`, `ssl` and `v2` only | slight: the filters of `gzip`, `sub`, `addition` and `gunzip` sit in the chain and test their flag on every answer; one setting cannot level it |
 | `--with-threads`, `--with-file-aio` | yes | no | none while `aio` is off |
 | PCRE2 | the library of Alpine, with JIT | 10.49 built here, no JIT | none: no regular expression in the settings, `pcre_jit` is off |
-| OpenSSL | `libcrypto3` of Alpine with assembly | 3.5.9 built here, assembly with probes by SIGILL | none for HTTP, large for TLS (W4 and W5: print `openssl version -a` on both sides) |
+| OpenSSL | `libcrypto3` of Alpine with assembly | 3.5.10 built here, assembly with probes by SIGILL | none for HTTP, large for TLS (W4 and W5: print `openssl version -a` on both sides) |
 | libc and allocator | musl, mallocng | relibc | a property of the systems |
 | `--with-compat` | yes | no | negligible |
 

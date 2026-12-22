@@ -151,8 +151,8 @@ class LockTests(unittest.TestCase):
         lock = guest.parse_lock((HERE / "linux-guest" / "alpine.lock").read_text())
         versions = {p["name"]: p["version"] for p in lock["package"]}
         self.assertEqual(versions["nginx"], "1.30.7-r0")
-        self.assertEqual(versions["libssl3"], "3.5.9-r0")
-        self.assertEqual(versions["libcrypto3"], "3.5.9-r0")
+        self.assertEqual(versions["libssl3"], "3.5.10-r0")
+        self.assertEqual(versions["libcrypto3"], "3.5.10-r0")
         self.assertIn("linux-virt", versions)
 
     def test_a_package_that_is_not_the_pinned_one_is_refused(self):
