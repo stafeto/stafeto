@@ -1,0 +1,30 @@
+# Where the OSV database (api.osv.dev) answers for a package: `tools/osv-check.py`.
+# Format: <package> <ecosystem> <name in that ecosystem> <canary version>
+#
+# The ecosystem GIT names an upstream repository by its address and matches the
+# tags of that repository. An Alpine ecosystem names the source package of that
+# distribution release; its answers compare against the distribution revision
+# (a finding there needs a read).
+# The canary is an old version that has findings in the database. A package
+# whose canary comes back clean is printed as not covered, because the
+# database no longer answers for that name. A package without a line here is
+# not covered.
+bash Alpine:v3.23 bash 4.0
+busybox GIT https://github.com/mirror/busybox 1.30.0
+busybox-suid GIT https://github.com/mirror/busybox 1.30.0
+curl GIT https://github.com/curl/curl 7.50.0
+dropbear GIT https://github.com/mkj/dropbear 2019.78
+freetype GIT https://gitlab.freedesktop.org/freetype/freetype 2.9.1
+htop Alpine:v3.23 htop 2.0
+libcxx GIT https://github.com/llvm/llvm-project 18.1.0
+libffi GIT https://github.com/libffi/libffi 3.1
+mesa GIT https://gitlab.freedesktop.org/mesa/mesa 8.0
+ncurses GIT https://github.com/mirror/ncurses 6.0
+nginx GIT https://github.com/nginx/nginx 1.20.0
+nginx-fast GIT https://github.com/nginx/nginx 1.20.0
+openssl GIT https://github.com/openssl/openssl 3.0.0
+pcre2 GIT https://github.com/PCRE2Project/pcre2 10.45
+pixman GIT https://gitlab.freedesktop.org/pixman/pixman 0.9.5
+util-linux GIT https://github.com/util-linux/util-linux 2.30
+wayland GIT https://gitlab.freedesktop.org/wayland/wayland 1.4.0
+xkbcommon GIT https://github.com/xkbcommon/libxkbcommon 0.8.0
