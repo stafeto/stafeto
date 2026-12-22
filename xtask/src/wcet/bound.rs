@@ -14,6 +14,7 @@
 //! entry into the loop. A path that ends in a call that does not return (a
 //! panic, which stops the machine) is no path of the analysis.
 
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use super::{Flow, Image, parse_hex};
@@ -183,27 +184,39 @@ fn list_of(t: &Table, key: &str) -> Vec<String> {
 /// start of its function.
 fn offset_of(t: &Table, what: &str) -> Result<u64, String> {
     let text = text_of(t, "at", what)?;
-    // `*`: every loop of the function.
-    if text == "*" {
-        return Ok(ANY);
-    }
     parse_hex(text.trim_start_matches('+'))
         .ok_or_else(|| format!("{what}: `at` {text:?} is no offset"))
 }
 
-/// The offset of a loop annotation that names every loop of the function.
-const ANY: u64 = u64::MAX;
+#[derive(Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct LoopId {
+    function: String,
+    body: String,
+    copy: usize,
+}
+
+impl LoopId {
+    fn parse(t: &Table, what: &str) -> Result<Self, String> {
+        let key = text_of(t, "key", what)?;
+        let (body, copy) = key.split_once(':').unwrap_or((&key, "1"));
+        Ok(Self {
+            function: text_of(t, "function", what)?,
+            body: body.to_owned(),
+            copy: copy
+                .parse()
+                .map_err(|_| format!("invalid loop key {key}"))?,
+        })
+    }
+}
 
 pub struct LoopBound {
-    pub function: String,
-    pub at: u64,
+    id: LoopId,
     pub bound: u64,
     pub why: String,
 }
 
 struct OpenLoop {
-    function: String,
-    at: u64,
+    id: LoopId,
     path: String,
 }
 
@@ -292,9 +305,9 @@ impl Annotations {
                     a.dispatch = text_of(&t, "function", &what)?;
                     a.restart = text_of(&t, "restart", &what)?;
                 }
+                "build" if text_of(&t, "image", &what)? == IMAGES[0] => (),
                 "loop" => a.loops.push(LoopBound {
-                    function: text_of(&t, "function", &what)?,
-                    at: offset_of(&t, &what)?,
+                    id: LoopId::parse(&t, &what)?,
                     bound: u64::try_from(number_of(&t, "bound", &what)?)
                         .ok()
                         .filter(|&b| b >= 1)
@@ -309,8 +322,7 @@ impl Annotations {
                         return Err(format!("invalid open loop at {source}"));
                     }
                     a.open.push(OpenLoop {
-                        function: text_of(&t, "function", &what)?,
-                        at: offset_of(&t, &what)?,
+                        id: LoopId::parse(&t, &what)?,
                         path: text_of(&t, "path", &what)?,
                     });
                 }
@@ -375,6 +387,16 @@ impl Annotations {
                     complete: matches!(t.get("complete"), Some(Value::Text(s)) if s == "yes"),
                 }),
                 other => return Err(format!("unknown table [{other}]")),
+            }
+        }
+        // Equal bodies share a cost during traversal. Check their exact
+        // multiplicity in address order once all paths have been visited.
+        let mut costs = BTreeMap::new();
+        for row in &a.loops {
+            if let Some(old) = costs.insert((&row.id.function, &row.id.body), row.bound)
+                && old != row.bound
+            {
+                return Err(format!("conflicting bounds for {:?}", row.id));
             }
         }
         if a.dispatch.is_empty() {
@@ -891,8 +913,7 @@ pub struct Analyzer<'a> {
     memo: BTreeMap<usize, Wcet>,
     open: Vec<usize>,
     pub issues: Issues,
-    /// The loops the annotations bounded and the blocks they matched.
-    pub used: BTreeSet<(usize, u64)>,
+    keys: BTreeMap<(usize, u64), String>,
     /// The blocks of each loop that no annotation bounded, for the report.
     pub bodies: BTreeMap<(usize, u64), BTreeSet<usize>>,
     /// Every loop on the paths analysed: its bound (1 for none), the header of
@@ -931,7 +952,7 @@ impl<'a> Analyzer<'a> {
             memo: BTreeMap::new(),
             open: Vec::new(),
             issues: Issues::default(),
-            used: BTreeSet::new(),
+            keys: BTreeMap::new(),
             bodies: BTreeMap::new(),
             seen: BTreeMap::new(),
             takes: None,
@@ -1399,29 +1420,24 @@ impl<'a> Analyzer<'a> {
 
     /// The bound of the loop at `key` (the address of its header, of the
     /// first of its ways in when it has several) over the blocks `set`: the
-    /// annotation of the loop or of the whole function, or the one that
+    /// annotation of the loop, or the one that
     /// stands for a lock word's protocol; 1 and a name in the issues when none.
     fn bound_of(&mut self, ctx: &mut Solve, key: u64, set: &BTreeSet<usize>, several: bool) -> u64 {
         let function = &self.image.functions[ctx.f];
-        let offset = key - function.start;
-        let named = |at: u64| {
-            self.ann
-                .loops
-                .iter()
-                .find(|l| l.function == function.name && l.at == at)
-                .map(|l| l.bound)
-        };
-        // The loop's own annotation, then the one for a lock word's protocol,
-        // then the one for the whole function.
-        let found = named(offset)
-            .or_else(|| {
-                let (n, _) = self.ann.atomic.as_ref()?;
-                self.holds_atomic(ctx.f, set).then_some(*n)
-            })
-            .or_else(|| named(ANY));
-        if found.is_some() {
-            self.used.insert((ctx.f, key));
-            return found.unwrap_or(1);
+        if let Some((n, _)) = self.ann.atomic.as_ref()
+            && self.holds_atomic(ctx.f, set)
+        {
+            return *n;
+        }
+        let body = loop_key(self.image, ctx.f, self.cfg(ctx.f), set);
+        let body = self.keys.entry((ctx.f, key)).or_insert(body);
+        if let Some(row) = self
+            .ann
+            .loops
+            .iter()
+            .find(|l| l.id.function == function.name && l.id.body == *body)
+        {
+            return row.bound;
         }
         self.issues.loops.insert((ctx.f, key));
         if self.takes.is_some() && set.iter().any(|&b| ctx.cost[b] > 0) {
@@ -1550,6 +1566,45 @@ struct Solve<'a> {
     dead: &'a [bool],
     tails: &'a [u64],
     complete: &'a mut bool,
+}
+
+/// Keep operands, constants and the shape of the control flow. Local
+/// branch targets are block numbers; calls use the callee's symbol.
+fn loop_key(image: &Image, f: usize, cfg: &Cfg, blocks: &BTreeSet<usize>) -> String {
+    use std::fmt::Write;
+    let mut text = String::new();
+    let function = &image.functions[f];
+    for &b in blocks {
+        let block = &cfg.blocks[b];
+        text.push('|');
+        for i in &function.insns[block.first..block.first + block.len] {
+            text.push_str(&i.mnemonic);
+            text.push(' ');
+            if let Some(target) = i.target {
+                let args = i.operands.split("0x").next().unwrap_or("");
+                text.push_str(args);
+                if let Some(index) = blocks.iter().position(|&n| cfg.blocks[n].start == target) {
+                    write!(text, "@{index}").unwrap();
+                } else if let Some(g) = image.containing(target)
+                    && g != f
+                {
+                    text.push_str(&image.functions[g].name);
+                } else {
+                    text.push_str("exit");
+                }
+            } else if matches!(i.mnemonic.as_str(), "adr" | "adrp") {
+                text.push_str(i.operands.split(',').next().unwrap_or(""));
+            } else {
+                text.push_str(i.operands.split("//").next().unwrap_or("").trim());
+            }
+            text.push(';');
+        }
+    }
+    let hash = Sha256::digest(text.as_bytes());
+    format!(
+        "{:032x}",
+        u128::from_be_bytes(hash[..16].try_into().unwrap())
+    )
 }
 
 fn atomic_retry(ops: &[&super::Insn]) -> bool {
@@ -1765,6 +1820,70 @@ fn locate(image: &Image, f: usize, addr: u64) -> String {
         short(&image.functions[f].name),
         addr - image.functions[f].start
     )
+}
+
+fn inventory(
+    image: &Image,
+    keys: BTreeMap<(usize, u64), String>,
+) -> BTreeMap<LoopId, (usize, u64)> {
+    let mut counts = BTreeMap::new();
+    let mut found = BTreeMap::new();
+    for ((f, at), body) in keys {
+        let function = image.functions[f].name.clone();
+        let copy = counts.entry((function.clone(), body.clone())).or_insert(0);
+        *copy += 1;
+        found.insert(
+            LoopId {
+                function,
+                body,
+                copy: *copy,
+            },
+            (f, at),
+        );
+    }
+    found
+}
+
+fn check_inventory(
+    image: &Image,
+    ann: &Annotations,
+    mut remaining: BTreeMap<LoopId, (usize, u64)>,
+    loops: &BTreeSet<(usize, u64)>,
+    on_path: impl Fn(&str, (usize, u64)) -> bool,
+    refused: &mut Vec<String>,
+) -> Vec<String> {
+    let mut unused = Vec::new();
+    for row in &ann.loops {
+        if remaining.remove(&row.id).is_none() {
+            unused.push(format!("unmatched bound {:?}: {}", row.id, row.why));
+        }
+    }
+    refused.extend(unused.iter().cloned());
+    for item in &ann.open {
+        if !remaining
+            .remove(&item.id)
+            .is_some_and(|pos| on_path(&item.path, pos))
+        {
+            refused.push(format!(
+                "unmatched open loop on {}: {:?}",
+                item.path, item.id
+            ));
+        }
+    }
+    for (id, (f, at)) in remaining {
+        let kind = if loops.contains(&(f, at)) {
+            "unlisted open loop"
+        } else {
+            "extra copy of bounded loop"
+        };
+        refused.push(format!(
+            "{kind}: {} key {}:{}",
+            locate(image, f, at),
+            id.body,
+            id.copy
+        ));
+    }
+    unused
 }
 
 fn analyse(
@@ -2125,29 +2244,21 @@ fn analyse(
         "\n== loops without a bound in tools/wcet/bounds.toml: {}",
         loops.len()
     );
-    let mut remaining = loops.clone();
-    for item in &ann.open {
-        let f = named(&item.function)?;
-        let at = image.functions[f]
-            .start
-            .checked_add(item.at)
-            .ok_or("open loop address overflow")?;
-        if !remaining.remove(&(f, at))
-            || !calls
+    let mut keys = frame.keys.clone();
+    keys.extend(plain.keys.clone());
+    let unused = check_inventory(
+        image,
+        ann,
+        inventory(image, keys),
+        &loops,
+        |path, pos| {
+            calls
                 .iter()
                 .chain(&paths)
-                .any(|row| row.name == item.path && row.open_loops.contains(&(f, at)))
-        {
-            refused.push(format!(
-                "unmatched open loop on {}: {}",
-                item.path,
-                locate(image, f, at)
-            ));
-        }
-    }
-    for &(f, at) in &remaining {
-        refused.push(format!("unlisted open loop: {}", locate(image, f, at)));
-    }
+                .any(|row| row.name == path && row.open_loops.contains(&pos))
+        },
+        &mut refused,
+    );
     for &(f, at) in &loops {
         let hint = loop_hint(image, f, bodies.get(&(f, at)));
         let ran = traced
@@ -2236,18 +2347,6 @@ fn analyse(
             .map(|&(f, at)| locate(image, f, at))
             .collect(),
     );
-    let used: BTreeSet<(usize, u64)> = frame.used.union(&plain.used).copied().collect();
-    let unused: Vec<String> = ann
-        .loops
-        .iter()
-        .filter(|l| {
-            !used.iter().any(|&(f, at)| {
-                image.functions[f].name == l.function
-                    && (l.at == ANY || at - image.functions[f].start == l.at)
-            })
-        })
-        .map(|l| format!("loop {} +{:#x}: {}", short(&l.function), l.at, l.why))
-        .collect();
     section("bounds that no loop on the analysed paths matched", unused);
     let mut seen: BTreeMap<(usize, u64), Seen> = frame.seen.clone();
     seen.extend(plain.seen.clone());
@@ -2526,7 +2625,7 @@ restart = \"leaf\"
 
 [[loop]]
 function = \"looped\"
-at = \"+0x4\"
+key = \"253e78ea604f17f7558f11ce89228108\"
 bound = 8
 why = \"a test\"
 ";
@@ -2588,6 +2687,48 @@ ffffffffc000004c:      \tret
     }
 
     #[test]
+    fn the_same_loop_can_move() {
+        let moved = format!(
+            "100 <added>:\n100:\tret\n{}",
+            LISTING.replace("ffffffffc000", "ffffffffc001")
+        );
+        assert!(check_listing(&moved).is_empty());
+    }
+
+    fn check_listing(listing: &str) -> String {
+        let image = Image::parse(listing).unwrap();
+        let ann = Annotations::parse(BOUNDS).unwrap();
+        let mut a = Analyzer::new(&image, &ann);
+        a.wcet(image.by_name("looped").unwrap());
+        let mut errors = Vec::new();
+        check_inventory(
+            &image,
+            &ann,
+            inventory(&image, a.keys),
+            &a.issues.loops,
+            |_, _| false,
+            &mut errors,
+        );
+        errors.join("\n")
+    }
+
+    #[test]
+    fn changed_trip_test_loses_its_bound() {
+        assert!(check_listing(&LISTING.replace("#0x8", "#0x9")).contains("unmatched bound"));
+    }
+
+    #[test]
+    fn removed_back_edge_leaves_a_stale_row() {
+        assert!(check_listing(&LISTING.replace("b.lo", "nop")).contains("unmatched bound"));
+    }
+
+    #[test]
+    fn a_second_copy_needs_its_own_row() {
+        let twice = "100 <looped>:\n100:\tadd\tx0, x0, #0x1\n104:\tcmp\tx0, #0x8\n108:\tb.lo\t0x100\n10c:\tadd\tx0, x0, #0x1\n110:\tcmp\tx0, #0x8\n114:\tb.lo\t0x10c\n118:\tret\n";
+        assert!(check_listing(twice).contains("extra copy"));
+    }
+
+    #[test]
     fn only_the_exclusive_retry_gets_the_atomic_default() {
         let image = Image::parse("100 <outer>:\n100:\tldxr\tw1, [x0]\n104:\tadd\tw2, w1, #1\n108:\tstxr\tw3, w2, [x0]\n10c:\tcbnz\tw3, 0x100\n110:\tldr\tw4, [x5]\n114:\tcbnz\tw4, 0x100\n").unwrap();
         let ops = image.functions[0].insns.iter().collect::<Vec<_>>();
@@ -2599,7 +2740,7 @@ ffffffffc000004c:      \tret
     fn annotations_parse_the_subset_of_toml() {
         let a = Annotations::parse(BOUNDS).unwrap();
         assert_eq!(a.loops.len(), 1);
-        assert_eq!((a.loops[0].at, a.loops[0].bound), (4, 8));
+        assert_eq!(a.loops[0].bound, 8);
         assert_eq!(a.dispatch, "looped");
         let list = parse_tables("a = [\"x, y\", \"z\"] # c\nb = -3\n[t]\nc = \"q#r\"\n");
         assert!(list.is_err(), "a key before any table");
@@ -2731,7 +2872,7 @@ ffffffffc0000088:      \tret
         let image = Image::parse(TAKES).unwrap();
         let ann = Annotations::parse(
             "[dispatch]\nfunction = \"once\"\nrestart = \"once\"\n\
-             [[loop]]\nfunction = \"looped\"\nat = \"+0x8\"\nbound = 8\nwhy = \"a test\"\n",
+             [[loop]]\nfunction = \"looped\"\nkey = \"a5e5ae3fe474bc46aa268a90cb396fac\"\nbound = 8\nwhy = \"a test\"\n",
         )
         .unwrap();
         let acquire = image.by_name("acquire").unwrap();
