@@ -55,9 +55,11 @@ pub(crate) const DISK_BYTES: u64 = 64 << 20;
 pub(crate) const LIMIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The checks of the probe, in the order it runs them: the line of each is `layer-posix: <check> ok`.
-pub const CHECKS: [&str; 33] = [
+pub const CHECKS: [&str; 35] = [
     "a file of the layer of the user is read",
     "a lower file is read",
+    "pathnames of 4000 bytes on the layered root",
+    "a short relative path with a long current directory",
     "the 32nd supplementary group counts on the layered root",
     "a name of the layer shadows the lower one",
     "the names the layer deletes are gone",

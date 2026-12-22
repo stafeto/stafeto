@@ -395,6 +395,43 @@ static void stack_protector(void) {
         printf("posix-so: a stack overflow in a protected function of a dynamic program ended it by SIGABRT\n");
 }
 
+
+/* A pathname of 4000 bytes under /proc: the library brings it down to the 511 bytes the services
+ * take, and the files of /proc are made as for the short name. */
+static void long_proc(void) {
+    static char name[4096];
+    const char *file = "meminfo";
+    size_t at = 0;
+    memcpy(name, "/proc/", 6);
+    at = 6;
+    while (at + strlen(file) + 2 <= 4000) { name[at++] = '.'; name[at++] = '/'; }
+    memcpy(name + at, file, strlen(file) + 1);
+    char buf[64];
+    int fd = open(name, O_RDONLY);
+    check(4096, "a long pathname under /proc opens", fd >= 0 && read(fd, buf, sizeof buf) > 0);
+    if (fd >= 0) close(fd);
+    struct stat info;
+    errno = 0;
+    int short_stat = stat("/proc/meminfo", &info);
+    int short_errno = errno;
+    errno = 0;
+    int long_stat = stat(name, &info);
+    int long_errno = errno;
+    printf("posix-so: stat of /proc/meminfo gives %d (errno %d), the long name %d (errno %d)\n", short_stat, short_errno, long_stat, long_errno);
+    check(4096, "a long pathname under /proc is stat as the short one is", (short_stat == 0) == (long_stat == 0));
+    int dirfd = open("/proc", O_RDONLY | O_DIRECTORY);
+    char rel[4096];
+    at = 0;
+    while (at + strlen(file) + 2 <= 3000) { rel[at++] = '.'; rel[at++] = '/'; }
+    memcpy(rel + at, file, strlen(file) + 1);
+    int short_fd = dirfd >= 0 ? openat(dirfd, "meminfo", O_RDONLY) : -1;
+    fd = dirfd >= 0 ? openat(dirfd, rel, O_RDONLY) : -1;
+    check(4096, "a long pathname against a descriptor of /proc opens as the short one does", (fd >= 0) == (short_fd >= 0));
+    if (short_fd >= 0) close(short_fd);
+    if (fd >= 0) close(fd);
+    if (dirfd >= 0) close(dirfd);
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "quick") == 0) {
         uint64_t at = ticks();
@@ -423,6 +460,7 @@ int main(int argc, char **argv) {
     stack_protector();
     rewrite();
     spawn_times();
+    long_proc();
     if (bits) {
         printf("posix-so: failed checks, bits %d\n", bits);
         return 1;

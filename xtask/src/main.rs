@@ -9026,6 +9026,8 @@ fn posix_resources_probe() -> Result<(), String> {
         "posix-resources: F6 link limit and integer base ok",
         "posix-resources: F6 metadata statvfs and PATH ok",
         "posix-resources: ARG_MAX 131072 and NGROUPS_MAX 32 ok",
+        "posix-resources: pathnames of 4000 bytes ok",
+        "posix-resources: links, real IDs, descriptors and PATH with long pathnames ok",
     ] {
         qemu::expect_marker(&outcome, marker)?;
     }
@@ -9034,25 +9036,45 @@ fn posix_resources_probe() -> Result<(), String> {
 
 /// `cargo xtask posix-resources breaks`: the probe on a layer with `break-setgroups-16` (setgroups
 /// refuses more than 16 groups) stops at the row of the 32 groups, and with `break-arg-max-64k` (a
-/// spawn or exec refuses more than 64 KiB of arguments) at the row of 120 KiB of arguments.
+/// spawn or exec refuses more than 64 KiB of arguments) at the row of 120 KiB of arguments, with
+/// `break-long-walk` (the funnel returns the first ENAMETOOLONG) at the row of a long pathname and
+/// with `break-long-dotdot` (`..` applied to the text before the links) at the row of the dots.
 fn posix_resources_breaks() -> Result<(), String> {
-    for (feature, row) in [
+    const LIMITS_OK: &str = "posix-resources: ARG_MAX 131072 and NGROUPS_MAX 32 ok";
+    const PATHS_OK: &str = "posix-resources: pathnames of 4000 bytes ok";
+    const MORE_OK: &str =
+        "posix-resources: links, real IDs, descriptors and PATH with long pathnames ok";
+    for (feature, row, ok) in [
         (
             "break-setgroups-16",
             "posix-resources: 32 groups: set, 33 is EINVAL, fork, spawn, exec and the RAM file system's access check failed",
+            LIMITS_OK,
         ),
         (
             "break-arg-max-64k",
             "posix-resources: 120 KiB of arguments through posix_spawn failed",
+            LIMITS_OK,
+        ),
+        (
+            "break-long-walk",
+            "posix-resources: open with O_CREAT of a 4000-byte pathname failed",
+            PATHS_OK,
+        ),
+        (
+            "break-long-dotdot",
+            "posix-resources: a path spelled with many .. goes through a missing directory failed",
+            PATHS_OK,
+        ),
+        (
+            "break-long-real",
+            "posix-resources: access of a long pathname checks the directories with the real IDs failed",
+            MORE_OK,
         ),
     ] {
         let features: &'static [&'static str] = Box::leak(Box::new([feature]));
         let outcome = posix_resources_run(features, true)?;
         let caught = outcome.lines.iter().any(|l| l.contains(row));
-        let finished = outcome
-            .lines
-            .iter()
-            .any(|l| l.contains("posix-resources: ARG_MAX 131072 and NGROUPS_MAX 32 ok"));
+        let finished = outcome.lines.iter().any(|l| l.contains(ok));
         if !caught || finished {
             return Err(format!(
                 "posix-resources breaks: {feature} was not caught by its row"
@@ -9060,6 +9082,25 @@ fn posix_resources_breaks() -> Result<(), String> {
         }
         println!("posix-resources breaks: {feature} is caught by its row");
     }
+    // The host tests of the pure walk fail with `..` applied to the text.
+    let out = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+        .current_dir(root())
+        .args([
+            "test",
+            "-p",
+            "posix-path",
+            "--features",
+            "break-long-dotdot",
+        ])
+        .output()
+        .map_err(|e| format!("cargo test: {e}"))?;
+    if out.status.success() {
+        return Err(
+            "posix-resources breaks: the host tests of posix-path passed with break-long-dotdot"
+                .into(),
+        );
+    }
+    println!("posix-resources breaks: break-long-dotdot fails the host tests of posix-path");
     Ok(())
 }
 
@@ -11897,6 +11938,7 @@ const UTILITY_DIALOG: &[(&str, &[&str])] = &[
         r#"getconf ARG_MAX; getconf NGROUPS_MAX"#,
         &[r#"=131072"#, r#"=32"#],
     ),
+    (r#"getconf PATH_MAX /"#, &[r#"=4096"#]),
     (
         r#"printf 'a 1\nb 2\n' > /tmp/jn1; printf 'a x\nb y\n' > /tmp/jn2; join /tmp/jn1 /tmp/jn2"#,
         &[r#"a 1 x"#, r#"b 2 y"#],
@@ -18146,7 +18188,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-resources-probe",
         "--features",
-        "break-setgroups-16,break-arg-max-64k",
+        "break-setgroups-16,break-arg-max-64k,break-long-walk,break-long-dotdot,break-long-real",
         "--target",
         PROGRAM_TARGET,
         "--",
