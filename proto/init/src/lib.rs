@@ -1343,6 +1343,11 @@ pub fn heartbeat_counter(reply: &[u8]) -> Option<u64> {
     (status == 0).then(|| u64::from_le_bytes(counter.try_into().expect("8 bytes")))
 }
 
+#[cfg(any(feature = "vpn", test))]
+mod vpn;
+#[cfg(any(feature = "vpn", test))]
+pub use vpn::*;
+
 #[cfg(test)]
 mod tests {
     #[test]

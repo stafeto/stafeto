@@ -87,6 +87,8 @@ fn main(_: u64) -> u64 {
         rt::console::set(console);
     }
     let serve = rt::budget::take(&mut s, rt::budget::SERVE);
+    #[cfg(feature = "probe-disk-delay")]
+    rt::println!("datafs: read floor {} us", worker::PROBE_DISK_DELAY_US);
     let work = rt::budget::take(&mut s, worker::WORK);
     let args = ServiceArgs::read(s.args()).ok();
     let level = sys::thread_info(&s.thread).map_or(1, |info| info.base);

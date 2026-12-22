@@ -468,6 +468,106 @@ fn load(
     }
 }
 
+#[cfg(feature = "vpn-public")]
+static VPN_OBJECT: AtomicU64 = AtomicU64::new(0);
+
+pub fn vpn_pages(record: &Record) -> u64 {
+    if record.name != table::net::WGD.name {
+        return 0;
+    }
+    #[cfg(feature = "vpn-public")]
+    return if VPN_OBJECT.load(Ordering::Acquire) == 0 {
+        4
+    } else {
+        0
+    };
+    #[cfg(not(feature = "vpn-public"))]
+    1
+}
+
+#[cfg(feature = "vpn-public")]
+fn public_reader(process: &Handle<Process>) -> Result<[u8; 4], Error> {
+    use proto_init::{VPN_ADDRESS, VPN_PUBLIC};
+    static LENGTH: AtomicU64 = AtomicU64::new(0);
+    let size = VPN_PUBLIC as u64;
+    // The single loader worker owns the temporary mapping and publishes
+    // only the narrowed handle. It stays open across all subsequent loads.
+    if VPN_OBJECT.load(Ordering::Acquire) == 0 {
+        let len = sys::memory_info(&view::<Memory>(BOOT))?.size as usize;
+        // SAFETY: the boot image remains mapped read-only for init's lifetime.
+        let bytes = unsafe { core::slice::from_raw_parts(crate::IMAGE as *const u8, len) };
+        let image = bootimg::BootImage::parse(bytes).map_err(|_| Error::InvalidArgs)?;
+        let file = image
+            .files()
+            .find(|f| f.name == proto_init::VPN_CONFIG)
+            .ok_or(Error::InvalidArgs)?;
+        let object = sys::mem_create(size)?;
+        let own = view::<Process>(OWN);
+        sys::mem_map(&own, &object, 0, size, LOADER_WINDOW, Access::ReadWrite)?;
+        // SAFETY: this is the sole mapping of the new object.
+        let result = unsafe {
+            proto_init::public_snapshot(&mut *(LOADER_WINDOW as *mut [u8; VPN_PUBLIC]), file.data)
+        };
+        // SAFETY: the copy returned no references into the temporary window.
+        unsafe { sys::mem_unmap(&own, LOADER_WINDOW, size) }?;
+        let n = u32::from_le_bytes(result.map_err(|_| Error::InvalidArgs)?);
+        let page = sys::handle_duplicate(
+            &object,
+            Rights::MAP_READ | Rights::DUPLICATE | Rights::TRANSFER,
+        )?;
+        object.close()?;
+        LENGTH.store(n.into(), Ordering::Relaxed);
+        VPN_OBJECT.store(page.into_raw().0, Ordering::Release);
+        rt::println!("init: retained public VPN snapshot");
+    }
+    let page = Handle::<Memory>::borrowed(abi::Handle(VPN_OBJECT.load(Ordering::Acquire)));
+    loader::map_narrowed(process, &page, 0, size, VPN_ADDRESS, Access::Read)?;
+    // SAFETY: this instance has yet to run.
+    if unsafe { sys::mem_protect(process, VPN_ADDRESS, size, Access::ReadWrite) }
+        != Err(Error::AccessDenied)
+    {
+        return Err(Error::AccessDenied);
+    }
+    Ok((LENGTH.load(Ordering::Relaxed) as u32).to_le_bytes())
+}
+
+#[cfg(all(feature = "table-vpn", not(feature = "vpn-public")))]
+fn vpn_config(giver: &mut Giver) -> Result<(), Error> {
+    let size = sys::memory_info(&view::<Memory>(BOOT))?.size as usize;
+    // SAFETY: programs() mapped this image read-only for init's lifetime.
+    let bytes = unsafe { core::slice::from_raw_parts(crate::IMAGE as *const u8, size) };
+    let image = bootimg::BootImage::parse(bytes).map_err(|_| Error::InvalidArgs)?;
+    let file = image
+        .files()
+        .find(|f| f.name == proto_init::VPN_CONFIG)
+        .ok_or(Error::InvalidArgs)?;
+    let page = sys::mem_create(proto_init::VPN_PAGE as u64)?;
+    let own = view::<Process>(OWN);
+    // The loader has finished and this worker exclusively owns its window.
+    sys::mem_map(
+        &own,
+        &page,
+        0,
+        proto_init::VPN_PAGE as u64,
+        LOADER_WINDOW,
+        Access::ReadWrite,
+    )?;
+    // SAFETY: the fresh page has one mapping and no handles have been shared.
+    let copied = unsafe {
+        proto_init::vpn_snapshot(
+            &mut *(LOADER_WINDOW as *mut [u8; proto_init::VPN_PAGE]),
+            file.data,
+        )
+    };
+    // SAFETY: the temporary borrow ended before unmapping.
+    unsafe { sys::mem_unmap(&own, LOADER_WINDOW, proto_init::VPN_PAGE as u64) }?;
+    copied.map_err(|_| Error::InvalidArgs)?;
+    let read = sys::handle_duplicate(&page, Rights::MAP_READ | Rights::TRANSFER)?;
+    giver
+        .give(proto_init::VPN_CONFIG, read.erase())
+        .map_err(|_| Error::LimitReached)
+}
+
 /// The start data of an instance of `record` besides its process and
 /// thread (spec 13.3): the copies of the system resource of `resources`;
 /// a copy of each of its DMA objects, made here (`dma`), under its name;
@@ -537,6 +637,10 @@ fn start_data(
         }
     }
     budgets(record, cpus, &mut spawned.giver, &resource)?;
+    #[cfg(all(feature = "table-vpn", not(feature = "vpn-public")))]
+    if record.name == table::net::WGD.name {
+        vpn_config(&mut spawned.giver)?;
+    }
     if record.name == PROCESS_SERVICE
         || record.name == RAM_SERVICE
         || record.name == CLOCK_SERVICE
@@ -573,7 +677,14 @@ fn start_data(
     // The RAM file service has no DMA: its extra arguments are the mount of the data volume.
     // The process service has the line of the roots its table registers (`table::roots_mask`).
     let mut roots = [0; proto_init::ROOTS_LINE_MAX];
+    #[cfg(feature = "vpn-public")]
+    let vpn;
     let first = match table::first_args(table::table(), record.name) {
+        #[cfg(feature = "vpn-public")]
+        _ if record.name == table::net::WGD.name => {
+            vpn = public_reader(&spawned.process)?;
+            &vpn[..]
+        }
         mount if !mount.is_empty() && record.dma.is_empty() => mount,
         _ if record.name == PROCESS_SERVICE => {
             let len = proto_init::write_roots(table::roots_mask(table::table()), &mut roots);

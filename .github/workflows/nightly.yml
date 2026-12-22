@@ -194,6 +194,10 @@ jobs:
       - name: cargo xtask ci --group of the matrix
         run: cargo xtask ci --group "$GROUP" --jobs "$CI_JOBS"
 
+      - name: Delayed disk rates and layered boot
+        if: matrix.group == 'nightly-boots'
+        run: cargo xtask disk-delay
+
       - name: Collect logs
         if: failure()
         run: |

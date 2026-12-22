@@ -50,6 +50,26 @@ A hit checks `channel_info` on the parked session because the page can outlive t
 
 The disk cache figures above describe service reads. `cargo xtask nginx-probe cache` keeps the warm connections for the counted batch and checks for zero service preads. It reports disk reads, service preads (including window parts), other worker jobs and worker CPU separately. `STAFETO_CACHE_BASELINE=1` selects the direct path for comparison. The disk cache break also uses that path.
 
+`cargo xtask disk-delay` runs two checks in `nightly-boots`. Both use
+`probe-disk-delay` in the QEMU image's data service. A timer holds each
+logical read until at least 600 us from submission, including device
+time. The CPU is available during the wait. This models read latency
+at the file service boundary; writes and firmware reads keep their
+ordinary timing.
+
+- `disk-delay data` times the first response byte and compares 2,000
+  checked answers from the data volume with RAM on the same QEMU host.
+  The warm rate must reach half the RAM rate, with fewer than 0.01 disk
+  reads per request and zero service preads. The ratio allows a factor
+  of two for host variation. The read limit detects the two-read path
+  in #951 even on a slow host.
+- `disk-delay root` boots a layered root twice on a fresh NVMe volume.
+  Both boots must show the SSH fingerprint within 120 seconds of QEMU
+  start. The first boot watches for another 125 seconds for the late
+  persistence warning in #994. The second boot must mount the same
+  volume and show the same fingerprint. A late warning fails the check
+  even when the fingerprints match.
+
 ## Limits
 
 The limits of the layered root (layers, snapshots, the index of names, SQUASH) and of the other services are in `docs/layers.md`; a test of `xtask` holds both documents to the constants of the code.
@@ -98,6 +118,12 @@ A descriptor opened before the restart answers EIO to every call but `close`, wh
 BusyBox `vi` of the shell image edits files under `/data`. It writes a file in place (`open` with `O_WRONLY | O_CREAT`, `write`, `ftruncate`, `close`), which the volume serves like any other write: the bytes are durable at the close of the last description. `cargo xtask vi-dialog` types lines into a new file, saves with `:wq`, reads it back with `cat`, edits it again and reads it after a second boot of the same disk.
 
 ## Accounts and homes
+
+On a layered root `datakey` restores the host key and account files from
+older plain volumes, prepares the home directory, signals READY and exits.
+The live layer keeps subsequent changes, including the first host key.
+The watchers described below run only on a plain root: their RAMFS session
+can see only the lower files after copy-up.
 
 The image's `/etc/passwd`, `/etc/group` and `/etc/shadow` are immutable files of the RAM file service. The boot script (`/etc/rc`) moves an ordinary copy over each before anything else runs (the service `datakey` has placed the merge described below as `/etc/<file>.new`; an image without it gets a copy of the image's file), so `adduser`, `addgroup`, `deluser`, `delgroup`, `chpasswd`, `passwd` and `su` write ordinary files.
 
