@@ -182,6 +182,7 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     ("services/traced/", SERVICE),
     ("services/tty/", SERVICE),
     ("services/uart/", SERVICE),
+    ("services/wdog/", SERVICE),
     ("services/virtio-console/", SERVICE),
     ("services/virtio-rng/", SERVICE),
 ];

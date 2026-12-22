@@ -102,6 +102,10 @@ measure = []
 # the loader passes the address of a byte 16550 in x1 and the kernel writes one
 # letter to it at each stage (karch/src/marks.rs). Never in a shipped kernel.
 early-marks = ["karch/early-marks"]
+early-marks-pl011 = ["karch/early-marks-pl011", "early-marks"]
+# A panic and the power-off of init end in PSCI SYSTEM_RESET, with no word on the command line
+# (the builds for the Raspberry Pi 5, whose firmware halts after a SYSTEM_OFF).
+stop-reset = []
 # Probe images of the ITS: the ladder of page sizes starts at 64 KiB, as on
 # Graviton (QEMU takes all three), and the tables are treated as non-shareable
 # (cleaned to the point of coherency by hand).

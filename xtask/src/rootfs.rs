@@ -392,7 +392,7 @@ static UTMPX: [u8; 96] = {
 /// The files the base system owns in the shell image (init and the
 /// services): their directories, the RAM service and the files of the
 /// accounts and the device nodes. Every other file belongs to a package.
-const SYSTEM_PATHS: [&str; 90] = [
+const SYSTEM_PATHS: [&str; 91] = [
     "/bin",
     "/lib",
     "/lib/libc.so",
@@ -438,6 +438,8 @@ const SYSTEM_PATHS: [&str; 90] = [
     "/etc/resolv.conf",
     // The image on VZ with a static address for its second device.
     "/etc/netd.conf",
+    // The image of the Raspberry Pi 5: the limit of the power service (`pi5::limit_file`).
+    "/etc/wdog-limit",
     // The boot script and the files it runs (`rc_files`).
     "/etc/rc",
     "/etc/rc.d",
@@ -911,6 +913,9 @@ pub fn twin(name: &str) -> &str {
     // The image of a large screen (`large_name`) has the files of the image it is made from.
     if let Some(base) = small_name(name) {
         return base;
+    }
+    if name == crate::pi5::QEMU_IMAGE || name == crate::pi5::WAKE_IMAGE {
+        return crate::pi5::IMAGE;
     }
     if crate::layer_cli::is_image(name)
         || crate::switch_response::is_image(name)
@@ -2289,6 +2294,7 @@ pub const IMAGES: &[&str] = &[
     "boot-net-steps-two.img",
     "boot-ash-dialog.img",
     "boot-vi-dialog.img",
+    "boot-pi5.img",
     "boot-doom.img",
     "boot-doom-steps.img",
     "boot-lvgl.img",
@@ -2602,6 +2608,17 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
                 0o444,
                 ROOT,
                 Source::Bytes("bb-tests", crate::busybox_tests::script()),
+            ));
+            files
+        }
+        // The shell of the Raspberry Pi 5: the limit of the unattended run (xtask `pi5 --limit`).
+        "boot-pi5.img" => {
+            let mut files = dialog(name);
+            files.push(of(
+                "/etc/wdog-limit",
+                0o644,
+                ROOT,
+                Source::Bytes("wdog-limit", crate::pi5::limit_file()),
             ));
             files
         }
@@ -4272,6 +4289,7 @@ mod tests {
                 "boot-ramfs.img" => &crate::RAMFS_PROGRAMS,
                 "boot-ash-dialog.img" => shell,
                 "boot-vi-dialog.img" => crate::vi_dialog::programs(),
+                "boot-pi5.img" => crate::pi5::programs(),
                 "boot-doom.img" => crate::doom::programs(),
                 "boot-doom-steps.img" => crate::doom::steps_programs(),
                 "boot-lvgl.img" => crate::lvgl_image::programs(),
@@ -4474,6 +4492,7 @@ mod tests {
         for name in [
             "boot-ash-dialog.img",
             "boot-vi-dialog.img",
+            "boot-pi5.img",
             "boot-doom.img",
             "boot-doom-steps.img",
             "boot-lvgl.img",

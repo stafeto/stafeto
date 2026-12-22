@@ -301,7 +301,7 @@ const fn same(a: &str, b: &str) -> bool {
 /// The record of `table` named `name`: the records of the shell's table are
 /// chosen by name, so that a change of their order elsewhere cannot change this
 /// image.
-const fn named(table: &[Record], name: &str) -> Record {
+pub const fn named(table: &[Record], name: &str) -> Record {
     let mut i = 0;
     while i < table.len() {
         if same(table[i].name, name) {

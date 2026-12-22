@@ -5,6 +5,7 @@
 
 #[macro_use]
 mod out;
+mod pi5;
 mod step_line;
 
 #[cfg(test)]
@@ -2096,6 +2097,11 @@ enum Variant {
     /// The stage marks of the first boot on EC2 (kernel feature `early-marks`,
     /// `xtask aws`).
     EarlyMarks,
+    /// The same on a board whose console is a PL011 the loader tells nothing of
+    /// (kernel feature `early-marks-pl011`, `cargo xtask pi5 --marks`).
+    Pi5Marks,
+    /// The kernel of the Raspberry Pi 5 (kernel feature `stop-reset`, `cargo xtask pi5`).
+    Pi5,
     /// The ITS with the ladder of page sizes from 64 KiB and the tables
     /// treated as non-shareable (kernel features `its-page-64k`,
     /// `its-nonshare`; `cargo xtask efi EFI its-64k`).
@@ -2273,7 +2279,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 109] = [
+    const ALL: [Variant; 111] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2324,6 +2330,8 @@ impl Variant {
         Variant::IdleNoDrain,
         Variant::IdleNoIrq,
         Variant::EarlyMarks,
+        Variant::Pi5Marks,
+        Variant::Pi5,
         Variant::ItsProbe,
         Variant::TestIcountItsSlow,
         Variant::TestIcountItsLoop,
@@ -2441,6 +2449,8 @@ impl Variant {
             Variant::IdleNoDrain => Some("break-idle-drain"),
             Variant::IdleNoIrq => Some("break-idle-irq"),
             Variant::EarlyMarks => Some("early-marks"),
+            Variant::Pi5Marks => Some("early-marks-pl011,stop-reset"),
+            Variant::Pi5 => Some("stop-reset"),
             Variant::ItsProbe => Some("its-page-64k,its-nonshare"),
             Variant::TestIcountItsSlow => Some("icount,its-slow"),
             Variant::TestIcountItsLoop => Some("icount,its-slow,break-its-loop"),
@@ -2579,6 +2589,8 @@ impl Variant {
             Variant::IdleNoDrain => "stafeto-idle-no-drain",
             Variant::IdleNoIrq => "stafeto-idle-no-irq",
             Variant::EarlyMarks => "stafeto-early-marks",
+            Variant::Pi5Marks => "stafeto-pi5-marks",
+            Variant::Pi5 => "stafeto-pi5",
             Variant::ItsProbe => "stafeto-its-probe",
             Variant::TestIcountItsSlow => "stafeto-ktest-icount-its-slow",
             Variant::TestIcountItsLoop => "stafeto-ktest-icount-its-loop",
@@ -3304,6 +3316,8 @@ fn main() {
     let result = match args.first().map(String::as_str) {
         Some("build") => build(Variant::Normal).map(|_| ()),
         Some("aws") => aws::run(&args[1..]),
+        Some("pi5") => pi5::run(&args[1..]),
+        Some("pi5-dialog") => pi5::dialog(),
         Some("efi") => efi::run(&args[1..]),
         Some("efi-breaks") => efi::breaks(),
         Some("ena-breaks") => ena_breaks(),
@@ -4994,6 +5008,9 @@ fn build_kernel(variant: Variant) -> Result<Artifacts, String> {
         && let Some(feature) = DETAIL_BREAK.get()
     {
         cmd.args(["--features", feature]);
+    }
+    if variant == Variant::Pi5Marks {
+        cmd.env("STAFETO_EARLY_PL011", pi5::CONSOLE_PA);
     }
     let target = target_dir();
     // Every variant writes the same cargo output path; a copy next to each image

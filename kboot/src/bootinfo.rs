@@ -239,6 +239,11 @@ pub struct BootInfo {
     /// The first enabled node of an interrupt controller the kernel knows.
     pub gic: Option<Gic>,
     pub psci: PsciConduit,
+    /// `stafeto.panic=reset` in `/chosen/bootargs`: a panic, and the exit of init that asks to power
+    /// off, end in PSCI SYSTEM_RESET with no SYSTEM_OFF at all, so that a machine whose firmware halts after an off (the Raspberry Pi 5
+    /// waits for its power button) boots again. The firmware takes the argument from the
+    /// command line file the boot configuration names.
+    pub panic_reset: bool,
     pub cpus: CpuList,
     /// The first enabled ITS node (spec 9).
     pub its: Option<Its>,
@@ -292,6 +297,8 @@ struct Node<'a> {
     child_cells: Cells,
     compatible: &'a [u8],
     reg: &'a [u8],
+    /// `ranges` of a bus: None without the property, empty for an identity map.
+    ranges: Option<&'a [u8]>,
     device_type: &'a [u8],
     status: &'a [u8],
     method: &'a [u8],
@@ -300,6 +307,7 @@ struct Node<'a> {
     pci_domain: u32,
     initrd_start: Option<u64>,
     initrd_end: Option<u64>,
+    bootargs: &'a [u8],
     no_map: bool,
     rng_seed: Option<Region>,
 }
@@ -311,6 +319,7 @@ impl<'a> Node<'a> {
             child_cells: DEFAULT_CELLS,
             compatible: &[],
             reg: &[],
+            ranges: None,
             device_type: &[],
             status: &[],
             method: &[],
@@ -319,6 +328,7 @@ impl<'a> Node<'a> {
             pci_domain: 0,
             initrd_start: None,
             initrd_end: None,
+            bootargs: &[],
             no_map: false,
             rng_seed: None,
         }
@@ -423,13 +433,102 @@ impl Iterator for RegIter<'_> {
     }
 }
 
+/// Whether the command line `args` (a string property: words apart by white space, ending in 0)
+/// holds the word `wanted`.
+fn has_argument(args: &[u8], wanted: &str) -> bool {
+    args.split(|&b| b.is_ascii_whitespace() || b == 0)
+        .any(|word| word == wanted.as_bytes())
+}
+
+/// `region`, an address of a node at `depth` in the space of its parent, as
+/// the CPUs see it: through the `ranges` of each bus on the way up, the
+/// nearest first. A bus with no `ranges` property, and the root, leave the
+/// address as it is; a bus whose `ranges` hold no entry for it is an error.
+/// `stack[k]` is the node at depth `k`, the root at 1.
+fn translate(
+    stack: &[Node<'_>],
+    depth: usize,
+    mut region: Region,
+) -> Result<Region, BootInfoError> {
+    for k in (2..depth).rev() {
+        let bus = &stack[k];
+        let Some(ranges) = bus.ranges else { continue };
+        if ranges.is_empty() {
+            continue;
+        }
+        let child = bus.child_cells;
+        let parent = stack[k - 1].child_cells.address;
+        if child.address == 0 || child.address > 2 || parent == 0 || parent > 2 || child.size > 2 {
+            return Err(BootInfoError::BadReg);
+        }
+        let entry = 4 * (child.address + parent + child.size) as usize;
+        if !ranges.len().is_multiple_of(entry) {
+            return Err(BootInfoError::BadReg);
+        }
+        let mut found = None;
+        for e in ranges.chunks_exact(entry) {
+            let cell = |from: u32, n: u32| -> Result<u64, BootInfoError> {
+                let at = 4 * from as usize;
+                match n {
+                    1 => Ok(u64::from(be32(e, at)?)),
+                    _ => Ok(be64(e, at)?),
+                }
+            };
+            let from = cell(0, child.address)?;
+            let to = cell(child.address, parent)?;
+            let len = match child.size {
+                0 => 0,
+                n => cell(child.address + parent, n)?,
+            };
+            let covered = region.base >= from
+                && region
+                    .end()
+                    .checked_sub(from)
+                    .is_some_and(|reach| reach <= len);
+            if covered {
+                found = to.checked_add(region.base - from);
+                break;
+            }
+        }
+        // An address that wraps, or an end above the 48 bits of output address, is no device.
+        let base = found.ok_or(BootInfoError::BadReg)?;
+        if base
+            .checked_add(region.size)
+            .is_none_or(|end| end > 1 << 48)
+        {
+            return Err(BootInfoError::BadReg);
+        }
+        region.base = base;
+    }
+    Ok(region)
+}
+
+/// The first region of the `reg` of a device node, in the CPUs' address
+/// space.
+fn first_region(
+    stack: &[Node<'_>],
+    depth: usize,
+    cells: Cells,
+) -> Result<Option<Region>, BootInfoError> {
+    RegIter::new(stack[depth].reg, cells)?
+        .next()
+        .transpose()?
+        .map(|r| translate(stack, depth, r))
+        .transpose()
+}
+
 fn classify(
-    node: &Node<'_>,
-    parent: &str,
+    stack: &[Node<'_>],
     depth: usize,
     cells: Cells,
     info: &mut BootInfo,
 ) -> Result<(), BootInfoError> {
+    let node = &stack[depth];
+    let parent = if depth >= 2 {
+        stack[depth - 1].name
+    } else {
+        ""
+    };
     let top = depth == 2;
     if node.device_type == b"memory\0" || (top && node.named("memory")) {
         for r in RegIter::new(node.reg, cells)? {
@@ -459,6 +558,7 @@ fn classify(
     }
     if top && node.name == "chosen" {
         info.seed = node.rng_seed;
+        info.panic_reset = has_argument(node.bootargs, "stafeto.panic=reset");
     }
     if top && node.named("psci") {
         info.psci = match node.method {
@@ -478,14 +578,16 @@ fn classify(
         info.cpus.push(r.base & MPIDR_AFFINITY);
     }
     if info.uart_pl011.is_none() && node.is_compatible("arm,pl011") {
-        info.uart_pl011 = RegIter::new(node.reg, cells)?.next().transpose()?;
+        // A console that cannot be reached (no entry of the buses' `ranges` covers it) is left
+        // out and the boot goes on without it: the next PL011 of the tree, or the 16550, serves.
+        info.uart_pl011 = first_region(stack, depth, cells).ok().flatten();
     }
     if info.gic.is_none()
         && let Some(version) = node.gic_version()
     {
         let mut regs = RegionList::new();
         for r in RegIter::new(node.reg, cells)? {
-            regs.push(r?)?;
+            regs.push(translate(stack, depth, r?)?)?;
         }
         if regs.as_slice().len() < 2 {
             return Err(BootInfoError::BadReg);
@@ -493,13 +595,10 @@ fn classify(
         info.gic = Some(Gic { version, regs });
     }
     if info.its.is_none() && node.is_compatible("arm,gic-v3-its") {
-        info.its = RegIter::new(node.reg, cells)?
-            .next()
-            .transpose()?
-            .map(|regs| Its {
-                regs,
-                phandle: node.phandle,
-            });
+        info.its = first_region(stack, depth, cells)?.map(|regs| Its {
+            regs,
+            phandle: node.phandle,
+        });
     }
     // Four cells an entry: the RID base, the controller's phandle, the
     // first DeviceID and the length (`#msi-cells` 1).
@@ -523,7 +622,10 @@ fn classify(
 }
 
 /// Collects boot information. `reg` is decoded with the parent's cell sizes;
-/// bus `ranges` are assumed to be identity (true for QEMU `virt` and the A64).
+/// the registers of the console, the interrupt controller and the ITS go
+/// through the `ranges` of the buses above them (the SoC bus of the Raspberry
+/// Pi 5 puts its devices at 0x10_0000_0000). RAM, reserved ranges and the CPUs
+/// lie at the top of the tree.
 pub fn parse(fdt: &Fdt<'_>) -> Result<BootInfo, BootInfoError> {
     let mut info = BootInfo {
         memory: RegionList::new(),
@@ -535,6 +637,7 @@ pub fn parse(fdt: &Fdt<'_>) -> Result<BootInfo, BootInfoError> {
         uart_16550: None,
         gic: None,
         psci: PsciConduit::None,
+        panic_reset: false,
         cpus: CpuList::new(),
         its: None,
         msi_map: [MsiMapEntry::EMPTY; MSI_MAP_ENTRIES],
@@ -563,6 +666,7 @@ pub fn parse(fdt: &Fdt<'_>) -> Result<BootInfo, BootInfoError> {
                     }
                     "compatible" => node.compatible = value,
                     "reg" => node.reg = value,
+                    "ranges" => node.ranges = Some(value),
                     "device_type" => node.device_type = value,
                     "status" => node.status = value,
                     "method" => node.method = value,
@@ -571,6 +675,7 @@ pub fn parse(fdt: &Fdt<'_>) -> Result<BootInfo, BootInfoError> {
                     "linux,pci-domain" => node.pci_domain = be32(value, 0).unwrap_or(0),
                     "linux,initrd-start" => node.initrd_start = number(value),
                     "linux,initrd-end" => node.initrd_end = number(value),
+                    "bootargs" => node.bootargs = value,
                     "no-map" => node.no_map = true,
                     "rng-seed" if !value.is_empty() => {
                         node.rng_seed = Some(Region {
@@ -582,12 +687,12 @@ pub fn parse(fdt: &Fdt<'_>) -> Result<BootInfo, BootInfoError> {
                 }
             }
             Event::EndNode => {
-                let (cells, parent) = if depth >= 2 {
-                    (stack[depth - 1].child_cells, stack[depth - 1].name)
+                let cells = if depth >= 2 {
+                    stack[depth - 1].child_cells
                 } else {
-                    (DEFAULT_CELLS, "")
+                    DEFAULT_CELLS
                 };
-                if let Err(e) = classify(&stack[depth], parent, depth, cells, &mut info) {
+                if let Err(e) = classify(&stack, depth, cells, &mut info) {
                     failure = Some(e);
                 }
                 depth -= 1;
@@ -645,6 +750,8 @@ mod tests {
     const NOCELLS: &[u8] = include_bytes!("../tests/fixtures/nocells.dtb");
     const NOMEM: &[u8] = include_bytes!("../tests/fixtures/nomem.dtb");
     const BADINITRD: &[u8] = include_bytes!("../tests/fixtures/badinitrd.dtb");
+    // The parts of the Raspberry Pi 5 firmware's tree the boot reads (rpi5.dts).
+    const RPI5: &[u8] = include_bytes!("../tests/fixtures/rpi5.dtb");
 
     fn region(base: u64, size: u64) -> Region {
         Region { base, size }
@@ -716,6 +823,262 @@ mod tests {
         assert_eq!(i.initrd, Some(region(0x4800_0000, 0x1000)));
         assert_eq!(i.psci, PsciConduit::Hvc);
         assert_eq!(i.reserved.as_slice(), [region(0x4800_0000, 0x1000)]);
+    }
+
+    #[test]
+    fn rpi5_devices_are_found_through_the_ranges_of_the_soc_bus() {
+        let i = info(RPI5).unwrap();
+        // The disabled RP1 UART comes first in the file's order of buses but
+        // is skipped; the console is the SoC's PL011.
+        assert_eq!(i.uart_pl011, Some(region(0x10_7d00_1000, 0x200)));
+        let gic = i.gic.unwrap();
+        assert_eq!(gic.version, GicVersion::V2);
+        assert_eq!(
+            gic.regs.as_slice(),
+            [
+                region(0x10_7fff_9000, 0x1000),
+                region(0x10_7fff_a000, 0x2000),
+                region(0x10_7fff_c000, 0x2000),
+                region(0x10_7fff_e000, 0x2000),
+            ]
+        );
+        assert_eq!(
+            gic.mapped(),
+            [
+                region(0x10_7fff_9000, 0x1000),
+                region(0x10_7fff_a000, 0x2000)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_panic_action_comes_from_the_command_line() {
+        let tree = |args: &[u8]| {
+            Builder::new()
+                .begin("")
+                .cells("#address-cells", &[2])
+                .cells("#size-cells", &[2])
+                .begin("memory@0")
+                .prop("device_type", b"memory\0")
+                .cells("reg", &[0, 0, 0, 0x100_0000])
+                .end()
+                .begin("chosen")
+                .prop("bootargs", args)
+                .end()
+                .end()
+                .finish()
+        };
+        assert!(
+            !info(&tree(b"console=ttyAMA10,115200\0"))
+                .unwrap()
+                .panic_reset
+        );
+        assert!(
+            info(&tree(b"quiet stafeto.panic=reset\0"))
+                .unwrap()
+                .panic_reset
+        );
+        assert!(info(&tree(b"stafeto.panic=reset\0")).unwrap().panic_reset);
+        // A line end or a tab after the word is white space.
+        assert!(
+            info(&tree(b"quiet stafeto.panic=reset\n\0"))
+                .unwrap()
+                .panic_reset
+        );
+        assert!(
+            info(&tree(b"stafeto.panic=reset\tquiet\0"))
+                .unwrap()
+                .panic_reset
+        );
+        // Only the whole word counts.
+        assert!(
+            !info(&tree(b"xstafeto.panic=reset stafeto.panic=resets\0"))
+                .unwrap()
+                .panic_reset
+        );
+        assert!(!info(&tree(b"\0")).unwrap().panic_reset);
+        assert!(!info(VIRT).unwrap().panic_reset);
+    }
+
+    #[test]
+    fn rpi5_memory_reservations_and_cpus() {
+        let i = info(RPI5).unwrap();
+        assert_eq!(i.memory.as_slice(), [region(0, 0x3fc0_0000)]);
+        assert_eq!(i.psci, PsciConduit::Smc);
+        assert!(i.panic_reset);
+        assert_eq!(i.cpus.as_slice(), [0, 0x100, 0x200, 0x300]);
+        assert_eq!(i.initrd, Some(region(0x0800_0000, 0x40_0000)));
+        // The BL31 region, the bootloader's configuration (above RAM; the
+        // disabled node with no size is left out) and the memreserve of the
+        // VideoCore, in the tree's order, the memreserve last.
+        assert_eq!(
+            i.reserved.as_slice(),
+            [
+                region(0, 0x8_0000),
+                region(0x3fd1_9ac0, 0x3d),
+                region(0x3fc0_0000, 0x40_0000),
+            ]
+        );
+        assert_eq!(
+            i.no_map.as_slice(),
+            [region(0, 0x8_0000), region(0x3fd1_9ac0, 0x3d)]
+        );
+    }
+
+    /// A tree whose SoC bus `ranges` cover 0x1000 bytes at child address 0.
+    fn soc_tree(ranges: Option<&[u32]>, reg: &[u32]) -> Vec<u8> {
+        let mut soc = Builder::new()
+            .begin("")
+            .cells("#address-cells", &[2])
+            .cells("#size-cells", &[2])
+            .begin("memory@0")
+            .prop("device_type", b"memory\0")
+            .cells("reg", &[0, 0, 0, 0x100_0000])
+            .end()
+            .begin("soc")
+            .cells("#address-cells", &[1])
+            .cells("#size-cells", &[1]);
+        soc = match ranges {
+            Some(r) => soc.cells("ranges", r),
+            None => soc,
+        };
+        soc.begin("serial@100")
+            .prop("compatible", b"arm,pl011\0")
+            .cells("reg", reg)
+            .end()
+            .end()
+            .end()
+            .finish()
+    }
+
+    /// The same bus with a GIC node of `reg` for the console.
+    fn soc_gic_tree(ranges: Option<&[u32]>, reg: &[u32]) -> Vec<u8> {
+        let mut soc = Builder::new()
+            .begin("")
+            .cells("#address-cells", &[2])
+            .cells("#size-cells", &[2])
+            .begin("memory@0")
+            .prop("device_type", b"memory\0")
+            .cells("reg", &[0, 0, 0, 0x100_0000])
+            .end()
+            .begin("soc")
+            .cells("#address-cells", &[1])
+            .cells("#size-cells", &[1]);
+        soc = match ranges {
+            Some(r) => soc.cells("ranges", r),
+            None => soc,
+        };
+        soc.begin("intc@100")
+            .prop("compatible", b"arm,gic-400\0")
+            .cells("reg", reg)
+            .end()
+            .end()
+            .end()
+            .finish()
+    }
+
+    #[test]
+    fn a_bus_without_ranges_leaves_its_addresses_alone() {
+        let blob = soc_tree(None, &[0x100, 0x20]);
+        assert_eq!(info(&blob).unwrap().uart_pl011, Some(region(0x100, 0x20)));
+    }
+
+    #[test]
+    fn empty_ranges_are_the_identity() {
+        let blob = soc_tree(Some(&[]), &[0x100, 0x20]);
+        assert_eq!(info(&blob).unwrap().uart_pl011, Some(region(0x100, 0x20)));
+    }
+
+    #[test]
+    fn ranges_move_a_device_to_the_parents_space() {
+        // child 0..0x1000 is parent 0x2_0000_0000.
+        let blob = soc_tree(Some(&[0, 2, 0, 0x1000]), &[0x100, 0x20]);
+        assert_eq!(
+            info(&blob).unwrap().uart_pl011,
+            Some(region(0x2_0000_0100, 0x20))
+        );
+    }
+
+    #[test]
+    fn a_console_outside_every_range_is_left_out_and_the_boot_goes_on() {
+        let blob = soc_tree(Some(&[0, 2, 0, 0x1000]), &[0x1000, 0x20]);
+        let i = info(&blob).unwrap();
+        assert_eq!((i.uart_pl011, i.memory.as_slice().len()), (None, 1));
+        let blob = soc_tree(Some(&[0, 2, 0, 0x1000]), &[0xff0, 0x20]);
+        assert_eq!(info(&blob).unwrap().uart_pl011, None);
+    }
+
+    #[test]
+    fn a_gic_outside_every_range_is_refused() {
+        let blob = soc_gic_tree(Some(&[0, 2, 0, 0x1000]), &[0x1000, 0x20, 0x1100, 0x20]);
+        assert_eq!(info(&blob), Err(BootInfoError::BadReg));
+    }
+
+    #[test]
+    fn a_translated_address_that_wraps_or_leaves_48_bits_is_refused() {
+        // The parent address 0xffff_ffff_ffff_ffff plus the offset wraps.
+        let blob = soc_gic_tree(
+            Some(&[0, 0xffff_ffff, 0xffff_ffff, 0x1000]),
+            &[0x100, 0x20, 0x200, 0x20],
+        );
+        assert_eq!(info(&blob), Err(BootInfoError::BadReg));
+        // The end of the region lies above 2^48.
+        let blob = soc_gic_tree(Some(&[0, 0x1_0000, 0, 0x1000]), &[0x100, 0x20, 0x200, 0x20]);
+        assert_eq!(info(&blob), Err(BootInfoError::BadReg));
+        // The last address below 2^48 still passes.
+        let blob = soc_gic_tree(
+            Some(&[0, 0xffff, 0xffff_f000, 0x1000]),
+            &[0x100, 0x20, 0x200, 0x20],
+        );
+        assert!(info(&blob).is_ok());
+    }
+
+    #[test]
+    fn ranges_of_two_buses_add_up() {
+        // soc: child 0 is parent 0x10_0000_0000; the bus in it: child 0 is 0x2000 of the soc.
+        let blob = Builder::new()
+            .begin("")
+            .cells("#address-cells", &[2])
+            .cells("#size-cells", &[2])
+            .begin("memory@0")
+            .prop("device_type", b"memory\0")
+            .cells("reg", &[0, 0, 0, 0x100_0000])
+            .end()
+            .begin("soc")
+            .cells("#address-cells", &[1])
+            .cells("#size-cells", &[1])
+            .cells("ranges", &[0, 0x10, 0, 0x8000_0000])
+            .begin("bus")
+            .cells("#address-cells", &[1])
+            .cells("#size-cells", &[1])
+            .cells("ranges", &[0, 0x2000, 0x100])
+            .begin("serial@10")
+            .prop("compatible", b"arm,pl011\0")
+            .cells("reg", &[0x10, 0x20])
+            .end()
+            .end()
+            .end()
+            .end()
+            .finish();
+        assert_eq!(
+            info(&blob).unwrap().uart_pl011,
+            Some(region(0x10_0000_2010, 0x20))
+        );
+    }
+
+    #[test]
+    fn a_device_at_the_end_of_a_range_is_inside_it() {
+        let blob = soc_tree(Some(&[0, 2, 0, 0x1000]), &[0xfe0, 0x20]);
+        assert_eq!(
+            info(&blob).unwrap().uart_pl011,
+            Some(region(0x2_0000_0fe0, 0x20))
+        );
+    }
+
+    #[test]
+    fn a_bad_length_of_ranges_is_refused() {
+        let blob = soc_gic_tree(Some(&[0, 2, 0]), &[0x100, 0x20, 0x200, 0x20]);
+        assert_eq!(info(&blob), Err(BootInfoError::BadReg));
     }
 
     #[test]

@@ -127,8 +127,10 @@ pub const NET_SERVICE: &str = "net";
 pub const ENTROPY_SERVICE: &str = "entropy";
 /// The clients init gives the RAM file service's boot profile
 /// (proto_fs::BOOT_PROFILE): the diagnostic client of the RAM service and
-/// the network service, which reads `/etc/netd.conf` as the boot root.
+/// the network service, which reads `/etc/netd.conf` as the boot root, and the power service of the
+/// Raspberry Pi 5, which reads `/etc/wdog-limit` and looks for `/run/reboot`.
 pub const BOOT_PROFILE_CLIENTS: &[&str] = &[
+    POWER_SERVICE,
     "ramfs-probe",
     NET_SERVICE,
     "layer-probe",
@@ -1803,6 +1805,7 @@ pub mod net;
 pub mod never;
 pub mod normal;
 pub mod pc_probe;
+pub mod pi5;
 pub mod pkg;
 pub mod ramfs;
 pub mod shutdown;
@@ -1944,7 +1947,8 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-shutdown") as usize
     + cfg!(feature = "table-stop-handlers") as usize
     + cfg!(feature = "table-power-button") as usize
-    + cfg!(feature = "table-aws-qemu") as usize;
+    + cfg!(feature = "table-aws-qemu") as usize
+    + cfg!(feature = "table-pi5") as usize;
 /// The kind of image this build is: the AWS image (or its stand on QEMU, `table-aws-qemu`), the image that ships (no table feature), or a
 /// probe image (`watch::Image`).
 pub const IMAGE: crate::watch::Image = if cfg!(feature = "table-aws")
@@ -2102,7 +2106,8 @@ const _: () = assert!(
     feature = "table-shutdown",
     feature = "table-stop-handlers",
     feature = "table-power-button",
-    feature = "table-aws-qemu"
+    feature = "table-aws-qemu",
+    feature = "table-pi5"
 )))]
 pub const TABLE: &[Record] = normal::TABLE;
 #[cfg(feature = "table-ramfs")]
@@ -2197,6 +2202,8 @@ pub const TABLE: &[Record] = vz::TABLE;
 pub const TABLE: &[Record] = vz::POSIX_ABI_TABLE;
 #[cfg(feature = "table-busybox-dialog-vz")]
 pub const TABLE: &[Record] = vz::BUSYBOX_DIALOG_TABLE;
+#[cfg(feature = "table-pi5")]
+pub const TABLE: &[Record] = pi5::TABLE;
 #[cfg(feature = "table-aws")]
 pub const TABLE: &[Record] = aws::TABLE;
 #[cfg(feature = "table-aws-qemu")]
@@ -2434,6 +2441,7 @@ pub const ALL_TABLES: &[&[Record]] = &[
     ramfs::POSIX_MAP_BIG_TABLE,
     aws::TABLE,
     aws::QEMU_TABLE,
+    pi5::TABLE,
     net::NET_TABLE,
     net::NET_TRACED_TABLE,
     net::NET_TWO_TABLE,
@@ -4369,7 +4377,7 @@ mod tests {
     /// takes its key from it, so a network service has the entropy
     /// service in its image, and a POSIX process that asks for it too.
     #[test]
-    fn a_client_of_the_entropy_service_has_it_and_only_two_images_go_without_a_driver() {
+    fn a_client_of_the_entropy_service_has_it_and_only_three_images_go_without_a_driver() {
         let mut seed_only = 0;
         let tables = all_tables().into_iter().chain([entropy::SEED_TABLE]);
         for table in tables {
@@ -4394,7 +4402,10 @@ mod tests {
                 );
             }
         }
-        assert_eq!(seed_only, 2, "EC2's image and the probe of the seed");
+        assert_eq!(
+            seed_only, 3,
+            "EC2's image, the probe of the seed and the Raspberry Pi 5's image"
+        );
     }
 
     #[test]
