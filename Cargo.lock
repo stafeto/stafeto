@@ -2685,6 +2685,7 @@ name = "wdog"
 version = "0.10.0-pre.0"
 dependencies = [
  "abi",
+ "levels",
  "posix-fs",
  "proto-fs",
  "proto-init",

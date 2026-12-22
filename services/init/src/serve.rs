@@ -2541,6 +2541,19 @@ impl Init {
             return refuse(Error::BadState);
         }
         let at = now();
+        #[cfg(feature = "break-heartbeat-hang")]
+        if at > 40 * 1_000_000_000 {
+            // The planted fault: init blocks here in a call nobody answers, as a real hang does,
+            // and never answers a heartbeat again. A thread that waits in a call frees its CPU,
+            // so the reset that follows shows that the feed depends on init's answers and not on
+            // a thread that starves the rest.
+            let hole = sys::channel_create(1);
+            loop {
+                if let Ok(hole) = &hole {
+                    let _ = sys::receive(hole);
+                }
+            }
+        }
         if let Some(silent_ns) = entry.watch.as_mut().and_then(|w| w.recovered(at)) {
             println!(
                 "init: {} recovered after {} ms",
