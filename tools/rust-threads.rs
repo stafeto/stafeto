@@ -309,9 +309,26 @@ pub fn locale_default() {
         assert_eq!((n, wc), (2, 0x434));
         assert!(!libc::setlocale(libc::LC_ALL, c"C".as_ptr()).is_null());
         assert_eq!(__ctype_get_mb_cur_max(), 1);
-        // A name with no file keeps the encoding UTF-8, as in musl.
-        assert!(!libc::setlocale(libc::LC_ALL, c"ru_RU".as_ptr()).is_null());
+        // A name the program gives and no data has is refused (POSIX; libc++ throws on it):
+        // newlocale is NULL with ENOENT, setlocale is NULL and leaves the locale as it was.
+        *libc::__errno_location() = 0;
+        assert!(libc::newlocale(0x7fff_ffff, c"xx_XX.UTF-8".as_ptr(), core::ptr::null_mut()).is_null());
+        assert_eq!(*libc::__errno_location(), libc::ENOENT);
+        assert!(libc::setlocale(libc::LC_ALL, c"xx_XX.UTF-8".as_ptr()).is_null());
+        assert_eq!(__ctype_get_mb_cur_max(), 1);
+        for known in [c"C", c"POSIX", c"C.UTF-8", c"C.utf8"] {
+            let l = libc::newlocale(0x7fff_ffff, known.as_ptr(), core::ptr::null_mut());
+            assert!(!l.is_null());
+            libc::freelocale(l);
+            assert!(!libc::setlocale(libc::LC_ALL, known.as_ptr()).is_null());
+        }
+        assert!(!libc::setlocale(libc::LC_ALL, c"C".as_ptr()).is_null());
+        // A name from the environment with no data is kept with the encoding UTF-8, as in musl.
+        libc::setenv(c"LANG".as_ptr(), c"ru_RU".as_ptr(), 1);
+        assert!(!libc::setlocale(libc::LC_ALL, c"".as_ptr()).is_null());
         assert_eq!(__ctype_get_mb_cur_max(), 4);
+        libc::unsetenv(c"LANG".as_ptr());
+        assert!(!libc::setlocale(libc::LC_ALL, c"C".as_ptr()).is_null());
         // The locale of a thread: newlocale keeps the encoding of C.UTF-8, and a locale made
         // without LC_CTYPE takes that of its base. duplocale of the global locale is a copy.
         let utf8 = libc::newlocale(0x7fff_ffff, c"C.UTF-8".as_ptr(), core::ptr::null_mut());
