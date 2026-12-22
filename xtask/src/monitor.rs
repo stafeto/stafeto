@@ -332,7 +332,7 @@ mod tests {
         use std::os::unix::net::UnixListener;
         let path = std::env::temp_dir().join(format!(
             "stafeto-monitor-test-{name}-{}",
-            std::process::id()
+            crate::unique_id()
         ));
         let _ = std::fs::remove_file(&path);
         let listener = UnixListener::bind(&path).expect("bind");

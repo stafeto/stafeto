@@ -327,15 +327,20 @@ pub(crate) fn capture(
     run.send(&format!(
         "echo begin-$S-{marker}; {command}; echo end-$S-{marker}"
     ))?;
-    run.expect_line(&end, |l| l.trim() == end, within)?;
-    let text = run.lines();
+    run.expect_line(&end, |l| l.trim_end().ends_with(&end), within)?;
+    captured_lines(run.lines(), &begin, &end)
+}
+
+// The expanded marker can follow an interrupted command echo. The typed
+// command itself contains the literal $S and cannot satisfy this suffix.
+fn captured_lines(text: &[String], begin: &str, end: &str) -> Result<Vec<String>, String> {
     let first = text
         .iter()
-        .rposition(|l| l.trim() == begin)
+        .rposition(|l| l.trim_end().ends_with(begin))
         .ok_or_else(|| format!("no {begin} line"))?;
     let last = text
         .iter()
-        .rposition(|l| l.trim() == end)
+        .rposition(|l| l.trim_end().ends_with(end))
         .ok_or_else(|| format!("no {end} line"))?;
     // The lines of the counted steps of the service come at any time.
     Ok(text
@@ -823,6 +828,23 @@ fn image_has_tls_files(path: &Path, name: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shell_markers_survive_a_cut_echo_and_require_expansion() {
+        let lines = [
+            "/ # echo begin-$Sbegin-ok-probe".to_string(),
+            "result".to_string(),
+            "service step: end-ok-probe".to_string(),
+        ];
+        let read = |lines: &[String]| captured_lines(lines, "begin-ok-probe", "end-ok-probe");
+        assert_eq!(read(&lines).unwrap(), ["result"]);
+        let mut bad = lines.clone();
+        bad[0] = "/ # echo begin-$S-probe".into();
+        assert!(read(&bad).is_err());
+        let mut bad = lines;
+        bad[2].push_str("-other");
+        assert!(read(&bad).is_err());
+    }
 
     /// The note of OpenSSL's source names the programs that link it.
     #[test]

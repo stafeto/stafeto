@@ -113,7 +113,7 @@ pub fn vi_dialog() -> Result<(), String> {
     nano_build()?;
     let kernel = build(Variant::Normal)?;
     let image = build_boot_image(IMAGE, programs(), BOOT_PROFILE)?;
-    let disk = std::env::temp_dir().join(format!("stafeto-vi-dialog-{}.img", std::process::id()));
+    let disk = std::env::temp_dir().join(format!("stafeto-vi-dialog-{}.img", crate::unique_id()));
     let result: Result<(), String> = (|| {
         qemu::store_file(&disk, DISK_BYTES, true)?;
         // The first boot: the blank volume is formatted, vi makes the file and edits it.

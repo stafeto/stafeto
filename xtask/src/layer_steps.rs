@@ -34,8 +34,6 @@ const IMAGE: &str = "boot-layer-steps.img";
 
 /// The writing of the image: the programs of every break are built and copied to the same place.
 static IMAGE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-/// The runs of this process, for the names of the files of a run.
-static RUNS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 /// The directory of the disk of a run: `/dev/shm` when it has room for twice the image (the image
 /// is a sparse file, but the copy of 64 MiB and the volume fill part of it), else the temporary
 /// directory. Under `-icount` with `sleep=on` the idle time of the guest runs at the real time of the
@@ -339,8 +337,7 @@ fn boot_with(
     // The jobs of `ci` run as threads of one process, and the breaks differ in the programs of the
     // same image name: the image is written and copied under a lock, and each run boots and keeps
     // files of its own (the number of the run and the process).
-    let run = RUNS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tag = format!("{}-{run}", std::process::id());
+    let tag = crate::unique_id();
     let own = std::env::temp_dir().join(format!("stafeto-layer-steps-{tag}-boot.img"));
     {
         let _writing = IMAGE_LOCK

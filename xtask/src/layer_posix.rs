@@ -37,13 +37,6 @@ const IMAGE: &str = "boot-layer-posix.img";
 /// done one at a time and each run boots from a copy of its own.
 static IMAGE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// A number no other run of this process has.
-fn seq() -> u32 {
-    use std::sync::atomic::{AtomicU32, Ordering};
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    NEXT.fetch_add(1, Ordering::Relaxed)
-}
-
 const ASH_IMAGE: &str = "boot-layer-ash.img";
 const ASH_ENDS: &str = "init: busybox-probe ended: ";
 
@@ -488,11 +481,8 @@ pub fn read_ash(lines: &[String]) -> Result<(), String> {
 
 /// A disk for a run: the volume of the probe, made offline.
 fn new_disk() -> Result<Disk, String> {
-    let disk = Disk(std::env::temp_dir().join(format!(
-        "stafeto-layer-posix-{}-{}.img",
-        std::process::id(),
-        seq()
-    )));
+    let disk =
+        Disk(std::env::temp_dir().join(format!("stafeto-layer-posix-{}.img", crate::unique_id())));
     crate::data_image::make_layer_posix_volume(&disk.0, DISK_BYTES)?;
     Ok(disk)
 }
@@ -562,11 +552,7 @@ fn boot_machine(
             env,
             extra,
         )?;
-        let own = made.with_file_name(format!(
-            "boot-layer-posix-run-{}-{}.img",
-            std::process::id(),
-            seq()
-        ));
+        let own = made.with_file_name(format!("boot-layer-posix-run-{}.img", crate::unique_id()));
         std::fs::copy(&made, &own).map_err(|e| format!("{}: {e}", own.display()))?;
         own
     };
@@ -1835,9 +1821,8 @@ const BUILDING_BREAK_LIMIT: std::time::Duration = std::time::Duration::from_secs
 
 fn building_disk() -> Result<Disk, String> {
     let disk = Disk(std::env::temp_dir().join(format!(
-        "stafeto-layer-posix-building-{}-{}.img",
-        std::process::id(),
-        seq()
+        "stafeto-layer-posix-building-{}.img",
+        crate::unique_id()
     )));
     crate::data_image::make_layer_steps_volume(&disk.0, crate::layer_steps::DISK_BYTES)?;
     Ok(disk)
@@ -1911,9 +1896,8 @@ const WALKING_MIN_MS: u64 = 5_000;
 
 pub(crate) fn walking_disk() -> Result<Disk, String> {
     let disk = Disk(std::env::temp_dir().join(format!(
-        "stafeto-layer-posix-walking-{}-{}.img",
-        std::process::id(),
-        seq()
+        "stafeto-layer-posix-walking-{}.img",
+        crate::unique_id()
     )));
     crate::data_image::make_layer_posix_fill_volume(&disk.0, crate::data_image::DEFAULT_SIZE)?;
     Ok(disk)
@@ -2634,9 +2618,8 @@ pub fn copy(machine: &qemu::Machine) -> Result<(), String> {
 
 fn copy_disk() -> Result<Disk, String> {
     let disk = Disk(std::env::temp_dir().join(format!(
-        "stafeto-layer-posix-copy-{}-{}.img",
-        std::process::id(),
-        seq()
+        "stafeto-layer-posix-copy-{}.img",
+        crate::unique_id()
     )));
     crate::data_image::make_layer_posix_volume(&disk.0, COPY_DISK_BYTES)?;
     Ok(disk)
@@ -3467,9 +3450,8 @@ pub fn cut_lower_files() -> Vec<crate::rootfs::RootFile> {
 
 pub(crate) fn small_disk(name: &str, bytes: u64) -> Result<Disk, String> {
     let disk = Disk(std::env::temp_dir().join(format!(
-        "stafeto-layer-posix-{name}-{}-{}.img",
-        std::process::id(),
-        seq()
+        "stafeto-layer-posix-{name}-{}.img",
+        crate::unique_id()
     )));
     crate::data_image::make_layer_posix_volume(&disk.0, bytes)?;
     Ok(disk)
@@ -4081,7 +4063,7 @@ mod tests {
                 .map(|_| {
                     scope.spawn(|| {
                         let disk = new_disk().unwrap();
-                        (format!("{}", seq()), disk.0.clone())
+                        (crate::unique_id(), disk.0.clone())
                     })
                 })
                 .collect();

@@ -199,7 +199,7 @@ fn check(path: &Path, base: [u64; 4]) -> Result<(), String> {
         }
     }
     let output = target_dir().join(format!("start-stack-{elf}.txt"));
-    let part = output.with_extension(format!("{}.part", std::process::id()));
+    let part = output.with_extension(format!("{}.part", crate::unique_id()));
     std::fs::write(&part, report)
         .and_then(|()| std::fs::rename(&part, &output))
         .map_err(|e| e.to_string())?;

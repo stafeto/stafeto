@@ -5633,7 +5633,6 @@ fn image_lock(name: &str) -> Arc<Mutex<()>> {
 /// copies of one image name differ by the number of the call, so two jobs never boot one file. A
 /// copy that is a day old is removed when the first one of a run is made.
 fn private_image(name: &str, shared: &Path) -> Result<PathBuf, String> {
-    static COPIES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static PRUNE: std::sync::Once = std::sync::Once::new();
     let dir = target_dir().join("private-images");
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -5651,9 +5650,8 @@ fn private_image(name: &str, shared: &Path) -> Result<PathBuf, String> {
             }
         }
     });
-    let n = COPIES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let stem = name.strip_suffix(".img").unwrap_or(name);
-    let own = dir.join(format!("{stem}-{}-{n}.img", std::process::id()));
+    let own = dir.join(format!("{stem}-{}.img", unique_id()));
     std::fs::copy(shared, &own).map_err(|e| format!("{}: {e}", shared.display()))?;
     Ok(own)
 }
@@ -9389,7 +9387,7 @@ fn posix_procs_repeat(machine: &qemu::Machine, count: usize) -> Result<(), Strin
             .as_nanos();
         let path = std::env::temp_dir().join(format!(
             "stafeto-posix-procs-{}-{stamp}",
-            std::process::id()
+            crate::unique_id()
         ));
         std::fs::create_dir(&path).map_err(|error| error.to_string())?;
         println!("posix-procs repeated console logs: {}", path.display());
@@ -20777,6 +20775,50 @@ mod tests {
                 files.push(path);
             }
         }
+    }
+
+    #[test]
+    fn probe_scratch_names_use_the_job_sequence() {
+        let src = root().join("xtask/src");
+        let mut files = Vec::new();
+        rust_files(&src, &mut files);
+        assert!(!files.is_empty());
+        let mut found = Vec::new();
+        for path in files {
+            let name = path.strip_prefix(&src).unwrap();
+            let text = std::fs::read_to_string(&path).unwrap();
+            let mut test_only = false;
+            let mut previous = "";
+            let mut function = "";
+            for (index, line) in text.lines().enumerate() {
+                // Tagged host fixtures in top-level test modules have their own names.
+                if previous == "#[cfg(test)]" && line.contains("mod ") && line.ends_with('{') {
+                    test_only = true;
+                } else if line == "}" {
+                    test_only = false;
+                    function = "";
+                }
+                previous = line;
+                if let Some((_, rest)) = line.split_once("fn ") {
+                    function = rest.split('(').next().unwrap();
+                }
+                if !test_only
+                    && line
+                        .split_whitespace()
+                        .collect::<String>()
+                        .contains(concat!("process::", "id("))
+                    && !matches!(
+                        (name.to_str().unwrap(), function),
+                        ("main.rs", "unique_id")
+                            | ("keys.rs", "temp_beside")
+                            | ("otel_live.rs", "run_name")
+                    )
+                {
+                    found.push(format!("{}:{} {function}", name.display(), index + 1));
+                }
+            }
+        }
+        assert!(found.is_empty(), "use crate::unique_id(): {found:?}");
     }
 
     /// Each access of arch::mmio and rt::mmio is one plain `ldr` or `str`

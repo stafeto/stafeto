@@ -334,12 +334,7 @@ pub fn measure_sealed(stack: &[u8]) -> Result<Reads, String> {
 }
 
 fn measure_with(stack: &[u8], sealed: bool) -> Result<Reads, String> {
-    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let dir = std::env::temp_dir().join(format!(
-        "stafeto-layer-reads-{}-{}",
-        std::process::id(),
-        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-    ));
+    let dir = std::env::temp_dir().join(format!("stafeto-layer-reads-{}", crate::unique_id()));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let file = dir.join("volume.img");
     let made = data_image::make_layer_steps_volume(&file, crate::layer_steps::DISK_BYTES);

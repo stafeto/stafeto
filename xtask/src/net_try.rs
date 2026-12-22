@@ -1407,7 +1407,7 @@ pub fn delayed_root() -> Result<(), String> {
     kernel.boot_image = image_with_programs(&programs)?;
     let firmware = efi::firmware()?;
     let loader = efi::build_loader(&[])?;
-    let dir = crate::target_dir().join(format!("disk-delay-{}", std::process::id()));
+    let dir = crate::target_dir().join(format!("disk-delay-{}", crate::unique_id()));
     std::fs::create_dir(&dir).map_err(|e| e.to_string())?;
     let esp = dir.join("esp.raw");
     let disk = dir.join("data.raw");

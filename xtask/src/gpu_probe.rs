@@ -274,9 +274,7 @@ impl Scratch {
         // One directory for each probe: the probes of a group run in threads
         // of one process, and two of them in one directory would bind the
         // same monitor socket and delete each other's screenshots.
-        static COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-        let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("stafeto-gpu-{}-{n}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("stafeto-gpu-{}", crate::unique_id()));
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         Ok(Scratch(dir))
     }

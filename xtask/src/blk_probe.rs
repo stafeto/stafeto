@@ -141,7 +141,7 @@ impl Files {
         let name = |what: &str| {
             std::env::temp_dir().join(format!(
                 "stafeto-blk-{}-{machine}-{run}-{what}",
-                std::process::id()
+                crate::unique_id()
             ))
         };
         Files {
@@ -454,6 +454,7 @@ mod tests {
     #[test]
     fn the_files_of_the_jobs_share_none_and_go_with_their_run() {
         let sets: Vec<Files> = vec![
+            Files::new(&qemu::VIRT, "probe"),
             Files::new(&qemu::VIRT, "probe"),
             Files::new(&qemu::VIRT_V3, "probe"),
             Files::new(&qemu::VIRT, "faults"),
