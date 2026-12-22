@@ -55,8 +55,11 @@ fuzz_target!(|data: &[u8]| {
     let memory = info.memory.as_slice();
     let no_map = info.no_map.as_slice();
     if let Ok(list) = usable::<32>(memory, no_map) {
-        for r in list.as_slice() {
+        let mut last_end = 0;
+        for (i, r) in list.as_slice().iter().enumerate() {
             assert!(r.size > 0);
+            assert!(i == 0 || r.base >= last_end, "in order, no overlap");
+            last_end = r.end();
             assert!(
                 memory
                     .iter()
