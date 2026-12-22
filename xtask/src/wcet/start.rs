@@ -54,8 +54,26 @@ pub fn start_stack() -> Result<(), String> {
     }
 }
 
-// Two local functions can have the same demangled name and offset.
-type Sites = BTreeMap<(String, String, u64), usize>;
+type Sites = BTreeMap<(String, String), usize>;
+
+fn caller_name(name: &str) -> String {
+    let name = name.split_once(" (.").map_or(name, |(base, _)| base);
+    let name = name.split_once(".llvm.").map_or(name, |(base, _)| base);
+    let name = match name.rsplit_once("::h") {
+        Some((base, hash)) if hash.len() == 16 && hash.bytes().all(|b| b.is_ascii_hexdigit()) => {
+            base
+        }
+        _ => name,
+    };
+    // relibc's prefix keeps LLVM from demangling the Rust v0 crate path.
+    if name.starts_with("__relibc__R")
+        && let Some((prefix, rest)) = name.split_once("Cs")
+        && let Some((_, path)) = rest.split_once('_')
+    {
+        return format!("{prefix}C{path}");
+    }
+    name.to_owned()
+}
 
 fn allowances(elf: &str) -> Result<Sites, String> {
     let mut sites = BTreeMap::new();
@@ -64,19 +82,22 @@ fn allowances(elf: &str) -> Result<Sites, String> {
         .filter(|s| !s.starts_with('#'))
     {
         let fields: Vec<_> = line.split(" | ").collect();
-        let [image, op, offsets, caller, reason] = fields.as_slice() else {
+        let [image, op, count, caller, reason] = fields.as_slice() else {
             return Err(format!("bad startup site: {line}"));
         };
         if reason.trim().is_empty() {
             return Err(format!("startup site needs a reason: {line}"));
         }
         if *image == elf {
-            for offset in offsets.split(',') {
-                let bytes =
-                    super::parse_hex(offset).ok_or_else(|| format!("bad offset: {line}"))?;
-                *sites
-                    .entry((caller.to_string(), op.to_string(), bytes))
-                    .or_default() += 1;
+            let count = count
+                .parse::<usize>()
+                .map_err(|_| format!("bad count: {line}"))?;
+            if count == 0
+                || sites
+                    .insert((caller.to_string(), op.to_string()), count)
+                    .is_some()
+            {
+                return Err(format!("empty or duplicate startup allowance: {line}"));
             }
         }
     }
@@ -131,9 +152,10 @@ fn check(path: &Path, base: [u64; 4]) -> Result<(), String> {
         let calls = image.callees(f);
         for (addr, op) in calls.indirect {
             let offset = addr - function.start;
-            let line = format!("{addr:#x} {op} {offset:#x} {}", function.name);
+            let caller = caller_name(&function.name);
+            let line = format!("{addr:#x} {op} {offset:#x} {caller}");
             let _ = writeln!(report, "{line}");
-            match sites.get_mut(&(function.name.clone(), op, offset)) {
+            match sites.get_mut(&(caller, op)) {
                 Some(n) if *n > 0 => *n -= 1,
                 _ => failures.push(format!("{elf}: unreviewed indirect transfer: {line}")),
             }
