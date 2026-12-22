@@ -60,6 +60,10 @@ pub const NAME_TOO_LONG: i32 = 36;
 /// ENOENT, for an empty pathname.
 pub const NO_ENTRY: i32 = 2;
 
+/// The call that makes the canonical path of a directory: the path of the directory, the buffer for
+/// the answer, the length of the answer or the errno.
+pub type Directory<'a> = dyn FnMut(&[u8], &mut [u8; MAX_PATH + 1]) -> Result<usize, i32> + 'a;
+
 /// A pathname of up to `PATHNAME_MAX` bytes as a path of up to `MAX_PATH` bytes that names the same
 /// object (the canonical directory of everything before the last component, the last component
 /// as written, and its slash if it had one). `start` is the canonical absolute directory a
@@ -79,7 +83,7 @@ pub const NO_ENTRY: i32 = 2;
 pub fn shorten(
     start: &[u8],
     path: &[u8],
-    directory: &mut dyn FnMut(&[u8], &mut [u8; MAX_PATH + 1]) -> Result<usize, i32>,
+    directory: &mut Directory<'_>,
     out: &mut [u8; MAX_PATH + 1],
 ) -> Result<usize, i32> {
     if path.is_empty() {
@@ -188,7 +192,7 @@ fn flush(
     here: &mut [u8; MAX_PATH + 1],
     here_len: &mut usize,
     piece: &[u8],
-    directory: &mut dyn FnMut(&[u8], &mut [u8; MAX_PATH + 1]) -> Result<usize, i32>,
+    directory: &mut Directory<'_>,
 ) -> Result<(), i32> {
     if piece.is_empty() {
         return Ok(());
@@ -583,7 +587,7 @@ mod shorten_tests {
         while text.len() < 396 {
             text.push_str("./");
         }
-        text.push_str("m");
+        text.push('m');
         m.link("/k", &text);
         let mut below = String::from("/n/m");
         let mut path = b"k/".to_vec();
