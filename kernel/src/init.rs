@@ -131,11 +131,15 @@ fn identity_page(p: NonNull<Process>, boot: &crate::boot::Boot) -> NonNull<memor
     let at = (LINEAR_BASE + memory::frame(m, 0) as usize) as *mut u8;
     // SAFETY: as for the seed page.
     let (state, clear) = unsafe { crate::boot::take_identity(boot, at) };
-    // The state and whether the tree was cleared; no byte of the seed.
+    // The state and how many copies of the seed the parser found (it records at most
+    // `IDENTITY_COPIES`); no byte of the seed.
     kprintln!(
-        "identity   page state {state}, tree {}",
-        if clear { "cleared" } else { "NOT CLEARED" }
+        "identity   page state {state}, seed copies found: {}",
+        boot.info.identity_copies.as_slice().len()
     );
+    if !clear {
+        kprintln!("identity   NOT CLEARED: a found copy still holds bytes");
+    }
     m
 }
 

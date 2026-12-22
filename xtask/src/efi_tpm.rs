@@ -388,7 +388,7 @@ pub fn identity() -> Result<(), String> {
     expect(
         &a1,
         "state A, boot 1",
-        "identity   page state 1, tree cleared",
+        "identity   page state 1, seed copies found: 1",
     )?;
     identity_quiet(&a1, "state A, boot 1")?;
     if key1.len() != 44 || !key1.ends_with('=') {
@@ -423,7 +423,11 @@ pub fn identity() -> Result<(), String> {
     let n = b("id-no-tpm", None, true)?;
     expect(&n, "no TPM", "no EFI_TCG2_PROTOCOL")?;
     expect(&n, "no TPM", "identity   none")?;
-    expect(&n, "no TPM", "identity   page state 0, tree cleared")?;
+    expect(
+        &n,
+        "no TPM",
+        "identity   page state 0, seed copies found: 0",
+    )?;
     if identity_line(&n).is_some() {
         return Err("no TPM, and a public key".into());
     }
@@ -446,7 +450,7 @@ pub fn identity() -> Result<(), String> {
     expect(
         &h,
         "TPM without HMAC",
-        "identity   page state 2, tree cleared",
+        "identity   page state 2, seed copies found: 0",
     )?;
     if identity_line(&h).is_some() {
         return Err("a TPM without HMAC gave a public key".into());

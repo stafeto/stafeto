@@ -258,9 +258,15 @@ fn boot(
 type Keys = (Option<String>, Vec<String>);
 
 fn generation_key(line: &str, generation: u32) -> Option<String> {
+    // The restart image (`restart-probe`) says `wgd: g<N> <key>`, other builds `wgd: generation
+    // <N> public key <key>`.
     let rest = line
-        .split(&format!("wgd: generation {generation} public key "))
-        .nth(1)?;
+        .split(&format!("wgd: g{generation} "))
+        .nth(1)
+        .or_else(|| {
+            line.split(&format!("wgd: generation {generation} public key "))
+                .nth(1)
+        })?;
     let key = rest.split_whitespace().next()?;
     is_key(key).then(|| key.to_owned())
 }
@@ -291,7 +297,7 @@ fn steps(
             "vpn: this server key lasts until the next boot: identity boot is set in the user data"
         }
         Expect::NoTunnel => {
-            "vpn: no tunnel: the TPM gave no identity (the TPM lacks a command); add the line \"identity boot\" to the user data and start the instance again"
+            "vpn: no tunnel: the TPM gave no identity (the TPM lacks a command); stop and start the instance once, and only if the TPM fails again add the line \"identity boot\" to the user data: it gives a new key at every boot, and every client must then take the new public key"
         }
         Expect::BootAfterFailure => {
             "vpn: this server key lasts until the next boot: identity boot is set and the TPM gave no identity (the TPM lacks a command)"

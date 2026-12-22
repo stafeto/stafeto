@@ -216,7 +216,7 @@ impl core::fmt::Display for Line {
             ),
             Line::NoTunnel(why) => write!(
                 f,
-                "no tunnel: the TPM gave no identity ({why}); add the line \"identity boot\" to the user data and start the instance again"
+                "no tunnel: the TPM gave no identity ({why}); stop and start the instance once, and only if the TPM fails again add the line \"identity boot\" to the user data: it gives a new key at every boot, and every client must then take the new public key"
             ),
         }
     }
@@ -410,6 +410,7 @@ mod tests {
         let failed = line(Seen::Failed(IDENTITY_FAILED_LACKS), false);
         assert!(failed.contains("the TPM lacks a command"), "{failed}");
         assert!(failed.contains("\"identity boot\""), "{failed}");
+        assert!(failed.contains("start the instance once"), "{failed}");
         let after = line(Seen::Failed(IDENTITY_FAILED_LACKS), true);
         assert!(after.contains("identity boot is set"), "{after}");
         assert!(line(Seen::Ready, false).contains("TPM"));

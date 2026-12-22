@@ -213,6 +213,7 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           build-qemu: "true"
+          swtpm: "true"
 
       - uses: ./.github/actions/fetch-build
 
