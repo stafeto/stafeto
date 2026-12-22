@@ -2632,6 +2632,7 @@ fn finish(
         pages: 0,
         access: Access::Read,
         handle: 0,
+        lazy: false,
     }; MAP_ENTRIES];
     let mut count = 0;
     for kept in maps.iter_mut().filter_map(Option::take) {
@@ -2640,6 +2641,7 @@ fn finish(
             pages: kept.pages,
             access: kept.access,
             handle: keep(kept.handle),
+            lazy: false,
         };
         count += 1;
     }

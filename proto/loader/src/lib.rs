@@ -1037,7 +1037,7 @@ pub struct Start {
 }
 
 pub const START_MAGIC: [u8; 8] = *b"STAFSTRT";
-pub const START_VERSION: u32 = 11;
+pub const START_VERSION: u32 = 12;
 pub const SECURE: u32 = 1;
 /// The program is dynamic: the loader filled the auxiliary vector (`auxv`)
 /// and the libc.so is in the space, so the start takes the vector as it is
@@ -1078,28 +1078,43 @@ pub struct MapEntry {
     pub pages: u32,
     pub access: abi::Access,
     pub handle: u64,
+    /// The object is lazy (abi::MEM_LAZY): its pages take their frames at
+    /// the first touch, and the layer's map treats it as it treats a
+    /// thread's stack. Only a part mapped ReadWrite is lazy.
+    pub lazy: bool,
 }
+
+/// The bit of the access word of an entry that marks a lazy object.
+pub const MAP_LAZY: u32 = 1 << 8;
 
 impl MapEntry {
     pub fn to_bytes(self) -> [u8; MAP_ENTRY] {
         let mut out = [0; MAP_ENTRY];
         out[..8].copy_from_slice(&self.address.to_le_bytes());
         out[8..12].copy_from_slice(&self.pages.to_le_bytes());
-        out[12..16].copy_from_slice(&(self.access.raw() as u32).to_le_bytes());
+        let lazy = if self.lazy { MAP_LAZY } else { 0 };
+        out[12..16].copy_from_slice(&(self.access.raw() as u32 | lazy).to_le_bytes());
         out[16..].copy_from_slice(&self.handle.to_le_bytes());
         out
     }
 
-    /// The entry of `bytes`; None for no pages or an access that is none.
+    /// The entry of `bytes`; None for no pages, an access that is none or a
+    /// lazy object that is not ReadWrite.
     pub fn read(bytes: &[u8; MAP_ENTRY]) -> Option<MapEntry> {
         let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
         let long = |at: usize| u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
-        let access = abi::Access::from_raw(word(12).into())?;
+        let flags = word(12);
+        let access = abi::Access::from_raw((flags & !MAP_LAZY).into())?;
+        let lazy = flags & MAP_LAZY != 0;
+        if lazy && access != abi::Access::ReadWrite {
+            return None;
+        }
         (word(8) > 0).then_some(MapEntry {
             address: long(0),
             pages: word(8),
             access,
             handle: long(16),
+            lazy,
         })
     }
 }
@@ -2429,6 +2444,7 @@ mod tests {
             pages: i + 1,
             access,
             handle: 40 + i as u64,
+            lazy: i == 7,
         };
         let list = [
             entry(0, Access::ReadExec),
@@ -2468,6 +2484,19 @@ mod tests {
         let mut bytes = list[0].to_bytes();
         bytes[12..16].copy_from_slice(&7u32.to_le_bytes());
         assert_eq!(MapEntry::read(&bytes), None, "W and X together");
+        assert!(
+            list[7].lazy && !list[6].lazy,
+            "the flag rides with its entry"
+        );
+        let mut bytes = list[6].to_bytes();
+        bytes[12..16].copy_from_slice(&(Access::Read.raw() as u32 | MAP_LAZY).to_le_bytes());
+        assert_eq!(MapEntry::read(&bytes), None, "a lazy part is ReadWrite");
+        let mut bytes = list[7].to_bytes();
+        bytes[12..16].copy_from_slice(&(Access::ReadWrite.raw() as u32).to_le_bytes());
+        assert!(
+            !MapEntry::read(&bytes).unwrap().lazy,
+            "no bit, no lazy part"
+        );
     }
 
     fn region(address: u64, pages: u32, access: abi::Access) -> Region {
@@ -2567,7 +2596,7 @@ mod tests {
         assert_eq!(Slot::GIVEN[Slot::GIVEN.len() - 1], Slot::Layer);
         assert_eq!((Slot::Layer as usize) + 1, SLOTS);
         assert_eq!(SLOTS, 16);
-        assert_eq!((VERSION, START_VERSION), (10, 11));
+        assert_eq!((VERSION, START_VERSION), (10, 12));
         for (n, ok) in [(15, true), (16, false)] {
             let mut w = Writer::new();
             w.u32(n).unwrap();
@@ -2697,7 +2726,7 @@ mod tests {
     /// libc.so, the stack and the area; the dynamic flag is its own bit.
     #[test]
     fn the_start_constants_of_a_dynamic_program() {
-        assert_eq!((START_VERSION, MAP_ENTRIES, AUXV_PAIRS), (11, 8, 9));
+        assert_eq!((START_VERSION, MAP_ENTRIES, AUXV_PAIRS), (12, 8, 9));
         assert_eq!(SECURE & DYNAMIC, 0);
         assert_eq!(DYNAMIC, 2);
         let mut out = vec![0; BLOCK_MAX];
