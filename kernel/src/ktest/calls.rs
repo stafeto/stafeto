@@ -8169,6 +8169,7 @@ pub fn memory_portions_are_measured(_: &Boot) -> Result<(), &'static str> {
         create_ticks(fill).map(|ticks| most.max(ticks))
     })?;
     let create_high = high_order_create_ticks()?;
+    hold_rows()?;
     let mut changes = [0; 6];
     with_caller(|c| changes_ticks(c, &mut changes))?;
     let fresh = with_caller(|c| {
@@ -8588,6 +8589,202 @@ fn changes_ticks(c: &Caller, ticks: &mut [u64; 6]) -> Result<(), &'static str> {
     c.close(h)?;
     release_target(t);
     crowded
+}
+
+/// The call `number` with `args`, run to its end through `dispatch`: the
+/// entries a call that starts over at its `svc` makes are made, and x0-x9
+/// of the last come back.
+#[cfg(feature = "icount")]
+fn settled(c: &Caller, number: u16, args: &[u64]) -> [u64; 10] {
+    let mut got = c.call(number, args);
+    while thread::long(c.thread).is_some() {
+        got = c.again(number);
+    }
+    got
+}
+
+/// The rows that hold OBJ longest in the calls that change the mappings
+/// (#753). Each runs through `dispatch`, so that the section of every
+/// portion of its call is named, and xtask judges the longest hold of the
+/// kind of the call against OBJ_HOLD_MAX: a row that goes over it fails the
+/// run, and a call that gives up a section's work to a later one passes.
+/// `map_first_crowd`: the first mapping of a process of abi::MAX_THREADS
+/// threads that each hold a buffer, made by `thread_create` calls, with
+/// the allocator holding one block of the highest order; `map_full_crowd`:
+/// the same threads with the table of mappings one entry short of full;
+/// `map_lazy_present`: a mapping of 16 pages of a lazy object that all have
+/// frames, over six tables; `thread_create_full`: a thread made when the
+/// table of mappings is full.
+#[cfg(feature = "icount")]
+fn hold_rows() -> Result<(), &'static str> {
+    let far = 4 * REGION;
+    let tc = Call::ThreadCreate.number();
+    let map = Call::MemMap.number();
+    let rx = Access::ReadExec.raw();
+    // The first mapping of the process of the 128 threads, with and without
+    // the allocator at its scarcest.
+    for scarce in [false, true] {
+        let big = Caller::with_limit(256, CEILING)?;
+        let done = (|c: &Caller| {
+            let (h, _) = make_memory(c, 64)?;
+            let (t, th) = target_of(c)?;
+            let mut handles = [0; abi::MAX_THREADS as usize];
+            let mut made = Ok(());
+            for (i, slot) in handles.iter_mut().enumerate() {
+                let args = [
+                    th.0,
+                    USER_VA as u64,
+                    USER_VA as u64,
+                    0,
+                    1,
+                    FIFO,
+                    (far + i * PAGE) as u64,
+                    0,
+                    0,
+                ];
+                let got = c.call(tc, &args);
+                if got[0] != 0 {
+                    made = Err("map_first_crowd: a thread was not made");
+                    break;
+                }
+                *slot = got[1];
+            }
+            let len = 8 * PAGE_SIZE;
+            let first = made.and_then(|()| {
+                for at in [REGION - 4 * PAGE, 2 * REGION - 4 * PAGE] {
+                    let kept = if scarce { Some(Apart::scarce()?) } else { None };
+                    let got = settled(c, map, &[th.0, h.0, 0, len, at as u64, rx]);
+                    if let Some(k) = kept {
+                        k.rejoin();
+                    }
+                    check(got[0] == 0, "map_first_crowd: a mapping failed")?;
+                }
+                Ok(())
+            });
+            for v in handles {
+                if v != 0 {
+                    c.close(Handle(v))?;
+                }
+            }
+            c.close(th)?;
+            c.close(h)?;
+            release_target(t);
+            cleanup::drain();
+            first
+        })(&big);
+        big.release();
+        done?;
+    }
+    with_caller(map_full_crowd)?;
+    with_caller(thread_create_full)?;
+    with_caller(map_lazy_present)
+}
+
+/// `map_full_crowd` of `hold_rows`: this process holds MAX_THREADS threads
+/// with their buffers and MAX_MAPPINGS - 1 mappings; a mapping of 8 pages
+/// RX takes the last place.
+#[cfg(feature = "icount")]
+fn map_full_crowd(c: &Caller) -> Result<(), &'static str> {
+    let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
+    let (h, _) = make_memory(c, 64)?;
+    let mut others = [None; abi::MAX_THREADS as usize - 1];
+    let far = 4 * REGION;
+    let result = (|| {
+        for (i, slot) in others.iter_mut().enumerate() {
+            let t = thread::create(c.process, USER_VA, USER_VA, 0, 10, Policy::Fifo)
+                .map_err(|_| "map_full_crowd: no thread")?;
+            *slot = Some(t);
+            thread::give_buffer(t, far + i * PAGE).map_err(|_| "map_full_crowd: no buffer")?;
+        }
+        let single = memory::create_whole(c.process, 1).map_err(|_| "no object")?;
+        let filled = (0..abi::MAX_MAPPINGS as usize - 1).try_for_each(|i| {
+            process::map_whole(c.process, single, far + (1 << 20) + i * PAGE, Access::Read)
+                .map_err(|_| "map_full_crowd: a filler did not map")
+        });
+        // SAFETY: the reference of `create_whole` goes; the mappings hold it.
+        unsafe { memory::release(single, CAUSE) };
+        filled?;
+        let len = 8 * PAGE_SIZE;
+        let at = REGION as u64;
+        let got = settled(
+            c,
+            Call::MemMap.number(),
+            &[own.0, h.0, 0, len, at, Access::ReadExec.raw()],
+        );
+        check(got[0] == 0, "map_full_crowd: the mapping failed")?;
+        let got = settled(
+            c,
+            Call::MemMap.number(),
+            &[own.0, h.0, 0, len, at + len, Access::ReadExec.raw()],
+        );
+        check(
+            got[0] == Error::LimitReached.code(),
+            "map_full_crowd: a full table took a mapping",
+        )
+    })();
+    for t in others.into_iter().flatten() {
+        // SAFETY: the test owns the reference and never ran this thread.
+        unsafe { thread::release(t, CAUSE) };
+    }
+    c.close(own)?;
+    result
+}
+
+/// `thread_create_full` of `hold_rows`: MAX_MAPPINGS mappings stand in the
+/// table, and a thread is made with its buffer in no mapping, which the
+/// walk of the table finds out at 128 entries.
+#[cfg(feature = "icount")]
+fn thread_create_full(c: &Caller) -> Result<(), &'static str> {
+    let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
+    let (one, _) = make_memory(c, 1)?;
+    let far = 4 * REGION;
+    for i in 0..abi::MAX_MAPPINGS as usize {
+        map_whole(c, own, one, 1, far + i * PAGE, Access::Read)?;
+    }
+    let scarce = Apart::scarce()?;
+    let args = [
+        own.0,
+        USER_VA as u64,
+        USER_VA as u64,
+        0,
+        1,
+        FIFO,
+        (7 * REGION) as u64,
+        0,
+        0,
+    ];
+    let got = settled(c, Call::ThreadCreate.number(), &args);
+    scarce.rejoin();
+    check(got[0] == 0, "thread_create_full: no thread")?;
+    c.close(Handle(got[1]))?;
+    c.close(own)?;
+    c.close(one)
+}
+
+/// `map_lazy_present` of `hold_rows`: 16 pages of a lazy object that have
+/// their frames (`mem_commit`) are mapped over six tables, a portion of
+/// them at a time.
+#[cfg(feature = "icount")]
+fn map_lazy_present(c: &Caller) -> Result<(), &'static str> {
+    let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
+    let (h, _) = make_lazy(c, 32)?;
+    let got = settled(c, Call::MemCommit.number(), &[h.0, 0, 16 * PAGE_SIZE]);
+    check(got[0] == 0, "map_lazy_present: the commit failed")?;
+    let va = (2 * REGION - 8 * PAGE) as u64;
+    for scarce in [false, true] {
+        let kept = if scarce { Some(Apart::scarce()?) } else { None };
+        let at = va + if scarce { REGION as u64 } else { 0 };
+        let got = settled(
+            c,
+            Call::MemMap.number(),
+            &[own.0, h.0, 0, 16 * PAGE_SIZE, at, Access::ReadWrite.raw()],
+        );
+        if let Some(k) = kept {
+            k.rejoin();
+        }
+        check(got[0] == 0, "map_lazy_present: the mapping failed")?;
+    }
+    c.close(own)
 }
 
 /// abi::MAX_THREADS threads of `t` with their buffers, which `threads`

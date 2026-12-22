@@ -10,7 +10,7 @@ use crate::object::Object;
 use crate::process::{self, Change, Frames};
 use crate::thread::{self, Long, Thread};
 use crate::{arch, cleanup, sched};
-use abi::{DMA_MEMORY_RIGHTS, Error, Handle, LAZY_MEMORY_RIGHTS, MEMORY_RIGHTS, Rights};
+use abi::{Call, DMA_MEMORY_RIGHTS, Error, Handle, LAZY_MEMORY_RIGHTS, MEMORY_RIGHTS, Rights};
 use core::ptr::NonNull;
 use kcore::PAGE_SIZE;
 use kcore::args::{
@@ -100,6 +100,7 @@ pub(super) fn make(thread: NonNull<Thread>, m: NonNull<Memory>, entry: u64) {
     // A portion fills the object (one section for its frames); once it is
     // whole, the stretch after the next poll puts its handle in the table.
     let Some((_, start)) = run_portions(thread, entry, || {
+        crate::obj::serving(crate::obj::call_kind(Call::MemCreate.number()));
         if memory::is_whole(m) {
             Ok(true)
         } else {
@@ -372,6 +373,10 @@ pub(super) fn portions(
     mut ready: Option<Frames>,
 ) {
     let Some((_, start)) = run_portions(thread, entry, || {
+        // A section a call takes after its first names its kind again: the
+        // end of the one before cleared the name, and an unnamed section
+        // counts toward no bound (obj::serving).
+        crate::obj::serving(crate::obj::call_kind(on.call().number()));
         let section = crate::obj::lock();
         let step = process::step_change(&mut on, process::frames_of(&ready.take()));
         match step {
