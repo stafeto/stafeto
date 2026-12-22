@@ -17773,7 +17773,6 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
     "runas",
     "layerd",
     "layer-names",
-    "wgd",
 ];
 
 /// The features `ci_lints` checks the services and their probes with, one to a line so that branches that add one
@@ -17927,7 +17926,6 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-copy-full-starting",
     "layerd/break-layerd-copy-place-unwoken",
     "netd/break-vpn-methods-open",
-    "wgd/session-probe",
 ];
 
 /// The lints of `ci`: clippy over the host crates, the programs and the
@@ -18181,6 +18179,14 @@ fn ci_lints() -> Result<(), String> {
             .args(["--features", &SERVICE_LINT_FEATURES.join(",")])
             .args(["--target", PROGRAM_TARGET, "--", "-D", "warnings"]),
     );
+    // wgd has no allocator, and the features of the services above would give it one: apart.
+    for features in ["", "restart-probe,session-probe"] {
+        failed.lint(
+            cargo()
+                .args(["clippy", "--package", "wgd", "--features", features])
+                .args(["--target", PROGRAM_TARGET, "--", "-D", "warnings"]),
+        );
+    }
     // Init as it ships, without the feature of the probe of a stop.
     failed.lint(cargo().args([
         "clippy",
