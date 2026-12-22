@@ -15,6 +15,9 @@ bench = false
 [features]
 # The check on QEMU (`cargo xtask wake-latency`): phases of a second or two.
 check = []
+# The comparison with Linux on a board: idle and hostile at the two levels only, the records of
+# the wake-ups later than 200 us with their times, the clock of the CPU under load.
+compare = []
 # A break for the check: the measuring thread runs below the load, so no phase ends.
 break-low-measure = ["check"]
 

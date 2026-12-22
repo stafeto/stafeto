@@ -42,6 +42,9 @@ const DEFAULT_LIMIT: u32 = 600;
 /// records take about 1150 s.
 const WAKE_LIMIT: u32 = 1500;
 
+/// The limit of the comparison: its four phases and the two copies of the records take about 800 s.
+const COMPARE_LIMIT: u32 = 1200;
+
 static LIMIT_FILE: std::sync::OnceLock<&'static [u8]> = std::sync::OnceLock::new();
 
 /// The bytes of `/etc/wdog-limit` of the image: the limit of this run of xtask.
@@ -84,6 +87,22 @@ pub fn wake_programs() -> &'static [ImageProgram] {
     })
 }
 
+/// The image of the comparison with Linux (`cargo xtask pi5 --wake --compare`): the wake-up
+/// image with the program built for the phases the Linux programs of tools/pi5-latency have an
+/// equivalent of.
+pub const COMPARE_IMAGE: &str = "boot-pi5-compare.img";
+
+/// The programs of the comparison image.
+pub fn compare_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = wake_programs().to_vec();
+        let last = programs.len() - 1;
+        programs[last] = ("pc-capture", "wake-latency", SVC_STACK_SIZE, &["compare"]);
+        programs
+    })
+}
+
 /// The programs of the QEMU image: those of the board's, with init's table for QEMU.
 pub fn qemu_programs() -> &'static [ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
@@ -122,13 +141,14 @@ pub fn tryboot_txt(watchdog: u32, fixed_clock: bool) -> String {
     )
 }
 
-/// `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--fixed-clock] [--out DIR]`.
+/// `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--compare] [--fixed-clock] [--out DIR]`.
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut marks = false;
     let mut watchdog = WATCHDOG_MAX;
     let mut out = target_dir().join("pi5");
     let mut limit = None;
     let mut wake = false;
+    let mut compare = false;
     let mut fixed_clock = false;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
@@ -149,19 +169,29 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 );
             }
             "--wake" => wake = true,
+            "--compare" => {
+                wake = true;
+                compare = true;
+            }
             "--fixed-clock" => fixed_clock = true,
             "--out" => {
                 out = PathBuf::from(args.next().ok_or("--out takes a directory")?);
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--fixed-clock] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--compare] [--fixed-clock] [--out DIR]"
                 ));
             }
         }
     }
     // The wake-up measurement takes about 19 minutes (seven phases, two copies of the records).
-    let limit = limit.unwrap_or(if wake { WAKE_LIMIT } else { DEFAULT_LIMIT });
+    let limit = limit.unwrap_or(if compare {
+        COMPARE_LIMIT
+    } else if wake {
+        WAKE_LIMIT
+    } else {
+        DEFAULT_LIMIT
+    });
     LIMIT_FILE
         .set(limit_bytes(limit))
         .map_err(|_| "pi5: the limit is set twice")?;
@@ -174,7 +204,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
     } else {
         Variant::Pi5
     })?;
-    let initrd = if wake {
+    let initrd = if compare {
+        build_boot_image(COMPARE_IMAGE, compare_programs(), BOOT_PROFILE)?
+    } else if wake {
         build_boot_image(WAKE_IMAGE, wake_programs(), BOOT_PROFILE)?
     } else {
         build_boot_image(IMAGE, programs(), BOOT_PROFILE)?

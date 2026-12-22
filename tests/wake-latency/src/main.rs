@@ -84,6 +84,16 @@ const fn spec(name: &'static str, secs: u64, load: bool, talk: bool, level: u8) 
     }
 }
 
+/// The comparison with Linux on a board (`cargo xtask pi5 --wake --compare`): the phases of the
+/// two levels that Linux has an equivalent of, without the boot and console phases.
+#[cfg(feature = "compare")]
+const PHASES: [Spec; 4] = [
+    spec("idle", IDLE_SECS, false, false, LOW),
+    spec("hostile", LOAD_SECS, true, false, LOW),
+    spec("high-idle", IDLE_SECS, false, false, HIGH),
+    spec("high-hostile", LOAD_SECS, true, false, HIGH),
+];
+#[cfg(not(feature = "compare"))]
 const PHASES: [Spec; 7] = [
     spec("boot", IDLE_SECS, false, false, LOW),
     spec("idle", IDLE_SECS, false, false, LOW),
@@ -94,7 +104,7 @@ const PHASES: [Spec; 7] = [
     spec("high-hostile", LOAD_SECS, true, false, HIGH),
 ];
 /// The seconds between the boot phase and the idle phase.
-const SETTLE_NS: u64 = if cfg!(feature = "check") {
+const SETTLE_NS: u64 = if cfg!(feature = "check") || cfg!(feature = "compare") {
     100_000_000
 } else {
     60_000_000_000
@@ -114,7 +124,15 @@ const WORST: usize = 8;
 const LINE: usize = 60;
 const PACE_NS: u64 = 2_000_000;
 const COPIES: u32 = 2;
-const COPY_GAP_NS: u64 = 30_000_000_000;
+const COPY_GAP_NS: u64 = if cfg!(feature = "compare") {
+    3_000_000_000
+} else {
+    30_000_000_000
+};
+/// A wake-up later than this has its time in the phase recorded, the first BIG of them (the
+/// `big_at` lines of the record), to see which of them a service at a higher level explains.
+const BIG_NS: u64 = 200_000;
+const BIG: usize = 512;
 const TEXT_MAX: usize = 48 * 1024;
 
 static RUN: AtomicBool = AtomicBool::new(false);
@@ -334,6 +352,9 @@ struct Phase {
     /// microseconds since the phase began and the lateness in microseconds.
     late_n: u64,
     late: [(u64, u64); LATE],
+    /// The wake-ups later than BIG_NS, as `late`.
+    big_n: u64,
+    big: [(u64, u64); BIG],
 }
 
 /// One phase of `secs` seconds of periodic wake-ups at `level`.
@@ -352,6 +373,8 @@ fn measure(work: &mut Work, secs: u64, level: u8) -> Phase {
         worst: [0; WORST],
         late_n: 0,
         late: [(0, 0); LATE],
+        big_n: 0,
+        big: [(0, 0); BIG],
     };
     let begun = now_ns();
     let end = begun + secs * 1_000_000_000;
@@ -386,6 +409,12 @@ fn measure(work: &mut Work, secs: u64, level: u8) -> Phase {
             }
             p.late_n += 1;
         }
+        if late > BIG_NS {
+            if (p.big_n as usize) < BIG {
+                p.big[p.big_n as usize] = ((deadline - begun) / 1000, us);
+            }
+            p.big_n += 1;
+        }
         p.missed += late / PERIOD_NS;
         deadline += (late / PERIOD_NS + 1) * PERIOD_NS;
     }
@@ -400,6 +429,7 @@ fn write_record(
     cpus: usize,
     rounds: (u64, u64),
     talked: u64,
+    mhz: Option<(u64, u64, u64)>,
 ) -> usize {
     let name = s.name;
     let (fine, coarse) = (&work.fine, &work.coarse);
@@ -431,6 +461,14 @@ fn write_record(
     let _ = writeln!(b, "late_n={}", p.late_n);
     for (at_us, us) in p.late.iter().take(p.late_n as usize) {
         let _ = writeln!(b, "late_at={}.{:03} {us}", at_us / 1000, at_us % 1000);
+    }
+    let _ = writeln!(b, "big_over_us={}", BIG_NS / 1000);
+    let _ = writeln!(b, "big_n={}", p.big_n);
+    for (at_us, us) in p.big.iter().take((p.big_n as usize).min(BIG)) {
+        let _ = writeln!(b, "big_at={}.{:03} {us}", at_us / 1000, at_us % 1000);
+    }
+    if let Some((least, mean, most)) = mhz {
+        let _ = writeln!(b, "cpu_mhz_under_load={least} {mean} {most}");
     }
     let _ = writeln!(b, "hist=1us<1ms,10us<10ms");
     for (us, c) in fine.iter().enumerate().filter(|(_, c)| **c != 0) {
@@ -561,6 +599,9 @@ fn main(_: u64) -> u64 {
             let _ = sys::notify(gate, 1);
         }
         let p = measure(work, s.secs, s.level);
+        // The clock of the CPU while the load still runs (at the phase's level, so the load
+        // does not take the chain's time).
+        let mhz = s.load.then(cpu_mhz);
         RUN.store(false, Ordering::Release);
         TALK.store(false, Ordering::Release);
         let after = rounds();
@@ -575,6 +616,7 @@ fn main(_: u64) -> u64 {
             cpus,
             (after.0 - before.0, after.1 - before.1),
             talked,
+            mhz,
         );
         let file = FILES[i];
         lens[i] = (len, file);
@@ -611,6 +653,14 @@ fn main(_: u64) -> u64 {
 }
 
 /// The record files of the phases, in the order of PHASES.
+#[cfg(feature = "compare")]
+const FILES: [&str; PHASES.len()] = [
+    "wake-idle.txt",
+    "wake-hostile.txt",
+    "wake-high-idle.txt",
+    "wake-high-hostile.txt",
+];
+#[cfg(not(feature = "compare"))]
 const FILES: [&str; PHASES.len()] = [
     "wake-boot.txt",
     "wake-idle.txt",
