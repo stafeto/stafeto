@@ -5400,7 +5400,12 @@ fn lazy_wait() {
     loop {
         // SAFETY: the test holds a reference to its thread.
         let ended = unsafe { thread.as_ref() }.sched.state() == State::Dead;
-        if ended && cleanup::len() == 0 {
+        // The queue is read in a section: the other CPU changes it in its own.
+        let queued = {
+            let _section = obj::lock();
+            cleanup::len()
+        };
+        if ended && queued == 0 {
             return;
         }
         if timer::now() > until {
