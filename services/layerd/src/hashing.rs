@@ -9,11 +9,12 @@
 //! A seal ends with a root and the bytes of the layer; the loop then writes a COMPOSITION in which
 //! the layer is sealed, under the lock of the changes, one write at a time through the worker (the
 //! one commit place). The chain id comes from the chain of the parent layer, which is sealed
-//! before: the seals go in the order of the composition.
+//! before: the seals go in the order of the composition. The thread that writes the COMPOSITION
+//! works the chain id out (`commit::run`), since it is a SHA-256 of 143 bytes in software.
 
 use crate::commit::{Ended, Kind as Write, Order};
 use crate::composition::{Layer, State as LayerState};
-use crate::manifest::{PATH_MAX, chain};
+use crate::manifest::PATH_MAX;
 use crate::names::{Core, State};
 use crate::turns::{Busy, Kind, Table};
 use crate::volume::{Lower, Volume};
@@ -425,15 +426,13 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
         }
     }
 
-    /// The chain id of `layer` over the chain id of its parent; None while the parent is unsealed.
-    fn chain_for(&self, layer: &Layer, root: &[u8; 32]) -> Option<[u8; 32]> {
-        match layer.parent {
-            None => Some(chain(None, root)),
-            Some(p) => {
-                let parent = self.composition.layer(p)?;
-                parent.chain.map(|pc| chain(Some(&pc), root))
-            }
-        }
+    /// Whether the chain id of `layer` can be worked out: it has no parent, or its parent has one.
+    fn chain_ready(&self, layer: &Layer) -> bool {
+        layer.parent.is_none_or(|p| {
+            self.composition
+                .layer(p)
+                .is_some_and(|parent| parent.chain.is_some())
+        })
     }
 
     /// What the seal of the layer `n` is now.
@@ -590,15 +589,10 @@ impl<V: Volume, L: Lower> Core<'_, V, L> {
                 continue;
             };
             // A layer whose parent is not sealed waits: it cannot have its chain id yet.
-            let Some(chain) = self.chain_for(&x, &root) else {
+            if !self.chain_ready(&x) {
                 continue;
-            };
-            return Some(Write::Seal {
-                layer,
-                root,
-                chain,
-                bytes,
-            });
+            }
+            return Some(Write::Seal { layer, root, bytes });
         }
         self.hash
             .flags

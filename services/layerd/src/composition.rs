@@ -242,6 +242,19 @@ impl Composition {
         Some(c)
     }
 
+    /// The chain id of the layer `number` with the root `root`: over the chain id of its parent, or
+    /// the root itself at the bottom. `None` when no layer has the number, or while its parent is
+    /// unsealed.
+    pub fn chain_over(&self, number: u8, root: &[u8; 32]) -> Option<[u8; 32]> {
+        match self.layer(number)?.parent {
+            None => Some(crate::manifest::chain(None, root)),
+            Some(p) => {
+                let below = self.layer(p)?.chain?;
+                Some(crate::manifest::chain(Some(&below), root))
+            }
+        }
+    }
+
     /// The composition with the frozen layer `number` sealed: its root, chain id and bytes. `None`
     /// when no layer has the number.
     pub fn sealed(
