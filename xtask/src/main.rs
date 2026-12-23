@@ -2249,6 +2249,10 @@ enum Variant {
     /// The same with the identity seed left in the device tree (kernel feature
     /// `break-identity-wipe`): the test `identity_seed_is_taken_and_cleared_in_the_tree` fails.
     IdentityNoWipe,
+    /// The normal kernel whose boot log drops its fourth write (kernel feature
+    /// `break-boot-log`, `cargo xtask net-cwrelay`): the stream of the console feed lacks a
+    /// line of the kernel, and the check of the boot lines must refuse it.
+    BootLogBreak,
     /// The normal kernel whose port shows the headers of the pieces of long
     /// lines (kernel feature `keep-pieces`). The probe images that have no
     /// console service run on it, so that `Untag` assembles the lines whole
@@ -2359,7 +2363,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 127] = [
+    const ALL: [Variant; 128] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2453,6 +2457,7 @@ impl Variant {
         Variant::ItsIntAlign4k,
         Variant::SeedNoWipe,
         Variant::IdentityNoWipe,
+        Variant::BootLogBreak,
         Variant::KeepPieces,
         Variant::BudgetOff,
         Variant::BudgetSlotKeeps,
@@ -2588,6 +2593,7 @@ impl Variant {
             Variant::ItsIntAlign4k => Some("its-int,break-its-align-4k"),
             Variant::SeedNoWipe => Some("ktest,break-seed-wipe"),
             Variant::IdentityNoWipe => Some("ktest,break-identity-wipe"),
+            Variant::BootLogBreak => Some("break-boot-log"),
             Variant::KeepPieces => Some("keep-pieces"),
             Variant::BudgetOff => Some("break-budget-off"),
             Variant::BudgetSlotKeeps => Some("break-budget-slot-keeps"),
@@ -2745,6 +2751,7 @@ impl Variant {
             Variant::ItsIntAlign4k => "stafeto-its-int-align4k",
             Variant::SeedNoWipe => "stafeto-ktest-seed-no-wipe",
             Variant::IdentityNoWipe => "stafeto-ktest-identity-no-wipe",
+            Variant::BootLogBreak => "stafeto-boot-log-break",
             Variant::KeepPieces => "stafeto-keep-pieces",
             Variant::BudgetOff => "stafeto-budget-off",
             Variant::BudgetSlotKeeps => "stafeto-budget-slot-keeps",
@@ -18305,6 +18312,7 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
 /// merge.
 const SERVICE_LINT_FEATURES: &[&str] = &[
     "uart/crash",
+    "uart/restart-probe",
     "virtio-console/crash",
     "init/dma-watch",
     "test-init/break-place-sent-late",

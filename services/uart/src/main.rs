@@ -101,6 +101,9 @@ struct State {
     records: [[u8; LOG_RECORD]; LOG_BATCH],
     /// The rings of the CPUs, merged into `records` (uart::log::Sources).
     sources: uart::log::Sources,
+    /// The reading of the kernel's boot log, for the mirror (uart::boot).
+    #[cfg(feature = "mirror")]
+    boot: Option<&'static mut uart::boot::Boot>,
     /// The lines of the kernel log that go in pieces, until they are whole.
     lines: console_line::Lines,
     read: [u8; RX_RING],
@@ -142,6 +145,8 @@ fn state() -> Option<&'static mut State> {
         input: Input::new(),
         records: [[0; LOG_RECORD]; LOG_BATCH],
         sources: uart::log::Sources::new(),
+        #[cfg(feature = "mirror")]
+        boot: None,
         lines: console_line::Lines::new(),
         read: [0; RX_RING],
         #[cfg(feature = "quiet-probe")]
@@ -243,6 +248,11 @@ fn main(_: u64) -> u64 {
         return NO_START_DATA;
     };
     let args = ServiceArgs::read(s.args()).ok();
+    #[cfg(feature = "restart-probe")]
+    RESTARTED.store(
+        args.as_ref().is_some_and(|a| a.instance != 0),
+        Ordering::Relaxed,
+    );
     #[cfg(feature = "mirror")]
     {
         use uart::mirror::Capture;
@@ -256,6 +266,10 @@ fn main(_: u64) -> u64 {
             args.as_ref().map_or(0, |a| a.instance),
         );
         state.output.mirror = Some(capture);
+        static mut BOOT: uart::boot::Boot = uart::boot::Boot::new();
+        let boot = &raw mut BOOT;
+        // SAFETY: as for CAPTURE.
+        state.boot = Some(unsafe { &mut *boot });
     }
     let level = sys::thread_info(&s.thread).map_or(1, |info| info.base);
     let Ok(channel) = sys::channel_create(CHANNEL_PRIORITY) else {
@@ -345,6 +359,8 @@ fn main(_: u64) -> u64 {
         state,
     };
     uart.set_up();
+    #[cfg(feature = "mirror")]
+    uart.read_boot(args.as_ref().map_or(0, |a| a.instance));
     uart.take_log();
     uart.pace_took();
     uart.settle();
@@ -682,6 +698,63 @@ impl Uart {
         }
     }
 
+    /// The kernel's boot log, once, at the first start of the driver and before it
+    /// says a line of its own (uart::boot): what the kernel wrote on its port before
+    /// the driver began goes to the mirror only. A restarted driver (`instance` above
+    /// 0) reads nothing: the first one gave it out. One step is one call of the kernel
+    /// and up to LOG_BATCH records.
+    #[cfg(feature = "mirror")]
+    fn read_boot(&mut self, instance: u32) {
+        let State {
+            output,
+            records,
+            boot,
+            ..
+        } = &mut *self.state;
+        let Some(boot) = boot.as_deref_mut() else {
+            return;
+        };
+        if instance != 0 {
+            boot.skip();
+        }
+        let log = &self.log;
+        let mut peek =
+            |next: u64, into: &mut uart::log::Records| sys::log_peek_boot(log, next, into).ok();
+        #[cfg(feature = "steps")]
+        let mut longest = 0;
+        if let Some(capture) = output.mirror.as_deref_mut() {
+            #[cfg(feature = "steps")]
+            let mut at = time::now();
+            while boot.step(&mut peek, records, |text, ticks| {
+                capture.boot_text(text, ticks)
+            }) {
+                #[cfg(feature = "steps")]
+                {
+                    let now = time::now();
+                    longest = longest.max(now - at);
+                    at = now;
+                }
+            }
+            #[cfg(feature = "steps")]
+            {
+                longest = longest.max(time::now() - at);
+            }
+            capture.boot_end();
+        } else {
+            boot.skip();
+        }
+        if instance == 0 {
+            let (read, lost) = (boot.records, boot.lost);
+            #[cfg(feature = "steps")]
+            self.say_log(format_args!(
+                "uart: boot log longest step {longest} ticks\n"
+            ));
+            self.say_log(format_args!(
+                "uart: boot log {read} records to the mirror, {lost} lost\n"
+            ));
+        }
+    }
+
     /// Takes batches of the kernel log into the ring of the output's log
     /// (spec 13.5, 16.3), as many as the rule of uart::log::take_more lets
     /// a period take: up to STEP_BATCHES while records are left in the rings
@@ -988,6 +1061,8 @@ impl Uart {
             return Answer::Deferred;
         };
         let State { output, writes, .. } = &mut *self.state;
+        #[cfg(feature = "restart-probe")]
+        crash_on_marker(bytes);
         match writes.write(output, label, bytes, pending) {
             writes::Taken::Now(n, pending) => answer_write(pending, n),
             writes::Taken::Waits => {}
@@ -1005,6 +1080,8 @@ impl Uart {
             Err(status) => return Answer::Status(status),
         };
         let State { output, writes, .. } = &mut *self.state;
+        #[cfg(feature = "restart-probe")]
+        crash_on_marker(bytes);
         let n = writes.write_some(output, bytes);
         let reply = WriteReply { written: n as u32 }.write(r.reply());
         self.kick();
@@ -1497,6 +1574,31 @@ fn crash(r: &Request<'_>) -> Answer {
     };
     // Never reached: the kernel ended the thread at the load.
     Answer::Status(Status::Kernel(Error::BadState))
+}
+
+/// The instance of the driver is not the first (feature `restart-probe`).
+#[cfg(feature = "restart-probe")]
+static RESTARTED: AtomicBool = AtomicBool::new(false);
+
+/// The probe of the restart (feature `restart-probe`): the driver ends with the fault of CRASH
+/// when the bytes of a client hold the marker, once the bytes are in its ring.
+#[cfg(feature = "restart-probe")]
+fn crash_on_marker(bytes: &[u8]) {
+    // The first instance only: the writer sends the bytes again to the next one.
+    if RESTARTED.load(Ordering::Relaxed) {
+        return;
+    }
+    if bytes.windows(12).any(|w| w == b"crash-uart-2") {
+        // SAFETY: the load is the fault the probe exists for, as in `crash`.
+        unsafe {
+            core::arch::asm!(
+                "ldr {t}, [{a}]",
+                t = out(reg) _,
+                a = in(reg) 0_usize,
+                options(nostack, readonly),
+            )
+        };
+    }
 }
 
 /// The reply to a WRITE of `n` bytes that all went into the ring.

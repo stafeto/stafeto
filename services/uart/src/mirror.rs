@@ -75,6 +75,20 @@ impl Capture {
         }
     }
 
+    /// Text the kernel wrote on its port before the driver began, to the mirror
+    /// only (the port has it): the bytes of a record at the time it was written,
+    /// joined with those of the next records until the line ends, as the bytes
+    /// of the queues are. `end` closes a line that has none.
+    pub fn boot_text(&mut self, text: &[u8], ticks: u64) {
+        for &b in text {
+            self.byte(b, true, false, ticks);
+        }
+    }
+
+    pub fn boot_end(&mut self) {
+        self.flush();
+    }
+
     pub(crate) fn flush(&mut self) {
         if self.len != 0
             && let Some(page) = self.page
