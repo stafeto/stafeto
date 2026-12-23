@@ -52,11 +52,14 @@ With no key or a damaged one the SSH server does not start and port 22 is closed
 password login in any setting: it is left out of the build. The shell on the debug console (the
 UART connector) is root and asks for no password.
 
+## Back to Raspberry Pi OS
+
+`doas touch /run/reboot` over SSH, or `touch /run/reboot` on the console, restarts the board; disconnecting the power does the same. The board then starts Raspberry Pi OS.
+
 ## Limits
 
-- A board with 2 GB of memory or more: the pool of the processes the shell can run takes about
-  850 MB. A board with 1 GB has not been tried and is not expected to start the shell.
-- The data live in memory and are lost at a restart. Nothing is written to the card.
+- Tried on a board with 1 GB of memory. The processes of the shell come from one pool that takes about 850 MB, so less memory is not enough.
+- The data live in memory and are lost at a restart. Nothing is written to the card. The memory file system has room for about 6 MB of your files, and one file is at most 8 MiB.
 - There is no USB, screen or Wi-Fi.
 - The clock starts at 2026-01-01.
 
