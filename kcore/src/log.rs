@@ -197,7 +197,10 @@ impl<const N: usize> Ring<N> {
     }
 
     /// `peek` for the ring of another CPU, which its owner writes while this
-    /// reads: the records and the owner's cursor stay, and with `advance`
+    /// reads: the records and the owner's cursor stay. With `advance` the read
+    /// starts at the latest of `first`, `taken` and `seen` (a reader that starts
+    /// again resumes where the last one stopped, as `take` does), `lost` counts
+    /// from there, and
     /// the `seen` cursor moves to the record after the last one this gave
     /// (or lost), never back. A reader that only looks (a test of the
     /// kernel's) passes false: what it saw is still the owner's to show.
@@ -221,6 +224,18 @@ impl<const N: usize> Ring<N> {
             .expect("no limit on the looks")
             .1;
         let oldest = head.saturating_sub(N as u64);
+        let first = if advance {
+            // SAFETY: as above; both cursors are atomics.
+            let (taken, seen) = unsafe {
+                (
+                    (*this).taken.load(Ordering::Relaxed),
+                    (*this).seen.load(Ordering::Relaxed),
+                )
+            };
+            first.max(taken).max(seen)
+        } else {
+            first
+        };
         let mut next = first.max(oldest).min(head);
         let mut lost = oldest.saturating_sub(first);
         let mut count = 0;
@@ -1112,6 +1127,42 @@ mod tests {
             unsafe { Ring::peek_shared(&quarter as *const Ring<8>, 3, true, |_, _| {}) };
         assert_eq!(batch.lost, 1, "record 4 went before the peek");
         assert_eq!(quarter.take(|_, _| {}).lost, 0, "not a second time");
+    }
+
+    #[test]
+    fn a_reader_that_starts_again_resumes_where_the_last_one_stopped() {
+        let ring = Ring::<8>::new();
+        for n in 1..=6 {
+            ring.push(n, LOG_TEXT_KIND, &numbered(n), false);
+        }
+        assert_eq!(peek_all(&ring, &mut 0), [1, 2, 3, 4, 5, 6]);
+        for n in 7..=9 {
+            ring.push(n, LOG_TEXT_KIND, &numbered(n), false);
+        }
+        // The new reader has no cursor of its own and is given the new records.
+        assert_eq!(peek_all(&ring, &mut 0), [7, 8, 9]);
+        // Records written over after the last one given are lost; those before it are not.
+        for n in 10..=20 {
+            ring.push(n, LOG_TEXT_KIND, &numbered(n), false);
+        }
+        let mut got = Vec::new();
+        // SAFETY: the ring lives here and nothing writes it meanwhile.
+        let (batch, _) = unsafe {
+            Ring::peek_shared(&ring as *const Ring<8>, 0, true, |_, r| {
+                got.push(number_of(r))
+            })
+        };
+        assert_eq!(got, [13, 14, 15, 16, 17, 18, 19, 20]);
+        assert_eq!(batch.lost, 3, "records 10 to 12");
+        // The owner's take starts past them too, and a look without advance starts where asked.
+        assert_eq!(
+            ring.take(|_, _| panic!("a record was given twice")).count,
+            0
+        );
+        let mut looked = 0;
+        // SAFETY: as above.
+        unsafe { Ring::peek_shared(&ring as *const Ring<8>, 0, false, |_, _| looked += 1) };
+        assert_eq!(looked, 8);
     }
 
     #[test]

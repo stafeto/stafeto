@@ -62,9 +62,8 @@ reads it once with `object_info(LOG)` and `abi::LOG_BOOT`, at most 11 calls of u
 to 12 records, before it says a line of its own, and gives the text to the
 mirror only, since the port has it. The console prints each line once. A driver
 that init starts again reads nothing: the first one gave the lines out, and the
-reader sees the restart as `console output interrupted`. With two CPUs or more it
-reads the rings of the other CPUs from their oldest record again, so lines a
-program wrote through them may come twice in the stream. The driver says
+reader sees the restart as `console output interrupted`. It resumes each ring where the last one
+stopped, so no line comes twice. The driver says
 `uart: boot log N records to the mirror, L lost` once; `L` is 0 for an ordinary
 boot. What the kernel itself writes on the port between the death of a driver and
 the start of the next is on the port and not in the stream. A machine with no port
