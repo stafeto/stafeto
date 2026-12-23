@@ -1259,11 +1259,22 @@ fn send_datagram(
     iov: &[&[u8]],
     size: usize,
 ) -> Result<usize, i32> {
-    if size > DATAGRAM_MAX {
-        return Err(EMSGSIZE);
-    }
     if size <= DATA_MAX {
         return send_message_datagram(description, flags, to, iov, size);
+    }
+    send_cell_datagram(description, flags, to, iov, size)
+}
+
+/// A datagram of more than DATA_MAX bytes through a cell.
+fn send_cell_datagram(
+    description: u32,
+    flags: u32,
+    to: Address,
+    iov: &[&[u8]],
+    size: usize,
+) -> Result<usize, i32> {
+    if size > DATAGRAM_MAX {
+        return Err(EMSGSIZE);
     }
     let mut cell = netbuf::datagram_cell().ok_or(ENOBUFS)?;
     crate::sockets::gather(iov, 0, &mut cell.bytes()[..size]);
@@ -1749,14 +1760,18 @@ pub fn writev(fd: i32, iov: &[&[u8]]) -> Option<Result<usize, i32>> {
 /// A write of `bytes` to the socket (`write` on the descriptor): all of them
 /// unless a signal or O_NONBLOCK stops it after some; EPIPE comes before any
 /// byte went, and the caller follows it with SIGPIPE. A datagram goes whole or
-/// not at all (`send_datagram`).
+/// not at all; a short one goes without a copy, which spares `posix_spawn` the
+/// frame of `send_message_datagram` (`cargo xtask start-stack`).
 #[inline(never)]
 pub fn write(net: NetTarget, bytes: &[u8]) -> Result<usize, i32> {
     if bytes.is_empty() {
         return Ok(0);
     }
     if !net.stream {
-        return send_datagram(net.description, 0, Address::NONE, &[bytes], bytes.len());
+        if bytes.len() <= DATA_MAX {
+            return send_once(net.description, 0, Address::NONE, bytes);
+        }
+        return send_cell_datagram(net.description, 0, Address::NONE, &[bytes], bytes.len());
     }
     send_all(net.description, 0, Address::NONE, bytes)
 }
