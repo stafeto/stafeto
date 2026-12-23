@@ -65,8 +65,18 @@ int main(int argc, char **argv)
     assert(prepare(&r, now + 299) == RETRY);
     assert(prepare(&r, now + 301) == SENT);
     r.role.expires = now + 1200;
-    assert(prepare(&r, now + 302) == SENT);
+    assert(prepare(&r, now + 362) == SENT);
     assert(r.refreshes == 5);
+    /* 10 minutes before the end the service still gives the old credentials: they stay in use,
+     * and the next ask waits a minute. */
+    const time_t end = r.role.expires;
+    assert(prepare(&r, end - 600) == SENT);
+    assert(r.refreshes == 5 && r.role.expires == end && *r.role.id && *r.role.token);
+    r.role.expires = end - 1;
+    assert(prepare(&r, end - 541) == SENT && r.refreshes == 5);
+    assert(prepare(&r, end - 540) == SENT && r.refreshes == 6 && r.role.expires == end);
+    /* At the end they are used no longer. */
+    assert(prepare(&r, end - 20) == RETRY);
     test_tls = argv[4];
     curl_easy_cleanup(r.upstream[1]);
     r.upstream[1] = NULL;
