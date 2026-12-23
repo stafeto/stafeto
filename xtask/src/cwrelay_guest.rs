@@ -866,10 +866,18 @@ fn driver_restart(
             ));
         }
         // Later lines of the stand-in arrive after the restart: the feed goes on.
-        let ticks = ticks_of(&fake.events());
-        let last = ticks.last().copied().unwrap_or(0);
+        // With two CPUs or more the new driver reads the rings of the other CPUs from their
+        // oldest record again (its cursors went with the old one), so lines of the stand-in may
+        // come twice here; the check of order stays with the boots without a restart.
+        let last = ticks_of(&fake.events()).into_iter().max().unwrap_or(0);
         let want = format!("relay-probe: tick {}", last + 2);
-        stream_after(&fake, &mut run, &want, STEP_WITHIN)?;
+        let until = Instant::now() + STEP_WITHIN;
+        while !fake.events().iter().any(|e| e.trim() == want) {
+            if Instant::now() > until {
+                return Err(format!("{want:?} did not arrive"));
+            }
+            let _ = run.expect_line("a new line", |_| false, Duration::from_millis(500));
+        }
         let events = fake.events();
         let count = |f: &dyn Fn(&str) -> bool| events.iter().filter(|e| f(e)).count();
         let interrupted = count(&|e| e.contains("console output interrupted"));
