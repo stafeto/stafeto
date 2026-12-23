@@ -1873,8 +1873,9 @@ const TEST_TABLE_NAMES: [&str; 11] = [
 ];
 /// Names of TEST_TABLE_NAMES that are words of init's own lines too: a
 /// service that goes silent (`<name> went silent, killed from level ...`),
-/// which the init that ships carries since its table has a service.
-const INIT_WORDS: [&str; 1] = ["silent"];
+/// which the init that ships carries since its table has a service, and
+/// `Ethernet address from the device tree`.
+const INIT_WORDS: [&str; 2] = ["silent", "device"];
 /// The start of the line init prints when the client `checker` of its
 /// test table ends, and the whole line: its policy is never (spec 13.4).
 /// xtask stops QEMU on it.
@@ -16032,7 +16033,7 @@ fn shipping_init_has_no_test_table() -> Result<(), String> {
     for name in TEST_TABLE_NAMES {
         if carries(&shipping, name) && !INIT_WORDS.contains(&name) {
             return Err(format!(
-                "the init that ships carries the test record {name}"
+                "the init that ships carries {name:?}, the name of a record of the test table"
             ));
         }
         if !carries(&testing, name) {

@@ -2845,8 +2845,6 @@ mod tests {
         assert!(drivers > 20 && served > 40, "{drivers} {served}");
     }
 
-    /// The budget of the console driver, moved to CPU 1 where the driver stands on two or more
-    /// CPUs, still fits the share of CPU 1 in every table, with what the table has there.
     /// rtbench runs as init on QEMU, with all the memory, and as a client with a quota beside the
     /// console's driver on Apple VZ. Its first-touch row holds two lazy objects of `LAZY_PAGES`
     /// pages with every page taken, and the quota pays each: with less the touch faults.
@@ -2867,6 +2865,8 @@ mod tests {
         assert!(record.quota >= (2 * pages + 256) * PAGE, "{}", record.quota);
     }
 
+    /// The budget of the console driver, moved to CPU 1 where the driver stands on two or more
+    /// CPUs, still fits the share of CPU 1 in every table, with what the table has there.
     #[test]
     fn the_console_drivers_budget_on_cpu_1_fits_the_share_of_that_cpu() {
         for table in all_tables() {
