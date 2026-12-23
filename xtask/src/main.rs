@@ -18911,7 +18911,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room",
         "--target",
         PROGRAM_TARGET,
         "--",

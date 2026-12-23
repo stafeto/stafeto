@@ -51,7 +51,8 @@ const _: () = {
 const FIRST_CHUNK: usize = 16;
 const MAX_CHUNK: usize = 16_384;
 /// A process with a quota above this (64 MiB, in bytes) may grow its room
-/// from 32 MiB to 1 GiB (`extend_room`); the others keep the small one.
+/// from 32 MiB to 1 GiB (`extend_room`), and so may a process that maps a network
+/// device; the others keep the small one.
 const BIG_QUOTA: u64 = 64 << 20;
 /// The quota from which a lazy stack makes the room grow past 32 MiB though the quota is
 /// not above `BIG_QUOTA`: a process with the quota of a command keeps the small room.
@@ -990,12 +991,14 @@ impl State {
         None
     }
 
-    /// The room grows from 32 MiB to 1 GiB for a process with a quota above
-    /// 64 MiB, once. The bitmap of the big room is an object of 16 pages of
+    /// The room grows from 32 MiB to 1 GiB, once, for a process with a quota above
+    /// 64 MiB, for one that maps a network device (the pieces of `Kind::Fast`: the objects of
+    /// the second device take about 16 MiB of the addresses and nothing of the quota), and
+    /// for one with a lazy stack and a quota of `LAZY_ROOM_QUOTA`. The bitmap of the big room is an object of 16 pages of
     /// its own, the first pages above the old room: the map holds it like
     /// any object (a forked child gets it at the same address, with the
     /// `Space` the copy of the data holds), and its pages are the room's.
-    /// Nothing changes for a process with a smaller quota.
+    /// Nothing changes for any other process.
     fn extend_room(&mut self) -> Result<(), i32> {
         if self.space.grown() {
             return Err(ENOMEM);
@@ -1003,7 +1006,11 @@ impl State {
         let quota = sys::process_memory(&config().process)
             .map_err(|_| ENOMEM)?
             .quota;
-        if quota <= BIG_QUOTA && !(self.lazy_room && quota >= LAZY_ROOM_QUOTA) {
+        // Deliberate breakage (`break-fast-room`): a process with a network device keeps the
+        // small room, and the step of 160 connections of `cargo xtask fast-probe nginx` fails.
+        let fast = !cfg!(feature = "break-fast-room")
+            && self.map.kind_piece(posix_map::Kind::Fast).is_some();
+        if quota <= BIG_QUOTA && !fast && !(self.lazy_room && quota >= LAZY_ROOM_QUOTA) {
             return Err(ENOMEM);
         }
         if self.room() == 0 || !self.map.has_room_for_object() {

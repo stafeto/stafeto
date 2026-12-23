@@ -13,6 +13,10 @@ bench = false
 
 [features]
 fast-sendfile = ["posix-map/fast-sendfile"]
+# Deliberate breakage (`STAFETO_LAYER_EXTRA_FEATURES=break-fast-room cargo xtask fast-probe
+# nginx`): a process that maps a network device keeps the room of 32 MiB, and the 160 connections
+# with a page of 64 KiB each get no memory for all their answers.
+break-fast-room = []
 break-posix-cache-skip-live = []
 break-posix-cache-fork = []
 break-posix-cache-exec = []
