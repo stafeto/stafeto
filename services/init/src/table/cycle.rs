@@ -44,6 +44,8 @@ const fn service(name: &'static str, connects: &'static [&'static str]) -> Recor
         broken_after: None,
         follows_exit: None,
         calls_at: 0,
+        mac_alias: None,
+        ssh_key: false,
     }
 }
 

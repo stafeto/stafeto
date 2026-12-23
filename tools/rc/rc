@@ -6,7 +6,7 @@
 # end, and each one waits for what it needs (the network) by itself. A service
 # of the image joins by shipping a file in /etc/rc.d and putting its name in
 # the list after the names whose work it needs: a server that reads
-# authorized_keys of `user` goes after `ec2-key`, and `landing` goes before the web servers.
+# authorized_keys of `user` goes after `ec2-key` and `boot-key`, and `landing` goes before the web servers.
 
 # The console, for the lines the scripts print.
 exec </dev/null >/dev/console 2>&1
@@ -27,8 +27,10 @@ exec </dev/null >/dev/console 2>&1
     done
 )
 
-for name in ec2-key dropbear landing web fast layer-time layer-cli; do
+# The arguments of this file (the public key of the command line, where init took one) go
+# to each of them.
+for name in ec2-key boot-key dropbear landing web fast layer-time layer-cli; do
     if [ -f "/etc/rc.d/$name" ]; then
-        ash "/etc/rc.d/$name"
+        ash "/etc/rc.d/$name" "$@"
     fi
 done

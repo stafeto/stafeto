@@ -1,0 +1,2 @@
+This program drives the controller with lib/gem; the register offsets, the bits and the order of
+the bring-up are listed in lib/gem/NOTICE. It carries no code of the trees named there.

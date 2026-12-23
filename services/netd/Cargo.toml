@@ -46,6 +46,43 @@ break-boot-data-after-window = ["boot-peers"]
 # 500 ms late, as a busy machine would. The probe in `wgd` that sends its handshake with the ready
 # line catches it.
 break-join-answers-early = []
+# Deliberate break of the host tests of the wire of the Ethernet controller (`netd::gemwire`): a
+# buffer of receiving that the stack gives back twice goes to the ring twice. The test
+# `a_frame_of_the_wire_reaches_the_stack_with_a_zero_header_and_the_buffer_comes_back` catches it.
+break-gem-no-held = []
+# Planted faults of the Ethernet watches (`netd::gemwatch`), each caught by a test there: a look
+# with nothing waiting forgets the misses; the transmitter is never restarted, or never told
+# again; a bus error is no fault; the switch thread's timer runs with the link down.
+break-gem-missed-reset = []
+break-gem-no-watchdog = []
+break-gem-no-kick = []
+break-gem-hresp-ignored = []
+break-gem-down-armed = []
+# A restart of the path gives the controller the buffers the stack still holds.
+break-gem-restart-held = []
+# Planted faults of the recovery: a fallback to polling is never left; frames a full stack leaves
+# on the ring count as missed interrupts; failed sends count like the faults that end the
+# service; past the limit they restart the path with no pause; a busy transmitter ends the
+# service.
+break-gem-polled-for-good = []
+break-gem-full-missed = []
+break-gem-send-ends = []
+break-gem-send-unlimited = []
+break-gem-busy-ends = []
+# A probe of the stop of a driver that dies (`cargo xtask pi5 --gem-net --gem-die`): the Ethernet
+# switch thread ends the process once 1000 frames arrived.
+probe-gem-die = []
+# A probe of the recovery (`--gem-faults`): a STARTTX is left out, then the transmitter is turned
+# off behind the driver.
+probe-gem-faults = []
+# A probe of restarts (`--gem-cycle`): the service ends after 6 s of life while frames arrive.
+probe-gem-cycle = []
+# The Ethernet switch thread polls every 500 us whatever the binding says (`--gem-poll`), for the
+# comparison of the processor's use.
+probe-gem-poll = []
+# The Ethernet switch thread never acknowledges an interrupt to the RP1 (`--gem-no-iack`), the
+# planted fault of the proof that the interrupts stop.
+probe-gem-no-iack = []
 # The ENA kind of device breaks its keep-alives on purpose after the first start (the probe of the reset in place on EC2, `cargo xtask aws boot --ena-break-aenq`).
 ena-break-aenq = []
 # Deliberate breaks of the host tests (`cargo xtask ena-breaks`) of the frames the device reads
@@ -161,6 +198,8 @@ virtio-net = { path = "../../lib/virtio-net" }
 virtio-pci = { path = "../../lib/virtio-pci" }
 # The driver of the ENA device (ena_service.rs).
 ena = { path = "../../lib/ena" }
+# The driver of the Ethernet controller of the RP1 (gem_service.rs, gemwire.rs).
+gem = { path = "../../lib/gem" }
 pci = { path = "../../lib/pci" }
 trace = { path = "../../lib/trace", optional = true }
 levels = { path = "../../lib/levels" }
@@ -174,6 +213,7 @@ virtio-rng = { path = "../virtio-rng" }
 # The program alone runs on stafeto: the host tests of the library build
 # without rt, the device's crate and the stack.
 [target.'cfg(target_os = "none")'.dependencies]
+gem-hw = { path = "../../lib/gem-hw" }
 rt = { path = "../../lib/rt" }
 posix-fs = { path = "../../lib/posix-fs" }
 proto-fs = { path = "../../proto/fs" }

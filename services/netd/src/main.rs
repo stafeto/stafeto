@@ -57,6 +57,8 @@ mod ena_service;
 mod ena_switch;
 mod fast;
 mod files;
+mod gem_service;
+mod gem_switch;
 mod instance;
 #[cfg(any(feature = "trace", feature = "switch-stamps"))]
 mod kdump;
@@ -197,6 +199,9 @@ const NO_ENTROPY: u64 = 2;
 const NOT_REGISTERED: u64 = 3;
 const NOT_MAPPED: u64 = 4;
 const STOPPED: u64 = 5;
+/// The end `probe-gem-cycle` makes on purpose, which init does not count (its probe table).
+#[cfg_attr(not(feature = "probe-gem-cycle"), allow(dead_code))]
+const CYCLED: u64 = 11;
 const NO_DEVICE: u64 = 6;
 const NOT_STARTED: u64 = 7;
 const NO_CONFIG: u64 = 9;
@@ -327,6 +332,11 @@ fn main(_: u64) -> u64 {
     }
     #[cfg(feature = "probe-zc-pad")]
     pad_probe::run();
+    // A record with the Ethernet controller of the RP1 holds the object `gemring`
+    // (gem_service.rs).
+    if let Ok(object) = s.take::<Memory>("gemring") {
+        return gem_service::run(s, object);
+    }
     // A record with an ENA device holds the object `ena` and runs the driver
     // of the second kind of device (ena_service.rs).
     if let Ok(object) = s.take::<Memory>("ena") {

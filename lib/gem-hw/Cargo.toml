@@ -1,0 +1,18 @@
+[package]
+name = "gem-hw"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The Cadence GEM controller of the RP1 on the board: its registers and the bridge's through rt::mmio, its rings and buffers through rt::dma (stafeto#1230). The logic and its tests are the library gem."
+
+# Nothing here runs on the host: the code is the thin cover of rt's calls.
+[lib]
+bench = false
+test = false
+doctest = false
+
+[dependencies]
+gem = { path = "../gem" }
+rt = { path = "../rt" }

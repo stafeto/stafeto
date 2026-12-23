@@ -15,6 +15,7 @@ pub mod bootdata;
 #[cfg(feature = "cost")]
 pub mod cost;
 pub mod device;
+pub mod ethernet;
 pub mod identity;
 pub mod labels;
 pub mod overrun;
@@ -23,6 +24,7 @@ pub mod resolve;
 pub mod restart;
 pub mod shutdown;
 pub mod silent;
+pub mod ssh_key;
 pub mod table;
 pub mod waits;
 pub mod watch;

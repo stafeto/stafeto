@@ -188,6 +188,8 @@ pub const NETD: Record = Record {
     // The first thread and the stack call the RAM file service and the entropy service; the
     // switch calls none.
     calls_at: levels::NETD_STACK0.level,
+    mac_alias: None,
+    ssh_key: false,
 };
 
 /// The PCI devices of the network on VZ's bus 0 (services/netd/src/pci.rs).
@@ -663,6 +665,8 @@ pub const PROBE: Record = Record {
     broken_after: None,
     follows_exit: None,
     calls_at: 0,
+    mac_alias: None,
+    ssh_key: false,
 };
 
 // NET_TABLE copies the records of the shell's table by number: a table that
@@ -1053,6 +1057,8 @@ pub const WGD: Record = Record {
     priority: levels::WGD_MAIN.level,
     ceiling: levels::WGD_DATA.level,
     calls_at: levels::WGD_DATA.level,
+    mac_alias: None,
+    ssh_key: false,
     quota: 1024 * PAGE,
     handle_limit: 64,
     connects: &[NET_SERVICE, "entropy"],

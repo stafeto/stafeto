@@ -20,7 +20,8 @@
 //! system (stopper.rs, the table `table-shutdown`), `w` the same after the file written by `W` to
 //! `/data`, which keeps its session open (the table `table-stop-handlers`), `L`, `E`, `K`, `G`, `H` and `D` the
 //! services and the client of the probe `late-connect` (late.rs), `N`, `S` and `M` those of the probe
-//! `never-policy` (policy.rs). A service registers
+//! `never-policy` (policy.rs), `a` the client that prints the Ethernet address init gave it (the
+//! table `table-mac`). A service registers
 //! its channel with init (rt::service::register) and serves it with its
 //! heartbeat (rt::service::run). The program ends with the code of its
 //! role, or FAILED when its start data did not come.
@@ -74,6 +75,7 @@ const HOLD: u8 = b'H';
 const NAPPER: u8 = b'N';
 const STUCK: u8 = b'S';
 const MORTAL: u8 = b'M';
+const ADDRESS: u8 = b'a';
 
 /// The code of a role that could not do its part.
 const FAILED: u64 = 1;
@@ -137,8 +139,22 @@ fn main(_: u64) -> u64 {
         Some(&NAPPER) => policy::napper(s),
         Some(&STUCK) => policy::sleeper(s, "stuck"),
         Some(&MORTAL) => policy::sleeper(s, "mortal"),
+        Some(&ADDRESS) => address(s),
         _ => FAILED,
     }
+}
+
+/// The role `address`: prints the Ethernet address that init appended to its arguments after
+/// the role byte (the table `table-mac`, `cargo xtask device-tree`), and ends with 0, or FAILED.
+fn address(mut s: Startup) -> u64 {
+    if let Ok(console) = s.take::<rt::handle::Resource>("console") {
+        rt::console::set(console);
+    }
+    let Some(&[a, b, c, d, e, f]) = s.args().get(SERVICE_ARGS_FIXED + 1..) else {
+        return FAILED;
+    };
+    rt::println!("mac-probe: the address is {a:02x}:{b:02x}:{c:02x}:{d:02x}:{e:02x}:{f:02x}");
+    0
 }
 
 /// The role `sender`: a POSIX process without root, which finds the clock

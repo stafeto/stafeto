@@ -6,6 +6,7 @@
 #[macro_use]
 mod out;
 mod pi5;
+mod pi5_ssh;
 mod step_line;
 
 #[cfg(test)]
@@ -80,6 +81,7 @@ mod data_probe;
 mod deqp;
 mod desk;
 mod desk_scenario;
+mod device_tree;
 mod disasm;
 mod display_probe;
 mod doom;
@@ -1871,8 +1873,9 @@ const TEST_TABLE_NAMES: [&str; 11] = [
 ];
 /// Names of TEST_TABLE_NAMES that are words of init's own lines too: a
 /// service that goes silent (`<name> went silent, killed from level ...`),
-/// which the init that ships carries since its table has a service.
-const INIT_WORDS: [&str; 1] = ["silent"];
+/// which the init that ships carries since its table has a service, and
+/// `Ethernet address from the device tree`.
+const INIT_WORDS: [&str; 2] = ["silent", "device"];
 /// The start of the line init prints when the client `checker` of its
 /// test table ends, and the whole line: its policy is never (spec 13.4).
 /// xtask stops QEMU on it.
@@ -1964,7 +1967,7 @@ const _: () = assert!(
 );
 /// Tests the test init has (tests/init): its own count in `TESTS DONE`
 /// could drop a test with the line.
-const INIT_TESTS: u32 = 279;
+const INIT_TESTS: u32 = 280;
 /// The lines of the test init's
 /// `window_over_the_console_sends_debug_write_to_the_log` (spec 3.2): the
 /// first, written behind a window over the console's page, goes into the
@@ -2254,6 +2257,10 @@ enum Variant {
     /// The same with the identity seed left in the device tree (kernel feature
     /// `break-identity-wipe`): the test `identity_seed_is_taken_and_cleared_in_the_tree` fails.
     IdentityNoWipe,
+    /// The kernel that copies the device tree for init before the seeds leave it (kernel
+    /// feature `break-tree-copy-early`, `cargo xtask seed-breaks`): the test init's test of the
+    /// copy must fail, and only it.
+    TreeCopyEarly,
     /// The normal kernel whose boot log drops its fourth write (kernel feature
     /// `break-boot-log`, `cargo xtask net-cwrelay`): the stream of the console feed lacks a
     /// line of the kernel, and the check of the boot lines must refuse it.
@@ -2368,7 +2375,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 128] = [
+    const ALL: [Variant; 129] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2462,6 +2469,7 @@ impl Variant {
         Variant::ItsIntAlign4k,
         Variant::SeedNoWipe,
         Variant::IdentityNoWipe,
+        Variant::TreeCopyEarly,
         Variant::BootLogBreak,
         Variant::KeepPieces,
         Variant::BudgetOff,
@@ -2598,6 +2606,7 @@ impl Variant {
             Variant::ItsIntAlign4k => Some("its-int,break-its-align-4k"),
             Variant::SeedNoWipe => Some("ktest,break-seed-wipe"),
             Variant::IdentityNoWipe => Some("ktest,break-identity-wipe"),
+            Variant::TreeCopyEarly => Some("break-tree-copy-early"),
             Variant::BootLogBreak => Some("break-boot-log"),
             Variant::KeepPieces => Some("keep-pieces"),
             Variant::BudgetOff => Some("break-budget-off"),
@@ -2756,6 +2765,7 @@ impl Variant {
             Variant::ItsIntAlign4k => "stafeto-its-int-align4k",
             Variant::SeedNoWipe => "stafeto-ktest-seed-no-wipe",
             Variant::IdentityNoWipe => "stafeto-ktest-identity-no-wipe",
+            Variant::TreeCopyEarly => "stafeto-tree-copy-early",
             Variant::BootLogBreak => "stafeto-boot-log-break",
             Variant::KeepPieces => "stafeto-keep-pieces",
             Variant::BudgetOff => "stafeto-budget-off",
@@ -3373,7 +3383,9 @@ commands:
   random-restart-breaks run the probe of the restart of the entropy service with a loader that keeps a closed session, a layer that never reconnects, and both, and the probe of EntropyRejoin with a layer that never asks, a process service with no check of a second session, of the instance a process was born under, or of the limit: each must fail
   posix-random-restart end the entropy service while programs start, on one CPU and on four: every program has AT_RANDOM and getentropy; programs with no channel to init get new sessions through the process service
   console-strip-break the init tests on a kernel whose port shows the headers of the pieces of long lines: the check of the wire must fail
-  seed-breaks run the kernel tests with the boot seed left in the device tree: the test of the wipe must fail, and only it
+  seed-breaks run the kernel tests with the boot seed left in the device tree: the test of the wipe must fail, and only it; then the identity seed left there, and the device tree copied for init before the seeds left it
+  pi5-ssh    the image of the Raspberry Pi 5 release on QEMU: the public key of the command line opens the account user over SSH and one server runs after the shell came back three times; with no key or a damaged one the port stays closed; a launcher that runs the boot script in each instance must be caught
+  device-tree the Ethernet address of an alias of the device tree reaches a program under QEMU: from local-mac-address, from mac-address, none without the alias and none for a tree above 1 MiB
   its-drop  boot the kernel whose self-test events cannot arrive: MSI must go off with a line and the boot go on; the break that ignores the result must be caught
   its-lpis  boot with EnableLPIs and tables of the firmware preset on every redistributor: the kernel clears the bit and its LPIs arrive; the break that keeps the bit must be caught
   its-int   boot the self-test of the ITS in QEMU on four CPUs: an event mapped to each CPU's collection, raised by INT, received there; with the break (every event on CPU 0) the run must report the failure
@@ -3487,8 +3499,10 @@ fn main() {
         Some("aws") => aws::run(&args[1..]),
         Some("pi5") => pi5::run(&args[1..]),
         Some("pi5-dialog") => pi5::dialog(),
+        Some("pi5-rp1") => pi5::rp1_qemu(&args[1..]),
         Some("pi5-dialog-break") => pi5::dialog_break(),
         Some("pi5-feed") => pi5::feed(&args[1..]),
+        Some("pi5-ssh") => pi5_ssh::run(),
         Some("efi") => efi::run(&args[1..]),
         Some("efi-breaks") => efi::breaks(),
         Some("ena-breaks") => ena_breaks(),
@@ -3503,6 +3517,7 @@ fn main() {
         Some("its-lpis") => its_lpis(),
         Some("its-breaks") => its_breaks(),
         Some("seed-breaks") => seed_breaks(),
+        Some("device-tree") => device_tree::run(),
         Some("console-strip-break") => console_strip_break(),
         Some("random-breaks") => entropy::random_breaks(),
         Some("random-restart-breaks") => entropy::random_restart_breaks(),
@@ -5075,6 +5090,8 @@ fn console_strip_break() -> Result<(), String> {
 const SEED_TEST: &str = "boot_seed_is_taken_and_cleared_in_the_tree";
 /// The kernel test of the identity seed.
 const IDENTITY_TEST: &str = "identity_seed_is_taken_and_cleared_in_the_tree";
+/// The test init's test of the copy of the device tree.
+const TREE_COPY_TEST: &str = "init_device_tree_is_a_read_only_copy_with_no_seed";
 
 /// `cargo xtask seed-breaks`: the kernel tests of the first image with the
 /// boot seed left in the device tree (`break-seed-wipe`) fail the test of
@@ -5104,6 +5121,20 @@ fn seed_breaks() -> Result<(), String> {
             println!("seed-breaks: the identity seed left in the tree is caught ({why})");
         }
         [] => return Err("the break (no identity wipe) passed the kernel tests".into()),
+        other => return Err(format!("the break failed other tests: {other:?}")),
+    }
+    // The device tree copied for init before the seeds left it.
+    let a = build(Variant::TreeCopyEarly)?;
+    let image = build_boot_image("boot-test.img", &TEST_PROGRAMS, TEST_PROFILE)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let o = run_until(cmd, TEST_TIMEOUT, None, &a.elf)?;
+    let r = qemu::parse_report(&o.lines);
+    match r.failed.as_slice() {
+        [(name, why)] if name == TREE_COPY_TEST => {
+            println!("seed-breaks: the tree copied before the wipe is caught ({why})");
+        }
+        [] => return Err("the break (early copy) passed the init tests".into()),
         other => return Err(format!("the break failed other tests: {other:?}")),
     }
     // The loader's heap holds no byte of the seed (a heap that never frees,
@@ -13924,6 +13955,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("its lpis", its_lpis),
         job("its breaks", its_breaks),
         job("seed breaks", seed_breaks),
+        job("device tree", device_tree::run),
+        job("pi5 ssh", pi5_ssh::run),
         job("console strip break", console_strip_break),
         job("random breaks", entropy::random_breaks),
         job("random restart breaks", entropy::random_restart_breaks),
@@ -14772,6 +14805,16 @@ fn host_tests() -> Result<(), String> {
                 .arg(root().join(script)),
         )?;
     }
+    // The tables of the Raspberry Pi 5 are behind features of init, which the run of the
+    // workspace leaves out: the quotas of the release's table are held against the board here.
+    run_cmd(cargo().args([
+        "test",
+        "--package",
+        "init",
+        "--lib",
+        "--features",
+        "table-pi5,pi5-shell-net",
+    ]))?;
     run_cmd(cargo().env("STAFETO_REQUIRE_LIBC_SO", "1").args([
         "test",
         "--package",
@@ -15990,7 +16033,7 @@ fn shipping_init_has_no_test_table() -> Result<(), String> {
     for name in TEST_TABLE_NAMES {
         if carries(&shipping, name) && !INIT_WORDS.contains(&name) {
             return Err(format!(
-                "the init that ships carries the test record {name}"
+                "the init that ships carries {name:?}, the name of a record of the test table"
             ));
         }
         if !carries(&testing, name) {
@@ -18323,6 +18366,11 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
     "pc-probe",
     "pc-capture",
     "wake-latency",
+    "rp1-probe",
+    "rp1",
+    "gem",
+    "gem-hw",
+    "gem-probe",
     "entropy",
     "virtio-gpu",
     "compositor",
@@ -18353,6 +18401,39 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
 /// The features `ci_lints` checks the services and their probes with, one to a line so that branches that add one
 /// merge.
 const SERVICE_LINT_FEATURES: &[&str] = &[
+    "rp1-probe/break-ignore-link",
+    "rp1/break-ungated",
+    "rp1/no-cycle",
+    "rp1/break-ready-always",
+    "rp1/break-rp1-live",
+    "rp1/probe-rp1-cycle",
+    "rp1/probe-rp1-follow",
+    "gem/break-no-clean",
+    "gem/break-no-invalidate-before",
+    "gem/break-no-invalidate-after",
+    "gem/break-no-barrier",
+    "gem/break-early-enable",
+    "gem/break-window-early",
+    "gem/break-link-unchecked",
+    "gem/break-speed-kept",
+    "gem/break-msix-not-opened",
+    "netd/break-gem-no-held",
+    "netd/break-gem-missed-reset",
+    "netd/break-gem-no-watchdog",
+    "netd/break-gem-no-kick",
+    "netd/break-gem-hresp-ignored",
+    "netd/break-gem-down-armed",
+    "netd/break-gem-restart-held",
+    "netd/break-gem-polled-for-good",
+    "netd/break-gem-full-missed",
+    "netd/break-gem-send-ends",
+    "netd/break-gem-send-unlimited",
+    "netd/break-gem-busy-ends",
+    "netd/probe-gem-die",
+    "netd/probe-gem-faults",
+    "netd/probe-gem-cycle",
+    "netd/probe-gem-poll",
+    "netd/probe-gem-no-iack",
     "uart/crash",
     "uart/restart-probe",
     "virtio-console/crash",

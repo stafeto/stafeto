@@ -287,6 +287,14 @@ pub unsafe fn posix_init_process(
 /// The start's parent channel, which stays open for the program's life
 /// (crt_main does not return).
 static PARENT: AtomicU64 = AtomicU64::new(0);
+/// `ServiceArgs::instance` of a program init started; 0 for every other process.
+static INSTANCE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// The count of starts of the program's record before this one, for a program init started (0
+/// for the first process of the record).
+pub fn instance() -> u32 {
+    INSTANCE.load(Ordering::Acquire)
+}
 
 /// The resource with KSTATS and the budget `serve` that init gave a program it started from the
 /// boot image (the record's `trace` and its budget), 0 for none. `traced` takes them.
@@ -743,6 +751,7 @@ fn init_main() -> u64 {
         rt::println!("POSIX startup: invalid start arguments");
         return 125;
     };
+    INSTANCE.store(args.instance, Ordering::Release);
     let input = if args.own.is_empty() {
         b"stafeto\0".as_slice()
     } else {

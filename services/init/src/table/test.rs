@@ -61,6 +61,8 @@ pub(super) const fn echo(
         broken_after: None,
         follows_exit: None,
         calls_at: 0,
+        mac_alias: None,
+        ssh_key: false,
     }
 }
 

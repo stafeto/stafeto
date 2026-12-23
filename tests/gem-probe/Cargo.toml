@@ -1,0 +1,20 @@
+[package]
+name = "gem-probe"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "Brings up the Ethernet controller of the RP1 on the Raspberry Pi 5 with lib/gem, sends frames and shows the frames it receives, with no network stack (stafeto#1230, step 3)"
+
+[[bin]]
+name = "gem-probe"
+test = false
+bench = false
+
+[dependencies]
+abi = { path = "../../lib/abi" }
+gem = { path = "../../lib/gem" }
+gem-hw = { path = "../../lib/gem-hw" }
+proto-init = { path = "../../proto/init" }
+rt = { path = "../../lib/rt" }
