@@ -1,0 +1,91 @@
+name: build-cache
+
+# Saves on main the cache that the job `build` of ci starts from (.github/workflows/ci.yml). A run
+# of a request reads the caches of its own branch and of main only, so main has to hold one that
+# was built from the inputs of today: with a current cache the step `build` takes minutes, and
+# every other job of ci waits for it. The build starts from an empty tree, so that nothing a stamp
+# of a build script misses is carried from one cache to the next. A merge that changes no input
+# named in the key below finds the cache and ends at the lookup.
+on:
+  push:
+    branches: ["main"]
+  # A request that changes this file builds and saves in its own scope: the proof that the build
+  # from an empty tree works, before the merge.
+  pull_request:
+    paths: [".github/workflows/build-cache.yml"]
+  workflow_dispatch:
+
+# A run that waits is replaced by a newer one; a run that builds is left to finish.
+concurrency:
+  group: build-cache-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+# As ci.yml: the stamps of the build scripts see the same build.
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: "0"
+  RUST_BACKTRACE: "1"
+  CI_JOBS: "2"
+  LLVM_VERSION: "23"
+  QEMU_VERSION: "11.1.2"
+
+jobs:
+  save:
+    name: save
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: ./.github/actions/setup
+        with:
+          build-qemu: "true"
+
+      # The package of clang on apt.llvm.org changes under the same version, and the stamp of
+      # relibc holds its version line: it is part of the key.
+      - name: Version of the C compiler
+        id: cc
+        run: echo "digest=$(clang --version | head -1 | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      # ci restores by the prefix up to the first hash (its restore-keys). The second hash says
+      # when a new cache is due: the sources of the C packages and of their build scripts. An
+      # input that is missing here costs time only, because the stamps of the scripts decide
+      # what a restored tree builds again.
+      - name: Look for the cache of these inputs
+        id: cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          lookup-only: true
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.rustup/toolchains
+            target
+          key: ci3-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tools/build-*.py') }}-${{ steps.cc.outputs.digest }}-${{ hashFiles('tools/**', '!tools/wcet/**', '!tools/test_*.py', 'packages/*.toml', 'ports/**', 'apps/gles-cube/**', 'tests/deqp/**', 'tests/desk-client/**', 'tests/fstack-probe/**', 'tests/posix-so/**', 'tests/wl-pair/**', 'lib/posix-crt/include/**', 'lib/virtio-net/include/**') }}
+
+      - name: Install the pinned toolchain
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: rustup toolchain install
+
+      - name: Fetch locked workspace dependencies for all targets
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: cargo fetch --locked
+
+      - name: cargo xtask ci --group build
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: cargo xtask ci --group build --jobs "$CI_JOBS"
+
+      # Only a build that passed every step is saved.
+      - name: Save the build cache
+        if: steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.rustup/toolchains
+            target
+          key: ${{ steps.cache.outputs.cache-primary-key }}
