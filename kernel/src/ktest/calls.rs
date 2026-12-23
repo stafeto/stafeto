@@ -6704,6 +6704,69 @@ pub fn log_wake_binds_with_its_rights_and_is_born_masked(_: &Boot) -> Result<(),
     })
 }
 
+/// object_info LOG of abi::LOG_BOOT (spec 3.2, 16.3): the boot log's first record is
+/// the kernel's banner, as the kernel put it on its port, of the kernel kind and with
+/// byte 10 set; the tests have printed more than the log holds by now, so it counts
+/// records that did not fit (`lost`) and its first record is the same in the next read;
+/// a read needs KSTATS (ACCESS_DENIED otherwise), a cursor (0 is INVALID_ARGS), and
+/// refuses the console's mark LOG_PEEK_SEEN.
+pub fn boot_log_reads_what_the_kernel_wrote_first(_: &Boot) -> Result<(), &'static str> {
+    let n = Call::ObjectInfo.number();
+    with_caller(|c| {
+        thread::give_buffer(c.thread, BUFFER as usize).map_err(|_| "boot log buffer")?;
+        let stats = c.insert(Object::Resource, Rights::KSTATS)?;
+        let device = c.insert(Object::Resource, Rights::DEVICE)?;
+        let at = |cursor: u64| (abi::LOG_BOOT << abi::LOG_OTHER_SHIFT) | cursor;
+        let first = |c: &Caller| -> Result<[u64; 4], &'static str> {
+            let r = c.call(n, &[stats.0, abi::INFO_LOG, at(1)]);
+            check(
+                r[0] == 0 && r[1] > 0 && r[1] <= abi::LOG_BATCH as u64,
+                "no boot batch",
+            )?;
+            check(r[4] == 1 + r[1], "the next cursor is not past the batch")?;
+            Ok([
+                thread::buffer_word(c.thread, 0),
+                thread::buffer_word(c.thread, 8),
+                thread::buffer_word(c.thread, abi::LOG_TEXT_AT),
+                r[2],
+            ])
+        };
+        let one = first(c)?;
+        check(
+            one[2].to_le_bytes() == *b"stafeto ",
+            "the first record of the boot log is not the banner",
+        )?;
+        check(
+            one[1] & 0xFF == u64::from(abi::LOG_KERNEL_KIND) && (one[1] >> 16) & 0xFF == 1,
+            "the first record is not of the kernel kind with byte 10 set",
+        )?;
+        check(
+            one[3] > 0,
+            "the boot log lost nothing after all the tests' lines",
+        )?;
+        let two = first(c)?;
+        check(
+            one[..3] == two[..3] && one[3] == two[3],
+            "a read of the boot log changed it",
+        )?;
+        c.fails(n, &[device.0, abi::INFO_LOG, at(1)], Error::AccessDenied)?;
+        c.fails(n, &[stats.0, abi::INFO_LOG, at(0)], Error::InvalidArgs)?;
+        c.fails(
+            n,
+            &[stats.0, abi::INFO_LOG, at(1) | abi::LOG_PEEK_SEEN],
+            Error::InvalidArgs,
+        )?;
+        // Past the end: nothing, with the same count of what did not fit.
+        let r = c.call(n, &[stats.0, abi::INFO_LOG, at(1 << 40)]);
+        check(
+            r[0] == 0 && r[1] == 0 && r[3] == 0,
+            "a read past the end gave records",
+        )?;
+        c.close(device)?;
+        c.close(stats)
+    })
+}
+
 /// The log's wake posts once for each arming (spec 9; MUST 3 and N3 of
 /// tasks/2026-11-20-log-wake-kernel-decision.md): irq_ack of a binding
 /// that is masked arms it, and a ring that holds a record posts at once;

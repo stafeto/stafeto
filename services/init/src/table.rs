@@ -4393,11 +4393,13 @@ mod tests {
     /// the pages of all the places.
     #[test]
     fn the_grants_of_the_tables_are_read_name_a_record_and_fit_the_pool() {
-        let tables: [(&[Record], &[Record]); 4] = [
+        let tables: [(&[Record], &[Record]); 6] = [
             (fstack::FAST_SCALE_TABLE, fstack::FAST_NGINX_TABLE),
             (fstack::FAST_SCALE_VZ_TABLE, fstack::FAST_NGINX_VZ_TABLE),
             (ramfs::POSIX_MAP_BIG_TABLE, ramfs::POSIX_PROCS_TABLE),
             (ramfs::POSIX_STEPS_TABLE, ramfs::POSIX_STEPS_TABLE),
+            (aws::TABLE, aws::TABLE),
+            (aws::QEMU_TABLE, aws::QEMU_TABLE),
         ];
         for (n, (table, plain)) in tables.into_iter().enumerate() {
             let service = table

@@ -88,9 +88,9 @@ const SAMPLE: usize = 20;
 /// 16 KiB (`connection_pool_size`), which makes few connections fill the room
 /// of 32 MiB (the user network of QEMU on a machine of the check gives the
 /// guest two connections a second).
-// The rings of the switch take their pages outside the room (the second device's objects took
-// 4 200 pages of it), so the pool is three times the usual for the few connections to fill
-// the room of 32 MiB.
+// The ring of the switch lies in the room and is small (the objects of a second device would
+// take about 4 100 pages of it), so the pool is three times the usual for the few connections
+// to fill the room of 32 MiB.
 const POOL: u64 = 48 * 1024;
 const PLACES_MAX: u64 = 112;
 /// The memory per connection that stops the work (O3), in bytes.
@@ -180,7 +180,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
 }
 
 /// The number after ` key=` in a line of the glue.
-fn field(line: &str, key: &str) -> Option<u64> {
+pub(crate) fn field(line: &str, key: &str) -> Option<u64> {
     let rest = line.split(&format!(" {key}=")).nth(1)?;
     rest.split([' ', '/']).next()?.parse().ok()
 }

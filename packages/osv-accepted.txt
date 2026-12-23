@@ -2,3 +2,4 @@
 # Format: <package> <OSV id> <date YYYY-MM-DD> <reason up to the end of the line>
 # An entry goes stale when the package or the id is no longer reported for
 # the version in packages/<package>.toml, or when it is older than 180 days.
+freetype CVE-2026-95512 2026-12-23 the finding is in the CID font driver (src/cid), which tools/build-freetype.py does not compile
