@@ -131,9 +131,9 @@ pub fn steps_programs() -> &'static [crate::ImageProgram] {
     })
 }
 
-/// How long the checks may take in all (the ci group allows 120 s for the
-/// boot and the run).
-const CHECKS_WITHIN: Duration = Duration::from_secs(100);
+/// How long the checks may take in all: a guard against a guest that hangs. They take about 40 s
+/// on an idle host and passed 100 s in a full local run.
+const CHECKS_WITHIN: Duration = Duration::from_secs(300);
 /// Under -icount the guest runs slower than the host's clock.
 const CHECKS_WITHIN_STEPS: Duration = Duration::from_secs(500);
 
