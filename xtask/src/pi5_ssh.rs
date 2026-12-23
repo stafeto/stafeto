@@ -22,6 +22,15 @@ use crate::net_tls::capture;
 use crate::qemu::{self, Forward, Proto};
 use crate::{BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, ImageProgram, build_boot_image, pi5};
 
+/// QEMU's machine with the memory the Raspberry Pi 5 with 1 GiB has for a system (1008 MiB,
+/// what its firmware leaves), so that a table that asks for more quota than the board gives
+/// fails here.
+const BOARD_MEMORY: qemu::Machine = qemu::Machine {
+    name: "1008M",
+    memory: "1008M",
+    ..qemu::VIRT_2G
+};
+
 const LOGIN_WITHIN: Duration = Duration::from_secs(120);
 /// The time a second run of the boot script has to show itself after a shell came back.
 const SECOND_RUN_WITHIN: Duration = Duration::from_secs(20);
@@ -54,7 +63,7 @@ fn boot(
 ) -> Result<qemu::Run, String> {
     let kernel = crate::probe_kernel(programs)?;
     let image = build_boot_image(image_name, programs, BOOT_PROFILE)?;
-    let mut cmd = qemu::command(&qemu::VIRT_2G, &kernel.image, Some(&image));
+    let mut cmd = qemu::command(&BOARD_MEMORY, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
     cmd.args(qemu::net(&[Forward {
         proto: Proto::Tcp,

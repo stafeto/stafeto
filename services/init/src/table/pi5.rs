@@ -808,8 +808,20 @@ const SHELL_NET_LAUNCHER: Record = Record {
     ],
     waits: &[],
     restart: Restart::Always,
+    // `exit` of the console shell ends the launcher with the code 0: such ends never mark the
+    // record broken, so the console keeps its shell.
+    follows_exit: Some(0),
     ssh_key: true,
     ..super::aws::LAUNCHER
+};
+
+/// The process service of the release's image: the one of EC2 without the two places of the
+/// grant of the worker of `nginx-fast`, which a board with 1 GiB has no memory for.
+#[cfg(feature = "pi5-shell-net")]
+const SHELL_NET_PROCESS_SERVICE: Record = Record {
+    quota: super::aws::PROCESS_SERVICE.quota - super::fstack::AWS_GRANT_PAGES * crate::PAGE,
+    args: super::net::NET_PROCESS_SERVICE.args,
+    ..super::aws::PROCESS_SERVICE
 };
 
 /// The services of the release's image before its network: the board's with the process service
@@ -819,7 +831,7 @@ const SHELL_NET_LAUNCHER: Record = Record {
 const SHELL_NET_BASE: [Record; 9] = [
     CONSOLE,
     named(DIALOG, "ramfs"),
-    super::aws::PROCESS_SERVICE,
+    SHELL_NET_PROCESS_SERVICE,
     named(super::ramfs::POSIX_ABI_TABLE, "clock"),
     named(DIALOG, "pipe"),
     SHELL_NET_LAUNCHER,
@@ -860,6 +872,26 @@ mod tests {
     use super::*;
     use crate::table::{Confirm, Gate, Record, Write};
     use std::vec::Vec;
+
+    /// The frames the kernel of the Raspberry Pi 5 with 1 GiB has free at its start, as it
+    /// prints them (996 MiB: the firmware and the kernel have taken the rest), and the room for
+    /// the programs of the image, their stacks and init's own objects.
+    #[cfg(all(feature = "pi5-shell-net", not(feature = "pi5-qemu")))]
+    const BOARD_FRAMES: u64 = 996 << 20;
+    #[cfg(all(feature = "pi5-shell-net", not(feature = "pi5-qemu")))]
+    const PROGRAMS_ROOM: u64 = 96 << 20;
+
+    /// A record whose quota init cannot give waits for ever: the release's quotas and DMA
+    /// objects fit the board of 1 GiB. With the process service of EC2 they do not.
+    #[cfg(all(feature = "pi5-shell-net", not(feature = "pi5-qemu")))]
+    #[test]
+    fn the_quotas_of_the_release_fit_a_board_of_1_gib() {
+        let total = |r: &Record| r.quota + r.dma.iter().map(|d| d.size).sum::<u64>();
+        let sum: u64 = TABLE.iter().map(total).sum();
+        assert!(sum + PROGRAMS_ROOM <= BOARD_FRAMES, "{sum} bytes of quotas");
+        let ec2 = sum - SHELL_NET_PROCESS_SERVICE.quota + super::super::aws::PROCESS_SERVICE.quota;
+        assert!(ec2 + PROGRAMS_ROOM > BOARD_FRAMES);
+    }
 
     /// `netd` and `rp1` are started again when they end; `rp1`'s early stop is final.
     #[cfg(feature = "pi5-gem-net")]

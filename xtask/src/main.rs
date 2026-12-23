@@ -14769,6 +14769,16 @@ fn host_tests() -> Result<(), String> {
                 .arg(root().join(script)),
         )?;
     }
+    // The tables of the Raspberry Pi 5 are behind features of init, which the run of the
+    // workspace leaves out: the quotas of the release's table are held against the board here.
+    run_cmd(cargo().args([
+        "test",
+        "--package",
+        "init",
+        "--lib",
+        "--features",
+        "table-pi5,pi5-shell-net",
+    ]))?;
     run_cmd(cargo().env("STAFETO_REQUIRE_LIBC_SO", "1").args([
         "test",
         "--package",

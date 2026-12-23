@@ -755,8 +755,8 @@ pub struct Record {
     /// An exit with this code tells that a service the record depends on ended, and the record
     /// follows it (the layer service ends with the code 6 when the data file service goes). The
     /// failure restarts the record after the pause but is not one of the BREAK_AFTER failures within
-    /// WINDOW_NS: the end that caused it is counted for the other service. `None` for every other
-    /// record.
+    /// WINDOW_NS: the end that caused it is counted for the other service. The launcher of the
+    /// Pi 5 names the code 0, the `exit` of its console shell. `None` for every other record.
     pub follows_exit: Option<u64>,
     /// The highest level of the threads of the record that call services (the services it
     /// `connects` to), counting the calls a thread makes when it starts (a service starts again
