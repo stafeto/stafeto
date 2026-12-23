@@ -23,8 +23,9 @@
 //!
 //! Probe features: `probe-gem-poll` (polls whatever the binding says), `probe-gem-no-iack` (never
 //! acknowledges to the RP1: the interrupts stop after the first), `probe-gem-die`, and
-//! `probe-gem-faults` (a lost STARTTX, a transmitter turned off, a descriptor with an address
-//! outside the bridge's window, each once as the traffic goes).
+//! `probe-gem-faults` (a lost STARTTX, then a transmitter turned off, each once as the traffic
+//! goes). A bus error has no probe: a frame read from an address outside the bridge's window, or
+//! from one where nothing is on the RP1's bus, was sent with no error at all.
 
 use crate::switch::INNER;
 use core::cell::UnsafeCell;
@@ -194,15 +195,6 @@ impl GemSwitch {
                     .write(gem::regs::NETCTL, gem::NETCTL_MDEN | gem::regs::NETCTL_RXEN);
                 self.probe = 2;
                 true
-            }
-            2 if rx >= 250 => {
-                rt::println!("net: gem probe: a frame of sending points outside the window");
-                let at = self.wire.last_tx_desc() + 8;
-                let high = gem::ring::Mem::read(&mut self.mem, at);
-                gem::ring::Mem::write(&mut self.mem, at, high + 0x20);
-                gem::ring::Mem::wmb(&mut self.mem);
-                self.probe = 3;
-                false
             }
             _ => false,
         }

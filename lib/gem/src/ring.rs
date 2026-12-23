@@ -308,11 +308,6 @@ impl Rings {
         })
     }
 
-    /// The offset of the descriptor of the last frame put on the sending ring.
-    pub fn last_tx_desc(&self) -> usize {
-        TX_AT + slot(self.tx_prod.wrapping_sub(1)) * DESC_BYTES
-    }
-
     /// The next frame of sending on the ring, whatever the controller did with it: a restart of
     /// the path drops what has not left and takes the buffer back.
     pub fn tx_abandon(&mut self) -> Option<u16> {

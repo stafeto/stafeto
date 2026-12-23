@@ -56,8 +56,8 @@ break-gem-restart-held = []
 # A probe of the stop of a driver that dies (`cargo xtask pi5 --gem-net --gem-die`): the Ethernet
 # switch thread ends the process once 1000 frames arrived.
 probe-gem-die = []
-# A probe of the recovery (`--gem-faults`): a STARTTX is left out, the transmitter is turned off
-# behind the driver, a frame of sending is pointed outside the bridge's window.
+# A probe of the recovery (`--gem-faults`): a STARTTX is left out, then the transmitter is turned
+# off behind the driver.
 probe-gem-faults = []
 # A probe of restarts (`--gem-cycle`): the service ends after 6 s of life while frames arrive.
 probe-gem-cycle = []

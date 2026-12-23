@@ -108,12 +108,6 @@ impl GemWire {
         self.ring.tx_pending()
     }
 
-    /// The offset in the object of the rings of the descriptor of the last frame put on the
-    /// sending ring (`probe-gem-faults`).
-    pub fn last_tx_desc(&self) -> usize {
-        self.ring.last_tx_desc()
-    }
-
     /// Restarts the path: the frames of sending still on the ring are lost and their buffers go
     /// back to the pool, then `again` writes the rings anew with the buffers of receiving the
     /// stack does not hold. Frames that waited on the receive ring are lost with it.
