@@ -26,6 +26,7 @@ use core::cell::UnsafeCell;
 use init::ethernet;
 use init::labels::Labels;
 use init::resolve::{self, Store};
+use init::ssh_key;
 use init::table::{self, At, MAX_RECORDS, Record, TABLE};
 use proto_init::{OWN_ARGS_MAX, SERVICE_ARGS_FIXED};
 use rt::handle::{Memory, Process};
@@ -104,7 +105,7 @@ fn main(_: u64) -> u64 {
     };
     // The copy of the device tree is read once, and its memory goes back to init's quota before
     // any service starts.
-    addresses(&init.process, init.device_tree, table);
+    from_tree(&init.process, init.device_tree, table);
     let programs = match programs(&init.process, &init.boot_image) {
         Ok(programs) => programs,
         Err(r) => {
@@ -171,12 +172,14 @@ fn wipe_seed(process: &Handle<Process>, seed: Handle<Memory>) {
 /// Where init maps the copy of the device tree.
 const TREE_WINDOW: usize = 0x65_0000_0000;
 
-/// The Ethernet address of each record of `table` that names an alias (`Record::mac_alias`),
-/// read from the copy of the device tree (`init::ethernet`) and kept for the arguments of its
-/// instances; then the copy goes: unmapped and its handle closed. A record whose alias gives no
-/// address gets zeros. The line says which of the two it was, and no byte of the address.
-fn addresses(process: &Handle<Process>, tree: Handle<Memory>, table: &[Record]) {
-    if !table.iter().any(|r| r.mac_alias.is_some()) {
+/// What the records of `table` take from the copy of the device tree, kept for the arguments of
+/// their instances: the Ethernet address of a record that names an alias (`Record::mac_alias`,
+/// `init::ethernet`; zeros when the alias gives none) and the public key of the user from the
+/// command line for a record with `Record::ssh_key` (`init::ssh_key`). Then the copy goes:
+/// unmapped and its handle closed. A line for each says what came of it, with no byte of the
+/// address, the key or the command line.
+fn from_tree(process: &Handle<Process>, tree: Handle<Memory>, table: &[Record]) {
+    if !table.iter().any(|r| r.mac_alias.is_some() || r.ssh_key) {
         return drop(tree);
     }
     let size = sys::memory_info(&tree).map_or(0, |info| info.size);
@@ -189,15 +192,29 @@ fn addresses(process: &Handle<Process>, tree: Handle<Memory>, table: &[Record]) 
         &[]
     };
     for (place, r) in table.iter().enumerate() {
-        let Some(alias) = r.mac_alias else {
-            continue;
-        };
-        match ethernet::address(bytes, alias) {
-            Some(address) => {
-                worker::set_address(place, address);
-                println!("init: {}: Ethernet address from the device tree", r.name);
+        if let Some(alias) = r.mac_alias {
+            match ethernet::address(bytes, alias) {
+                Some(address) => {
+                    worker::set_address(place, address);
+                    println!("init: {}: Ethernet address from the device tree", r.name);
+                }
+                None => println!("init: {}: no Ethernet address in the device tree", r.name),
             }
-            None => println!("init: {}: no Ethernet address in the device tree", r.name),
+        }
+        if r.ssh_key {
+            match ssh_key::read(bytes) {
+                ssh_key::Key::Accepted(line) => {
+                    worker::set_key(&line);
+                    println!("init: {}: SSH key accepted", r.name);
+                }
+                ssh_key::Key::Absent => {
+                    println!("init: {}: no SSH key in the command line", r.name)
+                }
+                ssh_key::Key::Invalid => println!(
+                    "init: {}: the SSH key in the command line is not valid",
+                    r.name
+                ),
+            }
         }
     }
     if mapped {

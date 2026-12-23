@@ -66,4 +66,5 @@ pub const TABLE: &[Record] = &[Record {
     follows_exit: None,
     calls_at: 0,
     mac_alias: None,
+    ssh_key: false,
 }];

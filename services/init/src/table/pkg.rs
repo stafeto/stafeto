@@ -165,6 +165,7 @@ pub const BLK: Record = Record {
     follows_exit: None,
     calls_at: 0,
     mac_alias: None,
+    ssh_key: false,
 };
 
 /// The bytes of the store of an image with no disk: 256 MiB, the object of the memory disk.
@@ -436,6 +437,7 @@ pub const BLK_PROBE: Record = Record {
     follows_exit: None,
     calls_at: 0,
     mac_alias: None,
+    ssh_key: false,
 };
 
 /// The image of the disk probe: the PL011's driver, the disk service and
@@ -522,6 +524,7 @@ pub const DATAFS: Record = Record {
     follows_exit: None,
     calls_at: 0,
     mac_alias: None,
+    ssh_key: false,
 };
 
 /// The budget of the layer service's loop (`serve`): 50 us of each 10 ms on CPU 0 (0.5 %), at 33
@@ -650,6 +653,7 @@ pub const LAYERD: Record = Record {
     follows_exit: Some(6),
     calls_at: 0,
     mac_alias: None,
+    ssh_key: false,
 };
 
 /// The data file service in the tables that have the clock service: it also connects to `clock`, whose
@@ -702,6 +706,7 @@ pub const DATA_PROBE: Record = Record {
     follows_exit: None,
     calls_at: 0,
     mac_alias: None,
+    ssh_key: false,
 };
 
 /// The image of the data probe: the PL011's driver, the disk service, the data file service and the
@@ -755,6 +760,7 @@ pub const DATAKEY: Record = Record {
     follows_exit: None,
     calls_at: 0,
     mac_alias: None,
+    ssh_key: false,
 };
 
 /// The probe of the host key service (tests/datakey-probe): the boot script of Dropbear without the
@@ -834,6 +840,7 @@ pub const PKGD: Record = Record {
     follows_exit: None,
     calls_at: 0,
     mac_alias: None,
+    ssh_key: false,
 };
 
 /// The probe of the package service (tests/store-probe): the first POSIX process, root,

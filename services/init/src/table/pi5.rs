@@ -144,6 +144,7 @@ pub const WAKE: Record = Record {
     ceiling: super::MAX_CEILING,
     calls_at: 30,
     mac_alias: None,
+    ssh_key: false,
     ..super::pc_probe::PROBE
 };
 

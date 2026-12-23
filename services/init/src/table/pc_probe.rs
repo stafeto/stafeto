@@ -37,6 +37,7 @@ pub const TABLE: &[Record] = &[
         // It calls the console only from 30 (the records go out from there).
         calls_at: 30,
         mac_alias: None,
+        ssh_key: false,
         ..PROBE
     },
 ];

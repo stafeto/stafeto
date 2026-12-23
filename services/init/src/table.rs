@@ -773,6 +773,10 @@ pub struct Record {
     /// of each instance, after `args`, zeros when the tree gives none. `None` for a record that
     /// gets no address.
     pub mac_alias: Option<&'static str>,
+    /// The record gets the public key of the user from the command line, when there is a well
+    /// formed one (`ssh_key`): init appends `ssh-ed25519 AAAA...` and a zero byte to the
+    /// arguments of each instance, one more argument of a POSIX program.
+    pub ssh_key: bool,
 }
 
 impl Record {
@@ -876,6 +880,7 @@ impl Record {
         follows_exit: None,
         calls_at: 0,
         mac_alias: None,
+        ssh_key: false,
     };
 
     /// The watchdog of a service; None for a client.
@@ -1655,7 +1660,12 @@ pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
         0
     };
     let address = r.mac_alias.map_or(0, |_| crate::ethernet::ADDRESS_LEN);
-    let own = r.args.len() + 8 * r.dma.len() + roots_line + address;
+    let key = if r.ssh_key {
+        crate::ssh_key::LINE_LEN + 1
+    } else {
+        0
+    };
+    let own = r.args.len() + 8 * r.dma.len() + roots_line + address + key;
     if own > OWN_ARGS_MAX {
         return Err(TableError::Args { record, len: own });
     }
@@ -2943,6 +2953,7 @@ mod tests {
             follows_exit: None,
             calls_at: 0,
             mac_alias: None,
+            ssh_key: false,
         }
     }
 
@@ -3852,6 +3863,22 @@ mod tests {
                 "{stop:?}"
             );
         }
+    }
+
+    /// The line of the key counts into the own arguments with its zero byte.
+    #[test]
+    fn the_key_of_the_user_counts_into_the_arguments() {
+        let room = OWN_ARGS_MAX - crate::ssh_key::LINE_LEN - 1;
+        let with = |len: usize| Record {
+            args: Box::leak(vec![7; len].into_boxed_slice()),
+            ssh_key: true,
+            ..service("launcher", 40, 40)
+        };
+        assert!(check_one(with(room)).is_ok());
+        assert!(matches!(
+            check_one(with(room + 1)),
+            Err(TableError::Args { .. })
+        ));
     }
 
     /// No two records of a table hold windows on one page: a device window

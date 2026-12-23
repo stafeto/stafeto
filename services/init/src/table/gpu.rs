@@ -145,6 +145,7 @@ pub const GPU: Record = Record {
     follows_exit: None,
     calls_at: 0,
     mac_alias: None,
+    ssh_key: false,
 };
 
 /// The first probe, the owner (role `o`): opens the screen, draws and
@@ -182,6 +183,7 @@ const PROBE: Record = Record {
     follows_exit: None,
     calls_at: 0,
     mac_alias: None,
+    ssh_key: false,
 };
 
 /// The second probe (role `s`): takes the screen once the first ended,

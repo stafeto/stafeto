@@ -102,6 +102,7 @@ pub const INPUT: Record = Record {
     follows_exit: None,
     calls_at: 0,
     mac_alias: None,
+    ssh_key: false,
 };
 
 /// The display service as the images that take keys have it: its session
@@ -147,6 +148,7 @@ const PROBE: Record = Record {
     follows_exit: None,
     calls_at: 0,
     mac_alias: None,
+    ssh_key: false,
 };
 
 /// A program the table gives no connection to the input service (role

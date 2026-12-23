@@ -45,6 +45,7 @@ pub const TABLE: &[Record] = &[
         follows_exit: None,
         calls_at: 0,
         mac_alias: None,
+        ssh_key: false,
     },
     Record {
         name: "high",
@@ -79,5 +80,6 @@ pub const TABLE: &[Record] = &[
         follows_exit: None,
         calls_at: 0,
         mac_alias: None,
+        ssh_key: false,
     },
 ];

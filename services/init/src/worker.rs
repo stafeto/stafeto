@@ -29,6 +29,7 @@ use core::mem::ManuallyDrop;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use init::ethernet::ADDRESS_LEN;
 use init::overrun;
+use init::ssh_key;
 use init::table::{
     self, BOOT_IMAGE, CLOCK_SERVICE, Confirm, ENTROPY_SERVICE, Gate, MAX_DMA, MAX_RECORDS,
     PACKAGE_SERVICE, PROCESS_SERVICE, RAM_SERVICE, Record, SEED, Write,
@@ -1455,10 +1456,23 @@ pub fn set_address(place: usize, address: [u8; ADDRESS_LEN]) {
     ADDRESSES[place].store(u64::from_le_bytes(word), Ordering::Release);
 }
 
+/// The line of the public key of the user (`ssh_key`), for the records that ask for it.
+/// `set_key` writes it once, before the worker starts, and `KEY_SET` publishes it.
+static KEY: [AtomicU8; ssh_key::LINE_LEN] = [const { AtomicU8::new(0) }; ssh_key::LINE_LEN];
+static KEY_SET: AtomicBool = AtomicBool::new(false);
+
+pub fn set_key(line: &[u8; ssh_key::LINE_LEN]) {
+    for (to, &byte) in KEY.iter().zip(line) {
+        to.store(byte, Ordering::Relaxed);
+    }
+    KEY_SET.store(true, Ordering::Release);
+}
+
 /// The arguments of `record` in `giver`: ServiceArgs with the heartbeat
 /// and watchdog of a service (0 for a client), the `instance` (the count of
 /// restarts of the record) and the own arguments, `first`, then the
-/// record's, then the Ethernet address of a record with a `mac_alias`.
+/// record's, then the Ethernet address of a record with a `mac_alias` and the key of a record
+/// with `ssh_key`.
 pub fn set_args(
     record: &Record,
     instance: u32,
@@ -1476,6 +1490,14 @@ pub fn set_args(
         let word = place.map_or(0, |p| ADDRESSES[p].load(Ordering::Acquire));
         end += ADDRESS_LEN;
         own[len..end].copy_from_slice(&word.to_le_bytes()[..ADDRESS_LEN]);
+    }
+    if record.ssh_key && KEY_SET.load(Ordering::Acquire) {
+        for byte in &KEY {
+            own[end] = byte.load(Ordering::Relaxed);
+            end += 1;
+        }
+        // The zero byte that ends the argument: `own` is zeros.
+        end += 1;
     }
     let watch = record.watch();
     let args = ServiceArgs {
