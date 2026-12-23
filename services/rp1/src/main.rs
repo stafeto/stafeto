@@ -56,7 +56,7 @@ const TIMER_LABEL: u64 = 1;
 const BEAT_NS: u64 = 2_000_000_000;
 /// The period of the look of `probe-rp1-follow`, and the life of `probe-rp1-cycle`.
 const LOOK_NS: u64 = 10_000_000;
-const CYCLE_NS: u64 = 10_000_000_000;
+const CYCLE_NS: u64 = 7_000_000_000;
 
 struct Console;
 

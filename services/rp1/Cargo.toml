@@ -22,7 +22,7 @@ break-ready-always = []
 # A planted fault: a restart resets the PHY under a running driver. The host test
 # `a_restart_beside_a_running_driver_leaves_the_phy_and_the_path_alone` catches it.
 break-rp1-live = []
-# Probes of restarts (`--gem-cycle`): the service ends 10 s after its run, or when it sees the
+# Probes of restarts (`--gem-cycle`): the service ends 7 s after its run, or when it sees the
 # driver's controller go from at work to stopped.
 probe-rp1-cycle = []
 probe-rp1-follow = []

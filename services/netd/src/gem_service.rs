@@ -67,7 +67,7 @@ const DOWN_SPEED: Speed = Speed {
     duplex: Duplex::Full,
 };
 /// The ticks an instance of `probe-gem-cycle` lives before it ends.
-const CYCLE_TICKS: u64 = 32;
+const CYCLE_TICKS: u64 = 24;
 
 fn heartbeat(parent: &Handle<Channel>) {
     let _ = sys::send(parent, &proto_init::Method::Heartbeat.header().bytes());
