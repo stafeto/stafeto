@@ -54,7 +54,7 @@ The details of each part and the known limits are in [docs/status.md](docs/statu
 - After a stop of the data service that was not clean, a volume of 1 GiB is walked for about 70 s, and the first change on `/data` waits for it; `statvfs("/data")` can report a low count of free blocks for a while after space is freed (#651); `fcntl` and `flock` locks on `/data` answer `ENOLCK` (#868).
 - A FREEZE of the layered root is refused while a file of the live layer is open for writing, so a machine that keeps logs on the root will often meet the refusal (#747).
 - No hard links on the layered root and on `/data` (`link` answers `EMLINK`).
-- The only board is a Raspberry Pi 5, booted to a shell on the serial console and experimental: it has no network, and nothing is measured on it ([docs/pi5-boot.md](docs/pi5-boot.md)).
+- The only board is a Raspberry Pi 5, experimental: it has Ethernet and SSH, keeps everything in memory, was tried on one board of 1 GB, and nothing published is measured on it ([docs/pi5-boot.md](docs/pi5-boot.md)).
 
 ## Where it is going
 
@@ -63,7 +63,7 @@ The work runs in subprojects. Subproject 1 (the kernel and a minimal userland) a
 **In 0.10.0**
 
 - Programs for stafeto built with the [build kit](docs/build-kit.md), on the data layouts and limits of musl 1.2.5, with stacks of threads that take memory on touch.
-- A first boot on a Raspberry Pi 5 to a shell on the serial console (experimental, no network on the board).
+- stafeto on a Raspberry Pi 5 with Ethernet and SSH, from a card that holds Raspberry Pi OS (experimental).
 - Opt-in monitoring of an EC2 instance with `cwrelay` ([docs/aws-monitoring.md](docs/aws-monitoring.md)).
 - A VPN service on the network service: the code and the recipe of the image are in the tree; no public image comes with 0.10.0 and the comparison with Linux is still to do.
 
@@ -112,7 +112,7 @@ The guide for operators and developers, with diagrams, is at https://stafeto.org
 | [docs/status.md](docs/status.md) | each part of the system in detail, the numbers with their conditions, and the known limits |
 | [docs/smp.md](docs/smp.md) | the model for several CPUs, its limits and how to measure them |
 | [docs/wcet.md](docs/wcet.md) | the worst-case timing tools |
-| [docs/pi5-boot.md](docs/pi5-boot.md) | booting the shell on a Raspberry Pi 5: the files, how a boot ends, the power service with its time limit and its reset |
+| [docs/pi5-boot.md](docs/pi5-boot.md) | stafeto on a Raspberry Pi 5: the files, the network, how a boot ends, the power service with its time limit and its reset |
 | [docs/tpm-probe.md](docs/tpm-probe.md) | the probe build of the EFI loader that asks a TPM 2.0 for random bytes and a derived fingerprint: what it prints, the proof on QEMU with swtpm, and the steps of the run on AWS |
 | [docs/kani.md](docs/kani.md) | the Kani proofs of small kernel properties: what each proves, its bound and run time, and what lies outside it |
 | [docs/verification.md](docs/verification.md) | bounded two-CPU models, sequential checks and reproducible negative controls |
