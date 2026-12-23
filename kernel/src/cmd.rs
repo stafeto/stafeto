@@ -32,7 +32,7 @@ use crate::thread::{self, THREADS, Thread};
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use kcore::gic::SGI_CMD;
-use kcore::sched::{pack_boost, pack_exit, unpack_boost};
+use kcore::sched::{pack_boost, pack_exit, unpack_boost, unpack_exit};
 
 /// The thread waits and its wait ended (Scheduler::wake).
 pub const WAKE: u8 = 1;
@@ -97,9 +97,12 @@ pub fn ask_boost(t: NonNull<Thread>, level: u8, ceiling: u8) {
 }
 
 /// The end of `t`: the cause in bits 0-7, bit 8 when the owner drops the
-/// kernel's reference.
+/// kernel's reference. A reference that an ask which still stands left to
+/// the owner stays with it: the stage Threads of a process meets again the
+/// thread whose process_exit or fault ended the process (`sched::exit`).
 pub fn ask_exit(t: NonNull<Thread>, held: bool, cause: u8) {
-    put(t, EXIT_SHIFT, pack_exit(held, cause));
+    let (_, left) = unpack_exit(peek(t, EXIT_SHIFT));
+    put(t, EXIT_SHIFT, pack_exit(held || left, cause));
 }
 
 /// What was asked of `t` as a new level: priority word, boost word; each is

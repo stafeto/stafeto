@@ -80,6 +80,8 @@ unsafe extern "C" {
     static el0_takes_alone: u8;
     static el0_log_writer: u8;
     static el0_log_judge: u8;
+    static el0_wait_then_exit: u8;
+    static el0_exit_ask: u8;
     static el0_receive_then_poll: u8;
     static el0_raise_then_notify: u8;
     static el0_receive_then_watch: u8;
@@ -155,6 +157,8 @@ const SVC_LOG_RACE: u16 = 0xFF0B;
 const SVC_LAZY_WAIT: u16 = 0xFF0C;
 const SVC_LAZY_PROBE: u16 = 0xFF0D;
 const SVC_LAZY_PAIR: u16 = 0xFF0E;
+/// `exit_ask`, the call of the judge of `start_exit_command`.
+const SVC_EXIT_ASK: u16 = 0xFF0F;
 
 mod lazy_pair;
 
@@ -556,6 +560,11 @@ const EL0_TESTS: &[El0Test] = &[
         name: "lazy_touches_race_the_exit_of_the_process_after_a_long_delay",
         start: start_race_exit_3,
         done: done_race_exit_3,
+    },
+    El0Test {
+        name: "an_exit_with_a_command_on_its_way_lets_the_thread_go",
+        start: start_exit_command,
+        done: done_exit_command,
     },
     El0Test {
         name: "obj_takes_count_this_cpu_alone",
@@ -1416,6 +1425,7 @@ pub fn syscall(thread: NonNull<Thread>, number: u16) -> bool {
         SVC_LOG_RACE => log_race(),
         SVC_LAZY_WAIT => lazy_wait(),
         SVC_LAZY_PROBE => lazy_probe(),
+        SVC_EXIT_ASK => exit_ask(),
         SVC_PENDING => {
             // The timer fires at once, and its interrupt is pending when
             // send looks.
@@ -5890,6 +5900,84 @@ fn takes_alone() {
     while timer::now().wrapping_sub(from) < timer::frequency() / 1000 {}
     let one = obj::takes().wrapping_sub(before) == 1;
     TAKES_ALONE.store(if one { 1 } else { 2 }, Relaxed);
+}
+
+/// A thread on another CPU ends its process with process_exit while a new
+/// level that this CPU asked of it is still on its way. The stage Threads of
+/// the process then meets the thread a second time, since the thread is not
+/// the first of the list (a thread that never starts stands before it), and
+/// the command EXIT must keep the kernel's reference that the first end left
+/// to it: otherwise the thread and its process stay for good, which the end
+/// of the test sees (`settle`). The portion of the stage waits, after the
+/// poll for an interrupt, until the command and the mark of this CPU are
+/// out (`portion_pause`). Ends at once on a machine with one CPU.
+fn start_exit_command(f: &mut Fixture) -> Result<(), &'static str> {
+    if crate::smp::cpus() < 2 {
+        return Ok(());
+    }
+    sched_process(f)?;
+    let p = f.processes[0].expect("the test's process");
+    let leaver = sched_thread(f, 0, &raw const el0_wait_then_exit, PRIORITY, FIFO)?;
+    set_args(leaver, &[word(0)]);
+    thread::set_cpu(leaver, usize::from(here() == 0));
+    let first = thread::create(p, TEXT_VA, DATA_VA + PAGE, 0, PRIORITY, FIFO)
+        .map_err(|_| "no second thread")?;
+    f.crowd[0] = Some(first);
+    spawn(f, 1, &raw const el0_exit_ask, 0)?;
+    EXIT_GO.store(LINEAR_BASE + f.data as usize, Relaxed);
+    f.ends[0] = true;
+    Ok(())
+}
+
+/// The shared word the leaver watches, through the linear map.
+static EXIT_GO: AtomicUsize = AtomicUsize::new(0);
+/// The next portion of cleanup of the other CPU waits while it is set.
+static PORTION_PAUSE: AtomicBool = AtomicBool::new(false);
+
+/// `svc #SVC_EXIT_ASK`: asks for a new level of the leaver, whose command
+/// goes out on this CPU's way to EL0, and holds this CPU until the leaver
+/// ended its process.
+fn exit_ask() {
+    let leaver = FIXTURE.lock().threads[0].expect("the leaver");
+    // SAFETY: the word is in the page of the leaver's process, which the
+    // linear map reaches; the leaver reads it.
+    let go = unsafe { &*(EXIT_GO.load(Relaxed) as *const AtomicU64) };
+    PORTION_PAUSE.store(true, Relaxed);
+    {
+        let _section = obj::lock();
+        sched::set_priority(leaver, PRIORITY + 1, FIFO, false).expect("the leaver lives");
+    }
+    go.store(1, Relaxed);
+    let until = timer::now() + 10 * timer::frequency();
+    while timer::now() < until {
+        let _section = obj::lock();
+        // SAFETY: the test holds the thread.
+        if unsafe { leaver.as_ref() }.sched.state() == State::Dead {
+            break;
+        }
+    }
+}
+
+/// Before the work of a portion of cleanup: in the test of `exit_ask` the
+/// portion of the other CPU waits for the judge's next call.
+pub fn portion_pause() {
+    if PORTION_PAUSE.load(Relaxed) && here() != 0 {
+        let until = timer::now() + 10 * timer::frequency();
+        while PORTION_PAUSE.load(Relaxed) && timer::now() < until {
+            core::hint::spin_loop();
+        }
+    }
+}
+
+fn done_exit_command(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
+    if f.slot(t) != 1 {
+        return Ok(());
+    }
+    PORTION_PAUSE.store(false, Relaxed);
+    check(
+        slot_thread(f, 0).sched.state() == State::Dead,
+        "the thread did not end its process",
+    )
 }
 
 /// The writer of the test of the log's wake (el0_log_writer) loops on debug_write on the
