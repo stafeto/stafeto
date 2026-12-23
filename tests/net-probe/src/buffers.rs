@@ -184,7 +184,7 @@ impl Probe<'_> {
             if sent != Some(len) {
                 return Err("SEND of a datagram with a cell did not take 1472 bytes");
             }
-            let mut ask = |flags: u32| {
+            let ask = |flags: u32| {
                 self.nonblocking(PAUSE_NS, || {
                     let mut reply = [0; MESSAGE_MAX];
                     let request = Request::Recv {

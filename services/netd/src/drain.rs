@@ -140,7 +140,7 @@ mod tests {
         }
 
         fn transmit(&mut self, _: Instant) -> Option<Tx<'_>> {
-            self.room.then(|| Tx(&mut self.tx))
+            self.room.then_some(Tx(&mut self.tx))
         }
 
         fn capabilities(&self) -> DeviceCapabilities {
