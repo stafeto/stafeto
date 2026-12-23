@@ -2255,6 +2255,10 @@ enum Variant {
     /// feature `break-tree-copy-early`, `cargo xtask seed-breaks`): the test init's test of the
     /// copy must fail, and only it.
     TreeCopyEarly,
+    /// The normal kernel whose boot log drops its fourth write (kernel feature
+    /// `break-boot-log`, `cargo xtask net-cwrelay`): the stream of the console feed lacks a
+    /// line of the kernel, and the check of the boot lines must refuse it.
+    BootLogBreak,
     /// The normal kernel whose port shows the headers of the pieces of long
     /// lines (kernel feature `keep-pieces`). The probe images that have no
     /// console service run on it, so that `Untag` assembles the lines whole
@@ -2460,6 +2464,7 @@ impl Variant {
         Variant::SeedNoWipe,
         Variant::IdentityNoWipe,
         Variant::TreeCopyEarly,
+        Variant::BootLogBreak,
         Variant::KeepPieces,
         Variant::BudgetOff,
         Variant::BudgetSlotKeeps,
@@ -2596,6 +2601,7 @@ impl Variant {
             Variant::SeedNoWipe => Some("ktest,break-seed-wipe"),
             Variant::IdentityNoWipe => Some("ktest,break-identity-wipe"),
             Variant::TreeCopyEarly => Some("break-tree-copy-early"),
+            Variant::BootLogBreak => Some("break-boot-log"),
             Variant::KeepPieces => Some("keep-pieces"),
             Variant::BudgetOff => Some("break-budget-off"),
             Variant::BudgetSlotKeeps => Some("break-budget-slot-keeps"),
@@ -2754,6 +2760,7 @@ impl Variant {
             Variant::SeedNoWipe => "stafeto-ktest-seed-no-wipe",
             Variant::IdentityNoWipe => "stafeto-ktest-identity-no-wipe",
             Variant::TreeCopyEarly => "stafeto-tree-copy-early",
+            Variant::BootLogBreak => "stafeto-boot-log-break",
             Variant::KeepPieces => "stafeto-keep-pieces",
             Variant::BudgetOff => "stafeto-budget-off",
             Variant::BudgetSlotKeeps => "stafeto-budget-slot-keeps",
@@ -18382,6 +18389,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/probe-gem-poll",
     "netd/probe-gem-no-iack",
     "uart/crash",
+    "uart/restart-probe",
     "virtio-console/crash",
     "init/dma-watch",
     "test-init/break-place-sent-late",
@@ -18981,7 +18989,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room",
         "--target",
         PROGRAM_TARGET,
         "--",

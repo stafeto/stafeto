@@ -306,6 +306,17 @@ them for the licence notes of the image.
   `crash` the network service ends under requests; with `steps` the service
   counts its steps; `cargo xtask net-vz --fast --static1 --nginx` runs it on
   Apple VZ with `wrk`.
+  **Memory of a worker.** A worker pays for its connections from its quota. In the image of EC2
+  the workers of `/bin/nginx-fast` get 192 MiB by a grant of the process service
+  (`fstack::AWS_GRANTS`), which hold 1 000 connections with an answer of 64 KiB each, also over
+  TLS. The grant has two places: the image ships one worker, and the second place is for the new
+  worker of a reload (`kill -HUP`) while the old one ends. Keep twice as many places as workers:
+  with `worker_processes 2` both places are taken, and the new workers of a reload get the quota
+  of a command until the next start. A `t4g.small` (2 GiB) holds no more than two places of
+  192 MiB. In every other image the worker keeps the 32 MiB of a command, which hold about 200
+  answers of 64 KiB at once, about 580 TLS connections or about 180 HTTP/2 connections with an
+  unread answer of 64 KiB. At the limit nginx logs the failed allocation, drops that connection
+  and serves the others.
 - The images with the network service (`boot-net.img` of `cargo xtask net`,
   the images of the network probes) hold the shell image's packages and the
   network packages: OpenSSL 3.5.10 (`/bin/openssl`, Apache-2.0), curl 8.24.0

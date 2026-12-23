@@ -17,6 +17,13 @@
 //! probe images, whose runner assembles the lines (xtask::untag).
 //! The ring keeps the record as it came.
 //!
+//! Apart from the rings, one boot log of BOOT_RECORDS records (kcore::log::BootLog)
+//! keeps what the kernel wrote on its own port, in the order it went out, until
+//! the first device window over the port (console::write_bytes calls `boot_add`).
+//! A ring of 64 records holds the lines of a CPU only until later ones write them
+//! over; the boot log keeps the start of the boot for the driver (object_info LOG,
+//! abi::LOG_BOOT).
+//!
 //! The driver does not poll for the log while the system is idle: it binds
 //! the log's line (`irq_bind` of abi::LOG_LINE, `irq.rs`) and its `irq_ack`
 //! arms `LOG_ARMED`. A record that lands while it is armed claims the arming
@@ -40,13 +47,21 @@ use core::ptr::NonNull;
 use core::sync::atomic::Ordering::{Relaxed, SeqCst};
 use core::sync::atomic::{AtomicBool, fence};
 pub use kcore::log::Ring;
-use kcore::log::{Chunks, Source, merge_unseen};
+use kcore::log::{BootLog, Chunks, Source, merge_unseen};
 
 /// The records of the ring: 64 of 80 bytes, 5 120 bytes of .bss.
 #[cfg(not(feature = "trace"))]
 pub const LOG_RECORDS: usize = 64;
 #[cfg(feature = "trace")]
 pub const LOG_RECORDS: usize = 256;
+
+/// The records of the boot log: 128 of 80 bytes, 10 240 bytes of .bss, one for
+/// the system. What the kernel wrote on its own port goes there until a driver
+/// takes the port (`boot_add`), so the driver can show what the rings of 64
+/// records may have lost.
+pub const BOOT_RECORDS: usize = 128;
+
+static BOOT: BootLog<BOOT_RECORDS> = BootLog::new();
 
 /// The console's driver waits for a record: its binding of the log's line
 /// is open (`irq::ack` armed it) and no record has claimed the arming since.
@@ -288,6 +303,38 @@ pub fn switch(thread: u16) {
 #[cfg(feature = "trace")]
 pub fn interrupt(line: u32) {
     event(abi::LOG_INTERRUPT_KIND, format_args!("line={line}"));
+}
+
+/// Appends `bytes`, which the console just put on the port (after
+/// `console_line::strip`, so the text of a piece without its header), to the
+/// boot log. The caller holds the port's lock, which makes it the one writer;
+/// it appends nothing once a panic took the port or a device window did
+/// (console::write_bytes). A function of its own, so that `wcet bound` finds
+/// its copy loop: one copy of LOG_RECORD bytes for each LOG_TEXT bytes, and a
+/// write is at most LINE = 128 bytes for a `kprintln!` line or LOG_TEXT for a
+/// record of the log, so 2 pieces at most; a full log only counts.
+#[inline(never)]
+pub fn boot_add(bytes: &[u8]) {
+    #[cfg(feature = "break-boot-log")]
+    {
+        // The break drops the fourth call.
+        static CALLS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+        if CALLS.fetch_add(1, Relaxed) == 3 {
+            return;
+        }
+    }
+    // SAFETY: the port's lock is held by the caller, so one writer.
+    unsafe { BOOT.add(timer::now(), console_line::strip(bytes)) };
+}
+
+/// Read of the boot log from record `first`, as `peek_other` reads a ring:
+/// records into the message buffer of `t` with byte 10 set. O(LOG_BATCH).
+pub fn boot_peek(t: NonNull<Thread>, first: u64) -> (LogBatch, u64) {
+    BOOT.peek(first, |i, r| {
+        let mut words = r.words();
+        words[abi::LOG_SHOWN_AT / 8] |= 1 << (8 * (abi::LOG_SHOWN_AT % 8));
+        thread::write_words(t, i * LOG_RECORD, &words)
+    })
 }
 
 /// What the kernel said before it had its port goes out on the port, in

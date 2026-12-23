@@ -732,6 +732,10 @@ const TESTS: &[(&str, TestFn)] = &[
     ),
     ("irq_ack_unmasks_the_line", calls::irq_ack_unmasks_the_line),
     (
+        "boot_log_reads_what_the_kernel_wrote_first",
+        calls::boot_log_reads_what_the_kernel_wrote_first,
+    ),
+    (
         "log_wake_binds_with_its_rights_and_is_born_masked",
         calls::log_wake_binds_with_its_rights_and_is_born_masked,
     ),
