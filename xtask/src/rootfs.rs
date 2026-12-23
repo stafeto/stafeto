@@ -919,7 +919,7 @@ pub fn twin(name: &str) -> &str {
         return base;
     }
     // The break of net-curl is the image of the shell with the network and another netd.
-    if name == crate::net_curl::BREAK_IMAGE {
+    if name == crate::net_curl::BREAK_IMAGE || name == crate::net_curl::BREAK_WHOLE_IMAGE {
         return crate::net::IMAGE;
     }
     if name == crate::pi5::QEMU_IMAGE

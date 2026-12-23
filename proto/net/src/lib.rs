@@ -26,8 +26,8 @@
 //! | LISTEN (3) | description, backlog (u32, held to 1..=16) | status |
 //! | CONNECT (4), CONNECT_TAKE (5) | [k], description, `Address` | long: READY with no data |
 //! | ACCEPT (6), ACCEPT_TAKE (7) | [k], description, flags (u32, NONBLOCK for the new one) | long: READY description, `Address` of the peer |
-//! | SEND (8), SEND_TAKE (9) | [k], description, flags (u32, DONTWAIT 2), `Address` (family 0 when connected), then 0..=800 bytes; with `BUF` 4 in the flags, offset (u32) and len (u32, 1..=`SLOT`) of a cell of the shared buffer and no bytes | long: READY bytes taken (u32) |
-//! | RECV (10), RECV_TAKE (11) | [k], description, flags (u32, PEEK 1, DONTWAIT 2), most (u32, 1..=800); with `BUF` 4, most (1..=`SLOT`) and the offset (u32) of a cell | long: READY flags (u32, OUT_TRUNC 1), `Address` of the sender, bytes; with `BUF`, the count of bytes put into the cell (u32) in place of the bytes |
+//! | SEND (8), SEND_TAKE (9) | [k], description, flags (u32, DONTWAIT 2), `Address` (family 0 when connected), then 0..=800 bytes (a datagram of 801..=`DATAGRAM_MAX` goes with `BUF`); with `BUF` 4 in the flags, offset (u32) and len (u32, 1..=`SLOT`) of a cell of the shared buffer and no bytes | long: READY bytes taken (u32) |
+//! | RECV (10), RECV_TAKE (11) | [k], description, flags (u32, PEEK 1, DONTWAIT 2, WHOLE 8 for a datagram socket), most (u32, 1..=800); with `BUF` 4, most (1..=`SLOT`) and the offset (u32) of a cell | long: READY flags (u32, OUT_TRUNC 1, OUT_LONG 2), `Address` of the sender, bytes (with OUT_LONG, asked for by WHOLE alone: the datagram is longer than 800 and stays in the queue, and the bytes are its length, u32); with `BUF`, the bytes are the count put into the cell (u32) |
 //! | BUFFER (25) | size (u32, `BUFFER_SIZE`) and one handle: a memory object of the client with MAP_READ and MAP_WRITE | status: INVALID (size, rights, kind of object), EXISTS (the session has one), LIMIT_REACHED (no room) |
 //! | SHUTDOWN (12) | description, how (u32: 0 read, 1 write, 2 both) | status |
 //! | CLOSE (13), CLOSE_TAKE (35) | [k], description, linger (u32: `CLOSE_MAY_WAIT` when the caller may wait for a `SO_LINGER` close) | long, for a start that answers WAIT; else status |
@@ -305,6 +305,11 @@ pub fn check_version(header: Header) -> Result<(), Status> {
 /// and the longest reply (RECV: status 4, READY 4, flags 4, address 24,
 /// data) stay below MESSAGE_MAX.
 pub const DATA_MAX: usize = 800;
+
+/// The bytes of a datagram of UDP at most: a frame of 1500 bytes of the stack
+/// less the headers of IPv4 and UDP. One above `DATA_MAX` goes through a cell
+/// of the shared buffer, both ways.
+pub const DATAGRAM_MAX: usize = 1472;
 
 /// The bytes of a session's shared buffer (BUFFER): the client's memory
 /// object, which the service maps for the session's life.

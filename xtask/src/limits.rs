@@ -10,7 +10,7 @@ pub const GUEST: [(&str, usize); 7] = [
     ("descriptors", posix_fd::OPEN_MAX),
     ("pipe", proto_pipe::CAPACITY),
     ("stream", proto_pipe::sock::RING),
-    ("datagram", proto_net::DATA_MAX),
+    ("datagram", proto_net::DATAGRAM_MAX),
     // The layer takes a pathname of PATHNAME_MAX bytes (`posix_abi::path`); the services take MAX_PATH,
     // which the host row of the same name checks.
     ("path", posix_path::PATHNAME_MAX),

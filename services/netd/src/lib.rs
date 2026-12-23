@@ -17,6 +17,7 @@ pub mod chains;
 pub mod choose;
 pub mod config;
 pub mod copy;
+pub mod datagram;
 pub mod demux;
 pub mod drain;
 pub mod enawire;

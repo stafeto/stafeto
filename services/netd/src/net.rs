@@ -1526,7 +1526,9 @@ impl Net {
                 if u.can_recv() {
                     ev |= watch::IN | watch::RDNORM;
                 }
-                if u.can_send() {
+                // Room for the longest datagram: a send of any length the program may give
+                // goes, so a program that waits for OUT does not turn on AGAIN.
+                if u.has_room(proto_net::DATAGRAM_MAX) {
                     ev |= watch::OUT | watch::WRNORM;
                 }
             }

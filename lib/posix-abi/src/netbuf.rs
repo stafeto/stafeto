@@ -17,6 +17,8 @@
 //!   memory, the service's limit, `buffers 0`) is final until `exec`, and the
 //!   object goes at once.
 //! * A call that finds no free cell goes by messages.
+//! * A datagram longer than a message goes through a cell alone (`datagram_cell`):
+//!   without one a send is ENOBUFS and a receive takes `DATA_MAX` bytes.
 //! * A forked child has neither the piece (`Map::inherited` leaves it out)
 //!   nor the cells: its session is a clone without a buffer, and it asks for
 //!   its own. An exec'd image starts without one; ABANDON lets the
@@ -103,6 +105,25 @@ pub(crate) fn cell(size: usize) -> Option<Cell> {
             Err(now) => free = now,
         }
     }
+}
+
+/// A cell for a datagram longer than a message: a thread that finds another
+/// asking for the buffer waits for its answer, a second at most (a signal
+/// handler on the asking thread itself would wait for ever). None when the
+/// buffer is refused or every cell is taken.
+pub(crate) fn datagram_cell() -> Option<Cell> {
+    for _ in 0..1000 {
+        if STATE.load(Ordering::Acquire) != ASKING {
+            if let Some(cell) = cell(SLOT) {
+                return Some(cell);
+            }
+            if STATE.load(Ordering::Acquire) != ASKING {
+                break;
+            }
+        }
+        let _ = crate::threads::sleep::pause(1_000_000);
+    }
+    cell(SLOT)
 }
 
 /// The buffer is asked for by one thread: the object, its piece and

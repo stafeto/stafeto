@@ -280,6 +280,16 @@ fn quota_used(process: &rt::handle::Handle<rt::handle::Process>) -> u64 {
     sys::process_memory(process).map_or(0, |m| m.used) / virtio_mmio::PAGE as u64
 }
 
+/// The bytes of the cell at `from` into the payload of a datagram.
+///
+/// # Safety
+/// `from` is the address of a cell of a mapped buffer with `to.len()` bytes.
+pub unsafe fn cell_to_datagram(to: &mut [u8], from: usize) {
+    // SAFETY: the caller's bound; the payload is the queue's own and apart
+    // from the buffer.
+    unsafe { core::ptr::copy_nonoverlapping(from as *const u8, to.as_mut_ptr(), to.len()) };
+}
+
 /// Up to `BUFFER_PORTION` of `len` bytes from `from` into the queue of
 /// sending of `t`: the bytes taken.
 ///

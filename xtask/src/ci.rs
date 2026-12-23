@@ -2997,6 +2997,7 @@ mod tests {
                 "net-probe",
                 "net-curl",
                 "net-curl break-udp-close",
+                "net-curl break-udp-whole",
                 "net-otel-live",
                 "net-otel-live breaks",
                 "net-ssh",
