@@ -6,6 +6,7 @@
 #[macro_use]
 mod out;
 mod pi5;
+mod pi5_ssh;
 mod step_line;
 
 #[cfg(test)]
@@ -3370,6 +3371,7 @@ commands:
   posix-random-restart end the entropy service while programs start, on one CPU and on four: every program has AT_RANDOM and getentropy; programs with no channel to init get new sessions through the process service
   console-strip-break the init tests on a kernel whose port shows the headers of the pieces of long lines: the check of the wire must fail
   seed-breaks run the kernel tests with the boot seed left in the device tree: the test of the wipe must fail, and only it; then the identity seed left there, and the device tree copied for init before the seeds left it
+  pi5-ssh    the image of the Raspberry Pi 5 release on QEMU: the public key of the command line opens the account user over SSH and one server runs after the shell came back three times; with no key or a damaged one the port stays closed; a launcher that runs the boot script in each instance must be caught
   device-tree the Ethernet address of an alias of the device tree reaches a program under QEMU: from local-mac-address, from mac-address, none without the alias and none for a tree above 1 MiB
   its-drop  boot the kernel whose self-test events cannot arrive: MSI must go off with a line and the boot go on; the break that ignores the result must be caught
   its-lpis  boot with EnableLPIs and tables of the firmware preset on every redistributor: the kernel clears the bit and its LPIs arrive; the break that keeps the bit must be caught
@@ -3487,6 +3489,7 @@ fn main() {
         Some("pi5-rp1") => pi5::rp1_qemu(&args[1..]),
         Some("pi5-dialog-break") => pi5::dialog_break(),
         Some("pi5-feed") => pi5::feed(&args[1..]),
+        Some("pi5-ssh") => pi5_ssh::run(),
         Some("efi") => efi::run(&args[1..]),
         Some("efi-breaks") => efi::breaks(),
         Some("ena-breaks") => ena_breaks(),
@@ -13924,6 +13927,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("its breaks", its_breaks),
         job("seed breaks", seed_breaks),
         job("device tree", device_tree::run),
+        job("pi5 ssh", pi5_ssh::run),
         job("console strip break", console_strip_break),
         job("random breaks", entropy::random_breaks),
         job("random restart breaks", entropy::random_restart_breaks),

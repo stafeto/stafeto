@@ -12,7 +12,7 @@ use super::aws::named;
 #[cfg(not(feature = "pi5-qemu"))]
 use super::{Binding, Window};
 use super::{Record, Restart};
-#[cfg(not(feature = "pi5-qemu"))]
+#[cfg(any(not(feature = "pi5-qemu"), feature = "pi5-gem-net"))]
 use crate::PAGE as PAGE_BYTES;
 #[cfg(not(feature = "pi5-qemu"))]
 use crate::PAGE;
@@ -98,6 +98,7 @@ pub const POWER: Record = Record {
 };
 
 /// The shell and its services: the dialog's without the PL031 and the Virtio RNG.
+#[cfg(not(feature = "pi5-shell-net"))]
 const BASE_TABLE: &[Record] = &[
     CONSOLE,
     // The probe of the feed (`cargo xtask pi5-feed`) ends the file service once and starts it again.
@@ -467,7 +468,10 @@ const GEM_PROBE_ARGS: &[u8] = match PROBE_MAC {
 
 /// The controller's registers: the Ethernet block of the RP1, 0x10_0000 into BAR1 as the bridge
 /// window puts it, 16 KiB. On QEMU a place in the flash bank of zeros.
-#[cfg(any(feature = "pi5-gem", feature = "pi5-gem-net"))]
+#[cfg(all(
+    any(feature = "pi5-gem", feature = "pi5-gem-net"),
+    not(feature = "pi5-qemu")
+))]
 const GEM_PA: u64 = RP1_BAR1_PA + 0x10_0000;
 
 /// The DMA objects of the controller's driver: the rings (uncached, 16 KiB: two rings of 256
@@ -750,7 +754,7 @@ pub const NETD_GEM: Record = Record {
     ..super::net::NETD
 };
 
-#[cfg(feature = "pi5-gem-net")]
+#[cfg(all(feature = "pi5-gem-net", not(feature = "pi5-shell-net")))]
 pub const TABLE: &[Record] = &{
     const N: usize = BASE_TABLE.len();
     let mut out = [BASE_TABLE[0]; N + 2];
@@ -761,6 +765,69 @@ pub const TABLE: &[Record] = &{
     }
     out[N] = RP1_SERVICE;
     out[N + 1] = NETD_GEM;
+    out
+};
+
+/// The launcher of the release's image: the one of EC2 without the package service and the key
+/// of the data volume, started again when the shell ends (`exit`) and given the public key of
+/// the command line, which its boot script writes for `user`.
+#[cfg(feature = "pi5-shell-net")]
+const SHELL_NET_LAUNCHER: Record = Record {
+    connects: &[
+        "ramfs",
+        "tty",
+        "pipe",
+        "clock",
+        "posix",
+        "entropy",
+        super::NET_SERVICE,
+    ],
+    waits: &[],
+    restart: Restart::Always,
+    ssh_key: true,
+    ..super::aws::LAUNCHER
+};
+
+/// The services of the release's image before its network: the board's with the process service
+/// of the pool of EC2 (the SSH server forks for each connection) and no package, disk, layer or
+/// CloudWatch service.
+#[cfg(feature = "pi5-shell-net")]
+const SHELL_NET_BASE: [Record; 9] = [
+    CONSOLE,
+    named(DIALOG, "ramfs"),
+    super::aws::PROCESS_SERVICE,
+    named(super::ramfs::POSIX_ABI_TABLE, "clock"),
+    named(DIALOG, "pipe"),
+    SHELL_NET_LAUNCHER,
+    named(DIALOG, "tty"),
+    super::aws::ENTROPY,
+    POWER,
+];
+
+/// The release's table on the board: the RP1 service and the network service on the Ethernet
+/// controller. QEMU's virt machine has neither, and its network service drives the Virtio
+/// device, so that a probe reaches the SSH server.
+#[cfg(all(feature = "pi5-shell-net", not(feature = "pi5-qemu")))]
+pub const TABLE: &[Record] = &{
+    let mut out = [SHELL_NET_BASE[0]; 11];
+    let mut at = 0;
+    while at < SHELL_NET_BASE.len() {
+        out[at] = SHELL_NET_BASE[at];
+        at += 1;
+    }
+    out[9] = RP1_SERVICE;
+    out[10] = NETD_GEM;
+    out
+};
+#[cfg(all(feature = "pi5-shell-net", feature = "pi5-qemu"))]
+pub const TABLE: &[Record] = &{
+    let mut out = [SHELL_NET_BASE[0]; 10];
+    let mut at = 0;
+    while at < SHELL_NET_BASE.len() {
+        out[at] = SHELL_NET_BASE[at];
+        at += 1;
+    }
+    out[9] = super::net::NETD;
     out
 };
 

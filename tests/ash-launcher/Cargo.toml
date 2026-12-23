@@ -12,6 +12,9 @@ build = "build.rs"
 # the dialog (posix-crt/uart-input).
 [features]
 interactive = ["posix-crt/uart-input"]
+# The planted fault of `cargo xtask pi5-ssh`: the boot script runs in each instance of the
+# launcher's record.
+break-rc-every-start = []
 
 [[bin]]
 name = "ash-launcher"

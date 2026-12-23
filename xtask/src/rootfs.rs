@@ -938,6 +938,9 @@ pub fn twin(name: &str) -> &str {
     {
         return crate::pi5::IMAGE;
     }
+    if name == crate::pi5::SHELL_NET_QEMU_IMAGE || name == crate::pi5::SHELL_NET_BREAK_IMAGE {
+        return crate::pi5::SHELL_NET_IMAGE;
+    }
     if crate::layer_cli::is_image(name)
         || crate::switch_response::is_image(name)
         || crate::net_restart::is_image(name)
@@ -2670,6 +2673,23 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
                 ROOT,
                 Source::Bytes("bb-tests", crate::busybox_tests::script()),
             ));
+            files
+        }
+        // The release's image of the Raspberry Pi 5: the shell with the network packages and
+        // the boot script, which gets the key of the command line (`boot-key`). No metadata
+        // service to ask (`ec2-key`), no static address and no limit of an unattended run.
+        "boot-pi5-shell-net.img" => {
+            let mut files = dialog(name);
+            for d in ["/usr", "/usr/share"] {
+                if !files.iter().any(|f| f.path == d) {
+                    files.push(dir(d));
+                }
+            }
+            files.extend(
+                rc_files()
+                    .into_iter()
+                    .filter(|f| f.path != "/etc/rc.d/ec2-key"),
+            );
             files
         }
         // The shell of the Raspberry Pi 5: the limit of the unattended run (xtask `pi5 --limit`).

@@ -864,6 +864,8 @@ fn of_image_with_build_only(name: &str) -> Result<Vec<Package>, String> {
         | "boot-pi5.img"
         | "boot-busybox-tests.img"
         | "boot-root-tests.img" => of(&[Group::Base, Group::Addon]),
+        // The release's image of the Raspberry Pi 5.
+        "boot-pi5-shell-net.img" => of(&[Group::Base, Group::Addon, Group::Net]),
         // The try-out on EC2 (and its image on QEMU): the base packages, the network ones
         // (nginx, OpenSSL, curl, Dropbear) and the F-Stack ones (`nginx-fast`, a consumer of the
         // switch, which `of` leaves out for the images with no second device).

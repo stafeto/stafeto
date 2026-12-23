@@ -708,6 +708,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-map smp 4", 71),
     ("seed breaks", 39),
     ("device tree", 10),
+    ("pi5 ssh", 60),
     ("fast-layer", 33),
     ("its drop", 17),
     ("net-tls", 20),

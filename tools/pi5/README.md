@@ -1,0 +1,63 @@
+# stafeto on the Raspberry Pi 5
+
+This archive starts stafeto on a Raspberry Pi 5 from the boot partition of a card that already
+holds Raspberry Pi OS. It changes no file of that system: `tryboot` boots the files below once,
+and the next restart is Raspberry Pi OS again.
+
+It was tried on one board. Other board revisions (the D0 stepping takes another device tree) and
+other EEPROM versions have not been tried: where the registers of the RP1 lie elsewhere, the RP1
+service refuses and the board has no network.
+
+## Files
+
+- `stafeto-kernel.img`: the kernel.
+- `stafeto-initrd.img`: the boot image with the services and the programs.
+- `stafeto-cmdline.txt`: the command line, with your public key (below).
+- `tryboot.txt`: the settings of the one boot.
+- `LICENSE`, `LICENSE-MIT`, `LICENSE-GCC-exception-3.1`: the licences of stafeto. The licences and
+  notices of every program in the boot image, with where its source is, are in the image under
+  `/usr/share/licenses/`.
+
+## Start
+
+1. Put your public key into `stafeto-cmdline.txt`. The file is one line; add one space and the
+   word below at its end, with your own key, as `ssh-keygen -t ed25519` writes it into the
+   `.pub` file:
+
+       stafeto.panic=reset stafeto.ssh_key=ssh-ed25519 AAAAC3NzaC1lZDI1NTE5...
+
+   Only `ssh-ed25519` keys are taken: an RSA key does not fit. A comment after the key is ignored.
+2. Copy the four files to the boot partition (`/boot/firmware` under Raspberry Pi OS). Save your own
+   `tryboot.txt` first if you have one.
+3. Connect the Ethernet cable and run `sudo reboot "0 tryboot"`.
+
+The board asks for its address by DHCP, under the same MAC address as Raspberry Pi OS, and sends
+the host name `stafeto`: look for it in the list of your router, or for the line `net: lease` on
+the debug console. It may or may not get the address it had. On a direct cable to a computer the
+computer has to give an address by DHCP (internet sharing): no address is assigned otherwise.
+
+Then `ssh user@ADDRESS`. `doas` gives root without a password, so your key opens the whole machine.
+
+## The key of the server
+
+The server makes a new key at every boot, so its fingerprint changes at every boot, `ssh` warns
+each time, and you cannot tell a restart from somebody answering in the board's place. The one way
+to check the server is the line `ssh: host key SHA256:...` on the debug console. Without that
+console, log in only over a direct cable or on a network you trust. Somebody in between does not
+learn your private key and does see all you type in the session.
+
+## Without a key
+
+With no key or a damaged one the SSH server does not start and port 22 is closed. There is no
+password login in any setting: it is left out of the build. The shell on the debug console (the
+UART connector) is root and asks for no password.
+
+## Limits
+
+- A board with 2 GB of memory or more: the pool of the processes the shell can run takes about
+  850 MB. A board with 1 GB has not been tried and is not expected to start the shell.
+- The data live in memory and are lost at a restart. Nothing is written to the card.
+- There is no USB, screen or Wi-Fi.
+- The clock starts at 2026-01-01.
+- The network controller can reach all of the memory of the machine: its window into memory is
+  not narrowed yet.

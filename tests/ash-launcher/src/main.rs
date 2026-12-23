@@ -60,7 +60,7 @@ fn launch_ash(script: Option<&core::ffi::CStr>, key: Option<&core::ffi::CStr>) -
     // prompt has none: this line says that the shell is on its way.
     rt::println!("ash-launch: ash on tty");
     let rc = script
-        .filter(|_| posix_crt::instance() == 0)
+        .filter(|_| cfg!(feature = "break-rc-every-start") || posix_crt::instance() == 0)
         .map(|script| start_script(script, key));
     let argv = [GETTY.as_ptr(), core::ptr::null()];
     let mut pid: c_int = 0;

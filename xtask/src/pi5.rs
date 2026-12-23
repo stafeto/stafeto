@@ -137,6 +137,118 @@ fn is_mac(text: &str) -> bool {
             .all(|b| b.len() == 2 && b.bytes().all(|c| c.is_ascii_hexdigit()))
 }
 
+/// The image of the release (`cargo xtask pi5 --release-image`): the shell with the network and
+/// the SSH server, the public key from the command line.
+pub const SHELL_NET_IMAGE: &str = "boot-pi5-shell-net.img";
+/// The same on QEMU's virt machine (`cargo xtask pi5-ssh`), where the network service drives the
+/// Virtio device.
+pub const SHELL_NET_QEMU_IMAGE: &str = "boot-pi5-shell-net-qemu.img";
+/// The same with the planted fault of `pi5-ssh`, a launcher that runs the boot script in each of
+/// its instances.
+pub const SHELL_NET_BREAK_IMAGE: &str = "boot-pi5-shell-net-break.img";
+
+/// The programs of the release's image: the board's, the RP1 service, `netd` and the programs of
+/// the network packages.
+pub fn shell_net_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut list =
+            rp1_service_programs(&["table-pi5", "pi5-shell-net"], &["no-cycle"]).to_vec();
+        list.push(("netd", "netd", crate::net::NETD_STACK_SIZE, &[]));
+        list.extend(net_package_programs());
+        list
+    })
+}
+
+/// The programs of that image on QEMU.
+pub fn shell_net_qemu_programs() -> &'static [ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut list = programs().to_vec();
+        list[0] = (
+            "init",
+            "init",
+            INIT_STACK_SIZE,
+            &["table-pi5", "pi5-qemu", "pi5-shell-net"],
+        );
+        list.push((
+            "netd",
+            "netd",
+            crate::net::NETD_STACK_SIZE,
+            &["instances-2"],
+        ));
+        list.extend(net_package_programs());
+        list
+    })
+}
+
+fn net_package_programs() -> Vec<ImageProgram> {
+    let net: Vec<crate::packages::Package> = crate::packages::of_image(SHELL_NET_IMAGE)
+        .unwrap_or_else(|e| panic!("{SHELL_NET_IMAGE}: {e}"))
+        .into_iter()
+        .filter(|p| p.group() == crate::packages::Group::Net)
+        .collect();
+    crate::package_programs(&net)
+}
+
+/// The text of the archive's description.
+const RELEASE_README: &str = include_str!("../../tools/pi5/README.md");
+/// The licences of the tree that the archive carries.
+const RELEASE_LICENCES: [&str; 3] = ["LICENSE", "LICENSE-MIT", "LICENSE-GCC-exception-3.1"];
+
+/// `cargo xtask pi5 --release-image`: the archive `stafeto-VERSION-pi5.tar.gz` in `out`, a
+/// directory `stafeto-VERSION-pi5` with the files of the boot partition, the description and the
+/// licences. The image takes no MAC address at its build.
+fn release(out: &std::path::Path) -> Result<(), String> {
+    // SAFETY: no other thread of this process reads the environment; xtask is one thread here.
+    unsafe { std::env::remove_var("STAFETO_PI5_MAC") };
+    relibc()?;
+    busybox_build()?;
+    nano_build()?;
+    bash_build()?;
+    crate::net_build()?;
+    let kernel = build(Variant::Pi5)?;
+    let initrd = build_boot_image(SHELL_NET_IMAGE, shell_net_programs(), BOOT_PROFILE)?;
+    let name = format!("stafeto-{}-pi5", env!("CARGO_PKG_VERSION"));
+    let dir = out.join(&name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let write = |file: &str, bytes: &[u8]| {
+        std::fs::write(dir.join(file), bytes)
+            .map_err(|e| format!("{}: {e}", dir.join(file).display()))
+    };
+    let read = |from: &std::path::Path| {
+        std::fs::read(from).map_err(|e| format!("{}: {e}", from.display()))
+    };
+    write(KERNEL_NAME, &read(&kernel.image)?)?;
+    write(INITRD_NAME, &read(&initrd)?)?;
+    write(CMDLINE_NAME, CMDLINE.as_bytes())?;
+    write(
+        "tryboot.txt",
+        tryboot_txt(WATCHDOG_MAX, false, true).as_bytes(),
+    )?;
+    write("README.md", RELEASE_README.as_bytes())?;
+    for licence in RELEASE_LICENCES {
+        write(licence, &read(&crate::root().join(licence))?)?;
+    }
+    let archive = out.join(format!("{name}.tar.gz"));
+    let status = Command::new("tar")
+        // The metadata files of macOS stay out.
+        .env("COPYFILE_DISABLE", "1")
+        .arg("-czf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(out)
+        .arg(&name)
+        .status()
+        .map_err(|e| format!("tar: {e}"))?;
+    if !status.success() {
+        return Err(format!("tar ended with {status}"));
+    }
+    println!("pi5: {}", archive.display());
+    Ok(())
+}
+
 /// The probe of step 1 with the planted fault `break-ignore-link`, on QEMU.
 pub const RP1_BREAK_QEMU_IMAGE: &str = "boot-pi5-rp1-break-qemu.img";
 
@@ -312,7 +424,7 @@ pub fn tryboot_txt(watchdog: u32, fixed_clock: bool, rp1: bool) -> String {
     )
 }
 
-/// `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
+/// `cargo xtask pi5 --release-image [--out DIR]`, or `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut marks = false;
     let mut watchdog = WATCHDOG_MAX;
@@ -329,6 +441,16 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut fixed_clock = false;
     let mut break_init = false;
     let mut break_power = false;
+    if args.iter().any(|a| a == "--release-image") {
+        let out = match args {
+            [_] => target_dir().join("pi5-release"),
+            [first, flag, dir] if first == "--release-image" && flag == "--out" => {
+                PathBuf::from(dir)
+            }
+            _ => return Err("pi5: --release-image takes --out DIR and nothing else".into()),
+        };
+        return release(&out);
+    }
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
