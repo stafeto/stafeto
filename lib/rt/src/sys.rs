@@ -1399,7 +1399,10 @@ pub unsafe fn mem_unmap(process: &Handle<Process>, addr: usize, len: u64) -> Res
 /// mapping, one with write access, calls it with RX on the mapping the
 /// code runs from, so that the instruction cache sees the code there
 /// (spec 7.4); its own `ic ivau` at the address of the write is not
-/// enough.
+/// enough. CTR_EL0.DIC = 1 does not lift this rule: on Neoverse N1 r3p0
+/// to r4p0 (erratum 1542419) a program that trusts the bit can run stale
+/// code, and the call makes the instruction cache coherent and drops the
+/// TLB entries of the range on every CPU.
 ///
 /// # Safety
 /// Nothing the caller uses in the mapping needs an access `access` takes
