@@ -110,6 +110,27 @@ fn msix_capability<H: Hw, W: Write>(a: &Armed<'_, H, W>) -> Option<usize> {
     None
 }
 
+/// Whether the path stands as `setup` leaves it, as far as the registers show: the window of the
+/// messages, this vector's words of the MIP, the entry and the function's MSI-X. A restarted
+/// service then writes nothing under a running driver.
+pub fn stands<H: Hw, W: Write>(a: &Armed<'_, H, W>) -> bool {
+    let Some(cap) = msix_capability(a) else {
+        return false;
+    };
+    a.area(Area::Config, 0) == RP1_ID
+        && a.area(Area::Bridge, WIN2_BAR_LO) == (MSI_PCI as u32 & !0x1f) | SIZE_4K
+        && a.area(Area::Bridge, WIN2_BAR_HI) == (MSI_PCI >> 32) as u32
+        && a.area(Area::Bridge, WIN2_REMAP_LO) == MIP_PA as u32 | 1
+        && a.area(Area::Bridge, WIN2_REMAP_HI) == (MIP_PA >> 32) as u32
+        && a.area(Area::Mip, MIP_CFGL_HOST) & VECTOR != 0
+        && a.area(Area::Mip, MIP_MASKL_HOST) & VECTOR == 0
+        && a.area(Area::Table, ENTRY) == MSI_PCI as u32
+        && a.area(Area::Table, ENTRY + 4) == (MSI_PCI >> 32) as u32
+        && a.area(Area::Table, ENTRY + 8) == msix::INPUT
+        && a.area(Area::Table, ENTRY + 12) & 1 == 0
+        && a.area(Area::Config, cap) & (MSIX_ENABLE | MSIX_FUNCTION_MASK) == MSIX_ENABLE
+}
+
 /// Sets the path up. Everything it depends on is read and checked before the first write.
 pub fn setup<H: Hw, W: Write>(a: &mut Armed<'_, H, W>) -> Result<(), Refused> {
     let id = a.area(Area::Config, 0);

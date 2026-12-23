@@ -143,6 +143,9 @@ pi5-rp1-phy = ["table-pi5"]
 pi5-gem = ["pi5-rp1-phy"]
 # The same with the network service on the Ethernet controller (services/netd, `cargo xtask pi5 --gem-net`).
 pi5-gem-net = ["pi5-rp1-phy"]
+# The probe of restarts of the Ethernet driver and `rp1` (`cargo xtask pi5 --gem-net --gem-cycle*`):
+# the ends their probe features make on purpose are not counted toward a broken record.
+pi5-gem-cycle = ["pi5-gem-net"]
 table-rtbench-vz = []
 table-rtbench-posix = []
 table-rtbench-posix-vz = []

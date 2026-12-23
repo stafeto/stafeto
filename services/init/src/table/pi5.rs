@@ -265,6 +265,15 @@ pub const MIP_PA: u64 = 0x10_0013_0000;
 #[cfg(all(feature = "pi5-rp1-phy", not(feature = "pi5-qemu")))]
 pub const RP1_BAR0_PA: u64 = 0x1c_0041_0000;
 
+/// The exit codes of `rp1` and `netd` the table names: a run of `rp1` that stopped early, and
+/// the ends their probes of restarts make.
+#[cfg(feature = "pi5-rp1-phy")]
+const RP1_NOT_READY: u64 = 5;
+#[cfg(feature = "pi5-rp1-phy")]
+const RP1_PROBE_END: u64 = 6;
+#[cfg(feature = "pi5-gem-net")]
+const NETD_CYCLED: u64 = 11;
+
 /// The RP1 service (services/rp1, `cargo xtask pi5 --rp1-phy`, stafeto#1230 step 2): a client of
 /// init with the console and four windows (the bridge's from 0x4000 to 0xa000 of its block). It ends by itself. On QEMU the windows lie over the
 /// second flash bank, backed by zeros: the link reads down and the service stops at once.
@@ -280,7 +289,14 @@ pub const RP1_SERVICE: Record = Record {
     ceiling: 30,
     quota: 32 * crate::PAGE,
     handle_limit: 32,
-    restart: Restart::Never,
+    restart: Restart::Always,
+    // A run that stopped early is final: the records that wait for READY start at once.
+    broken_after: Some((RP1_NOT_READY, 1, crate::restart::WINDOW_NS)),
+    follows_exit: if cfg!(feature = "pi5-gem-cycle") {
+        Some(RP1_PROBE_END)
+    } else {
+        None
+    },
     console: true,
     log: false,
     // Its registers (the GEM's and the bridge's inbound windows) together let it write any memory.
@@ -652,7 +668,8 @@ const GEM_NET_DMA: &[super::Dma] = &[
 /// `cargo xtask pi5 --gem-net`, stafeto#1230 step 3): the windows of the controller and of one
 /// page of the bridge and the page of the RP1's `MSIX_CFG`, the two DMA objects, the edge
 /// interrupt 166 (input 6 of the RP1 through the MIP). It starts when the RP1 service is ready. The address is the file `/etc/netd.conf` of the image. A stop of the
-/// instance stops the controller (`GEM_NET_STOP`, `GEM_CLOSE`); a restart is step 5's.
+/// instance stops the controller (`GEM_NET_STOP`, `GEM_CLOSE`), and the next one brings it up
+/// again.
 #[cfg(feature = "pi5-gem-net")]
 pub const NETD_GEM: Record = Record {
     #[cfg(not(feature = "pi5-qemu"))]
@@ -720,7 +737,12 @@ pub const NETD_GEM: Record = Record {
     quiesce: &GEM_NET_STOP,
     start: &[],
     release: &GEM_CLOSE,
-    restart: Restart::Never,
+    restart: Restart::Always,
+    follows_exit: if cfg!(feature = "pi5-gem-cycle") {
+        Some(NETD_CYCLED)
+    } else {
+        None
+    },
     waits: &[super::Wait {
         service: "rp1",
         deadline_ms: 40_000,
@@ -747,6 +769,18 @@ mod tests {
     use super::*;
     use crate::table::{Confirm, Gate, Record, Write};
     use std::vec::Vec;
+
+    /// `netd` and `rp1` are started again when they end; `rp1`'s early stop is final.
+    #[cfg(feature = "pi5-gem-net")]
+    #[test]
+    fn the_network_services_of_the_board_are_restarted() {
+        assert!(NETD_GEM.restart == Restart::Always);
+        assert!(RP1_SERVICE.restart == Restart::Always);
+        assert_eq!(
+            RP1_SERVICE.broken_after.map(|b| (b.0, b.1)),
+            Some((RP1_NOT_READY, 1))
+        );
+    }
 
     /// The service `rp1` reaches the windows of the bridge and the controller: trusted base.
     #[cfg(feature = "pi5-rp1-phy")]

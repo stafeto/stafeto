@@ -5784,14 +5784,17 @@ mod tests {
             pkg::LAYERD.broken_after,
             Some((8, 3, 2 * crate::restart::WINDOW_NS))
         );
-        // No other record names an exit code but the data file service's stuck exit.
+        // No other record names an exit code but the data file service's stuck exit and the early
+        // stop of the Pi 5's `rp1`.
         let named: Vec<&str> = table()
             .iter()
             .filter(|r| r.broken_after.is_some())
             .map(|r| r.name)
             .collect();
         assert!(
-            named.iter().all(|n| *n == "layerd" || *n == "datafs"),
+            named
+                .iter()
+                .all(|n| ["layerd", "datafs", "rp1"].contains(n)),
             "{named:?}"
         );
     }
