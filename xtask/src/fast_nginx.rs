@@ -131,14 +131,17 @@ const START_WITHIN: Duration = Duration::from_secs(60);
 const QUIT_WITHIN: Duration = Duration::from_secs(20);
 const READ_WITHIN: Duration = Duration::from_secs(30);
 const REQUESTS: usize = 200;
-/// The hundred connections of the wide step are opened one after another
-/// through the queue of one of the user network of QEMU: 135 ms on a fast
+/// The connections of the wide step are opened one after another
+/// through the queue of one of the user network of QEMU: 100 of them took 135 ms on a fast
 /// machine, 27 663 ms on ci (a SYN sent again after a second now and then).
 /// The answers took 564 ms and 1 704 ms. The deadlines are twice the largest
 /// seen: 60 s to open, and the 30 s of a read for each answer.
 const WIDE_OPEN_WITHIN: Duration = Duration::from_secs(60);
 /// The connections of the step that loads the worker's memory the most.
-const WIDE: usize = 100;
+const WIDE: usize = 160;
+/// What the worker leaves of its quota after the steps 3 and 4, at least. It holds 5.8 MiB
+/// free after them.
+const QUOTA_MARGIN: u64 = 3 << 20;
 const CONNECTIONS: usize = 16;
 const WAKE_REQUESTS: usize = 30;
 const WAKE_PAUSE: Duration = Duration::from_millis(60);
@@ -640,6 +643,32 @@ fn wide(address: SocketAddr, width: usize) -> Result<(Duration, Duration), Strin
     }
 }
 
+/// The worker's next line `fast: scale` leaves `QUOTA_MARGIN` of its quota free, and no
+/// allocation of nginx has failed up to here.
+fn quota_margin(run: &mut qemu::Run) -> Result<String, String> {
+    crate::nginx_probe::marker(run, "quota-margin", DIALOG_STEP)?;
+    let line = run.expect_line("fast: scale", |l| l.contains("fast: scale "), DIALOG_STEP)?;
+    let number =
+        |key| crate::fast_scale::field(&line, key).ok_or_else(|| format!("no {key} in {line:?}"));
+    let (quota, used) = (number("quota")?, number("used")?);
+    if let Some(failed) = run
+        .lines()
+        .iter()
+        .find(|l| l.contains("malloc(") || l.contains("posix_memalign("))
+    {
+        return Err(format!("an allocation of nginx failed: {failed:?}"));
+    }
+    if quota.saturating_sub(used) < QUOTA_MARGIN {
+        return Err(format!(
+            "the worker holds {used} of the {quota} bytes of its quota, under {QUOTA_MARGIN} free"
+        ));
+    }
+    Ok(format!(
+        "the worker holds {used} of the {quota} bytes of its quota, {} free",
+        quota - used
+    ))
+}
+
 /// `posix-net stat` says no session of the network service holds a shared
 /// buffer (the sockets of nginx are the stack's).
 fn no_buffers(run: &mut qemu::Run) -> Result<(), String> {
@@ -1061,6 +1090,11 @@ fn scenario(
     booted(run)?;
     run.send("export STAFETO_FAST_WAKES=1")?;
     run.expect("# ", DIALOG_STEP)?;
+    if kind == Kind::Plain {
+        // The line `fast: scale` of the worker, which the margin of its quota is read from.
+        run.send("export STAFETO_FAST_STATS=1")?;
+        run.expect("# ", DIALOG_STEP)?;
+    }
     // The deliberate break of the poke before sleep: `STAFETO_FAST_BREAK_NO_POKE=1` in the
     // environment of the host makes the worker drop the call, and step 5 must fail on it.
     if std::env::var_os("STAFETO_FAST_BREAK_NO_POKE").is_some() {
@@ -1152,6 +1186,9 @@ fn scenario(
         notes.push(format!(
             "4: the worker holds {rss} KiB and the master {master_rss} KiB after the load"
         ));
+        if kind == Kind::Plain {
+            notes.push(format!("4: {}", quota_margin(run)?));
+        }
         // 5. The totals the worker says every second, one line before the
         // pauses and one after.
         let before = wakes_line(run)?;
