@@ -2842,16 +2842,31 @@ static int check_inline(void) {
 /* Three callers in one process (this thread and two more) write 1 MiB at once, each to a file of
  * its own, in a process that has not made its window yet: the window is made by the first call and
  * the others wait for it, and with two cells for three calls the third waits for a cell. Every part
- * goes through a cell: no part is sent by messages (issue 1052). */
+ * goes through a cell: no part is sent by messages (issue 1052).
+ *
+ * A call that finds no free cell for 2 s goes by messages, whole; a host that stalls for that long
+ * brings it about with no fault of the layer. Such a round (every call by messages has the reason
+ * `cells busy`, the other calls went through cells, no lease lapsed, the bytes are right and both
+ * cells are free at the end) is CELLS_BUSY, and the check runs it again in a new process with a new
+ * window, at most CELLS_TRIES times: one round must be clean. A layer that does not wait for a cell
+ * sends calls by messages in every round. */
 #define CELLS_ROUNDS 6
 #define CELLS_CALLERS 3
+#define CELLS_CALLS (CELLS_CALLERS * CELLS_ROUNDS)
+#define CELLS_TRIES 3
+#define CELLS_BUSY 41
+static unsigned long long cells_longest[CELLS_CALLERS];
 static int cells_fd[CELLS_CALLERS];
 static volatile int cells_go;
 static volatile int cells_bad[CELLS_CALLERS];
 
 static int cells_write(int k) {
-    for (int i = 0; i < CELLS_ROUNDS; i++)
+    for (int i = 0; i < CELLS_ROUNDS; i++) {
+        unsigned long long began = now_ms();
         if (pwrite(cells_fd[k], big_buf, MIB, 0) != (ssize_t)MIB) return 1;
+        unsigned long long took = now_ms() - began;
+        if (took > cells_longest[k]) cells_longest[k] = took;
+    }
     return 0;
 }
 
@@ -2887,6 +2902,9 @@ static int cells_body(void) {
            c1.why[0] - c0.why[0], c1.why[1] - c0.why[1], c1.why[2] - c0.why[2], c1.why[3] - c0.why[3], c1.why[4] - c0.why[4],
            c1.why[5] - c0.why[5], c1.why[6] - c0.why[6], c1.why[7] - c0.why[7], c1.why[8] - c0.why[8], c1.why[9] - c0.why[9],
            c1.why[10] - c0.why[10], c1.why[11] - c0.why[11], c1.last_send);
+    /* A call that waited 2 s while the longest calls of the others are short was passed over. */
+    printf("posix-data: three callers: the longest call of each %llu, %llu and %llu ms, free cells %llu\n", cells_longest[0],
+           cells_longest[1], cells_longest[2], c1.free_cells);
     for (int k = 0; k < CELLS_CALLERS; k++) {
         DATA_CHECK(cells_bad[k] == 0);
         DATA_CHECK(file_has_salt(cells_fd[k], MIB, 30));
@@ -2894,10 +2912,14 @@ static int cells_body(void) {
         snprintf(name, sizeof name, "/data/cells%d", k);
         DATA_CHECK(unlink(name) == 0);
     }
-    /* 16 parts for each call of 1 MiB, and none by messages. */
-    DATA_CHECK(c1.inl == c0.inl && c1.cell - c0.cell == (unsigned long long)CELLS_CALLERS * CELLS_ROUNDS * 16);
     DATA_CHECK(c1.lapsed == c0.lapsed);
-    return 0;
+    DATA_CHECK(c1.free_cells == 2);
+    /* 16 parts for each call of 1 MiB, and none by messages but for the calls that waited 2 s. */
+    unsigned long long busy = c1.why[5] - c0.why[5];
+    DATA_CHECK(c1.why[11] - c0.why[11] == busy && busy <= CELLS_CALLS);
+    DATA_CHECK(c1.cell - c0.cell == (CELLS_CALLS - busy) * 16);
+    DATA_CHECK((c1.inl == c0.inl) == (busy == 0));
+    return busy == 0 ? 0 : CELLS_BUSY;
 }
 
 /* ---- the lease: a writer stopped between the parts of a call ---- */
@@ -3507,7 +3529,20 @@ static int check_restart_body(void) {
     return 0;
 }
 
-static int check_cells_only(void) { return isolated(cells_body); }
+static int check_cells_only(void) {
+    for (int i = 1; i <= CELLS_TRIES; i++) {
+        pid_t pid = fork();
+        DATA_CHECK(pid >= 0);
+        if (pid == 0) {
+            int bad = on_big_stack(cells_body);
+            _exit(bad == 0 || bad == CELLS_BUSY ? bad : 30);
+        }
+        int bad = wait_ok(pid);
+        if (bad != CELLS_BUSY) return bad;
+        printf("posix-data: three callers: round %d of %d met cells busy for 2 s\n", i, CELLS_TRIES);
+    }
+    return 20;
+}
 static int check_jump(void) { return isolated(check_jump_body); }
 static int check_exit(void) { return isolated(check_exit_body); }
 static int check_handler_write(void) { return isolated(check_handler_write_body); }
