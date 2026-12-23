@@ -656,7 +656,7 @@ fn run(machine: &'static qemu::Machine, steps: bool, broken: bool) -> Result<(),
     crate::net_build()?;
     relibc()?;
     let (name, programs) = if broken {
-        ("boot-net-curl-break.img", drop_at_close_programs())
+        (net::IMAGE, drop_at_close_programs())
     } else if steps {
         (STEPS_IMAGE, steps_programs())
     } else if machine.msi() {
