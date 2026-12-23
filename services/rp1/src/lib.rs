@@ -27,6 +27,8 @@ use core::fmt::Write;
 use gem::phy::{self, Link};
 
 /// The bridge's registers (offsets in its block).
+pub mod irq;
+
 pub use gem::inbound::{
     CPU_BASE, PCIE_STATUS, STATUS_DL_ACTIVE, STATUS_PHYLINKUP, WIN0_BASE_HI, WIN0_BASE_LIMIT,
 };
@@ -55,7 +57,7 @@ pub const RIO_IN: u32 = RIO_OUT + 8;
 pub const PIN_32_PAD: u32 = 0xf_0000 + 0x4004 + 4 * PIN;
 pub const GEM: u32 = 0x10_0000;
 /// How much of BAR1 the service's window holds: up to the end of the first page of the GEM.
-pub const WINDOW_LEN: u32 = GEM + 0x1000;
+pub const WINDOW_LEN: u32 = gem::msix::PAGE + 0x1000;
 
 pub const CTRL_FUNCSEL_MASK: u32 = 0x1f;
 pub const CTRL_FUNCSEL_GPIO: u32 = 5;
@@ -80,9 +82,10 @@ pub fn allowed(offset: u32) -> bool {
     matches!(
         offset,
         CLK_ETH_CTRL | CLK_ETH_TSU_CTRL | PIN_32_CTRL | RIO_OUT | RIO_OE | PIN_32_PAD
-    ) || [gem::NETCTL, gem::NETCFG, gem::PHYMNTNC]
-        .iter()
-        .any(|&r| offset == GEM + r as u32)
+    ) || offset == gem::msix::PAGE + gem::msix::CFG_SET as u32
+        || [gem::NETCTL, gem::NETCFG, gem::PHYMNTNC]
+            .iter()
+            .any(|&r| offset == GEM + r as u32)
 }
 
 /// What the service's reads and writes reach.
@@ -93,6 +96,10 @@ pub trait Hw {
     fn read(&self, offset: u32) -> u32;
     /// A write to BAR1 of the RP1 at `offset`. Reached only through [`Armed::write`].
     fn write(&mut self, offset: u32, value: u32);
+    /// A read of a block of the interrupt's path.
+    fn area(&self, area: irq::Area, offset: usize) -> u32;
+    /// A write to a block of the interrupt's path. Reached only through [`Armed::area_write`].
+    fn area_write(&mut self, area: irq::Area, offset: usize, value: u32);
     /// A pause of `us` microseconds.
     fn pause_us(&self, us: u32);
     /// The pause that lets the console print the lines so far.
@@ -150,6 +157,20 @@ impl<H: Hw, W: Write> Armed<'_, H, W> {
 
     pub fn read(&self, offset: u32) -> u32 {
         self.hw.read(offset)
+    }
+
+    pub fn area(&self, area: irq::Area, offset: usize) -> u32 {
+        self.hw.area(area, offset)
+    }
+
+    /// Writes `value` to a block of the interrupt's path, and shows it.
+    pub fn area_write(&mut self, area: irq::Area, offset: usize, value: u32) {
+        let _ = writeln!(
+            self.out,
+            "rp1: write {area:?} {offset:#06x} <- {value:#010x}"
+        );
+        self.writes += 1;
+        self.hw.area_write(area, offset, value);
     }
 
     pub fn writes(&self) -> u32 {
@@ -379,6 +400,14 @@ pub fn run<H: Hw, W: Write>(hw: &mut H, out: &mut W) -> Outcome {
             return Outcome::NoPhy(id);
         }
     }
+    match irq::setup(&mut a) {
+        Ok(()) => {
+            let _ = writeln!(a.out, "rp1: interrupt of input 6 on INTID 166");
+        }
+        Err(why) => {
+            let _ = writeln!(a.out, "rp1: no interrupt ({why:?}), the driver polls");
+        }
+    }
     let link = wait_link(&mut a, true);
     say_link(&mut a, link);
     let Ok(regs) = read_phy(&mut a) else {
@@ -438,6 +467,10 @@ mod tests {
     /// log of the writes and the clock of the pauses.
     struct Board {
         bridge: BTreeMap<usize, u32>,
+        cfg: BTreeMap<usize, u32>,
+        mip: BTreeMap<usize, u32>,
+        table: BTreeMap<usize, u32>,
+        areas: Vec<(irq::Area, usize, u32)>,
         regs: BTreeMap<u32, u32>,
         phy: [u16; 32],
         /// The PHY's link follows its power-down bit; after the restart it needs this many reads.
@@ -451,6 +484,18 @@ mod tests {
         fn new() -> Board {
             let mut b = Board {
                 bridge: BTreeMap::new(),
+                cfg: BTreeMap::from([
+                    (0, irq::RP1_ID),
+                    (4, 0x6),
+                    (0x10, 0x8041_0000),
+                    (0x34, 0x40),
+                    (0x40, 0x0000_5001),
+                    (0x50, 0x003c_0011),
+                    (0x54, 0),
+                ]),
+                mip: BTreeMap::from([(irq::MIP_CFGL_HOST, 0x1), (irq::MIP_MASKL_HOST, 0xff)]),
+                table: BTreeMap::new(),
+                areas: Vec::new(),
                 regs: BTreeMap::new(),
                 phy: [0; 32],
                 link_after: Cell::new(0),
@@ -459,6 +504,7 @@ mod tests {
                 pause_us: Cell::new(0),
             };
             b.bridge.insert(PCIE_STATUS, 0x30);
+            b.bridge.insert(WIN0_LO, 0x8000_0000);
             b.bridge.insert(WIN0_BASE_LIMIT, 0x3ff0_0000);
             b.bridge.insert(WIN0_BASE_HI, 0x1c);
             b.bridge.insert(WIN0_LIMIT_HI, 0x1c);
@@ -494,6 +540,25 @@ mod tests {
     }
 
     impl Hw for Board {
+        fn area(&self, area: irq::Area, offset: usize) -> u32 {
+            let block = match area {
+                irq::Area::Bridge => &self.bridge,
+                irq::Area::Config => &self.cfg,
+                irq::Area::Mip => &self.mip,
+                irq::Area::Table => &self.table,
+            };
+            block.get(&offset).copied().unwrap_or(0)
+        }
+        fn area_write(&mut self, area: irq::Area, offset: usize, value: u32) {
+            self.areas.push((area, offset, value));
+            let block = match area {
+                irq::Area::Bridge => &mut self.bridge,
+                irq::Area::Config => &mut self.cfg,
+                irq::Area::Mip => &mut self.mip,
+                irq::Area::Table => &mut self.table,
+            };
+            block.insert(offset, value);
+        }
         fn bridge(&self, offset: usize) -> u32 {
             self.bridge.get(&offset).copied().unwrap_or(0)
         }
@@ -712,5 +777,50 @@ mod tests {
             assert!(!go(board).0.ready());
         }
         assert!(go(&mut Board::new()).0.ready());
+    }
+
+    #[test]
+    fn the_interrupt_path_goes_through_window_2_the_mip_and_vector_6() {
+        let mut board = Board::new();
+        assert!(go(&mut board).0.ready());
+        use irq::Area;
+        assert_eq!(board.bridge[&0x40bc], 0x0013_0001);
+        assert_eq!(board.bridge[&0x40c0], 0x10);
+        assert_eq!(board.bridge[&0x403c], 0xffff_f01c);
+        assert_eq!(board.bridge[&0x4040], 0xff);
+        // Vector 6 alone changes; the other bits stay.
+        assert_eq!(board.mip[&0x20], 0x41);
+        assert_eq!(board.mip[&0x40], 0xbf);
+        assert_eq!(board.mip[&0x60], 0x40);
+        assert_eq!(
+            [0x60, 0x64, 0x68, 0x6c].map(|at| board.table[&at]),
+            [0xffff_f000, 0xff, 6, 0]
+        );
+        assert_eq!(board.cfg[&0x50], 0x803c_0011);
+        assert_eq!(board.regs[&0x10_8820], 0x9);
+        assert!(
+            board
+                .areas
+                .iter()
+                .all(|w| w.0 != Area::Config || w.1 == 0x50)
+        );
+    }
+
+    #[test]
+    fn nothing_of_the_path_is_written_when_a_check_fails() {
+        for (offset, value) in [
+            (0usize, 0xffff_ffffu32),
+            (4, 0x2),
+            (0x10, 0x8040_0000),
+            (0x34, 0),
+            (0x54, 0x1000),
+        ] {
+            let mut board = Board::new();
+            board.cfg.insert(offset, value);
+            // The PHY is still brought up: the driver polls.
+            assert!(go(&mut board).0.ready());
+            assert!(board.areas.is_empty(), "{offset:#x}");
+            assert!(!board.regs.contains_key(&0x10_8820));
+        }
     }
 }

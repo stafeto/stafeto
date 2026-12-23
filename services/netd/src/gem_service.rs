@@ -3,11 +3,11 @@
 
 //! The network service with the Ethernet controller of the RP1 of the Raspberry Pi 5 (the start
 //! data holds the objects `gemring` and `net`): the third kind of device after Virtio and the
-//! ENA, with the whole of the service over it, one stack instance and one queue pair, polled
-//! (stafeto#1230, step 3).
+//! ENA, with the whole of the service over it, one stack instance and one queue pair, woken by the
+//! controller's interrupt (stafeto#1230, steps 3 and 4).
 //!
 //! Two threads besides the stack's. The switch thread (`gem_switch.rs`) owns the rings and the
-//! doorbell and looks at them every 500 microseconds. The first thread beats for init, reads the
+//! doorbell and works on each interrupt. The first thread beats for init, reads the
 //! PHY's link once a second (the controller is configured for the speed the link had at the
 //! start; a change is said and acted on in step 5) and says the counters of the data path and
 //! of the controller every 5 seconds.
@@ -35,7 +35,7 @@ use gem::up::{self, Setup, Speed};
 use gem_hw::{BridgeRegs, HwMem, Regs};
 use netd::ring::NET_PAGES;
 use proto_init::ServiceArgs;
-use rt::handle::{Channel, Memory};
+use rt::handle::{Channel, Interrupt, Memory};
 use rt::service::{Config, Heartbeat};
 use rt::{Handle, sys, time};
 
@@ -45,6 +45,8 @@ const GEM_AT: usize = 0x10_1000_0000;
 const GEM_LEN: usize = 0x4000;
 const BRIDGE_AT: usize = 0x10_2000_0000;
 const BRIDGE_LEN: usize = 0x1000;
+const MSIX_AT: usize = 0x10_3000_0000;
+const MSIX_LEN: usize = 0x1000;
 const PAGE: u64 = 4096;
 const TIMER_LABEL: u64 = 1;
 /// What the controller adds to a physical address: the bridge's inbound window.
@@ -165,18 +167,23 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
             return NO_CONFIG;
         }
     };
-    let mut got = match rt::service::register(&s.parent, &channel) {
+    // The second channel is the switch thread's: init binds the controller's line through it.
+    let registered = rt::service::register_with(&s.parent, &channel, Some(&switch_channel));
+    let mut got = match registered {
         Ok(got) => got,
         Err(error) => {
             rt::println!("net: gem: init refused the registration: {error:?}");
             return NOT_REGISTERED;
         }
     };
-    let (Ok(gem_window), Ok(bridge_window)) =
-        (got.take::<Memory>("gem"), got.take::<Memory>("bridge"))
-    else {
+    let (Ok(gem_window), Ok(bridge_window), Ok(msix_window)) = (
+        got.take::<Memory>("gem"),
+        got.take::<Memory>("bridge"),
+        got.take::<Memory>("msix"),
+    ) else {
         return NO_DEVICE;
     };
+    let irq = got.take::<Interrupt>("irq").ok();
     let ring_len = sys::memory_info(&ring_object).map_or(0, |info| info.size);
     let net_len = NET_PAGES as u64 * PAGE;
     let rw = Access::ReadWrite;
@@ -186,6 +193,7 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
         || sys::mem_map(&s.process, &ring_object, 0, ring_len, RING_AT, rw).is_err()
         || sys::mem_map(&s.process, &net_object, 0, net_len, net_at(0), rw).is_err()
         || sys::mem_map(&s.process, &gem_window, 0, GEM_LEN as u64, GEM_AT, rw).is_err()
+        || sys::mem_map(&s.process, &msix_window, 0, MSIX_LEN as u64, MSIX_AT, rw).is_err()
         || sys::mem_map(
             &s.process,
             &bridge_window,
@@ -203,6 +211,8 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
     let mut regs = unsafe { Regs::new(GEM_AT, GEM_LEN) };
     let switch_regs = unsafe { Regs::new(GEM_AT, GEM_LEN) };
     let mut watch_regs = unsafe { Regs::new(GEM_AT, GEM_LEN) };
+    // SAFETY: the window `msix` is mapped at MSIX_AT for MSIX_LEN bytes as device memory.
+    let msix_regs = unsafe { Regs::new(MSIX_AT, MSIX_LEN) };
     // SAFETY: the window `bridge` is mapped at BRIDGE_AT for BRIDGE_LEN bytes, from offset 0x4000
     // of the bridge's block, as device memory.
     let bridge = unsafe { BridgeRegs::new(BRIDGE_AT, BRIDGE_LEN) };
@@ -259,7 +269,7 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
         }
     };
     rt::println!(
-        "net: gem {id:#010x} up, mac {}, window open, {} bytes of buffer, polled",
+        "net: gem {id:#010x} up, mac {}, window open, {} bytes of buffer",
         netd::lines::Mac(mac),
         BUFFER_LEN
     );
@@ -348,7 +358,9 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
         wire,
         switch_mem,
         switch_regs,
+        msix_regs,
         up,
+        irq,
         switch_channel,
         crate::switch_level(level),
     ) else {
@@ -407,6 +419,7 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
         net_object,
         gem_window,
         bridge_window,
+        msix_window,
         window,
         beat_view,
     );
@@ -450,6 +463,16 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
                 w(3),
                 w(4),
                 w(5)
+            );
+            let k = |i: usize| gem_switch::WAKES[i].load(core::sync::atomic::Ordering::Relaxed);
+            rt::println!(
+                "net: gem irq {} spurious {} timer {} missed {} wakes {} busy-us {}",
+                k(gem_switch::IRQS),
+                k(gem_switch::SPURIOUS),
+                k(gem_switch::TIMERS),
+                k(gem_switch::MISSED),
+                k(gem_switch::ALL),
+                k(gem_switch::BUSY_US)
             );
             for (name, value) in up::ERROR_NAMES.iter().zip(totals.errors) {
                 if value != 0 {

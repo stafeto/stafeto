@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! The path of the Ethernet controller's interrupt (stafeto#1230, step 4). The controller drives
+//! input 6 of the RP1; the RP1 writes an MSI-X message to the PCI address 0xff_ffff_f000; the
+//! bridge's inbound window 2 sends that address to the MIP, and the MIP raises SPI 128 + 6, the
+//! edge interrupt 166 of the GIC, which `netd` binds.
+//!
+//! Sources: RP1 Peripherals (section 6.2); OpenBSD bcm2711_pcie.c (the inbound windows and the
+//! configuration space), bcm2712_mip.c (the registers of the MIP) and rpone.c (`MSIX_CFG`), all
+//! ISC. Window 0 of the bridge belongs to the driver's DMA and closes when the driver ends;
+//! window 1 is the firmware's.
+
+use crate::{Armed, CPU_BASE, Hw, WIN0_HI, WIN0_LO};
+use core::fmt::Write;
+use gem::msix;
+
+/// The blocks of the interrupt's path besides BAR1 of the RP1, each a window of the record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Area {
+    /// The page of the bridge's block from 0x4000 (offsets of the block).
+    Bridge,
+    /// The bridge's external configuration: the data at 0, the index at 0x1000.
+    Config,
+    /// The registers of the MIP, the interrupt controller of the messages.
+    Mip,
+    /// BAR0 of the RP1: the MSI-X table.
+    Table,
+}
+
+/// The function's vendor and device in the first word of its configuration space.
+pub const RP1_ID: u32 = 0x0001_1de4;
+/// Where BAR0 of the RP1 lies for the CPU (the firmware's assignment): the base of the window of
+/// the table in the record.
+pub const BAR0_CPU: u64 = 0x1c_0041_0000;
+/// The PCI address of the messages, and the MIP they land in.
+pub const MSI_PCI: u64 = 0xff_ffff_f000;
+pub const MIP_PA: u64 = 0x10_0013_0000;
+
+/// The inbound window 2 of the bridge and the size field of 4 KiB (`bcmpcie_setup_inbound`).
+pub const WIN2_BAR_LO: usize = 0x402c + 16;
+pub const WIN2_BAR_HI: usize = WIN2_BAR_LO + 4;
+pub const WIN2_REMAP_LO: usize = 0x40ac + 16;
+pub const WIN2_REMAP_HI: usize = WIN2_REMAP_LO + 4;
+pub const SIZE_4K: u32 = 0x1c;
+/// The registers of the MIP, low words (vectors 0 to 31): edge or level, the mask of the CPU's
+/// side and that of the firmware's side.
+pub const MIP_CFGL_HOST: usize = 0x20;
+pub const MIP_MASKL_HOST: usize = 0x40;
+pub const MIP_MASKL_VPU: usize = 0x60;
+const VECTOR: u32 = 1 << msix::INPUT;
+/// The entry of the vector in the table (16 bytes each).
+pub const ENTRY: usize = 16 * msix::INPUT as usize;
+const CFG_COMMAND: usize = 4;
+const CFG_BAR0: usize = 0x10;
+const CFG_CAPABILITIES: usize = 0x34;
+const COMMAND_BUS_MASTER: u32 = 1 << 2;
+const CAP_MSIX: u32 = 0x11;
+const MSIX_ENABLE: u32 = 1 << 31;
+const MSIX_FUNCTION_MASK: u32 = 1 << 30;
+
+/// Why the interrupt was not set up: the driver then polls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    NotTheFunction(u32),
+    NoBusMaster(u32),
+    /// BAR0 is not a memory BAR at the address of the record's window (the CPU address it has).
+    Bar0(u64),
+    NoMsix,
+    /// The table is not at the start of BAR0.
+    Table(u32),
+    /// The inbound window does not read back.
+    Window(u32),
+}
+
+/// The capability of MSI-X of the function: the offset of its first word in the configuration
+/// space.
+fn msix_capability<H: Hw, W: Write>(a: &Armed<'_, H, W>) -> Option<usize> {
+    let mut at = (a.area(Area::Config, CFG_CAPABILITIES) & 0xfc) as usize;
+    for _ in 0..48 {
+        if at == 0 {
+            break;
+        }
+        let word = a.area(Area::Config, at);
+        if word & 0xff == CAP_MSIX {
+            return Some(at);
+        }
+        at = (word >> 8 & 0xfc) as usize;
+    }
+    None
+}
+
+/// Sets the path up. Everything it depends on is read and checked before the first write.
+pub fn setup<H: Hw, W: Write>(a: &mut Armed<'_, H, W>) -> Result<(), Refused> {
+    let id = a.area(Area::Config, 0);
+    if id != RP1_ID {
+        return Err(Refused::NotTheFunction(id));
+    }
+    let command = a.area(Area::Config, CFG_COMMAND);
+    if command & COMMAND_BUS_MASTER == 0 {
+        return Err(Refused::NoBusMaster(command));
+    }
+    let bar0 = a.area(Area::Config, CFG_BAR0);
+    let outbound =
+        u64::from(a.area(Area::Bridge, WIN0_LO)) | u64::from(a.area(Area::Bridge, WIN0_HI)) << 32;
+    let cpu = u64::from(bar0 & !0xf)
+        .checked_sub(outbound)
+        .map_or(0, |at| CPU_BASE + at);
+    // Bits 2:0 clear: a 32-bit memory BAR.
+    if bar0 & 7 != 0 || cpu != BAR0_CPU {
+        return Err(Refused::Bar0(cpu));
+    }
+    let cap = msix_capability(a).ok_or(Refused::NoMsix)?;
+    let table = a.area(Area::Config, cap + 4);
+    if table != 0 {
+        return Err(Refused::Table(table));
+    }
+
+    // The window of the messages: the CPU side first, the size of the PCI side last.
+    a.area_write(Area::Bridge, WIN2_REMAP_HI, (MIP_PA >> 32) as u32);
+    a.area_write(Area::Bridge, WIN2_REMAP_LO, MIP_PA as u32 | 1);
+    a.area_write(Area::Bridge, WIN2_BAR_HI, (MSI_PCI >> 32) as u32);
+    let lo = (MSI_PCI as u32 & !0x1f) | SIZE_4K;
+    a.area_write(Area::Bridge, WIN2_BAR_LO, lo);
+    let back = a.area(Area::Bridge, WIN2_BAR_LO);
+    if back != lo {
+        return Err(Refused::Window(back));
+    }
+    // This vector alone: edge, open for the CPU, closed for the firmware.
+    for (reg, set) in [
+        (MIP_CFGL_HOST, true),
+        (MIP_MASKL_VPU, true),
+        (MIP_MASKL_HOST, false),
+    ] {
+        let was = a.area(Area::Mip, reg);
+        let now = if set { was | VECTOR } else { was & !VECTOR };
+        a.area_write(Area::Mip, reg, now);
+    }
+    // The entry, unmasked last; then the function's MSI-X.
+    a.area_write(Area::Table, ENTRY, MSI_PCI as u32);
+    a.area_write(Area::Table, ENTRY + 4, (MSI_PCI >> 32) as u32);
+    a.area_write(Area::Table, ENTRY + 8, msix::INPUT);
+    a.area_write(Area::Table, ENTRY + 12, 0);
+    let word = a.area(Area::Config, cap);
+    a.area_write(
+        Area::Config,
+        cap,
+        (word | MSIX_ENABLE) & !MSIX_FUNCTION_MASK,
+    );
+    a.write(
+        msix::PAGE + msix::CFG_SET as u32,
+        msix::ENABLE | msix::IACK_EN,
+    );
+    Ok(())
+}

@@ -18319,6 +18319,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "gem/break-link-unchecked",
     "netd/break-gem-no-held",
     "netd/probe-gem-die",
+    "netd/probe-gem-poll",
+    "netd/probe-gem-no-iack",
     "uart/crash",
     "virtio-console/crash",
     "init/dma-watch",

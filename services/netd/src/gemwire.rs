@@ -94,6 +94,11 @@ impl GemWire {
         self.counts
     }
 
+    /// Whether a frame waits on the receive ring.
+    pub fn frames_waiting(&self, mem: &mut impl Mem) -> bool {
+        self.ring.rx_pending(mem)
+    }
+
     /// The bytes of buffer `n`, which the caller holds.
     fn buffer(&self, n: u16) -> &'static mut [u8] {
         debug_assert!(usize::from(n) < BUFFERS);

@@ -257,8 +257,16 @@ const BRIDGE_PA_BASE: u64 = 0x10_0012_0000;
 #[cfg(feature = "pi5-rp1-phy")]
 pub const RP1_BAR1_PA: u64 = 0x1c_0000_0000;
 
+/// The MIP, the interrupt controller of the MSI messages of the bridge to the RP1.
+#[cfg(all(feature = "pi5-rp1-phy", not(feature = "pi5-qemu")))]
+pub const MIP_PA: u64 = 0x10_0013_0000;
+/// BAR0 of the RP1 (the MSI-X table) for the CPU, where the firmware's assignment puts it. The
+/// service `rp1` reads the BAR and leaves the table alone if it lies elsewhere.
+#[cfg(all(feature = "pi5-rp1-phy", not(feature = "pi5-qemu")))]
+pub const RP1_BAR0_PA: u64 = 0x1c_0041_0000;
+
 /// The RP1 service (services/rp1, `cargo xtask pi5 --rp1-phy`, stafeto#1230 step 2): a client of
-/// init with the console and two windows. It ends by itself. On QEMU the windows lie over the
+/// init with the console and four windows (the bridge's from 0x4000 to 0xa000 of its block). It ends by itself. On QEMU the windows lie over the
 /// second flash bank, backed by zeros: the link reads down and the service stops at once.
 #[cfg(feature = "pi5-rp1-phy")]
 pub const RP1_SERVICE: Record = Record {
@@ -280,7 +288,7 @@ pub const RP1_SERVICE: Record = Record {
         Window {
             name: "bridge",
             base: BRIDGE_PAGE_PA,
-            len: 0x1000,
+            len: 0x6000,
             duplicate: false,
             write_combine: false,
             at: super::At::Fixed,
@@ -288,7 +296,23 @@ pub const RP1_SERVICE: Record = Record {
         Window {
             name: "rp1",
             base: RP1_BAR1_PA,
-            len: 0x10_1000,
+            len: 0x10_9000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        Window {
+            name: "mip",
+            base: MIP_PA,
+            len: 0x1000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        Window {
+            name: "msix",
+            base: RP1_BAR0_PA,
+            len: 0x1000,
             duplicate: false,
             write_combine: false,
             at: super::At::Fixed,
@@ -299,7 +323,7 @@ pub const RP1_SERVICE: Record = Record {
         super::Window {
             name: "bridge",
             base: 0x0400_0000,
-            len: 0x1000,
+            len: 0x6000,
             duplicate: false,
             write_combine: false,
             at: super::At::Fixed,
@@ -307,7 +331,23 @@ pub const RP1_SERVICE: Record = Record {
         super::Window {
             name: "rp1",
             base: 0x0410_0000,
-            len: 0x10_1000,
+            len: 0x10_9000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        super::Window {
+            name: "mip",
+            base: 0x0400_c000,
+            len: 0x1000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        super::Window {
+            name: "msix",
+            base: 0x0400_e000,
+            len: 0x1000,
             duplicate: false,
             write_combine: false,
             at: super::At::Fixed,
@@ -458,6 +498,29 @@ const BRIDGE_STATUS: u64 = 0x68;
 #[cfg(any(test, feature = "pi5-gem", feature = "pi5-gem-net"))]
 const BRIDGE_DL_ACTIVE: u32 = 1 << 5;
 
+/// The stop of the network service's controller: its interrupts off (IDR, and `ENABLE` of the
+/// RP1's `MSIX_CFG_6`), then `GEM_STOP`. Only over a live link.
+#[cfg(any(test, feature = "pi5-gem-net"))]
+const GEM_NET_STOP: [super::Write; 3] = [
+    live_write("gem", 0x2c, 0xffff_ffff),
+    live_write("msix", 0xc20, 1),
+    GEM_STOP[0],
+];
+
+/// A write with no read-back, only while the link is up.
+#[cfg(any(test, feature = "pi5-gem-net"))]
+const fn live_write(window: &'static str, offset: u64, value: u32) -> super::Write {
+    super::Write {
+        window,
+        offset,
+        bits: 32,
+        value,
+        settled: 0,
+        only_if: GEM_STOP[0].only_if,
+        confirm: None,
+    }
+}
+
 /// Closes the bridge's inbound window 0 whatever the controller did (it has no sign that the
 /// receiver is at rest, so the closed window is the boundary): the size of the PCI side to 0
 /// (BAR_LO, 0x402c), then the enable of the CPU side off (REMAP_LO, 0x40ac), each read back.
@@ -585,9 +648,9 @@ const GEM_NET_DMA: &[super::Dma] = &[
 
 /// The network service on the Ethernet controller of the RP1 (services/netd, gem_service.rs,
 /// `cargo xtask pi5 --gem-net`, stafeto#1230 step 3): the windows of the controller and of one
-/// page of the bridge, the two DMA objects, no interrupt (the service polls). It starts when the
-/// RP1 service is ready. The address is the file `/etc/netd.conf` of the image. A stop of the
-/// instance stops the controller (`GEM_STOP`); a restart is step 5's.
+/// page of the bridge and the page of the RP1's `MSIX_CFG`, the two DMA objects, the edge
+/// interrupt 166 (input 6 of the RP1 through the MIP). It starts when the RP1 service is ready. The address is the file `/etc/netd.conf` of the image. A stop of the
+/// instance stops the controller (`GEM_NET_STOP`, `GEM_CLOSE`); a restart is step 5's.
 #[cfg(feature = "pi5-gem-net")]
 pub const NETD_GEM: Record = Record {
     #[cfg(not(feature = "pi5-qemu"))]
@@ -603,6 +666,14 @@ pub const NETD_GEM: Record = Record {
         Window {
             name: "bridge",
             base: BRIDGE_PAGE_PA,
+            len: 0x1000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        Window {
+            name: "msix",
+            base: RP1_BAR1_PA + 0x10_8000,
             len: 0x1000,
             duplicate: false,
             write_combine: false,
@@ -627,11 +698,24 @@ pub const NETD_GEM: Record = Record {
             write_combine: false,
             at: super::At::Fixed,
         },
+        super::Window {
+            name: "msix",
+            base: 0x0420_8000,
+            len: 0x1000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
     ],
-    bindings: &[],
+    bindings: &[super::Binding {
+        name: "irq",
+        line: 166,
+        edge: true,
+        of: None,
+    }],
     args: &GEM_MAC,
     dma: GEM_NET_DMA,
-    quiesce: &GEM_STOP,
+    quiesce: &GEM_NET_STOP,
     start: &[],
     release: &GEM_CLOSE,
     restart: Restart::Never,
@@ -687,7 +771,7 @@ mod tests {
 
     fn stop(link: bool, busy: bool) -> (bool, Model) {
         let record = Record {
-            quiesce: &GEM_STOP,
+            quiesce: &GEM_NET_STOP,
             release: &GEM_CLOSE,
             ..crate::table::aws::CONSOLE
         };
@@ -700,21 +784,31 @@ mod tests {
         (held, model)
     }
 
+    /// The tables of the board pass init's checks: init refuses a bad table at boot.
+    #[cfg(any(feature = "pi5-rp1-phy", feature = "pi5-rp1"))]
+    #[test]
+    fn the_table_of_the_board_passes_the_checks() {
+        crate::table::check(TABLE).unwrap();
+    }
+
     const CLOSE: [(&str, u64, u32); 2] = [("bridge", 0x2c, 0), ("bridge", 0xac, 0)];
 
     #[test]
     fn a_stopped_controller_gives_its_memory_back_with_the_window_closed() {
         let (held, model) = stop(true, false);
         assert!(held);
-        assert_eq!(model.writes[0], ("gem", 0, 0x10));
-        assert_eq!(model.writes[1..], CLOSE);
+        assert_eq!(
+            model.writes[..3],
+            [("gem", 0x2c, !0), ("msix", 0xc20, 1), ("gem", 0, 0x10)]
+        );
+        assert_eq!(model.writes[3..], CLOSE);
     }
 
     #[test]
     fn a_transmitter_that_stays_busy_keeps_the_memory_and_still_closes_the_window() {
         let (held, model) = stop(true, true);
         assert!(!held);
-        assert_eq!(model.writes[1..], CLOSE);
+        assert_eq!(model.writes[3..], CLOSE);
     }
 
     #[test]
