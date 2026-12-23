@@ -1,0 +1,29 @@
+[package]
+name = "gem"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The Cadence GEM Ethernet controller of the RP1: the management interface (MDIO), the rings and the cache maintenance of its frames, the registers' bring-up order and the inbound window of the PCIe bridge (stafeto#1230)"
+
+[lib]
+bench = false
+
+[features]
+# The deliberate breaks of the host tests: each makes the driver do one wrong thing that a named
+# test of the model catches (the test passes without the feature and fails with it).
+# The frame of sending is not written back to memory before the descriptor is handed over.
+break-no-clean = []
+# A buffer of receiving is not written back and dropped from the cache before the controller gets it.
+break-no-invalidate-before = []
+# A buffer of receiving is not dropped from the cache after the controller filled it.
+break-no-invalidate-after = []
+# The barrier between the words of a descriptor and the word that hands it over is missing.
+break-no-barrier = []
+# Receiving and sending are enabled before the rings are complete.
+break-early-enable = []
+# The inbound window of the bridge opens at the start of the bring-up.
+break-window-early = []
+# The RP1 is touched without the proof that the PCIe link is up and its window is in place.
+break-link-unchecked = []

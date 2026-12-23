@@ -656,6 +656,29 @@ dependencies = [
 ]
 
 [[package]]
+name = "gem"
+version = "0.10.0-pre.0"
+
+[[package]]
+name = "gem-hw"
+version = "0.10.0-pre.0"
+dependencies = [
+ "gem",
+ "rt",
+]
+
+[[package]]
+name = "gem-probe"
+version = "0.1.0"
+dependencies = [
+ "abi",
+ "gem",
+ "gem-hw",
+ "proto-init",
+ "rt",
+]
+
+[[package]]
 name = "gencat"
 version = "0.1.0"
 dependencies = [
@@ -1067,6 +1090,8 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "ena",
+ "gem",
+ "gem-hw",
  "levels",
  "pci",
  "posix-fs",
@@ -2094,6 +2119,23 @@ dependencies = [
  "posix-abi",
  "posix-crt",
  "posix-sync",
+ "rt",
+]
+
+[[package]]
+name = "rp1"
+version = "0.10.0-pre.0"
+dependencies = [
+ "abi",
+ "gem",
+ "rt",
+]
+
+[[package]]
+name = "rp1-probe"
+version = "0.1.0"
+dependencies = [
+ "abi",
  "rt",
 ]
 

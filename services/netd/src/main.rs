@@ -57,6 +57,8 @@ mod ena_service;
 mod ena_switch;
 mod fast;
 mod files;
+mod gem_service;
+mod gem_switch;
 mod instance;
 #[cfg(any(feature = "trace", feature = "switch-stamps"))]
 mod kdump;
@@ -327,6 +329,11 @@ fn main(_: u64) -> u64 {
     }
     #[cfg(feature = "probe-zc-pad")]
     pad_probe::run();
+    // A record with the Ethernet controller of the RP1 holds the object `gemring`
+    // (gem_service.rs).
+    if let Ok(object) = s.take::<Memory>("gemring") {
+        return gem_service::run(s, object);
+    }
     // A record with an ENA device holds the object `ena` and runs the driver
     // of the second kind of device (ena_service.rs).
     if let Ok(object) = s.take::<Memory>("ena") {

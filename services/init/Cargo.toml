@@ -136,6 +136,15 @@ table-pi5 = []
 pi5-qemu = ["table-pi5"]
 # The Raspberry Pi 5 image with the wake-up latency program (`cargo xtask pi5 --wake`).
 pi5-wake = ["table-pi5"]
+# The Raspberry Pi 5 image with the probe of the RP1 (tests/rp1-probe, `cargo xtask pi5 --rp1`).
+pi5-rp1 = ["table-pi5"]
+# The Raspberry Pi 5 image with the RP1 service of step 2 (services/rp1, `cargo xtask pi5 --rp1-phy`).
+pi5-rp1-phy = ["table-pi5"]
+# The same with the program of step 3 (tests/gem-probe, `cargo xtask pi5 --gem-probe`): the RP1 service,
+# then a program that brings the Ethernet controller up, sends frames and shows what it receives.
+pi5-gem = ["pi5-rp1-phy"]
+# The same with the network service on the Ethernet controller (services/netd, `cargo xtask pi5 --gem-net`).
+pi5-gem-net = ["pi5-rp1-phy"]
 table-rtbench-vz = []
 table-rtbench-posix = []
 table-rtbench-posix-vz = []
