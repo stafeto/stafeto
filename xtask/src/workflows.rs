@@ -392,6 +392,60 @@ fn the_token_check_is_started_by_hand_alone() {
     assert!(text.contains("gh release delete"));
 }
 
+/// The lines of the block `name: |` that follows `after` in the text.
+fn block(text: &str, after: &str, name: &str) -> Vec<String> {
+    let text = &text[text.find(after).unwrap_or_else(|| panic!("{after}"))..];
+    let head = format!("{name}: |\n");
+    let at = text.find(&head).unwrap_or_else(|| panic!("{name}")) + head.len();
+    text[at..]
+        .lines()
+        .take_while(|l| l.starts_with("            "))
+        .map(|l| l.trim().to_owned())
+        .collect()
+}
+
+#[test]
+fn the_cache_saved_on_main_is_the_one_the_build_of_ci_restores() {
+    let ci = workflow("ci.yml");
+    let text = workflow("build-cache.yml");
+    let save = code(&jobs(&text)["save"]);
+    assert!(code(&text).contains("branches: [\"main\"]"));
+    // actions/cache finds an entry only under the list of paths it was saved with.
+    let paths = block(&ci, "name: Restore caches", "path");
+    assert_eq!(block(&save, "name: Look for the cache", "path"), paths);
+    assert_eq!(block(&save, "name: Save the build cache", "path"), paths);
+    // ci restores by this prefix, and the saved key starts with it.
+    let prefix = block(&ci, "name: Restore caches", "restore-keys")[0].clone();
+    assert!(save.contains(&format!("key: {prefix}")), "{prefix}");
+    // The saved tree is built from nothing, and only when the key is new.
+    assert!(save.contains("lookup-only: true"));
+    assert_eq!(save.matches("actions/cache/restore@").count(), 1);
+    for step in steps(&jobs(&text)["save"]) {
+        if code(&step).contains("cargo ") || code(&step).contains("cache/save@") {
+            assert!(
+                code(&step).contains("if: steps.cache.outputs.cache-hit != 'true'"),
+                "{step}"
+            );
+            assert!(!code(&step).contains("always()"), "{step}");
+        }
+    }
+    // The stamps of the build scripts see the same build.
+    for name in [
+        "CARGO_INCREMENTAL",
+        "CI_JOBS",
+        "LLVM_VERSION",
+        "QEMU_VERSION",
+    ] {
+        let line = |text: &str| {
+            text.lines()
+                .find(|l| l.starts_with(&format!("  {name}: ")))
+                .map(str::to_owned)
+        };
+        assert!(line(&ci).is_some(), "{name}");
+        assert_eq!(line(&ci), line(&text), "{name}");
+    }
+}
+
 /// The steps of a job: the text of each, from its `- ` line on.
 fn steps(job: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();

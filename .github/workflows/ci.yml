@@ -37,7 +37,7 @@ env:
 # `build` builds once what the groups need and hands it over as an artifact of
 # the run (`ci-build-tree`, a tar compressed with zstd, kept 2 days), so that a
 # rerun of failed jobs finds it whenever it still exists; the cache of the
-# build job speeds the next build up and nothing else uses it. Each group runs
+# build job, saved on main by build-cache.yml, speeds the build up. Each group runs
 # its part of `cargo xtask ci` (the list of the groups: `cargo xtask ci
 # --list-groups`) in a job of its own, and every group runs to the end whatever
 # the others do. `ci` is green when `build` and all the groups are. The long cases that
@@ -123,21 +123,6 @@ jobs:
 
       - name: cargo xtask ci --group build
         run: cargo xtask ci --group build --jobs "$CI_JOBS"
-
-      # Only the nightly run on main saves the cache (2.23 GiB a run would push the
-      # other caches out of the limit of the repository). Pull requests and merge
-      # queue runs restore main's through restore-keys and hand their build on
-      # by the artifact.
-      - name: Save the build cache
-        if: always() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            ~/.rustup/toolchains
-            target
-          key: ci3-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tools/build-*.py') }}-${{ github.run_id }}
 
       # The same paths as the cache, the members relative to the root of the
       # file system so that the groups unpack them in place. The tar keeps

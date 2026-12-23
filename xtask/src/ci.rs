@@ -4407,15 +4407,12 @@ mod tests {
             !workflow.contains("fail-on-cache-miss") && !fetch.contains("fail-on-cache-miss"),
             "a rerun must not stop on a cache miss"
         );
-        // The cache of 2.23 GiB is saved by the nightly run on main only, which calls this workflow.
-        assert!(workflow.contains(
-            "if: always() && github.event_name == 'schedule' && github.ref == 'refs/heads/main'"
-        ));
+        // The cache of the build is saved by build-cache.yml alone (workflows.rs).
+        assert!(!workflow.contains("actions/cache/save@"));
         assert!(
             workflow.contains("branches: [\"release-*\"]"),
             "main has no push trigger"
         );
-        assert_eq!(workflow.matches("actions/cache/save@").count(), 1);
         // An expired artifact stops the job with a clear message and builds nothing there.
         assert!(fetch.contains(
             "the build of this run did not download: use Re-run failed jobs, or Re-run all jobs when the artifact expired"
