@@ -38,7 +38,8 @@ handshake CPU, full and resumed, and the peak memory are measured on AWS.
   batches under the 1 MiB rule.
 - Metrics: its own counters as OTLP gauges (`cwrelay.sent`, `.refused`, `.retries`, `.dropped`,
   `.partial`, `.refreshes`, `.circuits`, `.log_lines_queued`, `.rss_kb`) every `metrics` seconds,
-  and one console line `cwrelay: stat ...` with the same numbers.
+  with the instance id as `service.instance.id`, and one console line `cwrelay: stat ...` with the
+  main ones.
 - Spans: the batches `traced` hands it (`proto_init::relay`): init gives both programs one
   channel and one 64 KiB buffer, mapped for writing in `traced` and read-only here. `traced`
   puts a batch in the buffer and calls the channel with the batch number and its length; the
