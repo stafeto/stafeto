@@ -121,9 +121,9 @@ fn main(_: u64) -> u64 {
     let mut ip = [0u8; 4];
     let mut peer = [0u8; 4];
     if own.len() >= 16 + 14 {
-        mac.copy_from_slice(&own[16..22]);
-        ip.copy_from_slice(&own[22..26]);
-        peer.copy_from_slice(&own[26..30]);
+        ip.copy_from_slice(&own[16..20]);
+        peer.copy_from_slice(&own[20..24]);
+        mac.copy_from_slice(&own[24..30]);
     }
     let rw = Access::ReadWrite;
     let ring_len = sys::memory_info(&ring_object).map_or(0, |i| i.size);

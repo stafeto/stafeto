@@ -256,6 +256,15 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
         rt::println!("net: gem: the rings do not fit the controller");
         return NO_DEVICE;
     };
+    // A tree with no address (zeros from init): a local one for this boot, from the key of
+    // the stack by a function of it, as the address goes out on the wire.
+    if mac == [0; 6] {
+        let mut secret = [0; 16];
+        secret.copy_from_slice(&key[8..24]);
+        mac = netd::lines::local_mac(demux_secret(&secret, b"ethernet-address"));
+        posix_random::erase(&mut secret);
+        rt::println!("net: gem: no Ethernet address, a local one is made for this boot");
+    }
     let mut window = Window::new(bridge);
     let setup = Setup {
         mac,
@@ -269,8 +278,7 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
         }
     };
     rt::println!(
-        "net: gem {id:#010x} up, mac {}, window open, {} bytes of buffer",
-        netd::lines::Mac(mac),
+        "net: gem {id:#010x} up, window open, {} bytes of buffer",
         BUFFER_LEN
     );
 

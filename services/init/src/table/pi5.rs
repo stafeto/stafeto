@@ -378,13 +378,6 @@ pub const TABLE: &[Record] = &{
     out
 };
 
-/// The MAC address of the board's Ethernet controller. The image builder reads it from the
-/// firmware's device tree of the board (`local-mac-address`) and gives it to the build in
-/// `STAFETO_PI5_MAC` (`cargo xtask pi5 --gem-probe --mac-from-board HOST`); the kernel passes the
-/// device tree's properties to no program, so the table carries it. Without the variable the
-/// address is a fixed one with the locally administered bit.
-#[cfg(any(feature = "pi5-gem", feature = "pi5-gem-net"))]
-pub const GEM_MAC: [u8; 6] = parse_mac(option_env!("STAFETO_PI5_MAC"));
 /// The address of the board on the cable to the host, and the address the probe's ARP requests
 /// ask for (the host's alias on that interface).
 #[cfg(feature = "pi5-gem")]
@@ -392,28 +385,45 @@ pub const GEM_ADDRESS: [u8; 4] = [10, 77, 5, 2];
 #[cfg(feature = "pi5-gem")]
 pub const GEM_PEER: [u8; 4] = [10, 77, 5, 1];
 
-/// `aa:bb:cc:dd:ee:ff` as six bytes; the fixed address when the text is absent or ill formed.
+/// The address of the Ethernet controller that a probe's image is built with
+/// (`STAFETO_PI5_MAC`, `cargo xtask pi5 --gem-probe --mac ..`); None in every other build, where
+/// init reads it from the device tree of the board (`Record::mac_alias`).
 #[cfg(any(feature = "pi5-gem", feature = "pi5-gem-net"))]
-const fn parse_mac(text: Option<&str>) -> [u8; 6] {
-    const FIXED: [u8; 6] = [0x02, 0x53, 0x54, 0x41, 0x46, 0x01];
+const PROBE_MAC: Option<[u8; 6]> = parse_mac(option_env!("STAFETO_PI5_MAC"));
+/// The bytes of the address in the arguments of `netd`: those of `PROBE_MAC`, and none when init
+/// appends the address of the tree at the same place.
+#[cfg(feature = "pi5-gem-net")]
+const MAC_ARGS: &[u8] = match &PROBE_MAC {
+    Some(mac) => mac,
+    None => &[],
+};
+#[cfg(any(feature = "pi5-gem", feature = "pi5-gem-net"))]
+const MAC_ALIAS: Option<&str> = match PROBE_MAC {
+    Some(_) => None,
+    None => Some("ethernet0"),
+};
+
+/// `aa:bb:cc:dd:ee:ff` as six bytes, None when the text is absent; the build ends on any other
+/// text.
+#[cfg(any(feature = "pi5-gem", feature = "pi5-gem-net"))]
+const fn parse_mac(text: Option<&str>) -> Option<[u8; 6]> {
     let Some(text) = text else {
-        return FIXED;
+        return None;
     };
     let t = text.as_bytes();
-    if t.len() != 17 {
-        return FIXED;
-    }
+    assert!(t.len() == 17, "STAFETO_PI5_MAC is aa:bb:cc:dd:ee:ff");
     let mut out = [0u8; 6];
     let mut i = 0;
     while i < 6 {
         let (hi, lo) = (hex(t[i * 3]), hex(t[i * 3 + 1]));
-        if hi > 15 || lo > 15 || (i < 5 && t[i * 3 + 2] != b':') {
-            return FIXED;
-        }
+        assert!(
+            hi <= 15 && lo <= 15 && (i == 5 || t[i * 3 + 2] == b':'),
+            "STAFETO_PI5_MAC is aa:bb:cc:dd:ee:ff"
+        );
         out[i] = hi << 4 | lo;
         i += 1;
     }
-    out
+    Some(out)
 }
 
 #[cfg(any(feature = "pi5-gem", feature = "pi5-gem-net"))]
@@ -426,22 +436,32 @@ const fn hex(c: u8) -> u8 {
     }
 }
 
-/// The own arguments of the probe after the two physical addresses: the MAC, the board's address
-/// and the address the requests ask for.
+/// The own arguments of the probe after the two physical addresses: the board's address and the
+/// address the requests ask for, then the address of the controller, which is `PROBE_MAC` here
+/// or the one init appends from the device tree.
 #[cfg(feature = "pi5-gem")]
 const GEM_ARGS: [u8; 14] = {
     let mut a = [0u8; 14];
     let mut i = 0;
-    while i < 6 {
-        a[i] = GEM_MAC[i];
+    while i < 4 {
+        a[i] = GEM_ADDRESS[i];
+        a[i + 4] = GEM_PEER[i];
         i += 1;
     }
-    while i < 10 {
-        a[i] = GEM_ADDRESS[i - 6];
-        a[i + 4] = GEM_PEER[i - 6];
-        i += 1;
+    if let Some(mac) = PROBE_MAC {
+        let mut i = 0;
+        while i < 6 {
+            a[8 + i] = mac[i];
+            i += 1;
+        }
     }
     a
+};
+/// `GEM_ARGS` without the room of the address when init appends it.
+#[cfg(feature = "pi5-gem")]
+const GEM_PROBE_ARGS: &[u8] = match PROBE_MAC {
+    Some(_) => &GEM_ARGS,
+    None => GEM_ARGS.split_at(8).0,
 };
 
 /// The controller's registers: the Ethernet block of the RP1, 0x10_0000 into BAR1 as the bridge
@@ -601,7 +621,8 @@ pub const GEM_PROBE: Record = Record {
     ],
     bindings: &[],
     connects: &[],
-    args: &GEM_ARGS,
+    args: GEM_PROBE_ARGS,
+    mac_alias: MAC_ALIAS,
     dma: GEM_DMA,
     quiesce: &GEM_STOP,
     start: &[],
@@ -714,7 +735,8 @@ pub const NETD_GEM: Record = Record {
         edge: true,
         of: None,
     }],
-    args: &GEM_MAC,
+    args: MAC_ARGS,
+    mac_alias: MAC_ALIAS,
     dma: GEM_NET_DMA,
     quiesce: &GEM_NET_STOP,
     start: &[],

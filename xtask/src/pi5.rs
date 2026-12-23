@@ -129,30 +129,12 @@ pub fn gem_net_programs() -> &'static [ImageProgram] {
     })
 }
 
-/// The MAC address of the board's Ethernet controller from the board's own device tree, read over
-/// SSH at the time of the build (`host` as ssh takes it): the address goes into the image through
-/// `STAFETO_PI5_MAC`, and nowhere else. The path is found by name under the device tree.
-fn mac_from_board(host: &str) -> Result<String, String> {
-    let out = Command::new("ssh")
-        .args([
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=10",
-            host,
-            "f=$(find -L /proc/device-tree -path '*ethernet@*' -name local-mac-address | head -n 1); od -An -tx1 -v \"$f\"",
-        ])
-        .output()
-        .map_err(|e| format!("pi5: ssh {host}: {e}"))?;
-    if !out.status.success() {
-        return Err(format!("pi5: ssh {host} failed: {}", out.status));
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let bytes: Vec<&str> = text.split_whitespace().collect();
-    if bytes.len() != 6 || bytes.iter().any(|b| b.len() != 2) {
-        return Err("pi5: the board's device tree has no local-mac-address of 6 bytes".into());
-    }
-    Ok(bytes.join(":"))
+/// `aa:bb:cc:dd:ee:ff`, the form the build of init takes in `STAFETO_PI5_MAC`.
+fn is_mac(text: &str) -> bool {
+    text.split(':').count() == 6
+        && text
+            .split(':')
+            .all(|b| b.len() == 2 && b.bytes().all(|c| c.is_ascii_hexdigit()))
 }
 
 /// The probe of step 1 with the planted fault `break-ignore-link`, on QEMU.
@@ -330,7 +312,7 @@ pub fn tryboot_txt(watchdog: u32, fixed_clock: bool, rp1: bool) -> String {
     )
 }
 
-/// `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff | --mac-from-board HOST] [--gem-die | --gem-poll | --gem-no-iack]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
+/// `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut marks = false;
     let mut watchdog = WATCHDOG_MAX;
@@ -373,11 +355,13 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--gem-die" => gem_variant = Some(GemVariant::Die),
             "--gem-poll" => gem_variant = Some(GemVariant::Poll),
             "--gem-no-iack" => gem_variant = Some(GemVariant::NoIack),
-            "--mac" => mac = Some(args.next().ok_or("--mac takes aa:bb:cc:dd:ee:ff")?.clone()),
-            "--mac-from-board" => {
-                mac = Some(mac_from_board(
-                    args.next().ok_or("--mac-from-board takes the ssh host")?,
-                )?);
+            "--mac" => {
+                mac = Some(
+                    args.next()
+                        .filter(|m| is_mac(m))
+                        .ok_or("--mac takes aa:bb:cc:dd:ee:ff")?
+                        .clone(),
+                );
             }
             "--read-only" => read_only = true,
             "--break-init-hang" => break_init = true,
@@ -388,7 +372,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff | --mac-from-board HOST] [--gem-die | --gem-poll | --gem-no-iack]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]"
                 ));
             }
         }
@@ -414,7 +398,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Err("pi5: --read-only goes with --rp1-phy".into());
     }
     if mac.is_some() && !(gem_probe || gem_net) {
-        return Err("pi5: --mac and --mac-from-board go with --gem-probe or --gem-net".into());
+        return Err("pi5: --mac goes with --gem-probe or --gem-net".into());
     }
     if let Some(mac) = &mac {
         // The build of init reads it (`table/pi5.rs`); xtask is a single thread here.

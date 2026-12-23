@@ -8,6 +8,14 @@ use core::fmt;
 
 pub use proto_net::text::{Ip, Mac};
 
+/// A locally administered address of one station from the first bytes of `secret`.
+pub fn local_mac(secret: [u8; 16]) -> [u8; 6] {
+    let mut mac = [0; 6];
+    mac.copy_from_slice(&secret[..6]);
+    mac[0] = (mac[0] & 0xfc) | 0x02;
+    mac
+}
+
 /// What a lease or a static address says, as one line follows its word:
 /// `10.0.2.15/24 gw 10.0.2.2 dns 10.0.2.3`; an absent field is `none`.
 pub struct Summary {
@@ -153,6 +161,15 @@ mod tests {
         f[14 + 9] = proto;
         f[14 + header + 2..14 + header + 4].copy_from_slice(&dst_port.to_be_bytes());
         f
+    }
+
+    #[test]
+    fn a_local_address_is_unicast_and_locally_administered() {
+        for byte in [0x00, 0x01, 0x02, 0x03, 0xff] {
+            let mac = local_mac([byte; 16]);
+            assert_eq!(mac[0] & 0x03, 0x02, "{byte:#x}");
+            assert_eq!(mac[1..], [byte; 5]);
+        }
     }
 
     #[test]
