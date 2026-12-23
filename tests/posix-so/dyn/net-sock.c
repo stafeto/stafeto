@@ -23,6 +23,8 @@
  *                              goes on asking for the addresses
  *   udp-sizes ADDR PORT        datagrams of 800, 801 and 65507 bytes by every
  *                              way of sending, to ADDR and to the loopback
+ *   udp-cost PORT              the time of a datagram of 64 and of 800 bytes to
+ *                              the loopback and back out of the socket
  *   exec-child FD              the program after `exec` in the check `exec`:
  *                              writes `exec` to the inherited socket FD
  *   bind-child PORT FD         the new image of `cloexec-exec`: FD is closed
@@ -1131,6 +1133,33 @@ static int udp_sizes(const char *ip, int port)
 	return 0;
 }
 
+/* 4000 datagrams of 64 and of 800 bytes to the loopback, each received before
+ * the next: the time of one. */
+static int udp_cost(int port)
+{
+	static char data[800];
+	static const size_t sizes[] = { 64, 800 };
+	struct sockaddr_in loop = at(0x7f000001, port);
+	int in = datagram(), out = datagram();
+	check = "udp-cost";
+	REQUIRE(bind(in, (struct sockaddr *)&loop, sizeof loop) == 0);
+	for (int k = 0; k < 2; k++) {
+		size_t n = sizes[k];
+		struct timespec a, b;
+		REQUIRE(clock_gettime(CLOCK_MONOTONIC, &a) == 0);
+		for (int i = 0; i < 4000; i++) {
+			REQUIRE(sendto(out, data, n, 0, (struct sockaddr *)&loop, sizeof loop) == (ssize_t)n);
+			REQUIRE(recv(in, data, n, 0) == (ssize_t)n);
+		}
+		REQUIRE(clock_gettime(CLOCK_MONOTONIC, &b) == 0);
+		long long ns = (b.tv_sec - a.tv_sec) * 1000000000LL + (b.tv_nsec - a.tv_nsec);
+		printf("net-sock: udp cost %zu bytes %lld ns\n", n, ns / 4000);
+	}
+	REQUIRE(close(in) == 0 && close(out) == 0);
+	printf("net-sock: udp cost ok\n");
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc < 2) {
@@ -1144,6 +1173,8 @@ int main(int argc, char **argv)
 		return udp_send(argv[3], atoi(argv[4]), argv[5]);
 	if (argc >= 3 && strcmp(argv[2], "udp-linger") == 0 && argc == 5)
 		return udp_linger(argv[3], atoi(argv[4]));
+	if (argc >= 3 && strcmp(argv[2], "udp-cost") == 0 && argc == 4)
+		return udp_cost(atoi(argv[3]));
 	if (argc >= 3 && strcmp(argv[2], "udp-sizes") == 0 && argc == 5)
 		return udp_sizes(argv[3], atoi(argv[4]));
 	if (argc >= 3 && strcmp(argv[2], "accept-child") == 0 && argc == 5)

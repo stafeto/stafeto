@@ -775,6 +775,18 @@ fn run(machine: &'static qemu::Machine, steps: bool, broken: bool) -> Result<(),
         run.send(&format!("net-sock {address} udp-sizes 10.0.2.2 9"))?;
         run.expect("net-sock: udp sizes ok", DIALOG_STEP)?;
         run.expect("# ", DIALOG_STEP)?;
+        run.send(&format!("net-sock {address} udp-cost 4989"))?;
+        for size in [64, 800] {
+            let prefix = format!("udp cost {size} bytes");
+            let line = run.expect_line(
+                "the cost of a datagram",
+                |l| l.contains(&prefix),
+                DIALOG_STEP,
+            )?;
+            println!("net-curl: {}", net_sock_text(&line).unwrap_or(&line));
+        }
+        run.expect("net-sock: udp cost ok", DIALOG_STEP)?;
+        run.expect("# ", DIALOG_STEP)?;
         checks(&mut run, &address)?;
         run.expect("# ", DIALOG_STEP)?;
         // A new server on the port the first one used, while the connection
