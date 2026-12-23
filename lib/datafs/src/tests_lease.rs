@@ -5,10 +5,12 @@
 //! order in which `Server::pick` serves the jobs, the lapse, RELEASE, the numbers, the limits, the
 //! end of a call (`SYNC`, a limit, a failure), and the end of the session.
 
+use crate::mem::MemDevice;
 use crate::server::{
-    Candidate, LEASE_CLIENT_CAP_NS, LEASE_GAP_NS, LEASE_PART_BYTES, LEASE_PART_NS, gaps_allowed,
+    Candidate, LEASE_CLIENT_CAP_NS, LEASE_GAP_NS, LEASE_PART_BYTES, LEASE_PART_NS,
+    LEASE_SHORT_PARTS, gaps_allowed,
 };
-use crate::tests_perm::{ROOT, Rig, user};
+use crate::tests_perm::{ROOT, Rig, SECTORS, user};
 use crate::tests_window::{Reply, cells, head, pattern, volume};
 use proto_data as p;
 use proto_data::Method;
@@ -30,10 +32,22 @@ pub(crate) struct Fx {
     pub(crate) ha: u32,
     pub(crate) hb: u32,
     pub(crate) hc: u32,
+    /// Where each lease of `part` has got to: the offset of its next positional part.
+    pub(crate) next: std::collections::BTreeMap<u32, u64>,
 }
 
 pub(crate) fn fixture() -> Fx {
-    let mut rig = volume();
+    fixture_on(volume())
+}
+
+/// `fixture` on a volume of 16 MiB, for the calls of more than a thousand parts that move forward.
+fn large_fixture() -> Fx {
+    let mut rig = Rig::on(MemDevice::new(8 * SECTORS));
+    rig.mkdir(ROOT, b"/d", 0o777).unwrap();
+    fixture_on(rig)
+}
+
+fn fixture_on(mut rig: Rig) -> Fx {
     // The sessions of the rig are bound already: OWNER, GROUP and OTHER.
     for label in [A, B, C] {
         rig.window(label);
@@ -67,6 +81,7 @@ pub(crate) fn fixture() -> Fx {
         ha,
         hb,
         hc,
+        next: Default::default(),
     }
 }
 
@@ -81,13 +96,20 @@ impl Fx {
         lease: u32,
         more: bool,
     ) -> Result<Reply, Status> {
-        let mut part = head(h, count, 0, 0, if more { p::MORE } else { 0 });
+        let offset = self.next.get(&lease).copied().unwrap_or(0);
+        let mut part = head(h, count, offset, 0, if more { p::MORE } else { 0 });
         part.lease = lease;
         let data = vec![7u8; count];
         self.rig.server.set_mono(self.now);
         self.rig.server.set_job_queued(self.now);
         let r = self.rig.part(who, method, part, &data, &mut self.c);
         self.rig.server.leases_stamp(self.now);
+        if let Ok(reply) = &r {
+            let number = if lease != 0 { lease } else { reply.lease };
+            if number != 0 {
+                self.next.insert(number, offset + u64::from(reply.count));
+            }
+        }
         r
     }
 
@@ -398,7 +420,7 @@ fn the_gap_counts_from_the_answer_and_not_from_the_pick() {
     // A part arrives at 0.8 s and is picked and answered at 0.9 s: the gap after it counts from 0.9 s.
     fx.at(900_000_000);
     fx.rig.server.set_job_queued(800_000_000);
-    let mut part = head(fx.ha, 10, 0, 0, p::MORE);
+    let mut part = head(fx.ha, 10, 100, 0, p::MORE);
     part.lease = lease;
     fx.rig
         .part(A, Method::PwriteFrom, part, &[7u8; 10], &mut fx.c)
@@ -475,7 +497,7 @@ fn the_client_time_of_a_lease_is_bounded_while_jobs_wait_for_the_file() {
 /// Sends parts of `bytes` bytes under one write lease with a reader waiting, each `gap` ns after the
 /// answer to the last, until the lease lapses or `most` parts went: the parts done under it.
 fn paced(bytes: usize, gap: u64, most: u32) -> u32 {
-    let mut fx = fixture();
+    let mut fx = large_fixture();
     let lease = fx.write_lease(A, fx.ha);
     let waiter = read_job(fx.hb);
     let mut t = 0;
@@ -502,21 +524,31 @@ fn paced(bytes: usize, gap: u64, most: u32) -> u32 {
     most
 }
 
-/// A reader of one cached page, 19 ms from each answer to its next part, holds its lease up to the cap
-/// with a writer waiting and makes no disk call: the worker completes a job every time, so the watch
-/// lets the service be. When the jobs stop too, the watch ends it 20 s later.
+/// A reader, 19 ms from each answer to its next part, holds its lease up to the cap with a writer
+/// waiting. Its jobs alone are progress for the watch (this test stamps no disk call, as a call served
+/// from the cache makes none), so the watch lets the service be. When the jobs stop too, the watch ends
+/// it 20 s later.
 #[test]
-fn a_long_call_served_from_the_cache_is_progress_and_a_silent_worker_is_stuck() {
+fn the_jobs_of_a_long_call_are_progress_and_a_silent_worker_is_stuck() {
     use crate::watch::{Progress, STUCK_NS, stuck};
-    let mut fx = fixture();
+    let mut fx = large_fixture();
     let progress = Progress::new();
+    // The call moves forward: the file holds the bytes of all its parts.
+    let size = 1_600 * LEASE_PART_BYTES;
+    let h = fx.rig.open(A, b"/d/f", p::WRITE, 0).unwrap();
+    for at in (300_000..size).step_by(p::CELL_BYTES) {
+        let n = (size - at).min(p::CELL_BYTES);
+        let part = head(h, n, at as u64, 0, 0);
+        fx.rig
+            .part(A, Method::PwriteFrom, part, &pattern(at, n), &mut fx.c)
+            .unwrap();
+    }
     let lease = fx
         .part(A, Method::PreadInto, fx.ha, LEASE_PART_BYTES, 0, true)
         .unwrap()
         .lease;
     let waiter = pwrite_job(fx.hb);
     let queued_at = 1;
-    let reads = fx.rig.fs.device().reads;
     let mut t = 0;
     let held = loop {
         t += LEASE_PART_NS - 1_000_000;
@@ -541,7 +573,6 @@ fn a_long_call_served_from_the_cache_is_progress_and_a_silent_worker_is_stuck() 
         progress.job(t);
     };
     assert!(held > STUCK_NS, "the call held the file for {held} ns");
-    assert_eq!(fx.rig.fs.device().reads, reads, "a part read the disk");
     // No job and no disk call from here on, with the writer still in the table.
     let last = progress.last();
     assert!(!stuck(last + STUCK_NS, 0, last, [queued_at], STUCK_NS));
@@ -570,8 +601,8 @@ fn a_client_that_stalls_between_its_parts_loses_its_lease() {
 
 #[test]
 fn small_parts_earn_no_time_and_the_whole_has_a_cap() {
-    // A client that sends 10 bytes at a time has the base alone.
-    assert_eq!(paced(10, 5_000_000, 1000), 200);
+    // A client that sends 10 bytes at a time has the base alone: 50 gaps of 20 ms are over it.
+    assert_eq!(paced(10, 100_000_000, 1000), 10);
     // One that spends all but a millisecond of each allowance holds the file up to the cap.
     let gap = LEASE_PART_NS - 1_000_000;
     assert_eq!(
@@ -802,7 +833,7 @@ fn a_call_ends_at_a_limit_at_the_end_of_the_file_and_at_a_failure() {
     assert_eq!(fx.rig.server.lease_count(), 0);
     // A part that fails (a cell of the wrong length) ends the lease it ran under.
     let lease = fx.write_lease(B, fx.hb);
-    let mut bad = head(fx.hb, 10, 0, 0, p::MORE);
+    let mut bad = head(fx.hb, 10, 100, 0, p::MORE);
     bad.lease = lease;
     let mut w = Writer::new();
     p::pwrite_from(&bad, &[], &mut w).unwrap();
@@ -1099,6 +1130,47 @@ fn a_part_that_would_take_a_lease_beyond_the_limits_waits_for_one_to_end() {
 }
 
 #[test]
+fn parts_queued_ahead_take_turns_with_the_jobs_of_other_files() {
+    let mut fx = fixture();
+    let lease = fx.write_lease(A, fx.ha);
+    let other = fx
+        .rig
+        .open(C, b"/e/g", p::WRITE | p::CREATE, 0o666)
+        .unwrap();
+    // A waiter of the file at ticket 1, a job of another file at 2, and two parts of the holder
+    // that are queued already: the part that runs is replaced by a newer one, so the holder always
+    // has one queued, and the other job runs by the second choice all the same.
+    let part = part_job(Method::PwriteFrom, fx.ha, lease, true);
+    let waiter = read_job(fx.hb);
+    let aside = pwrite_job(other);
+    let mut queued = [
+        (1, B, &waiter),
+        (2, C, &aside),
+        (3, A, &part),
+        (4, A, &part),
+    ];
+    let mut ran = Vec::new();
+    for next in 5..11 {
+        let cands: Vec<Candidate<'_>> = queued
+            .iter()
+            .enumerate()
+            .map(|(i, &(ticket, owner, request))| Candidate {
+                id: i,
+                ticket,
+                owner,
+                queued_at: 0,
+                request,
+            })
+            .collect();
+        let i = fx.rig.server.pick(&cands).run.unwrap();
+        ran.push(queued[i].1);
+        // Each job that ran comes again with a newer ticket.
+        queued[i].0 = next;
+    }
+    assert_eq!(ran, [A, C, A, C, A, C]);
+}
+
+#[test]
 fn the_parts_of_one_lease_run_one_at_a_time_in_the_order_they_came() {
     let mut fx = fixture();
     let lease = fx.write_lease(A, fx.ha);
@@ -1265,4 +1337,95 @@ fn a_lapse_nobody_waited_for_leaves_no_facts() {
     fx.sweep(2 * LEASE_GAP_NS, &[]);
     assert_eq!(fx.rig.server.lease_count(), 0);
     assert_eq!(fx.rig.server.lapse().count, 0);
+}
+
+/// A client that queues its parts ahead of the answers, so that no gap is counted: each part arrives
+/// at 0 and runs 1 ms after the one before it, at the offset and of the size `plan` gives, with a
+/// writer of the file waiting, for 600 s of the clock at most. Returns the parts that ran and the
+/// time the lease was held, in milliseconds.
+fn queued_ahead(read: bool, plan: impl Fn(u32) -> (u64, usize)) -> (u32, u64) {
+    let mut fx = fixture();
+    let method = if read {
+        Method::PreadInto
+    } else {
+        Method::PwriteFrom
+    };
+    let waiter = pwrite_job(fx.hb);
+    let mut lease = 0;
+    for k in 0..600_000u32 {
+        let now = u64::from(k) * 1_000_000;
+        fx.rig.server.set_mono(now);
+        let queued = [Candidate {
+            id: 0,
+            ticket: 1,
+            owner: B,
+            queued_at: 0,
+            request: &waiter,
+        }];
+        fx.rig.server.leases_sweep(&mut fx.rig.fs, &queued);
+        let (offset, count) = plan(k);
+        let mut part = head(fx.ha, count, offset, 0, p::MORE);
+        part.lease = lease;
+        fx.rig.server.set_job_queued(0);
+        let r = fx
+            .rig
+            .part(A, method, part, &vec![7u8; count], &mut fx.c)
+            .unwrap();
+        fx.rig.server.leases_stamp(now);
+        if r.lease == 0 {
+            assert_eq!(fx.rig.server.lease_count(), 0);
+            let ran = k + u32::from(r.flags & p::LAPSED == 0);
+            return (ran, u64::from(k));
+        }
+        lease = r.lease;
+    }
+    panic!("the lease was held for 600 s with a writer waiting");
+}
+
+#[test]
+fn a_part_that_starts_before_the_end_of_the_last_one_ends_the_lease() {
+    // The same place again and again, of a read and of a write: the second part is not run.
+    for read in [true, false] {
+        assert_eq!(queued_ahead(read, |_| (0, LEASE_PART_BYTES)), (1, 1));
+        // A part that steps back by one byte after nine that went forward.
+        let back = |k: u32| {
+            let at = u64::from(k) * LEASE_PART_BYTES as u64;
+            (if k == 9 { at - 1 } else { at }, LEASE_PART_BYTES)
+        };
+        assert_eq!(queued_ahead(read, back), (9, 9), "{read}");
+    }
+}
+
+#[test]
+fn a_lease_runs_no_more_short_parts_than_its_limit() {
+    // One byte at a time, and no byte at all.
+    for read in [true, false] {
+        let short = u32::from(LEASE_SHORT_PARTS);
+        assert_eq!(queued_ahead(read, |k| (u64::from(k), 1)).0, short, "{read}");
+        assert_eq!(queued_ahead(read, |_| (0, 0)).0, short, "{read}");
+    }
+}
+
+#[test]
+fn a_read_lease_ends_at_the_end_of_the_file_whatever_the_client_queues() {
+    // Full parts forward, the smallest the service takes for full: the file of 300,000 bytes is the
+    // end. (E - s) / 988 + 1 parts.
+    let (parts, _) = queued_ahead(true, |k| {
+        (u64::from(k) * LEASE_PART_BYTES as u64, LEASE_PART_BYTES)
+    });
+    assert_eq!(parts, 300_000u32.div_ceil(LEASE_PART_BYTES as u32));
+}
+
+#[test]
+fn reads_at_a_position_another_reader_moves_keep_their_lease() {
+    let mut fx = fixture();
+    let h = fx.rig.open(A, b"/d/f", p::READ, 0).unwrap();
+    let lease = fx
+        .part(A, Method::ReadInto, h, 4000, 0, true)
+        .unwrap()
+        .lease;
+    // Another call of the description moves the position forward between two parts.
+    fx.rig.read(A, h, 100).unwrap();
+    let r = fx.part(A, Method::ReadInto, h, 4000, lease, true).unwrap();
+    assert_eq!((r.lease, r.flags, r.count), (lease, 0, 4000));
 }

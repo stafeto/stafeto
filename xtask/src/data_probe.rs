@@ -233,7 +233,15 @@ const fn programs(crash: bool, extra: Option<usize>) -> [ImageProgram; 5] {
         ("data-probe", "data-probe", DATA_PROBE_STACK_SIZE, &[]),
     ]
 }
+const fn lease_programs(datafs: &'static [&'static str]) -> [ImageProgram; 5] {
+    let mut programs = programs(false, None);
+    programs[3].3 = datafs;
+    programs
+}
 pub const PROGRAMS: [ImageProgram; 5] = programs(false, None);
+const PROGRAMS_LEASE: [ImageProgram; 5] = lease_programs(&[]);
+const PROGRAMS_LEASE_BROKEN: [ImageProgram; 5] = lease_programs(&[LEASE_BREAK]);
+const PROGRAMS_LEASE_NO_TURNS: [ImageProgram; 5] = lease_programs(&[TURNS_BREAK]);
 const PROGRAMS_CRASH: [ImageProgram; 5] = programs(true, None);
 /// The service with each break of `FILL_BREAKS` (`data-probe fill breaks`).
 const PROGRAMS_BROKEN: [[ImageProgram; 5]; 3] = [
@@ -1295,10 +1303,71 @@ fn need_ready(lines: &[String], what: &str) -> Result<(), String> {
 pub fn command(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
         None => probe(),
+        Some("lease") if args.len() == 1 => lease(),
+        Some("lease") if args.len() == 2 && args[1] == "break" => lease_break(),
+        Some("lease") if args.len() == 3 && args[1] == "turns" && args[2] == "break" => {
+            turns_break()
+        }
         Some("fill") if args.len() == 1 => fill(),
         Some("fill") if args.len() == 2 && args[1] == "breaks" => fill_breaks(),
         Some(other) => Err(format!("data-probe: unknown argument {other}")),
     }
+}
+
+/// The break of the forward rule of a lease, which `data-probe lease break` must catch.
+const LEASE_BREAK: &str = "break-datafs-lease-progress";
+
+/// The line of `data-probe lease` when every lease of the hostile call ran one part.
+const LEASE_OK: &str = "data-probe: lease ok: 20 writes beside a reader of one place";
+
+/// The break of the turns of a lease's holder, which `data-probe lease turns break` must catch.
+const TURNS_BREAK: &str = "break-datafs-lease-turns";
+
+/// The line of `data-probe lease` when the writes to another file ran while the lease was held.
+const TURNS_OK: &str = "data-probe: lease turns ok: 20 writes to another file beside the lease";
+
+/// The lines of one boot of the mode `lease` on a fresh disk, and how the probe ended.
+fn lease_boot(programs: &'static [ImageProgram], name: &str) -> Result<Vec<String>, String> {
+    let built = Built {
+        kernel: probe_kernel(programs)?,
+    };
+    let disk = Disk::new("lease");
+    qemu::store_file(&disk.0, DISK_BYTES, true)?;
+    let env = [("STAFETO_DATA_PROBE_MODE", "lease")];
+    let boot = write_boot_image_files(name, programs, BOOT_PROFILE, &env, Vec::new())?;
+    let cmd = machine(&built, &boot, &disk.0, false);
+    let output = run_until(cmd, BOOT_TIMEOUT * 3, Some(ENDS), &built.kernel.elf)
+        .map_err(|e| format!("data-probe (lease): {e}"))?;
+    Ok(output.lines)
+}
+
+/// `cargo xtask data-probe lease`: the hostile call holds a file for one part at a time.
+pub fn lease() -> Result<(), String> {
+    let lines = lease_boot(&PROGRAMS_LEASE, "boot-data-probe-lease.img")?;
+    need(
+        &lines,
+        &[LEASE_OK.into(), TURNS_OK.into(), ENDED.into()],
+        "lease",
+    )
+}
+
+/// `cargo xtask data-probe lease break`: with the forward rule off the hostile call keeps its lease.
+pub fn lease_break() -> Result<(), String> {
+    let lines = lease_boot(&PROGRAMS_LEASE_BROKEN, "boot-data-probe-lease-break.img")?;
+    let caught = "data-probe: failed: a lease of the hostile call ran past its first part";
+    need(&lines, &[caught.into()], "lease break")?;
+    println!("data-probe lease break: {LEASE_BREAK} is caught");
+    Ok(())
+}
+
+/// `cargo xtask data-probe lease turns break`: with no turns the writes to another file wait for
+/// the lease.
+pub fn turns_break() -> Result<(), String> {
+    let lines = lease_boot(&PROGRAMS_LEASE_NO_TURNS, "boot-data-probe-turns-break.img")?;
+    let caught = "data-probe: failed: the writes to another file waited for the lease";
+    need(&lines, &[caught.into()], "lease turns break")?;
+    println!("data-probe lease turns break: {TURNS_BREAK} is caught");
+    Ok(())
 }
 
 /// The names the probe program builds, the file itself (plain code without an allocator).

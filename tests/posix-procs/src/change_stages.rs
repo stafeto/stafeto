@@ -1211,13 +1211,19 @@ pub extern "C" fn files_bounds_stale() -> i32 {
     run_all().err().unwrap_or(0)
 }
 
-/// A creation commits after 500 other names were published in its directory.
+/// The rounds of `files_bounds_publish`, as FILES_BOUNDS_ROUNDS of names-volley.c.
+const BOUNDS_ROUNDS: usize = 3;
+
+/// A creation commits after 500 other names were published in its directory. The clock also counts
+/// what other services run inside a sample, so the smallest of BOUNDS_ROUNDS samples is the
+/// result: a cost of the names is in every one.
 #[unsafe(no_mangle)]
 pub extern "C" fn files_bounds_publish() -> i32 {
     unsafe extern "C" {
         fn files_bounds_fill(remove_names: i32) -> i32;
     }
-    fn work() -> Result<(), i32> {
+    /// The ticks of the commit after the names and of the one before them.
+    fn sample() -> Result<(u64, u64), i32> {
         let raw =
             posix_abi::shared::with_files(|files| Ok(files.sessions().0.raw())).map_err(|_| 90)?;
         let original =
@@ -1265,17 +1271,32 @@ pub extern "C" fn files_bounds_publish() -> i32 {
             return Err(112);
         }
         release(&files, job.key).map_err(|_| 113)?;
-        rt::println!(
-            "posix-procs: names bounds commit after 500 rival names: 0 restarts, commit {} ticks, baseline {} ticks",
-            commit_ticks,
-            baseline_ticks
-        );
         // SAFETY: the helper removes the names it created.
         if unsafe { files_bounds_fill(1) } != 0 {
             return Err(114);
         }
         expect(run(&files, &rmdir(0, 74, dry.path), None), 0, 115)?;
         expect(run(&files, &rmdir(0, 75, b"/tmp/bp"), None), 0, 116)?;
+        Ok((commit_ticks, baseline_ticks))
+    }
+    fn work() -> Result<(), i32> {
+        let (mut commit, mut baseline) = (u64::MAX, u64::MAX);
+        for round in 1..=BOUNDS_ROUNDS {
+            let (after, before) = sample()?;
+            rt::println!(
+                "posix-procs: names bounds round {}: commit {} ticks, baseline {} ticks",
+                round,
+                after,
+                before
+            );
+            commit = commit.min(after);
+            baseline = baseline.min(before);
+        }
+        rt::println!(
+            "posix-procs: names bounds commit after 500 rival names: 0 restarts, commit {} ticks, baseline {} ticks",
+            commit,
+            baseline
+        );
         Ok(())
     }
     work().err().unwrap_or(0)

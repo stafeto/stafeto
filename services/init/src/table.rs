@@ -2825,6 +2825,26 @@ mod tests {
 
     /// The budget of the console driver, moved to CPU 1 where the driver stands on two or more
     /// CPUs, still fits the share of CPU 1 in every table, with what the table has there.
+    /// rtbench runs as init on QEMU, with all the memory, and as a client with a quota beside the
+    /// console's driver on Apple VZ. Its first-touch row holds two lazy objects of `LAZY_PAGES`
+    /// pages with every page taken, and the quota pays each: with less the touch faults.
+    #[test]
+    fn the_quota_of_rtbench_on_vz_pays_both_of_its_lazy_objects() {
+        let source = include_str!("../../../tests/rtbench/src/main.rs");
+        let pages: u64 = source
+            .split("const LAZY_PAGES: usize = ")
+            .nth(1)
+            .and_then(|rest| rest.split(';').next())
+            .and_then(|n| n.parse().ok())
+            .expect("LAZY_PAGES in tests/rtbench");
+        let record = vz::RTBENCH_TABLE
+            .iter()
+            .find(|record| record.name == "rtbench")
+            .expect("the record of rtbench");
+        // 256 pages over the two objects: the program, its stacks and its tables.
+        assert!(record.quota >= (2 * pages + 256) * PAGE, "{}", record.quota);
+    }
+
     #[test]
     fn the_console_drivers_budget_on_cpu_1_fits_the_share_of_that_cpu() {
         for table in all_tables() {

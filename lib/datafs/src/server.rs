@@ -44,7 +44,7 @@ mod tail;
 pub use deep::Prewalk;
 pub use lease::{
     CANDIDATES_MAX, Call, Candidate, LEASE_CLIENT_BASE_NS, LEASE_CLIENT_CAP_NS, LEASE_GAP_NS,
-    LEASE_PART_BYTES, LEASE_PART_NS, Lapse, Pick, gaps_allowed,
+    LEASE_PART_BYTES, LEASE_PART_NS, LEASE_SHORT_PARTS, Lapse, Pick, gaps_allowed,
 };
 pub use mount::{Mounted, Recovered, StartWork, Step, bump_epoch, ensure_orphans, recover_orphans};
 use names::{denied, entry_of, split, stat_record};
@@ -430,6 +430,9 @@ pub struct Server {
     /// The leases held changed since the worker published their numbers; a job that may have
     /// changed the volume ran since the worker last found nothing to do after a job (`owed.rs`).
     lease_unpub: bool,
+    /// The lease whose part the last choice of `pick` ran at a place borrowed from a waiter: the
+    /// next choice goes to the oldest job beside that lease.
+    borrowed: core::cell::Cell<Option<usize>>,
     work_hint: bool,
     #[cfg(test)]
     pub(crate) tail_steps: u32,
@@ -749,6 +752,7 @@ impl Server {
             tail_hint: false,
             lease_hint: false,
             lease_unpub: false,
+            borrowed: core::cell::Cell::new(None),
             work_hint: false,
             #[cfg(test)]
             tail_steps: 0,
@@ -2159,6 +2163,18 @@ impl Server {
                 }
             }
         }
+        // Where the part starts, None for an appending write (it starts at the end of the file).
+        let start = held.and_then(|slot| {
+            let append = writing && offset.is_none() && self.leases[slot].append;
+            (!append).then(|| offset.unwrap_or(self.descriptions[di].pos))
+        });
+        if head.lease != 0
+            && let Some(slot) = held
+            && !self.lease_goes_on(slot, start)
+        {
+            self.lease_lapse(fs, slot, 0, 0);
+            return p::write_part_reply(0, p::LAPSED, 0, &[], w);
+        }
         let done = self.part_work(
             fs,
             caller,
@@ -2173,7 +2189,7 @@ impl Server {
         // failure: nobody waits for a call that is over.
         if let Some(slot) = held {
             if let Ok(n) = done {
-                self.lease_part_done(slot, n);
+                self.lease_part_done(slot, n, start);
             }
             match done {
                 Ok(n) if more && n == count => self.lease_renew(slot),
@@ -2349,11 +2365,16 @@ impl Server {
         if self.walking || fs.walk_info().active || fs.window_state().2 == 0 || !fs.is_mounted() {
             return false;
         }
-        // A handle that may hold a tail starts its copy (no lease on it); a copy that runs is
+        // A handle that may hold a tail starts its copy, a leased file's too (its holder's parts wait
+        // for the copy, and the walk does not wait for the end of the call); a copy that runs is
         // finished by the steps between the jobs, and the walk begins after it.
         for ni in 0..self.nodes.len() {
             if self.nodes[ni].used && self.nodes[ni].tail == tail::Tail::Maybe {
-                self.tail_begin_unleased(fs, ni);
+                if cfg!(feature = "break-datafs-walk-leased-tail") {
+                    self.tail_begin_unleased(fs, ni);
+                } else {
+                    self.tail_begin(fs, ni);
+                }
             }
         }
         if self

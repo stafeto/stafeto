@@ -909,10 +909,34 @@ static int names_volley(void) {
     return 0;
 }
 
-/* A second root waits for the gate before publishing its 250 names. */
+/* As BOUNDS_ROUNDS of src/change_stages.rs. */
+#define FILES_BOUNDS_ROUNDS 3
+
+static int bounds_fill(int stage, int round);
+
+/* Stage -2, the rival process, goes through every round of the measurement;
+ * the other stages belong to the round that `files_bounds_publish` runs. */
 int files_bounds_fill(int stage) {
+    static int round;
     if (stage == -2) {
-        while (access("/tmp/bp-go", F_OK)) pause_ms(1);
+        for (int i = 0; i < FILES_BOUNDS_ROUNDS; i++) {
+            int result = bounds_fill(stage, i);
+            if (result) return result;
+        }
+        return 0;
+    }
+    int result = bounds_fill(stage, round);
+    if (stage == 1) round++;
+    return result;
+}
+
+/* A second root waits for the gate before publishing its 250 names. */
+static int bounds_fill(int stage, int round) {
+    char go[24], done[24];
+    snprintf(go, sizeof go, "/tmp/bp-go%d", round);
+    snprintf(done, sizeof done, "/tmp/bp-done%d", round);
+    if (stage == -2) {
+        while (access(go, F_OK)) pause_ms(1);
     }
     struct stat st;
     if (stat("/tmp/bp", &st)) return 1;
@@ -924,7 +948,7 @@ int files_bounds_fill(int stage) {
         return 0;
     }
     if (stage == 0) {
-        int fd = open("/tmp/bp-go", O_WRONLY | O_CREAT, 0600);
+        int fd = open(go, O_WRONLY | O_CREAT, 0600);
         if (fd < 0 || close(fd)) return 8;
     }
     int begin = stage == 0 ? 250 : 0;
@@ -942,11 +966,11 @@ int files_bounds_fill(int stage) {
         }
     }
     if (stage == 0) {
-        while (access("/tmp/bp-done", F_OK)) pause_ms(1);
-        if (unlink("/tmp/bp-done")) return 5;
-    } else if (stage == 1 && (unlink("/tmp/bp/target") || unlink("/tmp/bp-go"))) return 6;
+        while (access(done, F_OK)) pause_ms(1);
+        if (unlink(done)) return 5;
+    } else if (stage == 1 && (unlink("/tmp/bp/target") || unlink(go))) return 6;
     else if (stage == -2) {
-        int fd = open("/tmp/bp-done", O_WRONLY | O_CREAT, 0600);
+        int fd = open(done, O_WRONLY | O_CREAT, 0600);
         if (fd < 0 || close(fd)) return 9;
     }
     return 0;

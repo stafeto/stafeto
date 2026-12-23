@@ -907,7 +907,13 @@ fn run_in(
             Ok((long::CANCELLED, _, _)) => return Err(cancel.unwrap_or(EINTR)),
             Err(EINTR) => {}
             Ok(_) => return Err(EIO),
-            Err(error) => return Err(error),
+            Err(error) => {
+                // Deliberate breakage (`break-cancel-masks-error`): the refusal of the cancel is
+                // the answer, and a writer asleep on a pipe whose reader ends gets EBUSY and no
+                // SIGPIPE.
+                let ended = cancel.filter(|_| !cfg!(feature = "break-cancel-masks-error"));
+                return Err(crate::long_end::refused_cancel(ended, error));
+            }
         }
     }
 }

@@ -254,6 +254,9 @@ lane 0: nvme-persist stop-handlers breaks
 lane 0: store-probe steps
 lane 1: store-crash
 lane 0: data-probe
+lane 0: data-probe lease
+lane 0: data-probe lease break
+lane 0: data-probe lease turns break
 lane 1: data-crash
 lane 0: init-wait
 lane 0: late-connect
@@ -354,6 +357,8 @@ lane 2: lvgl-probe
 lane 0: input-probe
 lane 1: net-probe
 lane 0: net-curl
+lane 0: net-curl break-udp-close
+lane 0: net-curl break-udp-whole
 lane 0: net-otel-live
 lane 0: net-otel-live breaks
 lane 0: net-ssh

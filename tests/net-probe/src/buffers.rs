@@ -13,12 +13,15 @@
 //!   INVALID, a second BUFFER of a session EXISTS, a cell past the end of the
 //!   buffer INVALID; every session sends and receives through its buffer;
 //!   ABANDON lets one buffer go at once; the sessions go and 64 new ones take
-//!   buffers again (the steps of departure unmapped the old).
+//!   buffers again (the steps of departure unmapped the old). The first also
+//!   sends a datagram of 1 472 bytes through a cell: a RECV without WHOLE, the
+//!   request of a program built before it, takes 800 bytes of it, one with
+//!   WHOLE leaves it and says its length, and a RECV with a cell takes it.
 
 use crate::{Fail, PAUSE_NS, Probe, call, is, ready, socket_call};
 use abi::{Access, MESSAGE_MAX, Rights};
 use proto_net::sockets::{self, Request, opt};
-use proto_net::{Address, BUFFER_SIZE, Method, SLOT};
+use proto_net::{Address, BUFFER_SIZE, DATA_MAX, DATAGRAM_MAX, Method, SLOT};
 use proto_wire::Writer;
 use rt::handle::{Channel, Handle, Memory};
 use rt::sys;
@@ -32,6 +35,8 @@ const B_SESSIONS: usize = 64;
 /// The ports of the listeners of the roles.
 const G_PORT: u32 = 9500;
 const B_PORT: u32 = 9600;
+/// The port of the datagram socket of role `B`.
+const D_PORT: u32 = 9700;
 
 /// The byte at `offset` of the stream of the roles.
 fn byte(offset: u32) -> u8 {
@@ -147,6 +152,74 @@ impl Probe<'_> {
             self.close(net, d).map_err(|_| "CLOSE failed")?;
         }
         Ok(())
+    }
+
+    /// Datagrams of `DATAGRAM_MAX` bytes from a socket of `net` to itself
+    /// through cells 0 (sending) and 1 (receiving), and the ways of taking one.
+    fn datagram_cells(&self, net: &Handle<Channel>) -> Result<(), &'static str> {
+        // SAFETY: the probe's buffer is mapped; the service touches it only
+        // in the requests below.
+        let cells = unsafe { buffer() };
+        let d = self
+            .new_socket(net, sockets::DGRAM)
+            .map_err(|_| "SOCKET failed")?;
+        self.bind(net, d, [127, 0, 0, 1], D_PORT)
+            .map_err(|_| "BIND failed")?;
+        let len = DATAGRAM_MAX as u32;
+        for i in 0..len {
+            cells[i as usize] = byte(i);
+        }
+        let mut buffer = [0; MESSAGE_MAX];
+        for round in 0..2 {
+            let request = Request::SendCell {
+                key: None,
+                description: d,
+                flags: 0,
+                address: Address::v4([127, 0, 0, 1], D_PORT),
+                offset: 0,
+                len,
+            };
+            let reply = socket_call(net, &request, &mut buffer).map_err(|_| "SEND of 1472")?;
+            let sent = ready(reply).ok().and_then(|r| sockets::read_sent(r).ok());
+            if sent != Some(len) {
+                return Err("SEND of a datagram with a cell did not take 1472 bytes");
+            }
+            let ask = |flags: u32| {
+                self.nonblocking(PAUSE_NS, || {
+                    let mut reply = [0; MESSAGE_MAX];
+                    let request = Request::Recv {
+                        key: None,
+                        description: d,
+                        flags,
+                        most: DATA_MAX as u32,
+                    };
+                    let reply = socket_call(net, &request, &mut reply)?;
+                    let (flags, _, bytes) =
+                        sockets::read_received(ready(reply)?).map_err(Fail::Status)?;
+                    let mut first = [0; 4];
+                    first.copy_from_slice(bytes.get(..4).ok_or(Fail::Bad("a short datagram"))?);
+                    Ok((flags, bytes.len(), u32::from_le_bytes(first)))
+                })
+                .map_err(|_| "RECV of a datagram failed")
+            };
+            if round == 0 {
+                let got = ask(0)?;
+                if (got.0, got.1) != (sockets::OUT_TRUNC, DATA_MAX) {
+                    return Err("a RECV without WHOLE did not take 800 bytes of 1472");
+                }
+                continue;
+            }
+            if ask(sockets::WHOLE)? != (sockets::OUT_LONG, 4, len) {
+                return Err("a RECV with WHOLE did not say the length of a long datagram");
+            }
+            let got = self
+                .recv_cell(net, d, SLOT as u32, SLOT as u32)
+                .map_err(|_| "RECV of a datagram with a cell failed")?;
+            if got != len || (0..len).any(|i| cells[SLOT + i as usize] != byte(i)) {
+                return Err("a datagram through the buffer is not the one that was sent");
+            }
+        }
+        self.close(net, d).map_err(|_| "CLOSE failed")
     }
 
     /// SEND with a cell: the bytes taken.
@@ -323,6 +396,7 @@ impl Probe<'_> {
                     _ => return Err("a cell past the end of the buffer was not refused"),
                 }
                 words = self.option(net, p.ends[0], opt::BUFFERS)?;
+                self.datagram_cells(net)?;
             }
             self.carry(net, &p, SLOT as u32)?;
             self.close_pair(net, &p)?;

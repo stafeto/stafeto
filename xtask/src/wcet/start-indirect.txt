@@ -112,6 +112,7 @@ libc.so | blr | 5 | posix_abi::layer::wait_on | wait callback
 libc.so | blr | 3 | posix_abi::long::call | long operation callback
 libc.so | blr | 2 | posix_abi::long::run_in::<posix_abi::console_read::{closure#3}> | long operation callback
 libc.so | blr | 2 | posix_abi::long::run_in::<posix_abi::net::run<posix_abi::net::read::{closure#0}>::{closure#1}> | long operation callback
+libc.so | blr | 2 | posix_abi::long::run_in::<posix_abi::net::run<posix_abi::net::receive_message::{closure#0}>::{closure#1}> | long operation callback
 libc.so | blr | 2 | posix_abi::long::run_in::<posix_abi::net::run<posix_abi::net::recv_cell::{closure#0}>::{closure#1}> | long operation callback
 libc.so | blr | 2 | posix_abi::long::run_in::<posix_abi::net::run<posix_abi::net::send_cell::{closure#0}>::{closure#1}> | long operation callback
 libc.so | blr | 2 | posix_abi::long::run_in::<posix_abi::net::run<posix_abi::net::send_once::{closure#0}>::{closure#1}> | long operation callback

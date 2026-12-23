@@ -1255,8 +1255,9 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                 server.leases_stamp(now_ns());
                 let mut live = [0u32; proto_data::LEASES];
                 server.lease_numbers(&mut live);
-                for (slot, number) in live.iter().zip(LIVE_LEASES.iter()) {
-                    number.store(*slot, Release);
+                for (slot, number) in live.iter().enumerate() {
+                    LIVE_OWNERS[slot].store(server.lease_owner(slot), Release);
+                    LIVE_LEASES[slot].store(*number, Release);
                 }
             }
             #[cfg(feature = "read-cost")]
@@ -2060,7 +2061,7 @@ const CALL_TOLD_PARTS: u32 = 500;
 
 /// The job to run next. With a volume the server chooses (`Server::pick`): the leases that lapsed end
 /// first, and the oldest job that no lease holds back goes, with the parts of a lease holder at the
-/// place of the oldest job that waits for its file; a stop ends every lease so that every job runs.
+/// place of the oldest job that waits for its file, in turns with the other jobs; a stop ends every lease so that every job runs.
 /// With no volume the oldest job goes (every one answers NOT_READY).
 fn next_job(server: &mut Server, volume: &mut Option<Volume>) -> Option<usize> {
     let Some(fs) = volume.as_mut() else {
