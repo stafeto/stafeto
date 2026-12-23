@@ -229,6 +229,7 @@ impl GemSwitch {
             // The transmitter was idle a moment ago and both directions are off.
             end("the path does not restart");
         }
+        self.recovery.restarted();
         self.stall = TxStall::default();
         if FAULTS[fault as usize].fetch_add(1, Ordering::Relaxed) == 0 {
             rt::println!("net: gem: {}, the path is restarted", fault.name());

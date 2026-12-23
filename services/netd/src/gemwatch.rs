@@ -206,7 +206,13 @@ pub struct Recovery {
     /// The time of the last restart, made or tried.
     last: u64,
     owed: Option<Fault>,
+    /// The restarts in a row that found the transmitter busy.
+    busy: u32,
 }
+
+/// The doublings of `GAP_NS` between the retries of a busy transmitter: each try waits 10 ms
+/// for it, so one that stays busy is asked every 6.4 s.
+const BUSY_DOUBLINGS: u32 = 6;
 
 impl Recovery {
     /// A fault seen at `now`.
@@ -237,6 +243,7 @@ impl Recovery {
     pub fn busy(&mut self, fault: Fault, now: u64) -> Action {
         self.last = now;
         self.owed = Some(fault);
+        self.busy = (self.busy + 1).min(BUSY_DOUBLINGS + 1);
         if cfg!(feature = "break-gem-busy-ends") {
             Action::End
         } else {
@@ -244,13 +251,19 @@ impl Recovery {
         }
     }
 
+    /// The path restarted: the transmitter was idle.
+    pub fn restarted(&mut self) {
+        self.busy = 0;
+    }
+
     pub fn owed(&self) -> bool {
         self.owed.is_some()
     }
 
-    /// The owed restart, once `GAP_NS` have passed since the last one.
+    /// The owed restart, once `GAP_NS` have passed since the last one; twice as long after each
+    /// further try that found the transmitter busy.
     pub fn due(&mut self, now: u64) -> Option<Fault> {
-        if now.saturating_sub(self.last) < GAP_NS {
+        if now.saturating_sub(self.last) < GAP_NS << self.busy.saturating_sub(1) {
             return None;
         }
         let fault = self.owed.take()?;
@@ -339,6 +352,23 @@ mod tests {
             assert_eq!(recovery.fault(Fault::Bus, 200 * MS + i), Action::Restart);
         }
         assert_eq!(recovery.fault(Fault::Stalled, 300 * MS), Action::End);
+    }
+
+    #[test]
+    fn the_retries_of_a_transmitter_that_stays_busy_grow_apart() {
+        let mut recovery = Recovery::default();
+        assert_eq!(recovery.fault(Fault::Stalled, 0), Action::Restart);
+        let mut now = 0;
+        for gap in [1, 2, 4, 8, 16, 32, 64, 64].map(|n| n * GAP_NS) {
+            assert_eq!(recovery.busy(Fault::Stalled, now), Action::Wait);
+            assert_eq!(recovery.due(now + gap - 1), None);
+            now += gap;
+            assert_eq!(recovery.due(now), Some(Fault::Stalled));
+        }
+        // A restart that passes brings the first gap back.
+        recovery.restarted();
+        assert_eq!(recovery.busy(Fault::Stalled, now), Action::Wait);
+        assert_eq!(recovery.due(now + GAP_NS), Some(Fault::Stalled));
     }
 
     #[test]
