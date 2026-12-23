@@ -625,7 +625,7 @@ fn the_walk_is_pending_while_it_is_on_or_owed_and_not_after() {
 
 #[test]
 fn an_owed_walk_copies_the_tail_of_a_leased_file_and_runs_beside_the_lease() {
-    use crate::server::{Candidate, LEASE_GAP_NS};
+    use crate::server::Candidate;
     use crate::tests_window::{cells, head};
     use proto_data::Method;
     const PART: usize = 988;
@@ -648,7 +648,7 @@ fn an_owed_walk_copies_the_tail_of_a_leased_file_and_runs_beside_the_lease() {
     let mut c = cells();
     let new = pattern(2, old.len());
     let h = rig.open(ROOT, b"/m", p::WRITE, 0).unwrap();
-    let mut mono = 1_000_000_000u64;
+    let mono = 1_000_000_000u64;
     rig.server.set_mono(mono);
     rig.server.set_job_queued(mono);
     let first = rig
