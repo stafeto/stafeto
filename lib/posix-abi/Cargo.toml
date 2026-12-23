@@ -17,6 +17,9 @@ fast-sendfile = ["posix-map/fast-sendfile"]
 # nginx`): a process that maps a network device keeps the room of 32 MiB, and the 160 connections
 # with a page of 64 KiB each get no memory for all their answers.
 break-fast-room = []
+# Deliberate breakage (`cargo xtask posix-fdx --break cancel-masks-error`): the errno of a refused
+# "cancel k" hides the refusal that ended a long operation, as before #1234.
+break-cancel-masks-error = []
 break-posix-cache-skip-live = []
 break-posix-cache-fork = []
 break-posix-cache-exec = []

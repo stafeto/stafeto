@@ -140,3 +140,25 @@ scm.data-before-hup: yes
 mmap.shared-read-coherent: yes
 eventfd.epollet-waker: yes
 eventfd.epollet-pipe-socket: yes
+epipe.before-512: EPIPE+SIGPIPE
+epipe.before-4096: EPIPE+SIGPIPE
+epipe.before-65536: EPIPE+SIGPIPE
+epipe.asleep-512: EPIPE+SIGPIPE
+epipe.asleep-800: EPIPE+SIGPIPE
+epipe.asleep-801: EPIPE+SIGPIPE
+epipe.asleep-4096: EPIPE+SIGPIPE
+epipe.asleep-65536: EPIPE+SIGPIPE
+epipe.asleep-writev: EPIPE+SIGPIPE
+epipe.nonblock-full: EPIPE+SIGPIPE
+epipe.fifo-512: EPIPE+SIGPIPE
+epipe.fifo-4096: EPIPE+SIGPIPE
+epipe.socketpair-512: ECONNRESET
+epipe.socketpair-4096: ECONNRESET
+epipe.socketpair-writev: ECONNRESET
+epipe.between-parts: partial then EPIPE+SIGPIPE
+epipe.between-parts-writev: partial then EPIPE+SIGPIPE
+epipe.ignored-4096: EPIPE
+epipe.default-action: yes
+epipe.writer-killed: yes
+epipe.writer-ended: yes
+epipe.queue-removed: EIDRM

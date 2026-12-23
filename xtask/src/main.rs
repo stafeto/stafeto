@@ -36,6 +36,11 @@ mod futex_watchdog;
 #[cfg(test)]
 mod lock_fields_tests;
 #[cfg(test)]
+#[path = "../../lib/posix-abi/src/long_end.rs"]
+mod long_end;
+#[cfg(test)]
+mod long_end_tests;
+#[cfg(test)]
 #[path = "../../lib/posix-abi/src/relibc/lifetime.rs"]
 mod owner_lifetime;
 #[cfg(test)]
@@ -13259,6 +13264,18 @@ fn ash_dialog() -> Result<(), String> {
         run.expect("cat /dev/urandom | head -c 100 | wc -c", DIALOG_STEP)?;
         run.expect_line("100 bytes by cat", |line| line.trim() == "100", DIALOG_STEP)?;
         run.expect("# ", DIALOG_STEP)?;
+        // The lines of #1234: a writer with large writes whose reader ends is ended by SIGPIPE
+        // (status 141) and says nothing.
+        dialog_command(
+            &mut run,
+            "(dd if=/dev/zero bs=4096 count=1000; echo dd:$? >&2) | head -c 1000 >/dev/null",
+            &["=dd:141"],
+        )?;
+        dialog_command(
+            &mut run,
+            "(cat /dev/zero; echo cat:$? >&2) | head -c 65536 >/dev/null",
+            &["=cat:141"],
+        )?;
         run.send("echo lost > /dev/urandom && echo taken")?;
         run.expect_line("taken", |line| line == "taken", DIALOG_STEP)?;
         run.expect("# ", DIALOG_STEP)?;
@@ -18925,7 +18942,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error",
         "--target",
         PROGRAM_TARGET,
         "--",
