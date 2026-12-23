@@ -24,6 +24,9 @@ bench = false
 mirror = ["dep:trace"]
 break-small-ring = ["mirror", "trace/break-small-ring"]
 break-mirror-terminal = ["mirror"]
+# A probe: the driver ends with a fault when a client writes the marker `crash-uart-2`, so that
+# xtask net-cwrelay sees what the console feed does when init starts it again.
+restart-probe = ["mirror", "crash"]
 mirror-measure = ["steps", "quiet-probe"]
 crash = []
 # A deliberate break: a 16550 console is not polled (xtask uart-breaks).

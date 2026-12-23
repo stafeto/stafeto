@@ -310,7 +310,7 @@ fn label_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
 /// LOG: x2 is 0 to take the records of this CPU's ring, or a cursor plus 1 to
 /// peek at them; with k > 0 in the top byte of x2 (bits 56-63, SMP stage 4)
 /// the peek reads the ring of the kth other CPU, INVALID_ARGS for a k past
-/// the CPUs; with abi::LOG_PEEK_SEEN set as well, and a caller with a device
+/// the CPUs, or abi::LOG_BOOT for the boot log; with abi::LOG_PEEK_SEEN set as well, and a caller with a device
 /// window, it counts as shown (the ring's `seen` cursor). A take is of the
 /// CPU's own ring alone.
 fn log_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
@@ -319,6 +319,16 @@ fn log_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
         a[2] >> abi::LOG_OTHER_SHIFT,
         a[2] & (abi::LOG_PEEK_SEEN - 1),
     );
+    if k == abi::LOG_BOOT {
+        // The boot log: a read of the one log of the system, which moves
+        // nothing, so the mark of the console's read is refused.
+        if cursor == 0 || a[2] & abi::LOG_PEEK_SEEN != 0 {
+            return Err(Error::InvalidArgs);
+        }
+        let (batch, next) = crate::log::boot_peek(thread, cursor - 1);
+        let [count, lost, left] = batch.to_words();
+        return Ok(Values::new(&[count, lost, left, next + 1]));
+    }
     if k != 0 {
         if cursor == 0 {
             return Err(Error::InvalidArgs);
