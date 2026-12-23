@@ -33,7 +33,8 @@ pub const AN_10_FULL: u16 = 1 << 6;
 pub const AN_10_HALF: u16 = 1 << 5;
 
 /// The auxiliary control register and the shadow select of the Broadcom PHYs (the BCM54213PE of
-/// the board): the facts of OpenBSD brgphyreg.h, ISC. Shadow 7 of register 0x18 holds the
+/// the board): numbers from OpenBSD sys/dev/mii/brgphyreg.h, whose licence is BSD with an
+/// advertising clause (see NOTICE; only register numbers, select values and bit positions). Shadow 7 of register 0x18 holds the
 /// receive-clock skew, shadow 3 of register 0x1c the transmit-clock delay; either puts the 2 ns
 /// of the RGMII delay in the PHY (`rgmii-id`).
 pub const AUXCTL: u32 = 0x18;

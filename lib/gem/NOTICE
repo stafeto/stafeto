@@ -20,11 +20,6 @@ facts read from this file, distributed under the ISC licence:
     commit 796bc5cb48da
     Copyright (c) 2020, 2025 Mark Kettenis
 
-The shadow registers of the PHY's RGMII delays in src/phy.rs (`set_rgmii_delays`)
-are facts read from the header sys/dev/mii/brgphyreg.h of the same commit (Copyright (c) 2000 Bill Paul)
-(register numbers, select values and bit positions only; the code of the PHY
-driver, which carries a different licence, was not copied).
-
 The registers of a PHY in src/phy.rs are those of IEEE 802.3 clause 22 and
 clause 40 (basic control and status, auto-negotiation advertisement and partner
 ability, 1000BASE-T control and status).
@@ -45,3 +40,14 @@ ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
 WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
 ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+Outside the licence above: the shadow registers of the PHY's RGMII delays in
+src/phy.rs (`set_rgmii_delays`) are register numbers, select values and bit
+positions read from this file, whose licence is BSD with an advertising clause:
+
+  OpenBSD sys/dev/mii/brgphyreg.h
+    commit 796bc5cb48da
+    Copyright (c) 2000 Bill Paul
+
+None of its text and none of the PHY driver's code, which carries the same kind
+of licence, is part of this library.
