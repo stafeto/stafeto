@@ -228,6 +228,22 @@ and `_POSIX_SPORADIC_SERVER` and `_POSIX_THREAD_SPORADIC_SERVER` are -1
 and `posix_spawnattr_t` (96 bytes) are those of the series 0.5 to 0.9, which are frozen; series 0.10 takes the layouts and constants of musl 1.2.5
 for aarch64 (`pthread_attr_t` 56 bytes, `posix_spawnattr_t` 336) and `cargo xtask abi` compares the headers with musl's.
 
+**Stacks that take memory on touch and the build kit.** The stack of a thread
+is a lazy memory object: the address space is reserved at once, the top 64 KiB
+take their frames at creation, and each other page takes a frame at its first
+touch and is charged to the quota of the process then (the default size is 128 KiB;
+the main stack of a program from a file is 1 MiB, lazy, unless the file asks for
+another size). A thread that is to meet deadlines takes all its frames at once
+under `mlockall(MCL_FUTURE)` or with an explicit `SCHED_FIFO` or `SCHED_RR`
+policy, and a touch the quota cannot pay for is SIGBUS. The libuv work pool
+(four stacks of 8 MiB) and 16 Rust threads of 2 MiB run under the normal quota.
+One touch took a median of 208 ns on HVF and at most 15.8 us (one run). The
+rules are in `docs/posix-coverage.md`. The build kit
+(`stafeto-<version>-build-kit.tar.xz`, `docs/build-kit.md`) builds C programs
+with `stafeto-cc` and Rust programs for `aarch64-unknown-linux-musl` against the
+layouts and limits of musl 1.2.5 that series 0.10 takes. Rust std links statically
+(#1080).
+
 **Sockets and message passing.** AF_UNIX stream and datagram sockets
 (`socketpair`, names in the file system, `SCM_RIGHTS`) and the IPv4 loopback
 run in the pipe service. The same service holds POSIX message queues, XSI

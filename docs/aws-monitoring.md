@@ -1,6 +1,6 @@
 # Monitoring a stafeto instance on AWS
 
-What an operator sees of a stafeto instance on EC2, what the image reports with no agent at all, and how to prepare an account for the opt-in reporter `cwrelay` that arrives in 0.10.0. The numbers and the limits of the AWS services are those of the AWS documentation on 20 December 2026; check the linked pages before you rely on one.
+What an operator sees of a stafeto instance on EC2, what the image reports with no agent at all, and how to prepare an account for the opt-in reporter `cwrelay` that comes with 0.10.0. The numbers and the limits of the AWS services are those of the AWS documentation on 20 December 2026; check the linked pages before you rely on one.
 
 ## What every image has with no agent
 
@@ -34,7 +34,7 @@ Launch the image with `--iam-instance-profile Name=<InstanceProfileName>`. The i
 
 Lint it with `cfn-lint tools/aws/cloudwatch-monitoring.yaml`; the template passes with no finding.
 
-## The opt-in reporter (planned for 0.10.0)
+## The opt-in reporter
 
 The console feed for the reporter includes the kernel log and service
 `WRITE` output. Interactive terminal input and `WRITE_SOME` output stay
@@ -81,7 +81,7 @@ service writes from the shell. Compare the maximum step and budget overruns
 in `docs/contracts.toml`. Growth above 10% needs architectural review.
 `cargo xtask uart-mirror break-write` must fail at the mapping check.
 
-`cwrelay` (services/cwrelay) is a small program in the AWS images that reports to CloudWatch. It is planned for 0.10.0 and is not in any release yet; this section describes the program as the tree has it and may change.
+`cwrelay` (services/cwrelay) is a small program in the AWS images that reports to CloudWatch. It is in the tree and in the images from release 0.10.0; this section describes the program as the tree has it.
 
 - It is off by default. Init starts the program at each boot (the record `cwrelay` of the table, level 1, provisional budget of 20 ms of each second that only accounts, 8 MiB of memory) and the program ends at once, with one console line and nothing sent, unless the instance has a role (the instance profile above) and a configuration: `/etc/cwrelay.conf` or a block in the user data that begins with the line `#stafeto-cloudwatch`, with the directives `logs GROUP`, `metrics SECONDS` and `spans GROUP`. An unknown line rejects the whole block, and the console says so. An ended program stays ended until the next boot.
 - It gets short-term credentials of the instance role from IMDSv2, keeps them in memory only (no argument, file or log line holds them), signs requests with SigV4 and speaks HTTPS with full certificate checks to three regional endpoints: CloudWatch Logs `PutLogEvents` for the console log (one stream per instance), the OTLP metrics endpoint `monitoring.REGION.amazonaws.com/v1/metrics`, and in debug images the X-Ray OTLP traces endpoint `xray.REGION.amazonaws.com/v1/traces` with the headers `x-aws-log-group` and `x-aws-log-stream`.

@@ -12,13 +12,13 @@ The system is soft real time with measured bounds: the longest stretch the kerne
 - [Status](https://stafeto.org/status/): what works, what does not work yet and what is planned.
 - [Releases](https://stafeto.org/releases/), [packages](https://stafeto.org/packages/) and the [blog](https://stafeto.org/blog/).
 
-The packages and their signed index are at https://pkg.stafeto.org/<series>/aarch64/ (the index of the series 0.9 is `https://pkg.stafeto.org/0.9/aarch64/INDEX`), and the release archives are at https://releases.stafeto.org/<tag>/. The source and the issues are moving to a new home that the site names when the move is done.
+The packages and their signed index are at https://pkg.stafeto.org/<series>/aarch64/ (the index of the series 0.10 is `https://pkg.stafeto.org/0.10/aarch64/INDEX`), and the release archives are at https://releases.stafeto.org/<tag>/. The source and the issues are moving to a new home that the site names when the move is done.
 
 ## Try it
 
 The steps with every detail are at https://stafeto.org/docs/get-started/.
 
-Download `stafeto-<version>-aarch64-virt-base.tar.xz` (the shell and the package tool) or `stafeto-<version>-aarch64-virt-full.tar.xz` (every package, with the network programs; it needs 1024M of memory) from https://releases.stafeto.org/<tag>/ (for example [v0.9.2](https://releases.stafeto.org/v0.9.2/)), unpack it and run:
+Download `stafeto-<version>-aarch64-virt-base.tar.xz` (the shell and the package tool) or `stafeto-<version>-aarch64-virt-full.tar.xz` (every package, with the network programs; it needs 1024M of memory) from https://releases.stafeto.org/<tag>/ (for example [v0.10.0](https://releases.stafeto.org/v0.10.0/)), unpack it and run:
 
 ```sh
 ./run.sh              # QEMU with emulation, any host
@@ -53,20 +53,27 @@ The details of each part and the known limits are in [docs/status.md](docs/statu
 - The HTTP ceiling of nginx-fast on one AWS vCPU is at or above Linux only with the three opt-in ENA settings, and the slowest responses at half load still take longer than on Linux ([docs/performance.md](docs/performance.md)); no general ranking against Linux is claimed.
 - After a stop of the data service that was not clean, a volume of 1 GiB is walked for about 70 s, and the first change on `/data` waits for it; `statvfs("/data")` can report a low count of free blocks for a while after space is freed (#651); `fcntl` and `flock` locks on `/data` answer `ENOLCK` (#868).
 - A FREEZE of the layered root is refused while a file of the live layer is open for writing, so a machine that keeps logs on the root will often meet the refusal (#747).
-- No hard links on the layered root and on `/data` (`link` answers `EMLINK`), and no hardware board yet.
+- No hard links on the layered root and on `/data` (`link` answers `EMLINK`).
+- The only board is a Raspberry Pi 5, experimental: it has Ethernet and SSH, keeps everything in memory, was tried on one board of 1 GB, and nothing published is measured on it ([docs/pi5-boot.md](docs/pi5-boot.md)).
 
 ## Where it is going
 
-The work runs in subprojects. Subproject 1 (the kernel and a minimal userland) and subproject 2 (POSIX and services) are done in the sense of their plans; the reviews of December found defects in both that are on the lists of the next milestone. The network and the packages arrived in 0.3.0, AWS EC2 Graviton in 0.4.0, scheduler time budgets in 0.5.0 and the try-out image for AWS (SSH, nginx, the package manager and a data volume for the host key) in 0.5.1. Release 0.5.2 brought nginx 1.30.7 with nine security fixes, 0.6.0 gave POSIX programs the data volume as `/data`, added a frame clock and scene drawing to the composition service and OpenWF Display over the display driver, and froze the ABI series 0.6, and 0.6.1 repaired the data volume after a power cut in seconds. Release 0.7.0 brings the layered root of the shell images with the command `layer`, large calls on `/data`, C++ programs, EGL and OpenGL ES on a software driver and the window manager `desk`; its notes are in [docs/releases/0.7.0.md](docs/releases/0.7.0.md) with the list of known problems. Release 0.8.0 brings the Wayland prerequisites of the POSIX layer, windows that `poll`, `select` and `epoll` watch, steps of the data service bound by the reads of the device and measured on AWS, a layer service that answers while the volume is walked, one map of the levels of the services and a transmit watchdog for the ENA device. It is the first release whose package tool reads the package host `https://pkg.stafeto.org/<series>/aarch64/` (the older series are archived there by hand), and its files are built, signed with the release key `stafeto-release-2027` and uploaded on the owner's Mac (`docs/release-local.md`). Its notes are in [docs/releases/0.8.0.md](docs/releases/0.8.0.md) with the list of known problems. Release 0.9.0 brings the opt-in ENA settings (LLQ, zero-copy transmit, device checksums), a file cache in the POSIX layer, the first paired HTTP measurements against Linux on AWS, timelines for Perfetto, live OpenTelemetry export to the operator's own collector, Kani and Loom checks of the kernel and the release of the public AWS image from the published disks; its notes are in [docs/releases/0.9.0.md](docs/releases/0.9.0.md) with the list of known problems. Release 0.9.1 fixes the resolver, which read a name of four labels such as `logs.eu-central-1.amazonaws.com` as the address 0.0.0.0; its notes are in [docs/releases/0.9.1.md](docs/releases/0.9.1.md). Release 0.9.2 fixes a crash of the reverse lookup of the resolver on a malformed PTR answer, found by fuzzing; its notes are in [docs/releases/0.9.2.md](docs/releases/0.9.2.md).Series 0.3 and 0.4 were last signed on 30 November 2026 and leave the weekly signature at the first run after 14 December (0.3) and 16 December (0.4), 30 days after their successors opened (`docs/release.md`, "Support of series"); no fixes are backported to them.
+The work runs in subprojects. Subproject 1 (the kernel and a minimal userland) and subproject 2 (POSIX and services) are done in the sense of their plans; the reviews of December found defects in both that are on the lists of the next milestone. The network and the packages arrived in 0.3.0, AWS EC2 Graviton in 0.4.0, scheduler time budgets in 0.5.0 and the try-out image for AWS (SSH, nginx, the package manager and a data volume for the host key) in 0.5.1. Release 0.5.2 brought nginx 1.30.7 with nine security fixes, 0.6.0 gave POSIX programs the data volume as `/data`, added a frame clock and scene drawing to the composition service and OpenWF Display over the display driver, and froze the ABI series 0.6, and 0.6.1 repaired the data volume after a power cut in seconds. Release 0.7.0 brings the layered root of the shell images with the command `layer`, large calls on `/data`, C++ programs, EGL and OpenGL ES on a software driver and the window manager `desk`; its notes are in [docs/releases/0.7.0.md](docs/releases/0.7.0.md) with the list of known problems. Release 0.8.0 brings the Wayland prerequisites of the POSIX layer, windows that `poll`, `select` and `epoll` watch, steps of the data service bound by the reads of the device and measured on AWS, a layer service that answers while the volume is walked, one map of the levels of the services and a transmit watchdog for the ENA device. It is the first release whose package tool reads the package host `https://pkg.stafeto.org/<series>/aarch64/` (the older series are archived there by hand), and its files are built, signed with the release key `stafeto-release-2027` and uploaded on the owner's Mac (`docs/release-local.md`). Its notes are in [docs/releases/0.8.0.md](docs/releases/0.8.0.md) with the list of known problems. Release 0.9.0 brings the opt-in ENA settings (LLQ, zero-copy transmit, device checksums), a file cache in the POSIX layer, the first paired HTTP measurements against Linux on AWS, timelines for Perfetto, live OpenTelemetry export to the operator's own collector, Kani and Loom checks of the kernel and the release of the public AWS image from the published disks; its notes are in [docs/releases/0.9.0.md](docs/releases/0.9.0.md) with the list of known problems. Release 0.9.1 fixes the resolver, which read a name of four labels such as `logs.eu-central-1.amazonaws.com` as the address 0.0.0.0; its notes are in [docs/releases/0.9.1.md](docs/releases/0.9.1.md). Release 0.9.2 fixes a crash of the reverse lookup of the resolver on a malformed PTR answer, found by fuzzing; its notes are in [docs/releases/0.9.2.md](docs/releases/0.9.2.md). Release 0.10.0 opens the series 0.10 with the layouts and limits of musl, the build kit for C and Rust programs, stacks that take memory on touch, a first boot on a Raspberry Pi 5 and opt-in monitoring on EC2; its notes are in [docs/releases/0.10.0.md](docs/releases/0.10.0.md) with the list of known limits. Series 0.3 and 0.4 were last signed on 30 November 2026 and leave the weekly signature at the first run after 14 December (0.3) and 16 December (0.4), 30 days after their successors opened (`docs/release.md`, "Support of series"); no fixes are backported to them.
 
-**Next: the milestone 0.10.0**
+**In 0.10.0**
 
-- Real time and the kernel: the steps held under B, a seventh audit of the kernel, the change of the level of a wait that is already running (#911).
-- Services that survive restarts and overload: the watchdog before REGISTER, the client side of a restarted service.
-- Storage: the choice of a second volume format (#751), `fsx` and `fsstress` on `/data` and the layered root, and the name-change jobs of the layer service out of its loop (#910).
-- Network: the tail of the latency at half load, where Linux still has the lower p99 ([paired measurements and limits](docs/performance.md)), and a VPN on the network service.
-- Graphics: a budget for the compositor, a share of windows for each client tree and weston on the prerequisites that 0.8.0 brought.
-- The AWS image and tooling, the release process on a host of its own, packages and `ci`.
+- Programs for stafeto built with the [build kit](docs/build-kit.md), on the data layouts and limits of musl 1.2.5, with stacks of threads that take memory on touch.
+- stafeto on a Raspberry Pi 5 with Ethernet and SSH, from a card that holds Raspberry Pi OS (experimental).
+- Opt-in monitoring of an EC2 instance with `cwrelay` ([docs/aws-monitoring.md](docs/aws-monitoring.md)).
+- A VPN service on the network service: the code and the recipe of the image are in the tree; no public image comes with 0.10.0 and the comparison with Linux is still to do.
+
+**Next**
+
+- The VPN image and its measurement against Linux, then a decision on publishing it.
+- Dynamic executables with thread-locals (#1080) and the remaining open items of the milestone 0.10.0 in the tracker.
+- Real-time evidence and the steps held under B, the kernel audits, and the tail of the latency at half load, where Linux still has the lower p99 ([paired measurements and limits](docs/performance.md)).
+- Storage: the choice of a second volume format (#751) and the layer service.
+- Graphics are paused until a later release; what is built stays in the tree.
 
 **Later**
 
@@ -105,7 +112,7 @@ The guide for operators and developers, with diagrams, is at https://stafeto.org
 | [docs/status.md](docs/status.md) | each part of the system in detail, the numbers with their conditions, and the known limits |
 | [docs/smp.md](docs/smp.md) | the model for several CPUs, its limits and how to measure them |
 | [docs/wcet.md](docs/wcet.md) | the worst-case timing tools |
-| [docs/pi5-boot.md](docs/pi5-boot.md) | booting the shell on a Raspberry Pi 5: the files, how a boot ends, the power service with its time limit and its reset |
+| [docs/pi5-boot.md](docs/pi5-boot.md) | stafeto on a Raspberry Pi 5: the files, the network, how a boot ends, the power service with its time limit and its reset |
 | [docs/tpm-probe.md](docs/tpm-probe.md) | the probe build of the EFI loader that asks a TPM 2.0 for random bytes and a derived fingerprint: what it prints, the proof on QEMU with swtpm, and the steps of the run on AWS |
 | [docs/kani.md](docs/kani.md) | the Kani proofs of small kernel properties: what each proves, its bound and run time, and what lies outside it |
 | [docs/verification.md](docs/verification.md) | bounded two-CPU models, sequential checks and reproducible negative controls |
@@ -126,7 +133,7 @@ The guide for operators and developers, with diagrams, is at https://stafeto.org
 | [docs/build-kit.md](docs/build-kit.md) | build C and Rust programs with the relocatable sysroot |
 | [docs/release.md](docs/release.md) | versions, how a release is made, the support of series and the public AWS image |
 | [docs/release-local.md](docs/release-local.md) | signing and publishing a release on the owner's Mac, the package host on Cloudflare R2 |
-| [docs/releases/](docs/releases) | the notes of each release; [0.9.2](docs/releases/0.9.2.md) is the newest, with its known problems |
+| [docs/releases/](docs/releases) | the notes of each release; [0.10.0](docs/releases/0.10.0.md) is the newest, with its known limits |
 | [docs/compositor.md](docs/compositor.md) | the composition service: windows, buffers, the frame clock, damage and the limits |
 | [docs/lvgl.md](docs/lvgl.md) | text and widgets: LVGL and FreeType in the windows of C programs |
 | [docs/doom.md](docs/doom.md) | playing Doom: the games image and how to run it |
@@ -136,7 +143,7 @@ The guide for operators and developers, with diagrams, is at https://stafeto.org
 | [docs/net-bench.md](docs/net-bench.md) | the measurement of HTTP on stafeto against Linux on Apple VZ, and its method |
 | [docs/nginx-bench.md](docs/nginx-bench.md) | the measurement of nginx on stafeto |
 | [docs/aws-bench.md](docs/aws-bench.md) | the measurement of HTTP on stafeto against Linux on AWS, and the expiry of every machine the AWS tool starts |
-| [docs/aws-monitoring.md](docs/aws-monitoring.md) | what an AWS instance reports with no agent (status checks, recovery, console output, a reboot alarm), the CloudFormation stack for the role and log groups, and the planned `cwrelay` reporter |
+| [docs/aws-monitoring.md](docs/aws-monitoring.md) | what an AWS instance reports with no agent (status checks, recovery, console output, a reboot alarm), the CloudFormation stack for the role and log groups, and the opt-in `cwrelay` reporter |
 | [docs/performance.md](docs/performance.md) | paired HTTP results on one vCPU, CPU cost and tail latency |
 | [docs/linux-guest.md](docs/linux-guest.md) | the Linux guest of the network measurement |
 | [docs/zoneinfo.md](docs/zoneinfo.md) | time zones in programs |
@@ -169,7 +176,7 @@ The guide for operators and developers, with diagrams, is at https://stafeto.org
 
 ## Security
 
-To report a vulnerability, read [SECURITY.md](SECURITY.md): write to security@stafeto.org and keep the report private until a fix ships. Only the latest series receives fixes.
+To report a vulnerability, read [SECURITY.md](SECURITY.md): write to security@stafeto.org or open a private report on GitHub, and keep the report private until a fix ships. Only the latest series receives fixes.
 
 ## License
 
