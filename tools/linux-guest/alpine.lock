@@ -47,26 +47,26 @@ license = "BSD-3-Clause"
 
 [[package]]
 name = "libcrypto3"
-version = "3.5.9-r0"
-sha256 = "2676a2b0b6e23ea2edccf3ee982b9842a665d52603d047de3d0a185dc316d983"
+version = "3.5.10-r0"
+sha256 = "98038bb712e8e3e9c89e892760c509c4ae2f48a8052d5a5d10973b69c0379ee2"
 license = "Apache-2.0"
 
 [[package]]
 name = "libssl3"
-version = "3.5.9-r0"
-sha256 = "20ac252b276d73f2c69c1d25f84537c7fba81caefc026c6be1094b394af2082e"
+version = "3.5.10-r0"
+sha256 = "48f49e5943321632c10d331fe6b27e4e5340df1573f5ee3a42fbe37b63311dc4"
 license = "Apache-2.0"
 
 [[package]]
 name = "openssl"
-version = "3.5.9-r0"
-sha256 = "aa27b9edfeffbf7ebafbcf29df3f02eef4bf50f793a4874ae2f52aba6b53e653"
+version = "3.5.10-r0"
+sha256 = "dc49880d64a0871bee7ec78e316796a714d43b581e34c84d25bce06c086d1c3d"
 license = "Apache-2.0"
 
 [[package]]
 name = "nginx"
-version = "1.30.7-r0"
-sha256 = "ec34912913d550beb102cc046a10771befedd556826889b5d91adf10ac4df123"
+version = "1.30.9-r0"
+sha256 = "024aa6d1a3e99eb9d5b7d00907d871d4701961997d90594decb27e061e754965"
 license = "BSD-2-Clause"
 
 [[package]]

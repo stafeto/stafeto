@@ -2906,7 +2906,7 @@ commands:
   libc-so    build libc.so and the dynamic programs of its probe
             (tools/build-libc-so.py) into target/libc-so
   build-kit DIR  make a relocatable C and Rust toolchain kit in a new directory
-  kit-probe  build offline with a relocated kit and run the programs in QEMU
+  kit-probe [break-tls-gap]  build offline with a relocated kit and run the programs in QEMU (static programs with thread-locals aligned to 64 and 128 included); the break keeps relibc's gap between the thread pointer and the TLS block at 16, needs STAFETO_RELIBC_LOCAL, and must fail those two programs alone
   posix-so   run the dynamic programs of tests/posix-so on libc.so
   posix-map  verify mmap, munmap, mprotect, madvise and the faults of unmapped pages
   posix-resources verify account files, limits, groups and descriptor exec
@@ -3690,7 +3690,11 @@ fn main() {
             Some(other) => Err(format!("posix-map: unknown argument {other}")),
         },
         Some("libc-so") => libc_so(),
-        Some("kit-probe") => posix_net::kit_probe(),
+        Some("kit-probe") => match args.get(1).map(String::as_str) {
+            None => posix_net::kit_probe(),
+            Some("break-tls-gap") => posix_net::kit_probe_break_tls_gap(),
+            Some(_) => Err("kit-probe [break-tls-gap]".to_owned()),
+        },
         Some("start-stack") => wcet::start_stack(),
         Some("build-kit") => match &args[1..] {
             [dir] => build_kit(Path::new(dir)),
@@ -8193,6 +8197,7 @@ fn posix_ipc_run(steps: bool) -> Result<Vec<String>, String> {
         &["init: posix-ipc ended: ", "posix-ipc: ok"],
         &kernel.elf,
     )?;
+    qemu::expect_marker(&output, "posix-ipc: shm_cancel_point ok")?;
     qemu::expect_marker(&output, "posix-ipc: ok")?;
     qemu::expect_stopped_on(&output, "init: posix-ipc ended: exit code 0, not restarted")?;
     Ok(output.lines)
@@ -9059,6 +9064,8 @@ fn posix_math_probe() -> Result<(), String> {
         "posix-math: float double and binary128 long double ok",
         "posix-math: long double constants of binary128 ok",
         "posix-math: NaN and signed zero ok",
+        "posix-math: underflow flags of asin atan atan2 fma ok",
+        "posix-math: exp10 accuracy ok",
         "posix-math: rounding and exceptions ok",
         "posix-math: thread floating-point isolation ok",
         "posix-math: done failures 0",
@@ -11920,6 +11927,10 @@ fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     qemu::expect_marker(
         &output,
         "relibc-threads: a request acts when asynchronous cancellation is enabled ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: pthread_join of an ended thread acts on a pending request ok",
     )?;
     qemu::expect_marker(
         &output,

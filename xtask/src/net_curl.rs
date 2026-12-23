@@ -168,6 +168,9 @@ pub(crate) const FORWARD_CONNECT_GAP: Duration = Duration::from_millis(4);
 /// process do not delay each other). The wait is the only time a lock is
 /// held: the connect that follows takes none.
 pub(crate) fn pace_forward(address: &SocketAddr) {
+    if cfg!(feature = "break-forward-gap") {
+        return;
+    }
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
     type Clock = Arc<Mutex<Option<Instant>>>;
@@ -217,23 +220,42 @@ fn connect_again<T>(
     }
 }
 
+/// The resets of the host's forward that one request may meet before its answer begins. A guest
+/// that resets every connection goes past it.
+const MOST_RESETS_OF_A_REQUEST: usize = 5;
+
 /// `get`, giving up after `within` on each step.
 pub fn get_within(address: SocketAddr, within: Duration) -> Result<(Vec<u8>, Duration), String> {
-    pace_forward(&address);
     let started = Instant::now();
-    let mut stream =
-        TcpStream::connect_timeout(&address, within).map_err(|e| format!("connect: {e}"))?;
-    stream
-        .set_read_timeout(Some(within))
-        .and_then(|()| stream.set_write_timeout(Some(within)))
-        .map_err(|e| format!("timeouts: {e}"))?;
-    stream
-        .write_all(b"GET /index.html HTTP/1.0\r\nHost: localhost\r\nUser-Agent: net-curl\r\n\r\n")
-        .map_err(|e| format!("request: {e}"))?;
-    let mut answer = Vec::new();
-    stream
-        .read_to_end(&mut answer)
-        .map_err(|e| format!("response after {} bytes: {e}", answer.len()))?;
+    // A connection the forward has queued but not yet accepted may be reset on macOS when another
+    // one arrives, before the first byte of the answer: the request is then made again.
+    // An answer that ends early is an error of the guest and is never asked for again.
+    let (got, resets) = crate::fstack_device::again_before_answer(within, || {
+        pace_forward(&address);
+        let mut stream = TcpStream::connect_timeout(&address, within)?;
+        stream
+            .set_read_timeout(Some(within))
+            .and_then(|()| stream.set_write_timeout(Some(within)))?;
+        stream.write_all(
+            b"GET /index.html HTTP/1.0\r\nHost: localhost\r\nUser-Agent: net-curl\r\n\r\n",
+        )?;
+        let mut answer = vec![0u8; 1];
+        stream.read_exact(&mut answer)?;
+        let before = answer.len();
+        stream
+            .read_to_end(&mut answer)
+            .map_err(|e| std::io::Error::other(format!("response after {before} bytes: {e}")))?;
+        Ok(answer)
+    });
+    if resets > 0 {
+        println!("net-curl: {resets} connections reset before the first byte of the answer");
+    }
+    if resets > MOST_RESETS_OF_A_REQUEST {
+        return Err(format!(
+            "{resets} connections of one request reset before the first byte of the answer"
+        ));
+    }
+    let answer = got.map_err(|e| format!("request: {e}"))?;
     let elapsed = started.elapsed();
     let body = body_of(&answer)?;
     Ok((body, elapsed))
@@ -810,6 +832,8 @@ mod tests {
     fn a_burst_of_connects_to_a_forward_is_answered_whole() {
         use std::os::fd::AsRawFd;
         const BURST: usize = 24;
+        // The resets of the whole burst that a loaded host may cause with the gap kept.
+        const MOST_RESETS: usize = BURST / 2;
         // The limit of every step of a connection (connect, write, read, and
         // the forwarder's read). A reset on a full queue (macOS) fails at once
         // whatever the limit. On Linux a dropped SYN, or a dropped final ACK
@@ -846,26 +870,32 @@ mod tests {
         });
         let clients: Vec<_> = (0..BURST)
             .map(|index| {
-                std::thread::spawn(move || -> Result<(), String> {
-                    let step = |what: &str, e: std::io::Error| {
-                        format!("connection {index} of {BURST}: {what}: {e}")
-                    };
-                    let mut stream =
-                        connect_forwarded(&address, STEP_LIMIT).map_err(|e| step("connect", e))?;
-                    stream
-                        .set_read_timeout(Some(STEP_LIMIT))
-                        .and_then(|()| stream.set_write_timeout(Some(STEP_LIMIT)))
-                        .map_err(|e| step("socket options", e))?;
-                    stream.write_all(b"?").map_err(|e| step("write", e))?;
-                    let mut answer = [0u8; 1];
-                    stream.read_exact(&mut answer).map_err(|e| step("read", e))
+                std::thread::spawn(move || -> Result<usize, String> {
+                    let (got, resets) =
+                        crate::fstack_device::again_before_answer(STEP_LIMIT, || {
+                            let mut stream = connect_forwarded(&address, STEP_LIMIT)?;
+                            stream
+                                .set_read_timeout(Some(STEP_LIMIT))
+                                .and_then(|()| stream.set_write_timeout(Some(STEP_LIMIT)))?;
+                            stream.write_all(b"?")?;
+                            let mut answer = [0u8; 1];
+                            stream.read_exact(&mut answer)
+                        });
+                    got.map_err(|e| format!("connection {index} of {BURST}: {e}"))?;
+                    Ok(resets)
                 })
             })
             .collect();
-        let failed: Vec<String> = clients
-            .into_iter()
-            .filter_map(|c| c.join().unwrap().err())
-            .collect();
+        let mut failed = Vec::new();
+        let mut resets = Vec::new();
+        for client in clients {
+            match client.join().unwrap() {
+                Ok(n) => resets.push(n),
+                Err(e) => failed.push(e),
+            }
+        }
+        let total: usize = resets.iter().sum();
+        eprintln!("resets per connection: {resets:?}");
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         drop(TcpStream::connect_timeout(&address, STEP_LIMIT));
         acceptor.join().unwrap();
@@ -873,6 +903,13 @@ mod tests {
             failed.is_empty(),
             "{} of {BURST} failed: {failed:?}",
             failed.len()
+        );
+        // A late acceptor on a loaded host may reset a few connections that find the queue full,
+        // and each is made again; a burst with no gap between connects resets several to a
+        // connection.
+        assert!(
+            total <= MOST_RESETS,
+            "{total} resets in a burst of {BURST}: the gap between connects is not kept"
         );
     }
 

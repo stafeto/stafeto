@@ -12,6 +12,8 @@ publish = false
 # from `wfi` counted in the flight of an SGI.
 [features]
 break-live-write = []
+# Takes the gap between connects to a forward out (net_curl.rs), for the test of the burst.
+break-forward-gap = []
 break-live-mark = []
 break-stamps-merge = []
 break-stamps-split = []

@@ -46,6 +46,8 @@ concurrency:
 
 permissions:
   contents: read
+  # The jobs download the build of the run (.github/actions/fetch-build).
+  actions: read
 
 env:
   CARGO_TERM_COLOR: never

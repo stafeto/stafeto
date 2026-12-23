@@ -282,7 +282,23 @@ fn suite_prerequisites() -> Result<(), String> {
     crate::libc_so()
 }
 
+/// The deliberate break `break-tls-gap` of relibc (a local clone, #1225): the
+/// thread pointer of a static program stays 16 bytes below its TLS block. The
+/// two programs with aligned thread-locals must fail and the others pass.
+pub fn kit_probe_break_tls_gap() -> Result<(), String> {
+    // SAFETY: xtask is single-threaded here; the child builds read the variable.
+    unsafe { std::env::set_var("STAFETO_RELIBC_FEATURES", "break-tls-gap") };
+    let result = kit_probe_with(true);
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("STAFETO_RELIBC_FEATURES") };
+    result
+}
+
 pub fn kit_probe() -> Result<(), String> {
+    kit_probe_with(false)
+}
+
+fn kit_probe_with(broken: bool) -> Result<(), String> {
     suite_prerequisites()?;
     crate::run_cmd(
         crate::build_script(crate::root().join("tools/kit-probe.py"))
@@ -295,12 +311,26 @@ pub fn kit_probe() -> Result<(), String> {
             ("kit-echo -e 'kit\\x20echo'", "kit echo"),
             ("kit-fmt", "A | B"),
             ("kit-std", "kit std ok"),
+            ("kit-tls", "kit tls ok"),
+            ("kit-align", "kit align ok"),
+            ("kit-math", "kit math ok"),
+            ("kit-c11", "kit c11 ok"),
         ] {
             let (code, lines) =
                 crate::net_tls::coded(run, command, "kitcheck", Duration::from_secs(20))?;
             println!("{command}: {code} {lines:?}");
-            if code != 0 || !lines.iter().any(|line| line.trim() == expected) {
-                return Err(format!("{command}: expected {expected:?} and exit 0"));
+            let passed = code == 0 && lines.iter().any(|line| line.trim() == expected);
+            // Under the break the programs with aligned thread-locals fail.
+            let must_fail = broken && matches!(command, "kit-tls" | "kit-align");
+            if passed == must_fail {
+                return Err(format!(
+                    "{command}: expected {expected:?} and exit 0{}",
+                    if must_fail {
+                        " not to happen under break-tls-gap"
+                    } else {
+                        ""
+                    }
+                ));
             }
         }
         Ok(())

@@ -55,7 +55,7 @@ pub const CA_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
 pub const BIG: &str = "/www/256k.bin";
 const BIG_LEN: usize = 256 * 1024;
 /// The version the programs of the image print.
-const OPENSSL_VERSION: &str = "OpenSSL 3.5.9";
+const OPENSSL_VERSION: &str = "OpenSSL 3.5.10";
 
 /// The whole run may take this long (the ci group allows 120 s).
 const RUN_WITHIN: Duration = Duration::from_secs(110);
@@ -426,7 +426,7 @@ fn versions(run: &mut qemu::Run) -> Result<(), String> {
     }
     let curl = capture(run, "curl -V", "cv", FETCH_WITHIN)?;
     let all = curl.join("\n");
-    if !all.contains("OpenSSL/3.5.9") || !all.contains("https") {
+    if !all.contains("OpenSSL/3.5.10") || !all.contains("https") {
         return Err(format!("curl -V: {curl:?}"));
     }
     if all.contains("HTTP2") || all.contains("IPv6") {
