@@ -84,6 +84,8 @@ fn now_ns() -> u64 {
 }
 
 impl GemSwitch {
+    // The parts the service maps and makes, each of another kind.
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         wire: GemWire,
         mem: HwMem,
