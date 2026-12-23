@@ -26,6 +26,8 @@ break-tail-switch = []
 break-rta-no-merge = []
 
 [dependencies]
+# The device trees of `device-tree` (device_tree.rs).
+kboot = { path = "../kboot", features = ["builder"] }
 frame-load = { path = "../tests/frame-load" }
 abi = { path = "../lib/abi" }
 otlp = { path = "../lib/otlp" }

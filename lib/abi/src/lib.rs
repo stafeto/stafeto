@@ -237,6 +237,19 @@ pub const IDENTITY_FAILED_ZERO_SEED: u32 = 7;
 /// Rights of INIT_IDENTITY: maps R or RW and nothing else (no DUPLICATE, no TRANSFER).
 pub const INIT_IDENTITY_RIGHTS: Rights = Rights(Rights::MAP_READ.0 | Rights::MAP_WRITE.0);
 
+/// A copy of the device tree the kernel was given, for init (stafeto-design
+/// tasks/2026-12-22-pi5-ethernet-design.md, 12.1): a memory object that init pays for, the tree
+/// from offset 0 up to the end of its last block, which is the `totalsize` of the copy's header,
+/// and zeros after it. The copy is made after the kernel wiped the boot seed (INIT_SEED) and the
+/// identity seed (INIT_IDENTITY) in the tree, so it holds zeros in their places. A machine with
+/// no tree, or one above INIT_DEVICE_TREE_MAX bytes, gives one page of zeros. With
+/// INIT_DEVICE_TREE_RIGHTS: init reads it and closes the handle.
+pub const INIT_DEVICE_TREE: Handle = Handle::new(6, 1);
+/// The largest device tree the kernel copies for init, which bounds the copy at boot.
+pub const INIT_DEVICE_TREE_MAX: usize = 1 << 20;
+/// Rights of INIT_DEVICE_TREE: maps R and nothing else (no DUPLICATE, no TRANSFER).
+pub const INIT_DEVICE_TREE_RIGHTS: Rights = Rights::MAP_READ;
+
 /// The state and the code of the page of INIT_IDENTITY from what the tree holds (the kernel's
 /// reading, held here so that the host tests reach it): `bad` the parser's flag of malformed
 /// properties, `failed` the loader's failure code, `seeds` the value of every
@@ -2558,6 +2571,8 @@ mod tests {
         assert_eq!(INIT_BOOT_IMAGE, Handle::new(3, 1));
         assert_eq!(INIT_SEED, Handle::new(4, 1));
         assert_eq!(INIT_IDENTITY, Handle::new(5, 1));
+        assert_eq!(INIT_DEVICE_TREE, Handle::new(6, 1));
+        assert_eq!(INIT_DEVICE_TREE_RIGHTS, Rights::MAP_READ);
         assert_eq!(
             INIT_IDENTITY_RIGHTS.0 & (Rights::DUPLICATE.0 | Rights::TRANSFER.0),
             0

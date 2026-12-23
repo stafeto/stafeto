@@ -12,7 +12,7 @@ use super::aws::named;
 #[cfg(not(feature = "pi5-qemu"))]
 use super::{Binding, Window};
 use super::{Record, Restart};
-#[cfg(not(feature = "pi5-qemu"))]
+#[cfg(any(not(feature = "pi5-qemu"), feature = "pi5-gem-net"))]
 use crate::PAGE as PAGE_BYTES;
 #[cfg(not(feature = "pi5-qemu"))]
 use crate::PAGE;
@@ -98,6 +98,7 @@ pub const POWER: Record = Record {
 };
 
 /// The shell and its services: the dialog's without the PL031 and the Virtio RNG.
+#[cfg(not(feature = "pi5-shell-net"))]
 const BASE_TABLE: &[Record] = &[
     CONSOLE,
     // The probe of the feed (`cargo xtask pi5-feed`) ends the file service once and starts it again.
@@ -124,7 +125,7 @@ const BASE_TABLE: &[Record] = &[
 
 /// The shell and its services, as the build makes them: with the program of the wake-up latency
 /// measurement when init is built with the feature `pi5-wake`.
-#[cfg(not(feature = "pi5-wake"))]
+#[cfg(not(any(feature = "pi5-wake", feature = "pi5-rp1", feature = "pi5-rp1-phy")))]
 pub const TABLE: &[Record] = BASE_TABLE;
 
 /// The wake-up latency program (tests/wake-latency, `cargo xtask pi5 --wake`): a client of init
@@ -143,6 +144,8 @@ pub const WAKE: Record = Record {
     log: false,
     ceiling: super::MAX_CEILING,
     calls_at: 30,
+    mac_alias: None,
+    ssh_key: false,
     ..super::pc_probe::PROBE
 };
 
@@ -158,3 +161,826 @@ pub const TABLE: &[Record] = &{
     out[N] = WAKE;
     out
 };
+
+/// The registers of the PCIe bridge to the RP1 (`pcie@1000120000`): 0x9310 bytes, rounded up.
+#[cfg(feature = "pi5-rp1")]
+pub const BRIDGE_PA: u64 = 0x10_0012_0000;
+/// The CPU side of the bridge's outbound window: the firmware's base (0x1c_0000_0000) and the one
+/// of the Linux tree (0x1f_0000_0000), 8 MiB each. The probe reads through one of them only when
+/// the bridge's registers put the RP1 there.
+#[cfg(feature = "pi5-rp1")]
+pub const CPU_WINDOWS: [u64; 2] = [0x1c_0000_0000, 0x1f_0000_0000];
+
+/// The probe of the RP1 (tests/rp1-probe, `cargo xtask pi5 --rp1`, stafeto#1230 step 1): a client
+/// of init with the console and windows over the bridge, which reads and writes nothing else. It
+/// ends by itself; a table made for it never restarts it. The watch has room for the pauses before
+/// the risky reads. On QEMU the bridge window lies over the second flash bank of the virt machine, which
+/// `cargo xtask pi5-rp1` backs with a file of zeros (a read of unassigned space ends in an external
+/// abort), and there is no CPU window.
+#[cfg(feature = "pi5-rp1")]
+pub const RP1_PROBE: Record = Record {
+    name: "rp1-probe",
+    program: "rp1-probe",
+    kind: super::Kind::Service(crate::watch::Watch {
+        period_ns: 2_000_000_000,
+        deadline_ns: 8_000_000_000,
+    }),
+    priority: 30,
+    ceiling: 30,
+    quota: 32 * crate::PAGE,
+    handle_limit: 32,
+    restart: Restart::Never,
+    console: true,
+    log: false,
+    #[cfg(not(feature = "pi5-qemu"))]
+    windows: &[
+        Window {
+            name: "bridge",
+            base: BRIDGE_PA,
+            len: 0xa000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        Window {
+            name: "cpu1c",
+            base: CPU_WINDOWS[0],
+            len: 0x80_0000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        Window {
+            name: "cpu1f",
+            base: CPU_WINDOWS[1],
+            len: 0x80_0000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+    ],
+    #[cfg(feature = "pi5-qemu")]
+    windows: &[super::Window {
+        name: "bridge",
+        base: 0x0400_0000,
+        len: 0xa000,
+        duplicate: false,
+        write_combine: false,
+        at: super::At::Fixed,
+    }],
+    bindings: &[],
+    connects: &[],
+    args: &[],
+    budgets: &[],
+    free: 0,
+    ..super::aws::CONSOLE
+};
+
+#[cfg(feature = "pi5-rp1")]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 1];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = RP1_PROBE;
+    out
+};
+
+/// The registers of the PCIe bridge from 0x4000 of its block: one page, the status and the window
+/// registers. The external configuration registers lie outside it.
+#[cfg(feature = "pi5-rp1-phy")]
+pub const BRIDGE_PAGE_PA: u64 = BRIDGE_PA_BASE + 0x4000;
+#[cfg(feature = "pi5-rp1-phy")]
+const BRIDGE_PA_BASE: u64 = 0x10_0012_0000;
+/// BAR1 of the RP1 as the bridge window puts it (the base the firmware leaves, step 1): its start
+/// to the end of the first page of the Ethernet controller (0x10_1000 bytes).
+#[cfg(feature = "pi5-rp1-phy")]
+pub const RP1_BAR1_PA: u64 = 0x1c_0000_0000;
+
+/// The MIP, the interrupt controller of the MSI messages of the bridge to the RP1.
+#[cfg(all(feature = "pi5-rp1-phy", not(feature = "pi5-qemu")))]
+pub const MIP_PA: u64 = 0x10_0013_0000;
+/// BAR0 of the RP1 (the MSI-X table) for the CPU, where the firmware's assignment puts it. The
+/// service `rp1` reads the BAR and leaves the table alone if it lies elsewhere.
+#[cfg(all(feature = "pi5-rp1-phy", not(feature = "pi5-qemu")))]
+pub const RP1_BAR0_PA: u64 = 0x1c_0041_0000;
+
+/// The exit codes of `rp1` and `netd` the table names: a run of `rp1` that stopped early, and
+/// the ends their probes of restarts make.
+#[cfg(feature = "pi5-rp1-phy")]
+const RP1_NOT_READY: u64 = 5;
+#[cfg(feature = "pi5-rp1-phy")]
+const RP1_PROBE_END: u64 = 6;
+#[cfg(feature = "pi5-gem-net")]
+const NETD_CYCLED: u64 = 11;
+
+/// The RP1 service (services/rp1, `cargo xtask pi5 --rp1-phy`, stafeto#1230 step 2): a client of
+/// init with the console and four windows (the bridge's from 0x4000 to 0xa000 of its block). It ends by itself. On QEMU the windows lie over the
+/// second flash bank, backed by zeros: the link reads down and the service stops at once.
+#[cfg(feature = "pi5-rp1-phy")]
+pub const RP1_SERVICE: Record = Record {
+    name: "rp1",
+    program: "rp1",
+    kind: super::Kind::Service(crate::watch::Watch {
+        period_ns: 6_000_000_000,
+        deadline_ns: 30_000_000_000,
+    }),
+    priority: 30,
+    ceiling: 30,
+    quota: 32 * crate::PAGE,
+    handle_limit: 32,
+    restart: Restart::Always,
+    // A run that stopped early is final: the records that wait for READY start at once.
+    broken_after: Some((RP1_NOT_READY, 1, crate::restart::WINDOW_NS)),
+    follows_exit: if cfg!(feature = "pi5-gem-cycle") {
+        Some(RP1_PROBE_END)
+    } else {
+        None
+    },
+    console: true,
+    log: false,
+    // Its registers (the GEM's and the bridge's inbound windows) together let it write any memory.
+    trusted: true,
+    #[cfg(not(feature = "pi5-qemu"))]
+    windows: &[
+        Window {
+            name: "bridge",
+            base: BRIDGE_PAGE_PA,
+            len: 0x6000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        Window {
+            name: "rp1",
+            base: RP1_BAR1_PA,
+            len: 0x10_9000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        Window {
+            name: "mip",
+            base: MIP_PA,
+            len: 0x1000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        Window {
+            name: "msix",
+            base: RP1_BAR0_PA,
+            len: 0x1000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+    ],
+    #[cfg(feature = "pi5-qemu")]
+    windows: &[
+        super::Window {
+            name: "bridge",
+            base: 0x0400_0000,
+            len: 0x6000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        super::Window {
+            name: "rp1",
+            base: 0x0410_0000,
+            len: 0x10_9000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        super::Window {
+            name: "mip",
+            base: 0x0400_c000,
+            len: 0x1000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        super::Window {
+            name: "msix",
+            base: 0x0400_e000,
+            len: 0x1000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+    ],
+    bindings: &[],
+    connects: &[],
+    args: &[],
+    budgets: &[],
+    free: 0,
+    ..super::aws::CONSOLE
+};
+
+#[cfg(all(
+    feature = "pi5-rp1-phy",
+    not(any(feature = "pi5-gem", feature = "pi5-gem-net"))
+))]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 1];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = RP1_SERVICE;
+    out
+};
+
+/// The address of the board on the cable to the host, and the address the probe's ARP requests
+/// ask for (the host's alias on that interface).
+#[cfg(feature = "pi5-gem")]
+pub const GEM_ADDRESS: [u8; 4] = [10, 77, 5, 2];
+#[cfg(feature = "pi5-gem")]
+pub const GEM_PEER: [u8; 4] = [10, 77, 5, 1];
+
+/// The address of the Ethernet controller that a probe's image is built with
+/// (`STAFETO_PI5_MAC`, `cargo xtask pi5 --gem-probe --mac ..`); None in every other build, where
+/// init reads it from the device tree of the board (`Record::mac_alias`).
+#[cfg(any(feature = "pi5-gem", feature = "pi5-gem-net"))]
+const PROBE_MAC: Option<[u8; 6]> = parse_mac(option_env!("STAFETO_PI5_MAC"));
+/// The bytes of the address in the arguments of `netd`: those of `PROBE_MAC`, and none when init
+/// appends the address of the tree at the same place.
+#[cfg(feature = "pi5-gem-net")]
+const MAC_ARGS: &[u8] = match &PROBE_MAC {
+    Some(mac) => mac,
+    None => &[],
+};
+#[cfg(any(feature = "pi5-gem", feature = "pi5-gem-net"))]
+const MAC_ALIAS: Option<&str> = match PROBE_MAC {
+    Some(_) => None,
+    None => Some("ethernet0"),
+};
+
+/// `aa:bb:cc:dd:ee:ff` as six bytes, None when the text is absent; the build ends on any other
+/// text.
+#[cfg(any(feature = "pi5-gem", feature = "pi5-gem-net"))]
+const fn parse_mac(text: Option<&str>) -> Option<[u8; 6]> {
+    let Some(text) = text else {
+        return None;
+    };
+    let t = text.as_bytes();
+    assert!(t.len() == 17, "STAFETO_PI5_MAC is aa:bb:cc:dd:ee:ff");
+    let mut out = [0u8; 6];
+    let mut i = 0;
+    while i < 6 {
+        let (hi, lo) = (hex(t[i * 3]), hex(t[i * 3 + 1]));
+        assert!(
+            hi <= 15 && lo <= 15 && (i == 5 || t[i * 3 + 2] == b':'),
+            "STAFETO_PI5_MAC is aa:bb:cc:dd:ee:ff"
+        );
+        out[i] = hi << 4 | lo;
+        i += 1;
+    }
+    Some(out)
+}
+
+#[cfg(any(feature = "pi5-gem", feature = "pi5-gem-net"))]
+const fn hex(c: u8) -> u8 {
+    match c {
+        b'0'..=b'9' => c - b'0',
+        b'a'..=b'f' => c - b'a' + 10,
+        b'A'..=b'F' => c - b'A' + 10,
+        _ => 0xff,
+    }
+}
+
+/// The own arguments of the probe after the two physical addresses: the board's address and the
+/// address the requests ask for, then the address of the controller, which is `PROBE_MAC` here
+/// or the one init appends from the device tree.
+#[cfg(feature = "pi5-gem")]
+const GEM_ARGS: [u8; 14] = {
+    let mut a = [0u8; 14];
+    let mut i = 0;
+    while i < 4 {
+        a[i] = GEM_ADDRESS[i];
+        a[i + 4] = GEM_PEER[i];
+        i += 1;
+    }
+    if let Some(mac) = PROBE_MAC {
+        let mut i = 0;
+        while i < 6 {
+            a[8 + i] = mac[i];
+            i += 1;
+        }
+    }
+    a
+};
+/// `GEM_ARGS` without the room of the address when init appends it.
+#[cfg(feature = "pi5-gem")]
+const GEM_PROBE_ARGS: &[u8] = match PROBE_MAC {
+    Some(_) => &GEM_ARGS,
+    None => GEM_ARGS.split_at(8).0,
+};
+
+/// The controller's registers: the Ethernet block of the RP1, 0x10_0000 into BAR1 as the bridge
+/// window puts it, 16 KiB. On QEMU a place in the flash bank of zeros.
+#[cfg(all(
+    any(feature = "pi5-gem", feature = "pi5-gem-net"),
+    not(feature = "pi5-qemu")
+))]
+const GEM_PA: u64 = RP1_BAR1_PA + 0x10_0000;
+
+/// The DMA objects of the controller's driver: the rings (uncached, 16 KiB: two rings of 256
+/// descriptors of 16 bytes and the dummies of the queues that stay unused) and the 512 buffers
+/// of frames (cached, 1 MiB).
+#[cfg(feature = "pi5-gem")]
+const GEM_DMA: &[super::Dma] = &[
+    super::Dma {
+        name: "ring",
+        size: 4 * PAGE_BYTES,
+        uncached: true,
+        duplicate: false,
+    },
+    super::Dma {
+        name: "net",
+        size: 256 * PAGE_BYTES,
+        uncached: false,
+        duplicate: false,
+    },
+];
+
+/// Stops the controller when the instance that drives it ends, before init takes the DMA objects
+/// back (design of the driver, section 12.2, finding 2): receiving and sending off (the management
+/// port stays), then the wait until the transmitter is idle (TXSR.TXGO = 0). Both only while the
+/// PCIe link is up: a register of the RP1 behind a dead link must not be touched.
+#[cfg(any(test, feature = "pi5-gem", feature = "pi5-gem-net"))]
+const GEM_STOP: [super::Write; 1] = [super::Write {
+    window: "gem",
+    offset: 0,
+    bits: 32,
+    value: 0x10,
+    settled: 0xffff_ffff,
+    only_if: Some(super::Gate {
+        window: "bridge",
+        offset: BRIDGE_STATUS,
+        bits: BRIDGE_DL_ACTIVE,
+    }),
+    confirm: Some(super::Confirm {
+        window: "gem",
+        offset: 0x14,
+        mask: 1 << 3,
+        value: 0,
+    }),
+}];
+
+/// The status of the PCIe link in the bridge page init gives the drivers (register 0x4068), and
+/// its data link layer bit.
+#[cfg(any(test, feature = "pi5-gem", feature = "pi5-gem-net"))]
+const BRIDGE_STATUS: u64 = 0x68;
+#[cfg(any(test, feature = "pi5-gem", feature = "pi5-gem-net"))]
+const BRIDGE_DL_ACTIVE: u32 = 1 << 5;
+
+/// The stop of the network service's controller: its interrupts off (IDR, and `ENABLE` of the
+/// RP1's `MSIX_CFG_6`), then `GEM_STOP`. Only over a live link.
+#[cfg(any(test, feature = "pi5-gem-net"))]
+const GEM_NET_STOP: [super::Write; 3] = [
+    live_write("gem", 0x2c, 0xffff_ffff),
+    live_write("msix", 0xc20, 1),
+    GEM_STOP[0],
+];
+
+/// A write with no read-back, only while the link is up.
+#[cfg(any(test, feature = "pi5-gem-net"))]
+const fn live_write(window: &'static str, offset: u64, value: u32) -> super::Write {
+    super::Write {
+        window,
+        offset,
+        bits: 32,
+        value,
+        settled: 0,
+        only_if: GEM_STOP[0].only_if,
+        confirm: None,
+    }
+}
+
+/// Closes the bridge's inbound window 0 whatever the controller did (it has no sign that the
+/// receiver is at rest, so the closed window is the boundary): the size of the PCI side to 0
+/// (BAR_LO, 0x402c), then the enable of the CPU side off (REMAP_LO, 0x40ac), each read back.
+#[cfg(any(test, feature = "pi5-gem", feature = "pi5-gem-net"))]
+const GEM_CLOSE: [super::Write; 2] = [close_word(0x2c), close_word(0xac)];
+
+#[cfg(any(test, feature = "pi5-gem", feature = "pi5-gem-net"))]
+const fn close_word(offset: u64) -> super::Write {
+    super::Write {
+        window: "bridge",
+        offset,
+        bits: 32,
+        value: 0,
+        settled: 0xffff_ffff,
+        only_if: None,
+        confirm: None,
+    }
+}
+
+/// The probe of the Ethernet controller (tests/gem-probe, `cargo xtask pi5 --gem-probe`,
+/// stafeto#1230 step 3): a client of init with the console, the controller's registers and a
+/// page of the bridge, and the two DMA objects of the driver. It starts when the RP1 service is
+/// ready (the PHY is out of reset with its delays set and the link up), runs 25 s and ends.
+#[cfg(feature = "pi5-gem")]
+pub const GEM_PROBE: Record = Record {
+    name: "gem-probe",
+    program: "gem-probe",
+    kind: super::Kind::Service(crate::watch::Watch {
+        period_ns: 20_000_000_000,
+        deadline_ns: 60_000_000_000,
+    }),
+    priority: 30,
+    ceiling: 30,
+    quota: 96 * crate::PAGE,
+    handle_limit: 32,
+    restart: Restart::Never,
+    console: true,
+    log: false,
+    trusted: true,
+    #[cfg(not(feature = "pi5-qemu"))]
+    windows: &[
+        Window {
+            name: "gem",
+            base: GEM_PA,
+            len: 0x4000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        Window {
+            name: "bridge",
+            base: BRIDGE_PAGE_PA,
+            len: 0x1000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+    ],
+    #[cfg(feature = "pi5-qemu")]
+    windows: &[
+        super::Window {
+            name: "gem",
+            base: 0x0430_0000,
+            len: 0x4000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        super::Window {
+            name: "bridge",
+            base: 0x0400_0000,
+            len: 0x1000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+    ],
+    bindings: &[],
+    connects: &[],
+    args: GEM_PROBE_ARGS,
+    mac_alias: MAC_ALIAS,
+    dma: GEM_DMA,
+    quiesce: &GEM_STOP,
+    start: &[],
+    release: &GEM_CLOSE,
+    waits: &[super::Wait {
+        service: "rp1",
+        deadline_ms: 40_000,
+    }],
+    budgets: &[],
+    free: 0,
+    ..super::aws::CONSOLE
+};
+
+#[cfg(feature = "pi5-gem")]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 2];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = RP1_SERVICE;
+    out[N + 1] = GEM_PROBE;
+    out
+};
+
+/// The DMA objects of the network service on the controller: as the probe's, under the names the
+/// service takes (`gemring`; `net` is the name of the buffers of every kind of device).
+#[cfg(feature = "pi5-gem-net")]
+const GEM_NET_DMA: &[super::Dma] = &[
+    super::Dma {
+        name: "gemring",
+        size: 4 * PAGE_BYTES,
+        uncached: true,
+        duplicate: false,
+    },
+    super::Dma {
+        name: "net",
+        size: 256 * PAGE_BYTES,
+        uncached: false,
+        duplicate: false,
+    },
+];
+
+/// The network service on the Ethernet controller of the RP1 (services/netd, gem_service.rs,
+/// `cargo xtask pi5 --gem-net`, stafeto#1230 step 3): the windows of the controller and of one
+/// page of the bridge and the page of the RP1's `MSIX_CFG`, the two DMA objects, the edge
+/// interrupt 166 (input 6 of the RP1 through the MIP). It starts when the RP1 service is ready. The address is the file `/etc/netd.conf` of the image. A stop of the
+/// instance stops the controller (`GEM_NET_STOP`, `GEM_CLOSE`), and the next one brings it up
+/// again.
+#[cfg(feature = "pi5-gem-net")]
+pub const NETD_GEM: Record = Record {
+    #[cfg(not(feature = "pi5-qemu"))]
+    windows: &[
+        Window {
+            name: "gem",
+            base: GEM_PA,
+            len: 0x4000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        Window {
+            name: "bridge",
+            base: BRIDGE_PAGE_PA,
+            len: 0x1000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        Window {
+            name: "msix",
+            base: RP1_BAR1_PA + 0x10_8000,
+            len: 0x1000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+    ],
+    #[cfg(feature = "pi5-qemu")]
+    windows: &[
+        super::Window {
+            name: "gem",
+            base: 0x0430_0000,
+            len: 0x4000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        super::Window {
+            name: "bridge",
+            base: 0x0400_0000,
+            len: 0x1000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+        super::Window {
+            name: "msix",
+            base: 0x0420_8000,
+            len: 0x1000,
+            duplicate: false,
+            write_combine: false,
+            at: super::At::Fixed,
+        },
+    ],
+    bindings: &[super::Binding {
+        name: "irq",
+        line: 166,
+        edge: true,
+        of: None,
+    }],
+    args: MAC_ARGS,
+    mac_alias: MAC_ALIAS,
+    dma: GEM_NET_DMA,
+    quiesce: &GEM_NET_STOP,
+    start: &[],
+    release: &GEM_CLOSE,
+    restart: Restart::Always,
+    follows_exit: if cfg!(feature = "pi5-gem-cycle") {
+        Some(NETD_CYCLED)
+    } else {
+        None
+    },
+    waits: &[super::Wait {
+        service: "rp1",
+        deadline_ms: 40_000,
+    }],
+    ..super::net::NETD
+};
+
+#[cfg(all(feature = "pi5-gem-net", not(feature = "pi5-shell-net")))]
+pub const TABLE: &[Record] = &{
+    const N: usize = BASE_TABLE.len();
+    let mut out = [BASE_TABLE[0]; N + 2];
+    let mut at = 0;
+    while at < N {
+        out[at] = BASE_TABLE[at];
+        at += 1;
+    }
+    out[N] = RP1_SERVICE;
+    out[N + 1] = NETD_GEM;
+    out
+};
+
+/// The launcher of the release's image: the one of EC2 without the package service and the key
+/// of the data volume, started again when the shell ends (`exit`) and given the public key of
+/// the command line, which its boot script writes for `user`.
+#[cfg(feature = "pi5-shell-net")]
+const SHELL_NET_LAUNCHER: Record = Record {
+    connects: &[
+        "ramfs",
+        "tty",
+        "pipe",
+        "clock",
+        "posix",
+        "entropy",
+        super::NET_SERVICE,
+    ],
+    waits: &[],
+    restart: Restart::Always,
+    // `exit` of the console shell ends the launcher with the code 0: such ends never mark the
+    // record broken, so the console keeps its shell.
+    follows_exit: Some(0),
+    ssh_key: true,
+    ..super::aws::LAUNCHER
+};
+
+/// The process service of the release's image: the one of EC2 without the two places of the
+/// grant of the worker of `nginx-fast`, which a board with 1 GiB has no memory for.
+#[cfg(feature = "pi5-shell-net")]
+const SHELL_NET_PROCESS_SERVICE: Record = Record {
+    quota: super::aws::PROCESS_SERVICE.quota - super::fstack::AWS_GRANT_PAGES * crate::PAGE,
+    args: super::net::NET_PROCESS_SERVICE.args,
+    ..super::aws::PROCESS_SERVICE
+};
+
+/// The services of the release's image before its network: the board's with the process service
+/// of the pool of EC2 (the SSH server forks for each connection) and no package, disk, layer or
+/// CloudWatch service.
+#[cfg(feature = "pi5-shell-net")]
+const SHELL_NET_BASE: [Record; 9] = [
+    CONSOLE,
+    named(DIALOG, "ramfs"),
+    SHELL_NET_PROCESS_SERVICE,
+    named(super::ramfs::POSIX_ABI_TABLE, "clock"),
+    named(DIALOG, "pipe"),
+    SHELL_NET_LAUNCHER,
+    named(DIALOG, "tty"),
+    super::aws::ENTROPY,
+    POWER,
+];
+
+/// The release's table on the board: the RP1 service and the network service on the Ethernet
+/// controller. QEMU's virt machine has neither, and its network service drives the Virtio
+/// device, so that a probe reaches the SSH server.
+#[cfg(all(feature = "pi5-shell-net", not(feature = "pi5-qemu")))]
+pub const TABLE: &[Record] = &{
+    let mut out = [SHELL_NET_BASE[0]; 11];
+    let mut at = 0;
+    while at < SHELL_NET_BASE.len() {
+        out[at] = SHELL_NET_BASE[at];
+        at += 1;
+    }
+    out[9] = RP1_SERVICE;
+    out[10] = NETD_GEM;
+    out
+};
+#[cfg(all(feature = "pi5-shell-net", feature = "pi5-qemu"))]
+pub const TABLE: &[Record] = &{
+    let mut out = [SHELL_NET_BASE[0]; 10];
+    let mut at = 0;
+    while at < SHELL_NET_BASE.len() {
+        out[at] = SHELL_NET_BASE[at];
+        at += 1;
+    }
+    out[9] = super::net::NETD;
+    out
+};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::table::{Confirm, Gate, Record, Write};
+    use std::vec::Vec;
+
+    /// The frames the kernel of the Raspberry Pi 5 with 1 GiB has free at its start, as it
+    /// prints them (996 MiB: the firmware and the kernel have taken the rest), and the room for
+    /// the programs of the image, their stacks and init's own objects.
+    #[cfg(all(feature = "pi5-shell-net", not(feature = "pi5-qemu")))]
+    const BOARD_FRAMES: u64 = 996 << 20;
+    #[cfg(all(feature = "pi5-shell-net", not(feature = "pi5-qemu")))]
+    const PROGRAMS_ROOM: u64 = 96 << 20;
+
+    /// A record whose quota init cannot give waits for ever: the release's quotas and DMA
+    /// objects fit the board of 1 GiB. With the process service of EC2 they do not.
+    #[cfg(all(feature = "pi5-shell-net", not(feature = "pi5-qemu")))]
+    #[test]
+    fn the_quotas_of_the_release_fit_a_board_of_1_gib() {
+        let total = |r: &Record| r.quota + r.dma.iter().map(|d| d.size).sum::<u64>();
+        let sum: u64 = TABLE.iter().map(total).sum();
+        assert!(sum + PROGRAMS_ROOM <= BOARD_FRAMES, "{sum} bytes of quotas");
+        let ec2 = sum - SHELL_NET_PROCESS_SERVICE.quota + super::super::aws::PROCESS_SERVICE.quota;
+        assert!(ec2 + PROGRAMS_ROOM > BOARD_FRAMES);
+    }
+
+    /// `netd` and `rp1` are started again when they end; `rp1`'s early stop is final.
+    #[cfg(feature = "pi5-gem-net")]
+    #[test]
+    fn the_network_services_of_the_board_are_restarted() {
+        assert!(NETD_GEM.restart == Restart::Always);
+        assert!(RP1_SERVICE.restart == Restart::Always);
+        assert_eq!(
+            RP1_SERVICE.broken_after.map(|b| (b.0, b.1)),
+            Some((RP1_NOT_READY, 1))
+        );
+    }
+
+    /// The service `rp1` reaches the windows of the bridge and the controller: trusted base.
+    #[cfg(feature = "pi5-rp1-phy")]
+    #[test]
+    fn the_rp1_service_is_in_the_trusted_base() {
+        assert!(RP1_SERVICE.trusted);
+    }
+
+    /// A controller behind the bridge: whether the link is up and the transmitter still busy, and
+    /// what init wrote.
+    struct Model {
+        link: bool,
+        busy: bool,
+        writes: Vec<(&'static str, u64, u32)>,
+    }
+
+    impl crate::device::Regs for Model {
+        fn write(&mut self, _: &Record, q: &Write) -> bool {
+            self.writes.push((q.window, q.offset, q.value));
+            true
+        }
+        fn confirmed(&mut self, _: &Record, c: Confirm) -> bool {
+            assert_eq!((c.window, c.offset, c.mask, c.value), ("gem", 0x14, 8, 0));
+            !self.busy
+        }
+        fn gate_open(&mut self, _: &Record, g: Gate) -> bool {
+            assert_eq!((g.window, g.offset, g.bits), ("bridge", 0x68, 1 << 5));
+            self.link
+        }
+    }
+
+    fn stop(link: bool, busy: bool) -> (bool, Model) {
+        let record = Record {
+            quiesce: &GEM_NET_STOP,
+            release: &GEM_CLOSE,
+            ..crate::table::aws::CONSOLE
+        };
+        let mut model = Model {
+            link,
+            busy,
+            writes: Vec::new(),
+        };
+        let held = crate::device::stop(&record, &mut model);
+        (held, model)
+    }
+
+    /// The tables of the board pass init's checks: init refuses a bad table at boot.
+    #[cfg(any(feature = "pi5-rp1-phy", feature = "pi5-rp1"))]
+    #[test]
+    fn the_table_of_the_board_passes_the_checks() {
+        crate::table::check(TABLE).unwrap();
+    }
+
+    const CLOSE: [(&str, u64, u32); 2] = [("bridge", 0x2c, 0), ("bridge", 0xac, 0)];
+
+    #[test]
+    fn a_stopped_controller_gives_its_memory_back_with_the_window_closed() {
+        let (held, model) = stop(true, false);
+        assert!(held);
+        assert_eq!(
+            model.writes[..3],
+            [("gem", 0x2c, !0), ("msix", 0xc20, 1), ("gem", 0, 0x10)]
+        );
+        assert_eq!(model.writes[3..], CLOSE);
+    }
+
+    #[test]
+    fn a_transmitter_that_stays_busy_keeps_the_memory_and_still_closes_the_window() {
+        let (held, model) = stop(true, true);
+        assert!(!held);
+        assert_eq!(model.writes[3..], CLOSE);
+    }
+
+    #[test]
+    fn a_dead_link_leaves_the_controller_alone_and_closes_the_window() {
+        let (held, model) = stop(false, true);
+        assert!(held);
+        assert_eq!(model.writes[..], CLOSE);
+    }
+}

@@ -82,6 +82,8 @@ table-late-connect = []
 # The probe of the policy for a silent service on the image kind of AWS (xtask never-policy).
 table-never-policy = []
 table-cycle = []
+# The probe of the Ethernet address that init reads from the device tree (xtask device-tree).
+table-mac = []
 table-ceiling = []
 # The probes of the kernel's end of the system (xtask init-end): init exits at once with
 # abi::INIT_END_OFF or abi::INIT_END_RESET, and the kernel powers off or resets the machine.
@@ -134,6 +136,21 @@ table-pi5 = []
 pi5-qemu = ["table-pi5"]
 # The Raspberry Pi 5 image with the wake-up latency program (`cargo xtask pi5 --wake`).
 pi5-wake = ["table-pi5"]
+# The Raspberry Pi 5 image with the probe of the RP1 (tests/rp1-probe, `cargo xtask pi5 --rp1`).
+pi5-rp1 = ["table-pi5"]
+# The Raspberry Pi 5 image with the RP1 service of step 2 (services/rp1, `cargo xtask pi5 --rp1-phy`).
+pi5-rp1-phy = ["table-pi5"]
+# The same with the program of step 3 (tests/gem-probe, `cargo xtask pi5 --gem-probe`): the RP1 service,
+# then a program that brings the Ethernet controller up, sends frames and shows what it receives.
+pi5-gem = ["pi5-rp1-phy"]
+# The same with the network service on the Ethernet controller (services/netd, `cargo xtask pi5 --gem-net`).
+pi5-gem-net = ["pi5-rp1-phy"]
+# The table of the image of the release (`cargo xtask pi5 --release-image`): the shell with the
+# network and the SSH server. With `pi5-qemu` the network service drives the Virtio device.
+pi5-shell-net = ["pi5-gem-net"]
+# The probe of restarts of the Ethernet driver and `rp1` (`cargo xtask pi5 --gem-net --gem-cycle*`):
+# the ends their probe features make on purpose are not counted toward a broken record.
+pi5-gem-cycle = ["pi5-gem-net"]
 table-rtbench-vz = []
 table-rtbench-posix = []
 table-rtbench-posix-vz = []
@@ -455,6 +472,7 @@ levels = { path = "../../lib/levels" }
 abi = { path = "../../lib/abi" }
 console-line = { path = "../../lib/console-line" }
 bootimg = { path = "../../lib/bootimg" }
+kboot = { path = "../../kboot" }
 proto-data = { path = "../../proto/data" }
 proto-fs = { path = "../../proto/fs" }
 proto-init = { path = "../../proto/init", features = ["vpn"] }
@@ -477,6 +495,8 @@ rt = { path = "../../lib/rt" }
 # The tests compare the PCI numbers of the network records with the service's
 # (netd::pci).
 [dev-dependencies]
+# The tests of the reader of the device tree write trees of their own.
+kboot = { path = "../../kboot", features = ["builder"] }
 netd = { path = "../netd" }
 power = { path = "../power" }
 proto-comp = { path = "../../proto/comp" }

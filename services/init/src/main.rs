@@ -23,8 +23,10 @@ mod worker;
 use abi::{Access, Rights};
 use bootimg::{BootImage, Program};
 use core::cell::UnsafeCell;
+use init::ethernet;
 use init::labels::Labels;
 use init::resolve::{self, Store};
+use init::ssh_key;
 use init::table::{self, At, MAX_RECORDS, Record, TABLE};
 use proto_init::{OWN_ARGS_MAX, SERVICE_ARGS_FIXED};
 use rt::handle::{Memory, Process};
@@ -101,6 +103,9 @@ fn main(_: u64) -> u64 {
         wipe_seed(&init.process, init.seed);
         None
     };
+    // The copy of the device tree is read once, and its memory goes back to init's quota before
+    // any service starts.
+    from_tree(&init.process, init.device_tree, table);
     let programs = match programs(&init.process, &init.boot_image) {
         Ok(programs) => programs,
         Err(r) => {
@@ -162,6 +167,61 @@ fn wipe_seed(process: &Handle<Process>, seed: Handle<Memory>) {
         let _ = unsafe { sys::mem_unmap(process, SEED_WINDOW, 4096) };
     }
     drop(seed);
+}
+
+/// Where init maps the copy of the device tree.
+const TREE_WINDOW: usize = 0x65_0000_0000;
+
+/// What the records of `table` take from the copy of the device tree, kept for the arguments of
+/// their instances: the Ethernet address of a record that names an alias (`Record::mac_alias`,
+/// `init::ethernet`; zeros when the alias gives none) and the public key of the user from the
+/// command line for a record with `Record::ssh_key` (`init::ssh_key`). Then the copy goes:
+/// unmapped and its handle closed. A line for each says what came of it, with no byte of the
+/// address, the key or the command line.
+fn from_tree(process: &Handle<Process>, tree: Handle<Memory>, table: &[Record]) {
+    if !table.iter().any(|r| r.mac_alias.is_some() || r.ssh_key) {
+        return drop(tree);
+    }
+    let size = sys::memory_info(&tree).map_or(0, |info| info.size);
+    let mapped = sys::mem_map(process, &tree, 0, size, TREE_WINDOW, Access::Read).is_ok();
+    let bytes: &[u8] = if mapped {
+        // SAFETY: the copy is mapped read-only at TREE_WINDOW until the unmap below, and
+        // nothing reads `bytes` after it.
+        unsafe { core::slice::from_raw_parts(TREE_WINDOW as *const u8, size as usize) }
+    } else {
+        &[]
+    };
+    for (place, r) in table.iter().enumerate() {
+        if let Some(alias) = r.mac_alias {
+            match ethernet::address(bytes, alias) {
+                Some(address) => {
+                    worker::set_address(place, address);
+                    println!("init: {}: Ethernet address from the device tree", r.name);
+                }
+                None => println!("init: {}: no Ethernet address in the device tree", r.name),
+            }
+        }
+        if r.ssh_key {
+            match ssh_key::read(bytes) {
+                ssh_key::Key::Accepted(line) => {
+                    worker::set_key(&line);
+                    println!("init: {}: SSH key accepted", r.name);
+                }
+                ssh_key::Key::Absent => {
+                    println!("init: {}: no SSH key in the command line", r.name)
+                }
+                ssh_key::Key::Invalid => println!(
+                    "init: {}: the SSH key in the command line is not valid",
+                    r.name
+                ),
+            }
+        }
+    }
+    if mapped {
+        // SAFETY: the window is init's own, mapped above, and `bytes` is not used again.
+        let _ = unsafe { sys::mem_unmap(process, TREE_WINDOW, size) };
+    }
+    drop(tree);
 }
 
 /// Where init maps the ECAM it walks to find the functions the table names

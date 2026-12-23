@@ -1,0 +1,90 @@
+# /etc/rc.d/ssh-key-lib: the writing of the authorized_keys of the ordinary account `user`,
+# sourced by the boot scripts that get a key (`ec2-key` from the metadata of an instance,
+# `boot-key` from the command line). The script that sources it defines `say`, which prints
+# a line with its name; it sets `account`, `passwd` and `chown` or takes the values below.
+# The functions end the script when they cannot do their work.
+#
+# The key goes into a temporary file that `set -C` makes (it never writes through a link
+# that is already there), which takes its owner and mode before it is moved into place. A
+# home or a .ssh that is a symbolic link ends the script with nothing written.
+#
+# PASSWD_FILE, SSH_USER, SSH_DIR and SSH_CHOWN are for the checks of the image.
+
+account=${SSH_USER:-user}
+passwd=${PASSWD_FILE:-/etc/passwd}
+chown=${SSH_CHOWN:-chown}
+
+# find_account: sets `uid`, `gid`, `home` and `dir` of the account.
+find_account() {
+    # The account: its numbers and its home from the passwd file.
+    uid= gid= home=
+    while IFS=: read -r name _ id group _ dirname _; do
+        if [ "$name" = "$account" ]; then
+            uid=$id gid=$group home=$dirname
+            break
+        fi
+    done <"$passwd"
+    # The identifier is compared as a number: leading zeros come off first (`0000` is 0).
+    case $uid in
+        '' | *[!0-9]*) uid=0 ;;
+    esac
+    while :; do
+        case $uid in
+            0?*) uid=${uid#0} ;;
+            *) break ;;
+        esac
+    done
+    if [ "${#uid}" -gt 9 ] || [ "$uid" -lt 1000 ]; then
+        say "no account $account with an identifier of 1000 or more, SSH stays off"
+        exit 1
+    fi
+    case $gid in
+        '' | *[!0-9]*)
+            say "the group of $account is not a number, SSH stays off"
+            exit 1
+            ;;
+    esac
+    case $home in
+        /?* | /) ;;
+        *)
+            say "the home of $account is not an absolute path, SSH stays off"
+            exit 1
+            ;;
+    esac
+    case /$home/ in
+        */../* | */./*)
+            say "the home of $account holds a dot component, SSH stays off"
+            exit 1
+            ;;
+    esac
+    dir=${SSH_DIR:-$home/.ssh}
+}
+
+# write_key KEY: the line KEY becomes the authorized_keys of the account.
+write_key() {
+    key=$1
+    umask 077
+    if [ -L "$home" ] || [ -L "$dir" ]; then
+        say "$home or $dir is a symbolic link, SSH stays off"
+        exit 1
+    fi
+    # A home that is not there yet (an image with no data volume, at each boot) is made empty.
+    if [ ! -d "$home" ]; then
+        mkdir -p "$home" || exit 1
+        $chown "$uid:$gid" "$home" || exit 1
+        chmod 700 "$home"
+        say "$home is made empty: it is in memory and is lost at a reboot"
+    fi
+    mkdir -p "$dir" || exit 1
+    $chown "$uid:$gid" "$dir" || exit 1
+    chmod 700 "$dir"
+    tmp=$dir/.authorized_keys.$$
+    rm -f "$tmp"
+    (
+        set -C
+        printf '%s\n' "$key" >"$tmp"
+    ) || exit 1
+    $chown "$uid:$gid" "$tmp" || exit 1
+    chmod 600 "$tmp"
+    mv -f "$tmp" "$dir/authorized_keys" || exit 1
+}

@@ -8,8 +8,8 @@
 //! the access its place in the program gives it (W^X); the stack the same
 //! way right under abi::INIT_STACK_TOP, with an unmapped guard page below;
 //! the first thread with its message buffer at abi::INIT_MSGBUF; init's
-//! first handles, the boot image and the page of the boot seed among them as
-//! memory objects; and the
+//! first handles, the boot image, the page of the boot seed and the copy of
+//! the device tree among them as memory objects; and the
 //! thread started at the entry, FIFO at 63 with x0 = 0. Init has four
 //! mappings, or fewer when its program has no read-only data or data.
 //! bootimg::Program::parse checked that the segments, the stack and the
@@ -74,8 +74,14 @@ pub fn start(program: &Program<'_>, image: kboot::bootinfo::Region, boot: &crate
         }
     }
     let pages = (image.size / PAGE_SIZE) as usize;
+    #[cfg(feature = "break-tree-copy-early")]
+    let tree = tree_copy(p, boot);
     let seed = seed_page(p, boot);
     let identity = identity_page(p, boot);
+    // After the two seeds left the tree, with every further copy of them.
+    clear_seed_copies(boot);
+    #[cfg(not(feature = "break-tree-copy-early"))]
+    let tree = tree_copy(p, boot);
     let section = crate::obj::lock();
     let image_object = memory::create_boot(p, image.base, pages)
         .unwrap_or_else(|e| failed("no memory object for the boot image", e));
@@ -90,7 +96,7 @@ pub fn start(program: &Program<'_>, image: kboot::bootinfo::Region, boot: &crate
     .unwrap_or_else(|e| failed("no thread", e));
     thread::give_buffer(t, abi::INIT_MSGBUF as usize)
         .unwrap_or_else(|e| failed("no message buffer", e));
-    process::install_init_handles(p, t, image_object, seed, identity)
+    process::install_init_handles(p, t, image_object, seed, identity, tree)
         .unwrap_or_else(|e| failed("no handles", e));
     thread::start(t).unwrap_or_else(|e| failed("its thread did not start", e));
     // SAFETY: the references `create`, `create_boot` and `create_init` handed
@@ -101,6 +107,7 @@ pub fn start(program: &Program<'_>, image: kboot::bootinfo::Region, boot: &crate
         memory::release(image_object, PRIORITY);
         memory::release(seed, PRIORITY);
         memory::release(identity, PRIORITY);
+        memory::release(tree, PRIORITY);
         thread::release(t, PRIORITY);
         process::release(p, PRIORITY);
     }
@@ -139,6 +146,57 @@ fn identity_page(p: NonNull<Process>, boot: &crate::boot::Boot) -> NonNull<memor
     );
     if !clear {
         kprintln!("identity   NOT CLEARED: a found copy still holds bytes");
+    }
+    m
+}
+
+/// Writes zeros over every value of kboot::bootinfo::SEED_PROPERTIES in the tree. The parser
+/// records one boot seed and at most IDENTITY_COPIES identity seeds, which `take_seed` and
+/// `take_identity` clear; an odd tree may hold more, and they must not reach init. One pass
+/// over the tree, once, before init.
+#[cfg(not(feature = "ktest"))]
+fn clear_seed_copies(boot: &crate::boot::Boot) {
+    let at = (LINEAR_BASE + boot.dtb.base as usize) as *mut u8;
+    // SAFETY: the blob `collect` parsed, RAM that the linear map writes; the wipes before this
+    // are over, and no reference into the blob is alive.
+    let blob = unsafe { core::slice::from_raw_parts_mut(at, boot.dtb.size as usize) };
+    if kboot::fdt::clear_values(blob, &kboot::bootinfo::SEED_PROPERTIES).is_err() {
+        kprintln!("seed       the device tree was not read again");
+    }
+}
+
+/// The copy of the device tree for init (abi::INIT_DEVICE_TREE), a memory object that init
+/// pays for: the tree up to the end of its last block, with that length as the `totalsize` of
+/// the copy, so that the free space at the tail of the tree, which may hold old values, stays
+/// behind (gaps between the blocks are part of the copy). One page of zeros for a tree above abi::INIT_DEVICE_TREE_MAX. Once, before init runs, with
+/// interrupts masked: the copy is at most INIT_DEVICE_TREE_MAX bytes.
+#[cfg(not(feature = "ktest"))]
+fn tree_copy(p: NonNull<Process>, boot: &crate::boot::Boot) -> NonNull<memory::Memory> {
+    let total = boot.dtb.size as usize;
+    let used = if total <= abi::INIT_DEVICE_TREE_MAX {
+        let at = (LINEAR_BASE + boot.dtb.base as usize) as *const u8;
+        // SAFETY: the blob `collect` parsed, RAM that the linear map reaches; the writes to it
+        // (the wipes of the seeds) are over before this slice is made, and it ends with this
+        // function.
+        let blob = unsafe { core::slice::from_raw_parts(at, total) };
+        kboot::fdt::Fdt::new(blob).map_or(0, |fdt| fdt.used_size())
+    } else {
+        0
+    };
+    let page = PAGE_SIZE as usize;
+    let m = memory::create_whole(p, used.div_ceil(page).max(1))
+        .unwrap_or_else(|e| failed("no device tree copy", e));
+    for i in 0..used.div_ceil(page) {
+        let from = (LINEAR_BASE + boot.dtb.base as usize + i * page) as *const u8;
+        let to = (LINEAR_BASE + memory::frame(m, i) as usize) as *mut u8;
+        // SAFETY: the source lies in the blob, whose first `used` bytes are within `total`;
+        // the frame is the object's, zeroed and a page long; init has not started.
+        unsafe { core::ptr::copy_nonoverlapping(from, to, page.min(used - i * page)) };
+    }
+    if used != 0 {
+        let at = (LINEAR_BASE + memory::frame(m, 0) as usize) as *mut u32;
+        // SAFETY: the second word of the object's first frame, the `totalsize` of the copy.
+        unsafe { at.add(1).write((used as u32).to_be()) };
     }
     m
 }

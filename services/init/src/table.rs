@@ -755,8 +755,8 @@ pub struct Record {
     /// An exit with this code tells that a service the record depends on ended, and the record
     /// follows it (the layer service ends with the code 6 when the data file service goes). The
     /// failure restarts the record after the pause but is not one of the BREAK_AFTER failures within
-    /// WINDOW_NS: the end that caused it is counted for the other service. `None` for every other
-    /// record.
+    /// WINDOW_NS: the end that caused it is counted for the other service. The launcher of the
+    /// Pi 5 names the code 0, the `exit` of its console shell. `None` for every other record.
     pub follows_exit: Option<u64>,
     /// The highest level of the threads of the record that call services (the services it
     /// `connects` to), counting the calls a thread makes when it starts (a service starts again
@@ -768,6 +768,15 @@ pub struct Record {
     /// (xtask/src/levels_doc.rs), which fails when a module that runs on the switch's thread
     /// calls a service.
     pub calls_at: u8,
+    /// The alias of the device tree that names the Ethernet controller of the record, `ethernet0`
+    /// for one: init appends the 6 bytes of its address (`ethernet::address`) to the arguments
+    /// of each instance, after `args`, zeros when the tree gives none. `None` for a record that
+    /// gets no address.
+    pub mac_alias: Option<&'static str>,
+    /// The record gets the public key of the user from the command line, when there is a well
+    /// formed one (`ssh_key`): init appends `ssh-ed25519 AAAA...` and a zero byte to the
+    /// arguments of each instance, one more argument of a POSIX program.
+    pub ssh_key: bool,
 }
 
 impl Record {
@@ -870,6 +879,8 @@ impl Record {
         broken_after: None,
         follows_exit: None,
         calls_at: 0,
+        mac_alias: None,
+        ssh_key: false,
     };
 
     /// The watchdog of a service; None for a client.
@@ -1648,7 +1659,13 @@ pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
     } else {
         0
     };
-    let own = r.args.len() + 8 * r.dma.len() + roots_line;
+    let address = r.mac_alias.map_or(0, |_| crate::ethernet::ADDRESS_LEN);
+    let key = if r.ssh_key {
+        crate::ssh_key::LINE_LEN + 1
+    } else {
+        0
+    };
+    let own = r.args.len() + 8 * r.dma.len() + roots_line + address + key;
     if own > OWN_ARGS_MAX {
         return Err(TableError::Args { record, len: own });
     }
@@ -1831,6 +1848,7 @@ pub mod late;
 #[cfg(any(feature = "table-posix-lock-ring", test))]
 pub mod lock_ring;
 pub mod lvgl;
+pub mod mac;
 pub mod net;
 pub mod never;
 pub mod normal;
@@ -1851,6 +1869,7 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-never-policy") as usize
     + cfg!(feature = "table-late-connect") as usize
     + cfg!(feature = "table-cycle") as usize
+    + cfg!(feature = "table-mac") as usize
     + cfg!(feature = "table-ceiling") as usize
     + cfg!(feature = "table-budget-journal") as usize
     + cfg!(feature = "vz") as usize
@@ -2140,6 +2159,7 @@ const _: () = assert!(
     feature = "table-shutdown",
     feature = "table-stop-handlers",
     feature = "table-power-button",
+    feature = "table-mac",
     feature = "table-aws-qemu",
     feature = "table-pi5"
 )))]
@@ -2282,6 +2302,8 @@ pub const TABLE: &[Record] = shutdown::TABLE;
 pub const TABLE: &[Record] = shutdown::STOP_TABLE;
 #[cfg(feature = "table-power-button")]
 pub const TABLE: &[Record] = shutdown::POWER_BUTTON_TABLE;
+#[cfg(feature = "table-mac")]
+pub const TABLE: &[Record] = mac::TABLE;
 pub use crate::resolve::table;
 /// The platform a table with places by function (`At`) resolves them on.
 #[cfg(feature = "table-aws")]
@@ -2950,6 +2972,8 @@ mod tests {
             broken_after: None,
             follows_exit: None,
             calls_at: 0,
+            mac_alias: None,
+            ssh_key: false,
         }
     }
 
@@ -3859,6 +3883,22 @@ mod tests {
                 "{stop:?}"
             );
         }
+    }
+
+    /// The line of the key counts into the own arguments with its zero byte.
+    #[test]
+    fn the_key_of_the_user_counts_into_the_arguments() {
+        let room = OWN_ARGS_MAX - crate::ssh_key::LINE_LEN - 1;
+        let with = |len: usize| Record {
+            args: Box::leak(vec![7; len].into_boxed_slice()),
+            ssh_key: true,
+            ..service("launcher", 40, 40)
+        };
+        assert!(check_one(with(room)).is_ok());
+        assert!(matches!(
+            check_one(with(room + 1)),
+            Err(TableError::Args { .. })
+        ));
     }
 
     /// No two records of a table hold windows on one page: a device window
@@ -5806,14 +5846,17 @@ mod tests {
             pkg::LAYERD.broken_after,
             Some((8, 3, 2 * crate::restart::WINDOW_NS))
         );
-        // No other record names an exit code but the data file service's stuck exit.
+        // No other record names an exit code but the data file service's stuck exit and the early
+        // stop of the Pi 5's `rp1`.
         let named: Vec<&str> = table()
             .iter()
             .filter(|r| r.broken_after.is_some())
             .map(|r| r.name)
             .collect();
         assert!(
-            named.iter().all(|n| *n == "layerd" || *n == "datafs"),
+            named
+                .iter()
+                .all(|n| ["layerd", "datafs", "rp1"].contains(n)),
             "{named:?}"
         );
     }

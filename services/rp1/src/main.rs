@@ -1,0 +1,225 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! The RP1 service (stafeto#1230). The logic is the library's (`rp1::run`); this file maps the
+//! windows init gives the record `rp1`, carries the reads and writes, and stays alive for init to
+//! restart it if it ends: a restart beside a running driver leaves the PHY alone. A run that did
+//! not do its work ends with `NOT_READY`, which the record takes as final.
+//!
+//! - `bridge`: the PCIe bridge's registers from 0x4000 to 0xa000 of its block (the status, the
+//!   window registers and the external configuration);
+//! - `rp1`: BAR1 of the RP1 as the bridge window puts it, from its start to the end of the page
+//!   of the `MSIX_CFG` registers. The code writes the registers of `rp1::allowed` and no others.
+//! - `mip`, `msix`: the MIP and the first page of BAR0 (the MSI-X table), for the interrupt's
+//!   path (`rp1::irq`).
+//!
+//! The pause after each printed line keeps the kernel's log from dropping records (a program
+//! prints faster than the port sends), and the wait at the start lets the services that come up
+//! with the program say what they have to say.
+
+#![no_std]
+#![no_main]
+
+use abi::{Access, Rights};
+use core::fmt::Write;
+use rp1::Hw;
+use rp1::irq::Area;
+use rt::handle::{Memory, Resource};
+use rt::{Handle, mmio, sys, time};
+
+rt::entry!(main);
+
+const BRIDGE_AT: usize = 0x10_0000_0000;
+const BRIDGE_LEN: u64 = 0x6000;
+/// The offset of the page in the bridge block.
+const BRIDGE_BASE: usize = 0x4000;
+const RP1_AT: usize = 0x11_0000_0000;
+/// The external configuration's data and index (0x8000 and 0x9000 of the bridge's block).
+const CFG_BASE: usize = 0x8000;
+const MIP_AT: usize = 0x13_0000_0000;
+const TABLE_AT: usize = 0x14_0000_0000;
+const PAGE_LEN: u64 = 0x1000;
+const LINE_MS: u64 = 25;
+const START_MS: u64 = 1500;
+const SETTLE_MS: u64 = 100;
+const NO_START_DATA: u64 = 1;
+const NOT_REGISTERED: u64 = 2;
+const NO_WINDOW: u64 = 3;
+const NOT_MAPPED: u64 = 4;
+/// The end of a run that stopped early: the record is marked broken at once, so the records that
+/// wait for READY start.
+const NOT_READY: u64 = 5;
+/// The end a probe of restarts makes on purpose (`probe-rp1-cycle`, `probe-rp1-follow`).
+const PROBE_END: u64 = 6;
+/// The label of the timer of the beat, and its period.
+const TIMER_LABEL: u64 = 1;
+const BEAT_NS: u64 = 2_000_000_000;
+/// The period of the look of `probe-rp1-follow`, and the life of `probe-rp1-cycle`.
+const LOOK_NS: u64 = 10_000_000;
+const CYCLE_NS: u64 = 7_000_000_000;
+
+struct Console;
+
+impl Write for Console {
+    fn write_str(&mut self, text: &str) -> core::fmt::Result {
+        for line in text.split_inclusive('\n') {
+            rt::print!("{line}");
+            pause_us(LINE_MS * 1000);
+        }
+        Ok(())
+    }
+}
+
+/// A wait of `us` microseconds of the counter; it yields to the threads of its own level.
+fn pause_us(us: u64) {
+    let until = time::now() + time::frequency() * us / 1_000_000;
+    while time::now() < until {
+        let _ = sys::yield_now();
+    }
+}
+
+/// The address of word `offset` of `area` in this process.
+fn area_address(area: Area, offset: usize) -> usize {
+    let (at, len, from) = match area {
+        Area::Bridge => (BRIDGE_AT, BRIDGE_LEN, BRIDGE_BASE),
+        Area::Config => (BRIDGE_AT + CFG_BASE - BRIDGE_BASE, 0x2000, 0),
+        Area::Mip => (MIP_AT, PAGE_LEN, 0),
+        Area::Table => (TABLE_AT, PAGE_LEN, 0),
+    };
+    assert!(offset.is_multiple_of(4) && offset >= from && offset + 4 <= from + len as usize);
+    at + offset - from
+}
+
+struct Board;
+
+impl Hw for Board {
+    fn bridge(&self, offset: usize) -> u32 {
+        assert!(offset >= BRIDGE_BASE && offset + 4 <= BRIDGE_BASE + BRIDGE_LEN as usize);
+        // SAFETY: the window `bridge` is mapped at BRIDGE_AT for BRIDGE_LEN bytes as device memory
+        // and the offset is aligned and within it.
+        unsafe { mmio::read32(BRIDGE_AT + offset - BRIDGE_BASE) }
+    }
+
+    fn read(&self, offset: u32) -> u32 {
+        assert!(offset.is_multiple_of(4) && offset + 4 <= rp1::WINDOW_LEN);
+        // SAFETY: the window `rp1` is mapped at RP1_AT for WINDOW_LEN bytes as device memory and
+        // the offset is aligned and within it.
+        unsafe { mmio::read32(RP1_AT + offset as usize) }
+    }
+
+    fn write(&mut self, offset: u32, value: u32) {
+        assert!(offset.is_multiple_of(4) && offset + 4 <= rp1::WINDOW_LEN && rp1::allowed(offset));
+        // SAFETY: as for `read`; the offset is one of the registers the service may write.
+        unsafe { mmio::write32(RP1_AT + offset as usize, value) }
+    }
+
+    fn area(&self, area: Area, offset: usize) -> u32 {
+        if area == Area::Bridge {
+            return self.bridge(offset);
+        }
+        let at = area_address(area, offset);
+        // SAFETY: `area_address` checked that the word lies in a window mapped as device memory.
+        unsafe { mmio::read32(at) }
+    }
+
+    fn area_write(&mut self, area: Area, offset: usize, value: u32) {
+        let at = area_address(area, offset);
+        // SAFETY: as for `area`; `rp1::irq` writes the registers of its own list.
+        unsafe { mmio::write32(at, value) }
+    }
+
+    fn pause_us(&self, us: u32) {
+        pause_us(u64::from(us));
+    }
+
+    fn settle(&self) {
+        pause_us(SETTLE_MS * 1000);
+    }
+}
+
+fn map(s: &rt::startup::Startup, memory: &Handle<Memory>, len: u64, at: usize) -> bool {
+    sys::mem_map(&s.process, memory, 0, len, at, Access::ReadWrite).is_ok()
+}
+
+fn main(_: u64) -> u64 {
+    let Ok(mut s) = rt::startup() else {
+        return NO_START_DATA;
+    };
+    if let Ok(console) = s.take::<Resource>("console") {
+        rt::console::set(console);
+    }
+    let Ok(channel) = sys::channel_create(1) else {
+        return NOT_REGISTERED;
+    };
+    let Ok(mut got) = rt::service::register(&s.parent, &channel) else {
+        return NOT_REGISTERED;
+    };
+    let (Ok(bridge), Ok(rp1)) = (got.take::<Memory>("bridge"), got.take::<Memory>("rp1")) else {
+        return NO_WINDOW;
+    };
+    let (Ok(mip), Ok(table)) = (got.take::<Memory>("mip"), got.take::<Memory>("msix")) else {
+        return NO_WINDOW;
+    };
+    if !map(&s, &mip, PAGE_LEN, MIP_AT) || !map(&s, &table, PAGE_LEN, TABLE_AT) {
+        return NOT_MAPPED;
+    }
+    if !map(&s, &bridge, BRIDGE_LEN, BRIDGE_AT)
+        || !map(&s, &rp1, u64::from(rp1::WINDOW_LEN), RP1_AT)
+    {
+        return NOT_MAPPED;
+    }
+    // A restart does not wait: the services that come up with the system have long said theirs.
+    if !rp1::in_use(&Board) {
+        pause_us(START_MS * 1000);
+    }
+    rt::println!("rp1: service starts");
+    let outcome = rp1::run(&mut Board, &mut Console);
+    rt::println!("rp1: done, {outcome:?}");
+    if !outcome.ready() {
+        return NOT_READY;
+    }
+    // The records that wait for this one start once the PHY is as the run left it.
+    if rt::service::ready(&s.parent).is_err() {
+        rt::println!("rp1: READY was refused");
+    }
+    stay(&s)
+}
+
+/// Beats for init until it ends the service.
+fn stay(s: &rt::startup::Startup) -> u64 {
+    let Ok(channel) = sys::channel_create(1) else {
+        return NOT_REGISTERED;
+    };
+    let Ok(view) = sys::handle_label(&channel, Rights::RECEIVE, TIMER_LABEL, 1) else {
+        return NOT_REGISTERED;
+    };
+    let Ok(timer) = sys::timer_create(&view, 1) else {
+        return NOT_REGISTERED;
+    };
+    let follow = cfg!(feature = "probe-rp1-follow");
+    let period = if follow { LOOK_NS } else { BEAT_NS };
+    let began = time::ticks_to_ns(time::now());
+    let mut beat_at = 0;
+    let mut used = false;
+    loop {
+        let now = time::ticks_to_ns(time::now());
+        if now >= beat_at {
+            let _ = sys::send(&s.parent, &proto_init::Method::Heartbeat.header().bytes());
+            beat_at = now + BEAT_NS;
+        }
+        if cfg!(feature = "probe-rp1-cycle") && now - began >= CYCLE_NS {
+            rt::println!("rp1: probe: ending");
+            return PROBE_END;
+        }
+        if follow {
+            let at_work = rp1::in_use(&Board);
+            if used && !at_work {
+                rt::println!("rp1: probe: ending, the driver's controller stopped");
+                return PROBE_END;
+            }
+            used |= at_work;
+        }
+        let _ = sys::timer_set(&timer, now + period);
+        let _ = sys::receive(&channel);
+    }
+}
