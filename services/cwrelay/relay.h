@@ -27,7 +27,8 @@ struct relay {
     struct config config;
     struct credentials role;
     char region[64], instance[32], token[2049];
-    time_t renew, circuit;
+    /* When to renew the metadata token, when to ask again for the role, when to send again. */
+    time_t renew, ask, circuit;
     CURL *metadata, *upstream[3];
     char body[BODY_MAX + 1];
     size_t used;

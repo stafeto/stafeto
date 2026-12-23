@@ -51,6 +51,8 @@ handshake CPU, full and resumed, and the peak memory are measured on AWS.
 The credentials of the role live in the memory of the program: never in an argument, a file or a
 log line. A dead endpoint (three failures to talk to it in a row) opens a circuit for 30 s; a 403
 drops the credentials and opens the circuit for 5 minutes after the second one.
+The credentials are asked for again 15 minutes before their end. While the metadata service still
+gives out the old ones, they stay in use, and the next ask comes a minute later.
 
 ## Tests
 
