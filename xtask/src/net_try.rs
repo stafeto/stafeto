@@ -65,8 +65,9 @@ const MIRROR_PORT: u16 = 8443;
 /// `layer-time`, which only the image of the measurement of the layered root has (`aws image
 /// --layered`), and `layer-cli`, which only the image of the probe of the command `layer` has
 /// (`cargo xtask layer-cli`); the list skips a script the image has no file for.
-const SCRIPTS: [&str; 7] = [
+const SCRIPTS: [&str; 8] = [
     "ec2-key",
+    "boot-key",
     "dropbear",
     "landing",
     "web",
@@ -2418,7 +2419,7 @@ mod tests {
         let line = rc.lines().find(|l| l.starts_with("for name in ")).unwrap();
         assert_eq!(
             line,
-            "for name in ec2-key dropbear landing web fast layer-time layer-cli; do"
+            "for name in ec2-key boot-key dropbear landing web fast layer-time layer-cli; do"
         );
         let names: Vec<&str> = line["for name in ".len()..line.len() - 4]
             .split_whitespace()

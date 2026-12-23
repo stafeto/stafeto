@@ -391,7 +391,7 @@ static UTMPX: [u8; 400] = {
 /// The files the base system owns in the shell image (init and the
 /// services): their directories, the RAM service and the files of the
 /// accounts and the device nodes. Every other file belongs to a package.
-const SYSTEM_PATHS: [&str; 92] = [
+const SYSTEM_PATHS: [&str; 94] = [
     "/bin",
     "/lib",
     "/lib/libc.so",
@@ -444,7 +444,9 @@ const SYSTEM_PATHS: [&str; 92] = [
     // The boot script and the files it runs (`rc_files`).
     "/etc/rc",
     "/etc/rc.d",
+    "/etc/rc.d/ssh-key-lib",
     "/etc/rc.d/ec2-key",
+    "/etc/rc.d/boot-key",
     "/etc/rc.d/dropbear",
     "/etc/rc.d/fast",
     // The image of the try-out on EC2: the page written at boot, the web server's start, and the
@@ -1682,7 +1684,7 @@ const NETD_CONF_TSO: &[u8] = b"tso 1\n";
 
 /// The boot script `/etc/rc` that the launcher runs at each boot (tests/ash-launcher), and
 /// the files of `/etc/rc.d` it runs: `ec2-key` writes the key of the instance's key pair
-/// and `dropbear` starts the SSH server that reads it (tools/rc).
+/// (with `ssh-key-lib`, shared with `boot-key` of the Raspberry Pi 5) and `dropbear` starts the SSH server that reads it (tools/rc).
 pub fn rc_files() -> Vec<RootFile> {
     vec![
         of(
@@ -1693,10 +1695,23 @@ pub fn rc_files() -> Vec<RootFile> {
         ),
         dir("/etc/rc.d"),
         of(
+            "/etc/rc.d/ssh-key-lib",
+            0o644,
+            ROOT,
+            Source::Bytes("ssh-key-lib", include_bytes!("../../tools/rc/ssh-key-lib")),
+        ),
+        of(
             "/etc/rc.d/ec2-key",
             0o755,
             ROOT,
             Source::Bytes("ec2-key", include_bytes!("../../tools/rc/ec2-key")),
+        ),
+        // Writes nothing without the argument that the launcher gives on the Raspberry Pi 5.
+        of(
+            "/etc/rc.d/boot-key",
+            0o755,
+            ROOT,
+            Source::Bytes("boot-key", include_bytes!("../../tools/rc/boot-key")),
         ),
         of(
             "/etc/rc.d/dropbear",

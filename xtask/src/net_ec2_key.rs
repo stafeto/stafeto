@@ -662,6 +662,13 @@ mod tests {
             vec![
                 ("PASSWD_FILE", passwd.display().to_string()),
                 ("SSH_CHOWN", "true".to_owned()),
+                (
+                    "SSH_LIB",
+                    crate::root()
+                        .join("tools/rc/ssh-key-lib")
+                        .display()
+                        .to_string(),
+                ),
             ],
         )
     }
@@ -738,6 +745,45 @@ mod tests {
                 assert_eq!(lines.len(), 2);
             } else if mode == Mode::Refuse {
                 assert_eq!(lines.len(), 1, "no request without a token: {lines:?}");
+            }
+        }
+    }
+
+    /// `boot-key` with the host's `sh`: the argument becomes the authorized_keys of the account,
+    /// no argument or another one writes nothing, and no line holds the key.
+    #[test]
+    fn boot_key_writes_the_argument_on_a_host() {
+        let script = crate::root().join("tools/rc/boot-key");
+        let work = crate::target_dir().join("boot-key-host");
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(&work).unwrap();
+        let key =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f";
+        let two_lines = format!("{key}\nssh-ed25519 AAAA");
+        let refused = "boot-key: the argument is not an ed25519 public key, SSH stays off";
+        for (name, argument, written, ok) in [
+            ("key", Some(key), true, true),
+            ("none", None, false, true),
+            ("empty", Some(""), false, true),
+            ("rsa", Some("ssh-rsa AAAA"), false, false),
+            ("kind", Some("ssh-ed25519 "), false, false),
+            ("lines", Some(two_lines.as_str()), false, false),
+        ] {
+            let (home, env) = account(&work, name, 1000);
+            let out = Command::new("sh")
+                .arg(&script)
+                .args(argument)
+                .envs(env)
+                .output()
+                .unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(!text.contains("AAAA"), "{name}: {text}");
+            assert_eq!(out.status.success(), ok, "{name}: {out:?}");
+            assert_eq!(text.contains(refused), !ok, "{name}: {text}");
+            let keys = home.join(".ssh/authorized_keys");
+            assert_eq!(keys.exists(), written, "{name}");
+            if written {
+                assert_eq!(std::fs::read_to_string(keys).unwrap(), format!("{key}\n"));
             }
         }
     }
@@ -905,6 +951,7 @@ mod tests {
                 .env("IMDS_HOST", "127.0.0.1")
                 .env("IMDS_PORT", "1")
                 .env("PASSWD_FILE", &passwd)
+                .env("SSH_LIB", crate::root().join("tools/rc/ssh-key-lib"))
                 .output()
                 .unwrap();
             let text = String::from_utf8_lossy(&out.stdout);
