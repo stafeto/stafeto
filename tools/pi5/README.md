@@ -59,5 +59,11 @@ UART connector) is root and asks for no password.
 - The data live in memory and are lost at a restart. Nothing is written to the card.
 - There is no USB, screen or Wi-Fi.
 - The clock starts at 2026-01-01.
-- The network controller can reach all of the memory of the machine: its window into memory is
-  not narrowed yet.
+
+## Known limits of the network
+
+- The Ethernet driver of the Raspberry Pi 5 is experimental. It was tested on one board, at 1000 and 100 Mbit/s full duplex. 10 Mbit/s and half duplex are untested.
+- The Ethernet controller can read and write all of the board's memory, including the kernel's. A fault in the driver or the controller can therefore corrupt any memory or send its contents to the network, and the controller may report no error. The network service is part of the trusted base on this board.
+- Recovery from a fault loses the frames in flight. A restart of the network service takes about 2 seconds, or up to 20 seconds together with the `rp1` service, and closes all TCP connections. After five failures within a minute, or if the transmitter does not stop, the network stays off until a reboot.
+- A receiver that stops without an error is not detected.
+- A change of the link is noticed within about a second. The DHCP address is kept when the cable moves to another network, until the lease is renewed.
