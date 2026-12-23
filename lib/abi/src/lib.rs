@@ -1433,8 +1433,9 @@ pub const LOG_BATCH: usize = 12;
 /// Where a record holds its kind, the length of its text and its text.
 pub const LOG_KIND_AT: usize = 8;
 pub const LOG_LEN_AT: usize = 9;
-/// Byte 10 of a record that a peek at another CPU's ring gives: 1 when the
-/// kernel showed it on its console, 0 otherwise and in every other read.
+/// Byte 10 of a record that a read gives: 1 when the kernel showed it on its
+/// console, as a peek at another CPU's ring can find and every record of the
+/// boot log (`LOG_BOOT`) is; 0 otherwise and in every other read.
 pub const LOG_SHOWN_AT: usize = 10;
 pub const LOG_TEXT_AT: usize = 16;
 /// The kind of a record of debug_write's bytes.
@@ -1456,10 +1457,10 @@ const _: () = assert!(LOG_TEXT_AT + LOG_TEXT == LOG_RECORD);
 /// the message buffer, 0 to LOG_BATCH; the records nobody showed or took
 /// that the ring wrote over since the last read; and the records nobody
 /// showed or took that are left after these. That is the meaning for `take`.
-/// For a read that takes nothing (a peek) `lost` counts every record written
-/// over before the cursor, shown ones too, and `left` the records after the
-/// batch; for `LOG_BOOT` they are the records that did not fit and the
-/// records left.
+/// For a read that takes nothing (a peek) `lost` counts the records from the
+/// cursor up to the oldest one left in the ring, shown ones too, and `left` the
+/// records after the batch; for `LOG_BOOT` they are the records that did not
+/// fit and the records left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LogBatch {
     pub count: u64,

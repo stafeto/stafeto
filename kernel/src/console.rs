@@ -306,12 +306,15 @@ fn putc_16550(byte: u8) {
 /// Nothing without a port.
 pub fn write_bytes(bytes: &[u8]) {
     let held = lock_port();
+    // Read before the bytes go out: a window another CPU makes while this write runs leaves the
+    // whole line on the port and in the log.
+    let closed = BOOT_CLOSED.load(Relaxed);
     put_bytes(bytes);
     // The boot log keeps what the kernel put on its port until a driver took
     // it (spec 3.2): under the port's lock, so its order is the port's, and
     // only with the lock really held, with no report that ends in a panic
-    // writing and no device window made so far. O(LINE).
-    if held.0 && port().size > 0 && !TAKEN.load(Relaxed) && !BOOT_CLOSED.load(Relaxed) {
+    // writing and no device window made when the write began. O(LINE).
+    if held.0 && port().size > 0 && !TAKEN.load(Relaxed) && !closed {
         crate::log::boot_add(bytes);
     }
 }
