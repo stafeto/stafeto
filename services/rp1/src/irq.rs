@@ -59,6 +59,26 @@ const CAP_MSIX: u32 = 0x11;
 const MSIX_ENABLE: u32 = 1 << 31;
 const MSIX_FUNCTION_MASK: u32 = 1 << 30;
 
+/// The registers the service may write in the blocks of the interrupt's path: the four words of
+/// inbound window 2, the three words of the MIP, the entry of the vector and, in the
+/// configuration space, a word of the capability list (the caller checks it is MSI-X's).
+pub fn allowed(area: Area, offset: usize) -> bool {
+    offset.is_multiple_of(4)
+        && match area {
+            Area::Bridge => {
+                [WIN2_BAR_LO, WIN2_BAR_HI, WIN2_REMAP_LO, WIN2_REMAP_HI].contains(&offset)
+            }
+            Area::Config => (0x40..0x100).contains(&offset),
+            Area::Mip => [MIP_CFGL_HOST, MIP_MASKL_HOST, MIP_MASKL_VPU].contains(&offset),
+            Area::Table => (ENTRY..ENTRY + 16).contains(&offset),
+        }
+}
+
+/// Whether `word`, the first of a capability, is that of MSI-X.
+pub fn is_msix_capability(word: u32) -> bool {
+    word & 0xff == CAP_MSIX
+}
+
 /// Why the interrupt was not set up: the driver then polls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {

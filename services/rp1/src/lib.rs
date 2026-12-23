@@ -163,8 +163,16 @@ impl<H: Hw, W: Write> Armed<'_, H, W> {
         self.hw.area(area, offset)
     }
 
-    /// Writes `value` to a block of the interrupt's path, and shows it.
+    /// Writes `value` to a block of the interrupt's path, and shows it. Only the registers of
+    /// [`irq::allowed`] are accepted; in the configuration space the word must be the capability
+    /// of MSI-X.
     pub fn area_write(&mut self, area: irq::Area, offset: usize, value: u32) {
+        assert!(
+            irq::allowed(area, offset)
+                && (area != irq::Area::Config
+                    || irq::is_msix_capability(self.hw.area(area, offset))),
+            "rp1: a write to {area:?} {offset:#x} is not allowed"
+        );
         let _ = writeln!(
             self.out,
             "rp1: write {area:?} {offset:#06x} <- {value:#010x}"
@@ -722,6 +730,44 @@ mod tests {
         let mut text = String::new();
         let mut a = arm(&mut b, &mut text).ok().unwrap();
         a.write(CLOCKS + 0x8000, 1);
+    }
+
+    #[test]
+    fn the_blocks_of_the_interrupt_take_their_own_registers_only() {
+        use irq::{Area, allowed};
+        for (area, offset) in [
+            // Window 0 (the driver's DMA) and window 1 (the firmware's), and the outbound window.
+            (Area::Bridge, 0x402c),
+            (Area::Bridge, 0x4034),
+            (Area::Bridge, WIN0_LO),
+            (Area::Mip, 0x0),
+            (Area::Table, 0),
+            (Area::Table, irq::ENTRY + 16),
+            (Area::Config, 4),
+            (Area::Config, 0x10),
+        ] {
+            assert!(!allowed(area, offset), "{area:?} {offset:#x}");
+        }
+        assert!(allowed(Area::Bridge, irq::WIN2_BAR_LO));
+        assert!(allowed(Area::Table, irq::ENTRY + 12));
+    }
+
+    #[test]
+    #[should_panic(expected = "not allowed")]
+    fn a_write_to_window_zero_of_the_bridge_is_refused() {
+        let mut b = Board::new();
+        let mut text = String::new();
+        let mut a = arm(&mut b, &mut text).ok().unwrap();
+        a.area_write(irq::Area::Bridge, 0x402c, 0x15);
+    }
+
+    #[test]
+    #[should_panic(expected = "not allowed")]
+    fn a_write_to_a_capability_other_than_msi_x_is_refused() {
+        let mut b = Board::new();
+        let mut text = String::new();
+        let mut a = arm(&mut b, &mut text).ok().unwrap();
+        a.area_write(irq::Area::Config, 0x40, 1);
     }
 
     #[test]

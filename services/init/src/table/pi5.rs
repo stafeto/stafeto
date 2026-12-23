@@ -283,6 +283,8 @@ pub const RP1_SERVICE: Record = Record {
     restart: Restart::Never,
     console: true,
     log: false,
+    // Its registers (the GEM's and the bridge's inbound windows) together let it write any memory.
+    trusted: true,
     #[cfg(not(feature = "pi5-qemu"))]
     windows: &[
         Window {
@@ -745,6 +747,13 @@ mod tests {
     use super::*;
     use crate::table::{Confirm, Gate, Record, Write};
     use std::vec::Vec;
+
+    /// The service `rp1` reaches the windows of the bridge and the controller: trusted base.
+    #[cfg(feature = "pi5-rp1-phy")]
+    #[test]
+    fn the_rp1_service_is_in_the_trusted_base() {
+        assert!(RP1_SERVICE.trusted);
+    }
 
     /// A controller behind the bridge: whether the link is up and the transmitter still busy, and
     /// what init wrote.
