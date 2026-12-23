@@ -29,8 +29,9 @@ pub(crate) type Test = (&'static str, fn() -> Outcome);
 
 /// The values of init's first handles (rt::init_handles), which `main`
 /// keeps for the whole run: the system resource, which the console owns,
-/// init's process, its first thread, the boot image, the seed page and the identity page.
-static INIT: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
+/// init's process, its first thread, the boot image, the seed page, the identity page and
+/// the copy of the device tree.
+static INIT: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
 
 /// Keeps init's first handles for the whole run; the resource goes to the
 /// console, which owns it from then on.
@@ -41,6 +42,7 @@ pub(crate) fn keep(init: rt::InitHandles) {
     INIT[3].store(init.boot_image.into_raw().0, Relaxed);
     INIT[4].store(init.seed.into_raw().0, Relaxed);
     INIT[5].store(init.identity.into_raw().0, Relaxed);
+    INIT[6].store(init.device_tree.into_raw().0, Relaxed);
     rt::console::set(init.resource);
 }
 
@@ -81,6 +83,11 @@ pub(crate) fn identity() -> ManuallyDrop<Handle<Memory>> {
 
 /// Counter ticks of the counted loop the run starts with (main.rs,
 /// `loop_ticks`).
+/// The copy of the device tree, owned: the one test of it closes it.
+pub(crate) fn take_device_tree() -> Handle<Memory> {
+    Handle::from_raw(abi::Handle(INIT[6].swap(0, Relaxed)))
+}
+
 pub(crate) static LOOP_TICKS: AtomicU64 = AtomicU64::new(0);
 
 /// Whether the run is under -icount: the loop took 20 000 ticks and a

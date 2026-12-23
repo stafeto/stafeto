@@ -2332,6 +2332,7 @@ dependencies = [
  "abi",
  "bootimg",
  "console-line",
+ "kboot",
  "proto-init",
  "proto-wire",
  "rt",

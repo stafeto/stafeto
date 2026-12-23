@@ -124,6 +124,19 @@ impl<'a> Fdt<'a> {
         }
     }
 
+    /// The length of the blob up to the end of its last block (header, memory reservations,
+    /// structure, strings), at most `totalsize`. The bytes past it are free space that a writer
+    /// of the tree may have left with old values.
+    pub fn used_size(&self) -> usize {
+        // The reservations end with a pair of zeros.
+        let reserved = self.off_rsvmap + 16 * (self.reservations().count() + 1);
+        HEADER_SIZE
+            .max(reserved)
+            .max(self.off_struct + self.size_struct)
+            .max(self.off_strings + self.size_strings)
+            .min(self.data.len())
+    }
+
     /// The offset in the blob of `value`, a slice `walk` gave out.
     pub(crate) fn offset_of(&self, value: &[u8]) -> usize {
         value.as_ptr() as usize - self.data.as_ptr() as usize
@@ -322,6 +335,23 @@ mod tests {
 
     fn off_struct(blob: &[u8]) -> usize {
         be32(blob, 8).unwrap() as usize
+    }
+
+    /// The free space a writer leaves after the blocks is no part of the used length, and the
+    /// blob cut to that length parses to the same tree.
+    #[test]
+    fn used_size_ends_with_the_last_block() {
+        let blob = Builder::new().begin("").prop("a", b"1234").end().finish();
+        let used = Fdt::new(&blob).unwrap().used_size();
+        assert_eq!(used, blob.len());
+        let mut slack = blob.clone();
+        slack.resize(blob.len() + 4096, 0xa5);
+        slack[4..8].copy_from_slice(&((blob.len() + 4096) as u32).to_be_bytes());
+        assert_eq!(Fdt::new(&slack).unwrap().used_size(), used);
+        let mut cut = slack[..used].to_vec();
+        cut[4..8].copy_from_slice(&(used as u32).to_be_bytes());
+        assert!(Fdt::new(&cut).unwrap().walk(|_| {}).is_ok());
+        assert!(Fdt::new(VIRT).unwrap().used_size() <= VIRT.len());
     }
 
     #[test]

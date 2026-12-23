@@ -1959,7 +1959,7 @@ const _: () = assert!(
 );
 /// Tests the test init has (tests/init): its own count in `TESTS DONE`
 /// could drop a test with the line.
-const INIT_TESTS: u32 = 279;
+const INIT_TESTS: u32 = 280;
 /// The lines of the test init's
 /// `window_over_the_console_sends_debug_write_to_the_log` (spec 3.2): the
 /// first, written behind a window over the console's page, goes into the
@@ -2249,6 +2249,10 @@ enum Variant {
     /// The same with the identity seed left in the device tree (kernel feature
     /// `break-identity-wipe`): the test `identity_seed_is_taken_and_cleared_in_the_tree` fails.
     IdentityNoWipe,
+    /// The kernel that copies the device tree for init before the seeds leave it (kernel
+    /// feature `break-tree-copy-early`, `cargo xtask seed-breaks`): the test init's test of the
+    /// copy must fail, and only it.
+    TreeCopyEarly,
     /// The normal kernel whose port shows the headers of the pieces of long
     /// lines (kernel feature `keep-pieces`). The probe images that have no
     /// console service run on it, so that `Untag` assembles the lines whole
@@ -2359,7 +2363,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 127] = [
+    const ALL: [Variant; 128] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2453,6 +2457,7 @@ impl Variant {
         Variant::ItsIntAlign4k,
         Variant::SeedNoWipe,
         Variant::IdentityNoWipe,
+        Variant::TreeCopyEarly,
         Variant::KeepPieces,
         Variant::BudgetOff,
         Variant::BudgetSlotKeeps,
@@ -2588,6 +2593,7 @@ impl Variant {
             Variant::ItsIntAlign4k => Some("its-int,break-its-align-4k"),
             Variant::SeedNoWipe => Some("ktest,break-seed-wipe"),
             Variant::IdentityNoWipe => Some("ktest,break-identity-wipe"),
+            Variant::TreeCopyEarly => Some("break-tree-copy-early"),
             Variant::KeepPieces => Some("keep-pieces"),
             Variant::BudgetOff => Some("break-budget-off"),
             Variant::BudgetSlotKeeps => Some("break-budget-slot-keeps"),
@@ -2745,6 +2751,7 @@ impl Variant {
             Variant::ItsIntAlign4k => "stafeto-its-int-align4k",
             Variant::SeedNoWipe => "stafeto-ktest-seed-no-wipe",
             Variant::IdentityNoWipe => "stafeto-ktest-identity-no-wipe",
+            Variant::TreeCopyEarly => "stafeto-tree-copy-early",
             Variant::KeepPieces => "stafeto-keep-pieces",
             Variant::BudgetOff => "stafeto-budget-off",
             Variant::BudgetSlotKeeps => "stafeto-budget-slot-keeps",
@@ -5059,6 +5066,8 @@ fn console_strip_break() -> Result<(), String> {
 const SEED_TEST: &str = "boot_seed_is_taken_and_cleared_in_the_tree";
 /// The kernel test of the identity seed.
 const IDENTITY_TEST: &str = "identity_seed_is_taken_and_cleared_in_the_tree";
+/// The test init's test of the copy of the device tree.
+const TREE_COPY_TEST: &str = "init_device_tree_is_a_read_only_copy_with_no_seed";
 
 /// `cargo xtask seed-breaks`: the kernel tests of the first image with the
 /// boot seed left in the device tree (`break-seed-wipe`) fail the test of
@@ -5088,6 +5097,20 @@ fn seed_breaks() -> Result<(), String> {
             println!("seed-breaks: the identity seed left in the tree is caught ({why})");
         }
         [] => return Err("the break (no identity wipe) passed the kernel tests".into()),
+        other => return Err(format!("the break failed other tests: {other:?}")),
+    }
+    // The device tree copied for init before the seeds left it.
+    let a = build(Variant::TreeCopyEarly)?;
+    let image = build_boot_image("boot-test.img", &TEST_PROGRAMS, TEST_PROFILE)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let o = run_until(cmd, TEST_TIMEOUT, None, &a.elf)?;
+    let r = qemu::parse_report(&o.lines);
+    match r.failed.as_slice() {
+        [(name, why)] if name == TREE_COPY_TEST => {
+            println!("seed-breaks: the tree copied before the wipe is caught ({why})");
+        }
+        [] => return Err("the break (early copy) passed the init tests".into()),
         other => return Err(format!("the break failed other tests: {other:?}")),
     }
     // The loader's heap holds no byte of the seed (a heap that never frees,
