@@ -2127,6 +2127,7 @@ version = "0.10.0-pre.0"
 dependencies = [
  "abi",
  "gem",
+ "proto-init",
  "rt",
 ]
 
