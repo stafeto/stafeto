@@ -18,6 +18,7 @@ pub mod choose;
 pub mod config;
 pub mod copy;
 pub mod demux;
+pub mod drain;
 pub mod enawire;
 pub mod frames;
 pub mod gates;

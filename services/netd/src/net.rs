@@ -18,6 +18,7 @@ use core::mem::{ManuallyDrop, MaybeUninit};
 use netd::buffers::Buffers;
 use netd::chains::PortChains;
 use netd::demux::{Demux, Key};
+use netd::drain::{DRAIN_PORTION, Draining};
 use netd::frames::Dest;
 use netd::interest::Interests;
 use netd::owners::Owners;
@@ -521,6 +522,8 @@ pub struct Net {
     /// The streams no session holds, oldest first (place and the time they
     /// were let go of); an entry whose place has since gone is skipped.
     orphan_queue: OrphanQueue<SOCKETS_MAX>,
+    /// The closed datagram sockets whose datagrams have not all left.
+    draining: Draining,
     /// The aborted streams that wait for their RST to go out.
     rst_wait: Mask,
     /// The members of the queue of a closed listening description that wait
@@ -680,6 +683,7 @@ impl Net {
             addr_of_mut!((*at).buffers).write(buffers);
             rt::bss::fill_none(addr_of_mut!((*at).waiting));
             netd::zero::Parked::initialize_at(addr_of_mut!((*at).zero));
+            addr_of_mut!((*at).draining).write(Draining::new());
             // The ports are the service's, for all its instances (`ports::CLAIMS`).
             (*at).tcp_ports.share(claims, who, Proto::Tcp);
             (*at).udp_ports.share(claims, who, Proto::Udp);
@@ -757,7 +761,7 @@ impl Net {
         proto: Proto,
         queue: Option<(usize, [u16; BACKLOG_MAX], usize)>,
     ) -> Option<usize> {
-        if self.places.used() >= SOCKETS_LIMIT && !self.evict(stack) {
+        if self.places.used() >= SOCKETS_LIMIT && !self.make_room(stack) && !self.evict(stack) {
             return None;
         }
         let i = match queue {
@@ -889,6 +893,7 @@ impl Net {
         self.embryos.clear(i);
         self.relistened.clear(i);
         self.orphans.clear(i);
+        self.draining.forget(i);
         self.places.free(i);
         if sock.port_held {
             self.ports(sock.proto).release(sock.port);
@@ -1031,8 +1036,13 @@ impl Net {
     }
 
     /// A place for a description of the ports of group `group`: no smoltcp socket.
-    pub fn hold_place(&mut self, proto: Proto, group: u8) -> Option<usize> {
-        if self.places.used() >= SOCKETS_LIMIT {
+    pub fn hold_place(
+        &mut self,
+        stack: &mut Stack<'static>,
+        proto: Proto,
+        group: u8,
+    ) -> Option<usize> {
+        if self.places.used() >= SOCKETS_LIMIT && !self.make_room(stack) {
             return None;
         }
         let i = self.places.allocate(State::Live)?;
@@ -1093,8 +1103,70 @@ impl Net {
                     self.step_due = true;
                 }
             }
+            (Proto::Udp, Some(handle))
+                if stack.udp(handle).send_pending() && !cfg!(feature = "break-udp-close-drop") =>
+            {
+                self.drain(stack, i);
+            }
             _ => self.release_place(stack, i),
         }
+    }
+
+    /// The datagram socket of place `i` is closed with datagrams that send() accepted and the
+    /// stack has not sent (the neighbour is being resolved, or the device has no room). The place
+    /// stays until they have left or the bound of `netd::drain` is over. It gives up its port and
+    /// its key in the table of destinations and takes no datagram: a new socket binds the port at
+    /// once. The two live side by side in a set of the stack, since the old one only sends.
+    fn drain(&mut self, stack: &mut Stack<'static>, i: usize) {
+        if let Some(key) = self.socks[i].key.take() {
+            self.demux.remove(&key);
+        }
+        let sock = self.socks[i];
+        if let Some(handle) = sock.handle {
+            stack.udp(handle).mute();
+        }
+        self.chains.unlink(i);
+        self.connected.unlink(i);
+        if sock.port_held {
+            self.ports(sock.proto).release(sock.port);
+        }
+        self.socks[i].bound = false;
+        self.socks[i].port_held = false;
+        self.socks[i].waiters = 0;
+        self.places.set_state(i, State::Orphan);
+        self.attention.clear(i);
+        if let Some(oldest) = self.draining.hold(i, now_ns()) {
+            self.release_place(stack, oldest);
+        }
+        self.step_due = true;
+    }
+
+    /// Frees the oldest closed datagram socket that still sends, when the table is full: a
+    /// running program's socket comes before it.
+    fn make_room(&mut self, stack: &mut Stack<'static>) -> bool {
+        match self.draining.pop_oldest() {
+            Some(i) => {
+                self.release_place(stack, i);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// After a pass of sending: the closed datagram sockets that have nothing left to send, or
+    /// whose time is over, are free, DRAIN_PORTION a step. True when more are left to free.
+    pub fn drain_step(&mut self, stack: &mut Stack<'static>, now: u64) -> bool {
+        for _ in 0..=DRAIN_PORTION {
+            let socks = &self.socks;
+            let over = self.draining.over(now, |i| {
+                socks[i].handle.is_none_or(|h| !stack.udp(h).send_pending())
+            });
+            let Some(i) = over else {
+                return false;
+            };
+            self.release_place(stack, i);
+        }
+        true
     }
 
     /// Bytes that arrive for a stream nobody holds any more (its CLOSE came
@@ -2139,13 +2211,13 @@ impl Net {
         // short then and the next call tops it up. The step of waking holds no
         // such bookkeeping (`evict`): it takes a place as `listen` did.
         while budget.open()
-            && (evict || self.places.used() < SOCKETS_LIMIT)
+            && (evict || self.places.used() < SOCKETS_LIMIT || !self.draining.is_empty())
             && queue::missing(
                 self.socks[listener].backlog,
                 self.socks[listener].member_count,
             ) > 0
         {
-            debug_assert!(evict || self.places.used() < SOCKETS_LIMIT);
+            debug_assert!(evict || self.places.used() < SOCKETS_LIMIT || !self.draining.is_empty());
             let sock = self.socks[listener];
             let count = usize::from(sock.member_count);
             let Some(m) = self.member(stack, &sock, listener, sock.members, count) else {

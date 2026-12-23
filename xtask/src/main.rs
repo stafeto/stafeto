@@ -14467,6 +14467,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // guest, UDP both ways and the checks of `net-sock`, through the
         // ports QEMU forwards. Also in the group `net`.
         job("net-curl", || net_curl::probe(&qemu::VIRT, false)),
+        // A netd that lets go of a closed datagram socket with its datagrams in it: net-curl
+        // must miss the requests of ARP that follow. Also in the group `net`.
+        job("net-curl break-udp-close", || {
+            net_curl::command(&["break-udp-close-drop".to_owned()])
+        }),
         // The live OpenTelemetry export: a collector of the host gets nothing without the file
         // /etc/otel.conf, and then the spans of the guest's IPC calls with the parent links,
         // through a 503 twice; its breaks (a reader that drops records, a sender that does not
@@ -18354,6 +18359,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "virtio-input/steps",
     "input-probe/quick",
     "netd/probe",
+    "netd/break-udp-close-drop",
     "netd/steps",
     "netd/switch-response",
     "netd/switch-stamps",

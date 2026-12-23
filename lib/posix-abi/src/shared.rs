@@ -787,7 +787,7 @@ fn number_operation(request: Request<'_>) -> Result<u64, i32> {
                 }
                 // The write of a pipe waits here, outside the lock.
                 Target::Pipe(end) => crate::pipes::write(transport, end, bytes).map(|n| n as u64),
-                Target::Net(net) => crate::net::write(net.description, bytes).map(|n| n as u64),
+                Target::Net(net) => crate::net::write(net, bytes).map(|n| n as u64),
                 Target::Epoll(_) | Target::Timerfd(_) | Target::Signalfd(_) | Target::Windows => {
                     Err(EINVAL)
                 }
