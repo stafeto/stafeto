@@ -73,6 +73,14 @@ break-datafs-lease-allowance = []
 # `break-datafs-watch-jobs`: the watch of the worker counts disk calls alone, so a long call served from the
 # cache beside a job that waits for its lease ends the service as stuck.
 break-datafs-watch-jobs = []
+# `break-datafs-lease-progress`: a part may start before the end of the part before it and short parts have no
+# limit, so a client that reads one place again and again holds its lease without a bound (issue 1134).
+break-datafs-lease-progress = []
+# `break-datafs-lease-queued`: every part of a live lease takes a job outside the shares, however many are
+# queued (issue 1134).
+break-datafs-lease-queued = []
+# `break-datafs-walk-leased-tail`: an owed walk waits for the end of the call that rewrites a file (issue 1134).
+break-datafs-walk-leased-tail = []
 # `break-datafs-append-end`: a call on an `O_APPEND` description takes no lease, so each of its parts
 # takes the end of the file on its own and the parts of two calls mix.
 break-datafs-append-end = []

@@ -3094,7 +3094,7 @@ commands:
             under HVF, with --plain on QEMU's emulation without -icount
   data-probe the data file service in QEMU: a table with store and data, littlefs formatted, a series of synced file operations, the same tree after a new start of QEMU
   data-crash [N] kill the data file service's machine in 12 places of its series of writes (or after sector N) and start it again on the same disk: every synced step is there and no file is torn
-  data-probe fill the measurements of the data file service on a volume of 1 GiB with small and large files made offline (the layout of an older release): the boot that converts it, then the boot that reports the mount time, the first call, the listing of 1,000 entries, RMDIR, the longest WRITE, the removals and the refresh walk, the longest job of each method and the CPU of the worker in a walk; `data-probe fill breaks` the break `break-datafs-statfs-walks` fails its gate of the reads of a step
+  data-probe fill the measurements of the data file service on a volume of 1 GiB with small and large files made offline (the layout of an older release): the boot that converts it, then the boot that reports the mount time, the first call, the listing of 1,000 entries, RMDIR, the longest WRITE, the removals and the refresh walk, the longest job of each method and the CPU of the worker in a walk; `data-probe lease` a hostile call beside an honest one on a file, `data-probe lease break` the same with the service's forward rule of a lease off, which the probe must catch; `data-probe fill breaks` the break `break-datafs-statfs-walks` fails its gate of the reads of a step
   store-probe [steps] run the package service in QEMU: a store written on the host is
             attached from the disk, the packages that fail their checks are skipped,
             a disk of zeros is formatted, the full scenario of installations, refusals,
@@ -4603,7 +4603,7 @@ const NVME_BREAKS: [&str; 10] = [
 /// The deliberate breaks of the data volume (`cargo xtask datafs-breaks`): each is a feature of
 /// `lib/datafs` that does one wrong thing, and its host tests (a cut of the power at every sector of a
 /// workload, the table of a new volume, the protocol) pass without it and fail with it.
-pub(crate) const DATAFS_BREAKS: [&str; 38] = [
+pub(crate) const DATAFS_BREAKS: [&str; 41] = [
     "break-datafs-sync",
     "break-datafs-consistent",
     "break-datafs-busy",
@@ -4619,6 +4619,9 @@ pub(crate) const DATAFS_BREAKS: [&str; 38] = [
     "break-datafs-lease-walk",
     "break-datafs-lease-allowance",
     "break-datafs-watch-jobs",
+    "break-datafs-lease-progress",
+    "break-datafs-lease-queued",
+    "break-datafs-walk-leased-tail",
     "break-datafs-append-end",
     "break-datafs-layers-visible",
     "break-datafs-tail-whole",
@@ -14164,6 +14167,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The data file service: files made, synced, renamed and removed on littlefs, the same tree
         // after a new start of QEMU.
         job("data-probe", data_probe::probe),
+        // A hostile call beside an honest one on a file (issue 1134), and the break it catches.
+        job("data-probe lease", data_probe::lease),
+        job("data-probe lease break", data_probe::lease_break),
         // The service built to stop after a chosen sector of its series, the machine killed there and
         // started again on the same disk: every synced step is there and no file is torn.
         job("data-crash", || data_probe::crash(&[])),

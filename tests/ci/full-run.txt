@@ -254,6 +254,8 @@ lane 0: nvme-persist stop-handlers breaks
 lane 0: store-probe steps
 lane 1: store-crash
 lane 0: data-probe
+lane 0: data-probe lease
+lane 0: data-probe lease break
 lane 1: data-crash
 lane 0: init-wait
 lane 0: late-connect

@@ -25,6 +25,9 @@
 //!   it stops. It takes its mode from the record's own arguments (`load`), where the other
 //!   modes are fixed at the build. Every call of the load is one of the `Client`'s methods
 //!   below, so a change of the protocol touches those and not the load.
+//! - `lease`: a hostile call beside an honest one, on one file (`lease.rs`): a thread takes a read
+//!   lease and sends the part at the same place again and again, and the probe writes to the file
+//!   meanwhile. A lease of the thread runs one part.
 //! - `verify`: the tree a cut left, or a clean run left. `/progress` says the last step whose line
 //!   went out or the one after it (`STAFETO_DATA_PROBE_MIN` is the last line the host saw: the steps
 //!   it names must all be there). Every file of the tree is whole (the bytes its name says, no
@@ -47,6 +50,7 @@ use rt::handle::{Channel, Memory, Resource};
 use rt::sys::Received;
 use rt::{Handle, sys};
 
+mod lease;
 mod names;
 use names::decimal;
 
@@ -134,6 +138,7 @@ fn main(_: u64) -> u64 {
         "convert" => convert_wait(&client),
         "fill" => measure_fill(&client, &start).and_then(|()| stop_clean(&client)),
         "first-write" => first_write(&client, &start),
+        "lease" => lease::run(&client, &start),
         _ => Err("unknown mode"),
     };
     match result {
