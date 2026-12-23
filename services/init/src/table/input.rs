@@ -101,6 +101,7 @@ pub const INPUT: Record = Record {
     broken_after: None,
     follows_exit: None,
     calls_at: 0,
+    mac_alias: None,
 };
 
 /// The display service as the images that take keys have it: its session
@@ -145,6 +146,7 @@ const PROBE: Record = Record {
     broken_after: None,
     follows_exit: None,
     calls_at: 0,
+    mac_alias: None,
 };
 
 /// A program the table gives no connection to the input service (role

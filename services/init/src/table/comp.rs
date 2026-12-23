@@ -94,6 +94,7 @@ pub const COMPOSITOR: Record = Record {
     broken_after: None,
     follows_exit: None,
     calls_at: 0,
+    mac_alias: None,
 };
 
 /// The compositor of the images that take keys: it asks the input service
@@ -154,6 +155,7 @@ pub const PROBE: Record = Record {
     broken_after: None,
     follows_exit: None,
     calls_at: 0,
+    mac_alias: None,
 };
 
 /// The second probe (role `l`): waits for the first one's window to go,

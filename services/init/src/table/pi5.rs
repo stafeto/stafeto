@@ -143,6 +143,7 @@ pub const WAKE: Record = Record {
     log: false,
     ceiling: super::MAX_CEILING,
     calls_at: 30,
+    mac_alias: None,
     ..super::pc_probe::PROBE
 };
 

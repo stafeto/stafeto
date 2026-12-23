@@ -27,10 +27,11 @@ use bootimg::Program;
 use core::cell::UnsafeCell;
 use core::mem::ManuallyDrop;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use init::ethernet::ADDRESS_LEN;
 use init::overrun;
 use init::table::{
-    self, BOOT_IMAGE, CLOCK_SERVICE, Confirm, ENTROPY_SERVICE, Gate, MAX_DMA, PACKAGE_SERVICE,
-    PROCESS_SERVICE, RAM_SERVICE, Record, SEED, Write,
+    self, BOOT_IMAGE, CLOCK_SERVICE, Confirm, ENTROPY_SERVICE, Gate, MAX_DMA, MAX_RECORDS,
+    PACKAGE_SERVICE, PROCESS_SERVICE, RAM_SERVICE, Record, SEED, Write,
 };
 use init::work::{WORKER_IDLE, WORKER_MAX};
 use proto_init::{OWN_ARGS_MAX, ServiceArgs};
@@ -1444,10 +1445,20 @@ pub fn resources(
     Ok(())
 }
 
+/// The Ethernet address of each record with a `mac_alias`, by its place in the table, in the
+/// low 6 bytes; 0 for none. `set_addresses` writes them once, before the worker starts.
+static ADDRESSES: [AtomicU64; MAX_RECORDS] = [const { AtomicU64::new(0) }; MAX_RECORDS];
+
+pub fn set_address(place: usize, address: [u8; ADDRESS_LEN]) {
+    let mut word = [0; 8];
+    word[..ADDRESS_LEN].copy_from_slice(&address);
+    ADDRESSES[place].store(u64::from_le_bytes(word), Ordering::Release);
+}
+
 /// The arguments of `record` in `giver`: ServiceArgs with the heartbeat
 /// and watchdog of a service (0 for a client), the `instance` (the count of
-/// restarts of the record) and the own arguments, `first` and then the
-/// record's.
+/// restarts of the record) and the own arguments, `first`, then the
+/// record's, then the Ethernet address of a record with a `mac_alias`.
 pub fn set_args(
     record: &Record,
     instance: u32,
@@ -1459,13 +1470,20 @@ pub fn set_args(
     let len = first.len() + record.args.len();
     own[..first.len()].copy_from_slice(first);
     own[first.len()..len].copy_from_slice(record.args);
+    let mut end = len;
+    if record.mac_alias.is_some() {
+        let place = table::find(table::table(), record.name.as_bytes());
+        let word = place.map_or(0, |p| ADDRESSES[p].load(Ordering::Acquire));
+        end += ADDRESS_LEN;
+        own[len..end].copy_from_slice(&word.to_le_bytes()[..ADDRESS_LEN]);
+    }
     let watch = record.watch();
     let args = ServiceArgs {
         period_ns: watch.map_or(0, |w| w.period_ns),
         deadline_ns: watch.map_or(0, |w| w.deadline_ns),
         instance,
         phase_us: table::phase_us(crate::resolve::table(), record.name),
-        own: &own[..len],
+        own: &own[..end],
     };
     let mut w = Writer::new();
     args.write(&mut w).map_err(|_| Error::InvalidArgs)?;

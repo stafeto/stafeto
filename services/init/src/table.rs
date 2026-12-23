@@ -768,6 +768,11 @@ pub struct Record {
     /// (xtask/src/levels_doc.rs), which fails when a module that runs on the switch's thread
     /// calls a service.
     pub calls_at: u8,
+    /// The alias of the device tree that names the Ethernet controller of the record, `ethernet0`
+    /// for one: init appends the 6 bytes of its address (`ethernet::address`) to the arguments
+    /// of each instance, after `args`, zeros when the tree gives none. `None` for a record that
+    /// gets no address.
+    pub mac_alias: Option<&'static str>,
 }
 
 impl Record {
@@ -870,6 +875,7 @@ impl Record {
         broken_after: None,
         follows_exit: None,
         calls_at: 0,
+        mac_alias: None,
     };
 
     /// The watchdog of a service; None for a client.
@@ -1648,7 +1654,8 @@ pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
     } else {
         0
     };
-    let own = r.args.len() + 8 * r.dma.len() + roots_line;
+    let address = r.mac_alias.map_or(0, |_| crate::ethernet::ADDRESS_LEN);
+    let own = r.args.len() + 8 * r.dma.len() + roots_line + address;
     if own > OWN_ARGS_MAX {
         return Err(TableError::Args { record, len: own });
     }
@@ -1831,6 +1838,7 @@ pub mod late;
 #[cfg(any(feature = "table-posix-lock-ring", test))]
 pub mod lock_ring;
 pub mod lvgl;
+pub mod mac;
 pub mod net;
 pub mod never;
 pub mod normal;
@@ -1851,6 +1859,7 @@ const TABLE_FEATURES: usize = cfg!(feature = "table-test") as usize
     + cfg!(feature = "table-never-policy") as usize
     + cfg!(feature = "table-late-connect") as usize
     + cfg!(feature = "table-cycle") as usize
+    + cfg!(feature = "table-mac") as usize
     + cfg!(feature = "table-ceiling") as usize
     + cfg!(feature = "table-budget-journal") as usize
     + cfg!(feature = "vz") as usize
@@ -2140,6 +2149,7 @@ const _: () = assert!(
     feature = "table-shutdown",
     feature = "table-stop-handlers",
     feature = "table-power-button",
+    feature = "table-mac",
     feature = "table-aws-qemu",
     feature = "table-pi5"
 )))]
@@ -2282,6 +2292,8 @@ pub const TABLE: &[Record] = shutdown::TABLE;
 pub const TABLE: &[Record] = shutdown::STOP_TABLE;
 #[cfg(feature = "table-power-button")]
 pub const TABLE: &[Record] = shutdown::POWER_BUTTON_TABLE;
+#[cfg(feature = "table-mac")]
+pub const TABLE: &[Record] = mac::TABLE;
 pub use crate::resolve::table;
 /// The platform a table with places by function (`At`) resolves them on.
 #[cfg(feature = "table-aws")]
@@ -2930,6 +2942,7 @@ mod tests {
             broken_after: None,
             follows_exit: None,
             calls_at: 0,
+            mac_alias: None,
         }
     }
 

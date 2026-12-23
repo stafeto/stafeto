@@ -117,6 +117,7 @@ pub const RNG: Record = Record {
     broken_after: None,
     follows_exit: None,
     calls_at: 0,
+    mac_alias: None,
 };
 
 /// The driver on VZ.
@@ -214,6 +215,7 @@ pub const ENTROPY: Record = Record {
     broken_after: None,
     follows_exit: None,
     calls_at: 0,
+    mac_alias: None,
 };
 
 /// The probe: seeds that wait for the first bytes, a seed and the seeds at
@@ -251,6 +253,7 @@ const PROBE: Record = Record {
     broken_after: None,
     follows_exit: None,
     calls_at: 0,
+    mac_alias: None,
 };
 
 /// A second client of the service: its key differs from the first's; on

@@ -281,6 +281,7 @@ pub const CONSOLE: Record = Record {
     broken_after: None,
     follows_exit: None,
     calls_at: 0,
+    mac_alias: None,
 };
 
 const fn same(a: &str, b: &str) -> bool {
@@ -575,6 +576,7 @@ pub const WAKE_LATENCY: Record = Record {
     // from 30 (the records go out from there).
     ceiling: WAKE_HIGH,
     calls_at: 30,
+    mac_alias: None,
     ..super::pc_probe::PROBE
 };
 

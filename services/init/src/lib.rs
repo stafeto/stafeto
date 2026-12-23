@@ -15,6 +15,7 @@ pub mod bootdata;
 #[cfg(feature = "cost")]
 pub mod cost;
 pub mod device;
+pub mod ethernet;
 pub mod identity;
 pub mod labels;
 pub mod overrun;

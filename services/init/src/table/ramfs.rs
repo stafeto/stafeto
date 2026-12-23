@@ -134,6 +134,7 @@ const RAM_BASE: Record = Record {
     broken_after: None,
     follows_exit: None,
     calls_at: 0,
+    mac_alias: None,
 };
 
 /// Standalone RAM probes use an explicit deterministic source.
@@ -193,6 +194,7 @@ pub const TABLE: &[Record] = &[
         broken_after: None,
         follows_exit: None,
         calls_at: 0,
+        mac_alias: None,
     },
 ];
 

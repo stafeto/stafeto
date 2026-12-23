@@ -23,6 +23,7 @@ mod worker;
 use abi::{Access, Rights};
 use bootimg::{BootImage, Program};
 use core::cell::UnsafeCell;
+use init::ethernet;
 use init::labels::Labels;
 use init::resolve::{self, Store};
 use init::table::{self, At, MAX_RECORDS, Record, TABLE};
@@ -101,6 +102,9 @@ fn main(_: u64) -> u64 {
         wipe_seed(&init.process, init.seed);
         None
     };
+    // The copy of the device tree is read once, and its memory goes back to init's quota before
+    // any service starts.
+    addresses(&init.process, init.device_tree, table);
     let programs = match programs(&init.process, &init.boot_image) {
         Ok(programs) => programs,
         Err(r) => {
@@ -162,6 +166,45 @@ fn wipe_seed(process: &Handle<Process>, seed: Handle<Memory>) {
         let _ = unsafe { sys::mem_unmap(process, SEED_WINDOW, 4096) };
     }
     drop(seed);
+}
+
+/// Where init maps the copy of the device tree.
+const TREE_WINDOW: usize = 0x65_0000_0000;
+
+/// The Ethernet address of each record of `table` that names an alias (`Record::mac_alias`),
+/// read from the copy of the device tree (`init::ethernet`) and kept for the arguments of its
+/// instances; then the copy goes: unmapped and its handle closed. A record whose alias gives no
+/// address gets zeros. The line says which of the two it was, and no byte of the address.
+fn addresses(process: &Handle<Process>, tree: Handle<Memory>, table: &[Record]) {
+    if !table.iter().any(|r| r.mac_alias.is_some()) {
+        return drop(tree);
+    }
+    let size = sys::memory_info(&tree).map_or(0, |info| info.size);
+    let mapped = sys::mem_map(process, &tree, 0, size, TREE_WINDOW, Access::Read).is_ok();
+    let bytes: &[u8] = if mapped {
+        // SAFETY: the copy is mapped read-only at TREE_WINDOW until the unmap below, and
+        // nothing reads `bytes` after it.
+        unsafe { core::slice::from_raw_parts(TREE_WINDOW as *const u8, size as usize) }
+    } else {
+        &[]
+    };
+    for (place, r) in table.iter().enumerate() {
+        let Some(alias) = r.mac_alias else {
+            continue;
+        };
+        match ethernet::address(bytes, alias) {
+            Some(address) => {
+                worker::set_address(place, address);
+                println!("init: {}: Ethernet address from the device tree", r.name);
+            }
+            None => println!("init: {}: no Ethernet address in the device tree", r.name),
+        }
+    }
+    if mapped {
+        // SAFETY: the window is init's own, mapped above, and `bytes` is not used again.
+        let _ = unsafe { sys::mem_unmap(process, TREE_WINDOW, size) };
+    }
+    drop(tree);
 }
 
 /// Where init maps the ECAM it walks to find the functions the table names

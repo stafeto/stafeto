@@ -758,6 +758,7 @@ dependencies = [
  "abi",
  "bootimg",
  "console-line",
+ "kboot",
  "levels",
  "netd",
  "nvme",
