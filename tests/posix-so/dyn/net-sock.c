@@ -16,6 +16,10 @@
  *                              it back to its sender, prints `net-sock: udp
  *                              echo ok`
  *   udp-send ADDR PORT TEXT    sends TEXT as one datagram
+ *   udp-linger ADDR PORT       a datagram to ADDR, where no host answers ARP,
+ *                              then `close` (and, in a child, `_exit`): the
+ *                              socket stays for its datagram, so PORT and
+ *                              PORT+1 are busy, and free after the bound
  *   exec-child FD              the program after `exec` in the check `exec`:
  *                              writes `exec` to the inherited socket FD
  *   bind-child PORT FD         the new image of `cloexec-exec`: FD is closed
@@ -1007,6 +1011,50 @@ static int udp_send(const char *ip, int port, const char *text)
 	return 0;
 }
 
+/* Sends one datagram from `port` to `to`, which answers no ARP. */
+static int sent_from(int port, const struct sockaddr_in *to)
+{
+	int fd = datagram();
+	struct sockaddr_in a = at(0, port);
+	REQUIRE(bind(fd, (struct sockaddr *)&a, sizeof a) == 0);
+	REQUIRE(sendto(fd, "linger", 6, 0, (const struct sockaddr *)to, sizeof *to) == 6);
+	return fd;
+}
+
+/* `port` is busy now, and free within 10 s. */
+static void held_then_free(int port)
+{
+	int fd = datagram();
+	struct sockaddr_in a = at(0, port);
+	struct timespec nap = { 0, 100 * 1000 * 1000 };
+	int busy = 0;
+	REQUIRE(bind(fd, (struct sockaddr *)&a, sizeof a) == -1 && errno == EADDRINUSE);
+	while (bind(fd, (struct sockaddr *)&a, sizeof a) != 0) {
+		REQUIRE(errno == EADDRINUSE && ++busy < 100);
+		nanosleep(&nap, NULL);
+	}
+	REQUIRE(close(fd) == 0);
+}
+
+static int udp_linger(const char *ip, int port)
+{
+	struct sockaddr_in to = at(parse(ip), 9);
+	int status;
+	check = "udp-linger";
+	REQUIRE(close(sent_from(port, &to)) == 0);
+	held_then_free(port);
+	pid_t child = fork();
+	REQUIRE(child >= 0);
+	if (child == 0) {
+		sent_from(port + 1, &to);
+		_exit(0);
+	}
+	REQUIRE(waitpid(child, &status, 0) == child && status == 0);
+	held_then_free(port + 1);
+	printf("net-sock: udp linger ok\n");
+	return 0;
+}
+
 int main(int argc, char **argv)
 {
 	if (argc < 2) {
@@ -1018,6 +1066,8 @@ int main(int argc, char **argv)
 		return udp_echo(atoi(argv[3]));
 	if (argc >= 3 && strcmp(argv[2], "udp-send") == 0 && argc == 6)
 		return udp_send(argv[3], atoi(argv[4]), argv[5]);
+	if (argc >= 3 && strcmp(argv[2], "udp-linger") == 0 && argc == 5)
+		return udp_linger(argv[3], atoi(argv[4]));
 	if (argc >= 3 && strcmp(argv[2], "accept-child") == 0 && argc == 5)
 		return accept_child(atoi(argv[3]), atoi(argv[4]));
 	if (argc >= 3 && strcmp(argv[2], "bind-child") == 0 && argc == 5)

@@ -18346,6 +18346,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "virtio-input/steps",
     "input-probe/quick",
     "netd/probe",
+    "netd/break-udp-close-drop",
     "netd/steps",
     "netd/switch-response",
     "netd/switch-stamps",

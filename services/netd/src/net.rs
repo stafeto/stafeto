@@ -18,6 +18,7 @@ use core::mem::{ManuallyDrop, MaybeUninit};
 use netd::buffers::Buffers;
 use netd::chains::PortChains;
 use netd::demux::{Demux, Key};
+use netd::drain::{DRAIN_PORTION, Draining};
 use netd::frames::Dest;
 use netd::interest::Interests;
 use netd::owners::Owners;
@@ -521,6 +522,8 @@ pub struct Net {
     /// The streams no session holds, oldest first (place and the time they
     /// were let go of); an entry whose place has since gone is skipped.
     orphan_queue: OrphanQueue<SOCKETS_MAX>,
+    /// The closed datagram sockets whose datagrams have not all left.
+    draining: Draining,
     /// The aborted streams that wait for their RST to go out.
     rst_wait: Mask,
     /// The members of the queue of a closed listening description that wait
@@ -680,6 +683,7 @@ impl Net {
             addr_of_mut!((*at).buffers).write(buffers);
             rt::bss::fill_none(addr_of_mut!((*at).waiting));
             netd::zero::Parked::initialize_at(addr_of_mut!((*at).zero));
+            addr_of_mut!((*at).draining).write(Draining::new());
             // The ports are the service's, for all its instances (`ports::CLAIMS`).
             (*at).tcp_ports.share(claims, who, Proto::Tcp);
             (*at).udp_ports.share(claims, who, Proto::Udp);
@@ -889,6 +893,7 @@ impl Net {
         self.embryos.clear(i);
         self.relistened.clear(i);
         self.orphans.clear(i);
+        self.draining.forget(i);
         self.places.free(i);
         if sock.port_held {
             self.ports(sock.proto).release(sock.port);
@@ -1093,8 +1098,46 @@ impl Net {
                     self.step_due = true;
                 }
             }
+            (Proto::Udp, Some(handle))
+                if stack.udp(handle).send_pending() && !cfg!(feature = "break-udp-close-drop") =>
+            {
+                self.drain(stack, i);
+            }
             _ => self.release_place(stack, i),
         }
+    }
+
+    /// The datagram socket of place `i` is closed with datagrams that send() accepted and the
+    /// stack has not sent (the neighbour is being resolved, or the device has no room). The place
+    /// stays, with its port and without its key in the table of destinations, until they have left
+    /// or the bound of `netd::drain` is over.
+    fn drain(&mut self, stack: &mut Stack<'static>, i: usize) {
+        if let Some(key) = self.socks[i].key.take() {
+            self.demux.remove(&key);
+        }
+        self.socks[i].waiters = 0;
+        self.places.set_state(i, State::Orphan);
+        self.attention.clear(i);
+        if let Some(oldest) = self.draining.hold(i, now_ns()) {
+            self.release_place(stack, oldest);
+        }
+        self.step_due = true;
+    }
+
+    /// After a pass of sending: the closed datagram sockets that have nothing left to send, or
+    /// whose time is over, are free, DRAIN_PORTION a step. True when more are left to free.
+    pub fn drain_step(&mut self, stack: &mut Stack<'static>, now: u64) -> bool {
+        for _ in 0..=DRAIN_PORTION {
+            let socks = &self.socks;
+            let over = self.draining.over(now, |i| {
+                socks[i].handle.is_none_or(|h| !stack.udp(h).send_pending())
+            });
+            let Some(i) = over else {
+                return false;
+            };
+            self.release_place(stack, i);
+        }
+        true
     }
 
     /// Bytes that arrive for a stream nobody holds any more (its CLOSE came

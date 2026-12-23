@@ -1837,6 +1837,9 @@ impl Driver<'_> {
             &mut self.inst.net.touched,
             &mut self.inst.net.passed,
         );
+        if self.inst.net.drain_step(&mut self.inst.stack, now) {
+            self.want_step();
+        }
         self.events(now);
         if now >= self.neighbours_at {
             self.addresses();

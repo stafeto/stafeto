@@ -601,8 +601,32 @@ pub fn lease_address(line: &str) -> Option<String> {
     (address.split('.').count() == 4).then(|| address.to_owned())
 }
 
-/// `cargo xtask net-curl [steps] [MACHINE]`.
+/// The programs of the shell's image with `netd` of the break `break-udp-close-drop`: the
+/// command `udp-linger` of net-sock must fail.
+fn drop_at_close_programs() -> &'static [crate::ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<crate::ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = net::programs().to_vec();
+        for program in &mut programs {
+            if program.0 == "netd" {
+                program.3 = &["break-udp-close-drop"];
+            }
+        }
+        programs
+    })
+}
+
+/// `cargo xtask net-curl [steps | break-udp-close-drop] [MACHINE]`.
 pub fn command(args: &[String]) -> Result<(), String> {
+    if args.first().map(String::as_str) == Some("break-udp-close-drop") {
+        return match run(&qemu::VIRT, false, true) {
+            Err(why) => {
+                println!("net-curl: the break was caught: {why}");
+                Ok(())
+            }
+            Ok(()) => Err("net-curl passed with break-udp-close-drop".to_owned()),
+        };
+    }
     let (steps, rest) = match args.first().map(String::as_str) {
         Some("steps") => (true, &args[1..]),
         _ => (false, args),
@@ -620,6 +644,10 @@ pub fn command(args: &[String]) -> Result<(), String> {
 }
 
 pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String> {
+    run(machine, steps, false)
+}
+
+fn run(machine: &'static qemu::Machine, steps: bool, broken: bool) -> Result<(), String> {
     if machine.is_hvf() {
         crate::hvf_host().map_err(|why| format!("hvf needs macOS on Apple Silicon: {why}"))?;
     }
@@ -627,7 +655,9 @@ pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String>
     nano_build()?;
     crate::net_build()?;
     relibc()?;
-    let (name, programs) = if steps {
+    let (name, programs) = if broken {
+        ("boot-net-curl-break.img", drop_at_close_programs())
+    } else if steps {
         (STEPS_IMAGE, steps_programs())
     } else if machine.msi() {
         (net::ITS_IMAGE, net::its_programs())
@@ -703,6 +733,11 @@ pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String>
             println!("net-curl: curl -s http://127.0.0.1:{tcp}/index.html gives the page");
         }
         udp(&mut run, &address, udp_port)?;
+        // A datagram accepted by `sendto` outlives the close and the exit of its sender: the
+        // socket stays for it (`netd::drain`). 10.0.2.99 answers no ARP.
+        run.send(&format!("net-sock {address} udp-linger 10.0.2.99 4990"))?;
+        run.expect("net-sock: udp linger ok", DIALOG_STEP)?;
+        run.expect("# ", DIALOG_STEP)?;
         checks(&mut run, &address)?;
         run.expect("# ", DIALOG_STEP)?;
         // A new server on the port the first one used, while the connection

@@ -25,6 +25,10 @@ bench = false
 # for the measurement that chose them (the defaults are the chosen ones).
 [features]
 boot-peers = ["dep:zeroize"]
+# Deliberate break (`cargo xtask net-curl break-udp-close-drop`): a datagram socket closed with
+# datagrams still in its buffer is let go of at once, and they are lost. The command `udp-linger`
+# of net-sock catches it.
+break-udp-close-drop = []
 # Deliberate break (`cargo xtask net-wgd break-methods`): the session of the tunnel service is
 # let through for every method. The probe in `wgd` (feature `session-probe`) catches it.
 break-vpn-methods-open = []
