@@ -158,6 +158,11 @@ fn notify_of(r: &mut Request<'_>, take: bool) -> Result<Option<Handle<Channel>>,
         .map_err(|e| Answer::Status(Status::Kernel(e)))
 }
 
+// A datagram of a request fits one frame of the device, loopback included (the stack's one
+// MTU): the stack has no fragmentation and drops a longer one after taking it. A longer
+// datagram is refused before it gets here (`proto_net`, and EMSGSIZE in the libc).
+const _: () = assert!(DATA_MAX + 14 + 20 + 8 <= netd::frames::MAX_FRAME);
+
 impl Net {
     /// The session `s` takes the descriptions Clone made it with, at its
     /// first request; init's client is its own root.

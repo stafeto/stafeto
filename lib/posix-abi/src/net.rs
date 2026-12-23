@@ -1580,6 +1580,12 @@ pub fn read_large(fd: i32, out: &mut [u8]) -> Option<Result<usize, i32>> {
     }
 }
 
+/// Whether `fd` is a datagram socket that does not take `size` bytes as one
+/// datagram: relibc's writev asks, so that it sends no part of a longer one.
+pub fn datagram_too_long(fd: i32, size: usize) -> bool {
+    size > DATA_MAX && with_net(fd, |net| Ok(!net.stream)).unwrap_or(false)
+}
+
 /// writev of a stream socket `fd` as one send (relibc's writev asks first):
 /// None for any other descriptor.
 pub fn writev(fd: i32, iov: &[&[u8]]) -> Option<Result<usize, i32>> {
@@ -1593,15 +1599,19 @@ pub fn writev(fd: i32, iov: &[&[u8]]) -> Option<Result<usize, i32>> {
     Some(send(fd, 0, None, iov, &[]))
 }
 
-/// A write of `bytes` to the description (`write` on the descriptor): all of
-/// them unless a signal or O_NONBLOCK stops it after some; EPIPE comes
-/// before any byte went, and the caller follows it with SIGPIPE.
+/// A write of `bytes` to the socket (`write` on the descriptor): all of them
+/// unless a signal or O_NONBLOCK stops it after some; EPIPE comes before any
+/// byte went, and the caller follows it with SIGPIPE. A datagram goes whole or
+/// not at all: EMSGSIZE above DATA_MAX.
 #[inline(never)]
-pub fn write(description: u32, bytes: &[u8]) -> Result<usize, i32> {
+pub fn write(net: NetTarget, bytes: &[u8]) -> Result<usize, i32> {
     if bytes.is_empty() {
         return Ok(0);
     }
-    send_all(description, 0, Address::NONE, bytes)
+    if !net.stream && bytes.len() > DATA_MAX {
+        return Err(EMSGSIZE);
+    }
+    send_all(net.description, 0, Address::NONE, bytes)
 }
 
 /// F_GETFL (`set` None) or F_SETFL of a socket's description: its flags, or

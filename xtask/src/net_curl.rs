@@ -106,6 +106,10 @@ pub const CLOSED_PORT_NEEDS_GATEWAY_REQUEST: bool = false;
 /// The image of the run with the counted steps.
 pub const STEPS_IMAGE: &str = "boot-net-curl-steps.img";
 
+/// The image of the break `break-udp-close-drop`: a name of its own, so that the job of the
+/// break and the run write no file together.
+pub const BREAK_IMAGE: &str = "boot-net-curl-break.img";
+
 /// The programs of the image of the run with the counted steps: the
 /// shell's image with `netd` that prints its longest steps.
 pub fn steps_programs() -> &'static [crate::ImageProgram] {
@@ -601,8 +605,27 @@ pub fn lease_address(line: &str) -> Option<String> {
     (address.split('.').count() == 4).then(|| address.to_owned())
 }
 
+/// The ARP requests for `target` in a capture of QEMU's filter-dump (pcap, little-endian).
+fn arp_requests(capture: &[u8], target: [u8; 4]) -> usize {
+    let mut rest = capture.get(24..).unwrap_or_default();
+    let mut count = 0;
+    while let Some(header) = rest.get(..16) {
+        let length = u32::from_le_bytes([header[8], header[9], header[10], header[11]]) as usize;
+        let Some(frame) = rest.get(16..16 + length) else {
+            break;
+        };
+        let request = frame.len() >= 42
+            && frame[12..14] == [8, 6]
+            && frame[20..22] == [0, 1]
+            && frame[38..42] == target;
+        count += usize::from(request);
+        rest = &rest[16 + length..];
+    }
+    count
+}
+
 /// The programs of the shell's image with `netd` of the break `break-udp-close-drop`: the
-/// command `udp-linger` of net-sock must fail.
+/// ARP requests that follow the command `udp-linger` of net-sock must be missing.
 fn drop_at_close_programs() -> &'static [crate::ImageProgram] {
     static LIST: std::sync::OnceLock<Vec<crate::ImageProgram>> = std::sync::OnceLock::new();
     LIST.get_or_init(|| {
@@ -656,7 +679,7 @@ fn run(machine: &'static qemu::Machine, steps: bool, broken: bool) -> Result<(),
     crate::net_build()?;
     relibc()?;
     let (name, programs) = if broken {
-        (net::IMAGE, drop_at_close_programs())
+        (BREAK_IMAGE, drop_at_close_programs())
     } else if steps {
         (STEPS_IMAGE, steps_programs())
     } else if machine.msi() {
@@ -734,9 +757,23 @@ fn run(machine: &'static qemu::Machine, steps: bool, broken: bool) -> Result<(),
         }
         udp(&mut run, &address, udp_port)?;
         // A datagram accepted by `sendto` outlives the close and the exit of its sender: the
-        // socket stays for it (`netd::drain`). 10.0.2.99 answers no ARP.
+        // socket stays for it (`netd::drain`), and its port is free at once. 10.0.2.99 and .98
+        // answer no ARP, so the requests for them on the wire say how long the socket went on:
+        // one alone when it is let go of at the close.
         run.send(&format!("net-sock {address} udp-linger 10.0.2.99 4990"))?;
         run.expect("net-sock: udp linger ok", DIALOG_STEP)?;
+        run.expect("# ", DIALOG_STEP)?;
+        let capture = std::fs::read(capture_path()).map_err(|e| format!("the capture: {e}"))?;
+        for last in [99, 98] {
+            let asked = arp_requests(&capture, [10, 0, 2, last]);
+            if asked < 2 {
+                return Err(format!(
+                    "{asked} ARP requests for 10.0.2.{last}: the datagram was let go of"
+                ));
+            }
+        }
+        run.send(&format!("net-sock {address} udp-sizes 10.0.2.2 9"))?;
+        run.expect("net-sock: udp sizes ok", DIALOG_STEP)?;
         run.expect("# ", DIALOG_STEP)?;
         checks(&mut run, &address)?;
         run.expect("# ", DIALOG_STEP)?;

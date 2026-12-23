@@ -5,11 +5,9 @@
 //! program may close or end right after it, while the stack still resolves the neighbour or the
 //! device has no room. The place of such a socket stays until its transmit buffer is empty or
 //! DRAIN_NS have passed, and at most DRAIN_MAX places stay at a time: one more takes the room of
-//! the oldest, whose datagrams are lost. So a program holds no places by sending to a silent
-//! address and closing.
-//!
-//! A datagram longer than the interface's MTU is outside this: the stack takes it out of the
-//! buffer and drops it (netd builds smoltcp without IPv4 fragmentation).
+//! the oldest, whose datagrams are lost, and so does a new socket that finds the table of places
+//! full. So a program holds no places by sending to a silent address and closing. The port of such
+//! a socket is free at once, and the socket takes no datagram.
 
 /// The places that stay at a time, in one instance of the service.
 pub const DRAIN_MAX: usize = 32;
@@ -55,6 +53,11 @@ impl Draining {
         oldest
     }
 
+    /// The oldest place, taken out of the table.
+    pub fn pop_oldest(&mut self) -> Option<usize> {
+        (self.len > 0).then(|| self.remove(0))
+    }
+
     /// The place was freed by another path.
     pub fn forget(&mut self, place: usize) {
         if let Some(k) = self.places[..self.len]
@@ -86,12 +89,14 @@ impl Draining {
 mod tests {
     use super::*;
     use smoltcp::iface::{Config, Interface, SocketSet, SocketStorage};
+    use smoltcp::phy::ChecksumCapabilities;
     use smoltcp::phy::{Device, DeviceCapabilities, Medium, RxToken, TxToken};
     use smoltcp::socket::udp;
     use smoltcp::time::Instant;
     use smoltcp::wire::{
         ArpOperation, ArpPacket, ArpRepr, EthernetAddress, EthernetFrame, EthernetProtocol,
-        EthernetRepr, HardwareAddress, IpAddress, IpCidr, IpEndpoint, Ipv4Address,
+        EthernetRepr, HardwareAddress, IpAddress, IpCidr, IpEndpoint, IpProtocol, Ipv4Address,
+        Ipv4Packet, Ipv4Repr, UdpPacket, UdpRepr,
     };
     use std::collections::VecDeque;
 
@@ -153,6 +158,16 @@ mod tests {
         handle: smoltcp::iface::SocketHandle,
     }
 
+    fn socket() -> udp::Socket<'static> {
+        let buffer = || {
+            udp::PacketBuffer::new(
+                vec![udp::PacketMetadata::EMPTY; 4].leak(),
+                vec![0; 4096].leak(),
+            )
+        };
+        udp::Socket::new(buffer(), buffer())
+    }
+
     /// A socket with one datagram for PEER that `send` accepted.
     fn rig(data: &[u8], room: bool) -> Rig {
         let mut wire = Wire {
@@ -166,19 +181,14 @@ mod tests {
             Instant::ZERO,
         );
         iface.update_ip_addrs(|a| a.push(IpCidr::new(IpAddress::Ipv4(SELF), 24)).unwrap());
-        let buffer = || {
-            udp::PacketBuffer::new(
-                vec![udp::PacketMetadata::EMPTY; 4].leak(),
-                vec![0; 4096].leak(),
-            )
-        };
-        let mut socket = udp::Socket::new(buffer(), buffer());
+        let mut socket = socket();
         socket.bind(5000).unwrap();
         socket
             .send_slice(data, IpEndpoint::new(IpAddress::Ipv4(PEER), 9))
             .unwrap();
-        let mut sockets =
-            SocketSet::new(Box::leak(Box::new([SocketStorage::EMPTY])).as_mut_slice());
+        let mut sockets = SocketSet::new(
+            Box::leak(Box::new([SocketStorage::EMPTY, SocketStorage::EMPTY])).as_mut_slice(),
+        );
         let handle = sockets.add(socket);
         Rig {
             wire,
@@ -268,8 +278,78 @@ mod tests {
         assert!(!rig.pending());
     }
 
+    /// A datagram of UDP from PEER to the port `port`.
+    fn from_peer(port: u16, data: &[u8]) -> Vec<u8> {
+        let udp = UdpRepr {
+            src_port: 9,
+            dst_port: port,
+        };
+        let ip = Ipv4Repr {
+            src_addr: PEER,
+            dst_addr: SELF,
+            next_header: IpProtocol::Udp,
+            payload_len: udp.header_len() + data.len(),
+            hop_limit: 64,
+        };
+        let header = EthernetRepr {
+            src_addr: PEER_MAC,
+            dst_addr: SELF_MAC,
+            ethertype: EthernetProtocol::Ipv4,
+        };
+        let mut frame = vec![0; header.buffer_len() + ip.buffer_len() + ip.payload_len];
+        let mut ethernet = EthernetFrame::new_unchecked(&mut frame[..]);
+        header.emit(&mut ethernet);
+        let mut packet = Ipv4Packet::new_unchecked(ethernet.payload_mut());
+        ip.emit(&mut packet, &ChecksumCapabilities::default());
+        udp.emit(
+            &mut UdpPacket::new_unchecked(packet.payload_mut()),
+            &PEER.into(),
+            &SELF.into(),
+            data.len(),
+            |b| b.copy_from_slice(data),
+            &ChecksumCapabilities::default(),
+        );
+        frame
+    }
+
+    #[test]
+    fn a_new_socket_on_the_port_takes_what_arrives_while_the_closed_one_sends() {
+        // The closed socket is first in the set, muted; the program that started again binds
+        // the port in the same set at once.
+        let mut rig = rig(b"old", true);
+        rig.pass(0);
+        rig.sockets.get_mut::<udp::Socket>(rig.handle).mute();
+        let mut new = socket();
+        new.bind(5000).unwrap();
+        let new = rig.sockets.add(new);
+        rig.wire.rx.push_back(from_peer(5000, b"in"));
+        rig.pass(1);
+        assert_eq!(
+            rig.sockets.get_mut::<udp::Socket>(new).recv().unwrap().0,
+            b"in"
+        );
+        assert!(!rig.sockets.get_mut::<udp::Socket>(rig.handle).can_recv());
+        rig.arp_reply();
+        rig.pass(2);
+        assert_eq!(rig.datagrams(), [3]);
+        assert!(!rig.pending());
+    }
+
+    #[test]
+    fn room_for_a_new_socket_is_taken_from_the_oldest_place() {
+        let mut draining = Draining::new();
+        assert_eq!(draining.pop_oldest(), None);
+        draining.hold(4, 0);
+        draining.hold(5, 1);
+        assert_eq!(draining.pop_oldest(), Some(4));
+        assert_eq!(draining.pop_oldest(), Some(5));
+        assert!(draining.is_empty());
+    }
+
     #[test]
     fn a_datagram_longer_than_the_mtu_leaves_the_socket_and_is_lost() {
+        // Why DATA_MAX stays within a frame (the assertion in `calls.rs`): the stack of this
+        // build has no fragmentation.
         let mut rig = rig(&[0; 1500], true);
         rig.pass(0);
         rig.arp_reply();

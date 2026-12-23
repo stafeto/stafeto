@@ -120,6 +120,8 @@ pub struct Socket<'a> {
     tx_buffer: PacketBuffer<'a>,
     /// The time-to-live (IPv4) or hop limit (IPv6) value used in outgoing packets.
     hop_limit: Option<u8>,
+    /// Takes no datagram (patch of stafeto, PATCH.md).
+    muted: bool,
     #[cfg(feature = "async")]
     rx_waker: WakerRegistration,
     #[cfg(feature = "async")]
@@ -134,6 +136,7 @@ impl<'a> Socket<'a> {
             rx_buffer,
             tx_buffer,
             hop_limit: None,
+            muted: false,
             #[cfg(feature = "async")]
             rx_waker: WakerRegistration::new(),
             #[cfg(feature = "async")]
@@ -239,6 +242,7 @@ impl<'a> Socket<'a> {
     pub fn close(&mut self) {
         // Clear the bound endpoint of the socket.
         self.endpoint = IpListenEndpoint::default();
+        self.muted = false;
 
         // Reset the RX and TX buffers of the socket.
         self.tx_buffer.reset();
@@ -465,6 +469,11 @@ impl<'a> Socket<'a> {
         self.tx_buffer.payload_bytes_count()
     }
 
+    /// The socket takes no datagram from now on; those in its transmit buffer still go out.
+    pub fn mute(&mut self) {
+        self.muted = true;
+    }
+
     /// Whether a datagram waits in the transmit buffer, one of no octets included.
     pub fn send_pending(&self) -> bool {
         !self.tx_buffer.is_empty()
@@ -480,7 +489,7 @@ impl<'a> Socket<'a> {
     }
 
     pub(crate) fn accepts(&self, cx: &mut Context, ip_repr: &IpRepr, repr: &UdpRepr) -> bool {
-        if self.endpoint.port != repr.dst_port {
+        if self.muted || self.endpoint.port != repr.dst_port {
             return false;
         }
         if self.endpoint.addr.is_some()

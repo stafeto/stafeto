@@ -519,7 +519,7 @@ impl Driver<'_> {
             },
         } as u8
             + 1;
-        let Some(place) = self.inst.net.hold_place(proto, group) else {
+        let Some(place) = self.inst.net.hold_place(&mut self.inst.stack, proto, group) else {
             return refuse(proto_net::NO_BUFFERS);
         };
         let command = Command::Hold {

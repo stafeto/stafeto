@@ -352,7 +352,18 @@ pub unsafe extern "C" fn stafeto_writev_socket(
             Err(errno) => -(errno as isize),
         };
     }
-    if iov.is_null() || count > WRITEV_MAX || !posix_abi::net::is_net(fd) {
+    if iov.is_null() || !posix_abi::net::is_net(fd) {
+        return isize::MIN;
+    }
+    // A datagram goes whole or not at all.
+    // SAFETY: the caller's promise of `iovcnt` readable iovecs.
+    let total = (0..count).fold(0usize, |sum, k| {
+        sum.saturating_add(unsafe { &*iov.add(k) }.len)
+    });
+    if posix_abi::net::datagram_too_long(fd, total) {
+        return -90; // EMSGSIZE
+    }
+    if count > WRITEV_MAX {
         return isize::MIN;
     }
     let mut parts: [&[u8]; WRITEV_MAX] = [&[]; WRITEV_MAX];

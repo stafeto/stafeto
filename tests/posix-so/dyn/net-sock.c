@@ -17,9 +17,12 @@
  *                              echo ok`
  *   udp-send ADDR PORT TEXT    sends TEXT as one datagram
  *   udp-linger ADDR PORT       a datagram to ADDR, where no host answers ARP,
- *                              then `close` (and, in a child, `_exit`): the
- *                              socket stays for its datagram, so PORT and
- *                              PORT+1 are busy, and free after the bound
+ *                              then `close`, and from a child to the address
+ *                              below ADDR, then `_exit`: PORT and PORT+1 are
+ *                              free at once and take what arrives, while netd
+ *                              goes on asking for the addresses
+ *   udp-sizes ADDR PORT        datagrams of 800, 801 and 65507 bytes by every
+ *                              way of sending, to ADDR and to the loopback
  *   exec-child FD              the program after `exec` in the check `exec`:
  *                              writes `exec` to the inherited socket FD
  *   bind-child PORT FD         the new image of `cloexec-exec`: FD is closed
@@ -27,6 +30,7 @@
  *
  * Built with -fno-builtin; every result is compared.
  */
+#define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -40,6 +44,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
@@ -1021,37 +1026,108 @@ static int sent_from(int port, const struct sockaddr_in *to)
 	return fd;
 }
 
-/* `port` is busy now, and free within 10 s. */
-static void held_then_free(int port)
+/* A new socket on `port` takes what is sent to it. */
+static void receives(int fd, int port)
 {
-	int fd = datagram();
-	struct sockaddr_in a = at(0, port);
-	struct timespec nap = { 0, 100 * 1000 * 1000 };
-	int busy = 0;
-	REQUIRE(bind(fd, (struct sockaddr *)&a, sizeof a) == -1 && errno == EADDRINUSE);
-	while (bind(fd, (struct sockaddr *)&a, sizeof a) != 0) {
-		REQUIRE(errno == EADDRINUSE && ++busy < 100);
-		nanosleep(&nap, NULL);
-	}
-	REQUIRE(close(fd) == 0);
+	int peer = datagram();
+	struct sockaddr_in to = at(0x7f000001, port);
+	struct pollfd p = { fd, POLLIN, 0 };
+	char buf[16];
+	REQUIRE(sendto(peer, "new", 3, 0, (struct sockaddr *)&to, sizeof to) == 3);
+	REQUIRE(poll(&p, 1, 5000) == 1);
+	REQUIRE(recv(fd, buf, sizeof buf, 0) == 3 && memcmp(buf, "new", 3) == 0);
+	REQUIRE(close(peer) == 0);
 }
 
 static int udp_linger(const char *ip, int port)
 {
 	struct sockaddr_in to = at(parse(ip), 9);
-	int status;
+	struct sockaddr_in a = at(0, port);
+	struct timespec nap = { 0, 100 * 1000 * 1000 };
+	/* Past the 3 s for which netd keeps the socket. */
+	struct timespec rest = { 4, 0 };
+	int status, fd, tries = 0;
 	check = "udp-linger";
 	REQUIRE(close(sent_from(port, &to)) == 0);
-	held_then_free(port);
+	fd = datagram();
+	REQUIRE(bind(fd, (struct sockaddr *)&a, sizeof a) == 0);
+	receives(fd, port);
+	REQUIRE(close(fd) == 0);
+	nanosleep(&rest, NULL);
 	pid_t child = fork();
 	REQUIRE(child >= 0);
 	if (child == 0) {
+		to = at(parse(ip) - 1, 9);
 		sent_from(port + 1, &to);
 		_exit(0);
 	}
 	REQUIRE(waitpid(child, &status, 0) == child && status == 0);
-	held_then_free(port + 1);
+	/* The service lets go of the child's descriptors in its own steps. */
+	fd = datagram();
+	a = at(0, port + 1);
+	while (bind(fd, (struct sockaddr *)&a, sizeof a) != 0) {
+		REQUIRE(errno == EADDRINUSE && ++tries < 10);
+		nanosleep(&nap, NULL);
+	}
+	receives(fd, port + 1);
+	REQUIRE(close(fd) == 0);
+	nanosleep(&rest, NULL);
 	printf("net-sock: udp linger ok\n");
+	return 0;
+}
+
+#define TOO_LONG(call) REQUIRE((call) == -1 && errno == EMSGSIZE)
+
+static int udp_sizes(const char *ip, int port)
+{
+	static char data[65507], got[2048];
+	static const size_t sizes[] = { 801, 1472, 1473, sizeof data };
+	struct sockaddr_in wire = at(parse(ip), port);
+	struct sockaddr_in loop = at(0x7f000001, port);
+	int in = datagram(), out = datagram(), joined = datagram();
+	struct pollfd p = { in, POLLIN, 0 };
+	check = "udp-sizes";
+	memset(data, 'x', sizeof data);
+	REQUIRE(bind(in, (struct sockaddr *)&loop, sizeof loop) == 0);
+	REQUIRE(connect(joined, (struct sockaddr *)&loop, sizeof loop) == 0);
+	REQUIRE(sendto(out, data, 800, 0, (struct sockaddr *)&wire, sizeof wire) == 800);
+	REQUIRE(sendto(out, data, 800, 0, (struct sockaddr *)&loop, sizeof loop) == 800);
+	REQUIRE(poll(&p, 1, 5000) == 1 && recv(in, got, sizeof got, 0) == 800);
+	REQUIRE(send(joined, data, 800, 0) == 800);
+	REQUIRE(poll(&p, 1, 5000) == 1 && recv(in, got, sizeof got, 0) == 800);
+	REQUIRE(write(joined, data, 800) == 800);
+	REQUIRE(poll(&p, 1, 5000) == 1 && recv(in, got, sizeof got, 0) == 800);
+	for (size_t k = 0; k < sizeof sizes / sizeof sizes[0]; k++) {
+		size_t n = sizes[k];
+		struct iovec parts[2] = { { data, 400 }, { data + 400, n - 400 } };
+		struct msghdr m;
+		memset(&m, 0, sizeof m);
+		m.msg_iov = parts;
+		m.msg_iovlen = 2;
+		TOO_LONG(sendto(out, data, n, 0, (struct sockaddr *)&wire, sizeof wire));
+		TOO_LONG(sendto(out, data, n, 0, (struct sockaddr *)&loop, sizeof loop));
+		TOO_LONG(sendmsg(joined, &m, 0));
+		m.msg_name = &wire;
+		m.msg_namelen = sizeof wire;
+		TOO_LONG(sendmsg(out, &m, 0));
+		TOO_LONG(send(joined, data, n, 0));
+		TOO_LONG(write(joined, data, n));
+		TOO_LONG(writev(joined, parts, 2));
+		struct mmsghdr two[2];
+		struct iovec small = { data, 800 };
+		memset(two, 0, sizeof two);
+		two[0].msg_hdr = m;
+		TOO_LONG(sendmmsg(out, two, 1, 0));
+		two[0].msg_hdr.msg_iov = &small;
+		two[0].msg_hdr.msg_iovlen = 1;
+		two[0].msg_hdr.msg_name = &wire;
+		two[1].msg_hdr = m;
+		REQUIRE(sendmmsg(out, two, 2, 0) == 1 && two[0].msg_len == 800);
+	}
+	/* Nothing of the refused datagrams went, in part or whole. */
+	REQUIRE(poll(&p, 1, 200) == 0);
+	REQUIRE(close(in) == 0 && close(out) == 0 && close(joined) == 0);
+	printf("net-sock: udp sizes ok\n");
 	return 0;
 }
 
@@ -1068,6 +1144,8 @@ int main(int argc, char **argv)
 		return udp_send(argv[3], atoi(argv[4]), argv[5]);
 	if (argc >= 3 && strcmp(argv[2], "udp-linger") == 0 && argc == 5)
 		return udp_linger(argv[3], atoi(argv[4]));
+	if (argc >= 3 && strcmp(argv[2], "udp-sizes") == 0 && argc == 5)
+		return udp_sizes(argv[3], atoi(argv[4]));
 	if (argc >= 3 && strcmp(argv[2], "accept-child") == 0 && argc == 5)
 		return accept_child(atoi(argv[3]), atoi(argv[4]));
 	if (argc >= 3 && strcmp(argv[2], "bind-child") == 0 && argc == 5)
