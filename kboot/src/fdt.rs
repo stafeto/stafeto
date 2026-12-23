@@ -5,6 +5,8 @@
 //! block and a structure-block walker. It never allocates, and every read is
 //! bounds checked, so a malformed blob yields an error and never a fault.
 
+use core::ops::Range;
+
 const MAGIC: u32 = 0xd00d_feed;
 /// Size of the FDT header; enough to learn the size of the whole blob.
 pub const HEADER_SIZE: usize = 40;
@@ -125,8 +127,9 @@ impl<'a> Fdt<'a> {
     }
 
     /// The length of the blob up to the end of its last block (header, memory reservations,
-    /// structure, strings), at most `totalsize`. The bytes past it are free space that a writer
-    /// of the tree may have left with old values.
+    /// structure, strings), at most `totalsize`. The tail past it is free space that a writer
+    /// of the tree may have left with old values; gaps between the blocks count as part of the
+    /// length.
     pub fn used_size(&self) -> usize {
         // The reservations end with a pair of zeros.
         let reserved = self.off_rsvmap + 16 * (self.reservations().count() + 1);
@@ -135,6 +138,34 @@ impl<'a> Fdt<'a> {
             .max(self.off_struct + self.size_struct)
             .max(self.off_strings + self.size_strings)
             .min(self.data.len())
+    }
+
+    /// The range in the blob of the next property value, at or after `from` in the blob, whose
+    /// name is one of `names`; `from` is 0 or the end of a range this gave out.
+    fn value_from(&self, from: usize, names: &[&str]) -> Option<Range<usize>> {
+        let end = self.off_struct + self.size_struct;
+        let strings = &self.data[self.off_strings..self.off_strings + self.size_strings];
+        let mut off = align4(from.max(self.off_struct));
+        while off + 4 <= end {
+            let token = be32(self.data, off).ok()?;
+            off += 4;
+            match token {
+                TOKEN_BEGIN_NODE => off = align4(off + cstr(&self.data[off..end]).ok()?.len() + 1),
+                TOKEN_END_NODE | TOKEN_NOP => {}
+                TOKEN_PROP => {
+                    let len = be32(self.data, off).ok()? as usize;
+                    let name = be32(self.data, off + 4).ok()? as usize;
+                    let value = off + 8..(off + 8).checked_add(len).filter(|&e| e <= end)?;
+                    let name = cstr(strings.get(name..)?).ok()?;
+                    if names.contains(&name) {
+                        return Some(value);
+                    }
+                    off = align4(value.end);
+                }
+                _ => return None,
+            }
+        }
+        None
     }
 
     /// The offset in the blob of `value`, a slice `walk` gave out.
@@ -206,6 +237,19 @@ impl<'a> Fdt<'a> {
             }
         }
     }
+}
+
+/// Writes zeros over the value of every property of the blob whose name is one of `names`,
+/// in every node, however many there are: the number of values written. A blob that `walk`
+/// rejects is written up to the place of the fault. One pass over the structure block.
+pub fn clear_values(blob: &mut [u8], names: &[&str]) -> Result<usize, FdtError> {
+    let (mut from, mut cleared) = (0, 0);
+    while let Some(value) = Fdt::new(blob)?.value_from(from, names) {
+        from = value.end;
+        blob[value].fill(0);
+        cleared += 1;
+    }
+    Ok(cleared)
 }
 
 /// The entries of the memory reservation block (`Fdt::reservations`):
@@ -352,6 +396,84 @@ mod tests {
         cut[4..8].copy_from_slice(&(used as u32).to_be_bytes());
         assert!(Fdt::new(&cut).unwrap().walk(|_| {}).is_ok());
         assert!(Fdt::new(VIRT).unwrap().used_size() <= VIRT.len());
+    }
+
+    /// Blocks in another order (strings before the structure block): the length is the end of
+    /// whichever block ends last.
+    #[test]
+    fn used_size_takes_the_last_block_of_any_order() {
+        let blob = Builder::new().begin("").prop("a", b"1234").end().finish();
+        let (off_struct, size_struct) = (off_struct(&blob), be32(&blob, 36).unwrap() as usize);
+        let strings = blob[off_struct + size_struct..].to_vec();
+        let mut other = blob[..off_struct].to_vec();
+        other.extend(&strings);
+        other.resize(align4(other.len()), 0);
+        let structure_at = other.len();
+        other.extend(&blob[off_struct..off_struct + size_struct]);
+        let used = other.len();
+        other.resize(used + 64, 0xa5);
+        let total = other.len() as u32;
+        other[4..8].copy_from_slice(&total.to_be_bytes());
+        other[8..12].copy_from_slice(&(structure_at as u32).to_be_bytes());
+        other[12..16].copy_from_slice(&(off_struct as u32).to_be_bytes());
+        let fdt = Fdt::new(&other).unwrap();
+        assert!(fdt.walk(|_| {}).is_ok());
+        assert_eq!(fdt.used_size(), used);
+    }
+
+    /// A reservation map with no pair of zeros: the length stays within the blob.
+    #[test]
+    fn used_size_stops_at_the_end_of_an_unterminated_reservation_map() {
+        let mut blob = Builder::new().begin("").end().finish();
+        let at = blob.len() - 8;
+        blob[16..20].copy_from_slice(&(at as u32).to_be_bytes());
+        blob[at..].fill(1);
+        assert_eq!(Fdt::new(&blob).unwrap().used_size(), blob.len());
+    }
+
+    /// Every value of the names goes to zero: several in one node, in two nodes of one name,
+    /// more than the parser records, an empty one; the other properties stay.
+    #[test]
+    fn clear_values_writes_zeros_over_every_copy() {
+        let mut builder = Builder::new().begin("").begin("chosen");
+        for _ in 0..6 {
+            builder = builder.prop("stafeto,identity-seed", b"BBBBB");
+        }
+        builder = builder
+            .prop("rng-seed", b"AAAA")
+            .prop("kept", b"KKKK")
+            .prop("rng-seed", b"")
+            .prop("rng-seed", b"AAAAAAA")
+            .end()
+            .begin("chosen")
+            .prop("rng-seed", b"AAAA")
+            .begin("deeper")
+            .prop("stafeto,identity-seed", b"BBBB")
+            .end()
+            .end()
+            .end();
+        let mut blob = builder.finish();
+        let length = blob.len();
+        assert_eq!(
+            clear_values(&mut blob, &crate::bootinfo::SEED_PROPERTIES),
+            Ok(11)
+        );
+        assert_eq!(blob.len(), length);
+        let mut kept = 0;
+        Fdt::new(&blob)
+            .unwrap()
+            .walk(|e| {
+                if let Event::Prop { name, value } = e {
+                    if name == "kept" {
+                        assert_eq!(value, b"KKKK");
+                        kept += 1;
+                    } else {
+                        assert!(value.iter().all(|&b| b == 0), "{name}: {value:?}");
+                    }
+                }
+            })
+            .unwrap();
+        assert_eq!(kept, 1);
     }
 
     #[test]

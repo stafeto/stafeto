@@ -78,7 +78,8 @@ pub fn start(program: &Program<'_>, image: kboot::bootinfo::Region, boot: &crate
     let tree = tree_copy(p, boot);
     let seed = seed_page(p, boot);
     let identity = identity_page(p, boot);
-    // After the two seeds left the tree.
+    // After the two seeds left the tree, with every further copy of them.
+    clear_seed_copies(boot);
     #[cfg(not(feature = "break-tree-copy-early"))]
     let tree = tree_copy(p, boot);
     let section = crate::obj::lock();
@@ -149,10 +150,25 @@ fn identity_page(p: NonNull<Process>, boot: &crate::boot::Boot) -> NonNull<memor
     m
 }
 
+/// Writes zeros over every value of kboot::bootinfo::SEED_PROPERTIES in the tree. The parser
+/// records one boot seed and at most IDENTITY_COPIES identity seeds, which `take_seed` and
+/// `take_identity` clear; an odd tree may hold more, and they must not reach init. One pass
+/// over the tree, once, before init.
+#[cfg(not(feature = "ktest"))]
+fn clear_seed_copies(boot: &crate::boot::Boot) {
+    let at = (LINEAR_BASE + boot.dtb.base as usize) as *mut u8;
+    // SAFETY: the blob `collect` parsed, RAM that the linear map writes; the wipes before this
+    // are over, and no reference into the blob is alive.
+    let blob = unsafe { core::slice::from_raw_parts_mut(at, boot.dtb.size as usize) };
+    if kboot::fdt::clear_values(blob, &kboot::bootinfo::SEED_PROPERTIES).is_err() {
+        kprintln!("seed       the device tree was not read again");
+    }
+}
+
 /// The copy of the device tree for init (abi::INIT_DEVICE_TREE), a memory object that init
 /// pays for: the tree up to the end of its last block, with that length as the `totalsize` of
-/// the copy, so that free space of the tree, which may hold old values, stays behind. One page
-/// of zeros for a tree above abi::INIT_DEVICE_TREE_MAX. Once, before init runs, with
+/// the copy, so that the free space at the tail of the tree, which may hold old values, stays
+/// behind (gaps between the blocks are part of the copy). One page of zeros for a tree above abi::INIT_DEVICE_TREE_MAX. Once, before init runs, with
 /// interrupts masked: the copy is at most INIT_DEVICE_TREE_MAX bytes.
 #[cfg(not(feature = "ktest"))]
 fn tree_copy(p: NonNull<Process>, boot: &crate::boot::Boot) -> NonNull<memory::Memory> {

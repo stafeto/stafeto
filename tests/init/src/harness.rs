@@ -81,13 +81,13 @@ pub(crate) fn identity() -> ManuallyDrop<Handle<Memory>> {
     kept(5)
 }
 
-/// Counter ticks of the counted loop the run starts with (main.rs,
-/// `loop_ticks`).
 /// The copy of the device tree, owned: the one test of it closes it.
 pub(crate) fn take_device_tree() -> Handle<Memory> {
     Handle::from_raw(abi::Handle(INIT[6].swap(0, Relaxed)))
 }
 
+/// Counter ticks of the counted loop the run starts with (main.rs,
+/// `loop_ticks`).
 pub(crate) static LOOP_TICKS: AtomicU64 = AtomicU64::new(0);
 
 /// Whether the run is under -icount: the loop took 20 000 ticks and a
