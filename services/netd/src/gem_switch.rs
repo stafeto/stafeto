@@ -14,12 +14,13 @@
 //! earlier instance leaves it closed), asks for a test message and waits for it. Without one (or
 //! with no binding) the thread looks at the rings every 500 microseconds, as a fallback; so it does
 //! when three looks of the timer of 100 ms found frames waiting with no interrupt since the look
-//! before.
+//! before; the first interrupt after that ends the polling.
 //!
 //! A fault restarts the data path (`netd::gemwatch`): a bus error of the controller's DMA, a frame
 //! of sending that failed, a transmitter that stopped with frames on its ring. The frames on the
-//! rings are lost; the protocols above send them again. With the link down and nothing to send the
-//! timer is not armed.
+//! rings are lost; the protocols above send them again. Failed sends past the limit restart the
+//! path at most every 100 ms; a restart that finds the transmitter busy is tried again. With the
+//! link down, nothing to send and no restart owed the timer is not armed.
 //!
 //! Probe features: `probe-gem-poll` (polls whatever the binding says), `probe-gem-no-iack` (never
 //! acknowledges to the RP1: the interrupts stop after the first), `probe-gem-die`, and
@@ -36,7 +37,7 @@ use gem::msix;
 use gem::up::Up;
 use gem_hw::{HwMem, Regs};
 use netd::enawire::Rings;
-use netd::gemwatch::{self, Fault, Look, Missed, Restarts, Tx, TxStall};
+use netd::gemwatch::{self, Action, Fault, Look, Missed, Recovery, Tx, TxStall};
 use netd::gemwire::GemWire;
 use netd::ring::{Stepper, drive};
 use rt::handle::{Budget, Channel, Interrupt, Process, Thread, Timer};
@@ -91,7 +92,9 @@ pub struct GemSwitch {
     armed: bool,
     missed: Missed,
     stall: TxStall,
-    restarts: Restarts,
+    recovery: Recovery,
+    /// The lines of the two changes of mode and of a busy transmitter are printed once.
+    said: [bool; 3],
     /// The step of `probe-gem-faults`.
     probe: u8,
     channel: Handle<Channel>,
@@ -129,7 +132,8 @@ impl GemSwitch {
             armed: false,
             missed: Missed::default(),
             stall: TxStall::default(),
-            restarts: Restarts::default(),
+            recovery: Recovery::default(),
+            said: [false; 3],
             probe: 0,
             channel,
             timer,
@@ -172,8 +176,7 @@ impl GemSwitch {
         if out.lent {
             lane.wake_stack(crate::TX);
         }
-        if out.failed {
-            self.recover(Fault::Send);
+        if out.failed && self.recover(Fault::Send) {
             return true;
         }
         out.more
@@ -200,38 +203,57 @@ impl GemSwitch {
         }
     }
 
-    /// Restarts the data path after `fault`. A path that does not restart, or that was restarted
-    /// too often, ends the service: init stops the controller and starts the service again.
-    fn recover(&mut self, fault: Fault) {
-        if !self.restarts.take(now_ns()) {
-            rt::println!("net: gem: too many faults, the service ends");
-            sys::process_exit(crate::STOPPED)
+    /// What the rules make of `fault` (`Recovery`). True when the path was restarted.
+    fn recover(&mut self, fault: Fault) -> bool {
+        match self.recovery.fault(fault, now_ns()) {
+            Action::Restart => self.restart_path(fault),
+            Action::Wait => false,
+            Action::End => end("too many faults"),
+        }
+    }
+
+    /// Restarts the data path. A busy transmitter leaves the rings as they are, for another try.
+    fn restart_path(&mut self, fault: Fault) -> bool {
+        if self.up.halt(&mut self.regs).is_err() {
+            if self.recovery.busy(fault, now_ns()) == Action::End {
+                end("the transmitter stays busy");
+            }
+            self.say(2, "the transmitter stays busy, the restart is tried again");
+            return false;
         }
         let (up, regs) = (&mut self.up, &mut self.regs);
         let restarted = self.wire.restart(&mut self.mem, |mem, rings, buffers| {
             up.restart(regs, mem, rings, buffers)
         });
         if restarted.is_err() {
-            rt::println!("net: gem: the transmitter stays busy, the service ends");
-            sys::process_exit(crate::STOPPED)
+            // The transmitter was idle a moment ago and both directions are off.
+            end("the path does not restart");
         }
-        let at = fault as usize;
-        if FAULTS[at].fetch_add(1, Ordering::Relaxed) == 0 {
+        self.stall = TxStall::default();
+        if FAULTS[fault as usize].fetch_add(1, Ordering::Relaxed) == 0 {
             rt::println!("net: gem: {}, the path is restarted", fault.name());
+        }
+        true
+    }
+
+    fn say(&mut self, which: usize, line: &str) {
+        if !core::mem::replace(&mut self.said[which], true) {
+            rt::println!("net: gem: {line}");
         }
     }
 
+    fn polls(&self) -> bool {
+        self.irq.is_none() || self.missed.polled()
+    }
+
     fn arm(&mut self) {
+        let link = LINK_UP.load(Ordering::Relaxed);
         if self.armed
-            || !gemwatch::timer_runs(LINK_UP.load(Ordering::Relaxed), self.wire.tx_pending())
+            || !(self.recovery.owed() || gemwatch::timer_runs(link, self.wire.tx_pending()))
         {
             return;
         }
-        let period = if self.irq.is_some() {
-            WATCH_NS
-        } else {
-            POLL_NS
-        };
+        let period = if self.polls() { POLL_NS } else { WATCH_NS };
         self.armed = sys::timer_set(&self.timer, now_ns() + period).is_ok();
     }
 
@@ -314,8 +336,11 @@ impl GemSwitch {
     fn expired(&mut self) {
         self.armed = false;
         count(TIMERS, 1);
+        if let Some(fault) = self.recovery.due(now_ns()) {
+            self.restart_path(fault);
+        }
         let pending = self.wire.tx_pending();
-        if pending != 0 {
+        if pending != 0 && !self.recovery.owed() {
             let txgo = self.regs.read(gem::regs::TXSR) & gem::regs::TXSR_TXGO != 0;
             let link = LINK_UP.load(Ordering::Relaxed);
             let done = self.wire.counts().tx_done;
@@ -327,10 +352,12 @@ impl GemSwitch {
                     }
                     self.up.start_tx(&mut self.regs);
                 }
-                Tx::Stalled => self.recover(Fault::Stalled),
+                Tx::Stalled => {
+                    self.recover(Fault::Stalled);
+                }
             }
         }
-        if self.irq.is_none() {
+        if self.polls() {
             let causes = self.up.take_interrupts(&mut self.regs);
             if let Some(fault) = gemwatch::fault_of(causes) {
                 self.recover(fault);
@@ -338,16 +365,19 @@ impl GemSwitch {
             return;
         }
         let irqs = WAKES[IRQS].load(Ordering::Relaxed);
-        let waiting = self.wire.frames_waiting(&mut self.mem);
+        let ready = INNER.lanes[0].rx_ready.len();
+        let waiting = gemwatch::frames_miss(self.wire.frames_waiting(&mut self.mem), ready);
         match self.missed.look(irqs, waiting) {
             Look::Quiet => {}
             Look::Miss => count(MISSED, 1),
             Look::Fallback => {
                 count(MISSED, 1);
-                rt::println!("net: gem: frames wait with no interrupt: polled from here");
-                self.irq = None;
-                self.owed = false;
+                self.say(0, "frames wait with no interrupt: polled until one comes");
                 POLLED.store(true, Ordering::Relaxed);
+                // An acknowledgement that was lost would keep the RP1 silent for good.
+                if !cfg!(feature = "probe-gem-no-iack") {
+                    self.msix.write(msix::CFG_SET, msix::IACK);
+                }
             }
         }
     }
@@ -357,6 +387,10 @@ impl Stepper for GemSwitch {
     fn step(&mut self, interrupt: bool) -> bool {
         if interrupt && self.irq.is_some() {
             count(IRQS, 1);
+            if self.missed.came() {
+                self.say(1, "an interrupt came, no longer polled");
+                POLLED.store(false, Ordering::Relaxed);
+            }
             // The first read of the handling.
             let causes = self.up.take_interrupts(&mut self.regs);
             if causes == 0 {
@@ -380,6 +414,12 @@ impl Stepper for GemSwitch {
         self.arm();
         false
     }
+}
+
+/// Ends the service: init stops the controller and starts the service again.
+fn end(why: &str) -> ! {
+    rt::println!("net: gem: {why}, the service ends");
+    sys::process_exit(crate::STOPPED)
 }
 
 struct Slot(UnsafeCell<MaybeUninit<GemSwitch>>);

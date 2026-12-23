@@ -53,6 +53,15 @@ break-gem-hresp-ignored = []
 break-gem-down-armed = []
 # A restart of the path gives the controller the buffers the stack still holds.
 break-gem-restart-held = []
+# Planted faults of the recovery: a fallback to polling is never left; frames a full stack leaves
+# on the ring count as missed interrupts; failed sends count like the faults that end the
+# service; past the limit they restart the path with no pause; a busy transmitter ends the
+# service.
+break-gem-polled-for-good = []
+break-gem-full-missed = []
+break-gem-send-ends = []
+break-gem-send-unlimited = []
+break-gem-busy-ends = []
 # A probe of the stop of a driver that dies (`cargo xtask pi5 --gem-net --gem-die`): the Ethernet
 # switch thread ends the process once 1000 frames arrived.
 probe-gem-die = []

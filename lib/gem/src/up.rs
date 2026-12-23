@@ -306,6 +306,15 @@ impl Up {
         bus.write(IER, IXR_TAKEN);
     }
 
+    /// Turns both directions and the causes off, the window staying open, and waits for the
+    /// transmitter to go idle: the first part of a restart.
+    pub fn halt(&mut self, bus: &mut impl Bus) -> Result<(), Busy> {
+        bus.write(IDR, !0);
+        self.netctl &= !(NETCTL_RXEN | NETCTL_TXEN);
+        bus.write(NETCTL, self.netctl);
+        if wait_tx_idle(bus) { Ok(()) } else { Err(Busy) }
+    }
+
     /// Restarts the data path after a fault, the window staying open: both directions off, the
     /// rings written anew with `buffers` given for receiving, the controller pointed at their
     /// start, the causes cleared, both directions on. The frames of sending still on the ring are
@@ -317,12 +326,7 @@ impl Up {
         rings: &mut Rings,
         buffers: impl Iterator<Item = u16>,
     ) -> Result<(), Busy> {
-        bus.write(IDR, !0);
-        self.netctl &= !(NETCTL_RXEN | NETCTL_TXEN);
-        bus.write(NETCTL, self.netctl);
-        if !wait_tx_idle(bus) {
-            return Err(Busy);
-        }
+        self.halt(bus)?;
         bus.pause_us(SETTLE_US);
         rings.init(mem);
         for n in buffers {

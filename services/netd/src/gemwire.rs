@@ -264,6 +264,7 @@ impl GemWire {
 mod tests {
     extern crate std;
     use super::*;
+    use crate::gemwatch::{Action, Fault, Recovery};
     use crate::spsc::Spsc;
     use core::sync::atomic::AtomicBool;
     use gem::regs::*;
@@ -569,5 +570,57 @@ mod tests {
             wire.step(&mut dev, &lanes.lane());
         }
         assert_eq!(dev.sent.len(), sent + 600);
+    }
+
+    /// A half duplex line on which every third frame collides, for ten seconds in steps of a
+    /// millisecond, with the rules of the switch thread for its faults.
+    #[test]
+    fn a_line_with_collisions_all_the_time_keeps_sending() {
+        // Catches break-gem-send-ends and break-gem-send-unlimited.
+        let (mut dev, mut wire) = setup();
+        let lanes = Lanes::new();
+        let mut recovery = Recovery::default();
+        let (mut frames, mut restarts) = (0u32, 0u32);
+        let mut sent_by_second = [0usize; 10];
+        wire.step(&mut dev, &lanes.lane());
+        for ms in 0..10_000u64 {
+            let now = ms * 1_000_000;
+            if !lanes.tx_supply.is_empty() {
+                stack_sends(&mut dev, &lanes, ms as u8);
+                frames += 1;
+                dev.fail = frames.is_multiple_of(3);
+            }
+            let out = wire.step(&mut dev, &lanes.lane());
+            let before = dev.sent.len();
+            dev.send();
+            sent_by_second[ms as usize / 1000] += dev.sent.len() - before;
+            let failed = out.failed || wire.step(&mut dev, &lanes.lane()).failed;
+            let action = failed.then(|| recovery.fault(Fault::Send, now));
+            assert_ne!(action, Some(Action::End), "at {ms} ms");
+            if action == Some(Action::Restart) || recovery.due(now).is_some() {
+                wire.restart::<Dev, ()>(&mut dev, |mem, ring, buffers| {
+                    ring.init(mem);
+                    for n in buffers {
+                        assert!(ring.rx_give(mem, n));
+                    }
+                    Ok(())
+                })
+                .unwrap();
+                (dev.hw_rx, dev.hw_tx, dev.halted) = (0, 0, false);
+                restarts += 1;
+            }
+        }
+        // Eight at once, then at most one in 100 ms.
+        assert!(restarts <= 8 + 101, "{restarts}");
+        assert!(sent_by_second.iter().all(|&n| n >= 5), "{sent_by_second:?}");
+        // No buffer of sending is lost: a last restart takes back what is on the ring.
+        assert_eq!(wire.counts().doubles, 0);
+        wire.restart::<Dev, ()>(&mut dev, |mem, ring, _| {
+            ring.init(mem);
+            Ok(())
+        })
+        .unwrap();
+        wire.step(&mut dev, &lanes.lane());
+        assert_eq!(lanes.tx_supply.len(), TX_SHARE);
     }
 }

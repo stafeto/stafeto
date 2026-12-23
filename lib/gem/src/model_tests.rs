@@ -1202,3 +1202,15 @@ fn a_link_that_comes_up_at_another_speed_changes_the_configuration() {
         NETCFG_100 | NETCFG_FDEN
     );
 }
+
+#[test]
+fn a_transmitter_that_stays_busy_is_not_restarted_and_the_rings_are_left() {
+    let mut run = brought_up();
+    run.send(256, 1);
+    run.model.borrow_mut().regs.insert(TXSR, TXSR_TXGO);
+    let before = run.model.borrow().ring.clone();
+    assert!(run.up.halt(&mut run.bus).is_err());
+    assert_eq!(run.model.borrow().ring, before);
+    let regs = run.model.borrow().regs[&NETCTL];
+    assert_eq!(regs & (NETCTL_RXEN | NETCTL_TXEN), 0);
+}

@@ -3,9 +3,10 @@
 
 //! The decisions of the watches of the Ethernet controller of the RP1 (stafeto#1230), without
 //! the controller: frames that brought no interrupt, a transmitter that stopped, the causes
-//! that are faults, how many restarts of the path are taken and whether the switch thread's
-//! timer runs at all.
+//! that are faults, when a fault restarts the path and whether the switch thread's timer runs
+//! at all.
 
+use crate::ring::RX_AHEAD;
 use gem::regs::{IXR_HRESP, IXR_TXERR};
 
 /// The looks with frames waiting and no interrupt since the look before after which the switch
@@ -18,7 +19,7 @@ pub enum Look {
     Quiet,
     /// Frames wait and no interrupt came since the look before.
     Miss,
-    /// `MISSED_MAX` misses with no interrupt between them: the path brings nothing.
+    /// `MISSED_MAX` misses with no interrupt between them: the thread polls until one comes.
     Fallback,
 }
 
@@ -27,6 +28,7 @@ pub enum Look {
 pub struct Missed {
     seen: u64,
     misses: u32,
+    polled: bool,
 }
 
 impl Missed {
@@ -34,6 +36,10 @@ impl Missed {
     /// ring. An interrupt starts the count again; a look with nothing waiting says nothing
     /// about the path.
     pub fn look(&mut self, irqs: u64, waiting: bool) -> Look {
+        if self.polled {
+            self.seen = irqs;
+            return Look::Quiet;
+        }
         let came = irqs != self.seen;
         self.seen = irqs;
         if came || cfg!(feature = "break-gem-missed-reset") && !waiting {
@@ -44,11 +50,32 @@ impl Missed {
         }
         self.misses += 1;
         if self.misses >= MISSED_MAX {
+            self.polled = true;
             Look::Fallback
         } else {
             Look::Miss
         }
     }
+
+    /// Whether the thread polls since a fallback.
+    pub fn polled(&self) -> bool {
+        self.polled
+    }
+
+    /// An interrupt came: the path works. True when the thread polled until now.
+    pub fn came(&mut self) -> bool {
+        if cfg!(feature = "break-gem-polled-for-good") {
+            return false;
+        }
+        self.misses = 0;
+        core::mem::take(&mut self.polled)
+    }
+}
+
+/// Whether a frame on the receive ring counts against the interrupts: with `RX_AHEAD` frames
+/// waiting for a stack that has not run, the switch takes none off the ring, interrupt or not.
+pub fn frames_miss(on_ring: bool, ready: usize) -> bool {
+    on_ring && (ready < RX_AHEAD || cfg!(feature = "break-gem-full-missed"))
 }
 
 /// The age of a transmitter without progress after which it is told again to start, and after
@@ -132,8 +159,9 @@ pub fn fault_of(causes: u32) -> Option<Fault> {
     }
 }
 
-/// The restarts of the path taken within `WINDOW_NS`; one more ends the service, which starts
-/// the controller from the beginning.
+/// The restarts of the path taken within `WINDOW_NS` as the faults come. After that a failed
+/// send restarts it no more often than every `GAP_NS`, and one more of the other faults ends
+/// the service, which starts the controller from the beginning.
 pub const RESTARTS: usize = 8;
 pub const WINDOW_NS: u64 = 60_000_000_000;
 
@@ -152,6 +180,82 @@ impl Restarts {
         self.at[self.next] = Some(now);
         self.next = (self.next + 1) % RESTARTS;
         true
+    }
+}
+
+/// The least time between two restarts for failed sends past the limit, and before a restart
+/// that found the transmitter busy is tried again.
+pub const GAP_NS: u64 = 100_000_000;
+
+/// What the switch thread does about a fault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Action {
+    Restart,
+    /// A restart is owed: the timer makes it (`Recovery::due`).
+    Wait,
+    End,
+}
+
+/// When the faults restart the path. Late collisions and the retry limit are ordinary on a half
+/// duplex line, so failed sends never end the service: their rate is limited.
+#[derive(Default)]
+pub struct Recovery {
+    /// The budget of bus errors and stalls, and that of failed sends.
+    other: Restarts,
+    send: Restarts,
+    /// The time of the last restart, made or tried.
+    last: u64,
+    owed: Option<Fault>,
+}
+
+impl Recovery {
+    /// A fault seen at `now`.
+    pub fn fault(&mut self, fault: Fault, now: u64) -> Action {
+        let send = fault == Fault::Send && !cfg!(feature = "break-gem-send-ends");
+        let allowed = if send {
+            self.send.take(now)
+                || now.saturating_sub(self.last) >= GAP_NS
+                || cfg!(feature = "break-gem-send-unlimited")
+        } else {
+            self.other.take(now)
+        };
+        if allowed {
+            self.last = now;
+            self.owed = None;
+            Action::Restart
+        } else if send {
+            self.owed = Some(fault);
+            Action::Wait
+        } else {
+            Action::End
+        }
+    }
+
+    /// The restart for `fault` found the transmitter busy: it is tried again. Ending the service
+    /// would not help, because init's stop waits for the same bit and then keeps the service
+    /// down for good.
+    pub fn busy(&mut self, fault: Fault, now: u64) -> Action {
+        self.last = now;
+        self.owed = Some(fault);
+        if cfg!(feature = "break-gem-busy-ends") {
+            Action::End
+        } else {
+            Action::Wait
+        }
+    }
+
+    pub fn owed(&self) -> bool {
+        self.owed.is_some()
+    }
+
+    /// The owed restart, once `GAP_NS` have passed since the last one.
+    pub fn due(&mut self, now: u64) -> Option<Fault> {
+        if now.saturating_sub(self.last) < GAP_NS {
+            return None;
+        }
+        let fault = self.owed.take()?;
+        self.last = now;
+        Some(fault)
     }
 }
 
@@ -187,6 +291,65 @@ mod tests {
         assert_eq!(missed.look(1, true), Look::Miss);
         assert_eq!(missed.look(1, true), Look::Miss);
         assert_eq!(missed.look(1, true), Look::Fallback);
+    }
+
+    #[test]
+    fn an_interrupt_ends_the_polling_of_a_fallback() {
+        // Catches break-gem-polled-for-good.
+        let mut missed = Missed::default();
+        for _ in 0..MISSED_MAX {
+            missed.look(0, true);
+        }
+        assert!(missed.polled());
+        assert_eq!(missed.look(0, true), Look::Quiet);
+        assert!(missed.came());
+        assert!(!missed.polled());
+        assert!(!missed.came());
+        assert_eq!(missed.look(1, true), Look::Quiet);
+        assert_eq!(missed.look(1, true), Look::Miss);
+    }
+
+    #[test]
+    fn frames_a_full_stack_leaves_on_the_ring_are_no_miss() {
+        // Catches break-gem-full-missed.
+        assert!(frames_miss(true, RX_AHEAD - 1));
+        assert!(!frames_miss(true, RX_AHEAD));
+        assert!(!frames_miss(false, 0));
+    }
+
+    #[test]
+    fn failed_sends_never_end_the_service_and_the_other_faults_keep_their_limit() {
+        let mut recovery = Recovery::default();
+        // A hundred failed sends a minute: eight at once, then one in 100 ms.
+        let mut restarts = 0;
+        for i in 0..100 {
+            let now = i * MS;
+            match recovery.fault(Fault::Send, now) {
+                Action::Restart => restarts += 1,
+                Action::Wait => assert!(recovery.owed()),
+                Action::End => panic!("a failed send ended the service at {i}"),
+            }
+        }
+        assert_eq!(restarts, RESTARTS);
+        assert_eq!(recovery.due(100 * MS), None);
+        assert_eq!(recovery.due(7 * MS + GAP_NS), Some(Fault::Send));
+        assert!(!recovery.owed());
+        // The budget of the other faults is their own, and the ninth ends the service.
+        for i in 0..RESTARTS as u64 {
+            assert_eq!(recovery.fault(Fault::Bus, 200 * MS + i), Action::Restart);
+        }
+        assert_eq!(recovery.fault(Fault::Stalled, 300 * MS), Action::End);
+    }
+
+    #[test]
+    fn a_busy_transmitter_is_tried_again_and_does_not_end_the_service() {
+        // Catches break-gem-busy-ends.
+        let mut recovery = Recovery::default();
+        assert_eq!(recovery.fault(Fault::Stalled, 0), Action::Restart);
+        assert_eq!(recovery.busy(Fault::Stalled, MS), Action::Wait);
+        assert_eq!(recovery.due(MS + GAP_NS - 1), None);
+        assert_eq!(recovery.due(MS + GAP_NS), Some(Fault::Stalled));
+        assert_eq!(recovery.due(MS + 2 * GAP_NS), None);
     }
 
     #[test]
