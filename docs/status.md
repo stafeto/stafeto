@@ -416,7 +416,7 @@ merge; since 4 December 2026 the workflows of GitHub Actions are in the tree and
   below 32 these three are services without a budget, and the share of 20 % of CPU 0 for the
   levels below the budgets is not promised in the series 0.9. A service that works at level 1 once its
   budget is spent, with its own work in a thread of its own, needs kernel support and is planned for a later release.
-- No hardware board port yet; the first board planned is the PINE A64-LTS (issue #805).
+- The only board is a Raspberry Pi 5, experimental (`docs/pi5-boot.md`); no measurement of it is published.
 - `fork` copies everything the layer maps, with no copy on write (about
   70 us a MiB on HVF); mappings made past the
   layer are not in the copy, and a program that `init` starts itself gets

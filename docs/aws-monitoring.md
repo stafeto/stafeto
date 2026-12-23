@@ -11,7 +11,7 @@ Nothing in the image has to run for these. They work on every stafeto image on a
 - **Console output.** `aws ec2 get-console-output --instance-id ID --latest --output text` returns the most recent 64 KiB of the serial console, which is where the kernel and every service write. `--latest` gives the current output on Nitro types at any time ([GetConsoleOutput](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_GetConsoleOutput.html)). `cargo xtask aws boot` and `bench` use this path.
 - **Serial console.** The EC2 Serial Console connects to the same serial port. While a session is connected, nothing is recorded for `get-console-output` ([troubleshooting](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/troubleshoot-unreachable-instance.html)); close the session before you read the output.
 - **A reboot alarm.** For a failed instance check, an alarm on `StatusCheckFailed_Instance` with the action `arn:aws:automate:REGION:ec2:reboot` restarts the instance ([reboot action](https://aws.amazon.com/blogs/aws/new-amazon-cloudwatch-action-reboot-ec2-instance/)). The stack below creates it. How fast a stafeto instance comes back after the reboot request is measured with the 0.10.0 probes and is not yet recorded here.
-- **Basic EC2 metrics.** CPU, network and EBS counters of the instance, at five-minute resolution, free. They are the view of the host; the guest reports no more until `cwrelay` exists.
+- **Basic EC2 metrics.** CPU, network and EBS counters of the instance, at five-minute resolution, free. They are the view of the host; the guest reports no more unless `cwrelay` is switched on.
 
 ## The stack
 

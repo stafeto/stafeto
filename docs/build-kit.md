@@ -33,9 +33,9 @@ cp hello-rust/target/aarch64-unknown-linux-musl/release/hello-rust hello-std
 ```
 
 Set `STAFETO_SERIES` to the major.minor of the destination system. The driver
-checks it against `kit/series` and the series in the Cargo config. The ABI is
-still open: match the `commit` and `relibc` files with the guest build before
-using the kit. The first records the stafeto revision and the second the libc
+checks it against `kit/series` and the series in the Cargo config. The ABI of
+series 0.10 is frozen; for a kit made from a checkout, match the `commit` and
+`relibc` files with the guest build before using it. The first records the stafeto revision and the second the libc
 pin. Rust std links statically
 because it needs executable TLS. Dynamic C needs the guest's `/lib/ld.so` and
 `/lib/libc.so`. Keep the kit on PATH when moving a project.
