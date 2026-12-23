@@ -53,7 +53,9 @@ VERSION = PACKAGE["version"]
 SHA256 = PACKAGE["sha256"]
 URL = PACKAGE["url"]
 XKC_VERSION = "2.49"
-XKC_SHA256 = "deda99f75a41532db85661cac01793c9b48b5e68a78ecd259fe8b3a7d8fddd61"
+# SHA-256 of the tar stream: GitLab makes the archive on demand, in gzip one day and in bzip2
+# the next.
+XKC_SHA256 = "3ca6c77a74f467276b477ad1d20e934b4cfa7d897cf3ed004e64283152199fc0"
 XKC_URL = ("https://gitlab.freedesktop.org/xkeyboard-config/xkeyboard-config/-/archive/"
            f"xkeyboard-config-{XKC_VERSION}/xkeyboard-config-xkeyboard-config-{XKC_VERSION}.tar.gz")
 # SHA-256 of the compiled keymap (rules evdev, model pc105, layout us).
@@ -187,7 +189,7 @@ def main() -> None:
         print(f"xkbcommon ready: {OUTPUT}")
         return
     archive = cport.fetch(URL, SHA256, CACHE)
-    xkc_archive = cport.fetch(XKC_URL, XKC_SHA256, CACHE)
+    xkc_archive = cport.fetch_tar(XKC_URL, XKC_SHA256, CACHE)
     shutil.rmtree(WORK, ignore_errors=True)
     WORK.mkdir(parents=True)
     log = WORK / "build.log"

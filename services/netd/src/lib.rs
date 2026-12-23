@@ -17,10 +17,14 @@ pub mod chains;
 pub mod choose;
 pub mod config;
 pub mod copy;
+pub mod datagram;
 pub mod demux;
+pub mod drain;
 pub mod enawire;
 pub mod frames;
 pub mod gates;
+pub mod gemwatch;
+pub mod gemwire;
 pub mod groups;
 pub mod home;
 #[cfg(feature = "boot-peers")]

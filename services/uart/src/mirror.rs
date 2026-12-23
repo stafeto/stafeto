@@ -75,6 +75,37 @@ impl Capture {
         }
     }
 
+    /// Text the kernel wrote on its port before the driver began, to the mirror
+    /// only (the port has it): the bytes of a record at the time it was written,
+    /// joined with those of the next records until the line ends, as the bytes
+    /// of the queues are. `end` closes a line that has none.
+    /// A run of bytes is copied at once: a step of the boot log holds some 800 bytes, and a
+    /// call of `byte` for each would take the step past the limit of a service step.
+    pub fn boot_text(&mut self, mut text: &[u8], ticks: u64) {
+        if !self.kernel {
+            self.flush();
+            self.kernel = true;
+        }
+        self.ticks = ticks;
+        while !text.is_empty() {
+            let part = &text[..text.len().min(TEXT - self.len)];
+            let (n, ended) = match part.iter().position(|&b| b == b'\n') {
+                Some(at) => (at + 1, true),
+                None => (part.len(), false),
+            };
+            self.pending[self.len..self.len + n].copy_from_slice(&text[..n]);
+            self.len += n;
+            text = &text[n..];
+            if ended || self.len == TEXT {
+                self.flush();
+            }
+        }
+    }
+
+    pub fn boot_end(&mut self) {
+        self.flush();
+    }
+
     pub(crate) fn flush(&mut self) {
         if self.len != 0
             && let Some(page) = self.page
@@ -139,4 +170,41 @@ fn terminal_replay_stays_private() {
         ]
     );
     assert_eq!(page.terminal(), 7);
+}
+
+/// The boot log gives its text in pieces of a record: the pieces of a line are joined, a line
+/// past the room of a mirror record is cut at it, and the last line goes without its newline.
+#[test]
+fn boot_text_joins_the_pieces_of_a_line() {
+    use trace::mirror::{Anchor, Reader, TEXT};
+    // SAFETY: zero initialises each atomic integer in the page.
+    let page = Box::leak(Box::new(unsafe { core::mem::zeroed::<Page>() }));
+    let capture = Box::leak(Box::new(Capture::EMPTY));
+    capture.attach(page, 0);
+    capture.boot_text(b"one\ntw", 1);
+    capture.boot_text(b"o\n", 2);
+    capture.boot_text(&[b'x'; TEXT + 1], 3);
+    capture.boot_text(b"\nlast", 4);
+    capture.boot_end();
+    let mut reader = Reader::default();
+    let mut seen = Vec::new();
+    let anchor = Anchor {
+        unix_ms: 1_800_000_000_000,
+        ticks: 0,
+        hz: 1000,
+    };
+    reader.poll(page, &anchor, |_, _, bytes| {
+        seen.push(bytes.to_vec());
+        true
+    });
+    assert_eq!(
+        seen,
+        [
+            b"one\n".to_vec(),
+            b"two\n".to_vec(),
+            vec![b'x'; TEXT],
+            b"x\n".to_vec(),
+            b"last".to_vec()
+        ]
+    );
 }

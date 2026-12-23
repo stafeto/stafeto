@@ -153,11 +153,15 @@ idle-probe = ["idle-poll", "kcore/idle-probe"]
 break-seed-wipe = []
 # Deliberate breakage: the kernel leaves the identity seed in the device tree.
 break-identity-wipe = []
+# Deliberate breakage: the kernel copies the device tree for init before the seeds leave it.
+break-tree-copy-early = []
 # The port the kernel holds shows the headers of the pieces of long lines.
 # The probe kernels of images with no console service use it, and xtask
 # assembles the lines (xtask::untag); xtask console-strip-break pins that the
 # normal kernel strips them.
 keep-pieces = ["console-line/break-line-strip"]
+# Deliberate breakage: the boot log drops its fourth write (xtask net-cwrelay).
+break-boot-log = []
 # Deliberate breakage of the time budgets (xtask budget-breaks): a bind that
 # binds nothing, a boost by a notification slot that survives the exhaustion,
 # a replenishment that never applies, and a thread with no budget that ignores

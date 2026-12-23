@@ -86,22 +86,33 @@ pub fn admit(load: Load) -> Option<usize> {
 }
 
 /// Whether the request is a part (READ_INTO, PREAD_INTO, WRITE_FROM, PWRITE_FROM) that carries the
-/// number of a lease `live` says is held: the request thread admits it outside the shares.
-pub fn holder_part(request: &[u8], live: impl Fn(u32) -> bool) -> bool {
+/// number of a lease of the session `owner`: `live` gives the session that holds a number. The number
+/// of the lease, or None.
+fn lease_of(request: &[u8], owner: u64, live: impl Fn(u32) -> Option<u64>) -> Option<u32> {
     let mut r = proto_wire::Reader::new(request);
     let Ok(header) = proto_wire::Header::read(&mut r) else {
-        return false;
+        return None;
     };
     if header.version != p::VERSION {
-        return false;
+        return None;
     }
-    let Some(method) = p::Method::from_number(header.method) else {
-        return false;
-    };
-    match p::read_part(method, r) {
-        Ok(part) => part.part.lease != 0 && live(part.part.lease),
-        Err(_) => false,
-    }
+    let method = p::Method::from_number(header.method)?;
+    let lease = p::read_part(method, r).ok()?.part.lease;
+    (lease != 0 && live(lease) == Some(owner)).then_some(lease)
+}
+
+/// The lease whose part the request is, when the request thread admits it outside the shares: the
+/// request is from the session that holds the lease, and no job admitted so is in the table for that
+/// lease (`queued`). The layer sends a part after the answer to the last, so it has one at a time; a
+/// part beyond it takes a job inside the shares of its session and tree.
+pub fn holder_part(
+    request: &[u8],
+    owner: u64,
+    live: impl Fn(u32) -> Option<u64>,
+    queued: impl Fn(u32) -> bool,
+) -> Option<u32> {
+    lease_of(request, owner, live)
+        .filter(|&lease| cfg!(feature = "break-datafs-lease-queued") || !queued(lease))
 }
 
 /// What the request thread does with a request of the root channel that asks for a session.
@@ -350,7 +361,7 @@ mod tests {
     }
 
     #[test]
-    fn a_request_is_a_holder_part_when_it_carries_the_number_of_a_live_lease() {
+    fn a_request_is_a_holder_part_when_it_carries_the_number_of_a_live_lease_of_its_session() {
         let part = |lease: u32| {
             let mut w = proto_wire::Writer::new();
             let head = p::Part {
@@ -364,16 +375,61 @@ mod tests {
             p::write_from(&head, &[], &mut w).unwrap();
             w.as_bytes().to_vec()
         };
-        assert!(holder_part(&part(0x0001_0105), |n| n == 0x0001_0105));
-        assert!(
-            !holder_part(&part(0x0001_0105), |_| false),
+        let live = |n: u32| (n == 0x0001_0105).then_some(7);
+        let none = |_: u32| false;
+        assert_eq!(
+            holder_part(&part(0x0001_0105), 7, live, none),
+            Some(0x0001_0105)
+        );
+        assert_eq!(
+            holder_part(&part(0x0001_0106), 7, live, none),
+            None,
             "a number that is not live"
         );
-        assert!(!holder_part(&part(0), |_| true), "no lease");
+        assert_eq!(
+            holder_part(&part(0), 7, |_| Some(7), none),
+            None,
+            "no lease"
+        );
         let mut w = proto_wire::Writer::new();
         p::read(1, 10, &mut w).unwrap();
-        assert!(!holder_part(w.as_bytes(), |_| true), "not a part");
-        assert!(!holder_part(&[1, 2, 3], |_| true));
+        assert_eq!(
+            holder_part(w.as_bytes(), 7, |_| Some(7), none),
+            None,
+            "not a part"
+        );
+        assert_eq!(holder_part(&[1, 2, 3], 7, |_| Some(7), none), None);
+    }
+
+    #[test]
+    fn a_part_from_another_session_is_admitted_inside_the_shares() {
+        let mut w = proto_wire::Writer::new();
+        let head = p::Part {
+            handle: 1,
+            count: 10,
+            offset: 0,
+            cell: 0,
+            flags: p::MORE,
+            lease: 0x0001_0105,
+        };
+        p::write_from(&head, &[], &mut w).unwrap();
+        assert_eq!(holder_part(w.as_bytes(), 8, |_| Some(7), |_| false), None);
+    }
+
+    #[test]
+    fn one_queued_part_of_a_lease_is_admitted_outside_the_shares() {
+        let mut w = proto_wire::Writer::new();
+        let head = p::Part {
+            handle: 1,
+            count: 10,
+            offset: 0,
+            cell: 0,
+            flags: p::MORE,
+            lease: 0x0001_0105,
+        };
+        p::write_from(&head, &[], &mut w).unwrap();
+        let queued = |lease| lease == 0x0001_0105;
+        assert_eq!(holder_part(w.as_bytes(), 7, |_| Some(7), queued), None);
     }
 
     #[test]

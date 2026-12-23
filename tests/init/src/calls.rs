@@ -5,6 +5,8 @@
 //! creating and killing processes and of object information (spec 7.5,
 //! 8, 11, 13.3, 13.4).
 
+use kboot::fdt::{Event, Fdt};
+
 use crate::channels::{
     exit_channel, exit_notice, heard_child, receive_x0_to_x11, take_one, wait_exit,
 };
@@ -13,7 +15,7 @@ use crate::messages::{mark_at_notice, take_token};
 use crate::processes::{Kid, LEAF_QUOTA, caller_ceiling, kid_mark, reset_kid_marks};
 
 /// The tests of this module, in the order they run.
-pub(crate) const TESTS: [Test; 46] = [
+pub(crate) const TESTS: [Test; 47] = [
     ("init_starts_fifo_at_63", init_starts_fifo_at_63),
     ("init_prints_from_el0", init_prints_from_el0),
     (
@@ -31,6 +33,10 @@ pub(crate) const TESTS: [Test; 46] = [
     (
         "init_identity_page_is_for_init_alone",
         init_identity_page_is_for_init_alone,
+    ),
+    (
+        "init_device_tree_is_a_read_only_copy_with_no_seed",
+        init_device_tree_is_a_read_only_copy_with_no_seed,
     ),
     ("init_has_its_message_buffer", init_has_its_message_buffer),
     (
@@ -331,6 +337,75 @@ fn init_identity_page_is_for_init_alone() -> Outcome {
         sys::handle_duplicate(&identity, Rights::TRANSFER).is_err(),
         "the identity page can be given away",
     )
+}
+
+/// INIT_DEVICE_TREE is a copy of the device tree, made after the kernel wiped the seed in it:
+/// every `/chosen/rng-seed`, which QEMU writes, reads zero there. Its right is MAP_READ alone:
+/// it maps read-only and stays so, no duplicate of it with any right, and nothing maps it
+/// writable or executable. Its `totalsize` covers its pages' used part and zeros follow. The
+/// close gives init its memory back.
+fn init_device_tree_is_a_read_only_copy_with_no_seed() -> Outcome {
+    let tree = take_device_tree();
+    let info = sys::memory_info(&tree).map_err(|_| "MEMORY of INIT_DEVICE_TREE failed")?;
+    check(
+        info.size != 0 && info.size <= abi::INIT_DEVICE_TREE_MAX as u64,
+        "INIT_DEVICE_TREE has a size outside 1 page to 1 MiB",
+    )?;
+    for rights in [Rights::MAP_READ, Rights::TRANSFER] {
+        check(
+            sys::handle_duplicate(&tree, rights).is_err(),
+            "INIT_DEVICE_TREE can be duplicated",
+        )?;
+    }
+    for access in [Access::ReadWrite, Access::ReadExec] {
+        check(
+            sys::mem_map(&own(), &tree, 0, info.size, WINDOW, access).is_err(),
+            "INIT_DEVICE_TREE mapped writable or executable",
+        )?;
+    }
+    map(&tree, 0, info.size, WINDOW, Access::Read)?;
+    // SAFETY: the window maps the whole object, read-only, until the unmap below.
+    let bytes = unsafe { core::slice::from_raw_parts(WINDOW as *const u8, info.size as usize) };
+    let found = seeds_of(bytes);
+    // SAFETY: the window is this test's own mapping.
+    let protected = unsafe { sys::mem_protect(&own(), WINDOW, info.size, Access::ReadWrite) };
+    unmap(WINDOW, info.size)?;
+    let (seeds, clear) = found?;
+    check(seeds != 0, "the copy of the device tree has no rng-seed")?;
+    check(clear, "the copy of the device tree holds the boot seed")?;
+    check(
+        protected.is_err(),
+        "the mapping of INIT_DEVICE_TREE took write access",
+    )?;
+    let before = counts()?;
+    close(tree)?;
+    let_run()?;
+    check(
+        before.0 >= counts()?.0 + info.size,
+        "the close of INIT_DEVICE_TREE did not give init its pages back",
+    )
+}
+
+/// The count of the `rng-seed` and `stafeto,identity-seed` properties of the tree in `bytes`,
+/// and whether every byte of them and every byte past the tree is zero.
+fn seeds_of(bytes: &[u8]) -> Result<(u32, bool), &'static str> {
+    let fdt = Fdt::new(bytes).map_err(|_| "the copy of the device tree does not parse")?;
+    let total = kboot::fdt::total_size_from_header(bytes)
+        .map_err(|_| "the copy of the device tree has no header")?;
+    let mut seeds = 0;
+    let mut clear = bytes[total..].iter().all(|&b| b == 0);
+    fdt.walk(|event| {
+        if let Event::Prop {
+            name: "rng-seed" | "stafeto,identity-seed",
+            value,
+        } = event
+        {
+            seeds += 1;
+            clear &= value.iter().all(|&b| b == 0);
+        }
+    })
+    .map_err(|_| "the copy of the device tree does not walk")?;
+    Ok((seeds, clear))
 }
 
 /// The kernel mapped the first thread's message buffer at abi::INIT_MSGBUF:

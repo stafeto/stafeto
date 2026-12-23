@@ -15,6 +15,7 @@ bench = false
 
 # Deliberate breakages of the rows of memfd and signalfd (cargo xtask posix-fdx-breaks).
 [features]
+break-cancel-masks-error = ["posix-crt/break-cancel-masks-error"]
 break-memfd-layer-offset = ["posix-crt/break-memfd-layer-offset"]
 break-memfd-no-zero = ["posix-crt/break-memfd-no-zero"]
 break-memfd-remap-copy = ["posix-crt/break-memfd-remap-copy"]

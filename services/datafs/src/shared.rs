@@ -139,6 +139,8 @@ pub static YIELDED: AtomicBool = AtomicBool::new(false);
 /// The numbers of the leases held, which the worker publishes after each job and the request thread
 /// reads to admit the part of a live lease outside the shares (0: a free slot).
 pub static LIVE_LEASES: [AtomicU32; p::LEASES] = [const { AtomicU32::new(0) }; p::LEASES];
+/// The session that holds each lease of `LIVE_LEASES`, written before its number.
+pub static LIVE_OWNERS: [AtomicU64; p::LEASES] = [const { AtomicU64::new(0) }; p::LEASES];
 
 /// A job waits in the queue, runnable or parked.
 pub fn waiting_job(i: usize) -> bool {

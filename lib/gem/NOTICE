@@ -1,0 +1,53 @@
+The register offsets and the bit positions of the controller's network control,
+network configuration, network status and PHY maintenance registers, the
+divider table of the management clock and the order of the management
+operation in src/lib.rs are facts read from this file, distributed under the
+ISC licence:
+
+  OpenBSD sys/dev/fdt/if_cad.c
+    commit 796bc5cb48da
+    Copyright (c) 2021-2022 Visa Hankala
+
+The registers and bits of the data path in src/regs.rs, the layout of the
+descriptors and the order of the hand-over in src/ring.rs, and the order and the
+values of the bring-up in src/up.rs are facts read from the same file
+(`cad_reset`, `cad_up`, `cad_encap`, `cad_rxeof`, `cad_rxfill`).
+
+The registers and the size field of the inbound window in src/inbound.rs are
+facts read from this file, distributed under the ISC licence:
+
+  OpenBSD sys/dev/fdt/bcm2711_pcie.c
+    commit 796bc5cb48da
+    Copyright (c) 2020, 2025 Mark Kettenis
+
+The registers of a PHY in src/phy.rs are those of IEEE 802.3 clause 22 and
+clause 40 (basic control and status, auto-negotiation advertisement and partner
+ability, 1000BASE-T control and status).
+
+Only numbers were carried over: no function body of that tree is part of this
+library.
+
+The licence text:
+
+Permission to use, copy, modify, and distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+Outside the licence above: the shadow registers of the PHY's RGMII delays in
+src/phy.rs (`set_rgmii_delays`) are register numbers, select values and bit
+positions read from this file, whose licence is BSD with an advertising clause:
+
+  OpenBSD sys/dev/mii/brgphyreg.h
+    commit 796bc5cb48da
+    Copyright (c) 2000 Bill Paul
+
+None of its text and none of the PHY driver's code, which carries the same kind
+of licence, is part of this library.

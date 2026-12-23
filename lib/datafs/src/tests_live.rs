@@ -623,6 +623,100 @@ fn the_walk_is_pending_while_it_is_on_or_owed_and_not_after() {
     assert!(!rig.server.walk_pending(&rig.fs));
 }
 
+#[test]
+fn an_owed_walk_copies_the_tail_of_a_leased_file_and_runs_beside_the_lease() {
+    use crate::server::{Candidate, LEASE_GAP_NS};
+    use crate::tests_window::{cells, head};
+    use proto_data::Method;
+    const PART: usize = 988;
+    let mut rig = Rig::new();
+    let old = pattern(1, 40 * PART);
+    put_big(&mut rig, b"/m", &old);
+    let n = fill_volume(&mut rig, "/d");
+    for k in 0..n / 2 {
+        let path = format!("/d/f{k}");
+        rig.ok(ROOT, |w| {
+            p::path_call(p::Method::Unlink, path.as_bytes(), w)
+        });
+    }
+    // One walk to the end, so that the window holds blocks again.
+    let x = rig.open(ROOT, b"/x", p::WRITE | p::CREATE, 0o644).unwrap();
+    let (mut at, mut worst) = (0u64, 0u64);
+    let chunk = pattern(9, 900);
+    write_through_walks(&mut rig, x, &mut at, &chunk, &mut worst);
+    // The writer's call: its first part takes the lease and rewrites the head of /m.
+    let mut c = cells();
+    let new = pattern(2, old.len());
+    let h = rig.open(ROOT, b"/m", p::WRITE, 0).unwrap();
+    let mut mono = 1_000_000_000u64;
+    rig.server.set_mono(mono);
+    rig.server.set_job_queued(mono);
+    let first = rig
+        .part(
+            ROOT,
+            Method::PwriteFrom,
+            head(h, PART, 0, p::INLINE, p::MORE),
+            &new[..PART],
+            &mut c,
+        )
+        .unwrap();
+    rig.server.leases_stamp(mono);
+    let lease = first.lease;
+    assert!(lease != 0 && first.count as usize == PART);
+    // Another file takes what the window holds: the walk is owed and cannot begin while /m holds a
+    // tail under the lease.
+    let mut told = false;
+    for _ in 0..10_000 {
+        match raw(&mut rig, |w| p::pwrite(x, at, &chunk, w)) {
+            Ok(_) => at += 900,
+            Err(s) if s.code() == p::WALKING => {
+                told = true;
+                break;
+            }
+            Err(e) => panic!("{e:?}"),
+        }
+    }
+    assert!(told, "the window ran out with no WALKING answer");
+    assert!(!rig.fs.walk_is_live(), "the walk began beside a held tail");
+    // The holder's next part is queued in time and stays queued. The worker copies the tail of /m
+    // and runs the walk with the lease held, and the part runs once the copy is over.
+    let mut part = head(h, PART, PART as u64, p::INLINE, p::MORE);
+    part.lease = lease;
+    let mut next = Writer::new();
+    p::pwrite_from(&part, &new[PART..2 * PART], &mut next).unwrap();
+    let queued = [Candidate {
+        id: 0,
+        ticket: 1,
+        owner: ROOT,
+        queued_at: mono,
+        request: next.as_bytes(),
+    }];
+    let mut waited = false;
+    let mut rounds = 0;
+    while rig.server.walk_pending(&rig.fs) {
+        rounds += 1;
+        assert!(rounds < 100_000, "the walk waits for the end of the call");
+        rig.server.leases_sweep(&mut rig.fs, &queued);
+        assert_eq!(rig.server.lease_count(), 1);
+        if rig.server.tail_running() {
+            assert_eq!(
+                rig.server.pick(&queued).run,
+                None,
+                "a write beside the copy"
+            );
+            waited = true;
+        }
+        if !rig.server.tail_step(&mut rig.fs)
+            && !rig.server.owed_walk(&mut rig.fs)
+            && rig.fs.walk_is_live()
+        {
+            step(&mut rig);
+        }
+    }
+    assert!(waited, "no tail was copied");
+    assert_eq!(rig.server.pick(&queued).run, Some(0));
+}
+
 /// Issue 1049: a call in parts whose part is told WALKING keeps its lease while it waits for the
 /// walk. The walk cannot begin while the file the call rewrites holds a tail, and the lease used to
 /// lapse by the gap during the wait: the call came back short with its prefix in the file, and a

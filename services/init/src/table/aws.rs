@@ -281,6 +281,8 @@ pub const CONSOLE: Record = Record {
     broken_after: None,
     follows_exit: None,
     calls_at: 0,
+    mac_alias: None,
+    ssh_key: false,
 };
 
 const fn same(a: &str, b: &str) -> bool {
@@ -336,12 +338,15 @@ pub const COMMAND_QUOTA: u64 = super::fstack::FAST_COMMAND_QUOTA;
 /// system goes on (a login then gets no answer until another session ends).
 pub const COMMANDS: u64 = 24;
 
-/// The process service of the shell on EC2: the pool of the shell's image and `COMMANDS`
-/// quotas of a command.
+/// The process service of the shell on EC2: the pool of the shell's image, `COMMANDS`
+/// quotas of a command and the places of the grant of the worker of `nginx-fast`
+/// (`fstack::AWS_GRANTS`).
 pub const PROCESS_SERVICE: Record = Record {
     quota: super::ramfs::POSIX_ABI_TABLE[1].quota
         + super::ramfs::BUSYBOX_DIALOG_POOL
-        + COMMANDS * COMMAND_QUOTA,
+        + COMMANDS * COMMAND_QUOTA
+        + super::fstack::AWS_GRANT_PAGES * PAGE,
+    args: super::fstack::AWS_GRANTS,
     ..super::net::NET_PROCESS_SERVICE
 };
 
@@ -575,6 +580,8 @@ pub const WAKE_LATENCY: Record = Record {
     // from 30 (the records go out from there).
     ceiling: WAKE_HIGH,
     calls_at: 30,
+    mac_alias: None,
+    ssh_key: false,
     ..super::pc_probe::PROBE
 };
 

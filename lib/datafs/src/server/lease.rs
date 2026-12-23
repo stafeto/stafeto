@@ -12,6 +12,14 @@
 //! (no `MORE`), a part that a limit stopped or that failed, a RELEASE, the end of the session and the
 //! lapse end the lease. The call takes the `APPEND` and `SYNC` of its description at its first part.
 //!
+//! A call moves forward through its file, in full parts. A lease ends, as by a lapse, on a part that
+//! starts before the end of the part before it (an appending write starts at the end of the file
+//! and needs no check), and on a part that follows `LEASE_SHORT_PARTS` parts of fewer than
+//! `LEASE_PART_BYTES` bytes that left more to come. A lease that starts at byte `s` therefore runs
+//! at most `(E - s) / LEASE_PART_BYTES + LEASE_SHORT_PARTS + 1` parts, where `E` is the size of the
+//! file for a read lease (no write runs under it) and `FILE_MAX` for a write lease. The layer of
+//! POSIX sends full parts at advancing offsets, so no call of a program meets these.
+//!
 //! A lease lapses when no next part has come `LEASE_GAP_NS` after the answer to the last one, and,
 //! while jobs of the file wait for it, when the gaps between the parts, summed over
 //! the whole lease (the gap from the answer to a part to the arrival of the next), passes
@@ -38,10 +46,10 @@
 //! W_lease <= W + sum over the holders ahead [ n_i * (T_part + T_job + 2 * T_slice) + gaps_allowed(n_i) ] + T_tail
 //! ```
 //!
-//! for holders that send each part after the answer to the last (one that queues its parts ahead has no
-//! gap and no bound of its parts, issue 1134), where a holder ahead is a lease on the file, or an older waiting call that takes a lease (a new
+//! where a holder ahead is a lease on the file, or an older waiting call that takes a lease (a new
 //! read lease does not queue behind a waiting writer, so it is not ahead of it), `n_i` is the number of
-//! parts the holder has left, `ceil(count / 64 KiB)`, `T_part` is one job of a part, `T_job` one
+//! parts the holder has left (at most the bound of the parts of a lease above, whatever the holder
+//! sends), `T_part` is one job of a part, `T_job` one
 //! job of another file that runs between two parts and `T_slice` one step of a copy of a tail (a step
 //! runs after every job, so one after the part and one after the job between).
 //!
@@ -76,12 +84,17 @@ pub const LEASE_PART_NS: u64 = 20_000_000;
 
 /// The most the gaps of a lease may add up to while jobs wait, however many parts it has: what a
 /// client that sends each part after the last answer and spends its whole allowance can add to the
-/// work of its parts. Parts queued ahead of the answers have no gap and no bound (issue 1134).
+/// work of its parts. A part queued ahead of the answer has no gap: the bound of the parts of a lease
+/// limits what such a client adds.
 pub const LEASE_CLIENT_CAP_NS: u64 = 30_000_000_000;
 
 /// The bytes a part moves to earn `LEASE_PART_NS`: the smallest full part of a call (a `pwrite` by
 /// messages). A client that sends a byte at a time earns nothing.
 pub const LEASE_PART_BYTES: usize = p::INLINE_PWRITE;
+
+/// The parts of fewer than `LEASE_PART_BYTES` bytes, with more to come, that one lease runs. A call
+/// of the layer of POSIX has none.
+pub const LEASE_SHORT_PARTS: u8 = 16;
 
 /// What the gaps of a lease with `parts` full parts done may add up to while jobs wait for its file.
 pub const fn gaps_allowed(parts: u32) -> u64 {
@@ -126,6 +139,11 @@ pub(super) struct Lease {
     pub(super) client: u64,
     /// The full parts done, which the allowance grows with (`gaps_allowed`).
     pub(super) parts: u32,
+    /// Where the next part may start: the end of the last part that moved bytes at a named place or at
+    /// the position (an appending part leaves it alone).
+    pub(super) reached: u32,
+    /// The parts of fewer than `LEASE_PART_BYTES` bytes done under the lease.
+    pub(super) short: u8,
     /// For the probes: the longest gap, the stalled time of the loop (`Server::set_stalled`) when the
     /// lease was answered, and the sum of the stalled time inside the gaps. Nothing is judged by them.
     pub(super) max_gap: u64,
@@ -154,6 +172,8 @@ impl Lease {
         answered: 0,
         client: 0,
         parts: 0,
+        reached: 0,
+        short: 0,
         max_gap: 0,
         stalled: 0,
         stalled_sum: 0,
@@ -340,6 +360,8 @@ impl Server {
             answered: self.mono,
             client: 0,
             parts: 0,
+            reached: 0,
+            short: 0,
             max_gap: 0,
             stalled: self.stalled,
             stalled_sum: 0,
@@ -486,17 +508,6 @@ impl Server {
                 self.leases[slot].expiry = l.answered.saturating_add(step);
             }
             if lapsed {
-                self.call = Some(Call {
-                    write: l.write,
-                    lapsed: true,
-                    parts: l.parts,
-                    gaps: l.client.saturating_add(gap),
-                    max_gap: l.max_gap.max(gap),
-                    allowed,
-                    stalled: l
-                        .stalled_sum
-                        .saturating_add(gap.min(self.stalled.saturating_sub(l.stalled))),
-                });
                 if waiting {
                     self.lapse = Lapse {
                         answered: l.answered,
@@ -509,17 +520,49 @@ impl Server {
                         steps: 0,
                     };
                 }
-                if l.sync && l.write {
-                    let _ = self.sync_node(fs, usize::from(l.node));
-                }
-                self.lease_end(fs, slot);
-                // The writer is gone for now: nobody goes on where it stopped, so the tail of a
-                // rewrite is copied at once, in steps (`tail.rs`).
-                if l.write {
-                    self.tail_begin_unleased(fs, usize::from(l.node));
-                }
+                let stalled = gap.min(self.stalled.saturating_sub(l.stalled));
+                self.lease_lapse(fs, slot, gap, stalled);
             }
         }
+    }
+
+    /// The lease `slot` lapses: the record for the probes (with the gap `gap` that ran and the stalled
+    /// time of the loop in it), the sync of a `SYNC` writer, the end of the lease and, for a writer,
+    /// the copy of the tail of its rewrite in steps: nobody goes on where it stopped.
+    pub(super) fn lease_lapse<D: Device>(
+        &mut self,
+        fs: &mut Fs<'_, D>,
+        slot: usize,
+        gap: u64,
+        stalled: u64,
+    ) {
+        let l = self.leases[slot];
+        self.call = Some(Call {
+            write: l.write,
+            lapsed: true,
+            parts: l.parts,
+            gaps: l.client.saturating_add(gap),
+            max_gap: l.max_gap.max(gap),
+            allowed: gaps_allowed(l.parts),
+            stalled: l.stalled_sum.saturating_add(stalled),
+        });
+        if l.sync && l.write {
+            let _ = self.sync_node(fs, usize::from(l.node));
+        }
+        self.lease_end(fs, slot);
+        if l.write {
+            self.tail_begin_unleased(fs, usize::from(l.node));
+        }
+    }
+
+    /// Whether the part that would start at `start` (None for an appending write) may run under the
+    /// lease `slot`: a call moves forward and has at most `LEASE_SHORT_PARTS` short parts.
+    pub(super) fn lease_goes_on(&self, slot: usize, start: Option<u32>) -> bool {
+        if cfg!(feature = "break-datafs-lease-progress") {
+            return true;
+        }
+        let l = &self.leases[slot];
+        l.short < LEASE_SHORT_PARTS && start.is_none_or(|at| at >= l.reached)
     }
 
     /// The request is a part of a live lease of `owner` that is told WALKING before it runs: the lease
@@ -620,11 +663,21 @@ impl Server {
     }
 
     /// A part under the lease `slot` moved `bytes`: a full one adds to what the gaps may take.
-    pub(super) fn lease_part_done(&mut self, slot: usize, bytes: usize) {
+    pub(super) fn lease_part_done(&mut self, slot: usize, bytes: usize, start: Option<u32>) {
+        let l = &mut self.leases[slot];
         if bytes >= LEASE_PART_BYTES {
-            let l = &mut self.leases[slot];
             l.parts = l.parts.saturating_add(1);
+        } else {
+            l.short = l.short.saturating_add(1);
         }
+        if let Some(at) = start {
+            l.reached = at.saturating_add(bytes as u32);
+        }
+    }
+
+    /// The session that holds the lease of `slot`, for the request thread.
+    pub fn lease_owner(&self, slot: usize) -> u64 {
+        self.leases[slot].owner
     }
 
     /// The numbers of the last call in parts that ended (a lapse is kept until it is told), once.
@@ -843,10 +896,11 @@ impl Server {
         {
             return true;
         }
-        let Some(node) = w.node else { return false };
-        if w.holder.is_some() {
-            return false;
+        // A part of the holder waits for a copy of its own file's tail (an owed walk starts it).
+        if let Some(slot) = w.holder {
+            return self.nodes[usize::from(self.leases[slot].node)].tail == tail::Tail::Running;
         }
+        let Some(node) = w.node else { return false };
         self.leases
             .iter()
             .any(|l| l.used && usize::from(l.node) == node && (l.write || w.write))

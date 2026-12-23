@@ -224,6 +224,11 @@ pub const SEED_MAX: usize = 64;
 /// tasks/2026-12-22-vpn-keys-decision.md, section 1): one X25519 private key before clamping.
 pub const IDENTITY_BYTES: usize = 32;
 
+/// The names of the properties that hold a seed (`/chosen/rng-seed` and the identity seed):
+/// before init gets its copy of the tree the kernel clears every value of these names
+/// (`fdt::clear_values`), the ones it took and any further one a tree may hold.
+pub const SEED_PROPERTIES: [&str; 2] = ["rng-seed", "stafeto,identity-seed"];
+
 /// The most identity-seed properties the parser records (`BootInfo::identity_copies`).
 #[cfg(feature = "identity")]
 pub const IDENTITY_COPIES: usize = 4;

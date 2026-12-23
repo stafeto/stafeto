@@ -131,6 +131,8 @@ pub const CONSOLE: Record = Record {
     broken_after: None,
     follows_exit: None,
     calls_at: 0,
+    mac_alias: None,
+    ssh_key: false,
 };
 
 /// The walk of bus 0 (tests/pci-walk): one window over the whole ECAM of
@@ -262,7 +264,8 @@ pub const RTBENCH_TABLE: &[Record] = &[
         program: "rtbench",
         priority: 20,
         ceiling: 30,
-        quota: 1024 * PAGE,
+        // The lazy_touch row holds 2048 pages of its own (tests/rtbench).
+        quota: 3072 * PAGE,
         handle_limit: 64,
         restart: Restart::Never,
         trace: false,

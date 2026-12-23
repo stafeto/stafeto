@@ -392,11 +392,8 @@ static void responder(int rd, int wr, int s53, int s5353)
 			n = build_many(r, q, qend, id, scenario == S_COUNT ? k : 8,
 				       scenario == S_ALIASES ? k : 0, 0, 0);
 			if (scenario == S_COUNT && k > 48) {
-				/* proto_net::DATA_MAX is 800. Require the documented send
-				 * error, then serve the largest complete prefix with TC. */
-				if (sendto(s53, r, n, 0, (struct sockaddr *)&from, sizeof from) != -1
-				    || errno != EMSGSIZE)
-					_exit(2);
+				/* Above 48 addresses the answer passes 800 bytes: serve the
+				 * largest complete prefix with TC, the whole over TCP. */
 				n = build_many(r, q, qend, id, k, 0, 1, 48);
 				put(s53, r, n, &from);
 				tcp_answer(listener, scenario, q, qend, k);

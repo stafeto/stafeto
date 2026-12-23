@@ -391,7 +391,7 @@ static UTMPX: [u8; 400] = {
 /// The files the base system owns in the shell image (init and the
 /// services): their directories, the RAM service and the files of the
 /// accounts and the device nodes. Every other file belongs to a package.
-const SYSTEM_PATHS: [&str; 92] = [
+const SYSTEM_PATHS: [&str; 94] = [
     "/bin",
     "/lib",
     "/lib/libc.so",
@@ -444,7 +444,9 @@ const SYSTEM_PATHS: [&str; 92] = [
     // The boot script and the files it runs (`rc_files`).
     "/etc/rc",
     "/etc/rc.d",
+    "/etc/rc.d/ssh-key-lib",
     "/etc/rc.d/ec2-key",
+    "/etc/rc.d/boot-key",
     "/etc/rc.d/dropbear",
     "/etc/rc.d/fast",
     // The image of the try-out on EC2: the page written at boot, the web server's start, and the
@@ -918,8 +920,20 @@ pub fn twin(name: &str) -> &str {
     if let Some(base) = small_name(name) {
         return base;
     }
+    // The break of net-curl is the image of the shell with the network and another netd.
+    if name == crate::net_curl::BREAK_IMAGE || name == crate::net_curl::BREAK_WHOLE_IMAGE {
+        return crate::net::IMAGE;
+    }
     if name == crate::pi5::QEMU_IMAGE
         || name == crate::pi5::WAKE_IMAGE
+        || name == crate::pi5::RP1_IMAGE
+        || name == crate::pi5::RP1_QEMU_IMAGE
+        || name == crate::pi5::RP1_PHY_IMAGE
+        || name == crate::pi5::RP1_PHY_RO_IMAGE
+        || name == crate::pi5::RP1_PHY_QEMU_IMAGE
+        || name == crate::pi5::GEM_PROBE_IMAGE
+        || name == crate::pi5::GEM_IMAGE
+        || name == crate::pi5::RP1_BREAK_QEMU_IMAGE
         || name == crate::pi5::BREAK_INIT_IMAGE
         || name == crate::pi5::BREAK_POWER_IMAGE
         || name == crate::pi5::FILES_LOST_IMAGE
@@ -927,6 +941,9 @@ pub fn twin(name: &str) -> &str {
         || crate::pi5::FEED_IMAGES.contains(&name)
     {
         return crate::pi5::IMAGE;
+    }
+    if name == crate::pi5::SHELL_NET_QEMU_IMAGE || name == crate::pi5::SHELL_NET_BREAK_IMAGE {
+        return crate::pi5::SHELL_NET_IMAGE;
     }
     if crate::layer_cli::is_image(name)
         || crate::switch_response::is_image(name)
@@ -999,7 +1016,7 @@ pub fn layered(name: &str) -> Result<Layered, String> {
     let mut system = Vec::new();
     // The images of `switch-response` have the packages of their twin and files of their own (the
     // servers of the try-out off); the other twins take the list of the image they stand for.
-    let list = if crate::switch_response::is_image(image) {
+    let list = if crate::switch_response::is_image(image) || image == crate::pi5::GEM_IMAGE {
         image
     } else {
         name
@@ -1674,7 +1691,7 @@ const NETD_CONF_TSO: &[u8] = b"tso 1\n";
 
 /// The boot script `/etc/rc` that the launcher runs at each boot (tests/ash-launcher), and
 /// the files of `/etc/rc.d` it runs: `ec2-key` writes the key of the instance's key pair
-/// and `dropbear` starts the SSH server that reads it (tools/rc).
+/// (with `ssh-key-lib`, shared with `boot-key` of the Raspberry Pi 5) and `dropbear` starts the SSH server that reads it (tools/rc).
 pub fn rc_files() -> Vec<RootFile> {
     vec![
         of(
@@ -1685,10 +1702,23 @@ pub fn rc_files() -> Vec<RootFile> {
         ),
         dir("/etc/rc.d"),
         of(
+            "/etc/rc.d/ssh-key-lib",
+            0o644,
+            ROOT,
+            Source::Bytes("ssh-key-lib", include_bytes!("../../tools/rc/ssh-key-lib")),
+        ),
+        of(
             "/etc/rc.d/ec2-key",
             0o755,
             ROOT,
             Source::Bytes("ec2-key", include_bytes!("../../tools/rc/ec2-key")),
+        ),
+        // Writes nothing without the argument that the launcher gives on the Raspberry Pi 5.
+        of(
+            "/etc/rc.d/boot-key",
+            0o755,
+            ROOT,
+            Source::Bytes("boot-key", include_bytes!("../../tools/rc/boot-key")),
         ),
         of(
             "/etc/rc.d/dropbear",
@@ -2324,6 +2354,7 @@ pub const IMAGES: &[&str] = &[
     "boot-cwrelay-traced.img",
     "boot-cwrelay-ring.img",
     "boot-cwrelay-poll.img",
+    "boot-cwrelay-restart.img",
     "boot-net-probe-its.img",
     "boot-net-probe-its-static.img",
     "boot-net-its.img",
@@ -2649,6 +2680,23 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
             ));
             files
         }
+        // The release's image of the Raspberry Pi 5: the shell with the network packages and
+        // the boot script, which gets the key of the command line (`boot-key`). No metadata
+        // service to ask (`ec2-key`), no static address and no limit of an unattended run.
+        "boot-pi5-shell-net.img" => {
+            let mut files = dialog(name);
+            for d in ["/usr", "/usr/share"] {
+                if !files.iter().any(|f| f.path == d) {
+                    files.push(dir(d));
+                }
+            }
+            files.extend(
+                rc_files()
+                    .into_iter()
+                    .filter(|f| f.path != "/etc/rc.d/ec2-key"),
+            );
+            files
+        }
         // The shell of the Raspberry Pi 5: the limit of the unattended run (xtask `pi5 --limit`).
         "boot-pi5.img" => {
             let mut files = dialog(name);
@@ -2692,7 +2740,8 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-cwrelay-plain.img"
         | "boot-cwrelay-traced.img"
         | "boot-cwrelay-ring.img"
-        | "boot-cwrelay-poll.img" => {
+        | "boot-cwrelay-poll.img"
+        | "boot-cwrelay-restart.img" => {
             let mut files = net_files(name);
             files.extend(rc_files());
             for f in files.iter_mut().filter(|f| f.path == "/etc/rc.d/dropbear") {
@@ -2839,6 +2888,10 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
                 "kit-echo",
                 "kit-std",
                 "kit-fmt",
+                "kit-tls",
+                "kit-align",
+                "kit-math",
+                "kit-c11",
             ] {
                 let data = std::fs::read(crate::target_dir().join("kit-probe").join(tag)).unwrap();
                 files.push(of(
@@ -3100,7 +3153,8 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-wgd-open.img"
         | "boot-wgd-fresh-key.img"
         | "boot-wgd-late-join.img"
-        | "boot-wgd-flood.img" => vec![of(
+        | "boot-wgd-flood.img"
+        | "boot-wgd-idle.img" => vec![of(
             "/etc/netd.conf",
             0o644,
             ROOT,
@@ -3643,6 +3697,15 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         "rtbench-posix.img" | "rtbench-posix-vz.img" | "rtbench-posix-short.img" => rtbench(),
         _ => Vec::new(),
     };
+    // The image of the network service on the Raspberry Pi 5's Ethernet controller: its address.
+    if image == crate::pi5::GEM_IMAGE {
+        files.push(of(
+            "/etc/netd.conf",
+            0o644,
+            ROOT,
+            Source::Bytes("netd-gem.conf", crate::pi5::GEM_NETD_CONF),
+        ));
+    }
     // The VPN image has seven native programs and none of them reads an account database: its
     // files are `/etc/netd.conf` and the notice of the ENA driver.
     if matches!(name, "boot-aws-vpn.img" | "boot-vpn-writes.img") {
@@ -4455,6 +4518,7 @@ mod tests {
                 "boot-cwrelay-traced.img" => crate::cwrelay_guest::programs(Kind::Traced),
                 "boot-cwrelay-ring.img" => crate::cwrelay_guest::programs(Kind::BreakRing),
                 "boot-cwrelay-poll.img" => crate::cwrelay_guest::programs(Kind::BreakPoll),
+                "boot-cwrelay-restart.img" => crate::cwrelay_guest::programs(Kind::Restart),
                 "boot-aws.img" => crate::aws_programs(),
                 "boot-aws-qemu.img" => crate::aws_qemu_programs(),
                 "boot-net-vz.img" => crate::net::vz_programs(false),

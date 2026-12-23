@@ -256,6 +256,8 @@ One ring owner on CPU 1 serves both roles and switches budget and priority only 
 initiation that is admitted to answer. It samples the monotonic counter on the `ClockNow`
 scale once per pass.
 
+The idle loop of the data thread wakes about 1000 times a second (the wait of 1 ms on its channel), reads the clock, sends an ARP request every 5 s and ticks the peers every 100 ms. `cargo xtask wgd-idle` runs it for 120 s of guest time under -icount with no traffic: 116 972 passes, no overrun of the data budget, the longest pass 213 us of guest time at 16 ns an instruction (about 13 000 instructions, preemption by the network service included) against the 300 us of the budget, which are 18 750 instructions under -icount and about 900 000 on a core of three instructions in a nanosecond. Its break (`break-idle-scan`, a scan of 400 us in the tick) runs the budget out once for each tick. Idle instances on EC2 did report overruns, 5 to 7 in about ten minutes. The count of instructions does not explain them. Time that passes on the counter while the vCPU does not run is the suspected cause and is not proven: -icount shows no cost of caches, of translation or of the devices of EC2, and the idle probe has not run there. After an overrun the thread runs at level 1 until the replenishment, at most `2 (T - C)` = 1.4 ms after the end of the stretch whatever its length (the excess over `2 C` is charged in one step, `kcore/src/budget.rs` `check`).
+
 Admission (`services/wgd/src/admit.rs`) follows the order WireGuard intends. Length, type and
 MAC1 come first, at the level and in the budget of the data path, before any counter, bucket or
 credit is touched. A frame is charged to its IPv4 address only after its MAC2 has verified, and

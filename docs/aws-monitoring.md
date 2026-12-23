@@ -50,6 +50,26 @@ bytes in output order, omitting inserted CRs and repeated prefixes. A line
 longer than 480 bytes occupies multiple records. The last contributing
 byte supplies the timestamp. The reader has no effect on UART progress.
 
+The lines the kernel writes on its own port before the driver starts (the
+banner, the boot report and the first services: 27 lines on QEMU, about 44 on
+EC2) are in the mirror too. The kernel keeps them in a boot log of its own: 128
+records of up to 64 bytes, one for the system, appended under the lock of the
+port as each write goes out and never changed, so the 64 records of a CPU's ring
+cannot overwrite them. The log closes at the first device window over the port,
+that is when the driver takes it, and a panic writes nothing to it. A full log
+keeps its first records and counts the rest. The first instance of the driver
+reads it once with `object_info(LOG)` and `abi::LOG_BOOT`, at most 11 calls of up
+to 12 records, before it says a line of its own, and gives the text to the
+mirror only, since the port has it. The console prints each line once. A driver
+that init starts again reads nothing: the first one gave the lines out, and the
+reader sees the restart as `console output interrupted`. It resumes each ring where the last one
+stopped, so no line comes twice. The driver says
+`uart: boot log N records to the mirror, L lost` once; `L` is 0 for an ordinary
+boot. What the kernel itself writes on the port between the death of a driver and
+the start of the next is on the port and not in the stream. A machine with no port
+(Apple VZ) has an empty boot log, and the kernel's lines wait in the rings for the
+driver as before.
+
 `cwrelay` keeps a `trace::mirror::Reader` and polls `Page::mapped()` every
 200 ms with an `Anchor` for counter ticks and Unix time. A poll offers up to 256 records
 and one restart notice. Track `lost`, `malformed` and `refused` separately.

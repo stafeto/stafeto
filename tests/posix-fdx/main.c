@@ -44,6 +44,7 @@ int main(int argc, char **argv) {
     fdx_memfd();
     fdx_signalfd();
     fdx_mmap();
+    fdx_epipe();
     printf("posix-fdx: end\n");
     printf("posix-fdx: ok\n");
     fflush(stdout);

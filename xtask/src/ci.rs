@@ -397,6 +397,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-tty-steps", 57),
     ("relibc-hello", 27),
     ("relibc-threads", 50),
+    ("relibc-threads breaks", 75),
     ("cxx-probe", 46),
     ("gles-probe", 175),
     ("gles-probe steps", 104),
@@ -502,6 +503,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("init tests 512M icount", 3),
     ("init tests 2G icount", 3),
     ("service tests 512M", 3),
+    ("svc-break-start-watch", 70),
     ("service tests GICv3", 3),
     ("bad tables", 1),
     ("kernel tests 512M", 1),
@@ -697,6 +699,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("fast-switch-kill", 66),
     ("fast-nginx", 61),
     ("posix-net", 71),
+    ("posix-net boundaries", 25),
     ("net-curl", 75),
     ("net-otel-live", 117),
     ("net-otel-live breaks", 353),
@@ -704,6 +707,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("fast-switch-saturate", 56),
     ("posix-map smp 4", 71),
     ("seed breaks", 39),
+    ("device tree", 10),
+    ("pi5 ssh", 60),
     ("fast-layer", 33),
     ("its drop", 17),
     ("net-tls", 20),
@@ -833,14 +838,23 @@ const HEAVY: [&str; 14] = [
 /// image without the key of its run (stafeto/stafeto#847). After the other lanes no job of the group
 /// runs beside them, whatever else is found shared. They need no port of the host, so the lane costs
 /// them only their place in the line.
-const SOLO: [&str; 3] = ["nvme-persist steps", "layer-cli", "layer-cli breaks"];
+///
+/// `script-exec breaks` starts a second xtask that builds libc.so with a break and an image under
+/// the same `target/`. The locks of the builds hold within one process, so a job beside it can
+/// take the broken library, or leave its own init in the image of the probe.
+const SOLO: [&str; 4] = [
+    "nvme-persist steps",
+    "layer-cli",
+    "layer-cli breaks",
+    "script-exec breaks",
+];
 
 /// The probes besides `TIMING` that a full run leaves for the quiet lane: the share probe of the
 /// network service that binds no budget runs on four CPUs with no `-icount` and waits for a silence
 /// of 150 to 300 s, so it too judges the host's time. The interactive dialogs of the terminal
 /// (ash, nano, vi, htop, ncdu, bash and the two of the CPUs) wait for the guest's output under a
 /// timeout of the host's clock, and a host loaded by the pool let `bash-dialog` miss its `^C`.
-const QUIET: [&str; 11] = [
+const QUIET: [&str; 10] = [
     budget_hog::UNBOUND_PART,
     "ash-dialog",
     "nano-dialog",
@@ -851,7 +865,6 @@ const QUIET: [&str; 11] = [
     "cpus-dialog smp 1",
     "cpus-dialog smp 4",
     "script-exec",
-    "script-exec breaks",
 ];
 
 /// How the failure of a probe is judged.
@@ -2985,6 +2998,8 @@ mod tests {
                 "layer-cli breaks",
                 "net-probe",
                 "net-curl",
+                "net-curl break-udp-close",
+                "net-curl break-udp-whole",
                 "net-otel-live",
                 "net-otel-live breaks",
                 "net-ssh",
@@ -4404,7 +4419,16 @@ mod tests {
         );
         assert_eq!(workflow.matches("actions/cache/save@").count(), 1);
         // An expired artifact stops the job with a clear message and builds nothing there.
-        assert!(fetch.contains("the build artifact of this run expired: use Re-run all jobs"));
+        assert!(fetch.contains(
+            "the build of this run did not download: use Re-run failed jobs, or Re-run all jobs when the artifact expired"
+        ));
+        // A download has a limit and is made again: one hung until the limit of the job, others
+        // ended with a cut archive.
+        assert!(fetch.contains("for try in 1 2 3"));
+        assert!(fetch.contains("timeout -k 10 300 gh run download"));
+        assert!(fetch.contains("zstd -tq"));
+        assert!(!fetch.contains("download-artifact@"));
+        assert!(workflow.contains("\n  actions: read\n"));
         assert!(!fetch.contains("xtask"), "no build inside a test job");
         assert!(
             !fetch.contains("cache/restore"),
@@ -4414,7 +4438,7 @@ mod tests {
         assert!(workflow.contains("timeout-minutes: 60\n    strategy:"));
         assert!(workflow.contains("CI_DEADLINE_S=$(( $(date +%s) + 3300 ))"));
         assert!(workflow.contains("name: ci-build-tree"));
-        assert!(fetch.contains("name: ci-build-tree"));
+        assert!(fetch.contains("-n ci-build-tree"));
         assert_eq!(
             workflow
                 .matches("uses: ./.github/actions/fetch-build")

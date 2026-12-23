@@ -24,3 +24,7 @@ rt = { path = "../../lib/rt", features = ["count-calls"] }
 # of `pthread_create` waited so before it entered the thread itself): the
 # first half of the probe of the creator's wait must fail.
 break-create-waits-child = ["posix-abi/break-create-waits-child"]
+# Deliberate breaks of the rules of the lazy stacks (`cargo xtask relibc-threads breaks`).
+break-stack-top-cold = ["posix-abi/break-stack-top-cold"]
+break-stack-no-bus = ["posix-abi/break-stack-no-bus"]
+break-realtime-lazy = ["posix-abi/break-realtime-lazy"]

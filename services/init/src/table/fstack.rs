@@ -148,6 +148,18 @@ pub const SCALE_GRANTS: &[u8] =
 pub const SCALE_GRANTS_VZ: &[u8] =
     b"grant nginx-fast program=/bin/nginx-fast under=ash-launcher memory=768M places=2 depth=1\n";
 
+/// The grant of quota of the image of EC2 (`aws.rs`): the worker of `nginx-fast` gets 192 MiB,
+/// which hold 1 000 connections with an answer of 64 KiB each, also over TLS, and 1 000 slow
+/// clients of a large file (164 MiB). The master and the other commands keep the quota of a
+/// command. Two places, for the new worker of a reload while the old one ends. A place is above
+/// 64 MiB, so the worker's room of `mmap` grows whatever it maps.
+pub const AWS_GRANTS: &[u8] =
+    b"grant nginx-fast program=/bin/nginx-fast under=ash-launcher memory=192M places=2 depth=1\n";
+
+/// The pages of the two places of `AWS_GRANTS`, which the pool of the process service holds
+/// besides its own; a test of init reads them from the line.
+pub const AWS_GRANT_PAGES: u64 = 2 * 49_152;
+
 /// The pages of the places of the grants above (two places of 128 MiB, and
 /// of 768 MiB), which the pool of the process service holds besides its
 /// own; a test of init reads them from the lines.

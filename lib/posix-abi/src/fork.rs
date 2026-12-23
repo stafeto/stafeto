@@ -698,6 +698,7 @@ pub fn fork_held(window: Option<fn()>) -> Result<i32, i32> {
     let mask = block.mask.swap(!0, Ordering::SeqCst);
     step(1);
     REFUSED.store(0, Ordering::Relaxed);
+    RAW.store(0, Ordering::Relaxed);
     sub(0);
     let result = crate::signals::stop_others()
         .and_then(|()| {
@@ -718,7 +719,11 @@ pub fn fork_held(window: Option<fn()>) -> Result<i32, i32> {
     }
     block.mask.store(mask, Ordering::SeqCst);
     // fork's errors are EAGAIN and ENOMEM (and ENOSYS above): a refusal
-    // of the loader or of a service is a limit of the moment.
+    // of the loader or of a service is a limit of the moment. The errno
+    // before the mapping stays for `probe_refusal`.
+    if let Err(errno) = result {
+        RAW.store(errno as u32, Ordering::Relaxed);
+    }
     result
         .map(|forked| match forked {
             Forked::Parent(pid) => pid,
@@ -762,6 +767,8 @@ fn sub(n: u32) {
 
 /// The status of the service that refused, 0 for none.
 static REFUSED: AtomicU32 = AtomicU32::new(0);
+/// The errno the last refused fork had before `fork_held` mapped it, 0 for none.
+static RAW: AtomicU32 = AtomicU32::new(0);
 /// The step of the fork the parent has reached: 1 the other threads
 /// stopped, 2 the sessions cloned, 3 the regions copied, 4 ForkStart, 5
 /// Fork, 6 the sessions given, 7 Regions, 8 Go, 9 ForkCommit.
@@ -774,9 +781,10 @@ fn step(n: u32) {
 /// Where the last fork of the process went as far as it did, for the test
 /// that finds a fork refused: the step, the step of the clone of the
 /// sessions and the status of the service that refused (0 for none), as
-/// `step | sub << 8 | status << 16`.
+/// `step | sub << 8 | status << 16 | raw errno << 32`.
 pub fn probe_refusal() -> u64 {
-    u64::from(STEP.load(Ordering::Relaxed))
+    u64::from(RAW.load(Ordering::Relaxed)) << 32
+        | u64::from(STEP.load(Ordering::Relaxed))
         | u64::from(SUB.load(Ordering::Relaxed)) << 8
         | u64::from(REFUSED.load(Ordering::Relaxed)) << 16
 }

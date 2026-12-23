@@ -84,6 +84,9 @@ pub enum Kind {
     BreakRing,
     /// The reader that starts after the user data (a deliberate break of the slow start).
     BreakPoll,
+    /// The console feed on, and the driver ends with a fault when a client writes the marker
+    /// `crash-uart-2` (feature `restart-probe`): init starts it again.
+    Restart,
 }
 
 impl Kind {
@@ -95,12 +98,13 @@ impl Kind {
             Kind::Traced => "boot-cwrelay-traced.img",
             Kind::BreakRing => "boot-cwrelay-ring.img",
             Kind::BreakPoll => "boot-cwrelay-poll.img",
+            Kind::Restart => "boot-cwrelay-restart.img",
         }
     }
 }
 
 pub fn programs(kind: Kind) -> &'static [ImageProgram] {
-    static LIST: std::sync::OnceLock<[Vec<ImageProgram>; 6]> = std::sync::OnceLock::new();
+    static LIST: std::sync::OnceLock<[Vec<ImageProgram>; 7]> = std::sync::OnceLock::new();
     let lists = LIST.get_or_init(|| {
         [
             Kind::Mirror,
@@ -109,6 +113,7 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
             Kind::Traced,
             Kind::BreakRing,
             Kind::BreakPoll,
+            Kind::Restart,
         ]
         .map(|kind| {
             let mut programs = if kind == Kind::Traced {
@@ -117,7 +122,7 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
                 net::programs().to_vec()
             };
             programs[0].3 = match kind {
-                Kind::Mirror | Kind::BreakPoll => &["table-net-relay", "net-rc"],
+                Kind::Mirror | Kind::BreakPoll | Kind::Restart => &["table-net-relay", "net-rc"],
                 Kind::BreakRing => &["table-net-relay", "net-rc", "break-small-ring"],
                 Kind::Plain => &["table-net-relay", "net-rc"],
                 Kind::Early => &["table-net-relay", "net-rc", "break-relay-write"],
@@ -134,6 +139,11 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
             }
             if !matches!(kind, Kind::Plain | Kind::Early) {
                 crate::console_feed(&mut programs);
+            }
+            if kind == Kind::Restart {
+                for program in programs.iter_mut().filter(|p| p.0 == "uart") {
+                    program.3 = &["mirror", "restart-probe"];
+                }
             }
             if kind == Kind::BreakRing {
                 for program in programs.iter_mut().filter(|p| p.0 == "uart") {
@@ -421,8 +431,9 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
         programs(Kind::BreakPoll),
         BOOT_PROFILE,
     )?;
+    let restart = build_boot_image(Kind::Restart.image(), programs(Kind::Restart), BOOT_PROFILE)?;
     let started = Instant::now();
-    // STAFETO_CWRELAY_ONLY=off|binary|early|plain|slow|ring|poll|on|traced (a comma list) runs one boot, for work on it.
+    // STAFETO_CWRELAY_ONLY=off|binary|early|plain|slow|ring|poll|restart|boot-log-break|on|traced (a comma list) runs one boot, for work on it.
     let only = std::env::var("STAFETO_CWRELAY_ONLY").ok();
     let wanted = |name: &str| {
         only.as_deref()
@@ -452,6 +463,12 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
     }
     if wanted("poll") {
         slow_start(machine, k, e, &poll, "poll")?;
+    }
+    if wanted("restart") {
+        driver_restart(machine, k, e, &restart)?;
+    }
+    if wanted("boot-log-break") {
+        boot_log_break(machine, &image)?;
     }
     if wanted("traced") {
         traced_run(machine, &stamps.image, &stamps.elf, &traced)?;
@@ -642,28 +659,36 @@ fn early_failure(
     finish(run, elf, &fake, result, "early")
 }
 
-/// The lines of a boot in the stream (decision of #1153): what the log stream holds, against what
-/// the console printed.
+/// The lines of a boot in the stream (#1153): what the log stream holds, against what the console
+/// printed.
 ///
-/// * It begins with the first line the driver published: `uart: pl011 ...`. What the kernel
-///   showed on its own port before the driver started (25 lines on QEMU, about 60 on EC2: the
-///   banner and the first services) is in the kernel's rings of 64 records per CPU and not in the
-///   mirror, which the driver writes from its start; it is the same for any reader.
+/// * It begins with the first line of the kernel and holds, in order and whole, every line the
+///   console printed before the first line of the driver (`uart: ...`): the 27 lines of QEMU, about
+///   44 on EC2, the long line of init among them. The kernel keeps them in its boot log and the
+///   driver gives them to the mirror at its start, once.
 /// * No line is there more often than the console printed it, and the numbered lines of the
 ///   stand-in (ticks, fills) are strictly increasing.
 /// * The reader counted no line lost.
 fn boot_stream(events: &[String], console: &[String]) -> Result<(), String> {
-    let first_console = console
+    let first_driver = console
         .iter()
-        .find(|l| l.starts_with("uart: "))
+        .position(|l| l.starts_with("uart: "))
         .ok_or("no line of the driver on the console")?;
-    let Some(first) = events.first() else {
-        return Err("the stream is empty".into());
-    };
-    if first.trim() != first_console.trim() {
-        return Err(format!(
-            "the stream begins with {first:?}, the first line of the driver is {first_console:?}"
-        ));
+    let kernel: Vec<&str> = console[..first_driver].iter().map(|l| l.trim()).collect();
+    if kernel.is_empty() {
+        return Err("the console has no line of the kernel before the driver's".into());
+    }
+    for (i, want) in kernel.iter().enumerate() {
+        match events.get(i) {
+            Some(got) if got.trim() == *want => {}
+            got => {
+                return Err(format!(
+                    "line {} of the stream is {got:?}; the line of the kernel on the console is {want:?} (the stream must begin with the {} lines the kernel printed)",
+                    i + 1,
+                    kernel.len()
+                ));
+            }
+        }
     }
     // A line that came more than once must have been printed as often (a line the console shows
     // with a prompt in front of it still counts).
@@ -796,6 +821,126 @@ fn slow_start(
         }
     })();
     finish(run, elf, &fake, result, name)
+}
+
+/// The driver restarts (init starts it again after a fault): the stream says once that the
+/// console output was interrupted, and the lines of the boot are not given a second time.
+fn driver_restart(
+    machine: &'static qemu::Machine,
+    kernel: &Path,
+    elf: &Path,
+    image: &Path,
+) -> Result<(), String> {
+    let fake = Fake::start("restart", Some(USER_DATA_ON.as_bytes()))?;
+    let mut run = boot(machine, kernel, image, &fake)?;
+    let result = (|| -> Result<(), String> {
+        run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
+        run.expect_seen(
+            "cwrelay: on, logs yes, metrics every 10 s, spans yes",
+            BOOT_WITHIN,
+        )?;
+        stream_after(&fake, &mut run, "relay-probe: tick 3", STEP_WITHIN)?;
+        run.expect("# ", DIALOG_STEP)?;
+        run.send("echo crash-uart-$((1+1))")?;
+        let until = Instant::now() + STEP_WITHIN;
+        while !fake
+            .events()
+            .iter()
+            .any(|e| e.contains("console output interrupted"))
+        {
+            if Instant::now() > until {
+                return Err("the stream never said that the console output was interrupted".into());
+            }
+            let _ = run.expect_line("a new line", |_| false, Duration::from_millis(500));
+        }
+        let drivers = |lines: &[String]| {
+            lines
+                .iter()
+                .filter(|l| l.starts_with("uart: pl011"))
+                .count()
+        };
+        if drivers(run.lines()) != 2 {
+            return Err(format!(
+                "the driver started {} times, 2 expected",
+                drivers(run.lines())
+            ));
+        }
+        // Later lines of the stand-in arrive after the restart: the feed goes on.
+        let ticks = ticks_of(&fake.events());
+        let last = ticks.last().copied().unwrap_or(0);
+        let want = format!("relay-probe: tick {}", last + 2);
+        stream_after(&fake, &mut run, &want, STEP_WITHIN)?;
+        let events = fake.events();
+        let count = |f: &dyn Fn(&str) -> bool| events.iter().filter(|e| f(e)).count();
+        let interrupted = count(&|e| e.contains("console output interrupted"));
+        let banners = count(&|e| e.starts_with("stafeto ") && e.contains(" booting"));
+        let boot_lines = count(&|e| e.starts_with("uart: boot log "));
+        if interrupted != 1 || banners != 1 || boot_lines != 1 {
+            return Err(format!(
+                "after the restart the stream holds {interrupted} interruptions, {banners} banners and {boot_lines} lines of the boot log, 1 of each expected"
+            ));
+        }
+        println!(
+            "net-cwrelay: a restart of the driver is told once, and the lines of the boot do not come again ok"
+        );
+        Ok(())
+    })();
+    finish_restart(run, elf, &fake, result)
+}
+
+/// `finish` for the restart: the console holds the driver's fault by design.
+fn finish_restart(
+    run: qemu::Run,
+    elf: &Path,
+    fake: &Fake,
+    result: Result<(), String>,
+) -> Result<(), String> {
+    let output = run.stop();
+    symbolize::backtrace(&output.lines, elf);
+    let whole = crate::target_dir().join("net-cwrelay-restart.console");
+    let _ = std::fs::write(&whole, output.lines.join("\n"));
+    if result.is_err() {
+        println!(
+            "net-cwrelay restart: the whole console is in {}",
+            whole.display()
+        );
+        println!("net-cwrelay restart: the log of the fake: {:?}", fake.log());
+    }
+    result?;
+    if output.lines.iter().any(|l| l.contains("KERNEL PANIC")) {
+        return Err("restart: the kernel panicked".into());
+    }
+    if let Some(line) = leaked(&output.lines) {
+        return Err(format!("restart: a secret reached the console: {line:?}"));
+    }
+    Ok(())
+}
+
+/// The break of the boot log: the kernel drops the fourth write to its boot log
+/// (kernel feature `break-boot-log`), so that a line of the kernel is missing from the
+/// stream. The full check of the boot lines must refuse the stream.
+fn boot_log_break(machine: &'static qemu::Machine, image: &Path) -> Result<(), String> {
+    let broken = build(Variant::BootLogBreak)?;
+    let fake = Fake::start("boot-log-break", Some(USER_DATA_ON.as_bytes()))?;
+    let mut run = boot(machine, &broken.image, image, &fake)?;
+    let result = (|| -> Result<(), String> {
+        run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
+        run.expect_seen(
+            "cwrelay: on, logs yes, metrics every 10 s, spans yes",
+            BOOT_WITHIN,
+        )?;
+        match stream_after(&fake, &mut run, "relay-probe: tick 3", STEP_WITHIN) {
+            Err(why) if why.contains("kernel") => {
+                println!("net-cwrelay: the break boot-log-break is caught: {why}");
+                Ok(())
+            }
+            Err(why) => Err(format!(
+                "the break boot-log-break failed the stream for another reason: {why}"
+            )),
+            Ok(()) => Err("the check of the boot lines passed in the break boot-log-break".into()),
+        }
+    })();
+    finish(run, &broken.elf, &fake, result, "boot-log-break")
 }
 
 /// The image with the console feed off: the program reads no page. The logs hold its own lines and
@@ -1109,7 +1254,7 @@ fn on_steps(run: &mut qemu::Run, fake: &Fake) -> Result<(), String> {
     at("no secret went up as log text");
     boot_stream(&fake.events(), run.lines())?;
     at(
-        "the stream begins with the first line of the driver, holds no line twice, and the lost count is 0",
+        "the stream begins with the first line of the kernel, holds every line the kernel printed before the driver once, whole and in order, no line twice, and the lost count is 0",
     );
 
     // A burst past the 64 records of the mirror: the lines lost are counted and the count is sent.
@@ -1248,27 +1393,54 @@ mod tests {
 
     #[test]
     fn the_check_of_the_boot_lines_catches_what_it_is_for() {
+        let long = "init       entry 0x209000, stack 0x14000, code 0x209000..0x222000, rodata 0x200000..0x209000, data 0x222000..0x22d000";
         let console = v(&[
             "stafeto 0.9.0 booting",
-            "uart: pl011 at 0x9000000",
+            "memory     0x40000000..0x60000000",
+            long,
+            "uart: boot log 3 records to the mirror, 0 lost",
             "relay-probe: tick 1",
             "relay-probe: tick 2",
             "cwrelay: console lost 0 malformed 0 refused 0 terminal 0 bytes",
         ]);
         let good = v(&[
-            "uart: pl011 at 0x9000000",
+            "stafeto 0.9.0 booting",
+            "memory     0x40000000..0x60000000",
+            long,
+            "uart: boot log 3 records to the mirror, 0 lost",
             "relay-probe: tick 1",
             "relay-probe: tick 2",
         ]);
         assert_eq!(boot_stream(&good, &console), Ok(()));
-        // The first line of the driver missing: the old ring lost it.
+        // The kernel's first line missing: the stream begins with the second.
         assert!(boot_stream(&good[1..], &console).is_err());
+        // A line of the kernel missing from the middle (the break of the boot log).
+        let mut gap = good.clone();
+        gap.remove(1);
+        assert!(boot_stream(&gap, &console).is_err());
+        // The long line cut in two events.
+        let mut cut = good.clone();
+        cut[2] = long[..64].to_owned();
+        cut.insert(3, long[64..].to_owned());
+        assert!(boot_stream(&cut, &console).is_err());
+        // A line of the kernel twice.
+        let mut joined = good.clone();
+        joined.insert(2, "memory     0x40000000..0x60000000".into());
+        assert!(boot_stream(&joined, &console).is_err());
+        let mut after = good.clone();
+        after.push("memory     0x40000000..0x60000000".into());
+        assert!(boot_stream(&after, &console).is_err());
+        // Two lines of the kernel out of order.
+        let mut order = good.clone();
+        order.swap(0, 1);
+        assert!(boot_stream(&order, &console).is_err());
+        assert!(boot_stream(&[], &console).is_err());
         // A line twice, a tick twice, a tick out of order.
         let mut twice = good.clone();
         twice.push("relay-probe: tick 2".into());
         assert!(boot_stream(&twice, &console).is_err());
         let mut order = good.clone();
-        order.swap(1, 2);
+        order.swap(4, 5);
         assert!(boot_stream(&order, &console).is_err());
         // Lines lost.
         let mut lost = console.clone();
@@ -1285,6 +1457,9 @@ mod tests {
         assert_eq!(relay.3, &["test-routes", "console-mirror"]);
         let uart = list.iter().find(|p| p.0 == "uart").unwrap();
         assert_eq!(uart.3, &["mirror"]);
+        let restart = programs(Kind::Restart);
+        let uart = restart.iter().find(|p| p.0 == "uart").unwrap();
+        assert_eq!(uart.3, &["mirror", "restart-probe"]);
         assert!(list.iter().any(|p| p.0 == "relay-probe"));
         // The three go together in every image that has one of them, and in no image without.
         let feed = |l: &[crate::ImageProgram]| {

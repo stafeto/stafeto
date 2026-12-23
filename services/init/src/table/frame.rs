@@ -123,6 +123,8 @@ const LOAD: Record = Record {
     broken_after: None,
     follows_exit: None,
     calls_at: 0,
+    mac_alias: None,
+    ssh_key: false,
 };
 
 /// The conductor: the input session of the compositor (the record's name is in

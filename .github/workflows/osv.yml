@@ -1,0 +1,34 @@
+name: osv
+
+# The versions of packages/*.toml against the OSV database (tools/osv-check.py):
+# the report goes to the summary of the job. Started by hand; the requests
+# carry package names and versions only. Exit status 3 means findings, 1 means
+# the check could not finish.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  osv:
+    name: osv
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Ask the database
+        run: |
+          set +e
+          python3 tools/osv-check.py > osv.out 2> osv.err
+          status=$?
+          {
+            echo "## OSV check (exit status $status)"
+            echo
+            echo '```'
+            cat osv.out osv.err
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"

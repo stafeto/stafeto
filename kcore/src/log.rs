@@ -197,7 +197,10 @@ impl<const N: usize> Ring<N> {
     }
 
     /// `peek` for the ring of another CPU, which its owner writes while this
-    /// reads: the records and the owner's cursor stay, and with `advance`
+    /// reads: the records and the owner's cursor stay. With `advance` the read
+    /// starts at the latest of `first`, `taken` and `seen` (a reader that starts
+    /// again resumes where the last one stopped, as `take` does), `lost` counts
+    /// from there, and
     /// the `seen` cursor moves to the record after the last one this gave
     /// (or lost), never back. A reader that only looks (a test of the
     /// kernel's) passes false: what it saw is still the owner's to show.
@@ -221,6 +224,18 @@ impl<const N: usize> Ring<N> {
             .expect("no limit on the looks")
             .1;
         let oldest = head.saturating_sub(N as u64);
+        let first = if advance {
+            // SAFETY: as above; both cursors are atomics.
+            let (taken, seen) = unsafe {
+                (
+                    (*this).taken.load(Ordering::Relaxed),
+                    (*this).seen.load(Ordering::Relaxed),
+                )
+            };
+            first.max(taken).max(seen)
+        } else {
+            first
+        };
         let mut next = first.max(oldest).min(head);
         let mut lost = oldest.saturating_sub(first);
         let mut count = 0;
@@ -606,6 +621,101 @@ impl<F: FnMut(&[u8])> fmt::Write for Chunks<F> {
     fn write_str(&mut self, s: &str) -> fmt::Result {
         self.write(s.as_bytes());
         Ok(())
+    }
+}
+
+/// The boot log (spec 3.2, 16.3): `N` records of what the kernel wrote on its
+/// own port before a driver took the port, in the order it went out, shown
+/// kernel text only. It is appended to and never changes a record it
+/// published: a full log keeps its first `N` records and counts the rest
+/// (`missed`). One writer at a time (the kernel's port lock); a reader on
+/// any CPU copies the records below the published length, which a record
+/// never leaves, so no retry and no sequence number is needed.
+#[repr(C)]
+pub struct BootLog<const N: usize> {
+    records: UnsafeCell<[Record; N]>,
+    /// The records published: the last one is complete before this moves
+    /// (release), and a reader that loads it (acquire) sees them whole.
+    len: AtomicU64,
+    /// The records that did not fit, one for each piece of up to LOG_TEXT
+    /// bytes.
+    missed: AtomicU64,
+}
+
+// SAFETY: the writer is one at a time (the caller's promise) and writes only
+// the place past the published length; readers copy the places below it.
+unsafe impl<const N: usize> Sync for BootLog<N> {}
+
+impl<const N: usize> BootLog<N> {
+    /// An empty log: all zeros, so it lies in .bss.
+    pub const fn new() -> BootLog<N> {
+        BootLog {
+            records: UnsafeCell::new([Record::EMPTY; N]),
+            len: AtomicU64::new(0),
+            missed: AtomicU64::new(0),
+        }
+    }
+
+    /// Appends `text` at counter ticks `time`, in records of up to LOG_TEXT
+    /// bytes of kind abi::LOG_KERNEL_KIND, marked shown. A piece that finds
+    /// the log full counts as missed. O(text / LOG_TEXT), each piece one copy
+    /// of LOG_RECORD bytes.
+    ///
+    /// # Safety
+    /// One caller at a time.
+    pub unsafe fn add(&self, time: u64, text: &[u8]) {
+        for piece in text.chunks(LOG_TEXT) {
+            let at = self.len.load(Ordering::Relaxed);
+            if at >= N as u64 {
+                self.missed.fetch_add(1, Ordering::Relaxed);
+                continue;
+            }
+            let mut record = Record::EMPTY;
+            record.time = time;
+            record.kind = abi::LOG_KERNEL_KIND;
+            record.len = piece.len() as u8;
+            record.shown = true;
+            record.text[..piece.len()].copy_from_slice(piece);
+            // SAFETY: the place `at` is past the published length, which
+            // nobody reads, and the caller is the only writer.
+            unsafe {
+                (self.records.get() as *mut Record)
+                    .add(at as usize)
+                    .write(record)
+            };
+            self.len.store(at + 1, Ordering::Release);
+        }
+    }
+
+    /// Reads from record `first` (the first is 0): up to LOG_BATCH records to
+    /// `put`, the number of the next one to read, and in the batch `lost`,
+    /// the records that did not fit, the same in every answer, and `left`,
+    /// the published records after these. O(LOG_BATCH).
+    pub fn peek(&self, first: u64, mut put: impl FnMut(usize, &Record)) -> (LogBatch, u64) {
+        let len = self.len.load(Ordering::Acquire);
+        let mut next = first.min(len);
+        let mut count = 0;
+        while next < len && count < LOG_BATCH {
+            // SAFETY: below the published length, which no write changes.
+            let record = unsafe { &*(self.records.get() as *const Record).add(next as usize) };
+            put(count, record);
+            count += 1;
+            next += 1;
+        }
+        (
+            LogBatch {
+                count: count as u64,
+                lost: self.missed.load(Ordering::Relaxed),
+                left: len - next,
+            },
+            next,
+        )
+    }
+}
+
+impl<const N: usize> Default for BootLog<N> {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
@@ -1020,6 +1130,42 @@ mod tests {
     }
 
     #[test]
+    fn a_reader_that_starts_again_resumes_where_the_last_one_stopped() {
+        let ring = Ring::<8>::new();
+        for n in 1..=6 {
+            ring.push(n, LOG_TEXT_KIND, &numbered(n), false);
+        }
+        assert_eq!(peek_all(&ring, &mut 0), [1, 2, 3, 4, 5, 6]);
+        for n in 7..=9 {
+            ring.push(n, LOG_TEXT_KIND, &numbered(n), false);
+        }
+        // The new reader has no cursor of its own and is given the new records.
+        assert_eq!(peek_all(&ring, &mut 0), [7, 8, 9]);
+        // Records written over after the last one given are lost; those before it are not.
+        for n in 10..=20 {
+            ring.push(n, LOG_TEXT_KIND, &numbered(n), false);
+        }
+        let mut got = Vec::new();
+        // SAFETY: the ring lives here and nothing writes it meanwhile.
+        let (batch, _) = unsafe {
+            Ring::peek_shared(&ring as *const Ring<8>, 0, true, |_, r| {
+                got.push(number_of(r))
+            })
+        };
+        assert_eq!(got, [13, 14, 15, 16, 17, 18, 19, 20]);
+        assert_eq!(batch.lost, 3, "records 10 to 12");
+        // The owner's take starts past them too, and a look without advance starts where asked.
+        assert_eq!(
+            ring.take(|_, _| panic!("a record was given twice")).count,
+            0
+        );
+        let mut looked = 0;
+        // SAFETY: as above.
+        unsafe { Ring::peek_shared(&ring as *const Ring<8>, 0, false, |_, _| looked += 1) };
+        assert_eq!(looked, 8);
+    }
+
+    #[test]
     fn the_owner_counts_the_lost_when_no_other_reader_serves_the_ring() {
         let ring = Ring::<8>::new();
         for n in 1..=12 {
@@ -1194,5 +1340,106 @@ mod tests {
         // SAFETY: the ring lives here and nothing writes it.
         let source = unsafe { Source::shared(&ring as *const Ring<8>) };
         assert_eq!(merged(&[source]), Vec::<u64>::new());
+    }
+
+    fn boot_texts<const N: usize>(log: &BootLog<N>, first: u64) -> (Vec<Vec<u8>>, LogBatch, u64) {
+        let mut got = Vec::new();
+        let (batch, next) = log.peek(first, |i, r| {
+            assert_eq!(i, got.len());
+            assert!(r.shown && r.kind == LOG_KERNEL_KIND);
+            got.push(r.text().to_vec());
+        });
+        (got, batch, next)
+    }
+
+    fn boot_all<const N: usize>(log: &BootLog<N>) -> (Vec<u8>, u64) {
+        let (mut text, mut at, mut lost) = (Vec::new(), 0, 0);
+        loop {
+            let (got, batch, next) = boot_texts(log, at);
+            for t in got {
+                text.extend(t);
+            }
+            lost = batch.lost.max(lost);
+            if batch.count == 0 {
+                return (text, lost);
+            }
+            at = next;
+        }
+    }
+
+    #[test]
+    fn the_boot_log_keeps_the_order_and_cuts_at_the_record_size() {
+        for (n, pieces) in [(63usize, 1usize), (64, 1), (65, 2), (128, 2)] {
+            let log = BootLog::<8>::new();
+            let text: Vec<u8> = (0..n).map(|i| b'a' + (i % 26) as u8).collect();
+            // SAFETY: one caller.
+            unsafe { log.add(5, &text) };
+            let (got, batch, next) = boot_texts(&log, 0);
+            assert_eq!(got.len(), pieces, "{n}");
+            assert!(got.iter().all(|g| g.len() <= LOG_TEXT));
+            assert_eq!(got.concat(), text);
+            assert_eq!(
+                (batch.count, batch.left, batch.lost, next),
+                (pieces as u64, 0, 0, pieces as u64)
+            );
+        }
+        let log = BootLog::<8>::new();
+        // SAFETY: one caller.
+        unsafe {
+            log.add(1, b"one\n");
+            log.add(2, b"two\n");
+            log.add(3, b"");
+        }
+        assert_eq!(boot_all(&log).0, b"one\ntwo\n");
+    }
+
+    #[test]
+    fn a_full_boot_log_keeps_its_first_records_and_counts_the_rest() {
+        let log = BootLog::<4>::new();
+        for n in 0..9u64 {
+            // SAFETY: one caller.
+            unsafe { log.add(n, &numbered(n)) };
+        }
+        let (got, batch, next) = boot_texts(&log, 0);
+        let texts: Vec<_> = got
+            .iter()
+            .map(|t| String::from_utf8(t.clone()).unwrap())
+            .collect();
+        assert_eq!(
+            texts,
+            ["record 0\n", "record 1\n", "record 2\n", "record 3\n"]
+        );
+        assert_eq!((batch.lost, batch.left, next), (5, 0, 4));
+    }
+
+    #[test]
+    fn a_boot_log_read_at_its_end_or_past_it_gives_nothing() {
+        let log = BootLog::<4>::new();
+        let (got, batch, next) = boot_texts(&log, 0);
+        assert!(got.is_empty());
+        assert_eq!((batch.count, batch.lost, batch.left, next), (0, 0, 0, 0));
+        // SAFETY: one caller.
+        unsafe { log.add(1, b"a") };
+        for first in [1, 2, 99] {
+            let (got, batch, next) = boot_texts(&log, first);
+            assert!(got.is_empty());
+            assert_eq!((batch.left, next), (0, 1));
+        }
+    }
+
+    #[test]
+    fn a_boot_log_of_more_than_a_batch_comes_in_batches() {
+        let log = BootLog::<32>::new();
+        for n in 0..20u64 {
+            // SAFETY: one caller.
+            unsafe { log.add(n, &numbered(n)) };
+        }
+        let (got, batch, next) = boot_texts(&log, 0);
+        assert_eq!(
+            (got.len(), batch.left, next),
+            (LOG_BATCH, 8, LOG_BATCH as u64)
+        );
+        let (rest, batch, _) = boot_texts(&log, next);
+        assert_eq!((rest.len(), batch.left), (8, 0));
     }
 }

@@ -12,6 +12,8 @@ publish = false
 # from `wfi` counted in the flight of an SGI.
 [features]
 break-live-write = []
+# Takes the gap between connects to a forward out (net_curl.rs), for the test of the burst.
+break-forward-gap = []
 break-live-mark = []
 break-stamps-merge = []
 break-stamps-split = []
@@ -24,6 +26,8 @@ break-tail-switch = []
 break-rta-no-merge = []
 
 [dependencies]
+# The device trees of `device-tree` (device_tree.rs).
+kboot = { path = "../kboot", features = ["builder"] }
 frame-load = { path = "../tests/frame-load" }
 abi = { path = "../lib/abi" }
 otlp = { path = "../lib/otlp" }

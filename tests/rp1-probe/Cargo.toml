@@ -1,0 +1,26 @@
+[package]
+name = "rp1-probe"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "Reads the state of the PCIe link of the Raspberry Pi 5 and, when it is up, the chip ID of the RP1 and the ID of its Ethernet controller (stafeto#1230, step 1)"
+
+[lib]
+bench = false
+
+[[bin]]
+name = "rp1-probe"
+test = false
+bench = false
+
+[features]
+# A planted fault: the link check passes whatever the status says. The host test
+# `a_link_that_is_down_reads_nothing_beyond_the_bridge` and `cargo xtask pi5-rp1` (on QEMU the
+# link reads down) catch it.
+break-ignore-link = []
+
+[dependencies]
+abi = { path = "../../lib/abi" }
+rt = { path = "../../lib/rt" }

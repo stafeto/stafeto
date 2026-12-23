@@ -1,0 +1,42 @@
+[package]
+name = "rp1"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The RP1 service of the Raspberry Pi 5: the clocks, the PHY reset pin and the management port of the Ethernet controller (stafeto#1230, step 2)"
+
+[features]
+# Read and print the state, write nothing (the first boot of a step on the board).
+read-only = []
+# Stop after the link came up: no power-down cycle (the image that runs the Ethernet driver
+# afterwards wants the link kept).
+no-cycle = []
+# A planted fault: the writes need no proof that the PCIe link is up. The host test
+# `no_write_goes_out_while_the_link_is_down` catches it.
+break-ungated = []
+# A planted fault: the service says READY however it ended. The host test
+# `only_a_run_that_did_its_work_is_ready` catches it.
+break-ready-always = []
+# A planted fault: a restart resets the PHY under a running driver. The host test
+# `a_restart_beside_a_running_driver_leaves_the_phy_and_the_path_alone` catches it.
+break-rp1-live = []
+# Probes of restarts (`--gem-cycle`): the service ends 7 s after its run, or when it sees the
+# driver's controller go from at work to stopped.
+probe-rp1-cycle = []
+probe-rp1-follow = []
+
+[lib]
+bench = false
+
+[[bin]]
+name = "rp1"
+test = false
+bench = false
+
+[dependencies]
+abi = { path = "../../lib/abi" }
+gem = { path = "../../lib/gem" }
+proto-init = { path = "../../proto/init" }
+rt = { path = "../../lib/rt" }

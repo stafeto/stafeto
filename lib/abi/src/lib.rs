@@ -237,6 +237,19 @@ pub const IDENTITY_FAILED_ZERO_SEED: u32 = 7;
 /// Rights of INIT_IDENTITY: maps R or RW and nothing else (no DUPLICATE, no TRANSFER).
 pub const INIT_IDENTITY_RIGHTS: Rights = Rights(Rights::MAP_READ.0 | Rights::MAP_WRITE.0);
 
+/// A copy of the device tree the kernel was given, for init (stafeto-design
+/// tasks/2026-12-22-pi5-ethernet-design.md, 12.1): a memory object that init pays for, the tree
+/// from offset 0 up to the end of its last block, which is the `totalsize` of the copy's header,
+/// and zeros after it. The copy is made after the kernel wiped the boot seed (INIT_SEED) and the
+/// identity seed (INIT_IDENTITY) in the tree, so it holds zeros in their places. A machine with
+/// no tree, or one above INIT_DEVICE_TREE_MAX bytes, gives one page of zeros. With
+/// INIT_DEVICE_TREE_RIGHTS: init reads it and closes the handle.
+pub const INIT_DEVICE_TREE: Handle = Handle::new(6, 1);
+/// The largest device tree the kernel copies for init, which bounds the copy at boot.
+pub const INIT_DEVICE_TREE_MAX: usize = 1 << 20;
+/// Rights of INIT_DEVICE_TREE: maps R and nothing else (no DUPLICATE, no TRANSFER).
+pub const INIT_DEVICE_TREE_RIGHTS: Rights = Rights::MAP_READ;
+
 /// The state and the code of the page of INIT_IDENTITY from what the tree holds (the kernel's
 /// reading, held here so that the host tests reach it): `bad` the parser's flag of malformed
 /// properties, `failed` the loader's failure code, `seeds` the value of every
@@ -1082,8 +1095,27 @@ pub const LOG_OTHER_SHIFT: u32 = 56;
 /// system (the ring's `seen` cursor moves). The kernel honours the bit for a
 /// process that maps a device window (a driver) and ignores it for any
 /// other, so a reader that only looks at the log hides nothing from the
-/// owner's `take` and from the panic. The cursor takes the bits below it.
+/// owner's `take` and from the panic. A read with the bit starts at the latest
+/// of the cursor it names, what the owner took and what the console was given,
+/// so a driver that init starts again resumes where the last one stopped, and
+/// `lost` counts from there. The cursor takes the bits below it.
 pub const LOG_PEEK_SEEN: u64 = 1 << 55;
+/// object_info LOG x2, value of the bits from `LOG_OTHER_SHIFT` up: the boot
+/// log, the text the kernel wrote on its own port before a driver took the
+/// port (spec 3.2, 16.3), in the order it went out. One log for the system,
+/// read without moving anything, from the record `cursor - 1` (the cursor
+/// plus 1 below, as for another CPU's ring; 0 is INVALID_ARGS, and so is
+/// `LOG_PEEK_SEEN`). The records are of the kernel kind with byte 10
+/// (`LOG_SHOWN_AT`) 1, and `LogBatch::lost` counts the records that did not
+/// fit (the log keeps its first records and drops the rest), the same in
+/// every answer. It is closed at the first device window over the port and
+/// holds nothing on a machine with no port. The size of the log and the
+/// number of records a ring holds are not part of the ABI: a reader learns
+/// of a loss from `lost`. `lost` of a read that takes nothing (a read of
+/// another CPU's ring, a peek of the own ring) counts every record written
+/// over, shown ones too; only that of `take` is limited to records nobody
+/// showed. Needs KSTATS.
+pub const LOG_BOOT: u64 = 0xFF;
 // Kind 10 went with PROCESS_IDENTITY: process IDs live in the process
 // service (spec 11); a retired kind fails with INVALID_ARGS.
 /// LABEL takes a labelled copy of a channel, with no right needed, and in
@@ -1417,8 +1449,9 @@ pub const LOG_BATCH: usize = 12;
 /// Where a record holds its kind, the length of its text and its text.
 pub const LOG_KIND_AT: usize = 8;
 pub const LOG_LEN_AT: usize = 9;
-/// Byte 10 of a record that a peek at another CPU's ring gives: 1 when the
-/// kernel showed it on its console, 0 otherwise and in every other read.
+/// Byte 10 of a record that a read gives: 1 when the kernel showed it on its
+/// console, as a peek at another CPU's ring can find and every record of the
+/// boot log (`LOG_BOOT`) is; 0 otherwise and in every other read.
 pub const LOG_SHOWN_AT: usize = 10;
 pub const LOG_TEXT_AT: usize = 16;
 /// The kind of a record of debug_write's bytes.
@@ -1439,7 +1472,11 @@ const _: () = assert!(LOG_TEXT_AT + LOG_TEXT == LOG_RECORD);
 /// What one object_info(LOG) took (spec 11, 16.3): the records it put in
 /// the message buffer, 0 to LOG_BATCH; the records nobody showed or took
 /// that the ring wrote over since the last read; and the records nobody
-/// showed or took that are left after these.
+/// showed or took that are left after these. That is the meaning for `take`.
+/// For a read that takes nothing (a peek) `lost` counts the records from the
+/// start of the read (the cursor; see `LOG_PEEK_SEEN`) up to the oldest one left in the ring, shown ones too, and `left` the
+/// records after the batch; for `LOG_BOOT` they are the records that did not
+/// fit and the records left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LogBatch {
     pub count: u64,
@@ -2534,6 +2571,8 @@ mod tests {
         assert_eq!(INIT_BOOT_IMAGE, Handle::new(3, 1));
         assert_eq!(INIT_SEED, Handle::new(4, 1));
         assert_eq!(INIT_IDENTITY, Handle::new(5, 1));
+        assert_eq!(INIT_DEVICE_TREE, Handle::new(6, 1));
+        assert_eq!(INIT_DEVICE_TREE_RIGHTS, Rights::MAP_READ);
         assert_eq!(
             INIT_IDENTITY_RIGHTS.0 & (Rights::DUPLICATE.0 | Rights::TRANSFER.0),
             0

@@ -1226,6 +1226,38 @@ static void cancel_when_enabled(void) {
     printf("relibc-threads: a request acts when asynchronous cancellation is enabled ok\n");
 }
 
+/* pthread_join is a cancellation point that acts on a request pending when it
+ * is called, even when its target has already ended (POSIX.1-2024 2.9.5.2);
+ * the target stays joinable. */
+static volatile int point_go, point_passed;
+static pthread_t point_target;
+static void *quick_end(void *arg) { (void)arg; return NULL; }
+static void *joins_ended(void *arg) {
+    (void)arg;
+    CHECK(pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, NULL) == 0);
+    while (!point_go) sleep_ms(1);
+    CHECK(pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL) == 0);
+    pthread_join(point_target, NULL);
+    point_passed = 1;
+    return (void *)2L;
+}
+static void cancel_points(void) {
+    pthread_t thread;
+    void *value;
+    point_go = point_passed = 0;
+    CHECK(pthread_create(&point_target, &small, quick_end, NULL) == 0);
+    sleep_ms(20);
+    CHECK(pthread_create(&thread, &small, joins_ended, NULL) == 0);
+    sleep_ms(20);
+    CHECK(pthread_cancel(thread) == 0);
+    point_go = 1;
+    CHECK(pthread_join(thread, &value) == 0);
+    if (value != PTHREAD_CANCELED || point_passed != 0)
+        FAIL("pthread_join of an ended thread: value %p, passed %d", value, point_passed);
+    CHECK(pthread_join(point_target, &value) == 0 && value == NULL);
+    printf("relibc-threads: pthread_join of an ended thread acts on a pending request ok\n");
+}
+
 /* A timed wait whose deadline lies past a whole second of CLOCK_REALTIME
  * ends at the deadline: the difference between the deadline and now, which
  * borrows a second, was a second too long. */
@@ -2142,6 +2174,7 @@ int main(void) {
     stage = 12;
     robust_mutexes();
     cancel_when_enabled();
+    cancel_points();
     stage = 13;
     timed_waits_across_a_second();
     stage = 15;

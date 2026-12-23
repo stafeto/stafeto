@@ -147,6 +147,11 @@ pub(crate) const EXCEPTIONS: &[(&str, &str, &str)] = &[
     ),
     (
         "rtbench.rs",
+        "lazy",
+        "a timing run of the image RTBENCH_PROGRAMS (no console service) on the kernel that ships, HVF",
+    ),
+    (
+        "rtbench.rs",
         "run",
         "a timing run of the image RTBENCH_PROGRAMS (no console service) on the kernel that ships, TCG and HVF",
     ),

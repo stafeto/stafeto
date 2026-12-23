@@ -16,6 +16,12 @@
 //! background and as a child of its own, so the shell's prompt does not wait
 //! for it. The script sets up its own console. The launcher reaps it with the
 //! getty.
+//!
+//! The script runs in the first instance of the record alone
+//! (`ServiceArgs::instance` 0): the launcher that init starts again when the
+//! shell ends starts the shell and no second boot. A third argument, the
+//! public key of the user that init read from the command line, goes to the
+//! script as its first.
 
 #![no_std]
 #![no_main]
@@ -47,13 +53,15 @@ unsafe extern "C" {
 /// Starts the getty, which becomes the shell, and waits for it: its exit
 /// status, 128 plus the signal that ended it, or 125 when it did not
 /// start. `script` is the boot script to run beside it, if the record names
-/// one.
-fn launch_ash(script: Option<&core::ffi::CStr>) -> c_int {
+/// one, with `key` as its argument when init gave one.
+fn launch_ash(script: Option<&core::ffi::CStr>, key: Option<&core::ffi::CStr>) -> c_int {
     const EINTR: c_int = 4;
     // The console of a machine like EC2 shows complete lines only, and the
     // prompt has none: this line says that the shell is on its way.
     rt::println!("ash-launch: ash on tty");
-    let rc = script.map(start_script);
+    let rc = script
+        .filter(|_| cfg!(feature = "break-rc-every-start") || posix_crt::instance() == 0)
+        .map(|script| start_script(script, key));
     let argv = [GETTY.as_ptr(), core::ptr::null()];
     let mut pid: c_int = 0;
     // SAFETY: the path and the arguments are NUL-terminated and live on;
@@ -98,8 +106,14 @@ fn launch_ash(script: Option<&core::ffi::CStr>) -> c_int {
 
 /// Starts `/bin/ash` on `script` and does not wait for it: the line it prints
 /// says whether it started.
-fn start_script(script: &core::ffi::CStr) -> c_int {
-    let argv = [c"ash".as_ptr(), script.as_ptr(), core::ptr::null()];
+fn start_script(script: &core::ffi::CStr, key: Option<&core::ffi::CStr>) -> c_int {
+    // Without a key the list ends at the script.
+    let argv = [
+        c"ash".as_ptr(),
+        script.as_ptr(),
+        key.map_or(core::ptr::null(), core::ffi::CStr::as_ptr),
+        core::ptr::null(),
+    ];
     let mut pid: c_int = 0;
     // SAFETY: as in `launch_ash`.
     let started = unsafe {
@@ -121,6 +135,8 @@ fn start_script(script: &core::ffi::CStr) -> c_int {
 #[unsafe(no_mangle)]
 extern "C" fn main(argc: isize, argv: *mut *mut c_char, _envp: *mut *mut c_char) -> c_int {
     // SAFETY: relibc gives `argc` NUL-terminated strings at `argv`.
-    let script = (argc > 1).then(|| unsafe { core::ffi::CStr::from_ptr(*argv.add(1)) });
-    launch_ash(script)
+    let argument = |at: usize| {
+        (argc > at as isize).then(|| unsafe { core::ffi::CStr::from_ptr(*argv.add(at)) })
+    };
+    launch_ash(argument(1), argument(2))
 }

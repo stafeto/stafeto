@@ -1255,8 +1255,9 @@ fn serve(mut volume: Option<Volume>, mut clock: Clock, wake: &Handle<Channel>) -
                 server.leases_stamp(now_ns());
                 let mut live = [0u32; proto_data::LEASES];
                 server.lease_numbers(&mut live);
-                for (slot, number) in live.iter().zip(LIVE_LEASES.iter()) {
-                    number.store(*slot, Release);
+                for (slot, number) in live.iter().enumerate() {
+                    LIVE_OWNERS[slot].store(server.lease_owner(slot), Release);
+                    LIVE_LEASES[slot].store(*number, Release);
                 }
             }
             #[cfg(feature = "read-cost")]

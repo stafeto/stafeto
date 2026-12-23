@@ -6,6 +6,7 @@
 #[macro_use]
 mod out;
 mod pi5;
+mod pi5_ssh;
 mod step_line;
 
 #[cfg(test)]
@@ -35,6 +36,11 @@ mod futex_deadline;
 mod futex_watchdog;
 #[cfg(test)]
 mod lock_fields_tests;
+#[cfg(test)]
+#[path = "../../lib/posix-abi/src/long_end.rs"]
+mod long_end;
+#[cfg(test)]
+mod long_end_tests;
 #[cfg(test)]
 #[path = "../../lib/posix-abi/src/relibc/lifetime.rs"]
 mod owner_lifetime;
@@ -75,6 +81,7 @@ mod data_probe;
 mod deqp;
 mod desk;
 mod desk_scenario;
+mod device_tree;
 mod disasm;
 mod display_probe;
 mod doom;
@@ -1959,7 +1966,7 @@ const _: () = assert!(
 );
 /// Tests the test init has (tests/init): its own count in `TESTS DONE`
 /// could drop a test with the line.
-const INIT_TESTS: u32 = 279;
+const INIT_TESTS: u32 = 280;
 /// The lines of the test init's
 /// `window_over_the_console_sends_debug_write_to_the_log` (spec 3.2): the
 /// first, written behind a window over the console's page, goes into the
@@ -2249,6 +2256,14 @@ enum Variant {
     /// The same with the identity seed left in the device tree (kernel feature
     /// `break-identity-wipe`): the test `identity_seed_is_taken_and_cleared_in_the_tree` fails.
     IdentityNoWipe,
+    /// The kernel that copies the device tree for init before the seeds leave it (kernel
+    /// feature `break-tree-copy-early`, `cargo xtask seed-breaks`): the test init's test of the
+    /// copy must fail, and only it.
+    TreeCopyEarly,
+    /// The normal kernel whose boot log drops its fourth write (kernel feature
+    /// `break-boot-log`, `cargo xtask net-cwrelay`): the stream of the console feed lacks a
+    /// line of the kernel, and the check of the boot lines must refuse it.
+    BootLogBreak,
     /// The normal kernel whose port shows the headers of the pieces of long
     /// lines (kernel feature `keep-pieces`). The probe images that have no
     /// console service run on it, so that `Untag` assembles the lines whole
@@ -2359,7 +2374,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 127] = [
+    const ALL: [Variant; 129] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2453,6 +2468,8 @@ impl Variant {
         Variant::ItsIntAlign4k,
         Variant::SeedNoWipe,
         Variant::IdentityNoWipe,
+        Variant::TreeCopyEarly,
+        Variant::BootLogBreak,
         Variant::KeepPieces,
         Variant::BudgetOff,
         Variant::BudgetSlotKeeps,
@@ -2588,6 +2605,8 @@ impl Variant {
             Variant::ItsIntAlign4k => Some("its-int,break-its-align-4k"),
             Variant::SeedNoWipe => Some("ktest,break-seed-wipe"),
             Variant::IdentityNoWipe => Some("ktest,break-identity-wipe"),
+            Variant::TreeCopyEarly => Some("break-tree-copy-early"),
+            Variant::BootLogBreak => Some("break-boot-log"),
             Variant::KeepPieces => Some("keep-pieces"),
             Variant::BudgetOff => Some("break-budget-off"),
             Variant::BudgetSlotKeeps => Some("break-budget-slot-keeps"),
@@ -2745,6 +2764,8 @@ impl Variant {
             Variant::ItsIntAlign4k => "stafeto-its-int-align4k",
             Variant::SeedNoWipe => "stafeto-ktest-seed-no-wipe",
             Variant::IdentityNoWipe => "stafeto-ktest-identity-no-wipe",
+            Variant::TreeCopyEarly => "stafeto-tree-copy-early",
+            Variant::BootLogBreak => "stafeto-boot-log-break",
             Variant::KeepPieces => "stafeto-keep-pieces",
             Variant::BudgetOff => "stafeto-budget-off",
             Variant::BudgetSlotKeeps => "stafeto-budget-slot-keeps",
@@ -2813,6 +2834,7 @@ commands:
             with --short, one round of them on TCG; with --short --icount, as
             ci runs it, under -icount, where the instructions of S5 stay under
             S5_ICOUNT_MAX; with --marks added, the segments of that path
+  svc-break-start-watch  the service tests on an init whose watchdog arms at the REGISTER of a service: `mute`, which hangs before its REGISTER, is never found silent and its test must not pass
   smp-test-breaks  the two breaks of the test init itself (the drain check of the place
             test and the timer of a wait channel), each must fail its test
   smp-console  four CPUs write lines at once, with and without a window over the
@@ -2897,7 +2919,7 @@ commands:
             CRCs the programs print and with the host's frame of the scene that turns the cube's
             window by 90 degrees and scales it by one half; then the same scene under -icount
   relibc-hello run the first C program on relibc over the Rust POSIX layer
-  relibc-threads [break-create-waits-child] run relibc's pthreads, waits, cancellation and signals
+  relibc-threads [break-create-waits-child | breaks] run relibc's pthreads, waits, cancellation and signals
   sporadic-probe SCHED_SPORADIC in 0.5.0 through relibc and the layer: refused for root and for a user
             over the Rust POSIX layer
   posix-el2  run the probes of POSIX processes, mprotect and interrupted IPC on the
@@ -2905,7 +2927,7 @@ commands:
   libc-so    build libc.so and the dynamic programs of its probe
             (tools/build-libc-so.py) into target/libc-so
   build-kit DIR  make a relocatable C and Rust toolchain kit in a new directory
-  kit-probe  build offline with a relocated kit and run the programs in QEMU
+  kit-probe [break-tls-gap]  build offline with a relocated kit and run the programs in QEMU (static programs with thread-locals aligned to 64 and 128 included); the break keeps relibc's gap between the thread pointer and the TLS block at 16, needs STAFETO_RELIBC_LOCAL, and must fail those two programs alone
   posix-so   run the dynamic programs of tests/posix-so on libc.so
   posix-map  verify mmap, munmap, mprotect, madvise and the faults of unmapped pages
   posix-resources verify account files, limits, groups and descriptor exec
@@ -3081,7 +3103,7 @@ commands:
             under HVF, with --plain on QEMU's emulation without -icount
   data-probe the data file service in QEMU: a table with store and data, littlefs formatted, a series of synced file operations, the same tree after a new start of QEMU
   data-crash [N] kill the data file service's machine in 12 places of its series of writes (or after sector N) and start it again on the same disk: every synced step is there and no file is torn
-  data-probe fill the measurements of the data file service on a volume of 1 GiB with small and large files made offline (the layout of an older release): the boot that converts it, then the boot that reports the mount time, the first call, the listing of 1,000 entries, RMDIR, the longest WRITE, the removals and the refresh walk, the longest job of each method and the CPU of the worker in a walk; `data-probe fill breaks` the break `break-datafs-statfs-walks` fails its gate of the reads of a step
+  data-probe fill the measurements of the data file service on a volume of 1 GiB with small and large files made offline (the layout of an older release): the boot that converts it, then the boot that reports the mount time, the first call, the listing of 1,000 entries, RMDIR, the longest WRITE, the removals and the refresh walk, the longest job of each method and the CPU of the worker in a walk; `data-probe lease` a hostile call beside an honest one on a file, `data-probe lease break` the same with the service's forward rule of a lease off, which the probe must catch; `data-probe fill breaks` the break `break-datafs-statfs-walks` fails its gate of the reads of a step
   store-probe [steps] run the package service in QEMU: a store written on the host is
             attached from the disk, the packages that fail their checks are skipped,
             a disk of zeros is formatted, the full scenario of installations, refusals,
@@ -3157,6 +3179,8 @@ commands:
   net-wgd [ready|break|break-methods|break-join|break-key]
                       the VPN service with a user-space peer: handshake, UDP and ICMP exchange, kill,
                       generation 2 with a new key, the snapshot refuses writes (no root, no Docker)
+  wgd-idle [break]    the production loop of wgd idles for 120 s of guest time under -icount on one CPU:
+                      the longest stretch of each piece of the loop, and no overrun of the data budget
   wgd-flood --phases g:u:r:ms,... [--echo N] [--sources N] [--shift S]
                       a flood of handshake initiations on wgd under -icount on one CPU, with an
                       honest peer beside it (rates per second of guest time)
@@ -3358,7 +3382,9 @@ commands:
   random-restart-breaks run the probe of the restart of the entropy service with a loader that keeps a closed session, a layer that never reconnects, and both, and the probe of EntropyRejoin with a layer that never asks, a process service with no check of a second session, of the instance a process was born under, or of the limit: each must fail
   posix-random-restart end the entropy service while programs start, on one CPU and on four: every program has AT_RANDOM and getentropy; programs with no channel to init get new sessions through the process service
   console-strip-break the init tests on a kernel whose port shows the headers of the pieces of long lines: the check of the wire must fail
-  seed-breaks run the kernel tests with the boot seed left in the device tree: the test of the wipe must fail, and only it
+  seed-breaks run the kernel tests with the boot seed left in the device tree: the test of the wipe must fail, and only it; then the identity seed left there, and the device tree copied for init before the seeds left it
+  pi5-ssh    the image of the Raspberry Pi 5 release on QEMU: the public key of the command line opens the account user over SSH and one server runs after the shell came back three times; with no key or a damaged one the port stays closed; a launcher that runs the boot script in each instance must be caught
+  device-tree the Ethernet address of an alias of the device tree reaches a program under QEMU: from local-mac-address, from mac-address, none without the alias and none for a tree above 1 MiB
   its-drop  boot the kernel whose self-test events cannot arrive: MSI must go off with a line and the boot go on; the break that ignores the result must be caught
   its-lpis  boot with EnableLPIs and tables of the firmware preset on every redistributor: the kernel clears the bit and its LPIs arrive; the break that keeps the bit must be caught
   its-int   boot the self-test of the ITS in QEMU on four CPUs: an event mapped to each CPU's collection, raised by INT, received there; with the break (every event on CPU 0) the run must report the failure
@@ -3472,8 +3498,10 @@ fn main() {
         Some("aws") => aws::run(&args[1..]),
         Some("pi5") => pi5::run(&args[1..]),
         Some("pi5-dialog") => pi5::dialog(),
+        Some("pi5-rp1") => pi5::rp1_qemu(&args[1..]),
         Some("pi5-dialog-break") => pi5::dialog_break(),
         Some("pi5-feed") => pi5::feed(&args[1..]),
+        Some("pi5-ssh") => pi5_ssh::run(),
         Some("efi") => efi::run(&args[1..]),
         Some("efi-breaks") => efi::breaks(),
         Some("ena-breaks") => ena_breaks(),
@@ -3488,6 +3516,7 @@ fn main() {
         Some("its-lpis") => its_lpis(),
         Some("its-breaks") => its_breaks(),
         Some("seed-breaks") => seed_breaks(),
+        Some("device-tree") => device_tree::run(),
         Some("console-strip-break") => console_strip_break(),
         Some("random-breaks") => entropy::random_breaks(),
         Some("random-restart-breaks") => entropy::random_restart_breaks(),
@@ -3549,6 +3578,7 @@ fn main() {
         Some("smp-window") => smp_window(),
         Some("smp-idle-bell") => smp_idle_bell(),
         Some("smp-test-breaks") => smp_test_breaks(),
+        Some("svc-break-start-watch") => svc_break_start_watch(),
         Some("smp-asid") => smp_asid(args.get(1).map(String::as_str)),
         Some("smp-hvf") => smp_hvf(),
         Some("smp-measure") => smpmeasure::run(&args[1..]),
@@ -3686,7 +3716,11 @@ fn main() {
             Some(other) => Err(format!("posix-map: unknown argument {other}")),
         },
         Some("libc-so") => libc_so(),
-        Some("kit-probe") => posix_net::kit_probe(),
+        Some("kit-probe") => match args.get(1).map(String::as_str) {
+            None => posix_net::kit_probe(),
+            Some("break-tls-gap") => posix_net::kit_probe_break_tls_gap(),
+            Some(_) => Err("kit-probe [break-tls-gap]".to_owned()),
+        },
         Some("start-stack") => wcet::start_stack(),
         Some("build-kit") => match &args[1..] {
             [dir] => build_kit(Path::new(dir)),
@@ -3780,7 +3814,8 @@ fn main() {
         Some("relibc-threads") => match args.get(1).map(String::as_str) {
             None => relibc_threads_probe(&qemu::VIRT),
             Some("break-create-waits-child") => relibc_threads_break_probe(),
-            Some(_) => Err("relibc-threads [break-create-waits-child]".to_owned()),
+            Some("breaks") => relibc_threads_lazy_breaks(),
+            Some(_) => Err("relibc-threads [break-create-waits-child | breaks]".to_owned()),
         },
         Some("sporadic-probe") => sporadic_probe(),
         Some("relibc-threads-hvf") => match hvf_host() {
@@ -3938,6 +3973,7 @@ fn main() {
         Some("wgd-probe") => net_probe::wgd(&args[1..]),
         Some("net-wgd") => net_probe::net_wgd(&args[1..]),
         Some("wgd-flood") => net_probe::wgd_flood(&args[1..]),
+        Some("wgd-idle") => net_probe::wgd_idle(&args[1..]),
         Some("net-probe") => net_probe::command(&args[1..]),
         Some("net-curl") => net_curl::command(&args[1..]),
         Some("otel-live") => otel_live::command(&args[1..]),
@@ -4581,7 +4617,7 @@ const NVME_BREAKS: [&str; 10] = [
 /// The deliberate breaks of the data volume (`cargo xtask datafs-breaks`): each is a feature of
 /// `lib/datafs` that does one wrong thing, and its host tests (a cut of the power at every sector of a
 /// workload, the table of a new volume, the protocol) pass without it and fail with it.
-pub(crate) const DATAFS_BREAKS: [&str; 38] = [
+pub(crate) const DATAFS_BREAKS: [&str; 41] = [
     "break-datafs-sync",
     "break-datafs-consistent",
     "break-datafs-busy",
@@ -4597,6 +4633,9 @@ pub(crate) const DATAFS_BREAKS: [&str; 38] = [
     "break-datafs-lease-walk",
     "break-datafs-lease-allowance",
     "break-datafs-watch-jobs",
+    "break-datafs-lease-progress",
+    "break-datafs-lease-queued",
+    "break-datafs-walk-leased-tail",
     "break-datafs-append-end",
     "break-datafs-layers-visible",
     "break-datafs-tail-whole",
@@ -5049,6 +5088,8 @@ fn console_strip_break() -> Result<(), String> {
 const SEED_TEST: &str = "boot_seed_is_taken_and_cleared_in_the_tree";
 /// The kernel test of the identity seed.
 const IDENTITY_TEST: &str = "identity_seed_is_taken_and_cleared_in_the_tree";
+/// The test init's test of the copy of the device tree.
+const TREE_COPY_TEST: &str = "init_device_tree_is_a_read_only_copy_with_no_seed";
 
 /// `cargo xtask seed-breaks`: the kernel tests of the first image with the
 /// boot seed left in the device tree (`break-seed-wipe`) fail the test of
@@ -5078,6 +5119,20 @@ fn seed_breaks() -> Result<(), String> {
             println!("seed-breaks: the identity seed left in the tree is caught ({why})");
         }
         [] => return Err("the break (no identity wipe) passed the kernel tests".into()),
+        other => return Err(format!("the break failed other tests: {other:?}")),
+    }
+    // The device tree copied for init before the seeds left it.
+    let a = build(Variant::TreeCopyEarly)?;
+    let image = build_boot_image("boot-test.img", &TEST_PROGRAMS, TEST_PROFILE)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let o = run_until(cmd, TEST_TIMEOUT, None, &a.elf)?;
+    let r = qemu::parse_report(&o.lines);
+    match r.failed.as_slice() {
+        [(name, why)] if name == TREE_COPY_TEST => {
+            println!("seed-breaks: the tree copied before the wipe is caught ({why})");
+        }
+        [] => return Err("the break (early copy) passed the init tests".into()),
         other => return Err(format!("the break failed other tests: {other:?}")),
     }
     // The loader's heap holds no byte of the seed (a heap that never frees,
@@ -6403,6 +6458,7 @@ fn write_elf_image(
         || name == "boot-wgd-fresh-key.img"
         || name == "boot-wgd-late-join.img"
         || name == "boot-wgd-flood.img"
+        || name == "boot-wgd-idle.img"
     {
         list.push((
             "wgd.conf",
@@ -8186,6 +8242,7 @@ fn posix_ipc_run(steps: bool) -> Result<Vec<String>, String> {
         &["init: posix-ipc ended: ", "posix-ipc: ok"],
         &kernel.elf,
     )?;
+    qemu::expect_marker(&output, "posix-ipc: shm_cancel_point ok")?;
     qemu::expect_marker(&output, "posix-ipc: ok")?;
     qemu::expect_stopped_on(&output, "init: posix-ipc ended: exit code 0, not restarted")?;
     Ok(output.lines)
@@ -9052,6 +9109,8 @@ fn posix_math_probe() -> Result<(), String> {
         "posix-math: float double and binary128 long double ok",
         "posix-math: long double constants of binary128 ok",
         "posix-math: NaN and signed zero ok",
+        "posix-math: underflow flags of asin atan atan2 fma ok",
+        "posix-math: exp10 accuracy ok",
         "posix-math: rounding and exceptions ok",
         "posix-math: thread floating-point isolation ok",
         "posix-math: done failures 0",
@@ -11820,6 +11879,65 @@ fn relibc_threads_break_probe() -> Result<(), String> {
     Ok(())
 }
 
+/// `cargo xtask relibc-threads breaks`: the rules of the lazy stacks, each with a break of the layer
+/// that the row of the probe built for it must catch. The probe runs on the layer with
+/// `break-stack-top-cold` (the top 64 KiB of a stack wait for their touch), `break-stack-no-bus` (a
+/// touch the quota cannot pay for is SIGSEGV) and `break-realtime-lazy` (a thread of real time keeps
+/// its stack lazy): the row of the break fails (a line `check failed` and no `ok` line of the row),
+/// and the row before it passes.
+fn relibc_threads_lazy_breaks() -> Result<(), String> {
+    relibc()?;
+    for (feature, before, row) in [
+        (
+            "break-stack-top-cold",
+            "relibc-threads: a thread ran on the stack given to pthread_attr_setstack",
+            "relibc-threads: 4 stacks of 8 MiB and 16 of 2 MiB hold",
+        ),
+        (
+            "break-stack-no-bus",
+            "relibc-threads: a touch takes the frame of its page alone, and the guard below the stack faults with SIGSEGV ok",
+            "relibc-threads: a touch the quota cannot pay for is SIGBUS with BUS_ADRERR",
+        ),
+        (
+            "break-realtime-lazy",
+            "relibc-threads: under mlockall(MCL_FUTURE) a stack has all its frames from the start ok",
+            "relibc-threads: a stack has all its frames and no touch enters the kernel with an explicit SCHED_FIFO or SCHED_RR",
+        ),
+    ] {
+        let features: &'static [&'static str] = Box::leak(Box::new([feature]));
+        let mut programs = RELIBC_THREADS_PROGRAMS;
+        programs[4].3 = features;
+        let programs: &'static [ImageProgram] = Box::leak(Box::new(programs));
+        let kernel = probe_kernel(programs)?;
+        let image = build_boot_image("boot-relibc-threads-break.img", programs, BOOT_PROFILE)?;
+        let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        let output = run_until(
+            cmd,
+            RELIBC_THREADS_TIMEOUT,
+            Some("init: relibc-threads ended"),
+            &kernel.elf,
+        )?;
+        qemu::expect_marker(&output, before)?;
+        let failed = output
+            .lines
+            .iter()
+            .any(|line| line.contains("relibc-threads: check failed at line"));
+        let passed = output.lines.iter().any(|line| line.contains(row));
+        let finished = output
+            .lines
+            .iter()
+            .any(|line| line.contains("relibc-threads: ok"));
+        if !failed || passed || finished {
+            return Err(format!(
+                "relibc-threads breaks: {feature} was not caught by its row"
+            ));
+        }
+        println!("relibc-threads breaks: {feature} fails its row, as it must");
+    }
+    Ok(())
+}
+
 fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     relibc()?;
     let kernel = probe_kernel(&RELIBC_THREADS_PROGRAMS)?;
@@ -11854,6 +11972,10 @@ fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     qemu::expect_marker(
         &output,
         "relibc-threads: a request acts when asynchronous cancellation is enabled ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: pthread_join of an ended thread acts on a pending request ok",
     )?;
     qemu::expect_marker(
         &output,
@@ -13175,6 +13297,18 @@ fn ash_dialog() -> Result<(), String> {
         run.expect("cat /dev/urandom | head -c 100 | wc -c", DIALOG_STEP)?;
         run.expect_line("100 bytes by cat", |line| line.trim() == "100", DIALOG_STEP)?;
         run.expect("# ", DIALOG_STEP)?;
+        // The lines of #1234: a writer with large writes whose reader ends is ended by SIGPIPE
+        // (status 141) and says nothing.
+        dialog_command(
+            &mut run,
+            "(dd if=/dev/zero bs=4096 count=1000; echo dd:$? >&2) | head -c 1000 >/dev/null",
+            &["=dd:141"],
+        )?;
+        dialog_command(
+            &mut run,
+            "(cat /dev/zero; echo cat:$? >&2) | head -c 65536 >/dev/null",
+            &["=cat:141"],
+        )?;
         run.send("echo lost > /dev/urandom && echo taken")?;
         run.expect_line("taken", |line| line == "taken", DIALOG_STEP)?;
         run.expect("# ", DIALOG_STEP)?;
@@ -13671,6 +13805,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-tty-steps", || posix_tty_probe(false, true)),
         job("relibc-hello", relibc_hello_probe),
         job("relibc-threads", || relibc_threads_probe(&qemu::VIRT)),
+        job("relibc-threads breaks", relibc_threads_lazy_breaks),
         job("cxx-probe", || cxx_probe::probe(&qemu::VIRT)),
         job("gles-probe", || gles_probe::probe(&qemu::VIRT_1G, false)),
         job("gles-probe steps", || gles_probe::steps(&qemu::VIRT_1G)),
@@ -13818,6 +13953,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("its lpis", its_lpis),
         job("its breaks", its_breaks),
         job("seed breaks", seed_breaks),
+        job("device tree", device_tree::run),
+        job("pi5 ssh", pi5_ssh::run),
         job("console strip break", console_strip_break),
         job("random breaks", entropy::random_breaks),
         job("random restart breaks", entropy::random_restart_breaks),
@@ -13908,6 +14045,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             init_tests(&qemu::VIRT_2G, true).map(drop)
         }),
         job("service tests 512M", || svc_tests(&qemu::VIRT).map(drop)),
+        job("svc-break-start-watch", svc_break_start_watch),
         job("service tests GICv3", || {
             svc_tests(&qemu::VIRT_V3).map(drop)
         }),
@@ -14061,6 +14199,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The data file service: files made, synced, renamed and removed on littlefs, the same tree
         // after a new start of QEMU.
         job("data-probe", data_probe::probe),
+        // A hostile call beside an honest one on a file (issue 1134), and the break it catches.
+        job("data-probe lease", data_probe::lease),
+        job("data-probe lease break", data_probe::lease_break),
         // The service built to stop after a chosen sector of its series, the machine killed there and
         // started again on the same disk: every synced step is there and no file is torn.
         job("data-crash", || data_probe::crash(&[])),
@@ -14381,6 +14522,16 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // guest, UDP both ways and the checks of `net-sock`, through the
         // ports QEMU forwards. Also in the group `net`.
         job("net-curl", || net_curl::probe(&qemu::VIRT, false)),
+        // A netd that lets go of a closed datagram socket with its datagrams in it: net-curl
+        // must miss the requests of ARP that follow. Also in the group `net`.
+        job("net-curl break-udp-close", || {
+            net_curl::command(&["break-udp-close-drop".to_owned()])
+        }),
+        // A netd that cuts a long datagram at the first RECV, as before 1 472 bytes: `udp-sizes`
+        // of net-sock must fail. Also in the group `net`.
+        job("net-curl break-udp-whole", || {
+            net_curl::command(&["break-udp-whole".to_owned()])
+        }),
         // The live OpenTelemetry export: a collector of the host gets nothing without the file
         // /etc/otel.conf, and then the spans of the guest's IPC calls with the parent links,
         // through a 503 twice; its breaks (a reader that drops records, a sender that does not
@@ -14456,6 +14607,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("net-wgd break-join", || {
             net_probe::net_wgd(&["break-join".to_owned()])
         }),
+        // The idle `wgd` under -icount for 120 s of guest time: the budget of the data path does
+        // not run out. Its break adds a scan of 400 us to the pass of every 100 ms.
+        job("wgd-idle", || net_probe::wgd_idle(&[])),
+        job("wgd-idle break", || {
+            net_probe::wgd_idle(&["break".to_owned()])
+        }),
         // The try-out image of EC2 on QEMU: its page on 80, 443 and 8080, a login, `pkg search`
         // and the image check. Also in the group `net`.
         job("net-try", || net_try::probe(&qemu::VIRT_2G)),
@@ -14483,6 +14640,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-net steps", || posix_net::probe(&qemu::VIRT, true)),
         // Many waits with late answers on two CPUs: none fails with EAGAIN.
         job("posix-net wait-churn smp 2", posix_net::wait_churn_smp),
+        job("posix-net boundaries", || {
+            posix_net::command(&["boundaries".to_owned()])
+        }),
         job("posix-net instances smp 2", posix_net::instances_smp),
         // The TCP/IP stack of FreeBSD 15 (F-Stack) in a process, on its own
         // loopback: 16 MiB, 1 000 connections, its clock. Also in the group
@@ -14642,6 +14802,16 @@ fn host_tests() -> Result<(), String> {
                 .arg(root().join(script)),
         )?;
     }
+    // The tables of the Raspberry Pi 5 are behind features of init, which the run of the
+    // workspace leaves out: the quotas of the release's table are held against the board here.
+    run_cmd(cargo().args([
+        "test",
+        "--package",
+        "init",
+        "--lib",
+        "--features",
+        "table-pi5,pi5-shell-net",
+    ]))?;
     run_cmd(cargo().env("STAFETO_REQUIRE_LIBC_SO", "1").args([
         "test",
         "--package",
@@ -17573,6 +17743,41 @@ fn svc_tests(m: &qemu::Machine) -> Result<usize, String> {
     Ok(r.passed.len())
 }
 
+/// The service tests on an init built with `break-no-start-watch`: its watchdog arms at the
+/// REGISTER of a service, so `mute`, which hangs before its REGISTER, is never found silent (spec
+/// 13.4). The test `a_service_that_never_registers_is_killed` must not pass and init must print no
+/// line of a silent `mute`; the tests before it pass, so that the run shows the break and no
+/// broken image.
+fn svc_break_start_watch() -> Result<(), String> {
+    const TEST: &str = "a_service_that_never_registers_is_killed";
+    let mut programs = SVC_PROGRAMS;
+    programs[0].3 = &["table-test", "break-no-start-watch"];
+    let programs: &'static [ImageProgram] = Box::leak(Box::new(programs));
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image("boot-svc-no-start-watch.img", programs, TEST_PROFILE)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let output = run_until(cmd, TEST_TIMEOUT, Some(CHECKER_END), &kernel.elf)?;
+    let report = qemu::parse_report(&output.lines);
+    if report.passed.is_empty() {
+        return Err("svc-break-start-watch: no test passed, the image did not run".to_owned());
+    }
+    if report.passed.iter().any(|name| name == TEST)
+        || output
+            .lines
+            .iter()
+            .any(|line| line.starts_with("init: mute went silent"))
+    {
+        return Err(format!(
+            "svc-break-start-watch: {TEST} passed with no watchdog before the REGISTER"
+        ));
+    }
+    println!(
+        "svc-break-start-watch: mute is never found silent and {TEST} does not pass, as it must"
+    );
+    Ok(())
+}
+
 /// Spec 13.4, 16.2: init prints one line for each failure of `crash` of
 /// its test table, with its reason, a fault at address 0 with the
 /// syndrome and the address of the load, and its decision, those of
@@ -18158,6 +18363,11 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
     "pc-probe",
     "pc-capture",
     "wake-latency",
+    "rp1-probe",
+    "rp1",
+    "gem",
+    "gem-hw",
+    "gem-probe",
     "entropy",
     "virtio-gpu",
     "compositor",
@@ -18188,7 +18398,41 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
 /// The features `ci_lints` checks the services and their probes with, one to a line so that branches that add one
 /// merge.
 const SERVICE_LINT_FEATURES: &[&str] = &[
+    "rp1-probe/break-ignore-link",
+    "rp1/break-ungated",
+    "rp1/no-cycle",
+    "rp1/break-ready-always",
+    "rp1/break-rp1-live",
+    "rp1/probe-rp1-cycle",
+    "rp1/probe-rp1-follow",
+    "gem/break-no-clean",
+    "gem/break-no-invalidate-before",
+    "gem/break-no-invalidate-after",
+    "gem/break-no-barrier",
+    "gem/break-early-enable",
+    "gem/break-window-early",
+    "gem/break-link-unchecked",
+    "gem/break-speed-kept",
+    "gem/break-msix-not-opened",
+    "netd/break-gem-no-held",
+    "netd/break-gem-missed-reset",
+    "netd/break-gem-no-watchdog",
+    "netd/break-gem-no-kick",
+    "netd/break-gem-hresp-ignored",
+    "netd/break-gem-down-armed",
+    "netd/break-gem-restart-held",
+    "netd/break-gem-polled-for-good",
+    "netd/break-gem-full-missed",
+    "netd/break-gem-send-ends",
+    "netd/break-gem-send-unlimited",
+    "netd/break-gem-busy-ends",
+    "netd/probe-gem-die",
+    "netd/probe-gem-faults",
+    "netd/probe-gem-cycle",
+    "netd/probe-gem-poll",
+    "netd/probe-gem-no-iack",
     "uart/crash",
+    "uart/restart-probe",
     "virtio-console/crash",
     "init/dma-watch",
     "test-init/break-place-sent-late",
@@ -18198,6 +18442,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/break-identity-order",
     "init/break-identity-keep",
     "init/break-vpn-fresh-key",
+    "init/break-no-start-watch",
     "posix-shared-probe/input-probe",
     "posix-process-service/adoption-refusals",
     "posix-abi/rtbench",
@@ -18222,6 +18467,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "virtio-input/steps",
     "input-probe/quick",
     "netd/probe",
+    "netd/break-udp-close-drop",
+    "netd/break-udp-whole-ignored",
     "netd/steps",
     "netd/switch-response",
     "netd/switch-stamps",
@@ -18600,7 +18847,11 @@ fn ci_lints() -> Result<(), String> {
             .args(["--target", PROGRAM_TARGET, "--", "-D", "warnings"]),
     );
     // wgd has no allocator, and the features of the services above would give it one: apart.
-    for features in ["", "restart-probe,session-probe"] {
+    for features in [
+        "",
+        "restart-probe,session-probe",
+        "idle-probe,break-idle-scan",
+    ] {
         failed.lint(
             cargo()
                 .args(["clippy", "--package", "wgd", "--features", features])
@@ -18719,6 +18970,18 @@ fn ci_lints() -> Result<(), String> {
         "-D",
         "warnings",
     ]));
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "relibc-threads",
+        "--features",
+        "break-create-waits-child,break-stack-top-cold,break-stack-no-bus,break-realtime-lazy",
+        "--target",
+        PROGRAM_TARGET,
+        "--",
+        "-D",
+        "warnings",
+    ]));
     for package in ["datafs", "posix-map", "proto-data"] {
         let features = GENERATION_BREAKS
             .iter()
@@ -18771,7 +19034,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error",
         "--target",
         PROGRAM_TARGET,
         "--",

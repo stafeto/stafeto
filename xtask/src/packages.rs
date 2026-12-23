@@ -680,6 +680,7 @@ pub fn check() -> Result<(), String> {
         "boot-cwrelay-traced.img",
         "boot-cwrelay-ring.img",
         "boot-cwrelay-poll.img",
+        "boot-cwrelay-restart.img",
         "boot-net-curl-steps.img",
         "boot-net-vz.img",
         "boot-net-vz2.img",
@@ -864,6 +865,8 @@ fn of_image_with_build_only(name: &str) -> Result<Vec<Package>, String> {
         | "boot-pi5.img"
         | "boot-busybox-tests.img"
         | "boot-root-tests.img" => of(&[Group::Base, Group::Addon]),
+        // The release's image of the Raspberry Pi 5.
+        "boot-pi5-shell-net.img" => of(&[Group::Base, Group::Addon, Group::Net]),
         // The try-out on EC2 (and its image on QEMU): the base packages, the network ones
         // (nginx, OpenSSL, curl, Dropbear) and the F-Stack ones (`nginx-fast`, a consumer of the
         // switch, which `of` leaves out for the images with no second device).
@@ -880,6 +883,7 @@ fn of_image_with_build_only(name: &str) -> Result<Vec<Package>, String> {
         | "boot-cwrelay-traced.img"
         | "boot-cwrelay-ring.img"
         | "boot-cwrelay-poll.img"
+        | "boot-cwrelay-restart.img"
         | "boot-net-its.img"
         | "boot-ssh-probe.img"
         | "boot-net-curl-steps.img"

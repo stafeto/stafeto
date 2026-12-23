@@ -71,6 +71,23 @@ impl<'a, H> PacketBuffer<'a, H> {
         self.metadata_ring.is_full()
     }
 
+    /// Whether `enqueue` of `size` bytes would succeed (patch of stafeto, PATCH.md).
+    pub fn has_room(&self, size: usize) -> bool {
+        if self.payload_ring.capacity() < size || self.metadata_ring.is_full() {
+            return false;
+        }
+        // An empty ring is cleared by `enqueue`.
+        if self.payload_ring.is_empty() {
+            return true;
+        }
+        let window = self.payload_ring.window();
+        let contiguous = self.payload_ring.contiguous_window();
+        window >= size
+            && (contiguous >= size
+                // Padding to the end takes a record of its own.
+                || window - contiguous >= size && self.metadata_ring.window() >= 2)
+    }
+
     // There is currently no enqueue_with() because of the complexity of managing padding
     // in case of failure.
 

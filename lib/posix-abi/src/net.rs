@@ -42,7 +42,7 @@ use core::mem::ManuallyDrop;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use posix_fs::{NetTarget, Target};
 use proto_net::sockets::{self as wire, CLONE_MAX, List, Request, opt};
-use proto_net::{Address, DATA_MAX};
+use proto_net::{Address, DATA_MAX, DATAGRAM_MAX};
 use proto_wire::{Reader, Status, Writer};
 use rt::abi::{Error, MESSAGE_MAX, Rights};
 use rt::handle::{Channel, Handle};
@@ -1250,6 +1250,139 @@ fn receive_flags(flags: i32) -> Result<u32, i32> {
         })
 }
 
+/// The `size` bytes of `iov` as one datagram: in the message up to DATA_MAX,
+/// through a cell up to DATAGRAM_MAX (ENOBUFS without one), EMSGSIZE above.
+fn send_datagram(
+    description: u32,
+    flags: u32,
+    to: Address,
+    iov: &[&[u8]],
+    size: usize,
+) -> Result<usize, i32> {
+    if size > DATAGRAM_MAX {
+        return Err(EMSGSIZE);
+    }
+    if size <= DATA_MAX {
+        return send_message_datagram(description, flags, to, iov, size);
+    }
+    let mut cell = netbuf::datagram_cell().ok_or(ENOBUFS)?;
+    crate::sockets::gather(iov, 0, &mut cell.bytes()[..size]);
+    send_cell(description, flags, to, &cell, size)
+}
+
+// Apart from the frame of the cell path.
+#[inline(never)]
+fn send_message_datagram(
+    description: u32,
+    flags: u32,
+    to: Address,
+    iov: &[&[u8]],
+    size: usize,
+) -> Result<usize, i32> {
+    let mut piece = [0u8; DATA_MAX];
+    crate::sockets::gather(iov, 0, &mut piece[..size]);
+    send_once(description, flags, to, &piece[..size])
+}
+
+/// A datagram as it came to the program.
+struct Datagram {
+    copied: usize,
+    /// Its length on the wire, known when the receive asked for it.
+    length: usize,
+    from: Address,
+    cut: bool,
+}
+
+/// One datagram into `iov`. `length` asks for the datagram's own length (MSG_TRUNC). One longer
+/// than DATA_MAX stays in the queue at the first ask when the program takes it (or its length),
+/// and comes through a cell; without a cell, DATA_MAX bytes of it come, cut.
+fn receive_datagram(
+    description: u32,
+    flags: u32,
+    iov: &mut [&mut [u8]],
+    length: bool,
+) -> Result<Datagram, i32> {
+    let size: usize = iov.iter().map(|part| part.len()).sum();
+    let whole = size > DATA_MAX || length;
+    loop {
+        let (asked, most) = if whole {
+            (flags | wire::WHOLE, DATA_MAX)
+        } else {
+            (flags, size.clamp(1, DATA_MAX))
+        };
+        let mut reply = [0u8; MESSAGE_MAX];
+        let n = receive_message(description, asked, most as u32, &mut reply)?;
+        let (got_flags, from, bytes) = wire::read_received(&reply[..n]).map_err(|_| EIO)?;
+        if got_flags & wire::OUT_LONG == 0 {
+            let copied = bytes.len().min(size);
+            crate::sockets::scatter(iov, 0, &bytes[..copied]);
+            return Ok(Datagram {
+                copied,
+                length: bytes.len(),
+                from,
+                cut: got_flags & wire::OUT_TRUNC != 0 || copied < bytes.len(),
+            });
+        }
+        let long = u32::from_le_bytes(bytes.try_into().map_err(|_| EIO)?) as usize;
+        // The datagram waits: the second ask does not. When another thread took it meanwhile,
+        // the receive starts again with its own conditions.
+        let again = flags | wire::DONTWAIT;
+        match netbuf::datagram_cell() {
+            Some(mut cell) => match recv_cell(description, again, &cell, proto_net::SLOT) {
+                Ok((_, from, count)) => {
+                    let copied = count.min(size);
+                    crate::sockets::scatter(iov, 0, &cell.bytes()[..copied]);
+                    return Ok(Datagram {
+                        copied,
+                        length: count,
+                        from,
+                        cut: copied < count,
+                    });
+                }
+                Err(EAGAIN) => continue,
+                Err(errno) => return Err(errno),
+            },
+            None => {
+                let n = match receive_message(description, again, DATA_MAX as u32, &mut reply) {
+                    Ok(n) => n,
+                    Err(EAGAIN) => continue,
+                    Err(errno) => return Err(errno),
+                };
+                let (got_flags, from, bytes) = wire::read_received(&reply[..n]).map_err(|_| EIO)?;
+                let copied = bytes.len().min(size);
+                crate::sockets::scatter(iov, 0, &bytes[..copied]);
+                let cut = got_flags & wire::OUT_TRUNC != 0;
+                return Ok(Datagram {
+                    copied,
+                    length: if cut { long } else { bytes.len() },
+                    from,
+                    cut: cut || copied < bytes.len(),
+                });
+            }
+        }
+    }
+}
+
+/// One RECV of up to `most` bytes by message: the length of the reply.
+#[inline(never)]
+fn receive_message(
+    description: u32,
+    flags: u32,
+    most: u32,
+    reply: &mut [u8; MESSAGE_MAX],
+) -> Result<usize, i32> {
+    run(
+        true,
+        |key| Request::Recv {
+            key,
+            description,
+            flags,
+            most,
+        },
+        reply,
+    )
+}
+
 /// One SEND of at most DATA_MAX bytes: how many the service took.
 #[inline(never)]
 fn send_once(description: u32, flags: u32, address: Address, bytes: &[u8]) -> Result<usize, i32> {
@@ -1274,7 +1407,13 @@ fn send_once(description: u32, flags: u32, address: Address, bytes: &[u8]) -> Re
 
 /// One SEND of the first `len` bytes of `cell`: how many the service took.
 #[inline(never)]
-fn send_cell(description: u32, flags: u32, cell: &Cell, len: usize) -> Result<usize, i32> {
+fn send_cell(
+    description: u32,
+    flags: u32,
+    address: Address,
+    cell: &Cell,
+    len: usize,
+) -> Result<usize, i32> {
     let mut result = [0; 4];
     let offset = cell.offset();
     let n = run(
@@ -1283,7 +1422,7 @@ fn send_cell(description: u32, flags: u32, cell: &Cell, len: usize) -> Result<us
             key,
             description,
             flags,
-            address: Address::NONE,
+            address,
             offset,
             len: len as u32,
         },
@@ -1310,7 +1449,7 @@ fn send_through(
     let mut done = 0;
     while done < size {
         let len = crate::sockets::gather(iov, done, cell.bytes());
-        match send_cell(description, flags, &cell, len) {
+        match send_cell(description, flags, Address::NONE, &cell, len) {
             Ok(sent) => done += sent,
             Err(_) if done > 0 => break,
             Err(errno) => return Err(errno),
@@ -1393,12 +1532,7 @@ pub fn send(
                 _ => Address::NONE,
             };
             if !stream {
-                if size > DATA_MAX {
-                    return Err(EMSGSIZE);
-                }
-                let mut piece = [0u8; DATA_MAX];
-                crate::sockets::gather(iov, 0, &mut piece[..size]);
-                return send_once(description, wire_flags, to, &piece[..size]);
+                return send_datagram(description, wire_flags, to, iov, size);
             }
             if let Some(cell) = netbuf::cell(size) {
                 return send_through(description, wire_flags, iov, size, cell);
@@ -1454,9 +1588,22 @@ pub fn recv(
             if size == 0 && stream {
                 return Ok(message);
             }
+            if !stream {
+                let length = flags & MSG_TRUNC != 0;
+                let got = receive_datagram(description, wire_flags, iov, length)?;
+                if let Some(out) = name {
+                    message.name_len = c_address(&got.from, out);
+                }
+                if got.cut {
+                    message.flags |= MSG_TRUNC;
+                }
+                // Linux: with MSG_TRUNC the count is the datagram's own length.
+                message.count = if length { got.length } else { got.copied };
+                return Ok(message);
+            }
             let mut total = 0;
             let mut name = name;
-            let mut cell = if stream { netbuf::cell(size) } else { None };
+            let mut cell = netbuf::cell(size);
             loop {
                 if let Some(cell) = cell.as_mut() {
                     let got = recv_cell(description, wire_flags, cell, size - total);
@@ -1514,7 +1661,6 @@ pub fn recv(
                 total += take;
                 // A peek reads the head of the queue again on each ask: one ask.
                 if bytes.is_empty()
-                    || !stream
                     || flags & (MSG_WAITALL | MSG_PEEK) != MSG_WAITALL
                     || total >= size
                 {
@@ -1554,17 +1700,18 @@ pub fn read(description: u32, out: &mut [u8]) -> Result<usize, i32> {
     Ok(n)
 }
 
-/// A read of a stream socket `fd` of more than DATA_MAX bytes through a cell
-/// of the shared buffer (`read` on the descriptor): None when `fd` is no
-/// stream of the service, or no cell is to be had; the read then goes by
-/// messages.
+/// A read of a socket `fd` of more than DATA_MAX bytes: a stream's through a
+/// cell of the shared buffer, a datagram whole (`read` on the descriptor).
+/// None when `fd` is no socket of the service, or a stream has no cell to be
+/// had; the read then goes by messages.
 pub fn read_large(fd: i32, out: &mut [u8]) -> Option<Result<usize, i32>> {
     if out.len() <= DATA_MAX || !is_net(fd) {
         return None;
     }
     let read = with_net(fd, |net| {
         if !net.stream {
-            return Ok(None);
+            let got = receive_datagram(net.description, 0, &mut [out], false)?;
+            return Ok(Some(got.copied));
         }
         let Some(mut cell) = netbuf::cell(out.len()) else {
             return Ok(None);
@@ -1580,6 +1727,12 @@ pub fn read_large(fd: i32, out: &mut [u8]) -> Option<Result<usize, i32>> {
     }
 }
 
+/// Whether `fd` is a datagram socket that does not take `size` bytes as one
+/// datagram: relibc's writev asks, so that it sends no part of a longer one.
+pub fn datagram_too_long(fd: i32, size: usize) -> bool {
+    size > DATAGRAM_MAX && with_net(fd, |net| Ok(!net.stream)).unwrap_or(false)
+}
+
 /// writev of a stream socket `fd` as one send (relibc's writev asks first):
 /// None for any other descriptor.
 pub fn writev(fd: i32, iov: &[&[u8]]) -> Option<Result<usize, i32>> {
@@ -1593,15 +1746,19 @@ pub fn writev(fd: i32, iov: &[&[u8]]) -> Option<Result<usize, i32>> {
     Some(send(fd, 0, None, iov, &[]))
 }
 
-/// A write of `bytes` to the description (`write` on the descriptor): all of
-/// them unless a signal or O_NONBLOCK stops it after some; EPIPE comes
-/// before any byte went, and the caller follows it with SIGPIPE.
+/// A write of `bytes` to the socket (`write` on the descriptor): all of them
+/// unless a signal or O_NONBLOCK stops it after some; EPIPE comes before any
+/// byte went, and the caller follows it with SIGPIPE. A datagram goes whole or
+/// not at all (`send_datagram`).
 #[inline(never)]
-pub fn write(description: u32, bytes: &[u8]) -> Result<usize, i32> {
+pub fn write(net: NetTarget, bytes: &[u8]) -> Result<usize, i32> {
     if bytes.is_empty() {
         return Ok(0);
     }
-    send_all(description, 0, Address::NONE, bytes)
+    if !net.stream {
+        return send_datagram(net.description, 0, Address::NONE, &[bytes], bytes.len());
+    }
+    send_all(net.description, 0, Address::NONE, bytes)
 }
 
 /// F_GETFL (`set` None) or F_SETFL of a socket's description: its flags, or

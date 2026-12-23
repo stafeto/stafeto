@@ -1459,6 +1459,38 @@ static int directory_cap(void) {
     return 0;
 }
 
+/* A directory holds at most 1,024 entries (DIR_ENTRIES_MAX of the data protocol): the 1,025th
+ * creation, of a file or of a directory, is ENOSPC, and a removal makes room for one. */
+#define DIR_ENTRIES 1024
+
+static int directory_entries(void) {
+    char name[64];
+    DATA_CHECK(mkdir("/data/w-ent", 0755) == 0);
+    int made = 0;
+    for (; made < DIR_ENTRIES + 1; made++) {
+        snprintf(name, sizeof name, "/data/w-ent/n%d", made);
+        int fd = open(name, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        if (fd < 0) break;
+        DATA_CHECK(close(fd) == 0);
+    }
+    DATA_CHECK(errno == ENOSPC);
+    DATA_CHECK(made == DIR_ENTRIES);
+    errno = 0;
+    DATA_CHECK(mkdir("/data/w-ent/extra", 0755) == -1 && errno == ENOSPC);
+    DATA_CHECK(unlink("/data/w-ent/n0") == 0);
+    DATA_CHECK(mkdir("/data/w-ent/extra", 0755) == 0);
+    errno = 0;
+    int fd = open("/data/w-ent/again", O_WRONLY | O_CREAT | O_EXCL, 0644);
+    DATA_CHECK(fd == -1 && errno == ENOSPC);
+    DATA_CHECK(rmdir("/data/w-ent/extra") == 0);
+    for (int i = 1; i < made; i++) {
+        snprintf(name, sizeof name, "/data/w-ent/n%d", i);
+        DATA_CHECK(unlink(name) == 0);
+    }
+    DATA_CHECK(rmdir("/data/w-ent") == 0);
+    return 0;
+}
+
 static int fill_user_body(void) {
     errno = 0;
     int fd = open("/data/w-user", O_WRONLY | O_CREAT, 0644);
@@ -1619,6 +1651,7 @@ static int write_run(void) {
     run_check("link symlink lock and exec refused", refused_forms);
     run_check("scm_rights passes a data descriptor", scm_rights_of_a_data_descriptor);
     run_check("access W_OK utimensat and O_EXCL", access_w_utimensat_and_o_excl);
+    run_check("1,024 entries in a directory", directory_entries);
     if (failures != 0) {
         printf("posix-data: %d checks failed\n", failures);
         return 20;

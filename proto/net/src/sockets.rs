@@ -25,6 +25,13 @@ pub const DONTWAIT: u32 = 2;
 /// names the cell and the length, RECV the cell, and no byte travels in the
 /// message.
 pub const BUF: u32 = 4;
+/// RECV of a datagram socket: a datagram longer than `DATA_MAX` stays in the
+/// queue, and the reply says `OUT_LONG` and its length. A client sets it when
+/// the program takes more than one message carries, and asks again with `BUF`.
+pub const WHOLE: u32 = 8;
+/// The reply of a RECV with `WHOLE` for a long datagram: its bytes are its
+/// length (u32), and it waits in the queue.
+pub const OUT_LONG: u32 = 2;
 /// The flag of RECV's reply: the datagram was longer than the bytes asked.
 pub const OUT_TRUNC: u32 = 1;
 
@@ -986,7 +993,10 @@ pub fn read_received(data: &[u8]) -> Result<(u32, Address, &[u8]), Status> {
     let from = Address::read(&mut r)?;
     let left = r.left();
     let bytes = r.bytes(left)?;
-    if bytes.len() > DATA_MAX || flags & !OUT_TRUNC != 0 {
+    if bytes.len() > DATA_MAX
+        || flags & !(OUT_TRUNC | OUT_LONG) != 0
+        || flags & OUT_LONG != 0 && (flags != OUT_LONG || bytes.len() != 4)
+    {
         return Err(Status::BadSize);
     }
     Ok((flags, from, bytes))
@@ -1544,8 +1554,22 @@ mod tests {
         write_received(&mut w, 0, &address(), b"abc").unwrap();
         assert_eq!(read_received(w.as_bytes()), Ok((0, address(), &b"abc"[..])));
         let mut w = Writer::new();
-        write_received(&mut w, 2, &address(), b"").unwrap();
+        write_received(&mut w, 4, &address(), b"").unwrap();
         assert_eq!(read_received(w.as_bytes()), Err(Status::BadSize));
+        // A long datagram that stays: its length in four bytes, the one flag.
+        let length = 1232u32.to_le_bytes();
+        let mut w = Writer::new();
+        write_received(&mut w, OUT_LONG, &address(), &length).unwrap();
+        let got = read_received(w.as_bytes());
+        assert_eq!(got, Ok((OUT_LONG, address(), &length[..])));
+        for (flags, bytes) in [
+            (OUT_LONG, &length[..3]),
+            (OUT_LONG | OUT_TRUNC, &length[..]),
+        ] {
+            let mut w = Writer::new();
+            write_received(&mut w, flags, &address(), bytes).unwrap();
+            assert_eq!(read_received(w.as_bytes()), Err(Status::BadSize));
+        }
     }
 
     #[test]

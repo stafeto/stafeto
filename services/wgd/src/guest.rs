@@ -21,6 +21,10 @@ rt::entry!(main);
 #[path = "flood.rs"]
 mod flood;
 
+#[cfg(feature = "idle-probe")]
+#[path = "idle.rs"]
+mod idle;
+
 const RING: usize = 0x10_0000_0000;
 const CONFIG: usize = proto_init::VPN_ADDRESS;
 const L: sw::Layout = sw::Layout {
@@ -220,7 +224,11 @@ fn run() -> Result<()> {
     let mut output = [0; 1514];
     let mut arp_at = 0;
     let mut tick_at = 0;
+    #[cfg(feature = "idle-probe")]
+    let mut idle = idle::Idle::new();
     loop {
+        #[cfg(feature = "idle-probe")]
+        idle.begin();
         let now = rt::time::ticks_to_ns(rt::time::now());
         #[cfg(feature = "boot-peers")]
         if now >= announce {
@@ -244,6 +252,8 @@ fn run() -> Result<()> {
             sys::process_kill(&start.process).map_err(|_| "probe kill")?;
             return Err("probe survived kill");
         }
+        #[cfg(feature = "idle-probe")]
+        idle.lap(0);
         #[cfg(feature = "flood-probe")]
         {
             let mut marker = [0; 50];
@@ -263,6 +273,8 @@ fn run() -> Result<()> {
             ring.transmit(&arp)?;
             arp_at = now + 5_000_000_000;
         }
+        #[cfg(feature = "idle-probe")]
+        idle.lap(1);
         if now >= tick_at {
             if let Ok(sys::Received::Notification { bits, .. }) = sys::try_receive(&channel)
                 && bits & (sw::WAKE_BROKEN | sw::WAKE_ADDRESS | sw::WAKE_GONE | abi::CLIENT_GONE)
@@ -270,18 +282,35 @@ fn run() -> Result<()> {
             {
                 return Err("network changed");
             }
+            // The break: a scan that holds the CPU for 400 us.
+            #[cfg(feature = "break-idle-scan")]
+            {
+                let from = rt::time::now();
+                while rt::time::ticks_to_ns(rt::time::now() - from) < 400_000 {
+                    core::hint::spin_loop();
+                }
+            }
             if let Some(n) = tunnel.tick(now, &mut output) {
                 ring.transmit(&output[..n])?;
             }
             tick_at = now + 100_000_000;
         }
+        #[cfg(feature = "idle-probe")]
+        idle.lap(2);
         #[cfg(feature = "flood-probe")]
         probe.backlog(load(sw::DONE_HEAD).wrapping_sub(ring.tail));
         let Some(n) = ring.receive(&mut input)? else {
+            #[cfg(feature = "idle-probe")]
+            idle.lap(3);
             store(sw::CONSUMER_IDLE, 1);
             core::sync::atomic::fence(Ordering::SeqCst);
             if load(sw::SWITCH_IDLE) == sw::SWITCH_POLLING {
                 sys::notify(&ring.gate, 1).map_err(|_| "switch gone")?;
+            }
+            #[cfg(feature = "idle-probe")]
+            {
+                idle.lap(4);
+                idle.end(&data, thread);
             }
             if load(sw::DONE_HEAD) == ring.tail
                 && let Waited::Got(sys::Received::Notification { bits, .. }) = wait
