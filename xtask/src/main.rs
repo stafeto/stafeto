@@ -14495,6 +14495,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("net-curl break-udp-close", || {
             net_curl::command(&["break-udp-close-drop".to_owned()])
         }),
+        // A netd that cuts a long datagram at the first RECV, as before 1 472 bytes: `udp-sizes`
+        // of net-sock must fail. Also in the group `net`.
+        job("net-curl break-udp-whole", || {
+            net_curl::command(&["break-udp-whole".to_owned()])
+        }),
         // The live OpenTelemetry export: a collector of the host gets nothing without the file
         // /etc/otel.conf, and then the spans of the guest's IPC calls with the parent links,
         // through a 503 twice; its breaks (a reader that drops records, a sender that does not
@@ -18383,6 +18388,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "input-probe/quick",
     "netd/probe",
     "netd/break-udp-close-drop",
+    "netd/break-udp-whole-ignored",
     "netd/steps",
     "netd/switch-response",
     "netd/switch-stamps",

@@ -28,7 +28,7 @@ use netd::profile::{self, Counter};
 use netd::queue::{self, ReapBudget};
 use netd::reuse::NO_GROUP;
 use proto_net::sockets::{self, EpollReady, EpollRecord, Request as Call, epoll, opt};
-use proto_net::{Address, DATA_MAX, INET, code};
+use proto_net::{Address, DATA_MAX, DATAGRAM_MAX, INET, code};
 use proto_wire::clones::ROOT_PLACES;
 use proto_wire::{Status, Writer, long, watch};
 use rt::handle::{Channel, Handle, Outgoing};
@@ -158,10 +158,11 @@ fn notify_of(r: &mut Request<'_>, take: bool) -> Result<Option<Handle<Channel>>,
         .map_err(|e| Answer::Status(Status::Kernel(e)))
 }
 
-// A datagram of a request fits one frame of the device, loopback included (the stack's one
-// MTU): the stack has no fragmentation and drops a longer one after taking it. A longer
-// datagram is refused before it gets here (`proto_net`, and EMSGSIZE in the libc).
-const _: () = assert!(DATA_MAX + 14 + 20 + 8 <= netd::frames::MAX_FRAME);
+// The longest datagram fits one frame of the device, loopback included (the stack's one MTU):
+// the stack has no fragmentation and drops a longer one after taking it. A longer one is refused
+// (`udp_send`), and it fits one portion of a copy of the step of a stream.
+const _: () = assert!(DATAGRAM_MAX + 14 + 20 + 8 <= netd::frames::MAX_FRAME);
+const _: () = assert!(DATAGRAM_MAX <= netd::ring::BUFFER_PORTION);
 
 impl Net {
     /// The session `s` takes the descriptions Clone made it with, at its
@@ -1439,8 +1440,7 @@ impl Net {
         self.sync(stack, place, now);
         let io = match (self.socks[place].proto, data) {
             (Proto::Tcp, _) => self.tcp_send(stack, place, data),
-            (Proto::Udp, Out::Bytes(data)) => self.udp_send(stack, place, &address, data),
-            (Proto::Udp, Out::Cell(..)) => Io::Fail(proto_net::INVALID),
+            (Proto::Udp, data) => self.udp_send(stack, place, &address, data),
         };
         match io {
             Io::Ready(n) => {
@@ -1533,8 +1533,15 @@ impl Net {
         stack: &mut Stack<'static>,
         place: usize,
         address: &Address,
-        data: &[u8],
+        data: Out<'_>,
     ) -> Io<usize> {
+        let len = match data {
+            Out::Bytes(bytes) => bytes.len(),
+            Out::Cell(_, len) => len,
+        };
+        if len > DATAGRAM_MAX {
+            return Io::Fail(proto_net::TOO_BIG);
+        }
         let sock = self.socks[place];
         let Some(handle) = sock.handle else {
             return Io::Fail(proto_net::NOT_CONNECTED);
@@ -1567,8 +1574,16 @@ impl Net {
         if !u.can_send() {
             return Io::Block;
         }
-        match u.send_slice(data, endpoint(remote.0, remote.1)) {
-            Ok(()) => Io::Ready(data.len()),
+        match u.send(len, endpoint(remote.0, remote.1)) {
+            Ok(payload) => {
+                match data {
+                    Out::Bytes(bytes) => payload.copy_from_slice(bytes),
+                    // SAFETY: `cell` checked that the cell of `len` bytes lies in the session's
+                    // mapped buffer.
+                    Out::Cell(at, _) => unsafe { crate::cells::cell_to_datagram(payload, at) },
+                }
+                Io::Ready(len)
+            }
             Err(udp::SendError::BufferFull) => Io::Block,
             Err(_) => Io::Fail(proto_net::UNREACHABLE),
         }
@@ -1600,9 +1615,18 @@ impl Net {
         {
             return Answer::Status(Status::Kernel(Error::BadState));
         }
-        if flags & !(sockets::PEEK | sockets::DONTWAIT) != 0 {
+        // WHOLE is for a datagram socket's RECV by message, which has room for a length.
+        let whole = flags & sockets::WHOLE != 0;
+        let known = sockets::PEEK | sockets::DONTWAIT | sockets::WHOLE;
+        if flags & !known != 0
+            || whole
+                && (self.socks[place].proto != Proto::Udp
+                    || !matches!(into, Into::Reply)
+                    || most < 4)
+        {
             return self.done(s, key, refuse(proto_net::INVALID));
         }
+        let whole = whole && !cfg!(feature = "break-udp-whole-ignored");
         self.sync(stack, place, now);
         let peek = flags & sockets::PEEK != 0;
         let mut buffer = [0u8; DATA_MAX];
@@ -1611,13 +1635,16 @@ impl Net {
                 self.tcp_recv(stack, place, peek, into, &mut buffer[..most])
             }
             (Proto::Tcp, Into::Cell(..)) => self.tcp_recv(stack, place, peek, into, &mut []),
-            (Proto::Udp, Into::Reply) => self.udp_recv(stack, place, peek, &mut buffer[..most]),
-            (Proto::Udp, Into::Cell(..)) => Io::Fail(proto_net::INVALID),
+            (Proto::Udp, Into::Reply) => {
+                self.udp_recv(stack, place, peek, whole, buffer.as_mut_ptr(), most)
+            }
+            (Proto::Udp, Into::Cell(at, room)) => {
+                self.udp_recv(stack, place, peek, false, at as *mut u8, room)
+            }
         };
         match io {
-            Io::Ready((n, truncated, from)) => {
+            Io::Ready((n, flags, from)) => {
                 let mut w = Writer::new();
-                let flags = if truncated { sockets::OUT_TRUNC } else { 0 };
                 let written = match into {
                     Into::Reply => sockets::write_received(&mut w, flags, &from, &buffer[..n]),
                     Into::Cell(..) => {
@@ -1646,8 +1673,8 @@ impl Net {
         }
     }
 
-    /// Bytes of a stream: how many, whether the datagram was cut (never for a
-    /// stream) and from whom.
+    /// Bytes of a stream: how many, the flags of the reply (none for a stream)
+    /// and from whom.
     fn tcp_recv(
         &mut self,
         stack: &mut Stack<'static>,
@@ -1655,7 +1682,7 @@ impl Net {
         peek: bool,
         into: Into,
         buffer: &mut [u8],
-    ) -> Io<(usize, bool, Address)> {
+    ) -> Io<(usize, u32, Address)> {
         let sock = &mut self.socks[place];
         let Some(handle) = sock.handle else {
             return Io::Fail(proto_net::NOT_CONNECTED);
@@ -1671,7 +1698,7 @@ impl Net {
             .peer
             .map_or(Address::NONE, |(ip, port)| Address::v4(ip, u32::from(port)));
         if sock.shut_rd {
-            return Io::Ready((0, false, from));
+            return Io::Ready((0, 0, from));
         }
         let t = stack.tcp(handle);
         if let (Into::Cell(at, most), true) = (into, t.can_recv()) {
@@ -1681,7 +1708,7 @@ impl Net {
             let n = unsafe { crate::cells::queue_to_cell(t, at, most, peek) };
             split::record(split::BUF_COPY_RX, split::now() - began);
             copied(n);
-            return Io::Ready((n, false, from));
+            return Io::Ready((n, 0, from));
         }
         if t.can_recv() {
             let n = if peek {
@@ -1692,7 +1719,7 @@ impl Net {
             return match n {
                 Ok(n) => {
                     copied(n);
-                    Io::Ready((n, false, from))
+                    Io::Ready((n, 0, from))
                 }
                 Err(_) => Io::Fail(proto_net::RESET),
             };
@@ -1706,16 +1733,21 @@ impl Net {
             sock.saw_fin = true;
             return Io::Fail(proto_net::RESET);
         }
-        Io::Ready((0, false, from))
+        Io::Ready((0, 0, from))
     }
 
+    /// The next datagram into the `room` bytes at `to`: how many, OUT_TRUNC when it was cut, and
+    /// from whom. With `whole`, one longer than DATA_MAX stays where it is: OUT_LONG and its
+    /// length in four bytes.
     fn udp_recv(
         &mut self,
         stack: &mut Stack<'static>,
         place: usize,
         peek: bool,
-        buffer: &mut [u8],
-    ) -> Io<(usize, bool, Address)> {
+        whole: bool,
+        to: *mut u8,
+        room: usize,
+    ) -> Io<(usize, u32, Address)> {
         let sock = self.socks[place];
         let Some(handle) = sock.handle else {
             return Io::Fail(proto_net::NOT_CONNECTED);
@@ -1727,13 +1759,13 @@ impl Net {
             return Io::Fail(proto_net::INVALID);
         }
         if sock.shut_rd {
-            return Io::Ready((0, false, Address::NONE));
+            return Io::Ready((0, 0, Address::NONE));
         }
         let u = stack.udp(handle);
         loop {
             // Datagrams from anyone but the peer of a connected socket are
             // discarded.
-            let Ok((payload, meta)) = u.peek().map(|(p, m)| (p.len(), *m)) else {
+            let Ok((length, meta)) = u.peek().map(|(p, m)| (p.len(), *m)) else {
                 return Io::Block;
             };
             let from = peer_of(meta.endpoint);
@@ -1741,15 +1773,28 @@ impl Net {
                 let _ = u.recv();
                 continue;
             }
-            let n = payload.min(buffer.len());
-            if peek {
-                if let Ok((bytes, _)) = u.peek() {
-                    buffer[..n].copy_from_slice(&bytes[..n]);
-                }
-            } else if let Ok((bytes, _)) = u.recv() {
-                buffer[..n].copy_from_slice(&bytes[..n]);
+            let sender = Address::v4(from.0, u32::from(from.1));
+            if whole && length > DATA_MAX {
+                let bytes = (length as u32).to_le_bytes();
+                // SAFETY: `to` has room for `room` bytes, 4 at least (`recv`).
+                unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), to, bytes.len()) };
+                return Io::Ready((bytes.len(), sockets::OUT_LONG, sender));
             }
-            return Io::Ready((n, payload > n, Address::v4(from.0, u32::from(from.1))));
+            let n = length.min(room);
+            let copy = |payload: &[u8]| {
+                // SAFETY: `to` has room for `room` bytes (the reply's buffer, or a cell that
+                // `cell` checked), apart from the queue; `n` is within both.
+                unsafe { core::ptr::copy_nonoverlapping(payload.as_ptr(), to, n) };
+            };
+            if peek {
+                if let Ok((payload, _)) = u.peek() {
+                    copy(payload);
+                }
+            } else if let Ok((payload, _)) = u.recv() {
+                copy(payload);
+            }
+            let flags = if length > n { sockets::OUT_TRUNC } else { 0 };
+            return Io::Ready((n, flags, sender));
         }
     }
 

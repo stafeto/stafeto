@@ -110,6 +110,22 @@ pub const STEPS_IMAGE: &str = "boot-net-curl-steps.img";
 /// break and the run write no file together.
 pub const BREAK_IMAGE: &str = "boot-net-curl-break.img";
 
+/// The image of the break `break-udp-whole`.
+pub const BREAK_WHOLE_IMAGE: &str = "boot-net-curl-break-whole.img";
+
+fn whole_ignored_programs() -> &'static [crate::ImageProgram] {
+    static LIST: std::sync::OnceLock<Vec<crate::ImageProgram>> = std::sync::OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut programs = net::programs().to_vec();
+        for program in &mut programs {
+            if program.0 == "netd" {
+                program.3 = &["break-udp-whole-ignored"];
+            }
+        }
+        programs
+    })
+}
+
 /// The programs of the image of the run with the counted steps: the
 /// shell's image with `netd` that prints its longest steps.
 pub fn steps_programs() -> &'static [crate::ImageProgram] {
@@ -605,6 +621,39 @@ pub fn lease_address(line: &str) -> Option<String> {
     (address.split('.').count() == 4).then(|| address.to_owned())
 }
 
+/// Datagrams from the host of the lengths around one message and up to one frame, which the
+/// guest sends back as they came (`net-sock udp-wire`).
+fn wire_sizes(run: &mut qemu::Run, address: &str, forward: u16) -> Result<(), String> {
+    run.send(&format!("net-sock {address} udp-wire 7"))?;
+    run.expect("net-sock: udp wire ready", DIALOG_STEP)?;
+    let socket = UdpSocket::bind("127.0.0.1:0").map_err(|e| format!("udp socket: {e}"))?;
+    socket
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .map_err(|e| format!("udp timeout: {e}"))?;
+    let mut buf = [0; 2048];
+    for length in [800, 801, 1232, 1472, 1] {
+        let sent: Vec<u8> = (0..length).map(|i| (i * 7 + length) as u8).collect();
+        let started = Instant::now();
+        let got = loop {
+            socket
+                .send_to(&sent, local(forward))
+                .map_err(|e| format!("udp send: {e}"))?;
+            match socket.recv_from(&mut buf) {
+                Ok((n, _)) if n == length => break n,
+                // A late echo of an earlier length is passed over.
+                _ if started.elapsed() < Duration::from_secs(20) => {}
+                Ok((n, _)) => return Err(format!("{n} bytes came back for {length}")),
+                Err(e) => return Err(format!("no echo of {length} bytes: {e}")),
+            }
+        };
+        if buf[..got] != sent[..] {
+            return Err(format!("the echo of {length} bytes is changed"));
+        }
+    }
+    run.expect("net-sock: udp wire ok", DIALOG_STEP)?;
+    run.expect("# ", DIALOG_STEP)
+}
+
 /// The ARP requests for `target` in a capture of QEMU's filter-dump (pcap, little-endian).
 fn arp_requests(capture: &[u8], target: [u8; 4]) -> usize {
     let mut rest = capture.get(24..).unwrap_or_default();
@@ -639,15 +688,20 @@ fn drop_at_close_programs() -> &'static [crate::ImageProgram] {
     })
 }
 
-/// `cargo xtask net-curl [steps | break-udp-close-drop] [MACHINE]`.
+/// `cargo xtask net-curl [steps | break-udp-close-drop | break-udp-whole] [MACHINE]`.
 pub fn command(args: &[String]) -> Result<(), String> {
-    if args.first().map(String::as_str) == Some("break-udp-close-drop") {
-        return match run(&qemu::VIRT, false, true) {
+    let broken = match args.first().map(String::as_str) {
+        Some("break-udp-close-drop") => Some((BREAK_IMAGE, drop_at_close_programs())),
+        Some("break-udp-whole") => Some((BREAK_WHOLE_IMAGE, whole_ignored_programs())),
+        _ => None,
+    };
+    if let Some(image) = broken {
+        return match run(&qemu::VIRT, false, Some(image)) {
             Err(why) => {
                 println!("net-curl: the break was caught: {why}");
                 Ok(())
             }
-            Ok(()) => Err("net-curl passed with break-udp-close-drop".to_owned()),
+            Ok(()) => Err(format!("net-curl passed with {}", args[0])),
         };
     }
     let (steps, rest) = match args.first().map(String::as_str) {
@@ -667,10 +721,13 @@ pub fn command(args: &[String]) -> Result<(), String> {
 }
 
 pub fn probe(machine: &'static qemu::Machine, steps: bool) -> Result<(), String> {
-    run(machine, steps, false)
+    run(machine, steps, None)
 }
 
-fn run(machine: &'static qemu::Machine, steps: bool, broken: bool) -> Result<(), String> {
+/// The image of a break of netd and its programs.
+type Broken = (&'static str, &'static [crate::ImageProgram]);
+
+fn run(machine: &'static qemu::Machine, steps: bool, broken: Option<Broken>) -> Result<(), String> {
     if machine.is_hvf() {
         crate::hvf_host().map_err(|why| format!("hvf needs macOS on Apple Silicon: {why}"))?;
     }
@@ -678,8 +735,8 @@ fn run(machine: &'static qemu::Machine, steps: bool, broken: bool) -> Result<(),
     nano_build()?;
     crate::net_build()?;
     relibc()?;
-    let (name, programs) = if broken {
-        (BREAK_IMAGE, drop_at_close_programs())
+    let (name, programs) = if let Some(image) = broken {
+        image
     } else if steps {
         (STEPS_IMAGE, steps_programs())
     } else if machine.msi() {
@@ -772,8 +829,21 @@ fn run(machine: &'static qemu::Machine, steps: bool, broken: bool) -> Result<(),
                 ));
             }
         }
+        wire_sizes(&mut run, &address, udp_port)?;
         run.send(&format!("net-sock {address} udp-sizes 10.0.2.2 9"))?;
         run.expect("net-sock: udp sizes ok", DIALOG_STEP)?;
+        run.expect("# ", DIALOG_STEP)?;
+        run.send(&format!("net-sock {address} udp-cost 4989"))?;
+        for size in [64, 800] {
+            let prefix = format!("udp cost {size} bytes");
+            let line = run.expect_line(
+                "the cost of a datagram",
+                |l| l.contains(&prefix),
+                DIALOG_STEP,
+            )?;
+            println!("net-curl: {}", net_sock_text(&line).unwrap_or(&line));
+        }
+        run.expect("net-sock: udp cost ok", DIALOG_STEP)?;
         run.expect("# ", DIALOG_STEP)?;
         checks(&mut run, &address)?;
         run.expect("# ", DIALOG_STEP)?;

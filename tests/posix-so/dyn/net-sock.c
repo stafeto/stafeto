@@ -21,8 +21,16 @@
  *                              below ADDR, then `_exit`: PORT and PORT+1 are
  *                              free at once and take what arrives, while netd
  *                              goes on asking for the addresses
- *   udp-sizes ADDR PORT        datagrams of 800, 801 and 65507 bytes by every
- *                              way of sending, to ADDR and to the loopback
+ *   udp-sizes ADDR PORT        datagrams up to 1472 bytes by every way of
+ *                              sending and receiving (to the loopback; ADDR
+ *                              takes those of the wire), EMSGSIZE above, two
+ *                              readers, a process with no shared buffer, and
+ *                              POLLOUT of a full queue to ADDR+95, which no
+ *                              host answers
+ *   udp-wire PORT              echoes datagrams from the wire on PORT, each
+ *                              received into 2000 bytes, until one of 1 byte
+ *   udp-cost PORT              the time of a datagram of 64 and of 800 bytes to
+ *                              the loopback and back out of the socket
  *   exec-child FD              the program after `exec` in the check `exec`:
  *                              writes `exec` to the inherited socket FD
  *   bind-child PORT FD         the new image of `cloexec-exec`: FD is closed
@@ -42,6 +50,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/mman.h>
+#include <sys/epoll.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/uio.h>
@@ -600,19 +610,19 @@ static void msgsize(void)
 {
 	int s = datagram(), c = datagram();
 	struct sockaddr_in a = at(LOOPBACK, 0);
-	char big[801];
-	fill(big, 801, 3);
+	char big[1473];
+	fill(big, 1473, 3);
 	REQUIRE(bind(s, (struct sockaddr *)&a, sizeof a) == 0);
 	a = at(LOOPBACK, port_of(s));
 	errno = 0;
-	REQUIRE(sendto(c, big, 801, 0, (struct sockaddr *)&a, sizeof a) == -1);
+	REQUIRE(sendto(c, big, 1473, 0, (struct sockaddr *)&a, sizeof a) == -1);
 	REQUIRE(errno == EMSGSIZE);
-	REQUIRE(sendto(c, big, 800, 0, (struct sockaddr *)&a, sizeof a) == 800);
-	char in[801];
+	REQUIRE(sendto(c, big, 1472, 0, (struct sockaddr *)&a, sizeof a) == 1472);
+	char in[1473];
 	struct pollfd p = { s, POLLIN, 0 };
 	REQUIRE(poll(&p, 1, 10000) == 1);
-	REQUIRE(recv(s, in, sizeof in, 0) == 800);
-	REQUIRE(memcmp(in, big, 800) == 0);
+	REQUIRE(recv(s, in, sizeof in, 0) == 1472);
+	REQUIRE(memcmp(in, big, 1472) == 0);
 	close(s);
 	close(c);
 }
@@ -1077,57 +1087,316 @@ static int udp_linger(const char *ip, int port)
 }
 
 #define TOO_LONG(call) REQUIRE((call) == -1 && errno == EMSGSIZE)
+#define LONGEST 1472
+
+static void pattern(char *data, size_t n)
+{
+	for (size_t i = 0; i < n; i++)
+		data[i] = (char)(i * 7 + n);
+}
+
+/* Whether the first `n` bytes are those of a datagram of `length`. */
+static int patterned(const char *data, size_t n, size_t length)
+{
+	for (size_t i = 0; i < n; i++)
+		if (data[i] != (char)(i * 7 + length))
+			return 0;
+	return 1;
+}
+
+static void put(int out, const struct sockaddr_in *to, size_t n)
+{
+	char data[LONGEST];
+	pattern(data, n);
+	REQUIRE(sendto(out, data, n, 0, (const struct sockaddr *)to, sizeof *to) == (ssize_t)n);
+}
+
+static void queued(int fd)
+{
+	struct pollfd p = { fd, POLLIN, 0 };
+	REQUIRE(poll(&p, 1, 5000) == 1);
+}
+
+enum way { RECV, RECVFROM, RECVMSG, RECVMMSG, READ, WAYS };
+
+/* One datagram of the queue by `way` into `room` bytes: the call's count, and
+ * MSG_TRUNC of the message into `cut` (-1 where the call gives no flags). */
+static ssize_t take(enum way way, int fd, char *into, size_t room, int flags, int *cut)
+{
+	struct iovec parts[2] = { { into, room / 2 }, { into + room / 2, room - room / 2 } };
+	struct sockaddr_in from;
+	socklen_t length = sizeof from;
+	struct mmsghdr m;
+	ssize_t n;
+	*cut = -1;
+	memset(&m, 0, sizeof m);
+	m.msg_hdr.msg_iov = parts;
+	m.msg_hdr.msg_iovlen = 2;
+	switch (way) {
+	case RECV:
+		return recv(fd, into, room, flags);
+	case RECVFROM:
+		return recvfrom(fd, into, room, flags, (struct sockaddr *)&from, &length);
+	case RECVMSG:
+		n = recvmsg(fd, &m.msg_hdr, flags);
+		*cut = (m.msg_hdr.msg_flags & MSG_TRUNC) != 0;
+		return n;
+	case RECVMMSG:
+		REQUIRE(recvmmsg(fd, &m, 1, flags, NULL) == 1);
+		*cut = (m.msg_hdr.msg_flags & MSG_TRUNC) != 0;
+		return m.msg_len;
+	default:
+		return read(fd, into, room);
+	}
+}
+
+/* A datagram of `n` bytes by every receive into a larger, an equal and a
+ * smaller buffer, with and without MSG_TRUNC, and after MSG_PEEK. */
+static void arrivals(int in, int out, const struct sockaddr_in *to, size_t n)
+{
+	static char got[2048];
+	const size_t rooms[] = { 2000, n, n - 1, 500 };
+	for (int way = 0; way < WAYS; way++)
+		for (int r = 0; r < 4; r++)
+			for (int flag = 0; flag < (way == READ ? 1 : 2); flag++) {
+				size_t room = rooms[r], held = room < n ? room : n;
+				int flags = flag ? MSG_TRUNC : 0, cut;
+				ssize_t want = flag ? (ssize_t)n : (ssize_t)held;
+				put(out, to, n);
+				queued(in);
+				memset(got, 0, sizeof got);
+				if (way != READ) {
+					REQUIRE(take(way, in, got, room, flags | MSG_PEEK, &cut) == want);
+					REQUIRE(cut == -1 || cut == (room < n));
+					REQUIRE(patterned(got, held, n));
+					memset(got, 0, sizeof got);
+				}
+				ssize_t count = take(way, in, got, room, flags, &cut);
+				if (count != want)
+					printf("net-sock: size %zu way %d room %zu flag %d gave %zd\n",
+					       n, way, room, flag, count);
+				REQUIRE(count == want);
+				REQUIRE(cut == -1 || cut == (room < n));
+				REQUIRE(patterned(got, held, n) && got[held] == 0);
+				/* The rest of a cut datagram is gone. */
+				REQUIRE(recv(in, got, sizeof got, MSG_DONTWAIT) == -1 && errno == EAGAIN);
+			}
+}
+
+/* Every send takes LONGEST bytes and refuses one more. */
+static void sends(int out, int joined, const struct sockaddr_in *to)
+{
+	static char data[65507];
+	static const size_t sizes[] = { LONGEST, LONGEST + 1, sizeof data };
+	memset(data, 'x', sizeof data);
+	for (size_t k = 0; k < 3; k++) {
+		size_t n = sizes[k];
+		struct iovec parts[2] = { { data, 400 }, { data + 400, n - 400 } };
+		struct mmsghdr m;
+		memset(&m, 0, sizeof m);
+		m.msg_hdr.msg_iov = parts;
+		m.msg_hdr.msg_iovlen = 2;
+		if (k == 0) {
+			REQUIRE(sendto(out, data, n, 0, (const struct sockaddr *)to, sizeof *to) == (ssize_t)n);
+			REQUIRE(send(joined, data, n, 0) == (ssize_t)n);
+			REQUIRE(sendmsg(joined, &m.msg_hdr, 0) == (ssize_t)n);
+			REQUIRE(sendmmsg(joined, &m, 1, 0) == 1 && m.msg_len == n);
+			REQUIRE(write(joined, data, n) == (ssize_t)n);
+			REQUIRE(writev(joined, parts, 2) == (ssize_t)n);
+			continue;
+		}
+		TOO_LONG(sendto(out, data, n, 0, (const struct sockaddr *)to, sizeof *to));
+		TOO_LONG(send(joined, data, n, 0));
+		TOO_LONG(sendmsg(joined, &m.msg_hdr, 0));
+		TOO_LONG(sendmmsg(joined, &m, 1, 0));
+		TOO_LONG(write(joined, data, n));
+		TOO_LONG(writev(joined, parts, 2));
+		/* sendmmsg counts those before the first that fails. */
+		struct mmsghdr two[2] = { m, m };
+		struct iovec small = { data, 1 };
+		two[0].msg_hdr.msg_iov = &small;
+		two[0].msg_hdr.msg_iovlen = 1;
+		REQUIRE(sendmmsg(joined, two, 2, 0) == 1);
+	}
+}
+
+#define SHARED 40
+
+static int shared_fd;
+static int shared_taken[2];
+
+static void *reader(void *slot)
+{
+	char got[2000];
+	for (;;) {
+		ssize_t n = recv(shared_fd, got, sizeof got, 0);
+		REQUIRE(n > 0 && patterned(got, n, n));
+		if (n == 1)
+			return NULL;
+		REQUIRE(n == 1232 || n == 100);
+		(*(int *)slot)++;
+	}
+}
+
+/* Two threads read one socket: every datagram comes to one of them, whole. */
+static void two_readers(int in, int out, const struct sockaddr_in *to)
+{
+	pthread_t thread[2];
+	struct timespec nap = { 0, 2 * 1000 * 1000 };
+	shared_fd = in;
+	for (int k = 0; k < 2; k++)
+		REQUIRE(pthread_create(&thread[k], NULL, reader, &shared_taken[k]) == 0);
+	for (int i = 0; i < SHARED; i++) {
+		put(out, to, i % 2 ? 100 : 1232);
+		nanosleep(&nap, NULL);
+	}
+	put(out, to, 1);
+	put(out, to, 1);
+	for (int k = 0; k < 2; k++)
+		REQUIRE(pthread_join(thread[k], NULL) == 0);
+	REQUIRE(shared_taken[0] + shared_taken[1] == SHARED);
+}
+
+/* A child asks for a buffer of its own; one with no memory left for it is
+ * told ENOBUFS for a long send and takes 800 bytes of a long datagram. */
+static void children(int in, int out, const struct sockaddr_in *to)
+{
+	for (int starved = 0; starved < 2; starved++) {
+		int status;
+		put(out, to, 1232);
+		put(out, to, 1232);
+		queued(in);
+		pid_t child = fork();
+		REQUIRE(child >= 0);
+		if (child == 0) {
+			static char got[2000], data[1000];
+			if (starved)
+				for (size_t chunk = 1 << 20; chunk >= 4096; chunk /= 2)
+					while (mmap(NULL, chunk, PROT_READ | PROT_WRITE,
+						    MAP_PRIVATE | MAP_ANONYMOUS | MAP_POPULATE, -1, 0) != MAP_FAILED)
+						;
+			if (starved) {
+				REQUIRE(sendto(out, data, sizeof data, 0, (const struct sockaddr *)to,
+					       sizeof *to) == -1 && errno == ENOBUFS);
+				REQUIRE(recv(in, got, sizeof got, 0) == 800 && patterned(got, 800, 1232));
+				REQUIRE(recv(in, got, sizeof got, MSG_TRUNC) == 1232);
+				REQUIRE(patterned(got, 800, 1232) && got[800] == 0);
+			} else {
+				for (int k = 0; k < 2; k++)
+					REQUIRE(recv(in, got, sizeof got, 0) == 1232 && patterned(got, 1232, 1232));
+			}
+			_exit(0);
+		}
+		REQUIRE(waitpid(child, &status, 0) == child && status == 0);
+	}
+}
+
+/* A queue of sending that waits for a neighbour takes no more: the socket is
+ * not writable, by poll and by epoll. */
+static void full_queue(const char *ip)
+{
+	static char data[LONGEST];
+	struct sockaddr_in silent = at(parse(ip) + 95, 9);
+	int fd = datagram(), set = epoll_create1(0), sent = 0;
+	struct epoll_event want = { .events = EPOLLOUT }, event;
+	struct pollfd p = { fd, POLLOUT, 0 };
+	REQUIRE(set >= 0 && epoll_ctl(set, EPOLL_CTL_ADD, fd, &want) == 0);
+	REQUIRE(poll(&p, 1, 0) == 1 && epoll_wait(set, &event, 1, 0) == 1);
+	while (sendto(fd, data, LONGEST, MSG_DONTWAIT, (struct sockaddr *)&silent, sizeof silent) == LONGEST)
+		REQUIRE(++sent < 64);
+	REQUIRE(errno == EAGAIN && sent > 0);
+	REQUIRE(poll(&p, 1, 100) == 0 && epoll_wait(set, &event, 1, 100) == 0);
+	REQUIRE(close(set) == 0 && close(fd) == 0);
+}
 
 static int udp_sizes(const char *ip, int port)
 {
-	static char data[65507], got[2048];
-	static const size_t sizes[] = { 801, 1472, 1473, sizeof data };
+	static char got[2048];
+	static const size_t sizes[] = { 800, 801, 1232, LONGEST };
 	struct sockaddr_in wire = at(parse(ip), port);
 	struct sockaddr_in loop = at(0x7f000001, port);
 	int in = datagram(), out = datagram(), joined = datagram();
-	struct pollfd p = { in, POLLIN, 0 };
 	check = "udp-sizes";
-	memset(data, 'x', sizeof data);
 	REQUIRE(bind(in, (struct sockaddr *)&loop, sizeof loop) == 0);
 	REQUIRE(connect(joined, (struct sockaddr *)&loop, sizeof loop) == 0);
-	REQUIRE(sendto(out, data, 800, 0, (struct sockaddr *)&wire, sizeof wire) == 800);
-	REQUIRE(sendto(out, data, 800, 0, (struct sockaddr *)&loop, sizeof loop) == 800);
-	REQUIRE(poll(&p, 1, 5000) == 1 && recv(in, got, sizeof got, 0) == 800);
-	REQUIRE(send(joined, data, 800, 0) == 800);
-	REQUIRE(poll(&p, 1, 5000) == 1 && recv(in, got, sizeof got, 0) == 800);
-	REQUIRE(write(joined, data, 800) == 800);
-	REQUIRE(poll(&p, 1, 5000) == 1 && recv(in, got, sizeof got, 0) == 800);
-	for (size_t k = 0; k < sizeof sizes / sizeof sizes[0]; k++) {
-		size_t n = sizes[k];
-		struct iovec parts[2] = { { data, 400 }, { data + 400, n - 400 } };
-		struct msghdr m;
-		memset(&m, 0, sizeof m);
-		m.msg_iov = parts;
-		m.msg_iovlen = 2;
-		TOO_LONG(sendto(out, data, n, 0, (struct sockaddr *)&wire, sizeof wire));
-		TOO_LONG(sendto(out, data, n, 0, (struct sockaddr *)&loop, sizeof loop));
-		TOO_LONG(sendmsg(joined, &m, 0));
-		m.msg_name = &wire;
-		m.msg_namelen = sizeof wire;
-		TOO_LONG(sendmsg(out, &m, 0));
-		TOO_LONG(send(joined, data, n, 0));
-		TOO_LONG(write(joined, data, n));
-		TOO_LONG(writev(joined, parts, 2));
-		struct mmsghdr two[2];
-		struct iovec small = { data, 800 };
-		memset(two, 0, sizeof two);
-		two[0].msg_hdr = m;
-		TOO_LONG(sendmmsg(out, two, 1, 0));
-		two[0].msg_hdr.msg_iov = &small;
-		two[0].msg_hdr.msg_iovlen = 1;
-		two[0].msg_hdr.msg_name = &wire;
-		two[1].msg_hdr = m;
-		REQUIRE(sendmmsg(out, two, 2, 0) == 1 && two[0].msg_len == 800);
+	for (int k = 0; k < 4; k++)
+		arrivals(in, out, &loop, sizes[k]);
+	/* Several in the queue come in order, each whole. */
+	const size_t queue[] = { 801, 64, LONGEST, 800, 1232, 1 };
+	for (int k = 0; k < 6; k++)
+		put(out, &loop, queue[k]);
+	for (int k = 0; k < 6; k++) {
+		queued(in);
+		REQUIRE(recv(in, got, sizeof got, 0) == (ssize_t)queue[k]);
+		REQUIRE(patterned(got, queue[k], queue[k]));
 	}
-	/* Nothing of the refused datagrams went, in part or whole. */
-	REQUIRE(poll(&p, 1, 200) == 0);
+	two_readers(in, out, &loop);
+	children(in, out, &loop);
+	full_queue(ip);
+	REQUIRE(close(joined) == 0);
+	joined = datagram();
+	REQUIRE(connect(joined, (struct sockaddr *)&wire, sizeof wire) == 0);
+	sends(out, joined, &wire);
+	REQUIRE(close(joined) == 0);
+	joined = datagram();
+	REQUIRE(connect(joined, (struct sockaddr *)&loop, sizeof loop) == 0);
+	sends(out, joined, &loop);
+	for (int k = 0; k < 8; k++) {
+		/* 7 of LONGEST, and the one byte of sendmmsg twice. */
+		queued(in);
+		ssize_t n = recv(in, got, sizeof got, 0);
+		REQUIRE(n == LONGEST || n == 1);
+	}
+	REQUIRE(recv(in, got, sizeof got, MSG_DONTWAIT) == -1 && errno == EAGAIN);
 	REQUIRE(close(in) == 0 && close(out) == 0 && close(joined) == 0);
 	printf("net-sock: udp sizes ok\n");
+	return 0;
+}
+
+static int udp_wire(int port)
+{
+	static char got[2000];
+	struct sockaddr_in any = at(0, port), from;
+	int fd = datagram();
+	check = "udp-wire";
+	REQUIRE(bind(fd, (struct sockaddr *)&any, sizeof any) == 0);
+	printf("net-sock: udp wire ready\n");
+	for (;;) {
+		socklen_t length = sizeof from;
+		ssize_t n = recvfrom(fd, got, sizeof got, 0, (struct sockaddr *)&from, &length);
+		REQUIRE(n > 0);
+		REQUIRE(sendto(fd, got, n, 0, (struct sockaddr *)&from, length) == n);
+		if (n == 1)
+			break;
+	}
+	printf("net-sock: udp wire ok\n");
+	return 0;
+}
+
+/* 4000 datagrams of 64 and of 800 bytes to the loopback, each received before
+ * the next: the time of one. */
+static int udp_cost(int port)
+{
+	static char data[800];
+	static const size_t sizes[] = { 64, 800 };
+	struct sockaddr_in loop = at(0x7f000001, port);
+	int in = datagram(), out = datagram();
+	check = "udp-cost";
+	REQUIRE(bind(in, (struct sockaddr *)&loop, sizeof loop) == 0);
+	for (int k = 0; k < 2; k++) {
+		size_t n = sizes[k];
+		struct timespec a, b;
+		REQUIRE(clock_gettime(CLOCK_MONOTONIC, &a) == 0);
+		for (int i = 0; i < 4000; i++) {
+			REQUIRE(sendto(out, data, n, 0, (struct sockaddr *)&loop, sizeof loop) == (ssize_t)n);
+			REQUIRE(recv(in, data, n, 0) == (ssize_t)n);
+		}
+		REQUIRE(clock_gettime(CLOCK_MONOTONIC, &b) == 0);
+		long long ns = (b.tv_sec - a.tv_sec) * 1000000000LL + (b.tv_nsec - a.tv_nsec);
+		printf("net-sock: udp cost %zu bytes %lld ns\n", n, ns / 4000);
+	}
+	REQUIRE(close(in) == 0 && close(out) == 0);
+	printf("net-sock: udp cost ok\n");
 	return 0;
 }
 
@@ -1144,6 +1413,10 @@ int main(int argc, char **argv)
 		return udp_send(argv[3], atoi(argv[4]), argv[5]);
 	if (argc >= 3 && strcmp(argv[2], "udp-linger") == 0 && argc == 5)
 		return udp_linger(argv[3], atoi(argv[4]));
+	if (argc >= 3 && strcmp(argv[2], "udp-cost") == 0 && argc == 4)
+		return udp_cost(atoi(argv[3]));
+	if (argc >= 3 && strcmp(argv[2], "udp-wire") == 0 && argc == 4)
+		return udp_wire(atoi(argv[3]));
 	if (argc >= 3 && strcmp(argv[2], "udp-sizes") == 0 && argc == 5)
 		return udp_sizes(argv[3], atoi(argv[4]));
 	if (argc >= 3 && strcmp(argv[2], "accept-child") == 0 && argc == 5)

@@ -1,6 +1,6 @@
 # smoltcp 0.14.0, patched
 
-This is smoltcp 0.14.0 from crates.io (licence: 0BSD, see LICENSE-0BSD.txt) with four changes.
+This is smoltcp 0.14.0 from crates.io (licence: 0BSD, see LICENSE-0BSD.txt) with five changes.
 
 1. In `src/iface/interface/mod.rs`, `InterfaceInner::lookup_hardware_addr`: a destination that is
    an address of the interface itself resolves to the interface's own hardware address, with no
@@ -28,6 +28,10 @@ This is smoltcp 0.14.0 from crates.io (licence: 0BSD, see LICENSE-0BSD.txt) with
    on). netd keeps the muted socket of a closed description until its buffer is empty, and its port
    is free for a new socket meanwhile (`services/netd/src/drain.rs`).
 
+5. In `src/storage/packet_buffer.rs` and `src/socket/udp.rs`, `has_room`: whether a datagram of a
+   length goes into a buffer now. netd reports a datagram socket writable only when the longest one
+   goes (the tests are in `services/netd/src/datagram.rs`).
+
 The manifest leaves out the examples, tests, benches and dev-dependencies; `src/`, `build.rs` and the
 licence are unchanged otherwise. Remove this directory and the `[patch.crates-io]` entry of the
-workspace manifest when smoltcp has all four changes.
+workspace manifest when smoltcp has all five changes.

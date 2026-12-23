@@ -474,6 +474,11 @@ impl<'a> Socket<'a> {
         self.muted = true;
     }
 
+    /// Whether a datagram of `size` bytes goes into the transmit buffer now.
+    pub fn has_room(&self, size: usize) -> bool {
+        self.tx_buffer.has_room(size)
+    }
+
     /// Whether a datagram waits in the transmit buffer, one of no octets included.
     pub fn send_pending(&self) -> bool {
         !self.tx_buffer.is_empty()
