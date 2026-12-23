@@ -14,6 +14,7 @@ service refuses and the board has no network.
 - `stafeto-initrd.img`: the boot image with the services and the programs.
 - `stafeto-cmdline.txt`: the command line, with your public key (below).
 - `tryboot.txt`: the settings of the one boot.
+- `NOTICE-gem`, `NOTICE-rp1`: the notices of the Ethernet driver and of the RP1 service.
 - `LICENSE`, `LICENSE-MIT`, `LICENSE-GCC-exception-3.1`: the licences of stafeto. The licences and
   notices of every program in the boot image, with where its source is, are in the image under
   `/usr/share/licenses/`.
@@ -31,6 +32,9 @@ service refuses and the board has no network.
    `tryboot.txt` first if you have one.
 3. Connect the Ethernet cable and run `sudo reboot "0 tryboot"`.
 
+With `BOOT_UART=1` in the EEPROM settings the firmware of the board prints the command line, your
+public key included, on the serial console. A public key is no secret.
+
 The board asks for its address by DHCP, under the same MAC address as Raspberry Pi OS, and sends
 the host name `stafeto`: look for it in the list of your router, or for the line `net: lease` on
 the debug console. It may or may not get the address it had. On a direct cable to a computer the
@@ -40,11 +44,15 @@ Then `ssh user@ADDRESS`. `doas` gives root without a password, so your key opens
 
 ## The key of the server
 
-The server makes a new key at every boot, so its fingerprint changes at every boot, `ssh` warns
-each time, and you cannot tell a restart from somebody answering in the board's place. The one way
-to check the server is the line `ssh: host key SHA256:...` on the debug console. Without that
-console, log in only over a direct cable or on a network you trust. Somebody in between does not
-learn your private key and does see all you type in the session.
+The server makes a new key at every boot, so its fingerprint changes at every boot. When your
+computer has seen another key at the address (an earlier boot of stafeto, or Raspberry Pi OS,
+which usually gets the same address), `ssh` refuses to connect. `ssh-keygen -R ADDRESS` makes it
+forget the old key. Run it when you know why the key changed: you have just restarted the board
+yourself, and you connect over a direct cable or a network you trust.
+
+The one way to check the server is the line `ssh: host key SHA256:...` on the debug console.
+Without that console, log in only over a direct cable or on a network you trust. Somebody in
+between does not learn your private key and does see all you type in the session.
 
 ## Without a key
 
@@ -61,6 +69,7 @@ UART connector) is root and asks for no password.
 - Tried on a board with 1 GB of memory. The processes of the shell come from one pool that takes about 850 MB, so less memory is not enough.
 - The data live in memory and are lost at a restart. Nothing is written to the card. The memory file system has room for about 6 MB of your files, and one file is at most 8 MiB.
 - There is no USB, screen or Wi-Fi.
+- Five ends of the console shell within a minute with a status other than 0 (`exit 1`, or `exit` after a command that failed) leave the console without a shell until a restart. SSH goes on.
 - The clock starts at 2026-01-01.
 
 ## Known limits of the network

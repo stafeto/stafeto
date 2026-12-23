@@ -193,6 +193,11 @@ fn net_package_programs() -> Vec<ImageProgram> {
 
 /// The text of the archive's description.
 const RELEASE_README: &str = include_str!("../../tools/pi5/README.md");
+/// The notices of the Ethernet driver and of the RP1 service, as the archive names them.
+const RELEASE_NOTICES: [(&str, &str); 2] = [
+    ("NOTICE-gem", "lib/gem/NOTICE"),
+    ("NOTICE-rp1", "services/rp1/NOTICE"),
+];
 /// The licences of the tree that the archive carries.
 const RELEASE_LICENCES: [&str; 3] = ["LICENSE", "LICENSE-MIT", "LICENSE-GCC-exception-3.1"];
 
@@ -228,6 +233,9 @@ fn release(out: &std::path::Path) -> Result<(), String> {
         tryboot_txt(WATCHDOG_MAX, false, true).as_bytes(),
     )?;
     write("README.md", RELEASE_README.as_bytes())?;
+    for (file, from) in RELEASE_NOTICES {
+        write(file, &read(&crate::root().join(from))?)?;
+    }
     for licence in RELEASE_LICENCES {
         write(licence, &read(&crate::root().join(licence))?)?;
     }
