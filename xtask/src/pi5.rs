@@ -252,22 +252,36 @@ fn release(out: &std::path::Path) -> Result<(), String> {
 /// The probe of step 1 with the planted fault `break-ignore-link`, on QEMU.
 pub const RP1_BREAK_QEMU_IMAGE: &str = "boot-pi5-rp1-break-qemu.img";
 
-/// The images of the Ethernet driver's probes (`--gem-net` with `--gem-die`, `--gem-poll` or
-/// `--gem-no-iack`): `netd` with one probe feature. The image of `--gem-die` has init watch the
-/// rings it kept for 300 ms after the stop (`dma-watch`).
+/// The images of the Ethernet driver's probes (`--gem-net` with `--gem-die`, `--gem-poll`,
+/// `--gem-no-iack`, `--gem-faults` or one of `--gem-cycle*`): `netd`, and `rp1` for the cycles,
+/// with a probe feature. The images in which `netd` ends have init watch the rings it kept for
+/// 300 ms after the stop (`dma-watch`). `--gem-cycle` ends `netd` again and again,
+/// `--gem-cycle-rp1` ends `rp1`, `--gem-cycle-both` ends `netd` and `rp1` follows it.
 pub fn gem_variant_programs(variant: GemVariant) -> &'static [ImageProgram] {
-    static LISTS: [std::sync::OnceLock<Vec<ImageProgram>>; 3] =
-        [const { std::sync::OnceLock::new() }; 3];
-    let (init, netd): (&'static [&'static str], &'static [&'static str]) = match variant {
-        GemVariant::Die => (
-            &["table-pi5", "pi5-gem-net", "dma-watch"],
-            &["probe-gem-die"],
+    static LISTS: [std::sync::OnceLock<Vec<ImageProgram>>; 7] =
+        [const { std::sync::OnceLock::new() }; 7];
+    const PLAIN: &[&str] = &["table-pi5", "pi5-gem-net"];
+    const WATCHED: &[&str] = &["table-pi5", "pi5-gem-net", "dma-watch"];
+    const CYCLED: &[&str] = &["table-pi5", "pi5-gem-net", "pi5-gem-cycle", "dma-watch"];
+    let (init, netd, rp1): (
+        &'static [&'static str],
+        &'static [&'static str],
+        &'static [&'static str],
+    ) = match variant {
+        GemVariant::Die => (WATCHED, &["probe-gem-die"], &["no-cycle"]),
+        GemVariant::Poll => (PLAIN, &["probe-gem-poll"], &["no-cycle"]),
+        GemVariant::NoIack => (PLAIN, &["probe-gem-no-iack"], &["no-cycle"]),
+        GemVariant::Faults => (WATCHED, &["probe-gem-faults"], &["no-cycle"]),
+        GemVariant::Cycle => (CYCLED, &["probe-gem-cycle"], &["no-cycle"]),
+        GemVariant::CycleRp1 => (CYCLED, &[], &["no-cycle", "probe-rp1-cycle"]),
+        GemVariant::CycleBoth => (
+            CYCLED,
+            &["probe-gem-cycle"],
+            &["no-cycle", "probe-rp1-follow"],
         ),
-        GemVariant::Poll => (&["table-pi5", "pi5-gem-net"], &["probe-gem-poll"]),
-        GemVariant::NoIack => (&["table-pi5", "pi5-gem-net"], &["probe-gem-no-iack"]),
     };
     LISTS[variant as usize].get_or_init(|| {
-        let mut programs = rp1_service_programs(init, &["no-cycle"]);
+        let mut programs = rp1_service_programs(init, rp1);
         programs.push(("netd", "netd", crate::net::NETD_STACK_SIZE, netd));
         programs
     })
@@ -279,6 +293,10 @@ pub enum GemVariant {
     Die,
     Poll,
     NoIack,
+    Faults,
+    Cycle,
+    CycleRp1,
+    CycleBoth,
 }
 
 fn rp1_service_programs(
@@ -424,7 +442,7 @@ pub fn tryboot_txt(watchdog: u32, fixed_clock: bool, rp1: bool) -> String {
     )
 }
 
-/// `cargo xtask pi5 --release-image [--out DIR]`, or `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
+/// `cargo xtask pi5 --release-image [--out DIR]`, or `cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]`.
 pub fn run(args: &[String]) -> Result<(), String> {
     let mut marks = false;
     let mut watchdog = WATCHDOG_MAX;
@@ -477,6 +495,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "--gem-die" => gem_variant = Some(GemVariant::Die),
             "--gem-poll" => gem_variant = Some(GemVariant::Poll),
             "--gem-no-iack" => gem_variant = Some(GemVariant::NoIack),
+            "--gem-faults" => gem_variant = Some(GemVariant::Faults),
+            "--gem-cycle" => gem_variant = Some(GemVariant::Cycle),
+            "--gem-cycle-rp1" => gem_variant = Some(GemVariant::CycleRp1),
+            "--gem-cycle-both" => gem_variant = Some(GemVariant::CycleBoth),
             "--mac" => {
                 mac = Some(
                     args.next()
@@ -494,7 +516,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             }
             other => {
                 return Err(format!(
-                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]"
+                    "pi5: {other}: usage: cargo xtask pi5 [--marks] [--watchdog SECONDS] [--limit SECONDS] [--wake] [--rp1 | --rp1-phy [--read-only] | --gem-probe | --gem-net [--mac aa:bb:cc:dd:ee:ff] [--gem-die | --gem-poll | --gem-no-iack | --gem-faults | --gem-cycle | --gem-cycle-rp1 | --gem-cycle-both]] [--fixed-clock] [--break-init-hang | --break-power-hang] [--out DIR]"
                 ));
             }
         }
@@ -514,7 +536,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         );
     }
     if gem_variant.is_some() && !gem_net {
-        return Err("pi5: --gem-die, --gem-poll and --gem-no-iack go with --gem-net".into());
+        return Err("pi5: the probes of the driver go with --gem-net".into());
     }
     if read_only && !rp1_phy {
         return Err("pi5: --read-only goes with --rp1-phy".into());

@@ -122,13 +122,16 @@ pub enum Outcome {
     /// Done: the identifier, the link after the reset, whether the cycle through power-down
     /// showed the link down and then up again, and the link at the end.
     Done { id: u32, cycled: bool, link: Link },
+    /// A restart found the driver's controller at work and looked at the interrupt's path only.
+    InUse,
 }
 
 impl Outcome {
     /// Whether the service says READY: only a run that did all of its work. A record that waits
     /// for it must still look at the link itself (its wait has a deadline).
     pub fn ready(&self) -> bool {
-        matches!(self, Outcome::Done { .. }) || cfg!(feature = "break-ready-always")
+        matches!(self, Outcome::Done { .. } | Outcome::InUse)
+            || cfg!(feature = "break-ready-always")
     }
 }
 
@@ -163,8 +166,16 @@ impl<H: Hw, W: Write> Armed<'_, H, W> {
         self.hw.area(area, offset)
     }
 
-    /// Writes `value` to a block of the interrupt's path, and shows it.
+    /// Writes `value` to a block of the interrupt's path, and shows it. Only the registers of
+    /// [`irq::allowed`] are accepted; in the configuration space the word must be the capability
+    /// of MSI-X.
     pub fn area_write(&mut self, area: irq::Area, offset: usize, value: u32) {
+        assert!(
+            irq::allowed(area, offset)
+                && (area != irq::Area::Config
+                    || irq::is_msix_capability(self.hw.area(area, offset))),
+            "rp1: a write to {area:?} {offset:#x} is not allowed"
+        );
         let _ = writeln!(
             self.out,
             "rp1: write {area:?} {offset:#06x} <- {value:#010x}"
@@ -351,6 +362,15 @@ fn say_link<H: Hw, W: Write>(a: &mut Armed<'_, H, W>, link: Link) {
     let _ = writeln!(a.out);
 }
 
+/// Whether a driver has the controller receiving or sending. False when the PCIe link is down,
+/// with nothing read past the bridge.
+pub fn in_use<H: Hw>(hw: &H) -> bool {
+    let up = STATUS_PHYLINKUP | STATUS_DL_ACTIVE;
+    hw.bridge(PCIE_STATUS) & up == up
+        && hw.read(GEM + gem::NETCTL as u32) & (gem::regs::NETCTL_RXEN | gem::regs::NETCTL_TXEN)
+            != 0
+}
+
 /// The service. Prints the state to `out`, writes what the table of this file lists, and returns
 /// how it ended.
 pub fn run<H: Hw, W: Write>(hw: &mut H, out: &mut W) -> Outcome {
@@ -358,6 +378,21 @@ pub fn run<H: Hw, W: Write>(hw: &mut H, out: &mut W) -> Outcome {
         Ok(a) => a,
         Err(outcome) => return outcome,
     };
+    // A restart of this service finds the driver's controller at work: the PHY and the management
+    // port are the driver's then, and only the interrupt's path is looked at.
+    if in_use(a.hw) && !cfg!(feature = "break-rp1-live") {
+        let _ = writeln!(
+            a.out,
+            "rp1: the controller is in use, the PHY is left alone"
+        );
+        if irq::stands(&a) {
+            let _ = writeln!(a.out, "rp1: the interrupt's path stands");
+        } else if let Err(why) = irq::setup(&mut a) {
+            let _ = writeln!(a.out, "rp1: no interrupt ({why:?}), the driver polls");
+        }
+        let _ = writeln!(a.out, "rp1: {} writes made", a.writes);
+        return Outcome::InUse;
+    }
     show(&mut a);
     if cfg!(feature = "read-only") {
         let _ = writeln!(a.out, "rp1: read-only, nothing is written");
@@ -722,6 +757,72 @@ mod tests {
         let mut text = String::new();
         let mut a = arm(&mut b, &mut text).ok().unwrap();
         a.write(CLOCKS + 0x8000, 1);
+    }
+
+    #[test]
+    fn the_blocks_of_the_interrupt_take_their_own_registers_only() {
+        use irq::{Area, allowed};
+        for (area, offset) in [
+            // Window 0 (the driver's DMA) and window 1 (the firmware's), and the outbound window.
+            (Area::Bridge, 0x402c),
+            (Area::Bridge, 0x4034),
+            (Area::Bridge, WIN0_LO),
+            (Area::Mip, 0x0),
+            (Area::Table, 0),
+            (Area::Table, irq::ENTRY + 16),
+            (Area::Config, 4),
+            (Area::Config, 0x10),
+        ] {
+            assert!(!allowed(area, offset), "{area:?} {offset:#x}");
+        }
+        assert!(allowed(Area::Bridge, irq::WIN2_BAR_LO));
+        assert!(allowed(Area::Table, irq::ENTRY + 12));
+    }
+
+    #[test]
+    #[should_panic(expected = "not allowed")]
+    fn a_write_to_window_zero_of_the_bridge_is_refused() {
+        let mut b = Board::new();
+        let mut text = String::new();
+        let mut a = arm(&mut b, &mut text).ok().unwrap();
+        a.area_write(irq::Area::Bridge, 0x402c, 0x15);
+    }
+
+    #[test]
+    #[should_panic(expected = "not allowed")]
+    fn a_write_to_a_capability_other_than_msi_x_is_refused() {
+        let mut b = Board::new();
+        let mut text = String::new();
+        let mut a = arm(&mut b, &mut text).ok().unwrap();
+        a.area_write(irq::Area::Config, 0x40, 1);
+    }
+
+    #[test]
+    fn a_restart_beside_a_running_driver_leaves_the_phy_and_the_path_alone() {
+        // Catches break-rp1-live.
+        let mut b = Board::new();
+        let mut text = String::new();
+        assert!(matches!(run(&mut b, &mut text), Outcome::Done { .. }));
+        b.regs.insert(
+            GEM + gem::NETCTL as u32,
+            gem::NETCTL_MDEN | gem::regs::NETCTL_RXEN | gem::regs::NETCTL_TXEN,
+        );
+        let (writes, areas) = (b.writes.len(), b.areas.len());
+        let mut text = String::new();
+        let outcome = run(&mut b, &mut text);
+        assert_eq!(outcome, Outcome::InUse, "{text}");
+        assert!(outcome.ready());
+        assert_eq!((b.writes.len(), b.areas.len()), (writes, areas), "{text}");
+        // A path that no longer stands is set up again, still without the PHY.
+        b.table.insert(irq::ENTRY + 12, 1);
+        let mut text = String::new();
+        assert_eq!(run(&mut b, &mut text), Outcome::InUse);
+        assert!(b.areas.len() > areas);
+        assert!(
+            !b.writes[writes..]
+                .iter()
+                .any(|&(o, _)| o == GEM + gem::PHYMNTNC as u32)
+        );
     }
 
     #[test]

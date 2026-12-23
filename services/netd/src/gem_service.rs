@@ -8,12 +8,14 @@
 //!
 //! Two threads besides the stack's. The switch thread (`gem_switch.rs`) owns the rings and the
 //! doorbell and works on each interrupt. The first thread beats for init, reads the
-//! PHY's link once a second (the controller is configured for the speed the link had at the
-//! start; a change is said and acted on in step 5) and says the counters of the data path and
-//! of the controller every 5 seconds.
+//! PHY's link once a second (a change of speed or duplex goes into the controller's
+//! configuration) and says the counters of the data path and of the controller every 5 seconds
+//! while the link is up.
 //!
-//! The `rp1` service has brought the PHY up (reset, delays, link) before init starts this one
-//! (the record waits for its READY), so the bring-up reads the link and goes on. The controller's
+//! The `rp1` service has brought the PHY up (reset, delays) before init starts this one (the
+//! record waits for its READY). A link that is down does not stop the service: the controller is
+//! brought up for 1000 full, the network comes when the link does, and until then the switch
+//! thread sleeps. The controller's
 //! receiving and sending are off until the rings are complete, and the inbound window of the PCIe
 //! bridge opens right before they are enabled (`gem::up`). The window covers all of RAM while it
 //! is open (step 6 narrows it).
@@ -28,6 +30,7 @@ use crate::{
     word,
 };
 use abi::{Access, Rights};
+use core::sync::atomic::Ordering;
 use gem::inbound::Window;
 use gem::phy::{self, Duplex, Link};
 use gem::ring::{BUFFER_LEN, Layout, Rings};
@@ -58,8 +61,13 @@ const PCLK_HZ: u32 = 200_000_000;
 const TICK_NS: u64 = 250_000_000;
 const LINK_EVERY: u64 = 4;
 const STATS_EVERY: u64 = 20;
-/// The longest wait for the link at the start.
-const LINK_WAIT_NS: u64 = 20_000_000_000;
+/// The speed the controller is brought up for while the link is down.
+const DOWN_SPEED: Speed = Speed {
+    mbit: 1000,
+    duplex: Duplex::Full,
+};
+/// The ticks an instance of `probe-gem-cycle` lives before it ends.
+const CYCLE_TICKS: u64 = 24;
 
 fn heartbeat(parent: &Handle<Channel>) {
     let _ = sys::send(parent, &proto_init::Method::Heartbeat.header().bytes());
@@ -73,6 +81,13 @@ fn read_link(regs: &mut Regs) -> Link {
     let (anar, anlpar) = (r(phy::ANAR), r(phy::ANLPAR));
     let (gbcr, gbsr) = (r(phy::GBCR), r(phy::GBSR));
     phy::link(bmcr, bmsr, anar, anlpar, gbcr, gbsr)
+}
+
+fn speed_of(link: Link) -> Option<Speed> {
+    match link {
+        Link::Down => None,
+        Link::Up { mbit, duplex } => Some(Speed { mbit, duplex }),
+    }
 }
 
 fn say_link(link: Link) {
@@ -230,24 +245,9 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
     rt::println!("net: gem ring {ring_pa:#x} net {net_pa:#x}");
     let id = gem::Bus::read(&regs, gem::MODULE_ID);
     gem::mdio_enable(&mut regs, PCLK_HZ);
-    // The link: the service `rp1` waited for it, but it is read here, and waited for a while.
-    let began = time::ticks_to_ns(time::now());
-    let link = loop {
-        let link = read_link(&mut regs);
-        if !matches!(link, Link::Down) {
-            break link;
-        }
-        if time::ticks_to_ns(time::now()) - began > LINK_WAIT_NS {
-            break link;
-        }
-        heartbeat(&s.parent);
-        gem_hw::pause(100_000);
-    };
+    let link = read_link(&mut regs);
     say_link(link);
-    let Link::Up { mbit, duplex } = link else {
-        rt::println!("net: gem has no link, the network stays down");
-        return NO_DEVICE;
-    };
+    gem_switch::LINK_UP.store(link != Link::Down, Ordering::Relaxed);
     let layout = Layout {
         ring: ring_pa + DMA_OFFSET,
         net: net_pa + DMA_OFFSET,
@@ -268,7 +268,7 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
     let mut window = Window::new(bridge);
     let setup = Setup {
         mac,
-        speed: Speed { mbit, duplex },
+        speed: speed_of(link).unwrap_or(DOWN_SPEED),
     };
     let up = match up::bring_up(&mut regs, &mut mem, &mut window, &mut rings, &setup, 0..256) {
         Ok(up) => up,
@@ -445,9 +445,22 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
             if now != shown {
                 shown = now;
                 say_link(now);
+                if let Some(speed) = speed_of(now) {
+                    up::set_speed(&mut watch_regs, speed);
+                }
+                gem_switch::LINK_UP.store(now != Link::Down, Ordering::Release);
+                // The switch thread arms its timer again, or sees that it need not.
+                let _ = sys::notify(&wake_switch, 1);
             }
         }
-        if tick.is_multiple_of(STATS_EVERY) {
+        if cfg!(feature = "probe-gem-cycle")
+            && tick >= CYCLE_TICKS
+            && gem_switch::WIRE[0].load(Ordering::Relaxed) >= 20
+        {
+            rt::println!("net: gem probe: ending under load");
+            return crate::CYCLED;
+        }
+        if tick.is_multiple_of(STATS_EVERY) && shown != Link::Down {
             let st = up::stats(&mut watch_regs);
             totals.tx += u64::from(st.tx_frames);
             totals.rx += u64::from(st.rx_frames);
@@ -462,7 +475,7 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
                 st.txsr,
                 st.rxsr
             );
-            let w = |i: usize| gem_switch::WIRE[i].load(core::sync::atomic::Ordering::Relaxed);
+            let w = |i: usize| gem_switch::WIRE[i].load(Ordering::Relaxed);
             rt::println!(
                 "net: gem wire rx {} tx {} rx-dropped {} tx-dropped {} tx-failed {} doubles {}",
                 w(0),
@@ -472,9 +485,22 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
                 w(4),
                 w(5)
             );
-            let k = |i: usize| gem_switch::WAKES[i].load(core::sync::atomic::Ordering::Relaxed);
+            let k = |i: usize| gem_switch::WAKES[i].load(Ordering::Relaxed);
+            let f = |i: usize| gem_switch::FAULTS[i].load(Ordering::Relaxed);
             rt::println!(
-                "net: gem irq {} spurious {} timer {} missed {} wakes {} busy-us {}",
+                "net: gem faults bus {} send {} stall {} kicks {}",
+                f(0),
+                f(1),
+                f(2),
+                gem_switch::KICKS.load(Ordering::Relaxed)
+            );
+            rt::println!(
+                "net: gem mode {} irq {} spurious {} timer {} missed {} wakes {} busy-us {}",
+                if gem_switch::POLLED.load(Ordering::Relaxed) {
+                    "polled"
+                } else {
+                    "irq"
+                },
                 k(gem_switch::IRQS),
                 k(gem_switch::SPURIOUS),
                 k(gem_switch::TIMERS),

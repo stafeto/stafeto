@@ -308,6 +308,23 @@ impl Rings {
         })
     }
 
+    /// The next frame of sending on the ring, whatever the controller did with it: a restart of
+    /// the path drops what has not left and takes the buffer back.
+    pub fn tx_abandon(&mut self) -> Option<u16> {
+        if self.tx_prod == self.tx_cons {
+            return None;
+        }
+        let i = slot(self.tx_cons);
+        self.tx_cons = self.tx_cons.wrapping_add(1);
+        Some(self.tx_buf[i])
+    }
+
+    /// The proof for the registers after a restart: rings written anew, nothing taken or sent
+    /// yet. The receive slots the program holds buffers of stay its own until given.
+    pub(crate) fn restarted(&self) -> Option<Complete> {
+        (self.rx_cons == 0 && self.tx_prod == 0).then_some(Complete(()))
+    }
+
     /// The proof for the registers: all the receive slots are given.
     pub fn complete(&self) -> Option<Complete> {
         (self.rx_prod.wrapping_sub(self.rx_cons) == SLOTS as u32

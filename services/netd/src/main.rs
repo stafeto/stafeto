@@ -199,6 +199,9 @@ const NO_ENTROPY: u64 = 2;
 const NOT_REGISTERED: u64 = 3;
 const NOT_MAPPED: u64 = 4;
 const STOPPED: u64 = 5;
+/// The end `probe-gem-cycle` makes on purpose, which init does not count (its probe table).
+#[cfg_attr(not(feature = "probe-gem-cycle"), allow(dead_code))]
+const CYCLED: u64 = 11;
 const NO_DEVICE: u64 = 6;
 const NOT_STARTED: u64 = 7;
 const NO_CONFIG: u64 = 9;

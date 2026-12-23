@@ -53,8 +53,11 @@ pub const IXR_RXDONE: u32 = 1 << 1;
 pub const IXR_TXDONE: u32 = 1 << 7;
 pub const IXR_RXOVR: u32 = 1 << 10;
 pub const IXR_HRESP: u32 = 1 << 11;
+/// A frame of sending failed: the retry limit or a late collision, a frame the bus corrupted
+/// (FreeBSD if_cgem_hw.h, `CGEM_INTR_*`, BSD-2-Clause).
+pub const IXR_TXERR: u32 = 1 << 5 | 1 << 6;
 /// The causes the driver takes: frames in and out, an overrun of receiving and a bus error.
-pub const IXR_TAKEN: u32 = IXR_RXDONE | IXR_TXDONE | IXR_RXOVR | IXR_HRESP;
+pub const IXR_TAKEN: u32 = IXR_RXDONE | IXR_TXDONE | IXR_RXOVR | IXR_HRESP | IXR_TXERR;
 
 pub const LADDRL0: usize = 0x88;
 pub const LADDRH0: usize = 0x8c;

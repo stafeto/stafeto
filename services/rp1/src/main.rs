@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! The RP1 service, first form (stafeto#1230, step 2). The logic is the library's (`rp1::run`);
-//! this file maps the two windows init gives the record `rp1` and carries the reads and writes.
+//! The RP1 service (stafeto#1230). The logic is the library's (`rp1::run`); this file maps the
+//! windows init gives the record `rp1`, carries the reads and writes, and stays alive for init to
+//! restart it if it ends: a restart beside a running driver leaves the PHY alone. A run that did
+//! not do its work ends with `NOT_READY`, which the record takes as final.
 //!
 //! - `bridge`: the PCIe bridge's registers from 0x4000 to 0xa000 of its block (the status, the
 //!   window registers and the external configuration);
@@ -18,7 +20,7 @@
 #![no_std]
 #![no_main]
 
-use abi::Access;
+use abi::{Access, Rights};
 use core::fmt::Write;
 use rp1::Hw;
 use rp1::irq::Area;
@@ -44,6 +46,17 @@ const NO_START_DATA: u64 = 1;
 const NOT_REGISTERED: u64 = 2;
 const NO_WINDOW: u64 = 3;
 const NOT_MAPPED: u64 = 4;
+/// The end of a run that stopped early: the record is marked broken at once, so the records that
+/// wait for READY start.
+const NOT_READY: u64 = 5;
+/// The end a probe of restarts makes on purpose (`probe-rp1-cycle`, `probe-rp1-follow`).
+const PROBE_END: u64 = 6;
+/// The label of the timer of the beat, and its period.
+const TIMER_LABEL: u64 = 1;
+const BEAT_NS: u64 = 2_000_000_000;
+/// The period of the look of `probe-rp1-follow`, and the life of `probe-rp1-cycle`.
+const LOOK_NS: u64 = 10_000_000;
+const CYCLE_NS: u64 = 7_000_000_000;
 
 struct Console;
 
@@ -155,14 +168,58 @@ fn main(_: u64) -> u64 {
     {
         return NOT_MAPPED;
     }
-    pause_us(START_MS * 1000);
+    // A restart does not wait: the services that come up with the system have long said theirs.
+    if !rp1::in_use(&Board) {
+        pause_us(START_MS * 1000);
+    }
     rt::println!("rp1: service starts");
     let outcome = rp1::run(&mut Board, &mut Console);
     rt::println!("rp1: done, {outcome:?}");
-    // The records that wait for this one start once the PHY is as the run left it. A run that
-    // stopped early says nothing: they start at their deadline and look at the link themselves.
-    if outcome.ready() && rt::service::ready(&s.parent).is_err() {
+    if !outcome.ready() {
+        return NOT_READY;
+    }
+    // The records that wait for this one start once the PHY is as the run left it.
+    if rt::service::ready(&s.parent).is_err() {
         rt::println!("rp1: READY was refused");
     }
-    0
+    stay(&s)
+}
+
+/// Beats for init until it ends the service.
+fn stay(s: &rt::startup::Startup) -> u64 {
+    let Ok(channel) = sys::channel_create(1) else {
+        return NOT_REGISTERED;
+    };
+    let Ok(view) = sys::handle_label(&channel, Rights::RECEIVE, TIMER_LABEL, 1) else {
+        return NOT_REGISTERED;
+    };
+    let Ok(timer) = sys::timer_create(&view, 1) else {
+        return NOT_REGISTERED;
+    };
+    let follow = cfg!(feature = "probe-rp1-follow");
+    let period = if follow { LOOK_NS } else { BEAT_NS };
+    let began = time::ticks_to_ns(time::now());
+    let mut beat_at = 0;
+    let mut used = false;
+    loop {
+        let now = time::ticks_to_ns(time::now());
+        if now >= beat_at {
+            let _ = sys::send(&s.parent, &proto_init::Method::Heartbeat.header().bytes());
+            beat_at = now + BEAT_NS;
+        }
+        if cfg!(feature = "probe-rp1-cycle") && now - began >= CYCLE_NS {
+            rt::println!("rp1: probe: ending");
+            return PROBE_END;
+        }
+        if follow {
+            let at_work = rp1::in_use(&Board);
+            if used && !at_work {
+                rt::println!("rp1: probe: ending, the driver's controller stopped");
+                return PROBE_END;
+            }
+            used |= at_work;
+        }
+        let _ = sys::timer_set(&timer, now + period);
+        let _ = sys::receive(&channel);
+    }
 }

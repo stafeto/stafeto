@@ -4,8 +4,8 @@
 //! The wire of the switch when the device is the Ethernet controller of the RP1 of the Raspberry
 //! Pi 5 (stafeto#1230): the two rings of `gem::ring` between the controller and the rings of the
 //! stack's lane (`switch::INNER.lanes`), with the books of the buffers. The same place in the
-//! service as `enawire` has for the ENA, without its epochs: a reset of the pair and a link that
-//! goes down come with later steps.
+//! service as `enawire` has for the ENA, without its epochs: a restart of the path after a fault
+//! (`restart`) is made by the switch thread itself, between two of its steps.
 //!
 //! The buffers are the object `net`: 512 of `BUFFER_LEN` bytes, 0 to 255 for receiving and 256 to
 //! 511 for sending, a frame lying `HDR_LEN` bytes into its buffer (the header stays zero). A
@@ -38,6 +38,8 @@ pub struct Counts {
     pub tx_dropped: u64,
     /// Frames the controller reported as not sent.
     pub tx_failed: u64,
+    /// Frames of sending the controller finished, sent or not.
+    pub tx_done: u64,
     /// Buffers given back twice, the stack's mistake.
     pub doubles: u64,
 }
@@ -53,6 +55,8 @@ pub struct Out {
     pub more: bool,
     /// Frames went on the sending ring: the controller must be told (STARTTX).
     pub started: bool,
+    /// The controller reported a frame as not sent: it has stopped sending.
+    pub failed: bool,
 }
 
 pub struct GemWire {
@@ -97,6 +101,29 @@ impl GemWire {
     /// Whether a frame waits on the receive ring.
     pub fn frames_waiting(&self, mem: &mut impl Mem) -> bool {
         self.ring.rx_pending(mem)
+    }
+
+    /// The frames of sending the controller has not finished.
+    pub fn tx_pending(&self) -> usize {
+        self.ring.tx_pending()
+    }
+
+    /// Restarts the path: the frames of sending still on the ring are lost and their buffers go
+    /// back to the pool, then `again` writes the rings anew with the buffers of receiving the
+    /// stack does not hold. Frames that waited on the receive ring are lost with it.
+    pub fn restart<M: Mem, E>(
+        &mut self,
+        mem: &mut M,
+        again: impl FnOnce(&mut M, &mut Rings, &mut dyn Iterator<Item = u16>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        while let Some(n) = self.ring.tx_abandon() {
+            self.book.release(n);
+            self.counts.tx_failed += 1;
+        }
+        let held = self.held;
+        let mut free = (0..RX_BUFFERS as u16)
+            .filter(|&n| cfg!(feature = "break-gem-restart-held") || !bit(&held, usize::from(n)));
+        again(mem, &mut self.ring, &mut free)
     }
 
     /// The bytes of buffer `n`, which the caller holds.
@@ -173,8 +200,10 @@ impl GemWire {
             let Some(done) = self.ring.tx_reap(mem) else {
                 break;
             };
+            self.counts.tx_done += 1;
             if !done.ok {
                 self.counts.tx_failed += 1;
+                out.failed = true;
             }
             self.book.release(done.n);
         }
@@ -235,6 +264,7 @@ impl GemWire {
 mod tests {
     extern crate std;
     use super::*;
+    use crate::gemwatch::{Action, Fault, Recovery};
     use crate::spsc::Spsc;
     use core::sync::atomic::AtomicBool;
     use gem::regs::*;
@@ -249,6 +279,9 @@ mod tests {
         hw_rx: usize,
         hw_tx: usize,
         sent: Vec<Vec<u8>>,
+        /// The next frame of sending fails with a late collision, and nothing is sent after it.
+        fail: bool,
+        halted: bool,
     }
 
     impl Mem for Dev {
@@ -283,10 +316,15 @@ mod tests {
         }
 
         fn send(&mut self) {
-            loop {
+            while !self.halted {
                 let at = TX_AT + self.hw_tx * DESC_BYTES;
                 let status = self.words[at / 4 + 1];
                 if status & TXD_USED != 0 {
+                    return;
+                }
+                if core::mem::take(&mut self.fail) {
+                    self.words[at / 4 + 1] = status | TXD_USED | TXD_LCOLL;
+                    self.halted = true;
                     return;
                 }
                 let addr = u64::from(self.words[at / 4 + 2]) << 32 | u64::from(self.words[at / 4]);
@@ -339,6 +377,8 @@ mod tests {
             hw_rx: 0,
             hw_tx: 0,
             sent: Vec::new(),
+            fail: false,
+            halted: false,
         };
         let mut ring = Rings::new(Layout {
             ring: 0x10_3fff_c000,
@@ -464,5 +504,123 @@ mod tests {
         assert_eq!(wire.counts().rx_dropped, 0);
         assert_eq!(wire.counts().doubles, 0);
         assert_eq!(wire.counts().tx_dropped, 0);
+    }
+
+    /// Lends the stack a buffer, fills it and hands a frame of 60 bytes to the wire.
+    fn stack_sends(dev: &mut Dev, lanes: &Lanes, seed: u8) -> u16 {
+        let n = lanes.tx_supply.pop().unwrap() as u16;
+        let at = usize::from(n) * BUFFER_LEN + HDR_LEN;
+        dev.net[at..at + 60].copy_from_slice(&ethernet(60, seed));
+        assert!(lanes.tx_sub.push(pack_frame(n, 60, false)));
+        n
+    }
+
+    #[test]
+    fn a_failed_send_is_reported_and_a_restart_takes_every_buffer_back() {
+        let (mut dev, mut wire) = setup();
+        let lanes = Lanes::new();
+        wire.step(&mut dev, &lanes.lane());
+        // Three frames of the stack; the first fails and the others stay on the ring.
+        dev.fail = true;
+        for seed in 0..3 {
+            stack_sends(&mut dev, &lanes, seed);
+        }
+        wire.step(&mut dev, &lanes.lane());
+        dev.send();
+        // Two frames of the wire: the stack holds them over the restart.
+        assert!(dev.arrive(&ethernet(60, 4)));
+        assert!(dev.arrive(&ethernet(60, 5)));
+        let out = wire.step(&mut dev, &lanes.lane());
+        assert!(out.failed);
+        assert_eq!(wire.tx_pending(), 2);
+        let held: Vec<u16> = core::iter::from_fn(|| lanes.rx_ready.pop())
+            .map(|w| unpack_frame(w).0)
+            .collect();
+        let mut given = Vec::new();
+        wire.restart::<Dev, ()>(&mut dev, |mem, ring, buffers| {
+            ring.init(mem);
+            for n in buffers {
+                given.push(n);
+                assert!(ring.rx_give(mem, n));
+            }
+            Ok(())
+        })
+        .unwrap();
+        (dev.hw_rx, dev.hw_tx, dev.halted) = (0, 0, false);
+        assert_eq!(given.len(), RX_BUFFERS - 2);
+        assert!(held.iter().all(|n| !given.contains(n)));
+        assert_eq!(wire.tx_pending(), 0);
+        assert_eq!(wire.counts().tx_failed, 3);
+        // The frames held come back and go to the ring; the pool is whole and traffic flows.
+        for n in held {
+            assert!(lanes.rx_back.push(u32::from(n)));
+        }
+        wire.step(&mut dev, &lanes.lane());
+        assert_eq!(wire.counts().doubles, 0);
+        assert_eq!(lanes.tx_supply.len(), TX_SHARE);
+        let sent = dev.sent.len();
+        for round in 0..600u32 {
+            stack_sends(&mut dev, &lanes, round as u8);
+            assert!(dev.arrive(&ethernet(60, round as u8)), "{round}");
+            wire.step(&mut dev, &lanes.lane());
+            dev.send();
+            while let Some(w) = lanes.rx_ready.pop() {
+                assert!(lanes.rx_back.push(u32::from(unpack_frame(w).0)));
+            }
+            wire.step(&mut dev, &lanes.lane());
+        }
+        assert_eq!(dev.sent.len(), sent + 600);
+    }
+
+    /// A half duplex line on which every third frame collides, for ten seconds in steps of a
+    /// millisecond, with the rules of the switch thread for its faults.
+    #[test]
+    fn a_line_with_collisions_all_the_time_keeps_sending() {
+        // Catches break-gem-send-ends and break-gem-send-unlimited.
+        let (mut dev, mut wire) = setup();
+        let lanes = Lanes::new();
+        let mut recovery = Recovery::default();
+        let (mut frames, mut restarts) = (0u32, 0u32);
+        let mut sent_by_second = [0usize; 10];
+        wire.step(&mut dev, &lanes.lane());
+        for ms in 0..10_000u64 {
+            let now = ms * 1_000_000;
+            if !lanes.tx_supply.is_empty() {
+                stack_sends(&mut dev, &lanes, ms as u8);
+                frames += 1;
+                dev.fail = frames.is_multiple_of(3);
+            }
+            let out = wire.step(&mut dev, &lanes.lane());
+            let before = dev.sent.len();
+            dev.send();
+            sent_by_second[ms as usize / 1000] += dev.sent.len() - before;
+            let failed = out.failed || wire.step(&mut dev, &lanes.lane()).failed;
+            let action = failed.then(|| recovery.fault(Fault::Send, now));
+            assert_ne!(action, Some(Action::End), "at {ms} ms");
+            if action == Some(Action::Restart) || recovery.due(now).is_some() {
+                wire.restart::<Dev, ()>(&mut dev, |mem, ring, buffers| {
+                    ring.init(mem);
+                    for n in buffers {
+                        assert!(ring.rx_give(mem, n));
+                    }
+                    Ok(())
+                })
+                .unwrap();
+                (dev.hw_rx, dev.hw_tx, dev.halted) = (0, 0, false);
+                restarts += 1;
+            }
+        }
+        // Eight at once, then at most one in 100 ms.
+        assert!(restarts <= 8 + 101, "{restarts}");
+        assert!(sent_by_second.iter().all(|&n| n >= 5), "{sent_by_second:?}");
+        // No buffer of sending is lost: a last restart takes back what is on the ring.
+        assert_eq!(wire.counts().doubles, 0);
+        wire.restart::<Dev, ()>(&mut dev, |mem, ring, _| {
+            ring.init(mem);
+            Ok(())
+        })
+        .unwrap();
+        wire.step(&mut dev, &lanes.lane());
+        assert_eq!(lanes.tx_supply.len(), TX_SHARE);
     }
 }

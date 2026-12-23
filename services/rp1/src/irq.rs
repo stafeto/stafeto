@@ -59,6 +59,26 @@ const CAP_MSIX: u32 = 0x11;
 const MSIX_ENABLE: u32 = 1 << 31;
 const MSIX_FUNCTION_MASK: u32 = 1 << 30;
 
+/// The registers the service may write in the blocks of the interrupt's path: the four words of
+/// inbound window 2, the three words of the MIP, the entry of the vector and, in the
+/// configuration space, a word of the capability list (the caller checks it is MSI-X's).
+pub fn allowed(area: Area, offset: usize) -> bool {
+    offset.is_multiple_of(4)
+        && match area {
+            Area::Bridge => {
+                [WIN2_BAR_LO, WIN2_BAR_HI, WIN2_REMAP_LO, WIN2_REMAP_HI].contains(&offset)
+            }
+            Area::Config => (0x40..0x100).contains(&offset),
+            Area::Mip => [MIP_CFGL_HOST, MIP_MASKL_HOST, MIP_MASKL_VPU].contains(&offset),
+            Area::Table => (ENTRY..ENTRY + 16).contains(&offset),
+        }
+}
+
+/// Whether `word`, the first of a capability, is that of MSI-X.
+pub fn is_msix_capability(word: u32) -> bool {
+    word & 0xff == CAP_MSIX
+}
+
 /// Why the interrupt was not set up: the driver then polls.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refused {
@@ -88,6 +108,27 @@ fn msix_capability<H: Hw, W: Write>(a: &Armed<'_, H, W>) -> Option<usize> {
         at = (word >> 8 & 0xfc) as usize;
     }
     None
+}
+
+/// Whether the path stands as `setup` leaves it, as far as the registers show: the window of the
+/// messages, this vector's words of the MIP, the entry and the function's MSI-X. A restarted
+/// service then writes nothing under a running driver.
+pub fn stands<H: Hw, W: Write>(a: &Armed<'_, H, W>) -> bool {
+    let Some(cap) = msix_capability(a) else {
+        return false;
+    };
+    a.area(Area::Config, 0) == RP1_ID
+        && a.area(Area::Bridge, WIN2_BAR_LO) == (MSI_PCI as u32 & !0x1f) | SIZE_4K
+        && a.area(Area::Bridge, WIN2_BAR_HI) == (MSI_PCI >> 32) as u32
+        && a.area(Area::Bridge, WIN2_REMAP_LO) == MIP_PA as u32 | 1
+        && a.area(Area::Bridge, WIN2_REMAP_HI) == (MIP_PA >> 32) as u32
+        && a.area(Area::Mip, MIP_CFGL_HOST) & VECTOR != 0
+        && a.area(Area::Mip, MIP_MASKL_HOST) & VECTOR == 0
+        && a.area(Area::Table, ENTRY) == MSI_PCI as u32
+        && a.area(Area::Table, ENTRY + 4) == (MSI_PCI >> 32) as u32
+        && a.area(Area::Table, ENTRY + 8) == msix::INPUT
+        && a.area(Area::Table, ENTRY + 12) & 1 == 0
+        && a.area(Area::Config, cap) & (MSIX_ENABLE | MSIX_FUNCTION_MASK) == MSIX_ENABLE
 }
 
 /// Sets the path up. Everything it depends on is read and checked before the first write.

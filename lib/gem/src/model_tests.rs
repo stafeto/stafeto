@@ -55,6 +55,10 @@ struct Model {
     mem: Vec<u8>,
     cache: BTreeMap<usize, ([u8; LINE], bool)>,
     // The controller.
+    /// The status bits the next frame of sending fails with, after which the transmitter stops
+    /// until it is disabled.
+    fail_tx: Option<u32>,
+    halted: bool,
     hw_tx: usize,
     hw_rx: usize,
     on: bool,
@@ -88,6 +92,8 @@ impl Model {
             started: false,
             sent: Vec::new(),
             dropped: 0,
+            fail_tx: None,
+            halted: false,
             eager: false,
             log: Rc::default(),
             regs,
@@ -176,7 +182,7 @@ impl Model {
 
     /// The controller sends what is on the ring.
     fn dev_tx(&mut self) {
-        if !self.on || !self.started {
+        if !self.on || !self.started || self.halted {
             return;
         }
         loop {
@@ -184,6 +190,12 @@ impl Model {
             let status = self.dev_read(at + 4);
             if status & TXD_USED != 0 {
                 break;
+            }
+            if let Some(bits) = self.fail_tx.take() {
+                self.dev_write(at + 4, status | TXD_USED | bits);
+                self.halted = true;
+                self.started = false;
+                return;
             }
             let addr = u64::from(self.dev_read(at + 8)) << 32 | u64::from(self.dev_read(at));
             let len = (status & TXD_LEN_MASK) as usize;
@@ -281,12 +293,23 @@ impl Bus for Model {
         self.log.borrow_mut().push(Ev::Reg(offset, value));
         if offset == NETCTL {
             self.on = value & (NETCTL_RXEN | NETCTL_TXEN) != 0;
+            if value & NETCTL_TXEN == 0 {
+                self.started = false;
+                self.halted = false;
+            }
             if value & NETCTL_STARTTX != 0 {
                 self.started = true;
                 self.step();
             }
             self.regs.insert(offset, value & !NETCTL_STARTTX);
             return;
+        }
+        // A write of a queue's base sets the controller's pointer there.
+        if offset == TXQBASE {
+            self.hw_tx = 0;
+        }
+        if offset == RXQBASE {
+            self.hw_rx = 0;
         }
         self.regs.insert(offset, value);
     }
@@ -1054,4 +1077,140 @@ fn the_counters_of_slots_wrap() {
         assert!(r.rx_give(&mut m, n));
     }
     assert_eq!((r.rx_free(), r.tx_free()), (SLOTS - 4, SLOTS - 4));
+}
+
+// ---- faults and the restart of the path ----
+
+/// A controller brought up over the model: the model, its two views and the rings.
+struct Running {
+    model: Rc<RefCell<Model>>,
+    bus: Shared,
+    mem: Shared,
+    rings: Rings,
+    up: up::Up,
+}
+
+fn brought_up() -> Running {
+    let model = Rc::new(RefCell::new(Model::new()));
+    let log = model.borrow().log.clone();
+    let mut bus = Shared(model.clone());
+    let mut mem = Shared(model.clone());
+    let mut window = LoggedWindow { log };
+    let mut rings = rings();
+    let up = up::bring_up(
+        &mut bus,
+        &mut mem,
+        &mut window,
+        &mut rings,
+        &setup(),
+        0..RX_BUFFERS,
+    )
+    .unwrap();
+    model.borrow_mut().eager = true;
+    Running {
+        model,
+        bus,
+        mem,
+        rings,
+        up,
+    }
+}
+
+impl Running {
+    fn send(&mut self, n: u16, seed: u8) -> Vec<u8> {
+        let f = frame(100, seed);
+        self.model.borrow_mut().cpu_write(n, HDR_LEN, &f);
+        assert!(self.rings.tx_push(&mut self.mem, n, f.len()));
+        self.up.start_tx(&mut self.bus);
+        f
+    }
+
+    fn restart(&mut self, buffers: impl Iterator<Item = u16>) {
+        self.up
+            .restart(&mut self.bus, &mut self.mem, &mut self.rings, buffers)
+            .unwrap();
+    }
+
+    fn receive(&mut self, seed: u8) -> Option<u16> {
+        let f = frame(80, seed);
+        assert!(self.model.borrow_mut().dev_rx(&f));
+        let rx = self.rings.rx_take(&mut self.mem)?;
+        assert!(rx.ok);
+        let got = self.model.borrow_mut().cpu_read(rx.n, HDR_LEN, rx.len);
+        assert_eq!(got, f);
+        Some(rx.n)
+    }
+}
+
+#[test]
+fn a_failed_send_stops_the_transmitter_until_the_path_is_restarted() {
+    for bits in [TXD_RLIMIT, TXD_CORRUPT, TXD_LCOLL] {
+        let mut run = brought_up();
+        run.up.enable_interrupts(&mut run.bus);
+        run.send(256, 1);
+        assert!(run.rings.tx_reap(&mut run.mem).unwrap().ok);
+        run.model.borrow_mut().fail_tx = Some(bits);
+        run.send(257, 2);
+        assert!(!run.rings.tx_reap(&mut run.mem).unwrap().ok, "{bits:#x}");
+        run.send(258, 3);
+        assert!(run.rings.tx_reap(&mut run.mem).is_none(), "stopped");
+        assert_eq!(run.rings.tx_abandon(), Some(258));
+        assert_eq!(run.rings.tx_abandon(), None);
+        run.model.borrow_mut().regs.remove(&IER);
+        run.restart(0..RX_BUFFERS);
+        assert_eq!(run.model.borrow().regs[&IER], IXR_TAKEN);
+        let f = run.send(259, 4);
+        assert!(run.rings.tx_reap(&mut run.mem).unwrap().ok);
+        assert_eq!(run.model.borrow().sent.last(), Some(&f));
+    }
+}
+
+#[test]
+fn a_restart_keeps_the_buffers_the_program_holds_and_receives_from_the_first_slot() {
+    let mut run = brought_up();
+    // Ten frames taken and not given back, then the restart.
+    let held: Vec<u16> = (0..10).map(|i| run.receive(i).unwrap()).collect();
+    run.restart((0..RX_BUFFERS).filter(|n| !held.contains(n)));
+    assert_eq!(run.rings.rx_free(), held.len());
+    // Every given slot takes a frame, and the next one finds no buffer.
+    for i in 0..RX_BUFFERS as usize - held.len() {
+        let n = run.receive(i as u8).unwrap();
+        assert!(!held.contains(&n));
+    }
+    assert!(!run.model.borrow_mut().dev_rx(&frame(80, 1)));
+    // A buffer the program gives back fills the next slot and the controller goes on there.
+    assert!(run.rings.rx_give(&mut run.mem, held[0]));
+    assert_eq!(run.receive(9), Some(held[0]));
+}
+
+#[test]
+fn a_link_that_comes_up_at_another_speed_changes_the_configuration() {
+    // Catches break-speed-kept.
+    let mut run = brought_up();
+    let before = run.model.borrow().regs[&NETCFG];
+    up::set_speed(
+        &mut run.bus,
+        Speed {
+            mbit: 100,
+            duplex: Duplex::Full,
+        },
+    );
+    let after = run.model.borrow().regs[&NETCFG];
+    assert_eq!(after, before & !NETCFG_1000);
+    assert_eq!(
+        after & (NETCFG_100 | NETCFG_1000 | NETCFG_FDEN),
+        NETCFG_100 | NETCFG_FDEN
+    );
+}
+
+#[test]
+fn a_transmitter_that_stays_busy_is_not_restarted_and_the_rings_are_left() {
+    let mut run = brought_up();
+    run.send(256, 1);
+    run.model.borrow_mut().regs.insert(TXSR, TXSR_TXGO);
+    let before = run.model.borrow().ring.clone();
+    assert!(run.up.halt(&mut run.bus).is_err());
+    assert_eq!(run.model.borrow().ring, before);
+    let regs = run.model.borrow().regs[&NETCTL];
+    assert_eq!(regs & (NETCTL_RXEN | NETCTL_TXEN), 0);
 }

@@ -148,6 +148,9 @@ pi5-gem-net = ["pi5-rp1-phy"]
 # The table of the image of the release (`cargo xtask pi5 --release-image`): the shell with the
 # network and the SSH server. With `pi5-qemu` the network service drives the Virtio device.
 pi5-shell-net = ["pi5-gem-net"]
+# The probe of restarts of the Ethernet driver and `rp1` (`cargo xtask pi5 --gem-net --gem-cycle*`):
+# the ends their probe features make on purpose are not counted toward a broken record.
+pi5-gem-cycle = ["pi5-gem-net"]
 table-rtbench-vz = []
 table-rtbench-posix = []
 table-rtbench-posix-vz = []

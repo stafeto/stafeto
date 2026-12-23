@@ -27,3 +27,7 @@ break-early-enable = []
 break-window-early = []
 # The RP1 is touched without the proof that the PCIe link is up and its window is in place.
 break-link-unchecked = []
+# A link that comes up at another speed leaves the configuration as it was.
+break-speed-kept = []
+# A new owner of the interrupt's vector does not open it.
+break-msix-not-opened = []
