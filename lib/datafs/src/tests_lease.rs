@@ -1130,6 +1130,47 @@ fn a_part_that_would_take_a_lease_beyond_the_limits_waits_for_one_to_end() {
 }
 
 #[test]
+fn parts_queued_ahead_take_turns_with_the_jobs_of_other_files() {
+    let mut fx = fixture();
+    let lease = fx.write_lease(A, fx.ha);
+    let other = fx
+        .rig
+        .open(C, b"/e/g", p::WRITE | p::CREATE, 0o666)
+        .unwrap();
+    // A waiter of the file at ticket 1, a job of another file at 2, and two parts of the holder
+    // that are queued already: the part that runs is replaced by a newer one, so the holder always
+    // has one queued, and the other job runs by the second choice all the same.
+    let part = part_job(Method::PwriteFrom, fx.ha, lease, true);
+    let waiter = read_job(fx.hb);
+    let aside = pwrite_job(other);
+    let mut queued = [
+        (1, B, &waiter),
+        (2, C, &aside),
+        (3, A, &part),
+        (4, A, &part),
+    ];
+    let mut ran = Vec::new();
+    for next in 5..11 {
+        let cands: Vec<Candidate<'_>> = queued
+            .iter()
+            .enumerate()
+            .map(|(i, &(ticket, owner, request))| Candidate {
+                id: i,
+                ticket,
+                owner,
+                queued_at: 0,
+                request,
+            })
+            .collect();
+        let i = fx.rig.server.pick(&cands).run.unwrap();
+        ran.push(queued[i].1);
+        // Each job that ran comes again with a newer ticket.
+        queued[i].0 = next;
+    }
+    assert_eq!(ran, [A, C, A, C, A, C]);
+}
+
+#[test]
 fn the_parts_of_one_lease_run_one_at_a_time_in_the_order_they_came() {
     let mut fx = fixture();
     let lease = fx.write_lease(A, fx.ha);

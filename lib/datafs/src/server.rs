@@ -430,6 +430,9 @@ pub struct Server {
     /// The leases held changed since the worker published their numbers; a job that may have
     /// changed the volume ran since the worker last found nothing to do after a job (`owed.rs`).
     lease_unpub: bool,
+    /// The lease whose part the last choice of `pick` ran at a place borrowed from a waiter: the
+    /// next choice goes to the oldest job beside that lease.
+    borrowed: core::cell::Cell<Option<usize>>,
     work_hint: bool,
     #[cfg(test)]
     pub(crate) tail_steps: u32,
@@ -749,6 +752,7 @@ impl Server {
             tail_hint: false,
             lease_hint: false,
             lease_unpub: false,
+            borrowed: core::cell::Cell::new(None),
             work_hint: false,
             #[cfg(test)]
             tail_steps: 0,
