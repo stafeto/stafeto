@@ -90,6 +90,10 @@ impl GemSwitch {
         ]) {
             cell.store(value, Ordering::Relaxed);
         }
+        if cfg!(feature = "probe-gem-die") && c.rx >= 1000 {
+            rt::println!("net: gem probe: ending with frames arriving");
+            sys::process_exit(crate::STOPPED)
+        }
         if out.passed && lane.stack_told.tell() {
             lane.wake_stack(crate::RX);
         }
