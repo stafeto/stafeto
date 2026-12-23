@@ -2884,6 +2884,7 @@ dependencies = [
  "frame-load",
  "fscommon",
  "init",
+ "kboot",
  "kcore",
  "layer",
  "layerd",
