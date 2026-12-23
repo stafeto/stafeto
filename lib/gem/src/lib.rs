@@ -15,6 +15,7 @@
 pub mod inbound;
 #[cfg(test)]
 mod model_tests;
+pub mod msix;
 pub mod phy;
 pub mod regs;
 pub mod ring;

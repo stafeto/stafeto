@@ -435,12 +435,11 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
             }
             let errors: u64 = totals.errors.iter().sum();
             rt::println!(
-                "net: gem controller tx {} rx {} errors {errors}, txsr {:#x} rxsr {:#x} isr {:#x}",
+                "net: gem controller tx {} rx {} errors {errors}, txsr {:#x} rxsr {:#x}",
                 totals.tx,
                 totals.rx,
                 st.txsr,
-                st.rxsr,
-                st.isr
+                st.rxsr
             );
             let w = |i: usize| gem_switch::WIRE[i].load(core::sync::atomic::Ordering::Relaxed);
             rt::println!(

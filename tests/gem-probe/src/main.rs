@@ -304,8 +304,8 @@ fn main(_: u64) -> u64 {
     );
     let _ = writeln!(
         out,
-        "gem-probe: txsr {:#x} rxsr {:#x} isr {:#x}",
-        stats.txsr, stats.rxsr, stats.isr
+        "gem-probe: txsr {:#x} rxsr {:#x}",
+        stats.txsr, stats.rxsr
     );
     for (name, value) in up::ERROR_NAMES.iter().zip(stats.errors) {
         if value != 0 {

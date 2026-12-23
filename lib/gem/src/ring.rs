@@ -186,18 +186,24 @@ impl Rings {
     }
 
     /// The receive slots free for a buffer.
+    /// Starts the counters of slots at `at` (the test of their wrap).
+    #[cfg(test)]
+    pub(crate) fn start_counts_at(&mut self, at: u32) {
+        (self.rx_prod, self.rx_cons, self.tx_prod, self.tx_cons) = (at, at, at, at);
+    }
+
     pub fn rx_free(&self) -> usize {
-        SLOTS - (self.rx_prod - self.rx_cons) as usize
+        SLOTS - (self.rx_prod.wrapping_sub(self.rx_cons)) as usize
     }
 
     /// The sending slots free for a frame.
     pub fn tx_free(&self) -> usize {
-        SLOTS - (self.tx_prod - self.tx_cons) as usize
+        SLOTS - (self.tx_prod.wrapping_sub(self.tx_cons)) as usize
     }
 
     /// The frames of sending the controller has not finished.
     pub fn tx_pending(&self) -> usize {
-        (self.tx_prod - self.tx_cons) as usize
+        (self.tx_prod.wrapping_sub(self.tx_cons)) as usize
     }
 
     /// Gives buffer `n` to the controller for a frame. False when every slot is given already.
@@ -220,7 +226,7 @@ impl Rings {
         m.write(at, (addr as u32 & !(RXD_USED | RXD_WRAP)) | wrap);
         m.wmb();
         self.rx_buf[i] = n;
-        self.rx_prod += 1;
+        self.rx_prod = self.rx_prod.wrapping_add(1);
         true
     }
 
@@ -238,7 +244,7 @@ impl Rings {
         m.rmb();
         let status = m.read(at + 4);
         let n = self.rx_buf[i];
-        self.rx_cons += 1;
+        self.rx_cons = self.rx_cons.wrapping_add(1);
         if !cfg!(feature = "break-no-invalidate-after") {
             m.clean_invalidate(n, 0, HDR_LEN + RX_BYTES);
         }
@@ -278,7 +284,7 @@ impl Rings {
         m.write(at + 4, len as u32 | TXD_LAST | wrap);
         m.wmb();
         self.tx_buf[i] = n;
-        self.tx_prod += 1;
+        self.tx_prod = self.tx_prod.wrapping_add(1);
         true
     }
 
@@ -295,7 +301,7 @@ impl Rings {
         }
         m.rmb();
         let n = self.tx_buf[i];
-        self.tx_cons += 1;
+        self.tx_cons = self.tx_cons.wrapping_add(1);
         Some(Tx {
             n,
             ok: status & (TXD_RLIMIT | TXD_CORRUPT | TXD_LCOLL) == 0,
@@ -304,7 +310,9 @@ impl Rings {
 
     /// The proof for the registers: all the receive slots are given.
     pub fn complete(&self) -> Option<Complete> {
-        (self.rx_prod - self.rx_cons == SLOTS as u32 && self.rx_cons == 0 && self.tx_prod == 0)
+        (self.rx_prod.wrapping_sub(self.rx_cons) == SLOTS as u32
+            && self.rx_cons == 0
+            && self.tx_prod == 0)
             .then_some(Complete(()))
     }
 }

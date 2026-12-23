@@ -110,11 +110,13 @@ impl HwMem {
 
 impl Mem for HwMem {
     fn read(&mut self, at: usize) -> u32 {
+        assert!(at.is_multiple_of(4) && at < gem::ring::OBJECT_BYTES);
         // SAFETY: `at` is a word of the object of the rings (`new`).
         unsafe { core::ptr::read_volatile((self.ring + at) as *const u32) }
     }
 
     fn write(&mut self, at: usize, value: u32) {
+        assert!(at.is_multiple_of(4) && at < gem::ring::OBJECT_BYTES);
         // SAFETY: as for `read`.
         unsafe { core::ptr::write_volatile((self.ring + at) as *mut u32, value) }
     }

@@ -1041,3 +1041,17 @@ fn registers_that_read_all_ones_are_refused_and_bound_no_loop() {
     let caps = up::caps(&m).unwrap();
     assert_eq!((caps.screeners1, caps.screeners2), (16, 32));
 }
+
+#[test]
+fn the_counters_of_slots_wrap() {
+    let mut m = Model::new();
+    let mut r = rings();
+    r.init(&mut m);
+    r.start_counts_at(u32::MAX - 1);
+    assert_eq!((r.rx_free(), r.tx_free()), (SLOTS, SLOTS));
+    for n in 0..4 {
+        assert!(r.tx_push(&mut m, 256 + n, 60));
+        assert!(r.rx_give(&mut m, n));
+    }
+    assert_eq!((r.rx_free(), r.tx_free()), (SLOTS - 4, SLOTS - 4));
+}

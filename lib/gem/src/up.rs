@@ -70,7 +70,6 @@ pub struct Stats {
     pub errors: [u32; 14],
     pub txsr: u32,
     pub rxsr: u32,
-    pub isr: u32,
 }
 
 /// The names of `Stats::errors`, in order.
@@ -274,6 +273,23 @@ pub fn bring_up(
 }
 
 impl Up {
+    /// Lets the controller raise its interrupt line for the causes of `IXR_TAKEN`; the caller
+    /// has bound the line.
+    pub fn enable_interrupts(&self, bus: &mut impl Bus) {
+        bus.write(IER, IXR_TAKEN);
+    }
+
+    /// The causes of the interrupt, cleared by writing them back. The read comes first in the
+    /// handling: its answer does not pass the descriptor writes the controller posted before
+    /// (the ordering of PCIe). 0 is a spurious interrupt.
+    pub fn take_interrupts(&self, bus: &mut impl Bus) -> u32 {
+        let causes = bus.read(ISR);
+        if causes != 0 {
+            bus.write(ISR, causes);
+        }
+        causes
+    }
+
     /// Tells the controller there are frames on the sending ring.
     pub fn start_tx(&self, bus: &mut impl Bus) {
         bus.write(NETCTL, self.netctl | NETCTL_STARTTX);
@@ -330,7 +346,6 @@ pub fn stats(bus: &mut impl Bus) -> Stats {
         errors: [0; 14],
         txsr: bus.read(TXSR),
         rxsr: bus.read(RXSR),
-        isr: bus.read(ISR),
     };
     for (slot, reg) in out.errors.iter_mut().zip(errors) {
         *slot = bus.read(reg);

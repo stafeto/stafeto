@@ -45,7 +45,16 @@ pub const RXQBASE: usize = 0x18;
 pub const TXQBASE: usize = 0x1c;
 pub const RXSR: usize = 0x20;
 pub const ISR: usize = 0x24;
+/// The interrupt registers: the causes (cleared by writing them back), the enable and the disable
+/// of each, one bit a cause (OpenBSD if_cad.c, `GEM_ISR`, `GEM_IER`, `GEM_IDR`, `GEM_IXR_*`).
+pub const IER: usize = 0x28;
 pub const IDR: usize = 0x2c;
+pub const IXR_RXDONE: u32 = 1 << 1;
+pub const IXR_TXDONE: u32 = 1 << 7;
+pub const IXR_RXOVR: u32 = 1 << 10;
+pub const IXR_HRESP: u32 = 1 << 11;
+/// The causes the driver takes: frames in and out, an overrun of receiving and a bus error.
+pub const IXR_TAKEN: u32 = IXR_RXDONE | IXR_TXDONE | IXR_RXOVR | IXR_HRESP;
 
 pub const LADDRL0: usize = 0x88;
 pub const LADDRH0: usize = 0x8c;
