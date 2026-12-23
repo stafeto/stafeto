@@ -906,9 +906,24 @@ fn the_window_maps_64_gib_of_memory_at_the_pci_address_of_the_dma_offset() {
     w.close();
     let b = w.bridge();
     assert_eq!(b.regs[&inbound::BAR_LO], 0);
-    assert_eq!(b.regs[&inbound::BAR_HI], 0);
-    assert_eq!(b.regs[&inbound::REMAP_LO], 1);
+    assert_eq!(b.regs[&inbound::REMAP_LO], 0);
     assert!(!w.is_open());
+}
+
+#[test]
+fn closing_never_puts_an_open_window_of_an_earlier_instance_back() {
+    let mut bridge = FakeBridge {
+        regs: BTreeMap::new(),
+    };
+    // A driver died with its window open; the next one opens and closes.
+    bridge.regs.insert(inbound::BAR_LO, inbound::SIZE_FIELD);
+    bridge.regs.insert(inbound::BAR_HI, 0x10);
+    bridge.regs.insert(inbound::REMAP_LO, inbound::REMAP_EN);
+    let mut w = Window::new(bridge);
+    w.open();
+    w.close();
+    assert_eq!(w.bridge().regs[&inbound::BAR_LO], 0, "size 0: no address");
+    assert_eq!(w.bridge().regs[&inbound::REMAP_LO], 0, "not enabled");
 }
 
 // ---- the RGMII delays of the PHY ----
