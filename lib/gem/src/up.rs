@@ -100,8 +100,17 @@ impl Stats {
 /// A controller brought up: the write shadow of NETCTL and what the controller reported.
 pub struct Up {
     netctl: u32,
+    /// The causes are enabled.
+    interrupts: bool,
     pub caps: Caps,
 }
+
+/// The transmitter did not go idle: the rings may not be written anew.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Busy;
+
+/// The pause after both directions are off, for a frame the controller is still writing.
+const SETTLE_US: u32 = 100;
 
 const SCREENERS1_MAX: u32 = 16;
 const SCREENERS2_MAX: u32 = 32;
@@ -192,24 +201,37 @@ pub fn configure(bus: &mut impl Bus, setup: &Setup) {
         | NETCFG_UCASTHASHEN
         | NETCFG_RXCSUMEN
         | NETCFG_SGMIIEN
-        | NETCFG_PCSSEL
-        | NETCFG_100
-        | NETCFG_1000
-        | NETCFG_FDEN);
-    if setup.speed.duplex == Duplex::Full {
-        cfg |= NETCFG_FDEN;
-    }
-    match setup.speed.mbit {
-        1000 => cfg |= NETCFG_100 | NETCFG_1000,
-        100 => cfg |= NETCFG_100,
-        _ => {}
-    }
-    bus.write(NETCFG, cfg);
+        | NETCFG_PCSSEL);
+    bus.write(NETCFG, with_speed(cfg, setup.speed));
     let mut dma = bus.read(DMACR);
     dma |= DMACR_DMA64 | DMACR_AHBDISC | DMACR_TXSIZE | DMACR_RXSIZE_8K | DMACR_BLEN_16;
     dma &= !(DMACR_ES_DESCR | DMACR_ES_PDATA | DMACR_TXCSUMEN | DMACR_RXBUF_MASK | DMACR_BLEN_MASK);
     dma |= DMACR_BLEN_16 | ring::RX_UNITS << DMACR_RXBUF_SHIFT;
     bus.write(DMACR, dma);
+}
+
+fn with_speed(cfg: u32, speed: Speed) -> u32 {
+    let mut cfg = cfg & !(NETCFG_100 | NETCFG_1000 | NETCFG_FDEN);
+    if speed.duplex == Duplex::Full {
+        cfg |= NETCFG_FDEN;
+    }
+    match speed.mbit {
+        1000 => cfg |= NETCFG_100 | NETCFG_1000,
+        100 => cfg |= NETCFG_100,
+        _ => {}
+    }
+    cfg
+}
+
+/// The configuration of the speed and duplex of a link that came up, on a running controller
+/// (OpenBSD if_cad.c, `cad_mii_statchg`). The clock of sending at each speed is the clock
+/// block's own doing on the RP1.
+pub fn set_speed(bus: &mut impl Bus, speed: Speed) {
+    if cfg!(feature = "break-speed-kept") {
+        return;
+    }
+    let cfg = bus.read(NETCFG);
+    bus.write(NETCFG, with_speed(cfg, speed));
 }
 
 /// Points the controller at the rings and parks its other queues on the dummy descriptors.
@@ -269,14 +291,56 @@ pub fn bring_up(
         Some(netctl) => netctl,
         None => enable(bus, &complete),
     };
-    Ok(Up { netctl, caps })
+    Ok(Up {
+        netctl,
+        interrupts: false,
+        caps,
+    })
 }
 
 impl Up {
     /// Lets the controller raise its interrupt line for the causes of `IXR_TAKEN`; the caller
     /// has bound the line.
-    pub fn enable_interrupts(&self, bus: &mut impl Bus) {
+    pub fn enable_interrupts(&mut self, bus: &mut impl Bus) {
+        self.interrupts = true;
         bus.write(IER, IXR_TAKEN);
+    }
+
+    /// Restarts the data path after a fault, the window staying open: both directions off, the
+    /// rings written anew with `buffers` given for receiving, the controller pointed at their
+    /// start, the causes cleared, both directions on. The frames of sending still on the ring are
+    /// the caller's to take back first (`Rings::tx_abandon`).
+    pub fn restart(
+        &mut self,
+        bus: &mut impl Bus,
+        mem: &mut impl Mem,
+        rings: &mut Rings,
+        buffers: impl Iterator<Item = u16>,
+    ) -> Result<(), Busy> {
+        bus.write(IDR, !0);
+        self.netctl &= !(NETCTL_RXEN | NETCTL_TXEN);
+        bus.write(NETCTL, self.netctl);
+        if !wait_tx_idle(bus) {
+            return Err(Busy);
+        }
+        bus.pause_us(SETTLE_US);
+        rings.init(mem);
+        for n in buffers {
+            if !rings.rx_give(mem, n) {
+                break;
+            }
+        }
+        let complete = rings.restarted().ok_or(Busy)?;
+        point_at_rings(bus, &self.caps, rings.layout(), &complete);
+        bus.write(TXSR, !0);
+        bus.write(RXSR, !0);
+        self.take_interrupts(bus);
+        self.netctl |= NETCTL_RXEN | NETCTL_TXEN;
+        bus.write(NETCTL, self.netctl);
+        if self.interrupts {
+            bus.write(IER, IXR_TAKEN);
+        }
+        Ok(())
     }
 
     /// The causes of the interrupt, cleared by writing them back. The read comes first in the
@@ -300,19 +364,24 @@ impl Up {
     pub fn stop(&mut self, bus: &mut impl Bus, window: &mut impl Inbound) -> bool {
         self.netctl &= !(NETCTL_RXEN | NETCTL_TXEN);
         bus.write(NETCTL, self.netctl);
-        let mut waited = 0;
-        let idle = loop {
-            if bus.read(TXSR) & TXSR_TXGO == 0 {
-                break true;
-            }
-            if waited >= 10_000 {
-                break false;
-            }
-            bus.pause_us(10);
-            waited += 10;
-        };
+        let idle = wait_tx_idle(bus);
         window.close();
         idle
+    }
+}
+
+/// Waits at most 10 ms for the transmitter to go idle; true when it did.
+fn wait_tx_idle(bus: &impl Bus) -> bool {
+    let mut waited = 0;
+    loop {
+        if bus.read(TXSR) & TXSR_TXGO == 0 {
+            return true;
+        }
+        if waited >= 10_000 {
+            return false;
+        }
+        bus.pause_us(10);
+        waited += 10;
     }
 }
 

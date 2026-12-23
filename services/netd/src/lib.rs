@@ -21,6 +21,7 @@ pub mod demux;
 pub mod enawire;
 pub mod frames;
 pub mod gates;
+pub mod gemwatch;
 pub mod gemwire;
 pub mod groups;
 pub mod home;

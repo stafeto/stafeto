@@ -21,3 +21,72 @@ pub const TEST: u32 = 1 << 1;
 /// Acknowledges the last message.
 pub const IACK: u32 = 1 << 2;
 pub const IACK_EN: u32 = 1 << 3;
+
+/// Makes the vector's messages flow for a new owner of the line. A stop clears `ENABLE`, and an
+/// owner that ended between a message and its `IACK` left the RP1 waiting for it, after which no
+/// message comes.
+pub fn open(bus: &mut impl crate::Bus) {
+    if cfg!(feature = "break-msix-not-opened") {
+        return;
+    }
+    bus.write(CFG_SET, ENABLE | IACK_EN);
+    bus.write(CFG_SET, IACK);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Bus;
+
+    /// `MSIX_CFG_6` as the RP1 treats it: a message goes out when the line is enabled, up and no
+    /// message waits for its `IACK`.
+    #[derive(Default)]
+    struct Vector {
+        cfg: u32,
+        waits: bool,
+        messages: u32,
+    }
+
+    impl Vector {
+        fn send(&mut self) {
+            if self.cfg & (ENABLE | TEST) == ENABLE | TEST && !self.waits {
+                self.messages += 1;
+                self.waits = self.cfg & IACK_EN != 0;
+            }
+        }
+    }
+
+    impl Bus for Vector {
+        fn read(&self, _: usize) -> u32 {
+            self.cfg
+        }
+        fn write(&mut self, offset: usize, value: u32) {
+            match offset {
+                CFG_SET => {
+                    if value & IACK != 0 {
+                        self.waits = false;
+                    }
+                    self.cfg |= value & !IACK;
+                    self.send();
+                }
+                CFG_CLR => self.cfg &= !value,
+                _ => panic!("{offset:#x}"),
+            }
+        }
+        fn pause_us(&self, _: u32) {}
+    }
+
+    #[test]
+    fn a_new_owner_gets_messages_after_a_stop_and_a_lost_acknowledgement() {
+        // What the service `rp1` set, one message not acknowledged, then init's stop.
+        let mut v = Vector {
+            cfg: ENABLE | IACK_EN,
+            waits: true,
+            messages: 0,
+        };
+        v.write(CFG_CLR, ENABLE);
+        open(&mut v);
+        v.write(CFG_SET, TEST);
+        assert_eq!(v.messages, 1);
+    }
+}
