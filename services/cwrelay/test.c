@@ -91,6 +91,7 @@ int main(int argc, char **argv)
     assert(used > 100 && used < sizeof body && body[0] == 10);
     assert(memmem(body, used, "cwrelay.sent", 12) && memmem(body, used, "cwrelay.cpu_ms", 14));
     assert(memmem(body, used, "stafeto-cwrelay", 15) && memmem(body, used, "cwrelay.console_lost", 20));
+    assert(memmem(body, used, "service.instance.id", 19) && memmem(body, used, r.instance, strlen(r.instance)));
     assert(!encode_metrics(body, 50, &r, 3, 4096, 77, (const uint64_t[4]){0}, 1));
     shutdown_relay(&r);
     assert(!r.role.id[0] && !r.role.secret[0] && !r.role.token[0] && !r.token[0]);
