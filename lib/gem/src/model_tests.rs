@@ -1030,3 +1030,14 @@ fn the_rp1_is_refused_behind_a_dead_link_or_a_moved_window() {
     );
     assert!(reachable(&bridge_of(!0, !0, !0)).is_err());
 }
+
+#[test]
+fn registers_that_read_all_ones_are_refused_and_bound_no_loop() {
+    let mut m = Model::new();
+    m.regs.insert(MODULE_ID, !0);
+    assert_eq!(up::caps(&m), Err(up::Error::NotAGem(!0)));
+    let mut m = Model::new();
+    m.regs.insert(CFG8, !0);
+    let caps = up::caps(&m).unwrap();
+    assert_eq!((caps.screeners1, caps.screeners2), (16, 32));
+}

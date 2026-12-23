@@ -19,7 +19,7 @@ use crate::inbound::Inbound;
 use crate::phy::Duplex;
 use crate::regs::*;
 use crate::ring::{self, Complete, Layout, Mem, Rings};
-use crate::{Bus, MODULE_ID, NETCTL_MDEN};
+use crate::{Bus, MODULE_ID, MODULE_ID_RP1, NETCTL_MDEN};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -104,13 +104,18 @@ pub struct Up {
     pub caps: Caps,
 }
 
+const SCREENERS1_MAX: u32 = 16;
+const SCREENERS2_MAX: u32 = 32;
+
 /// Reads the identity and the capabilities.
 pub fn caps(bus: &impl Bus) -> Result<Caps, Error> {
+    // The whole word: all ones, which a register of a dead link reads, passes any comparison of a
+    // part of it.
     let id = bus.read(MODULE_ID);
-    let version = id >> 16 & 0xfff;
-    if version < 7 {
+    if id != MODULE_ID_RP1 {
         return Err(Error::NotAGem(id));
     }
+    let version = id >> 16 & 0xfff;
     let cfg6 = bus.read(CFG6);
     if cfg6 & CFG6_DMA64 == 0 {
         return Err(Error::No64Bit);
@@ -119,8 +124,9 @@ pub fn caps(bus: &impl Bus) -> Result<Caps, Error> {
     Ok(Caps {
         version,
         queues: 1 | (cfg6 & CFG6_PRIQ_MASK),
-        screeners1: cfg8 >> 24 & 0xff,
-        screeners2: cfg8 >> 16 & 0xff,
+        // The registers of the screeners are 16 and 32: a larger count would walk into others.
+        screeners1: (cfg8 >> 24 & 0xff).min(SCREENERS1_MAX),
+        screeners2: (cfg8 >> 16 & 0xff).min(SCREENERS2_MAX),
     })
 }
 
