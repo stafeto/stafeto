@@ -427,18 +427,55 @@ const GEM_DMA: &[super::Dma] = &[
     },
 ];
 
-/// Stops the controller if the program ends: receiving and sending off (the management port
-/// stays), so that it writes no more into memory that init takes back with the DMA objects.
-#[cfg(any(feature = "pi5-gem", feature = "pi5-gem-net"))]
+/// Stops the controller when the instance that drives it ends, before init takes the DMA objects
+/// back (design of the driver, section 12.2, finding 2): receiving and sending off (the management
+/// port stays), then the wait until the transmitter is idle (TXSR.TXGO = 0). Both only while the
+/// PCIe link is up: a register of the RP1 behind a dead link must not be touched.
+#[cfg(any(test, feature = "pi5-gem", feature = "pi5-gem-net"))]
 const GEM_STOP: [super::Write; 1] = [super::Write {
     window: "gem",
     offset: 0,
     bits: 32,
     value: 0x10,
     settled: 0xffff_ffff,
-    only_if: None,
-    confirm: None,
+    only_if: Some(super::Gate {
+        window: "bridge",
+        offset: BRIDGE_STATUS,
+        bits: BRIDGE_DL_ACTIVE,
+    }),
+    confirm: Some(super::Confirm {
+        window: "gem",
+        offset: 0x14,
+        mask: 1 << 3,
+        value: 0,
+    }),
 }];
+
+/// The status of the PCIe link in the bridge page init gives the drivers (register 0x4068), and
+/// its data link layer bit.
+#[cfg(any(test, feature = "pi5-gem", feature = "pi5-gem-net"))]
+const BRIDGE_STATUS: u64 = 0x68;
+#[cfg(any(test, feature = "pi5-gem", feature = "pi5-gem-net"))]
+const BRIDGE_DL_ACTIVE: u32 = 1 << 5;
+
+/// Closes the bridge's inbound window 0 whatever the controller did (it has no sign that the
+/// receiver is at rest, so the closed window is the boundary): the size of the PCI side to 0
+/// (BAR_LO, 0x402c), then the enable of the CPU side off (REMAP_LO, 0x40ac), each read back.
+#[cfg(any(test, feature = "pi5-gem", feature = "pi5-gem-net"))]
+const GEM_CLOSE: [super::Write; 2] = [close_word(0x2c), close_word(0xac)];
+
+#[cfg(any(test, feature = "pi5-gem", feature = "pi5-gem-net"))]
+const fn close_word(offset: u64) -> super::Write {
+    super::Write {
+        window: "bridge",
+        offset,
+        bits: 32,
+        value: 0,
+        settled: 0xffff_ffff,
+        only_if: None,
+        confirm: None,
+    }
+}
 
 /// The probe of the Ethernet controller (tests/gem-probe, `cargo xtask pi5 --gem-probe`,
 /// stafeto#1230 step 3): a client of init with the console, the controller's registers and a
@@ -504,7 +541,7 @@ pub const GEM_PROBE: Record = Record {
     dma: GEM_DMA,
     quiesce: &GEM_STOP,
     start: &[],
-    release: &[],
+    release: &GEM_CLOSE,
     waits: &[super::Wait {
         service: "rp1",
         deadline_ms: 40_000,
@@ -596,7 +633,7 @@ pub const NETD_GEM: Record = Record {
     dma: GEM_NET_DMA,
     quiesce: &GEM_STOP,
     start: &[],
-    release: &[],
+    release: &GEM_CLOSE,
     restart: Restart::Never,
     waits: &[super::Wait {
         service: "rp1",
@@ -618,3 +655,72 @@ pub const TABLE: &[Record] = &{
     out[N + 1] = NETD_GEM;
     out
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::table::{Confirm, Gate, Record, Write};
+    use std::vec::Vec;
+
+    /// A controller behind the bridge: whether the link is up and the transmitter still busy, and
+    /// what init wrote.
+    struct Model {
+        link: bool,
+        busy: bool,
+        writes: Vec<(&'static str, u64, u32)>,
+    }
+
+    impl crate::device::Regs for Model {
+        fn write(&mut self, _: &Record, q: &Write) -> bool {
+            self.writes.push((q.window, q.offset, q.value));
+            true
+        }
+        fn confirmed(&mut self, _: &Record, c: Confirm) -> bool {
+            assert_eq!((c.window, c.offset, c.mask, c.value), ("gem", 0x14, 8, 0));
+            !self.busy
+        }
+        fn gate_open(&mut self, _: &Record, g: Gate) -> bool {
+            assert_eq!((g.window, g.offset, g.bits), ("bridge", 0x68, 1 << 5));
+            self.link
+        }
+    }
+
+    fn stop(link: bool, busy: bool) -> (bool, Model) {
+        let record = Record {
+            quiesce: &GEM_STOP,
+            release: &GEM_CLOSE,
+            ..crate::table::aws::CONSOLE
+        };
+        let mut model = Model {
+            link,
+            busy,
+            writes: Vec::new(),
+        };
+        let held = crate::device::stop(&record, &mut model);
+        (held, model)
+    }
+
+    const CLOSE: [(&str, u64, u32); 2] = [("bridge", 0x2c, 0), ("bridge", 0xac, 0)];
+
+    #[test]
+    fn a_stopped_controller_gives_its_memory_back_with_the_window_closed() {
+        let (held, model) = stop(true, false);
+        assert!(held);
+        assert_eq!(model.writes[0], ("gem", 0, 0x10));
+        assert_eq!(model.writes[1..], CLOSE);
+    }
+
+    #[test]
+    fn a_transmitter_that_stays_busy_keeps_the_memory_and_still_closes_the_window() {
+        let (held, model) = stop(true, true);
+        assert!(!held);
+        assert_eq!(model.writes[1..], CLOSE);
+    }
+
+    #[test]
+    fn a_dead_link_leaves_the_controller_alone_and_closes_the_window() {
+        let (held, model) = stop(false, true);
+        assert!(held);
+        assert_eq!(model.writes[..], CLOSE);
+    }
+}
