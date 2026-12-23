@@ -594,9 +594,14 @@ fn files(address: SocketAddr) -> Result<(), String> {
 /// `width` connections open at once (the time to open them one after another
 /// and the time to answer are given apart: a connection through the user
 /// network of QEMU may wait for a SYN to be sent again), each fetching the page
-/// of 64 KiB at the same time: the worker holds the buffers of all the answers together, which
+/// of 64 KiB (`path`, with the bytes `page`) at the same time: the worker holds the buffers of all the answers together, which
 /// is the largest holding of the run and sets the quota of the command.
-fn wide(address: SocketAddr, width: usize) -> Result<(Duration, Duration), String> {
+pub(crate) fn wide(
+    address: SocketAddr,
+    width: usize,
+    path: &'static str,
+    page: &'static [u8],
+) -> Result<(Duration, Duration), String> {
     let opening = Instant::now();
     let mut open = Vec::new();
     for n in 0..width {
@@ -618,8 +623,8 @@ fn wide(address: SocketAddr, width: usize) -> Result<(Duration, Duration), Strin
         .into_iter()
         .map(|mut c| {
             std::thread::spawn(move || -> Result<(), String> {
-                let body = c.get("/index.html")?;
-                same("the page", &body, rootfs::www_index())
+                let body = c.get(path)?;
+                same("the page", &body, page)
             })
         })
         .collect();
@@ -1163,7 +1168,7 @@ fn scenario(
         ));
     }
     if kind != Kind::Steps {
-        let (opened, answered) = wide(address, WIDE)?;
+        let (opened, answered) = wide(address, WIDE, "/index.html", rootfs::www_index())?;
         notes.push(format!(
             "3: {WIDE} connections at once, each with the page of 64 KiB: opened one after another in {} ms, answered in {} ms",
             opened.as_millis(),

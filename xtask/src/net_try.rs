@@ -683,6 +683,16 @@ pub(crate) fn guest_ok(
 
 // ---- the run -----------------------------------------------------------------------------
 
+/// The connections of the load step of nginx-fast. The worker holds the buffers of all the
+/// answers together: with the quota of a command (32 MiB) refusals start between 200 and 250.
+const FAST_WIDE: usize = 300;
+
+/// The bytes of `/www/64k.bin`, 64 KiB from `/dev/zero`.
+fn fast_wide_page() -> &'static [u8] {
+    static PAGE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    PAGE.get_or_init(|| vec![0; 65536])
+}
+
 static FILE_PROBE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub(crate) fn sendfile_enabled() -> bool {
@@ -1080,6 +1090,27 @@ fn run_probe(machine: &'static qemu::Machine, persist_only: bool) -> Result<(), 
         }
         println!(
             "net-try: the key and the certificate of nginx and the host key of SSH were made on the instance, the key is -rw-------"
+        );
+
+        // The worker of nginx-fast under its grant of quota (192 MiB): a file of 64 KiB on
+        // `FAST_WIDE` connections at once, which a worker with the quota of a command cannot
+        // hold.
+        guest_ok(
+            &client,
+            &good,
+            "dd if=/dev/zero of=/www/64k.bin bs=1024 count=64",
+            SSH_WITHIN,
+        )?;
+        let (opened, answered) = crate::fast_nginx::wide(
+            SocketAddr::from(([127, 0, 0, 1], fast)),
+            FAST_WIDE,
+            "/64k.bin",
+            fast_wide_page(),
+        )?;
+        println!(
+            "net-try: {FAST_WIDE} connections at once on 8080, each with 64 KiB: opened in {} ms, answered in {} ms",
+            opened.as_millis(),
+            answered.as_millis()
         );
 
         // 4. The package manager against the mirror of the probe.
