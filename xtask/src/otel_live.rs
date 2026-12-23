@@ -19,10 +19,11 @@
 //! 4. The conservation of the reader: the records the kernel wrote to its rings are the records
 //!    the program read or counted lost, up to what the last pass had not yet read.
 //!
-//! `cargo xtask otel-live breaks` runs the probe against three images that carry a deliberate
-//! fault of `traced` (a reader that drops every second record, a sender that never retries, a
-//! program that sends where it was built to whatever the file says), and each must fail the
-//! check that names it.
+//! `cargo xtask otel-live breaks` runs the probe against images that carry a deliberate fault (a
+//! reader of `traced` that drops every second record, a sender that never retries, a program that
+//! sends where it was built to whatever the file says, wrong or missing serials of init and of the
+//! process service, a network service with no live marks), and each must fail the check that
+//! names it.
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -62,6 +63,8 @@ const NETWORK: &str = "net";
 const MIN_CHECKED: usize = 3;
 /// The time the collector may take to hold the spans of the run after its traffic.
 const SPANS_WITHIN: Duration = Duration::from_secs(60);
+/// The time of the single requests after the traffic within which a `netd.request` must arrive.
+const NETD_WITHIN: Duration = Duration::from_secs(30);
 /// The least of the records the reader may leave unread when the line of counters is told.
 const BACKLOG_FLOOR: u64 = 3000;
 
@@ -76,13 +79,15 @@ pub enum Fault {
     InitShift,
     /// The process service has its method SERIALS off.
     ProcessOff,
+    /// The network service publishes no live marks (built with no `live-ring`).
+    NoMarks,
 }
 
 impl Fault {
     /// The feature of `traced` the fault is built with.
     fn feature(self) -> Option<&'static str> {
         match self {
-            Fault::None | Fault::InitShift | Fault::ProcessOff => None,
+            Fault::None | Fault::InitShift | Fault::ProcessOff | Fault::NoMarks => None,
             Fault::DropEverySecond => Some("break-drop-every-second"),
             Fault::NoRetry => Some("break-no-retry"),
             Fault::IgnoreConfig => Some("break-ignore-config"),
@@ -97,18 +102,20 @@ impl Fault {
             Fault::IgnoreConfig => "boot-otel-live-ignore.img",
             Fault::InitShift => "boot-otel-live-init-shift.img",
             Fault::ProcessOff => "boot-otel-live-process-off.img",
+            Fault::NoMarks => "boot-otel-live-no-marks.img",
         }
     }
 }
 
 /// Every image of the probe.
-const FAULTS: [Fault; 6] = [
+const FAULTS: [Fault; 7] = [
     Fault::None,
     Fault::DropEverySecond,
     Fault::NoRetry,
     Fault::IgnoreConfig,
     Fault::InitShift,
     Fault::ProcessOff,
+    Fault::NoMarks,
 ];
 
 /// Whether `name` is one of the images of the probe: the files of the image of the shell with the
@@ -129,7 +136,10 @@ pub fn programs(fault: Fault) -> &'static [ImageProgram] {
     };
     for program in &mut programs {
         if program.1 == "netd" {
-            program.3 = &["instances-2", "live-ring"];
+            program.3 = match fault {
+                Fault::NoMarks => &["instances-2"],
+                _ => &["instances-2", "live-ring"],
+            };
         }
         if program.1 == "posix-process-service" {
             program.3 = match fault {
@@ -513,6 +523,14 @@ pub fn long_lived_named(
     Ok(judged)
 }
 
+/// Whether a request the collector accepted holds a span `netd.request`.
+fn netd_request_arrived(posts: &[Post]) -> bool {
+    posts.iter().filter(|p| p.status == 200).any(|p| {
+        otlp::decode::request(&p.body)
+            .is_ok_and(|r| r.spans.iter().any(|s| s.name == "netd.request"))
+    })
+}
+
 /// The counters of the last line `traced: produced N read R lost L ...`: produced, read, lost.
 pub fn counters(lines: &[String]) -> Option<(u64, u64, u64)> {
     let line = lines
@@ -714,6 +732,17 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
             collector.posts().iter().filter(|p| p.status == 200).count() >= 1
         })
         .map_err(|e| format!("part 3: {e}"))?;
+        // Under the traffic the reader lags, and the 64 marks of a lane of netd are written over
+        // before the records of their requests are read, so a `netd.request` from the burst is a
+        // matter of chance. Single requests, with the reader caught up, give one.
+        let mut singles = 0;
+        let until = Instant::now() + NETD_WITHIN;
+        while !netd_request_arrived(&collector.posts()) && Instant::now() < until {
+            net_curl::get_within(local(tcp), Duration::from_secs(10))
+                .map_err(|e| format!("part 3: {e}"))?;
+            singles += 1;
+            listen(&mut run, Duration::from_secs(1));
+        }
         // The traffic ended; the counters line comes every 5 s while they change.
         listen(&mut run, Duration::from_secs(12));
         // 4. The books of the reader (judged before the spans: a reader that loses records
@@ -798,9 +827,11 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
             }
         }
         if observed == 0 {
-            return Err("collector missed netd.request".into());
+            return Err(format!(
+                "part 3: the collector missed netd.request, after {singles} single requests"
+            ));
         }
-        println!("otel-live: {observed} netd.request children");
+        println!("otel-live: {observed} netd.request children, after {singles} single requests");
         if calls < MIN_CALLS {
             return Err(format!(
                 "part 3: {calls} calls arrived, at least {MIN_CALLS} were made"
@@ -915,6 +946,7 @@ pub fn breaks() -> Result<(), String> {
             Fault::ProcessOff,
             "part 3: no span names the program \"httpd\"",
         ),
+        (Fault::NoMarks, "part 3: the collector missed netd.request"),
     ];
     for (fault, expect) in wanted {
         let (kernel, image) = build_all(fault)?;
