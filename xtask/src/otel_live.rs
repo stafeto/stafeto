@@ -452,6 +452,67 @@ pub fn match_truth(
     Ok(checked)
 }
 
+/// The programs init told on the console run for as long as the guest, so their thread numbers
+/// never pass on: every end of a span on such a thread must carry a name. A thread is one of
+/// theirs when some span gives it a serial init told. Ends on other threads may have none: a
+/// child of `httpd` or a command of the shell is often gone when the reader, which lags under the
+/// traffic, comes to its records, and how many are is a matter of the host's speed. Returns the
+/// ends judged.
+pub fn long_lived_named(
+    posts: &[(u16, Vec<u8>)],
+    truth: &std::collections::BTreeMap<u32, String>,
+) -> Result<usize, String> {
+    let mut ends = Vec::new();
+    for (status, body) in posts {
+        if *status != 200 {
+            continue;
+        }
+        let request = otlp::decode::request(body).map_err(|_| "a body does not decode")?;
+        for s in &request.spans {
+            let keys: &[(&str, &str, &str)] = match s.name.as_str() {
+                "ipc.serve" => &[("thread", "process.serial", "process.executable.name")],
+                "ipc.call" => &[
+                    (
+                        "caller.thread",
+                        "caller.process.serial",
+                        "process.executable.name",
+                    ),
+                    (
+                        "callee.thread",
+                        "callee.process.serial",
+                        "callee.process.executable.name",
+                    ),
+                ],
+                _ => &[],
+            };
+            let value = |key: &str| s.attributes.iter().find(|(k, _)| k == key).map(|a| &a.1);
+            for (thread_key, serial_key, name_key) in keys {
+                let Some(otlp::decode::Any::Int(thread)) = value(thread_key) else {
+                    return Err(format!("a span {:?} has no {thread_key:?}", s.name));
+                };
+                let told = matches!(value(serial_key), Some(otlp::decode::Any::Int(i))
+                    if u32::try_from(*i).is_ok_and(|i| truth.contains_key(&i)));
+                ends.push((*thread, told, value(name_key).is_some()));
+            }
+        }
+    }
+    let theirs: std::collections::BTreeSet<i64> =
+        ends.iter().filter(|e| e.1).map(|e| e.0).collect();
+    let judged = ends.iter().filter(|e| theirs.contains(&e.0));
+    if let Some((thread, ..)) = judged.clone().find(|e| !e.2) {
+        return Err(format!(
+            "a span end on thread {thread}, of a program that runs as long as the guest, has no name ({} of {} such ends)",
+            judged.clone().filter(|e| !e.2).count(),
+            judged.count()
+        ));
+    }
+    let judged = judged.count();
+    if judged == 0 {
+        return Err("no span end is on a thread of a program init told".to_owned());
+    }
+    Ok(judged)
+}
+
 /// The counters of the last line `traced: produced N read R lost L ...`: produced, read, lost.
 pub fn counters(lines: &[String]) -> Option<(u64, u64, u64)> {
     let line = lines
@@ -500,41 +561,6 @@ pub fn file_is_private(file: &str, dir: &str, uid: &str) -> Result<(), String> {
     }
     if uid.trim() != "0" {
         return Err(format!("the shell that wrote the file runs as uid {uid}"));
-    }
-    Ok(())
-}
-
-/// The most call ends (two spans of a call, one end each) that may have no name, in percent: the
-/// ends of a thread whose process was gone when the record was read, and of a process neither
-/// service knows. A reader that asks the kernel after the merge instead of as it reads gets far
-/// more of the first kind.
-pub const UNNAMED_MAX_PERCENT: u64 = 55;
-
-/// The counters `unnamed_free`, `unnamed_unknown` and `spans` of the last line of counters.
-pub fn unnamed(lines: &[String]) -> Option<(u64, u64, u64)> {
-    let line = lines
-        .iter()
-        .rev()
-        .find(|l| l.contains("traced: produced "))?;
-    let words: Vec<&str> = line.split("traced: ").nth(1)?.split_whitespace().collect();
-    let number = |key: &str| -> Option<u64> {
-        let at = words.iter().position(|w| *w == key)?;
-        words.get(at + 1)?.parse().ok()
-    };
-    Some((
-        number("unnamed_free")?,
-        number("unnamed_unknown")?,
-        number("spans")?,
-    ))
-}
-
-/// The ends with no name are at most `UNNAMED_MAX_PERCENT` of the ends (one for each span).
-pub fn unnamed_share(free: u64, unknown: u64, spans: u64) -> Result<(), String> {
-    if spans == 0 || (free + unknown) * 100 > spans * UNNAMED_MAX_PERCENT {
-        return Err(format!(
-            "the share of call ends with no name is {} of {spans} (free {free}, unknown {unknown}), over {UNNAMED_MAX_PERCENT}%",
-            free + unknown
-        ));
     }
     Ok(())
 }
@@ -706,7 +732,9 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
             .into_iter()
             .map(|p| (p.status, p.body))
             .collect();
-        match_truth(&posts, &truth(run.lines())).map_err(|e| format!("part 3: {e}"))?;
+        let told = truth(run.lines());
+        match_truth(&posts, &told).map_err(|e| format!("part 3: {e}"))?;
+        long_lived_named(&posts, &told).map_err(|e| format!("part 3: {e}"))?;
         let calls = judge_for(&posts, host_ns(), &service).map_err(|e| format!("part 3: {e}"))?;
         let mut observed = 0;
         let marks: std::collections::BTreeSet<_> = run
@@ -778,9 +806,6 @@ fn run(fault: Fault, kernel: &Artifacts, image: &Path) -> Result<String, String>
                 "part 3: {calls} calls arrived, at least {MIN_CALLS} were made"
             ));
         }
-        let (free, unknown, spans) =
-            unnamed(run.lines()).ok_or("part 4: the counters have no unnamed ends")?;
-        unnamed_share(free, unknown, spans).map_err(|e| format!("part 4: {e}"))?;
         Ok::<String, String>(format!(
             "{} requests, {calls} calls with their serves, kernel wrote {produced}, read {read}, lost {lost}",
             posts.len()
@@ -841,9 +866,11 @@ pub fn probe() -> Result<(), String> {
     Ok(())
 }
 
-/// The break that asks the kernel for the process of a thread at the export, after the merge: the
-/// run on QEMU shows the same share of unnamed ends for it (the threads that end the calls of
-/// `httpd` are gone before either), so the host test of a lagging reader must fail with it.
+/// The break that asks the kernel for the process of a thread at the export, after the merge. The
+/// run on QEMU cannot tell it from the sound program: the export follows the read by one pass at
+/// most, and the threads that end with no name are gone before the read (measured: free ends are
+/// 54% to 62% of the spans with the sound program and 56% to 61% with the break). So the host test
+/// of a lagging reader, where a number passes on between the two, must fail with it.
 fn resolve_late() -> Result<(), String> {
     let out = crate::cargo()
         .current_dir(crate::root())
@@ -1132,6 +1159,54 @@ mod tests {
     }
 
     #[test]
+    fn an_end_with_no_name_on_a_thread_of_a_long_lived_program_fails() {
+        // Thread 5 calls: it is netd's by the serial init told (10); thread 30 is a child's.
+        let request = |ends: &[(i64, Option<i64>, Option<&str>)]| {
+            let attributes: Vec<Vec<otlp::Attribute<'_>>> = ends
+                .iter()
+                .map(|(thread, serial, name)| {
+                    let mut a = vec![("thread", otlp::Value::Int(*thread))];
+                    a.extend(serial.map(|s| ("process.serial", otlp::Value::Int(s))));
+                    a.extend(name.map(|n| ("process.executable.name", otlp::Value::Text(n))));
+                    a
+                })
+                .collect();
+            let spans: Vec<_> = attributes
+                .iter()
+                .enumerate()
+                .map(|(i, attributes)| otlp::Span {
+                    trace_id: [1; 16],
+                    span_id: (i as u64 + 1).to_be_bytes(),
+                    parent: None,
+                    name: "ipc.serve",
+                    kind: otlp::Kind::Server,
+                    start_unix_ns: NOW,
+                    end_unix_ns: NOW + 100,
+                    attributes,
+                    status: otlp::Status::Unset,
+                })
+                .collect();
+            let mut out = vec![0; 4096];
+            let n = otlp::encode(&mut out, SERVICE, &[], "s", &spans).unwrap();
+            out.truncate(n);
+            vec![(200, out)]
+        };
+        let net = (5, Some(10), Some("net"));
+        // Short processes with no name are no fault, however many they are.
+        let gone = (30, None, None);
+        assert_eq!(
+            long_lived_named(&request(&[net, gone, gone, gone, net]), &told()),
+            Ok(2)
+        );
+        // netd's thread read as free, or with a serial nobody named.
+        for lost in [(5, None, None), (5, Some(99), None)] {
+            let why = long_lived_named(&request(&[net, lost, gone]), &told()).unwrap_err();
+            assert!(why.contains("thread 5") && why.contains("1 of 2"), "{why}");
+        }
+        assert!(long_lived_named(&request(&[gone]), &told()).is_err());
+    }
+
+    #[test]
     fn good_posts_pass() {
         assert_eq!(judge(&good(), NOW), Ok(3));
     }
@@ -1180,16 +1255,6 @@ mod tests {
     #[test]
     fn a_time_far_from_the_hosts_fails() {
         assert!(judge(&good(), NOW + 3 * 86_400_000_000_000).is_err());
-    }
-
-    #[test]
-    fn the_share_of_ends_with_no_name_is_bounded() {
-        let line = "traced: produced 9 read 9 lost 0 spans 1110 unnamed_free 397 unnamed_unknown 3 refreshes 1".to_owned();
-        assert_eq!(unnamed(&["x".to_owned(), line]), Some((397, 3, 1110)));
-        assert!(unnamed_share(10, 0, 1000).is_ok());
-        let over = (UNNAMED_MAX_PERCENT * 10) + 10;
-        assert!(unnamed_share(over, 0, 1000).is_err());
-        assert!(unnamed_share(0, 0, 0).is_err());
     }
 
     #[test]
