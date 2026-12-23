@@ -1082,7 +1082,10 @@ pub const LOG_OTHER_SHIFT: u32 = 56;
 /// system (the ring's `seen` cursor moves). The kernel honours the bit for a
 /// process that maps a device window (a driver) and ignores it for any
 /// other, so a reader that only looks at the log hides nothing from the
-/// owner's `take` and from the panic. The cursor takes the bits below it.
+/// owner's `take` and from the panic. A read with the bit starts at the latest
+/// of the cursor it names, what the owner took and what the console was given,
+/// so a driver that init starts again resumes where the last one stopped, and
+/// `lost` counts from there. The cursor takes the bits below it.
 pub const LOG_PEEK_SEEN: u64 = 1 << 55;
 /// object_info LOG x2, value of the bits from `LOG_OTHER_SHIFT` up: the boot
 /// log, the text the kernel wrote on its own port before a driver took the
@@ -1458,7 +1461,7 @@ const _: () = assert!(LOG_TEXT_AT + LOG_TEXT == LOG_RECORD);
 /// that the ring wrote over since the last read; and the records nobody
 /// showed or took that are left after these. That is the meaning for `take`.
 /// For a read that takes nothing (a peek) `lost` counts the records from the
-/// cursor up to the oldest one left in the ring, shown ones too, and `left` the
+/// start of the read (the cursor; see `LOG_PEEK_SEEN`) up to the oldest one left in the ring, shown ones too, and `left` the
 /// records after the batch; for `LOG_BOOT` they are the records that did not
 /// fit and the records left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
