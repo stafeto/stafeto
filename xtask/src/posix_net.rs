@@ -313,6 +313,8 @@ fn kit_probe_with(broken: bool) -> Result<(), String> {
             ("kit-std", "kit std ok"),
             ("kit-tls", "kit tls ok"),
             ("kit-align", "kit align ok"),
+            ("kit-math", "kit math ok"),
+            ("kit-c11", "kit c11 ok"),
         ] {
             let (code, lines) =
                 crate::net_tls::coded(run, command, "kitcheck", Duration::from_secs(20))?;

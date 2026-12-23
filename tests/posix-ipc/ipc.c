@@ -277,6 +277,41 @@ static int mq_interrupts(void) {
     return 0;
 }
 
+/* shm_open is no cancellation point: a request pending when a thread calls it
+ * does not act inside it, and acts at the next point (here the pause). */
+static volatile int cancel_point_go, cancel_point_fd;
+static void *opens_under_request(void *arg) {
+    (void)arg;
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, NULL);
+    while (!cancel_point_go) pause_ms(1);
+    pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
+    int fd = shm_open("/ipc-cancel-point", O_CREAT | O_EXCL | O_RDWR, 0600);
+    cancel_point_fd = fd < 0 ? -2 : 1;
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, NULL);
+    if (fd >= 0) {
+        close(fd);
+        shm_unlink("/ipc-cancel-point");
+    }
+    pthread_setcancelstate(PTHREAD_CANCEL_ENABLE, NULL);
+    pthread_testcancel();
+    cancel_point_fd = -3;
+    return NULL;
+}
+
+static int shm_cancel_point(void) {
+    pthread_t thread;
+    void *result = NULL;
+    shm_unlink("/ipc-cancel-point");
+    cancel_point_go = cancel_point_fd = 0;
+    CHECK(pthread_create(&thread, NULL, opens_under_request, NULL) == 0);
+    pause_ms(30);
+    CHECK(pthread_cancel(thread) == 0);
+    cancel_point_go = 1;
+    CHECK(pthread_join(thread, &result) == 0);
+    CHECK(cancel_point_fd == 1 && result == PTHREAD_CANCELED);
+    return 0;
+}
+
 /* A child gets the descriptors; one that goes gives them back. */
 static int mq_fork(void) {
     mqd_t q = make("/ipc-fork", 2, 8, 0);
@@ -2151,6 +2186,7 @@ int main(int argc, char **argv) {
     RUN(shm_hand_over);
     RUN(shm_pages);
     RUN(shm_names);
+    RUN(shm_cancel_point);
     RUN(pool_waits);
     RUN(shm_fork);
     RUN(shm_files_of_the_dead);
