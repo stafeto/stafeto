@@ -174,6 +174,7 @@ fn main(_: u64) -> u64 {
         pending: [const { None }; JOBS],
         outgoing: [const { None }; JOBS],
         carried: [const { None }; JOBS],
+        outside: [0; JOBS],
         forgotten: Forgotten::new(),
         waiting: Fifo::new(),
         walkers: datafs::walkwait::Waiters::new(),
@@ -308,6 +309,8 @@ struct Datafs {
     /// The handle a request brought for its job to use (the identity session of BIND and SESSION),
     /// open until the job is done: the worker works on the raw handle, so the thread keeps it.
     carried: [Option<Handle<Channel>>; JOBS],
+    /// The lease whose part a job was admitted for outside the shares, 0 for any other job.
+    outside: [u32; JOBS],
     /// The labels that went while every job was in use: what they held closes when a job is free.
     forgotten: Forgotten<FORGOTTEN>,
     /// The SESSION requests of the root channel that wait for a job, first in, first out.
@@ -384,6 +387,7 @@ impl Datafs {
         let job = unsafe { &mut *job(i) };
         job.kind = kind;
         job.owner = owner;
+        self.outside[i] = 0;
         (job.root, job.expense) = ROOTS.root_of(owner);
         job.aux = aux;
         job.carried = self.carried[i].as_ref().map_or(0, |h| h.raw().0);
@@ -788,9 +792,17 @@ impl Service<0> for Datafs {
             return self.walk_wait(r, owner);
         }
         // A part of a call that holds a lease takes a job outside the shares.
-        let holder = admit::holder_part(r.bytes(), |number| {
-            LIVE_LEASES.iter().any(|l| l.load(Acquire) == number)
-        });
+        let part = admit::holder_part(
+            r.bytes(),
+            owner,
+            |number| {
+                (0..LIVE_LEASES.len())
+                    .find(|&slot| LIVE_LEASES[slot].load(Acquire) == number)
+                    .map(|slot| LIVE_OWNERS[slot].load(Acquire))
+            },
+            |number| (0..JOBS).any(|j| self.outside[j] == number && state(j).load(Acquire) != FREE),
+        );
+        let holder = part.is_some();
         // WINDOW brings the memory object of the session's cells. It goes to the worker, which owns
         // it from here (it keeps it or closes it), in the `aux` of the job.
         if method == Some(Method::Window) {
@@ -844,6 +856,7 @@ impl Service<0> for Datafs {
         self.outgoing[i] = handle.0;
         self.carried[i] = handle.1;
         self.queue(i, REQUEST, owner, aux, r.bytes());
+        self.outside[i] = part.unwrap_or(0);
         #[cfg(feature = "read-cost")]
         {
             readcost::add(readcost::REQUEST, cost_from);

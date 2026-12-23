@@ -424,11 +424,14 @@
 //! with no next part, and, while jobs of the file wait for it, when the sum of the gaps from the
 //! answer to a part to the arrival of the next, over the whole lease, passes 1 second and 20 ms for
 //! each full part done (30 seconds at most). A lease whose next part has arrived in time and waits in the queue
-//! does not lapse. With `SYNC` the node is synced when the lease lapses, before the part that finds it
+//! does not lapse. A lease also ends when a part starts before the end of the part before it (an
+//! appending write starts at the end of the file), and after 16 parts of fewer than 988 bytes that left
+//! more to come: the part that finds this is answered `LAPSED`. A call that moves forward in full parts,
+//! as the layer of POSIX does, meets neither. With `SYNC` the node is synced when the lease lapses, before the part that finds it
 //! is answered. RELEASE with a lease that is not the session's is BAD_HANDLE, one of an earlier
 //! instance STALE, one that ended nothing. The limits `LEASES_PER_SESSION` (4) and `LEASES` (64) are
 //! minimums the service guarantees, and a part of a live lease is admitted outside the limits of jobs
-//! of its session and tree. A part that is stopped by a limit (file size, `FILE_MAX`, free space) or
+//! of its session and tree (one queued part for each lease, from its session). A part that is stopped by a limit (file size, `FILE_MAX`, free space) or
 //! by the end of the file answers the count it did and ends the lease (rule 13), and a part that
 //! fails ends it and, with `SYNC`, makes what the parts before it wrote durable. With `APPEND` each
 //! part takes the end of the file, which under a write lease is the end of the part before; the
