@@ -28,8 +28,8 @@ use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet, SocketStorage};
 use smoltcp::socket::{dhcpv4, icmp, tcp, udp};
 use smoltcp::time::Instant;
 use smoltcp::wire::{
-    EthernetAddress, HardwareAddress, Icmpv4Packet, Icmpv4Repr, IpAddress, IpCidr, Ipv4Address,
-    Ipv4Cidr,
+    DhcpOption, EthernetAddress, HardwareAddress, Icmpv4Packet, Icmpv4Repr, IpAddress, IpCidr,
+    Ipv4Address, Ipv4Cidr,
 };
 
 /// The places of one set of sockets.
@@ -207,6 +207,13 @@ pub enum PingEnd {
     TimedOut(usize),
 }
 
+/// The options the DHCP client sends with its own: the host name (option 12), by which a router
+/// lists the machine.
+const HOST_NAME: &[DhcpOption<'static>] = &[DhcpOption {
+    kind: 12,
+    data: b"stafeto",
+}];
+
 pub struct Stack<'a> {
     pub iface: Interface,
     groups: [SocketSet<'a>; GROUPS],
@@ -307,7 +314,11 @@ impl<'a> Stack<'a> {
         let mut set = SocketSet::new(&mut service[..]);
         let icmp_socket = icmp_storage.socket();
         let icmp = set.add(icmp_socket);
-        let dhcp = dhcp.then(|| set.add(dhcpv4::Socket::new()));
+        let dhcp = dhcp.then(|| {
+            let mut socket = dhcpv4::Socket::new();
+            socket.set_outgoing_options(HOST_NAME);
+            set.add(socket)
+        });
         Stack {
             iface,
             groups,
