@@ -261,8 +261,11 @@ pub struct Fake {
 }
 
 impl Fake {
-    fn new(case: Case) -> Result<Fake, String> {
-        Fake::in_dir("vpn-boot-data", case.name())
+    /// A directory for each case, and one more for its break: ci runs the jobs at the same time,
+    /// and the log of a shared directory would hold the requests of two guests.
+    fn new(case: Case, break_run: bool) -> Result<Fake, String> {
+        let of = if break_run { "-break" } else { "" };
+        Fake::in_dir(&format!("vpn-boot-data-{}{of}", case.name()), case.name())
     }
 
     /// The fake in `target/<name>` serving the case `mode` (`user_data`).
@@ -364,7 +367,7 @@ fn run_case(case: Case, image: Image, break_run: bool) -> Result<(), String> {
     let programs: &'static [ImageProgram] = Box::leak(programs(image).into_boxed_slice());
     let image_path = build_boot_image(image_name(image), programs, BOOT_PROFILE)?;
     let kernel = probe_kernel(programs)?;
-    let fake = Fake::new(case)?;
+    let fake = Fake::new(case, break_run)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image_path));
     cmd.args(["-smp", "2"]);
     cmd.args(qemu::HEADLESS);
