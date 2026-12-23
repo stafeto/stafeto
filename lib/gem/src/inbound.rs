@@ -19,6 +19,41 @@ pub trait Bridge {
     fn write(&mut self, offset: usize, value: u32);
 }
 
+/// The bridge's registers that say whether the RP1 can be touched: the state of the PCIe link and
+/// the CPU base of the outbound window (OpenBSD bcm2711_pcie.c, ISC).
+pub const PCIE_STATUS: usize = 0x4068;
+pub const WIN0_BASE_LIMIT: usize = 0x4070;
+pub const WIN0_BASE_HI: usize = 0x4080;
+pub const STATUS_PHYLINKUP: u32 = 1 << 4;
+pub const STATUS_DL_ACTIVE: u32 = 1 << 5;
+/// Where the firmware puts the RP1 for the CPU: the base of the addresses the drivers map.
+pub const CPU_BASE: u64 = 0x1c_0000_0000;
+
+/// Why the RP1 must not be touched: an access to it can end in an SError, which stops the machine.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unreachable {
+    /// The status of the link without both of its bits.
+    LinkDown(u32),
+    /// The CPU base of the outbound window.
+    WrongWindow(u64),
+}
+
+/// Whether the RP1 is behind a link that is up and at the address the windows of the drivers
+/// have. Reads the bridge only; all ones (a bridge in reset) is refused by the base.
+pub fn reachable(bridge: &impl Bridge) -> Result<(), Unreachable> {
+    let status = bridge.read(PCIE_STATUS);
+    let up = STATUS_PHYLINKUP | STATUS_DL_ACTIVE;
+    if status & up != up && !cfg!(feature = "break-link-unchecked") {
+        return Err(Unreachable::LinkDown(status));
+    }
+    let base_limit = bridge.read(WIN0_BASE_LIMIT);
+    let base = u64::from(base_limit & 0xfff0) << 16 | u64::from(bridge.read(WIN0_BASE_HI)) << 32;
+    if base != CPU_BASE && !cfg!(feature = "break-link-unchecked") {
+        return Err(Unreachable::WrongWindow(base));
+    }
+    Ok(())
+}
+
 /// The window that is opened and closed: the bring-up asks for it once the rings are complete.
 pub trait Inbound {
     fn open(&mut self);

@@ -27,16 +27,12 @@ use core::fmt::Write;
 use gem::phy::{self, Link};
 
 /// The bridge's registers (offsets in its block).
-pub const PCIE_STATUS: usize = 0x4068;
+pub use gem::inbound::{
+    CPU_BASE, PCIE_STATUS, STATUS_DL_ACTIVE, STATUS_PHYLINKUP, WIN0_BASE_HI, WIN0_BASE_LIMIT,
+};
 pub const WIN0_LO: usize = 0x400c;
 pub const WIN0_HI: usize = 0x4010;
-pub const WIN0_BASE_LIMIT: usize = 0x4070;
-pub const WIN0_BASE_HI: usize = 0x4080;
 pub const WIN0_LIMIT_HI: usize = 0x4084;
-pub const STATUS_PHYLINKUP: u32 = 1 << 4;
-pub const STATUS_DL_ACTIVE: u32 = 1 << 5;
-/// The CPU base of the outbound window that the firmware leaves (step 1).
-pub const CPU_BASE: u64 = 0x1c_0000_0000;
 
 /// The blocks of the RP1, by offset in BAR1.
 pub const CHIP_ID_AT: u32 = 0;
@@ -119,6 +115,14 @@ pub enum Outcome {
     /// Done: the identifier, the link after the reset, whether the cycle through power-down
     /// showed the link down and then up again, and the link at the end.
     Done { id: u32, cycled: bool, link: Link },
+}
+
+impl Outcome {
+    /// Whether the service says READY: only a run that did all of its work. A record that waits
+    /// for it must still look at the link itself (its wait has a deadline).
+    pub fn ready(&self) -> bool {
+        matches!(self, Outcome::Done { .. }) || cfg!(feature = "break-ready-always")
+    }
 }
 
 /// The proof that the PCIe link is up and the RP1 answers, and the only way to write to it.
@@ -694,5 +698,19 @@ mod tests {
             ),
             "{text}"
         );
+    }
+
+    #[test]
+    fn only_a_run_that_did_its_work_is_ready() {
+        let mut down = Board::new();
+        down.bridge.insert(PCIE_STATUS, 0x10);
+        let mut moved = Board::new();
+        moved.bridge.insert(WIN0_BASE_HI, 0x1f);
+        let mut other = Board::new();
+        other.regs.insert(CHIP_ID_AT, 0x1234);
+        for board in [&mut down, &mut moved, &mut other] {
+            assert!(!go(board).0.ready());
+        }
+        assert!(go(&mut Board::new()).0.ready());
     }
 }

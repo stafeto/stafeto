@@ -119,8 +119,9 @@ fn main(_: u64) -> u64 {
     rt::println!("rp1: service starts");
     let outcome = rp1::run(&mut Board, &mut Console);
     rt::println!("rp1: done, {outcome:?}");
-    // The records that wait for this one start once the PHY is as the run left it.
-    if rt::service::ready(&s.parent).is_err() {
+    // The records that wait for this one start once the PHY is as the run left it. A run that
+    // stopped early says nothing: they start at their deadline and look at the link themselves.
+    if outcome.ready() && rt::service::ready(&s.parent).is_err() {
         rt::println!("rp1: READY was refused");
     }
     0

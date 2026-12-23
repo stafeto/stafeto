@@ -1001,3 +1001,32 @@ fn the_rgmii_delays_set_their_bit_and_keep_the_rest_of_each_shadow_register() {
     assert_eq!(p.aux, 0x0430);
     assert_eq!(p.clk, 0x00a5);
 }
+
+// ---- the link to the RP1 ----
+
+fn bridge_of(status: u32, base_limit: u32, base_hi: u32) -> FakeBridge {
+    FakeBridge {
+        regs: BTreeMap::from([
+            (inbound::PCIE_STATUS, status),
+            (inbound::WIN0_BASE_LIMIT, base_limit),
+            (inbound::WIN0_BASE_HI, base_hi),
+        ]),
+    }
+}
+
+#[test]
+fn the_rp1_is_refused_behind_a_dead_link_or_a_moved_window() {
+    use inbound::{Unreachable, reachable};
+    assert_eq!(reachable(&bridge_of(0x30, 0x3ff0_0000, 0x1c)), Ok(()));
+    for status in [0, 0x10, 0x20] {
+        assert_eq!(
+            reachable(&bridge_of(status, 0x3ff0_0000, 0x1c)),
+            Err(Unreachable::LinkDown(status))
+        );
+    }
+    assert_eq!(
+        reachable(&bridge_of(0x30, 0x3ff0_0000, 0x1f)),
+        Err(Unreachable::WrongWindow(0x1f_0000_0000))
+    );
+    assert!(reachable(&bridge_of(!0, !0, !0)).is_err());
+}

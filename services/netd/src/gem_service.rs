@@ -211,6 +211,12 @@ pub fn run(mut s: rt::startup::Startup, ring_object: Handle<Memory>) -> u64 {
     let mut mem = unsafe { HwMem::new(RING_AT, net_at(0)) };
     let switch_mem = unsafe { HwMem::new(RING_AT, net_at(0)) };
 
+    // Before the first register of the RP1: the service `rp1` may have failed, and the wait for
+    // it ends at its deadline all the same.
+    if let Err(why) = gem::inbound::reachable(&bridge) {
+        rt::println!("net: gem: the RP1 is out of reach ({why:?}), the network stays down");
+        return NO_DEVICE;
+    }
     rt::println!("net: gem ring {ring_pa:#x} net {net_pa:#x}");
     let id = gem::Bus::read(&regs, gem::MODULE_ID);
     gem::mdio_enable(&mut regs, PCLK_HZ);

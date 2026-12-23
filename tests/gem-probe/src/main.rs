@@ -157,6 +157,15 @@ fn main(_: u64) -> u64 {
     // read and write, for as long as this function runs.
     let mut mem = unsafe { HwMem::new(RING_AT, NET_AT) };
 
+    // Before the first register of the RP1: the wait for the service `rp1` ends at its deadline
+    // whatever came of it.
+    if let Err(why) = gem::inbound::reachable(&bridge) {
+        let _ = writeln!(
+            out,
+            "gem-probe: the RP1 is out of reach ({why:?}), stopping"
+        );
+        return NO_LINK;
+    }
     let id = gem::Bus::read(&regs, gem::MODULE_ID);
     let _ = writeln!(out, "gem-probe: module id {id:#010x}");
     gem::mdio_enable(&mut regs, 200_000_000);

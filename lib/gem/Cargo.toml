@@ -25,3 +25,5 @@ break-no-barrier = []
 break-early-enable = []
 # The inbound window of the bridge opens at the start of the bring-up.
 break-window-early = []
+# The RP1 is touched without the proof that the PCIe link is up and its window is in place.
+break-link-unchecked = []

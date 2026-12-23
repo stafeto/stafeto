@@ -16,6 +16,9 @@ no-cycle = []
 # A planted fault: the writes need no proof that the PCIe link is up. The host test
 # `no_write_goes_out_while_the_link_is_down` catches it.
 break-ungated = []
+# A planted fault: the service says READY however it ended. The host test
+# `only_a_run_that_did_its_work_is_ready` catches it.
+break-ready-always = []
 
 [lib]
 bench = false
