@@ -34,7 +34,9 @@
 //! The worker does not run a job that has to wait: `Server::pick` chooses among the queued jobs the
 //! one to run, which is the oldest one that no lease holds back, and a part of the holder is put at
 //! the place of the oldest job that waits for the file (so the holder does not queue behind those who
-//! wait for it, and they wait no longer than its call lasts). A new read lease waits behind a writer
+//! wait for it, and they wait no longer than its call lasts). After a part that went ahead of older
+//! jobs by that place, the oldest job outside its lease runs: parts queued ahead take turns with the
+//! jobs of other files. A new read lease waits behind a writer
 //! that waits, so that a stream of readers cannot starve it, and a part that would take a lease
 //! beyond the limits waits until one ends. A file nobody holds is served as before; the jobs on other
 //! files never wait for a lease.
@@ -908,7 +910,8 @@ impl Server {
 
     /// The job to run next among the queued ones, and which of them wait. The job is the oldest one
     /// that nothing holds back, by its place in the queue: a part of a holder takes the place of the
-    /// oldest job that waits for the same file, and a job that asks for a new read lease waits behind
+    /// oldest job that waits for the same file (and after such a part the oldest job outside its lease
+    /// goes), and a job that asks for a new read lease waits behind
     /// a writer that waits for the file and came before it. A job waits when a lease holds its file
     /// back, when it would take a lease and the limits allow none (it goes when one ends, so that a
     /// call is not made less atomic by a busy service), and when an older part of the same lease is
@@ -933,6 +936,12 @@ impl Server {
             }
         }
         let mut best: Option<(u64, u64, usize)> = None;
+        // The lease whose part borrowed a place at the last choice, and the oldest job beside it.
+        let turn = self
+            .borrowed
+            .take()
+            .filter(|_| !cfg!(feature = "break-datafs-lease-turns"));
+        let mut beside: Option<(u64, usize)> = None;
         for i in 0..n {
             if held[i] {
                 continue;
@@ -970,9 +979,23 @@ impl Server {
             if best.is_none_or(|(p, t, _)| (place, ticket) < (p, t)) {
                 best = Some((place, ticket, i));
             }
+            if turn.is_some() && w.holder != turn && beside.is_none_or(|(t, _)| ticket < t) {
+                beside = Some((ticket, i));
+            }
         }
+        // After a part that borrowed a place, the oldest job beside its lease goes, so that a
+        // holder with parts queued ahead takes turns with the other jobs.
+        let choice = match (beside, best) {
+            (Some((_, i)), _) => Some(i),
+            (None, Some((place, ticket, i))) => {
+                self.borrowed
+                    .set(wants[i].holder.filter(|_| place < ticket));
+                Some(i)
+            }
+            (None, None) => None,
+        };
         Pick {
-            run: best.map(|(_, _, i)| jobs[i].id),
+            run: choice.map(|i| jobs[i].id),
             parked,
         }
     }

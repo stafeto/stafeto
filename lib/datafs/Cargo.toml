@@ -76,6 +76,9 @@ break-datafs-watch-jobs = []
 # `break-datafs-lease-progress`: a part may start before the end of the part before it and short parts have no
 # limit, so a client that reads one place again and again holds its lease without a bound (issue 1134).
 break-datafs-lease-progress = []
+# `break-datafs-lease-turns`: a part of a holder takes its borrowed place at every choice, with
+# no turn for the jobs beside its lease.
+break-datafs-lease-turns = []
 # `break-datafs-lease-queued`: every part of a live lease takes a job outside the shares, however many are
 # queued (issue 1134).
 break-datafs-lease-queued = []
