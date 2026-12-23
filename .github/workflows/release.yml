@@ -108,7 +108,7 @@ jobs:
 
       # The fingerprint of the ABI (a frozen series for a final version), the
       # packages carried from the index of the series and built otherwise, both
-      # boot images, the kernel and the stage of tools/dist.py.
+      # boot images, the kernel, the files of the Raspberry Pi 5 and the stage of tools/dist.py.
       - name: cargo xtask release-build
         env:
           PREVIOUS: ${{ steps.previous.outputs.flag }}
@@ -184,6 +184,7 @@ jobs:
           cargo xtask pkg-sign --key "$KEY" --cert "$CERT" --dir "$dir"
           cargo xtask image-repack target/stafeto-release/boot-base.img --packages "$dir"
           cargo xtask image-repack target/stafeto-release/boot-full.img --packages "$dir"
+          cargo xtask image-repack target/stafeto-release/pi5/stafeto-initrd.img --packages "$dir"
           series=$(echo "$VERSION" | cut -d. -f1,2)
           cargo xtask repo --from "$dir" --official --key "$KEY" --cert "$CERT" \
             --serial-after "https://stafeto.github.io/packages/$series/aarch64" --storage

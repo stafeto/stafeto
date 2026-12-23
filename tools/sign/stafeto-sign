@@ -397,6 +397,7 @@ do_release() {
     xstep pkg-sign --key "$KEY" --cert "$CERT" --dir "$pkg"
     xstep image-repack "$target/boot-base.img" --packages "$pkg"
     xstep image-repack "$target/boot-full.img" --packages "$pkg"
+    xstep image-repack "$target/pi5/stafeto-initrd.img" --packages "$pkg"
     xstep repo --from "$pkg" --official --key "$KEY" --cert "$CERT" --relative \
         --serial-after "$BASE_URL/$series/$ARCH"
     if [ "$DRY" = 1 ]; then

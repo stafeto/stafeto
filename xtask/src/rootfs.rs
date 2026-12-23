@@ -4341,6 +4341,11 @@ mod tests {
         // probe CA is in the probe's image alone (pk4-design R4).
         assert!(replaced("boot-base.img").is_empty());
         assert!(replaced("boot-full.img").is_empty());
+        // Signing puts the files of the release over those of the image by their names, so the
+        // image of the Raspberry Pi 5 holds no variant of a package either.
+        assert!(replaced("boot-pi5-shell-net.img").is_empty());
+        let split = layered("boot-pi5-shell-net.img").unwrap();
+        assert!(split.packages.iter().all(|l| l.removed.is_empty()));
         assert_eq!(
             replaced("boot-pkg-probe.img"),
             [(

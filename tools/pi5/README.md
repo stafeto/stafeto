@@ -15,9 +15,9 @@ service refuses and the board has no network.
 - `stafeto-cmdline.txt`: the command line, with your public key (below).
 - `tryboot.txt`: the settings of the one boot.
 - `NOTICE-gem`, `NOTICE-rp1`: the notices of the Ethernet driver and of the RP1 service.
-- `LICENSE`, `LICENSE-MIT`, `LICENSE-GCC-exception-3.1`: the licences of stafeto. The licences and
-  notices of every program in the boot image, with where its source is, are in the image under
-  `/usr/share/licenses/`.
+- `LICENSES/`: the licences of stafeto, and the notices of relibc, of the crates and of every
+  package of the boot image (`LICENSES/INDEX.txt`). The notices of every program, with where its
+  source is, are in the boot image too, under `/usr/share/licenses/`.
 
 ## Start
 

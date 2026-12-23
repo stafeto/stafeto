@@ -581,7 +581,7 @@ pub fn dist_licenses() -> Result<(), String> {
     // notice of F-Stack; the archive of the full image carries them under
     // LICENSES/packages/f-stack/ and nginx-fast/ alone (the image inside is
     // checked below, file by file).
-    for name in ["kernel", "aarch64-virt-base"] {
+    for name in ["kernel", "aarch64-virt-base", "pi5"] {
         scan(&archive(name), &[]).map_err(|e| format!("dist-licenses: {e}"))?;
     }
     scan(
@@ -594,12 +594,15 @@ pub fn dist_licenses() -> Result<(), String> {
     )
     .map_err(|e| format!("dist-licenses: {e}"))?;
     say(
-        "the kernel and base archives carry no notice of F-Stack, the full archive only under its packages",
+        "the kernel, base and Raspberry Pi 5 archives carry no notice of F-Stack, the full archive only under its packages",
     );
     // 3: LICENSES/packages/ of each archive are the packages of its image.
     check_archive_notices(&archive("aarch64-virt-base"), crate::base_image::BASE_IMAGE)?;
     check_archive_notices(&archive("aarch64-virt-full"), crate::base_image::FULL_IMAGE)?;
-    say("LICENSES/packages/ of the base and full archives are the packages of their images");
+    check_archive_notices(&archive("pi5"), crate::pi5::SHELL_NET_IMAGE)?;
+    say(
+        "LICENSES/packages/ of the base, full and Raspberry Pi 5 archives are the packages of their images",
+    );
     // 4: the images. The base image holds no mark; the full image holds them
     // in the packages of F-Stack alone.
     let (in_base, stray) = marked_in_image(&release.join(crate::base_image::BASE_IMAGE))?;
@@ -612,6 +615,12 @@ pub fn dist_licenses() -> Result<(), String> {
     if stray || in_full != FSTACK_PACKAGES.iter().map(|s| s.to_string()).collect() {
         return Err(format!(
             "dist-licenses: boot-full.img holds marks of F-Stack in {in_full:?} (outside packages: {stray}), want {FSTACK_PACKAGES:?}"
+        ));
+    }
+    let (in_pi5, stray) = marked_in_image(&crate::release::pi5_image(&release))?;
+    if !in_pi5.is_empty() || stray {
+        return Err(format!(
+            "dist-licenses: the image of the Raspberry Pi 5 holds marks of F-Stack ({in_pi5:?}, outside packages: {stray})"
         ));
     }
     say("boot-base.img holds no notice of F-Stack, boot-full.img only in f-stack and nginx-fast");

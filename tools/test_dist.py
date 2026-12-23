@@ -102,6 +102,12 @@ class Pack(unittest.TestCase):
         for flavour in ("base", "full"):
             (self.staged / flavour / "LICENSES").mkdir(parents=True)
             (self.staged / flavour / "LICENSES" / "INDEX.txt").write_text(f"{flavour}\n")
+        (self.staged / "pi5" / "LICENSES" / "packages" / "nginx").mkdir(parents=True)
+        (self.staged / "pi5" / "LICENSES" / "packages" / "nginx" / "LICENSE").write_text("nginx\n")
+        self.pi5 = self.dir / "pi5"
+        self.pi5.mkdir()
+        for name in dist.PI5_FILES:
+            (self.pi5 / name).write_bytes(name.encode())
         (self.staged / "sources.txt").write_text("busybox\n")
         for name in ("kernel", "build-kit", "gpl-sources"):
             part = self.dir / f"stafeto-1.2.3-{name}"
@@ -127,7 +133,7 @@ class Pack(unittest.TestCase):
         args = [
             "pack", "--version", "1.2.3", "--stage", str(self.staged), "--image", str(self.dir / "Image"),
             "--base-image", str(self.dir / "base.img"), "--full-image", str(self.dir / "full.img"),
-            "--packages", str(self.packages), "--index", str(self.index),
+            "--pi5", str(self.pi5), "--packages", str(self.packages), "--index", str(self.index),
             "--index-sig", str(self.dir / "INDEX.sig"), "--out", str(self.out)]
         old = sys.argv
         sys.argv = ["dist.py", *args]
@@ -147,10 +153,11 @@ class Pack(unittest.TestCase):
             "stafeto-1.2.3-build-kit.tar.xz",
             "stafeto-1.2.3-gpl-sources.tar.xz",
             "stafeto-1.2.3-kernel.tar.xz",
+            "stafeto-1.2.3-pi5.tar.xz",
             "stafeto-1.2.3-sbom.spdx.json",
         ])
         sums = (self.out / "SHA256SUMS").read_text().splitlines()
-        self.assertEqual(len(sums), 8)
+        self.assertEqual(len(sums), 9)
         for line in sums:
             value, name = line.split("  ")
             self.assertEqual(value, digest((self.out / name).read_bytes()))
@@ -229,6 +236,26 @@ class Pack(unittest.TestCase):
                 self.assertEqual(tar.getmember(f"{top}/run.sh").mode & 0o111, 0o111)
                 self.assertEqual(tar.extractfile(f"{top}/LICENSES/INDEX.txt").read().decode(), f"{flavour}\n")
 
+    def test_the_archive_of_the_raspberry_pi_5(self):
+        self.pack()
+        top = "stafeto-1.2.3-pi5"
+        with tarfile.open(self.out / f"{top}.tar.xz") as tar:
+            self.assertEqual(sorted(m.name for m in tar if m.isfile()), sorted(f"{top}/{n}" for n in (
+                "LICENSES/packages/nginx/LICENSE", "NOTICE-gem", "NOTICE-rp1", "README.md",
+                "stafeto-cmdline.txt", "stafeto-initrd.img", "stafeto-kernel.img", "tryboot.txt")))
+            self.assertEqual(tar.extractfile(f"{top}/stafeto-initrd.img").read(), b"stafeto-initrd.img")
+
+    def test_a_file_that_is_missing_or_extra_among_the_pi_files_stops_the_release(self):
+        (self.pi5 / "start4.elf").write_bytes(b"firmware")
+        with self.assertRaises(SystemExit) as stopped:
+            self.pack()
+        self.assertIn("start4.elf", str(stopped.exception))
+        (self.pi5 / "start4.elf").unlink()
+        (self.pi5 / "tryboot.txt").unlink()
+        with self.assertRaises(SystemExit) as stopped:
+            self.pack()
+        self.assertIn("tryboot.txt", str(stopped.exception))
+
     def test_the_readme_tells_a_pre_release_from_a_release(self):
         self.assertIn("may not exist yet", dist.release_words("0.3.0-pre.1")[1])
         self.assertNotIn("pre-release", " ".join(dist.release_words("0.3.0")))
@@ -271,11 +298,12 @@ class Stage(unittest.TestCase):
             for name in ("Image", "kernel.elf"):
                 (tmp / name).write_bytes(name.encode())
             seen = []
-            for flavour in ("base", "full"):
+            for flavour in ("base", "full", "pi5"):
                 licenses = tmp / f"licenses-{flavour}"
                 licenses.mkdir()
                 (licenses / "packages.txt").write_text(f"busybox\t1-1\tGPL-2.0-only\n")
-                (licenses / "sources.txt").write_text("busybox\n" if flavour == "base" else "busybox\nnano\n")
+                (licenses / "sources.txt").write_text(
+                    {"base": "busybox\n", "full": "busybox\nnano\n", "pi5": "busybox\nnginx\n"}[flavour])
             real = (dist.stage_licenses, dist.stage_sources, dist.ROOT, dist.build_kit)
             dist.build_kit = lambda kit, version: (kit.mkdir(), (kit / "series").write_text(version))
             # A tree whose relibc stamps are the pin's.
@@ -290,18 +318,19 @@ class Stage(unittest.TestCase):
                 old = sys.argv
                 sys.argv = ["dist.py", "stage", "--version", "9", "--image", str(tmp / "Image"),
                             "--elf", str(tmp / "kernel.elf"), "--licenses-base", str(tmp / "licenses-base"),
-                            "--licenses-full", str(tmp / "licenses-full"), "--out", str(tmp / "stage")]
+                            "--licenses-full", str(tmp / "licenses-full"),
+                            "--licenses-pi5", str(tmp / "licenses-pi5"), "--out", str(tmp / "stage")]
                 dist.main()
             finally:
                 sys.argv = old
                 dist.stage_licenses, dist.stage_sources, dist.ROOT, dist.build_kit = real
             with tarfile.open(tmp / "stage" / "stafeto-9-build-kit.tar.xz") as tar:
                 self.assertEqual(tar.extractfile("stafeto-9-build-kit/series").read(), b"9")
-            self.assertEqual(seen, ["licenses-base", "licenses-full"])
-            self.assertEqual((tmp / "stage" / "sources.txt").read_text(), "busybox\nnano\n")
+            self.assertEqual(seen, ["licenses-base", "licenses-full", "licenses-pi5"])
+            self.assertEqual((tmp / "stage" / "sources.txt").read_text(), "busybox\nnano\nnginx\n")
             self.assertTrue((tmp / "stage" / "base" / "LICENSES").is_dir())
             with tarfile.open(tmp / "stage" / "stafeto-9-gpl-sources.tar.xz") as tar:
-                self.assertEqual(tar.extractfile("stafeto-9-gpl-sources/README").read().decode(), "busybox nano")
+                self.assertEqual(tar.extractfile("stafeto-9-gpl-sources/README").read().decode(), "busybox nano nginx")
             with tarfile.open(tmp / "stage" / "stafeto-9-kernel.tar.xz") as tar:
                 self.assertEqual(sorted(m.name for m in tar if m.isfile()),
                                  ["stafeto-9-kernel/Image", "stafeto-9-kernel/kernel.elf"])
