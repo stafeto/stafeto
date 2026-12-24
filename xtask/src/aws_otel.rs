@@ -64,7 +64,7 @@ pub fn check(args: &[String]) -> Result<(), String> {
         .find(|(_, a)| !ALONE.contains(&a.as_str()));
     match other {
         Some((_, a)) => Err(format!(
-            "--otel makes a private debug image and takes --session alone, not {a}"
+            "--otel makes a private debug image and takes --session alone: {a} is refused"
         )),
         None => Ok(()),
     }
