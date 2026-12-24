@@ -121,7 +121,24 @@ impl Unit {
     fn is_budget(&self) -> bool {
         self.what == What::Probe && self.area == "budgets"
     }
+
+    /// The units a unit may share a runner with: those of the same kind. The test of the race
+    /// window of `smp 4 window` polls for a moment on four CPUs of the guest, and another guest
+    /// beside it on the runner can make a CPU miss that moment. It has the place it has in the
+    /// group `kernel`: beside `smp 4 asid` and nothing else.
+    fn company(&self) -> u8 {
+        if self.is_budget() {
+            1
+        } else if self.what == What::Probe && WINDOW.contains(&self.id.as_str()) {
+            2
+        } else {
+            0
+        }
+    }
 }
+
+/// The probes that share a runner with each other only (`Unit::company`).
+const WINDOW: [&str; 2] = ["smp 4 window", "smp 4 asid"];
 
 /// The rows of a table of times.
 pub(crate) fn rows(text: &str) -> impl Iterator<Item = (&str, u32)> {
@@ -251,7 +268,7 @@ fn pack(units: &[Unit], limit: u32) -> Vec<Vec<Unit>> {
         let best = shares
             .iter()
             .enumerate()
-            .filter(|(_, share)| share[0].is_budget() == unit.is_budget())
+            .filter(|(_, share)| share[0].company() == unit.company())
             .map(|(at, share)| {
                 let mut with = share.clone();
                 with.push(unit.clone());
@@ -538,6 +555,21 @@ mod tests {
                 .map(|u| u.id.as_str()),
         );
         assert_eq!(commands, count(COMMANDS.iter().map(|c| c.1)));
+    }
+
+    #[test]
+    fn the_race_window_has_beside_it_what_it_has_in_the_kernel_group() {
+        let all = shares(&full());
+        let holding: Vec<Vec<&str>> = all
+            .iter()
+            .filter(|s| s.units.iter().any(|u| WINDOW.contains(&u.id.as_str())))
+            .map(|s| {
+                let mut ids: Vec<&str> = s.units.iter().map(|u| u.id.as_str()).collect();
+                ids.sort_unstable();
+                ids
+            })
+            .collect();
+        assert_eq!(holding, [["smp 4 asid", "smp 4 window"]]);
     }
 
     #[test]
