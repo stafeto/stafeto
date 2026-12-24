@@ -8,8 +8,8 @@
  *   ntp-watch cost               the time of one clock_gettime
  *   ntp-watch drift SECONDS      how far REALTIME goes from MONOTONIC, and the
  *                                readings that went back
- *   ntp-watch publish SECONDS    a thread reads REALTIME in bursts while this
- *                                one changes the rates; the readings that went
+ *   ntp-watch publish SECONDS    a thread on each CPU reads REALTIME in bursts
+ *                                while this one changes the rates; the readings that went
  *                                back
  *   ntp-watch waits              absolute waits on a clock that runs slow end
  *                                no earlier than their time, and after a set
@@ -21,6 +21,7 @@
 #include <fcntl.h>
 #include <mqueue.h>
 #include <pthread.h>
+#include <sched.h>
 #include <semaphore.h>
 #include <signal.h>
 #include <stdint.h>
@@ -103,25 +104,29 @@ static void drift(int seconds)
 }
 
 static volatile int done;
-static long long back_steps, deepest, readings_made;
+
+struct reader {
+    pthread_t thread;
+    long long back, deepest, made;
+};
 
 /* Bursts of 3 ms of readings and pauses of 3 ms: a thread that never pauses
  * leaves no time to the services under it on its CPU. */
-static void *reader(void *unused)
+static void *reader(void *argument)
 {
+    struct reader *r = argument;
     long long last = read_ns(CLOCK_REALTIME);
-    (void)unused;
     while (!done) {
         long long until = read_ns(CLOCK_MONOTONIC) + 3000000;
         while (read_ns(CLOCK_MONOTONIC) < until) {
             long long now = read_ns(CLOCK_REALTIME);
             if (now < last) {
-                back_steps++;
-                if (last - now > deepest)
-                    deepest = last - now;
+                r->back++;
+                if (last - now > r->deepest)
+                    r->deepest = last - now;
             }
             last = now;
-            readings_made++;
+            r->made++;
         }
         pause_ns(3000000);
     }
@@ -138,11 +143,26 @@ static void rates(long freq, long correction)
         fail("adjtime");
 }
 
+/* A reader on each of the two CPUs: a thread starts on the CPU of its creator,
+ * and on the lowest CPU of the process's mask when the mask leaves that one
+ * out. The reader beside the clock service sees a publication only after it. */
 static void publish(int seconds)
 {
-    pthread_t thread;
-    if (pthread_create(&thread, 0, reader, 0) != 0)
-        fail("pthread_create");
+    struct reader readers[2] = { 0 };
+    cpu_set_t all, one;
+    CPU_ZERO(&all);
+    CPU_SET(0, &all);
+    CPU_SET(1, &all);
+    for (int cpu = 0; cpu < 2; cpu++) {
+        CPU_ZERO(&one);
+        CPU_SET(cpu, &one);
+        if (sched_setaffinity(0, sizeof one, &one) != 0)
+            fail("sched_setaffinity");
+        if (pthread_create(&readers[cpu].thread, 0, reader, &readers[cpu]) != 0)
+            fail("pthread_create");
+    }
+    if (sched_setaffinity(0, sizeof all, &all) != 0)
+        fail("sched_setaffinity");
     long long until = read_ns(CLOCK_MONOTONIC) + seconds * SECOND;
     long changes = 0;
     while (read_ns(CLOCK_MONOTONIC) < until) {
@@ -152,10 +172,15 @@ static void publish(int seconds)
         pause_ns(30000000);
     }
     done = 1;
-    pthread_join(thread, 0);
+    for (int cpu = 0; cpu < 2; cpu++)
+        pthread_join(readers[cpu].thread, 0);
     rates(0, 0);
-    printf("ntp-watch: publish %ld changes, %lld readings, %lld went back, deepest %lld ns\n",
-           changes, readings_made, back_steps, deepest);
+    long long deepest = readers[0].deepest > readers[1].deepest ? readers[0].deepest
+                                                                : readers[1].deepest;
+    printf("ntp-watch: publish %ld changes, %lld readings, %lld went back, deepest %lld ns, "
+           "by CPU %lld and %lld\n",
+           changes, readers[0].made + readers[1].made, readers[0].back + readers[1].back, deepest,
+           readers[0].back, readers[1].back);
 }
 
 /* The waits. */
