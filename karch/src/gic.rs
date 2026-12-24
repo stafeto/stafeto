@@ -21,7 +21,8 @@ use kcore::gic::{
     self, Ack, CTLR_ENABLE, DEFAULT_PRIORITY, FIRST_SPI, Frame, GICC_CTLR, GICC_EOIR, GICC_IAR,
     GICC_PMR, GICD_CTLR, GICD_CTLR_RWP, GICD_CTLR_V3, GICD_ICACTIVER, GICD_ICENABLER, GICD_ICPENDR,
     GICD_IGROUPR, GICD_IPRIORITYR, GICD_IROUTER, GICD_ISENABLER, GICD_ITARGETSR, GICD_SGIR,
-    GICD_TYPER, GICR_CTLR, GICR_CTLR_RWP, GICR_TYPER, GICR_WAKER, ICC_SRE_SRE, PRIORITY_MASK,
+    GICD_TYPER, GICR_CTLR, GICR_CTLR_RWP, GICR_TYPER, GICR_WAKER, ICC_SRE_SRE, LPI_GATE_MASK,
+    PRIORITY_MASK,
     SGI_CMD, SGI_FRAME, SGI_GO, SGI_LOCK, SGI_LOG, SGI_PING, SGI_PONG, WAKER_CHILDREN_ASLEEP,
     WAKER_PROCESSOR_SLEEP,
 };
@@ -464,6 +465,26 @@ pub fn end(ack: Ack) {
     match kind() {
         GicVersion::V2 => write(base(&CPU) + GICC_EOIR, ack.eoi_value()),
         GicVersion::V3 => write_icc!("icc_eoir1_el1", ack.eoi_value()),
+    }
+}
+
+/// Opens or closes this CPU's gate of LPIs by its priority mask (GICv3, the
+/// only GIC with LPIs): closed, the mask holds LPI_PRIORITY back and lets
+/// DEFAULT_PRIORITY through. A write of ICC_PMR_EL1 holds for the
+/// instructions after it, so closing needs no barrier; after opening, `dsb
+/// sy` gets the new mask to the redistributor, which then forwards an LPI
+/// that waits.
+#[inline]
+pub fn lpis(open: bool) {
+    let mask = if open { PRIORITY_MASK } else { LPI_GATE_MASK };
+    // SAFETY: the priority mask affects only interrupts, which PSTATE masks in
+    // the kernel; the caller's CPU has a GICv3, since it has LPIs.
+    unsafe {
+        asm!("msr icc_pmr_el1, {}", in(reg) u64::from(mask), options(nostack, preserves_flags))
+    };
+    if open {
+        // SAFETY: a barrier has no other effect.
+        unsafe { asm!("dsb sy", options(nostack, preserves_flags)) };
     }
 }
 
