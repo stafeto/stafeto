@@ -56,16 +56,14 @@ fn fresh() {
 
 // TEMPORARY: the memory charged to the process and its quota.
 unsafe extern "C" {
-    safe fn stafeto_probe_memory_used() -> u64;
-    safe fn stafeto_probe_memory_quota() -> u64;
+    fn stafeto_probe_heap(out: *mut u64);
 }
 
 fn diag(at: &str) {
-    eprintln!(
-        "diag {at}: {} of {}",
-        stafeto_probe_memory_used(),
-        stafeto_probe_memory_quota()
-    );
+    let mut words = [0u64; 11];
+    // SAFETY: room for 11 words.
+    unsafe { stafeto_probe_heap(words.as_mut_ptr()) };
+    eprintln!("diag {at}: {} of {}", words[9], words[10]);
 }
 
 fn main() {
