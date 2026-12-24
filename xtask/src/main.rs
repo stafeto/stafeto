@@ -2187,6 +2187,11 @@ enum Variant {
     TestDmaPinNoRef,
     TestDmaPinWindow,
     TestDmaPinTwice,
+    /// The kernel tests with the breaks of the late refund (spec 7.5): none
+    /// (`break-refund-after-quota`) or a second one (`break-refund-twice`);
+    /// each fails its test (`cargo xtask quota-refund`).
+    TestRefundAfterQuota,
+    TestRefundTwice,
     /// The kernel tests with the breaks of the lazy memory object (kernel
     /// decision lazy, 2026-12-21): the handle with the rights of an eager
     /// object (`break-lazy-rights`), a mapping into another process
@@ -2378,7 +2383,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 130] = [
+    const ALL: [Variant; 132] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2443,6 +2448,8 @@ impl Variant {
         Variant::TestDmaPinNoRef,
         Variant::TestDmaPinWindow,
         Variant::TestDmaPinTwice,
+        Variant::TestRefundAfterQuota,
+        Variant::TestRefundTwice,
         Variant::TestLazyRights,
         Variant::TestLazyForeignMap,
         Variant::TestLazyNoAccess,
@@ -2581,6 +2588,8 @@ impl Variant {
             Variant::TestDmaPinNoRef => Some("ktest,break-dma-pin-no-ref"),
             Variant::TestDmaPinWindow => Some("ktest,break-dma-pin-window"),
             Variant::TestDmaPinTwice => Some("ktest,break-dma-pin-twice"),
+            Variant::TestRefundAfterQuota => Some("ktest,break-refund-after-quota"),
+            Variant::TestRefundTwice => Some("ktest,break-refund-twice"),
             Variant::TestLazyRights => Some("ktest,break-lazy-rights"),
             Variant::TestLazyForeignMap => Some("ktest,break-lazy-foreign-map"),
             Variant::TestLazyNoAccess => Some("ktest,break-lazy-no-access"),
@@ -2741,6 +2750,8 @@ impl Variant {
             Variant::TestDmaPinNoRef => "stafeto-ktest-dma-pin-no-ref",
             Variant::TestDmaPinWindow => "stafeto-ktest-dma-pin-window",
             Variant::TestDmaPinTwice => "stafeto-ktest-dma-pin-twice",
+            Variant::TestRefundAfterQuota => "stafeto-ktest-refund-after-quota",
+            Variant::TestRefundTwice => "stafeto-ktest-refund-twice",
             Variant::TestLazyRights => "stafeto-ktest-lazy-rights",
             Variant::TestLazyForeignMap => "stafeto-ktest-lazy-foreign-map",
             Variant::TestLazyNoAccess => "stafeto-ktest-lazy-no-access",
@@ -3399,6 +3410,7 @@ commands:
   its-mapped  the kernel tests with a check of the mapping that reads GITS_CREADR on every call, and with one that takes the commands sent for commands run: each fails its own test
   llq-kernel  the kernel tests with the breaks of the write-combined device window and of the pin of memory to a device: each fails its own test
   map-hold  the kernel tests with the breaks of the hold of OBJ in mem_map (the buffers of many threads looked at in the section of the entry, no second look at the buffers, 16 pages of a lazy object a portion): the first two fail a test of the sections of the call, the third pushes the longest hold past OBJ_HOLD_MAX
+  quota-refund  the kernel tests with the breaks of the late refund of a dead process (no refund, a second one): each fails its test
   lazy-kernel  the kernel tests with the breaks of the lazy memory object (rights, a mapping into another process, a touch with no access, and on two CPUs a page that keeps the bytes of its frame, a second charge for a page, a wrong page after a cut, a writable page in a protected range, the races of one page: a touch that maps a mapped page again, an unmap that leaves descriptors, a failed table that gives the charge back): each fails its own test
   its-slow  the kernel tests under -icount with an ITS that seems slow: every bound holds (B_4 under 32 000), and with the teardown that waits in one portion or a wait that ignores a pending interrupt a test fails
   budget-hog [--cpus N] the probe of the time budgets under -icount on one CPU and on four (a hog at a high
@@ -3533,6 +3545,7 @@ fn main() {
         Some("its-mapped") => its_mapped(),
         Some("llq-kernel") => llq_kernel(),
         Some("lazy-kernel") => lazy_kernel(),
+        Some("quota-refund") => quota_refund(),
         Some("map-hold") => map_hold(),
         Some("efi-time") => efi::time(),
         Some("efi-tpm") => efi_tpm::run(),
@@ -4936,6 +4949,33 @@ fn llq_kernel() -> Result<(), String> {
             }
             Err(why) => return Err(format!("the break failed another way: {why}")),
             Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
+        }
+    }
+    Ok(())
+}
+
+/// `cargo xtask quota-refund`: each break of the late refund is caught. With no
+/// refund past the stage Quota the test that names it fails; with a second
+/// one the parent's account runs below zero in
+/// `parent_quota_stage_sees_children_done`, and the kernel stops at its own
+/// check.
+fn quota_refund() -> Result<(), String> {
+    for (variant, caught) in [
+        (
+            Variant::TestRefundAfterQuota,
+            "memory_freed_after_the_quota_stage_reaches_the_parent",
+        ),
+        (
+            Variant::TestRefundTwice,
+            "a refund of more than the quota holds",
+        ),
+    ] {
+        match kernel_tests(&qemu::VIRT, variant) {
+            Err(why) if why.contains(caught) => {
+                println!("quota-refund: the break is caught: {caught}");
+            }
+            Err(why) => return Err(format!("the break failed another way: {why}")),
+            Ok(_) => return Err(format!("the break passed the kernel tests ({caught})")),
         }
     }
     Ok(())
@@ -13981,6 +14021,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("its mapped", its_mapped),
         job("llq kernel", llq_kernel),
         job("lazy kernel", lazy_kernel),
+        job("quota refund", quota_refund),
         job("map hold", map_hold),
         job("smp 4 window", smp_window),
         job("smp 4 asid", || smp_asid(None)),
@@ -16394,6 +16435,8 @@ fn measured_tests(
         | Variant::TestDmaPinNoRef
         | Variant::TestDmaPinWindow
         | Variant::TestDmaPinTwice
+        | Variant::TestRefundAfterQuota
+        | Variant::TestRefundTwice
         | Variant::TestLazyRights
         | Variant::TestLazyForeignMap
         | Variant::TestLazyNoAccess

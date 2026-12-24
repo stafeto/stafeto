@@ -217,6 +217,12 @@ break-dma-pin-no-ref = []
 break-dma-pin-window = []
 # A second pin of one object is taken (the same test).
 break-dma-pin-twice = []
+# Memory freed after a process passed its stage Quota stays in its account
+# until its shell goes (xtask quota-refund): the test
+# memory_freed_after_the_quota_stage_reaches_the_parent must fail.
+break-refund-after-quota = []
+# A late refund reaches the parent twice (the same test).
+break-refund-twice = ["kcore/break-refund-twice"]
 # The handle of a lazy object has the rights of an eager one, a lazy object maps into another
 # process, a touch resolves in a mapping with no access (xtask lazy-kernel): the tests
 # a_lazy_object_stays_with_its_payer_and_never_runs and
