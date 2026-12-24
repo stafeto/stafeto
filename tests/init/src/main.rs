@@ -33,6 +33,7 @@
 
 mod calls;
 mod channels;
+mod debug;
 mod devices;
 mod harness;
 mod memory;
@@ -49,7 +50,7 @@ use processes::prepare;
 rt::entry!(main);
 
 /// The tests of each module, in the order they run.
-const MODULES: [&[Test]; 10] = [
+const MODULES: [&[Test]; 11] = [
     &calls::TESTS,
     &channels::TESTS,
     &timers::TESTS,
@@ -60,6 +61,7 @@ const MODULES: [&[Test]; 10] = [
     &devices::TESTS,
     &runtime::TESTS,
     &smp::TESTS,
+    &debug::TESTS,
 ];
 
 fn main(_: u64) -> u64 {

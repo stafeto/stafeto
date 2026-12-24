@@ -597,6 +597,26 @@ the increases are 8, 5, 5, 8 and 11 ticks, respectively.
 These readings cover the specified test scopes. The complete exception
 entry, syscall or exit-loop interval requires its own measurement boundaries.
 
+## Debug sessions
+
+`debug_attach` (call 45) and `debug_control` (call 46) use the gate of process
+suspension with a bit of their own, the continuation portion above and the
+quiescent points of the CPUs. Each call takes `OBJ` once a section, and no
+path walks more than the threads or the mappings of one process.
+
+| Path | What it does | Bound | Instructions under -icount |
+|---|---|---|---|
+| `debug_attach` | the checks, one slot of the channel, one place in the caller's pool of sessions (the pool growth row), one handle, two shell references | constant | not measured |
+| `debug_control` STOP | sets the gate bit, marks the CPUs of the process's mask and rings them (at most `MAX_CPUS` = 8), then starts over until they passed a quiescent point; a CPU outside the mask gets no interrupt and no mark | constant; each entry of the wait is one look at the CPUs of the mask | not measured |
+| `debug_control` RESUME | clears the event and the gate bit and queues the continuation; with ONLY it takes the named thread from the parked ring; with PASS it stores the class and the address in the thread | constant; the parked threads go in the continuation portions above | not measured |
+| a fault of a debugged process (`debug::fault`) | one section: the pass of the thread, else the event, the gate bit and one notification of the session | constant | not measured |
+| `process_exit` of a debugged process (`debug::holds_exit`) | in the section of the call: the event and the gate bit, and the thread starts its call over | constant | not measured |
+| `object_info` `DEBUG_EVENT`, `DEBUG_THREAD`, `DEBUG_MAPPING` | the event; a walk of the threads of the process to the first number past x2; a walk of the table of mappings | at most `abi::MAX_THREADS` threads and `abi::MAX_MAPPINGS` = 128 entries | not measured |
+| the end of a session (last handle, `debug::detach`) | clears the thread that runs alone, unlinks the process and opens its gate, which queues the continuation; the object goes with its last reference in a cleanup chunk | constant | not measured |
+
+The way to EL0 is unchanged for a process with no session: it reads the gate
+word as before, and the thread's flags are read only while the gate is up.
+
 ## Steps of the process service
 
 The release of the image objects (the code and read-only data of programs, tens of megabytes with Mesa) is no step of the loop: the loop hands the handle to the service's reaper thread (`services/process/src/reaper.rs`), which closes it at the base level of the process whose end freed it, so the kernel's cleanup of its frames runs in that thread's call and the exit of a process is told when its pages are back (a pause of 100 ms at most). The feature `teardown-trace` of the kernel (xtask `STAFETO_TEARDOWN_TRACE`) prints a line when the last reference of a process with a quota of 64 MiB or more goes; it is for diagnosis and adds no path.
