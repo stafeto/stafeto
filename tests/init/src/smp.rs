@@ -2742,15 +2742,43 @@ fn thread_place_shows_a_lost_wake_up() -> Outcome {
 /// Attempts at a notify that lands in the window of the poll of CPU 1.
 const PLACE_ATTEMPTS: u32 = 400;
 
+/// The time one new window of the poll of CPU 1 is looked for.
+const POLL_SIGHT_NS: u64 = 2_000_000;
+
+/// Waits for a reading of the receiver `a` waiting while CPU 1 polls. The window of the probe
+/// kernel lasts 1 ms from the moment CPU 1 goes idle, and after it CPU 1 sleeps in `wfi` until
+/// an interrupt: a host that holds a CPU of the guest for that millisecond hides the window. Each
+/// window that was missed is followed by a kick, which wakes CPU 1 and gives it a new one. A CPU
+/// that never polls shows none in WAIT_NS.
+fn see_poll(a: &Handle<Thread>) -> Outcome {
+    let limit = now() + WAIT_NS;
+    let mut windows = 1u32;
+    loop {
+        let seen = place_until(a, POLL_SIGHT_NS, |p| {
+            p.state == Some(abi::PlaceState::Waiting) && p.cpu_flags & abi::PLACE_POLLING != 0
+        });
+        if seen.is_some() {
+            return Ok(());
+        }
+        if now() > limit {
+            let last = place_of(a)?;
+            println!(
+                "smp place: CPU 1 never polled in {windows} windows; the last reading: state {:?}, x5 {:#x}",
+                last.state, last.cpu_flags
+            );
+            return Err("CPU 1 never polled");
+        }
+        windows += 1;
+        let _ = sys::debug_write(&resource(), b"idle-probe kick");
+    }
+}
+
 fn lose_a_wake_up(a: &Handle<Thread>, c: &Handle<Channel>, which: usize) -> Outcome {
     use abi::PlaceState::{Waiting, WakeStanding};
     let _ = sys::debug_write(&resource(), b"idle-probe arm-place");
     for attempt in 1..=PLACE_ATTEMPTS {
         let before = mark(1);
-        place_until(a, WAIT_NS, |p| {
-            p.state == Some(Waiting) && p.cpu_flags & abi::PLACE_POLLING != 0
-        })
-        .ok_or("CPU 1 never polled")?;
+        see_poll(a)?;
         sys::notify(c, 1).map_err(|_| "notify failed")?;
         // A wake-up that is not lost is taken within a few milliseconds.
         if wait_for_within(5_000_000, || mark(1) > before) {
