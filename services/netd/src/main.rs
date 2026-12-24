@@ -2127,7 +2127,8 @@ impl Driver<'_> {
 
     /// The step of RESOLV: `/etc/resolv.conf` gets the lease's name servers
     /// when they differ from what the service wrote last. A lease without
-    /// servers leaves the file as it is.
+    /// servers leaves a file with text as it is and gives an empty one a
+    /// comment, so that the file says that the lease has come.
     fn resolv_step(&mut self) {
         rt::service::step_own();
         let Some(lease) = self.inst.stack.lease else {
@@ -2136,6 +2137,9 @@ impl Driver<'_> {
         let text = Text::new(&lease.servers);
         if text.is_empty() {
             rt::println!("net: resolv.conf no server");
+            if let Err(error) = files::mark_resolv() {
+                rt::println!("net: resolv.conf unwritable: {error:?}");
+            }
             return;
         }
         if !self.resolv.needs(&text) {
