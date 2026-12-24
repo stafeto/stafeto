@@ -728,8 +728,9 @@ unsafe fn give_back_shares(parent: NonNull<Process>, shares: (u32, u32)) {
 }
 
 /// The stage Quota: the free part of the quota goes back to the parent
-/// (Account::return_free), and nothing is charged to the process from
-/// then on; then the process leaves its parent's list of children. The
+/// (Account::return_free), nothing is charged to the process from then on,
+/// and what is freed later goes on to the parent as it is freed
+/// (process::refund); then the process leaves its parent's list of children. The
 /// quota of a process with no parent goes nowhere. True: one portion.
 ///
 /// # Safety
@@ -830,7 +831,8 @@ unsafe fn give_back_pages(p: *mut Process, batch: &[Option<NonNull<u8>>; SHELL_P
 /// slot and its reference back (Source::detach), the slot of the shell goes
 /// back to the pool it came from, its parent's or ROOTS, the rest of the
 /// quota goes to the parent (Account::return_rest: nothing is charged by
-/// now, since whatever held the shell went), and then the reference to the
+/// now, since whatever held the shell went), and on to the grandparent if
+/// the parent passed its stage Quota (process::refund), and then the reference to the
 /// parent's shell, which queues that shell at `level` if it was the last.
 ///
 /// # Safety

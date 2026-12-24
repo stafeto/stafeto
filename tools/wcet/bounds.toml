@@ -535,8 +535,8 @@ why = "for a space that was never given to a process or has no mappings (the sta
 
 [[loop]]
 function = "kernel::process::stop"
-key = "3375153f2788bfcad143b7127dfbf409"
-review = "kernel/src/qsbr.rs:222 core/src/ops/function.rs:298 core/src/iter/traits/iterator.rs:2967 core/src/iter/traits/iterator.rs:2494 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/qsbr.rs:222 kernel/src/qsbr.rs:204 kernel/src/process/control.rs:35 kernel/src/process/mod.rs:1090 | add:0x1;add:0x1;add:3;call:kernel::idle::ring;cmp:0x8"
+key = "d4a5dd6e08954f4cb660a9c817bac320"
+review = "kernel/src/qsbr.rs:222 core/src/ops/function.rs:298 core/src/iter/traits/iterator.rs:2967 core/src/iter/traits/iterator.rs:2494 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/qsbr.rs:222 kernel/src/qsbr.rs:204 kernel/src/process/control.rs:35 kernel/src/process/mod.rs:1108 | add:0x1;add:0x1;add:3;call:kernel::idle::ring;cmp:0x8"
 basis = "MAX_CPUS"
 bound = 8
 why = "one SGI for each CPU that has something to take: at most kcore::bootinfo::MAX_CPUS = 8"
@@ -1306,8 +1306,8 @@ why = "one ring (idle::ring: a bell, and an SGI when the CPU does not poll) for 
 
 [[loop]]
 function = "kernel::cleanup::portion"
-key = "6a20b09f038edde76ff64b07b5d48c0f"
-review = "core/src/option.rs:765 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/process/teardown.rs:821 kernel/src/process/teardown.rs:418 kernel/src/cleanup.rs:389 | add:0x8;call:<kcore::frames::FrameAllocator<kernel::mm::phys::LinearMem>>::free;cmp:0x30;cmp:0xfff;guard:cmn:0x2;guard:cmp:0x5;guard:tbz:0x7;sub:0x1;sub:0x1;sub:12"
+key = "3617572887cfc72c808ff8b6593dd931"
+review = "core/src/option.rs:765 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/process/teardown.rs:822 kernel/src/process/teardown.rs:418 kernel/src/cleanup.rs:389 | add:0x8;call:<kcore::frames::FrameAllocator<kernel::mm::phys::LinearMem>>::free;cmp:0x30;cmp:0xfff;guard:cmn:0x2;guard:cmp:0x5;guard:tbz:0x7;sub:0x1;sub:0x1;sub:12"
 basis = "FRAMES_PER_SECTION + 1"
 bound = 7
 why = "the frames of one portion that go back to the allocator: FRAMES_PER_SECTION = 6 (memory::clean, the stage Shell)"
@@ -1584,8 +1584,8 @@ why = "a loop of the release of a list of pages (pagelist.rs:227): FRAMES_PER_SE
 
 [[loop]]
 function = "kernel::memory::place"
-key = "95e00213ad3aca37908a6b712d0ffbb2"
-review = "kcore/src/quota.rs:52 kernel/src/mm/phys.rs:195 kernel/src/memory.rs:827 | add:0x1;add:12;call:<kcore::frames::FrameAllocator<kernel::mm::phys::LinearMem>>::alloc;cmn:0x1;cmn:12;cmp:0x5;cmp:0x8;guard:cmn:0x1;guard:cmn:12;guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x4;init:add:0x1, lsl #12;init:add:3;post:stp:#0x10;post:str:#0x8;sub:0x1;subs:0x2;tbnz:0x0;tbnz:0x4;tbz:0x0;tst:0x8"
+key = "81911dcfebc8ef88001622fa350c497e"
+review = "kcore/src/quota.rs:53 kernel/src/mm/phys.rs:195 kernel/src/memory.rs:827 | add:0x1;add:12;call:<kcore::frames::FrameAllocator<kernel::mm::phys::LinearMem>>::alloc;cmn:0x1;cmn:12;cmp:0x5;cmp:0x8;guard:cmn:0x1;guard:cmn:12;guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x4;init:add:0x1, lsl #12;init:add:3;post:stp:#0x10;post:str:#0x8;sub:0x1;subs:0x2;tbnz:0x0;tbnz:0x4;tbz:0x0;tst:0x8"
 basis = "reason"
 bound = 3
 why = "the frames a lazy page takes: the page and the root and a leaf of its list (memory::place)"

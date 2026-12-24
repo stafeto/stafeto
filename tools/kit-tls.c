@@ -1,5 +1,6 @@
-/* A static program whose thread-locals are aligned above 16: the main
-   thread and two threads read the initial value and the address. */
+/* A program whose thread-locals are aligned above 16, linked statically and
+   dynamically: the main thread and two threads read the initial value and the
+   address. */
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>

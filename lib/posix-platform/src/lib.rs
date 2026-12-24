@@ -1533,6 +1533,73 @@ pub extern "C" fn stafeto_probe_memory_quota() -> u64 {
     rt::sys::process_memory(posix_abi::allocation::process()).map_or(0, |memory| memory.quota)
 }
 
+/// What the thread of `stafeto_probe_native_thread` is given.
+struct NativeProbe {
+    run: unsafe extern "C" fn(*mut c_void),
+    arg: *mut c_void,
+    done: rt::abi::Handle,
+}
+
+extern "C" fn native_probe(given: u64) -> ! {
+    // SAFETY: the creator keeps the `NativeProbe` until the notification.
+    let probe = unsafe { &*(given as *const NativeProbe) };
+    // SAFETY: the creator's promise about `run` and `arg`.
+    posix_abi::tls::with_process(|| unsafe { (probe.run)(probe.arg) });
+    let done = rt::handle::Handle::<rt::handle::Channel>::borrowed(probe.done);
+    let _ = rt::sys::notify(&done, 1);
+    rt::sys::thread_exit()
+}
+
+/// A probe of thread-locals on a native thread: runs `run(arg)` on a kernel
+/// thread that `pthread_create` did not make, inside the layer's scope, which
+/// builds its TCB and static TLS, and waits for the call to return. 0, or 1
+/// when the thread could not be made.
+///
+/// # Safety
+/// `run` may be called with `arg` on another thread. `stack_top` is the top,
+/// aligned to 16, of memory nothing else uses from now on.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stafeto_probe_native_thread(
+    run: unsafe extern "C" fn(*mut c_void),
+    arg: *mut c_void,
+    stack_top: *mut c_void,
+) -> c_int {
+    /// The message page of the thread, past those of the layer's table.
+    const BUFFER: usize = 0x208_0000;
+    let made = (|| {
+        let current = rt::sys::self_thread()?;
+        let info = rt::sys::thread_info(&current)?;
+        let done = rt::sys::channel_create(info.base)?;
+        let probe = NativeProbe {
+            run,
+            arg,
+            done: done.raw(),
+        };
+        posix_sync::second_thread();
+        // SAFETY: the caller's promise about the stack; `probe` lives until
+        // the thread notified.
+        let thread = unsafe {
+            rt::sys::thread_create(
+                posix_abi::allocation::process(),
+                native_probe,
+                stack_top as usize,
+                (&raw const probe) as u64,
+                info.base,
+                info.policy.unwrap_or(rt::abi::Policy::Fifo),
+                BUFFER,
+            )
+        }?;
+        rt::sys::thread_start(&thread)?;
+        loop {
+            match rt::sys::receive(&done) {
+                Err(rt::abi::Error::Interrupted) => continue,
+                result => return result.map(drop),
+            }
+        }
+    })();
+    c_int::from(made.is_err())
+}
+
 /// Takes back one of relibc's mappings for the thread table.
 fn unmap(address: usize, length: usize) {
     let _ = mapping::stafeto_munmap(address as *mut c_void, length);

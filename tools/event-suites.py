@@ -75,8 +75,7 @@ def rust_flags():
     unwind = sysroot / "lib/rustlib" / TARGET / "lib/self-contained/libunwind.a"
     if not (OUT / "libgcc_s.a").exists():
         (OUT / "libgcc_s.a").symlink_to(unwind)
-    # A dynamic executable cannot carry a TLS template. Rust std has its
-    # own TLS, so link the guest startup and relibc archives statically.
+    # The suites link statically: the guest startup and relibc archives.
     lib = ROOT / "target/relibc/sysroot/lib"
     crt = ROOT / "target/aarch64-unknown-none/release/libposix_crt.a"
     subprocess.run(["cargo", "build", "--locked", "--release", "-p", "posix-crt",
