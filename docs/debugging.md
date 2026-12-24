@@ -450,7 +450,15 @@ The pid of the holder is checked for being alive and nothing else, so a recycled
 
 ## Probes on GitHub runners
 
-The workflow `.github/workflows/probe.yml` runs one `cargo xtask` command on the arm64 runners of GitHub, so that targeted probes run in parallel and leave the developer's machine alone. It starts only by hand, on the branch it is given, and the branch must carry the workflow file and `tools/probe-validate.sh`. The inputs are `command` (the words after `cargo xtask`), `env` (optional `NAME=value` words), `repeat` (1 to 5, default 1; a probe is repeated at most 5 times per run) and `timeout` (minutes for all runs together, 1 to 60, default 30). The text of the inputs may hold letters, digits, space and `- _ . , = /` and `:` only; the tests of that check are `bash tools/test_probe_validate.sh`.
+The workflow `.github/workflows/probe.yml` runs one command on the arm64 runners of GitHub (`cargo xtask`, `cargo test`, `cargo clippy` or `cargo kani`), so that targeted probes run in parallel and leave the developer's machine alone. It starts only by hand, on the branch it is given, and the branch must carry the workflow file and `tools/probe-validate.sh`. The inputs are `tool` (`xtask`, the default, `test`, `clippy` or `kani`), `command` (the words after `cargo <tool>`), `env` (optional `NAME=value` words), `repeat` (1 to 5, default 1; a probe is repeated at most 5 times per run) and `timeout` (minutes for all runs together, 1 to 60, default 30). The text of the inputs may hold letters, digits, space and `- _ . , = /` and `:` only; the tests of that check are `bash tools/test_probe_validate.sh`.
+
+With `tool` set to `test`, `clippy` or `kani` the job installs no QEMU and builds no guest, so the answer about one crate comes in a few minutes; `kani` installs the verifier first (docs/kani.md). The words of these three go to cargo itself, and the check refuses those that would make it run another program: `--config`, `+toolchain`, `-C` and `--codegen`, `-Z` (allowed for `kani`), a `--manifest-path` outside the tree, a `--solver` that names a binary and `--cbmc-args`. `env` may set none of the `CARGO_TARGET_*`, `CARGO_BUILD_*`, `CARGO_HOST_*`, `CARGO_ALIAS_*` and `RUSTDOC*` variables (`CARGO_TARGET_DIR` and `CARGO_BUILD_JOBS` are allowed). A test that needs what the guest build makes (libc.so for `lib/dynlink`) finds it only when the restored cache holds it.
+
+```sh
+gh workflow run probe.yml --ref my-branch -f tool=test -f command="-p kcore"
+gh workflow run probe.yml --ref my-branch -f tool=clippy -f command="-p xtask --all-targets -- -D warnings"
+gh workflow run probe.yml --ref my-branch -f tool=kani -f command="-p kcore --harness foreground_windows"
+```
 
 ```sh
 gh workflow run probe.yml --ref my-branch -f command="budget-breaks" -f repeat=3
@@ -459,7 +467,7 @@ gh run watch          # pick the run; follows it to the end
 gh run view --log     # the log; each run is a group, and the end has one line per run
 ```
 
-At most 25 runs of the workflow may start in 24 hours: the first step of the job counts them with the GitHub API (this run included) and fails the job when there are more, before anything is built (the organization was flagged as spam on 4 December 2026 after 3,530 runs in 50 days, so the cap is the guard against volume). To run a probe on GitHub instead of a Mac, where one guest lock serializes every emulator test, push the branch and start it with `gh workflow run probe.yml -R stafeto/stafeto --ref BRANCH -f command="layer-probe steps" -f repeat=5`, then follow it with `gh run watch -R stafeto/stafeto`. Start one probe at a time, with the repeats it needs and no more; a run that a second start cancels still counts.
+At most 60 runs of the workflow may start in 24 hours: the first step of the job counts them with the GitHub API (this run included) and fails the job when there are more, before anything is built (the organization was flagged as spam on 4 December 2026 after 3,530 runs in 50 days, so the cap is the guard against volume). To run a probe on GitHub instead of a Mac, where one guest lock serializes every emulator test, push the branch and start it with `gh workflow run probe.yml -R stafeto/stafeto --ref BRANCH -f command="layer-probe steps" -f repeat=5`, then follow it with `gh run watch -R stafeto/stafeto`. Start one probe at a time, with the repeats it needs and no more; a run that a second start cancels still counts.
 
 The job restores the caches of `ci`, runs `cargo xtask ci --group build` (which builds what a cache lacks) and then the command `repeat` times. The summary prints `run N: ok` or `run N: FAILED` for each, and the job fails when any run failed. A failed job uploads the logs of `target` as the artefact `probe-logs`. A second start of the same command on the same branch cancels the first.
 
