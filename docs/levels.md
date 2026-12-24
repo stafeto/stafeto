@@ -135,7 +135,7 @@ Maximum conditional response across image sets, B = 390560 ns.
 | `wgd-data` | 1 | 1090560 | - | - | no deadline | 0 | - | - |
 | `wgd-shake` | 1 | 5890560 | - | - | no deadline | 0 | - | - |
 
-The R of `netd-switch` is a burst bound and rests on four assumptions. First, B bounds the work that becomes ready in any window of T. Second, the thread does not block while it has ready work. Third, the timer that ends the budget is on time. Fourth, the thread owes no time of a loan. R starts when the work is released, which with E = 0 is when it becomes ready. One frame also meets the switch's own waits before its work is ready: the polling period, the rest of a period of the consumers' share and the retry of an acknowledgement. With one wait of each a frame takes at most 2863560 ns under the same assumptions.
+The R of `netd-switch` is a burst bound and rests on four assumptions. First, B bounds the work that becomes ready in any window of T (its sliding maximum is to be measured, #1259). Second, the thread does not block while it has ready work. Third, the timer that ends the budget is on time. Fourth, the thread owes no time of a loan. R starts when the work is released, which with E = 0 is when it becomes ready. A frame also meets three waits of the switch before its work is ready: the polling period, the consumers' share and the retry of an acknowledgement. No bound for a frame is claimed.
 <!-- rta:end -->
 
 ### Bursts and the full replenishment queue
@@ -146,7 +146,7 @@ The analysis models this with the burst B of a contract, the most demand that ar
 
 With a queue limit of 3 or 4, `2B <= C` leaves the server capacity whenever it has work, however finely the burst is cut. The argument: a chunk returns within 2T of its activation. A full queue merges what was used into the last entry, at the activation plus T. The two or more entries ahead of it are due by then, the first activation after that merges them into the head, the queue has room again, and the entry stops taking merges, so it was moved only by activations less than T later. The budget not in hand was therefore used by activations of the last 2T, whose demand is at most `2B <= C`, and that demand includes the work now waiting. The argument takes the work of an activation as arriving with it; with levels above the thread, work can wait into a later period, and there the claim rests on the comparison with the kernel's server. With a limit of 1 or 2 the claim is false: with limit 1, C = 4, T = 5 and B = 2, work of one tick at 3, 9 and 10 makes the last one wait 5 ticks while `L(C)` = 4. The analysis takes the limit of 4 that `init`'s budgets have, and below 3 it gives every burst the burst bound.
 
- The mean demand has no part in the condition: the switch at 22 % of the CPU (220 us in each ms, below C/T = 40 %) exhausts a budget of 400 us in most periods (#969, AWS 2026-12-18), and the contract declares B = 273 us (a measured mean per millisecond, a lower bound of the sliding maximum, so the conclusion stands), so `2B = 546 us > 400 us` and the report says "exhausts". A step 6 demand of 66 us per ms gives `2B = 132 us <= 400 us`: no exhaustion.
+The mean demand has no part in the condition: the switch at 22 % of the CPU (220 us in each ms, below C/T = 40 %) exhausts a budget of 400 us in most periods (#969, AWS 2026-12-18), and the contract declares B = 273 us (a measured mean per millisecond, a lower bound of the sliding maximum, so the conclusion stands), so `2B = 546 us > 400 us` and the report says "exhausts". A step 6 demand of 66 us per ms gives `2B = 132 us <= 400 us`: no exhaustion.
 
 What the merge costs the server is wait, and the report gives that wait its own bound. The `ceil` response of a periodic task holds only while the demand fits the budget, so for a row whose burst can exhaust it (`2B > C`) the column R is the **burst bound**: the longest time from the moment a unit of work is ready to its end.
 
@@ -158,16 +158,22 @@ Later arrivals of the same busy interval wait no longer. Unit n arrives at `x + 
 
 **Where there is no bound** the report says `no bound` and prints no R: with `B > C` more work arrives in each T than the server is promised at its level, and the background gives no guarantee; with `L(C) > T` the levels above keep the server from its budget.
 
-For the switch: `R = 1000 + 390.56 + 273 = 1663.56 us` against a deadline of 1 ms, `miss`. With T = D no burst that can exhaust the budget is shown to meet the deadline of 1 ms. The figure is conditional on B, and 273 us is what #969 measured as the mean in each millisecond at the ceiling, a lower bound of the sliding maximum. Demand by the recipe of the model of #969 passes C = 400 us in some window of 1 ms, where the switch has no bound at all. The miss stands either way.
+For the switch: `R = 1000 + 390.56 + 273 = 1663.56 us` against a deadline of 1 ms, `miss`. With T = D no burst that can exhaust the budget is shown to meet the deadline of 1 ms. The figure is conditional on B, and 273 us is what #969 measured as the mean in each millisecond at the ceiling, a lower bound of the sliding maximum (the measurement is #1259). Demand by the recipe of the model of #969 passes C = 400 us in some window of 1 ms, where the switch has no bound at all. The miss stands either way.
 
 The assumptions of the burst bound:
 
-1. B bounds the work that becomes ready in any window of T. B counts the times at which work becomes ready.
+1. B bounds the work that becomes ready in any window of T. B counts the times at which work becomes ready. The sliding maximum of the switch's demand is to be measured (#1259).
 2. The thread does not block while it has ready work. The switch ends a run only when a step has no more work.
 3. The timer that ends the budget is on time. An overrun of d ns moves the next replenishment by d and takes d from it; the bound then needs `B <= C - d` and grows by d.
 4. The thread owes no time of a loan.
 
-R starts when the work is released, E before it is ready; with E = 0, as in every contract today, that is the moment it becomes ready. The switch's own waits come before its work is ready and are no part of E or R: the polling period of 250 us, the share of the consumers (once the 250 us of a millisecond are spent, the next period is at most 750 us away) and the retry of an acknowledgement (200 us). One frame that meets each of them once takes at most `250 + 750 + 200 + 1663.56 = 2863.56 us`, under the same assumptions. A frame behind more consumers' entries than one share holds waits for more periods, which this figure does not have.
+R starts when the work is released, E before it is ready; with E = 0, as in every contract today, that is the moment it becomes ready. The switch has three waits of its own before work is ready, and they are no part of E or R:
+
+- the polling period of 250 us: a frame can just miss a pass that is itself late, and the timer is armed only when that run ends;
+- the share of the consumers: once it is spent the entries wait for the next period, and a backlog can wait several periods;
+- the retry of an acknowledgement, 200 us, which has no limit on its repeats.
+
+No bound for a frame is claimed.
 
 The switch of the frame probe (150 us of each 1 ms) has no bound here. It wakes many times in a period and its demand in a window is not measured. If its whole budget came in pieces, `2B > C` and the burst bound would be `1000 + 390.56 + 150 = 1540.56 us`, past its deadline.
 

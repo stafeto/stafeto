@@ -13,10 +13,6 @@ const TICK_NS: u64 = 16;
 const BLOCK_NS: u64 = (crate::TERM_B + crate::OBJ_HOLD_MAX) * TICK_NS;
 /// The queue of a budget that `init` makes: `budget_create` with no limit gets the most.
 const QUEUE_LIMIT: u8 = kcore::budget::MAX_REPLENISHMENTS as u8;
-/// The ENA switch's retry of an acknowledgement that said not yet (`RETRY_NS` of
-/// services/netd/src/ena_switch.rs, a part of the program).
-const RETRY_NS: u64 = 200_000;
-
 #[derive(Clone, Copy, Debug)]
 struct Task {
     name: &'static str,
@@ -315,17 +311,6 @@ fn burst_result(i: &Task, r: Option<u64>) -> (String, String, &'static str) {
     (cell, s.foreground.to_string(), result)
 }
 
-/// The longest wait of one frame for the ENA switch whose work has the response `r`, with one
-/// wait of each of the service's own rules before the work is ready: the polling period, the
-/// rest of a period of the consumers' share once it is spent, and the retry of an
-/// acknowledgement.
-fn frame_figure(i: &Task, r: u64) -> u64 {
-    netd::ring::BATCH_PERIOD_NS + netd::ring::CONSUMER_PERIOD_NS
-        - levels::consumer_share_ns(Some(i.budget))
-        + RETRY_NS
-        + r
-}
-
 /// The R, D, slack and verdict cells.
 fn verdict(deadline: Option<u64>, r: Option<u64>) -> (String, String, String, &'static str) {
     let d = deadline.map_or("-".into(), |d| d.to_string());
@@ -497,13 +482,12 @@ fn report(text: &str) -> Result<String, String> {
         .unwrap();
     }
     let switch = levels::NETD_SWITCH.name;
-    if let (Some(task), Some(&Some(r))) = (contracts.get(switch), worst.get(switch))
+    if let (Some(task), Some(Some(_))) = (contracts.get(switch), worst.get(switch))
         && supply(task.budget, task.burst, task.limit).exhausts
     {
-        write!(
+        writeln!(
             out,
-            "\nThe R of `{switch}` is a burst bound and rests on four assumptions. First, B bounds the work that becomes ready in any window of T. Second, the thread does not block while it has ready work. Third, the timer that ends the budget is on time. Fourth, the thread owes no time of a loan. R starts when the work is released, which with E = 0 is when it becomes ready. One frame also meets the switch's own waits before its work is ready: the polling period, the rest of a period of the consumers' share and the retry of an acknowledgement. With one wait of each a frame takes at most {} ns under the same assumptions.\n",
-            frame_figure(task, r)
+            "\nThe R of `{switch}` is a burst bound and rests on four assumptions. First, B bounds the work that becomes ready in any window of T (its sliding maximum is to be measured, #1259). Second, the thread does not block while it has ready work. Third, the timer that ends the budget is on time. Fourth, the thread owes no time of a loan. R starts when the work is released, which with E = 0 is when it becomes ready. A frame also meets three waits of the switch before its work is ready: the polling period, the consumers' share and the retry of an acknowledgement. No bound for a frame is claimed."
         )
         .unwrap();
     }
@@ -902,9 +886,6 @@ mod tests {
             Some(1_000_000 + BLOCK_NS + 273_000)
         );
         assert_eq!(BLOCK_NS, 390_560);
-        // A frame: 250 us of polling, 750 us of the share's period and 200 us of retry more.
-        let switch = bursty(400_000, 1_000_000, 273_000);
-        assert_eq!(frame_figure(&switch, 1_663_560), 2_863_560);
     }
 
     #[test]
