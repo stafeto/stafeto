@@ -472,7 +472,11 @@ static void thread_locals(void) {
         else
             printf("posix-so: %s", buf);
     }
-    if (held) check(32768, "the holder of libc.so ends", exited_with(finish(&holder, line, sizeof line), 0));
+    if (held) {
+        /* The holder ends with 0 when it reads its byte. */
+        int told = write(holder.in, "x", 1) == 1;
+        check(32768, "the holder of libc.so ends", told && exited_with(finish(&holder, line, sizeof line), 0));
+    }
 }
 
 int main(int argc, char **argv) {
