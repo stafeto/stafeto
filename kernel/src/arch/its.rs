@@ -520,13 +520,7 @@ fn setup(
     let (prop_va, prop_pa) = aligned_block(its::PROP_ORDER);
     // Every LPI starts disabled; priority and Group 1 are set at the bind.
     // SAFETY: the block is ours and PROP_TABLE_BYTES long.
-    unsafe {
-        core::ptr::write_bytes(
-            prop_va as *mut u8,
-            its::PROP_OFF,
-            its::PROP_TABLE_BYTES,
-        )
-    };
+    unsafe { core::ptr::write_bytes(prop_va as *mut u8, its::PROP_OFF, its::PROP_TABLE_BYTES) };
     cache::clean_to_memory(prop_va, its::PROP_TABLE_BYTES);
     PROP_VA.store(prop_va, Ordering::Relaxed);
     PROP_PA.store(prop_pa, Ordering::Relaxed);
