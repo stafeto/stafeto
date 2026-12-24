@@ -48,6 +48,7 @@ Run `cargo kani -p kcore --features FEATURE --harness HARNESS` for each control 
 | `stale_after_reuse` | Two slots, one removal and reinsertion attempt | 65 | 23.62 | Generation and retirement |
 | `account_arithmetic` | One valid-state transition, u64 | 2 | 0.94 | Wide reference arithmetic |
 | `share_arithmetic` | One transition, u16 limits and u32 requests | 2 | 0.34 | Wide reference arithmetic |
+| `refund_through_conserves` | One late refund from any valid balance, u64 | 2 | 2.32 | `break-refund-twice`: the refund is not counted as returned |
 | `quota_closure` | One grant, two charge/refund steps and closure | 3 | 0.39 | Conservation |
 | `equal_level_fifo` | Three tail insertions and head removals, any level 1..63 | 4 | 2.15 | `break-kani-fifo`: new tail becomes head |
 | `consecutive_burst_windows` | Three full C-tick bursts, 2 <= C <= 8, C < T <= 32 | 5 | 1.03 | `break-budget-short-period`: halve period |

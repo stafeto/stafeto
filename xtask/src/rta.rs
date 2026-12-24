@@ -11,7 +11,8 @@ use std::fmt::Write;
 
 const TICK_NS: u64 = 16;
 const BLOCK_NS: u64 = (crate::TERM_B + crate::OBJ_HOLD_MAX) * TICK_NS;
-
+/// The queue of a budget that `init` makes: `budget_create` with no limit gets the most.
+const QUEUE_LIMIT: u8 = kcore::budget::MAX_REPLENISHMENTS as u8;
 #[derive(Clone, Copy, Debug)]
 struct Task {
     name: &'static str,
@@ -24,6 +25,20 @@ struct Task {
     release: u64,
     jitter: u64,
     burst: u64,
+    evidence: Evidence,
+    /// The most replenishments the server's queue holds.
+    limit: u8,
+}
+
+/// What stands behind the burst of a contract.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Evidence {
+    /// A demand the scenario declares.
+    Declared,
+    /// A measured mean: the real maximum of a window is at least this.
+    Mean,
+    /// The demand comes as more than one activation and no figure is measured.
+    Unmeasured,
 }
 
 fn contract(row: &Row, fields: &[String]) -> Result<Task, String> {
@@ -49,7 +64,13 @@ fn contract(row: &Row, fields: &[String]) -> Result<Task, String> {
         Some(number(deadline)?)
     };
     let jitter = number(jitter)?;
-    let burst = number(burst)?;
+    let (burst, evidence) = if burst == "unmeasured" {
+        (0, Evidence::Unmeasured)
+    } else if let Some(mean) = burst.strip_suffix(" mean") {
+        (number(mean)?, Evidence::Mean)
+    } else {
+        (number(burst)?, Evidence::Declared)
+    };
     if b.c_ns > b.t_ns
         || cost == 0
         || cost > b.c_ns
@@ -78,6 +99,8 @@ fn contract(row: &Row, fields: &[String]) -> Result<Task, String> {
         release: jitter,
         jitter,
         burst,
+        evidence,
+        limit: QUEUE_LIMIT,
     })
 }
 
@@ -110,6 +133,10 @@ fn contracts(text: &str) -> Result<BTreeMap<&'static str, Task>, String> {
 /// which falls in the next window. The next period starts with `C - held` ns of foreground
 /// capacity, `held` at most `burst` (the first two chunks come back on time, so the bound is exact
 /// only as the chunks grow small). A burst of 0 is one activation per period, no merging.
+///
+/// With a queue limit of 3 or 4 a chunk returns within 2T of its activation, so `2 * burst <= c`
+/// leaves the server capacity whenever it has work. With a limit of 1 or 2 that does not hold, and
+/// any burst counts as one that `exhausts`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Supply {
     held: u64,
@@ -117,7 +144,7 @@ struct Supply {
     exhausts: bool,
 }
 
-fn supply(c: u64, burst: u64) -> Supply {
+fn supply(c: u64, burst: u64, limit: u8) -> Supply {
     // The break: the analysis ignores the merging, as if the queue never filled.
     let held = if cfg!(feature = "break-rta-no-merge") {
         0
@@ -128,7 +155,7 @@ fn supply(c: u64, burst: u64) -> Supply {
     Supply {
         held,
         foreground,
-        exhausts: burst > foreground,
+        exhausts: burst > foreground || (limit < 3 && burst > 0),
     }
 }
 
@@ -141,15 +168,11 @@ fn interference(j: &Task, w: u64) -> Option<u64> {
         .checked_mul(j.cost)
 }
 
-// Tindell, Burns and Wellings: finish successive jobs until the next
-// release falls outside the busy period. Charge blocking once per busy period.
-fn response(i: Task, tasks: &[Task], blocking: u64) -> Result<u64, String> {
+/// The least `w` with `w = base + interference of the servers at the level of `i` and above`,
+/// from `start`, which is not above the answer.
+fn settle(i: Task, tasks: &[Task], base: u64, start: u64) -> Result<u64, String> {
     let overflow = || format!("{}: response arithmetic overflow", i.name);
-    let mut base = blocking.checked_add(i.cost).ok_or_else(overflow)?;
-    let mut offset = 0u64;
-    let mut worst = 0;
-    let mut w = base;
-    // A shared iteration limit bounds both the number of jobs and their solves.
+    let mut w = start;
     for _ in 0..10_000 {
         let mut next = base;
         for j in tasks {
@@ -159,10 +182,76 @@ fn response(i: Task, tasks: &[Task], blocking: u64) -> Result<u64, String> {
             let work = interference(j, w).ok_or_else(overflow)?;
             next = next.checked_add(work).ok_or_else(overflow)?;
         }
-        if next != w {
-            w = next;
-            continue;
+        if next == w {
+            return Ok(w);
         }
+        w = next;
+    }
+    Err(format!("{}: no fixed point in 10000 iterations", i.name))
+}
+
+/// The response of a unit of work of a server whose burst can exhaust its budget, from the
+/// moment the work is ready: E + T + L(B), where L(v) is the time the levels at and above the
+/// server need to let it run v ns, blocking included.
+///
+/// `kcore::budget::Server` never holds a replenishment later than T from now. A thread that does
+/// not block while it has ready work splits no chunk, so from the start x of a busy interval
+/// every ns of budget that it has not used since is due at x + T. A burst of B <= C is then done
+/// by x + T + L(B), whether the thread waits at its low level or runs there, and later arrivals
+/// of the busy interval wait no longer when L(C) <= T. There is no bound (None) for B > C,
+/// since the thread is promised C in each T only, nor for a server that L(C) > T keeps from its
+/// budget. The derivation is the section on bursts in docs/levels.md.
+fn burst_bound(i: Task, tasks: &[Task], blocking: u64) -> Result<Option<u64>, String> {
+    let overflow = || format!("{}: response arithmetic overflow", i.name);
+    if i.burst > i.budget {
+        return Ok(None);
+    }
+    let run = |v: u64| {
+        let base = blocking.checked_add(v).ok_or_else(overflow)?;
+        // A busy period that never closes is a server with no bound.
+        settle(i, tasks, base, base)
+    };
+    if run(i.budget)? > i.period {
+        return Ok(None);
+    }
+    // The break: the wait of a periodic server, whose budget was used just before, T - C. A
+    // replenishment can be due a whole period away after the merge of a full queue.
+    let wait = if cfg!(feature = "break-rta-exhaust-bound") {
+        i.period - i.budget
+    } else {
+        i.period
+    };
+    let response = i
+        .release
+        .checked_add(wait)
+        .and_then(|r| r.checked_add(run(i.burst).ok()?))
+        .ok_or_else(overflow)?;
+    Ok(Some(response))
+}
+
+/// The response the report gives a server: the periodic one while its demand fits its budget,
+/// else the bound of its burst, or none.
+fn reported(i: Task, tasks: &[Task], periodic: u64, blocking: u64) -> Result<Option<u64>, String> {
+    if i.evidence == Evidence::Unmeasured {
+        Ok(None)
+    } else if i.burst > 0 && supply(i.budget, i.burst, i.limit).exhausts {
+        burst_bound(i, tasks, blocking)
+    } else {
+        Ok(Some(periodic))
+    }
+}
+
+// Tindell, Burns and Wellings: finish successive jobs until the next
+// release falls outside the busy period. Charge blocking once per busy period.
+fn response(i: Task, tasks: &[Task], blocking: u64) -> Result<u64, String> {
+    let overflow = || format!("{}: response arithmetic overflow", i.name);
+    let mut base = blocking.checked_add(i.cost).ok_or_else(overflow)?;
+    let mut offset = 0u64;
+    let mut worst = 0;
+    let mut w = base;
+    // Each job of the busy period has its own solve.
+    for _ in 0..10_000 {
+        w = settle(i, tasks, base, w)?;
         let completion = w.checked_add(i.release).ok_or_else(overflow)?;
         let delay = completion.checked_sub(offset).ok_or_else(overflow)?;
         worst = worst.max(delay);
@@ -197,31 +286,45 @@ fn solve(tasks: &mut [Task], blocking: u64) -> Result<Vec<u64>, String> {
     Err("server jitter did not converge".into())
 }
 
-/// The burst column of the report: the burst, the foreground left and the result.
-fn burst_result(i: &Task) -> (String, &'static str) {
-    if i.burst == 0 {
-        return ("-".into(), "-");
+/// The burst cell, the foreground cell and the result.
+fn burst_result(i: &Task, r: Option<u64>) -> (String, String, &'static str) {
+    if i.evidence == Evidence::Unmeasured {
+        return ("unmeasured".into(), "-".into(), "burst not measured");
     }
-    let s = supply(i.budget, i.burst);
-    (
-        s.foreground.to_string(),
-        match (s.exhausts, i.deadline) {
-            (false, _) => "within budget",
-            (true, None) => "exhausts",
-            (true, Some(_)) => "exhausts, R and D hold only within C",
-        },
-    )
+    if i.burst == 0 {
+        return ("0".into(), "-".into(), "-");
+    }
+    let s = supply(i.budget, i.burst, i.limit);
+    let mean = i.evidence == Evidence::Mean;
+    let cell = if mean {
+        format!("{} (mean)", i.burst)
+    } else {
+        i.burst.to_string()
+    };
+    let result = match (s.exhausts, r) {
+        (false, _) if mean => "within budget, conditional on B, a measured mean",
+        (false, _) => "within budget",
+        (true, Some(_)) if mean => "exhausts, R is conditional on B, a measured mean",
+        (true, Some(_)) => "exhausts, R is the burst bound",
+        (true, None) => "exhausts, no bound",
+    };
+    (cell, s.foreground.to_string(), result)
 }
 
-fn verdict(deadline: Option<u64>, r: u64) -> (String, String, &'static str) {
-    match deadline {
-        Some(d) => (
-            d.to_string(),
-            (i128::from(d) - i128::from(r)).to_string(),
-            if r > d { "miss" } else { "meets" },
+/// The R, D, slack and verdict cells.
+fn verdict(deadline: Option<u64>, r: Option<u64>) -> (String, String, String, &'static str) {
+    let d = deadline.map_or("-".into(), |d| d.to_string());
+    let Some(r) = r else {
+        return ("-".into(), d, "-".into(), "no bound");
+    };
+    let (slack, result) = match deadline {
+        Some(limit) => (
+            (i128::from(limit) - i128::from(r)).to_string(),
+            if r > limit { "miss" } else { "meets" },
         ),
-        None => ("-".into(), "-".into(), "no deadline"),
-    }
+        None => ("-".into(), "no deadline"),
+    };
+    (r.to_string(), d, slack, result)
 }
 
 // Service records name budgets locally. In particular, layerd's "work"
@@ -290,7 +393,8 @@ fn report(text: &str) -> Result<String, String> {
     let mut out = format!(
         "Conditional server responses, ns. Two CPUs, B = {BLOCK_NS} ns. No loans, IRQ or cache costs.\n"
     );
-    let mut worst = BTreeMap::<_, u64>::new();
+    // The largest over the image sets; None once one set has no bound.
+    let mut worst = BTreeMap::<_, Option<u64>>::new();
     for (names, images) in sets {
         writeln!(out, "\nImages: {}", images.join(", ")).unwrap();
         if names.is_empty() {
@@ -315,19 +419,21 @@ fn report(text: &str) -> Result<String, String> {
         }
         out.push_str("CPU level role C T J R D slack verdict, then B foreground-with-full-queue burst-result (ns)\n");
         for (i, r) in tasks.iter().zip(times) {
-            let maximum = worst.entry(i.name).or_default();
-            *maximum = (*maximum).max(r);
-            let (d, slack, result) = verdict(i.deadline, r);
-            let status = if i.deadline.is_none() {
-                format!("no deadline: worst response {r}")
-            } else {
-                result.to_owned()
+            let r = reported(*i, &tasks, r, BLOCK_NS)?;
+            worst
+                .entry(i.name)
+                .and_modify(|m| *m = m.zip(r).map(|(a, b)| a.max(b)))
+                .or_insert(r);
+            let (cell, d, slack, result) = verdict(i.deadline, r);
+            let status = match (i.deadline, r) {
+                (None, Some(r)) => format!("no deadline: worst response {r}"),
+                _ => result.to_owned(),
             };
-            let (foreground, burst) = burst_result(i);
+            let (bursts, foreground, burst) = burst_result(i, r);
             writeln!(
                 out,
-                "{} {} {} {} {} {} {r} {d} {slack} {status} | {} {foreground} {burst}",
-                i.cpu, i.level, i.name, i.cost, i.period, i.jitter, i.burst
+                "{} {} {} {} {} {} {cell} {d} {slack} {status} | {bursts} {foreground} {burst}",
+                i.cpu, i.level, i.name, i.cost, i.period, i.jitter
             )
             .unwrap();
         }
@@ -366,12 +472,22 @@ fn report(text: &str) -> Result<String, String> {
         let r = worst
             .get(name)
             .ok_or_else(|| format!("no image for {name}"))?;
-        let (d, slack, result) = verdict(task.deadline, *r);
-        let (foreground, burst) = burst_result(task);
+        let (r_cell, d, slack, result) = verdict(task.deadline, *r);
+        let (bursts, foreground, burst) = burst_result(task, *r);
         writeln!(
             out,
-            "| `{name}` | {} | {r} | {d} | {slack} | {result} | {} | {foreground} | {burst} |",
-            task.cpu, task.burst
+            "| `{name}` | {} | {r_cell} | {d} | {slack} | {result} | {bursts} | {foreground} | {burst} |",
+            task.cpu
+        )
+        .unwrap();
+    }
+    let switch = levels::NETD_SWITCH.name;
+    if let (Some(task), Some(Some(_))) = (contracts.get(switch), worst.get(switch))
+        && supply(task.budget, task.burst, task.limit).exhausts
+    {
+        writeln!(
+            out,
+            "\nThe R of `{switch}` is a burst bound and rests on four assumptions. First, B bounds the work that becomes ready in any window of T (its sliding maximum is to be measured, #1259). Second, the thread does not block while it has ready work. Third, the timer that ends the budget is on time. Fourth, the thread owes no time of a loan. R starts when the work is released, which with E = 0 is when it becomes ready. A frame also meets three waits of the switch before its work is ready: the polling period, the consumers' share and the retry of an acknowledgement. No bound for a frame is claimed."
         )
         .unwrap();
     }
@@ -402,6 +518,8 @@ mod tests {
             release: 0,
             jitter: 0,
             burst: 0,
+            evidence: Evidence::Declared,
+            limit: QUEUE_LIMIT,
         }
     }
 
@@ -455,9 +573,10 @@ mod tests {
         jobs[1].deadline = Some(7);
         let times = solve(&mut jobs, 0).unwrap();
         assert_eq!(times, [3, 7]);
-        assert_eq!(verdict(jobs[1].deadline, times[1]).2, "meets");
-        assert_eq!(verdict(Some(6), times[1]).2, "miss");
-        assert_eq!(verdict(None, times[1]).2, "no deadline");
+        assert_eq!(verdict(jobs[1].deadline, Some(times[1])).3, "meets");
+        assert_eq!(verdict(Some(6), Some(times[1])).3, "miss");
+        assert_eq!(verdict(None, Some(times[1])).3, "no deadline");
+        assert_eq!(verdict(Some(6), None).3, "no bound");
         let long = ["budget", "2000000", "0", "0", "test"].map(String::from);
         assert_eq!(
             contract(&levels::NETD_STACK0, &long).unwrap().deadline,
@@ -595,25 +714,30 @@ mod tests {
             .unwrap();
         assert_eq!(aligned, C / 2);
         assert!(
-            !supply(C, aligned).exhausts,
+            !supply(C, aligned, 4).exhausts,
             "the aligned B alone predicts nothing"
         );
         let sliding = sliding_max(&demand, T);
         assert!(sliding > C / 2);
-        assert!(supply(C, sliding).exhausts);
+        assert!(supply(C, sliding, 4).exhausts);
         let (s, _, _) = run_server(C, T, &demand);
         assert!(s.overruns() > 50, "{}", s.overruns());
     }
 
     #[test]
     fn supply_formula() {
-        let s = supply(C, 273_000);
+        let s = supply(C, 273_000, 4);
         assert_eq!((s.held, s.foreground, s.exhausts), (273_000, 127_000, true));
-        assert!(!supply(C, 200_000).exhausts);
-        assert!(supply(C, 200_001).exhausts);
-        assert!(supply(C, 500_000).exhausts);
-        assert!(!supply(C, 0).exhausts);
-        assert_eq!(supply(C, 500_000).foreground, 0);
+        assert!(!supply(C, 200_000, 4).exhausts);
+        assert!(supply(C, 200_001, 4).exhausts);
+        assert!(supply(C, 500_000, 4).exhausts);
+        assert!(!supply(C, 0, 4).exhausts);
+        assert_eq!(supply(C, 500_000, 4).foreground, 0);
+        // Below a queue limit of 3 no burst is shown to fit.
+        for (limit, exhausts) in [(1, true), (2, true), (3, false), (4, false)] {
+            assert_eq!(supply(C, 100_000, limit).exhausts, exhausts, "{limit}");
+        }
+        assert!(!supply(C, 0, 1).exhausts);
     }
 
     #[test]
@@ -621,7 +745,7 @@ mod tests {
         // The analysis says no exhaustion for 2B <= C, however finely the burst is cut.
         for pct in [10, 25, 40, 50] {
             let burst = C * pct / 100;
-            assert!(!supply(C, burst).exhausts);
+            assert!(!supply(C, burst, 4).exhausts);
             for n in [5, 6, 8, 16, 32, 64, 128] {
                 let (s, _, _) = run_server(C, T, &spread(T, burst, n, 300));
                 assert_eq!(s.overruns(), 0, "burst {pct}% in {n} chunks");
@@ -633,7 +757,7 @@ mod tests {
     fn the_kernel_exhausts_above_half_in_fine_chunks() {
         // 60% of C, 32 chunks: the merged entry holds the burst into the next period.
         let burst = C * 60 / 100;
-        assert!(supply(C, burst).exhausts);
+        assert!(supply(C, burst, 4).exhausts);
         let (s, _, worst) = run_server(C, T, &spread(T, burst, 32, 300));
         assert!(s.overruns() > 100);
         assert!(worst < T, "waits stay under one period here: {worst}");
@@ -674,18 +798,18 @@ mod tests {
         // The shipped contract predicts it from the burst it declares.
         let text = include_str!("../../docs/contracts.toml");
         let task = contracts(text).unwrap()[levels::NETD_SWITCH.name];
-        let sup = supply(task.budget, task.burst);
+        let sup = supply(task.budget, task.burst, task.limit);
         assert!(task.burst * 2 > C);
         assert!(
             sup.exhausts,
             "mean {mean} < C but the burst exhausts the budget"
         );
         assert_eq!(
-            burst_result(&task).1,
-            "exhausts, R and D hold only within C"
+            burst_result(&task, Some(1)).2,
+            "exhausts, R is conditional on B, a measured mean"
         );
         // The step 6 demand (66 us per ms) fits twice in the budget.
-        assert!(!supply(C, 66_000).exhausts);
+        assert!(!supply(C, 66_000, 4).exhausts);
     }
 
     #[test]
@@ -725,7 +849,468 @@ mod tests {
     #[test]
     fn burst_field_is_validated() {
         let text = include_str!("../../docs/contracts.toml");
-        assert!(contracts(&text.replace("\"273000\"", "\"16000001\"")).is_err());
-        assert!(contracts(&text.replace("\"273000\", ", "")).is_err());
+        assert!(contracts(&text.replace("\"273000 mean\"", "\"16000001\"")).is_err());
+        assert!(contracts(&text.replace("\"273000 mean\", ", "")).is_err());
+    }
+
+    fn bursty(c: u64, t: u64, burst: u64) -> Task {
+        Task {
+            burst,
+            ..task("s", 1, c, t)
+        }
+    }
+
+    fn bound(c: u64, t: u64, burst: u64, above: &[Task], blocking: u64) -> Option<u64> {
+        burst_bound(bursty(c, t, burst), above, blocking).unwrap()
+    }
+
+    #[test]
+    fn burst_bounds_by_hand() {
+        // Alone, no blocking: the budget is back T = 10 after the busy interval began, and
+        // the burst of 3 runs then: 13.
+        assert_eq!(bound(4, 10, 3, &[], 0), Some(13));
+        // Above it one server of 1 each 5: L(3) = 3 + 1 = 4, so 14; L(4) = 5 <= 10.
+        let above = [task("h", 2, 1, 5)];
+        assert_eq!(bound(4, 10, 3, &above, 0), Some(14));
+        // Blocking 2: L(3) = 2 + 3 + ceil(7/5) = 7, so 17.
+        assert_eq!(bound(4, 10, 3, &above, 2), Some(17));
+        // The release delay E adds to it.
+        let late = Task {
+            release: 7,
+            ..bursty(4, 10, 3)
+        };
+        assert_eq!(burst_bound(late, &above, 0), Ok(Some(21)));
+        // The switch of #969: T + B_kernel + 273 us, past its deadline of 1 ms.
+        assert_eq!(
+            bound(400_000, 1_000_000, 273_000, &[], BLOCK_NS),
+            Some(1_000_000 + BLOCK_NS + 273_000)
+        );
+        assert_eq!(BLOCK_NS, 390_560);
+    }
+
+    #[test]
+    fn no_bound_where_the_model_has_none() {
+        // More in a window than the budget: the backlog grows.
+        assert_eq!(bound(4, 10, 5, &[], 0), None);
+        assert!(bound(4, 10, 4, &[], 0).is_some());
+        // The levels above keep the server from its budget: L(4) = 4 + ceil(20/5)*4 = 20 > 10.
+        assert_eq!(bound(4, 10, 3, &[task("h", 2, 4, 5)], 0), None);
+        let text = include_str!("../../docs/contracts.toml");
+        let out = report(&text.replace("\"273000 mean\"", "\"400001\"")).unwrap();
+        assert!(out.contains(
+            "| `netd-switch` | 0 | - | 1000000 | - | no bound | 400001 | 0 | exhausts, no bound |"
+        ));
+        assert!(out.contains(
+            "| `netd-switch-frame` | 0 | - | 1000000 | - | no bound | unmeasured | - | burst not measured |"
+        ));
+    }
+
+    /// The server of `kcore::budget::Server` on a CPU in steps of one tick, with work that
+    /// arrives in units of one tick and is done in the order of arrival. Above it stand the
+    /// periodic tasks `above` (cost, period, first release) and one stall of the kernel of
+    /// `stall.1` ticks from the tick `stall.0`. At its low level the thread gets nothing, or
+    /// with `idle` every tick the CPU has to spare. Returns the longest time from the arrival
+    /// of a unit to its end, the server, and the ticks in which the thread had work and the
+    /// CPU was free for it but its budget gave no capacity.
+    fn observe(
+        (c, t, max): (u64, u64, u8),
+        arrivals: &[u64],
+        above: &[(u64, u64, u64)],
+        stall: (u64, u64),
+        idle: bool,
+    ) -> (u64, kcore::budget::Server, u64) {
+        let mut s = kcore::budget::Server::new(c, t, 1, 0);
+        s.set_max(max);
+        let mut waiting = std::collections::VecDeque::new();
+        let mut left = vec![0u64; above.len()];
+        let (mut stalled, mut ready, mut running) = (0, false, false);
+        let (mut heap, mut worst, mut starved) = (None::<u64>, 0, 0);
+        let change = |s: &mut kcore::budget::Server, heap: &mut Option<u64>| {
+            if let Some(event) = s.event_change() {
+                *heap = event;
+            }
+        };
+        let mut now = 0u64;
+        while now < arrivals.len() as u64 || !waiting.is_empty() {
+            assert!(
+                now < arrivals.len() as u64 + 100_000,
+                "the backlog does not drain"
+            );
+            change(&mut s, &mut heap);
+            if heap.is_some_and(|at| at <= now) {
+                heap = None;
+                s.replenish(now);
+                change(&mut s, &mut heap);
+                if running && !s.background() {
+                    s.run(now);
+                }
+            }
+            for _ in 0..arrivals.get(now as usize).copied().unwrap_or(0) {
+                waiting.push_back(now);
+            }
+            if !ready && !waiting.is_empty() {
+                ready = true;
+                s.unblock(now);
+                change(&mut s, &mut heap);
+            }
+            for (i, &(cost, period, phase)) in above.iter().enumerate() {
+                if now >= phase && (now - phase).is_multiple_of(period) {
+                    left[i] += cost;
+                }
+            }
+            if now == stall.0 {
+                stalled = stall.1;
+            }
+            let taken = if stalled > 0 {
+                stalled -= 1;
+                true
+            } else if let Some(l) = left.iter_mut().find(|l| **l > 0) {
+                *l -= 1;
+                true
+            } else {
+                false
+            };
+            if running && taken {
+                running = false;
+                s.stop(now, false, false);
+                change(&mut s, &mut heap);
+            }
+            if ready && !running && !taken && !s.background() {
+                running = true;
+                s.run(now);
+            }
+            if running && now >= s.exhaust_at() {
+                s.stop(now, false, false);
+                change(&mut s, &mut heap);
+                if s.background() {
+                    running = false;
+                } else {
+                    s.run(now);
+                }
+            }
+            starved += u64::from(ready && !taken && !running);
+            if running || (idle && ready && !taken && s.background()) {
+                let at = waiting.pop_front().expect("a ready thread has work");
+                worst = worst.max(now + 1 - at);
+                if waiting.is_empty() {
+                    s.stop(now + 1, true, false);
+                    change(&mut s, &mut heap);
+                    ready = false;
+                    running = false;
+                }
+            }
+            // No replenishment stands more than T ahead: the lemma under the bound.
+            assert!(
+                s.queue().iter().all(|r| r.time <= now + 1 + t),
+                "C {c} T {t} max {max} at {now}: {:?}",
+                s.queue()
+            );
+            now += 1;
+        }
+        (worst, s, starved)
+    }
+
+    /// The bound of the analysis for a server below `above`, when it has one.
+    fn model(c: u64, t: u64, burst: u64, above: &[(u64, u64, u64)], blocking: u64) -> Option<u64> {
+        let above: Vec<_> = above
+            .iter()
+            .map(|&(cost, period, _)| task("h", 2, cost, period))
+            .collect();
+        bound(c, t, burst, &above, blocking)
+    }
+
+    /// What a comparison saw: the cases, those whose server ran out of budget, and the case
+    /// that came closest to its bound as (observed, bound, its description).
+    #[derive(Default)]
+    struct Seen {
+        cases: u64,
+        exhausted: u64,
+        tight: (u64, u64, String),
+    }
+
+    impl Seen {
+        fn note(&mut self, observed: u64, limit: u64, exhausted: bool, of: impl Fn() -> String) {
+            self.cases += 1;
+            self.exhausted += u64::from(exhausted);
+            assert!(observed <= limit, "{observed} > {limit}: {}", of());
+            if self.tight.1 == 0 || observed * self.tight.1 > self.tight.0 * limit {
+                self.tight = (observed, limit, of());
+            }
+        }
+
+        fn print(&self, name: &str) {
+            println!(
+                "{name}: {} cases, {} with an exhausted budget, tightest {}/{} = {:.3}: {}",
+                self.cases,
+                self.exhausted,
+                self.tight.0,
+                self.tight.1,
+                self.tight.0 as f64 / self.tight.1 as f64,
+                self.tight.2
+            );
+        }
+    }
+
+    /// Every arrival pattern with at most `burst` units in any `t` ticks, over `len` ticks.
+    fn patterns(t: usize, burst: u64, len: usize, visit: &mut impl FnMut(&[u64])) {
+        fn step(
+            a: &mut Vec<u64>,
+            t: usize,
+            burst: u64,
+            len: usize,
+            visit: &mut impl FnMut(&[u64]),
+        ) {
+            if a.len() == len {
+                return visit(a);
+            }
+            let held: u64 = a.iter().rev().take(t - 1).sum();
+            for n in 0..=burst - held {
+                a.push(n);
+                step(a, t, burst, len, visit);
+                a.pop();
+            }
+        }
+        step(&mut Vec::new(), t, burst, len, visit);
+    }
+
+    #[test]
+    fn every_small_arrival_pattern_stays_within_the_burst_bound() {
+        let mut seen = Seen::default();
+        for (c, t, burst, len) in [
+            (2, 4, 2, 18),
+            (3, 5, 2, 18),
+            (3, 5, 3, 16),
+            (3, 7, 3, 18),
+            (4, 6, 3, 17),
+            (4, 8, 3, 19),
+        ] {
+            let limit = model(c, t, burst, &[], 0).unwrap();
+            for max in [1, 2, 4] {
+                patterns(t as usize, burst, len, &mut |a| {
+                    let (worst, s, _) = observe((c, t, max), a, &[], (u64::MAX, 0), false);
+                    seen.note(worst, limit, s.overruns() > 0, || {
+                        format!("C {c} T {t} B {burst} max {max} arrivals {a:?}")
+                    });
+                });
+            }
+        }
+        seen.print("exhaustive");
+        assert!(seen.exhausted > 10_000, "{}", seen.exhausted);
+    }
+
+    #[test]
+    fn random_arrivals_and_levels_above_stay_within_the_burst_bound() {
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let mut below = move |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        let mut seen = Seen::default();
+        while seen.cases < 20_000 {
+            let t = 5 + below(60);
+            let c = 1 + below(t);
+            let burst = 1 + below(c);
+            let max = 1 + below(4) as u8;
+            let above: Vec<_> = (0..below(3))
+                .map(|_| {
+                    let period = 3 + below(2 * t);
+                    (1 + below(period / 3), period, below(period))
+                })
+                .collect();
+            let blocking = below(2) * below(t / 4 + 1);
+            let Some(limit) = model(c, t, burst, &above, blocking) else {
+                continue;
+            };
+            // Clumps: at most `most` units at once, `gap` chances of none for one of some.
+            let (gap, most) = (1 + below(8), 1 + below(burst));
+            let mut a = Vec::<u64>::new();
+            for _ in 0..(3 + below(8)) * t {
+                let held: u64 = a.iter().rev().take(t as usize - 1).sum();
+                let n = if below(gap) == 0 { 1 + below(most) } else { 0 };
+                a.push(n.min(burst - held));
+            }
+            let stall = (below(a.len() as u64), blocking);
+            let idle = below(4) == 0;
+            let (worst, s, _) = observe((c, t, max), &a, &above, stall, idle);
+            seen.note(worst, limit, s.overruns() > 0, || {
+                format!(
+                    "C {c} T {t} B {burst} max {max} above {above:?} stall {stall:?} idle {idle}"
+                )
+            });
+        }
+        seen.print("random");
+        assert!(seen.exhausted > 4_000, "{}", seen.exhausted);
+    }
+
+    /// The demand of #969 by the recipe of its model: passes of 6.4 us in groups of eight,
+    /// here `groups` in each ms on average, in units of 100 ns. Returns arrivals by tick.
+    fn groups_969(groups_x10: u64, periods: u64) -> Vec<u64> {
+        let mut x = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move |m: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % m
+        };
+        let mut a = vec![0u64; (periods * 10_000) as usize];
+        for k in 0..periods {
+            for _ in 0..(groups_x10 + next(10)) / 10 {
+                let start = k * 10_000 + next(9_400);
+                for i in 0..8 {
+                    a[(start + i * 64) as usize] += 64;
+                }
+            }
+        }
+        a
+    }
+
+    /// The same arrivals with what passes `burst` in a window of `t` ticks held back.
+    fn shaped(a: &[u64], t: usize, burst: u64) -> Vec<u64> {
+        let (mut out, mut owed, mut held) = (Vec::new(), 0, 0);
+        for now in 0.. {
+            owed += a.get(now).copied().unwrap_or(0);
+            if now >= t {
+                held -= out[now - t];
+            }
+            let n = owed.min(burst - held);
+            out.push(n);
+            held += n;
+            owed -= n;
+            if now >= a.len() && owed == 0 {
+                break;
+            }
+        }
+        out
+    }
+
+    /// An illustration: demand by the recipe of the model of #969 passes C in some window, so
+    /// it has no bound. Held to the declared 273 us in each window, on the kernel's server in
+    /// units of 100 ns, it exhausts the budget and waits less than T + B.
+    #[test]
+    fn demand_like_969_held_to_the_declared_burst_illustrates_the_bound() {
+        let raw = groups_969(40, 400);
+        let (mut window, mut most) = (0, 0);
+        for (now, &n) in raw.iter().enumerate() {
+            window += n;
+            if now >= 10_000 {
+                window -= raw[now - 10_000];
+            }
+            most = most.max(window);
+        }
+        assert!(most > 4_000, "{most}");
+        let held = shaped(&raw, 10_000, 2_730);
+        let limit = model(4_000, 10_000, 2_730, &[], 0).unwrap();
+        assert_eq!(limit, 12_730);
+        let (worst, s, _) = observe((4_000, 10_000, 4), &held, &[], (u64::MAX, 0), false);
+        assert!(s.overruns() > 10, "{}", s.overruns());
+        assert!(worst <= limit, "{worst}");
+    }
+
+    /// The case that comes closer to the bound of the switch than the wait of a periodic server,
+    /// with the queue of 4 the switch has: C = 400, T = 1000, B = 273, in microseconds.
+    #[test]
+    fn a_full_queue_of_four_makes_a_burst_wait_past_a_periodic_server() {
+        let mut a = vec![0u64; 1_007];
+        (a[0], a[3], a[6], a[871], a[1_006]) = (1, 1, 270, 1, 272);
+        let (worst, _, starved) = observe((400, 1_000, 4), &a, &[], (u64::MAX, 0), false);
+        assert!(starved > 0);
+        assert_eq!(worst, 1_008);
+        // T - C + B, the figure of the deliberate break, is 873.
+        assert!(worst > 1_000 - 400 + 273);
+        let limit = model(400, 1_000, 273, &[], 0).unwrap();
+        assert!(worst <= limit, "{worst} > {limit}");
+    }
+
+    /// With a queue limit of 1 or 2 a burst of half the budget can find no capacity.
+    #[test]
+    fn half_the_budget_is_not_enough_below_a_queue_limit_of_three() {
+        let one = |at: &[usize]| {
+            let mut a = vec![0u64; at[at.len() - 1] + 1];
+            for &i in at {
+                a[i] = 1;
+            }
+            a
+        };
+        // Limit 1: C = 4, T = 5, B = 2. The unit at 10 waits 5 ticks, above L(C) = 4.
+        let a = one(&[3, 9, 10]);
+        let (worst, _, starved) = observe((4, 5, 1), &a, &[], (u64::MAX, 0), false);
+        assert_eq!(worst, 5);
+        assert!(starved > 0);
+        let (worst, _, starved) = observe((4, 5, 4), &a, &[], (u64::MAX, 0), false);
+        assert_eq!((worst, starved), (1, 0));
+        // Limit 2: C = 6, T = 8, B = 3: a unit finds no capacity.
+        let a = one(&[1, 2, 5, 9, 10, 15, 17, 21]);
+        let (worst, _, starved) = observe((6, 8, 2), &a, &[], (u64::MAX, 0), false);
+        assert_eq!(worst, 2);
+        assert!(starved > 0);
+        let (worst, _, starved) = observe((6, 8, 4), &a, &[], (u64::MAX, 0), false);
+        assert_eq!((worst, starved), (1, 0));
+    }
+
+    /// With a queue limit of 3 or 4 and `2B <= C` the kernel's server has capacity whenever it
+    /// has work and the CPU is free for it: every pattern of small servers, then random runs
+    /// with levels above, blocking and background time.
+    #[test]
+    fn half_the_budget_is_enough_from_a_queue_limit_of_three() {
+        for limit in [3, 4] {
+            for (c, t, burst, len) in [
+                (4, 5, 2, 18),
+                (4, 6, 2, 18),
+                (4, 8, 2, 20),
+                (6, 6, 3, 16),
+                (6, 7, 3, 17),
+            ] {
+                patterns(t as usize, burst, len, &mut |a| {
+                    let (_, s, starved) = observe((c, t, limit), a, &[], (u64::MAX, 0), false);
+                    assert_eq!(
+                        (starved, s.overruns()),
+                        (0, 0),
+                        "C {c} T {t} B {burst} limit {limit} {a:?}"
+                    );
+                });
+            }
+        }
+        let mut x = 0x1234_5678_9ABC_DEF1u64;
+        let mut below = move |n: u64| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x % n
+        };
+        let mut cases = 0;
+        while cases < 20_000 {
+            let t = 4 + below(30);
+            let c = 2 + below(t - 1);
+            let burst = 1 + below(c / 2);
+            let limit = 3 + below(2) as u8;
+            let above: Vec<_> = (0..below(3))
+                .map(|_| {
+                    let period = 3 + below(2 * t);
+                    (1 + below(period / 3), period, below(period))
+                })
+                .collect();
+            let blocking = below(2) * below(t / 4 + 1);
+            if model(c, t, burst, &above, blocking).is_none() {
+                continue;
+            }
+            let (gap, most) = (1 + below(6), 1 + below(burst));
+            let mut a = Vec::<u64>::new();
+            for _ in 0..(3 + below(10)) * t {
+                let held: u64 = a.iter().rev().take(t as usize - 1).sum();
+                let n = if below(gap) == 0 { 1 + below(most) } else { 0 };
+                a.push(n.min(burst - held));
+            }
+            let stall = (below(a.len() as u64), blocking);
+            let idle = below(4) == 0;
+            let (_, s, starved) = observe((c, t, limit), &a, &above, stall, idle);
+            assert_eq!(
+                (starved, s.overruns()),
+                (0, 0),
+                "C {c} T {t} B {burst} limit {limit} above {above:?} stall {stall:?} {a:?}"
+            );
+            cases += 1;
+        }
     }
 }

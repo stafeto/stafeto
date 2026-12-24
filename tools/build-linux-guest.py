@@ -30,12 +30,12 @@ import os
 import struct
 import sys
 import tarfile
-import tempfile
 import tomllib
-import urllib.error
-import urllib.request
 import zlib
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # `python3 -I` leaves the directory out
+import netfetch  # noqa: E402
 
 sys.dont_write_bytecode = True
 
@@ -124,21 +124,13 @@ def fetch(lock, package, cache):
         return data
     url = f"{lock['mirror']}/{lock['branch']}/{lock['repository']}/{lock['arch']}/{apk_name(package)}"
     try:
-        with urllib.request.urlopen(url, timeout=120) as response:
-            data = response.read()
-    except urllib.error.HTTPError as error:
-        if error.code == 404:
+        netfetch.download(url, cached, sha256=package["sha256"])
+    except netfetch.FetchError as error:
+        if error.status == 404:
             die(f"the package {package['name']} {package['version']} left the branch "
                 f"{lock['branch']}: update tools/linux-guest/alpine.lock ({url})")
-        die(f"{url}: {error}")
-    except OSError as error:
-        die(f"{url}: {error}")
-    check_bytes(package, data)
-    cache.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(dir=cache, delete=False) as file:
-        file.write(data)
-    os.replace(file.name, cached)
-    return data
+        die(str(error))
+    return cached.read_bytes()
 
 
 # The packages ----------------------------------------------------------------

@@ -14,3 +14,6 @@ bench = false
 # Deliberate break (`cargo xtask fuzz breaks`): a relocation may write into a segment that is
 # not writable.
 break-relocate-readonly = []
+# Deliberate break (`cargo xtask posix-so tls-break`): the block of libc.so is placed as if the
+# program had none, over the program's own.
+break-tls-library-base = []

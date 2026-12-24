@@ -570,13 +570,17 @@ const ZONES: [(&str, &[u8]); 10] = [
 /// libc-so`, spec 2, 3.12.3), each with its file under target/libc-so: the
 /// shared library itself, the good dynamic programs of tests/posix-so and the
 /// bad ones the loader refuses.
-pub const SHARED: [(&str, &str); 18] = [
+pub const SHARED: [(&str, &str); 22] = [
     ("libc.so", "libc.so"),
     ("so-hello", "probes/so-hello"),
     ("so-image", "probes/so-image"),
+    ("so-tls", "probes/so-tls"),
+    ("so-tbss", "probes/so-tbss"),
+    ("so-tls-rs", "probes/so-tls-rs"),
     ("bad-interp", "probes/bad-interp"),
     ("bad-copy", "probes/bad-copy"),
     ("bad-tls", "probes/bad-tls"),
+    ("bad-tls-size", "probes/bad-tls-size"),
     ("bad-needed", "probes/bad-needed"),
     ("bad-symbol", "probes/bad-symbol"),
     ("bad-ifunc", "probes/bad-ifunc"),
@@ -618,9 +622,13 @@ fn shared_files() -> Vec<RootFile> {
         let path: &'static str = match *name {
             "so-hello" => "/bin/so-hello",
             "so-image" => "/bin/so-image",
+            "so-tls" => "/bin/so-tls",
+            "so-tbss" => "/bin/so-tbss",
+            "so-tls-rs" => "/bin/so-tls-rs",
             "bad-interp" => "/bin/bad-interp",
             "bad-copy" => "/bin/bad-copy",
             "bad-tls" => "/bin/bad-tls",
+            "bad-tls-size" => "/bin/bad-tls-size",
             "bad-needed" => "/bin/bad-needed",
             "bad-symbol" => "/bin/bad-symbol",
             "bad-ifunc" => "/bin/bad-ifunc",
@@ -2792,6 +2800,14 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         ) || crate::packages::without_name(name).is_some() =>
         {
             let mut files = dialog(name);
+            if is_aws_image(name) && crate::aws_otel::requested() {
+                files.push(of(
+                    "/etc/otel.conf",
+                    0o644,
+                    ROOT,
+                    Source::Bytes("otel.conf", crate::aws_otel::config()),
+                ));
+            }
             for d in ["/usr", "/usr/share"] {
                 if !files.iter().any(|f| f.path == d) {
                     files.push(dir(d));
@@ -2894,6 +2910,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
                 "kit-std",
                 "kit-fmt",
                 "kit-tls",
+                "kit-tls-dynamic",
                 "kit-align",
                 "kit-math",
                 "kit-c11",
