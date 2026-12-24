@@ -43,7 +43,8 @@ For an Autoconf project, run `CC=stafeto-cc AR=llvm-ar RANLIB=llvm-ranlib ./conf
 The loader accepts fixed-address executables. PIE, static PIE and building
 shared libraries are unsupported. A dynamic program may have thread-local
 variables, aligned up to a page and 16 MiB at most; it needs a guest of
-series 0.11 or later. Leave `RUSTFLAGS` unset: Cargo would drop the kit's flags and select
+series 0.11 or later. Every thread holds a copy of them: a template near 16 MiB
+takes about 4096 pages per thread, which the quota of a command does not cover. Leave `RUSTFLAGS` unset: Cargo would drop the kit's flags and select
 Linux startup objects.
 
 For a guest with SSH enabled and a writable executable home directory, set
