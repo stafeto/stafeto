@@ -17,7 +17,11 @@ pub mod its;
 
 #[cfg(feature = "early-marks")]
 pub use karch::marks;
-#[cfg(any(feature = "fault-probe", feature = "overflow-probe"))]
+#[cfg(any(
+    feature = "fault-probe",
+    feature = "overflow-probe",
+    feature = "cpu1-overflow-probe"
+))]
 pub use karch::probe;
 pub use karch::{cache, mmio, mmu, registers, symbols, timer, user};
 pub use karch::{irq_pending, on_empty_stack};

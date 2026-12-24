@@ -2094,6 +2094,12 @@ enum Variant {
     /// The reader of the queue of commands steps over a position not yet
     /// filled (`cmd_queue_break`).
     TestCmdSkip,
+    /// CPU 1 overflows its stack; the kernel finds no memory for the stack of
+    /// CPU 3; the guard page of the other CPUs' stacks is mapped
+    /// (`smp_stacks`).
+    CpuOverflowProbe,
+    CpuStackRefused,
+    TestCpuGuard,
     /// Every CPU writes lines at once, with and without a window over the console's
     /// port (`smp_console`), and the same with no lock on the port.
     ConsoleProbe,
@@ -2381,7 +2387,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 131] = [
+    const ALL: [Variant; 134] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2408,6 +2414,9 @@ impl Variant {
         Variant::CpuOnRefused,
         Variant::CpuCheckProbe,
         Variant::TestCmdSkip,
+        Variant::CpuOverflowProbe,
+        Variant::CpuStackRefused,
+        Variant::TestCpuGuard,
         Variant::ConsoleProbe,
         Variant::ConsoleNoPortLock,
         Variant::WindowProbe,
@@ -2547,6 +2556,9 @@ impl Variant {
             Variant::CpuOnRefused => Some("cpu-on-refused"),
             Variant::CpuCheckProbe => Some("cpu1-check-probe"),
             Variant::TestCmdSkip => Some("ktest,break-cmd-skip"),
+            Variant::CpuOverflowProbe => Some("cpu1-overflow-probe"),
+            Variant::CpuStackRefused => Some("cpu-stack-refused"),
+            Variant::TestCpuGuard => Some("ktest,break-cpu-guard"),
             Variant::ConsoleProbe => Some("console-probe"),
             Variant::ConsoleNoPortLock => Some("break-port-lock"),
             Variant::WindowProbe => Some("window-probe"),
@@ -2708,6 +2720,9 @@ impl Variant {
             Variant::CpuOnRefused => "stafeto-cpu-on",
             Variant::CpuCheckProbe => "stafeto-cpu-check",
             Variant::TestCmdSkip => "stafeto-ktest-cmd-skip",
+            Variant::CpuOverflowProbe => "stafeto-cpu-overflow",
+            Variant::CpuStackRefused => "stafeto-cpu-stack",
+            Variant::TestCpuGuard => "stafeto-ktest-cpu-guard",
             Variant::ConsoleProbe => "stafeto-console",
             Variant::ConsoleNoPortLock => "stafeto-console-no-lock",
             Variant::WindowProbe => "stafeto-window",
@@ -3396,6 +3411,9 @@ commands:
   random-restart-breaks run the probe of the restart of the entropy service with a loader that keeps a closed session, a layer that never reconnects, and both, and the probe of EntropyRejoin with a layer that never asks, a process service with no check of a second session, of the instance a process was born under, or of the limit: each must fail
   posix-random-restart end the entropy service while programs start, on one CPU and on four: every program has AT_RANDOM and getentropy; programs with no channel to init get new sessions through the process service
   console-strip-break the init tests on a kernel whose port shows the headers of the pieces of long lines: the check of the wire must fail
+  smp-stacks on four CPUs: CPU 1 overflows its stack into its guard page, the
+            kernel leaves out a CPU whose stack finds no memory, and the kernel
+            tests with the guard page mapped fail the test of the stacks
   cmd-queue-break  run the kernel tests with a reader of the queue of commands
             that steps over a position not yet filled: the test of the order must fail
   seed-breaks run the kernel tests with the boot seed left in the device tree: the test of the wipe must fail, and only it; then the identity seed left there, and the device tree copied for init before the seeds left it
@@ -3533,6 +3551,7 @@ fn main() {
         Some("its-breaks") => its_breaks(),
         Some("seed-breaks") => seed_breaks(),
         Some("cmd-queue-break") => cmd_queue_break(),
+        Some("smp-stacks") => smp_stacks(),
         Some("device-tree") => device_tree::run(),
         Some("console-strip-break") => console_strip_break(),
         Some("random-breaks") => entropy::random_breaks(),
@@ -14038,6 +14057,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("its breaks", its_breaks),
         job("seed breaks", seed_breaks),
         job("cmd queue break", cmd_queue_break),
+        job("smp 4 stacks", smp_stacks),
         job("device tree", device_tree::run),
         job("pi5 ssh", pi5_ssh::run),
         job("console strip break", console_strip_break),
@@ -17058,6 +17078,81 @@ fn smp_cpu_on() -> Result<(), String> {
     }
     println!("smp boot with CPU_ON refused for one CPU: three CPUs, ok");
     Ok(())
+}
+
+/// `cargo xtask smp-stacks`, on four CPUs: the stacks of the other CPUs are
+/// taken from RAM at boot. CPU 1 recurses until its stack overflows (a kernel
+/// built with `cpu1-overflow-probe`): the guard page stops it, and the report
+/// names the stack of CPU 1. A kernel that finds no memory for the stack of
+/// CPU 3 (`cpu-stack-refused`) says so in one line and goes on with three
+/// CPUs. With the guard page mapped (`break-cpu-guard`) the kernel test of the
+/// stacks fails and no other.
+fn smp_stacks() -> Result<(), String> {
+    let a = build(Variant::CpuOverflowProbe)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
+    cmd.args(["-smp", &SMP_CPUS.to_string()]);
+    cmd.args(qemu::HEADLESS);
+    let o = run_until(cmd, BOOT_TIMEOUT, None, &a.elf)?;
+    qemu::expect_powered_off(&o)?;
+    let nm = stdout_of(
+        Command::new(llvm_tool("llvm-nm")?)
+            .args(["--defined-only"])
+            .arg(&a.elf),
+    )?;
+    let boot_top = nm
+        .lines()
+        .find_map(|l| l.strip_suffix(" boot_stack_top"))
+        .and_then(|l| l.split_whitespace().next())
+        .and_then(|hex| u64::from_str_radix(hex, 16).ok())
+        .ok_or("boot_stack_top is not in the ELF file")?;
+    // CPU 1's stack is the upper 64 KiB of the first slot of 128 KiB.
+    let (bottom, top) = (boot_top + 0x1_0000, boot_top + 0x2_0000);
+    let range = format!("(kernel stack {bottom:#x}..{top:#x})");
+    let line = o
+        .lines
+        .iter()
+        .find(|l| l.starts_with("kernel stack overflow"))
+        .ok_or("no report of a stack overflow")?;
+    let sp = line
+        .split_once("at SP 0x")
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .and_then(|hex| u64::from_str_radix(hex, 16).ok())
+        .ok_or_else(|| format!("no SP in: {line}"))?;
+    if !line.contains(&range) || !(bottom - 0x1000..bottom + 0x200).contains(&sp) {
+        return Err(format!("the overflow is not that of CPU 1 {range}: {line}"));
+    }
+    println!("smp stacks: the guard page stops the overflow of CPU 1, ok");
+
+    let a = build(Variant::CpuStackRefused)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
+    cmd.args(["-smp", &SMP_CPUS.to_string()]);
+    cmd.args(qemu::HEADLESS);
+    let o = run_until(cmd, BOOT_TIMEOUT, Some(SHELL_CONNECTED), &a.elf)?;
+    qemu::expect_stopped_on(&o, SHELL_CONNECTED)?;
+    for want in [
+        "smp        no memory for the stacks of other CPUs: 1 left out",
+        "sgi        3 CPUs, all 6 pairs: ping and pong ok",
+    ] {
+        if !o.lines.iter().any(|l| l == want) {
+            return Err(format!("the boot has no line `{want}`"));
+        }
+    }
+    println!("smp stacks: a CPU with no memory for its stack is left out, ok");
+
+    let a = build(Variant::TestCpuGuard)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
+    cmd.args(["-smp", &SMP_CPUS.to_string()]);
+    cmd.args(qemu::HEADLESS);
+    let o = run_until(cmd, TEST_TIMEOUT, None, &a.elf)?;
+    let r = qemu::parse_report(&o.lines);
+    match r.failed.as_slice() {
+        [(name, why)] if name == "other_cpus_have_stacks_only_when_present" => {
+            println!("smp stacks: a mapped guard page is caught ({why})");
+            Ok(())
+        }
+        [] => Err("the break (a mapped guard page) passed the kernel tests".into()),
+        other => Err(format!("the break failed other tests: {other:?}")),
+    }
 }
 
 /// A check that fails on CPU 1 (a kernel built with `cpu1-check-probe`) must

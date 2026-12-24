@@ -38,6 +38,7 @@ pub mod el0 {
 }
 mod registers;
 
+use crate::arch::cpu::{MAX_CPUS, SLOT};
 use crate::arch::symbols;
 use crate::arch::user::{FpRegs, UserRegs};
 use crate::arch::{self, gic, timer};
@@ -136,6 +137,10 @@ const TESTS: &[(&str, TestFn)] = &[
     (
         "command_queue_keeps_the_order",
         command_queue_keeps_the_order,
+    ),
+    (
+        "other_cpus_have_stacks_only_when_present",
+        other_cpus_have_stacks_only_when_present,
     ),
     (
         "kernel_stacks_suit_the_overflow_check",
@@ -1788,6 +1793,49 @@ fn stack_guard_page_is_unmapped(_: &Boot) -> Result<(), &'static str> {
         !translates(registers::at_s1e1r(guard)),
         "the stack guard page is mapped",
     )
+}
+
+/// The slot of each CPU the machine has besides the boot one is mapped, the
+/// stack and the emergency stack below it, with the guard page between them
+/// unmapped; the slots of the CPUs it has not are unmapped whole, and take no
+/// memory. The stack is found at the top the CPU is given.
+fn other_cpus_have_stacks_only_when_present(boot: &Boot) -> Result<(), &'static str> {
+    let stacks = crate::smp::stacks();
+    let listed = boot.info.cpus.as_slice().len();
+    let has_psci = boot.info.psci != PsciConduit::None;
+    let wanted = if has_psci {
+        listed.saturating_sub(1).min(MAX_CPUS - 1)
+    } else {
+        0
+    };
+    check(stacks == wanted, "not one stack to each other CPU")?;
+    let page = PAGE_SIZE as usize;
+    for cpu in 1..MAX_CPUS {
+        let top = karch::cpu::stack_top_of(cpu);
+        let bottom = top - KERNEL_STACK_SIZE;
+        let guard = bottom - page;
+        let slot = top - SLOT;
+        if cpu <= stacks {
+            for va in [slot, guard - 8, bottom, top - 8] {
+                check(
+                    translates(registers::at_s1e1w(va)),
+                    "a stack of another CPU is not writable",
+                )?;
+            }
+            check(
+                !translates(registers::at_s1e1r(guard)),
+                "the guard page of another CPU is mapped",
+            )?;
+        } else {
+            for va in [slot, guard - 8, bottom, top - 8] {
+                check(
+                    !translates(registers::at_s1e1r(va)),
+                    "a CPU that is not there has a stack",
+                )?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The layout exception entry relies on (vectors.S): the boot stack aligned

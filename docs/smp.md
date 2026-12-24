@@ -16,6 +16,13 @@ bounded, and how to measure them.
   not filled; that writer rings after it fills it. A writer stopped between the
   two (by a hypervisor; the kernel runs with interrupts masked there) holds
   back the commands behind it.
+- The boot CPU runs on a stack in the image. The stack of each other CPU is a
+  block of 128 KiB taken from the frames at boot, for the CPUs that the device
+  tree lists, up to `MAX_CPUS`. The block is mapped at the CPU's stack slot:
+  64 KiB of guard below, then the 64 KiB stack. A CPU whose block cannot be
+  had is left out, with those numbered above it, and the boot log says `no
+  memory for the stacks of other CPUs: N left out`. `cargo xtask smp-stacks`
+  checks on 4 CPUs the guard page of CPU 1 and the refused block.
 - The objects that CPUs share (channels, handle tables, mappings, processes,
   thread numbers, frames, ASIDs) are guarded by one ticket lock, `OBJ`, taken
   with interrupts masked for the links of the objects only. Copies of

@@ -83,11 +83,25 @@ pub fn cpus() -> usize {
     UP_OTHERS.load(Ordering::Relaxed) as usize + 1
 }
 
+/// The CPUs besides the boot one that have a stack, as `start` got it.
+#[cfg(feature = "ktest")]
+static STACKS: AtomicU32 = AtomicU32::new(0);
+
+/// The CPUs besides the boot one that have a stack (ktest).
+#[cfg(feature = "ktest")]
+pub fn stacks() -> usize {
+    STACKS.load(Ordering::Relaxed) as usize
+}
+
 /// Starts every other CPU the device tree lists, up to MAX_CPUS in all,
 /// and waits for each to report. Without a PSCI conduit the kernel stays
-/// on one CPU. A CPU that PSCI refuses or that does not come up stops the
-/// kernel.
-pub fn start(boot: &Boot) {
+/// on one CPU. `stacks` of them have a stack (mm::kmap): the CPUs past that
+/// count are left out, and one line of the log says how many. A CPU that PSCI
+/// refuses is left out too; one that PSCI accepts and that does not come up
+/// stops the kernel.
+pub fn start(boot: &Boot, stacks: usize) {
+    #[cfg(feature = "ktest")]
+    STACKS.store(stacks as u32, Ordering::Relaxed);
     let info = &boot.info;
     let own = registers::mpidr_el1() & MPIDR_AFFINITY;
     let mut others = info
@@ -108,8 +122,17 @@ pub fn start(boot: &Boot) {
     cpu::this()
         .timer_ok
         .store(timer_ok as u32, Ordering::Relaxed);
+    let listed = info.cpus.as_slice().iter().filter(|&&m| m != own).count();
+    let short = listed.min(MAX_CPUS - 1) - stacks;
+    if short > 0 {
+        kprintln!("smp        no memory for the stacks of other CPUs: {short} left out");
+    }
     let mut up = 1;
     for &mpidr in others.take(MAX_CPUS - 1) {
+        // A refused CPU leaves its number, and the stack, to the next one.
+        if up > stacks {
+            break;
+        }
         if start_one(boot, up, mpidr) {
             up += 1;
         }
@@ -207,6 +230,10 @@ extern "C" fn secondary_main(block: &'static CpuBlock) -> ! {
     block.timer_ok.store(timer_ok as u32, Ordering::Relaxed);
     crate::sched::init_cpu();
     block.state.store(UP, Ordering::Release);
+    #[cfg(feature = "cpu1-overflow-probe")]
+    if cpu::this().index() == 1 && probe_wait_report() {
+        crate::arch::probe::recurse(0);
+    }
     #[cfg(feature = "cpu1-check-probe")]
     assert!(
         cpu::this().index() != 1 || (probe_wait_report() && core::hint::black_box(false)),
@@ -550,17 +577,17 @@ pub fn qsbr_probe() {
 /// Set when CPU 0 has printed the whole boot report: the probe of a failing
 /// check on CPU 1 waits for it, so that its panic report does not interleave
 /// with the report lines on the serial line.
-#[cfg(feature = "cpu1-check-probe")]
+#[cfg(any(feature = "cpu1-check-probe", feature = "cpu1-overflow-probe"))]
 static REPORTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// CPU 0 has printed the whole boot report.
-#[cfg(feature = "cpu1-check-probe")]
+#[cfg(any(feature = "cpu1-check-probe", feature = "cpu1-overflow-probe"))]
 pub fn boot_report_done() {
     REPORTED.store(true, Ordering::Release);
 }
 
 /// The probe waits for the end of the boot report; true when it came.
-#[cfg(feature = "cpu1-check-probe")]
+#[cfg(any(feature = "cpu1-check-probe", feature = "cpu1-overflow-probe"))]
 fn probe_wait_report() -> bool {
     while !REPORTED.load(Ordering::Acquire) {
         core::hint::spin_loop();

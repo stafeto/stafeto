@@ -49,12 +49,13 @@ extern "C" fn handle_exception(frame: &mut TrapFrame, index: u64) {
         if ON_EMERGENCY.swap(true, Ordering::Relaxed) {
             crate::panicking::stop()
         }
-        let stack = symbols::boot_stack();
+        // The stack of the CPU that overflowed.
+        let top = crate::arch::cpu::this().stack_top();
         kprintln!(
             "kernel stack overflow: no room for the trap frame at SP {:#x} (kernel stack {:#x}..{:#x}); reporting on the emergency stack",
             frame.sp,
-            stack.start,
-            stack.end
+            top - kcore::layout::KERNEL_STACK_SIZE,
+            top
         );
     } else if matches!(class, esr::EC_DABT_SAME | esr::EC_IABT_SAME)
         && (guard..guard + kcore::PAGE_SIZE).contains(&far)
