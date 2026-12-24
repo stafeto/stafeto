@@ -203,7 +203,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
             command: "cargo xtask budget-hog",
             ci: false,
             checks: "A hog with a budget beside a lower task, on one CPU and on four, under -icount.",
-            anchor: ("xtask/src/budget_hog.rs", "Variant::Normal"),
+            anchor: ("xtask/src/budget_hog.rs", "pub fn run"),
         }],
         breaks: &[Break {
             feature: "break-budget-refill",
