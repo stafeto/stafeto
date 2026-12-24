@@ -6028,7 +6028,10 @@ fn write_shared_boot_image(
             sources.push((program, elf, 0));
         }
     }
-    write_elf_image(name, &sources, extra)
+    // The break of `net-ntp breaks` is BusyBox of its own, which the image
+    // holds in a variant of the package `busybox`.
+    let broken_ntpd = programs.iter().any(|p| p.3.contains(&"ntpd-break"));
+    write_elf_image(name, &sources, extra, broken_ntpd)
 }
 
 /// Strips the symbols and the non-loadable sections off `elf`, the image's
@@ -6122,6 +6125,7 @@ fn write_elf_image(
     name: &str,
     sources: &[(&str, PathBuf, u32)],
     extra: Vec<rootfs::RootFile>,
+    broken_ntpd: bool,
 ) -> Result<PathBuf, String> {
     let target = target_dir();
     let objdump = llvm_tool("llvm-objdump")?;
@@ -6133,7 +6137,7 @@ fn write_elf_image(
     // the notices that an image holds for a program in its table.
     let rootfs::Layered {
         system,
-        packages: layers,
+        packages: mut layers,
     } = rootfs::layered(name)?;
     let named_by = |files: &[rootfs::RootFile]| -> Vec<&'static str> {
         rootfs::sources(files)
@@ -6156,6 +6160,19 @@ fn write_elf_image(
         if in_layers.contains(file) && !in_table.contains(file) {
             strip_elf(elf, &objcopy)?;
         }
+    }
+    if broken_ntpd {
+        let (_, elf, _) = sources
+            .iter()
+            .find(|(file, _, _)| *file == "busybox-probe")
+            .ok_or_else(|| format!("{name}: no BusyBox to break"))?;
+        let bytes = std::fs::read(elf).map_err(|e| format!("{}: {e}", elf.display()))?;
+        layers
+            .iter_mut()
+            .find(|l| l.package.name == "busybox")
+            .ok_or_else(|| format!("{name}: no package busybox to break"))?
+            .replaced
+            .push(("/bin/busybox", bytes.leak()));
     }
     let sources: Vec<(&str, PathBuf, u32)> = sources
         .iter()
@@ -7664,6 +7681,8 @@ fn is_dynamic(features: &[&str]) -> bool {
 /// image, or the package's own.
 fn dynamic_name(package: &str, features: &[&str]) -> Result<&'static str, String> {
     Ok(match (package, features.contains(&"utilities")) {
+        // The break of `cargo xtask net-ntp breaks`, from objects of its own.
+        ("busybox-probe", true) if features.contains(&"ntpd-break") => "busybox-utils-break",
         ("busybox-probe", false) => "busybox",
         ("busybox-probe", true) => "busybox-utils",
         ("busybox-dyn", _) => "busybox",

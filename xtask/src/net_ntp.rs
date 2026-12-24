@@ -15,7 +15,8 @@
 //! Two phases look at what `ntpd` takes from its servers: `majority` (the first
 //! setting of the clock with two and three servers) and `replies` (packets that
 //! are no answer of the server). Each is a command of its own too, and `breaks`
-//! runs both with BusyBox built with `STAFETO_BREAK_NTPD`, where each must fail.
+//! runs both with a BusyBox of its own whose `ntpd` has the break
+//! (`build-busybox.py --ntpd-break`), where each must fail.
 
 use std::net::UdpSocket;
 use std::sync::Arc;
@@ -25,7 +26,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::net_wget::{capture, step};
 use crate::{
     BOOT_PROFILE, BOOT_TIMEOUT, DIALOG_STEP, ImageProgram, SERVICES_STARTED, build_boot_image,
-    busybox_build, nano_build, net, probe_kernel, qemu, relibc, symbolize,
+    build_script, busybox_build, nano_build, net, probe_kernel, qemu, relibc, root, run_cmd,
+    symbolize,
 };
 
 /// What the server answers.
@@ -56,6 +58,8 @@ struct Server {
     queries: Arc<AtomicUsize>,
     /// Milliseconds before an answer goes.
     delay: Arc<AtomicU64>,
+    /// The queries it answers, counted from its start.
+    answers: Arc<AtomicUsize>,
 }
 
 impl Server {
@@ -66,6 +70,8 @@ impl Server {
         let offset = Arc::new(AtomicI64::new(0));
         let queries = Arc::new(AtomicUsize::new(0));
         let delay = Arc::new(AtomicU64::new(0));
+        let answers = Arc::new(AtomicUsize::new(usize::MAX));
+        let limit = answers.clone();
         let other = UdpSocket::bind("127.0.0.1:0").map_err(|e| format!("the other port: {e}"))?;
         let (m, o, q, d) = (mode.clone(), offset.clone(), queries.clone(), delay.clone());
         std::thread::spawn(move || {
@@ -74,7 +80,9 @@ impl Server {
                 if n < 48 {
                     continue;
                 }
-                q.fetch_add(1, Ordering::SeqCst);
+                if q.fetch_add(1, Ordering::SeqCst) >= limit.load(Ordering::SeqCst) {
+                    continue;
+                }
                 let now = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default();
@@ -105,6 +113,7 @@ impl Server {
             offset,
             queries,
             delay,
+            answers,
         })
     }
 
@@ -185,10 +194,17 @@ fn boot(
     build: Build,
     talk: impl FnOnce(&mut qemu::Run) -> Result<(), String>,
 ) -> Result<(), String> {
-    let programs = programs(build);
+    boot_with(&qemu::VIRT, programs(build), talk)
+}
+
+fn boot_with(
+    machine: &'static qemu::Machine,
+    programs: &'static [ImageProgram],
+    talk: impl FnOnce(&mut qemu::Run) -> Result<(), String>,
+) -> Result<(), String> {
     let image = build_boot_image(net::IMAGE, programs, BOOT_PROFILE)?;
     let kernel = probe_kernel(programs)?;
-    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
     cmd.args(qemu::net(&[]));
     cmd.args(["-smp", "2"]);
@@ -310,11 +326,15 @@ fn start_daemon(run: &mut qemu::Run) -> Result<(), String> {
     run.expect("# ", DIALOG_STEP)
 }
 
+/// Ends the daemon and waits until the shell has it back: a signal that comes
+/// between two polls of `ntpd` is seen when the poll after it ends.
 fn stop_daemon(run: &mut qemu::Run) -> Result<(), String> {
-    run.send("kill $N; wait $N")?;
-    run.expect("# ", DIALOG_STEP)
+    run.send("kill $N; wait $N; echo stopped-$S")?;
+    run.expect("stopped-ok", Duration::from_secs(90))
 }
 
+/// The readings of `ntp-watch publish` behind an earlier one, of the same CPU
+/// or of the other.
 fn publication(run: &mut qemu::Run) -> Result<i64, String> {
     let line = watch(
         run,
@@ -326,7 +346,7 @@ fn publication(run: &mut qemu::Run) -> Result<i64, String> {
     if readings < 100_000 {
         return Err(format!("the reader made {readings} readings only"));
     }
-    number(&line, "went")
+    Ok(number(&line, "went")? + number(&line, "behind")?)
 }
 
 /// The cost of `clock_gettime`, five rounds of 100 000 calls.
@@ -378,22 +398,19 @@ fn majority(run: &mut qemu::Run) -> Result<(), String> {
     b.delay.store(300, Ordering::SeqCst);
     let before = ahead(run)?;
 
-    // Two that disagree: no majority, the clock stays.
+    // Two that disagree: no majority, the clock stays. The honest one answers one
+    // query and no more, so that the liar is the one server fit for selection.
+    a.answers.store(1, Ordering::SeqCst);
     configure(run, &[&liar, &a])?;
     start_daemon(run)?;
-    let started = Instant::now();
-    while liar
-        .queries
-        .load(Ordering::SeqCst)
-        .min(a.queries.load(Ordering::SeqCst))
-        < 4
-    {
-        if started.elapsed() > Duration::from_secs(90) {
-            return Err("ntpd did not ask the two servers four times each".into());
-        }
-        std::thread::sleep(Duration::from_millis(200));
-    }
-    std::thread::sleep(Duration::from_secs(5));
+    // The daemon speaks once it has judged the liar: it waits 20 s for the other
+    // server and then for the next sample. A build that trusts one server sets
+    // the clock, and the check below sees it.
+    wait_log(
+        run,
+        "setting time to\\|no majority of the servers",
+        Duration::from_secs(120),
+    )?;
     stop_daemon(run)?;
     let now = ahead(run)?;
     if (now - before).abs() > 5 {
@@ -401,6 +418,8 @@ fn majority(run: &mut qemu::Run) -> Result<(), String> {
             "two servers that disagree moved the clock to {now} s"
         ));
     }
+
+    a.answers.store(usize::MAX, Ordering::SeqCst);
 
     // Three, the liar answering first: the two that agree set the clock.
     configure(run, &[&liar, &a, &b])?;
@@ -537,7 +556,7 @@ fn scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
     let back = publication(run)?;
     if back != 0 {
         return Err(format!(
-            "{back} readings went back under changes of the rates"
+            "{back} readings behind an earlier one under changes of the rates"
         ));
     }
     watch(
@@ -595,33 +614,49 @@ fn phase(name: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Runs the phase `name` with BusyBox built with the break; it must fail with
-/// `caught` in what it says.
-fn broken(name: &str, caught: &str) -> Result<(), String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    let out = std::process::Command::new(exe)
-        .args(["net-ntp", name])
-        .env("STAFETO_BREAK_NTPD", "1")
-        .output()
-        .map_err(|e| e.to_string())?;
-    let text =
-        String::from_utf8_lossy(&out.stderr).into_owned() + &String::from_utf8_lossy(&out.stdout);
-    if out.status.success() || !text.contains(caught) {
-        println!("{text}");
-        return Err(format!("the break of ntpd was not seen by {name}"));
+/// The programs of the image with `ntpd` of the break.
+fn broken_programs() -> &'static [ImageProgram] {
+    let mut programs = programs(Build::Normal).to_vec();
+    for p in programs.iter_mut() {
+        if p.0 == "busybox-probe" {
+            p.3 = &["dynamic", "utilities", "ntpd-break"];
+        }
     }
-    println!("net-ntp: the break of ntpd was seen by {name}");
-    Ok(())
+    programs.leak()
+}
+
+/// The phase `name` with `ntpd` of the break; it must fail with `caught` in
+/// what it says.
+fn broken(name: &str, caught: &str) -> Result<(), String> {
+    let server = Server::start()?;
+    let result = boot_with(&qemu::VIRT, broken_programs(), |run| match name {
+        "majority" => majority(run),
+        _ => {
+            set_once(run, &server)?;
+            replies(run, &server)
+        }
+    });
+    match result {
+        Err(why) if why.contains(caught) => {
+            println!("net-ntp: the break of ntpd was seen by {name}: {why}");
+            Ok(())
+        }
+        other => Err(format!(
+            "the break of ntpd was not seen by {name}: {other:?}"
+        )),
+    }
 }
 
 pub fn breaks() -> Result<(), String> {
+    build_all()?;
+    run_cmd(build_script(root().join("tools/build-busybox.py")).arg("--ntpd-break"))?;
     broken("majority", "two servers that disagree moved the clock")?;
     broken("replies", "replies taken: another mode, another source")?;
-    // BusyBox as it was.
-    build_all()?;
     boot(Build::Delay, |run| match publication(run)? {
         0 => Ok(()),
-        back => Err(format!("delayed publication: {back} readings went back")),
+        back => Err(format!(
+            "delayed publication: {back} readings behind an earlier one"
+        )),
     })?;
     boot(Build::Late, |run| match publication(run)? {
         0 => Err("the break of the counter check was not seen".into()),
@@ -642,20 +677,45 @@ fn built() -> Result<(), String> {
     Ok(())
 }
 
-/// The cost alone, to compare two builds (`cargo xtask net-ntp cost`).
-fn measure() -> Result<(), String> {
+/// The cost of a read alone, to compare two builds (`cargo xtask net-ntp cost
+/// [hvf]`), or the publications under two readers for ten minutes, a change of
+/// the rates each 500 us (`cargo xtask net-ntp publish [hvf]`).
+fn measure(what: &str, machine: &'static qemu::Machine) -> Result<(), String> {
+    if machine.is_hvf() {
+        crate::hvf_host().map_err(|why| format!("hvf needs macOS on Apple Silicon: {why}"))?;
+    }
     build_all()?;
-    boot(Build::Normal, cost)
+    boot_with(machine, programs(Build::Normal), |run| match what {
+        "cost" => cost(run),
+        _ => {
+            let line = watch(
+                run,
+                "ntp-watch publish 600 500",
+                "went back",
+                Duration::from_secs(700),
+            )?;
+            if number(&line, "went")? != 0 || number(&line, "behind")? != 0 {
+                return Err(format!("a reading went back: {line}"));
+            }
+            Ok(())
+        }
+    })
 }
+
+const USAGE: &str =
+    "usage: cargo xtask net-ntp [breaks | build | majority | replies | cost [hvf] | publish [hvf]]";
 
 pub fn command(args: &[String]) -> Result<(), String> {
     match args {
         [] => probe(),
         [mode] if mode == "breaks" => breaks(),
-        [mode] if mode == "cost" => measure(),
         [mode] if mode == "build" => built(),
         [mode] if mode == "majority" || mode == "replies" => phase(mode),
-        _ => Err("usage: cargo xtask net-ntp [breaks | build | cost | majority | replies]".into()),
+        [mode] if mode == "cost" || mode == "publish" => measure(mode, &qemu::VIRT),
+        [mode, hvf] if (mode == "cost" || mode == "publish") && hvf == "hvf" => {
+            measure(mode, &qemu::HVF_V3)
+        }
+        _ => Err(USAGE.into()),
     }
 }
 
@@ -692,8 +752,9 @@ mod tests {
     fn the_number_before_a_word_is_read() {
         let line = "ntp-watch: drift -12 us in 60 s, 0 of 100 readings went back";
         assert_eq!(number(line, "us"), Ok(-12));
-        let line = "ntp-watch: publish 500 changes, 9000 readings, 3 went back, deepest 5 ns";
+        let line = "ntp-watch: publish 500 changes, 9000 readings, 3 went back, deepest 5 ns, by CPU 1 and 2, 0 behind the other CPU";
         assert_eq!(number(line, "readings"), Ok(9000));
         assert_eq!(number(line, "went"), Ok(3));
+        assert_eq!(number(line, "behind"), Ok(0));
     }
 }

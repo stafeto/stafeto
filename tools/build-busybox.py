@@ -9,9 +9,9 @@ AArch64 C ABI they describe."""
 from hashlib import sha256
 import importlib.util
 from pathlib import Path
-import os
 import shutil
 import subprocess
+import sys
 from urllib.request import urlopen
 
 import pkgdesc
@@ -27,6 +27,10 @@ ROOT = Path(__file__).resolve().parents[1]
 # the others pull in.
 WORK = ROOT / "target" / "busybox"
 WORK_UTILITIES = ROOT / "target" / "busybox-utils"
+# The utilities' build once more with the deliberate break of cargo xtask
+# net-ntp breaks in ntpd (`build-busybox.py --ntpd-break`), in a directory of
+# its own, so that the objects other programs link stay as they are.
+WORK_BREAK = ROOT / "target" / "busybox-utils-break"
 # The third build, `su` and `passwd` alone, for the two set-user-ID programs
 # of the image (/bin/su and /bin/passwd). BusyBox's own set-user-ID support
 # is on here (FEATURE_SUID) and there is no table of applets (no
@@ -225,21 +229,18 @@ NTPD_SERVER_MODE = NTPD_ANSWER + """	if ((msg.m_status & MODE_MASK) != MODE_SERV
 	}
 """
 
-# The deliberate break of cargo xtask net-ntp breaks: a reply from any address
-# in any mode, and the first setting by one server alone.
-BREAK_NTPD = bool(os.environ.get("STAFETO_BREAK_NTPD"))
-
-
-def patch_ntpd(path: Path) -> None:
+def patch_ntpd(path: Path, broken: bool) -> None:
+    # The break: a reply from any address in any mode, and the first setting by
+    # one server alone.
     limits = NTPD_LIMITS
-    if BREAK_NTPD:
+    if broken:
         limits = limits.replace("if (ready < G.peer_cnt", "if (0 && ready < G.peer_cnt")
         limits = limits.replace("if (2 * agree <= answered)", "if (0 && 2 * agree <= answered)")
     replace(path, NTPD_ANCHOR, limits)
     replace(path, NTPD_DUPLICATE, NTPD_DUPLICATE_PORT)
     replace(path, NTPD_RAND, NTPD_COOKIE)
     replace(path, NTPD_INCLUDE, NTPD_INCLUDES)
-    if not BREAK_NTPD:
+    if not broken:
         replace(path, NTPD_RECV, NTPD_RECV_FROM)
         replace(path, NTPD_ANSWER, NTPD_SERVER_MODE)
 
@@ -354,15 +355,22 @@ def ready_utilities() -> None:
 
 
 def main() -> None:
+    if sys.argv[1:] == ["--ntpd-break"]:
+        build(utilities=True, broken=True)
+        return
+    if sys.argv[1:]:
+        raise SystemExit("usage: build-busybox.py [--ntpd-break]")
     build(utilities=False)
     build(utilities=True)
     build(utilities=False, suid=True)
     ready_utilities()
 
 
-def build(utilities: bool, suid: bool = False) -> None:
+def build(utilities: bool, suid: bool = False, broken: bool = False) -> None:
     global SOURCE, LOG, STAMP
     work = WORK_SUID if suid else WORK_UTILITIES if utilities else WORK
+    if broken:
+        work = WORK_BREAK
     SOURCE, LOG, STAMP = work / "source", work / "build.log", work / "config"
     # The builds with all of libbb: the shell's and the set-user-ID one.
     full = utilities or suid
@@ -373,7 +381,7 @@ def build(utilities: bool, suid: bool = False) -> None:
     script = sha256(Path(__file__).read_bytes()).hexdigest()
     own = sorted(OWN.rglob("*.c")) if utilities else []
     own_sources = sha256(b"".join(path.read_bytes() for path in own)).hexdigest()
-    config_stamp = f"{VERSION} {SHA256} {PATCH} {sha256(" ".join(EXCLUDED_OBJECTS + BASE_OBJECTS + DIRECTORIES + names).encode()).hexdigest()} {compatibility} {own_sources} {script} relibc {relibc_commit()} unwind {" ".join(UNWIND_CFLAGS)} {PIC} ntpd-break={BREAK_NTPD and "NTPD" in names}\n"
+    config_stamp = f"{VERSION} {SHA256} {PATCH} {sha256(" ".join(EXCLUDED_OBJECTS + BASE_OBJECTS + DIRECTORIES + names).encode()).hexdigest()} {compatibility} {own_sources} {script} relibc {relibc_commit()} unwind {" ".join(UNWIND_CFLAGS)} {PIC} ntpd-break={broken}\n"
     if (STAMP.exists() and STAMP.read_text() == config_stamp
             and all((SOURCE / d / "lib.a").exists() for d in DIRECTORIES)):
         print(f"BusyBox objects ready: {SOURCE}")
@@ -591,7 +599,7 @@ def build(utilities: bool, suid: bool = False) -> None:
         replace(SOURCE / "networking/nslookup.c",
                 "#define USE_LIBC_RESOLV 1", "#define USE_LIBC_RESOLV 0")
     if "NTPD" in names:
-        patch_ntpd(SOURCE / "networking/ntpd.c")
+        patch_ntpd(SOURCE / "networking/ntpd.c", broken)
     run("make", "allnoconfig", cwd=SOURCE)
     config = SOURCE / ".config"
     # The shell runs a file that execve refuses with ENOEXEC through itself (POSIX XCU 2.9.1.1), and

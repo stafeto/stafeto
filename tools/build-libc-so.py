@@ -904,6 +904,8 @@ def program_inputs() -> dict:
     return {
         "busybox": busybox("busybox", False),
         "busybox-utils": busybox("busybox-utils", True),
+        # The break of cargo xtask net-ntp breaks, linked only when named.
+        "busybox-utils-break": busybox("busybox-utils-break", True),
         "busybox-suid": busybox("busybox-suid", False),
         "bash": [ROOT / "target" / "bash" / "bash.o"],
         "nano": [ROOT / "target" / "nano" / "nano.o"],
@@ -963,6 +965,8 @@ def build_programs(wanted_names: list) -> list:
     built, lines = [], []
     for name, inputs in known.items():
         if wanted_names and name not in wanted_names:
+            continue
+        if not wanted_names and name.endswith("-break"):
             continue
         missing = [p for p in inputs if not p.exists()]
         if missing:

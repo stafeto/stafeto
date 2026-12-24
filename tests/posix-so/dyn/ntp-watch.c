@@ -107,8 +107,12 @@ static volatile int done;
 
 struct reader {
     pthread_t thread;
-    long long back, deepest, made;
+    long long back, crossed, deepest, made;
 };
+
+/* The latest reading either reader has told of: a reading that begins after
+ * the other's was told of is no earlier. */
+static long long latest;
 
 /* Bursts of 3 ms of readings and pauses of 3 ms, so that each CPU has time for
  * the other threads of the program and of the shell. */
@@ -119,7 +123,13 @@ static void *reader(void *argument)
     while (!done) {
         long long until = read_ns(CLOCK_MONOTONIC) + 3000000;
         while (read_ns(CLOCK_MONOTONIC) < until) {
+            long long told = __atomic_load_n(&latest, __ATOMIC_ACQUIRE);
             long long now = read_ns(CLOCK_REALTIME);
+            r->crossed += now < told;
+            while (now > told
+                   && !__atomic_compare_exchange_n(&latest, &told, now, 0, __ATOMIC_RELEASE,
+                                                   __ATOMIC_ACQUIRE))
+                ;
             if (now < last) {
                 r->back++;
                 if (last - now > r->deepest)
@@ -145,8 +155,11 @@ static void rates(long freq, long correction)
 
 /* A reader on each of the two CPUs: a thread starts on the CPU of its creator,
  * and on the lowest CPU of the process's mask when the mask leaves that one
- * out. The reader beside the clock service sees a publication only after it. */
-static void publish(int seconds)
+ * out. The reader beside the clock service sees a publication only after it.
+ * A change of the rates, two publications, comes `pause_us` after the one
+ * before. A torn or stale record shows as a reading behind one before it, of
+ * the same thread or of the other. */
+static void publish(int seconds, int pause_us)
 {
     struct reader readers[2] = { 0 };
     cpu_set_t all, one;
@@ -169,7 +182,7 @@ static void publish(int seconds)
         long sign = changes % 2 == 0 ? 1 : -1;
         rates(sign * RATE, sign);
         changes++;
-        pause_ns(30000000);
+        pause_ns(pause_us * 1000LL);
     }
     done = 1;
     for (int cpu = 0; cpu < 2; cpu++)
@@ -178,9 +191,9 @@ static void publish(int seconds)
     long long deepest = readers[0].deepest > readers[1].deepest ? readers[0].deepest
                                                                 : readers[1].deepest;
     printf("ntp-watch: publish %ld changes, %lld readings, %lld went back, deepest %lld ns, "
-           "by CPU %lld and %lld\n",
+           "by CPU %lld and %lld, %lld behind the other CPU\n",
            changes, readers[0].made + readers[1].made, readers[0].back + readers[1].back, deepest,
-           readers[0].back, readers[1].back);
+           readers[0].back, readers[1].back, readers[0].crossed + readers[1].crossed);
 }
 
 /* The waits. */
@@ -412,7 +425,9 @@ int main(int argc, char **argv)
     else if (argc == 3 && strcmp(argv[1], "drift") == 0)
         drift(atoi(argv[2]));
     else if (argc == 3 && strcmp(argv[1], "publish") == 0)
-        publish(atoi(argv[2]));
+        publish(atoi(argv[2]), 30000);
+    else if (argc == 4 && strcmp(argv[1], "publish") == 0)
+        publish(atoi(argv[2]), atoi(argv[3]));
     else if (argc == 2 && strcmp(argv[1], "waits") == 0)
         waits();
     else if (argc == 2 && strcmp(argv[1], "seeds") == 0)

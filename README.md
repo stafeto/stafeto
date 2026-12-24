@@ -110,6 +110,7 @@ The guide for operators and developers, with diagrams, is at https://stafeto.org
 | Page | What it covers |
 |---|---|
 | [docs/status.md](docs/status.md) | each part of the system in detail, the numbers with their conditions, and the known limits |
+| [docs/time.md](docs/time.md) | the calendar time: the time page, stepping and slewing, NTP with BusyBox `ntpd` and its limits |
 | [docs/smp.md](docs/smp.md) | the model for several CPUs, its limits and how to measure them |
 | [docs/wcet.md](docs/wcet.md) | the worst-case timing tools |
 | [docs/pi5-boot.md](docs/pi5-boot.md) | stafeto on a Raspberry Pi 5: the files, the network, how a boot ends, the power service with its time limit and its reset |
