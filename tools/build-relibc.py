@@ -272,7 +272,9 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # pthread_join acts on a pending cancellation and shm_open does not (#1106); asin, atan and atan2f raise underflow,
 # fma and fmaf are one instruction, fmal keeps subnormal results, math.h declares musl's BSD and GNU names (#1107);
 # the TLS block of a static program starts at the thread pointer plus its alignment (#1225); tagged pin-30eb6338.
-COMMIT = "30eb63387e71a31d68d854397c2cb40ef3164de3"
+# sys/timex.h with adjtimex and clock_adjtime, adjtime, and timed waits of CLOCK_REALTIME that end no
+# earlier than the calendar says (#1000).
+COMMIT = "f916281b13f39255d31739025088770830376d8a"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
