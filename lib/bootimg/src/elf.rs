@@ -88,7 +88,6 @@ pub enum ElfError {
     InterpOutside,
     /// `PT_DYNAMIC` is empty or not inside the bytes of the data segment.
     DynamicOutside,
-    /// A dynamic program with a template of thread-local storage: its TLS
     /// The program headers are not inside the bytes of the read-only
     /// segment, where the C library reads them.
     PhdrOutside,
@@ -231,8 +230,9 @@ pub struct Extent {
 }
 
 /// The most bytes of memory a template of a dynamic program or of a library
-/// may ask for: the offsets from the thread pointer stay far from a wrap.
-pub const TLS_SIZE_MAX: u64 = 1 << 32;
+/// may ask for, 16 MiB: every thread takes a copy of it, and a larger one is
+/// refused at exec (ENOEXEC).
+pub const TLS_SIZE_MAX: u64 = 16 << 20;
 
 /// A template of thread-local storage (`PT_TLS`): `file_size` bytes of
 /// initial data at `vaddr`, `mem_size` in all, aligned to `align`.
@@ -419,6 +419,7 @@ pub fn library(
 /// A template the loader places itself: `tls_offsets` of dynlink and the C
 /// library's start rest on these.
 fn check_tls(tls: &Tls) -> Result<(), ElfError> {
+    // A `p_align` of 0 means no alignment, as 1 does (the ELF specification).
     let align = tls.align.max(1);
     let fits = tls.file_size <= tls.mem_size
         && tls.mem_size <= TLS_SIZE_MAX

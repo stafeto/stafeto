@@ -2154,6 +2154,15 @@ fn link(layout: &elf::Layout, library: Library) -> Result<Dynamic, u32> {
         layout.dynamic,
         layout.tls,
     )?;
+    // An older libc.so would start a program that has thread-locals of its
+    // own with wrong initial values.
+    if layout.tls.is_some()
+        && dynlink::lookup(&lib, &Space, dynlink::STATIC_TLS_MARK)
+            .map_err(|_| pl::NOT_EXEC)?
+            .is_none()
+    {
+        return Err(pl::NO_STATIC_TLS);
+    }
     let counts = dynlink::relocate(&lib, &program, &mut Space).map_err(|_| pl::NOT_EXEC)?;
     // The records applied: libc.so's, the program's and the names searched.
     steps::note(

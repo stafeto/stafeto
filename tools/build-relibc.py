@@ -272,7 +272,9 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # pthread_join acts on a pending cancellation and shm_open does not (#1106); asin, atan and atan2f raise underflow,
 # fma and fmaf are one instruction, fmal keeps subnormal results, math.h declares musl's BSD and GNU names (#1107);
 # the TLS block of a static program starts at the thread pointer plus its alignment (#1225); tagged pin-30eb6338.
-COMMIT = "30eb63387e71a31d68d854397c2cb40ef3164de3"
+# Two static TLS templates for a dynamic program with its own PT_TLS, the mark
+# __stafeto_static_tls_two and the TLS modules of dl_iterate_phdr (#1080); branch loader-tls.
+COMMIT = "98dcb6e2340415e56818b2e65aeea6a5f903c9d1"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"

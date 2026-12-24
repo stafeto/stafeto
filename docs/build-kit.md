@@ -42,8 +42,8 @@ pin. The kit links Rust programs statically. Dynamic C needs the guest's
 For an Autoconf project, run `CC=stafeto-cc AR=llvm-ar RANLIB=llvm-ranlib ./configure --host=aarch64-linux-musl --disable-shared`.
 The loader accepts fixed-address executables. PIE, static PIE and building
 shared libraries are unsupported. A dynamic program may have thread-local
-variables, aligned up to a page; it needs a guest of a series that supports
-them. Leave `RUSTFLAGS` unset: Cargo would drop the kit's flags and select
+variables, aligned up to a page and 16 MiB at most; it needs a guest of
+series 0.11 or later. Leave `RUSTFLAGS` unset: Cargo would drop the kit's flags and select
 Linux startup objects.
 
 For a guest with SSH enabled and a writable executable home directory, set

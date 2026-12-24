@@ -570,7 +570,7 @@ const ZONES: [(&str, &[u8]); 10] = [
 /// libc-so`, spec 2, 3.12.3), each with its file under target/libc-so: the
 /// shared library itself, the good dynamic programs of tests/posix-so and the
 /// bad ones the loader refuses.
-pub const SHARED: [(&str, &str); 21] = [
+pub const SHARED: [(&str, &str); 22] = [
     ("libc.so", "libc.so"),
     ("so-hello", "probes/so-hello"),
     ("so-image", "probes/so-image"),
@@ -580,6 +580,7 @@ pub const SHARED: [(&str, &str); 21] = [
     ("bad-interp", "probes/bad-interp"),
     ("bad-copy", "probes/bad-copy"),
     ("bad-tls", "probes/bad-tls"),
+    ("bad-tls-size", "probes/bad-tls-size"),
     ("bad-needed", "probes/bad-needed"),
     ("bad-symbol", "probes/bad-symbol"),
     ("bad-ifunc", "probes/bad-ifunc"),
@@ -627,6 +628,7 @@ fn shared_files() -> Vec<RootFile> {
             "bad-interp" => "/bin/bad-interp",
             "bad-copy" => "/bin/bad-copy",
             "bad-tls" => "/bin/bad-tls",
+            "bad-tls-size" => "/bin/bad-tls-size",
             "bad-needed" => "/bin/bad-needed",
             "bad-symbol" => "/bin/bad-symbol",
             "bad-ifunc" => "/bin/bad-ifunc",

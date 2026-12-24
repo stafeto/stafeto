@@ -1409,6 +1409,13 @@ pub(crate) fn load_errno(code: u32) -> i32 {
         proto_loader::NO_ENTRY => ENOENT,
         proto_loader::ACCESS => EACCES,
         proto_loader::NOT_EXEC => ENOEXEC,
+        proto_loader::NO_STATIC_TLS => {
+            // The loader has no console yet: the caller's layer says why.
+            rt::println!(
+                "posix: exec: libc.so has no static TLS for a program's own thread-local variables (it lacks __stafeto_static_tls_two)"
+            );
+            ENOEXEC
+        }
         proto_loader::NO_MEMORY => ENOMEM,
         proto_loader::TOO_BIG => E2BIG,
         proto_loader::NAME_TOO_LONG => ENAMETOOLONG,

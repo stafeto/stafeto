@@ -46,6 +46,11 @@ pub const RELA_SIZE: u64 = 24;
 /// The name the only `DT_NEEDED` of a program carries.
 pub const NEEDED: &[u8] = b"libc.so";
 
+/// The name a libc.so exports when its start lays out the program's template
+/// of thread-local storage and its own. A program with a `PT_TLS` runs on such
+/// a library alone.
+pub const STATIC_TLS_MARK: &[u8] = b"__stafeto_static_tls_two";
+
 /// What a segment allows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Access {

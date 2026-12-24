@@ -117,7 +117,13 @@ if TRACE:
     EXTRA["stafeto_trace_frame"] = "the glue of the stack's time stamps"
 # libc.so's one entry and the probe hook of the layer (3.12.3).
 ENTRY_NAMES = ["stafeto_start", "stafeto_probe_image", "stafeto_fast_probe_crash",
-               "stafeto_probe_watch_builds", "stafeto_probe_heap"]
+               "stafeto_probe_watch_builds", "stafeto_probe_heap", "stafeto_probe_native_thread"]
+# relibc exports this name when its start lays out two static TLS templates; the loader asks
+# for it before it gives a program's PT_TLS to libc.so.
+TLS_MARK = "__stafeto_static_tls_two"
+# The deliberate break `STAFETO_BREAK_TLS_MARK=1` (cargo xtask posix-so tls-mark) leaves the
+# name out of the exports, as in a libc.so older than the two templates.
+BREAK_TLS_MARK = bool(os.environ.get("STAFETO_BREAK_TLS_MARK"))
 # Compiler helpers the objects of C programs refer to: the outlined atomics
 # of AArch64, binary128 long double, 128-bit integers.
 HELPER = re.compile(r"^(__aarch64_\w+|__[a-z]+(tf|ti)[0-9]|__(fix|float|extend|trunc)\w*(tf|ti)\w*)$")
@@ -518,6 +524,8 @@ def export_names(sysroot: Path, plain: Elf) -> dict:
         names[n] = why
     for n in ENTRY_NAMES:
         names[n] = "entry or probe hook of libc.so"
+    if not BREAK_TLS_MARK:
+        names[TLS_MARK] = "the loader asks for it"
     for n in defined:
         if HELPER.match(n):
             names.setdefault(n, "compiler helper")
@@ -639,7 +647,8 @@ def build_stamp(libc_a: Path, layer_a: Path, include: Path) -> str:
     tools = run(lld(), "--version", capture=True).stdout
     return "\n".join((digest(libc_a), digest(layer_a), headers_digest(include),
                       digest(Path(__file__)), tools.strip(),
-                      TOOLCHAIN, f"break-window-so={BREAK_WINDOW_SO}", f"extra={EXTRA_FEATURES}")) + "\n"
+                      TOOLCHAIN, f"break-window-so={BREAK_WINDOW_SO}",
+                      f"break-tls-mark={BREAK_TLS_MARK}", f"extra={EXTRA_FEATURES}")) + "\n"
 
 
 def raise_helpers(libc_a: Path) -> Path:
@@ -742,7 +751,7 @@ RUST = ["so-tls-rs"]
 TLS_PROGRAMS = {"so-tls": 64, "so-tbss": 4096, "so-tls-rs": 64}
 # Good programs linked with libvirtio_net.a as well.
 WITH_VNET = ["fast-echo", "switch-probe"]
-BAD = ["bad-interp", "bad-copy", "bad-tls", "bad-needed", "bad-symbol", "bad-ifunc", "bad-pie"]
+BAD = ["bad-interp", "bad-copy", "bad-tls", "bad-tls-size", "bad-needed", "bad-symbol", "bad-ifunc", "bad-pie"]
 PROBE_FILES = GOOD + RUST + WITH_VNET + BAD
 # bad program: (source, what makes it bad, check)
 
@@ -757,6 +766,9 @@ def program_checks(name: str, elf: Elf) -> str | None:
     if name == "bad-tls":
         bad = any(s["type"] == PT_TLS and s["align"] & (s["align"] - 1) for s in elf.segments)
         return None if bad else "no PT_TLS with a bad alignment"
+    if name == "bad-tls-size":
+        large = any(s["type"] == PT_TLS and s["memsz"] > 16 << 20 for s in elf.segments)
+        return None if large else "no PT_TLS above 16 MiB"
     if name == "bad-needed":
         return None if len(elf.needed()) == 2 else f"needed {elf.needed()}"
     if name == "bad-symbol":
@@ -938,6 +950,9 @@ def build_probes() -> list:
     compile_c(SOURCES / "bad-tls.c", work / "bad-tls.o")
     link_program(PROBES / "bad-tls", [work / "bad-tls.o"])
     misalign_tls(PROBES / "bad-tls")
+    # bad-tls-size: a zeroed template one byte above the loader's limit.
+    compile_c(SOURCES / "bad-tls-size.c", work / "bad-tls-size.o")
+    link_program(PROBES / "bad-tls-size", [work / "bad-tls-size.o"])
     # bad-needed: a second library in DT_NEEDED.
     (work / "libx.c").write_text("int libx_value(void) { return 1; }\n")
     compile_c(work / "libx.c", work / "libx.o")
@@ -960,7 +975,7 @@ def build_probes() -> list:
     # bad-pie: a position-independent executable.
     compile_c(SOURCES / "bad-pie.c", work / "bad-pie.o")
     link_program(PROBES / "bad-pie", [work / "bad-pie.o"], ["-pie"])
-    for name in ("bad-interp", "bad-copy", "bad-tls", "bad-needed", "bad-symbol", "bad-ifunc",
+    for name in ("bad-interp", "bad-copy", "bad-tls", "bad-tls-size", "bad-needed", "bad-symbol", "bad-ifunc",
                  "bad-pie"):
         made[name] = "bad"
     # Each program has the property its name and its test rest on.

@@ -454,6 +454,9 @@ pub const PERMISSION: u32 = 606;
 pub const IO: u32 = 607;
 pub const NOT_DIRECTORY: u32 = 608;
 pub const NO_CONTROLLING: u32 = 609;
+/// The program has a `PT_TLS` and libc.so lacks the mark of two static
+/// templates (`dynlink::STATIC_TLS_MARK`): ENOEXEC.
+pub const NO_STATIC_TLS: u32 = 610;
 
 /// Terminal effects run in order through the child's verified session.
 pub const TERMINAL_OPENS: usize = 32;

@@ -2944,6 +2944,7 @@ commands:
   kit-probe [break-tls-gap]  build offline with a relocated kit and run the programs in QEMU (static programs with thread-locals aligned to 64 and 128 included); the break keeps relibc's gap between the thread pointer and the TLS block at 16, needs STAFETO_RELIBC_LOCAL, and must fail those two programs alone
   posix-so   run the dynamic programs of tests/posix-so on libc.so
   posix-so tls-break   the same with a loader that puts libc.so's TLS over the program's: the programs with thread-locals must fail
+  posix-so tls-mark    the same with a libc.so without the mark of two templates: the loader must refuse the programs with thread-locals
   posix-map  verify mmap, munmap, mprotect, madvise and the faults of unmapped pages
   posix-resources verify account files, limits, groups and descriptor exec
   posix-math   verify scalar math, binary128 and thread floating-point state
@@ -3747,8 +3748,9 @@ fn main() {
             Some("icount") => posix_so_run(true, false),
             Some("steps") => posix_so_run(true, true),
             Some("tls-break") => posix_so_tls_break(),
+            Some("tls-mark") => posix_so_tls_mark(),
             Some(other) => Err(format!(
-                "posix-so takes icount, steps or tls-break: {other}"
+                "posix-so takes icount, steps, tls-break or tls-mark: {other}"
             )),
         },
         Some("posix-el2") => posix_el2_probes(),
@@ -9381,6 +9383,47 @@ fn posix_so_tls_break() -> Result<(), String> {
     }
     qemu::expect_marker(&outcome, "posix-so: failed checks, bits 32768")?;
     println!("posix-so tls-break: the programs with thread-locals failed, as they must");
+    Ok(())
+}
+
+/// libc.so built without the mark of two static TLS templates (`STAFETO_BREAK_TLS_MARK`): the
+/// loader refuses every program with thread-locals with ENOEXEC and says why, and no other check of
+/// the probe fails. Then libc.so is built again as it was.
+fn posix_so_tls_mark() -> Result<(), String> {
+    libc_so()?;
+    busybox_build()?;
+    let build = |broken: bool| {
+        let mut script = build_script(root().join("tools/build-libc-so.py"));
+        script.arg("build");
+        if broken {
+            script.env("STAFETO_BREAK_TLS_MARK", "1");
+        }
+        run_cmd(&mut script)
+    };
+    build(true)?;
+    let outcome = (|| {
+        let kernel = probe_kernel(&POSIX_SO_PROGRAMS)?;
+        let image = build_boot_image("boot-posix-so.img", &POSIX_SO_PROGRAMS, BOOT_PROFILE)?;
+        let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        run_until(
+            cmd,
+            Duration::from_secs(180),
+            Some("init: posix-procs ended:"),
+            &kernel.elf,
+        )
+    })();
+    build(false)?;
+    let outcome = outcome?;
+    qemu::expect_marker(&outcome, "posix: exec: libc.so has no static TLS")?;
+    for name in ["so-tls", "so-tbss", "so-tls-rs"] {
+        qemu::expect_marker(
+            &outcome,
+            &format!("posix-so: {name} failed: posix_spawn 8,"),
+        )?;
+    }
+    qemu::expect_marker(&outcome, "posix-so: failed checks, bits 32768")?;
+    println!("posix-so tls-mark: the programs with thread-locals were refused, as they must");
     Ok(())
 }
 

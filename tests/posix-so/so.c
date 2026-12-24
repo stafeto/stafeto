@@ -175,7 +175,8 @@ static void fork_and_exec(void) {
 
 /* 4: each bad program is refused with ENOEXEC and prints nothing. */
 static void bad(void) {
-    static const char *const names[] = {"bad-interp", "bad-copy", "bad-tls", "bad-needed",
+    static const char *const names[] = {"bad-interp", "bad-copy", "bad-tls", "bad-tls-size",
+                                        "bad-needed",
                                         "bad-symbol", "bad-ifunc", "bad-pie"};
     for (unsigned i = 0; i < sizeof names / sizeof names[0]; i++) {
         char path[64], buf[128];

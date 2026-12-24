@@ -4,9 +4,13 @@
 /* A dynamically linked program with a PT_TLS of its own, aligned above 16:
  * initial and zeroed thread-locals in the main thread, in two threads that
  * live at once, in threads made one after another, in the destructor of a
- * key at the exit of a thread, and in the child of fork and its new thread.
- * errno, a thread-local of libc.so, lies past the program's block. */
+ * key at the exit of a thread, in the child of fork and its new thread, in a
+ * kernel thread that pthread_create did not make, and after vfork and exec.
+ * errno, a thread-local of libc.so, lies past the program's block, and
+ * dl_iterate_phdr names the two blocks. */
+#define _GNU_SOURCE
 #include <errno.h>
+#include <link.h>
 #include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -15,6 +19,8 @@
 #include <unistd.h>
 
 #define BIG 200
+
+extern int stafeto_probe_native_thread(void (*run)(void *), void *arg, void *stack_top);
 
 static _Alignas(64) _Thread_local int aligned = 0x5a5a;
 static _Alignas(64) _Thread_local int zeroed;
@@ -51,6 +57,39 @@ static void set(int a, int z, int p, const char *t, long b) {
     for (int i = 0; i < BIG; i++) big[i] = b;
 }
 
+/* The modules of dl_iterate_phdr: the program is 1 and libc.so 2, and each
+ * block of the calling thread holds its own thread-locals. */
+struct modules {
+    size_t id[2];
+    uintptr_t at[2], size[2];
+    int count;
+};
+
+static int module(struct dl_phdr_info *info, size_t size, void *data) {
+    (void)size;
+    struct modules *m = data;
+    if (m->count == 2) return 1;
+    m->id[m->count] = info->dlpi_tls_modid;
+    m->at[m->count] = (uintptr_t)info->dlpi_tls_data;
+    for (int i = 0; i < info->dlpi_phnum; i++)
+        if (info->dlpi_phdr[i].p_type == PT_TLS) m->size[m->count] = info->dlpi_phdr[i].p_memsz;
+    m->count++;
+    return 0;
+}
+
+static int within(const void *p, uintptr_t at, uintptr_t size) {
+    return (uintptr_t)p >= at && (uintptr_t)p < at + size;
+}
+
+static void blocks(const char *who) {
+    struct modules m = {0};
+    dl_iterate_phdr(module, &m);
+    check(who, "modules 1 and 2", m.count == 2 && m.id[0] == 1 && m.id[1] == 2);
+    check(who, "the program's block",
+          within(&aligned, m.at[0], m.size[0]) && within(&big[BIG - 1], m.at[0], m.size[0]));
+    check(who, "libc.so's block", within(&errno, m.at[1], m.size[1]));
+}
+
 /* A new thread's block: the template, the alignment, errno outside it. */
 static void fresh(const char *who) {
     check(who, "initial values", holds(0x5a5a, 0, 7, "template", 0));
@@ -64,6 +103,7 @@ static void fresh(const char *who) {
     errno = 0;
     check(who, "errno of a failed call", close(-1) == -1 && errno == EBADF);
     check(who, "errno leaves the program's values", holds(0x5a5a, 0, 7, "template", 0));
+    blocks(who);
 }
 
 /* The thread's block is still there while its keys are destroyed. */
@@ -90,6 +130,15 @@ static void *short_lived(void *arg) {
     return NULL;
 }
 
+static void native(void *arg) {
+    fresh("native thread");
+    set(11, 12, 13, "native", 14);
+    check("native thread", "values of its own", holds(11, 12, 13, "native", 14));
+    *(int *)arg += 1;
+}
+
+static _Alignas(16) char native_stack[65536];
+
 static void run(void *(*body)(void *)) {
     pthread_t t;
     void *r;
@@ -97,7 +146,12 @@ static void run(void *(*body)(void *)) {
           pthread_create(&t, NULL, body, NULL) == 0 && pthread_join(t, &r) == 0);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    /* The program that exec starts again from itself. */
+    if (argc > 1 && strcmp(argv[1], "exec") == 0) {
+        fresh("after exec");
+        return bad;
+    }
     fresh("main");
     set(1, 2, 3, "main", 4);
     check("main", "setup",
@@ -114,6 +168,27 @@ int main(void) {
     check("main", "both destructors ran", destroyed[0] && destroyed[1]);
     for (int i = 0; i < 40; i++) run(short_lived);
     check("main", "values after the threads", holds(1, 2, 3, "main", 4));
+
+    int ran = 0;
+    check("main", "a native thread",
+          stafeto_probe_native_thread(native, &ran, native_stack + sizeof native_stack) == 0 &&
+              ran == 1);
+    check("main", "values after the native thread", holds(1, 2, 3, "main", 4));
+
+    char *again[] = {argv[0], (char *)"exec", NULL};
+    int after = -1;
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    pid_t replaced = vfork();
+#pragma clang diagnostic pop
+    if (replaced == 0) {
+        execv("/bin/so-tls", again);
+        _exit(3);
+    }
+    check("main", "exec of the child of vfork",
+          replaced > 0 && waitpid(replaced, &after, 0) == replaced && WIFEXITED(after) &&
+              WEXITSTATUS(after) == 0);
+    check("main", "values after vfork", holds(1, 2, 3, "main", 4));
 
     pid_t child = fork();
     if (child == 0) {
