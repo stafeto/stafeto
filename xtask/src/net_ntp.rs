@@ -286,6 +286,12 @@ fn publication(run: &mut qemu::Run) -> Result<i64, String> {
     number(&line, "went")
 }
 
+/// The cost of `clock_gettime`, five rounds of 100 000 calls.
+fn cost(run: &mut qemu::Run) -> Result<(), String> {
+    watch(run, "ntp-watch cost", "cost done", Duration::from_secs(300))?;
+    Ok(())
+}
+
 fn scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
     // Without /etc/ntp.conf the boot script does nothing.
     step(
@@ -297,12 +303,7 @@ fn scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
     if server.queries.load(Ordering::SeqCst) != 0 {
         return Err("a query without /etc/ntp.conf".into());
     }
-    watch(
-        run,
-        "ntp-watch cost",
-        "clock_gettime",
-        Duration::from_secs(120),
-    )?;
+    cost(run)?;
     step(
         run,
         "conf",
@@ -410,11 +411,18 @@ pub fn breaks() -> Result<(), String> {
     Ok(())
 }
 
+/// The cost alone, to compare two builds (`cargo xtask net-ntp cost`).
+fn measure() -> Result<(), String> {
+    build_all()?;
+    boot(Build::Normal, cost)
+}
+
 pub fn command(args: &[String]) -> Result<(), String> {
     match args {
         [] => probe(),
         [mode] if mode == "breaks" => breaks(),
-        _ => Err("usage: cargo xtask net-ntp [breaks]".into()),
+        [mode] if mode == "cost" => measure(),
+        _ => Err("usage: cargo xtask net-ntp [breaks | cost]".into()),
     }
 }
 

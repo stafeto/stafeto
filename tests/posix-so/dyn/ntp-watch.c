@@ -67,17 +67,20 @@ static void pause_ns(long long ns)
 
 static void cost(void)
 {
-    enum { CALLS = 100000 };
+    enum { CALLS = 100000, ROUNDS = 5 };
     const clockid_t clocks[2] = { CLOCK_REALTIME, CLOCK_MONOTONIC };
-    long long per[2];
-    for (int c = 0; c < 2; c++) {
-        struct timespec t;
-        long long began = read_ns(CLOCK_MONOTONIC);
-        for (int i = 0; i < CALLS; i++)
-            clock_gettime(clocks[c], &t);
-        per[c] = (read_ns(CLOCK_MONOTONIC) - began) / CALLS;
+    for (int round = 0; round < ROUNDS; round++) {
+        long long per[2];
+        for (int c = 0; c < 2; c++) {
+            struct timespec t;
+            long long began = read_ns(CLOCK_MONOTONIC);
+            for (int i = 0; i < CALLS; i++)
+                clock_gettime(clocks[c], &t);
+            per[c] = (read_ns(CLOCK_MONOTONIC) - began) / CALLS;
+        }
+        printf("ntp-watch: clock_gettime realtime %lld ns monotonic %lld ns\n", per[0], per[1]);
     }
-    printf("ntp-watch: clock_gettime realtime %lld ns monotonic %lld ns\n", per[0], per[1]);
+    printf("ntp-watch: cost done\n");
 }
 
 static void drift(int seconds)
