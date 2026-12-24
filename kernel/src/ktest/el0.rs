@@ -3816,8 +3816,10 @@ fn start_firing(f: &mut Fixture) -> Result<(), &'static str> {
                 // afterwards.
                 unsafe { timers::release(t, CAUSE) };
             }
+            // The fixture is held, which the hooks of the cleanup would take.
+            PREPARING.store(true, Relaxed);
             cleanup::drain();
-            f.portions = 0;
+            PREPARING.store(false, Relaxed);
             margin *= 2;
         }
     }
@@ -5313,8 +5315,8 @@ static RACE_OBJECT: AtomicPtr<memory::Memory> = AtomicPtr::new(core::ptr::null_m
 /// reference run paid.
 static RACE_BASE: AtomicU64 = AtomicU64::new(0);
 static RACE_CHARGED: AtomicU64 = AtomicU64::new(0);
-/// Set while `race_start` runs the calls that clean up (the fixture is held, which the hooks
-/// of the cleanup would take again).
+/// Set while a start (`race_start`, `start_firing`) runs the calls that clean up (the fixture is
+/// held, which the hooks of the cleanup would take again).
 static PREPARING: AtomicBool = AtomicBool::new(false);
 /// The touches that met a busy mapping and an ended process (`lazy_refused`), the wait before the
 /// section of a touch (`lazy_pause`), the process of
