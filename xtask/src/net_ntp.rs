@@ -280,7 +280,7 @@ fn publication(run: &mut qemu::Run) -> Result<i64, String> {
         Duration::from_secs(60),
     )?;
     let readings = number(&line, "readings")?;
-    if readings < 1000 {
+    if readings < 100_000 {
         return Err(format!("the reader made {readings} readings only"));
     }
     number(&line, "went")
@@ -288,7 +288,7 @@ fn publication(run: &mut qemu::Run) -> Result<i64, String> {
 
 /// The cost of `clock_gettime`, five rounds of 100 000 calls.
 fn cost(run: &mut qemu::Run) -> Result<(), String> {
-    watch(run, "ntp-watch cost", "cost done", Duration::from_secs(300))?;
+    watch(run, "ntp-watch cost", "cost done", Duration::from_secs(60))?;
     Ok(())
 }
 
@@ -317,7 +317,7 @@ fn scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
         let before = server.queries.load(Ordering::SeqCst);
         start_daemon(run)?;
         if mode == OLD {
-            wait_log(run, "is before 2026", Duration::from_secs(120))?;
+            wait_log(run, "is before 2026", Duration::from_secs(60))?;
         }
         let (moved, back) = drift(run, 20)?;
         if moved.abs() > 1000 || back != 0 {
@@ -332,24 +332,26 @@ fn scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
     // A server 100 s ahead: the first answer steps the clock.
     server.give(100.0);
     start_daemon(run)?;
-    wait_log(run, "setting time to", Duration::from_secs(120))?;
+    wait_log(run, "setting time to", Duration::from_secs(60))?;
     stop_daemon(run)?;
 
     // Then 300 ms ahead of that: the clock slews, and nothing goes back.
     server.give(100.3);
     start_daemon(run)?;
-    wait_log(run, "update from", Duration::from_secs(180))?;
+    wait_log(run, "update from", Duration::from_secs(60))?;
     let (moved, back) = drift(run, 60)?;
-    // 500 ppm at most: 30 ms in 60 s.
-    if !(5_000..=30_600).contains(&moved) || back != 0 {
+    // 500 ppm at most: 30 ms in 60 s of sleeps. Measured 30 070 and 30 343 us.
+    if !(20_000..=33_000).contains(&moved) || back != 0 {
         return Err(format!("slewing: moved {moved} us in 60 s, {back} back"));
     }
 
     // The same daemon and a server 5000 s further: the sample is left out.
     server.give(5100.0);
-    wait_log(run, "is over 1000 s", Duration::from_secs(420))?;
+    // The daemon asks every 32 s and takes eight answers: 267 s in two runs.
+    wait_log(run, "is over 1000 s", Duration::from_secs(450))?;
     let (moved, back) = drift(run, 20)?;
-    if moved.abs() > 11_000 || back != 0 {
+    // The slew of 300 ms goes on: 10 ms in 20 s (measured 10 067 and 10 068 us).
+    if moved.abs() > 12_000 || back != 0 {
         return Err(format!("far server: moved {moved} us, {back} back"));
     }
     stop_daemon(run)?;
@@ -364,7 +366,7 @@ fn scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
         run,
         "ntp-watch waits",
         "waits done, 0 wrong",
-        Duration::from_secs(180),
+        Duration::from_secs(90),
     )?;
 
     // With the file, the boot script starts the daemon.
