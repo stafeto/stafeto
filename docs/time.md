@@ -20,13 +20,16 @@ Give three or more independent servers, so that `ntpd` can outvote a wrong one; 
 
 What `ntpd` does with the answers:
 
-- The first accepted answer may move the clock by any amount. An offset over 1 s is a step; a smaller one is slewed.
-- After it, an offset over 1000 s is logged and not applied. An offset over 1 s and within 1000 s is a step, forward or back, as in `ntpd` elsewhere.
+- The first setting of the clock after a boot may move it by any amount. `ntpd` waits until every server has answered twice, or for 20 s, and then applies an offset that more than half of the servers that answered are within 1 s of. With one server that is the server itself. With two that disagree there is no majority and the clock stays. With three servers of which two are silent, the one that answers decides.
+- The first setting is remembered by the kernel until a reboot (`STA_PLL`), so a daemon that was started again keeps to what follows.
+- After it, an offset over 1000 s is logged and not applied. An offset over 1 s and within 1000 s is a step, forward or back, as in `ntpd` elsewhere. A clock that was set wrong by more than 1000 s is corrected by `date -s` or a reboot.
 - A time before 2026-01-01 is never applied.
-- A server that answers nothing, or that answers with a packet `ntpd` refuses, leaves the clock as it was.
+- A reply counts when it comes from the address and port of the server, in the mode of a server, with the cookie of the query (64 bits from `getrandom`). A server that answers nothing, or with a packet `ntpd` refuses, leaves the clock as it was.
 
-The last two limits are in the build of BusyBox (`tools/build-busybox.py`), whose sources stay GPL-2.0-only. NTP without authentication trusts the network between the guest and its servers: whoever can answer in a server's name can move the clock within these limits.
+These rules are in the build of BusyBox (`tools/build-busybox.py`), whose sources stay GPL-2.0-only. NTP without authentication trusts the network between the guest and its servers: whoever can read the queries can answer in a server's name and move the clock within these limits.
+
+The timestamps of NTP count seconds in 32 bits. After February 2036 a server's time reads as one before 2026 and is left out, so the clock runs on with no correction.
 
 ## Probe
 
-`cargo xtask net-ntp` boots the shell image with the network on two CPUs against an NTP server of the host: the boot script with and without the file, a silent server, a server of 2001, the first step, the slew, an offset over 1000 s, the readings under changes of the rates and the absolute waits on a slow and on a stepped clock. `cargo xtask net-ntp breaks` delays each publication of the page by 5 ms and checks that the reading goes back only without the check of the counter.
+`cargo xtask net-ntp` boots the shell image with the network on two CPUs against NTP servers of the host: the boot script with and without the file, the seeds of `rand`, a silent server, a server of 2001, the first setting with two servers that disagree and with three of which one is a year off, the slew, an offset over 1000 s (also after a restart of `ntpd`), the readings under changes of the rates, the absolute waits on a slow and on a stepped clock, and replies that are no answer of the server (another mode or source, a short packet, another cookie, strata 0 and 16). `cargo xtask net-ntp majority` and `cargo xtask net-ntp replies` run those parts alone. `cargo xtask net-ntp breaks` runs both with BusyBox built with `STAFETO_BREAK_NTPD` (the first setting from one server alone, a reply from any address in any mode), where each must fail, and then delays each publication of the page by 5 ms and checks that the reading goes back only without the check of the counter.

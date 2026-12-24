@@ -2,9 +2,11 @@
 # image or its owner gives /etc/ntp.conf with `server NAME` lines: three or more independent
 # servers, or the service of the cloud (169.254.169.123 on AWS).
 #
-# The first answer may move the clock by any amount down to 2026 (an earlier time is left out); after it ntpd
-# slews the clock at 500 ppm at most, steps it past 1 s and leaves out an offset over 1000 s
-# (the limit is in our build of BusyBox). A server that answers nothing changes nothing.
+# The first setting may move the clock by any amount down to 2026 (an earlier time is left out),
+# when more than half of the servers that answered agree. After it, which the kernel remembers
+# until a reboot (STA_PLL), ntpd slews the clock at 500 ppm at most, steps it past 1 s and
+# leaves out an offset over 1000 s (the limits are in our build of BusyBox). A server that
+# answers nothing changes nothing.
 #
 # The daemon runs under a loop that starts it again after it ends (the network service was
 # restarted, for one).

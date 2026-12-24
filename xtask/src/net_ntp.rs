@@ -11,10 +11,15 @@
 //! publication of the time page with a clock service that waits 5 ms before it
 //! publishes: with the check of the counter no reading goes back, and without it
 //! (the feature `break-publish-late`) the program must see one.
+//!
+//! Two phases look at what `ntpd` takes from its servers: `majority` (the first
+//! setting of the clock with two and three servers) and `replies` (packets that
+//! are no answer of the server). Each is a command of its own too, and `breaks`
+//! runs both with BusyBox built with `STAFETO_BREAK_NTPD`, where each must fail.
 
 use std::net::UdpSocket;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::net_wget::{capture, step};
@@ -27,6 +32,16 @@ use crate::{
 const SILENT: u8 = 0;
 const OFFSET: u8 = 1;
 const OLD: u8 = 2;
+/// Answers that carry the time of `OFFSET` and are wrong in one way each.
+const SHORT: u8 = 3;
+const WRONG_MODE: u8 = 4;
+const WRONG_COOKIE: u8 = 5;
+const WRONG_SOURCE: u8 = 6;
+const STRATUM_0: u8 = 7;
+const STRATUM_16: u8 = 8;
+
+/// A year in seconds: the lie of the server that answers first.
+const YEAR: f64 = 31_536_000.0;
 
 /// The seconds from 1900 (the era of NTP) to 1970.
 const NTP_TO_UNIX: u64 = 2_208_988_800;
@@ -39,6 +54,8 @@ struct Server {
     /// Microseconds added to the host's time.
     offset: Arc<AtomicI64>,
     queries: Arc<AtomicUsize>,
+    /// Milliseconds before an answer goes.
+    delay: Arc<AtomicU64>,
 }
 
 impl Server {
@@ -48,7 +65,9 @@ impl Server {
         let mode = Arc::new(AtomicU8::new(SILENT));
         let offset = Arc::new(AtomicI64::new(0));
         let queries = Arc::new(AtomicUsize::new(0));
-        let (m, o, q) = (mode.clone(), offset.clone(), queries.clone());
+        let delay = Arc::new(AtomicU64::new(0));
+        let other = UdpSocket::bind("127.0.0.1:0").map_err(|e| format!("the other port: {e}"))?;
+        let (m, o, q, d) = (mode.clone(), offset.clone(), queries.clone(), delay.clone());
         std::thread::spawn(move || {
             let mut packet = [0u8; 128];
             while let Ok((n, peer)) = socket.recv_from(&mut packet) {
@@ -59,16 +78,25 @@ impl Server {
                 let now = SystemTime::now()
                     .duration_since(UNIX_EPOCH)
                     .unwrap_or_default();
-                let time = match m.load(Ordering::SeqCst) {
-                    OFFSET => {
+                let mode = m.load(Ordering::SeqCst);
+                let time = match mode {
+                    SILENT => continue,
+                    OLD => Duration::from_secs(OLD_SECONDS),
+                    _ => {
                         let micros = now.as_micros() as i64 + o.load(Ordering::SeqCst);
                         Duration::from_micros(micros.max(0) as u64)
                     }
-                    OLD => Duration::from_secs(OLD_SECONDS),
-                    _ => continue,
                 };
                 let originate: [u8; 8] = packet[40..48].try_into().unwrap_or_default();
-                let _ = socket.send_to(&reply(time, originate), peer);
+                let mut out = reply(time, originate);
+                let length = spoil(&mut out, mode);
+                std::thread::sleep(Duration::from_millis(d.load(Ordering::SeqCst)));
+                let from = if mode == WRONG_SOURCE {
+                    &other
+                } else {
+                    &socket
+                };
+                let _ = from.send_to(&out[..length], peer);
             }
         });
         Ok(Server {
@@ -76,6 +104,7 @@ impl Server {
             mode,
             offset,
             queries,
+            delay,
         })
     }
 
@@ -110,6 +139,20 @@ fn reply(time: Duration, originate: [u8; 8]) -> [u8; 48] {
     out[32..40].copy_from_slice(&stamp(time));
     out[40..48].copy_from_slice(&stamp(time));
     out
+}
+
+/// Makes `out` wrong in the way of `mode`; the count of bytes to send.
+fn spoil(out: &mut [u8; 48], mode: u8) -> usize {
+    match mode {
+        SHORT => return 40,
+        // A broadcast (mode 5).
+        WRONG_MODE => out[0] = 0x25,
+        WRONG_COOKIE => out[31] ^= 1,
+        STRATUM_0 => out[1] = 0,
+        STRATUM_16 => out[1] = 16,
+        _ => {}
+    }
+    48
 }
 
 /// The builds of the clock service.
@@ -292,6 +335,137 @@ fn cost(run: &mut qemu::Run) -> Result<(), String> {
     Ok(())
 }
 
+fn configure(run: &mut qemu::Run, servers: &[&Server]) -> Result<(), String> {
+    let ports: Vec<String> = servers.iter().map(|s| s.port.to_string()).collect();
+    step(
+        run,
+        "conf",
+        &format!(
+            "printf 'server 10.0.2.2:%s\\n' {} > /etc/ntp.conf",
+            ports.join(" ")
+        ),
+        DIALOG_STEP,
+    )
+}
+
+/// The seconds of CLOCK_REALTIME in the guest.
+fn date(run: &mut qemu::Run) -> Result<i64, String> {
+    let lines = capture(run, "date +%s", "date", DIALOG_STEP)?;
+    lines
+        .iter()
+        .find_map(|l| l.trim().parse().ok())
+        .ok_or_else(|| format!("no time in {lines:?}"))
+}
+
+/// How far the guest's clock stands from the host's, in seconds.
+fn ahead(run: &mut qemu::Run) -> Result<i64, String> {
+    let guest = date(run)?;
+    let host = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    Ok(guest - host.as_secs() as i64)
+}
+
+/// The first setting after a boot: it needs more than half of the servers that
+/// answered. Leaves the clock 100 s ahead of the host's.
+fn majority(run: &mut qemu::Run) -> Result<(), String> {
+    let [a, b, liar] = [Server::start()?, Server::start()?, Server::start()?];
+    a.give(100.0);
+    b.give(100.0);
+    liar.give(YEAR);
+    a.delay.store(300, Ordering::SeqCst);
+    b.delay.store(300, Ordering::SeqCst);
+    let before = ahead(run)?;
+
+    // Two that disagree: no majority, the clock stays.
+    configure(run, &[&liar, &a])?;
+    start_daemon(run)?;
+    let started = Instant::now();
+    while liar
+        .queries
+        .load(Ordering::SeqCst)
+        .min(a.queries.load(Ordering::SeqCst))
+        < 4
+    {
+        if started.elapsed() > Duration::from_secs(90) {
+            return Err("ntpd did not ask the two servers four times each".into());
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    std::thread::sleep(Duration::from_secs(5));
+    stop_daemon(run)?;
+    let now = ahead(run)?;
+    if (now - before).abs() > 5 {
+        return Err(format!(
+            "two servers that disagree moved the clock to {now} s"
+        ));
+    }
+
+    // Three, the liar answering first: the two that agree set the clock.
+    configure(run, &[&liar, &a, &b])?;
+    start_daemon(run)?;
+    wait_log(run, "setting time to", Duration::from_secs(90))?;
+    stop_daemon(run)?;
+    let now = ahead(run)?;
+    if (now - 100).abs() > 30 {
+        return Err(format!(
+            "three servers, one a year off: the clock is {now} s ahead of the host"
+        ));
+    }
+    println!("net-ntp: the first setting took the majority");
+    Ok(())
+}
+
+/// Packets that are no answer of the server: the clock, which was set, takes
+/// none of them. Each gives its own time, so that one taken shows as a step.
+fn replies(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
+    configure(run, &[server])?;
+    let mut taken = Vec::new();
+    for (name, mode, seconds) in [
+        ("another mode", WRONG_MODE, 600.0),
+        ("another source", WRONG_SOURCE, 800.0),
+        ("a short packet", SHORT, 400.0),
+        ("another cookie", WRONG_COOKIE, 700.0),
+        ("stratum 0", STRATUM_0, 500.0),
+        ("stratum 16", STRATUM_16, 300.0),
+    ] {
+        server.give(seconds);
+        server.mode.store(mode, Ordering::SeqCst);
+        let before = ahead(run)?;
+        let asked = server.queries.load(Ordering::SeqCst);
+        start_daemon(run)?;
+        let started = Instant::now();
+        while server.queries.load(Ordering::SeqCst) < asked + 3
+            && started.elapsed() < Duration::from_secs(40)
+        {
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        if server.queries.load(Ordering::SeqCst) == asked {
+            return Err(format!("{name}: ntpd asked nothing"));
+        }
+        std::thread::sleep(Duration::from_secs(3));
+        stop_daemon(run)?;
+        let moved = ahead(run)? - before;
+        println!("net-ntp: {name}: the clock moved {moved} s");
+        if moved.abs() > 50 {
+            taken.push(name);
+        }
+    }
+    if !taken.is_empty() {
+        return Err(format!("replies taken: {}", taken.join(", ")));
+    }
+    Ok(())
+}
+
+/// Sets the clock from one server, so that the replies phase finds it set.
+fn set_once(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
+    server.give(100.0);
+    configure(run, &[server])?;
+    start_daemon(run)?;
+    wait_log(run, "setting time to", Duration::from_secs(90))?;
+    stop_daemon(run)
+}
+
 fn scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
     // Without /etc/ntp.conf the boot script does nothing.
     step(
@@ -304,12 +478,8 @@ fn scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
         return Err("a query without /etc/ntp.conf".into());
     }
     cost(run)?;
-    step(
-        run,
-        "conf",
-        &format!("echo 'server 10.0.2.2:{}' > /etc/ntp.conf", server.port),
-        DIALOG_STEP,
-    )?;
+    watch(run, "ntp-watch seeds", "seeds done, 0 wrong", DIALOG_STEP)?;
+    configure(run, &[server])?;
 
     // A server that answers nothing, then one that says 2001: the clock stays.
     for (name, mode) in [("silent", SILENT), ("old", OLD)] {
@@ -329,11 +499,9 @@ fn scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
         stop_daemon(run)?;
     }
 
-    // A server 100 s ahead: the first answer steps the clock.
-    server.give(100.0);
-    start_daemon(run)?;
-    wait_log(run, "setting time to", Duration::from_secs(60))?;
-    stop_daemon(run)?;
+    // Servers 100 s ahead and one a year off: the majority steps the clock.
+    majority(run)?;
+    configure(run, &[server])?;
 
     // Then 300 ms ahead of that: the clock slews, and nothing goes back.
     server.give(100.3);
@@ -356,6 +524,15 @@ fn scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
     }
     stop_daemon(run)?;
 
+    // A daemon started again knows the clock was set, and leaves the sample out.
+    start_daemon(run)?;
+    wait_log(run, "is over 1000 s", Duration::from_secs(90))?;
+    stop_daemon(run)?;
+    let now = ahead(run)?;
+    if (now - 100).abs() > 30 {
+        return Err(format!("after a restart the clock is {now} s ahead"));
+    }
+
     let back = publication(run)?;
     if back != 0 {
         return Err(format!(
@@ -368,6 +545,8 @@ fn scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
         "waits done, 0 wrong",
         Duration::from_secs(90),
     )?;
+
+    replies(run, server)?;
 
     // With the file, the boot script starts the daemon.
     server.give(100.0);
@@ -399,7 +578,44 @@ pub fn probe() -> Result<(), String> {
     Ok(())
 }
 
+/// The majority of the first setting, or the replies, in a boot of its own.
+fn phase(name: &str) -> Result<(), String> {
+    build_all()?;
+    let server = Server::start()?;
+    boot(Build::Normal, |run| match name {
+        "majority" => majority(run),
+        _ => {
+            set_once(run, &server)?;
+            replies(run, &server)
+        }
+    })?;
+    println!("net-ntp {name} passed");
+    Ok(())
+}
+
+/// Runs the phase `name` with BusyBox built with the break; it must fail with
+/// `caught` in what it says.
+fn broken(name: &str, caught: &str) -> Result<(), String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let out = std::process::Command::new(exe)
+        .args(["net-ntp", name])
+        .env("STAFETO_BREAK_NTPD", "1")
+        .output()
+        .map_err(|e| e.to_string())?;
+    let text =
+        String::from_utf8_lossy(&out.stderr).into_owned() + &String::from_utf8_lossy(&out.stdout);
+    if out.status.success() || !text.contains(caught) {
+        println!("{text}");
+        return Err(format!("the break of ntpd was not seen by {name}"));
+    }
+    println!("net-ntp: the break of ntpd was seen by {name}");
+    Ok(())
+}
+
 pub fn breaks() -> Result<(), String> {
+    broken("majority", "two servers that disagree moved the clock")?;
+    broken("replies", "replies taken: another mode, another source")?;
+    // BusyBox as it was.
     build_all()?;
     boot(Build::Delay, |run| match publication(run)? {
         0 => Ok(()),
@@ -424,7 +640,8 @@ pub fn command(args: &[String]) -> Result<(), String> {
         [] => probe(),
         [mode] if mode == "breaks" => breaks(),
         [mode] if mode == "cost" => measure(),
-        _ => Err("usage: cargo xtask net-ntp [breaks | cost]".into()),
+        [mode] if mode == "majority" || mode == "replies" => phase(mode),
+        _ => Err("usage: cargo xtask net-ntp [breaks | cost | majority | replies]".into()),
     }
 }
 
@@ -441,6 +658,20 @@ mod tests {
         let seconds = u32::from_be_bytes([out[40], out[41], out[42], out[43]]);
         assert_eq!(u64::from(seconds), 1_800_000_000 + NTP_TO_UNIX);
         assert_eq!(out[44], 0x80);
+    }
+
+    #[test]
+    fn each_wrong_answer_is_wrong_in_its_own_way() {
+        let good = reply(Duration::from_secs(1_800_000_000), [0; 8]);
+        for mode in [SHORT, WRONG_MODE, WRONG_COOKIE, STRATUM_0, STRATUM_16] {
+            let mut out = good;
+            let length = spoil(&mut out, mode);
+            assert!(out != good || length < good.len(), "{mode}");
+        }
+        for mode in [OFFSET, WRONG_SOURCE] {
+            let mut out = good;
+            assert_eq!((spoil(&mut out, mode), out), (48, good));
+        }
     }
 
     #[test]

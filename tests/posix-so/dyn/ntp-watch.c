@@ -110,8 +110,8 @@ struct reader {
     long long back, deepest, made;
 };
 
-/* Bursts of 3 ms of readings and pauses of 3 ms: a thread that never pauses
- * leaves no time to the services under it on its CPU. */
+/* Bursts of 3 ms of readings and pauses of 3 ms, so that each CPU has time for
+ * the other threads of the program and of the shell. */
 static void *reader(void *argument)
 {
     struct reader *r = argument;
@@ -382,6 +382,28 @@ static void waits(void)
     printf("ntp-watch: waits done, %d wrong\n", early);
 }
 
+/* The sequence of `rand` belongs to the whole seed, and the one before any
+ * `srand` is that of srand(1) (POSIX, rand). */
+static void seeds(void)
+{
+    static const unsigned other[] = { 257, 65537, 16777217 };
+    int first[4], wrong = 0;
+
+    for (int i = 0; i < 4; i++)
+        first[i] = rand();
+    srand(1);
+    for (int i = 0; i < 4; i++)
+        wrong += rand() != first[i];
+    for (int s = 0; s < 3; s++) {
+        int same = 0;
+        srand(other[s]);
+        for (int i = 0; i < 4; i++)
+            same += rand() == first[i];
+        wrong += same == 4;
+    }
+    printf("ntp-watch: seeds done, %d wrong\n", wrong);
+}
+
 int main(int argc, char **argv)
 {
     setvbuf(stdout, 0, _IOLBF, 0);
@@ -393,6 +415,8 @@ int main(int argc, char **argv)
         publish(atoi(argv[2]));
     else if (argc == 2 && strcmp(argv[1], "waits") == 0)
         waits();
+    else if (argc == 2 && strcmp(argv[1], "seeds") == 0)
+        seeds();
     else {
         printf("ntp-watch: usage\n");
         return 2;
