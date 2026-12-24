@@ -29,6 +29,9 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # `python3 -I` leaves the directory out
+import netfetch  # noqa: E402
+
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 API = "https://api.osv.dev/v1"
@@ -94,7 +97,7 @@ def http(url: str, body=None):
     for attempt in range(3):
         request = urllib.request.Request(url, data=data, headers={"User-Agent": USER_AGENT})
         try:
-            with urllib.request.urlopen(request, timeout=60) as answer:
+            with netfetch.open_url(request, timeout=60) as answer:
                 return json.load(answer)
         except urllib.error.HTTPError as error:
             last = f"HTTP {error.code}"

@@ -50,8 +50,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
-from urllib.request import urlopen
 
+import netfetch
 import pkgdesc
 
 import importlib.util
@@ -139,10 +139,7 @@ def ncurses_module():
 
 
 def fetch(description: dict, archive: Path) -> None:
-    with urlopen(description["url"]) as response:
-        archive.write_bytes(response.read())
-    if sha256(archive.read_bytes()).hexdigest() != description["sha256"]:
-        raise SystemExit(f"{description['name']} source archive has an unexpected SHA-256")
+    netfetch.download(description["url"], archive, sha256=description["sha256"])
 
 
 def relocatable_link(makefile: Path) -> None:
@@ -232,12 +229,12 @@ def main() -> None:
     if stamp.exists() and stamp.read_text() == text and OUTPUT.exists():
         print(f"nginx ready: {OUTPUT}")
         return
-    shutil.rmtree(WORK, ignore_errors=True)
-    WORK.mkdir(parents=True)
+    archives = {d["name"]: WORK / f"{d['name']}-{d['version']}.tar.gz" for d in (NGINX, PCRE2)}
+    netfetch.clean(WORK, *archives.values())
     log = WORK / "build.log"
     log.write_text("")
     for description in (NGINX, PCRE2):
-        archive = WORK / f"{description['name']}-{description['version']}.tar.gz"
+        archive = archives[description["name"]]
         fetch(description, archive)
         with tarfile.open(archive) as members:
             members.extractall(WORK, filter="data")

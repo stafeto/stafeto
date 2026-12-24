@@ -12,8 +12,8 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-from urllib.request import urlopen
 
+import netfetch
 import pkgdesc
 
 
@@ -388,11 +388,7 @@ def build(utilities: bool, suid: bool = False, broken: bool = False) -> None:
         return
     work.mkdir(parents=True, exist_ok=True)
     LOG.write_text("")
-    if not ARCHIVE.exists():
-        with urlopen(PACKAGE["url"]) as response:
-            ARCHIVE.write_bytes(response.read())
-    if sha256(ARCHIVE.read_bytes()).hexdigest() != SHA256:
-        raise SystemExit("BusyBox source archive has an unexpected SHA-256")
+    netfetch.download(PACKAGE["url"], ARCHIVE, sha256=SHA256)
     if SOURCE.exists():
         shutil.rmtree(SOURCE)
     run("tar", "-xjf", str(ARCHIVE), "-C", str(work))

@@ -215,6 +215,17 @@ fn fetch_disks(source: &Source<'_>, version: &str, work: &Path) -> Result<[Strin
     Ok(names)
 }
 
+/// A disk of the debug image (`aws image --otel`) is never registered as a release.
+pub(crate) fn refuse_debug(disk: &Path) -> Result<(), String> {
+    if crate::aws_otel::marked(disk)? {
+        return Err(format!(
+            "{}: the disk of the debug image (`aws image --otel`) is not published",
+            disk.display()
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn run(args: &[String]) -> Result<(), String> {
     let [version, flag, id, options @ ..] = args else {
         return Err(USAGE.into());
@@ -249,6 +260,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         {
             return Err(format!("invalid {kind} disk length {len}"));
         }
+        refuse_debug(&raw)?;
     }
     if dry {
         PREVIEW.set(Some(0));

@@ -23,8 +23,8 @@ import re
 import shutil
 import subprocess
 import tarfile
-from urllib.request import urlopen
 
+import netfetch
 import pkgdesc
 
 
@@ -95,15 +95,11 @@ def main() -> None:
     if stamp.exists() and stamp.read_text() == text and OUTPUT.exists():
         print(f"doomgeneric ready: {OUTPUT}")
         return
-    shutil.rmtree(WORK, ignore_errors=True)
-    WORK.mkdir(parents=True)
+    archive = WORK / f"doomgeneric-{VERSION}.tar.gz"
+    netfetch.clean(WORK, archive)
     log = WORK / "build.log"
     log.write_text("")
-    archive = WORK / f"doomgeneric-{VERSION}.tar.gz"
-    with urlopen(URL) as response:
-        archive.write_bytes(response.read())
-    if sha256(archive.read_bytes()).hexdigest() != SHA256:
-        raise SystemExit("Doomgeneric source archive has an unexpected SHA-256")
+    netfetch.download(URL, archive, sha256=SHA256)
     with tarfile.open(archive) as members:
         members.extractall(WORK, filter="data")
     source = WORK / f"doomgeneric-{VERSION}" / "doomgeneric"

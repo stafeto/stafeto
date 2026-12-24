@@ -27,8 +27,8 @@ import shutil
 import subprocess
 import tarfile
 import time
-from urllib.request import urlopen
 
+import netfetch
 import pkgdesc
 
 
@@ -94,15 +94,11 @@ def main() -> None:
         print(f"doas ready: {OUTPUT}")
         return
     began = time.monotonic()
-    shutil.rmtree(WORK, ignore_errors=True)
-    WORK.mkdir(parents=True)
+    archive = WORK / f"opendoas-{VERSION}.tar.xz"
+    netfetch.clean(WORK, archive)
     log = WORK / "build.log"
     log.write_text("")
-    archive = WORK / f"opendoas-{VERSION}.tar.xz"
-    with urlopen(URL) as response:
-        archive.write_bytes(response.read())
-    if sha256(archive.read_bytes()).hexdigest() != SHA256:
-        raise SystemExit("doas source archive has an unexpected SHA-256")
+    netfetch.download(URL, archive, sha256=SHA256)
     with tarfile.open(archive) as members:
         members.extractall(WORK, filter="data")
     source = WORK / f"opendoas-{VERSION}"
