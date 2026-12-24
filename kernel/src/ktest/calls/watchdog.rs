@@ -11,23 +11,31 @@ use crate::object::Object;
 use crate::watchdog;
 use abi::{Call, Error, Rights, WATCHDOG_MAX_NS, WATCHDOG_MIN_NS};
 use arch::timer;
-use core::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use kcore::gic::SGI_CMD;
 
 /// The firings since the test began, and the CPU of the first.
 static FIRED: AtomicU32 = AtomicU32::new(0);
 static FIRED_ON: AtomicUsize = AtomicUsize::new(usize::MAX);
+/// A firing from a timer interrupt takes the watchdog back: its deadline
+/// stays in the past, so the CPU would take the interrupt again for ever.
+static ONCE: AtomicBool = AtomicBool::new(false);
 
 /// Takes a firing for the running test: the machine goes on.
 pub fn fired() -> bool {
     let cpu = arch::cpu::this().index();
     let _ = FIRED_ON.compare_exchange(usize::MAX, cpu, Ordering::AcqRel, Ordering::Relaxed);
+    if ONCE.load(Ordering::Acquire) {
+        watchdog::test::disarm();
+    }
     FIRED.fetch_add(1, Ordering::AcqRel);
     true
 }
 
-/// The count and the first CPU start again.
-pub fn expect_no_firing_yet() {
+/// The count and the first CPU start again; with `once` the first firing
+/// disarms.
+pub fn expect_no_firing_yet(once: bool) {
+    ONCE.store(once, Ordering::Release);
     FIRED.store(0, Ordering::Release);
     FIRED_ON.store(usize::MAX, Ordering::Release);
 }
@@ -93,7 +101,7 @@ pub fn watchdog_checks_its_call(_: &Boot) -> Result<(), &'static str> {
 pub fn watchdog_fires_without_a_feed_and_is_quiet_with_one(_: &Boot) -> Result<(), &'static str> {
     let n = Call::Watchdog.number();
     watchdog::test::disarm();
-    expect_no_firing_yet();
+    expect_no_firing_yet(false);
     let result = with_caller(|c| {
         let r = c.insert(Object::Resource, abi::INIT_RESOURCE_RIGHTS)?;
         let quarter = ticks(WATCHDOG_MIN_NS) / 4;
@@ -120,6 +128,8 @@ pub fn watchdog_fires_without_a_feed_and_is_quiet_with_one(_: &Boot) -> Result<(
         check(firings() == 0, "a jump of the counter fired at once")?;
         watchdog::check(jumped + quarter);
         check(firings() == 1, "no report without a feed")?;
+        // The programs of other CPUs still feed while the report prints.
+        c.succeeds(n, &[r.0, WATCHDOG_MIN_NS, 0], &[])?;
         watchdog::check(jumped + 2 * quarter);
         check(firings() == 2, "no silent reset after the report")
     });
@@ -134,7 +144,7 @@ pub fn watchdog_of_a_stuck_cpu_is_caught_by_another(_: &Boot) -> Result<(), &'st
         return Ok(());
     }
     watchdog::test::disarm();
-    expect_no_firing_yet();
+    expect_no_firing_yet(true);
     watchdog::feed(ticks(50_000_000));
     // The command queue is empty: CPU 1 only takes the interrupt and decides
     // again, which arms its timer.

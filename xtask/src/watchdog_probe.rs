@@ -167,6 +167,7 @@ pub fn breaks() -> Result<(), String> {
         (Variant::WdogFeedIgnoredTest, 1, FIRES),
         (Variant::WdogNoSuspectTest, 1, FIRES),
         (Variant::WdogNoLastTest, 1, FIRES),
+        (Variant::WdogFeedRevivesTest, 1, FIRES),
         (Variant::WdogNoRightTest, 1, CALL),
         (
             Variant::WdogOneCpuTest,

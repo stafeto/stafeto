@@ -2783,7 +2783,7 @@ fn start_watchdog_after_hand_off(f: &mut Fixture) -> Result<(), &'static str> {
     );
     set_args(client, &[send, REQUEST_LEN, REQUEST_WORD]);
     f.ends[1] = true;
-    calls::watchdog::expect_no_firing_yet();
+    calls::watchdog::expect_no_firing_yet(true);
     crate::watchdog::feed(arch::timer::clock().ns_to_ticks(40_000_000));
     Ok(())
 }

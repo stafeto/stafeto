@@ -2195,6 +2195,7 @@ enum Variant {
     WdogFeedIgnoredTest,
     WdogNoSuspectTest,
     WdogNoLastTest,
+    WdogFeedRevivesTest,
     WdogNoRightTest,
     WdogOneCpuTest,
     WdogDecideOnlyTest,
@@ -2394,7 +2395,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 142] = [
+    const ALL: [Variant; 143] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2463,6 +2464,7 @@ impl Variant {
         Variant::WdogFeedIgnoredTest,
         Variant::WdogNoSuspectTest,
         Variant::WdogNoLastTest,
+        Variant::WdogFeedRevivesTest,
         Variant::WdogNoRightTest,
         Variant::WdogOneCpuTest,
         Variant::WdogDecideOnlyTest,
@@ -2613,6 +2615,7 @@ impl Variant {
             Variant::WdogFeedIgnoredTest => Some("ktest,break-watchdog-feed-ignored"),
             Variant::WdogNoSuspectTest => Some("ktest,break-watchdog-no-suspect"),
             Variant::WdogNoLastTest => Some("ktest,break-watchdog-no-last"),
+            Variant::WdogFeedRevivesTest => Some("ktest,break-watchdog-feed-revives"),
             Variant::WdogNoRightTest => Some("ktest,break-watchdog-no-right"),
             Variant::WdogOneCpuTest => Some("ktest,break-watchdog-one-cpu"),
             Variant::WdogDecideOnlyTest => Some("ktest,el0-half,break-watchdog-decide-only"),
@@ -2785,6 +2788,7 @@ impl Variant {
             Variant::WdogFeedIgnoredTest => "stafeto-ktest-wdog-feed-ignored",
             Variant::WdogNoSuspectTest => "stafeto-ktest-wdog-no-suspect",
             Variant::WdogNoLastTest => "stafeto-ktest-wdog-no-last",
+            Variant::WdogFeedRevivesTest => "stafeto-ktest-wdog-feed-revives",
             Variant::WdogNoRightTest => "stafeto-ktest-wdog-no-right",
             Variant::WdogOneCpuTest => "stafeto-ktest-wdog-one-cpu",
             Variant::WdogDecideOnlyTest => "stafeto-ktest-wdog-decide-only",
@@ -16458,6 +16462,7 @@ fn measured_tests(
         | Variant::WdogFeedIgnoredTest
         | Variant::WdogNoSuspectTest
         | Variant::WdogNoLastTest
+        | Variant::WdogFeedRevivesTest
         | Variant::WdogNoRightTest
         | Variant::WdogOneCpuTest
         | Variant::WdogDecideOnlyTest

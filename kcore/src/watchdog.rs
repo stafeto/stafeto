@@ -56,15 +56,22 @@ impl Watchdog {
     }
 
     /// Arms at `now`, or feeds: the deadline is `now + period` and the stage
-    /// starts again. `period` is above 0.
+    /// starts again. `period` is above 0. Once the report has begun, or a
+    /// panic, a feed changes nothing: the programs of the other CPUs go on
+    /// running under a report that may stick.
     pub fn feed(&self, now: u64, period: u64) {
         if cfg!(feature = "break-watchdog-feed-ignored") && self.deadline().is_some() {
             return;
         }
         self.period.store(period, Ordering::Relaxed);
         self.fed.store(now, Ordering::Relaxed);
-        self.state
-            .store(word(now.saturating_add(period), FED), Ordering::Release);
+        let fresh = word(now.saturating_add(period), FED);
+        let _ = self
+            .state
+            .try_update(Ordering::Release, Ordering::Relaxed, |w| {
+                (w & STAGE != LAST || cfg!(feature = "break-watchdog-feed-revives"))
+                    .then_some(fresh)
+            });
     }
 
     /// Takes the arming back. The kernel's tests alone do.
@@ -197,6 +204,23 @@ mod tests {
         dog.feed(999, T);
         assert_eq!(dog.step(seen, 1_000), Check::Quiet);
         assert_eq!(dog.deadline(), Some(1_999));
+    }
+
+    #[test]
+    fn a_feed_after_the_report_or_a_panic_changes_nothing() {
+        let dog = Watchdog::new();
+        dog.feed(0, T);
+        assert_eq!(dog.check(1_000), Check::Suspect);
+        assert_eq!(dog.check(1_250), Check::Report);
+        dog.feed(1_260, T);
+        assert_eq!(dog.deadline(), Some(1_500));
+        assert_eq!(dog.check(1_500), Check::Reset);
+        dog.disarm();
+        dog.feed(0, T);
+        dog.panicked(500);
+        dog.feed(600, T);
+        assert_eq!(dog.deadline(), Some(1_500));
+        assert_eq!(dog.check(1_500), Check::Reset);
     }
 
     #[test]
