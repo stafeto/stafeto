@@ -699,7 +699,7 @@ key = "001a869929b48b1f6e36cecd71c0d0ca"
 review = "core/src/cmp.rs:1916 core/src/iter/range.rs:900 core/src/iter/range.rs:985 kernel/src/channel/message.rs:1016 | add:0x3c8;add:4;add:4;ands:0x7fffffffffff;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::move_to;call:kernel::sched::boost;cmn:0x1;cmn:0x1;cmp:0x1;cmp:0x2;cmp:0x3ff;cmp:0x3ff;cmp:0x4;cmp:0x4;init:mov:0x9;init:mov:0xffff;sub:0x2;subs:0x1;tbz:0x3f;tbz:0x3f"
 basis = "LIFT_DEPTH"
 bound = 8
-why = "moves a slot behind at most LIFT_DEPTH = 8 servers (spec 6.6): called from requeue, and from send when a request queues behind a server whose budget is gone (lift_holder)"
+why = "one walk over at most LIFT_DEPTH = 8 threads of a chain (spec 6.6), each the server of a request or the holder of the channel a sender waits in: called from requeue, and from send when a request queues"
 
 [[loop]]
 function = "kernel::channel::message::reply_on"

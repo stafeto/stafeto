@@ -849,6 +849,30 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::a_request_that_queues_leaves_a_thread_that_went_to_another_channel,
     ),
     (
+        "a_budget_that_runs_out_in_a_send_is_replenished_while_the_client_waits",
+        calls::a_budget_that_runs_out_in_a_send_is_replenished_while_the_client_waits,
+    ),
+    (
+        "a_replenished_client_in_the_queue_lifts_the_holder",
+        calls::a_replenished_client_in_the_queue_lifts_the_holder,
+    ),
+    (
+        "a_replenished_client_lifts_a_chain_of_three",
+        calls::a_replenished_client_lifts_a_chain_of_three,
+    ),
+    (
+        "a_replenishment_lifts_a_server_of_another_cpu",
+        calls::a_replenishment_lifts_a_server_of_another_cpu,
+    ),
+    (
+        "a_client_that_ends_takes_its_replenishment_event",
+        calls::a_client_that_ends_takes_its_replenishment_event,
+    ),
+    (
+        "a_parked_thread_is_replenished_and_stays_parked",
+        calls::a_parked_thread_is_replenished_and_stays_parked,
+    ),
+    (
         "a_request_that_queues_lifts_a_holder_whose_client_ended",
         calls::a_request_that_queues_lifts_a_holder_whose_client_ended,
     ),

@@ -2329,6 +2329,14 @@ enum Variant {
     /// (`BudgetOverrunSilentTest`), the test of the place.
     BudgetOverrunSilent,
     BudgetOverrunSilentTest,
+    /// A budget that runs out as its thread stops running sets no event
+    /// (`break-budget-blocked-no-event`): the kernel test of a client whose
+    /// budget runs out in its `send` must catch it.
+    BudgetBlockedNoEventTest,
+    /// A sender that rises in a channel's queue lifts no holder
+    /// (`break-requeue-no-holder-lift`): the kernel test of a replenished
+    /// client in the queue must catch it.
+    RequeueNoHolderLiftTest,
     /// A stint that begins at the decision and runs through the entries for
     /// interrupts (`break-stint-visit`): the test init's overrun test must
     /// catch it (`budget-breaks`).
@@ -2397,7 +2405,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 132] = [
+    const ALL: [Variant; 134] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2509,6 +2517,8 @@ impl Variant {
         Variant::ReplyReceiveSplitTest,
         Variant::BudgetOverrunSilent,
         Variant::BudgetOverrunSilentTest,
+        Variant::BudgetBlockedNoEventTest,
+        Variant::RequeueNoHolderLiftTest,
         Variant::StintVisitBreak,
         Variant::BudgetUnbindKeepsTest,
         Variant::NoticeHolderKeepsTest,
@@ -2649,6 +2659,8 @@ impl Variant {
             Variant::ReplyReceiveSplitTest => Some("ktest,break-reply-receive-split"),
             Variant::BudgetOverrunSilent => Some("break-budget-overrun-silent"),
             Variant::BudgetOverrunSilentTest => Some("ktest,break-budget-overrun-silent"),
+            Variant::BudgetBlockedNoEventTest => Some("ktest,break-budget-blocked-no-event"),
+            Variant::RequeueNoHolderLiftTest => Some("ktest,break-requeue-no-holder-lift"),
             Variant::StintVisitBreak => Some("break-stint-visit"),
             Variant::BudgetUnbindKeepsTest => Some("ktest,break-budget-unbind-keeps"),
             Variant::NoticeHolderKeepsTest => Some("ktest,break-notice-holder-keeps"),
@@ -2811,6 +2823,8 @@ impl Variant {
             Variant::ReplyReceiveSplitTest => "stafeto-ktest-reply-receive-split",
             Variant::BudgetOverrunSilent => "stafeto-budget-overrun-silent",
             Variant::BudgetOverrunSilentTest => "stafeto-ktest-budget-overrun-silent",
+            Variant::BudgetBlockedNoEventTest => "stafeto-ktest-budget-blocked-no-event",
+            Variant::RequeueNoHolderLiftTest => "stafeto-ktest-requeue-no-holder-lift",
             Variant::StintVisitBreak => "stafeto-stint-visit-break",
             Variant::BudgetUnbindKeepsTest => "stafeto-ktest-budget-unbind-keeps",
             Variant::NoticeHolderKeepsTest => "stafeto-ktest-notice-holder-keeps",

@@ -553,6 +553,16 @@ fn kernel_breaks() -> Result<(), String> {
             "a request that queues and does not lift the server",
         ),
         (
+            Variant::BudgetBlockedNoEventTest,
+            "a_budget_that_runs_out_in_a_send_is_replenished_while_the_client_waits",
+            "a budget that runs out in a send and sets no replenishment event",
+        ),
+        (
+            Variant::RequeueNoHolderLiftTest,
+            "a_replenished_client_in_the_queue_lifts_the_holder",
+            "a sender that rises in the queue and lifts no holder",
+        ),
+        (
             Variant::BudgetOverrunSilentTest,
             "an_overrun_posts_one_notification_for_each_period",
             "an overrun that posts nothing to the budget's place",

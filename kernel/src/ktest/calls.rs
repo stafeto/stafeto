@@ -11984,7 +11984,7 @@ fn left_of(b: NonNull<crate::budget::Budget>) -> u64 {
 
 /// A server whose budget is gone serves a client at 5, and a request of a
 /// thread at 40 queues behind it in the same channel: the server is raised
-/// to 40 (`channel::lift_holder`), on its CPU at once. What it does at 40
+/// to 40 (`channel::queue_holder`), on its CPU at once. What it does at 40
 /// until its reply is the loan of the client it holds the request of, which
 /// the reply charges to that client's budget (settle_loan), so the client's
 /// budget has lost at least the stretch the server spun.
@@ -12532,6 +12532,257 @@ pub fn a_request_that_queues_leaves_a_thread_that_went_to_another_channel(
             level_of(h.r) == 5,
             "a request of one channel lifted a thread that works for another",
         )
+    })
+}
+
+/// The period of the budget of a client that runs out inside its `send`: long
+/// enough that the replenishment is still ahead when the call returns.
+const SPENT_T: u64 = 200 * SERVER_C;
+
+/// A thread of `h.client` at `level` with a budget of its own, which the
+/// scheduler picks, and which has spent the budget in the stint that runs: the
+/// next wait closes that stint. `body` gets the thread and the budget; both go
+/// afterwards.
+fn with_spent_client(
+    h: &Holder,
+    level: u8,
+    body: impl FnOnce(NonNull<Thread>, NonNull<crate::budget::Budget>) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    let b = crate::budget::create(h.client, 0, SERVER_C, SPENT_T, 1, 4, None)
+        .map_err(|_| "no budget")?;
+    let t = thread::create(h.client, USER_VA, USER_VA, 0, level, Policy::Fifo);
+    let result = match t {
+        Ok(t) => {
+            let result = (|| {
+                crate::budget::bind(t, b).map_err(|_| "the budget did not bind")?;
+                thread::start(t).map_err(|_| "a thread did not start")?;
+                pick(t)?;
+                spin(2 * SERVER_C);
+                timer::disarm();
+                body(t, b)
+            })();
+            // SAFETY: the test's references go, the kernel's first; a thread
+            // that ended already is left alone.
+            unsafe {
+                if !matches!(t.as_ref().sched.state(), State::Dead) {
+                    sched::exit(t, CAUSE);
+                }
+                thread::release(t, CAUSE);
+            }
+            result
+        }
+        Err(_) => Err("no thread"),
+    };
+    // SAFETY: the test's reference goes.
+    unsafe { crate::budget::release(b, CAUSE) };
+    result
+}
+
+/// Waits for the time of the replenishment of `b` and fires its event.
+fn fire_replenishment(b: NonNull<crate::budget::Budget>) -> Result<(), &'static str> {
+    let due = crate::budget::entry_deadline(b).ok_or("the budget has no event")?;
+    while timer::now() <= due {
+        core::hint::spin_loop();
+    }
+    timers::fire_at(level_of_entry(b), timer::now());
+    Ok(())
+}
+
+/// The server of `h` replies to its request and waits for the next one.
+fn server_waits(h: &Holder) -> Result<(), &'static str> {
+    pick(h.r)?;
+    h.reply()?;
+    channel::receive(h.r, h.channel, true).map_err(|_| "the server did not wait")?;
+    Ok(())
+}
+
+/// A send of `t` to the server of `h`, which waits and takes the request.
+fn send_taken(h: &Holder, t: NonNull<Thread>) -> Result<(), &'static str> {
+    let sent = channel::send(
+        t,
+        Via::Channel(h.channel),
+        Desc::from_send(0).expect("a send"),
+        &[],
+    );
+    // A sender with a budget may take the full path, which names no server to
+    // run at once.
+    check(
+        // SAFETY: the test holds the server.
+        sent.is_ok() && unsafe { h.r.as_ref() }.sched.state() != State::Waiting,
+        "the server did not take the request",
+    )
+}
+
+/// The budget of a client runs out inside its `send`: it waits for the reply at
+/// `low` with the event of its budget armed, and the replenishment gives it and
+/// the server that works for it their level back, before any reply.
+pub fn a_budget_that_runs_out_in_a_send_is_replenished_while_the_client_waits(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder(false, |h, _| {
+        server_waits(h)?;
+        with_spent_client(h, 40, |t, b| {
+            send_taken(h, t)?;
+            check(
+                is_demoted(t) && level_of(t) == 1,
+                "the budget of the client did not run out in its send",
+            )?;
+            check(
+                crate::budget::entry_deadline(b).is_some(),
+                "a budget that ran out in a send has no replenishment event",
+            )?;
+            check(level_of(h.r) == 5, "the server took the level of no client")?;
+            fire_replenishment(b)?;
+            check(
+                !is_demoted(t) && level_of(t) == 40,
+                "the replenishment did not give the waiting client its level",
+            )?;
+            check(
+                level_of(h.r) == 40,
+                "the server of a replenished client was not lifted",
+            )
+        })
+    })
+}
+
+/// The client runs out inside its `send` and queues behind a server whose own
+/// budget is gone: its place carries `low`, which lifts nobody, and the
+/// replenishment moves the place up and lifts the server that holds the channel.
+pub fn a_replenished_client_in_the_queue_lifts_the_holder(_: &Boot) -> Result<(), &'static str> {
+    with_holder(true, |h, _| {
+        h.demote()?;
+        with_spent_client(h, 40, |t, b| {
+            h.queue(t)?;
+            check(
+                is_demoted(t) && level_of(t) == 1 && level_of(h.r) == 5,
+                "a client with no budget lifted the server as it queued",
+            )?;
+            fire_replenishment(b)?;
+            check(level_of(t) == 40, "the queued client did not get its level")?;
+            check(
+                level_of(h.r) == 40,
+                "a client that rose in the queue did not lift the holder of the channel",
+            )
+        })
+    })
+}
+
+/// A chain of three: the client waits for a reply from a server that itself
+/// waits in the channel of a second server, whose budget is gone. The
+/// replenishment of the client lifts both.
+pub fn a_replenished_client_lifts_a_chain_of_three(_: &Boot) -> Result<(), &'static str> {
+    with_holder(true, |h, others| {
+        h.demote()?;
+        let inner = owned_channel(h.client)?;
+        let a = *others[0].insert(running_at(h.client, 10)?);
+        channel::receive(a, inner, true).map_err(|_| "the middle server did not wait")?;
+        with_spent_client(h, 40, |t, b| {
+            let sent = channel::send(
+                t,
+                Via::Channel(inner),
+                Desc::from_send(0).expect("a send"),
+                &[],
+            );
+            check(sent.is_ok(), "the middle server did not take the request")?;
+            pick(a)?;
+            h.queue(a)?;
+            check(
+                level_of(a) == 10 && level_of(h.r) == 10,
+                "the chain did not stand at the level of the middle server",
+            )?;
+            fire_replenishment(b)?;
+            check(
+                level_of(a) == 40,
+                "the middle server of a replenished client was not lifted",
+            )?;
+            check(
+                level_of(h.r) == 40,
+                "the holder at the end of the chain was not lifted",
+            )
+        })
+    })
+}
+
+/// The server of a replenished client is a thread of another CPU: the lift goes
+/// there as the command BOOST.
+pub fn a_replenishment_lifts_a_server_of_another_cpu(_: &Boot) -> Result<(), &'static str> {
+    if crate::smp::cpus() < 2 {
+        return Ok(());
+    }
+    with_holder(false, |h, _| {
+        server_waits(h)?;
+        with_spent_client(h, 40, |t, b| {
+            send_taken(h, t)?;
+            // The server waits, as a thread does that sends on, and another
+            // CPU may change its level.
+            pick(h.r)?;
+            // SAFETY: the scheduler's threads are alive; `r` runs.
+            sched::locked(|k| unsafe { k.s.block(timer::now()) });
+            thread::pretend_cpu(h.r, 1);
+            let fired = fire_replenishment(b);
+            cmd::flush_posted();
+            let until = timer::now() + 2 * timer::frequency();
+            while level_of(h.r) != 40 && timer::now() < until {
+                core::hint::spin_loop();
+            }
+            thread::pretend_cpu(h.r, 0);
+            fired?;
+            check(
+                level_of(h.r) == 40,
+                "the replenishment did not lift the server of another CPU",
+            )
+        })
+    })
+}
+
+/// A client that ends while it waits with the event of its budget armed takes
+/// the event with it.
+pub fn a_client_that_ends_takes_its_replenishment_event(_: &Boot) -> Result<(), &'static str> {
+    with_holder(false, |h, _| {
+        server_waits(h)?;
+        with_spent_client(h, 40, |t, b| {
+            send_taken(h, t)?;
+            check(
+                crate::budget::entry_deadline(b).is_some(),
+                "a budget that ran out in a send has no replenishment event",
+            )?;
+            // SAFETY: the test's reference goes after the closure; the
+            // kernel's goes here.
+            unsafe { sched::exit(t, CAUSE) };
+            check(
+                crate::budget::entry_deadline(b).is_none(),
+                "the event of a client that ended stayed in the heap",
+            )
+        })
+    })
+}
+
+/// A thread that is parked with no budget left has its event armed: the
+/// replenishment gives it its level and leaves it parked.
+pub fn a_parked_thread_is_replenished_and_stays_parked(_: &Boot) -> Result<(), &'static str> {
+    with_holder(false, |h, _| {
+        with_spent_client(h, 40, |t, b| {
+            // SAFETY: the scheduler's threads are alive; `t` runs.
+            sched::locked(|k| unsafe { k.s.park(t, timer::now()) });
+            // The budget's event is set by the section that closed the stint.
+            check(
+                is_demoted(t) && level_of(t) == 1,
+                "the budget did not run out as the thread was parked",
+            )?;
+            fire_replenishment(b)?;
+            // SAFETY: the test holds the thread.
+            let state = unsafe { t.as_ref() }.sched.state();
+            check(
+                state == State::Parked && level_of(t) == 40 && !is_demoted(t),
+                "the replenishment of a parked thread did not keep it parked at its level",
+            )?;
+            // SAFETY: as above; the thread is parked.
+            sched::locked(|k| unsafe { sched::unpark(k, t) });
+            check(
+                level_of(t) == 40,
+                "a parked thread did not come back at its level",
+            )
+        })
     })
 }
 
