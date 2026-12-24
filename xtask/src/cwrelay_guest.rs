@@ -120,8 +120,8 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
             Kind::Traced,
             Kind::BreakRing,
             Kind::BreakPoll,
-            Kind::Restart,
             Kind::BreakDelta,
+            Kind::Restart,
         ]
         .map(|kind| {
             let mut programs = if kind == Kind::Traced {

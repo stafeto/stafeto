@@ -303,7 +303,7 @@ pub(super) fn check(run: &mut qemu::Run, fake: &Fake, at: &dyn Fn(&str)) -> Resu
         run,
         // BusyBox `wget` has no upload of a file in this build, so `nc` speaks HTTP.
         &format!(
-            "(printf 'POST /latest/sink HTTP/1.0\\r\\nContent-Length: {BLOB}\\r\\n\\r\\n'; cat /tmp/up) | nc 169.254.169.254 80 | grep -q ' 200 ' && echo up-$S"
+            "(printf 'POST /latest/sink HTTP/1.0\\r\\nContent-Length: {BLOB}\\r\\n\\r\\n'; cat /tmp/up; sleep 3) | nc 169.254.169.254 80 | grep -q ' 200 ' && echo up-$S"
         ),
         "m3",
         WITHIN,
@@ -353,7 +353,11 @@ pub(super) fn delta_break(
     let result = (|| -> Result<(), String> {
         run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
         report_after(&fake, &mut run, 3)?;
-        match monotonic(&reports(&fake)) {
+        let all = reports(&fake);
+        // At boot the gains of a counter may grow each time, so the modes of the CPU are held
+        // against the time between two reports as well.
+        let held = monotonic(&all).and_then(|()| busy(&all[2], &all[3], shape(&all[3])?).map(|_| ()));
+        match held {
             Err(why) => {
                 println!("net-cwrelay: the break break-metrics-delta is caught: {why}");
                 Ok(())
