@@ -76,10 +76,22 @@ static void gauge(struct pb *out, const char *name, uint64_t value, uint64_t now
     nested(out, 2, &m);
 }
 
+/* One attribute: attributes = 1 { key = 1, value = 2 { string_value = 1 } }. */
+static void attribute(struct pb *out, const char *key, const char *value)
+{
+    uint8_t string[64], pair[96];
+    struct pb s = {string, 0, sizeof string, 0};
+    text(&s, 1, value);
+    struct pb kv = {pair, 0, sizeof pair, 0};
+    text(&kv, 1, key);
+    nested(&kv, 2, &s);
+    nested(out, 1, &kv);
+}
+
 size_t encode_metrics(uint8_t *out, size_t cap, const struct relay *r, uint64_t queued,
                       uint64_t rss_kb, uint64_t cpu_ms, const uint64_t console[4], uint64_t now_ns)
 {
-    uint8_t scope_bytes[1536], resource_bytes[128], attribute[96], value[64], resource_metrics[1280];
+    uint8_t scope_bytes[1536], resource_bytes[192], value[64], resource_metrics[1792];
     struct pb scope = {scope_bytes, 0, sizeof scope_bytes, 0};
     {
         struct pb name = {value, 0, sizeof value, 0};
@@ -101,14 +113,10 @@ size_t encode_metrics(uint8_t *out, size_t cap, const struct relay *r, uint64_t 
     gauge(&scope, "cwrelay.console_refused", console[2], now_ns);
     gauge(&scope, "cwrelay.console_terminal_bytes", console[3], now_ns);
 
-    /* Resource { attributes = 1 { key = 1, value = 2 { string_value = 1 } } }: service.name. */
-    struct pb string = {value, 0, sizeof value, 0};
-    text(&string, 1, "stafeto-cwrelay");
-    struct pb kv = {attribute, 0, sizeof attribute, 0};
-    text(&kv, 1, "service.name");
-    nested(&kv, 2, &string);
+    /* The instance id keeps the series of two instances apart. */
     struct pb resource = {resource_bytes, 0, sizeof resource_bytes, 0};
-    nested(&resource, 1, &kv);
+    attribute(&resource, "service.name", "stafeto-cwrelay");
+    attribute(&resource, "service.instance.id", r->instance);
 
     struct pb rm = {resource_metrics, 0, sizeof resource_metrics, 0};
     nested(&rm, 1, &resource);

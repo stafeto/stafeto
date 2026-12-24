@@ -16,6 +16,9 @@ bench = false
 # The probe of an upgrade reads the modes the service finds on the volume after the conversion
 # (`datakey: modes ...`): the root, /ssh and the key file.
 modes = []
+# A change of the home that the walk of the volume holds back is given up at once, as before 0.10.0
+# (`cargo xtask net-try walk` must catch it).
+break-datakey-no-wait = []
 
 [dependencies]
 accounts = { path = "../../lib/accounts" }

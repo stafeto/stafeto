@@ -446,6 +446,27 @@ mod tests {
         assert!(text_of("docs/release-local.md").contains("stafeto-sign --dry-run release"));
     }
 
+    /// The signed package files take the place of the development ones in every image a
+    /// release carries: the two of QEMU and the one of the Raspberry Pi 5.
+    #[test]
+    fn every_image_of_a_release_is_repacked_before_the_archives_are_made() {
+        for path in ["tools/sign/stafeto-sign", ".github/workflows/release.yml"] {
+            let text = text_of(path);
+            let at = |needle: &str| {
+                text.find(needle)
+                    .unwrap_or_else(|| panic!("{path} lacks {needle:?}"))
+            };
+            let pack = text.rfind("release-pack").expect("release-pack");
+            for image in ["boot-base.img", "boot-full.img", "pi5/stafeto-initrd.img"] {
+                let repack = text
+                    .lines()
+                    .find(|l| l.contains("image-repack") && l.contains(image))
+                    .unwrap_or_else(|| panic!("{path} does not repack {image}"));
+                assert!(at(repack) < pack, "{path}: {image}");
+            }
+        }
+    }
+
     /// The part of `stafeto-sign` that reads the key file, run by bash on files of the test.
     fn parse_key(text: &str) -> (bool, String) {
         let script =

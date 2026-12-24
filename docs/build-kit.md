@@ -33,27 +33,35 @@ cp hello-rust/target/aarch64-unknown-linux-musl/release/hello-rust hello-std
 ```
 
 Set `STAFETO_SERIES` to the major.minor of the destination system. The driver
-checks it against `kit/series` and the series in the Cargo config. The ABI is
-still open: match the `commit` and `relibc` files with the guest build before
-using the kit. The first records the stafeto revision and the second the libc
-pin. The kit links Rust programs statically. Dynamic C needs the guest's
-`/lib/ld.so` and `/lib/libc.so`. Keep the kit on PATH when moving a project.
+checks it against `kit/series` and the series in the Cargo config. The ABI of
+series 0.10 is frozen; for a kit made from a checkout, match the `commit` and
+`relibc` files with the guest build before using it. The first records the stafeto revision and the second the libc
+pin. The kit links Rust programs statically. Dynamic C needs the guest's `/lib/ld.so` and
+`/lib/libc.so`. Keep the kit on PATH when moving a project.
 
 For an Autoconf project, run `CC=stafeto-cc AR=llvm-ar RANLIB=llvm-ranlib ./configure --host=aarch64-linux-musl --disable-shared`.
 The loader accepts fixed-address executables. PIE, static PIE and building
 shared libraries are unsupported. A dynamic program may have thread-local
 variables, aligned up to a page and 16 MiB at most; it needs a guest of
-series 0.11 or later. Every thread holds a copy of them: a template near 16 MiB
-takes about 4096 pages per thread, which the quota of a command does not cover. Leave `RUSTFLAGS` unset: Cargo would drop the kit's flags and select
+series 1.0 or later. Every thread holds a copy of them: a template near 16 MiB
+takes about 4096 pages per thread, which the quota of a command does not
+cover. Leave `RUSTFLAGS` unset: Cargo would drop the kit's flags and select
 Linux startup objects.
 
-For a guest with SSH enabled and a writable executable home directory, set
-`GUEST` to its login and address. Run on the host:
+Programs for a Cortex-A53 need care: the prebuilt Rust `std` holds instruction
+pairs of the erratum 835769, which can give a wrong 64-bit multiply-accumulate
+on that core. The C programs above hold none. The machines stafeto runs on
+(Graviton, Raspberry Pi 5, Apple silicon) have other cores.
+
+For a guest with SSH enabled, set `GUEST` to its login and address. The files go
+to `/tmp`: on the AWS image a program does not run from the home directory or
+from `/data` (`EACCES`). `/tmp` is in memory and empty after a reboot. Run on
+the host:
 
 ```sh
 GUEST=user@192.0.2.10
 for f in hello-c hello-static hello-std; do
-    ssh "$GUEST" "cat > $f && chmod 755 $f && ./$f" < "$f" || break
+    ssh "$GUEST" "cat > /tmp/$f && chmod 755 /tmp/$f && /tmp/$f" < "$f" || break
 done
 ```
 

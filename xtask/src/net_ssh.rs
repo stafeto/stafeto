@@ -128,14 +128,10 @@ pub(crate) fn run_key() -> Result<PathBuf, String> {
 /// give it.
 pub fn key_script_text(key: &str, extra: &str) -> String {
     format!(
-        "while IFS=: read -r n _ u g _ h _; do [ \"$n\" = user ] && break; done </etc/passwd\n\
-         umask 077\n\
-         mkdir -p \"$h/.ssh\"\n\
-         chown \"$u:$g\" \"$h\" \"$h/.ssh\"\n\
-         chmod 700 \"$h\" \"$h/.ssh\"\n\
-         echo '{key}' > \"$h/.ssh/authorized_keys\"\n\
-         chown \"$u:$g\" \"$h/.ssh/authorized_keys\"\n\
-         chmod 600 \"$h/.ssh/authorized_keys\"\n\
+        "say() {{ echo \"ec2-key: $*\"; }}\n\
+         . /etc/rc.d/ssh-key-lib\n\
+         find_account\n\
+         write_key '{key}'\n\
          echo 'ec2-key: the key of the probe is placed'\n{extra}"
     )
 }

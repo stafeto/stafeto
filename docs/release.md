@@ -14,7 +14,7 @@ Every image names the official repository of its series in `/etc/pkg/official`, 
 
        git tag -a v0.8.0 -m "stafeto 0.8.0"
 
-4. Build, sign and upload with the signer (`docs/release-local.md`). It makes a clean worktree of the tag, runs `release-build` (the check of the ABI fingerprint, the packages carried from the signed index of the series when it is published and built otherwise, both boot images, the kernel and the stage of `tools/dist.py`), then `release-check`, `pkg-sign`, `image-repack` for both images, `repo --from --official --relative --serial-after` and `repo --check --official`. It refuses an unknown tag, a tag whose `Cargo.toml` names another version, a worktree with changes and an `INDEX` of another series, makes the archives, uploads the package files first and `revoked`, `INDEX.sig` and `INDEX` last, and puts the archives into the bucket of the releases under `v<version>/`. The build may run for up to two hours:
+4. Build, sign and upload with the signer (`docs/release-local.md`). It makes a clean worktree of the tag, runs `release-build` (the check of the ABI fingerprint, the packages carried from the signed index of the series when it is published and built otherwise, both boot images, the kernel, the files of the Raspberry Pi 5 and the stage of `tools/dist.py`), then `release-check`, `pkg-sign`, `image-repack` for both images and the image of the Raspberry Pi 5, `repo --from --official --relative --serial-after` and `repo --check --official`. It refuses an unknown tag, a tag whose `Cargo.toml` names another version, a worktree with changes and an `INDEX` of another series, makes the archives, uploads the package files first and `revoked`, `INDEX.sig` and `INDEX` last, and puts the archives into the bucket of the releases under `v<version>/`. The build may run for up to two hours:
 
        tools/sign/stafeto-sign release v0.8.0
 
@@ -81,8 +81,8 @@ The three sections that follow describe the earlier chain: a tag started `releas
    - `build`: no secret and no environment. It checks that the tag equals
      `v<version>`, runs `cargo xtask release-build` (the check of the ABI
      fingerprint, the packages carried from the signed index in the newest release
-     of the series when it is published and built otherwise, both boot images, the kernel and the stage
-     of `tools/dist.py`) and keeps the result for the next job. It may run for
+     of the series when it is published and built otherwise, both boot images, the kernel,
+     the files of the Raspberry Pi 5 and the stage of `tools/dist.py`) and keeps the result for the next job. It may run for
      up to 120 minutes.
    - `sign`: a clean machine that builds `xtask` alone (with its crates as
      `Cargo.lock` pins them), in the environment `packages`. It holds the
@@ -94,7 +94,7 @@ The three sections that follow describe the earlier chain: a tag started `releas
      signature. It signs again
      the packages that the build signed with the development key
      (`cargo xtask pkg-sign`), puts the signed files into both boot images
-     (`image-repack`), writes the index (`repo --from`), checks the result with
+     and the image of the Raspberry Pi 5 (`image-repack`), writes the index (`repo --from`), checks the result with
      the roots of the tree (`repo --check --official`) and packs the archives
      (`tools/dist.py pack`). The key is a file with mode 0600 in the runner's
      temporary directory, and a step that always runs removes it.
@@ -154,10 +154,11 @@ nothing public. Set no tag before a dry run has passed.
 | --- | --- |
 | `stafeto-<version>-aarch64-virt-base.tar.xz` | `Image`, `boot-base.img`, `run.sh`, `README.md`, `LICENSES/` (the notices of the system and, in `LICENSES/packages/<name>/`, those of the packages of the image) |
 | `stafeto-<version>-aarch64-virt-full.tar.xz` | the same with `boot-full.img` and `run.sh` that starts the machine with 1024M |
+| `stafeto-<version>-pi5.tar.xz` | for a Raspberry Pi 5: `stafeto-kernel.img`, `stafeto-initrd.img`, `stafeto-cmdline.txt`, `tryboot.txt`, `README.md`, the notices of the Ethernet driver and of the RP1 service, `LICENSES/`; the firmware of the board is no part of it (docs/pi5-boot.md) |
 | `stafeto-<version>-kernel.tar.xz` | the kernel `Image` and `kernel.elf` with symbols |
 | `stafeto-<version>-build-kit.tar.xz` | [C and Rust build kit](build-kit.md), including the sysroot and `stafeto-cc` |
-| `stafeto-<version>-gpl-sources.tar.xz` | the original source archives of the GPL packages of both images and of the packages linked into them (URL and SHA-256 from `packages/*.toml`), the stafeto tree at the release commit with `tools/build-*.py`, the patches and compat files, and relibc at its pin (tag `pin-<commit>`) |
-| `stafeto-<version>-sbom.spdx.json` | SPDX 2.3: name, version, licence, URL and SHA-256 of stafeto, relibc and every package of both images and of what is linked into them; a package that has a file in the index carries the SHA-256 of its signed `.stpkg` as a second checksum |
+| `stafeto-<version>-gpl-sources.tar.xz` | the original source archives of the GPL packages of the images and of the packages linked into them (URL and SHA-256 from `packages/*.toml`), the stafeto tree at the release commit with `tools/build-*.py`, the patches and compat files, and relibc at its pin (tag `pin-<commit>`) |
+| `stafeto-<version>-sbom.spdx.json` | SPDX 2.3: name, version, licence, URL and SHA-256 of stafeto, relibc and every package of the images and of what is linked into them; a package that has a file in the index carries the SHA-256 of its signed `.stpkg` as a second checksum |
 | `stafeto-<version>-INDEX`, `stafeto-<version>-INDEX.sig` | the signed index of the packages on the day of the release |
 | `SHA256SUMS` | SHA-256 of every file above |
 

@@ -509,9 +509,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
         _ => return Err("usage: cargo xtask vpn-writes [break]".into()),
     };
     let disk = disk(broken)?;
-    let tpm = target_dir().join("vpn-writes-tpm");
+    let name = if broken { "break" } else { "plain" };
+    // A state of its own: ci runs the probe and its break at the same time.
+    let tpm = target_dir().join(format!("vpn-writes-tpm-{name}"));
     new_state(&tpm, None)?;
-    let (counts, before, after) = boot(&disk, &tpm, if broken { "break" } else { "plain" })?;
+    let (counts, before, after) = boot(&disk, &tpm, name)?;
     println!("vpn-writes: the requests of the root disk: {counts:?}");
     println!(
         "vpn-writes: {} commands before the first line of the kernel (firmware and loader), {} after it",

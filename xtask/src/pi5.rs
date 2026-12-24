@@ -57,7 +57,7 @@ fn limit_bytes(seconds: u32) -> &'static [u8] {
 const WATCHDOG_MAX: u32 = 15;
 
 const KERNEL_NAME: &str = "stafeto-kernel.img";
-const INITRD_NAME: &str = "stafeto-initrd.img";
+pub const INITRD_NAME: &str = "stafeto-initrd.img";
 const CMDLINE_NAME: &str = "stafeto-cmdline.txt";
 
 /// The command line: a panic ends in SYSTEM_RESET. SYSTEM_OFF leaves the board halted until
@@ -198,13 +198,21 @@ const RELEASE_NOTICES: [(&str, &str); 2] = [
     ("NOTICE-gem", "lib/gem/NOTICE"),
     ("NOTICE-rp1", "services/rp1/NOTICE"),
 ];
-/// The licences of the tree that the archive carries.
-const RELEASE_LICENCES: [&str; 3] = ["LICENSE", "LICENSE-MIT", "LICENSE-GCC-exception-3.1"];
+/// The files of the Raspberry Pi 5 that a release carries, apart from the licences: the boot
+/// partition's four, the description and the notices. No firmware of the board is among them.
+pub const RELEASE_FILES: [&str; 7] = [
+    KERNEL_NAME,
+    INITRD_NAME,
+    CMDLINE_NAME,
+    "tryboot.txt",
+    "README.md",
+    "NOTICE-gem",
+    "NOTICE-rp1",
+];
 
-/// `cargo xtask pi5 --release-image`: the archive `stafeto-VERSION-pi5.tar.gz` in `out`, a
-/// directory `stafeto-VERSION-pi5` with the files of the boot partition, the description and the
-/// licences. The image takes no MAC address at its build.
-fn release(out: &std::path::Path) -> Result<(), String> {
+/// Builds the image of the release and writes `RELEASE_FILES` into `dir`, which is made anew. The
+/// image takes no MAC address at its build. `release-build` and `pi5 --release-image` use it.
+pub fn release_boot_files(dir: &std::path::Path) -> Result<(), String> {
     // SAFETY: no other thread of this process reads the environment; xtask is one thread here.
     unsafe { std::env::remove_var("STAFETO_PI5_MAC") };
     relibc()?;
@@ -212,12 +220,8 @@ fn release(out: &std::path::Path) -> Result<(), String> {
     nano_build()?;
     bash_build()?;
     crate::net_build()?;
-    let kernel = build(Variant::Pi5)?;
-    let initrd = build_boot_image(SHELL_NET_IMAGE, shell_net_programs(), BOOT_PROFILE)?;
-    let name = format!("stafeto-{}-pi5", env!("CARGO_PKG_VERSION"));
-    let dir = out.join(&name);
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let _ = std::fs::remove_dir_all(dir);
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let write = |file: &str, bytes: &[u8]| {
         std::fs::write(dir.join(file), bytes)
             .map_err(|e| format!("{}: {e}", dir.join(file).display()))
@@ -225,7 +229,10 @@ fn release(out: &std::path::Path) -> Result<(), String> {
     let read = |from: &std::path::Path| {
         std::fs::read(from).map_err(|e| format!("{}: {e}", from.display()))
     };
+    let kernel = build(Variant::Pi5)?;
     write(KERNEL_NAME, &read(&kernel.image)?)?;
+    // Written from the package files as they are now (see `base_image::rebuild_image`).
+    let initrd = crate::write_boot_image(SHELL_NET_IMAGE, shell_net_programs(), BOOT_PROFILE)?;
     write(INITRD_NAME, &read(&initrd)?)?;
     write(CMDLINE_NAME, CMDLINE.as_bytes())?;
     write(
@@ -236,24 +243,16 @@ fn release(out: &std::path::Path) -> Result<(), String> {
     for (file, from) in RELEASE_NOTICES {
         write(file, &read(&crate::root().join(from))?)?;
     }
-    for licence in RELEASE_LICENCES {
-        write(licence, &read(&crate::root().join(licence))?)?;
-    }
-    let archive = out.join(format!("{name}.tar.gz"));
-    let status = Command::new("tar")
-        // The metadata files of macOS stay out.
-        .env("COPYFILE_DISABLE", "1")
-        .arg("-czf")
-        .arg(&archive)
-        .arg("-C")
-        .arg(out)
-        .arg(&name)
-        .status()
-        .map_err(|e| format!("tar: {e}"))?;
-    if !status.success() {
-        return Err(format!("tar ended with {status}"));
-    }
-    println!("pi5: {}", archive.display());
+    Ok(())
+}
+
+/// `cargo xtask pi5 --release-image`: the directory `stafeto-VERSION-pi5` in `out` with
+/// `RELEASE_FILES`, to try on a card. The archive of a release holds the same files and the
+/// licences, made by `release-pack` from signed packages (docs/release.md).
+fn release(out: &std::path::Path) -> Result<(), String> {
+    let dir = out.join(format!("stafeto-{}-pi5", env!("CARGO_PKG_VERSION")));
+    release_boot_files(&dir)?;
+    println!("pi5: {}", dir.display());
     Ok(())
 }
 

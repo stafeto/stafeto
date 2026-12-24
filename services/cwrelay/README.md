@@ -38,7 +38,8 @@ handshake CPU, full and resumed, and the peak memory are measured on AWS.
   batches under the 1 MiB rule.
 - Metrics: its own counters as OTLP gauges (`cwrelay.sent`, `.refused`, `.retries`, `.dropped`,
   `.partial`, `.refreshes`, `.circuits`, `.log_lines_queued`, `.rss_kb`) every `metrics` seconds,
-  and one console line `cwrelay: stat ...` with the same numbers.
+  with the instance id as `service.instance.id`, and one console line `cwrelay: stat ...` with the
+  main ones.
 - Spans: the batches `traced` hands it (`proto_init::relay`): init gives both programs one
   channel and one 64 KiB buffer, mapped for writing in `traced` and read-only here. `traced`
   puts a batch in the buffer and calls the channel with the batch number and its length; the
@@ -51,6 +52,8 @@ handshake CPU, full and resumed, and the peak memory are measured on AWS.
 The credentials of the role live in the memory of the program: never in an argument, a file or a
 log line. A dead endpoint (three failures to talk to it in a row) opens a circuit for 30 s; a 403
 drops the credentials and opens the circuit for 5 minutes after the second one.
+The credentials are asked for again 15 minutes before their end. While the metadata service still
+gives out the old ones, they stay in use, and the next ask comes a minute later.
 
 ## Tests
 
