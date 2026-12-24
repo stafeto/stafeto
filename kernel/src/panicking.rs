@@ -19,9 +19,21 @@ fn panic(info: &PanicInfo<'_>) -> ! {
         // The handler itself failed, e.g. its stop call faulted. Anything more
         // than a line on the console could fail again and recurse.
         kprintln!("\nKERNEL PANIC while panicking; parking");
+        if crate::watchdog::armed() {
+            crate::psci::reset_quietly()
+        }
         park()
     }
-    take_console();
+    begin_report();
+    // The probe of a report that sticks (xtask watchdog-probe): only another
+    // CPU can end it.
+    #[cfg(feature = "wdog-stuck-report")]
+    if crate::watchdog::armed() {
+        // CPU 1 passes a decision of the scheduler, which arms its timer, as
+        // a CPU that runs a service does.
+        crate::arch::gic::send_sgi(1, kcore::gic::SGI_PING);
+        park()
+    }
     // A check of `failure` has no place of its own to name: its message
     // stands alone and the backtrace gives the place.
     match info.location() {
@@ -45,6 +57,13 @@ fn mark_the_panic(info: &PanicInfo<'_>) {
 #[cfg(not(feature = "early-marks"))]
 fn mark_the_panic(_: &PanicInfo<'_>) {}
 
+/// The start of a report that stops the machine: an armed watchdog gives it
+/// one period, then resets (watchdog::panic_begins).
+pub(crate) fn begin_report() {
+    crate::watchdog::panic_begins();
+    take_console();
+}
+
 /// The start of every report that ends in a panic (spec 16.1): the
 /// console's port comes back to the kernel, whoever has it, and the
 /// records of the kernel log that nobody showed or took go out first,
@@ -62,7 +81,11 @@ fn park() -> ! {
 }
 
 /// Powers the machine off through PSCI SYSTEM_OFF after reporting the panic, or resets it
-/// through SYSTEM_RESET when the command line says `stafeto.panic=reset`.
+/// through SYSTEM_RESET when the command line says `stafeto.panic=reset` or the watchdog is
+/// armed. A reset the firmware refuses then ends as without the watchdog.
 pub(crate) fn stop() -> ! {
+    if crate::watchdog::armed() {
+        crate::psci::system_reset()
+    }
     crate::psci::stop_end()
 }

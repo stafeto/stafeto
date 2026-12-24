@@ -94,6 +94,24 @@ pub fn system_reset() -> ! {
     system_off()
 }
 
+/// SYSTEM_RESET with no drain of the console and no output: the watchdog's
+/// last step, for a machine whose report stuck. A call that returns parks
+/// the CPU.
+pub fn reset_quietly() -> ! {
+    // SAFETY: as in `system_reset`.
+    unsafe {
+        match CONDUIT.load(Ordering::Relaxed) {
+            1 => core::arch::asm!("hvc #0", inout("x0") SYSTEM_RESET => _, clobber_abi("C")),
+            2 => core::arch::asm!("smc #0", inout("x0") SYSTEM_RESET => _, clobber_abi("C")),
+            _ => {}
+        }
+    }
+    loop {
+        // SAFETY: waiting for an event has no side effects.
+        unsafe { core::arch::asm!("wfe", options(nomem, nostack)) };
+    }
+}
+
 /// PSCI CPU_ON: starts the CPU of `mpidr` (the affinity fields) at the
 /// physical address `entry` with the MMU and the caches off, `context` in
 /// x0. The return value is the PSCI status: 0 for success, negative for an

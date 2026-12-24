@@ -95,7 +95,8 @@
    10 ms for the console's transmitter to go idle, and QEMU exits with
    status 0, at a panic, `init`'s end among them, at `init`'s exit with
    `abi::INIT_END_OFF`, and at the end of the
-   kernel tests, which print `TESTS DONE total=N failed=M` first. The normal build does
+   kernel tests, which print `TESTS DONE total=N failed=M` first. Once the watchdog over init
+   is armed (below) a panic ends with `SYSTEM_RESET`. The normal build does
    not end: `init` lives on with the UART driver and the shell, and xtask
    stops a boot on the shell's line
    `shell: connected to uart; type help for the commands`, and talks to
@@ -123,6 +124,16 @@
    saves the kernel's image with its log into `ram.bin` in QEMU's
    working directory. xtask reads the records out of such a file
    (`xtask/src/ring.rs`) and does so in its check of the ELF boot.
+
+## The kernel's watchdog over init
+
+The call `watchdog(resource, period_ns)` needs the right `WATCHDOG` of the system resource, which is the right to reset the machine; `init` alone holds it, and the copies of the resource it hands out leave it out. A period is 1 to 60 seconds. The first call arms the watchdog and each call feeds it; no call disarms it. No image arms it yet (stafeto#998, step 1).
+
+A period without a feed gets a quarter more, so that a jump of the counter does not reset a sound machine. The next expiry prints `stafeto: watchdog: no feed for N ms, resetting` and asks PSCI `SYSTEM_RESET`. If another quarter passes, because the report stuck, a CPU resets without printing. Every CPU looks at the deadline in its timer interrupt. From the arming on, a panic ends in a reset (`INIT_END_OFF` still powers off), and a panic inside a panic resets without a report. `stafeto.watchdog=off` on the kernel's command line takes the call and arms nothing.
+
+Out of its reach: a hang before the first call; every CPU stuck with interrupts masked, or the single CPU of a one-CPU machine; a CPU that has run no thread since the arming, which looks only after its first scheduling decision; a kernel whose timer path is broken. A board's hardware watchdog covers these.
+
+`cargo xtask watchdog` runs the probes on QEMU, and `cargo xtask watchdog breaks` checks that each planted break fails its probe or kernel test.
 
 ## A service is reported silent
 

@@ -475,9 +475,22 @@ pub fn reap(n: usize) -> bool {
 }
 
 /// The nearest deadline of the levels whose firing is not queued, in O(1),
-/// for the kernel's timer (sched::decide, spec 8).
+/// for the kernel's timer (sched::decide, spec 8), and the watchdog's: every
+/// place that arms the timer takes its minimum here.
 pub fn first() -> Option<u64> {
-    local().timers.lock().levels.nearest()
+    let first = local().timers.lock().levels.nearest();
+    if cfg!(feature = "break-watchdog-decide-only") {
+        return first;
+    }
+    with_watchdog(first)
+}
+
+#[inline(always)]
+fn with_watchdog(first: Option<u64>) -> Option<u64> {
+    match (first, crate::watchdog::deadline()) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
 }
 
 /// The nearest deadline during the scheduler's decision, without the
@@ -487,7 +500,8 @@ pub fn first() -> Option<u64> {
 #[cfg(not(feature = "locked-decide"))]
 pub fn first_for_decide() -> Option<u64> {
     // SAFETY: the timers are a static; only the atomic field is read.
-    unsafe { Levels::nearest_unlocked(&raw const (*local().timers.as_ptr()).levels) }
+    let first = unsafe { Levels::nearest_unlocked(&raw const (*local().timers.as_ptr()).levels) };
+    with_watchdog(first)
 }
 
 /// The kernel's timer interrupt at `now`, before its EOI

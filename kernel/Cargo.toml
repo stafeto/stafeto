@@ -293,3 +293,18 @@ break-pc-catch-up = ["stamps-pc", "kcore/break-pc-catch-up"]
 break-pc-address = ["stamps-pc"]
 break-pc-text = []
 trace-test = ["ktest", "trace"]
+# Deliberate breaks of the watchdog over init (stafeto#998), for the probes
+# that must catch them (xtask watchdog-probe).
+break-watchdog-no-check = []
+break-watchdog-one-cpu = []
+break-watchdog-no-right = []
+break-watchdog-decide-only = []
+break-watchdog-panic-off = []
+break-watchdog-panic-reset = []
+break-watchdog-off-ignored = []
+break-watchdog-feed-ignored = ["kcore/break-watchdog-feed-ignored"]
+break-watchdog-no-suspect = ["kcore/break-watchdog-no-suspect"]
+break-watchdog-no-last = ["kcore/break-watchdog-no-last"]
+# The probe of a report that sticks: the panic of an armed kernel stops before
+# its first line (xtask watchdog-probe).
+wdog-stuck-report = []
