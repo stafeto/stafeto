@@ -948,6 +948,7 @@ pub fn twin(name: &str) -> &str {
     if crate::layer_cli::is_image(name)
         || crate::switch_response::is_image(name)
         || crate::net_restart::is_image(name)
+        || crate::net_try::is_walk_image(name)
     {
         crate::net_try::IMAGE
     } else if crate::otel_live::is_image(name) {
