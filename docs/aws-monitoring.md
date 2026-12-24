@@ -120,4 +120,6 @@ How to read them:
 
 `src/system.rs` of the reporter collects the figures (the kernel's CPU call, the list of the process service, STATS of the network service) and `lib/otlp-metrics` encodes them; `cargo xtask net-cwrelay` checks them against the fake endpoint.
 
+`cwrelay` runs at the lowest level. While every CPU is busy with other work it does not run and no report goes up; the counters are cumulative, so the next report holds that time, and the gauges of the interval are missing.
+
 The design and the open points are tracked in issue #1012.

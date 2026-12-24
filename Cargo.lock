@@ -1183,9 +1183,6 @@ dependencies = [
 [[package]]
 name = "otlp-metrics"
 version = "0.1.0"
-dependencies = [
- "pbw",
-]
 
 [[package]]
 name = "pbw"

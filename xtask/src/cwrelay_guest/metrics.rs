@@ -188,7 +188,11 @@ fn shape(r: &Report) -> Result<usize, String> {
         return Err(format!("no region: {:?}", r.resource));
     }
     if r.value("system.memory.usage{system.memory.state=used}")? <= 0.0
-        || r.value("system.process.count{process.state=running}")? < 1.0
+        // The reporter waits for the process service while that one counts, so it may
+        // count as sleeping.
+        || r.value("system.process.count{process.state=running}")?
+            + r.value("system.process.count{process.state=sleeping}")?
+            < 1.0
         || r.value("stafeto.thread.count{}")? < 1.0
         || r.value("system.uptime{}")? <= 0.0
         || r.value("cwrelay.source_errors{}")? != 0.0
@@ -259,11 +263,17 @@ pub(super) fn check(run: &mut qemu::Run, fake: &Fake, at: &dyn Fn(&str)) -> Resu
     let idle_a = settled(fake, run)?;
     let idle_b = report_after(fake, run, reports(fake).len())?;
     let idle = busy(&idle_a, &idle_b, cpus)?;
-    run.send("while :; do :; done & LOAD=$!")?;
+    // The reporter runs at level 1 and an endless loop on the only CPU keeps it from running,
+    // so the load ends by itself; the counters are cumulative and the next report holds it.
     let load_a = settled(fake, run)?;
+    capture(
+        run,
+        "(while :; do :; done) & L=$!; sleep 25; kill $L; echo load-$S",
+        "m0",
+        WITHIN,
+    )?;
     let load_b = report_after(fake, run, reports(fake).len())?;
     let loaded = busy(&load_a, &load_b, cpus)?;
-    run.send("kill $LOAD")?;
     if loaded < 0.5 || loaded < idle + 0.3 {
         return Err(format!(
             "CPU time does not grow under load: {idle:.2} busy CPUs before, {loaded:.2} with a busy loop"
@@ -291,7 +301,10 @@ pub(super) fn check(run: &mut qemu::Run, fake: &Fake, at: &dyn Fn(&str)) -> Resu
     )?;
     let sent = capture(
         run,
-        "wget -q -O /dev/null --post-file=/tmp/up http://169.254.169.254/latest/sink && echo up-$S",
+        // BusyBox `wget` has no upload of a file in this build, so `nc` speaks HTTP.
+        &format!(
+            "(printf 'POST /latest/sink HTTP/1.0\\r\\nContent-Length: {BLOB}\\r\\n\\r\\n'; cat /tmp/up) | nc 169.254.169.254 80 | grep -q ' 200 ' && echo up-$S"
+        ),
         "m3",
         WITHIN,
     )?;

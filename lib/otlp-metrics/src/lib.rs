@@ -14,8 +14,6 @@
 
 pub mod names;
 
-use pbw::{Sink, bytes, fixed64, number, varint};
-
 /// The CPUs a snapshot holds (the kernel's most).
 pub const CPUS: usize = 8;
 
@@ -164,7 +162,8 @@ struct Buffer<'a> {
     full: bool,
 }
 
-impl Sink for Buffer<'_> {
+// The protobuf writers are here: `pbw` links `alloc`, and the reporter has no allocator.
+impl Buffer<'_> {
     fn append(&mut self, part: &[u8]) {
         match self.data.get_mut(self.pos..self.pos + part.len()) {
             Some(to) if !self.full => {
@@ -174,13 +173,35 @@ impl Sink for Buffer<'_> {
             _ => self.full = true,
         }
     }
-}
 
-impl Buffer<'_> {
+    fn varint(&mut self, mut n: u64) {
+        while n >= 128 {
+            self.append(&[n as u8 | 128]);
+            n >>= 7;
+        }
+        self.append(&[n as u8]);
+    }
+
+    fn number(&mut self, field: u64, n: u64) {
+        self.varint(field << 3);
+        self.varint(n);
+    }
+
+    fn bytes(&mut self, field: u64, data: &[u8]) {
+        self.varint(field << 3 | 2);
+        self.varint(data.len() as u64);
+        self.append(data);
+    }
+
+    fn fixed64(&mut self, field: u64, n: u64) {
+        self.varint(field << 3 | 1);
+        self.append(&n.to_le_bytes());
+    }
+
     /// Field `field` holding what `write` writes: the length is written after it, and the bytes
     /// move when it takes more than one.
     fn message(&mut self, field: u64, write: impl FnOnce(&mut Self)) {
-        varint(self, field << 3 | 2);
+        self.varint(field << 3 | 2);
         let at = self.pos;
         self.append(&[0]);
         write(self);
@@ -195,17 +216,17 @@ impl Buffer<'_> {
         }
         self.data.copy_within(at + 1..self.pos, at + 1 + extra);
         self.pos = at;
-        varint(self, size as u64);
+        self.varint(size as u64);
         self.pos += size;
     }
 
     /// KeyValue: key = 1, value = 2 { string_value = 1 | int_value = 3 }.
     fn attribute(&mut self, field: u64, key: &str, value: Label<'_>) {
         self.message(field, |kv| {
-            bytes(kv, 1, key.as_bytes());
+            kv.bytes(1, key.as_bytes());
             kv.message(2, |v| match value {
-                Label::Text(s) => bytes(v, 1, s.as_bytes()),
-                Label::Int(n) => number(v, 3, n),
+                Label::Text(s) => v.bytes(1, s.as_bytes()),
+                Label::Int(n) => v.number(3, n),
             });
         });
     }
@@ -246,12 +267,12 @@ impl Points<'_, '_> {
         let now = self.now;
         self.out.message(1, |p| {
             if start != 0 {
-                fixed64(p, 2, start);
+                p.fixed64(2, start);
             }
-            fixed64(p, 3, now);
+            p.fixed64(3, now);
             match value {
-                Value::Int(n) => fixed64(p, 6, n.min(i64::MAX as u64)),
-                Value::Seconds(ns) => fixed64(p, 4, (ns as f64 / 1e9).to_bits()),
+                Value::Int(n) => p.fixed64(6, n.min(i64::MAX as u64)),
+                Value::Seconds(ns) => p.fixed64(4, (ns as f64 / 1e9).to_bits()),
             }
             for &(key, value) in labels {
                 p.attribute(7, key, value);
@@ -270,16 +291,16 @@ fn metric(
     points: impl FnOnce(&mut Points<'_, '_>),
 ) {
     scope.message(2, |m| {
-        bytes(m, 1, name.as_bytes());
+        m.bytes(1, name.as_bytes());
         if !unit.is_empty() {
-            bytes(m, 3, unit.as_bytes());
+            m.bytes(3, unit.as_bytes());
         }
         let field = if kind == Kind::Gauge { 5 } else { 7 };
         m.message(field, |data| {
             points(&mut Points { out: data, now });
             if kind != Kind::Gauge {
-                number(data, 2, 2);
-                number(data, 3, u64::from(kind == Kind::Counter));
+                data.number(2, 2);
+                data.number(3, u64::from(kind == Kind::Counter));
             }
         });
     });
@@ -428,7 +449,7 @@ pub fn encode(
             }
         });
         rm.message(2, |scope| {
-            scope.message(1, |s| bytes(s, 1, b"cwrelay"));
+            scope.message(1, |s| s.bytes(1, b"cwrelay"));
             for (name, &value) in names::OWN.iter().zip(own) {
                 metric(scope, (name, ""), Kind::Gauge, now.unix_ns, |p| {
                     p.point(0, Value::Int(value), &[]);
