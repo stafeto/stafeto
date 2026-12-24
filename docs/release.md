@@ -9,7 +9,7 @@ Every image names the official repository of its series in `/etc/pkg/official`, 
 ## How a release goes
 
 1. Set the version in one place: `version` under `[workspace.package]` in the root `Cargo.toml`, run `cargo update --workspace` to refresh `Cargo.lock`, and for a version without a suffix run `cargo xtask abi --freeze` too (see "Series and ABI"). The version is a commit of its own, after the notes and the documents.
-2. Merge the change to `main` with the full local `cargo xtask ci` green on the commit that is to be tagged, and keep its log.
+2. Merge the change to `main` and get a green complete GitHub run on the commit that is to be tagged ("Before the tag", item 4). Keep its log.
 3. Set the tag on the commit and keep it local until the files are signed:
 
        git tag -a v0.8.0 -m "stafeto 0.8.0"
@@ -36,7 +36,7 @@ Do these in this order, and set no tag before every line holds. The version bump
 1. The version commit of step 1 above is on `main`, and every field of the notes `docs/releases/<version>.md` that stands in square brackets is filled (the AMI, the root of the public image, the host, the notices and sources). The words "not tagged yet" and "in preparation" are gone from the notes and from the README. The notes say which root the public AWS image has.
 2. The state of the older series is what the notes and the README say on the day of the tag: the pages of the series, the dates of the indexes, and the series that "Support of series" has dropped.
 3. `packages/host.txt` has the host the images are to name.
-4. The full local `cargo xtask ci` is green on the commit to be tagged.
+4. A tag requires a green complete GitHub run on the tagged commit. Meanwhile the Mac runs the timing boots, timing probes, heavy probes and solo probes. After a small fix, the affected steps run first; the complete run follows.
 5. `README.md`, `docs/status.md` and the notes say what `main` is. The host tests in `xtask/src/release_docs.rs` hold what a machine can hold (`cargo test -p xtask release_docs`): the kernel size and the number of system calls against the tree, the commands and links the documents quote, the table of the documents and the map of directories of the README, and the wording of real time and of speed. The reader checks the rest by hand: every measurement with its machine and date against its report, the list of what the release contains against `git log --first-parent --oneline v<previous>..HEAD`, the list of known problems against the open issues of the milestone, and the support of series. `cargo test -p xtask limits_doc` passes: the numbers of `docs/layers.md` and `docs/data.md` are the constants of the code.
 6. The dry run below has passed.
 7. The documentation of the site (https://stafeto.org/docs/) is written from this tree. In the repository of the site, `tools/docs-sources.py` lists the pages whose source files changed since the last release; those pages are brought up to date, `docs_version` in its `config.toml` is set to the new version, and the site is deployed after the release files are on the host.

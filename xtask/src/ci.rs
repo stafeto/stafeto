@@ -9,10 +9,11 @@
 //! step it waited for. The run ends with a summary of the steps (outcome,
 //! time, first line of the reason) and fails when any step failed.
 //!
-//! `--group NAME` runs one part of the steps, so that the jobs of a CI
-//! workflow can run the parts on machines of their own; no `--group` runs
+//! `--group NAME` runs one part of the steps by its area; no `--group` runs
 //! them all. Every guest probe belongs to exactly one group (a test
-//! checks that the groups together are the whole list). The `build` group
+//! checks that the groups together are the whole list). The jobs of the CI
+//! workflow run `--share NAME`, a part packed by the recorded times
+//! (`ci_shares.rs`). The `build` group
 //! builds what the other groups need and the others rebuild nothing that
 //! it left up to date.
 //!
@@ -34,16 +35,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::{Variant, budget_hog, jobs};
 
+#[path = "ci_shares.rs"]
+pub mod shares;
 #[path = "ci_weights.rs"]
 pub mod weights;
 
 /// Groups of the guest probes, balanced by expected time.
 const GUEST_GROUPS: usize = 6;
 const NET_GROUPS: usize = 2;
-const WALKS: [&str; 2] = [
-    "layer-steps walk breaks",
-    "layer-steps break datafs-walk-whole-tree",
-];
+/// Whether a probe is one of the long boots of a cold walk, which have the group `layer-walk`.
+fn is_walk(name: &str) -> bool {
+    name.starts_with("layer-steps walk break ")
+        || name == "layer-steps break datafs-walk-whole-tree"
+}
 
 fn guest_name(i: usize) -> String {
     if i == GUEST_GROUPS {
@@ -53,7 +57,9 @@ fn guest_name(i: usize) -> String {
     }
 }
 /// Parts of the Open POSIX run, equal in expected time.
-const OPEN_POSIX_PARTS: usize = 3;
+const OPEN_POSIX_PARTS: usize = 6;
+/// Parts of the complete basic suite of os-test.
+const FULL_BASIC_PARTS: usize = 2;
 
 /// The groups, in the order of a run without `--group`.
 pub fn groups() -> Vec<String> {
@@ -352,7 +358,7 @@ const NET_PREFIX: &str = "net-";
 /// and the script `ec2-key` of the image, where the probe takes the placeholder key and leaves the
 /// key of the run of `net-try` to that job. They forward no port of the host. They still run in the
 /// lane `SOLO`, after the others, as a safety net against a value of that kind shared by mistake.
-const NET_NAMED: [&str; 22] = [
+const NET_NAMED: [&str; 23] = [
     "layer-cli",
     "layer-cli breaks",
     "posix-net",
@@ -368,6 +374,7 @@ const NET_NAMED: [&str; 22] = [
     "nginx-probe cache",
     "nginx-probe cache break",
     "fast-scale",
+    "fast-scale limit",
     "fast-switch",
     "fast-switch-kill",
     "fast-switch-idle",
@@ -411,7 +418,9 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-map big", 69),
     ("posix-so", 48),
     ("posix-resources", 35),
-    ("posix-resources breaks", 243),
+    ("posix-resources breaks 1", 200),
+    ("posix-resources breaks 2", 180),
+    ("posix-resources breaks 3", 180),
     ("posix-sync", 29),
     ("posix-math", 44),
     ("posix-park", 30),
@@ -588,7 +597,13 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-names-probe breaks", 79),
     ("layer-steps", 217),
     ("layer-steps walk", 111),
-    ("layer-steps walk breaks", 720),
+    ("layer-steps walk break posix-walking-no-retry", 90),
+    ("layer-steps walk break layerd-worker-walk-waits", 90),
+    ("layer-steps walk break posix-walking-no-wait", 70),
+    ("layer-steps walk break layerd-walk-unnotified", 90),
+    ("layer-steps walk break layerd-walk-blocks", 90),
+    ("layer-steps walk break layerd-walk-chatter", 200),
+    ("layer-steps walk break layerd-walk-spin", 90),
     ("layer-steps break one-step", 44),
     ("layer-steps break slots", 75),
     ("layer-steps break compact-one-step", 70),
@@ -687,7 +702,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("budget-breaks services", 41),
     ("budget-breaks unbound", 229),
     // The medians of six green runs of main on 3 December, for the probes that the table did not name.
-    ("fast-scale", 559),
+    ("fast-scale", 240),
+    ("fast-scale limit", 330),
     ("net-try", 382),
     ("net-try restart", 68),
     ("net-try walk", 180),
@@ -722,7 +738,10 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("init end reset", 3),
     ("console strip break", 9),
     ("net-ec2-key", 19),
-    ("net-cwrelay", 539),
+    ("net-cwrelay off", 180),
+    ("net-cwrelay on", 200),
+    ("net-cwrelay slow", 220),
+    ("net-cwrelay restart", 100),
     ("net-wgd", 38),
     ("net-wgd break", 7),
     ("net-wgd break-methods", 18),
@@ -808,7 +827,7 @@ fn is_budget(name: &str) -> bool {
 /// time, and these after them, so that no wall-clock check of a probe without `-icount` (the
 /// latencies of the kernel tests, the watchdog of init, the deadlines of the guests) runs
 /// beside one of these on the same runner. Floods share the second lane with each other.
-const HEAVY: [&str; 14] = [
+const HEAVY: [&str; 15] = [
     "smp 4 window",
     "smp 4 asid",
     "store-crash",
@@ -823,6 +842,7 @@ const HEAVY: [&str; 14] = [
     "net-probe",
     "fstack-device",
     "fast-scale",
+    "fast-scale limit",
     "fast-switch",
     "posix-threads smp 4",
 ];
@@ -1748,8 +1768,7 @@ fn split_with(names: &[String], weight: impl Fn(&str) -> u32) -> Split {
     let (kernel, rest): (Vec<&String>, Vec<&String>) = others
         .into_iter()
         .partition(|n| KERNEL_PREFIXES.iter().any(|p| n.starts_with(p)));
-    let (walks, ordinary): (Vec<_>, Vec<_>) =
-        rest.into_iter().partition(|n| WALKS.contains(&n.as_str()));
+    let (walks, ordinary): (Vec<_>, Vec<_>) = rest.into_iter().partition(|n| is_walk(n));
     let mut guests = balanced(&ordinary, GUEST_GROUPS, weight);
     guests.push(walks.into_iter().cloned().collect());
     Split {
@@ -2144,12 +2163,14 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         jobs::run_all(list, njobs)?;
         super::ostest::finish(plan)
     }));
-    steps.push(step(
-        "os-test",
-        "os-test full basic",
-        &os_needs,
-        move || super::ostest::run_full_basic(njobs),
-    ));
+    for n in 0..FULL_BASIC_PARTS {
+        steps.push(step(
+            "os-test",
+            &format!("os-test full basic {}", n + 1),
+            &os_needs,
+            move || super::ostest::run_full_basic_part(njobs, (n, FULL_BASIC_PARTS)),
+        ));
+    }
     steps.push(step(
         "os-test",
         "measures",
@@ -2701,6 +2722,8 @@ struct Options {
     /// The guests at a time; none: the width of the pool for a full run, half the cores for a group.
     jobs: Option<usize>,
     group: Option<String>,
+    /// The share of the matrix of the workflow (`ci_shares.rs`).
+    share: Option<String>,
     probe: Option<String>,
     list: bool,
     list_nightly: bool,
@@ -2709,10 +2732,11 @@ struct Options {
 }
 
 fn parse(args: &[String]) -> Result<Options, String> {
-    let usage = "usage: cargo xtask ci [--jobs N] [--group NAME | --list-groups | --list-nightly-groups | --list-run | --plan | --probe NAME]";
+    let usage = "usage: cargo xtask ci [--jobs N] [--group NAME | --share NAME | --list-groups | --list-nightly-groups | --list-run | --plan | --probe NAME]";
     let mut options = Options {
         jobs: None,
         group: None,
+        share: None,
         probe: None,
         list: false,
         list_nightly: false,
@@ -2731,6 +2755,7 @@ fn parse(args: &[String]) -> Result<Options, String> {
                 );
             }
             "--group" => options.group = Some(args.next().ok_or(usage)?.clone()),
+            "--share" => options.share = Some(args.next().ok_or(usage)?.clone()),
             "--probe" => options.probe = Some(args.next().ok_or(usage)?.clone()),
             "--list-groups" => options.list = true,
             "--list-nightly-groups" => options.list_nightly = true,
@@ -2826,6 +2851,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     if options.plan {
+        for line in shares::plan() {
+            println!("{line}");
+        }
         for line in plan(group_jobs) {
             println!("{line}");
         }
@@ -2873,9 +2901,23 @@ pub fn run(args: &[String]) -> Result<(), String> {
     for problem in flaky_problems(FLAKY_FILE, &known_probes()) {
         println!("== flaky list: {problem}");
     }
-    let label = options.group.clone().unwrap_or_else(|| "all".to_owned());
+    let label = options
+        .share
+        .clone()
+        .or_else(|| options.group.clone())
+        .unwrap_or_else(|| "all".to_owned());
     let began = Instant::now();
     let (reports, mut lines) = match options.group.as_deref() {
+        None if options.share.is_some() => {
+            shares::seed()?;
+            let inputs = shares::Inputs::from_env();
+            shares::same_plan(&inputs, std::env::var("CI_PLAN").ok().as_deref())?;
+            let steps = shares::steps(&label, &inputs, group_jobs)?;
+            (
+                dated_run(super::clock_probe::date_images_back, steps)?,
+                Vec::new(),
+            )
+        }
         None => {
             super::clock_probe::date_images_back()?;
             pooled_run(all_steps(pool_jobs), pool_jobs, Env::real())?
@@ -2890,6 +2932,29 @@ pub fn run(args: &[String]) -> Result<(), String> {
     };
     let retries = retries_so_far();
     let flakes = flaky_so_far();
+    if options.share.is_some()
+        && let Some(path) = std::env::var_os("GITHUB_OUTPUT")
+    {
+        use std::io::Write;
+        let retried: Vec<&str> = retries
+            .iter()
+            .filter(|r| r.second.is_some())
+            .map(|r| r.name.as_str())
+            .collect();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+            .and_then(|mut file| {
+                writeln!(
+                    file,
+                    "retries={}\nretried={}",
+                    retried.len(),
+                    retried.join(", ")
+                )
+            })
+            .map_err(|e| format!("GITHUB_OUTPUT: {e}"))?;
+    }
     lines.extend(retry_summary(&retries, &quarantined_so_far(), &flakes));
     let mut text = summary(&label, &reports, &lines);
     text.push_str(&format!("  total {:.0} s\n", began.elapsed().as_secs_f64()));
@@ -3006,7 +3071,10 @@ mod tests {
                 "net-ssh",
                 "net-wget",
                 "net-ec2-key",
-                "net-cwrelay",
+                "net-cwrelay off",
+                "net-cwrelay on",
+                "net-cwrelay slow",
+                "net-cwrelay restart",
                 "net-wgd",
                 "net-wgd break",
                 "net-wgd break-methods",
@@ -3032,6 +3100,7 @@ mod tests {
                 "nginx-probe cache",
                 "nginx-probe cache break",
                 "fast-scale",
+                "fast-scale limit",
                 "fast-switch",
                 "fast-switch-kill",
                 "fast-switch-idle",
@@ -3098,7 +3167,11 @@ mod tests {
     #[test]
     fn the_largest_group_is_within_one_probe_of_the_mean() {
         let Split { guests, .. } = split(&all_boot_names());
-        assert_eq!(guests[GUEST_GROUPS], WALKS);
+        assert!(guests[GUEST_GROUPS].iter().all(|n| is_walk(n)));
+        assert_eq!(
+            guests[GUEST_GROUPS].len(),
+            crate::layer_posix::walking_break_features().len() + 1
+        );
         let guests = &guests[..GUEST_GROUPS];
         let loads: Vec<u32> = guests
             .iter()
@@ -3491,8 +3564,8 @@ mod tests {
                 "{group} has no step"
             );
         }
-        // The matrix is the answer of `ci-scope`, which lists every group of `groups()`.
-        assert!(workflow.contains("fromJSON(needs.build.outputs.groups)"));
+        // The matrix is the answer of `ci-scope`: the shares of the groups of `groups()`.
+        assert!(workflow.contains("fromJSON(needs.build.outputs.shares)"));
         assert!(workflow.contains("cargo xtask ci-scope"));
         let names: Vec<&str> = steps.iter().map(|s| s.group.as_str()).collect();
         for name in names {
@@ -4437,7 +4510,7 @@ mod tests {
             !fetch.contains("cache/restore"),
             "no cache fallback in a test job"
         );
-        // The group job gives xtask its deadline: its 60-minute limit less 5 minutes.
+        // Each job of the matrix gives xtask its deadline: its 60-minute limit less 5 minutes.
         assert!(workflow.contains("timeout-minutes: 60\n    strategy:"));
         assert!(workflow.contains("CI_DEADLINE_S=$(( $(date +%s) + 3300 ))"));
         assert!(workflow.contains("name: ci-build-tree"));
@@ -4446,8 +4519,8 @@ mod tests {
             workflow
                 .matches("uses: ./.github/actions/fetch-build")
                 .count(),
-            4,
-            "the group jobs, doom-probe, nginx-probe and pkg fetch the build"
+            1,
+            "the jobs of the matrix fetch the build"
         );
     }
 }

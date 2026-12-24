@@ -3771,7 +3771,7 @@ fn main() {
         },
         Some("posix-el2") => posix_el2_probes(),
         Some("posix-resources") if args.get(1).map(String::as_str) == Some("breaks") => {
-            posix_resources_breaks()
+            (0..POSIX_RESOURCES_BREAK_PARTS).try_for_each(posix_resources_breaks)
         }
         Some("posix-resources") => posix_resources_probe(),
         Some("posix-sync") => posix_sync_probe(),
@@ -6014,6 +6014,11 @@ fn write_shared_boot_image(
             "the image {name} starts {program}, a program on relibc, and has no entropy service"
         ));
     }
+    // A build that names the development root reads its file: the keys are made where they are
+    // missing, so that no job depends on one that ran before it.
+    if env.iter().any(|(key, _)| *key == "STAFETO_PKG_ROOTS") {
+        keys::dev_keys(&root())?;
+    }
     // Keep virtio-drivers' zerocopy/alloc feature out of the heapless
     // responder's rand_chacha dependency graph.
     let (heapless, drivers): (Vec<_>, Vec<_>) =
@@ -6207,6 +6212,11 @@ fn write_elf_image(
     // (rootfs::layered). A program that only a package names is the
     // package's: the image holds no ELF file of its own for it, and none of
     // the notices that an image holds for a program in its table.
+    // An image with nginx holds the key and certificate of the probe CA. They are made here where
+    // they are missing, so that no job depends on one that ran before it in the same process.
+    if nginx_probe::key_files_of(name, &rootfs::files_of(name)).is_err() {
+        probe_ca::ensure(false)?;
+    }
     let rootfs::Layered {
         system,
         packages: layers,
@@ -9470,7 +9480,7 @@ fn posix_so_run(icount: bool, steps: bool) -> Result<(), String> {
 }
 
 fn posix_resources_probe() -> Result<(), String> {
-    let outcome = posix_resources_run(&[], false)?;
+    let outcome = posix_resources_run("boot-posix-resources.img", &[], false)?;
     for marker in [
         "posix-resources: accounts and supplementary groups ok",
         "posix-resources: NOFILE allocation and inherited limits ok",
@@ -9500,17 +9510,23 @@ fn posix_resources_probe() -> Result<(), String> {
 /// object) at the row of the data limit, with `break-mlock-no-commit` (mlock leaves lazy pages without
 /// frames) at the row of mlock and with `break-start-ignores-commit` (a start in SCHED_FIFO goes on without
 /// the frames of its stack) at the row of the failed start.
-fn posix_resources_breaks() -> Result<(), String> {
+fn posix_resources_breaks(part: usize) -> Result<(), String> {
+    // Each part boots an image of its own name, so that the parts run beside each other.
+    let image = POSIX_RESOURCES_BREAK_IMAGES[part];
     const LIMITS_OK: &str = "posix-resources: ARG_MAX 131072 and NGROUPS_MAX 32 ok";
     const PATHS_OK: &str = "posix-resources: pathnames of 4000 bytes ok";
     const MORE_OK: &str =
         "posix-resources: links, real IDs, descriptors and PATH with long pathnames ok";
     const STACK_OK: &str = "posix-resources: main stack of 1 MiB ok";
     // A start in SCHED_FIFO whose stack cannot get its frames fails (the probe's hook says so).
-    let outcome = posix_resources_run(&["probe-start-commit-fails"], false)?;
-    qemu::expect_marker(&outcome, STACK_OK)?;
-    println!("posix-resources breaks: a start in SCHED_FIFO with no frames for the stack fails");
-    for (feature, row, ok) in [
+    if part == 0 {
+        let outcome = posix_resources_run(image, &["probe-start-commit-fails"], false)?;
+        qemu::expect_marker(&outcome, STACK_OK)?;
+        println!(
+            "posix-resources breaks: a start in SCHED_FIFO with no frames for the stack fails"
+        );
+    }
+    let breaks = [
         (
             "break-setgroups-16",
             "posix-resources: 32 groups: set, 33 is EINVAL, fork, spawn, exec and the RAM file system's access check failed",
@@ -9556,9 +9572,14 @@ fn posix_resources_breaks() -> Result<(), String> {
             "posix-resources: main stack: a start in SCHED_FIFO without frames for the stack fails failed",
             STACK_OK,
         ),
-    ] {
+    ];
+    let of_part = breaks
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| at % POSIX_RESOURCES_BREAK_PARTS == part);
+    for (_, &(feature, row, ok)) in of_part {
         let features: &'static [&'static str] = Box::leak(Box::new([feature]));
-        let outcome = posix_resources_run(features, true)?;
+        let outcome = posix_resources_run(image, features, true)?;
         let caught = outcome.lines.iter().any(|l| l.contains(row));
         let finished = outcome.lines.iter().any(|l| l.contains(ok));
         if !caught || finished {
@@ -9569,6 +9590,9 @@ fn posix_resources_breaks() -> Result<(), String> {
         println!("posix-resources breaks: {feature} is caught by its row");
     }
     // The host tests of the pure walk fail with `..` applied to the text.
+    if part + 1 != POSIX_RESOURCES_BREAK_PARTS {
+        return Ok(());
+    }
     let out = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .current_dir(root())
         .args([
@@ -9590,7 +9614,18 @@ fn posix_resources_breaks() -> Result<(), String> {
     Ok(())
 }
 
+/// The images of the parts of the breaks of `posix-resources` (their files: `rootfs::twin`).
+pub(crate) const POSIX_RESOURCES_BREAK_IMAGES: [&str; 3] = [
+    "boot-posix-resources-breaks-1.img",
+    "boot-posix-resources-breaks-2.img",
+    "boot-posix-resources-breaks-3.img",
+];
+
+/// The jobs the breaks of `posix-resources` are dealt into.
+const POSIX_RESOURCES_BREAK_PARTS: usize = 3;
+
 fn posix_resources_run(
+    image_name: &'static str,
     extra: &'static [&'static str],
     broken: bool,
 ) -> Result<qemu::Outcome, String> {
@@ -9605,7 +9640,7 @@ fn posix_resources_run(
         programs[5].3 = extra;
         Box::leak(Box::new(programs))
     };
-    let image = build_boot_image("boot-posix-resources.img", programs, BOOT_PROFILE)?;
+    let image = build_boot_image(image_name, programs, BOOT_PROFILE)?;
     let kernel = probe_kernel(programs)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -13965,7 +14000,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job(budget_hog::PARTS[8].0, budget_hog::PARTS[8].1),
         job("posix-poll", posix_poll_probe),
         job("posix-poll breaks", posix_poll_breaks),
-        job("posix-resources breaks", posix_resources_breaks),
+        job("posix-resources breaks 1", || posix_resources_breaks(0)),
+        job("posix-resources breaks 2", || posix_resources_breaks(1)),
+        job("posix-resources breaks 3", || posix_resources_breaks(2)),
         job("layer-probe", || layer_probe::dispatch(&[])),
         job("layer-probe steps", || {
             layer_probe::dispatch(&["steps".to_owned()])
@@ -14370,9 +14407,6 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The cold walk of the data file service under the layer service (#922): the steps of the
         // loop, the STAT, the changes and the signal through a walk of 24 s, and its seven breaks.
         job("layer-steps walk", || layer_steps::walk(&qemu::VIRT)),
-        job("layer-steps walk breaks", || {
-            layer_steps::walk_breaks(&qemu::VIRT)
-        }),
         // The layer service and the data file service end and come back under a program that
         // keeps working (STALE for the descriptions of the old instance); the break that gives
         // every instance one epoch must fail it.
@@ -14650,7 +14684,18 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The boot script of EC2: the key of the instance from a fake of the metadata
         // service (IMDSv2) on the host, written for the SSH server. Also in the group `net`.
         job("net-ec2-key", || net_ec2_key::probe(&qemu::VIRT)),
-        job("net-cwrelay", || cwrelay_guest::probe(&qemu::VIRT)),
+        job("net-cwrelay off", || {
+            cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[0])
+        }),
+        job("net-cwrelay on", || {
+            cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[1])
+        }),
+        job("net-cwrelay slow", || {
+            cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[2])
+        }),
+        job("net-cwrelay restart", || {
+            cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[3])
+        }),
         // The VPN service `wgd` with a user-space peer of `lib/wg` (no root): the exchange over UDP
         // and ICMP, the kill, generation 2 with a new key and the exchange again, and the
         // snapshot that refuses a write. Its break (a snapshot that may be written) must stop the
@@ -14800,7 +14845,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // (the grant of the process service), the memory per connection,
         // a worker killed (the place of the grant comes back), and the quota
         // ending: connections refused, the worker alive.
-        job("fast-scale", || fast_scale::probe(&qemu::VIRT_1G)),
+        job("fast-scale", || fast_scale::stages(&qemu::VIRT_1G)),
+        job("fast-scale limit", || fast_scale::limit(&qemu::VIRT_1G)),
         // nginx on the stack as a consumer of the network service's switch: four workers
         // under nobody and httpd on one address, the guest's own turn to the shared address,
         // a worker killed under a stream of new connections, the wake after rest, the steps
@@ -14852,6 +14898,14 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
     // phase (stafeto#829). Its four faults are `cargo xtask layer-load breaks`, kept for the
     // probe workflow and the nightly run.
     list.push(job("layer-load", layer_load::probe));
+    // Each break of the walking probe is a job of its own: a boot and its build each, about eleven
+    // minutes of a runner in a row.
+    for feature in layer_posix::walking_break_features() {
+        let short = feature.trim_start_matches("break-");
+        list.push(job(&format!("layer-steps walk break {short}"), move || {
+            layer_posix::walking_breaks(&qemu::VIRT, Some(feature))
+        }));
+    }
     // os-test (a boot a suite) within its time budget; its passing tests
     // (tests/os-test/pass.txt) still pass (`ostest::finish`). Its boots
     // come after `ls`.

@@ -24,7 +24,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 mod full;
-pub use full::run as run_full_basic;
+pub use full::{run as run_full_basic, run_part as run_full_basic_part};
 
 use crate::jobs::Job;
 use crate::{
