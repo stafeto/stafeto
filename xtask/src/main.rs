@@ -17139,6 +17139,17 @@ const SMP_FIRST_LINE: &str = "smp: 4 CPUs, threads ran together on every CPU";
 const IDLE_PAIRS_BEGIN: &str = "smp idle bell  pairs begin";
 const IDLE_PAIRS_DONE: &str = "smp idle bell  pairs done";
 const IDLE_IRQ_DONE: &str = "smp idle bell  interrupt rounds done";
+/// The pairs take 2 to 3 s on a quiet host; a lost wake-up leaves the call for good, and the run is
+/// cut 20 s after they began.
+const IDLE_PAIRS: qemu::Stage<'static> = qemu::Stage {
+    after: IDLE_PAIRS_BEGIN,
+    until: IDLE_PAIRS_DONE,
+    within: Duration::from_secs(20),
+};
+/// The whole test init of a sound probe kernel that must come through the pairs: 20 to 30 s on a
+/// quiet host, and more than 60 s on one that lowers its clock. The limit of the pairs finds the
+/// hang, so this one leaves a slow host room.
+const PAIRS_BOOT_TIMEOUT: Duration = Duration::from_secs(180);
 /// The test of the place of a thread with a break, which runs before the pairs.
 const PLACE_BREAK_TEST: &str = "smp_thread_place_shows_a_wake_up_a_break_lost";
 /// The line of the rounds of the place test on a sound kernel (tests/init/src/smp.rs).
@@ -17310,12 +17321,7 @@ fn idle_probe_run(variant: Variant) -> Result<qemu::Outcome, String> {
     let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&image));
     cmd.args(["-smp", &SMP_CPUS.to_string()]);
     cmd.args(qemu::HEADLESS);
-    let stage = qemu::Stage {
-        after: IDLE_PAIRS_BEGIN,
-        until: IDLE_PAIRS_DONE,
-        within: Duration::from_secs(20),
-    };
-    let o = qemu::run_until_staged(cmd, TEST_TIMEOUT, Some(IDLE_IRQ_DONE), Some(stage))?;
+    let o = qemu::run_until_staged(cmd, TEST_TIMEOUT, Some(IDLE_IRQ_DONE), Some(IDLE_PAIRS))?;
     symbolize::backtrace(&o.lines, &a.elf);
     Ok(o)
 }
@@ -17505,7 +17511,13 @@ fn init_tests_in(
     if icount {
         cmd.args(qemu::ICOUNT);
     }
-    let o = run_until(cmd, TEST_TIMEOUT, None, &a.elf)?;
+    let o = if matches!(variant, Variant::WindowProbe | Variant::IdleProbe) {
+        let o = qemu::run_until_staged(cmd, PAIRS_BOOT_TIMEOUT, None, Some(IDLE_PAIRS))?;
+        symbolize::backtrace(&o.lines, &a.elf);
+        o
+    } else {
+        run_until(cmd, TEST_TIMEOUT, None, &a.elf)?
+    };
     let r = qemu::parse_report(&o.lines);
     let hvf = m.is_hvf();
     if hvf {
