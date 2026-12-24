@@ -2635,7 +2635,7 @@ impl Processes {
 
     /// The nearest instant of the kernel's scale at which a timer of the table is due.
     fn timer_next(&self) -> Option<u64> {
-        let (mono, calendar) = self.timers.earliest();
+        let (mono, calendar) = self.timers.earliest(self.timer_times());
         let calendar = calendar.and_then(|calendar| self.timer_instant(calendar));
         match (mono, calendar) {
             (Some(a), Some(b)) => Some(a.min(b)),

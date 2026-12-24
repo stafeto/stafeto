@@ -425,13 +425,15 @@ impl Timers {
 
     /// The nearest deadlines of the armed timers: the one on the kernel's
     /// scale and the one on the calendar.
-    pub fn earliest(&self) -> (Option<u64>, Option<u64>) {
+    pub fn earliest(&self, now: Now) -> (Option<u64>, Option<u64>) {
         let (mut mono, mut calendar) = (None::<u64>, None::<u64>);
         for s in self.slots.iter().filter(|s| s.used && s.armed) {
             let (nearest, at) = if s.real {
                 // A calendar timer looked at a moment ago waits for
-                // `not_before`, which is on the kernel's scale.
-                if s.not_before > 0 {
+                // `not_before`, which is on the kernel's scale. Once that instant
+                // has passed the deadline on the calendar says when: the calendar
+                // may have been set back under it.
+                if s.not_before > now.mono {
                     (&mut mono, s.not_before)
                 } else {
                     (&mut calendar, s.deadline)
@@ -584,7 +586,7 @@ mod tests {
             Setting::default()
         );
         assert_eq!(t.get(3, id, both(40 * MS)).unwrap().remaining, 60 * MS);
-        assert_eq!(t.earliest().0, Some(100 * MS));
+        assert_eq!(t.earliest(both(0)).0, Some(100 * MS));
         assert_eq!(t.next(both(99 * MS)), None);
         let slot = t.next(both(100 * MS)).unwrap();
         let e = t.expire(slot, both(100 * MS));
@@ -592,7 +594,7 @@ mod tests {
             (e.signal, e.value, e.count, e.alarm, e.owner),
             (10, 0x1234, 1, false, 3)
         );
-        assert_eq!(t.earliest().0, None);
+        assert_eq!(t.earliest(both(0)).0, None);
         assert_eq!(t.get(3, id, both(200 * MS)).unwrap(), Setting::default());
     }
 
@@ -605,7 +607,7 @@ mod tests {
         let slot = t.next(both(550 * MS)).unwrap();
         let e = t.expire(slot, both(550 * MS));
         assert_eq!(e.count, 4, "200, 300, 400, 500");
-        assert_eq!(t.earliest().0, Some(600 * MS));
+        assert_eq!(t.earliest(both(550 * MS)).0, Some(600 * MS));
         t.account(slot, e.count, false, false);
         assert_eq!(t.overrun(1, id, false).unwrap(), 3);
         // The next signal found the last one waiting: the overrun grows.
@@ -630,7 +632,7 @@ mod tests {
             .unwrap();
         t.set(1, b, Some(10_000), 0, now(100, 40_000), false)
             .unwrap();
-        assert_eq!(t.earliest(), (Some(10_000), Some(50_000)));
+        assert_eq!(t.earliest(now(100, 40_000)), (Some(10_000), Some(50_000)));
         assert_eq!(t.get(1, a, now(500, 40_400)).unwrap().remaining, 9_600);
         // The kernel's time alone does not make it due; b is.
         let (list, count) = t.due(now(20_000, 49_999));
@@ -650,6 +652,34 @@ mod tests {
         assert_eq!(
             t.get(1, a, now(20_000, 50_000)).unwrap().remaining,
             3_000_000
+        );
+    }
+
+    #[test]
+    fn a_calendar_set_back_leaves_a_short_period_no_instant_in_the_past() {
+        let mut t = Timers::new();
+        let id = t.create(1, 12, 0, false).unwrap();
+        let now = |mono, calendar| Now { mono, calendar };
+        let second = 1_000 * MS;
+        let (mono, calendar) = (100 * second, 500 * second);
+        t.set(1, id, Some(calendar), MS / 2, now(mono, calendar), true)
+            .unwrap();
+        let slot = t.next(now(mono, calendar)).unwrap();
+        t.expire(slot, now(mono, calendar));
+        // Looked at again MIN_INTERVAL later at the soonest.
+        assert_eq!(
+            t.earliest(now(mono, calendar)),
+            (Some(mono + MIN_INTERVAL), None)
+        );
+        // That instant passes with the calendar 10 s back: nothing is due, and the next
+        // instant is the deadline on the calendar, which lies ahead.
+        let later = now(mono + 2 * MIN_INTERVAL, calendar - 10 * second);
+        assert_eq!(t.due(later).1, 0);
+        let (kernel, on_calendar) = t.earliest(later);
+        assert_eq!(kernel, None);
+        assert!(
+            on_calendar.is_some_and(|at| at > later.calendar),
+            "{on_calendar:?}"
         );
     }
 
@@ -692,7 +722,10 @@ mod tests {
         let slot = t.find(1, id).unwrap();
         let first = t.expire(slot, both(1_000 + 99 * 16));
         assert_eq!(first.count, 100);
-        assert_eq!(t.earliest().0, Some(1_000 + 99 * 16 + MIN_INTERVAL));
+        assert_eq!(
+            t.earliest(both(1_000 + 99 * 16)).0,
+            Some(1_000 + 99 * 16 + MIN_INTERVAL)
+        );
         let later = 1_000 + 99 * 16 + MIN_INTERVAL;
         assert_eq!(t.due(both(later - 1)).1, 0);
         assert_eq!(t.due(both(later)).1, 1);
@@ -843,7 +876,7 @@ mod tests {
         let id = t.create_external(2, 36, 0x55).unwrap();
         // It never arms here: a setting only starts a new signal.
         t.set(2, id, None, 0, both(0), false).unwrap();
-        assert_eq!(t.earliest().0, None);
+        assert_eq!(t.earliest(both(0)).0, None);
         let e = t.fire(2, id, 1).unwrap();
         assert_eq!(
             (e.signal, e.value, e.count, e.alarm, e.owner),
