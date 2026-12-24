@@ -61,6 +61,8 @@ mod aws_otel;
 mod base_image;
 mod bash_dialog;
 mod blk_probe;
+mod boot_timeline;
+mod boot_timeline_run;
 mod budget_hog;
 mod budget_journal;
 mod busybox_tests;
@@ -4036,6 +4038,7 @@ fn main() {
             _ => Err("usage: cargo xtask disk-delay [data|root]".into()),
         },
         Some("net-try") => net_try::command(&args[1..]),
+        Some("boot-timeline") => boot_timeline_run::command(&args[1..]),
         Some("layer-load") => layer_load::command(&args[1..]),
         Some("layer-time") => layer_time::command(&args[1..]),
         Some("layer-cli") => layer_cli::command(&args[1..]),
@@ -14819,6 +14822,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The same image over a data volume that is walked after a stop that was not clean and
         // has no home of `user`: the home is made after the walk and the key lets `user` in.
         job("net-try walk", || net_try::command(&["walk".to_owned()])),
+        // The stamps of a start of that image through the EFI loader, to the first command over
+        // SSH: a phase of the boot timeline that is missing fails it (docs/boot-timeline.md).
+        job("net-boot-timeline", || boot_timeline_run::command(&[])),
         // The ordinary account: doas, the set-user-ID su and passwd, the account tools, the
         // refusal of the console to an ordinary account. Its reboot cases (`users persist`) are
         // run by the job `net-try`.

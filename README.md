@@ -143,6 +143,7 @@ The guide for operators and developers, with diagrams, is at https://stafeto.org
 | [docs/net-bench.md](docs/net-bench.md) | the measurement of HTTP on stafeto against Linux on Apple VZ, and its method |
 | [docs/nginx-bench.md](docs/nginx-bench.md) | the measurement of nginx on stafeto |
 | [docs/aws-bench.md](docs/aws-bench.md) | the measurement of HTTP on stafeto against Linux on AWS, and the expiry of every machine the AWS tool starts |
+| [docs/boot-timeline.md](docs/boot-timeline.md) | the stamps of a start, its timeline on QEMU, and the time to SSH against Linux on EC2 |
 | [docs/aws-monitoring.md](docs/aws-monitoring.md) | what an AWS instance reports with no agent (status checks, recovery, console output, a reboot alarm), the CloudFormation stack for the role and log groups, and the opt-in `cwrelay` reporter |
 | [docs/performance.md](docs/performance.md) | paired HTTP results on one vCPU, CPU cost and tail latency |
 | [docs/linux-guest.md](docs/linux-guest.md) | the Linux guest of the network measurement |
