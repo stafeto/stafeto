@@ -72,4 +72,6 @@ posix-credentials = { path = "../../lib/posix-credentials" }
 [target.'cfg(target_os = "none")'.dependencies]
 bootimg = { path = "../../lib/bootimg" }
 proto-loader = { path = "../../proto/loader" }
+posix-clock = { path = "../../lib/posix-clock" }
+proto-clock = { path = "../../proto/clock" }
 rt = { path = "../../lib/rt" }
