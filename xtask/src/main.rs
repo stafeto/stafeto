@@ -14054,6 +14054,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // `budget-breaks` runs the kernel and init breaks and the images in which a service binds
         // no budget, each of which the gates must fail.
         job("service-budget", || service_budget::run(&[])),
+        // The probe of the time budgets on one CPU and on four: the breaks below
+        // judge a broken kernel alone.
+        job("budget-hog", || budget_hog::run(&[])),
         // One job for each part of `budget-breaks`, so that a run can put them in its pool.
         job(budget_hog::PARTS[0].0, budget_hog::PARTS[0].1),
         job(budget_hog::PARTS[1].0, budget_hog::PARTS[1].1),
