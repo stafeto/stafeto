@@ -91,6 +91,9 @@ pub fn now_then_load(word: &core::sync::atomic::AtomicU64) -> (u64, u64) {
 /// nothing came between that reading and the store: an exception of any kind (preemption, an
 /// interrupt, a move to another processor, a hypervisor taking the virtual one away) clears the
 /// exclusive monitor and the store writes nothing. The caller is the only writer of `word`.
+/// No barrier stands inside the pair. A counter read that has not retired when an exception comes
+/// is made again after it, and one the processor makes a little early costs no more than the
+/// margin the caller leaves in `limit`.
 /// False when nothing was written.
 #[inline(always)]
 pub fn store_release_before(word: &core::sync::atomic::AtomicU64, next: u64, limit: u64) -> bool {
@@ -100,7 +103,6 @@ pub fn store_release_before(word: &core::sync::atomic::AtomicU64, next: u64, lim
     unsafe {
         asm!(
             "ldxr {old}, [{word}]",
-            "isb",
             "mrs {ticks}, cntvct_el0",
             "cmp {ticks}, {limit}",
             "b.hi 2f",

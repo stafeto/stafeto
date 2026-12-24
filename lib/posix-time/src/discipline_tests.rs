@@ -246,3 +246,101 @@ fn the_closed_loop_stays_bounded_with_noise_and_a_growing_poll() {
         }
     }
 }
+
+/// What `ntpd_loop` saw: greatest offsets in ns past 6 h and past 24 h, the frequency left
+/// in thousandths of a ppm and the count of steps.
+struct Days {
+    steps: usize,
+    past_6h: i64,
+    past_24h: i64,
+    left: i64,
+}
+
+/// Two days of the loop under the rules of BusyBox ntpd with one server, a guest an hour
+/// behind at the start: a step past 1 s; the first 11 and more samples leave the frequency
+/// alone (STA_FREQHOLD, one more for each 32 ms of the first offset); the poll interval goes
+/// from 32 s to 4096 s by the offset against the jitter; the constant is the poll exponent less
+/// four, and one less for an offset of twice the jitter; the offset sent is within 500 ms.
+fn ntpd_loop(drift: i64, noise: i64) -> Days {
+    let (mut d, mut anchor) = (Discipline::new(), Anchor::default());
+    let mut rng = Noise(0x1234_5678_9abc_def1);
+    let hour = 3600 * SECOND;
+    let server = |mono: u64| {
+        i128::from(mono) - i128::from(mono) * i128::from(drift) / 1_000_000 + i128::from(hour)
+    };
+    let mut mono = SECOND;
+    anchor.value_ns = i128::from(mono);
+    anchor.monotonic_ns = mono;
+    let (mut poll, mut count) = (5u32, 0i32);
+    let (mut jitter, mut last) = (0.002f64, 0.0f64);
+    let mut hold: Option<u32> = None;
+    let mut days = Days {
+        steps: 0,
+        past_6h: 0,
+        past_24h: 0,
+        left: 0,
+    };
+    while mono < 48 * hour {
+        let mut offset =
+            (server(mono) - anchor.realtime_ns(mono).unwrap()) as i64 + rng.next(noise);
+        let seconds = offset as f64 / 1e9;
+        let step = seconds.abs() > 1.0;
+        let mut ratio = 0;
+        if step {
+            days.steps += 1;
+            anchor.value_ns = anchor.realtime_ns(mono).unwrap() + i128::from(offset);
+            anchor.monotonic_ns = mono;
+            d.stepped(&mut anchor, mono);
+            (poll, count, offset, last) = (poll.clamp(5, 9), 0, 0, 0.0);
+        } else {
+            if mono > 6 * hour {
+                days.past_6h = days.past_6h.max(offset.abs());
+            }
+            if mono > 24 * hour {
+                days.past_24h = days.past_24h.max(offset.abs());
+            }
+            ratio = (seconds.abs() / jitter) as u32;
+            let square = jitter * jitter;
+            jitter = (square + ((seconds - last) * (seconds - last) - square) / 4.0)
+                .sqrt()
+                .max(0.002);
+            last = seconds;
+        }
+        let micros = offset.clamp(-500 * MS, 500 * MS) / 1000;
+        let left = hold.get_or_insert(11 + (micros >> 15).unsigned_abs() as u32);
+        let held = *left > 0;
+        *left = left.saturating_sub(1);
+        let constant = (poll - 4).saturating_sub(u32::from(ratio >= 2));
+        let mut request = ntpd(micros * 1000, constant);
+        if held {
+            request.status |= status::FREQHOLD;
+        }
+        adjust(&mut d, &mut anchor, request, mono);
+        if !step {
+            count += if ratio <= 4 { 5 } else { -2 * poll as i32 };
+            if count > 40 {
+                (poll, count) = ((poll + 1).min(12), 0);
+            } else if count < -40 || (ratio > 4 && poll > 9) {
+                (poll, count) = ((poll - 1).max(5), 0);
+            }
+        }
+        mono += SECOND << poll;
+    }
+    days.left = ((anchor.rate + drift * PPM) * 1000) / PPM;
+    days
+}
+
+#[test]
+fn the_loop_of_ntpd_settles_at_every_drift_up_to_500_ppm() {
+    for drift in [-500, -250, -100, 0, 100, 250, 500] {
+        for noise in [MS / 10, MS, 5 * MS] {
+            let found = ntpd_loop(drift, noise);
+            let what = (drift, noise, found.past_6h, found.past_24h, found.left);
+            std::println!("ntpd loop {what:?}");
+            assert_eq!(found.steps, 1, "{what:?}");
+            assert!(found.past_6h < 80 * MS, "{what:?}");
+            assert!(found.past_24h < 10 * MS + 3 * noise, "{what:?}");
+            assert!(found.left.abs() < 1000, "{what:?}");
+        }
+    }
+}

@@ -37,6 +37,10 @@ impl Time {
         if value < 0 {
             return Err(Error::Invalid);
         }
+        // A division of 64 bits for every time up to the year 2554.
+        if let Ok(value) = u64::try_from(value) {
+            return Ok(Self::from_mono(value));
+        }
         Ok(Self {
             seconds: (value / SECOND).try_into().map_err(|_| Error::Overflow)?,
             nanos: (value % SECOND) as i64,
@@ -245,6 +249,19 @@ mod tests {
     fn time(seconds: i64, nanos: i64) -> Time {
         Time { seconds, nanos }
     }
+    #[test]
+    fn a_value_splits_alike_on_both_sides_of_64_bits() {
+        for value in [0, i128::from(u64::MAX), i128::from(u64::MAX) + 1] {
+            let time = Time::from_value(value).unwrap();
+            assert_eq!(
+                i128::from(time.seconds) * SECOND + i128::from(time.nanos),
+                value
+            );
+            assert!((0..1_000_000_000).contains(&time.nanos));
+        }
+        assert_eq!(Time::from_value(-1), Err(Error::Invalid));
+    }
+
     #[test]
     fn a_clock_may_start_after_the_epoch_unset() {
         let c = Clock::starting_at(1_000, 62_500_000, 1_000_000).unwrap();
