@@ -1130,11 +1130,12 @@ const SPORADIC_PROGRAMS: [ImageProgram; 10] = {
     programs
 };
 /// The image of the core file probe (tests/core-probe): the services of the
-/// file probes and the loader, for `fork`, with the probe under the name of
-/// their program.
-const CORE_PROGRAMS: [ImageProgram; 8] = [
-    ("init", "init", INIT_STACK_SIZE, &["table-posix-files"]),
+/// probe of POSIX processes and the loader, for `fork`, with the probe under
+/// the name of its program.
+const CORE_PROGRAMS: [ImageProgram; 9] = [
+    ("init", "init", INIT_STACK_SIZE, &["table-posix-procs"]),
     ("ramfs", "ramfs", RAMFS_STACK_SIZE, &[]),
+    ("pipe", "pipe", PIPE_STACK_SIZE, &[]),
     (
         "posix-process-service",
         "posix-process-service",
@@ -1142,15 +1143,15 @@ const CORE_PROGRAMS: [ImageProgram; 8] = [
         &[],
     ),
     ("posix-clock-service", "posix-clock-service", 64 * 1024, &[]),
-    ("posix-files", "core-probe", POSIX_STACK_SIZE, &[]),
+    ("posix-procs", "core-probe", POSIX_STACK_SIZE, &[]),
     ("loader", "loader", 0, &[]),
     ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
     ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
 ];
 /// The same with a core of the thread that died alone (`core-probe breaks`).
-const CORE_BREAK_PROGRAMS: [ImageProgram; 8] = {
+const CORE_BREAK_PROGRAMS: [ImageProgram; 9] = {
     let mut programs = CORE_PROGRAMS;
-    programs[4].3 = &["break-core-one-thread"];
+    programs[5].3 = &["break-core-one-thread"];
     programs
 };
 const BUSYBOX_PROGRAMS: [ImageProgram; 7] = [
@@ -11902,12 +11903,12 @@ fn core_run(
     let output = run_until(
         cmd,
         Duration::from_secs(240),
-        Some("init: posix-files ended"),
+        Some("init: posix-procs ended"),
         &kernel.elf,
     )?;
     qemu::expect_marker(
         &output,
-        "init: posix-files ended: exit code 0, not restarted",
+        "init: posix-procs ended: exit code 0, not restarted",
     )?;
     let exe = root()
         .join("target/aarch64-unknown-none")

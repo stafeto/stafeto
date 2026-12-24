@@ -2623,7 +2623,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         "boot-core.img" | "boot-core-break.img" => {
             let mut files = vec![
                 dir("/bin"),
-                file("/bin/core-child", 0o755, ROOT, "posix-files"),
+                file("/bin/core-child", 0o755, ROOT, "posix-procs"),
                 dir("/dev"),
             ];
             files.extend(devices());
