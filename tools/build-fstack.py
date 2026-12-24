@@ -40,9 +40,9 @@ import subprocess
 import sys
 import tarfile
 import time
-from urllib.request import urlopen
 
 import importlib.util
+import netfetch
 import pkgdesc
 
 
@@ -166,15 +166,10 @@ def unpack(log: Path, again: bool = False) -> None:
     `again` takes back only the files the patch changes, for a rebuild of
     the tree in place (the objects of make stay)."""
     archive = WORK / "f-stack.tar.gz"
-    if not archive.exists():
-        partial = archive.with_suffix(".part")
-        with urlopen(URL) as response, partial.open("wb") as out:
-            shutil.copyfileobj(response, out)
-        partial.rename(archive)
+    # SHA256 is of the tar inside, which stays when GitHub compresses it anew.
+    netfetch.download(URL, archive,
+                      check=lambda file: sha256(gzip.decompress(file.read_bytes())).hexdigest() == SHA256)
     tar = gzip.decompress(archive.read_bytes())
-    if sha256(tar).hexdigest() != SHA256:
-        archive.unlink()
-        raise SystemExit("the F-Stack archive has an unexpected SHA-256")
     if again:
         with tarfile.open(fileobj=io.BytesIO(tar)) as members:
             top = members.getnames()[0].split("/")[0]

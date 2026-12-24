@@ -52,6 +52,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # `python3 -I` leaves the directory out
+import netfetch  # noqa: E402
 from pkg_host import pkg_host  # noqa: E402
 
 PAGES = pkg_host()
@@ -309,8 +310,7 @@ def check_drafts(series: str, tag: str, releases: list[dict]) -> None:
 def download(url: str) -> bytes:
     if not url.startswith(RELEASES + "/"):
         raise Refusal(f"{url} is no file of a release of stafeto/stafeto")
-    with urllib.request.urlopen(url, timeout=120) as reply:
-        return reply.read()
+    return netfetch.read(url)
 
 
 def fetch_copy(series: str, releases: list[dict], out: Path, get=download, floor: tuple[int, ...] | None = None,
@@ -375,7 +375,7 @@ def new_files(directory: Path) -> list[Path]:
 
 def fetch_text(url: str):
     try:
-        with urllib.request.urlopen(url, timeout=60) as reply:
+        with netfetch.open_url(url, timeout=60) as reply:
             return reply.read().decode()
     except urllib.error.HTTPError as e:
         if e.code == 404:
@@ -386,7 +386,7 @@ def fetch_text(url: str):
 def head(url: str) -> tuple[int, int | None]:
     request = urllib.request.Request(url, method="HEAD")
     try:
-        with urllib.request.urlopen(request, timeout=60) as reply:
+        with netfetch.open_url(request, timeout=60) as reply:
             length = reply.headers.get("Content-Length")
             return reply.status, int(length) if length else None
     except urllib.error.HTTPError as e:

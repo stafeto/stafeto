@@ -57,6 +57,7 @@ mod wfd_lock_tests;
 
 mod abi_fingerprint;
 mod aws;
+mod aws_otel;
 mod base_image;
 mod bash_dialog;
 mod blk_probe;
@@ -1281,6 +1282,9 @@ pub(crate) fn aws_qemu_program_list(layered: bool, timed: bool) -> Vec<ImageProg
     };
     programs.extend(SHELL_SERVICES_LAST.iter().filter(|p| p.0 == "virtio-rng"));
     console_feed(&mut programs);
+    if aws_otel::requested() {
+        aws_otel::add(&mut programs);
+    }
     programs
 }
 
@@ -1520,6 +1524,9 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
             break_aenq
         };
         programs.push(("netd", "netd", net::NETD_STACK_SIZE, net_features));
+        if aws_otel::requested() {
+            aws_otel::add(&mut programs);
+        }
         programs
     }
 }
@@ -5529,7 +5536,9 @@ fn has_console_service(programs: &[ImageProgram]) -> bool {
 /// pieces (`Variant::KeepPieces`) when it has none, so that `Untag` puts a line back whole
 /// when another writer's record lands between its pieces (#702, #711).
 fn probe_variant(programs: &[ImageProgram]) -> Variant {
-    if has_console_service(programs) {
+    if aws_otel::requested() && programs.iter().any(|p| p.0 == "traced") {
+        Variant::Stamps
+    } else if has_console_service(programs) {
         Variant::Normal
     } else {
         Variant::KeepPieces
@@ -14990,6 +14999,8 @@ fn host_tests() -> Result<(), String> {
         "tools/test_nginx_answer.py",
         "tools/test_linux_guest.py",
         "tools/test_otlp_receiver.py",
+        "tools/test_netfetch.py",
+        "tools/test_cport_fetch.py",
     ] {
         run_cmd(
             Command::new("python3")
@@ -15009,6 +15020,16 @@ fn host_tests() -> Result<(), String> {
         "--lib",
         "--features",
         "table-pi5,pi5-shell-net",
+    ]))?;
+    // The tables of the debug image of EC2 (`aws image --otel`) have a record more.
+    run_cmd(cargo().args([
+        "test",
+        "--package",
+        "init",
+        "--lib",
+        "--features",
+        "table-aws,aws-otel",
+        "the_debug_tables",
     ]))?;
     run_cmd(cargo().env("STAFETO_REQUIRE_LIBC_SO", "1").args([
         "test",
