@@ -46,13 +46,15 @@ libraries and dynamic executables with TLS are unsupported. Use `-static` for
 C programs with thread-local variables. Leave `RUSTFLAGS` unset: Cargo would
 drop the kit's flags and select Linux startup objects.
 
-For a guest with SSH enabled and a writable executable home directory, set
-`GUEST` to its login and address. Run on the host:
+For a guest with SSH enabled, set `GUEST` to its login and address. The files go
+to `/tmp`: on the AWS image a program does not run from the home directory or
+from `/data` (`EACCES`). `/tmp` is in memory and empty after a reboot. Run on
+the host:
 
 ```sh
 GUEST=user@192.0.2.10
 for f in hello-c hello-static hello-std; do
-    ssh "$GUEST" "cat > $f && chmod 755 $f && ./$f" < "$f" || break
+    ssh "$GUEST" "cat > /tmp/$f && chmod 755 /tmp/$f && /tmp/$f" < "$f" || break
 done
 ```
 

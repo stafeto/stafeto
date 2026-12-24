@@ -1,12 +1,12 @@
 # Status details
 
-The README gives the short picture; this page keeps the details of each part of the system and its known limits. Numbers are from `main` after #847 (3 December 2026), unless a section names its own step or date. `cargo test -p xtask release_docs` holds the figures that this page shares with the README to each other and to the tree.
+The README gives the short picture; this page keeps the details of each part of the system and its known limits. The size of the kernel and the number of system calls are those of this tree. A measurement whose section names no step or date of its own is from `main` after #847 (3 December 2026). `cargo test -p xtask release_docs` holds the figures that this page shares with the README to each other and to the tree.
 
 **What the system claims.** It is soft real time with measured bounds: the bounds of the kernel and of the services come from measurement under `-icount` and on the machines below, and they are enforced in CI. It claims no hard real time and no proof of a worst-case time (`cargo xtask wcet` gives a first static estimate that is far above the measures, with loops that have no bound yet). SMP runs on up to 8 CPUs and is tested on 4 in QEMU. Nothing is claimed about network speed against Linux except the single measurement with its conditions in the section on the network. The series of packages 0.3 and 0.4 were last signed on 30 November 2026 and no fixes are backported to them.
 
 **Boot and machines.** The kernel boots as an arm64 Image from EL2 or EL1,
 turns on the MMU, reads the device tree and checks its boot image. It runs
-on four kinds of machine:
+on five kinds of machine:
 
 - QEMU `virt` under emulation (TCG), with GICv2 or GICv3;
 - QEMU with HVF on a Mac with Apple silicon, on Apple's GICv3 and on
@@ -15,7 +15,9 @@ on four kinds of machine:
   with the Virtio PCI console driven by a user-space service
   (`cargo xtask vz`);
 - AWS EC2 Graviton (t4g.small, 2 vCPUs, in `eu-central-1`), booted through an
-  EFI loader, with the ENA network device and an NVMe data volume.
+  EFI loader, with the ENA network device and an NVMe data volume;
+- a Raspberry Pi 5 on its four CPUs, experimental, with Ethernet and SSH
+  (`docs/pi5-boot.md`).
 
 **Kernel.** 41 system calls, the same on every machine, over 64-bit handles
 with rights: processes, threads, channels, sessions, timers, memory
@@ -361,9 +363,9 @@ These figures describe that workload and give no general ranking. `docs/net-benc
 
 **Packages and AWS.** Programs are packages with one description file each,
 signed, with a signed index per series (`docs/packages.md`,
-`docs/release.md`). The public AWS image of 0.9.2 (`ami-0c0439a3d2463aa6e` in `eu-central-1`; the image of 0.9.1 is closed) is described in the notes of 0.9.0 and 0.9.2 (a t4g.small, a second
+`docs/release.md`). The public AWS image of a release is named in its notes (`docs/releases/`) and described in the notes of 0.9.0, 0.9.2 and 0.10.0 (a t4g.small, a second
 2 GiB data volume that keeps the SSH host key, the accounts and the layers,
-SSH as `user` with `doas`; the notes say what a launcher meets and which root the image has). The packages of the series 0.8 and 0.9 are published from a host of their own under the owner's domain and signed with a new release key that the root key certifies; the notes of 0.8.0 say how the series 0.6 and 0.7 stay, and the series 0.9 is published there the same way. A series of packages
+SSH as `user` with `doas`; the notes say what a launcher meets and which root the image has). The packages of the series 0.8, 0.9 and 0.10 are published from a host of their own under the owner's domain and signed with a new release key that the root key certifies; the notes of 0.8.0 say how the series 0.6 and 0.7 stay, and the series 0.9 and 0.10 are published there the same way. A series of packages
 is supported while it gets the weekly signature: the newest and each older one
 for 30 days after its successor opened. The series 0.3 and 0.4 were last signed
 on 30 November 2026 and no fixes are backported to them (their nginx 1.30.6
@@ -414,7 +416,7 @@ merge; since 4 December 2026 the workflows of GitHub Actions are in the tree and
   T (5 ms) from the levels 33 and above (the network service and real-time work) and, once
   its budget is spent, works at level 32, above every POSIX process. For the levels at or
   below 32 these three are services without a budget, and the share of 20 % of CPU 0 for the
-  levels below the budgets is not promised in the series 0.9. A service that works at level 1 once its
+  levels below the budgets is not promised in the series 0.10. A service that works at level 1 once its
   budget is spent, with its own work in a thread of its own, needs kernel support and is planned for a later release.
 - The only board is a Raspberry Pi 5, experimental (`docs/pi5-boot.md`); no measurement of it is published.
 - `fork` copies everything the layer maps, with no copy on write (about
