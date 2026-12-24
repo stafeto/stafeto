@@ -2091,6 +2091,9 @@ enum Variant {
     CpuOnRefused,
     /// CPU 1 fails a check right after it is up (`smp_cpu_check`).
     CpuCheckProbe,
+    /// The reader of the queue of commands steps over a position not yet
+    /// filled (`cmd_queue_break`).
+    TestCmdSkip,
     /// Every CPU writes lines at once, with and without a window over the console's
     /// port (`smp_console`), and the same with no lock on the port.
     ConsoleProbe,
@@ -2378,7 +2381,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 130] = [
+    const ALL: [Variant; 131] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2404,6 +2407,7 @@ impl Variant {
         Variant::OverflowProbe,
         Variant::CpuOnRefused,
         Variant::CpuCheckProbe,
+        Variant::TestCmdSkip,
         Variant::ConsoleProbe,
         Variant::ConsoleNoPortLock,
         Variant::WindowProbe,
@@ -2542,6 +2546,7 @@ impl Variant {
             Variant::OverflowProbe => Some("overflow-probe"),
             Variant::CpuOnRefused => Some("cpu-on-refused"),
             Variant::CpuCheckProbe => Some("cpu1-check-probe"),
+            Variant::TestCmdSkip => Some("ktest,break-cmd-skip"),
             Variant::ConsoleProbe => Some("console-probe"),
             Variant::ConsoleNoPortLock => Some("break-port-lock"),
             Variant::WindowProbe => Some("window-probe"),
@@ -2702,6 +2707,7 @@ impl Variant {
             Variant::OverflowProbe => "stafeto-overflow",
             Variant::CpuOnRefused => "stafeto-cpu-on",
             Variant::CpuCheckProbe => "stafeto-cpu-check",
+            Variant::TestCmdSkip => "stafeto-ktest-cmd-skip",
             Variant::ConsoleProbe => "stafeto-console",
             Variant::ConsoleNoPortLock => "stafeto-console-no-lock",
             Variant::WindowProbe => "stafeto-window",
@@ -3390,6 +3396,8 @@ commands:
   random-restart-breaks run the probe of the restart of the entropy service with a loader that keeps a closed session, a layer that never reconnects, and both, and the probe of EntropyRejoin with a layer that never asks, a process service with no check of a second session, of the instance a process was born under, or of the limit: each must fail
   posix-random-restart end the entropy service while programs start, on one CPU and on four: every program has AT_RANDOM and getentropy; programs with no channel to init get new sessions through the process service
   console-strip-break the init tests on a kernel whose port shows the headers of the pieces of long lines: the check of the wire must fail
+  cmd-queue-break  run the kernel tests with a reader of the queue of commands
+            that steps over a position not yet filled: the test of the order must fail
   seed-breaks run the kernel tests with the boot seed left in the device tree: the test of the wipe must fail, and only it; then the identity seed left there, and the device tree copied for init before the seeds left it
   pi5-ssh    the image of the Raspberry Pi 5 release on QEMU: the public key of the command line opens the account user over SSH and one server runs after the shell came back three times; with no key or a damaged one the port stays closed; a launcher that runs the boot script in each instance must be caught
   device-tree the Ethernet address of an alias of the device tree reaches a program under QEMU: from local-mac-address, from mac-address, none without the alias and none for a tree above 1 MiB
@@ -3524,6 +3532,7 @@ fn main() {
         Some("its-lpis") => its_lpis(),
         Some("its-breaks") => its_breaks(),
         Some("seed-breaks") => seed_breaks(),
+        Some("cmd-queue-break") => cmd_queue_break(),
         Some("device-tree") => device_tree::run(),
         Some("console-strip-break") => console_strip_break(),
         Some("random-breaks") => entropy::random_breaks(),
@@ -5099,6 +5108,26 @@ const SEED_TEST: &str = "boot_seed_is_taken_and_cleared_in_the_tree";
 const IDENTITY_TEST: &str = "identity_seed_is_taken_and_cleared_in_the_tree";
 /// The test init's test of the copy of the device tree.
 const TREE_COPY_TEST: &str = "init_device_tree_is_a_read_only_copy_with_no_seed";
+
+/// `cargo xtask cmd-queue-break`: the kernel tests with a queue of commands
+/// whose reader steps over a position that a writer took and did not fill
+/// (`break-cmd-skip`) fail the test of the order and no other; the same test
+/// passes in every other run of the kernel tests.
+fn cmd_queue_break() -> Result<(), String> {
+    let a = build(Variant::TestCmdSkip)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
+    cmd.args(qemu::HEADLESS);
+    let o = run_until(cmd, TEST_TIMEOUT, None, &a.elf)?;
+    let r = qemu::parse_report(&o.lines);
+    match r.failed.as_slice() {
+        [(name, why)] if name == "command_queue_keeps_the_order" => {
+            println!("cmd-queue-break: a reader that steps over a position is caught ({why})");
+            Ok(())
+        }
+        [] => Err("the break (a position stepped over) passed the kernel tests".into()),
+        other => Err(format!("the break failed other tests: {other:?}")),
+    }
+}
 
 /// `cargo xtask seed-breaks`: the kernel tests of the first image with the
 /// boot seed left in the device tree (`break-seed-wipe`) fail the test of
@@ -14008,6 +14037,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("its lpis", its_lpis),
         job("its breaks", its_breaks),
         job("seed breaks", seed_breaks),
+        job("cmd queue break", cmd_queue_break),
         job("device tree", device_tree::run),
         job("pi5 ssh", pi5_ssh::run),
         job("console strip break", console_strip_break),

@@ -10,51 +10,215 @@ use loom::thread;
 const RING: usize = 2;
 include!(env!("STAFETO_MODEL"));
 
+// The queue of commands to one CPU (kernel/src/cmd.rs), two places here. A
+// reader takes one value at a time.
+
+fn queue() -> Arc<Queue> {
+    Arc::new(Queue::new())
+}
+
 #[test]
 fn command_fifo() {
     loom::model(|| {
-        let ring = Arc::new(Ring::new());
-        let reader = ring.clone();
+        let queue = queue();
+        let reader = queue.clone();
         let task = thread::spawn(move || reader.pop());
-        ring.push(11);
-        ring.push(22);
+        queue.push(11);
+        queue.push(22);
         let first = task.join().unwrap();
         assert_eq!(
-            first.or_else(|| ring.pop()),
+            first.or_else(|| queue.pop()),
             Some(11),
             "control: command_fifo"
         );
-        assert_eq!(ring.pop(), Some(22), "control: command_fifo");
-        assert!(ring.is_empty());
+        assert_eq!(queue.pop(), Some(22), "control: command_fifo");
+        assert!(queue.is_empty());
+    });
+}
+
+#[test]
+fn command_publishes() {
+    loom::model(|| {
+        let queue = queue();
+        let word = Arc::new(AtomicUsize::new(0));
+        let reader = queue.clone();
+        let seen = word.clone();
+        let task = thread::spawn(move || {
+            if reader.pop().is_some() {
+                assert_eq!(
+                    seen.load(Ordering::Relaxed),
+                    42,
+                    "control: command_publishes"
+                );
+            }
+        });
+        word.store(42, Ordering::Relaxed);
+        queue.push(11);
+        task.join().unwrap();
+    });
+}
+
+#[test]
+fn writers_race() {
+    loom::model(|| {
+        let queue = queue();
+        let writers = [11, 22].map(|value| {
+            let queue = queue.clone();
+            thread::spawn(move || queue.push(value))
+        });
+        let mut got = [queue.pop(), None, None];
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        got[1] = queue.pop();
+        got[2] = queue.pop();
+        let mut values: Vec<usize> = got.into_iter().flatten().collect();
+        values.sort_unstable();
+        assert_eq!(values, [11, 22], "control: writers_race");
+    });
+}
+
+/// A writer stands between `claim` and `fill` while another writes after it.
+#[test]
+fn interrupted_writer() {
+    loom::model(|| {
+        let queue = queue();
+        let at = queue.claim();
+        let second = queue.clone();
+        let task = thread::spawn(move || second.push(22));
+        assert_eq!(queue.pop(), None, "control: interrupted_writer");
+        task.join().unwrap();
+        assert_eq!(queue.pop(), None, "control: interrupted_writer");
+        queue.fill(at, 11);
+        assert_eq!(queue.pop(), Some(11), "control: interrupted_writer");
+        assert_eq!(queue.pop(), Some(22), "control: interrupted_writer");
+    });
+}
+
+/// A sender that posts once gets its turn while another posts again after each
+/// take: the order is that of the positions, whatever the sender's number.
+#[test]
+fn late_sender() {
+    loom::model(|| {
+        let queue = queue();
+        queue.push(11);
+        // The position of the sender that the CPU numbers put last, taken
+        // before the busy sender posts again and filled at any time later.
+        let at = queue.claim();
+        let late = queue.clone();
+        let task = thread::spawn(move || late.fill(at, 99));
+        // The reader takes one command and the busy sender posts again.
+        assert_eq!(queue.pop(), Some(11), "control: late_sender");
+        queue.push(11);
+        let early = queue.pop();
+        assert!(early.is_none_or(|v| v == 99), "control: late_sender");
+        task.join().unwrap();
+        assert_eq!(
+            early.or_else(|| queue.pop()),
+            Some(99),
+            "control: late_sender"
+        );
+        assert_eq!(queue.pop(), Some(11), "control: late_sender");
+    });
+}
+
+#[test]
+#[should_panic(expected = "a queue of commands is full")]
+fn full_queue() {
+    loom::model(|| {
+        let queue = queue();
+        queue.push(11);
+        queue.push(22);
+        queue.push(33);
+        panic!("control: full_queue");
     });
 }
 
 #[test]
 fn slot_reuse() {
     loom::model(|| {
-        let ring = Arc::new(Ring::new());
-        ring.push(11);
-        ring.push(22);
+        let queue = queue();
+        queue.push(11);
+        queue.push(22);
         // Initialize the witness before spawning, so lazy initialization
         // cannot synchronize the reader with the observation below.
         assert!(!READ.load(Ordering::Relaxed));
-        let writer = ring.clone();
+        let writer = queue.clone();
         let task = thread::spawn(move || {
             // Only push when there is room. The relaxed probe gives no ordering
-            // to the slot access; push rechecks head with Acquire.
+            // to the slot access; fill rechecks head with Acquire.
             let reused = writer.head.0.load(Ordering::Relaxed) == 1;
             if reused {
                 writer.push(33);
             }
             reused
         });
-        assert_eq!(ring.pop(), Some(11));
+        assert_eq!(queue.pop(), Some(11));
         if !task.join().unwrap() {
-            ring.push(33);
+            queue.push(33);
         }
-        assert_eq!(ring.pop(), Some(22));
-        assert_eq!(ring.pop(), Some(33));
-        assert!(ring.is_empty());
+        assert_eq!(queue.pop(), Some(22));
+        assert_eq!(queue.pop(), Some(33));
+        assert!(queue.is_empty());
+    });
+}
+
+/// A full queue, then the thread of the oldest position posts again once its
+/// flags are taken: the writer sees the place free.
+#[test]
+fn repost_after_take() {
+    loom::model(|| {
+        let queue = queue();
+        let pending = Arc::new(AtomicU8::new(0));
+        assert!(post(&pending, 1));
+        queue.push(11);
+        queue.push(22);
+        let writer = queue.clone();
+        let flags = pending.clone();
+        let task = thread::spawn(move || {
+            let fresh = post(&flags, 2);
+            if fresh {
+                writer.push(11);
+            }
+            fresh
+        });
+        assert_eq!(queue.pop(), Some(11));
+        take(&pending);
+        let fresh = task.join().unwrap();
+        assert_eq!(queue.pop(), Some(22));
+        assert_eq!(queue.pop(), fresh.then_some(11));
+    });
+}
+
+/// The writer of the position that reuses a place never saw the reader itself:
+/// what it knows of `head` comes down the chain of `tail` from the writer that
+/// posted the taken thread again.
+#[test]
+fn chain_carries_head() {
+    loom::model(|| {
+        let queue = queue();
+        let pending = Arc::new(AtomicU8::new(0));
+        assert!(post(&pending, 1));
+        queue.push(11);
+        let writer = queue.clone();
+        let flags = pending.clone();
+        let again = thread::spawn(move || {
+            if post(&flags, 2) {
+                writer.push(11);
+            }
+        });
+        let other = queue.clone();
+        let next = thread::spawn(move || {
+            // Only the third position reuses the first place.
+            let wanted = other.tail.0.load(Ordering::Relaxed) == 2;
+            if wanted {
+                other.push(22);
+            }
+        });
+        assert_eq!(queue.pop(), Some(11));
+        take(&pending);
+        again.join().unwrap();
+        next.join().unwrap();
     });
 }
 
@@ -133,7 +297,7 @@ fn idle_wake() {
 #[test]
 fn bell_publishes_command() {
     loom::model(|| {
-        let queue = Arc::new(Ring::new());
+        let queue = Arc::new(Queue::new());
         let pending = Arc::new(AtomicU8::new(0));
         let reader = queue.clone();
         let flags = pending.clone();
@@ -168,7 +332,7 @@ fn bell_publishes_command() {
 #[test]
 fn racing_flags() {
     loom::model(|| {
-        let queue = Arc::new(Ring::new());
+        let queue = Arc::new(Queue::new());
         let pending = Arc::new(AtomicU8::new(0));
         let argument = Arc::new(AtomicUsize::new(0));
         assert!(post(&pending, 1));

@@ -722,6 +722,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("fast-switch-saturate", 56),
     ("posix-map smp 4", 71),
     ("seed breaks", 39),
+    ("cmd queue break", 20),
     ("device tree", 10),
     ("pi5 ssh", 60),
     ("fast-layer", 33),

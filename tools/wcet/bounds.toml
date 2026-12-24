@@ -831,8 +831,8 @@ why = "the tail, or a copy below 16 bytes: at most 15 bytes"
 
 [[loop]]
 function = "kernel::cmd::flush"
-key = "979d175cd08c2a1b73d805f926b69921"
-review = "kernel/src/cmd.rs:277 | add:0x1;add:0x10;add:0x2;add:12;cmp:0x400;cmp:0x7;cmp:0x8;init:mov:0x1d60;init:mov:0x600;sub:0x10;subs:0x1"
+key = "14093b9ce553699cc23ea161c414b6f9"
+review = "kernel/src/cmd.rs:324 | add:0x1;add:0x1;add:0x2;add:12;add:3;add:4;cmp:0x400;cmp:0x60;cmp:0x7"
 basis = "OUTBOX"
 bound = 96
 why = "the commands a section posts: at most OUTBOX = 96"
@@ -840,7 +840,7 @@ why = "the commands a section posts: at most OUTBOX = 96"
 [[loop]]
 function = "kernel::cmd::flush"
 key = "dec2ea83a7edc373c7471ef279b223d2"
-review = "core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/cmd.rs:295 | add:0x1;call:kernel::idle::ring;cmp:0x8;tbz:0x0"
+review = "core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/cmd.rs:342 | add:0x1;call:kernel::idle::ring;cmp:0x8;tbz:0x0"
 basis = "MAX_CPUS"
 bound = 8
 why = "one ring (idle::ring: a bell, and an SGI when the CPU does not poll) for each CPU with a command: at most MAX_CPUS = 8"
@@ -848,7 +848,7 @@ why = "one ring (idle::ring: a bell, and an SGI when the CPU does not poll) for 
 [[loop]]
 function = "kernel::cmd::flush"
 key = "19a364e6ec026fdae80fd9efd8e51a64"
-review = "core/src/iter/range.rs:900 core/src/iter/range.rs:985 core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/cmd.rs:295 | add:0x1;guard:cmp:0x8;tbz:0x0"
+review = "core/src/iter/range.rs:900 core/src/iter/range.rs:985 core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/cmd.rs:342 | add:0x1;guard:cmp:0x8;tbz:0x0"
 basis = "MAX_CPUS"
 bound = 8
 why = "one ring (idle::ring: a bell, and an SGI when the CPU does not poll) for each CPU with a command: at most MAX_CPUS = 8"
@@ -1858,8 +1858,8 @@ why = "SGI_PONG filters out the current CPU from the range: the range has at mos
 [[open]]
 function = "kernel::cmd::serve_all"
 key = "973c6955919bbce49d6c04393c9b9239"
-review = "kernel/src/cmd.rs:405 | add:0x10;add:0x3c8;add:0x3c8;add:0x4d8;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::move_to;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::move_to;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::exit;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::relevel;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::set_priority;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::start;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::wake;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::wake;call:<kcore::token::Table<kernel::thread::Thread, 1024>>::free;call:kernel::channel::message::lift_servers;call:kernel::channel::message::pay_loan;call:kernel::channel::message::raise;call:kernel::cleanup::push;call:kernel::cleanup::push;call:kernel::cmd::take_level;cmn:0x1;cmn:0x1;cmn:0x1;cmp:0x0;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x4;cmp:0x400;cmp:0x5;cmp:0xc;init:add:4;init:mov:0xffff;init:movk:0xa5a5, lsl #16;sub:0x1;sub:0x2;sub:0x58;sub:0xa0;subs:0x1;subs:0x1;tbnz:0x0;tbz:0x0;tbz:0x0;tbz:0x1;tbz:0x1;tbz:0x1;tbz:0x1;tbz:0x1;tbz:0x2;tbz:0x28;tbz:0x28;tbz:0x5;tst:0x100;tst:0x18;tst:0x3;tst:0xffff;tst:0xffff"
-source = "kernel/src/cmd.rs:405"
+review = "kernel/src/cmd.rs:481 | add:0x10;add:0x3c8;add:0x3c8;add:0x4d8;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::move_to;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::move_to;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::exit;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::relevel;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::set_priority;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::start;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::wake;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::wake;call:<kcore::token::Table<kernel::thread::Thread, 1024>>::free;call:kernel::channel::message::lift_servers;call:kernel::channel::message::pay_loan;call:kernel::channel::message::raise;call:kernel::cleanup::push;call:kernel::cleanup::push;call:kernel::cmd::take_level;cmn:0x1;cmn:0x1;cmn:0x1;cmp:0x0;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x4;cmp:0x400;cmp:0x5;cmp:0xc;init:add:4;init:mov:0xffff;init:movk:0xa5a5, lsl #16;sub:0x1;sub:0x2;sub:0x58;sub:0xa0;subs:0x1;subs:0x1;tbnz:0x0;tbz:0x0;tbz:0x0;tbz:0x1;tbz:0x1;tbz:0x1;tbz:0x1;tbz:0x1;tbz:0x2;tbz:0x28;tbz:0x28;tbz:0x5;tst:0x100;tst:0x18;tst:0x3;tst:0xffff;tst:0xffff"
+source = "kernel/src/cmd.rs:481"
 path = "commands from other CPUs (SGI)"
 obj = "yes"
 
@@ -2001,97 +2001,65 @@ obj = "yes"
 
 [[open]]
 function = "kernel::cmd::serve_batch"
-key = "002315a8ef5693d43b1cd5a9d6cc591a"
-review = "kernel/src/cmd.rs:393 core/src/iter/traits/iterator.rs:2893 core/src/iter/traits/iterator.rs:2494 core/src/iter/traits/iterator.rs:2897 kernel/src/cmd.rs:393 | add:0x1;cmp:0x7;cmp:0x8;guard:cmp:0x1;guard:cmp:0x8;guard:tbnz:0x0;guard:tbnz:0x0;init:add:0x1;sub:0x40"
-source = "kernel/src/cmd.rs:393"
-path = "commands from other CPUs (SGI)"
-obj = "no"
-
-[[open]]
-function = "kernel::cmd::serve_batch"
 key = "fad7a6dfa48ed94c2aac0c1cb299ca58"
-review = "core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/common.rs:14 core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/mod.rs:144 core/src/hint.rs:293 kernel/src/thread.rs:778 kernel/src/cmd.rs:387 | guard:tbnz:0x0;init:add:0x487"
-source = "kernel/src/cmd.rs:387"
+review = "core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/common.rs:14 core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/mod.rs:144 core/src/hint.rs:293 kernel/src/thread.rs:778 kernel/src/cmd.rs:463 | guard:tbnz:0x0;init:add:0x487"
+source = "kernel/src/cmd.rs:463"
 path = "commands from other CPUs (SGI)"
 obj = "no"
 
 [[open]]
 function = "kernel::cmd::serve_batch"
 key = "47f59d153e6dfada5ded1dc163204bd3"
-review = "core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/common.rs:14 core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/mod.rs:144 core/src/hint.rs:293 kernel/src/thread.rs:778 kernel/src/cmd.rs:387 | guard:cmp:0x1;guard:tbnz:0x0;guard:tbnz:0x0;init:add:0x487"
-source = "kernel/src/cmd.rs:387"
+review = "core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/common.rs:14 core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/mod.rs:144 core/src/hint.rs:293 kernel/src/thread.rs:778 kernel/src/cmd.rs:463 | guard:cmp:0x1;guard:tbnz:0x0;guard:tbnz:0x0;init:add:0x487"
+source = "kernel/src/cmd.rs:463"
 path = "commands from other CPUs (SGI)"
 obj = "no"
 
 [[open]]
 function = "kernel::cmd::serve_batch"
 key = "71d1df92ec9a8a04cb4bad390c695f1a"
-review = "core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/common.rs:14 core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/mod.rs:144 core/src/hint.rs:293 kernel/src/thread.rs:778 kernel/src/cmd.rs:387 | guard:cmp:0x1;guard:cmp:0x2;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;init:add:0x487"
-source = "kernel/src/cmd.rs:387"
+review = "core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/common.rs:14 core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/mod.rs:144 core/src/hint.rs:293 kernel/src/thread.rs:778 kernel/src/cmd.rs:463 | guard:cmp:0x1;guard:cmp:0x2;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;init:add:0x487"
+source = "kernel/src/cmd.rs:463"
 path = "commands from other CPUs (SGI)"
 obj = "no"
 
 [[open]]
 function = "kernel::cmd::serve_batch"
 key = "628d821bc635fcfa32bd0493c612da5e"
-review = "core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/common.rs:14 core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/mod.rs:144 core/src/hint.rs:293 kernel/src/thread.rs:778 kernel/src/cmd.rs:387 | guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x3;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;init:add:0x487"
-source = "kernel/src/cmd.rs:387"
+review = "core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/common.rs:14 core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/mod.rs:144 core/src/hint.rs:293 kernel/src/thread.rs:778 kernel/src/cmd.rs:463 | guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x3;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;init:add:0x487"
+source = "kernel/src/cmd.rs:463"
 path = "commands from other CPUs (SGI)"
 obj = "no"
 
 [[open]]
 function = "kernel::cmd::serve_batch"
 key = "3013ab13600d6202842cc3d1b2de5769"
-review = "core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/common.rs:14 core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/mod.rs:144 core/src/hint.rs:293 kernel/src/thread.rs:778 kernel/src/cmd.rs:387 | guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x3;guard:cmp:0x4;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;init:add:0x487"
-source = "kernel/src/cmd.rs:387"
+review = "core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/common.rs:14 core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/mod.rs:144 core/src/hint.rs:293 kernel/src/thread.rs:778 kernel/src/cmd.rs:463 | guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x3;guard:cmp:0x4;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;init:add:0x487"
+source = "kernel/src/cmd.rs:463"
 path = "commands from other CPUs (SGI)"
 obj = "no"
 
 [[open]]
 function = "kernel::cmd::serve_batch"
 key = "bcf6c22fe24b946a22f99f3781db885f"
-review = "core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/common.rs:14 core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/mod.rs:144 core/src/hint.rs:293 kernel/src/thread.rs:778 kernel/src/cmd.rs:387 | guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x3;guard:cmp:0x4;guard:cmp:0x5;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;init:add:0x487"
-source = "kernel/src/cmd.rs:387"
+review = "core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/common.rs:14 core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/mod.rs:144 core/src/hint.rs:293 kernel/src/thread.rs:778 kernel/src/cmd.rs:463 | guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x3;guard:cmp:0x4;guard:cmp:0x5;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;init:add:0x487"
+source = "kernel/src/cmd.rs:463"
 path = "commands from other CPUs (SGI)"
 obj = "no"
 
 [[open]]
 function = "kernel::cmd::serve_batch"
 key = "4d985bb4bbcd36eae894348bda2326c7"
-review = "core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/common.rs:14 core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/mod.rs:144 core/src/hint.rs:293 kernel/src/thread.rs:778 kernel/src/cmd.rs:387 | guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x3;guard:cmp:0x4;guard:cmp:0x5;guard:cmp:0x6;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;init:add:0x487"
-source = "kernel/src/cmd.rs:387"
+review = "core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/common.rs:14 core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/mod.rs:144 core/src/hint.rs:293 kernel/src/thread.rs:778 kernel/src/cmd.rs:463 | guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x3;guard:cmp:0x4;guard:cmp:0x5;guard:cmp:0x6;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;init:add:0x487"
+source = "kernel/src/cmd.rs:463"
 path = "commands from other CPUs (SGI)"
 obj = "no"
 
 [[open]]
 function = "kernel::cmd::serve_batch"
 key = "12e5967ad8154dbf4ebefd2c50dc7a44"
-review = "core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/common.rs:14 core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/mod.rs:144 core/src/hint.rs:293 kernel/src/thread.rs:778 kernel/src/cmd.rs:387 | guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x3;guard:cmp:0x4;guard:cmp:0x5;guard:cmp:0x6;guard:cmp:0x7;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;init:add:0x487"
-source = "kernel/src/cmd.rs:387"
-path = "commands from other CPUs (SGI)"
-obj = "no"
-
-[[open]]
-function = "kernel::cmd::drain"
-key = "cd1fe575915d3e98ffa4e370ddb26937"
-review = "kernel/src/cmd.rs:0 kernel/src/cmd.rs:336 | add:0x1;add:0x1;add:0x1;add:0x2;add:0x486;add:12;add:4;cmp:0x7;cmp:0x7;cmp:0x8;cmp:0x8;init:mov:0x10"
-source = "kernel/src/cmd.rs:336"
-path = "commands from other CPUs (SGI)"
-obj = "no"
-
-[[open]]
-function = "kernel::cmd::drain"
-key = "588f444223ea96e2b1ed7306ef9d5d06"
-review = "core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/cmd.rs:350 kernel/src/cmd.rs:336 | add:0x1;add:0x1;add:0x1;add:0x2;add:0x486;add:12;add:4;cmp:0x7;cmp:0x7;cmp:0x8;cmp:0x8"
-source = "kernel/src/cmd.rs:350"
-path = "commands from other CPUs (SGI)"
-obj = "no"
-
-[[open]]
-function = "kernel::cmd::drain"
-key = "5cd8c83b8d5e6ce35c4feb943b3795da"
-review = "core/src/iter/range.rs:900 core/src/iter/range.rs:985 core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/cmd.rs:350 kernel/src/cmd.rs:336 | add:0x1"
-source = "kernel/src/cmd.rs:350"
+review = "core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/common.rs:14 core/src/../../stdarch/crates/core_arch/src/arm_shared/barrier/mod.rs:144 core/src/hint.rs:293 kernel/src/thread.rs:778 kernel/src/cmd.rs:463 | guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x3;guard:cmp:0x4;guard:cmp:0x5;guard:cmp:0x6;guard:cmp:0x7;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;guard:tbnz:0x0;init:add:0x487"
+source = "kernel/src/cmd.rs:463"
 path = "commands from other CPUs (SGI)"
 obj = "no"
 

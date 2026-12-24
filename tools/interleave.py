@@ -32,32 +32,43 @@ def model():
     post = between(cmd, "let before = thread_cmds(t).fetch_or(", "    debug_assert!")
     post = replace(post, "thread_cmds(t)", "pending")
     post = replace(post, "return;", "return false;")
-    post = replace(post, "Ordering::Release", 'if cfg!(feature="break-model-post") '
-                   '{ Ordering::Relaxed } else { Ordering::Release }')
+    post = replace(post, "Ordering::AcqRel", 'if cfg!(feature="break-model-post") '
+                   '{ Ordering::Relaxed } else { Ordering::AcqRel }')
     take = between(cmd, "let flags = thread_cmds(t).swap(", "\n")
     take = replace(take, "thread_cmds(t)", "pending")
-    take = replace(take, "Ordering::Acquire", 'if cfg!(feature="break-model-take") '
-                   '{ Ordering::Relaxed } else { Ordering::Acquire }')
+    take = replace(take, "Ordering::AcqRel", 'if cfg!(feature="break-model-take") '
+                   '{ Ordering::Relaxed } else if cfg!(feature="break-model-repost") '
+                   '{ Ordering::Acquire } else { Ordering::AcqRel }')
     flags = ("fn post(pending: &AtomicU8, flag: u8) -> bool {\n" + post + "true\n}\n"
              "fn take(pending: &AtomicU8) -> u8 {\n" + take + "\nflags\n}\n")
     idle = (ROOT / "kernel/src/idle.rs").read_text()
     qsbr = (ROOT / "kcore/src/qsbr.rs").read_text()
-    ring = between(cmd, "struct Line(AtomicU32)", "/// `RINGS[to][from]`")
+    ring = between(cmd, "struct Line(AtomicU32)", "/// The queues of commands, by")
     ring = replace(ring, "const fn new()", "fn new()")
     ring = replace(ring, "[const { AtomicUsize::new(0) }; RING]",
                    "std::array::from_fn(|_| AtomicUsize::new(0))")
-    ring = replace(ring, "tail.wrapping_add(1), Ordering::Release",
-                   "tail.wrapping_add(1), if cfg!(feature=\"break-model-ring\") "
-                   "{ Ordering::Relaxed } else { Ordering::Release }")
+    ring = replace(ring, "self.tail.0.fetch_add(1, Ordering::AcqRel)",
+                   "if cfg!(feature=\"break-model-claim\") { "
+                   "let at = self.tail.0.load(Ordering::Acquire); "
+                   "self.tail.0.store(at.wrapping_add(1), Ordering::Release); at } else { "
+                   "self.tail.0.fetch_add(1, if cfg!(feature=\"break-model-chain\") "
+                   "{ Ordering::Relaxed } else { Ordering::AcqRel }) }")
+    ring = replace(ring, "at.wrapping_sub(self.head.0.load(Ordering::Acquire)) < RING as u32",
+                   "cfg!(feature=\"break-model-full\") || "
+                   "at.wrapping_sub(self.head.0.load(Ordering::Acquire)) < RING as u32")
+    ring = replace(ring, 'feature = "break-cmd-skip"', 'feature = "break-model-skip"')
     # A relaxed witness records the read before head publication. Only the
-    # acquire inside push can make this read visible to the reusing writer.
+    # acquire inside fill can make this read visible to the reusing writer.
     ring = replace(ring, "self.head.0.store(head.wrapping_add(1), Ordering::Release);",
                    "READ.store(true, Ordering::Relaxed);\n"
                    "self.head.0.store(head.wrapping_add(1), if cfg!(feature=\"break-model-head\") "
                    "{ Ordering::Relaxed } else { Ordering::Release });")
-    slot = "self.slots[tail as usize % RING].store(value, Ordering::Relaxed);"
-    ring = replace(ring, slot, 'if tail as usize == RING { '
-                   'assert!(READ.load(Ordering::Relaxed), "control: slot_reuse"); }\n' + slot)
+    slot = "self.slots[at as usize % RING].store(value, Ordering::Release);"
+    ring = replace(ring, slot, 'if at as usize == RING && !cfg!(feature="break-model-full") { '
+                   'assert!(READ.load(Ordering::Relaxed), "control: slot_reuse"); }\n'
+                   'self.slots[at as usize % RING].store(value, if '
+                   'cfg!(feature="break-model-ring") { Ordering::Relaxed } '
+                   'else { Ordering::Release });')
     # Keep the existing split doorbell control. The hardware hooks in the
     # harness give the poll one iteration and record the interrupt decision.
     bell = between(idle, "const POLLING:", "/// The word of a CPU")
@@ -89,14 +100,20 @@ def main():
         env["RUSTFLAGS"] = env.get("RUSTFLAGS", "") + " --cfg loom"
         cmd = ["cargo", "test", "--locked", "-p", "kcore", "--test", "interleave"]
         subprocess.run(cmd, cwd=ROOT, env=env, check=True)
-        for feature, test in [("ring", "command_fifo"), ("head", "slot_reuse"),
-                              ("bell", "idle_wake"), ("publish", "bell_publishes_command"),
-                              ("post", "racing_flags"), ("take", "racing_flags"),
-                              ("grace", "grace_period"), ("mark", "grace_period")]:
+        full = "a queue of commands is full"
+        for feature, test, report in [
+                ("ring", "command_publishes", None), ("head", "slot_reuse", None),
+                ("claim", "writers_race", None), ("skip", "interrupted_writer", None),
+                ("skip", "late_sender", None), ("full", "full_queue", None),
+                ("chain", "chain_carries_head", full), ("repost", "repost_after_take", full),
+                ("bell", "idle_wake", None), ("publish", "bell_publishes_command", None),
+                ("post", "racing_flags", None), ("take", "racing_flags", None),
+                ("grace", "grace_period", None), ("mark", "grace_period", None)]:
             result = subprocess.run(cmd + ["--features", "break-model-" + feature, "--",
                                            "--exact", test], cwd=ROOT, env=env,
                                     stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-            if result.returncode == 0 or f"control: {test}" not in result.stdout:
+            report = report or f"control: {test}"
+            if result.returncode == 0 or report not in result.stdout:
                 raise SystemExit(result.stdout + f"\nmissing expected failure: {test}")
             print(f"caught break-model-{feature}: {test}")
 

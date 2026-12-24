@@ -134,6 +134,10 @@ const TESTS: &[(&str, TestFn)] = &[
     ),
     ("stack_guard_page_is_unmapped", stack_guard_page_is_unmapped),
     (
+        "command_queue_keeps_the_order",
+        command_queue_keeps_the_order,
+    ),
+    (
         "kernel_stacks_suit_the_overflow_check",
         kernel_stacks_suit_the_overflow_check,
     ),
@@ -1772,6 +1776,10 @@ fn only_kernel_text_is_executable(_: &Boot) -> Result<(), &'static str> {
     check(text & PXN == 0, "kernel text is not executable")?;
     check(rodata & PXN != 0, "kernel rodata is executable")?;
     check(data & PXN != 0, "kernel data is executable")
+}
+
+fn command_queue_keeps_the_order(_: &Boot) -> Result<(), &'static str> {
+    crate::cmd::reader_order()
 }
 
 fn stack_guard_page_is_unmapped(_: &Boot) -> Result<(), &'static str> {

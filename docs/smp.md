@@ -8,8 +8,14 @@ bounded, and how to measure them.
 - Each CPU owns its current thread, ready queue (64 levels), timers, cleanup
   queue, log ring, time accounting and active ASID. Interrupts, scheduling and
   the way out to EL0 take no lock.
-- Another CPU's state changes by a command: a one-writer queue "CPU i to CPU j"
-  and an SGI. A thread has at most one command in flight.
+- Another CPU's state changes by a command: the thread goes into the queue of
+  commands to its CPU, and an SGI follows. Each CPU has one queue of 1,024
+  places that every other CPU writes and its owner reads, in the order the
+  writers took the places. A thread stands in the queues once at most, so a
+  queue is never full. The reader stops at a place that a writer took and has
+  not filled; that writer rings after it fills it. A writer stopped between the
+  two (by a hypervisor; the kernel runs with interrupts masked there) holds
+  back the commands behind it.
 - The objects that CPUs share (channels, handle tables, mappings, processes,
   thread numbers, frames, ASIDs) are guarded by one ticket lock, `OBJ`, taken
   with interrupts masked for the links of the objects only. Copies of
