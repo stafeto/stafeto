@@ -10,16 +10,24 @@ runs:
     #
     # No build is made in a test job: a job of this size cannot do it within its
     # limit, and a half-restored cache would make it rebuild everything.
+    #
+    # The first two tries read the artifact in ranges (parts.sh), the last one as one stream.
     - name: Download the build
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
       run: |
         dir="$RUNNER_TEMP/ci-build-tree"
+        fetch() {
+          if [ "$1" -lt 3 ]; then
+            timeout -k 10 300 "$GITHUB_ACTION_PATH/parts.sh" "$dir"
+          else
+            timeout -k 10 300 gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n ci-build-tree -D "$dir"
+          fi
+        }
         for try in 1 2 3; do
           rm -rf "$dir"
-          if timeout -k 10 300 gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n ci-build-tree -D "$dir" \
-            && zstd -tq "$dir/build.tar.zst"; then
+          if fetch "$try" && zstd -tq "$dir/build.tar.zst"; then
             exit 0
           fi
           echo "::warning title=ci: the build artifact::try $try of 3 to download the build failed"

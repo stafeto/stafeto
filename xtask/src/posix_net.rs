@@ -284,7 +284,7 @@ fn suite_prerequisites() -> Result<(), String> {
 
 /// The deliberate break `break-tls-gap` of relibc (a local clone, #1225): the
 /// thread pointer of a static program stays 16 bytes below its TLS block. The
-/// two programs with aligned thread-locals must fail and the others pass.
+/// two static programs with aligned thread-locals must fail and the others pass.
 pub fn kit_probe_break_tls_gap() -> Result<(), String> {
     // SAFETY: xtask is single-threaded here; the child builds read the variable.
     unsafe { std::env::set_var("STAFETO_RELIBC_FEATURES", "break-tls-gap") };
@@ -312,6 +312,7 @@ fn kit_probe_with(broken: bool) -> Result<(), String> {
             ("kit-fmt", "A | B"),
             ("kit-std", "kit std ok"),
             ("kit-tls", "kit tls ok"),
+            ("kit-tls-dynamic", "kit tls ok"),
             ("kit-align", "kit align ok"),
             ("kit-math", "kit math ok"),
             ("kit-c11", "kit c11 ok"),

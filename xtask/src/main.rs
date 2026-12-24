@@ -1016,6 +1016,13 @@ const POSIX_SO_STEPS_PROGRAMS: [ImageProgram; 10] = {
     programs[6].3 = &["small-pieces", "stack-depth", "steps"];
     programs
 };
+/// The probe of dynamic programs with a loader that places libc.so's TLS as if
+/// the program had none: `cargo xtask posix-so tls-break`.
+const POSIX_SO_TLS_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_SO_PROGRAMS;
+    programs[6].3 = &["small-pieces", "stack-depth", "break-tls-library-base"];
+    programs
+};
 const POSIX_NAMES_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_PROCS_PROGRAMS;
     programs[1].3 = &["signal-probe"];
@@ -2189,6 +2196,11 @@ enum Variant {
     TestDmaPinNoRef,
     TestDmaPinWindow,
     TestDmaPinTwice,
+    /// The kernel tests with the breaks of the late refund (spec 7.5): none
+    /// (`break-refund-after-quota`) or a second one (`break-refund-twice`);
+    /// each fails its test (`cargo xtask quota-refund`).
+    TestRefundAfterQuota,
+    TestRefundTwice,
     /// The kernel tests with the breaks of the lazy memory object (kernel
     /// decision lazy, 2026-12-21): the handle with the rights of an eager
     /// object (`break-lazy-rights`), a mapping into another process
@@ -2380,7 +2392,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 130] = [
+    const ALL: [Variant; 132] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2445,6 +2457,8 @@ impl Variant {
         Variant::TestDmaPinNoRef,
         Variant::TestDmaPinWindow,
         Variant::TestDmaPinTwice,
+        Variant::TestRefundAfterQuota,
+        Variant::TestRefundTwice,
         Variant::TestLazyRights,
         Variant::TestLazyForeignMap,
         Variant::TestLazyNoAccess,
@@ -2583,6 +2597,8 @@ impl Variant {
             Variant::TestDmaPinNoRef => Some("ktest,break-dma-pin-no-ref"),
             Variant::TestDmaPinWindow => Some("ktest,break-dma-pin-window"),
             Variant::TestDmaPinTwice => Some("ktest,break-dma-pin-twice"),
+            Variant::TestRefundAfterQuota => Some("ktest,break-refund-after-quota"),
+            Variant::TestRefundTwice => Some("ktest,break-refund-twice"),
             Variant::TestLazyRights => Some("ktest,break-lazy-rights"),
             Variant::TestLazyForeignMap => Some("ktest,break-lazy-foreign-map"),
             Variant::TestLazyNoAccess => Some("ktest,break-lazy-no-access"),
@@ -2743,6 +2759,8 @@ impl Variant {
             Variant::TestDmaPinNoRef => "stafeto-ktest-dma-pin-no-ref",
             Variant::TestDmaPinWindow => "stafeto-ktest-dma-pin-window",
             Variant::TestDmaPinTwice => "stafeto-ktest-dma-pin-twice",
+            Variant::TestRefundAfterQuota => "stafeto-ktest-refund-after-quota",
+            Variant::TestRefundTwice => "stafeto-ktest-refund-twice",
             Variant::TestLazyRights => "stafeto-ktest-lazy-rights",
             Variant::TestLazyForeignMap => "stafeto-ktest-lazy-foreign-map",
             Variant::TestLazyNoAccess => "stafeto-ktest-lazy-no-access",
@@ -2940,6 +2958,8 @@ commands:
   build-kit DIR  make a relocatable C and Rust toolchain kit in a new directory
   kit-probe [break-tls-gap]  build offline with a relocated kit and run the programs in QEMU (static programs with thread-locals aligned to 64 and 128 included); the break keeps relibc's gap between the thread pointer and the TLS block at 16, needs STAFETO_RELIBC_LOCAL, and must fail those two programs alone
   posix-so   run the dynamic programs of tests/posix-so on libc.so
+  posix-so tls-break   the same with a loader that puts libc.so's TLS over the program's: the programs with thread-locals must fail
+  posix-so tls-mark    the same with a libc.so without the mark of two templates: the loader must refuse the programs with thread-locals
   posix-map  verify mmap, munmap, mprotect, madvise and the faults of unmapped pages
   posix-resources verify account files, limits, groups and descriptor exec
   posix-math   verify scalar math, binary128 and thread floating-point state
@@ -3403,6 +3423,7 @@ commands:
   its-mapped  the kernel tests with a check of the mapping that reads GITS_CREADR on every call, and with one that takes the commands sent for commands run: each fails its own test
   llq-kernel  the kernel tests with the breaks of the write-combined device window and of the pin of memory to a device: each fails its own test
   map-hold  the kernel tests with the breaks of the hold of OBJ in mem_map (the buffers of many threads looked at in the section of the entry, no second look at the buffers, 16 pages of a lazy object a portion): the first two fail a test of the sections of the call, the third pushes the longest hold past OBJ_HOLD_MAX
+  quota-refund  the kernel tests with the breaks of the late refund of a dead process (no refund, a second one): each fails its test
   lazy-kernel  the kernel tests with the breaks of the lazy memory object (rights, a mapping into another process, a touch with no access, and on two CPUs a page that keeps the bytes of its frame, a second charge for a page, a wrong page after a cut, a writable page in a protected range, the races of one page: a touch that maps a mapped page again, an unmap that leaves descriptors, a failed table that gives the charge back): each fails its own test
   its-slow  the kernel tests under -icount with an ITS that seems slow: every bound holds (B_4 under 32 000), and with the teardown that waits in one portion or a wait that ignores a pending interrupt a test fails
   budget-hog [--cpus N] the probe of the time budgets under -icount on one CPU and on four (a hog at a high
@@ -3513,7 +3534,7 @@ fn main() {
         Some("pi5-rp1") => pi5::rp1_qemu(&args[1..]),
         Some("pi5-dialog-break") => pi5::dialog_break(),
         Some("pi5-feed") => pi5::feed(&args[1..]),
-        Some("pi5-ssh") => pi5_ssh::run(),
+        Some("pi5-ssh") => pi5_ssh::run(&args[1..]),
         Some("efi") => efi::run(&args[1..]),
         Some("efi-breaks") => efi::breaks(),
         Some("ena-breaks") => ena_breaks(),
@@ -3537,6 +3558,7 @@ fn main() {
         Some("its-mapped") => its_mapped(),
         Some("llq-kernel") => llq_kernel(),
         Some("lazy-kernel") => lazy_kernel(),
+        Some("quota-refund") => quota_refund(),
         Some("map-hold") => map_hold(),
         Some("efi-time") => efi::time(),
         Some("efi-tpm") => efi_tpm::run(),
@@ -3744,11 +3766,15 @@ fn main() {
             // Instructions count as time, so the times of the spawns repeat.
             Some("icount") => posix_so_run(true, false),
             Some("steps") => posix_so_run(true, true),
-            Some(other) => Err(format!("posix-so [icount], not {other}")),
+            Some("tls-break") => posix_so_tls_break(),
+            Some("tls-mark") => posix_so_tls_mark(),
+            Some(other) => Err(format!(
+                "posix-so takes icount, steps, tls-break or tls-mark: {other}"
+            )),
         },
         Some("posix-el2") => posix_el2_probes(),
         Some("posix-resources") if args.get(1).map(String::as_str) == Some("breaks") => {
-            posix_resources_breaks()
+            (0..POSIX_RESOURCES_BREAK_PARTS).try_for_each(posix_resources_breaks)
         }
         Some("posix-resources") => posix_resources_probe(),
         Some("posix-sync") => posix_sync_probe(),
@@ -4946,6 +4972,33 @@ fn llq_kernel() -> Result<(), String> {
     Ok(())
 }
 
+/// `cargo xtask quota-refund`: each break of the late refund is caught. With no
+/// refund past the stage Quota the test that names it fails; with a second
+/// one the parent's account runs below zero in
+/// `parent_quota_stage_sees_children_done`, and the kernel stops at its own
+/// check.
+fn quota_refund() -> Result<(), String> {
+    for (variant, caught) in [
+        (
+            Variant::TestRefundAfterQuota,
+            "memory_freed_after_the_quota_stage_reaches_the_parent",
+        ),
+        (
+            Variant::TestRefundTwice,
+            "a refund of more than the quota holds",
+        ),
+    ] {
+        match kernel_tests(&qemu::VIRT, variant) {
+            Err(why) if why.contains(caught) => {
+                println!("quota-refund: the break is caught: {caught}");
+            }
+            Err(why) => return Err(format!("the break failed another way: {why}")),
+            Ok(_) => return Err(format!("the break passed the kernel tests ({caught})")),
+        }
+    }
+    Ok(())
+}
+
 /// `cargo xtask lazy-kernel`: each break of the kernel decision lazy,
 /// 2026-12-21 fails the test that names it.
 fn lazy_kernel() -> Result<(), String> {
@@ -5941,6 +5994,11 @@ fn write_shared_boot_image(
             "the image {name} starts {program}, a program on relibc, and has no entropy service"
         ));
     }
+    // A build that names the development root reads its file: the keys are made where they are
+    // missing, so that no job depends on one that ran before it.
+    if env.iter().any(|(key, _)| *key == "STAFETO_PKG_ROOTS") {
+        keys::dev_keys(&root())?;
+    }
     // Keep virtio-drivers' zerocopy/alloc feature out of the heapless
     // responder's rand_chacha dependency graph.
     let (heapless, drivers): (Vec<_>, Vec<_>) =
@@ -6134,6 +6192,11 @@ fn write_elf_image(
     // (rootfs::layered). A program that only a package names is the
     // package's: the image holds no ELF file of its own for it, and none of
     // the notices that an image holds for a program in its table.
+    // An image with nginx holds the key and certificate of the probe CA. They are made here where
+    // they are missing, so that no job depends on one that ran before it in the same process.
+    if nginx_probe::key_files_of(name, &rootfs::files_of(name)).is_err() {
+        probe_ca::ensure(false)?;
+    }
     let rootfs::Layered {
         system,
         packages: layers,
@@ -9352,6 +9415,74 @@ fn posix_so_probe() -> Result<(), String> {
     posix_so_run(false, false)
 }
 
+/// The loader that puts libc.so's TLS over the program's: the dynamic programs
+/// with thread-locals fail, and no other check of the probe does.
+fn posix_so_tls_break() -> Result<(), String> {
+    libc_so()?;
+    busybox_build()?;
+    let kernel = probe_kernel(&POSIX_SO_TLS_BREAK_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-posix-so.img",
+        &POSIX_SO_TLS_BREAK_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let outcome = run_until(
+        cmd,
+        Duration::from_secs(180),
+        Some("init: posix-procs ended:"),
+        &kernel.elf,
+    )?;
+    for name in ["so-tls", "so-tbss"] {
+        qemu::expect_marker(&outcome, &format!("posix-so: {name} failed:"))?;
+    }
+    qemu::expect_marker(&outcome, "posix-so: failed checks, bits 32768")?;
+    println!("posix-so tls-break: the programs with thread-locals failed, as they must");
+    Ok(())
+}
+
+/// libc.so built without the mark of two static TLS templates (`STAFETO_BREAK_TLS_MARK`): the
+/// loader refuses every program with thread-locals with ENOEXEC and says why, and no other check of
+/// the probe fails. Then libc.so is built again as it was.
+fn posix_so_tls_mark() -> Result<(), String> {
+    libc_so()?;
+    busybox_build()?;
+    let build = |broken: bool| {
+        let mut script = build_script(root().join("tools/build-libc-so.py"));
+        script.arg("build");
+        if broken {
+            script.env("STAFETO_BREAK_TLS_MARK", "1");
+        }
+        run_cmd(&mut script)
+    };
+    build(true)?;
+    let outcome = (|| {
+        let kernel = probe_kernel(&POSIX_SO_PROGRAMS)?;
+        let image = build_boot_image("boot-posix-so.img", &POSIX_SO_PROGRAMS, BOOT_PROFILE)?;
+        let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        run_until(
+            cmd,
+            Duration::from_secs(180),
+            Some("init: posix-procs ended:"),
+            &kernel.elf,
+        )
+    })();
+    build(false)?;
+    let outcome = outcome?;
+    qemu::expect_marker(&outcome, "posix: exec: libc.so has no static TLS")?;
+    for name in ["so-tls", "so-tbss", "so-tls-rs"] {
+        qemu::expect_marker(
+            &outcome,
+            &format!("posix-so: {name} failed: posix_spawn 8,"),
+        )?;
+    }
+    qemu::expect_marker(&outcome, "posix-so: failed checks, bits 32768")?;
+    println!("posix-so tls-mark: the programs with thread-locals were refused, as they must");
+    Ok(())
+}
+
 fn posix_so_run(icount: bool, steps: bool) -> Result<(), String> {
     libc_so()?;
     busybox_build()?;
@@ -9397,7 +9528,7 @@ fn posix_so_run(icount: bool, steps: bool) -> Result<(), String> {
 }
 
 fn posix_resources_probe() -> Result<(), String> {
-    let outcome = posix_resources_run(&[], false)?;
+    let outcome = posix_resources_run("boot-posix-resources.img", &[], false)?;
     for marker in [
         "posix-resources: accounts and supplementary groups ok",
         "posix-resources: NOFILE allocation and inherited limits ok",
@@ -9427,17 +9558,23 @@ fn posix_resources_probe() -> Result<(), String> {
 /// object) at the row of the data limit, with `break-mlock-no-commit` (mlock leaves lazy pages without
 /// frames) at the row of mlock and with `break-start-ignores-commit` (a start in SCHED_FIFO goes on without
 /// the frames of its stack) at the row of the failed start.
-fn posix_resources_breaks() -> Result<(), String> {
+fn posix_resources_breaks(part: usize) -> Result<(), String> {
+    // Each part boots an image of its own name, so that the parts run beside each other.
+    let image = POSIX_RESOURCES_BREAK_IMAGES[part];
     const LIMITS_OK: &str = "posix-resources: ARG_MAX 131072 and NGROUPS_MAX 32 ok";
     const PATHS_OK: &str = "posix-resources: pathnames of 4000 bytes ok";
     const MORE_OK: &str =
         "posix-resources: links, real IDs, descriptors and PATH with long pathnames ok";
     const STACK_OK: &str = "posix-resources: main stack of 1 MiB ok";
     // A start in SCHED_FIFO whose stack cannot get its frames fails (the probe's hook says so).
-    let outcome = posix_resources_run(&["probe-start-commit-fails"], false)?;
-    qemu::expect_marker(&outcome, STACK_OK)?;
-    println!("posix-resources breaks: a start in SCHED_FIFO with no frames for the stack fails");
-    for (feature, row, ok) in [
+    if part == 0 {
+        let outcome = posix_resources_run(image, &["probe-start-commit-fails"], false)?;
+        qemu::expect_marker(&outcome, STACK_OK)?;
+        println!(
+            "posix-resources breaks: a start in SCHED_FIFO with no frames for the stack fails"
+        );
+    }
+    let breaks = [
         (
             "break-setgroups-16",
             "posix-resources: 32 groups: set, 33 is EINVAL, fork, spawn, exec and the RAM file system's access check failed",
@@ -9483,9 +9620,14 @@ fn posix_resources_breaks() -> Result<(), String> {
             "posix-resources: main stack: a start in SCHED_FIFO without frames for the stack fails failed",
             STACK_OK,
         ),
-    ] {
+    ];
+    let of_part = breaks
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| at % POSIX_RESOURCES_BREAK_PARTS == part);
+    for (_, &(feature, row, ok)) in of_part {
         let features: &'static [&'static str] = Box::leak(Box::new([feature]));
-        let outcome = posix_resources_run(features, true)?;
+        let outcome = posix_resources_run(image, features, true)?;
         let caught = outcome.lines.iter().any(|l| l.contains(row));
         let finished = outcome.lines.iter().any(|l| l.contains(ok));
         if !caught || finished {
@@ -9496,6 +9638,9 @@ fn posix_resources_breaks() -> Result<(), String> {
         println!("posix-resources breaks: {feature} is caught by its row");
     }
     // The host tests of the pure walk fail with `..` applied to the text.
+    if part + 1 != POSIX_RESOURCES_BREAK_PARTS {
+        return Ok(());
+    }
     let out = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .current_dir(root())
         .args([
@@ -9517,7 +9662,18 @@ fn posix_resources_breaks() -> Result<(), String> {
     Ok(())
 }
 
+/// The images of the parts of the breaks of `posix-resources` (their files: `rootfs::twin`).
+pub(crate) const POSIX_RESOURCES_BREAK_IMAGES: [&str; 3] = [
+    "boot-posix-resources-breaks-1.img",
+    "boot-posix-resources-breaks-2.img",
+    "boot-posix-resources-breaks-3.img",
+];
+
+/// The jobs the breaks of `posix-resources` are dealt into.
+const POSIX_RESOURCES_BREAK_PARTS: usize = 3;
+
 fn posix_resources_run(
+    image_name: &'static str,
     extra: &'static [&'static str],
     broken: bool,
 ) -> Result<qemu::Outcome, String> {
@@ -9532,7 +9688,7 @@ fn posix_resources_run(
         programs[5].3 = extra;
         Box::leak(Box::new(programs))
     };
-    let image = build_boot_image("boot-posix-resources.img", programs, BOOT_PROFILE)?;
+    let image = build_boot_image(image_name, programs, BOOT_PROFILE)?;
     let kernel = probe_kernel(programs)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
@@ -13892,7 +14048,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job(budget_hog::PARTS[8].0, budget_hog::PARTS[8].1),
         job("posix-poll", posix_poll_probe),
         job("posix-poll breaks", posix_poll_breaks),
-        job("posix-resources breaks", posix_resources_breaks),
+        job("posix-resources breaks 1", || posix_resources_breaks(0)),
+        job("posix-resources breaks 2", || posix_resources_breaks(1)),
+        job("posix-resources breaks 3", || posix_resources_breaks(2)),
         job("layer-probe", || layer_probe::dispatch(&[])),
         job("layer-probe steps", || {
             layer_probe::dispatch(&["steps".to_owned()])
@@ -13977,7 +14135,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("its breaks", its_breaks),
         job("seed breaks", seed_breaks),
         job("device tree", device_tree::run),
-        job("pi5 ssh", pi5_ssh::run),
+        job("pi5 ssh", || pi5_ssh::run(&[])),
         job("console strip break", console_strip_break),
         job("random breaks", entropy::random_breaks),
         job("random restart breaks", entropy::random_restart_breaks),
@@ -13986,6 +14144,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("its mapped", its_mapped),
         job("llq kernel", llq_kernel),
         job("lazy kernel", lazy_kernel),
+        job("quota refund", quota_refund),
         job("map hold", map_hold),
         job("smp 4 window", smp_window),
         job("smp 4 asid", || smp_asid(None)),
@@ -14296,9 +14455,6 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The cold walk of the data file service under the layer service (#922): the steps of the
         // loop, the STAT, the changes and the signal through a walk of 24 s, and its seven breaks.
         job("layer-steps walk", || layer_steps::walk(&qemu::VIRT)),
-        job("layer-steps walk breaks", || {
-            layer_steps::walk_breaks(&qemu::VIRT)
-        }),
         // The layer service and the data file service end and come back under a program that
         // keeps working (STALE for the descriptions of the old instance); the break that gives
         // every instance one epoch must fail it.
@@ -14576,7 +14732,18 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The boot script of EC2: the key of the instance from a fake of the metadata
         // service (IMDSv2) on the host, written for the SSH server. Also in the group `net`.
         job("net-ec2-key", || net_ec2_key::probe(&qemu::VIRT)),
-        job("net-cwrelay", || cwrelay_guest::probe(&qemu::VIRT)),
+        job("net-cwrelay off", || {
+            cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[0])
+        }),
+        job("net-cwrelay on", || {
+            cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[1])
+        }),
+        job("net-cwrelay slow", || {
+            cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[2])
+        }),
+        job("net-cwrelay restart", || {
+            cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[3])
+        }),
         // The VPN service `wgd` with a user-space peer of `lib/wg` (no root): the exchange over UDP
         // and ICMP, the kill, generation 2 with a new key and the exchange again, and the
         // snapshot that refuses a write. Its break (a snapshot that may be written) must stop the
@@ -14726,7 +14893,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // (the grant of the process service), the memory per connection,
         // a worker killed (the place of the grant comes back), and the quota
         // ending: connections refused, the worker alive.
-        job("fast-scale", || fast_scale::probe(&qemu::VIRT_1G)),
+        job("fast-scale", || fast_scale::stages(&qemu::VIRT_1G)),
+        job("fast-scale limit", || fast_scale::limit(&qemu::VIRT_1G)),
         // nginx on the stack as a consumer of the network service's switch: four workers
         // under nobody and httpd on one address, the guest's own turn to the shared address,
         // a worker killed under a stream of new connections, the wake after rest, the steps
@@ -14778,6 +14946,14 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
     // phase (stafeto#829). Its four faults are `cargo xtask layer-load breaks`, kept for the
     // probe workflow and the nightly run.
     list.push(job("layer-load", layer_load::probe));
+    // Each break of the walking probe is a job of its own: a boot and its build each, about eleven
+    // minutes of a runner in a row.
+    for feature in layer_posix::walking_break_features() {
+        let short = feature.trim_start_matches("break-");
+        list.push(job(&format!("layer-steps walk break {short}"), move || {
+            layer_posix::walking_breaks(&qemu::VIRT, Some(feature))
+        }));
+    }
     // os-test (a boot a suite) within its time budget; its passing tests
     // (tests/os-test/pass.txt) still pass (`ostest::finish`). Its boots
     // come after `ls`.
@@ -16399,6 +16575,8 @@ fn measured_tests(
         | Variant::TestDmaPinNoRef
         | Variant::TestDmaPinWindow
         | Variant::TestDmaPinTwice
+        | Variant::TestRefundAfterQuota
+        | Variant::TestRefundTwice
         | Variant::TestLazyRights
         | Variant::TestLazyForeignMap
         | Variant::TestLazyNoAccess
@@ -18445,6 +18623,7 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
 /// The features `ci_lints` checks the services and their probes with, one to a line so that branches that add one
 /// merge.
 const SERVICE_LINT_FEATURES: &[&str] = &[
+    "loader/break-tls-library-base",
     "rp1-probe/break-ignore-link",
     "rp1/break-ungated",
     "rp1/no-cycle",

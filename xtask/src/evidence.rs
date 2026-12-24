@@ -127,7 +127,7 @@ fn rta_value(rta: &str, role: &str) -> Option<String> {
     let row = rta_row(rta, role)?;
     let get = |k: &str| row.get(k).cloned();
     Some(format!(
-        "R = {} ns, D = {} ns: **{}**; burst {} ns: {}",
+        "R (ns) {}, D (ns) {}: **{}**; burst (ns) {}: {}",
         get("R (ns)")?,
         get("D (ns)")?,
         get("Result")?,
@@ -218,7 +218,14 @@ fn faults(claims: &[Claim], tree: &dyn Tree, rta: &str) -> Vec<String> {
     errors
 }
 
+fn issue(number: u32) -> String {
+    format!("[#{number}](https://github.com/stafeto/stafeto/issues/{number})")
+}
+
 fn status(claim: &Claim) -> &'static str {
+    if claim.failing.is_some() {
+        return "**the probe fails**";
+    }
     match (claim.probes.is_empty(), claim.breaks.is_empty()) {
         (true, true) => "**no evidence yet**",
         (true, false) => "break, no probe",
@@ -300,6 +307,9 @@ fn render(claims: &[Claim], tree: &dyn Tree, rta: &str) -> String {
             .map(|(page, heading)| format!("{}, \"{heading}\"", link(page)))
             .collect();
         writeln!(out, "- Claimed in: {}.", places.join("; ")).unwrap();
+        if let Some(number) = c.failing {
+            writeln!(out, "- **The probe fails at present**: {}.", issue(number)).unwrap();
+        }
         if c.probes.is_empty() {
             out.push_str("- Probe: **no evidence yet**.\n");
         }
@@ -432,6 +442,7 @@ mod tests {
                     from: From::Rta("switch"),
                 },
             ],
+            failing: None,
             note: "",
         },
         Claim {
@@ -440,6 +451,7 @@ mod tests {
             probes: &[],
             breaks: &[],
             records: &[],
+            failing: None,
             note: "",
         },
     ];
@@ -495,8 +507,17 @@ mod tests {
         assert!(
             page.contains("| longest | 7 ticks | 2026-01-02 | a machine | [docs/a.md](a.md) |")
         );
-        assert!(page.contains("R = 1663560 ns, D = 1000000 ns: **miss**"));
+        assert!(page.contains("R (ns) 1663560, D (ns) 1000000: **miss**"));
         assert!(page.contains("| each run | analysis |"));
+    }
+
+    #[test]
+    fn a_probe_that_fails_is_shown_with_its_issue() {
+        let mut row = ROWS[0];
+        row.failing = Some(7);
+        let page = render(&[row], &fake(), RTA);
+        assert!(page.contains("| [held](#held) | **the probe fails** |"));
+        assert!(page.contains("[#7](https://github.com/stafeto/stafeto/issues/7)"));
     }
 
     #[test]

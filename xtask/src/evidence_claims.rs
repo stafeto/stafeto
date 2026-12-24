@@ -7,12 +7,15 @@
 //! of this repository. A claim with nothing behind it keeps empty lists and shows as such.
 
 /// One claim.
+#[derive(Clone, Copy)]
 pub(crate) struct Claim {
     pub id: &'static str,
     pub claim: &'static str,
     pub probes: &'static [Probe],
     pub breaks: &'static [Break],
     pub records: &'static [Record],
+    /// The issue of a probe that fails at present: its number.
+    pub failing: Option<u32>,
     /// What the evidence leaves out.
     pub note: &'static str,
 }
@@ -88,6 +91,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
                 ),
             },
         ],
+        failing: None,
         note: "No break makes the gate of B itself fail; a host test feeds the judge a made-up line. The figure is the longest the tests reach, counts instructions and sees no caches or barriers. No bound in time on hardware.",
     },
     Claim {
@@ -122,6 +126,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
                 from: From::Run("cargo xtask kernel-test 512M icount"),
             },
         ],
+        failing: None,
         note: "Computed from single-CPU path lengths. The work of commands of other CPUs and the wait for a message copy are not measured (docs/smp.md).",
     },
     Claim {
@@ -147,6 +152,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
             machine: "QEMU 11.1.2 TCG with -icount, Apple M4 Pro (emulator)",
             from: From::Run("cargo xtask kernel-test 512M icount"),
         }],
+        failing: None,
         note: "The break covers the sections of mem_map. Several rows of docs/non-preemptible-paths.md say `number not measured`.",
     },
     Claim {
@@ -175,6 +181,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
                 from: From::Run("cargo xtask wcet bound"),
             },
         ],
+        failing: None,
         note: "The estimate is far above the measures and incomplete for many calls. It bounds no path with an open loop.",
     },
     Claim {
@@ -194,6 +201,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
             used: ("xtask/src/main.rs", "\"ktest,break-lent-level\""),
         }],
         records: &[],
+        failing: None,
         note: "No latency number is claimed. The kernel lends no level across processes for file leases (docs/data.md).",
     },
     Claim {
@@ -212,8 +220,15 @@ pub(crate) const CLAIMS: &[Claim] = &[
             manifest: "kcore/Cargo.toml",
             used: ("xtask/src/budget_hog.rs", "\"break-budget-refill\","),
         }],
-        records: &[],
-        note: "CI runs the breaks of this probe (`budget-breaks`); CI does not run the passing probe, and this page records no passing result of it.",
+        records: &[Record {
+            what: "the passing probe, on 1 and on 4 CPUs",
+            value: "**fails**: 19 requests in the loan phase where 26 to 64 are expected (17 overruns)",
+            date: Some("2026-12-24"),
+            machine: "QEMU 11.1.2 TCG with -icount, Apple M4 Pro (emulator)",
+            from: From::Run("cargo xtask budget-hog"),
+        }],
+        failing: Some(1292),
+        note: "CI runs the breaks of this probe (`budget-breaks`); the passing probe is outside its run. While the probe fails without a break, those breaks of the probe prove nothing; the break above is judged by the host tests of kcore.",
     },
     Claim {
         id: "service-budgets",
@@ -254,6 +269,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
                 from: From::Run("cargo xtask service-budget"),
             },
         ],
+        failing: None,
         note: "Levels at or below 32 get no share guarantee. One CPU under -icount.",
     },
     Claim {
@@ -279,6 +295,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
             machine: "QEMU 11.1.2 TCG with -icount, Apple M4 Pro (emulator)",
             from: From::Run("cargo xtask budget-journal"),
         }],
+        failing: None,
         note: "CI runs the breaks of this probe (`budget-breaks`); CI does not run the passing probe.",
     },
     Claim {
@@ -316,7 +333,8 @@ pub(crate) const CLAIMS: &[Claim] = &[
                 from: From::Rta("netd-switch-frame"),
             },
         ],
-        note: "Conditional on the declared demand. It leaves out interrupts, context switches, cache refill, loans and every role with no budget. It mixes QEMU instruction counts with budgets and certifies no hardware deadline.",
+        failing: None,
+        note: "Conditional on the declared demand; the burst of the switch is a measured mean, a lower bound of the real one (#1259). It leaves out interrupts, context switches, cache refill, loans and every role with no budget. It mixes QEMU instruction counts with budgets and certifies no hardware deadline.",
     },
     Claim {
         id: "switch-response",
@@ -360,7 +378,8 @@ pub(crate) const CLAIMS: &[Claim] = &[
                 from: From::Doc("docs/levels.md", "| mean | 18.6 percent | 3.5 percent |"),
             },
         ],
-        note: "Run by hand. `switch-response aligned-gate` judges two sets of logs; CI does not run it.",
+        failing: None,
+        note: "Run by hand. `switch-response aligned-gate` judges two sets of logs; CI does not run it. These runs do not remove the miss that the analysis shows (response-analysis).",
     },
     Claim {
         id: "switch-frame-wait",
@@ -374,7 +393,8 @@ pub(crate) const CLAIMS: &[Claim] = &[
             machine: "AWS c6g.medium (virtualized)",
             from: From::Doc("docs/levels.md", "6.6 to 21.2 us"),
         }],
-        note: "R_step is not measured as a response. No probe checks the bound.",
+        failing: None,
+        note: "R_step is not measured as a response. No probe checks the bound. The budget is spent under load (#969), and the section on bursts of docs/levels.md claims no bound for a frame of the switch.",
     },
     Claim {
         id: "service-steps",
@@ -393,6 +413,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
             machine: "QEMU TCG with -icount, host not recorded",
             from: From::Doc("docs/non-preemptible-paths.md", "87,950"),
         }],
+        failing: None,
         note: "SpawnStart, ExecStart, ForkStart and Create are longer than B and are to be split.",
     },
     Claim {
@@ -418,6 +439,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
             machine: "AWS t4g.small with gp3 (virtualized)",
             from: From::Doc("docs/data.md", "a read costs 0.63 ms"),
         }],
+        failing: None,
         note: "The count of reads is checked in CI; the time of a read is one measurement of one volume type.",
     },
     Claim {
@@ -446,6 +468,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
             machine: "AWS t4g.small with gp3 (virtualized)",
             from: From::Doc("docs/data.md", "106,421 blocks in 66.6 s"),
         }],
+        failing: None,
         note: "",
     },
     Claim {
@@ -490,6 +513,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
                 ),
             },
         ],
+        failing: None,
         note: "A median guards against regression and bounds no request.",
     },
     Claim {
@@ -498,6 +522,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
         probes: &[],
         breaks: &[],
         records: &[],
+        failing: None,
         note: "A statement of what is missing: no response-time analysis on several CPUs has been checked on hardware.",
     },
     Claim {
@@ -511,6 +536,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
         }],
         breaks: &[],
         records: &[],
+        failing: None,
         note: "A guard against growth of the path. No number of it is recorded in the documentation.",
     },
     Claim {
@@ -542,6 +568,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
                 ),
             },
         ],
+        failing: None,
         note: "Medians. No maximum and no bound is claimed.",
     },
     Claim {
@@ -564,6 +591,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
                 "a median of 208 ns and a longest of 15.8 us",
             ),
         }],
+        failing: None,
         note: "",
     },
     Claim {
@@ -586,6 +614,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
                 "| compose, longest | 12.8 ms (bound 12.95 ms) | 39.4 ms |",
             ),
         }],
+        failing: None,
         note: "Larger screens have frames of the whole screen that take several periods: 39.4 ms at 1024 by 768.",
     },
     Claim {
@@ -617,6 +646,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
                 "| longest step of the compositor (gate 18 369) | 14 169 | 14 169 |",
             ),
         }],
+        failing: None,
         note: "",
     },
     Claim {
@@ -630,6 +660,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
         }],
         breaks: &[],
         records: &[],
+        failing: None,
         note: "No measured number is recorded.",
     },
     Claim {
@@ -658,6 +689,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
                 from: From::Doc("docs/performance.md", "| Default | 590 | 496 | 818 | 688 |"),
             },
         ],
+        failing: None,
         note: "",
     },
     Claim {
@@ -666,6 +698,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
         probes: &[],
         breaks: &[],
         records: &[],
+        failing: None,
         note: "A statement of what is missing. No bound in time has been taken on hardware; numbers of the Raspberry Pi 5 are measured, not published.",
     },
 ];

@@ -19,7 +19,7 @@ How to read it:
 | [kernel-portions](#kernel-portions) | probe and break |
 | [kernel-static](#kernel-static) | probe, no break |
 | [priority-inheritance](#priority-inheritance) | probe and break |
-| [budget-enforced](#budget-enforced) | probe and break |
+| [budget-enforced](#budget-enforced) | **the probe fails** |
 | [service-budgets](#service-budgets) | probe and break |
 | [budget-journal](#budget-journal) | probe and break |
 | [response-analysis](#response-analysis) | probe and break |
@@ -108,9 +108,14 @@ Synchronous messages carry priority inheritance: a service works at its client's
 A thread bound to a sporadic-server budget of C for each period T does not keep the CPU from lower levels beyond that budget.
 
 - Claimed in: [README.md](../README.md), "What works today".
+- **The probe fails at present**: [#1292](https://github.com/stafeto/stafeto/issues/1292).
 - Probe (by hand): `cargo xtask budget-hog`. A hog with a budget beside a lower task, on one CPU and on four, under -icount.
 - Break: `break-budget-refill` (`cargo xtask budget-breaks`). The host tests of kcore fail.
-- Limits: CI runs the breaks of this probe (`budget-breaks`); CI does not run the passing probe, and this page records no passing result of it.
+- Limits: CI runs the breaks of this probe (`budget-breaks`); the passing probe is outside its run. While the probe fails without a break, those breaks of the probe prove nothing; the break above is judged by the host tests of kcore.
+
+| What | Number | Date | Machine | Source |
+|---|---|---|---|---|
+| the passing probe, on 1 and on 4 CPUs | **fails**: 19 requests in the loan phase where 26 to 64 are expected (17 overruns) | 2026-12-24 | QEMU 11.1.2 TCG with -icount, Apple M4 Pro (emulator) | run of `cargo xtask budget-hog` |
 
 ## service-budgets
 
@@ -147,12 +152,12 @@ The levels of the services form one map with a response-time analysis; the netwo
 - Claimed in: [README.md](../README.md), "What works today"; [docs/levels.md](levels.md), "Conditional response times".
 - Probe (CI): `cargo xtask rta`. Response times of the budgeted servers from the level table and docs/contracts.toml; a host test holds the block of docs/levels.md to it.
 - Break: `break-rta-no-merge` (`cargo test -p xtask --features break-rta-no-merge rta::`). The tests against the kernel's own budget server fail.
-- Limits: Conditional on the declared demand. It leaves out interrupts, context switches, cache refill, loans and every role with no budget. It mixes QEMU instruction counts with budgets and certifies no hardware deadline.
+- Limits: Conditional on the declared demand; the burst of the switch is a measured mean, a lower bound of the real one (#1259). It leaves out interrupts, context switches, cache refill, loans and every role with no budget. It mixes QEMU instruction counts with budgets and certifies no hardware deadline.
 
 | What | Number | Date | Machine | Source |
 |---|---|---|---|---|
-| network switch | R = 790560 ns, D = 1000000 ns: **meets**; burst 273000 ns: exhausts, R and D hold only within C | each run | analysis, nothing measured | `cargo xtask rta`, computed for this page |
-| network switch of the frame probe image | R = 540560 ns, D = 1000000 ns: **meets**; burst 0 ns: - | each run | analysis, nothing measured | `cargo xtask rta`, computed for this page |
+| network switch | R (ns) 1663560, D (ns) 1000000: **miss**; burst (ns) 273000 (mean): exhausts, R is conditional on B, a measured mean | each run | analysis, nothing measured | `cargo xtask rta`, computed for this page |
+| network switch of the frame probe image | R (ns) -, D (ns) 1000000: **no bound**; burst (ns) unmeasured: burst not measured | each run | analysis, nothing measured | `cargo xtask rta`, computed for this page |
 
 ## switch-response
 
@@ -161,7 +166,7 @@ The periodic thread of the network switch above the services answers within its 
 - Claimed in: [docs/levels.md](levels.md), "What was measured in QEMU".
 - Probe (by hand): `cargo xtask switch-response`. The response of every period of the switch thread with and without load; a measurement with no gate.
 - Break: `break-switch-below-stack` (`cargo xtask switch-response break`). The switch runs one level below the stack.
-- Limits: Run by hand. `switch-response aligned-gate` judges two sets of logs; CI does not run it.
+- Limits: Run by hand. `switch-response aligned-gate` judges two sets of logs; CI does not run it. These runs do not remove the miss that the analysis shows (response-analysis).
 
 | What | Number | Date | Machine | Source |
 |---|---|---|---|---|
@@ -176,7 +181,7 @@ A frame of the wire waits at most P + 2 R_step for the switch (P the polling per
 - Claimed in: [docs/levels.md](levels.md), "Large frames in the step of the switch (step 4 of the parity plan)".
 - Probe: **no evidence yet**.
 - Break: none.
-- Limits: R_step is not measured as a response. No probe checks the bound.
+- Limits: R_step is not measured as a response. No probe checks the bound. The budget is spent under load (#969), and the section on bursts of docs/levels.md claims no bound for a frame of the switch.
 
 | What | Number | Date | Machine | Source |
 |---|---|---|---|---|

@@ -15,6 +15,7 @@ licence texts of the notices."""
 import contextlib
 import importlib.util
 import io
+import os
 from pathlib import Path
 import re
 import shutil
@@ -243,11 +244,14 @@ class PatchTests(unittest.TestCase):
 
     ARCHIVE = builder.CACHE / f"mesa-{builder.VERSION}.tar.xz"
 
-    @unittest.skipUnless(ARCHIVE.exists(), "the Mesa archive is not in the cache yet")
+    # The job `build` of ci brings the archive to every share, so there its absence is a failure.
+    @unittest.skipUnless(ARCHIVE.exists() or os.environ.get("CI"), "the Mesa archive is not in the cache yet")
     def test_the_patches_apply_to_the_pinned_archive(self):
         import hashlib
         import subprocess
+        self.assertTrue(self.ARCHIVE.exists(), f"ci has no {self.ARCHIVE}")
         if hashlib.sha256(self.ARCHIVE.read_bytes()).hexdigest() != builder.SHA256:
+            self.assertFalse(os.environ.get("CI"), "the archive of ci has another digest")
             self.skipTest("the cached archive has another digest")
         with tempfile.TemporaryDirectory() as work:
             top = builder.unpack(self.ARCHIVE, Path(work))
