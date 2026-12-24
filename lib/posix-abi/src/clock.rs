@@ -7,7 +7,7 @@ use core::cell::UnsafeCell;
 use core::ffi::c_int;
 use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use posix_clock::Client;
-use posix_time::{Time, resolution};
+use posix_time::{Time, resolution, timex};
 use posix_types::Timespec;
 use proto_clock::page::{self, Anchor};
 use proto_wire::Status;
@@ -181,6 +181,37 @@ pub(crate) fn realtime_anchor() -> Result<(Anchor, u64), c_int> {
     };
     Ok((anchor, after))
 }
+/// adjtimex(2) and clock_adjtime(2): reads the discipline of CLOCK_REALTIME (`modes` 0) or
+/// changes it (effective UID 0, EPERM otherwise), fills `tx` and returns TIME_OK or TIME_ERROR.
+/// EOPNOTSUPP for another clock of the system, EINVAL for no clock and for a mode or field that
+/// no call takes.
+pub fn adjtimex(id: c_int, tx: &mut timex::Timex) -> Result<c_int, c_int> {
+    valid(id)?;
+    if id != CLOCK_REALTIME {
+        return Err(EOPNOTSUPP);
+    }
+    let client = client()?;
+    let nano = timex::nanoseconds(tx, || {
+        client
+            .adjust(Default::default(), None)
+            .map(|reply| reply.state.status)
+            .map_err(error)
+    })?;
+    let request = timex::request(tx, nano).map_err(|_| EINVAL)?;
+    // A call that asks for a change and leaves the request empty (ADJ_TICK) needs the right too.
+    if request.mask == 0
+        && !matches!(tx.modes, 0 | timex::modes::OFFSET_SS_READ)
+        && crate::process::geteuid() != 0
+    {
+        return Err(EPERM);
+    }
+    let reply = client
+        .adjust(request, crate::process::identity())
+        .map_err(error)?;
+    timex::answer(tx, &reply);
+    Ok(reply.state.state as c_int)
+}
+
 fn error(status: Status) -> c_int {
     match status.code() {
         proto_clock::INVALID => EINVAL,

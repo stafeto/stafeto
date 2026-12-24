@@ -1547,6 +1547,7 @@ dependencies = [
  "posix-signals",
  "posix-sync",
  "posix-thread",
+ "posix-time",
  "posix-types",
  "proto-fs",
  "proto-process",

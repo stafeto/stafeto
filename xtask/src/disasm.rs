@@ -462,7 +462,7 @@ pub const COUNTER_READ_SITES: [(&str, usize); 11] = [
     ("kernel/src/ktest/el0.S", 21),
     ("lib/posix-abi/src/signals.rs", 1),
     ("lib/rt/src/sys.rs", 1),
-    ("lib/rt/src/time.rs", 2),
+    ("lib/rt/src/time.rs", 4),
     ("lib/trace/src/lib.rs", 1),
     ("tests/init/src/main.rs", 2),
     ("tests/posix-so/dyn/so-hello.c", 1),

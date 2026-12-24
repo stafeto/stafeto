@@ -41,10 +41,7 @@ fn a_one_time_correction_runs_at_500_ppm_and_returns_the_rest_before_it() {
         adjust(&mut d, &mut a, request(mask::SINGLESHOT, 3 * MS, 0), 0),
         0
     );
-    assert_eq!(
-        (a.slew_rate, a.slew_span),
-        (RATE_LIMIT, 6_000 * MS as u64)
-    );
+    assert_eq!((a.slew_rate, a.slew_span), (RATE_LIMIT, 6_000 * MS as u64));
     let half = adjust(
         &mut d,
         &mut a,

@@ -6,6 +6,7 @@
 //! reader of the page shares.
 #![no_std]
 pub mod discipline;
+pub mod timex;
 use discipline::Discipline;
 use proto_clock::adjust::{Request, State, mask};
 use proto_clock::page::{Anchor, Place, SYNCHRONIZED};
