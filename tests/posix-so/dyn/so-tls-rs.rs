@@ -54,36 +54,34 @@ fn fresh() {
     LAZY.with(|s| assert_eq!(s, "lazy"));
 }
 
-// TEMPORARY: the memory charged to the process and its quota.
 unsafe extern "C" {
     fn stafeto_probe_heap(out: *mut u64);
 }
 
-fn diag(at: &str) {
+/// The bytes charged to the process and its quota, said when a thread does not start.
+fn memory() -> String {
     let mut words = [0u64; 11];
     // SAFETY: room for 11 words.
     unsafe { stafeto_probe_heap(words.as_mut_ptr()) };
-    eprintln!("diag {at}: {} of {}", words[9], words[10]);
+    format!("{} of {} bytes charged", words[9], words[10])
 }
 
 fn main() {
-    diag("start");
     fresh();
     set(10);
     let both = Barrier::new(2);
     thread::scope(|scope| {
         let threads = [100, 200].map(|n| {
             let both = &both;
-            let small = thread::Builder::new().stack_size(128 << 10);
-            let started = small.spawn_scoped(scope, move || {
+            let builder = thread::Builder::new();
+            let started = builder.spawn_scoped(scope, move || {
                 fresh();
                 set(n);
                 GUARD.with(|g| g.0.set(n));
                 both.wait();
                 assert_eq!(values(), (n, n + 1, n + 2));
             });
-            diag(&format!("thread {n}: {:?}", started.as_ref().map(|_| ())));
-            started.expect("a thread")
+            started.unwrap_or_else(|e| panic!("thread {n}: {e}, {}", memory()))
         });
         for t in threads {
             t.join().unwrap();
@@ -99,10 +97,7 @@ fn main() {
     let child = unsafe { fork() };
     if child == 0 {
         let good = values() == (10, 11, 12)
-            && thread::Builder::new()
-                .stack_size(128 << 10)
-                .spawn(fresh)
-                .is_ok_and(|t| t.join().is_ok())
+            && thread::spawn(fresh).join().is_ok()
             && values() == (10, 11, 12);
         // SAFETY: ends the child.
         unsafe { _exit(i32::from(!good)) };
