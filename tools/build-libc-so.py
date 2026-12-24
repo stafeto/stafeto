@@ -818,6 +818,23 @@ def misalign_tls(path: Path) -> None:
     path.write_bytes(data)
 
 
+# _Unwind_Backtrace gives _URC_END_OF_STACK (5) and calls nothing; _Unwind_GetIP
+# has no context to read.
+UNWIND_STUB = """\
+.text
+.globl _Unwind_Backtrace
+.type _Unwind_Backtrace, %function
+_Unwind_Backtrace:
+    mov w0, #5
+    ret
+.globl _Unwind_GetIP
+.type _Unwind_GetIP, %function
+_Unwind_GetIP:
+    mov x0, #0
+    ret
+"""
+
+
 def link_rust(source: Path, output: Path, work: Path) -> None:
     """A Rust program with std on libc.so: the standard library of the musl
     target, which has musl's layouts as relibc has, linked by the recipe of
@@ -826,12 +843,16 @@ def link_rust(source: Path, output: Path, work: Path) -> None:
 
     std is built again by the pinned nightly (-Z build-std), as the layer's core
     is: the prebuilt one lacks the fix of Cortex-A53 erratum 835769, and the
-    build of an image refuses its instruction pairs. A panic aborts and std has
-    no backtraces, so no unwinder is linked: the target's libunwind has such a
-    pair."""
+    build of an image refuses its instruction pairs. A panic aborts and no
+    unwinder is linked, for the target's libunwind has such a pair: libgcc_s
+    holds the two functions std's printing of a backtrace names, which answer
+    that the stack has ended."""
     work.mkdir()
-    for library in ("gcc_s", "pthread", "rt", "dl", "util", "m"):
+    for library in ("pthread", "rt", "dl", "util", "m"):
         (work / f"lib{library}.a").write_bytes(b"!<arch>\n")
+    (work / "unwind.S").write_text(UNWIND_STUB)
+    run(llvm("clang"), "--target=aarch64-linux-gnu", "-c", work / "unwind.S", "-o", work / "unwind.o")
+    run(llvm("llvm-ar"), "rcs", work / "libgcc_s.a", work / "unwind.o")
     shutil.copyfile(SYSROOT / "lib" / "libc.so", work / "libc.so")
     linker = work / "ld"
     xtask = os.environ.get("STAFETO_XTASK")
