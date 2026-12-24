@@ -358,7 +358,7 @@ const NET_PREFIX: &str = "net-";
 /// and the script `ec2-key` of the image, where the probe takes the placeholder key and leaves the
 /// key of the run of `net-try` to that job. They forward no port of the host. They still run in the
 /// lane `SOLO`, after the others, as a safety net against a value of that kind shared by mistake.
-const NET_NAMED: [&str; 22] = [
+const NET_NAMED: [&str; 23] = [
     "layer-cli",
     "layer-cli breaks",
     "posix-net",
@@ -374,6 +374,7 @@ const NET_NAMED: [&str; 22] = [
     "nginx-probe cache",
     "nginx-probe cache break",
     "fast-scale",
+    "fast-scale limit",
     "fast-switch",
     "fast-switch-kill",
     "fast-switch-idle",
@@ -701,7 +702,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("budget-breaks services", 41),
     ("budget-breaks unbound", 229),
     // The medians of six green runs of main on 3 December, for the probes that the table did not name.
-    ("fast-scale", 559),
+    ("fast-scale", 240),
+    ("fast-scale limit", 330),
     ("net-try", 382),
     ("net-try restart", 68),
     ("net-try walk", 180),
@@ -824,7 +826,7 @@ fn is_budget(name: &str) -> bool {
 /// time, and these after them, so that no wall-clock check of a probe without `-icount` (the
 /// latencies of the kernel tests, the watchdog of init, the deadlines of the guests) runs
 /// beside one of these on the same runner. Floods share the second lane with each other.
-const HEAVY: [&str; 14] = [
+const HEAVY: [&str; 15] = [
     "smp 4 window",
     "smp 4 asid",
     "store-crash",
@@ -839,6 +841,7 @@ const HEAVY: [&str; 14] = [
     "net-probe",
     "fstack-device",
     "fast-scale",
+    "fast-scale limit",
     "fast-switch",
     "posix-threads smp 4",
 ];
@@ -2926,6 +2929,18 @@ pub fn run(args: &[String]) -> Result<(), String> {
     };
     let retries = retries_so_far();
     let flakes = flaky_so_far();
+    if options.share.is_some()
+        && let Some(path) = std::env::var_os("GITHUB_OUTPUT")
+    {
+        use std::io::Write;
+        let taken = retries.iter().filter(|r| r.second.is_some()).count();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+            .and_then(|mut file| writeln!(file, "retries={taken}"))
+            .map_err(|e| format!("GITHUB_OUTPUT: {e}"))?;
+    }
     lines.extend(retry_summary(&retries, &quarantined_so_far(), &flakes));
     let mut text = summary(&label, &reports, &lines);
     text.push_str(&format!("  total {:.0} s\n", began.elapsed().as_secs_f64()));
@@ -3071,6 +3086,7 @@ mod tests {
                 "nginx-probe cache",
                 "nginx-probe cache break",
                 "fast-scale",
+                "fast-scale limit",
                 "fast-switch",
                 "fast-switch-kill",
                 "fast-switch-idle",

@@ -15,6 +15,10 @@ their own and run one at a time. Host tests hold every job of
 `tests/ci/full-run.txt` in exactly one share. The local pool runs the same
 probes once.
 
+A share takes two second runs of `Timing` probes at most. The whole run takes
+two for each group that boots probes: each share names its count in an artifact
+`timing-retries-*`, and the job `ci` fails when the sum is over the limit.
+
 Save successful job logs as `DIR/RUN/JOB.log` (one directory per run).
 Use `gh api --allow-escape-sequences repos/stafeto/stafeto/actions/jobs/ID/logs > DIR/RUN/JOB.log`.
 Run `cargo xtask ci-weights DIR` to inspect the plan and add `--write` to

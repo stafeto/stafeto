@@ -1,11 +1,9 @@
 # Seconds of each unit on a runner of GitHub (ubuntu-24.04-arm), a tab, the unit: run
 # 51483295960 of 24 December 2026. The units split or moved since then have estimates.
 # `cargo xtask ci-weights DIR --write` renews the rows from saved job logs.
-721	net-cwrelay
-680	layer-steps walk breaks
 604	layer-steps break datafs-walk-whole-tree
-552	fast-scale
-524	posix-resources breaks
+230	fast-scale
+340	fast-scale limit
 470	pkg-ci
 462	smp 4 window
 415	layer-posix building stall

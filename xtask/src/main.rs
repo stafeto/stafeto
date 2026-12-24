@@ -14753,7 +14753,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // (the grant of the process service), the memory per connection,
         // a worker killed (the place of the grant comes back), and the quota
         // ending: connections refused, the worker alive.
-        job("fast-scale", || fast_scale::probe(&qemu::VIRT_1G)),
+        job("fast-scale", || fast_scale::stages(&qemu::VIRT_1G)),
+        job("fast-scale limit", || fast_scale::limit(&qemu::VIRT_1G)),
         // nginx on the stack as a consumer of the network service's switch: four workers
         // under nobody and httpd on one address, the guest's own turn to the shared address,
         // a worker killed under a stream of new connections, the wake after rest, the steps

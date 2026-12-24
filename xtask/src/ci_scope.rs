@@ -1006,7 +1006,7 @@ fn changed_since(base: &str) -> Result<Vec<String>, String> {
 }
 
 /// `cargo xtask ci-scope [--full | --groups-full] [--base REV | --files PATH...]`: prints the scope and, in
-/// GitHub Actions, writes the outputs `areas`, `shares` (the matrix, `ci_shares.rs`), `breaks` and `smoke_probes`.
+/// GitHub Actions, writes the outputs `areas`, `shares` (the matrix, `ci_shares.rs`), `retry_limit`, `breaks` and `smoke_probes`.
 /// A change that cannot be read (no base, a failed `git diff`) is a full run.
 pub fn run(args: &[String]) -> Result<(), String> {
     let usage = "usage: cargo xtask ci-scope [--full | --groups-full | --draft] [--base REV | --files PATH...]";
@@ -1073,9 +1073,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     });
     println!("shares: {}", shares.len());
     let outputs = format!(
-        "areas={}\nshares={}\nbreaks={breaks}\nsmoke_probes={}\n",
+        "areas={}\nshares={}\nretry_limit={}\nbreaks={breaks}\nsmoke_probes={}\n",
         areas.join(","),
         super::ci::shares::matrix(&shares),
+        super::ci::shares::retry_limit(&areas),
         scope.smoke_probes.join(","),
     );
     if let Some(path) = std::env::var_os("GITHUB_OUTPUT") {

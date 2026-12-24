@@ -17,8 +17,8 @@
 //! time.
 
 use super::{
-    POOL_NEEDS, S5X_STEP, SMOKE, Step, all_steps, groups, lane, probe_groups, run_lanes, step,
-    xtask_again,
+    MAX_RETRIES, POOL_NEEDS, S5X_STEP, SMOKE, Step, all_steps, groups, lane, probe_groups,
+    run_lanes, step, xtask_again,
 };
 
 /// The recorded times: seconds, a tab, the unit.
@@ -48,6 +48,16 @@ const COMMANDS: [(&str, &str, &[&str]); 5] = [
     ("pkg", "pkg-probe", &["pkg-probe"]),
     ("pkg", "pkg-probe memory", &["pkg-probe", "memory"]),
 ];
+
+/// The second runs of `Timing` probes a whole run may take: `MAX_RETRIES` for each group of the
+/// run that boots probes, the sum those groups could take as jobs of their own.
+pub fn retry_limit(areas: &[String]) -> usize {
+    let mut booting: Vec<String> = probe_groups().into_iter().map(|(_, group)| group).collect();
+    booting.sort();
+    booting.dedup();
+    booting.retain(|g| areas.contains(g));
+    MAX_RETRIES * booting.len().max(1)
+}
 
 /// The steps that the lists of probes of a share stand for.
 fn is_probe_step(name: &str) -> bool {
@@ -460,6 +470,27 @@ mod tests {
             assert!(!seen.contains(&id), "{id} twice");
             seen.push(id);
         }
+    }
+
+    /// A full run keeps the total of its groups: kernel, six of guests, the walks, two of the
+    /// network and the budgets.
+    #[test]
+    fn a_run_takes_the_retries_of_its_groups() {
+        assert_eq!(retry_limit(&all_areas()), MAX_RETRIES * 11);
+        assert_eq!(retry_limit(&["host".to_owned()]), MAX_RETRIES);
+    }
+
+    /// Every share reports its second runs in the name of an artifact, and the final job sums
+    /// them against the limit of the run.
+    #[test]
+    fn the_workflow_sums_the_retries_of_the_shares() {
+        let workflow = std::fs::read_to_string(crate::root().join(".github/workflows/ci.yml"))
+            .expect("the workflow");
+        assert!(workflow.contains(
+            "name: timing-retries-${{ github.run_attempt }}-${{ matrix.share }}-${{ steps.run.outputs.retries }}"
+        ));
+        assert!(workflow.contains("LIMIT: ${{ needs.build.outputs.retry_limit }}"));
+        assert!(workflow.contains("test \"$total\" -le \"$LIMIT\""));
     }
 
     #[test]
