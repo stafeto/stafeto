@@ -181,6 +181,42 @@ fn the_ci_job_of_the_release_is_called_with_no_secret() {
     assert!(ci.contains("contents: read"));
 }
 
+/// The permissions of the block `permissions:` whose entries are indented by `indent` spaces.
+fn permissions(text: &str, indent: usize) -> Vec<String> {
+    let entry = " ".repeat(indent);
+    code(text)
+        .lines()
+        .skip_while(|l| l.trim_end() != format!("{}permissions:", " ".repeat(indent - 2)))
+        .skip(1)
+        .take_while(|l| l.starts_with(&entry))
+        .map(|l| l.trim().to_owned())
+        .collect()
+}
+
+/// A called workflow gets no more than its caller grants: GitHub refuses to start a run whose
+/// called workflow asks more (`startup_failure`, as at the tag v0.10.0).
+#[test]
+fn every_caller_of_ci_grants_what_ci_asks() {
+    let asked = permissions(&workflow("ci.yml"), 2);
+    assert!(asked.contains(&"actions: read".to_owned()), "{asked:?}");
+    for file in ["release.yml", "packages-update.yml", "nightly.yml"] {
+        let text = workflow(file);
+        let ci = &jobs(&text)["ci"];
+        assert!(ci.contains("uses: ./.github/workflows/ci.yml"), "{file}");
+        // The permissions of the calling job, or of the workflow where the job names none.
+        let mut granted = permissions(ci, 6);
+        if granted.is_empty() {
+            granted = permissions(&text, 2);
+        }
+        for p in &asked {
+            assert!(
+                granted.contains(p),
+                "{file}: the job ci lacks {p}: {granted:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_dry_run_makes_no_draft_and_the_tag_makes_both() {
     let text = workflow("release.yml");
