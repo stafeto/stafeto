@@ -27,8 +27,16 @@ const TIMES: &str = include_str!("../../tests/ci/job-times.tsv");
 /// The time of a unit that has no row: large, so that a new probe gets room.
 const DEFAULT_SECONDS: u32 = 240;
 
-/// The time a share is packed to. A unit that takes longer has a share of its own.
-const SHARE_SECONDS: u32 = 420;
+/// The time of a whole run from the push to the verdict that the shares are packed for, the time of
+/// the job `build` with the queues around it, and what a job of the matrix spends beside its units
+/// (the setup of the runner, the fetch of the build), in seconds, as run 51643556689 took them.
+const WALL_SECONDS: u32 = 840;
+const BUILD_SECONDS: u32 = 310;
+const OVERHEAD_SECONDS: u32 = 120;
+
+/// The time the units of a share are packed to. A unit that takes longer has a share of its own.
+/// Where the run needs more than `MAX_SHARES` shares of this size, the size grows.
+const SHARE_SECONDS: u32 = WALL_SECONDS - BUILD_SECONDS - OVERHEAD_SECONDS;
 
 /// The most shares of a run. With more than that the shares grow: a run stays within 45 jobs.
 pub const MAX_SHARES: usize = 43;
@@ -57,6 +65,20 @@ pub fn retry_limit(areas: &[String]) -> usize {
     booting.dedup();
     booting.retain(|g| areas.contains(g));
     MAX_RETRIES * booting.len().max(1)
+}
+
+/// The files under `target/` that xtask makes on first use and that several jobs read. A share has
+/// every one before its first job, so that each job passes alone in a fresh share. The files the job
+/// `build` makes arrive in its archive; `every_path_under_target_has_a_maker` holds the list of the
+/// rest.
+pub fn seed() -> Result<(), String> {
+    crate::keys::dev_keys(&crate::root())?;
+    // The probe CA goes into a bundle with the roots, which the network packages of the build
+    // fetch: a run without them boots no image that holds either.
+    if !crate::net_tls::ca_bundle().is_empty() {
+        crate::probe_ca::ensure(false)?;
+    }
+    Ok(())
 }
 
 /// The steps that the lists of probes of a share stand for.
@@ -409,6 +431,80 @@ mod tests {
     /// Every job of the complete list is in exactly one share, and the shares hold nothing else
     /// but the commands of the jobs of their own. The job `build` has the build steps, every
     /// share with guests writes its measures, and the timing boots are one step.
+    /// The first component of every path under `target/` that the sources of xtask name, by who
+    /// makes it. A path in no list fails the test below: a job that reads a file another job makes
+    /// passes beside it and fails alone in a fresh share.
+    ///
+    /// The job `build` makes these, and its archive brings them to every share.
+    const BY_BUILD: &str = "aarch64-unknown-none busybox-utils ca-bundle libc-so lvgl ncurses \
+        openssl ready-utils relibc";
+    /// `seed` makes these in every share before its first job.
+    const BY_SEED: &str = "keys probe-ca";
+    /// The job that reads one of these makes it: it is a work directory, an image or a report of
+    /// that job (or of a command that no share runs).
+    const BY_READER: &str = "aarch64-unknown-uefi abi aws bad-boot.img boot-key-host \
+        boot-key-no-home carry-test debug deqp deqp-reference deqp-src desk-probe-fail device-tree \
+        dist dist-cache dist-licenses efi-disk-EFI_2G.raw efi-disk-dump.raw efi-disk-identity.raw \
+        efi-disk-layer-time.raw efi-disk-net-try-layered.raw efi-disk-net-try-walk.raw \
+        efi-disk-net-try.raw efi-disk-nvme-persist-blk-probe.raw efi-disk-nvme-persist-nomsi.raw \
+        efi-disk-nvme-shutdown.raw efi-disk-time.raw efi-disk-tpm.raw efi-disk-vz.raw efi-identity \
+        efi-identity-tpm efi-identity-tpm-break efi-ring.bin efi-tpm event-suites f-stack \
+        fast-nginx fast-switch fault-init.img kernel-variants kit-probe layer-time linux-guest \
+        listing lvgl-host measure net-bench net-cwrelay-restart.console net-ec2-key-accounts \
+        net-ec2-key-host net-ec2-key-hostile net-ssh net-tls net-trace net-try net-try-layered \
+        net-try-walk nginx-bench nginx-cache nginx-probe open-posix os-test os-test-full \
+        os-test-headers otel-live-build.lock panic-log-init.img pc-capture.log pc-profile.log \
+        pi5-release pi5-rp1-flash.img pi5-ssh pkg pkg-again-1 pkg-again-2 pkg-probe posix-fdx \
+        private-images release repo repo-identity repo-remote stafeto-release stafeto.elf \
+        tail.pftrace tail.tl timeline.tl trace-tail.log trace.pftrace users vpn-image vz-run \
+        wake-latency.log wcet wcet-stack wgd-flood.console";
+
+    fn named_under_target(dir: &std::path::Path, found: &mut std::collections::BTreeSet<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                named_under_target(&path, found);
+                continue;
+            }
+            let text: String = std::fs::read_to_string(&path)
+                .unwrap()
+                .split_whitespace()
+                .collect();
+            for lead in ["target_dir().join(\"", "\"target/", "\"../target/"] {
+                for (at, _) in text.match_indices(lead) {
+                    let name: String = text[at + lead.len()..]
+                        .chars()
+                        .take_while(|c| c.is_ascii_alphanumeric() || "_.-".contains(*c))
+                        .collect();
+                    if !name.is_empty() {
+                        found.insert(name);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_path_under_target_has_a_maker() {
+        let mut found = std::collections::BTreeSet::new();
+        named_under_target(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut found,
+        );
+        let lists = [BY_BUILD, BY_SEED, BY_READER];
+        let makers = |name: &str| {
+            lists
+                .iter()
+                .filter(|l| l.split_whitespace().any(|n| n == name))
+                .count()
+        };
+        let unnamed: Vec<&String> = found.iter().filter(|name| makers(name) != 1).collect();
+        assert!(
+            unnamed.is_empty(),
+            "name the maker of these paths under target/ (ci_shares.rs): {unnamed:?}"
+        );
+    }
+
     #[test]
     fn every_job_of_the_complete_list_is_in_exactly_one_share() {
         let builds: Vec<&str> = FULL_RUN

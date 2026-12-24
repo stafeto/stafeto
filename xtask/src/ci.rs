@@ -2908,6 +2908,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let began = Instant::now();
     let (reports, mut lines) = match options.group.as_deref() {
         None if options.share.is_some() => {
+            shares::seed()?;
             let inputs = shares::Inputs::from_env();
             let steps = shares::steps(&label, &inputs, group_jobs)?;
             (
