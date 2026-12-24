@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Copyright (C) 2026 Sergey Subbotin */
+/* Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com> */
 
 /* A dynamically linked program whose PT_TLS holds zeroes alone (no bytes in
  * the file), aligned to a whole page: the largest alignment there is, in the

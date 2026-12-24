@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Copyright (C) 2026 Sergey Subbotin
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! A Rust program with std, dynamically linked against libc.so: `thread_local!`
 //! with initial values, zeroes and an alignment above 16 in the main thread, in

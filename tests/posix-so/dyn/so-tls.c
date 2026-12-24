@@ -1,5 +1,5 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* Copyright (C) 2026 Sergey Subbotin */
+/* Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com> */
 
 /* A dynamically linked program with a PT_TLS of its own, aligned above 16:
  * initial and zeroed thread-locals in the main thread, in two threads that
