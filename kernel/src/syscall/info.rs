@@ -92,6 +92,7 @@ pub(super) fn object_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, E
         abi::INFO_PROCESS_SHARES => process_shares(thread, a),
         abi::INFO_DMA_PAGES => dma_pages(thread, a),
         abi::INFO_MEMORY_PRESENT => memory_present(thread, a),
+        abi::INFO_MSI => msi_machine(thread, a),
         #[cfg(feature = "stamps")]
         abi::INFO_STAMPS => stamps_info(thread, a),
         #[cfg(feature = "stamps")]
@@ -241,6 +242,14 @@ fn msi_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
     reserved_arg(a[2])?;
     let m = lookup(thread, a[0], Rights::NONE, Object::msi)?;
     Ok(Values::new(&crate::msi::info(m).to_words()))
+}
+
+/// MSI: x0 the system resource with DEVICE, x2 reserved; 1 when the kernel
+/// delivers message interrupts, 0 when the machine has none.
+fn msi_machine(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
+    reserved_arg(a[2])?;
+    lookup(thread, a[0], Rights::DEVICE, Object::resource)?;
+    Ok(Values::new(&[u64::from(crate::arch::its::present())]))
 }
 
 /// DMA_PAGES: x0 an MSI device with MANAGE, x2 the number of a pin, x3 the

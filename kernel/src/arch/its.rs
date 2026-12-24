@@ -98,8 +98,11 @@ static CPU_LOG: [[AtomicU64; 16]; cpu::MAX_CPUS] =
 /// of a second of the counter (100 ms) on each CPU at boot, outside `OBJ`,
 /// however long a trapped read of GICR_CTLR takes.
 const RWP_DIV: u64 = 10;
-/// The wait of the boot self-test for one LPI: 10 ms of the counter.
-const SELFTEST_HZ_DIV: u64 = 100;
+/// The wait of the boot self-test for one LPI: a second of the counter. It
+/// ends when the LPI arrives, so a sound machine does not wait. The second is
+/// for a host that takes the vCPU of the LPI off its CPU for a while: with
+/// 10 ms one such pause turned MSI off for the whole run (#516).
+const SELFTEST_SECONDS: u64 = 1;
 /// The reads of GITS_CREADR made so far, for the tests.
 #[cfg(feature = "ktest")]
 static READS: AtomicU64 = AtomicU64::new(0);
@@ -1144,6 +1147,12 @@ static SEEN_AT: [AtomicU64; cpu::MAX_CPUS] = [const { AtomicU64::new(0) }; cpu::
 /// Called by the interrupt handler of any CPU for each LPI.
 pub fn seen(intid: u32) {
     let cpu = cpu::this().index();
+    // A host that takes this CPU away as the LPI arrives (xtask its-drop).
+    #[cfg(feature = "its-int-late")]
+    if intid == FIRST_LPI + cpu as u32 {
+        let from = timer::now();
+        while timer::now() - from < timer::frequency() / 5 {}
+    }
     #[cfg(feature = "its-int")]
     SEEN_AT[cpu].store(timer::now(), Ordering::Relaxed);
     SEEN[cpu].store(u64::from(intid), Ordering::Release);
@@ -1160,9 +1169,11 @@ fn run(commands: &[Command]) {
 
 /// Waits `limit` ticks at most for the LPI on `cpu`; CPU 0 serves its own
 /// interrupts by polling, the others in their idle loops. The ticks from
-/// `since`.
+/// `since`. The time is read before the look, so that a pause of CPU 0 past
+/// the limit is followed by one more look.
 fn wait_for(cpu: usize, lpi: u32, since: u64, limit: u64) -> Option<u64> {
     loop {
+        let past = timer::now() - since > limit;
         // CPU 0 takes whatever reaches it, which shows an LPI that went to
         // the wrong CPU.
         crate::interrupt::poll();
@@ -1172,7 +1183,7 @@ fn wait_for(cpu: usize, lpi: u32, since: u64, limit: u64) -> Option<u64> {
             #[cfg(not(feature = "its-int"))]
             return Some(0);
         }
-        if timer::now() - since > limit {
+        if past {
             return None;
         }
     }
@@ -1217,9 +1228,10 @@ fn step_of(what: Step, device: u32, itt_pa: u64, cpus: usize, e: usize) {
 /// The self-test of the delivery at every boot, on CPU 0 once every CPU is
 /// up and before init starts: the lines about the redistributors, then one
 /// LPI for each CPU through a device of the kernel's own (MAPD, MAPTI, INT),
-/// waited for 10 ms of the counter. An LPI that does not arrive turns the
-/// ITS off with the line `its off: LPI <n> did not reach CPU <c>`: MSI is
-/// unavailable (`present` says no) and the drivers poll. The wait for the
+/// waited for `SELFTEST_SECONDS` at most. The first LPI that does not arrive
+/// ends the test and turns the ITS off with the line `its off: LPI <n> did
+/// not reach CPU <c>`: MSI is unavailable (`present` says no), init gives its
+/// drivers no binding of an event and they poll. The wait for the
 /// commands is the second of a stopped ITS at most (`run`). With the feature
 /// `its-int-drop` the events go to a collection no CPU has, so that the test
 /// must fail; `break-its-selftest-ignore` leaves the ITS on after a failure.
@@ -1244,12 +1256,12 @@ pub fn selftest() {
         set_property(FIRST_LPI + e as u32, Some(kcore::gic::DEFAULT_PRIORITY));
         go(Step::Map, e);
     }
-    let limit = timer::frequency() / SELFTEST_HZ_DIV;
+    let limit = timer::frequency() * SELFTEST_SECONDS;
     let mut arrived = 0u64;
     for (e, seen) in SEEN.iter().enumerate().take(cpus) {
         let lpi = FIRST_LPI + e as u32;
         seen.store(0, Ordering::Release);
-        // The 10 ms start when the INT command has run.
+        // The wait starts when the INT command has run.
         go(Step::Raise, e);
         let got = wait_for(e, lpi, timer::now(), limit);
         arrived |= u64::from(got.is_some()) << e;
@@ -1262,6 +1274,9 @@ pub fn selftest() {
                 kprintln!("its self-test: LPI {lpi} did not reach CPU {e} in {limit} ticks");
                 int_probe::diagnose(e, lpi);
             }
+        }
+        if got.is_none() {
+            break;
         }
     }
     for e in 0..cpus {

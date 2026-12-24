@@ -62,6 +62,9 @@ break-its-int-collection = ["its-int"]
 # `break-its-selftest-ignore` leaves the ITS on after that failure.
 its-int-drop = []
 break-its-selftest-ignore = ["its-int-drop"]
+# Each CPU takes the LPI of the self-test 200 ms late, as on a host that takes
+# its vCPU away for that long: MSI must stay on (xtask its-drop).
+its-int-late = ["its-int"]
 # Every redistributor comes with tables of its own and EnableLPIs set, as
 # firmware that used LPIs would leave it: the kernel clears the bit and sets
 # its own tables (xtask its-lpis); `break-its-keep-firmware-lpis` does not
