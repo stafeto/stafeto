@@ -1010,7 +1010,7 @@ pub fn irq_info(irq: &Handle<Interrupt>) -> Result<IrqInfo, Error> {
     let args = [irq.raw().0, abi::INFO_IRQ, 0];
     let x = call::<{ Call::ObjectInfo.number() }>(&args)?;
     Ok(IrqInfo::from_words([
-        x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8],
+        x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9],
     ]))
 }
 

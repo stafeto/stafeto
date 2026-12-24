@@ -39,7 +39,7 @@ const SELF_RIGHTS: Rights = abi::OWNER_RIGHTS;
 /// it off the CPU while it was ready in x7.
 /// CHANNEL takes a channel's handle, a labelled copy too, and returns
 /// abi::ChannelInfo in x1-x4; IRQ an interrupt binding's and returns
-/// abi::IrqInfo in x1-x8; MSI_DEVICE an MSI device's and returns
+/// abi::IrqInfo in x1-x9; MSI_DEVICE an MSI device's and returns
 /// abi::MsiInfo in x1-x3; BUDGET a time budget's and returns
 /// abi::BudgetInfo in x1-x8 (any right, none needed).
 ///

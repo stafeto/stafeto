@@ -469,9 +469,16 @@ pub fn ack(b: NonNull<Irq>, mapping: &mut Option<u64>, recheck: &mut bool) -> Re
 pub fn info(b: NonNull<Irq>) -> IrqInfo {
     // SAFETY: the caller holds a reference to the binding; only the fields
     // are read.
-    let (line, masked, edge, cpu, event) = unsafe {
+    let (line, masked, edge, cpu, event, gate_closes) = unsafe {
         let p = b.as_ptr();
-        ((*p).line, (*p).masked, (*p).edge, (*p).cpu, (*p).event)
+        (
+            (*p).line,
+            (*p).masked,
+            (*p).edge,
+            (*p).cpu,
+            (*p).event,
+            (*p).gate_closes,
+        )
     };
     let mut info = IrqInfo::line(line.into(), masked, edge, cpu.into());
     if let Some(event) = event {
@@ -479,6 +486,7 @@ pub fn info(b: NonNull<Irq>) -> IrqInfo {
         info.lpi_number = line.into();
         info.msi_address = its::translater();
         info.msi_data = event.id.into();
+        info.gate_closes = gate_closes.into();
     }
     info
 }
