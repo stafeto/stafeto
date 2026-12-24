@@ -181,16 +181,21 @@ unsafe extern "C" fn writer(arg: *mut c_void) -> *mut c_void {
     core::ptr::null_mut()
 }
 
+/// STATUS through `control`.
+fn stat(control: &Handle<Channel>) -> Option<l::Stat> {
+    let answer = call(
+        control,
+        &l::Method::Status.header().bytes(),
+        rt::handle::Outgoing::new(),
+    )?;
+    l::Stat::read(answer.all()).ok()
+}
+
 /// STATUS through a session of its own: the number of the live layer.
 fn live_layer() -> Option<u32> {
     let root = take_root(proto_process::ROOT_LAYER)?;
     let control = session(&root, l::Method::Session.header())?;
-    let answer = call(
-        &control,
-        &l::Method::Status.header().bytes(),
-        rt::handle::Outgoing::new(),
-    )?;
-    l::Stat::read(answer.all()).ok().map(|s| s.live)
+    stat(&control).map(|s| s.live)
 }
 
 /// Waits until `done()` or the guest's clock passes `bound` ns from now; whether it was done.
@@ -372,5 +377,18 @@ fn drive(target: u32, started: usize) -> Result<(), &'static str> {
     if !wait_for(READY_WITHIN_NS, || OPS.load(Relaxed) >= at + MORE_OPS) {
         return Err("the writers made no progress after the rollback");
     }
+    // The rollback kept the layer the writers wrote to, and the hasher seals it now. The writers go on
+    // until it is sealed, so the steps of the service in which the end of a seal meets the changes
+    // that hold their lock are in every run the host judges. This is told and no failure: a slow
+    // seal is the affair of other checks.
+    let from = now_ns();
+    let sealed = wait_for(READY_WITHIN_NS, || {
+        stat(&finder).is_some_and(|s| s.flags & (l::STATUS_UNSEALED | l::STATUS_STARTING) == 0)
+    });
+    say(format_args!(
+        "quiesce: every layer sealed under the writes: {sealed}, after {} ms, {} operations made",
+        (now_ns() - from) / 1_000_000,
+        OPS.load(Relaxed)
+    ));
     Ok(())
 }
