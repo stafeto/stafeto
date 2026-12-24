@@ -488,8 +488,8 @@ mod tests {
     /// that job (or of a command that no share runs).
     const BY_READER: &str = "aarch64-unknown-uefi abi aws bad-boot.img boot-key-host \
         boot-key-no-home carry-test debug deqp deqp-reference deqp-src desk-probe-fail device-tree \
-        dist dist-cache dist-licenses efi-disk-EFI_2G.raw efi-disk-dump.raw efi-disk-identity.raw \
-        efi-disk-layer-time.raw efi-disk-net-try-layered.raw efi-disk-net-try-walk.raw \
+        dist dist-cache dist-licenses efi-disk-EFI_2G.raw efi-disk-dump.raw efi-disk-smp-check.raw net-try-cores efi-disk-identity.raw \
+        efi-disk-layer-time.raw efi-disk-net-try-cores.raw efi-disk-net-try-layered.raw efi-disk-net-try-walk.raw \
         efi-disk-net-try.raw efi-disk-nvme-persist-blk-probe.raw efi-disk-nvme-persist-nomsi.raw \
         efi-disk-nvme-shutdown.raw efi-disk-time.raw efi-disk-tpm.raw efi-disk-vz.raw efi-identity \
         efi-identity-tpm efi-identity-tpm-break efi-ring.bin efi-tpm event-suites f-stack \

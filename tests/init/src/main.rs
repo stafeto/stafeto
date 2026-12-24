@@ -30,6 +30,9 @@
 
 #![no_std]
 #![no_main]
+// The probe of a real machine (`smp-only`) runs the tests of SMP alone; the other modules stay
+// for their helpers.
+#![cfg_attr(feature = "smp-only", allow(dead_code))]
 
 mod calls;
 mod channels;
