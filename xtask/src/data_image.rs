@@ -758,11 +758,12 @@ pub fn make_layer_posix_fill_volume(path: &Path, size: u64) -> Result<(), String
     add_fill_and_save_window(path)
 }
 
-/// The fill of `make_home_walk_volume`: about a quarter of `LAYER_FILL`, so the walk with its slowed
-/// steps takes seconds and ends well inside the time `datakey` waits for it.
+/// The fill of `make_home_walk_volume`: a small part of `LAYER_FILL`, so the walk with its slowed steps
+/// takes seconds and ends well inside the 20 s `datakey` waits for it, on a slow host too (five
+/// directories and eight big files took 6.5 s on the Mac and 20 s on a runner of GitHub).
 const HOME_WALK_FILL: Profile = Profile {
-    small_dirs: 5,
-    big: 8,
+    small_dirs: 2,
+    big: 3,
     ..LAYER_FILL
 };
 
