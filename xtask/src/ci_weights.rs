@@ -98,6 +98,33 @@ fn rewrite(source: &str, mut updates: BTreeMap<String, u32>) -> Result<String, S
     Ok(format!("{text}];{tail}"))
 }
 
+/// The table of times with the median of `samples` in the row of each measured probe, and a row
+/// for each that had none.
+fn renew(table: &str, samples: &mut Samples) -> String {
+    let mut measured: BTreeMap<&str, u32> = samples
+        .iter_mut()
+        .filter(|(_, times)| !times.is_empty())
+        .map(|(name, times)| (name.as_str(), stats(times).0))
+        .collect();
+    let mut text = String::new();
+    for line in table.lines() {
+        match line
+            .split_once('\t')
+            .and_then(|(_, id)| measured.remove_entry(id))
+        {
+            Some((id, seconds)) => text.push_str(&format!("{seconds}\t{id}\n")),
+            None => {
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+    }
+    for (id, seconds) in measured {
+        text.push_str(&format!("{seconds}\t{id}\n"));
+    }
+    text
+}
+
 fn read_run(dir: &std::path::Path, samples: &mut Samples) -> Result<(), String> {
     // Retries in one run contribute a single median to the cross-run sample.
     let mut run: Samples = samples.keys().cloned().map(|name| (name, vec![])).collect();
@@ -178,6 +205,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
             return Err("ci.rs changed; rebuild xtask first".into());
         }
         fs::write(path, rewrite(&source, updates)?).map_err(|e| e.to_string())?;
+        // The table the shares are packed by takes every measured probe, one sample or more.
+        let path = crate::root().join("tests/ci/job-times.tsv");
+        let table = fs::read_to_string(&path).map_err(|e| e.to_string())?;
+        fs::write(path, renew(&table, &mut samples)).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -185,6 +216,15 @@ pub fn run(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_table_takes_the_measured_times() {
+        let mut samples = Samples::from([("a".into(), vec![7.0]), ("b c".into(), vec![2.0, 4.0])]);
+        assert_eq!(
+            renew("# head\n1\ta\n5\td\n", &mut samples),
+            "# head\n7\ta\n5\td\n3\tb c\n"
+        );
+    }
 
     #[test]
     fn saved_log_counts_only_completed_known_probes() {

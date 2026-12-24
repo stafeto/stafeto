@@ -407,6 +407,26 @@ fn wait_stats(
 }
 
 pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
+    run(machine, None)
+}
+
+/// The boots of the probe, dealt into the jobs of `ci`: every boot is in one part.
+pub const PARTS: [&[&str]; 4] = [
+    &["off", "binary", "early", "plain"],
+    &["on", "boot-log-break", "traced"],
+    &["slow", "ring", "poll"],
+    &["restart"],
+];
+
+/// The boots `boots` of the probe, a job of `ci`.
+pub fn part(machine: &'static qemu::Machine, boots: &'static [&'static str]) -> Result<(), String> {
+    run(machine, Some(boots))
+}
+
+fn run(
+    machine: &'static qemu::Machine,
+    part: Option<&'static [&'static str]>,
+) -> Result<(), String> {
     if machine.is_hvf() {
         crate::hvf_host().map_err(|why| format!("hvf needs macOS on Apple Silicon: {why}"))?;
     }
@@ -436,8 +456,10 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
     // STAFETO_CWRELAY_ONLY=off|binary|early|plain|slow|ring|poll|restart|boot-log-break|on|traced (a comma list) runs one boot, for work on it.
     let only = std::env::var("STAFETO_CWRELAY_ONLY").ok();
     let wanted = |name: &str| {
-        only.as_deref()
-            .is_none_or(|o| o.split(',').any(|x| x == name))
+        part.is_none_or(|p| p.contains(&name))
+            && only
+                .as_deref()
+                .is_none_or(|o| o.split(',').any(|x| x == name))
     };
     let (k, e) = (&kernel.image, &kernel.elf);
     if wanted("off") {

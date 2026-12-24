@@ -1381,6 +1381,43 @@ pub fn run_until_all(cmd: Command, timeout: Duration, markers: &[&str]) -> Resul
     }
 }
 
+/// `run_until` that also stops at the first line `found` accepts: for a break whose proof is one
+/// line, with nothing the rest of the run could take back.
+pub fn run_until_found(
+    cmd: Command,
+    timeout: Duration,
+    stop_marker: &str,
+    found: fn(&str) -> bool,
+) -> Result<Outcome, String> {
+    let mut run = Run::start(cmd, Input::Null)?;
+    let deadline = Instant::now() + guard(timeout);
+    let mut checked = 0;
+    loop {
+        if let Some(at) = run.lines[checked..]
+            .iter()
+            .position(|l| l.contains(stop_marker) || found(l))
+        {
+            return Ok(run.end(End::Marker(checked + at)));
+        }
+        checked = run.lines.len();
+        match run.wait(deadline) {
+            Wait::Came => {}
+            Wait::Deadline => return Ok(run.end(End::TimedOut)),
+            Wait::Ended if run.line_start < run.transcript.bytes.len() => run.end_line(),
+            Wait::Ended => break,
+        }
+    }
+    loop {
+        if let Some(status) = run.child.try_wait().map_err(|e| e.to_string())? {
+            return Ok(run.end(End::Exited(status)));
+        }
+        if Instant::now() >= deadline {
+            return Ok(run.end(End::TimedOut));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// Leaves out of `lines` the lines the services print for their measures (`service step:`,
 /// `service table:`, `service wait:`, `service gap:`, `service preempt:`, `service heartbeat:`)
 /// that stand after place `first`, the place of init's end line.
