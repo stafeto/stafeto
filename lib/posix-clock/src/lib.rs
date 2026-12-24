@@ -148,22 +148,32 @@ impl Client {
         Method::Set.header().write(&mut request)?;
         request.u64(time.seconds as u64)?;
         request.u64(time.nanos as u64)?;
-        let Some(identity) = identity else {
-            loop {
-                match self.unit(request.as_bytes()) {
-                    Err(s) if s == Status::from_code(proto_clock::AGAIN) => continue,
-                    result => return result,
-                }
+        self.privileged(request.as_bytes(), identity, |reply| {
+            if reply == proto_wire::reply(Status::Ok) {
+                Ok(())
+            } else {
+                Err(Status::BadSize)
             }
+        })
+    }
+    /// A request only the superuser may make, `identity` the caller's identity session of the
+    /// process service. A copy of it goes with the first such request of the session, and again
+    /// when the service answers PERMISSION to one without it (it gave its place for the session
+    /// to another). `read` takes a reply whose status is 0.
+    fn privileged<T>(
+        &self,
+        request: &[u8],
+        identity: Option<&Handle<Channel>>,
+        read: impl Fn(&[u8]) -> Result<T, Status>,
+    ) -> Result<T, Status> {
+        let Some(identity) = identity else {
+            return self.send_with(request, None, &read);
         };
-        // The copy of the identity goes with the first SET of the session,
-        // and again when the service answers PERMISSION to a SET without
-        // one (it gave its place for the session to another).
         let first = !self.vouched.load(core::sync::atomic::Ordering::Relaxed);
-        let result = self.set_with(request.as_bytes(), first.then_some(identity));
+        let result = self.send_with(request, first.then_some(identity), &read);
         let result = match result {
             Err(s) if !first && s == Status::from_code(proto_clock::PERMISSION) => {
-                self.set_with(request.as_bytes(), Some(identity))
+                self.send_with(request, Some(identity), &read)
             }
             other => other,
         };
@@ -173,11 +183,15 @@ impl Client {
         }
         result
     }
-    /// SET of `request`, with a copy of `identity` (NOTIFY, TRANSFER and
-    /// DUPLICATE: the service has the process service vouch for it) when
-    /// given.
-    fn set_with(&self, request: &[u8], identity: Option<&Handle<Channel>>) -> Result<(), Status> {
-        // AGAIN: the service could not publish in time and did nothing.
+    /// `request`, with a copy of `identity` (NOTIFY, TRANSFER and DUPLICATE: the service has
+    /// the process service vouch for it) when given. AGAIN means the service could not publish
+    /// in time and did nothing: the request goes again.
+    fn send_with<T>(
+        &self,
+        request: &[u8],
+        identity: Option<&Handle<Channel>>,
+        read: &impl Fn(&[u8]) -> Result<T, Status>,
+    ) -> Result<T, Status> {
         loop {
             let rights =
                 rt::abi::Rights::NOTIFY | rt::abi::Rights::TRANSFER | rt::abi::Rights::DUPLICATE;
@@ -199,11 +213,25 @@ impl Client {
             }
             return match Status::from_code(Reader::new(bytes).u32()?) {
                 s if s == Status::from_code(proto_clock::AGAIN) => continue,
-                Status::Ok if bytes == proto_wire::reply(Status::Ok) => Ok(()),
-                Status::Ok => Err(Status::BadSize),
+                Status::Ok => read(bytes),
                 status => Err(status),
             };
         }
+    }
+    /// ADJUST: reads the discipline (a mask of 0) or changes it, once, as SET; `identity` as
+    /// for SET.
+    pub fn adjust(
+        &self,
+        request: proto_clock::adjust::Request,
+        identity: Option<&Handle<Channel>>,
+    ) -> Result<proto_clock::adjust::Reply, Status> {
+        let mut bytes = Writer::new();
+        Method::Adjust.header().write(&mut bytes)?;
+        request.write(&mut bytes)?;
+        let identity = identity.filter(|_| request.mask != 0);
+        self.privileged(bytes.as_bytes(), identity, |reply| {
+            proto_clock::adjust::Reply::read(reply)
+        })
     }
     /// A request as the caller wrote it, for the probes of malformed
     /// bodies.

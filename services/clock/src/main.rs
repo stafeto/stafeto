@@ -10,8 +10,8 @@ use core::mem::ManuallyDrop;
 use core::sync::atomic::{AtomicU64, Ordering};
 use posix_credentials::known::Known;
 use posix_time::{Clock, Error, Snapshot, Time};
-use proto_clock::Method;
 use proto_clock::page::{self, Anchor};
+use proto_clock::{Method, adjust};
 use proto_init::ServiceArgs;
 use proto_wire::Status;
 use proto_wire::clones::Clones;
@@ -439,6 +439,38 @@ impl Clocks {
             (None, None) => Err(Status::from_code(proto_clock::AGAIN)),
         }
     }
+    /// ADJUST: a change of the discipline is published (a step may take the calendar back, any
+    /// other change goes on from the old function); a mask of 0 reads. Each attempt of the
+    /// publication is a bounded piece of arithmetic, and there are at most
+    /// `page::PUBLISH_ATTEMPTS`.
+    fn adjust(&mut self, request: adjust::Request) -> Result<adjust::Reply, Status> {
+        let mut before = 0;
+        if request.mask != 0 {
+            let joined = request.mask & adjust::mask::STEP == 0;
+            let rest = core::cell::Cell::new(0);
+            self.publish(joined, |clock, at| {
+                clock.adjust(request, at).map(|old| rest.set(old))
+            })?;
+            before = rest.get();
+            self.changed();
+        }
+        let tick = now();
+        let mut state = self.clock.state(tick);
+        if request.mask & adjust::mask::SINGLESHOT != 0 {
+            state.singleshot = before;
+        }
+        let time = self
+            .clock
+            .get(proto_clock::REALTIME, tick)
+            .map_err(code)?
+            .time;
+        Ok(adjust::Reply {
+            state,
+            seconds: time.seconds,
+            nanos: time.nanos as u32,
+            generation: self.clock.anchor().generation,
+        })
+    }
     fn changed(&mut self) {
         for slot in &mut self.watches {
             if slot
@@ -534,7 +566,8 @@ impl Service<0> for Clocks {
             }
             return self.clone_session(r);
         }
-        if r.handles.len() > usize::from(r.method() == Method::Set as u16) {
+        let privileged = r.method() == Method::Set as u16 || r.method() == Method::Adjust as u16;
+        if r.handles.len() > usize::from(privileged) {
             return Answer::Status(Status::BadSize);
         }
         let offered = r.handles.take::<Channel>(0).ok();
@@ -573,6 +606,23 @@ impl Service<0> for Clocks {
                     Ok(()) => {
                         self.changed();
                         Answer::Status(Status::Ok)
+                    }
+                    Err(status) => Answer::Status(status),
+                }
+            }
+            Some(Method::Adjust) => {
+                let Ok(request) = adjust::Request::read(body) else {
+                    return Answer::Status(Status::BadSize);
+                };
+                if request.mask != 0 && !self.may_set(r.label(), offered) {
+                    return Answer::Status(Status::from_code(proto_clock::PERMISSION));
+                }
+                match self.adjust(request) {
+                    Ok(reply) => {
+                        if reply.write(r.reply()).is_err() {
+                            return Answer::Status(Status::BadSize);
+                        }
+                        Answer::Reply(Outgoing::new())
                     }
                     Err(status) => Answer::Status(status),
                 }

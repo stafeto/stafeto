@@ -12,6 +12,7 @@
 //! the caller's effective UID is 0 (spec 2, 3.1). WATCH: empty body, one NOTIFY channel; reply status.
 //! PAGE: empty body; reply status and one handle, the service's page of
 //! the CLOCK_REALTIME anchor with MAP_READ (`page` for its layout, number 2).
+//! ADJUST: see `adjust`; AGAIN, as for SET, when the page could not be published in time.
 //! CLONE: empty body; reply status and one handle, a new session (SEND,
 //! TRANSFER) with a label of the service's own, for a child of the
 //! client (spec 2, 3.7; 5c).
@@ -43,6 +44,7 @@ pub enum Method {
     Page = 10,
     Clone = 11,
     VerifySession = 12,
+    Adjust = 13,
 }
 impl Method {
     pub const fn header(self) -> Header {
@@ -59,11 +61,12 @@ impl Method {
             10 => Some(Self::Page),
             11 => Some(Self::Clone),
             12 => Some(Self::VerifySession),
+            13 => Some(Self::Adjust),
             _ => None,
         }
     }
 }
-pub const METHODS: &[u16] = &[1, 2, 5, 10, 11, 12];
+pub const METHODS: &[u16] = &[1, 2, 5, 10, 11, 12, 13];
 
 /// Decode the complete PAGE reply before accepting custody of its memory.
 pub fn decode_page_reply(bytes: &[u8], handle_count: usize) -> Result<(), Status> {
