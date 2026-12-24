@@ -598,7 +598,11 @@ mod tests {
             x ^= x << 13;
             x ^= x >> 7;
             x ^= x << 17;
-            now += if x % 41 == 0 { x % (3 * W) } else { x % 40 };
+            now += if x.is_multiple_of(41) {
+                x % (3 * W)
+            } else {
+                x % 40
+            };
             now
         });
         let (taken, closes) = through(random);

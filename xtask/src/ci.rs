@@ -761,6 +761,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-steps break reap-in-loop", 58),
     ("lazy kernel", 209),
     ("llq kernel", 116),
+    ("lpi gate", 90),
     ("net-wget", 31),
     ("posix-net instances smp 2", 28),
     ("posix-random-rejoin-steps", 36),
