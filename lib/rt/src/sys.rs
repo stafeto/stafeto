@@ -1119,6 +1119,13 @@ pub fn msi_create(
     Ok(returned(&x))
 }
 
+/// object_info(MSI) through the system resource with DEVICE: whether the
+/// kernel delivers message interrupts on this machine at all.
+pub fn msi_present(resource: &Handle<Resource>) -> Result<bool, Error> {
+    let x = call::<{ Call::ObjectInfo.number() }>(&[resource.raw().0, abi::INFO_MSI, 0])?;
+    Ok(x[1] != 0)
+}
+
 /// The binding of one event of an MSI device.
 pub struct MsiBinding {
     pub binding: Handle<Interrupt>,

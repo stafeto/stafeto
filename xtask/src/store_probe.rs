@@ -1454,8 +1454,59 @@ pub fn nvme_persist(args: &[String]) -> Result<(), String> {
         ],
     );
     expect(&second, &wanted)?;
+    if shape == Shape::Plain {
+        nvme_without_msi(&firmware, &loader, &artifacts, &file.0, &wanted)?;
+    }
     println!(
         "nvme-persist: on QEMU's NVMe disk the full scenario of the store probe passed (hello, {blocks_hello} blocks, every refusal, a group of big and wide, the settings, the serial, REMOVE), QEMU was killed, and the machine started again on the same file found hello installed and running, the settings and the serial in place (generation {generation}, {free} blocks free): ok; {nvme_line}"
+    );
+    Ok(())
+}
+
+/// One more start on the disk of `nvme_persist`, with a kernel whose self-test of the ITS fails
+/// (`its-int-drop`): init gives the NVMe service no binding, the service polls, and the scenario after
+/// a restart passes as with MSI.
+fn nvme_without_msi(
+    firmware: &efi::Firmware,
+    loader: &Path,
+    image: &Artifacts,
+    data: &Path,
+    wanted: &[String],
+) -> Result<(), String> {
+    let kernel = build(Variant::ItsDrop)?;
+    let esp = target_dir().join("efi-disk-nvme-persist-nomsi.raw");
+    let artifacts = Artifacts {
+        boot_image: image.boot_image.clone(),
+        ..kernel.clone()
+    };
+    efi::make_disk(loader, &artifacts, &esp)?;
+    let lines = nvme_run(
+        firmware,
+        &esp,
+        data,
+        &kernel.elf,
+        Shape::Plain,
+        false,
+        WITHIN,
+    )?;
+    let said = |text: &str| lines.iter().any(|l| l.contains(text));
+    for text in [
+        "its off: LPI 8192 did not reach CPU 0",
+        "init: blk: the machine has no MSI, the service polls",
+    ] {
+        if !said(text) {
+            return Err(format!("without MSI: no line `{text}`"));
+        }
+    }
+    if !lines
+        .iter()
+        .any(|l| l.contains("nvme: ") && l.contains("msi no"))
+    {
+        return Err("without MSI: the NVMe service did not say `msi no`".into());
+    }
+    expect(&lines, wanted)?;
+    println!(
+        "nvme-persist: with the ITS turned off at boot the NVMe service polls and the store is whole: ok"
     );
     Ok(())
 }

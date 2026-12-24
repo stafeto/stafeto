@@ -1230,7 +1230,8 @@ fn step_of(what: Step, device: u32, itt_pa: u64, cpus: usize, e: usize) {
 /// LPI for each CPU through a device of the kernel's own (MAPD, MAPTI, INT),
 /// waited for `SELFTEST_SECONDS` at most. The first LPI that does not arrive
 /// ends the test and turns the ITS off with the line `its off: LPI <n> did
-/// not reach CPU <c>`: MSI is unavailable (`present` says no). The wait for the
+/// not reach CPU <c>`: MSI is unavailable (`present` says no), init gives its
+/// drivers no binding of an event and they poll. The wait for the
 /// commands is the second of a stopped ITS at most (`run`). With the feature
 /// `its-int-drop` the events go to a collection no CPU has, so that the test
 /// must fail; `break-its-selftest-ignore` leaves the ITS on after a failure.

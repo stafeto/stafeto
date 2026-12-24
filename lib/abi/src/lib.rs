@@ -1233,6 +1233,12 @@ pub const INFO_PROCESS_SERIAL: u64 = 22;
 /// an object that is not lazy, a range past the object's end, a count outside the bounds and
 /// a caller without a message buffer (kernel decision lazy, 2026-12-21).
 pub const INFO_MEMORY_PRESENT: u64 = 23;
+/// MSI takes the system resource with DEVICE, x2 reserved and 0, and returns in x1 1 when the
+/// kernel delivers message interrupts on this machine and 0 when it has none for any device: no
+/// ITS in the device tree, or one the kernel turned off at boot. `msi_create` then fails with
+/// INVALID_ARGS for every function, as it does for a wrong argument on a machine with MSI; this
+/// kind tells the two apart.
+pub const INFO_MSI: u64 = 24;
 /// Pages one `INFO_MEMORY_PRESENT` names at most.
 pub const PRESENT_PAGES_MAX: u64 = 64;
 /// THREAD_PLACE x5: the CPU is in its idle loop, in the window of its poll or asleep in `wfi`.
