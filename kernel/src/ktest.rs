@@ -273,6 +273,14 @@ const TESTS: &[(&str, TestFn)] = &[
         child_quota_comes_back_in_two_parts,
     ),
     (
+        "memory_freed_after_the_quota_stage_reaches_the_parent",
+        memory_freed_after_the_quota_stage_reaches_the_parent,
+    ),
+    (
+        "late_refunds_through_a_dead_parent_add_up",
+        late_refunds_through_a_dead_parent_add_up,
+    ),
+    (
         "object_info_reports_what_the_kernel_counts",
         calls::object_info_reports_what_the_kernel_counts,
     ),
@@ -3888,6 +3896,134 @@ fn check_two_parts(
     check(
         process::quota(root).used() == before - CHILD_QUOTA,
         "the rest of the child's quota did not come back with its shell",
+    )
+}
+
+/// A memory object that a child made and its parent holds outlives the
+/// child. Its budget goes back once the object goes, while a handle keeps
+/// the child's shell: the parent has it then (spec 7.5).
+fn memory_freed_after_the_quota_stage_reaches_the_parent(_: &Boot) -> Result<(), &'static str> {
+    cleanup::drain();
+    let processes = process::in_use();
+    let root = process::create_root(QUOTA, 16, 63).map_err(|_| "no process")?;
+    let result = child_with(root, CHILD_QUOTA, 16, 63)
+        .and_then(|(child, kept)| check_late_refund(root, child, kept));
+    // SAFETY: the test's reference goes, and nothing uses it afterwards.
+    unsafe { process::release(root, CAUSE) };
+    cleanup::drain();
+    result?;
+    check(
+        process::in_use() == processes,
+        "the child stayed in its pool",
+    )
+}
+
+fn check_late_refund(
+    root: NonNull<process::Process>,
+    child: NonNull<process::Process>,
+    kept: abi::Handle,
+) -> Result<(), &'static str> {
+    let m = memory::create(child, 4).map_err(|_| "no memory object")?;
+    let held = process::insert_handle(root, Object::Memory(m), Rights::NONE);
+    // SAFETY: the test's reference goes; the handle, if it went in, holds
+    // the object.
+    unsafe { memory::release(m, CAUSE) };
+    let held = held.map_err(|_| "a handle did not go in")?;
+    // SAFETY: the root's handle holds the child.
+    unsafe { process::end(child, ProcessState::Killed, 11) };
+    cleanup::drain();
+    let (charged, before) = (process::quota(child).used(), process::quota(root).used());
+    process::close_handle(root, held, CAUSE).map_err(|_| "the object's handle did not close")?;
+    cleanup::drain();
+    let freed = charged - process::quota(child).used();
+    check(
+        freed >= 4 * PAGE_SIZE,
+        "the object's budget did not go back",
+    )?;
+    check(
+        process::quota(root).used() == before - freed,
+        "memory freed after the stage Quota did not reach the parent",
+    )?;
+    process::close_handle(root, kept, CAUSE).map_err(|_| "the child's handle did not close")?;
+    cleanup::drain();
+    check(
+        process::quota(root).used() == before - charged,
+        "the child's shell did not bring the parent exactly the rest",
+    )
+}
+
+/// A root, its child P and P's child C, both killed, with C's memory object
+/// and both processes held by the root. What the object gives back stays in
+/// P's account, one step up, and goes to the root with the next refund that
+/// passes through P: the rest of C's shell. In either order of the object's
+/// and C's handle the root ends with the whole quota of P, once.
+fn late_refunds_through_a_dead_parent_add_up(_: &Boot) -> Result<(), &'static str> {
+    cleanup::drain();
+    let processes = process::in_use();
+    for object_first in [true, false] {
+        let root = process::create_root(QUOTA, 16, 63).map_err(|_| "no process")?;
+        let result = dead_parent_case(root, object_first);
+        // SAFETY: the test's reference goes, and nothing uses it afterwards.
+        unsafe { process::release(root, CAUSE) };
+        cleanup::drain();
+        result?;
+    }
+    check(
+        process::in_use() == processes,
+        "a dead parent or its child stayed in its pool",
+    )
+}
+
+fn dead_parent_case(
+    root: NonNull<process::Process>,
+    object_first: bool,
+) -> Result<(), &'static str> {
+    const P_QUOTA: u64 = 4 * CHILD_QUOTA;
+    let (p, p_held) = child_with(root, P_QUOTA, 16, 63)?;
+    let c = process::create_child(p, CHILD_QUOTA, 16, 63).map_err(|_| "no grandchild")?;
+    let c_held = process::insert_handle(root, Object::Process(c), Rights::NONE);
+    // SAFETY: the test's reference goes; the handle, if it went in, holds C.
+    unsafe { process::release(c, CAUSE) };
+    let c_held = c_held.map_err(|_| "a handle did not go in")?;
+    let m = memory::create(c, 4).map_err(|_| "no memory object")?;
+    let m_held = process::insert_handle(root, Object::Memory(m), Rights::NONE);
+    // SAFETY: as above, for the object.
+    unsafe { memory::release(m, CAUSE) };
+    let m_held = m_held.map_err(|_| "a handle did not go in")?;
+    // SAFETY: the root's handle holds P.
+    unsafe { process::end(p, ProcessState::Killed, 11) };
+    cleanup::drain();
+    let full = process::quota(root).used();
+    let close = |h| {
+        process::close_handle(root, h, CAUSE).map_err(|_| "a handle did not close")?;
+        cleanup::drain();
+        Ok::<_, &'static str>(())
+    };
+    let [first, second] = if object_first {
+        [m_held, c_held]
+    } else {
+        [c_held, m_held]
+    };
+    let p_used = process::quota(p).used();
+    close(first)?;
+    check(
+        process::quota(root).used() == full,
+        "the root got a refund while nothing passed through the dead parent",
+    )?;
+    close(second)?;
+    let q = process::quota(p);
+    check(
+        q.used() + 4 * PAGE_SIZE <= p_used && q.used() + q.returned() == q.limit(),
+        "free bytes stayed in the dead parent's account",
+    )?;
+    check(
+        process::quota(root).used() == full - (p_used - q.used()),
+        "the root did not get what left the dead parent's account",
+    )?;
+    close(p_held)?;
+    check(
+        process::quota(root).used() == full - p_used,
+        "the root did not get the quota of the dead parent exactly",
     )
 }
 
