@@ -7,6 +7,9 @@
 //! the public key in the command line (`-append`), as the firmware of the board puts
 //! `stafeto-cmdline.txt` into the tree.
 //!
+//! With a lease that names no name server (a user network with `restrict=on`) the server starts at
+//! once: the boot script takes a `resolv.conf` with text as the sign of the lease (stafeto#1264).
+//!
 //! With a key: init takes it, `boot-key` writes it, the client `ssh` of the host logs in as
 //! `user` and reaches root with `doas`; the shell ends three times and comes back, the boot script
 //! has run once and one SSH server runs. With no key and with a damaged one: init says so, the
@@ -31,9 +34,14 @@ const BOARD_MEMORY: qemu::Machine = qemu::Machine {
     ..qemu::VIRT_2G
 };
 
+const HOST_KEY: &str = "/etc/dropbear/dropbear_ed25519_host_key";
 const LOGIN_WITHIN: Duration = Duration::from_secs(120);
 /// The time a second run of the boot script has to show itself after a shell came back.
 const SECOND_RUN_WITHIN: Duration = Duration::from_secs(20);
+
+/// The time the server has to start after its script's line and a lease with no name server: the
+/// script waits for the lease, and a script that misses it starts the server a minute late.
+const NO_SERVER_WITHIN: Duration = Duration::from_secs(40);
 
 /// The line `boot-key` prints for the key it wrote.
 const WRITTEN: &str = "boot-key: the key of the command line opens the account user";
@@ -54,18 +62,19 @@ fn break_programs() -> &'static [ImageProgram] {
     })
 }
 
-/// A boot of `programs` with `cmdline`, whose SSH port is `client`'s.
+/// A boot of `programs` with `cmdline`, whose SSH port is `client`'s, on the network `net` makes.
 fn boot(
     image_name: &'static str,
     programs: &'static [ImageProgram],
     cmdline: &str,
     client: &Client,
+    net: fn(&[Forward]) -> Vec<String>,
 ) -> Result<qemu::Run, String> {
     let kernel = crate::probe_kernel(programs)?;
     let image = build_boot_image(image_name, programs, BOOT_PROFILE)?;
     let mut cmd = qemu::command(&BOARD_MEMORY, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
-    cmd.args(qemu::net(&[Forward {
+    cmd.args(net(&[Forward {
         proto: Proto::Tcp,
         host: client.port,
         guest: 22,
@@ -134,6 +143,7 @@ fn with_key(client: &Client, key: &Path, line: &str) -> Result<(), String> {
         pi5::shell_net_qemu_programs(),
         &cmdline,
         client,
+        qemu::net,
     )?;
     let driven = (|| {
         run.expect_seen("SSH key accepted", BOOT_TIMEOUT)?;
@@ -211,6 +221,7 @@ fn without_key(
         pi5::shell_net_qemu_programs(),
         cmdline,
         client,
+        qemu::net,
     )?;
     let driven = (|| {
         run.expect_seen(said, BOOT_TIMEOUT)?;
@@ -241,10 +252,52 @@ fn without_key(
     Ok(())
 }
 
+/// A lease that names no name server: the server starts at once and the key logs in.
+fn without_name_server(client: &Client, key: &Path, line: &str) -> Result<(), String> {
+    let cmdline = format!("stafeto.panic=reset stafeto.ssh_key={line}");
+    let mut run = boot(
+        pi5::SHELL_NET_QEMU_IMAGE,
+        pi5::shell_net_qemu_programs(),
+        &cmdline,
+        client,
+        qemu::net_restricted,
+    )?;
+    let driven = (|| {
+        run.expect_seen("net: resolv.conf no server", BOOT_TIMEOUT)?;
+        let server = format!("dropbear: dropbear -F -s -j -k -w -r {HOST_KEY}");
+        run.expect_seen(&server, LOGIN_WITHIN)?;
+        let began = Instant::now();
+        run.expect_seen("Not backgrounding", LOGIN_WITHIN)?;
+        let started = began.elapsed();
+        if started > NO_SERVER_WITHIN {
+            return Err(format!(
+                "pi5-ssh: with no name server the server started after {:.1} s",
+                started.as_secs_f64()
+            ));
+        }
+        let said = first_login(client, key, "echo ssh-ok-$((6*7))")?;
+        if said.code != Some(0) || !said.text().contains("ssh-ok-42") {
+            return Err(format!(
+                "pi5-ssh: the login with no name server gave {:?}: {:?}",
+                said.code, said.stderr
+            ));
+        }
+        Ok(started)
+    })();
+    let outcome = run.stop();
+    let started = driven?;
+    no_secrets(&outcome.lines, line)?;
+    println!(
+        "pi5-ssh: a lease with no name server: the server starts in {:.1} s",
+        started.as_secs_f64()
+    );
+    Ok(())
+}
+
 /// The planted fault: a second run of the boot script after the shell comes back.
 fn caught(client: &Client, line: &str) -> Result<(), String> {
     let cmdline = format!("stafeto.panic=reset stafeto.ssh_key={line}");
-    let mut run = boot(BREAK_IMAGE, break_programs(), &cmdline, client)?;
+    let mut run = boot(BREAK_IMAGE, break_programs(), &cmdline, client, qemu::net)?;
     let driven = (|| {
         holds(&mut run, "dropbear: dropbear ", LOGIN_WITHIN)?;
         end_shell(&mut run)?;
@@ -265,14 +318,42 @@ fn caught(client: &Client, line: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `cargo xtask pi5-ssh`.
-pub fn run() -> Result<(), String> {
-    println!("pi5-ssh: host client {}", host_ssh()?);
+/// The programs, kernels and images of the check, built with no guest run.
+fn build() -> Result<(), String> {
+    for (image, programs) in [
+        (pi5::SHELL_NET_QEMU_IMAGE, pi5::shell_net_qemu_programs()),
+        (BREAK_IMAGE, break_programs()),
+    ] {
+        crate::probe_kernel(programs)?;
+        build_boot_image(image, programs, BOOT_PROFILE)?;
+    }
+    Ok(())
+}
+
+/// `cargo xtask pi5-ssh [build]`.
+pub fn run(args: &[String]) -> Result<(), String> {
+    match args {
+        [] => prove(),
+        [word] if word == "build" => {
+            programs()?;
+            build()
+        }
+        _ => Err(format!("usage: cargo xtask pi5-ssh [build], got {args:?}")),
+    }
+}
+
+/// The host's programs that the images hold.
+fn programs() -> Result<(), String> {
     crate::relibc()?;
     crate::busybox_build()?;
     crate::nano_build()?;
     crate::bash_build()?;
-    crate::net_build()?;
+    crate::net_build()
+}
+
+fn prove() -> Result<(), String> {
+    println!("pi5-ssh: host client {}", host_ssh()?);
+    programs()?;
     let dir = crate::target_dir().join("pi5-ssh");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
@@ -288,6 +369,7 @@ pub fn run() -> Result<(), String> {
         dir: dir.clone(),
     };
     with_key(&client, &key, &line)?;
+    without_name_server(&client, &key, &line)?;
     without_key(
         &client,
         &key,

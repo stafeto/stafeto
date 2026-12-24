@@ -17,6 +17,8 @@
 //! keeps changes on that volume. An instance launched without that volume leaves
 //! `datadisk` out and makes a new host key at each boot.
 
+#[cfg(feature = "aws-otel")]
+use super::Budget;
 use super::{
     At, Binding, Confirm, Dma, GENERAL_CPUS, Kind, Record, Restart, Shares, Wait, Window, Write,
 };
@@ -617,7 +619,7 @@ const TABLE_PROFILE: &[Record] = &{
 
 /// The table of the shell on EC2 as the build makes it: with the layer service when init is built
 /// with the feature `layered-root`, which xtask gives the shell images unless STAFETO_LAYERED_ROOT=0.
-#[cfg(not(any(feature = "pc-capture", feature = "wake-latency")))]
+#[cfg(not(any(feature = "pc-capture", feature = "wake-latency", feature = "aws-otel")))]
 pub const TABLE: &[Record] = if cfg!(feature = "layered-root") {
     TABLE_LAYERED
 } else {
@@ -627,6 +629,41 @@ pub const TABLE: &[Record] = if cfg!(feature = "layered-root") {
 /// The table of the image of the profile (feature `pc-capture`).
 #[cfg(any(feature = "pc-capture", feature = "wake-latency"))]
 pub const TABLE: &[Record] = TABLE_PROFILE;
+
+/// The table of the debug image (`cargo xtask aws image --otel`): the table with the layer
+/// service and, after it, the exporter `traced`, which init joins to `cwrelay` by the channel
+/// of span batches. One record more than a table of another image may have (`MAX_RECORDS`).
+#[cfg(feature = "aws-otel")]
+pub const TABLE: &[Record] = &with_traced::<{ TABLE_LAYERED.len() + 1 }>(TABLE_LAYERED);
+
+/// The record of `traced` in the debug image: on CPU 1, since the budgets of the ordinary table
+/// take all of CPU 0 that init allows (750 000 parts per million). The image is for a machine of
+/// two CPUs.
+#[cfg(feature = "aws-otel")]
+const TRACED_AWS: Record = Record {
+    budgets: &[Budget::of(
+        "serve",
+        levels::Budget {
+            cpu: 1,
+            ..levels::TRACED.budget()
+        },
+    )],
+    cpus: 0b0010,
+    ..super::net::TRACED
+};
+
+/// `table` and the record of `traced` after it.
+#[cfg(feature = "aws-otel")]
+const fn with_traced<const N: usize>(table: &[Record]) -> [Record; N] {
+    let mut out = [TRACED_AWS; N];
+    let mut at = 0;
+    while at < table.len() {
+        out[at] = table[at];
+        at += 1;
+    }
+    assert!(at + 1 == N);
+    out
+}
 
 /// The table of the shell on EC2 without the layer service.
 #[cfg(any(not(any(feature = "pc-capture", feature = "wake-latency")), test))]
@@ -701,6 +738,10 @@ pub const VPN_TABLE: &[Record] = &[
 /// table of EC2 with the PL011 for the console, the Virtio RNG for the entropy service, and the
 /// network service on Virtio over QEMU's user network with the switch (`netd.conf` has
 /// `switch 8`), in the order of the shell's image with the network.
+#[cfg(feature = "aws-otel")]
+pub const QEMU_TABLE: &[Record] =
+    &with_traced::<{ QEMU_TABLE_LAYERED.len() + 1 }>(QEMU_TABLE_LAYERED);
+#[cfg(not(feature = "aws-otel"))]
 pub const QEMU_TABLE: &[Record] = if cfg!(feature = "layered-root") {
     QEMU_TABLE_LAYERED
 } else {
@@ -921,6 +962,29 @@ mod tests {
         assert_eq!(launcher.program, "ash-launcher");
         // The launcher runs the boot script of the image next to the shell.
         assert_eq!(launcher.args, b"ash-launch\0/etc/rc\0");
+    }
+
+    /// The debug image: each table of it is the ordinary one with `traced` after it, one record
+    /// above the limit of the other images, with `traced` and `cwrelay` both in it, which is
+    /// what `gives_relay` asks for.
+    #[cfg(feature = "aws-otel")]
+    #[test]
+    fn the_debug_tables_are_the_ordinary_ones_and_traced() {
+        for (table, ordinary) in [(TABLE, TABLE_LAYERED), (QEMU_TABLE, QEMU_TABLE_LAYERED)] {
+            if let Err(e) = crate::table::check(table) {
+                panic!("{e}");
+            }
+            assert_eq!(table.len(), ordinary.len() + 1);
+            assert!(table.len() <= crate::table::MAX_RECORDS);
+            for (a, b) in table.iter().zip(ordinary) {
+                assert_eq!((a.name, a.quota), (b.name, b.quota));
+            }
+            assert_eq!(table[ordinary.len()].name, "traced");
+            for name in ["traced", "cwrelay"] {
+                let r = table.iter().find(|r| r.name == name).unwrap();
+                assert!(matches!(r.name, "traced" | "cwrelay"));
+            }
+        }
     }
 
     /// What init gives `cwrelay` and no more (decision 2026-12-21, Q1, and 2026-12-20, part 4): the

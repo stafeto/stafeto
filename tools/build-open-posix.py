@@ -35,7 +35,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
-from urllib.request import urlopen
+
+import netfetch
 
 RELEASE = "20260930"
 URL = (f"https://github.com/linux-test-project/ltp/releases/download/{RELEASE}/"
@@ -131,13 +132,7 @@ def fetch() -> None:
     if done.exists() and done.read_text() == stamp:
         return
     WORK.mkdir(parents=True, exist_ok=True)
-    if not ARCHIVE.exists() or hashlib.sha256(ARCHIVE.read_bytes()).hexdigest() != SHA256:
-        with urlopen(URL) as response:
-            ARCHIVE.write_bytes(response.read())
-    digest = hashlib.sha256(ARCHIVE.read_bytes()).hexdigest()
-    if digest != SHA256:
-        ARCHIVE.unlink()
-        raise SystemExit(f"{URL}: SHA-256 {digest}, expected {SHA256}")
+    netfetch.download(URL, ARCHIVE, sha256=SHA256)
     if SOURCE.exists():
         shutil.rmtree(SOURCE)
     SOURCE.mkdir()

@@ -6,7 +6,10 @@
 
 mod common;
 use common::*;
-use dynlink::{Access, Counts, Kinds, LOOKUPS_MAX, Limit, RELOCS_MAX, Refusal, Role, relocate};
+use dynlink::{
+    Access, Counts, Kinds, LOOKUPS_MAX, Limit, RELOCS_MAX, Refusal, Role, TlsBlock, relocate,
+    tls_offsets,
+};
 
 fn lib() -> B {
     B::library()
@@ -368,6 +371,57 @@ fn tls_offsets_follow_the_block_of_the_library() {
             "the program's reference"
         );
         assert_eq!((counts.library.tpoff, counts.program.tpoff), (3, 1));
+    }
+}
+
+/// (program size and alignment, library alignment, the two offsets from the
+/// thread pointer).
+#[test]
+fn the_programs_block_lies_before_the_library() {
+    for (size, align, lib_align, program_at, library_at) in [
+        (84u64, 8u64, 16u64, 16u64, 112u64),
+        (4, 0, 8, 16, 24),
+        (0, 16, 16, 16, 16),
+        (40, 64, 8, 64, 104),
+        (4, 8, 64, 16, 64),
+        (4096, 4096, 16, 4096, 8192),
+    ] {
+        let mut l = lib().sym("tv", GLOBAL, TLS, 1, 0x20);
+        l.tls_align = lib_align;
+        let rw = l.rw();
+        let l = l.rel(rw, R_TLS_TPREL64, Some("tv"), 4);
+        let l = l.rel(rw + 8, R_TLS_TPREL64, None, 8);
+        let mut p = prog().sym("own", GLOBAL, TLS, 1, 0x10).undef("tv", GLOBAL);
+        (p.tls_size, p.tls_align) = (size, align);
+        let at = p.rw();
+        let p = p
+            .rel(at, R_TLS_TPREL64, Some("tv"), 2)
+            .rel(at + 8, R_TLS_TPREL64, Some("own"), 1)
+            .rel(at + 16, R_TLS_TPREL64, None, 8);
+        let (result, space, lb, pb) = run(&l, &p);
+        let counts = result.unwrap();
+        let what = format!("{size} {align} {lib_align}");
+        assert_eq!(word(&space, lb.at(rw)), library_at + 0x24, "{what}");
+        assert_eq!(word(&space, lb.at(rw + 8)), library_at + 8, "{what}");
+        assert_eq!(word(&space, pb.at(at)), library_at + 0x22, "{what}");
+        assert_eq!(word(&space, pb.at(at + 8)), program_at + 0x11, "{what}");
+        assert_eq!(word(&space, pb.at(at + 16)), program_at + 8, "{what}");
+        assert_eq!((counts.library.tpoff, counts.program.tpoff), (2, 3));
+    }
+}
+
+#[test]
+fn a_sum_that_wraps_leaves_no_offset() {
+    let block = |size, align| Some(TlsBlock { size, align });
+    let fits = tls_offsets(block(8, 8), block(8, 8));
+    assert_eq!((fits.program, fits.library), (Some(16), Some(24)));
+    for (program, library) in [
+        (block(u64::MAX - 8, 8), block(8, 8)),
+        (block(u64::MAX - 20, 1), block(8, 16)),
+        (block(8, 3), block(8, 8)),
+        (block(8, 1 << 63), block(8, 3)),
+    ] {
+        assert_eq!(tls_offsets(program, library).library, None, "{program:?}");
     }
 }
 

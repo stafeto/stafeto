@@ -25,13 +25,14 @@ The nightly workflow installs Kani and runs `cargo xtask kani` in `nightly-stres
 | `stale_after_reuse` | Two occupied slots, one removal and one insertion attempt. Every live generation from 1 to 2^48-1. Check reuse or retirement, rejection by `get` and `get_as`, and the other live slot. | 65 | 23.38 |
 | `account_arithmetic` | One charge, refund, return of free space or final return from any valid balance, all u64 limits and amounts. Compare with u128 arithmetic and check the closed flag. | 2 | 0.91 |
 | `share_arithmetic` | Same transition and closed flag check, u16 balances and limits, u32 requests, u64 reference arithmetic. | 2 | 0.32 |
+| `refund_through_conserves` | One late refund from any valid balance, open or closed, all u64 limits and amounts; the parent holds `limit - returned` before and after. | 2 | 2.32 |
 | `quota_closure` | One parent grant, two charge attempts each followed by a valid refund, free return, rejected charge, partial and remaining refunds, final return. Repeat both returns to check idempotence. All u64 grants and request sizes. | 3 | 0.37 |
 
 Run `cargo kani -p kcore --features FEATURE --harness HARNESS` for each deliberate break. `break-budget-full-queue-delay` passed the original checks for length and total amount. It now fails `bounded_replenishments` at `capacity(now) == c - used` (#744). Both `break-budget-merge-always` and `break-budget-short-period` fail the tick-distance assertion in `foreground_windows`.
 
 ## Extended checks
 
-The [verification inventory](verification.md) gives the nine additional bounds, times and negative controls. The full set now has 17 proofs. `consecutive_burst_windows` trades arbitrary blocking for a longer horizon. `message_move` covers one transfer check, reservation, removal and insertion on two real tables. The [message path](../kernel/src/syscall/messages.rs#L255-L261) also validates descriptors, checks room and handles delivery errors outside this model. `two_children_close` checks sibling grants and both orders of final refund. The limits below describe the original eight harnesses.
+The [verification inventory](verification.md) gives the nine additional bounds, times and negative controls. The full set now has 18 proofs. `consecutive_burst_windows` trades arbitrary blocking for a longer horizon. `message_move` covers one transfer check, reservation, removal and insertion on two real tables. The [message path](../kernel/src/syscall/messages.rs#L255-L261) also validates descriptors, checks room and handles delivery errors outside this model. `two_children_close` checks sibling grants and both orders of final refund. The limits below describe the harnesses of the first table.
 
 ## Limits
 

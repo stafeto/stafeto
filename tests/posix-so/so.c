@@ -175,7 +175,8 @@ static void fork_and_exec(void) {
 
 /* 4: each bad program is refused with ENOEXEC and prints nothing. */
 static void bad(void) {
-    static const char *const names[] = {"bad-interp", "bad-copy", "bad-tls", "bad-needed",
+    static const char *const names[] = {"bad-interp", "bad-copy", "bad-tls", "bad-tls-size",
+                                        "bad-needed",
                                         "bad-symbol", "bad-ifunc", "bad-pie"};
     for (unsigned i = 0; i < sizeof names / sizeof names[0]; i++) {
         char path[64], buf[128];
@@ -443,6 +444,41 @@ static void long_proc(void) {
     if (dirfd >= 0) close(dirfd);
 }
 
+/* 16: dynamic programs with a PT_TLS of their own (C with initial and zeroed
+ * values, zeroes alone aligned to a page, Rust with std) start, check their
+ * thread-locals in threads and after fork, and end with 0. */
+static void thread_locals(void) {
+    static const char *const names[] = {"so-tls", "so-tbss", "so-tls-rs"};
+    /* A dynamic program that lives through these runs holds the code of
+     * libc.so. Without one each program pays those 600 pages from the 832 of
+     * this probe's processes, which leaves a second thread no room. */
+    struct child holder;
+    char line[128];
+    char *wait_argv[] = {(char *)"/bin/so-hello", (char *)"wait", NULL};
+    int held = start(&holder, wait_argv) == 0;
+    check(32768, "a dynamic program holds libc.so", held);
+    if (held) slurp(&holder, line, sizeof line, '\n');
+    for (unsigned i = 0; i < sizeof names / sizeof names[0]; i++) {
+        char path[64], said[64], buf[1024];
+        int status = -1;
+        snprintf(path, sizeof path, "/bin/%s", names[i]);
+        snprintf(said, sizeof said, "%s: ok\n", names[i]);
+        char *argv[] = {path, NULL};
+        int error = run(argv, buf, sizeof buf, &status);
+        int good = error == 0 && exited_with(status, 0) && strstr(buf, said) != NULL;
+        check(32768, "a dynamic program with thread-locals runs", good);
+        if (!good)
+            printf("posix-so: %s failed: posix_spawn %d, status %#x, said: %s\n", names[i], error, status, buf);
+        else
+            printf("posix-so: %s", buf);
+    }
+    if (held) {
+        /* The holder ends with 0 when it reads its byte. */
+        int told = write(holder.in, "x", 1) == 1;
+        check(32768, "the holder of libc.so ends", told && exited_with(finish(&holder, line, sizeof line), 0));
+    }
+}
+
 int main(int argc, char **argv) {
     if (argc > 1 && strcmp(argv[1], "quick") == 0) {
         uint64_t at = ticks();
@@ -458,6 +494,7 @@ int main(int argc, char **argv) {
     hello();
     shared();
     fork_and_exec();
+    thread_locals();
     long before = pool_free();
     bad();
     nanosleep(&(struct timespec){0, 100000000}, NULL);

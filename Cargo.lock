@@ -355,7 +355,7 @@ dependencies = [
 
 [[package]]
 name = "datafsd"
-version = "1.0.0-pre.0"
+version = "0.11.0-pre.0"
 dependencies = [
  "abi",
  "datafs",
@@ -372,7 +372,7 @@ dependencies = [
 
 [[package]]
 name = "datakey"
-version = "1.0.0-pre.0"
+version = "0.11.0-pre.0"
 dependencies = [
  "abi",
  "accounts",
@@ -454,7 +454,7 @@ dependencies = [
 
 [[package]]
 name = "desk"
-version = "1.0.0-pre.0"
+version = "0.11.0-pre.0"
 dependencies = [
  "posix-abi",
  "posix-crt",
@@ -659,11 +659,11 @@ dependencies = [
 
 [[package]]
 name = "gem"
-version = "1.0.0-pre.0"
+version = "0.11.0-pre.0"
 
 [[package]]
 name = "gem-hw"
-version = "1.0.0-pre.0"
+version = "0.11.0-pre.0"
 dependencies = [
  "gem",
  "rt",
@@ -710,14 +710,14 @@ dependencies = [
 
 [[package]]
 name = "gles-cube"
-version = "1.0.0-pre.0"
+version = "0.11.0-pre.0"
 dependencies = [
  "posix-crt",
 ]
 
 [[package]]
 name = "gles3-demo"
-version = "1.0.0-pre.0"
+version = "0.11.0-pre.0"
 dependencies = [
  "posix-crt",
 ]
@@ -854,7 +854,7 @@ dependencies = [
 
 [[package]]
 name = "kernel"
-version = "1.0.0-pre.0"
+version = "0.11.0-pre.0"
 dependencies = [
  "abi",
  "bootimg",
@@ -866,7 +866,7 @@ dependencies = [
 
 [[package]]
 name = "layer"
-version = "1.0.0-pre.0"
+version = "0.11.0-pre.0"
 dependencies = [
  "libc-ffi",
  "posix-abi",
@@ -928,7 +928,7 @@ dependencies = [
 
 [[package]]
 name = "layerd"
-version = "1.0.0-pre.0"
+version = "0.11.0-pre.0"
 dependencies = [
  "abi",
  "levels",
@@ -1016,7 +1016,7 @@ dependencies = [
 
 [[package]]
 name = "lvgl-demo"
-version = "1.0.0-pre.0"
+version = "0.11.0-pre.0"
 dependencies = [
  "posix-abi",
  "posix-crt",
@@ -1255,7 +1255,7 @@ version = "0.1.0"
 
 [[package]]
 name = "pkg"
-version = "1.0.0-pre.0"
+version = "0.11.0-pre.0"
 dependencies = [
  "libc-ffi",
  "pkgd",
@@ -1280,7 +1280,7 @@ dependencies = [
 
 [[package]]
 name = "pkgd"
-version = "1.0.0-pre.0"
+version = "0.11.0-pre.0"
 dependencies = [
  "abi",
  "bootimg",
@@ -1543,7 +1543,7 @@ version = "0.1.0"
 
 [[package]]
 name = "posix-platform"
-version = "1.0.0-pre.0"
+version = "0.11.0-pre.0"
 dependencies = [
  "dynlink",
  "posix-abi",
@@ -1795,7 +1795,7 @@ dependencies = [
 
 [[package]]
 name = "power"
-version = "1.0.0-pre.0"
+version = "0.11.0-pre.0"
 dependencies = [
  "abi",
  "proto-init",
@@ -2130,7 +2130,7 @@ dependencies = [
 
 [[package]]
 name = "rp1"
-version = "1.0.0-pre.0"
+version = "0.11.0-pre.0"
 dependencies = [
  "abi",
  "gem",
@@ -2762,7 +2762,7 @@ dependencies = [
 
 [[package]]
 name = "wdog"
-version = "1.0.0-pre.0"
+version = "0.11.0-pre.0"
 dependencies = [
  "abi",
  "levels",
@@ -2784,7 +2784,7 @@ dependencies = [
 
 [[package]]
 name = "wfc-demo"
-version = "1.0.0-pre.0"
+version = "0.11.0-pre.0"
 dependencies = [
  "posix-abi",
  "posix-crt",
@@ -2816,7 +2816,7 @@ dependencies = [
 
 [[package]]
 name = "wfd-demo"
-version = "1.0.0-pre.0"
+version = "0.11.0-pre.0"
 dependencies = [
  "posix-abi",
  "posix-crt",
@@ -2920,7 +2920,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "1.0.0-pre.0"
+version = "0.11.0-pre.0"
 dependencies = [
  "abi",
  "bootimg",

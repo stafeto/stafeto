@@ -122,4 +122,20 @@ How to read them:
 
 `cwrelay` runs at the lowest level. While every CPU is busy with other work it does not run and no report goes up; the counters are cumulative, so the next report holds that time, and the gauges of the interval are missing.
 
+## The debug image with spans
+
+`cargo xtask aws image --otel` builds the ordinary image with four additions: the kernel with its time stamps (feature `stamps`), the exporter `traced` with its record in init's table, what serves it (init's feature `aws-otel`, the serials of the process service, the live marks of the network service) and `/etc/otel.conf` with `relay on` and `sample 500`. The option takes `--session` alone. The image is private and registered as `stafeto-debug-otel-SESSION`; its init carries the mark `stafeto-debug-otel`, and `cargo xtask aws release` refuses a disk that holds it. The image is for a machine of two CPUs (t4g.small): `traced` runs on CPU 1 under 100 us of each 10 ms, since the budgets of the ordinary table take all of CPU 0 that init allows. Its table has 18 records, one above the limit of the other images.
+
+```sh
+cargo xtask aws image --otel --session otel1
+aws --region eu-central-1 cloudformation deploy --stack-name stafeto-cloudwatch \
+  --template-file tools/aws/cloudwatch-monitoring.yaml --capabilities CAPABILITY_IAM \
+  --parameter-overrides EnableTraces=true
+printf '#stafeto-cloudwatch\nlogs /stafeto/console\nmetrics 60\nspans /stafeto/spans\n' > otel-user-data
+cargo xtask aws boot --session otel1 --ami "$(cat target/aws/otel1/ami-debug-otel.txt)" --try \
+  --iam-profile INSTANCEPROFILE --user-data otel-user-data
+```
+
+The spans arrive in the log group of spans with no setup of the account, and Logs Insights reads them there (`filter traceId = "..."`). The trace view of the console needs the spans indexed: Transaction Search, or an X-Ray resource policy for this log group ([sending spans to your own log group](https://docs.aws.amazon.com/AmazonCloudWatch/latest/monitoring/CloudWatch-Transaction-Search-custom-log-group.html)); both are settings of the account. One IPC call in 500 is kept: a loaded system on QEMU made about 1,000 calls a second, which gives about 240 spans a minute, and an idle one gives fewer (not measured on an instance; a burst of traffic gives more) (docs/debugging.md, "Live OpenTelemetry export"). Each trace is one call: the span `ipc.call` with its child `ipc.serve`, the names of the two programs, their thread numbers and process serials. The kernel's stamps carry no link between one call and the next, so the calls one web request makes are separate traces, close together in time. The third span `netd.request` needs a machine of one CPU and is absent here.
+
 The design and the open points are tracked in issue #1012.
