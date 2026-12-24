@@ -48,7 +48,7 @@ fn ticks(ns: u64) -> u64 {
     timer::clock().ns_to_ticks(ns)
 }
 
-fn deadline() -> Result<u64, &'static str> {
+fn armed_at() -> Result<u64, &'static str> {
     watchdog::deadline().ok_or("the watchdog is not armed")
 }
 
@@ -83,7 +83,7 @@ pub fn watchdog_checks_its_call(_: &Boot) -> Result<(), &'static str> {
         for period in [WATCHDOG_MIN_NS, WATCHDOG_MAX_NS] {
             let before = timer::now();
             c.succeeds(n, &[r.0, period, 0], &[])?;
-            let at = deadline()?;
+            let at = armed_at()?;
             check(
                 at >= before + ticks(period) && at <= timer::now() + ticks(period),
                 "the deadline is not a period from the call",
@@ -106,16 +106,16 @@ pub fn watchdog_fires_without_a_feed_and_is_quiet_with_one(_: &Boot) -> Result<(
         let r = c.insert(Object::Resource, abi::INIT_RESOURCE_RIGHTS)?;
         let quarter = ticks(WATCHDOG_MIN_NS) / 4;
         c.succeeds(n, &[r.0, WATCHDOG_MIN_NS, 0], &[])?;
-        let first = deadline()?;
+        let first = armed_at()?;
         watchdog::check(first - 1);
         check(
-            deadline()? == first && firings() == 0,
+            armed_at()? == first && firings() == 0,
             "a look before the deadline did something",
         )?;
         watchdog::check(first);
         check(firings() == 0, "the first expiry fired")?;
         check(
-            deadline()? == first + quarter,
+            armed_at()? == first + quarter,
             "the first expiry did not grant a quarter",
         )?;
         c.succeeds(n, &[r.0, WATCHDOG_MIN_NS, 0], &[])?;
@@ -123,7 +123,7 @@ pub fn watchdog_fires_without_a_feed_and_is_quiet_with_one(_: &Boot) -> Result<(
         check(firings() == 0, "a fed watchdog fired")?;
         // A jump of the counter past a fed deadline.
         c.succeeds(n, &[r.0, WATCHDOG_MIN_NS, 0], &[])?;
-        let jumped = deadline()? + 1000 * ticks(WATCHDOG_MIN_NS);
+        let jumped = armed_at()? + 1000 * ticks(WATCHDOG_MIN_NS);
         watchdog::check(jumped);
         check(firings() == 0, "a jump of the counter fired at once")?;
         watchdog::check(jumped + quarter);
