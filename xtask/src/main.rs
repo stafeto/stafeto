@@ -5936,6 +5936,11 @@ fn write_shared_boot_image(
             "the image {name} starts {program}, a program on relibc, and has no entropy service"
         ));
     }
+    // A build that names the development root reads its file: the keys are made where they are
+    // missing, so that no job depends on one that ran before it.
+    if env.iter().any(|(key, _)| *key == "STAFETO_PKG_ROOTS") {
+        keys::dev_keys(&root())?;
+    }
     // Keep virtio-drivers' zerocopy/alloc feature out of the heapless
     // responder's rand_chacha dependency graph.
     let (heapless, drivers): (Vec<_>, Vec<_>) =
@@ -6129,6 +6134,11 @@ fn write_elf_image(
     // (rootfs::layered). A program that only a package names is the
     // package's: the image holds no ELF file of its own for it, and none of
     // the notices that an image holds for a program in its table.
+    // An image with nginx holds the key and certificate of the probe CA. They are made here where
+    // they are missing, so that no job depends on one that ran before it in the same process.
+    if nginx_probe::key_files_of(name, &rootfs::files_of(name)).is_err() {
+        probe_ca::ensure(false)?;
+    }
     let rootfs::Layered {
         system,
         packages: layers,
@@ -9424,11 +9434,7 @@ fn posix_resources_probe() -> Result<(), String> {
 /// the frames of its stack) at the row of the failed start.
 fn posix_resources_breaks(part: usize) -> Result<(), String> {
     // Each part boots an image of its own name, so that the parts run beside each other.
-    let image = [
-        "boot-posix-resources-breaks-1.img",
-        "boot-posix-resources-breaks-2.img",
-        "boot-posix-resources-breaks-3.img",
-    ][part];
+    let image = POSIX_RESOURCES_BREAK_IMAGES[part];
     const LIMITS_OK: &str = "posix-resources: ARG_MAX 131072 and NGROUPS_MAX 32 ok";
     const PATHS_OK: &str = "posix-resources: pathnames of 4000 bytes ok";
     const MORE_OK: &str =
@@ -9529,6 +9535,13 @@ fn posix_resources_breaks(part: usize) -> Result<(), String> {
     println!("posix-resources breaks: break-long-dotdot fails the host tests of posix-path");
     Ok(())
 }
+
+/// The images of the parts of the breaks of `posix-resources` (their files: `rootfs::twin`).
+pub(crate) const POSIX_RESOURCES_BREAK_IMAGES: [&str; 3] = [
+    "boot-posix-resources-breaks-1.img",
+    "boot-posix-resources-breaks-2.img",
+    "boot-posix-resources-breaks-3.img",
+];
 
 /// The jobs the breaks of `posix-resources` are dealt into.
 const POSIX_RESOURCES_BREAK_PARTS: usize = 3;
