@@ -66,6 +66,8 @@ pub(crate) struct Sched {
     /// The LPIs this CPU took, those with no binding too.
     #[cfg(feature = "ktest")]
     lpis: u64,
+    #[cfg(feature = "ktest")]
+    lpi_closes: u64,
 }
 
 impl Sched {
@@ -83,6 +85,8 @@ impl Sched {
             gate: LpiGate::new(),
             #[cfg(feature = "ktest")]
             lpis: 0,
+            #[cfg(feature = "ktest")]
+            lpi_closes: 0,
         }
     }
 }
@@ -252,17 +256,24 @@ pub fn lpi_window() -> u64 {
     LPI_WINDOW.load(core::sync::atomic::Ordering::Relaxed)
 }
 
-/// Sets the window of the gates to `ticks` and returns the one before (kernel
-/// tests).
+/// Sets the window of the gates to `ticks` (kernel tests).
 #[cfg(feature = "ktest")]
-pub fn set_lpi_window(ticks: u64) -> u64 {
-    LPI_WINDOW.swap(ticks, core::sync::atomic::Ordering::Relaxed)
+pub fn set_lpi_window(ticks: u64) {
+    LPI_WINDOW.store(ticks, core::sync::atomic::Ordering::Relaxed)
 }
 
-/// Counts an LPI this CPU took (kernel tests).
+/// Counts an LPI this CPU took, and whether it closed the gate (kernel tests).
 #[cfg(feature = "ktest")]
-pub fn lpi_counted() {
-    local().sched.lock().lpis += 1;
+pub fn lpi_counted(closed: bool) {
+    let mut g = local().sched.lock();
+    g.lpis += 1;
+    g.lpi_closes += u64::from(closed);
+}
+
+/// The LPIs of this CPU that closed its gate (kernel tests).
+#[cfg(feature = "ktest")]
+pub fn lpi_closes() -> u64 {
+    local().sched.lock().lpi_closes
 }
 
 /// The LPIs this CPU took (kernel tests).

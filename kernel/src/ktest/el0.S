@@ -1094,17 +1094,6 @@ el0_flood:
     cbz     x3, 1b
     svc     #CALL_THREAD_EXIT
 
-// irq_ack of the binding x0 over and over until the word at x1 is set.
-.global el0_flood_ack
-el0_flood_ack:
-    mov     x19, x0
-    mov     x20, x1
-1:  mov     x0, x19
-    svc     #CALL_IRQ_ACK
-    ldr     x3, [x20]
-    cbz     x3, 1b
-    svc     #CALL_THREAD_EXIT
-
 // Adds 1 to the word at x0 until the counter reaches x1, then sets the word at
 // x2 and ends.
 .global el0_flood_judge

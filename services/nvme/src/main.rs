@@ -482,6 +482,7 @@ fn main(_: u64) -> u64 {
         budget_seen: 0,
         budget_at: 0,
         closes_seen: 0,
+        closes_at: 0,
     };
     #[cfg(feature = "steps")]
     {
@@ -547,6 +548,8 @@ struct Disk {
     budget_at: u64,
     /// The closes of the gate of LPIs by the vectors, as told last.
     closes_seen: u64,
+    /// The time of the last line of `gate_line`.
+    closes_at: u64,
 }
 
 /// The least time between two lines about the overruns of the budget.
@@ -614,6 +617,10 @@ impl Disk {
     /// Tells a change of the times the interrupts of the vectors closed the
     /// kernel's gate of LPIs: the controller then raised more than the limit.
     fn gate_line(&mut self) {
+        let now = time::ticks_to_ns(time::now());
+        if now < self.closes_at + BUDGET_LINE_NS {
+            return;
+        }
         let closes = self
             .irq
             .iter()
@@ -623,6 +630,7 @@ impl Disk {
             .sum::<u64>();
         if closes != self.closes_seen {
             self.closes_seen = closes;
+            self.closes_at = now;
             rt::println!("nvme: the gate of interrupts closed {closes} times");
         }
     }

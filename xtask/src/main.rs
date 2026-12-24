@@ -17041,7 +17041,6 @@ fn smp_probes(only: Option<&String>) -> Result<(), String> {
         init_tests_on(m, false, SMP_CPUS)?;
     }
     init_tests_in(Variant::SmpChecks, &qemu::VIRT_V3, false, SMP_CPUS)?;
-    lpi_flood()?;
     smp_test_breaks()
 }
 

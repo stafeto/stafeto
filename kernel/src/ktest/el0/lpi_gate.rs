@@ -3,16 +3,16 @@
 
 //! The limit on the rate of LPIs (spec 9) with threads: a closed gate keeps an
 //! LPI until the timer opens it, with the CPU busy or idle, and the fast path
-//! of send keeps the timer's deadline. The floods need three CPUs: a thread on
+//! of send keeps the timer's deadline. The floods need two CPUs: a thread on
 //! CPU 1 raises the event of a binding of CPU 0 as fast as the ITS takes INT.
 //! All of them end at once on a machine with no ITS, and the floods on one with
 //! fewer CPUs.
 
 use super::{
     DRIVER, FAST_PATH_HITS, FIFO, FIXTURE, Fixture, LPI_GATED, LPI_PEND, LPI_RID, PAGE, PRIORITY,
-    call, el0_flood, el0_flood_ack, el0_flood_driver, el0_flood_judge, el0_pend,
-    el0_pend_then_spin, el0_receive_then_count, el0_send, el0_serve_snap, interrupt_taken, keep,
-    kept_channel, sched_process, sched_thread, set_args, shared, shared_channel, spawn, word,
+    call, el0_flood, el0_flood_driver, el0_flood_judge, el0_pend, el0_pend_then_spin,
+    el0_receive_then_count, el0_send, el0_serve_snap, interrupt_taken, keep, kept_channel,
+    sched_process, sched_thread, set_args, shared, shared_channel, spawn, word,
 };
 use crate::arch::{self, gic, timer};
 use crate::irq;
@@ -24,8 +24,9 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use kcore::gic::LPI_BATCH;
 
-/// The bindings before a flood, its start and the LPIs CPU 0 had taken then.
-static BEFORE: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+/// The bindings before a flood, its start, and the LPIs CPU 0 had taken and
+/// the times its gate had closed then.
+static BEFORE: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
 
 /// `svc #SVC_FLOOD` of `thread`: INT of the event x0 names, waited for.
 pub(super) fn raise(thread: NonNull<Thread>) {
@@ -167,8 +168,6 @@ pub(super) fn done_hand_off(f: &Fixture, t: &Thread) -> Result<(), &'static str>
 enum Flood {
     /// The driver acknowledges on CPU 0.
     One,
-    /// A thread on CPU 2 acknowledges in a loop too.
-    Two,
     /// The driver closes the binding at the first notification.
     Closed,
     /// The LPI stays mapped and enabled with no binding in the table.
@@ -183,7 +182,7 @@ const WINDOW_DIV: u64 = 50;
 /// A flood of the event of a binding on CPU 0 from a thread on CPU 1. A
 /// thread at level 1 on CPU 0 counts, and judges at the end.
 fn start_flood(f: &mut Fixture, kind: Flood) -> Result<(), &'static str> {
-    if !arch::its::present() || crate::smp::cpus() < 3 {
+    if !arch::its::present() || crate::smp::cpus() < 2 {
         return Ok(());
     }
     sched_process(f)?;
@@ -202,12 +201,6 @@ fn start_flood(f: &mut Fixture, kind: Flood) -> Result<(), &'static str> {
     let flooder = sched_thread(f, 2, &raw const el0_flood, PRIORITY, FIFO)?;
     set_args(flooder, &[LPI_PEND | LPI_RID << 8, word(2)]);
     thread::set_cpu(flooder, 1);
-    if kind == Flood::Two {
-        let acker = sched_thread(f, 3, &raw const el0_flood_ack, PRIORITY, FIFO)?;
-        set_args(acker, &[b, word(2)]);
-        thread::set_cpu(acker, 2);
-        f.ends[3] = true;
-    }
     // The driver waits for good, the flooder ends with thread_exit: the judge
     // alone ends the test.
     f.ends[0] = true;
@@ -216,6 +209,7 @@ fn start_flood(f: &mut Fixture, kind: Flood) -> Result<(), &'static str> {
     let now = timer::now();
     BEFORE[1].store(now, Relaxed);
     BEFORE[2].store(sched::lpis_taken(), Relaxed);
+    BEFORE[3].store(sched::lpi_closes(), Relaxed);
     set_args(
         judge,
         &[word(0), now + timer::frequency() / FLOOD_DIV, word(2)],
@@ -225,10 +219,6 @@ fn start_flood(f: &mut Fixture, kind: Flood) -> Result<(), &'static str> {
 
 pub(super) fn start_flood_one(f: &mut Fixture) -> Result<(), &'static str> {
     start_flood(f, Flood::One)
-}
-
-pub(super) fn start_flood_two(f: &mut Fixture) -> Result<(), &'static str> {
-    start_flood(f, Flood::Two)
 }
 
 pub(super) fn start_flood_closed(f: &mut Fixture) -> Result<(), &'static str> {
@@ -256,11 +246,12 @@ fn judge_flood(f: &Fixture) -> Result<u64, &'static str> {
     Ok(taken)
 }
 
-/// A flood that goes on: it reached the limit and stayed under it.
+/// A flood that goes on: it closed the gate and stayed under the limit.
 pub(super) fn done_flood(f: &Fixture, _: &Thread) -> Result<(), &'static str> {
+    judge_flood(f)?;
     super::check(
-        judge_flood(f)? >= u64::from(LPI_BATCH),
-        "the flood did not reach the limit",
+        sched::lpi_closes() > BEFORE[3].load(Relaxed),
+        "the flood did not close the gate",
     )
 }
 

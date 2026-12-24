@@ -16,7 +16,8 @@ const BLOCK_NS: u64 = (crate::TERM_B + crate::OBJ_HOLD_MAX) * TICK_NS;
 const LPI_WINDOW_NS: u64 = kcore::gic::LPI_WINDOW_US * 1_000;
 /// The cost of one LPI, from the entry of the kernel to EL0 with no switch of
 /// threads. An estimate, to be measured on a Neoverse N1 (c6g.medium, image
-/// with stamps, the largest of 100 000 LPIs and half of it on top).
+/// with stamps, the 99.9th percentile of 100 000 LPIs and half of it on top,
+/// which `netd-switch` allows up to 2.5 us, docs/levels.md).
 const C_LPI_NS: u64 = 2_000;
 /// The cost of closing and opening the gate once. An estimate, measured as
 /// C_LPI_NS is to be.
@@ -223,9 +224,10 @@ fn solve(tasks: &mut [Task], blocking: u64) -> Result<Vec<u64>, String> {
 /// The responses with the LPIs of each CPU at the limit of the kernel, None
 /// where there is no fixed point: a server without one leaves every server it
 /// delays without one too.
-fn solve_lpi(mut tasks: Vec<Task>, blocking: u64) -> Vec<Option<u64>> {
+fn solve_lpi(mut tasks: Vec<Task>, blocking: u64, rounds: u32) -> Vec<Option<u64>> {
     let mut unbounded = vec![false; tasks.len()];
-    for _ in 0..10_000 {
+    let mut settled = false;
+    for _ in 0..rounds {
         let times: Vec<_> = tasks
             .iter()
             .map(|&i| response(i, &tasks, blocking, true).ok())
@@ -245,8 +247,13 @@ fn solve_lpi(mut tasks: Vec<Task>, blocking: u64) -> Vec<Option<u64>> {
             }
         }
         if stable {
+            settled = true;
             break;
         }
+    }
+    // Jitters that still grow prove no response.
+    if !settled {
+        return vec![None; tasks.len()];
     }
     tasks
         .iter()
@@ -364,7 +371,7 @@ fn report(text: &str) -> Result<String, String> {
             .push(label.into());
     }
     let mut out = format!(
-        "Conditional server responses, ns. Two CPUs, B = {BLOCK_NS} ns. No loans or cache costs. R leaves every interrupt out; the last column adds the LPIs of each CPU at the kernel's limit (C_lpi = {C_LPI_NS} ns and C_gate = {C_GATE_NS} ns, estimates).\n"
+        "Conditional server responses, ns. Two CPUs, B = {BLOCK_NS} ns. No loans or cache costs. R leaves every interrupt out; the last column adds the LPIs of each CPU at the kernel's limit (C_lpi = {C_LPI_NS} ns and C_gate = {C_GATE_NS} ns, estimates). It bounds no time on two CPUs: it leaves out the waits of LPIs for OBJ, the switches of drivers they cause and the delay of an LPI the gate holds.\n"
     );
     let mut worst = BTreeMap::<_, u64>::new();
     // None: no fixed point in some image set.
@@ -377,7 +384,7 @@ fn report(text: &str) -> Result<String, String> {
         }
         let mut tasks: Vec<_> = names.iter().map(|n| contracts[n]).collect();
         tasks.sort_by_key(|t| (t.cpu, std::cmp::Reverse(t.level)));
-        let flooded = solve_lpi(tasks.clone(), BLOCK_NS);
+        let flooded = solve_lpi(tasks.clone(), BLOCK_NS, 10_000);
         let times = solve(&mut tasks, BLOCK_NS)?;
         if let Some(stack) = tasks.iter().find(|t| t.name == levels::NETD_STACK0.name) {
             let utilization: f64 = tasks
@@ -567,8 +574,16 @@ mod tests {
         // and one of 300 ms of work in 320 ms none.
         let light = task("light", 1, 10_000, 100_000_000);
         let heavy = task("heavy", 1, 300_000_000, 320_000_000);
-        assert!(solve_lpi(vec![light], 0)[0].is_some_and(|r| r > 10_000));
-        assert_eq!(solve_lpi(vec![heavy], 0), [None]);
+        assert!(solve_lpi(vec![light], 0, 100)[0].is_some_and(|r| r > 10_000));
+        assert_eq!(solve_lpi(vec![heavy], 0, 100), [None]);
+    }
+
+    #[test]
+    fn jitter_that_has_not_settled_bounds_no_response() {
+        // The first round moves the jitter from 0, so one round settles nothing.
+        let one = task("one", 1, 10_000, 100_000_000);
+        assert_eq!(solve_lpi(vec![one], 0, 1), [None]);
+        assert!(solve_lpi(vec![one], 0, 2)[0].is_some());
     }
 
     #[test]

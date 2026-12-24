@@ -946,7 +946,7 @@ complete = "yes"
 [[path]]
 name = "message interrupt (LPI), to its driver"
 symbol = "kernel::irq::deliver_lpi"
-plus = ["kernel::qsbr::reclaim"]
+plus = ["kernel::sched::lpi_arrived", "kernel::qsbr::reclaim"]
 measured = ["interrupt path ticks: lpi", "lpi path ticks: post", "lpi path ticks: close"]
 complete = "yes"
 

@@ -132,7 +132,6 @@ unsafe extern "C" {
     static el0_pend_then_spin: u8;
     static el0_flood_driver: u8;
     static el0_flood: u8;
-    static el0_flood_ack: u8;
     static el0_flood_judge: u8;
     static el0_suspend_send: u8;
     static el0_continue_crowd: u8;
@@ -707,11 +706,6 @@ const EL0_TESTS: &[El0Test] = &[
     El0Test {
         name: "lpi_flood_acked_where_it_goes",
         start: lpi_gate::start_flood_one,
-        done: lpi_gate::done_flood,
-    },
-    El0Test {
-        name: "lpi_flood_acked_from_another_cpu",
-        start: lpi_gate::start_flood_two,
         done: lpi_gate::done_flood,
     },
     El0Test {

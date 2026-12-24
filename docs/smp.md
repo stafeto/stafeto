@@ -102,6 +102,7 @@ What the limit leaves open:
 
 - No fairness between devices. A device that floods delays the LPIs of the others of its CPU, and the GIC may choose it time after time among equal priorities. Threads, portions of cleanup, the timer and SGIs always go on, so the owner can stop the driver; the neighbours live on their own safety timers.
 - No bound on the time of the hypervisor. Each MSI may take the vCPU out into the host before the guest sees it.
+- No bound on the time on two CPUs. Each LPI takes `OBJ` and may wait for one hold of the other CPU, the drivers its notifications wake cost their switches, and an LPI the gate holds comes up to 250 us late, more beside a flooding neighbour. The LPI column of `cargo xtask rta` leaves all of these out.
 - No bound on the lines. A driver on another CPU that acknowledges a held level line in a loop sets the rate of the line by its own speed.
 
 ## Numbers (M4 host, HVF, 4 CPUs, median of 3 runs)
