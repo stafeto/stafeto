@@ -55,6 +55,7 @@ use init::silent::{
     BudgetLook, ChannelLook, CpuSleep, DIAG_CPUS, Diag, Look, Moment, Nudged, PlaceLook,
     PlaceReading, STUCK_GAP_US, ThreadLook,
 };
+use init::stamps::{self, Kind as Stamp, Stamps};
 use init::table::{self, MAX_RECORDS, Record, Restart};
 use init::waits::{self, Gate, Release, Standing, Step};
 use init::watch::{self, Action, Response, Watched};
@@ -446,6 +447,8 @@ pub struct Init {
     /// The timer of the report of the CPU time of the records (feature `cost`).
     #[cfg(feature = "cost")]
     cost: Option<Cost>,
+    /// The stamps of the boot timeline, in the images of EC2 (`stamp`).
+    stamps: Stamps,
     /// The boot data exchange of the VPN image: the schedule of its poll jobs and its timer.
     #[cfg(feature = "vpn-boot-data")]
     boot: Option<Boot>,
@@ -519,8 +522,40 @@ impl Init {
             pool: None,
             #[cfg(feature = "cost")]
             cost: None,
+            stamps: Stamps::new(),
             #[cfg(feature = "vpn-boot-data")]
             boot: None,
+        }
+    }
+
+    /// Takes a stamp of the boot timeline (init::stamps) of the record at `place`, at `ticks` of
+    /// the counter. The images of EC2 and their stand on QEMU carry them.
+    pub fn stamp(&mut self, kind: Stamp, place: usize, ticks: u64) {
+        if !cfg!(any(feature = "table-aws", feature = "table-aws-qemu")) {
+            return;
+        }
+        if let Some(stamp) = self.stamps.note(kind, place, ticks) {
+            println!(
+                "{}",
+                stamps::Line {
+                    stamp,
+                    table: table::table()
+                }
+            );
+        }
+    }
+
+    /// Every record has had its first start: the stamps held for that are printed.
+    fn flush_stamps(&mut self) {
+        self.stamp(Stamp::Started, 0, time::now());
+        for stamp in self.stamps.flush() {
+            println!(
+                "{}",
+                stamps::Line {
+                    stamp,
+                    table: table::table()
+                }
+            );
         }
     }
 
@@ -620,9 +655,11 @@ impl Init {
         }
         self.entries[place].state = State::Loading;
         if !table::table()[place].waits.is_empty() && !self.entries[place].passed {
+            self.stamp(Stamp::Held, place, time::now());
             self.hold(place);
             return;
         }
+        self.stamp(Stamp::Queued, place, time::now());
         if table::table()[place].is_posix() {
             let entry = &mut self.entries[place];
             entry.adopting = true;
@@ -708,6 +745,7 @@ impl Init {
             return refuse(Error::BadState);
         }
         if !self.entries[place].ready {
+            self.stamp(Stamp::Ready, place, time::now());
             self.entries[place].ready = true;
             self.entries[place].was_ready = true;
             self.gates(place, true);
@@ -1477,6 +1515,7 @@ impl Init {
         self.started += 1;
         if self.started == table::table().len() {
             println!("{STARTED}");
+            self.flush_stamps();
             // What is left of init's own quota once every record has its
             // own: the base and the full image watch it (cargo xtask
             // pkg-identity keeps it from INIT_RESERVE_PAGES). The other images
@@ -1546,6 +1585,7 @@ impl Init {
         if let Some(Err(e)) = instance.thread.as_ref().map(sys::thread_start) {
             println!("init: {} did not start: {e:?}", record.name);
         }
+        let ran = time::now();
         let started = now();
         instance.started = started;
         // The watchdog of a service counts from its start until its
@@ -1555,6 +1595,7 @@ impl Init {
             .filter(|_| !cfg!(feature = "break-no-start-watch"))
             .map(|w| w.arm(started).in_epoch(self.entries[place].restarts as u16));
         let deadline = watch.map(|w| w.deadline());
+        self.stamp(Stamp::Run, place, ran);
         let entry = &mut self.entries[place];
         entry.watch = watch;
         entry.state = if record.is_client() {

@@ -100,6 +100,13 @@ fn say(text: &str) {
     }
 }
 
+/// One stamp of the boot timeline (`cargo xtask boot-timeline`, docs/boot-timeline.md): the
+/// line `efi-loader: stamp NAME TICKS`.
+fn stamp(name: &str) {
+    let ticks = cpu::cntvct();
+    say(&format!("efi-loader: stamp {name} {ticks}\n"));
+}
+
 /// A refusal: said with the fixed marker, then the machine is powered off
 /// (the console keeps the text) or, with no PSCI, waits.
 fn refuse(why: &dyn core::fmt::Display) -> ! {
@@ -585,7 +592,13 @@ fn write_one_sector() {
 
 #[entry]
 fn main() -> Status {
+    // The counter is read before the first line, so that the console's time is in the phase.
+    let entry = cpu::cntvct();
     say("efi-loader: stafeto EFI loader\n");
+    say(&format!(
+        "efi-loader: stamp entry {entry} hz {}\n",
+        cpu::cntfrq()
+    ));
     summary_cpu();
     // The probe build asks the TPM first, while the boot services are alive and before any
     // file is read, so that a disk with the loader alone shows the probe.
@@ -690,6 +703,9 @@ fn main() -> Status {
         unsafe { core::slice::from_raw_parts_mut(image_ptr.as_ptr(), image_len as usize) };
     read_all(&mut image_file, image_buf, BOOT_IMAGE_PATH);
     stamp_time(image_buf);
+    if !cfg!(feature = "break-no-stamp") {
+        stamp("files");
+    }
 
     let loaded = Loaded {
         kernel: Region {
@@ -827,6 +843,8 @@ fn main() -> Status {
     // The part of the kernel's own check that the tree's size decides was
     // done with this blob: the tree region is now the final one.
 
+    stamp("exit");
+
     // The hand-over (the note, 2.2 items 3 to 5).
     // SAFETY: the ranges are the loader's own allocations, and boot services are gone.
     unsafe {
@@ -842,6 +860,7 @@ fn main() -> Status {
             cpu::clean_range(t, len);
         }
         say("efi-loader: jumping\n");
+        stamp("jump");
         #[cfg(feature = "early-marks")]
         let mark_port = port::mark_base();
         #[cfg(feature = "early-marks")]
