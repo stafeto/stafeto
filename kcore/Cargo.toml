@@ -88,6 +88,8 @@ break-its-readback-mask = []
 break-its-print-pa = []
 # A wait for Register Write Pending that timed out is taken as done.
 break-its-rwp-ignore = []
+# The LPIs take the priority of the lines (kernel feature of the same name).
+break-lpi-gate-priority = []
 # Deliberate breaks of the time budget, for the host tests and the probe that
 # must catch them (xtask budget-breaks): a replenishment that never applies, a
 # period that comes back too soon, chunks that merge whatever their times, an
