@@ -30,6 +30,7 @@ use crate::thread::{self, THREADS, Thread};
 use crate::{cleanup, syscall};
 use abi::{Error, Policy};
 use core::ptr::NonNull;
+use kcore::gic::{LPI_WINDOW_US, LpiGate};
 use kcore::sched::{Armed, Decision, Scheduler, Timer};
 use kcore::time::Clock;
 use kcore::token::Table;
@@ -60,6 +61,8 @@ pub(crate) struct Sched {
     irq_latency: u64,
     /// The window of the poll in the idle loop (idle.rs).
     poll: kcore::idlepoll::Poll,
+    /// The limit on the rate of the LPIs of this CPU (spec 9).
+    gate: LpiGate,
 }
 
 impl Sched {
@@ -74,6 +77,7 @@ impl Sched {
             idle_latency: 0,
             irq_latency: 0,
             poll: kcore::idlepoll::Poll::new(),
+            gate: LpiGate::new(),
         }
     }
 }
@@ -233,9 +237,35 @@ impl Timer for VirtualTimer {
 pub fn init(clock: Clock) {
     let quantum = clock.ns_to_ticks(abi::RR_QUANTUM_NS);
     QUANTUM.store(quantum, core::sync::atomic::Ordering::Relaxed);
+    let window = clock.ns_to_ticks(LPI_WINDOW_US * 1000);
+    LPI_WINDOW.store(window, core::sync::atomic::Ordering::Relaxed);
     let mut g = local().sched.lock();
     g.s.set_quantum(quantum);
     g.poll.scale(clock.hz());
+}
+
+/// The window of the gate of LPIs in ticks, which every CPU's gate takes.
+static LPI_WINDOW: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+
+/// An LPI came to this CPU (spec 9): true when it closes the gate, which the
+/// caller does (gic::lpis). The timer opens it (`timer_fired`), at the
+/// deadline `arm` gives it. O(1).
+#[inline(never)]
+pub fn lpi_arrived() -> bool {
+    let window = LPI_WINDOW.load(core::sync::atomic::Ordering::Relaxed);
+    let mut g = local().sched.lock();
+    g.gate.arrive(window, timer::now).is_some()
+}
+
+/// Gives the timer the deadline the CPU needs: the end of the running
+/// thread's quantum, `next_timer`, the nearest timer of a program, or the end
+/// of the window of a closed gate of LPIs, whichever comes first. Every
+/// way to EL0 or to sleep passes here (`decide`, `hand_off`).
+#[inline(always)]
+fn arm(g: &mut Sched, now: u64, next_timer: Option<u64>) {
+    let deadline = g.gate.deadline(g.s.deadline(next_timer));
+    let deadline = crate::stamps::pc_deadline(g.s.running().is_some(), now, deadline);
+    g.armed.set(&mut VirtualTimer, deadline);
 }
 
 /// The quantum in ticks, which every CPU's scheduler takes (`init_cpu`).
@@ -925,9 +955,11 @@ pub fn hand_off(
         crate::stamps::ready(r, abi::WAKE_REQUEST);
         return Some(None);
     }
-    let deadline =
-        crate::stamps::pc_deadline(g.s.running().is_some(), now, g.s.deadline(next_timer));
-    g.armed.set(&mut VirtualTimer, deadline);
+    #[cfg(not(feature = "break-lpi-gate-hand-off"))]
+    arm(g, now, next_timer);
+    // The break: the fast path forgets the closed gate.
+    #[cfg(feature = "break-lpi-gate-hand-off")]
+    g.armed.set(&mut VirtualTimer, g.s.deadline(next_timer));
     Some(Some(r))
 }
 
@@ -993,6 +1025,9 @@ pub fn timer_fired() {
         g.armed = Armed::new();
         // SAFETY: the scheduler's threads are alive.
         unsafe { g.s.tick(now) };
+        if g.gate.due(now) {
+            gic::lpis(true);
+        }
     }
     crate::timer::expire(now);
 }
@@ -1155,9 +1190,7 @@ fn decide(now: u64) -> Option<Decision<Thread>> {
         // part of its latency.
         g.fired = (0, false);
     }
-    let deadline =
-        crate::stamps::pc_deadline(g.s.running().is_some(), now, g.s.deadline(next_timer));
-    g.armed.set(&mut VirtualTimer, deadline);
+    arm(g, now, next_timer);
     Some(decision)
 }
 

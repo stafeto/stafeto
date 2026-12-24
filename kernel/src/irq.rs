@@ -563,6 +563,14 @@ pub fn deliver_log() {
     }
 }
 
+/// Whether `lpi` has a binding, for the break that counts those alone.
+#[cfg(feature = "break-lpi-gate-bound-only")]
+pub fn lpi_is_bound(lpi: u32) -> bool {
+    lpi.checked_sub(FIRST_LPI)
+        .and_then(|i| LPIS.get(i as usize))
+        .is_some_and(|b| !b.load(Ordering::Acquire).is_null())
+}
+
 /// An interrupt of the LPI `lpi`, acknowledged at the GIC, before its EOI
 /// (interrupt::handle, spec 9): false when no binding holds the LPI, which
 /// the EOI then ends all the same. An LPI has no active state and no mask in

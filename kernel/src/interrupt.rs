@@ -25,7 +25,8 @@ pub fn poll() {
 /// Handles an interrupt acknowledged at the GIC and ends it: the kernel's
 /// timer; a line bound to a channel, which is masked and posts to it
 /// (irq::deliver); any other line is masked and ended, since nothing
-/// serves it (spec 9). O(1) but for the timer's part.
+/// serves it (spec 9). An LPI may close the CPU's gate of LPIs
+/// (sched::lpi_arrived). O(1) but for the timer's part.
 pub fn handle(ack: Ack) {
     // The time of the visit is the system's, never the running thread's
     // (spec 8); a visit that began at an entry from EL0 did this already.
@@ -59,7 +60,18 @@ pub fn handle(ack: Ack) {
         // ends it, delivered or not (spec 9).
         crate::obj::serving(crate::obj::ENTRY_INTERRUPT);
         crate::arch::its::seen(intid);
-        let _ = irq::deliver_lpi(intid, false);
+        // Every LPI counts, one with no binding too: a binding that went
+        // leaves an LPI that may still come until the ITS dropped it.
+        #[cfg(not(feature = "break-lpi-gate-bound-only"))]
+        let close = sched::lpi_arrived();
+        #[cfg(feature = "break-lpi-gate-bound-only")]
+        let close = irq::lpi_is_bound(intid) && sched::lpi_arrived();
+        // The break: the gate never closes.
+        let close = close && !cfg!(feature = "break-lpi-gate-open");
+        let _ = irq::deliver_lpi(intid, close);
+        if close {
+            gic::lpis(false);
+        }
     } else {
         // `deliver` looks the line up without a lock and enters the section
         // of its own for the post (irq.rs).
