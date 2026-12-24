@@ -61,7 +61,7 @@ UNWIND_CFLAGS = ("-fasynchronous-unwind-tables", "-mllvm", "-enable-machine-outl
 PIC = "-fPIC"
 # BusyBox's main becomes applets_main: the probe's own C main, which relibc
 # calls, chooses the applet and its arguments.
-PATCH = "wget-nslookup utilities echo cat wc sleep head-c mktemp ash-random ash-job-control ash-builtins ash-interruptible-traps names-nofork-cat math test printf getopts alias command kill ash ls-nofork relibc main-renamed a53-835769 sockets nc timeout"
+PATCH = "wget-nslookup utilities echo cat wc sleep head-c mktemp ash-random ash-job-control ash-builtins ash-interruptible-traps ntpd-limits names-nofork-cat math test printf getopts alias command kill ash ls-nofork relibc main-renamed a53-835769 sockets nc timeout"
 
 
 def relibc_commit() -> str:
@@ -114,6 +114,33 @@ DIRECTORIES = ("libbb", "coreutils", "coreutils/libcoreutils", "shell", "procps"
                "console-tools", "loginutils")
 
 
+# What ntpd takes from a server (#1000), added to update_local_clock of
+# networking/ntpd.c after its test of the sample's age. The first sample used
+# after the start may move the clock by any amount but not to a time before the
+# floor of the clock service (rtc::FLOOR, 2026-01-01); a later one further than
+# 1000 s from the clock is dropped. A server that is wrong or forged after the
+# first synchronization moves the clock by 1000 s at most in one sample.
+NTPD_ANCHOR = 'return 0; /* "leave poll interval as is" */\n\t}\n'
+NTPD_LIMITS = NTPD_ANCHOR + """
+	{
+		static smallint trusted;
+		struct timeval tvl;
+
+		if (trusted && fabs(offset) > 1000) {
+			bb_error_msg("offset %+f s from %s is over 1000 s: sample left out",
+					offset, p->p_dotted);
+			return 0;
+		}
+		xgettimeofday(&tvl);
+		if (tvl.tv_sec + offset < 1767225600) {
+			bb_error_msg("time of %s is before 2026: sample left out", p->p_dotted);
+			return 0;
+		}
+		trusted = 1;
+	}
+"""
+
+
 # The CONFIG names of the XCU utilities BusyBox has and the shell does not
 # hold, those of our own applets, and the features their pages ask for.
 OWN_CONFIGS = tuple(sorted(
@@ -126,7 +153,7 @@ UTILITIES = tuple(name.upper() for name in (
     "du ed env expand expr false find fold grep head id kill ln logger logname mesg mkdir "
     "mkfifo mv nice nohup od paste patch printf pwd readlink realpath renice rm rmdir sed "
     "sleep sort split strings stty tail tee test time timeout touch tr true tsort tty uname "
-    "uncompress unexpand uniq uudecode uuencode xargs zcat busybox desktop httpd wget feature_wget_https feature_wget_timeout nslookup feature_nslookup_big dnsd ps feature_ps_wide feature_ps_long feature_ps_time feature_ps_additional_columns feature_ls_username feature_seamless_z feature_seamless_gz "
+    "uncompress unexpand uniq uudecode uuencode xargs zcat busybox desktop ntpd feature_ntpd_conf httpd wget feature_wget_https feature_wget_timeout nslookup feature_nslookup_big dnsd ps feature_ps_wide feature_ps_long feature_ps_time feature_ps_additional_columns feature_ls_username feature_seamless_z feature_seamless_gz "
     "feature_mtab_support feature_awk_libm feature_awk_gnu_extensions feature_date_compat "
     "feature_date_isofmt feature_date_nano feature_dd_ibs_obs feature_dd_status feature_df_fancy "
     "feature_diff_dir feature_find_amin feature_find_atime "
@@ -460,6 +487,8 @@ def build(utilities: bool, suid: bool = False) -> None:
         # no resolv.h for the small variant.
         replace(SOURCE / "networking/nslookup.c",
                 "#define USE_LIBC_RESOLV 1", "#define USE_LIBC_RESOLV 0")
+    if "NTPD" in names:
+        replace(SOURCE / "networking/ntpd.c", NTPD_ANCHOR, NTPD_LIMITS)
     run("make", "allnoconfig", cwd=SOURCE)
     config = SOURCE / ".config"
     # The shell runs a file that execve refuses with ENOEXEC through itself (POSIX XCU 2.9.1.1), and

@@ -367,11 +367,15 @@ impl page::Writer for Mapped {
         let limit = rt::time::ns_to_ticks(limit);
         #[cfg(feature = "publish-delay")]
         stall();
+        // The break of the probe: the counter is stored whatever the time and whatever
+        // happened since the place was written.
         #[cfg(feature = "break-publish-late")]
-        let limit = {
+        {
             let _ = limit;
-            u64::MAX
-        };
+            Page::word(page::SEQUENCE).store(sequence.wrapping_add(1), Ordering::Release);
+            return true;
+        }
+        #[allow(unreachable_code)]
         rt::time::store_release_before(Page::word(page::SEQUENCE), sequence.wrapping_add(1), limit)
     }
 }
@@ -381,7 +385,7 @@ impl page::Writer for Mapped {
 #[cfg(feature = "publish-delay")]
 fn stall() {
     static ATTEMPTS: AtomicU64 = AtomicU64::new(0);
-    if ATTEMPTS.fetch_add(1, Ordering::Relaxed) % 2 == 0 {
+    if ATTEMPTS.fetch_add(1, Ordering::Relaxed).is_multiple_of(2) {
         let until = now() + 5_000_000;
         while now() < until {}
     }

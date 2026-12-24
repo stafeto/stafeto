@@ -3004,6 +3004,8 @@ mod tests {
                 "net-otel-live breaks",
                 "net-ssh",
                 "net-wget",
+                "net-ntp",
+                "net-ntp breaks",
                 "net-ec2-key",
                 "net-cwrelay",
                 "net-wgd",

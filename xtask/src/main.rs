@@ -153,6 +153,7 @@ mod net;
 mod net_bench;
 mod net_curl;
 mod net_ec2_key;
+mod net_ntp;
 mod net_probe;
 mod net_restart;
 mod net_ssh;
@@ -3993,6 +3994,7 @@ fn main() {
         Some("linux-guest") => linux_guest::command(&args[1..]),
         Some("net-vz") => net_vz::command(&args[1..]),
         Some("net-wget") => net_wget::command(&args[1..]),
+        Some("net-ntp") => net_ntp::command(&args[1..]),
         Some("net-ec2-key") => net_ec2_key::command(&args[1..]),
         Some("net-cwrelay") => cwrelay_guest::command(&args[1..]),
         Some("disk-delay") => match &args[1..] {
@@ -14567,6 +14569,13 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("net-wget", || {
             net_wget::probe(&qemu::VIRT, net_wget::Mode::Normal)
         }),
+        // The time from an NTP server of the host: BusyBox `ntpd` leaves a silent or wrong
+        // server alone, steps the first time and slews after it with no reading that goes
+        // back, and absolute waits keep to the calendar. Also in the group `net`.
+        job("net-ntp", net_ntp::probe),
+        // The publication of the time page with 5 ms in the middle: no reading goes back with
+        // the check of the counter, and one must without it.
+        job("net-ntp breaks", net_ntp::breaks),
         // The boot script of EC2: the key of the instance from a fake of the metadata
         // service (IMDSv2) on the host, written for the SSH server. Also in the group `net`.
         job("net-ec2-key", || net_ec2_key::probe(&qemu::VIRT)),
@@ -18442,6 +18451,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "rp1/break-rp1-live",
     "rp1/probe-rp1-cycle",
     "rp1/probe-rp1-follow",
+    "posix-clock-service/publish-delay",
+    "posix-clock-service/break-publish-late",
     "gem/break-no-clean",
     "gem/break-no-invalidate-before",
     "gem/break-no-invalidate-after",

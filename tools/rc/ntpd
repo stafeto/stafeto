@@ -1,0 +1,29 @@
+# /etc/rc.d/ntpd: the time of CLOCK_REALTIME from NTP servers (BusyBox ntpd). Off unless the
+# image or its owner gives /etc/ntp.conf with `server NAME` lines: three or more independent
+# servers, or the service of the cloud (169.254.169.123 on AWS).
+#
+# The first answer may move the clock by any amount down to 2026 (an earlier time is left out); after it ntpd
+# slews the clock at 500 ppm at most, steps it past 1 s and leaves out an offset over 1000 s
+# (the limit is in our build of BusyBox). A server that answers nothing changes nothing.
+#
+# The daemon runs under a loop that starts it again after it ends (the network service was
+# restarted, for one).
+
+conf=/etc/ntp.conf
+
+if [ ! -f "$conf" ]; then
+    exit 0
+fi
+
+(
+    tries=0
+    while [ ! -s /etc/resolv.conf ] && [ "$tries" -lt 60 ]; do
+        sleep 1
+        tries=$((tries + 1))
+    done
+    echo "ntpd: started with $conf"
+    while :; do
+        /bin/busybox ntpd -n
+        sleep 5
+    done
+) &

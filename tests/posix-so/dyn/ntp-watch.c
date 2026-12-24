@@ -1,0 +1,375 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com> */
+
+/*
+ * The probe of CLOCK_REALTIME under its discipline (#1000), a dynamic program
+ * on libc.so that `cargo xtask ntp` starts from the shell.
+ *
+ *   ntp-watch cost               the time of one clock_gettime
+ *   ntp-watch drift SECONDS      how far REALTIME goes from MONOTONIC, and the
+ *                                readings that went back
+ *   ntp-watch publish SECONDS    a thread reads REALTIME without a pause while
+ *                                this one changes the rates; the readings that
+ *                                went back
+ *   ntp-watch waits              absolute waits on a clock that runs slow end
+ *                                no earlier than their time, and after a set
+ *                                forward the timers end at once
+ *
+ * Every line begins `ntp-watch: `.
+ */
+#include <errno.h>
+#include <fcntl.h>
+#include <mqueue.h>
+#include <pthread.h>
+#include <sched.h>
+#include <semaphore.h>
+#include <signal.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/time.h>
+#include <sys/timerfd.h>
+#include <sys/timex.h>
+#include <time.h>
+#include <unistd.h>
+
+#define SECOND 1000000000LL
+/* 500 ppm in the units of timex.freq: ppm times 2^16. */
+#define RATE (500L << 16)
+
+static void fail(const char *what)
+{
+    printf("ntp-watch: %s failed: %s\n", what, strerror(errno));
+    exit(1);
+}
+
+static long long read_ns(clockid_t clock)
+{
+    struct timespec t;
+    if (clock_gettime(clock, &t) != 0)
+        fail("clock_gettime");
+    return t.tv_sec * SECOND + t.tv_nsec;
+}
+
+static struct timespec spec_of(long long ns)
+{
+    struct timespec t = { .tv_sec = ns / SECOND, .tv_nsec = ns % SECOND };
+    return t;
+}
+
+static void pause_ns(long long ns)
+{
+    struct timespec t = spec_of(ns);
+    while (nanosleep(&t, &t) != 0 && errno == EINTR)
+        ;
+}
+
+static void cost(void)
+{
+    enum { CALLS = 100000 };
+    const clockid_t clocks[2] = { CLOCK_REALTIME, CLOCK_MONOTONIC };
+    long long per[2];
+    for (int c = 0; c < 2; c++) {
+        struct timespec t;
+        long long began = read_ns(CLOCK_MONOTONIC);
+        for (int i = 0; i < CALLS; i++)
+            clock_gettime(clocks[c], &t);
+        per[c] = (read_ns(CLOCK_MONOTONIC) - began) / CALLS;
+    }
+    printf("ntp-watch: clock_gettime realtime %lld ns monotonic %lld ns\n", per[0], per[1]);
+}
+
+static void drift(int seconds)
+{
+    long long real = read_ns(CLOCK_REALTIME), mono = read_ns(CLOCK_MONOTONIC);
+    long long first = real - mono, last = real, back = 0, readings = 0;
+    long long until = mono + seconds * SECOND;
+    while (mono < until) {
+        for (int i = 0; i < 200; i++) {
+            real = read_ns(CLOCK_REALTIME);
+            back += real < last;
+            last = real;
+            readings++;
+        }
+        pause_ns(10000000);
+        mono = read_ns(CLOCK_MONOTONIC);
+    }
+    real = read_ns(CLOCK_REALTIME);
+    printf("ntp-watch: drift %lld us in %d s, %lld of %lld readings went back\n",
+           (real - mono - first) / 1000, seconds, back, readings);
+}
+
+static volatile int done;
+static long long back_steps, deepest, readings_made;
+
+static void *reader(void *unused)
+{
+    long long last = read_ns(CLOCK_REALTIME);
+    (void)unused;
+    while (!done) {
+        long long now = read_ns(CLOCK_REALTIME);
+        if (now < last) {
+            back_steps++;
+            if (last - now > deepest)
+                deepest = last - now;
+        }
+        last = now;
+        readings_made++;
+    }
+    return 0;
+}
+
+static void rates(long freq, long correction)
+{
+    struct timex tx = { .modes = ADJ_FREQUENCY, .freq = freq };
+    if (adjtimex(&tx) < 0)
+        fail("adjtimex frequency");
+    struct timeval delta = { .tv_sec = correction };
+    if (adjtime(&delta, 0) != 0)
+        fail("adjtime");
+}
+
+static void publish(int seconds)
+{
+    pthread_t thread;
+    struct sched_param level;
+    int policy;
+    if (pthread_create(&thread, 0, reader, 0) != 0)
+        fail("pthread_create");
+    /* This thread wakes over the reader, on one CPU too. */
+    if (pthread_getschedparam(pthread_self(), &policy, &level) != 0)
+        fail("pthread_getschedparam");
+    level.sched_priority++;
+    pthread_setschedparam(pthread_self(), SCHED_FIFO, &level);
+    long long until = read_ns(CLOCK_MONOTONIC) + seconds * SECOND;
+    long changes = 0;
+    while (read_ns(CLOCK_MONOTONIC) < until) {
+        long sign = changes % 2 == 0 ? 1 : -1;
+        rates(sign * RATE, sign);
+        changes++;
+        pause_ns(30000000);
+    }
+    done = 1;
+    pthread_join(thread, 0);
+    rates(0, 0);
+    printf("ntp-watch: publish %ld changes, %lld readings, %lld went back, deepest %lld ns\n",
+           changes, readings_made, back_steps, deepest);
+}
+
+/* The waits. */
+
+static timer_t timer;
+static int descriptor = -1;
+static sem_t never;
+static sem_t *named;
+static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cond = PTHREAD_COND_INITIALIZER;
+static pthread_rwlock_t rwlock = PTHREAD_RWLOCK_INITIALIZER;
+static mqd_t queue;
+static sem_t function_ran;
+
+static void function(union sigval value)
+{
+    (void)value;
+    sem_post(&function_ran);
+}
+
+static int wait_sleep(const struct timespec *at)
+{
+    return clock_nanosleep(CLOCK_REALTIME, TIMER_ABSTIME, at, 0);
+}
+
+static int wait_timer(const struct timespec *at)
+{
+    struct itimerspec its = { .it_value = *at };
+    sigset_t set;
+    int sig;
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR1);
+    if (timer_settime(timer, TIMER_ABSTIME, &its, 0) != 0)
+        return errno;
+    return sigwait(&set, &sig);
+}
+
+static int wait_timerfd(const struct timespec *at)
+{
+    struct itimerspec its = { .it_value = *at };
+    uint64_t count;
+    if (timerfd_settime(descriptor, TFD_TIMER_ABSTIME, &its, 0) != 0)
+        return errno;
+    return read(descriptor, &count, sizeof count) == (ssize_t)sizeof count ? 0 : errno;
+}
+
+static int wait_thread_timer(const struct timespec *at)
+{
+    struct sigevent event = { .sigev_notify = SIGEV_THREAD, .sigev_notify_function = function };
+    struct itimerspec its = { .it_value = *at };
+    timer_t id;
+    if (timer_create(CLOCK_REALTIME, &event, &id) != 0
+        || timer_settime(id, TIMER_ABSTIME, &its, 0) != 0)
+        return errno;
+    while (sem_wait(&function_ran) != 0)
+        ;
+    timer_delete(id);
+    return 0;
+}
+
+static int expired(int result)
+{
+    return result == ETIMEDOUT ? 0 : result ? result : -1;
+}
+
+static int wait_sem(const struct timespec *at)
+{
+    return expired(sem_timedwait(&never, at) == 0 ? 0 : errno);
+}
+
+static int wait_named(const struct timespec *at)
+{
+    return expired(sem_timedwait(named, at) == 0 ? 0 : errno);
+}
+
+static int wait_cond(const struct timespec *at)
+{
+    int result = 0;
+    pthread_mutex_lock(&mutex);
+    /* A wake before the time is the caller's to look at again. */
+    while (result == 0)
+        result = pthread_cond_timedwait(&cond, &mutex, at);
+    pthread_mutex_unlock(&mutex);
+    return expired(result);
+}
+
+static int wait_rwlock(const struct timespec *at)
+{
+    return expired(pthread_rwlock_timedrdlock(&rwlock, at));
+}
+
+static int wait_queue(const struct timespec *at)
+{
+    char message[512];
+    return expired(mq_timedreceive(queue, message, sizeof message, 0, at) >= 0 ? 0 : errno);
+}
+
+static void *hold(void *unused)
+{
+    (void)unused;
+    pthread_rwlock_wrlock(&rwlock);
+    for (;;)
+        pause();
+}
+
+static const struct wait {
+    const char *name;
+    int (*wait)(const struct timespec *);
+    /* A set of the clock forward ends it at once. */
+    int follows;
+} WAITS[] = {
+    { "nanosleep", wait_sleep, 1 },
+    { "timer", wait_timer, 1 },
+    { "timerfd", wait_timerfd, 1 },
+    { "thread-timer", wait_thread_timer, 1 },
+    { "semaphore", wait_sem, 0 },
+    { "named-semaphore", wait_named, 0 },
+    { "cond", wait_cond, 0 },
+    { "rwlock", wait_rwlock, 0 },
+    { "queue", wait_queue, 0 },
+};
+
+static void *jump(void *unused)
+{
+    (void)unused;
+    pause_ns(SECOND);
+    struct timespec t = spec_of(read_ns(CLOCK_REALTIME) + 2000 * SECOND);
+    if (clock_settime(CLOCK_REALTIME, &t) != 0)
+        fail("clock_settime");
+    return 0;
+}
+
+static void waits(void)
+{
+    struct sigevent event = { .sigev_notify = SIGEV_SIGNAL, .sigev_signo = SIGUSR1 };
+    sigset_t set;
+    pthread_t holder;
+    int early = 0;
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR1);
+    pthread_sigmask(SIG_BLOCK, &set, 0);
+    if (timer_create(CLOCK_REALTIME, &event, &timer) != 0)
+        fail("timer_create");
+    descriptor = timerfd_create(CLOCK_REALTIME, 0);
+    if (descriptor < 0)
+        fail("timerfd_create");
+    sem_init(&never, 0, 0);
+    sem_init(&function_ran, 0, 0);
+    sem_unlink("/ntp-watch");
+    named = sem_open("/ntp-watch", O_CREAT, 0600, 0);
+    if (named == SEM_FAILED)
+        fail("sem_open");
+    struct mq_attr attr = { .mq_maxmsg = 1, .mq_msgsize = 512 };
+    mq_unlink("/ntp-watch");
+    queue = mq_open("/ntp-watch", O_CREAT | O_RDWR, 0600, &attr);
+    if (queue == (mqd_t)-1)
+        fail("mq_open");
+    if (pthread_create(&holder, 0, hold, 0) != 0)
+        fail("pthread_create");
+    pause_ns(100000000);
+
+    for (size_t i = 0; i < sizeof WAITS / sizeof WAITS[0]; i++) {
+        /* 500 ppm of the frequency and 500 ppm of a correction: 1 ms a second. */
+        rates(-RATE, -100);
+        long long at = read_ns(CLOCK_REALTIME) + 3 * SECOND;
+        struct timespec deadline = spec_of(at);
+        int result = WAITS[i].wait(&deadline);
+        long long late = read_ns(CLOCK_REALTIME) - at;
+        if (result != 0) {
+            errno = result;
+            fail(WAITS[i].name);
+        }
+        early += late < 0;
+        printf("ntp-watch: slow %s ended %lld us after its time\n", WAITS[i].name, late / 1000);
+    }
+    rates(0, 0);
+    for (size_t i = 0; i < sizeof WAITS / sizeof WAITS[0]; i++) {
+        if (!WAITS[i].follows)
+            continue;
+        pthread_t jumper;
+        long long at = read_ns(CLOCK_REALTIME) + 1000 * SECOND;
+        long long began = read_ns(CLOCK_MONOTONIC);
+        struct timespec deadline = spec_of(at);
+        if (pthread_create(&jumper, 0, jump, 0) != 0)
+            fail("pthread_create");
+        int result = WAITS[i].wait(&deadline);
+        long long took = read_ns(CLOCK_MONOTONIC) - began;
+        pthread_join(jumper, 0);
+        if (result != 0) {
+            errno = result;
+            fail(WAITS[i].name);
+        }
+        printf("ntp-watch: jump %s ended after %lld ms\n", WAITS[i].name, took / 1000000);
+        early += took > 3 * SECOND;
+        struct timespec back = spec_of(read_ns(CLOCK_REALTIME) - 2000 * SECOND);
+        if (clock_settime(CLOCK_REALTIME, &back) != 0)
+            fail("clock_settime");
+    }
+    printf("ntp-watch: waits done, %d wrong\n", early);
+}
+
+int main(int argc, char **argv)
+{
+    setvbuf(stdout, 0, _IOLBF, 0);
+    if (argc == 2 && strcmp(argv[1], "cost") == 0)
+        cost();
+    else if (argc == 3 && strcmp(argv[1], "drift") == 0)
+        drift(atoi(argv[2]));
+    else if (argc == 3 && strcmp(argv[1], "publish") == 0)
+        publish(atoi(argv[2]));
+    else if (argc == 2 && strcmp(argv[1], "waits") == 0)
+        waits();
+    else {
+        printf("ntp-watch: usage\n");
+        return 2;
+    }
+    return 0;
+}
