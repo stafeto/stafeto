@@ -42,7 +42,7 @@ The registers, vector registers and thread pointer of every thread; the signal a
 
 The kernel reads neither the registers nor the memory of a process that ended, so the dying process writes its core itself (`lib/posix-abi/src/coredump.rs`, the format in `lib/elfcore`). The thread the signal ends asks every other thread for its entry; each publishes the context the entry saved and sleeps for good, one inside a critical section of the layer as it leaves it. The dumper waits one second for them.
 
-The dump runs at the level of the thread that crashed and raises none, its copies run in user code, and each write of the file is one request for 4 KiB, so threads above that level run as before. The delay of services during a dump is not measured.
+The dump runs on a stack of its own of 128 KiB, mapped with the rest of its room as it starts. It runs at the level of the thread that crashed and raises none, its copies run in user code, and each write of the file is one request for 4 KiB, so threads above that level run as before. The delay of services during a dump is not measured.
 
 ## Limits
 

@@ -190,7 +190,7 @@ pub fn parse(line: &str) -> Option<(u32, Parsed<'_>)> {
 /// The bytes of a data line into `out`; None for text that is no base64.
 pub fn decode(base64: &str, out: &mut [u8; LINE]) -> Option<usize> {
     let text = base64.trim_end_matches('=');
-    if base64.len() % 4 != 0 || base64.len() / 4 * 3 > LINE {
+    if !base64.len().is_multiple_of(4) || base64.len() / 4 * 3 > LINE {
         return None;
     }
     let (mut word, mut bits, mut n) = (0u32, 0, 0);

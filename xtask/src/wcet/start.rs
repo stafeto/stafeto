@@ -16,7 +16,7 @@ const ROOTS: [&str; 4] = ["posix_spawn", "posix_spawnp", "execve", "fork"];
 const SIGNAL: u64 = 1904 + 4096;
 // Direct paths can include mutually exclusive branches. These baselines
 // track code growth. The painted guest stack measures actual use.
-const BASE: [[u64; 4]; 2] = [[71168, 72480, 64304, 25792], [66528, 67840, 56832, 26656]];
+const BASE: [[u64; 4]; 2] = [[71168, 72480, 64304, 34048], [66528, 67840, 56832, 34768]];
 const MARGIN: u64 = 512;
 
 pub fn start_stack() -> Result<(), String> {

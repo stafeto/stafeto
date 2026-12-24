@@ -101,7 +101,7 @@ pub fn summary(core: &[u8]) -> Option<Summary> {
                     out.name = String::from_utf8_lossy(&field[..len]).into_owned();
                 }
                 6 => {
-                    for pair in body_bytes.chunks_exact(16) {
+                    for pair in body_bytes.as_chunks::<16>().0 {
                         if u64_at(pair, 0)? == 9 {
                             out.entry = u64_at(pair, 8)?;
                         }

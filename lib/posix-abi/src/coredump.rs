@@ -29,6 +29,9 @@ use rt::{sys, upcall};
 const THREADS: usize = crate::relibc::PLACES;
 /// The segments of one core.
 const RUNS: usize = 2048;
+/// The stack of the dump: more than twice the deepest chain of the calls of
+/// the data file service.
+const STACK: usize = 128 * 1024;
 /// The regions: every piece of the map, the writable segments of the image
 /// and a stack of each thread outside the map.
 const REGIONS: usize = posix_map::MAX_PIECES + 4 + THREADS;
@@ -220,16 +223,6 @@ struct Piece {
     first: u64,
 }
 
-const NO_PIECE: Piece = Piece {
-    region: Region {
-        address: 0,
-        pages: 0,
-        flags: 0,
-    },
-    lazy: 0,
-    first: 0,
-};
-
 /// What the dump works in, mapped as the dump starts.
 struct Work {
     runs: [Run; RUNS],
@@ -341,8 +334,7 @@ fn covered(work: &Work, address: usize) -> bool {
 /// are its own (no code, no device, no file shared with others), the
 /// writable segments of an image the map does not show, and the stacks
 /// outside the map. False when a thread holds the heap's lock.
-fn collect(work: &mut Work) -> bool {
-    let own = core::ptr::from_ref::<Work>(work) as usize;
+fn collect(work: &mut Work, cut: core::ops::Range<usize>) -> bool {
     let taken = try_heap(|state| {
         for piece in state.map.iter() {
             let object = state.map.object(piece.object());
@@ -368,7 +360,6 @@ fn collect(work: &mut Work) -> bool {
                 0
             };
             // The dump's own room is no part of the core.
-            let cut = own..own + size_of::<Work>().next_multiple_of(PAGE);
             for (from, to) in [(start, end.min(cut.start)), (start.max(cut.end), end)] {
                 if from < to {
                     let first = (piece.offset() * PAGE + (from - start)) / PAGE;
@@ -626,20 +617,10 @@ unsafe fn dump(signal: i32, native: *const upcall::Context, code: i32, address: 
         native
     };
     let pid = crate::process::getpid() as u32;
-    let size = size_of::<Work>().next_multiple_of(PAGE);
-    // The other threads stop first, into a list on this stack. The heap's
-    // lock is free once every thread stands; a thread that does not answer
-    // may hold it, and then there is no core.
-    let mut seats = [Seat { id: 0, context: 0 }; THREADS];
-    seats[0] = Seat {
-        id: me.thread_id as u32,
-        context: context as usize,
-    };
-    let threads = stop(&mut seats, me);
-    if try_heap(|_| ()).is_none() {
-        rt::println!("core-dump {pid} skipped: a thread holds the heap");
-        return;
-    }
+    // The dump has a room of its own: a page no access reaches, its stack
+    // and what it works in. The stack of the crashed thread may be small or
+    // nearly full, and the calls of the file are deep.
+    let size = (PAGE + STACK + size_of::<Work>()).next_multiple_of(PAGE);
     let Ok(at) = crate::mmap::mmap(
         0,
         size,
@@ -650,12 +631,42 @@ unsafe fn dump(signal: i32, native: *const upcall::Context, code: i32, address: 
         rt::println!("core-dump {pid} skipped: no memory for the dump");
         return;
     };
-    // SAFETY: a new mapping of zeros of at least `size_of::<Work>()` bytes,
-    // and every field of `Work` takes zeros.
-    let work = unsafe { &mut *(at as *mut Work) };
-    work.seats[..threads].copy_from_slice(&seats[..threads]);
-    work.threads = threads;
-    if !collect(work) {
+    let _ = crate::mmap::mprotect(at, PAGE, 0);
+    let top = at + PAGE + STACK;
+    let room = at..at + size;
+    let context = context as usize;
+    let body = move || {
+        // SAFETY: a new mapping of zeros past the stack, of at least
+        // `size_of::<Work>()` bytes, and every field of `Work` takes zeros.
+        let work = unsafe { &mut *(top as *mut Work) };
+        take(work, room, pid, context, me, signal, code, address, limit);
+    };
+    // SAFETY: the `STACK` bytes below `top` are the dump's own.
+    unsafe { crate::altstack::on_stack(top as u64, body) };
+}
+
+/// The dump itself, on its own stack.
+#[allow(clippy::too_many_arguments)]
+fn take(
+    work: &mut Work,
+    room: core::ops::Range<usize>,
+    pid: u32,
+    context: usize,
+    me: &Block,
+    signal: i32,
+    code: i32,
+    address: u64,
+    limit: u64,
+) {
+    // The other threads stop first. The heap's lock is free once every
+    // thread stands; a thread that does not answer may hold it, and then
+    // there is no core.
+    work.seats[0] = Seat {
+        id: me.thread_id as u32,
+        context,
+    };
+    work.threads = stop(&mut work.seats, me);
+    if !collect(work, room) {
         rt::println!("core-dump {pid} skipped: a thread holds the heap");
         return;
     }
