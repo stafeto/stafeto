@@ -331,6 +331,17 @@ fn boot_with(
     copy: bool,
     seal: bool,
 ) -> Result<(qemu::Outcome, u64), String> {
+    boot_watching(machine, features, copy, seal, None)
+}
+
+/// `boot_with` that may also end at the first line `found` accepts.
+fn boot_watching(
+    machine: &qemu::Machine,
+    features: &'static [&'static str],
+    copy: bool,
+    seal: bool,
+    found: Option<fn(&str) -> bool>,
+) -> Result<(qemu::Outcome, u64), String> {
     crate::relibc()?;
     let kernel = probe_kernel(&programs(features))?;
     // The jobs of `ci` run as threads of one process, and the breaks differ in the programs of the
@@ -362,7 +373,14 @@ fn boot_with(
     cmd.args(qemu::HEADLESS).args(qemu::store_unsafe(&disk.0));
     cmd.args(["-smp", "1", "-icount", "shift=4,sleep=on"]);
     let started = std::time::Instant::now();
-    let output = run_until(cmd, LIMIT, Some(ENDS), &kernel.elf)?;
+    let output = match found {
+        Some(found) => {
+            let output = qemu::run_until_found(cmd, LIMIT, ENDS, found)?;
+            crate::symbolize::backtrace(&output.lines, &kernel.elf);
+            output
+        }
+        None => run_until(cmd, LIMIT, Some(ENDS), &kernel.elf)?,
+    };
     Ok((output, started.elapsed().as_secs()))
 }
 
@@ -1179,6 +1197,13 @@ pub fn rename_over_directory(lines: &[String]) -> Result<(u64, u64), String> {
 /// the whole list of pairs (the volume has no map of predecessors).
 pub const DATAFS_BREAKS: [&str; 2] = ["break-datafs-step-uncapped", "break-datafs-walk-whole-tree"];
 
+/// Whether `line` tells a step that read more blocks of the device than its row allows.
+fn over_its_reads(line: &str) -> bool {
+    step_reads(std::slice::from_ref(&line.to_owned()))
+        .iter()
+        .any(|(name, reads)| reads_row(name).is_some_and(|row| *reads > row))
+}
+
 /// Each break of `DATAFS_BREAKS` fails `reads_gate`.
 pub fn datafs_breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(), String> {
     for feature in DATAFS_BREAKS {
@@ -1187,7 +1212,10 @@ pub fn datafs_breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(), 
         }
         let named: &'static str = Box::leak(format!("datafs/{feature}").into_boxed_str());
         let features: &'static [&'static str] = Box::leak(vec!["steps", named].into_boxed_slice());
-        let (output, seconds) = boot_with(machine, features, false, false)?;
+        // The line that fails the gate ends the boot: the walk of the whole tree makes the rest of
+        // the probe take minutes.
+        let (output, seconds) =
+            boot_watching(machine, features, false, false, Some(over_its_reads))?;
         match reads_gate(&output.lines) {
             Err(why) if why.contains("blocks of the device") => {
                 println!(
