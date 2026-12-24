@@ -8,9 +8,9 @@
  *   ntp-watch cost               the time of one clock_gettime
  *   ntp-watch drift SECONDS      how far REALTIME goes from MONOTONIC, and the
  *                                readings that went back
- *   ntp-watch publish SECONDS    a thread reads REALTIME without a pause while
- *                                this one changes the rates; the readings that
- *                                went back
+ *   ntp-watch publish SECONDS    a thread reads REALTIME in bursts while this
+ *                                one changes the rates; the readings that went
+ *                                back
  *   ntp-watch waits              absolute waits on a clock that runs slow end
  *                                no earlier than their time, and after a set
  *                                forward the timers end at once
@@ -21,7 +21,6 @@
 #include <fcntl.h>
 #include <mqueue.h>
 #include <pthread.h>
-#include <sched.h>
 #include <semaphore.h>
 #include <signal.h>
 #include <stdint.h>
@@ -106,19 +105,25 @@ static void drift(int seconds)
 static volatile int done;
 static long long back_steps, deepest, readings_made;
 
+/* Bursts of 3 ms of readings and pauses of 3 ms: a thread that never pauses
+ * leaves no time to the services under it on its CPU. */
 static void *reader(void *unused)
 {
     long long last = read_ns(CLOCK_REALTIME);
     (void)unused;
     while (!done) {
-        long long now = read_ns(CLOCK_REALTIME);
-        if (now < last) {
-            back_steps++;
-            if (last - now > deepest)
-                deepest = last - now;
+        long long until = read_ns(CLOCK_MONOTONIC) + 3000000;
+        while (read_ns(CLOCK_MONOTONIC) < until) {
+            long long now = read_ns(CLOCK_REALTIME);
+            if (now < last) {
+                back_steps++;
+                if (last - now > deepest)
+                    deepest = last - now;
+            }
+            last = now;
+            readings_made++;
         }
-        last = now;
-        readings_made++;
+        pause_ns(3000000);
     }
     return 0;
 }
@@ -136,15 +141,8 @@ static void rates(long freq, long correction)
 static void publish(int seconds)
 {
     pthread_t thread;
-    struct sched_param level;
-    int policy;
     if (pthread_create(&thread, 0, reader, 0) != 0)
         fail("pthread_create");
-    /* This thread wakes over the reader, on one CPU too. */
-    if (pthread_getschedparam(pthread_self(), &policy, &level) != 0)
-        fail("pthread_getschedparam");
-    level.sched_priority++;
-    pthread_setschedparam(pthread_self(), SCHED_FIFO, &level);
     long long until = read_ns(CLOCK_MONOTONIC) + seconds * SECOND;
     long changes = 0;
     while (read_ns(CLOCK_MONOTONIC) < until) {
