@@ -21,7 +21,7 @@ use proto_wire::Name;
 
 /// The records of a table at most: the checks, LIST and the queue of the
 /// worker stay short.
-pub const MAX_RECORDS: usize = 17;
+pub const MAX_RECORDS: usize = 17 + cfg!(feature = "aws-otel") as usize;
 /// The highest ceiling of a record: init's worker thread works one level
 /// above the ceiling of the service it works for, at most at 62, under
 /// init's 63 (spec 8).
@@ -2620,6 +2620,12 @@ pub const ALL_TABLES: &[&[Record]] = &[
     ramfs::POSIX_PTY_TABLE,
     net::VPN_TABLE,
 ];
+
+/// The bytes that only an init built with the feature `aws-otel` carries: `cargo xtask aws
+/// release` refuses a disk that holds them.
+#[cfg(feature = "aws-otel")]
+#[used]
+pub static DEBUG_OTEL_MARK: [u8; 18] = *b"stafeto-debug-otel";
 
 #[cfg(test)]
 mod tests {

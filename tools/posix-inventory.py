@@ -13,8 +13,11 @@ from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
 from pathlib import Path
 import re
+import sys
 from urllib.parse import unquote
-from urllib.request import urlopen
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))  # `python3 -I` leaves the directory out
+import netfetch  # noqa: E402
 
 
 BASE = "https://pubs.opengroup.org/onlinepubs/9799919799/functions/"
@@ -69,8 +72,7 @@ def page(cache, name, base=BASE, remote_name=None):
     path = cache / name
     if path.exists():
         return path.read_text(encoding="utf-8")
-    with urlopen(base + (remote_name or name), timeout=30) as response:
-        content = response.read().decode("utf-8")
+    content = netfetch.read(base + (remote_name or name), timeout=30).decode("utf-8")
     path.write_text(content, encoding="utf-8")
     return content
 
