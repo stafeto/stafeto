@@ -822,17 +822,16 @@ def link_rust(source: Path, output: Path, work: Path) -> None:
     """A Rust program with std on libc.so: the standard library of the musl
     target, which has musl's layouts as relibc has, linked by the recipe of
     3.12.3. The libraries std names are empty archives (the symbols live in
-    libc.so), libgcc_s is the target's libunwind.
+    libc.so).
 
     std is built again by the pinned nightly (-Z build-std), as the layer's core
     is: the prebuilt one lacks the fix of Cortex-A53 erratum 835769, and the
-    build of an image refuses its instruction pairs."""
+    build of an image refuses its instruction pairs. A panic aborts and std has
+    no backtraces, so no unwinder is linked: the target's libunwind has such a
+    pair."""
     work.mkdir()
-    sysroot = Path(run("rustc", "--print", "sysroot", capture=True, cwd=ROOT).stdout.strip())
-    unwind = sysroot / "lib/rustlib" / RUST_TARGET / "lib/self-contained/libunwind.a"
-    shutil.copyfile(unwind, work / "libgcc_s.a")
-    for name in ("pthread", "rt", "dl", "util", "m"):
-        (work / f"lib{name}.a").write_bytes(b"!<arch>\n")
+    for library in ("gcc_s", "pthread", "rt", "dl", "util", "m"):
+        (work / f"lib{library}.a").write_bytes(b"!<arch>\n")
     shutil.copyfile(SYSROOT / "lib" / "libc.so", work / "libc.so")
     linker = work / "ld"
     xtask = os.environ.get("STAFETO_XTASK")
@@ -846,7 +845,7 @@ def link_rust(source: Path, output: Path, work: Path) -> None:
     (work / "Cargo.toml").write_text(
         f'[package]\nname = "{name}"\nversion = "0.0.0"\nedition = "2024"\n\n'
         f'[[bin]]\nname = "{name}"\npath = "{source}"\n\n'
-        '[profile.release]\nopt-level = 2\nstrip = "symbols"\n\n[workspace]\n')
+        '[profile.release]\nopt-level = 2\npanic = "abort"\nstrip = "symbols"\n\n[workspace]\n')
     env = dict(os.environ)
     for variable in ("RUSTUP_TOOLCHAIN", "RUSTC", "RUSTFLAGS"):
         env.pop(variable, None)
@@ -861,7 +860,8 @@ def link_rust(source: Path, output: Path, work: Path) -> None:
           ((ROOT, "/stafeto"), (nightly, "/rust"), (cargo_home, "/cargo")))])
     env["CARGO_TARGET_DIR"] = str(OUT / "rust")
     run("cargo", f"+{TOOLCHAIN}", "build", "--release", "--target", RUST_TARGET,
-        "-Zbuild-std=std,panic_unwind", "--manifest-path", work / "Cargo.toml", cwd=ROOT, env=env)
+        "-Zbuild-std=std,panic_abort", "-Zbuild-std-features=", "--manifest-path",
+        work / "Cargo.toml", cwd=ROOT, env=env)
     shutil.copyfile(OUT / "rust" / RUST_TARGET / "release" / name, output)
 
 
