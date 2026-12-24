@@ -2242,6 +2242,9 @@ enum Variant {
     /// a line; with `break-its-selftest-ignore` it stays on.
     ItsDrop,
     ItsDropIgnore,
+    /// Each CPU takes the LPI of the self-test 200 ms late (kernel feature
+    /// `its-int-late`, `cargo xtask its-drop`): MSI must stay on.
+    ItsLate,
     /// Every redistributor comes with EnableLPIs and tables of its own (kernel
     /// feature `its-lpis-preset`, `cargo xtask its-lpis`), and the break that
     /// does not clear the bit.
@@ -2375,7 +2378,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 129] = [
+    const ALL: [Variant; 130] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2464,6 +2467,7 @@ impl Variant {
         Variant::ItsIntBreak,
         Variant::ItsDrop,
         Variant::ItsDropIgnore,
+        Variant::ItsLate,
         Variant::ItsPreset,
         Variant::ItsPresetBreak,
         Variant::ItsIntAlign4k,
@@ -2601,6 +2605,7 @@ impl Variant {
             Variant::ItsIntBreak => Some("break-its-int-collection"),
             Variant::ItsDrop => Some("its-int-drop"),
             Variant::ItsDropIgnore => Some("break-its-selftest-ignore"),
+            Variant::ItsLate => Some("its-int-late"),
             Variant::ItsPreset => Some("its-lpis-preset"),
             Variant::ItsPresetBreak => Some("break-its-keep-firmware-lpis"),
             Variant::ItsIntAlign4k => Some("its-int,break-its-align-4k"),
@@ -2760,6 +2765,7 @@ impl Variant {
             Variant::ItsIntBreak => "stafeto-its-int-break",
             Variant::ItsDrop => "stafeto-its-drop",
             Variant::ItsDropIgnore => "stafeto-its-drop-ignore",
+            Variant::ItsLate => "stafeto-its-late",
             Variant::ItsPreset => "stafeto-its-preset",
             Variant::ItsPresetBreak => "stafeto-its-preset-break",
             Variant::ItsIntAlign4k => "stafeto-its-int-align4k",
@@ -3386,7 +3392,7 @@ commands:
   seed-breaks run the kernel tests with the boot seed left in the device tree: the test of the wipe must fail, and only it; then the identity seed left there, and the device tree copied for init before the seeds left it
   pi5-ssh    the image of the Raspberry Pi 5 release on QEMU: the public key of the command line opens the account user over SSH and one server runs after the shell came back three times; with no key or a damaged one the port stays closed; a launcher that runs the boot script in each instance must be caught
   device-tree the Ethernet address of an alias of the device tree reaches a program under QEMU: from local-mac-address, from mac-address, none without the alias and none for a tree above 1 MiB
-  its-drop  boot the kernel whose self-test events cannot arrive: MSI must go off with a line and the boot go on; the break that ignores the result must be caught
+  its-drop  boot the kernel whose self-test events cannot arrive: MSI must go off with a line and the boot go on; the break that ignores the result must be caught, and LPIs taken 200 ms late must leave MSI on
   its-lpis  boot with EnableLPIs and tables of the firmware preset on every redistributor: the kernel clears the bit and its LPIs arrive; the break that keeps the bit must be caught
   its-int   boot the self-test of the ITS in QEMU on four CPUs: an event mapped to each CPU's collection, raised by INT, received there; with the break (every event on CPU 0) the run must report the failure
   its-mapped  the kernel tests with a check of the mapping that reads GITS_CREADR on every call, and with one that takes the commands sent for commands run: each fails its own test
@@ -5349,7 +5355,8 @@ fn its_cpu_lines(lines: &[String], cpus: usize) -> Result<(), String> {
 /// `cargo xtask its-drop`: the self-test of every boot. With events that
 /// cannot arrive (`its-int-drop`) the kernel says `its off: LPI 8192 did not
 /// reach CPU 0`, turns MSI off and boots on; with the break that ignores the
-/// result (`break-its-selftest-ignore`) MSI stays on and the run fails.
+/// result (`break-its-selftest-ignore`) MSI stays on and the run fails. With
+/// LPIs that each CPU takes 200 ms late (`its-int-late`) MSI stays on.
 fn its_drop() -> Result<(), String> {
     let machine = &qemu::VIRT_ITS;
     for (variant, broken) in [(Variant::ItsDrop, false), (Variant::ItsDropIgnore, true)] {
@@ -5374,6 +5381,14 @@ fn its_drop() -> Result<(), String> {
             (true, Err(_)) => println!("its-drop: the break that ignores the result is caught"),
         }
     }
+    let a = build(Variant::ItsLate)?;
+    let mut cmd = qemu::command(machine, &a.image, Some(&a.boot_image));
+    cmd.args(["-smp", &SMP_CPUS.to_string()]);
+    cmd.args(qemu::HEADLESS);
+    let o = run_until(cmd, BOOT_TIMEOUT, Some("boot complete"), &a.elf)?;
+    qemu::expect_stopped_on(&o, "boot complete")?;
+    its_int_lines(&o.lines, SMP_CPUS)?;
+    println!("its-drop: LPIs that come 200 ms late leave MSI on");
     Ok(())
 }
 
