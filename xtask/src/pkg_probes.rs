@@ -1100,13 +1100,22 @@ pub fn identity() -> Result<(), String> {
     Ok(())
 }
 
-pub fn ci() -> Result<(), String> {
+/// `cargo xtask pkg-ci [index]`: the gates of the packages. `index` leaves out `dist-licenses`,
+/// which a run of `ci` on GitHub gives a share of its own.
+pub fn ci(part: Option<&str>) -> Result<(), String> {
+    let index_alone = match part {
+        None => false,
+        Some("index") => true,
+        Some(_) => return Err("usage: cargo xtask pkg-ci [index]".to_owned()),
+    };
     let started = std::time::Instant::now();
     pkg::command(&[])?;
     repo::command(&[])?;
     crate::abi_fingerprint::command(&["--check".into()])?;
     identity()?;
-    dist_licenses()?;
+    if !index_alone {
+        dist_licenses()?;
+    }
     println!("pkg-ci: {:.0} s", started.elapsed().as_secs_f64());
     Ok(())
 }
