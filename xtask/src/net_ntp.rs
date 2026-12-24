@@ -345,7 +345,8 @@ fn configure(run: &mut qemu::Run, servers: &[&Server]) -> Result<(), String> {
             ports.join(" ")
         ),
         DIALOG_STEP,
-    )
+    )?;
+    Ok(())
 }
 
 /// The seconds of CLOCK_REALTIME in the guest.
