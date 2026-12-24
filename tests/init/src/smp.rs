@@ -15,6 +15,7 @@ use crate::processes::{
 use crate::timers::timer_at;
 use crate::transfers::copy_raw;
 use abi::{Access, Call, Error, ProcessState, Rights};
+use core::cell::Cell;
 use core::hint::spin_loop;
 use core::sync::atomic::Ordering::{Acquire, Release, SeqCst};
 use rt::sys::Received;
@@ -2745,26 +2746,70 @@ const PLACE_ATTEMPTS: u32 = 400;
 /// The time one new window of the poll of CPU 1 is looked for.
 const POLL_SIGHT_NS: u64 = 2_000_000;
 
+/// The readings of THREAD_PLACE of one wait for a poll: how many, how many gave each state (by
+/// `abi::PlaceState::code`) and how many had each flag of x5.
+#[derive(Default)]
+struct Readings {
+    total: Cell<u64>,
+    states: [Cell<u64>; 8],
+    idle: Cell<u64>,
+    polling: Cell<u64>,
+    bell: Cell<u64>,
+}
+
+impl Readings {
+    fn count(&self, p: &abi::ThreadPlace) {
+        let add = |c: &Cell<u64>| c.set(c.get() + 1);
+        add(&self.total);
+        if let Some(state) = p.state {
+            add(&self.states[state.code() as usize]);
+        }
+        for (flag, c) in [
+            (abi::PLACE_IDLE, &self.idle),
+            (abi::PLACE_POLLING, &self.polling),
+            (abi::PLACE_BELL, &self.bell),
+        ] {
+            if p.cpu_flags & flag != 0 {
+                add(c);
+            }
+        }
+    }
+}
+
 /// Waits for a reading of the receiver `a` waiting while CPU 1 polls. The window of the probe
 /// kernel lasts 1 ms from the moment CPU 1 goes idle, and after it CPU 1 sleeps in `wfi` until
 /// an interrupt: a host that holds a CPU of the guest for that millisecond hides the window. Each
-/// window that was missed is followed by a kick, which wakes CPU 1 and gives it a new one. A CPU
-/// that never polls shows none in WAIT_NS.
-fn see_poll(a: &Handle<Thread>) -> Outcome {
+/// window that was missed is followed by a kick, which wakes CPU 1 and gives it a new one.
+/// Gives the number of windows it took. A CPU that never polls shows none in WAIT_NS, and the
+/// failure says what the readings showed.
+fn see_poll(a: &Handle<Thread>) -> Result<u32, &'static str> {
     let limit = now() + WAIT_NS;
     let mut windows = 1u32;
+    let readings = Readings::default();
     loop {
         let seen = place_until(a, POLL_SIGHT_NS, |p| {
+            readings.count(p);
             p.state == Some(abi::PlaceState::Waiting) && p.cpu_flags & abi::PLACE_POLLING != 0
         });
         if seen.is_some() {
-            return Ok(());
+            return Ok(windows);
         }
         if now() > limit {
-            let last = place_of(a)?;
+            let s = |i: usize| readings.states[i].get();
             println!(
-                "smp place: CPU 1 never polled in {windows} windows; the last reading: state {:?}, x5 {:#x}",
-                last.state, last.cpu_flags
+                "smp place: CPU 1 never polled in {windows} windows, {} readings: states stopped {}, running {}, ready {}, waiting {}, wake standing {}, wake taken {}, parked {}, ended {}; x5 idle {}, polling {}, bell {}",
+                readings.total.get(),
+                s(0),
+                s(1),
+                s(2),
+                s(3),
+                s(4),
+                s(5),
+                s(6),
+                s(7),
+                readings.idle.get(),
+                readings.polling.get(),
+                readings.bell.get()
             );
             return Err("CPU 1 never polled");
         }
@@ -2773,12 +2818,21 @@ fn see_poll(a: &Handle<Thread>) -> Outcome {
     }
 }
 
+/// How long CPU 0 stands still before its first look for a poll: longer than the window.
+const PLACE_STALL_NS: u64 = 5_000_000;
+
 fn lose_a_wake_up(a: &Handle<Thread>, c: &Handle<Channel>, which: usize) -> Outcome {
     use abi::PlaceState::{Waiting, WakeStanding};
     let _ = sys::debug_write(&resource(), b"idle-probe arm-place");
+    // The first window of CPU 1 is missed on purpose, as on a host that holds CPU 0: every run
+    // takes the path of the kick.
+    pause(PLACE_STALL_NS);
     for attempt in 1..=PLACE_ATTEMPTS {
         let before = mark(1);
-        see_poll(a)?;
+        let windows = see_poll(a)?;
+        if attempt == 1 {
+            println!("smp place: CPU 1 seen polling in window {windows}");
+        }
         sys::notify(c, 1).map_err(|_| "notify failed")?;
         // A wake-up that is not lost is taken within a few milliseconds.
         if wait_for_within(5_000_000, || mark(1) > before) {
