@@ -17146,6 +17146,13 @@ const IDLE_PAIRS: qemu::Stage<'static> = qemu::Stage {
     until: IDLE_PAIRS_DONE,
     within: Duration::from_secs(20),
 };
+/// The same pairs of a sound kernel, which a loaded host stretched to 20 s: a lost wake-up still ends
+/// the run, and a slow host has three times that.
+const SOUND_PAIRS: qemu::Stage<'static> = qemu::Stage {
+    after: IDLE_PAIRS_BEGIN,
+    until: IDLE_PAIRS_DONE,
+    within: Duration::from_secs(60),
+};
 /// The whole test init of a sound probe kernel that must come through the pairs: 20 to 30 s on a
 /// quiet host, and more than 60 s on one that lowers its clock. The limit of the pairs finds the
 /// hang, so this one leaves a slow host room.
@@ -17512,7 +17519,7 @@ fn init_tests_in(
         cmd.args(qemu::ICOUNT);
     }
     let o = if matches!(variant, Variant::WindowProbe | Variant::IdleProbe) {
-        let o = qemu::run_until_staged(cmd, PAIRS_BOOT_TIMEOUT, None, Some(IDLE_PAIRS))?;
+        let o = qemu::run_until_staged(cmd, PAIRS_BOOT_TIMEOUT, None, Some(SOUND_PAIRS))?;
         symbolize::backtrace(&o.lines, &a.elf);
         o
     } else {

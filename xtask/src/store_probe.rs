@@ -1492,7 +1492,7 @@ fn nvme_without_msi(
     let said = |text: &str| lines.iter().any(|l| l.contains(text));
     for text in [
         "its off: LPI 8192 did not reach CPU 0",
-        "init: blk: the machine has no MSI, the service polls",
+        "init: blk: the machine has no MSI, its events are left out",
     ] {
         if !said(text) {
             return Err(format!("without MSI: no line `{text}`"));

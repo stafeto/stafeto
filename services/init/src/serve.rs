@@ -2556,7 +2556,8 @@ impl Init {
     /// and TRANSFER: init keeps no copy, and each lives as long as its one
     /// handle. On a machine without MSI (`worker::msi_device`) the bindings
     /// of events are left out, name and handle, with one line, and the driver
-    /// polls. The errors are those of the calls.
+    /// polls; netd on virtio-net with MSI-X (`NETD_ITS`, a record of the probes) needs its vector and
+    /// ends. The errors are those of the calls.
     fn objects(
         &self,
         record: &Record,
@@ -2631,7 +2632,7 @@ impl Init {
                             None => {
                                 without_msi = true;
                                 rt::println!(
-                                    "init: {}: the machine has no MSI, the service polls",
+                                    "init: {}: the machine has no MSI, its events are left out",
                                     record.name
                                 );
                                 continue;
