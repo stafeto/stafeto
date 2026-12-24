@@ -30,7 +30,7 @@ fn page_of(sequence: u64, a: Anchor) -> [u64; WORDS] {
 }
 
 fn places_fit() {
-    assert!(page::PLACES + 2 * page::PLACE_SIZE <= WORDS * 8);
+    const { assert!(page::PLACES + 2 * page::PLACE_SIZE <= WORDS * 8) };
 }
 
 #[test]

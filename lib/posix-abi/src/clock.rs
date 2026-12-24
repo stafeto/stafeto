@@ -247,19 +247,8 @@ pub fn settime(id: c_int, time: Timespec) -> Result<(), c_int> {
         nanos: time.tv_nsec,
     };
     value.value().map_err(|_| EINVAL)?;
-    // The calendar before the set, to say how far it stepped.
-    let before = realtime_anchor();
     client()?
         .set(value, crate::process::identity())
         .map_err(error)?;
-    // The timers armed with an absolute time follow the step.
-    if let (Ok((before, _)), Ok((after, now))) = (before, realtime_anchor())
-        && let (Some(old), Some(new)) = (before.realtime_ns(now), after.realtime_ns(now))
-    {
-        let delta = (new - old).clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
-        if delta != 0 {
-            let _ = crate::timers::clock_step(delta);
-        }
-    }
     Ok(())
 }

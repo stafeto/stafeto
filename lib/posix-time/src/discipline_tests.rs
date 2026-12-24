@@ -43,7 +43,7 @@ fn a_one_time_correction_runs_at_500_ppm_and_returns_the_rest_before_it() {
     );
     assert_eq!(
         (a.slew_rate, a.slew_span),
-        (RATE_LIMIT, 6_000 * MS as u64 + 0)
+        (RATE_LIMIT, 6_000 * MS as u64)
     );
     let half = adjust(
         &mut d,

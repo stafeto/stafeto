@@ -58,6 +58,7 @@ use rt::{
     sys,
 };
 mod adopt;
+mod calendar;
 mod ends;
 mod generations;
 mod jobs;
@@ -236,6 +237,8 @@ const REJOINED: u64 = 1 << 63 | 0xFFFB;
 const REAPED: u64 = 1 << 63 | 0xFFFA;
 /// The label of the exit place of the reaper's thread: its end (`reaper_gone`).
 const REAPER_EXIT: u64 = 1 << 63 | 0xFFF9;
+/// The label of the notice with which the clock service tells that it published the calendar.
+const CALENDAR: u64 = 1 << 63 | 0xFFF8;
 /// The label of the notice that makes the next portion of a Create (the
 /// service's own place, as STEP is).
 const CREATING: u64 = 1 << 63 | 0xFFFD;
@@ -487,6 +490,8 @@ struct Processes {
     timers: Timers,
     timer: Option<Handle<Timer>>,
     timer_armed: u64,
+    /// CLOCK_REALTIME, for the timers armed in it.
+    calendar: calendar::Calendar,
     /// How many starts of a child were refused, by reason (`REFUSED_*`),
     /// for the Pool probe.
     refused: [u64; proto_process::REFUSALS],
@@ -521,6 +526,7 @@ impl Processes {
             Loaders::initialize_at(addr_of_mut!((*at).loaders));
             Terminals::initialize_at(addr_of_mut!((*at).terminals));
             addr_of_mut!((*at).timer_armed).write(u64::MAX);
+            addr_of_mut!((*at).calendar).write(calendar::Calendar::default());
         }
     }
 }
@@ -701,6 +707,17 @@ fn main(_: u64) -> u64 {
         return 7;
     };
     owner.timer = Some(timer);
+    let Ok(calendar) = sys::handle_label(
+        &channel,
+        Rights::NOTIFY | Rights::TRANSFER | Rights::DUPLICATE,
+        CALENDAR,
+        level,
+    ) else {
+        return 7;
+    };
+    owner
+        .calendar
+        .open(&start.process, &start.parent, &calendar);
     #[cfg(feature = "steps")]
     {
         rt::service::report_steps(1);
@@ -2594,6 +2611,46 @@ impl Processes {
         rt::time::ticks_to_ns(rt::time::now())
     }
 
+    /// The time now on that scale and on the calendar, taken together.
+    fn timer_times(&self) -> timers::Now {
+        match self.calendar.read() {
+            Some((anchor, mono)) => timers::Now {
+                mono,
+                calendar: anchor
+                    .realtime_ns(mono)
+                    .map_or(0, |ns| ns.clamp(0, i128::from(u64::MAX)) as u64),
+            },
+            None => timers::Now {
+                mono: Self::timer_now(),
+                calendar: 0,
+            },
+        }
+    }
+
+    /// The instant of the kernel's scale at which the calendar reaches `calendar`.
+    fn timer_instant(&self, calendar: u64) -> Option<u64> {
+        let (anchor, _) = self.calendar.read()?;
+        anchor.when(i128::from(calendar)).map(|at| at.max(1))
+    }
+
+    /// The nearest instant of the kernel's scale at which a timer of the table is due.
+    fn timer_next(&self) -> Option<u64> {
+        let (mono, calendar) = self.timers.earliest();
+        let calendar = calendar.and_then(|calendar| self.timer_instant(calendar));
+        match (mono, calendar) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// The clock service published the calendar: the instant the nearest calendar timer is
+    /// due at may have moved, earlier or later.
+    fn calendar_changed(&mut self) {
+        self.timer_armed = u64::MAX;
+        let nearest = self.timer_next();
+        self.timer_arm(nearest);
+    }
+
     /// Arms the kernel's timer at the nearest deadline of the table when
     /// that is nearer than the one it is armed at. A deadline that moved
     /// away leaves its wake-up, which finds nothing due and arms again.
@@ -2665,7 +2722,7 @@ impl Processes {
         rt::service::step_own();
         self.timer_armed = u64::MAX;
         self.stop_step();
-        let now = Self::timer_now();
+        let now = self.timer_times();
         let mut budget = timers::EXPIRY_BUDGET;
         let (list, listed) = self.timers.due(now);
         for &slot in &list[..listed] {
@@ -2685,13 +2742,13 @@ impl Processes {
             let due = self.timers.expire(slot, now);
             self.timer_post(due);
         }
-        let nearest = self.timers.earliest();
+        let nearest = self.timer_next();
         self.timer_arm(nearest);
     }
 
     /// Timer (label of a record): the operation u32 of `timer_op` and its
-    /// arguments. The times are on the scale of the kernel's timers (the
-    /// layer turns a calendar time into it).
+    /// arguments. A time is on the scale of the kernel's timers, or, with
+    /// ARMED_REALTIME, nanoseconds of the calendar.
     fn timer(&mut self, index: usize, r: &mut Request<'_>) -> Answer {
         use proto_process::timer_op as op;
         use timers::Fail;
@@ -2700,7 +2757,7 @@ impl Processes {
         let Ok(operation) = body.u32() else {
             return Answer::Status(Status::BadSize);
         };
-        let now = Self::timer_now();
+        let now = self.timer_times();
         let failed = |fail: Fail| match fail {
             Fail::Again => refuse(proto_process::AGAIN),
             Fail::Invalid => refuse(proto_process::INVALID),
@@ -2758,45 +2815,32 @@ impl Processes {
                 else {
                     return Answer::Status(Status::BadSize);
                 };
-                let real = armed & op::ARMED_REALTIME != 0;
+                let real = operation == op::SET && armed & op::ARMED_REALTIME != 0;
                 let deadline = (armed & 1 != 0).then_some(deadline);
+                if real && self.calendar.read().is_none() {
+                    return refuse(proto_process::UNREGISTERED);
+                }
                 let before = if operation == op::SET {
-                    self.timers.set(owner, id, deadline, interval, now)
+                    self.timers.set(owner, id, deadline, interval, now, real)
                 } else {
                     self.timers.alarm(owner, deadline, interval, now)
                 };
                 match before {
                     Ok(before) => {
-                        if real && operation == op::SET {
-                            self.timers.mark_real(owner, id);
-                        }
                         // A nearer deadline arms the kernel's timer at it; a
                         // disarmed or later one leaves a wake-up that finds
                         // nothing due.
-                        self.timer_arm(
-                            deadline.map(|d| d.min(now.saturating_add(timers::HORIZON))),
-                        );
+                        self.timer_arm(deadline.and_then(|d| {
+                            if real {
+                                self.timer_instant(d)
+                            } else {
+                                Some(d.min(now.mono.saturating_add(timers::HORIZON)))
+                            }
+                        }));
                         setting(r, before)
                     }
                     Err(fail) => failed(fail),
                 }
-            }
-            op::CLOCK_STEP => {
-                let (Ok(delta), Ok(())) = (body.u64(), body.finish()) else {
-                    return Answer::Status(Status::BadSize);
-                };
-                if self
-                    .records
-                    .get(index)
-                    .is_none_or(|r| r.credentials.euid != 0)
-                {
-                    return refuse(proto_process::PERMISSION);
-                }
-                self.timers.step(delta as i64, now);
-                self.timer_armed = u64::MAX;
-                let nearest = self.timers.earliest();
-                self.timer_arm(nearest);
-                Answer::Status(Status::Ok)
             }
             op::FIRE => {
                 let (Ok(id), Ok(count), Ok(())) = (body.u32(), body.u64(), body.finish()) else {
@@ -5426,6 +5470,11 @@ impl Service<0> for Processes {
         if n.source == Source::Session && n.label == REAPED {
             rt::service::step_detail(DETAIL_REAPED);
             self.reaped();
+            return;
+        }
+        if n.source == Source::Session && n.label == CALENDAR {
+            rt::service::step_detail(DETAIL_TIMERS);
+            self.calendar_changed();
             return;
         }
         if n.source == Source::Session && n.label == REJOINED {
