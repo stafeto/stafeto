@@ -18,6 +18,11 @@ bench = false
 break-place-sent-late = []
 # The timer of a wait channel at the level of its receiver (wait_channel_timer_fires_at_its_level).
 break-timer-low = []
+# The tests of SMP alone, for a real machine (`cargo xtask aws image --smp-check`).
+smp-only = []
+# After the tests, the storm of calls for an hour with the counters of the kernel `smp-measure`
+# (`aws image --smp-check --obj-soak`, stafeto#786).
+obj-soak = []
 
 [dependencies]
 abi = { path = "../../lib/abi" }
