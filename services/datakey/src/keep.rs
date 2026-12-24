@@ -20,6 +20,7 @@
 //! nothing is written: the volume's accounts are never overwritten by the image's.
 
 use crate::{Data, files};
+use accounts::home::{Dir, Work as HomeWork};
 use accounts::{Files, Merged, Note, Options, Reason};
 use posix_fs::{DescriptorFlags, FsError};
 use proto_data as p;
@@ -251,6 +252,23 @@ impl Data {
         }
     }
 
+    /// The owner and the mode of the directory `path` of the volume. Ok(None): not there.
+    fn dir(&self, path: &[u8]) -> Result<Option<Dir>, Status> {
+        let reply = match self.call(|w| p::path_call(proto_data::Method::Stat, path, w)) {
+            Ok(reply) => reply,
+            Err(Status::Unknown(p::NO_ENTRY)) => return Ok(None),
+            Err(status) => return Err(status),
+        };
+        let stat = p::Stat::from_bytes(&reply.bytes[4..reply.len])?;
+        if stat.kind != p::KIND_DIRECTORY {
+            return Err(Status::Unknown(p::NOT_DIRECTORY));
+        }
+        Ok(Some(Dir {
+            uid: stat.uid,
+            mode: stat.mode,
+        }))
+    }
+
     /// `path` of the volume made (mode `mode`). Ok(true): made now; Ok(false): it was there.
     fn make_dir(&self, path: &[u8], mode: u32) -> Result<bool, Status> {
         match self.call(|w| p::mkdir(path, mode, w)) {
@@ -293,6 +311,8 @@ pub struct Watch {
     looked: bool,
     /// The line about an unreadable file was printed.
     warned: bool,
+    /// The line about a volume that holds the accounts back was printed.
+    held: bool,
 }
 
 /// Places the merged files in the file service as `*.new` and makes the home of `user` on the
@@ -398,16 +418,33 @@ pub fn start(data: Option<&Data>, volume: bool) -> Option<Watch> {
         armed: false,
         looked: false,
         warned: false,
+        held: false,
     })
 }
 
-/// The home of `user` on the volume, owned by the account, when it is not there yet.
+/// The home of `user` on the volume, owned by the account and reachable by it. Two looks tell what is
+/// missing (a walk of the volume holds no look back), so a volume whose home is whole costs no wait.
 fn make_home(data: &Data) {
     let made = (|| -> Result<(), Status> {
-        data.make_dir(HOMES, 0o755)?;
-        if data.make_dir(HOME, 0o700)? {
-            data.call(|w| p::chown(HOME, USER_UID, USER_GID, w))?;
-            data.call(|w| p::chmod(HOME, 0o700, w))?;
+        let work = HomeWork::needed(data.dir(HOMES)?, data.dir(HOME)?);
+        if work.is_empty() {
+            return Ok(());
+        }
+        if work.make_homes {
+            data.change(|w| p::mkdir(HOMES, 0o755, w))?;
+        }
+        if let Some(mode) = work.open_homes {
+            data.change(|w| p::chmod(HOMES, mode, w))?;
+            rt::println!(
+                "datakey: /data/home was closed to its accounts, its mode is {mode:04o} now"
+            );
+        }
+        if work.make_home {
+            data.change(|w| p::mkdir(HOME, 0o700, w))?;
+        }
+        if work.own_home {
+            data.change(|w| p::chown(HOME, USER_UID, USER_GID, w))?;
+            data.change(|w| p::chmod(HOME, 0o700, w))?;
             rt::println!("datakey: /data/home/user made, owner {USER_UID}:{USER_GID}");
         }
         Ok(())
@@ -463,7 +500,15 @@ impl Watch {
         match save(data, &w.live) {
             Ok(()) => {
                 w.saved.copy_from(&w.live);
+                self.held = false;
                 rt::println!("datakey: accounts saved to /data");
+            }
+            // The next look asks again: one line for the whole walk.
+            Err(status) if crate::walking(&status) => {
+                if !self.held {
+                    self.held = true;
+                    rt::println!("datakey: the volume is walked, the accounts are saved after it");
+                }
             }
             Err(status) => {
                 rt::println!(

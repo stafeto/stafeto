@@ -68,12 +68,17 @@ write_key() {
         say "$home or $dir is a symbolic link, SSH stays off"
         exit 1
     fi
-    # A home that is not there yet (an image with no data volume, at each boot) is made empty.
+    # A home that is not there yet (an image with no data volume, at each boot, or a volume whose
+    # home `datakey` could not make) is made empty. The directories above it stay open to the
+    # account: with the mask 077 the server could not reach the key through them.
     if [ ! -d "$home" ]; then
-        mkdir -p "$home" || exit 1
+        (umask 022 && mkdir -p "$home") || exit 1
         $chown "$uid:$gid" "$home" || exit 1
         chmod 700 "$home"
-        say "$home is made empty: it is in memory and is lost at a reboot"
+        case $home in
+            /data/*) say "$home is made empty on the data volume" ;;
+            *) say "$home is made empty: it is in memory and is lost at a reboot" ;;
+        esac
     fi
     mkdir -p "$dir" || exit 1
     $chown "$uid:$gid" "$dir" || exit 1

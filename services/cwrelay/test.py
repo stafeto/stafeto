@@ -25,6 +25,8 @@ SECRET = "test-only-signer-value"
 TOKEN = "test-only-session-value"
 ID = "TESTONLYIDENTIFIER"
 META = "local-metadata-value"
+# The same end for every answer: the service gives out the old credentials again.
+EXPIRES = time.time() + 3600
 
 
 def signature(headers, path, data, service):
@@ -73,7 +75,7 @@ class Server(http.server.BaseHTTPRequestHandler):
             self.reply(401)
             return
         doc = dict(Code="Success", AccessKeyId=ID, SecretAccessKey=SECRET, Token=TOKEN,
-                   Expiration=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600)))
+                   Expiration=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(EXPIRES)))
         value = {"placement/region": REGION, "instance-id": INSTANCE,
                  "iam/security-credentials/": "example", "iam/security-credentials/example": json.dumps(doc)}
         self.reply(200, value[self.path.removeprefix("/latest/meta-data/")].encode())

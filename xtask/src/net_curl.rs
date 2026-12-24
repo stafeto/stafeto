@@ -474,16 +474,17 @@ fn answered_frames(udp_port: u16, closed_port: u16) -> Result<(), String> {
 /// receiving, sent with no pause.
 const FLOOD_UDP: usize = 1500;
 
+/// The capture of the wire of the run with `image`, a file of its own for each image: the run
+/// and its breaks are jobs that go side by side, and each judges the frames of its own guest.
+fn capture_path(image: &str) -> std::path::PathBuf {
+    crate::target_dir().join(format!("net-curl-{image}.pcap"))
+}
+
 /// A flood of `FLOOD_UDP` datagrams of 1 472 bytes to a UDP port no socket has
 /// reaches the guest in a run longer than its ring of receiving (the device
 /// that looks at the ring after a doorbell only must not starve for want of
 /// one). Then a connection to the port with no listener is answered within
 /// two seconds, which a ring that waits for a doorbell for ever would not.
-/// The capture of the run's wire, a file of its own: probes of a group run side by side.
-fn capture_path() -> std::path::PathBuf {
-    crate::target_dir().join("net-curl.pcap")
-}
-
 fn flood(udp_port: u16, closed_port: u16) -> Result<(), String> {
     let socket = UdpSocket::bind("127.0.0.1:0").map_err(|e| format!("udp socket: {e}"))?;
     let datagram = [0x55u8; 1472];
@@ -506,7 +507,12 @@ fn flood(udp_port: u16, closed_port: u16) -> Result<(), String> {
 
 /// UDP with the guest: the echo through the forwarded port, and a datagram
 /// the guest sends to the host (10.0.2.2 is the host for slirp).
-fn udp(run: &mut qemu::Run, address: &str, forward: u16) -> Result<(), String> {
+fn udp(
+    run: &mut qemu::Run,
+    address: &str,
+    forward: u16,
+    capture: &std::path::Path,
+) -> Result<(), String> {
     run.send(&format!("net-sock {address} udp-echo 7 &"))?;
     run.expect("# ", DIALOG_STEP)?;
     let socket = UdpSocket::bind("127.0.0.1:0").map_err(|e| format!("udp socket: {e}"))?;
@@ -548,7 +554,7 @@ fn udp(run: &mut qemu::Run, address: &str, forward: u16) -> Result<(), String> {
     ))?;
     let (n, _) = listener.recv_from(&mut buf).map_err(|e| {
         // The wire's last frames say whether the datagram left the guest.
-        let wire = std::fs::read(capture_path())
+        let wire = std::fs::read(capture)
             .map(|b| crate::fast_switch::pcap_timeline(&b))
             .unwrap_or_default();
         let tail = wire.len().saturating_sub(30);
@@ -769,13 +775,11 @@ fn run(machine: &'static qemu::Machine, steps: bool, broken: Option<Broken>) -> 
     let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
     cmd.args(qemu::HEADLESS);
     cmd.args(qemu::net_on(machine, &forwards));
-    let _ = std::fs::remove_file(capture_path());
+    let capture = capture_path(name);
+    let _ = std::fs::remove_file(&capture);
     cmd.args([
         "-object".to_owned(),
-        format!(
-            "filter-dump,id=f9,netdev=n0,file={}",
-            capture_path().display()
-        ),
+        format!("filter-dump,id=f9,netdev=n0,file={}", capture.display()),
     ]);
     if steps {
         cmd.args(["-icount", "shift=4,sleep=on"]);
@@ -812,7 +816,7 @@ fn run(machine: &'static qemu::Machine, steps: bool, broken: Option<Broken>) -> 
         if curl(tcp)? {
             println!("net-curl: curl -s http://127.0.0.1:{tcp}/index.html gives the page");
         }
-        udp(&mut run, &address, udp_port)?;
+        udp(&mut run, &address, udp_port, &capture)?;
         // A datagram accepted by `sendto` outlives the close and the exit of its sender: the
         // socket stays for it (`netd::drain`), and its port is free at once. 10.0.2.99 and .98
         // answer no ARP, so the requests for them on the wire say how long the socket went on:
@@ -820,9 +824,9 @@ fn run(machine: &'static qemu::Machine, steps: bool, broken: Option<Broken>) -> 
         run.send(&format!("net-sock {address} udp-linger 10.0.2.99 4990"))?;
         run.expect("net-sock: udp linger ok", DIALOG_STEP)?;
         run.expect("# ", DIALOG_STEP)?;
-        let capture = std::fs::read(capture_path()).map_err(|e| format!("the capture: {e}"))?;
+        let wire = std::fs::read(&capture).map_err(|e| format!("the capture: {e}"))?;
         for last in [99, 98] {
-            let asked = arp_requests(&capture, [10, 0, 2, last]);
+            let asked = arp_requests(&wire, [10, 0, 2, last]);
             if asked < 2 {
                 return Err(format!(
                     "{asked} ARP requests for 10.0.2.{last}: the datagram was let go of"
@@ -923,6 +927,21 @@ fn run(machine: &'static qemu::Machine, steps: bool, broken: Option<Broken>) -> 
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn jobs_that_go_side_by_side_write_captures_of_their_own() {
+        let images = [
+            crate::net::IMAGE,
+            crate::net::ITS_IMAGE,
+            super::STEPS_IMAGE,
+            super::BREAK_IMAGE,
+            super::BREAK_WHOLE_IMAGE,
+        ];
+        let paths: std::collections::BTreeSet<_> = images
+            .iter()
+            .map(|image| super::capture_path(image))
+            .collect();
+        assert_eq!(paths.len(), images.len());
+    }
 
     #[test]
     fn a_reset_of_the_forward_is_tried_again_until_the_connection_comes() {

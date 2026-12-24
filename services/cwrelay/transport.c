@@ -217,21 +217,28 @@ done:
     return result;
 }
 
+/* Asks for new credentials 15 minutes before the end of those in hand. The metadata service may
+ * serve the old ones until 5 minutes before their end: they stay in use, and the next ask comes
+ * a minute later. */
 enum outcome prepare(struct relay *r, time_t now)
 {
+    static struct credentials next;
     if (now < 1577836800 || now < r->circuit)
         return RETRY;
-    if (r->role.expires > now + 900)
+    if (r->role.expires > now + 900 || (r->role.expires > now + 30 && now < r->ask))
         return SENT;
-    char role[65], path[128];
+    r->ask = now + 60;
+    char region[sizeof r->region], instance[sizeof r->instance], role[65], path[128];
     enum outcome result = RETRY;
     if (get(r, "meta-data/placement/region", now) != 200 ||
-        !text(r, r->region, sizeof r->region) || !valid_region(r->region))
+        !text(r, region, sizeof region) || !valid_region(region))
         goto done;
     if (get(r, "meta-data/instance-id", now) != 200 ||
-        !text(r, r->instance, sizeof r->instance) || strncmp(r->instance, "i-", 2) ||
-        !r->instance[2] || strspn(r->instance + 2, "0123456789abcdef") != r->used - 2)
+        !text(r, instance, sizeof instance) || strncmp(instance, "i-", 2) ||
+        !instance[2] || strspn(instance + 2, "0123456789abcdef") != r->used - 2)
         goto done;
+    strcpy(r->region, region);
+    strcpy(r->instance, instance);
     long code = get(r, "meta-data/iam/security-credentials/", now);
     if (code == 404) {
         result = NO_ROLE;
@@ -244,14 +251,16 @@ enum outcome prepare(struct relay *r, time_t now)
     snprintf(path, sizeof path, "meta-data/iam/security-credentials/%s", role);
     if (get(r, path, now) != 200)
         goto done;
-    wipe(&r->role, sizeof r->role);
-    if (memchr(r->body, 0, r->used) || !credentials(&r->role, r->body) || r->role.expires <= now + 900) {
-        wipe(&r->role, sizeof r->role);
+    if (memchr(r->body, 0, r->used) || !credentials(&next, r->body) || next.expires <= now + 30 ||
+        next.expires <= r->role.expires)
         goto done;
-    }
+    r->role = next;
     r->refreshes++;
     result = SENT;
 done:
+    if (r->role.expires > now + 30)
+        result = SENT;
+    wipe(&next, sizeof next);
     wipe(r->body, sizeof r->body);
     return result;
 }

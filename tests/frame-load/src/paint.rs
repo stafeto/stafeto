@@ -192,6 +192,22 @@ pub const fn post_time(t0: u64, period: u64, interval: u32, k: u64) -> u64 {
     t0 + k * interval as u64 * period
 }
 
+/// The start of the period a post was awaited at, from the time `sent` it was sent at and how late
+/// the service counted it, in microseconds. The way of the post to the service is in the lateness,
+/// so the start is early by that way at most.
+pub const fn start_of_late_post(sent: u64, late_us: u32) -> u64 {
+    sent.saturating_sub(late_us as u64 * 1_000)
+}
+
+/// The first start at or after `t` of the clock of period `period` that has a start at `start`.
+pub const fn first_start(start: u64, period: u64, t: u64) -> u64 {
+    if t >= start {
+        start + (t - start).div_ceil(period) * period
+    } else {
+        start - (start - t) / period * period
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -377,6 +393,25 @@ mod tests {
         assert_eq!(post_time(t0, period, 1, 3), 1048);
         assert_eq!(post_time(t0, period, 2, 3), 1096);
         assert_eq!(post_time(t0, period, 4, 0), 1000);
+    }
+
+    #[test]
+    fn a_late_post_tells_the_start_it_was_awaited_at() {
+        assert_eq!(start_of_late_post(34_130_564_000, 517), 34_130_047_000);
+        assert_eq!(start_of_late_post(5, 1), 0);
+    }
+
+    /// The posts of a phase are awaited at the starts of the service's clock, whatever its place
+    /// against the start of the phase.
+    #[test]
+    fn the_first_start_of_a_phase_is_the_services() {
+        for start in [1_000, 1_003, 1_015, 5_007] {
+            for t in [1_000, 1_001, 2_000, 4_999, 5_007, 9_000] {
+                let first = first_start(start, 16, t);
+                assert!(first >= t && first < t + 16, "{start} {t}: {first}");
+                assert_eq!(first % 16, start % 16, "{start} {t}: {first}");
+            }
+        }
     }
 
     #[test]

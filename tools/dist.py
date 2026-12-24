@@ -340,7 +340,8 @@ def stage(args: argparse.Namespace) -> None:
     shutil.rmtree(work, ignore_errors=True)
     work.mkdir()
     names: set[str] = set()
-    for flavour, licenses in (("base", args.licenses_base), ("full", args.licenses_full)):
+    for flavour, licenses in (("base", args.licenses_base), ("full", args.licenses_full),
+                              ("pi5", args.licenses_pi5)):
         directory = out / flavour
         directory.mkdir()
         stage_licenses(directory, version, licenses)
@@ -375,6 +376,9 @@ def release_files(version: str) -> list[tuple[list[str], str]]:
                 else f"the same with `{image_name}` and a `run.sh` that starts the machine with {memory}")
         rows.append(([run_archive(version, flavour)], what))
     rows += [
+        ([pi5_archive(version)],
+         "for a Raspberry Pi 5: the kernel, the boot image, `stafeto-cmdline.txt`, `tryboot.txt`, "
+         "`README.md`, the notices and `LICENSES/`"),
         ([kernel_archive(version)], "the kernel `Image` and `kernel.elf` with symbols"),
         ([kit_archive(version)], "the C and Rust build kit with its sysroot"),
         ([sources_archive(version)],
@@ -390,6 +394,16 @@ def release_files(version: str) -> list[tuple[list[str], str]]:
 
 def run_archive(version: str, flavour: str) -> str:
     return f"stafeto-{version}-aarch64-virt-{flavour}.tar.xz"
+
+
+# The files of the Raspberry Pi 5 that `release-build` leaves in `pi5/` (xtask/src/pi5.rs,
+# `RELEASE_FILES`): the archive holds them and the licences, and no firmware of the board.
+PI5_FILES = ("NOTICE-gem", "NOTICE-rp1", "README.md", "stafeto-cmdline.txt",
+             "stafeto-initrd.img", "stafeto-kernel.img", "tryboot.txt")
+
+
+def pi5_archive(version: str) -> str:
+    return f"stafeto-{version}-pi5.tar.xz"
 
 
 def kit_archive(version: str) -> str:
@@ -434,6 +448,16 @@ def pack(args: argparse.Namespace) -> None:
             image=image_name, memory=memory, about=about, release=release[0], limit=release[1]))
         shutil.copytree(staged / flavour / "LICENSES", run / "LICENSES")
         write_tar_xz(out / f"{run.name}.tar.xz", run)
+    held = sorted(p.name for p in args.pi5.iterdir())
+    if held != sorted(PI5_FILES):
+        missing, extra = sorted(set(PI5_FILES) - set(held)), sorted(set(held) - set(PI5_FILES))
+        raise SystemExit(f"dist: {args.pi5} lacks {missing} and holds {extra} besides the files of the release")
+    board = work / pi5_archive(version).removesuffix(".tar.xz")
+    board.mkdir()
+    for name in PI5_FILES:
+        shutil.copyfile(args.pi5 / name, board / name)
+    shutil.copytree(staged / "pi5" / "LICENSES", board / "LICENSES")
+    write_tar_xz(out / f"{board.name}.tar.xz", board)
     for name in (kernel_archive(version), kit_archive(version), sources_archive(version)):
         shutil.copy(staged / name, out / name)
     disks = [staged / f"aws-{kind}.raw.xz" for kind in ("root", "data")]
@@ -530,6 +554,8 @@ def main() -> None:
                      help="the notices of the packages of the base image")
     one.add_argument("--licenses-full", type=Path, required=True,
                      help="the notices of the packages of the full image")
+    one.add_argument("--licenses-pi5", type=Path, required=True,
+                     help="the notices of the packages of the image of the Raspberry Pi 5")
     one.add_argument("--cache", type=Path, default=ROOT / "target" / "dist-cache")
     one.add_argument("--out", type=Path, required=True)
     two = steps.add_parser("pack", help="the archives that run, the SBOM and SHA256SUMS")
@@ -538,6 +564,8 @@ def main() -> None:
     two.add_argument("--image", type=Path, required=True)
     two.add_argument("--base-image", type=Path, required=True)
     two.add_argument("--full-image", type=Path, required=True)
+    two.add_argument("--pi5", type=Path, required=True,
+                     help="the directory of the files of the Raspberry Pi 5")
     two.add_argument("--packages", type=Path, required=True,
                      help="the signed package files the index lists")
     two.add_argument("--index", type=Path, required=True)

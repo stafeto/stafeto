@@ -16,8 +16,10 @@
 //!   the phase. It ends with `frame-load: done`.
 //! - `draw`: the paced client. A window of the scene of the phase (160 by 100,
 //!   or the whole screen), two buffers, a stripe that moves each period; it
-//!   posts at the start of each period of the compositor's clock, on the
-//!   buffer the service gave back, and counts the periods in which it had none.
+//!   posts once a period on the buffer the service gave back, and counts the
+//!   periods in which it had none. In the scene of the small window it posts half
+//!   a period before the start the service takes the post at, by the service's own
+//!   clock, which it learns before the first phase (`service_start`).
 //! - `legacy`: the client of the first revision: OPEN, then FLUSH of the whole
 //!   screen one after another (each answers once the frame is shown) while the
 //!   scene is D, then CLOSE.
@@ -65,6 +67,8 @@ const WAKE_LATE_NS: u64 = 100_000_000;
 const SETTLE_LARGE_NS: u64 = 100_000_000;
 /// The size of the compositor's log of late posts (compositor::frame::LATE_POSTS).
 const LATE_POSTS_SIZE: u64 = 8;
+/// The times the paced client asks for the service's clock before it gives up (`service_start`).
+const CLOCK_TRIES: u64 = 16;
 /// How long before the start it is awaited at the client posts (half a period).
 const POST_LEAD_NS: u64 = PERIOD_NS / 2;
 /// The posts of a phase the client keeps the timing of.
@@ -657,12 +661,65 @@ impl Env<'_> {
         Ok(())
     }
 
+    /// A start of a period of the service's clock, in ns. The service counts its periods from the
+    /// moment its screen opened, which no reply tells, so a post that is late on purpose measures
+    /// it: after a post at `x` the window is taken at the next start and awaited at the one after,
+    /// which lies between one and two periods after `x`; a second post two periods after `x` comes
+    /// within a period of that start, and STATS says how late it was. A try the host spoils (a
+    /// wake-up late enough to make the second post a miss) is made again a third of a period
+    /// further on.
+    fn service_start(
+        &self,
+        display: &Handle<Channel>,
+        objects: &[Handle<Memory>; 2],
+    ) -> Result<u64, Fail> {
+        let mode = self.mode.get();
+        let rect = paint::window_of(Scene::P, &mode).ok_or("the scene P has no window")?;
+        let whole = paint::Rect {
+            x: 0,
+            y: 0,
+            w: rect.w,
+            h: rect.h,
+        };
+        for attempt in 0..CLOCK_TRIES {
+            let mut open = Some((Scene::P, self.window(display, rect, objects)?));
+            let Some((_, session)) = &open else {
+                continue;
+            };
+            self.sleep_until(now() + attempt * PERIOD_NS / 3);
+            let first = now();
+            Self::post(session, 0, whole)?;
+            self.sleep_until(first + 2 * PERIOD_NS);
+            let sent = now();
+            Self::post(session, 1, whole)?;
+            let reply = Self::stats(display, false)?;
+            let late = reply
+                .windows()
+                .iter()
+                .find(|w| w.interval == 1 && w.late == 1)
+                .map(|w| w.late_max_us);
+            self.retire(display, &mut open);
+            if let Some(late) = late {
+                let start = paint::start_of_late_post(sent, late);
+                rt::println!(
+                    "frame-load: draw found a start of the service's clock at {} us (try {})",
+                    start / 1_000,
+                    attempt + 1
+                );
+                return Ok(start);
+            }
+        }
+        Err("the service's clock was not found")
+    }
+
     fn draw(&self) -> Result<(), Fail> {
         let display = self.display()?;
         self.describe_when_ready(&display)?;
         self.on_time("draw")?;
         let (objects, at) = self.objects()?;
         let small = self.small_objects()?;
+        let start = self.service_start(&display, &objects)?;
+        self.on_time("draw")?;
         let mut open: Option<(Scene, Handle<Channel>)> = None;
         // The buffers the service has given back: both in a new window, and
         // kept from phase to phase while the window stays.
@@ -701,7 +758,14 @@ impl Env<'_> {
             // takes it at (negative: the post was late), in ns.
             let mut margin_min = i64::MAX;
             let end = self.schedule.end_of(phase);
-            let t0 = self.schedule.start_of(phase);
+            let begin = self.schedule.start_of(phase);
+            // In the scene P the periods of the client are the service's own, from its first start
+            // in the phase.
+            let t0 = if scene == Scene::P {
+                paint::first_start(start, PERIOD_NS, begin)
+            } else {
+                begin
+            };
             loop {
                 let due = paint::post_time(t0, PERIOD_NS, 1, step);
                 if due >= end {
@@ -710,14 +774,14 @@ impl Env<'_> {
                 // The client posts half a period before the start the service takes it at: the
                 // frame of the period before has been taken and composed by then, and a wake of
                 // the timer that is late by milliseconds (the host's, while the CPU idles) still
-                // brings the post in before the start. The first post of a phase is at its start. The
+                // brings the post in before the start. No post comes before the phase begins. The
                 // offset applies to the scene P only: in the whole-screen scene F the time of the post
                 // is set by the return of the buffer, so an earlier wake gains nothing there and only
                 // adds to the compositor's frame at level 32.
-                let wake_at = if step == 0 || scene != Scene::P {
-                    due
+                let wake_at = if scene == Scene::P {
+                    (due - POST_LEAD_NS).max(begin)
                 } else {
-                    due - POST_LEAD_NS
+                    due
                 };
                 self.sleep_until(wake_at);
                 let woke = now();

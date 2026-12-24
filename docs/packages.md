@@ -735,7 +735,7 @@ link programs (for a package with programs) and `build-depends <name>
   the run (signed by a first probe key), a build with `--previous` and one
   recipe changed on purpose on purpose, `pkg-sign` with a second probe key
   and `image-repack` into the full image. `cargo xtask dist-licenses` builds the release files, the repository and the
-  full image without F-Stack, and checks that the archives of the base and the full image
+  full image without F-Stack, and checks that the archives of the base image, the full image and the Raspberry Pi 5
   carry the notices of the packages of their images and no others, that nothing
   without F-Stack holds a mark of F-Stack's notices and that the GPL packages come
   with their sources. `cargo xtask pkg-ci` runs `pkg-build`, `repo`, `abi --check`,

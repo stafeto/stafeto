@@ -758,8 +758,33 @@ pub fn make_layer_posix_fill_volume(path: &Path, size: u64) -> Result<(), String
     add_fill_and_save_window(path)
 }
 
+/// The fill of `make_home_walk_volume`: a small part of `LAYER_FILL`, so the walk with its slowed steps
+/// takes seconds and ends well inside the 20 s `datakey` waits for it, on a slow host too (five
+/// directories and eight big files took 6.5 s on the Mac and 20 s on a runner of GitHub).
+const HOME_WALK_FILL: Profile = Profile {
+    small_dirs: 2,
+    big: 3,
+    ..LAYER_FILL
+};
+
+/// The volume of `cargo xtask net-try walk`: a layered root with nothing in its live layer, `homes`
+/// (the state of `/home`), files under `/fill` and no saved window, as a stop that was not clean leaves a
+/// volume: the first boot walks it.
+pub fn make_home_walk_volume(path: &Path, homes: &[LayerEntry]) -> Result<(), String> {
+    let mut entries = LAYER_BLANK_ENTRIES.to_vec();
+    entries.extend_from_slice(homes);
+    make_layer_volume_of(path, DEFAULT_SIZE, &entries)?;
+    add_fill(path, HOME_WALK_FILL, false)
+}
+
 /// Puts `LAYER_FILL` under `/fill` on the volume at `path`, walks it and saves its window.
 fn add_fill_and_save_window(path: &Path) -> Result<(), String> {
+    add_fill(path, LAYER_FILL, true)
+}
+
+/// Puts the files of `profile` under `/fill` on the volume at `path`; with `clean` it is walked and
+/// its window saved, as a clean stop leaves it.
+fn add_fill(path: &Path, profile: Profile, clean: bool) -> Result<(), String> {
     use datafs::attr::{ATTR_COUNTER_TYPE, ATTR_TYPE, Attr};
     let mut state = Storage::boxed();
     let (mut fs, _, _) = volume::open(Quick(FileDevice::open(path)?), &mut state, SEED)
@@ -786,7 +811,6 @@ fn add_fill_and_save_window(path: &Path) -> Result<(), String> {
         fs.mkdir(p.as_bytes())
             .map_err(|e| format!("{p}: mkdir {e:?}"))
     };
-    let profile = LAYER_FILL;
     for top in ["/fill", "/fill/small", "/fill/big"] {
         dir(&mut fs, top)?;
         mark(&mut fs, top, 0o755)?;
@@ -808,14 +832,16 @@ fn add_fill_and_save_window(path: &Path) -> Result<(), String> {
     }
     fs.setattr(b"/", ATTR_COUNTER_TYPE, &(ino + 100).to_le_bytes())
         .map_err(|e| format!("/: counter {e:?}"))?;
-    fs.walk_begin();
-    fs.walk_steps_to_the_end()
-        .map_err(|e| format!("{}: walk {e:?}", path.display()))?;
-    if !fs
-        .save_window()
-        .map_err(|e| format!("{}: save window {e:?}", path.display()))?
-    {
-        return Err(format!("{}: the window was not saved", path.display()));
+    if clean {
+        fs.walk_begin();
+        fs.walk_steps_to_the_end()
+            .map_err(|e| format!("{}: walk {e:?}", path.display()))?;
+        if !fs
+            .save_window()
+            .map_err(|e| format!("{}: save window {e:?}", path.display()))?
+        {
+            return Err(format!("{}: the window was not saved", path.display()));
+        }
     }
     fs.unmount()
         .map_err(|e| format!("{}: unmount: {e:?}", path.display()))?;
