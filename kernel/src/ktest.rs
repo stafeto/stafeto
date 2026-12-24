@@ -81,6 +81,34 @@ type TestFn = fn(&Boot) -> Result<(), &'static str>;
 const TESTS: &[(&str, TestFn)] = &[
     ("fp_switch_cost_is_measured", fp_switch_cost_is_measured),
     (
+        "debug_calls_check_their_arguments",
+        calls::debug_calls_check_their_arguments,
+    ),
+    (
+        "debug_stop_waits_for_the_mask_alone",
+        calls::debug_stop_waits_for_the_mask_alone,
+    ),
+    (
+        "debug_gate_stops_and_lets_one_thread_run",
+        calls::debug_gate_stops_and_lets_one_thread_run,
+    ),
+    (
+        "debug_and_suspension_lift_in_either_order",
+        calls::debug_and_suspension_lift_in_either_order,
+    ),
+    (
+        "debug_close_lets_the_process_go",
+        calls::debug_close_lets_the_process_go,
+    ),
+    (
+        "debug_faults_give_events_and_pass_exactly_once",
+        calls::debug_faults_give_events_and_pass_exactly_once,
+    ),
+    (
+        "debug_holds_a_process_at_its_exit",
+        calls::debug_holds_a_process_at_its_exit,
+    ),
+    (
         "device_tree_matches_qemu_virt",
         device_tree_matches_qemu_virt,
     ),

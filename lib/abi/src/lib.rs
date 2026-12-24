@@ -63,6 +63,9 @@ impl Rights {
     pub const MAP_EXEC: Rights = Rights(1 << 7);
     pub const MANAGE: Rights = Rights(1 << 8);
     pub const DEVICE: Rights = Rights(1 << 9);
+    /// On the system resource: the right to write to the console of the
+    /// kernel (`debug_write`). On a process: the right to open a debug
+    /// session on it (`debug_attach`).
     pub const DEBUG: Rights = Rights(1 << 10);
     pub const KSTATS: Rights = Rights(1 << 11);
     /// On the system resource: the right to make time budgets (spec 8,
@@ -89,7 +92,15 @@ impl core::ops::BitOr for Rights {
     }
 }
 
-/// Rights of the handle that `process_create`, `thread_create`,
+/// Rights of the handle that `process_create` returns: OWNER_RIGHTS and
+/// DEBUG, the right of the creator to debug what it made.
+pub const PROCESS_RIGHTS: Rights = Rights(OWNER_RIGHTS.0 | Rights::DEBUG.0);
+
+/// Rights of the handle of a debug session that `debug_attach` returns.
+/// No DUPLICATE: one process closes a session.
+pub const SESSION_RIGHTS: Rights = Rights(Rights::MANAGE.0 | Rights::TRANSFER.0);
+
+/// Rights of the handle that `thread_create`,
 /// `timer_create` or `irq_bind` returns, and of init's handles to its own
 /// process and first thread.
 pub const OWNER_RIGHTS: Rights =
@@ -568,11 +579,39 @@ pub enum Call {
     /// and for an object that is not lazy; BAD_HANDLE, WRONG_TYPE and
     /// ACCESS_DENIED as for any lookup.
     MemCommit = 43,
+    /// x0 a process handle with DEBUG, x1 a channel with NOTIFY, x2 the
+    /// priority of the session's notification, from 1 to the caller's
+    /// ceiling, x3 and x4 reserved and 0. Returns in x1 the handle of a
+    /// debug session with SESSION_RIGHTS; the process goes on running. A
+    /// process has one session at a time (BAD_STATE for a second one, and
+    /// for a process that has ended); ACCESS_DENIED for the caller's own
+    /// process and for init. The caller's quota pays for the session and its
+    /// notification. Closing the handle lets the process go: a stopped
+    /// process runs on. Number 44 belongs to the watchdog of services.
+    DebugAttach = 45,
+    /// x0 a session with MANAGE, x1 the action, x2 a thread of the process
+    /// by its number (`INFO_DEBUG_THREAD`) or 0, x3 flags.
+    ///
+    /// DEBUG_STOP (x2 and x3 0) stops the threads of the process before
+    /// their next instruction and returns once none runs in EL0. A thread
+    /// that waits goes on waiting and stops when its wait ends; a long call
+    /// stops between two portions. A call on a stopped process returns at
+    /// once. BAD_STATE for a process that ends.
+    ///
+    /// DEBUG_RESUME lets the threads run on and clears the session's event.
+    /// With DEBUG_ONLY thread x2 runs alone while the others stay stopped.
+    /// With DEBUG_PASS thread x2, which the event names, takes its fault the
+    /// usual way when it faults again at the same PC with the same class of
+    /// exception and no other call, fault or stop comes between; a process
+    /// that stands at its exit ends. INVALID_ARGS for unknown flags, for a
+    /// flag with x2 = 0 and for x2 without a flag; BAD_STATE for x2 that
+    /// names no thread the call can act on.
+    DebugControl = 46,
 }
 
 impl Call {
     /// Every call, in the order of its number.
-    pub const ALL: [Call; 41] = [
+    pub const ALL: [Call; 43] = [
         Call::HandleClose,
         Call::HandleDuplicate,
         Call::CreateChannel,
@@ -614,6 +653,8 @@ impl Call {
         Call::DmaPin,
         Call::DmaUnpin,
         Call::MemCommit,
+        Call::DebugAttach,
+        Call::DebugControl,
     ];
 
     pub const fn number(self) -> u16 {
@@ -627,16 +668,18 @@ impl Call {
             1..=28 => Some(Self::ALL[number as usize - 1]),
             30..=34 => Some(Self::ALL[number as usize - 2]),
             36..=43 => Some(Self::ALL[number as usize - 3]),
+            45..=46 => Some(Self::ALL[number as usize - 4]),
             _ => None,
         }
     }
 
     /// The highest number of a call.
-    pub const HIGHEST: u16 = Call::MemCommit.number();
+    pub const HIGHEST: u16 = Call::DebugControl.number();
 }
 
 /// Numbers of calls that went, never given again (spec 11): 29,
-/// console_poll, and 35, request_identity. The next new call takes 44.
+/// console_poll, and 35, request_identity. Number 44 belongs to the watchdog
+/// of services, which comes apart; the next new call after that takes 47.
 pub const RETIRED_CALLS: [u16; 2] = [29, 35];
 
 /// System call numbers that belong to the kernel's test builds (spec 11):
@@ -730,6 +773,8 @@ pub enum ObjectKind {
     MsiDevice,
     /// A time budget (spec 8).
     Budget,
+    /// A debug session on a process (`debug_attach`).
+    Debug,
     /// A kind this abi does not know, which a later kernel may give: its
     /// code.
     Unknown(u8),
@@ -749,6 +794,7 @@ impl ObjectKind {
             ObjectKind::DeviceWindow => 8,
             ObjectKind::MsiDevice => 9,
             ObjectKind::Budget => 10,
+            ObjectKind::Debug => 11,
             ObjectKind::Unknown(code) => code,
         }
     }
@@ -767,6 +813,7 @@ impl ObjectKind {
             8 => ObjectKind::DeviceWindow,
             9 => ObjectKind::MsiDevice,
             10 => ObjectKind::Budget,
+            11 => ObjectKind::Debug,
             _ => ObjectKind::Unknown(code),
         }
     }
@@ -780,7 +827,7 @@ impl ObjectKind {
 ///
 /// | Bytes | Name | Owner |
 /// |---|---|---|
-/// | 0-1023 | `DATA` | the message (`COPIED` and up copied by the kernel); the kernel also writes the records of `object_info` `LOG` (up to 960 bytes) and `KERNEL_STATS` with x2 = 1 (one word for each of the `KERNEL_CALL_SLOTS` call slots, 352 bytes) here, from offset 0 |
+/// | 0-1023 | `DATA` | the message (`COPIED` and up copied by the kernel); the kernel also writes the records of `object_info` `LOG` (up to 960 bytes) and `KERNEL_STATS` with x2 = 1 (one word for each of the `KERNEL_CALL_SLOTS` call slots, 376 bytes) here, from offset 0 |
 /// | 1024-1055 | `HANDLES` | the handle values of a message |
 /// | 1056-1087 | `INFO` | an info word for each handle that came |
 /// | 1088-1119 | | unused |
@@ -1239,6 +1286,59 @@ pub const INFO_MEMORY_PRESENT: u64 = 23;
 /// INVALID_ARGS for every function, as it does for a wrong argument on a machine with MSI; this
 /// kind tells the two apart.
 pub const INFO_MSI: u64 = 24;
+/// DEBUG_EVENT takes a debug session, with no right needed, x2 reserved and
+/// 0. It returns in x1 the kind of the session's event (DEBUG_EVENT_*), in x2
+/// the number of its thread, in x3 the ESR of a fault or the code of
+/// `process_exit`, in x4 the FAR and in x5 the PC of a fault, and in x6
+/// where the process stands (DEBUG_RUNNING, DEBUG_STOPPING, DEBUG_STOPPED).
+/// The words an event lacks are 0.
+pub const INFO_DEBUG_EVENT: u64 = 25;
+/// DEBUG_THREAD takes a debug session and in x2 a thread number, 0 to begin.
+/// It returns the thread of the process with the smallest number past x2: in
+/// x1 its number, 0 when there is none, in x2 its state (`ThreadState`
+/// code), in x3 its priority and in x4 its CPU.
+pub const INFO_DEBUG_THREAD: u64 = 26;
+/// DEBUG_MAPPING takes a debug session and in x2 an address. It returns the
+/// first mapping of the process that ends past the address: in x1 its first
+/// address, in x2 its pages, 0 when there is none, in x3 its access
+/// (`Access` code) and in x4 its kind (DEBUG_MEMORY, DEBUG_DEVICE,
+/// DEBUG_BUFFER).
+pub const INFO_DEBUG_MAPPING: u64 = 27;
+/// `debug_control` x1: stop the process.
+pub const DEBUG_STOP: u64 = 1;
+/// `debug_control` x1: let the process run on.
+pub const DEBUG_RESUME: u64 = 2;
+/// `debug_control` x3 with DEBUG_RESUME: thread x2 runs alone.
+pub const DEBUG_ONLY: u64 = 1;
+/// `debug_control` x3 with DEBUG_RESUME: the fault of thread x2 goes the
+/// usual way.
+pub const DEBUG_PASS: u64 = 2;
+/// The bit of a session's notification that says an event waits.
+pub const DEBUG_BIT_STOPPED: u64 = 1;
+/// The bit of a session's notification that says the process ended.
+pub const DEBUG_BIT_ENDED: u64 = 2;
+/// DEBUG_EVENT x1: no event waits.
+pub const DEBUG_EVENT_NONE: u64 = 0;
+/// DEBUG_EVENT x1: a thread faulted and stands on the instruction.
+pub const DEBUG_EVENT_FAULT: u64 = 1;
+/// DEBUG_EVENT x1: the thread that ran alone ended.
+pub const DEBUG_EVENT_THREAD_EXIT: u64 = 2;
+/// DEBUG_EVENT x1: a thread called `process_exit`, and the process waits.
+pub const DEBUG_EVENT_PROCESS_EXIT: u64 = 3;
+/// DEBUG_EVENT x1: the process ended (`INFO_PROCESS_STATE` says how).
+pub const DEBUG_EVENT_ENDED: u64 = 4;
+/// DEBUG_EVENT x6: the threads run.
+pub const DEBUG_RUNNING: u64 = 0;
+/// DEBUG_EVENT x6: the gate is up and a thread may still run in EL0.
+pub const DEBUG_STOPPING: u64 = 1;
+/// DEBUG_EVENT x6: no thread of the process runs in EL0.
+pub const DEBUG_STOPPED: u64 = 2;
+/// DEBUG_MAPPING x4: pages of a memory object.
+pub const DEBUG_MEMORY: u64 = 0;
+/// DEBUG_MAPPING x4: a window on a device or memory without a cache.
+pub const DEBUG_DEVICE: u64 = 1;
+/// DEBUG_MAPPING x4: the message buffer of a thread.
+pub const DEBUG_BUFFER: u64 = 2;
 /// Pages one `INFO_MEMORY_PRESENT` names at most.
 pub const PRESENT_PAGES_MAX: u64 = 64;
 /// THREAD_PLACE x5: the CPU is in its idle loop, in the window of its poll or asleep in `wfi`.
@@ -1725,6 +1825,60 @@ impl MsiInfo {
             bound: words[2],
         }
     }
+}
+
+/// The event of a debug session (`INFO_DEBUG_EVENT`): see the kind for the
+/// meaning of each word.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DebugEvent {
+    pub kind: u64,
+    pub thread: u64,
+    pub syndrome: u64,
+    pub address: u64,
+    pub pc: u64,
+    pub state: u64,
+}
+
+impl DebugEvent {
+    pub const fn to_words(self) -> [u64; 6] {
+        [
+            self.kind,
+            self.thread,
+            self.syndrome,
+            self.address,
+            self.pc,
+            self.state,
+        ]
+    }
+
+    pub const fn from_words(words: [u64; 6]) -> DebugEvent {
+        DebugEvent {
+            kind: words[0],
+            thread: words[1],
+            syndrome: words[2],
+            address: words[3],
+            pc: words[4],
+            state: words[5],
+        }
+    }
+}
+
+/// A thread of a debugged process (`INFO_DEBUG_THREAD`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DebugThread {
+    pub number: u64,
+    pub state: ThreadState,
+    pub priority: u64,
+    pub cpu: u64,
+}
+
+/// A mapping of a debugged process (`INFO_DEBUG_MAPPING`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DebugMapping {
+    pub start: u64,
+    pub pages: u64,
+    pub access: u64,
+    pub kind: u64,
 }
 
 /// A time budget (spec 8, 11), in counter ticks: the budget for each period,
@@ -2440,7 +2594,7 @@ mod tests {
         assert_eq!((INFO_PROCESS_TIME, POLICY_TAIL), (14, 256));
         assert_eq!(INFO_LABEL, 11);
         assert_eq!(Call::ObjectInfo.number(), 27);
-        assert_eq!(Call::ALL.len(), 41);
+        assert_eq!(Call::ALL.len(), 43);
     }
 
     #[test]
@@ -2505,8 +2659,9 @@ mod tests {
 
     #[test]
     fn call_numbers_are_dense_from_one_but_the_retired() {
-        assert_eq!(Call::ALL.len(), 41);
-        let numbers = (1..=Call::HIGHEST).filter(|n| !RETIRED_CALLS.contains(n));
+        assert_eq!(Call::ALL.len(), 43);
+        // 44 belongs to the watchdog of services, which comes apart.
+        let numbers = (1..=Call::HIGHEST).filter(|n| !RETIRED_CALLS.contains(n) && *n != 44);
         for (call, n) in Call::ALL.iter().zip(numbers) {
             assert_eq!(call.number(), n);
             assert_eq!(Call::from_number(n), Some(*call));
@@ -2523,7 +2678,24 @@ mod tests {
         ] {
             assert_eq!(Call::from_number(n), None);
         }
-        assert_eq!(KERNEL_CALL_SLOTS, 44);
+        assert_eq!(KERNEL_CALL_SLOTS, 47);
+    }
+
+    #[test]
+    fn a_debug_session_has_its_numbers() {
+        assert_eq!(Call::DebugAttach.number(), 45);
+        assert_eq!(Call::DebugControl.number(), 46);
+        assert_eq!((DEBUG_STOP, DEBUG_RESUME), (1, 2));
+        assert_eq!((DEBUG_ONLY, DEBUG_PASS), (1, 2));
+        assert_eq!((DEBUG_BIT_STOPPED, DEBUG_BIT_ENDED), (1, 2));
+        assert_eq!(
+            (INFO_DEBUG_EVENT, INFO_DEBUG_THREAD, INFO_DEBUG_MAPPING),
+            (25, 26, 27)
+        );
+        assert_eq!(ObjectKind::Debug.code(), 11);
+        assert_eq!(ObjectKind::from_code(11), ObjectKind::Debug);
+        assert_eq!(PROCESS_RIGHTS, OWNER_RIGHTS | Rights::DEBUG);
+        assert_eq!(SESSION_RIGHTS, Rights::MANAGE | Rights::TRANSFER);
     }
 
     #[test]
@@ -2715,7 +2887,7 @@ mod tests {
             parse_info(word),
             (ObjectKind::Channel, Rights::SEND | Rights::TRANSFER)
         );
-        for code in 1..=10 {
+        for code in 1..=11 {
             let kind = ObjectKind::from_code(code);
             assert_ne!(kind, ObjectKind::Unknown(code));
             assert_eq!(kind.code(), code);
@@ -2723,8 +2895,8 @@ mod tests {
         }
         assert_eq!(ObjectKind::from_code(0), ObjectKind::Unknown(0));
         assert_eq!(
-            parse_info(11 << 32 | 0b100),
-            (ObjectKind::Unknown(11), Rights::SEND)
+            parse_info(12 << 32 | 0b100),
+            (ObjectKind::Unknown(12), Rights::SEND)
         );
     }
 

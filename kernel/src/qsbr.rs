@@ -30,9 +30,17 @@ pub fn init() {
     GRACE.begin();
 }
 
-/// Objects retired and not freed yet, on all CPUs: the way out of the kernel
-/// looks at it first, so that the check costs it one load.
+/// What the way out of the kernel looks at first, so that the check costs it
+/// one load: in the low half the objects retired and not freed yet and the
+/// waits for every CPU, in the high half the waits for a set of CPUs
+/// (`begin_wait_in`).
 static PENDING: AtomicU32 = AtomicU32::new(0);
+
+/// One wait for a set of CPUs in PENDING.
+const MASKED: u32 = 1 << 16;
+
+/// For each CPU the waits for a set of CPUs that name it.
+static WAITED: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
 
 /// What a retired object keeps for the list: its link, its epoch and what
 /// frees it. An object that is retired has one.
@@ -104,6 +112,23 @@ pub fn pending() -> bool {
 /// The retired objects one section frees at most (`reclaim`): the way out of
 /// the kernel takes OBJ once between two polls for an interrupt.
 pub const RECLAIM_BATCH: usize = 8;
+
+/// Whether this CPU marks its quiescent point, once `pending` said that
+/// something waits: a wait for a set of CPUs asks only those it names.
+#[inline(never)]
+pub fn wanted() -> bool {
+    let pending = PENDING.load(Relaxed);
+    if pending & (MASKED - 1) != 0 {
+        return true;
+    }
+    let me = cpu::this().index();
+    let named = WAITED[me].load(Relaxed) != 0;
+    #[cfg(feature = "ktest")]
+    if named {
+        counts::MARKS[me].fetch_add(1, Relaxed);
+    }
+    named
+}
 
 /// This CPU is at a quiescent point: the mark, which takes no lock.
 pub fn mark() {
@@ -222,6 +247,78 @@ pub fn kick(epoch: u64) {
     for other in (0..crate::smp::cpus()).filter(|&c| c != me && !GRACE.cpu_passed(c, epoch)) {
         crate::idle::ring(other);
     }
+}
+
+/// The CPUs of `cpus`, or with the deliberate break every CPU that is up.
+fn named(cpus: u32) -> u32 {
+    if cfg!(feature = "break-debug-wait-all") {
+        (1 << crate::smp::cpus()) - 1
+    } else {
+        cpus
+    }
+}
+
+/// `begin_wait` for the CPUs of `cpus` alone, one bit for a CPU: the others
+/// get no interrupt and mark nothing for it. Ends with `end_wait_in` of the
+/// same set.
+pub fn begin_wait_in(cpus: u32) -> u64 {
+    for cpu in set(named(cpus)) {
+        WAITED[cpu].fetch_add(1, Relaxed);
+        #[cfg(feature = "ktest")]
+        counts::RAISED[cpu].fetch_add(1, Relaxed);
+    }
+    PENDING.fetch_add(MASKED, Relaxed);
+    let epoch = GRACE.retire();
+    kick_in(epoch, cpus);
+    epoch
+}
+
+/// The wait that `begin_wait_in` began for `cpus` is over.
+pub fn end_wait_in(cpus: u32) {
+    PENDING.fetch_sub(MASKED, Relaxed);
+    for cpu in set(named(cpus)) {
+        WAITED[cpu].fetch_sub(1, Relaxed);
+    }
+}
+
+/// Whether every CPU of `cpus` passed a quiescent point since `epoch`.
+pub fn passed_in(epoch: u64, cpus: u32) -> bool {
+    GRACE.passed_in(epoch, cpus)
+}
+
+/// `kick` for the CPUs of `cpus` that have not passed a point since `epoch`.
+pub fn kick_in(epoch: u64, cpus: u32) {
+    let all = cfg!(feature = "break-debug-kick-all");
+    let me = cpu::this().index();
+    let cpus = if all {
+        (1 << crate::smp::cpus()) - 1
+    } else {
+        cpus
+    };
+    for other in set(cpus) {
+        if other != me && (all || !GRACE.cpu_passed(other, epoch)) {
+            #[cfg(feature = "ktest")]
+            counts::RINGS[other].fetch_add(1, Relaxed);
+            crate::idle::ring(other);
+        }
+    }
+}
+
+/// The CPUs of a set.
+fn set(cpus: u32) -> impl Iterator<Item = usize> {
+    (0..MAX_CPUS).filter(move |cpu| cpus & (1 << cpu) != 0)
+}
+
+/// What the kernel tests read of the waits for a set of CPUs, for each CPU:
+/// how often it was asked to enter the kernel, how often a wait was raised on
+/// it, and how often it marked a point for one.
+#[cfg(feature = "ktest")]
+pub mod counts {
+    use super::*;
+
+    pub static RINGS: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
+    pub static RAISED: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
+    pub static MARKS: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
 }
 
 /// The counter value at which a wait that begins now has run out: a CPU

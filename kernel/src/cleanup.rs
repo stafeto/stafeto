@@ -437,6 +437,11 @@ pub fn portion() {
                 let _section = crate::obj::lock();
                 crate::budget::clean(b, level)
             }
+            Work::Object(Object::Debug(s)) => {
+                crate::obj::serving_clean(crate::obj::CLEAN_DEBUG);
+                let _section = crate::obj::lock();
+                crate::debug::clean(s, level)
+            }
             Work::Object(Object::Resource) => {
                 unreachable!("the system resource is never queued")
             }

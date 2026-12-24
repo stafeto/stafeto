@@ -4,6 +4,7 @@
 //! The sources of notifications of a channel and their slots (spec 6.5): `Owner`, `Source`, `notify` and `post`.
 
 use super::*;
+use crate::debug::Session as Debugger;
 
 /// Whose slot it is (spec 6.5), which gives the source and the label that
 /// `receive` reports. The slot of label 0 is the channel's own; the slot of
@@ -24,6 +25,9 @@ pub enum Owner {
     Timer(NonNull<Timer>),
     /// An interrupt binding (spec 9).
     Irq(NonNull<Irq>),
+    /// A debug session (crate::debug): its events and the end of its
+    /// process.
+    Debug(NonNull<Debugger>),
     /// The overruns of a time budget (spec 8), which holds the slot.
     Budget(NonNull<Budget>),
     /// A thread's own slot (spec 6.1), which lies in it: its place while
@@ -41,6 +45,7 @@ impl Owner {
             Owner::Timer(_) => abi::Source::Timer,
             Owner::Irq(_) => abi::Source::Interrupt,
             Owner::Budget(_) => abi::Source::Budget,
+            Owner::Debug(_) => abi::Source::Session,
             Owner::Thread(_) => unreachable!("a thread's slot carries no notification"),
         }
     }
@@ -54,6 +59,7 @@ impl Owner {
             Owner::Timer(t) => timer::label(t),
             Owner::Irq(b) => irq::label(b),
             Owner::Budget(b) => budget::label(b),
+            Owner::Debug(s) => crate::debug::label(s),
             Owner::Thread(_) => unreachable!("a thread's slot carries no notification"),
         }
     }
@@ -70,6 +76,7 @@ impl Owner {
             Owner::Timer(t) => timer::retain(t),
             Owner::Irq(b) => irq::retain(b),
             Owner::Budget(b) => budget::retain(b),
+            Owner::Debug(s) => crate::debug::hold(s),
             Owner::Thread(_) => unreachable!("a thread's slot is posted"),
         }
     }
@@ -94,6 +101,8 @@ impl Owner {
             Owner::Irq(b) => unsafe { irq::release(b, cause) },
             // SAFETY: as above.
             Owner::Budget(b) => unsafe { budget::release(b, cause) },
+            // SAFETY: as above.
+            Owner::Debug(s) => unsafe { crate::debug::unref(s, cause) },
         }
     }
 }
