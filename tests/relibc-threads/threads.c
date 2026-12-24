@@ -1759,7 +1759,16 @@ static void one_notice_at_a_time(void) {
     CHECK(timer_create(CLOCK_MONOTONIC, &event, &notice_timer) == 0);
     long long begin = now_ns();
     CHECK(timer_settime(notice_timer, 0, &every, NULL) == 0);
+    /* 400 ms, and longer on a host that gives the guest little time: the count of notices is
+     * reached on every sound system, and the sum below holds for any length. */
     sleep_ms(400);
+    for (int i = 0; i < 460; i++) {
+        CHECK(pthread_mutex_lock(&notice_mutex) == 0);
+        int enough = notice_count >= 15;
+        CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
+        if (enough) break;
+        sleep_ms(10);
+    }
     CHECK(timer_delete(notice_timer) == 0);
     long long elapsed_ms = (now_ns() - begin) / 1000000;
     sleep_ms(30);

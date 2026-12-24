@@ -22,11 +22,11 @@ use proto_wire::Status;
 pub enum Kind {
     /// A FREEZE: the live layer is frozen with the note, and a new live layer stands on it.
     Freeze(Note),
-    /// The layer `layer` is sealed with its root, chain id and bytes.
+    /// The layer `layer` is sealed with its root and bytes; its chain id is worked out here, over
+    /// the chain id of its parent.
     Seal {
         layer: u8,
         root: [u8; 32],
-        chain: [u8; 32],
         bytes: u64,
     },
     /// The layer is marked damaged or healthy.
@@ -308,12 +308,12 @@ pub fn run<B: Bulk>(bulk: &mut B, order: &Order) -> Ended {
         }
     } else {
         match order.kind {
-            Kind::Seal {
-                layer,
-                root,
-                chain,
-                bytes,
-            } => c.sealed(layer, root, chain, bytes),
+            Kind::Seal { layer, root, bytes } => {
+                let Some(chain) = c.chain_over(layer, &root) else {
+                    return failed(l::INVALID);
+                };
+                c.sealed(layer, root, chain, bytes)
+            }
             Kind::Damaged { layer, damaged } => c.with_damaged(layer, damaged),
             Kind::Ino { limit } => {
                 let mut x = c;
@@ -432,6 +432,37 @@ mod tests {
     }
 
     #[test]
+    fn a_seal_works_the_chain_id_out_over_the_parent_and_is_refused_while_the_parent_has_none() {
+        let two = Composition::first()
+            .frozen(5, Note::NONE)
+            .unwrap()
+            .frozen(6, Note::NONE)
+            .unwrap();
+        let mut v = volume();
+        let mut lower = FakeLower::new();
+        let mut bulk = FakeBulk::new(&mut v, &mut lower);
+        let order = |composition, layer: u8| Order {
+            composition,
+            kind: Kind::Seal {
+                layer,
+                root: [layer + 1; 32],
+                bytes: 9,
+            },
+        };
+        let early = run(&mut bulk, &order(two, 1));
+        assert!(!early.committed);
+        assert_eq!(early.code, l::INVALID);
+        let bottom = run(&mut bulk, &order(two, 0));
+        assert!(bottom.committed && bottom.code == 0);
+        let above = run(&mut bulk, &order(bottom.composition, 1));
+        assert!(above.committed && above.code == 0);
+        assert_eq!(
+            above.composition.layer(1).unwrap().chain,
+            Some(crate::manifest::chain(Some(&[1; 32]), &[2; 32]))
+        );
+    }
+
+    #[test]
     fn a_seal_a_flag_and_a_raise_write_the_layers_they_change() {
         let frozen = Composition::first().frozen(5, Note::NONE).unwrap();
         let mut v = volume();
@@ -445,7 +476,6 @@ mod tests {
                 kind: Kind::Seal {
                     layer: 0,
                     root: [1; 32],
-                    chain: [1; 32],
                     bytes: 99,
                 },
             },
@@ -453,6 +483,8 @@ mod tests {
         assert!(sealed.committed);
         let l0 = *sealed.composition.layer(0).unwrap();
         assert!(l0.sealed && l0.bytes == 99 && l0.root == Some([1; 32]));
+        // The layer at the bottom has its root for chain id.
+        assert_eq!(l0.chain, l0.root);
         let bad = run(
             &mut bulk,
             &Order {
