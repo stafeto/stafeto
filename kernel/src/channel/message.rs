@@ -657,8 +657,9 @@ unsafe fn settle_loan(k: &mut Locked<'_>, t: NonNull<Thread>) {
 /// it); `k` is the locked scheduler.
 pub unsafe fn pay_loan(k: &mut Locked<'_>, t: NonNull<Thread>, lent: u64, now: u64) {
     // SAFETY: the caller's promise; a client whose token is taken and that
-    // waits for a reply from `t`'s process is alive, and its CPU touches
-    // nothing of its budget until its wake, which is under OBJ.
+    // waits for a reply from `t`'s process is alive, and until its wake its
+    // CPU touches its budget only when the budget's event fires, under OBJ,
+    // which this section holds.
     unsafe {
         let token = (*t.as_ptr()).boost_token;
         if token == 0 || lent == 0 {

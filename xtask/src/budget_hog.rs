@@ -693,6 +693,7 @@ fn host_breaks() -> Result<(), String> {
         "break-budget-exit-no-charge",
         "break-budget-early-replenish",
         "break-budget-full-queue-delay",
+        "break-budget-blocked-no-event",
     ] {
         let out =
             std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))

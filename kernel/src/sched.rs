@@ -382,10 +382,11 @@ pub unsafe fn boost(k: &mut Locked<'_>, t: NonNull<Thread>, level: u8, ceiling: 
 }
 
 /// A boost of `t` to `level` with no command, for a thread that runs on this
-/// CPU or waits. Another CPU may do it for a thread that waits only: its CPU
-/// touches nothing of it until the end of its wait, which only a section
-/// under OBJ gives (`wake`), and a waiting thread stands in no ready queue,
-/// so the boost changes its level and nothing else (`Scheduler::boost`).
+/// CPU or waits. Another CPU may do it for a thread that waits only: until
+/// the end of its wait its CPU touches it in sections under OBJ alone (the
+/// event of its budget, and the wake), and a waiting thread stands in no
+/// ready queue, so the boost changes its level and nothing else
+/// (`Scheduler::boost`).
 /// A thread that is ready or runs on another CPU takes a command
 /// (`boost`). Checked in the test build.
 ///
