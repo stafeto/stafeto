@@ -5123,6 +5123,51 @@ mod hashing_tests {
         );
     }
 
+    /// The loop asks for a write at every notice, and a change job may hold the lock over many of
+    /// them. The chain id is three blocks of SHA-256, so asking hashes nothing: the thread that
+    /// writes COMPOSITION computes the chain id, once for the seal.
+    #[test]
+    fn a_seal_that_waits_for_the_lock_of_a_change_hashes_no_chain_id_in_the_loop() {
+        let hashed = || crate::manifest::CHAINS_HASHED.with(|n| n.get());
+        let mut world = World::new();
+        let mut core = world.core(volume());
+        ready(&mut core);
+        assert_eq!(freeze_with(&mut core, b"one"), Ok((0, 1)));
+        settle_hash(&mut core);
+        open(&mut core, 0, creating(f::READ_WRITE, 0o644), "/etc/second").unwrap();
+        assert_eq!(freeze_with(&mut core, b"two"), Ok((1, 2)));
+        // The seal of the second layer has ended, and a change job holds the lock.
+        let o = core.seal_wanted().unwrap();
+        assert_eq!(o.layer, 1);
+        core.job_started(o.place);
+        let e = run_job(&mut core, &o);
+        core.job_ended(&e);
+        // The writes that are due before the seal (a block of file numbers) are no part of this.
+        core.hash.ino_hold = true;
+        assert!(core.work.lock(3));
+        let before = hashed();
+        for _ in 0..5 {
+            assert!(core.write_wanted().is_none());
+        }
+        assert_eq!(
+            hashed() - before,
+            0,
+            "the loop hashed while the lock was held"
+        );
+        // The lock is free: the order goes out with no hash in the loop, and the write makes one.
+        core.work.unlock(3);
+        let order = core.write_wanted().unwrap();
+        assert!(matches!(order.kind, commit::Kind::Seal { layer: 1, .. }));
+        assert_eq!(hashed() - before, 0, "the loop hashed for its order");
+        let ended = {
+            let mut bulk = FakeBulk::new(&mut core.volume, &mut core.lower);
+            commit::run(&mut bulk, &order)
+        };
+        assert_eq!(hashed() - before, 1);
+        assert!(core.write_done(&ended).is_ok());
+        assert!(core.composition.layer(1).unwrap().sealed);
+    }
+
     #[test]
     fn a_seal_that_fails_leaves_the_layer_unsealed_and_is_not_tried_again_in_this_instance() {
         let mut world = World::new();
