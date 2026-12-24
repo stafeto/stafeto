@@ -822,7 +822,11 @@ def link_rust(source: Path, output: Path, work: Path) -> None:
     """A Rust program with std on libc.so: the standard library of the musl
     target, which has musl's layouts as relibc has, linked by the recipe of
     3.12.3. The libraries std names are empty archives (the symbols live in
-    libc.so), libgcc_s is the target's libunwind."""
+    libc.so), libgcc_s is the target's libunwind.
+
+    std is built again by the pinned nightly (-Z build-std), as the layer's core
+    is: the prebuilt one lacks the fix of Cortex-A53 erratum 835769, and the
+    build of an image refuses its instruction pairs."""
     work.mkdir()
     sysroot = Path(run("rustc", "--print", "sysroot", capture=True, cwd=ROOT).stdout.strip())
     unwind = sysroot / "lib/rustlib" / RUST_TARGET / "lib/self-contained/libunwind.a"
@@ -838,11 +842,27 @@ def link_rust(source: Path, output: Path, work: Path) -> None:
     linker.chmod(0o755)
     args = [*PROGRAM_LD, "-z", "nocopyreloc", "--dynamic-linker=/lib/ld.so", "--no-pie",
             str(SYSROOT / "lib" / "crt1.o")]
-    run("rustc", "--edition", "2024", "--target", RUST_TARGET, "-Copt-level=2", "-Cstrip=symbols",
+    name = source.stem
+    (work / "Cargo.toml").write_text(
+        f'[package]\nname = "{name}"\nversion = "0.0.0"\nedition = "2024"\n\n'
+        f'[[bin]]\nname = "{name}"\npath = "{source}"\n\n'
+        '[profile.release]\nopt-level = 2\nstrip = "symbols"\n\n[workspace]\n')
+    env = dict(os.environ)
+    for variable in ("RUSTUP_TOOLCHAIN", "RUSTC", "RUSTFLAGS"):
+        env.pop(variable, None)
+    nightly = run("rustup", "run", TOOLCHAIN, "rustc", "--print", "sysroot",
+                  capture=True).stdout.strip()
+    cargo_home = os.environ.get("CARGO_HOME", str(Path.home() / ".cargo"))
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join([
         "-Ctarget-feature=-crt-static,+fix-cortex-a53-835769", "-Crelocation-model=pic",
-        "-Crelro-level=off", "-Clink-self-contained=no", "-Clinker-flavor=ld", f"-Clinker={linker}",
-        f"-Lnative={work}", *(f"-Clink-arg={a}" for a in args),
-        f"--remap-path-prefix={ROOT}=/stafeto", "-o", output, source, cwd=ROOT)
+        "-Crelro-level=off", "-Clink-self-contained=no", "-Clinker-flavor=ld",
+        f"-Clinker={linker}", f"-Lnative={work}", *(f"-Clink-arg={a}" for a in args),
+        *(f"--remap-path-prefix={path}={fixed}" for path, fixed in
+          ((ROOT, "/stafeto"), (nightly, "/rust"), (cargo_home, "/cargo")))])
+    env["CARGO_TARGET_DIR"] = str(OUT / "rust")
+    run("cargo", f"+{TOOLCHAIN}", "build", "--release", "--target", RUST_TARGET,
+        "-Zbuild-std=std,panic_unwind", "--manifest-path", work / "Cargo.toml", cwd=ROOT, env=env)
+    shutil.copyfile(OUT / "rust" / RUST_TARGET / "release" / name, output)
 
 
 def probes_stamp() -> str:
