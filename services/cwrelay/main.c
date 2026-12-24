@@ -28,6 +28,15 @@ extern void relay_console_poll(uint64_t unix_ms, int (*offer)(void *, uint64_t, 
                                void *context);
 extern void relay_console_counts(uint64_t out[4]);
 extern void relay_reply(uint32_t number, uint32_t outcome);
+/* src/system.rs: the figures of the system and the request of metrics with the counters of the
+ * program (`own`, the order of otlp_metrics::names::OWN). */
+struct report {
+    const uint8_t *body;
+    size_t length;
+    uint64_t collect_us, processes, source_errors;
+};
+extern void relay_metrics(const uint64_t own[14], const char *instance, const char *region,
+                          uint64_t unix_ns, struct report *);
 
 enum {
     /* proto_init::relay outcomes. */
@@ -242,13 +251,20 @@ int main(int argc, char **argv)
         if (relay.config.metrics && now >= metrics_at) {
             metrics_at = now + relay.config.metrics;
             uint64_t kb = relay_memory_kb(), cpu = cpu_ms();
-            static uint8_t body[2048];
+            uint64_t own[14] = {relay.sent,      relay.refused,  relay.retries, relay.dropped,
+                                relay.partial,   relay.refreshes, relay.circuits, queued,
+                                kb,              cpu,            counts[0],     counts[1],
+                                counts[2],       counts[3]};
             struct timespec t;
+            struct report report;
             clock_gettime(CLOCK_REALTIME, &t);
-            size_t n = encode_metrics(body, sizeof body, &relay, queued, kb, cpu, counts,
-                                      (uint64_t)t.tv_sec * 1000000000ULL + (uint64_t)t.tv_nsec);
-            if (n)
-                deliver(&relay, METRICS, body, n, now);
+            relay_metrics(own, relay.instance, relay.region,
+                          (uint64_t)t.tv_sec * 1000000000ULL + (uint64_t)t.tv_nsec, &report);
+            if (report.length)
+                deliver(&relay, METRICS, report.body, report.length, now);
+            say("cwrelay: metrics %zu bytes, collected in %llu us, %llu processes, source errors %llu",
+                report.length, (unsigned long long)report.collect_us,
+                (unsigned long long)report.processes, (unsigned long long)report.source_errors);
             say("cwrelay: console lost %llu malformed %llu refused %llu terminal %llu bytes",
                 (unsigned long long)counts[0], (unsigned long long)counts[1],
                 (unsigned long long)counts[2], (unsigned long long)counts[3]);

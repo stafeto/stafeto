@@ -1,0 +1,368 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! The figures of the system in `net-cwrelay` (#1274), read from the report the fake writes
+//! of each metrics request (`DIR/series`): the names, units, kinds and labels; the calendar
+//! start of each counter, which stays; counters that never go back; the three modes of a CPU,
+//! which add to the time between two reports; CPU time under a busy loop; and the bytes of the
+//! wire against a download and an upload of a known size.
+
+use std::collections::BTreeMap;
+
+use super::*;
+
+/// The size of the file of the check, as `tools/cwrelay_fake.py` has it (`BLOB`).
+const BLOB: u64 = 2 * 1024 * 1024;
+/// What the headers, the acknowledgements and the reporter's own requests may add to a transfer.
+const EXTRA: u64 = BLOB * 15 / 100 + 384 * 1024;
+const SECOND: f64 = 1e9;
+const WITHIN: Duration = Duration::from_secs(180);
+
+#[derive(Clone, Debug, PartialEq)]
+struct Point {
+    unit: String,
+    kind: String,
+    start: u64,
+    value: f64,
+}
+
+#[derive(Clone, Debug, Default)]
+struct Report {
+    time: u64,
+    bytes: u64,
+    resource: Vec<String>,
+    series: BTreeMap<String, Point>,
+}
+
+impl Report {
+    fn value(&self, key: &str) -> Result<f64, String> {
+        self.series
+            .get(key)
+            .map(|p| p.value)
+            .ok_or_else(|| format!("no series {key} in {:?}", self.series.keys()))
+    }
+}
+
+fn parse(text: &str) -> Vec<Report> {
+    let mut reports: Vec<Report> = Vec::new();
+    for line in text.lines() {
+        let words: Vec<&str> = line.split('\t').collect();
+        match words[..] {
+            ["report", time, bytes] => reports.push(Report {
+                time: time.parse().unwrap_or(0),
+                bytes: bytes.parse().unwrap_or(0),
+                ..Report::default()
+            }),
+            ["resource", ..] => {
+                if let Some(r) = reports.last_mut() {
+                    r.resource = words[1..].iter().map(|w| (*w).to_owned()).collect();
+                }
+            }
+            [key, unit, kind, start, value] => {
+                if let Some(r) = reports.last_mut() {
+                    r.series.insert(
+                        key.to_owned(),
+                        Point {
+                            unit: unit.to_owned(),
+                            kind: kind.to_owned(),
+                            start: start.parse().unwrap_or(0),
+                            value: value.parse().unwrap_or(f64::NAN),
+                        },
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    reports
+}
+
+fn reports(fake: &Fake) -> Vec<Report> {
+    parse(&std::fs::read_to_string(fake.dir.join("series")).unwrap_or_default())
+}
+
+/// The first report whose number is at least `count` (the reports so far), pumping the console.
+fn report_after(fake: &Fake, run: &mut qemu::Run, count: usize) -> Result<Report, String> {
+    let until = Instant::now() + WITHIN;
+    loop {
+        if let Some(r) = reports(fake).into_iter().nth(count) {
+            return Ok(r);
+        }
+        if Instant::now() > until {
+            return Err(format!("no metrics report number {}", count + 1));
+        }
+        let _ = run.expect_line("a new line", |_| false, Duration::from_millis(500));
+    }
+}
+
+/// The name, unit and kind of each series of the system, and how many points it has on `cpus`.
+fn shape(r: &Report) -> Result<usize, String> {
+    let cpus = r
+        .series
+        .keys()
+        .filter(|k| k.starts_with("system.cpu.time{cpu.mode=idle,"))
+        .count();
+    let mut want = vec![
+        ("system.uptime{}".to_owned(), "s", "gauge"),
+        ("stafeto.thread.count{}".to_owned(), "{thread}", "sum"),
+    ];
+    for cpu in 0..cpus {
+        for mode in ["user", "system", "idle"] {
+            want.push((
+                format!("system.cpu.time{{cpu.mode={mode},cpu.logical_number={cpu}}}"),
+                "s",
+                "counter",
+            ));
+        }
+    }
+    for state in ["used", "available"] {
+        want.push((
+            format!("system.memory.usage{{system.memory.state={state}}}"),
+            "By",
+            "sum",
+        ));
+    }
+    for state in ["running", "sleeping", "stopped", "defunct"] {
+        want.push((
+            format!("system.process.count{{process.state={state}}}"),
+            "{process}",
+            "sum",
+        ));
+    }
+    for direction in ["receive", "transmit"] {
+        for (name, unit, device) in [
+            ("system.network.io", "By", "network.interface.name"),
+            (
+                "system.network.packet.count",
+                "{packet}",
+                "system.device.name",
+            ),
+            (
+                "system.network.packet.dropped",
+                "{packet}",
+                "network.interface.name",
+            ),
+        ] {
+            want.push((
+                format!("{name}{{{device}=eth0,network.io.direction={direction}}}"),
+                unit,
+                "counter",
+            ));
+        }
+    }
+    for (key, unit, kind) in &want {
+        match r.series.get(key) {
+            Some(p)
+                if p.unit == *unit && p.kind == *kind && (p.start != 0) == (*kind == "counter") =>
+            {
+                if p.start > r.time {
+                    return Err(format!("{key} starts after its report: {p:?}"));
+                }
+            }
+            other => return Err(format!("{key} ({unit}, {kind}): {other:?}")),
+        }
+    }
+    let system = r
+        .series
+        .keys()
+        .filter(|k| !k.starts_with("cwrelay."))
+        .count();
+    if cpus == 0 || system != want.len() {
+        return Err(format!(
+            "{system} series of the system, {} expected: {:?}",
+            want.len(),
+            r.series.keys()
+        ));
+    }
+    for label in [
+        "service.name=stafeto-cwrelay",
+        "host.id=i-0123456789abcdef0",
+        "service.instance.id=i-0123456789abcdef0",
+        "cloud.provider=aws",
+    ] {
+        if !r.resource.iter().any(|l| l == label) {
+            return Err(format!("no label {label}: {:?}", r.resource));
+        }
+    }
+    if !r.resource.iter().any(|l| l.starts_with("cloud.region=")) {
+        return Err(format!("no region: {:?}", r.resource));
+    }
+    if r.value("system.memory.usage{system.memory.state=used}")? <= 0.0
+        || r.value("system.process.count{process.state=running}")? < 1.0
+        || r.value("stafeto.thread.count{}")? < 1.0
+        || r.value("system.uptime{}")? <= 0.0
+        || r.value("cwrelay.source_errors{}")? != 0.0
+    {
+        return Err(format!("a figure is not believable: {:?}", r.series));
+    }
+    Ok(cpus)
+}
+
+/// The counters of every report against the one before: the same start, no value lower.
+fn monotonic(all: &[Report]) -> Result<(), String> {
+    for pair in all.windows(2) {
+        for (key, now) in pair[1].series.iter().filter(|(_, p)| p.kind == "counter") {
+            let Some(before) = pair[0].series.get(key) else {
+                continue;
+            };
+            if now.start != before.start || now.value < before.value {
+                return Err(format!("{key} went back or moved: {before:?} then {now:?}"));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The busy seconds of all CPUs from `a` to `b` over the seconds between them, and the check that
+/// the three modes of each CPU add to that time.
+fn busy(a: &Report, b: &Report, cpus: usize) -> Result<f64, String> {
+    let between = b.time.saturating_sub(a.time) as f64 / SECOND;
+    let mut total = 0.0;
+    for cpu in 0..cpus {
+        let mut sum = 0.0;
+        for mode in ["user", "system", "idle"] {
+            let key = format!("system.cpu.time{{cpu.mode={mode},cpu.logical_number={cpu}}}");
+            let gained = b.value(&key)? - a.value(&key)?;
+            sum += gained;
+            if mode != "idle" {
+                total += gained;
+            }
+        }
+        if (sum - between).abs() > 0.1 + between * 0.03 {
+            return Err(format!(
+                "the modes of CPU {cpu} add to {sum:.3} s over {between:.3} s"
+            ));
+        }
+    }
+    Ok(total / between)
+}
+
+/// Waits for two reports from now on: the second is made wholly after this moment.
+fn settled(fake: &Fake, run: &mut qemu::Run) -> Result<Report, String> {
+    let count = reports(fake).len();
+    report_after(fake, run, count + 1)
+}
+
+/// The checks, on a running shell. `at` says what passed.
+pub(super) fn check(run: &mut qemu::Run, fake: &Fake, at: &dyn Fn(&str)) -> Result<(), String> {
+    let first = report_after(fake, run, 0)?;
+    let second = report_after(fake, run, 1)?;
+    let cpus = shape(&first)?;
+    shape(&second)?;
+    monotonic(&reports(fake))?;
+    busy(&first, &second, cpus)?;
+    at(&format!(
+        "metrics: the figures of the system arrive with their names, units, kinds, labels and starts ({cpus} CPUs, {} bytes a report)",
+        second.bytes
+    ));
+
+    let idle_a = settled(fake, run)?;
+    let idle_b = report_after(fake, run, reports(fake).len())?;
+    let idle = busy(&idle_a, &idle_b, cpus)?;
+    run.send("while :; do :; done & LOAD=$!")?;
+    let load_a = settled(fake, run)?;
+    let load_b = report_after(fake, run, reports(fake).len())?;
+    let loaded = busy(&load_a, &load_b, cpus)?;
+    run.send("kill $LOAD")?;
+    if loaded < 0.5 || loaded < idle + 0.3 {
+        return Err(format!(
+            "CPU time does not grow under load: {idle:.2} busy CPUs before, {loaded:.2} with a busy loop"
+        ));
+    }
+    at(&format!(
+        "CPU time grows under load ({idle:.2} busy CPUs, then {loaded:.2}); the modes of each CPU add to the time between reports"
+    ));
+
+    capture(
+        run,
+        &format!(
+            "dd if=/dev/zero of=/tmp/up bs=1024 count={} 2>/dev/null",
+            BLOB / 1024
+        ),
+        "m1",
+        WITHIN,
+    )?;
+    let before = settled(fake, run)?;
+    let got = capture(
+        run,
+        "wget -q -O /dev/null http://169.254.169.254/latest/blob && echo down-$S",
+        "m2",
+        WITHIN,
+    )?;
+    let sent = capture(
+        run,
+        "wget -q -O /dev/null --post-file=/tmp/up http://169.254.169.254/latest/sink && echo up-$S",
+        "m3",
+        WITHIN,
+    )?;
+    if !got.iter().any(|l| l.trim() == "down-ok") || !sent.iter().any(|l| l.trim() == "up-ok") {
+        return Err(format!("the transfers failed: {got:?} {sent:?}"));
+    }
+    let after = settled(fake, run)?;
+    capture(run, "rm /tmp/up", "m4", WITHIN)?;
+    let mut grown = [0; 2];
+    for (grown, direction) in grown.iter_mut().zip(["receive", "transmit"]) {
+        let key = format!(
+            "system.network.io{{network.interface.name=eth0,network.io.direction={direction}}}"
+        );
+        *grown = (after.value(&key)? - before.value(&key)?) as u64;
+        // The other traffic of the interval: the reporter's logs and reports.
+        if !(BLOB..=BLOB + EXTRA).contains(grown) {
+            return Err(format!(
+                "{direction}: {grown} bytes for a transfer of {BLOB}, at most {} expected",
+                BLOB + EXTRA
+            ));
+        }
+        let key = format!(
+            "system.network.packet.count{{system.device.name=eth0,network.io.direction={direction}}}"
+        );
+        if after.value(&key)? <= before.value(&key)? {
+            return Err(format!("{key} did not grow"));
+        }
+    }
+    monotonic(&reports(fake))?;
+    at(&format!(
+        "the bytes of the wire match a transfer of {BLOB} bytes each way within the headers (received {}, sent {})",
+        grown[0], grown[1]
+    ));
+    Ok(())
+}
+
+/// The break `break-metrics-delta`: two reports, and the check of the counters must fail.
+pub(super) fn delta_break(
+    machine: &'static qemu::Machine,
+    kernel: &Path,
+    elf: &Path,
+    image: &Path,
+) -> Result<(), String> {
+    let fake = Fake::start("delta", Some(USER_DATA_ON.as_bytes()))?;
+    let mut run = boot(machine, kernel, image, &fake)?;
+    let result = (|| -> Result<(), String> {
+        run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
+        report_after(&fake, &mut run, 3)?;
+        match monotonic(&reports(&fake)) {
+            Err(why) => {
+                println!("net-cwrelay: the break break-metrics-delta is caught: {why}");
+                Ok(())
+            }
+            Ok(()) => Err("the counters stayed monotonic in the break break-metrics-delta".into()),
+        }
+    })();
+    finish(run, elf, &fake, result, "delta")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_report_is_read_and_a_counter_that_goes_back_is_caught() {
+        let text = "report\t5\t900\nresource\thost.id=i\na{}\tBy\tcounter\t1\t10\n\
+                    report\t6\t900\nresource\thost.id=i\na{}\tBy\tcounter\t1\t9.5\n";
+        let all = parse(text);
+        assert_eq!((all.len(), all[0].time, all[0].bytes), (2, 5, 900));
+        assert_eq!(all[1].resource, ["host.id=i"]);
+        assert!(monotonic(&all).is_err());
+        assert!(monotonic(&all[..1]).is_ok());
+    }
+}

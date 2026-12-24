@@ -10,7 +10,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const SOURCES: [&str; 5] = ["main.c", "config.c", "transport.c", "logs.c", "metrics.c"];
+const SOURCES: [&str; 4] = ["main.c", "config.c", "transport.c", "logs.c"];
 
 fn run(cmd: &mut Command) {
     let status = cmd.status().expect("a build tool is missing");

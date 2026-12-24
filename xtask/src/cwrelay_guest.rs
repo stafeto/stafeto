@@ -25,7 +25,10 @@
 //!    fake received as log text. A control that plants one of them in a file shows the search
 //!    finds it. Then the fake closes every connection (a dead endpoint): the circuit opens, the
 //!    stand-in's batches come back as retries, the program's memory stays where it was; the
-//!    fake answers again and the data goes on.
+//!    fake answers again and the data goes on. Before the outage the figures of the system are
+//!    checked (`cwrelay_guest/metrics.rs`).
+
+mod metrics;
 
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -84,6 +87,9 @@ pub enum Kind {
     BreakRing,
     /// The reader that starts after the user data (a deliberate break of the slow start).
     BreakPoll,
+    /// Counters that go up as their gain since the report before (a deliberate break of the
+    /// metrics).
+    BreakDelta,
     /// The console feed on, and the driver ends with a fault when a client writes the marker
     /// `crash-uart-2` (feature `restart-probe`): init starts it again.
     Restart,
@@ -98,13 +104,14 @@ impl Kind {
             Kind::Traced => "boot-cwrelay-traced.img",
             Kind::BreakRing => "boot-cwrelay-ring.img",
             Kind::BreakPoll => "boot-cwrelay-poll.img",
+            Kind::BreakDelta => "boot-cwrelay-delta.img",
             Kind::Restart => "boot-cwrelay-restart.img",
         }
     }
 }
 
 pub fn programs(kind: Kind) -> &'static [ImageProgram] {
-    static LIST: std::sync::OnceLock<[Vec<ImageProgram>; 7]> = std::sync::OnceLock::new();
+    static LIST: std::sync::OnceLock<[Vec<ImageProgram>; 8]> = std::sync::OnceLock::new();
     let lists = LIST.get_or_init(|| {
         [
             Kind::Mirror,
@@ -114,6 +121,7 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
             Kind::BreakRing,
             Kind::BreakPoll,
             Kind::Restart,
+            Kind::BreakDelta,
         ]
         .map(|kind| {
             let mut programs = if kind == Kind::Traced {
@@ -122,7 +130,9 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
                 net::programs().to_vec()
             };
             programs[0].3 = match kind {
-                Kind::Mirror | Kind::BreakPoll | Kind::Restart => &["table-net-relay", "net-rc"],
+                Kind::Mirror | Kind::BreakPoll | Kind::Restart | Kind::BreakDelta => {
+                    &["table-net-relay", "net-rc"]
+                }
                 Kind::BreakRing => &["table-net-relay", "net-rc", "break-small-ring"],
                 Kind::Plain => &["table-net-relay", "net-rc"],
                 Kind::Early => &["table-net-relay", "net-rc", "break-relay-write"],
@@ -131,6 +141,7 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
             let relay: &'static [&'static str] = match kind {
                 Kind::BreakRing => &["test-routes", "break-small-ring"],
                 Kind::BreakPoll => &["test-routes", "break-poll-late"],
+                Kind::BreakDelta => &["test-routes", "break-metrics-delta"],
                 _ => &["test-routes"],
             };
             programs.push(("cwrelay", "cwrelay", crate::CWRELAY_STACK_SIZE, relay));
@@ -452,8 +463,13 @@ fn run(
         BOOT_PROFILE,
     )?;
     let restart = build_boot_image(Kind::Restart.image(), programs(Kind::Restart), BOOT_PROFILE)?;
+    let delta = build_boot_image(
+        Kind::BreakDelta.image(),
+        programs(Kind::BreakDelta),
+        BOOT_PROFILE,
+    )?;
     let started = Instant::now();
-    // STAFETO_CWRELAY_ONLY=off|binary|early|plain|slow|ring|poll|restart|boot-log-break|on|traced (a comma list) runs one boot, for work on it.
+    // STAFETO_CWRELAY_ONLY=off|binary|early|plain|slow|ring|poll|delta|restart|boot-log-break|on|traced (a comma list) runs one boot, for work on it.
     let only = std::env::var("STAFETO_CWRELAY_ONLY").ok();
     let wanted = |name: &str| {
         part.is_none_or(|p| p.contains(&name))
@@ -485,6 +501,9 @@ fn run(
     }
     if wanted("poll") {
         slow_start(machine, k, e, &poll, "poll")?;
+    }
+    if wanted("delta") {
+        metrics::delta_break(machine, k, e, &delta)?;
     }
     if wanted("restart") {
         driver_restart(machine, k, e, &restart)?;
@@ -1310,6 +1329,8 @@ fn on_steps(run: &mut qemu::Run, fake: &Fake) -> Result<(), String> {
             .next()
             .unwrap_or("")
     ));
+
+    metrics::check(run, fake, &at)?;
 
     // The dead endpoint.
     let before = wait_stats(run, "two stat lines", STEP_WITHIN, |s| s.len() >= 2)?;

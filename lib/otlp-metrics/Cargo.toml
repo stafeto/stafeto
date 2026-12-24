@@ -1,0 +1,19 @@
+[package]
+name = "otlp-metrics"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The OTLP metrics request of the CloudWatch reporter: the figures of the system and its own counters, with no heap"
+
+[lib]
+bench = false
+
+[features]
+# Deliberate break (`cargo xtask net-cwrelay`, #1274): a counter goes up as what it gained since
+# the report before, so its cumulative series goes backwards.
+break-metrics-delta = []
+
+[dependencies]
+pbw = { path = "../pbw" }

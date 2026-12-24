@@ -36,10 +36,12 @@ handshake CPU, full and resumed, and the peak memory are measured on AWS.
   the reader counts them (`cwrelay.console_lost`). Without the feature the logs hold the
   program's own lines. Stream named by the instance id, `CreateLogStream` and `PutLogEvents` in
   batches under the 1 MiB rule.
-- Metrics: its own counters as OTLP gauges (`cwrelay.sent`, `.refused`, `.retries`, `.dropped`,
-  `.partial`, `.refreshes`, `.circuits`, `.log_lines_queued`, `.rss_kb`) every `metrics` seconds,
-  with the instance id as `service.instance.id`, and one console line `cwrelay: stat ...` with the
-  main ones.
+- Metrics: every `metrics` seconds one OTLP request with the figures of the system (CPU time,
+  memory, processes, threads, uptime, the traffic of the wire; the table is in
+  `docs/aws-monitoring.md`) and its own counters as gauges (`cwrelay.*`), with the instance id as
+  `service.instance.id` and `host.id`. `src/system.rs` collects, `lib/otlp-metrics` encodes. Two
+  console lines follow: `cwrelay: metrics ...` (size, time to collect, processes, sources that
+  did not answer) and `cwrelay: stat ...`.
 - Spans: the batches `traced` hands it (`proto_init::relay`): init gives both programs one
   channel and one 64 KiB buffer, mapped for writing in `traced` and read-only here. `traced`
   puts a batch in the buffer and calls the channel with the batch number and its length; the
