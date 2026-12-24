@@ -1,21 +1,25 @@
-# CI probe groups
+# CI shares and probe groups
 
-`ci-scope` feeds the workflow matrix. A full run includes `net-1` and
-`net-2`, six `guests-N` groups and `layer-walk`. The aggregate check `ci`
-requires the matrix to succeed and checks the new names on full runs.
-Network changes select both network groups in the short tier. Drafts keep
-the host check unless `full-ci` is selected. The break family remains `net`.
+`ci-scope` names the areas of a run (the groups of `ci`, `doom-probe`,
+`nginx-probe` and `pkg`), packs every probe, step and command of those areas
+into shares and feeds them to the workflow matrix, one job each
+(`xtask/src/ci_shares.rs`). The aggregate check `ci` requires the matrix to
+succeed, and on full runs the names of the areas. Drafts keep the host check
+unless `full-ci` is selected.
 
-The scheduler places the longest remaining probe in the lightest group,
-separately for guests and network probes. It assigns groups before filtering
-breaks. The two long layer walks have a separate job: their rounded medians
-are 720 and 600 seconds. Ordinary guest probes must stay below 600 seconds.
-The local pool runs the same probes once, so its pinned list stays unchanged.
+The shares are packed by the times of `tests/ci/job-times.tsv`, the longest
+unit first, to about 7 minutes each and at most 43 shares. A unit with no row
+takes a large default; a unit longer than the limit has a share of its own.
+Probes run in the lanes of a group, two at a time; budget probes have shares of
+their own and run one at a time. Host tests hold every job of
+`tests/ci/full-run.txt` in exactly one share. The local pool runs the same
+probes once.
 
 Save successful job logs as `DIR/RUN/JOB.log` (one directory per run).
 Use `gh api --allow-escape-sequences repos/stafeto/stafeto/actions/jobs/ID/logs > DIR/RUN/JOB.log`.
 Run `cargo xtask ci-weights DIR` to inspect the plan and add `--write` to
-update the table. Each run contributes its median successful time per probe.
-One sample keeps the previous estimate. Review the retry maxima separately.
-`cargo xtask ci --plan --jobs 2` reports lane estimates. These exclude runner
+update the weights and the table of times. Each run contributes its median
+successful time per probe. One sample keeps the previous weight and renews the
+row of the table. The rows of steps and commands are written by hand. Review the retry maxima separately.
+`cargo xtask ci --plan --jobs 2` reports the shares and lane estimates. These exclude runner
 setup, queue time, retries and work outside the probe lanes.
