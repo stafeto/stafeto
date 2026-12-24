@@ -7,12 +7,14 @@
 //! sent again.
 #![no_std]
 
-use posix_time::{Anchor, Observation, Snapshot, Time};
+use posix_time::{Snapshot, Time};
 use proto_clock::Method;
 use proto_wire::{Reader, Status, Writer};
 use rt::abi::{Error, MESSAGE_MAX};
 use rt::handle::{Channel, Handle};
 use rt::{service, sys};
+
+pub mod page;
 
 pub struct Client {
     channel: Handle<Channel>,
@@ -134,62 +136,6 @@ impl Client {
             return Ok(memory);
         }
     }
-    pub fn anchor(&self) -> Result<Anchor, Status> {
-        let request = Method::Anchor.header().bytes();
-        let mut buffer = [0; MESSAGE_MAX];
-        let mut reader = Reader::new(self.call(&request, &mut buffer)?);
-        reader.u32()?;
-        let time = Time {
-            seconds: reader.u64()? as i64,
-            nanos: reader.u64()? as i64,
-        };
-        let mono = reader.u64()?;
-        let resolution = reader.u64()?;
-        let generation = reader.u64()?;
-        reader.finish()?;
-        if time.value().is_err() || !(1..=1_000_000_000).contains(&resolution) {
-            return Err(Status::BadSize);
-        }
-        Ok(Anchor {
-            time,
-            mono,
-            resolution,
-            generation,
-        })
-    }
-    /// Exclusive observation consumer for this subscribed session. Consuming
-    /// the interval peak starts a new interval at the sampled current date.
-    pub fn observe(&self) -> Result<Observation, Status> {
-        let request = Method::Observe.header().bytes();
-        let mut buffer = [0; MESSAGE_MAX];
-        let mut reader = Reader::new(self.call(&request, &mut buffer)?);
-        reader.u32()?;
-        let time = Time {
-            seconds: reader.u64()? as i64,
-            nanos: reader.u64()? as i64,
-        };
-        let mono = reader.u64()?;
-        let resolution = reader.u64()?;
-        let generation = reader.u64()?;
-        let high = reader.u64()?;
-        let low = reader.u64()?;
-        reader.finish()?;
-        let peak = i128::try_from((u128::from(high) << 64) | u128::from(low))
-            .map_err(|_| Status::BadSize)?;
-        if time.value().is_err() || !(1..=1_000_000_000).contains(&resolution) {
-            return Err(Status::BadSize);
-        }
-        let value = Observation {
-            anchor: Anchor {
-                time,
-                mono,
-                resolution,
-                generation,
-            },
-            peak,
-        };
-        Ok(value)
-    }
     /// SET: the service sets the date once, whatever signals come while
     /// the caller waits for the reply. `identity` is the caller's identity
     /// session of the process service (a copy of it goes with the request:
@@ -203,7 +149,12 @@ impl Client {
         request.u64(time.seconds as u64)?;
         request.u64(time.nanos as u64)?;
         let Some(identity) = identity else {
-            return self.unit(request.as_bytes());
+            loop {
+                match self.unit(request.as_bytes()) {
+                    Err(s) if s == Status::from_code(proto_clock::AGAIN) => continue,
+                    result => return result,
+                }
+            }
         };
         // The copy of the identity goes with the first SET of the session,
         // and again when the service answers PERMISSION to a SET without
@@ -226,6 +177,7 @@ impl Client {
     /// DUPLICATE: the service has the process service vouch for it) when
     /// given.
     fn set_with(&self, request: &[u8], identity: Option<&Handle<Channel>>) -> Result<(), Status> {
+        // AGAIN: the service could not publish in time and did nothing.
         loop {
             let rights =
                 rt::abi::Rights::NOTIFY | rt::abi::Rights::TRANSFER | rt::abi::Rights::DUPLICATE;
@@ -246,6 +198,7 @@ impl Client {
                 return Err(Status::BadSize);
             }
             return match Status::from_code(Reader::new(bytes).u32()?) {
+                s if s == Status::from_code(proto_clock::AGAIN) => continue,
                 Status::Ok if bytes == proto_wire::reply(Status::Ok) => Ok(()),
                 Status::Ok => Err(Status::BadSize),
                 status => Err(status),

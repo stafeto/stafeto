@@ -204,8 +204,8 @@ pub fn settime(
         let setting = (value != 0).then(|| {
             let deadline = if !absolute {
                 posix_timerfd::relative(at, value)
-            } else if let Some((calendar, mono)) = anchor {
-                posix_timerfd::monotonic_of_realtime(i128::from(value), calendar, mono)
+            } else if let Some((anchor, _)) = anchor {
+                anchor.when(i128::from(value)).unwrap_or(u64::MAX)
             } else {
                 value
             };

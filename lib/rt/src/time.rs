@@ -62,6 +62,66 @@ pub fn now_relaxed() -> u64 {
     ticks
 }
 
+/// The counter, and then `word` read after it: the load takes its address from the counter's
+/// value, so no processor makes it before the counter is read (as Linux's
+/// `arch_counter_enforce_ordering`). For a snapshot that a moving counter word guards.
+#[inline(always)]
+pub fn now_then_load(word: &core::sync::atomic::AtomicU64) -> (u64, u64) {
+    let ticks: u64;
+    let value: u64;
+    // SAFETY: reading the counter has no side effects; the load reads the aligned word the
+    // reference names, at an offset of zero computed from the counter.
+    unsafe {
+        asm!(
+            "isb",
+            "mrs {ticks}, cntvct_el0",
+            "eor {zero}, {ticks}, {ticks}",
+            "ldr {value}, [{word}, {zero}]",
+            ticks = out(reg) ticks,
+            value = out(reg) value,
+            zero = out(reg) _,
+            word = in(reg) word.as_ptr(),
+            options(nostack, preserves_flags),
+        )
+    };
+    (ticks, value)
+}
+
+/// Stores `next` into `word` with Release if the counter still stands at or below `limit` and
+/// nothing came between that reading and the store: an exception of any kind (preemption, an
+/// interrupt, a move to another processor, a hypervisor taking the virtual one away) clears the
+/// exclusive monitor and the store writes nothing. The caller is the only writer of `word`.
+/// False when nothing was written.
+#[inline(always)]
+pub fn store_release_before(word: &core::sync::atomic::AtomicU64, next: u64, limit: u64) -> bool {
+    let failed: u32;
+    // SAFETY: the pair reads and writes only the aligned word the reference names; a store
+    // that fails writes nothing, and CLREX leaves the monitor open.
+    unsafe {
+        asm!(
+            "ldxr {old}, [{word}]",
+            "isb",
+            "mrs {ticks}, cntvct_el0",
+            "cmp {ticks}, {limit}",
+            "b.hi 2f",
+            "stlxr {failed:w}, {next}, [{word}]",
+            "b 3f",
+            "2:",
+            "clrex",
+            "mov {failed:w}, #1",
+            "3:",
+            old = out(reg) _,
+            ticks = out(reg) _,
+            failed = out(reg) failed,
+            next = in(reg) next,
+            limit = in(reg) limit,
+            word = in(reg) word.as_ptr(),
+            options(nostack),
+        )
+    };
+    failed == 0
+}
+
 /// The counter's frequency in Hz, CNTFRQ_EL0.
 pub fn frequency() -> u64 {
     let hz: u64;

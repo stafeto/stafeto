@@ -150,8 +150,10 @@ fn instant(clock: i32, absolute: bool, value: Timespec) -> Result<u64, i32> {
     } else if clock == crate::clock::CLOCK_MONOTONIC {
         nanos(value)
     } else {
-        let (calendar, mono) = crate::clock::realtime_anchor()?;
-        nanos(value) - calendar + i128::from(mono)
+        let (anchor, _) = crate::clock::realtime_anchor()?;
+        anchor
+            .when(nanos(value))
+            .map_or(i128::from(u64::MAX), i128::from)
     };
     Ok(target.clamp(i128::from(start), i128::from(u64::MAX)) as u64)
 }

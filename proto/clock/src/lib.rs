@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! Shared clock protocol v5. GET: clock u32; reply status u32, seconds i64,
+//! Shared clock protocol v6. GET: clock u32; reply status u32, seconds i64,
 //! nanos u64, resolution u64, generation u64. SET: seconds i64, nanos i64
 //! and, until the service has one for the session, a handle: a copy of the
 //! caller's identity session of the process service (NOTIFY, TRANSFER,
@@ -10,12 +10,8 @@
 //! place of the one before (an exec gives the session a new image's
 //! identity); reply status alone, PERMISSION unless
 //! the caller's effective UID is 0 (spec 2, 3.1). WATCH: empty body, one NOTIFY channel; reply status.
-//! ANCHOR: empty body; reply status, seconds i64, nanos u64, mono u64,
-//! resolution u64, generation u64. OBSERVE: empty body, subscribed session
-//! with one observation consumer. Same anchor reply, then the high/low u64
-//! words of the nonnegative i128 peak since the previous observation.
 //! PAGE: empty body; reply status and one handle, the service's page of
-//! the CLOCK_REALTIME anchor with MAP_READ (`page` for its layout).
+//! the CLOCK_REALTIME anchor with MAP_READ (`page` for its layout, number 2).
 //! CLONE: empty body; reply status and one handle, a new session (SEND,
 //! TRANSFER) with a label of the service's own, for a child of the
 //! client (spec 2, 3.7; 5c).
@@ -28,7 +24,7 @@
 
 #![no_std]
 use proto_wire::{Header, Reader, Status};
-pub const VERSION: u16 = 5;
+pub const VERSION: u16 = 6;
 pub const REALTIME: u32 = 0;
 pub const MONOTONIC: u32 = 1;
 pub const INVALID: u32 = 400;
@@ -36,14 +32,14 @@ pub const OVERFLOW: u32 = 401;
 pub const FULL: u32 = 402;
 /// EPERM: the caller may not set the clock.
 pub const PERMISSION: u32 = 403;
+/// The page could not be published in time: the request did nothing, send it again.
+pub const AGAIN: u32 = 404;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[repr(u16)]
 pub enum Method {
     Get = 1,
     Set = 2,
     Watch = 5,
-    Anchor = 6,
-    Observe = 7,
     Page = 10,
     Clone = 11,
     VerifySession = 12,
@@ -60,8 +56,6 @@ impl Method {
             1 => Some(Self::Get),
             2 => Some(Self::Set),
             5 => Some(Self::Watch),
-            6 => Some(Self::Anchor),
-            7 => Some(Self::Observe),
             10 => Some(Self::Page),
             11 => Some(Self::Clone),
             12 => Some(Self::VerifySession),
@@ -69,7 +63,7 @@ impl Method {
         }
     }
 }
-pub const METHODS: &[u16] = &[1, 2, 5, 6, 7, 10, 11, 12];
+pub const METHODS: &[u16] = &[1, 2, 5, 10, 11, 12];
 
 /// Decode the complete PAGE reply before accepting custody of its memory.
 pub fn decode_page_reply(bytes: &[u8], handle_count: usize) -> Result<(), Status> {
@@ -132,65 +126,8 @@ mod reply_tests {
     }
 }
 
-/// The page of the CLOCK_REALTIME anchor (spec 2, 3.6): a counter s and
-/// two places. The service writes place (s + 1) mod 2 word by word, then
-/// raises s with Release; a reader takes s with Acquire, place s mod 2
-/// word by word, an Acquire fence, s again, and starts over when s moved.
-/// CLOCK_REALTIME is then the anchor's ns plus the monotonic ns since its
-/// instant.
-pub mod page {
-    use core::sync::atomic::{Ordering, fence};
-    /// The counter s, a u64 word.
-    pub const SEQUENCE: usize = 0;
-    /// The first place; the second follows it.
-    pub const PLACES: usize = 8;
-    /// A place: words of the anchor's ns (low and high halves of an i128),
-    /// its monotonic instant in ns, and its generation.
-    pub const LOW: usize = 0;
-    pub const HIGH: usize = 8;
-    pub const MONO: usize = 16;
-    pub const GENERATION: usize = 24;
-    pub const PLACE_SIZE: usize = 32;
-    /// One complete realtime anchor from the shared page.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub struct Anchor {
-        pub value_ns: i128,
-        pub monotonic_ns: u64,
-        pub generation: u64,
-    }
-
-    impl Anchor {
-        /// Add elapsed monotonic nanoseconds with checked signed arithmetic.
-        pub fn realtime_ns(self, monotonic_now: u64) -> Option<i128> {
-            self.value_ns
-                .checked_add(i128::from(monotonic_now.saturating_sub(self.monotonic_ns)))
-        }
-    }
-
-    /// Read one snapshot in six atomic loads. A changed sequence defers it.
-    /// Each call to `load` must read the aligned AtomicU64 at the byte offset
-    /// in the mapped page with the supplied ordering.
-    pub fn read_anchor_once(mut load: impl FnMut(usize, Ordering) -> u64) -> Option<Anchor> {
-        let sequence = load(SEQUENCE, Ordering::Acquire);
-        let place = PLACES + (sequence % 2) as usize * PLACE_SIZE;
-        let low = load(place + LOW, Ordering::Relaxed);
-        let high = load(place + HIGH, Ordering::Relaxed);
-        let monotonic_ns = load(place + MONO, Ordering::Relaxed);
-        let generation = load(place + GENERATION, Ordering::Relaxed);
-        fence(Ordering::Acquire);
-        if load(SEQUENCE, Ordering::Relaxed) != sequence {
-            return None;
-        }
-        Some(Anchor {
-            value_ns: ((u128::from(high) << 64) | u128::from(low)) as i128,
-            monotonic_ns,
-            generation,
-        })
-    }
-
-    /// The size of the object.
-    pub const SIZE: usize = 4096;
-}
+pub mod adjust;
+pub mod page;
 
 #[cfg(test)]
 mod page_tests;

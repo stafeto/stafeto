@@ -1,8 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later WITH GCC-exception-3.1
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! Shared realtime anchor, wide calendar arithmetic and interval history.
+//! The calendar of the clock service, wide calendar arithmetic and the discipline of its rates.
+//! CLOCK_REALTIME as a function of the monotonic time is `proto_clock::page::Anchor`, which every
+//! reader of the page shares.
 #![no_std]
+pub mod discipline;
+use discipline::Discipline;
+use proto_clock::adjust::{Request, State, mask};
+use proto_clock::page::{Anchor, Place, SYNCHRONIZED};
 pub const SECOND: i128 = 1_000_000_000;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Error {
@@ -54,38 +60,6 @@ pub struct Snapshot {
     pub resolution: u64,
     pub generation: u64,
 }
-/// A consistent realtime anchor, valid even when the current date overflows time_t.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Anchor {
-    pub time: Time,
-    pub mono: u64,
-    pub resolution: u64,
-    pub generation: u64,
-}
-/// Interval history belongs to one observing consumer, reset after each sample.
-#[derive(Clone, Copy, Debug)]
-pub struct History {
-    peak: i128,
-}
-impl History {
-    pub fn new(current: i128) -> Self {
-        Self { peak: current }
-    }
-    pub fn see(&mut self, value: i128) {
-        self.peak = self.peak.max(value);
-    }
-    pub fn take(&mut self, current: i128, anchor: Anchor) -> Observation {
-        self.see(current);
-        let peak = self.peak;
-        self.peak = current;
-        Observation { anchor, peak }
-    }
-}
-#[derive(Clone, Copy, Debug)]
-pub struct Observation {
-    pub anchor: Anchor,
-    pub peak: i128,
-}
 /// An absolute deadline keeps signed seconds; negative values are in the past.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Deadline {
@@ -108,22 +82,6 @@ impl Deadline {
     }
     pub fn value(self) -> i128 {
         i128::from(self.seconds) * SECOND + i128::from(self.nanos)
-    }
-    pub fn expired(self, mono: u64, observation: Option<Observation>) -> Result<bool, Error> {
-        if self.clock == proto_clock::MONOTONIC {
-            return Ok(self.value() <= i128::from(mono));
-        }
-        Ok(self.value() <= observation.ok_or(Error::Invalid)?.peak)
-    }
-    /// Return the wide monotonic instant. A new anchor recalculates REALTIME;
-    /// MONOTONIC needs no service reading. Arithmetic cannot wrap far dates.
-    pub fn target(self, anchor: Option<Anchor>) -> Result<i128, Error> {
-        let value = self.value();
-        if self.clock == proto_clock::MONOTONIC {
-            return Ok(value);
-        }
-        let anchor = anchor.ok_or(Error::Invalid)?;
-        Ok(value - anchor.time.value()? + i128::from(anchor.mono))
     }
 }
 /// A sleep keeps relative intervals independent of calendar settings.
@@ -153,18 +111,6 @@ impl Sleep {
     pub fn calendar(self) -> bool {
         matches!(self, Self::Absolute(d) if d.clock == proto_clock::REALTIME)
     }
-    pub fn expired(self, now: u64, observation: Option<Observation>) -> Result<bool, Error> {
-        match self {
-            Self::Relative(end) => Ok(end <= i128::from(now)),
-            Self::Absolute(deadline) => deadline.expired(now, observation),
-        }
-    }
-    pub fn target(self, anchor: Option<Anchor>) -> Result<i128, Error> {
-        match self {
-            Self::Relative(end) => Ok(end),
-            Self::Absolute(deadline) => deadline.target(anchor),
-        }
-    }
     /// Only relative calls return a remainder; absolute calls leave it untouched.
     pub fn remaining(self, now: u64) -> Result<Option<Time>, Error> {
         match self {
@@ -174,61 +120,121 @@ impl Sleep {
     }
 }
 
+/// The calendar the clock service owns: the anchor it publishes and the discipline of its rates.
+/// A change is made on a copy and taken (`published`) once the page has it.
+#[derive(Clone, Copy, Debug)]
 pub struct Clock {
-    value: i128,
-    mono: u64,
+    anchor: Anchor,
     resolution: u64,
-    generation: u64,
+    discipline: Discipline,
 }
 impl Clock {
     pub fn new(mono: u64, hz: u64) -> Result<Self, Error> {
         Ok(Self {
-            value: 0,
-            mono,
+            anchor: Anchor {
+                monotonic_ns: mono,
+                ..Anchor::default()
+            },
             resolution: resolution(hz)?,
-            generation: 0,
+            discipline: Discipline::new(),
         })
     }
     /// A clock whose calendar reads `seconds` after the Unix epoch at `mono`,
     /// still unset (generation 0): the start of a system without a battery clock.
     pub fn starting_at(mono: u64, hz: u64, seconds: i64) -> Result<Self, Error> {
         let mut clock = Self::new(mono, hz)?;
-        clock.value = Time { seconds, nanos: 0 }.value()?;
+        clock.anchor.value_ns = Time { seconds, nanos: 0 }.value()?;
         Ok(clock)
     }
     pub fn current(&self, now: u64) -> Result<i128, Error> {
-        Ok(self.value + i128::from(now.checked_sub(self.mono).ok_or(Error::Invalid)?))
+        if now < self.anchor.monotonic_ns {
+            return Err(Error::Invalid);
+        }
+        self.anchor.realtime_ns(now).ok_or(Error::Overflow)
     }
     pub fn anchor(&self) -> Anchor {
-        Anchor {
-            time: Time::from_value(self.value).expect("valid stored calendar anchor"),
-            mono: self.mono,
-            resolution: self.resolution,
-            generation: self.generation,
+        self.anchor
+    }
+    /// What the page holds of this clock.
+    pub fn place(&self) -> Place {
+        let (max_error, status) = self.discipline.error(self.anchor.monotonic_ns);
+        let unsynchronized = status & proto_clock::adjust::status::UNSYNC != 0;
+        Place {
+            anchor: self.anchor,
+            flags: if unsynchronized { 0 } else { SYNCHRONIZED },
+            max_error,
+            tai: i64::from(self.discipline.tai),
         }
+    }
+    /// The anchor the page took: `place`'s, with the value the publication gave it.
+    pub fn published(&mut self, anchor: Anchor) {
+        self.anchor = anchor;
     }
     pub fn get(&self, id: u32, now: u64) -> Result<Snapshot, Error> {
         let time = match id {
             proto_clock::MONOTONIC => Time::from_mono(now),
-            proto_clock::REALTIME => {
-                let elapsed = now.checked_sub(self.mono).ok_or(Error::Invalid)?;
-                Time::from_value(self.value + i128::from(elapsed))?
-            }
+            proto_clock::REALTIME => Time::from_value(self.current(now)?)?,
             _ => return Err(Error::Invalid),
         };
         Ok(Snapshot {
             time,
             resolution: self.resolution,
-            generation: self.generation,
+            generation: self.anchor.generation,
         })
+    }
+    /// The calendar stands at `value` from `now` on: a step, which ends the slew of the phase.
+    fn step(&mut self, value: i128, now: u64) -> Result<(), Error> {
+        if value < 0 {
+            return Err(Error::Invalid);
+        }
+        self.anchor.generation = self
+            .anchor
+            .generation
+            .checked_add(1)
+            .ok_or(Error::Overflow)?;
+        self.anchor.value_ns = value;
+        self.anchor.monotonic_ns = now;
+        self.discipline.stepped(&mut self.anchor, now);
+        Ok(())
     }
     pub fn set(&mut self, time: Time, now: u64) -> Result<(), Error> {
         let value = time.value()?;
-        let generation = self.generation.checked_add(1).ok_or(Error::Overflow)?;
-        self.value = value / i128::from(self.resolution) * i128::from(self.resolution);
-        self.mono = now;
-        self.generation = generation;
-        Ok(())
+        self.step(
+            value / i128::from(self.resolution) * i128::from(self.resolution),
+            now,
+        )
+    }
+    /// ADJUST at `now`: the step of STEP first, then the rest of the discipline. The answer is
+    /// what was left of a one-time correction before; on an error the clock is as before.
+    pub fn adjust(&mut self, request: Request, now: u64) -> Result<i64, Error> {
+        if request.mask & !mask::ALL != 0 {
+            return Err(Error::Invalid);
+        }
+        let offsets = [mask::OFFSET, mask::SINGLESHOT, mask::STEP];
+        if offsets
+            .iter()
+            .filter(|&&bit| request.mask & bit != 0)
+            .count()
+            > 1
+        {
+            return Err(Error::Invalid);
+        }
+        let mut next = *self;
+        let value = next.current(now)?;
+        if request.mask & mask::STEP != 0 {
+            next.step(value + i128::from(request.offset), now)?;
+        }
+        // The discipline reads the anchor before the value moves to `now`.
+        let old = next.discipline.apply(&mut next.anchor, request, now);
+        if request.mask & mask::STEP == 0 {
+            next.anchor.value_ns = value;
+        }
+        *self = next;
+        Ok(old)
+    }
+    /// What the discipline says at `now`.
+    pub fn state(&self, now: u64) -> State {
+        self.discipline.state(self.anchor, now)
     }
 }
 #[cfg(test)]
@@ -288,136 +294,26 @@ mod tests {
         for invalid in [time(-1, 0), time(0, -1), time(0, 1_000_000_000)] {
             assert_eq!(c.set(invalid, 200), Err(Error::Invalid));
             assert_eq!(c.get(REALTIME, 201).unwrap().time, time(0, 101));
-            assert_eq!(c.generation, 0);
+            assert_eq!(c.anchor.generation, 0);
         }
         assert_eq!(c.get(2, 201), Err(Error::Invalid));
         assert_eq!(c.get(REALTIME, 99), Err(Error::Invalid));
-        c.generation = u64::MAX;
+        c.anchor.generation = u64::MAX;
         assert_eq!(c.set(time(10, 0), 200), Err(Error::Overflow));
         assert_eq!(c.get(REALTIME, 201).unwrap().time, time(0, 101));
     }
     #[test]
-    fn absolute_deadlines_follow_each_clock_and_both_calendar_steps() {
-        let mut clock = Clock::new(100, 1_000_000_000).unwrap();
-        clock.set(time(10, 0), 100).unwrap();
-        let calendar = Deadline::new(REALTIME, 11, 0).unwrap();
-        let mono = Deadline::new(MONOTONIC, 0, 777).unwrap();
-        assert_eq!(calendar.target(Some(clock.anchor())), Ok(1_000_000_100));
-        clock.set(time(12, 0), 200).unwrap();
-        assert_eq!(calendar.target(Some(clock.anchor())), Ok(-999_999_800));
-        assert_eq!(mono.target(Some(clock.anchor())), Ok(777));
-        clock.set(time(1, 0), 300).unwrap();
-        assert_eq!(calendar.target(Some(clock.anchor())), Ok(10_000_000_300));
-        assert_eq!(mono.target(None), Ok(777));
-        assert_eq!(calendar.target(None), Err(Error::Invalid));
-    }
-    #[test]
-    fn deadlines_preserve_past_and_far_future_without_wrapping() {
-        assert_eq!(
-            Deadline::new(MONOTONIC, -1, 999_999_999)
-                .unwrap()
-                .target(None),
-            Ok(-1)
-        );
-        let far = Deadline::new(MONOTONIC, i64::MAX, 999_999_999)
-            .unwrap()
-            .target(None)
-            .unwrap();
-        assert!(far > i128::from(u64::MAX));
-        assert!(u64::try_from(far).is_err());
-        for ns in [-1, 1_000_000_000] {
-            assert_eq!(Deadline::new(REALTIME, 0, ns), Err(Error::Invalid));
-        }
-        assert_eq!(Deadline::new(2, 0, 0), Err(Error::Invalid));
-    }
-    #[test]
-    fn anchor_keeps_deadlines_valid_after_current_time_overflows_time_t() {
-        let mut clock = Clock::new(0, 1_000_000_000).unwrap();
-        clock.set(time(i64::MAX, 999_999_999), 50).unwrap();
-        assert_eq!(clock.get(REALTIME, 51), Err(Error::Overflow));
-        let deadline = Deadline::new(REALTIME, i64::MAX, 999_999_999).unwrap();
-        assert_eq!(deadline.target(Some(clock.anchor())), Ok(50));
-    }
-    #[test]
-    fn interval_peak_preserves_brief_forward_steps_and_resets_for_new_waits() {
-        let mut clock = Clock::new(100, 1_000_000_000).unwrap();
-        clock.set(time(10, 0), 100).unwrap();
-        let mut history = History::new(clock.current(100).unwrap());
-        let deadline = Deadline::new(REALTIME, 11, 0).unwrap();
-        history.see(clock.current(200).unwrap());
-        clock.set(time(12, 0), 200).unwrap();
-        history.see(clock.current(200).unwrap());
-        clock.set(time(10, 0), 300).unwrap();
-        let sample = history.take(clock.current(300).unwrap(), clock.anchor());
-        assert_eq!(deadline.expired(300, Some(sample)), Ok(true));
-        assert!(deadline.target(Some(sample.anchor)).unwrap() > 300);
-        let next = history.take(clock.current(400).unwrap(), clock.anchor());
-        assert_eq!(deadline.expired(400, Some(next)), Ok(false));
-        assert_eq!(
-            Deadline::new(MONOTONIC, 0, 500)
-                .unwrap()
-                .expired(400, Some(sample)),
-            Ok(false)
-        );
-    }
-    #[test]
-    fn relative_sleep_ignores_calendar_steps_and_reports_elapsed_remainder() {
-        for clock in [REALTIME, MONOTONIC] {
-            let sleep = Sleep::new(clock, false, 2, 100, 500).unwrap();
-            assert!(!sleep.calendar());
-            assert_eq!(sleep.target(None), Ok(2_000_000_600));
-            assert_eq!(sleep.expired(2_000_000_599, None), Ok(false));
-            assert_eq!(sleep.expired(2_000_000_600, None), Ok(true));
-            assert_eq!(sleep.remaining(1_000_000_500), Ok(Some(time(1, 100))));
-            assert_eq!(sleep.remaining(3_000_000_000), Ok(Some(Time::ZERO)));
-            let mut model = Clock::new(0, 1_000_000_000).unwrap();
-            for date in [100, 1] {
-                model.set(time(date, 0), 500).unwrap();
-                let sample = Observation {
-                    anchor: model.anchor(),
-                    peak: model.current(500).unwrap(),
-                };
-                assert_eq!(sleep.expired(600, Some(sample)), Ok(false));
-                assert_eq!(sleep.target(Some(sample.anchor)), Ok(2_000_000_600));
-            }
-        }
-    }
-    #[test]
-    fn absolute_sleep_uses_original_clock_and_ignores_remainder() {
-        let sleep = Sleep::new(REALTIME, true, 11, 0, 123).unwrap();
-        assert!(sleep.calendar());
-        assert_eq!(sleep.remaining(456), Ok(None));
-        let mut model = Clock::new(100, 1_000_000_000).unwrap();
-        model.set(time(10, 0), 100).unwrap();
-        let mut history = History::new(model.current(100).unwrap());
-        assert_eq!(sleep.target(Some(model.anchor())), Ok(1_000_000_100));
-        history.see(12 * SECOND);
-        model.set(time(1, 0), 200).unwrap();
-        let sample = history.take(model.current(200).unwrap(), model.anchor());
-        assert_eq!(sleep.expired(200, Some(sample)), Ok(true));
-        assert_eq!(sleep.target(Some(sample.anchor)), Ok(10_000_000_200));
-        let next = history.take(model.current(300).unwrap(), model.anchor());
-        assert_eq!(sleep.expired(300, Some(next)), Ok(false));
-        let mono = Sleep::new(MONOTONIC, true, 0, 999, 100).unwrap();
-        assert!(!mono.calendar());
-        assert_eq!(mono.expired(998, Some(sample)), Ok(false));
-        assert_eq!(mono.expired(999, None), Ok(true));
-    }
-    #[test]
     fn sleep_preserves_largest_duration_without_saturating_deadline() {
         let sleep = Sleep::new(REALTIME, false, i64::MAX, 999_999_999, u64::MAX).unwrap();
-        assert!(sleep.target(None).unwrap() > i128::from(u64::MAX));
-        assert_eq!(sleep.expired(u64::MAX, None), Ok(false));
+        assert!(matches!(sleep, Sleep::Relative(end) if end > i128::from(u64::MAX)));
         assert_eq!(
             sleep.remaining(u64::MAX),
             Ok(Some(time(i64::MAX, 999_999_999)))
         );
-        assert_eq!(
-            Sleep::new(MONOTONIC, false, 0, 0, 123)
-                .unwrap()
-                .expired(123, None),
-            Ok(true)
-        );
+        assert!(matches!(
+            Sleep::new(MONOTONIC, false, 0, 0, 123),
+            Ok(Sleep::Relative(123))
+        ));
     }
     #[test]
     fn sleep_rejects_negative_and_malformed_values_in_both_modes() {
@@ -433,6 +329,43 @@ mod tests {
                     Err(Error::Invalid)
                 ));
             }
+        }
+    }
+    #[test]
+    fn adjust_keeps_the_reading_a_step_moves_it_and_a_set_keeps_the_rate() {
+        let mut c = Clock::starting_at(0, 1_000_000_000, 100).unwrap();
+        let ask = |mask, offset| Request {
+            mask,
+            status: proto_clock::adjust::status::PLL,
+            offset,
+            rate: 1_000,
+            ..Request::default()
+        };
+        let before = c.current(5_000).unwrap();
+        c.adjust(
+            ask(mask::STATUS | mask::OFFSET | mask::RATE, 1_000_000),
+            5_000,
+        )
+        .unwrap();
+        assert_eq!(c.current(5_000), Ok(before));
+        assert_eq!(c.anchor().generation, 0);
+        assert_eq!(c.place().flags, SYNCHRONIZED);
+        assert!(c.state(5_000).offset > 0);
+        c.adjust(ask(mask::STEP, -2_000_000_000), 6_000).unwrap();
+        assert_eq!(c.current(6_000), Ok(before + 1_000 - 2_000_000_000));
+        assert_eq!((c.anchor().generation, c.state(6_000).offset), (1, 0));
+        assert_eq!(c.place().flags, 0);
+        c.set(time(200, 0), 7_000).unwrap();
+        assert_eq!((c.anchor().generation, c.anchor().rate), (2, 1_000));
+        let kept = c.anchor();
+        for bad in [
+            ask(mask::STEP | mask::OFFSET, 0),
+            ask(mask::OFFSET | mask::SINGLESHOT, 0),
+            ask(1 << 30, 0),
+            ask(mask::STEP, i64::MIN),
+        ] {
+            assert_eq!(c.adjust(bad, 8_000), Err(Error::Invalid), "{bad:?}");
+            assert_eq!(c.anchor(), kept);
         }
     }
 }

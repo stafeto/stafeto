@@ -20,3 +20,9 @@ proto-process = { path = "../../proto/process" }
 posix-credentials = { path = "../../lib/posix-credentials" }
 rt = { path = "../../lib/rt" }
 rtc = { path = "../../lib/rtc" }
+
+[features]
+# The probes of the publication (tests): 5 ms between the words of a place and the store of the
+# counter, and the deliberate break of the check of the counter before that store.
+publish-delay = []
+break-publish-late = []
