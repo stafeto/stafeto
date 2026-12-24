@@ -1220,8 +1220,10 @@ fn start_data(
 /// of its first event binding, which init makes here and keeps for the instance (`Instance::msi`):
 /// a copy with MANAGE and TRANSFER goes under the name `msi` (kernel decision llq, 2026-12-18).
 /// The service pins the memory its device reads under it, and init gives the pins back once the
-/// device stopped (`stop`). Returns init's device, None for a record without such a window. The
-/// check of the table keeps the names within the room of the giver.
+/// device stopped (`stop`). Returns init's device, None for a record without such a window. On a
+/// machine without MSI (`msi_device`) the instance gets neither the windows nor the device, and
+/// the service runs without them. The check of the table keeps the names within the room of the
+/// giver.
 fn write_combined(
     record: &Record,
     giver: &mut Giver,
@@ -1230,6 +1232,21 @@ fn write_combined(
     if !table::gives_msi(record) {
         return Ok(None);
     }
+    let Some((rid, _)) = record.bindings.iter().find_map(|b| b.event()) else {
+        return Ok(None);
+    };
+    // The device of an instance that just went is gone once its cleanup ran: a try or two.
+    let mut made = msi_device(record, resource, rid);
+    for _ in 0..MSI_TRIES {
+        if !matches!(made, Err(Error::BadState)) {
+            break;
+        }
+        let _ = sys::yield_now();
+        made = msi_device(record, resource, rid);
+    }
+    let Some(device) = made? else {
+        return Ok(None);
+    };
     for w in record.windows.iter().filter(|w| table::is_start_window(w)) {
         let window = sys::device_window_create(resource, w.base, w.len, abi::WINDOW_WRITE_COMBINE)?;
         let rights = Rights::MAP_READ | Rights::MAP_WRITE | Rights::TRANSFER;
@@ -1237,19 +1254,6 @@ fn write_combined(
         drop(window);
         let _ = giver.give(w.name, only.erase());
     }
-    let Some((rid, _)) = record.bindings.iter().find_map(|b| b.event()) else {
-        return Ok(None);
-    };
-    // The device of an instance that just went is gone once its cleanup ran: a try or two.
-    let mut made = sys::msi_create(resource, rid, table::msi_events(record, rid));
-    for _ in 0..MSI_TRIES {
-        if made != Err(Error::BadState) {
-            break;
-        }
-        let _ = sys::yield_now();
-        made = sys::msi_create(resource, rid, table::msi_events(record, rid));
-    }
-    let device = made?;
     // The service narrows its copy to MANAGE alone (it needs DUPLICATE for that, and drops the
     // copy it was given).
     let copy = sys::handle_duplicate(
@@ -1258,6 +1262,21 @@ fn write_combined(
     )?;
     let _ = giver.give(table::MSI, copy.erase());
     Ok(Some(device))
+}
+
+/// The MSI device of the function `rid` of `record`, for the events the record binds there. None
+/// when the kernel has no message interrupts for the whole machine (`sys::msi_present`): the
+/// service then gets no binding of an event and polls. Every other refusal of msi_create, an
+/// INVALID_ARGS on a machine with MSI among them, is the error.
+pub fn msi_device(
+    record: &Record,
+    resource: &Handle<Resource>,
+    rid: u32,
+) -> Result<Option<Handle<MsiDevice>>, Error> {
+    match sys::msi_create(resource, rid, table::msi_events(record, rid)) {
+        Err(Error::InvalidArgs) if !sys::msi_present(resource)? => Ok(None),
+        made => made.map(Some),
+    }
 }
 
 /// The tries `write_combined` makes at the MSI device while the one of the instance before it

@@ -39,7 +39,7 @@
 //! main thread loads, maps and kills nothing itself, and lets go of no last
 //! handle of an instance (worker.rs).
 
-use crate::worker::{Kept, Loaded, Worker};
+use crate::worker::{self, Kept, Loaded, Worker};
 use abi::{Error, ObjectKind, ProcessState, Rights, Source, ThreadState};
 use bootimg::Program;
 use core::fmt;
@@ -2554,7 +2554,10 @@ impl Init {
     /// service's base priority. A window carries MAP_READ, MAP_WRITE and
     /// TRANSFER (and DUPLICATE when `Window::duplicate`), a binding MANAGE
     /// and TRANSFER: init keeps no copy, and each lives as long as its one
-    /// handle. The errors are those of the calls.
+    /// handle. On a machine without MSI (`worker::msi_device`) the bindings
+    /// of events are left out, name and handle, with one line, and the driver
+    /// polls; netd on virtio-net with MSI-X (`NETD_ITS`, a record of the probes) needs its vector and
+    /// ends. The errors are those of the calls.
     fn objects(
         &self,
         record: &Record,
@@ -2566,13 +2569,15 @@ impl Init {
     ) -> Result<(), Error> {
         // The windows of the start data (`Window::write_combine`) are not in the reply.
         let own = || record.windows.iter().filter(|w| !table::is_start_window(w));
-        let windows = own().map(|w| w.name);
-        let names = windows.chain(record.bindings.iter().map(|b| b.name));
-        for (slot, name) in reply.names.iter_mut().zip(names) {
-            *slot = Name::new(name.as_bytes()).ok();
-        }
-        // The checks of the table keep them within one reply.
+        // The checks of the table keep the names within one reply.
+        let mut names = reply.names.iter_mut();
+        let mut named = |name: &str| {
+            if let Some(slot) = names.next() {
+                *slot = Name::new(name.as_bytes()).ok();
+            }
+        };
         for w in own() {
+            named(w.name);
             let window = sys::device_window_create(&self.resource, w.base, w.len, 0)?;
             let mut rights = Rights::MAP_READ | Rights::MAP_WRITE | Rights::TRANSFER;
             if w.duplicate {
@@ -2595,6 +2600,7 @@ impl Init {
         // The MSI device an instance with a write-combined window has since its start (`held`),
         // which init keeps, serves its events as well.
         let mut msi = None;
+        let mut without_msi = false;
         for (i, b) in record.bindings.iter().enumerate() {
             let (through, priority, session) =
                 match (table::binding_route(record, i, bound.is_some()), bound) {
@@ -2620,11 +2626,18 @@ impl Init {
                 Some((rid, event)) => {
                     let device = match held.or(msi.as_ref()) {
                         Some(device) => device,
-                        None => msi.insert(sys::msi_create(
-                            &self.resource,
-                            rid,
-                            table::msi_events(record, rid),
-                        )?),
+                        None if without_msi => continue,
+                        None => match worker::msi_device(record, &self.resource, rid)? {
+                            Some(device) => msi.insert(device),
+                            None => {
+                                without_msi = true;
+                                rt::println!(
+                                    "init: {}: the machine has no MSI, its events are left out",
+                                    record.name
+                                );
+                                continue;
+                            }
+                        },
                     };
                     let cpu = record.cpus.trailing_zeros();
                     sys::irq_bind_event(device, event, through, priority, cpu)?.binding
@@ -2634,6 +2647,7 @@ impl Init {
             drop(session);
             let only = sys::handle_duplicate(&bound, Rights::MANAGE | Rights::TRANSFER)?;
             drop(bound);
+            named(b.name);
             let _ = handles.push(only.erase());
         }
         Ok(())

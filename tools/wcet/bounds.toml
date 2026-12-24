@@ -344,7 +344,7 @@ why = "one SGI for each CPU that has a command to take: at most kcore::bootinfo:
 [[loop]]
 function = "kernel::syscall::info::object_info"
 key = "980d24f153927ab71a43652002d8716b"
-review = "core/src/ptr/mod.rs:1101 kcore/src/sched.rs:454 kcore/src/sched.rs:480 kernel/src/process/mod.rs:816 kernel/src/sched.rs:879 kernel/src/process/mod.rs:806 kernel/src/syscall/info.rs:142 kernel/src/syscall/info.rs:78 | add:0x390;cmp:0x0;cmp:0x1;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:16;init:add:5"
+review = "core/src/ptr/mod.rs:1101 kcore/src/sched.rs:454 kcore/src/sched.rs:480 kernel/src/process/mod.rs:817 kernel/src/sched.rs:879 kernel/src/process/mod.rs:807 kernel/src/syscall/info.rs:143 kernel/src/syscall/info.rs:78 | add:0x390;cmp:0x0;cmp:0x1;guard:cmn:0x1;guard:cmp:0x17;guard:cmp:16;init:add:5"
 basis = "MAX_THREADS"
 bound = 128
 why = "PROCESS_TIME sums the ticks of each thread of the process under OBJ (process::cpu_time): at most abi::MAX_THREADS = 128 threads"
@@ -352,7 +352,7 @@ why = "PROCESS_TIME sums the ticks of each thread of the process under OBJ (proc
 [[loop]]
 function = "kernel::syscall::info::object_info"
 key = "412d741246e0ea19ca5487b1f10f07fc"
-review = "core/src/option.rs:743 core/src/option.rs:1435 core/src/option.rs:2348 core/src/iter/adapters/flatten.rs:809 core/src/slice/iter/macros.rs:279 core/src/iter/adapters/fuse.rs:98 core/src/iter/adapters/flatten.rs:888 core/src/iter/adapters/flatten.rs:250 core/src/iter/adapters/map.rs:128 core/src/iter/traits/accum.rs:52 core/src/iter/traits/iterator.rs:3674 core/src/iter/adapters/filter.rs:142 kernel/src/process/maps.rs:799 core/src/option.rs:1228 kernel/src/process/maps.rs:798 kernel/src/syscall/info.rs:339 kernel/src/syscall/info.rs:90 | add:0x20;cmp:0x2;cmp:0x2;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:0x9;guard:cmp:0xff;guard:cmp:16;guard:tbnz:0xb;guard:tbz:0x37;subs:0x1"
+review = "core/src/option.rs:743 core/src/option.rs:1435 core/src/option.rs:2348 core/src/iter/adapters/flatten.rs:809 core/src/slice/iter/macros.rs:279 core/src/iter/adapters/fuse.rs:98 core/src/iter/adapters/flatten.rs:888 core/src/iter/adapters/flatten.rs:250 core/src/iter/adapters/map.rs:128 core/src/iter/traits/accum.rs:52 core/src/iter/traits/iterator.rs:3674 core/src/iter/adapters/filter.rs:142 kernel/src/process/maps.rs:799 core/src/option.rs:1228 kernel/src/process/maps.rs:798 kernel/src/syscall/info.rs:348 kernel/src/syscall/info.rs:90 | add:0x20;cmp:0x2;cmp:0x2;guard:cmn:0x1;guard:cmp:0x17;guard:cmp:0x9;guard:cmp:0xff;guard:cmp:16;guard:tbnz:0xb;guard:tbz:0x37;subs:0x1"
 basis = "MAX_MAPPINGS"
 bound = 128
 why = "INFO_LOG with LOG_PEEK_SEEN counts device windows across every mapping of the caller."
@@ -360,7 +360,7 @@ why = "INFO_LOG with LOG_PEEK_SEEN counts device windows across every mapping of
 [[loop]]
 function = "kernel::syscall::info::object_info"
 key = "888a8c65ed449652634fa061a4248f77"
-review = "core/src/sync/atomic.rs:3890 core/src/sync/atomic.rs:2856 kernel/src/syscall/mod.rs:137 core/src/ops/function.rs:310 core/src/option.rs:1163 core/src/iter/adapters/map.rs:107 core/src/iter/traits/iterator.rs:2706 core/src/iter/traits/iterator.rs:3354 core/src/iter/traits/iterator.rs:3255 kernel/src/syscall/mod.rs:138 core/src/ops/try_trait.rs:415 core/src/array/mod.rs:913 core/src/array/mod.rs:155 core/src/array/mod.rs:114 kernel/src/syscall/mod.rs:134 kernel/src/syscall/info.rs:156 kernel/src/syscall/info.rs:79 | add:0x1;add:0x8;cmp:0x2c;guard:cmn:0x1;guard:cmp:0x1;guard:cmp:0x1;guard:cmp:0x1;guard:cmp:0x16;guard:cmp:0x9;guard:cmp:16;guard:tbnz:0xb"
+review = "core/src/sync/atomic.rs:3890 core/src/sync/atomic.rs:2856 kernel/src/syscall/mod.rs:137 core/src/ops/function.rs:310 core/src/option.rs:1163 core/src/iter/adapters/map.rs:107 core/src/iter/traits/iterator.rs:2706 core/src/iter/traits/iterator.rs:3354 core/src/iter/traits/iterator.rs:3255 kernel/src/syscall/mod.rs:138 core/src/ops/try_trait.rs:415 core/src/array/mod.rs:913 core/src/array/mod.rs:155 core/src/array/mod.rs:114 kernel/src/syscall/mod.rs:134 kernel/src/syscall/info.rs:157 kernel/src/syscall/info.rs:79 | add:0x1;add:0x8;cmp:0x2c;guard:cmn:0x1;guard:cmp:0x1;guard:cmp:0x1;guard:cmp:0x1;guard:cmp:0x17;guard:cmp:0x9;guard:cmp:16;guard:tbnz:0xb"
 basis = "reason"
 bound = 64
 why = "the copy of the maxima of the calls (`call_maxima`, KERNEL_STATS x2 = 1): abi::KERNEL_CALL_SLOTS = 44 words; 64 with room"
@@ -368,7 +368,7 @@ why = "the copy of the maxima of the calls (`call_maxima`, KERNEL_STATS x2 = 1):
 [[loop]]
 function = "kernel::syscall::info::object_info"
 key = "8c88a3d45590da775f251f5e5dc3198a"
-review = "kernel/src/thread.rs:872 kernel/src/log.rs:336 kcore/src/log.rs:686 kernel/src/log.rs:333 kernel/src/syscall/info.rs:328 kernel/src/syscall/info.rs:90 | add:0x1;add:0x1;add:0x50;cmp:0x1;cmp:0xb;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:0x9;guard:cmp:0xff;guard:cmp:16;guard:tbnz:0x37;guard:tbnz:0xb"
+review = "kernel/src/thread.rs:872 kernel/src/log.rs:336 kcore/src/log.rs:701 kernel/src/log.rs:333 kernel/src/syscall/info.rs:337 kernel/src/syscall/info.rs:90 | add:0x1;add:0x1;add:0x50;cmp:0x1;cmp:0xb;guard:cmn:0x1;guard:cmp:0x17;guard:cmp:0x9;guard:cmp:0xff;guard:cmp:16;guard:tbnz:0x37;guard:tbnz:0xb"
 basis = "reason"
 bound = 16
 why = "the records `BootLog::peek` copies for object_info LOG of abi::LOG_BOOT: the loop ends at abi::LOG_BATCH = 12 records or at the published length, whichever comes first; 16 with room. Each pass copies one record of 80 bytes into the message buffer (`Record::words` and `thread::write_words`, both of a fixed length with no loop of their own in the image)"
@@ -384,7 +384,7 @@ why = "the pieces of one write to the boot log (`BootLog::add`, one record of up
 [[loop]]
 function = "kernel::syscall::info::object_info"
 key = "f72e9ea42174ba08f7c01d5c600854d3"
-review = "kernel/src/thread.rs:872 kernel/src/log.rs:249 kcore/src/log.rs:379 kernel/src/log.rs:248 kernel/src/syscall/info.rs:350 kernel/src/syscall/info.rs:90 | add:0x1;add:0x1;add:0x28;add:0x50;cmp:0x1;cmp:0xb;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:0x9;guard:cmp:16;guard:subs:0x40;guard:tbnz:0xb;init:sub:0x1"
+review = "kernel/src/thread.rs:872 kernel/src/log.rs:249 kcore/src/log.rs:394 kernel/src/log.rs:248 kernel/src/syscall/info.rs:359 kernel/src/syscall/info.rs:90 | add:0x1;add:0x1;add:0x28;add:0x50;cmp:0x1;cmp:0xb;guard:cmn:0x1;guard:cmp:0x17;guard:cmp:0x9;guard:cmp:16;guard:subs:0x40;guard:tbnz:0xb;init:sub:0x1"
 basis = "reason"
 bound = 64
 why = "the 8 words of the text of a record that `Record::words` puts together (LOG_TEXT = 64 bytes), for a record `object_info` LOG writes: 8 passes, 64 with room"
@@ -392,7 +392,7 @@ why = "the 8 words of the text of a record that `Record::words` puts together (L
 [[loop]]
 function = "kernel::syscall::info::object_info"
 key = "1e099a7f44857dff5f47b85c7744235e"
-review = "kcore/src/log.rs:142 kcore/src/log.rs:350 kernel/src/log.rs:242 kernel/src/syscall/info.rs:348 kernel/src/syscall/info.rs:90 | add:0x1;add:0x1;add:0x50;add:2;cmp:0x1;cmp:0xc;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:0x9;guard:cmp:16;guard:subs:0x40;guard:tbnz:0xb;sub:0x1;tbnz:0x0"
+review = "kcore/src/log.rs:142 kcore/src/log.rs:365 kernel/src/log.rs:242 kernel/src/syscall/info.rs:357 kernel/src/syscall/info.rs:90 | add:0x1;add:0x1;add:0x50;add:2;cmp:0x1;cmp:0xc;guard:cmn:0x1;guard:cmp:0x17;guard:cmp:0x9;guard:cmp:16;guard:subs:0x40;guard:tbnz:0xb;sub:0x1;tbnz:0x0"
 basis = "reason"
 bound = 64
 why = "the records `Ring::take` looks at, shown ones included, from the oldest left to the head: at most LOG_RECORDS = 64 of the build the analysis reads (the feature `trace` has 256 and is not analysed)"
@@ -400,7 +400,7 @@ why = "the records `Ring::take` looks at, shown ones included, from the oldest l
 [[loop]]
 function = "kernel::syscall::info::object_info"
 key = "c54b61d65f975ba14d64e97626386229"
-review = "kcore/src/log.rs:142 kcore/src/log.rs:359 core/src/iter/adapters/filter.rs:138 core/src/iter/adapters/map.rs:88 core/src/iter/traits/iterator.rs:2671 core/src/iter/adapters/map.rs:128 core/src/iter/traits/accum.rs:52 core/src/iter/traits/iterator.rs:3674 core/src/iter/adapters/filter.rs:142 kcore/src/log.rs:359 kernel/src/log.rs:227 kernel/src/syscall/info.rs:338 kernel/src/syscall/info.rs:90 | add:0x1;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:0x2;guard:cmp:0x9;guard:cmp:16;guard:subs:0x40;guard:tbnz:0x0;guard:tbnz:0xb"
+review = "kcore/src/log.rs:142 kcore/src/log.rs:374 core/src/iter/adapters/filter.rs:138 core/src/iter/adapters/map.rs:88 core/src/iter/traits/iterator.rs:2671 core/src/iter/adapters/map.rs:128 core/src/iter/traits/accum.rs:52 core/src/iter/traits/iterator.rs:3674 core/src/iter/adapters/filter.rs:142 kcore/src/log.rs:374 kernel/src/log.rs:242 kernel/src/syscall/info.rs:357 kernel/src/syscall/info.rs:90 | add:0x1;guard:cmn:0x1;guard:cmp:0x17;guard:cmp:0x2;guard:cmp:0x9;guard:cmp:16;guard:subs:0x40;guard:tbnz:0x0;guard:tbnz:0xb"
 basis = "reason"
 bound = 64
 why = "the records `Ring::take` counts as left (`filter` over the records from the cursor to the head): at most LOG_RECORDS = 64 of the build the analysis reads (the feature `trace` has 256 and is not analysed)"
@@ -408,7 +408,7 @@ why = "the records `Ring::take` counts as left (`filter` over the records from t
 [[loop]]
 function = "kernel::syscall::info::object_info"
 key = "dc6bc72c427140f89de5a1ef6711364d"
-review = "core/src/iter/range.rs:900 core/src/iter/range.rs:985 core/src/iter/traits/iterator.rs:2493 core/src/iter/adapters/filter.rs:157 core/src/iter/traits/iterator.rs:334 core/src/iter/traits/iterator.rs:343 core/src/iter/traits/iterator.rs:389 kernel/src/log.rs:265 kernel/src/syscall/info.rs:342 core/src/option.rs:1542 kernel/src/syscall/info.rs:342 kernel/src/syscall/info.rs:90 | add:0x1;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:0x9;guard:cmp:0xff;guard:cmp:16;guard:subs:0x1;guard:tbnz:0xb;guard:tbz:0x37;init:add:0x1"
+review = "core/src/iter/range.rs:900 core/src/iter/range.rs:985 core/src/iter/traits/iterator.rs:2493 core/src/iter/adapters/filter.rs:157 core/src/iter/traits/iterator.rs:334 core/src/iter/traits/iterator.rs:343 core/src/iter/traits/iterator.rs:389 kernel/src/log.rs:265 kernel/src/syscall/info.rs:351 core/src/option.rs:1542 kernel/src/syscall/info.rs:351 kernel/src/syscall/info.rs:90 | add:0x1;guard:cmn:0x1;guard:cmp:0x17;guard:cmp:0x9;guard:cmp:0xff;guard:cmp:16;guard:subs:0x1;guard:tbnz:0xb;guard:tbz:0x37;init:add:0x1"
 basis = "reason"
 bound = 64
 why = "the walk over the CPUs for the kth other than this one (`peek_other`, `nth`): at most MAX_CPUS = 8; 64 with room"
@@ -416,7 +416,7 @@ why = "the walk over the CPUs for the kth other than this one (`peek_other`, `nt
 [[loop]]
 function = "kernel::syscall::info::object_info"
 key = "7a8cd984fc5549ce2469d53e58a53c29"
-review = "core/src/cmp.rs:1916 core/src/iter/range.rs:900 core/src/iter/range.rs:985 core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 core/src/iter/traits/iterator.rs:390 kernel/src/log.rs:265 kernel/src/syscall/info.rs:342 core/src/option.rs:1542 kernel/src/syscall/info.rs:342 kernel/src/syscall/info.rs:90 | add:0x1;cmn:0x1;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:0x9;guard:cmp:0xff;guard:cmp:16;guard:subs:0x1;guard:tbnz:0xb;guard:tbz:0x37;init:sub:0x1"
+review = "core/src/cmp.rs:1916 core/src/iter/range.rs:900 core/src/iter/range.rs:985 core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 core/src/iter/traits/iterator.rs:390 kernel/src/log.rs:265 kernel/src/syscall/info.rs:351 core/src/option.rs:1542 kernel/src/syscall/info.rs:351 kernel/src/syscall/info.rs:90 | add:0x1;cmn:0x1;guard:cmn:0x1;guard:cmp:0x17;guard:cmp:0x9;guard:cmp:0xff;guard:cmp:16;guard:subs:0x1;guard:tbnz:0xb;guard:tbz:0x37;init:sub:0x1"
 basis = "reason"
 bound = 64
 why = "the walk over the CPUs for the kth other than this one (`peek_other`, `nth`): at most MAX_CPUS = 8; 64 with room"
@@ -424,7 +424,7 @@ why = "the walk over the CPUs for the kth other than this one (`peek_other`, `nt
 [[loop]]
 function = "kernel::syscall::info::object_info"
 key = "e9cd7e306f80aa5a88da1f87887fceb1"
-review = "core/src/sync/atomic.rs:3891 core/src/sync/atomic.rs:2856 kcore/src/log.rs:335 kcore/src/log.rs:223 kernel/src/log.rs:270 kernel/src/syscall/info.rs:342 core/src/option.rs:1542 kernel/src/syscall/info.rs:342 kernel/src/syscall/info.rs:90 | guard:cmn:0x1;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:0x7;guard:cmp:0x9;guard:cmp:0xff;guard:cmp:16;guard:subs:0x1;guard:tbnz:0xb;guard:tbz:0x37;tbnz:0x0"
+review = "core/src/sync/atomic.rs:3891 core/src/sync/atomic.rs:2856 kcore/src/log.rs:335 kcore/src/log.rs:223 kernel/src/log.rs:270 kernel/src/syscall/info.rs:351 core/src/option.rs:1542 kernel/src/syscall/info.rs:351 kernel/src/syscall/info.rs:90 | guard:cmn:0x1;guard:cmn:0x1;guard:cmp:0x17;guard:cmp:0x7;guard:cmp:0x9;guard:cmp:0xff;guard:cmp:16;guard:subs:0x1;guard:tbnz:0xb;guard:tbz:0x37;tbnz:0x0"
 basis = "reason"
 bound = 64
 why = "the retry of a look at the sequence number of the log ring of another CPU (`Log::stable` with no budget) while its owner writes a record: the push is a few instructions with interrupts off, so a pass or two; 64 with room, the other CPU's time"
@@ -432,7 +432,7 @@ why = "the retry of a look at the sequence number of the log ring of another CPU
 [[loop]]
 function = "kernel::syscall::info::object_info"
 key = "3e0405aa84ea31fed5ef2f3e6f5cc46e"
-review = "kcore/src/log.rs:0 kernel/src/log.rs:270 kernel/src/syscall/info.rs:342 core/src/option.rs:1542 kernel/src/syscall/info.rs:342 kernel/src/syscall/info.rs:90 | add:0x1;add:0x1;add:0x1;add:0x50;add:2;cmp:0x1;cmp:0x20;cmp:0xc;cmp:12;guard:cmn:0x1;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:0x7;guard:cmp:0x9;guard:cmp:0xff;guard:cmp:16;guard:subs:0x1;guard:subs:0x40;guard:tbnz:0x0;guard:tbnz:0xb;guard:tbz:0x37;init:mov:0x1d18;subs:0x40;tbnz:0x0"
+review = "kcore/src/log.rs:0 kernel/src/log.rs:270 kernel/src/syscall/info.rs:351 core/src/option.rs:1542 kernel/src/syscall/info.rs:351 kernel/src/syscall/info.rs:90 | add:0x1;add:0x1;add:0x1;add:0x50;add:2;cmp:0x1;cmp:0x20;cmp:0xc;cmp:12;guard:cmn:0x1;guard:cmn:0x1;guard:cmp:0x17;guard:cmp:0x7;guard:cmp:0x9;guard:cmp:0xff;guard:cmp:16;guard:subs:0x1;guard:subs:0x40;guard:tbnz:0x0;guard:tbnz:0xb;guard:tbz:0x37;init:mov:0x1d18;subs:0x40;tbnz:0x0"
 basis = "reason"
 bound = 64
 why = "the records `Ring::peek_shared` looks at, those written over meanwhile included: from the oldest left to the head, at most LOG_RECORDS = 64 of the build the analysis reads (the feature `trace` has 256 and is not analysed); the count of those it gives is at most LOG_BATCH = 12"
@@ -440,7 +440,7 @@ why = "the records `Ring::peek_shared` looks at, those written over meanwhile in
 [[loop]]
 function = "kernel::syscall::info::object_info"
 key = "39445a0bb2c8b414ebe90dc5e0d4ed4b"
-review = "core/src/sync/atomic.rs:3891 core/src/sync/atomic.rs:2856 kcore/src/log.rs:320 kcore/src/log.rs:230 kernel/src/log.rs:270 kernel/src/syscall/info.rs:342 core/src/option.rs:1542 kernel/src/syscall/info.rs:342 kernel/src/syscall/info.rs:90 | guard:cmn:0x1;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:0x7;guard:cmp:0x9;guard:cmp:0xff;guard:cmp:16;guard:subs:0x1;guard:subs:0x40;guard:tbnz:0x0;guard:tbnz:0xb;guard:tbz:0x37;tbnz:0x0"
+review = "core/src/sync/atomic.rs:3891 core/src/sync/atomic.rs:2856 kcore/src/log.rs:335 kcore/src/log.rs:245 kernel/src/log.rs:270 kernel/src/syscall/info.rs:351 core/src/option.rs:1542 kernel/src/syscall/info.rs:351 kernel/src/syscall/info.rs:90 | guard:cmn:0x1;guard:cmn:0x1;guard:cmp:0x17;guard:cmp:0x7;guard:cmp:0x9;guard:cmp:0xff;guard:cmp:16;guard:subs:0x1;guard:subs:0x40;guard:tbnz:0x0;guard:tbnz:0xb;guard:tbz:0x37;tbnz:0x0"
 basis = "reason"
 bound = 64
 why = "the retry of a look at the sequence number of the log ring of another CPU (`Log::stable` with no budget) while its owner writes a record: the push is a few instructions with interrupts off, so a pass or two; 64 with room, the other CPU's time"
@@ -448,7 +448,7 @@ why = "the retry of a look at the sequence number of the log ring of another CPU
 [[loop]]
 function = "kernel::syscall::info::object_info"
 key = "3e779c18447f671975fdde9d0eb2e63b"
-review = "kcore/src/log.rs:142 kcore/src/log.rs:359 core/src/iter/adapters/filter.rs:138 core/src/iter/adapters/map.rs:88 core/src/iter/traits/iterator.rs:2671 core/src/iter/adapters/map.rs:128 core/src/iter/traits/accum.rs:52 core/src/iter/traits/iterator.rs:3674 core/src/iter/adapters/filter.rs:142 kcore/src/log.rs:359 kernel/src/log.rs:227 kernel/src/syscall/info.rs:338 kernel/src/syscall/info.rs:90 | add:0x1;add:0x2;guard:cmn:0x1;guard:cmp:0x16;guard:cmp:0x2;guard:cmp:0x3f;guard:cmp:0x9;guard:cmp:16;guard:subs:0x40;guard:tbnz:0x0;guard:tbnz:0xb;subs:0x2"
+review = "kcore/src/log.rs:142 kcore/src/log.rs:374 core/src/iter/adapters/filter.rs:138 core/src/iter/adapters/map.rs:88 core/src/iter/traits/iterator.rs:2671 core/src/iter/adapters/map.rs:128 core/src/iter/traits/accum.rs:52 core/src/iter/traits/iterator.rs:3674 core/src/iter/adapters/filter.rs:142 kcore/src/log.rs:374 kernel/src/log.rs:242 kernel/src/syscall/info.rs:357 kernel/src/syscall/info.rs:90 | add:0x1;add:0x2;guard:cmn:0x1;guard:cmp:0x17;guard:cmp:0x2;guard:cmp:0x3f;guard:cmp:0x9;guard:cmp:16;guard:subs:0x40;guard:tbnz:0x0;guard:tbnz:0xb;subs:0x2"
 basis = "reason"
 bound = 64
 why = "the records `Ring::take` counts as left (`filter` over the records from the cursor to the head): at most LOG_RECORDS = 64 of the build the analysis reads (the feature `trace` has 256 and is not analysed)"

@@ -10554,9 +10554,17 @@ fn msi_info_of(c: &Caller, m: Handle) -> Result<abi::MsiInfo, &'static str> {
 /// in the tree every call fails with INVALID_ARGS.
 pub fn msi_create_checks_in_order(_: &Boot) -> Result<(), &'static str> {
     let n = Call::MsiCreate.number();
+    let info = Call::ObjectInfo.number();
     with_caller(|c| {
         let r = c.insert(Object::Resource, Rights::DEVICE)?;
         let plain = c.insert(Object::Resource, Rights::NONE)?;
+        let machine = c.call(info, &[r.0, abi::INFO_MSI, 0]);
+        check(
+            machine[0] == 0 && machine[1] == u64::from(arch::its::present()),
+            "MSI does not say whether the machine has message interrupts",
+        )?;
+        c.fails(info, &[r.0, abi::INFO_MSI, 1], Error::InvalidArgs)?;
+        c.fails(info, &[plain.0, abi::INFO_MSI, 0], Error::AccessDenied)?;
         if !arch::its::present() {
             c.fails(n, &[r.0, RID, 4], Error::InvalidArgs)?;
             return c.close(r).and_then(|()| c.close(plain));
