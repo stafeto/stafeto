@@ -50,6 +50,17 @@ fn record(
     rows.push((name.to_owned(), result, phase, text));
 }
 
+/// The lines of the list of passing tests that name a test of `tests`.
+fn of_tests(list: &str, tests: &std::collections::BTreeSet<&str>) -> String {
+    if tests.len() == TEST_COUNT {
+        return list.to_owned();
+    }
+    list.lines()
+        .filter(|line| tests.contains(line.trim()))
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
 fn batch_finished(log: &str) -> bool {
     log.lines()
         .any(|line| line == "init: os-test-run ended: exit code 0, not restarted")
@@ -180,6 +191,16 @@ fn link_all(
 
 /// Individual corpus failures are census rows; missing tools remain command failures.
 pub fn run(jobs: usize) -> Result<(), String> {
+    run_part(jobs, (0, 1))
+}
+
+/// The tests of part `part` (from 0) of `parts`, dealt out in turn: the suite, its inventory and the
+/// list of the passing tests, each cut to the part.
+pub fn run_part(jobs: usize, (part, parts): (usize, usize)) -> Result<(), String> {
+    // The parts share the work directory and the names of the images: in one process (a full run
+    // on one machine) they take turns.
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(PoisonError::into_inner);
     let begun = Instant::now();
     crate::relibc()?;
     crate::busybox_build()?;
@@ -198,6 +219,11 @@ pub fn run(jobs: usize) -> Result<(), String> {
             unique.len()
         ));
     }
+    let mut at = 0;
+    tests.retain(|_| {
+        at += 1;
+        (at - 1) % parts == part
+    });
     // OS_TEST_FILTER=a,b runs only the tests whose names contain one of the
     // pieces, for work on a part; the census is then incomplete and neither
     // the totals nor the list of passing tests are checked.
@@ -365,7 +391,10 @@ pub fn run(jobs: usize) -> Result<(), String> {
     let (lost, new) = if filter.is_some() {
         (Vec::new(), Vec::new())
     } else {
-        compare_full(&list, &rows)
+        compare_full(
+            &of_tests(&list, &tests.iter().map(|t| t.name.as_str()).collect()),
+            &rows,
+        )
     };
     for name in &new {
         println!("os-test full {name} passes and is not in {FULL_PASSING}");

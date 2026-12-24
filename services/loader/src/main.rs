@@ -2054,8 +2054,8 @@ fn open_library(own: &Own) -> Result<Library, u32> {
         return Err(pl::NOT_EXEC);
     }
     let layout = library_layout(&session, info.size)?;
-    // Every TLS relocation of the program and of libc.so lands in the one
-    // template of libc.so.
+    // libc.so has thread-locals of its own, and its C library's start reads
+    // the address of its template.
     if layout.tls.is_none() {
         return Err(pl::NOT_EXEC);
     }
@@ -2099,7 +2099,7 @@ fn module(
     role: dynlink::Role,
     segments: &[Load; 3],
     dynamic: elf::Extent,
-    tls_align: u64,
+    tls: Option<elf::Tls>,
 ) -> Result<dynlink::Module, u32> {
     let mut parts = [dynlink::Segment {
         vaddr: 0,
@@ -2130,7 +2130,10 @@ fn module(
     Ok(dynlink::Module {
         segments: parts,
         bias: 0,
-        tls_align,
+        tls: tls.map(|t| dynlink::TlsBlock {
+            size: t.mem_size,
+            align: t.align,
+        }),
         dynamic: parsed,
     })
 }
@@ -2143,9 +2146,23 @@ fn link(layout: &elf::Layout, library: Library) -> Result<Dynamic, u32> {
         dynlink::Role::Library,
         &library.layout.segments,
         library.layout.dynamic,
-        tls.align,
+        Some(tls),
     )?;
-    let program = module(dynlink::Role::Program, &layout.segments, layout.dynamic, 0)?;
+    let program = module(
+        dynlink::Role::Program,
+        &layout.segments,
+        layout.dynamic,
+        layout.tls,
+    )?;
+    // An older libc.so would start a program that has thread-locals of its
+    // own with wrong initial values.
+    if layout.tls.is_some()
+        && dynlink::lookup(&lib, &Space, dynlink::STATIC_TLS_MARK)
+            .map_err(|_| pl::NOT_EXEC)?
+            .is_none()
+    {
+        return Err(pl::NO_STATIC_TLS);
+    }
     let counts = dynlink::relocate(&lib, &program, &mut Space).map_err(|_| pl::NOT_EXEC)?;
     // The records applied: libc.so's, the program's and the names searched.
     steps::note(

@@ -6,7 +6,7 @@
 
 use crate::{
     Access, Array, Dynamic, Limit, Map, Memory, Module, NEEDED, RELA_SIZE, Refusal, Role, SYM_SIZE,
-    SYMBOLS_MAX, Segment,
+    SYMBOLS_MAX, Segment, TlsBlock,
 };
 
 const DT_NULL: i64 = 0;
@@ -373,7 +373,7 @@ pub fn module<M: Memory + ?Sized>(
     let word = |h: &[u8], at: usize| u64::from_le_bytes(h[at..at + 8].try_into().unwrap());
     let mut parts: [Option<Segment>; 3] = [None; 3];
     let mut dynamic: Option<(u64, u64)> = None;
-    let mut tls_align = 0;
+    let mut tls = None;
     for h in headers.as_chunks::<PHDR_SIZE>().0 {
         let kind = u32::from_le_bytes(h[0..4].try_into().unwrap());
         let flags = u32::from_le_bytes(h[4..8].try_into().unwrap());
@@ -402,7 +402,9 @@ pub fn module<M: Memory + ?Sized>(
                     return Err(Refusal::Section);
                 }
             }
-            PT_TLS => tls_align = align,
+            PT_TLS => {
+                tls = Some(TlsBlock { size: memsz, align });
+            }
             _ => (),
         }
     }
@@ -423,7 +425,7 @@ pub fn module<M: Memory + ?Sized>(
     Ok(Module {
         segments,
         bias,
-        tls_align,
+        tls,
         dynamic,
     })
 }

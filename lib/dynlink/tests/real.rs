@@ -105,13 +105,13 @@ fn world(program: &str) -> Option<World> {
     let library = Module {
         segments: l.segments,
         bias: 0,
-        tls_align: l.tls_align,
+        tls: l.tls,
         dynamic: parse(Role::Library, &l.segments, 0, &l.dynamic, &space).unwrap(),
     };
     let program = Module {
         segments: p.segments,
         bias: 0,
-        tls_align: p.tls_align,
+        tls: p.tls,
         dynamic: parse(Role::Program, &p.segments, 0, &p.dynamic, &space).unwrap(),
     };
     Some(World {
@@ -152,7 +152,7 @@ fn libc_so_parses_and_has_what_programs_need() {
         w.library.segments.map(|s| s.access),
         [Access::Read, Access::ReadExec, Access::ReadWrite]
     );
-    assert!(w.library.tls_align.is_power_of_two());
+    assert!(w.library.tls.unwrap().align.is_power_of_two());
     for (name, kind) in [
         ("printf", 2u8),
         ("malloc", 2),
@@ -272,7 +272,7 @@ fn check_slots(w: &World) {
     }
     assert!(seen >= 4, "{seen}");
     let l = &w.library;
-    let base = 16u64.next_multiple_of(l.tls_align);
+    let base = 16u64.next_multiple_of(l.tls.unwrap().align);
     let ld = l.dynamic;
     let mut tpoff = 0;
     for i in 0..ld.relasz / 24 {

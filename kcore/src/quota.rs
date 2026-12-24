@@ -4,10 +4,11 @@
 //! The memory quota of a process (spec 7.5): the limit its parent gave it,
 //! the bytes of kernel memory charged to it, and the bytes that went back
 //! to the parent. A charge that does not fit is NO_MEMORY; everything is
-//! O(1). The quota goes back in two parts: what is free when the process
-//! has given back all it can (`return_free`), and the rest when its shell,
-//! the last thing charged to it, goes (`return_rest`). Together they make
-//! the limit, and neither comes before the memory is free.
+//! O(1). What is free when the process has given back all it can goes back
+//! at once (`return_free`); memory freed afterwards goes back in the step
+//! that frees it (`refund_through`), and the rest when the shell of the
+//! process, the last thing charged to it, goes (`return_rest`). Together
+//! the parts make the limit, and none comes before the memory is free.
 
 use abi::Error;
 
@@ -76,10 +77,26 @@ impl Account {
             .unwrap_or_else(|| crate::fail_here!("a refund of more than the quota holds"));
     }
 
+    /// `refund`, and the bytes the parent is to get now: everything free in
+    /// a quota whose free part went back, which counts as returned from
+    /// here on, and 0 while the quota is open. Free bytes that a child of
+    /// this process left here (the parent was closed too) go along.
+    pub fn refund_through(&mut self, bytes: u64) -> u64 {
+        self.refund(bytes);
+        if !self.closed {
+            return 0;
+        }
+        let free = self.limit - self.returned - self.used;
+        if !cfg!(feature = "break-refund-twice") {
+            self.returned += free;
+        }
+        free
+    }
+
     /// The first part back to the parent: everything not charged now. The
     /// quota takes no charge afterwards; what is charged comes back with
-    /// `return_rest`. Every later call returns 0, refunds or not: the
-    /// refunds belong to the rest.
+    /// `refund_through` and `return_rest`. Every later call returns 0,
+    /// refunds or not.
     pub fn return_free(&mut self) -> u64 {
         if self.closed {
             return 0;
@@ -290,6 +307,36 @@ mod proofs {
         ::core::assert!(parent.used() == 0);
     }
 
+    // One `refund_through` from any valid state: the parent holds
+    // `limit - returned` of the account before and after, so every byte is
+    // returned once.
+    #[kani::proof]
+    #[kani::unwind(2)]
+    fn refund_through_conserves() {
+        let mut q = Account {
+            limit: kani::any(),
+            used: kani::any(),
+            returned: kani::any(),
+            closed: kani::any(),
+        };
+        kani::assume(q.returned <= q.limit && q.used <= q.limit - q.returned);
+        let mut parent = Account::new(q.limit);
+        parent.charge(q.limit - q.returned).unwrap();
+        let n = kani::any();
+        kani::assume(n <= q.used);
+        let (used, returned, closed) = (q.used, q.returned, q.closed);
+        let late = q.refund_through(n);
+        parent.refund(late);
+        assert!(q.used == used - n && q.closed == closed);
+        assert!(parent.used() == q.limit - q.returned);
+        if closed {
+            assert!(q.returned == q.limit - q.used);
+        } else {
+            ::core::assert!(late == 0);
+            assert!(q.returned == returned);
+        }
+    }
+
     #[kani::proof]
     #[kani::unwind(3)]
     fn quota_closure() {
@@ -310,7 +357,8 @@ mod proofs {
         assert!(child.returned() == free);
         assert!(child.charge(kani::any()).is_err());
 
-        // Refunds after closure stay with the shell until the final return.
+        // A plain refund after closure (the shell's own pages) stays in the
+        // account until the final return.
         let refund = kani::any();
         kani::assume(refund <= child.used());
         child.refund(refund);
@@ -415,6 +463,21 @@ mod tests {
         assert_eq!(a.return_free(), 0);
         a.refund(4 * KIB);
         assert_eq!(a.return_rest(), 8 * KIB);
+    }
+
+    #[test]
+    fn refund_through_passes_on_all_that_is_free_once_closed() {
+        let mut a = Account::new(16 * KIB);
+        a.charge(12 * KIB).unwrap();
+        assert_eq!(a.refund_through(4 * KIB), 0);
+        assert_eq!(a.return_free(), 8 * KIB);
+        // A child's late refund that stayed here goes with the next one.
+        a.refund(2 * KIB);
+        assert_eq!(a.refund_through(4 * KIB), 6 * KIB);
+        assert_eq!((a.used(), a.returned()), (2 * KIB, 14 * KIB));
+        assert_eq!(a.refund_through(0), 0);
+        a.refund(2 * KIB);
+        assert_eq!(a.return_rest(), 2 * KIB);
     }
 
     #[test]

@@ -2041,6 +2041,19 @@ const WALKING_BREAKS: [(&str, bool, &str); 4] = [
     ),
 ];
 
+/// The features of `walking_breaks`, one boot each.
+pub fn walking_break_features() -> Vec<&'static str> {
+    WALKING_BREAKS
+        .iter()
+        .map(|b| b.0)
+        .chain([
+            "break-layerd-walk-blocks",
+            "break-layerd-walk-chatter",
+            "break-layerd-walk-spin",
+        ])
+        .collect()
+}
+
 /// Each break of the walking probe, one boot each: the row fails and says what the break leaves.
 pub fn walking_breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(), String> {
     let wanted = |feature: &str| only.is_none_or(|f| f == feature);

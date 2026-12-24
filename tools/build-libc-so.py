@@ -38,6 +38,7 @@ import hashlib
 import importlib.util
 import os
 import re
+import shlex
 import shutil
 import struct
 import subprocess
@@ -57,6 +58,7 @@ SOURCES = ROOT / "tests" / "posix-so" / "dyn"
 LIBRARY_BASE = 0x0400_0000
 LIBRARY_ROOM = range(0x0400_0000, 0x0800_0000)
 PROGRAM_BASE = 0x20_0000
+RUST_TARGET = "aarch64-unknown-linux-musl"
 LOOKUPS_MAX = 8_192
 RELOCS_MAX = 65_536
 PAGE = 4096
@@ -115,7 +117,13 @@ if TRACE:
     EXTRA["stafeto_trace_frame"] = "the glue of the stack's time stamps"
 # libc.so's one entry and the probe hook of the layer (3.12.3).
 ENTRY_NAMES = ["stafeto_start", "stafeto_probe_image", "stafeto_fast_probe_crash",
-               "stafeto_probe_watch_builds", "stafeto_probe_heap"]
+               "stafeto_probe_watch_builds", "stafeto_probe_heap", "stafeto_probe_native_thread"]
+# relibc exports this name when its start lays out two static TLS templates; the loader asks
+# for it before it gives a program's PT_TLS to libc.so.
+TLS_MARK = "__stafeto_static_tls_two"
+# The deliberate break `STAFETO_BREAK_TLS_MARK=1` (cargo xtask posix-so tls-mark) leaves the
+# name out of the exports, as in a libc.so older than the two templates.
+BREAK_TLS_MARK = bool(os.environ.get("STAFETO_BREAK_TLS_MARK"))
 # Compiler helpers the objects of C programs refer to: the outlined atomics
 # of AArch64, binary128 long double, 128-bit integers.
 HELPER = re.compile(r"^(__aarch64_\w+|__[a-z]+(tf|ti)[0-9]|__(fix|float|extend|trunc)\w*(tf|ti)\w*)$")
@@ -516,6 +524,8 @@ def export_names(sysroot: Path, plain: Elf) -> dict:
         names[n] = why
     for n in ENTRY_NAMES:
         names[n] = "entry or probe hook of libc.so"
+    if not BREAK_TLS_MARK:
+        names[TLS_MARK] = "the loader asks for it"
     for n in defined:
         if HELPER.match(n):
             names.setdefault(n, "compiler helper")
@@ -637,7 +647,8 @@ def build_stamp(libc_a: Path, layer_a: Path, include: Path) -> str:
     tools = run(lld(), "--version", capture=True).stdout
     return "\n".join((digest(libc_a), digest(layer_a), headers_digest(include),
                       digest(Path(__file__)), tools.strip(),
-                      TOOLCHAIN, f"break-window-so={BREAK_WINDOW_SO}", f"extra={EXTRA_FEATURES}")) + "\n"
+                      TOOLCHAIN, f"break-window-so={BREAK_WINDOW_SO}",
+                      f"break-tls-mark={BREAK_TLS_MARK}", f"extra={EXTRA_FEATURES}")) + "\n"
 
 
 def raise_helpers(libc_a: Path) -> Path:
@@ -732,11 +743,16 @@ def compile_c(source: Path, output: Path, *flags, fpic=True) -> None:
 
 # ------------------------------------------------------------------- probes
 
-GOOD = ["so-hello", "so-image", "display-probe", "window-so", "window-poll", "net-sock", "net-dns", "posix-net", "ntp-watch"]
+GOOD = ["so-hello", "so-image", "display-probe", "window-so", "window-poll", "net-sock", "net-dns", "posix-net", "ntp-watch", "so-tls", "so-tbss"]
+# Rust programs with std, built by rustc and linked against libc.so.
+RUST = ["so-tls-rs"]
+# The good programs with a PT_TLS of their own and the alignment it has at
+# least (so-tbss has no bytes of it in the file). The others have none.
+TLS_PROGRAMS = {"so-tls": 64, "so-tbss": 4096, "so-tls-rs": 64}
 # Good programs linked with libvirtio_net.a as well.
 WITH_VNET = ["fast-echo", "switch-probe"]
-BAD = ["bad-interp", "bad-copy", "bad-tls", "bad-needed", "bad-symbol", "bad-ifunc", "bad-pie"]
-PROBE_FILES = GOOD + WITH_VNET + BAD
+BAD = ["bad-interp", "bad-copy", "bad-tls", "bad-tls-size", "bad-needed", "bad-symbol", "bad-ifunc", "bad-pie"]
+PROBE_FILES = GOOD + RUST + WITH_VNET + BAD
 # bad program: (source, what makes it bad, check)
 
 
@@ -748,7 +764,11 @@ def program_checks(name: str, elf: Elf) -> str | None:
     if name == "bad-copy":
         return None if kinds["COPY"] else "no COPY relocation"
     if name == "bad-tls":
-        return None if any(s["type"] == PT_TLS for s in elf.segments) else "no PT_TLS"
+        bad = any(s["type"] == PT_TLS and s["align"] & (s["align"] - 1) for s in elf.segments)
+        return None if bad else "no PT_TLS with a bad alignment"
+    if name == "bad-tls-size":
+        large = any(s["type"] == PT_TLS and s["memsz"] > 16 << 20 for s in elf.segments)
+        return None if large else "no PT_TLS above 16 MiB"
     if name == "bad-needed":
         return None if len(elf.needed()) == 2 else f"needed {elf.needed()}"
     if name == "bad-symbol":
@@ -768,8 +788,15 @@ def good_checks(name: str, elf: Elf) -> str | None:
         return f"interpreter {elf.interp()}"
     if elf.needed() != ["libc.so"]:
         return f"needed {elf.needed()}"
-    if any(s["type"] == PT_TLS for s in elf.segments):
-        return "has a PT_TLS"
+    tls = [s for s in elf.segments if s["type"] == PT_TLS]
+    wanted = TLS_PROGRAMS.get(elf.path.name)
+    if wanted is None:
+        if tls:
+            return "has a PT_TLS"
+    elif len(tls) != 1 or tls[0]["align"] < wanted:
+        return f"PT_TLS {tls}, wanted one aligned to {wanted} or more"
+    elif elf.path.name == "so-tbss" and tls[0]["filesz"] != 0:
+        return "PT_TLS with bytes in the file"
     # The address of a function of libc.so in the writable data of the
     # program (curl keeps malloc and free so) is an ABS64 against the name,
     # which the loader resolves in both modules.
@@ -794,8 +821,85 @@ def fast_checks(elf: Elf) -> None:
             fail(f"nginx-fast defines {name}")
 
 
+def misalign_tls(path: Path) -> None:
+    """Writes 24 as the alignment of the PT_TLS header of the program."""
+    elf = Elf(path)
+    data = bytearray(elf.data)
+    index, = [i for i, s in enumerate(elf.segments) if s["type"] == PT_TLS]
+    struct.pack_into("<Q", data, elf.phoff + 56 * index + 48, 24)
+    path.write_bytes(data)
+
+
+# _Unwind_Backtrace gives _URC_END_OF_STACK (5) and calls nothing; _Unwind_GetIP
+# has no context to read.
+UNWIND_STUB = """\
+.text
+.globl _Unwind_Backtrace
+.type _Unwind_Backtrace, %function
+_Unwind_Backtrace:
+    mov w0, #5
+    ret
+.globl _Unwind_GetIP
+.type _Unwind_GetIP, %function
+_Unwind_GetIP:
+    mov x0, #0
+    ret
+"""
+
+
+def link_rust(source: Path, output: Path, work: Path) -> None:
+    """A Rust program with std on libc.so: the standard library of the musl
+    target, which has musl's layouts as relibc has, linked by the recipe of
+    3.12.3. The libraries std names are empty archives (the symbols live in
+    libc.so).
+
+    std is built again by the pinned nightly (-Z build-std), as the layer's core
+    is: the prebuilt one lacks the fix of Cortex-A53 erratum 835769, and the
+    build of an image refuses its instruction pairs. A panic aborts and no
+    unwinder is linked, for the target's libunwind has such a pair: libgcc_s
+    holds the two functions std's printing of a backtrace names, which answer
+    that the stack has ended."""
+    work.mkdir()
+    for library in ("pthread", "rt", "dl", "util", "m"):
+        (work / f"lib{library}.a").write_bytes(b"!<arch>\n")
+    (work / "unwind.S").write_text(UNWIND_STUB)
+    run(llvm("clang"), "--target=aarch64-linux-gnu", "-c", work / "unwind.S", "-o", work / "unwind.o")
+    run(llvm("llvm-ar"), "rcs", work / "libgcc_s.a", work / "unwind.o")
+    shutil.copyfile(SYSROOT / "lib" / "libc.so", work / "libc.so")
+    linker = work / "ld"
+    xtask = os.environ.get("STAFETO_XTASK")
+    checked = [xtask] if xtask else ["cargo", "xtask"]
+    linker.write_text("#!/bin/sh\nexec " + shlex.join([*checked, "checked-lld", str(lld())])
+                      + ' "$@"\n')
+    linker.chmod(0o755)
+    args = [*PROGRAM_LD, "-z", "nocopyreloc", "--dynamic-linker=/lib/ld.so", "--no-pie",
+            str(SYSROOT / "lib" / "crt1.o")]
+    name = source.stem
+    (work / "Cargo.toml").write_text(
+        f'[package]\nname = "{name}"\nversion = "0.0.0"\nedition = "2024"\n\n'
+        f'[[bin]]\nname = "{name}"\npath = "{source}"\n\n'
+        '[profile.release]\nopt-level = 2\npanic = "abort"\nstrip = "symbols"\n\n[workspace]\n')
+    env = dict(os.environ)
+    for variable in ("RUSTUP_TOOLCHAIN", "RUSTC", "RUSTFLAGS"):
+        env.pop(variable, None)
+    nightly = run("rustup", "run", TOOLCHAIN, "rustc", "--print", "sysroot",
+                  capture=True).stdout.strip()
+    cargo_home = os.environ.get("CARGO_HOME", str(Path.home() / ".cargo"))
+    env["CARGO_ENCODED_RUSTFLAGS"] = "\x1f".join([
+        "-Ctarget-feature=-crt-static,+fix-cortex-a53-835769", "-Crelocation-model=pic",
+        "-Crelro-level=off", "-Clink-self-contained=no", "-Clinker-flavor=ld",
+        f"-Clinker={linker}", f"-Lnative={work}", *(f"-Clink-arg={a}" for a in args),
+        *(f"--remap-path-prefix={path}={fixed}" for path, fixed in
+          ((ROOT, "/stafeto"), (nightly, "/rust"), (cargo_home, "/cargo")))])
+    env["CARGO_TARGET_DIR"] = str(OUT / "rust")
+    run("cargo", f"+{TOOLCHAIN}", "build", "--release", "--target", RUST_TARGET,
+        "-Zbuild-std=std,panic_abort", "-Zbuild-std-features=", "--manifest-path",
+        work / "Cargo.toml", cwd=ROOT, env=env)
+    shutil.copyfile(OUT / "rust" / RUST_TARGET / "release" / name, output)
+
+
 def probes_stamp() -> str:
-    sources = sorted(SOURCES.glob("*.c"))
+    sources = sorted(SOURCES.glob("*.c")) + sorted(SOURCES.glob("*.rs"))
     return "\n".join((digest(SYSROOT / "lib" / "libc.so"), digest(SYSROOT / "lib" / "crt1.o"),
                       digest(Path(__file__)), digest(VNET), digest(VNET_INCLUDE / "vnet.h"),
                       *(digest(p) for p in sources))) + "\n"
@@ -822,6 +926,9 @@ def build_probes() -> list:
         link_program(PROBES / name, [work / f"{name}.o"],
                      ["--export-dynamic-symbol=so_exported"] if name == "so-hello" else None)
         made[name] = "good"
+    for name in RUST:
+        link_rust(SOURCES / f"{name}.rs", PROBES / name, work / f"{name}-link")
+        made[name] = "good"
     # The owner of the second network device: the driver's static library
     # beside libc.so (its memcpy is libc.so's; the library has vnet_copy).
     for name in WITH_VNET:
@@ -839,9 +946,13 @@ def build_probes() -> list:
     compile_c(SOURCES / "bad-copy.c", work / "bad-copy.o", fpic=False)
     checked_lld(*PROGRAM_LD, "--dynamic-linker=/lib/ld.so", "-o", PROBES / "bad-copy",
         SYSROOT / "lib" / "crt1.o", work / "bad-copy.o", SYSROOT / "lib" / "libc.so")
-    # bad-tls: a thread-local variable gives the program a PT_TLS.
+    # bad-tls: a PT_TLS whose alignment is no power of two.
     compile_c(SOURCES / "bad-tls.c", work / "bad-tls.o")
     link_program(PROBES / "bad-tls", [work / "bad-tls.o"])
+    misalign_tls(PROBES / "bad-tls")
+    # bad-tls-size: a zeroed template one byte above the loader's limit.
+    compile_c(SOURCES / "bad-tls-size.c", work / "bad-tls-size.o")
+    link_program(PROBES / "bad-tls-size", [work / "bad-tls-size.o"])
     # bad-needed: a second library in DT_NEEDED.
     (work / "libx.c").write_text("int libx_value(void) { return 1; }\n")
     compile_c(work / "libx.c", work / "libx.o")
@@ -864,7 +975,7 @@ def build_probes() -> list:
     # bad-pie: a position-independent executable.
     compile_c(SOURCES / "bad-pie.c", work / "bad-pie.o")
     link_program(PROBES / "bad-pie", [work / "bad-pie.o"], ["-pie"])
-    for name in ("bad-interp", "bad-copy", "bad-tls", "bad-needed", "bad-symbol", "bad-ifunc",
+    for name in ("bad-interp", "bad-copy", "bad-tls", "bad-tls-size", "bad-needed", "bad-symbol", "bad-ifunc",
                  "bad-pie"):
         made[name] = "bad"
     # Each program has the property its name and its test rest on.
