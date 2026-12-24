@@ -330,6 +330,29 @@ fn start_nginx(run: &mut qemu::Run, settings: &str) -> Result<String, String> {
 }
 
 pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
+    run_steps(machine, Steps::All)
+}
+
+/// Steps 1 to 4, a job of `ci`: the limits, the stages of connections, the hold and the kills.
+pub fn stages(machine: &'static qemu::Machine) -> Result<(), String> {
+    run_steps(machine, Steps::Stages)
+}
+
+/// Step 5 on a boot of its own, a job of `ci`: the data limit. Its nginx is a new process, as it
+/// is after the steps before it.
+pub fn limit(machine: &'static qemu::Machine) -> Result<(), String> {
+    run_steps(machine, Steps::Limit)
+}
+
+/// The steps of the scenario that a run takes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Steps {
+    All,
+    Stages,
+    Limit,
+}
+
+fn run_steps(machine: &'static qemu::Machine, steps: Steps) -> Result<(), String> {
     relibc()?;
     busybox_build()?;
     nano_build()?;
@@ -355,7 +378,7 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
     BEGAN.get_or_init(Instant::now);
     let began = Instant::now();
     let mut notes: Vec<String> = Vec::new();
-    let talked = scenario(&mut run, address, &mut notes);
+    let talked = scenario(&mut run, address, &mut notes, steps);
     let output = run.stop();
     crate::symbolize::backtrace(&output.lines, &kernel.elf);
     for note in &notes {
@@ -423,9 +446,35 @@ fn scenario(
     run: &mut qemu::Run,
     address: SocketAddr,
     notes: &mut Vec<String>,
+    steps: Steps,
 ) -> Result<(), String> {
     crate::fast_switch::booted(run)?;
     run.send("export STAFETO_FAST_STATS=1")?;
+    if steps != Steps::Limit {
+        connections_and_kills(run, address, notes)?;
+        // After the kills nginx quits, and it starts again on the same guest: here, or in the
+        // step of the limit.
+        run.send("kill -QUIT $M; wait $M; echo ngx-\"quit\"-end")?;
+        run.expect("ngx-quit-end", Duration::from_secs(30))?;
+    }
+    if steps == Steps::Stages {
+        start_nginx(run, CONF)?;
+        crate::nginx_probe::first_page(address)?;
+        notes
+            .push("nginx quit and started again on the same guest, and served the page".to_owned());
+    }
+    if steps != Steps::Stages {
+        data_limit(run, address, notes)?;
+    }
+    Ok(())
+}
+
+/// Steps 1 to 4.
+fn connections_and_kills(
+    run: &mut qemu::Run,
+    address: SocketAddr,
+    notes: &mut Vec<String>,
+) -> Result<(), String> {
     let start = start_nginx(run, CONF)?;
     for (key, want) in [
         ("kern.ipc.maxsockets", 135_000),
@@ -523,11 +572,16 @@ fn scenario(
         }
     }
     notes.push("the worker killed 3 times: each new one has the quota of the grant".to_owned());
-    // 5: the limit. The settings of this step leave the pool of a connection
-    // at its usual size, so that the stack reaches the limit before nginx's
-    // own pools do.
-    run.send("kill -QUIT $M; wait $M; echo ngx-\"quit\"-end")?;
-    run.expect("ngx-quit-end", Duration::from_secs(30))?;
+    Ok(())
+}
+
+/// Step 5: the limit. The settings of this step leave the pool of a connection at its usual size,
+/// so that the stack reaches the limit before nginx's own pools do.
+fn data_limit(
+    run: &mut qemu::Run,
+    address: SocketAddr,
+    notes: &mut Vec<String>,
+) -> Result<(), String> {
     run.send(&format!(
         "sed '/connection_pool_size/d;/large_client_header_buffers/d;s/output_buffers 2 32k/output_buffers 2 4k/' {CONF} > {LIMIT_CONF} && ulimit -S -d {DEGRADE_KIB} && echo limit-\"set\""
     ))?;

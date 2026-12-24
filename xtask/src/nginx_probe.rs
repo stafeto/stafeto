@@ -2674,14 +2674,14 @@ status codes: 1000 2xx, 0 3xx, 0 4xx, 0 5xx
         assert!(key_files_of("x", &[]).is_ok());
     }
 
-    /// The job of the workflow runs the probe and the final job waits for
-    /// it.
+    /// The probe is a unit of a share of the workflow, with its logs kept, and the final job
+    /// waits for the shares.
     #[test]
     fn the_workflow_has_a_job_of_the_probe() {
         let workflow =
             std::fs::read_to_string(crate::root().join(".github/workflows/ci.yml")).unwrap();
-        assert!(workflow.contains("  nginx-probe:\n"));
-        assert!(workflow.contains("run: cargo xtask ci --probe nginx-probe\n"));
-        assert!(workflow.contains("needs: [build, group, doom-probe, nginx-probe, pkg]"));
+        assert!(workflow.contains("run: cargo xtask ci --share "));
+        assert!(workflow.contains("if: failure() || (always() && matrix.logs)"));
+        assert!(workflow.contains("needs: [build, share]"));
     }
 }

@@ -13,9 +13,10 @@
 //! names reaches every group. The deliberate breaks of the probes (`BREAK_FAMILIES`) follow the same paths: a
 //! family runs when a changed path is one of its own or a path that reaches every group.
 //!
-//! The job `build` runs this command and hands the answer to the jobs that follow: the groups as
-//! a JSON list for the matrix, one flag for each of the jobs of their own, and the families of
-//! breaks (`CI_BREAK_FAMILIES`, read by `ci.rs`).
+//! The job `build` runs this command and hands the answer to the jobs that follow: the matrix of
+//! shares that the groups and jobs of the run are packed into (`ci_shares.rs`), and what each job
+//! of the matrix packs them from again: `CI_AREAS`, the families of breaks (`CI_BREAK_FAMILIES`)
+//! and the probes of the diff (`CI_SMOKE_PROBES`).
 
 use std::io::Write;
 use std::process::Command;
@@ -100,6 +101,9 @@ const START_ORDER: &[&str] = &[
     "open-posix-1",
     "open-posix-2",
     "open-posix-3",
+    "open-posix-4",
+    "open-posix-5",
+    "open-posix-6",
     "os-test",
     "kernel",
     "smoke",
@@ -1002,7 +1006,7 @@ fn changed_since(base: &str) -> Result<Vec<String>, String> {
 }
 
 /// `cargo xtask ci-scope [--full | --groups-full] [--base REV | --files PATH...]`: prints the scope and, in
-/// GitHub Actions, writes the outputs `groups`, `doom_probe`, `nginx_probe`, `pkg` and `breaks`.
+/// GitHub Actions, writes the outputs `areas`, `shares` (the matrix, `ci_shares.rs`), `retry_limit`, `breaks` and `smoke_probes`.
 /// A change that cannot be read (no base, a failed `git diff`) is a full run.
 pub fn run(args: &[String]) -> Result<(), String> {
     let usage = "usage: cargo xtask ci-scope [--full | --groups-full | --draft] [--base REV | --files PATH...]";
@@ -1043,15 +1047,6 @@ pub fn run(args: &[String]) -> Result<(), String> {
         .families
         .as_ref()
         .map_or_else(|| "all".to_owned(), |f| f.join(","));
-    let groups_json = format!(
-        "[{}]",
-        scope
-            .groups
-            .iter()
-            .map(|g| format!("\"{g}\""))
-            .collect::<Vec<_>>()
-            .join(",")
-    );
     let gate = if scope.tier.starts_with("full") {
         "this run is the full gate"
     } else {
@@ -1065,18 +1060,24 @@ pub fn run(args: &[String]) -> Result<(), String> {
     for note in &scope.notes {
         println!("{note}");
     }
-    let flag = |name: &str| {
-        if scope.extras.contains(&name) {
-            "true"
-        } else {
-            "false"
-        }
-    };
+    let areas: Vec<String> = scope
+        .groups
+        .iter()
+        .cloned()
+        .chain(scope.extras.iter().map(|e| (*e).to_owned()))
+        .collect();
+    let shares = super::ci::shares::shares(&super::ci::shares::Inputs {
+        areas: areas.clone(),
+        families: Some(breaks.clone()),
+        smoke: scope.smoke_probes.clone(),
+    });
+    println!("shares: {}", shares.len());
     let outputs = format!(
-        "groups={groups_json}\ndoom_probe={}\nnginx_probe={}\npkg={}\nbreaks={breaks}\nsmoke_probes={}\n",
-        flag("doom-probe"),
-        flag("nginx-probe"),
-        flag("pkg"),
+        "areas={}\nshares={}\nplan={}\nretry_limit={}\nbreaks={breaks}\nsmoke_probes={}\n",
+        areas.join(","),
+        super::ci::shares::matrix(&shares),
+        super::ci::shares::digest(&shares),
+        super::ci::shares::retry_limit(&areas),
         scope.smoke_probes.join(","),
     );
     if let Some(path) = std::env::var_os("GITHUB_OUTPUT") {
@@ -1375,11 +1376,9 @@ mod tests {
             "host" => 1030,
             "kernel" => 1180,
             "os-test" => 1079,
-            "open-posix-1" => 500,
-            "open-posix-2" => 676,
-            "open-posix-3" => 804,
+            g if g.starts_with("open-posix-") => (500 + 676 + 804) / 6,
             "net-1" | "net-2" => 230 + (2215 - 230) / 2,
-            "layer-walk" => 230 + super::super::ci::weight("layer-steps walk breaks"),
+            "layer-walk" => 230 + 720,
             "budgets" => 1823,
             "pkg" => 1245,
             "doom-probe" => 241,
