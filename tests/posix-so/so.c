@@ -449,6 +449,15 @@ static void long_proc(void) {
  * thread-locals in threads and after fork, and end with 0. */
 static void thread_locals(void) {
     static const char *const names[] = {"so-tls", "so-tbss", "so-tls-rs"};
+    /* A dynamic program that lives through these runs holds the code of
+     * libc.so. Without one each program pays those 600 pages from the 832 of
+     * this probe's processes, which leaves a second thread no room. */
+    struct child holder;
+    char line[128];
+    char *wait_argv[] = {(char *)"/bin/so-hello", (char *)"wait", NULL};
+    int held = start(&holder, wait_argv) == 0;
+    check(32768, "a dynamic program holds libc.so", held);
+    if (held) slurp(&holder, line, sizeof line, '\n');
     for (unsigned i = 0; i < sizeof names / sizeof names[0]; i++) {
         char path[64], said[64], buf[1024];
         int status = -1;
@@ -463,6 +472,7 @@ static void thread_locals(void) {
         else
             printf("posix-so: %s", buf);
     }
+    if (held) check(32768, "the holder of libc.so ends", exited_with(finish(&holder, line, sizeof line), 0));
 }
 
 int main(int argc, char **argv) {
