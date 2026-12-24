@@ -857,6 +857,9 @@ pub fn command(args: &[String]) -> Result<(), String> {
     if args == ["layered-pkg"] {
         return layered_pkg_probe();
     }
+    if args == ["walk"] {
+        return home_walk();
+    }
     let (persist_only, args) = match args {
         [first, rest @ ..] if first == "persist" => (true, rest),
         _ => (false, args),
@@ -867,7 +870,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
             "tcg" => &qemu::VIRT_2G,
             other => qemu::machine(Some(&other.to_owned()))?,
         },
-        _ => return Err("usage: cargo xtask net-try [persist|layered-pkg] [tcg]".to_owned()),
+        _ => return Err("usage: cargo xtask net-try [persist|layered-pkg|walk] [tcg]".to_owned()),
     };
     if persist_only {
         return persist_probe(machine);
@@ -1220,17 +1223,21 @@ fn build_image(layered: bool) -> Result<PathBuf, String> {
 }
 
 fn image_with_programs(programs: &[crate::ImageProgram]) -> Result<PathBuf, String> {
+    image_named(IMAGE, programs)
+}
+
+fn image_named(name: &str, programs: &[crate::ImageProgram]) -> Result<PathBuf, String> {
     let roots = pkg_probe::roots_path();
     let roots_text = roots.display().to_string();
     let image = crate::write_boot_image_files(
-        IMAGE,
+        name,
         programs,
         BOOT_PROFILE,
         &[("STAFETO_PKG_ROOTS", &roots_text)],
         Vec::new(),
     )?;
     check_built(&image)?;
-    check_notices(&image, IMAGE)?;
+    check_notices(&image, name)?;
     Ok(image)
 }
 
@@ -2158,9 +2165,171 @@ fn layered_persist(
     Ok(())
 }
 
+// ---- the home of `user` while the volume is walked ---------------------------------------
+
+/// The image of `net-try walk`: a name of its own, because `net-try` writes its image beside it.
+const WALK_IMAGE: &str = "boot-aws-qemu-walk.img";
+
+/// Whether `name` is the image of `net-try walk`.
+pub fn is_walk_image(name: &str) -> bool {
+    name == WALK_IMAGE
+}
+
+/// The line of `datafs` about a volume with no saved window, and the lines of `datakey`.
+const WALKED: &str = "datafs: no window of a clean stop: the volume is walked";
+const HOME_WAITS: &str =
+    "datakey: the volume is walked after a stop that was not clean, the home of user waits for it";
+const HOME_MADE: &str = "datakey: /data/home/user made, owner 1000:100";
+const HOME_LOST: &str = "datakey: the home of user could not be made";
+const HOMES_OPENED: &str = "datakey: /data/home was closed to its accounts, its mode is 0711 now";
+/// The line of the boot script that makes the home `datakey` did not.
+const SCRIPT_MADE: &str = "ec2-key: /data/home/user is made empty on the data volume";
+
+/// `datakey` met the walk, waited for it and made the home; the boot script found it.
+fn home_waited(lines: &[String]) -> Result<(), String> {
+    let said = |text: &str| lines.iter().any(|l| l.contains(text));
+    for text in [WALKED, HOME_WAITS, HOME_MADE] {
+        if !said(text) {
+            return Err(format!("no line {text:?}"));
+        }
+    }
+    for text in [HOME_LOST, SCRIPT_MADE] {
+        if said(text) {
+            return Err(format!("a line {text:?}"));
+        }
+    }
+    Ok(())
+}
+
+/// `cargo xtask net-try walk`: the first login on a volume that a stop that was not clean left with
+/// no saved window. The data file service walks it (each step 15 ms longer, `probe-slow-walk`) and
+/// holds every change back while `datakey` prepares the home of `user`. Each boot ends with a login by
+/// the key of the run, and `user` sees its home.
+///
+/// 1. No `/home` on the volume: `datakey` waits for the walk and makes the home.
+/// 2. `/home` with the mode 0700 (the boot script of 0.9.2 left it so) and a home that is still root's (a cut
+///    before its change of owner): `datakey` repairs both.
+/// 3. The break `break-datakey-no-wait`: `datakey` gives the home up as before 0.10.0, which the check of
+///    case 1 must catch. The boot script makes the home then, and the login must work all the same.
+fn home_walk() -> Result<(), String> {
+    use crate::data_image::LayerEntry;
+    let dir = crate::target_dir().join("net-try-walk");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let good = crate::net_ssh::run_key()?;
+    relibc()?;
+    busybox_build()?;
+    nano_build()?;
+    crate::net_build()?;
+    let loader = efi::build_loader(&[])?;
+    let esp = crate::target_dir().join("efi-disk-net-try-walk.raw");
+    let volume = dir.join("walk-volume.raw");
+    let closed = [
+        LayerEntry::dir("/home", 0o700, 0, 0),
+        LayerEntry::dir("/home/user", 0o700, 0, 0),
+    ];
+    for (case, homes, no_wait) in [
+        ("walk-no-home", &[][..], false),
+        ("walk-closed-home", &closed[..], false),
+        ("walk-break", &[][..], true),
+    ] {
+        let mut programs = crate::aws_qemu_program_list(true, false);
+        for p in &mut programs {
+            if p.1 == "datafsd" {
+                p.3 = &["probe-slow-walk"];
+            } else if p.1 == "datakey" && no_wait {
+                p.3 = &["break-datakey-no-wait"];
+            }
+        }
+        let mut kernel = probe_kernel(&programs)?;
+        kernel.boot_image = image_named(WALK_IMAGE, &programs)?;
+        efi::make_disk(&loader, &kernel, &esp)?;
+        crate::data_image::make_home_walk_volume(&volume, homes)?;
+        let rig = Rig {
+            firmware: efi::firmware()?,
+            esp: esp.clone(),
+            elf: &kernel.elf,
+            good: &good,
+            dir: &dir,
+        };
+        let boot = boot_with_volume(
+            &rig,
+            &Volume::Serial(DATA_SERIAL, &volume),
+            case,
+            &[],
+            &|client, key| {
+                as_user(
+                    client,
+                    key,
+                    "cd && pwd && ls -ldn /data/home /data/home/user",
+                )
+            },
+        );
+        let _ = std::fs::remove_file(&volume);
+        let boot = boot?;
+        let verdict = home_waited(&boot.lines);
+        let said = |text: &str| boot.said(text);
+        let homes_mode = match case {
+            "walk-closed-home" => "drwx--x--x",
+            _ => "drwxr-xr-x",
+        };
+        for want in ["/data/home/user\n", homes_mode, "drwx------"] {
+            if !boot.extra.contains(want) {
+                return Err(format!(
+                    "net-try {case}: user saw {:?}, wanted {want:?}",
+                    boot.extra
+                ));
+            }
+        }
+        if no_wait {
+            match verdict {
+                Err(why) if said(WALKED) && said(HOME_LOST) && said(SCRIPT_MADE) => println!(
+                    "net-try {case}: the check caught the service that does not wait ({why}), and the home the boot script made let the key in: ok"
+                ),
+                other => {
+                    return Err(format!(
+                        "net-try {case}: the service that does not wait was not caught as expected: {other:?}, {:?}",
+                        boot.lines
+                            .iter()
+                            .filter(|l| l.contains("datakey") || l.contains("ec2-key"))
+                            .collect::<Vec<_>>()
+                    ));
+                }
+            }
+            continue;
+        }
+        verdict.map_err(|e| format!("net-try {case}: {e}"))?;
+        if (case == "walk-closed-home") != said(HOMES_OPENED) {
+            return Err(format!(
+                "net-try {case}: the line {HOMES_OPENED:?} is wrong"
+            ));
+        }
+        let walk = boot
+            .lines
+            .iter()
+            .find(|l| l.contains("datafs: first walk "))
+            .map_or("", |l| l.trim());
+        println!(
+            "net-try {case}: datakey waited for the walk ({walk}) and the key let user in: ok"
+        );
+    }
+    println!("net-try walk passed");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_check_of_the_walk_catches_a_home_that_was_given_up() {
+        let lines = |texts: &[&str]| texts.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
+        assert!(home_waited(&lines(&[WALKED, HOME_WAITS, HOME_MADE])).is_ok());
+        // The console of the instance that let nobody in.
+        assert!(home_waited(&lines(&[WALKED, HOME_LOST, SCRIPT_MADE])).is_err());
+        // A walk that was over before the service asked shows nothing.
+        assert!(home_waited(&lines(&[WALKED, HOME_MADE])).is_err());
+    }
 
     #[test]
     fn a_timely_fingerprint_does_not_hide_a_late_warning() {

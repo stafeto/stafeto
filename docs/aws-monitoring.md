@@ -1,6 +1,6 @@
 # Monitoring a stafeto instance on AWS
 
-What an operator sees of a stafeto instance on EC2, what the image reports with no agent at all, and how to prepare an account for the opt-in reporter `cwrelay` that arrives in 0.10.0. The numbers and the limits of the AWS services are those of the AWS documentation on 20 December 2026; check the linked pages before you rely on one.
+What an operator sees of a stafeto instance on EC2, what the image reports with no agent at all, and how to prepare an account for the opt-in reporter `cwrelay` that comes with 0.10.0. The numbers and the limits of the AWS services are those of the AWS documentation on 20 December 2026; check the linked pages before you rely on one.
 
 ## What every image has with no agent
 
@@ -11,7 +11,7 @@ Nothing in the image has to run for these. They work on every stafeto image on a
 - **Console output.** `aws ec2 get-console-output --instance-id ID --latest --output text` returns the most recent 64 KiB of the serial console, which is where the kernel and every service write. `--latest` gives the current output on Nitro types at any time ([GetConsoleOutput](https://docs.aws.amazon.com/AWSEC2/latest/APIReference/API_GetConsoleOutput.html)). `cargo xtask aws boot` and `bench` use this path.
 - **Serial console.** The EC2 Serial Console connects to the same serial port. While a session is connected, nothing is recorded for `get-console-output` ([troubleshooting](https://docs.aws.amazon.com/AWSEC2/latest/UserGuide/troubleshoot-unreachable-instance.html)); close the session before you read the output.
 - **A reboot alarm.** For a failed instance check, an alarm on `StatusCheckFailed_Instance` with the action `arn:aws:automate:REGION:ec2:reboot` restarts the instance ([reboot action](https://aws.amazon.com/blogs/aws/new-amazon-cloudwatch-action-reboot-ec2-instance/)). The stack below creates it. How fast a stafeto instance comes back after the reboot request is measured with the 0.10.0 probes and is not yet recorded here.
-- **Basic EC2 metrics.** CPU, network and EBS counters of the instance, at five-minute resolution, free. They are the view of the host; the guest reports no more until `cwrelay` exists.
+- **Basic EC2 metrics.** CPU, network and EBS counters of the instance, at five-minute resolution, free. They are the view of the host; the guest reports no more unless `cwrelay` is switched on.
 
 ## The stack
 
@@ -34,7 +34,7 @@ Launch the image with `--iam-instance-profile Name=<InstanceProfileName>`. The i
 
 Lint it with `cfn-lint tools/aws/cloudwatch-monitoring.yaml`; the template passes with no finding.
 
-## The opt-in reporter (planned for 0.10.0)
+## The opt-in reporter
 
 The console feed for the reporter includes the kernel log and service
 `WRITE` output. Interactive terminal input and `WRITE_SOME` output stay
@@ -81,11 +81,11 @@ service writes from the shell. Compare the maximum step and budget overruns
 in `docs/contracts.toml`. Growth above 10% needs architectural review.
 `cargo xtask uart-mirror break-write` must fail at the mapping check.
 
-`cwrelay` (services/cwrelay) is a small program in the AWS images that reports to CloudWatch. It is planned for 0.10.0 and is not in any release yet; this section describes the program as the tree has it and may change.
+`cwrelay` (services/cwrelay) is a small program in the AWS images that reports to CloudWatch. It is in the tree and in the images from release 0.10.0; this section describes the program as the tree has it.
 
 - It is off by default. Init starts the program at each boot (the record `cwrelay` of the table, level 1, provisional budget of 20 ms of each second that only accounts, 8 MiB of memory) and the program ends at once, with one console line and nothing sent, unless the instance has a role (the instance profile above) and a configuration: `/etc/cwrelay.conf` or a block in the user data that begins with the line `#stafeto-cloudwatch`, with the directives `logs GROUP`, `metrics SECONDS` and `spans GROUP`. An unknown line rejects the whole block, and the console says so. An ended program stays ended until the next boot.
 - It gets short-term credentials of the instance role from IMDSv2, keeps them in memory only (no argument, file or log line holds them), signs requests with SigV4 and speaks HTTPS with full certificate checks to three regional endpoints: CloudWatch Logs `PutLogEvents` for the console log (one stream per instance), the OTLP metrics endpoint `monitoring.REGION.amazonaws.com/v1/metrics`, and in debug images the X-Ray OTLP traces endpoint `xray.REGION.amazonaws.com/v1/traces` with the headers `x-aws-log-group` and `x-aws-log-stream`.
-- What goes up: the console as log events (the kernel's log and the output of services, in order; what is typed at the terminal and the output of the terminal session stay out, and only their number of bytes goes up as a metric), the program's counters (sent, refused, retries, dropped, credential refreshes, circuits, queued lines, memory, CPU time, console lines lost, malformed and refused, terminal bytes) as metrics; the span batches of `traced` in an image that has it (`relay on` in `/etc/otel.conf`, docs/debugging.md). The console comes from the mirror above: the images for EC2 are built with init's `uart-mirror`, the driver's `mirror` and the reporter's `console-mirror`, which go together; without them the logs hold the program's own lines only. The mirror holds 256 records and the reader starts before it asks for the user data, so the lines of a boot are all in the stream (the boot of an instance prints about 105 records before the program starts; the ring of 64 the first version had lost 41 of them). A burst of more than 256 records between two polls (every 200 ms) loses its oldest lines, and the reader counts them.
+- What goes up: the console as log events (the kernel's log and the output of services, in order; what is typed at the terminal and the output of the terminal session stay out, and only their number of bytes goes up as a metric), the program's counters (sent, refused, retries, dropped, credential refreshes, circuits, queued lines, memory, CPU time, console lines lost, malformed and refused, terminal bytes) as metrics, each with the instance id in the label `service.instance.id`, so that instances have series of their own; the span batches of `traced` in an image that has it (`relay on` in `/etc/otel.conf`, docs/debugging.md). The console comes from the mirror above: the images for EC2 are built with init's `uart-mirror`, the driver's `mirror` and the reporter's `console-mirror`, which go together; without them the logs hold the program's own lines only. The mirror holds 256 records and the reader starts before it asks for the user data, so the lines of a boot are all in the stream (the boot of an instance prints about 105 records before the program starts; the ring of 64 the first version had lost 41 of them). A burst of more than 256 records between two polls (every 200 ms) loses its oldest lines, and the reader counts them.
 - It never blocks the services it reads from: queues have fixed sizes, a full queue drops the oldest data and counts it. Three failures to reach an endpoint in a row open a circuit for 30 s.
 - Cost: console lines and counters of one small instance stay well under 1 USD a month at list prices; spans of a debug image cost more with the load. The pricing pages of CloudWatch carry the current Frankfurt rates.
 

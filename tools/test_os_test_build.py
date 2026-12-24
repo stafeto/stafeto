@@ -20,6 +20,11 @@ spec.loader.exec_module(builder)
 
 
 class FullBasicTests(unittest.TestCase):
+    def test_the_loop_of_the_cancel_test_is_not_optimized_away(self):
+        path = "basic/pthread/pthread_setcanceltype.c"
+        self.assertEqual(builder.flags_of(path, ("-O2",)), ("-O2", "-O0"))
+        self.assertEqual(builder.flags_of("basic/pthread/pthread_cancel.c", ("-O2",)), ("-O2",))
+
     def test_git_only_inventory_continues_after_failure_and_keeps_relative_includes(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

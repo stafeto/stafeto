@@ -3314,6 +3314,7 @@ commands:
   disk-delay [data|root]  check nginx rates and layered boot on a 600 us disk
   net-try sendfile: with STAFETO_FAST_SENDFILE=1, check file generations and TCP reset on QEMU
   net-try layered-pkg: the package cases alone (`pkg upgrade` over a file of /etc copied up into the layer of the user, with the write guard on); the job `net-try` of ci runs them with the persist cases of both images
+  net-try walk: the first login on a data volume that is walked after a stop that was not clean and has no home of `user` (or one the key cannot be read through), and the break of the wait
   net-try [MACHINE] boot the closest image on QEMU to the try-out on EC2 (boot-aws-qemu.img: the
             services of the AWS table over virtio-net): the page on 80, 443 and 8080, a login
             with a probe key, `pkg update` and `pkg search`, and the image check (no host key
@@ -14648,6 +14649,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // loops start them again on the new instance (#757). Also in the group `net`; its
         // breaks run in the group `nightly-breaks`.
         job("net-try restart", || net_restart::command(&[])),
+        // The same image over a data volume that is walked after a stop that was not clean and
+        // has no home of `user`: the home is made after the walk and the key lets `user` in.
+        job("net-try walk", || net_try::command(&["walk".to_owned()])),
         // The ordinary account: doas, the set-user-ID su and passwd, the account tools, the
         // refusal of the console to an ordinary account. Its reboot cases (`users persist`) are
         // run by the job `net-try`.
@@ -18431,6 +18435,7 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
     "virtio-blk",
     "nvme-blk",
     "datafsd",
+    "datakey",
     "data-probe",
     "blk-probe",
     "pkgd",
@@ -18580,6 +18585,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-frozen-link-exdev",
     "layerd/break-layerd-no-quiesce",
     "layerd/break-layerd-stat-in-request",
+    "datakey/break-datakey-no-wait",
     "datafsd/probe-restart",
     "datafsd/probe-disk-delay",
     "datafsd/break-datafs-flush-each",

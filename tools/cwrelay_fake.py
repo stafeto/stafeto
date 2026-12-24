@@ -166,7 +166,7 @@ class Endpoints(Base):
                      f" events={json.dumps(events)}")
         elif service == "monitoring":
             lost = gauge(data, b"cwrelay.console_lost")
-            extra = (f" metrics={'ok' if b'cwrelay.sent' in data and b'service.name' in data and lost is not None else 'BAD'}"
+            extra = (f" metrics={'ok' if b'cwrelay.sent' in data and b'service.name' in data and b'service.instance.id' in data and lost is not None else 'BAD'}"
                      f" lost={lost} ")
         else:
             extra = (f" group={self.headers.get('x-aws-log-group')} stream={self.headers.get('x-aws-log-stream')}"

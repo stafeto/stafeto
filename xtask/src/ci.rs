@@ -96,14 +96,12 @@ pub fn probe_groups() -> Vec<(String, String)> {
 }
 
 /// The probes of the job `smoke`: the fixed ones and those the diff touches that the groups of
-/// the run do not hold.
-fn smoke_names(known: &[String]) -> Vec<String> {
+/// the run do not hold (`extra`, the comma-separated value of `CI_SMOKE_PROBES`).
+fn smoke_names(known: &[String], extra: &str) -> Vec<String> {
     let mut names: Vec<String> = SMOKE.iter().map(|s| (*s).to_owned()).collect();
-    if let Ok(extra) = std::env::var("CI_SMOKE_PROBES") {
-        for name in extra.split(',').filter(|n| !n.is_empty()) {
-            if known.iter().any(|k| k == name) && !names.iter().any(|n| n == name) {
-                names.push(name.to_owned());
-            }
+    for name in extra.split(',').filter(|n| !n.is_empty()) {
+        if known.iter().any(|k| k == name) && !names.iter().any(|n| n == name) {
+            names.push(name.to_owned());
         }
     }
     names
@@ -692,6 +690,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("fast-scale", 559),
     ("net-try", 382),
     ("net-try restart", 68),
+    ("net-try walk", 180),
     ("net-probe", 303),
     ("fstack-device", 235),
     ("random restart breaks", 140),
@@ -2075,7 +2074,8 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         ));
     }
     // The quick check of a short request: a few guests of the services that most changes reach.
-    let smoke = smoke_names(&names);
+    let extra = std::env::var("CI_SMOKE_PROBES").unwrap_or_default();
+    let smoke = smoke_names(&names, &extra);
     steps.push(step("smoke", "smoke probes", &net_needs, move || {
         run_lanes(&smoke, njobs)
     }));
@@ -3020,6 +3020,7 @@ mod tests {
                 "net-wgd break-join",
                 "net-try",
                 "net-try restart",
+                "net-try walk",
                 "net-tls",
                 "posix-net",
                 "posix-net steps",
@@ -4329,7 +4330,11 @@ mod tests {
                 .iter()
                 .any(|s| s.group == "smoke")
         );
-        assert_eq!(smoke_names(&known), SMOKE);
+        assert_eq!(smoke_names(&known, ""), SMOKE);
+        assert_eq!(
+            smoke_names(&known, "layer-names-probe,net-try,no-such-probe,"),
+            ["posix-procs", "net-try", "data-posix", "layer-names-probe"]
+        );
         let probes = probe_groups();
         assert!(
             probes

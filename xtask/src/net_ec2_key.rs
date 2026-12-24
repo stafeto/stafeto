@@ -651,7 +651,7 @@ mod tests {
     fn account(work: &Path, name: &str, uid: u32) -> (PathBuf, Vec<(&'static str, String)>) {
         let home = work.join(format!("home-{name}"));
         std::fs::create_dir_all(&home).unwrap();
-        let passwd = work.join(format!("passwd-{name}"));
+        let passwd = work.join(format!("passwd-{}", name.replace('/', "-")));
         std::fs::write(
             &passwd,
             format!("user:x:{uid}:100:user:{}:/bin/ash\n", home.display()),
@@ -786,6 +786,31 @@ mod tests {
                 assert_eq!(std::fs::read_to_string(keys).unwrap(), format!("{key}\n"));
             }
         }
+    }
+
+    /// A home that is not there is made with the directories above it open to the account, whatever the
+    /// mask of the script is: the server reads the key as `user`, who has to pass through them.
+    #[test]
+    fn a_home_the_script_makes_can_be_reached_by_its_account() {
+        use std::os::unix::fs::PermissionsExt;
+        let work = crate::target_dir().join("boot-key-no-home");
+        let _ = std::fs::remove_dir_all(&work);
+        std::fs::create_dir_all(&work).unwrap();
+        let (home, env) = account(&work, "deep/user", 1000);
+        std::fs::remove_dir_all(work.join("home-deep")).unwrap();
+        let out = Command::new("sh")
+            .args(["-c", "umask 077; exec sh \"$@\"", "sh"])
+            .arg(crate::root().join("tools/rc/boot-key"))
+            .arg("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f")
+            .envs(env)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let mode_of = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode_of(home.parent().unwrap()), 0o755);
+        assert_eq!(mode_of(&home), 0o700);
+        assert_eq!(mode_of(&home.join(".ssh")), 0o700);
+        assert_eq!(mode_of(&home.join(".ssh/authorized_keys")), 0o600);
     }
 
     /// What the script does with replies a hostile service could send: it writes nothing,

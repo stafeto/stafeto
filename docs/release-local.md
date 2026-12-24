@@ -151,7 +151,7 @@ whose index names its files by relative paths (series 0.8 and later) are seeded.
 
    It makes a worktree of the tag under `~/scratchpad/stafeto-release/v0.8.0/tree`, runs
    `release-build` (the packages are carried from the anchor of the series when there is one), then
-   `release-check`, `pkg-sign`, `image-repack` for both images, `repo --from --official --relative
+   `release-check`, `pkg-sign`, `image-repack` for both images and the image of the Raspberry Pi 5, `repo --from --official --relative
    --serial-after` and `repo --check --official`, makes the archives with `release-pack`, and uploads:
    the package files, then `revoked`, `INDEX.sig` and `INDEX`, then the archives into
    `s3://stafeto-releases/v0.8.0/`. The files of the build are kept in

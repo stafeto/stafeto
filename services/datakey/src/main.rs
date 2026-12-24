@@ -45,6 +45,11 @@ const KEY_MAX: usize = 1024;
 /// The looks for the key of the boot script, one for each heartbeat of a second.
 const LOOKS: u32 = 120;
 const SECOND_NS: u64 = 1_000_000_000;
+/// How long after its start the service waits for a volume that holds its changes back, at most: the
+/// launcher of the shell and init give the service 30 s to be READY.
+const WALK_WAIT_NS: u64 = 20 * SECOND_NS;
+/// The pause between two asks of a change that is held back.
+const WALK_PAUSE_NS: u64 = 50_000_000;
 
 const START_FAILED: u64 = 1;
 const NOT_REGISTERED: u64 = 2;
@@ -163,6 +168,38 @@ fn write_ram(key: &Key) -> Result<(), FsError> {
 /// The session with `datafs`.
 struct Data {
     session: Handle<Channel>,
+    /// The time up to which `change` waits for the end of a walk of the volume.
+    walk_until: u64,
+}
+
+fn now_ns() -> u64 {
+    rt::time::ticks_to_ns(rt::time::now())
+}
+
+/// Waits `ns` nanoseconds on a timer of its own channel; false when there is no timer.
+fn pause(ns: u64) -> bool {
+    let until = now_ns() + ns;
+    let Ok(channel) = sys::channel_create(1) else {
+        return false;
+    };
+    let Ok(timer) = sys::timer_create(&channel, 1) else {
+        return false;
+    };
+    if sys::timer_set(&timer, until).is_err() {
+        return false;
+    }
+    while !rt::time::reached(until) {
+        if sys::receive(&channel).is_err() {
+            return false;
+        }
+    }
+    true
+}
+
+/// The volume is walked after a stop that was not clean, and the change is held back until the walk
+/// ends.
+fn walking(status: &Status) -> bool {
+    matches!(status, Status::Unknown(p::WALKING))
 }
 
 struct Reply {
@@ -188,6 +225,28 @@ impl Data {
         out.len = reply.bytes(&mut out.bytes).len();
         p::reply(&out.bytes[..out.len])?;
         Ok(out)
+    }
+
+    /// A change the start cannot do without: one that is held back by the walk of the volume is asked
+    /// again until `walk_until`.
+    fn change(&self, build: impl Fn(&mut Writer) -> Result<(), Status>) -> Result<Reply, Status> {
+        let mut told = false;
+        accounts::home::ask_until(
+            || self.call(&build),
+            walking,
+            || {
+                if cfg!(feature = "break-datakey-no-wait") || now_ns() >= self.walk_until {
+                    return false;
+                }
+                if !told {
+                    told = true;
+                    rt::println!(
+                        "datakey: the volume is walked after a stop that was not clean, the home of user waits for it"
+                    );
+                }
+                pause(WALK_PAUSE_NS)
+            },
+        )
     }
 
     fn open(&self, path: &[u8], flags: u32) -> Result<u32, Status> {
@@ -328,6 +387,7 @@ enum Found {
 }
 
 fn main(_: u64) -> u64 {
+    let walk_until = now_ns() + WALK_WAIT_NS;
     let Ok(mut s) = rt::startup() else {
         return START_FAILED;
     };
@@ -344,7 +404,10 @@ fn main(_: u64) -> u64 {
     };
     let data = rt::service::connect(&s.parent, "datafs")
         .ok()
-        .map(|session| Data { session });
+        .map(|session| Data {
+            session,
+            walk_until,
+        });
     let mut key = Key::new();
     let found = match (&data, files_ok) {
         (Some(data), true) => match data.read(&mut key) {
@@ -408,6 +471,7 @@ fn main(_: u64) -> u64 {
         data,
         last: Key::new(),
         looks: 0,
+        held: false,
         host_key,
         watch,
     };
@@ -428,6 +492,8 @@ struct Waiting {
     /// The bytes the last look found, for the next look to compare with.
     last: Key,
     looks: u32,
+    /// The line about a volume that holds the key back was printed.
+    held: bool,
     /// The host key is still waited for.
     host_key: bool,
     /// The account files, once placed.
@@ -473,6 +539,16 @@ impl Waiting {
                 self.last.wipe();
                 now.wipe();
                 self.host_key = false;
+            }
+            // The looks count again once the walk of the volume is over: a long one would use them up,
+            // and the key would be lost at the next boot.
+            Err(status) if walking(&status) => {
+                self.looks -= 1;
+                if !self.held {
+                    self.held = true;
+                    rt::println!("datakey: the volume is walked, the host key is saved after it");
+                }
+                now.wipe();
             }
             Err(status) => {
                 rt::println!(

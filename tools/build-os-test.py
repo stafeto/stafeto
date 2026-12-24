@@ -59,6 +59,16 @@ FLAGS = ("--target=aarch64-linux-gnu", "-nostdinc", "-isystem", str(INCLUDE),
          "-D_GNU_SOURCE", "-D_BSD_SOURCE", "-D_ALL_SOURCE", "-D_DEFAULT_SOURCE")
 
 
+# The thread of this test counts through four nested loops that a cancel has to interrupt. The loops
+# have no effect, and -O2 removes them: the thread would end by itself, and the test would pass only
+# when the creator cancels it before it runs (#1262).
+UNOPTIMIZED = ("basic/pthread/pthread_setcanceltype.c",)
+
+
+def flags_of(path: str, flags: tuple[str, ...]) -> tuple[str, ...]:
+    return (*flags, "-O0") if path in UNOPTIMIZED else flags
+
+
 def relibc_commit() -> str:
     spec = importlib.util.spec_from_file_location(
         "build_relibc", ROOT / "tools" / "build-relibc.py")
@@ -198,7 +208,7 @@ def compile_full_basic(repository: Path, work: Path, compiler: str,
         source.write_bytes(blobs[path])
         target = work / "objects" / f"{number:06d}.o"
         began = time.monotonic()
-        result = subprocess.run([compiler, *flags, "-iquote",
+        result = subprocess.run([compiler, *flags_of(path, flags), "-iquote",
                                  str(dependencies / Path(path).parent),
                                  "-c", str(source), "-o", str(target)],
                                 cwd=dependencies / Path(path).parent,

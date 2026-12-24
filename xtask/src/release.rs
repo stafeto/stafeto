@@ -4,8 +4,8 @@
 //! The release files (docs/release.md). `release-build` is the first half of a
 //! release, which runs where the code of the packages is built and holds no
 //! secret: the packages (carried from the published index when there is one),
-//! the base image, the full image, the kernel and the stage of
-//! `tools/dist.py`, all in `target/stafeto-release/`. The second half signs them
+//! the base image, the full image, the kernel, the files of the Raspberry Pi 5
+//! and the stage of `tools/dist.py`, all in `target/stafeto-release/`. The second half signs them
 //! (`pkg-sign`, `image-repack`, `repo --from`) and `tools/dist.py pack` makes
 //! the archives. `cargo xtask dist` runs both halves on a development machine
 //! with the development key, so that both ways go through the same code.
@@ -16,9 +16,18 @@
 //! take the directory `pkg/` alone, and the tag is read here in its strict form.
 
 use crate::base_image::{BASE_IMAGE, FULL_IMAGE};
+use crate::pi5::SHELL_NET_IMAGE;
 use crate::{abi_fingerprint, pkg_probes, pkg_sign, repo};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+/// The directory of the files of the Raspberry Pi 5 inside `directory()`.
+const PI5: &str = "pi5";
+
+/// The boot image of the Raspberry Pi 5 inside `directory()`.
+pub fn pi5_image(dir: &Path) -> PathBuf {
+    dir.join(PI5).join(crate::pi5::INITRD_NAME)
+}
 
 /// Where `release-build` leaves its output.
 pub fn directory() -> PathBuf {
@@ -239,8 +248,10 @@ pub fn build(previous: Option<String>) -> Result<(), String> {
     let kernel = crate::build(crate::Variant::Normal)?;
     std::fs::copy(&kernel.image, out.join("Image")).map_err(|e| format!("Image: {e}"))?;
     std::fs::copy(&kernel.elf, out.join("kernel.elf")).map_err(|e| format!("kernel.elf: {e}"))?;
+    crate::pi5::release_boot_files(&out.join(PI5))?;
     let base = pkg_probes::stage_licenses(BASE_IMAGE, "base", &packages)?;
     let full = pkg_probes::stage_licenses(FULL_IMAGE, "full", &packages)?;
+    let pi5 = pkg_probes::stage_licenses(SHELL_NET_IMAGE, PI5, &packages)?;
     crate::libc_so()?;
     python(
         Command::new("python3")
@@ -255,6 +266,8 @@ pub fn build(previous: Option<String>) -> Result<(), String> {
             .arg(&base)
             .arg("--licenses-full")
             .arg(&full)
+            .arg("--licenses-pi5")
+            .arg(&pi5)
             .arg("--out")
             .arg(out.join("stage")),
     )?;
@@ -339,12 +352,27 @@ fn check_directory(dir: &Path, packages_only: bool) -> Result<(), String> {
         let file = meta.is_file();
         let ok = match name.as_str() {
             "Image" | "kernel.elf" | "boot-base.img" | "boot-full.img" => file && !packages_only,
-            "stage" => meta.is_dir() && !packages_only,
+            "stage" | PI5 => meta.is_dir() && !packages_only,
             "pkg" => meta.is_dir(),
             _ => false,
         };
         if !ok {
             return refuse(&format!("{name:?} is not a file of a release"));
+        }
+    }
+    if !packages_only {
+        let pi5 = dir.join(PI5);
+        let held = entries_of(&pi5)?;
+        for (name, meta) in &held {
+            if !(meta.is_file() && crate::pi5::RELEASE_FILES.contains(&name.as_str())) {
+                return refuse(&format!("pi5/{name:?} is not a file of a release"));
+            }
+        }
+        if let Some(name) = crate::pi5::RELEASE_FILES
+            .iter()
+            .find(|n| !held.iter().any(|(h, _)| h == *n))
+        {
+            return refuse(&format!("there is no file pi5/{name}"));
         }
     }
     let pkg = dir.join("pkg");
@@ -458,6 +486,8 @@ pub fn pack(out: &Path) -> Result<(), String> {
             .arg(dir.join(BASE_IMAGE))
             .arg("--full-image")
             .arg(dir.join(FULL_IMAGE))
+            .arg("--pi5")
+            .arg(dir.join(PI5))
             .arg("--packages")
             .arg(dir.join("pkg"))
             .arg("--index")
@@ -478,9 +508,9 @@ pub fn dist() -> Result<(), String> {
     let dir = directory();
     let packages = dir.join("pkg");
     pkg_sign::sign_command(&["--dir".to_string(), packages.display().to_string()])?;
-    for image in [BASE_IMAGE, FULL_IMAGE] {
+    for image in [dir.join(BASE_IMAGE), dir.join(FULL_IMAGE), pi5_image(&dir)] {
         pkg_sign::repack_command(&[
-            dir.join(image).display().to_string(),
+            image.display().to_string(),
             "--packages".into(),
             packages.display().to_string(),
         ])?;
@@ -530,6 +560,10 @@ mod tests {
         ] {
             std::fs::write(dir.join(f), "x").unwrap();
         }
+        std::fs::create_dir_all(dir.join("pi5")).unwrap();
+        for f in crate::pi5::RELEASE_FILES {
+            std::fs::write(dir.join("pi5").join(f), "x").unwrap();
+        }
         dir
     }
 
@@ -565,11 +599,20 @@ mod tests {
             ("pkg/$(id).stpkg", "x"),
             ("pkg/src/x.sh", "x"),
             ("pkg/README", "x"),
+            // The files of the Raspberry Pi 5 and no others: no file of the board's firmware.
+            ("pi5/start4.elf", "x"),
+            ("pi5/config.txt", "x"),
         ] {
             let bad = release_dir("bad");
             std::fs::write(bad.join(path), text).unwrap();
             assert!(check_directory(&bad, false).is_err(), "{path}");
             std::fs::remove_dir_all(&bad).unwrap();
+        }
+        for name in crate::pi5::RELEASE_FILES {
+            let short = release_dir("short");
+            std::fs::remove_file(short.join("pi5").join(name)).unwrap();
+            assert!(check_directory(&short, false).is_err(), "{name}");
+            std::fs::remove_dir_all(&short).unwrap();
         }
         let linked = release_dir("link");
         std::os::unix::fs::symlink("/etc/passwd", linked.join("stage/base/y")).unwrap();
@@ -711,6 +754,7 @@ mod tests {
             ("kernel.elf", "x"),
             ("boot-base.img", "x"),
             ("boot-full.img", "x"),
+            ("pi5", "x"),
             ("previous-serial", "a[$(id)]"),
             ("pkg/a b.stpkg", "x"),
             ("pkg/$(id).stpkg", "x"),

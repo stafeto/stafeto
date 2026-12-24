@@ -31,6 +31,8 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod home;
+
 /// The largest file the merge reads or gives, in bytes.
 pub const FILE_MAX: usize = 4096;
 /// The most accounts (and groups) the merge keeps.
