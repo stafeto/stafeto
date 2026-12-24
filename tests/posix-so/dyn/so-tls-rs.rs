@@ -54,14 +54,22 @@ fn fresh() {
     LAZY.with(|s| assert_eq!(s, "lazy"));
 }
 
+// TEMPORARY: the memory charged to the process and its quota.
+unsafe extern "C" {
+    safe fn stafeto_probe_memory_used() -> u64;
+    safe fn stafeto_probe_memory_quota() -> u64;
+}
+
+fn diag(at: &str) {
+    eprintln!(
+        "diag {at}: {} of {}",
+        stafeto_probe_memory_used(),
+        stafeto_probe_memory_quota()
+    );
+}
+
 fn main() {
-    // TEMPORARY: which stack sizes pthread_create takes here.
-    for size in [2 << 20, 1 << 20, 256 << 10, 128 << 10] {
-        match thread::Builder::new().stack_size(size).spawn(|| ()) {
-            Ok(t) => eprintln!("diag {size}: {}", t.join().is_ok()),
-            Err(e) => eprintln!("diag {size}: {e}"),
-        }
-    }
+    diag("start");
     fresh();
     set(10);
     let both = Barrier::new(2);
@@ -76,13 +84,18 @@ fn main() {
                 both.wait();
                 assert_eq!(values(), (n, n + 1, n + 2));
             });
+            diag(&format!("thread {n}: {:?}", started.as_ref().map(|_| ())));
             started.expect("a thread")
         });
         for t in threads {
             t.join().unwrap();
         }
     });
-    assert_eq!(DROPPED.load(Ordering::SeqCst), 300, "destructors at thread exit");
+    assert_eq!(
+        DROPPED.load(Ordering::SeqCst),
+        300,
+        "destructors at thread exit"
+    );
     assert_eq!(values(), (10, 11, 12));
     // SAFETY: the process has one thread now; the child ends with _exit.
     let child = unsafe { fork() };
