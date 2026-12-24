@@ -14990,6 +14990,8 @@ fn host_tests() -> Result<(), String> {
         "tools/test_nginx_answer.py",
         "tools/test_linux_guest.py",
         "tools/test_otlp_receiver.py",
+        "tools/test_netfetch.py",
+        "tools/test_cport_fetch.py",
     ] {
         run_cmd(
             Command::new("python3")

@@ -22,8 +22,9 @@ import os
 import shutil
 import subprocess
 import tarfile
-from urllib.request import urlopen
 import zlib
+
+import netfetch
 
 ROOT = Path(__file__).resolve().parents[1]
 RELIBC = ROOT / "target" / "relibc" / "sysroot"
@@ -63,18 +64,7 @@ def run(log: Path, *args, cwd: Path | None = None, env: dict | None = None) -> N
 def fetch(url: str, digest: str, cache: Path, name: str | None = None) -> Path:
     """The archive of `url` in the cache directory, SHA-256 checked. The cached
     copy is used when its digest is right; a wrong download is removed."""
-    cache.mkdir(parents=True, exist_ok=True)
-    archive = cache / (name or Path(url).name)
-    if not archive.exists() or sha256(archive.read_bytes()).hexdigest() != digest:
-        try:
-            with urlopen(url) as response:
-                archive.write_bytes(response.read())
-        except OSError as error:
-            raise SystemExit(f"cannot fetch {url} (SHA-256 {digest}): {error}")
-    if sha256(archive.read_bytes()).hexdigest() != digest:
-        archive.unlink()
-        raise SystemExit(f"the archive {url} has an unexpected SHA-256 (expected {digest})")
-    return archive
+    return netfetch.download(url, cache / (name or Path(url).name), sha256=digest)
 
 
 def tar_bytes(data: bytes) -> bytes:
@@ -91,22 +81,8 @@ def tar_bytes(data: bytes) -> bytes:
 def fetch_tar(url: str, digest: str, cache: Path) -> Path:
     """`fetch` for an archive that the server makes on demand: `digest` is the SHA-256 of the tar
     stream inside, which stays when the server compresses it another way."""
-    cache.mkdir(parents=True, exist_ok=True)
-    archive = cache / Path(url).name
-
-    def right() -> bool:
-        return sha256(tar_bytes(archive.read_bytes())).hexdigest() == digest
-
-    if not archive.exists() or not right():
-        try:
-            with urlopen(url) as response:
-                archive.write_bytes(response.read())
-        except OSError as error:
-            raise SystemExit(f"cannot fetch {url} (tar SHA-256 {digest}): {error}")
-        if not right():
-            archive.unlink()
-            raise SystemExit(f"the tar stream of {url} has an unexpected SHA-256 (expected {digest})")
-    return archive
+    return netfetch.download(url, cache / Path(url).name,
+                             check=lambda file: sha256(tar_bytes(file.read_bytes())).hexdigest() == digest)
 
 
 def unpack(archive: Path, into: Path) -> Path:

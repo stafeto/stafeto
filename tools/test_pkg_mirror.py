@@ -16,9 +16,11 @@ import tempfile
 import time
 import unittest
 import urllib.error
-import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import netfetch  # noqa: E402
+
 MIRROR = os.path.join(HERE, "pkg-mirror.py")
 
 CONFIG = """\
@@ -102,7 +104,7 @@ class MirrorTest(unittest.TestCase):
     def fetch(self, port, path, cafile=None):
         context = ssl.create_default_context(cafile=cafile or self.cert)
         url = f"https://127.0.0.1:{port}{path}"
-        with urllib.request.urlopen(url, context=context, timeout=20) as r:
+        with netfetch.open_url(url, timeout=20, context=context) as r:
             return r.status, r.headers.get("Content-Length"), r.read()
 
     def test_a_file_comes_with_its_length_and_a_line_of_the_log(self):
@@ -160,7 +162,7 @@ class MirrorTest(unittest.TestCase):
         child, port = self.start()
         with self.assertRaises(urllib.error.URLError):
             context = ssl.create_default_context()
-            urllib.request.urlopen(
+            netfetch.open_url(
                 f"https://127.0.0.1:{port}/0.2/aarch64/INDEX", context=context, timeout=20
             )
         # The server is alive, and the next client that trusts it is served.
