@@ -49,6 +49,7 @@
 //! | PORT_HOLD (38), ATTACH (39), JOIN (40) | `switch` | `switch` |
 //! | HOME (41) | the CPU of the calling thread (u32) and the CPUs of its process (u32, a mask) | status; a handle too when the home is not the instance the session is at: the process's session on the home's channel, which takes the place of the old one |
 //! | HOME_MAKE (42) | the root (u64): only an instance of the service sends it to another | status and one handle: a new session of the root, empty |
+//! | STATS (45) | the header alone | status, `Stats`: whether the device counts (u32, 0 or 1), 4 zero bytes, the start of this instance of the service (u64, nanoseconds of the monotonic clock), then bytes, packets and dropped packets of the wire, receive and transmit each (six u64); totals since that start, no address and no port |
 //! | PING (62) | an `Address` of port 0 | status, 4 zero bytes, the round-trip time (u64, nanoseconds); NET_DOWN, TIMEOUT after one second of the guest's time, LIMIT_REACHED for a second PING while the first waits |
 //! | HOLD (30) | one u32: 1 holds the steps of the stack, 0 lets them go, 2 marks every group of sockets as having work (the effect of a change of address), 3 drops the next frame the stack sends to itself (a test of the timers), 4 prints the send queues and the interest records of the streams to the console, 5 holds the steps of waking and of the answers of the waits that cannot block; only a service built with the feature `probe` has it (the value 4 also one built with `probe-dump`) | status |
 //! | PING_WIRE (31) | as PING; the echo request carries 1 472 bytes, a frame of 1 514; only a service built with the feature `probe` has it | as PING |
@@ -129,12 +130,13 @@ pub enum Method {
     HomeMake = 42,
     VerifySession = 43,
     BootData = 44,
+    Stats = 45,
     Ping = 62,
     Crash = 63,
 }
 
 impl Method {
-    pub const ALL: [Method; 46] = [
+    pub const ALL: [Method; 47] = [
         Method::Socket,
         Method::Bind,
         Method::Listen,
@@ -179,6 +181,7 @@ impl Method {
         Method::HomeMake,
         Method::VerifySession,
         Method::BootData,
+        Method::Stats,
         Method::Ping,
         Method::Crash,
     ];
@@ -571,6 +574,69 @@ pub fn read_ping_reply(reply: &[u8]) -> Result<u64, Status> {
     Ok(nanos)
 }
 
+/// STATS's reply after its status: what crossed the wire since this instance of the service
+/// started. Bytes are those of Ethernet frames without the check sum; dropped packets are
+/// counted apart from the packets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// False for a device whose driver counts nothing: the other numbers are zero.
+    pub present: bool,
+    /// The start of the instance, nanoseconds of the monotonic clock.
+    pub start_ns: u64,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub rx_packets: u64,
+    pub tx_packets: u64,
+    pub rx_dropped: u64,
+    pub tx_dropped: u64,
+}
+
+impl Stats {
+    /// The reply: status 0 and the fields (the table above).
+    pub fn write(&self, w: &mut Writer) -> Result<(), Status> {
+        w.u32(Status::Ok.code())?;
+        w.u32(u32::from(self.present))?;
+        w.u32(0)?;
+        for n in [
+            self.start_ns,
+            self.rx_bytes,
+            self.tx_bytes,
+            self.rx_packets,
+            self.tx_packets,
+            self.rx_dropped,
+            self.tx_dropped,
+        ] {
+            w.u64(n)?;
+        }
+        Ok(())
+    }
+
+    /// The counts of a reply of STATS; a refusal comes back as the error.
+    pub fn read(reply: &[u8]) -> Result<Stats, Status> {
+        let mut r = Reader::new(reply);
+        let status = Status::from_code(r.u32()?);
+        if status != Status::Ok {
+            return Err(status);
+        }
+        let present = r.u32()?;
+        if present > 1 || r.u32()? != 0 {
+            return Err(Status::BadSize);
+        }
+        let stats = Stats {
+            present: present == 1,
+            start_ns: r.u64()?,
+            rx_bytes: r.u64()?,
+            tx_bytes: r.u64()?,
+            rx_packets: r.u64()?,
+            tx_packets: r.u64()?,
+            rx_dropped: r.u64()?,
+            tx_dropped: r.u64()?,
+        };
+        r.finish()?;
+        Ok(stats)
+    }
+}
+
 /// CONFIG's reply after its status: the interface's configuration.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
@@ -664,6 +730,26 @@ mod tests {
     };
 
     #[test]
+    fn stats_round_trip_and_refuse_other_layouts() {
+        let stats = Stats {
+            present: true,
+            start_ns: 1,
+            rx_bytes: 2,
+            tx_bytes: 3,
+            rx_packets: 4,
+            tx_packets: 5,
+            rx_dropped: 6,
+            tx_dropped: u64::MAX,
+        };
+        let mut w = Writer::new();
+        stats.write(&mut w).unwrap();
+        let bytes = w.as_bytes();
+        assert_eq!(bytes.len(), 68);
+        assert_eq!(Stats::read(bytes), Ok(stats));
+        assert_eq!(Stats::read(&bytes[..60]), Err(Status::BadSize));
+    }
+
+    #[test]
     fn the_methods_keep_their_numbers() {
         let numbers: Vec<_> = Method::ALL.iter().map(|m| m.number()).collect();
         let mut expected: Vec<u16> = (1..=44).collect();
@@ -673,7 +759,7 @@ mod tests {
             assert_eq!(Method::from_number(m.number()), Some(m));
         }
         assert_eq!(Method::from_number(0), None);
-        assert_eq!(Method::from_number(45), None);
+        assert_eq!(Method::from_number(46), None);
         assert_eq!(Method::from_number(61), None);
         // The steps of the service loop count the methods below the notice.
         assert!(Method::ALL.iter().all(|m| m.number() < 64));

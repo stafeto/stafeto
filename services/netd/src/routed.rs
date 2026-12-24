@@ -1547,6 +1547,8 @@ mod tests {
         r.step();
         assert_eq!(r.model.sent_frames().last().unwrap(), &f);
         assert_eq!(r.stats.tx_consumer.load(Relaxed), 1);
+        // STATS: the bytes of a consumer's frame are those of the wire (#1274).
+        assert_eq!(r.wire.counts().tx_bytes, f.len() as u64);
         r.model.advance(MS);
         r.step();
         assert_eq!(r.routed.inflight[2], 0, "the completion closed the account");

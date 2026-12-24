@@ -321,7 +321,31 @@ fn demux_secret(ports_key: &[u8; 16], tail: &[u8]) -> [u8; 16] {
 #[cfg(feature = "probe-zc-pad")]
 mod pad_probe;
 
+/// STATS: what crossed the wire since the start (#1274), from words that are ready; no step
+/// of the stack or of the device waits for it.
+fn stats(r: &mut Request<'_>) -> Answer {
+    if r.body().left() != 0 || !r.handles.is_empty() {
+        return Answer::Status(Status::BadSize);
+    }
+    let (present, start_ns, t) = netd::wirestats::WIRE.read();
+    let stats = proto_net::Stats {
+        present,
+        start_ns,
+        rx_bytes: t.rx_bytes,
+        tx_bytes: t.tx_bytes,
+        rx_packets: t.rx_packets,
+        tx_packets: t.tx_packets,
+        rx_dropped: t.rx_dropped,
+        tx_dropped: t.tx_dropped,
+    };
+    if stats.write(r.reply()).is_err() {
+        return Answer::Status(Status::BadSize);
+    }
+    Answer::Reply(Outgoing::new())
+}
+
 fn main(_: u64) -> u64 {
+    netd::wirestats::WIRE.started(rt::time::ticks_to_ns(rt::time::now()));
     #[cfg(feature = "trace")]
     ::trace::set_frequency(rt::time::frequency());
     let Ok(mut s) = rt::startup() else {
@@ -3093,6 +3117,7 @@ impl Driver<'_> {
                 })
             }
             Some(Method::Config) => self.config(r),
+            Some(Method::Stats) => stats(r),
             #[cfg(feature = "probe")]
             Some(Method::Ping) => self.ping(r, stack::ECHO_DATA),
             #[cfg(feature = "probe")]
