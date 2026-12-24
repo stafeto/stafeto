@@ -335,6 +335,33 @@ pub fn matrix(shares: &[Share]) -> String {
     format!("[{}]", rows.join(","))
 }
 
+/// The digest of a plan: the name of every share and the units in it.
+pub fn digest(shares: &[Share]) -> String {
+    let mut text = String::new();
+    for share in shares {
+        for unit in &share.units {
+            text.push_str(&format!("{}\t{}\n", share.name, unit.id));
+        }
+    }
+    let mut buf = [0; 64];
+    pkgfmt::sha::hex(&pkgfmt::sha::sha256(text.as_bytes()), &mut buf).to_string()
+}
+
+/// Fails where this job computes another plan than the job `build` did (`expected`, `CI_PLAN`):
+/// its share would hold other units than the matrix counts on. A run by hand has no `CI_PLAN`.
+pub fn same_plan(inputs: &Inputs, expected: Option<&str>) -> Result<(), String> {
+    let Some(expected) = expected else {
+        return Ok(());
+    };
+    let ours = digest(&shares(inputs));
+    if ours == expected {
+        return Ok(());
+    }
+    Err(format!(
+        "this job computes the plan {ours} and the job build the plan {expected:?}"
+    ))
+}
+
 /// The lines of `--plan` for the shares of a full run.
 pub fn plan() -> Vec<String> {
     let all = shares(&Inputs {
@@ -619,6 +646,23 @@ mod tests {
         ));
         assert!(workflow.contains("LIMIT: ${{ needs.build.outputs.retry_limit }}"));
         assert!(workflow.contains("test \"$total\" -le \"$LIMIT\""));
+    }
+
+    #[test]
+    fn a_share_of_another_plan_fails() {
+        let plan = digest(&shares(&full()));
+        assert_eq!(same_plan(&full(), Some(&plan)), Ok(()));
+        assert_eq!(same_plan(&full(), None), Ok(()));
+        let other = Inputs {
+            areas: vec!["host".to_owned()],
+            ..Inputs::default()
+        };
+        assert!(same_plan(&other, Some(&plan)).is_err());
+        assert!(same_plan(&full(), Some("")).is_err());
+        let workflow = std::fs::read_to_string(crate::root().join(".github/workflows/ci.yml"))
+            .expect("the workflow");
+        assert!(workflow.contains("CI_PLAN: ${{ needs.build.outputs.plan }}"));
+        assert!(workflow.contains("plan: ${{ steps.scope.outputs.plan }}"));
     }
 
     #[test]

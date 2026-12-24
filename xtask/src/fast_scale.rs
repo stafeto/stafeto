@@ -452,10 +452,16 @@ fn scenario(
     run.send("export STAFETO_FAST_STATS=1")?;
     if steps != Steps::Limit {
         connections_and_kills(run, address, notes)?;
-    }
-    if steps == Steps::All {
+        // After the kills nginx quits, and it starts again on the same guest: here, or in the
+        // step of the limit.
         run.send("kill -QUIT $M; wait $M; echo ngx-\"quit\"-end")?;
         run.expect("ngx-quit-end", Duration::from_secs(30))?;
+    }
+    if steps == Steps::Stages {
+        start_nginx(run, CONF)?;
+        crate::nginx_probe::first_page(address)?;
+        notes
+            .push("nginx quit and started again on the same guest, and served the page".to_owned());
     }
     if steps != Steps::Stages {
         data_limit(run, address, notes)?;

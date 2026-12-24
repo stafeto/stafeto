@@ -1073,9 +1073,10 @@ pub fn run(args: &[String]) -> Result<(), String> {
     });
     println!("shares: {}", shares.len());
     let outputs = format!(
-        "areas={}\nshares={}\nretry_limit={}\nbreaks={breaks}\nsmoke_probes={}\n",
+        "areas={}\nshares={}\nplan={}\nretry_limit={}\nbreaks={breaks}\nsmoke_probes={}\n",
         areas.join(","),
         super::ci::shares::matrix(&shares),
+        super::ci::shares::digest(&shares),
         super::ci::shares::retry_limit(&areas),
         scope.smoke_probes.join(","),
     );

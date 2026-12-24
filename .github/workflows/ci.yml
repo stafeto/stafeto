@@ -63,6 +63,7 @@ jobs:
       retry_limit: ${{ steps.scope.outputs.retry_limit }}
       breaks: ${{ steps.scope.outputs.breaks }}
       smoke_probes: ${{ steps.scope.outputs.smoke_probes }}
+      plan: ${{ steps.scope.outputs.plan }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -142,15 +143,15 @@ jobs:
             fi
           done
           du -sh "$GITHUB_WORKSPACE"/target/* || true
-          # Left out, about 0.9 GB of the 2.4 GB of the archive: the sources of dEQP (the lists
+          # Left out, about 0.8 GB of the 2.4 GB of the archive: the sources of dEQP (the lists
           # of its cases stay), the source archives whose builds are stamped (a build whose stamp
           # is stale downloads its own again and checks the digest) and the toolchain `stable` that
-          # the image of the runner already holds.
+          # the image of the runner already holds. The archive of Mesa stays in: a test of the
+          # tools applies the patches to it.
           tar -I 'zstd -T0 -3' -cf "$RUNNER_TEMP/ci-build-tree/build.tar.zst" \
             --exclude='*/.rustup/toolchains/stable-*' \
             --exclude='*/target/deqp-src/cts' \
             --exclude='*/target/libcxx-src/*.tar.xz' \
-            --exclude='*/target/mesa-src/*.tar.xz' \
             --exclude='*/target/lvgl-src/*.tar.gz' \
             --exclude='*/target/openssl/*.tar.gz' \
             -C / "${members[@]}"
@@ -198,6 +199,8 @@ jobs:
       CI_AREAS: ${{ needs.build.outputs.areas }}
       CI_BREAK_FAMILIES: ${{ needs.build.outputs.breaks }}
       CI_SMOKE_PROBES: ${{ needs.build.outputs.smoke_probes }}
+      # The digest of the plan of the job `build`: a share that computes another one fails.
+      CI_PLAN: ${{ needs.build.outputs.plan }}
     steps:
       # The second at which the job should have ended its work: the limit of the
       # job (60 minutes) less 5 for the logs. A Timing probe that failed is run
@@ -236,7 +239,9 @@ jobs:
       # some says how many in the name of an artifact, and the job `ci` sums them.
       - name: Note the second runs
         if: always() && steps.run.outputs.retries != '' && steps.run.outputs.retries != '0'
-        run: echo "${{ steps.run.outputs.retries }}" > "$RUNNER_TEMP/timing-retries"
+        env:
+          NAMES: ${{ steps.run.outputs.retried }}
+        run: echo "$NAMES" > "$RUNNER_TEMP/timing-retries"
 
       - name: Report the second runs
         if: always() && steps.run.outputs.retries != '' && steps.run.outputs.retries != '0'
@@ -285,6 +290,15 @@ jobs:
           total=$(awk -F- '/^timing-retries-/ { share = $5; if ($3 + 0 >= attempt[share] + 0) { attempt[share] = $3; taken[share] = $6 } }
                            END { for (share in taken) sum += taken[share]; print sum + 0 }' <<< "$names")
           echo "second runs of Timing probes: $total of $LIMIT"
+          # The names, from the file in the artifact of the last attempt of each share.
+          latest=$(awk -F- '/^timing-retries-/ { share = $5; if ($3 + 0 >= attempt[share] + 0) { attempt[share] = $3; name[share] = $0 } }
+                            END { for (share in name) print name[share] }' <<< "$names")
+          for artifact in $latest; do
+            dir="$RUNNER_TEMP/retries/$artifact"
+            gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n "$artifact" -D "$dir" \
+              && echo "::notice title=ci: retried in share $(cut -d- -f4,5 <<< "$artifact")::$(cat "$dir/timing-retries")" \
+              || echo "::warning title=ci::the names in $artifact did not download"
+          done
           if ! test "$total" -le "$LIMIT"; then
             echo "::error title=ci::$total second runs of Timing probes, over the $LIMIT of a run"
             exit 1

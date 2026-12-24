@@ -2910,6 +2910,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         None if options.share.is_some() => {
             shares::seed()?;
             let inputs = shares::Inputs::from_env();
+            shares::same_plan(&inputs, std::env::var("CI_PLAN").ok().as_deref())?;
             let steps = shares::steps(&label, &inputs, group_jobs)?;
             (
                 dated_run(super::clock_probe::date_images_back, steps)?,
@@ -2934,12 +2935,23 @@ pub fn run(args: &[String]) -> Result<(), String> {
         && let Some(path) = std::env::var_os("GITHUB_OUTPUT")
     {
         use std::io::Write;
-        let taken = retries.iter().filter(|r| r.second.is_some()).count();
+        let retried: Vec<&str> = retries
+            .iter()
+            .filter(|r| r.second.is_some())
+            .map(|r| r.name.as_str())
+            .collect();
         std::fs::OpenOptions::new()
             .append(true)
             .create(true)
             .open(path)
-            .and_then(|mut file| writeln!(file, "retries={taken}"))
+            .and_then(|mut file| {
+                writeln!(
+                    file,
+                    "retries={}\nretried={}",
+                    retried.len(),
+                    retried.join(", ")
+                )
+            })
             .map_err(|e| format!("GITHUB_OUTPUT: {e}"))?;
     }
     lines.extend(retry_summary(&retries, &quarantined_so_far(), &flakes));
