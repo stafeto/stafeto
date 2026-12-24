@@ -13,6 +13,11 @@ pub const SERVERS: usize = 3;
 /// The longest text: three lines `nameserver 255.255.255.255\n`.
 pub const TEXT_MAX: usize = 96;
 
+/// What an empty `resolv.conf` gets from a lease that names no name server. The boot scripts of
+/// the servers take a file with text as the sign of the lease (stafeto#1264); the resolver skips
+/// the line.
+pub const NO_SERVER: &[u8] = b"# the lease names no name server\n";
+
 /// The text of `resolv.conf`: a line `nameserver A.B.C.D` for each server.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Text {
@@ -170,6 +175,15 @@ mod tests {
             b"nameserver 192.168.64.1\nnameserver 8.8.4.4\nnameserver 0.100.255.7\n"
         );
         assert!(three.as_bytes().len() <= TEXT_MAX);
+    }
+
+    #[test]
+    fn the_text_of_a_lease_with_no_server_is_one_comment() {
+        assert_eq!(NO_SERVER.first(), Some(&b'#'));
+        assert_eq!(
+            NO_SERVER.iter().position(|&b| b == b'\n'),
+            Some(NO_SERVER.len() - 1)
+        );
     }
 
     #[test]

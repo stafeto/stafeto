@@ -95,6 +95,20 @@ fn open_resolv(files: &mut PosixFs) -> Result<(), FsError> {
     Ok(())
 }
 
+/// Writes `netd::resolv::NO_SERVER` to `/etc/resolv.conf` when the file is empty.
+pub fn mark_resolv() -> Result<(), FsError> {
+    let fd = RESOLV_FD.load(Ordering::Relaxed);
+    if fd == u32::MAX {
+        return Err(FsError::BadFileDescriptor);
+    }
+    // SAFETY: as in `write_resolv`.
+    let files = unsafe { (*FILES.0.get()).assume_init_mut() };
+    if files.fstat(fd)?.size == 0 {
+        write_resolv(netd::resolv::NO_SERVER)?;
+    }
+    Ok(())
+}
+
 /// Writes `text` to `/etc/resolv.conf` from its start, followed by empty
 /// lines to the size the file has now (`fstat`; others may have written it),
 /// which the resolver skips. A file past `PAD_MAX` bytes keeps its tail and
