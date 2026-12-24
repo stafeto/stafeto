@@ -1402,20 +1402,27 @@ pub(crate) fn start_errno(status: Status) -> i32 {
     }
 }
 
+/// The reason for a NO_STATIC_TLS refusal, on the console: the loader has no
+/// console at Go, so the caller's layer says it.
+#[cold]
+#[inline(never)]
+fn say_static_tls_refused() {
+    rt::println!(
+        "posix: exec: libc.so has no static TLS for a program's own thread-local variables (it lacks __stafeto_static_tls_two)"
+    );
+}
+
 /// The errno of a loader's answer to Go other than "the image is ready".
 pub(crate) fn load_errno(code: u32) -> i32 {
     use crate::constants::*;
-    match code {
+    // The match stays a table of values: a call in one of its arms, or one the
+    // compiler can thread into it, makes a jump table, an indirect branch on
+    // the paths the stack check of exec walks.
+    let errno = match core::hint::black_box(code) {
+        proto_loader::NO_STATIC_TLS => ENOEXEC,
         proto_loader::NO_ENTRY => ENOENT,
         proto_loader::ACCESS => EACCES,
         proto_loader::NOT_EXEC => ENOEXEC,
-        proto_loader::NO_STATIC_TLS => {
-            // The loader has no console yet: the caller's layer says why.
-            rt::println!(
-                "posix: exec: libc.so has no static TLS for a program's own thread-local variables (it lacks __stafeto_static_tls_two)"
-            );
-            ENOEXEC
-        }
         proto_loader::NO_MEMORY => ENOMEM,
         proto_loader::TOO_BIG => E2BIG,
         proto_loader::NAME_TOO_LONG => ENAMETOOLONG,
@@ -1423,7 +1430,11 @@ pub(crate) fn load_errno(code: u32) -> i32 {
         proto_loader::NOT_DIRECTORY => ENOTDIR,
         proto_loader::NO_CONTROLLING => ENXIO,
         _ => EIO,
+    };
+    if code == proto_loader::NO_STATIC_TLS {
+        say_static_tls_refused();
     }
+    errno
 }
 
 /// A Loader request and its status. Non-repeatable capability transfers mask
