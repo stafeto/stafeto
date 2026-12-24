@@ -10929,7 +10929,7 @@ pub fn lpi_is_delivered_and_a_late_one_is_ended(_: &Boot) -> Result<(), &'static
             gic::acknowledge().is_none(),
             "a disabled LPI reached the CPU",
         )?;
-        check(!irq::deliver_lpi(lpi), "a late LPI found a binding")?;
+        check(!irq::deliver_lpi(lpi, false), "a late LPI found a binding")?;
         c.fails(Call::Receive.number(), &[h.0, NO_WAIT], Error::WouldBlock)?;
         for handle in [m, copy, h, r] {
             c.close(handle)?;

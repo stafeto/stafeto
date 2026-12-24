@@ -24,6 +24,12 @@
 //! gives the channel's slot and reference back and lets the payer's shell
 //! go.
 //!
+//! An event of an MSI device is an LPI: it has no mask of its own. Each CPU
+//! takes LPI_BATCH of them in a window of LPI_WINDOW_US at most
+//! (kcore::gic::LpiGate): the gate then closes by the priority mask until the
+//! window ends, and an LPI that comes meanwhile waits in the redistributor.
+//! The binding counts the times one of its interrupts closed the gate.
+//!
 //! One binding is no line of the GIC: the log's (`bind_log`, the line
 //! abi::LOG_LINE), which the console's driver makes with KSTATS and a device
 //! window. It is born masked and unarmed; irq_ack opens it, which arms the
@@ -45,7 +51,7 @@ use crate::qsbr::{self, Deferred};
 use abi::{Error, IrqInfo};
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicPtr, Ordering};
-use kcore::gic::{FIRST_LPI, FIRST_SPI, FIRST_SPURIOUS};
+use kcore::gic::{FIRST_LPI, FIRST_SPI, FIRST_SPURIOUS, LPI_PRIORITY};
 use kcore::its::{Command, LpiMap, MAX_LPIS, Step, Wait};
 
 /// The bits of an interrupt (spec 6.5): bit 0 at each delivery.
@@ -99,6 +105,8 @@ pub struct Irq {
     /// mapping is in force once the ITS has run that many (`ack`); 0 for a
     /// binding of a line.
     mapped_at: u64,
+    /// The times an LPI of the binding closed the gate of a CPU, wrapping.
+    gate_closes: u32,
     /// Its place in the cleanup queue once nothing refers to it.
     cleanup: Item,
     /// The binding waits in the list of retired objects for the end of a
@@ -132,6 +140,7 @@ impl Irq {
             level: 0,
             wait: Wait::new(),
             mapped_at: 0,
+            gate_closes: 0,
             cleanup: Item::new(),
             deferred: Deferred::new(),
         }
@@ -309,7 +318,7 @@ pub fn bind_event(
     msi::take(device, event);
     LIVE.made();
     LPIS[(lpi - FIRST_LPI) as usize].store(b.as_ptr(), Ordering::Release);
-    its::set_property(lpi, Some(kcore::gic::DEFAULT_PRIORITY));
+    its::set_property(lpi, Some(LPI_PRIORITY));
     let device_id = msi::device_id(device);
     let pos = its::enqueue(&[
         Command::mapti(device_id, event, lpi, cpu as u16),
@@ -560,8 +569,9 @@ pub fn deliver_log() {
 /// the GIC: notifications that come before the driver serves the device
 /// merge in its slot, and bit 0 goes into the slot at the slot's priority,
 /// the level of whatever the post lets go (spec 7.7); a closed channel takes
-/// nothing. O(1).
-pub fn deliver_lpi(lpi: u32) -> bool {
+/// nothing. `closed`: this LPI closed the gate of the CPU, which the binding
+/// counts. O(1).
+pub fn deliver_lpi(lpi: u32, closed: bool) -> bool {
     let Some(index) = lpi
         .checked_sub(FIRST_LPI)
         .filter(|&i| (i as usize) < MAX_LPIS)
@@ -583,6 +593,10 @@ pub fn deliver_lpi(lpi: u32) -> bool {
     // left, each with its reference, and none goes during the post: the
     // binding and its attached source live until it returns.
     unsafe {
+        if closed {
+            let closes = &raw mut (*b.as_ptr()).gate_closes;
+            closes.write(closes.read().wrapping_add(1));
+        }
         post(b);
     }
     true

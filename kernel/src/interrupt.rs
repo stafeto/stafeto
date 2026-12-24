@@ -59,7 +59,7 @@ pub fn handle(ack: Ack) {
         // ends it, delivered or not (spec 9).
         crate::obj::serving(crate::obj::ENTRY_INTERRUPT);
         crate::arch::its::seen(intid);
-        let _ = irq::deliver_lpi(intid);
+        let _ = irq::deliver_lpi(intid, false);
     } else {
         // `deliver` looks the line up without a lock and enters the section
         // of its own for the post (irq.rs).
