@@ -566,7 +566,7 @@ must reject the short suffix.
 
 ## Live OpenTelemetry export
 
-`traced` (services/traced, #952) posts spans of the kernel's IPC calls to a collector that the operator names, as OTLP/HTTP protobuf. It is off by default and acts like a debug probe on demand: an image has the program only when it was built for it (the kernel feature `stamps`, init's table `table-net-traced` and the service feature `trace` of init and of the process service, as `cargo xtask otel-live` builds them), and the program sends nothing until `/etc/otel.conf` names a collector. No image of a release has it.
+`traced` (services/traced, #952) posts spans of the kernel's IPC calls to a collector that the operator names, as OTLP/HTTP protobuf. It is off by default and acts like a debug probe on demand: an image has the program only when it was built for it (the kernel feature `stamps`, init's table `table-net-traced` and the service feature `trace` of init and of the process service, as `cargo xtask otel-live` builds them), and the program sends nothing until `/etc/otel.conf` names a collector. No image of a release has it. The debug image of EC2 that sends the spans to CloudWatch is `cargo xtask aws image --otel` (docs/aws-monitoring.md); there the program runs on CPU 1.
 
 ### Point a system at a collector
 

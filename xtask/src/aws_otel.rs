@@ -18,7 +18,7 @@ pub const ENV: &str = "STAFETO_OTEL";
 pub const MARK: &[u8] = b"stafeto-debug-otel";
 
 /// One call in `SAMPLE` is kept (docs/aws-monitoring.md says why).
-pub const SAMPLE: u32 = 200;
+pub const SAMPLE: u32 = 500;
 
 /// The stack of `traced`: the frames of the pass and of the line of counters, with room.
 const STACK_SIZE: u32 = 128 * 1024;
