@@ -483,6 +483,14 @@ pub fn net(forwards: &[Forward]) -> Vec<String> {
     )
 }
 
+/// `net`'s device on a user network with `restrict=on`, whose DHCP answer names no router and no
+/// name server, as the answer of a direct cable may. Connections through `forwards` come in.
+pub fn net_restricted(forwards: &[Forward]) -> Vec<String> {
+    let mut args = net(forwards);
+    args[1] += ",restrict=on";
+    args
+}
+
 /// The network device of the service on machine `m`: `net`'s, or on a
 /// machine with an ITS a modern virtio-net-pci at device 2 of bus 0
 /// (`virtio_pci::qemu::NET`) with three vectors of MSI-X, one a queue and
@@ -1355,6 +1363,43 @@ pub fn run_until_all(cmd: Command, timeout: Duration, markers: &[&str]) -> Resul
             drop_measures_after(&mut outcome.lines, first);
             return Ok(outcome);
         }
+        match run.wait(deadline) {
+            Wait::Came => {}
+            Wait::Deadline => return Ok(run.end(End::TimedOut)),
+            Wait::Ended if run.line_start < run.transcript.bytes.len() => run.end_line(),
+            Wait::Ended => break,
+        }
+    }
+    loop {
+        if let Some(status) = run.child.try_wait().map_err(|e| e.to_string())? {
+            return Ok(run.end(End::Exited(status)));
+        }
+        if Instant::now() >= deadline {
+            return Ok(run.end(End::TimedOut));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// `run_until` that also stops at the first line `found` accepts: for a break whose proof is one
+/// line, with nothing the rest of the run could take back.
+pub fn run_until_found(
+    cmd: Command,
+    timeout: Duration,
+    stop_marker: &str,
+    found: fn(&str) -> bool,
+) -> Result<Outcome, String> {
+    let mut run = Run::start(cmd, Input::Null)?;
+    let deadline = Instant::now() + guard(timeout);
+    let mut checked = 0;
+    loop {
+        if let Some(at) = run.lines[checked..]
+            .iter()
+            .position(|l| l.contains(stop_marker) || found(l))
+        {
+            return Ok(run.end(End::Marker(checked + at)));
+        }
+        checked = run.lines.len();
         match run.wait(deadline) {
             Wait::Came => {}
             Wait::Deadline => return Ok(run.end(End::TimedOut)),

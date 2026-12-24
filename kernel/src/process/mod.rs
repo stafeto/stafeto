@@ -617,9 +617,10 @@ pub fn create_root(quota: u64, handle_limit: u32, ceiling: u8) -> Result<NonNull
 /// parent's quota first, NO_MEMORY when it does not fit there; then the
 /// child is made with it as `create` makes a process, its shell in the
 /// parent's pool, and joins its parent (`adopt`). The quota goes back to
-/// the parent in two parts: at once when the child is not made, and
-/// otherwise what is free at the child's stage Quota and the rest when
-/// its shell goes. The page of the pool stays the parent's.
+/// the parent whole at once when the child is not made, and otherwise what
+/// is free at the child's stage Quota, what is freed later as it is freed
+/// (`refund`) and the pages of the shell with the shell. The page of the
+/// pool stays the parent's.
 #[cfg(feature = "ktest")]
 pub fn create_child(
     parent: NonNull<Process>,
@@ -777,10 +778,27 @@ pub fn charge(process: NonNull<Process>, bytes: u64) -> Result<(), Error> {
 }
 
 /// Gives back to the quota of `process` bytes a charge took, as `charge`.
+/// Once the process passed its stage Quota the bytes go on to its parent in
+/// the same section (spec 7.5). One step up: a parent that passed its stage
+/// Quota too keeps them in its account until the next refund there goes on
+/// or its shell goes, so the work under OBJ stays constant.
 pub fn refund(process: NonNull<Process>, bytes: u64) {
     crate::obj::assert_held();
-    // SAFETY: as in `charge`.
-    unsafe { (*process.as_ptr()).quota.refund(bytes) }
+    // SAFETY: as in `charge`; a parent's object is there, since the process
+    // holds its shell.
+    unsafe {
+        let p = process.as_ptr();
+        if cfg!(feature = "break-refund-after-quota") {
+            (*p).quota.refund(bytes);
+            return;
+        }
+        let late = (*p).quota.refund_through(bytes);
+        if late > 0
+            && let Some(parent) = (*p).parent
+        {
+            (*parent.as_ptr()).quota.refund(late);
+        }
+    }
 }
 
 /// The quota of `process`, which pays for the frames it owns

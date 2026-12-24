@@ -60,8 +60,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
-from urllib.request import urlopen
 
+import netfetch
 import pkgdesc
 
 
@@ -237,17 +237,8 @@ def relibc_stamp() -> str:
 
 def fetch() -> Path:
     """The archive in the cache, with its SHA-256 checked."""
-    CACHE.mkdir(parents=True, exist_ok=True)
     archive = CACHE / f"llvm-project-{VERSION}.src.tar.xz"
-    if not archive.exists() or sha256(archive.read_bytes()).hexdigest() != SHA256:
-        part = archive.with_suffix(".part")
-        with urlopen(URL) as response, part.open("wb") as out:
-            shutil.copyfileobj(response, out)
-        if sha256(part.read_bytes()).hexdigest() != SHA256:
-            part.unlink()
-            raise SystemExit("the LLVM source archive has an unexpected SHA-256")
-        part.replace(archive)
-    return archive
+    return netfetch.download(URL, archive, sha256=SHA256)
 
 
 def unpack(archive: Path, destination: Path) -> None:

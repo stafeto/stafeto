@@ -1,14 +1,21 @@
 name: probe
 
-# Runs one `cargo xtask` command on a branch, one to five times, on GitHub's
-# arm64 runners (at most 25 runs of this workflow start in 24 hours, the first
-# step of the job refuses the next one): `gh workflow run probe.yml --ref my-branch -f command=budget-breaks`
+# Runs one command on a branch, one to five times, on GitHub's arm64 runners
+# (at most 60 runs of this workflow start in 24 hours, the first step of the
+# job refuses the next one): `gh workflow run probe.yml --ref my-branch -f command=budget-breaks`
+# for `cargo xtask`, and `-f tool=test`, `clippy` or `kani` for `cargo <tool>`
 # (docs/debugging.md, "Probes on GitHub runners"). Start only by hand.
 on:
   workflow_dispatch:
     inputs:
+      tool:
+        description: "`cargo xtask` (after the guest build), or `cargo test`, `clippy`, `kani` (no guest build, no QEMU)"
+        required: false
+        default: "xtask"
+        type: choice
+        options: [xtask, test, clippy, kani]
       command:
-        description: "The words after `cargo xtask`, for example `budget-breaks` or `kernel-test 512M`"
+        description: "The words after `cargo <tool>`, for example `budget-breaks`, `kernel-test 512M` or `-p kcore`"
         required: true
         type: string
       env:
@@ -27,9 +34,9 @@ on:
         default: "30"
         type: string
 
-# The same probe on the same branch replaces its earlier run.
+# The same probe (tool and words) on the same branch replaces its earlier run.
 concurrency:
-  group: probe-${{ github.ref }}-${{ inputs.command }}
+  group: probe-${{ github.ref }}-${{ inputs.tool }}-${{ inputs.command }}
   cancel-in-progress: true
 
 permissions:
@@ -53,13 +60,13 @@ jobs:
     timeout-minutes: 150
     steps:
       # The guard against volume: this run is counted with the others that
-      # started in the last 24 hours, and more than 25 of them end it here, before
+      # started in the last 24 hours, and more than 60 of them end it here, before
       # anything is built.
       - name: Count the runs of the last 24 hours
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          DAILY_CAP: "25"
+          DAILY_CAP: "60"
         run: |
           since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
           started=$(gh api "repos/$REPO/actions/workflows/probe.yml/runs?created=%3E%3D$since&per_page=1" --jq .total_count)
@@ -75,14 +82,18 @@ jobs:
       # of the step, and this check runs before anything uses it.
       - name: Check the inputs
         env:
+          PROBE_TOOL: ${{ inputs.tool }}
           PROBE_COMMAND: ${{ inputs.command }}
           PROBE_ENV: ${{ inputs.env }}
           PROBE_REPEAT: ${{ inputs.repeat }}
           PROBE_TIMEOUT: ${{ inputs.timeout }}
         run: bash tools/probe-validate.sh
 
+      # QEMU and the guest build are for xtask alone: the other tools work on
+      # the host.
       - uses: ./.github/actions/setup
         with:
+          qemu: ${{ inputs.tool == 'xtask' }}
           build-qemu: "true"
 
       # The caches of ci: the newest build of the same toolchain and lock
@@ -109,11 +120,19 @@ jobs:
       # kernels and the images. Cargo and the build scripts of the tools
       # rebuild only what the branch changed against the restored cache.
       - name: cargo xtask ci --group build
+        if: inputs.tool == 'xtask'
         run: cargo xtask ci --group build --jobs "$CI_JOBS"
+
+      - name: Install Kani
+        if: inputs.tool == 'kani'
+        run: |
+          cargo install --locked kani-verifier --version 0.68.0
+          cargo kani setup
 
       - name: Run the command
         timeout-minutes: ${{ fromJSON(inputs.timeout) > 60 && 60 || fromJSON(inputs.timeout) }}
         env:
+          PROBE_TOOL: ${{ inputs.tool }}
           PROBE_COMMAND: ${{ inputs.command }}
           PROBE_ENV: ${{ inputs.env }}
           PROBE_REPEAT: ${{ inputs.repeat }}
@@ -125,8 +144,8 @@ jobs:
           failed=0
           summary=()
           for n in $(seq 1 "$PROBE_REPEAT"); do
-            echo "::group::run $n: cargo xtask $PROBE_COMMAND"
-            if env ${env_words[@]+"${env_words[@]}"} cargo xtask "${command_words[@]}"; then
+            echo "::group::run $n: cargo $PROBE_TOOL $PROBE_COMMAND"
+            if env ${env_words[@]+"${env_words[@]}"} cargo "$PROBE_TOOL" "${command_words[@]}"; then
               result="run $n: ok"
             else
               result="run $n: FAILED"
@@ -136,7 +155,7 @@ jobs:
             echo "$result"
             summary+=("$result")
           done
-          echo "== summary of cargo xtask $PROBE_COMMAND =="
+          echo "== summary of cargo $PROBE_TOOL $PROBE_COMMAND =="
           printf '%s\n' "${summary[@]}"
           exit "$failed"
 

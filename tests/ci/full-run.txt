@@ -36,7 +36,11 @@ stream step: obj lock sites
 stream step: nginx-bench images
 stream step: budget-breaks host tests
 pool step: os-test suites
-pool step: os-test full basic
+pool step: os-test full basic 1
+pool step: os-test full basic 2
+pool step: Open POSIX tests
+pool step: Open POSIX tests
+pool step: Open POSIX tests
 pool step: Open POSIX tests
 pool step: Open POSIX tests
 pool step: Open POSIX tests
@@ -115,7 +119,9 @@ lane 0: budget-breaks services
 lane 2: budget-breaks unbound
 lane 0: posix-poll
 lane 0: posix-poll breaks
-lane 0: posix-resources breaks
+lane 0: posix-resources breaks 1
+lane 0: posix-resources breaks 2
+lane 0: posix-resources breaks 3
 lane 0: layer-probe
 lane 1: layer-probe steps
 lane 0: posix-fdx
@@ -180,6 +186,7 @@ lane 0: its slow
 lane 0: its mapped
 lane 0: llq kernel
 lane 0: lazy kernel
+lane 0: quota refund
 lane 0: map hold
 lane 2: smp 4 window
 lane 1: smp 4 asid
@@ -290,7 +297,6 @@ lane 0: layer-names-probe steps
 lane 0: layer-names-probe breaks
 lane 0: layer-steps
 lane 0: layer-steps walk
-lane 0: layer-steps walk breaks
 lane 0: layer-restart
 lane 0: layer-restart breaks
 lane 0: layer-posix
@@ -368,7 +374,10 @@ lane 0: net-otel-live breaks
 lane 0: net-ssh
 lane 0: net-wget
 lane 0: net-ec2-key
-lane 0: net-cwrelay
+lane 0: net-cwrelay off
+lane 0: net-cwrelay on
+lane 0: net-cwrelay slow
+lane 0: net-cwrelay restart
 lane 0: net-wgd
 lane 0: net-wgd break
 lane 0: net-wgd break-methods
@@ -403,6 +412,7 @@ lane 0: fast-nginx-steps
 lane 0: nginx-probe cache
 lane 0: nginx-probe cache break
 lane 1: fast-scale
+lane 1: fast-scale limit
 lane 1: fast-switch
 lane 0: fast-switch-kill
 lane 2: fast-switch-idle
@@ -425,3 +435,10 @@ lane 0: layer-steps break reap-in-loop
 lane 0: layer-steps break datafs-step-uncapped
 lane 0: layer-steps break datafs-walk-whole-tree
 lane 2: layer-load
+lane 0: layer-steps walk break posix-walking-no-retry
+lane 0: layer-steps walk break layerd-worker-walk-waits
+lane 0: layer-steps walk break posix-walking-no-wait
+lane 0: layer-steps walk break layerd-walk-unnotified
+lane 0: layer-steps walk break layerd-walk-blocks
+lane 0: layer-steps walk break layerd-walk-chatter
+lane 0: layer-steps walk break layerd-walk-spin
