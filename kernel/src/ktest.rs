@@ -109,6 +109,14 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::debug_holds_a_process_at_its_exit,
     ),
     (
+        "debug_stop_and_resume_with_an_empty_budget",
+        calls::debug_stop_and_resume_with_an_empty_budget,
+    ),
+    (
+        "debug_a_stopped_service_stays_stopped_as_its_client_rises",
+        calls::debug_a_stopped_service_stays_stopped_as_its_client_rises,
+    ),
+    (
         "device_tree_matches_qemu_virt",
         device_tree_matches_qemu_virt,
     ),

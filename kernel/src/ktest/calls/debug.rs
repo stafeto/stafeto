@@ -676,3 +676,105 @@ pub fn debug_holds_a_process_at_its_exit(_: &Boot) -> Result<(), &'static str> {
         check(!held(7), "PASS did not let the process end")
     })
 }
+
+/// The budget of the next two tests, 100 us for each 1 ms at 62.5 MHz.
+const BUDGET_C: u64 = 6_250;
+
+/// A thread whose budget ran out stops and goes like any other: it stays at
+/// the gate when its replenishment comes due, and runs at its own level
+/// once the budget is back.
+pub fn debug_stop_and_resume_with_an_empty_budget(_: &Boot) -> Result<(), &'static str> {
+    for replenished_while_stopped in [false, true] {
+        let budgets = crate::budget::in_use();
+        let mut made = None;
+        let result = with_fixture(|f| {
+            let t = f.target.thread;
+            let b = crate::budget::create(f.target.process, 0, BUDGET_C, 10 * BUDGET_C, 1, 4, None)
+                .map_err(|_| "no budget")?;
+            made = Some(b);
+            crate::budget::bind(t, b).map_err(|_| "the budget did not bind")?;
+            thread::start(t).map_err(|_| "the target did not start")?;
+            pick(t)?;
+            let at = timer::now() + 4 * BUDGET_C;
+            // SAFETY: the scheduler's threads are alive.
+            sched::locked(|k| unsafe { k.s.tick(at) });
+            check(is_demoted(t), "the budget did not run out")?;
+            f.stop()?;
+            check(park_one()?, "the thread with no budget did not stop")?;
+            let replenish = || {
+                spin(20 * BUDGET_C);
+                timers::fire_at(LEVEL, timer::now());
+            };
+            if replenished_while_stopped {
+                replenish();
+                check(
+                    f.state() == ThreadState::Parked,
+                    "a replenishment let a stopped thread go",
+                )?;
+            }
+            f.resume()?;
+            cleanup::drain();
+            check(
+                f.state() == ThreadState::Ready,
+                "RESUME did not let the thread with a budget go",
+            )?;
+            replenish();
+            check(
+                !is_demoted(t) && level_of(t) == LEVEL,
+                "the thread did not come back to its level",
+            )
+        });
+        if let Some(b) = made {
+            // SAFETY: the test's reference goes.
+            unsafe { crate::budget::release(b, CAUSE) };
+        }
+        cleanup::drain();
+        timer::disarm();
+        result?;
+        check(
+            crate::budget::in_use() == budgets,
+            "a budget of the test stayed",
+        )?;
+    }
+    Ok(())
+}
+
+/// A client rises while the service that works on its request is stopped by
+/// a debugger, as its replenishment raises it: the service stays stopped,
+/// and RESUME lets it go at the client's level, which the reply ends.
+pub fn debug_a_stopped_service_stays_stopped_as_its_client_rises(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    // The service's budget is whole, and lasts 0.3 s of the counter: the
+    // test does not spend it.
+    with_holder_of(true, 20_000_000, |h, _| {
+        let holder = Caller::new()?;
+        let result = (|| {
+            let p = holder.insert(Object::Process(h.service), Rights::DEBUG)?;
+            let c = holder.created(Call::CreateChannel.number(), &[LEVEL.into(), 0])?;
+            let s = holder.created(ATTACH, &[p.0, c.0, LEVEL.into(), 0, 0])?;
+            holder.succeeds_waiting(CONTROL, &[s.0, DEBUG_STOP, 0, 0], &[])?;
+            check(park_one()?, "the service did not stop")?;
+            sched::set_priority(h.t, 40, Policy::Fifo, false).map_err(|_| "no priority 40")?;
+            let state = || thread::info(h.r).0.state;
+            check(
+                state() == ThreadState::Parked,
+                "the rise of its client let a stopped service go",
+            )?;
+            holder.succeeds_waiting(CONTROL, &[s.0, DEBUG_RESUME, 0, 0], &[])?;
+            cleanup::drain();
+            check(
+                state() == ThreadState::Ready && level_of(h.r) == 40,
+                "the service did not go at the level of its client",
+            )?;
+            for handle in [s, c, p] {
+                holder.close(handle)?;
+            }
+            pick(h.r)?;
+            h.reply()?;
+            check(level_of(h.r) == 5, "the reply did not end the rise")
+        })();
+        holder.release();
+        result
+    })
+}
