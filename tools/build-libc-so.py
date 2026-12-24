@@ -921,7 +921,9 @@ def build_probes() -> list:
     work.mkdir()
     made = {}
     for name in GOOD:
-        compile_c(SOURCES / f"{name}.c", work / f"{name}.o")
+        # Atomics in line: the programs link libc.so alone, which has none of
+        # the helpers clang calls on a Linux host.
+        compile_c(SOURCES / f"{name}.c", work / f"{name}.o", "-mno-outline-atomics")
         # so-hello exports so_exported, which its dl mode looks up by name.
         link_program(PROBES / name, [work / f"{name}.o"],
                      ["--export-dynamic-symbol=so_exported"] if name == "so-hello" else None)
