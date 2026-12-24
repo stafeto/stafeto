@@ -424,3 +424,4 @@
 2	smp 4 GICv2
 0	smp 4 GICv3
 223	net-try walk
+120	net-boot-timeline
