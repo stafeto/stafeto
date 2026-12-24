@@ -157,7 +157,8 @@ one turn that frees retired objects (`qsbr::reclaim`); it leaves out what
 the entry and exit of the exception), since the loop is priced at nothing. It is
 above the measure because the worst batch of `reclaim` costs far more than the
 batch of the test, so `ok` there means no more than that. A full model of the
-path is a task of its own.
+path is a task of its own. The path of a message interrupt covers
+`irq::deliver_lpi` and the same turn of `qsbr::reclaim`, on the same terms.
 
 Next to the estimate the row prints `takes`, k_static: the most calls of
 `kernel::obj::acquire`, the one function the kernel takes `OBJ` through (kept

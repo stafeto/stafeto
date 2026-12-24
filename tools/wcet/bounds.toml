@@ -941,6 +941,15 @@ plus = ["kernel::qsbr::reclaim"]
 measured = ["interrupt path ticks: driver", "interrupt path ticks: portion"]
 complete = "yes"
 
+# A message interrupt, on the terms of the line above: the rate of LPIs is
+# bounded by the gate (kcore::gic::LpiGate).
+[[path]]
+name = "message interrupt (LPI), to its driver"
+symbol = "kernel::irq::deliver_lpi"
+plus = ["kernel::qsbr::reclaim"]
+measured = ["interrupt path ticks: lpi", "lpi path ticks: post", "lpi path ticks: close"]
+complete = "yes"
+
 [[path]]
 name = "portion of cleanup"
 symbol = "kernel::cleanup::portion"

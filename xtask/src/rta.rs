@@ -12,6 +12,25 @@ use std::fmt::Write;
 const TICK_NS: u64 = 16;
 const BLOCK_NS: u64 = (crate::TERM_B + crate::OBJ_HOLD_MAX) * TICK_NS;
 
+/// The window of the kernel's limit on LPIs (kcore::gic::LpiGate).
+const LPI_WINDOW_NS: u64 = kcore::gic::LPI_WINDOW_US * 1_000;
+/// The cost of one LPI, from the entry of the kernel to EL0 with no switch of
+/// threads. An estimate, to be measured on a Neoverse N1 (c6g.medium, image
+/// with stamps, the largest of 100 000 LPIs and half of it on top).
+const C_LPI_NS: u64 = 2_000;
+/// The cost of closing and opening the gate once. An estimate, measured as
+/// C_LPI_NS is to be.
+const C_GATE_NS: u64 = 1_000;
+
+/// The time the LPIs of one CPU take in a window of `w` ns at the limit of the
+/// kernel: (ceil(w / W) + 1) * (N * C_lpi + C_gate).
+fn lpi_interference(w: u64) -> Option<u64> {
+    let batch = u64::from(kcore::gic::LPI_BATCH)
+        .checked_mul(C_LPI_NS)?
+        .checked_add(C_GATE_NS)?;
+    w.div_ceil(LPI_WINDOW_NS).checked_add(1)?.checked_mul(batch)
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Task {
     name: &'static str,
@@ -143,7 +162,7 @@ fn interference(j: &Task, w: u64) -> Option<u64> {
 
 // Tindell, Burns and Wellings: finish successive jobs until the next
 // release falls outside the busy period. Charge blocking once per busy period.
-fn response(i: Task, tasks: &[Task], blocking: u64) -> Result<u64, String> {
+fn response(i: Task, tasks: &[Task], blocking: u64, lpi: bool) -> Result<u64, String> {
     let overflow = || format!("{}: response arithmetic overflow", i.name);
     let mut base = blocking.checked_add(i.cost).ok_or_else(overflow)?;
     let mut offset = 0u64;
@@ -152,6 +171,10 @@ fn response(i: Task, tasks: &[Task], blocking: u64) -> Result<u64, String> {
     // A shared iteration limit bounds both the number of jobs and their solves.
     for _ in 0..10_000 {
         let mut next = base;
+        if lpi {
+            let taken = lpi_interference(w).ok_or_else(overflow)?;
+            next = next.checked_add(taken).ok_or_else(overflow)?;
+        }
         for j in tasks {
             if j.cpu != i.cpu || j.level < i.level || j.name == i.name {
                 continue;
@@ -182,7 +205,7 @@ fn solve(tasks: &mut [Task], blocking: u64) -> Result<Vec<u64>, String> {
     for _ in 0..10_000 {
         let times = tasks
             .iter()
-            .map(|&i| response(i, tasks, blocking))
+            .map(|&i| response(i, tasks, blocking, false))
             .collect::<Result<Vec<_>, _>>()?;
         let mut stable = true;
         for (i, &r) in tasks.iter_mut().zip(&times) {
@@ -195,6 +218,59 @@ fn solve(tasks: &mut [Task], blocking: u64) -> Result<Vec<u64>, String> {
         }
     }
     Err("server jitter did not converge".into())
+}
+
+/// The responses with the LPIs of each CPU at the limit of the kernel, None
+/// where there is no fixed point: a server without one leaves every server it
+/// delays without one too.
+fn solve_lpi(mut tasks: Vec<Task>, blocking: u64) -> Vec<Option<u64>> {
+    let mut unbounded = vec![false; tasks.len()];
+    for _ in 0..10_000 {
+        let times: Vec<_> = tasks
+            .iter()
+            .map(|&i| response(i, &tasks, blocking, true).ok())
+            .collect();
+        let mut stable = true;
+        for (n, &r) in times.iter().enumerate() {
+            match r {
+                Some(r) => {
+                    let jitter = r - tasks[n].cost;
+                    stable &= jitter == tasks[n].jitter;
+                    tasks[n].jitter = jitter;
+                }
+                None => {
+                    stable &= unbounded[n];
+                    unbounded[n] = true;
+                }
+            }
+        }
+        if stable {
+            break;
+        }
+    }
+    tasks
+        .iter()
+        .map(|&i| {
+            let delayed = tasks
+                .iter()
+                .enumerate()
+                .any(|(n, j)| unbounded[n] && j.cpu == i.cpu && j.level >= i.level);
+            if delayed {
+                None
+            } else {
+                response(i, &tasks, blocking, true).ok()
+            }
+        })
+        .collect()
+}
+
+/// The cell of a response at the limit of LPIs, with the verdict against `d`.
+fn lpi_cell(deadline: Option<u64>, r: Option<u64>) -> String {
+    match (r, deadline) {
+        (None, _) => "unbounded".into(),
+        (Some(r), Some(d)) if r > d => format!("{r} miss"),
+        (Some(r), _) => r.to_string(),
+    }
 }
 
 /// The burst column of the report: the burst, the foreground left and the result.
@@ -288,9 +364,11 @@ fn report(text: &str) -> Result<String, String> {
             .push(label.into());
     }
     let mut out = format!(
-        "Conditional server responses, ns. Two CPUs, B = {BLOCK_NS} ns. No loans, IRQ or cache costs.\n"
+        "Conditional server responses, ns. Two CPUs, B = {BLOCK_NS} ns. No loans or cache costs. R leaves every interrupt out; the last column adds the LPIs of each CPU at the kernel's limit (C_lpi = {C_LPI_NS} ns and C_gate = {C_GATE_NS} ns, estimates).\n"
     );
     let mut worst = BTreeMap::<_, u64>::new();
+    // None: no fixed point in some image set.
+    let mut worst_lpi = BTreeMap::<&str, Option<u64>>::new();
     for (names, images) in sets {
         writeln!(out, "\nImages: {}", images.join(", ")).unwrap();
         if names.is_empty() {
@@ -299,6 +377,7 @@ fn report(text: &str) -> Result<String, String> {
         }
         let mut tasks: Vec<_> = names.iter().map(|n| contracts[n]).collect();
         tasks.sort_by_key(|t| (t.cpu, std::cmp::Reverse(t.level)));
+        let flooded = solve_lpi(tasks.clone(), BLOCK_NS);
         let times = solve(&mut tasks, BLOCK_NS)?;
         if let Some(stack) = tasks.iter().find(|t| t.name == levels::NETD_STACK0.name) {
             let utilization: f64 = tasks
@@ -313,8 +392,12 @@ fn report(text: &str) -> Result<String, String> {
             )
             .unwrap();
         }
-        out.push_str("CPU level role C T J R D slack verdict, then B foreground-with-full-queue burst-result (ns)\n");
-        for (i, r) in tasks.iter().zip(times) {
+        out.push_str("CPU level role C T J R D slack verdict, then B foreground-with-full-queue burst-result, then R with LPIs at the limit (ns)\n");
+        for ((i, r), lpi) in tasks.iter().zip(times).zip(flooded) {
+            worst_lpi
+                .entry(i.name)
+                .and_modify(|w| *w = w.zip(lpi).map(|(a, b)| a.max(b)))
+                .or_insert(lpi);
             let maximum = worst.entry(i.name).or_default();
             *maximum = (*maximum).max(r);
             let (d, slack, result) = verdict(i.deadline, r);
@@ -326,8 +409,15 @@ fn report(text: &str) -> Result<String, String> {
             let (foreground, burst) = burst_result(i);
             writeln!(
                 out,
-                "{} {} {} {} {} {} {r} {d} {slack} {status} | {} {foreground} {burst}",
-                i.cpu, i.level, i.name, i.cost, i.period, i.jitter, i.burst
+                "{} {} {} {} {} {} {r} {d} {slack} {status} | {} {foreground} {burst} | {}",
+                i.cpu,
+                i.level,
+                i.name,
+                i.cost,
+                i.period,
+                i.jitter,
+                i.burst,
+                lpi_cell(i.deadline, lpi)
             )
             .unwrap();
         }
@@ -360,7 +450,7 @@ fn report(text: &str) -> Result<String, String> {
     )
     .unwrap();
     out.push_str(
-        "| Role | CPU | R (ns) | D (ns) | Slack (ns) | Result | Burst (ns) | Foreground (ns) | Burst result |\n|---|---:|---:|---:|---:|---|---:|---:|---|\n",
+        "| Role | CPU | R (ns) | D (ns) | Slack (ns) | Result | Burst (ns) | Foreground (ns) | Burst result | R, LPI at the limit (ns) |\n|---|---:|---:|---:|---:|---|---:|---:|---|---:|\n",
     );
     for (&name, task) in &contracts {
         let r = worst
@@ -370,8 +460,10 @@ fn report(text: &str) -> Result<String, String> {
         let (foreground, burst) = burst_result(task);
         writeln!(
             out,
-            "| `{name}` | {} | {r} | {d} | {slack} | {result} | {} | {foreground} | {burst} |",
-            task.cpu, task.burst
+            "| `{name}` | {} | {r} | {d} | {slack} | {result} | {} | {foreground} | {burst} | {} |",
+            task.cpu,
+            task.burst,
+            lpi_cell(task.deadline, worst_lpi[name])
         )
         .unwrap();
     }
@@ -419,7 +511,7 @@ mod tests {
                 [1, 3, 8],
             ),
         ] {
-            assert_eq!(set.map(|i| response(i, &set, 0).unwrap()), expected);
+            assert_eq!(set.map(|i| response(i, &set, 0, false).unwrap()), expected);
         }
     }
 
@@ -432,10 +524,10 @@ mod tests {
             cpu: 1,
             ..task("remote", 3, 9, 10)
         };
-        assert_eq!(response(target, &[hp, target, other], 1), Ok(7));
+        assert_eq!(response(target, &[hp, target, other], 1, false), Ok(7));
         hp.jitter = 1;
-        assert_eq!(response(target, &[hp, target, other], 1), Ok(8));
-        assert!(response(target, &[], u64::MAX).is_err());
+        assert_eq!(response(target, &[hp, target, other], 1, false), Ok(8));
+        assert!(response(target, &[], u64::MAX, false).is_err());
     }
 
     #[test]
@@ -463,6 +555,20 @@ mod tests {
             contract(&levels::NETD_STACK0, &long).unwrap().deadline,
             Some(2_000_000)
         );
+    }
+
+    #[test]
+    fn lpis_at_the_limit_add_their_batches() {
+        let batch = 16 * C_LPI_NS + C_GATE_NS;
+        assert_eq!(lpi_interference(1), Some(2 * batch));
+        assert_eq!(lpi_interference(LPI_WINDOW_NS), Some(2 * batch));
+        assert_eq!(lpi_interference(LPI_WINDOW_NS + 1), Some(3 * batch));
+        // 33 us of LPIs in 250 us leave a server of 10 us in 100 ms a bound,
+        // and one of 300 ms of work in 320 ms none.
+        let light = task("light", 1, 10_000, 100_000_000);
+        let heavy = task("heavy", 1, 300_000_000, 320_000_000);
+        assert!(solve_lpi(vec![light], 0)[0].is_some_and(|r| r > 10_000));
+        assert_eq!(solve_lpi(vec![heavy], 0), [None]);
     }
 
     #[test]

@@ -101,7 +101,9 @@ Unused capacity can cross a period boundary. In `kcore/src/budget.rs`, `Server::
 
 Following Joseph and Pandya, Audsley et al. and Tindell et al., consider jobs q starting at zero in the level-i busy period. Start each solve at `B + (q+1) C_i` and iterate `w' = B + (q+1) C_i + sum_j ceil((w + J_j) / T_j) C_j` to equality for the other servers. Record `R(q) = w + E_i - q T_i`. Stop at the first `R(q) <= T_i`; the next job begins outside this busy period. Use `R_i = max_q R(q)` even with no deadline or `D_i > T_i`. Slack is `D_i - R_i` only where D is specified. Overflow or failure to converge gives an error.
 
-For two CPUs, [kernel blocking](non-preemptible-paths.md) is `B = (TERM_B + OBJ_HOLD_MAX) * 16 ns`. This mixes QEMU `-icount` instructions at 16 ns each with network budgets informed by N1 measurements. The figures compare demand scenarios and cannot certify hardware deadlines. The calculation assumes quiet uncontracted roles. It excludes background execution, loans, boosts, remote commands, message copying outside B, interrupts, context switches and cache refill.
+For two CPUs, [kernel blocking](non-preemptible-paths.md) is `B = (TERM_B + OBJ_HOLD_MAX) * 16 ns`. This mixes QEMU `-icount` instructions at 16 ns each with network budgets informed by N1 measurements. The figures compare demand scenarios and cannot certify hardware deadlines. The calculation assumes quiet uncontracted roles. It excludes background execution, loans, boosts, remote commands, message copying outside B, the interrupts of lines and timers, context switches and cache refill.
+
+The last column adds the message interrupts of each CPU at the kernel's limit of 16 in a window of W = 250 us (`docs/smp.md`): I_lpi(w) = (ceil(w / W) + 1) * (16 * C_lpi + C_gate) on every CPU and for every level. C_lpi is the cost of one LPI from the entry of the kernel to EL0 with no switch of threads, and C_gate the cost of closing and opening the gate; both are estimates (2 us and 1 us, `xtask/src/rta.rs`) until they are measured on a Neoverse N1. A role with no fixed point shows `unbounded`.
 
 CPU 0 in the layered set spends `0.400 + 0.200 + 0.015 + 0.015 + 0.050 + 0.015 = 0.695` of its long-run capacity at level 48 and above. In a synchronous example with one initial block and no further jitter, the switch, console, terminal, RAM and pipe take 950 us plus 390.56 us of blocking before the stack. After another switch activation the stack gets its first 200 us allowance in the second millisecond. Long-run capacity covers further allowances; jitter can still bunch them. The stack has no per-period deadline. The first jitter update puts `ramfs` at 4.89056 ms; the peer delays continue to grow until the fixed point below.
 
@@ -110,30 +112,30 @@ CPU 0 in the layered set spends `0.400 + 0.200 + 0.015 + 0.015 + 0.050 + 0.015 =
 <!-- rta:start -->
 Maximum conditional response across image sets, B = 390560 ns.
 
-| Role | CPU | R (ns) | D (ns) | Slack (ns) | Result | Burst (ns) | Foreground (ns) | Burst result |
-|---|---:|---:|---:|---:|---|---:|---:|---|
-| `cwrelay` | 0 | 78565560 | - | - | no deadline | 0 | - | - |
-| `datafs` | 0 | 7365560 | - | - | no deadline | 0 | - | - |
-| `datafs-worker` | 1 | 12940560 | - | - | no deadline | 0 | - | - |
-| `layerd` | 0 | 7515560 | - | - | no deadline | 0 | - | - |
-| `layerd-changes` | 1 | 29065560 | - | - | no deadline | 0 | - | - |
-| `layerd-data` | 1 | 29065560 | - | - | no deadline | 0 | - | - |
-| `layerd-hasher` | 1 | 17240560 | - | - | no deadline | 0 | - | - |
-| `layerd-worker` | 1 | 24190560 | - | - | no deadline | 0 | - | - |
-| `netd-stack0` | 0 | 3065560 | - | - | no deadline | 0 | - | - |
-| `netd-stack0-frame` | 0 | 1315560 | - | - | no deadline | 0 | - | - |
-| `netd-stack1` | 1 | 590560 | - | - | no deadline | 0 | - | - |
-| `netd-stack1-frame` | 1 | 465560 | - | - | no deadline | 0 | - | - |
-| `netd-switch` | 0 | 790560 | 1000000 | 209440 | meets | 273000 | 127000 | exhausts, R and D hold only within C |
-| `netd-switch-frame` | 0 | 540560 | 1000000 | 459440 | meets | 0 | - | - |
-| `nvme` | 0 | 6565560 | - | - | no deadline | 0 | - | - |
-| `pipe` | 0 | 6115560 | - | - | no deadline | 0 | - | - |
-| `ramfs` | 0 | 5365560 | - | - | no deadline | 0 | - | - |
-| `traced` | 0 | 6565560 | - | - | no deadline | 0 | - | - |
-| `tty` | 0 | 1415560 | - | - | no deadline | 0 | - | - |
-| `uart` | 0 | 1340560 | - | - | no deadline | 0 | - | - |
-| `wgd-data` | 1 | 1090560 | - | - | no deadline | 0 | - | - |
-| `wgd-shake` | 1 | 5890560 | - | - | no deadline | 0 | - | - |
+| Role | CPU | R (ns) | D (ns) | Slack (ns) | Result | Burst (ns) | Foreground (ns) | Burst result | R, LPI at the limit (ns) |
+|---|---:|---:|---:|---:|---|---:|---:|---|---:|
+| `cwrelay` | 0 | 78565560 | - | - | no deadline | 0 | - | - | 157438560 |
+| `datafs` | 0 | 7365560 | - | - | no deadline | 0 | - | - | 20404560 |
+| `datafs-worker` | 1 | 12940560 | - | - | no deadline | 0 | - | - | 50905560 |
+| `layerd` | 0 | 7515560 | - | - | no deadline | 0 | - | - | 22318560 |
+| `layerd-changes` | 1 | 29065560 | - | - | no deadline | 0 | - | - | 210742560 |
+| `layerd-data` | 1 | 29065560 | - | - | no deadline | 0 | - | - | 210742560 |
+| `layerd-hasher` | 1 | 17240560 | - | - | no deadline | 0 | - | - | 80216560 |
+| `layerd-worker` | 1 | 24190560 | - | - | no deadline | 0 | - | - | 139054560 |
+| `netd-stack0` | 0 | 3065560 | - | - | no deadline | 0 | - | - | 5424560 |
+| `netd-stack0-frame` | 0 | 1315560 | - | - | no deadline | 0 | - | - | 1729560 |
+| `netd-stack1` | 1 | 590560 | - | - | no deadline | 0 | - | - | 722560 |
+| `netd-stack1-frame` | 1 | 465560 | - | - | no deadline | 0 | - | - | 597560 |
+| `netd-switch` | 0 | 790560 | 1000000 | 209440 | meets | 273000 | 127000 | exhausts, R and D hold only within C | 955560 |
+| `netd-switch-frame` | 0 | 540560 | 1000000 | 459440 | meets | 0 | - | - | 672560 |
+| `nvme` | 0 | 6565560 | - | - | no deadline | 0 | - | - | 17225560 |
+| `pipe` | 0 | 6115560 | - | - | no deadline | 0 | - | - | 15211560 |
+| `ramfs` | 0 | 5365560 | - | - | no deadline | 0 | - | - | 11366560 |
+| `traced` | 0 | 6565560 | - | - | no deadline | 0 | - | - | 17225560 |
+| `tty` | 0 | 1415560 | - | - | no deadline | 0 | - | - | 2145560 |
+| `uart` | 0 | 1340560 | - | - | no deadline | 0 | - | - | 2070560 |
+| `wgd-data` | 1 | 1090560 | - | - | no deadline | 0 | - | - | 1321560 |
+| `wgd-shake` | 1 | 5890560 | - | - | no deadline | 0 | - | - | 8345560 |
 <!-- rta:end -->
 
 ### Bursts and the full replenishment queue
