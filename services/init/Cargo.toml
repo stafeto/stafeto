@@ -317,6 +317,10 @@ table-net-traced = []
 table-net-relay = []
 # The same with the live exporter `traced` as well (xtask net-cwrelay, the run of the real `traced`).
 table-net-relay-traced = []
+# The debug image of EC2 that sends spans to CloudWatch (`cargo xtask aws image --otel`): the
+# tables of EC2 get the record of `traced`, one above the limit of the other images, and init
+# carries the mark `stafeto-debug-otel`. It goes with `layered-root`.
+aws-otel = ["trace", "live-ring", "layered-root"]
 live-ring = ["trace", "dep:trace"]
 break-live-write = ["live-ring"]
 # `break-relay-write`: the buffer of the hand-off of spans is mapped for writing in `cwrelay`, which

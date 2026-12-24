@@ -5,7 +5,9 @@
 //! loader of real ELF files (the files of `target/libc-so`).
 #![allow(dead_code)]
 
-use dynlink::{Access, Dynamic, Fault, Memory, Module, Refusal, Role, Segment, gnu_hash, parse};
+use dynlink::{
+    Access, Dynamic, Fault, Memory, Module, Refusal, Role, Segment, TlsBlock, gnu_hash, parse,
+};
 use std::collections::HashMap;
 
 pub const PAGE: u64 = 4096;
@@ -178,6 +180,7 @@ pub struct B {
     pub r_size: u64,
     pub rw_size: u64,
     pub tls_align: u64,
+    pub tls_size: u64,
     pub flags: Option<u64>,
 }
 
@@ -207,6 +210,7 @@ impl B {
             r_size: 4 * PAGE,
             rw_size: PAGE,
             tls_align: 0,
+            tls_size: 0,
             flags: Some(0x8),
         }
     }
@@ -425,7 +429,10 @@ impl B {
             index,
             role: self.role,
             bias: self.bias,
-            tls_align: self.tls_align,
+            tls: (self.tls_align != 0 || self.tls_size != 0).then_some(TlsBlock {
+                size: self.tls_size,
+                align: self.tls_align,
+            }),
             strtab: base + strtab_at,
             symtab: base + symtab_at,
             hash: base + hash_at,
@@ -448,7 +455,7 @@ pub struct Built {
     pub index: HashMap<String, u32>,
     pub role: Role,
     pub bias: u64,
-    pub tls_align: u64,
+    pub tls: Option<TlsBlock>,
     pub strtab: u64,
     pub symtab: u64,
     pub hash: u64,
@@ -504,7 +511,7 @@ impl Built {
         Ok(Module {
             segments: self.segments,
             bias: self.bias,
-            tls_align: self.tls_align,
+            tls: self.tls,
             dynamic: self.parse(mem)?,
         })
     }
@@ -534,7 +541,7 @@ pub fn pair(lib: &B, prog: &B) -> (Built, Built, Space) {
 pub struct Loaded {
     pub segments: [Segment; 3],
     pub dynamic: Vec<u8>,
-    pub tls_align: u64,
+    pub tls: Option<TlsBlock>,
     pub base: u64,
     pub image: Vec<u8>,
 }
@@ -556,7 +563,7 @@ pub fn load_elf(file: &[u8]) -> Loaded {
     let phnum = u16_at(file, 56) as usize;
     let mut loads = vec![];
     let mut dynamic = vec![];
-    let mut tls_align = 0;
+    let mut tls = None;
     for i in 0..phnum {
         let ph = phoff + i * phentsize;
         let (kind, flags) = (u32_at(file, ph), u32_at(file, ph + 4));
@@ -570,7 +577,7 @@ pub fn load_elf(file: &[u8]) -> Loaded {
         match kind {
             1 => loads.push((vaddr, memsz, flags, off, filesz)),
             2 => dynamic = file[off..off + filesz].to_vec(),
-            7 => tls_align = align,
+            7 => tls = Some(TlsBlock { size: memsz, align }),
             _ => {}
         }
     }
@@ -596,7 +603,7 @@ pub fn load_elf(file: &[u8]) -> Loaded {
     Loaded {
         segments: segments.try_into().unwrap(),
         dynamic,
-        tls_align,
+        tls,
         base,
         image,
     }

@@ -34,8 +34,8 @@ import shutil
 import subprocess
 import tarfile
 import time
-from urllib.request import Request, urlopen
 
+import netfetch
 import pkgdesc
 
 
@@ -115,16 +115,13 @@ def main() -> None:
         print(f"dropbear ready: {OUTPUT}")
         return
     began = time.monotonic()
-    shutil.rmtree(WORK, ignore_errors=True)
-    WORK.mkdir(parents=True)
+    archive = WORK / f"dropbear-{VERSION}.tar.bz2"
+    netfetch.clean(WORK, archive)
     log = WORK / "build.log"
     log.write_text("")
-    archive = WORK / f"dropbear-{VERSION}.tar.bz2"
     # The server of the archive refuses the default agent of urllib.
-    with urlopen(Request(URL, headers={"User-Agent": "stafeto-build"})) as response:
-        archive.write_bytes(response.read())
-    if sha256(archive.read_bytes()).hexdigest() != SHA256:
-        raise SystemExit("dropbear source archive has an unexpected SHA-256")
+    netfetch.download(URL, archive, sha256=SHA256,
+                      headers={"User-Agent": "stafeto-build"})
     with tarfile.open(archive) as members:
         members.extractall(WORK, filter="data")
     source = WORK / f"dropbear-{VERSION}"

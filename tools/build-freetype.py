@@ -47,8 +47,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
-from urllib.request import urlopen
 
+import netfetch
 import pkgdesc
 
 
@@ -233,23 +233,8 @@ def check(log: Path, objects: list[Path], nm_tool: Path, lld: Path | None,
 
 def fetch() -> Path:
     """The source archive, from the cache or the network, with its SHA-256 checked."""
-    CACHE.mkdir(parents=True, exist_ok=True)
     archive = CACHE / Path(URL).name
-    if not archive.exists() or sha256(archive.read_bytes()).hexdigest() != SHA256:
-        errors = []
-        for url in dict.fromkeys([URL, MIRROR_URL]):
-            try:
-                with urlopen(url) as response:
-                    data = response.read()
-            except OSError as error:
-                errors.append(f"{url}: {error}")
-                continue
-            if sha256(data).hexdigest() == SHA256:
-                archive.write_bytes(data)
-                return archive
-            errors.append(f"{url}: unexpected SHA-256")
-        raise SystemExit(f"cannot fetch the FreeType source archive (SHA-256 {SHA256}): " + "; ".join(errors))
-    return archive
+    return netfetch.download([URL, MIRROR_URL], archive, sha256=SHA256)
 
 
 def main() -> None:

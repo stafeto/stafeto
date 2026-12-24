@@ -11,9 +11,9 @@ source."""
 from hashlib import sha256
 from pathlib import Path
 import shutil
-from urllib.request import urlopen
 import zipfile
 
+import netfetch
 import pkgdesc
 
 
@@ -33,13 +33,9 @@ def main() -> None:
     if stamp.exists() and stamp.read_text() == text and WAD.exists():
         print(f"freedoom ready: {WAD}")
         return
-    shutil.rmtree(WORK, ignore_errors=True)
-    WORK.mkdir(parents=True)
     archive = WORK / f"freedoom-{VERSION}.zip"
-    with urlopen(URL) as response:
-        archive.write_bytes(response.read())
-    if sha256(archive.read_bytes()).hexdigest() != SHA256:
-        raise SystemExit("Freedoom archive has an unexpected SHA-256")
+    netfetch.clean(WORK, archive)
+    netfetch.download(URL, archive, sha256=SHA256)
     with zipfile.ZipFile(archive) as members:
         for name in ("freedoom1.wad", "COPYING.txt"):
             members.extract(f"freedoom-{VERSION}/{name}", WORK)
