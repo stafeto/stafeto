@@ -24,12 +24,14 @@ static _Thread_local long big[BIG];
 
 static pthread_barrier_t both;
 static pthread_key_t key;
-static int bad, destroyed;
+static volatile int bad;
+/* One mark for each of the two threads that set the key. */
+static volatile int destroyed[2];
 
 static void check(const char *who, const char *what, int good) {
     if (!good) {
         printf("so-tls: %s: %s\n", who, what);
-        __atomic_store_n(&bad, 1, __ATOMIC_SEQ_CST);
+        bad = 1;
     }
 }
 
@@ -67,7 +69,7 @@ static void fresh(const char *who) {
 /* The thread's block is still there while its keys are destroyed. */
 static void at_exit_of_thread(void *arg) {
     check("destructor", "values of the exiting thread", plain == (int)(intptr_t)arg);
-    __atomic_add_fetch(&destroyed, 1, __ATOMIC_SEQ_CST);
+    destroyed[(intptr_t)arg / 100 - 1] = 1;
 }
 
 static void *live(void *arg) {
@@ -109,7 +111,7 @@ int main(void) {
         if (pthread_join(t[i], &block[i])) return 2;
     check("main", "two threads had blocks of their own",
           block[0] != block[1] && block[0] != (void *)&aligned && block[1] != (void *)&aligned);
-    check("main", "both destructors ran", destroyed == 2);
+    check("main", "both destructors ran", destroyed[0] && destroyed[1]);
     for (int i = 0; i < 40; i++) run(short_lived);
     check("main", "values after the threads", holds(1, 2, 3, "main", 4));
 
