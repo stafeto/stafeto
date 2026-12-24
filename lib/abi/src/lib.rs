@@ -1529,9 +1529,11 @@ pub const MAX_MSI_EVENTS: u64 = 64;
 
 /// A process's memory quota (spec 7.5), in bytes: the limit its parent
 /// gave it, what is charged to it now, and what went back to the parent.
-/// At its stage Quota the free part goes back, `returned` becomes `quota`
-/// minus `used`, and then stays: what is charged, its shell and the shells
-/// others still hold, only shrinks, and the rest goes back with its shell.
+/// At its stage Quota the free part goes back and `returned` becomes
+/// `quota` minus `used`. What is freed afterwards goes back in the step that
+/// frees it, so `used` shrinks and `returned` grows; the rest goes back with
+/// its shell. A child of a process past that stage leaves its late refunds
+/// there until the next one goes on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProcessMemory {
     pub quota: u64,

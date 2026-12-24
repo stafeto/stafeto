@@ -7,7 +7,7 @@
 use crate::symbol::{SHN_COMMON, STB_WEAK, STT_FUNC, STT_NOTYPE, STT_OBJECT, STT_TLS};
 use crate::{
     LOOKUPS_MAX, Limit, Map, Memory, Module, NAME_MAX, RELA_SIZE, RELOCS_MAX, Refusal, Role,
-    Symbol, lookup,
+    Symbol, TlsBlock, lookup,
 };
 
 const R_AARCH64_NONE: u32 = 0;
@@ -58,19 +58,50 @@ pub fn relocate<M: Memory + ?Sized>(
         return Err(Refusal::Role);
     }
     let mut counts = Counts::default();
-    counts.library = module(library, library, mem, &mut counts.lookups)?;
-    counts.program = module(program, library, mem, &mut counts.lookups)?;
+    let tls = tls_offsets(program.tls, library.tls);
+    counts.library = module(library, library, tls, mem, &mut counts.lookups)?;
+    counts.program = module(program, library, tls, mem, &mut counts.lookups)?;
     Ok(counts)
 }
 
-/// The align-up of the TLS offset of the library: the TLS block of libc.so
-/// sits after the 16 bytes of the thread control block.
-fn tls_base(library: &Module) -> Result<u64, Refusal> {
-    let align = library.tls_align;
-    if align == 0 || !align.is_power_of_two() {
-        return Err(Refusal::NoTls);
+/// The offsets of the two blocks of static TLS from the thread pointer
+/// (AArch64, variant 1): the program's, if it has one, at the first multiple
+/// of its alignment past the 16 bytes of the thread control block, where the
+/// linker put it in the program's local-exec code, and libc.so's at the first
+/// multiple of its own alignment past the program's (past the 16 bytes without
+/// one). The C library's start places the blocks by the same rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TlsOffsets {
+    pub program: Option<u64>,
+    pub library: Option<u64>,
+}
+
+/// None for a block of libc.so that is absent or whose alignment is no power
+/// of two, and for a sum that wraps. An alignment of 0 of the program is 1.
+pub fn tls_offsets(program: Option<TlsBlock>, library: Option<TlsBlock>) -> TlsOffsets {
+    let mut end = Some(16u64);
+    let program_at = program.and_then(|p| {
+        let at = 16u64.checked_next_multiple_of(p.align.max(1))?;
+        let aligned = p.align == 0 || p.align.is_power_of_two();
+        end = at.checked_add(p.size);
+        aligned.then_some(at)
+    });
+    // A program's block that does not fit leaves no place for libc.so's.
+    if program.is_some() && program_at.is_none() {
+        end = None;
     }
-    Ok(16u64.next_multiple_of(align))
+    if cfg!(feature = "break-tls-library-base") {
+        end = Some(16);
+    }
+    let library_at = library.and_then(|l| {
+        l.align
+            .is_power_of_two()
+            .then(|| end?.checked_next_multiple_of(l.align))?
+    });
+    TlsOffsets {
+        program: program_at,
+        library: library_at,
+    }
 }
 
 struct Record {
@@ -103,17 +134,17 @@ fn read_record<M: Memory + ?Sized>(
 fn resolve<M: Memory + ?Sized>(
     this: &Module,
     library: &Module,
+    offsets: TlsOffsets,
     mem: &M,
     record: &Record,
     lookups: &mut u32,
 ) -> Result<u64, Refusal> {
     let tls = record.kind == R_AARCH64_TLS_TPREL64;
     if record.symbol == 0 {
-        // Without a symbol: the base of the block of libc.so (TLS, which only
-        // libc.so itself may ask for) or 0.
+        // Without a symbol: the base of the module's own block of TLS, or 0.
         return match (tls, this.dynamic.role) {
-            (true, Role::Program) => Err(Refusal::Symbol(0)),
-            (true, Role::Library) => tls_base(library),
+            (true, Role::Program) => offsets.program.ok_or(Refusal::Symbol(0)),
+            (true, Role::Library) => offsets.library.ok_or(Refusal::NoTls),
             (false, _) => Ok(0),
         };
     }
@@ -125,7 +156,7 @@ fn resolve<M: Memory + ?Sized>(
         if symbol.shndx == SHN_COMMON {
             return Err(Refusal::SymbolType(record.symbol));
         }
-        if symbol.kind == STT_TLS && !is_library {
+        if symbol.kind == STT_TLS && !is_library && offsets.program.is_none() {
             // The program has no TLS block of its own.
             return Err(Refusal::NoTls);
         }
@@ -152,7 +183,11 @@ fn resolve<M: Memory + ?Sized>(
     }
     match (tls, found.kind) {
         (true, STT_TLS) => {
-            let base = tls_base(library)?;
+            let base = match found_in.dynamic.role {
+                Role::Program => offsets.program,
+                Role::Library => offsets.library,
+            }
+            .ok_or(Refusal::NoTls)?;
             base.checked_add(found.value).ok_or(Refusal::Overflow)
         }
         (false, STT_NOTYPE | STT_OBJECT | STT_FUNC) => found.address(found_in.bias),
@@ -163,6 +198,7 @@ fn resolve<M: Memory + ?Sized>(
 fn module<M: Memory + ?Sized>(
     this: &Module,
     library: &Module,
+    offsets: TlsOffsets,
     mem: &mut M,
     lookups: &mut u32,
 ) -> Result<Kinds, Refusal> {
@@ -177,7 +213,7 @@ fn module<M: Memory + ?Sized>(
     for (table, size, tag) in [(d.rela, d.relasz, 7), (d.jmprel, d.pltrelsz, 23)] {
         for i in 0..size / RELA_SIZE {
             let record = read_record(&map, mem, table + i * RELA_SIZE, tag)?;
-            apply(this, library, mem, &record, &mut kinds, lookups)?;
+            apply(this, library, offsets, mem, &record, &mut kinds, lookups)?;
         }
     }
     // RELR: an even word is an address, an odd one a bitmap of the 63 words
@@ -254,6 +290,7 @@ fn check_place(map: &Map<'_>, place: u64) -> Result<(), Refusal> {
 fn apply<M: Memory + ?Sized>(
     this: &Module,
     library: &Module,
+    offsets: TlsOffsets,
     mem: &mut M,
     record: &Record,
     kinds: &mut Kinds,
@@ -279,7 +316,7 @@ fn apply<M: Memory + ?Sized>(
         }
         this.bias
     } else {
-        resolve(this, library, mem, record, lookups)?
+        resolve(this, library, offsets, mem, record, lookups)?
     };
     let value = base
         .checked_add_signed(record.addend)

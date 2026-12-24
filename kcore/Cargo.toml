@@ -103,6 +103,10 @@ break-budget-keep-slot = []
 break-budget-no-free = []
 # Deliberate breakage: a peek of another CPU's log ring leaves the `seen` cursor.
 break-log-seen = []
+# A late refund of a closed quota reaches the parent without counting as
+# returned, so the parent gets it again (xtask quota-refund, and the Kani
+# proof refund_through_conserves).
+break-refund-twice = []
 break-budget-child-free = []
 break-budget-forgive-overrun = []
 break-budget-skip-boosted = []
