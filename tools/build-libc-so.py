@@ -732,7 +732,7 @@ def compile_c(source: Path, output: Path, *flags, fpic=True) -> None:
 
 # ------------------------------------------------------------------- probes
 
-GOOD = ["so-hello", "so-image", "display-probe", "window-so", "window-poll", "net-sock", "net-dns", "posix-net"]
+GOOD = ["so-hello", "so-image", "display-probe", "window-so", "window-poll", "net-sock", "net-dns", "posix-net", "ntp-watch"]
 # Good programs linked with libvirtio_net.a as well.
 WITH_VNET = ["fast-echo", "switch-probe"]
 BAD = ["bad-interp", "bad-copy", "bad-tls", "bad-needed", "bad-symbol", "bad-ifunc", "bad-pie"]

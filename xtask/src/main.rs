@@ -153,6 +153,7 @@ mod net;
 mod net_bench;
 mod net_curl;
 mod net_ec2_key;
+mod net_ntp;
 mod net_probe;
 mod net_restart;
 mod net_ssh;
@@ -3993,6 +3994,7 @@ fn main() {
         Some("linux-guest") => linux_guest::command(&args[1..]),
         Some("net-vz") => net_vz::command(&args[1..]),
         Some("net-wget") => net_wget::command(&args[1..]),
+        Some("net-ntp") => net_ntp::command(&args[1..]),
         Some("net-ec2-key") => net_ec2_key::command(&args[1..]),
         Some("net-cwrelay") => cwrelay_guest::command(&args[1..]),
         Some("disk-delay") => match &args[1..] {

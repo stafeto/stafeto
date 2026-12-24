@@ -391,7 +391,7 @@ static UTMPX: [u8; 400] = {
 /// The files the base system owns in the shell image (init and the
 /// services): their directories, the RAM service and the files of the
 /// accounts and the device nodes. Every other file belongs to a package.
-const SYSTEM_PATHS: [&str; 94] = [
+const SYSTEM_PATHS: [&str; 95] = [
     "/bin",
     "/lib",
     "/lib/libc.so",
@@ -469,6 +469,7 @@ const SYSTEM_PATHS: [&str; 94] = [
     "/bin/net-sock",
     "/bin/net-dns",
     "/bin/posix-net",
+    "/bin/ntp-watch",
     // The image of the probe of the second network device's owner.
     "/bin/fast-echo",
     // The image of the switch's probe.
@@ -570,7 +571,7 @@ const ZONES: [(&str, &[u8]); 10] = [
 /// libc-so`, spec 2, 3.12.3), each with its file under target/libc-so: the
 /// shared library itself, the good dynamic programs of tests/posix-so and the
 /// bad ones the loader refuses.
-pub const SHARED: [(&str, &str); 18] = [
+pub const SHARED: [(&str, &str); 19] = [
     ("libc.so", "libc.so"),
     ("so-hello", "probes/so-hello"),
     ("so-image", "probes/so-image"),
@@ -587,6 +588,7 @@ pub const SHARED: [(&str, &str); 18] = [
     ("net-sock", "probes/net-sock"),
     ("net-dns", "probes/net-dns"),
     ("posix-net", "probes/posix-net"),
+    ("ntp-watch", "probes/ntp-watch"),
     ("fast-echo", "probes/fast-echo"),
     ("switch-probe", "probes/switch-probe"),
 ];
@@ -630,6 +632,7 @@ fn shared_files() -> Vec<RootFile> {
             "net-sock" => "/bin/net-sock",
             "net-dns" => "/bin/net-dns",
             "posix-net" => "/bin/posix-net",
+            "ntp-watch" => "/bin/ntp-watch",
             _ => "/bin/bad-pie",
         };
         files.push(file(path, 0o755, ROOT, name));
@@ -1909,6 +1912,7 @@ fn net_files(image: &str) -> Vec<RootFile> {
     files.push(file("/bin/net-sock", 0o755, ROOT, "net-sock"));
     files.push(file("/bin/net-dns", 0o755, ROOT, "net-dns"));
     files.push(file("/bin/posix-net", 0o755, ROOT, "posix-net"));
+    files.push(file("/bin/ntp-watch", 0o755, ROOT, "ntp-watch"));
     files
 }
 /// The account of the SSH probe whose password field is `*`, in the two files of the accounts of
