@@ -2788,6 +2788,14 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         ) || crate::packages::without_name(name).is_some() =>
         {
             let mut files = dialog(name);
+            if is_aws_image(name) && crate::aws_otel::requested() {
+                files.push(of(
+                    "/etc/otel.conf",
+                    0o644,
+                    ROOT,
+                    Source::Bytes("otel.conf", crate::aws_otel::config()),
+                ));
+            }
             for d in ["/usr", "/usr/share"] {
                 if !files.iter().any(|f| f.path == d) {
                     files.push(dir(d));
