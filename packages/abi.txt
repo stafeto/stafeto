@@ -1,6 +1,6 @@
 format 1
-series 0.10
-state frozen
+series 1.0
+state open
 libc 234a1177e2b4a3e189597027c8856c7167b33c4917f54e1372e555c6c6e7a9e9
 layouts 5fc006ed035b4cb95d0a235bb37eeb6247fe116aabb213a4a2016d3b62370cd4
 loader a300b28fce8e5cc79c0bfc5444cc216e0f4d2d4cfcddea23073d691fd70d83bb
