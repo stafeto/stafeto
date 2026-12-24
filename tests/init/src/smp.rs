@@ -805,8 +805,9 @@ fn log_across_cpus() -> Outcome {
     Ok(())
 }
 
-/// Lines each CPU writes in `whole_lines_across_cpus`.
-const WHOLE_LINES: u64 = 40;
+/// Lines each CPU writes in `whole_lines_across_cpus`. The probe of a real machine keeps fewer:
+/// its whole report has to fit the 64 KiB of console output that EC2 gives back.
+const WHOLE_LINES: u64 = if cfg!(feature = "smp-only") { 4 } else { 40 };
 
 /// Waits for mark 1, then writes WHOLE_LINES lines of 64 bytes, each with
 /// one debug_write, as `whole_line` makes them for CPU `cpu`; mark 0 counts

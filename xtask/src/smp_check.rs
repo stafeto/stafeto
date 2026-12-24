@@ -10,7 +10,7 @@
 //! on another CPU and the wait for `OBJ`), and with `--soak` the test init goes on with the storm
 //! of stafeto#786 for an hour (`STAFETO_SOAK_SECS`).
 //!
-//! `cargo xtask smp-check [CPUS] [--measure] [--soak] [--efi]` runs it on QEMU with GICv3 and
+//! `cargo xtask smp-check [CPUS] [--measure] [--soak] [--efi] [--ram GIB]` runs it on QEMU with GICv3 and
 //! `-smp CPUS` (8 by default), with `--efi` from the disk of the EFI loader under ACPI, as EC2
 //! boots. `cargo xtask aws image --smp-check [--measure | --obj-soak]` registers the same as an
 //! image. `cargo xtask smp-check read FILE` judges a console that was saved.
@@ -217,8 +217,7 @@ fn finish(v: &Verdict) -> Result<(), String> {
 }
 
 pub(crate) fn command(args: &[String]) -> Result<(), String> {
-    const USAGE: &str =
-        "usage: xtask smp-check [CPUS] [--measure] [--soak] [--efi] | smp-check read FILE [CPUS]";
+    const USAGE: &str = "usage: xtask smp-check [CPUS] [--measure] [--soak] [--efi] [--ram GIB] | smp-check read FILE [CPUS]";
     if args.first().is_some_and(|a| a == "read") {
         let path = args.get(1).ok_or(USAGE)?;
         let want = args
@@ -227,11 +226,21 @@ pub(crate) fn command(args: &[String]) -> Result<(), String> {
             .map_err(|_| USAGE)?;
         return read(path, want);
     }
-    let cpus: usize = args
-        .iter()
-        .find(|a| !a.starts_with("--"))
-        .map_or(Ok(8), |n| n.parse())
-        .map_err(|_| USAGE)?;
+    let mut ram = None;
+    let mut cpus = 8;
+    let mut rest = args.iter();
+    while let Some(a) = rest.next() {
+        if a == "--ram" {
+            ram = Some(
+                rest.next()
+                    .ok_or(USAGE)?
+                    .parse::<u32>()
+                    .map_err(|_| USAGE)?,
+            );
+        } else if !a.starts_with("--") {
+            cpus = a.parse().map_err(|_| USAGE)?;
+        }
+    }
     if !(1..=8).contains(&cpus) {
         return Err(USAGE.into());
     }
@@ -250,6 +259,10 @@ pub(crate) fn command(args: &[String]) -> Result<(), String> {
         c.args(["-smp", &cpus.to_string()]).args(qemu::HEADLESS);
         c
     };
+    let mut cmd = cmd;
+    if let Some(gib) = ram {
+        cmd.args(["-m", &format!("{gib}G")]);
+    }
     let limit = Duration::from_secs(if soak { 5400 } else { 1800 });
     let o = run_until(cmd, limit, None, Path::new(&a.elf))?;
     finish(&judge(&o.lines.join("\n"), cpus))

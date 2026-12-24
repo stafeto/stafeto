@@ -856,6 +856,12 @@ pub fn command(args: &[String]) -> Result<(), String> {
     if args == ["layered-pkg"] {
         return layered_pkg_probe();
     }
+    if let [first, n] = args
+        && first == "cores"
+    {
+        let n = n.parse().ok().filter(|n| (1..=8).contains(n));
+        return cores_probe(n.ok_or("net-try cores takes a number from 1 to 8")?);
+    }
     if args == ["walk"] {
         return home_walk();
     }
@@ -875,6 +881,100 @@ pub fn command(args: &[String]) -> Result<(), String> {
         return persist_probe(machine);
     }
     probe(machine)
+}
+
+/// `cargo xtask net-try cores N`: the placement of `aws bench --cores` tried on QEMU with N
+/// CPUs (stafeto#1283). The image is the try-out's with `all-cpus`, as `aws image --all-cpus`
+/// builds it for EC2; `tools/aws/prep-fast-cores.sh` runs over SSH as the bench runs it, the page
+/// of port 8080 is asked for in a loop, and the busy time of each CPU is read before and after.
+/// The numbers of an emulator say nothing about speed.
+fn cores_probe(n: u32) -> Result<(), String> {
+    // SAFETY: xtask is single-threaded here, before the lists of the image are made.
+    unsafe { std::env::set_var("STAFETO_ALL_CPUS", "1") };
+    println!("net-try: host client {}", host_ssh()?);
+    let dir = crate::target_dir().join("net-try-cores");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let key = crate::net_ssh::run_key()?;
+    relibc()?;
+    busybox_build()?;
+    nano_build()?;
+    crate::net_build()?;
+    let kernel = probe_kernel(&crate::aws_qemu_program_list(true, false))?;
+    let image = build_image(true)?;
+    let ports = free_ports(2)?;
+    let forwards: Vec<Forward> = ports
+        .iter()
+        .zip([22, 8080])
+        .map(|(host, guest)| Forward {
+            proto: Proto::Tcp,
+            host: *host,
+            guest,
+        })
+        .collect();
+    let client = Client {
+        port: ports[0],
+        dir,
+    };
+    let machine = &qemu::VIRT_2G;
+    let mut cmd = qemu::on_cpus(n as usize, || {
+        qemu::command(machine, &kernel.image, Some(&image))
+    });
+    // The places of the grant for eight workers need more than the 2 GiB of the try-out.
+    cmd.args(["-m", "4G"]);
+    cmd.args(qemu::HEADLESS);
+    cmd.args(qemu::net_on(machine, &forwards));
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let talked = (|| {
+        console_lines(
+            &mut run,
+            &[("nginx-fast", "fast: nginx-fast on 8080")],
+            BOOT_WITHIN,
+        )?;
+        let page = page_of(ports[1], BOOT_WITHIN)?;
+        let script = crate::aws::base64(include_bytes!("../../tools/aws/prep-fast-cores.sh"))
+            .replace('\n', "");
+        let said = guest_ok(
+            &client,
+            &key,
+            &format!("echo {script} | base64 -d | doas sh"),
+            SSH_WITHIN,
+        )?;
+        print!("{said}");
+        if !said.contains(&format!("placement: ok: {n} CPUs")) {
+            return Err("the script did not report its placement".into());
+        }
+        let stat = "grep '^cpu' /proc/stat";
+        let before = guest_ok(&client, &key, stat, SSH_WITHIN)?;
+        let until = Instant::now() + Duration::from_secs(20);
+        let port = ports[1];
+        let answered: u32 = std::thread::scope(|scope| {
+            let loads: Vec<_> = (0..16)
+                .map(|_| {
+                    scope.spawn(move || {
+                        let mut count = 0;
+                        while Instant::now() < until {
+                            count += u32::from(http_get(port).is_ok());
+                        }
+                        count
+                    })
+                })
+                .collect();
+            loads.into_iter().filter_map(|l| l.join().ok()).sum()
+        });
+        let after = guest_ok(&client, &key, stat, SSH_WITHIN)?;
+        println!(
+            "net-try: {answered} answers in 20 s on {n} CPUs, the page {} bytes",
+            page.len()
+        );
+        println!("net-try: /proc/stat before the load\n{before}net-try: after it\n{after}");
+        if page_of(port, SSH_WITHIN)? != page {
+            return Err("the page changed or stopped after the load".into());
+        }
+        Ok(())
+    })();
+    run.stop();
+    talked
 }
 
 pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
