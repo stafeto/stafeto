@@ -16,6 +16,11 @@ bounded, and how to measure them.
   not filled; that writer rings after it fills it. A writer stopped between the
   two (by a hypervisor; the kernel runs with interrupts masked there) holds
   back the commands behind it.
+  One portion of the firing of timers (8 entries) posts at most two commands
+  for each entry: the wake of the receiver of an overrun notice, and the boost
+  of the server of a client whose budget was replenished, since a lift stops
+  at the first thread of another CPU, which carries it on. Those 16 commands
+  at most stand before a later command for two sections of the reader.
 - The boot CPU runs on a stack in the image. The stack of each other CPU is a
   block of 128 KiB taken from the frames at boot, for the CPUs that the device
   tree lists, up to `MAX_CPUS`. The block is mapped at the CPU's stack slot:
