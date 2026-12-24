@@ -384,6 +384,15 @@ pub const LAUNCHER: Record = Record {
         "pkgd",
     ],
     quota: COMMAND_QUOTA,
+    // The images keep the shell and its processes with the services on CPUs 0 and 1. The image
+    // of the runs on 1 to 8 cores (`all-cpus`) lets them on every CPU that is up, so that the
+    // workers of nginx-fast get CPUs of their own (`tools/aws/prep-fast-cores.sh`); the
+    // services stay where they are.
+    cpus: if cfg!(feature = "all-cpus") {
+        super::ALL_CPUS
+    } else {
+        super::GENERAL_CPUS
+    },
     // The shell starts once `pkgd` says READY (the store is formatted at the start); past
     // this it starts without waiting, as on the base image.
     //
@@ -754,6 +763,20 @@ const T4G_SMALL_PAGES: u64 = (2u64 << 30) / PAGE;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The launcher is on CPUs 0 and 1 unless init is built for the runs on 1 to 8 cores, and
+    /// the network service stays there in either.
+    #[test]
+    fn only_the_image_of_the_runs_on_cores_lets_the_shell_past_two_cpus() {
+        let want = if cfg!(feature = "all-cpus") {
+            super::super::ALL_CPUS
+        } else {
+            super::super::GENERAL_CPUS
+        };
+        assert_eq!(LAUNCHER.cpus, want);
+        assert_eq!(LAUNCHER_LAYERED.cpus, want);
+        assert_eq!(NET.cpus, super::super::NETD_CPUS);
+    }
 
     /// The record of the network service has the window `llq` over BAR 2, write-combined,
     /// that goes in the start data with the copy `msi` of the device, and the reply to
@@ -1249,9 +1272,16 @@ mod tests {
         // in steps), 30 pages.
         const DATAFS_STATICS_PAGES: u64 = 61 + 32 + 512 + 30 + 12;
         let need = held + IMAGE_PAGES + KERNEL_PAGES + INIT_FREE + DATAFS_STATICS_PAGES;
+        // The image of the runs on 1 to 8 cores has a place of the grant for each worker and
+        // runs on types of 16 GiB alone.
+        let (ram, of) = if cfg!(feature = "all-cpus") {
+            (8 * T4G_SMALL_PAGES, "c6gn.2xlarge")
+        } else {
+            (T4G_SMALL_PAGES, "t4g.small")
+        };
         assert!(
-            need <= T4G_SMALL_PAGES,
-            "the table holds {held} pages and with the image, the kernel and init's free pages {need} of the {T4G_SMALL_PAGES} of a t4g.small"
+            need <= ram,
+            "the table holds {held} pages and with the image, the kernel and init's free pages {need} of the {ram} of a {of}"
         );
         // The pool holds the quotas of a command the plan counts for.
         let pool = TABLE_PLAIN.iter().find(|r| r.name == "posix").unwrap();

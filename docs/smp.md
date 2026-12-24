@@ -185,6 +185,12 @@ its timers fired (`hold_until_woken`), the hold of a `timer_create` between its
 entry and its section (`entry_gap`), and the question for the state of a
 thread whose wake is on its way (`info_in_flight`).
 
+## Checks of several CPUs on a real machine (#1283)
+
+`cargo xtask smp-check [CPUS] [--measure] [--soak] [--efi]` runs the kernel with the test init built for the tests of SMP alone (`smp-only`) on QEMU with GICv3 and `-smp CPUS` (8 by default) and judges the console: every CPU in the boot report, SGIs between all pairs, the `OBJ` probe and a period of reclamation, threads running on every CPU, a page unmapped on CPU 0 faulting the thread that read it on each other CPU, pairs of calls with every CPU without a lost wake-up, suspend and kill on every CPU. `--measure` is the kernel with `smp-measure`: the rows of a call on the same and on another CPU and the wait for `OBJ`. `--soak` adds an hour of the storm of calls (`STAFETO_SOAK_SECS`), reported in windows of two minutes (#786).
+
+On EC2 the same is `cargo xtask aws image --smp-check [--measure | --obj-soak]` and `aws boot --ami A --type T --cores N --end "TESTS DONE"`; the saved console is judged by `cargo xtask smp-check read FILE N`. `cargo xtask smp-measure` stays the QEMU and HVF measurement of 2 and 4 CPUs.
+
 ## What programs see of the CPUs
 
 - `object_info` CPU (kind 15, no handle and no lock) gives the CPUs up, the
