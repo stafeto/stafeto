@@ -305,6 +305,35 @@ el0_spin_then_yield:
     ldr     x4, [x2]
     svc     #SVC_DONE
 
+// Spins until the timer's interrupt came x2 times while it ran, which the
+// kernel counts in x7 (ktest::el0::timer_fired), or until it ran for x1
+// counter ticks, then yields and ends as el0_spin_then_yield does. A gap
+// between two reads of the counter counts for x3 ticks at most, so that the
+// time a host holds the emulator off its CPU is no time the program ran.
+.global el0_spin_for_interrupts, el0_spin_for_interrupts_end
+el0_spin_for_interrupts:
+    mov     x8, x0
+    mov     x9, #0
+    mov     x11, x3
+    isb
+    mrs     x5, cntvct_el0
+1:  isb
+    mrs     x6, cntvct_el0
+    sub     x10, x6, x5
+    mov     x5, x6
+    cmp     x10, x11
+    csel    x10, x10, x11, lo
+    add     x9, x9, x10
+    cmp     x7, x2
+    b.hs    el0_spin_for_interrupts_end
+    cmp     x9, x1
+    b.lo    1b
+el0_spin_for_interrupts_end:
+    ldr     x3, [x8]
+    svc     #CALL_YIELD
+    ldr     x4, [x8]
+    svc     #SVC_DONE
+
 // thread_set_priority(x0 thread, x1 priority, x2 policy), with the word at
 // x3 read before the call into x4 and after it into x5.
 .global el0_set_priority

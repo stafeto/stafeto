@@ -85,6 +85,8 @@ unsafe extern "C" {
     static el0_receive_then_watch: u8;
     static el0_count_to: u8;
     static el0_spin_then_yield: u8;
+    static el0_spin_for_interrupts: u8;
+    static el0_spin_for_interrupts_end: u8;
     static el0_set_priority: u8;
     static el0_set_priority_after_peer: u8;
     static el0_done_at_once: u8;
@@ -220,12 +222,9 @@ const ROUNDS: u64 = 1000;
 /// than one process pays for them (abi::MAX_TIMERS).
 const BATCHED: usize = 100;
 /// The deadline of the timers of `expired_timers_fire_in_portions_of_their_level`
-/// and how long its spinner runs. Under TCG with no -icount the counter is
-/// the host's, and a host that holds QEMU's thread off its CPU across the
-/// deadline and the spinner's end lets the spinner finish before the
-/// interrupt comes (the race of `start_timer_latency`): the spinner runs
-/// 50 ms past the deadline, five quanta of a busy host's scheduler. The
-/// deadline leaves room to arm the last timer.
+/// and how long its spinner runs of its own time (`spin_args`): 50 ms past
+/// the deadline, in which a second interrupt would show. The deadline leaves
+/// room to arm the last timer.
 const FIRING_DEADLINE_NS: u64 = 5_000_000;
 /// The deadline is made later, up to twice (the margin doubles), when the
 /// host held QEMU's thread off its CPU while the timers were armed, and the
@@ -1488,9 +1487,10 @@ fn release_crowd(thread: NonNull<Thread>) {
 /// expired timers of programs (interrupt::handle). In the interrupt test
 /// the thread waits for it in a loop, and the kernel moves the thread past
 /// the loop; one that comes before the thread reaches the loop leaves it
-/// be, and the next quantum brings another. The first interrupt of a test
-/// leaves its compare value and the length of the cleanup queue for the
-/// judges, and ends the process of `exit_at_interrupt`.
+/// be, and the next quantum brings another. A thread that spins for a count
+/// of interrupts (`el0_spin_for_interrupts`) finds it in x7. The first
+/// interrupt of a test leaves its compare value and the length of the
+/// cleanup queue for the judges, and ends the process of `exit_at_interrupt`.
 pub fn timer_fired() {
     let exit = {
         let mut f = FIXTURE.lock();
@@ -1520,6 +1520,11 @@ pub fn timer_fired() {
         if regs.elr == user_address(&raw const el0_wait_loop) as u64 {
             regs.elr += 4;
             f.left_loop = true;
+        }
+        let spin = user_address(&raw const el0_spin_for_interrupts) as u64
+            ..user_address(&raw const el0_spin_for_interrupts_end) as u64;
+        if spin.contains(&regs.elr) {
+            regs.x[7] += 1;
         }
     }
     if f.fired_at.is_none() {
@@ -2026,6 +2031,16 @@ const RR: Policy = Policy::RoundRobin;
 /// The quantum in counter ticks, as abi::RR_QUANTUM_NS fixes it.
 fn quantum() -> u64 {
     timer::clock().ns_to_ticks(abi::RR_QUANTUM_NS)
+}
+
+/// The arguments of `el0_spin_for_interrupts` with the shared word at
+/// `mark`: it ends at the interrupt number `count`, or once it ran for
+/// `limit` ticks. Under TCG with no -icount the counter is the host's, and
+/// a host that holds QEMU off its CPU can let a program read a time past a
+/// deadline before QEMU raises the timer's line. Such a gap counts for a
+/// sixteenth of a quantum, so the limit leaves QEMU time to raise it.
+fn spin_args(mark: u64, count: u64, limit: u64) -> [u64; 4] {
+    [mark, limit, count, quantum() / 16]
 }
 
 /// The address the programs see word `i` of the shared page at.
@@ -3661,19 +3676,19 @@ fn closed_crowd_at(
 // the end of a quantum and the earliest timer of a program, and its
 // interrupt fires the timers that expired.
 
-/// A round-robin thread alone at its level spins for three quanta while a
-/// timer of a program is armed a second away: the kernel's timer serves
-/// the end of the quantum, the nearer deadline (spec 8), so a quantum ends
-/// on the way; the timer stays armed. The FIFO thread below never runs
-/// meanwhile.
+/// A round-robin thread alone at its level spins until its quantum ends, for
+/// 100 quanta of its own time at most, while a timer of a program is armed a
+/// minute away: the kernel's timer serves the end of the quantum, the nearer
+/// deadline (spec 8), and holds the end of the next one afterwards; the far
+/// timer stays armed. The FIFO thread below never runs meanwhile.
 fn start_far_timer(f: &mut Fixture) -> Result<(), &'static str> {
     sched_process(f)?;
-    let spin = sched_thread(f, 0, &raw const el0_spin_then_yield, PRIORITY, RR)?;
+    let spin = sched_thread(f, 0, &raw const el0_spin_for_interrupts, PRIORITY, RR)?;
     let low = sched_thread(f, 1, &raw const el0_mark, PRIORITY - 5, FIFO)?;
-    set_args(spin, &[word(0), 3 * quantum()]);
+    set_args(spin, &spin_args(word(0), 1, 100 * quantum()));
     set_args(low, &[word(0)]);
     let p = f.processes[0].expect("the test's process");
-    f.counter = timer::clock().deadline_after(timer::now(), 1_000_000_000);
+    f.counter = timer::clock().deadline_after(timer::now(), 60_000_000_000);
     alarm(f, p, Some(f.counter))?;
     Ok(())
 }
@@ -3686,6 +3701,11 @@ fn done_far_timer(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
         f.interrupts >= 1,
         "no quantum ended while a far timer was armed",
     )?;
+    let s = sched::view();
+    check(
+        s.armed.is_some() && s.armed == s.slice_end,
+        "the timer does not hold the end of the quantum while a far timer is armed",
+    )?;
     check(
         t.regs.x[3] == 0,
         "the end of a quantum let a lower thread run",
@@ -3697,25 +3717,17 @@ fn done_far_timer(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
 }
 
 /// A thread waits in receive for the test's alarm, 1 ms from the start,
-/// while a round-robin thread below it spins at EL0 for SPIN_PAST_ALARM_NS:
+/// while a round-robin thread below it spins at EL0 until an interrupt comes:
 /// the kernel's timer serves the alarm, nearer than the end of the
 /// spinner's quantum (spec 8), and its interrupt comes while a program
 /// runs. The thread it wakes runs before the spinner ends, and the time
 /// from the alarm's deadline to it counts, from nothing at the start, as
 /// the latency of an interrupt outside idle (spec 16).
 fn start_timer_latency(f: &mut Fixture) -> Result<(), &'static str> {
-    // Under TCG with no -icount the counter is the host's: a host that
-    // holds QEMU's thread off its CPU across both the alarm's deadline and
-    // the spinner's end lets the spinner see its end before the interrupt
-    // comes. A spinner of 2 ms, 1 ms past the alarm, lost that race once
-    // in 20 runs on a busy host; 50 ms is five quanta of the
-    // host's scheduler. The spinner then runs on through quanta of its
-    // own, alone at its level.
-    const SPIN_PAST_ALARM_NS: u64 = 50_000_000;
     sched_process(f)?;
-    let spin = sched_thread(f, 1, &raw const el0_spin_then_yield, PRIORITY, RR)?;
+    let spin = sched_thread(f, 1, &raw const el0_spin_for_interrupts, PRIORITY, RR)?;
     let clock = timer::clock();
-    set_args(spin, &[word(0), clock.ns_to_ticks(SPIN_PAST_ALARM_NS)]);
+    set_args(spin, &spin_args(word(0), 1, 100 * quantum()));
     let p = f.processes[0].expect("the test's process");
     let at = clock.deadline_after(timer::now(), 1_000_000);
     let h = alarm(f, p, Some(at))?;
@@ -3757,13 +3769,11 @@ fn start_firing(f: &mut Fixture) -> Result<(), &'static str> {
         0,
         own,
         DATA_VA,
-        &raw const el0_spin_then_yield,
+        &raw const el0_spin_for_interrupts,
         DATA_VA as u64,
     )?;
-    set_args(
-        spin,
-        &[DATA_VA as u64, timer::clock().ns_to_ticks(FIRING_SPIN_NS)],
-    );
+    let limit = timer::clock().ns_to_ticks(FIRING_SPIN_NS);
+    set_args(spin, &spin_args(DATA_VA as u64, 2, limit));
     judge(f, 1)?;
     let payers = [own, f.processes[1].expect("the judge's process")];
     let c = channel::create(own, PRIORITY).map_err(|_| "no channel")?;
