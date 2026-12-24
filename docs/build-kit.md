@@ -46,6 +46,11 @@ libraries and dynamic executables with TLS are unsupported. Use `-static` for
 C programs with thread-local variables. Leave `RUSTFLAGS` unset: Cargo would
 drop the kit's flags and select Linux startup objects.
 
+Programs for a Cortex-A53 need care: the prebuilt Rust `std` holds instruction
+pairs of the erratum 835769, which can give a wrong 64-bit multiply-accumulate
+on that core. The C programs above hold none. The machines stafeto runs on
+(Graviton, Raspberry Pi 5, Apple silicon) have other cores.
+
 For a guest with SSH enabled, set `GUEST` to its login and address. The files go
 to `/tmp`: on the AWS image a program does not run from the home directory or
 from `/data` (`EACCES`). `/tmp` is in memory and empty after a reboot. Run on
