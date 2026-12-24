@@ -1275,10 +1275,10 @@ pub fn selftest() {
     }
     // The limit on the rate of the LPIs rests on the priority mask: CPU 0 tries
     // it while its event is mapped.
-    let gated = arrived & 1 == 0 || {
-        SEEN[0].store(0, Ordering::Release);
-        gate_holds(limit, || go(Step::Raise, 0))
-    };
+    // One more try before MSI goes: the timer's part can lose to an interrupt
+    // that comes in between.
+    let holds = || gate_holds(limit, FIRST_LPI, || go(Step::Raise, 0));
+    let gated = arrived & 1 == 0 || holds() || holds();
     for e in 0..cpus {
         set_property(FIRST_LPI + e as u32, None);
     }
@@ -1301,21 +1301,29 @@ fn turn_off() {
     BASE.store(0, Ordering::Relaxed);
 }
 
-/// Whether the closed gate of CPU 0 holds LPI FIRST_LPI back, which `raise`
-/// makes pending, and lets the timer through; the LPI arrives once the gate is
-/// open again. The mask is PRIORITY_MASK on return.
+/// Whether the closed gate of CPU 0 holds `lpi` back, which `raise` makes
+/// pending, and lets the timer through; the LPI arrives once the gate is open
+/// again. Other interrupts are taken and handled meanwhile: the LPI alone is
+/// judged. The mask is PRIORITY_MASK on return.
 #[inline(never)]
-fn gate_holds(limit: u64, raise: impl FnOnce()) -> bool {
+pub fn gate_holds(limit: u64, lpi: u32, raise: impl FnOnce()) -> bool {
+    // What was pending before would answer for the timer below.
+    while crate::arch::irq_pending() {
+        crate::interrupt::poll();
+    }
     gic::lpis(false);
     let timer_passes = timer::self_test(0);
+    SEEN[0].store(0, Ordering::Release);
     raise();
     // The ITS has run INT and its SYNC: the redistributor holds the LPI, and
     // 10 us are far more than it takes to reach a CPU that lets it in.
     let from = timer::now();
-    while timer::now() - from < timer::frequency() / 100_000 {}
-    let held = !crate::arch::irq_pending();
+    while timer::now() - from < timer::frequency() / 100_000 {
+        crate::interrupt::poll();
+    }
+    let held = SEEN[0].load(Ordering::Acquire) != u64::from(lpi);
     gic::lpis(true);
-    let arrives = wait_for(0, FIRST_LPI, timer::now(), limit).is_some();
+    let arrives = wait_for(0, lpi, timer::now(), limit).is_some();
     timer_passes && held && arrives
 }
 

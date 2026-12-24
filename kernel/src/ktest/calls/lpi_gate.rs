@@ -126,6 +126,18 @@ pub fn lpi_gate_counts_unbound(_: &Boot) -> Result<(), &'static str> {
     })
 }
 
+/// The boot's check of the mask judges the LPI alone: an SGI that comes while
+/// the gate is closed is taken meanwhile and does not turn MSI off.
+pub fn lpi_gate_boot_check_takes_other_interrupts(_: &Boot) -> Result<(), &'static str> {
+    with_event(|_, _, _, lpi| {
+        let holds = arch::its::gate_holds(timer::frequency(), lpi, || {
+            gic::send_sgi(0, SGI_PING);
+            raise();
+        });
+        check(holds, "another interrupt read as a mask that does not hold")
+    })
+}
+
 /// Times in counter ticks (spec 15.3): msi_create, irq_bind of an event, and
 /// the three paths of the gate: an LPI delivered with the gate open, one that
 /// closes it, and the timer's interrupt that opens it.
@@ -144,7 +156,7 @@ pub fn lpi_path_ticks_are_printed(_: &Boot) -> Result<(), &'static str> {
         check(x[0] == 0, "irq_bind of an event failed")?;
         let b = Handle(x[1]);
         let lpi = irq_info_of(c, b)?.lpi_number as u32;
-        let result = gate_paths(lpi);
+        let result = gate_paths(c, h, lpi);
         // The gate open again, the timer off and its deadline forgotten.
         sched::forget_deadline();
         for handle in [b, m, copy, h, r] {
@@ -161,7 +173,7 @@ pub fn lpi_path_ticks_are_printed(_: &Boot) -> Result<(), &'static str> {
 
 /// The ticks of the handling of an LPI that is posted, of one that closes the
 /// gate and of the timer's interrupt that opens it.
-fn gate_paths(lpi: u32) -> Result<[u64; 3], &'static str> {
+fn gate_paths(c: &super::Caller, h: Handle, lpi: u32) -> Result<[u64; 3], &'static str> {
     let timed = |intid: u32| -> Result<u64, &'static str> {
         let ack = (0..1_000_000)
             .find_map(|_| gic::acknowledge())
@@ -176,6 +188,11 @@ fn gate_paths(lpi: u32) -> Result<[u64; 3], &'static str> {
     long_window();
     raise();
     let post = timed(lpi)?;
+    // The next post finds the slot empty, as the first did.
+    check(
+        c.call(Call::Receive.number(), &[h.0, NO_WAIT])[0] == 0,
+        "the channel holds no notification",
+    )?;
     sched::gate_restart(LPI_BATCH - 1, timer::now() + timer::frequency());
     raise();
     let close = timed(lpi)?;

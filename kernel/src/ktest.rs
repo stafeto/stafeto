@@ -813,6 +813,10 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::lpi_gate::lpi_gate_counts_unbound,
     ),
     (
+        "lpi_gate_boot_check_takes_other_interrupts",
+        calls::lpi_gate::lpi_gate_boot_check_takes_other_interrupts,
+    ),
+    (
         "lpi_path_ticks_are_printed",
         calls::lpi_gate::lpi_path_ticks_are_printed,
     ),
