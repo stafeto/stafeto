@@ -564,11 +564,12 @@ fn scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
     Ok(())
 }
 
+/// The C library first: BusyBox and the packages are built against it.
 fn build_all() -> Result<(), String> {
+    relibc()?;
     busybox_build()?;
     nano_build()?;
-    crate::net_build()?;
-    relibc()
+    crate::net_build()
 }
 
 pub fn probe() -> Result<(), String> {
@@ -630,6 +631,17 @@ pub fn breaks() -> Result<(), String> {
     Ok(())
 }
 
+/// Everything the guest runs need, built without a guest (`cargo xtask net-ntp build`).
+fn built() -> Result<(), String> {
+    build_all()?;
+    for build in [Build::Normal, Build::Delay, Build::Late] {
+        let programs = programs(build);
+        build_boot_image(net::IMAGE, programs, BOOT_PROFILE)?;
+        probe_kernel(programs)?;
+    }
+    Ok(())
+}
+
 /// The cost alone, to compare two builds (`cargo xtask net-ntp cost`).
 fn measure() -> Result<(), String> {
     build_all()?;
@@ -641,8 +653,9 @@ pub fn command(args: &[String]) -> Result<(), String> {
         [] => probe(),
         [mode] if mode == "breaks" => breaks(),
         [mode] if mode == "cost" => measure(),
+        [mode] if mode == "build" => built(),
         [mode] if mode == "majority" || mode == "replies" => phase(mode),
-        _ => Err("usage: cargo xtask net-ntp [breaks | cost | majority | replies]".into()),
+        _ => Err("usage: cargo xtask net-ntp [breaks | build | cost | majority | replies]".into()),
     }
 }
 
