@@ -805,6 +805,18 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::lpi_goes_to_the_cpu_of_its_binding,
     ),
     (
+        "lpi_gate_closes_after_a_batch",
+        calls::lpi_gate::lpi_gate_closes_after_a_batch,
+    ),
+    (
+        "lpi_gate_counts_unbound",
+        calls::lpi_gate::lpi_gate_counts_unbound,
+    ),
+    (
+        "lpi_path_ticks_are_printed",
+        calls::lpi_gate::lpi_path_ticks_are_printed,
+    ),
+    (
         "a_discarded_event_raises_nothing",
         calls::a_discarded_event_raises_nothing,
     ),

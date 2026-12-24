@@ -2178,6 +2178,14 @@ enum Variant {
     /// (`cargo xtask its-mapped`).
     TestItsMappedReads,
     TestItsMappedTrustsSent,
+    /// The kernel tests, and the boot, with the limit on the rate of LPIs
+    /// broken (`cargo xtask lpi-gate`).
+    TestLpiGateOpen,
+    TestLpiGateOpenEl0,
+    TestLpiGateBoundOnly,
+    TestLpiGateBoundOnlyEl0,
+    TestLpiGateHandOffEl0,
+    LpiGatePriority,
     /// The kernel tests with the breaks of the write-combined window
     /// (`break-window-wc-ignored`, `break-window-wc-console`) and of the pin
     /// of memory to a device (kernel decision llq, 2026-12-18): each fails
@@ -2378,7 +2386,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 130] = [
+    const ALL: [Variant; 136] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2438,6 +2446,12 @@ impl Variant {
         Variant::TestItsWaitNoPoll,
         Variant::TestItsMappedReads,
         Variant::TestItsMappedTrustsSent,
+        Variant::TestLpiGateOpen,
+        Variant::TestLpiGateOpenEl0,
+        Variant::TestLpiGateBoundOnly,
+        Variant::TestLpiGateBoundOnlyEl0,
+        Variant::TestLpiGateHandOffEl0,
+        Variant::LpiGatePriority,
         Variant::TestWindowWcIgnored,
         Variant::TestWindowWcConsole,
         Variant::TestDmaPinNoRef,
@@ -2576,6 +2590,12 @@ impl Variant {
             Variant::TestItsWaitNoPoll => Some("ktest,its-slow,break-its-wait-no-poll"),
             Variant::TestItsMappedReads => Some("ktest,break-its-mapped-reads"),
             Variant::TestItsMappedTrustsSent => Some("ktest,break-its-mapped-trusts-sent"),
+            Variant::TestLpiGateOpen => Some("ktest,break-lpi-gate-open"),
+            Variant::TestLpiGateOpenEl0 => Some("ktest,el0-half,break-lpi-gate-open"),
+            Variant::TestLpiGateBoundOnly => Some("ktest,break-lpi-gate-bound-only"),
+            Variant::TestLpiGateBoundOnlyEl0 => Some("ktest,el0-half,break-lpi-gate-bound-only"),
+            Variant::TestLpiGateHandOffEl0 => Some("ktest,el0-half,break-lpi-gate-hand-off"),
+            Variant::LpiGatePriority => Some("break-lpi-gate-priority"),
             Variant::TestWindowWcIgnored => Some("ktest,break-window-wc-ignored"),
             Variant::TestWindowWcConsole => Some("ktest,break-window-wc-console"),
             Variant::TestDmaPinNoRef => Some("ktest,break-dma-pin-no-ref"),
@@ -2736,6 +2756,12 @@ impl Variant {
             Variant::TestItsWaitNoPoll => "stafeto-ktest-its-wait-no-poll",
             Variant::TestItsMappedReads => "stafeto-ktest-its-mapped-reads",
             Variant::TestItsMappedTrustsSent => "stafeto-ktest-its-mapped-trusts-sent",
+            Variant::TestLpiGateOpen => "stafeto-ktest-lpi-gate-open",
+            Variant::TestLpiGateOpenEl0 => "stafeto-ktest-lpi-gate-open-el0",
+            Variant::TestLpiGateBoundOnly => "stafeto-ktest-lpi-gate-bound-only",
+            Variant::TestLpiGateBoundOnlyEl0 => "stafeto-ktest-lpi-gate-bound-only-el0",
+            Variant::TestLpiGateHandOffEl0 => "stafeto-ktest-lpi-gate-hand-off-el0",
+            Variant::LpiGatePriority => "stafeto-lpi-gate-priority",
             Variant::TestWindowWcIgnored => "stafeto-ktest-window-wc-ignored",
             Variant::TestWindowWcConsole => "stafeto-ktest-window-wc-console",
             Variant::TestDmaPinNoRef => "stafeto-ktest-dma-pin-no-ref",
@@ -3397,6 +3423,7 @@ commands:
   its-lpis  boot with EnableLPIs and tables of the firmware preset on every redistributor: the kernel clears the bit and its LPIs arrive; the break that keeps the bit must be caught
   its-int   boot the self-test of the ITS in QEMU on four CPUs: an event mapped to each CPU's collection, raised by INT, received there; with the break (every event on CPU 0) the run must report the failure
   its-mapped  the kernel tests with a check of the mapping that reads GITS_CREADR on every call, and with one that takes the commands sent for commands run: each fails its own test
+  lpi-gate  the kernel tests with the floods of LPIs on four CPUs, then each break of the limit on the rate of LPIs: each fails its own test or the boot check of the priority mask
   llq-kernel  the kernel tests with the breaks of the write-combined device window and of the pin of memory to a device: each fails its own test
   map-hold  the kernel tests with the breaks of the hold of OBJ in mem_map (the buffers of many threads looked at in the section of the entry, no second look at the buffers, 16 pages of a lazy object a portion): the first two fail a test of the sections of the call, the third pushes the longest hold past OBJ_HOLD_MAX
   lazy-kernel  the kernel tests with the breaks of the lazy memory object (rights, a mapping into another process, a touch with no access, and on two CPUs a page that keeps the bytes of its frame, a second charge for a page, a wrong page after a cut, a writable page in a protected range, the races of one page: a touch that maps a mapped page again, an unmap that leaves descriptors, a failed table that gives the charge back): each fails its own test
@@ -3531,6 +3558,7 @@ fn main() {
         Some("entropy-seed") => entropy::seed_probe(),
         Some("its-slow") => its_slow(),
         Some("its-mapped") => its_mapped(),
+        Some("lpi-gate") => lpi_gate(),
         Some("llq-kernel") => llq_kernel(),
         Some("lazy-kernel") => lazy_kernel(),
         Some("map-hold") => map_hold(),
@@ -5051,6 +5079,56 @@ fn map_hold() -> Result<(), String> {
         Err(why) => Err(format!("the break failed another way: {why}")),
         Ok(_) => Err("the break passed the kernel tests".into()),
     }
+}
+
+/// The CPUs of the floods of `cargo xtask lpi-gate`.
+const LPI_FLOOD_CPUS: usize = 4;
+
+/// The kernel tests on four CPUs of the machine with an ITS: the floods of
+/// LPIs run there (ktest::el0::lpi_gate) beside the tests of the gate.
+fn lpi_flood() -> Result<(), String> {
+    qemu::on_cpus(LPI_FLOOD_CPUS, || {
+        kernel_tests(&qemu::VIRT_ITS, Variant::Test).map(drop)
+    })
+}
+
+/// `cargo xtask lpi-gate`: the floods of LPIs (`lpi_flood`), then each break of
+/// the limit on the rate of LPIs: the gate that never closes and the LPIs with
+/// no binding left out of the count fail a test of each half of the kernel
+/// tests, the fast path of send that forgets the gate fails its test, and LPIs
+/// at the priority of the lines make the boot turn MSI off.
+fn lpi_gate() -> Result<(), String> {
+    lpi_flood()?;
+    for (variant, test) in [
+        (Variant::TestLpiGateOpen, "lpi_gate_closes_after_a_batch"),
+        (Variant::TestLpiGateOpenEl0, "lpi_flood_acked_where_it_goes"),
+        (Variant::TestLpiGateBoundOnly, "lpi_gate_counts_unbound"),
+        (
+            Variant::TestLpiGateBoundOnlyEl0,
+            "lpi_flood_with_no_binding",
+        ),
+        (
+            Variant::TestLpiGateHandOffEl0,
+            "lpi_gate_survives_a_hand_off",
+        ),
+    ] {
+        let run = qemu::on_cpus(LPI_FLOOD_CPUS, || kernel_tests(&qemu::VIRT_ITS, variant));
+        match run {
+            Err(why) if why.contains(test) => {
+                println!("lpi-gate: the break is caught by {test}: {why}");
+            }
+            Err(why) => return Err(format!("the break failed another way: {why}")),
+            Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
+        }
+    }
+    let line = "its off: the priority mask does not hold LPIs";
+    let a = build(Variant::LpiGatePriority)?;
+    let mut cmd = qemu::command(&qemu::VIRT_ITS, &a.image, Some(&a.boot_image));
+    cmd.args(qemu::HEADLESS);
+    let o = run_until(cmd, BOOT_TIMEOUT, Some(line), &a.elf)?;
+    qemu::expect_stopped_on(&o, line)?;
+    println!("lpi-gate: the break of the priority is caught at boot");
+    Ok(())
 }
 
 /// `cargo xtask its-mapped`: the check of the mapping of an event that reads
@@ -13979,6 +14057,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("entropy seed", entropy::seed_probe),
         job("its slow", its_slow),
         job("its mapped", its_mapped),
+        job("lpi gate", lpi_gate),
         job("llq kernel", llq_kernel),
         job("lazy kernel", lazy_kernel),
         job("map hold", map_hold),
@@ -16389,6 +16468,12 @@ fn measured_tests(
         | Variant::TestItsWaitNoPoll
         | Variant::TestItsMappedReads
         | Variant::TestItsMappedTrustsSent
+        | Variant::TestLpiGateOpen
+        | Variant::TestLpiGateOpenEl0
+        | Variant::TestLpiGateBoundOnly
+        | Variant::TestLpiGateBoundOnlyEl0
+        | Variant::TestLpiGateHandOffEl0
+        | Variant::LpiGatePriority
         | Variant::TestWindowWcIgnored
         | Variant::TestWindowWcConsole
         | Variant::TestDmaPinNoRef
@@ -16902,6 +16987,7 @@ fn smp_probes(only: Option<&String>) -> Result<(), String> {
         init_tests_on(m, false, SMP_CPUS)?;
     }
     init_tests_in(Variant::SmpChecks, &qemu::VIRT_V3, false, SMP_CPUS)?;
+    lpi_flood()?;
     smp_test_breaks()
 }
 

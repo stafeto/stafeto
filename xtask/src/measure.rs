@@ -44,6 +44,7 @@ fn measured_line(line: &str) -> bool {
         // Also the LPI's line (`interrupt path ticks: lpi=`).
         "interrupt path ticks:",
         "its command ticks:",
+        "lpi path ticks:",
         "device window ticks:",
         "dma portions ticks:",
         "KERNEL_STATS:",

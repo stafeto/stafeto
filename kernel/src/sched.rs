@@ -63,6 +63,9 @@ pub(crate) struct Sched {
     poll: kcore::idlepoll::Poll,
     /// The limit on the rate of the LPIs of this CPU (spec 9).
     gate: LpiGate,
+    /// The LPIs this CPU took, those with no binding too.
+    #[cfg(feature = "ktest")]
+    lpis: u64,
 }
 
 impl Sched {
@@ -78,6 +81,8 @@ impl Sched {
             irq_latency: 0,
             poll: kcore::idlepoll::Poll::new(),
             gate: LpiGate::new(),
+            #[cfg(feature = "ktest")]
+            lpis: 0,
         }
     }
 }
@@ -216,6 +221,54 @@ pub fn forget_deadline() {
     let mut g = local().sched.lock();
     VirtualTimer.disarm();
     g.armed = Armed::new();
+    // A timer's interrupt a boot test handled, which no decision followed.
+    g.fired = (0, false);
+    drop(g);
+    // A gate a test left closed, and a window it changed.
+    set_lpi_window(timer::clock().ns_to_ticks(LPI_WINDOW_US * 1000));
+    gate_restart(0, 0);
+}
+
+/// Sets the gate of LPIs of this CPU to `taken` LPIs of a batch counted from
+/// `since`, open (kernel tests). A GICv2 has no LPIs and no system register
+/// of the mask.
+#[cfg(feature = "ktest")]
+pub fn gate_restart(taken: u32, since: u64) {
+    local().sched.lock().gate.restart(taken, since);
+    if gic::version() == kboot::bootinfo::GicVersion::V3 {
+        gic::lpis(true);
+    }
+}
+
+/// The end of the window of this CPU's closed gate (kernel tests).
+#[cfg(feature = "ktest")]
+pub fn gate_closed_until() -> Option<u64> {
+    local().sched.lock().gate.closed_until()
+}
+
+/// The window of the gates in ticks (kernel tests).
+#[cfg(feature = "ktest")]
+pub fn lpi_window() -> u64 {
+    LPI_WINDOW.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// Sets the window of the gates to `ticks` and returns the one before (kernel
+/// tests).
+#[cfg(feature = "ktest")]
+pub fn set_lpi_window(ticks: u64) -> u64 {
+    LPI_WINDOW.swap(ticks, core::sync::atomic::Ordering::Relaxed)
+}
+
+/// Counts an LPI this CPU took (kernel tests).
+#[cfg(feature = "ktest")]
+pub fn lpi_counted() {
+    local().sched.lock().lpis += 1;
+}
+
+/// The LPIs this CPU took (kernel tests).
+#[cfg(feature = "ktest")]
+pub fn lpis_taken() -> u64 {
+    local().sched.lock().lpis
 }
 
 /// The EL1 virtual timer as the scheduler writes it.

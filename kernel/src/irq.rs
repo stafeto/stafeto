@@ -717,7 +717,7 @@ unsafe fn reclaim(d: NonNull<Deferred>) {
 const _: () = ::core::assert!(core::mem::offset_of!(Irq, refs) >= 8);
 
 #[cfg(feature = "ktest")]
-pub use test_access::{bound, in_use, payer};
+pub use test_access::{bound, hide_lpi, in_use, payer, show_lpi};
 
 /// What the kernel tests read here (crate::ktest).
 #[cfg(feature = "ktest")]
@@ -732,6 +732,18 @@ mod test_access {
     /// The binding LINES names for `line`, a shared line.
     pub fn bound(line: u32) -> Option<NonNull<Irq>> {
         line_binding(line)
+    }
+
+    /// Takes the binding of `lpi` out of LPIS and leaves the LPI mapped and
+    /// enabled: what a redistributor that keeps the property byte until INV
+    /// gives the kernel after the last handle went. Returns what was there.
+    pub fn hide_lpi(lpi: u32) -> *mut Irq {
+        LPIS[(lpi - FIRST_LPI) as usize].swap(core::ptr::null_mut(), Ordering::AcqRel)
+    }
+
+    /// Puts back what `hide_lpi` took.
+    pub fn show_lpi(lpi: u32, b: *mut Irq) {
+        LPIS[(lpi - FIRST_LPI) as usize].store(b, Ordering::Release);
     }
 
     /// The process that pays for `b`, which the test holds.

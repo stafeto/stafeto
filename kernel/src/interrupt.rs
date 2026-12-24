@@ -60,6 +60,8 @@ pub fn handle(ack: Ack) {
         // ends it, delivered or not (spec 9).
         crate::obj::serving(crate::obj::ENTRY_INTERRUPT);
         crate::arch::its::seen(intid);
+        #[cfg(feature = "ktest")]
+        sched::lpi_counted();
         // Every LPI counts, one with no binding too: a binding that went
         // leaves an LPI that may still come until the ITS dropped it.
         #[cfg(not(feature = "break-lpi-gate-bound-only"))]

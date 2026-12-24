@@ -587,7 +587,9 @@ mod tests {
         // As fast as they can come.
         bounded(&through((0..2_000).map(|_| 5_000)).0);
         // One less than a batch at the end of a window, then batches at once.
-        let edge = (0..15).map(|i| 4_990 + i % 2).chain((0..200).map(|_| 5_000));
+        let edge = (0..15)
+            .map(|i| 4_990 + i % 2)
+            .chain((0..200).map(|_| 5_000));
         bounded(&through(edge).0);
         // Random arrivals, dense and sparse in turns (xorshift64).
         let mut x = 0x9E37_79B9_7F4A_7C15_u64;

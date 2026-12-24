@@ -129,6 +129,11 @@ unsafe extern "C" {
     static el0_long_calls: u8;
     static el0_receive_then_count: u8;
     static el0_pend: u8;
+    static el0_pend_then_spin: u8;
+    static el0_flood_driver: u8;
+    static el0_flood: u8;
+    static el0_flood_ack: u8;
+    static el0_flood_judge: u8;
     static el0_suspend_send: u8;
     static el0_continue_crowd: u8;
 }
@@ -161,8 +166,11 @@ const SVC_LAZY_PROBE: u16 = 0xFF0D;
 const SVC_LAZY_PAIR: u16 = 0xFF0E;
 /// `exit_ask`, the call of the judge of `start_exit_command`.
 const SVC_EXIT_ASK: u16 = 0xFF0F;
+/// An INT of the event x0 names (`LPI_PEND`), from any CPU (lpi_gate).
+const SVC_FLOOD: u16 = 0xFF10;
 
 mod lazy_pair;
+mod lpi_gate;
 
 const _: () =
     ::core::assert!(*abi::TEST_CALLS.start() <= SVC_NOP && SVC_PEND <= *abi::TEST_CALLS.end());
@@ -185,6 +193,7 @@ const _: () = ::core::assert!(
         && Call::ThreadSetPriority.number() == 18
         && Call::Yield.number() == 19
         && Call::ObjectInfo.number() == 27
+        && Call::IrqAck.number() == 22
 );
 const _: () = ::core::assert!(Policy::Fifo as u8 == 1 && NO_WAIT == 0x10000);
 const _: () = ::core::assert!(Access::Read.raw() == 1 && Access::ReadWrite.raw() == 3);
@@ -679,6 +688,41 @@ const EL0_TESTS: &[El0Test] = &[
         name: "fault_entry_inside_the_alternate_stack_keeps_the_pointer",
         start: start_fault_inside,
         done: done_fault_inside,
+    },
+    El0Test {
+        name: "lpi_gate_keeps_the_lpi",
+        start: lpi_gate::start_keeps,
+        done: lpi_gate::done_keeps,
+    },
+    El0Test {
+        name: "lpi_gate_wakes_idle",
+        start: lpi_gate::start_wakes,
+        done: lpi_gate::done_wakes,
+    },
+    El0Test {
+        name: "lpi_gate_survives_a_hand_off",
+        start: lpi_gate::start_hand_off,
+        done: lpi_gate::done_hand_off,
+    },
+    El0Test {
+        name: "lpi_flood_acked_where_it_goes",
+        start: lpi_gate::start_flood_one,
+        done: lpi_gate::done_flood,
+    },
+    El0Test {
+        name: "lpi_flood_acked_from_another_cpu",
+        start: lpi_gate::start_flood_two,
+        done: lpi_gate::done_flood,
+    },
+    El0Test {
+        name: "lpi_flood_past_a_closed_binding",
+        start: lpi_gate::start_flood_closed,
+        done: lpi_gate::done_flood_closed,
+    },
+    El0Test {
+        name: "lpi_flood_with_no_binding",
+        start: lpi_gate::start_flood_unbound,
+        done: lpi_gate::done_flood,
     },
     El0Test {
         name: "init_fault_stops_the_machine",
@@ -1377,6 +1421,12 @@ pub fn syscall(thread: NonNull<Thread>, number: u16) -> bool {
     if number == SVC_LAZY_PAIR {
         // Both CPUs make it, and it takes no fixture.
         lazy_pair::run(thread);
+        syscall::set_result(thread, Ok(Values::none()));
+        return true;
+    }
+    if number == SVC_FLOOD {
+        // Another CPU makes it, and it takes no fixture.
+        lpi_gate::raise(thread);
         syscall::set_result(thread, Ok(Values::none()));
         return true;
     }
@@ -6488,6 +6538,10 @@ fn pend(thread: NonNull<Thread>) {
     // SAFETY: the running thread is alive.
     let line = unsafe { thread.as_ref() }.regs.x[0];
     FIXTURE.lock().kept[0] = timer::now();
+    if line & LPI_GATED != 0 {
+        lpi_gate::close_and_raise(thread, line);
+        return;
+    }
     // An event of an MSI device (lpi_path_is_measured): the ITS raises its
     // LPI by the command INT [G46].
     if line & LPI_PEND != 0 {
@@ -6502,6 +6556,9 @@ fn pend(thread: NonNull<Thread>) {
 /// The mark of svc #SVC_PEND's x0 that names an event of an MSI device,
 /// its DeviceID in bits 23:8 and the event in bits 7:0, in place of a line.
 const LPI_PEND: u64 = 1 << 32;
+/// The mark with LPI_PEND: close the CPU's gate first and raise the event
+/// twice (lpi_gate).
+const LPI_GATED: u64 = 1 << 33;
 /// The function lpi_path_is_measured makes its MSI device for: msi-map is
 /// the identity on QEMU, so it is the DeviceID too.
 const LPI_RID: u64 = 0xF00;

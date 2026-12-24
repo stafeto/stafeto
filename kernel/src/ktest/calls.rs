@@ -21,6 +21,8 @@ use super::{
     CAUSE, CHILD_QUOTA, PAGE, QUOTA, check, give_frames_back, nothing_pending, read_user,
     registers, translates, wait_for_timer,
 };
+pub mod lpi_gate;
+
 use crate::arch::{self, gic, timer};
 use crate::boot::Boot;
 use crate::channel::{self, Channel, Via};
