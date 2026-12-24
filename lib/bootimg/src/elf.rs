@@ -11,7 +11,9 @@
 //! (`library` reads that file); `layout` tells the two kinds apart. A program may have one template of
 //! thread-local storage (`PT_TLS`, spec 2, 3.5): its bytes, if any, lie in
 //! the data segment, and the program's C library (relibc) builds each
-//! thread's TLS from them, so the loader gives it no memory of its own.
+//! thread's TLS from them, so the loader gives it no memory of its own. A
+//! dynamic program's template lies before libc.so's in each thread's block
+//! (`dynlink::tls_offsets`).
 //! xtask builds the boot image with it; a loader of programs from a disk
 //! will read them with it too.
 
@@ -59,6 +61,11 @@ pub enum ElfError {
     /// Its template of thread-local storage is not in the data segment's
     /// bytes.
     TlsOutside,
+    /// The template of a dynamic program or of a library is malformed: more
+    /// bytes in the file than in memory, an alignment that is no power of two
+    /// or above a page, an address off that alignment, or a size or end that
+    /// does not fit.
+    BadTls,
     /// The loadable segment at `vaddr` has the protection `flags`, which is none of
     /// r-x, r-- and rw-.
     Protection { vaddr: u64, flags: u32 },
@@ -82,8 +89,6 @@ pub enum ElfError {
     /// `PT_DYNAMIC` is empty or not inside the bytes of the data segment.
     DynamicOutside,
     /// A dynamic program with a template of thread-local storage: its TLS
-    /// has no place in the single module of libc.so.
-    DynamicTls,
     /// The program headers are not inside the bytes of the read-only
     /// segment, where the C library reads them.
     PhdrOutside,
@@ -112,6 +117,7 @@ impl fmt::Display for ElfError {
             ElfError::TlsOutside => {
                 f.write_str("the thread-local storage template is not in the data segment")
             }
+            ElfError::BadTls => f.write_str("a malformed thread-local storage template"),
             ElfError::Protection { vaddr, flags } => {
                 let bit = |b, c| if flags & b != 0 { c } else { '-' };
                 write!(
@@ -137,7 +143,6 @@ impl fmt::Display for ElfError {
             ElfError::DynamicOutside => {
                 f.write_str("the dynamic section is not in the data segment")
             }
-            ElfError::DynamicTls => f.write_str("a dynamic program with thread-local storage"),
             ElfError::PhdrOutside => {
                 f.write_str("the program headers are not in the read-only segment")
             }
@@ -225,6 +230,10 @@ pub struct Extent {
     pub size: u64,
 }
 
+/// The most bytes of memory a template of a dynamic program or of a library
+/// may ask for: the offsets from the thread pointer stay far from a wrap.
+pub const TLS_SIZE_MAX: u64 = 1 << 32;
+
 /// A template of thread-local storage (`PT_TLS`): `file_size` bytes of
 /// initial data at `vaddr`, `mem_size` in all, aligned to `align`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -266,6 +275,9 @@ pub struct Layout {
     /// how many there are; 0 for a static program, which has no use for them.
     pub phdr: u64,
     pub phnum: u16,
+    /// The template of thread-local storage of a dynamic program, checked
+    /// (`check_tls`); None for a static one, whose C library reads it alone.
+    pub tls: Option<Tls>,
 }
 
 /// A shared object read from the head of its ELF file (`library`): the
@@ -310,6 +322,7 @@ pub fn layout(head: &[u8], file_len: u64, room: core::ops::Range<u64>) -> Result
         interp: 0,
         phdr: 0,
         phnum: 0,
+        tls: None,
     };
     let (interp, dynamic) = match (read.interp, read.dynamic) {
         (None, None) => return Ok(layout),
@@ -317,8 +330,9 @@ pub fn layout(head: &[u8], file_len: u64, room: core::ops::Range<u64>) -> Result
         (None, Some(_)) => return Err(ElfError::DynamicWithoutInterp),
         (Some(i), Some(d)) => (i, d),
     };
-    if read.tls.is_some() {
-        return Err(ElfError::DynamicTls);
+    if let Some((_, tls)) = read.tls {
+        check_tls(&tls)?;
+        layout.tls = Some(tls);
     }
     // The interpreter: its path, in the head, inside the bytes of the
     // read-only segment at the place its address says.
@@ -383,6 +397,7 @@ pub fn library(
     let (tls, tls_header) = match read.tls {
         None => (None, 0),
         Some((index, tls)) => {
+            check_tls(&tls)?;
             let rodata = &read.segments[Part::Rodata as usize];
             (
                 Some(tls),
@@ -399,6 +414,19 @@ pub fn library(
         tls,
         tls_header,
     })
+}
+
+/// A template the loader places itself: `tls_offsets` of dynlink and the C
+/// library's start rest on these.
+fn check_tls(tls: &Tls) -> Result<(), ElfError> {
+    let align = tls.align.max(1);
+    let fits = tls.file_size <= tls.mem_size
+        && tls.mem_size <= TLS_SIZE_MAX
+        && align.is_power_of_two()
+        && align <= crate::PAGE_SIZE
+        && tls.vaddr.is_multiple_of(align)
+        && tls.vaddr.checked_add(tls.mem_size).is_some();
+    if fits { Ok(()) } else { Err(ElfError::BadTls) }
 }
 
 /// The address of the program header table in memory: `PT_PHDR` when the
@@ -1178,14 +1206,54 @@ mod tests {
     }
 
     #[test]
-    fn a_dynamic_program_has_no_tls() {
-        for (filesz, memsz) in [(4, 20), (0, 16), (0, 0)] {
+    fn a_dynamic_program_may_have_a_tls_template() {
+        // With file bytes in the data segment, with `.tbss` alone and empty,
+        // and with an alignment of 0 and of a whole page.
+        for (vaddr, filesz, memsz, align) in [
+            (0x20_2020, 4, 20, 16),
+            (0x20_2040, 0, 16, 64),
+            (0x20_2000, 0, 0, 0),
+            (0x20_3000, 0, 8, 0x1000),
+        ] {
             let mut p = dynamic_headers();
-            p.push(ph(PT_TLS, PF_R, 0x2020, 0x20_2020, filesz, memsz));
+            let mut h = ph(PT_TLS, PF_R, 0x2020, vaddr, filesz, memsz);
+            h.align = align;
+            p.push(h);
+            let tls = dyn_layout(&p).unwrap().tls;
+            assert_eq!(
+                tls,
+                Some(Tls {
+                    vaddr,
+                    file_size: filesz,
+                    mem_size: memsz,
+                    align
+                }),
+                "{vaddr:#x} {align}"
+            );
+        }
+        assert_eq!(dyn_layout(&dynamic_headers()).unwrap().tls, None);
+    }
+
+    #[test]
+    fn a_malformed_tls_template_is_refused() {
+        for (vaddr, filesz, memsz, align, why) in [
+            (0x20_2020, 20, 16, 16, ElfError::BadTls), // more in the file than in memory
+            (0x20_2020, 4, 20, 24, ElfError::BadTls),  // no power of two
+            (0x20_2000, 4, 20, 0x2000, ElfError::BadTls), // above a page
+            (0x20_2028, 4, 20, 16, ElfError::BadTls),  // off the alignment
+            (0x20_2020, 4, TLS_SIZE_MAX + 1, 16, ElfError::BadTls),
+            (u64::MAX - 15, 0, 32, 16, ElfError::BadTls), // the end wraps
+            (0x20_2020, 0x10_0000, 0x10_0000, 16, ElfError::TlsOutside), // past the file
+            (u64::MAX - 15, 32, 32, 16, ElfError::TlsOutside),
+        ] {
+            let mut p = dynamic_headers();
+            let mut h = ph(PT_TLS, PF_R, 0x2020, vaddr, filesz, memsz);
+            h.align = align;
+            p.push(h);
             assert_eq!(
                 dyn_layout(&p),
-                Err(ElfError::DynamicTls),
-                "{filesz} {memsz}"
+                Err(why),
+                "{vaddr:#x} {filesz} {memsz} {align}"
             );
         }
     }
@@ -1435,8 +1503,8 @@ mod tests {
                 "the dynamic section is not in the data segment",
             ),
             (
-                ElfError::DynamicTls,
-                "a dynamic program with thread-local storage",
+                ElfError::BadTls,
+                "a malformed thread-local storage template",
             ),
             (
                 ElfError::PhdrOutside,

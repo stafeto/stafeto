@@ -24,7 +24,7 @@ mod relocate;
 mod symbol;
 
 pub use parse::{DYNAMIC_MAX, PHDR_SIZE, module, parse};
-pub use relocate::{Counts, Kinds, relocate};
+pub use relocate::{Counts, Kinds, TlsOffsets, relocate, tls_offsets};
 pub use symbol::{Symbol, gnu_hash, lookup};
 
 /// Records of `DT_RELA` and `DT_JMPREL` together with the places a `DT_RELR`
@@ -112,6 +112,14 @@ pub struct Dynamic {
     pub role: Role,
 }
 
+/// The size and alignment of a module's block of static TLS (`p_memsz` and
+/// `p_align` of its `PT_TLS`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TlsBlock {
+    pub size: u64,
+    pub align: u64,
+}
+
 /// One module in memory.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Module {
@@ -119,8 +127,8 @@ pub struct Module {
     pub segments: [Segment; 3],
     /// Added to every address of the file (0 for both modules of part 3).
     pub bias: u64,
-    /// The `p_align` of the `PT_TLS` header of the module, 0 for none.
-    pub tls_align: u64,
+    /// The `PT_TLS` header of the module, None for none.
+    pub tls: Option<TlsBlock>,
     pub dynamic: Dynamic,
 }
 

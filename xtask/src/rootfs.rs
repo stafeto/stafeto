@@ -570,10 +570,13 @@ const ZONES: [(&str, &[u8]); 10] = [
 /// libc-so`, spec 2, 3.12.3), each with its file under target/libc-so: the
 /// shared library itself, the good dynamic programs of tests/posix-so and the
 /// bad ones the loader refuses.
-pub const SHARED: [(&str, &str); 18] = [
+pub const SHARED: [(&str, &str); 21] = [
     ("libc.so", "libc.so"),
     ("so-hello", "probes/so-hello"),
     ("so-image", "probes/so-image"),
+    ("so-tls", "probes/so-tls"),
+    ("so-tbss", "probes/so-tbss"),
+    ("so-tls-rs", "probes/so-tls-rs"),
     ("bad-interp", "probes/bad-interp"),
     ("bad-copy", "probes/bad-copy"),
     ("bad-tls", "probes/bad-tls"),
@@ -618,6 +621,9 @@ fn shared_files() -> Vec<RootFile> {
         let path: &'static str = match *name {
             "so-hello" => "/bin/so-hello",
             "so-image" => "/bin/so-image",
+            "so-tls" => "/bin/so-tls",
+            "so-tbss" => "/bin/so-tbss",
+            "so-tls-rs" => "/bin/so-tls-rs",
             "bad-interp" => "/bin/bad-interp",
             "bad-copy" => "/bin/bad-copy",
             "bad-tls" => "/bin/bad-tls",
@@ -2889,6 +2895,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
                 "kit-std",
                 "kit-fmt",
                 "kit-tls",
+                "kit-tls-dynamic",
                 "kit-align",
                 "kit-math",
                 "kit-c11",
