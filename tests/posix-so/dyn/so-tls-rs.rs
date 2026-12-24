@@ -55,19 +55,28 @@ fn fresh() {
 }
 
 fn main() {
+    // TEMPORARY: which stack sizes pthread_create takes here.
+    for size in [2 << 20, 1 << 20, 256 << 10, 128 << 10] {
+        match thread::Builder::new().stack_size(size).spawn(|| ()) {
+            Ok(t) => eprintln!("diag {size}: {}", t.join().is_ok()),
+            Err(e) => eprintln!("diag {size}: {e}"),
+        }
+    }
     fresh();
     set(10);
     let both = Barrier::new(2);
     thread::scope(|scope| {
         let threads = [100, 200].map(|n| {
             let both = &both;
-            scope.spawn(move || {
+            let small = thread::Builder::new().stack_size(128 << 10);
+            let started = small.spawn_scoped(scope, move || {
                 fresh();
                 set(n);
                 GUARD.with(|g| g.0.set(n));
                 both.wait();
                 assert_eq!(values(), (n, n + 1, n + 2));
-            })
+            });
+            started.expect("a thread")
         });
         for t in threads {
             t.join().unwrap();
@@ -79,7 +88,10 @@ fn main() {
     let child = unsafe { fork() };
     if child == 0 {
         let good = values() == (10, 11, 12)
-            && thread::spawn(fresh).join().is_ok()
+            && thread::Builder::new()
+                .stack_size(128 << 10)
+                .spawn(fresh)
+                .is_ok_and(|t| t.join().is_ok())
             && values() == (10, 11, 12);
         // SAFETY: ends the child.
         unsafe { _exit(i32::from(!good)) };
