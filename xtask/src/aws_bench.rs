@@ -2395,7 +2395,7 @@ mod tests {
             assert!(client.contains(&format!("echo \"{key}")), "{key}");
         }
         let prep = include_str!("../../tools/aws/prep-fast-cores.sh");
-        assert!(prep.contains("placement: ok:") && prep.contains("taskset -p -c"));
+        assert!(prep.contains("placement: ok:") && prep.contains("taskset -c \"$cpus\""));
 
         let (mut meta, mut runs) = fixture();
         meta.cores = Some(4);

@@ -3,8 +3,10 @@
 #
 # The network service and its switch stay on CPU 0 and the other services on CPUs 0 and 1 (init's
 # table), so the workers of nginx-fast get CPUs 1 to N-1, one each; with one CPU the one worker is
-# on CPU 0. The mask goes to the loop of /etc/rc.d/fast (its next nginx-fast and the workers it
-# forks are placed within it), and the loop's own grant of memory stays.
+# on CPU 0. A process sets the CPU mask of its own alone here, so the loop of /etc/rc.d/fast is
+# ended and a loop like it starts under `taskset`: the master and the workers it forks are placed
+# within the mask. The workers still take their places of the grant of memory, which goes by
+# descent from the shell's launcher.
 set -e
 n=$(grep -c ^processor /proc/cpuinfo)
 if [ "$n" -gt 1 ]; then
@@ -29,11 +31,13 @@ fi
 pid=/var/run/nginx-fast.pid
 # A field of /proc/PID/stat, counted as proc(5) counts them (the name may hold spaces).
 stat_field() { sed 's/.*) //' "/proc/$1/stat" 2> /dev/null | cut -d' ' -f$(($2 - 2)); }
-loop=$(stat_field "$(cat $pid)" 4)
-taskset -p -c "$cpus" "$loop"
+master=$(cat $pid)
+loop=$(stat_field "$master" 4)
+kill "$loop" "$master"
+sleep 8
+taskset -c "$cpus" sh -c 'trap "" HUP; while :; do /bin/nginx-fast -c "$1"; sleep 1; done' fast "$conf" < /dev/null > /dev/console 2>&1 &
+sleep 12
 for try in 1 2 3; do
-    kill "$(cat $pid)"
-    sleep 12
     master=$(cat $pid)
     on=
     count=0
@@ -52,6 +56,8 @@ for try in 1 2 3; do
         echo "placement: ok: $n CPUs, network service on CPU 0, $w worker(s) of nginx-fast, mask $cpus, on CPUs$on"
         exit 0
     fi
+    kill "$master"
+    sleep 12
 done
 echo "placement: failed"
 exit 1
