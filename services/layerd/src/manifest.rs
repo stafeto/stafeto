@@ -419,12 +419,20 @@ impl Default for Reader {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    /// The chain ids this thread hashed (a layer at the bottom has its root and hashes nothing).
+    pub static CHAINS_HASHED: core::cell::Cell<u32> = const { core::cell::Cell::new(0) };
+}
+
 /// The chain id of a layer whose root is `root` over the layer whose chain id is `parent`
 /// (`None` at the bottom of the main stack).
 pub fn chain(parent: Option<&[u8; 32]>, root: &[u8; 32]) -> [u8; 32] {
     let Some(parent) = parent else {
         return *root;
     };
+    #[cfg(test)]
+    CHAINS_HASHED.with(|n| n.set(n.get() + 1));
     let mut text = [0u8; 7 + 64 + 1 + 7 + 64];
     let mut hex = [0u8; 64];
     text[..7].copy_from_slice(b"sha256:");
