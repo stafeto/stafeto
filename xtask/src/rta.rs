@@ -270,7 +270,7 @@ fn service_set(records: &[Record]) -> Result<Vec<&'static str>, String> {
     Ok(names.into_iter().collect())
 }
 
-fn report(text: &str) -> Result<String, String> {
+pub(crate) fn report(text: &str) -> Result<String, String> {
     let contracts = contracts(text)?;
     let mut sets = BTreeMap::<_, Vec<String>>::new();
     for (index, records) in table::ALL_TABLES.iter().enumerate() {

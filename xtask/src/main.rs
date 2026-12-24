@@ -90,6 +90,8 @@ mod efi_disk;
 mod efi_tpm;
 mod efi_vpn;
 mod entropy;
+mod evidence;
+mod evidence_claims;
 mod fast_layer;
 mod fast_nginx;
 mod fast_probe;
@@ -2822,6 +2824,8 @@ commands:
   kani      check the kcore proofs on the host (see docs/kani.md)
   interleave  check two-CPU protocols and their controls with Loom (docs/verification.md)
   rta       compute service response times by image and CPU (docs/levels.md)
+  evidence [--check]  write docs/evidence.md, each real-time claim beside its probe, number
+            and deliberate break; --check fails when the page or a row is stale
   test [--jobs N] host tests, then boot checks, the console dialog, init
             tests and kernel tests in QEMU; N boots at a time (half the
             cores by default; 1 runs them one after the other)
@@ -3551,6 +3555,7 @@ fn main() {
         Some("fuzz") => fuzz(&args[1..]),
         Some("interleave") => run_cmd(&mut build_script(root().join("tools/interleave.py"))),
         Some("rta") => rta::run(),
+        Some("evidence") => evidence::command(&args[1..]),
         Some("test") => jobs::parse_jobs("test", &args[1..]).and_then(test),
         Some("kernel-test") if args.get(2).is_some_and(|a| a == "icount-stamps-detail") => {
             qemu::machine(args.get(1)).and_then(detail_holds)

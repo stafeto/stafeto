@@ -81,6 +81,8 @@ The row `power` stands for the power service of EC2 and of the Raspberry Pi 5 (`
 
 ## Conditional response times
 
+<!-- claim:response-analysis -->
+
 The VPN switch checks the metadata address once per consumer IPv4 wire
 header. Echo steering takes one UDP port lookup and at most one consumer
 slot check. No payload scan, allocation or extra sweep runs in the switch.
@@ -163,6 +165,8 @@ The reason is the order the deadlines ask for: the switch has a period of 1 ms a
 
 ## What was measured in QEMU
 
+<!-- claim:switch-response -->
+
 All numbers come from the probe `cargo xtask switch-response` (QEMU 11.1, Apple M4 Pro, the machine shared with other work: the load of the host at the start of each run is in the report of the step, `reports/2026-12-04-switch-level-step8.md` of the design repository). They are not numbers of the real hardware, and the computed bound of 1.58 ms for the switch's response (budgets of all the services above it spent at once, two CPUs) was neither confirmed nor refuted by them.
 
 One CPU under `-icount` (deterministic: the guest's clock counts its instructions, 16 ns each). The consumer writes 4 entries a wake, one step of the switch, half its budget. The longest response of a period the timer began, in microseconds, in the three runs of each side:
@@ -205,7 +209,7 @@ Zero-copy transmit (kernel decision llq, 2026-12-18). With the queue of sending 
 
 Step bound. The step rule counts ticks under -icount and does not cover large frames: for one large frame of each kind the rest of the step (3 300), the two large frames (2 x 12 600) and the tail (3 000) make 31 500 ticks, over the margin of 18 369, and the image of the measurement takes three of each kind, 81 900 ticks of the model. No image that checks the rule has a large frame, and the constants say so (`BIG_TICKS`). The model overstates the copies by about ten times against a real processor (0.6 tick a byte under -icount, about 0.11 to 0.13 ns a byte on N1). The bound is therefore stated in bytes and in time. A step copies at most 108 180 bytes (three frames of 9 015 bytes of each kind, each copied twice); a host test of the switch pins it (`STEP_COPY_BOUND` in `routed.rs`). In time that work is 15 to 20 us with a warm cache and up to 45 us with a cold one, against the 770 us of `ring::SWITCH_STEP_BOUND_NS`. The bench image reports the mean step (6.9 us at 62 000 answers a second) and the longest step of the switch thread (`switch_max` of the line `net: cost`, 171 us with the preemption by the console lines); an AWS session of the bench marks `switch` a run by the overruns of the budget of the switch thread in the session (`net: cost o`) and by the charged time of its longest sampled pass (`net: split`, over 50 us); the wall time of the longest pass stays in the report for information (#969, decision of 2026-12-18). The division of the copy of a large frame belongs to step 6 of the parity plan.
 
-Consumer response. The bound of the section below, P + 2 R_step for a frame a consumer wrote, holds with R_step the longest step, and the measurement of 2026-12-18 (AWS c6g.medium, nginx-fast at the ceiling, every 17th pass sampled) puts the work charged to the longest pass of a window at 6.6 to 21.2 us. Its wall time, up to 483 us, holds the wait at level 1 after the budget ran out and one or two preemptions. R_step as the bound of the work of a step stays within 15 to 45 us, and P + 2 R_step for a frame of a consumer holds as long as the budget is not spent (#969). The budget of the thread (400 us) and the share of the consumers (`consumer_share_ns`) bound the work a period holds as before: the share counts the wall time around each entry, a large frame included, so a consumer that sends large frames is stopped by its share like one that sends small ones. The wire's own frames have no share: a flood of large frames from the wire is taken at 8 a step (one heavy frame in the base share), and the ring of receiving fills and the device drops the rest.
+Consumer response. The bound of the section below, P + 2 R_step for a frame a consumer wrote, holds with R_step the longest step, and the measurement of 2026-12-18 (AWS c6g.medium, nginx-fast at the ceiling, every 17th pass sampled) puts the work charged to the longest pass of a window at 6.6 to 21.2 us. Its wall time, up to 483 us, holds the wait at level 1 after the budget ran out and one or two preemptions. R_step as the bound of the work of a step stays within 15 to 45 us, and P + 2 R_step for a frame of a consumer holds as long as the budget is not spent (#969). The budget of the thread (400 us) and the share of the consumers (`consumer_share_ns`) bound the work a period holds as before: the share counts the wall time around each entry, a large frame included, so a consumer that sends large frames is stopped by its share like one that sends small ones. The wire's own frames have no share: a flood of large frames from the wire is taken at 8 a step (one heavy frame in the base share), and the ring of receiving fills and the device drops the rest. <!-- claim:switch-frame-wait -->
 
 Left out, as in the rest of the page: context switches, cache refill, the interrupts of other devices and the jitter of the timer. The frames of the stack of the service stay at 1 500: a large frame for the stack is dropped and counted (`lane_oversize`).
 
