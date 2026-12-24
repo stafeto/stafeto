@@ -394,6 +394,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-tty-control-steps", 71),
     ("posix-tty-steps", 57),
     ("relibc-hello", 27),
+    ("core-probe", 40),
+    ("core-probe breaks", 60),
     ("relibc-threads", 50),
     ("relibc-threads breaks", 75),
     ("cxx-probe", 46),

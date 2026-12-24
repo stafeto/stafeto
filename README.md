@@ -119,6 +119,7 @@ The guide for operators and developers, with diagrams, is at https://stafeto.org
 | [docs/fuzzing.md](docs/fuzzing.md) | the fuzz targets of the network switch and the network service: how to run them, the seeds and the results of the first campaign |
 | [docs/non-preemptible-paths.md](docs/non-preemptible-paths.md) | bounded kernel paths and their costs |
 | [docs/layers.md](docs/layers.md) | the layered root: its limits, what a program sees at each limit and the command `layer` |
+| [docs/crash-core.md](docs/crash-core.md) | core files of crashed programs: how to turn them on, where they go, what they hold and how `cargo xtask core` opens one |
 | [docs/data.md](docs/data.md) | the data volume as `/data` for programs: the rules, the large calls, the leases and the limits |
 | [docs/ena.md](docs/ena.md) | the ENA driver: the watchdogs, the hints of the device, the reset in place and the counters |
 | [docs/levels.md](docs/levels.md) | the levels, budgets and periods of every service, worker and driver as the code has them today, held to the code by a test |

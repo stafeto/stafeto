@@ -1,0 +1,747 @@
+// SPDX-License-Identifier: GPL-3.0-or-later WITH GCC-exception-3.1
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! The core file of a process that a signal ends (docs/crash-core.md). The
+//! dying process writes it itself: nobody else can read its registers.
+//!
+//! It is off until RLIMIT_CORE says otherwise, and the file is its owner's
+//! alone, since it holds whatever secrets the memory holds.
+//!
+//! The thread the signal ends takes the dump. It asks every other thread
+//! for its entry; each publishes the context the entry saved and sleeps for
+//! good. A thread inside a critical section of the layer does so as it
+//! leaves the section, so once all have published the layer's locks are
+//! free. The dumper raises no level: threads above it run as before.
+
+use crate::allocation::try_heap;
+use crate::constants::*;
+use crate::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
+use crate::names::AT_FDCWD;
+use core::ffi::c_char;
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use elfcore::{PAGE, Region, Run, Stopped, Thread, text};
+use posix_thread::{Block, flag};
+use rt::abi::{Access, ThreadState};
+use rt::handle::{Channel, Handle};
+use rt::{sys, upcall};
+
+/// The threads of one core: the table of threads of the layer.
+const THREADS: usize = crate::relibc::PLACES;
+/// The segments of one core.
+const RUNS: usize = 2048;
+/// The regions: every piece of the map, the writable segments of the image
+/// and a stack of each thread outside the map.
+const REGIONS: usize = posix_map::MAX_PIECES + 4 + THREADS;
+/// How long the dumper waits for the other threads.
+const WAIT_NS: u64 = 1_000_000_000;
+const LOOK_NS: u64 = 1_000_000;
+
+/// The place of each thread's published context (`rt::upcall::Context`): 0
+/// until the thread stands. The context lies on the thread's stack and lives
+/// as long as the process, since the thread never goes on.
+static CONTEXTS: [AtomicUsize; THREADS] = [const { AtomicUsize::new(0) }; THREADS];
+/// The block of the thread that dumps, 0 while none does.
+static DUMPER: AtomicUsize = AtomicUsize::new(0);
+/// The name of the program, set at its start.
+static NAME: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
+static IMAGE: AtomicUsize = AtomicUsize::new(0);
+static SECURE: AtomicBool = AtomicBool::new(false);
+static ENVIRONMENT: AtomicUsize = AtomicUsize::new(0);
+
+/// `getenv` of the C library.
+pub type Environment = unsafe extern "C" fn(*const c_char) -> *mut c_char;
+
+/// What the start of a program tells the dumper: its name (argv\[0\]), its
+/// ELF header (0 where the image has none to name), whether it runs with the
+/// rights of another (set-ID: no core ever) and `getenv`.
+pub fn configure(name: &[u8], image: usize, secure: bool, environment: Environment) {
+    let base = name.iter().rposition(|&b| b == b'/').map_or(0, |i| i + 1);
+    let mut bytes = [0u8; 16];
+    let len = name[base..].len().min(15);
+    bytes[..len].copy_from_slice(&name[base..base + len]);
+    let (words, _) = bytes.as_chunks::<8>();
+    for (slot, word) in NAME.iter().zip(words) {
+        slot.store(u64::from_le_bytes(*word), Ordering::Relaxed);
+    }
+    IMAGE.store(image, Ordering::Relaxed);
+    SECURE.store(secure, Ordering::Relaxed);
+    ENVIRONMENT.store(environment as usize, Ordering::Relaxed);
+}
+
+/// Whether a thread is taking a core now.
+#[inline(always)]
+pub(crate) fn active() -> bool {
+    DUMPER.load(Ordering::SeqCst) != 0
+}
+
+/// The signals whose default action is to end the process with a core
+/// (XBD signal.h).
+fn dumps(signal: i32) -> bool {
+    use posix_types::constants as c;
+    [
+        c::SIGQUIT,
+        c::SIGILL,
+        c::SIGTRAP,
+        c::SIGABRT,
+        c::SIGBUS,
+        c::SIGFPE,
+        c::SIGSEGV,
+        c::SIGSYS,
+        c::SIGXCPU,
+        c::SIGXFSZ,
+    ]
+    .contains(&signal)
+}
+
+/// The bytes a core of this process may take: RLIMIT_CORE, within
+/// RLIMIT_FSIZE; 0 for no core.
+fn limit() -> u64 {
+    let secure = SECURE.load(Ordering::Relaxed)
+        || crate::process::getuid() != crate::process::geteuid()
+        || crate::process::getgid() != crate::process::getegid();
+    if secure {
+        return 0;
+    }
+    let soft = |resource| crate::resources::get(resource).map_or(0, |l| l.soft);
+    // RLIMIT_CORE is 4, RLIMIT_FSIZE 1.
+    soft(4).min(soft(1))
+}
+
+/// The end of the process by `signal`, with its core where one is wanted.
+/// `native` is the frame of the entry that brought the signal (null without
+/// one) and `address` the address of a fault.
+///
+/// # Safety
+/// `native` is null or the live frame of this entry.
+#[inline(never)]
+#[cold]
+pub(crate) unsafe fn end(
+    signal: i32,
+    native: *const upcall::Context,
+    code: i32,
+    address: u64,
+) -> ! {
+    if dumps(signal) && !posix_sync::critical() {
+        if active() {
+            // SAFETY: the caller's promise.
+            unsafe { stand(native) };
+        }
+        let limit = limit();
+        if limit > 0 {
+            // SAFETY: the caller's promise.
+            unsafe { dump(signal, native, code, address, limit) };
+        }
+    }
+    crate::signals::sys_exit_signal(signal)
+}
+
+/// The registers of the caller, for a thread that stands without an entry's
+/// frame: what a debugger needs to walk its stack.
+#[inline(always)]
+fn here() -> upcall::Context {
+    let mut context = upcall::Context {
+        registers: [0; 31],
+        sp: 0,
+        pc: 0,
+        pstate: 0,
+        tls: 0,
+        ipc: 0,
+        vectors: [0; 32],
+        fpcr: 0,
+        fpsr: 0,
+    };
+    // SAFETY: reads the registers that a call keeps, the stack pointer and
+    // the thread pointer into the context.
+    unsafe {
+        core::arch::asm!(
+            "stp x19, x20, [{c}, #152]",
+            "stp x21, x22, [{c}, #168]",
+            "stp x23, x24, [{c}, #184]",
+            "stp x25, x26, [{c}, #200]",
+            "stp x27, x28, [{c}, #216]",
+            "stp x29, x30, [{c}, #232]",
+            "mov {t}, sp",
+            "str {t}, [{c}, #248]",
+            "adr {t}, .",
+            "str {t}, [{c}, #256]",
+            "mrs {t}, tpidr_el0",
+            "str {t}, [{c}, #272]",
+            c = in(reg) &mut context,
+            t = out(reg) _,
+            options(nostack),
+        );
+    }
+    context
+}
+
+/// The calling thread stands for the core of another: it publishes its
+/// context and sleeps until the process ends.
+///
+/// # Safety
+/// `native` is null or the live frame of this entry.
+#[inline(never)]
+#[cold]
+pub(crate) unsafe fn stand(native: *const upcall::Context) -> ! {
+    let own;
+    let context = if native.is_null() {
+        own = here();
+        &raw const own
+    } else {
+        native
+    };
+    let block = crate::threads::own_block();
+    let _ = upcall::mask();
+    if let Some(slot) = CONTEXTS.get((block.thread_id as usize).wrapping_sub(1)) {
+        slot.store(context as usize, Ordering::SeqCst);
+    }
+    let raw = block.channel.load(Ordering::Relaxed);
+    let channel = Handle::<Channel>::borrowed(rt::abi::Handle(raw));
+    loop {
+        if raw == 0 || crate::fast::receive(&channel).is_err() {
+            let _ = sys::yield_now();
+        }
+    }
+}
+
+/// A thread of the core: its number and its published context (0: none).
+#[derive(Clone, Copy)]
+struct Seat {
+    id: u32,
+    context: usize,
+}
+
+/// A region with what `page` needs to skip the pages with no frame.
+#[derive(Clone, Copy)]
+struct Piece {
+    region: Region,
+    /// The handle of a lazy object (0 for any other) and the page of the
+    /// object the region starts at.
+    lazy: u64,
+    first: u64,
+}
+
+const NO_PIECE: Piece = Piece {
+    region: Region {
+        address: 0,
+        pages: 0,
+        flags: 0,
+    },
+    lazy: 0,
+    first: 0,
+};
+
+/// What the dump works in, mapped as the dump starts.
+struct Work {
+    runs: [Run; RUNS],
+    page: [u8; PAGE],
+    /// Whole lines, or the bytes of the file, on their way out.
+    out: [u8; PAGE],
+    pieces: [Piece; REGIONS],
+    seats: [Seat; THREADS],
+    count: usize,
+    threads: usize,
+}
+
+struct Process<'a> {
+    pieces: &'a [Piece],
+    seats: &'a [Seat],
+}
+
+impl elfcore::Target for Process<'_> {
+    fn threads(&self) -> usize {
+        self.seats.len()
+    }
+
+    fn thread(&self, index: usize) -> Thread {
+        let seat = self.seats[index];
+        let mut thread = Thread::new(seat.id);
+        // SAFETY: a published context lives as long as the process, and the
+        // first seat's frame lives while the dump runs.
+        if let Some(c) = unsafe { (seat.context as *const upcall::Context).as_ref() } {
+            thread.x = c.registers;
+            thread.sp = c.sp;
+            thread.pc = c.pc;
+            thread.pstate = c.pstate;
+            thread.tls = c.tls;
+            thread.vectors = c.vectors;
+            thread.fpsr = c.fpsr as u32;
+            thread.fpcr = c.fpcr as u32;
+        }
+        thread
+    }
+
+    fn regions(&self, each: &mut dyn FnMut(Region)) {
+        // The stacks first: a core cut short keeps its backtraces.
+        let stack = |p: &&Piece| {
+            let start = p.region.address;
+            let end = start + (p.region.pages * PAGE) as u64;
+            self.seats.iter().any(|seat| {
+                // SAFETY: as in `thread`.
+                unsafe { (seat.context as *const upcall::Context).as_ref() }
+                    .is_some_and(|c| c.sp > start && c.sp <= end)
+            })
+        };
+        for p in self.pieces.iter().filter(stack) {
+            each(p.region);
+        }
+        for p in self.pieces.iter().filter(|p| !stack(p)) {
+            each(p.region);
+        }
+    }
+
+    fn page(&self, address: u64, page: &mut [u8; PAGE]) -> bool {
+        let Some(p) = self.pieces.iter().find(|p| {
+            address
+                .checked_sub(p.region.address)
+                .is_some_and(|at| at < (p.region.pages * PAGE) as u64)
+        }) else {
+            return false;
+        };
+        if p.lazy != 0 {
+            let memory = Handle::<rt::handle::Memory>::borrowed(rt::abi::Handle(p.lazy));
+            let number = p.first + (address - p.region.address) / PAGE as u64;
+            // A page with no frame stays without one.
+            if !sys::memory_present(&memory, number, 1).is_ok_and(|(bits, _)| bits & 1 != 0) {
+                return false;
+            }
+        }
+        // SAFETY: a readable page of the process's map, its image or a
+        // stack; every other thread stands.
+        unsafe {
+            core::ptr::copy_nonoverlapping(address as *const u8, page.as_mut_ptr(), PAGE);
+        }
+        true
+    }
+}
+
+fn add(work: &mut Work, address: usize, end: usize, flags: u32, lazy: u64, first: u64) {
+    if address < end && work.count < REGIONS {
+        work.pieces[work.count] = Piece {
+            region: Region {
+                address: address as u64,
+                pages: (end - address) / PAGE,
+                flags,
+            },
+            lazy,
+            first,
+        };
+        work.count += 1;
+    }
+}
+
+fn covered(work: &Work, address: usize) -> bool {
+    work.pieces[..work.count].iter().any(|p| {
+        address
+            .checked_sub(p.region.address as usize)
+            .is_some_and(|at| at < p.region.pages * PAGE)
+    })
+}
+
+/// The memory of the process: the readable pieces of the layer's map that
+/// are its own (no code, no device, no file shared with others), the
+/// writable segments of an image the map does not show, and the stacks
+/// outside the map. False when a thread holds the heap's lock.
+fn collect(work: &mut Work) -> bool {
+    let own = core::ptr::from_ref::<Work>(work) as usize;
+    let taken = try_heap(|state| {
+        for piece in state.map.iter() {
+            let object = state.map.object(piece.object());
+            let access = piece.access();
+            if access == Access::None
+                || access == Access::ReadExec
+                || object.special()
+                || (object.shared && object.back.is_some())
+            {
+                continue;
+            }
+            let flags = elfcore::READ
+                | if access == Access::ReadWrite {
+                    elfcore::WRITE
+                } else {
+                    0
+                };
+            let start = piece.address;
+            let end = start + piece.pages() * PAGE;
+            let lazy = if object.lazy {
+                object.handle.raw().0
+            } else {
+                0
+            };
+            // The dump's own room is no part of the core.
+            let cut = own..own + size_of::<Work>().next_multiple_of(PAGE);
+            for (from, to) in [(start, end.min(cut.start)), (start.max(cut.end), end)] {
+                if from < to {
+                    let first = (piece.offset() * PAGE + (from - start)) / PAGE;
+                    add(work, from, to, flags, lazy, first as u64);
+                }
+            }
+        }
+    });
+    if taken.is_none() {
+        return false;
+    }
+    let image = IMAGE.load(Ordering::Relaxed);
+    if image != 0 {
+        // SAFETY: the ELF header and its program headers, which lld maps
+        // with the read-only data.
+        let header = |at: usize| unsafe { core::ptr::read_unaligned((image + at) as *const u64) };
+        let phoff = header(32) as usize;
+        let count = (header(56) & 0xffff) as usize;
+        for i in 0..count {
+            let at = phoff + 56 * i;
+            // PT_LOAD with PF_W.
+            if header(at) as u32 == 1 && header(at) >> 32 & 2 != 0 {
+                let start = header(at + 16) as usize & !(PAGE - 1);
+                let end = (header(at + 16) + header(at + 40)) as usize;
+                if !covered(work, start) {
+                    let end = end.next_multiple_of(PAGE);
+                    add(work, start, end, elfcore::READ | elfcore::WRITE, 0, 0);
+                }
+            }
+        }
+    }
+    let top = rt::abi::INIT_STACK_TOP as usize;
+    for i in 0..work.threads {
+        // SAFETY: as in `Process::thread`.
+        let context = unsafe { (work.seats[i].context as *const upcall::Context).as_ref() };
+        let Some(sp) = context.map(|c| c.sp as usize) else {
+            continue;
+        };
+        // A program init started has its main stack outside the map: from
+        // its stack pointer to its top.
+        if sp < top && top - sp < 8 << 20 && !covered(work, sp) {
+            add(
+                work,
+                sp & !(PAGE - 1),
+                top,
+                elfcore::READ | elfcore::WRITE,
+                0,
+                0,
+            );
+        }
+    }
+    true
+}
+
+/// Asks every other thread to stand and waits for them, WAIT_NS at most;
+/// fills the seats after the first and returns how many are taken.
+fn stop(seats: &mut [Seat; THREADS], me: &Block) -> usize {
+    let level = (me.base_level.load(Ordering::Relaxed) as u8).max(1);
+    let timer = sys::channel_create_wait(level).ok().and_then(|channel| {
+        sys::timer_create(&channel, level)
+            .ok()
+            .map(|timer| (channel, timer))
+    });
+    let deadline = rt::time::ticks_to_ns(rt::time::now()) + WAIT_NS;
+    let mut asked = 0u64;
+    loop {
+        let mut waiting = false;
+        let mut taken = 1;
+        crate::relibc::each_live(|index, native, block| {
+            if core::ptr::eq(block, me) || cfg!(feature = "break-core-one-thread") {
+                return;
+            }
+            let thread = Handle::<rt::handle::Thread>::borrowed(rt::abi::Handle(native));
+            let state = sys::thread_info(&thread).map(|info| info.state);
+            if matches!(
+                state,
+                Ok(ThreadState::Ended | ThreadState::Stopped) | Err(_)
+            ) {
+                return;
+            }
+            let context = CONTEXTS[index].load(Ordering::SeqCst);
+            if context == 0 {
+                waiting = true;
+                if block.flags.load(Ordering::SeqCst) & flag::SIGNALS_READY != 0
+                    && asked & 1 << index == 0
+                {
+                    asked |= 1 << index;
+                    let _ = sys::thread_upcall_request(&thread);
+                }
+            }
+            if taken < THREADS {
+                seats[taken] = Seat {
+                    id: block.thread_id as u32,
+                    context,
+                };
+                taken += 1;
+            }
+        });
+        if !waiting || rt::time::ticks_to_ns(rt::time::now()) >= deadline {
+            return taken;
+        }
+        let Some((channel, timer)) = &timer else {
+            return taken;
+        };
+        if sys::timer_set(timer, rt::time::ticks_to_ns(rt::time::now()) + LOOK_NS).is_ok() {
+            let _ = crate::fast::receive(channel);
+        }
+    }
+}
+
+/// Writes all of `bytes` to `fd`.
+fn put(fd: i32, mut bytes: &[u8]) -> Result<(), Stopped> {
+    while !bytes.is_empty() {
+        match crate::write(fd, bytes) {
+            Ok(n) if n > 0 => bytes = &bytes[n..],
+            Err(EINTR) => {}
+            _ => return Err(Stopped),
+        }
+    }
+    Ok(())
+}
+
+/// The bytes of the file, a page at a time, up to the limit.
+struct File<'a> {
+    fd: i32,
+    room: &'a mut [u8; PAGE],
+    held: usize,
+    left: u64,
+    written: u64,
+}
+
+impl File<'_> {
+    fn flush(&mut self) -> Result<(), Stopped> {
+        let n = core::mem::take(&mut self.held);
+        put(self.fd, &self.room[..n])?;
+        self.written += n as u64;
+        Ok(())
+    }
+}
+
+impl elfcore::Sink for File<'_> {
+    fn write(&mut self, mut bytes: &[u8]) -> Result<(), Stopped> {
+        while !bytes.is_empty() {
+            let n = bytes
+                .len()
+                .min(PAGE - self.held)
+                .min(usize::try_from(self.left).unwrap_or(usize::MAX));
+            if n == 0 {
+                return Err(Stopped);
+            }
+            self.room[self.held..self.held + n].copy_from_slice(&bytes[..n]);
+            self.held += n;
+            self.left -= n as u64;
+            bytes = &bytes[n..];
+            if self.held == PAGE {
+                self.flush()?;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The lines of a dump, up to the limit counted in bytes of the core.
+struct Capped<'a, 'b, F: FnMut(&[u8]) -> Result<(), Stopped>> {
+    lines: &'a mut text::Lines<'b, F>,
+    left: u64,
+}
+
+impl<F: FnMut(&[u8]) -> Result<(), Stopped>> elfcore::Sink for Capped<'_, '_, F> {
+    fn write(&mut self, bytes: &[u8]) -> Result<(), Stopped> {
+        let n = bytes
+            .len()
+            .min(usize::try_from(self.left).unwrap_or(usize::MAX));
+        self.lines.write(&bytes[..n])?;
+        self.left -= n as u64;
+        if n < bytes.len() {
+            Err(Stopped)
+        } else {
+            Ok(())
+        }
+    }
+}
+
+/// `directory`/core.`pid` into `out`, NUL not included.
+fn path<'a>(out: &'a mut [u8; 256], directory: &[u8], pid: u32) -> Option<&'a [u8]> {
+    let mut number = [0u8; 10];
+    let mut at = number.len();
+    let mut n = pid;
+    loop {
+        at -= 1;
+        number[at] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    let parts: [&[u8]; 4] = [
+        directory,
+        if directory.is_empty() { b"" } else { b"/" },
+        b"core.",
+        &number[at..],
+    ];
+    let mut len = 0;
+    for part in parts {
+        out.get_mut(len..len + part.len())?.copy_from_slice(part);
+        len += part.len();
+    }
+    Some(&out[..len])
+}
+
+/// A new file for the core, the owner's alone: an older one of the name
+/// goes, and a link put in its place is not followed (O_EXCL).
+fn create(path: &[u8]) -> Option<i32> {
+    let _ = crate::names::unlinkat(AT_FDCWD, path, 0);
+    crate::open_policy(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0o600, 0).ok()
+}
+
+/// The value of STAFETO_CORE: a directory, or `console`.
+fn destination() -> Option<&'static [u8]> {
+    let word = ENVIRONMENT.load(Ordering::Relaxed);
+    if word == 0 {
+        return None;
+    }
+    // SAFETY: `configure` stored a function of this type.
+    let environment = unsafe { core::mem::transmute::<usize, Environment>(word) };
+    // SAFETY: a NUL-terminated name; the value lives in the environment.
+    let value = unsafe { environment(c"STAFETO_CORE".as_ptr()) };
+    // SAFETY: getenv gives null or a NUL-terminated string.
+    (!value.is_null()).then(|| unsafe { core::ffi::CStr::from_ptr(value) }.to_bytes())
+}
+
+/// Takes the core of the process. Returns when it is written or cannot be.
+///
+/// # Safety
+/// `native` is null or the live frame of this entry.
+#[inline(never)]
+unsafe fn dump(signal: i32, native: *const upcall::Context, code: i32, address: u64, limit: u64) {
+    let me = crate::threads::own_block();
+    // No handler and no cancellation from here on.
+    me.mask.store(!0, Ordering::SeqCst);
+    me.flags.fetch_or(flag::CANCEL_DISABLED, Ordering::SeqCst);
+    let owner = core::ptr::from_ref(me) as usize;
+    if DUMPER
+        .compare_exchange(0, owner, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        // SAFETY: the caller's promise.
+        unsafe { stand(native) };
+    }
+    let own;
+    let context = if native.is_null() {
+        own = here();
+        &raw const own
+    } else {
+        native
+    };
+    let pid = crate::process::getpid() as u32;
+    let size = size_of::<Work>().next_multiple_of(PAGE);
+    // The other threads stop first, into a list on this stack. The heap's
+    // lock is free once every thread stands; a thread that does not answer
+    // may hold it, and then there is no core.
+    let mut seats = [Seat { id: 0, context: 0 }; THREADS];
+    seats[0] = Seat {
+        id: me.thread_id as u32,
+        context: context as usize,
+    };
+    let threads = stop(&mut seats, me);
+    if try_heap(|_| ()).is_none() {
+        rt::println!("core-dump {pid} skipped: a thread holds the heap");
+        return;
+    }
+    let Ok(at) = crate::mmap::mmap(
+        0,
+        size,
+        PROT_READ | PROT_WRITE,
+        MAP_PRIVATE | MAP_ANONYMOUS,
+        None,
+    ) else {
+        rt::println!("core-dump {pid} skipped: no memory for the dump");
+        return;
+    };
+    // SAFETY: a new mapping of zeros of at least `size_of::<Work>()` bytes,
+    // and every field of `Work` takes zeros.
+    let work = unsafe { &mut *(at as *mut Work) };
+    work.seats[..threads].copy_from_slice(&seats[..threads]);
+    work.threads = threads;
+    if !collect(work) {
+        rt::println!("core-dump {pid} skipped: a thread holds the heap");
+        return;
+    }
+    let mut name = [0u8; 16];
+    let (words, _) = name.as_chunks_mut::<8>();
+    for (word, slot) in words.iter_mut().zip(&NAME) {
+        *word = slot.load(Ordering::Relaxed).to_le_bytes();
+    }
+    let len = name.iter().position(|&b| b == 0).unwrap_or(name.len());
+    let image = IMAGE.load(Ordering::Relaxed);
+    // SAFETY: e_entry and e_phoff of the mapped ELF header.
+    let header = |at: usize| unsafe { core::ptr::read_unaligned((image + at) as *const u64) };
+    let info = elfcore::Info {
+        pid,
+        ppid: crate::process::getppid() as u32,
+        uid: crate::process::geteuid(),
+        gid: crate::process::getegid(),
+        signal,
+        code,
+        address,
+        name: &name[..len],
+        entry: if image == 0 { 0 } else { header(24) },
+        phdr: if image == 0 {
+            0
+        } else {
+            image as u64 + header(32)
+        },
+    };
+    let target = Process {
+        pieces: &work.pieces[..work.count],
+        seats: &work.seats[..work.threads],
+    };
+    let room = elfcore::Room {
+        runs: &mut work.runs,
+        page: &mut work.page,
+    };
+    let chosen = destination();
+    if chosen == Some(b"console") {
+        let Ok(mut lines) = text::Lines::begin(pid, &mut work.out, |bytes| put(2, bytes)) else {
+            return;
+        };
+        let mut capped = Capped {
+            lines: &mut lines,
+            left: limit,
+        };
+        let cut = elfcore::write(&info, &target, room, &mut capped).is_err();
+        let _ = lines.end();
+        if cut {
+            rt::println!("core-dump {pid} cut at {limit} bytes");
+        }
+        return;
+    }
+    let mut buffer = [0u8; 256];
+    let mut opened = None;
+    let directories: [&[u8]; 2] = match chosen {
+        Some(directory) => [directory, directory],
+        None => [b"/data", b""],
+    };
+    for directory in directories {
+        if let Some(path) = path(&mut buffer, directory, pid)
+            && let Some(fd) = create(path)
+        {
+            opened = Some((fd, path.len()));
+            break;
+        }
+    }
+    let Some((fd, len)) = opened else {
+        rt::println!("core-dump {pid} skipped: no file for the dump");
+        return;
+    };
+    let mut file = File {
+        fd,
+        room: &mut work.out,
+        held: 0,
+        left: limit,
+        written: 0,
+    };
+    let result = elfcore::write(&info, &target, room, &mut file);
+    let flushed = file.flush();
+    let written = file.written;
+    let _ = crate::close(fd);
+    let path = core::str::from_utf8(&buffer[..len]).unwrap_or("?");
+    let cut = if result.is_err() || flushed.is_err() {
+        " (cut short)"
+    } else {
+        ""
+    };
+    rt::println!("core-dump {pid} wrote {written} bytes to {path}{cut}");
+}

@@ -231,6 +231,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "core-probe"
+version = "0.1.0"
+dependencies = [
+ "posix-abi",
+ "posix-crt",
+]
+
+[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -520,6 +528,10 @@ dependencies = [
  "uefi",
  "uefi-raw",
 ]
+
+[[package]]
+name = "elfcore"
+version = "0.1.0"
 
 [[package]]
 name = "ena"
@@ -1314,6 +1326,7 @@ name = "posix-abi"
 version = "0.1.0"
 dependencies = [
  "comp-client",
+ "elfcore",
  "entries",
  "posix-change",
  "posix-clock",
@@ -2921,6 +2934,7 @@ dependencies = [
  "compositor",
  "console-line",
  "datafs",
+ "elfcore",
  "entries",
  "fatfs",
  "firmware-tree",

@@ -2618,6 +2618,17 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
     let name = twin(name);
     let mut files = match name {
         "boot-ramfs.img" => ramfs(),
+        // The probe of core files (tests/core-probe): itself as the file its
+        // loader-started copy runs, which can fork.
+        "boot-core.img" | "boot-core-break.img" => {
+            let mut files = vec![
+                dir("/bin"),
+                file("/bin/core-child", 0o755, ROOT, "posix-files"),
+                dir("/dev"),
+            ];
+            files.extend(devices());
+            files
+        }
         "boot-service-budget.img"
         | "boot-service-budget-1.img"
         | "boot-service-budget-ramfs-unbound.img"

@@ -197,6 +197,14 @@ pub(crate) const SOURCE_PIECES: usize = 2;
 pub(crate) const WINDOW_PIECES: usize = 24;
 
 /// Runs `f` on the heap and the map under the heap's lock.
+/// `heap` for a caller that must not wait for the lock: None while another
+/// thread holds it.
+pub(crate) fn try_heap<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
+    let _guard = HEAP_LOCK.try_lock()?;
+    // SAFETY: the lock gives this borrow alone.
+    Some(f(unsafe { &mut *HEAP.0.get() }))
+}
+
 pub(crate) fn heap<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let _guard = HEAP_LOCK.lock();
     #[cfg(feature = "thread-probe")]

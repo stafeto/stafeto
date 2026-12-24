@@ -1,0 +1,23 @@
+[package]
+name = "core-probe"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "Core files of crashed programs on relibc over the Rust POSIX layer"
+build = "build.rs"
+
+[[bin]]
+name = "core-probe"
+test = false
+bench = false
+
+[dependencies]
+posix-crt = { path = "../../lib/posix-crt" }
+posix-abi = { path = "../../lib/posix-abi" }
+
+[features]
+# A core holds the thread that died alone: the probe must see the other
+# threads missing (`cargo xtask core-probe breaks`).
+break-core-one-thread = ["posix-abi/break-core-one-thread"]

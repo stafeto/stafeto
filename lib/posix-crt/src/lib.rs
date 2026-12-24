@@ -69,6 +69,7 @@ unsafe extern "C" {
     fn relibc_stafeto_entries_layout_v3(out: *mut usize);
     /// The process's umask (posix-platform).
     fn stafeto_umask(mask: u32) -> u32;
+    fn getenv(name: *const c_char) -> *mut c_char;
     /// The ELF header, which lld maps with the read-only data.
     #[cfg(not(feature = "shared"))]
     static __ehdr_start: [u8; 64];
@@ -282,6 +283,23 @@ pub unsafe fn posix_init_process(
     // SAFETY: startup owns initialization and the stack ranges are unused.
     unsafe { posix_abi::threads::init(thread) }.map_err(|_| "threads failed")?;
     Ok(())
+}
+
+/// Tells the dumper of core files (posix_abi::coredump) the program's name,
+/// its ELF header and whether it runs set-ID.
+fn configure_core(name: *const c_char, secure: bool) {
+    let name = if name.is_null() {
+        &[][..]
+    } else {
+        // SAFETY: argv[0] is a NUL-terminated string that lives for the
+        // program's life.
+        unsafe { core::ffi::CStr::from_ptr(name) }.to_bytes()
+    };
+    #[cfg(feature = "shared")]
+    let image = 0;
+    #[cfg(not(feature = "shared"))]
+    let image = ptr::addr_of!(__ehdr_start) as usize;
+    posix_abi::coredump::configure(name, image, secure, getenv);
 }
 
 /// The start's parent channel, which stays open for the program's life
@@ -706,6 +724,16 @@ fn loaded_main() -> u64 {
             area.flags & proto_loader::RANDOM != 0,
         );
     }
+    // SAFETY: the area holds the initial stack: argc, then argv.
+    let name = unsafe {
+        let stack = area.stack as *const usize;
+        if *stack == 0 {
+            ptr::null()
+        } else {
+            *stack.add(1) as *const c_char
+        }
+    };
+    configure_core(name, area.flags & SECURE != 0);
     // SAFETY: the area holds the initial stack and lives for good.
     unsafe { enter_relibc(area.stack as *const usize, main) }
 }
@@ -802,5 +830,13 @@ fn init_main() -> u64 {
         return 125;
     }
     posix_abi::fork::at_child(forked);
+    configure_core(
+        if count == 0 {
+            ptr::null()
+        } else {
+            arguments[0]
+        },
+        false,
+    );
     start_relibc(&arguments[..count])
 }

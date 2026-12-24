@@ -71,6 +71,7 @@ mod clock_probe;
 mod comp_probe;
 mod console_flood;
 mod console_lines;
+mod core_dump;
 mod cpus_dialog;
 mod cwrelay_guest;
 mod cxx_probe;
@@ -1126,6 +1127,30 @@ const RELIBC_THREADS_BREAK_PROGRAMS: [ImageProgram; 7] = {
 const SPORADIC_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_PROCS_PROGRAMS;
     programs[5] = ("posix-procs", "sporadic-probe", POSIX_STACK_SIZE, &[]);
+    programs
+};
+/// The image of the core file probe (tests/core-probe): the services of the
+/// file probes and the loader, for `fork`, with the probe under the name of
+/// their program.
+const CORE_PROGRAMS: [ImageProgram; 8] = [
+    ("init", "init", INIT_STACK_SIZE, &["table-posix-files"]),
+    ("ramfs", "ramfs", RAMFS_STACK_SIZE, &[]),
+    (
+        "posix-process-service",
+        "posix-process-service",
+        64 * 1024,
+        &[],
+    ),
+    ("posix-clock-service", "posix-clock-service", 64 * 1024, &[]),
+    ("posix-files", "core-probe", POSIX_STACK_SIZE, &[]),
+    ("loader", "loader", 0, &[]),
+    ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
+    ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
+];
+/// The same with a core of the thread that died alone (`core-probe breaks`).
+const CORE_BREAK_PROGRAMS: [ImageProgram; 8] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[4].3 = &["break-core-one-thread"];
     programs
 };
 const BUSYBOX_PROGRAMS: [ImageProgram; 7] = [
@@ -2927,6 +2952,10 @@ commands:
             window by 90 degrees and scales it by one half; then the same scene under -icount
   relibc-hello run the first C program on relibc over the Rust POSIX layer
   relibc-threads [break-create-waits-child | breaks] run relibc's pthreads, waits, cancellation and signals
+  core FILE [--exe ELF] [--pid N] [--batch]
+            open the core file of a crashed program, or the dump in a log of the
+            console, in lldb or gdb with its symbols (docs/crash-core.md)
+  core-probe [breaks]  crash C programs and open their cores on the host
   sporadic-probe SCHED_SPORADIC in 0.5.0 through relibc and the layer: refused for root and for a user
             over the Rust POSIX layer
   posix-el2  run the probes of POSIX processes, mprotect and interrupted IPC on the
@@ -3826,6 +3855,12 @@ fn main() {
             Some(_) => Err("relibc-threads [break-create-waits-child | breaks]".to_owned()),
         },
         Some("sporadic-probe") => sporadic_probe(),
+        Some("core") => core_dump::command(&root(), &args[1..]),
+        Some("core-probe") => match args.get(1).map(String::as_str) {
+            None => core_probe(),
+            Some("breaks") => core_probe_breaks(),
+            Some(_) => Err("core-probe [breaks]".to_owned()),
+        },
         Some("relibc-threads-hvf") => match hvf_host() {
             Ok(()) => relibc_threads_probe(&qemu::HVF_V3),
             Err(why) => {
@@ -11853,6 +11888,128 @@ fn sporadic_probe() -> Result<(), String> {
     Ok(())
 }
 
+/// Runs the guest of the core probe on `programs` and returns its lines and
+/// the program its children run.
+fn core_run(
+    programs: &'static [ImageProgram],
+    image: &'static str,
+) -> Result<(qemu::Outcome, PathBuf), String> {
+    relibc()?;
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image(image, programs, BOOT_PROFILE)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let output = run_until(
+        cmd,
+        Duration::from_secs(240),
+        Some("init: posix-files ended"),
+        &kernel.elf,
+    )?;
+    qemu::expect_marker(
+        &output,
+        "init: posix-files ended: exit code 0, not restarted",
+    )?;
+    let exe = root()
+        .join("target/aarch64-unknown-none")
+        .join(BOOT_PROFILE.dir())
+        .join("core-probe");
+    Ok((output, exe))
+}
+
+/// The backtraces a debugger shows for the dumps of a run: the functions of
+/// each thread of each dump.
+fn core_backtraces(output: &qemu::Outcome, exe: &Path) -> Result<Vec<(usize, String)>, String> {
+    let mut seen = Vec::new();
+    for (pid, dump) in core_dump::from_log(&output.lines.join("\n")) {
+        let core = dump.map_err(|e| format!("core-probe: the dump of {pid}: {e}"))?;
+        let path = root().join(format!("target/core/probe.{pid}"));
+        core_dump::write(&path, &core)?;
+        let summary = core_dump::summary(&core).ok_or("core-probe: a dump is no ELF core")?;
+        let out = core_dump::open(&path, exe, true)?
+            .output()
+            .map_err(|e| format!("core-probe: the debugger: {e}"))?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        println!(
+            "core-probe: process {pid}: {} bytes, {} threads\n{text}",
+            core.len(),
+            summary.threads
+        );
+        seen.push((summary.threads, text));
+    }
+    Ok(seen)
+}
+
+/// The first dump of the probe holds its three threads, the second is of
+/// abort(): each function they stand in is named.
+fn core_check(dumps: &[(usize, String)]) -> Result<(), String> {
+    let [(threads, crash), (_, abort)] = dumps else {
+        return Err(format!("core-probe: {} dumps of 2", dumps.len()));
+    };
+    for (text, names) in [
+        (
+            crash,
+            &[
+                "probe_crash",
+                "probe_outer",
+                "with_threads",
+                "probe_waiter",
+                "probe_spinner",
+            ][..],
+        ),
+        (abort, &["abort", "probe_abort", "by_abort", "main"]),
+    ] {
+        for name in names {
+            if !text.contains(name) {
+                return Err(format!("core-probe: no frame of {name} in a backtrace"));
+            }
+        }
+    }
+    if *threads != 3 {
+        return Err(format!("core-probe: {threads} threads in the dump of 3"));
+    }
+    Ok(())
+}
+
+/// `cargo xtask core-probe`: children of a C program crash; none leaves a
+/// core by default, one leaves a file of its owner alone, and the dumps on
+/// the console open in the host's debugger with every thread's backtrace.
+fn core_probe() -> Result<(), String> {
+    core_dump::debugger()?;
+    let (output, exe) = core_run(&CORE_PROGRAMS, "boot-core.img")?;
+    for marker in [
+        "core-probe: no core by default ok",
+        "core-probe: core file of 3 threads ok",
+        "core-probe: a core within RLIMIT_CORE ok",
+        "core-probe: core on the console ok",
+        "core-probe: core of abort ok",
+        "core-probe: ok",
+    ] {
+        qemu::expect_marker(&output, marker)?;
+    }
+    core_check(&core_backtraces(&output, &exe)?)?;
+    println!("core-probe: ok");
+    Ok(())
+}
+
+/// The layer that leaves the other threads out of a core must fail the probe.
+fn core_probe_breaks() -> Result<(), String> {
+    core_dump::debugger()?;
+    let (output, exe) = core_run(&CORE_BREAK_PROGRAMS, "boot-core-break.img")?;
+    match core_check(&core_backtraces(&output, &exe)?) {
+        Err(why) if why.contains("probe_waiter") => {
+            println!("core-probe breaks: break-core-one-thread fails ({why}), as it must");
+            Ok(())
+        }
+        other => Err(format!(
+            "core-probe breaks: break-core-one-thread was not caught: {other:?}"
+        )),
+    }
+}
+
 /// What the probe prints when each of its stages held.
 const SPORADIC_MARKERS: [&str; 5] = [
     "sporadic: the options, SS_REPL_MAX and the range of SCHED_SPORADIC ok",
@@ -13822,6 +13979,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-tty-control-steps", posix_tty_control_steps),
         job("posix-tty-steps", || posix_tty_probe(false, true)),
         job("relibc-hello", relibc_hello_probe),
+        job("core-probe", core_probe),
+        job("core-probe breaks", core_probe_breaks),
         job("relibc-threads", || relibc_threads_probe(&qemu::VIRT)),
         job("relibc-threads breaks", relibc_threads_lazy_breaks),
         job("cxx-probe", || cxx_probe::probe(&qemu::VIRT)),
@@ -14878,6 +15037,8 @@ fn host_tests() -> Result<(), String> {
         "posix-signal-queue",
         "--package",
         "entries",
+        "--package",
+        "elfcore",
         "--package",
         "console-line",
         "--package",
@@ -18685,6 +18846,8 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "entries",
         "--package",
+        "elfcore",
+        "--package",
         "console-line",
         "--package",
         "rtc",
@@ -18935,6 +19098,8 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "relay-probe",
         "--package",
+        "core-probe",
+        "--package",
         "relibc-threads",
         "--package",
         "cxx-probe",
@@ -19077,7 +19242,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread",
         "--target",
         PROGRAM_TARGET,
         "--",
