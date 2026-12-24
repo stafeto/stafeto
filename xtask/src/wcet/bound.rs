@@ -1851,8 +1851,11 @@ fn atomic_retry(ops: &[&super::Insn]) -> bool {
     if retry.mnemonic != "cbnz" || reg(store) != reg(retry) {
         return false;
     }
+    // The address of the word, as the compiler wrote it, or as the linker
+    // relaxed it for a datum within 1 MiB.
     let ops = match ops {
         [page, add, rest @ ..] if page.mnemonic == "adrp" && add.mnemonic == "add" => rest,
+        [nop, adr, rest @ ..] if nop.mnemonic == "nop" && adr.mnemonic == "adr" => rest,
         _ => ops,
     };
     let [load, middle @ .., _, _] = ops else {
@@ -3542,6 +3545,19 @@ ffffffffc000004c:      \tret
         let ops = image.functions[0].insns.iter().collect::<Vec<_>>();
         assert!(atomic_retry(&ops[..4]));
         assert!(!atomic_retry(&ops));
+        // The address by `adrp` and `add`, and relaxed to `nop` and `adr`.
+        for address in [
+            ["adrp\tx8, 0x1000", "add\tx8, x8, #0x10"],
+            ["nop", "adr\tx8, 0x1010"],
+        ] {
+            let image = Image::parse(&format!(
+                "100 <outer>:\n100:\t{}\n104:\t{}\n108:\tldxr\tx9, [x8]\n10c:\tadd\tx9, x9, #1\n110:\tstxr\tw10, x9, [x8]\n114:\tcbnz\tw10, 0x100\n",
+                address[0], address[1]
+            ))
+            .unwrap();
+            let ops = image.functions[0].insns.iter().collect::<Vec<_>>();
+            assert!(atomic_retry(&ops), "{address:?}");
+        }
     }
 
     #[test]
