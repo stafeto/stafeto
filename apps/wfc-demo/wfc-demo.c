@@ -747,16 +747,18 @@ static int run_load(void) {
     waitpid(pid, &status, 0);
     close(cube_pipe);
     {
-        /* The kernel returns the image's pages to the payer a little after
-         * waitpid answers: the pool settles within a bound or the demo fails. */
+        /* The kernel passes each freed page of the image on to the payer at once. The
+         * pages of the child's shell come back with the shell, which may go a little
+         * after waitpid answers: the pool is whole within a bound or the demo fails. */
         unsigned long long pool_after = stafeto_probe_pool();
+        long long first_short = (long long)(pool_before - pool_after);
         long settle_start = now_ms();
         while (pool_after != pool_before && now_ms() - settle_start < 500) {
             pause_ns(1000000L);
             pool_after = stafeto_probe_pool();
         }
-        printf("wfc-demo: load pool before %llu after %llu settled in %ld ms\n", pool_before, pool_after,
-               now_ms() - settle_start);
+        printf("wfc-demo: load pool before %llu after %llu settled in %ld ms, first read short by %lld\n",
+               pool_before, pool_after, now_ms() - settle_start, first_short);
         fflush(stdout);
         CHECK(pool_before != 0 && pool_after == pool_before);
     }
