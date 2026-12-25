@@ -9,6 +9,8 @@
 #![no_std]
 #![no_main]
 
+mod system;
+
 use core::cell::UnsafeCell;
 use core::ffi::{CStr, c_char, c_int, c_uint};
 use proto_init::relay;

@@ -10,7 +10,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const SOURCES: [&str; 5] = ["main.c", "config.c", "transport.c", "logs.c", "metrics.c"];
+const SOURCES: [&str; 4] = ["main.c", "config.c", "transport.c", "logs.c"];
 
 fn run(cmd: &mut Command) {
     let status = cmd.status().expect("a build tool is missing");
@@ -108,6 +108,12 @@ fn main() {
             "-mllvm",
             "-enable-machine-outliner=never",
         ]);
+        // The counters main.c hands to `relay_metrics`: all of `names::OWN` but the last,
+        // which the Rust side keeps. main.c holds its list against this number.
+        cc.arg(format!(
+            "-DRELAY_OWN={}",
+            otlp_metrics::names::OWN.len() - 1
+        ));
         if env::var_os("CARGO_FEATURE_TEST_ROUTES").is_some() {
             cc.arg("-DRELAY_TEST");
         }

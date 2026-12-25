@@ -336,6 +336,14 @@ impl EnaSwitch {
         profile::store(Counter::EnaRx, rx);
         profile::store(Counter::EnaTx, self.wire.counts().tx);
         let c = self.wire.counts();
+        netd::wirestats::WIRE.publish(&netd::wirestats::Totals {
+            rx_bytes: c.rx_bytes,
+            tx_bytes: c.tx_bytes,
+            rx_packets: c.rx,
+            tx_packets: c.tx,
+            rx_dropped: c.rx_dropped,
+            tx_dropped: c.tx_dropped,
+        });
         profile::store(Counter::EnaRxDropped, c.rx_dropped);
         profile::store(Counter::EnaTxDropped, c.tx_dropped);
         profile::store(Counter::EnaRxBig, c.rx_big);
