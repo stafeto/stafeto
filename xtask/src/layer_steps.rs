@@ -178,8 +178,8 @@ pub const BREAKS: [(&str, bool); 13] = [
     // No job is held for a ROLLBACK that waits for the jobs in flight: under the steady writes of
     // the last check it does not start, and the probe fails by its time limit (`QUIESCE_CHECK`).
     ("break-layerd-no-quiesce", false),
-    // No job is held for a FREEZE alone: beside the same writes it waits its 10 s out and is
-    // refused, so the last check fails (stafeto#1404).
+    // No job is held for a FREEZE: the service never says it held new jobs for the one the last
+    // check sends beside the writers (stafeto#1404).
     ("break-layerd-freeze-admits", false),
     // A STAT or an ACCESS of a short path asks the data file service in the step of its request:
     // the limit of the calls of a step (`ratchet`) catches it; the step gate stays quiet.
