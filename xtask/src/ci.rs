@@ -523,6 +523,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("smp 4 EL2 GICv2", 1),
     ("smp 4 EL2 GICv3", 1),
     ("smp 4 CPU_ON refused", 7),
+    ("smp 10 CPUs", 7),
     ("smp 4 window", 343),
     ("posix-threads smp 4", 57),
     ("posix-procs smp 4", 117),

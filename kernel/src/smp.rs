@@ -13,6 +13,7 @@
 
 use crate::arch::{cache, cpu, gic, registers, symbols, timer};
 use crate::boot::Boot;
+use crate::mm::kmap::Secondaries;
 use crate::psci;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering};
@@ -93,42 +94,52 @@ pub fn stacks() -> usize {
     STACKS.load(Ordering::Relaxed) as usize
 }
 
-/// Starts every other CPU the device tree lists, up to MAX_CPUS in all,
-/// and waits for each to report. Without a PSCI conduit the kernel stays
-/// on one CPU. `stacks` of them have a stack (mm::kmap): the CPUs past that
-/// count are left out, and one line of the log says how many. A CPU that PSCI
-/// refuses is left out too; one that PSCI accepts and that does not come up
-/// stops the kernel.
-pub fn start(boot: &Boot, stacks: usize) {
+/// Starts the CPUs chosen at the switch to the kernel tables (mm::kmap) and
+/// waits for each to report. Without a PSCI conduit the kernel stays on one
+/// CPU. A line of the log says how many CPUs were left out and why. Of those
+/// chosen only `secondaries.stacks` have a stack: the rest are left out too.
+/// A CPU that PSCI refuses is left out; one that PSCI accepts and that does
+/// not come up stops the kernel.
+pub fn start(boot: &Boot, secondaries: &Secondaries) {
+    let stacks = secondaries.stacks;
     #[cfg(feature = "ktest")]
     STACKS.store(stacks as u32, Ordering::Relaxed);
     let info = &boot.info;
     let own = registers::mpidr_el1() & MPIDR_AFFINITY;
-    let mut others = info
-        .cpus
-        .as_slice()
-        .iter()
-        .filter(|&&m| m != own)
-        .peekable();
-    if others.peek().is_none() {
+    if info.cpus.as_slice().iter().all(|&m| m == own) {
         return;
     }
     if info.psci == kboot::bootinfo::PsciConduit::None {
         kprintln!("smp        no PSCI conduit: one CPU");
         return;
     }
+    let chosen = secondaries.chosen;
+    for (count, why) in [
+        (
+            chosen.left.past_limit,
+            "past the count the kernel and its GIC take",
+        ),
+        (
+            chosen.left.unreachable,
+            "with an Aff0 no SGI reaches without the range selector",
+        ),
+        (chosen.left.no_frame, "with no redistributor frame"),
+    ] {
+        if count > 0 {
+            kprintln!("smp        {count} CPUs left out, {why}");
+        }
+    }
     // CPU 0's own timer, which no thread has armed yet.
     let timer_ok = timer::self_test(timer::frequency() / 10_000);
     cpu::this()
         .timer_ok
         .store(timer_ok as u32, Ordering::Relaxed);
-    let listed = info.cpus.as_slice().iter().filter(|&&m| m != own).count();
-    let short = listed.min(MAX_CPUS - 1) - stacks;
+    let short = chosen.as_slice().len() - stacks;
     if short > 0 {
         kprintln!("smp        no memory for the stacks of other CPUs: {short} left out");
     }
     let mut up = 1;
-    for &mpidr in others.take(MAX_CPUS - 1) {
+    for &mpidr in chosen.as_slice() {
         // A refused CPU leaves its number, and the stack, to the next one.
         if up > stacks {
             break;

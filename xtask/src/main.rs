@@ -4017,6 +4017,7 @@ fn main() {
         Some("smp-boot") => smp_boots(),
         Some("smp-probe") => smp_probes(args.get(1)),
         Some("s5x-hvf") => s5x_last_step(),
+        Some("smp-left-out") => smp_left_out(),
         Some("smp-cpu-on") => smp_cpu_on(),
         Some("smp-cpu-check") => smp_cpu_check(),
         Some("smp-console") => smp_console(),
@@ -14806,6 +14807,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             smp_boot(&qemu::VIRT_EL2_V3, GIC_V3_LINE)
         }),
         job("smp 4 CPU_ON refused", smp_cpu_on),
+        job("smp 10 CPUs", smp_left_out),
         job("its int", its_int),
         job("its drop", its_drop),
         job("its lpis", its_lpis),
@@ -17912,6 +17914,27 @@ fn smp_test_breaks() -> Result<(), String> {
         }
         println!("smp test break: with {what}, {test} fails, as it must");
     }
+    Ok(())
+}
+
+/// `cargo xtask smp-left-out`: a machine with two CPUs more than the kernel
+/// takes (GICv3, 10 CPUs): the boot says that two are left out, the eight
+/// report, and the shell connects.
+fn smp_left_out() -> Result<(), String> {
+    let a = build(Variant::Normal)?;
+    let mut cmd = qemu::command(&qemu::VIRT_V3, &a.image, Some(&a.boot_image));
+    cmd.args(["-smp", "10"]);
+    cmd.args(qemu::HEADLESS);
+    let o = run_until(cmd, BOOT_TIMEOUT, Some(SHELL_CONNECTED), &a.elf)?;
+    qemu::expect_stopped_on(&o, SHELL_CONNECTED)?;
+    let has = |p: &str| o.lines.iter().any(|l| l.starts_with(p));
+    if !has("smp        2 CPUs left out, past the count the kernel and its GIC take") {
+        return Err("the boot did not say that two CPUs were left out".into());
+    }
+    if !has("cpu 7      MPIDR ") || has("cpu 8      MPIDR ") {
+        return Err("the boot report does not stop at CPU 7".into());
+    }
+    println!("smp boot with 10 CPUs: eight up, two left out, ok");
     Ok(())
 }
 
