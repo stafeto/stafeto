@@ -58,7 +58,8 @@ posix-data-probe | blr | 1 | posix_abi::signals::take_from_page | signal deliver
 posix-data-probe | br | 1 | posix_fs::layer::errno_of | local dispatch or tail transfer
 posix-data-probe | blr | 2 | posix_path::flush | path callback
 posix-data-probe | blr | 1 | posix_path::shorten | path callback
-posix-data-probe | blr | 3 | posix_sync::futex_wait | wait or wake hook
+posix-data-probe | blr | 2 | posix_sync::futex_wait | wait or wake hook
+posix-data-probe | blr | 1 | posix_sync::park | wait or wake hook
 posix-data-probe | blr | 2 | posix_sync::futex_wake | wait or wake hook
 posix-data-probe | br | 1 | posix_sync::leave | local dispatch or tail transfer
 posix-data-probe | blr | 1 | relibc::header::pthread::tls::run_all_destructors | thread teardown hook
@@ -142,7 +143,8 @@ libc.so | blr | 1 | posix_abi::signals::take_from_page | signal delivery hook
 libc.so | br | 1 | posix_fs::layer::errno_of | local dispatch or tail transfer
 libc.so | blr | 2 | posix_path::flush | path callback
 libc.so | blr | 1 | posix_path::shorten | path callback
-libc.so | blr | 3 | posix_sync::futex_wait | wait or wake hook
+libc.so | blr | 2 | posix_sync::futex_wait | wait or wake hook
+libc.so | blr | 1 | posix_sync::park | wait or wake hook
 libc.so | blr | 2 | posix_sync::futex_wake | wait or wake hook
 libc.so | br | 1 | posix_sync::leave | local dispatch or tail transfer
 libc.so | blr | 1 | relibc::header::pthread::tls::run_all_destructors | thread teardown hook

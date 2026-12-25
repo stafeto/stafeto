@@ -12,6 +12,8 @@ test = false
 bench = false
 
 [features]
+# Deliberate break (`cargo xtask posix-threads-break-lock-hook`): posix-sync/break-lock-hook.
+break-lock-hook = ["posix-sync/break-lock-hook"]
 fast-sendfile = ["posix-map/fast-sendfile"]
 # Deliberate breakage (`STAFETO_LAYER_EXTRA_FEATURES=break-fast-room cargo xtask fast-probe
 # nginx`): a process that maps a network device keeps the room of 32 MiB, and the 160 connections

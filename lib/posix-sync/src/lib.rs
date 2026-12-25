@@ -620,6 +620,22 @@ pub fn futex_wait(
     // A word in a mapping the service cannot hold a wait for: the wait polls.
     let poll =
         (timer != 0 && in_shared).then(|| rt::time::ticks_to_ns(rt::time::now()) + SHARED_POLL_NS);
+    park(block, channel, timer, word, value, deadline, poll)
+}
+
+/// The wait in the buckets of this process, on the channel and the timer of
+/// `block`: the end of `futex_wait`, and the whole wait of an `OwnWord`. It
+/// takes the lock of the word's bucket alone and calls no hook of the layer.
+fn park(
+    block: &Block,
+    channel: u64,
+    timer: u64,
+    word: &AtomicU32,
+    value: u32,
+    deadline: Option<u64>,
+    poll: Option<u64>,
+) -> Result<Woken, i32> {
+    let address = ptr::from_ref(word) as usize;
     let wake_at = match (deadline, poll) {
         (Some(d), Some(p)) => Some(d.min(p)),
         (d, p) => d.or(p),
@@ -753,6 +769,63 @@ pub fn resume_wait(abandoned: bool) {
     let _ = sys::notify(&channel, bit::WAKE);
 }
 
+/// A word of a lock of the layer: private to this process by construction,
+/// so its waits and wakes stay in the process and never ask which mappings
+/// are shared (`set_shared`). That question takes the heap's lock, itself a
+/// lock of the layer: a wait that asked it while the heap's lock was held
+/// would ask again for every wait it made, to the end of the stack.
+pub struct OwnWord(AtomicU32);
+
+impl OwnWord {
+    pub const fn new(value: u32) -> Self {
+        OwnWord(AtomicU32::new(value))
+    }
+
+    /// Takes the word from `from` to `to`, with acquire ordering.
+    pub fn take(&self, from: u32, to: u32) -> bool {
+        self.0
+            .compare_exchange(from, to, Ordering::Acquire, Ordering::Relaxed)
+            .is_ok()
+    }
+
+    pub fn swap(&self, value: u32, order: Ordering) -> u32 {
+        self.0.swap(value, order)
+    }
+
+    pub fn store(&self, value: u32, order: Ordering) {
+        self.0.store(value, order);
+    }
+
+    /// Waits while the word holds `value`, until `wake` or an entry of
+    /// signals; it may come back early. A thread without its channel yields.
+    pub fn wait(&self, value: u32) {
+        #[cfg(feature = "break-lock-hook")]
+        let parked = futex_wait(&self.0, value, CLOCK_MONOTONIC, None);
+        #[cfg(not(feature = "break-lock-hook"))]
+        let parked = match current() {
+            Some(block) => match block.channel.load(Ordering::Relaxed) {
+                0 => Err(EINVAL),
+                channel => {
+                    let timer = block.timer.load(Ordering::Relaxed);
+                    park(block, channel, timer, &self.0, value, None, None)
+                }
+            },
+            None => Err(EINVAL),
+        };
+        if parked == Err(EINVAL) {
+            let _ = sys::yield_now();
+        }
+    }
+
+    /// Wakes up to `count` threads that wait on the word.
+    pub fn wake(&self, count: u32) {
+        #[cfg(feature = "break-lock-hook")]
+        futex_wake(&self.0, count);
+        #[cfg(not(feature = "break-lock-hook"))]
+        wake_local(&self.0, count);
+    }
+}
+
 /// Wakes up to `count` threads that wait on `word`, the highest level
 /// first; returns how many. Never fails (relibc unwraps its result). With
 /// no waiter in the bucket it makes no call of the kernel.
@@ -867,7 +940,7 @@ pub fn waiters_total() -> u32 {
 /// with waiters) over the table, the holder in a critical section for as
 /// long as it holds it.
 pub struct LayerLock {
-    word: AtomicU32,
+    word: OwnWord,
     raise: bool,
 }
 
@@ -876,7 +949,7 @@ impl LayerLock {
     /// with no rival.
     pub const fn new() -> Self {
         LayerLock {
-            word: AtomicU32::new(0),
+            word: OwnWord::new(0),
             raise: false,
         }
     }
@@ -888,25 +961,21 @@ impl LayerLock {
     /// the ceiling through another such lock.
     pub const fn raising() -> Self {
         LayerLock {
-            word: AtomicU32::new(0),
+            word: OwnWord::new(0),
             raise: true,
         }
     }
 
     /// The word the lock's waiters wait on, for the probes.
     pub fn word(&self) -> &AtomicU32 {
-        &self.word
+        &self.word.0
     }
 
     /// Try one acquisition without registering a waiter or waiting recursively.
     pub fn try_lock(&self) -> Option<LayerGuard<'_>> {
         enter();
         let raised = self.raise && raise();
-        if self
-            .word
-            .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
-            .is_ok()
-        {
+        if self.word.take(0, 1) {
             Some(LayerGuard { lock: self, raised })
         } else {
             if raised {
@@ -920,15 +989,9 @@ impl LayerLock {
     pub fn lock(&self) -> LayerGuard<'_> {
         enter();
         let raised = self.raise && raise();
-        if self
-            .word
-            .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
+        if !self.word.take(0, 1) {
             while self.word.swap(2, Ordering::Acquire) != 0 {
-                if futex_wait(&self.word, 2, CLOCK_MONOTONIC, None) == Err(EINVAL) {
-                    let _ = sys::yield_now();
-                }
+                self.word.wait(2);
             }
         }
         LayerGuard { lock: self, raised }
@@ -1027,7 +1090,7 @@ pub struct LayerGuard<'a> {
 impl Drop for LayerGuard<'_> {
     fn drop(&mut self) {
         if self.lock.word.swap(0, Ordering::Release) == 2 {
-            futex_wake(&self.lock.word, 1);
+            self.lock.word.wake(1);
         }
         if self.raised {
             lower();
