@@ -16,12 +16,12 @@ bounded, and how to measure them.
   not filled; that writer rings after it fills it. A writer stopped between the
   two (by a hypervisor; the kernel runs with interrupts masked there) holds
   back the commands behind it.
-  One portion of the firing of timers (8 entries) posts at most two commands
-  for each entry: the wake of the receiver of an overrun notice, and the boost
-  of the server of a client whose budget was replenished, since a lift stops
-  at the first thread of another CPU, which carries it on. Those 16 commands
-  at most, from one portion of one CPU, stand before a later command for two
-  sections of the reader. In general a thread stands in the queues once, so at
+  One portion of the firing of timers is FIRE_PORTION = 8 units. A timer
+  takes one and posts at most one wake. A budget's replenishment takes
+  LIFT_WEIGHT = 5 and posts at most two commands: the wake of the receiver of
+  an overrun notice, and the boost of the server of its client, since a lift
+  stops at the first thread of another CPU, which carries it on. So one
+  portion posts at most 8 commands, one section of the reader. In general a thread stands in the queues once, so at
   most 1,023 threads stand before a command, and it is served by the 128th
   section of the reader at the latest, whatever the count of CPUs. A section
   is one batch of 8 threads: its own work, the wait for `OBJ`, up to
