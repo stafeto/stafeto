@@ -98,6 +98,10 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::debug_patch_makes_code_coherent_outside_obj,
     ),
     (
+        "debug_memory_lets_an_interrupt_in_between_its_sections",
+        calls::debug_memory_lets_an_interrupt_in_between_its_sections,
+    ),
+    (
         "debug_memory_writes_a_lazy_page_at_the_cost_of_the_program",
         calls::debug_memory_writes_a_lazy_page_at_the_cost_of_the_program,
     ),
@@ -1251,7 +1255,7 @@ pub const CHILD_QUOTA: u64 = 64 << 10;
 /// of the long calls of memory objects, the timers of programs, device
 /// windows, the calls of upcalls and process_kill with a level, whose
 /// counts mean instructions only there (spec 15.3).
-const ICOUNT_ONLY: usize = if cfg!(feature = "icount") { 15 } else { 0 };
+const ICOUNT_ONLY: usize = if cfg!(feature = "icount") { 16 } else { 0 };
 
 /// The tests of a build come in two images, which keep each under the size
 /// a test image may have: the first runs TESTS and, with `icount`, the
@@ -1284,6 +1288,10 @@ pub fn run(boot: &Boot) -> ! {
     }
     #[cfg(feature = "icount")]
     {
+        report(
+            "debug_calls_are_measured",
+            calls::debug_calls_are_measured(boot),
+        );
         report(
             "memory_portions_are_measured",
             calls::memory_portions_are_measured(boot),

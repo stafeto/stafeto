@@ -448,6 +448,10 @@ fn in_between(
     // SAFETY: the test's thread never runs.
     let saved = unsafe { t.as_ref() }.regs.x;
     let result = call();
+    // The takes of OBJ by the test's own code are no part of the stretch of
+    // the call it ran in.
+    #[cfg(feature = "measure")]
+    crate::obj::stretch_drop();
     // SAFETY: as above.
     unsafe { t.as_mut() }.regs.x = saved;
     result
@@ -488,6 +492,71 @@ pub fn debug_patch_makes_code_coherent_outside_obj(_: &Boot) -> Result<(), &'sta
             p.f.holder
                 .created(Call::CreateChannel.number(), &[LEVEL.into(), 0])?;
         Ok(())
+    })?;
+    cleanup::drain();
+    check(memory::in_use() == objects, "PATCH kept an object")
+}
+
+/// A WRITE of a lazy page and a PATCH poll for an interrupt between their two
+/// sections: with one pending the call starts over, its next entry does the
+/// second section, and another call drops what the first one held.
+pub fn debug_memory_lets_an_interrupt_in_between_its_sections(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    let objects = memory::in_use();
+    with_patched(|p| {
+        let lazy =
+            p.f.target
+                .created(Call::MemCreate.number(), &[PAGE_SIZE, abi::MEM_LAZY])?;
+        let own =
+            p.f.target
+                .insert(Object::Process(p.f.target.process), OWNER_RIGHTS)?;
+        map_whole(&p.f.target, own, lazy, 1, LAZY, Access::ReadWrite)?;
+        let f = &*p.f;
+        let session = f.session.0;
+        // The first entry of the call with an interrupt pending.
+        let first = |action: u64, va: usize, x3: u64| {
+            let mut got = [0; 10];
+            with_interrupt_pending(|| {
+                got = f.holder.call(MEMORY, &[session, action, va as u64, x3, 0]);
+                Ok(())
+            })?;
+            check(
+                thread::long(f.holder.thread).is_some() && got[0] == session,
+                "no poll between the sections",
+            )
+        };
+        let second = || {
+            let got = f.holder.again(MEMORY);
+            check(
+                thread::long(f.holder.thread).is_none() && got[0] == 0,
+                "the second section failed",
+            )
+        };
+        put_words(f, &[0x5A5A]);
+        first(WRITE, LAZY, 8)?;
+        check(
+            shown(f.target.process, LAZY) == 0,
+            "the first section took a frame",
+        )?;
+        second()?;
+        let frame = shown(f.target.process, LAZY);
+        check(
+            frame != 0 && peek(frame, 0) == 0x5A5A,
+            "WRITE of a lazy page",
+        )?;
+        first(PATCH, CODE, 0)?;
+        check(p.seen(0) == p.original(0), "the first section patched")?;
+        second()?;
+        check(p.seen(0) != p.original(0), "PATCH showed no copy")?;
+        // Another call of the thread gives the long call up.
+        first(PATCH, CODE + PAGE, 1)?;
+        f.resume()?;
+        check(
+            thread::long(f.holder.thread).is_none(),
+            "another call kept the long call",
+        )?;
+        check(p.seen(1) == p.original(1), "a dropped PATCH patched")
     })?;
     cleanup::drain();
     check(memory::in_use() == objects, "PATCH kept an object")
@@ -701,4 +770,161 @@ pub fn debug_registers_of_a_waiting_thread(_: &Boot) -> Result<(), &'static str>
             Error::BadState,
         )
     })
+}
+
+/// Runs `body` and gives its result with the longest hold of OBJ by a
+/// section of the debugger in it, in ticks.
+#[cfg(feature = "icount")]
+fn held<T>(body: impl FnOnce() -> Result<T, &'static str>) -> Result<(T, u64), &'static str> {
+    let kind = crate::obj::KIND_DEBUG;
+    let before = crate::obj::swap_hold(kind, 0);
+    let result = body();
+    let hold = crate::obj::swap_hold(kind, 0);
+    crate::obj::swap_hold(kind, before.max(hold));
+    Ok((result?, hold))
+}
+
+/// The calls of the debugger at their largest: a process with
+/// abi::MAX_THREADS threads, abi::MAX_MAPPINGS mappings and
+/// abi::DEBUG_COPIES shown pages, the addresses and the thread each call
+/// names last in their walks. Prints the ticks of each call and the longest
+/// hold of OBJ in it; no number fails it (spec 15.3).
+#[cfg(feature = "icount")]
+pub fn debug_calls_are_measured(_: &Boot) -> Result<(), &'static str> {
+    let mut f = Fixture::new()?;
+    let result = (|| {
+        let t = prepare(&f)?;
+        let copies = abi::DEBUG_COPIES;
+        let size = copies * PAGE_SIZE as usize;
+        // The measured mappings lie above the others, so that a walk in
+        // the order of addresses meets them last.
+        let base = USER_VA + 1024 * PAGE;
+        let code = base;
+        let data = base + 2 * copies * PAGE;
+        let lazy = data + 2 * PAGE;
+        let fillers = abi::MAX_MAPPINGS as usize - 3;
+        let (filler, _) = make_memory(&f.holder, 1)?;
+        for i in 0..fillers {
+            map_whole(
+                &f.holder,
+                t,
+                filler,
+                1,
+                USER_VA + 2 * i * PAGE,
+                Access::Read,
+            )?;
+        }
+        let (code_h, _) = make_memory(&f.holder, copies as u64)?;
+        map_whole(&f.holder, t, code_h, copies as u64, code, Access::ReadExec)?;
+        let (data_h, _) = make_memory(&f.holder, 1)?;
+        map_whole(&f.holder, t, data_h, 1, data, Access::ReadWrite)?;
+        let lazy_h = f
+            .target
+            .created(Call::MemCreate.number(), &[PAGE_SIZE, abi::MEM_LAZY])?;
+        let own = f
+            .target
+            .insert(Object::Process(f.target.process), OWNER_RIGHTS)?;
+        map_whole(&f.target, own, lazy_h, 1, lazy, Access::ReadWrite)?;
+        let mut threads = [None; abi::MAX_THREADS as usize - 1];
+        let buffers = lazy + 2 * PAGE;
+        let mut last = f.target.thread;
+        for (i, slot) in threads.iter_mut().enumerate() {
+            let made = thread::create(f.target.process, USER_VA, USER_VA, 0, LEVEL, Policy::Fifo)
+                .map_err(|_| "no thread")?;
+            *slot = Some(made);
+            thread::give_buffer(made, buffers + i * PAGE).map_err(|_| "no buffer")?;
+            last = made;
+        }
+        let (copy_h, _) = make_memory(&f.holder, copies as u64)?;
+        f.holder.close(f.session)?;
+        cleanup::drain();
+        let p = f
+            .holder
+            .insert(Object::Process(f.target.process), Rights::DEBUG)?;
+        f.session = f
+            .holder
+            .created(ATTACH, &[p.0, f.channel.0, LEVEL.into(), 0, copy_h.0])?;
+        f.holder.close(p)?;
+        f.stop()?;
+        let session = f.session.0;
+        let ticks = |number: u16, args: &[u64]| {
+            held(|| timed_entries(&f.holder, number, args).map(|(first, rest, _)| first.max(rest)))
+        };
+        let memory =
+            |action: u64, va: usize, x3: u64| ticks(MEMORY, &[session, action, va as u64, x3, 0]);
+        let most = abi::DEBUG_MEMORY_MAX as u64;
+        let read = memory(READ, data, most)?;
+        let read_buffer = memory(READ, buffers + (threads.len() - 1) * PAGE, most)?;
+        let write = memory(WRITE, data, most)?;
+        let write_lazy = memory(WRITE, lazy, most)?;
+        let mut patch = (0, 0);
+        for i in 0..copies {
+            let (took, hold) = memory(PATCH, code + i * PAGE, i as u64)?;
+            patch = (patch.0.max(took), patch.1.max(hold));
+        }
+        let unpatch = memory(UNPATCH, code + (copies - 1) * PAGE, 0)?;
+        memory(PATCH, code + (copies - 1) * PAGE, copies as u64 - 1)?;
+        let number = u64::from(thread::number(last));
+        let registers = |action: u64| ticks(REGISTERS, &[session, number, action, 0, 0]);
+        let get = registers(DEBUG_REGS_GET)?;
+        let set = registers(DEBUG_REGS_SET)?;
+        // A change of the mappings gives the shown pages of its range back
+        // first, one a section.
+        let protect = ticks(
+            Call::MemProtect.number(),
+            &[t.0, code as u64, size as u64, Access::Read.raw()],
+        )?;
+        f.holder.succeeds_waiting(
+            Call::MemProtect.number(),
+            &[t.0, code as u64, size as u64, Access::ReadExec.raw()],
+            &[],
+        )?;
+        for i in 0..copies {
+            memory(PATCH, code + i * PAGE, i as u64)?;
+        }
+        // The end of the session, one page in each portion.
+        f.holder.close(f.session)?;
+        let mut close = (0, 0);
+        while process::debug_session(f.target.process).is_some() {
+            let (took, hold) = held(|| {
+                let start = timer::now();
+                cleanup::portion();
+                Ok(timer::now() - start)
+            })?;
+            close = (close.0.max(took), close.1.max(hold));
+        }
+        cleanup::drain();
+        let rows = [
+            ("read", read),
+            ("read_buffer", read_buffer),
+            ("write", write),
+            ("write_lazy", write_lazy),
+            ("patch", patch),
+            ("unpatch", unpatch),
+            ("registers_get", get),
+            ("registers_set", set),
+            ("protect_shown", protect),
+            ("close_portion", close),
+        ];
+        for (name, (took, hold)) in rows {
+            kprintln!("debug call ticks: {name}={took} hold={hold}");
+        }
+        // The fixture closes a handle it has.
+        f.session = f
+            .holder
+            .created(Call::CreateChannel.number(), &[LEVEL.into(), 0])?;
+        for h in [t, code_h, data_h, filler, copy_h] {
+            f.holder.close(h)?;
+        }
+        // SAFETY: the process is the test's, and nothing runs it.
+        unsafe { process::end(f.target.process, ProcessState::Killed, CAUSE) };
+        cleanup::drain();
+        for t in threads.into_iter().flatten() {
+            // SAFETY: the test's reference goes; the thread never ran.
+            unsafe { thread::release(t, CAUSE) };
+        }
+        Ok(())
+    })();
+    f.release();
+    result
 }

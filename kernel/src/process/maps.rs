@@ -499,6 +499,17 @@ pub fn step_change(on: &mut Change, ready: Option<&[u64]>) -> Result<bool, Error
     Ok(on.done == m.pages)
 }
 
+/// What `debug_page` found at an address.
+pub enum DebugPage {
+    /// The frame of the page.
+    Frame(u64),
+    /// A page of a lazy object that has no frame and reads as zeros.
+    Zero,
+    /// A page of a lazy object that a write is to give its frame, in the
+    /// mapping at this index of the table.
+    Absent(u32),
+}
+
 /// The byte `va` of `process`, which lives, for debug_memory: the address of
 /// its page's frame, None for a lazy page that has no frame and is read.
 /// INVALID_ARGS for an address nothing maps; ACCESS_DENIED for a mapping
@@ -507,19 +518,38 @@ pub fn step_change(on: &mut Change, ready: Option<&[u64]>) -> Result<bool, Error
 /// write of a lazy page whose frame the process cannot pay for; BAD_STATE
 /// for a page a long call has not mapped yet. Under OBJ, O(1): the scan of
 /// the table and the list of threads.
-pub fn debug_page(process: NonNull<Process>, va: u64, write: bool) -> Result<Option<u64>, Error> {
+///
+/// The frame of a lazy page is taken in two sections. The first, with `place`
+/// None, finds the mapping and answers `Absent`; the second, with its index
+/// in `place`, takes the frame with no walk of the table (BAD_STATE when
+/// the mapping there holds `va` no more).
+pub fn debug_page(
+    process: NonNull<Process>,
+    va: u64,
+    write: bool,
+    place: Option<u32>,
+) -> Result<DebugPage, Error> {
     crate::obj::assert_held();
     let page = va & !(PAGE_SIZE - 1);
     let present = || super::translate(process, page as usize).map(|(pa, _)| pa & !(PAGE_SIZE - 1));
     // SAFETY: the caller holds the process; only the table is read.
-    let found = unsafe { table(process) }.and_then(|t| t.holding(va).map(|i| *t.get(i)));
-    let Some(m) = found else {
+    let found = unsafe { table(process) }.and_then(|t| {
+        let i = match place {
+            Some(i) => Some(i as usize).filter(|&i| t.holds_at(i, va)),
+            None => t.holding(va),
+        }?;
+        Some((i, *t.get(i)))
+    });
+    let Some((index, m)) = found else {
+        if place.is_some() {
+            return Err(Error::BadState);
+        }
         if check_buffers(process, page, 1).is_ok() {
             return Err(Error::InvalidArgs);
         }
         return match present() {
             _ if write => Err(Error::AccessDenied),
-            Some(pa) => Ok(Some(pa)),
+            Some(pa) => Ok(DebugPage::Frame(pa)),
             None => Err(Error::InvalidArgs),
         };
     };
@@ -535,7 +565,7 @@ pub fn debug_page(process: NonNull<Process>, va: u64, write: bool) -> Result<Opt
         return Err(Error::AccessDenied);
     }
     if let Some(pa) = present() {
-        return Ok(Some(pa));
+        return Ok(DebugPage::Frame(pa));
     }
     if !memory::is_lazy(m.object) {
         return Err(Error::BadState);
@@ -543,18 +573,21 @@ pub fn debug_page(process: NonNull<Process>, va: u64, write: bool) -> Result<Opt
     let i = ((page - m.start) >> kcore::PAGE_SHIFT) as usize + m.offset as usize;
     let frame = memory::lazy_frame(m.object, i);
     if frame != 0 {
-        return Ok(Some(frame));
+        return Ok(DebugPage::Frame(frame));
     }
     if !write && !cfg!(feature = "break-debug-read-commits") {
-        return Ok(None);
+        return Ok(DebugPage::Zero);
     }
-    if !lazy_fault(process, va) {
+    if place.is_none() {
+        return Ok(DebugPage::Absent(index as u32));
+    }
+    if !lazy_fault_in(process, m, va) {
         if cfg!(feature = "break-debug-nomemory") {
-            return Ok(None);
+            return Ok(DebugPage::Zero);
         }
         return Err(Error::NoMemory);
     }
-    present().map(Some).ok_or(Error::NoMemory)
+    present().map(DebugPage::Frame).ok_or(Error::NoMemory)
 }
 
 /// Whether the page `va` of `process`, which lives, may show a copy of the
@@ -849,6 +882,12 @@ pub fn lazy_fault(process: NonNull<Process>, va: u64) -> bool {
         return false;
     };
     let m = *table.get(index);
+    lazy_fault_in(process, m, va)
+}
+
+/// `lazy_fault` for the mapping `m` of the living `process`, which holds
+/// `va`. Under OBJ, with no walk of the table of mappings.
+fn lazy_fault_in(process: NonNull<Process>, m: Mapping<NonNull<Memory>>, va: u64) -> bool {
     if m.is_busy() && !m.is_protecting() && !cfg!(feature = "break-lazy-no-busy") {
         crate::testpoint::lazy_refused(true);
         return false;

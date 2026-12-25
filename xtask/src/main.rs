@@ -1858,7 +1858,7 @@ const OVERFLOW_PROBE_FN: &str = "karch::probe::recurse";
 /// image of the kernel tests (`Variant::el0_half`) must have run.
 const EL0_LAST_TEST: &str = "el0_tests_return_their_objects";
 const CALLS_LAST_TEST: &str = "device_tree_matches_qemu_virt";
-const ICOUNT_TESTS: [&str; 25] = [
+const ICOUNT_TESTS: [&str; 26] = [
     "virtual_time_counts_instructions",
     "memory_portions_are_measured",
     "wake_sections_are_measured",
@@ -1884,6 +1884,7 @@ const ICOUNT_TESTS: [&str; 25] = [
     "upcall_calls_are_measured",
     "process_kill_with_a_level_is_measured",
     "suspension_paths_are_measured",
+    "debug_calls_are_measured",
 ];
 /// The rows of the line of `ipc_round_trip_is_measured`, in its order
 /// (spec 15.3).
@@ -2604,7 +2605,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 200] = [
+    const ALL: [Variant; 201] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2743,6 +2744,7 @@ impl Variant {
         Variant::TestDebug(26),
         Variant::TestDebug(27),
         Variant::TestDebug(28),
+        Variant::TestDebug(29),
         Variant::TestMapOneSection,
         Variant::TestIcountMapLazyPortion,
         Variant::TestIcountMapLazyPortionEl0,

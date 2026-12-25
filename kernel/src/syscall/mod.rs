@@ -289,7 +289,7 @@ fn dispatch_inner(thread: NonNull<Thread>, number: u16) {
         Some(Call::DebugAttach) => objects(|| debug_attach(thread, &args)),
         Some(Call::DebugControl) => return debug_control(thread, &args),
         Some(Call::DebugRegisters) => objects(|| debug_registers(thread, &args)),
-        Some(Call::DebugMemory) => debug_memory(thread, &args),
+        Some(Call::DebugMemory) => return debug_memory(thread, &args),
         Some(Call::ProcessExit) => process_exit(thread, &args, crate::obj::lock()),
         Some(Call::ThreadCreate) => objects(|| thread_create(thread, &args)),
         Some(Call::ThreadStart) => objects(|| thread_start(thread, &args)),
@@ -482,6 +482,9 @@ pub(super) fn go_on(thread: NonNull<Thread>, long: Long, number: u16) {
         Long::Receive(handle) => messages::receive_second(thread, handle, entry),
         Long::Commit { .. } => mem::commit_portions(thread, long, entry),
         Long::DebugStop { session, cpus } => debug::stop_wait(thread, session, cpus),
+        Long::DebugPatch { .. } | Long::DebugWrite { .. } => {
+            debug::debug_memory_second(thread, &args_of(thread), long)
+        }
         Long::Pass { .. } => unreachable!("a pass ended above"),
     }
 }
