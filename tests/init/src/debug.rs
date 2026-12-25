@@ -243,7 +243,10 @@ fn fault_and_pass() -> Outcome {
 /// CPU, or with `value` 0 until every thread goes on.
 fn stepped(d: &Debuggee, value: u64) -> Outcome {
     let before = d.counters();
-    d.moving(&before)?;
+    d.moving(
+        &before,
+        "the threads of the child do not run past the patched call",
+    )?;
     if value == 0 {
         return Ok(());
     }
