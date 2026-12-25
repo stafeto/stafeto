@@ -203,7 +203,7 @@ pub enum Long {
     /// limit. The call holds a reference to the session.
     DebugStop {
         session: NonNull<Debugger>,
-        cpus: u8,
+        cpus: u32,
     },
     /// mem_commit: pages `next` to `end - 1` of the lazy object `object`,
     /// whose reference the call holds, wait for their frames; their price is
@@ -218,6 +218,13 @@ pub enum Long {
         /// per portion: 0 when none waits for another mapping.
         pending: u32,
     },
+    /// debug_memory PATCH between its two sections: the copy object, whose
+    /// reference the call holds, and the frame whose instructions are
+    /// coherent by now.
+    DebugPatch { copy: NonNull<Memory>, frame: u64 },
+    /// debug_memory WRITE of a lazy page between its two sections: the index
+    /// of the mapping in the table of the debugged process.
+    DebugWrite { place: u32 },
 }
 
 impl Long {
@@ -232,6 +239,7 @@ impl Long {
             Long::Pass { .. } => unreachable!("a pass is no call"),
             Long::DebugStop { .. } => Call::DebugControl,
             Long::Commit { .. } => Call::MemCommit,
+            Long::DebugPatch { .. } | Long::DebugWrite { .. } => Call::DebugMemory,
         }
     }
 }
@@ -1129,7 +1137,9 @@ pub unsafe fn drop_long(t: NonNull<Thread>, cause: u8) {
         }
         Some(Long::Quiet { .. }) => crate::qsbr::end_wait(),
         // The reply was made, and the receive goes with the thread's end.
-        Some(Long::Receive(_) | Long::Pass { .. }) => {}
+        Some(Long::Receive(_) | Long::Pass { .. } | Long::DebugWrite { .. }) => {}
+        // SAFETY: the call held the object's reference, which goes.
+        Some(Long::DebugPatch { copy, .. }) => unsafe { memory::release(copy, cause) },
         Some(Long::DebugStop { session, .. }) => {
             crate::qsbr::end_wait_in();
             // SAFETY: the call held a reference to the session, which goes.

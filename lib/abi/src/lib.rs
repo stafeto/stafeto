@@ -2537,6 +2537,21 @@ impl Policy {
 /// above its base does not move.
 pub const POLICY_TAIL: u64 = 1 << 8;
 
+/// The set of the first `n` CPUs, `n` from 0 to 64.
+///
+/// A set of CPUs is one 64-bit word in every system call, record and layout:
+/// bit `n` is CPU `n`, for CPUs 0 to 63. The word always describes these 64
+/// CPUs and its meaning never changes, whatever the count the kernel starts.
+/// For `process_create` x8, 0 is the creator's set and a bit outside that set
+/// is ACCESS_DENIED.
+pub const fn first_cpus(n: usize) -> u64 {
+    match n {
+        0 => 0,
+        1..64 => u64::MAX >> (64 - n),
+        _ => u64::MAX,
+    }
+}
+
 /// `thread_create` x5: the policy in bits 0-7 and, in bits 16-23, the CPU
 /// the thread runs on, plus one. Zero is the CPU of the creating thread; a
 /// number past the CPUs that are up is INVALID_ARGS. The thread stays on that
@@ -2706,6 +2721,16 @@ mod tests {
         assert_eq!(Detail::decode(STAMP_TIMER, 64), None);
     }
     use super::*;
+
+    #[test]
+    fn the_first_cpus_of_a_set() {
+        assert_eq!(first_cpus(0), 0);
+        assert_eq!(first_cpus(1), 1);
+        assert_eq!(first_cpus(32), 0xffff_ffff);
+        assert_eq!(first_cpus(63), u64::MAX >> 1);
+        assert_eq!(first_cpus(64), u64::MAX);
+        assert_eq!(first_cpus(65), u64::MAX);
+    }
 
     #[test]
     fn self_thread_selectors_preserve_existing_numbers() {

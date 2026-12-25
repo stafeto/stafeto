@@ -3619,6 +3619,8 @@ static int execloop_role(void) {
     }
 }
 
+#include "fork-stop.c"
+
 static int role(const char *name) {
     if (strcmp(name, "execloop") == 0) return execloop_role();
 #if PROCFS
@@ -3660,6 +3662,7 @@ static int role(const char *name) {
     if (strcmp(name, "branch") == 0) return steps_branch();
     if (strcmp(name, "armed") == 0) return steps_armed();
 #if NAMES_PROBE
+    if (strcmp(name, "forkstop") == 0) return fork_stop_role();
     if (strcmp(name, "names") == 0) return names_role();
 #endif
     if (strcmp(name, "stepfork") == 0) return steps_fork();
@@ -4460,6 +4463,9 @@ static void forks(void) {
     run_role("/bin/procs-child", "forkfull", NULL);
 #if PENDING_OPEN_PROBE
     run_role("/bin/procs-child", "pendingfork", NULL);
+#endif
+#if NAMES_PROBE
+    run_role("/bin/procs-child", "forkstop", NULL);
 #endif
     run_role("/bin/procs-child", "forkthreads", NULL);
     run_role("/bin/procs-child", "forkthread", NULL);

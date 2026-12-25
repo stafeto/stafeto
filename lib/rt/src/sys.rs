@@ -250,6 +250,9 @@ pub fn process_create(
 /// with NOTIFY and a priority (1-63, no higher than the caller's
 /// ceiling), hears of the child's end once the child gave its quota back:
 /// a notification of that priority, bit 0, with the label of the handle.
+/// To have the child's quota back at once, wait for that notification and
+/// close the handle of the child last; memory of the child that a third
+/// process still holds comes back when that process lets go.
 /// `start`, a channel handle with TRANSFER, moves into the child's entry 0
 /// (abi::START_CHANNEL) with its rights, label and all; when the call
 /// fails it stays the caller's and comes back with the error. `shares` are
@@ -266,7 +269,7 @@ pub fn process_create_with(
     exit: Option<(&Handle<Channel>, u8)>,
     start: Option<Handle<Channel>>,
     shares: Shares,
-    cpus: u8,
+    cpus: u64,
     free: u8,
 ) -> Result<Handle<Process>, (Error, Option<Handle<Channel>>)> {
     let (x3, x4) = exit.map_or((0, 0), |(c, priority)| (c.raw().0, priority.into()));
@@ -280,7 +283,7 @@ pub fn process_create_with(
         x5,
         shares.threads.into(),
         shares.timers.into(),
-        cpus.into(),
+        cpus,
     ];
     match call::<{ Call::ProcessCreate.number() }>(&args) {
         Ok(x) => {

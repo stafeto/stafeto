@@ -774,6 +774,10 @@ impl Storage<'_> {
         }
         let token = edges[0].target.ok_or(NO_ENTRY)?;
         let kind = self.node(token)?.kind;
+        // `link` onto a name that is there is EEXIST before any refusal of a write (POSIX).
+        if matches!(intent, NamespaceIntent::Link { .. }) && edges[1].target.is_some() {
+            return Err(ALREADY_EXISTS);
+        }
         // The names a layer brought, and its files and directories, are read-only: a layer is
         // a part of the tree that only its detach changes.
         for edge in &edges[..if has_destination { 2 } else { 1 }] {
@@ -790,9 +794,6 @@ impl Storage<'_> {
             NamespaceIntent::Unlink if kind == crate::DIR => return Err(PERMISSION),
             NamespaceIntent::Rmdir if kind != crate::DIR => return Err(NOT_DIRECTORY),
             NamespaceIntent::Link { .. } if kind == crate::DIR => return Err(PERMISSION),
-            NamespaceIntent::Link { .. } if edges[1].target.is_some() => {
-                return Err(ALREADY_EXISTS);
-            }
             NamespaceIntent::Rename => {
                 if let Some(target) = edges[1].target {
                     let target_dir = self.node(target)?.kind == crate::DIR;
