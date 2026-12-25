@@ -3,6 +3,7 @@
 
 //! Build, run and test stafeto. Usage: `cargo xtask <command>`.
 
+mod low_lpi;
 #[macro_use]
 mod out;
 mod pi5;
@@ -2456,6 +2457,8 @@ enum Variant {
     /// (`break-its-mapped-reads`): the image `aws image --ack-reads` is the A side of the A/B
     /// of kernel decision irq-ack, 2026-12-18.
     AckReads,
+    LpiBatchOne,
+    LpiBatchOneWide,
     TestIcountItsSlowEl0,
     TestIcountItsLoopEl0,
     /// The self-test of the ITS (kernel feature `its-int`, `cargo xtask
@@ -2641,7 +2644,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 185] = [
+    const ALL: [Variant; 187] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2768,6 +2771,8 @@ impl Variant {
         Variant::TestIcountMapLazyPortionEl0,
         Variant::TestMapLateBuffers,
         Variant::AckReads,
+        Variant::LpiBatchOne,
+        Variant::LpiBatchOneWide,
         Variant::TestIcountItsSlowEl0,
         Variant::TestIcountItsLoopEl0,
         Variant::ItsInt,
@@ -2955,6 +2960,8 @@ impl Variant {
             Variant::TestIcountMapLazyPortionEl0 => Some("icount,break-map-lazy-portion,el0-half"),
             Variant::TestMapLateBuffers => Some("ktest,break-map-late-buffers"),
             Variant::AckReads => Some("break-its-mapped-reads"),
+            Variant::LpiBatchOne => Some("lpi-batch-one"),
+            Variant::LpiBatchOneWide => Some("lpi-window-1ms"),
             Variant::TestIcountItsSlowEl0 => Some("icount,its-slow,el0-half"),
             Variant::TestIcountItsLoopEl0 => Some("icount,its-slow,break-its-loop,el0-half"),
             Variant::ItsInt => Some("its-int"),
@@ -3160,6 +3167,8 @@ impl Variant {
             Variant::TestIcountMapLazyPortionEl0 => "stafeto-ktest-icount-map-lazy-portion-el0",
             Variant::TestMapLateBuffers => "stafeto-ktest-map-late-buffers",
             Variant::AckReads => "stafeto-ack-reads",
+            Variant::LpiBatchOne => "stafeto-lpi-batch-one",
+            Variant::LpiBatchOneWide => "stafeto-lpi-batch-one-1ms",
             Variant::TestIcountItsSlowEl0 => "stafeto-ktest-icount-its-slow-el0",
             Variant::TestIcountItsLoopEl0 => "stafeto-ktest-icount-its-loop-el0",
             Variant::ItsInt => "stafeto-its-int",
@@ -5726,6 +5735,12 @@ fn build(variant: Variant) -> Result<Artifacts, String> {
         Variant::Normal if its => Variant::ItsProbe,
         Variant::KeepPieces if its => Variant::ItsProbeKeepPieces,
         other => other,
+    };
+    // STAFETO_LPI_BATCH_ONE takes the plain kernel of an image to the one of the measurement.
+    let variant = match (variant, low_lpi::window()?) {
+        (Variant::Normal, Some(250)) => Variant::LpiBatchOne,
+        (Variant::Normal, Some(_)) => Variant::LpiBatchOneWide,
+        (other, _) => other,
     };
     once(&BUILDS, variant, || build_kernel(variant))
 }

@@ -70,6 +70,11 @@ break-lpi-gate-priority = ["kcore/break-lpi-gate-priority"]
 break-lpi-gate-hand-off = []
 break-lpi-gate-bound-only = []
 break-its-selftest-ignore = ["its-int-drop"]
+# A private measurement image, never a release (stafeto#937): after the boot
+# check of the ITS each CPU takes one LPI a window of 250 us, so that the gate
+# closes under an ordinary load; `lpi-window-1ms` widens the window to 1 ms.
+lpi-batch-one = []
+lpi-window-1ms = ["lpi-batch-one"]
 # Each CPU takes the LPI of the self-test 200 ms late, as on a host that takes
 # its vCPU away for that long: MSI must stay on (xtask its-drop).
 its-int-late = ["its-int"]
