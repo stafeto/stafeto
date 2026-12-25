@@ -379,14 +379,6 @@ feature kcore/break-kani-refund
 feature kcore/break-kani-retire
 feature kcore/break-kani-reuse
 feature kcore/break-kani-transfer
-feature kcore/break-model-bell
-feature kcore/break-model-grace
-feature kcore/break-model-head
-feature kcore/break-model-mark
-feature kcore/break-model-post
-feature kcore/break-model-publish
-feature kcore/break-model-ring
-feature kcore/break-model-take
 feature kcore/break-stamps-portion
 feature kcore/break-stamps-wrap
 feature kernel/break-detail-copy-live-index

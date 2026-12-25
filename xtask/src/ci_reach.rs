@@ -749,6 +749,21 @@ fn workflow_words(root: &Path) -> Vec<String> {
         .collect()
 }
 
+/// The `break-model-*` features of `kcore` that `tools/interleave.py` builds, the script of the
+/// command `interleave`: the first word of each pair of its list of controls.
+fn interleave_breaks(script: &str) -> BTreeSet<String> {
+    let list = script
+        .split_once("for feature, test in [")
+        .and_then(|(_, rest)| rest.split_once("]:"))
+        .expect("the list of controls of tools/interleave.py")
+        .0;
+    list.split("(\"")
+        .skip(1)
+        .filter_map(|pair| pair.split_once('"'))
+        .map(|(name, _)| format!("kcore/break-model-{name}"))
+        .collect()
+}
+
 fn inventory() -> Inventory {
     let root = crate::root();
     let src = root.join("xtask/src");
@@ -882,6 +897,12 @@ fn inventory() -> Inventory {
             on.extend(more);
         }
     };
+    let mut request_words = request_words;
+    // A walk of Rust sources cannot read the script that the command `interleave` runs.
+    if out.commands.get("interleave") == Some(&Runs::Request) {
+        let script = std::fs::read_to_string(root.join("tools/interleave.py")).expect("the script");
+        request_words.extend(interleave_breaks(&script));
+    }
     let in_request = reached(&request_words);
     let in_nightly = reached(&nightly_words);
     for name in features.keys() {
