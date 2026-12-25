@@ -33,6 +33,7 @@ stream step: tools tests
 stream step: no Cyrillic
 stream step: fmt
 stream step: clippy
+stream step: clippy kernel
 stream step: host tests
 stream step: os-test headers
 stream step: POSIX coverage
@@ -61,6 +62,14 @@ quiet boot: init tests 2G
 quiet boot: init tests GICv3
 quiet boot: init tests EL2
 quiet step: timing boots
+tail step: pi5-feed
+tail step: pi5-feed breaks
+tail step: pi5-rp1
+tail step: pi5-rp1 break
+tail step: pi5-dialog
+tail step: pi5-dialog-break
+tail step: posix-so tls-break
+tail step: posix-so tls-mark
 tail step: trace plugin
 tail step: wcet bound
 tail step: measures
@@ -122,6 +131,7 @@ lane 0: budget-hog
 lane 0: budget-journal
 lane 0: budget-breaks probes
 lane 0: budget-breaks kernels
+lane 0: budget-breaks kernels 2
 lane 0: budget-breaks stint
 lane 0: budget-breaks log-wake
 lane 0: budget-breaks lent
@@ -244,6 +254,7 @@ lane 0: init end off
 lane 0: init end reset
 lane 0: watchdog probe
 lane 0: watchdog breaks
+lane 0: watchdog breaks kernel
 lane 0: power button
 lane 0: power button seen break
 lane 0: power button GICv3
@@ -309,6 +320,8 @@ lane 0: data-posix write
 lane 0: data-fast
 lane 0: data-fast breaks
 lane 0: data-atomic
+lane 0: data-posix atomic-break
+lane 0: data-posix crash
 lane 0: data-steps
 lane 0: layer-names-probe
 lane 0: layer-names-probe steps
@@ -324,6 +337,8 @@ lane 0: layer-posix write breaks
 lane 0: layer-posix copy
 lane 0: layer-posix copy breaks
 lane 0: layer-posix copy race
+lane 0: layer-posix copyfull
+lane 0: layer-posix copyfull breaks
 lane 0: layer-posix copy full
 lane 0: layer-posix copy full breaks
 lane 0: layer-posix restart
@@ -392,12 +407,15 @@ lane 0: net-otel-live breaks
 lane 0: net-ssh
 lane 0: net-wget
 lane 0: net-ntp
+lane 0: net-ntp far
+lane 0: net-ntp rest
 lane 0: net-ntp breaks
 lane 0: net-ec2-key
 lane 0: net-cwrelay off
 lane 0: net-cwrelay on
 lane 0: net-cwrelay slow
 lane 0: net-cwrelay restart
+lane 0: net-cwrelay traced
 lane 0: net-wgd
 lane 0: net-wgd break
 lane 0: net-wgd break-methods
