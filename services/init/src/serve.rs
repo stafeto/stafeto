@@ -46,6 +46,7 @@ use core::fmt;
 use core::mem;
 use core::mem::ManuallyDrop;
 use init::PAGE;
+use init::feed;
 use init::labels::Labels;
 use init::overrun::Overruns;
 use init::quota::{self, Start};
@@ -452,6 +453,20 @@ pub struct Init {
     /// The boot data exchange of the VPN image: the schedule of its poll jobs and its timer.
     #[cfg(feature = "vpn-boot-data")]
     boot: Option<Boot>,
+    /// The timer of the feed of the kernel's watchdog, in an image that arms
+    /// it (`start_feed`).
+    feed: Option<Feed>,
+}
+
+/// The feed of the kernel's watchdog (init::feed): the label of its timer, the
+/// timer with the view of init's channel it is made through.
+struct Feed {
+    label: u64,
+    timer: Handle<Timer>,
+    _view: Handle<Channel>,
+    /// The feeds since every service started, which the probe of a hang
+    /// counts.
+    ticks_up: u32,
 }
 
 /// The schedule of the boot data exchange (`init::bootdata`), the label of its timer, the timer
@@ -525,7 +540,83 @@ impl Init {
             stamps: Stamps::new(),
             #[cfg(feature = "vpn-boot-data")]
             boot: None,
+            feed: None,
         }
+    }
+
+    /// Arms the kernel's watchdog and the timer that feeds it, in an image
+    /// built for it (init::feed::ARMS). The timer is at the level of init's
+    /// main thread, so the feed comes exactly while that loop takes what comes
+    /// to its channel.
+    pub fn start_feed(&mut self) {
+        if !feed::ARMS {
+            return;
+        }
+        let Some(label) = self.labels.next() else {
+            println!("init: no label to feed the watchdog, which stays unarmed");
+            return;
+        };
+        let slot = if cfg!(feature = "break-wdog-low-slot") {
+            32
+        } else {
+            MAIN
+        };
+        let made = sys::handle_label(&self.channel, Rights::RECEIVE, label, slot)
+            .and_then(|view| sys::timer_create(&view, slot).map(|timer| (view, timer)));
+        let (view, timer) = match made {
+            Ok(made) => made,
+            Err(e) => {
+                println!("init: no timer to feed the watchdog, which stays unarmed: {e:?}");
+                return;
+            }
+        };
+        self.feed = Some(Feed {
+            label,
+            timer,
+            _view: view,
+            ticks_up: 0,
+        });
+        self.arm_watchdog();
+    }
+
+    /// Starts the thread of a probe of the feed (crate::feed_probe).
+    #[cfg(any(feature = "wdog-load", feature = "break-wdog-feed-thread"))]
+    pub fn start_feed_probe(&self) {
+        crate::feed_probe::start(&self.own, &self.resource);
+    }
+
+    /// Arms or feeds the watchdog and sets the timer of the next feed.
+    fn arm_watchdog(&mut self) {
+        let Some(own) = self.feed.as_ref() else {
+            return;
+        };
+        if let Err(e) = feed::until_stored(|| sys::watchdog(&self.resource, feed::PERIOD_NS)) {
+            println!("init: the watchdog is not fed: {e:?}");
+        }
+        if let Err(e) = sys::timer_set(&own.timer, now() + feed::INTERVAL_NS) {
+            println!("init: no next feed of the watchdog, which resets the machine: {e:?}");
+        }
+    }
+
+    /// The timer of the feed expired.
+    fn feed_tick(&mut self) {
+        if cfg!(feature = "break-wdog-stop-unfed") && self.stopping.is_some() {
+            return;
+        }
+        // The planted hang: init blocks in a call nobody answers, as a real
+        // hang does, five feeds after every service started.
+        let up = self.started == table::table().len();
+        if cfg!(feature = "wdog-hang-loop")
+            && self.feed.as_mut().is_some_and(|f| {
+                f.ticks_up += u32::from(up);
+                f.ticks_up == 5
+            })
+        {
+            println!("init: the probe blocks the main loop");
+            let hole = sys::channel_create(1).expect("a channel of the probe");
+            let _ = sys::receive(&hole);
+        }
+        self.arm_watchdog();
     }
 
     /// Takes a stamp of the boot timeline (init::stamps) of the record at `place`, at `ticks` of
@@ -1008,6 +1099,11 @@ impl Init {
             }
             let next = shutdown::wave(table::table(), self.unfinished());
             if next == 0 {
+                // The planted long stop: the feed's timer brings init here
+                // again.
+                if cfg!(feature = "wdog-hold-stop") && now() < stopping.began + 15 * S {
+                    return;
+                }
                 self.finish(stopping);
             }
             self.start_wave(next, stopping);
@@ -3199,6 +3295,9 @@ impl Service<1> for Init {
             #[cfg(feature = "vpn-boot-data")]
             Source::Timer if self.boot.as_ref().is_some_and(|b| b.label == n.label) => {
                 self.boot_tick();
+            }
+            Source::Timer if self.feed.as_ref().is_some_and(|f| f.label == n.label) => {
+                self.feed_tick();
             }
             Source::Timer => {
                 if let Some(place) = self.timed(n.label) {

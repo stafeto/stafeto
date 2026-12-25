@@ -690,6 +690,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     // The group `budgets` runs them one at a time: its step took 1,327 s in the run of 3 December,
     // 30 s of which the first probe's lines span.
     ("service-budget", 13),
+    ("budget-hog", 30),
     // The parts of `budget-breaks` (`budget_hog::PARTS`), in seconds on the Mac: the run of 13
     // December with its builds warm and a margin for a build.
     ("budget-breaks probes", 55),
@@ -786,6 +787,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("quota refund", 40),
     ("llq kernel", 116),
     ("lpi gate", 90),
+    ("net-ntp", 653),
+    ("net-ntp breaks", 360),
     ("net-wget", 31),
     ("posix-net instances smp 2", 28),
     ("posix-random-rejoin-steps", 36),
@@ -824,7 +827,7 @@ const KERNEL_PREFIXES: &[&str] = &[
 /// `budget-breaks` is a job for each of its parts (`budget_hog::PARTS`), and every name that starts
 /// with it is a budget probe.
 fn is_budget(name: &str) -> bool {
-    name == "service-budget" || name.starts_with("budget-breaks")
+    matches!(name, "service-budget" | "budget-hog") || name.starts_with("budget-breaks")
 }
 
 /// The long or load-heavy probes: floods of connections, boots of many crash points or of
@@ -3063,7 +3066,7 @@ mod tests {
             nightly,
         } = split(&names);
         assert!(!kernel.is_empty());
-        let mut parts = vec!["service-budget"];
+        let mut parts = vec!["service-budget", "budget-hog"];
         parts.extend(budget_hog::PARTS.iter().map(|(name, _)| *name));
         assert_eq!(budgets, parts);
         assert_eq!(
@@ -3079,6 +3082,8 @@ mod tests {
                 "net-otel-live breaks",
                 "net-ssh",
                 "net-wget",
+                "net-ntp",
+                "net-ntp breaks",
                 "net-ec2-key",
                 "net-cwrelay off",
                 "net-cwrelay on",

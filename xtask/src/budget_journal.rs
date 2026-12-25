@@ -266,19 +266,16 @@ pub fn breaks() -> Result<(), String> {
             "break-overrun-log-each",
         ),
     ] {
-        match probe(name, programs).and_then(|j| verdict(&j)) {
-            Err(e) => println!("budget-breaks: {feature} is caught by the probe ({e})"),
-            Ok(()) => return Err(format!("the break {feature} passed the journal probe")),
-        }
+        let result = probe(name, programs).and_then(|j| verdict(&j));
+        let e = crate::caught::probe(result, feature, "lines of the hog's budget by the second")?;
+        println!("budget-breaks: {feature} is caught by the probe ({e})");
         let out =
             std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
                 .current_dir(crate::root())
                 .args(["test", "-p", "init", "--lib", "--features", feature])
                 .output()
                 .map_err(|e| format!("cargo test: {e}"))?;
-        if out.status.success() {
-            return Err(format!("the host tests of init passed with {feature}"));
-        }
+        crate::caught::host_tests(&out, feature)?;
         println!("budget-breaks: {feature} fails the host tests of init");
     }
     Ok(())

@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! System-wide realtime anchor. Starts at 2026-01-01 00:00:00 UTC until explicitly set.
+//! The system-wide CLOCK_REALTIME: its page, which every reader maps (proto_clock::page), and
+//! who may change it. Starts at 2026-01-01 00:00:00 UTC until explicitly set.
 #![no_std]
 #![no_main]
 use core::cell::UnsafeCell;
 use core::mem::ManuallyDrop;
 use core::sync::atomic::{AtomicU64, Ordering};
 use posix_credentials::known::Known;
-use posix_time::{Clock, Error, History, Snapshot, Time};
-use proto_clock::Method;
-use proto_clock::page;
+use posix_time::{Clock, Error, Snapshot, Time};
+use proto_clock::page::{self, Anchor};
+use proto_clock::{Method, adjust};
 use proto_init::ServiceArgs;
 use proto_wire::Status;
 use proto_wire::clones::Clones;
@@ -105,7 +106,9 @@ fn main(_: u64) -> u64 {
     let Ok(page) = Page::new(&start.process) else {
         return 6;
     };
-    page.publish(&clock);
+    if page.publish(None, |_| Some(clock.place())).is_none() {
+        return 7;
+    }
     let config = Config {
         issued: 0,
         heartbeat: Some(Heartbeat {
@@ -141,10 +144,10 @@ fn main(_: u64) -> u64 {
     );
     5
 }
+/// A session that hears of each change of the calendar.
 struct Watch {
     label: u64,
     channel: Handle<Channel>,
-    history: History,
 }
 /// What the service knows of the process behind a session: a copy of its
 /// identity session of the process service, which a SET of the session
@@ -314,8 +317,7 @@ impl Clocks {
 /// Where the service maps its page of the anchor.
 const PAGE_ADDRESS: usize = 0x0E00_0000;
 
-/// The page of the CLOCK_REALTIME anchor (proto_clock::page): the service
-/// writes it, every POSIX process maps it to read.
+/// The page of CLOCK_REALTIME (proto_clock::page): the service writes it, every reader maps it.
 struct Page {
     memory: Handle<Memory>,
 }
@@ -330,6 +332,7 @@ impl Page {
             PAGE_ADDRESS,
             rt::abi::Access::ReadWrite,
         )?;
+        Self::word(page::LAYOUT).store(page::LAYOUT_VERSION, Ordering::Release);
         Ok(Self { memory })
     }
     fn word(offset: usize) -> &'static AtomicU64 {
@@ -337,26 +340,57 @@ impl Page {
         // service's life; its words are aligned.
         unsafe { &*((PAGE_ADDRESS + offset) as *const AtomicU64) }
     }
-    /// Writes the anchor of `clock` into the place readers do not look at,
-    /// then moves the counter to it.
-    fn publish(&self, clock: &Clock) {
-        let anchor = clock.anchor();
-        let value = anchor.time.value().expect("valid stored calendar anchor");
-        let sequence = Self::word(page::SEQUENCE).load(Ordering::Relaxed);
-        let place = page::PLACES + ((sequence + 1) % 2) as usize * page::PLACE_SIZE;
-        // The writes of the place come after the last move of the counter
-        // for every processor: a reader that saw that move and reads this
-        // place (as sequence s+2 later) never mixes it with the old one, as
-        // Linux's write of a latch (smp_wmb) keeps it. One processor needs
-        // no barrier; several do.
-        core::sync::atomic::fence(Ordering::Release);
-        Self::word(place + page::LOW).store(value as u64, Ordering::Relaxed);
-        Self::word(place + page::HIGH).store((value >> 64) as u64, Ordering::Relaxed);
-        Self::word(place + page::MONO).store(anchor.mono, Ordering::Relaxed);
-        Self::word(place + page::GENERATION).store(anchor.generation, Ordering::Relaxed);
-        Self::word(page::SEQUENCE).store(sequence + 1, Ordering::Release);
+    /// `page::publish` into this page: the place the publication made, or nothing when the
+    /// service was preempted at each attempt.
+    fn publish(
+        &self,
+        old: Option<Anchor>,
+        build: impl FnMut(u64) -> Option<page::Place>,
+    ) -> Option<page::Place> {
+        page::publish(&mut Mapped, old, build)
     }
 }
+
+/// The writer of the service's mapping of the page.
+struct Mapped;
+impl page::Writer for Mapped {
+    fn now_ns(&mut self) -> u64 {
+        now()
+    }
+    fn sequence(&mut self) -> u64 {
+        Page::word(page::SEQUENCE).load(Ordering::Relaxed)
+    }
+    fn store(&mut self, offset: usize, word: u64) {
+        Page::word(offset).store(word, Ordering::Relaxed);
+    }
+    fn commit(&mut self, sequence: u64, limit: u64) -> bool {
+        let limit = rt::time::ns_to_ticks(limit);
+        #[cfg(feature = "publish-delay")]
+        stall();
+        // The break of the probe: the counter is stored whatever the time and whatever
+        // happened since the place was written.
+        #[cfg(feature = "break-publish-late")]
+        {
+            let _ = limit;
+            Page::word(page::SEQUENCE).store(sequence.wrapping_add(1), Ordering::Release);
+            return true;
+        }
+        #[allow(unreachable_code)]
+        rt::time::store_release_before(Page::word(page::SEQUENCE), sequence.wrapping_add(1), limit)
+    }
+}
+
+/// The probes of the publication: 5 ms between the words of a place and the store of the
+/// counter in the first attempts.
+#[cfg(feature = "publish-delay")]
+fn stall() {
+    static ATTEMPTS: AtomicU64 = AtomicU64::new(0);
+    if ATTEMPTS.fetch_add(1, Ordering::Relaxed).is_multiple_of(2) {
+        let until = now() + 5_000_000;
+        while now() < until {}
+    }
+}
+
 impl Clocks {
     fn clone_session(&mut self, r: &mut Request<'_>) -> Answer {
         let Ok(label) = self.clones.give(OWN, r.label()) else {
@@ -378,10 +412,68 @@ impl Clocks {
         }
     }
 
-    fn record(&mut self, value: i128) {
-        for watch in self.watches.iter_mut().flatten() {
-            watch.history.see(value);
+    /// Makes `change` to a copy of the clock and publishes it, the calendar going on from the
+    /// old one with no step back when `joined`; the service takes the copy when the page has it.
+    /// `AGAIN` when the publication did not get through, with nothing changed.
+    fn publish(
+        &mut self,
+        joined: bool,
+        change: impl Fn(&mut Clock, u64) -> Result<(), Error>,
+    ) -> Result<(), Status> {
+        let current = self.clock;
+        let mut next = current;
+        let mut failed = None;
+        let place = self.page.publish(joined.then(|| current.anchor()), |from| {
+            next = current;
+            match change(&mut next, from) {
+                Ok(()) => Some(next.place()),
+                Err(error) => {
+                    failed = Some(error);
+                    None
+                }
+            }
+        });
+        match (place, failed) {
+            (Some(place), _) => {
+                next.published(place.anchor);
+                self.clock = next;
+                Ok(())
+            }
+            (None, Some(error)) => Err(code(error)),
+            (None, None) => Err(Status::from_code(proto_clock::AGAIN)),
         }
+    }
+    /// ADJUST: a change of the discipline is published (a step may take the calendar back, any
+    /// other change goes on from the old function); a mask of 0 reads. Each attempt of the
+    /// publication is a bounded piece of arithmetic, and there are at most
+    /// `page::PUBLISH_ATTEMPTS`.
+    fn adjust(&mut self, request: adjust::Request) -> Result<adjust::Reply, Status> {
+        let mut before = 0;
+        if request.mask != 0 {
+            let joined = request.mask & adjust::mask::STEP == 0;
+            let rest = core::cell::Cell::new(0);
+            self.publish(joined, |clock, at| {
+                clock.adjust(request, at).map(|old| rest.set(old))
+            })?;
+            before = rest.get();
+            self.changed();
+        }
+        let tick = now();
+        let mut state = self.clock.state(tick);
+        if request.mask & adjust::mask::SINGLESHOT != 0 {
+            state.singleshot = before;
+        }
+        let time = self
+            .clock
+            .get(proto_clock::REALTIME, tick)
+            .map_err(code)?
+            .time;
+        Ok(adjust::Reply {
+            state,
+            seconds: time.seconds,
+            nanos: time.nanos as u32,
+            generation: self.clock.anchor().generation,
+        })
     }
     fn changed(&mut self) {
         for slot in &mut self.watches {
@@ -394,13 +486,15 @@ impl Clocks {
         }
     }
 }
+fn code(error: Error) -> Status {
+    Status::from_code(match error {
+        Error::Invalid => proto_clock::INVALID,
+        Error::Overflow => proto_clock::OVERFLOW,
+        Error::Full => proto_clock::FULL,
+    })
+}
 fn status(result: Result<(), Error>) -> Answer {
-    Answer::Status(Status::from_code(match result {
-        Ok(()) => 0,
-        Err(Error::Invalid) => proto_clock::INVALID,
-        Err(Error::Overflow) => proto_clock::OVERFLOW,
-        Err(Error::Full) => proto_clock::FULL,
-    }))
+    Answer::Status(result.map_or_else(code, |()| Status::Ok))
 }
 fn snapshot(r: &mut Request<'_>, value: Snapshot) -> Answer {
     let w = r.reply();
@@ -442,18 +536,9 @@ impl Service<0> for Clocks {
             let Some(index) = index else {
                 return status(Err(Error::Full));
             };
-            let current = self
-                .clock
-                .current(now())
-                .expect("clock counter progression");
-            let mut history = self.watches[index]
-                .as_ref()
-                .map_or(History::new(current), |w| w.history);
-            history.see(current);
             self.watches[index] = Some(Watch {
                 label: r.label(),
                 channel,
-                history,
             });
             return Answer::Status(Status::Ok);
         }
@@ -485,7 +570,8 @@ impl Service<0> for Clocks {
             }
             return self.clone_session(r);
         }
-        if r.handles.len() > usize::from(r.method() == Method::Set as u16) {
+        let privileged = r.method() == Method::Set as u16 || r.method() == Method::Adjust as u16;
+        if r.handles.len() > usize::from(privileged) {
             return Answer::Status(Status::BadSize);
         }
         let offered = r.handles.take::<Channel>(0).ok();
@@ -520,61 +606,30 @@ impl Service<0> for Clocks {
                 if !self.may_set(r.label(), offered) {
                     return Answer::Status(Status::from_code(proto_clock::PERMISSION));
                 }
-                let generation = self.clock.anchor().generation;
-                let tick = now();
-                self.record(self.clock.current(tick).expect("calendar before setting"));
-                let result = self.clock.set(time, tick);
-                if result.is_ok() && self.clock.anchor().generation != generation {
-                    self.page.publish(&self.clock);
-                    self.record(self.clock.current(tick).expect("calendar after setting"));
-                    self.changed();
+                match self.publish(false, |clock, at| clock.set(time, at)) {
+                    Ok(()) => {
+                        self.changed();
+                        Answer::Status(Status::Ok)
+                    }
+                    Err(status) => Answer::Status(status),
                 }
-                status(result)
             }
-            Some(Method::Anchor | Method::Observe) => {
-                let observe = r.method() == Method::Observe as u16;
-                if body.finish().is_err() {
+            Some(Method::Adjust) => {
+                let Ok(request) = adjust::Request::read(body) else {
                     return Answer::Status(Status::BadSize);
-                }
-                let mut anchor = self.clock.anchor();
-                let peak = if observe {
-                    let current = self
-                        .clock
-                        .current(now())
-                        .expect("observed calendar progression");
-                    let Some(watch) = self
-                        .watches
-                        .iter_mut()
-                        .flatten()
-                        .find(|w| w.label == r.label())
-                    else {
-                        return Answer::Status(Status::Kernel(rt::abi::Error::BadState));
-                    };
-                    let observation = watch.history.take(current, anchor);
-                    anchor = observation.anchor;
-                    Some(observation.peak as u128)
-                } else {
-                    None
                 };
-                let w = r.reply();
-                if w.u32(0)
-                    .and_then(|()| w.u64(anchor.time.seconds as u64))
-                    .and_then(|()| w.u64(anchor.time.nanos as u64))
-                    .and_then(|()| w.u64(anchor.mono))
-                    .and_then(|()| w.u64(anchor.resolution))
-                    .and_then(|()| w.u64(anchor.generation))
-                    .is_err()
-                {
-                    return Answer::Status(Status::BadSize);
+                if request.mask != 0 && !self.may_set(r.label(), offered) {
+                    return Answer::Status(Status::from_code(proto_clock::PERMISSION));
                 }
-                if let Some(peak) = peak
-                    && w.u64((peak >> 64) as u64)
-                        .and_then(|()| w.u64(peak as u64))
-                        .is_err()
-                {
-                    return Answer::Status(Status::BadSize);
+                match self.adjust(request) {
+                    Ok(reply) => {
+                        if reply.write(r.reply()).is_err() {
+                            return Answer::Status(Status::BadSize);
+                        }
+                        Answer::Reply(Outgoing::new())
+                    }
+                    Err(status) => Answer::Status(status),
                 }
-                Answer::Reply(Outgoing::new())
             }
             Some(Method::Page) => {
                 if body.finish().is_err() {

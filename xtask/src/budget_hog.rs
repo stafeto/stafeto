@@ -494,28 +494,41 @@ pub fn breaks() -> Result<(), String> {
 
 /// The budget probe on each kernel with a break in the budgets.
 fn probe_breaks() -> Result<(), String> {
-    for (variant, what) in [
-        (Variant::BudgetOff, "a bind that binds nothing"),
+    for (variant, what, words) in [
+        (
+            Variant::BudgetOff,
+            "a bind that binds nothing",
+            "us in a window of 1 ms: over ",
+        ),
         (
             Variant::BudgetSlotKeeps,
             "a boost of a notification that outlives the budget",
+            "the boost of a notification outlived the budget",
         ),
-        (Variant::BudgetRefill, "a replenishment that never applies"),
+        (
+            Variant::BudgetRefill,
+            "a replenishment that never applies",
+            "its budget did not come back",
+        ),
         (
             Variant::BudgetKeepLevel,
             "a thread that keeps its level when its budget is gone",
+            "us in a window of 1 ms: over ",
         ),
         (
             Variant::BudgetForgiveLoan,
             "a server whose work for a client is not lent to it",
+            "its work was not lent to the client",
         ),
         (
             Variant::BudgetNoQueueLift,
             "a request that queues behind a server without a budget and does not lift it",
+            "the request that queued did not lift it",
         ),
         (
             Variant::BudgetOverrunSilent,
             "an overrun that posts nothing to the budget's place",
+            "the place of the hog's budget got",
         ),
     ] {
         // On four CPUs, so that the loan phase with the service on another
@@ -528,10 +541,9 @@ fn probe_breaks() -> Result<(), String> {
         } else {
             1
         };
-        match probe(variant, cpus).and_then(|n| verdict(&n, cpus)) {
-            Err(e) => println!("budget-breaks: {what} is caught ({e})"),
-            Ok(()) => return Err(format!("the break ({what}) passed the probe")),
-        }
+        let result = probe(variant, cpus).and_then(|n| verdict(&n, cpus));
+        let e = crate::caught::probe(result, what, words)?;
+        println!("budget-breaks: {what} is caught ({e})");
     }
     Ok(())
 }
@@ -553,6 +565,26 @@ fn kernel_breaks() -> Result<(), String> {
             Variant::BudgetNoQueueLiftTest,
             "a_request_that_queues_lifts_a_demoted_server_of_its_cpu",
             "a request that queues and does not lift the server",
+        ),
+        (
+            Variant::BudgetBlockedNoEventTest,
+            "a_budget_that_runs_out_in_a_send_is_replenished_while_the_client_waits",
+            "a budget that runs out in a send and sets no replenishment event",
+        ),
+        (
+            Variant::RequeueNoHolderLiftTest,
+            "a_replenished_client_in_the_queue_lifts_the_holder",
+            "a sender that rises in the queue and lifts no holder",
+        ),
+        (
+            Variant::LiftNoRiseTest,
+            "a_lift_over_a_cycle_between_two_cpus_ends",
+            "a lift that goes round a cycle of two CPUs",
+        ),
+        (
+            Variant::FireLiftWeightTest,
+            "a_thread_at_63_runs_between_the_firings_of_budgets",
+            "a portion of firings that takes more than one budget",
         ),
         (
             Variant::BudgetOverrunSilentTest,
@@ -631,7 +663,15 @@ fn kernel_breaks() -> Result<(), String> {
         ),
     ] {
         let a = build(variant)?;
-        let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
+        // The cycle of the lift needs a second CPU.
+        let cpus = if variant == Variant::LiftNoRiseTest {
+            2
+        } else {
+            qemu::cpus()
+        };
+        let mut cmd = qemu::on_cpus(cpus, || {
+            qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image))
+        });
         cmd.args(qemu::HEADLESS);
         let o = qemu::run_until(cmd, Duration::from_secs(300), None)?;
         let report = qemu::parse_report(&o.lines);
@@ -682,9 +722,7 @@ fn kcore_breaks(features: &[&str]) -> Result<(), String> {
                 .args(["test", "-p", "kcore", "--features", feature])
                 .output()
                 .map_err(|e| format!("cargo test: {e}"))?;
-        if out.status.success() {
-            return Err(format!("the host tests of kcore passed with {feature}"));
-        }
+        crate::caught::host_tests(&out, feature)?;
         println!("budget-breaks: {feature} fails the host tests");
     }
     Ok(())
@@ -718,6 +756,8 @@ fn host_breaks_rest() -> Result<(), String> {
         "break-budget-exit-no-charge",
         "break-budget-early-replenish",
         "break-budget-full-queue-delay",
+        "break-budget-blocked-no-event",
+        "break-fire-lift-weight",
     ])?;
     stint_visit_host_break()?;
     // The copy of the RAM file service: the host test against a plain copy fails when the tail
@@ -735,9 +775,7 @@ fn host_breaks_rest() -> Result<(), String> {
         ])
         .output()
         .map_err(|e| format!("cargo test: {e}"))?;
-    if out.status.success() {
-        return Err("the host test of the copy of ramfs passed with break-fastmem-step".into());
-    }
+    crate::caught::host_tests(&out, "break-fastmem-step")?;
     println!("budget-breaks: break-fastmem-step fails the host test of the copy of ramfs");
     // init's table check: budgets that take all of a CPU must be refused, and a service below the
     // `calls_at` of its client must be refused (rule 6.6 holds a service to `calls_at` and the
@@ -755,11 +793,7 @@ fn host_breaks_rest() -> Result<(), String> {
                 .args(["test", "-p", "init", "--lib", "--features", feature])
                 .output()
                 .map_err(|e| format!("cargo test: {e}"))?;
-        if out.status.success() {
-            return Err(format!(
-                "the host tests of init passed with {feature} ({what})"
-            ));
-        }
+        crate::caught::host_tests(&out, &format!("{feature} ({what})"))?;
         println!("budget-breaks: {feature} fails the host tests of init");
     }
     // The consumers' share of the switch (#877): with `break-consumer-share-over-budget` it is
@@ -871,9 +905,7 @@ pub fn stint_visit_host_break() -> Result<(), String> {
         .args(["test", "-p", "kcore", "--features", "break-stint-visit"])
         .output()
         .map_err(|e| format!("cargo test: {e}"))?;
-    if out.status.success() {
-        return Err("the host tests of kcore passed with break-stint-visit".into());
-    }
+    crate::caught::host_tests(&out, "break-stint-visit")?;
     let text = String::from_utf8_lossy(&out.stdout);
     for name in STINT_VISIT_HOST_TESTS {
         let line = format!("test sched::tests::{name} ... FAILED");

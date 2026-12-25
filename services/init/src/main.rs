@@ -16,6 +16,8 @@
 #![no_std]
 #![no_main]
 
+#[cfg(any(feature = "wdog-load", feature = "break-wdog-feed-thread"))]
+mod feed_probe;
 mod relay;
 mod serve;
 mod worker;
@@ -80,6 +82,11 @@ fn main(_: u64) -> u64 {
     }
     if cfg!(feature = "end-panic") {
         return 1;
+    }
+    // The planted fault: the watchdog armed before the table is checked, so
+    // that a refused table boots for ever.
+    if cfg!(feature = "break-wdog-arm-first") {
+        sys::watchdog(&init.resource, init::feed::PERIOD_NS).expect("init arms the watchdog");
     }
     let armed_probe = cfg!(any(
         feature = "wdog-arm-hang",
@@ -166,6 +173,11 @@ fn main(_: u64) -> u64 {
         programs,
     );
     service.stamp(init::stamps::Kind::Entry, 0, entry);
+    // The table is checked, and nothing runs yet: from here on a machine
+    // whose init stops answering starts again.
+    service.start_feed();
+    #[cfg(any(feature = "wdog-load", feature = "break-wdog-feed-thread"))]
+    service.start_feed_probe();
     service.start(&channel, &order);
     #[cfg(feature = "steps")]
     {

@@ -127,13 +127,23 @@
 
 ## The kernel's watchdog over init
 
-The call `watchdog(resource, period_ns)` needs the right `WATCHDOG` of the system resource, which is the right to reset the machine; `init` alone holds it, and the copies of the resource it hands out leave it out. A period is 1 to 60 seconds. The first call arms the watchdog and each call feeds it; no call disarms it. A call that answers WOULD_BLOCK stored nothing and is made again. No image arms it yet (stafeto#998, step 1).
+The call `watchdog(resource, period_ns)` needs the right `WATCHDOG` of the system resource, which is the right to reset the machine; `init` alone holds it, and the copies of the resource it hands out leave it out. A period is 1 to 60 seconds. The first call arms the watchdog and each call feeds it; no call disarms it. A call that answers WOULD_BLOCK stored nothing and is made again.
 
 A period without a feed gets a quarter more, so that a jump of the counter does not reset a sound machine. The next expiry prints `stafeto: watchdog: no feed for N ms, resetting` and asks PSCI `SYSTEM_RESET`. If another quarter passes, because the report stuck, a CPU resets without printing. Every CPU looks at the deadline in its timer interrupt. From the arming on, a panic ends in a reset (`INIT_END_OFF` still powers off), and a panic inside a panic on the same CPU resets without a report. Another CPU that panics, during the report of a panic or of an exception of the kernel, waits for the first report, and ends it by the deadline if it sticks. The deadline is kept with up to 3 ticks of the counter of error. `stafeto.watchdog=off` on the kernel's command line takes the call and arms nothing.
 
 Out of its reach: a hang before the first call; every CPU stuck with interrupts masked, or the single CPU of a one-CPU machine; a CPU that has run no thread since the arming, which looks only after its first scheduling decision; a kernel whose timer path is broken. A board's hardware watchdog covers these.
 
-`cargo xtask watchdog` runs the probes on QEMU, and `cargo xtask watchdog breaks` checks that each planted break fails its probe or kernel test.
+### Who arms it
+
+Init arms it in every image that ships, once its table is checked and before the first service starts: a table init refuses powers the machine off, once. The period is 30 seconds and the feed comes every 6 seconds from a timer of init's main loop, at init's own level, so the feed comes exactly while that loop takes what comes to its channel. It keeps coming while init stops the system. The probe images arm nothing. xtask builds init with the feature `watchdog` for every image whose table is no probe's and for the base, full and Raspberry Pi 5 images of the release (`xtask/src/armed.rs`), and QEMU runs such an image with `-no-reboot`, so that a panic ends the run at its report.
+
+An init or a kernel that fails therefore starts the machine again. An EC2 instance whose kernel or init fails starts again and goes on billing; nothing counts the boots or stops a loop of them (stafeto#998). The console of EC2 keeps the last 64 KB, so a loop of boots overwrites the report of the first.
+
+`stafeto.watchdog=off` turns it off where the machine has a command line (QEMU `-append`, `cmdline.txt` of the Raspberry Pi). The loader of the EFI images has none: `cargo xtask --no-watchdog ...` builds an image that arms nothing.
+
+A debugger that stops init stops the feed, and the machine starts again. The same holds on a Raspberry Pi 5 for the service `power` (program `wdog`), whose feed is the hardware watchdog's. A debug service has to refuse a session of either.
+
+`cargo xtask watchdog` runs the probes on QEMU, and `cargo xtask watchdog breaks` checks that each planted break fails its probe or test.
 
 ## A service is reported silent
 

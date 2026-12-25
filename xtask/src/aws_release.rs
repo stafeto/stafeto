@@ -10,9 +10,11 @@ const DISKS: [&str; 2] = ["root", "data"];
 
 /// The release build supplies both disks to the existing archive and checksum step.
 pub(crate) fn stage_disks() -> Result<(), String> {
+    crate::armed::refuse_off("aws-layered-check --stage-disks")?;
     let dir = crate::release::directory();
     crate::net_try::gate_aws_image(&crate::aws_boot_image()?)?;
     make_disk(&[], Variant::Normal, &dir.join("aws-root.raw"))?;
+    crate::armed::require(&dir.join("aws-root.raw"))?;
     data_image::make(&dir.join("aws-data.raw"), data_image::DEFAULT_SIZE)?;
     for kind in DISKS {
         let out = dir.join(format!("stage/aws-{kind}.raw.xz"));

@@ -5972,6 +5972,34 @@ static void names(void) {
 #include "accounts.c"
 #endif
 
+#if !CHANGE_STEPS
+/* The children of one crowd. */
+#define CROWD 20
+
+/* Two crowds of children that end by SIGKILL. The first one leaves the pages of the kernel's
+ * objects that the service pays for by the page and keeps for the next child, so the check
+ * compares the pool after the first crowd with the pool after the second. */
+static void two_crowds(void) {
+    pid_t pids[CROWD];
+    unsigned long long first = 0, before = stafeto_probe_pool();
+    for (int crowd = 0; crowd < 2; crowd++) {
+        int live = 0;
+        for (; live < CROWD; live++)
+            if (spawn(&pids[live], "sleep", NULL, NULL) != 0) break;
+        expect("the children of a crowd", live, CROWD);
+        for (int i = 0; i < live; i++) kill(pids[i], SIGKILL);
+        for (int i = 0; i < live; i++)
+            reap("one of a crowd", pids[i], 0, SIGKILL);
+        if (crowd == 0)
+            /* The slack is far under the quota of one child: the children's quotas are
+             * back, and the pages the service keeps fit in it. */
+            first = pool_back(before, 64 * 4096);
+        else
+            expect("the pool after the second crowd", pool_back(first, 0) >= first, 1);
+    }
+}
+#endif
+
 int main(int argc, char **argv) {
 #if NATIVE_SCOPES_LAUNCHER
     return native_scopes_supervisor();
@@ -5997,6 +6025,9 @@ int main(int argc, char **argv) {
         if (!failures) printf("posix-jobs: ok\n");
         return failures != 0;
     }
+#if !CHANGE_STEPS
+    two_crowds();
+#endif
     pid_t child = 0;
     int e = spawn(&child, "child", NULL, NULL);
     expect("spawn of procs-child", e, 0);

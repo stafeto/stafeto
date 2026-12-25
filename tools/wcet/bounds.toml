@@ -699,11 +699,11 @@ why = "a wait, under OBJ, while another CPU ends a copy of at most 960 bytes of 
 
 [[loop]]
 function = "kernel::channel::message::lift_servers"
-key = "001a869929b48b1f6e36cecd71c0d0ca"
-review = "core/src/cmp.rs:1916 core/src/iter/range.rs:900 core/src/iter/range.rs:985 kernel/src/channel/message.rs:1016 | add:0x3c8;add:4;add:4;ands:0x7fffffffffff;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::move_to;call:kernel::sched::boost;cmn:0x1;cmn:0x1;cmp:0x1;cmp:0x2;cmp:0x3ff;cmp:0x3ff;cmp:0x4;cmp:0x4;init:mov:0x9;init:mov:0xffff;sub:0x2;subs:0x1;tbz:0x3f;tbz:0x3f"
+key = "dca1e03676f33c89121d87f8c5af90f4"
+review = "kernel/src/channel/message.rs:1069 | add:0x1;add:0x1;add:0x308;add:0x38;add:0x3c8;add:0x60;add:0x60;add:0x8;add:4;add:4;add:4;add:4;add:5;ands:0x7fffffffffff;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::move_to;call:kernel::sched::boost;call:kernel::sched::boost;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x2;cmp:0x2;cmp:0x3;cmp:0x3ff;cmp:0x3ff;cmp:0x3ff;cmp:0x3ff;cmp:0x4;cmp:0x8;cmp:0xc;cmp:16;init:mov:-0x1;init:mov:0xffff;sub:0x2;sub:0x2;tbnz:0x3f;tbz:0x0;tbz:0x0;tbz:0x3f;tbz:0x3f;tbz:0x3f;tbz:0x3f;tbz:0x4"
 basis = "LIFT_DEPTH"
 bound = 8
-why = "moves a slot behind at most LIFT_DEPTH = 8 servers (spec 6.6): called from requeue, and from send when a request queues behind a server whose budget is gone (lift_holder)"
+why = "one walk over at most LIFT_DEPTH = 8 threads of a chain (spec 6.6), each the server of a request or the holder of the channel a sender waits in: called from requeue, and from send when a request queues"
 
 [[loop]]
 function = "kernel::channel::message::reply_on"
@@ -928,7 +928,11 @@ complete = "yes"
 [[path]]
 name = "firing of a level's timers"
 symbol = "kernel::timer::fire_at"
-measured = ["timer portions ticks: fire", "budget notice firing ticks: eight"]
+measured = [
+    "timer portions ticks: fire",
+    "budget notice firing ticks: one",
+    "budget chain firing ticks: first",
+]
 complete = "yes"
 
 # The estimate covers `irq::deliver` and one turn that frees retired objects
@@ -1183,19 +1187,19 @@ why = "the 64 cache lines of one page"
 
 [[loop]]
 function = "kernel::timer::post_fired"
-key = "d6f8fd29efa539506f781702d61c8618"
-review = "core/src/option.rs:765 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/timer.rs:582 | add:0x1;add:0x3c8;add:0x3c8;add:0x60;add:0x60;add:0x60;add:0x8;add:0x8;add:0x8;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::move_to;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::move_to;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::relevel;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::server_op;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::server_op;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::server_op;call:kernel::channel::message::lift_servers;call:kernel::channel::message::raise;call:kernel::channel::source::post;call:kernel::channel::source::post;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x2;cmp:0x0;cmp:0x0;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x2;cmp:0x2;cmp:0x4;cmp:0x4;cmp:0x40;sub:0x2;sub:0x70;tbnz:0x0;tbz:0x0;tbz:0x0"
+key = "0ffe2377c2d89ecdb7a580d365ebf895"
+review = "core/src/option.rs:765 core/src/iter/adapters/fuse.rs:381 core/src/iter/adapters/fuse.rs:50 core/src/iter/adapters/flatten.rs:855 core/src/iter/adapters/flatten.rs:227 kernel/src/timer.rs:591 | add:0x1;add:0x3c8;add:0x3c8;add:0x60;add:0x60;add:0x60;add:0x8;add:0x8;add:0x8;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::move_to;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::move_to;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::relevel;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::server_op;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::server_op;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::server_op;call:kernel::channel::message::lift_servers;call:kernel::channel::message::raise;call:kernel::channel::source::post;call:kernel::channel::source::post;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x2;cmp:0x0;cmp:0x0;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x2;cmp:0x2;cmp:0x2;cmp:0x4;cmp:0x40;sub:0x2;sub:0x70;tbnz:0x0;tbz:0x0;tbz:0x0"
 basis = "FIRE_PORTION"
 bound = 8
-why = "the timers of one portion of a level's firing: kcore::timer::FIRE_PORTION = 8"
+why = "the entries of one portion of a level's firing: at most kcore::timer::FIRE_PORTION = 8, each weighing a unit at least"
 
 [[loop]]
 function = "kernel::timer::fire_at"
-key = "c74c3c8c08b64a2643a787aa1405e5dd"
-review = "kernel/src/timer.rs:539 | add:0x1;add:0x2c8;add:4;call:<kcore::timer::Heap<kernel::timer::Entry>>::remove;call:<kcore::timer::Levels<kernel::timer::Entry>>::left;cmp:0x8;guard:cmp:0x3f"
+key = "1b086d66fdfc52c018a9fbb2768c35b5"
+review = "karch/src/cpu.rs:134 kernel/src/arch/cpu.rs:78 kernel/src/local.rs:296 kernel/src/timer.rs:548 | add:0x1;add:0x2c8;add:4;call:<kcore::timer::Heap<kernel::timer::Entry>>::remove;call:<kcore::timer::Levels<kernel::timer::Entry>>::left;cmp:0x0;cmp:0x8;guard:cmp:0x3f;init:mov:0x8"
 basis = "FIRE_PORTION + 1"
 bound = 9
-why = "the timers a portion of a level's firing takes out of the heap: kcore::timer::FIRE_PORTION = 8, and the look that ends the loop (Firing::next)"
+why = "the entries a portion of a level's firing takes out of the heap: at most kcore::timer::FIRE_PORTION = 8, each weighing a unit at least, and the look that ends the loop (Firing::next)"
 
 [[loop]]
 function = "kernel::timer::fire_at"
@@ -1367,8 +1371,8 @@ why = "the units of one portion of the stage Threads: THREADS_PORTION = 12 and t
 
 [[loop]]
 function = "kernel::cleanup::portion"
-key = "bb293279d92d32d0def152abf8d68ebc"
-review = "kcore/src/sched.rs:207 kernel/src/process/control.rs:265 kernel/src/sched.rs:879 kernel/src/process/control.rs:251 kernel/src/process/teardown.rs:367 kernel/src/cleanup.rs:389 | add:0x1;add:0x1;add:0x486;add:0x60;add:4;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::wake;cmp:0x20;cmp:0x5;cmp:0x60;guard:cmn:0x2;guard:cmp:0x2;guard:cmp:0x3;guard:cmp:0x5;guard:tbz:0x7;init:sub:0x1"
+key = "3d384992c07c654c03184f64c75dc752"
+review = "kcore/src/sched.rs:207 kernel/src/process/control.rs:265 kernel/src/sched.rs:882 kernel/src/process/control.rs:251 kernel/src/process/teardown.rs:367 kernel/src/cleanup.rs:389 | add:0x60;call:kernel::sched::unpark;guard:cmn:0x2;guard:cmp:0x2;guard:cmp:0x3;guard:cmp:0x5;guard:tbz:0x7;init:mov:0x20;init:sub:0x1;subs:0x1"
 basis = "UNPARK_PORTION + 1"
 bound = 33
 why = "the threads of one portion of the continuation of a suspended process: UNPARK_PORTION = 32 and the look that ends the loop"
@@ -1870,8 +1874,8 @@ why = "SGI_PONG filters out the current CPU from the range: the range has at mos
 # Open loops, OBJ first. The path is one witness; these rows grant no bound.
 [[open]]
 function = "kernel::cmd::serve_all"
-key = "973c6955919bbce49d6c04393c9b9239"
-review = "kernel/src/cmd.rs:405 | add:0x10;add:0x3c8;add:0x3c8;add:0x4d8;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::move_to;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::move_to;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::exit;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::relevel;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::set_priority;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::start;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::wake;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::wake;call:<kcore::token::Table<kernel::thread::Thread, 1024>>::free;call:kernel::channel::message::lift_servers;call:kernel::channel::message::pay_loan;call:kernel::channel::message::raise;call:kernel::cleanup::push;call:kernel::cleanup::push;call:kernel::cmd::take_level;cmn:0x1;cmn:0x1;cmn:0x1;cmp:0x0;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x4;cmp:0x400;cmp:0x5;cmp:0xc;init:add:4;init:mov:0xffff;init:movk:0xa5a5, lsl #16;sub:0x1;sub:0x2;sub:0x58;sub:0xa0;subs:0x1;subs:0x1;tbnz:0x0;tbz:0x0;tbz:0x0;tbz:0x1;tbz:0x1;tbz:0x1;tbz:0x1;tbz:0x1;tbz:0x2;tbz:0x28;tbz:0x28;tbz:0x5;tst:0x100;tst:0x18;tst:0x3;tst:0xffff;tst:0xffff"
+key = "6c7dcc2750b5c6ebe5f3c10d7d4afa36"
+review = "kernel/src/cmd.rs:405 | add:0x10;add:0x10;add:0x308;add:0x3c8;add:0x4d8;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::move_to;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::exit;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::relevel;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::set_priority;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::start;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::wake;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::wake;call:<kcore::token::Table<kernel::thread::Thread, 1024>>::free;call:kernel::channel::message::lift_servers;call:kernel::channel::message::pay_loan;call:kernel::channel::message::raise;call:kernel::cleanup::push;call:kernel::cleanup::push;call:kernel::cmd::take_level;cmn:0x1;cmn:0x1;cmn:0x1;cmp:0x0;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x2;cmp:0x400;cmp:0x5;cmp:0xc;init:add:4;init:mov:0xffff;sub:0x1;sub:0x2;sub:0x58;sub:0xa0;subs:0x1;subs:0x1;tbnz:0x0;tbz:0x0;tbz:0x0;tbz:0x1;tbz:0x1;tbz:0x1;tbz:0x1;tbz:0x1;tbz:0x2;tbz:0x28;tbz:0x28;tbz:0x5;tst:0x100;tst:0x18;tst:0x3;tst:0xffff;tst:0xffff"
 source = "kernel/src/cmd.rs:405"
 path = "commands from other CPUs (SGI)"
 obj = "yes"
@@ -1879,8 +1883,8 @@ obj = "yes"
 [[open]]
 function = "kernel::timer::create"
 key = "93eaa7f928401af739bb9d5f9a9a30f6"
-review = "core/src/sync/atomic.rs:3398 core/src/sync/atomic.rs:3336 kcore/src/sync.rs:254 kernel/src/timer.rs:243 | add:0x1;guard:cmp:0x0;guard:cmp:0xbf;guard:tbnz:0x0;init:add:0x1"
-source = "kernel/src/timer.rs:243"
+review = "core/src/sync/atomic.rs:3398 core/src/sync/atomic.rs:3336 kcore/src/sync.rs:254 kernel/src/timer.rs:252 | add:0x1;guard:cmp:0x0;guard:cmp:0xbf;guard:tbnz:0x0;init:add:0x1"
+source = "kernel/src/timer.rs:252"
 path = "TimerCreate (24)"
 obj = "yes"
 

@@ -1372,6 +1372,22 @@ pub unsafe extern "C" fn stafeto_clock_settime(
     value(call(|| posix_abi::clock::settime(clock, time)).map(|()| 0)) as c_int
 }
 
+/// clock_adjtime: TIME_OK or TIME_ERROR, or a negated errno.
+///
+/// # Safety
+/// `tx` is a `struct timex` the caller may write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn stafeto_clock_adjtime(
+    clock: c_int,
+    tx: *mut posix_time::timex::Timex,
+) -> c_int {
+    // SAFETY: the caller's promise.
+    let Some(tx) = (unsafe { tx.as_mut() }) else {
+        return -EFAULT;
+    };
+    value(call(|| posix_abi::clock::adjtimex(clock, tx)).map(i64::from)) as c_int
+}
+
 /// ftruncate: `length` bytes. EINVAL for a negative length and for a
 /// descriptor that is no file of the service; the service answers EBADF
 /// for a description opened without write, EISDIR, EFBIG.

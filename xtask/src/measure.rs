@@ -41,6 +41,9 @@ fn measured_line(line: &str) -> bool {
         "abandon change ticks:",
         "timer portions ticks:",
         "budget notice firing ticks:",
+        "budget chain firing ticks:",
+        "budget reply chain firing ticks:",
+        "lift walk ticks:",
         // Also the LPI's line (`interrupt path ticks: lpi=`).
         "interrupt path ticks:",
         "its command ticks:",
