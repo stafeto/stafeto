@@ -43,7 +43,7 @@ mod release_image;
 #[path = "aws_vpn.rs"]
 pub(crate) mod vpn_image;
 #[cfg(test)]
-pub(crate) use release_image::refuse_debug;
+pub(crate) use release_image::refuse_marked;
 pub(crate) use release_image::stage_disks;
 pub(crate) use vpn_image::plan_step as vpn_plan;
 
@@ -2152,6 +2152,18 @@ fn state(id: &str) -> Result<String, String> {
     ])
 }
 
+/// Why the instance left `running`, as EC2 says it (`StateReason.Code`).
+fn state_reason(id: &str) -> Result<String, String> {
+    aws(&[
+        "ec2",
+        "describe-instances",
+        "--instance-ids",
+        id,
+        "--query",
+        "Reservations[0].Instances[0].StateReason.Code",
+    ])
+}
+
 fn console(id: &str) -> Result<String, String> {
     let t = aws(&[
         "ec2",
@@ -2195,7 +2207,31 @@ impl Source {
 /// can put the line after a prompt, so the carriage returns go and the match is anywhere in
 /// the text.
 fn has_end(text: &str, end: &str) -> bool {
-    !end.is_empty() && text.replace('\r', "").contains(end)
+    let text = text.replace('\r', "");
+    // The end of a copy of the log of `aws image --smp-check` counts with its begin: a console
+    // that connected in the middle of a copy waits for the next one.
+    if end == crate::smp_check::COPY_END {
+        return text
+            .find(crate::smp_check::COPY_BEGIN)
+            .is_some_and(|at| text[at..].contains(end));
+    }
+    !end.is_empty() && text.contains(end)
+}
+
+/// The last line of `aws boot`: where the end line was seen, and how the instance stands. A
+/// guest that powered itself off is told apart from one whose end line did not come.
+fn boot_ended(source: Option<Source>, state: &str, reason: &str, seconds: f64) -> String {
+    let marker = match source {
+        Some(src) => format!("seen on {}", src.name()),
+        None => "not seen".to_string(),
+    };
+    if reason == "Client.InstanceInitiatedShutdown" {
+        format!(
+            "boot ended: the instance powered off by itself, seen {seconds:.0} s after its launch (state {state}); marker {marker}"
+        )
+    } else {
+        format!("boot ended: marker {marker}, instance state {state} after {seconds:.0} s")
+    }
 }
 
 /// The source that holds the end line: the serial capture first, since the console output of
@@ -2921,9 +2957,12 @@ fn image(args: &[String]) -> Result<(), String> {
         println!("disk built in {:.1} s", t.elapsed().as_secs_f64());
     }
     let t = Instant::now();
-    // A disk of the debug image keeps its name when it is registered again with `--disk`.
-    let flavour = if otel || crate::aws_otel::marked(&disk)? {
+    // A marked disk keeps its name when it is registered again with `--disk`.
+    let mark = crate::aws_otel::marked(&disk)?;
+    let flavour = if otel || mark == Some(crate::aws_otel::Mark::DebugOtel) {
         "debug-otel"
+    } else if mark == Some(crate::aws_otel::Mark::Unarmed) {
+        "no-watchdog"
     } else if old_disk.is_some() {
         "old-disk"
     } else if timeline {
@@ -3179,11 +3218,12 @@ fn boot(args: &[String]) -> Result<(), String> {
         let mut serial_ended = false;
         let wait_start = Instant::now();
         if let Some(n) = flag(args, "--serial").and_then(|n| n.parse().ok()) {
-            for _ in 0..40 {
+            // The console connects to a running instance alone: ask often.
+            for _ in 0..120 {
                 if state(&id)? == "running" {
                     break;
                 }
-                std::thread::sleep(Duration::from_secs(3));
+                std::thread::sleep(Duration::from_secs(1));
             }
             match serial(&s, &id, n, end.as_deref()) {
                 Ok(r) => {
@@ -3233,15 +3273,13 @@ fn boot(args: &[String]) -> Result<(), String> {
         } else {
             print_console(&w.text);
         }
-        println!(
-            "boot ended: marker {}, instance state {} after {:.0} s",
-            match source {
-                Some(src) => format!("seen on {}", src.name()),
-                None => "not seen".to_string(),
-            },
-            w.state,
-            started.elapsed().as_secs_f64()
-        );
+        let seconds = started.elapsed().as_secs_f64();
+        let reason = if matches!(w.state.as_str(), "pending" | "running") {
+            String::new()
+        } else {
+            state_reason(&id).unwrap_or_default()
+        };
+        println!("{}", boot_ended(source, &w.state, &reason, seconds));
         if stop {
             guard(Kind::Instance, &id)?;
             aws(&["ec2", "stop-instances", "--instance-ids", &id, "--force"])?;
@@ -4736,6 +4774,35 @@ mod tests {
         let r = records(&text);
         assert!(!r.contains_key("a"));
         assert_eq!(r.get("b").map(Vec::as_slice), Some(&b"ok\n"[..]));
+    }
+
+    #[test]
+    fn a_copy_of_the_log_ends_a_boot_only_whole_and_a_power_off_is_named() {
+        use crate::smp_check::{COPY_BEGIN, COPY_END};
+        assert!(!has_end(
+            &format!("half a copy\r\n{COPY_END}: 9 bytes\r\n"),
+            COPY_END
+        ));
+        assert!(has_end(
+            &format!("{COPY_BEGIN}\r\nx\r\n{COPY_END}: 9 bytes"),
+            COPY_END
+        ));
+        let off = boot_ended(
+            None,
+            "shutting-down",
+            "Client.InstanceInitiatedShutdown",
+            14.2,
+        );
+        assert!(
+            off.contains("powered off by itself, seen 14 s after its launch"),
+            "{off}"
+        );
+        assert!(off.ends_with("marker not seen"), "{off}");
+        let kept = boot_ended(Some(Source::Serial), "running", "", 90.0);
+        assert_eq!(
+            kept,
+            "boot ended: marker seen on the serial console, instance state running after 90 s"
+        );
     }
 
     #[test]

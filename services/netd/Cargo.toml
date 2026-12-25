@@ -122,6 +122,9 @@ break-budget-unbound = []
 break-msix-offset = []
 # Deliberate break of the host tests (`cargo xtask ena-breaks`): the watchdog for missing transmit completions of the ENA wire never asks for a reset.
 break-no-txwd = []
+# Deliberate break (`cargo test -p netd --lib --features break-net-bytes-consumer`, #1274): a frame
+# that a consumer of the switch sends adds no bytes to STATS. The test of the routed side catches it.
+break-net-bytes-consumer = []
 # Deliberate break of the host tests (`cargo xtask ena-breaks`): the admin side takes the switch thread for quiet without its confirmation of the epoch.
 break-epoch-unconfirmed = []
 probe = []
