@@ -871,6 +871,25 @@ pub fn wait_copies(t: NonNull<Thread>) {
     }
 }
 
+/// Whether a copy of a message to or from the buffer of `t` is not yet made.
+pub fn copy_pending(t: NonNull<Thread>) -> bool {
+    // SAFETY: the caller holds the thread; the counter is atomic.
+    unsafe { (*t.as_ptr()).numbers.copying.load(Ordering::Acquire) != 0 }
+}
+
+/// Marks a copy of the buffer of `t` as not yet made, or as made (the kernel
+/// tests of a drain that meets a woken thread ahead of its copy).
+#[cfg(feature = "ktest")]
+pub fn pretend_copy(t: NonNull<Thread>, pending: bool) {
+    // SAFETY: the caller holds the thread; the counter is atomic.
+    unsafe {
+        (*t.as_ptr())
+            .numbers
+            .copying
+            .store(u8::from(pending), Ordering::Release)
+    }
+}
+
 /// Makes the copy that `copy_later` left, outside OBJ: each call that
 /// delivers a message ends with it, and so does the way into a thread that
 /// the delivery made ready.
@@ -1338,11 +1357,7 @@ pub fn info(thread: NonNull<Thread>) -> (ThreadInfo, u64, u64, u64) {
             State::Running => ThreadState::Running,
             // A section on another CPU took the thread out of its queue
             // (`waits` is empty) and posted the wake command; the state
-            // changes to Ready when the CPU of the thread serves it. Two
-            // windows show this: before the CPU of the thread took the
-            // command, and after (`take_batch` clears the flags with no
-            // OBJ and `serve_all` takes OBJ only once the copies of the
-            // messages are made), when no command is pending any more.
+            // changes to Ready when the CPU of the thread serves it.
             State::Waiting => match t.waits {
                 None => ThreadState::Ready,
                 Some(Wait::Receive(_)) => ThreadState::Receiving,
@@ -1370,7 +1385,7 @@ pub fn info(thread: NonNull<Thread>) -> (ThreadInfo, u64, u64, u64) {
 
 /// object_info THREAD_PLACE of `thread`, which the caller holds (spec 11): where it stands and
 /// what its CPU does. The state and the command flags are one read under `OBJ`
-/// (they change only there, but for the owner's `take_batch`, which is what makes the state 5);
+/// (they change only there);
 /// the words of the CPU and the count of the queues (x8) are read after the section, with no lock
 /// (`OBJ` does not guard the rings), and agree with the state only roughly: a count of 0 proves
 /// the thread is not queued, a larger one does not prove it is. O(MAX_CPUS), for the count.

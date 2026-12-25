@@ -26,6 +26,8 @@ break-tail-switch = []
 break-rta-no-merge = []
 # The bound of an exhausting burst waits T - C for the replenishment (rta.rs).
 break-rta-exhaust-bound = []
+# The burst bound takes the replenishment event as served the moment it is due.
+break-rta-late-event = []
 
 [dependencies]
 # The device trees of `device-tree` (device_tree.rs).

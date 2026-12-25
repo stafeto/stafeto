@@ -55,12 +55,12 @@ The longest stretch the kernel runs without taking an interrupt is measured, and
 
 ## kernel-hold
 
-On several CPUs a kernel call blocks for at most its own longest stretch plus the holds of the lock OBJ by the other CPUs: B_4 = B + 3 * OBJ_HOLD_MAX stays under 32,000 instructions, and one hold under 4,000. A batch of commands from other CPUs that lifts chains of priority passes both bounds at present (#1302).
+On several CPUs a kernel call blocks for at most its own longest stretch plus the holds of the lock OBJ by the other CPUs: B_4 = B + 3 * OBJ_HOLD_MAX stays under 32,000 instructions, and one hold under 4,000.
 
 - Claimed in: [docs/non-preemptible-paths.md](non-preemptible-paths.md), "The lock OBJ (SMP stage 3)"; [docs/smp.md](smp.md), "Limits".
 - Probe (CI): `cargo xtask kernel-test 512M icount`. Under -icount, fails B_4 above B4_MAX and a hold of OBJ above OBJ_HOLD_MAX.
 - Break: `break-map-lazy-portion` (`cargo xtask map-hold`). The longest hold passes OBJ_HOLD_MAX and the run fails.
-- Limits: Computed from single-CPU path lengths. Eight commands from other CPUs, each lifting a chain of 8 holders, hold OBJ for 15,226 instructions in one section, which gives a B_4 of 53,395 (#1302). The wait for a message copy is not measured (docs/smp.md).
+- Limits: Computed from single-CPU path lengths. A section of the commands of other CPUs weighs its threads; its longest hold under -icount is 3,860 instructions, 140 under OBJ_HOLD_MAX (#1302). The wait for a message copy is not measured (docs/smp.md).
 
 | What | Number | Date | Machine | Source |
 |---|---|---|---|---|
@@ -155,7 +155,7 @@ The levels of the services form one map with a response-time analysis; the netwo
 
 | What | Number | Date | Machine | Source |
 |---|---|---|---|---|
-| network switch | R (ns) 1663560, D (ns) 1000000: **miss**; burst (ns) 273000 (mean): exhausts, R is conditional on B, a measured mean | each run | analysis, nothing measured | `cargo xtask rta`, computed for this page |
+| network switch | R (ns) 1823560, D (ns) 1000000: **miss**; burst (ns) 273000 (mean): exhausts, R is conditional on B, a measured mean | each run | analysis, nothing measured | `cargo xtask rta`, computed for this page |
 | network switch of the frame probe image | R (ns) -, D (ns) 1000000: **no bound**; burst (ns) unmeasured: burst not measured | each run | analysis, nothing measured | `cargo xtask rta`, computed for this page |
 
 ## switch-response
