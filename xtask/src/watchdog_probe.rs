@@ -359,13 +359,23 @@ pub fn probes() -> Result<(), String> {
 /// The probes of `probes`, each broken kernel against its check: the check
 /// has to fail.
 pub fn breaks() -> Result<(), String> {
-    let caught = |what: &str, result: Result<(), String>| match result {
+    init_breaks()?;
+    kernel_breaks()
+}
+
+fn caught(what: &str, result: Result<(), String>) -> Result<(), String> {
+    match result {
         Err(why) => {
             println!("watchdog breaks: {what} is caught ({why:.200})");
             Ok(())
         }
         Ok(()) => Err(format!("watchdog breaks: {what} passed its check")),
-    };
+    }
+}
+
+/// The first part of `breaks`, a job of `ci`: the breaks of `init` and of the decision, and
+/// those that host tests catch.
+pub fn init_breaks() -> Result<(), String> {
     caught(
         "break-watchdog-no-decide",
         blocked(Some(Variant::WdogNoDecideBreak)),
@@ -426,6 +436,11 @@ pub fn breaks() -> Result<(), String> {
         }
         println!("watchdog breaks: {feature} is caught by {test}");
     }
+    Ok(())
+}
+
+/// The second part of `breaks`, a job of `ci`: the breaks of the kernel.
+pub fn kernel_breaks() -> Result<(), String> {
     caught(
         "break-watchdog-panic-off",
         panic_resets(Some(Variant::WdogPanicOffBreak)),

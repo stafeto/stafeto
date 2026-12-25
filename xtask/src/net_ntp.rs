@@ -411,9 +411,18 @@ fn ahead(run: &mut qemu::Run) -> Result<i64, String> {
     Ok(guest - host.as_secs() as i64)
 }
 
+/// The shell waits for a job that ends at once, again and again: the job's
+/// SIGCHLD lands anywhere in the shell's `sigsuspend`, on two CPUs.
+fn waits(run: &mut qemu::Run) -> Result<(), String> {
+    run.send("i=0; while [ $i -lt 200 ]; do /bin/busybox true & wait $!; i=$((i+1)); done; echo waits-$i")?;
+    run.expect("waits-200", Duration::from_secs(90))?;
+    run.expect("# ", DIALOG_STEP)
+}
+
 /// The first setting after a boot: it needs more than half of the servers that
 /// answered. Leaves the clock 100 s ahead of the host's.
 fn majority(run: &mut qemu::Run) -> Result<(), String> {
+    waits(run)?;
     let [a, b, liar] = [Server::start()?, Server::start()?, Server::start()?];
     a.give(100.0);
     b.give(100.0);
@@ -510,7 +519,7 @@ fn set_once(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
     stop_daemon(run)
 }
 
-fn scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
+fn first_scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
     // Without /etc/ntp.conf the boot script does nothing.
     step(
         run,
@@ -557,6 +566,16 @@ fn scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
         return Err(format!("slewing: moved {moved} us in 60 s, {back} back"));
     }
 
+    stop_daemon(run)
+}
+
+fn far_scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
+    // A clock set, and a daemon that slews 300 ms.
+    set_once(run, server)?;
+    server.give(100.3);
+    start_daemon(run)?;
+    wait_log(run, "update from", Duration::from_secs(60))?;
+
     // The same daemon and a server 5000 s further: the sample is left out.
     server.give(5100.0);
     // The daemon asks every 32 s and takes eight answers: 267 s in two runs.
@@ -577,6 +596,11 @@ fn scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
         return Err(format!("after a restart the clock is {now} s ahead"));
     }
 
+    Ok(())
+}
+
+fn rest_scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
+    set_once(run, server)?;
     let back = publication(run)?;
     if back != 0 {
         return Err(format!(
@@ -616,10 +640,39 @@ fn build_all() -> Result<(), String> {
 }
 
 pub fn probe() -> Result<(), String> {
+    first()?;
+    far()?;
+    rest()?;
+    println!("net-ntp passed");
+    Ok(())
+}
+
+/// The boot script, the cost of a read, a silent and an old server, the first setting by a
+/// majority and the slew: a boot and a job of `ci` of its own.
+pub fn first() -> Result<(), String> {
     build_all()?;
     let server = Server::start()?;
-    boot(Build::Normal, |run| scenarios(run, &server))?;
-    println!("net-ntp passed");
+    boot(Build::Normal, |run| first_scenarios(run, &server))?;
+    println!("net-ntp first passed");
+    Ok(())
+}
+
+/// The server far from a set clock, also after a restart of the daemon (a boot of its own).
+pub fn far() -> Result<(), String> {
+    build_all()?;
+    let server = Server::start()?;
+    boot(Build::Normal, |run| far_scenarios(run, &server))?;
+    println!("net-ntp far passed");
+    Ok(())
+}
+
+/// The readings under changes of the rates, the absolute waits, the replies and the boot script
+/// with its file (a boot of its own).
+pub fn rest() -> Result<(), String> {
+    build_all()?;
+    let server = Server::start()?;
+    boot(Build::Normal, |run| rest_scenarios(run, &server))?;
+    println!("net-ntp rest passed");
     Ok(())
 }
 
@@ -726,14 +779,16 @@ fn measure(what: &str, machine: &'static qemu::Machine) -> Result<(), String> {
     })
 }
 
-const USAGE: &str =
-    "usage: cargo xtask net-ntp [breaks | build | majority | replies | cost [hvf] | publish [hvf]]";
+const USAGE: &str = "usage: cargo xtask net-ntp [breaks | build | first | far | rest | majority | replies | cost [hvf] | publish [hvf]]";
 
 pub fn command(args: &[String]) -> Result<(), String> {
     match args {
         [] => probe(),
         [mode] if mode == "breaks" => breaks(),
         [mode] if mode == "build" => built(),
+        [mode] if mode == "first" => first(),
+        [mode] if mode == "far" => far(),
+        [mode] if mode == "rest" => rest(),
         [mode] if mode == "majority" || mode == "replies" => phase(mode),
         [mode] if mode == "cost" || mode == "publish" => measure(mode, &qemu::VIRT),
         [mode, hvf] if (mode == "cost" || mode == "publish") && hvf == "hvf" => {

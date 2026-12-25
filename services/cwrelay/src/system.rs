@@ -15,7 +15,7 @@ use otlp_metrics::{
 };
 
 /// The body of one report.
-const BODY: usize = 16 * 1024;
+const BODY: usize = 32 * 1024;
 
 struct Kept {
     state: State,

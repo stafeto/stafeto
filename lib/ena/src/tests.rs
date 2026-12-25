@@ -1278,6 +1278,40 @@ mod data {
         assert_eq!(pair(&r).len(), 2);
     }
 
+    /// The table in a window of its own (c6gn.xlarge: BAR 1) is written and read there, and no
+    /// word of BAR 0 is touched for it: the vector fires as with the table in BAR 0.
+    #[test]
+    fn a_table_in_a_window_of_its_own_is_programmed_there() {
+        let mem = region(io::IO_END, 0x4_3000_0000);
+        let model = Model::new(mem, 0, Scenario::default());
+        let buffers = region(512 * BUFFER_LEN, BUF_PA);
+        model.add_region(buffers);
+        model.set_vectors(MSI);
+        model.set_table_apart();
+        let bufs = Buffers {
+            va: buffers.va,
+            pa: buffers.pa,
+            count: 512,
+        };
+        // SAFETY: the region is the model's heap block, which lives on.
+        let mut ena = unsafe { Ena::open(model.platform(), mem, 0) }.unwrap();
+        ena.set_data_path(bufs, Some(0)).unwrap();
+        let mut r = Rig {
+            model,
+            ena,
+            bufs,
+            mem,
+        };
+        let mut io = r.up();
+        io.rx_give(0);
+        io.rx_bell();
+        io.unmask_rx();
+        r.model.inject(&frame(1, 64));
+        assert_eq!(pair(&r), [(0x0801_0040, 6)]);
+        assert_eq!(r.model.table_strays(), 0);
+        assert!(!has_line(&r.model, "data reads back"));
+    }
+
     #[test]
     fn a_device_with_no_head_doorbell_is_never_written_at_offset_0() {
         let mut r = rig();

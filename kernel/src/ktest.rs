@@ -466,6 +466,14 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::continuation_ended_after_the_queue_gave_it_up,
     ),
     (
+        "continuation_suspended_after_the_queue_gave_it_up",
+        calls::continuation_suspended_after_the_queue_gave_it_up,
+    ),
+    (
+        "continuation_resumed_after_the_queue_gave_it_up",
+        calls::continuation_resumed_after_the_queue_gave_it_up,
+    ),
+    (
         "continuation_ended_between_its_sections",
         calls::continuation_ended_between_its_sections,
     ),
@@ -532,6 +540,14 @@ const TESTS: &[(&str, TestFn)] = &[
     (
         "teardown_level_is_at_least_the_notice",
         calls::teardown_level_is_at_least_the_notice,
+    ),
+    (
+        "a_parent_gets_the_memory_of_an_ended_child_under_busy_work",
+        calls::a_parent_gets_the_memory_of_an_ended_child_under_busy_work,
+    ),
+    (
+        "a_shell_is_queued_no_lower_than_the_teardown",
+        calls::a_shell_is_queued_no_lower_than_the_teardown,
     ),
     (
         "exit_notice_keeps_the_shell",
@@ -726,6 +742,10 @@ const TESTS: &[(&str, TestFn)] = &[
     (
         "drain_serves_a_full_batch_in_one_section",
         calls::drain_serves_a_full_batch_in_one_section,
+    ),
+    (
+        "a_local_level_cancels_an_older_ask",
+        calls::a_local_level_cancels_an_older_ask,
     ),
     (
         "process_create_polls_between_its_portions",
@@ -1219,7 +1239,7 @@ pub const CHILD_QUOTA: u64 = 64 << 10;
 /// of the long calls of memory objects, the timers of programs, device
 /// windows, the calls of upcalls and process_kill with a level, whose
 /// counts mean instructions only there (spec 15.3).
-const ICOUNT_ONLY: usize = if cfg!(feature = "icount") { 15 } else { 0 };
+const ICOUNT_ONLY: usize = if cfg!(feature = "icount") { 16 } else { 0 };
 
 /// The tests of a build come in two images, which keep each under the size
 /// a test image may have: the first runs TESTS and, with `icount`, the
@@ -1275,6 +1295,10 @@ pub fn run(boot: &Boot) -> ! {
         report(
             "budget_chain_firing_is_measured",
             calls::budget_chain_firing_is_measured(boot),
+        );
+        report(
+            "drain_sections_weigh_their_threads",
+            calls::drain_sections_weigh_their_threads(boot),
         );
         report(
             "budget_reply_chain_firing_is_measured",
@@ -2594,7 +2618,16 @@ fn check_rollover(first: u64, second: u64) -> Result<(), &'static str> {
         "the first space misses its page",
     )?;
     aspace::use_up_asids();
+    // The slow side of an activation is the one that begins a generation.
+    #[cfg(feature = "measure")]
+    let before = crate::obj::swap_hold(crate::obj::ENTRY_ASID, 0);
     b.activate();
+    #[cfg(feature = "measure")]
+    {
+        let held = crate::obj::swap_hold(crate::obj::ENTRY_ASID, before);
+        crate::obj::swap_hold(crate::obj::ENTRY_ASID, before.max(held));
+        kprintln!("asid_rollover hold: {held}");
+    }
     check(
         aspace::asid_generation() == start + 2 && b.asid() == first_asid,
         "the second rollover did not hand out the first ASID again",

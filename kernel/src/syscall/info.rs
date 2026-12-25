@@ -513,7 +513,7 @@ fn cpu_info(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
         idle,
         system,
         crate::arch::cpu::this().index() as u64,
-        u64::from(process::cpus(super::caller(thread))),
+        process::cpus(super::caller(thread)),
     ]))
 }
 

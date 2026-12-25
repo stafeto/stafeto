@@ -5,7 +5,7 @@
 //! reads of the kernel's counters that feed it: tested on the host.
 
 /// The CPUs the service tells apart at most.
-pub const MAX_CPUS: usize = 8;
+pub const MAX_CPUS: usize = 32;
 
 /// What the service knows of the CPUs when it places an image: whether
 /// each was awake enough over the last window (`load` at or above 250 of
@@ -187,7 +187,8 @@ mod tests {
     /// first loop on CPU 1 in this one; the subshell has ended when the
     /// second loop is placed.
     fn second_loop(forgotten: bool) -> usize {
-        let load = [1000, 2, 0, 0, 0, 0, 0, 0];
+        let mut load = [0; MAX_CPUS];
+        load[..2].copy_from_slice(&[1000, 2]);
         let mut issued = [[0; MAX_CPUS]; 2];
         issued[1][0] = 1;
         issued[0][1] = 1;

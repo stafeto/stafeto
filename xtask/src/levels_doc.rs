@@ -302,6 +302,7 @@ mod tests {
             "services/netd/src/ena_service.rs",
             "services/netd/src/ena_switch.rs",
             "services/netd/src/switch.rs",
+            "services/netd/src/switchlogic/mod.rs",
             "services/netd/src/instance.rs",
         ] {
             for (i, line) in text_of(file).lines().enumerate() {
@@ -315,10 +316,10 @@ mod tests {
                 }
             }
         }
-        let main = text_of("services/netd/src/main.rs");
+        let logic = text_of("services/netd/src/switchlogic/mod.rs");
         assert!(
-            main.contains("levels::NETD_SWITCH.level"),
-            "services/netd/src/main.rs: `switch_level` does not take the level from lib/levels"
+            logic.contains("levels::NETD_SWITCH.level"),
+            "services/netd/src/switchlogic/mod.rs: `switch_level` does not take the level from lib/levels"
         );
         assert!(wrong.is_empty(), "{}", wrong.join("\n"));
     }

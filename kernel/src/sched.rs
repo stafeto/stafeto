@@ -311,6 +311,28 @@ pub fn init(clock: Clock) {
 /// The window of the gate of LPIs in ticks, which every CPU's gate takes.
 static LPI_WINDOW: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
+/// Whether each CPU takes one LPI a window (`lpi_batch_one`).
+#[cfg(feature = "lpi-batch-one")]
+static LPI_BATCH_ONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The limit of a measurement image: one LPI a window on every CPU from now on.
+/// Runs once, after the boot check of the ITS, whose LPIs the product's limit
+/// takes.
+#[cfg(feature = "lpi-batch-one")]
+pub fn lpi_batch_one() {
+    let us = if cfg!(feature = "lpi-window-1ms") {
+        1000
+    } else {
+        LPI_WINDOW_US
+    };
+    LPI_WINDOW.store(
+        timer::clock().ns_to_ticks(us * 1000),
+        core::sync::atomic::Ordering::Relaxed,
+    );
+    LPI_BATCH_ONE.store(true, core::sync::atomic::Ordering::Relaxed);
+    log_line!("its: one LPI a window of {us} us, a private measurement image");
+}
+
 /// An LPI came to this CPU (spec 9): true when it closes the gate, which the
 /// caller does (gic::lpis). The end of the window joins the deadlines of the
 /// CPU's timers (timer::hold), so that every way to EL0 or to sleep arms the
@@ -319,7 +341,16 @@ static LPI_WINDOW: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64
 #[inline(never)]
 pub fn lpi_arrived() -> bool {
     let window = LPI_WINDOW.load(core::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(feature = "lpi-batch-one"))]
     let end = local().sched.lock().gate.arrive(window, timer::now);
+    #[cfg(feature = "lpi-batch-one")]
+    let end = {
+        let mut g = local().sched.lock();
+        if LPI_BATCH_ONE.load(core::sync::atomic::Ordering::Relaxed) {
+            g.gate.fill();
+        }
+        g.gate.arrive(window, timer::now)
+    };
     if let Some(end) = end {
         crate::timer::hold(end);
     }
@@ -987,6 +1018,8 @@ pub fn set_priority(
         });
     }
     let waits = locked(|k| {
+        // A level another CPU asked for before this call must not land after it.
+        crate::cmd::drop_level(t);
         // SAFETY: the caller holds a reference to `t`; the scheduler's
         // threads are alive, and so is the channel a thread waits in.
         unsafe {
@@ -1152,6 +1185,13 @@ pub fn timer_fired() {
 /// depends on how deep the caller was. The caller's stack holds nothing
 /// with a `Drop`: it is abandoned.
 pub fn resume() -> ! {
+    resume_inline()
+}
+
+/// The body of `resume`, in the caller's code: the way out of a call from
+/// EL0 takes it with no call and no frame of its own (null and S5 guards).
+#[inline(always)]
+pub fn resume_inline() -> ! {
     crate::obj::end_test_scope();
     // A section on the stack would stay open for good.
     crate::obj::assert_not_held();
@@ -1159,7 +1199,7 @@ pub fn resume() -> ! {
     // exit of the kernel passes this point, a call that never returns
     // (thread_exit, process_exit, the end of a process by a fault) included.
     crate::thread::flush_copy();
-    arch::on_empty_stack(exit_loop)
+    arch::on_empty_stack!(exit_loop)
 }
 
 /// `resume` for a call that holds a section: the section ends here, before

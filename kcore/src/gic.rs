@@ -117,6 +117,13 @@ impl LpiGate {
         }
     }
 
+    /// Leaves room for one more LPI in the batch, so that the next one ends
+    /// it: a limit of one LPI a window, for a measurement image (the kernel
+    /// feature `lpi-batch-one`).
+    pub fn fill(&mut self) {
+        self.taken = LPI_BATCH - 1;
+    }
+
     /// An LPI came. `Some(until)`: the caller closes the gate. The counter is
     /// read once in LPI_BATCH calls.
     pub fn arrive(&mut self, window: u64, now: impl FnOnce() -> u64) -> Option<u64> {
@@ -531,6 +538,19 @@ mod tests {
         }
         assert_eq!(Ack::from_iar((1 << 10) | 1023), None);
         assert_eq!(Ack::from_iar(1019).map(|a| a.intid()), Some(1019));
+    }
+
+    #[test]
+    fn a_filled_gate_takes_one_lpi_a_window() {
+        let mut gate = LpiGate::new();
+        let at = |gate: &mut LpiGate, now| {
+            gate.fill();
+            gate.arrive(100, || now)
+        };
+        assert_eq!(at(&mut gate, 1000), None);
+        assert_eq!(at(&mut gate, 1010), Some(1100));
+        assert_eq!(at(&mut gate, 1100), Some(1200));
+        assert_eq!(at(&mut gate, 1300), None);
     }
 
     #[test]

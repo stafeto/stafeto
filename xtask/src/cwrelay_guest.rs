@@ -443,11 +443,12 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
 }
 
 /// The boots of the probe, dealt into the jobs of `ci`: every boot is in one part.
-pub const PARTS: [&[&str]; 4] = [
+pub const PARTS: [&[&str]; 5] = [
     &["off", "binary", "early", "plain"],
-    &["on", "boot-log-break", "traced", "delta", "sum"],
+    &["on"],
     &["slow", "ring", "poll"],
     &["restart", "load"],
+    &["boot-log-break", "traced", "delta", "sum"],
 ];
 
 /// The boots `boots` of the probe, a job of `ci`.

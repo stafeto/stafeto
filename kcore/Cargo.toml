@@ -102,6 +102,12 @@ break-its-rwp-ignore = []
 break-lpi-gate-priority = []
 # The walk of the levels forgets the deadline the owner holds beside them.
 break-levels-drop-held = []
+# A change of a heap of timers leaves the kept deadline of its top as it was.
+break-levels-stale-top = []
+# A deadline held beside the levels stays after it came.
+break-levels-keep-held = []
+# The walk of the mappings for one page leaves the fourth place of each turn out.
+break-maps-page-turn = []
 # Deliberate breaks of the time budget, for the host tests and the probe that
 # must catch them (xtask budget-breaks): a replenishment that never applies, a
 # period that comes back too soon, chunks that merge whatever their times, an

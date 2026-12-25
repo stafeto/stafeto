@@ -928,7 +928,7 @@ impl Processes {
         };
         // A mask of 0 is the service's own: every CPU it may use.
         let cpus = if create.cpus == 0 {
-            sys::cpu_info(0).map_or(1, |info| info.allowed as u8)
+            sys::cpu_info(0).map_or(1, |info| info.allowed)
         } else {
             create.cpus
         };
@@ -4047,10 +4047,7 @@ impl Processes {
         let page = self.pages.page(child).map_or(0, |page| {
             page.cpus.load(core::sync::atomic::Ordering::Acquire)
         });
-        let record = self
-            .records
-            .get(child)
-            .map_or(0, |record| u64::from(record.cpus));
+        let record = self.records.get(child).map_or(0, |record| record.cpus);
         let allowed = placing::allowed_cpus(page, record);
         let now = Self::timer_now();
         if self.window_at == 0 || now.saturating_sub(self.window_at) >= LOAD_WINDOW_NS {
@@ -4259,7 +4256,7 @@ impl Processes {
                                 self.pages.page(i).map_or(0, |page| {
                                     page.cpus.load(core::sync::atomic::Ordering::Acquire)
                                 }),
-                                u64::from(record.cpus),
+                                record.cpus,
                             ),
                             nice: i32::from(record.nice),
                             ticks: record

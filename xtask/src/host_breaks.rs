@@ -14,7 +14,7 @@ use super::*;
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
 /// (package, feature, the test that must fail, words of its failure).
-pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 62] = [
+pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 64] = [
     (
         "pci",
         "break-measure-console",
@@ -56,6 +56,18 @@ pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 62] = [
         "break-doorbell-window",
         "tests::data::a_doorbell_outside_the_window_is_refused_with_a_line",
         "the pair came up with a doorbell outside the window",
+    ),
+    (
+        "init",
+        "break-msix-bar-zero",
+        "resolve::tests::the_windows_of_msix_follow_the_capability",
+        "c6gn.xlarge",
+    ),
+    (
+        "init",
+        "break-msix-size",
+        "resolve::tests::a_window_of_msix_is_made_over_a_sound_range_only",
+        "an entry past the end of the BAR",
     ),
     (
         "init",
@@ -354,8 +366,8 @@ pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 62] = [
     (
         "netd",
         "break-msix-offset",
-        "enawire::tests::the_table_must_be_in_bar_0_at_0x2000_with_two_vectors",
-        "assertion failed: msix_table(&msix(0, 0x0, 9), 0x2000, 2).is_err()",
+        "enawire::tests::the_table_is_taken_at_the_offset_of_the_capability",
+        "assertion `left == right` failed",
     ),
     (
         "netd",
@@ -746,6 +758,35 @@ pub(crate) fn datafs_breaks(named: &[String]) -> Result<(), String> {
     for words in datafs_test_runs() {
         run_cmd(cargo().args(&words))?;
     }
+    datafs_caught(chosen)
+}
+
+/// The host tests of one of the two jobs `deep datafs-N` (`part` 0 or 1): together they are the
+/// two runs of `datafs_test_runs`. The first has the heavy test that walks a whole disk, which
+/// takes more than the others of the crate together; the second has every other test.
+pub(crate) fn datafs_deep_runs(part: usize) -> Vec<Vec<String>> {
+    let [rest, mut heavy] = datafs_test_runs();
+    let walk = DATAFS_HEAVY_TESTS[0];
+    if part == 0 {
+        heavy.retain(|a| !DATAFS_HEAVY_TESTS[1..].contains(&a.as_str()));
+        vec![heavy]
+    } else {
+        heavy.retain(|a| a != walk);
+        vec![rest, heavy]
+    }
+}
+
+/// One job of `deep`: its host tests of `lib/datafs` pass with no break, then each break named
+/// fails its test.
+pub(crate) fn datafs_deep(part: usize, named: &[String]) -> Result<(), String> {
+    let chosen = datafs_breaks_chosen(named)?;
+    for words in datafs_deep_runs(part) {
+        run_cmd(cargo().args(&words))?;
+    }
+    datafs_caught(chosen)
+}
+
+fn datafs_caught(chosen: Vec<HostBreak>) -> Result<(), String> {
     for (feature, test, words) in chosen {
         let args = ["-p", "datafs", "--lib", "--features", feature];
         caught::host_break(&args, test, words)?;

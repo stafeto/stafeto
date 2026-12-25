@@ -484,9 +484,10 @@ pub type Part = fn() -> Result<(), String>;
 /// The parts of `budget-breaks`, each a job of its own in a run of `ci` (they share no state, so a
 /// run puts them in its pool and the longest ones start first): the name of the job and what it
 /// runs. `breaks` runs them all, in this order.
-pub const PARTS: [(&str, Part); 10] = [
+pub const PARTS: [(&str, Part); 11] = [
     ("budget-breaks probes", probe_breaks),
-    ("budget-breaks kernels", kernel_breaks),
+    ("budget-breaks kernels", kernel_breaks_first),
+    ("budget-breaks kernels 2", kernel_breaks_second),
     (HOST_PARTS[0], host_breaks_kcore),
     (HOST_PARTS[1], host_breaks_rest),
     ("budget-breaks stint", stint_visit_break),
@@ -582,7 +583,20 @@ fn probe_breaks() -> Result<(), String> {
 }
 
 /// The kernel tests of the level of a process on each kernel with a break.
-fn kernel_breaks() -> Result<(), String> {
+/// The rows of `kernel_breaks` that its first part takes.
+const KERNEL_BREAKS_FIRST: usize = 14;
+
+fn kernel_breaks_first() -> Result<(), String> {
+    kernel_breaks(0, KERNEL_BREAKS_FIRST)
+}
+
+fn kernel_breaks_second() -> Result<(), String> {
+    kernel_breaks(KERNEL_BREAKS_FIRST, usize::MAX)?;
+    weight_breaks()
+}
+
+/// The kernel builds with a break that a kernel test catches: `take` rows after the first `skip`.
+fn kernel_breaks(skip: usize, take: usize) -> Result<(), String> {
     for (variant, test, what) in [
         (
             Variant::BudgetNoFree,
@@ -623,6 +637,11 @@ fn kernel_breaks() -> Result<(), String> {
             Variant::ParkedTopTest,
             "a_continuation_runs_at_the_top_parked_level",
             "a continuation queued without the top level of its parked threads",
+        ),
+        (
+            Variant::LevelAskStandsTest,
+            "a_local_level_cancels_an_older_ask",
+            "a level asked by another CPU left to land over a newer one",
         ),
         (
             Variant::BudgetOverrunSilentTest,
@@ -699,7 +718,11 @@ fn kernel_breaks() -> Result<(), String> {
             "a_raised_base_takes_the_replenishment_of_a_spent_budget_with_it",
             "a replenishment that stays at the old base of a thread that raised it",
         ),
-    ] {
+    ]
+    .into_iter()
+    .skip(skip)
+    .take(take)
+    {
         let a = build(variant)?;
         // The cycle of the lift needs a second CPU.
         let cpus = if variant == Variant::LiftNoRiseTest {
@@ -749,7 +772,7 @@ fn kernel_breaks() -> Result<(), String> {
         }
         println!("budget-breaks: {what} is caught");
     }
-    weight_breaks()
+    Ok(())
 }
 
 /// The rows of the stage Threads of a teardown (xtask `THREADS_ROWS`) catch each break of the
@@ -802,6 +825,25 @@ fn weight_breaks() -> Result<(), String> {
             }
             Ok(()) => return Err(format!("the kernel with {what} passed its rows")),
         }
+    }
+    for (variant, words, what) in [
+        (
+            Variant::DrainLiftWeightTest,
+            "a section took more than one lift",
+            "a lift of a drain weighed as a plain command",
+        ),
+        (
+            Variant::DrainRingTest,
+            "a section that left threads rang nobody",
+            "a drain that rings itself for timers alone",
+        ),
+    ] {
+        let a = build(variant)?;
+        let line = format!("TEST drain_sections_weigh_their_threads FAIL {words}");
+        if !crate::icount_lines(&a)?.contains(&line) {
+            return Err(format!("the kernel with {what} did not fail with: {line}"));
+        }
+        println!("budget-breaks: {what} is caught");
     }
     Ok(())
 }
@@ -943,6 +985,16 @@ fn host_breaks_rest() -> Result<(), String> {
             "break-fire-lift-weight",
             "timer::tests::a_firing_portion_holds_one_lift_and_one_plain_entry",
             "assertion `left == right` failed",
+        ),
+        (
+            "break-levels-stale-top",
+            "timer::tests::the_kept_tops_match_the_heaps",
+            "the kept top",
+        ),
+        (
+            "break-maps-page-turn",
+            "maps::tests::holds_page_matches_the_mappings",
+            "page 0x",
         ),
     ])?;
     stint_visit_host_break()?;

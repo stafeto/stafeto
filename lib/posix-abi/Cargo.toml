@@ -30,6 +30,13 @@ break-core-no-wait = []
 # breaks`).
 break-core-stop-scan = []
 break-core-stop-retry = []
+# Deliberate breaks (`cargo xtask core-probe breaks`): every delivery builds the context of
+# SA_SIGINFO in its own frame; the room left on the alternate stack is looked at too late.
+break-siginfo-inline = []
+break-altstack-unchecked = []
+# Deliberate break (`cargo xtask core-probe breaks`): a thread parked for an exec or a fork
+# publishes no context.
+break-core-park-unpublished = []
 # Deliberate breakage (`cargo xtask posix-fdx --break cancel-masks-error`): the errno of a refused
 # "cancel k" hides the refusal that ended a long operation, as before #1234.
 break-cancel-masks-error = []
@@ -53,6 +60,9 @@ break-mlock-no-commit = []
 break-stack-top-cold = []
 break-stack-no-bus = []
 break-realtime-lazy = []
+# Deliberate break (`cargo xtask relibc-threads breaks`): pthread_cancel leaves a thread with the
+# asynchronous type that computes alone, as if its type were deferred.
+break-async-cancel = []
 # Deliberate break (`cargo xtask posix-resources breaks`): a program that starts in SCHED_FIFO or SCHED_RR goes on when
 # the frames of its main stack cannot be taken.
 break-start-ignores-commit = ["probe-start-commit-fails"]
@@ -180,6 +190,12 @@ rtbench = []
 # the file and heap workers, a cancellation window and a borrow of the
 # file state (tests/posix-threads, tests/posix-shared).
 thread-probe = []
+# Deliberate breaks (`cargo xtask posix-threads-handler-breaks`): a wait forgets a handler that
+# ran before it blocked: sigsuspend, a sleep, a read of a timerfd or a signalfd.
+break-suspend-late-handled = ["thread-probe"]
+break-sleep-late-handled = ["thread-probe"]
+break-timerfd-late-restart = ["thread-probe"]
+break-signalfd-late-restart = ["thread-probe"]
 # A callback of the probes at the stages of a fork (`fork::observe_fork`); tests/posix-procs.
 fork-observe = []
 # Counter and kernel-call marks along the path of pthread_kill, printed as
@@ -188,6 +204,9 @@ rtbench-marks = ["rt/count-calls"]
 # A hook of the probes at each Step of a Change job (`change::probe_hook`):
 # the probe forks in the middle of an operation (tests/posix-procs).
 change-probe = []
+# Deliberate breakage: the stop of a fork or an exec reads a thread before it
+# asks for the thread's entry (posix-procs, the role forkstop).
+break-fork-late-ask = []
 # Exact reply-loss and lifecycle hooks in the dedicated lifetime image.
 close-probe = []
 lock-probe = []

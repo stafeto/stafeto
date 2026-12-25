@@ -139,12 +139,6 @@ pub fn shares_arg(x6: u64, x7: u64, threads: u32, timers: u32) -> Result<(u32, u
     }
 }
 
-/// The CPU mask of `process_create` from x8 (spec 11): bits 0-7, 0 for the
-/// caller's own mask. INVALID_ARGS for a bit above them.
-pub fn cpu_mask_arg(raw: u64) -> Result<u8, Error> {
-    u8::try_from(raw).map_err(|_| Error::InvalidArgs)
-}
-
 /// ACCESS_DENIED when `priority` is above any of `ceilings` (spec 8):
 /// for `thread_create` and `thread_set_priority` the ceilings of the
 /// thread's process and of the caller's, for the ceiling of a child and a
@@ -896,13 +890,5 @@ mod tests {
         ] {
             assert_eq!(shares_arg(n, t, 1024, 8192), Err(Error::InvalidArgs));
         }
-    }
-
-    #[test]
-    fn cpu_mask_is_a_byte() {
-        assert_eq!(cpu_mask_arg(0), Ok(0));
-        assert_eq!(cpu_mask_arg(0xff), Ok(0xff));
-        assert_eq!(cpu_mask_arg(0x100), Err(Error::InvalidArgs));
-        assert_eq!(cpu_mask_arg(1 << 32), Err(Error::InvalidArgs));
     }
 }

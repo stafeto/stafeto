@@ -1370,14 +1370,22 @@ pub fn suspend(mask: SigSet) -> i32 {
         point.end();
         return EINVAL;
     };
+    // Read once, before the mask opens: a handler that runs from here on ends
+    // the call, since the signal arrived during it. One that the old mask
+    // lets through between this read and the swap ends it with EINTR too.
+    let entered = block.handled.load(Ordering::SeqCst);
     let old = block.mask.swap(mask, Ordering::SeqCst);
     let channel =
         Handle::<Channel>::borrowed(rt::abi::Handle(block.channel.load(Ordering::Relaxed)));
+    #[cfg(feature = "thread-probe")]
+    probe_gap();
     loop {
-        // Read before `route()`: a handler that runs from here on (while
-        // the entries are open, up to the deferral below) counts against
-        // this value.
-        let handled = block.handled.load(Ordering::SeqCst);
+        // Deliberate breakage: a handler that ran before this pass is forgotten.
+        let handled = if cfg!(feature = "break-suspend-late-handled") {
+            block.handled.load(Ordering::SeqCst)
+        } else {
+            entered
+        };
         route();
         if thread_pending(block) & !mask != 0 {
             deliver_now();
@@ -1515,9 +1523,19 @@ fn wait(
             break Err(EINTR);
         }
         probe_window(window::SIGWAIT);
+        #[cfg(feature = "thread-probe")]
+        probe_gap();
         // As in a sleep: an entry between the timer and `receive` stays
         // pending and makes `receive` return at once.
         let guard = rt::upcall::defer_entries().expect("sigwait entry deferral");
+        // A handler that ran since the look above left no entry behind.
+        if !cfg!(feature = "break-signalfd-late-restart")
+            && eintr
+            && crate::long::ending(&block.flags, false)
+        {
+            drop(guard);
+            break Err(EINTR);
+        }
         if let Some(deadline) = deadline {
             if rt::time::reached(deadline) {
                 drop(guard);
@@ -1614,17 +1632,18 @@ static PARKING: [AtomicU64; crate::relibc::PLACES] =
 const LOOK_AGAIN_NS: u64 = 1_000_000;
 
 /// Stops every other thread of the process for an exec or a fork (spec 2,
-/// 3.2 step 1). A thread with its entry of signals is asked for
-/// it and parks there, outside every critical section of the layer, so it
-/// holds no lock of the layer; one that waits in the kernel outside a
-/// critical section counts as stopped, since its entry, asked for, comes
-/// before any code of its own runs again. A thread that has no entry yet
-/// (made, its start not done) parks in `attach` once it has one; one made
-/// and not started, and one that ended, count as stopped. The stopper
-/// looks at the table under its lock, again whenever a thread parks and
-/// every LOOK_AGAIN_NS, until all others are stopped. A thread that finds
-/// another stopper at work parks first. The process's signals wait on its
-/// page meanwhile. The caller has every signal blocked.
+/// 3.2 step 1). A thread with its entry of signals is asked for it before
+/// its state is read, and parks there, outside every critical section of
+/// the layer, so it holds no lock of the layer. After the request only a
+/// thread that waits for a reply still counts as stopped without parking,
+/// outside a critical section: its entry, asked for, comes before any code
+/// of its own runs again. A thread that has no entry yet (made, its start
+/// not done) parks in `attach` once it has one; one made and not started,
+/// and one that ended, count as stopped. The stopper looks at the table
+/// under its lock, again whenever a thread parks and every LOOK_AGAIN_NS,
+/// until all others are stopped. A thread that finds another stopper at
+/// work parks first. The process's signals wait on its page meanwhile. The
+/// caller has every signal blocked.
 pub(crate) fn stop_others() -> Result<(), i32> {
     use rt::abi::ThreadState;
     let level = own().base_level.load(Ordering::Relaxed) as u8;
@@ -1663,6 +1682,22 @@ pub(crate) fn stop_others() -> Result<(), i32> {
                 return;
             }
             let thread = Handle::<rt::handle::Thread>::borrowed(rt::abi::Handle(native));
+            // The request for the entry comes before every look at the thread:
+            // one that runs on another CPU could take a lock of the layer
+            // between the look and the request, and the stop would count it
+            // quiet (#1289). Deliberate breakage `break-fork-late-ask`: the
+            // request comes after the looks.
+            let ask = |asked: &mut u64| {
+                if block.flags.load(Ordering::SeqCst) & flag::SIGNALS_READY != 0
+                    && *asked & 1 << index == 0
+                {
+                    *asked |= 1 << index;
+                    let _ = sys::thread_upcall_request(&thread);
+                }
+            };
+            if !cfg!(feature = "break-fork-late-ask") {
+                ask(&mut asked);
+            }
             let seen = core::cell::Cell::new(0u64);
             let (state, parked) = stop_barrier::observe(
                 || match sys::thread_info(&thread).map(|info| info.state) {
@@ -1693,9 +1728,10 @@ pub(crate) fn stop_others() -> Result<(), i32> {
                 other = true;
                 return;
             }
-            if asked & 1 << index == 0 {
-                asked |= 1 << index;
-                let _ = sys::thread_upcall_request(&thread);
+            #[cfg(feature = "change-probe")]
+            probe_stop_window(core::ptr::from_ref(block) as usize);
+            if cfg!(feature = "break-fork-late-ask") {
+                ask(&mut asked);
             }
             let page = crate::process::page();
             let holds_process = block.process.load(Ordering::SeqCst)
@@ -1745,6 +1781,66 @@ pub(crate) fn stop_others() -> Result<(), i32> {
     Ok(())
 }
 
+#[cfg(feature = "change-probe")]
+static STOP_WINDOW_BLOCK: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "change-probe")]
+static STOP_WINDOW_HOOK: AtomicUsize = AtomicUsize::new(0);
+
+/// The calling thread's block, for `arm_stop_window`.
+#[cfg(feature = "change-probe")]
+pub fn probe_block() -> usize {
+    own() as *const Block as usize
+}
+
+/// The next stop of the process calls `hook` once, between its look at the
+/// thread of `block` and what it decides from that look.
+#[cfg(feature = "change-probe")]
+pub fn arm_stop_window(block: usize, hook: extern "C" fn()) {
+    STOP_WINDOW_HOOK.store(hook as usize, Ordering::SeqCst);
+    STOP_WINDOW_BLOCK.store(block, Ordering::SeqCst);
+}
+
+/// Holds the lock of the table of actions for `ns` nanoseconds, asleep in
+/// its section, and sets `held` once the lock is taken. A fork takes this
+/// lock nowhere, a `sigaction` in its child takes it.
+#[cfg(feature = "change-probe")]
+pub fn probe_hold_actions_for(held: &core::sync::atomic::AtomicU32, ns: u64) {
+    let _guard = ACTIONS_LOCK.lock();
+    held.store(1, Ordering::SeqCst);
+    probe_sleep(ns);
+}
+
+/// Waits `ns` nanoseconds in the kernel: a holder of a raising lock that
+/// spins would keep its CPU from the services a fork calls.
+#[cfg(feature = "change-probe")]
+pub(crate) fn probe_sleep(ns: u64) {
+    let Ok(channel) = sys::channel_create_wait(1) else {
+        return;
+    };
+    let Ok(timer) = sys::timer_create(&channel, 1) else {
+        return;
+    };
+    let end = rt::time::ticks_to_ns(rt::time::now()) + ns;
+    let _ = sys::timer_set(&timer, end);
+    // An entry ends the receive: the wait goes on after it.
+    while !rt::time::reached(end) {
+        let _ = crate::fast::receive(&channel);
+    }
+}
+
+#[cfg(feature = "change-probe")]
+fn probe_stop_window(block: usize) {
+    if STOP_WINDOW_BLOCK
+        .compare_exchange(block, 0, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        // SAFETY: only `arm_stop_window` stores a value here, such a function.
+        let hook: extern "C" fn() =
+            unsafe { core::mem::transmute(STOP_WINDOW_HOOK.load(Ordering::SeqCst)) };
+        hook();
+    }
+}
+
 /// The signals of a forked child (spec 2, 3.2): no stop is on, no pending
 /// signal an exec carried, and the child's only thread gets its entry of
 /// signals (`attach`); the actions are the copy of the parent's, and the
@@ -1756,6 +1852,7 @@ pub(crate) fn stop_others() -> Result<(), i32> {
 /// (crate::threads::after_fork).
 pub(crate) unsafe fn after_fork() -> Result<(), i32> {
     crate::altstack::after_fork();
+    crate::coredump::after_fork();
     STOP.reset_after_fork();
     RETURNING.store(0, Ordering::Release);
     for place in &PARKING {
@@ -1954,24 +2051,26 @@ fn park_entry(native: *const upcall::Context) {
     // parked, never goes on. With entries masked the receive blocks, and
     // the request waits for the deferral's end.
     let was_masked = upcall::mask().unwrap_or(true);
-    loop {
-        place.store(raw, Ordering::SeqCst);
-        #[cfg(feature = "thread-probe")]
-        native_stop_probe::park(block, raw);
-        if STOP.owner() == 0 {
-            break;
-        }
-        let stopper = STOP.channel();
-        if stopper != 0 {
-            let _ = sys::notify(&Handle::<Channel>::borrowed(rt::abi::Handle(stopper)), 1);
-        }
-        while place.load(Ordering::SeqCst) == raw && STOP.owner() != 0 {
-            if crate::fast::receive(&channel).is_err() {
-                let _ = sys::yield_now();
+    crate::coredump::parked(block, native, || {
+        loop {
+            place.store(raw, Ordering::SeqCst);
+            #[cfg(feature = "thread-probe")]
+            native_stop_probe::park(block, raw);
+            if STOP.owner() == 0 {
+                break;
+            }
+            let stopper = STOP.channel();
+            if stopper != 0 {
+                let _ = sys::notify(&Handle::<Channel>::borrowed(rt::abi::Handle(stopper)), 1);
+            }
+            while place.load(Ordering::SeqCst) == raw && STOP.owner() != 0 {
+                if crate::fast::receive(&channel).is_err() {
+                    let _ = sys::yield_now();
+                }
             }
         }
-    }
-    let _ = place.compare_exchange(raw, 0, Ordering::AcqRel, Ordering::Acquire);
+        let _ = place.compare_exchange(raw, 0, Ordering::AcqRel, Ordering::Acquire);
+    });
     // The receives above took whatever came to the thread's channel, a
     // notification of a long operation of the thread among it, which the
     // service tells once: the thread's waits look again (`parks`).
@@ -2028,6 +2127,14 @@ pub mod races {
 
     pub fn before_release(hook: extern "C" fn()) {
         BEFORE_RELEASE.store(hook as usize, Ordering::Release);
+    }
+
+    /// The threads that are parked for the stop now.
+    pub fn parked() -> usize {
+        super::PARKING
+            .iter()
+            .filter(|place| place.load(Ordering::SeqCst) != 0)
+            .count()
     }
 
     /// Whether a thread takes a core now.
@@ -2701,7 +2808,8 @@ struct Delivery {
 ///
 /// # Safety
 /// As for `deliver_signal`; `native` is the live frame of this entry.
-#[inline(never)]
+#[cfg_attr(not(feature = "break-siginfo-inline"), inline(never))]
+#[cfg_attr(feature = "break-siginfo-inline", inline(always))]
 #[cfg_attr(target_os = "none", unsafe(link_section = ".text.stafeto_signal_hot"))]
 unsafe fn with_context(
     delivery: Delivery,
@@ -2914,6 +3022,32 @@ impl LinuxContext {
 /// WIFSIGNALED from the kernel's reason (proto_process::End).
 pub(crate) fn sys_exit_signal(signal: i32) -> ! {
     rt::sys::process_exit(0x100 | signal as u64)
+}
+
+#[cfg(feature = "thread-probe")]
+static GAP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "thread-probe")]
+static GAP_THREAD: AtomicUsize = AtomicUsize::new(0);
+
+/// The calling thread's next wait runs `hook` with entries open at a place
+/// where a handler that runs must end the wait, for the guest probes.
+#[cfg(feature = "thread-probe")]
+pub fn probe_gap_hook(hook: fn()) {
+    GAP_THREAD.store(own() as *const Block as usize, Ordering::SeqCst);
+    GAP.store(hook as usize, Ordering::SeqCst);
+}
+
+#[cfg(feature = "thread-probe")]
+pub(crate) fn probe_gap() {
+    if GAP_THREAD.load(Ordering::SeqCst) != own() as *const Block as usize {
+        return;
+    }
+    let hook = GAP.swap(0, Ordering::SeqCst);
+    if hook != 0 {
+        // SAFETY: only `probe_gap_hook` stores a value, a `fn()`.
+        let hook: fn() = unsafe { core::mem::transmute::<usize, fn()>(hook) };
+        hook();
+    }
 }
 
 #[cfg(feature = "thread-probe")]

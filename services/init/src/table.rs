@@ -37,22 +37,31 @@ pub const MAX_DMA: usize = 8;
 /// The names of the start data of an instance at most, besides `process`
 /// and `thread`: those of rt::startup (NAMES_MAX), which the worker's giver
 /// holds (worker.rs). Ten since the network service on EC2 gets `llq` and `msi` besides the
-/// eight it had with the time stamps of a measurement (kernel decision llq, 2026-12-18).
-pub const START_DATA_MAX: usize = 10;
+/// eight it had with the time stamps of a measurement (kernel decision llq, 2026-12-18), and
+/// twelve since the windows of an MSI-X table and its pending array outside BAR 0 (`msix`,
+/// `msixpba`).
+pub const START_DATA_MAX: usize = 12;
 /// The name of the copy of the MSI device of the record's function, with MANAGE and
 /// TRANSFER, which init gives in the start data of a record with a write-combined window:
 /// the service pins the memory of its clients to the device (`dma_pin`) under it.
 pub const MSI: &str = "msi";
 
-/// Whether init makes a window of `r` for the start data and not for the reply to REGISTER.
+/// The window over the pages of a function's MSI-X table, where no other window of the record
+/// holds them (`At::MsixTable`).
+pub const MSIX_WINDOW: &str = "msix";
+/// The same for its pending bit array (`At::MsixPba`).
+pub const MSIX_PBA_WINDOW: &str = "msixpba";
+
+/// Whether init makes this window for the start data, so that it takes no room in the reply to
+/// REGISTER: a write-combined window, or one over the MSI-X table or its pending bit array.
 pub fn is_start_window(w: &Window) -> bool {
-    w.write_combine
+    w.write_combine || w.name == MSIX_WINDOW || w.name == MSIX_PBA_WINDOW
 }
 
-/// Whether init gives `r` its MSI device in the start data, with its window: a record that
-/// holds a write-combined window.
+/// Whether init gives `r` its MSI device in the start data: a record that holds a
+/// write-combined window.
 pub fn gives_msi(r: &Record) -> bool {
-    r.windows.iter().any(is_start_window)
+    r.windows.iter().any(|w| w.write_combine)
 }
 
 /// The names init gives in start data besides the DMA objects (worker.rs):
@@ -406,6 +415,19 @@ pub enum At {
         id: u32,
         index: u8,
     },
+    /// The whole pages of the MSI-X table of the function, in the BAR its capability names
+    /// (`resolve`); `base` is 0 and `len` one page. The record has no such window where the
+    /// function has no capability, where another window of the record holds the pages, or
+    /// where the capability names no range that a window may cover.
+    MsixTable {
+        id: u32,
+        index: u8,
+    },
+    /// The same for the pending bit array.
+    MsixPba {
+        id: u32,
+        index: u8,
+    },
 }
 
 impl Window {
@@ -662,28 +684,28 @@ pub const SYSTEM_TIMERS: u32 = abi::MAX_SYSTEM_TIMERS;
 /// The CPUs of the services, the drivers and the processes of the shell
 /// (SMP decision): the first two. The hard tasks of realtime get CPUs of
 /// their own (`RT_CPUS`, kernel spec 8), where no ordinary process runs.
-pub const GENERAL_CPUS: u8 = 0b0011;
+pub const GENERAL_CPUS: u64 = 0b0011;
 /// The CPUs of the network service: those of the services (`GENERAL_CPUS`), CPUs 0 and 1. It
 /// runs one stack instance on each CPU of its mask; the thread of the line's interrupts and
 /// the first instance stand on the boot CPU, where every shared interrupt line is delivered, and
 /// CPUs 2 and 3 stay for the tasks of realtime with no thread of the service on them.
-pub const NETD_CPUS: u8 = GENERAL_CPUS;
+pub const NETD_CPUS: u64 = GENERAL_CPUS;
 /// The CPUs of the tasks of realtime, away from the ordinary processes.
-pub const RT_CPUS: u8 = 0b1100;
+pub const RT_CPUS: u64 = 0b1100;
 /// The CPUs of the shell and its processes in the image of the measurement
 /// of stage P7 (`bench::BENCH_VZ_TABLE`): all four, as the Linux guest it is
 /// measured against has them. That image has no tasks of realtime, so the
 /// decision of the SMP stage for the other images stands, and no table but
 /// `bench.rs` names this constant.
-pub const BENCH_CPUS: u8 = 0b1111;
+pub const BENCH_CPUS: u64 = 0b1111;
 /// The CPUs of the shell's processes in the pinned variant of that image
 /// (`bench::BENCH_PINNED_VZ_TABLE`): CPUs 1 to 3, so that no worker of nginx
 /// shares the CPU of the network service.
-pub const BENCH_PINNED_CPUS: u8 = 0b1110;
+pub const BENCH_PINNED_CPUS: u64 = 0b1110;
 /// Every CPU that is up: a record with it is cut to the CPUs the machine
 /// has (the process service has them all, to give its processes the CPUs
 /// they may use).
-pub const ALL_CPUS: u8 = 0xff;
+pub const ALL_CPUS: u64 = u64::MAX;
 
 /// A record of the table (spec 13.4).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -744,7 +766,7 @@ pub struct Record {
     /// The CPUs its threads run on (process_create x8): init cuts it to
     /// the CPUs that are up (`on_cpus`); the POSIX processes of a record
     /// inherit it through the process service.
-    pub cpus: u8,
+    pub cpus: u64,
     /// The services whose READY the record waits for before it starts
     /// (spec 5, section 4; `waits.rs`): at most `WAITS_MAX` (3), each a service
     /// of the table with no waits of its own.
@@ -820,7 +842,7 @@ pub const WAIT_MAX_MS: u32 = 60_000;
 
 /// `cpus` cut to the CPUs that are up (the mask `up`): a record whose mask
 /// names none of them gets all that are up, and `false` says that was so.
-pub fn on_cpus(cpus: u8, up: u8) -> (u8, bool) {
+pub fn on_cpus(cpus: u64, up: u64) -> (u64, bool) {
     match cpus & up {
         0 => (up, false),
         mask => (mask, true),
@@ -833,7 +855,7 @@ pub fn on_cpus(cpus: u8, up: u8) -> (u8, bool) {
 /// has it, and every other instance, or one whose mask lacks CPU 1, is asked
 /// for none, so that the kernel puts it on the CPU of the caller or the
 /// lowest of the mask. An explicit CPU outside the mask is ACCESS_DENIED.
-pub fn first_cpu(log: bool, mask: u8) -> u8 {
+pub fn first_cpu(log: bool, mask: u64) -> u8 {
     if log && mask & 0b0010 != 0 { 2 } else { 0 }
 }
 
@@ -843,7 +865,7 @@ pub fn first_cpu(log: bool, mask: u8) -> u8 {
 /// to a thread of its own CPU (thread_bind_budget answers INVALID_ARGS otherwise), so its budget
 /// is made where the thread is: CPU 1 when `first_cpu` asks for it, else the lowest CPU of the
 /// mask, where the loader leaves a thread it was asked nothing for.
-pub fn budget_cpu(log: bool, mask: u8, table_cpu: u8) -> u8 {
+pub fn budget_cpu(log: bool, mask: u64, table_cpu: u8) -> u8 {
     if !log {
         return table_cpu;
     }
@@ -2831,7 +2853,7 @@ mod tests {
 
     /// The CPU a thread is left on when the loader is asked nothing for it, and the CPU asked for the
     /// driver of the console, written out apart from `budget_cpu`.
-    fn thread_cpu(log: bool, mask: u8) -> u8 {
+    fn thread_cpu(log: bool, mask: u64) -> u8 {
         if log && mask & 0b0010 != 0 {
             1
         } else {
@@ -2892,7 +2914,7 @@ mod tests {
                     "{}",
                     r.name
                 );
-                for up in [0b0001u8, 0b0011, 0b0111, 0b1111] {
+                for up in [0b0001u64, 0b0011, 0b0111, 0b1111] {
                     let (mask, _) = on_cpus(r.cpus, up);
                     let cpu = budget_cpu(r.log, mask, serve.cpu);
                     assert_eq!(cpu, thread_cpu(r.log, mask), "{} with CPUs {up:#b}", r.name);
@@ -4273,7 +4295,7 @@ mod tests {
             ..service("driver", 40, 40)
         };
         assert_eq!(start_data_names(&record(7, false)), 8, "console and 7");
-        // The room is START_DATA_MAX (10): `console`, the DMA objects and the
+        // The room is START_DATA_MAX (12): `console`, the DMA objects and the
         // budgets share it.
         assert!(with(7, false, 0).is_ok());
         assert!(with(6, false, 1).is_ok());
@@ -4281,15 +4303,16 @@ mod tests {
         assert!(with(7, true, 0).is_ok());
         assert!(with(6, false, 2).is_ok());
         assert!(with(5, true, 3).is_ok());
+        assert!(with(7, true, 3).is_ok());
         let over = |count| {
             Err(TableError::StartNames {
                 record: "driver",
                 count,
             })
         };
-        assert_eq!(with(7, true, 2), over(11));
-        assert_eq!(with(6, false, 4), over(11));
-        assert_eq!(with(5, true, 4), over(11));
+        assert_eq!(with(7, true, 4), over(13));
+        assert_eq!(with(8, false, 4), over(13));
+        assert_eq!(with(8, true, 3), over(13));
     }
 
     #[test]

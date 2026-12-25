@@ -25,12 +25,13 @@
 //! section under OBJ ended: the thread goes into the queue and the SGI is no
 //! part of its hold. The owner takes the commands where it handles the SGI
 //! (`drain`), on an empty kernel stack, and serves each thread's flags in a
-//! fixed order, up to DRAIN_BATCH threads in one section; a thread that
+//! fixed order, as many of them in one section as the units of DRAIN_BATCH hold; a thread that
 //! ended meanwhile is skipped, and a woken thread waits for the copy of its
 //! message first (`drain`).
 
 use crate::arch::cpu::{self, MAX_CPUS};
 use crate::arch::gic;
+use crate::channel::Wait;
 use crate::local::local;
 use crate::thread::{self, THREADS, Thread};
 use core::ptr::NonNull;
@@ -119,6 +120,21 @@ pub fn take_level(t: NonNull<Thread>) -> (u16, u16) {
     (level, boost)
 }
 
+/// Drops a level asked of `t` and not yet served: the CPU of `t` is giving it
+/// a newer one, and the last call stands. The command's flag stays
+/// (`serve_level` sets no level for a word of 0), and so does a boost asked.
+/// Under OBJ, as every access to the word. A level is asked only with the
+/// flag `LEVEL` posted, and a thread with a flag on its way holds its number,
+/// so a call with no such flag costs one load.
+pub fn drop_level(t: NonNull<Thread>) {
+    #[cfg(not(feature = "break-level-ask-stands"))]
+    if thread_cmds(t).load(Ordering::Relaxed) & LEVEL != 0 {
+        put(t, LEVEL_SHIFT, 0);
+    }
+    #[cfg(feature = "break-level-ask-stands")]
+    let _ = t;
+}
+
 /// What was asked of `t` as its end: 0 when nothing was.
 pub fn take_exit(t: NonNull<Thread>) -> u16 {
     let word = peek(t, EXIT_SHIFT);
@@ -162,7 +178,7 @@ impl Queue {
         // AcqRel: the read-modify-writes of `tail` form one chain, so a
         // writer has seen all that the writers before it saw, the reader's
         // `head` among it. With the release of the flags of a thread that the
-        // reader took (`take_batch`), this keeps the check of `fill` true
+        // reader took (`serve_section`), this keeps the check of `fill` true
         // whenever the queue holds each thread once.
         self.tail.0.fetch_add(1, Ordering::AcqRel)
     }
@@ -223,6 +239,16 @@ impl Queue {
         // acquire and fills it after the zero above.
         self.head.0.store(head.wrapping_add(1), Ordering::Release);
         Some(value)
+    }
+
+    /// The reader's: the value of position `i` from the oldest, or None when
+    /// it is free or not yet filled. Takes nothing.
+    fn peek(&self, i: usize) -> Option<usize> {
+        // Relaxed: only the reader writes `head`.
+        let at = self.head.0.load(Ordering::Relaxed).wrapping_add(i as u32);
+        // Acquire: pairs with the release in `fill`.
+        let value = self.slots[at as usize % RING].load(Ordering::Acquire);
+        (value != 0).then_some(value)
     }
 }
 
@@ -405,84 +431,152 @@ fn thread_cmds<'a>(t: NonNull<Thread>) -> &'a AtomicU8 {
     unsafe { &(*t.as_ptr()).numbers.cmds }
 }
 
-/// The threads one SGI serves, in one section under OBJ, with the dying
-/// timers that fill the rest of the places: one take of OBJ between two
-/// polls for an interrupt (decision 3 of the SMP design).
+/// The units of one section of `drain`, under one take of OBJ between two
+/// polls for an interrupt (decision 3 of the SMP design). A thread
+/// weighs at least one, so a section serves at most this many threads; the dying timers fill the units that are left.
 pub const DRAIN_BATCH: usize = 8;
 
-/// The owner's, where it handles the SGI: takes up to DRAIN_BATCH threads
-/// from the queue to this CPU, oldest first (`take_batch`),
-/// and serves each thread's flags in one section, after the copies of the
-/// messages of the woken ones (`serve_batch`). What is left waits for the
-/// SGI this CPU sends itself, which the next poll for an interrupt takes. On
-/// the empty kernel stack, no lock held.
+// The table of weights (`units`) of a thread, in the units of DRAIN_BATCH:
+//
+// | flags | weight |
+// | --- | --- |
+// | EXIT | with a held event HEAVY_UNITS, else 1; the other flags of an ended thread do nothing |
+// | START, UNPARK, WAKE | channel::CLOSE_UNITS by sched::wake_units: 1, with a budget 1, a wake that arms an event 3 |
+// | LEVEL, BOOST | moves a held event and lifts a chain: WHOLE_UNITS; one of the two: HEAVY_UNITS; else 1 |
+//
+// The wake and the level of one thread add up, DRAIN_BATCH at most. A portion
+// of firings has its own lift weight (kcore::timer::LIFT_WEIGHT, 3 of
+// FIRE_PORTION = 4), since one timer stands beside its lift. A lift of a
+// section of `drain` leaves room for three plain threads.
+
+/// A thread whose command walks a chain of holders or takes a held event out
+/// of its heap.
+const HEAVY_UNITS: usize = 5;
+
+/// A thread whose command does both: the whole section.
+const WHOLE_UNITS: usize = DRAIN_BATCH;
+
+/// The flags that make a thread ready.
+const WAKES: u8 = START | UNPARK | WAKE;
+
+/// The weight of the thread `t` with the flags `flags`, read just before they
+/// are served.
+///
+/// # Safety
+/// `t` is alive and of this CPU; under OBJ.
+unsafe fn units(t: NonNull<Thread>, flags: u8) -> usize {
+    // SAFETY: the caller's promise; a budget lives while its thread has it,
+    // and only this CPU arms its event.
+    let held = unsafe {
+        t.as_ref()
+            .sched
+            .server()
+            .is_some_and(|s| s.as_ref().holds_event())
+    };
+    if flags & EXIT != 0 {
+        return if held { HEAVY_UNITS } else { 1 };
+    }
+    let wake = if flags & WAKES != 0 {
+        // SAFETY: the caller's promise.
+        unsafe { crate::sched::wake_units(t, crate::channel::CLOSE_UNITS) }
+    } else {
+        0
+    };
+    if flags & (LEVEL | BOOST) == 0 {
+        return wake.max(1);
+    }
+    // The break: a level weighs as a plain command.
+    if cfg!(feature = "break-drain-lift-weight") {
+        return wake + 1;
+    }
+    // A wake that arms an event leaves one for the new level to move.
+    let moves = flags & LEVEL != 0 && (held || wake == crate::channel::CLOSE_UNITS[2]);
+    // A woken thread waits for nothing, so it lifts no chain.
+    // SAFETY: the caller's promise; only the field is read.
+    let lifts = wake == 0
+        && matches!(
+            unsafe { (*t.as_ptr()).waits },
+            Some(Wait::Send(_) | Wait::Reply(_))
+        );
+    let level = match (moves, lifts) {
+        (true, true) => WHOLE_UNITS,
+        (false, false) => 1,
+        _ => HEAVY_UNITS,
+    };
+    (wake + level).clamp(1, DRAIN_BATCH)
+}
+
+/// The owner's, where it handles the SGI: serves the queue to this CPU,
+/// oldest first, for one section (`serve_section`), after the copies of the
+/// messages of the woken threads at its head. What is left waits for the SGI
+/// this CPU sends itself, which the next poll for an interrupt takes. On the
+/// empty kernel stack, no lock held.
 pub fn drain() {
     local().place.drains(crate::arch::timer::now_unordered());
-    let (batch, n) = take_batch();
-    serve_batch(&batch[..n]);
-}
-
-/// The threads one SGI serves, with the flags they carried: up to
-/// DRAIN_BATCH of the queue to this CPU, in the order their positions were
-/// taken. Reads the queue and the flags of the threads, takes no lock.
-fn take_batch() -> ([(NonNull<Thread>, u8); DRAIN_BATCH], usize) {
-    let queue = &QUEUES[cpu::this().index()];
-    let mut batch = [(NonNull::<Thread>::dangling(), 0u8); DRAIN_BATCH];
-    let mut n = 0;
-    while n < DRAIN_BATCH {
-        let Some(value) = queue.pop() else { break };
-        // SAFETY: a thread of the queue is alive: the kernel's reference
-        // keeps it until its commands are served.
-        let t = unsafe { NonNull::new_unchecked(value as *mut Thread) };
-        // Acquire: what the posters wrote before their flags is there.
-        // Release: the poster that finds 0 here comes after the free place
-        // (`post`).
-        let flags = thread_cmds(t).swap(0, Ordering::AcqRel);
-        #[cfg(feature = "window-probe")]
-        crate::window::taken(t, flags);
-        batch[n] = (t, flags);
-        n += 1;
-    }
-    (batch, n)
-}
-
-/// Serves the flags of the threads of `batch` in one section, with the
-/// dying timers that fill the rest of its places: one take of OBJ between
-/// two polls for an interrupt (decision 3 of the SMP design). Takes nothing
-/// from a queue:
-/// the kernel tests hand it a full batch of their own.
-pub fn serve_batch(batch: &[(NonNull<Thread>, u8)]) {
     let me = cpu::this().index();
-    let n = batch.len();
-    if n == 0 && !crate::timer::reaps_waiting() {
+    let queue = &QUEUES[me];
+    if queue.is_empty() && !crate::timer::reaps_waiting() {
         return;
     }
     // A woken thread reads its message: the copy of the CPU that woke it
     // comes after the flag, takes the time of 960 bytes and needs no OBJ.
-    for &(t, flags) in batch {
+    for i in 0..DRAIN_BATCH {
+        let Some(value) = queue.peek(i) else { break };
+        // SAFETY: a thread of the queue is alive: the kernel's reference
+        // keeps it until its commands are served.
+        let t = unsafe { NonNull::new_unchecked(value as *mut Thread) };
+        let flags = thread_cmds(t).load(Ordering::Relaxed);
         if flags & WAKE != 0 {
             thread::wait_copies(t);
         }
+        #[cfg(feature = "window-probe")]
+        crate::window::taken(t, flags);
     }
-    let timers_left = serve_all(batch);
-    // A batch that was not full left nothing to take, and each place filled
-    // later comes with a ring of its own.
-    if timers_left || n == DRAIN_BATCH && !QUEUES[me].is_empty() {
+    if serve_section() {
         gic::send_sgi(me, SGI_CMD);
     }
 }
 
-/// The section of `serve_batch`: the flags of every thread of `batch`, and
-/// the dying timers that fill the rest of the places. True when timers are
-/// left.
+/// The section of `drain`: takes threads from the head of the queue to this
+/// CPU while their weights fit DRAIN_BATCH units (the first whatever it
+/// weighs), serves the flags of each, and reaps timers with the units left. A
+/// woken thread whose message is not yet copied ends the section and stays at
+/// the head. True when threads or timers are left and the CPU rings itself.
 #[inline(never)]
-fn serve_all(batch: &[(NonNull<Thread>, u8)]) -> bool {
-    crate::obj::serving(crate::obj::ENTRY_DRAIN);
-    let _section = crate::obj::lock();
-    for &(t, flags) in batch {
-        serve(t, flags);
-    }
-    crate::timer::reap(DRAIN_BATCH - batch.len())
+pub fn serve_section() -> bool {
+    let queue = &QUEUES[cpu::this().index()];
+    let timers_left = {
+        crate::obj::serving(crate::obj::ENTRY_DRAIN);
+        let _section = crate::obj::lock();
+        let mut left = DRAIN_BATCH;
+        while left > 0 {
+            let Some(value) = queue.peek(0) else { break };
+            // SAFETY: as in `drain`.
+            let t = unsafe { NonNull::new_unchecked(value as *mut Thread) };
+            // Acquire: what the posters wrote before their flags is there.
+            // The flags change only under OBJ, which this section holds.
+            let pending = thread_cmds(t).load(Ordering::Acquire);
+            if pending & WAKE != 0 && thread::copy_pending(t) {
+                break;
+            }
+            // SAFETY: a queued thread is of this CPU; under OBJ.
+            let weight = unsafe { units(t, pending) };
+            if left < DRAIN_BATCH && weight > left {
+                break;
+            }
+            left -= weight.min(left);
+            queue.pop();
+            // Release: the poster that finds 0 here comes after the free
+            // place (`post`).
+            let flags = thread_cmds(t).swap(0, Ordering::AcqRel);
+            serve(t, flags);
+        }
+        crate::timer::reap(left)
+    };
+    // The break: the CPU rings itself only for timers, and the threads left
+    // wait for the next ring of another CPU. A position that is taken and not
+    // yet filled needs no ring: its writer rings.
+    timers_left || !cfg!(feature = "break-drain-ring") && !queue.is_empty()
 }
 
 /// The flags of `t` in the order that keeps a thread consistent: start,

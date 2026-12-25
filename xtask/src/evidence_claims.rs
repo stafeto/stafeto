@@ -96,7 +96,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
     },
     Claim {
         id: "kernel-hold",
-        claim: "On several CPUs a kernel call blocks for at most its own longest stretch plus the holds of the lock OBJ by the other CPUs: B_4 = B + 3 * OBJ_HOLD_MAX stays under 32,000 instructions, and one hold under 4,000. A batch of commands from other CPUs that lifts chains of priority passes both bounds at present (#1302).",
+        claim: "On several CPUs a kernel call blocks for at most its own longest stretch plus the holds of the lock OBJ by the other CPUs: B_4 = B + 3 * OBJ_HOLD_MAX stays under 32,000 instructions, and one hold under 4,000.",
         probes: &[Probe {
             command: "cargo xtask kernel-test 512M icount",
             ci: true,
@@ -120,14 +120,14 @@ pub(crate) const CLAIMS: &[Claim] = &[
             },
             Record {
                 what: "longest hold of OBJ, 512 MB",
-                value: "3,923 ticks (ThreadCreate); bound 4,000",
-                date: Some("2026-12-24"),
+                value: "3,860 ticks (the commands of other CPUs); bound 4,000",
+                date: Some("2026-12-25"),
                 machine: "QEMU 11.1.2 TCG with -icount, Apple M4 Pro (emulator)",
                 from: From::Run("cargo xtask kernel-test 512M icount"),
             },
         ],
         failing: None,
-        note: "Computed from single-CPU path lengths. Eight commands from other CPUs, each lifting a chain of 8 holders, hold OBJ for 15,226 instructions in one section, which gives a B_4 of 53,395 (#1302). The wait for a message copy is not measured (docs/smp.md).",
+        note: "Computed from single-CPU path lengths. A section of the commands of other CPUs weighs its threads; its longest hold under -icount is 3,860 instructions, 140 under OBJ_HOLD_MAX (#1302). The wait for a message copy is not measured (docs/smp.md).",
     },
     Claim {
         id: "kernel-portions",

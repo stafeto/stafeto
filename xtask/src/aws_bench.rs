@@ -1768,7 +1768,18 @@ fn run_pair(
         let client_file = s.dir.join("bench-client.sh");
         write_private(
             &client_file,
-            &if diag {
+            &if let Some(file) = flag(args, "--client-script-file") {
+                // A measurement of its own, with the key of the session, run as a diagnostic:
+                // the stafeto server and the client alone.
+                if !diag {
+                    return Err("--client-script-file goes with --diag".into());
+                }
+                std::fs::read_to_string(&file)
+                    .map_err(|e| format!("{file}: {e}"))?
+                    .replace("@STAFETO@", &stafeto_ip)
+                    .replace("@MINUTES@", &(lifetime * 60).to_string())
+                    .replace("@KEY@", &base64(&key_text).replace('\n', ""))
+            } else if diag {
                 diag_script(&stafeto_ip, &path, lifetime * 60)
             } else {
                 client_script(
