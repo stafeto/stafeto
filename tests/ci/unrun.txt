@@ -146,6 +146,9 @@ command fast-probe scale
 [as fast_switch::probe] its jobs call the functions of the command
 command fast-probe switch
 
+[as layer_posix::walking_on layer_posix::walking_breaks] the jobs `layer-steps walk` and `layer-steps walk break NAME` boot the same programs on the same volume
+command layer-posix walking ARGS
+
 [as layer_posix::walking_breaks] its jobs call the functions of the command
 command layer-steps walk ARGS
 
@@ -189,18 +192,10 @@ feature pkgfmt/break-time-month-days
 feature pkgfmt/break-verify-no-digest
 
 [unrun] a check of data, a boundary or a promise of docs/evidence.md that no job runs yet (issue 1341)
-command data-posix atomic-break ARGS
-command data-posix crash
 command data-probe fill ARGS
 command efi-tpm
-command layer-posix copyfull ARGS
-command layer-posix walking ARGS
-command pi5-feed
 command smp-probe
-feature datafsd/break-datafs-cell-kept
 feature efi-loader/break-identity-label
-feature init/break-heartbeat-hang
-feature init/break-heartbeat-refuse
 feature kcore/break-kani-adjacent
 feature kcore/break-kani-empty
 feature kcore/break-kani-fifo
@@ -209,10 +204,7 @@ feature kcore/break-kani-refund
 feature kcore/break-kani-retire
 feature kcore/break-kani-reuse
 feature kcore/break-kani-transfer
-feature layerd/break-layerd-copy-place-unwoken
-feature wdog/break-feed-unanswered
 feature wdog/break-hang
-feature wdog/break-no-lend
 feature xtask/break-rta-no-merge
 
 [unrun] nothing catches it: TCG models no caches, and under HVF on a Mac with Apple silicon the loader built with it boots to the shell as well (issue 1341)
@@ -231,9 +223,6 @@ command libc-test
 command loader-abort
 command loader-abort-steps
 command loader-info
-command pi5-dialog
-command pi5-dialog-break
-command pi5-rp1
 command posix-files ARGS
 command posix-so tls-break
 command posix-so tls-mark
@@ -286,9 +275,7 @@ feature posix-crt/break-windows-hint-always
 feature posix-crt/break-windows-look-before-wake
 feature posix-crt/break-windows-owner-kept
 feature posix-crt/break-windows-sent-kept
-feature ramfs/break-exit-late
 feature relibc-threads/break-create-waits-child
-feature rp1-probe/break-ignore-link
 feature rp1/break-ready-always
 feature rp1/break-rp1-live
 feature rp1/break-ungated

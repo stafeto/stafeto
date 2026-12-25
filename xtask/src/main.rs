@@ -15056,6 +15056,13 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("data-atomic", || {
             data_posix::probe(data_posix::Mode::Atomic, &qemu::VIRT)
         }),
+        job("data-posix atomic-break", || {
+            let all = data_posix::BREAKS.map(|b| b.0).join(",");
+            data_posix::atomic_break(&all, &qemu::VIRT)
+        }),
+        job("data-posix crash", || {
+            data_posix::command(&["crash".to_owned()], &qemu::VIRT)
+        }),
         job("data-steps", || data_posix::steps(&qemu::VIRT)),
         // The names of the layered root over the live layer on the volume, read only.
         job("layer-names-probe", || layer_names::probe(&qemu::VIRT)),
@@ -15105,6 +15112,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // rename of a lower name.
         job("layer-posix copy race", || {
             layer_posix::copy_race(&qemu::VIRT)
+        }),
+        job("layer-posix copyfull", || {
+            layer_posix::copy_place(&qemu::VIRT)
+        }),
+        job("layer-posix copyfull breaks", || {
+            layer_posix::copy_place_breaks(&qemu::VIRT)
         }),
         job("layer-posix copy full", || {
             layer_posix::copy_full(&qemu::VIRT)

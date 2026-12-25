@@ -233,6 +233,17 @@ pub fn deep(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// The probes of the Raspberry Pi 5 that boot on QEMU. Each sets the limit of its image once in a
+/// process, so each is a step that runs xtask again.
+pub(crate) const PI5_PROBES: [&[&str]; 6] = [
+    &["pi5-feed"],
+    &["pi5-feed", "breaks"],
+    &["pi5-rp1"],
+    &["pi5-rp1", "break"],
+    &["pi5-dialog"],
+    &["pi5-dialog-break"],
+];
+
 /// Whether `name` is a boot of the nightly run.
 pub(crate) fn is_nightly(name: &str) -> bool {
     NIGHTLY_BOOTS.contains(&name) || NIGHTLY_BOOTS_WHEN_PRESENT.contains(&name)
@@ -668,6 +679,10 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-posix copy", 107),
     ("layer-posix copy breaks", 226),
     ("layer-posix copy race", 49),
+    ("data-posix atomic-break", 80),
+    ("data-posix crash", 300),
+    ("layer-posix copyfull", 60),
+    ("layer-posix copyfull breaks", 90),
     ("layer-posix copy full", 69),
     ("layer-posix copy full breaks", 70),
     ("layer-posix freeze", 60),
@@ -2088,6 +2103,11 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         move || run_lanes(&kernel, njobs),
     ));
     // Checks that read the host's time on TCG run alone, after the rest.
+    for words in PI5_PROBES {
+        steps.push(step("kernel", &words.join(" "), &GUEST_NEEDS, move || {
+            xtask_again(words)
+        }));
+    }
     steps.push(step("kernel", "timing boots", &BOOT_NEEDS, || {
         jobs::run_all(super::timing_jobs(), 1)
     }));
@@ -2321,6 +2341,7 @@ fn stage(group: &str, name: &str) -> Option<Stage> {
             Stage::Probes
         }
         (_, "timing boots") => Stage::Quiet,
+        (_, n) if n.starts_with("pi5-") => Stage::Tail,
         (_, "trace plugin" | "wcet bound" | "measures") => Stage::Tail,
         ("os-test", _) => Stage::Pool,
         (g, _) if g.starts_with("open-posix-") => Stage::Pool,

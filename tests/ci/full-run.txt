@@ -55,6 +55,12 @@ quiet boot: init tests 2G
 quiet boot: init tests GICv3
 quiet boot: init tests EL2
 quiet step: timing boots
+tail step: pi5-feed
+tail step: pi5-feed breaks
+tail step: pi5-rp1
+tail step: pi5-rp1 break
+tail step: pi5-dialog
+tail step: pi5-dialog-break
 tail step: trace plugin
 tail step: wcet bound
 tail step: measures
@@ -303,6 +309,8 @@ lane 0: data-posix write
 lane 0: data-fast
 lane 0: data-fast breaks
 lane 0: data-atomic
+lane 0: data-posix atomic-break
+lane 0: data-posix crash
 lane 0: data-steps
 lane 0: layer-names-probe
 lane 0: layer-names-probe steps
@@ -318,6 +326,8 @@ lane 0: layer-posix write breaks
 lane 0: layer-posix copy
 lane 0: layer-posix copy breaks
 lane 0: layer-posix copy race
+lane 0: layer-posix copyfull
+lane 0: layer-posix copyfull breaks
 lane 0: layer-posix copy full
 lane 0: layer-posix copy full breaks
 lane 0: layer-posix restart

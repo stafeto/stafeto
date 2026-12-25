@@ -443,3 +443,13 @@
 4	budget-hog
 290	core-probe breaks
 310	debug breaks
+200	data-posix atomic-break
+460	data-posix crash
+130	layer-posix copyfull
+170	layer-posix copyfull breaks
+300	kernel: pi5-feed
+150	kernel: pi5-feed breaks
+60	kernel: pi5-rp1
+70	kernel: pi5-rp1 break
+150	kernel: pi5-dialog
+80	kernel: pi5-dialog-break
