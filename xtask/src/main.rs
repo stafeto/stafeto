@@ -1695,6 +1695,11 @@ fn aws_layered_check() -> Result<(), String> {
     Ok(())
 }
 
+/// The part `n` of `debug-probe`, as `ci` runs it.
+fn debug_part(n: usize) -> Result<(), String> {
+    debug_probe::command(&[debug_probe::PARTS[n].to_owned()])
+}
+
 fn release_programs_check(programs: &[ImageProgram]) -> Result<(), String> {
     if programs.iter().any(|(_, pkg, _, features)| {
         *pkg == "pc-capture"
@@ -3656,7 +3661,7 @@ commands:
             with a wrong line, then the spans of the IPC calls of the guest
             with their serves as children, after a 503 twice; `breaks` runs
             three images with a deliberate fault of `traced`, each must fail
-  debug-probe [hold]
+  debug-probe [refusals|session|ends|hold]
             attach the host's gdb (STAFETO_GDB, gdb-multiarch, gdb) over SSH to a
             running program: the refusals, stack, breakpoint, steps, interrupt,
             detach; with `hold`, keep the guest for a session by hand
@@ -15452,7 +15457,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // pseudo terminals. Also in the group `net`.
         job("net-ssh", || net_ssh::probe(&qemu::VIRT)),
         // The debugger over SSH.
-        job("debug-probe", || debug_probe::command(&[])),
+        job("debug-probe refusals", || debug_part(0)),
+        job("debug-probe session", || debug_part(1)),
+        job("debug-probe ends", || debug_part(2)),
         // The way out: BusyBox `wget` over HTTP and HTTPS to servers on the
         // host, the lookups of the resolver against name servers in the
         // guest, and the file `/etc/resolv.conf` the service writes.

@@ -1,23 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! `cargo xtask debug-probe`: the debug image in QEMU, and gdb over SSH as a
-//! developer uses it. A shell loop that writes a file now and then is the
-//! program under the debugger. The host needs a gdb for AArch64: the file
-//! `STAFETO_GDB` names, `gdb-multiarch` or `gdb`.
+//! `cargo xtask debug-probe [refusals|session|ends|hold]`: the debug image in
+//! QEMU, and gdb over SSH as a developer uses it. The host needs a gdb for
+//! AArch64: the file `STAFETO_GDB` names, `gdb-multiarch` or `gdb`. Every
+//! wait ends on what it waits for. The three parts:
 //!
-//! 1. An ordinary account is refused.
-//! 2. gdb attaches to the loop: the code of the file with symbols is that of
-//!    the program, a stack trace through the shell and the C library, a
-//!    breakpoint, continue, steps, memory and registers, detach, and the loop
-//!    writes on.
-//! 3. Ctrl-C stops a running program.
-//! 4. A gdb that is killed while the loop stands at a breakpoint: the loop
-//!    writes on and no `gdbstub` is left.
-//! 5. A line that goes silent, a program of five threads, and a program that
-//!    calls `exec` under the debugger.
+//! - `refusals`: an ordinary account and the rules of who may debug whom.
+//! - `session`: gdb attaches to a shell loop: the code of the file with
+//!   symbols is that of the program, a stack trace through the shell and the C
+//!   library, a breakpoint, continue, steps, memory and registers, detach;
+//!   Ctrl-C stops the running program; a gdb that is killed leaves it running
+//!   and no `gdbstub`.
+//! - `ends`: a line that goes silent, a program of five threads, and a program
+//!   that calls `exec` under the debugger.
 
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
@@ -27,9 +25,14 @@ use crate::net_ssh::{Client, run_for, run_key};
 use crate::qemu::{self, Forward, Proto};
 use crate::{BOOT_PROFILE, BOOT_TIMEOUT, SERVICES_STARTED, build_boot_image};
 
-/// The program under the debugger: it computes and writes `/tmp/tick`.
-const TARGET: &str = "sh -c 'n=0; while :; do n=$((n+1)); \
-    [ $((n%2000)) = 0 ] && echo $n >/tmp/tick; done' >/dev/null 2>&1 </dev/null & echo $!";
+/// The program under the debugger: it computes, writes `/tmp/tick` and naps
+/// for a second in a `read` of a pipe nothing writes to, so that the logins
+/// beside it take no longer than on an idle guest.
+const TARGET: &str = "sleep 100000 2>/dev/null </dev/null | sh -c 'n=0; while :; do n=$((n+1)); \
+    [ $((n%200)) = 0 ] && { echo $n >/tmp/tick; read -t 1 x; }; done' >/dev/null 2>&1 & echo $!";
+
+/// The parts of the probe, each a job of `ci` with a boot of its own.
+pub const PARTS: [&str; 3] = ["refusals", "session", "ends"];
 
 /// How long one session of gdb may take.
 const SESSION_WITHIN: Duration = Duration::from_secs(240);
@@ -49,25 +52,35 @@ fn said(client: &Client, key: &Path, command: &str) -> Result<String, String> {
     Ok(ended.text())
 }
 
-/// What the file of the target's loop holds. A program that stands between the
-/// emptying of the file and the write leaves it empty, so the read takes it as
-/// it is.
-fn tick(client: &Client, key: &Path) -> Result<String, String> {
-    said(client, key, "cat /tmp/tick")
-}
-
-/// The loop writes on.
+/// The loop of the target writes a new number: the program runs.
 fn runs(client: &Client, key: &Path, when: &str) -> Result<(), String> {
-    // The loop's write empties the file for a moment: read until it holds a number.
+    // The loop's write empties the file for a moment, and the first number
+    // may still be to come.
     let text = said(
         client,
         key,
-        "r() { v=; while [ -z \"$v\" ]; do v=$(cat /tmp/tick); done; echo $v; }; r; sleep 10; r",
+        "i=0; a=; until [ -n \"$a\" ] || [ $i = 30 ]; do a=$(cat /tmp/tick); i=$((i+1)); \
+         [ -n \"$a\" ] || sleep 1; done; b=$a; while { [ -z \"$b\" ] || [ \"$b\" = \"$a\" ]; } \
+         && [ $i -lt 60 ]; do sleep 1; b=$(cat /tmp/tick); i=$((i+1)); done; echo $a $b",
     )?;
     let ticks: Vec<&str> = text.split_whitespace().collect();
     match ticks[..] {
         [before, after] if before != after => Ok(()),
         _ => Err(format!("the program does not run {when}: {text:?}")),
+    }
+}
+
+/// Waits until no `gdbstub` is left, a minute at most.
+fn no_gdbstub(client: &Client, key: &Path) -> Result<(), String> {
+    let left = said(
+        client,
+        key,
+        "i=0; while ps -o args | grep -q '^gdbstub' && [ $i -lt 60 ]; do sleep 1; i=$((i+1)); \
+         done; ps -o args | grep -c '^gdbstub' || true",
+    )?;
+    match left.trim() {
+        "0" => Ok(()),
+        _ => Err(format!("processes of gdbstub left: {left:?}")),
     }
 }
 
@@ -79,7 +92,7 @@ fn listening(client: &Client, key: &Path) -> Result<(), String> {
         match said(client, key, "true") {
             Ok(_) => return Ok(()),
             Err(e) if Instant::now() >= until => return Err(e),
-            Err(_) => std::thread::sleep(Duration::from_secs(2)),
+            Err(_) => std::thread::sleep(Duration::from_millis(200)),
         }
     }
 }
@@ -202,12 +215,17 @@ fn in_order(said: &str, wanted: &[&str]) -> Result<(), String> {
     Ok(())
 }
 
-fn talk(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
-    listening(client, key)?;
-    let pid = said(client, key, TARGET)?.trim().to_owned();
-    said(client, key, "sleep 10")?;
-    runs(client, key, "before anything")?;
+/// What `gdbstub` says once it has stopped the program.
+const ATTACHED: &str = "gdbstub: attached";
 
+/// The account and the refusals.
+fn refusals_part(client: &Client, key: &Path) -> Result<(), String> {
+    let pid = said(
+        client,
+        key,
+        "sleep 600 >/dev/null 2>&1 </dev/null & echo $!",
+    )?;
+    let pid = pid.trim();
     let mut ssh = client.command("user", Some(key), true);
     ssh.arg(format!("gdbstub {pid}"));
     let refused = run_for(ssh, b"", LOGIN_WITHIN)?;
@@ -218,7 +236,13 @@ fn talk(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
         ));
     }
     println!("debug-probe: an ordinary account is refused");
-    refusals(client, key)?;
+    refusals(client, key)
+}
+
+/// One whole session, an interrupt and a debugger that is killed.
+fn session_part(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
+    let pid = said(client, key, TARGET)?.trim().to_owned();
+    runs(client, key, "before anything")?;
 
     // Each value that is written differs from the one that was there, and is
     // read back before the old one goes in again.
@@ -263,9 +287,10 @@ fn talk(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
     let script = head(client, key, &pid) + "continue\nbt 3\ndetach\n";
     let mut session = Gdb::start(gdb, &client.dir, "interrupt", &script)?;
     session.says("add symbol table")?;
-    // The script is at `continue` once it printed the place of the attach.
+    // The script is at `continue` once it printed the place of the attach,
+    // and the program runs once gdb has sent it.
     session.says(" in ")?;
-    std::thread::sleep(Duration::from_secs(5));
+    runs(client, key, "under the session")?;
     signal(&session.child, "-INT")?;
     let text = session.end()?;
     in_order(&text, &["SIGINT", "#0", "detached]"])?;
@@ -286,18 +311,22 @@ fn talk(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
     }
     session.child.kill().map_err(|e| e.to_string())?;
     let _ = session.child.wait();
-    std::thread::sleep(Duration::from_secs(5));
     runs(client, key, "after its debugger was killed")?;
-    let left = said(client, key, "ps -o args | grep -c '^gdbstub' || true")?;
-    if left.trim() != "0" {
-        return Err(format!("processes of gdbstub left: {left:?}"));
-    }
+    no_gdbstub(client, key)?;
     println!("debug-probe: a killed debugger lets the program go");
-    lost_line(client, key, &pid)?;
+    said(client, key, &format!("kill {pid}"))?;
+    Ok(())
+}
+
+/// A silent line, the threads and an `exec`: the ends of a session that no
+/// command of gdb asks for.
+fn ends_part(run: &mut qemu::Run, client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
+    let pid = said(client, key, TARGET)?.trim().to_owned();
+    runs(client, key, "before anything")?;
+    lost_line(run, client, key, &pid)?;
     said(client, key, &format!("kill {pid}"))?;
     threads(client, key, gdb)?;
-    exec(client, key, gdb)?;
-    Ok(())
+    exec(client, key, gdb)
 }
 
 /// `command` must end with a failure whose words hold `words`.
@@ -374,12 +403,17 @@ fn refusals(client: &Client, key: &Path) -> Result<(), String> {
     .trim()
     .to_owned();
     // A debugger whose line stays open holds its session.
+    // The wait forks nothing: the guest has no memory for more processes.
     let hold = |target: &str| {
-        let line = format!("doas gdbstub {target} >/dev/null 2>&1 </tmp/line & echo $!");
+        let line = format!(
+            "doas gdbstub {target} >/dev/null 2>/tmp/held.{target} </tmp/line & echo $!; \
+             i=0; x=; while [ $i -lt 100000 ]; do read x </tmp/held.{target}; \
+             case $x in '{ATTACHED}'*) break;; esac; i=$((i+1)); done; \
+             case $x in '{ATTACHED}'*) ;; *) echo \"$x\" >&2; false;; esac"
+        );
         said(client, key, &line)
     };
     let mut debuggers = vec![hold(&targets[0])?];
-    said(client, key, "sleep 3")?;
     refused(
         client,
         key,
@@ -390,7 +424,6 @@ fn refusals(client: &Client, key: &Path) -> Result<(), String> {
     for target in &targets[1..] {
         debuggers.push(hold(target)?);
     }
-    said(client, key, "sleep 5")?;
     refused(
         client,
         key,
@@ -403,8 +436,9 @@ fn refusals(client: &Client, key: &Path) -> Result<(), String> {
     said(
         client,
         key,
-        &format!("doas kill -9 {}; sleep 3", debuggers.join(" ")),
+        &format!("doas kill -9 {}", debuggers.join(" ")),
     )?;
+    no_gdbstub(client, key)?;
     said(
         client,
         key,
@@ -424,24 +458,35 @@ fn refusals(client: &Client, key: &Path) -> Result<(), String> {
 
 /// A client that stops answering, as one behind a lost network: the server
 /// ends its connection, and the program the debugger stood on runs again.
-fn lost_line(client: &Client, key: &Path, pid: &str) -> Result<(), String> {
+fn lost_line(run: &mut qemu::Run, client: &Client, key: &Path, pid: &str) -> Result<(), String> {
     let mut ssh = client.command("user", Some(key), true);
     ssh.arg(format!("doas gdbstub {pid}"))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     let mut ssh = ssh.spawn().map_err(|e| format!("ssh: {e}"))?;
+    let errors = ssh.stderr.take().ok_or("ssh: no stderr")?;
     let gone = (|| {
-        std::thread::sleep(Duration::from_secs(10));
-        let at_attach = tick(client, key)?;
-        std::thread::sleep(Duration::from_secs(5));
-        if tick(client, key)? != at_attach {
-            return Err("the program runs under a session that stopped it".to_owned());
+        let mut lines = std::io::BufReader::new(errors).lines();
+        if !lines.any(|line| line.is_ok_and(|line| line.contains(ATTACHED))) {
+            return Err("ssh ended before gdbstub attached".to_owned());
+        }
+        // The loop writes each second: three without a write are a stop.
+        let still = said(client, key, "cat /tmp/tick; echo .; sleep 3; cat /tmp/tick")?;
+        let stood = still.split_once(".\n");
+        if stood.is_none_or(|(before, after)| before != after) {
+            return Err(format!(
+                "the program runs under a session that stopped it: {still:?}"
+            ));
         }
         signal(&ssh, "-STOP")?;
         // The server's three questions and room for a loaded host.
-        let wait = u64::from(crate::rootfs::DEBUG_KEEP_ALIVE) * 6;
-        std::thread::sleep(Duration::from_secs(wait));
+        let within = Duration::from_secs(u64::from(crate::rootfs::DEBUG_KEEP_ALIVE) * 12);
+        run.expect_line(
+            "the server's end of the silent line",
+            |line| line.contains("Keepalive timeout"),
+            within,
+        )?;
         runs(client, key, "after its debugger's line went silent")
     })();
     let _ = ssh.kill();
@@ -454,14 +499,18 @@ fn lost_line(client: &Client, key: &Path, pid: &str) -> Result<(), String> {
 /// A program that calls `exec` under the debugger: the session ends as with a
 /// program killed, and the new image runs on.
 fn exec(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
-    let start = "sh -c 'sleep 40; exec sleep 100' >/dev/null 2>&1 </dev/null & echo $!";
+    let start = "mkfifo /tmp/go; sh -c 'read x </tmp/go; exec sleep 100' \
+                 >/dev/null 2>&1 </dev/null & echo $!";
     let pid = said(client, key, start)?.trim().to_owned();
     let script = format!(
         "set pagination off\nset confirm off\nset auto-load off\nset remotetimeout 60\n\
          set sysroot /nonexistent\ntarget remote | {}\ncontinue\n",
         ssh_line(client, key, &format!("doas gdbstub {pid}"))
     );
-    let text = Gdb::start(gdb, &client.dir, "exec", &script)?.end()?;
+    let mut session = Gdb::start(gdb, &client.dir, "exec", &script)?;
+    session.says(ATTACHED)?;
+    said(client, key, "echo go >/tmp/go")?;
+    let text = session.end()?;
     in_order(&text, &["Program terminated with signal SIGKILL"])?;
     let now = said(
         client,
@@ -481,7 +530,8 @@ fn exec(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
 /// others run, a step that holds the others, the end of the thread that runs
 /// alone, and the end of the program while the debugger stands on it.
 fn threads(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
-    let start = "doas debug-target >/dev/null 2>&1 </dev/null & sleep 3; \
+    let start = "doas debug-target >/tmp/ready 2>&1 </dev/null & \
+                 i=0; until grep -q ready /tmp/ready || [ $i = 60 ]; do sleep 1; i=$((i+1)); done; \
                  ps -o pid,args | awk '$2 == \"debug-target\" { print $1 }'";
     let pid = said(client, key, start)?.trim().to_owned();
     let program = crate::target_dir().join("aarch64-unknown-none/release/debug-target");
@@ -496,7 +546,7 @@ fn threads(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
          printf \"others held %d\\n\", *(long *)&B_COUNT == $b\n\
          set var *(int *)&END_SHORT = 1\nset scheduler-locking on\ncontinue\n\
          set scheduler-locking off\nthread 1\n\
-         shell touch '{}'; until [ -e '{}' ]; do sleep 1; done; sleep 5\n\
+         shell touch '{}'; until [ -e '{}' ]; do sleep 1; done\n\
          continue\n",
         program.display(),
         ssh_line(client, key, &format!("doas gdbstub {pid}")),
@@ -511,7 +561,11 @@ fn threads(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
         }
         std::thread::sleep(Duration::from_millis(200));
     }
-    said(client, key, &format!("doas kill -9 {pid}"))?;
+    let gone = format!(
+        "doas kill -9 {pid}; i=0; while ps -o pid | grep -qx ' *{pid}' && [ $i -lt 60 ]; do \
+         sleep 1; i=$((i+1)); done"
+    );
+    said(client, key, &gone)?;
     std::fs::write(&killed, "").map_err(|e| e.to_string())?;
     let text = session.end()?;
     in_order(
@@ -544,7 +598,6 @@ fn signal(child: &Child, name: &str) -> Result<(), String> {
 /// Keeps the guest for a session by hand: prints how to log in and waits
 /// until the file `stop` appears in the probe's directory, 30 minutes at most.
 fn hold(client: &Client, key: &Path) -> Result<(), String> {
-    listening(client, key)?;
     println!(
         "debug-probe: holding: port {} key {} dir {}",
         client.port,
@@ -558,10 +611,16 @@ fn hold(client: &Client, key: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// `debug-probe [refusals|session|ends|hold]`: without a word, all three
+/// parts in one boot.
 pub fn command(args: &[String]) -> Result<(), String> {
     crate::local_relibc::refuse()?;
+    let part = args.first().map(String::as_str);
+    if part.is_some_and(|p| p != "hold" && !PARTS.contains(&p)) {
+        return Err("usage: cargo xtask debug-probe [refusals|session|ends|hold]".to_owned());
+    }
     // The gdb of the host is looked for before anything is built.
-    let gdb = if args.iter().any(|a| a == "hold") {
+    let gdb = if matches!(part, Some("hold" | "refusals")) {
         None
     } else {
         match gdb() {
@@ -604,10 +663,22 @@ pub fn command(args: &[String]) -> Result<(), String> {
         run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
         run.expect_line("the lease", |l| l.contains("net: lease "), BOOT_TIMEOUT)?;
         run.expect("ssh: host key SHA256:", LOGIN_WITHIN)?;
-        match &gdb {
-            Some(gdb) => talk(&client, &key, gdb),
-            None => hold(&client, &key),
+        listening(&client, &key)?;
+        let wanted = |name: &str| part.is_none_or(|p| p == name);
+        if part == Some("hold") {
+            return hold(&client, &key);
         }
+        if wanted("refusals") {
+            refusals_part(&client, &key)?;
+        }
+        let Some(gdb) = &gdb else { return Ok(()) };
+        if wanted("session") {
+            session_part(&client, &key, gdb)?;
+        }
+        if wanted("ends") {
+            ends_part(&mut run, &client, &key, gdb)?;
+        }
+        Ok(())
     })();
     let outcome = run.stop();
     if talked.is_err() {

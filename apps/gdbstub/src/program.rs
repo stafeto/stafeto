@@ -81,6 +81,7 @@ fn serve(opened: Opened, channel: &Handle<Channel>) -> Result<(), &'static str> 
             rt::abi::Error::WouldBlock => "the program did not stop, a CPU did not answer",
             _ => "the program cannot be stopped",
         })?;
+    complain("attached");
     let mut thread = 0;
     let raw = channel.raw().0 as usize as *mut c_void;
     // SAFETY: the start routine and its argument live as long as the process.

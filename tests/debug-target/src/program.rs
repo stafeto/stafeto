@@ -12,6 +12,7 @@ static CRT: extern "C" fn(u64) -> u64 = posix_crt::crt_main;
 
 unsafe extern "C" {
     fn usleep(microseconds: u32) -> c_int;
+    fn write(fd: c_int, bytes: *const c_void, count: usize) -> isize;
     fn fork() -> c_int;
     fn getppid() -> c_int;
     fn setpgid(pid: c_int, group: c_int) -> c_int;
@@ -168,5 +169,9 @@ extern "C" fn main(argc: isize, argv: *mut *mut c_char, _envp: *mut *mut c_char)
             return 2;
         }
     }
+    // The line the probe waits for: every thread is there.
+    let ready = b"ready\n";
+    // SAFETY: the bytes are readable for their length.
+    unsafe { write(1, ready.as_ptr().cast(), ready.len()) };
     sleeping();
 }
