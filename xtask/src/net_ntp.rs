@@ -327,10 +327,34 @@ fn start_daemon(run: &mut qemu::Run) -> Result<(), String> {
 }
 
 /// Ends the daemon and waits until the shell has it back: a signal that comes
-/// between two polls of `ntpd` is seen when the poll after it ends.
+/// between two polls of `ntpd` is seen when the poll after it ends. A stop
+/// that does not end fails the probe, after the state of both processes.
 fn stop_daemon(run: &mut qemu::Run) -> Result<(), String> {
     run.send("kill $N; wait $N; echo stopped-$S")?;
     run.expect("stopped-ok", Duration::from_secs(90))
+        .inspect_err(|_| match stop_state(run) {
+            Ok(lines) => {
+                println!("net-ntp: the state after a stop that did not end:");
+                for line in lines {
+                    println!("  {line}");
+                }
+            }
+            Err(e) => println!("net-ntp: no state after the stop: {e}"),
+        })
+}
+
+/// Ctrl-C ends the shell's `wait` and leaves the daemon, which is a job of its
+/// own; the shell then says what became of the daemon.
+fn stop_state(run: &mut qemu::Run) -> Result<Vec<String>, String> {
+    run.send("\x03")?;
+    run.expect("# ", DIALOG_STEP)?;
+    capture(
+        run,
+        "ps; cat /proc/$N/status; cat /proc/$$/status; grep MemFree /proc/meminfo; \
+         tail -n 40 /tmp/ntpd.log",
+        "state",
+        DIALOG_STEP,
+    )
 }
 
 /// The readings of `ntp-watch publish` behind an earlier one, of the same CPU
