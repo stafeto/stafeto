@@ -267,14 +267,18 @@ fn user_fault(thread: NonNull<Thread>, syndrome: u64) {
     unsafe { process::end(p, reason, cause) };
 }
 
-/// Whether a debug session takes the fault (crate::debug::fault). The look
-/// for a session without OBJ is a hint: one attached after it sees the next
-/// fault.
+/// Whether a debug session takes the fault, or the instruction runs again
+/// for a page that changed (crate::debug::fault). The look for a session or
+/// a shown copy without OBJ is a hint: a session attached after it sees the
+/// next fault.
 #[inline(never)]
 fn debugger_takes(thread: NonNull<Thread>, syndrome: u64, far: u64) -> bool {
     // SAFETY: the running thread is alive and holds its process.
     let (pc, p) = unsafe { (thread.as_ref().regs.elr, thread.as_ref().process()) };
-    if process::debug_session(p).is_none() && thread::long(thread).is_none() {
+    if process::debug_session(p).is_none()
+        && thread::long(thread).is_none()
+        && !process::was_patched(p)
+    {
         return false;
     }
     crate::obj::serving(crate::obj::ENTRY_FAULT);

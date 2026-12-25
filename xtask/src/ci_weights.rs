@@ -25,7 +25,8 @@ fn collect(log: &str, samples: &mut Samples) {
         };
         if let Some((seconds, _)) = time.split_once(" s)")
             && let Ok(s) = seconds.parse::<f64>()
-            && (0.0..=86400.0).contains(&s)
+            // A line of 0.0 s names a part that did nothing: it is no time of the unit.
+            && (0.05..=86400.0).contains(&s)
             && let Some(values) = samples.get_mut(name)
         {
             values.push(s);

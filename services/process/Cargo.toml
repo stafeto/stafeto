@@ -17,6 +17,19 @@ test = false
 bench = false
 
 [features]
+# The method DEBUG: debug sessions on programs (`cargo xtask debug`). Only the debug image
+# has it; the normal build has none of it.
+debug = []
+# Deliberate breaks of the rules of DEBUG, each caught by a host test of `debug` (xtask
+# debug-rule-breaks): a caller of another UID, a target above the caller, a target between
+# two images, a program init started, a second session of one caller and a fifth caller pass.
+break-debug-any-uid = ["debug"]
+break-debug-ancestor = ["debug"]
+break-debug-group = ["debug"]
+break-debug-loading = ["debug"]
+break-debug-init-started = ["debug"]
+break-debug-second-session = ["debug"]
+break-debug-fifth-session = ["debug"]
 # The method SERIALS: the serials the kernel gave to the processes of the records, with their PIDs
 # and names (the names of the spans of `traced`, #952). The normal build has none of it.
 trace = []

@@ -80,9 +80,10 @@ pub use maps::EXEC_PORTION;
 #[cfg(feature = "ktest")]
 pub use maps::PORTION;
 pub use maps::{
-    Change, Frames, abandon_change, begin_protect, begin_unmap, check_buffers, device_windows,
-    exec_frames, finish_change, frames_of, in_mapping, lazy_fault, map_placed, map_whole,
-    next_mapping, reserve_mapping, step_change, threads,
+    Change, DebugPage, Frames, abandon_change, begin_protect, begin_unmap, check_buffers,
+    debug_page, device_windows, exec_frames, finish_change, frames_of, in_mapping, lazy_fault,
+    map_placed, map_whole, next_mapping, own_word_at, patchable, reserve_mapping, show_own_page,
+    show_page, step_change, threads,
 };
 #[cfg(not(feature = "ktest"))]
 pub use table::install_init_handles;
@@ -213,6 +214,13 @@ pub struct Process {
     /// The debug session that holds the process (crate::debug), None for
     /// none; the session holds the process's shell.
     debug: Option<NonNull<Debugger>>,
+    /// The object of the debugger's copies of pages, whose reference the
+    /// process holds while a descriptor of its may name one of its frames
+    /// (crate::debug).
+    debug_copy: Option<NonNull<Memory>>,
+    /// A copy of the debugger was shown in this process: a fault of a page
+    /// that changed since is possible (crate::debug::stale).
+    patched: bool,
     /// The highest level a thread of `parked` was at since the list was
     /// last empty: the continuation runs no lower, or a thread it continued
     /// could run while a higher one is still parked.
@@ -477,6 +485,8 @@ fn create(
         parked: ParkedList::new(),
         resume_level: 0,
         debug: None,
+        debug_copy: None,
+        patched: false,
         parked_top: 0,
         parent: None,
         children: None,
@@ -1280,6 +1290,65 @@ pub fn set_debug_session(process: NonNull<Process>, session: Option<NonNull<Debu
     crate::obj::assert_held();
     // SAFETY: the caller holds the process; only the field is written.
     unsafe { (*process.as_ptr()).debug = session };
+}
+
+/// `process` holds `copy`, whose frames its tables may name from now on.
+pub fn keep_debug_copy(process: NonNull<Process>, copy: NonNull<Memory>) {
+    crate::obj::assert_held();
+    // SAFETY: the caller holds the process; only these fields are touched.
+    unsafe { (*process.as_ptr()).patched = true };
+    // SAFETY: as above.
+    let held = unsafe { (*process.as_ptr()).debug_copy };
+    if held == Some(copy) {
+        return;
+    }
+    // An object of an earlier session: no page shows it.
+    drop_debug_copy(process, 0);
+    crate::memory::retain(copy);
+    // SAFETY: as above.
+    unsafe { (*process.as_ptr()).debug_copy = Some(copy) };
+}
+
+/// The reference of `process` to the debugger's copies goes, at `cause`, if
+/// it has one. No descriptor of the process names a frame of theirs any more.
+pub fn drop_debug_copy(process: NonNull<Process>, cause: u8) {
+    crate::obj::assert_held();
+    // SAFETY: the caller holds the process; only the field is taken.
+    let held = unsafe { (*process.as_ptr()).debug_copy.take() };
+    if let Some(copy) = held {
+        // SAFETY: the reference was the process's.
+        unsafe { crate::memory::release(copy, cause) };
+    }
+}
+
+/// Whether a copy of the debugger was ever shown in `process`, which the
+/// caller holds.
+pub fn was_patched(process: NonNull<Process>) -> bool {
+    // SAFETY: the caller holds the process; only the field is read.
+    unsafe { (*process.as_ptr()).patched }
+}
+
+/// The instruction word at `va` of `process`, if a page maps it.
+pub fn word_at(process: NonNull<Process>, va: u64) -> Option<u32> {
+    let (pa, _) = translate(process, (va & !(PAGE_SIZE - 1)) as usize)?;
+    let at = (pa & !(PAGE_SIZE - 1)) + (va & (PAGE_SIZE - 1) & !3);
+    // SAFETY: a page of a program is RAM that the linear map covers.
+    Some(unsafe { crate::mm::phys::linear(at).cast::<u32>().read_volatile() })
+}
+
+/// The deliberate break of the copies: the words of `frame` go into the page
+/// `va` of `process`, which its object's other mappings show too.
+pub fn write_through(process: NonNull<Process>, va: u64, frame: u64) {
+    if let Some((pa, _)) = translate(process, va as usize) {
+        // SAFETY: two pages of RAM that the linear map covers.
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                crate::mm::phys::linear(frame),
+                crate::mm::phys::linear(pa & !(PAGE_SIZE - 1)),
+                PAGE_SIZE as usize,
+            );
+        }
+    }
 }
 
 /// The thread of `process` with thread number `n` (abi: from 1) that has not

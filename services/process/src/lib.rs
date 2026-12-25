@@ -13,6 +13,8 @@
 #![cfg_attr(not(test), no_std)]
 
 pub mod budget;
+#[cfg(any(feature = "debug", test))]
+pub mod debug;
 #[cfg(feature = "image-probe")]
 pub mod image_probe;
 pub mod images;

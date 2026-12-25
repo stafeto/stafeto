@@ -185,14 +185,28 @@ fn programs_of(broken: bool, stamps: Stamps) -> Vec<ImageProgram> {
     list
 }
 
-/// The files the image has besides the try-out's: the program of the loads, and the one that asks
-/// the service for its report.
+/// The files the image has besides the try-out's: the program of the loads, the one that asks
+/// the service for its report, and an empty `/etc/cwrelay.conf`. The rest phases have to be at
+/// rest: with no file the reporter `cwrelay` asks the metadata service over the network every
+/// 2 s for the first 120 s of the guest's clock, through every phase of a run, and the switch
+/// spends its budget on that traffic (stafeto#1310). With a file that holds no block it ends at
+/// once and sends nothing.
 fn extra_files() -> Vec<crate::rootfs::RootFile> {
     vec![
         crate::rootfs::switch_probe_file(),
         crate::rootfs::posix_net_file(),
+        crate::rootfs::cwrelay_off_file(),
     ]
 }
+
+/// What a request to the metadata address gets on this host, asked once after the phases: the
+/// status, the exit code of `curl` and the time. The body and the headers go to `/dev/null`,
+/// since an answer of a real metadata service is none of the probe's business. The answer
+/// differs from host to host and no gate reads it.
+const METADATA_ASK: &str = "curl -s -o /dev/null -m 5 -X PUT \
+    -H 'X-aws-ec2-metadata-token-ttl-seconds: 60' \
+    -w 'switch-response: metadata address: http %{http_code} exit %{exitcode} after %{time_total} s\\n' \
+    http://169.254.169.254/latest/api/token; echo swr-meta-$((1+1))";
 
 // ---- the report of the service --------------------------------------------------------------
 
@@ -1048,6 +1062,12 @@ fn run_once(rig: &Rig, mode: Mode, broken: bool) -> Result<RunResult, String> {
         if rig.stamps {
             ask_dump(&mut run, reporter)?;
         }
+        run.send(METADATA_ASK)?;
+        run.expect_line(
+            "the answer of the metadata address",
+            |l| l.contains("swr-meta-2"),
+            STEP_WITHIN,
+        )?;
         Ok((phases, aligned))
     })();
     let sent = flood.take().map_or(0, Flood::finish);

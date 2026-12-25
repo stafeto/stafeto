@@ -254,24 +254,32 @@ pub fn units(inputs: &Inputs) -> Vec<Unit> {
 }
 
 /// The seconds a share is expected to take: the steps and commands in a row, then the lanes of
-/// the probes (`predicted_seconds`), or the budget probes in a row.
+/// the probes, each as its workers take them, or the budget probes in a row.
 pub fn cost(units: &[Unit]) -> u32 {
     let mut serial = 0;
-    let mut load = [0u32; 3];
-    let mut longest = [0u32; 3];
+    let mut lanes: [Vec<u32>; 3] = Default::default();
     for unit in units {
         if unit.what == What::Probe && !unit.is_budget() {
-            let at = lane(&unit.id);
-            load[at] += unit.seconds;
-            longest[at] = longest[at].max(unit.seconds);
+            lanes[lane(&unit.id)].push(unit.seconds);
         } else {
             serial += unit.seconds;
         }
     }
-    serial
-        + load[0].div_ceil(WIDTH).max(longest[0])
-        + load[1].div_ceil(WIDTH).max(longest[1])
-        + load[2]
+    let [others, heavy, solo] = lanes;
+    serial + span(others, WIDTH) + span(heavy, WIDTH) + span(solo, 1)
+}
+
+/// The seconds `width` workers take for jobs of these lengths, the longest first, each taken by
+/// the worker that is free first. Three jobs of one length on two workers take two lengths.
+fn span(mut jobs: Vec<u32>, width: u32) -> u32 {
+    jobs.sort_unstable_by(|a, b| b.cmp(a));
+    let mut busy = vec![0; width.max(1) as usize];
+    for job in jobs {
+        if let Some(free) = busy.iter_mut().min() {
+            *free += job;
+        }
+    }
+    busy.into_iter().max().unwrap_or(0)
 }
 
 /// The longest first, each into the share that stays the shortest with it, a new share when none
@@ -335,11 +343,13 @@ impl Share {
     fn row(&self) -> String {
         // The probes that boot a software TPM.
         let swtpm = self.holds("efi identity") || self.holds("vpn writes");
+        // The probe of the debugger drives a gdb of the runner.
+        let gdb = self.holds("debug-probe");
         // The source archives of the packages, and the logs of a quarantined probe.
         let pkg = self.holds("pkg-");
         let logs = self.holds("nginx-probe");
         format!(
-            "{{\"share\":\"{}\",\"swtpm\":{swtpm},\"pkg\":{pkg},\"logs\":{logs}}}",
+            "{{\"share\":\"{}\",\"swtpm\":{swtpm},\"pkg\":{pkg},\"logs\":{logs},\"gdb\":{gdb}}}",
             self.name
         )
     }
@@ -503,14 +513,14 @@ mod tests {
     /// The job that reads one of these makes it: it is a work directory, an image or a report of
     /// that job (or of a command that no share runs).
     const BY_READER: &str = "aarch64-unknown-uefi abi aws bad-boot.img boot-key-host core \
-        boot-key-no-home carry-test debug deqp deqp-reference deqp-src desk-probe-fail device-tree \
+        boot-key-no-home carry-test debug debug-probe deqp deqp-reference deqp-src desk-probe-fail device-tree \
         dist dist-cache dist-licenses efi-disk-EFI_2G.raw efi-disk-dump.raw efi-disk-smp-check.raw net-try-cores efi-disk-identity.raw image-variants \
         efi-disk-layer-time.raw efi-disk-net-try-cores.raw efi-disk-net-try-layered.raw efi-disk-net-try-walk.raw \
         efi-disk-net-try.raw efi-disk-nvme-persist-blk-probe.raw efi-disk-nvme-persist-nomsi.raw \
         efi-disk-nvme-shutdown.raw efi-disk-time.raw efi-disk-tpm.raw efi-disk-vz.raw efi-identity \
         efi-identity-tpm efi-identity-tpm-break efi-ring.bin efi-tpm event-suites f-stack \
         fast-nginx fast-switch fault-init.img kernel-variants kit-probe layer-time linux-guest \
-        listing lvgl-host measure net-bench net-cwrelay-restart.console net-ec2-key-accounts \
+        listing lvgl-host measure net-bench net-cwrelay-restart.console net-ec2-key-accounts netd-demand \
         net-ec2-key-host net-ec2-key-hostile net-ssh net-tls net-trace net-try net-try-layered \
         net-try-walk nginx-bench nginx-cache nginx-probe open-posix os-test os-test-full \
         os-test-headers otel-live-build.lock panic-log-init.img pc-capture.log pc-profile.log \
@@ -542,6 +552,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_lane_takes_its_jobs_as_its_workers_do() {
+        assert_eq!(span(vec![400, 400, 400], 2), 800);
+        assert_eq!(span(vec![100, 500, 100, 100], 2), 500);
+        assert_eq!(span(vec![3, 3], 1), 6);
+        assert_eq!(span(Vec::new(), 2), 0);
     }
 
     #[test]

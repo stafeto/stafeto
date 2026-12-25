@@ -409,7 +409,7 @@ pub fn send(
 }
 
 /// The top receiver that waits in the queue of `c`, if there is one.
-fn receiver_of(c: NonNull<Channel>, k: &mut Locked<'_>) -> Option<NonNull<Thread>> {
+pub(super) fn receiver_of(c: NonNull<Channel>, k: &mut Locked<'_>) -> Option<NonNull<Thread>> {
     // SAFETY: the channel, which the sender's handle holds, is alive; a
     // thread that waits in receive is alive, and its slot lies in it.
     unsafe {

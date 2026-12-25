@@ -41,7 +41,7 @@ env:
 # `cargo xtask ci` are packed into shares by their recorded times (xtask/src/ci_shares.rs,
 # tests/ci/job-times.tsv; `cargo xtask ci --plan` prints them), one job of the matrix each, and
 # every share runs to the end whatever the others do. `ci` is green when `build`, the two jobs
-# of `lint` and all the shares and the three jobs of `deep` are. The long cases that no request runs are in
+# of `lint` and all the shares and the four jobs of `deep` are. The long cases that no request runs are in
 # nightly.yml.
 #
 # A pull request is a short tier and the merge batch is the only full gate (`cargo xtask ci-scope`,
@@ -239,6 +239,7 @@ jobs:
         with:
           build-qemu: "true"
           swtpm: ${{ matrix.swtpm }}
+          gdb: ${{ matrix.gdb }}
 
       - uses: ./.github/actions/fetch-build
         with:
@@ -334,7 +335,7 @@ jobs:
           PART: ${{ matrix.part }}
         run: cargo xtask ci-lint "$PART"
 
-  # The deliberate breaks of the data volume (two halves), of the drivers and of other crates, host tests only:
+  # The deliberate breaks of the data volume (three jobs), of the drivers and of other crates, host tests only:
   # they need nothing from `build` and run beside it, wherever every group runs.
   deep:
     name: deep ${{ matrix.part }}
@@ -344,7 +345,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [datafs-1, datafs-2, crates]
+        part: [datafs-1, datafs-2, datafs-3, crates]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 

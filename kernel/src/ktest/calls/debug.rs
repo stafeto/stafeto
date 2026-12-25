@@ -5,6 +5,9 @@
 //! its bits and the thread that runs alone, the faults and the exit that the
 //! holder passes, and every way a session lets its process go.
 
+mod patch;
+pub use patch::*;
+
 use super::*;
 use crate::debug;
 use abi::ThreadState;
@@ -181,7 +184,11 @@ fn attach_cases(c: &Caller, target: &Caller, other: &Caller) -> Result<(), &'sta
     // is built.
     let last = [p.0, ch.0, LEVEL.into(), abi::DEBUG_LAST, 0];
     c.fails(ATTACH, &last, Error::InvalidArgs)?;
-    c.fails(ATTACH, &[p.0, ch.0, LEVEL.into(), 0, 1], Error::InvalidArgs)?;
+    c.fails(
+        ATTACH,
+        &[p.0, ch.0, LEVEL.into(), 0, ch.0],
+        Error::WrongType,
+    )?;
     c.fails(ATTACH, &[p.0, ch.0, 0, 0, 0], Error::InvalidArgs)?;
     c.fails(ATTACH, &[0, ch.0, LEVEL.into(), 0, 0], Error::BadHandle)?;
     c.fails(ATTACH, &[ch.0, ch.0, LEVEL.into(), 0, 0], Error::WrongType)?;

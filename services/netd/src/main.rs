@@ -362,7 +362,7 @@ fn main(_: u64) -> u64 {
     // The time budgets of the switch and the stack instances (init's table); each thread is
     // bound to its own before it starts.
     let budgets = budgets::Budgets::take(&mut s);
-    #[cfg(feature = "switch-response")]
+    #[cfg(any(feature = "switch-response", feature = "demand-record"))]
     if let Some(budget) = budgets.switch() {
         switch::BUDGET.store(budget.raw().0, core::sync::atomic::Ordering::Relaxed);
     }
@@ -2463,6 +2463,58 @@ impl Driver<'_> {
         self.report_queues();
     }
 
+    /// The record of the switch's activations (`netd::demand`), one step for each read of
+    /// BUFFERED: the first read opens the window, the second ends it, and the third says what the
+    /// sliding windows of each width of `WIDTHS_US` hold, in ticks of the counter. The sums hold
+    /// the stack for a long turn, so the third read comes after the load.
+    #[cfg(feature = "demand-record")]
+    fn report_demand(&mut self) {
+        use core::sync::atomic::Ordering::Relaxed;
+        let record = &switch::DEMAND;
+        if record.arm() {
+            rt::println!("netd: demand on");
+            return;
+        }
+        if record.on() {
+            let (len, _) = record.freeze();
+            rt::println!("netd: demand off with {len} records");
+            return;
+        }
+        let (len, dropped) = record.freeze();
+        let records = record.records();
+        let ns_per_mtick = rt::time::ticks_to_ns(1_000_000).max(1);
+        let span = match (records.first(), records.last()) {
+            (Some(first), Some(last)) => last.block - first.wake,
+            _ => 0,
+        };
+        rt::println!(
+            "netd: demand records {len} dropped {dropped} span {span} ns_per_mtick {ns_per_mtick}"
+        );
+        for width_us in netd::demand::WIDTHS_US {
+            let w = netd::demand::windows(records, width_us * 1_000_000_000 / ns_per_mtick);
+            rt::println!(
+                "netd: demand window {width_us} by_begin {} inside {} count {}",
+                w.by_begin,
+                w.inside,
+                w.count
+            );
+        }
+        let cut = records.iter().filter(|a| a.flags & netd::demand::CUT != 0);
+        rt::println!(
+            "netd: demand largest {} cut {} cut_sum {} longest {}",
+            records.iter().map(|a| a.charged).max().unwrap_or(0),
+            cut.clone().count(),
+            cut.map(|a| u64::from(a.charged)).sum::<u64>(),
+            records.iter().map(|a| a.block - a.wake).max().unwrap_or(0)
+        );
+        rt::println!(
+            "netd: demand own {} all {} cost {}",
+            switch::DEMAND_OWN.load(Relaxed),
+            switch::DEMAND_ALL.load(Relaxed),
+            switch::DEMAND_COST.load(Relaxed)
+        );
+    }
+
     /// The report of the response of the switch thread's periods since the last report
     /// (`netd::response`), said when a request asks for the totals (`GETOPT BUFFERED`, which
     /// `posix-net stat` makes): for each kind of period a head line and the rows of the histogram,
@@ -3425,13 +3477,16 @@ impl Service<0> for Driver<'_> {
             feature = "profile",
             feature = "probe",
             feature = "trace",
-            feature = "switch-response"
+            feature = "switch-response",
+            feature = "demand-record"
         ))]
         if core::mem::take(&mut self.inst.net.profile_due) {
             #[cfg(feature = "probe")]
             self.report_frames();
             #[cfg(feature = "switch-response")]
             self.report_response();
+            #[cfg(feature = "demand-record")]
+            self.report_demand();
             #[cfg(feature = "switch-stamps")]
             self.report_stamps();
             #[cfg(feature = "profile")]

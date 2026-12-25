@@ -448,21 +448,21 @@ fn the_heavy_tests_of_datafs_run_alone_and_the_others_skip_them() {
 }
 
 #[test]
-fn the_two_deep_jobs_of_datafs_run_every_test_once() {
+fn the_deep_jobs_of_datafs_run_every_test_and_every_break_once() {
     let [rest, _] = datafs_test_runs();
-    let first = datafs_deep_runs(0);
-    let second = datafs_deep_runs(1);
-    assert_eq!(second[0], rest);
+    let runs: Vec<Vec<String>> = (0..3).flat_map(datafs_deep_runs).collect();
+    assert!(runs.contains(&rest));
     for name in DATAFS_HEAVY_TESTS {
-        let holds = |runs: &[Vec<String>]| {
-            runs.iter()
-                .filter(|run| !run.iter().any(|a| a == "--skip"))
-                .flatten()
-                .filter(|a| *a == name)
-                .count()
-        };
-        assert_eq!(holds(&first) + holds(&second), 1, "{name}");
+        let holds = runs
+            .iter()
+            .filter(|run| !run.iter().any(|a| a == "--skip"))
+            .flatten()
+            .filter(|a| *a == name)
+            .count();
+        assert_eq!(holds, 1, "{name}");
     }
+    let dealt: Vec<usize> = DATAFS_DEEP_BREAKS.iter().cloned().flatten().collect();
+    assert_eq!(dealt, (0..DATAFS_BREAKS.len()).collect::<Vec<_>>());
 }
 
 #[test]
@@ -1826,9 +1826,16 @@ fn kernel_variants_build_in_a_directory_of_their_own() {
     assert_ne!(kernel_variants_dir(), target_dir());
     let source = include_str!("main.rs");
     assert!(
-        source.contains("(kernel_variants_dir(), &VARIANT_LOCK)"),
+        source.contains("(variant_build_dir(variant), &VARIANT_LOCK)"),
         "build_kernel picks the directory and the lock of the variants"
     );
+    // The kernels that the group `build` makes side by side lock no directory of another.
+    let built = built_kernels();
+    let featured = built.iter().filter(|v| v.feature().is_some());
+    let dirs: std::collections::BTreeSet<PathBuf> =
+        featured.clone().map(|v| variant_build_dir(*v)).collect();
+    assert_eq!(dirs.len(), featured.count());
+    assert!(!dirs.contains(&kernel_variants_dir()) && !dirs.contains(&target_dir()));
 }
 /// Cargo writes under CARGO_TARGET_DIR when it is set, which cargo
 /// takes from the directory it runs in, the workspace's root for
@@ -2078,6 +2085,11 @@ fn smp_report_needs_every_cpu_and_the_probe() {
     let mut no_lock = good.clone();
     no_lock.remove(5);
     assert!(smp_report(&no_lock, 4).unwrap_err().contains("obj"));
+    for (n, whole) in [(3, false), (4, true), (977, true), (8001, false)] {
+        let mut few = good.clone();
+        few[5] = format!("obj        4 CPUs, {n} sections: exclusion ok, longest wait 312 ticks");
+        assert_eq!(smp_report(&few, 4).is_ok(), whole, "{n} sections");
+    }
     let mut early = good.clone();
     early.rotate_right(1);
     assert!(smp_report(&early, 4).unwrap_err().contains("before"));

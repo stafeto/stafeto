@@ -62,6 +62,11 @@ pub struct Frame {
     order: u8,
 }
 
+/// Physical address `pa` in the linear map.
+pub fn linear(pa: u64) -> *mut u8 {
+    (LINEAR_BASE + pa as usize) as *mut u8
+}
+
 impl Frame {
     /// The block at `pa` of 2^`order` frames.
     ///

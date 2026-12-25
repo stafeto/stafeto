@@ -33,8 +33,12 @@ pub mod loader_probe;
 mod lock_call;
 #[cfg(any(feature = "wfc", feature = "wfd"))]
 mod plain_lock;
+#[cfg(feature = "change-probe")]
+pub use lock_call::arm_late_reply as probe_late_reply;
 #[cfg(feature = "lock-probe")]
 pub use lock_call::probe_hook as probe_lock_hook;
+#[cfg(feature = "change-probe")]
+pub use lock_call::take_late_reply as probe_take_late_reply;
 mod lock_wait;
 #[cfg(feature = "wait-probe")]
 pub use lock_wait::{Probe as WaitProbe, probe_hook as probe_wait_hook};

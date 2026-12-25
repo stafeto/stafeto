@@ -2618,14 +2618,30 @@ fn with_wear_levelling_the_table_leaves_the_disk_of_the_walk() {
     // pair the list has. After a compaction that only swaps the two blocks the entry names the
     // other block than the list's first, so the warm-up counts of 0 to 19 files
     // put the relocation at every phase.
+    // Each warm-up count stands alone: they run side by side, the longest first, on as many
+    // threads as the machine has, four at most (each holds about 250 MB).
     let base = small_volume();
-    for cycles in [2, 3] {
-        for warm in 0..20 {
-            let device = crate::tests_storage::scope(|| warmed(&base, warm, cycles));
-            BLOCK_CYCLES.with(|c| c.set(cycles));
-            same_disk_after_every_cut(&device, &wear_ops()[..1], 4096, false);
+    let cases = std::sync::Mutex::new(
+        [2, 3]
+            .into_iter()
+            .flat_map(|cycles| (0..20).map(move |warm| (cycles, warm)))
+            .collect::<Vec<_>>(),
+    );
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(4));
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| {
+                loop {
+                    let next = cases.lock().unwrap().pop();
+                    let Some((cycles, warm)) = next else { break };
+                    let device = crate::tests_storage::scope(|| warmed(&base, warm, cycles));
+                    BLOCK_CYCLES.with(|c| c.set(cycles));
+                    same_disk_after_every_cut(&device, &wear_ops()[..1], 4096, false);
+                }
+                crate::tests_storage::report("wear levelling, one thread");
+            });
         }
-    }
+    });
     BLOCK_CYCLES.with(|c| c.set(2));
     same_disk_after_every_cut(&base, &wear_ops()[..1], 60, false);
     same_disk_after_every_cut(&base, &wear_ops()[..1], 4096, true);

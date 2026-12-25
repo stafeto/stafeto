@@ -33,7 +33,8 @@ fn main() {
         target, "aarch64-unknown-none",
         "posix-ipc is a guest program"
     );
-    let lib = sysroot.join("lib");
+    // relibc's variant with the hooks of the probes, beside the sysroot.
+    let lib = sysroot.join("../probe");
     assert!(
         lib.join("libc.a").exists(),
         "build relibc first: cargo xtask relibc"
