@@ -179,6 +179,7 @@ mod net_trace;
 mod net_try;
 mod net_vz;
 mod net_wget;
+mod netd_demand;
 mod netd_quota;
 mod never_policy;
 mod nginx_bench;
@@ -1780,6 +1781,8 @@ fn release_programs_check(programs: &[ImageProgram]) -> Result<(), String> {
             || features.contains(&"pc-capture")
             || features.contains(&"all-cpus")
             || features.contains(&"break-idle-no-fence")
+            || features.contains(&"demand-record")
+            || features.contains(&"break-demand-ring-small")
     }) {
         return Err("bench capture images are private; release refused".into());
     }
@@ -3868,6 +3871,7 @@ commands:
             `httpd -f -p 80 -h /www &` fetches the page of the image
   efi [EFI|EFI_EL2] boot the system through the EFI loader under edk2 from a GPT disk with an ESP and compare
             the kernel's boot report with the same machine started with -kernel
+  netd-demand [short | break | hvf ceiling|half|flood [--off] [--seconds N] [--rate N] | show FILE]  the sliding maximum of the network switch's demand (issue 1259; a measurement, gates nothing but its own drops): the image of fast-probe switch with netd built with `demand-record` (off in every release image), nginx-fast as the consumer and a load from the host; every activation of the switch thread goes to a ring, `posix-net stat` opens and ends the window and dumps it, and the host makes the sliding windows of 1 and 2 ms; `short` is one CPU under -icount, `break` a ring too short, which must be refused, `hvf` the loads on Apple Silicon (`--off` runs the same load on an image with no record, for the cost)
   switch-response [one [RUNS] | one-stream [RUNS] | one-flood [RUNS] | two [RUNS] | break [MODE] | show FILE | all]  the response of the network switch's periodic thread (measurement M1 of issue 752; it reports and gates nothing, and stands in no list of ci): the image of the try-out on QEMU with the network service built with `switch-response`, a consumer of the switch and a stream of datagrams from the host, and phases of 20 s of the guest's clock (quiet, programs at level 31 on the RAM files, the pipes and the terminal unpaced, the same paced at 100 us, quiet again): for each phase the histograms of the periods and of the steps, the longest, the late ones; `one` is one CPU under -icount with no stream (three runs), `one-stream` the same with the stream, `two` two CPUs under MTTCG (two runs, the last phase is the control), `break` puts the switch below the stack and fails unless the probe sees it slower, `show` makes the tables of a console log
   layer-cli [breaks] the command layer in the shell of the image of the try-out on QEMU, over two boots of one blank layered volume: a script runs status, freeze, list, check, rollback, squash and remove (the lines and exit codes are checked), a prefix of a chain id, freeze as user 1000 (exit 1 and the line of the superuser) and bad command lines; between the boots the host changes one byte of a file of the layer the squash made, and boot 2 must exit 1 from `layer check all` with the name of the file and show the layer damaged; with the argument breaks: the command that exits 0 after a difference, which the probe must catch
   layer-load boot the image of the try-out with the layered root on QEMU with 2 CPUs under MTTCG (no -icount) and run two phases of freezes and a restart of the layer service, one on a quiet machine and one beside two busy loops of the shell: no silent service, each freeze ends within 120 s, and the time to the new instance, the wait of the build for a call, the wake of the worker of the data file service, and the wait of a program for a copy up and of a FREEZE for its commit stay within a ratio of the quiet phase (the changes of the level of the worker per second and the cost of one change are told); with the argument breaks [FEATURE]: the data file service whose worker stays at the level of the programs, the layer service whose hasher stays below them and the one whose worker stays at 29 with no `rt::lend`, which the probe must fail
@@ -4600,6 +4604,7 @@ fn main() {
         Some("layer-time") => layer_time::command(&args[1..]),
         Some("layer-cli") => layer_cli::command(&args[1..]),
         Some("switch-response") => switch_response::command(&args[1..]),
+        Some("netd-demand") => netd_demand::command(&args[1..]),
         Some("net-ec2-key-imds") => net_ec2_key::imds_command(&args[1..]),
         Some("vpn-boot-data-imds") => vpn_boot_data::imds_command(&args[1..]),
         Some("vpn-boot-data") => vpn_boot_data::command(&args[1..]),
@@ -19873,6 +19878,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/switch-stamps",
     "netd/switch-stamps-short",
     "netd/switch-budget-state",
+    "netd/demand-record",
     "netd/break-switch-below-stack",
     "virtio-blk/crash",
     "virtio-blk/steps",

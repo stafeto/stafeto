@@ -132,6 +132,13 @@ probe = []
 # `switch-response`: the response of the switch thread's period, from its release to the moment it blocks in `receive`, in a histogram
 # that CONFIG makes the service say (response.rs), for the measurement of the levels (`cargo xtask switch-response`). Off in every release image.
 switch-response = []
+# `demand-record`: a record of every activation of the switch thread (its wake, its block, the ticks
+# the kernel charged it, whether the budget cut it) in a ring, whose sliding windows the service says when a client reads
+# BUFFERED, for the sliding maximum of the switch's demand (`cargo xtask netd-demand`, stafeto#1259).
+# Off in every release image.
+demand-record = []
+# Deliberate break of that record (`cargo xtask netd-demand break`): the ring holds 64 records.
+break-demand-ring-small = ["demand-record"]
 # `switch-stamps`: with `switch-response`, the first step of the switch thread longer than 2 ms stops the rings of the kernel's time stamps
 # (the kernel feature `stamps`, init's `bench-stamps` gives the resource) and the report dumps the window of that step from CPU 0 (kdump.rs),
 # for the measurement that names what holds the CPU in a long step (`cargo xtask switch-response stamps`). Off in every release image.
