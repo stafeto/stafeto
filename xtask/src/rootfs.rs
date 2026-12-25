@@ -167,6 +167,17 @@ pub fn switch_probe_file() -> RootFile {
     file("/bin/switch-probe", 0o755, ROOT, "switch-probe")
 }
 
+/// `/etc/cwrelay.conf` with no block: the reporter `cwrelay` reads it, asks no metadata service
+/// and ends.
+pub fn cwrelay_off_file() -> RootFile {
+    of(
+        "/etc/cwrelay.conf",
+        0o644,
+        ROOT,
+        Source::Bytes("cwrelay-off.conf", b""),
+    )
+}
+
 /// The program that makes the network service say its totals (`posix-net stat`), which the images of
 /// the try-out do not hold: the measurement of the switch's response asks for its report with it.
 pub fn posix_net_file() -> RootFile {
@@ -391,7 +402,7 @@ static UTMPX: [u8; 400] = {
 /// The files the base system owns in the shell image (init and the
 /// services): their directories, the RAM service and the files of the
 /// accounts and the device nodes. Every other file belongs to a package.
-const SYSTEM_PATHS: [&str; 96] = [
+const SYSTEM_PATHS: [&str; 97] = [
     "/bin",
     "/lib",
     "/lib/libc.so",
@@ -444,6 +455,7 @@ const SYSTEM_PATHS: [&str; 96] = [
     // The boot script and the files it runs (`rc_files`).
     "/etc/rc",
     "/etc/rc.d",
+    "/etc/cwrelay.conf",
     "/etc/rc.d/ssh-key-lib",
     "/etc/rc.d/ec2-key",
     "/etc/rc.d/boot-key",
