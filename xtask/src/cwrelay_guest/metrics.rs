@@ -95,6 +95,87 @@ fn report_after(fake: &Fake, run: &mut qemu::Run, count: usize) -> Result<Report
     }
 }
 
+/// The series of the connections in `state`.
+fn connections(state: &str) -> String {
+    format!(
+        "system.network.connection.count{{network.transport=tcp,network.connection.state={state}}}"
+    )
+}
+
+/// What the check of the connections holds open, and what the reporter's own connections may add
+/// or take between two reports.
+const PAIRS: u32 = 2;
+const LISTENERS: u32 = 2;
+const NOISE: f64 = 2.0;
+
+/// The counts of connections against connections of known number over the loopback: `PAIRS`
+/// connections, and `LISTENERS` listeners that no client reaches.
+fn connection_counts(run: &mut qemu::Run, fake: &Fake, at: &dyn Fn(&str)) -> Result<(), String> {
+    let pair = |r: &Report| -> Result<(f64, f64), String> {
+        Ok((
+            r.value(&connections("listen"))?,
+            r.value(&connections("established"))?,
+        ))
+    };
+    let (listen, established) = pair(&settled(fake, run)?)?;
+    // A `nc -l` closes its listener once a client is in. The input of every end stays open, or
+    // an end would shut its side down: all of them read the pipe of one `sleep`, since the guest
+    // has memory for a few processes only. The guest's shell has no `seq`.
+    let ports = |n: u32| {
+        (0..n)
+            .map(|i| (7700 + i).to_string())
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    capture(
+        run,
+        &format!(
+            "sleep 300 | {{ exec 3<&0; H=; \\
+             for p in {}; do nc -l -p $p <&3 >/dev/null & H=\"$H $!\"; done; \\
+             sleep 1; \\
+             for p in {}; do nc 127.0.0.1 $p <&3 >/dev/null & H=\"$H $!\"; done; \\
+             echo $H >/tmp/held; wait; }} & sleep 3; echo held-$S",
+            ports(PAIRS + LISTENERS),
+            ports(PAIRS),
+        ),
+        "c0",
+        WITHIN,
+    )?;
+    // The second report from now is made wholly after the connections stand, and the walk that
+    // it asks for is in the third.
+    settled(fake, run)?;
+    let held = settled(fake, run)?;
+    let (l, e) = pair(&held)?;
+    // Both ends of each connection are sockets of the service.
+    let want = (f64::from(LISTENERS), f64::from(2 * PAIRS));
+    if l - listen != want.0 || (e - established - want.1).abs() > NOISE {
+        return Err(format!(
+            "connections: listen {listen} then {l}, established {established} then {e}, {} and {} more expected",
+            want.0, want.1
+        ));
+    }
+    capture(
+        run,
+        "kill $(cat /tmp/held); sleep 2; rm /tmp/held; echo gone-$S",
+        "c1",
+        WITHIN,
+    )?;
+    settled(fake, run)?;
+    let (l2, e2) = pair(&settled(fake, run)?)?;
+    if l2 != listen || (e2 - established).abs() > NOISE {
+        return Err(format!(
+            "connections after the close: listen {l2} ({listen} before), established {e2} ({established} before)"
+        ));
+    }
+    at(&format!(
+        "connections: {} listeners and {} established sockets more while held, then back (listen {listen} {l} {l2}, established {established} {e} {e2}; flows {})",
+        want.0,
+        want.1,
+        held.value("stafeto.network.flow.count{}")?
+    ));
+    Ok(())
+}
+
 /// The name, unit and kind of each series of the system, and how many points it has on `cpus`.
 fn shape(r: &Report) -> Result<usize, String> {
     let cpus = r
@@ -105,7 +186,17 @@ fn shape(r: &Report) -> Result<usize, String> {
     let mut want = vec![
         ("system.uptime{}".to_owned(), "s", "gauge"),
         ("stafeto.thread.count{}".to_owned(), "{thread}", "gauge"),
+        ("stafeto.network.flow.count{}".to_owned(), "{flow}", "gauge"),
     ];
+    for state in [
+        "listen",
+        "established",
+        "syn_received",
+        "close_wait",
+        "time_wait",
+    ] {
+        want.push((connections(state), "{connection}", "gauge"));
+    }
     for cpu in 0..cpus {
         for mode in ["user", "system", "idle"] {
             want.push((
@@ -349,6 +440,7 @@ pub(super) fn check(run: &mut qemu::Run, fake: &Fake, at: &dyn Fn(&str)) -> Resu
             return Err(format!("{key} did not grow"));
         }
     }
+    connection_counts(run, fake, at)?;
     monotonic(&reports(fake))?;
     at(&format!(
         "the bytes of the wire match a transfer of {BLOB} bytes each way within the headers (received {}, sent {})",

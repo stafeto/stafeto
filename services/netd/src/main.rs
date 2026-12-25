@@ -168,7 +168,22 @@ pub(crate) const BACK: u64 = 256;
 const MAP: u64 = 512;
 /// The step that answers one parked wait that cannot block (`netd::zero`).
 const ZERO: u64 = 1024;
-const STEP_BITS: u64 = RX | RX1 | TX | CLEANUP | WAKE | SWEEP | RESOLV | RETURN | BACK | MAP | ZERO;
+/// A step of the census of connections (`netd::census`).
+const CENSUS: u64 = 2048;
+/// The steps, in the order they take turns in.
+const STEP_ORDER: [u64; 12] = [
+    RX, RX1, TX, WAKE, ZERO, CLEANUP, SWEEP, RESOLV, RETURN, BACK, MAP, CENSUS,
+];
+/// Every bit of a step: a bit missing from the order would be told to itself for ever.
+const STEP_BITS: u64 = {
+    let mut bits = 0;
+    let mut i = 0;
+    while i < STEP_ORDER.len() {
+        bits |= STEP_ORDER[i];
+        i += 1;
+    }
+    bits
+};
 /// The label of the service's timer.
 const TIMER_LABEL: u64 = 1;
 /// The label of the sweep's timer on the switch thread's channel.
@@ -317,7 +332,20 @@ fn stats(r: &mut Request<'_>) -> Answer {
         return Answer::Status(Status::BadSize);
     }
     let (present, start_ns, t) = netd::wirestats::WIRE.read();
+    let [listen, established, syn_received, close_wait, time_wait] =
+        netd::census::CONNECTIONS.total();
     let stats = proto_net::Stats {
+        connections: Some(proto_net::Connections {
+            listen,
+            established,
+            syn_received,
+            close_wait,
+            time_wait,
+            flows: switch::INNER
+                .stats
+                .flows
+                .load(core::sync::atomic::Ordering::Relaxed),
+        }),
         present,
         start_ns,
         rx_bytes: t.rx_bytes,
@@ -1414,6 +1442,8 @@ struct Driver<'a> {
     own_said: bool,
     /// The bits of the notifications to itself that are on their way.
     told: u64,
+    /// The walk of this instance's connections for STATS.
+    census: netd::census::Census,
     /// The steps in a row, and the steps put off for a request that waits in the queue. The
     /// bits put off stay in `told`, so that neither the stack nor the switch tells them again.
     yielding: netd::gates::Yielding,
@@ -1536,6 +1566,7 @@ impl<'a> Driver<'a> {
             second: None,
             own_said: false,
             told: 0,
+            census: netd::census::Census::new(),
             yielding: netd::gates::Yielding::new(),
             yield_seen: [0; 3],
             bell: netd::ring::Hold::new(),
@@ -1714,6 +1745,30 @@ impl Driver<'_> {
         }
         profile::count(Counter::Refused);
         false
+    }
+
+    /// A walk of the census starts when one is due (`netd::census`).
+    fn start_census(&mut self, now: u64) {
+        if self.census.due(now) && !self.tell(CENSUS) {
+            self.census.cancel();
+        }
+    }
+
+    /// One portion of the census; the counts are published when the walk is complete.
+    fn census_step(&mut self) {
+        let done = {
+            let (net, stack) = (&self.inst.net, &mut self.inst.stack);
+            self.census
+                .step(netd::places::SOCKETS_MAX, |i| net.census_state(stack, i))
+        };
+        match done {
+            Some(counts) => netd::census::CONNECTIONS.publish(self.index, counts),
+            None => {
+                if self.census.walking() && !self.tell(CENSUS) {
+                    self.census.cancel();
+                }
+            }
+        }
     }
 
     /// Asks the loop for a step of the stack.
@@ -3206,13 +3261,10 @@ impl Driver<'_> {
                 // One step at a time: the first bit in this order, and the
                 // others are told again, so that a request waits for the
                 // step that is on.
-                let order = [
-                    RX, RX1, TX, WAKE, ZERO, CLEANUP, SWEEP, RESOLV, RETURN, BACK, MAP,
-                ];
-                let at =
-                    netd::ring::next_bit(&order, n.bits & STEP_BITS, self.last_step).unwrap_or(0);
+                let at = netd::ring::next_bit(&STEP_ORDER, n.bits & STEP_BITS, self.last_step)
+                    .unwrap_or(0);
                 self.last_step = at;
-                let bit = order[at];
+                let bit = STEP_ORDER[at];
                 let rest = n.bits & STEP_BITS & !bit;
                 self.told &= !bit;
                 if rest != 0 && sys::notify(&self.notify, rest).is_err() {
@@ -3262,6 +3314,10 @@ impl Driver<'_> {
                         if left || self.inst.net.zero_waiting() {
                             self.tell(WAKE);
                         }
+                    }
+                    CENSUS => {
+                        rt::service::step_own();
+                        self.census_step();
                     }
                     ZERO => {
                         rt::service::step_own();
@@ -3406,9 +3462,11 @@ impl Service<0> for Driver<'_> {
         // one of the notifications in the queue and no request. The steps put off stay in
         // `told` and have no slot.
         let own = u64::from(self.told & !self.yielding.owed() & STEP_BITS != 0);
-        let owed = self.yielding.after(now_ns(), || queued(notify, own));
+        let now = now_ns();
+        let owed = self.yielding.after(now, || queued(notify, own));
         self.count_yielding();
         self.tell_owed(owed);
+        self.start_census(now);
     }
 
     fn between_requests(&mut self) {
