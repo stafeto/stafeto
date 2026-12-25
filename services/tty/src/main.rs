@@ -471,6 +471,9 @@ struct Port<'a> {
     channel: &'a Handle<Channel>,
     level: u8,
     room_given: &'a mut bool,
+    /// The console writes without output processing: its bytes are a stream
+    /// that a program reads back, such as the packets of a debugger.
+    stream: bool,
 }
 
 impl Driver for Port<'_> {
@@ -478,9 +481,13 @@ impl Driver for Port<'_> {
 
     fn write_some(&mut self, bytes: &[u8]) -> Result<usize, Error> {
         let mut w = Writer::new();
-        WriteRequest { bytes }
-            .write_some(&mut w)
-            .map_err(|_| Error::InvalidArgs)?;
+        let request = WriteRequest { bytes };
+        if self.stream {
+            request.write_stream(&mut w)
+        } else {
+            request.write_some(&mut w)
+        }
+        .map_err(|_| Error::InvalidArgs)?;
         let mut buffer = [0; MESSAGE_MAX];
         let reply = call(self.driver, w.as_bytes(), None, &mut buffer)?;
         let written = WriteReply::read(reply).map_err(|_| Error::BadState)?;
@@ -1259,6 +1266,8 @@ impl Tty {
                 channel: &self.channel,
                 level: self.level,
                 room_given: &mut self.room_given,
+                // No byte goes through this one.
+                stream: false,
             };
             if port.room().is_err() {
                 self.reconnect();
@@ -1332,6 +1341,7 @@ impl Tty {
             channel: &self.channel,
             level: self.level,
             room_given: &mut self.room_given,
+            stream: self.devices[self.active].console.termios().oflag & proto_tty::OPOST == 0,
         };
         match self.pump.run_prefix(
             &mut self.devices[self.active].console,

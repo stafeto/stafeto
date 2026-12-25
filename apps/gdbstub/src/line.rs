@@ -9,14 +9,16 @@
 pub const PIECE: usize = 512;
 
 /// The number of an interrupted call.
-const EINTR: i32 = 4;
+pub const EINTR: i32 = 4;
 
 /// Reads the line and hands each piece over, until the line ends or `hand`
-/// refuses one. The end, or an error of the line, hands an empty piece.
+/// refuses one. The end, or an error of the line, hands an empty piece. A read
+/// or a hand-over that a signal broke off is made again. The error is the one
+/// of a refused hand-over: from then on the line is not read.
 pub fn pump(
     mut read: impl FnMut(&mut [u8]) -> Result<usize, i32>,
-    mut hand: impl FnMut(&[u8]) -> bool,
-) {
+    mut hand: impl FnMut(&[u8]) -> Result<(), i32>,
+) -> Result<(), i32> {
     let mut piece = [0; PIECE];
     loop {
         let n = match read(&mut piece) {
@@ -24,8 +26,17 @@ pub fn pump(
             Err(EINTR) => continue,
             Err(_) => 0,
         };
-        if !hand(&piece[..n]) || n == 0 {
-            return;
+        // Deliberate breakage `break-gdbstub-input-interrupted`: the first
+        // signal on a hand-over ends the reading.
+        loop {
+            match hand(&piece[..n]) {
+                Ok(()) => break,
+                Err(EINTR) if !cfg!(feature = "break-gdbstub-input-interrupted") => {}
+                Err(error) => return Err(error),
+            }
+        }
+        if n == 0 {
+            return Ok(());
         }
     }
 }

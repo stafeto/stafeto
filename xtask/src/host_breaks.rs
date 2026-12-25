@@ -883,7 +883,7 @@ const DEBUG_RULE_BREAKS: [(&str, &str, &str); 9] = [
 
 /// The breaks of `gdbstub --serial` and of the filter of its line:
 /// (package, feature, the test that must fail).
-const SERIAL_BREAKS: [(&str, &str, &str); 6] = [
+const SERIAL_BREAKS: [(&str, &str, &str); 8] = [
     (
         "gdbproto",
         "break-serial-no-barrier",
@@ -913,6 +913,16 @@ const SERIAL_BREAKS: [(&str, &str, &str); 6] = [
         "gdbstub",
         "break-gdbstub-entry-leaves",
         "tests::a_program_that_does_not_get_to_its_entry_says_why",
+    ),
+    (
+        "uart",
+        "break-uart-stream-repeats",
+        "output::tests::a_line_of_the_log_writes_no_byte_of_a_stream_twice",
+    ),
+    (
+        "gdbstub",
+        "break-gdbstub-input-interrupted",
+        "tests::a_hand_over_that_a_signal_broke_off_is_made_again",
     ),
 ];
 
