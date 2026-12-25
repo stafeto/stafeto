@@ -120,8 +120,8 @@ pub(crate) const CLAIMS: &[Claim] = &[
             },
             Record {
                 what: "longest hold of OBJ, 512 MB",
-                value: "3,923 ticks (ThreadCreate); bound 4,000",
-                date: Some("2026-12-24"),
+                value: "3,860 ticks (the commands of other CPUs); bound 4,000",
+                date: Some("2026-12-25"),
                 machine: "QEMU 11.1.2 TCG with -icount, Apple M4 Pro (emulator)",
                 from: From::Run("cargo xtask kernel-test 512M icount"),
             },
