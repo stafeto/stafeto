@@ -28,8 +28,9 @@ the file both leave out. `cargo test -p xtask -- ci_reach::table --ignored
 
 A full run (a merge batch, the merge queue, the label `full-ci`, a release
 branch) also has the three jobs of `deep`: the deliberate breaks of
-`lib/datafs` in two halves and those of the drivers (`cargo xtask ci-deep
-PART`). They are host tests, so they run beside the job `build`, and the job
+`lib/datafs` in two halves, and those of the drivers and of the other crates
+(`cargo xtask ci-deep PART`; the last are the table of `cargo xtask
+crate-breaks`, one host test and the words of its failure for each). They are host tests, so they run beside the job `build`, and the job
 `ci` fails when one of them does.
 
 A share makes the files under `target/` that several jobs read (the development

@@ -296,7 +296,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # The deliberate breaks of the data volume (two halves) and of the drivers, host tests only:
+  # The deliberate breaks of the data volume (two halves), of the drivers and of other crates, host tests only:
   # they need nothing from `build` and run beside it, wherever every group runs.
   deep:
     name: deep ${{ matrix.part }}
@@ -306,7 +306,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [datafs-1, datafs-2, drivers]
+        part: [datafs-1, datafs-2, crates]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
