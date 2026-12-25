@@ -65,7 +65,13 @@ bounded, and how to measure them.
   fills; a timer whose last reference goes on another CPU than its heap's
   joins a chain of that CPU under `OBJ`. The owner serves up to 8 threads in
   one section and sends itself an SGI for the rest.
-- Freed memory waits for a quiescent period (QSBR) of all CPUs.
+- Freed memory waits for a quiescent period (QSBR) of all CPUs. The rings that
+  ask them to enter go out at the end of the section that wants them, with
+  `OBJ` free: each CPU keeps what it owes, the highest epoch and the set of
+  CPUs. So the CPU that takes `OBJ` next may not find its interrupt pending
+  yet, and nothing may read "no interrupt" as "nobody ended this process": a
+  touch of a lazy page that the end of a process refuses runs again, and the
+  gate parks the thread on the way out.
 - Scheduling is partitioned and fixed-priority: a thread has a CPU mask, by
   default its creator's CPU, and the kernel does not balance. A service on
   another CPU than its client runs at the client's level (a command lifts it).
