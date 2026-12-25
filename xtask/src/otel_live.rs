@@ -903,27 +903,11 @@ pub fn probe() -> Result<(), String> {
 /// 54% to 62% of the spans with the sound program and 56% to 61% with the break). So the host test
 /// of a lagging reader, where a number passes on between the two, must fail with it.
 fn resolve_late() -> Result<(), String> {
-    let out = crate::cargo()
-        .current_dir(crate::root())
-        .args([
-            "test",
-            "-p",
-            "traced",
-            "--lib",
-            "--features",
-            "break-resolve-late",
-        ])
-        .output()
-        .map_err(|e| format!("cargo test: {e}"))?;
-    let text = String::from_utf8_lossy(&out.stdout);
-    if out.status.success()
-        || !text
-            .contains("a_lagging_reader_keeps_the_process_a_thread_held_when_its_record_was_read")
-    {
-        return Err(
-            "the break that asks at the export passed the test of a lagging reader".to_owned(),
-        );
-    }
+    crate::caught::host_break(
+        &["-p", "traced", "--lib", "--features", "break-resolve-late"],
+        "tests::a_lagging_reader_keeps_the_process_a_thread_held_when_its_record_was_read",
+        "assertion `left == right` failed",
+    )?;
     println!("otel-live break resolve-late: caught (the test of a lagging reader fails)");
     Ok(())
 }

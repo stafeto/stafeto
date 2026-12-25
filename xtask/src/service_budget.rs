@@ -756,14 +756,12 @@ pub fn breaks(only: Option<&str>) -> Result<(), String> {
         }
         let lines = run_image_on(name, programs, 1)
             .map_err(|e| format!("the one-CPU probe on the unbound {service}: {e}"))?;
-        match require_service_budget_lines(&lines) {
-            Err(e) => println!("budget-breaks: {service} that binds no budget is caught ({e})"),
-            Ok(()) => {
-                return Err(format!(
-                    "the break (budget-unbound of {service}) left its line of the budget"
-                ));
-            }
-        }
+        let e = crate::caught::probe(
+            require_service_budget_lines(&lines),
+            &format!("{service} that binds no budget"),
+            &format!("no line \"{service}: serve runs under its budget\""),
+        )?;
+        println!("budget-breaks: {service} that binds no budget is caught ({e})");
         // The victim's share cannot catch an unbound service: the work the clients refill in a
         // cycle of 1 ms (24 clients, the dearest request each service offers) is 14, 61 and 39 us
         // of service CPU for ramfs, pipe and tty, so an unbound service takes 2 to 8 per cent of
@@ -829,19 +827,11 @@ pub fn breaks(only: Option<&str>) -> Result<(), String> {
     if only.is_some_and(|only| only != "free") {
         return Ok(());
     }
-    let out = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .current_dir(crate::root())
-        .args([
-            "test",
-            "-p",
-            "init",
-            "--lib",
-            "--features",
-            "break-record-free",
-        ])
-        .output()
-        .map_err(|e| format!("cargo test: {e}"))?;
-    crate::caught::host_tests(&out, "break-record-free")?;
+    crate::caught::host_break(
+        &["-p", "init", "--lib", "--features", "break-record-free"],
+        "table::tests::init_passes_the_free_level_of_the_record_to_process_create",
+        "assertion `left == right` failed",
+    )?;
     println!("budget-breaks: break-record-free fails the host tests of init");
     Ok(())
 }

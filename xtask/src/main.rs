@@ -4713,67 +4713,368 @@ static BOOT_IMAGES: Mutex<Vec<(BootImageKey, PathBuf)>> = Mutex::new(Vec::new())
 /// init's table (`cargo xtask ena-breaks`): each is a feature of its crate that
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
-const ENA_BREAKS: [(&str, &str); 60] = [
-    ("pci", "break-measure-console"),
-    ("pci", "break-restore-command"),
-    ("pci", "break-multifunction"),
-    ("pci", "break-cap-limit"),
-    ("init", "break-bar-size"),
-    ("init", "break-bar-offset"),
-    ("init", "break-table-wc-any-bar"),
-    ("ena", "break-llq-no-wmb"),
-    ("netd", "break-zc-header-from-cell"),
-    ("netd", "break-zc-cell-unchecked"),
-    ("netd", "break-zc-free-before-completion"),
-    ("netd", "break-zc-unpin-in-flight"),
-    ("netd", "break-zc-copies-body"),
-    ("netd", "break-sum-uses-frame-len"),
-    ("netd", "break-sum-big-refused"),
-    ("netd", "break-drop-tx-sum"),
-    ("netd", "break-drop-done-sum"),
-    ("virtio-net", "break-port-sum-one-entry"),
-    ("netd", "break-stack-sum-ignored"),
-    ("netd", "break-zc-complete-any"),
-    ("netd", "break-zc-reset-early"),
-    ("netd", "break-zc-checks-twice"),
-    ("netd", "break-zc-fly-small"),
-    ("ena", "break-llq-no-reserve"),
-    ("ena", "break-llq-no-partial"),
-    ("ena", "break-llq-burst"),
-    ("ena", "break-acq-phase"),
-    ("ena", "break-aenq-head"),
-    ("ena", "break-reset-wait"),
-    ("ena", "break-dma-width"),
-    ("ena", "break-resp-rewrite"),
-    ("ena", "break-zero-early"),
-    ("ena", "break-reset-reason"),
-    ("ena", "break-read-hint"),
-    ("ena", "break-read-retry"),
-    ("ena", "break-ask-lost"),
-    ("ena", "break-eni-gate"),
-    ("ena", "break-ask-kept"),
-    ("ena", "break-tried-kept"),
-    ("init", "break-measure-twice"),
-    ("init", "break-no-enable"),
-    ("init", "break-no-start"),
-    ("init", "break-keep-master"),
-    ("init", "break-master-left"),
-    ("ena", "break-rx-phase"),
-    ("ena", "break-tx-phase"),
-    ("ena", "break-cq-phase"),
-    ("ena", "break-cq-head"),
-    ("ena", "break-no-unmask"),
-    ("ena", "break-msix-data"),
-    ("ena", "break-head-zero"),
-    ("ena", "break-msix-order"),
-    ("ena", "break-rx-continuation"),
-    ("netd", "break-would-block"),
-    ("netd", "break-msix-offset"),
-    ("netd", "break-no-txwd"),
-    ("netd", "break-epoch-unconfirmed"),
-    ("netd", "break-net-bytes-consumer"),
-    ("wgd", "break-count-before-mac1"),
-    ("firmware-tree", "break-smmu-ignore"),
+/// (package, feature, the test that must fail, words of its failure).
+const ENA_BREAKS: [(&str, &str, &str, &str); 60] = [
+    (
+        "pci",
+        "break-measure-console",
+        "tests::the_console_function_is_never_written_to",
+        "assertion `left == right` failed",
+    ),
+    (
+        "pci",
+        "break-restore-command",
+        "tests::a_bar_size_is_measured_with_decoding_off_and_everything_restored",
+        "assertion `left == right` failed",
+    ),
+    (
+        "pci",
+        "break-multifunction",
+        "tests::the_walk_of_all_buses_reads_each_device_slot_once_and_empty_ones_read_ones",
+        "assertion `left == right` failed",
+    ),
+    (
+        "pci",
+        "break-cap-limit",
+        "tests::a_loop_in_the_capability_list_ends_after_48_steps",
+        "assertion `left == right` failed",
+    ),
+    (
+        "init",
+        "break-bar-size",
+        "resolve::tests::a_window_longer_than_the_bar_is_refused",
+        "called `Option::unwrap()` on a `None` value",
+    ),
+    (
+        "init",
+        "break-bar-offset",
+        "resolve::tests::a_window_in_a_bar_starts_at_the_bar_plus_its_offset",
+        "assertion `left == right` failed",
+    ),
+    (
+        "init",
+        "break-table-wc-any-bar",
+        "resolve::tests::a_write_combined_window_is_made_over_a_prefetchable_bar_only",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-llq-no-wmb",
+        "tests::llq::no_doorbell_announces_more_lines_than_a_burst",
+        "assertion `left == right` failed",
+    ),
+    (
+        "netd",
+        "break-zc-header-from-cell",
+        "routed::tests::the_headers_of_the_line_are_the_checked_copy_whatever_the_cell_says_now",
+        "assertion `left == right` failed",
+    ),
+    (
+        "netd",
+        "break-zc-cell-unchecked",
+        "routed::tests::a_run_of_cells_over_the_end_of_the_array_breaks_the_ring",
+        "assertion failed: at + out.len() <= self.len",
+    ),
+    (
+        "netd",
+        "break-zc-free-before-completion",
+        "routed::tests::a_frame_of_a_cell_goes_with_its_headers_in_the_line_and_its_body_by_address",
+        "the cell is the device's still",
+    ),
+    (
+        "netd",
+        "break-zc-unpin-in-flight",
+        "routed::tests::a_consumer_that_leaves_with_a_frame_at_the_device_is_answered_after_its_completion",
+        "the answer waits for the device",
+    ),
+    (
+        "netd",
+        "break-zc-copies-body",
+        "routed::tests::a_step_of_large_frames_on_the_zero_copy_path_copies_only_their_headers",
+        "bytes copied in one step",
+    ),
+    (
+        "netd",
+        "break-sum-uses-frame-len",
+        "routed::tests::a_padded_segment_with_a_sum_goes_out_trimmed_with_the_sum_of_its_ip_packet",
+        "the padding stays: false",
+    ),
+    (
+        "netd",
+        "break-sum-big-refused",
+        "routed::tests::a_large_frame_with_tx_sum_reaches_the_wire_with_its_sum_right",
+        ": on the wire",
+    ),
+    (
+        "netd",
+        "break-drop-tx-sum",
+        "routed::tests::tx_sum_reaches_the_receiver_as_done_sum_ok",
+        "TX_SUM lost",
+    ),
+    (
+        "netd",
+        "break-drop-done-sum",
+        "routed::tests::tx_sum_reaches_the_receiver_as_done_sum_ok",
+        "DONE_SUM_OK mismatch",
+    ),
+    (
+        "virtio-net",
+        "break-port-sum-one-entry",
+        "port::tests::a_large_frame_with_a_sum_to_complete_takes_a_row_of_entries_the_first_flagged",
+        "assertion `left == right` failed",
+    ),
+    (
+        "netd",
+        "break-stack-sum-ignored",
+        "routed::tests::a_frame_of_the_stack_with_a_partial_sum_is_sent_for_the_device_to_sum",
+        "assertion `left == right` failed",
+    ),
+    (
+        "netd",
+        "break-zc-complete-any",
+        "routed::tests::the_completion_of_a_copied_frame_does_not_free_a_frame_of_cells",
+        "two frames of cells are the device's still",
+    ),
+    (
+        "netd",
+        "break-zc-reset-early",
+        "routed::tests::a_reset_frees_the_entries_the_device_held_only_when_the_new_pair_is_there",
+        "the device is not stopped yet",
+    ),
+    (
+        "netd",
+        "break-zc-checks-twice",
+        "routed::tests::a_frame_of_cells_that_goes_by_the_copy_is_checked_once",
+        "assertion `left == right` failed",
+    ),
+    (
+        "netd",
+        "break-zc-fly-small",
+        "routed::tests::frames_of_a_consumer_at_the_device_do_not_make_the_switch_run_again_and_again",
+        "all the frames went to the device",
+    ),
+    (
+        "ena",
+        "break-llq-no-reserve",
+        "tests::llq::frames_of_cells_leave_lines_of_the_queue_free_for_the_other_frames",
+        "256",
+    ),
+    (
+        "ena",
+        "break-llq-no-partial",
+        "tests::llq::the_sums_asked_of_the_device_are_in_the_meta_descriptor_and_the_first",
+        "the field holds the sum of the pseudo-header",
+    ),
+    (
+        "ena",
+        "break-llq-burst",
+        "tests::llq::no_doorbell_announces_more_lines_than_a_burst",
+        "[10]",
+    ),
+    (
+        "ena",
+        "break-acq-phase",
+        "tests::the_phase_of_the_completion_queue_turns_at_the_wrap",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-aenq-head",
+        "tests::three_resets_in_a_minute_end_the_recovery",
+        "assertion failed: ena.is_up()",
+    ),
+    (
+        "ena",
+        "break-reset-wait",
+        "tests::a_fatal_status_or_event_resets_the_device",
+        "assertion failed",
+    ),
+    (
+        "ena",
+        "break-dma-width",
+        "tests::data::buffers_above_the_dma_width_are_refused",
+        "assertion failed: matches!(ena.failure(), Some(Failure::DmaWidth { ..",
+    ),
+    (
+        "ena",
+        "break-resp-rewrite",
+        "tests::llq::a_full_queue_refuses_the_frame",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-zero-early",
+        "tests::a_completion_posted_while_the_reset_runs_is_not_taken_as_fresh",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-reset-reason",
+        "tests::the_reset_word_puts_the_reason_in_the_top_bits",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-read-hint",
+        "tests::the_read_timeout_is_the_devices_hint",
+        "Some(4322000000)",
+    ),
+    (
+        "ena",
+        "break-read-retry",
+        "tests::a_read_that_gets_no_answer_is_tried_again_in_the_same_mode",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-ask-lost",
+        "tests::a_reset_asked_for_during_the_bring_up_is_kept_until_the_device_is_up",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-eni-gate",
+        "tests::the_eni_statistics_are_asked_only_of_a_device_that_advertises_them",
+        "assertion failed: !model.commands().contains(&adm::GET_STATS)",
+    ),
+    (
+        "ena",
+        "break-ask-kept",
+        "tests::a_reset_that_starts_on_its_own_drops_the_request_waiting_for_it",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-tried-kept",
+        "tests::the_other_read_mode_is_open_again_once_the_device_is_up",
+        "assertion failed: !ena.tried_other()",
+    ),
+    (
+        "init",
+        "break-measure-twice",
+        "resolve::tests::a_bar_is_measured_once_however_many_windows_name_it_and_no_other_is_touched",
+        "assertion `left == right` failed",
+    ),
+    (
+        "init",
+        "break-no-enable",
+        "resolve::tests::the_function_a_window_names_gets_memory_decoding_and_bus_mastering",
+        "assertion `left == right` failed",
+    ),
+    (
+        "init",
+        "break-no-start",
+        "table::aws::tests::a_restarted_service_finds_decoding_and_bus_mastering_on",
+        "assertion `left == right` failed",
+    ),
+    (
+        "init",
+        "break-keep-master",
+        "table::aws::tests::a_stop_whose_confirmation_fails_still_turns_bus_mastering_off",
+        "assertion `left == right` failed",
+    ),
+    (
+        "init",
+        "break-master-left",
+        "resolve::tests::a_record_whose_binding_fails_after_the_windows_leaves_bus_mastering_off",
+        "the window turned the function on and the binding failed after it",
+    ),
+    (
+        "ena",
+        "break-rx-phase",
+        "tests::data::frames_arrive_in_the_buffers_given_through_two_wraps_of_the_queue",
+        "frame 0",
+    ),
+    (
+        "ena",
+        "break-tx-phase",
+        "tests::data::a_completion_that_names_no_buffer_is_refused",
+        "the buffer count is 512",
+    ),
+    (
+        "ena",
+        "break-cq-phase",
+        "tests::data::frames_arrive_in_the_buffers_given_through_two_wraps_of_the_queue",
+        "assertion failed: io.rx_pop().unwrap().is_none()",
+    ),
+    (
+        "ena",
+        "break-cq-head",
+        "tests::llq::paired_bells_publish_both_tails_with_one_barrier",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-no-unmask",
+        "tests::data::the_vector_of_the_pair_fires_once_until_it_is_unmasked",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-msix-data",
+        "tests::data::the_vector_of_the_pair_fires_once_until_it_is_unmasked",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-head-zero",
+        "tests::data::a_device_with_no_head_doorbell_is_never_written_at_offset_0",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-msix-order",
+        "tests::data::a_frame_spread_over_several_buffers_comes_out_whole_in_the_order_of_the_wire",
+        "assertion `left == right` failed",
+    ),
+    (
+        "ena",
+        "break-rx-continuation",
+        "tests::data::a_frame_spread_over_several_buffers_comes_out_whole_in_the_order_of_the_wire",
+        "frame 2 of 2037 bytes did not come out",
+    ),
+    (
+        "netd",
+        "break-would-block",
+        "enawire::tests::the_acknowledgement_that_would_block_is_retried_and_the_vector_not_unmasked",
+        "no unmask before the mapping is done",
+    ),
+    (
+        "netd",
+        "break-msix-offset",
+        "enawire::tests::the_table_must_be_in_bar_0_at_0x2000_with_two_vectors",
+        "assertion failed: msix_table(&msix(0, 0x0, 9), 0x2000, 2).is_err()",
+    ),
+    (
+        "netd",
+        "break-no-txwd",
+        "enawire::tests::a_stuck_queue_is_reset_by_the_watchdog_and_the_frames_flow_again",
+        "the watchdog asks for a reset",
+    ),
+    (
+        "netd",
+        "break-epoch-unconfirmed",
+        "enawire::tests::a_reset_waits_for_the_step_the_budget_cut",
+        "the admin side reset the device under a step of the old pair",
+    ),
+    (
+        "netd",
+        "break-net-bytes-consumer",
+        "routed::tests::a_frame_of_a_consumer_goes_out_on_its_account_and_the_account_closes",
+        "assertion `left == right` failed",
+    ),
+    (
+        "wgd",
+        "break-count-before-mac1",
+        "admit_tests::garbage_is_dropped_before_anything_is_counted",
+        "assertion `left == right` failed",
+    ),
+    (
+        "firmware-tree",
+        "break-smmu-ignore",
+        "tests::an_smmu_between_the_root_complex_and_the_its_folds_into_one_map_with_a_warning",
+        "fails under break-smmu-ignore",
+    ),
 ];
 
 fn ena_breaks() -> Result<(), String> {
@@ -4790,96 +5091,294 @@ fn ena_breaks() -> Result<(), String> {
         ok.args(["test", "--package", package, "--lib"]);
         run_cmd(&mut ok)?;
     }
-    for (package, feature) in ENA_BREAKS {
-        let mut broken = cargo();
-        broken.args(["test", "--package", package, "--lib", "--features", feature]);
-        let reason = match feature {
-            "break-drop-tx-sum" => Some("TX_SUM lost"),
-            "break-drop-done-sum" => Some("DONE_SUM_OK mismatch"),
-            _ => None,
-        };
-        if reason.is_some() {
-            broken.arg("tx_sum_reaches_the_receiver_as_done_sum_ok");
-        }
-        let out = broken.output().map_err(|e| e.to_string())?;
-        caught::host_tests(&out, feature)?;
-        if let Some(reason) = reason
-            && !String::from_utf8_lossy(&out.stdout).contains(reason)
-        {
-            return Err(format!("{feature} failed without {reason}"));
-        }
-        println!("ena-breaks: {feature} is caught by the host tests of {package}");
+    for (package, feature, test, words) in ENA_BREAKS {
+        let args = ["-p", package, "--lib", "--features", feature];
+        caught::host_break(&args, test, words)?;
+        println!("ena-breaks: {feature} is caught by {test}");
     }
     Ok(())
 }
 
 /// The deliberate breaks of the NVMe driver (`cargo xtask nvme-breaks`): each
 /// is a feature of `lib/nvme` that does one wrong thing, and its host tests
-/// pass without it and fail with it.
-const NVME_BREAKS: [&str; 10] = [
-    "break-nvme-cq-phase",
-    "break-nvme-prp2",
-    "break-nvme-dstrd",
-    "break-nvme-flush-early",
-    "break-nvme-partition",
-    "break-nvme-cq-head",
-    "break-nvme-wmb",
-    "break-nvme-reset-wait",
-    "break-nvme-sq-head",
-    "break-nvme-abort-early",
+/// pass without it and fail with it. Each row: the feature, the test that must fail, words of
+/// its failure.
+const NVME_BREAKS: [(&str, &str, &str); 10] = [
+    (
+        "break-nvme-cq-phase",
+        "tests::the_phase_and_the_heads_wrap_many_times",
+        "only [] of 1 requests ended",
+    ),
+    (
+        "break-nvme-prp2",
+        "tests::a_part_of_a_cell_is_cut_at_mdts",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-nvme-dstrd",
+        "tests::a_doorbell_stride_other_than_4_is_followed",
+        "only [] of 1 requests ended",
+    ),
+    (
+        "break-nvme-flush-early",
+        "tests::a_flush_waits_for_the_writes_in_work_before_the_command_is_sent",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-nvme-partition",
+        "tests::the_window_survives_a_reset_in_place",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-nvme-cq-head",
+        "tests::the_phase_and_the_heads_wrap_many_times",
+        "only [] of 1 requests ended",
+    ),
+    (
+        "break-nvme-wmb",
+        "tests::a_block_size_of_4096_is_taken",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-nvme-reset-wait",
+        "tests::a_controller_that_never_clears_ready_is_reset_by_the_deadline",
+        "no such event in ",
+    ),
+    (
+        "break-nvme-sq-head",
+        "tests::the_phase_and_the_heads_wrap_many_times",
+        "called `Result::unwrap()` on an `Err` value: Busy",
+    ),
+    (
+        "break-nvme-abort-early",
+        "tests::requests_are_handed_back_only_after_the_controller_stopped",
+        "assertion `left == right` failed",
+    ),
 ];
+
+/// A break that a host test catches: the feature, the test that must fail and words of its
+/// failure (`caught::host_break`).
+pub(crate) type HostBreak = (&'static str, &'static str, &'static str);
 
 /// The deliberate breaks of the data volume (`cargo xtask datafs-breaks`): each is a feature of
 /// `lib/datafs` that does one wrong thing, and its host tests (a cut of the power at every sector of a
 /// workload, the table of a new volume, the protocol) pass without it and fail with it.
-pub(crate) const DATAFS_BREAKS: [&str; 42] = [
-    "break-datafs-sync",
-    "break-datafs-consistent",
-    "break-datafs-busy",
-    "break-datafs-gpt-order",
-    "break-datafs-relocate-order",
-    "break-datafs-ctz-hints",
-    "break-datafs-trust-prog",
-    "break-datafs-lease-hold",
-    "break-datafs-lease-place",
-    "break-datafs-lease-reader",
-    "break-datafs-lease-renew",
-    "break-datafs-lease-deref",
-    "break-datafs-lease-walk",
-    "break-datafs-lease-allowance",
-    "break-datafs-watch-jobs",
-    "break-datafs-lease-progress",
-    "break-datafs-lease-turns",
-    "break-datafs-lease-queued",
-    "break-datafs-walk-leased-tail",
-    "break-datafs-append-end",
-    "break-datafs-layers-visible",
-    "break-datafs-tail-whole",
-    "break-datafs-numbered-any",
-    "break-datafs-writers-any",
-    "break-datafs-cache-stale",
-    "break-datafs-data-cache-stale",
-    "break-datafs-pred-reset",
-    "break-datafs-pred-insert",
-    "break-datafs-pred-error",
-    "break-datafs-pred-tail",
-    "break-datafs-step-uncapped",
-    "break-datafs-walk-whole-tree",
-    "break-datafs-statfs-walks",
-    "break-datafs-window-clean-kept",
-    "break-datafs-walking-unanswered",
-    "break-datafs-window-ignored",
-    "break-datafs-alloc-unmarked",
-    "break-datafs-walk-wait-never-holds",
-    "break-datafs-walk-no-second-look",
-    "break-datafs-short-pick",
-    "break-datafs-work-skip",
-    "break-datafs-copy-tail",
+pub(crate) const DATAFS_BREAKS: [HostBreak; 42] = [
+    (
+        "break-datafs-sync",
+        "tests_lease::a_call_that_lapses_by_the_bound_returns_what_was_done_and_syncs_with_sync",
+        "the node was synced at the lapse",
+    ),
+    (
+        "break-datafs-consistent",
+        "tests_scale::the_table_of_the_repair_of_orphans_leaves_the_disk_of_the_walk",
+        "reads, the walk ",
+    ),
+    (
+        "break-datafs-busy",
+        "tests_perm::a_directory_with_an_open_directory_description_below_it_is_busy_for_rename_and_rmdir",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-datafs-gpt-order",
+        "tests::a_cut_while_the_table_is_made_leaves_blank_or_a_table",
+        "neither a table nor blank",
+    ),
+    (
+        "break-datafs-relocate-order",
+        "tests::volumes::a_cut_in_relocate_backup_leaves_a_disk_that_opens",
+        "no backup at the end",
+    ),
+    (
+        "break-datafs-ctz-hints",
+        "tests_ctz::a_head_given_out_again_at_the_same_size_does_not_match_old_wayposts",
+        "k 10 start 0",
+    ),
+    (
+        "break-datafs-trust-prog",
+        "tests_scale::the_walk_reads_about_a_block_per_block_of_data",
+        "blocks is walked in ",
+    ),
+    (
+        "break-datafs-lease-hold",
+        "tests_tail::random_calls_with_steps_between_them_read_what_a_model_says",
+        " at the end",
+    ),
+    (
+        "break-datafs-lease-place",
+        "tests_lease::the_part_of_a_holder_takes_the_place_of_the_oldest_job_that_waits_for_the_file",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-datafs-lease-reader",
+        "tests_lease::a_new_read_lease_waits_behind_a_writer_that_waits",
+        "the new read lease waits, the plain read goes",
+    ),
+    (
+        "break-datafs-lease-renew",
+        "tests_lease::the_jobs_of_a_long_call_are_progress_and_a_silent_worker_is_stuck",
+        "the call held the file for ",
+    ),
+    (
+        "break-datafs-lease-deref",
+        "tests_lease::a_close_in_the_middle_of_a_call_does_not_end_it",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-datafs-lease-walk",
+        "tests_live::a_part_told_walking_keeps_its_lease_through_the_walk",
+        "the lease lapsed while its part waited for the walk",
+    ),
+    (
+        "break-datafs-lease-allowance",
+        "tests_lease::the_jobs_of_a_long_call_are_progress_and_a_silent_worker_is_stuck",
+        "the call held the file for ",
+    ),
+    (
+        "break-datafs-watch-jobs",
+        "tests_lease::the_jobs_of_a_long_call_are_progress_and_a_silent_worker_is_stuck",
+        "beside a call that goes on",
+    ),
+    (
+        "break-datafs-lease-progress",
+        "tests_lease::a_part_that_starts_before_the_end_of_the_last_one_ends_the_lease",
+        "the lease was held for 600 s with a writer waiting",
+    ),
+    (
+        "break-datafs-lease-turns",
+        "tests_lease::parts_queued_ahead_take_turns_with_the_jobs_of_other_files",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-datafs-lease-queued",
+        "admit::tests::one_queued_part_of_a_lease_is_admitted_outside_the_shares",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-datafs-walk-leased-tail",
+        "tests_live::an_owed_walk_copies_the_tail_of_a_leased_file_and_runs_beside_the_lease",
+        "the walk waits for the end of the call",
+    ),
+    (
+        "break-datafs-append-end",
+        "tests_lease::with_sync_a_failed_part_makes_the_parts_before_it_durable_and_so_does_every_part_without_a_lease",
+        "assertion failed: lease != 0",
+    ),
+    (
+        "break-datafs-layers-visible",
+        "tests_perm::the_layers_directory_is_the_native_clients_and_no_program_sees_it",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-datafs-tail-whole",
+        "tests_tail::an_unlink_and_a_rename_of_an_open_file_wait_for_the_stepped_copy",
+        "unlink: [\"unlink\"]",
+    ),
+    (
+        "break-datafs-numbered-any",
+        "tests_window::open_numbered_and_mkdir_numbered_take_the_number_of_a_lower_file",
+        "called `Result::unwrap()` on an `Err` value: Unknown(1208)",
+    ),
+    (
+        "break-datafs-writers-any",
+        "tests_writers::a_posix_session_is_refused",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-datafs-cache-stale",
+        "tests_data_cache::a_rewritten_block_is_never_served_stale",
+        "called `Result::unwrap()` on an `Err` value: NoSpace",
+    ),
+    (
+        "break-datafs-data-cache-stale",
+        "tests_tail::random_calls_with_steps_between_them_read_what_a_model_says",
+        ": read of ",
+    ),
+    (
+        "break-datafs-pred-reset",
+        "tests_pred::a_map_that_does_not_fit_is_off_and_the_walk_answers",
+        "the volumes differ",
+    ),
+    (
+        "break-datafs-pred-insert",
+        "tests_pred::a_map_that_does_not_fit_is_off_and_the_walk_answers",
+        "the volumes differ",
+    ),
+    (
+        "break-datafs-pred-error",
+        "tests_pred::a_failed_flush_at_every_commit_leaves_the_disk_of_the_walk",
+        "mkdir, flush 1: the calls differ",
+    ),
+    (
+        "break-datafs-pred-tail",
+        "tests_pred::a_map_that_is_wrong_is_found_out_by_the_check_of_the_tail",
+        "assertion failed: t1 == t2 && d1 == d2",
+    ),
+    (
+        "break-datafs-step-uncapped",
+        "tests_reads::a_step_of_the_worker_reads_at_most_its_ceiling_with_the_predecessor_map",
+        "steps over the ceiling of 256 reads (map on)",
+    ),
+    (
+        "break-datafs-walk-whole-tree",
+        "tests_reads::a_step_of_the_worker_reads_at_most_its_ceiling_with_the_predecessor_map",
+        "steps over the ceiling of 256 reads (map on)",
+    ),
+    (
+        "break-datafs-statfs-walks",
+        "tests_statfs::statfs_on_a_volume_just_mounted_reads_almost_nothing_and_says_no_more_than_there_is",
+        "reads for a STATFS at the mount",
+    ),
+    (
+        "break-datafs-window-clean-kept",
+        "tests_statfs::a_change_between_the_save_and_the_stop_makes_the_next_mount_walk",
+        "assertion failed: !rig.fs.window_is_clean()",
+    ),
+    (
+        "break-datafs-walking-unanswered",
+        "tests_statfs::a_volume_that_was_not_stopped_clean_is_walked_and_the_requests_that_change_it_are_answered_walking",
+        "called `Result::unwrap_err()` on an `Ok` value",
+    ),
+    (
+        "break-datafs-window-ignored",
+        "tests_statfs::a_volume_that_was_stopped_clean_is_mounted_with_its_window_and_a_write_needs_no_walk",
+        " against ",
+    ),
+    (
+        "break-datafs-alloc-unmarked",
+        "tests_live::a_block_allocated_during_a_walk_is_never_handed_out_twice",
+        "called `Result::unwrap()` on an `Err` value: Unknown(1215)",
+    ),
+    (
+        "break-datafs-walk-wait-never-holds",
+        "walkwait::tests::a_wait_with_no_walk_is_answered_at_once_and_a_wait_during_one_is_held",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-datafs-walk-no-second-look",
+        "walkwait::tests::no_waiter_stays_held_after_the_walk_ends_at_any_interleaving",
+        "stranded with the worker at ",
+    ),
+    (
+        "break-datafs-short-pick",
+        "tests_owed::a_held_lease_turns_the_short_path_off_until_it_ends",
+        "a job of the file waits for the lease, which only `pick` sees",
+    ),
+    (
+        "break-datafs-work-skip",
+        "tests_owed::a_tail_a_walk_and_a_walk_owed_each_owe_the_work_after_a_quiet_job",
+        "assertion failed: fx.rig.server.work_owed(&fx.rig.fs)",
+    ),
+    (
+        "break-datafs-copy-tail",
+        "tests_copy::the_copy_of_the_target_is_exact_at_every_length_and_alignment",
+        "from 0 to 0 n 1",
+    ),
 ];
 
 /// The breaks to run: every one of `DATAFS_BREAKS`, or only the ones `named` (each must be one of
 /// them), so that a probe of a few fits the time limit of one job.
-fn datafs_breaks_chosen(named: &[String]) -> Result<Vec<&'static str>, String> {
+fn datafs_breaks_chosen(named: &[String]) -> Result<Vec<HostBreak>, String> {
     if named.is_empty() {
         return Ok(DATAFS_BREAKS.to_vec());
     }
@@ -4889,7 +5388,7 @@ fn datafs_breaks_chosen(named: &[String]) -> Result<Vec<&'static str>, String> {
             DATAFS_BREAKS
                 .iter()
                 .copied()
-                .find(|f| f == n)
+                .find(|(feature, ..)| feature == n)
                 .ok_or_else(|| format!("datafs-breaks: {n} is not a break of lib/datafs"))
         })
         .collect()
@@ -4912,16 +5411,12 @@ const DATAFS_HEAVY_TESTS: [&str; 4] = [
 /// The threads of the tests that are not heavy: the cores of a runner.
 const DATAFS_TEST_THREADS: &str = "4";
 
-/// The two runs of the host tests of `lib/datafs` with the features `features`: every test but the
-/// heavy ones with `DATAFS_TEST_THREADS` at a time, then the heavy ones alone, one at a time.
-fn datafs_test_runs(features: &[&str]) -> [Vec<String>; 2] {
-    let mut base: Vec<String> = ["test", "--package", "datafs", "--lib"]
+/// The two runs of the host tests of `lib/datafs`: every test but the heavy ones with
+/// `DATAFS_TEST_THREADS` at a time, then the heavy ones alone, one at a time.
+fn datafs_test_runs() -> [Vec<String>; 2] {
+    let base: Vec<String> = ["test", "--package", "datafs", "--lib", "--"]
         .map(String::from)
         .to_vec();
-    for feature in features {
-        base.extend(["--features".to_owned(), (*feature).to_owned()]);
-    }
-    base.push("--".to_owned());
     let mut rest = base.clone();
     rest.extend(["--test-threads".to_owned(), DATAFS_TEST_THREADS.to_owned()]);
     for heavy in DATAFS_HEAVY_TESTS {
@@ -4933,32 +5428,16 @@ fn datafs_test_runs(features: &[&str]) -> [Vec<String>; 2] {
     [rest, heavy_runs]
 }
 
-/// Whether the host tests of `lib/datafs` with `features` pass: the first run that fails ends it.
-fn datafs_tests_pass(features: &[&str]) -> Result<bool, String> {
-    for words in datafs_test_runs(features) {
-        let mut run = cargo();
-        run.args(&words);
-        if features.is_empty() {
-            run_cmd(&mut run)?;
-        } else {
-            let out = run.output().map_err(|e| e.to_string())?;
-            if !out.status.success() {
-                caught::host_tests(&out, &features.join(","))?;
-                return Ok(false);
-            }
-        }
-    }
-    Ok(true)
-}
-
+/// The host tests of `lib/datafs` pass with no break, then each break fails its named test.
 pub(crate) fn datafs_breaks(named: &[String]) -> Result<(), String> {
     let chosen = datafs_breaks_chosen(named)?;
-    datafs_tests_pass(&[])?;
-    for feature in chosen {
-        if datafs_tests_pass(&[feature])? {
-            return Err(format!("{feature} passed the host tests of datafs"));
-        }
-        println!("datafs-breaks: {feature} is caught by the host tests of datafs");
+    for words in datafs_test_runs() {
+        run_cmd(cargo().args(&words))?;
+    }
+    for (feature, test, words) in chosen {
+        let args = ["-p", "datafs", "--lib", "--features", feature];
+        caught::host_break(&args, test, words)?;
+        println!("datafs-breaks: {feature} is caught by {test}");
     }
     Ok(())
 }
@@ -5042,12 +5521,10 @@ fn nvme_breaks() -> Result<(), String> {
     let mut ok = cargo();
     ok.args(["test", "--package", "nvme", "--lib"]);
     run_cmd(&mut ok)?;
-    for feature in NVME_BREAKS {
-        let mut broken = cargo();
-        broken.args(["test", "--package", "nvme", "--lib", "--features", feature]);
-        let out = broken.output().map_err(|e| e.to_string())?;
-        caught::host_tests(&out, feature)?;
-        println!("nvme-breaks: {feature} is caught by the host tests of nvme");
+    for (feature, test, words) in NVME_BREAKS {
+        let args = ["-p", "nvme", "--lib", "--features", feature];
+        caught::host_break(&args, test, words)?;
+        println!("nvme-breaks: {feature} is caught by {test}");
     }
     Ok(())
 }
@@ -5059,17 +5536,11 @@ fn uart_breaks() -> Result<(), String> {
     let mut ok = cargo();
     ok.args(["test", "--package", "uart", "--lib"]);
     run_cmd(&mut ok)?;
-    let mut broken = cargo();
-    broken.args([
-        "test",
-        "--package",
-        "uart",
-        "--lib",
-        "--features",
-        "break-uart-poll",
-    ]);
-    let out = broken.output().map_err(|e| e.to_string())?;
-    caught::host_tests(&out, "break-uart-poll")?;
+    caught::host_break(
+        &["-p", "uart", "--lib", "--features", "break-uart-poll"],
+        "view16550::tests::a_16550_console_is_polled",
+        "assertion failed: polls(KIND_16550)",
+    )?;
     println!("uart-breaks: break-uart-poll is caught by the host tests");
     Ok(())
 }
@@ -5083,14 +5554,12 @@ fn uart_breaks() -> Result<(), String> {
 /// (`break-its-wait-no-poll`) the test of that wait fails.
 fn its_slow() -> Result<(), String> {
     kernel_tests(&qemu::VIRT_ITS, Variant::TestIcountItsSlow)?;
-    match kernel_tests(&qemu::VIRT_ITS, Variant::TestIcountItsLoop) {
-        Err(why) => {
-            println!("its-slow: the teardown that waits in one portion is caught: {why}");
-        }
-        Ok(_) => {
-            return Err("the teardown that waits in one portion passed the kernel tests".into());
-        }
-    }
+    let why = caught::probe(
+        kernel_tests(&qemu::VIRT_ITS, Variant::TestIcountItsLoop).map(drop),
+        "the teardown that waits in one portion",
+        "waits_for_the_its_are_one_segment_and_portions_do_not_wait",
+    )?;
+    println!("its-slow: the teardown that waits in one portion is caught: {why}");
     // The wait that does not end at a pending interrupt fails its own test.
     match kernel_tests(&qemu::VIRT_ITS, Variant::TestItsWaitNoPoll) {
         Err(why) if why.contains("its_wait_ends_at_a_pending_interrupt") => {
@@ -5376,49 +5845,56 @@ fn seed_breaks() -> Result<(), String> {
     let mut heap = cargo();
     heap.args(["test", "--package", "firmware-tree", "--test", "seed_heap"]);
     run_cmd(&mut heap)?;
-    let mut broken = cargo();
-    broken.args([
-        "test",
-        "--package",
-        "firmware-tree",
-        "--test",
-        "seed_heap",
-        "--features",
-        "break-seed-in-heap",
-    ]);
-    let out = broken.output().map_err(|e| e.to_string())?;
-    caught::host_tests(&out, "break-seed-in-heap")?;
+    caught::host_break(
+        &[
+            "-p",
+            "firmware-tree",
+            "--test",
+            "seed_heap",
+            "--features",
+            "break-seed-in-heap",
+        ],
+        "the_heap_holds_no_byte_of_the_seed_after_the_loaders_steps",
+        "a copy of the seed stays in the heap",
+    )?;
     println!("seed-breaks: break-seed-in-heap is caught");
-    let mut broken = cargo();
-    broken.args([
-        "test",
-        "--package",
-        "firmware-tree",
-        "--test",
-        "seed_heap",
-        "--features",
-        "break-identity-in-heap",
-    ]);
-    let out = broken.output().map_err(|e| e.to_string())?;
-    caught::host_tests(&out, "break-identity-in-heap")?;
+    caught::host_break(
+        &[
+            "-p",
+            "firmware-tree",
+            "--test",
+            "seed_heap",
+            "--features",
+            "break-identity-in-heap",
+        ],
+        "the_heap_holds_no_byte_of_the_identity_seed_after_the_loaders_steps",
+        "a copy of the identity seed stays in the heap",
+    )?;
     println!("seed-breaks: break-identity-in-heap is caught");
     // The page of the entropy service: the host tests pass, and each break
     // fails them.
     let mut ok = cargo();
     ok.args(["test", "--package", "entropy", "--lib"]);
     run_cmd(&mut ok)?;
-    for feature in ["break-page-wipe", "break-page-keep", "break-seed-constant"] {
-        let mut broken = cargo();
-        broken.args([
-            "test",
-            "--package",
-            "entropy",
-            "--lib",
-            "--features",
-            feature,
-        ]);
-        let out = broken.output().map_err(|e| e.to_string())?;
-        caught::host_tests(&out, feature)?;
+    for (feature, test, words) in [
+        (
+            "break-page-wipe",
+            "tests::the_page_gives_the_seed_once_and_keeps_a_key_for_the_next_instance",
+            "the page keeps the seed",
+        ),
+        (
+            "break-page-keep",
+            "tests::the_page_gives_the_seed_once_and_keeps_a_key_for_the_next_instance",
+            "assertion `left == right` failed",
+        ),
+        (
+            "break-seed-constant",
+            "tests::a_boot_seed_that_is_short_long_or_constant_seeds_nothing",
+            "assertion failed: !s.seed_from(&bytes)",
+        ),
+    ] {
+        let args = ["-p", "entropy", "--lib", "--features", feature];
+        caught::host_break(&args, test, words)?;
         println!("seed-breaks: {feature} is caught");
     }
     Ok(())
@@ -5430,30 +5906,60 @@ fn its_breaks() -> Result<(), String> {
     let mut ok = cargo();
     ok.args(["test", "--package", "kcore", "--lib", "its::"]);
     run_cmd(&mut ok)?;
-    for feature in [
-        "break-its-counter-32",
-        "break-its-ring-position",
-        "break-its-keep",
-        "break-its-step-resend",
-        "break-its-step-early",
-        "break-its-stall-clock",
-        "break-its-align-4k",
-        "break-its-readback-mask",
-        "break-its-print-pa",
-        "break-its-rwp-ignore",
+    for (feature, test, words) in [
+        (
+            "break-its-counter-32",
+            "its::tests::a_target_is_reached_at_any_distance",
+            "assertion failed: reached(big + 4, creadr_of(big), big)",
+        ),
+        (
+            "break-its-ring-position",
+            "its::tests::a_ring_wide_gap_between_the_target_and_the_reader_is_still_ahead",
+            "assertion failed: reached(sent, creadr_of(sent - 3), sent - 100)",
+        ),
+        (
+            "break-its-keep",
+            "its::tests::room_keeps_the_slots_of_a_section",
+            "assertion failed: !room(0, 0, 127 - QUEUE_KEEP + 1, QUEUE_KEEP)",
+        ),
+        (
+            "break-its-step-resend",
+            "its::tests::a_wait_with_no_room_asks_again_and_sends_nothing",
+            "assertion `left == right` failed",
+        ),
+        (
+            "break-its-step-early",
+            "its::tests::a_wait_with_no_room_asks_again_and_sends_nothing",
+            "assertion `left == right` failed",
+        ),
+        (
+            "break-its-stall-clock",
+            "its::tests::the_stall_clock_counts_the_its_not_the_portion",
+            "assertion failed: !stalled(5000, 4990, 10, limit)",
+        ),
+        (
+            "break-its-align-4k",
+            "its::tests::the_queue_and_the_property_table_lie_where_a_64k_reader_looks",
+            "commands are read elsewhere",
+        ),
+        (
+            "break-its-readback-mask",
+            "its::tests::a_baser_that_drops_bits_15_to_12_of_a_64k_table_reads_back_wrong",
+            "assertion failed: verify(\"GITS_BASER0\", wrote, read",
+        ),
+        (
+            "break-its-print-pa",
+            "its::tests::the_tables_line_shows_physical_addresses",
+            "assertion `left == right` failed",
+        ),
+        (
+            "break-its-rwp-ignore",
+            "its::tests::a_register_write_still_pending_leaves_the_its_off",
+            "the tables would be written with RWP set",
+        ),
     ] {
-        let mut broken = cargo();
-        broken.args([
-            "test",
-            "--package",
-            "kcore",
-            "--lib",
-            "--features",
-            feature,
-            "its::",
-        ]);
-        let out = broken.output().map_err(|e| e.to_string())?;
-        caught::host_tests(&out, feature)?;
+        let args = ["-p", "kcore", "--lib", "--features", feature];
+        caught::host_break(&args, test, words)?;
         println!("its-breaks: {feature} is caught");
     }
     Ok(())
@@ -5658,7 +6164,14 @@ fn its_lpis() -> Result<(), String> {
             }
             (false, Err(e)) => return Err(e),
             (true, Ok(())) => return Err("the break (bit kept) passed".into()),
-            (true, Err(_)) => println!("its-lpis: the break that keeps the bit is caught"),
+            (true, verdict) => {
+                caught::probe(
+                    verdict,
+                    "the break that keeps the bit",
+                    "EnableLPIs was cleared on 0 of",
+                )?;
+                println!("its-lpis: the break that keeps the bit is caught");
+            }
         }
     }
     Ok(())
@@ -9831,18 +10344,11 @@ fn posix_resources_breaks(part: usize) -> Result<(), String> {
     if part + 1 != POSIX_RESOURCES_BREAK_PARTS {
         return Ok(());
     }
-    let out = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .current_dir(root())
-        .args([
-            "test",
-            "-p",
-            "posix-path",
-            "--features",
-            "break-long-dotdot",
-        ])
-        .output()
-        .map_err(|e| format!("cargo test: {e}"))?;
-    caught::host_tests(&out, "break-long-dotdot")?;
+    caught::host_break(
+        &["-p", "posix-path", "--features", "break-long-dotdot"],
+        "shorten_tests::dot_dot_after_a_link_is_the_physical_parent",
+        "assertion `left == right` failed",
+    )?;
     println!("posix-resources breaks: break-long-dotdot fails the host tests of posix-path");
     Ok(())
 }
@@ -18414,15 +18920,13 @@ fn power_button(m: &qemu::Machine) -> Result<(), String> {
 /// (`break-log-seen`): the end of the system prints again what the driver showed, and the probe
 /// must reject it.
 fn power_button_seen_break() -> Result<(), String> {
-    match power_button_on(&qemu::VIRT, Variant::LogSeenBreak) {
-        Err(e) => {
-            println!("power button seen break: caught by the probe ({e})");
-            Ok(())
-        }
-        Ok(()) => {
-            Err("the kernel that leaves the seen cursor passed the power button probe".into())
-        }
-    }
+    let e = caught::probe(
+        power_button_on(&qemu::VIRT, Variant::LogSeenBreak),
+        "the kernel that leaves the seen cursor",
+        "comes again before",
+    )?;
+    println!("power button seen break: caught by the probe ({e})");
+    Ok(())
 }
 
 fn power_button_on(m: &qemu::Machine, variant: Variant) -> Result<(), String> {
@@ -18473,6 +18977,10 @@ fn power_button_on(m: &qemu::Machine, variant: Variant) -> Result<(), String> {
         ],
     )
     .map_err(|e| format!("power button on {}: {e}", m.name))?;
+    // The driver on the second CPU reads the ring of the first with a peek: the end path of the
+    // kernel must not print again what it showed.
+    qemu::expect_no_replay_at_the_end(&outcome.lines, "init: stopping uart")
+        .map_err(|e| format!("power button on {}: {e}", m.name))?;
     let buttons = outcome
         .lines
         .iter()
@@ -18484,10 +18992,6 @@ fn power_button_on(m: &qemu::Machine, variant: Variant) -> Result<(), String> {
             m.name
         ));
     }
-    // The driver on the second CPU reads the ring of the first with a peek: the end path of the
-    // kernel must not print again what it showed.
-    qemu::expect_no_replay_at_the_end(&outcome.lines, "init: stopping uart")
-        .map_err(|e| format!("power button on {}: {e}", m.name))?;
     println!(
         "power button on {}: one press, the stop in order, one line off, no panic, powered off",
         m.name
@@ -20028,11 +20532,7 @@ mod tests {
     }
     #[test]
     fn the_heavy_tests_of_datafs_run_alone_and_the_others_skip_them() {
-        let [rest, heavy] = datafs_test_runs(&["break-datafs-sync"]);
-        assert!(
-            rest.windows(2)
-                .any(|w| w == ["--features", "break-datafs-sync"])
-        );
+        let [rest, heavy] = datafs_test_runs();
         assert!(heavy.windows(2).any(|w| w == ["--test-threads", "1"]));
         for name in DATAFS_HEAVY_TESTS {
             assert!(rest.windows(2).any(|w| w[0] == "--skip" && w[1] == name));
@@ -20060,8 +20560,9 @@ mod tests {
             "break-datafs-sync".to_owned(),
             "break-datafs-trust-prog".to_owned(),
         ];
+        let chosen = datafs_breaks_chosen(&two).unwrap();
         assert_eq!(
-            datafs_breaks_chosen(&two).unwrap(),
+            chosen.iter().map(|b| b.0).collect::<Vec<_>>(),
             ["break-datafs-sync", "break-datafs-trust-prog"]
         );
         let wrong = ["break-datafs-none".to_owned()];
