@@ -239,6 +239,7 @@ feature ena/break-ask-lost
 feature ena/break-cq-head
 feature ena/break-cq-phase
 feature ena/break-dma-width
+feature ena/break-doorbell-window
 feature ena/break-eni-gate
 feature ena/break-head-zero
 feature ena/break-llq-burst
@@ -262,6 +263,7 @@ feature firmware-tree/break-smmu-ignore
 feature gdbproto/break-gdb-page
 feature init/break-bar-offset
 feature init/break-bar-size
+feature init/break-bar-whole
 feature init/break-keep-master
 feature init/break-master-left
 feature init/break-measure-twice

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
 //! The rows of the sections that wake several threads under one hold of `OBJ`
 //! (wake_sections_are_measured, #1325) against their limits.
 
