@@ -18,9 +18,9 @@ const QUEUE_LIMIT: u8 = kcore::budget::MAX_REPLENISHMENTS as u8;
 const LPI_WINDOW_NS: u64 = kcore::gic::LPI_WINDOW_US * 1_000;
 /// The cost of one LPI, from the entry of the kernel to EL0 with no switch of
 /// threads. An estimate, to be measured on a Neoverse N1 (c6g.medium, image
-/// with stamps, the 99.9th percentile of 100 000 LPIs and half of it on top,
-/// which the periodic response of `netd-switch` allows up to 2.5 us,
-/// docs/levels.md).
+/// with stamps, the 99.9th percentile of 100 000 LPIs and half of it on top).
+/// Up to 2.5 us `netd-switch` still gets its budget within its period with the
+/// LPIs at the limit (docs/levels.md).
 const C_LPI_NS: u64 = 2_000;
 /// The cost of closing and opening the gate once. An estimate, measured as
 /// C_LPI_NS is to be.
@@ -29,8 +29,13 @@ const C_GATE_NS: u64 = 1_000;
 /// The time the LPIs of one CPU take in a window of `w` ns at the limit of the
 /// kernel: (ceil(w / W) + 1) * (N * C_lpi + C_gate).
 fn lpi_interference(w: u64) -> Option<u64> {
+    lpi_interference_at(w, C_LPI_NS)
+}
+
+/// The same with `c_lpi` ns for each LPI.
+fn lpi_interference_at(w: u64, c_lpi: u64) -> Option<u64> {
     let batch = u64::from(kcore::gic::LPI_BATCH)
-        .checked_mul(C_LPI_NS)?
+        .checked_mul(c_lpi)?
         .checked_add(C_GATE_NS)?;
     w.div_ceil(LPI_WINDOW_NS).checked_add(1)?.checked_mul(batch)
 }
@@ -704,6 +709,38 @@ mod tests {
         let heavy = task("heavy", 1, 300_000_000, 320_000_000);
         assert!(solve_lpi(vec![light], 0, 100)[0].is_some_and(|r| r > 10_000));
         assert_eq!(solve_lpi(vec![heavy], 0, 100), [None]);
+    }
+
+    /// The threshold for C_lpi (docs/levels.md): the switch gets its budget within
+    /// its period with the LPIs at the limit, without which its burst has no bound.
+    #[test]
+    fn the_switch_gets_its_budget_with_lpis_at_the_limit() {
+        let text = include_str!("../../docs/contracts.toml");
+        let out = report(text).unwrap();
+        let row = out
+            .lines()
+            .find(|l| l.starts_with("| `netd-switch` |"))
+            .unwrap();
+        assert!(row.ends_with("| 1828560 miss |"), "{row}");
+
+        let switch = contracts(text).unwrap()[levels::NETD_SWITCH.name];
+        // L(C) with nothing above the switch on its CPU, up to just past T.
+        let needs = |c_lpi| {
+            let base = BLOCK_NS + switch.budget;
+            let mut w = base;
+            while w <= switch.period {
+                let next = base + lpi_interference_at(w, c_lpi).unwrap();
+                if next == w {
+                    break;
+                }
+                w = next;
+            }
+            w
+        };
+        assert_eq!(needs(C_LPI_NS), 955_560);
+        assert_eq!(needs(2_500), 995_560);
+        assert_eq!(needs(2_555), 999_960);
+        assert!(needs(2_556) > switch.period);
     }
 
     #[test]
