@@ -238,18 +238,26 @@ fn release() {
     }
     OWNER.store(0, Relaxed);
     OBJ.unlock_held();
-    // What the section asked of the other CPUs goes out with the lock free.
-    if crate::local::local().owed.any() {
-        crate::qsbr::ring_owed();
-    }
     #[cfg(feature = "break-detail-obj-inside")]
     if early {
+        send_owed();
         return;
     }
     #[cfg(feature = "stamps-detail")]
     {
         core::sync::atomic::compiler_fence(core::sync::atomic::Ordering::SeqCst);
         released();
+    }
+    // After the stamp of the end of the section, whose length the rings are
+    // no part of.
+    send_owed();
+}
+
+/// What the section asked of the other CPUs goes out with the lock free.
+#[inline(always)]
+fn send_owed() {
+    if crate::local::local().owed.any() {
+        crate::qsbr::ring_owed();
     }
 }
 
