@@ -690,3 +690,7 @@ prints the flat profile of each image (see docs/aws-bench.md), and `cargo xtask 
 RECORD --console LOG --image-dir DIR --unnamed nginx-fast` does the same from files.
 `cargo xtask pc-capture` runs the capture program on QEMU and checks that the record
 comes back through the console format with the hot function on top.
+
+## A program that crashed
+
+A POSIX program can leave a core file that lldb or gdb on the host opens with a backtrace of every thread: [crash-core.md](crash-core.md).
