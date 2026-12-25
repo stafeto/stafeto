@@ -115,7 +115,7 @@ pub fn control(process: NonNull<Process>, suspend: bool, cause: u8) -> Result<()
             // parked list and the gate in its next section: it needs no
             // second item.
             if (*p).parked.first().is_some() && (*p).resume_level == 0 {
-                (*p).resume_level = cause.max((*p).level);
+                (*p).resume_level = cause.max((*p).level).max((*p).parked_top);
                 retain(process);
                 let item = NonNull::new_unchecked(&raw mut (*p).cleanup);
                 cleanup::enqueue(item, Object::Process(process), (*p).resume_level);
@@ -182,6 +182,7 @@ pub fn park_selected(t: NonNull<Thread>, k: &mut Locked<'_>) -> bool {
         }
         k.s.park(t, crate::arch::timer::now());
         (*p).parked.push(t);
+        (*p).parked_top = (*p).parked_top.max(t.as_ref().sched.priority());
         true
     }
 }
@@ -217,7 +218,41 @@ pub fn park_if_suspended(t: NonNull<Thread>, process: NonNull<Process>) -> bool 
 /// `t` is alive and parked; `k` holds OBJ.
 pub(crate) unsafe fn unlist(t: NonNull<Thread>, _k: &mut Locked<'_>) {
     // SAFETY: the caller's promise; its process owns this parked link.
-    unsafe { (*t.as_ref().process().as_ptr()).parked.remove(t) };
+    unsafe {
+        let p = t.as_ref().process().as_ptr();
+        (*p).parked.remove(t);
+        forget_top(p);
+    }
+}
+
+/// An empty list of parked threads has no top level.
+///
+/// # Safety
+/// `p` is alive; `OBJ` is held.
+unsafe fn forget_top(p: *mut Process) {
+    // SAFETY: the caller's promise.
+    unsafe {
+        if (*p).parked.first().is_none() {
+            (*p).parked_top = 0;
+        }
+    }
+}
+
+/// The parked thread `t` rose to `level`: its process's continuation,
+/// queued or to come, runs no lower (spec 7.7).
+///
+/// # Safety
+/// `t` is alive and parked; `OBJ` is held.
+pub(crate) unsafe fn parked_rose(t: NonNull<Thread>, level: u8) {
+    // SAFETY: the caller's promise; a parked thread holds its process.
+    unsafe {
+        let p = t.as_ref().process().as_ptr();
+        (*p).parked_top = (*p).parked_top.max(level);
+        if (*p).resume_level != 0 && level > (*p).resume_level {
+            (*p).resume_level = level;
+            cleanup::raise_above(NonNull::new_unchecked(&raw mut (*p).cleanup), level);
+        }
+    }
 }
 
 /// The units of the parked threads that continue in a portion, under one hold
@@ -275,6 +310,7 @@ pub(crate) unsafe fn portion(process: NonNull<Process>, level: u8) {
                     (*p).parked.remove(t);
                     sched::unpark(k, t);
                 }
+                forget_top(p);
             }
             let left = !gated(p, Ordering::Relaxed) && (*p).parked.first().is_some();
             if !left {
@@ -287,7 +323,8 @@ pub(crate) unsafe fn portion(process: NonNull<Process>, level: u8) {
             }
             // The last look and the queue are one section: a kill after it
             // cancels the item.
-            cleanup::requeue(item, Object::Process(process), level);
+            let at = level.max((*p).resume_level);
+            cleanup::requeue(item, Object::Process(process), at);
             Step::Left
         }
     });

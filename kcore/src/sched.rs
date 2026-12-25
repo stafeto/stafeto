@@ -532,6 +532,13 @@ pub unsafe trait Schedulable: Sized {
     /// # Safety
     /// `this` is alive and has a budget; no borrow of its node is alive.
     unsafe fn budget_event(_this: NonNull<Self>, _at: Option<u64>) {}
+
+    /// The parked thread `this` rose to `level`: the continuation of its
+    /// process runs no lower than its parked threads.
+    ///
+    /// # Safety
+    /// `this` is alive and parked; no borrow of its node is alive.
+    unsafe fn parked_rose(_this: NonNull<Self>, _level: u8) {}
 }
 
 // SAFETY: the link is a field of the node, which lives as long as the
@@ -1410,6 +1417,9 @@ impl<T: Schedulable> Scheduler<T> {
             }
             if state != State::Ready {
                 node(t).link.set_level(level);
+                if state == State::Parked && level > old {
+                    T::parked_rose(t, level);
+                }
                 return;
             }
             if level > old {

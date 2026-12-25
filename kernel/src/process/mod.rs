@@ -67,6 +67,7 @@ mod teardown;
 
 #[cfg(feature = "ktest")]
 pub(crate) use control::UNPARK_PORTION;
+pub(crate) use control::parked_rose;
 pub(crate) use control::unlist as unlist_parked;
 pub use control::{control, gated_thread, park_if_suspended, park_selected};
 pub use maps::BUFFERS_NOW;
@@ -205,6 +206,10 @@ pub struct Process {
     parked: ParkedList<Thread>,
     /// Nonzero while a continuation owns the cleanup item and a reference.
     resume_level: u8,
+    /// The highest level a thread of `parked` was at since the list was
+    /// last empty: the continuation runs no lower, or a thread it continued
+    /// could run while a higher one is still parked.
+    parked_top: u8,
     /// The process that made it (process_create, `create_child`), whose
     /// shell it holds until its own shell goes (`shell_refs`) and which its
     /// quota came from; None for init and the other processes `create`
@@ -461,6 +466,7 @@ fn create(
         stop_epoch: 0,
         parked: ParkedList::new(),
         resume_level: 0,
+        parked_top: 0,
         parent: None,
         children: None,
         child_siblings: None,

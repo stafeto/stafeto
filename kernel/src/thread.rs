@@ -264,6 +264,11 @@ unsafe impl Schedulable for Thread {
         // SAFETY: the caller's promise.
         unsafe { crate::budget::arm(this, at) };
     }
+
+    unsafe fn parked_rose(this: NonNull<Thread>, level: u8) {
+        // SAFETY: the caller's promise.
+        unsafe { crate::process::parked_rose(this, level) };
+    }
 }
 
 /// Threads whose slots have not gone back.

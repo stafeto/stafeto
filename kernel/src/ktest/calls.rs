@@ -10227,6 +10227,70 @@ pub fn suspended_crowds_keep_waits_and_continue(_: &Boot) -> Result<(), &'static
     Ok(())
 }
 
+/// The continuation of a suspended process runs at the top level of its
+/// parked threads, also one that rose while the continuation was queued
+/// (spec 7.7): a lower level would let a thread it continued run while a
+/// higher one is still parked. More threads than one portion continues
+/// stand in the list, and the top goes with the empty list.
+pub fn a_continuation_runs_at_the_top_parked_level(_: &Boot) -> Result<(), &'static str> {
+    const PARKED: usize = 40;
+    let counts = (process::in_use(), thread::in_use());
+    let p = process::create_root(QUOTA, 16, CEILING).map_err(|_| "no process")?;
+    let mut threads = [None; PARKED];
+    let result = (|| {
+        for (i, place) in threads.iter_mut().enumerate() {
+            let level = if i == PARKED - 1 { 30 } else { 10 };
+            let t = thread::create(p, USER_VA, USER_VA, 0, level, Policy::Fifo)
+                .map_err(|_| "no thread")?;
+            thread::start(t).map_err(|_| "a thread did not start")?;
+            *place = Some(t);
+        }
+        let parked = threads[0].expect("a thread");
+        let suspend_and_resume = || {
+            process::control(p, true, 2).map_err(|_| "stop failed")?;
+            park_crowd(PARKED)?;
+            process::control(p, false, 2).map_err(|_| "continue failed")
+        };
+        suspend_and_resume()?;
+        check(cleanup::top() == Some(30), "the continuation ran below 30")?;
+        {
+            let _section = crate::obj::lock();
+            // SAFETY: the thread is alive and parked.
+            sched::locked(|k| unsafe { k.s.boost(parked, 40, 63, false) });
+        }
+        check(
+            cleanup::top() == Some(40),
+            "a rise did not lift the continuation",
+        )?;
+        cleanup::portion();
+        check(cleanup::top() == Some(40), "the rest continued below 40")?;
+        cleanup::drain();
+        {
+            let _section = crate::obj::lock();
+            // SAFETY: the thread is alive.
+            sched::locked(|k| unsafe { k.s.unboost(parked) });
+        }
+        suspend_and_resume()?;
+        check(cleanup::top() == Some(30), "an old top level stayed")
+    })();
+    cleanup::drain();
+    for t in threads.into_iter().flatten() {
+        // SAFETY: the test's reference goes, and the kernel's first.
+        unsafe {
+            sched::exit(t, CAUSE);
+            thread::release(t, CAUSE);
+        }
+    }
+    // SAFETY: the test's reference goes.
+    unsafe { process::release(p, CAUSE) };
+    cleanup::drain();
+    result?;
+    check(
+        (process::in_use(), thread::in_use()) == counts,
+        "a process or a thread stayed",
+    )
+}
+
 /// A new stop cancels remaining continuation work; kill reuses its item.
 pub fn suspended_crowds_stop_again_and_die(_: &Boot) -> Result<(), &'static str> {
     suspension_crowd(0, true).map(drop)

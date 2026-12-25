@@ -369,6 +369,10 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::suspended_crowds_keep_waits_and_continue,
     ),
     (
+        "a_continuation_runs_at_the_top_parked_level",
+        calls::a_continuation_runs_at_the_top_parked_level,
+    ),
+    (
         "suspended_crowds_stop_again_and_die",
         calls::suspended_crowds_stop_again_and_die,
     ),
