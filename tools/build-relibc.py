@@ -277,7 +277,8 @@ REPOSITORY = "https://github.com/stafeto/relibc.git"
 # Two static TLS templates for a dynamic program with its own PT_TLS, the mark
 # __stafeto_static_tls_two and the TLS modules of dl_iterate_phdr (#1080); branch loader-tls.
 # The two lines merged; tagged pin-c43353cc.
-COMMIT = "c43353ccbf4c4e272b5ee2f519b22ec177c7071d"
+# sem_post on a named semaphore takes no lock (#1217); tagged pin-c11ff7b1.
+COMMIT = "c11ff7b1818c0bb3be47f8fd0284c189c5098d53"
 TOOLCHAIN = "nightly-2026-05-24"
 CBINDGEN = "0.29.4"
 TARGET = "aarch64-unknown-linux-gnu"
