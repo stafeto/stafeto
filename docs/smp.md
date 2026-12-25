@@ -117,6 +117,19 @@ Under `-icount` QEMU runs the CPUs one after the other, so waits for a lock
 and cross-CPU latencies there show the length of its time slice. Path lengths
 come from the single-CPU tests, waits and latencies from HVF.
 
+## Message interrupts
+
+The kernel takes at most 16 message interrupts per 250 us window on each CPU, whatever the device or its driver does; any interval of length w sees at most (ceil(w / W) + 1) * 16 of them (`kcore::gic::LpiGate`). The sixteenth inside a window closes the CPU's gate: its priority mask drops below the priority of the LPIs, which the timer, the SGIs and the lines stay above, and the timer opens it at the end of the window. An LPI that comes meanwhile waits in the redistributor and merges with the ones before it, so none is lost. Every LPI counts, one with no binding too, since a binding that went may leave an LPI that still arrives. `IrqInfo` tells how many times an LPI of a binding closed the gate, which points at the likely device. The sections of `OBJ` that LPIs take are at most 16 a window on a CPU.
+
+What has been shown, and where. A flood of LPIs in QEMU closes the gate and stays within the count above (`cargo xtask lpi-gate`). On EC2 (c6g.medium, one vCPU) the check at boot showed that the priority mask holds an LPI there, and nginx under 64 connections ran as fast with the limit as without it. The gate never closed on EC2: the network device raised about 3,400 interrupts a second at most, against the 64,000 the limit allows. So the closing by the sixteenth LPI of a real device and the opening by the timer under load are not shown on hardware, and neither is a machine with two vCPUs.
+
+What the limit leaves open:
+
+- No fairness between devices. A device that floods delays the LPIs of the others of its CPU, and the GIC may choose it time after time among equal priorities. Threads, portions of cleanup, the timer and SGIs always go on, so the owner can stop the driver; the neighbours live on their own safety timers.
+- No bound on the time of the hypervisor. Each MSI may take the vCPU out into the host before the guest sees it.
+- No bound on the time on two CPUs. Each LPI takes `OBJ` and may wait for one hold of the other CPU, the drivers its notifications wake cost their switches, and an LPI the gate holds comes up to 250 us late, more beside a flooding neighbour. The LPI column of `cargo xtask rta` leaves all of these out.
+- No bound on the lines. A driver on another CPU that acknowledges a held level line in a loop sets the rate of the line by its own speed.
+
 ## Numbers (M4 host, HVF, 4 CPUs, median of 3 runs)
 
 <!-- claim:cross-cpu,smp-analysis -->

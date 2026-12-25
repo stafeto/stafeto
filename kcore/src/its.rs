@@ -63,6 +63,8 @@ pub const fn prop_index(intid: u32) -> usize {
 pub const fn prop_byte(priority: u8) -> u8 {
     (priority & 0xFC) | PROP_GROUP1 | PROP_ENABLE
 }
+/// The property byte of an LPI that is off.
+pub const PROP_OFF: u8 = prop_byte(crate::gic::LPI_PRIORITY) & !PROP_ENABLE;
 
 /// Cacheability field values of the *BASER registers [G41].
 pub const CACHE_NC: u64 = 1;

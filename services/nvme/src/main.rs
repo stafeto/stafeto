@@ -481,6 +481,8 @@ fn main(_: u64) -> u64 {
         budget: None,
         budget_seen: 0,
         budget_at: 0,
+        closes_seen: 0,
+        closes_at: 0,
     };
     #[cfg(feature = "steps")]
     {
@@ -544,6 +546,10 @@ struct Disk {
     /// The overruns told so far and the time (ns) of the last line.
     budget_seen: u64,
     budget_at: u64,
+    /// The closes of the gate of LPIs by the vectors, as told last.
+    closes_seen: u64,
+    /// The time of the last line of `gate_line`.
+    closes_at: u64,
 }
 
 /// The least time between two lines about the overruns of the budget.
@@ -606,6 +612,27 @@ impl Disk {
         );
         self.budget_seen = info.overruns;
         self.budget_at = now;
+    }
+
+    /// Tells a change of the times the interrupts of the vectors closed the
+    /// kernel's gate of LPIs: the controller then raised more than the limit.
+    fn gate_line(&mut self) {
+        let now = time::ticks_to_ns(time::now());
+        if now < self.closes_at + BUDGET_LINE_NS {
+            return;
+        }
+        let closes = self
+            .irq
+            .iter()
+            .flatten()
+            .filter_map(|binding| sys::irq_info(binding).ok())
+            .map(|info| info.gate_closes)
+            .sum::<u64>();
+        if closes != self.closes_seen {
+            self.closes_seen = closes;
+            self.closes_at = now;
+            rt::println!("nvme: the gate of interrupts closed {closes} times");
+        }
     }
 
     /// The steps the library has for now, up to `STEPS`: the completions found tell their
@@ -993,6 +1020,7 @@ impl Service<0> for Disk {
     fn between_notifications(&mut self, n: Notice) {
         if n.source == Source::Timer && n.label == 0 {
             self.budget_line();
+            self.gate_line();
             self.pump();
         }
     }
