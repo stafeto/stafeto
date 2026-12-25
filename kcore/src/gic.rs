@@ -144,14 +144,6 @@ impl LpiGate {
         open
     }
 
-    /// The nearer of `next` and the end of a closed window.
-    pub fn deadline(&self, next: Option<u64>) -> Option<u64> {
-        if self.until == 0 {
-            return next;
-        }
-        Some(next.map_or(self.until, |n| n.min(self.until)))
-    }
-
     /// The end of the window of a closed gate.
     pub fn closed_until(&self) -> Option<u64> {
         (self.until != 0).then_some(self.until)
@@ -620,19 +612,15 @@ mod tests {
     }
 
     #[test]
-    fn gate_deadline_is_the_nearer() {
+    fn a_closed_gate_opens_at_the_end_of_its_window() {
         let mut gate = LpiGate::new();
-        assert_eq!(gate.deadline(None), None);
-        assert_eq!(gate.deadline(Some(7)), Some(7));
         gate.restart(LPI_BATCH - 1, 100);
         assert_eq!(gate.arrive(W, || 200), Some(100 + W));
-        assert_eq!(gate.deadline(None), Some(100 + W));
-        assert_eq!(gate.deadline(Some(7)), Some(7));
-        assert_eq!(gate.deadline(Some(u64::MAX)), Some(100 + W));
+        assert_eq!(gate.closed_until(), Some(100 + W));
         assert!(!gate.due(99 + W));
         assert!(gate.due(100 + W));
         assert!(!gate.due(100 + W));
-        assert_eq!(gate.deadline(None), None);
+        assert_eq!(gate.closed_until(), None);
     }
 
     #[test]

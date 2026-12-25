@@ -239,6 +239,7 @@ pub fn forget_deadline() {
 #[cfg(feature = "ktest")]
 pub fn gate_restart(taken: u32, since: u64) {
     local().sched.lock().gate.restart(taken, since);
+    crate::timer::release_held();
     if gic::version() == kboot::bootinfo::GicVersion::V3 {
         gic::lpis(true);
     }
@@ -312,24 +313,18 @@ pub fn init(clock: Clock) {
 static LPI_WINDOW: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
 /// An LPI came to this CPU (spec 9): true when it closes the gate, which the
-/// caller does (gic::lpis). The timer opens it (`timer_fired`), at the
-/// deadline `arm` gives it. O(1).
+/// caller does (gic::lpis). The end of the window joins the deadlines of the
+/// CPU's timers (timer::hold), so that every way to EL0 or to sleep arms the
+/// timer for it at no cost of its own; `timer_fired` opens the gate, and
+/// `timer::expire`, with the same `now`, lets the deadline go. O(1).
 #[inline(never)]
 pub fn lpi_arrived() -> bool {
     let window = LPI_WINDOW.load(core::sync::atomic::Ordering::Relaxed);
-    let mut g = local().sched.lock();
-    g.gate.arrive(window, timer::now).is_some()
-}
-
-/// Gives the timer the deadline the CPU needs: the end of the running
-/// thread's quantum, `next_timer`, the nearest timer of a program, or the end
-/// of the window of a closed gate of LPIs, whichever comes first. Every
-/// way to EL0 or to sleep passes here (`decide`, `hand_off`).
-#[inline(always)]
-fn arm(g: &mut Sched, now: u64, next_timer: Option<u64>) {
-    let deadline = g.gate.deadline(g.s.deadline(next_timer));
-    let deadline = crate::stamps::pc_deadline(g.s.running().is_some(), now, deadline);
-    g.armed.set(&mut VirtualTimer, deadline);
+    let end = local().sched.lock().gate.arrive(window, timer::now);
+    if let Some(end) = end {
+        crate::timer::hold(end);
+    }
+    end.is_some()
 }
 
 /// The quantum in ticks, which every CPU's scheduler takes (`init_cpu`).
@@ -1022,11 +1017,13 @@ pub fn hand_off(
         crate::stamps::ready(r, abi::WAKE_REQUEST);
         return Some(None);
     }
-    #[cfg(not(feature = "break-lpi-gate-hand-off"))]
-    arm(g, now, next_timer);
-    // The break: the fast path forgets the closed gate.
+    // The break: the fast path forgets the deadlines it was given, the end
+    // of a closed gate among them.
     #[cfg(feature = "break-lpi-gate-hand-off")]
-    g.armed.set(&mut VirtualTimer, g.s.deadline(next_timer));
+    let next_timer = None;
+    let deadline =
+        crate::stamps::pc_deadline(g.s.running().is_some(), now, g.s.deadline(next_timer));
+    g.armed.set(&mut VirtualTimer, deadline);
     Some(Some(r))
 }
 
@@ -1259,7 +1256,9 @@ fn decide(now: u64) -> Option<Decision<Thread>> {
         // part of its latency.
         g.fired = (0, false);
     }
-    arm(g, now, next_timer);
+    let deadline =
+        crate::stamps::pc_deadline(g.s.running().is_some(), now, g.s.deadline(next_timer));
+    g.armed.set(&mut VirtualTimer, deadline);
     Some(decision)
 }
 

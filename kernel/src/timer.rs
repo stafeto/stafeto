@@ -518,6 +518,19 @@ pub fn first_for_decide() -> Option<u64> {
     with_watchdog(word)
 }
 
+/// Holds `deadline` among the nearest deadlines of this CPU (`first`) until
+/// `expire` finds that it came: the end of a closed gate of LPIs
+/// (sched::lpi_arrived).
+pub fn hold(deadline: u64) {
+    local().timers.lock().levels.hold(deadline);
+}
+
+/// Lets the held deadline of this CPU go (kernel tests).
+#[cfg(feature = "ktest")]
+pub fn release_held() {
+    local().timers.lock().levels.release();
+}
+
 /// The kernel's timer interrupt at `now`, before its EOI
 /// (sched::timer_fired): each level whose top expired and whose firing is
 /// not queued yet queues its item at the tail of that level of the cleanup

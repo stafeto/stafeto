@@ -5321,8 +5321,9 @@ fn lpi_flood() -> Result<(), String> {
 /// `cargo xtask lpi-gate`: the floods of LPIs (`lpi_flood`), then each break of
 /// the limit on the rate of LPIs: the gate that never closes and the LPIs with
 /// no binding left out of the count fail a test of each half of the kernel
-/// tests, the fast path of send that forgets the gate fails its test, and LPIs
-/// at the priority of the lines make the boot turn MSI off.
+/// tests, the fast path of send that forgets the gate fails its test, LPIs
+/// at the priority of the lines make the boot turn MSI off, and the walk of the
+/// timers that forgets the end of a closed gate fails a host test.
 fn lpi_gate() -> Result<(), String> {
     lpi_flood()?;
     for (variant, test) in [
@@ -5354,6 +5355,19 @@ fn lpi_gate() -> Result<(), String> {
     let o = run_until(cmd, BOOT_TIMEOUT, Some(line), &a.elf)?;
     qemu::expect_stopped_on(&o, line)?;
     println!("lpi-gate: the break of the priority is caught at boot");
+    let out = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+        .current_dir(root())
+        .args([
+            "test",
+            "-p",
+            "kcore",
+            "--features",
+            "break-levels-drop-held",
+        ])
+        .output()
+        .map_err(|e| format!("cargo test: {e}"))?;
+    crate::caught::host_tests(&out, "break-levels-drop-held")?;
+    println!("lpi-gate: the break of the held deadline fails the host tests");
     Ok(())
 }
 
