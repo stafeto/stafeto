@@ -92,7 +92,7 @@ impl Watchdog {
         }
     }
 
-    /// Puts `fresh` in place of the word as it stands, unless the report has
+    /// Swaps the word as it stands for `fresh`, unless the report has
     /// begun; false when the store did not take, which the weak swap allows
     /// with no retry loop of its own.
     fn replace(&self, fresh: u64, revives: bool) -> bool {
