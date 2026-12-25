@@ -53,6 +53,9 @@ pub struct Deferred {
     next: Option<NonNull<Deferred>>,
     epoch: u64,
     reclaim: Option<unsafe fn(NonNull<Deferred>)>,
+    /// A retired address space: its release walks the CPUs, so a section
+    /// frees one at most.
+    space: bool,
 }
 
 impl Deferred {
@@ -61,6 +64,7 @@ impl Deferred {
             next: None,
             epoch: 0,
             reclaim: None,
+            space: false,
         }
     }
 }
@@ -88,12 +92,30 @@ impl Retired {
 /// The object stays in place and alive until `reclaim` runs, and `d` is in
 /// no list.
 pub unsafe fn retire(d: NonNull<Deferred>, reclaim: unsafe fn(NonNull<Deferred>)) {
+    // SAFETY: the caller's promise.
+    unsafe { retire_as(d, reclaim, false) }
+}
+
+/// `retire` for an address space, whose `reclaim` gives its ASID back: no
+/// section of `reclaim` frees two of them.
+///
+/// # Safety
+/// As for `retire`.
+pub unsafe fn retire_space(d: NonNull<Deferred>, reclaim: unsafe fn(NonNull<Deferred>)) {
+    // SAFETY: the caller's promise.
+    unsafe { retire_as(d, reclaim, true) }
+}
+
+/// # Safety
+/// As for `retire`.
+unsafe fn retire_as(d: NonNull<Deferred>, reclaim: unsafe fn(NonNull<Deferred>), space: bool) {
     let epoch = GRACE.retire();
     // SAFETY: the caller's promise; only the node is written.
     unsafe {
         (*d.as_ptr()).epoch = epoch;
         (*d.as_ptr()).reclaim = Some(reclaim);
         (*d.as_ptr()).next = None;
+        (*d.as_ptr()).space = space;
     }
     let mut list = local().retired.lock();
     match list.tail {
@@ -184,7 +206,8 @@ pub fn awake() {
 }
 
 /// Frees up to `RECLAIM_BATCH` of the retired objects of this CPU whose
-/// period passed, in one section under OBJ; true when it took the section,
+/// period passed, one address space among them at most, in one section under
+/// OBJ; true when it took the section,
 /// so that some may be left. The way out of the kernel calls it once a turn
 /// of its loop, with the poll for an interrupt between two turns. The list
 /// is this CPU's own: the nodes come off it outside the section.
@@ -195,6 +218,7 @@ pub fn reclaim() -> bool {
     let cpus = crate::smp::cpus();
     let mut batch = [None; RECLAIM_BATCH];
     let mut n = 0;
+    let mut spaces = 0;
     {
         let mut list = local().retired.lock();
         while n < RECLAIM_BATCH {
@@ -202,7 +226,15 @@ pub fn reclaim() -> bool {
                 break;
             };
             // SAFETY: a node in the list is alive.
-            let (epoch, next) = unsafe { ((*d.as_ptr()).epoch, (*d.as_ptr()).next) };
+            let (epoch, next, space) = unsafe {
+                let node = d.as_ptr();
+                ((*node).epoch, (*node).next, (*node).space)
+            };
+            // The next space, and what was retired behind it, waits for the
+            // next section.
+            if space && spaces != 0 && !cfg!(feature = "break-reclaim-spaces") {
+                break;
+            }
             if !GRACE.passed(epoch, cpus) {
                 break;
             }
@@ -212,6 +244,7 @@ pub fn reclaim() -> bool {
             }
             batch[n] = Some(d);
             n += 1;
+            spaces += usize::from(space);
         }
     }
     if n == 0 {
@@ -349,7 +382,7 @@ fn ring_all(epoch: u64) {
 /// The CPUs of `cpus`, or with the deliberate break every CPU that is up.
 fn named(cpus: u32) -> u32 {
     if cfg!(feature = "break-debug-wait-all") {
-        (1 << crate::smp::cpus()) - 1
+        abi::first_cpus(crate::smp::cpus()) as u32
     } else {
         cpus
     }
@@ -384,7 +417,7 @@ pub fn passed_in(epoch: u64, cpus: u32) -> bool {
 pub fn kick_in(epoch: u64, cpus: u32) {
     let all = cfg!(feature = "break-debug-kick-all");
     let cpus = if all {
-        (1 << crate::smp::cpus()) - 1
+        abi::first_cpus(crate::smp::cpus()) as u32
     } else {
         cpus
     };
@@ -417,6 +450,14 @@ fn ring_in(cpus: u32, epoch: u64) {
 /// The CPUs of a set.
 fn set(cpus: u32) -> impl Iterator<Item = usize> {
     (0..MAX_CPUS).filter(move |cpu| cpus & (1 << cpu) != 0)
+}
+
+/// The CPUs `1..cpus`, which do not run (`smp::mark_running`), hold nothing.
+#[cfg(feature = "ktest")]
+pub fn idle_marked(cpus: usize) {
+    for cpu in 1..cpus {
+        GRACE.idle(cpu);
+    }
 }
 
 /// What the kernel tests read of the waits for a set of CPUs, for each CPU:

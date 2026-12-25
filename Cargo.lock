@@ -693,6 +693,7 @@ dependencies = [
  "posix-abi",
  "posix-crt",
  "proto-process",
+ "proto-tty",
  "proto-wire",
  "rt",
 ]
@@ -1542,6 +1543,7 @@ dependencies = [
 name = "posix-ipc"
 version = "0.1.0"
 dependencies = [
+ "posix-abi",
  "posix-crt",
 ]
 
@@ -2353,6 +2355,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "smp-speedup"
+version = "0.1.0"
+dependencies = [
+ "posix-crt",
+]
+
+[[package]]
 name = "sporadic-probe"
 version = "0.1.0"
 dependencies = [
@@ -2977,6 +2986,7 @@ dependencies = [
  "firmware-tree",
  "frame-load",
  "fscommon",
+ "gdbproto",
  "init",
  "kboot",
  "kcore",

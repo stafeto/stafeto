@@ -123,15 +123,26 @@ class Server(http.server.BaseHTTPRequestHandler):
 def main():
     with tempfile.TemporaryDirectory() as tmp:
         exe = Path(tmp) / "relay-test"
+        # CURL_CONFIG names the libcurl to use: it has to be one built with OpenSSL.
+        config = os.environ.get("CURL_CONFIG", "curl-config")
+        flags = [f for what in ("--cflags", "--libs")
+                 for f in subprocess.check_output([config, what], text=True).split()]
+        openssl = os.environ.get("OPENSSL_DIR")
+        if openssl:
+            flags += [f"-I{openssl}/include", f"-L{openssl}/lib"]
         subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fno-builtin", "-DRELAY_TEST",
-                        "test.c", "config.c", "transport.c", "logs.c", "-lcurl", "-o", exe], cwd=ROOT, check=True)
+                        "-DFIRST_CONNECT_MS=1500L", "-DFIRST_TOTAL_MS=2000L",
+                        "test.c", "config.c", "transport.c", "logs.c", *flags, "-lssl", "-lcrypto", "-o", exe], cwd=ROOT, check=True)
         servers = []
         routes = []
-        for host in ("", f"*.{REGION}.amazonaws.com", "wrong.invalid"):
+        # The last one has the right name and a certificate that is not in the bundle.
+        for n, host in enumerate(("", f"*.{REGION}.amazonaws.com", "wrong.invalid",
+                                  f"*.{REGION}.amazonaws.com")):
             server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Server)
             if host:
-                cert = Path(tmp) / ("good.pem" if host.startswith("*") else "wrong.pem")
-                key = Path(tmp) / "key.pem"
+                cert = Path(tmp) / ("outside.pem" if n == 3 else
+                                    "good.pem" if host.startswith("*") else "wrong.pem")
+                key = Path(tmp) / f"key{n}.pem"
                 subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1",
                                 "-subj", f"/CN={host}", "-addext", f"subjectAltName=DNS:{host}",
                                 "-keyout", key, "-out", cert], check=True, stderr=subprocess.DEVNULL)
@@ -145,7 +156,7 @@ def main():
         ca = Path(tmp) / "bundle.pem"
         ca.write_bytes((Path(tmp) / "good.pem").read_bytes() + (Path(tmp) / "wrong.pem").read_bytes())
         try:
-            run = subprocess.run([exe, *routes[:2], ca, routes[2]], cwd=tmp, capture_output=True, timeout=30,
+            run = subprocess.run([exe, *routes[:2], ca, *routes[2:]], cwd=tmp, capture_output=True, timeout=30,
                                  env=dict(os.environ, HTTPS_PROXY="http://127.0.0.1:1"))
             for value in (SECRET, ID, TOKEN, META):
                 assert value.encode() not in run.stdout + run.stderr

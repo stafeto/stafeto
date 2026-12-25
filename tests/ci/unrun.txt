@@ -18,6 +18,7 @@ command ci-weights
 command core
 command data-image
 command data-save
+command debug
 command debug-image
 command desk
 command doom
@@ -92,6 +93,7 @@ command pi5
 command posix-threads-hvf
 command smp-asid-vz
 command smp-hvf
+command smp-speedup-hvf
 command smp-vz
 command vz
 

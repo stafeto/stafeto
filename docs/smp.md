@@ -120,7 +120,8 @@ above it (`B4_TAKES_ENFORCED`, no exceptions). With `OBJ_HOLD_MAX` 4 000 a
 stretch fits `B4_MAX` with one take and C up to 20 000, or with two and C up
 to 8 000; every stretch takes it once. A turn of the loop of the way out of
 the kernel takes `OBJ` once at most (the handling of an interrupt, the
-freeing of up to `RECLAIM_BATCH` = 8 retired objects, the park of a thread
+freeing of up to `RECLAIM_BATCH` = 8 retired objects, one address space
+among them at most, the park of a thread
 (a turn that took `OBJ` for the park ends there even when the gate opened
 meanwhile), or a portion of cleanup), and polls for an interrupt before the
 next. The portions of the cleanup of memory objects and of the stage Shell,

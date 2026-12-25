@@ -4,9 +4,9 @@
 //! The stub over a kernel of two pages of code and their copies.
 
 use crate::line;
-use crate::session::Session;
+use crate::session::{NotAtEntry, Session, run_to_entry};
 use crate::target::Stub;
-use crate::{Kernel, PAGE, event};
+use crate::{Kernel, PAGE, elf, event};
 use abi::{DEBUG_COPIES, DebugEvent, DebugMapping, Error, UPCALL_CONTEXT_SIZE};
 use gdbproto::arm::BRK;
 use gdbproto::{Registers, Resume, Stop, Target};
@@ -31,6 +31,12 @@ struct Fake {
     stops: u32,
     /// STOPs that answer WOULD_BLOCK before one succeeds.
     late: u32,
+    /// The times the program was ended.
+    killed: u32,
+    /// The same, for a test that gives the stub away.
+    ends: std::rc::Rc<std::cell::Cell<u32>>,
+    /// What a resume brings: the next event.
+    next: Vec<DebugEvent>,
 }
 
 fn fake() -> Fake {
@@ -50,6 +56,9 @@ fn fake() -> Fake {
         event: DebugEvent::default(),
         stops: 0,
         late: 0,
+        killed: 0,
+        ends: Default::default(),
+        next: Vec::new(),
     }
 }
 
@@ -138,7 +147,13 @@ impl Kernel for Fake {
 
     fn resume(&mut self, thread: u64, flags: u64) -> Result<(), Error> {
         self.resumed.push((thread, flags));
-        self.event = DebugEvent::default();
+        self.event = self.next.pop().unwrap_or_default();
+        Ok(())
+    }
+
+    fn kill(&mut self) -> Result<(), Error> {
+        self.killed += 1;
+        self.ends.set(self.killed);
         Ok(())
     }
 
@@ -504,4 +519,102 @@ fn the_end_of_the_line_leaves_the_program_running_with_no_breakpoint() {
     session.piece(&packet(&format!("Z0,{CODE:x},4")), &mut |_| {});
     session.piece(&[], &mut |_| {});
     assert!(session.done() && session.stub.kernel.shown.is_empty());
+}
+
+/// A stub of a program it started, with `event` as what its run brings, and
+/// the program counter at `pc`.
+fn started(event: u64, pc: u64) -> Stub<Fake> {
+    let mut s = stub();
+    s.started = true;
+    s.kernel.next.push(DebugEvent {
+        kind: event,
+        thread: 1,
+        syndrome: 0x3C << 26,
+        ..DebugEvent::default()
+    });
+    s.kernel.registers[256..264].copy_from_slice(&pc.to_le_bytes());
+    s
+}
+
+#[test]
+fn a_started_program_runs_to_its_entry_and_the_breakpoint_comes_out() {
+    let mut s = started(abi::DEBUG_EVENT_FAULT, CODE + 8);
+    let mut released = false;
+    assert_eq!(
+        run_to_entry(&mut s, CODE + 8, || released = true, || true),
+        Ok(())
+    );
+    assert!(released);
+    assert_eq!(s.kernel.killed, 0);
+    assert_eq!(s.kernel.word(CODE + 8), 0x1002);
+    assert_eq!(s.kernel.resumed, [(0, 0)]);
+    assert!(!s.resumed, "the debugger has not let it run");
+}
+
+#[test]
+fn a_program_that_does_not_get_to_its_entry_says_why() {
+    for (event, pc, wait, why) in [
+        (abi::DEBUG_EVENT_FAULT, CODE + 12, true, NotAtEntry::Faulted),
+        (abi::DEBUG_EVENT_PROCESS_EXIT, 0, true, NotAtEntry::Ended),
+        (abi::DEBUG_EVENT_ENDED, 0, true, NotAtEntry::Ended),
+        (abi::DEBUG_EVENT_NONE, 0, false, NotAtEntry::Late),
+    ] {
+        let mut s = started(event, pc);
+        assert_eq!(run_to_entry(&mut s, CODE + 8, || (), || wait), Err(why));
+        assert_eq!(s.kernel.killed, 1, "{why:?}");
+    }
+}
+
+#[test]
+fn a_lost_line_ends_a_started_program_that_never_ran() {
+    for (begun, resumed, killed) in [(true, false, 1), (true, true, 0), (false, false, 0)] {
+        let mut s = stub();
+        s.started = begun;
+        let mut session = Session::attach(s).unwrap();
+        if resumed {
+            session.input(b"$c#63", &mut |_| {});
+        }
+        session.hang_up();
+        session.hang_up();
+        assert_eq!(session.stub.kernel.killed, killed);
+        assert_eq!(session.stub.attached(), !begun);
+    }
+}
+
+#[test]
+fn the_debugger_ends_only_a_program_the_stub_started() {
+    let mut s = stub();
+    assert!(s.kill().is_err());
+    s.started = true;
+    assert!(s.kill().is_ok());
+    assert_eq!(s.kernel.killed, 1);
+}
+
+#[test]
+fn the_entry_comes_from_a_program_of_a_fixed_address() {
+    let mut header = [0u8; elf::HEADER];
+    header[..6].copy_from_slice(b"\x7fELF\x02\x01");
+    header[16] = 2;
+    header[18] = 183;
+    header[24..32].copy_from_slice(&0x21_0040u64.to_le_bytes());
+    assert_eq!(elf::entry(&header), Ok(0x21_0040));
+    header[16] = 3;
+    assert!(elf::entry(&header).is_err());
+    assert!(elf::entry(&header[..20]).is_err());
+    assert!(elf::entry(b"#!/bin/sh\n").is_err_and(|why| why.starts_with("a script")));
+}
+
+#[test]
+fn a_program_that_cannot_be_attached_is_ended_if_the_stub_started_it() {
+    for (started, killed) in [(true, 1), (false, 0)] {
+        let mut kernel = fake();
+        kernel.late = 100;
+        let mut s = Stub::new(kernel, b"/bin/looper");
+        s.started = started;
+        // The session takes the stub: the count is read through the kernel's
+        // own handle.
+        let count = s.kernel.ends.clone();
+        assert!(Session::attach(s).is_err());
+        assert_eq!(count.get(), killed);
+    }
 }

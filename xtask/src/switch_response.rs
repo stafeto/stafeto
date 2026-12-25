@@ -53,15 +53,19 @@ pub const IMAGE_BREAK: &str = "boot-switch-response-break.img";
 /// The image of the measurement that names the threads of a long step: the kernel with the time
 /// stamps, the network service with `switch-stamps`, init with `bench-stamps`.
 pub const IMAGE_STAMPS: &str = "boot-switch-response-stamps.img";
+/// The image of the break of the rest phases.
+pub const IMAGE_REST: &str = "boot-switch-response-rest.img";
 
 /// Whether `name` is the image of the measurement, of its break or of its time stamps.
 pub fn is_image(name: &str) -> bool {
-    name == IMAGE || name == IMAGE_BREAK || name == IMAGE_STAMPS
+    name == IMAGE || name == IMAGE_BREAK || name == IMAGE_STAMPS || name == IMAGE_REST
 }
 
 /// The features of the network service in the image.
 const FEATURE: &str = "switch-response";
 pub const BREAK_FEATURE: &str = "break-switch-below-stack";
+/// The fault of the rest phases: a step of 450 us once a second.
+const REST_LOAD_FEATURE: &str = "break-switch-rest-load";
 /// The feature that freezes the rings of the kernel's time stamps at the first long step of the
 /// switch and dumps the window of that step (`netd::kdump`).
 pub const STAMPS_FEATURE: &str = "switch-stamps";
@@ -244,6 +248,9 @@ pub struct Kind {
     /// The times the budget of the switch ran out since the last report (the counter of the
     /// kernel's budget, read at the report); the periods of the first kind carry it.
     pub spent: u64,
+    /// The renewals of the neighbour entries since the last report and the overruns their
+    /// windows hold (the line `renewals N renewalspent M`); none in the logs made before it.
+    pub renewals: Option<(u64, u64)>,
     /// The periods begun by the timer with the deadline on the grid of the probe `aligned`
     /// (`netd::response::GRID_NS`) and the longest response of them.
     pub grid: u64,
@@ -347,6 +354,11 @@ impl Report {
         self.kinds[..PERIODS].iter().map(|k| k.spent).sum()
     }
 
+    /// The renewals of the phase and the overruns inside their windows.
+    pub fn renewals(&self) -> Option<(u64, u64)> {
+        self.kinds[0].renewals
+    }
+
     /// The periods of both kinds as one: the counts and the histograms added, the longest of the two.
     pub fn period_kind(&self) -> Kind {
         let mut merged = Kind::default();
@@ -439,6 +451,15 @@ pub fn reports(lines: &[String]) -> Result<Vec<Report>, String> {
             };
             k.own_max_ticks = m.parse().map_err(|_| format!("the own time in {line:?}"))?;
             k.own_over = o.parse().map_err(|_| format!("the own time in {line:?}"))?;
+        } else if let Some(rest) = body.trim_start().strip_prefix("renewals ") {
+            let mut w = rest.split_whitespace();
+            let (Some(n), Some("renewalspent"), Some(m)) = (w.next(), w.next(), w.next()) else {
+                return Err(format!("the renewals in {line:?}"));
+            };
+            k.renewals = Some((
+                n.parse().map_err(|_| format!("the renewals in {line:?}"))?,
+                m.parse().map_err(|_| format!("the renewals in {line:?}"))?,
+            ));
         } else if let Some(rest) = body.trim_start().strip_prefix("spent ") {
             // The times the switch's own budget ran out in the phase (a line of its own; the
             // logs made before it existed have none, and count 0).
@@ -678,19 +699,6 @@ fn prepare(broken: bool) -> Result<Rig, String> {
 }
 
 fn prepare_of(broken: bool, stamps: Stamps) -> Result<Rig, String> {
-    relibc()?;
-    busybox_build()?;
-    nano_build()?;
-    crate::net_build()?;
-    let kernel = build(if stamps != Stamps::No {
-        Variant::Stamps
-    } else {
-        Variant::Normal
-    })?;
-    probe_ca::ensure(false)?;
-    keys::dev_keys(&crate::root())?;
-    let roots = crate::pkg_probe::roots_path();
-    let roots_text = roots.display().to_string();
     let name = if stamps != Stamps::No {
         IMAGE_STAMPS
     } else if broken {
@@ -698,9 +706,26 @@ fn prepare_of(broken: bool, stamps: Stamps) -> Result<Rig, String> {
     } else {
         IMAGE
     };
+    prepare_image(name, programs_of(broken, stamps), stamps)
+}
+
+fn prepare_image(name: &str, programs: Vec<ImageProgram>, stamps: Stamps) -> Result<Rig, String> {
+    relibc()?;
+    busybox_build()?;
+    nano_build()?;
+    crate::net_build()?;
+    let kernel = if stamps != Stamps::No {
+        build(Variant::Stamps)?
+    } else {
+        crate::probe_kernel(&programs)?
+    };
+    probe_ca::ensure(false)?;
+    keys::dev_keys(&crate::root())?;
+    let roots = crate::pkg_probe::roots_path();
+    let roots_text = roots.display().to_string();
     let image = crate::write_boot_image_files(
         name,
-        &programs_of(broken, stamps),
+        &programs,
         BOOT_PROFILE,
         &[("STAFETO_PKG_ROOTS", &roots_text)],
         extra_files(),
@@ -1297,15 +1322,38 @@ pub fn gate(result: &RunResult) -> Vec<String> {
             wrong.push(format!("{name}: {} late periods", report.late()));
         }
         // A budget spent once in a phase of load is demand at the edge of the budget and is told;
-        // in a rest phase it is the switch's own doing and the gate refuses it (note 14.1).
-        if report.spent() > 0 && matches!(phase, Phase::Quiet | Phase::Control) {
-            wrong.push(format!(
-                "{name}: the switch's budget ran out {} times",
-                report.spent()
-            ));
+        // in a rest phase it is the switch's own doing and the gate refuses it (note 14.1),
+        // outside the one window of a renewal of the neighbour entries (stafeto#1310).
+        if matches!(phase, Phase::Quiet | Phase::Control) {
+            wrong.extend(rest_overruns(report).map(|w| format!("{name}: {w}")));
         }
     }
     wrong
+}
+
+/// What a rest phase's report says against the gate about the switch's budget. It holds one
+/// renewal of the neighbour entries, and the budget may run out once, inside its window. A log
+/// with no line of renewals allows no overrun.
+fn rest_overruns(report: &Report) -> Option<String> {
+    let spent = report.spent();
+    let Some((renewals, inside)) = report.renewals() else {
+        return (spent > 0).then(|| format!("the switch's budget ran out {spent} times"));
+    };
+    if spent != inside {
+        Some(format!(
+            "the switch's budget ran out {spent} times, {inside} of them in the window of a renewal"
+        ))
+    } else if inside > renewals {
+        Some(format!(
+            "the switch's budget ran out {inside} times in the windows of {renewals} renewals"
+        ))
+    } else if renewals != 1 {
+        Some(format!(
+            "{renewals} renewals of the neighbour entries, a rest phase holds 1"
+        ))
+    } else {
+        None
+    }
 }
 
 /// The share of late periods of a phase, as a fraction (0 for none).
@@ -1408,7 +1456,7 @@ fn show(file: &str) -> Result<(), String> {
     Ok(())
 }
 
-const USAGE: &str = "usage: cargo xtask switch-response [one [RUNS] | one-stream [RUNS] | one-flood [RUNS] | two [RUNS] | stamps [RUNS] | stamps-short [RUNS] | aligned-gate --before FILE... --after FILE... | break [one|one-stream|one-flood|two] | show FILE | all]";
+const USAGE: &str = "usage: cargo xtask switch-response [one [RUNS] | one-stream [RUNS] | one-flood [RUNS] | two [RUNS] | stamps [RUNS] | stamps-short [RUNS] | aligned-gate --before FILE... --after FILE... | break [one|one-stream|one-flood|two] | break-rest-load | show FILE | all]";
 
 /// `all`: three runs on one CPU without the stream and three with it, two on two, and the break.
 const ONE_RUNS: usize = 3;
@@ -1542,6 +1590,42 @@ fn breaks(normal: &Rig, mode: Mode) -> Result<(), String> {
     Ok(())
 }
 
+/// `break-rest-load`: one run of the mode `one` on the image whose switch holds its CPU for 450 us
+/// once a second. The gate has to name an overrun outside the window of a renewal in both rest
+/// phases.
+pub fn rest_load_break() -> Result<(), String> {
+    let mut programs = programs_of(false, Stamps::No);
+    for p in programs.iter_mut().filter(|p| p.1 == "netd") {
+        let mut features = p.3.to_vec();
+        features.push(REST_LOAD_FEATURE);
+        p.3 = Box::leak(features.into_boxed_slice());
+    }
+    let rig = prepare_image(IMAGE_REST, programs, Stamps::No)?;
+    let run = run_once(&rig, Mode::One, false)?;
+    println!(
+        "{}",
+        table(
+            &run,
+            "switch-response break-rest-load: the image with the fault"
+        )
+    );
+    let wrong = gate(&run);
+    for phase in [Phase::Quiet, Phase::Control] {
+        let want = format!("{}: the switch's budget ran out", phase.name());
+        if !wrong
+            .iter()
+            .any(|w| w.starts_with(&want) && w.contains("in the window of a renewal"))
+        {
+            return Err(format!(
+                "{REST_LOAD_FEATURE} did not show in the phase {}: the gate says {wrong:?}",
+                phase.name()
+            ));
+        }
+    }
+    println!("switch-response break-rest-load: {REST_LOAD_FEATURE} is seen: {wrong:?}");
+    Ok(())
+}
+
 /// `stamps` and `stamps-short`: runs of the mode `one` on the image with the time stamps of the
 /// kernel, each ending in the list of the threads that held CPU 0 in the first step of the switch
 /// longer than 2 ms (500 us), after the quiet phase.
@@ -1608,6 +1692,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
             let rig = rig()?;
             runs(&rig, Mode::Two, count(&args[1..], TWO_RUNS)?).map(drop)
         }
+        Some("break-rest-load") => rest_load_break(),
         Some("aligned-gate") => crate::switch_gate::command(&args[1..]),
         Some("stamps") => stamps(count(&args[1..], 1)?, Stamps::Long),
         Some("stamps-short") => stamps(count(&args[1..], 1)?, Stamps::Short),
@@ -1957,6 +2042,37 @@ mod tests {
                 .iter()
                 .any(|w| w.contains("control") && w.contains("late"))
         );
+    }
+
+    #[test]
+    fn a_rest_phase_allows_one_overrun_in_the_window_of_its_one_renewal() {
+        // Spent, renewals, spent in the windows, in both rest phases.
+        let judged = |spent: u64, renewals: u64, inside: u64| {
+            let mut r = phased([1; 4], [0; 4], [spent, 0, 0, spent]);
+            for (_, report) in r.phases.iter_mut() {
+                report.kinds[0].renewals = Some((renewals, inside));
+            }
+            gate(&r)
+        };
+        assert!(judged(1, 1, 1).is_empty());
+        assert!(judged(0, 1, 0).is_empty());
+        for (spent, renewals, inside) in [(2, 1, 1), (2, 1, 2), (0, 0, 0), (0, 2, 0)] {
+            let wrong = judged(spent, renewals, inside);
+            assert_eq!(wrong.len(), 2, "{spent}/{renewals}/{inside}: {wrong:?}");
+        }
+        // A log with no line of renewals allows none.
+        assert_eq!(gate(&phased([1; 4], [0; 4], [1, 0, 0, 0])).len(), 1);
+    }
+
+    #[test]
+    fn the_line_of_renewals_is_read() {
+        let hist = [0; 32];
+        let mut lines = report_lines(3, &hist, &hist);
+        assert_eq!(reports(&lines).unwrap()[0].renewals(), None);
+        lines.push(format!("{PREFIX}3 timer renewals 1 renewalspent 2"));
+        assert_eq!(reports(&lines).unwrap()[0].renewals(), Some((1, 2)));
+        lines.push(format!("{PREFIX}3 timer renewals 1"));
+        assert!(reports(&lines).is_err());
     }
 
     #[test]

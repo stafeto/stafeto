@@ -701,7 +701,7 @@ unsafe fn release_space(p: *mut Process, table: Option<u64>) -> bool {
         } else {
             // SAFETY: the node is in this process, which stays alive until
             // its stage Space is done, and that waits for `reclaim`.
-            unsafe { crate::qsbr::retire(NonNull::from(&mut (*p).space_node), reclaim_asid) };
+            unsafe { crate::qsbr::retire_space(NonNull::from(&mut (*p).space_node), reclaim_asid) };
         }
         return false;
     };
