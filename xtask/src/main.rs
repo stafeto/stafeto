@@ -83,6 +83,7 @@ mod cyrillic;
 mod data_image;
 mod data_posix;
 mod data_probe;
+mod debug_image;
 mod deqp;
 mod desk;
 mod desk_scenario;
@@ -4222,6 +4223,7 @@ fn main() {
         Some("net-curl") => net_curl::command(&args[1..]),
         Some("otel-live") => otel_live::command(&args[1..]),
         Some("net-ssh") => net_ssh::command(&args[1..]),
+        Some("debug-image") => debug_image::command(),
         Some("users") => users::command(&args[1..]),
         Some("nginx-probe") => nginx_probe::command(&args[1..]),
         Some("nginx-bench") => nginx_bench::command(&args[1..]),
@@ -15532,6 +15534,8 @@ fn host_tests() -> Result<(), String> {
         "--package",
         "pkg",
         "--package",
+        "gdbstub",
+        "--package",
         "layer",
         "--package",
         "shell",
@@ -19073,6 +19077,7 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
     "pkgd",
     "store-probe",
     "pkg",
+    "gdbstub",
     "layer",
     "runas",
     "layerd",
@@ -19134,6 +19139,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-shared-probe/input-probe",
     "posix-process-service/adoption-refusals",
     "posix-process-service/break-child-kept",
+    "posix-process-service/debug",
     "posix-abi/rtbench",
     "init/cost",
     "netd/profile",
@@ -19416,6 +19422,8 @@ fn ci_lints() -> Result<(), String> {
         "pipe",
         "--package",
         "pkg",
+        "--package",
+        "gdbstub",
         "--package",
         "layer",
         "--package",

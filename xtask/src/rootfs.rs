@@ -929,6 +929,10 @@ pub fn is_aws_image(name: &str) -> bool {
 /// servers of the try-out off and the program `switch-probe` (`switch_response::extra_files`); the
 /// images of `otel-live` are the image of the shell with the network and `traced`.
 pub fn twin(name: &str) -> &str {
+    // The debug image is the image of the SSH server with `gdbstub`.
+    if name == crate::debug_image::IMAGE {
+        return crate::net_ssh::IMAGE;
+    }
     // The image of a large screen (`large_name`) has the files of the image it is made from.
     if let Some(base) = small_name(name) {
         return base;
@@ -3769,6 +3773,9 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
     }
     if name == "boot-ssh-probe.img" {
         add_star(name, &mut files);
+    }
+    if image == crate::debug_image::IMAGE {
+        files.push(file("/bin/gdbstub", 0o755, ROOT, "gdbstub"));
     }
     files
 }

@@ -1,0 +1,455 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! The stub over a kernel of two pages of code and their copies.
+
+use crate::line;
+use crate::session::Session;
+use crate::target::Stub;
+use crate::{Kernel, PAGE, event};
+use abi::{DEBUG_COPIES, DebugEvent, DebugMapping, Error, UPCALL_CONTEXT_SIZE};
+use gdbproto::arm::BRK;
+use gdbproto::{Registers, Resume, Stop, Target};
+use std::collections::BTreeMap;
+
+const CODE: u64 = 0x20_0000;
+const SECOND: u64 = CODE + PAGE;
+
+struct Fake {
+    /// The pages of the process, by address.
+    memory: BTreeMap<u64, Vec<u8>>,
+    /// The copy shown at a page: its slot.
+    shown: BTreeMap<u64, usize>,
+    copies: Vec<[u8; PAGE as usize]>,
+    registers: [u8; UPCALL_CONTEXT_SIZE],
+    resumed: Vec<(u64, u64)>,
+    refuse_patch: bool,
+    /// The event that waits, which a resume clears.
+    event: DebugEvent,
+    stops: u32,
+    /// STOPs that answer WOULD_BLOCK before one succeeds.
+    late: u32,
+}
+
+fn fake() -> Fake {
+    let page = |first: u32| {
+        (0..PAGE as u32 / 4)
+            .flat_map(|i| (first + i).to_le_bytes())
+            .collect::<Vec<u8>>()
+    };
+    Fake {
+        memory: BTreeMap::from([(CODE, page(0x1000)), (SECOND, page(0x2000))]),
+        shown: BTreeMap::new(),
+        copies: vec![[0; PAGE as usize]; DEBUG_COPIES],
+        registers: [0; UPCALL_CONTEXT_SIZE],
+        resumed: Vec::new(),
+        refuse_patch: false,
+        event: DebugEvent::default(),
+        stops: 0,
+        late: 0,
+    }
+}
+
+impl Fake {
+    /// The word the process runs at `address`.
+    fn word(&mut self, address: u64) -> u32 {
+        let mut bytes = [0; 4];
+        self.read(address, &mut bytes).unwrap();
+        u32::from_le_bytes(bytes)
+    }
+
+    /// The program unmaps the page and maps its file there again.
+    fn remap(&mut self, page: u64) {
+        self.shown.remove(&page);
+    }
+}
+
+impl Kernel for Fake {
+    fn registers(
+        &mut self,
+        _thread: u64,
+        out: &mut [u8; UPCALL_CONTEXT_SIZE],
+    ) -> Result<u64, Error> {
+        *out = self.registers;
+        Ok(0)
+    }
+
+    fn set_registers(
+        &mut self,
+        _thread: u64,
+        registers: &[u8; UPCALL_CONTEXT_SIZE],
+    ) -> Result<u64, Error> {
+        self.registers = *registers;
+        Ok(0)
+    }
+
+    fn read(&mut self, address: u64, out: &mut [u8]) -> Result<(), Error> {
+        let page = address & !(PAGE - 1);
+        let at = (address - page) as usize;
+        assert!(at + out.len() <= PAGE as usize, "a read inside one page");
+        let memory = self.memory.get(&page).ok_or(Error::InvalidArgs)?;
+        let bytes: &[u8] = match self.shown.get(&page) {
+            Some(&slot) => &self.copies[slot],
+            None => memory,
+        };
+        out.copy_from_slice(&bytes[at..at + out.len()]);
+        Ok(())
+    }
+
+    fn write(&mut self, address: u64, data: &[u8]) -> Result<(), Error> {
+        let page = address & !(PAGE - 1);
+        let at = (address - page) as usize;
+        let memory = self.memory.get_mut(&page).ok_or(Error::InvalidArgs)?;
+        memory[at..at + data.len()].copy_from_slice(data);
+        Ok(())
+    }
+
+    fn patch(&mut self, page: u64, slot: usize) -> Result<(), Error> {
+        if self.refuse_patch {
+            return Err(Error::BadState);
+        }
+        self.shown.insert(page, slot);
+        Ok(())
+    }
+
+    fn unpatch(&mut self, page: u64) -> Result<(), Error> {
+        self.shown.remove(&page).map(drop).ok_or(Error::BadState)
+    }
+
+    fn copy(&mut self, slot: usize) -> &mut [u8; PAGE as usize] {
+        &mut self.copies[slot]
+    }
+
+    fn thread_after(&mut self, after: u64) -> Option<u64> {
+        [1, 4].into_iter().find(|&t| t > after)
+    }
+
+    fn mapping(&mut self, address: u64) -> Option<DebugMapping> {
+        (address < CODE + PAGE).then_some(DebugMapping {
+            start: CODE,
+            pages: 1,
+            access: abi::Access::ReadExec as u64,
+            kind: abi::DEBUG_MEMORY,
+        })
+    }
+
+    fn resume(&mut self, thread: u64, flags: u64) -> Result<(), Error> {
+        self.resumed.push((thread, flags));
+        self.event = DebugEvent::default();
+        Ok(())
+    }
+
+    fn stop(&mut self) -> Result<(), Error> {
+        if self.late > 0 {
+            self.late -= 1;
+            return Err(Error::WouldBlock);
+        }
+        self.stops += 1;
+        Ok(())
+    }
+
+    fn event(&mut self) -> Result<DebugEvent, Error> {
+        Ok(self.event)
+    }
+}
+
+fn stub() -> Stub<Fake> {
+    Stub::new(fake(), b"/bin/looper")
+}
+
+#[test]
+fn a_breakpoint_runs_a_brk_and_leaves_the_process_s_page_alone() {
+    let mut s = stub();
+    assert_eq!(s.insert_breakpoint(CODE + 8), Ok(0x1002));
+    assert_eq!(s.kernel.word(CODE + 8), BRK);
+    assert_eq!(s.kernel.word(CODE + 12), 0x1003);
+    assert_eq!(s.kernel.memory[&CODE][8..12], 0x1002u32.to_le_bytes());
+    assert_eq!(s.remove_breakpoint(CODE + 8), Ok(()));
+    assert_eq!(s.kernel.word(CODE + 8), 0x1002);
+    assert!(s.kernel.shown.is_empty());
+}
+
+#[test]
+fn two_breakpoints_of_one_page_share_a_copy_and_the_last_gives_it_back() {
+    let mut s = stub();
+    s.insert_breakpoint(CODE).unwrap();
+    assert_eq!(s.insert_breakpoint(CODE + 4), Ok(0x1001));
+    s.insert_breakpoint(SECOND).unwrap();
+    assert_eq!(s.kernel.shown.len(), 2);
+    s.remove_breakpoint(CODE).unwrap();
+    assert_eq!(s.kernel.word(CODE), 0x1000);
+    assert_eq!(s.kernel.word(CODE + 4), BRK);
+    s.remove_breakpoint(CODE + 4).unwrap();
+    assert_eq!(s.kernel.shown.keys().copied().collect::<Vec<_>>(), [SECOND]);
+}
+
+#[test]
+fn a_copy_the_program_took_away_is_made_anew() {
+    let mut s = stub();
+    s.insert_breakpoint(CODE).unwrap();
+    s.kernel.remap(CODE);
+    // The word of the page as it is now, and no stale BRK beside it.
+    assert_eq!(s.insert_breakpoint(CODE + 4), Ok(0x1001));
+    assert_eq!(s.kernel.word(CODE), 0x1000);
+    assert_eq!(s.kernel.word(CODE + 4), BRK);
+    s.kernel.remap(CODE);
+    assert_eq!(s.remove_breakpoint(CODE + 4), Ok(()));
+    assert_eq!(s.kernel.word(CODE + 4), 0x1001);
+}
+
+#[test]
+fn a_refused_patch_changes_nothing() {
+    let mut s = stub();
+    s.kernel.refuse_patch = true;
+    assert!(s.insert_breakpoint(CODE).is_err());
+    s.kernel.refuse_patch = false;
+    s.insert_breakpoint(CODE).unwrap();
+    s.kernel.refuse_patch = true;
+    assert!(s.insert_breakpoint(CODE + 4).is_err());
+    assert_eq!(s.kernel.copies[0][4..8], 0x1001u32.to_le_bytes());
+}
+
+#[test]
+fn the_slots_of_the_copy_object_run_out() {
+    let mut s = stub();
+    for i in 0..=DEBUG_COPIES as u64 {
+        s.kernel
+            .memory
+            .insert(CODE + i * PAGE, vec![0; PAGE as usize]);
+    }
+    for i in 0..DEBUG_COPIES as u64 {
+        s.insert_breakpoint(CODE + i * PAGE).unwrap();
+    }
+    assert!(
+        s.insert_breakpoint(CODE + DEBUG_COPIES as u64 * PAGE)
+            .is_err()
+    );
+}
+
+#[test]
+fn registers_go_out_and_come_back_with_the_thread_pointers_kept() {
+    let mut s = stub();
+    for (i, byte) in s.kernel.registers.iter_mut().enumerate() {
+        *byte = (i % 251) as u8;
+    }
+    let raw = s.kernel.registers;
+    let mut r = Registers::default();
+    s.registers(1, &mut r).unwrap();
+    s.set_registers(1, &r).unwrap();
+    // FPCR and FPSR are 32 bits wide for the debugger.
+    assert_eq!(s.kernel.registers[..800], raw[..800]);
+    r.pc = 0x1234;
+    r.x[30] = 7;
+    r.v[31] = 9;
+    s.set_registers(1, &r).unwrap();
+    let mut back = Registers::default();
+    s.registers(1, &mut back).unwrap();
+    assert_eq!(back, r);
+    assert_eq!(s.kernel.registers[272..288], raw[272..288]);
+}
+
+#[test]
+fn resume_names_a_thread_for_a_flag_alone() {
+    let mut s = stub();
+    let how = |thread, only, pass| Resume { thread, only, pass };
+    s.resume(how(3, false, false)).unwrap();
+    s.resume(how(3, true, false)).unwrap();
+    s.resume(how(4, false, true)).unwrap();
+    assert_eq!(
+        s.kernel.resumed,
+        [(0, 0), (3, abi::DEBUG_ONLY), (4, abi::DEBUG_PASS)]
+    );
+}
+
+#[test]
+fn threads_are_listed_by_number() {
+    let mut s = stub();
+    assert_eq!(s.thread_after(None), Some(1));
+    assert_eq!(s.thread_after(Some(1)), Some(4));
+    assert_eq!(s.thread_after(Some(4)), None);
+}
+
+#[test]
+fn the_events_of_the_kernel_become_stops() {
+    let event = |kind, thread, syndrome| DebugEvent {
+        kind,
+        thread,
+        syndrome,
+        ..DebugEvent::default()
+    };
+    let stop = |kind, thread, syndrome| event::stop_of(&event(kind, thread, syndrome));
+    use abi::{
+        DEBUG_EVENT_ENDED as ENDED, DEBUG_EVENT_FAULT as FAULT, DEBUG_EVENT_NONE as NONE,
+        DEBUG_EVENT_PROCESS_EXIT as EXIT, DEBUG_EVENT_THREAD_EXIT as GONE,
+    };
+    assert_eq!(stop(NONE, 0, 0), None);
+    assert_eq!(stop(FAULT, 2, 0x3C << 26), Some(Stop::Trap { thread: 2 }));
+    assert_eq!(
+        stop(FAULT, 2, 0x24 << 26 | 7),
+        Some(Stop::Signal {
+            thread: 2,
+            signal: 11
+        })
+    );
+    assert_eq!(stop(GONE, 3, 0), Some(Stop::ThreadEnded { thread: 3 }));
+    assert_eq!(
+        stop(EXIT, 1, 0x106),
+        Some(Stop::Exiting {
+            thread: 1,
+            code: 0x106
+        })
+    );
+    // ENDED holds the words of the state: exited, killed, fault.
+    assert_eq!(stop(ENDED, 1, 3), Some(Stop::Exited { code: 3 }));
+    assert_eq!(
+        stop(ENDED, 1, 0x100 | 11 | 0x80),
+        Some(Stop::Killed { signal: 11 })
+    );
+    assert_eq!(
+        stop(ENDED, 1, 0x100 | 10),
+        Some(Stop::Killed { signal: 30 })
+    );
+    assert_eq!(stop(ENDED, 2, 0), Some(Stop::Killed { signal: 9 }));
+    assert_eq!(
+        stop(ENDED, 3, 0x24 << 26),
+        Some(Stop::Killed { signal: 11 })
+    );
+}
+
+/// `payload` as a packet.
+fn packet(payload: &str) -> Vec<u8> {
+    let sum = payload.bytes().fold(0u8, u8::wrapping_add);
+    format!("${payload}#{sum:02x}").into_bytes()
+}
+
+fn say(session: &mut Session<Fake>, bytes: &[u8]) -> String {
+    let mut out = Vec::new();
+    session.input(bytes, &mut |part| out.extend_from_slice(part));
+    String::from_utf8(out).unwrap()
+}
+
+fn notice(session: &mut Session<Fake>) -> String {
+    let mut out = Vec::new();
+    session.notified(&mut |part| out.extend_from_slice(part));
+    String::from_utf8(out).unwrap()
+}
+
+#[test]
+fn an_attach_stops_the_process_and_a_late_stop_is_asked_again() {
+    let mut kernel = fake();
+    kernel.late = 2;
+    let mut session = Session::attach(Stub::new(kernel, b"/bin/looper")).unwrap();
+    assert_eq!(session.stub.kernel.stops, 1);
+    assert!(say(&mut session, &packet("?")).contains("thread:2;"));
+}
+
+#[test]
+fn a_breakpoint_that_is_hit_is_told_once() {
+    let mut session = Session::attach(stub()).unwrap();
+    let z = packet(&format!("Z0,{:x},4", CODE + 8));
+    assert!(say(&mut session, &z).contains("$OK#"));
+    say(&mut session, &packet("vCont;c"));
+    assert_eq!(session.stub.kernel.resumed, [(0, 0)]);
+    // A notice with no event says nothing.
+    assert_eq!(notice(&mut session), "");
+    session.stub.kernel.event = DebugEvent {
+        kind: abi::DEBUG_EVENT_FAULT,
+        thread: 1,
+        syndrome: 0x3C << 26,
+        ..DebugEvent::default()
+    };
+    assert!(notice(&mut session).starts_with("$T05"));
+    assert_eq!(notice(&mut session), "");
+}
+
+#[test]
+fn an_interrupt_stops_a_running_process() {
+    let mut session = Session::attach(stub()).unwrap();
+    say(&mut session, &packet("vCont;c"));
+    assert!(say(&mut session, &[3]).starts_with("$T02"));
+    assert_eq!(session.stub.kernel.stops, 2);
+}
+
+#[test]
+fn a_detach_takes_the_breakpoints_out() {
+    let mut session = Session::attach(stub()).unwrap();
+    say(&mut session, &packet(&format!("Z0,{CODE:x},4")));
+    assert!(say(&mut session, &packet("D")).contains("$OK#"));
+    assert!(session.done() && session.stub.detached);
+    assert!(session.stub.kernel.shown.is_empty());
+}
+
+#[test]
+fn a_lost_line_leaves_the_program_running_with_no_breakpoint() {
+    let mut session = Session::attach(stub()).unwrap();
+    say(&mut session, &packet(&format!("Z0,{CODE:x},4")));
+    session.hang_up();
+    assert!(session.done() && session.stub.kernel.shown.is_empty());
+}
+
+/// Runs the input thread over `reads` and gives the pieces handed over.
+fn pumped(reads: &[Result<&[u8], i32>], taken: usize) -> Vec<Vec<u8>> {
+    let mut reads = reads.iter();
+    let mut handed = Vec::new();
+    line::pump(
+        |piece| {
+            let next = reads.next().expect("a read after the end of the line");
+            next.map(|bytes| {
+                piece[..bytes.len()].copy_from_slice(bytes);
+                bytes.len()
+            })
+        },
+        |piece| {
+            handed.push(piece.to_vec());
+            handed.len() < taken
+        },
+    );
+    handed
+}
+
+#[test]
+fn the_input_thread_hands_each_piece_over_and_then_the_end() {
+    assert_eq!(
+        pumped(&[Ok(b"ab"), Err(4), Ok(b"c"), Ok(b"")], 9),
+        [b"ab".to_vec(), b"c".to_vec(), Vec::new()]
+    );
+}
+
+#[test]
+fn a_broken_line_is_its_end() {
+    assert_eq!(pumped(&[Err(5)], 9), [Vec::<u8>::new()]);
+}
+
+#[test]
+fn the_input_thread_ends_when_nobody_takes_its_pieces() {
+    assert_eq!(pumped(&[Ok(b"a"), Ok(b"b")], 1), [b"a".to_vec()]);
+}
+
+#[test]
+fn a_write_in_parts_goes_on_and_a_refused_one_ends() {
+    let mut out = Vec::new();
+    let mut calls = 0;
+    assert!(line::write_all(
+        |bytes| {
+            calls += 1;
+            if calls == 2 {
+                return Err(4);
+            }
+            let n = bytes.len().min(2);
+            out.extend_from_slice(&bytes[..n]);
+            Ok(n)
+        },
+        b"hello"
+    ));
+    assert_eq!(out, b"hello");
+    assert!(!line::write_all(|_| Err(32), b"x"));
+    assert!(!line::write_all(|_| Ok(0), b"x"));
+}
+
+#[test]
+fn the_end_of_the_line_leaves_the_program_running_with_no_breakpoint() {
+    let mut session = Session::attach(stub()).unwrap();
+    session.piece(&packet(&format!("Z0,{CODE:x},4")), &mut |_| {});
+    session.piece(&[], &mut |_| {});
+    assert!(session.done() && session.stub.kernel.shown.is_empty());
+}

@@ -656,6 +656,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "gdbproto"
+version = "0.1.0"
+
+[[package]]
+name = "gdbstub"
+version = "0.11.0-pre.0"
+dependencies = [
+ "abi",
+ "gdbproto",
+ "libc-ffi",
+ "posix-abi",
+ "posix-crt",
+ "rt",
+]
+
+[[package]]
 name = "gem"
 version = "0.11.0-pre.0"
 

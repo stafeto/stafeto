@@ -1,0 +1,28 @@
+[package]
+name = "gdbstub"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The debug stub of stafeto: the GDB remote protocol on standard input and output, over a debug session of the kernel"
+
+# What the stub decides, apart from the calls it makes: tested on the host.
+[lib]
+bench = false
+
+[[bin]]
+name = "gdbstub"
+test = false
+bench = false
+
+
+[dependencies]
+abi = { path = "../../lib/abi" }
+gdbproto = { path = "../../lib/gdbproto" }
+
+[target.'cfg(target_os = "none")'.dependencies]
+libc-ffi = { path = "../../tests/libc-ffi" }
+posix-abi = { path = "../../lib/posix-abi" }
+posix-crt = { path = "../../lib/posix-crt" }
+rt = { path = "../../lib/rt" }
