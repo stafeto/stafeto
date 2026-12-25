@@ -523,9 +523,10 @@ A thread's scheduling state belongs to the CPU it runs on
 (`thread::cpu_of`: the creator's, or the one `thread_create` x5 bits 16-23
 name, plus one). Another CPU asks by a command (kernel/src/cmd.rs): a flag in
 the thread (`WAKE`, `START`, `UNPARK`, `LEVEL`, `BOOST`, `EXIT`), the
-arguments in a table by thread number, the thread in the one-writer queue
-"CPU i to CPU j" of the sender (1 024 places: a thread stands in the queues
-once at most), and one SGI to the CPU. A section posts into its CPU's outbox,
+arguments in a table by thread number, the thread in the queue of commands to
+its CPU (one queue for each CPU, 1 024 places, written by every other CPU and
+read by its owner in the order the places were taken: a thread stands in the
+queues once at most), and one SGI to the CPU. A section posts into its CPU's outbox,
 and the outbox goes out after the section ended and after the copy of a
 message that a woken thread reads (`thread::flush_copy`): the SGI is no part
 of the hold of OBJ. The owner takes the commands where it handles the SGI, on

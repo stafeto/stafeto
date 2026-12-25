@@ -20,14 +20,25 @@ bounded, and how to measure them.
   for each entry: the wake of the receiver of an overrun notice, and the boost
   of the server of a client whose budget was replenished, since a lift stops
   at the first thread of another CPU, which carries it on. Those 16 commands
-  at most stand before a later command for two sections of the reader.
+  at most, from one portion of one CPU, stand before a later command for two
+  sections of the reader. In general a thread stands in the queues once, so at
+  most 1,023 threads stand before a command, and it is served by the 128th
+  section of the reader at the latest, whatever the count of CPUs. A section
+  is one batch of 8 threads: its own work, the wait for `OBJ`, up to
+  (N - 1) * OBJ_HOLD_MAX, and the waits for the copies of messages. EL0 of
+  that CPU waits for all of it. A writer takes its place with a pair of
+  `ldaxr` and `stlxr`, and the architecture does not bound how often one
+  writer loses it to another CPU, as for the ticket of `OBJ`.
 - The boot CPU runs on a stack in the image. The stack of each other CPU is a
   block of 128 KiB taken from the frames at boot, for the CPUs that the device
   tree lists, up to `MAX_CPUS`. The block is mapped at the CPU's stack slot:
-  64 KiB of guard below, then the 64 KiB stack. A CPU whose block cannot be
+  the 64 KiB stack at the top, one guard page of 4 KiB right below it, which
+  is not mapped, and below that the CPU's emergency stack of 8 KiB; the rest
+  of the block is mapped and unused. A CPU whose block cannot be
   had is left out, with those numbered above it, and the boot log says `no
   memory for the stacks of other CPUs: N left out`. `cargo xtask smp-stacks`
-  checks on 4 CPUs the guard page of CPU 1 and the refused block.
+  checks on 4 CPUs the guard page of CPU 1, the report that names it and the
+  refused block.
 - The objects that CPUs share (channels, handle tables, mappings, processes,
   thread numbers, frames, ASIDs) are guarded by one ticket lock, `OBJ`, taken
   with interrupts masked for the links of the objects only. Copies of
