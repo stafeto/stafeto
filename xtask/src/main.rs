@@ -207,6 +207,7 @@ mod rtbench_check;
 mod scan_replay;
 mod script_exec;
 mod service_budget;
+mod smp_check;
 mod smpmeasure;
 mod store_probe;
 mod stubs;
@@ -1285,6 +1286,7 @@ pub(crate) fn aws_qemu_program_list(layered: bool, timed: bool) -> Vec<ImageProg
         &["table-aws-qemu"]
     };
     programs.extend(SHELL_SERVICES_LAST.iter().filter(|p| p.0 == "virtio-rng"));
+    with_all_cpus(&mut programs);
     console_feed(&mut programs);
     if aws_otel::requested() {
         aws_otel::add(&mut programs);
@@ -1400,6 +1402,21 @@ pub(crate) fn profile_requested() -> bool {
     std::env::var("STAFETO_PROFILE").as_deref() == Ok("1")
 }
 
+/// Whether the image of EC2 is the one of the runs on 1 to 8 cores (`cargo xtask aws image
+/// --all-cpus`, stafeto#1283): the shell's processes on every CPU (init's feature `all-cpus`).
+pub(crate) fn all_cpus_requested() -> bool {
+    std::env::var("STAFETO_ALL_CPUS").as_deref() == Ok("1")
+}
+
+/// Init, the first of `programs`, with its feature `all-cpus` when the image asks for it.
+fn with_all_cpus(programs: &mut [ImageProgram]) {
+    if all_cpus_requested() {
+        let mut features = programs[0].3.to_vec();
+        features.push("all-cpus");
+        programs[0].3 = features.leak();
+    }
+}
+
 /// The programs of the shell on EC2 (init's table `table-aws`): the shell
 /// image's services and BusyBox, with init's table for the 16550 of the
 /// SPCR and no entropy service.
@@ -1438,6 +1455,7 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
                 (false, false, false) => &["table-aws"],
             },
         );
+        with_all_cpus(&mut programs);
         programs.extend(package_programs(&packages));
         programs.extend(SHELL_SERVICES_LAST.iter().take(2));
         // The entropy service seeds from the boot page (init's `entropy::SEED_TABLE`);
@@ -1524,6 +1542,8 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
             }
         } else if cost_requested() || profile_requested() {
             &["profile"]
+        } else if std::env::var("STAFETO_IDLE_BREAK").as_deref() == Ok("1") {
+            &["break-idle-no-fence"]
         } else {
             break_aenq
         };
@@ -1571,6 +1591,8 @@ fn release_programs_check(programs: &[ImageProgram]) -> Result<(), String> {
             || features.contains(&"timeline")
             || features.contains(&"timeline-tail")
             || features.contains(&"pc-capture")
+            || features.contains(&"all-cpus")
+            || features.contains(&"break-idle-no-fence")
     }) {
         return Err("bench capture images are private; release refused".into());
     }
@@ -1952,9 +1974,20 @@ const TEST_INIT_LINES: [&str; 6] = [
 /// of `a_kernel_line_fills_records_in_turn` faults behind a window over
 /// the console's page, and its line stays in the kernel log (spec 3.2).
 const CHILD_FAULTS: usize = 13;
-/// Children that fault with a line on four CPUs besides the unmap probe's: the
-/// rounds of the probe of the ASIDs of ended processes (tests/init/src/smp.rs).
+/// Children that fault with a line on several CPUs besides the unmap probe's (one for each CPU
+/// past the first): the rounds of the probe of the ASIDs of ended processes
+/// (tests/init/src/smp.rs).
 const SMP_END_FAULTS: usize = 4;
+/// The `process fault:` lines the test init makes on `cpus` CPUs. On several, the unmap probe
+/// faults a reader on each CPU past the first.
+fn test_init_faults(hvf: bool, cpus: usize) -> usize {
+    let smp = if cpus > 1 {
+        cpus - 1 + SMP_END_FAULTS
+    } else {
+        0
+    };
+    CHILD_FAULTS - usize::from(hvf) + smp
+}
 /// The panic of a child (tests/child, Role::Panic): rt prints where it
 /// panicked, then this message on a line of its own (spec 13.2).
 const CHILD_PANIC_AT: &str = "panic: panicked at tests/child/src/main.rs:";
@@ -3627,6 +3660,7 @@ fn main() {
         Some("svc-break-start-watch") => svc_break_start_watch(),
         Some("smp-asid") => smp_asid(args.get(1).map(String::as_str)),
         Some("smp-hvf") => smp_hvf(),
+        Some("smp-check") => smp_check::command(&args[1..]),
         Some("smp-measure") => smpmeasure::run(&args[1..]),
         Some("probe") => probes(&args[1..]),
         Some("gdb") => gdb(),
@@ -17875,7 +17909,7 @@ fn init_tests_in(
         .iter()
         .filter(|l| l.starts_with("process fault: "))
         .count();
-    let made = CHILD_FAULTS - usize::from(hvf) + if cpus > 1 { 1 + SMP_END_FAULTS } else { 0 };
+    let made = test_init_faults(hvf, cpus);
     if faults != made {
         return Err(format!(
             "{faults} process fault lines; the test init makes {made}"
@@ -18670,6 +18704,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "gem/break-link-unchecked",
     "gem/break-speed-kept",
     "gem/break-msix-not-opened",
+    "netd/break-idle-no-fence",
     "netd/break-gem-no-held",
     "netd/break-gem-missed-reset",
     "netd/break-gem-no-watchdog",
@@ -23070,5 +23105,20 @@ mod lint_tests {
                 "{feature}: add {package} to SERVICE_LINT_PACKAGES or lint it apart"
             );
         }
+    }
+}
+#[cfg(test)]
+mod test_init_faults_tests {
+    use super::test_init_faults;
+
+    /// The unmap probe faults once on each CPU past the first (tests/init/src/smp.rs), so a
+    /// count made for two CPUs refuses a run on four.
+    #[test]
+    fn the_fault_lines_of_the_test_init_grow_with_the_cpus() {
+        assert_eq!(test_init_faults(false, 1), 13);
+        assert_eq!(test_init_faults(true, 1), 12);
+        assert_eq!(test_init_faults(false, 2), 18);
+        assert_eq!(test_init_faults(false, 4), 20);
+        assert_eq!(test_init_faults(false, 8), 24);
     }
 }
