@@ -34,6 +34,10 @@
 //!   With one entry only, the whole chunk goes `t` later.
 //! - `replenish` (the event): the thread returns to its own level.
 //!
+//! A usage of two budgets or more at once (an overrun the kernel saw late,
+//! or a debt) goes off first in whole budgets, each of which moves every
+//! replenishment `t` later: C for each T, whatever the size, at O(1).
+//!
 //! One rule departs from the paper (and TR-091026, figure 3, lines 18 and
 //! 19), where a server that blocks with no capacity gets its event at the
 //! next `unblock`. There the level of a waiting server matters to nobody.
@@ -70,8 +74,11 @@
 //! the levels at `low` and below, which the budget does not promise anything.
 //! The time it runs there for a client above `low` is lent: the reply (or the
 //! next receive) gives it to the client's own server (`take_loan`, `owe`), so
-//! that a client with a budget pays for the work it asked for, where the
-//! server has a budget. A client that
+//! that a client with a budget pays for the work it asked for, in full and at
+//! the rate of its budget, where the server has a budget. Over a long run the
+//! client and the work lent to it take `c / t`; a window holds one request on
+//! top, and the client works at `low` for about `S_srv / c` periods after a
+//! long one. A client that
 //! is itself a server on loan passes it on along the chain of requests. A
 //! server with no budget runs at its own level, and the kernel's
 //! `settle_loan` returns at once for it, so no budget pays its work; the
