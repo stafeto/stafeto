@@ -753,7 +753,8 @@ fn workflow_words(root: &Path) -> Vec<String> {
 /// command `interleave`: the first word of each pair of its list of controls.
 fn interleave_breaks(script: &str) -> BTreeSet<String> {
     let list = script
-        .split_once("for feature, test in [")
+        .split_once("for feature, test")
+        .and_then(|(_, rest)| rest.split_once('['))
         .and_then(|(_, rest)| rest.split_once("]:"))
         .expect("the list of controls of tools/interleave.py")
         .0;
