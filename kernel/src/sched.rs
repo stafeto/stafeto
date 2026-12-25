@@ -1020,7 +1020,7 @@ pub fn hand_off(
     // The break: the fast path forgets the deadlines it was given, the end
     // of a closed gate among them.
     #[cfg(feature = "break-lpi-gate-hand-off")]
-    let next_timer = None;
+    let next_timer = next_timer.filter(|_| false);
     let deadline =
         crate::stamps::pc_deadline(g.s.running().is_some(), now, g.s.deadline(next_timer));
     g.armed.set(&mut VirtualTimer, deadline);
