@@ -35,7 +35,7 @@ env:
   QEMU_VERSION: "11.1.2"
 
 # `build` builds once what the groups need and hands it over as an artifact of
-# the run (`ci-build-tree`, a tar compressed with zstd, kept 2 days), so that a
+# the run (`ci-build-tree`, a tar compressed with zstd, kept 1 day), so that a
 # rerun of failed jobs finds it whenever it still exists; the cache of the
 # build job, saved on main by build-cache.yml, speeds the build up. The jobs and steps of
 # `cargo xtask ci` are packed into shares by their recorded times (xtask/src/ci_shares.rs,

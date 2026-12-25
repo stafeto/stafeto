@@ -3859,6 +3859,37 @@ mod tests {
         assert_eq!(Lanes::full(2).widths, [2, 2, 2, 1]);
     }
 
+    /// docs/ci.md: ci tests the code that ships, so no workflow or action sets a variable
+    /// that reaches the compiler.
+    #[test]
+    fn the_workflows_set_nothing_for_the_compiler() {
+        fn files(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("a directory of .github") {
+                let path = entry.expect("an entry of .github").path();
+                if path.is_dir() {
+                    files(&path, found);
+                } else {
+                    found.push(path);
+                }
+            }
+        }
+        let mut all = Vec::new();
+        files(&super::super::root().join(".github"), &mut all);
+        for path in all {
+            let text = std::fs::read_to_string(&path).expect("a file of .github");
+            for (at, line) in text.lines().enumerate() {
+                let code = line.trim_start();
+                assert!(
+                    code.starts_with('#')
+                        || !(code.contains("CARGO_PROFILE_") || code.contains("RUSTFLAGS")),
+                    "{}:{}: a variable that reaches the compiler: {code}",
+                    path.display(),
+                    at + 1
+                );
+            }
+        }
+    }
+
     /// The list of what a full run executes is `tests/ci/full-run.txt`: a probe, a break or a step
     /// that comes or goes changes the file in the same commit (`cargo xtask ci --list-run`).
     #[test]
