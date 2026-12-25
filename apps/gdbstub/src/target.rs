@@ -5,7 +5,7 @@
 
 use crate::pages::Pages;
 use crate::{Kernel, event};
-use abi::{DEBUG_ONLY, DEBUG_PASS, Error, UPCALL_CONTEXT_SIZE};
+use abi::{DEBUG_ONLY, DEBUG_PASS, DEBUG_REGS_FP, Error, UPCALL_CONTEXT_SIZE};
 use gdbproto::{BREAKPOINTS_MAX, Fault, Region, Registers, Resume, Target};
 
 const EPERM: Fault = Fault(1);
@@ -58,8 +58,9 @@ impl<K: Kernel> Target for Stub<K> {
 
     fn registers(&mut self, thread: u64, out: &mut Registers) -> Result<(), Fault> {
         let mut raw = [0; UPCALL_CONTEXT_SIZE];
-        self.kernel.registers(thread, &mut raw).map_err(fault)?;
+        let flags = self.kernel.registers(thread, &mut raw).map_err(fault)?;
         event::read_registers(&raw, out);
+        out.no_fp = flags & DEBUG_REGS_FP == 0;
         Ok(())
     }
 
@@ -84,7 +85,8 @@ impl<K: Kernel> Target for Stub<K> {
         let free = self
             .covered
             .iter()
-            .position(|&(a, _)| a == 0 || a == addr)
+            .position(|&(a, _)| a == addr)
+            .or_else(|| self.covered.iter().position(|&(a, _)| a == 0))
             .ok_or(EPERM)?;
         let original = self.pages.insert(&mut self.kernel, addr).map_err(fault)?;
         self.covered[free] = (addr, original);

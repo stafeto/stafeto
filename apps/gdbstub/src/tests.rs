@@ -24,6 +24,8 @@ struct Fake {
     registers: [u8; UPCALL_CONTEXT_SIZE],
     resumed: Vec<(u64, u64)>,
     refuse_patch: bool,
+    /// The flags of a read of registers.
+    fp: u64,
     /// The event that waits, which a resume clears.
     event: DebugEvent,
     stops: u32,
@@ -43,6 +45,7 @@ fn fake() -> Fake {
         copies: vec![[0; PAGE as usize]; DEBUG_COPIES],
         registers: [0; UPCALL_CONTEXT_SIZE],
         resumed: Vec::new(),
+        fp: abi::DEBUG_REGS_FP,
         refuse_patch: false,
         event: DebugEvent::default(),
         stops: 0,
@@ -71,7 +74,7 @@ impl Kernel for Fake {
         out: &mut [u8; UPCALL_CONTEXT_SIZE],
     ) -> Result<u64, Error> {
         *out = self.registers;
-        Ok(0)
+        Ok(self.fp)
     }
 
     fn set_registers(
@@ -360,6 +363,34 @@ fn a_breakpoint_that_is_hit_is_told_once() {
     };
     assert!(notice(&mut session).starts_with("$T05"));
     assert_eq!(notice(&mut session), "");
+}
+
+#[test]
+fn the_end_of_a_program_that_stands_answers_the_next_resume() {
+    let mut session = Session::attach(stub()).unwrap();
+    session.stub.kernel.event = DebugEvent {
+        kind: abi::DEBUG_EVENT_ENDED,
+        // Ended by a signal: state 1, the code 0x100 | SIGKILL.
+        thread: 1,
+        syndrome: 0x100 | 9,
+        ..DebugEvent::default()
+    };
+    assert_eq!(notice(&mut session), "");
+    assert!(say(&mut session, &packet("vCont;c")).contains("$X09#"));
+    assert!(session.done());
+}
+
+#[test]
+fn registers_the_kernel_does_not_have_are_marked_unknown() {
+    let mut kernel = fake();
+    kernel.fp = 0;
+    let mut s = Stub::new(kernel, b"/bin/looper");
+    let mut r = Registers::default();
+    s.registers(1, &mut r).unwrap();
+    assert!(r.no_fp);
+    s.kernel.fp = abi::DEBUG_REGS_FP;
+    s.registers(1, &mut r).unwrap();
+    assert!(!r.no_fp);
 }
 
 #[test]

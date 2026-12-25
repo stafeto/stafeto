@@ -58,13 +58,20 @@ impl<K: Kernel> Session<K> {
 
     /// The kernel told of the session: an event waits, or the process is gone.
     pub fn notified(&mut self, link: &mut dyn FnMut(&[u8])) {
-        if !self.stub.running {
-            return;
-        }
         // A notice of an event that a resume has cleared says nothing.
-        match self.stub.kernel.event() {
-            Ok(event) if event.kind != abi::DEBUG_EVENT_NONE => self.halt(link),
-            _ => {}
+        let Ok(event) = self.stub.kernel.event() else {
+            return;
+        };
+        if self.stub.running {
+            if event.kind != abi::DEBUG_EVENT_NONE {
+                self.halt(link);
+            }
+        } else if event.kind == abi::DEBUG_EVENT_ENDED
+            && let Some(ended) = event::stop_of(&event)
+        {
+            // The server keeps the end of a program that stands, and the
+            // next resume answers with it.
+            self.server.stopped(ended, &mut self.stub, link);
         }
     }
 

@@ -178,6 +178,8 @@ fn register(r: &Registers, n: u64) -> Option<([u8; 16], usize)> {
 }
 
 const REGISTERS: u64 = 68;
+/// The first of `v0`-`v31`, `fpsr` and `fpcr`.
+const FIRST_FP: u64 = 34;
 
 fn set_register(r: &mut Registers, n: u64, text: &[u8]) -> Option<()> {
     let (_, len) = register(r, n)?;
@@ -677,6 +679,17 @@ impl Core {
 
     // Stops.
 
+    /// The bytes of register `n` of `r`, or `x` for one that is unknown.
+    fn value(&mut self, r: &Registers, n: u64, bytes: &[u8]) {
+        if r.no_fp && n >= FIRST_FP {
+            for _ in 0..2 * bytes.len() {
+                self.out.byte(b'x');
+            }
+        } else {
+            self.out.hex(bytes);
+        }
+    }
+
     fn stop_reply(&mut self, link: &mut dyn FnMut(&[u8])) {
         let report = self.report;
         self.out.start();
@@ -898,7 +911,7 @@ impl Core {
                 self.out.start();
                 for n in 0..REGISTERS {
                     if let Some((bytes, len)) = register(&r, n) {
-                        self.out.hex(bytes.get(..len).unwrap_or_default());
+                        self.value(&r, n, bytes.get(..len).unwrap_or_default());
                     }
                 }
                 self.send(link);
@@ -910,7 +923,15 @@ impl Core {
                 for n in 0..REGISTERS {
                     let (_, len) = register(&r, n).ok_or(BAD)?;
                     let (one, tail) = rest.split_at_checked(2 * len).ok_or(BAD)?;
-                    set_register(&mut r, n, one).ok_or(BAD)?;
+                    if r.no_fp && n >= FIRST_FP {
+                        // Unknown registers come back as they were shown, or
+                        // as zeros; any other value would be lost.
+                        if !one.iter().all(|&c| c == b'x' || c == b'0') {
+                            return Err(BAD);
+                        }
+                    } else {
+                        set_register(&mut r, n, one).ok_or(BAD)?;
+                    }
                     rest = tail;
                 }
                 if !rest.is_empty() {
@@ -925,7 +946,7 @@ impl Core {
                 target.registers(self.g_thread, &mut r)?;
                 let (bytes, len) = register(&r, n).ok_or(BAD)?;
                 self.out.start();
-                self.out.hex(bytes.get(..len).ok_or(BAD)?);
+                self.value(&r, n, bytes.get(..len).ok_or(BAD)?);
                 self.send(link);
             }
             b'P' => {
@@ -933,6 +954,9 @@ impl Core {
                 let n = number(n).ok_or(BAD)?;
                 let mut r = Registers::default();
                 target.registers(self.g_thread, &mut r)?;
+                if r.no_fp && n >= FIRST_FP {
+                    return Err(BAD);
+                }
                 set_register(&mut r, n, value).ok_or(BAD)?;
                 target.set_registers(self.g_thread, &r)?;
                 self.reply("OK", link);

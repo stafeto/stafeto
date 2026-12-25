@@ -985,3 +985,24 @@ fn only_the_program_s_own_trap_can_be_passed_to_it() {
     s.go("C05");
     assert_eq!(s.log(), ["resume pass 0"]);
 }
+
+#[test]
+fn unknown_fp_registers_are_x_and_take_no_write() {
+    let mut s = Session::new();
+    for registers in s.target.threads.values_mut() {
+        registers.no_fp = true;
+    }
+    // v0 and fpcr are unknown, x0 is not.
+    assert_eq!(s.ask("p22"), "x".repeat(32));
+    assert_eq!(s.ask("p43"), "x".repeat(8));
+    assert_ne!(s.ask("p0"), "x".repeat(16));
+    let all = s.ask("g");
+    assert!(all.ends_with(&"x".repeat(32 * 32 + 16)), "{all}");
+    assert_eq!(s.ask(&format!("P22={}", "11".repeat(16))), "E01");
+    assert_eq!(s.ask("P0=0100000000000000"), "OK");
+    // `g` sent back as it came is taken, a value for an unknown one is not.
+    assert_eq!(s.ask(&format!("G{all}")), "OK");
+    let mut changed = all.clone();
+    changed.replace_range(changed.len() - 8.., "01000000");
+    assert_eq!(s.ask(&format!("G{changed}")), "E01");
+}
