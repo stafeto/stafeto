@@ -89,8 +89,10 @@ mod data_image;
 mod data_posix;
 mod data_probe;
 mod debug_breaks;
+mod debug_command;
 mod debug_image;
 mod debug_probe;
+mod debug_serial;
 mod debug_target;
 mod deqp;
 mod desk;
@@ -3811,6 +3813,9 @@ commands:
             attach the host's gdb (STAFETO_GDB, gdb-multiarch, gdb) over SSH to a
             running program: the refusals, stack, breakpoint, steps, interrupt,
             detach; with `hold`, keep the guest for a session by hand
+  debug HOST PID | -- COMMAND... | --serial DEVICE  gdb or lldb on a program of a running guest (docs/debugging.md)
+  debug-serial      gdb on the serial line of the console with `gdbstub --serial`, among lines of
+            the log: a session by value, Ctrl-C and SIGTERM, the idle limit
   debug-rule-breaks  the breaks of the rules of who may debug whom fail their host tests
   net-ssh [MACHINE] run the SSH server (Dropbear) of boot-ssh-probe.img: logins
             with a key from the host's `ssh`, a key and long passwords refused,
@@ -4645,6 +4650,8 @@ fn main() {
         Some("net-ssh") => net_ssh::command(&args[1..]),
         Some("debug-image") => debug_image::command(),
         Some("debug-probe") => debug_probe::command(&args[1..]),
+        Some("debug-serial") => debug_serial::command(),
+        Some("debug") => debug_command::command(&args[1..]),
         Some("users") => users::command(&args[1..]),
         Some("nginx-probe") => nginx_probe::command(&args[1..]),
         Some("nginx-bench") => nginx_bench::command(&args[1..]),
@@ -15905,6 +15912,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("debug-probe refusals", || debug_part(0)),
         job("debug-probe session", || debug_part(1)),
         job("debug-probe ends", || debug_part(2)),
+        // gdb on the serial line of the console.
+        job("debug-serial", debug_serial::command),
         // The way out: BusyBox `wget` over HTTP and HTTPS to servers on the
         // host, the lookups of the resolver against name servers in the
         // guest, and the file `/etc/resolv.conf` the service writes.
@@ -20687,7 +20696,18 @@ fn ci_kernel_lints() -> Result<(), String> {
         "gdbproto",
         "--all-targets",
         "--features",
-        "break-gdb-page",
+        "break-gdb-page,break-serial-resend-at-once,break-serial-no-acks,break-serial-no-barrier",
+        "--",
+        "-D",
+        "warnings",
+    ]));
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "gdbstub",
+        "--all-targets",
+        "--features",
+        "break-serial-idle",
         "--",
         "-D",
         "warnings",

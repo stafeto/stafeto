@@ -28,18 +28,18 @@ use crate::{BOOT_PROFILE, BOOT_TIMEOUT, SERVICES_STARTED, build_boot_image};
 /// The program under the debugger: it computes, writes `/tmp/tick` and naps
 /// for a second in a `read` of a pipe nothing writes to, so that the logins
 /// beside it take no longer than on an idle guest.
-const TARGET: &str = "sleep 100000 2>/dev/null </dev/null | sh -c 'n=0; while :; do n=$((n+1)); \
+pub(crate) const TARGET: &str = "sleep 100000 2>/dev/null </dev/null | sh -c 'n=0; while :; do n=$((n+1)); \
     [ $((n%200)) = 0 ] && { echo $n >/tmp/tick; read -t 1 x; }; done' >/dev/null 2>&1 & echo $!";
 
 /// The parts of the probe, each a job of `ci` with a boot of its own.
 pub const PARTS: [&str; 3] = ["refusals", "session", "ends"];
 
 /// How long one session of gdb may take.
-const SESSION_WITHIN: Duration = Duration::from_secs(240);
+pub(crate) const SESSION_WITHIN: Duration = Duration::from_secs(240);
 /// How long one login may take on an emulated CPU.
-const LOGIN_WITHIN: Duration = Duration::from_secs(120);
+pub(crate) const LOGIN_WITHIN: Duration = Duration::from_secs(120);
 /// What a command of the ordinary account says.
-fn said(client: &Client, key: &Path, command: &str) -> Result<String, String> {
+pub(crate) fn said(client: &Client, key: &Path, command: &str) -> Result<String, String> {
     let mut ssh = client.command("user", Some(key), true);
     ssh.arg(command);
     let ended = run_for(ssh, b"", LOGIN_WITHIN)?;
@@ -53,7 +53,7 @@ fn said(client: &Client, key: &Path, command: &str) -> Result<String, String> {
 }
 
 /// The loop of the target writes a new number: the program runs.
-fn runs(client: &Client, key: &Path, when: &str) -> Result<(), String> {
+pub(crate) fn runs(client: &Client, key: &Path, when: &str) -> Result<(), String> {
     // The loop's write empties the file for a moment, and the first number
     // may still be to come.
     let text = said(
@@ -86,7 +86,7 @@ fn no_gdbstub(client: &Client, key: &Path) -> Result<(), String> {
 
 /// Waits for the server to take a login: the line of its host key comes
 /// before it listens.
-fn listening(client: &Client, key: &Path) -> Result<(), String> {
+pub(crate) fn listening(client: &Client, key: &Path) -> Result<(), String> {
     let until = Instant::now() + LOGIN_WITHIN;
     loop {
         match said(client, key, "true") {
@@ -98,7 +98,7 @@ fn listening(client: &Client, key: &Path) -> Result<(), String> {
 }
 
 /// The gdb of the host.
-fn gdb() -> Result<PathBuf, String> {
+pub(crate) fn gdb() -> Result<PathBuf, String> {
     let named = std::env::var_os("STAFETO_GDB").map(PathBuf::from);
     let found = named
         .into_iter()
@@ -140,13 +140,13 @@ fn head(client: &Client, key: &Path, pid: &str) -> String {
 }
 
 /// A gdb in batch mode on `script`, its output in the file it names.
-struct Gdb {
-    child: Child,
+pub(crate) struct Gdb {
+    pub(crate) child: Child,
     said: PathBuf,
 }
 
 impl Gdb {
-    fn start(gdb: &Path, dir: &Path, name: &str, script: &str) -> Result<Self, String> {
+    pub(crate) fn start(gdb: &Path, dir: &Path, name: &str, script: &str) -> Result<Self, String> {
         let file = dir.join(format!("{name}.gdb"));
         let said = dir.join(format!("{name}.log"));
         let fail = |e: std::io::Error| format!("{name}: {e}");
@@ -165,12 +165,12 @@ impl Gdb {
         Ok(Gdb { child, said })
     }
 
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         std::fs::read_to_string(&self.said).unwrap_or_default()
     }
 
     /// Waits until the output holds `what`.
-    fn says(&mut self, what: &str) -> Result<(), String> {
+    pub(crate) fn says(&mut self, what: &str) -> Result<(), String> {
         let until = Instant::now() + SESSION_WITHIN;
         while !self.text().contains(what) {
             if Instant::now() >= until || self.child.try_wait().is_ok_and(|s| s.is_some()) {
@@ -185,7 +185,7 @@ impl Gdb {
     }
 
     /// Waits for the end of the script, and gives what gdb said.
-    fn end(mut self) -> Result<String, String> {
+    pub(crate) fn end(mut self) -> Result<String, String> {
         let until = Instant::now() + SESSION_WITHIN;
         loop {
             if let Some(status) = self.child.try_wait().map_err(|e| e.to_string())? {
@@ -204,7 +204,7 @@ impl Gdb {
 }
 
 /// The lines of `said` hold each of `wanted`, in this order.
-fn in_order(said: &str, wanted: &[&str]) -> Result<(), String> {
+pub(crate) fn in_order(said: &str, wanted: &[&str]) -> Result<(), String> {
     let mut rest = said;
     for part in wanted {
         let at = rest
@@ -216,7 +216,7 @@ fn in_order(said: &str, wanted: &[&str]) -> Result<(), String> {
 }
 
 /// What `gdbstub` says once it has stopped the program.
-const ATTACHED: &str = "gdbstub: attached";
+pub(crate) const ATTACHED: &str = "gdbstub: attached";
 
 /// The account and the refusals.
 fn refusals_part(client: &Client, key: &Path) -> Result<(), String> {

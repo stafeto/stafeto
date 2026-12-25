@@ -36,6 +36,8 @@ frame-load = { path = "../tests/frame-load" }
 abi = { path = "../lib/abi" }
 otlp = { path = "../lib/otlp" }
 pbw = { path = "../lib/pbw" }
+# The filter of a serial line (debug_serial.rs).
+gdbproto = { path = "../lib/gdbproto" }
 pcfold = { path = "../lib/pcfold", features = ["std"] }
 trace = { path = "../lib/trace" }
 sha2 = { version = "0.11", default-features = false }

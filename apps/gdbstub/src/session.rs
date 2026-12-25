@@ -46,6 +46,16 @@ impl<K: Kernel> Session<K> {
         })
     }
 
+    /// For a line that can spoil a packet (`Server::keep_acks`).
+    pub fn keep_acks(&mut self) {
+        self.server.keep_acks();
+    }
+
+    /// The packets with a good checksum the debugger has sent.
+    pub fn packets(&self) -> u64 {
+        self.server.packets()
+    }
+
     /// Bytes from the debugger; what goes back is given to `link`.
     pub fn input(&mut self, bytes: &[u8], link: &mut dyn FnMut(&[u8])) {
         // A byte at a time: an interrupt is answered before what follows it.

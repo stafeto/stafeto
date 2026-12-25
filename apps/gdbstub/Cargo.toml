@@ -17,9 +17,15 @@ test = false
 bench = false
 
 
+[features]
+# A deliberate break, caught by `cargo xtask debug-rule-breaks`: the idle limit counts while the
+# program runs as well.
+break-serial-idle = []
+
 [dependencies]
 abi = { path = "../../lib/abi" }
 gdbproto = { path = "../../lib/gdbproto" }
+proto-tty = { path = "../../proto/tty" }
 
 [target.'cfg(target_os = "none")'.dependencies]
 libc-ffi = { path = "../../tests/libc-ffi" }

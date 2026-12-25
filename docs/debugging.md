@@ -535,6 +535,39 @@ Under QEMU, gdb attaches and detaches in 0.6 to 0.7 s on an idle guest. Beside t
 
 `cargo xtask debug-probe` runs the whole scenario with a real gdb, in three parts that `cargo xtask debug-probe refusals`, `session` and `ends` run one by one.
 
+A program that stands with no packets from the debugger for 30 minutes is let go: `gdbstub` takes its breakpoints out, the program runs on and `gdbstub` ends with status 1. That includes a breakpoint at which a person thinks for 30 minutes. `--idle SECONDS` (1 to 86400) sets the limit; time in which the program runs does not count.
+
+### Over a serial line
+
+At the console of the machine, start the stub in the foreground and then leave the terminal program:
+
+```
+doas gdbstub --serial PID
+```
+
+`gdbstub` passes every byte through while it runs and gives the terminal its mode back when it ends, also on SIGHUP, SIGINT and SIGTERM; after `kill -9` type `stty sane`. Ctrl-C before the first packet of a debugger gives the line up. Leave `set remote interrupt-on-connect` off in gdb. Disconnect gdb before the session ends by the limit: what a gdb that is still connected sends is typed at the shell.
+
+The line carries the kernel log and the output of programs as well. Bare gdb (`target remote /dev/ttyUSB0`) works only on a quiet line, with no log, no output of a program and no login during the session: a `%` or `$` with a `#` after it in that text ends a command with `Invalid hex digit`, and a `-` can make gdb send a command twice, so that a write is done twice. The filter in `lib/gdbproto` (`filter`), which passes gdb the packets alone and keeps the rest as text, removes both; `cargo xtask debug --serial` uses it (below).
+
+On the Raspberry Pi 5, once the Debug Probe cable is in place (these steps have yet to run on the board): open the console at 115200 8N1 with a terminal program, log in, start the program, type `doas gdbstub --serial PID`, close the terminal program, and on the quiet system run `gdb` with `set remotetimeout 60` and `target remote /dev/cu.usbmodem*`.
+
+`cargo xtask debug-serial` runs the serial line under QEMU: a session by value through the filter among text with these characters, a session of bare gdb on the quiet line, Ctrl-C and SIGTERM, and the limit after a cut line.
+
+### `cargo xtask debug`
+
+One command on the developer's machine starts gdb on a program of a running guest and names the files with symbols itself:
+
+```sh
+cargo xtask debug ACCOUNT@GUEST PID                            # over SSH: ssh -T ACCOUNT@GUEST doas gdbstub PID
+cargo xtask debug -- ssh -p 2222 user@127.0.0.1 doas gdbstub PID   # any command that reaches a gdbstub
+cargo xtask debug --serial /dev/ttyUSB0                        # after `doas gdbstub --serial PID` on the console
+cargo xtask debug --serial 127.0.0.1:4000                      # a serial line that QEMU serves on TCP
+```
+
+Before gdb starts, the command asks the stub for the name of the program, looks under `target` for the files of that name and takes the one whose code is the code in the program's memory. A file of another build is refused. Over a serial line it compares the first 1 KiB and 16 pieces of the rest of the code; over SSH all of it. `--exe ELF` names the file, which is checked the same way; a program whose file has another name than the program (an applet of BusyBox) needs it. A dynamic program gets `libc.so` added as well.
+
+gdb is `STAFETO_GDB`, or `gdb`. `--batch` gives it the commands of the session on standard input. `--listen PORT` starts no gdb: the command listens on 127.0.0.1:PORT for one debugger (lldb, an editor) and prints what to type. On a serial line `--baud N` sets the speed (115200). The filter of the line works in every form of `--serial`, and the other text of the line is printed. A debugger that leaves a serial line without `detach` is detached for by the command.
+
 ## Time stamps of the kernel
 
 The kernel feature `stamps` is a debug build: no normal or ci image has it, and
