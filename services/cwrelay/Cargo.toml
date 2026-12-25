@@ -28,6 +28,7 @@ break-small-ring = ["console-mirror", "trace/break-small-ring"]
 break-poll-late = ["console-mirror"]
 # Deliberate break of `net-cwrelay` (#1274): a counter goes up as its gain since the last report.
 break-metrics-delta = ["otlp-metrics/break-metrics-delta"]
+break-metrics-sum = ["otlp-metrics/break-metrics-sum"]
 
 [dependencies]
 proto-init = { path = "../../proto/init" }

@@ -26,7 +26,7 @@
 //!    finds it. Then the fake closes every connection (a dead endpoint): the circuit opens, the
 //!    stand-in's batches come back as retries, the program's memory stays where it was; the
 //!    fake answers again and the data goes on. Before the outage the figures of the system are
-//!    checked (`cwrelay_guest/metrics.rs`).
+//!    checked (`cwrelay_guest/metrics.rs`), and at the end no request may have been taken in part.
 
 mod metrics;
 
@@ -90,6 +90,9 @@ pub enum Kind {
     /// Counters that go up as their gain since the report before (a deliberate break of the
     /// metrics).
     BreakDelta,
+    /// Memory usage goes as a sum that is not monotonic (a deliberate break of the check of the
+    /// requests taken in part).
+    BreakSum,
     /// The console feed on, and the driver ends with a fault when a client writes the marker
     /// `crash-uart-2` (feature `restart-probe`): init starts it again.
     Restart,
@@ -105,13 +108,14 @@ impl Kind {
             Kind::BreakRing => "boot-cwrelay-ring.img",
             Kind::BreakPoll => "boot-cwrelay-poll.img",
             Kind::BreakDelta => "boot-cwrelay-delta.img",
+            Kind::BreakSum => "boot-cwrelay-sum.img",
             Kind::Restart => "boot-cwrelay-restart.img",
         }
     }
 }
 
 pub fn programs(kind: Kind) -> &'static [ImageProgram] {
-    static LIST: std::sync::OnceLock<[Vec<ImageProgram>; 8]> = std::sync::OnceLock::new();
+    static LIST: std::sync::OnceLock<[Vec<ImageProgram>; 9]> = std::sync::OnceLock::new();
     let lists = LIST.get_or_init(|| {
         [
             Kind::Mirror,
@@ -121,6 +125,7 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
             Kind::BreakRing,
             Kind::BreakPoll,
             Kind::BreakDelta,
+            Kind::BreakSum,
             Kind::Restart,
         ]
         .map(|kind| {
@@ -130,9 +135,11 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
                 net::programs().to_vec()
             };
             programs[0].3 = match kind {
-                Kind::Mirror | Kind::BreakPoll | Kind::Restart | Kind::BreakDelta => {
-                    &["table-net-relay", "net-rc"]
-                }
+                Kind::Mirror
+                | Kind::BreakPoll
+                | Kind::Restart
+                | Kind::BreakDelta
+                | Kind::BreakSum => &["table-net-relay", "net-rc"],
                 Kind::BreakRing => &["table-net-relay", "net-rc", "break-small-ring"],
                 Kind::Plain => &["table-net-relay", "net-rc"],
                 Kind::Early => &["table-net-relay", "net-rc", "break-relay-write"],
@@ -142,6 +149,7 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
                 Kind::BreakRing => &["test-routes", "break-small-ring"],
                 Kind::BreakPoll => &["test-routes", "break-poll-late"],
                 Kind::BreakDelta => &["test-routes", "break-metrics-delta"],
+                Kind::BreakSum => &["test-routes", "break-metrics-sum"],
                 _ => &["test-routes"],
             };
             programs.push(("cwrelay", "cwrelay", crate::CWRELAY_STACK_SIZE, relay));
@@ -424,7 +432,7 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
 /// The boots of the probe, dealt into the jobs of `ci`: every boot is in one part.
 pub const PARTS: [&[&str]; 4] = [
     &["off", "binary", "early", "plain"],
-    &["on", "boot-log-break", "traced", "delta"],
+    &["on", "boot-log-break", "traced", "delta", "sum"],
     &["slow", "ring", "poll"],
     &["restart"],
 ];
@@ -448,7 +456,7 @@ fn run(
     crate::probe_ca::ensure(false)?;
     let kernel = probe_kernel(programs(Kind::Mirror))?;
     let started = Instant::now();
-    // STAFETO_CWRELAY_ONLY=off|binary|early|plain|slow|ring|poll|delta|restart|boot-log-break|on|traced (a comma list) runs one boot, for work on it.
+    // STAFETO_CWRELAY_ONLY=off|binary|early|plain|slow|ring|poll|delta|sum|restart|boot-log-break|on|traced (a comma list) runs one boot, for work on it.
     let only = std::env::var("STAFETO_CWRELAY_ONLY").ok();
     let wanted = |name: &str| {
         part.is_none_or(|p| p.contains(&name))
@@ -487,6 +495,9 @@ fn run(
     }
     if wanted("delta") {
         metrics::delta_break(machine, k, e, &of(Kind::BreakDelta)?)?;
+    }
+    if wanted("sum") {
+        metrics::sum_break(machine, k, e, &of(Kind::BreakSum)?)?;
     }
     if wanted("restart") {
         driver_restart(machine, k, e, &of(Kind::Restart)?)?;
@@ -1365,6 +1376,8 @@ fn on_steps(run: &mut qemu::Run, fake: &Fake) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(500));
     }
     at("the endpoint answers again and the data goes on");
+    metrics::no_partial(fake, run)?;
+    at("no request was taken in part");
     Ok(())
 }
 

@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! One OTLP metrics request (`ExportMetricsServiceRequest`) of the CloudWatch reporter (#1274):
-//! the figures of the system as cumulative sums and gauges, and the reporter's own counters.
+//! the figures of the system as monotonic cumulative sums and gauges, and the reporter's own
+//! counters.
 //! Everything lies in the caller's memory; there is no heap. A figure whose source did not answer
 //! is absent from the snapshot and from the request.
 //!
@@ -13,6 +14,9 @@
 #![no_std]
 
 pub mod names;
+mod reason;
+
+pub use reason::{Said, reason};
 
 /// The CPUs a snapshot holds (the kernel's most).
 pub const CPUS: usize = 8;
@@ -343,8 +347,17 @@ fn system(scope: &mut Buffer<'_>, state: &mut State, now: Now, s: &Snapshot) {
             }
         });
     }
+    // The conventions have memory usage, the process count and the thread count as
+    // UpDownCounter, a cumulative sum that is not monotonic. They go as gauges: on an instance,
+    // the CloudWatch endpoint answered partial success to reports that had them as such sums and
+    // no series of the three appeared (seen with 051663d3a; the reason it gave was not read).
     if let Some(m) = s.memory {
-        metric(scope, names::MEMORY_USAGE, Kind::Sum, at, |p| {
+        let kind = if cfg!(feature = "break-metrics-sum") {
+            Kind::Sum
+        } else {
+            Kind::Gauge
+        };
+        metric(scope, names::MEMORY_USAGE, kind, at, |p| {
             for (state, bytes) in [("used", m.used), ("available", m.available)] {
                 p.point(
                     0,
@@ -355,7 +368,7 @@ fn system(scope: &mut Buffer<'_>, state: &mut State, now: Now, s: &Snapshot) {
         });
     }
     if let Some(n) = s.processes {
-        metric(scope, names::PROCESS_COUNT, Kind::Sum, at, |p| {
+        metric(scope, names::PROCESS_COUNT, Kind::Gauge, at, |p| {
             for (state, count) in [
                 ("running", n.running),
                 ("sleeping", n.sleeping),
@@ -369,7 +382,7 @@ fn system(scope: &mut Buffer<'_>, state: &mut State, now: Now, s: &Snapshot) {
                 );
             }
         });
-        metric(scope, names::THREAD_COUNT, Kind::Sum, at, |p| {
+        metric(scope, names::THREAD_COUNT, Kind::Gauge, at, |p| {
             p.point(0, Value::Int(n.threads), &[]);
         });
     }

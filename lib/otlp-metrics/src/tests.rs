@@ -203,18 +203,18 @@ fn names_units_kinds_labels_and_starts() {
     check(
         "system.memory.usage{system.memory.state=available}",
         "By",
-        "sum",
+        "gauge",
         0,
         20.0,
     );
     check(
         "system.process.count{process.state=defunct}",
         "{process}",
-        "sum",
+        "gauge",
         0,
         4.0,
     );
-    check("stafeto.thread.count{}", "{thread}", "sum", 0, 5.0);
+    check("stafeto.thread.count{}", "{thread}", "gauge", 0, 5.0);
     check("system.uptime{}", "s", "gauge", 0, 100.0);
     for (name, unit, device, rx, tx) in [
         (
@@ -351,4 +351,72 @@ fn a_slow_collection_keeps_the_start_of_the_cpu_counters() {
     let next = series(&run(&mut state, 220 * SECOND, &s));
     assert_eq!(first[cpu].2, slow[cpu].2);
     assert_eq!(first[cpu].2, next[cpu].2);
+}
+
+/// `partial_success` with `rejected` and `message`, both short enough for one byte of length.
+fn answer(rejected: u8, message: &str) -> std::vec::Vec<u8> {
+    let mut inside = std::vec![8, rejected, 18, message.len() as u8];
+    inside.extend_from_slice(message.as_bytes());
+    let mut body = std::vec![10, inside.len() as u8];
+    body.extend(inside);
+    body
+}
+
+fn line(said: &mut Said, body: &[u8]) -> std::string::String {
+    let mut out = [0; 400];
+    let length = reason(said, body, &mut out);
+    std::string::String::from_utf8(out[..length].to_vec()).unwrap()
+}
+
+#[test]
+fn a_reason_is_said_once_for_each_message() {
+    let mut said = Said::NEW;
+    let first = answer(2, "no sums here");
+    assert_eq!(
+        line(&mut said, &first),
+        "cwrelay: partial success: 2 rejected: no sums here"
+    );
+    assert_eq!(line(&mut said, &first), "");
+    // Another count of the same message is the same reason.
+    assert_eq!(line(&mut said, &answer(3, "no sums here")), "");
+    assert_eq!(
+        line(&mut said, &answer(1, "too old")),
+        "cwrelay: partial success: 1 rejected: too old"
+    );
+    for n in 0..8 {
+        let more = line(&mut said, &answer(1, &std::format!("reason {n}")));
+        assert_eq!(more.is_empty(), n >= 6, "{n}: {more}");
+    }
+}
+
+#[test]
+fn a_reason_holds_no_id_and_no_credential() {
+    let mut said = Said::NEW;
+    // An instance, an account, a request, and two long runs shaped like a key and a token.
+    let message = "no\n i-0123456789abcdef0 123456789012 0000-1111-2222 EXAMPLE0KEY1 \
+                   not/a+real=token/not/a+real=token \u{1b}[2J system.memory.usage";
+    assert_eq!(
+        line(&mut said, &answer(1, message)),
+        "cwrelay: partial success: 1 rejected: no  * * * * *  [2J system.memory.usage"
+    );
+}
+
+#[test]
+fn a_reason_is_bounded_and_a_cut_shows_no_part_of_a_run() {
+    let mut said = Said::NEW;
+    let mut message = "word ".repeat(50);
+    message.push_str("cut0me1234567890abcdefgh");
+    let got = line(&mut said, &answer(1, &message));
+    assert!(got.len() <= 40 + 256 && !got.contains("cut0"), "{got}");
+}
+
+#[test]
+fn an_answer_with_no_reason_says_so() {
+    let mut said = Said::NEW;
+    // A field that runs past the end.
+    assert_eq!(
+        line(&mut said, &[10, 9, 8]),
+        "cwrelay: partial success: no reason readable in the answer"
+    );
+    assert_eq!(line(&mut said, &[10, 9, 8]), "");
 }

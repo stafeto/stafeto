@@ -104,7 +104,7 @@ fn shape(r: &Report) -> Result<usize, String> {
         .count();
     let mut want = vec![
         ("system.uptime{}".to_owned(), "s", "gauge"),
-        ("stafeto.thread.count{}".to_owned(), "{thread}", "sum"),
+        ("stafeto.thread.count{}".to_owned(), "{thread}", "gauge"),
     ];
     for cpu in 0..cpus {
         for mode in ["user", "system", "idle"] {
@@ -119,14 +119,14 @@ fn shape(r: &Report) -> Result<usize, String> {
         want.push((
             format!("system.memory.usage{{system.memory.state={state}}}"),
             "By",
-            "sum",
+            "gauge",
         ));
     }
     for state in ["running", "sleeping", "stopped", "defunct"] {
         want.push((
             format!("system.process.count{{process.state={state}}}"),
             "{process}",
-            "sum",
+            "gauge",
         ));
     }
     for direction in ["receive", "transmit"] {
@@ -245,6 +245,22 @@ fn busy(a: &Report, b: &Report, cpus: usize) -> Result<f64, String> {
 fn settled(fake: &Fake, run: &mut qemu::Run) -> Result<Report, String> {
     let count = reports(fake).len();
     report_after(fake, run, count + 1)
+}
+
+/// The line `cwrelay` prints for a request taken in part.
+const PARTIAL: &str = "cwrelay: partial success";
+
+/// A report made from now on says that no request was taken in part.
+pub(super) fn no_partial(fake: &Fake, run: &mut qemu::Run) -> Result<(), String> {
+    let report = settled(fake, run)?;
+    let partial = report.value("cwrelay.partial{}")?;
+    if partial != 0.0 {
+        let lines: Vec<&String> = run.lines().iter().filter(|l| l.contains(PARTIAL)).collect();
+        return Err(format!(
+            "{partial} requests were taken in part, figures are missing: {lines:?}"
+        ));
+    }
+    Ok(())
 }
 
 /// The checks, on a running shell. `at` says what passed.
@@ -367,6 +383,41 @@ pub(super) fn delta_break(
         }
     })();
     finish(run, elf, &fake, result, "delta")
+}
+
+/// The break `break-metrics-sum`: the check of the requests taken in part must fail, and the
+/// reason must be on the console once, with no id.
+pub(super) fn sum_break(
+    machine: &'static qemu::Machine,
+    kernel: &Path,
+    elf: &Path,
+    image: &Path,
+) -> Result<(), String> {
+    let fake = Fake::start("sum", Some(USER_DATA_ON.as_bytes()))?;
+    let mut run = boot(machine, kernel, image, &fake)?;
+    let result = (|| -> Result<(), String> {
+        run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
+        report_after(&fake, &mut run, 2)?;
+        let caught = no_partial(&fake, &mut run);
+        let lines: Vec<&String> = run.lines().iter().filter(|l| l.contains(PARTIAL)).collect();
+        let said = match lines[..] {
+            [line] => line,
+            _ => return Err(format!("the reason is not said once: {lines:?}")),
+        };
+        if !said.contains("2 rejected: data points of a non-monotonic cumulative sum")
+            || said.contains("0123456789")
+        {
+            return Err(format!("the line of the reason: {said:?}"));
+        }
+        match caught {
+            Err(why) => {
+                println!("net-cwrelay: the break break-metrics-sum is caught: {why}");
+                Ok(())
+            }
+            Ok(()) => Err("no request was taken in part in the break break-metrics-sum".into()),
+        }
+    })();
+    finish(run, elf, &fake, result, "sum")
 }
 
 #[cfg(test)]

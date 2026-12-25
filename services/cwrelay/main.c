@@ -37,6 +37,7 @@ struct report {
 };
 extern void relay_metrics(const uint64_t own[RELAY_OWN], const char *instance, const char *region,
                           uint64_t unix_ns, struct report *);
+extern size_t relay_partial_reason(const char *body, size_t length, char *out, size_t capacity);
 
 enum {
     /* proto_init::relay outcomes. */
@@ -103,6 +104,17 @@ static int test_routes(void)
     return 1;
 }
 #endif
+
+/* `deliver`, and why the endpoint took a request in part: the answer is still in `relay.body`. */
+static enum outcome send_up(enum signal_kind kind, const void *data, size_t length, time_t now)
+{
+    uint64_t before = relay.partial;
+    enum outcome o = deliver(&relay, kind, data, length, now);
+    char line[LOG_LINE];
+    if (relay.partial != before && relay_partial_reason(relay.body, relay.used, line, sizeof line))
+        say("%s", line);
+    return o;
+}
 
 static uint64_t unix_ms(void);
 static int console_line(void *, uint64_t, const uint8_t *, size_t);
@@ -222,7 +234,7 @@ int main(int argc, char **argv)
         int got = channel ? relay_wait(TICK_MS, &number, &length) : (nap(), 0);
         time_t now = time(NULL);
         if (got > 0) {
-            enum outcome sent = deliver(&relay, SPANS, relay_buffer(), length, now);
+            enum outcome sent = send_up(SPANS, relay_buffer(), length, now);
             relay_reply(number, outcome_of(sent));
         } else if (got < 0) {
             channel = 0;
@@ -263,7 +275,7 @@ int main(int argc, char **argv)
             relay_metrics(own, relay.instance, relay.region,
                           (uint64_t)t.tv_sec * 1000000000ULL + (uint64_t)t.tv_nsec, &report);
             if (report.length)
-                deliver(&relay, METRICS, report.body, report.length, now);
+                send_up(METRICS, report.body, report.length, now);
             say("cwrelay: metrics %zu bytes, collected in %llu us, %llu processes, source errors %llu",
                 report.length, (unsigned long long)report.collect_us,
                 (unsigned long long)report.processes, (unsigned long long)report.source_errors);

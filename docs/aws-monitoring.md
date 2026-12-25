@@ -100,9 +100,9 @@ A counter is a cumulative, monotonic sum with a start time; a sum is cumulative 
 | Metric | Unit | Kind | Labels | What it is |
 |---|---|---|---|---|
 | `system.cpu.time` | `s` | counter | `cpu.mode` = user, system, idle; `cpu.logical_number` | Time of each CPU since it started. |
-| `system.memory.usage` | `By` | sum | `system.memory.state` = used, available | The pool programs get their memory from. |
-| `system.process.count` | `{process}` | sum | `process.state` = running, sleeping, stopped, defunct | POSIX processes. |
-| `stafeto.thread.count` | `{thread}` | sum | none | Threads of those processes. |
+| `system.memory.usage` | `By` | gauge | `system.memory.state` = used, available | The pool programs get their memory from. |
+| `system.process.count` | `{process}` | gauge | `process.state` = running, sleeping, stopped, defunct | POSIX processes. |
+| `stafeto.thread.count` | `{thread}` | gauge | none | Threads of those processes. |
 | `system.uptime` | `s` | gauge | none | Time since the machine started. |
 | `system.network.io` | `By` | counter | `network.interface.name` = eth0; `network.io.direction` = receive, transmit | Bytes of Ethernet frames, without the check sum. |
 | `system.network.packet.count` | `{packet}` | counter | `system.device.name` = eth0; `network.io.direction` | Frames. |
@@ -110,8 +110,11 @@ A counter is a cumulative, monotonic sum with a start time; a sum is cumulative 
 | `cwrelay.sent`, `.refused`, `.retries`, `.dropped`, `.partial`, `.refreshes`, `.circuits`, `.log_lines_queued`, `.console_lost`, `.console_malformed`, `.console_refused`, `.console_terminal_bytes`, `.rss_kb`, `.cpu_ms` | none | gauge | none | The reporter's own counters. |
 | `cwrelay.source_errors` | none | gauge | none | Times a source of the figures did not answer. |
 
+The OpenTelemetry semantic conventions have `system.memory.usage`, `system.process.count` and the thread count as UpDownCounter (a cumulative sum that is not monotonic). They go as gauges: the CloudWatch endpoint took reports with such sums as partial success and showed no series for them (seen on an instance; the reason it gave was not read).
+
 How to read them:
 
+- **Figures missing.** `cwrelay.partial` above 0 means the endpoint took requests in part and figures (data points or spans) are missing. The reason is on the console, and so in the log stream, in a line `cwrelay: partial success: N rejected: ...`: once for each distinct message, at most 8 of them, 256 bytes of each, with every run that may be an id or a credential struck out as `*`.
 - **CPU.** `user` holds the programs and the kernel's work between entries (interrupts, cleanup): the kernel counts sleep and entries from the programs only. Time the hypervisor takes is not seen apart.
 - **Memory.** This is the pool that `free` shows. Memory set aside for the system services at boot is outside it, so `used` plus `available` is less than the memory of the instance type.
 - **Processes and threads.** POSIX processes only; the set of the system services is fixed. Names, numbers and users of processes are read, added up and dropped on the instance.

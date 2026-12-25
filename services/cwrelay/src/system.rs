@@ -10,7 +10,9 @@
 
 use core::cell::UnsafeCell;
 use core::ffi::{CStr, c_char};
-use otlp_metrics::{CPUS, Cpu, Memory, Net, Now, Processes, Resource, Snapshot, State, names};
+use otlp_metrics::{
+    CPUS, Cpu, Memory, Net, Now, Processes, Resource, Said, Snapshot, State, names,
+};
 
 /// The body of one report.
 const BODY: usize = 16 * 1024;
@@ -180,4 +182,40 @@ extern "C" fn relay_metrics(
     };
     // SAFETY: the C side passes a report to write.
     unsafe { out.write(report) };
+}
+
+struct SaidCell(UnsafeCell<Said>);
+
+// SAFETY: only the C `main` thread calls `relay_partial_reason`.
+unsafe impl Sync for SaidCell {}
+
+static SAID: SaidCell = SaidCell(UnsafeCell::new(Said::NEW));
+
+/// The console line for an answer `body` that took a request in part, into `out` as a C string;
+/// 0 when this reason was said before (`otlp_metrics::reason`).
+///
+/// # Safety
+///
+/// `body` holds `length` bytes, `out` holds `capacity`, and only the C `main` thread calls.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn relay_partial_reason(
+    body: *const u8,
+    length: usize,
+    out: *mut u8,
+    capacity: usize,
+) -> usize {
+    if body.is_null() || out.is_null() || capacity == 0 {
+        return 0;
+    }
+    // SAFETY: the caller's buffers have these sizes and do not overlap; one thread calls.
+    let (body, out, said) = unsafe {
+        (
+            core::slice::from_raw_parts(body, length),
+            core::slice::from_raw_parts_mut(out, capacity),
+            &mut *SAID.0.get(),
+        )
+    };
+    let written = otlp_metrics::reason(said, body, &mut out[..capacity - 1]);
+    out[written] = 0;
+    written
 }

@@ -139,11 +139,35 @@ def decode(body):
     return resource, points
 
 
+def partial_success(rejected, message):
+    """An ExportMetricsServiceResponse with `partial_success` (1): rejected_data_points (1) and
+    error_message (2)."""
+    def varint(n):
+        out = bytearray()
+        while n >= 128:
+            out.append(n & 127 | 128)
+            n >>= 7
+        return bytes(out) + bytes([n])
+    inside = b"\x08" + varint(rejected) + b"\x12" + varint(len(message)) + message.encode()
+    return b"\x0a" + varint(len(inside)) + inside
+
+
+# This copies an observation on an instance (#1274): CloudWatch answered partial success to each
+# report with a cumulative sum that is not monotonic, and no series of those metrics appeared.
+# Its reason was not read, so the text here is made up; the ids in it show that the program
+# strikes them out.
+REASON = ("data points of a non-monotonic cumulative sum are not accepted "
+          "(instance i-0123456789abcdef0, account 123456789012)")
+
+
 def metrics_report(data):
     """The report of one metrics request in DIR/series: a line `report TIME BYTES`, a line
-    `resource LABELS` and one line a data point, tab separated. The words of the log line."""
+    `resource LABELS` and one line a data point taken, tab separated. The words of the log line
+    and the number of data points rejected."""
     try:
         resource, points = decode(data)
+        rejected = sum(1 for p in points if p[2] == "sum")
+        points = [p for p in points if p[2] != "sum"]
         by = {p[0]: p for p in points}
         lost = by["cwrelay.console_lost{}"][5]
         time_ns = points[0][4]
@@ -154,9 +178,9 @@ def metrics_report(data):
                 for key, unit, kind, start, _, value in points:
                     out.write(f"{key}\t{unit}\t{kind}\t{start}\t{value}\n")
         ok = "cwrelay.sent{}" in by and any(r.startswith("service.instance.id=") for r in resource)
-        return f" metrics={'ok' if ok else 'BAD'} lost={lost} "
+        return f" metrics={'ok' if ok else 'BAD'} lost={lost} rejected={rejected} ", rejected
     except (KeyError, ValueError, TypeError, IndexError, AssertionError, AttributeError) as e:
-        return f" metrics=BAD ({type(e).__name__} {e}) lost=None "
+        return f" metrics=BAD ({type(e).__name__} {e}) lost=None ", 0
 
 
 class Base(http.server.BaseHTTPRequestHandler):
@@ -251,6 +275,7 @@ class Endpoints(Base):
                        and not unit.signature(self.headers, self.path, data + b"x", service)) else "BAD"
         mode = (setting("endpoint", "ok")).strip()
         extra = ""
+        rejected = 0
         if service == "logs":
             target = self.headers["X-Amz-Target"]
             doc = json.loads(data)
@@ -262,7 +287,7 @@ class Endpoints(Base):
             extra = (f" target={target} group={doc['logGroupName']} stream={doc['logStreamName']}"
                      f" events={json.dumps(events)}")
         elif service == "monitoring":
-            extra = metrics_report(data)
+            extra, rejected = metrics_report(data)
         else:
             extra = (f" group={self.headers.get('x-aws-log-group')} stream={self.headers.get('x-aws-log-stream')}"
                      f" body={'match' if data == BATCH else 'traced' if b'cwrelay-t' in data else 'BAD'}")
@@ -272,7 +297,7 @@ class Endpoints(Base):
         if service == "logs":
             self.reply(code, b"{}")
         elif service == "monitoring":
-            self.reply(code, b"")
+            self.reply(code, partial_success(rejected, REASON) if rejected and code == 200 else b"")
         else:
             self.reply(code, b"")
 

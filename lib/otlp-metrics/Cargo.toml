@@ -14,3 +14,6 @@ bench = false
 # Deliberate break (`cargo xtask net-cwrelay`, #1274): a counter goes up as what it gained since
 # the report before, so its cumulative series goes backwards.
 break-metrics-delta = []
+# Deliberate break (`cargo xtask net-cwrelay`, #1274): memory usage goes as a cumulative sum
+# that is not monotonic, the kind CloudWatch took as partial success.
+break-metrics-sum = []
