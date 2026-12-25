@@ -2,6 +2,9 @@
 # mean of the runs 51789325311 and 51797577970 of 25 December 2026, the two whose shares have the
 # composition of today's. A row no run of the two holds keeps its earlier value.
 # `cargo xtask ci-weights DIR --write` renews the rows from saved job logs.
+# Estimates of 25 December 2026 for the units `net-cwrelay on`, `metrics` and `restart`, whose
+# boots changed since: seconds on the development machine times 1.16, the ratio seen for the
+# boot `on`, until a full run measures them.
 131	smp 4 test breaks
 78	layer-steps break datafs-walk-whole-tree
 273	fast-scale
@@ -39,7 +42,8 @@
 272	layer-load
 258	data-atomic
 229	data-steps
-347	net-cwrelay on
+270	net-cwrelay on
+270	net-cwrelay metrics
 202	layer-cut squash
 261	layer-steps
 314	budget-breaks kernels
@@ -65,7 +69,7 @@
 289	layer-cut remove
 160	layer-posix restartloop breaks
 246	layer-cli breaks
-390	net-cwrelay restart
+475	net-cwrelay restart
 170	pkg-probe memory
 194	data-posix cache-breaks
 98	doom-probe
