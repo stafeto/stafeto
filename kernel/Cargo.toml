@@ -162,6 +162,9 @@ break-asid-reserved = ["asid-probe", "kcore/break-reserved"]
 break-asid-flush = ["asid-probe", "kcore/break-flush"]
 break-asid-aside = ["asid-probe", "kcore/break-aside"]
 break-asid-retire = ["asid-probe"]
+# The way out frees every retired address space it finds in one section
+# (kernel test `a_section_reclaims_one_address_space`).
+break-reclaim-spaces = []
 break-unmap-local = ["karch/break-unmap-local"]
 # Every CPU writes lines at once, with and without a device window over the console's
 # port, and the machine powers off (xtask smp-console).

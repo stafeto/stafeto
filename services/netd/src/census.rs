@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! The TCP connections of the service by state, for STATS (#1274). Each stack instance walks
+//! its own places a portion at a step and publishes its counts when a walk is complete; STATS
+//! adds up what the instances published. A walk starts after a notification of the instance,
+//! once in `EVERY_NS` at most, so an idle instance does not wake for it and a busy one walks
+//! once a second. Counts and states only: no address and no port.
+
+use crate::switchlogic::tables::MAX_INSTANCES;
+use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+
+/// The places one step looks at.
+pub const PORTION: usize = 64;
+/// The shortest time from the start of a walk to the start of the next one.
+pub const EVERY_NS: u64 = 1_000_000_000;
+
+/// The states that are counted, in the order of the counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum State {
+    Listen,
+    Established,
+    SynReceived,
+    CloseWait,
+    TimeWait,
+}
+
+pub const STATES: usize = 5;
+
+/// The walk of one instance.
+#[derive(Default)]
+pub struct Census {
+    next: usize,
+    counts: [u32; STATES],
+    started: u64,
+    walking: bool,
+}
+
+impl Census {
+    pub const fn new() -> Census {
+        Census {
+            next: 0,
+            counts: [0; STATES],
+            started: 0,
+            walking: false,
+        }
+    }
+
+    /// Whether a walk is to start now: the caller then asks for its steps.
+    pub fn due(&mut self, now: u64) -> bool {
+        if self.walking || (self.started != 0 && now.saturating_sub(self.started) < EVERY_NS) {
+            return false;
+        }
+        self.walking = true;
+        self.started = now.max(1);
+        self.next = 0;
+        self.counts = [0; STATES];
+        true
+    }
+
+    /// No step could be asked for: the walk is dropped and a later one starts anew.
+    pub fn cancel(&mut self) {
+        self.walking = false;
+    }
+
+    /// One step of the walk over `places` places: `of` says what place i counts as. The counts
+    /// when the walk is complete, and then no further step is wanted.
+    pub fn step(
+        &mut self,
+        places: usize,
+        mut of: impl FnMut(usize) -> Option<State>,
+    ) -> Option<[u32; STATES]> {
+        if !self.walking {
+            return None;
+        }
+        let end = if cfg!(feature = "break-conn-scan-whole") {
+            places
+        } else {
+            places.min(self.next + PORTION)
+        };
+        for i in self.next..end {
+            if let Some(state) = of(i) {
+                self.counts[state as usize] += 1;
+            }
+        }
+        self.next = end;
+        if end < places {
+            return None;
+        }
+        self.walking = false;
+        Some(self.counts)
+    }
+
+    pub fn walking(&self) -> bool {
+        self.walking
+    }
+}
+
+/// What each instance counted last; the instance is its only writer.
+pub struct Published([[AtomicU32; STATES]; MAX_INSTANCES]);
+
+pub static CONNECTIONS: Published = Published::new();
+
+impl Published {
+    pub const fn new() -> Published {
+        Published([const { [const { AtomicU32::new(0) }; STATES] }; MAX_INSTANCES])
+    }
+
+    pub fn publish(&self, instance: usize, counts: [u32; STATES]) {
+        for (word, n) in self.0[instance].iter().zip(counts) {
+            word.store(n, Relaxed);
+        }
+    }
+
+    /// The sum over the instances.
+    pub fn total(&self) -> [u32; STATES] {
+        let mut sum = [0u32; STATES];
+        for instance in &self.0 {
+            for (out, word) in sum.iter_mut().zip(instance) {
+                *out = out.wrapping_add(word.load(Relaxed));
+            }
+        }
+        sum
+    }
+}
+
+impl Default for Published {
+    fn default() -> Published {
+        Published::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PLACES: usize = 1280;
+
+    fn state_of(i: usize) -> Option<State> {
+        match i % 7 {
+            0 => Some(State::Listen),
+            1 | 2 => Some(State::Established),
+            3 => Some(State::TimeWait),
+            _ => None,
+        }
+    }
+
+    #[test]
+    fn a_step_looks_at_one_portion() {
+        let mut census = Census::new();
+        assert!(census.due(5));
+        let mut walked = 0;
+        let mut steps = 0;
+        let counts = loop {
+            let mut looked = 0;
+            let done = census.step(PLACES, |i| {
+                looked += 1;
+                state_of(i)
+            });
+            assert!(looked <= PORTION, "a step looked at {looked} places");
+            walked += looked;
+            steps += 1;
+            if let Some(counts) = done {
+                break counts;
+            }
+        };
+        assert_eq!((walked, steps), (PLACES, PLACES / PORTION));
+        assert_eq!(counts, [183, 366, 0, 0, 183]);
+        assert!(!census.walking());
+        assert_eq!(census.step(PLACES, state_of), None);
+    }
+
+    #[test]
+    fn a_walk_starts_once_a_second_at_most() {
+        let mut census = Census::new();
+        assert!(census.due(10));
+        assert!(!census.due(10 + 2 * EVERY_NS), "one walk at a time");
+        while census.step(PLACES, state_of).is_none() {}
+        assert!(!census.due(9 + EVERY_NS));
+        assert!(census.due(10 + EVERY_NS));
+        census.cancel();
+        assert!(census.due(10 + 2 * EVERY_NS));
+    }
+
+    #[test]
+    fn the_total_is_the_sum_of_the_instances() {
+        let p = Published::new();
+        p.publish(0, [1, 2, 3, 4, 5]);
+        p.publish(1, [10, 0, 0, 0, 1]);
+        p.publish(0, [2, 2, 3, 4, 5]);
+        assert_eq!(p.total(), [12, 2, 3, 4, 6]);
+    }
+}

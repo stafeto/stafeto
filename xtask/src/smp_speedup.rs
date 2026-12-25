@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! What a program gets from the CPUs (stafeto#1289): tests/smp-speedup times
+//! one compute work on one POSIX thread and on one thread per CPU, and the
+//! calls to the file service beside it. It runs as the program of the image
+//! of `relibc-threads`, whose record of init's table has every CPU, so that
+//! the figures show where the POSIX layer puts a program's threads.
+//!
+//! `cargo xtask smp-speedup` runs under TCG on 1 and 2 CPUs (the job of ci),
+//! `cargo xtask smp-speedup-hvf` on the host's processor on 1, 2 and 4 CPUs
+//! (a step on a Mac with a quiet host: GitHub has no Hypervisor framework).
+
+use super::*;
+
+/// Whether the threads of a program take the CPUs by turns, the layout of
+/// #1289 (#1337): the gates on 2 and 4 CPUs hold once it is so. Without it
+/// the ratios are printed and stay near 1; `--gate` holds them anyway.
+const LAYOUT_BY_TURNS: bool = false;
+
+const PROGRAMS: [ImageProgram; 7] = {
+    let mut programs = RELIBC_THREADS_PROGRAMS;
+    programs[4] = ("relibc-threads", "smp-speedup", POSIX_STACK_SIZE, &[]);
+    programs
+};
+
+const TIMEOUT: Duration = Duration::from_secs(120);
+const ENDED: &str = "init: relibc-threads ended: exit code 0, not restarted";
+
+/// The least ratio of the time of one thread to the time of the threads, in
+/// hundredths. On one CPU the threads may cost nothing; TCG shares the host's
+/// cores among its vCPU threads, so its gates are weaker.
+fn gate(cpus: usize, hvf: bool) -> u64 {
+    match (cpus, hvf) {
+        (1, true) => 95,
+        (1, false) => 80,
+        (2, true) => 180,
+        (2, false) => 140,
+        (_, true) => 350,
+        (_, false) => 250,
+    }
+}
+
+/// The figure `name` of the line the program printed.
+fn figure(line: &str, name: &str) -> Result<u64, String> {
+    line.split_whitespace()
+        .find_map(|word| word.strip_prefix(name)?.strip_prefix('='))
+        .and_then(|value| value.parse().ok())
+        .ok_or_else(|| format!("smp-speedup: no {name} in {line:?}"))
+}
+
+/// The ratio of the line, in hundredths, after the checks of the line itself:
+/// the program saw `cpus` CPUs and measured its calls at the raised level.
+fn ratio(line: &str, cpus: usize) -> Result<u64, String> {
+    if figure(line, "cpus")? != cpus as u64 {
+        return Err(format!("smp-speedup: the program saw other CPUs: {line:?}"));
+    }
+    if figure(line, "raised")? != 1 {
+        return Err("smp-speedup: the caller was not raised above its threads".to_owned());
+    }
+    Ok(figure(line, "one_ns")? * 100 / figure(line, "many_ns")?.max(1))
+}
+
+fn run(machine: &qemu::Machine, cpus: usize, gated: bool) -> Result<(), String> {
+    let kernel = probe_kernel(&PROGRAMS)?;
+    let image = build_boot_image("boot-smp-speedup.img", &PROGRAMS, BOOT_PROFILE)?;
+    let output = qemu::on_cpus(cpus, || {
+        let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        run_until(
+            cmd,
+            TIMEOUT,
+            Some("init: relibc-threads ended"),
+            &kernel.elf,
+        )
+    })?;
+    qemu::expect_marker(&output, ENDED)?;
+    let line = output
+        .lines
+        .iter()
+        .find(|l| l.contains("smp-speedup: result "))
+        .ok_or("smp-speedup: the program printed no figures")?;
+    let got = ratio(line, cpus)?;
+    let least = gate(cpus, machine.is_hvf());
+    println!(
+        "smp-speedup: {} on {cpus} CPUs: speed-up {}.{:02} (gate {}.{:02}{}); {}",
+        machine.name,
+        got / 100,
+        got % 100,
+        least / 100,
+        least % 100,
+        if cpus == 1 || gated {
+            ""
+        } else {
+            ", reported only"
+        },
+        line.split_once("result ")
+            .map_or("", |(_, figures)| figures)
+    );
+    if (cpus == 1 || gated) && got < least {
+        return Err(format!(
+            "smp-speedup: {cpus} CPUs give {got} hundredths of one thread's speed, below {least}"
+        ));
+    }
+    Ok(())
+}
+
+/// The job of ci: TCG on 1 and 2 CPUs.
+pub fn command(force: bool) -> Result<(), String> {
+    relibc()?;
+    for cpus in [1, 2] {
+        run(&qemu::VIRT, cpus, force || LAYOUT_BY_TURNS)?;
+    }
+    Ok(())
+}
+
+/// The step on a Mac: HVF on 1, 2 and 4 CPUs; every CPU count runs before a
+/// gate fails, so that one run gives all the figures.
+pub fn on_hvf(force: bool) -> Result<(), String> {
+    if let Err(why) = hvf_host() {
+        println!("smp-speedup-hvf: skipped: {why}");
+        return Ok(());
+    }
+    relibc()?;
+    let failed: Vec<String> = [1, 2, 4]
+        .into_iter()
+        .filter_map(|cpus| run(&qemu::HVF_V3, cpus, force || LAYOUT_BY_TURNS).err())
+        .collect();
+    match failed.is_empty() {
+        true => Ok(()),
+        false => Err(failed.join("; ")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const LINE: &str = "smp-speedup: result cpus=2 threads=2 one_ns=400 many_ns=210 raised=1";
+
+    #[test]
+    fn the_ratio_is_one_thread_over_the_threads() {
+        assert_eq!(ratio(LINE, 2), Ok(190));
+    }
+
+    #[test]
+    fn a_line_of_another_machine_or_of_a_low_caller_is_refused() {
+        assert!(ratio(LINE, 4).is_err());
+        assert!(ratio(&LINE.replace("raised=1", "raised=0"), 2).is_err());
+        assert!(ratio(&LINE.replace("many_ns", "other"), 2).is_err());
+    }
+
+    /// The gates of #1289 on the host's processor: 1.8 on two CPUs, 3.5 on four.
+    #[test]
+    fn the_gates_of_the_processor_are_those_of_the_decision() {
+        assert_eq!((gate(2, true), gate(4, true)), (180, 350));
+    }
+}

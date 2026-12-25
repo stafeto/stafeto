@@ -11,7 +11,7 @@
 use core::cell::UnsafeCell;
 use core::ffi::{CStr, c_char};
 use otlp_metrics::{
-    CPUS, Cpu, Memory, Net, Now, Processes, Resource, Said, Snapshot, State, names,
+    CPUS, Connections, Cpu, Memory, Net, Now, Processes, Resource, Said, Snapshot, State, names,
 };
 
 /// The body of one report.
@@ -112,6 +112,17 @@ fn network(s: &mut Snapshot) -> bool {
     let Some(stats) = posix_abi::net::stats() else {
         return false;
     };
+    s.connections = stats.connections.map(|c| Connections {
+        states: [
+            c.listen,
+            c.established,
+            c.syn_received,
+            c.close_wait,
+            c.time_wait,
+        ]
+        .map(u64::from),
+        flows: u64::from(c.flows),
+    });
     // A driver that counts nothing: no series, and no error.
     s.net = stats.present.then_some(Net {
         start_ns: stats.start_ns,
