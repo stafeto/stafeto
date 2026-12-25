@@ -14630,6 +14630,38 @@ pub fn lift_walks_are_measured(_: &Boot) -> Result<(), &'static str> {
             })
         })?;
     }
+    // Two senders whose chains share a tail: the lift of the second stops
+    // before the tail, whose first thread is at its level already.
+    Chains::with(|w| {
+        let (ch, servers) = w.queued()?;
+        // A server of its own channel, which holds a request of it and
+        // queues in the first channel of the chain.
+        let own = owned_channel(w.service)?;
+        let side = w.running(w.service, 5)?;
+        w.budget(w.service, side, None)?;
+        channel::receive(side, own, true).map_err(|_| "a server did not wait")?;
+        let x = w.running(w.client, 5)?;
+        Chains::send(x, own)?;
+        pick(side)?;
+        Chains::spend(side)?;
+        Chains::send(side, ch)?;
+        let first = w.running(w.client, 5)?;
+        Chains::send(first, ch)?;
+        let second = w.running(w.client, 5)?;
+        Chains::send(second, own)?;
+        for (t, walked) in [(first, LINKS as u32), (second, 1)] {
+            let since = lift_steps(0);
+            sched::set_priority(t, LEVEL, Policy::Fifo, false).map_err(|_| "no new base")?;
+            check(
+                lift_steps(since) == walked,
+                "a tail that two chains share was walked twice",
+            )?;
+        }
+        check(
+            level_of(side) == LEVEL && servers.iter().all(|s| level_of(*s) == LEVEL),
+            "a lift did not reach the whole chain",
+        )
+    })?;
     let [send, priority, unbind, rebind] = ticks;
     kprintln!("lift walk ticks: send={send} priority={priority} unbind={unbind} rebind={rebind}");
     Ok(())
