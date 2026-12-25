@@ -228,6 +228,10 @@ fn report(boot: &Boot, clock: Clock, init: &Program) {
         mm::phys::free_frames()
     };
     kprintln!("frames     {} MiB free", (free * PAGE_SIZE) >> 20);
-    #[cfg(any(feature = "cpu1-check-probe", feature = "cpu1-overflow-probe"))]
+    #[cfg(any(
+        feature = "cpu1-check-probe",
+        feature = "cpu1-overflow-probe",
+        feature = "cpu1-guard-probe"
+    ))]
     smp::boot_report_done();
 }

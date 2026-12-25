@@ -12,7 +12,6 @@
 //! are karch's (karch::exceptions).
 
 use super::registers;
-use super::symbols;
 use super::user::UserRegs;
 use crate::process;
 use crate::thread::{self, Thread};
@@ -44,7 +43,16 @@ extern "C" fn handle_exception(frame: &mut TrapFrame, index: u64) {
     crate::panicking::take_console();
     let far = registers::far_el1();
     let class = esr::ec(syndrome);
-    let guard = symbols::image_layout().stack_guard as u64;
+    // The guard page below the stack of the CPU that runs this: in the image
+    // for CPU 0, in the CPU's stack slot for the others.
+    let block = crate::arch::cpu::this();
+    let top = if cfg!(feature = "break-guard-name") {
+        // The break: every CPU is taken for the boot one.
+        super::symbols::boot_stack().end
+    } else {
+        block.stack_top()
+    };
+    let guard = (top - kcore::layout::KERNEL_STACK_SIZE) as u64 - kcore::PAGE_SIZE;
     if index & ON_EMERGENCY_STACK != 0 {
         if ON_EMERGENCY.swap(true, Ordering::Relaxed) {
             crate::panicking::stop()
@@ -60,7 +68,12 @@ extern "C" fn handle_exception(frame: &mut TrapFrame, index: u64) {
     } else if matches!(class, esr::EC_DABT_SAME | esr::EC_IABT_SAME)
         && (guard..guard + kcore::PAGE_SIZE).contains(&far)
     {
-        kprintln!("kernel stack overflow: the guard page at {guard:#x} was hit");
+        match block.index() {
+            0 => kprintln!("kernel stack overflow: the guard page at {guard:#x} was hit"),
+            n => kprintln!(
+                "kernel stack overflow: the guard page of CPU {n}'s stack at {guard:#x} was hit"
+            ),
+        }
     }
     print_x(&frame.x, &mut crate::console::writer());
     kprintln!(

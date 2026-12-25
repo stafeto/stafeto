@@ -87,6 +87,10 @@ break-cmd-skip = []
 # CPU 1 recurses until its kernel stack overflows, and a kernel that finds no
 # memory for the stack of CPU 3 (xtask smp-stacks).
 cpu1-overflow-probe = ["karch/overflow-probe"]
+# CPU 1 reads the guard page below its stack (xtask smp-stacks).
+cpu1-guard-probe = []
+# The break of that probe: the report knows the guard page of CPU 0 only.
+break-guard-name = []
 cpu-stack-refused = []
 # Deliberate break of the stacks of the other CPUs (xtask smp-stacks): their
 # guard page is mapped.

@@ -234,6 +234,13 @@ extern "C" fn secondary_main(block: &'static CpuBlock) -> ! {
     if cpu::this().index() == 1 && probe_wait_report() {
         crate::arch::probe::recurse(0);
     }
+    #[cfg(feature = "cpu1-guard-probe")]
+    if cpu::this().index() == 1 && probe_wait_report() {
+        let guard = cpu::this().stack_top() - kcore::layout::KERNEL_STACK_SIZE - 8;
+        // SAFETY: the probe reads the guard page below this CPU's stack, which
+        // is not mapped: the read faults and the report stops the machine.
+        unsafe { core::ptr::read_volatile(guard as *const u64) };
+    }
     #[cfg(feature = "cpu1-check-probe")]
     assert!(
         cpu::this().index() != 1 || (probe_wait_report() && core::hint::black_box(false)),
@@ -577,17 +584,29 @@ pub fn qsbr_probe() {
 /// Set when CPU 0 has printed the whole boot report: the probe of a failing
 /// check on CPU 1 waits for it, so that its panic report does not interleave
 /// with the report lines on the serial line.
-#[cfg(any(feature = "cpu1-check-probe", feature = "cpu1-overflow-probe"))]
+#[cfg(any(
+    feature = "cpu1-check-probe",
+    feature = "cpu1-overflow-probe",
+    feature = "cpu1-guard-probe"
+))]
 static REPORTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 /// CPU 0 has printed the whole boot report.
-#[cfg(any(feature = "cpu1-check-probe", feature = "cpu1-overflow-probe"))]
+#[cfg(any(
+    feature = "cpu1-check-probe",
+    feature = "cpu1-overflow-probe",
+    feature = "cpu1-guard-probe"
+))]
 pub fn boot_report_done() {
     REPORTED.store(true, Ordering::Release);
 }
 
 /// The probe waits for the end of the boot report; true when it came.
-#[cfg(any(feature = "cpu1-check-probe", feature = "cpu1-overflow-probe"))]
+#[cfg(any(
+    feature = "cpu1-check-probe",
+    feature = "cpu1-overflow-probe",
+    feature = "cpu1-guard-probe"
+))]
 fn probe_wait_report() -> bool {
     while !REPORTED.load(Ordering::Acquire) {
         core::hint::spin_loop();

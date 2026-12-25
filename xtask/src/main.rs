@@ -2116,6 +2116,8 @@ enum Variant {
     /// CPU 3; the guard page of the other CPUs' stacks is mapped
     /// (`smp_stacks`).
     CpuOverflowProbe,
+    CpuGuardProbe,
+    CpuGuardName,
     CpuStackRefused,
     TestCpuGuard,
     /// Every CPU writes lines at once, with and without a window over the console's
@@ -2410,7 +2412,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 136] = [
+    const ALL: [Variant; 138] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2438,6 +2440,8 @@ impl Variant {
         Variant::CpuCheckProbe,
         Variant::TestCmdSkip,
         Variant::CpuOverflowProbe,
+        Variant::CpuGuardProbe,
+        Variant::CpuGuardName,
         Variant::CpuStackRefused,
         Variant::TestCpuGuard,
         Variant::ConsoleProbe,
@@ -2582,6 +2586,8 @@ impl Variant {
             Variant::CpuCheckProbe => Some("cpu1-check-probe"),
             Variant::TestCmdSkip => Some("ktest,break-cmd-skip"),
             Variant::CpuOverflowProbe => Some("cpu1-overflow-probe"),
+            Variant::CpuGuardProbe => Some("cpu1-guard-probe"),
+            Variant::CpuGuardName => Some("cpu1-guard-probe,break-guard-name"),
             Variant::CpuStackRefused => Some("cpu-stack-refused"),
             Variant::TestCpuGuard => Some("ktest,break-cpu-guard"),
             Variant::ConsoleProbe => Some("console-probe"),
@@ -2748,6 +2754,8 @@ impl Variant {
             Variant::CpuCheckProbe => "stafeto-cpu-check",
             Variant::TestCmdSkip => "stafeto-ktest-cmd-skip",
             Variant::CpuOverflowProbe => "stafeto-cpu-overflow",
+            Variant::CpuGuardProbe => "stafeto-cpu-guard",
+            Variant::CpuGuardName => "stafeto-cpu-guard-name",
             Variant::CpuStackRefused => "stafeto-cpu-stack",
             Variant::TestCpuGuard => "stafeto-ktest-cpu-guard",
             Variant::ConsoleProbe => "stafeto-console",
@@ -17278,6 +17286,25 @@ fn smp_stacks() -> Result<(), String> {
         return Err(format!("the overflow is not that of CPU 1 {range}: {line}"));
     }
     println!("smp stacks: the guard page stops the overflow of CPU 1, ok");
+
+    // A read of the guard page with room left on the stack: the report names
+    // the CPU whose stack it is.
+    let named = "kernel stack overflow: the guard page of CPU 1's stack at";
+    for (variant, want) in [
+        (Variant::CpuGuardProbe, true),
+        (Variant::CpuGuardName, false),
+    ] {
+        let a = build(variant)?;
+        let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
+        cmd.args(["-smp", &SMP_CPUS.to_string()]);
+        cmd.args(qemu::HEADLESS);
+        let o = run_until(cmd, BOOT_TIMEOUT, None, &a.elf)?;
+        qemu::expect_powered_off(&o)?;
+        if o.lines.iter().any(|l| l.starts_with(named)) != want {
+            return Err(format!("`{named}` in the report: expected {want}"));
+        }
+    }
+    println!("smp stacks: the guard page of CPU 1 is named, and the break is caught, ok");
 
     let a = build(Variant::CpuStackRefused)?;
     let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));

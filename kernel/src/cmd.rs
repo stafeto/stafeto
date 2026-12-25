@@ -133,7 +133,8 @@ const _: () = ::core::assert!(THREADS <= RING);
 // a power of two.
 const _: () = ::core::assert!(RING.is_power_of_two());
 
-#[repr(align(64))]
+/// 128 bytes, as `idle::Word`: cores prefetch a pair of 64-byte lines.
+#[repr(align(128))]
 struct Line(AtomicU32);
 
 /// The queue of commands to one CPU: many writers, one reader. A place holds
