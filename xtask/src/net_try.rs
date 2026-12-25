@@ -1317,7 +1317,7 @@ fn run_probe(machine: &'static qemu::Machine, persist_only: bool) -> Result<(), 
 
 /// The image of the try-out on QEMU, plain or with the layered root (the parameter makes the list
 /// of programs; no variable of the environment is read or set), checked as `run_probe` checks it.
-fn build_image(layered: bool) -> Result<PathBuf, String> {
+pub(crate) fn build_image(layered: bool) -> Result<PathBuf, String> {
     image_with_programs(&crate::aws_qemu_program_list(layered, false))
 }
 
@@ -1522,7 +1522,7 @@ fn layered_pkg_cases(
 /// The size of the file that stands for the data volume (sparse).
 const VOLUME_BYTES: u64 = 64 << 20;
 /// The serial number the record `datadisk` of the image on QEMU asks for.
-const DATA_SERIAL: &str = "stafeto-data";
+pub(crate) const DATA_SERIAL: &str = "stafeto-data";
 /// The serial number of the boot disk, which the record never names.
 const OTHER_SERIAL: &str = "stafeto-esp";
 /// The line of the disk service that leaves a volume alone.
@@ -1640,7 +1640,7 @@ fn boot_gate(lines: &[String], elapsed: Duration) -> Result<(), String> {
     Ok(())
 }
 
-fn data_drive(cmd: &mut Command, serial: &str, file: &Path) {
+pub(crate) fn data_drive(cmd: &mut Command, serial: &str, file: &Path) {
     cmd.arg("-drive").arg(format!(
         "file={},if=none,format=raw,id=data,cache=writeback,werror=report,rerror=report",
         file.display()
