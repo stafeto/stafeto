@@ -48,6 +48,11 @@ extern void probe_spend_timers(void);
 // The next exec (`release` 0) or the next end of a fork (1) sets `go` and
 // holds until another thread takes a core (src/main.rs).
 extern void probe_crash_beside(volatile int *go, int release);
+// The next `probe_crash_beside` calls `poke` and waits until two threads are
+// parked for the stop.
+extern void probe_want_parked(void (*poke)(void));
+// Waits for a stop of another thread and parks for it (src/main.rs).
+extern void probe_park_third(void);
 
 static sem_t ready, never;
 static volatile unsigned long spins;
@@ -376,8 +381,9 @@ static volatile int crash_now;
 
 static void *crasher(void *arg) {
     sem_post(&ready);
+    // Sleeping leaves the CPU to a stopper that waits at a low level.
     while (!crash_now) {
-        sched_yield();
+        nanosleep(&(struct timespec){.tv_nsec = 1000000}, NULL);
     }
     probe_outer();
     return arg;
@@ -394,6 +400,45 @@ static void start_crasher(void) {
 // exec must not go on.
 static void beside_exec(void) {
     start_crasher();
+    probe_crash_beside(&crash_now, 0);
+    char *argv[] = {"core-child", "exit", NULL};
+    char *envp[] = {NULL};
+    execve("/bin/core-child", argv, envp);
+    _exit(1);
+}
+
+static void *parker(void *arg) {
+    sem_post(&ready);
+    probe_park_third();
+    for (;;) {
+        pause();
+    }
+    return arg;
+}
+
+static pthread_t interrupted;
+
+static void poke(void) {
+    pthread_kill(interrupted, SIGUSR1);
+}
+
+static void ignore(int signal) {
+    (void)signal;
+}
+
+// The same with two more threads that the exec has parked, one with no entry
+// and one from the entry of a signal: neither takes an entry for the core,
+// which holds their registers all the same.
+static void beside_exec_parked(void) {
+    start_crasher();
+    struct sigaction action = {.sa_handler = ignore};
+    CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
+    pthread_t a;
+    CHECK(pthread_create(&a, NULL, parker, NULL) == 0);
+    CHECK(sem_wait(&ready) == 0);
+    CHECK(pthread_create(&interrupted, NULL, probe_waiter, NULL) == 0);
+    CHECK(sem_wait(&ready) == 0);
+    probe_want_parked(poke);
     probe_crash_beside(&crash_now, 0);
     char *argv[] = {"core-child", "exit", NULL};
     char *envp[] = {NULL};
@@ -670,6 +715,16 @@ static void cases(void) {
     CHECK(threads_held(core_name(end.child)) == 2);
     file_of(end.child, geteuid());
     printf("core-probe: core of a crash beside an exec ok\n");
+    end = crash(beside_exec_parked);
+    died(end, SIGSEGV, 1);
+    int registers = threads_held(core_name(end.child));
+    if (registers != 4) {
+        printf("core-probe: %d threads with registers beside a parked one\n",
+               registers);
+    }
+    CHECK(registers == 4);
+    file_of(end.child, geteuid());
+    printf("core-probe: registers of a parked thread ok\n");
     end = crash(beside_fork);
     died(end, SIGSEGV, 1);
     int parked = threads_held(core_name(end.child));
