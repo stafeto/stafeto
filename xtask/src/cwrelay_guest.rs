@@ -447,27 +447,6 @@ fn run(
     relibc()?;
     crate::probe_ca::ensure(false)?;
     let kernel = probe_kernel(programs(Kind::Mirror))?;
-    let stamps = build(Variant::Stamps)?;
-    let image = build_boot_image(IMAGE, programs(Kind::Mirror), BOOT_PROFILE)?;
-    let early = build_boot_image(EARLY_IMAGE, programs(Kind::Early), BOOT_PROFILE)?;
-    let plain = build_boot_image(Kind::Plain.image(), programs(Kind::Plain), BOOT_PROFILE)?;
-    let traced = build_boot_image(Kind::Traced.image(), programs(Kind::Traced), BOOT_PROFILE)?;
-    let ring = build_boot_image(
-        Kind::BreakRing.image(),
-        programs(Kind::BreakRing),
-        BOOT_PROFILE,
-    )?;
-    let poll = build_boot_image(
-        Kind::BreakPoll.image(),
-        programs(Kind::BreakPoll),
-        BOOT_PROFILE,
-    )?;
-    let restart = build_boot_image(Kind::Restart.image(), programs(Kind::Restart), BOOT_PROFILE)?;
-    let delta = build_boot_image(
-        Kind::BreakDelta.image(),
-        programs(Kind::BreakDelta),
-        BOOT_PROFILE,
-    )?;
     let started = Instant::now();
     // STAFETO_CWRELAY_ONLY=off|binary|early|plain|slow|ring|poll|delta|restart|boot-log-break|on|traced (a comma list) runs one boot, for work on it.
     let only = std::env::var("STAFETO_CWRELAY_ONLY").ok();
@@ -478,41 +457,46 @@ fn run(
                 .is_none_or(|o| o.split(',').any(|x| x == name))
     };
     let (k, e) = (&kernel.image, &kernel.elf);
+    // Each boot builds the image it starts, so that a part of the probe (`PARTS`) builds only
+    // its own; Cargo builds an image that another boot of the run already asked for at once.
+    let of = |kind: Kind| build_boot_image(kind.image(), programs(kind), BOOT_PROFILE);
+    let mirror = || build_boot_image(IMAGE, programs(Kind::Mirror), BOOT_PROFILE);
     if wanted("off") {
-        off(machine, k, e, &image)?;
+        off(machine, k, e, &mirror()?)?;
     }
     if wanted("binary") {
-        binary(machine, k, e, &image)?;
+        binary(machine, k, e, &mirror()?)?;
     }
     if wanted("early") {
-        early_failure(machine, k, e, &early)?;
+        early_failure(machine, k, e, &of(Kind::Early)?)?;
     }
     if wanted("plain") {
-        plain_feed(machine, k, e, &plain)?;
+        plain_feed(machine, k, e, &of(Kind::Plain)?)?;
     }
     if wanted("on") {
-        on(machine, k, e, &image)?;
+        on(machine, k, e, &mirror()?)?;
     }
     if wanted("slow") {
-        slow_start(machine, k, e, &image, "slow")?;
+        slow_start(machine, k, e, &mirror()?, "slow")?;
     }
     if wanted("ring") {
-        slow_start(machine, k, e, &ring, "ring")?;
+        slow_start(machine, k, e, &of(Kind::BreakRing)?, "ring")?;
     }
     if wanted("poll") {
-        slow_start(machine, k, e, &poll, "poll")?;
+        slow_start(machine, k, e, &of(Kind::BreakPoll)?, "poll")?;
     }
     if wanted("delta") {
-        metrics::delta_break(machine, k, e, &delta)?;
+        metrics::delta_break(machine, k, e, &of(Kind::BreakDelta)?)?;
     }
     if wanted("restart") {
-        driver_restart(machine, k, e, &restart)?;
+        driver_restart(machine, k, e, &of(Kind::Restart)?)?;
     }
     if wanted("boot-log-break") {
-        boot_log_break(machine, &image)?;
+        boot_log_break(machine, &mirror()?)?;
     }
     if wanted("traced") {
-        traced_run(machine, &stamps.image, &stamps.elf, &traced)?;
+        let stamps = build(Variant::Stamps)?;
+        traced_run(machine, &stamps.image, &stamps.elf, &of(Kind::Traced)?)?;
     }
     println!(
         "net-cwrelay passed in {:.0} s on {}",
