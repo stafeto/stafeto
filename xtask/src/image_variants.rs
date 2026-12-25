@@ -59,18 +59,13 @@ const VARIANTS: [Variant; 12] = [
 
 /// The steps of ci and the variants each builds. A step stays within about 250 s on a runner,
 /// so that the shares of a full run can hold it.
-pub(crate) const UNITS: [(&str, &[&str]); 5] = [
+pub(crate) const UNITS: [(&str, &[&str]); 6] = [
     ("image variants aws", &["aws", "aws-plain"]),
     ("image variants otel", &["aws-otel", "aws-cost"]),
+    ("image variants captures", &["aws-profile", "aws-trace"]),
     (
-        "image variants captures",
-        &[
-            "aws-profile",
-            "aws-trace",
-            "aws-wake",
-            "aws-all-cpus",
-            "aws-layer-time",
-        ],
+        "image variants options",
+        &["aws-wake", "aws-all-cpus", "aws-layer-time"],
     ),
     ("image variants base", &["base"]),
     ("image variants full", &["full", "pi5"]),
