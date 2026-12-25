@@ -12349,8 +12349,10 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 /// pays for the code of the static `posix-procs`, holds 11 pages more of it:
 /// code 229 to 236, read-only data 54 to 58 (measured on d681677b8 and the
 /// branch, where the base parent is 577 pages). 588 are twelve pages over the
-/// 576.
-const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 12;
+/// 576. With the follow-ups of the core files (#1333: the frame of a handler with
+/// `SA_SIGINFO` and the wait for the stop of the other threads) it holds one page
+/// more, 589, measured in the full run of batch 104 against 588 on its base.
+const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 13;
 /// The most pages of a process of the names workload whose program's code is
 /// there already: every process after the first. A core dumper maps nothing
 /// in a process with no dumps on.
@@ -21541,8 +21543,8 @@ mod tests {
         assert!(with(worker(1, 280)).is_ok());
         assert!(with(worker(1, 281)).is_err());
         // Nine tenths of the quota and SNAPSHOT_BUDGET_GROWTH_PAGES pages more.
-        assert!(check_process_memory_reserve(&[workload(192, 200)]).is_ok());
-        assert!(check_process_memory_reserve(&[workload(193, 200)]).is_err());
+        assert!(check_process_memory_reserve(&[workload(193, 200)]).is_ok());
+        assert!(check_process_memory_reserve(&[workload(194, 200)]).is_err());
         assert!(check_process_memory_reserve(&[workload(0, 0)]).is_err());
         assert!(check_process_memory_reserve(&[]).is_err());
         assert!(check_process_memory_reserve(&[boundary(99, 100)]).is_err());
