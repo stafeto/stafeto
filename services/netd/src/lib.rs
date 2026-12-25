@@ -13,6 +13,7 @@ pub mod births;
 pub mod books;
 pub mod buffers;
 pub mod bypass;
+pub mod census;
 pub mod chains;
 pub mod choose;
 pub mod config;

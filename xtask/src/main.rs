@@ -20143,6 +20143,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/break-switch-timer-cancel",
     "netd/break-epoch-unconfirmed",
     "netd/break-net-bytes-consumer",
+    "netd/break-conn-scan-whole",
     "netd/switch-period-trace",
     "layerd/probe-slow-copy",
     "layerd/break-layerd-copy-full-starting",

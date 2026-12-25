@@ -14,7 +14,7 @@ use super::*;
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
 /// (package, feature, the test that must fail, words of its failure).
-pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 64] = [
+pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 65] = [
     (
         "pci",
         "break-measure-console",
@@ -380,6 +380,12 @@ pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 64] = [
         "break-epoch-unconfirmed",
         "enawire::tests::a_reset_waits_for_the_step_the_budget_cut",
         "the admin side reset the device under a step of the old pair",
+    ),
+    (
+        "netd",
+        "break-conn-scan-whole",
+        "census::tests::a_step_looks_at_one_portion",
+        "a step looked at",
     ),
     (
         "netd",

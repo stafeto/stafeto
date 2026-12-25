@@ -16,6 +16,16 @@ pub const UPTIME: Name = ("system.uptime", "s");
 pub const NETWORK_IO: Name = ("system.network.io", "By");
 pub const NETWORK_PACKETS: Name = ("system.network.packet.count", "{packet}");
 pub const NETWORK_DROPPED: Name = ("system.network.packet.dropped", "{packet}");
+pub const CONNECTION_COUNT: Name = ("system.network.connection.count", "{connection}");
+pub const FLOW_COUNT: Name = ("stafeto.network.flow.count", "{flow}");
+/// The values of `network.connection.state`, in the order of `Connections::states`.
+pub const CONNECTION_STATES: [&str; 5] = [
+    "listen",
+    "established",
+    "syn_received",
+    "close_wait",
+    "time_wait",
+];
 
 /// The counters of the reporter itself, gauges, in the order of `Own`.
 pub const OWN: [&str; 15] = [
