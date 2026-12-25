@@ -711,6 +711,9 @@ static void cases(void) {
     printf("core-probe: core of a program with libc.so ok, %lld ms\n", end.took);
 
     end = crash(beside_exec);
+    if (!WIFSIGNALED(end.status) || !WCOREDUMP(end.status)) {
+        printf("core-probe: an exec went past a crash beside it\n");
+    }
     died(end, SIGSEGV, 1);
     CHECK(threads_held(core_name(end.child)) == 2);
     file_of(end.child, geteuid());

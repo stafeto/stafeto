@@ -20,6 +20,9 @@ pub struct Registers {
     pub v: [u128; 32],
     pub fpsr: u32,
     pub fpcr: u32,
+    /// The target has no FP and SIMD registers of the thread: `v`, `fpsr` and
+    /// `fpcr` are shown as unknown and take no write.
+    pub no_fp: bool,
 }
 
 /// The target refuses: the number goes to the debugger as `E xx`.

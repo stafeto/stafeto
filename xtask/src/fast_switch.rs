@@ -1756,7 +1756,7 @@ fn parse_spin(line: &str) -> Option<Spin> {
 }
 
 /// A free UDP port of the host.
-fn free_udp_port() -> Result<u16, String> {
+pub(crate) fn free_udp_port() -> Result<u16, String> {
     let socket =
         std::net::UdpSocket::bind("127.0.0.1:0").map_err(|e| format!("a UDP port: {e}"))?;
     Ok(socket.local_addr().map_err(|e| e.to_string())?.port())

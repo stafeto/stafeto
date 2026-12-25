@@ -634,6 +634,79 @@ pub struct Switch {
 #[cfg(feature = "switch-response")]
 pub static RESPONSE: netd::response::Recorder = netd::response::Recorder::new();
 
+/// The activations of the switch thread (`netd::demand`), which the main thread arms and says.
+#[cfg(feature = "demand-record")]
+pub static DEMAND: netd::demand::Recorder<DEMAND_RECORDS> = netd::demand::Recorder::new();
+#[cfg(all(feature = "demand-record", not(feature = "break-demand-ring-small")))]
+const DEMAND_RECORDS: usize = 1 << 17;
+/// Deliberate break (`cargo xtask netd-demand break`): a ring too short for its run, which must
+/// say its drops and give no maximum.
+#[cfg(feature = "break-demand-ring-small")]
+const DEMAND_RECORDS: usize = 64;
+/// The ticks the records themselves took, from the clock read of a block to the end of the push.
+#[cfg(feature = "demand-record")]
+pub static DEMAND_COST: AtomicU64 = AtomicU64::new(0);
+/// The ticks of the window so far, charged at the thread's own level (`BudgetInfo::ran`) and at
+/// any level (`thread_ran`): the report says the difference, the time at `low`.
+#[cfg(feature = "demand-record")]
+pub static DEMAND_OWN: AtomicU64 = AtomicU64::new(0);
+#[cfg(feature = "demand-record")]
+pub static DEMAND_ALL: AtomicU64 = AtomicU64::new(0);
+
+/// What the switch thread keeps between two activations for the record: its time and the
+/// budget's numbers at the end of the one before; `ran` 0 before the first of a window.
+#[cfg(feature = "demand-record")]
+#[derive(Default)]
+struct DemandLast {
+    thread: Option<Handle<Thread>>,
+    ran: u64,
+    own_first: u64,
+    overruns: u64,
+}
+
+#[cfg(feature = "demand-record")]
+impl DemandLast {
+    /// The activation that woke at `wake` is over: one record, at the price of two calls of the
+    /// kernel (the thread's time and its budget).
+    fn end(&mut self, wake: u64) {
+        if !DEMAND.on() {
+            self.ran = 0;
+            return;
+        }
+        let block = rt::time::now();
+        let ran = self
+            .thread
+            .as_ref()
+            .and_then(|t| sys::thread_ran(t).ok())
+            .unwrap_or(0);
+        let raw = BUDGET.load(Ordering::Relaxed);
+        let info = (raw != 0)
+            .then(|| sys::budget_info(&Handle::<Budget>::borrowed(abi::Handle(raw))).ok())
+            .flatten();
+        // The kernel adds to the budget's count when the thread is taken off the CPU, so a read
+        // holds the time up to the last such moment; a window's sum is the difference of two.
+        let (own, overruns) = info.map_or((0, 0), |i| (i.ran, i.overruns));
+        if self.ran == 0 {
+            self.own_first = own;
+        } else {
+            let charged = ran.saturating_sub(self.ran);
+            let cut =
+                info.is_some_and(|i| i.state == abi::BUDGET_GONE) || overruns != self.overruns;
+            DEMAND.push(netd::demand::Activation {
+                wake,
+                block,
+                charged: charged.try_into().unwrap_or(u32::MAX),
+                flags: if cut { netd::demand::CUT } else { 0 },
+            });
+            DEMAND_ALL.fetch_add(charged, Ordering::Relaxed);
+            DEMAND_OWN.store(own.saturating_sub(self.own_first), Ordering::Relaxed);
+            DEMAND_COST.fetch_add(rt::time::now().saturating_sub(block), Ordering::Relaxed);
+        }
+        self.ran = ran;
+        self.overruns = overruns;
+    }
+}
+
 /// What the steps of the switch thread did in each period (`netd::periodtrace`), which the
 /// service's main thread reads when the probe asks.
 #[cfg(feature = "switch-period-trace")]
@@ -641,7 +714,7 @@ pub static PERIOD_TRACE: netd::periodtrace::Recorder = netd::periodtrace::Record
 
 /// The raw handle of the switch thread's time budget, which the service's main thread reads for
 /// the times the budget ran out (the report's `spent`); 0 for a switch with no budget.
-#[cfg(feature = "switch-response")]
+#[cfg(any(feature = "switch-response", feature = "demand-record"))]
 pub static BUDGET: AtomicU64 = AtomicU64::new(0);
 
 /// The step of the switch that stopped the rings of the kernel's time stamps (the feature
@@ -2573,6 +2646,11 @@ extern "C" fn run(_: u64) -> ! {
     }
     // The line opens once the queues are up.
     virtio_mmio::reopen(&switch.irq);
+    #[cfg(feature = "demand-record")]
+    let mut demand = DemandLast {
+        thread: sys::self_thread().ok(),
+        ..DemandLast::default()
+    };
     // The period the thread is in (`netd::response`): released by the timer's deadline or by the
     // moment the thread took an interrupt or a notification.
     loop {
@@ -2626,6 +2704,8 @@ extern "C" fn run(_: u64) -> ! {
             profile::count(Counter::Irq);
         }
         trace::point(P_N_WAKE, 1 + u32::from(!interrupt));
+        #[cfg(feature = "demand-record")]
+        let woke = rt::time::now();
         drive(switch, interrupt);
         // The probe's line, for the check that a doorbell serves many frames
         // of a burst (xtask `net_probe::bells_serve_frames`): every 500 frames.
@@ -2640,5 +2720,7 @@ extern "C" fn run(_: u64) -> ! {
         // The period is over: one read of the clock, the record, and the thread blocks.
         #[cfg(feature = "switch-response")]
         mark.end(&RESPONSE, now_ns());
+        #[cfg(feature = "demand-record")]
+        demand.end(woke);
     }
 }

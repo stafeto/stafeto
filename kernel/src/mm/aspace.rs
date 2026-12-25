@@ -501,6 +501,7 @@ impl AddressSpace {
         SpaceRelease {
             tables: tables.into_release(),
             spent: false,
+            #[cfg(feature = "asid-probe")]
             root,
             tag,
             asid_gone: AtomicBool::new(false),
@@ -544,7 +545,7 @@ pub struct SpaceRelease {
     /// Every table went back.
     spent: bool,
     /// The root of the tables, which the probe kernel looks for in TTBR0.
-    #[cfg_attr(not(feature = "asid-probe"), allow(dead_code))]
+    #[cfg(feature = "asid-probe")]
     root: u64,
     /// The ASID of the space, until `drop_asid`.
     tag: AsidTag,

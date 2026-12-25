@@ -454,7 +454,8 @@ mod tests {
         );
         let _ = writeln!(
             t,
-            "obj        {n} CPUs, 16000 sections: exclusion ok, longest wait 5 ticks"
+            "obj        {n} CPUs, {} sections: exclusion ok, longest wait 5 ticks",
+            2_000 * n
         );
         let _ = writeln!(t, "qsbr       {n} CPUs: a period ended after 3 ticks");
         let _ = writeln!(t, "smp: {n} CPUs, threads ran together on every CPU");

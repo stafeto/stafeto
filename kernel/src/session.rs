@@ -15,6 +15,8 @@
 //! process that ended, or as receive, the stage Close or the end of its
 //! thread takes the last such request, CLIENT_GONE goes into its slot while
 //! the channel is open (spec 5.3, 6.8): after every request of the label.
+//! For a receiver of this CPU that has a budget it goes in a portion of
+//! cleanup of the session's own (`release`, `clean`).
 //! A session lives while references to it are left: its copies, the one
 //! `create` hands out, and its slot's while the slot stands in the
 //! channel's queue (spec 6.5), which receive and the channel's stage Close
@@ -44,6 +46,9 @@ pub struct Session {
     payer: NonNull<Process>,
     /// Its place in the cleanup queue once nothing refers to it.
     cleanup: Item,
+    /// The last copy went, and CLIENT_GONE waits for the portion the
+    /// session is queued for, which holds that copy's reference.
+    gone_waits: bool,
 }
 
 // SAFETY: sessions are reached under the kernel's rules (spec 8.1): the OBJ
@@ -74,6 +79,7 @@ pub fn create(
         copies: 0,
         payer,
         cleanup: Item::new(),
+        gone_waits: false,
     };
     let s = process::paid_alloc(payer, session).inspect_err(|_| channel::remove_source(c))?;
     // SAFETY: the session was just made, and nothing else refers to it.
@@ -141,7 +147,11 @@ pub fn retain(s: NonNull<Session>, rights: Rights) {
 /// CLIENT_GONE, bit 63, into the session's slot (spec 5.3, 6.8), where it
 /// merges with the bits not yet received; a closed channel gets nothing
 /// (channel::post). Then the copy's reference goes (`unref`), and with
-/// nothing left the session goes. Runs inside the caller's section. O(1).
+/// nothing left the session goes. Where the post would wake a receiver with
+/// a budget (`Source::wake_later`), the session goes to the cleanup queue
+/// with the copy's reference, and its portion posts (`clean`): a section
+/// that lets several last copies go wakes none of those receivers. Runs
+/// inside the caller's section. O(1).
 ///
 /// # Safety
 /// The copy was the caller's, and it is gone.
@@ -159,6 +169,14 @@ pub unsafe fn release(s: NonNull<Session>, rights: Rights, cause: u8) {
             .checked_sub(1)
             .must("a session's handle is released once too often");
         if (*p).copies == 0 {
+            if let Some(level) = Source::wake_later(source(s), cause) {
+                // The copy's reference goes to the queue: the item is free,
+                // since that reference kept the session out of it.
+                (*p).gone_waits = true;
+                let item = NonNull::new_unchecked(&raw mut (*p).cleanup);
+                cleanup::enqueue(item, Object::Session(s), level);
+                return;
+            }
             // PEER_CLOSED: the session goes at once (spec 5.3).
             let _ = Source::post(source(s), CLIENT_GONE, cause);
         }
@@ -202,20 +220,29 @@ pub fn notify(s: NonNull<Session>, bits: u64, cause: u8) -> Result<(), Error> {
     unsafe { Source::post(source(s), bits, cause) }
 }
 
-/// The portion of a session nothing refers to (cleanup::portion), at
-/// `level`: its source goes, which gives its slot in the channel back and
-/// lets the channel go (Source::detach), its place goes back to the
-/// payer's pool, and then the reference to the payer's shell goes; each
-/// may queue what it held at `level`. Its slot is in no queue: a queued
-/// slot holds the session. O(1).
+/// The portion of a session in the cleanup queue (cleanup::portion), at
+/// `level`. A session whose CLIENT_GONE waits (`release`) posts it, with
+/// what has happened to the channel and its receiver since then, and lets
+/// the reference go that the queue held. Any other session here has
+/// nothing that refers to it: its source goes, which gives its slot in the
+/// channel back and lets the channel go (Source::detach), its place goes
+/// back to the payer's pool, and then the reference to the payer's shell
+/// goes; each may queue what it held at `level`. Its slot is in no queue:
+/// a queued slot holds the session. O(1).
 ///
 /// # Safety
-/// Nothing refers to the session, and it is in no queue.
+/// The session came out of the cleanup queue.
 pub unsafe fn clean(s: NonNull<Session>, level: u8) {
     // SAFETY: the caller's promise; nothing uses the session afterwards;
     // the payer's pool is there, since the session holds the payer's
     // shell, whose reference goes last.
     unsafe {
+        if (*s.as_ptr()).gone_waits {
+            (*s.as_ptr()).gone_waits = false;
+            let _ = Source::post(source(s), CLIENT_GONE, level);
+            unref(s, level);
+            return;
+        }
         let payer = (*s.as_ptr()).payer;
         (*s.as_ptr()).source.detach(level);
         process::paid_free(payer, s);

@@ -90,6 +90,12 @@ extern "C" fn probe_want_parked(poke: extern "C" fn()) {
     POKE.store(poke as usize, core::sync::atomic::Ordering::Release);
 }
 
+/// `crash_beside` before a scan, which then finds the dumper in its wait.
+extern "C" fn crash_before_scan() {
+    crash_beside();
+    posix_abi::signals::races::settle_next_scan();
+}
+
 /// Arms `crash_beside` for the next exec or fork: before its scan of the
 /// threads with `release` 0, before the release of its stop otherwise.
 ///
@@ -99,7 +105,7 @@ extern "C" fn probe_want_parked(poke: extern "C" fn()) {
 unsafe extern "C" fn probe_crash_beside(go: *mut core::ffi::c_int, release: core::ffi::c_int) {
     GO.store(go as usize, core::sync::atomic::Ordering::Release);
     if release == 0 {
-        posix_abi::signals::races::before_scan(crash_beside);
+        posix_abi::signals::races::before_scan(crash_before_scan);
     } else {
         posix_abi::signals::races::before_release(crash_beside);
     }

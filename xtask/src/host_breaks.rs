@@ -767,25 +767,35 @@ pub(crate) fn datafs_breaks(named: &[String]) -> Result<(), String> {
     datafs_caught(chosen)
 }
 
-/// The host tests of one of the two jobs `deep datafs-N` (`part` 0 or 1): together they are the
-/// two runs of `datafs_test_runs`. The first has the heavy test that walks a whole disk, which
-/// takes more than the others of the crate together; the second has every other test.
+/// The breaks of `lib/datafs` of each job `deep datafs-N`, as places in `DATAFS_BREAKS`: the
+/// job with no host test of its own takes the most.
+pub(crate) const DATAFS_DEEP_BREAKS: [std::ops::Range<usize>; 3] =
+    [0..6, 6..21, 21..DATAFS_BREAKS.len()];
+
+/// The host tests of one job `deep datafs-N` (`part` 0, 1 or 2): together they are the two runs
+/// of `datafs_test_runs`, so that the three jobs end near each other. The first has the heavy
+/// test that walks a whole disk, which takes the most time of them and runs its cases side by
+/// side; the second every other test, and the third none.
 pub(crate) fn datafs_deep_runs(part: usize) -> Vec<Vec<String>> {
     let [rest, mut heavy] = datafs_test_runs();
     let walk = DATAFS_HEAVY_TESTS[0];
-    if part == 0 {
-        heavy.retain(|a| !DATAFS_HEAVY_TESTS[1..].contains(&a.as_str()));
-        vec![heavy]
-    } else {
-        heavy.retain(|a| a != walk);
-        vec![rest, heavy]
+    match part {
+        0 => {
+            heavy.retain(|a| !DATAFS_HEAVY_TESTS[1..].contains(&a.as_str()));
+            vec![heavy]
+        }
+        1 => {
+            heavy.retain(|a| a != walk);
+            vec![rest, heavy]
+        }
+        _ => Vec::new(),
     }
 }
 
 /// One job of `deep`: its host tests of `lib/datafs` pass with no break, then each break named
 /// fails its test.
-pub(crate) fn datafs_deep(part: usize, named: &[String]) -> Result<(), String> {
-    let chosen = datafs_breaks_chosen(named)?;
+pub(crate) fn datafs_deep(part: usize) -> Result<(), String> {
+    let chosen = DATAFS_BREAKS[DATAFS_DEEP_BREAKS[part].clone()].to_vec();
     for words in datafs_deep_runs(part) {
         run_cmd(cargo().args(&words))?;
     }
@@ -809,6 +819,60 @@ pub(crate) fn nvme_breaks() -> Result<(), String> {
         let args = ["-p", "nvme", "--lib", "--features", feature];
         caught::host_break(&args, test, words)?;
         println!("nvme-breaks: {feature} is caught by {test}");
+    }
+    Ok(())
+}
+
+/// The deliberate breaks of the rules of `Method::Debug` (`cargo xtask debug-rule-breaks`): each
+/// leaves out one rule of `posix_process_service::debug`. Each row: the feature, the test that
+/// must fail, words of its failure.
+const DEBUG_RULE_BREAKS: [(&str, &str, &str); 7] = [
+    (
+        "break-debug-any-uid",
+        "debug::tests::the_superuser_debugs_a_program_beside_it_and_nobody_else_does",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-debug-ancestor",
+        "debug::tests::the_caller_its_ancestors_and_its_group_are_refused",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-debug-group",
+        "debug::tests::the_caller_its_ancestors_and_its_group_are_refused",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-debug-loading",
+        "debug::tests::a_target_between_images_is_asked_again_and_an_ended_one_is_no_process",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-debug-init-started",
+        "debug::tests::a_program_init_started_is_refused_and_its_children_are_not",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-debug-second-session",
+        "debug::tests::one_session_for_a_caller",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-debug-fifth-session",
+        "debug::tests::four_callers_hold_sessions_and_a_fifth_waits_for_one_of_them",
+        "assertion `left == right` failed",
+    ),
+];
+
+pub(crate) fn debug_rule_breaks() -> Result<(), String> {
+    const PACKAGE: &str = "posix-process-service";
+    let mut ok = cargo();
+    ok.args(["test", "--package", PACKAGE, "--lib", "--features", "debug"]);
+    run_cmd(&mut ok)?;
+    for (feature, test, words) in DEBUG_RULE_BREAKS {
+        let args = ["-p", PACKAGE, "--lib", "--features", feature];
+        caught::host_break(&args, test, words)?;
+        println!("debug-rule-breaks: {feature} is caught by {test}");
     }
     Ok(())
 }

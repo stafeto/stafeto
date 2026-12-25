@@ -137,6 +137,7 @@ pub fn settle_level(block: &Block, set: impl FnMut(u8)) {
 
 /// Puts the calling thread, with `block`, back at its own level after the mark of its last
 /// section went.
+#[inline(always)]
 fn restore_level(block: &Block) {
     raising::leave(&mut Sides {
         block,

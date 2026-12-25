@@ -52,7 +52,7 @@ mod time;
 mod upcall;
 
 use budget::{budget_create, thread_bind_budget};
-use debug::{debug_attach, debug_control};
+use debug::{debug_attach, debug_control, debug_memory, debug_registers};
 use devices::{device_window_create, dma_pin, dma_unpin, irq_ack, irq_bind, msi_create};
 use handles::{handle_close, handle_duplicate};
 use info::{debug_write, object_info};
@@ -248,6 +248,10 @@ fn dispatch_inner(thread: NonNull<Thread>, number: u16) {
         return go_on(thread, long, number);
     }
     let args = args_of(thread);
+    // An arm gives its result to the tail below, which writes it. An arm that
+    // returns has a handler that writes the result itself: once on each path
+    // that ends the call, before another thread can run; none when the call
+    // waits, starts over or replaces the registers (thread_upcall_return).
     let result = match Call::from_number(number) {
         Some(Call::HandleClose) => objects(|| handle_close(thread, &args)),
         Some(Call::HandleDuplicate) => objects(|| handle_duplicate(thread, &args)),
@@ -284,6 +288,8 @@ fn dispatch_inner(thread: NonNull<Thread>, number: u16) {
         Some(Call::ProcessControl) => return process_control_waited(thread, &args),
         Some(Call::DebugAttach) => objects(|| debug_attach(thread, &args)),
         Some(Call::DebugControl) => return debug_control(thread, &args),
+        Some(Call::DebugRegisters) => objects(|| debug_registers(thread, &args)),
+        Some(Call::DebugMemory) => return debug_memory(thread, &args),
         Some(Call::ProcessExit) => process_exit(thread, &args, crate::obj::lock()),
         Some(Call::ThreadCreate) => objects(|| thread_create(thread, &args)),
         Some(Call::ThreadStart) => objects(|| thread_start(thread, &args)),
@@ -476,6 +482,9 @@ pub(super) fn go_on(thread: NonNull<Thread>, long: Long, number: u16) {
         Long::Receive(handle) => messages::receive_second(thread, handle, entry),
         Long::Commit { .. } => mem::commit_portions(thread, long, entry),
         Long::DebugStop { session, cpus } => debug::stop_wait(thread, session, cpus),
+        Long::DebugPatch { .. } | Long::DebugWrite { .. } => {
+            debug::debug_memory_second(thread, &args_of(thread), long, entry)
+        }
         Long::Pass { .. } => unreachable!("a pass ended above"),
     }
 }

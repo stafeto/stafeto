@@ -38,7 +38,12 @@ bounded, and how to measure them.
   writer loses it to another CPU, as for the ticket of `OBJ`.
 - The boot CPU runs on a stack in the image. The stack of each other CPU is a
   block of 128 KiB taken from the frames at boot, for the CPUs that the device
-  tree lists, up to `MAX_CPUS`. The block is mapped at the CPU's stack slot:
+  tree lists, up to `MAX_CPUS`. Which CPUs those are is chosen before any
+  block is taken, so a CPU left out costs no memory: a GICv2 takes 8 CPUs,
+  and a GICv3 takes a CPU that has a redistributor frame in the window the
+  kernel maps and, unless both ends have the range selector of SGIs (RSS), an
+  Aff0 below 16. The boot log says `N CPUs left out` with the reason
+  (`cargo xtask smp-left-out`). The block is mapped at the CPU's stack slot:
   the 64 KiB stack at the top, one guard page of 4 KiB right below it, which
   is not mapped, and below that the CPU's emergency stack of 8 KiB; the rest
   of the block is mapped and unused. A CPU whose block cannot be
