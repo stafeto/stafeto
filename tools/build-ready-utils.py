@@ -34,6 +34,7 @@ import shutil
 import subprocess
 import tarfile
 
+import buildlog
 import netfetch
 import pkgdesc
 
@@ -254,7 +255,7 @@ class Build:
             result = subprocess.run([str(a) for a in args], cwd=cwd, stdout=log,
                                     stderr=subprocess.STDOUT, env=env)
         if result.returncode:
-            print("\n".join(self.log.read_text(errors="replace").splitlines()[-40:]))
+            buildlog.report(self.log, 40)
             raise SystemExit(f"command failed: {' '.join(map(str, args))}")
 
     def compile(self, source: Path, out: Path, *extra: str, cwd: Path | None = None) -> None:

@@ -25,6 +25,7 @@ pub mod filecache;
 #[cfg(feature = "close-probe")]
 pub use close_driver::{Probe as CloseProbe, probe_hook as probe_close_hook};
 pub mod constants;
+pub mod coredump;
 mod fifo_io;
 pub mod fork;
 mod handlers;

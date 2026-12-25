@@ -7774,6 +7774,7 @@ pub fn teardown_portions_are_measured(_: &Boot) -> Result<(), &'static str> {
     let shell = timer::now() - start;
     cleanup::drain();
     let session_buffers = session_buffers_ticks()?;
+    lone_buffer_thread_clean()?;
     let session_handles = session_handles_ticks()?;
     let (_, one_level, any_one) = threads_teardown(Crowd::Ready { spread: false }, false)?;
     let (_, spread, any_spread) = threads_teardown(Crowd::Ready { spread: true }, false)?;
@@ -8230,6 +8231,39 @@ impl Listeners {
         unsafe { process::release(self.owner, CAUSE) };
         cleanup::drain();
     }
+}
+
+/// The clean of a thread along its longest course (#1315): the frame of its
+/// buffer is alone in its block of MAX_ORDER frames, so its free merges
+/// MAX_ORDER times, and the thread holds the last reference of its process,
+/// whose teardown starts there. The other tests reach this course as far as
+/// the places of their frames happen to let them.
+#[cfg(feature = "icount")]
+fn lone_buffer_thread_clean() -> Result<(), &'static str> {
+    let free = phys::free_frames() + pages::taken() as u64;
+    let p = process::create_root(QUOTA, 16, CEILING).map_err(|_| "no process")?;
+    let thread = thread::create(p, USER_VA, USER_VA, 0, 10, Policy::Fifo).map_err(|_| "no thread");
+    let given = thread.and_then(|t| {
+        let apart = Apart::take()?;
+        let given = thread::give_buffer(t, BUFFER as usize).map_err(|_| "no buffer");
+        apart.spread();
+        let alone =
+            process::translate(p, BUFFER as usize).is_some_and(|(pa, _)| pa.is_multiple_of(BLOCK));
+        apart.rejoin();
+        given.and_then(|()| check(alone, "the buffer's frame is not alone in its block"))
+    });
+    // SAFETY: the test owns both references; the process's goes first.
+    unsafe { process::release(p, CAUSE) };
+    if let Ok(t) = thread {
+        // SAFETY: as above.
+        unsafe { thread::release(t, CAUSE) };
+    }
+    cleanup::drain();
+    given?;
+    check(
+        phys::free_frames() + pages::taken() as u64 == free,
+        "the clean of a lone buffer kept frames",
+    )
 }
 
 /// session_buffers of `teardown_portions_are_measured`: the portion of the
@@ -13338,7 +13372,8 @@ pub fn unbinding_a_server_on_loan_charges_the_open_stint_to_the_client(
     })
 }
 
-/// The servers a thread lifted follow its level when its budget leaves it
+/// A debt leaves a waiting client at its level until the wake (spec 8). The
+/// servers a thread lifted follow its level when its budget leaves it
 /// (spec 6.6, 8): the client is demoted while it waits for its reply, its
 /// server works at the level the client had when the request was taken, and
 /// the client's base rises while it is held down; the unbind brings the client
@@ -13346,20 +13381,30 @@ pub fn unbinding_a_server_on_loan_charges_the_open_stint_to_the_client(
 pub fn unbinding_a_client_lifts_the_server_that_works_for_it(_: &Boot) -> Result<(), &'static str> {
     with_holder(true, |h, _| {
         let c = h.client_budget.ok_or("no budget")?;
-        // The client waits for its reply; the debt of its server's work
-        // exhausts its budget, and it falls to `low`.
-        let now = timer::now();
-        // SAFETY: the client waits; the scheduler's threads are alive.
-        sched::locked(|k| unsafe { k.s.owe(h.t, 20 * CLIENT_C, now) });
+        // The client waits for its reply; the debts of its server's work use
+        // up its budget, and it keeps its level.
+        for _ in 0..2 {
+            // SAFETY: the client waits; the scheduler's threads are alive.
+            sched::locked(|k| unsafe { k.s.owe(h.t, 10 * CLIENT_C) });
+        }
+        check(
+            !is_demoted(h.t) && left_of(c) == 0,
+            "a debt moved a waiting client, or left it capacity",
+        )?;
+        // A bind settles the usage as a wake does: the client falls to `low`.
+        crate::budget::unbind(h.t, c, None, CAUSE).map_err(|_| "the unbind failed")?;
+        crate::budget::bind(h.t, c).map_err(|_| "the budget did not bind again")?;
         check(is_demoted(h.t), "the debt did not demote the client")?;
+        check(
+            crate::budget::entry_deadline(c).is_some(),
+            "a client demoted by its debt has no event",
+        )?;
         sched::set_priority(h.t, 30, Policy::Fifo, false).map_err(|_| "no new base")?;
         check(
             level_of(h.t) == 1 && level_of(h.r) == 5,
             "a demoted client moved with its base",
         )?;
-        crate::budget::unbind(h.t, h.client_budget.ok_or("no budget")?, None, CAUSE)
-            .map_err(|_| "the unbind failed")?;
-        let _ = c;
+        crate::budget::unbind(h.t, c, None, CAUSE).map_err(|_| "the unbind failed")?;
         check(
             level_of(h.t) == 30,
             "a client came off its budget below its base",
@@ -13955,11 +14000,14 @@ pub fn a_request_that_queues_lifts_a_server_that_took_a_notification(
     with_holder(true, |h, others| {
         h.reply()?;
         channel::receive(h.r, h.channel, true).map_err(|_| "the server did not wait")?;
-        // Its budget runs out while it waits (the debt of a request it lent
-        // to), and the post wakes it in the background.
-        let now = timer::now();
+        // It owes its budget away while it waits (the debt of a request it
+        // lent to), and the post wakes it in the background.
+        // A slow host may have spent the budget before the receive, so the
+        // check compares with the state before the debt.
+        let before = is_demoted(h.r);
         // SAFETY: the server waits; the scheduler's threads are alive.
-        sched::locked(|k| unsafe { k.s.owe(h.r, 20 * SERVER_C, now) });
+        sched::locked(|k| unsafe { k.s.owe(h.r, 20 * SERVER_C) });
+        check(is_demoted(h.r) == before, "a debt moved a waiting server")?;
         channel::notify(h.channel, 1, CAUSE).map_err(|_| "no notification")?;
         check(
             level_of(h.r) == 1,
@@ -14245,16 +14293,16 @@ pub fn a_lift_is_not_charged_to_a_sender_that_waits_on_another_channel(
         // The holder names `t3` as its payer, as a stale number would.
         // SAFETY: the test holds both threads; OBJ is the test's section.
         sched::locked(|_| unsafe { thread::set_payer(h.r, t3) });
-        let (before3, now) = (left_of(b3), timer::now());
+        let before3 = left_of(b3);
         // SAFETY: the holder and the senders are alive; `k` is locked.
-        sched::locked(|k| unsafe { channel::pay_loan(k, h.r, 3 * SPIN, now) });
+        sched::locked(|k| unsafe { channel::pay_loan(k, h.r, 3 * SPIN) });
         let kept = left_of(b3) == before3;
         // The sender that queues in this channel takes the payer over (it is
         // above `t3`) and pays.
         let queued = h.queue(t2);
         let before2 = left_of(b2);
         // SAFETY: as above.
-        sched::locked(|k| unsafe { channel::pay_loan(k, h.r, 3 * SPIN, now) });
+        sched::locked(|k| unsafe { channel::pay_loan(k, h.r, 3 * SPIN) });
         let paid = before2 >= left_of(b2) + 3 * SPIN;
         for b in [b3, b2] {
             // SAFETY: the test's reference goes.
@@ -14618,7 +14666,7 @@ pub fn lift_walks_are_measured(_: &Boot) -> Result<(), &'static str> {
                         Chains::spend(t)?;
                         Chains::send(t, ch)?;
                         // SAFETY: `t` waits; the scheduler's threads are alive.
-                        sched::locked(|k| unsafe { k.s.owe(t, Chains::C, timer::now()) });
+                        sched::locked(|k| unsafe { k.s.owe(t, Chains::C) });
                         let old = budget.ok_or("no budget")?;
                         let old_handle = c.insert(Object::Budget(old), Rights::BUDGET)?;
                         let new = if op == 3 {

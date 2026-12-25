@@ -507,15 +507,36 @@ fn icmp(t: &mut Tables, ip: &Ip) -> Decision {
     }
 }
 
+/// What became of a frame that `deliver_wire` handed on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Delivery {
+    /// The stack wants it (a copy for the consumers, if any, is made).
+    Stack,
+    /// It is in the ring of its consumer.
+    Taken,
+    /// Its consumer has no room for it, or is gone.
+    Lost,
+}
+
 /// Carries out a decision on the consumers: the frame goes into the rings
 /// it is for. True when the stack wants it too.
 pub fn deliver(t: &mut Tables, d: Decision, frame: &[u8]) -> bool {
+    deliver_wire(t, d, frame) == Delivery::Stack
+}
+
+/// `deliver` that tells a frame its consumer took from one that was lost there, for the counts
+/// of the wire (#1274).
+pub fn deliver_wire(t: &mut Tables, d: Decision, frame: &[u8]) -> Delivery {
     match d {
         Decision::Consumer { consumer, flags } => {
-            if let Some(c) = t.consumers[usize::from(consumer)].as_mut() {
-                c.ring.deliver(frame, flags);
+            let taken = t.consumers[usize::from(consumer)]
+                .as_mut()
+                .is_some_and(|c| c.ring.deliver(frame, flags));
+            if taken {
+                Delivery::Taken
+            } else {
+                Delivery::Lost
             }
-            false
         }
         Decision::ArpAll => {
             for c in t
@@ -526,11 +547,11 @@ pub fn deliver(t: &mut Tables, d: Decision, frame: &[u8]) -> bool {
             {
                 c.ring.deliver(frame, DONE_ARP_COPY);
             }
-            true
+            Delivery::Stack
         }
         // The caller hands the buffer to the lane of the instance (`switch::Switch`).
-        Decision::Stack | Decision::Instance(_) => true,
-        Decision::Drop(_) => false,
+        Decision::Stack | Decision::Instance(_) => Delivery::Stack,
+        Decision::Drop(_) => Delivery::Lost,
     }
 }
 

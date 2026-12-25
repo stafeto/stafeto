@@ -573,13 +573,14 @@ const ZONES: [(&str, &[u8]); 10] = [
 /// libc-so`, spec 2, 3.12.3), each with its file under target/libc-so: the
 /// shared library itself, the good dynamic programs of tests/posix-so and the
 /// bad ones the loader refuses.
-pub const SHARED: [(&str, &str); 23] = [
+pub const SHARED: [(&str, &str); 24] = [
     ("libc.so", "libc.so"),
     ("so-hello", "probes/so-hello"),
     ("so-image", "probes/so-image"),
     ("so-tls", "probes/so-tls"),
     ("so-tbss", "probes/so-tbss"),
     ("so-tls-rs", "probes/so-tls-rs"),
+    ("core-so", "probes/core-so"),
     ("bad-interp", "probes/bad-interp"),
     ("bad-copy", "probes/bad-copy"),
     ("bad-tls", "probes/bad-tls"),
@@ -621,7 +622,7 @@ fn shared_files() -> Vec<RootFile> {
     // probe alone (fast_probe.rs).
     for (name, _) in SHARED[1..]
         .iter()
-        .filter(|(n, _)| !matches!(*n, "fast-echo" | "switch-probe"))
+        .filter(|(n, _)| !matches!(*n, "fast-echo" | "switch-probe" | "core-so"))
     {
         let path: &'static str = match *name {
             "so-hello" => "/bin/so-hello",
@@ -2396,6 +2397,10 @@ pub const IMAGES: &[&str] = &[
     "boot-cwrelay-ring.img",
     "boot-cwrelay-poll.img",
     "boot-cwrelay-restart.img",
+    "boot-cwrelay-delta.img",
+    "boot-cwrelay-sum.img",
+    "boot-cwrelay-floor.img",
+    "boot-cwrelay-hog.img",
     "boot-net-probe-its.img",
     "boot-net-probe-its-static.img",
     "boot-net-its.img",
@@ -2418,6 +2423,8 @@ pub const IMAGES: &[&str] = &[
     "boot-sporadic.img",
     "boot-posix-procs.img",
     "boot-posix-procs-kept.img",
+    "boot-posix-procs-free.img",
+    "boot-posix-procs-free-break.img",
     "boot-posix-lifetimes.img",
     "boot-posix-lock-rules.img",
     "boot-posix-lock-core.img",
@@ -2659,6 +2666,37 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
     let name = twin(name);
     let mut files = match name {
         "boot-ramfs.img" => ramfs(),
+        // The probe of core files (tests/core-probe): itself as the file its
+        // loader-started copy runs, which can fork; a copy of it that its
+        // caller may run and not read, a set-ID one of another user and a
+        // program on libc.so.
+        "boot-core.img" | "boot-core-break.img" => {
+            let copy = |tag, extra| Source::Variant {
+                program: "posix-procs",
+                tag,
+                extra,
+            };
+            let mut files = vec![
+                dir("/bin"),
+                file("/bin/core-child", 0o755, ROOT, "posix-procs"),
+                of("/bin/core-hidden", 0o711, ROOT, copy("hidden", 4096)),
+                file("/bin/core-so", 0o755, ROOT, "core-so"),
+                of("/bin/core-suid", 0o4755, (1000, 100), copy("setid", 8192)),
+                dir("/dev"),
+            ];
+            files.extend(devices());
+            files.extend(library());
+            files
+        }
+        "boot-core-data.img" => {
+            let mut files = vec![
+                dir("/bin"),
+                file("/bin/core-child", 0o755, ROOT, "posix-data"),
+                dir("/dev"),
+            ];
+            files.extend(devices());
+            files
+        }
         "boot-service-budget.img"
         | "boot-service-budget-1.img"
         | "boot-service-budget-ramfs-unbound.img"
@@ -2783,7 +2821,11 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-cwrelay-traced.img"
         | "boot-cwrelay-ring.img"
         | "boot-cwrelay-poll.img"
-        | "boot-cwrelay-restart.img" => {
+        | "boot-cwrelay-restart.img"
+        | "boot-cwrelay-delta.img"
+        | "boot-cwrelay-sum.img"
+        | "boot-cwrelay-floor.img"
+        | "boot-cwrelay-hog.img" => {
             let mut files = net_files(name);
             files.extend(rc_files());
             for f in files.iter_mut().filter(|f| f.path == "/etc/rc.d/dropbear") {
@@ -3269,6 +3311,8 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         }
         "boot-posix-procs.img"
         | "boot-posix-procs-kept.img"
+        | "boot-posix-procs-free.img"
+        | "boot-posix-procs-free-break.img"
         | "boot-sporadic.img"
         | "boot-posix-jobs.img"
         | "boot-posix-lifetimes.img"
@@ -4587,6 +4631,10 @@ mod tests {
                 "boot-cwrelay-ring.img" => crate::cwrelay_guest::programs(Kind::BreakRing),
                 "boot-cwrelay-poll.img" => crate::cwrelay_guest::programs(Kind::BreakPoll),
                 "boot-cwrelay-restart.img" => crate::cwrelay_guest::programs(Kind::Restart),
+                "boot-cwrelay-delta.img" => crate::cwrelay_guest::programs(Kind::BreakDelta),
+                "boot-cwrelay-sum.img" => crate::cwrelay_guest::programs(Kind::BreakSum),
+                "boot-cwrelay-floor.img" => crate::cwrelay_guest::programs(Kind::BreakFloor),
+                "boot-cwrelay-hog.img" => crate::cwrelay_guest::programs(Kind::BreakHog),
                 "boot-aws.img" => crate::aws_programs(),
                 "boot-aws-qemu.img" => crate::aws_qemu_programs(),
                 "boot-net-vz.img" => crate::net::vz_programs(false),
@@ -4659,6 +4707,8 @@ mod tests {
                 "boot-net-steps.img" => &crate::net_probe::STEPS_PROGRAMS,
                 "boot-net-probe-two.img" => &crate::net_probe::TWO_PROGRAMS,
                 "boot-net-steps-two.img" => &crate::net_probe::TWO_STEPS_PROGRAMS,
+                "boot-posix-procs-free.img" => &crate::POSIX_FREE_PROGRAMS,
+                "boot-posix-procs-free-break.img" => &crate::POSIX_FREE_BREAK_PROGRAMS,
                 "boot-posix-procs.img" | "boot-posix-procs-kept.img" | "boot-posix-jobs.img" => {
                     &crate::POSIX_PROCS_PROGRAMS
                 }
