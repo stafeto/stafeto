@@ -693,6 +693,7 @@ dependencies = [
  "posix-abi",
  "posix-crt",
  "proto-process",
+ "proto-tty",
  "proto-wire",
  "rt",
 ]

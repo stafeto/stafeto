@@ -1006,3 +1006,16 @@ fn unknown_fp_registers_are_x_and_take_no_write() {
     changed.replace_range(changed.len() - 8.., "01000000");
     assert_eq!(s.ask(&format!("G{changed}")), "E01");
 }
+
+#[test]
+fn a_line_that_can_spoil_a_packet_keeps_its_acknowledgements() {
+    let mut s = Session::new();
+    s.server.keep_acks();
+    assert!(!s.ask("qSupported:swbreak+").contains("QStartNoAckMode"));
+    // lldb asks with no offer.
+    assert_eq!(s.ask("QStartNoAckMode"), "");
+    assert_eq!(s.ask("qC"), "QC1");
+    assert_eq!(s.raw(b"$qC#00"), b"-");
+    // The packets with a good checksum are counted, the others are not.
+    assert_eq!(s.server.packets(), 3);
+}

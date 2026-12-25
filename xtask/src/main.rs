@@ -90,6 +90,7 @@ mod data_probe;
 mod debug_breaks;
 mod debug_image;
 mod debug_probe;
+mod debug_serial;
 mod debug_target;
 mod deqp;
 mod desk;
@@ -3665,6 +3666,8 @@ commands:
             attach the host's gdb (STAFETO_GDB, gdb-multiarch, gdb) over SSH to a
             running program: the refusals, stack, breakpoint, steps, interrupt,
             detach; with `hold`, keep the guest for a session by hand
+  debug-serial      gdb on the serial line of the console with `gdbstub --serial`, among lines of
+            the log: a session by value, Ctrl-C and SIGTERM, the idle limit
   debug-rule-breaks  the breaks of the rules of who may debug whom fail their host tests
   net-ssh [MACHINE] run the SSH server (Dropbear) of boot-ssh-probe.img: logins
             with a key from the host's `ssh`, a key and long passwords refused,
@@ -4476,6 +4479,7 @@ fn main() {
         Some("net-ssh") => net_ssh::command(&args[1..]),
         Some("debug-image") => debug_image::command(),
         Some("debug-probe") => debug_probe::command(&args[1..]),
+        Some("debug-serial") => debug_serial::command(),
         Some("users") => users::command(&args[1..]),
         Some("nginx-probe") => nginx_probe::command(&args[1..]),
         Some("nginx-bench") => nginx_bench::command(&args[1..]),
