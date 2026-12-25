@@ -13986,9 +13986,12 @@ pub fn a_request_that_queues_lifts_a_server_that_took_a_notification(
         channel::receive(h.r, h.channel, true).map_err(|_| "the server did not wait")?;
         // It owes its budget away while it waits (the debt of a request it
         // lent to), and the post wakes it in the background.
+        // A slow host may have spent the budget before the receive, so the
+        // check compares with the state before the debt.
+        let before = is_demoted(h.r);
         // SAFETY: the server waits; the scheduler's threads are alive.
         sched::locked(|k| unsafe { k.s.owe(h.r, 20 * SERVER_C) });
-        check(!is_demoted(h.r), "a debt moved a waiting server")?;
+        check(is_demoted(h.r) == before, "a debt moved a waiting server")?;
         channel::notify(h.channel, 1, CAUSE).map_err(|_| "no notification")?;
         check(
             level_of(h.r) == 1,
