@@ -795,3 +795,22 @@ fn a_thread_that_did_not_stop_the_process_says_so() {
     assert_eq!(s.ask("qThreadStopInfo2"), "E01");
     assert_eq!(s.ask("qThreadStopInfo"), "E01");
 }
+
+/// A `BRK` the server put is never handed to the program; one of the program's
+/// own is its fault, which `C05` passes back.
+#[test]
+fn only_the_program_s_own_trap_can_be_passed_to_it() {
+    let mut s = Session::new();
+    s.ask("Z0,1000,4");
+    s.go("c");
+    s.stop(Stop::Trap { thread: 0 });
+    s.log();
+    assert_eq!(s.ask("C05"), "E01");
+    assert_eq!(s.log(), [""; 0]);
+    s.go("c");
+    s.pc(0, 0x1010);
+    s.stop(Stop::Trap { thread: 0 });
+    s.log();
+    s.go("C05");
+    assert_eq!(s.log(), ["resume pass 0"]);
+}

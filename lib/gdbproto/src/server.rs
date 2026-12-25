@@ -523,10 +523,12 @@ impl Core {
                 steps = steps.saturating_add(1);
             }
             if let Some(sig) = sig {
-                if !matches!(self.event, Event::None)
-                    && thread == self.report.thread
-                    && sig == self.report.signal
-                {
+                // A signal goes to the thread that stopped, and only as the
+                // event it stands at. Any other would be dropped in silence.
+                if thread == self.report.thread {
+                    if matches!(self.event, Event::None) || sig != self.report.signal {
+                        return Err(BAD);
+                    }
                     pass = Some(thread);
                 } else if named {
                     return Err(BAD);
@@ -726,7 +728,10 @@ impl Core {
                     swbreak,
                     ..plain(signal::TRAP, thread)
                 };
-                self.report(target, report, Event::None, link);
+                // With no breakpoint of ours there, the `BRK` is the program's.
+                let ours = pc.is_none_or(|pc| self.has(pc, USER | STEP | OVER));
+                let event = if ours { Event::None } else { Event::Fault };
+                self.report(target, report, event, link);
             }
             Stop::Signal {
                 thread,
