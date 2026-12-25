@@ -8,8 +8,37 @@ bounded, and how to measure them.
 - Each CPU owns its current thread, ready queue (64 levels), timers, cleanup
   queue, log ring, time accounting and active ASID. Interrupts, scheduling and
   the way out to EL0 take no lock.
-- Another CPU's state changes by a command: a one-writer queue "CPU i to CPU j"
-  and an SGI. A thread has at most one command in flight.
+- Another CPU's state changes by a command: the thread goes into the queue of
+  commands to its CPU, and an SGI follows. Each CPU has one queue of 1,024
+  places that every other CPU writes and its owner reads, in the order the
+  writers took the places. A thread stands in the queues once at most, so a
+  queue is never full. The reader stops at a place that a writer took and has
+  not filled; that writer rings after it fills it. A writer stopped between the
+  two (by a hypervisor; the kernel runs with interrupts masked there) holds
+  back the commands behind it.
+  One portion of the firing of timers is FIRE_PORTION = 8 units. A timer
+  takes one and posts at most one wake. A budget's replenishment takes
+  LIFT_WEIGHT = 5 and posts at most two commands: the wake of the receiver of
+  an overrun notice, and the boost of the server of its client, since a lift
+  stops at the first thread of another CPU, which carries it on. So one
+  portion posts at most 8 commands, one section of the reader. In general a thread stands in the queues once, so at
+  most 1,023 threads stand before a command, and it is served by the 128th
+  section of the reader at the latest, whatever the count of CPUs. A section
+  is one batch of 8 threads: its own work, the wait for `OBJ`, up to
+  (N - 1) * OBJ_HOLD_MAX, and the waits for the copies of messages. EL0 of
+  that CPU waits for all of it. A writer takes its place with a pair of
+  `ldaxr` and `stlxr`, and the architecture does not bound how often one
+  writer loses it to another CPU, as for the ticket of `OBJ`.
+- The boot CPU runs on a stack in the image. The stack of each other CPU is a
+  block of 128 KiB taken from the frames at boot, for the CPUs that the device
+  tree lists, up to `MAX_CPUS`. The block is mapped at the CPU's stack slot:
+  the 64 KiB stack at the top, one guard page of 4 KiB right below it, which
+  is not mapped, and below that the CPU's emergency stack of 8 KiB; the rest
+  of the block is mapped and unused. A CPU whose block cannot be
+  had is left out, with those numbered above it, and the boot log says `no
+  memory for the stacks of other CPUs: N left out`. `cargo xtask smp-stacks`
+  checks on 4 CPUs the guard page of CPU 1, the report that names it and the
+  refused block.
 - The objects that CPUs share (channels, handle tables, mappings, processes,
   thread numbers, frames, ASIDs) are guarded by one ticket lock, `OBJ`, taken
   with interrupts masked for the links of the objects only. Copies of
@@ -116,6 +145,19 @@ thread of its service on its own CPU.
 Under `-icount` QEMU runs the CPUs one after the other, so waits for a lock
 and cross-CPU latencies there show the length of its time slice. Path lengths
 come from the single-CPU tests, waits and latencies from HVF.
+
+## Message interrupts
+
+The kernel takes at most 16 message interrupts per 250 us window on each CPU, whatever the device or its driver does; any interval of length w sees at most (ceil(w / W) + 1) * 16 of them (`kcore::gic::LpiGate`). The sixteenth inside a window closes the CPU's gate: its priority mask drops below the priority of the LPIs, which the timer, the SGIs and the lines stay above, and the timer opens it at the end of the window. The end of the window stands among the deadlines of the CPU's timers (`kcore::timer::Levels::hold`), so the decision of the scheduler and the fast path of send arm the timer for it with no step of their own. An LPI that comes meanwhile waits in the redistributor and merges with the ones before it, so none is lost. Every LPI counts, one with no binding too, since a binding that went may leave an LPI that still arrives. `IrqInfo` tells how many times an LPI of a binding closed the gate, which points at the likely device. The sections of `OBJ` that LPIs take are at most 16 a window on a CPU.
+
+What has been shown, and where. A flood of LPIs in QEMU closes the gate and stays within the count above (`cargo xtask lpi-gate`). On EC2 (c6g.medium, one vCPU) the check at boot showed that the priority mask holds an LPI there, and nginx under 64 connections ran as fast with the limit as without it. The gate never closed on EC2: the network device raised about 3,400 interrupts a second at most, against the 64,000 the limit allows. So the closing by the sixteenth LPI of a real device and the opening by the timer under load are not shown on hardware, and neither is a machine with two vCPUs.
+
+What the limit leaves open:
+
+- No fairness between devices. A device that floods delays the LPIs of the others of its CPU, and the GIC may choose it time after time among equal priorities. Threads, portions of cleanup, the timer and SGIs always go on, so the owner can stop the driver; the neighbours live on their own safety timers.
+- No bound on the time of the hypervisor. Each MSI may take the vCPU out into the host before the guest sees it.
+- No bound on the time on two CPUs. Each LPI takes `OBJ` and may wait for one hold of the other CPU, the drivers its notifications wake cost their switches, and an LPI the gate holds comes up to 250 us late, more beside a flooding neighbour. The LPI column of `cargo xtask rta` leaves all of these out.
+- No bound on the lines. A driver on another CPU that acknowledges a held level line in a loop sets the rate of the line by its own speed.
 
 ## Numbers (M4 host, HVF, 4 CPUs, median of 3 runs)
 

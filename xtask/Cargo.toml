@@ -86,6 +86,10 @@ levels = { path = "../lib/levels" }
 virtio-pci = { path = "../lib/virtio-pci" }
 
 [dev-dependencies]
+# The reading of the sources of xtask by the check that every probe and break runs (ci_reach.rs).
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "2", features = ["full", "visit", "visit-mut"] }
 entries = { path = "../lib/entries" }
 posix-types = { path = "../lib/posix-types" }
 proto-comp = { path = "../proto/comp" }

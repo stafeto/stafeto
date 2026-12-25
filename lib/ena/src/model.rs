@@ -248,6 +248,7 @@ pub struct Inner {
     pub msix_ctl: Vec<(bool, bool)>,
     /// The device gives no head doorbell for the completion queues (offset 0).
     pub zero_head_db: bool,
+    pub window_len: u64,
     /// The addresses and data the driver can take from the owner: vector 0 and 1.
     pub vectors: [Option<(u64, u32)>; 2],
     /// Each vector's mask: raised by an interrupt, lowered by the driver's write.
@@ -354,6 +355,7 @@ impl Model {
             msix_fm: false,
             msix_ctl: Vec::new(),
             zero_head_db: false,
+            window_len: u64::MAX,
             vectors: [None; 2],
             vector_masked: [false, true],
             fired: Vec::new(),
@@ -421,6 +423,11 @@ impl Model {
 
     pub fn msix_ctl(&self) -> Vec<(bool, bool)> {
         self.0.borrow().msix_ctl.clone()
+    }
+
+    /// The window of BAR 0 the platform of the model says it has.
+    pub fn set_window_len(&self, len: u64) {
+        self.0.borrow_mut().window_len = len;
     }
 
     pub fn set_zero_head_db(&self, on: bool) {
@@ -535,6 +542,10 @@ impl Model {
 }
 
 impl Platform for Model {
+    fn window_len(&self) -> u64 {
+        self.0.borrow().window_len
+    }
+
     fn read32(&self, offset: u32) -> u32 {
         let mut m = self.0.borrow_mut();
         m.tick();

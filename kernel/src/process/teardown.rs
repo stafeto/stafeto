@@ -19,21 +19,63 @@ use kcore::must::Must;
 /// section under OBJ.
 const SHELL_PORTION: usize = kcore::pagelist::FRAMES_PER_SECTION;
 
-/// The work a portion of the stage Threads does, at most (spec 7.7): a
-/// thread that waits in send, in receive or for a reply leaves its queue
-/// and lets go what its wait held, WAIT_UNITS units of work; any other
-/// thread leaves the scheduler in one unit. 6 senders or 12 ready threads
-/// take one portion, which is one section under OBJ with the check of the
-/// gate.
+/// The work a portion of the stage Threads does, at most (spec 7.7): the
+/// units of its threads (`exit_units`). 12 ready threads or 6 senders with
+/// no budget take one portion, which is one section under OBJ with the check
+/// of the gate.
 const THREADS_PORTION: usize = 12;
 
 /// The units of work of a thread that waits in IPC (channel::cancel).
 const WAIT_UNITS: usize = 2;
 
-/// Clients of one level a portion of the stage Replies wakes, at most
-/// (spec 7.7). Each stamped wake records READY under OBJ before the
-/// scheduler publishes the wake. Leave room for those records (#977).
+/// The units a budget adds to the end of its thread: the scheduler lets it go
+/// and its binding's reference goes, about 110 instructions more.
+const BUDGET_UNITS: usize = if cfg!(feature = "break-threads-budget-weight") {
+    0
+} else {
+    1
+};
+
+/// The units more for a budget whose event stands in a heap
+/// (kcore::budget::EVENT_UNITS, measured by the row `threads_event`).
+const EVENT_UNITS: usize = if cfg!(feature = "break-threads-event-weight") {
+    0
+} else {
+    kcore::budget::EVENT_UNITS
+};
+
+// The heaviest thread fits a portion, or the stage would never end.
+const _: () = ::core::assert!(WAIT_UNITS + BUDGET_UNITS + EVENT_UNITS <= THREADS_PORTION);
+
+/// The units of the end of `t` (`stop_threads`). The budget of a thread of
+/// another CPU costs this section nothing: its CPU ends it (`serve_exit`).
+///
+/// # Safety
+/// `t` is alive; under OBJ.
+unsafe fn exit_units(t: NonNull<Thread>) -> usize {
+    let units = if thread::waits(t) { WAIT_UNITS } else { 1 };
+    // SAFETY: the caller's promise; a budget is bound and let go under OBJ,
+    // and lives while its thread has it.
+    let Some(server) = unsafe { t.as_ref() }.sched.server() else {
+        return units;
+    };
+    if thread::is_started(t) && !sched::is_local(t) {
+        return units;
+    }
+    // SAFETY: as above; the thread is of this CPU, whose budget no other CPU
+    // changes.
+    let event = unsafe { server.as_ref() }.holds_event();
+    units + BUDGET_UNITS + if event { EVENT_UNITS } else { 0 }
+}
+
+/// The units of the clients of one level a portion of the stage Replies wakes,
+/// at most (spec 7.7, `sched::wake_units` with CROWD_UNITS): 32 with no
+/// budget, 16 with one, 2 whose wake puts an event into the heap. Each stamped
+/// wake records READY under OBJ before the scheduler publishes the wake. Leave
+/// room for those records (#977).
 const REPLIES_PORTION: usize = if cfg!(feature = "stamps") { 24 } else { 32 };
+// The heaviest client fits a portion.
+const _: () = ::core::assert!(sched::CROWD_UNITS[2] <= REPLIES_PORTION);
 
 /// The work a portion of the stage Buffers does, at most (spec 7.7): the
 /// buffer of each thread is FRAME_UNITS units, and each handle of a request
@@ -467,10 +509,9 @@ pub unsafe fn clean(process: NonNull<Process>, level: u8) {
 
 /// The stage Threads: from the thread at the cursor on, each thread of
 /// the list leaves the scheduler (sched::exit) and loses the kernel's
-/// reference at `level` (R), WAIT_UNITS units of work for a thread that
-/// waits in IPC, which also leaves its queue and lets go what its wait
-/// held, one for any other, THREADS_PORTION units a portion; a thread goes
-/// into the portion only when its units fit. True once the cursor is past
+/// reference at `level` (R), a thread that waits in IPC also leaving its
+/// queue and letting go what its wait held, THREADS_PORTION units a portion
+/// (`exit_units`); a thread goes into the portion only when its units fit. True once the cursor is past
 /// the last thread. Runs inside the caller's section, the check of the gate
 /// and the threads in one.
 ///
@@ -491,7 +532,7 @@ unsafe fn stop_threads(process: NonNull<Process>, level: u8) -> bool {
     // first.
     unsafe {
         while let Some(t) = (*p).threads_next {
-            let units = if thread::waits(t) { WAIT_UNITS } else { 1 };
+            let units = exit_units(t);
             if work + units > THREADS_PORTION {
                 break;
             }
@@ -526,8 +567,9 @@ unsafe fn stop_child(process: NonNull<Process>, level: u8) -> bool {
     }
 }
 
-/// The stage Replies: up to REPLIES_PORTION clients at the top level of the
-/// queue of accepted requests of `process` leave it, each woken with
+/// The stage Replies: clients at the top level of the queue of accepted
+/// requests of `process`, up to REPLIES_PORTION units of them and the first
+/// whatever it weighs, leave it, each woken with
 /// PEER_CLOSED in x0 alone at the tail of its level with a new quantum (spec
 /// 6.8), inside the caller's section. True once the queue is empty; a
 /// process that took no request passes at once. Also how many clients woke.
@@ -541,13 +583,16 @@ unsafe fn wake_clients(process: NonNull<Process>) -> (bool, usize) {
         unsafe {
             let top = accepted(process, k.s).top()?;
             let mut heads = 0;
-            while heads < REPLIES_PORTION
-                && let Some(slot) = accepted(process, k.s).first(top)
-            {
-                accepted(process, k.s).remove(slot);
+            let mut work = 0;
+            while let Some(slot) = accepted(process, k.s).first(top) {
                 let Owner::Thread(t) = (*slot.as_ptr()).owner() else {
                     unreachable!("an accepted request of no thread");
                 };
+                work += sched::wake_units(t, sched::CROWD_UNITS);
+                if heads > 0 && work > REPLIES_PORTION {
+                    break;
+                }
+                accepted(process, k.s).remove(slot);
                 (*t.as_ptr()).waits = None;
                 syscall::set_result(t, Err(Error::PeerClosed));
                 sched::wake(k, t, abi::WAKE_OTHER);

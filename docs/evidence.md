@@ -155,7 +155,7 @@ The levels of the services form one map with a response-time analysis; the netwo
 
 | What | Number | Date | Machine | Source |
 |---|---|---|---|---|
-| network switch | R (ns) 1743560, D (ns) 1000000: **miss**; burst (ns) 273000 (mean): exhausts, R is conditional on B, a measured mean | each run | analysis, nothing measured | `cargo xtask rta`, computed for this page |
+| network switch | R (ns) 1823560, D (ns) 1000000: **miss**; burst (ns) 273000 (mean): exhausts, R is conditional on B, a measured mean | each run | analysis, nothing measured | `cargo xtask rta`, computed for this page |
 | network switch of the frame probe image | R (ns) -, D (ns) 1000000: **no bound**; burst (ns) unmeasured: burst not measured | each run | analysis, nothing measured | `cargo xtask rta`, computed for this page |
 
 ## switch-response
