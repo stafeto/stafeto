@@ -132,6 +132,7 @@ pub fn parse_update(tag: Option<&str>, trial: bool, series: &str) -> Result<Upda
 /// (--tag TAG | --trial) --previous INDEX_DIR`.
 pub fn build_command(args: &[String]) -> Result<(), String> {
     crate::armed::refuse_off("release-build")?;
+    crate::low_lpi::refuse("release-build")?;
     let (mut previous, mut check_abi) = (None, true);
     let (mut only, mut tag, mut trial) = (false, None, false);
     let mut i = 0;

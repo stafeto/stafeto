@@ -223,7 +223,7 @@ const USAGE: &str = "usage: xtask aws check
        xtask aws release VERSION --session S [--from DIR | --github] [--dry-run] [--public]
        xtask aws image --otel [--session S]
        xtask aws boot-time --stafeto-ami AMI [--linux-ami AMI] [--type c6g.medium] [--runs N] [--session S]
-       xtask aws image [--all-cpus [--break-idle-fence]] [--tpm-probe] [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost [--no-jumbo] [--llq [--zc [--zc-pad]] [--txsum]]] [--profile | --trace] [--ack-reads] [--fast-flush N] [--fast-round-us T] [--fast-stats] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
+       xtask aws image [--all-cpus [--break-idle-fence]] [--tpm-probe] [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost [--no-jumbo] [--llq [--zc [--zc-pad]] [--txsum]] [--lpi-batch-one [--lpi-window-1ms]]] [--profile | --trace] [--ack-reads] [--fast-flush N] [--fast-round-us T] [--fast-stats] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
        xtask aws image --smp-check [--measure | --obj-soak] [--session S]
        xtask aws boot --ami AMI [--type T] [--cores N] [--end TEXT] [--timeout SECONDS] [--serial SECONDS] [--stop] [--try [--lifetime-hours N]] [--no-data-volume | --data-volume-size GIB] [--blank-volume GIB] [--session S]
        xtask aws outbound-check --ami AMI [--session S]
@@ -2716,6 +2716,7 @@ fn image(args: &[String]) -> Result<(), String> {
     {
         return Err("select a private capture explicitly with --profile, --trace or --wake".into());
     }
+    low_limit_image(args)?;
     // The image of the runs on 1 to 8 cores (`aws bench --cores`): private, bench-only.
     if args.iter().any(|a| a == "--all-cpus") {
         if args
@@ -2975,6 +2976,10 @@ fn image(args: &[String]) -> Result<(), String> {
         "wake"
     } else if profile {
         "profile"
+    } else if args.iter().any(|a| a == "--lpi-window-1ms") {
+        "lpi-batch-one-1ms"
+    } else if args.iter().any(|a| a == "--lpi-batch-one") {
+        "lpi-batch-one"
     } else if args.iter().any(|a| a == "--cost") {
         "cost"
     } else if its_align {
@@ -3024,6 +3029,34 @@ fn image(args: &[String]) -> Result<(), String> {
     );
     // The id goes to a file the next command reads: the log shows it redacted.
     std::fs::write(s.dir.join(format!("ami-{flavour}.txt")), &ami).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// `--lpi-batch-one [--lpi-window-1ms]`: the private image of the limit on LPIs at one a window
+/// (`low_lpi`), for a measurement beside the cost image.
+pub(crate) fn low_limit_image(args: &[String]) -> Result<(), String> {
+    let has = |name: &str| args.iter().any(|a| a == name);
+    if !has("--lpi-batch-one") {
+        if has("--lpi-window-1ms") {
+            return Err("--lpi-window-1ms is a window of --lpi-batch-one".into());
+        }
+        if std::env::var_os(crate::low_lpi::VARIABLE).is_some() {
+            return Err("select the measurement image explicitly with --lpi-batch-one".into());
+        }
+        return Ok(());
+    }
+    if !has("--cost") || ["--public", "--publish", "--disk"].iter().any(|a| has(a)) {
+        return Err(
+            "--lpi-batch-one is a private image of --cost: no --public, --publish or --disk".into(),
+        );
+    }
+    let window = if has("--lpi-window-1ms") {
+        "1000"
+    } else {
+        "250"
+    };
+    // SAFETY: image selection runs before any builder threads start.
+    unsafe { std::env::set_var(crate::low_lpi::VARIABLE, window) };
     Ok(())
 }
 

@@ -311,6 +311,28 @@ pub fn init(clock: Clock) {
 /// The window of the gate of LPIs in ticks, which every CPU's gate takes.
 static LPI_WINDOW: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
 
+/// Whether each CPU takes one LPI a window (`lpi_batch_one`).
+#[cfg(feature = "lpi-batch-one")]
+static LPI_BATCH_ONE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The limit of a measurement image: one LPI a window on every CPU from now on.
+/// Runs once, after the boot check of the ITS, whose LPIs the product's limit
+/// takes.
+#[cfg(feature = "lpi-batch-one")]
+pub fn lpi_batch_one() {
+    let us = if cfg!(feature = "lpi-window-1ms") {
+        1000
+    } else {
+        LPI_WINDOW_US
+    };
+    LPI_WINDOW.store(
+        timer::clock().ns_to_ticks(us * 1000),
+        core::sync::atomic::Ordering::Relaxed,
+    );
+    LPI_BATCH_ONE.store(true, core::sync::atomic::Ordering::Relaxed);
+    log_line!("its: one LPI a window of {us} us, a private measurement image");
+}
+
 /// An LPI came to this CPU (spec 9): true when it closes the gate, which the
 /// caller does (gic::lpis). The end of the window joins the deadlines of the
 /// CPU's timers (timer::hold), so that every way to EL0 or to sleep arms the
@@ -319,7 +341,16 @@ static LPI_WINDOW: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64
 #[inline(never)]
 pub fn lpi_arrived() -> bool {
     let window = LPI_WINDOW.load(core::sync::atomic::Ordering::Relaxed);
+    #[cfg(not(feature = "lpi-batch-one"))]
     let end = local().sched.lock().gate.arrive(window, timer::now);
+    #[cfg(feature = "lpi-batch-one")]
+    let end = {
+        let mut g = local().sched.lock();
+        if LPI_BATCH_ONE.load(core::sync::atomic::Ordering::Relaxed) {
+            g.gate.fill();
+        }
+        g.gate.arrive(window, timer::now)
+    };
     if let Some(end) = end {
         crate::timer::hold(end);
     }
