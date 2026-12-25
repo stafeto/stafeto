@@ -456,10 +456,11 @@ pub type Part = fn() -> Result<(), String>;
 /// The parts of `budget-breaks`, each a job of its own in a run of `ci` (they share no state, so a
 /// run puts them in its pool and the longest ones start first): the name of the job and what it
 /// runs. `breaks` runs them all, in this order.
-pub const PARTS: [(&str, Part); 9] = [
+pub const PARTS: [(&str, Part); 10] = [
     ("budget-breaks probes", probe_breaks),
     ("budget-breaks kernels", kernel_breaks),
-    ("budget-breaks host tests", host_breaks),
+    (HOST_PARTS[0], host_breaks_kcore),
+    (HOST_PARTS[1], host_breaks_rest),
     ("budget-breaks stint", stint_visit_break),
     ("budget-breaks log-wake", crate::log_quiet::breaks),
     ("budget-breaks lent", lent_breaks),
@@ -472,9 +473,10 @@ pub const PARTS: [(&str, Part); 9] = [
 /// no `-icount`, which waits for a silence): a run of `ci` gives it the quiet lane.
 pub const UNBOUND_PART: &str = "budget-breaks unbound";
 
-/// The part of `budget-breaks` that only runs the host tests of crates with a break: a run of `ci`
-/// gives it to the stream of the host, beside the guests.
-pub const HOST_PART: &str = "budget-breaks host tests";
+/// The parts of `budget-breaks` that only run the host tests of crates with a break: a run of
+/// `ci` gives them to the stream of the host, beside the guests. Two parts of about the same
+/// time, so that two shares of a run on GitHub take them.
+pub const HOST_PARTS: [&str; 2] = ["budget-breaks host tests", "budget-breaks host tests 2"];
 
 /// `cargo xtask budget-breaks`: the probe fails on each kernel with a
 /// break, the kernel tests fail the test of the level of a process on the
@@ -711,9 +713,24 @@ fn kernel_breaks() -> Result<(), String> {
     Ok(())
 }
 
-/// The host tests of kcore, init and netd fail on each of their breaks.
-fn host_breaks() -> Result<(), String> {
-    for feature in [
+/// The host tests of kcore fail on each of these breaks.
+fn kcore_breaks(features: &[&str]) -> Result<(), String> {
+    for &feature in features {
+        let out =
+            std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+                .current_dir(crate::root())
+                .args(["test", "-p", "kcore", "--features", feature])
+                .output()
+                .map_err(|e| format!("cargo test: {e}"))?;
+        crate::caught::host_tests(&out, feature)?;
+        println!("budget-breaks: {feature} fails the host tests");
+    }
+    Ok(())
+}
+
+/// The first part of the host tests: breaks of kcore.
+fn host_breaks_kcore() -> Result<(), String> {
+    kcore_breaks(&[
         "break-budget-refill",
         "break-budget-short-period",
         "break-budget-merge-always",
@@ -725,6 +742,12 @@ fn host_breaks() -> Result<(), String> {
         "break-budget-forgive-overrun",
         "break-budget-skip-boosted",
         "break-budget-handoff",
+    ])
+}
+
+/// The other breaks of kcore and those of the RAM file service, init and netd.
+fn host_breaks_rest() -> Result<(), String> {
+    kcore_breaks(&[
         "break-budget-forgive-loan",
         "break-budget-overrun-silent",
         "break-budget-unbind-keeps",
@@ -735,16 +758,7 @@ fn host_breaks() -> Result<(), String> {
         "break-budget-full-queue-delay",
         "break-budget-blocked-no-event",
         "break-fire-lift-weight",
-    ] {
-        let out =
-            std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-                .current_dir(crate::root())
-                .args(["test", "-p", "kcore", "--features", feature])
-                .output()
-                .map_err(|e| format!("cargo test: {e}"))?;
-        crate::caught::host_tests(&out, feature)?;
-        println!("budget-breaks: {feature} fails the host tests");
-    }
+    ])?;
     stint_visit_host_break()?;
     // The copy of the RAM file service: the host test against a plain copy fails when the tail
     // advances the destination by nine bytes after eight.

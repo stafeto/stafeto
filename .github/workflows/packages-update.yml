@@ -56,8 +56,10 @@ jobs:
   ci:
     name: ci
     uses: ./.github/workflows/ci.yml
+    # What ci.yml asks: a called workflow gets no more than its caller grants.
     permissions:
       contents: read
+      actions: read
 
   build:
     name: build

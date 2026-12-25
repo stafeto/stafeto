@@ -64,8 +64,21 @@ jobs:
       breaks: ${{ steps.scope.outputs.breaks }}
       smoke_probes: ${{ steps.scope.outputs.smoke_probes }}
       plan: ${{ steps.scope.outputs.plan }}
+      sources: ${{ steps.date.outputs.sources }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # One date for every tracked file and directory, before anything is compiled. The shares
+      # set the same date on their checkout (.github/actions/fetch-build), so that Cargo finds
+      # the sources of each build as the build job left them. The date is that of this checkout,
+      # which is newer than every output of the restored cache, so this job builds what it would
+      # build without it.
+      - name: Date the sources
+        id: date
+        run: |
+          at=$(date +%s)
+          .github/actions/fetch-build/date.sh "$at"
+          echo "sources=$at" >> "$GITHUB_OUTPUT"
 
       - uses: ./.github/actions/setup
         with:
@@ -210,6 +223,15 @@ jobs:
 
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      # The download of the build runs beside the installation of the packages: each takes
+      # about half a minute. The step after `setup` waits for it.
+      - name: Start the download of the build
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          dir="$RUNNER_TEMP/ci-build-tree"
+          nohup bash -c '.github/actions/fetch-build/download.sh "$1"; echo $? > "$1.status"' _ "$dir" > "$dir.log" 2>&1 &
+
       # A QEMU the cache has lost is built here (a rerun days later), so a miss
       # fails nothing. Only the shares that boot a software TPM install it.
       - uses: ./.github/actions/setup
@@ -218,6 +240,9 @@ jobs:
           swtpm: ${{ matrix.swtpm }}
 
       - uses: ./.github/actions/fetch-build
+        with:
+          sources: ${{ needs.build.outputs.sources }}
+          started: "true"
 
       # `pc-identity` compares the kernel with `origin/main`, which a shallow
       # checkout of a pull request does not have.

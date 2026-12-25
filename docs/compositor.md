@@ -531,7 +531,7 @@ The compositor holds the mapping entries of the screen and the pool in pieces of
 with the 48 buffers of the windows and the service's own leaves no entry of the table's 128
 (`mapping::OWN_MAPPINGS`, held by a constant assertion).
 
-The frame bound on a larger screen. 0.8.0 claims the frame bound at 640 by 400, and in general for
+The frame bound on a larger screen. 0.8.0 claims the frame bound at 640 by 400, and in general for <!-- claim:frame-bound -->
 damage of at most 45 bands (`FULL_BANDS_MAX` of `xtask/src/frame_probe.rs`, the number a period of
 60 Hz under -icount holds): damage by bands is the normal path, and the whole screen is its worst
 case. Larger modes are supported, and the frames of their whole screen are not bounded to a
@@ -578,7 +578,7 @@ of the measures) there is no cap and no period.
 
 ## Steps
 
-Every step of the compositor stays under 18 369 ticks (0.9 of term B, the bound of every
+Every step of the compositor stays under 18 369 ticks (0.9 of term B, the bound of every <!-- claim:compositor-steps -->
 service's step that `comp-probe` checks), and a step of band work or an interrupt portion
 under 16 328 (`BAND_GATE`, 0.8 of term B, the portion gate of the probes). A page costs the kernel
 about 200 ticks to map and 80 to unmap, so a step never maps a buffer of a window.

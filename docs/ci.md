@@ -11,7 +11,8 @@ The shares are packed by the times of `tests/ci/job-times.tsv`, the longest
 unit first, and at most 43 shares. The size of a share is what a run of 14
 minutes leaves after the job `build` and the start of a share; a run that needs
 more than 43 such shares makes them larger. A unit with no row
-takes a large default; a unit longer than the limit has a share of its own.
+takes a large default; a unit longer than the limit has a share of its own. `pkg-ci` is two units, `pkg-ci index` and
+`dist-licenses`: together they are `cargo xtask pkg-ci`.
 Probes run in the lanes of a group, two at a time; budget probes have shares of
 their own and run one at a time. Host tests hold every job of
 `tests/ci/full-run.txt` in exactly one share. The local pool runs the same
