@@ -886,19 +886,68 @@ impl<P: Platform + Clone> Wire<P> {
     }
 }
 
-/// Whether the MSI-X table of the function is where the driver writes it: in BAR 0 at
-/// `offset` (the t4g's ENA has it at 0x2000, which the capability says), with `vectors`
-/// entries at least. The reason when not.
-pub fn msix_table(m: &pci::Msix, offset: u32, vectors: u16) -> Result<(), &'static str> {
-    if m.bar != 0 {
-        Err("the table is not in BAR 0")
-    } else if m.offset != offset && !cfg!(feature = "break-msix-offset") {
-        Err("the table is not at the offset the driver writes")
-    } else if m.vectors < vectors {
-        Err("the table has too few vectors")
-    } else {
-        Ok(())
+/// A page, the unit of a window.
+const PAGE: u64 = 4096;
+
+/// The window that holds a part of MSI-X: the one over BAR 0 (`bar`), or those init gives in
+/// the start data (`msix` over the table, `msixpba` over the pending bit array).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Holds {
+    Bar,
+    Msix,
+    Pba,
+}
+
+/// Where the driver reaches the MSI-X table and the pending bit array: the window and the
+/// offset in it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MsixPlaces {
+    pub table: (Holds, u32),
+    /// None where no window holds the array: its bits are left unread.
+    pub pba: Option<(Holds, u32)>,
+}
+
+/// The places of the table and the pending bit array of `m` for `vectors` vectors, in windows
+/// of `bar`, `msix` and `pba` bytes. The capability names the BAR and the offset of each; a
+/// window of init over another BAR starts at the page of the offset (init's `resolve`). The
+/// reason when the table cannot be reached.
+pub fn msix_places(
+    m: &pci::Msix,
+    vectors: u16,
+    bar: u64,
+    msix: Option<u64>,
+    pba: Option<u64>,
+) -> Result<MsixPlaces, &'static str> {
+    if m.vectors < vectors {
+        return Err("the table has too few vectors");
     }
+    // The deliberate break: the capability's offset is left aside.
+    let offset = if cfg!(feature = "break-msix-offset") {
+        0x2000
+    } else {
+        u64::from(m.offset)
+    };
+    let bytes = 16 * u64::from(vectors);
+    let holds = |len: Option<u64>, at: u64, bytes: u64| len.is_some_and(|len| at + bytes <= len);
+    let table = if m.bar == 0 && offset + bytes <= bar {
+        (Holds::Bar, offset as u32)
+    } else if holds(msix, offset % PAGE, bytes) {
+        (Holds::Msix, (offset % PAGE) as u32)
+    } else {
+        return Err("no window holds the table");
+    };
+    let at = u64::from(m.pba_offset);
+    let first = offset & !(PAGE - 1);
+    let pba = if m.pba_bar == 0 && at + 8 <= bar {
+        Some((Holds::Bar, at as u32))
+    } else if m.pba_bar == m.bar && at >= first && holds(msix, at - first, 8) {
+        Some((Holds::Msix, (at - first) as u32))
+    } else if holds(pba, at % PAGE, 8) {
+        Some((Holds::Pba, (at % PAGE) as u32))
+    } else {
+        None
+    };
+    Ok(MsixPlaces { table, pba })
 }
 
 /// The kernel's answer to the acknowledgement of a vector's interrupt
@@ -1822,14 +1871,57 @@ mod tests {
         }
     }
 
+    /// The capability lines of the consoles (vectors, BAR, table, pending bit array) and the
+    /// windows init gives for them: t4g and c6g keep both in BAR 0; c6gn.xlarge keeps them in
+    /// BAR 1, two pages apart.
     #[test]
-    fn the_table_must_be_in_bar_0_at_0x2000_with_two_vectors() {
-        assert_eq!(msix_table(&msix(0, 0x2000, 9), 0x2000, 2), Ok(()));
-        assert!(msix_table(&msix(4, 0x2000, 9), 0x2000, 2).is_err());
-        assert!(msix_table(&msix(0, 0x0, 9), 0x2000, 2).is_err());
-        assert!(msix_table(&msix(0, 0x2000, 1), 0x2000, 2).is_err());
-        // c6gn: the table is in BAR 1 at 0, past anything the driver writes in BAR 0.
-        assert!(msix_table(&msix(1, 0x0, 8), 0x2000, 2).is_err());
+    fn the_places_of_msix_follow_the_capability() {
+        let t4g = msix(0, 0x2000, 9);
+        assert_eq!(
+            msix_places(&t4g, 2, 0x4000, None, None),
+            Ok(MsixPlaces {
+                table: (Holds::Bar, 0x2000),
+                pba: Some((Holds::Bar, 0x3000)),
+            })
+        );
+        let c6gn = pci::Msix {
+            pba_offset: 0x1f00,
+            ..msix(1, 0x0, 8)
+        };
+        assert_eq!(
+            msix_places(&c6gn, 2, 0x2000, Some(0x1000), Some(0x1000)),
+            Ok(MsixPlaces {
+                table: (Holds::Msix, 0),
+                pba: Some((Holds::Pba, 0xf00)),
+            })
+        );
+        // A missing window over the array costs its reading alone.
+        assert_eq!(
+            msix_places(&c6gn, 2, 0x2000, Some(0x1000), None).map(|p| p.pba),
+            Ok(None)
+        );
+        // No window over BAR 1, or a short one: the table is out of reach.
+        assert!(msix_places(&c6gn, 2, 0x2000, None, None).is_err());
+        assert!(msix_places(&c6gn, 2, 0x2000, Some(16), None).is_err());
+        // A table and its array in one page of another BAR, and one vector only.
+        let one_page = pci::Msix {
+            pba_offset: 0x800,
+            ..msix(2, 0x0, 4)
+        };
+        assert_eq!(
+            msix_places(&one_page, 2, 0x4000, Some(0x1000), None).map(|p| p.pba),
+            Ok(Some((Holds::Msix, 0x800)))
+        );
+        assert!(msix_places(&msix(0, 0x2000, 1), 2, 0x4000, None, None).is_err());
+    }
+
+    /// The driver writes where the capability says. Fails under `break-msix-offset`.
+    #[test]
+    fn the_table_is_taken_at_the_offset_of_the_capability() {
+        assert_eq!(
+            msix_places(&msix(0, 0x1000, 9), 2, 0x4000, None, None).map(|p| p.table),
+            Ok((Holds::Bar, 0x1000))
+        );
     }
 
     #[test]
