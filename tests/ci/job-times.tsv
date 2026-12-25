@@ -1,6 +1,8 @@
 # Seconds of each unit on a runner of GitHub (ubuntu-24.04-arm), a tab, the unit: that
-# of the full run 51809313393 of 25 December 2026. A row that run does not hold keeps its earlier
-# value.
+# of the full run 51809313393 of 25 December 2026, or the larger time of the run of the same day
+# before it (51797577970) where the unit built for longer there: almost every unit builds programs,
+# and the time of the build depends on what its share had built before it. A row that neither run
+# holds keeps its earlier value.
 # The rows of debug breaks 1 to 7 are estimates from the unit that held them as one.
 # `cargo xtask ci-weights DIR --write` renews the rows from saved job logs.
 117	smp 4 test breaks
