@@ -37,28 +37,33 @@ kill "$loop" "$master"
 sleep 8
 taskset -c "$cpus" sh -c 'trap "" HUP; while :; do /bin/nginx-fast -c "$1"; sleep 1; done' fast "$conf" < /dev/null > /dev/console 2>&1 &
 sleep 12
-# The least busy CPU is chosen by load, so two workers may land on one: start them again.
-for try in 1 2 3 4 5 6 7 8 9 10; do
+# The CPU of a new worker is chosen by load, and among equal CPUs the one after the last choice:
+# two workers may land on one CPU. One of such a pair is ended, the master starts another, and so
+# on until every worker has a CPU of its own.
+# No `seq` on stafeto.
+try=0
+while [ $try -lt 30 ]; do
+    try=$((try + 1))
     master=$(cat $pid)
     on=
     count=0
-    stacked=0
+    extra=
     for p in /proc/[0-9]*; do
         p=${p#/proc/}
         [ "$(stat_field "$p" 4)" = "$master" ] || continue
         c=$(stat_field "$p" 39)
-        case " $on " in *" $c "*) stacked=1 ;; esac
-        [ "$n" -gt 1 ] && [ "$c" = 0 ] && stacked=1
+        case " $on " in *" $c "*) extra=$p ;; esac
+        [ "$n" -gt 1 ] && [ "$c" = 0 ] && extra=$p
         on="$on $c"
         count=$((count + 1))
     done
     echo "placement: try $try: $count worker(s) on CPUs$on"
-    if [ "$count" = "$w" ] && [ "$stacked" = 0 ]; then
+    if [ "$count" = "$w" ] && [ -z "$extra" ]; then
         echo "placement: ok: $n CPUs, network service on CPU 0, $w worker(s) of nginx-fast, mask $cpus, on CPUs$on"
         exit 0
     fi
-    kill "$master"
-    sleep 12
+    [ "$count" = "$w" ] && kill "$extra"
+    sleep 5
 done
 echo "placement: failed"
 exit 1
