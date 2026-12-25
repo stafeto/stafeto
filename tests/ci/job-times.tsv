@@ -1,6 +1,8 @@
 # Seconds of each unit on a runner of GitHub (ubuntu-24.04-arm), a tab, the unit: runs
-# 51669814115 and 51678593921 of 24 December 2026; the units that did not pass in them keep those
-# of earlier runs. `cargo xtask ci-weights DIR --write` renews the rows from saved job logs.
+# 51773874285 and 51777625917 of 25 December 2026; the units that did not pass in them keep those
+# of earlier runs. The rows of data-posix atomic-break, data-posix crash, layer-posix copyfull (and
+# breaks) and the pi5- steps are estimates from runs on a Mac until a run on a runner holds them.
+# `cargo xtask ci-weights DIR --write` renews the rows from saved job logs.
 82	smp 4 test breaks
 67	layer-steps break datafs-walk-whole-tree
 206	fast-scale
