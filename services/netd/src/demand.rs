@@ -137,6 +137,10 @@ impl<const N: usize> Recorder<N> {
     }
 }
 
+/// The widths of the windows the service says, in microseconds: the analysis takes 1 ms, and an
+/// arrival curve (stafeto#995) takes the rest.
+pub const WIDTHS_US: [u64; 7] = [250, 500, 1000, 2000, 4000, 8000, 16000];
+
 /// What the windows of one width hold, in ticks: the most charge of the activations that begin
 /// in one window, the most charge that lies in one, the most activations that begin in one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

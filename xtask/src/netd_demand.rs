@@ -5,8 +5,8 @@
 //! switch with `switch 8`, `nginx-fast` under nobody as its consumer) with the network service
 //! built with `demand-record`: every activation of the switch thread is one record in a ring of
 //! the service (`netd::demand`, which says how the windows are taken). The first `posix-net stat`
-//! opens the window; the second ends it, and the service says what the sliding windows of 1 ms
-//! and 2 ms hold.
+//! opens the window; the second ends it, and the service says what the sliding windows of 250 us
+//! to 16 ms hold.
 
 use std::net::{SocketAddr, UdpSocket};
 use std::process::Command;
@@ -403,7 +403,7 @@ fn report(lines: &[String]) -> Result<Vec<String>, String> {
     if records == 0 {
         return Err("netd-demand: the record is empty".to_owned());
     }
-    for width in ["1000", "2000"] {
+    for width in ["250", "500", "1000", "2000", "4000", "8000", "16000"] {
         let first = format!("window {width} ");
         said.push(format!(
             "netd-demand: window of {width} us: observed by begin {:.1} us, by time inside {:.1} us, at most {} activations",
@@ -417,6 +417,10 @@ fn report(lines: &[String]) -> Result<Vec<String>, String> {
         us(number(lines, "largest ", "largest")?),
         number(lines, "largest ", "cut")?,
         us(number(lines, "largest ", "cut_sum")?)
+    ));
+    said.push(format!(
+        "netd-demand: longest activation from wake to block, preemption included: {:.1} us",
+        us(number(lines, "largest ", "longest")?)
     ));
     said.push(format!(
         "netd-demand: the kernel counted {:.1} ms to the thread and {:.1} ms to its budget at the thread's own level; the record took {:.2} us an activation",
@@ -440,7 +444,12 @@ mod tests {
             format!("netd: demand records 2 dropped {dropped} span 5000 ns_per_mtick 1000000000"),
             "netd: demand window 1000 by_begin 210 inside 190 count 3".to_owned(),
             "netd: demand window 2000 by_begin 260 inside 250 count 4".to_owned(),
-            "netd: demand largest 80 cut 1 cut_sum 80".to_owned(),
+            "netd: demand window 250 by_begin 90 inside 80 count 1".to_owned(),
+            "netd: demand window 500 by_begin 90 inside 80 count 1".to_owned(),
+            "netd: demand window 4000 by_begin 260 inside 250 count 4".to_owned(),
+            "netd: demand window 8000 by_begin 260 inside 250 count 4".to_owned(),
+            "netd: demand window 16000 by_begin 260 inside 250 count 4".to_owned(),
+            "netd: demand largest 80 cut 1 cut_sum 80 longest 120".to_owned(),
             "netd: demand own 70 all 90 cost 4".to_owned(),
         ]
         .to_vec()
@@ -449,8 +458,9 @@ mod tests {
     #[test]
     fn the_lines_of_the_record_are_read_and_drops_give_no_maximum() {
         let said = report(&lines(0)).unwrap();
-        assert!(said[1].contains("window of 1000 us: observed by begin 210.0 us, by time inside 190.0 us, at most 3 activations"), "{said:?}");
-        assert!(said[3].contains("largest activation 80.0 us; cut by the budget: 1 of 80.0"));
+        assert!(said[3].contains("window of 1000 us: observed by begin 210.0 us, by time inside 190.0 us, at most 3 activations"), "{said:?}");
+        assert!(said[9].contains("from wake to block, preemption included: 120.0"));
+        assert!(said[8].contains("largest activation 80.0 us; cut by the budget: 1 of 80.0"));
         assert!(report(&lines(1)).unwrap_err().contains(NO_MAXIMUM));
         assert!(report(&lines(0)[..3]).is_err(), "lines missing");
     }

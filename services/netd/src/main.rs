@@ -2475,8 +2475,8 @@ impl Driver<'_> {
     }
 
     /// The record of the switch's activations (`netd::demand`), one step for each read of
-    /// BUFFERED: the first read opens the window, the second ends it and says what the windows
-    /// of 1 ms and 2 ms hold, in ticks of the counter.
+    /// BUFFERED: the first read opens the window, the second ends it and says what the sliding
+    /// windows of each width of `WIDTHS_US` hold, in ticks of the counter.
     #[cfg(feature = "demand-record")]
     fn report_demand(&mut self) {
         use core::sync::atomic::Ordering::Relaxed;
@@ -2495,7 +2495,7 @@ impl Driver<'_> {
         rt::println!(
             "netd: demand records {len} dropped {dropped} span {span} ns_per_mtick {ns_per_mtick}"
         );
-        for width_us in [1000, 2000] {
+        for width_us in netd::demand::WIDTHS_US {
             let w = netd::demand::windows(records, width_us * 1_000_000_000 / ns_per_mtick);
             rt::println!(
                 "netd: demand window {width_us} by_begin {} inside {} count {}",
@@ -2506,10 +2506,11 @@ impl Driver<'_> {
         }
         let cut = records.iter().filter(|a| a.flags & netd::demand::CUT != 0);
         rt::println!(
-            "netd: demand largest {} cut {} cut_sum {}",
+            "netd: demand largest {} cut {} cut_sum {} longest {}",
             records.iter().map(|a| a.charged).max().unwrap_or(0),
             cut.clone().count(),
-            cut.map(|a| u64::from(a.charged)).sum::<u64>()
+            cut.map(|a| u64::from(a.charged)).sum::<u64>(),
+            records.iter().map(|a| a.block - a.wake).max().unwrap_or(0)
         );
         rt::println!(
             "netd: demand own {} all {} cost {}",
