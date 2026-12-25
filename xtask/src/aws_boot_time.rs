@@ -234,6 +234,7 @@ fn one(s: &Session, plan: &Plan, system: System, run: usize) -> Result<(Sample, 
             placement: None,
             iam_profile: None,
         },
+        None,
         &mut |id, from| {
             let (id, key, stop) = (id.to_owned(), key.clone(), stop.clone());
             probe = Some(std::thread::spawn(move || {

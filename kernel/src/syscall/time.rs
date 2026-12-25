@@ -9,7 +9,7 @@ use crate::object::Object;
 use crate::process;
 use crate::thread::Thread;
 use crate::timer;
-use abi::{Error, OWNER_RIGHTS, Rights};
+use abi::{Error, OWNER_RIGHTS, Rights, WATCHDOG_MAX_NS, WATCHDOG_MIN_NS};
 use core::ptr::NonNull;
 use kcore::args::{priority_arg, under_ceilings};
 
@@ -17,6 +17,31 @@ use kcore::args::{priority_arg, under_ceilings};
 /// (spec 10): the scale of the deadlines of timer_set.
 pub(super) fn clock_now() -> Result<Values, Error> {
     Ok(Values::new(&[clock::clock().ticks_to_ns(clock::now())]))
+}
+
+/// watchdog(x0 system resource with WATCHDOG, x1 period in ns, x2 0): arms
+/// the watchdog of the machine, or feeds it: without another call within the
+/// period, and a quarter more, the machine is reset (stafeto#998). The right
+/// is the right to reset the machine. INVALID_ARGS for x2 other than 0 or a
+/// period outside abi::WATCHDOG_MIN_NS to abi::WATCHDOG_MAX_NS; then the
+/// handle (BAD_HANDLE, WRONG_TYPE, ACCESS_DENIED without WATCHDOG). There is
+/// no way back to unarmed. With `stafeto.watchdog=off` it succeeds and arms
+/// nothing. O(1).
+#[inline(never)]
+pub(super) fn watchdog(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
+    if a[2] != 0 || !(WATCHDOG_MIN_NS..=WATCHDOG_MAX_NS).contains(&a[1]) {
+        return Err(Error::InvalidArgs);
+    }
+    let right = if cfg!(feature = "break-watchdog-no-right") {
+        Rights::NONE
+    } else {
+        Rights::WATCHDOG
+    };
+    lookup(thread, a[0], right, Object::resource)?;
+    if !crate::watchdog::feed(clock::clock().ns_to_ticks(a[1])) {
+        return Err(Error::WouldBlock);
+    }
+    Ok(Values::none())
 }
 
 /// timer_create(x0 channel with RECEIVE, x1 priority): an unarmed timer on

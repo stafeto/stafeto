@@ -402,6 +402,11 @@ pub struct Levels<T> {
 /// `Levels` of zeros lives in .bss.
 const NO_DEADLINE: u64 = 0;
 
+/// The deadline of a stored word (`Levels::word_unlocked`).
+pub fn deadline_of(word: u64) -> Option<u64> {
+    (word != NO_DEADLINE).then_some(!word)
+}
+
 impl<T: HeapNode> Levels<T> {
     pub const fn new() -> Self {
         Levels {
@@ -437,9 +442,19 @@ impl<T: HeapNode> Levels<T> {
     /// # Safety
     /// `this` points to levels that are alive.
     pub unsafe fn nearest_unlocked(this: *const Self) -> Option<u64> {
+        // SAFETY: the caller's promise.
+        deadline_of(unsafe { Self::word_unlocked(this) })
+    }
+
+    /// The nearest deadline as it is stored: its complement, 0 for none. The
+    /// greater of two such words is the nearer deadline, which the kernel
+    /// uses to add its watchdog's.
+    ///
+    /// # Safety
+    /// `this` points to levels that are alive.
+    pub unsafe fn word_unlocked(this: *const Self) -> u64 {
         // SAFETY: the caller's promise; no reference to the other fields.
-        let n = unsafe { (*this).nearest.load(Ordering::Relaxed) };
-        (n != NO_DEADLINE).then_some(!n)
+        unsafe { (*this).nearest.load(Ordering::Relaxed) }
     }
 
     /// Whether the firing of `level` is queued: from `expired` until
