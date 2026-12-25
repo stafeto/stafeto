@@ -41,6 +41,8 @@ console-line = { path = "../lib/console-line" }
 datafs = { path = "../lib/datafs", features = ["model"] }
 rawframe = { path = "../lib/rawframe" }
 bootimg = { path = "../lib/bootimg", features = ["write"] }
+# The core files of `core` and `core-probe` (core_dump.rs).
+elfcore = { path = "../lib/elfcore" }
 # The records of the network service, whose quota `netd-quota` checks.
 init = { path = "../services/init" }
 # The constants of its bands, which comp-probe and focus-probe report the measured costs against.

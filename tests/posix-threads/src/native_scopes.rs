@@ -264,7 +264,9 @@ pub(super) fn run() -> bool {
             Ok(waited) => match waited.end {
                 None => (0, 0, 0),
                 Some(end @ proto_process::End::Exited(_)) => (0, 1, end.wait_status()),
-                Some(end @ proto_process::End::Signaled(_)) => (0, 2, end.wait_status()),
+                Some(end @ (proto_process::End::Signaled(_) | proto_process::End::Dumped(_))) => {
+                    (0, 2, end.wait_status())
+                }
             },
         };
         rt::println!("native wait: errno={errno} end={end_tag} status={status}");

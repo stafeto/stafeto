@@ -42,11 +42,11 @@ use posix_process_service::timers::{self, Timers};
 use posix_process_service::waits::{WAITS_OF_RECORD, Wait, Waits};
 use posix_process_service::walk::{self, Step, Target, Walk};
 use proto_process::{
-    CLD_EXITED, CLD_KILLED, Change, Create, Credentials, End, ForkStart, INIT_PID, Label, LoaderOf,
-    LoaderRoot, Method, PAGE_CHLD_IGNORED, PAGE_NOCLDWAIT, Page, Place, RECORDS, SI_KERNEL,
-    SI_QUEUE, SI_TIMER, SI_USER, SIGCHLD, SIGCONT, SIGKILL, SIGNAL_MAX, SIGSTOP, SIGTERM,
-    SPAWN_FLAGS, Selector, SetId, SpawnStart, WCONTINUED, WEXITED, WNOHANG, WNOWAIT, WSTOPPED,
-    WaitResult, WaitStart,
+    CLD_DUMPED, CLD_EXITED, CLD_KILLED, Change, Create, Credentials, End, ForkStart, INIT_PID,
+    Label, LoaderOf, LoaderRoot, Method, PAGE_CHLD_IGNORED, PAGE_NOCLDWAIT, Page, Place, RECORDS,
+    SI_KERNEL, SI_QUEUE, SI_TIMER, SI_USER, SIGCHLD, SIGCONT, SIGKILL, SIGNAL_MAX, SIGSTOP,
+    SIGTERM, SPAWN_FLAGS, Selector, SetId, SpawnStart, WCONTINUED, WEXITED, WNOHANG, WNOWAIT,
+    WSTOPPED, WaitResult, WaitStart,
 };
 use proto_wire::{Status, Writer, long};
 use rt::{
@@ -3591,6 +3591,7 @@ impl Processes {
         let (code, status) = match end {
             End::Exited(code) => (CLD_EXITED, i32::from(code)),
             End::Signaled(n) => (CLD_KILLED, i32::from(n)),
+            End::Dumped(n) => (CLD_DUMPED, i32::from(n)),
         };
         let flags = self
             .pages
@@ -4876,6 +4877,8 @@ impl Processes {
         }
         let record = self.records.get(child).expect("a ready record");
         let (label, credentials, image) = (record.label, record.credentials, record.image);
+        // Whether the start maps the room of a core dump.
+        let cores = u32::from(record.limits.values[proto_process::CORE].soft > 0);
         let work = record.label.raw_at(record.image);
         let made = (|| {
             let session = sys::handle_label(
@@ -4904,7 +4907,10 @@ impl Processes {
             Err(e) => return kernel(e),
         };
         let w = r.reply();
-        if w.u32(0).is_err() || credentials.words().iter().any(|&id| w.u32(id).is_err()) {
+        if w.u32(0).is_err()
+            || credentials.words().iter().any(|&id| w.u32(id).is_err())
+            || w.u32(cores).is_err()
+        {
             return Answer::Status(Status::BadSize);
         }
         #[cfg(feature = "image-probe")]

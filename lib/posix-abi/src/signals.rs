@@ -2178,6 +2178,12 @@ unsafe extern "C" fn dispatch(native: *mut upcall::Context, flags: u64) {
     }
     #[cfg(feature = "thread-probe")]
     native_stop_probe::entry(own());
+    // Another thread takes a core: this one stands with its context, once
+    // it holds nothing of the layer.
+    if crate::coredump::active() && !posix_sync::critical() {
+        // SAFETY: the entry's frame.
+        unsafe { crate::coredump::stand(native) };
+    }
     // Inside a critical section of the layer the entry only marks itself
     // deferred; the end of the section delivers it.
     if posix_sync::defer_entry() {
@@ -2239,11 +2245,12 @@ unsafe fn fault_entry(native: *mut upcall::Context) {
     }
     let block = own();
     let bit = posix_signals::bit(fault.signal).expect("a signal of the table");
-    if crate::altstack::overflowed(sp)
-        || posix_sync::critical()
-        || block.mask.load(Ordering::SeqCst) & bit != 0
-    {
+    if crate::altstack::overflowed(sp) || posix_sync::critical() {
         sys_exit_signal(fault.signal)
+    }
+    if block.mask.load(Ordering::SeqCst) & bit != 0 {
+        // SAFETY: the entry's frame.
+        unsafe { crate::coredump::end(fault.signal, native, fault.code, fault.address) }
     }
     // The layer keeps the pages `munmap` gave back without access: the
     // hardware says permission for them, the map says they are no mapping
@@ -2256,7 +2263,8 @@ unsafe fn fault_entry(native: *mut upcall::Context) {
     }
     let action = action(fault.signal);
     if action.handler == DEFAULT || ignored(fault.signal, &action) {
-        sys_exit_signal(fault.signal)
+        // SAFETY: the entry's frame.
+        unsafe { crate::coredump::end(fault.signal, native, fault.code, fault.address) }
     }
     // SAFETY: the entry's frame.
     unsafe { deliver_signal(native, true, Some(fault)) };
@@ -2427,6 +2435,16 @@ unsafe fn deliver_signal(
     }
     let mut preparation = Some(SignalPreparation::begin(entered));
     let block = own();
+    if crate::coredump::active() {
+        // SAFETY: the frame of this entry, or null.
+        unsafe {
+            crate::coredump::stand(if entered {
+                native
+            } else {
+                core::ptr::null_mut()
+            })
+        };
+    }
     if stopped_by_other() {
         // Keep both forms of deferral through the parking effect.
         park();
@@ -2503,7 +2521,13 @@ unsafe fn deliver_signal(
                     // Local ownership settles; kernel deferral remains owned
                     // until the nonreturning ProcessExit destroys this thread.
                     let _deferred = preparation.take().unwrap().settle_for_exit();
-                    sys_exit_signal(signal)
+                    let frame = if entered {
+                        native
+                    } else {
+                        core::ptr::null_mut()
+                    };
+                    // SAFETY: the frame of this entry, or null.
+                    unsafe { crate::coredump::end(signal, frame, 0, 0) }
                 }
             }
         }

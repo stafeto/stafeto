@@ -640,7 +640,7 @@ unsafe fn settle_loan(k: &mut Locked<'_>, t: NonNull<Thread>) {
         // kept running at `low` after its reply must not have that time
         // lent to the client of the request it takes next.
         let lent = k.s.take_loan(t, now);
-        pay_loan(k, t, lent, now);
+        pay_loan(k, t, lent);
     }
 }
 
@@ -655,7 +655,7 @@ unsafe fn settle_loan(k: &mut Locked<'_>, t: NonNull<Thread>) {
 /// # Safety
 /// `t` is alive, with no stint open (`take_loan` or `unbind_budget` closed
 /// it); `k` is the locked scheduler.
-pub unsafe fn pay_loan(k: &mut Locked<'_>, t: NonNull<Thread>, lent: u64, now: u64) {
+pub unsafe fn pay_loan(k: &mut Locked<'_>, t: NonNull<Thread>, lent: u64) {
     // SAFETY: the caller's promise; a client whose token is taken and that
     // waits for a reply from `t`'s process is alive, and until its wake its
     // CPU touches its budget only when the budget's event fires, under OBJ,
@@ -689,7 +689,7 @@ pub unsafe fn pay_loan(k: &mut Locked<'_>, t: NonNull<Thread>, lent: u64, now: u
             };
             client
         };
-        k.s.owe(client, lent, now);
+        k.s.owe(client, lent);
     }
 }
 
