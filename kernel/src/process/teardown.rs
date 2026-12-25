@@ -70,7 +70,7 @@ unsafe fn exit_units(t: NonNull<Thread>) -> usize {
 
 /// The units of the clients of one level a portion of the stage Replies wakes,
 /// at most (spec 7.7, `sched::wake_units` with CROWD_UNITS): 32 with no
-/// budget, 16 with one, 4 whose wake puts an event into the heap (3 with stamps). Each stamped
+/// budget, 16 with one, 2 whose wake puts an event into the heap. Each stamped
 /// wake records READY under OBJ before the scheduler publishes the wake. Leave
 /// room for those records (#977).
 const REPLIES_PORTION: usize = if cfg!(feature = "stamps") { 24 } else { 32 };

@@ -1354,8 +1354,8 @@ why = "the units of one portion of the stage Threads: THREADS_PORTION = 12 and t
 
 [[loop]]
 function = "kernel::cleanup::portion"
-key = "9e8dde50723aeaf1949a42d328ba5ac6"
-review = "kcore/src/sched.rs:392 kernel/src/sched.rs:358 kernel/src/process/control.rs:306 kernel/src/sched.rs:916 kernel/src/process/control.rs:290 kernel/src/process/teardown.rs:409 kernel/src/cleanup.rs:389 | add:0x60;call:kernel::sched::unpark;cmp:0x20;guard:cmn:0x2;guard:cmp:0x2;guard:cmp:0x3;guard:cmp:0x5;guard:tbz:0x7;init:sub:0x1;tbz:0x0"
+key = "1caea6ee14e98f3b2dc537cb707dbd05"
+review = "kcore/src/sched.rs:392 kernel/src/sched.rs:358 kernel/src/process/control.rs:312 kernel/src/sched.rs:916 kernel/src/process/control.rs:296 kernel/src/process/teardown.rs:409 kernel/src/cleanup.rs:389 | add:0x60;call:kernel::sched::unpark;cmp:0x20;guard:cmn:0x2;guard:cmp:0x2;guard:cmp:0x3;guard:cmp:0x5;guard:tbz:0x7;init:sub:0x1;tbz:0x0"
 basis = "UNPARK_PORTION + 1"
 bound = 33
 why = "the threads of one portion of the continuation of a suspended process: UNPARK_PORTION = 32 and the look that ends the loop"

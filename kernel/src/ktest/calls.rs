@@ -8303,8 +8303,10 @@ fn fill_heaps(
 /// the hold.
 /// `none`: the threads have no budget; `idle`: an idle budget each; `armed`:
 /// each budget ran out before the wait and its replenishment is due, the
-/// event in a full heap of timers; `debt`: each waiter owes more than its
-/// budget has left, so the wake arms an event; `single`: budgets of one
+/// event in a full heap of timers; `debt`: each waiter ran and blocked three
+/// times within one period, so its budget holds four replenishments, and owes
+/// a usage just under two budgets, so the wake takes the most passes of
+/// Budget_Check and arms an event; `single`: budgets of one
 /// replenishment, whose every block moves the whole chunk a period on, so
 /// the wake arms an event with no debt. A receiver owes nothing, and a
 /// parked thread waits for no reply, so those rows print `debt=0`.
@@ -8357,7 +8359,8 @@ enum Woke {
 /// The longest portion that wakes threads of a crowd of 32 (`Fire`: of
 /// FIRE_PORTION). `kind` 0: no budget; 1: an idle budget each; 2: each
 /// budget used up and its replenishment due, the event in a full heap;
-/// 3: each client owes more than it has left, so the wake arms an event;
+/// 3: each client holds four replenishments and owes a usage just under two
+/// budgets, so the wake arms an event;
 /// 4: a budget of one replenishment each, and a full heap; 5 (`Fire`): one
 /// receiver as in 4, and a budget event of another thread due before its
 /// timer, so that one portion fires both.
@@ -8391,10 +8394,10 @@ fn woken_section(woke: Woke, kind: u8) -> Result<(u64, u64), &'static str> {
         let period = if kind >= 2 { second / 20 } else { second };
         // The heaviest first portion the weights admit, for the wakes that
         // put an event in (kinds 3 and 4): such threads first, then plain
-        // ones up to the portion, 3 and 8 of the 32 units (heavier than 4
-        // and none), 2 and 2 of the 8 units of the stage Close.
+        // ones up to the portion, 2 and 10 of the 32 units, 2 and 2 of the 8
+        // units of the stage Close.
         let plain = match woke {
-            Woke::Replies | Woke::Continuation => 3..11,
+            Woke::Replies | Woke::Continuation => 2..12,
             Woke::CloseSenders | Woke::CloseReceivers => 2..4,
             Woke::Fire => 0..0,
         };
@@ -8449,6 +8452,9 @@ fn woken_section(woke: Woke, kind: u8) -> Result<(u64, u64), &'static str> {
             if woke != Woke::Continuation || kind == 2 {
                 pick(t)?;
             }
+            if kind == 3 && budgets[i].is_some() {
+                short_runs(t)?;
+            }
             if kind == 2 {
                 let at = timer::now() + second / 8_000;
                 // SAFETY: the scheduler's threads are alive.
@@ -8483,10 +8489,17 @@ fn woken_section(woke: Woke, kind: u8) -> Result<(u64, u64), &'static str> {
                 }
                 Woke::Continuation => {}
             }
-            if kind == 3 {
+            if kind == 3 && budgets[i].is_some() {
+                // The wake settles the debt over every replenishment the
+                // budget holds, the most passes of Budget_Check: a usage
+                // just under two budgets.
+                check(
+                    replenishments(t) == kcore::budget::MAX_REPLENISHMENTS,
+                    "a waiter holds too few replenishments",
+                )?;
                 let _section = crate::obj::lock();
                 // SAFETY: the thread is alive and waits.
-                sched::locked(|k| unsafe { k.s.owe(t, second / 1_000) });
+                sched::locked(|k| unsafe { k.s.owe(t, second / 10_000 * 199 / 100) });
             }
         }
         if woke == Woke::Continuation {
@@ -8616,6 +8629,42 @@ fn woken_section(woke: Woke, kind: u8) -> Result<(u64, u64), &'static str> {
         "something of the measurement stayed",
     )?;
     Ok(took)
+}
+
+/// The thread `t`, which runs, runs and blocks three times for short
+/// stints within one period, as one that waits often does: its budget then
+/// holds a replenishment for each stint beside what is left.
+#[cfg(feature = "icount")]
+fn short_runs(t: NonNull<Thread>) -> Result<(), &'static str> {
+    // SAFETY: the caller's thread is alive.
+    let mut server = unsafe { t.as_ref() }.sched.server().ok_or("no budget")?;
+    let stint = timer::frequency() / 100_000;
+    for _ in 0..3 {
+        let start = timer::now();
+        sched::locked(|_| {
+            // SAFETY: the budget lives while its thread has it, and the
+            // scheduler's lock guards it.
+            let s = unsafe { server.as_mut() };
+            s.run(start);
+            s.stop(start + stint, true, false);
+        });
+        while timer::now() < start + stint {}
+    }
+    // SAFETY: as above.
+    sched::locked(|_| unsafe { server.as_mut() }.run(timer::now()));
+    Ok(())
+}
+
+/// The replenishments the budget of `t` holds.
+#[cfg(feature = "icount")]
+fn replenishments(t: NonNull<Thread>) -> usize {
+    // SAFETY: the caller's thread is alive, and its budget with it.
+    sched::locked(|_| unsafe {
+        t.as_ref()
+            .sched
+            .server()
+            .map_or(0, |s| s.as_ref().queue().len())
+    })
 }
 
 /// A new thread of `p` that the scheduler runs: it starts, and it is what

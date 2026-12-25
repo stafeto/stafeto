@@ -341,7 +341,7 @@ pub unsafe fn wake(k: &mut Locked<'_>, t: NonNull<Thread>, cause: u8) {
 
 /// `wake_units` of the sections of 32 units: the stage Replies and the
 /// continuation of a process.
-pub const CROWD_UNITS: [usize; 3] = [1, 2, 8];
+pub const CROWD_UNITS: [usize; 3] = [1, 2, 11];
 
 /// The units of the wake of `t` in a section that wakes several threads under
 /// one hold of OBJ (spec 7.7, #1325): `[plain, budget, inserts]` are those of
