@@ -60,6 +60,9 @@ break-mlock-no-commit = []
 break-stack-top-cold = []
 break-stack-no-bus = []
 break-realtime-lazy = []
+# Deliberate break (`cargo xtask relibc-threads breaks`): pthread_cancel leaves a thread with the
+# asynchronous type that computes alone, as if its type were deferred.
+break-async-cancel = []
 # Deliberate break (`cargo xtask posix-resources breaks`): a program that starts in SCHED_FIFO or SCHED_RR goes on when
 # the frames of its main stack cannot be taken.
 break-start-ignores-commit = ["probe-start-commit-fails"]

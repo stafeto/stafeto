@@ -12725,7 +12725,8 @@ fn relibc_threads_break_probe() -> Result<(), String> {
 /// that the row of the probe built for it must catch. The probe runs on the layer with
 /// `break-stack-top-cold` (the top 64 KiB of a stack wait for their touch), `break-stack-no-bus` (a
 /// touch the quota cannot pay for is SIGSEGV) and `break-realtime-lazy` (a thread of real time keeps
-/// its stack lazy): the row of the break fails (a line `check failed` and no `ok` line of the row),
+/// its stack lazy), and with `break-async-cancel` (a request of cancellation does not reach a thread
+/// that computes with the asynchronous type): the row of the break fails (a line `check failed` and no `ok` line of the row),
 /// and the row before it passes.
 fn relibc_threads_lazy_breaks() -> Result<(), String> {
     relibc()?;
@@ -12744,6 +12745,11 @@ fn relibc_threads_lazy_breaks() -> Result<(), String> {
             "break-realtime-lazy",
             "relibc-threads: under mlockall(MCL_FUTURE) a stack has all its frames from the start ok",
             "relibc-threads: a stack has all its frames and no touch enters the kernel with an explicit SCHED_FIFO or SCHED_RR",
+        ),
+        (
+            "break-async-cancel",
+            "relibc-threads: a spin lock held below its waiter is waited for",
+            "relibc-threads: a busy thread with asynchronous cancellation is cancelled",
         ),
     ] {
         let features: &'static [&'static str] = Box::leak(Box::new([feature]));
@@ -12810,6 +12816,10 @@ fn relibc_threads_probe(machine: &qemu::Machine) -> Result<(), String> {
     qemu::expect_marker(
         &output,
         "relibc-threads: robust mutexes: owner death, consistent, not recoverable ok",
+    )?;
+    qemu::expect_marker(
+        &output,
+        "relibc-threads: a busy thread with asynchronous cancellation is cancelled",
     )?;
     qemu::expect_marker(
         &output,
