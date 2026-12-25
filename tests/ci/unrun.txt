@@ -153,6 +153,9 @@ command fast-probe switch
 [as layer_posix::walking_breaks] its jobs call the functions of the command
 command layer-steps walk ARGS
 
+[as image_variants::check] its jobs call the functions of the command
+command image-variants
+
 [as net_ec2_key::probe] its jobs call the functions of the command
 command net-ec2-key
 
