@@ -250,7 +250,7 @@ The rule of the decision: finer locks when, on a representative load, the wait f
   `smp-measure` and fails when the sleeps of an idle CPU count as kernel
   time), `smp 4 window` and `smp 4 asid` on 4 CPUs, the kernel tests
   (`kernel tests smp 4`), and seven guests on 4 CPUs beside their runs on one
-  (`posix-threads` with 2 x 10^4 handoffs on several CPUs and 2 x 10^5 on one, and
+  (`posix-threads`, and
   `posix-procs` with a limit of 180 s). `STAFETO_SMP=N` runs any probe on N
   CPUs; `STAFETO_MACHINE` names the machine of `posix-procs`.
 
