@@ -14,10 +14,13 @@
 //!   and no `gdbstub`; last, Ctrl-C stops a loop that makes no system call.
 //! - `ends`: a line that goes silent, a program of five threads, and a program
 //!   that calls `exec` under the debugger.
+//! - `lldb`: the session with lldb (`STAFETO_LLDB`, or `lldb`) on the program
+//!   of five threads, through a local port.
 
 use std::io::{BufRead, Write};
+use std::net::{Shutdown, TcpListener};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use crate::debug_image::{IMAGE, programs};
@@ -32,7 +35,7 @@ const TARGET: &str = "sleep 100000 2>/dev/null </dev/null | sh -c 'n=0; while :;
     [ $((n%200)) = 0 ] && { echo $n >/tmp/tick; read -t 1 x; }; done' >/dev/null 2>&1 & echo $!";
 
 /// The parts of the probe, each a job of `ci` with a boot of its own.
-pub const PARTS: [&str; 3] = ["refusals", "session", "ends"];
+pub const PARTS: [&str; 4] = ["refusals", "session", "ends", "lldb"];
 
 /// How long one session of gdb may take.
 const SESSION_WITHIN: Duration = Duration::from_secs(240);
@@ -358,6 +361,164 @@ fn ends_part(run: &mut qemu::Run, client: &Client, key: &Path, gdb: &Path) -> Re
     exec(client, key, gdb)
 }
 
+/// The lldb of the host: the file `STAFETO_LLDB` names, or `lldb`.
+fn lldb() -> Result<PathBuf, String> {
+    let lldb = std::env::var_os("STAFETO_LLDB").map_or_else(|| "lldb".into(), PathBuf::from);
+    let version = Command::new(&lldb).arg("--version").output();
+    match version.is_ok_and(|o| o.status.success()) {
+        true => Ok(lldb),
+        false => Err("debug-probe needs an lldb: name it in STAFETO_LLDB".to_owned()),
+    }
+}
+
+/// The local port lldb connects to, with `gdbstub` behind it over `ssh`: one
+/// connection, taken once `gdbstub` has attached. lldb has no `target remote |`.
+fn relay(client: &Client, key: &Path, pid: &str) -> Result<(u16, Child), String> {
+    let mut ssh = client.command("user", Some(key), true);
+    ssh.args(["-o", "LogLevel=ERROR"])
+        .arg(format!("doas gdbstub {pid}"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut ssh = ssh.spawn().map_err(|e| format!("ssh: {e}"))?;
+    let mut to_stub = ssh.stdin.take().ok_or("ssh: no stdin")?;
+    let mut from_stub = ssh.stdout.take().ok_or("ssh: no stdout")?;
+    let errors = ssh.stderr.take().ok_or("ssh: no stderr")?;
+    let mut lines = std::io::BufReader::new(errors).lines();
+    if !lines.any(|line| line.is_ok_and(|line| line.contains(ATTACHED))) {
+        let _ = ssh.kill();
+        return Err("ssh ended before gdbstub attached".to_owned());
+    }
+    let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("a port: {e}"))?;
+    let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    std::thread::spawn(move || {
+        let Ok((mut debugger, _)) = listener.accept() else {
+            return;
+        };
+        let Ok(mut back) = debugger.try_clone() else {
+            return;
+        };
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut from_stub, &mut back);
+            let _ = back.shutdown(Shutdown::Both);
+        });
+        // The end of the debugger's side closes the input of `gdbstub`.
+        let _ = std::io::copy(&mut debugger, &mut to_stub);
+    });
+    Ok((port, ssh))
+}
+
+/// An lldb that reads its commands from the probe, as from a person: it runs
+/// the program without waiting for a stop, so that `process interrupt` can
+/// be typed.
+struct Lldb {
+    child: Child,
+    input: ChildStdin,
+    said: PathBuf,
+    /// Where the output the probe has not looked at starts.
+    seen: usize,
+}
+
+impl Lldb {
+    fn start(lldb: &Path, dir: &Path) -> Result<Self, String> {
+        let said = dir.join("lldb.log");
+        let fail = |e: std::io::Error| format!("lldb: {e}");
+        let out = std::fs::File::create(&said).map_err(fail)?;
+        let mut child = Command::new(lldb)
+            .args(["--no-lldbinit", "--no-use-colors"])
+            .stdin(Stdio::piped())
+            .stderr(out.try_clone().map_err(fail)?)
+            .stdout(out)
+            .spawn()
+            .map_err(fail)?;
+        let input = child.stdin.take().ok_or("lldb: no stdin")?;
+        Ok(Lldb {
+            child,
+            input,
+            said,
+            seen: 0,
+        })
+    }
+
+    fn command(&mut self, line: &str) -> Result<(), String> {
+        writeln!(self.input, "{line}").map_err(|e| format!("lldb: {e}"))
+    }
+
+    /// Sends `line` and waits until the output that follows holds `answer`.
+    fn answers(&mut self, line: &str, answer: &str) -> Result<(), String> {
+        self.command(line)?;
+        self.says(answer)
+    }
+
+    fn says(&mut self, what: &str) -> Result<(), String> {
+        let until = Instant::now() + SESSION_WITHIN;
+        loop {
+            let text = std::fs::read_to_string(&self.said).unwrap_or_default();
+            if let Some(at) = text.get(self.seen..).and_then(|rest| rest.find(what)) {
+                self.seen += at + what.len();
+                return Ok(());
+            }
+            if Instant::now() >= until || self.child.try_wait().is_ok_and(|s| s.is_some()) {
+                return Err(format!("lldb did not say {what:?}: {text}"));
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+impl Drop for Lldb {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The session of gdb, with lldb: attach, a breakpoint that one of five
+/// threads hits, the stack, a step by instruction and one by line, the
+/// threads, registers and memory, an interrupt of the computing program and
+/// detach.
+fn lldb_part(run: &mut qemu::Run, client: &Client, key: &Path, lldb: &Path) -> Result<(), String> {
+    let start = "doas sh -c 'debug-target all-spin >/dev/console 2>&1 </dev/null & echo $!'";
+    let pid = said(client, key, start)?.trim().to_owned();
+    run.expect("debug-target: ready", SESSION_WITHIN)?;
+    let program = crate::target_dir().join("aarch64-unknown-none/release/debug-target");
+    let (port, mut ssh) = relay(client, key, &pid)?;
+    let talked = (|| {
+        let mut lldb = Lldb::start(lldb, &client.dir)?;
+        lldb.command("settings set plugin.process.gdb-remote.packet-timeout 60")?;
+        lldb.answers(
+            &format!("target create {}", program.display()),
+            "Current executable set",
+        )?;
+        lldb.answers(&format!("gdb-remote 127.0.0.1:{port}"), "stopped")?;
+        lldb.command("target modules load --file debug-target --slide 0")?;
+        lldb.answers("thread list", "thread #5")?;
+        lldb.answers("breakpoint set -n short_step", "Breakpoint 1:")?;
+        lldb.answers("continue", "stop reason = breakpoint 1.1")?;
+        lldb.answers("bt", "debug-target`worker_short")?;
+        lldb.answers("thread step-inst", "stop reason = instruction step into")?;
+        lldb.answers("thread step-over", "stop reason = step over")?;
+        lldb.command("register write x15 0x1234abcd")?;
+        lldb.answers("register read x15", "x15 = 0x000000001234abcd")?;
+        lldb.command("memory write -s 4 &END_SHORT 0x5afe")?;
+        lldb.answers("memory read -s 4 -f x -c 1 &END_SHORT", "0x00005afe")?;
+        lldb.command("memory write -s 4 &END_SHORT 0")?;
+        lldb.command("memory write -s 4 &GO 1")?;
+        lldb.answers("breakpoint delete -f", "All breakpoints removed")?;
+        lldb.answers("continue", "resuming")?;
+        run.expect("debug-target: spinning", SESSION_WITHIN)?;
+        lldb.answers("process interrupt", "stop reason = signal SIGINT")?;
+        lldb.answers("thread list", "thread #5")?;
+        lldb.answers("detach", "detached")?;
+        lldb.command("quit")
+    })();
+    let _ = ssh.kill();
+    let _ = ssh.wait();
+    talked?;
+    println!("debug-probe: lldb attaches, breaks, steps, reads, interrupts and detaches");
+    Ok(())
+}
+
 /// `command` must end with a failure whose words hold `words`.
 fn refused(
     client: &Client,
@@ -640,27 +801,36 @@ fn hold(client: &Client, key: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `debug-probe [refusals|session|ends|hold]`: without a word, all three
+/// `debug-probe [refusals|session|ends|lldb|hold]`: without a word, all the
 /// parts in one boot.
 pub fn command(args: &[String]) -> Result<(), String> {
     crate::local_relibc::refuse()?;
     let part = args.first().map(String::as_str);
     if part.is_some_and(|p| p != "hold" && !PARTS.contains(&p)) {
-        return Err("usage: cargo xtask debug-probe [refusals|session|ends|hold]".to_owned());
+        return Err("usage: cargo xtask debug-probe [refusals|session|ends|lldb|hold]".to_owned());
     }
-    // The gdb of the host is looked for before anything is built.
-    let gdb = if matches!(part, Some("hold" | "refusals")) {
-        None
-    } else {
-        match gdb() {
-            Ok(gdb) => Some(gdb),
-            Err(e) if cfg!(target_os = "macos") && std::env::var_os("CI").is_none() => {
-                println!("debug-probe: skipped, {e}");
-                return Ok(());
-            }
-            Err(e) => return Err(e),
+    // The debuggers of the host are looked for before anything is built.
+    let wanted = |name: &str| part.is_none_or(|p| p == name);
+    let found = |debugger: Result<PathBuf, String>| match debugger {
+        Ok(path) => Ok(Some(path)),
+        Err(e) if cfg!(target_os = "macos") && std::env::var_os("CI").is_none() => {
+            println!("debug-probe: skipped, {e}");
+            Ok(None)
         }
+        Err(e) => Err(e),
     };
+    let gdb = if wanted("session") || wanted("ends") {
+        found(gdb())?
+    } else {
+        None
+    };
+    let lldb = if wanted("lldb") { found(lldb())? } else { None };
+    // A part whose debugger the host lacks boots nothing.
+    if part.is_some_and(|p| {
+        (matches!(p, "session" | "ends") && gdb.is_none()) || (p == "lldb" && lldb.is_none())
+    }) {
+        return Ok(());
+    }
     let machine = &qemu::VIRT;
     crate::busybox_build()?;
     crate::nano_build()?;
@@ -693,21 +863,24 @@ pub fn command(args: &[String]) -> Result<(), String> {
         run.expect_line("the lease", |l| l.contains("net: lease "), BOOT_TIMEOUT)?;
         run.expect("ssh: host key SHA256:", LOGIN_WITHIN)?;
         listening(&client, &key)?;
-        let wanted = |name: &str| part.is_none_or(|p| p == name);
         if part == Some("hold") {
             return hold(&client, &key);
         }
         if wanted("refusals") {
             refusals_part(&client, &key)?;
         }
-        let Some(gdb) = &gdb else { return Ok(()) };
-        if wanted("session") {
-            session_part(&mut run, &client, &key, gdb)?;
+        if let Some(gdb) = &gdb {
+            if wanted("session") {
+                session_part(&mut run, &client, &key, gdb)?;
+            }
+            if wanted("ends") {
+                ends_part(&mut run, &client, &key, gdb)?;
+            }
         }
-        if wanted("ends") {
-            ends_part(&mut run, &client, &key, gdb)?;
+        match &lldb {
+            Some(lldb) => lldb_part(&mut run, &client, &key, lldb),
+            None => Ok(()),
         }
-        Ok(())
     })();
     let outcome = run.stop();
     if talked.is_err() {
