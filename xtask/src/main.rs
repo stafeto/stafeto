@@ -18541,20 +18541,23 @@ const ALL_CPUS_RUN: usize = 32;
 /// The kernel tests of `variant` on every CPU the kernel takes (GICv3): the
 /// boot reaches them all, and every pair of them exchanges an SGI.
 fn tests_on_all_cpus(variant: Variant) -> Result<(), String> {
-    let a = build(variant)?;
-    let mut cmd = qemu::command(&qemu::VIRT_V3, &a.image, Some(&a.boot_image));
-    cmd.args(["-smp", &ALL_CPUS_RUN.to_string()]);
-    cmd.args(qemu::HEADLESS);
-    // Every CPU is a thread of the host: the run takes several times as long
-    // as one CPU.
-    let o = run_until(cmd, TEST_TIMEOUT * 4, None, &a.elf)?;
-    let r = qemu::parse_report(&o.lines);
-    qemu::counted_verdict(&o, &r, None)?;
-    let pairs = ALL_CPUS_RUN * (ALL_CPUS_RUN - 1);
-    qemu::expect_line(
-        &o,
-        &format!("sgi        {ALL_CPUS_RUN} CPUs, all {pairs} pairs: ping and pong ok"),
-    )
+    for half in std::iter::once(variant).chain(variant.el0_half()) {
+        let a = build(half)?;
+        let mut cmd = qemu::command(&qemu::VIRT_V3, &a.image, Some(&a.boot_image));
+        cmd.args(["-smp", &ALL_CPUS_RUN.to_string()]);
+        cmd.args(qemu::HEADLESS);
+        // Every CPU is a thread of the host: the run takes several times as
+        // long as one CPU.
+        let o = run_until(cmd, TEST_TIMEOUT * 4, None, &a.elf)?;
+        let r = qemu::parse_report(&o.lines);
+        qemu::counted_verdict(&o, &r, None)?;
+        let pairs = ALL_CPUS_RUN * (ALL_CPUS_RUN - 1);
+        qemu::expect_line(
+            &o,
+            &format!("sgi        {ALL_CPUS_RUN} CPUs, all {pairs} pairs: ping and pong ok"),
+        )?;
+    }
+    Ok(())
 }
 
 /// `cargo xtask smp-32`: the kernel tests on 32 CPUs, and the two breaks that
