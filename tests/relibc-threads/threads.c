@@ -151,15 +151,24 @@ static void exits_under_signals(void) {
             CHECK(pthread_kill(thread, SIGUSR1) == 0);
             sched_yield();
         }
+        /* The ID of a detached thread is dead once the thread ends (XSH 2.9.2), and another
+         * thread's end may free its memory at any time after that. The signals of the leaving
+         * go to the process, which the caller has blocked: the leaving thread takes them while it
+         * lives, and what comes after its end waits for the unblock. */
+        sigset_t usr, before;
+        sigemptyset(&usr);
+        sigaddset(&usr, SIGUSR1);
+        CHECK(pthread_sigmask(SIG_BLOCK, &usr, &before) == 0);
         stop = 1;
         while (!ending) {
-            CHECK(pthread_kill(thread, SIGUSR1) == 0);
+            CHECK(kill(getpid(), SIGUSR1) == 0);
             sched_yield();
         }
         for (int i = 0; i < 50; i++) {
-            CHECK(pthread_kill(thread, SIGUSR1) == 0);
+            CHECK(kill(getpid(), SIGUSR1) == 0);
             sched_yield();
         }
+        CHECK(pthread_sigmask(SIG_SETMASK, &before, NULL) == 0);
     }
     /* A thread that ended and is not joined keeps its TCB while another
      * thread is made (which collects ended threads). */
