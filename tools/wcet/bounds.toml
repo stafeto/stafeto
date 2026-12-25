@@ -1287,80 +1287,32 @@ why = "one step reads at most 512 entries of a table (SpaceRelease::collect)"
 
 [[loop]]
 function = "<kcore::asid::AsidAllocator>::release"
-key = "7f17e2726f5ee4a73ecdbb91fb9f6670"
-review = "core/src/slice/iter/macros.rs:180 core/src/slice/iter/macros.rs:348 core/src/iter/adapters/filter.rs:98 kcore/src/asid.rs:357 | add:0x8;guard:cmp:16;init:mov:0x2080;init:mov:0x20c0"
+key = "cdd0951553f506fd386a59fb7612737b"
+review = "core/src/slice/iter/macros.rs:180 core/src/slice/iter/macros.rs:348 core/src/iter/adapters/filter.rs:98 kcore/src/asid.rs:365 | guard:cmp:0x9;guard:cmp:16;init:add:3;post:ldr:#0x8"
 basis = "MAX_CPUS"
 bound = 8
 why = "the ASIDs the CPUs reserved: one for each CPU, at most MAX_CPUS = 8"
 
 [[loop]]
 function = "kernel::qsbr::reclaim"
-key = "dc9feab1c3fe2848886230b6efb9b222"
-review = "core/src/slice/iter/macros.rs:180 core/src/slice/iter/macros.rs:314 kcore/src/qsbr.rs:90 kernel/src/qsbr.rs:163 | add:0x8;guard:cmp:0x7;init:add:0x8;sub:0x8"
+key = "b878f6866373939d5069e8b0f159da79"
+review = "core/src/slice/iter/macros.rs:180 core/src/slice/iter/macros.rs:314 kcore/src/qsbr.rs:90 kernel/src/qsbr.rs:238 | add:0x8;guard:cmp:0x1;guard:cmp:0x7;sub:0x8"
 basis = "MAX_CPUS and RECLAIM_BATCH"
 bound = 8
 why = "the loops of a turn of the way out that frees retired objects: the epochs of the CPUs, at most MAX_CPUS = 8 (qsbr::GRACE), and the objects of one turn, RECLAIM_BATCH = 8"
 
 [[loop]]
 function = "kernel::qsbr::reclaim"
-key = "d71ed2681c92562a68934596f36feee5"
-review = "core/src/slice/iter/macros.rs:180 core/src/slice/iter/macros.rs:314 kcore/src/qsbr.rs:90 kernel/src/qsbr.rs:163 | add:0x8;guard:cmp:0x7;init:add:0x8;sub:0x8"
-basis = "MAX_CPUS and RECLAIM_BATCH"
+key = "444efd7feeadd076f3545d029fe5f02a"
+review = "kernel/src/qsbr.rs:225 | add:0x1;add:0x8;cmp:0x1;cmp:0x7;cmp:0x8;sub:0x8"
+basis = "RECLAIM_BATCH"
 bound = 8
-why = "the loops of a turn of the way out that frees retired objects: the epochs of the CPUs, at most MAX_CPUS = 8 (qsbr::GRACE), and the objects of one turn, RECLAIM_BATCH = 8"
+why = "the objects one turn of the way out takes off the list of retired objects: at most RECLAIM_BATCH = 8"
 
 [[loop]]
 function = "kernel::qsbr::reclaim"
-key = "d71ed2681c92562a68934596f36feee5:2"
-review = "core/src/slice/iter/macros.rs:180 core/src/slice/iter/macros.rs:314 kcore/src/qsbr.rs:90 kernel/src/qsbr.rs:163 | add:0x8;guard:cmp:0x7;init:add:0x8;sub:0x8"
-basis = "MAX_CPUS and RECLAIM_BATCH"
-bound = 8
-why = "the loops of a turn of the way out that frees retired objects: the epochs of the CPUs, at most MAX_CPUS = 8 (qsbr::GRACE), and the objects of one turn, RECLAIM_BATCH = 8"
-
-[[loop]]
-function = "kernel::qsbr::reclaim"
-key = "d71ed2681c92562a68934596f36feee5:3"
-review = "core/src/slice/iter/macros.rs:180 core/src/slice/iter/macros.rs:314 kcore/src/qsbr.rs:90 kernel/src/qsbr.rs:163 | add:0x8;guard:cmp:0x7;init:add:0x8;sub:0x8"
-basis = "MAX_CPUS and RECLAIM_BATCH"
-bound = 8
-why = "the loops of a turn of the way out that frees retired objects: the epochs of the CPUs, at most MAX_CPUS = 8 (qsbr::GRACE), and the objects of one turn, RECLAIM_BATCH = 8"
-
-[[loop]]
-function = "kernel::qsbr::reclaim"
-key = "d71ed2681c92562a68934596f36feee5:4"
-review = "core/src/slice/iter/macros.rs:180 core/src/slice/iter/macros.rs:314 kcore/src/qsbr.rs:90 kernel/src/qsbr.rs:163 | add:0x8;guard:cmp:0x7;init:add:0x8;sub:0x8"
-basis = "MAX_CPUS and RECLAIM_BATCH"
-bound = 8
-why = "the loops of a turn of the way out that frees retired objects: the epochs of the CPUs, at most MAX_CPUS = 8 (qsbr::GRACE), and the objects of one turn, RECLAIM_BATCH = 8"
-
-[[loop]]
-function = "kernel::qsbr::reclaim"
-key = "d71ed2681c92562a68934596f36feee5:5"
-review = "core/src/slice/iter/macros.rs:180 core/src/slice/iter/macros.rs:314 kcore/src/qsbr.rs:90 kernel/src/qsbr.rs:163 | add:0x8;guard:cmp:0x7;init:add:0x8;sub:0x8"
-basis = "MAX_CPUS and RECLAIM_BATCH"
-bound = 8
-why = "the loops of a turn of the way out that frees retired objects: the epochs of the CPUs, at most MAX_CPUS = 8 (qsbr::GRACE), and the objects of one turn, RECLAIM_BATCH = 8"
-
-[[loop]]
-function = "kernel::qsbr::reclaim"
-key = "d71ed2681c92562a68934596f36feee5:6"
-review = "core/src/slice/iter/macros.rs:180 core/src/slice/iter/macros.rs:314 kcore/src/qsbr.rs:90 kernel/src/qsbr.rs:163 | add:0x8;guard:cmp:0x7;init:add:0x8;sub:0x8"
-basis = "MAX_CPUS and RECLAIM_BATCH"
-bound = 8
-why = "the loops of a turn of the way out that frees retired objects: the epochs of the CPUs, at most MAX_CPUS = 8 (qsbr::GRACE), and the objects of one turn, RECLAIM_BATCH = 8"
-
-[[loop]]
-function = "kernel::qsbr::reclaim"
-key = "7c61d4d8be7c174e3660b7870cb4158d"
-review = "core/src/slice/iter/macros.rs:180 core/src/slice/iter/macros.rs:314 kcore/src/qsbr.rs:90 kernel/src/qsbr.rs:163 | add:0x8;guard:cmp:0x7;init:add:0x8;sub:0x8"
-basis = "MAX_CPUS and RECLAIM_BATCH"
-bound = 8
-why = "the loops of a turn of the way out that frees retired objects: the epochs of the CPUs, at most MAX_CPUS = 8 (qsbr::GRACE), and the objects of one turn, RECLAIM_BATCH = 8"
-
-[[loop]]
-function = "kernel::qsbr::reclaim"
-key = "b9944bdf1795fd4c0b08ee09bbaefada"
-review = "core/src/mem/mod.rs:967 core/src/option.rs:1901 kernel/src/qsbr.rs:184 | add:0x1;cmp:0x7;guard:cmp:0x7;indirect"
+key = "37b4faed31b38bc1827a5cf3132b8b72"
+review = "core/src/mem/mod.rs:967 core/src/option.rs:1901 kernel/src/qsbr.rs:260 | add:0x1;cmp:0x7;indirect"
 basis = "MAX_CPUS and RECLAIM_BATCH"
 bound = 8
 why = "the loops of a turn of the way out that frees retired objects: the epochs of the CPUs, at most MAX_CPUS = 8 (qsbr::GRACE), and the objects of one turn, RECLAIM_BATCH = 8"
@@ -1382,9 +1334,9 @@ bound = 8
 why = "one ring (idle::ring: a bell, and an SGI when the CPU does not poll) for each CPU that has something to take: at most MAX_CPUS = 8"
 
 [[loop]]
-function = "kernel::cleanup::portion"
-key = "974f1effba4e00859fdc8d2242986f4b"
-review = "kernel/src/qsbr.rs:265 core/src/ops/function.rs:298 core/src/iter/traits/iterator.rs:2967 core/src/iter/traits/iterator.rs:2494 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/qsbr.rs:265 kernel/src/qsbr.rs:108 kernel/src/process/teardown.rs:698 kernel/src/process/teardown.rs:452 kernel/src/cleanup.rs:389 | add:0x1;add:0x1;add:3;call:kernel::idle::ring;cmp:0x8;guard:cmn:0x2;guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x5;guard:cmp:0x6;guard:tbz:0x7"
+function = "kernel::qsbr::retire_space"
+key = "b78a57310128eec9a28930721627b339"
+review = "kernel/src/qsbr.rs:298 core/src/ops/function.rs:298 core/src/iter/traits/iterator.rs:2967 core/src/iter/traits/iterator.rs:2494 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/qsbr.rs:298 kernel/src/qsbr.rs:130 kernel/src/qsbr.rs:106 | add:0x1;add:0x1;add:3;call:kernel::idle::ring;cmp:0x8"
 basis = "MAX_CPUS"
 bound = 8
 why = "one ring (idle::ring: a bell, and an SGI when the CPU does not poll) for each CPU that has something to take: at most MAX_CPUS = 8"
@@ -1455,7 +1407,7 @@ why = "the walk of the table of mappings that the stage Mappings makes to see wh
 
 [[indirect]]
 function = "kernel::qsbr::reclaim"
-at = "0x368"
+at = "0x12c"
 targets = ["kernel::irq::reclaim", "kernel::process::teardown::reclaim_asid", "kernel::smp::probe_reclaim"]
 why = "the function a retired object was given at qsbr::retire: the binding of an interrupt, the address space of an ended process, and the probe of the CPUs' quiescent points"
 
@@ -1524,9 +1476,9 @@ bound = 8
 why = "the second header of the loop over the CPUs that has something to take (the one at 0x1b98): the same counter below MAX_CPUS = 8, entered a second way after a CPU that holds nothing"
 
 [[loop]]
-function = "kernel::cleanup::portion"
-key = "a3dbb05b8d5a459345787fc05f3097fe"
-review = "kernel/src/qsbr.rs:265 core/src/ops/function.rs:298 core/src/iter/traits/iterator.rs:2967 core/src/iter/traits/iterator.rs:2494 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/qsbr.rs:265 kernel/src/qsbr.rs:108 kernel/src/process/teardown.rs:653 kernel/src/process/teardown.rs:410 kernel/src/cleanup.rs:389 | add:0x1;add:3;cmp:0x8;guard:cmn:0x2;guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x5;guard:cmp:0x6;guard:tbz:0x7"
+function = "kernel::qsbr::retire_space"
+key = "f9126a4d0b2d371d65c985d1363dbe97"
+review = "kernel/src/qsbr.rs:298 core/src/ops/function.rs:298 core/src/iter/traits/iterator.rs:2967 core/src/iter/traits/iterator.rs:2494 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/qsbr.rs:298 kernel/src/qsbr.rs:130 kernel/src/qsbr.rs:106 | add:0x1;add:3;cmp:0x8"
 basis = "MAX_CPUS"
 bound = 8
 why = "the second header of the loop over the CPUs that has something to take (the one at 0x1f94): the same counter below MAX_CPUS = 8, entered a second way after a CPU that holds nothing"
@@ -1653,7 +1605,7 @@ why = "a loop of the release of a page log in the stage Shell (slab.rs:274): FRA
 
 [[loop]]
 function = "kernel::cleanup::portion"
-key = "c4735947cf985fc5e03de0b45ff30180"
+key = "f08b0a07fdef629bc35afae097c302fc"
 review = "core/src/mem/mod.rs:967 core/src/option.rs:1901 kcore/src/handles.rs:432 kernel/src/process/teardown.rs:597 kernel/src/process/teardown.rs:370 kernel/src/cleanup.rs:389 | add:0x1;add:0x20;cmn:0x1;cmp:0x8;guard:cmn:0x2;guard:cmp:0x101;guard:cmp:0x5;guard:cmp:0x5;guard:cmp:0x8;guard:tbz:0x7;sub:0x1;subs:0x1"
 basis = "HANDLES_PORTION"
 bound = 8

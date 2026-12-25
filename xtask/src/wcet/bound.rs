@@ -3129,6 +3129,7 @@ mod tests {
                 "MAX_MAPPINGS" => u64::from(abi::MAX_MAPPINGS),
                 "MAX_THREADS" => u64::from(abi::MAX_THREADS),
                 "MAX_CPUS" => cpus,
+                "RECLAIM_BATCH" => kernel("qsbr", "RECLAIM_BATCH"),
                 "MAX_CPUS and RECLAIM_BATCH" => {
                     assert_eq!(cpus, kernel("qsbr", "RECLAIM_BATCH"));
                     cpus
