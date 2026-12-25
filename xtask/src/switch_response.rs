@@ -714,11 +714,11 @@ fn prepare_image(name: &str, programs: Vec<ImageProgram>, stamps: Stamps) -> Res
     busybox_build()?;
     nano_build()?;
     crate::net_build()?;
-    let kernel = build(if stamps != Stamps::No {
-        Variant::Stamps
+    let kernel = if stamps != Stamps::No {
+        build(Variant::Stamps)?
     } else {
-        Variant::Normal
-    })?;
+        crate::probe_kernel(&programs)?
+    };
     probe_ca::ensure(false)?;
     keys::dev_keys(&crate::root())?;
     let roots = crate::pkg_probe::roots_path();
