@@ -1,0 +1,11 @@
+[package]
+name = "gdbproto"
+version = "0.1.0"
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The server side of the GDB remote serial protocol for AArch64, over a trait for the target: packets, commands, replies and stepping by breakpoints, with fixed buffers and no kernel call in it"
+
+[lib]
+bench = false
