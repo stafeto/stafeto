@@ -14,14 +14,25 @@ pub struct Session<K> {
     pub stub: Stub<K>,
 }
 
-/// Stops the process. A CPU that did not answer in time is asked for again.
+/// The STOPs asked before the stub gives up. Each of them waits in the kernel
+/// until its limit for the CPUs that run the program.
+pub const STOP_TRIES: u32 = 3;
+
+/// What the debugger reads when a running program does not stop.
+const NOT_STOPPED: &[u8] =
+    b"gdbstub: the program did not stop, a CPU did not answer. Press Ctrl-C to ask again.\n";
+
+/// Stops the process. A CPU that did not answer in time is asked for again,
+/// `STOP_TRIES` times in all.
 fn stop<K: Kernel>(kernel: &mut K) -> Result<(), Error> {
-    loop {
-        match kernel.stop() {
-            Err(Error::WouldBlock) => {}
-            done => return done,
+    let mut done = kernel.stop();
+    for _ in 1..STOP_TRIES {
+        if done != Err(Error::WouldBlock) {
+            break;
         }
+        done = kernel.stop();
     }
+    done
 }
 
 impl<K: Kernel> Session<K> {
@@ -79,7 +90,12 @@ impl<K: Kernel> Session<K> {
     /// event that waits, or by the debugger's own request.
     fn halt(&mut self, link: &mut dyn FnMut(&[u8])) {
         // BAD_STATE is a process that ended, which the event says.
-        let _ = stop(&mut self.stub.kernel);
+        if stop(&mut self.stub.kernel) == Err(Error::WouldBlock) {
+            // The program counts as running: an interrupt asks again, and
+            // the event waits until then.
+            self.server.console(NOT_STOPPED, link);
+            return;
+        }
         let stopped = self
             .stub
             .kernel

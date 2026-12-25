@@ -394,6 +394,27 @@ fn registers_the_kernel_does_not_have_are_marked_unknown() {
 }
 
 #[test]
+fn a_program_that_does_not_stop_is_told_and_asked_again_by_the_next_interrupt() {
+    let mut session = Session::attach(stub()).unwrap();
+    say(&mut session, &packet("vCont;c"));
+    session.stub.kernel.late = crate::session::STOP_TRIES;
+    let told = say(&mut session, &[3]);
+    // An `O` packet with the text in hexadecimal, and no stop reply.
+    // "gdbstub:"
+    assert!(told.starts_with("$O676462737475623a"), "{told}");
+    assert!(!told.contains("$T"), "{told}");
+    assert!(say(&mut session, &[3]).starts_with("$T02"));
+}
+
+#[test]
+fn an_attach_gives_up_after_its_tries() {
+    let mut kernel = fake();
+    kernel.late = crate::session::STOP_TRIES;
+    let attached = Session::attach(Stub::new(kernel, b"/bin/looper"));
+    assert!(matches!(attached, Err(abi::Error::WouldBlock)));
+}
+
+#[test]
 fn an_interrupt_stops_a_running_process() {
     let mut session = Session::attach(stub()).unwrap();
     say(&mut session, &packet("vCont;c"));

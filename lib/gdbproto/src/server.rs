@@ -288,6 +288,18 @@ impl Server {
         }
     }
 
+    /// Text for the debugger's console while the program runs (an `O`
+    /// packet). A debugger of a program that stands takes none.
+    pub fn console(&mut self, text: &[u8], link: &mut dyn FnMut(&[u8])) {
+        if self.core.done || self.core.run == Run::Stopped {
+            return;
+        }
+        self.core.out.start();
+        self.core.out.byte(b'O');
+        self.core.out.hex(text);
+        self.core.send(link);
+    }
+
     /// The line to the debugger is lost: the breakpoints come out and the
     /// program is left to run on. Nothing is sent.
     pub fn hang_up<T: Target>(&mut self, target: &mut T) {

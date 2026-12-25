@@ -76,8 +76,11 @@ fn serve(opened: Opened, channel: &Handle<Channel>) -> Result<(), &'static str> 
     let mut name = [0; proto_process::NAME_LEN];
     let len = opened.name().len();
     name[..len].copy_from_slice(opened.name());
-    let mut session = Session::attach(Stub::new(opened.calls, &name[..len]))
-        .map_err(|_| "the program cannot be stopped")?;
+    let mut session =
+        Session::attach(Stub::new(opened.calls, &name[..len])).map_err(|e| match e {
+            rt::abi::Error::WouldBlock => "the program did not stop, a CPU did not answer",
+            _ => "the program cannot be stopped",
+        })?;
     let mut thread = 0;
     let raw = channel.raw().0 as usize as *mut c_void;
     // SAFETY: the start routine and its argument live as long as the process.
