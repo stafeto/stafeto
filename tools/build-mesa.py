@@ -75,8 +75,8 @@ import subprocess
 import sys
 import tarfile
 import time
-from urllib.request import urlopen
 
+import netfetch
 import pkgdesc
 
 
@@ -458,17 +458,7 @@ def stamp_of(path: Path, what: str, hint: str) -> str:
 
 def fetch(url: str, digest: str, name: str) -> Path:
     """The archive in the cache, with its SHA-256 checked."""
-    CACHE.mkdir(parents=True, exist_ok=True)
-    archive = CACHE / name
-    if not archive.exists() or sha256(archive.read_bytes()).hexdigest() != digest:
-        part = archive.with_suffix(archive.suffix + ".part")
-        with urlopen(url, timeout=120) as response, part.open("wb") as out:
-            shutil.copyfileobj(response, out)
-        if sha256(part.read_bytes()).hexdigest() != digest:
-            part.unlink()
-            raise SystemExit(f"{name} has an unexpected SHA-256")
-        part.replace(archive)
-    return archive
+    return netfetch.download(url, CACHE / name, sha256=digest)
 
 
 def unpack(archive: Path, destination: Path) -> Path:

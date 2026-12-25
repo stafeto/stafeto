@@ -48,8 +48,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
-from urllib.request import urlopen
 
+import netfetch
 import pkgdesc
 
 HERE = Path(__file__).resolve().parent
@@ -302,18 +302,8 @@ def undefined_violations(names: list[str], freetype_names: set[str]) -> list[str
 
 def fetch() -> Path:
     """The source archive, from the cache or the network, with its SHA-256 checked."""
-    CACHE.mkdir(parents=True, exist_ok=True)
     archive = CACHE / f"lvgl-{VERSION}.tar.gz"
-    if not archive.exists() or sha256(archive.read_bytes()).hexdigest() != SHA256:
-        try:
-            with urlopen(URL) as response:
-                archive.write_bytes(response.read())
-        except OSError as error:
-            raise SystemExit(f"cannot fetch the LVGL source archive {URL} (SHA-256 {SHA256}): {error}")
-    if sha256(archive.read_bytes()).hexdigest() != SHA256:
-        archive.unlink()
-        raise SystemExit(f"the LVGL source archive {URL} has an unexpected SHA-256 (expected {SHA256})")
-    return archive
+    return netfetch.download(URL, archive, sha256=SHA256)
 
 
 def unpack(archive: Path, into: Path) -> Path:

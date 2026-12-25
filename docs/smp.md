@@ -54,6 +54,8 @@ bounded, and how to measure them.
 
 ## Limits
 
+<!-- claim:kernel-bound,kernel-hold,signal-path,cross-cpu -->
+
 | Name | Value | Meaning |
 | --- | --- | --- |
 | `KERNEL_B_MAX` | 18 000 | longest non-preemptible portion of one CPU, instructions |
@@ -113,6 +115,8 @@ and cross-CPU latencies there show the length of its time slice. Path lengths
 come from the single-CPU tests, waits and latencies from HVF.
 
 ## Numbers (M4 host, HVF, 4 CPUs, median of 3 runs)
+
+<!-- claim:cross-cpu,smp-analysis -->
 
 | Row | GICv3 | GICv2 |
 | --- | --- | --- |

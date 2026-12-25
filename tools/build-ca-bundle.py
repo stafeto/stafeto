@@ -17,8 +17,8 @@ the licence is tools/ca-bundle/MPL-2.0.txt."""
 from hashlib import sha256
 from pathlib import Path
 import re
-from urllib.request import urlopen
 
+import netfetch
 import pkgdesc
 
 
@@ -83,8 +83,7 @@ def main() -> None:
         return
     WORK.mkdir(parents=True, exist_ok=True)
     stamp.unlink(missing_ok=True)
-    with urlopen(package["url"]) as response:
-        data = response.read()
+    data = netfetch.read(package["url"], sha256=package["sha256"])
     check(data, package["sha256"], package["version"])
     OUTPUT.write_bytes(data)
     stamp.write_text(text)

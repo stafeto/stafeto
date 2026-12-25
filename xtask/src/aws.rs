@@ -32,6 +32,8 @@ use std::time::{Duration, Instant};
 
 #[path = "aws_bench.rs"]
 mod bench;
+#[path = "aws_boot_time.rs"]
+mod boot_time;
 #[path = "aws_latency.rs"]
 mod latency;
 #[path = "aws_outbound.rs"]
@@ -40,6 +42,8 @@ mod outbound;
 mod release_image;
 #[path = "aws_vpn.rs"]
 pub(crate) mod vpn_image;
+#[cfg(test)]
+pub(crate) use release_image::refuse_debug;
 pub(crate) use release_image::stage_disks;
 pub(crate) use vpn_image::plan_step as vpn_plan;
 
@@ -146,6 +150,8 @@ const TERMINATE_TARGET: &str = "arn:aws:scheduler:::aws-sdk:ec2:terminateInstanc
 
 const USAGE: &str = "usage: xtask aws check
        xtask aws release VERSION --session S [--from DIR | --github] [--dry-run] [--public]
+       xtask aws image --otel [--session S]
+       xtask aws boot-time --stafeto-ami AMI [--linux-ami AMI] [--type c6g.medium] [--runs N] [--session S]
        xtask aws image [--tpm-probe] [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost [--no-jumbo] [--llq [--zc [--zc-pad]] [--txsum]]] [--profile | --trace] [--ack-reads] [--fast-flush N] [--fast-round-us T] [--fast-stats] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
        xtask aws boot --ami AMI [--type T] [--end TEXT] [--timeout SECONDS] [--serial SECONDS] [--stop] [--try [--lifetime-hours N]] [--no-data-volume | --data-volume-size GIB] [--blank-volume GIB] [--session S]
        xtask aws outbound-check --ami AMI [--session S]
@@ -1856,6 +1862,16 @@ struct Launch<'a> {
 
 /// Starts one instance with every guard; the journal has it and its volumes.
 fn launch(s: &Session, l: &Launch) -> Result<(String, Instant), String> {
+    launch_watched(s, l, &mut |_, _| {})
+}
+
+/// `launch`, which hands the id and the time of the answer of `run-instances` to `answered`
+/// before anything else is done, for a caller that measures from that answer.
+fn launch_watched(
+    s: &Session,
+    l: &Launch,
+    answered: &mut dyn FnMut(&str, Instant),
+) -> Result<(String, Instant), String> {
     if !ALLOWED_TYPES.contains(&l.ty) {
         return Err(format!(
             "instance type {} is not allowed (only {ALLOWED_TYPES:?})",
@@ -1975,6 +1991,7 @@ fn launch(s: &Session, l: &Launch) -> Result<(String, Instant), String> {
         }
     };
     let started = Instant::now();
+    answered(&id, started);
     // The timer is made before the journal line: the window in which an instance runs with no
     // timer is one call long. When the journal cannot be written the instance is terminated at
     // once, without the guard (no journal holds it for the guard to find).
@@ -2501,6 +2518,18 @@ fn image(args: &[String]) -> Result<(), String> {
         Some("vpn") => return vpn_image::run(args),
         Some(other) => return Err(format!("--kind takes vpn, got {other:?}")),
     }
+    // The debug image that sends spans to CloudWatch (`aws_otel`): private, and alone.
+    let otel = args.iter().any(|a| a == "--otel");
+    if otel {
+        crate::aws_otel::check(args)?;
+        if !crate::layered_root() {
+            return Err("--otel takes the layered root".into());
+        }
+        // SAFETY: image selection runs before any builder threads start.
+        unsafe { std::env::set_var(crate::aws_otel::ENV, "1") };
+    } else if crate::aws_otel::requested() {
+        return Err("select the debug image explicitly with --otel".into());
+    }
     let half = args.iter().any(|a| a == "--trace-half");
     let timeline = half || args.iter().any(|a| a == "--trace");
     if half && args.iter().any(|a| a == "--trace") {
@@ -2705,7 +2734,7 @@ fn image(args: &[String]) -> Result<(), String> {
         }
         features.push("tpm-probe");
     }
-    let variant = if timeline {
+    let variant = if timeline || otel {
         Variant::Stamps
     } else if profile {
         Variant::StampsPc
@@ -2736,7 +2765,10 @@ fn image(args: &[String]) -> Result<(), String> {
         println!("disk built in {:.1} s", t.elapsed().as_secs_f64());
     }
     let t = Instant::now();
-    let flavour = if old_disk.is_some() {
+    // A disk of the debug image keeps its name when it is registered again with `--disk`.
+    let flavour = if otel || crate::aws_otel::marked(&disk)? {
+        "debug-otel"
+    } else if old_disk.is_some() {
         "old-disk"
     } else if timeline {
         "trace"
@@ -4256,6 +4288,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 | "dump"
                 | "neighbour"
                 | "bench"
+                | "boot-time"
                 | "clean"
                 | "sweep"
         )
@@ -4271,6 +4304,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
         Some("dump") => dump(&args[1..]),
         Some("neighbour") => neighbour(&args[1..]),
         Some("bench") => bench::run(&args[1..]),
+        Some("boot-time") => boot_time::run(&args[1..]),
         Some("clean") => {
             let id = flag(args, "--session").ok_or("clean needs --session")?;
             clean_checked(

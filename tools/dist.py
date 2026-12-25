@@ -24,7 +24,6 @@ import shutil
 import subprocess
 import sys
 import tarfile
-import urllib.request
 from pathlib import Path
 
 sys.dont_write_bytecode = True
@@ -32,6 +31,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # `python3 -I` leaves the directory out
 from pkg_host import pkg_host  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import netfetch  # noqa: E402
 import pkgdesc  # noqa: E402
 
 ROOT = pkgdesc.ROOT
@@ -74,20 +74,9 @@ def relibc_commit() -> str:
 
 def fetch(description: dict, cache: Path) -> Path:
     """The source archive of a package in `cache`, checked against its SHA-256."""
-    url = description["url"]
     path = cache / cache_name(description)
-    if path.exists() and matches(path, description["sha256"]):
-        return path
-    cache.mkdir(parents=True, exist_ok=True)
-    part = path.with_suffix(path.suffix + ".part")
-    with urllib.request.urlopen(url) as reply, part.open("wb") as file:
-        shutil.copyfileobj(reply, file)
-    if not matches(part, description["sha256"]):
-        got = sha256_file(part)
-        part.unlink()
-        raise SystemExit(f"dist: {url} has SHA-256 {got}, packages/{description['name']}.toml says {description['sha256']}")
-    part.rename(path)
-    return path
+    return netfetch.download(description["url"], path,
+                             check=lambda file: matches(file, description["sha256"]))
 
 
 def git_archive(directory: Path, prefix: str, destination: Path, revision: str = "HEAD") -> None:

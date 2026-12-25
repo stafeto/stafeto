@@ -57,9 +57,12 @@ mod wfd_lock_tests;
 
 mod abi_fingerprint;
 mod aws;
+mod aws_otel;
 mod base_image;
 mod bash_dialog;
 mod blk_probe;
+mod boot_timeline;
+mod boot_timeline_run;
 mod budget_hog;
 mod budget_journal;
 mod busybox_tests;
@@ -90,6 +93,8 @@ mod efi_disk;
 mod efi_tpm;
 mod efi_vpn;
 mod entropy;
+mod evidence;
+mod evidence_claims;
 mod fast_layer;
 mod fast_nginx;
 mod fast_probe;
@@ -1281,6 +1286,9 @@ pub(crate) fn aws_qemu_program_list(layered: bool, timed: bool) -> Vec<ImageProg
     };
     programs.extend(SHELL_SERVICES_LAST.iter().filter(|p| p.0 == "virtio-rng"));
     console_feed(&mut programs);
+    if aws_otel::requested() {
+        aws_otel::add(&mut programs);
+    }
     programs
 }
 
@@ -1520,6 +1528,9 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
             break_aenq
         };
         programs.push(("netd", "netd", net::NETD_STACK_SIZE, net_features));
+        if aws_otel::requested() {
+            aws_otel::add(&mut programs);
+        }
         programs
     }
 }
@@ -2861,6 +2872,8 @@ commands:
   kani      check the kcore proofs on the host (see docs/kani.md)
   interleave  check two-CPU protocols and their controls with Loom (docs/verification.md)
   rta       compute service response times by image and CPU (docs/levels.md)
+  evidence [--check]  write docs/evidence.md, each real-time claim beside its probe, number
+            and deliberate break; --check fails when the page or a row is stale
   test [--jobs N] host tests, then boot checks, the console dialog, init
             tests and kernel tests in QEMU; N boots at a time (half the
             cores by default; 1 runs them one after the other)
@@ -3601,6 +3614,7 @@ fn main() {
         Some("fuzz") => fuzz(&args[1..]),
         Some("interleave") => run_cmd(&mut build_script(root().join("tools/interleave.py"))),
         Some("rta") => rta::run(),
+        Some("evidence") => evidence::command(&args[1..]),
         Some("test") => jobs::parse_jobs("test", &args[1..]).and_then(test),
         Some("kernel-test") if args.get(2).is_some_and(|a| a == "icount-stamps-detail") => {
             qemu::machine(args.get(1)).and_then(detail_holds)
@@ -4057,6 +4071,7 @@ fn main() {
             _ => Err("usage: cargo xtask disk-delay [data|root]".into()),
         },
         Some("net-try") => net_try::command(&args[1..]),
+        Some("boot-timeline") => boot_timeline_run::command(&args[1..]),
         Some("layer-load") => layer_load::command(&args[1..]),
         Some("layer-time") => layer_time::command(&args[1..]),
         Some("layer-cli") => layer_cli::command(&args[1..]),
@@ -5577,7 +5592,9 @@ fn has_console_service(programs: &[ImageProgram]) -> bool {
 /// pieces (`Variant::KeepPieces`) when it has none, so that `Untag` puts a line back whole
 /// when another writer's record lands between its pieces (#702, #711).
 fn probe_variant(programs: &[ImageProgram]) -> Variant {
-    if has_console_service(programs) {
+    if aws_otel::requested() && programs.iter().any(|p| p.0 == "traced") {
+        Variant::Stamps
+    } else if has_console_service(programs) {
         Variant::Normal
     } else {
         Variant::KeepPieces
@@ -14860,6 +14877,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The same image over a data volume that is walked after a stop that was not clean and
         // has no home of `user`: the home is made after the walk and the key lets `user` in.
         job("net-try walk", || net_try::command(&["walk".to_owned()])),
+        // The stamps of a start of that image through the EFI loader, to the first command over
+        // SSH: a phase of the boot timeline that is missing fails it (docs/boot-timeline.md).
+        job("net-boot-timeline", || boot_timeline_run::command(&[])),
         // The ordinary account: doas, the set-user-ID su and passwd, the account tools, the
         // refusal of the console to an ordinary account. Its reboot cases (`users persist`) are
         // run by the job `net-try`.
@@ -15040,6 +15060,8 @@ fn host_tests() -> Result<(), String> {
         "tools/test_nginx_answer.py",
         "tools/test_linux_guest.py",
         "tools/test_otlp_receiver.py",
+        "tools/test_netfetch.py",
+        "tools/test_cport_fetch.py",
     ] {
         run_cmd(
             Command::new("python3")
@@ -15059,6 +15081,16 @@ fn host_tests() -> Result<(), String> {
         "--lib",
         "--features",
         "table-pi5,pi5-shell-net",
+    ]))?;
+    // The tables of the debug image of EC2 (`aws image --otel`) have a record more.
+    run_cmd(cargo().args([
+        "test",
+        "--package",
+        "init",
+        "--lib",
+        "--features",
+        "table-aws,aws-otel",
+        "the_debug_tables",
     ]))?;
     run_cmd(cargo().env("STAFETO_REQUIRE_LIBC_SO", "1").args([
         "test",

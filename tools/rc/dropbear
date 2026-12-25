@@ -92,6 +92,9 @@ echo "dropbear: dropbear $args -r $key"
         sleep 1
         tries=$((tries + 1))
     done
+    if read -r up _ 2>/dev/null </proc/uptime; then
+        echo "rc: stamp dropbear-start $up tries=$tries"
+    fi
     while :; do
         /bin/dropbear $args -r "$key"
         sleep 1
