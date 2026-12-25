@@ -70,15 +70,20 @@ fn blocked(variant: Option<Variant>) -> Result<(), String> {
     Ok(())
 }
 
-/// A CPU that panics while another reports waits for that report.
-fn second_panic(variant: Variant) -> Result<(), String> {
+/// A CPU that panics while another reports waits for that report, whose
+/// cause `cause` names.
+fn second_panic(variant: Variant, cause: &str) -> Result<(), String> {
     let (mut cmd, _) = machine(Some(variant), "boot-wdog-second.img", &PANIC)?;
     cmd.args(["-smp", "2"]);
-    let lines = expect_reboot(cmd, Some("KERNEL PANIC while panicking"))?;
-    if !lines.iter().any(|l| l.contains("KERNEL PANIC: ")) {
+    let lines = expect_reboot(cmd, None)?;
+    let printed = |what: &str| lines.iter().any(|l| l.contains(what));
+    if !printed("KERNEL PANIC: ") || !printed(cause) {
         return Err("the second panic cut off the first report".into());
     }
-    println!("watchdog: a second panic leaves the first report whole");
+    if !printed("KERNEL PANIC on a second CPU") {
+        return Err("the second CPU did not wait for the first report".into());
+    }
+    println!("watchdog: a second panic leaves the first report whole ({cause})");
     Ok(())
 }
 
@@ -151,7 +156,8 @@ pub fn probes() -> Result<(), String> {
     hang(None)?;
     blocked(None)?;
     panic_resets(None)?;
-    second_panic(Variant::WdogSecondPanic)?;
+    second_panic(Variant::WdogSecondPanic, "init exited with code 1")?;
+    second_panic(Variant::WdogExceptionReport, "unexpected exception")?;
     unarmed_panic_powers_off()?;
     off_powers_off(None)?;
     off_word(None)?;
@@ -174,9 +180,13 @@ pub fn breaks() -> Result<(), String> {
     )?;
     caught(
         "break-watchdog-second-resets",
-        second_panic(Variant::WdogSecondResetsBreak),
+        second_panic(Variant::WdogSecondResetsBreak, "init exited with code 1"),
     )?;
-    // The two that no run of the machine reaches, on the host.
+    caught(
+        "break-watchdog-panicking-first",
+        second_panic(Variant::WdogPanickingFirstBreak, "unexpected exception"),
+    )?;
+    // Those that no run of the machine reaches, on the host.
     for (feature, test) in [
         (
             "break-watchdog-panic-extends",
@@ -185,6 +195,10 @@ pub fn breaks() -> Result<(), String> {
         (
             "break-watchdog-two-reports",
             "two_cpus_that_read_one_word_make_one_report",
+        ),
+        (
+            "break-watchdog-lost-feed",
+            "a_feed_that_could_not_store_says_so",
         ),
     ] {
         let out = cargo()

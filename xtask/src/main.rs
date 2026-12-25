@@ -2225,6 +2225,8 @@ enum Variant {
     WdogNoDecideBreak,
     WdogSecondPanic,
     WdogSecondResetsBreak,
+    WdogExceptionReport,
+    WdogPanickingFirstBreak,
     /// The kernel tests with the breaks of the late refund (spec 7.5): none
     /// (`break-refund-after-quota`) or a second one (`break-refund-twice`);
     /// each fails its test (`cargo xtask quota-refund`).
@@ -2421,7 +2423,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 148] = [
+    const ALL: [Variant; 150] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2502,6 +2504,8 @@ impl Variant {
         Variant::WdogNoDecideBreak,
         Variant::WdogSecondPanic,
         Variant::WdogSecondResetsBreak,
+        Variant::WdogExceptionReport,
+        Variant::WdogPanickingFirstBreak,
         Variant::TestRefundAfterQuota,
         Variant::TestRefundTwice,
         Variant::TestLazyRights,
@@ -2659,6 +2663,10 @@ impl Variant {
             Variant::WdogSecondPanic => Some("wdog-second-panic"),
             Variant::WdogSecondResetsBreak => {
                 Some("wdog-second-panic,break-watchdog-second-resets")
+            }
+            Variant::WdogExceptionReport => Some("wdog-second-panic,wdog-exception-report"),
+            Variant::WdogPanickingFirstBreak => {
+                Some("wdog-second-panic,wdog-exception-report,break-watchdog-panicking-first")
             }
             Variant::TestRefundAfterQuota => Some("ktest,break-refund-after-quota"),
             Variant::TestRefundTwice => Some("ktest,break-refund-twice"),
@@ -2838,6 +2846,8 @@ impl Variant {
             Variant::WdogNoDecideBreak => "stafeto-wdog-no-decide",
             Variant::WdogSecondPanic => "stafeto-wdog-second-panic",
             Variant::WdogSecondResetsBreak => "stafeto-wdog-second-resets",
+            Variant::WdogExceptionReport => "stafeto-wdog-exception-report",
+            Variant::WdogPanickingFirstBreak => "stafeto-wdog-panicking-first",
             Variant::TestRefundAfterQuota => "stafeto-ktest-refund-after-quota",
             Variant::TestRefundTwice => "stafeto-ktest-refund-twice",
             Variant::TestLazyRights => "stafeto-ktest-lazy-rights",

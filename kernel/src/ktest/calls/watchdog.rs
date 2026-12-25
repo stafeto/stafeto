@@ -150,7 +150,7 @@ pub fn watchdog_of_a_stuck_cpu_is_caught_by_another(_: &Boot) -> Result<(), &'st
     }
     watchdog::test::disarm();
     expect_no_firing_yet(true);
-    watchdog::feed(ticks(50_000_000));
+    assert!(watchdog::feed(ticks(50_000_000)));
     // The command queue is empty: CPU 1 only takes the interrupt and decides
     // again, which arms its timer.
     gic::send_sgi(1, SGI_CMD);

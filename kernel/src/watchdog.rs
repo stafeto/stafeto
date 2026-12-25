@@ -32,16 +32,20 @@ pub fn turn_off(off: bool) {
     }
 }
 
-/// Arms or feeds: the deadline is `period` ticks from now.
-pub fn feed(period: u64) {
+/// Arms or feeds: the deadline is `period` ticks from now. False when the
+/// word did not take the write: nothing is armed or fed then.
+pub fn feed(period: u64) -> bool {
     if OFF.load(Ordering::Relaxed) {
-        return;
+        return true;
     }
-    DOG.feed(clock::now(), period);
+    if !DOG.feed(clock::now(), period) {
+        return false;
+    }
     ARMED.store(true, Ordering::Relaxed);
     if cfg!(feature = "break-watchdog-panic-reset") {
         crate::psci::ask_panic_reset(true);
     }
+    true
 }
 
 /// The word of the deadline every CPU's timer comes by

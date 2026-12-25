@@ -316,6 +316,10 @@ break-watchdog-feed-revives = ["kcore/break-watchdog-feed-revives"]
 break-watchdog-no-decide = []
 break-watchdog-second-resets = []
 wdog-second-panic = []
+# With wdog-second-panic: the first report starts with an exception of the
+# kernel; the break swaps PANICKING before the report has an owner.
+wdog-exception-report = []
+break-watchdog-panicking-first = []
 # The probe of a report that sticks: the panic of an armed kernel stops before
 # its first line (xtask watchdog-probe).
 wdog-stuck-report = []

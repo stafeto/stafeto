@@ -72,14 +72,25 @@ impl Watchdog {
     /// Arms at `now`, or feeds: the deadline is `now + period` and the stage
     /// starts again. `period` is above 0. Once the report has begun, or a
     /// panic, a feed changes nothing: the programs of the other CPUs go on
-    /// running under a report that may stick.
-    pub fn feed(&self, now: u64, period: u64) {
+    /// running under a report that may stick. False when both tries of the
+    /// store failed and the word stands as it was: the caller asks again.
+    pub fn feed(&self, now: u64, period: u64) -> bool {
+        self.feed_by(now, period, |w, fresh| {
+            self.state
+                .compare_exchange_weak(w, fresh, Ordering::Release, Ordering::Relaxed)
+                .is_ok()
+        })
+    }
+
+    /// `feed` with the store of the word left to `swap`, so that a test can
+    /// make it fail.
+    fn feed_by(&self, now: u64, period: u64, mut swap: impl FnMut(u64, u64) -> bool) -> bool {
         if cfg!(feature = "break-watchdog-feed-ignored") && self.deadline().is_some() {
-            return;
+            return true;
         }
         let revives = cfg!(feature = "break-watchdog-feed-revives");
         if self.state.load(Ordering::Relaxed) & STAGE == LAST && !revives {
-            return;
+            return true;
         }
         self.period.store(period, Ordering::Relaxed);
         self.fed.store(now, Ordering::Relaxed);
@@ -87,21 +98,17 @@ impl Watchdog {
         // Two tries and no loop. A step of a CPU that looks may come between
         // the read and the write; the next one is a quarter of a period
         // away, and the kernel's lock keeps two feeds apart.
-        if !self.replace(fresh, revives) {
-            self.replace(fresh, revives);
-        }
+        let stored =
+            self.replace(fresh, revives, &mut swap) || self.replace(fresh, revives, &mut swap);
+        stored || cfg!(feature = "break-watchdog-lost-feed")
     }
 
     /// Swaps the word as it stands for `fresh`, unless the report has
     /// begun; false when the store did not take, which the weak swap allows
     /// with no retry loop of its own.
-    fn replace(&self, fresh: u64, revives: bool) -> bool {
+    fn replace(&self, fresh: u64, revives: bool, swap: &mut impl FnMut(u64, u64) -> bool) -> bool {
         let w = self.state.load(Ordering::Relaxed);
-        w & STAGE == LAST && !revives
-            || self
-                .state
-                .compare_exchange_weak(w, fresh, Ordering::Release, Ordering::Relaxed)
-                .is_ok()
+        w & STAGE == LAST && !revives || swap(w, fresh)
     }
 
     /// Takes the arming back. The kernel's tests alone do.
@@ -276,6 +283,26 @@ mod tests {
         due(&dog, 2_950);
         assert_eq!(dog.check(2_946), Check::Quiet);
         assert_eq!(dog.check(2_954), Check::Suspect);
+    }
+
+    #[test]
+    fn a_feed_that_could_not_store_says_so() {
+        let dog = Watchdog::new();
+        // The first arming: nothing is armed, and the caller hears of it.
+        assert!(!dog.feed_by(0, T, |_, _| false));
+        assert_eq!(dog.deadline(), None);
+        // The second try stores.
+        let mut tries = 0;
+        assert!(dog.feed_by(0, T, |_, fresh| {
+            tries += 1;
+            if tries == 2 {
+                dog.state.store(fresh, Ordering::Release);
+            }
+            tries == 2
+        }));
+        due(&dog, T);
+        assert!(!dog.feed_by(500, T, |_, _| false));
+        due(&dog, T);
     }
 
     #[test]

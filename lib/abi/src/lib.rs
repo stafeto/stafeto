@@ -587,7 +587,8 @@ pub enum Call {
     /// right to reset the machine. INVALID_ARGS for x2 or a period outside
     /// the bounds, then BAD_HANDLE, WRONG_TYPE and ACCESS_DENIED as for any
     /// lookup. With `stafeto.watchdog=off` on the command line the call
-    /// succeeds and arms nothing.
+    /// succeeds and arms nothing. WOULD_BLOCK when the kernel could not store
+    /// the deadline: nothing is armed or fed, and the caller calls again.
     Watchdog = 44,
 }
 

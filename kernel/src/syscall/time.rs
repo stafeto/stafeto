@@ -38,7 +38,9 @@ pub(super) fn watchdog(thread: NonNull<Thread>, a: &Args) -> Result<Values, Erro
         Rights::WATCHDOG
     };
     lookup(thread, a[0], right, Object::resource)?;
-    crate::watchdog::feed(clock::clock().ns_to_ticks(a[1]));
+    if !crate::watchdog::feed(clock::clock().ns_to_ticks(a[1])) {
+        return Err(Error::WouldBlock);
+    }
     Ok(Values::none())
 }
 
