@@ -219,23 +219,12 @@ pub enum Long {
         pending: u32,
     },
     /// debug_memory PATCH between its two sections: the copy object, whose
-    /// reference the call holds and whose page is coherent by now, and the
-    /// call's session handle and `at`, the address with the page of the copy
-    /// in its low bits.
-    DebugPatch {
-        copy: NonNull<Memory>,
-        session: u64,
-        at: u64,
-    },
-    /// debug_memory WRITE of a lazy page between its two sections: the call's
-    /// session handle, address and length, and the index of the mapping in
-    /// the table of the debugged process.
-    DebugWrite {
-        session: u64,
-        va: u64,
-        len: u16,
-        place: u16,
-    },
+    /// reference the call holds, and the frame whose instructions are
+    /// coherent by now.
+    DebugPatch { copy: NonNull<Memory>, frame: u64 },
+    /// debug_memory WRITE of a lazy page between its two sections: the index
+    /// of the mapping in the table of the debugged process.
+    DebugWrite { place: u32 },
 }
 
 impl Long {

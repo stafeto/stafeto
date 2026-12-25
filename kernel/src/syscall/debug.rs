@@ -6,8 +6,8 @@
 //! a session.
 
 use super::{
-    Args, Values, caller, caller_ceiling, cause, clock, lookup, notify_channel, objects, restart,
-    set_result,
+    Args, Values, args_of, caller, caller_ceiling, cause, clock, lookup, notify_channel, objects,
+    restart, set_result,
 };
 use crate::debug::Session as Debugger;
 use crate::debug::{self, Stopped};
@@ -319,7 +319,8 @@ fn between(thread: NonNull<Thread>, long: Long, entry: u64) {
         return restart(thread);
     }
     sched::entry_started();
-    debug_memory_second(thread, long);
+    let x = args_of(thread);
+    debug_memory_second(thread, &x, long);
 }
 
 /// The first section of PATCH: the checks, and a reference to the copy
@@ -344,54 +345,38 @@ fn patch_first(thread: NonNull<Thread>, a: &Args, entry: u64) -> Result<(), Erro
     if !cfg!(feature = "break-debug-icache-under-obj") {
         coherent(frame);
     }
-    // The address is page-aligned and the page below DEBUG_COPIES
-    // (`debug::patch_frame`).
-    let long = Long::DebugPatch {
-        copy,
-        session: a[0],
-        at: va | page,
-    };
+    let long = Long::DebugPatch { copy, frame };
     thread::begin_long(thread, long);
     between(thread, long, entry);
     Ok(())
 }
 
 /// The second section of PATCH and of a WRITE of a lazy page, which ends the
-/// long call `long` and sets the result. It goes on with the arguments of
-/// the first section, whatever the registers hold by now.
+/// long call `long` and sets the result.
 #[inline(never)]
-pub(super) fn debug_memory_second(thread: NonNull<Thread>, long: Long) {
+pub(super) fn debug_memory_second(thread: NonNull<Thread>, a: &Args, long: Long) {
     let result = objects(|| {
         thread::end_long(thread);
         match long {
-            Long::DebugPatch { copy, session, at } => {
-                let (va, page) = (at & !(PAGE_SIZE - 1), at % PAGE_SIZE);
-                let s = foreign_session(thread, session);
-                let shown = s.and_then(|s| {
-                    // The coherent page is that of this copy object.
-                    let same = if cfg!(feature = "break-debug-patch-unchecked") {
-                        memory::frame(copy, page as usize)
-                    } else if debug::copy(s) == copy {
-                        debug::patch_frame(s, va, page)?
-                    } else {
-                        return Err(Error::BadState);
-                    };
-                    debug::patch(s, va, page, same);
-                    Ok(())
-                });
+            Long::DebugPatch { copy, frame } => {
+                let (va, page) = (a[2], a[3]);
+                let shown = if cfg!(feature = "break-debug-patch-unchecked") {
+                    foreign_session(thread, a[0]).map(|s| debug::patch(s, va, page, frame))
+                } else {
+                    foreign_session(thread, a[0]).and_then(|s| {
+                        // The frame is coherent; another one is not.
+                        if debug::copy(s) != copy || debug::patch_frame(s, va, page)? != frame {
+                            return Err(Error::BadState);
+                        }
+                        debug::patch(s, va, page, frame);
+                        Ok(())
+                    })
+                };
                 // SAFETY: the reference is the one the first section took.
                 unsafe { memory::release(copy, thread::priority_of(thread)) };
                 shown
             }
-            Long::DebugWrite {
-                session,
-                va,
-                len,
-                place,
-            } => {
-                let a = [session, DEBUG_MEM_WRITE, va, len.into(), 0, 0, 0, 0, 0, 0];
-                move_bytes(thread, &a, Some(place.into())).map(|_| ())
-            }
+            Long::DebugWrite { place } => move_bytes(thread, a, Some(place)).map(|_| ()),
             _ => unreachable!("the second section of debug_memory holds its long call"),
         }
     });
@@ -407,14 +392,7 @@ pub(super) fn debug_memory(thread: NonNull<Thread>, a: &Args) {
         match a[1] {
             DEBUG_MEM_READ | DEBUG_MEM_WRITE => {
                 if let Some(place) = objects(|| move_bytes(thread, a, None))? {
-                    // `move_bytes` bounded the length, and a table has
-                    // at most MAX_MAPPINGS entries.
-                    let long = Long::DebugWrite {
-                        session: a[0],
-                        va: a[2],
-                        len: a[3] as u16,
-                        place: place as u16,
-                    };
+                    let long = Long::DebugWrite { place };
                     thread::begin_long(thread, long);
                     between(thread, long, entry);
                     return Ok(false);
