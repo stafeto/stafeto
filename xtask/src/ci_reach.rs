@@ -7,6 +7,7 @@
 //! that name, and a comparison with the name of a break counts like a use of it. A list of
 //! features for the lints alone (`ci_lints`) is left out of the walk.
 //!
+//! What no request runs stands in `tests/ci/unrun.txt`, each with its reason.
 //! `cargo test -p xtask -- ci_reach::table --ignored --nocapture` prints the whole inventory.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -519,7 +520,10 @@ fn split_calls(tokens: TokenStream, names: &[&str]) -> (Vec<TokenStream>, TokenS
                 } else {
                     let (more, rest) = split_calls(g.stream(), names);
                     calls.extend(more);
-                    left.extend([TokenTree::Group(proc_macro2::Group::new(g.delimiter(), rest))]);
+                    left.extend([TokenTree::Group(proc_macro2::Group::new(
+                        g.delimiter(),
+                        rest,
+                    ))]);
                 }
                 last = None;
             }
@@ -580,7 +584,10 @@ fn commands(main: &syn::Block) -> Vec<Command> {
                 }
                 vec![prefix.to_owned()]
             } else {
-                words.iter().map(|w| format!("{prefix} {w}").trim().to_owned()).collect()
+                words
+                    .iter()
+                    .map(|w| format!("{prefix} {w}").trim().to_owned())
+                    .collect()
             };
             let names: Vec<String> = match arm.guard {
                 Some(_) => names.into_iter().map(|n| format!("{n} ARGS")).collect(),
@@ -660,6 +667,8 @@ struct Inventory {
     commands: BTreeMap<String, Runs>,
     /// `package/feature`.
     features: BTreeMap<String, Runs>,
+    /// The items a request runs, `module::name`.
+    reached: BTreeSet<String>,
 }
 
 /// The `break-*` features of the packages of the repository, each with the features it turns on.
@@ -669,7 +678,10 @@ fn break_features(root: &Path) -> BTreeMap<String, Vec<String>> {
             let path = entry.path();
             let name = entry.file_name();
             if path.is_dir() {
-                if !matches!(name.to_str(), Some("target" | "third-party" | ".git" | "fuzz")) {
+                if !matches!(
+                    name.to_str(),
+                    Some("target" | "third-party" | ".git" | "fuzz")
+                ) {
                     manifests(&path, out);
                 }
             } else if name == "Cargo.toml" {
@@ -724,7 +736,12 @@ fn workflow_words(root: &Path) -> Vec<String> {
     text.lines()
         .filter(|l| !l.trim_start().starts_with('#'))
         .filter_map(|l| l.split_once("cargo xtask "))
-        .map(|(_, rest)| rest.split_whitespace().take(2).collect::<Vec<_>>().join(" "))
+        .map(|(_, rest)| {
+            rest.split_whitespace()
+                .take(2)
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
         .collect()
 }
 
@@ -750,7 +767,9 @@ fn inventory() -> Inventory {
     let mut nightly: Vec<(String, TokenStream)> = Vec::new();
 
     // The boot jobs: one start each, the nightly ones by their names.
-    let jobs = s.items[&(String::new(), "boot_jobs".to_owned())].tokens.clone();
+    let jobs = s.items[&(String::new(), "boot_jobs".to_owned())]
+        .tokens
+        .clone();
     let (calls, left) = split_calls(jobs, &["job"]);
     request.push((String::new(), left));
     for call in calls {
@@ -760,7 +779,9 @@ fn inventory() -> Inventory {
         if late { &mut nightly } else { &mut request }.push((String::new(), call));
     }
     // The steps of `ci`: those of a nightly group apart.
-    let steps = s.items[&("ci".to_owned(), "all_steps".to_owned())].tokens.clone();
+    let steps = s.items[&("ci".to_owned(), "all_steps".to_owned())]
+        .tokens
+        .clone();
     let (calls, left) = split_calls(steps, &["step", "jobs_step"]);
     request.push(("ci".to_owned(), left));
     for call in calls {
@@ -798,6 +819,10 @@ fn inventory() -> Inventory {
     let mut out = Inventory {
         commands: BTreeMap::new(),
         features: BTreeMap::new(),
+        reached: in_request
+            .iter()
+            .map(|(m, n)| format!("{m}::{n}"))
+            .collect(),
     };
     for command in &commands {
         let mut targets = Vec::new();
@@ -818,14 +843,6 @@ fn inventory() -> Inventory {
         } else {
             Runs::Nowhere
         };
-        if runs != Runs::Request && std::env::var_os("CI_REACH_WHY").is_some() {
-            let out: Vec<String> = targets
-                .iter()
-                .filter(|t| !in_request.contains(t))
-                .map(|t| format!("{}::{}", t.0, t.1))
-                .collect();
-            println!("why\t{}\t{}", command.words, out.join(" "));
-        }
         // An arm that names no item of xtask (a usage message) is no command of its own.
         if !targets.is_empty() {
             let at = out.commands.entry(command.words.clone()).or_insert(runs);
@@ -887,5 +904,136 @@ fn table() {
         for (name, runs) in list {
             println!("{kind}\t{runs:?}\t{name}");
         }
+    }
+}
+
+/// A section of `tests/ci/unrun.txt`: its mark, its reason, and its entries as `(kind, name)`.
+struct Section {
+    mark: String,
+    reason: String,
+    entries: Vec<(String, String)>,
+}
+
+fn exceptions(text: &str) -> Vec<Section> {
+    let mut all: Vec<Section> = Vec::new();
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+        } else if let Some(head) = line.strip_prefix('[') {
+            let (mark, reason) = head.split_once(']').expect("a mark in brackets");
+            all.push(Section {
+                mark: mark.to_owned(),
+                reason: reason.trim().to_owned(),
+                entries: Vec::new(),
+            });
+        } else {
+            let (kind, name) = line
+                .split_once(' ')
+                .expect("`command NAME` or `feature NAME`");
+            let section = all.last_mut().expect("a section before the entries");
+            section.entries.push((kind.to_owned(), name.to_owned()));
+        }
+    }
+    all
+}
+
+/// What the inventory and the list of exceptions disagree about, one line each.
+fn judge(inventory: &Inventory, sections: &[Section]) -> Vec<String> {
+    const MARKS: [&str; 7] = [
+        "tool",
+        "measurement",
+        "hardware",
+        "aws",
+        "release",
+        "nightly",
+        "unrun",
+    ];
+    let mut wrong = Vec::new();
+    let mut listed = BTreeSet::new();
+    for section in sections {
+        let by = section.mark.strip_prefix("as ");
+        if by.is_none() && !MARKS.contains(&section.mark.as_str()) {
+            wrong.push(format!("unknown mark [{}]", section.mark));
+        }
+        if section.reason.is_empty() {
+            wrong.push(format!("[{}] has no reason", section.mark));
+        }
+        for item in by.into_iter().flat_map(str::split_whitespace) {
+            if !inventory.reached.contains(item)
+                && !inventory.reached.contains(&format!("::{item}"))
+            {
+                wrong.push(format!("[{}]: no job runs {item}", section.mark));
+            }
+        }
+        for (kind, name) in &section.entries {
+            let list = match kind.as_str() {
+                "command" => &inventory.commands,
+                "feature" => &inventory.features,
+                _ => {
+                    wrong.push(format!("{kind} {name}: neither a command nor a feature"));
+                    continue;
+                }
+            };
+            if !listed.insert((kind.clone(), name.clone())) {
+                wrong.push(format!("{kind} {name}: listed twice"));
+            }
+            match list.get(name) {
+                None => wrong.push(format!("{kind} {name}: listed and unknown")),
+                Some(Runs::Request) => wrong.push(format!(
+                    "{kind} {name}: a request runs it, take the line out"
+                )),
+                Some(&runs) if section.mark == "nightly" && runs != Runs::Nightly => {
+                    wrong.push(format!("{kind} {name}: the nightly run leaves it out too"))
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    for (kind, list) in [
+        ("command", &inventory.commands),
+        ("feature", &inventory.features),
+    ] {
+        for (name, &runs) in list {
+            if runs != Runs::Request && !listed.contains(&(kind.to_owned(), name.clone())) {
+                wrong.push(format!(
+                    "{kind} {name}: no job of a request runs it ({runs:?}): give it a job in \
+                     boot_jobs or a step of ci, or a line with its reason in tests/ci/unrun.txt"
+                ));
+            }
+        }
+    }
+    wrong
+}
+
+#[test]
+fn every_probe_and_break_runs_or_says_why() {
+    let text =
+        std::fs::read_to_string(crate::root().join("tests/ci/unrun.txt")).expect("unrun.txt");
+    let wrong = judge(&inventory(), &exceptions(&text));
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+#[test]
+fn a_command_and_a_break_without_a_job_fail_the_check() {
+    let inventory = Inventory {
+        commands: BTreeMap::from([
+            ("new-probe".to_owned(), Runs::Nowhere),
+            ("run-probe".to_owned(), Runs::Request),
+        ]),
+        features: BTreeMap::from([("a/break-new".to_owned(), Runs::Nightly)]),
+        reached: BTreeSet::from(["m::f".to_owned()]),
+    };
+    let wrong = judge(&inventory, &[]);
+    assert_eq!(wrong.len(), 2, "{wrong:?}");
+    let listed =
+        exceptions("[as m::f] by f\ncommand new-probe\n[nightly] off\nfeature a/break-new\n");
+    assert!(judge(&inventory, &listed).is_empty());
+    let stale = exceptions("[tool] t\ncommand run-probe\ncommand gone\n[as m::g] by g\n");
+    let wrong = judge(&inventory, &stale).join("\n");
+    for words in [
+        "take the line out",
+        "listed and unknown",
+        "no job runs m::g",
+    ] {
+        assert!(wrong.contains(words), "{wrong}");
     }
 }
