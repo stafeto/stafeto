@@ -4816,7 +4816,7 @@ static BOOT_IMAGES: Mutex<Vec<(BootImageKey, PathBuf)>> = Mutex::new(Vec::new())
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
 /// (package, feature, the test that must fail, words of its failure).
-const ENA_BREAKS: [(&str, &str, &str, &str); 60] = [
+const ENA_BREAKS: [(&str, &str, &str, &str); 62] = [
     (
         "pci",
         "break-measure-console",
@@ -4846,6 +4846,18 @@ const ENA_BREAKS: [(&str, &str, &str, &str); 60] = [
         "break-bar-size",
         "resolve::tests::a_window_longer_than_the_bar_is_refused",
         "called `Option::unwrap()` on a `None` value",
+    ),
+    (
+        "init",
+        "break-bar-whole",
+        "table::aws::tests::the_net_window_follows_bar_0_of_the_instance_type",
+        "assertion `left == right` failed: t4g.small",
+    ),
+    (
+        "ena",
+        "break-doorbell-window",
+        "tests::data::a_doorbell_outside_the_window_is_refused_with_a_line",
+        "the pair came up with a doorbell outside the window",
     ),
     (
         "init",
