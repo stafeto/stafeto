@@ -27,15 +27,15 @@ struct Point {
 }
 
 #[derive(Clone, Debug, Default)]
-struct Report {
-    time: u64,
+pub(super) struct Report {
+    pub(super) time: u64,
     bytes: u64,
     resource: Vec<String>,
     series: BTreeMap<String, Point>,
 }
 
 impl Report {
-    fn value(&self, key: &str) -> Result<f64, String> {
+    pub(super) fn value(&self, key: &str) -> Result<f64, String> {
         self.series
             .get(key)
             .map(|p| p.value)
@@ -77,7 +77,7 @@ fn parse(text: &str) -> Vec<Report> {
     reports
 }
 
-fn reports(fake: &Fake) -> Vec<Report> {
+pub(super) fn reports(fake: &Fake) -> Vec<Report> {
     parse(&std::fs::read_to_string(fake.dir.join("series")).unwrap_or_default())
 }
 
@@ -279,8 +279,8 @@ pub(super) fn check(run: &mut qemu::Run, fake: &Fake, at: &dyn Fn(&str)) -> Resu
     let idle_a = settled(fake, run)?;
     let idle_b = report_after(fake, run, reports(fake).len())?;
     let idle = busy(&idle_a, &idle_b, cpus)?;
-    // The reporter runs at level 1 and an endless loop on the only CPU keeps it from running,
-    // so the load ends by itself; the counters are cumulative and the next report holds it.
+    // A short load that ends by itself; the reports under a load that lasts are checked in
+    // `load.rs`.
     let load_a = settled(fake, run)?;
     capture(
         run,

@@ -232,6 +232,8 @@ fn release() {
         if held > BY_KIND[kind].load(Relaxed) {
             BY_KIND[kind].store(held, Relaxed);
         }
+        #[cfg(feature = "smp-measure")]
+        crate::smpm::held(kind, held);
         named.store(0, Relaxed);
     }
     OWNER.store(0, Relaxed);

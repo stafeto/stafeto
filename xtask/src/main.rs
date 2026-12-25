@@ -84,6 +84,7 @@ mod cyrillic;
 mod data_image;
 mod data_posix;
 mod data_probe;
+mod debug_breaks;
 mod debug_target;
 mod deqp;
 mod desk;
@@ -1044,6 +1045,18 @@ const POSIX_NAMES_PROGRAMS: [ImageProgram; 10] = {
 const POSIX_KEPT_CHILD_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_NAMES_PROGRAMS;
     programs[3].3 = &["break-child-kept"];
+    programs
+};
+/// `posix-procs free`: the record with level 32, ceiling 33 and `free` 30, and the same on a
+/// process service that passes no `free` to what it makes (`break-child-free`).
+const POSIX_FREE_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[0].3 = &["table-posix-procs", "procs-free"];
+    programs
+};
+const POSIX_FREE_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_FREE_PROGRAMS;
+    programs[3].3 = &["break-child-free"];
     programs
 };
 const POSIX_NATIVE_SCOPE_PROGRAMS: [ImageProgram; 11] = {
@@ -2071,7 +2084,7 @@ const _: () = assert!(
 );
 /// Tests the test init has (tests/init): its own count in `TESTS DONE`
 /// could drop a test with the line.
-const INIT_TESTS: u32 = 282;
+const INIT_TESTS: u32 = 283;
 /// The lines of the test init's
 /// `window_over_the_console_sends_debug_write_to_the_log` (spec 3.2): the
 /// first, written behind a window over the console's page, goes into the
@@ -2790,7 +2803,7 @@ impl Variant {
             Variant::TestRefundAfterQuota => Some("ktest,break-refund-after-quota"),
             Variant::TestRefundTwice => Some("ktest,break-refund-twice"),
             Variant::TestLazyRights => Some("ktest,break-lazy-rights"),
-            Variant::TestDebug(i) => Some(DEBUG_BREAKS[usize::from(i)].0),
+            Variant::TestDebug(i) => Some(debug_breaks::DEBUG_BREAKS[usize::from(i)].0),
             Variant::TestLazyForeignMap => Some("ktest,break-lazy-foreign-map"),
             Variant::TestLazyNoAccess => Some("ktest,break-lazy-no-access"),
             Variant::TestProtectAbandonNew => Some("ktest,break-protect-abandon-new"),
@@ -2976,7 +2989,7 @@ impl Variant {
             Variant::TestRefundTwice => "stafeto-ktest-refund-twice",
             Variant::TestLazyRights => "stafeto-ktest-lazy-rights",
             Variant::TestLazyForeignMap => "stafeto-ktest-lazy-foreign-map",
-            Variant::TestDebug(i) => DEBUG_BREAKS[usize::from(i)].1,
+            Variant::TestDebug(i) => debug_breaks::DEBUG_BREAKS[usize::from(i)].1,
             Variant::TestLazyNoAccess => "stafeto-ktest-lazy-no-access",
             Variant::TestProtectAbandonNew => "stafeto-ktest-protect-abandon-new",
             Variant::TestLazyNoZero => "stafeto-ktest-lazy-no-zero",
@@ -3197,6 +3210,8 @@ commands:
   posix-lock-lifecycle-rules verify the five L2-L6 lock lifecycle rules
   posix-procs [--repeat N] run the C probe of POSIX processes: posix_spawn from the
             boot image and from files through the process service
+  posix-procs free         the `free` level of a record at its children of fork and spawn
+                           and at its new images, and the break that passes none
   posix-procs kept-break   the probe on a process service that keeps one handle of
                            each child: the pool check after the second crowd fails
   posix-jobs  check STOP/CONT wait reports, masks, directed signals and orphans
@@ -3793,7 +3808,7 @@ fn main() {
         },
         Some("lazy-kernel") => lazy_kernel(),
         Some("quota-refund") => quota_refund(),
-        Some("debug-breaks") => debug_breaks(),
+        Some("debug-breaks") => debug_breaks::run(),
         Some("map-hold") => map_hold(),
         Some("efi-time") => efi::time(),
         Some("efi-tpm") => efi_tpm::run(),
@@ -4042,6 +4057,9 @@ fn main() {
             qemu::machine(named.as_ref()).and_then(|machine| {
                 if args[1..] == ["kept-break"] {
                     return posix_procs_kept_break(machine);
+                }
+                if args[1..] == ["free"] {
+                    return posix_procs_free(machine);
                 }
                 posix_procs_count(&args[1..]).and_then(|count| posix_procs_repeat(machine, count))
             })
@@ -5235,105 +5253,6 @@ fn quota_refund() -> Result<(), String> {
             Ok(_) => return Err(format!("the break passed the kernel tests ({caught})")),
         }
     }
-    Ok(())
-}
-
-/// The breaks of the debug session: the features of the build, the name of
-/// the build, the kernel test that fails and the CPUs it needs.
-const DEBUG_BREAKS: [(&str, &str, &str, usize); 11] = [
-    (
-        "ktest,break-debug-no-right",
-        "stafeto-ktest-debug-no-right",
-        "debug_calls_check_their_arguments",
-        1,
-    ),
-    (
-        "ktest,break-debug-no-wait",
-        "stafeto-ktest-debug-no-wait",
-        "debug_stop_waits_for_the_mask_alone",
-        4,
-    ),
-    (
-        "ktest,break-debug-keep-gate",
-        "stafeto-ktest-debug-keep-gate",
-        "debug_close_lets_the_process_go",
-        1,
-    ),
-    (
-        "ktest,break-debug-one-bit",
-        "stafeto-ktest-debug-one-bit",
-        "debug_and_suspension_lift_in_either_order",
-        1,
-    ),
-    (
-        "ktest,break-debug-pass-lost",
-        "stafeto-ktest-debug-pass-lost",
-        "debug_faults_give_events_and_pass_exactly_once",
-        1,
-    ),
-    (
-        "ktest,break-debug-pass-sticky",
-        "stafeto-ktest-debug-pass-sticky",
-        "debug_faults_give_events_and_pass_exactly_once",
-        1,
-    ),
-    (
-        "ktest,break-debug-only-parked",
-        "stafeto-ktest-debug-only-parked",
-        "debug_gate_stops_and_lets_one_thread_run",
-        1,
-    ),
-    (
-        "ktest,break-debug-only-ending",
-        "stafeto-ktest-debug-only-ending",
-        "debug_gate_stops_and_lets_one_thread_run",
-        1,
-    ),
-    (
-        "ktest,break-debug-kick-all",
-        "stafeto-ktest-debug-kick-all",
-        "debug_stop_waits_for_the_mask_alone",
-        4,
-    ),
-    (
-        "ktest,break-debug-wait-all",
-        "stafeto-ktest-debug-wait-all",
-        "debug_stop_waits_for_the_mask_alone",
-        4,
-    ),
-    (
-        "ktest,break-debug-raise-lets-go",
-        "stafeto-ktest-debug-raise-lets-go",
-        "debug_a_stopped_service_stays_stopped_as_its_client_is_replenished",
-        1,
-    ),
-];
-
-/// `cargo xtask debug-breaks`: each break of the debug session fails the
-/// kernel test that names it, and the break of the wait of STOP, a decision of
-/// kcore, fails the host test of the order of two STOPs.
-fn debug_breaks() -> Result<(), String> {
-    for (i, (features, _, test, cpus)) in DEBUG_BREAKS.into_iter().enumerate() {
-        let variant = Variant::TestDebug(i as u8);
-        match qemu::on_cpus(cpus, || kernel_tests(&qemu::VIRT, variant)) {
-            Err(why) if why.contains(test) => {
-                println!("debug-breaks: {features} is caught by {test}");
-            }
-            Err(why) => return Err(format!("{features} failed another way: {why}")),
-            Ok(_) => return Err(format!("{features} passed the kernel tests ({test})")),
-        }
-    }
-    let test = "a_stop_never_takes_the_epoch_of_one_wait_with_the_limit_of_another";
-    let out = cargo()
-        .args(["test", "-p", "kcore", "--lib", "--features"])
-        .args(["break-debug-torn-wait", test])
-        .output()
-        .map_err(|e| format!("cargo test: {e}"))?;
-    let said = String::from_utf8_lossy(&out.stdout);
-    if out.status.success() || !said.contains("the pair of one wait") {
-        return Err(format!("break-debug-torn-wait is not caught by {test}"));
-    }
-    println!("debug-breaks: break-debug-torn-wait is caught by {test}");
     Ok(())
 }
 
@@ -10193,6 +10112,69 @@ fn posix_procs_kept_break(machine: &qemu::Machine) -> Result<(), String> {
     failed.map(|_| println!("posix-procs kept-break: break-child-kept is caught"))
 }
 
+/// `cargo xtask posix-procs free`: the `free` level of a record holds its threads, those of its
+/// children of fork and of spawn, and of the images after exec; a process service that passes no
+/// `free` on is caught.
+fn posix_procs_free(machine: &qemu::Machine) -> Result<(), String> {
+    const WANT: [&str; 6] = [
+        "record base 32 priority 30",
+        "spawn base 32 priority 30",
+        "fork base 32 priority 30",
+        "fork-exec base 32 priority 30",
+        "lowered base 20 priority 20",
+        "exec base 32 priority 30",
+    ];
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    for (name, programs, broken) in [
+        ("boot-posix-procs-free.img", &POSIX_FREE_PROGRAMS, false),
+        (
+            "boot-posix-procs-free-break.img",
+            &POSIX_FREE_BREAK_PROGRAMS,
+            true,
+        ),
+    ] {
+        let kernel = probe_kernel(programs)?;
+        let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+        let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+        let done = run.expect_line(
+            "the image after the exec of the record",
+            |line| line == "posix-procs: free: done",
+            PROCS_TIMEOUT,
+        );
+        let outcome = run.stop();
+        symbolize::backtrace(&outcome.lines, &kernel.elf);
+        done?;
+        let got: Vec<&str> = outcome
+            .lines
+            .iter()
+            .filter_map(|l| l.strip_prefix("posix-procs: free: "))
+            .filter(|l| *l != "done")
+            .collect();
+        if !broken {
+            if got != WANT {
+                return Err(format!("posix-procs free: {got:?}, expected {WANT:?}"));
+            }
+            println!("posix-procs free: {got:?}: ok");
+        } else {
+            // The record keeps its own level; each path through the service runs at its base.
+            const BROKEN: [&str; 4] = [
+                "spawn base 32 priority 32",
+                "fork base 32 priority 32",
+                "fork-exec base 32 priority 32",
+                "exec base 32 priority 32",
+            ];
+            if !got.contains(&WANT[0]) || BROKEN.iter().any(|w| !got.contains(w)) {
+                return Err(format!("posix-procs free: the break is missed: {got:?}"));
+            }
+            println!("posix-procs free: break-child-free is caught: {got:?}");
+        }
+    }
+    Ok(())
+}
+
 fn posix_procs_probe(machine: &qemu::Machine) -> Result<(), String> {
     posix_procs_repeat(machine, 1)
 }
@@ -14679,6 +14661,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-procs kept-break", || {
             posix_procs_kept_break(&qemu::VIRT)
         }),
+        job("posix-procs free", || posix_procs_free(&qemu::VIRT)),
         // The probes of faults, signals and mprotect on the Cortex-A53 with
         // the kernel entered at EL2, as on the PinePhone.
         job("posix-procs EL2", || posix_procs_probe(&qemu::VIRT_EL2)),
@@ -14834,7 +14817,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("llq kernel", llq_kernel),
         job("lazy kernel", lazy_kernel),
         job("quota refund", quota_refund),
-        job("debug breaks", debug_breaks),
+        job("debug breaks", debug_breaks::run),
         job("map hold", map_hold),
         job("smp 4 window", smp_window),
         job("smp 4 asid", || smp_asid(None)),
@@ -17809,7 +17792,8 @@ const SMP_PROBE_LINES: [&str; 14] = [
 /// the checks of OBJ (`Variant::SmpChecks`); `checks` alone runs just that.
 fn smp_probes(only: Option<&String>) -> Result<(), String> {
     if only.map(String::as_str) == Some("checks") {
-        return init_tests_in(Variant::SmpChecks, &qemu::VIRT_V3, false, SMP_CPUS).map(drop);
+        init_tests_in(Variant::SmpChecks, &qemu::VIRT_V3, false, SMP_CPUS)?;
+        return smp_check::idle_probe(SMP_CPUS);
     }
     if let Some(name) = only {
         let m = qemu::machine(Some(name))?;
@@ -17830,6 +17814,7 @@ fn smp_probes(only: Option<&String>) -> Result<(), String> {
         init_tests_on(m, false, SMP_CPUS)?;
     }
     init_tests_in(Variant::SmpChecks, &qemu::VIRT_V3, false, SMP_CPUS)?;
+    smp_check::idle_probe(SMP_CPUS)?;
     smp_test_breaks()
 }
 

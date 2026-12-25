@@ -238,9 +238,9 @@ Handing work to a thread on another CPU is guarded by a limit on the median of S
 
 | What | Number | Date | Machine | Source |
 |---|---|---|---|---|
-| S5x, target in WFI, GICv3 / GICv2 | 246 / 310 ticks of 41.67 ns | not recorded | HVF on an M4 host, 4 CPUs (virtualized) | [docs/smp.md](smp.md) |
-| S5x, target behind a lower thread | 94 / 199 ticks | not recorded | HVF on an M4 host, 4 CPUs (virtualized) | [docs/smp.md](smp.md) |
-| call to a service on another CPU | 347 / 493 ticks | not recorded | HVF on an M4 host, 4 CPUs (virtualized) | [docs/smp.md](smp.md) |
+| S5x, target in WFI, GICv3 / GICv2 | 306 / 440 ticks of 41.67 ns | 2026-12-25 | HVF on an M4 host, 4 CPUs (virtualized) | [docs/smp.md](smp.md) |
+| S5x, target behind a lower thread | 131 / 224 ticks | 2026-12-25 | HVF on an M4 host, 4 CPUs (virtualized) | [docs/smp.md](smp.md) |
+| call to a service on another CPU | 217 / 492 ticks | 2026-12-25 | HVF on an M4 host, 4 CPUs (virtualized) | [docs/smp.md](smp.md) |
 
 ## smp-analysis
 

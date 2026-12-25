@@ -6000,6 +6000,8 @@ static void two_crowds(void) {
 }
 #endif
 
+#include "free.c"
+
 int main(int argc, char **argv) {
 #if NATIVE_SCOPES_LAUNCHER
     return native_scopes_supervisor();
@@ -6017,6 +6019,8 @@ int main(int argc, char **argv) {
             printf("posix-procs: spawn churn: %u children reaped with fresh full PIDs\n", completed);
         return failures != 0;
     }
+    if (argc > 1 && strcmp(argv[1], "free") == 0) return free_record();
+    if (argc > 2 && strcmp(argv[1], "free-image") == 0) return free_image(argv[2]);
     if (argc > 1) return role(argv[1]);
     if (JOB_CONTROL_PROBE) {
         pid_t child = -1;
