@@ -72,9 +72,10 @@ const CLOSE_PORTION: usize = 8;
 /// `sched::wake_units` of the stage Close: a head is a unit, and one whose
 /// wake puts an event into the heap three.
 pub(crate) const CLOSE_UNITS: [usize; 3] = [1, 1, 3];
-// The heaviest head fits a portion, a sender's handles aside, which follow the
-// head that carries them.
-const _: () = ::core::assert!(CLOSE_UNITS[2] <= CLOSE_PORTION);
+// A sender's head weighs its handles in transit too, a unit each, so that a
+// portion with a head taken lets no second sender's handles go beyond its
+// size. The heaviest head, with the most handles, fits a portion on its own.
+const _: () = ::core::assert!(CLOSE_UNITS[2] + abi::MESSAGE_HANDLES <= CLOSE_PORTION);
 
 /// `Channel::server` of a channel that gave no request yet.
 const NO_SERVER: u32 = u32::MAX;
@@ -375,12 +376,13 @@ enum Taken {
 /// One portion of a channel in the cleanup queue (cleanup::portion), taken
 /// at `level`. At the stage Close, while the queue's reference holds it:
 /// heads of the top level leave the queue, CLOSE_PORTION units of work at
-/// most: threads that wait in receive or in send, each woken with
-/// PEER_CLOSED at the tail of its level with a new quantum (spec 6.1, 6.8),
-/// its wait letting go what it held and a sender's handles going, up to
-/// abi::MESSAGE_HANDLES, at the cause of the close; or slots, emptied, each
-/// letting its owner go at that cause (a session whose copies went goes, as
-/// after receive); the heads and what they held in one section under OBJ.
+/// most, a sender's handles counted: threads that wait in receive or in send,
+/// each woken with PEER_CLOSED at the tail of its level with a new quantum
+/// (spec 6.1, 6.8), its wait letting go what it held and a sender's handles
+/// going, up to abi::MESSAGE_HANDLES, at the cause of the close; or slots,
+/// emptied, each letting its owner go at that cause (a session whose copies
+/// went goes, as after receive); the heads and what they held in one section
+/// under OBJ.
 /// With heads left the channel goes back to the head of the
 /// higher of the cause and their top level (spec 7.7), and otherwise the
 /// queue's reference goes, which queues the shell at the cause when it was
@@ -417,6 +419,11 @@ pub unsafe fn clean(c: NonNull<Channel>, level: u8) {
                     return None;
                 }
                 let units = match (*q.head()?.as_ptr()).owner() {
+                    // The handles a sender has in transit go in the same section; the
+                    // break leaves them out of the look at the next head.
+                    Owner::Thread(t) if !cfg!(feature = "break-close-transit-weight") => {
+                        sched::wake_units(t, CLOSE_UNITS) + thread::held(t)
+                    }
                     Owner::Thread(t) => sched::wake_units(t, CLOSE_UNITS),
                     _ => 1,
                 };
@@ -447,7 +454,10 @@ pub unsafe fn clean(c: NonNull<Channel>, level: u8) {
                     // SAFETY: the sender is alive, since the kernel's
                     // reference keeps a ready thread, and it does not run
                     // before the portion ends.
-                    work += unsafe { thread::drop_transit(sender, cause) };
+                    let went = unsafe { thread::drop_transit(sender, cause) };
+                    if cfg!(feature = "break-close-transit-weight") {
+                        work += went;
+                    }
                 }
                 match via {
                     // The references to the channel itself go below.

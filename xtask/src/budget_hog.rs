@@ -775,6 +775,24 @@ fn kernel_breaks(skip: usize, take: usize) -> Result<(), String> {
     Ok(())
 }
 
+/// The test of the portions of the stage Close fails on a kernel that leaves a
+/// sender's handles out of the weight of its head (`break-close-transit-weight`).
+fn close_transit_break() -> Result<(), String> {
+    let test = "teardown_portions_are_measured";
+    let what = "a sender's handles left out of the weight of its head";
+    let a = build(Variant::CloseTransitWeightTest)?;
+    let report = qemu::parse_report(&crate::icount_lines(&a)?);
+    if !report
+        .failed
+        .iter()
+        .any(|(name, why)| name == test && why.contains("let the handles of two senders go"))
+    {
+        return Err(format!("the kernel with {what} passed {test}"));
+    }
+    println!("lent-breaks: a kernel with {what} fails {test}");
+    Ok(())
+}
+
 /// The rows of the stage Threads of a teardown (xtask `THREADS_ROWS`) catch each break of the
 /// weight of a thread.
 fn weight_breaks() -> Result<(), String> {
@@ -1075,7 +1093,9 @@ fn service_breaks() -> Result<(), String> {
 /// `receive` tells (spec 6.6) fail on a kernel whose request tells the receiver's own base
 /// (`break-lent-level`), and on one whose wait channel lends a level (`break-lent-notice`);
 /// the test of the CLIENT_GONE that waits for a portion fails on a kernel that wakes a
-/// receiver with a budget at once (`break-gone-at-once`).
+/// receiver with a budget at once (`break-gone-at-once`), and the test of the portions of the
+/// stage Close on one that leaves a sender's handles out of the weight of its head
+/// (`break-close-transit-weight`).
 pub fn lent_breaks() -> Result<(), String> {
     for (variant, test, what) in [
         (
@@ -1104,7 +1124,7 @@ pub fn lent_breaks() -> Result<(), String> {
         }
         println!("lent-breaks: a kernel with {what} fails {test}");
     }
-    Ok(())
+    close_transit_break()
 }
 
 /// The host tests of kcore with `break-stint-visit` fail, and the two tests of
