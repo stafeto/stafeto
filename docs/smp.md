@@ -8,8 +8,37 @@ bounded, and how to measure them.
 - Each CPU owns its current thread, ready queue (64 levels), timers, cleanup
   queue, log ring, time accounting and active ASID. Interrupts, scheduling and
   the way out to EL0 take no lock.
-- Another CPU's state changes by a command: a one-writer queue "CPU i to CPU j"
-  and an SGI. A thread has at most one command in flight.
+- Another CPU's state changes by a command: the thread goes into the queue of
+  commands to its CPU, and an SGI follows. Each CPU has one queue of 1,024
+  places that every other CPU writes and its owner reads, in the order the
+  writers took the places. A thread stands in the queues once at most, so a
+  queue is never full. The reader stops at a place that a writer took and has
+  not filled; that writer rings after it fills it. A writer stopped between the
+  two (by a hypervisor; the kernel runs with interrupts masked there) holds
+  back the commands behind it.
+  One portion of the firing of timers is FIRE_PORTION = 8 units. A timer
+  takes one and posts at most one wake. A budget's replenishment takes
+  LIFT_WEIGHT = 5 and posts at most two commands: the wake of the receiver of
+  an overrun notice, and the boost of the server of its client, since a lift
+  stops at the first thread of another CPU, which carries it on. So one
+  portion posts at most 8 commands, one section of the reader. In general a thread stands in the queues once, so at
+  most 1,023 threads stand before a command, and it is served by the 128th
+  section of the reader at the latest, whatever the count of CPUs. A section
+  is one batch of 8 threads: its own work, the wait for `OBJ`, up to
+  (N - 1) * OBJ_HOLD_MAX, and the waits for the copies of messages. EL0 of
+  that CPU waits for all of it. A writer takes its place with a pair of
+  `ldaxr` and `stlxr`, and the architecture does not bound how often one
+  writer loses it to another CPU, as for the ticket of `OBJ`.
+- The boot CPU runs on a stack in the image. The stack of each other CPU is a
+  block of 128 KiB taken from the frames at boot, for the CPUs that the device
+  tree lists, up to `MAX_CPUS`. The block is mapped at the CPU's stack slot:
+  the 64 KiB stack at the top, one guard page of 4 KiB right below it, which
+  is not mapped, and below that the CPU's emergency stack of 8 KiB; the rest
+  of the block is mapped and unused. A CPU whose block cannot be
+  had is left out, with those numbered above it, and the boot log says `no
+  memory for the stacks of other CPUs: N left out`. `cargo xtask smp-stacks`
+  checks on 4 CPUs the guard page of CPU 1, the report that names it and the
+  refused block.
 - The objects that CPUs share (channels, handle tables, mappings, processes,
   thread numbers, frames, ASIDs) are guarded by one ticket lock, `OBJ`, taken
   with interrupts masked for the links of the objects only. Copies of

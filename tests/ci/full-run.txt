@@ -180,6 +180,8 @@ lane 0: its drop
 lane 0: its lpis
 lane 0: its breaks
 lane 0: seed breaks
+lane 0: cmd queue break
+lane 0: smp 4 stacks
 lane 0: device tree
 lane 0: pi5 ssh
 lane 0: console strip break
