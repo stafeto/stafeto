@@ -87,6 +87,7 @@ mod cyrillic;
 mod data_image;
 mod data_posix;
 mod data_probe;
+mod debug_breaks;
 mod debug_target;
 mod deqp;
 mod desk;
@@ -117,6 +118,7 @@ mod gles_probe;
 mod gles_window;
 mod gpu_probe;
 mod guards;
+mod host_breaks;
 mod htop_dialog;
 mod image;
 mod image_listing;
@@ -148,6 +150,7 @@ mod limits_doc;
 mod linux_guest;
 mod local_relibc;
 mod log_quiet;
+mod lpi_gate;
 mod lvgl;
 mod lvgl_image;
 #[cfg(test)]
@@ -216,6 +219,7 @@ mod scan_replay;
 mod script_exec;
 mod service_budget;
 mod smp_check;
+mod smp_stacks;
 mod smpmeasure;
 mod store_probe;
 mod stubs;
@@ -231,6 +235,7 @@ mod vpn_boot_data;
 mod vpn_writes;
 mod vz;
 mod wake_latency;
+mod wake_rows;
 mod watchdog_probe;
 mod wcet;
 mod wfc;
@@ -240,6 +245,9 @@ mod window_so;
 mod wl_pair;
 mod workflows;
 
+pub(crate) use host_breaks::{DATAFS_BREAKS, datafs_breaks, ena_breaks, nvme_breaks};
+#[cfg(test)]
+use host_breaks::{DATAFS_HEAVY_TESTS, datafs_breaks_chosen, datafs_test_runs};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio, exit};
@@ -1851,9 +1859,10 @@ const OVERFLOW_PROBE_FN: &str = "karch::probe::recurse";
 /// image of the kernel tests (`Variant::el0_half`) must have run.
 const EL0_LAST_TEST: &str = "el0_tests_return_their_objects";
 const CALLS_LAST_TEST: &str = "device_tree_matches_qemu_virt";
-const ICOUNT_TESTS: [&str; 24] = [
+const ICOUNT_TESTS: [&str; 25] = [
     "virtual_time_counts_instructions",
     "memory_portions_are_measured",
+    "wake_sections_are_measured",
     "teardown_portions_are_measured",
     "timer_firing_is_measured",
     "budget_firing_is_measured",
@@ -2106,7 +2115,7 @@ const _: () = assert!(
 );
 /// Tests the test init has (tests/init): its own count in `TESTS DONE`
 /// could drop a test with the line.
-const INIT_TESTS: u32 = 281;
+const INIT_TESTS: u32 = 283;
 /// The lines of the test init's
 /// `window_over_the_console_sends_debug_write_to_the_log` (spec 3.2): the
 /// first, written behind a window over the console's page, goes into the
@@ -2186,6 +2195,9 @@ enum Variant {
     Baseline,
     Trace,
     TraceNormal,
+    /// The kernel tests with the break of the debug session of this place in
+    /// DEBUG_BREAKS (`cargo xtask debug-breaks`).
+    TestDebug(u8),
     /// The kernel tests with those that need QEMU's `-icount` (qemu::ICOUNT).
     TestIcount,
     /// The second image of each kind of test build: the EL0 tests alone
@@ -2230,6 +2242,17 @@ enum Variant {
     CpuOnRefused,
     /// CPU 1 fails a check right after it is up (`smp_cpu_check`).
     CpuCheckProbe,
+    /// The reader of the queue of commands steps over a position not yet
+    /// filled (`cmd_queue_break`).
+    TestCmdSkip,
+    /// CPU 1 overflows its stack; the kernel finds no memory for the stack of
+    /// CPU 3; the guard page of the other CPUs' stacks is mapped
+    /// (`smp_stacks`).
+    CpuOverflowProbe,
+    CpuGuardProbe,
+    CpuGuardName,
+    CpuStackRefused,
+    TestCpuGuard,
     /// Every CPU writes lines at once, with and without a window over the console's
     /// port (`smp_console`), and the same with no lock on the port.
     ConsoleProbe,
@@ -2317,6 +2340,14 @@ enum Variant {
     /// (`cargo xtask its-mapped`).
     TestItsMappedReads,
     TestItsMappedTrustsSent,
+    /// The kernel tests, and the boot, with the limit on the rate of LPIs
+    /// broken (`cargo xtask lpi-gate`).
+    TestLpiGateOpen,
+    TestLpiGateOpenEl0,
+    TestLpiGateBoundOnly,
+    TestLpiGateBoundOnlyEl0,
+    TestLpiGateHandOffEl0,
+    LpiGatePriority,
     /// The kernel tests with the breaks of the write-combined window
     /// (`break-window-wc-ignored`, `break-window-wc-console`) and of the pin
     /// of memory to a device (kernel decision llq, 2026-12-18): each fails
@@ -2562,10 +2593,19 @@ enum Variant {
     /// One that weighs an event of a budget in a heap as nothing
     /// (`break-threads-event-weight`): the row `threads_event` must catch it.
     ThreadsEventWeightTest,
+    /// Wakes that put an event into a heap weighed as plain ones
+    /// (`break-wake-weight`): the columns `debt` and `single` must catch it.
+    WakeWeightTest,
+    /// A wake that takes the due entry of a budget out of the heap
+    /// (`break-budget-wake-removes`): the columns `armed` must catch it.
+    WakeRemovesTest,
+    /// A continuation queued without the top level of its parked threads
+    /// (`break-parked-top`): the test of its level must catch it.
+    ParkedTopTest,
 }
 
 impl Variant {
-    const ALL: [Variant; 156] = [
+    const ALL: [Variant; 182] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2591,6 +2631,12 @@ impl Variant {
         Variant::OverflowProbe,
         Variant::CpuOnRefused,
         Variant::CpuCheckProbe,
+        Variant::TestCmdSkip,
+        Variant::CpuOverflowProbe,
+        Variant::CpuGuardProbe,
+        Variant::CpuGuardName,
+        Variant::CpuStackRefused,
+        Variant::TestCpuGuard,
         Variant::ConsoleProbe,
         Variant::ConsoleNoPortLock,
         Variant::WindowProbe,
@@ -2625,6 +2671,12 @@ impl Variant {
         Variant::TestItsWaitNoPoll,
         Variant::TestItsMappedReads,
         Variant::TestItsMappedTrustsSent,
+        Variant::TestLpiGateOpen,
+        Variant::TestLpiGateOpenEl0,
+        Variant::TestLpiGateBoundOnly,
+        Variant::TestLpiGateBoundOnlyEl0,
+        Variant::TestLpiGateHandOffEl0,
+        Variant::LpiGatePriority,
         Variant::TestWindowWcIgnored,
         Variant::TestWindowWcConsole,
         Variant::TestDmaPinNoRef,
@@ -2663,6 +2715,17 @@ impl Variant {
         Variant::TestLazyPairTaken,
         Variant::TestLazyUnmapKeeps,
         Variant::TestLazyFailRefund,
+        Variant::TestDebug(0),
+        Variant::TestDebug(1),
+        Variant::TestDebug(2),
+        Variant::TestDebug(3),
+        Variant::TestDebug(4),
+        Variant::TestDebug(5),
+        Variant::TestDebug(6),
+        Variant::TestDebug(7),
+        Variant::TestDebug(8),
+        Variant::TestDebug(9),
+        Variant::TestDebug(10),
         Variant::TestMapOneSection,
         Variant::TestIcountMapLazyPortion,
         Variant::TestIcountMapLazyPortionEl0,
@@ -2722,6 +2785,9 @@ impl Variant {
         Variant::LentNoticeTest,
         Variant::ThreadsBudgetWeightTest,
         Variant::ThreadsEventWeightTest,
+        Variant::WakeWeightTest,
+        Variant::WakeRemovesTest,
+        Variant::ParkedTopTest,
     ];
 
     fn feature(self) -> Option<&'static str> {
@@ -2755,6 +2821,12 @@ impl Variant {
             Variant::OverflowProbe => Some("overflow-probe"),
             Variant::CpuOnRefused => Some("cpu-on-refused"),
             Variant::CpuCheckProbe => Some("cpu1-check-probe"),
+            Variant::TestCmdSkip => Some("ktest,break-cmd-skip"),
+            Variant::CpuOverflowProbe => Some("cpu1-overflow-probe"),
+            Variant::CpuGuardProbe => Some("cpu1-guard-probe"),
+            Variant::CpuGuardName => Some("cpu1-guard-probe,break-guard-name"),
+            Variant::CpuStackRefused => Some("cpu-stack-refused"),
+            Variant::TestCpuGuard => Some("ktest,break-cpu-guard"),
             Variant::ConsoleProbe => Some("console-probe"),
             Variant::ConsoleNoPortLock => Some("break-port-lock"),
             Variant::WindowProbe => Some("window-probe"),
@@ -2789,6 +2861,12 @@ impl Variant {
             Variant::TestItsWaitNoPoll => Some("ktest,its-slow,break-its-wait-no-poll"),
             Variant::TestItsMappedReads => Some("ktest,break-its-mapped-reads"),
             Variant::TestItsMappedTrustsSent => Some("ktest,break-its-mapped-trusts-sent"),
+            Variant::TestLpiGateOpen => Some("ktest,break-lpi-gate-open"),
+            Variant::TestLpiGateOpenEl0 => Some("ktest,el0-half,break-lpi-gate-open"),
+            Variant::TestLpiGateBoundOnly => Some("ktest,break-lpi-gate-bound-only"),
+            Variant::TestLpiGateBoundOnlyEl0 => Some("ktest,el0-half,break-lpi-gate-bound-only"),
+            Variant::TestLpiGateHandOffEl0 => Some("ktest,el0-half,break-lpi-gate-hand-off"),
+            Variant::LpiGatePriority => Some("break-lpi-gate-priority"),
             Variant::TestWindowWcIgnored => Some("ktest,break-window-wc-ignored"),
             Variant::TestWindowWcConsole => Some("ktest,break-window-wc-console"),
             Variant::TestDmaPinNoRef => Some("ktest,break-dma-pin-no-ref"),
@@ -2819,6 +2897,7 @@ impl Variant {
             Variant::TestRefundAfterQuota => Some("ktest,break-refund-after-quota"),
             Variant::TestRefundTwice => Some("ktest,break-refund-twice"),
             Variant::TestLazyRights => Some("ktest,break-lazy-rights"),
+            Variant::TestDebug(i) => Some(debug_breaks::DEBUG_BREAKS[usize::from(i)].0),
             Variant::TestLazyForeignMap => Some("ktest,break-lazy-foreign-map"),
             Variant::TestLazyNoAccess => Some("ktest,break-lazy-no-access"),
             Variant::TestProtectAbandonNew => Some("ktest,break-protect-abandon-new"),
@@ -2892,6 +2971,9 @@ impl Variant {
             Variant::LentNoticeTest => Some("ktest,break-lent-notice"),
             Variant::ThreadsBudgetWeightTest => Some("icount,break-threads-budget-weight"),
             Variant::ThreadsEventWeightTest => Some("icount,break-threads-event-weight"),
+            Variant::WakeWeightTest => Some("icount,break-wake-weight"),
+            Variant::WakeRemovesTest => Some("icount,break-budget-wake-removes"),
+            Variant::ParkedTopTest => Some("ktest,break-parked-top"),
         }
     }
 
@@ -2945,6 +3027,12 @@ impl Variant {
             Variant::OverflowProbe => "stafeto-overflow",
             Variant::CpuOnRefused => "stafeto-cpu-on",
             Variant::CpuCheckProbe => "stafeto-cpu-check",
+            Variant::TestCmdSkip => "stafeto-ktest-cmd-skip",
+            Variant::CpuOverflowProbe => "stafeto-cpu-overflow",
+            Variant::CpuGuardProbe => "stafeto-cpu-guard",
+            Variant::CpuGuardName => "stafeto-cpu-guard-name",
+            Variant::CpuStackRefused => "stafeto-cpu-stack",
+            Variant::TestCpuGuard => "stafeto-ktest-cpu-guard",
             Variant::ConsoleProbe => "stafeto-console",
             Variant::ConsoleNoPortLock => "stafeto-console-no-lock",
             Variant::WindowProbe => "stafeto-window",
@@ -2979,6 +3067,12 @@ impl Variant {
             Variant::TestItsWaitNoPoll => "stafeto-ktest-its-wait-no-poll",
             Variant::TestItsMappedReads => "stafeto-ktest-its-mapped-reads",
             Variant::TestItsMappedTrustsSent => "stafeto-ktest-its-mapped-trusts-sent",
+            Variant::TestLpiGateOpen => "stafeto-ktest-lpi-gate-open",
+            Variant::TestLpiGateOpenEl0 => "stafeto-ktest-lpi-gate-open-el0",
+            Variant::TestLpiGateBoundOnly => "stafeto-ktest-lpi-gate-bound-only",
+            Variant::TestLpiGateBoundOnlyEl0 => "stafeto-ktest-lpi-gate-bound-only-el0",
+            Variant::TestLpiGateHandOffEl0 => "stafeto-ktest-lpi-gate-hand-off-el0",
+            Variant::LpiGatePriority => "stafeto-lpi-gate-priority",
             Variant::TestWindowWcIgnored => "stafeto-ktest-window-wc-ignored",
             Variant::TestWindowWcConsole => "stafeto-ktest-window-wc-console",
             Variant::TestDmaPinNoRef => "stafeto-ktest-dma-pin-no-ref",
@@ -3006,6 +3100,7 @@ impl Variant {
             Variant::TestRefundTwice => "stafeto-ktest-refund-twice",
             Variant::TestLazyRights => "stafeto-ktest-lazy-rights",
             Variant::TestLazyForeignMap => "stafeto-ktest-lazy-foreign-map",
+            Variant::TestDebug(i) => debug_breaks::DEBUG_BREAKS[usize::from(i)].1,
             Variant::TestLazyNoAccess => "stafeto-ktest-lazy-no-access",
             Variant::TestProtectAbandonNew => "stafeto-ktest-protect-abandon-new",
             Variant::TestLazyNoZero => "stafeto-ktest-lazy-no-zero",
@@ -3075,6 +3170,9 @@ impl Variant {
             Variant::LentNoticeTest => "stafeto-ktest-lent-notice",
             Variant::ThreadsBudgetWeightTest => "stafeto-ktest-threads-budget-weight",
             Variant::ThreadsEventWeightTest => "stafeto-ktest-threads-event-weight",
+            Variant::WakeWeightTest => "stafeto-ktest-wake-weight",
+            Variant::WakeRemovesTest => "stafeto-ktest-wake-removes",
+            Variant::ParkedTopTest => "stafeto-ktest-parked-top",
             Variant::LogWakeBreakEl0 => "stafeto-ktest-el0-log-wake-break",
         }
     }
@@ -3675,6 +3773,11 @@ commands:
   random-restart-breaks run the probe of the restart of the entropy service with a loader that keeps a closed session, a layer that never reconnects, and both, and the probe of EntropyRejoin with a layer that never asks, a process service with no check of a second session, of the instance a process was born under, or of the limit: each must fail
   posix-random-restart end the entropy service while programs start, on one CPU and on four: every program has AT_RANDOM and getentropy; programs with no channel to init get new sessions through the process service
   console-strip-break the init tests on a kernel whose port shows the headers of the pieces of long lines: the check of the wire must fail
+  smp-stacks on four CPUs: CPU 1 overflows its stack into its guard page, the
+            kernel leaves out a CPU whose stack finds no memory, and the kernel
+            tests with the guard page mapped fail the test of the stacks
+  cmd-queue-break  run the kernel tests with a reader of the queue of commands
+            that steps over a position not yet filled: the test of the order must fail
   seed-breaks run the kernel tests with the boot seed left in the device tree: the test of the wipe must fail, and only it; then the identity seed left there, and the device tree copied for init before the seeds left it
   pi5-ssh    the image of the Raspberry Pi 5 release on QEMU: the public key of the command line opens the account user over SSH and one server runs after the shell came back three times; with no key or a damaged one the port stays closed; a launcher that runs the boot script in each instance must be caught
   device-tree the Ethernet address of an alias of the device tree reaches a program under QEMU: from local-mac-address, from mac-address, none without the alias and none for a tree above 1 MiB
@@ -3682,8 +3785,10 @@ commands:
   its-lpis  boot with EnableLPIs and tables of the firmware preset on every redistributor: the kernel clears the bit and its LPIs arrive; the break that keeps the bit must be caught
   its-int   boot the self-test of the ITS in QEMU on four CPUs: an event mapped to each CPU's collection, raised by INT, received there; with the break (every event on CPU 0) the run must report the failure
   its-mapped  the kernel tests with a check of the mapping that reads GITS_CREADR on every call, and with one that takes the commands sent for commands run: each fails its own test
+  lpi-gate  the kernel tests with the floods of LPIs on four CPUs, then each break of the limit on the rate of LPIs: each fails its own test or the boot check of the priority mask
   watchdog [breaks]  the kernel's watchdog over init on QEMU: a hung init and a panic after the arming reset, INIT_END_OFF and a panic before it power off, stafeto.watchdog=off; with breaks each planted break fails its check
   llq-kernel  the kernel tests with the breaks of the write-combined device window and of the pin of memory to a device: each fails its own test
+  debug-breaks  the kernel tests with each break of the debug session (rights, the wait of STOP, the gate, PASS, ONLY, the CPUs asked): each fails its own test
   map-hold  the kernel tests with the breaks of the hold of OBJ in mem_map (the buffers of many threads looked at in the section of the entry, no second look at the buffers, 16 pages of a lazy object a portion): the first two fail a test of the sections of the call, the third pushes the longest hold past OBJ_HOLD_MAX
   quota-refund  the kernel tests with the breaks of the late refund of a dead process (no refund, a second one): each fails its test
   lazy-kernel  the kernel tests with the breaks of the lazy memory object (rights, a mapping into another process, a touch with no access, and on two CPUs a page that keeps the bytes of its frame, a second charge for a page, a wrong page after a cut, a writable page in a protected range, the races of one page: a touch that maps a mapped page again, an unmap that leaves descriptors, a failed table that gives the charge back): each fails its own test
@@ -3812,6 +3917,8 @@ fn main() {
         Some("its-lpis") => its_lpis(),
         Some("its-breaks") => its_breaks(),
         Some("seed-breaks") => seed_breaks(),
+        Some("cmd-queue-break") => smp_stacks::cmd_queue_break(),
+        Some("smp-stacks") => smp_stacks::smp_stacks(),
         Some("device-tree") => device_tree::run(),
         Some("console-strip-break") => console_strip_break(),
         Some("random-breaks") => entropy::random_breaks(),
@@ -3819,6 +3926,7 @@ fn main() {
         Some("entropy-seed") => entropy::seed_probe(),
         Some("its-slow") => its_slow(),
         Some("its-mapped") => its_mapped(),
+        Some("lpi-gate") => lpi_gate::run(),
         Some("llq-kernel") => llq_kernel(),
         Some("watchdog") => match args.get(1).map(String::as_str) {
             None => watchdog_probe::probes(),
@@ -3827,6 +3935,7 @@ fn main() {
         },
         Some("lazy-kernel") => lazy_kernel(),
         Some("quota-refund") => quota_refund(),
+        Some("debug-breaks") => debug_breaks::run(),
         Some("map-hold") => map_hold(),
         Some("efi-time") => efi::time(),
         Some("efi-tpm") => efi_tpm::run(),
@@ -4815,742 +4924,6 @@ type BootImageKey = (&'static str, &'static [ImageProgram], Profile);
 /// The boot images of this run of xtask, one per name and program list.
 static BOOT_IMAGES: Mutex<Vec<(BootImageKey, PathBuf)>> = Mutex::new(Vec::new());
 
-/// The kernel image of `variant` and the boot image of the normal build,
-/// each built once in a run of xtask, whatever number of checks takes
-/// them.
-/// The deliberate breaks of the PCI library, the ENA driver and the places of
-/// init's table (`cargo xtask ena-breaks`): each is a feature of its crate that
-/// does one wrong thing, and the host tests of the crate pass without it and
-/// fail with it.
-/// (package, feature, the test that must fail, words of its failure).
-const ENA_BREAKS: [(&str, &str, &str, &str); 60] = [
-    (
-        "pci",
-        "break-measure-console",
-        "tests::the_console_function_is_never_written_to",
-        "assertion `left == right` failed",
-    ),
-    (
-        "pci",
-        "break-restore-command",
-        "tests::a_bar_size_is_measured_with_decoding_off_and_everything_restored",
-        "assertion `left == right` failed",
-    ),
-    (
-        "pci",
-        "break-multifunction",
-        "tests::the_walk_of_all_buses_reads_each_device_slot_once_and_empty_ones_read_ones",
-        "assertion `left == right` failed",
-    ),
-    (
-        "pci",
-        "break-cap-limit",
-        "tests::a_loop_in_the_capability_list_ends_after_48_steps",
-        "assertion `left == right` failed",
-    ),
-    (
-        "init",
-        "break-bar-size",
-        "resolve::tests::a_window_longer_than_the_bar_is_refused",
-        "called `Option::unwrap()` on a `None` value",
-    ),
-    (
-        "init",
-        "break-bar-offset",
-        "resolve::tests::a_window_in_a_bar_starts_at_the_bar_plus_its_offset",
-        "assertion `left == right` failed",
-    ),
-    (
-        "init",
-        "break-table-wc-any-bar",
-        "resolve::tests::a_write_combined_window_is_made_over_a_prefetchable_bar_only",
-        "assertion `left == right` failed",
-    ),
-    (
-        "ena",
-        "break-llq-no-wmb",
-        "tests::llq::no_doorbell_announces_more_lines_than_a_burst",
-        "assertion `left == right` failed",
-    ),
-    (
-        "netd",
-        "break-zc-header-from-cell",
-        "routed::tests::the_headers_of_the_line_are_the_checked_copy_whatever_the_cell_says_now",
-        "assertion `left == right` failed",
-    ),
-    (
-        "netd",
-        "break-zc-cell-unchecked",
-        "routed::tests::a_run_of_cells_over_the_end_of_the_array_breaks_the_ring",
-        "assertion failed: at + out.len() <= self.len",
-    ),
-    (
-        "netd",
-        "break-zc-free-before-completion",
-        "routed::tests::a_frame_of_a_cell_goes_with_its_headers_in_the_line_and_its_body_by_address",
-        "the cell is the device's still",
-    ),
-    (
-        "netd",
-        "break-zc-unpin-in-flight",
-        "routed::tests::a_consumer_that_leaves_with_a_frame_at_the_device_is_answered_after_its_completion",
-        "the answer waits for the device",
-    ),
-    (
-        "netd",
-        "break-zc-copies-body",
-        "routed::tests::a_step_of_large_frames_on_the_zero_copy_path_copies_only_their_headers",
-        "bytes copied in one step",
-    ),
-    (
-        "netd",
-        "break-sum-uses-frame-len",
-        "routed::tests::a_padded_segment_with_a_sum_goes_out_trimmed_with_the_sum_of_its_ip_packet",
-        "the padding stays: false",
-    ),
-    (
-        "netd",
-        "break-sum-big-refused",
-        "routed::tests::a_large_frame_with_tx_sum_reaches_the_wire_with_its_sum_right",
-        ": on the wire",
-    ),
-    (
-        "netd",
-        "break-drop-tx-sum",
-        "routed::tests::tx_sum_reaches_the_receiver_as_done_sum_ok",
-        "TX_SUM lost",
-    ),
-    (
-        "netd",
-        "break-drop-done-sum",
-        "routed::tests::tx_sum_reaches_the_receiver_as_done_sum_ok",
-        "DONE_SUM_OK mismatch",
-    ),
-    (
-        "virtio-net",
-        "break-port-sum-one-entry",
-        "port::tests::a_large_frame_with_a_sum_to_complete_takes_a_row_of_entries_the_first_flagged",
-        "assertion `left == right` failed",
-    ),
-    (
-        "netd",
-        "break-stack-sum-ignored",
-        "routed::tests::a_frame_of_the_stack_with_a_partial_sum_is_sent_for_the_device_to_sum",
-        "assertion `left == right` failed",
-    ),
-    (
-        "netd",
-        "break-zc-complete-any",
-        "routed::tests::the_completion_of_a_copied_frame_does_not_free_a_frame_of_cells",
-        "two frames of cells are the device's still",
-    ),
-    (
-        "netd",
-        "break-zc-reset-early",
-        "routed::tests::a_reset_frees_the_entries_the_device_held_only_when_the_new_pair_is_there",
-        "the device is not stopped yet",
-    ),
-    (
-        "netd",
-        "break-zc-checks-twice",
-        "routed::tests::a_frame_of_cells_that_goes_by_the_copy_is_checked_once",
-        "assertion `left == right` failed",
-    ),
-    (
-        "netd",
-        "break-zc-fly-small",
-        "routed::tests::frames_of_a_consumer_at_the_device_do_not_make_the_switch_run_again_and_again",
-        "all the frames went to the device",
-    ),
-    (
-        "ena",
-        "break-llq-no-reserve",
-        "tests::llq::frames_of_cells_leave_lines_of_the_queue_free_for_the_other_frames",
-        "256",
-    ),
-    (
-        "ena",
-        "break-llq-no-partial",
-        "tests::llq::the_sums_asked_of_the_device_are_in_the_meta_descriptor_and_the_first",
-        "the field holds the sum of the pseudo-header",
-    ),
-    (
-        "ena",
-        "break-llq-burst",
-        "tests::llq::no_doorbell_announces_more_lines_than_a_burst",
-        "[10]",
-    ),
-    (
-        "ena",
-        "break-acq-phase",
-        "tests::the_phase_of_the_completion_queue_turns_at_the_wrap",
-        "assertion `left == right` failed",
-    ),
-    (
-        "ena",
-        "break-aenq-head",
-        "tests::three_resets_in_a_minute_end_the_recovery",
-        "assertion failed: ena.is_up()",
-    ),
-    (
-        "ena",
-        "break-reset-wait",
-        "tests::a_fatal_status_or_event_resets_the_device",
-        "assertion failed",
-    ),
-    (
-        "ena",
-        "break-dma-width",
-        "tests::data::buffers_above_the_dma_width_are_refused",
-        "assertion failed: matches!(ena.failure(), Some(Failure::DmaWidth { ..",
-    ),
-    (
-        "ena",
-        "break-resp-rewrite",
-        "tests::llq::a_full_queue_refuses_the_frame",
-        "assertion `left == right` failed",
-    ),
-    (
-        "ena",
-        "break-zero-early",
-        "tests::a_completion_posted_while_the_reset_runs_is_not_taken_as_fresh",
-        "assertion `left == right` failed",
-    ),
-    (
-        "ena",
-        "break-reset-reason",
-        "tests::the_reset_word_puts_the_reason_in_the_top_bits",
-        "assertion `left == right` failed",
-    ),
-    (
-        "ena",
-        "break-read-hint",
-        "tests::the_read_timeout_is_the_devices_hint",
-        "Some(4322000000)",
-    ),
-    (
-        "ena",
-        "break-read-retry",
-        "tests::a_read_that_gets_no_answer_is_tried_again_in_the_same_mode",
-        "assertion `left == right` failed",
-    ),
-    (
-        "ena",
-        "break-ask-lost",
-        "tests::a_reset_asked_for_during_the_bring_up_is_kept_until_the_device_is_up",
-        "assertion `left == right` failed",
-    ),
-    (
-        "ena",
-        "break-eni-gate",
-        "tests::the_eni_statistics_are_asked_only_of_a_device_that_advertises_them",
-        "assertion failed: !model.commands().contains(&adm::GET_STATS)",
-    ),
-    (
-        "ena",
-        "break-ask-kept",
-        "tests::a_reset_that_starts_on_its_own_drops_the_request_waiting_for_it",
-        "assertion `left == right` failed",
-    ),
-    (
-        "ena",
-        "break-tried-kept",
-        "tests::the_other_read_mode_is_open_again_once_the_device_is_up",
-        "assertion failed: !ena.tried_other()",
-    ),
-    (
-        "init",
-        "break-measure-twice",
-        "resolve::tests::a_bar_is_measured_once_however_many_windows_name_it_and_no_other_is_touched",
-        "assertion `left == right` failed",
-    ),
-    (
-        "init",
-        "break-no-enable",
-        "resolve::tests::the_function_a_window_names_gets_memory_decoding_and_bus_mastering",
-        "assertion `left == right` failed",
-    ),
-    (
-        "init",
-        "break-no-start",
-        "table::aws::tests::a_restarted_service_finds_decoding_and_bus_mastering_on",
-        "assertion `left == right` failed",
-    ),
-    (
-        "init",
-        "break-keep-master",
-        "table::aws::tests::a_stop_whose_confirmation_fails_still_turns_bus_mastering_off",
-        "assertion `left == right` failed",
-    ),
-    (
-        "init",
-        "break-master-left",
-        "resolve::tests::a_record_whose_binding_fails_after_the_windows_leaves_bus_mastering_off",
-        "the window turned the function on and the binding failed after it",
-    ),
-    (
-        "ena",
-        "break-rx-phase",
-        "tests::data::frames_arrive_in_the_buffers_given_through_two_wraps_of_the_queue",
-        "frame 0",
-    ),
-    (
-        "ena",
-        "break-tx-phase",
-        "tests::data::a_completion_that_names_no_buffer_is_refused",
-        "the buffer count is 512",
-    ),
-    (
-        "ena",
-        "break-cq-phase",
-        "tests::data::frames_arrive_in_the_buffers_given_through_two_wraps_of_the_queue",
-        "assertion failed: io.rx_pop().unwrap().is_none()",
-    ),
-    (
-        "ena",
-        "break-cq-head",
-        "tests::llq::paired_bells_publish_both_tails_with_one_barrier",
-        "assertion `left == right` failed",
-    ),
-    (
-        "ena",
-        "break-no-unmask",
-        "tests::data::the_vector_of_the_pair_fires_once_until_it_is_unmasked",
-        "assertion `left == right` failed",
-    ),
-    (
-        "ena",
-        "break-msix-data",
-        "tests::data::the_vector_of_the_pair_fires_once_until_it_is_unmasked",
-        "assertion `left == right` failed",
-    ),
-    (
-        "ena",
-        "break-head-zero",
-        "tests::data::a_device_with_no_head_doorbell_is_never_written_at_offset_0",
-        "assertion `left == right` failed",
-    ),
-    (
-        "ena",
-        "break-msix-order",
-        "tests::data::a_frame_spread_over_several_buffers_comes_out_whole_in_the_order_of_the_wire",
-        "assertion `left == right` failed",
-    ),
-    (
-        "ena",
-        "break-rx-continuation",
-        "tests::data::a_frame_spread_over_several_buffers_comes_out_whole_in_the_order_of_the_wire",
-        "frame 2 of 2037 bytes did not come out",
-    ),
-    (
-        "netd",
-        "break-would-block",
-        "enawire::tests::the_acknowledgement_that_would_block_is_retried_and_the_vector_not_unmasked",
-        "no unmask before the mapping is done",
-    ),
-    (
-        "netd",
-        "break-msix-offset",
-        "enawire::tests::the_table_must_be_in_bar_0_at_0x2000_with_two_vectors",
-        "assertion failed: msix_table(&msix(0, 0x0, 9), 0x2000, 2).is_err()",
-    ),
-    (
-        "netd",
-        "break-no-txwd",
-        "enawire::tests::a_stuck_queue_is_reset_by_the_watchdog_and_the_frames_flow_again",
-        "the watchdog asks for a reset",
-    ),
-    (
-        "netd",
-        "break-epoch-unconfirmed",
-        "enawire::tests::a_reset_waits_for_the_step_the_budget_cut",
-        "the admin side reset the device under a step of the old pair",
-    ),
-    (
-        "netd",
-        "break-net-bytes-consumer",
-        "routed::tests::a_frame_of_a_consumer_goes_out_on_its_account_and_the_account_closes",
-        "assertion `left == right` failed",
-    ),
-    (
-        "wgd",
-        "break-count-before-mac1",
-        "admit_tests::garbage_is_dropped_before_anything_is_counted",
-        "assertion `left == right` failed",
-    ),
-    (
-        "firmware-tree",
-        "break-smmu-ignore",
-        "tests::an_smmu_between_the_root_complex_and_the_its_folds_into_one_map_with_a_warning",
-        "fails under break-smmu-ignore",
-    ),
-];
-
-fn ena_breaks() -> Result<(), String> {
-    for package in [
-        "pci",
-        "ena",
-        "init",
-        "netd",
-        "virtio-net",
-        "firmware-tree",
-        "wgd",
-    ] {
-        let mut ok = cargo();
-        ok.args(["test", "--package", package, "--lib"]);
-        run_cmd(&mut ok)?;
-    }
-    for (package, feature, test, words) in ENA_BREAKS {
-        let args = ["-p", package, "--lib", "--features", feature];
-        caught::host_break(&args, test, words)?;
-        println!("ena-breaks: {feature} is caught by {test}");
-    }
-    Ok(())
-}
-
-/// The deliberate breaks of the NVMe driver (`cargo xtask nvme-breaks`): each
-/// is a feature of `lib/nvme` that does one wrong thing, and its host tests
-/// pass without it and fail with it. Each row: the feature, the test that must fail, words of
-/// its failure.
-const NVME_BREAKS: [(&str, &str, &str); 10] = [
-    (
-        "break-nvme-cq-phase",
-        "tests::the_phase_and_the_heads_wrap_many_times",
-        "only [] of 1 requests ended",
-    ),
-    (
-        "break-nvme-prp2",
-        "tests::a_part_of_a_cell_is_cut_at_mdts",
-        "assertion `left == right` failed",
-    ),
-    (
-        "break-nvme-dstrd",
-        "tests::a_doorbell_stride_other_than_4_is_followed",
-        "only [] of 1 requests ended",
-    ),
-    (
-        "break-nvme-flush-early",
-        "tests::a_flush_waits_for_the_writes_in_work_before_the_command_is_sent",
-        "assertion `left == right` failed",
-    ),
-    (
-        "break-nvme-partition",
-        "tests::the_window_survives_a_reset_in_place",
-        "assertion `left == right` failed",
-    ),
-    (
-        "break-nvme-cq-head",
-        "tests::the_phase_and_the_heads_wrap_many_times",
-        "only [] of 1 requests ended",
-    ),
-    (
-        "break-nvme-wmb",
-        "tests::a_block_size_of_4096_is_taken",
-        "assertion `left == right` failed",
-    ),
-    (
-        "break-nvme-reset-wait",
-        "tests::a_controller_that_never_clears_ready_is_reset_by_the_deadline",
-        "no such event in ",
-    ),
-    (
-        "break-nvme-sq-head",
-        "tests::the_phase_and_the_heads_wrap_many_times",
-        "called `Result::unwrap()` on an `Err` value: Busy",
-    ),
-    (
-        "break-nvme-abort-early",
-        "tests::requests_are_handed_back_only_after_the_controller_stopped",
-        "assertion `left == right` failed",
-    ),
-];
-
-/// A break that a host test catches: the feature, the test that must fail and words of its
-/// failure (`caught::host_break`).
-pub(crate) type HostBreak = (&'static str, &'static str, &'static str);
-
-/// The deliberate breaks of the data volume (`cargo xtask datafs-breaks`): each is a feature of
-/// `lib/datafs` that does one wrong thing, and its host tests (a cut of the power at every sector of a
-/// workload, the table of a new volume, the protocol) pass without it and fail with it.
-pub(crate) const DATAFS_BREAKS: [HostBreak; 42] = [
-    (
-        "break-datafs-sync",
-        "tests_lease::a_call_that_lapses_by_the_bound_returns_what_was_done_and_syncs_with_sync",
-        "the node was synced at the lapse",
-    ),
-    (
-        "break-datafs-consistent",
-        "tests_scale::the_table_of_the_repair_of_orphans_leaves_the_disk_of_the_walk",
-        "reads, the walk ",
-    ),
-    (
-        "break-datafs-busy",
-        "tests_perm::a_directory_with_an_open_directory_description_below_it_is_busy_for_rename_and_rmdir",
-        "assertion `left == right` failed",
-    ),
-    (
-        "break-datafs-gpt-order",
-        "tests::a_cut_while_the_table_is_made_leaves_blank_or_a_table",
-        "neither a table nor blank",
-    ),
-    (
-        "break-datafs-relocate-order",
-        "tests::volumes::a_cut_in_relocate_backup_leaves_a_disk_that_opens",
-        "no backup at the end",
-    ),
-    (
-        "break-datafs-ctz-hints",
-        "tests_ctz::a_head_given_out_again_at_the_same_size_does_not_match_old_wayposts",
-        "k 10 start 0",
-    ),
-    (
-        "break-datafs-trust-prog",
-        "tests_scale::the_walk_reads_about_a_block_per_block_of_data",
-        "blocks is walked in ",
-    ),
-    (
-        "break-datafs-lease-hold",
-        "tests_tail::random_calls_with_steps_between_them_read_what_a_model_says",
-        " at the end",
-    ),
-    (
-        "break-datafs-lease-place",
-        "tests_lease::the_part_of_a_holder_takes_the_place_of_the_oldest_job_that_waits_for_the_file",
-        "assertion `left == right` failed",
-    ),
-    (
-        "break-datafs-lease-reader",
-        "tests_lease::a_new_read_lease_waits_behind_a_writer_that_waits",
-        "the new read lease waits, the plain read goes",
-    ),
-    (
-        "break-datafs-lease-renew",
-        "tests_lease::the_jobs_of_a_long_call_are_progress_and_a_silent_worker_is_stuck",
-        "the call held the file for ",
-    ),
-    (
-        "break-datafs-lease-deref",
-        "tests_lease::a_close_in_the_middle_of_a_call_does_not_end_it",
-        "assertion `left == right` failed",
-    ),
-    (
-        "break-datafs-lease-walk",
-        "tests_live::a_part_told_walking_keeps_its_lease_through_the_walk",
-        "the lease lapsed while its part waited for the walk",
-    ),
-    (
-        "break-datafs-lease-allowance",
-        "tests_lease::the_jobs_of_a_long_call_are_progress_and_a_silent_worker_is_stuck",
-        "the call held the file for ",
-    ),
-    (
-        "break-datafs-watch-jobs",
-        "tests_lease::the_jobs_of_a_long_call_are_progress_and_a_silent_worker_is_stuck",
-        "beside a call that goes on",
-    ),
-    (
-        "break-datafs-lease-progress",
-        "tests_lease::a_part_that_starts_before_the_end_of_the_last_one_ends_the_lease",
-        "the lease was held for 600 s with a writer waiting",
-    ),
-    (
-        "break-datafs-lease-turns",
-        "tests_lease::parts_queued_ahead_take_turns_with_the_jobs_of_other_files",
-        "assertion `left == right` failed",
-    ),
-    (
-        "break-datafs-lease-queued",
-        "admit::tests::one_queued_part_of_a_lease_is_admitted_outside_the_shares",
-        "assertion `left == right` failed",
-    ),
-    (
-        "break-datafs-walk-leased-tail",
-        "tests_live::an_owed_walk_copies_the_tail_of_a_leased_file_and_runs_beside_the_lease",
-        "the walk waits for the end of the call",
-    ),
-    (
-        "break-datafs-append-end",
-        "tests_lease::with_sync_a_failed_part_makes_the_parts_before_it_durable_and_so_does_every_part_without_a_lease",
-        "assertion failed: lease != 0",
-    ),
-    (
-        "break-datafs-layers-visible",
-        "tests_perm::the_layers_directory_is_the_native_clients_and_no_program_sees_it",
-        "assertion `left == right` failed",
-    ),
-    (
-        "break-datafs-tail-whole",
-        "tests_tail::an_unlink_and_a_rename_of_an_open_file_wait_for_the_stepped_copy",
-        "unlink: [\"unlink\"]",
-    ),
-    (
-        "break-datafs-numbered-any",
-        "tests_window::open_numbered_and_mkdir_numbered_take_the_number_of_a_lower_file",
-        "called `Result::unwrap()` on an `Err` value: Unknown(1208)",
-    ),
-    (
-        "break-datafs-writers-any",
-        "tests_writers::a_posix_session_is_refused",
-        "assertion `left == right` failed",
-    ),
-    (
-        "break-datafs-cache-stale",
-        "tests_data_cache::a_rewritten_block_is_never_served_stale",
-        "called `Result::unwrap()` on an `Err` value: NoSpace",
-    ),
-    (
-        "break-datafs-data-cache-stale",
-        "tests_tail::random_calls_with_steps_between_them_read_what_a_model_says",
-        ": read of ",
-    ),
-    (
-        "break-datafs-pred-reset",
-        "tests_pred::a_map_that_does_not_fit_is_off_and_the_walk_answers",
-        "the volumes differ",
-    ),
-    (
-        "break-datafs-pred-insert",
-        "tests_pred::a_map_that_does_not_fit_is_off_and_the_walk_answers",
-        "the volumes differ",
-    ),
-    (
-        "break-datafs-pred-error",
-        "tests_pred::a_failed_flush_at_every_commit_leaves_the_disk_of_the_walk",
-        "mkdir, flush 1: the calls differ",
-    ),
-    (
-        "break-datafs-pred-tail",
-        "tests_pred::a_map_that_is_wrong_is_found_out_by_the_check_of_the_tail",
-        "assertion failed: t1 == t2 && d1 == d2",
-    ),
-    (
-        "break-datafs-step-uncapped",
-        "tests_reads::a_step_of_the_worker_reads_at_most_its_ceiling_with_the_predecessor_map",
-        "steps over the ceiling of 256 reads (map on)",
-    ),
-    (
-        "break-datafs-walk-whole-tree",
-        "tests_reads::a_step_of_the_worker_reads_at_most_its_ceiling_with_the_predecessor_map",
-        "steps over the ceiling of 256 reads (map on)",
-    ),
-    (
-        "break-datafs-statfs-walks",
-        "tests_statfs::statfs_on_a_volume_just_mounted_reads_almost_nothing_and_says_no_more_than_there_is",
-        "reads for a STATFS at the mount",
-    ),
-    (
-        "break-datafs-window-clean-kept",
-        "tests_statfs::a_change_between_the_save_and_the_stop_makes_the_next_mount_walk",
-        "assertion failed: !rig.fs.window_is_clean()",
-    ),
-    (
-        "break-datafs-walking-unanswered",
-        "tests_statfs::a_volume_that_was_not_stopped_clean_is_walked_and_the_requests_that_change_it_are_answered_walking",
-        "called `Result::unwrap_err()` on an `Ok` value",
-    ),
-    (
-        "break-datafs-window-ignored",
-        "tests_statfs::a_volume_that_was_stopped_clean_is_mounted_with_its_window_and_a_write_needs_no_walk",
-        " against ",
-    ),
-    (
-        "break-datafs-alloc-unmarked",
-        "tests_live::a_block_allocated_during_a_walk_is_never_handed_out_twice",
-        "called `Result::unwrap()` on an `Err` value: Unknown(1215)",
-    ),
-    (
-        "break-datafs-walk-wait-never-holds",
-        "walkwait::tests::a_wait_with_no_walk_is_answered_at_once_and_a_wait_during_one_is_held",
-        "assertion `left == right` failed",
-    ),
-    (
-        "break-datafs-walk-no-second-look",
-        "walkwait::tests::no_waiter_stays_held_after_the_walk_ends_at_any_interleaving",
-        "stranded with the worker at ",
-    ),
-    (
-        "break-datafs-short-pick",
-        "tests_owed::a_held_lease_turns_the_short_path_off_until_it_ends",
-        "a job of the file waits for the lease, which only `pick` sees",
-    ),
-    (
-        "break-datafs-work-skip",
-        "tests_owed::a_tail_a_walk_and_a_walk_owed_each_owe_the_work_after_a_quiet_job",
-        "assertion failed: fx.rig.server.work_owed(&fx.rig.fs)",
-    ),
-    (
-        "break-datafs-copy-tail",
-        "tests_copy::the_copy_of_the_target_is_exact_at_every_length_and_alignment",
-        "from 0 to 0 n 1",
-    ),
-];
-
-/// The breaks to run: every one of `DATAFS_BREAKS`, or only the ones `named` (each must be one of
-/// them), so that a probe of a few fits the time limit of one job.
-fn datafs_breaks_chosen(named: &[String]) -> Result<Vec<HostBreak>, String> {
-    if named.is_empty() {
-        return Ok(DATAFS_BREAKS.to_vec());
-    }
-    named
-        .iter()
-        .map(|n| {
-            DATAFS_BREAKS
-                .iter()
-                .copied()
-                .find(|(feature, ..)| feature == n)
-                .ok_or_else(|| format!("datafs-breaks: {n} is not a break of lib/datafs"))
-        })
-        .collect()
-}
-
-/// The host tests of `lib/datafs` that cut the power at every sector of a long operation: the
-/// slowest of the crate (6 to 79 s each). They leaked a `Storage` for every volume they attached, a
-/// test of 5,000 to 23,000 attaches, and so held 2 to 10 GB; two at once, or one on a runner of
-/// 16 GB, took the machine down (the nightly runs 47279099209 and 47290201751). The tests now
-/// give the `Storage`s back (`lib/datafs/src/tests_storage.rs`) and none holds more than 0.4 GB;
-/// the runs below still put them last and one at a time, so that their time is not shared with
-/// the others. The names are the start of the path of a test inside the crate.
-const DATAFS_HEAVY_TESTS: [&str; 4] = [
-    "tests_scale::with_wear_levelling_the_table_leaves_the_disk_of_the_walk",
-    "tests_ctz::a_cut_at_every_sector_of_a_large_write_reads_the_same_with_and_without_trust_prog",
-    "tests_ctz::a_cut_at_every_sector_of_a_large_write_reads_the_same_with_and_without_wayposts",
-    "tests_tail::a_cut_between_the_steps_of_a_copy_leaves_the_old_file_or_the_new",
-];
-
-/// The threads of the tests that are not heavy: the cores of a runner.
-const DATAFS_TEST_THREADS: &str = "4";
-
-/// The two runs of the host tests of `lib/datafs`: every test but the heavy ones with
-/// `DATAFS_TEST_THREADS` at a time, then the heavy ones alone, one at a time.
-fn datafs_test_runs() -> [Vec<String>; 2] {
-    let base: Vec<String> = ["test", "--package", "datafs", "--lib", "--"]
-        .map(String::from)
-        .to_vec();
-    let mut rest = base.clone();
-    rest.extend(["--test-threads".to_owned(), DATAFS_TEST_THREADS.to_owned()]);
-    for heavy in DATAFS_HEAVY_TESTS {
-        rest.extend(["--skip".to_owned(), heavy.to_owned()]);
-    }
-    let mut heavy_runs = base;
-    heavy_runs.extend(["--test-threads".to_owned(), "1".to_owned()]);
-    heavy_runs.extend(DATAFS_HEAVY_TESTS.map(String::from));
-    [rest, heavy_runs]
-}
-
-/// The host tests of `lib/datafs` pass with no break, then each break fails its named test.
-pub(crate) fn datafs_breaks(named: &[String]) -> Result<(), String> {
-    let chosen = datafs_breaks_chosen(named)?;
-    for words in datafs_test_runs() {
-        run_cmd(cargo().args(&words))?;
-    }
-    for (feature, test, words) in chosen {
-        let args = ["-p", "datafs", "--lib", "--features", feature];
-        caught::host_break(&args, test, words)?;
-        println!("datafs-breaks: {feature} is caught by {test}");
-    }
-    Ok(())
-}
-
 const GENERATION_BREAKS: &[(&str, &str, &str)] = &[
     ("proto-data", "break-cache-before-copy", "stale before copy"),
     ("proto-data", "break-cache-after-copy", "during copy"),
@@ -5622,18 +4995,6 @@ fn cache_generation_breaks() -> Result<(), String> {
             }
             println!("{feature} caught: {marker}");
         }
-    }
-    Ok(())
-}
-
-fn nvme_breaks() -> Result<(), String> {
-    let mut ok = cargo();
-    ok.args(["test", "--package", "nvme", "--lib"]);
-    run_cmd(&mut ok)?;
-    for (feature, test, words) in NVME_BREAKS {
-        let args = ["-p", "nvme", "--lib", "--features", feature];
-        caught::host_break(&args, test, words)?;
-        println!("nvme-breaks: {feature} is caught by {test}");
     }
     Ok(())
 }
@@ -11147,6 +10508,12 @@ const _: () = assert!(KERNEL_B_MAX < TERM_B);
 /// bit); the paths that start a stint call out of line. 277 measured, 2 over, which are those two
 /// instructions. The change is of the path, so the reviewer of the kernel decides whether it stays.
 ///
+/// `NULL_MAX` 277 -> 278 (debug sessions, stafeto#1286), rule 2: the source of the path of a call
+/// with no number is that of `main` (two arms of `dispatch`, and the look of `thread::run` at a gate
+/// that is down), and its instructions in `dispatch` are the same. The one instruction over is a
+/// branch in `sched::exit_loop`, whose quiescent point took a second test there
+/// (`qsbr::pending() && qsbr::pass()`); 278 is measured.
+///
 /// Rules for a guard that fires (the paths are deterministic under -icount,
 /// so a firing is no noise and a repeat does not clear it):
 /// 1. The commit that trips a guard either gives the path back or raises
@@ -11165,7 +10532,7 @@ const _: () = assert!(KERNEL_B_MAX < TERM_B);
 ///    room the guard keeps (4, and 16 for S5; it does not fail), and
 ///    the next commit lowers the constant, so that a shorter path does not
 ///    turn into room for later growth.
-const NULL_MAX: u64 = 277;
+const NULL_MAX: u64 = 278;
 /// The longest hold of the lock OBJ (kernel/src/obj.rs) in instructions
 /// under -icount, over every kernel test and EL0 test of both images: the
 /// term of each other CPU's wait for it (B_N = B + (N-1) * OBJ_HOLD_MAX +
@@ -15378,6 +14745,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("its lpis", its_lpis),
         job("its breaks", its_breaks),
         job("seed breaks", seed_breaks),
+        job("cmd queue break", smp_stacks::cmd_queue_break),
+        job("smp 4 stacks", smp_stacks::smp_stacks),
         job("device tree", device_tree::run),
         job("pi5 ssh", || pi5_ssh::run(&[])),
         job("console strip break", console_strip_break),
@@ -15386,9 +14755,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("entropy seed", entropy::seed_probe),
         job("its slow", its_slow),
         job("its mapped", its_mapped),
+        job("lpi gate", lpi_gate::run),
         job("llq kernel", llq_kernel),
         job("lazy kernel", lazy_kernel),
         job("quota refund", quota_refund),
+        job("debug breaks", debug_breaks::run),
         job("map hold", map_hold),
         job("smp 4 window", smp_window),
         // Two faults of the test init that its tests must fail (`smp-test-breaks`).
@@ -17801,6 +17172,7 @@ fn measured_tests(
             .find(|(what, ..)| *what == "teardown portions")
             .ok_or("no teardown portions measured")?;
         check_threads_rows(m.name, ticks)?;
+        wake_rows::check(m.name, &lines)?;
         *holds = obj_holds(&lines)?;
         check_obj_hold(m.name, holds)?;
         check_cleanup_sections(m.name, &lines)?;
@@ -17852,6 +17224,12 @@ fn measured_tests(
         | Variant::TestItsWaitNoPoll
         | Variant::TestItsMappedReads
         | Variant::TestItsMappedTrustsSent
+        | Variant::TestLpiGateOpen
+        | Variant::TestLpiGateOpenEl0
+        | Variant::TestLpiGateBoundOnly
+        | Variant::TestLpiGateBoundOnlyEl0
+        | Variant::TestLpiGateHandOffEl0
+        | Variant::LpiGatePriority
         | Variant::TestWindowWcIgnored
         | Variant::TestWindowWcConsole
         | Variant::TestDmaPinNoRef
@@ -17867,6 +17245,7 @@ fn measured_tests(
         | Variant::WdogDecideOnlyTest
         | Variant::TestRefundAfterQuota
         | Variant::TestRefundTwice
+        | Variant::TestDebug(_)
         | Variant::TestLazyRights
         | Variant::TestLazyForeignMap
         | Variant::TestLazyNoAccess
@@ -17933,6 +17312,8 @@ fn obj_kind_name(kind: usize) -> String {
         // The call watchdog has the kind of the retired call 29
         // (obj::CALL_WATCHDOG).
         29 => "watchdog".to_owned(),
+        // The retired call 35 lends its kind to the debug sessions.
+        35 => "debug".to_owned(),
         0..40 => abi::Call::from_number(kind as u16)
             .map_or_else(|| format!("call {kind}"), |c| format!("{c:?}")),
         _ => ENTRIES
@@ -18229,14 +17610,18 @@ fn guard_margin(
         .ok_or_else(|| format!("{what} {row}={n} is {} past its guard {max}", n - max))
 }
 
-/// The rows of the stage Threads of the image `a` of the kernel tests under -icount, judged as
-/// `kernel_tests` judges them: for the breaks of their weights.
-pub(crate) fn threads_rows_of(a: &Artifacts) -> Result<(), String> {
+/// The lines of a run of the image `a` of the kernel tests under -icount, failed tests included.
+fn icount_lines(a: &Artifacts) -> Result<Vec<String>, String> {
     let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
     cmd.args(qemu::HEADLESS);
     cmd.args(qemu::ICOUNT);
-    let o = qemu::run_until(cmd, Duration::from_secs(300), None)?;
-    let ticks = ticks_of(&o.lines, "teardown portions", &TEARDOWN_ROWS)?;
+    Ok(qemu::run_until(cmd, Duration::from_secs(300), None)?.lines)
+}
+
+/// The rows of the stage Threads of the image `a` of the kernel tests under -icount, judged as
+/// `kernel_tests` judges them: for the breaks of their weights.
+pub(crate) fn threads_rows_of(a: &Artifacts) -> Result<(), String> {
+    let ticks = ticks_of(&icount_lines(a)?, "teardown portions", &TEARDOWN_ROWS)?;
     check_threads_rows(qemu::VIRT.name, &ticks)
 }
 
@@ -23595,13 +22980,15 @@ mod tests {
             .and_then(|rest| rest.split("\n}\n").next())
             .expect("park_if_suspended");
         assert!(
-            hot.contains("gated(") && hot.contains("park_selected"),
+            hot.contains("stops(process.as_ptr()") && hot.contains("park_selected"),
             "the hot read does not hand over to park_selected"
         );
         for write in [
             "fetch_or(SUSPENDED, Ordering::Release)",
             "fetch_and(!SUSPENDED, Ordering::Release)",
             "fetch_or(ENDING, Ordering::Release)",
+            "fetch_or(DEBUG, Ordering::Release)",
+            "fetch_and(!DEBUG, Ordering::Release)",
         ] {
             assert!(text.contains(write), "no {write}");
         }

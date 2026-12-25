@@ -28,12 +28,12 @@
 
 use super::cpu;
 use super::mmio;
-use super::{cache, timer};
+use super::{cache, gic, timer};
 use crate::mm::phys;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use kboot::bootinfo::BootInfo;
-use kcore::gic::FIRST_LPI;
+use kcore::gic::{FIRST_LPI, LPI_PRIORITY};
 use kcore::its::{self, Command};
 use kcore::layout::LINEAR_BASE;
 use kcore::quota::Account;
@@ -520,13 +520,7 @@ fn setup(
     let (prop_va, prop_pa) = aligned_block(its::PROP_ORDER);
     // Every LPI starts disabled; priority and Group 1 are set at the bind.
     // SAFETY: the block is ours and PROP_TABLE_BYTES long.
-    unsafe {
-        core::ptr::write_bytes(
-            prop_va as *mut u8,
-            its::prop_byte(0xA0) & !1,
-            its::PROP_TABLE_BYTES,
-        )
-    };
+    unsafe { core::ptr::write_bytes(prop_va as *mut u8, its::PROP_OFF, its::PROP_TABLE_BYTES) };
     cache::clean_to_memory(prop_va, its::PROP_TABLE_BYTES);
     PROP_VA.store(prop_va, Ordering::Relaxed);
     PROP_PA.store(prop_pa, Ordering::Relaxed);
@@ -1079,7 +1073,7 @@ pub fn set_property(intid: u32, priority: Option<u8>) {
     let at = PROP_VA.load(Ordering::Relaxed) + its::prop_index(intid);
     let byte = match priority {
         Some(p) => its::prop_byte(p),
-        None => its::prop_byte(0xA0) & !its::PROP_ENABLE,
+        None => its::PROP_OFF,
     };
     // SAFETY: the byte is inside the property table, which only the
     // redistributors and this function touch.
@@ -1253,7 +1247,7 @@ pub fn selftest() {
     let go = |what, e| step_of(what, device, itt_pa, cpus, e);
     go(Step::Device(true), 0);
     for e in 0..cpus {
-        set_property(FIRST_LPI + e as u32, Some(kcore::gic::DEFAULT_PRIORITY));
+        set_property(FIRST_LPI + e as u32, Some(LPI_PRIORITY));
         go(Step::Map, e);
     }
     let limit = timer::frequency() * SELFTEST_SECONDS;
@@ -1279,6 +1273,12 @@ pub fn selftest() {
             break;
         }
     }
+    // The limit on the rate of the LPIs rests on the priority mask: CPU 0 tries
+    // it while its event is mapped.
+    // One more try before MSI goes: the timer's part can lose to an interrupt
+    // that comes in between.
+    let holds = || gate_holds(limit, FIRST_LPI, || go(Step::Raise, 0));
+    let gated = arrived & 1 == 0 || holds() || holds();
     for e in 0..cpus {
         set_property(FIRST_LPI + e as u32, None);
     }
@@ -1287,10 +1287,44 @@ pub fn selftest() {
     if let Err(lost) = its::verdict(arrived, cpus)
         && !cfg!(feature = "break-its-selftest-ignore")
     {
-        write32(its::GITS_CTLR, 0);
-        BASE.store(0, Ordering::Relaxed);
+        turn_off();
         kprintln!("its off: LPI {} did not reach CPU {}", lost.lpi, lost.cpu);
+    } else if !gated {
+        turn_off();
+        kprintln!("its off: the priority mask does not hold LPIs");
     }
+}
+
+/// Stops the ITS after the self-test failed: MSI is unavailable.
+fn turn_off() {
+    write32(its::GITS_CTLR, 0);
+    BASE.store(0, Ordering::Relaxed);
+}
+
+/// Whether the closed gate of CPU 0 holds `lpi` back, which `raise` makes
+/// pending, and lets the timer through; the LPI arrives once the gate is open
+/// again. Other interrupts are taken and handled meanwhile: the LPI alone is
+/// judged. The mask is PRIORITY_MASK on return.
+#[inline(never)]
+pub fn gate_holds(limit: u64, lpi: u32, raise: impl FnOnce()) -> bool {
+    // What was pending before would answer for the timer below.
+    while crate::arch::irq_pending() {
+        crate::interrupt::poll();
+    }
+    gic::lpis(false);
+    let timer_passes = timer::self_test(0);
+    SEEN[0].store(0, Ordering::Release);
+    raise();
+    // The ITS has run INT and its SYNC: the redistributor holds the LPI, and
+    // 10 us are far more than it takes to reach a CPU that lets it in.
+    let from = timer::now();
+    while timer::now() - from < timer::frequency() / 100_000 {
+        crate::interrupt::poll();
+    }
+    let held = SEEN[0].load(Ordering::Acquire) != u64::from(lpi);
+    gic::lpis(true);
+    let arrives = wait_for(0, lpi, timer::now(), limit).is_some();
+    timer_passes && held && arrives
 }
 
 /// What the self-test of the ITS prints more with the kernel feature

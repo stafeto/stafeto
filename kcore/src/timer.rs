@@ -379,7 +379,7 @@ impl<T: HeapNode> Default for Heap<T> {
 pub const LEVELS: usize = 63;
 
 /// Expired timers of one level a portion takes, at most (spec 7.7, 10).
-pub const FIRE_PORTION: usize = 8;
+pub const FIRE_PORTION: usize = 4;
 
 /// The units of a portion that an entry takes whose firing can lift a chain of
 /// threads (a budget's replenishment): a portion of FIRE_PORTION units then
@@ -387,7 +387,7 @@ pub const FIRE_PORTION: usize = 8;
 pub const LIFT_WEIGHT: usize = if cfg!(feature = "break-fire-lift-weight") {
     1
 } else {
-    5
+    3
 };
 
 /// The bit of `level` in the masks of `Levels`.
@@ -404,7 +404,8 @@ fn bit(level: u8) -> u64 {
 /// cleanup queue (pending), and the nearest deadline of the levels that
 /// have timers and are not pending, kept ready. It changes only when the
 /// top of a heap or the mask of pending levels does, by a walk of up to 63
-/// levels.
+/// levels, or when the owner holds another deadline in it (`hold`) and that
+/// deadline comes (`expired`).
 pub struct Levels<T> {
     heaps: [Heap<T>; LEVELS],
     nonempty: u64,
@@ -417,6 +418,10 @@ pub struct Levels<T> {
     /// not re-arm that CPU's timer, so a stale `nearest` re-arms only the
     /// CPU that read it.
     nearest: AtomicU64,
+    /// A deadline of the owner that no heap has, stored as `nearest` is
+    /// (the end of a closed gate of LPIs). `nearest` takes it in, so that
+    /// the reader that arms the timer pays nothing for it.
+    held: u64,
 }
 
 /// The value of `Levels::nearest` when no level has a deadline to wait for;
@@ -437,12 +442,33 @@ impl<T: HeapNode> Levels<T> {
             nonempty: 0,
             pending: 0,
             nearest: AtomicU64::new(NO_DEADLINE),
+            held: NO_DEADLINE,
         }
     }
 
     fn set_nearest(&mut self, nearest: Option<u64>) {
-        self.nearest
-            .store(nearest.map_or(NO_DEADLINE, |n| !n), Ordering::Relaxed);
+        let word = nearest.map_or(NO_DEADLINE, |n| !n);
+        // The greater word is the nearer deadline.
+        #[cfg(not(feature = "break-levels-drop-held"))]
+        let word = word.max(self.held);
+        self.nearest.store(word, Ordering::Relaxed);
+    }
+
+    /// Holds `deadline` in the nearest deadline, beside the levels', until
+    /// `expired` finds that it came: O(1). Of two held deadlines the nearer
+    /// stays, so that `held` is never farther than `nearest` says.
+    pub fn hold(&mut self, deadline: u64) {
+        // The greater word is the nearer deadline.
+        self.held = self.held.max(!deadline);
+        let near = self.nearest().map_or(deadline, |n| n.min(deadline));
+        self.set_nearest(Some(near));
+    }
+
+    /// Lets the held deadline go before it comes (kernel tests): a walk of
+    /// up to 63 levels.
+    pub fn release(&mut self) {
+        self.held = NO_DEADLINE;
+        self.renew();
     }
 
     fn heap(&mut self, level: u8) -> &mut Heap<T> {
@@ -554,7 +580,8 @@ impl<T: HeapNode> Levels<T> {
     /// The timer interrupt at `now`: the levels that are not pending and
     /// whose top the counter reached become pending, and come back as a
     /// mask, a bit for each; the nearest deadline leaves them out, in the
-    /// same walk. Nothing leaves a heap. Up to 63 levels.
+    /// same walk, and a held deadline that came as well. Nothing leaves a
+    /// heap. Up to 63 levels.
     pub fn expired(&mut self, now: u64) -> u64 {
         let mut levels = self.nonempty & !self.pending;
         let mut due = 0;
@@ -568,7 +595,11 @@ impl<T: HeapNode> Levels<T> {
                 None => {}
             }
         }
-        if due != 0 {
+        let held = deadline_of(self.held).is_some_and(|d| d <= now);
+        if held {
+            self.held = NO_DEADLINE;
+        }
+        if due != 0 || held {
             self.pending |= due;
             self.set_nearest(nearest);
         }
@@ -627,16 +658,6 @@ impl Firing {
         Firing {
             level,
             left: FIRE_PORTION,
-        }
-    }
-
-    /// Use the caller's batch capacity. Every portion must make progress
-    /// and stay within the maximum work of one firing.
-    pub fn with_portion<const N: usize>(level: u8) -> Firing {
-        const { ::core::assert!(N >= LIFT_WEIGHT && N <= FIRE_PORTION) };
-        Firing {
-            left: N,
-            ..Self::new(level)
         }
     }
 
@@ -995,6 +1016,36 @@ mod tests {
     }
 
     #[test]
+    fn a_held_deadline_stays_in_the_nearest_until_it_comes() {
+        let (_ts, ps) = timers(2);
+        let mut l = Levels::new();
+        l.hold(500);
+        l.hold(800);
+        assert_eq!(l.nearest(), Some(500));
+        // SAFETY: the timers are alive and in the heaps their removal names.
+        unsafe {
+            l.insert(3, ps[0], 100);
+            assert_eq!(l.nearest(), Some(100));
+            l.insert(5, ps[1], 900);
+            // The walk after a removal keeps it.
+            l.remove(3, ps[0]);
+            assert_eq!(l.nearest(), Some(500));
+            // So do an interrupt before its time and the end of a firing.
+            assert_eq!(l.expired(400), 0);
+            l.settle(5);
+            assert_eq!(l.nearest(), Some(500));
+            // It goes when it came, with no level due.
+            assert_eq!(l.expired(500), 0);
+            assert_eq!(l.nearest(), Some(900));
+            l.remove(5, ps[1]);
+        }
+        assert_eq!(l.nearest(), None);
+        l.hold(700);
+        l.release();
+        assert_eq!(l.nearest(), None);
+    }
+
+    #[test]
     fn nearest_skips_pending_levels() {
         let (_ts, ps) = timers(4);
         let mut l = Levels::new();
@@ -1152,22 +1203,17 @@ mod tests {
     }
 
     #[test]
-    fn a_firing_portion_holds_one_lift_and_three_plain_entries() {
-        assert_eq!(portions(&[false; 8]), [8]);
-        assert_eq!(portions(&[false, false, false, true]), [4]);
-        assert_eq!(portions(&[true, false, false, false, false]), [4, 1]);
+    fn a_firing_portion_holds_one_lift_and_one_plain_entry() {
+        assert_eq!(portions(&[false; 8]), [4, 4]);
+        assert_eq!(portions(&[false, false, false, true]), [3, 1]);
+        assert_eq!(portions(&[true, false, false, false, false]), [2, 3]);
         assert_eq!(portions(&[true; 8]), [1; 8]);
         assert_eq!(portions(&[false, false, false, false, true]), [4, 1]);
     }
 
     #[test]
     fn a_firing_step_takes_at_most_its_portion() {
-        check_portion::<FIRE_PORTION>();
-        check_portion::<7>();
-    }
-
-    fn check_portion<const N: usize>() {
-        let (_ts, ps) = timers(2 * N + 3);
+        let (_ts, ps) = timers(2 * FIRE_PORTION + 3);
         let mut l = Levels::new();
         for (i, &t) in ps.iter().enumerate() {
             // SAFETY: the timers are alive and out of the heaps.
@@ -1176,7 +1222,7 @@ mod tests {
         assert_eq!(l.expired(1000), 1 << 7);
         let mut taken = Vec::new();
         loop {
-            let mut firing = Firing::with_portion::<N>(7);
+            let mut firing = Firing::new(7);
             let mut n = 0;
             while firing.next(&mut l, 1000).is_some() {
                 n += 1;
@@ -1187,7 +1233,7 @@ mod tests {
             }
             assert!(l.is_pending(7), "a level with work left settled");
         }
-        assert_eq!(taken, [N, N, 3]);
+        assert_eq!(taken, [FIRE_PORTION, FIRE_PORTION, 3]);
         assert!(!l.is_pending(7) && l.len(7) == 0);
     }
 }
