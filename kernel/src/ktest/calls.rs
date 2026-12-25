@@ -7760,6 +7760,7 @@ pub fn teardown_portions_are_measured(_: &Boot) -> Result<(), &'static str> {
     let shell = timer::now() - start;
     cleanup::drain();
     let session_buffers = session_buffers_ticks()?;
+    lone_buffer_thread_clean()?;
     let session_handles = session_handles_ticks()?;
     let (_, one_level, any_one) = threads_teardown(Crowd::Ready { spread: false }, false)?;
     let (_, spread, any_spread) = threads_teardown(Crowd::Ready { spread: true }, false)?;
@@ -8216,6 +8217,39 @@ impl Listeners {
         unsafe { process::release(self.owner, CAUSE) };
         cleanup::drain();
     }
+}
+
+/// The clean of a thread along its longest course (#1315): the frame of its
+/// buffer is alone in its block of MAX_ORDER frames, so its free merges
+/// MAX_ORDER times, and the thread holds the last reference of its process,
+/// whose teardown starts there. The other tests reach this course as far as
+/// the places of their frames happen to let them.
+#[cfg(feature = "icount")]
+fn lone_buffer_thread_clean() -> Result<(), &'static str> {
+    let free = phys::free_frames() + pages::taken() as u64;
+    let p = process::create_root(QUOTA, 16, CEILING).map_err(|_| "no process")?;
+    let thread = thread::create(p, USER_VA, USER_VA, 0, 10, Policy::Fifo).map_err(|_| "no thread");
+    let given = thread.and_then(|t| {
+        let apart = Apart::take()?;
+        let given = thread::give_buffer(t, BUFFER as usize).map_err(|_| "no buffer");
+        apart.spread();
+        let alone =
+            process::translate(p, BUFFER as usize).is_some_and(|(pa, _)| pa.is_multiple_of(BLOCK));
+        apart.rejoin();
+        given.and_then(|()| check(alone, "the buffer's frame is not alone in its block"))
+    });
+    // SAFETY: the test owns both references; the process's goes first.
+    unsafe { process::release(p, CAUSE) };
+    if let Ok(t) = thread {
+        // SAFETY: as above.
+        unsafe { thread::release(t, CAUSE) };
+    }
+    cleanup::drain();
+    given?;
+    check(
+        phys::free_frames() + pages::taken() as u64 == free,
+        "the clean of a lone buffer kept frames",
+    )
 }
 
 /// session_buffers of `teardown_portions_are_measured`: the portion of the
