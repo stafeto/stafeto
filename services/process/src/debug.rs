@@ -60,7 +60,7 @@ pub fn target<P>(
             .and_then(|r| r.parent_index)
             .map(usize::from);
     }
-    if record.pgid == asker.pgid {
+    if record.pgid == asker.pgid && !cfg!(feature = "break-debug-group") {
         return Err(Refusal::Permission);
     }
     let by_init =

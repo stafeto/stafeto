@@ -769,7 +769,7 @@ pub(crate) fn nvme_breaks() -> Result<(), String> {
 /// The deliberate breaks of the rules of `Method::Debug` (`cargo xtask debug-rule-breaks`): each
 /// leaves out one rule of `posix_process_service::debug`. Each row: the feature, the test that
 /// must fail, words of its failure.
-const DEBUG_RULE_BREAKS: [(&str, &str, &str); 6] = [
+const DEBUG_RULE_BREAKS: [(&str, &str, &str); 7] = [
     (
         "break-debug-any-uid",
         "debug::tests::the_superuser_debugs_a_program_beside_it_and_nobody_else_does",
@@ -777,6 +777,11 @@ const DEBUG_RULE_BREAKS: [(&str, &str, &str); 6] = [
     ),
     (
         "break-debug-ancestor",
+        "debug::tests::the_caller_its_ancestors_and_its_group_are_refused",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-debug-group",
         "debug::tests::the_caller_its_ancestors_and_its_group_are_refused",
         "assertion `left == right` failed",
     ),

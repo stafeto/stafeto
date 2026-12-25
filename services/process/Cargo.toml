@@ -25,6 +25,7 @@ debug = []
 # two images, a program init started, a second session of one caller and a fifth caller pass.
 break-debug-any-uid = ["debug"]
 break-debug-ancestor = ["debug"]
+break-debug-group = ["debug"]
 break-debug-loading = ["debug"]
 break-debug-init-started = ["debug"]
 break-debug-second-session = ["debug"]
