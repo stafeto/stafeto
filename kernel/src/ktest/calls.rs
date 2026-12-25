@@ -15294,8 +15294,9 @@ pub fn budget_chain_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
     })
 }
 
-/// A far timer at every level and the heap of `level` full: a removal from
-/// the top of that heap walks every level (timer::Levels::renew). The
+/// A far timer at every level and the heaps of `level` and the one above it
+/// full between them: a removal from the top of the first walks every level
+/// (timer::Levels::renew) and a move climbs the other. The
 /// processes that hold the timers, which the caller lets go.
 #[cfg(feature = "icount")]
 fn filled_levels(level: u8) -> Result<[Option<NonNull<Process>>; FIRE_PAYERS + 1], &'static str> {
@@ -15322,7 +15323,9 @@ fn filled_levels(level: u8) -> Result<[Option<NonNull<Process>>; FIRE_PAYERS + 1
             if timers::in_use() + ROOM >= abi::MAX_SYSTEM_TIMERS as usize {
                 break 'fill;
             }
-            held_timer(p, channel(n), level, far + n as u64)?;
+            // Two neighbouring levels in turn: a moved event leaves a deep
+            // heap and climbs to the top of another one.
+            held_timer(p, channel(n), level + (n % 2) as u8, far + n as u64)?;
             n += 1;
         }
     }

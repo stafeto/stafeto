@@ -417,9 +417,8 @@ fn thread_cmds<'a>(t: NonNull<Thread>) -> &'a AtomicU8 {
 }
 
 /// The units of one section of `drain`, under one take of OBJ between two
-/// polls for an interrupt (decision 3 of the SMP design). A group of the
-/// flags of a thread weighs at least one, so a section serves at most this
-/// many threads; the dying timers fill the units that are left.
+/// polls for an interrupt (decision 3 of the SMP design). A thread
+/// weighs at least one, so a section serves at most this many threads; the dying timers fill the units that are left.
 pub const DRAIN_BATCH: usize = 8;
 
 // The table of weights (`units`) of a thread, in the units of DRAIN_BATCH:
@@ -469,7 +468,7 @@ unsafe fn units(t: NonNull<Thread>, flags: u8) -> usize {
         0
     };
     if flags & (LEVEL | BOOST) == 0 {
-        return wake;
+        return wake.max(1);
     }
     // The break: a level weighs as a plain command.
     if cfg!(feature = "break-drain-lift-weight") {
@@ -489,7 +488,7 @@ unsafe fn units(t: NonNull<Thread>, flags: u8) -> usize {
         (false, false) => 1,
         _ => HEAVY_UNITS,
     };
-    (wake + level).min(DRAIN_BATCH)
+    (wake + level).clamp(1, DRAIN_BATCH)
 }
 
 /// The owner's, where it handles the SGI: serves the queue to this CPU,

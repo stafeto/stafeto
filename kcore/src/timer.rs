@@ -408,6 +408,10 @@ fn bit(level: u8) -> u64 {
 /// deadline comes (`expired`).
 pub struct Levels<T> {
     heaps: [Heap<T>; LEVELS],
+    /// The deadline of the top of each level of `nonempty`, kept at every
+    /// change of a heap, so that the walk of the levels reads one array
+    /// and follows no root. The entry of an empty level is not read.
+    tops: [u64; LEVELS],
     nonempty: u64,
     pending: u64,
     /// The nearest deadline, or `NO_DEADLINE`. Stored with the owner's lock
@@ -439,6 +443,7 @@ impl<T: HeapNode> Levels<T> {
     pub const fn new() -> Self {
         Levels {
             heaps: [const { Heap::new() }; LEVELS],
+            tops: [0; LEVELS],
             nonempty: 0,
             pending: 0,
             nearest: AtomicU64::new(NO_DEADLINE),
@@ -520,21 +525,26 @@ impl<T: HeapNode> Levels<T> {
         self.heaps[usize::from(level) - 1].len()
     }
 
+    /// Writes the deadline of the top of `level` into `tops` after a change
+    /// of its heap: O(1).
+    fn keep_top(&mut self, level: u8) {
+        if let Some(first) = self.heap(level).first() {
+            self.tops[usize::from(level) - 1] = first;
+        }
+    }
+
     /// Walks the levels that have timers and are not pending for the
     /// nearest deadline: up to 63 comparisons.
     fn renew(&mut self) {
         let mut levels = self.nonempty & !self.pending;
-        let mut nearest: Option<u64> = None;
+        let any = levels != 0;
+        let mut nearest = u64::MAX;
         while levels != 0 {
             let level = levels.trailing_zeros() as usize;
             levels &= levels - 1;
-            let first = self.heaps[level - 1].first();
-            nearest = match (nearest, first) {
-                (Some(n), Some(f)) => Some(n.min(f)),
-                (n, f) => n.or(f),
-            };
+            nearest = nearest.min(self.tops[level - 1]);
         }
-        self.set_nearest(nearest);
+        self.set_nearest(any.then_some(nearest));
     }
 
     /// Puts `t` in at `level` for `deadline`: O(log n), and the nearest
@@ -545,6 +555,7 @@ impl<T: HeapNode> Levels<T> {
     pub unsafe fn insert(&mut self, level: u8, t: NonNull<T>, deadline: u64) {
         // SAFETY: the caller's promise.
         unsafe { self.heap(level).insert(t, deadline) };
+        self.keep_top(level);
         self.nonempty |= bit(level);
         if self.pending & bit(level) == 0 {
             let near = self.nearest().map_or(deadline, |n| n.min(deadline));
@@ -569,6 +580,7 @@ impl<T: HeapNode> Levels<T> {
     /// After a timer left `level`: its bit goes with its last timer, and
     /// the nearest deadline is walked again when its top `moved`.
     fn left(&mut self, level: u8, moved: bool) {
+        self.keep_top(level);
         if self.heap(level).is_empty() {
             self.nonempty &= !bit(level);
         }
@@ -589,10 +601,11 @@ impl<T: HeapNode> Levels<T> {
         while levels != 0 {
             let level = levels.trailing_zeros() as usize;
             levels &= levels - 1;
-            match self.heaps[level - 1].first() {
-                Some(d) if d <= now => due |= 1 << level,
-                Some(d) => nearest = Some(nearest.map_or(d, |n| n.min(d))),
-                None => {}
+            let d = self.tops[level - 1];
+            if d <= now {
+                due |= 1 << level;
+            } else {
+                nearest = Some(nearest.map_or(d, |n| n.min(d)));
             }
         }
         let held = deadline_of(self.held).is_some_and(|d| d <= now);
