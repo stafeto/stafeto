@@ -24,7 +24,7 @@ The signals whose default action takes a core are SIGQUIT, SIGILL, SIGTRAP, SIGA
 
 | `STAFETO_CORE` | the core goes to |
 |---|---|
-| unset | `/data/core.<pid>`, or `core.<pid>` in the current directory where `/data` takes none |
+| unset | `/data/core.<pid>`, or `core.<pid>` in the current directory where `/data` takes none (a static program reaches `/data` only when built with the features `data` and `layer` of posix-crt) |
 | a directory | `core.<pid>` in it |
 | `console` | lines of base64 on descriptor 2, which must be a terminal |
 
@@ -50,7 +50,7 @@ The registers, vector registers and thread pointer of every thread; the identiti
 
 The kernel reads neither the registers nor the memory of a process that ended, so the dying process writes its core itself (`lib/posix-abi/src/coredump.rs`, the format in `lib/elfcore`). The thread the signal ends asks every other thread for its entry; each publishes the context the entry saved and sleeps for good, one inside a critical section of the layer as it leaves it. The dumper waits one second for them.
 
-The crashed thread may have next to no stack left. The dumper first takes a static stack of 24 KiB of the process, on which it asks for the limit and maps its room; the dump then runs on a stack of 128 KiB in that room. `cargo xtask start-stack` holds both chains within their stacks.
+The crashed thread may have next to no stack left and the process next to no memory, so the room of the dump is mapped ahead: a page no access reaches, a stack of 128 KiB and what the dump works in, 50 pages in all. A program maps it when its soft `RLIMIT_CORE` becomes more than 0 (`setrlimit`), or as it starts with such a limit, inherited through `posix_spawn` or `exec`; `fork` copies it. A process with dumps off has no room and pays nothing. With no memory for the room the program runs on, says so on the console and leaves no core. The first process with libc.so in a system pays for the library's pages, and a quota set for the program alone may then have no 50 pages left. A crash asks for no memory. `cargo xtask start-stack` holds the chain of the dump within its stack.
 
 Once the other threads stand, a dumper above the usual level lowers itself to it. Its copies run in user code and each write of the file is one request for 4 KiB. The delay of services during a dump is not measured. The whole dump has 30 seconds: past them the core is cut.
 

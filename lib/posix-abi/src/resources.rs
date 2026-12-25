@@ -146,7 +146,7 @@ pub fn get(value: i32) -> Result<Limit, i32> {
 }
 pub fn set(value: i32, limit: Limit) -> Result<(), i32> {
     let index = resource(value)?;
-    let _guard = Guard::lock();
+    let guard = Guard::lock();
     crate::process::client()
         .set_limit(index, limit)
         .map_err(errno)?;
@@ -155,6 +155,11 @@ pub fn set(value: i32, limit: Limit) -> Result<(), i32> {
     }
     if index == DATA || index == AS {
         crate::mmap::set_limit(value, limit.soft);
+    }
+    // The mapping reads the limits, under the guard.
+    drop(guard);
+    if index == CORE && limit.soft > 0 {
+        crate::coredump::prepare();
     }
     Ok(())
 }

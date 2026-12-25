@@ -4877,6 +4877,8 @@ impl Processes {
         }
         let record = self.records.get(child).expect("a ready record");
         let (label, credentials, image) = (record.label, record.credentials, record.image);
+        // Whether the start maps the room of a core dump.
+        let cores = u32::from(record.limits.values[proto_process::CORE].soft > 0);
         let work = record.label.raw_at(record.image);
         let made = (|| {
             let session = sys::handle_label(
@@ -4905,7 +4907,10 @@ impl Processes {
             Err(e) => return kernel(e),
         };
         let w = r.reply();
-        if w.u32(0).is_err() || credentials.words().iter().any(|&id| w.u32(id).is_err()) {
+        if w.u32(0).is_err()
+            || credentials.words().iter().any(|&id| w.u32(id).is_err())
+            || w.u32(cores).is_err()
+        {
             return Answer::Status(Status::BadSize);
         }
         #[cfg(feature = "image-probe")]

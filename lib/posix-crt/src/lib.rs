@@ -775,6 +775,10 @@ fn loaded_main() -> u64 {
             area.flags & (SECURE | proto_loader::UNREADABLE) != 0,
         );
     }
+    // The layer is up: the room of a dump is mapped before `main`.
+    if area.flags & proto_loader::CORE_DUMPS != 0 {
+        posix_abi::coredump::prepare();
+    }
     // SAFETY: the area holds the initial stack and lives for good.
     unsafe { enter_relibc(area.stack as *const usize, main) }
 }

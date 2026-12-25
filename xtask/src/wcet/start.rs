@@ -18,13 +18,9 @@ const SIGNAL: u64 = 1904 + 4096;
 // track code growth. The painted guest stack measures actual use.
 const BASE: [[u64; 4]; 2] = [[71168, 72480, 64304, 25792], [66528, 67840, 56832, 26672]];
 const MARGIN: u64 = 512;
-// The entries of the two stacks of a core dump (posix_abi::coredump), each
-// with the size of its stack: what follows the switch to a stack is checked
-// against that stack alone.
-const DUMP: [(&str, u64); 2] = [
-    ("stafeto_core_prepare", 24 * 1024),
-    ("stafeto_core_take", 128 * 1024),
-];
+// The entry of the stack of a core dump (posix_abi::coredump) with the size
+// of that stack: what follows the switch to it is checked against it alone.
+const DUMP: [(&str, u64); 1] = [("stafeto_core_take", 128 * 1024)];
 
 pub fn start_stack() -> Result<(), String> {
     crate::libc_so()?;

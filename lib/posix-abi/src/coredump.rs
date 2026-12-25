@@ -15,16 +15,18 @@
 //! leaves the section, so once all have published the layer's locks are
 //! free. The dumper runs at the usual level from then on.
 //!
-//! The crashed thread may have next to no stack left, so the dumper takes a
-//! static stack of 24 KiB to ask for the limit and to map its room, and runs
-//! the dump on a stack in that room. `cargo xtask start-stack` holds both
-//! chains within their stacks.
+//! The crashed thread may have next to no stack left and the process next to
+//! no memory, so the room of the dump (a page no access reaches, the stack of
+//! the dump and what it works in) is mapped ahead: when the soft RLIMIT_CORE
+//! becomes more than 0, by `setrlimit` or at the start of a program that
+//! inherits such a limit; `fork` copies it. A process with no room takes no
+//! core and asks nothing. The dump runs on the stack of the room;
+//! `cargo xtask start-stack` holds its chain within that stack.
 
 use crate::allocation::try_heap;
 use crate::constants::*;
 use crate::mmap::{MAP_ANONYMOUS, MAP_PRIVATE, PROT_READ, PROT_WRITE};
 use crate::names::AT_FDCWD;
-use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use elfcore::{CodeId, PAGE, Region, Run, Stopped, Thread, text};
 use posix_thread::{Block, flag};
@@ -36,8 +38,6 @@ use rt::{sys, upcall};
 const THREADS: usize = crate::relibc::PLACES;
 /// The segments of one core.
 const RUNS: usize = 2048;
-/// The stack that the limit is asked for and the room is mapped on.
-const BOUNCE: usize = 24 * 1024;
 /// The stack of the dump: more than twice the deepest chain of the calls of
 /// the data file service.
 const STACK: usize = 128 * 1024;
@@ -63,6 +63,10 @@ const OVERFLOW_REACH: u64 = 64 * 1024;
 static CONTEXTS: [AtomicUsize; THREADS] = [const { AtomicUsize::new(0) }; THREADS];
 /// The block of the thread that dumps, 0 while none does.
 static DUMPER: AtomicUsize = AtomicUsize::new(0);
+/// The room of the dump, 0 while the process has none.
+static ROOM: AtomicUsize = AtomicUsize::new(0);
+/// The bytes of the room.
+const ROOM_SIZE: usize = (PAGE + STACK + size_of::<Work>()).next_multiple_of(PAGE);
 /// Whether a core was tried: WCOREDUMP of the status.
 static ATTEMPTED: AtomicBool = AtomicBool::new(false);
 /// The name of the program, set at its start.
@@ -75,12 +79,6 @@ static REFUSED: AtomicBool = AtomicBool::new(false);
 /// for none, more than `DESTINATION` for a value too long to keep).
 static VALUE: [AtomicU8; DESTINATION] = [const { AtomicU8::new(0) }; DESTINATION];
 static VALUE_LEN: AtomicUsize = AtomicUsize::new(0);
-
-#[repr(C, align(16))]
-struct Bounce(UnsafeCell<[u8; BOUNCE]>);
-// SAFETY: only the one thread that holds `DUMPER` runs on it.
-unsafe impl Sync for Bounce {}
-static BOUNCE_STACK: Bounce = Bounce(UnsafeCell::new([0; BOUNCE]));
 
 /// What the start of a program tells the dumper: its name (argv\[0\]), its
 /// ELF header (0 where the image has none to name), where the shared library
@@ -141,7 +139,7 @@ fn dumps(signal: i32) -> bool {
 /// RLIMIT_FSIZE; 0 for no core.
 fn limit() -> u64 {
     let refused = REFUSED.load(Ordering::Relaxed)
-        || crate::process::credentials_changed()
+        || (!cfg!(feature = "break-core-credentials") && crate::process::credentials_changed())
         || crate::process::getuid() != crate::process::geteuid()
         || crate::process::getgid() != crate::process::getegid();
     if refused {
@@ -188,6 +186,39 @@ struct Request {
     me: &'static Block,
 }
 
+/// Maps the room of the dump, once: for a soft RLIMIT_CORE above 0. With no
+/// memory for it the process goes on and leaves no core.
+pub fn prepare() {
+    if ROOM.load(Ordering::SeqCst) != 0 {
+        return;
+    }
+    let mapped = crate::mmap::mmap(
+        0,
+        ROOM_SIZE,
+        PROT_READ | PROT_WRITE,
+        MAP_PRIVATE | MAP_ANONYMOUS,
+        None,
+    );
+    let at = match mapped {
+        Ok(at) => at,
+        Err(error) => {
+            rt::println!(
+                "core dumps are off for process {}: no memory for their room (errno {error})",
+                crate::process::getpid()
+            );
+            return;
+        }
+    };
+    let _ = crate::mmap::mprotect(at, PAGE, 0);
+    if ROOM
+        .compare_exchange(0, at, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        // Another thread mapped it first.
+        let _ = crate::mmap::munmap(at, ROOM_SIZE);
+    }
+}
+
 /// Takes the core of the process, if it may leave one. Returns when the core
 /// is written or cannot be, and at once for a fault inside the dump.
 ///
@@ -195,6 +226,10 @@ struct Request {
 /// `native` is null or the live frame of this entry.
 #[inline(never)]
 unsafe fn dump(signal: i32, native: *const upcall::Context, code: i32, address: u64) {
+    let room = ROOM.load(Ordering::SeqCst);
+    if room == 0 {
+        return;
+    }
     let me = crate::threads::own_block();
     let owner = core::ptr::from_ref(me) as usize;
     if let Err(other) = DUMPER.compare_exchange(0, owner, Ordering::SeqCst, Ordering::SeqCst) {
@@ -224,50 +259,18 @@ unsafe fn dump(signal: i32, native: *const upcall::Context, code: i32, address: 
         context: context as usize,
         me,
     };
-    let top = BOUNCE_STACK.0.get() as u64 + BOUNCE as u64;
-    // SAFETY: the holder of `DUMPER` alone runs on the static stack.
+    let top = room + PAGE + STACK;
+    // SAFETY: the holder of `DUMPER` alone runs on the stack of the room, the
+    // `STACK` bytes below `top`, and works in the `Work` above it.
     unsafe {
-        crate::altstack::on_stack(top, || {
-            prepare(&request);
-        });
-    }
-}
-
-/// Asks for the limit and maps the room of the dump, on the static stack:
-/// a page no access reaches, the stack of the dump and what it works in.
-#[unsafe(export_name = "stafeto_core_prepare")]
-#[inline(never)]
-extern "C" fn prepare(request: &Request) {
-    let limit = limit();
-    if limit == 0 {
-        return;
-    }
-    ATTEMPTED.store(true, Ordering::SeqCst);
-    let pid = crate::process::getpid() as u32;
-    let size = (PAGE + STACK + size_of::<Work>()).next_multiple_of(PAGE);
-    let Ok(at) = crate::mmap::mmap(
-        0,
-        size,
-        PROT_READ | PROT_WRITE,
-        MAP_PRIVATE | MAP_ANONYMOUS,
-        None,
-    ) else {
-        rt::println!("core-dump {pid} skipped: no memory for the dump");
-        return;
-    };
-    let _ = crate::mmap::mprotect(at, PAGE, 0);
-    let top = at + PAGE + STACK;
-    let room = at..at + size;
-    // SAFETY: the `STACK` bytes below `top` are the dump's own.
-    unsafe {
-        crate::altstack::on_stack(top as u64, move || {
-            // SAFETY: a new mapping of zeros past the stack, of at least
-            // `size_of::<Work>()` bytes, and every field of `Work` takes
-            // zeros.
-            let work = &mut *(top as *mut Work);
-            work.limit = limit;
-            work.pid = pid;
-            take_on_stack(work, request, &room);
+        crate::altstack::on_stack(top as u64, || {
+            // Every field of `Work` takes zeros.
+            core::ptr::write_bytes(top as *mut u8, 0, size_of::<Work>());
+            take_on_stack(
+                &mut *(top as *mut Work),
+                &request,
+                &(room..room + ROOM_SIZE),
+            );
         });
     }
 }
@@ -359,7 +362,7 @@ struct Piece {
     stack: bool,
 }
 
-/// What the dump works in, mapped as the dump starts.
+/// What the dump works in, in its room.
 struct Work {
     runs: [Run; RUNS],
     page: [u8; PAGE],
@@ -369,8 +372,6 @@ struct Work {
     seats: [Seat; THREADS],
     count: usize,
     threads: usize,
-    pid: u32,
-    limit: u64,
     /// The time, in nanoseconds of the monotonic clock, past which the dump
     /// reads and writes no more.
     deadline: u64,
@@ -887,8 +888,12 @@ fn destination(out: &mut [u8; DESTINATION]) -> Option<&[u8]> {
 #[unsafe(export_name = "stafeto_core_take")]
 #[inline(never)]
 extern "C" fn take_on_stack(work: &mut Work, request: &Request, room: &core::ops::Range<usize>) {
-    let pid = work.pid;
-    let limit = work.limit;
+    let limit = limit();
+    if limit == 0 {
+        return;
+    }
+    ATTEMPTED.store(true, Ordering::SeqCst);
+    let pid = crate::process::getpid() as u32;
     work.deadline = now() + TOTAL_NS;
     let deadline = work.deadline;
     // The other threads stop first. The heap's lock is free once every

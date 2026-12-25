@@ -2575,6 +2575,8 @@ struct Taken {
     posix: Handle<Channel>,
     identity: Handle<Channel>,
     console: Option<Handle<Resource>>,
+    /// The soft RLIMIT_CORE of the record is above 0.
+    cores: bool,
 }
 
 /// Take, once the record is ready.
@@ -2590,7 +2592,9 @@ fn take(session: &Handle<Channel>) -> Result<Taken, Error> {
     for w in &mut words {
         *w = r.u32().map_err(|_| Error::BadState)?;
     }
+    let cores = r.u32().map_err(|_| Error::BadState)? != 0;
     Ok(Taken {
+        cores,
         credentials: proto_process::Credentials::from_words(words),
         posix: reply.handles.take(0)?,
         identity: reply.handles.take(1)?,
@@ -2712,7 +2716,8 @@ fn finish(
             0
         } else {
             pl::UNREADABLE
-        };
+        }
+        | if taken.cores { pl::CORE_DUMPS } else { 0 };
     let process = own.process.raw().0;
     let mut handles = [0; SLOTS];
     handles[Slot::Process as usize] = keep(own.process);
