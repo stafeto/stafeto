@@ -15154,7 +15154,7 @@ impl Chains {
         // SAFETY: the scheduler's threads are alive; `t` runs.
         sched::locked(|k| unsafe { k.s.tick(at) });
         check(is_demoted(t), "the budget did not run out")?;
-        pick(t)
+        pick_at(t, at)
     }
 
     fn send(t: NonNull<Thread>, c: NonNull<Channel>) -> Result<(), &'static str> {
