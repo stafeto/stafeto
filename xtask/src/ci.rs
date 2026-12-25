@@ -2756,6 +2756,30 @@ fn dated_run(
     Ok(execute(steps))
 }
 
+/// The run of the group `build`. The kernel images and the boot images use nothing that the
+/// package builds make, so once the first step (relibc) has ended they build beside the others;
+/// their output is printed whole at their end.
+fn build_run(steps: Vec<Step>) -> Vec<Report> {
+    let (beside, rest): (Vec<Step>, Vec<Step>) = steps
+        .into_iter()
+        .partition(|s| s.name == KERNELS || s.name == IMAGES);
+    let mut rest = rest.into_iter();
+    let first = execute(rest.by_ref().take(1).collect());
+    let rest: Vec<Step> = rest.collect();
+    std::thread::scope(|scope| {
+        let earlier = &first;
+        let side = scope.spawn(move || {
+            let (reports, text) = crate::out::capture(0, || execute_after(earlier, beside));
+            print!("{text}");
+            reports
+        });
+        let mut reports = first.clone();
+        reports.extend(execute_after(&first, rest));
+        reports.extend(side.join().unwrap_or_else(|_| vec![panicked("images")]));
+        reports
+    })
+}
+
 #[derive(Clone)]
 enum Outcome {
     Ok,
@@ -3059,6 +3083,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
         None => {
             super::clock_probe::date_images_back()?;
             pooled_run(all_steps(pool_jobs), pool_jobs, Env::real())?
+        }
+        Some("build") => {
+            let steps = select(all_steps(group_jobs), Some("build"));
+            super::clock_probe::date_images_back()?;
+            (build_run(steps), Vec::new())
         }
         group => {
             let steps = select(all_steps(group_jobs), group);
@@ -3873,6 +3902,32 @@ mod tests {
         let lanes = Lanes::full(8);
         assert_eq!(lanes.widths, [8, 8, QUIET_WIDTH, 1]);
         assert_eq!(Lanes::full(2).widths, [2, 2, 2, 1]);
+    }
+
+    #[test]
+    fn the_images_build_beside_the_packages_after_relibc() {
+        use std::sync::mpsc::channel;
+        let (images_ran, seen) = channel();
+        let (relibc_ran, after_relibc) = channel();
+        let steps = vec![
+            step("build", RELIBC, &[], move || {
+                relibc_ran.send(()).map_err(|e| e.to_string())
+            }),
+            // It ends only when the kernels have started: in a row it would run out of time.
+            step("build", LIBC_SO, &[RELIBC], move || {
+                seen.recv_timeout(Duration::from_secs(30))
+                    .map_err(|e| e.to_string())
+            }),
+            step("build", KERNELS, &[], move || {
+                after_relibc.try_recv().map_err(|e| e.to_string())?;
+                images_ran.send(()).map_err(|e| e.to_string())
+            }),
+            step("build", IMAGES, &[], || Ok(())),
+        ];
+        let reports = build_run(steps);
+        let names: Vec<&str> = reports.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, [RELIBC, LIBC_SO, KERNELS, IMAGES]);
+        assert!(reports.iter().all(|r| matches!(r.outcome, Outcome::Ok)));
     }
 
     /// docs/ci.md: ci tests the code that ships, so no workflow or action sets a variable
