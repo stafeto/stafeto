@@ -587,6 +587,11 @@ fn kernel_breaks() -> Result<(), String> {
             "a portion of firings that takes more than one budget",
         ),
         (
+            Variant::ParkedTopTest,
+            "a_continuation_runs_at_the_top_parked_level",
+            "a continuation queued without the top level of its parked threads",
+        ),
+        (
             Variant::BudgetOverrunSilentTest,
             "an_overrun_posts_one_notification_for_each_period",
             "an overrun that posts nothing to the budget's place",
@@ -740,6 +745,31 @@ fn weight_breaks() -> Result<(), String> {
             Ok(()) => return Err(format!("the kernel with {what} passed its rows")),
         }
     }
+    for (variant, rows, what) in [
+        (
+            Variant::WakeWeightTest,
+            ["debt=", "single="],
+            "a wake that puts an event in weighed as a plain one",
+        ),
+        (
+            Variant::WakeRemovesTest,
+            ["armed=", "armed="],
+            "a wake that takes a due entry out of the heap",
+        ),
+    ] {
+        let a = build(variant)?;
+        match crate::wake_rows::rows_of(&a) {
+            Err(e) if rows.iter().all(|row| e.contains(row)) => {
+                println!("budget-breaks: {what} is caught ({e})");
+            }
+            Err(e) => {
+                return Err(format!(
+                    "the kernel with {what} failed for another reason: {e}"
+                ));
+            }
+            Ok(()) => return Err(format!("the kernel with {what} passed its rows")),
+        }
+    }
     Ok(())
 }
 
@@ -867,8 +897,13 @@ fn host_breaks_rest() -> Result<(), String> {
             "assertion `left == right` failed",
         ),
         (
+            "break-budget-wake-removes",
+            "budget::tests::a_wake_leaves_the_due_entry_and_an_end_takes_it",
+            "the wake took the entry out",
+        ),
+        (
             "break-fire-lift-weight",
-            "timer::tests::a_firing_portion_holds_one_lift_and_three_plain_entries",
+            "timer::tests::a_firing_portion_holds_one_lift_and_one_plain_entry",
             "assertion `left == right` failed",
         ),
     ])?;

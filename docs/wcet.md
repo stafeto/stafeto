@@ -159,7 +159,8 @@ one turn that frees retired objects (`qsbr::reclaim`); it leaves out what
 the entry and exit of the exception), since the loop is priced at nothing. It is
 above the measure because the worst batch of `reclaim` costs far more than the
 batch of the test, so `ok` there means no more than that. A full model of the
-path is a task of its own.
+path is a task of its own. The path of a message interrupt covers
+`irq::deliver_lpi` and the same turn of `qsbr::reclaim`, on the same terms.
 
 Next to the estimate the row prints `takes`, k_static: the most calls of
 `kernel::obj::acquire`, the one function the kernel takes `OBJ` through (kept
@@ -294,9 +295,10 @@ its locked portion. Review this witness rule when moving lock boundaries.
 - The analysis reads the first image of the icount build. The second image
   holds the EL0 tests with the same kernel code, and its measures count in the
   comparison.
-- The SGI drains commands in batches. A queue holds 1024 entries, but the
-  drain visits several queues and serves up to `DRAIN_BATCH` threads. The
-  open list includes the batch walks and the waits for message copies.
+- The SGI drains commands in batches. The queue of a CPU holds 1024 entries,
+  and one drain takes up to `DRAIN_BATCH` threads from it and serves them in
+  one section; the path is priced for one such batch. The open list holds the
+  waits for the copies of messages.
 - The count of takes follows the control-flow graph. A take, a poll for an
   interrupt and a second take in the same function count as two takes on one
   path unless the second is a function marked `[[stretch]]`.

@@ -26,10 +26,14 @@ pub(super) fn thread_upcall_bind(mut thread: NonNull<Thread>, a: &Args) -> Resul
 /// the path of every entry (S5 counts its instructions) and stay in this
 /// function; the others (13 to 16, with x1 and x2) go to a call of their own.
 #[inline(never)]
-pub(super) fn thread_upcall_control(
-    mut thread: NonNull<Thread>,
-    a: &Args,
-) -> Result<Values, Error> {
+pub(super) fn thread_upcall_control(thread: NonNull<Thread>, a: &Args) {
+    // The result is written here: it stays in registers, and the path of a
+    // caught signal, which makes this call several times, is shorter than
+    // through the shared tail of `dispatch`.
+    set_result(thread, upcall_control(thread, a));
+}
+#[inline(always)]
+fn upcall_control(mut thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
     if a[0] > UpcallControl::Resume.raw() {
         return thread_upcall_control_more(thread, a);
     }
