@@ -1,7 +1,7 @@
-/* SPDX-License-Identifier: GPL-3.0-or-later
- * Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
- *
- * The `free` level of a record at its descendants (#1301). The table of the
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com> */
+
+/* The `free` level of a record at its descendants (#1301). The table of the
  * feature `procs-free` gives this program level 32, ceiling 33 and `free` 30,
  * and no thread of it binds a budget: each works at 30 at most. Every process
  * prints the levels of its thread; `cargo xtask posix-procs free` reads them.
