@@ -99,6 +99,9 @@ pub enum Kind {
     /// `cwrelay` at level 32 with no budget and a loop that no longer waits (a deliberate break
     /// of the check of its share).
     BreakHog,
+    /// The first connection with a limit that no first handshake fits (the break of
+    /// `net-cwrelay first`).
+    BreakFirst,
     /// The console feed on, and the driver ends with a fault when a client writes the marker
     /// `crash-uart-2` (feature `restart-probe`): init starts it again.
     Restart,
@@ -125,12 +128,13 @@ impl Kind {
             Kind::Data => "boot-cwrelay-data.img",
             Kind::BreakFloor => "boot-cwrelay-floor.img",
             Kind::BreakHog => "boot-cwrelay-hog.img",
+            Kind::BreakFirst => "boot-cwrelay-limit.img",
         }
     }
 }
 
 pub fn programs(kind: Kind) -> &'static [ImageProgram] {
-    static LIST: std::sync::OnceLock<[Vec<ImageProgram>; 13]> = std::sync::OnceLock::new();
+    static LIST: std::sync::OnceLock<[Vec<ImageProgram>; 14]> = std::sync::OnceLock::new();
     let lists = LIST.get_or_init(|| {
         [
             Kind::Mirror,
@@ -143,6 +147,7 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
             Kind::BreakSum,
             Kind::BreakFloor,
             Kind::BreakHog,
+            Kind::BreakFirst,
             Kind::Restart,
             Kind::BreakSilent,
             Kind::Data,
@@ -158,7 +163,8 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
                 | Kind::BreakPoll
                 | Kind::Restart
                 | Kind::BreakDelta
-                | Kind::BreakSum => &["table-net-relay", "net-rc"],
+                | Kind::BreakSum
+                | Kind::BreakFirst => &["table-net-relay", "net-rc"],
                 Kind::BreakRing => &["table-net-relay", "net-rc", "break-small-ring"],
                 Kind::Plain => &["table-net-relay", "net-rc"],
                 Kind::Early => &["table-net-relay", "net-rc", "break-relay-write"],
@@ -174,6 +180,7 @@ pub fn programs(kind: Kind) -> &'static [ImageProgram] {
                 Kind::BreakDelta => &["test-routes", "break-metrics-delta"],
                 Kind::BreakSum => &["test-routes", "break-metrics-sum"],
                 Kind::BreakHog => &["test-routes", "break-busy"],
+                Kind::BreakFirst => &["test-routes", "break-first-limit"],
                 _ => &["test-routes"],
             };
             programs.push(("cwrelay", "cwrelay", crate::CWRELAY_STACK_SIZE, relay));
@@ -355,16 +362,17 @@ fn boot(
     boot_with(machine, kernel, image, fake, &[])
 }
 
-/// `boot` with the arguments `more` of QEMU.
+/// `boot` with more words for QEMU.
 fn boot_with(
     machine: &'static qemu::Machine,
     kernel: &Path,
     image: &Path,
     fake: &Fake,
-    more: &[String],
+    more: &[&str],
 ) -> Result<qemu::Run, String> {
     let mut cmd = qemu::command(machine, kernel, Some(image));
     cmd.args(qemu::HEADLESS);
+    cmd.args(more);
     let mut net_args = qemu::net(&[]);
     if net_args.get(1).is_none_or(|n| !n.starts_with("user,id=n0")) {
         return Err(format!(
@@ -373,7 +381,6 @@ fn boot_with(
     }
     net_args[1] = fake.netdev()?;
     cmd.args(net_args);
-    cmd.args(more);
     qemu::Run::start(cmd, qemu::Input::Pipe)
 }
 
@@ -475,12 +482,13 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
 }
 
 /// The boots of the probe, dealt into the jobs of `ci`: every boot is in one part.
-pub const PARTS: [&[&str]; 6] = [
+pub const PARTS: [&[&str]; 7] = [
     &["off", "binary", "early", "plain"],
     &["on"],
     &["slow", "ring", "poll"],
     &["restart", "load"],
     &["boot-log-break", "traced", "delta", "sum"],
+    &["first"],
     &["metrics"],
 ];
 
@@ -503,7 +511,7 @@ fn run(
     crate::probe_ca::ensure(false)?;
     let kernel = probe_kernel(programs(Kind::Mirror))?;
     let started = Instant::now();
-    // STAFETO_CWRELAY_ONLY=off|binary|early|plain|slow|ring|poll|delta|sum|restart|load|boot-log-break|on|metrics|traced (a comma list) runs one boot, for work on it.
+    // STAFETO_CWRELAY_ONLY=off|binary|early|plain|slow|ring|poll|delta|sum|restart|load|first|boot-log-break|on|metrics|traced (a comma list) runs one boot, for work on it.
     let only = std::env::var("STAFETO_CWRELAY_ONLY").ok();
     let wanted = |name: &str| {
         part.is_none_or(|p| p.contains(&name))
@@ -557,6 +565,11 @@ fn run(
         load::share(machine, k, e, &mirror()?)?;
         load::floor_break(machine, k, e, &of(Kind::BreakFloor)?)?;
         load::hog_break(machine, k, e, &of(Kind::BreakHog)?)?;
+    }
+    if wanted("first") {
+        load::first_connection(machine, k, e, &mirror()?)?;
+        load::first_connection_floor_break(machine, k, e, &of(Kind::BreakFloor)?)?;
+        load::first_connection_limit_break(machine, k, e, &of(Kind::BreakFirst)?)?;
     }
     if wanted("boot-log-break") {
         boot_log_break(machine, &mirror()?)?;
@@ -1187,7 +1200,9 @@ fn system_figures(
     std::fs::File::create(&disk)
         .and_then(|f| f.set_len(DATA_DISK_BYTES))
         .map_err(|e| format!("{}: {e}", disk.display()))?;
-    let mut run = boot_with(machine, kernel, image, &fake, &qemu::store(&disk, None))?;
+    let disk_words = qemu::store(&disk, None);
+    let disk_words: Vec<&str> = disk_words.iter().map(String::as_str).collect();
+    let mut run = boot_with(machine, kernel, image, &fake, &disk_words)?;
     let result = (|| -> Result<(), String> {
         run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
         run.expect_seen(

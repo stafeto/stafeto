@@ -230,7 +230,7 @@ const USAGE: &str = "usage: xtask aws check
        xtask aws dump [--session S] [--all]
        xtask aws neighbour [--snapshot SNAP | --blank-sdf] [--type T] [--session S]
        xtask aws pair --ami AMI [--count N] [--internet] [--serial SECONDS] [--delay S] [--gap S] [--session S]
-       xtask aws bench --stafeto-ami AMI [--linux-ami AMI] [--type T] [--rounds N] [--connections N] [--stagger] [--lifetime-hours N] [--stafeto-port N] [--linux-mtu N] [--stafeto-prep-file F] [--cores N] [--client-type T] [--client-threads N] [--wake-counts] [--profile | --trace | --trace-half] [--diag] [--session S]
+       xtask aws bench --stafeto-ami AMI [--linux-ami AMI] [--type T] [--rounds N] [--connections N] [--stagger] [--rate N] [--lifetime-hours N] [--stafeto-port N] [--linux-mtu N] [--stafeto-prep-file F] [--cores N] [--client-type T] [--client-threads N] [--wake-counts] [--profile | --trace | --trace-half] [--diag] [--session S]
        --trace-half on image and bench captures the fixed-rate phase on port 8080
        bench --sizes 1k,10k,256k [--datafs] runs separate staggered pairs on port 8080
        xtask aws clean --session S [--keep-image | --override-released]

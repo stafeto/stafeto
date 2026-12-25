@@ -615,7 +615,7 @@ struct Description {
 }
 
 struct Table {
-    lock: core::sync::atomic::AtomicU32,
+    lock: posix_sync::OwnWord,
     slots: core::cell::UnsafeCell<[Option<Description>; DESCRIPTIONS]>,
 }
 
@@ -623,7 +623,7 @@ struct Table {
 unsafe impl Sync for Table {}
 
 static TABLE: Table = Table {
-    lock: core::sync::atomic::AtomicU32::new(0),
+    lock: posix_sync::OwnWord::new(0),
     slots: core::cell::UnsafeCell::new([None; DESCRIPTIONS]),
 };
 
@@ -633,20 +633,13 @@ static TABLE: Table = Table {
 fn with_table<R>(run: impl FnOnce(&mut [Option<Description>; DESCRIPTIONS]) -> R) -> R {
     use core::sync::atomic::Ordering;
     posix_sync::enter();
-    while TABLE
-        .lock
-        .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
-        if posix_sync::futex_wait(&TABLE.lock, 1, posix_sync::CLOCK_MONOTONIC, None) == Err(EINVAL)
-        {
-            let _ = rt::sys::yield_now();
-        }
+    while !TABLE.lock.take(0, 1) {
+        TABLE.lock.wait(1);
     }
     // SAFETY: the lock gives this borrow alone.
     let result = run(unsafe { &mut *TABLE.slots.get() });
     TABLE.lock.store(0, Ordering::Release);
-    posix_sync::futex_wake(&TABLE.lock, u32::MAX);
+    TABLE.lock.wake(u32::MAX);
     posix_sync::leave();
     result
 }

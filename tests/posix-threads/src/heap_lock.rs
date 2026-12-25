@@ -181,6 +181,73 @@ fn files_lock_and_stack(fd: i32) -> bool {
     true
 }
 
+static HELD: AtomicUsize = AtomicUsize::new(0);
+/// How long the holder keeps the heap's lock.
+const HOLD_NS: u64 = 50_000_000;
+
+/// Holds the heap's lock, at the ceiling, computing on its CPU.
+unsafe extern "C" fn holder(_: *mut c_void) -> *mut c_void {
+    let cpu = abi::cpus::current();
+    abi::allocation::probe_hold(|| {
+        HELD.store(cpu + 1, Ordering::SeqCst);
+        let until = sys::clock_now().map_or(0, |now| now + HOLD_NS);
+        while sys::clock_now().is_ok_and(|now| now < until) {
+            core::hint::spin_loop();
+        }
+    });
+    ptr::null_mut()
+}
+
+/// With a shared mapping in the process, takes the heap's lock while a
+/// thread on a second CPU holds it: the wait of a lock of the layer stays in
+/// the process. On one CPU there is no second holder to wait for.
+fn held_elsewhere() -> bool {
+    let all = abi::cpus::allowed();
+    if all.count_ones() < 2 {
+        return true;
+    }
+    let here = abi::cpus::current();
+    let other = (all & !(1 << here)).trailing_zeros() as usize;
+    let Ok(page) = abi::mmap::mmap(
+        0,
+        4096,
+        abi::mmap::PROT_READ | abi::mmap::PROT_WRITE,
+        abi::mmap::MAP_SHARED | abi::mmap::MAP_ANONYMOUS,
+        None,
+    ) else {
+        return failed(696);
+    };
+    if abi::cpus::setaffinity(0, &(1u64 << other).to_le_bytes()).is_err() {
+        return failed(697);
+    }
+    let mut thread = 0;
+    let made =
+        unsafe { ffi::pthread_create(&mut thread, ptr::null(), Some(holder), ptr::null_mut()) };
+    if abi::cpus::setaffinity(0, &all.to_le_bytes()).is_err() || made != 0 {
+        return failed(697);
+    }
+    while HELD.load(Ordering::SeqCst) == 0 {
+        let _ = sys::yield_now();
+    }
+    rt::println!("posix-thread-probe: the heap's lock held on a second CPU: taking it");
+    let begun = sys::clock_now().unwrap_or(0);
+    let _ = abi::allocation::probe_committed();
+    let waited = sys::clock_now().unwrap_or(0).saturating_sub(begun);
+    if unsafe { ffi::pthread_join(thread, ptr::null_mut()) } != 0
+        || HELD.load(Ordering::SeqCst) != other + 1
+        || abi::mmap::munmap(page, 4096).is_err()
+    {
+        return failed(698);
+    }
+    // Half the hold at least: the call met the lock held.
+    if waited < HOLD_NS / 2 {
+        rt::println!("posix-thread-probe: the heap's lock: waited {waited} ns");
+        return failed(699);
+    }
+    rt::println!("posix-thread-probe: the heap's lock held on a second CPU: taken");
+    true
+}
+
 pub(super) fn run() -> bool {
     let action = SigAction {
         handler: counted as *const () as u64,
@@ -256,5 +323,5 @@ pub(super) fn run() -> bool {
         sent,
         HANDLED.load(Ordering::SeqCst)
     );
-    true
+    held_elsewhere()
 }

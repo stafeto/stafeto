@@ -83,6 +83,7 @@ lane 0: posix-threads
 lane 0: posix-threads rest
 lane 0: posix-threads-stat-break
 lane 0: posix-threads-handler-breaks
+lane 0: posix-threads-break-lock-hook
 lane 0: posix-cancel-input
 lane 0: posix-shared
 lane 0: posix-input
@@ -159,6 +160,7 @@ lane 0: wl-pair-stress
 lane 0: posix-sock
 lane 0: posix-sock-steps
 lane 0: posix-ipc
+lane 0: posix-ipc-break-fork-ended
 lane 0: posix-ipc-steps
 lane 0: posix-pty
 lane 0: posix-pty-steps
@@ -169,6 +171,7 @@ lane 2: nano-dialog
 lane 2: htop-dialog
 lane 2: cpus-dialog smp 1
 lane 2: cpus-dialog smp 4
+lane 0: smp-speedup
 lane 2: script-exec
 lane 3: script-exec breaks
 lane 2: ncdu-dialog
@@ -204,6 +207,7 @@ lane 0: its lpis
 lane 0: its breaks
 lane 0: seed breaks
 lane 0: cmd queue break
+lane 0: reclaim spaces break
 lane 0: smp 4 stacks
 lane 0: device tree
 lane 0: pi5 ssh
@@ -422,6 +426,9 @@ lane 0: net-ssh
 lane 0: debug-probe refusals
 lane 0: debug-probe session
 lane 0: debug-probe ends
+lane 0: debug-probe lldb
+lane 0: debug-probe start
+lane 0: debug-serial
 lane 0: net-wget
 lane 0: net-ntp
 lane 0: net-ntp far
@@ -433,6 +440,7 @@ lane 0: net-cwrelay on
 lane 0: net-cwrelay slow
 lane 0: net-cwrelay restart
 lane 0: net-cwrelay traced
+lane 0: net-cwrelay first
 lane 0: net-cwrelay metrics
 lane 0: net-wgd
 lane 0: net-wgd break
@@ -477,6 +485,7 @@ lane 0: fast-switch-steps
 lane 2: fast-switch-saturate
 lane 2: fast-switch-share
 lane 0: switch-probe
+lane 0: switch-response break-rest-load
 lane 0: layer-steps break one-step
 lane 0: layer-steps break slots
 lane 0: layer-steps break compact-one-step

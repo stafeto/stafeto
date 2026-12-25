@@ -109,6 +109,10 @@ struct Core {
     /// The debugger has asked a running process to stop and has no answer yet.
     interrupted: bool,
     no_ack: bool,
+    /// The line can spoil a packet: acknowledgements stay on.
+    keep_acks: bool,
+    /// The packets with a good checksum so far.
+    packets: u64,
     swbreak: bool,
     /// The debugger takes `N`, the reply for "no resumed thread is left".
     no_resumed: bool,
@@ -234,12 +238,26 @@ impl Server {
                 loop_at: (0, 0, 0, 0),
                 interrupted: false,
                 no_ack: false,
+                keep_acks: false,
+                packets: 0,
                 swbreak: false,
                 no_resumed: false,
                 alone: false,
                 done: false,
             },
         }
+    }
+
+    /// For a line that can spoil a packet (a serial line with a log on it):
+    /// the server does not offer to leave out acknowledgements and takes no
+    /// request for it.
+    pub fn keep_acks(&mut self) {
+        self.core.keep_acks = !cfg!(feature = "break-serial-no-acks");
+    }
+
+    /// The packets with a good checksum the debugger has sent.
+    pub fn packets(&self) -> u64 {
+        self.core.packets
     }
 
     /// Takes bytes from the debugger. What goes back is given to `link`.
@@ -269,11 +287,17 @@ impl Server {
                     }
                 }
                 Input::Packet => {
+                    self.core.packets = self.core.packets.wrapping_add(1);
                     if !self.core.no_ack {
                         link(b"+");
                     }
                     if self.core.run == Run::Stopped {
                         self.core.command(self.framer.payload(), target, link);
+                        // A resume took: the answer before it is old, and a
+                        // `-` while the program runs must not bring it back.
+                        if self.core.run != Run::Stopped {
+                            self.core.out.clear();
+                        }
                     }
                 }
             }
@@ -1139,14 +1163,17 @@ impl Core {
                 self.out.number(PACKET_MAX as u64);
                 self.out.text(
                     ";qXfer:features:read+;qXfer:threads:read+;qXfer:exec-file:read+\
-                     ;vContSupported+;swbreak+;QStartNoAckMode+",
+                     ;vContSupported+;swbreak+",
                 );
+                if !self.keep_acks {
+                    self.out.text(";QStartNoAckMode+");
+                }
                 if self.no_resumed {
                     self.out.text(";no-resumed+");
                 }
                 self.send(link);
             }
-            b"QStartNoAckMode" => {
+            b"QStartNoAckMode" if !self.keep_acks => {
                 self.reply("OK", link);
                 self.no_ack = true;
             }
@@ -1154,6 +1181,16 @@ impl Core {
                 self.out.start();
                 self.out.text("QC");
                 self.out.number(self.g_thread.wrapping_add(1));
+                self.send(link);
+            }
+            // The barrier of the filter of a serial line: the number comes
+            // back, after the answers to what came before.
+            b"qStafetoSync" => {
+                self.out.start();
+                self.out.text("sync:");
+                for &digit in args.iter().take(8) {
+                    self.out.byte(digit);
+                }
                 self.send(link);
             }
             b"qAttached" => {
