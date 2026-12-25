@@ -1020,6 +1020,48 @@ pub fn debug_two_stops_at_once_both_end(_: &Boot) -> Result<(), &'static str> {
     })
 }
 
+/// A STOP whose CPU does not answer in time ends in BAD_STATE, and the session
+/// goes on: another STOP stands the process.
+pub fn debug_a_stop_that_waits_too_long_ends_in_an_error(_: &Boot) -> Result<(), &'static str> {
+    // The last CPU the kernel could have: a CPU that did not start passes no
+    // epoch, and one that sleeps passes every one.
+    let absent = arch::cpu::MAX_CPUS - 1;
+    if crate::smp::cpus() < 2 || crate::smp::cpus() > absent {
+        return Ok(());
+    }
+    with_fixture(|f| {
+        f.holder.call(CONTROL, &[f.session.0, DEBUG_STOP, 0, 0, 0]);
+        check(
+            matches!(thread::long(f.holder.thread), Some(Long::DebugStop { .. })),
+            "STOP did not wait",
+        )?;
+        // SAFETY: the holder's process holds the session.
+        let session = unsafe { f.holder.process.as_ref() }
+            .lookup(f.session, SESSION_RIGHTS, Object::debug)
+            .map_err(|_| "the handle does not name a session")?;
+        debug::age_wait(session);
+        thread::end_long(f.holder.thread);
+        thread::begin_long(
+            f.holder.thread,
+            Long::DebugStop {
+                session,
+                cpus: 1 << absent,
+            },
+        );
+        let got = f.holder.again(CONTROL);
+        check(
+            thread::long(f.holder.thread).is_none() && got[0] == Error::BadState.code(),
+            "a STOP past its limit did not end in BAD_STATE",
+        )?;
+        f.holder.call(CONTROL, &[f.session.0, DEBUG_STOP, 0, 0, 0]);
+        end_stops(&[&f.holder])?;
+        check(
+            f.event()?.state == DEBUG_STOPPED,
+            "the process does not stand after the second STOP",
+        )
+    })
+}
+
 /// The process ends while a STOP waits for the CPUs: the STOP ends, and the
 /// session lets everything go.
 pub fn debug_a_process_killed_in_the_middle_of_stop(_: &Boot) -> Result<(), &'static str> {

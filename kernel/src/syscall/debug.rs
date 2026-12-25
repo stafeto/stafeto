@@ -15,6 +15,7 @@ use crate::{channel, process, qsbr};
 use abi::{Error, Rights, SESSION_RIGHTS};
 use core::ptr::NonNull;
 use kcore::args::{priority_arg, reserved_arg, under_ceilings};
+use kcore::debug::{Step, wait_step};
 
 /// debug_attach(x0 process with DEBUG, x1 channel with NOTIFY, x2 priority,
 /// x3 flags (abi::DEBUG_LAST is reserved and refused) and x4 reserved,
@@ -115,34 +116,37 @@ pub(super) fn debug_control(thread: NonNull<Thread>, a: &Args) {
 }
 
 /// The next entry of a waiting STOP: over once every CPU of `cpus` passed a
-/// quiescent point since `epoch`; otherwise the laggards are asked again, and
-/// a CPU that has not answered by `limit` stops the kernel.
+/// quiescent point since the epoch of the latest STOP of the session;
+/// otherwise the laggards are asked again. BAD_STATE when a CPU has not
+/// answered in time: the gate stays up, and another STOP waits anew.
 pub(super) fn stop_wait(thread: NonNull<Thread>, session: NonNull<debug::Session>, cpus: u8) {
     let cpus = u32::from(cpus);
-    // One section reads the pair and ends the wait: another STOP writes both
-    // fields, and the epoch of one with the limit of another would call a CPU
-    // lost.
-    let waiting = objects(|| {
-        let (epoch, limit) = debug::wait_of(session);
-        // A RESUME of another thread ends the wait (epoch 0, which every CPU
-        // passed).
-        if !qsbr::passed_in(epoch, cpus) {
-            return Some((epoch, limit));
+    // One section reads the pair and ends the wait. A RESUME of another
+    // thread sets epoch 0, which every CPU passed.
+    let step = objects(|| {
+        let step = wait_step(
+            || debug::wait_of(session),
+            |epoch| qsbr::passed_in(epoch, cpus),
+            crate::arch::timer::now(),
+        );
+        if let Step::Again { .. } = step {
+            return step;
         }
         qsbr::end_wait_in();
         thread::end_long(thread);
-        debug::waited(session);
+        if step == Step::Over {
+            debug::waited(session);
+        }
         // SAFETY: the call held a reference to the session, which goes.
         unsafe { debug::unref(session, cause(thread)) };
-        None
+        step
     });
-    if let Some((epoch, limit)) = waiting {
-        assert!(
-            crate::arch::timer::now() < limit,
-            "a CPU did not reach a quiescent point"
-        );
-        qsbr::kick_in(epoch, cpus);
-        return restart(thread);
+    match step {
+        Step::Over => set_result(thread, Ok(Values::none())),
+        Step::Late => set_result(thread, Err(Error::BadState)),
+        Step::Again { epoch } => {
+            qsbr::kick_in(epoch, cpus);
+            restart(thread)
+        }
     }
-    set_result(thread, Ok(Values::none()));
 }

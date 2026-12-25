@@ -137,6 +137,10 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::debug_two_stops_at_once_both_end,
     ),
     (
+        "debug_a_stop_that_waits_too_long_ends_in_an_error",
+        calls::debug_a_stop_that_waits_too_long_ends_in_an_error,
+    ),
+    (
         "debug_a_process_killed_in_the_middle_of_stop",
         calls::debug_a_process_killed_in_the_middle_of_stop,
     ),

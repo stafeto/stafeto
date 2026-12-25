@@ -5094,7 +5094,8 @@ const DEBUG_BREAKS: [(&str, &str, &str, usize); 10] = [
 ];
 
 /// `cargo xtask debug-breaks`: each break of the debug session fails the
-/// kernel test that names it.
+/// kernel test that names it, and the break of the wait of STOP, a decision of
+/// kcore, fails the host test of the order of two STOPs.
 fn debug_breaks() -> Result<(), String> {
     for (i, (features, _, test, cpus)) in DEBUG_BREAKS.into_iter().enumerate() {
         let variant = Variant::TestDebug(i as u8);
@@ -5106,6 +5107,17 @@ fn debug_breaks() -> Result<(), String> {
             Ok(_) => return Err(format!("{features} passed the kernel tests ({test})")),
         }
     }
+    let test = "a_stop_never_takes_the_epoch_of_one_wait_with_the_limit_of_another";
+    let out = cargo()
+        .args(["test", "-p", "kcore", "--lib", "--features"])
+        .args(["break-debug-torn-wait", test])
+        .output()
+        .map_err(|e| format!("cargo test: {e}"))?;
+    let said = String::from_utf8_lossy(&out.stdout);
+    if out.status.success() || !said.contains("the pair of one wait") {
+        return Err(format!("break-debug-torn-wait is not caught by {test}"));
+    }
+    println!("debug-breaks: break-debug-torn-wait is caught by {test}");
     Ok(())
 }
 

@@ -19,6 +19,7 @@ use crate::process::{self, Process};
 use crate::thread::{self, Thread};
 use abi::{DebugEvent, Error};
 use core::ptr::NonNull;
+use kcore::debug::Wait;
 use kcore::must::Must;
 
 pub struct Session {
@@ -36,11 +37,9 @@ pub struct Session {
     event: DebugEvent,
     /// abi::DEBUG_RUNNING, DEBUG_STOPPING or DEBUG_STOPPED.
     state: u64,
-    /// The epoch of the latest STOP that waits and when a CPU that has not
-    /// passed it is lost; 0 for none, which RESUME sets: the wait of an
-    /// earlier STOP ends nothing then.
-    epoch: u64,
-    limit: u64,
+    /// What the latest STOP that waits looks at; epoch 0 for none, which
+    /// RESUME sets: the wait of an earlier STOP ends nothing then.
+    wait: Wait,
     /// Stamps the PASS that RESUME gives, and moves on at each STOP, so
     /// that an earlier one is dead.
     stamp: u32,
@@ -104,8 +103,7 @@ pub fn create(
         payer,
         event: DebugEvent::default(),
         state: abi::DEBUG_RUNNING,
-        epoch: 0,
-        limit: 0,
+        wait: Wait::default(),
         stamp: next_stamp(),
         alone: 0,
         exit_pass: 0,
@@ -277,18 +275,26 @@ pub fn stop(s: NonNull<Session>, cause: u8) -> Result<Stopped, Error> {
             return Ok(Stopped::Done);
         }
         f.state = abi::DEBUG_STOPPING;
-        f.epoch = crate::qsbr::begin_wait_in(cpus);
-        f.limit = crate::qsbr::wait_limit();
+        f.wait = Wait {
+            epoch: crate::qsbr::begin_wait_in(cpus),
+            limit: crate::qsbr::wait_limit(),
+        };
         Ok(Stopped::Wait { cpus })
     }
 }
 
-/// What a waiting STOP looks at: the epoch and the limit of the latest one.
-/// The caller holds OBJ.
-pub fn wait_of(s: NonNull<Session>) -> (u64, u64) {
+/// What a waiting STOP looks at (kcore::debug::wait_step). The caller holds
+/// OBJ.
+pub fn wait_of(s: NonNull<Session>) -> Wait {
     // SAFETY: the waiting call holds a reference; OBJ is held.
-    let f = unsafe { fields(s) };
-    (f.epoch, f.limit)
+    unsafe { fields(s) }.wait
+}
+
+/// Ends the time of the wait, for the test of a STOP that gives up.
+#[cfg(feature = "ktest")]
+pub fn age_wait(s: NonNull<Session>) {
+    // SAFETY: the test holds the session.
+    unsafe { fields(s) }.wait.limit = 0;
 }
 
 /// The wait of a STOP is over: the process stands, unless a RESUME took
@@ -296,7 +302,7 @@ pub fn wait_of(s: NonNull<Session>) -> (u64, u64) {
 pub fn waited(s: NonNull<Session>) {
     // SAFETY: the waiting call holds a reference; OBJ is held.
     let f = unsafe { fields(s) };
-    if f.state == abi::DEBUG_STOPPING && f.epoch != 0 {
+    if f.state == abi::DEBUG_STOPPING && f.wait.epoch != 0 {
         f.state = abi::DEBUG_STOPPED;
     }
 }
@@ -340,7 +346,7 @@ pub fn resume(s: NonNull<Session>, thread: u64, flags: u64, cause: u8) -> Result
         let f = fields(s);
         f.event = DebugEvent::default();
         f.state = abi::DEBUG_RUNNING;
-        f.epoch = 0;
+        f.wait.epoch = 0;
         f.exit_pass = 0;
         if pass && !cfg!(feature = "break-debug-pass-lost") {
             if event.kind == abi::DEBUG_EVENT_PROCESS_EXIT {
