@@ -26,10 +26,9 @@ const MACHINES: u32 = 3;
 const PUBLIC_ADDRESSES: u32 = 2;
 const VOLUME_GIB: u32 = 20;
 
-/// The on-demand price of the type in USD per hour (unverified, like `PRICE_BENCH`: the c6g.large
-/// is twice the c6g.medium).
+/// The on-demand price of the type in USD per hour (the table of `aws.rs`).
 fn price(ty: &str) -> f64 {
-    if ty == "c6g.large" { 0.0744 } else { 0.0372 }
+    super::price_of(ty).unwrap_or(0.0)
 }
 
 fn session_cost(ty: &str, hours: f64) -> f64 {
