@@ -83,6 +83,14 @@ pub fn cpus() -> usize {
     UP_OTHERS.load(Ordering::Relaxed) as usize + 1
 }
 
+/// Says that `cpus` CPUs run, on a machine where this one runs alone: a
+/// kernel test measures a section with the loops over that many, and says 1
+/// again before it ends.
+#[cfg(feature = "ktest")]
+pub fn mark_running(cpus: usize) {
+    UP_OTHERS.store(cpus as u32 - 1, Ordering::Relaxed);
+}
+
 /// The CPUs besides the boot one that have a stack, as `start` got it.
 #[cfg(feature = "ktest")]
 static STACKS: AtomicU32 = AtomicU32::new(0);

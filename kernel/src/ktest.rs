@@ -46,7 +46,7 @@ use crate::boot::Boot;
 use crate::channel;
 use crate::cleanup;
 use crate::memory;
-use crate::mm::aspace::{self, AddressSpace};
+use crate::mm::aspace::{self, AddressSpace, SpaceRelease};
 use crate::mm::pages::{self, KernelPages};
 use crate::mm::phys;
 use crate::mm::phys::LinearMem;
@@ -55,6 +55,7 @@ use crate::process::Stage;
 use crate::thread::Long;
 use crate::{process, sched, session, thread, timer as timers};
 use abi::{Access, Error, Policy, ProcessState, Rights};
+use core::cell::UnsafeCell;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use kboot::bootinfo::{Gic, GicVersion, PsciConduit, Region};
@@ -80,6 +81,10 @@ use kcore::sysreg::{self, CPACR_EL1, MDSCR_EL1, SCTLR_EL1, SPSR_EL0T};
 type TestFn = fn(&Boot) -> Result<(), &'static str>;
 
 const TESTS: &[(&str, TestFn)] = &[
+    (
+        "a_section_reclaims_one_address_space",
+        a_section_reclaims_one_address_space,
+    ),
     ("fp_switch_cost_is_measured", fp_switch_cost_is_measured),
     (
         "debug_calls_check_their_arguments",
@@ -2502,6 +2507,143 @@ fn map(space: &mut TestSpace, va: usize, pa: u64, attrs: Attrs) -> Result<(), &'
     tables
         .map(va, pa, PAGE_SIZE, attrs, quota)
         .map_err(|_| "a user page did not map")
+}
+
+/// A retired address space, as `release_space` leaves one to qsbr.
+#[repr(C)]
+struct Retiree {
+    /// First: `reclaim_retiree` gets the node and takes it for the whole.
+    node: crate::qsbr::Deferred,
+    release: Option<SpaceRelease>,
+}
+
+const RETIREES: usize = 8;
+
+struct Retirees(UnsafeCell<([Retiree; RETIREES], [crate::qsbr::Deferred; 2])>);
+
+// SAFETY: the tests run one at a time on CPU 0, which alone reaches it.
+unsafe impl Sync for Retirees {}
+
+static RETIRED: Retirees = Retirees(UnsafeCell::new((
+    [const {
+        Retiree {
+            node: crate::qsbr::Deferred::new(),
+            release: None,
+        }
+    }; RETIREES],
+    [const { crate::qsbr::Deferred::new() }; 2],
+)));
+
+unsafe fn reclaim_retiree(d: NonNull<crate::qsbr::Deferred>) {
+    // SAFETY: the node is the first field of a `Retiree` of RETIRED.
+    let release = unsafe { &mut (*d.as_ptr().cast::<Retiree>()).release };
+    release.as_mut().expect("a retired space").drop_asid();
+}
+
+unsafe fn reclaim_nothing(_: NonNull<crate::qsbr::Deferred>) {}
+
+/// Retires RETIREES spaces that ran here and two plain objects behind them,
+/// each space in a section of its own, `around` run before each.
+fn retire_spaces(quota: &mut Account) -> Result<(), &'static str> {
+    let all = RETIRED.0.get();
+    for i in 0..RETIREES {
+        let mut space = AddressSpace::new(quota).map_err(|_| "no frame for a root table")?;
+        space.activate();
+        // SAFETY: CPU 0 alone reaches RETIRED, and the node is in no list:
+        // the last round freed it.
+        unsafe {
+            let retiree = &raw mut (*all).0[i];
+            (*retiree).release = Some(space.retire_quiet());
+            let _section = crate::obj::lock();
+            crate::qsbr::retire_space(
+                NonNull::new_unchecked(&raw mut (*retiree).node),
+                reclaim_retiree,
+            );
+        }
+    }
+    for i in 0..2 {
+        // SAFETY: as above.
+        unsafe {
+            let node = NonNull::new_unchecked(&raw mut (*all).1[i]);
+            crate::qsbr::retire(node, reclaim_nothing);
+        }
+    }
+    Ok(())
+}
+
+/// Gives back the tables of the spaces `retire_spaces` retired.
+fn free_retired(quota: &mut Account) -> Result<(), &'static str> {
+    for i in 0..RETIREES {
+        // SAFETY: CPU 0 alone reaches RETIRED, and the period passed.
+        let release = unsafe { &mut (*RETIRED.0.get()).0[i].release };
+        let space = release.as_mut().ok_or("no retired space")?;
+        for _ in 0..1024 {
+            if space.step(quota) {
+                break;
+            }
+        }
+        check(space.is_spent(), "a space kept its ASID past its section")?;
+        *release = None;
+    }
+    Ok(())
+}
+
+/// A section of the reclaim of qsbr frees one retired address space at most,
+/// whose release walks the CPUs; the objects that are no space go up to
+/// RECLAIM_BATCH a section as before. Under `measure` the holds of the retire
+/// and of the reclaim of a space are printed for 1 CPU and for MAX_CPUS
+/// marked as running: the difference is what the loops over the CPUs cost.
+fn a_section_reclaims_one_address_space(_: &Boot) -> Result<(), &'static str> {
+    if crate::smp::cpus() > 1 {
+        return Ok(());
+    }
+    crate::qsbr::quiesce();
+    let mut quota = Account::new(QUOTA);
+    retire_spaces(&mut quota)?;
+    let before = crate::obj::takes();
+    crate::qsbr::quiesce();
+    let sections = crate::obj::takes().wrapping_sub(before);
+    free_retired(&mut quota)?;
+    check(
+        usize::from(sections) == RETIREES,
+        "a section freed two address spaces, or a plain object took one of its own",
+    )?;
+    #[cfg(feature = "measure")]
+    {
+        let one = holds_of_a_round(&mut quota, 1)?;
+        crate::mm::aspace::asid_ran_on(MAX_CPUS - 1);
+        let all = holds_of_a_round(&mut quota, MAX_CPUS)?;
+        kprintln!(
+            "hold rows ticks: retire of a space {} with 1 CPU, {} with {MAX_CPUS} marked; \
+             reclaim of one {} and {}",
+            one.0,
+            all.0,
+            one.1,
+            all.1
+        );
+    }
+    Ok(())
+}
+
+/// The longest hold of the sections that retire a space, and of those that
+/// reclaim, with `cpus` CPUs marked as running.
+#[cfg(feature = "measure")]
+fn holds_of_a_round(quota: &mut Account, cpus: usize) -> Result<(u64, u64), &'static str> {
+    const KINDS: [u64; 2] = [0, crate::obj::ENTRY_RECLAIM];
+    let saved = KINDS.map(|k| crate::obj::swap_hold(k, 0));
+    crate::smp::mark_running(cpus);
+    let retired = retire_spaces(quota);
+    // The CPUs marked hold nothing: the periods can end.
+    crate::qsbr::idle_marked(cpus);
+    crate::qsbr::quiesce();
+    crate::smp::mark_running(1);
+    let holds = KINDS.map(|k| crate::obj::swap_hold(k, 0));
+    for (k, (old, new)) in KINDS.into_iter().zip(saved.into_iter().zip(holds)) {
+        crate::obj::swap_hold(k, old.max(new));
+    }
+    retired?;
+    free_retired(quota)?;
+    Ok((holds[0], holds[1]))
 }
 
 fn user_pages_follow_their_rights(_: &Boot) -> Result<(), &'static str> {

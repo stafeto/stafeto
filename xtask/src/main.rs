@@ -2346,6 +2346,7 @@ enum Variant {
     /// The reader of the queue of commands steps over a position not yet
     /// filled (`cmd_queue_break`).
     TestCmdSkip,
+    TestReclaimSpaces,
     /// CPU 1 overflows its stack; the kernel finds no memory for the stack of
     /// CPU 3; the guard page of the other CPUs' stacks is mapped
     /// (`smp_stacks`).
@@ -2723,7 +2724,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 189] = [
+    const ALL: [Variant; 190] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2750,6 +2751,7 @@ impl Variant {
         Variant::CpuOnRefused,
         Variant::CpuCheckProbe,
         Variant::TestCmdSkip,
+        Variant::TestReclaimSpaces,
         Variant::CpuOverflowProbe,
         Variant::CpuGuardProbe,
         Variant::CpuGuardName,
@@ -2947,6 +2949,7 @@ impl Variant {
             Variant::CpuOnRefused => Some("cpu-on-refused"),
             Variant::CpuCheckProbe => Some("cpu1-check-probe"),
             Variant::TestCmdSkip => Some("ktest,break-cmd-skip"),
+            Variant::TestReclaimSpaces => Some("ktest,break-reclaim-spaces"),
             Variant::CpuOverflowProbe => Some("cpu1-overflow-probe"),
             Variant::CpuGuardProbe => Some("cpu1-guard-probe"),
             Variant::CpuGuardName => Some("cpu1-guard-probe,break-guard-name"),
@@ -3160,6 +3163,7 @@ impl Variant {
             Variant::CpuOnRefused => "stafeto-cpu-on",
             Variant::CpuCheckProbe => "stafeto-cpu-check",
             Variant::TestCmdSkip => "stafeto-ktest-cmd-skip",
+            Variant::TestReclaimSpaces => "stafeto-ktest-reclaim-spaces",
             Variant::CpuOverflowProbe => "stafeto-cpu-overflow",
             Variant::CpuGuardProbe => "stafeto-cpu-guard",
             Variant::CpuGuardName => "stafeto-cpu-guard-name",
@@ -3921,6 +3925,8 @@ commands:
   smp-stacks on four CPUs: CPU 1 overflows its stack into its guard page, the
             kernel leaves out a CPU whose stack finds no memory, and the kernel
             tests with the guard page mapped fail the test of the stacks
+  reclaim-break    run the kernel tests with no limit on the address spaces a
+                   section of the reclaim frees; the test of that must fail
   cmd-queue-break  run the kernel tests with a reader of the queue of commands
             that steps over a position not yet filled: the test of the order must fail
   seed-breaks run the kernel tests with the boot seed left in the device tree: the test of the wipe must fail, and only it; then the identity seed left there, and the device tree copied for init before the seeds left it
@@ -4065,6 +4071,7 @@ fn main() {
         Some("its-breaks") => its_breaks(),
         Some("seed-breaks") => seed_breaks(),
         Some("cmd-queue-break") => smp_stacks::cmd_queue_break(),
+        Some("reclaim-break") => smp_stacks::reclaim_break(),
         Some("smp-stacks") => smp_stacks::smp_stacks(),
         Some("device-tree") => device_tree::run(),
         Some("console-strip-break") => console_strip_break(),
@@ -15041,6 +15048,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("its breaks", its_breaks),
         job("seed breaks", seed_breaks),
         job("cmd queue break", smp_stacks::cmd_queue_break),
+        job("reclaim spaces break", smp_stacks::reclaim_break),
         job("smp 4 stacks", smp_stacks::smp_stacks),
         job("device tree", device_tree::run),
         job("pi5 ssh", || pi5_ssh::run(&[])),

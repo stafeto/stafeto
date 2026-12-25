@@ -619,7 +619,7 @@ impl Drop for SpaceRelease {
 }
 
 #[cfg(feature = "ktest")]
-pub use test_access::{asid_bits, asid_generation, deactivate, use_up_asids};
+pub use test_access::{asid_bits, asid_generation, asid_ran_on, deactivate, use_up_asids};
 
 /// What the kernel tests read and steer here (crate::ktest).
 #[cfg(feature = "ktest")]
@@ -654,6 +654,15 @@ mod test_access {
 
     pub fn asid_generation() -> u64 {
         CPUS.generation()
+    }
+
+    /// CPU `cpu` has run a space, as the allocator sees it: its walks reach
+    /// that far from here on.
+    pub fn asid_ran_on(cpu: usize) {
+        with_asids(|a| {
+            let _ = a.activate(&CPUS, cpu, &AsidTag::default(), zero_map);
+            CPUS.forget_active(cpu);
+        });
     }
 
     /// Takes every ASID still free in this generation, for a CPU that runs
