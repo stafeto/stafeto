@@ -1828,6 +1828,8 @@ mod tests {
         assert!(msix_table(&msix(4, 0x2000, 9), 0x2000, 2).is_err());
         assert!(msix_table(&msix(0, 0x0, 9), 0x2000, 2).is_err());
         assert!(msix_table(&msix(0, 0x2000, 1), 0x2000, 2).is_err());
+        // c6gn: the table is in BAR 1 at 0, past anything the driver writes in BAR 0.
+        assert!(msix_table(&msix(1, 0x0, 8), 0x2000, 2).is_err());
     }
 
     #[test]

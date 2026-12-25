@@ -1650,6 +1650,10 @@ pub(crate) fn stop_others() -> Result<(), i32> {
     let mut asked = 0u64;
     let mut short_wait = 0u64;
     loop {
+        #[cfg(feature = "break-core-stop-scan")]
+        stand_if_dumping();
+        #[cfg(feature = "change-probe")]
+        races::run(&races::BEFORE_SCAN);
         let mut waiting = false;
         // Whether a thread the stopper waits for is not merely on its way
         // into its park.
@@ -1719,6 +1723,10 @@ pub(crate) fn stop_others() -> Result<(), i32> {
                 other |= !parking;
             }
         });
+        // Another thread takes a core while this one stops the process. The
+        // look comes after the scan: a dumper that waits counts as stopped.
+        #[cfg(not(feature = "break-core-stop-scan"))]
+        stand_if_dumping();
         if !waiting {
             break;
         }
@@ -1792,6 +1800,8 @@ pub(crate) fn resume_others() {
                     let _ = sys::notify(&Handle::<Channel>::borrowed(rt::abi::Handle(raw)), 1);
                 }
             }
+            #[cfg(feature = "change-probe")]
+            races::run(&races::BEFORE_RELEASE);
         },
         |stopper| {
             if stopper != 0 {
@@ -1910,6 +1920,23 @@ pub fn probe_park_now() {
 /// one too: it puts its channel back and tells the new stopper. Its place
 /// is empty when it goes on. A successful exec ends the process meanwhile.
 fn park() {
+    park_entry(core::ptr::null());
+}
+
+/// `park` for a delivery: `native` is the frame of its entry, or null. A
+/// dump holds the same stop (`hold_for_core`), and the thread then stands
+/// with that context. The check of a dump lies here so that a delivery pays
+/// nothing for it.
+#[inline(never)]
+fn park_entry(native: *const upcall::Context) {
+    if crate::coredump::active() {
+        // The dumper never parks: an exec that holds the stop would keep it.
+        if crate::coredump::is_dumper(own()) {
+            return;
+        }
+        // SAFETY: the frame of this entry, or null.
+        unsafe { crate::coredump::stand(native) };
+    }
     let block = own();
     return_before_leaving(block, u64::MAX);
     let raw = block.channel.load(Ordering::Relaxed);
@@ -1976,8 +2003,61 @@ fn park() {
     }
 }
 
+/// Stands for the core of another thread, if one is being taken.
+fn stand_if_dumping() {
+    if crate::coredump::active() {
+        // SAFETY: no frame of an entry: the context is taken here.
+        unsafe { crate::coredump::stand(core::ptr::null()) };
+    }
+}
+
+/// Places where a probe holds a stop of the process while another thread
+/// crashes (tests/core-probe). Each hook runs once.
+#[cfg(feature = "change-probe")]
+pub mod races {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    /// In `stop_others`, before its scan of the threads.
+    pub(super) static BEFORE_SCAN: AtomicUsize = AtomicUsize::new(0);
+    /// In `resume_others`, after the wake and before the stop is released.
+    pub(super) static BEFORE_RELEASE: AtomicUsize = AtomicUsize::new(0);
+
+    pub fn before_scan(hook: extern "C" fn()) {
+        BEFORE_SCAN.store(hook as usize, Ordering::Release);
+    }
+
+    pub fn before_release(hook: extern "C" fn()) {
+        BEFORE_RELEASE.store(hook as usize, Ordering::Release);
+    }
+
+    /// Whether a thread takes a core now.
+    pub fn dumping() -> bool {
+        crate::coredump::active()
+    }
+
+    pub(super) fn run(slot: &AtomicUsize) {
+        let hook = slot.swap(0, Ordering::AcqRel);
+        if hook != 0 {
+            // SAFETY: the setters store this signature alone.
+            unsafe { core::mem::transmute::<usize, extern "C" fn()>(hook)() };
+        }
+    }
+}
+
+/// Claims the stop of the process for the dump of thread `me`, which never
+/// gives it back: the process ends. Says whether this call took it; a
+/// release in progress holds it for a while, and the dumper asks again. Every delivery and every park of another
+/// thread then finds it and stands for the core. An exec that holds the stop
+/// keeps it, and the others stand all the same.
+pub(crate) fn hold_for_core(me: &Block) -> bool {
+    STOP.try_begin(
+        core::ptr::from_ref(me) as usize,
+        me.channel.load(Ordering::Relaxed),
+    )
+}
+
 /// Whether the calling thread is to park: another thread stops the
-/// process for an exec.
+/// process for an exec, or takes a core.
 fn stopped_by_other() -> bool {
     let stopping = STOP.owner();
     stop_barrier::must_park(stopping, own() as *const Block as usize)
@@ -2239,11 +2319,12 @@ unsafe fn fault_entry(native: *mut upcall::Context) {
     }
     let block = own();
     let bit = posix_signals::bit(fault.signal).expect("a signal of the table");
-    if crate::altstack::overflowed(sp)
-        || posix_sync::critical()
-        || block.mask.load(Ordering::SeqCst) & bit != 0
-    {
+    if crate::altstack::overflowed(sp) || posix_sync::critical() {
         sys_exit_signal(fault.signal)
+    }
+    if block.mask.load(Ordering::SeqCst) & bit != 0 {
+        // SAFETY: the entry's frame.
+        unsafe { crate::coredump::end(fault.signal, native, fault.code, fault.address) }
     }
     // The layer keeps the pages `munmap` gave back without access: the
     // hardware says permission for them, the map says they are no mapping
@@ -2256,7 +2337,8 @@ unsafe fn fault_entry(native: *mut upcall::Context) {
     }
     let action = action(fault.signal);
     if action.handler == DEFAULT || ignored(fault.signal, &action) {
-        sys_exit_signal(fault.signal)
+        // SAFETY: the entry's frame.
+        unsafe { crate::coredump::end(fault.signal, native, fault.code, fault.address) }
     }
     // SAFETY: the entry's frame.
     unsafe { deliver_signal(native, true, Some(fault)) };
@@ -2427,17 +2509,23 @@ unsafe fn deliver_signal(
     }
     let mut preparation = Some(SignalPreparation::begin(entered));
     let block = own();
+    // A wait by address of this thread ends first: all that follows may
+    // take a lock of the layer, whose wait links the same block, and a
+    // handler or a cleanup handler may wait by address itself
+    // (posix_sync::abandon). The wait goes on as woken at the end.
+    let abandoned = posix_sync::abandon();
     if stopped_by_other() {
         // Keep both forms of deferral through the parking effect.
-        park();
+        park_entry(if entered {
+            native
+        } else {
+            core::ptr::null_mut()
+        });
     }
     // The process's signals first: one of them may be this thread's.
     route();
-    // A wait by address of this thread ends before the first handler, and
-    // before the lock of the actions, whose wait uses the same block
-    // (posix_sync::abandon); it goes on as woken after the last one.
-    let abandoned =
-        thread_pending(block) & !block.mask.load(Ordering::SeqCst) != 0 && posix_sync::abandon();
+    #[cfg(feature = "thread-probe")]
+    probe_after_look(block);
     // SAFETY: the thread has a block (attach).
     let errno = unsafe { ERRNO_LOCATION() };
     let saved_errno = unsafe { *errno };
@@ -2503,7 +2591,13 @@ unsafe fn deliver_signal(
                     // Local ownership settles; kernel deferral remains owned
                     // until the nonreturning ProcessExit destroys this thread.
                     let _deferred = preparation.take().unwrap().settle_for_exit();
-                    sys_exit_signal(signal)
+                    let frame = if entered {
+                        native
+                    } else {
+                        core::ptr::null_mut()
+                    };
+                    // SAFETY: the frame of this entry, or null.
+                    unsafe { crate::coredump::end(signal, frame, 0, 0) }
                 }
             }
         }
@@ -2519,11 +2613,6 @@ unsafe fn deliver_signal(
             .store(mask & !posix_signals::UNBLOCKABLE, Ordering::SeqCst);
         let mut restore_mask = old_mask;
         if action.flags & SA_SIGINFO != 0 {
-            // SAFETY: the context-aware trampoline owns this unique live frame.
-            let mut context = LinuxContext::new(unsafe { &*native }, old_mask);
-            if let Some(fault) = fault {
-                context.fault_address = fault.address;
-            }
             // A signal of the process carries its sender's information
             // (XSH 2.4.3): SI_USER with the PID and UID, or SIGCHLD's code
             // and status.
@@ -2532,37 +2621,24 @@ unsafe fn deliver_signal(
                 (None, Some(taken)) => LinuxSigInfo::process(&taken),
                 (None, None) => LinuxSigInfo::thread(signal, thread_code(block, signal)),
             };
-            // SAFETY: SA_SIGINFO registers this live three-argument C address.
-            let callback: unsafe extern "C" fn(i32, *mut LinuxSigInfo, *mut core::ffi::c_void) =
-                unsafe { core::mem::transmute(handler as usize) };
-            drop(preparation.take());
-            let place = handler_place(action.flags, native, entered);
-            // The calls of the handler are operations of their own (`posix_thread::restart`).
-            let depth = posix_thread::restart::suspend(&block.flags);
-            crate::altstack::run(place, || {
-                if entered {
-                    unsafe { upcall::enable() }.expect("nested signal entry");
-                }
-                marks::mark(4);
-                let noted = crate::handlers::enter();
-                unsafe { callback(signal, &raw mut info, (&raw mut context).cast()) };
-                if noted {
-                    crate::handlers::leave();
-                }
-                marks::report();
-                if entered {
-                    upcall::mask().expect("signal handler mask restoration");
-                }
-            });
-            posix_thread::restart::resume(&block.flags, depth);
-            preparation = Some(SignalPreparation::begin(entered));
-            block.handled.fetch_add(1, Ordering::SeqCst);
-            // The callback may edit the return context. Preserve private native
-            // metadata and let the kernel validate machine state on return.
-            // SAFETY: the frame is the entry's.
-            context.apply(unsafe { &mut *native });
-            restore_mask = posix_signals::mask(context.mask & posix_signals::VALID)
-                .expect("valid signal return mask");
+            // SAFETY: the frame is this entry's, and the caller's rules of
+            // `deliver_signal` hold.
+            restore_mask = unsafe {
+                with_context(
+                    Delivery {
+                        handler,
+                        flags: action.flags,
+                        signal,
+                        fault_address: fault.map(|f| f.address),
+                        old_mask,
+                        native,
+                        entered,
+                    },
+                    &mut info,
+                    block,
+                    &mut preparation,
+                )
+            };
         } else {
             // SAFETY: signal/sigaction callers supply a live void(int) C address.
             let callback: unsafe extern "C" fn(i32) =
@@ -2595,7 +2671,6 @@ unsafe fn deliver_signal(
     block.flags.fetch_or(signal_wait, Ordering::SeqCst);
     block.cancel_point.store(window, Ordering::SeqCst);
     unsafe { *errno = saved_errno };
-    posix_sync::resume_wait(abandoned);
     // Asynchronous cancellation (XSH 2.9.5.1): the entry that
     // `pthread_cancel` asked for outside a section of the layer acts at
     // once; the deferral of entries stays through the end of the thread.
@@ -2603,8 +2678,83 @@ unsafe fn deliver_signal(
         let _deferred = preparation.take().expect("a preparation").settle_for_exit();
         crate::relibc::cancel_exit();
     }
+    // After the cancellation: a thread that ends here runs its cleanup
+    // handlers with its wait ended.
+    posix_sync::resume_wait(abandoned);
     drop(preparation);
 }
+/// What `deliver_signal` hands to a handler with SA_SIGINFO.
+struct Delivery {
+    handler: u64,
+    flags: i32,
+    signal: i32,
+    fault_address: Option<u64>,
+    old_mask: u64,
+    native: *mut upcall::Context,
+    entered: bool,
+}
+
+/// Runs a handler with SA_SIGINFO and returns the mask its context leaves.
+/// A function of its own: the context takes some 4 KiB of stack, and the
+/// default action and a plain handler go without it, so that `abort` in a
+/// handler fits a stack of MINSIGSTKSZ.
+///
+/// # Safety
+/// As for `deliver_signal`; `native` is the live frame of this entry.
+#[inline(never)]
+#[cfg_attr(target_os = "none", unsafe(link_section = ".text.stafeto_signal_hot"))]
+unsafe fn with_context(
+    delivery: Delivery,
+    info: &mut LinuxSigInfo,
+    block: &Block,
+    preparation: &mut Option<SignalPreparation>,
+) -> u64 {
+    let Delivery {
+        handler,
+        flags,
+        signal,
+        fault_address,
+        old_mask,
+        native,
+        entered,
+    } = delivery;
+    // SAFETY: the context-aware trampoline owns this unique live frame.
+    let mut context = LinuxContext::new(unsafe { &*native }, old_mask);
+    if let Some(address) = fault_address {
+        context.fault_address = address;
+    }
+    // SAFETY: SA_SIGINFO registers this live three-argument C address.
+    let callback: unsafe extern "C" fn(i32, *mut LinuxSigInfo, *mut core::ffi::c_void) =
+        unsafe { core::mem::transmute(handler as usize) };
+    drop(preparation.take());
+    let place = handler_place(flags, native, entered);
+    // The calls of the handler are operations of their own (`posix_thread::restart`).
+    let depth = posix_thread::restart::suspend(&block.flags);
+    crate::altstack::run(place, || {
+        if entered {
+            unsafe { upcall::enable() }.expect("nested signal entry");
+        }
+        marks::mark(4);
+        let noted = crate::handlers::enter();
+        unsafe { callback(signal, &raw mut *info, (&raw mut context).cast()) };
+        if noted {
+            crate::handlers::leave();
+        }
+        marks::report();
+        if entered {
+            upcall::mask().expect("signal handler mask restoration");
+        }
+    });
+    posix_thread::restart::resume(&block.flags, depth);
+    *preparation = Some(SignalPreparation::begin(entered));
+    block.handled.fetch_add(1, Ordering::SeqCst);
+    // The callback may edit the return context. Preserve private native
+    // metadata and let the kernel validate machine state on return.
+    // SAFETY: the frame is the entry's.
+    context.apply(unsafe { &mut *native });
+    posix_signals::mask(context.mask & posix_signals::VALID).expect("valid signal return mask")
+}
+
 /// The siginfo_t of relibc's headers (Linux AArch64): 128 bytes, the
 /// signal, errno and code, then the sender's pid and uid and the value.
 #[repr(C)]
@@ -2764,6 +2914,32 @@ impl LinuxContext {
 /// WIFSIGNALED from the kernel's reason (proto_process::End).
 pub(crate) fn sys_exit_signal(signal: i32) -> ! {
     rt::sys::process_exit(0x100 | signal as u64)
+}
+
+#[cfg(feature = "thread-probe")]
+static AFTER_LOOK: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "thread-probe")]
+static AFTER_LOOK_THREAD: AtomicUsize = AtomicUsize::new(0);
+
+/// The calling thread's next delivery runs `hook` once it has routed the
+/// process's signals, for the guest probes.
+#[cfg(feature = "thread-probe")]
+pub fn probe_delivery_hook(hook: fn()) {
+    AFTER_LOOK_THREAD.store(own() as *const Block as usize, Ordering::SeqCst);
+    AFTER_LOOK.store(hook as usize, Ordering::SeqCst);
+}
+
+#[cfg(feature = "thread-probe")]
+fn probe_after_look(block: &Block) {
+    if AFTER_LOOK_THREAD.load(Ordering::SeqCst) != block as *const Block as usize {
+        return;
+    }
+    let hook = AFTER_LOOK.swap(0, Ordering::SeqCst);
+    if hook != 0 {
+        // SAFETY: only `probe_delivery_hook` stores a value, a `fn()`.
+        let hook: fn() = unsafe { core::mem::transmute::<usize, fn()>(hook) };
+        hook();
+    }
 }
 
 /// Runs `run` holding the lock of the actions, which a delivery takes to

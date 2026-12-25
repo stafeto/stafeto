@@ -89,6 +89,20 @@ impl<const N: usize> Grace<N> {
             .iter()
             .all(|s| s.load(Ordering::SeqCst) >= epoch)
     }
+
+    /// Whether every CPU of the set `mask`, one bit for a CPU, was
+    /// quiescent after the retirement at `epoch`.
+    pub fn passed_in(&self, epoch: u64, mask: u32) -> bool {
+        let mut left = mask;
+        while left != 0 {
+            let cpu = left.trailing_zeros() as usize;
+            if !self.cpu_passed(cpu, epoch) {
+                return false;
+            }
+            left &= left - 1;
+        }
+        true
+    }
 }
 
 impl<const N: usize> Default for Grace<N> {
@@ -155,6 +169,21 @@ mod tests {
             !g.passed(e, 2),
             "CPU 1 passed its point before the retirement"
         );
+    }
+
+    #[test]
+    fn a_wait_for_a_set_of_cpus_looks_at_those_alone() {
+        let g = Grace::<4>::new();
+        for cpu in 0..4 {
+            g.quiesce(cpu);
+        }
+        let e = g.retire();
+        assert!(g.passed_in(e, 0), "an empty set has nothing to wait for");
+        g.quiesce(1);
+        assert!(!g.passed_in(e, 0b1010), "CPU 3 has not passed a point");
+        g.quiesce(3);
+        assert!(g.passed_in(e, 0b1010), "CPUs 0 and 2 are outside the set");
+        assert!(!g.passed(e, 4));
     }
 
     /// Reader threads hold a pointer between two quiescent points; a writer

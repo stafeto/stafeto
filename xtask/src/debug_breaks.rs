@@ -1,0 +1,105 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! `cargo xtask debug-breaks`: the deliberate breaks of the debug session.
+
+use crate::{Variant, cargo, kernel_tests, qemu};
+
+/// The breaks of the debug session: the features of the build, the name of
+/// the build, the kernel test that fails and the CPUs it needs.
+pub(crate) const DEBUG_BREAKS: [(&str, &str, &str, usize); 11] = [
+    (
+        "ktest,break-debug-no-right",
+        "stafeto-ktest-debug-no-right",
+        "debug_calls_check_their_arguments",
+        1,
+    ),
+    (
+        "ktest,break-debug-no-wait",
+        "stafeto-ktest-debug-no-wait",
+        "debug_stop_waits_for_the_mask_alone",
+        4,
+    ),
+    (
+        "ktest,break-debug-keep-gate",
+        "stafeto-ktest-debug-keep-gate",
+        "debug_close_lets_the_process_go",
+        1,
+    ),
+    (
+        "ktest,break-debug-one-bit",
+        "stafeto-ktest-debug-one-bit",
+        "debug_and_suspension_lift_in_either_order",
+        1,
+    ),
+    (
+        "ktest,break-debug-pass-lost",
+        "stafeto-ktest-debug-pass-lost",
+        "debug_faults_give_events_and_pass_exactly_once",
+        1,
+    ),
+    (
+        "ktest,break-debug-pass-sticky",
+        "stafeto-ktest-debug-pass-sticky",
+        "debug_faults_give_events_and_pass_exactly_once",
+        1,
+    ),
+    (
+        "ktest,break-debug-only-parked",
+        "stafeto-ktest-debug-only-parked",
+        "debug_gate_stops_and_lets_one_thread_run",
+        1,
+    ),
+    (
+        "ktest,break-debug-only-ending",
+        "stafeto-ktest-debug-only-ending",
+        "debug_gate_stops_and_lets_one_thread_run",
+        1,
+    ),
+    (
+        "ktest,break-debug-kick-all",
+        "stafeto-ktest-debug-kick-all",
+        "debug_stop_waits_for_the_mask_alone",
+        4,
+    ),
+    (
+        "ktest,break-debug-wait-all",
+        "stafeto-ktest-debug-wait-all",
+        "debug_stop_waits_for_the_mask_alone",
+        4,
+    ),
+    (
+        "ktest,break-debug-raise-lets-go",
+        "stafeto-ktest-debug-raise-lets-go",
+        "debug_a_stopped_service_stays_stopped_as_its_client_is_replenished",
+        1,
+    ),
+];
+
+/// `cargo xtask debug-breaks`: each break of the debug session fails the
+/// kernel test that names it, and the break of the wait of STOP, a decision of
+/// kcore, fails the host test of the order of two STOPs.
+pub(crate) fn run() -> Result<(), String> {
+    for (i, (features, _, test, cpus)) in DEBUG_BREAKS.into_iter().enumerate() {
+        let variant = Variant::TestDebug(i as u8);
+        match qemu::on_cpus(cpus, || kernel_tests(&qemu::VIRT, variant)) {
+            Err(why) if why.contains(test) => {
+                println!("debug-breaks: {features} is caught by {test}");
+            }
+            Err(why) => return Err(format!("{features} failed another way: {why}")),
+            Ok(_) => return Err(format!("{features} passed the kernel tests ({test})")),
+        }
+    }
+    let test = "a_stop_never_takes_the_epoch_of_one_wait_with_the_limit_of_another";
+    let out = cargo()
+        .args(["test", "-p", "kcore", "--lib", "--features"])
+        .args(["break-debug-torn-wait", test])
+        .output()
+        .map_err(|e| format!("cargo test: {e}"))?;
+    let said = String::from_utf8_lossy(&out.stdout);
+    if out.status.success() || !said.contains("the pair of one wait") {
+        return Err(format!("break-debug-torn-wait is not caught by {test}"));
+    }
+    println!("debug-breaks: break-debug-torn-wait is caught by {test}");
+    Ok(())
+}

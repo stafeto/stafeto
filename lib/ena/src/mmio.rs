@@ -23,6 +23,12 @@ impl Bar {
         Bar { va, len }
     }
 
+    /// The bytes of the window.
+    #[expect(clippy::len_without_is_empty)]
+    pub const fn len(&self) -> usize {
+        self.len
+    }
+
     pub fn read32(&self, offset: u32) -> u32 {
         assert!(offset as usize + 4 <= self.len && offset.is_multiple_of(4));
         let addr = self.va + offset as usize;

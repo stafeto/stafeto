@@ -379,7 +379,7 @@ impl<T: HeapNode> Default for Heap<T> {
 pub const LEVELS: usize = 63;
 
 /// Expired timers of one level a portion takes, at most (spec 7.7, 10).
-pub const FIRE_PORTION: usize = 8;
+pub const FIRE_PORTION: usize = 4;
 
 /// The units of a portion that an entry takes whose firing can lift a chain of
 /// threads (a budget's replenishment): a portion of FIRE_PORTION units then
@@ -387,7 +387,7 @@ pub const FIRE_PORTION: usize = 8;
 pub const LIFT_WEIGHT: usize = if cfg!(feature = "break-fire-lift-weight") {
     1
 } else {
-    5
+    3
 };
 
 /// The bit of `level` in the masks of `Levels`.
@@ -658,16 +658,6 @@ impl Firing {
         Firing {
             level,
             left: FIRE_PORTION,
-        }
-    }
-
-    /// Use the caller's batch capacity. Every portion must make progress
-    /// and stay within the maximum work of one firing.
-    pub fn with_portion<const N: usize>(level: u8) -> Firing {
-        const { ::core::assert!(N >= LIFT_WEIGHT && N <= FIRE_PORTION) };
-        Firing {
-            left: N,
-            ..Self::new(level)
         }
     }
 
@@ -1223,22 +1213,17 @@ mod tests {
     }
 
     #[test]
-    fn a_firing_portion_holds_one_lift_and_three_plain_entries() {
-        assert_eq!(portions(&[false; 8]), [8]);
-        assert_eq!(portions(&[false, false, false, true]), [4]);
-        assert_eq!(portions(&[true, false, false, false, false]), [4, 1]);
+    fn a_firing_portion_holds_one_lift_and_one_plain_entry() {
+        assert_eq!(portions(&[false; 8]), [4, 4]);
+        assert_eq!(portions(&[false, false, false, true]), [3, 1]);
+        assert_eq!(portions(&[true, false, false, false, false]), [2, 3]);
         assert_eq!(portions(&[true; 8]), [1; 8]);
         assert_eq!(portions(&[false, false, false, false, true]), [4, 1]);
     }
 
     #[test]
     fn a_firing_step_takes_at_most_its_portion() {
-        check_portion::<FIRE_PORTION>();
-        check_portion::<7>();
-    }
-
-    fn check_portion<const N: usize>() {
-        let (_ts, ps) = timers(2 * N + 3);
+        let (_ts, ps) = timers(2 * FIRE_PORTION + 3);
         let mut l = Levels::new();
         for (i, &t) in ps.iter().enumerate() {
             // SAFETY: the timers are alive and out of the heaps.
@@ -1247,7 +1232,7 @@ mod tests {
         assert_eq!(l.expired(1000), 1 << 7);
         let mut taken = Vec::new();
         loop {
-            let mut firing = Firing::with_portion::<N>(7);
+            let mut firing = Firing::new(7);
             let mut n = 0;
             while firing.next(&mut l, 1000).is_some() {
                 n += 1;
@@ -1258,7 +1243,7 @@ mod tests {
             }
             assert!(l.is_pending(7), "a level with work left settled");
         }
-        assert_eq!(taken, [N, N, 3]);
+        assert_eq!(taken, [FIRE_PORTION, FIRE_PORTION, 3]);
         assert!(!l.is_pending(7) && l.len(7) == 0);
     }
 }

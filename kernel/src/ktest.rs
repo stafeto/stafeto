@@ -38,6 +38,7 @@ pub mod el0 {
 }
 mod registers;
 
+use crate::arch::cpu::{MAX_CPUS, SLOT};
 use crate::arch::symbols;
 use crate::arch::user::{FpRegs, UserRegs};
 use crate::arch::{self, gic, timer};
@@ -80,6 +81,82 @@ type TestFn = fn(&Boot) -> Result<(), &'static str>;
 
 const TESTS: &[(&str, TestFn)] = &[
     ("fp_switch_cost_is_measured", fp_switch_cost_is_measured),
+    (
+        "debug_calls_check_their_arguments",
+        calls::debug_calls_check_their_arguments,
+    ),
+    (
+        "debug_stop_waits_for_the_mask_alone",
+        calls::debug_stop_waits_for_the_mask_alone,
+    ),
+    (
+        "debug_gate_stops_and_lets_one_thread_run",
+        calls::debug_gate_stops_and_lets_one_thread_run,
+    ),
+    (
+        "debug_and_suspension_lift_in_either_order",
+        calls::debug_and_suspension_lift_in_either_order,
+    ),
+    (
+        "debug_close_lets_the_process_go",
+        calls::debug_close_lets_the_process_go,
+    ),
+    (
+        "debug_faults_give_events_and_pass_exactly_once",
+        calls::debug_faults_give_events_and_pass_exactly_once,
+    ),
+    (
+        "debug_holds_a_process_at_its_exit",
+        calls::debug_holds_a_process_at_its_exit,
+    ),
+    (
+        "debug_stop_and_resume_with_an_empty_budget",
+        calls::debug_stop_and_resume_with_an_empty_budget,
+    ),
+    (
+        "debug_a_stopped_service_stays_stopped_as_its_client_is_replenished",
+        calls::debug_a_stopped_service_stays_stopped_as_its_client_is_replenished,
+    ),
+    (
+        "debug_a_stopped_thread_gets_its_message_once",
+        calls::debug_a_stopped_thread_gets_its_message_once,
+    ),
+    (
+        "debug_a_long_call_goes_on_after_resume",
+        calls::debug_a_long_call_goes_on_after_resume,
+    ),
+    (
+        "debug_a_session_of_oneself_is_refused",
+        calls::debug_a_session_of_oneself_is_refused,
+    ),
+    (
+        "debug_the_end_of_a_process_is_told",
+        calls::debug_the_end_of_a_process_is_told,
+    ),
+    (
+        "debug_two_stops_at_once_both_end",
+        calls::debug_two_stops_at_once_both_end,
+    ),
+    (
+        "debug_a_stop_that_waits_too_long_ends_in_an_error",
+        calls::debug_a_stop_that_waits_too_long_ends_in_an_error,
+    ),
+    (
+        "debug_a_process_killed_in_the_middle_of_stop",
+        calls::debug_a_process_killed_in_the_middle_of_stop,
+    ),
+    (
+        "debug_a_holder_suspended_in_the_middle_of_stop",
+        calls::debug_a_holder_suspended_in_the_middle_of_stop,
+    ),
+    (
+        "debug_a_cpu_marks_once_for_a_wait",
+        calls::debug_a_cpu_marks_once_for_a_wait,
+    ),
+    (
+        "debug_walks_reach_the_last_thread_and_mapping",
+        calls::debug_walks_reach_the_last_thread_and_mapping,
+    ),
     (
         "device_tree_matches_qemu_virt",
         device_tree_matches_qemu_virt,
@@ -133,6 +210,14 @@ const TESTS: &[(&str, TestFn)] = &[
         only_kernel_text_is_executable,
     ),
     ("stack_guard_page_is_unmapped", stack_guard_page_is_unmapped),
+    (
+        "command_queue_keeps_the_order",
+        command_queue_keeps_the_order,
+    ),
+    (
+        "other_cpus_have_stacks_only_when_present",
+        other_cpus_have_stacks_only_when_present,
+    ),
     (
         "kernel_stacks_suit_the_overflow_check",
         kernel_stacks_suit_the_overflow_check,
@@ -367,6 +452,10 @@ const TESTS: &[(&str, TestFn)] = &[
     (
         "suspended_crowds_keep_waits_and_continue",
         calls::suspended_crowds_keep_waits_and_continue,
+    ),
+    (
+        "a_continuation_runs_at_the_top_parked_level",
+        calls::a_continuation_runs_at_the_top_parked_level,
     ),
     (
         "suspended_crowds_stop_again_and_die",
@@ -1130,7 +1219,7 @@ pub const CHILD_QUOTA: u64 = 64 << 10;
 /// of the long calls of memory objects, the timers of programs, device
 /// windows, the calls of upcalls and process_kill with a level, whose
 /// counts mean instructions only there (spec 15.3).
-const ICOUNT_ONLY: usize = if cfg!(feature = "icount") { 14 } else { 0 };
+const ICOUNT_ONLY: usize = if cfg!(feature = "icount") { 15 } else { 0 };
 
 /// The tests of a build come in two images, which keep each under the size
 /// a test image may have: the first runs TESTS and, with `icount`, the
@@ -1166,6 +1255,10 @@ pub fn run(boot: &Boot) -> ! {
         report(
             "memory_portions_are_measured",
             calls::memory_portions_are_measured(boot),
+        );
+        report(
+            "wake_sections_are_measured",
+            calls::wake_sections_are_measured(boot),
         );
         report(
             "teardown_portions_are_measured",
@@ -1858,12 +1951,59 @@ fn only_kernel_text_is_executable(_: &Boot) -> Result<(), &'static str> {
     check(data & PXN != 0, "kernel data is executable")
 }
 
+fn command_queue_keeps_the_order(_: &Boot) -> Result<(), &'static str> {
+    crate::cmd::reader_order()
+}
+
 fn stack_guard_page_is_unmapped(_: &Boot) -> Result<(), &'static str> {
     let guard = symbols::image_layout().stack_guard;
     check(
         !translates(registers::at_s1e1r(guard)),
         "the stack guard page is mapped",
     )
+}
+
+/// The slot of each CPU the machine has besides the boot one is mapped, the
+/// stack and the emergency stack below it, with the guard page between them
+/// unmapped; the slots of the CPUs it has not are unmapped whole, and take no
+/// memory. The stack is found at the top the CPU is given.
+fn other_cpus_have_stacks_only_when_present(boot: &Boot) -> Result<(), &'static str> {
+    let stacks = crate::smp::stacks();
+    let listed = boot.info.cpus.as_slice().len();
+    let has_psci = boot.info.psci != PsciConduit::None;
+    let wanted = if has_psci {
+        listed.saturating_sub(1).min(MAX_CPUS - 1)
+    } else {
+        0
+    };
+    check(stacks == wanted, "not one stack to each other CPU")?;
+    let page = PAGE_SIZE as usize;
+    for cpu in 1..MAX_CPUS {
+        let top = karch::cpu::stack_top_of(cpu);
+        let bottom = top - KERNEL_STACK_SIZE;
+        let guard = bottom - page;
+        let slot = top - SLOT;
+        if cpu <= stacks {
+            for va in [slot, guard - 8, bottom, top - 8] {
+                check(
+                    translates(registers::at_s1e1w(va)),
+                    "a stack of another CPU is not writable",
+                )?;
+            }
+            check(
+                !translates(registers::at_s1e1r(guard)),
+                "the guard page of another CPU is mapped",
+            )?;
+        } else {
+            for va in [slot, guard - 8, bottom, top - 8] {
+                check(
+                    !translates(registers::at_s1e1r(va)),
+                    "a CPU that is not there has a stack",
+                )?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The layout exception entry relies on (vectors.S): the boot stack aligned

@@ -26,6 +26,10 @@ use core::fmt;
 pub trait Platform {
     fn read32(&self, offset: u32) -> u32;
     fn write32(&self, offset: u32, value: u32);
+    /// The bytes of the window over BAR 0 that `read32` and `write32` reach.
+    fn window_len(&self) -> u64 {
+        u64::MAX
+    }
     fn now_ns(&self) -> u64;
     /// `dmb oshst`: the stores to the rings come before the write that follows.
     fn wmb(&self) {}
@@ -149,6 +153,8 @@ pub enum Failure {
     Admin { opcode: u8, status: u8 },
     /// Three failures in a row inside a minute.
     TooManyResets,
+    /// A doorbell the device named for the pair lies outside the window of BAR 0.
+    Doorbell { offset: u32 },
     /// The owner of the pair did not confirm that it left the rings within `QUIET_LIMIT_NS`.
     NotQuiet,
 }
@@ -1638,6 +1644,13 @@ impl<P: Platform> Ena<P> {
                 self.io_info.tx_cq_head_db,
                 self.io_info.rx_cq_head_db
             ));
+            if let Some((name, offset)) = self.doorbell_outside() {
+                let len = self.p.window_len();
+                self.p.log(format_args!(
+                    "ena: the doorbell {name} at {offset:#x} lies outside the window of BAR 0 ({len:#x} bytes): no network"
+                ));
+                return self.fail(Failure::Doorbell { offset });
+            }
             if self.msix_table.is_some() && self.p.msi(0).is_some() {
                 Stage::Msix { at: 0 }
             } else {
@@ -1645,6 +1658,25 @@ impl<P: Platform> Ena<P> {
             }
         };
         Event::Progress
+    }
+
+    /// The first doorbell of the pair that the window of BAR 0 does not hold whole, or that
+    /// is no offset of a 32-bit register. A head doorbell of 0 is one the device has not.
+    fn doorbell_outside(&self) -> Option<(&'static str, u32)> {
+        if cfg!(feature = "break-doorbell-window") {
+            return None;
+        }
+        let io = &self.io_info;
+        let len = self.p.window_len();
+        [
+            ("tx db", io.tx_db),
+            ("rx db", io.rx_db),
+            ("rx unmask", io.rx_unmask),
+            ("tx cq head", io.tx_cq_head_db),
+            ("rx cq head", io.rx_cq_head_db),
+        ]
+        .into_iter()
+        .find(|&(_, at)| !at.is_multiple_of(4) || u64::from(at) + 4 > len)
     }
 
     /// The MSI-X table with the sequence of a driver that leaves nothing to the device's

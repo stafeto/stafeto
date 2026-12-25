@@ -20,7 +20,7 @@ use core::hint::spin_loop;
 use core::sync::atomic::Ordering::{Acquire, Release, SeqCst};
 use rt::sys::Received;
 
-pub(crate) const TESTS: [Test; 32] = [
+pub(crate) const TESTS: [Test; 33] = [
     ("smp_threads_run_together_on_every_cpu", threads_together),
     (
         "smp_service_works_at_its_clients_level_across_cpus",
@@ -130,6 +130,10 @@ pub(crate) const TESTS: [Test; 32] = [
         idle_poll_interrupts,
     ),
     ("smp_measures_of_stage_6", stage_6_measures),
+    (
+        "smp_measure_counters_leave_out_idle_time",
+        measures_leave_out_idle_time,
+    ),
     ("smp_litmus_tests_of_memory_order", litmus_tests),
 ];
 
@@ -3005,6 +3009,50 @@ fn stage_6_measures() -> Outcome {
         storm_rows(n, 1)?,
     );
     Ok(())
+}
+
+/// The time CPU 1 sleeps between two calls of the idle window.
+const IDLE_GAP_NS: u64 = 200_000_000;
+/// Calls of the idle window.
+const IDLE_CALLS: usize = 5;
+
+/// A service on CPU 1 answers a few calls far apart and its CPU sleeps in
+/// between. The kernel built with `smp-measure` counts that window, and xtask
+/// finds no stretch in the kernel near the length of a sleep between the two
+/// marks printed here (stafeto#1332).
+fn measures_leave_out_idle_time() -> Outcome {
+    if cpus()? < 2 {
+        return Ok(());
+    }
+    reset_marks();
+    let c = channel(QUIET)?;
+    CHANNEL.store(c.raw().0, Relaxed);
+    let server = spawn_on(0, 1, echo_service, 0, TEST_PRIORITY + 1)?;
+    check(wait_for(|| mark(0) == 1), "the service did not start")?;
+    pause(2_000_000);
+    println!(
+        "smp: idle window begins, a sleep of {} ticks",
+        IDLE_GAP_NS * time::frequency() / 1_000_000_000
+    );
+    let _ = sys::debug_write(&resource(), b"smp-measure reset");
+    let mut done = true;
+    for _ in 0..IDLE_CALLS {
+        done &= sys::send(&c, &[1]).is_ok();
+        // The counter is read at EL0, so that CPU 0 stays out of the kernel as well.
+        let until = time::now() + IDLE_GAP_NS * time::frequency() / 1_000_000_000;
+        while time::now() < until {
+            spin_loop();
+        }
+    }
+    let _ = sys::debug_write(&resource(), b"smp-measure report");
+    println!("smp: idle window ends");
+    let _ = sys::send(&c, &[0]);
+    let ended =
+        wait_for(|| sys::thread_info(&server).is_ok_and(|i| i.state == abi::ThreadState::Ended));
+    let_run()?;
+    close_ended(server)?;
+    close(c)?;
+    check(done && ended, "a call to the service failed")
 }
 
 /// The seconds of one window of the soak (`obj-soak`), and of the soak in all: the build sets

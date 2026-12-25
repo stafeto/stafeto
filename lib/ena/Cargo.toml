@@ -33,6 +33,8 @@ break-cq-phase = []
 break-cq-head = []
 break-no-unmask = []
 break-msix-data = []
+# A doorbell outside the window of BAR 0 is taken as it comes.
+break-doorbell-window = []
 break-head-zero = []
 break-msix-order = []
 break-rx-continuation = []

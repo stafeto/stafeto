@@ -1097,16 +1097,21 @@ el0_flood_driver:
 2:  svc     #CALL_HANDLE_CLOSE
     b       1b
 
-// svc #SVC_FLOOD with x0 over and over until the word at x1 is set; the call
-// writes x0 alone.
+// svc #SVC_FLOOD with x0 over and over until the word at x1 is set or the
+// counter reaches x2; the call writes x0 alone. The end of the flood is the
+// sender's own: the thread that sets the word may get no CPU under it.
 .global el0_flood
 el0_flood:
     mov     x19, x0
 1:  mov     x0, x19
     svc     #SVC_FLOOD
     ldr     x3, [x1]
-    cbz     x3, 1b
-    svc     #CALL_THREAD_EXIT
+    cbnz    x3, 2f
+    isb
+    mrs     x3, cntvct_el0
+    cmp     x3, x2
+    b.lo    1b
+2:  svc     #CALL_THREAD_EXIT
 
 // Adds 1 to the word at x0 until the counter reaches x1, then sets the word at
 // x2 (the last count of the counter) and ends.

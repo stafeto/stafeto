@@ -52,9 +52,10 @@ pub const PLATFORM: Platform = Platform {
 /// The ENA function: Amazon's vendor id and device 0xec20 (`pci.txt` of the
 /// fixtures), the first and only one.
 pub const ENA_ID: u32 = 0x1d0f_ec20;
-/// The bytes of BAR 0 of the ENA the service maps: the registers and the
-/// doorbells lie in the first 16 KiB (`iomem.txt` of the fixtures).
-const ENA_BAR_LEN: u64 = 4 * PAGE;
+/// The least BAR 0 of the ENA holds: 8 KiB on c6gn.xlarge, 16 KiB on t4g.small
+/// and c6g. The window covers the whole BAR of the instance, and the driver
+/// checks that each doorbell the device names lies inside it.
+const ENA_BAR_LEN: u64 = 2 * PAGE;
 /// The command word of a function.
 const COMMAND: u64 = 4;
 /// The registers of BAR 0 the stop writes: `DEV_CTL` and `DEV_STS`, and the
@@ -169,7 +170,7 @@ pub const NET: Record = Record {
             len: ENA_BAR_LEN,
             duplicate: false,
             write_combine: false,
-            at: At::Bar {
+            at: At::BarWhole {
                 id: ENA_ID,
                 index: 0,
                 bar: 0,
@@ -851,7 +852,10 @@ mod tests {
         for r in table {
             for w in r.windows {
                 let known = match (r.name, w.at) {
-                    ("net", At::Bar { id, .. } | At::Config { id, .. }) => id == ENA_ID,
+                    (
+                        "net",
+                        At::Bar { id, .. } | At::BarWhole { id, .. } | At::Config { id, .. },
+                    ) => id == ENA_ID,
                     ("uart", At::Fixed) => w.base == SPCR_PORT,
                     ("power", At::Fixed) => w.base == GPIO_BASE,
                     _ => false,
@@ -1010,6 +1014,18 @@ mod tests {
         }
     }
 
+    /// The level of the reporter (#1301): above the programs (the ceiling of a program's thread
+    /// is below 32), its threads without a budget among them, and once its budget is spent at the
+    /// floor.
+    #[test]
+    fn cwrelay_runs_above_the_programs_and_falls_to_the_floor() {
+        let r = crate::table::net::CWRELAY;
+        assert_eq!((r.priority, r.ceiling), (32, 33));
+        assert!(r.free != 0 && r.free <= 30);
+        assert_eq!(r.budgets.len(), 1);
+        assert_eq!(r.budgets[0].low, 1);
+    }
+
     /// What init gives `cwrelay` and no more (decision 2026-12-21, Q1, and 2026-12-20, part 4): the
     /// console to print with, the budget it binds, the channel of spans and, mapped read-only, the
     /// mirror of the console (`worker::mirror_reader`) and the buffer of the hand-off. No KSTATS
@@ -1032,7 +1048,7 @@ mod tests {
                 r.connects,
                 ["ramfs", "tty", "pipe", "clock", "posix", "entropy", "net"]
             );
-            assert_eq!((r.priority, r.ceiling), (1, 2));
+            assert_eq!((r.priority, r.ceiling), (32, 33));
             assert_eq!(r.quota, 2048 * PAGE);
             assert_eq!(r.restart, Restart::Never);
             // The start data besides the process and the thread: the console, the two sessions
@@ -1245,6 +1261,27 @@ mod tests {
         assert!(crate::table::check(found.table).is_ok());
         assert_eq!(found.table.len(), TABLE.len());
         assert!(found.skipped.iter().all(Option::is_none));
+    }
+
+    /// BAR 0 of each instance type recorded, and the window `bar` the record
+    /// gets over it: the whole of the BAR.
+    #[test]
+    fn the_net_window_follows_bar_0_of_the_instance_type() {
+        for (kind, config, len) in [
+            ("t4g.small", pci::fake::t4g(), 0x4000),
+            ("c6g.medium", pci::fake::c6g(), 0x4000),
+            ("c6gn.xlarge", pci::fake::c6gn(), 0x2000),
+        ] {
+            let mut config = config;
+            let store: &'static mut crate::resolve::Store =
+                Box::leak(Box::new(crate::resolve::Store::EMPTY));
+            let found = crate::resolve::resolve(TABLE, &PLATFORM, &mut config, store).unwrap();
+            assert!(found.skipped.iter().all(Option::is_none), "{kind}");
+            let net = found.table.iter().find(|r| r.name == "net").unwrap();
+            let bar = net.windows.iter().find(|w| w.name == "bar").unwrap();
+            assert_eq!(bar.len, len, "{kind}");
+            assert!(crate::table::check(found.table).is_ok(), "{kind}");
+        }
     }
 
     #[test]
@@ -1518,14 +1555,15 @@ mod tests {
     /// the NVMe service 1 % and the data file service 1 %, and the reserve of 3 % for the process
     /// service and the package service: 74.5 % under the 75 % the table allows. The 0.5 % that is
     /// left is headroom for no known user: the process service and the package service sit inside
-    /// the reserve of 3 %, so a new budget on CPU 0 has to come out of that reserve or from the
-    /// cut of another record's budget.
+    /// the reserve of 3 %, which is theirs, so a new budget on CPU 0 has to come from the cut or the
+    /// move of another record's budget.
     #[test]
     fn the_budgets_of_cpu_zero_on_ec2_are_74_5_percent_under_the_cap_of_75() {
         for table in [TABLE_PLAIN, QEMU_TABLE_PLAIN] {
             let on_zero: u64 = table
                 .iter()
-                .flat_map(|r| r.budgets.iter().filter(|b| b.takes_share(r.priority)))
+                .filter(|r| r.priority > levels::SERVICE_LOW)
+                .flat_map(|r| r.budgets.iter())
                 .filter(|b| b.cpu == 0)
                 .map(crate::table::Budget::share_ppm)
                 .sum();
@@ -1578,7 +1616,8 @@ mod tests {
             let on_zero = |table: &[Record]| -> u64 {
                 table
                     .iter()
-                    .flat_map(|r| r.budgets.iter().filter(|b| b.takes_share(r.priority)))
+                    .filter(|r| r.priority > levels::SERVICE_LOW)
+                    .flat_map(|r| r.budgets.iter())
                     .filter(|b| b.cpu == 0)
                     .map(crate::table::Budget::share_ppm)
                     .sum::<u64>()
@@ -1608,7 +1647,8 @@ mod tests {
         assert_eq!(
             TABLE_LAYERED
                 .iter()
-                .flat_map(|r| r.budgets.iter().filter(|b| b.takes_share(r.priority)))
+                .filter(|r| r.priority > levels::SERVICE_LOW)
+                .flat_map(|r| r.budgets.iter())
                 .filter(|b| b.cpu == 0)
                 .map(crate::table::Budget::share_ppm)
                 .sum::<u64>()

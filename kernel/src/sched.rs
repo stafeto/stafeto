@@ -186,8 +186,7 @@ pub fn set_entry_timing(timing: (u64, u64)) {
 static TOKENS: crate::obj::Guarded<Tokens> = crate::obj::Guarded::new(Table::new());
 
 /// The thread on number `n` of the table of thread numbers, None for a free number or one
-/// past the table (the build with `stamps`, object_info STAMPS). Under OBJ, O(1).
-#[cfg(feature = "stamps")]
+/// past the table (object_info STAMPS, a debug session). Under OBJ, O(1).
 pub fn thread_on(n: usize) -> Option<NonNull<Thread>> {
     crate::obj::assert_held();
     TOKENS.lock().thread(u16::try_from(n).ok()?)
@@ -428,6 +427,40 @@ pub unsafe fn wake(k: &mut Locked<'_>, t: NonNull<Thread>, cause: u8) {
     }
 }
 
+/// `wake_units` of the sections of 32 units: the stage Replies and the
+/// continuation of a process.
+pub const CROWD_UNITS: [usize; 3] = [1, 2, 11];
+
+/// The units of the wake of `t` in a section that wakes several threads under
+/// one hold of OBJ (spec 7.7, #1325): `[plain, budget, inserts]` are those of
+/// a thread with no budget or of another CPU, whose wake is a command, of one
+/// with a budget, and of one whose wake puts an event into the heap
+/// (`Server::wake_inserts`).
+///
+/// # Safety
+/// `t` is alive and waits or is parked; OBJ is held.
+#[inline(always)]
+pub unsafe fn wake_units(t: NonNull<Thread>, [plain, budget, inserts]: [usize; 3]) -> usize {
+    // SAFETY: the caller's promise; a budget is bound and let go under OBJ,
+    // and lives while its thread has it.
+    let Some(server) = unsafe { t.as_ref() }.sched.server() else {
+        return plain;
+    };
+    if !is_local(t) {
+        return plain;
+    }
+    // SAFETY: as above; the thread is of this CPU, whose budget no other CPU
+    // changes.
+    if !unsafe { server.as_ref() }.wake_inserts(timer::now()) {
+        return budget;
+    }
+    if cfg!(feature = "break-wake-weight") {
+        plain
+    } else {
+        inserts
+    }
+}
+
 /// The thread `t`, parked and out of its process's list, continues: on its
 /// CPU, by a command when that is another one (cmd::UNPARK).
 ///
@@ -454,6 +487,8 @@ pub unsafe fn boost(k: &mut Locked<'_>, t: NonNull<Thread>, level: u8, ceiling: 
     if is_local(t) {
         // SAFETY: the caller's promise.
         unsafe { k.s.boost(t, level, ceiling, true) };
+        #[cfg(feature = "break-debug-raise-lets-go")]
+        let_go(k, t);
         return true;
     }
     // The owner let the thread go (`exit`) and its end is on its way: the
@@ -495,6 +530,20 @@ pub unsafe fn boost_in_place(
     );
     // SAFETY: the caller's promise.
     unsafe { k.s.boost(t, level, ceiling, client) };
+    #[cfg(feature = "break-debug-raise-lets-go")]
+    let_go(k, t);
+}
+
+/// The deliberate break: a raise of its level lets a stopped thread go.
+#[cfg(feature = "break-debug-raise-lets-go")]
+fn let_go(k: &mut Locked<'_>, t: NonNull<Thread>) {
+    // SAFETY: the caller's boost holds the thread, which its process lists.
+    unsafe {
+        if t.as_ref().sched.is_parked_listed() {
+            crate::process::unlist_parked(t, k);
+            unpark(k, t);
+        }
+    }
 }
 
 /// thread_bind_budget (spec 8): `t`, whose CPU is the budget's, gets the
@@ -544,7 +593,7 @@ pub fn unbind_budget(
         // alive.
         unsafe {
             let (server, lent) = k.s.unbind_budget(t, free, now)?;
-            channel::pay_loan(k, t, lent, now);
+            channel::pay_loan(k, t, lent);
             // A rebind is one section: the level is computed again for the new
             // budget before anyone can see the one at `free`.
             if let Some(new) = new {
@@ -691,7 +740,7 @@ pub fn serve_exit(t: NonNull<Thread>) {
         let ended = unsafe { k.s.exit(t, now) };
         if let Some((_, lent)) = ended {
             // SAFETY: the thread is alive, with no stint open.
-            unsafe { channel::pay_loan(k, t, lent, now) };
+            unsafe { channel::pay_loan(k, t, lent) };
         }
         if thread::current() == Some(t) {
             arch::user::clear_current();
@@ -771,7 +820,7 @@ pub unsafe fn exit(t: NonNull<Thread>, cause: u8) {
             let ended = unsafe { k.s.exit(t, now) };
             if let Some((server, lent)) = ended {
                 // SAFETY: the thread is alive, with no stint open.
-                unsafe { channel::pay_loan(k, t, lent, now) };
+                unsafe { channel::pay_loan(k, t, lent) };
                 budget = Some(server);
             }
         }
@@ -1158,11 +1207,8 @@ extern "C" fn exit_loop() -> ! {
                 // end of a wait for every CPU to be in the kernel once (qsbr).
                 // What this CPU retired and whose period passed goes in a
                 // turn of its own, before the thread runs.
-                if crate::qsbr::pending() {
-                    crate::qsbr::mark();
-                    if crate::qsbr::reclaim() {
-                        continue;
-                    }
+                if crate::qsbr::pending() && crate::qsbr::pass() {
+                    continue;
                 }
                 thread::run(t)
             }
@@ -1176,22 +1222,16 @@ extern "C" fn exit_loop() -> ! {
                 // this CPU retired and whose period passed goes in a turn of
                 // its own, before the portion (qsbr). The way to EL0 is one
                 // too, for the objects another CPU retires (stage 4).
-                if crate::qsbr::pending() {
-                    crate::qsbr::mark();
-                    if crate::qsbr::reclaim() {
-                        continue;
-                    }
+                if crate::qsbr::pending() && crate::qsbr::pass() {
+                    continue;
                 }
                 cleanup::portion();
                 crate::cmd::flush_posted();
             }
             Some(Decision::Idle) => {
                 // Nothing runs: what this CPU retired goes before it sleeps.
-                if crate::qsbr::pending() {
-                    crate::qsbr::mark();
-                    if crate::qsbr::reclaim() {
-                        continue;
-                    }
+                if crate::qsbr::pending() && crate::qsbr::pass() {
+                    continue;
                 }
                 sleep()
             }
@@ -1268,6 +1308,8 @@ fn sleep() {
     crate::mm::aspace::leave();
     crate::testpoint::idle();
     let slept = timer::now();
+    #[cfg(feature = "smp-measure")]
+    crate::smpm::resumed(slept);
     #[cfg(feature = "measure")]
     crate::obj::stretch_ends(slept);
     local().place.idles(slept);
@@ -1291,6 +1333,8 @@ fn sleep() {
     };
     crate::qsbr::awake();
     let woke = timer::now();
+    #[cfg(feature = "smp-measure")]
+    crate::smpm::entered(woke);
     #[cfg(feature = "smp-measure")]
     crate::smpm::polled(window, hit, woke.saturating_sub(began));
     #[cfg(feature = "smp-measure")]

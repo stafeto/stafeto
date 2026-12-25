@@ -195,6 +195,18 @@ extern "C" fn stafeto_procs_lent() -> i32 {
     rt::sys::thread_info(&me).map_or(-1, |info| i32::from(info.priority) - i32::from(info.base))
 }
 
+/// The base level of the calling thread in bits 8..16 and the level it works
+/// at in bits 0..8, -1 when they cannot be read (`free.c`).
+#[unsafe(no_mangle)]
+extern "C" fn stafeto_level() -> i32 {
+    let Ok(me) = rt::sys::self_thread() else {
+        return -1;
+    };
+    rt::sys::thread_info(&me).map_or(-1, |info| {
+        (i32::from(info.base) << 8) | i32::from(info.priority)
+    })
+}
+
 /// The level of the calling thread, for the priority probe of the steps
 /// (the layer's `set_level`): 0 or a negated errno.
 #[cfg(feature = "priority-steps")]

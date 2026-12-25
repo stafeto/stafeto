@@ -148,6 +148,8 @@ const GROUP_RULES: &[(&str, &[&str])] = &[
     // diff adds or edits run beside the smoke (`probes_of`); the batch runs the rest.
     ("xtask/", TOOLING),
     ("tools/", TOOLING),
+    // No program links it yet: the host tests judge it.
+    ("lib/gdbproto/", TOOLING),
     // Documents: the host tests read them (the figures, the links, the commands).
     ("docs/", DOCS),
     ("notes/", DOCS),

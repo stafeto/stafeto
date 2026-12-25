@@ -120,6 +120,9 @@ fn main() {
         if env::var_os("CARGO_FEATURE_BREAK_POLL_LATE").is_some() {
             cc.arg("-DRELAY_BREAK_POLL_LATE");
         }
+        if env::var_os("CARGO_FEATURE_BREAK_BUSY").is_some() {
+            cc.arg("-DRELAY_BREAK_BUSY");
+        }
         if env::var_os("CARGO_FEATURE_CONSOLE_MIRROR").is_some() {
             cc.arg("-DRELAY_MIRROR");
         }

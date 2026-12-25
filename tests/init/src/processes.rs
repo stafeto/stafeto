@@ -175,8 +175,9 @@ pub(crate) const PROVIDER_QUOTA: u64 = LEAF_QUOTA + (child::SHARED_PAGES as u64 
 /// objects, under 20 pages, the grandchild's LEAF_QUOTA, and 3 pages paid
 /// ahead: an estimated upper bound with room. Two pages more than before
 /// `reply_receive`: the loop of `rt::service` grew the child's program, and
-/// once more with the nudge of a suspect service and the counts of the heartbeat.
-const GRANDPARENT_QUOTA: u64 = 66 * PAGE as u64;
+/// once more with the nudge of a suspect service and the counts of the
+/// heartbeat. One page more with Role::Debuggee.
+const GRANDPARENT_QUOTA: u64 = 67 * PAGE as u64;
 /// What `Kid::load` says when the child's quota fell short.
 const KID_NO_MEMORY: &str = "the child's quota fell short of its loading";
 /// The parts of a fault's ESR the tests compare (spec 7.9, [G22]): the
@@ -252,7 +253,7 @@ pub(crate) fn reset_kid_marks() {
 /// at init's level: threads below init run meanwhile, and the timer fires
 /// ahead of them. The boost of its expiry ends with a receive that finds
 /// nothing (spec 6.6).
-fn sleep(ns: u64) -> Outcome {
+pub(crate) fn sleep(ns: u64) -> Outcome {
     let c = channel(QUIET)?;
     let t = timer_at(&c, TEST_PRIORITY)?;
     let waited = arm(&t, clock_now()? + ns).map(|()| sys::receive(&c));
