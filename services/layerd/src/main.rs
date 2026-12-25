@@ -1995,7 +1995,8 @@ impl Layerd {
     }
 
     /// The highest level of the long operations of clients that run: a FREEZE up to the seal of its
-    /// layer, a CHECK, a ROLLBACK, a REMOVE or a SQUASH. 0 with none.
+    /// layer, a CHECK, a ROLLBACK, a REMOVE or a SQUASH, and of the clients that wait for a seal
+    /// with SEALED (a FREEZE answers at its commit). 0 with none.
     fn ops_level(&self) -> u8 {
         let freeze = if self.freeze_op.is_some() {
             self.freeze_level
@@ -2008,7 +2009,7 @@ impl Layerd {
             0
         };
         let layer = self.layer_op.as_ref().map_or(0, |o| o.level);
-        freeze.max(check).max(layer)
+        freeze.max(check).max(layer).max(self.seal_waits.level())
     }
 
     /// The highest level of the change jobs the loop holds. 0 with none.
@@ -3152,7 +3153,7 @@ impl Layerd {
         let Ok(key) = self.ops.start(&mut rec.long, label) else {
             return st(l::BUSY);
         };
-        if !self.seal_waits.add(label, key, layer) {
+        if !self.seal_waits.add(label, key, layer, r.level()) {
             if let Some(rec) = self.sessions[place].as_mut() {
                 self.ops.finish(&mut rec.long, label, key);
             }

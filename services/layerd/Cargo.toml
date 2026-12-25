@@ -162,6 +162,10 @@ break-layerd-build-stall-unwatched = []
 # for ever (`cargo test -p layerd --features break-layerd-sealed-untold`, `cargo xtask layer-names`
 # freeze).
 break-layerd-sealed-untold = []
+# `break-layerd-sealed-unlent`: a client that waits for a seal lends the hasher no level, as before
+# #1253 (`cargo test -p layerd --features break-layerd-sealed-unlent` fails
+# `a_wait_for_a_seal_lends_until_it_ends_in_any_way`).
+break-layerd-sealed-unlent = []
 # `break-layerd-freeze-waits-seal`: the reply of FREEZE waits for the seal of its layer, as before #839
 # (`cargo xtask layer-load` tells the reply at the commit over its bound).
 break-layerd-freeze-waits-seal = []
