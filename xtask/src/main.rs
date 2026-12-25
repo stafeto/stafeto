@@ -86,6 +86,7 @@ mod data_posix;
 mod data_probe;
 mod debug_breaks;
 mod debug_image;
+mod debug_probe;
 mod debug_target;
 mod deqp;
 mod desk;
@@ -4292,6 +4293,7 @@ fn main() {
         Some("otel-live") => otel_live::command(&args[1..]),
         Some("net-ssh") => net_ssh::command(&args[1..]),
         Some("debug-image") => debug_image::command(),
+        Some("debug-probe") => debug_probe::command(),
         Some("users") => users::command(&args[1..]),
         Some("nginx-probe") => nginx_probe::command(&args[1..]),
         Some("nginx-bench") => nginx_bench::command(&args[1..]),
