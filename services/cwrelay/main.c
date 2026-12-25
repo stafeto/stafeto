@@ -9,6 +9,7 @@
 
 #include "relay.h"
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,6 +20,9 @@
 /* The calls of the Rust side (src/main.rs). */
 extern int relay_bind_budget(void);
 extern void relay_say(const char *line);
+#ifdef RELAY_TEST
+extern void relay_say_level(int who);
+#endif
 extern int relay_open(void);
 extern int relay_wait(unsigned timeout_ms, uint32_t *number, uint32_t *length);
 extern const uint8_t *relay_buffer(void);
@@ -183,6 +187,23 @@ static void nap(void)
     nanosleep(&t, NULL);
 }
 
+#ifdef RELAY_TEST
+static void *made_thread(void *unused)
+{
+    relay_say_level(1);
+    return unused;
+}
+
+/* The levels the kernel gives the main thread and a thread made by it, for the guest test. */
+static void say_levels(void)
+{
+    pthread_t t;
+    relay_say_level(0);
+    if (pthread_create(&t, NULL, made_thread, NULL) == 0)
+        pthread_join(t, NULL);
+}
+#endif
+
 static uint32_t outcome_of(enum outcome o)
 {
     return o == SENT ? BATCH_SENT : o == RETRY ? BATCH_RETRY : BATCH_REFUSED;
@@ -190,6 +211,9 @@ static uint32_t outcome_of(enum outcome o)
 
 int main(int argc, char **argv)
 {
+#ifdef RELAY_TEST
+    relay_say_level(2); /* before the budget: `free` of the record holds the thread */
+#endif
     int budgeted = relay_bind_budget() == 0;
     int channel = relay_open();
     /* The arguments of the process are the name init gives the record, and nothing else. */
@@ -226,12 +250,23 @@ int main(int argc, char **argv)
     enabled = 1;
     uint32_t number = 0, length = 0;
     time_t metrics_at = 0;
+    unsigned reports = 0; /* the reports so far, for the break of the loop */
+    (void)reports;
+#ifdef RELAY_TEST
+    say_levels();
+#endif
     /* The batch of the console, spans and metrics each run when due; the loop never waits longer
      * than TICK_MS for the channel. */
     say("cwrelay: on, logs %s, metrics every %u s, spans %s", relay.config.logs[0] ? "yes" : "no",
         relay.config.metrics, relay.config.spans[0] && channel ? "yes" : "no");
     for (;;) {
-        int got = channel ? relay_wait(TICK_MS, &number, &length) : (nap(), 0);
+#ifdef RELAY_BREAK_BUSY
+        int busy = reports >= 3;
+#else
+        int busy = 0;
+#endif
+        int got = channel ? relay_wait(busy ? 0 : TICK_MS, &number, &length)
+                          : (busy ? 0 : (nap(), 0));
         time_t now = time(NULL);
         if (got > 0) {
             enum outcome sent = send_up(SPANS, relay_buffer(), length, now);
@@ -262,6 +297,7 @@ int main(int argc, char **argv)
         uint64_t queued = queue.count + queue.pending;
         if (relay.config.metrics && now >= metrics_at) {
             metrics_at = now + relay.config.metrics;
+            reports++;
             uint64_t kb = relay_memory_kb(), cpu = cpu_ms();
             uint64_t own[] = {relay.sent,      relay.refused,  relay.retries, relay.dropped,
                                 relay.partial,   relay.refreshes, relay.circuits, queued,

@@ -710,15 +710,16 @@ fn kernel_breaks() -> Result<(), String> {
         let report = qemu::parse_report(&o.lines);
         // Only the break that leaves the event of an unbound budget in the heap
         // stops the run with a panic, in the free of the budget's place after
-        // the named test; the test before it passed, the named one did not
-        // report. Every other break must fail its test cleanly.
+        // an unbind: in the test before the named one or in the named one. The test before both
+        // passed, and the named one did not report. Every other break must
+        // fail its test cleanly.
         let panicked = variant == Variant::BudgetUnbindKeepsEventTest
             && o.lines
                 .iter()
                 .any(|l| l == "KERNEL PANIC: a timer where the count puts one")
-            && o.lines
-                .iter()
-                .any(|l| l == "TEST unbinding_a_client_lifts_the_server_that_works_for_it ok")
+            && o.lines.iter().any(|l| {
+                l == "TEST unbinding_a_server_on_loan_charges_the_open_stint_to_the_client ok"
+            })
             && !o
                 .lines
                 .iter()
@@ -817,6 +818,10 @@ fn host_breaks_rest() -> Result<(), String> {
     // ceiling of the client's record is no measure).
     for (feature, what) in [
         ("break-budget-share", "budgets that take all of a CPU pass"),
+        (
+            "break-low-budget-share",
+            "budgets of the low levels that take the CPU of the programs pass",
+        ),
         (
             "break-calls-at-ignored",
             "the rule 6.6 compares with the ceiling and ignores calls_at",

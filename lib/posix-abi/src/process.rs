@@ -10,7 +10,7 @@
 //! queries. Queries allocate nothing and do not touch errno or
 //! application TLS. waitpid and waitid wait in two steps (long.rs).
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use process_client::Client;
 pub use process_client::{IDENTITY_NAME, START_NAME};
 use proto_process::Change;
@@ -434,9 +434,23 @@ pub fn getegid() -> u32 {
     credentials().egid
 }
 
+/// Set by every successful call that changes a user or group identifier of
+/// the process since it started; `fork` hands it on with the memory. Such a
+/// process leaves no core: its memory may hold what another user put there.
+static CREDENTIALS_CHANGED: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn credentials_changed() -> bool {
+    CREDENTIALS_CHANGED.load(Ordering::Relaxed)
+}
+
+pub(crate) fn mark_credentials_changed() {
+    CREDENTIALS_CHANGED.store(true, Ordering::Relaxed);
+}
+
 fn change(operation: Change, id: u32) -> Result<(), i32> {
     client()
         .change(operation, id)
+        .map(|()| mark_credentials_changed())
         .map_err(|error| match error.code() {
             proto_process::INVALID => crate::constants::EINVAL,
             proto_process::PERMISSION => crate::constants::EPERM,

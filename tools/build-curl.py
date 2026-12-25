@@ -31,6 +31,7 @@ import subprocess
 import tarfile
 import time
 
+import buildlog
 import netfetch
 import pkgdesc
 
@@ -86,7 +87,7 @@ def run(log: Path, *args, cwd: Path | None = None, env: dict | None = None) -> N
         result = subprocess.run([str(a) for a in args], cwd=cwd, stdout=out,
                                 stderr=subprocess.STDOUT, env=env)
     if result.returncode:
-        print("\n".join(log.read_text(errors="replace").splitlines()[-60:]))
+        buildlog.report(log, 60)
         raise SystemExit(f"command failed: {' '.join(map(str, args))}")
 
 

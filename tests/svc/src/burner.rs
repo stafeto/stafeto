@@ -52,14 +52,22 @@ pub fn run(mut s: Startup) -> u64 {
     };
     HOG_BUDGET.store(hog.raw().0, Ordering::Release);
     QUIET_BUDGET.store(quiet.raw().0, Ordering::Release);
-    let Some(_hog_thread) = start(&s.process, hog_loop, &HOG_STACK, HOG_BUFFER, &hog) else {
+    // The level of the record: the threads, their channels and their timers stand at it.
+    let level = crate::base(&s);
+    let Some(_hog_thread) = start(&s.process, hog_loop, &HOG_STACK, HOG_BUFFER, &hog, level) else {
         return FAILED;
     };
-    let Some(_quiet_thread) = start(&s.process, quiet_loop, &QUIET_STACK, QUIET_BUFFER, &quiet)
-    else {
+    let Some(_quiet_thread) = start(
+        &s.process,
+        quiet_loop,
+        &QUIET_STACK,
+        QUIET_BUFFER,
+        &quiet,
+        level,
+    ) else {
         return FAILED;
     };
-    let Some(_ticker) = start_free(&s.process, ticker, &TICK_STACK, TICK_BUFFER) else {
+    let Some(_ticker) = start_free(&s.process, ticker, &TICK_STACK, TICK_BUFFER, level) else {
         return FAILED;
     };
     let Ok(channel) = sys::channel_create(crate::base(&s)) else {
@@ -87,13 +95,14 @@ impl Service<1> for Idle {
 }
 
 /// The thread that prints a line each second and stops the hog at STOP_AT.
-extern "C" fn ticker(_: u64) -> ! {
+extern "C" fn ticker(level: u64) -> ! {
+    let level = level as u8;
     let hog = Handle::<Budget>::borrowed(abi::Handle(HOG_BUDGET.load(Ordering::Acquire)));
     let quiet = Handle::<Budget>::borrowed(abi::Handle(QUIET_BUDGET.load(Ordering::Acquire)));
-    let Ok(wait) = sys::channel_create_wait(30) else {
+    let Ok(wait) = sys::channel_create_wait(level) else {
         sys::thread_exit()
     };
-    let Ok(timer) = sys::timer_create(&wait, 30) else {
+    let Ok(timer) = sys::timer_create(&wait, level) else {
         sys::thread_exit()
     };
     let began = time::ticks_to_ns(time::now());
@@ -122,11 +131,21 @@ fn start<const N: usize>(
     stack: &'static Stack<N>,
     buffer: usize,
     budget: &Handle<Budget>,
+    level: u8,
 ) -> Option<Handle<Thread>> {
     // SAFETY: each stack and message buffer page is one thread's alone.
-    let thread =
-        unsafe { sys::thread_create(process, entry, stack.top(), 0, 30, Policy::Fifo, buffer) }
-            .ok()?;
+    let thread = unsafe {
+        sys::thread_create(
+            process,
+            entry,
+            stack.top(),
+            u64::from(level),
+            level,
+            Policy::Fifo,
+            buffer,
+        )
+    }
+    .ok()?;
     sys::thread_bind_budget(&thread, budget).ok()?;
     sys::thread_start(&thread).ok()?;
     Some(thread)
@@ -138,11 +157,21 @@ fn start_free<const N: usize>(
     entry: extern "C" fn(u64) -> !,
     stack: &'static Stack<N>,
     buffer: usize,
+    level: u8,
 ) -> Option<Handle<Thread>> {
     // SAFETY: each stack and message buffer page is one thread's alone.
-    let thread =
-        unsafe { sys::thread_create(process, entry, stack.top(), 0, 30, Policy::Fifo, buffer) }
-            .ok()?;
+    let thread = unsafe {
+        sys::thread_create(
+            process,
+            entry,
+            stack.top(),
+            u64::from(level),
+            level,
+            Policy::Fifo,
+            buffer,
+        )
+    }
+    .ok()?;
     sys::thread_start(&thread).ok()?;
     Some(thread)
 }
@@ -153,13 +182,13 @@ fn sleep_until(wait: &Handle<Channel>, timer: &Handle<Timer>, ns: u64) {
     }
 }
 
-extern "C" fn hog_loop(_: u64) -> ! {
+extern "C" fn hog_loop(level: u64) -> ! {
     let mut i = 0u64;
     while !STOP.load(Ordering::Acquire) {
         i = black_box(i.wrapping_add(1));
     }
     // Stopped: the thread waits for ever, and its budget overruns no more.
-    let Ok(wait) = sys::channel_create_wait(30) else {
+    let Ok(wait) = sys::channel_create_wait(level as u8) else {
         sys::thread_exit()
     };
     loop {
@@ -167,11 +196,12 @@ extern "C" fn hog_loop(_: u64) -> ! {
     }
 }
 
-extern "C" fn quiet_loop(_: u64) -> ! {
-    let Ok(wait) = sys::channel_create_wait(30) else {
+extern "C" fn quiet_loop(level: u64) -> ! {
+    let level = level as u8;
+    let Ok(wait) = sys::channel_create_wait(level) else {
         sys::thread_exit()
     };
-    let Ok(timer) = sys::timer_create(&wait, 30) else {
+    let Ok(timer) = sys::timer_create(&wait, level) else {
         sys::thread_exit()
     };
     let mut next = time::ticks_to_ns(time::now()) + 10 * MS;

@@ -24,6 +24,7 @@ import subprocess
 import tarfile
 import zlib
 
+import buildlog
 import netfetch
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -57,7 +58,7 @@ def run(log: Path, *args, cwd: Path | None = None, env: dict | None = None) -> N
         result = subprocess.run([str(a) for a in args], cwd=cwd, env=env, stdout=out,
                                 stderr=subprocess.STDOUT)
     if result.returncode:
-        print("\n".join(log.read_text(errors="replace").splitlines()[-60:]))
+        buildlog.report(log, 60)
         raise SystemExit(f"command failed: {' '.join(map(str, args))}")
 
 
