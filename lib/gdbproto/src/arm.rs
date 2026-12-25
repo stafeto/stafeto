@@ -6,6 +6,9 @@
 //! exclusive load is passed with its whole sequence, since a breakpoint inside
 //! it would take the monitor away on every pass.
 
+/// The instruction a breakpoint is made of, `brk #0`.
+pub const BRK: u32 = 0xD420_0000;
+
 /// The most addresses one step stops at.
 pub const NEXT_MAX: usize = 4;
 

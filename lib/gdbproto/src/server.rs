@@ -8,8 +8,10 @@
 //! A step is made of breakpoints. The thread runs alone to the addresses its
 //! instruction can reach. A thread that stays inside a short loop for
 //! [`LOOP_STEPS`] steps waits for another thread, so the others run too from
-//! then on, when the debugger's command lets them; one of them that runs into a
-//! breakpoint of the step is taken over it by the server.
+//! then on, when the debugger's command lets them. A step over a supervisor
+//! call lets them run at once, since the call may wait for one of them. A
+//! thread that runs into a temporary breakpoint of another one's step is taken
+//! over it by the server.
 
 use crate::packet::{Framer, Input, digit};
 use crate::reply::Reply;
@@ -21,6 +23,11 @@ use crate::{BREAKPOINTS_MAX, PACKET_MAX, arm, signal};
 const LOOP_STEPS: u32 = 16;
 /// The span of addresses that counts as one short loop.
 const LOOP_SPAN: u64 = 64;
+
+/// The slots of the table that only the breakpoints of steps may take: one for
+/// each address of the step named by the debugger and of the step that takes
+/// another thread over it.
+const STEP_SLOTS: usize = 2 * arm::NEXT_MAX;
 
 /// The request is not one the server can act on.
 const BAD: Fault = Fault(1);
@@ -50,10 +57,10 @@ enum Run {
         thread: u64,
         others: bool,
     },
-    /// `passer` goes over the breakpoint at `addr` of the step of `thread`.
+    /// Another thread goes over the breakpoint at `addr` of the step of
+    /// `thread`.
     Over {
         thread: u64,
-        passer: u64,
         addr: u64,
     },
     Gone,
@@ -99,6 +106,8 @@ struct Core {
     ended: Option<(u8, u8)>,
     /// The loop a thread is stepped in: thread, lowest and highest address, steps.
     loop_at: (u64, u64, u64, u32),
+    /// The debugger has asked a running process to stop and has no answer yet.
+    interrupted: bool,
     no_ack: bool,
     swbreak: bool,
     done: bool,
@@ -217,6 +226,7 @@ impl Server {
                 listed: None,
                 ended: None,
                 loop_at: (0, 0, 0, 0),
+                interrupted: false,
                 no_ack: false,
                 swbreak: false,
                 done: false,
@@ -244,6 +254,7 @@ impl Server {
                 }
                 Input::Interrupt => {
                     if self.core.run != Run::Stopped {
+                        self.core.interrupted = true;
                         // A refusal leaves the process running; the debugger
                         // sends the byte again.
                         let _ = target.interrupt();
@@ -266,6 +277,14 @@ impl Server {
     pub fn stopped<T: Target>(&mut self, stop: Stop, target: &mut T, link: &mut dyn FnMut(&[u8])) {
         if !self.core.done {
             self.core.stopped(stop, target, link);
+        }
+    }
+
+    /// The line to the debugger is lost: the breakpoints come out and the
+    /// program is left to run on. Nothing is sent.
+    pub fn hang_up<T: Target>(&mut self, target: &mut T) {
+        if !self.core.done {
+            self.core.leave(target);
         }
     }
 
@@ -319,6 +338,10 @@ impl Core {
     }
 
     fn insert<T: Target>(&mut self, target: &mut T, addr: u64, by: u8) -> Result<(), Fault> {
+        let users = self.breakpoints.iter().filter(|b| b.by & USER != 0);
+        if by == USER && !self.has(addr, USER) && users.count() >= BREAKPOINTS_MAX - STEP_SLOTS {
+            return Err(FULL);
+        }
         if let Some(b) = self.slot(addr) {
             b.by |= by;
             return Ok(());
@@ -334,18 +357,38 @@ impl Core {
     }
 
     /// Takes the reasons `by` away from every breakpoint of `only` (all for
-    /// None) and removes those with no reason left.
-    fn remove<T: Target>(&mut self, target: &mut T, only: Option<u64>, by: u8) {
+    /// None) and removes those with no reason left. One the target fails to
+    /// remove stays as it was, for the next try, and the failure is returned.
+    fn remove<T: Target>(
+        &mut self,
+        target: &mut T,
+        only: Option<u64>,
+        by: u8,
+    ) -> Result<(), Fault> {
+        let mut result = Ok(());
         for b in &mut self.breakpoints {
             if b.by & by == 0 || only.is_some_and(|a| a != b.addr) {
                 continue;
             }
-            b.by &= !by;
-            if b.by == 0 {
-                // The process may be gone, and the copy of the page with it.
-                let _ = target.remove_breakpoint(b.addr);
+            let left = b.by & !by;
+            if left != 0 {
+                b.by = left;
+                continue;
+            }
+            match target.remove_breakpoint(b.addr) {
+                Ok(()) => b.by = 0,
+                Err(fault) => result = Err(fault),
             }
         }
+        result
+    }
+
+    /// Takes every breakpoint out and detaches. The end of the session releases
+    /// what a failed removal leaves behind.
+    fn leave<T: Target>(&mut self, target: &mut T) {
+        let _ = self.remove(target, None, USER | STEP | OVER);
+        target.detach();
+        self.done = true;
     }
 
     // Memory.
@@ -384,7 +427,17 @@ impl Core {
                 Err(_) => break,
             }
         }
+        let end = addr.saturating_add(done as u64);
         for b in self.breakpoints.iter().filter(|b| b.by != 0) {
+            if b.addr >= end || b.addr.saturating_add(4) <= addr {
+                continue;
+            }
+            // The mapping may have changed under the breakpoint: what is there
+            // now is shown as it is.
+            let mut word = [0u8; 4];
+            if target.read(b.addr, &mut word) != Ok(4) || word != arm::BRK.to_le_bytes() {
+                continue;
+            }
             for (i, byte) in b.original.to_le_bytes().into_iter().enumerate() {
                 let index = b.addr.wrapping_add(i as u64).wrapping_sub(addr);
                 if index < done as u64
@@ -419,8 +472,9 @@ impl Core {
 
     // Running.
 
-    /// Puts the breakpoints of one step of `thread` in.
-    fn prepare<T: Target>(&mut self, target: &mut T, thread: u64, by: u8) -> Result<(), Fault> {
+    /// Puts the breakpoints of one step of `thread` in. True when the step goes
+    /// over a supervisor call.
+    fn prepare<T: Target>(&mut self, target: &mut T, thread: u64, by: u8) -> Result<bool, Fault> {
         let mut r = Registers::default();
         target.registers(thread, &mut r)?;
         let mut fetch = |addr: u64| {
@@ -429,18 +483,17 @@ impl Core {
         };
         let insn = fetch(r.pc).ok_or(Fault(14))?;
         let mut next = arm::next(r.pc, &r.x, &mut fetch).ok_or(Fault(14))?;
-        if arm::is_svc(insn)
-            && let Some(to) = target.svc_next(thread)
-        {
+        let svc = arm::is_svc(insn);
+        if svc && let Some(to) = target.svc_next(thread) {
             next = arm::Next::one(to);
         }
         for &addr in next.as_slice() {
             if let Err(fault) = self.insert(target, addr, by) {
-                self.remove(target, None, by);
+                let _ = self.remove(target, None, by);
                 return Err(fault);
             }
         }
-        Ok(())
+        Ok(svc)
     }
 
     /// Whether this step of `thread` lets the others run: the thread has
@@ -467,21 +520,24 @@ impl Core {
         others_may: bool,
         pass: bool,
     ) -> Result<(), Fault> {
-        let others = others_may && self.turns_in_a_loop(target, thread);
-        if others {
+        let looping = others_may && self.turns_in_a_loop(target, thread);
+        if looping {
             self.loop_at.3 = 0;
         }
-        self.prepare(target, thread, STEP)?;
+        // The call may wait for another thread of the process.
+        let svc = self.prepare(target, thread, STEP)?;
+        let others = looping || (others_may && svc);
         let how = Resume {
             thread,
             only: !others,
             pass,
         };
         if let Err(fault) = target.resume(how) {
-            self.remove(target, None, STEP);
+            let _ = self.remove(target, None, STEP);
             return Err(fault);
         }
         self.run = Run::Step { thread, others };
+        self.interrupted = false;
         Ok(())
     }
 
@@ -489,6 +545,7 @@ impl Core {
         target.resume(how)?;
         self.loop_at.3 = 0;
         self.run = Run::Free;
+        self.interrupted = false;
         Ok(())
     }
 
@@ -644,8 +701,9 @@ impl Core {
         event: Event,
         link: &mut dyn FnMut(&[u8]),
     ) {
-        self.remove(target, None, STEP | OVER);
+        let _ = self.remove(target, None, STEP | OVER);
         self.run = Run::Stopped;
+        self.interrupted = false;
         self.report = report;
         self.event = event;
         self.g_thread = report.thread;
@@ -653,49 +711,74 @@ impl Core {
         self.stop_reply(link);
     }
 
-    /// A trap during a step that the server handles itself. False when the
-    /// debugger has to be told.
-    fn step_over<T: Target>(&mut self, target: &mut T, thread: u64, pc: u64) -> bool {
-        match self.run {
+    /// A trap during a step that the server handles itself: a thread at a
+    /// temporary breakpoint of another one's step. False when the debugger has
+    /// to be told.
+    fn step_over<T: Target>(
+        &mut self,
+        target: &mut T,
+        thread: u64,
+        pc: u64,
+        link: &mut dyn FnMut(&[u8]),
+    ) -> bool {
+        let stepper = match self.run {
             Run::Step {
                 thread: stepper,
                 others: true,
-            } if thread != stepper && self.has(pc, STEP) && !self.has(pc, USER) => {
-                self.remove(target, Some(pc), STEP);
-                let how = Resume {
-                    thread,
-                    only: true,
-                    pass: false,
-                };
-                if self.prepare(target, thread, OVER).is_err() || target.resume(how).is_err() {
-                    return false;
-                }
-                self.run = Run::Over {
-                    thread: stepper,
-                    passer: thread,
-                    addr: pc,
-                };
-                true
-            }
+            } if thread != stepper && self.has(pc, STEP) => stepper,
             Run::Over {
-                thread: stepper,
-                passer,
-                addr,
-            } if thread == passer && self.has(pc, OVER) && !self.has(pc, USER) => {
-                self.remove(target, None, OVER);
-                if self.insert(target, addr, STEP).is_err()
-                    || target.resume(Resume::default()).is_err()
-                {
-                    return false;
-                }
-                self.run = Run::Step {
-                    thread: stepper,
-                    others: true,
-                };
-                true
-            }
-            _ => false,
+                thread: stepper, ..
+            } if self.has(pc, STEP | OVER) && !(thread == stepper && self.has(pc, STEP)) => stepper,
+            _ => return false,
+        };
+        if self.has(pc, USER) {
+            return false;
         }
+        // The stop the debugger asked for: the process stands already.
+        if self.interrupted {
+            let report = Report {
+                signal: signal::INT,
+                thread,
+                swbreak: false,
+            };
+            self.report(target, report, Event::None, link);
+            return true;
+        }
+        // The breakpoint of the step that was passed goes back first.
+        if let Run::Over { addr, .. } = self.run {
+            if self.remove(target, None, OVER).is_err() || self.insert(target, addr, STEP).is_err()
+            {
+                return false;
+            }
+            self.run = Run::Step {
+                thread: stepper,
+                others: true,
+            };
+            if thread == stepper || !self.has(pc, STEP) {
+                return target.resume(Resume::default()).is_ok();
+            }
+        }
+        if self.remove(target, Some(pc), STEP).is_err() {
+            return false;
+        }
+        let Ok(svc) = self.prepare(target, thread, OVER) else {
+            return false;
+        };
+        // A supervisor call may wait for another thread, so all of them run.
+        // The one stepped may then pass `pc` before the breakpoint is back.
+        let how = Resume {
+            thread,
+            only: !svc,
+            pass: false,
+        };
+        if target.resume(how).is_err() {
+            return false;
+        }
+        self.run = Run::Over {
+            thread: stepper,
+            addr: pc,
+        };
+        true
     }
 
     fn stopped<T: Target>(&mut self, stop: Stop, target: &mut T, link: &mut dyn FnMut(&[u8])) {
@@ -719,7 +802,7 @@ impl Core {
             Stop::Trap { thread } => {
                 let mut r = Registers::default();
                 let pc = target.registers(thread, &mut r).ok().map(|()| r.pc);
-                if pc.is_some_and(|pc| self.step_over(target, thread, pc)) {
+                if pc.is_some_and(|pc| self.step_over(target, thread, pc, link)) {
                     return;
                 }
                 let stepped = matches!(self.run, Run::Step { thread: t, .. } if t == thread);
@@ -749,7 +832,7 @@ impl Core {
                     let sig = signal::of_system(code as u8);
                     self.report(target, plain(sig, thread), Event::End, link);
                 } else {
-                    self.remove(target, None, USER | STEP | OVER);
+                    let _ = self.remove(target, None, USER | STEP | OVER);
                     // The process ends whether the answer is taken or not.
                     let _ = target.resume(Resume {
                         thread,
@@ -760,11 +843,11 @@ impl Core {
                 }
             }
             Stop::Exited { code } => {
-                self.remove(target, None, USER | STEP | OVER);
+                let _ = self.remove(target, None, USER | STEP | OVER);
                 self.gone(b'W', code, link);
             }
             Stop::Killed { signal: sig } => {
-                self.remove(target, None, USER | STEP | OVER);
+                let _ = self.remove(target, None, USER | STEP | OVER);
                 self.gone(b'X', signal::of_system(sig), link);
             }
         }
@@ -876,7 +959,7 @@ impl Core {
                 if first == b'Z' {
                     self.insert(target, addr, USER)?;
                 } else {
-                    self.remove(target, Some(addr), USER);
+                    self.remove(target, Some(addr), USER)?;
                 }
                 self.reply("OK", link);
             }
@@ -903,16 +986,20 @@ impl Core {
             }
             b'C' => self.legacy(target, b'c', Some(rest), link)?,
             b'S' => self.legacy(target, b's', Some(rest), link)?,
-            b'D' => {
-                self.remove(target, None, USER | STEP | OVER);
-                target.detach();
-                self.done = true;
+            b'D' if rest.is_empty() || rest.starts_with(b";") => {
+                self.leave(target);
                 self.reply("OK", link);
             }
             b'k' if rest.is_empty() => {
-                self.remove(target, None, USER | STEP | OVER);
-                target.kill();
-                self.done = true;
+                // A program the target does not end is left to run on.
+                if target.kill().is_ok() {
+                    let _ = self.remove(target, None, USER | STEP | OVER);
+                    self.done = true;
+                } else {
+                    self.leave(target);
+                }
+                // lldb waits for an answer to `k`.
+                self.reply("X09", link);
             }
             b'v' => {
                 if p == b"vCont?" {
@@ -920,8 +1007,8 @@ impl Core {
                 } else if let Some(actions) = p.strip_prefix(b"vCont") {
                     self.resume(target, actions, link)?;
                 } else if p.starts_with(b"vKill;") {
-                    self.remove(target, None, USER | STEP | OVER);
-                    target.kill();
+                    target.kill().map_err(|_| BAD)?;
+                    let _ = self.remove(target, None, USER | STEP | OVER);
                     self.done = true;
                     self.reply("OK", link);
                 } else {

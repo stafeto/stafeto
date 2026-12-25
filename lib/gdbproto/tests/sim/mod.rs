@@ -8,7 +8,6 @@ use gdbproto::{Fault, Region, Registers, Resume, Stop, Target, arm, signal};
 
 const CODE: u64 = 0x1000;
 const STACK: u64 = 0x8000;
-const BRK: u32 = 0xD420_0000;
 
 /// Two threads over one loop: three instructions that do nothing and a branch
 /// back to the first.
@@ -42,7 +41,7 @@ impl Fake {
 
     fn word(&self, addr: u64) -> Option<u32> {
         if self.breakpoints.contains(&addr) {
-            return Some(BRK);
+            return Some(arm::BRK);
         }
         let i = addr.checked_sub(CODE)? / 4;
         self.code.get(i as usize).copied()
@@ -130,7 +129,10 @@ impl Target for Fake {
         Ok(())
     }
     fn detach(&mut self) {}
-    fn kill(&mut self) {}
+    fn kill(&mut self) -> Result<(), Fault> {
+        // The program was joined.
+        Err(Fault(1))
+    }
     fn region(&mut self, addr: u64) -> Option<Region> {
         [(CODE, true), (STACK, false)]
             .into_iter()

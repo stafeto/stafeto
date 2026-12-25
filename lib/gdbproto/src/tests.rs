@@ -18,6 +18,8 @@ struct Fake {
     breakpoints: BTreeMap<u64, u32>,
     log: Vec<String>,
     attached: bool,
+    /// The breakpoints stay where they are.
+    stuck: bool,
 }
 
 impl Fake {
@@ -41,6 +43,7 @@ impl Fake {
             breakpoints: BTreeMap::new(),
             log: Vec::new(),
             attached: true,
+            stuck: false,
         }
     }
 
@@ -109,6 +112,9 @@ impl Target for Fake {
         Ok(original)
     }
     fn remove_breakpoint(&mut self, addr: u64) -> Result<(), Fault> {
+        if self.stuck {
+            return Err(Fault(16));
+        }
         assert!(self.breakpoints.remove(&addr).is_some(), "removed unknown");
         self.log.push(format!("remove {addr:#x}"));
         Ok(())
@@ -131,8 +137,12 @@ impl Target for Fake {
     fn detach(&mut self) {
         self.log.push("detach".into());
     }
-    fn kill(&mut self) {
+    fn kill(&mut self) -> Result<(), Fault> {
+        if self.attached {
+            return Err(Fault(13));
+        }
         self.log.push("kill".into());
+        Ok(())
     }
     fn region(&mut self, addr: u64) -> Option<Region> {
         [
@@ -420,14 +430,20 @@ fn a_breakpoint_hides_under_the_bytes_it_covers() {
 }
 
 #[test]
-fn the_table_of_breakpoints_fills_up() {
+fn the_table_of_breakpoints_fills_up_and_leaves_room_for_a_step() {
     let mut s = Session::new();
-    for i in 0..BREAKPOINTS_MAX as u64 {
+    s.target.code.resize(128, NOP);
+    s.target.code[100] = 0x54000041; // b.ne .+8
+    s.pc(0, CODE + 4 * 100);
+    let users = BREAKPOINTS_MAX as u64 - 8;
+    for i in 0..users {
         assert_eq!(s.ask(&format!("Z0,{:x},4", CODE + 4 * i)), "OK");
     }
-    assert_eq!(s.ask(&format!("Z0,{:x},4", CODE + 4 * 63)), "OK");
-    s.target.code.resize(128, NOP);
-    assert_eq!(s.ask(&format!("Z0,{:x},4", CODE + 4 * 100)), "E1c");
+    assert_eq!(s.ask(&format!("Z0,{:x},4", CODE)), "OK");
+    assert_eq!(s.ask(&format!("Z0,{:x},4", CODE + 4 * users)), "E1c");
+    s.log();
+    s.go("vCont;s:1");
+    assert_eq!(s.log(), ["insert 0x1198", "insert 0x1194", "resume only 0"]);
 }
 
 #[test]
@@ -689,7 +705,7 @@ fn the_end_of_the_program() {
 }
 
 #[test]
-fn detach_and_kill_take_the_breakpoints_away_first() {
+fn detach_takes_the_breakpoints_away_first() {
     let mut s = Session::new();
     s.ask("Z0,1000,4");
     s.ask("Z0,1008,4");
@@ -697,12 +713,143 @@ fn detach_and_kill_take_the_breakpoints_away_first() {
     assert_eq!(s.ask("D"), "OK");
     assert_eq!(s.log(), ["remove 0x1000", "remove 0x1008", "detach"]);
     assert!(s.server.done());
+    for command in ["D;1", "D;"] {
+        let mut s = Session::new();
+        assert_eq!(s.ask(command), "OK");
+        assert!(s.server.done());
+    }
+    let mut s = Session::new();
+    assert_eq!(s.ask("Dx"), "");
+    assert!(!s.server.done());
+}
+
+#[test]
+fn a_launched_program_is_ended_by_k_and_vkill() {
+    for (command, answer) in [("k", "X09"), ("vKill;1", "OK")] {
+        let mut s = Session::new();
+        s.target.attached = false;
+        s.ask("Z0,1000,4");
+        s.log();
+        assert_eq!(s.ask(command), answer);
+        assert_eq!(s.log(), ["kill", "remove 0x1000"]);
+        assert!(s.server.done());
+    }
+}
+
+#[test]
+fn a_joined_program_refuses_vkill_and_is_detached_by_k() {
     let mut s = Session::new();
     s.ask("Z0,1000,4");
     s.log();
-    assert_eq!(s.raw(&frame(b"k")), b"+");
-    assert_eq!(s.log(), ["remove 0x1000", "kill"]);
+    assert_eq!(s.ask("vKill;1"), "E01");
+    assert_eq!(s.log(), [""; 0]);
+    assert!(!s.server.done());
+    assert_eq!(s.ask("m1000,4"), "1f2003d5");
+    assert_eq!(s.ask("k"), "X09");
+    assert_eq!(s.log(), ["remove 0x1000", "detach"]);
     assert!(s.server.done());
+}
+
+#[test]
+fn a_lost_line_takes_the_breakpoints_away_and_says_nothing() {
+    for running in [false, true] {
+        let mut s = Session::new();
+        s.ask("Z0,1000,4");
+        if running {
+            s.go("c");
+        }
+        s.log();
+        s.server.hang_up(&mut s.target);
+        assert_eq!(s.log(), ["remove 0x1000", "detach"]);
+        assert!(s.server.done());
+        assert_eq!(s.raw(&frame(b"g")), b"");
+        assert_eq!(s.stop(Stop::Trap { thread: 0 }), [""; 0]);
+        s.server.hang_up(&mut s.target);
+        assert_eq!(s.log(), [""; 0]);
+    }
+}
+
+#[test]
+fn the_bytes_of_a_breakpoint_that_is_gone_are_shown_as_they_are() {
+    let mut s = Session::new();
+    s.ask("Z0,1004,4");
+    // The page went and came back with other code.
+    s.target.breakpoints.clear();
+    s.target.code[1] = 0x1122_3344;
+    assert_eq!(s.ask("m1004,4"), "44332211");
+    assert_eq!(s.ask("m1006,1"), "22");
+}
+
+#[test]
+fn a_breakpoint_that_does_not_come_out_is_kept() {
+    let mut s = Session::new();
+    s.ask("Z0,1004,4");
+    s.log();
+    s.target.stuck = true;
+    assert_eq!(s.ask("z0,1004,4"), "E10");
+    // It is still hidden, and a stop there is still ours.
+    assert_eq!(s.ask("m1004,4"), "1f2003d5");
+    s.go("c");
+    s.pc(0, 0x1004);
+    s.stop(Stop::Trap { thread: 0 });
+    assert_eq!(s.ask("C05"), "E01");
+    s.target.stuck = false;
+    assert_eq!(s.ask("z0,1004,4"), "OK");
+    assert_eq!(s.log(), ["resume", "remove 0x1004"]);
+    assert!(s.target.breakpoints.is_empty());
+}
+
+#[test]
+fn a_step_over_a_supervisor_call_lets_the_others_run() {
+    let mut s = Session::new();
+    s.target.code[0] = 0xD4000001; // svc #0
+    s.go("vCont;s:1;c");
+    assert_eq!(s.log(), ["insert 0x1004", "resume"]);
+    // Another thread gets to the same address first.
+    s.pc(2, 0x1004);
+    assert_eq!(s.stop(Stop::Trap { thread: 2 }), [""; 0]);
+    assert_eq!(s.log(), ["remove 0x1004", "insert 0x1008", "resume only 2"]);
+}
+
+#[test]
+fn a_thread_taken_over_a_supervisor_call_does_not_hold_the_others() {
+    let mut s = Session::new();
+    s.target.code[0] = 0xD4000001; // svc #0, stepped by thread 1
+    s.target.code[1] = 0xD4000001; // and the call behind it
+    s.go("vCont;s:1;c");
+    s.log();
+    s.pc(2, 0x1004);
+    assert_eq!(s.stop(Stop::Trap { thread: 2 }), [""; 0]);
+    assert_eq!(s.log(), ["remove 0x1004", "insert 0x1008", "resume"]);
+    // A third thread reaches the temporary breakpoint while that call waits:
+    // the breakpoint of the step goes back and the thread passes it.
+    s.target.threads.insert(5, Registers::default());
+    s.pc(5, 0x1008);
+    assert_eq!(s.stop(Stop::Trap { thread: 5 }), [""; 0]);
+    assert_eq!(s.log(), ["remove 0x1008", "insert 0x1004", "resume"]);
+    // The stepped thread ends its step.
+    s.pc(0, 0x1004);
+    assert_eq!(s.stop(Stop::Trap { thread: 0 }), ["T05thread:1;"]);
+    assert_eq!(s.log(), ["remove 0x1004"]);
+    assert!(s.target.breakpoints.is_empty());
+}
+
+#[test]
+fn an_interrupt_is_not_lost_in_the_trap_of_another_thread() {
+    let mut s = Session::new();
+    s.target.code[0] = 0xD4000001; // svc #0
+    s.go("vCont;s:1;c");
+    s.log();
+    assert_eq!(s.raw(&[3]), b"");
+    s.pc(2, 0x1004);
+    assert_eq!(s.stop(Stop::Trap { thread: 2 }), ["T02thread:3;"]);
+    assert_eq!(s.log(), ["interrupt", "remove 0x1004"]);
+    // The next step is not stopped by it.
+    s.pc(0, CODE);
+    s.go("vCont;s:1;c");
+    s.log();
+    s.pc(2, 0x1004);
+    assert_eq!(s.stop(Stop::Trap { thread: 2 }), [""; 0]);
 }
 
 #[test]

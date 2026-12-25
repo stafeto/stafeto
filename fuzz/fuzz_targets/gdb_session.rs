@@ -6,7 +6,8 @@
 //!
 //! The input is lines. The first one is the code at `0x1000`. After it, `c`
 //! and a body is a packet with its frame and checksum made here, `r` and bytes
-//! go in as they are, and `s` and three bytes are a stop of the process.
+//! go in as they are, `s` and three bytes are a stop of the process, and `h`
+//! is the loss of the line.
 //!
 //! Besides a panic, the run fails when the server sends anything but `+`, `-`
 //! and whole packets, when it asks the target for memory across a page or more
@@ -17,7 +18,7 @@
 
 use gdbproto::packet::{Framer, Input};
 use gdbproto::{
-    CHUNK_MAX, Fault, PACKET_MAX, PAGE, Region, Registers, Resume, Server, Stop, Target,
+    CHUNK_MAX, Fault, PACKET_MAX, PAGE, Region, Registers, Resume, Server, Stop, Target, arm,
 };
 use libfuzzer_sys::fuzz_target;
 use std::collections::BTreeSet;
@@ -62,6 +63,12 @@ impl Target for Fake {
         let part = self.code.get(at..).ok_or(Fault(14))?;
         let n = out.len().min(part.len());
         out[..n].copy_from_slice(&part[..n]);
+        for (i, byte) in out[..n].iter_mut().enumerate() {
+            let at = addr.wrapping_add(i as u64);
+            if self.breakpoints.contains(&(at & !3)) {
+                *byte = arm::BRK.to_le_bytes()[(at % 4) as usize];
+            }
+        }
         Ok(n)
     }
     fn write(&mut self, addr: u64, data: &[u8]) -> Result<(), Fault> {
@@ -80,7 +87,12 @@ impl Target for Fake {
         Ok(0xD503201F)
     }
     fn remove_breakpoint(&mut self, addr: u64) -> Result<(), Fault> {
-        assert!(self.breakpoints.remove(&addr), "a breakpoint never put");
+        assert!(self.breakpoints.contains(&addr), "a breakpoint never put");
+        // Some breakpoints stay while thread 1 is gone.
+        if addr & 0x10 != 0 && !self.threads.contains(&1) {
+            return Err(Fault(16));
+        }
+        self.breakpoints.remove(&addr);
         Ok(())
     }
     fn resume(&mut self, how: Resume) -> Result<(), Fault> {
@@ -94,7 +106,13 @@ impl Target for Fake {
         Ok(())
     }
     fn detach(&mut self) {}
-    fn kill(&mut self) {}
+    fn kill(&mut self) -> Result<(), Fault> {
+        if self.threads.contains(&2) {
+            Err(Fault(1))
+        } else {
+            Ok(())
+        }
+    }
     fn region(&mut self, addr: u64) -> Option<Region> {
         (addr < CODE + 0x1000).then_some(Region {
             start: CODE,
@@ -174,6 +192,7 @@ fuzz_target!(|data: &[u8]| {
         match tag {
             b'c' => server.input(&frame(rest), &mut target, &mut link),
             b'r' => server.input(rest, &mut target, &mut link),
+            b'h' => server.hang_up(&mut target),
             _ => {
                 let [kind, thread, value] = *rest else {
                     continue;
