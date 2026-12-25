@@ -2472,6 +2472,8 @@ pub const POLICY_TAIL: u64 = 1 << 8;
 /// A set of CPUs is one 64-bit word in every system call, record and layout:
 /// bit `n` is CPU `n`, for CPUs 0 to 63. The word always describes these 64
 /// CPUs and its meaning never changes, whatever the count the kernel starts.
+/// For `process_create` x8, 0 is the creator's set and a bit outside that set
+/// is ACCESS_DENIED.
 pub const fn first_cpus(n: usize) -> u64 {
     match n {
         0 => 0,

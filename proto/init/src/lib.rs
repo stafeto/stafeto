@@ -162,8 +162,8 @@
 //! of the CPUs from `first`, at most `count` (and `BUDGET_SHARES_MAX`) of them;
 //! the reply is the status u32, a zero u32, `BudgetSharesHead` and `head.count`
 //! entries of `BudgetShare` (the total POSIX threads may take of the CPU and
-//! what they take now, in parts per million). The form has no width: the kernel
-//! starts 8 CPUs at most. Only the process service may ask (BAD_STATE for any
+//! what they take now, in parts per million). The form holds up to 64
+//! CPUs. Only the process service may ask (BAD_STATE for any
 //! other caller); INVALID_ARGS for a body off the rules, LIMIT_REACHED
 //! (`FULL_SHARE`) for a share that is gone, UnknownMethod (proto_wire) for a
 //! number that is no operation, so that a later layer can probe for one. In
@@ -189,7 +189,8 @@ use proto_wire::{HEADER_LEN, Header, NAME_LEN, Name, Reader, Status, Writer};
 pub const SERIALS: u16 = 15;
 
 /// The version of the protocol, in the header of each request. Version 2:
-/// BUDGET (number 13).
+/// BUDGET (number 13). Version 3: the CPU set of an adoption is a last word of
+/// 64 bits.
 pub const VERSION: u16 = 3;
 
 /// The methods of init with their numbers.

@@ -1810,7 +1810,7 @@ impl Init {
             program: Name::new(record.program.as_bytes()).expect("a checked table has names"),
             free: table::free_of(record),
         };
-        // The reply has room for the 56 bytes of an adoption.
+        // The reply has room for the 64 bytes of an adoption.
         let _ = adoption.write(w);
         self.entries[place].ticket = ticket;
         self.entries[place].witness = witness;

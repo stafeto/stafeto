@@ -246,7 +246,7 @@ pub mod sporadic;
 /// PIPE, NET and ENTROPY join TERMINAL as the marks of a service that sends
 /// its root with Register. Version 21: the deadline of a timer armed with
 /// ARMED_REALTIME is calendar time, and CLOCK_STEP (timer operation 8) is
-/// gone.
+/// gone. Version 22: the CPU set of Create is a last word of 64 bits.
 pub const VERSION: u16 = 22;
 
 /// The bytes of the name a record keeps for `ps` (the last component of
@@ -992,8 +992,11 @@ impl Change {
 /// | 12 | ceiling |
 /// | 13 | priority |
 /// | 14 | root: 0 or 1 |
-/// | 15 | CPU mask |
+/// | 15 | 0 |
 /// | 16..24 | ticket |
+/// | 24..40 | name |
+/// | 40..48 | the level `free` |
+/// | 48..56 | CPU set |
 ///
 /// The CPU mask is the CPUs the process's threads run on (kernel spec 8,
 /// `process_create` x8): the service passes it on to its children, fork,
@@ -1027,7 +1030,8 @@ impl Create {
     }
 
     /// BAD_SIZE out of the layout; a ceiling or priority past 63, a
-    /// priority above the ceiling or a root byte past 1 too.
+    /// priority above the ceiling, a root byte past 1 or a byte 15 that is not
+    /// zero too.
     pub fn read(mut r: Reader<'_>) -> Result<Self, Status> {
         let quota = r.u64()?;
         let handle_limit = r.u32()?;
