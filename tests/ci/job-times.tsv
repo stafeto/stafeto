@@ -47,6 +47,7 @@
 289	fstack-device
 261	layer-posix copy breaks
 264	layer-steps break no-quiesce
+264	layer-steps break freeze-admits
 193	net-cwrelay off
 279	layer-posix freeze breaks
 235	layer-posix breaks

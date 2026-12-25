@@ -133,8 +133,8 @@ pub const CHECKS: [&str; 26] = [
     QUIESCE_CHECK,
 ];
 
-/// The check of the rollback that meets steady writes (stafeto#853).
-const QUIESCE_CHECK: &str = "a rollback that meets steady writes ends and the writes go on";
+/// The check of the rollback and the freeze that meet steady writes (stafeto#853, stafeto#1404).
+const QUIESCE_CHECK: &str = "a rollback and a freeze end beside steady writes, which go on";
 
 /// The checks of the stack of layers, which need the copy (they run with it).
 const FROZEN_CHECKS: [&str; 8] = [
@@ -160,7 +160,7 @@ const SEAL_CHECKS: [&str; 6] = [
 
 /// The deliberate breaks, and whether the step gate must catch the break itself (the walk of the
 /// whole layer in one step is also caught by the watch of init, which kills the silent service).
-pub const BREAKS: [(&str, bool); 12] = [
+pub const BREAKS: [(&str, bool); 13] = [
     ("break-layerd-one-step", false),
     ("break-layerd-slots", true),
     // The compaction of the arena of names in one step.
@@ -178,6 +178,9 @@ pub const BREAKS: [(&str, bool); 12] = [
     // No job is held for a ROLLBACK that waits for the jobs in flight: under the steady writes of
     // the last check it does not start, and the probe fails by its time limit (`QUIESCE_CHECK`).
     ("break-layerd-no-quiesce", false),
+    // No job is held for a FREEZE alone: beside the same writes it waits its 10 s out and is
+    // refused, so the last check fails (stafeto#1404).
+    ("break-layerd-freeze-admits", false),
     // A STAT or an ACCESS of a short path asks the data file service in the step of its request:
     // the limit of the calls of a step (`ratchet`) catches it; the step gate stays quiet.
     ("break-layerd-stat-in-request", false),
@@ -438,6 +441,18 @@ fn read_checks(lines: &[String], copy: bool, seal: bool) -> Result<(), String> {
     {
         return Err(
             "layer-steps: the service held no new job for the rollback (no line `a rollback holds new jobs`)"
+                .into(),
+        );
+    }
+    // The freeze beside the same writers (stafeto#1404).
+    if copy
+        && seal
+        && !lines
+            .iter()
+            .any(|l| l.contains("layerd: a freeze holds new jobs, "))
+    {
+        return Err(
+            "layer-steps: the service held no new job for the freeze (no line `a freeze holds new jobs`)"
                 .into(),
         );
     }
@@ -1245,6 +1260,7 @@ pub fn breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(), String>
             "break-layerd-hash-in-loop"
                 | "break-layerd-commit-budgeted"
                 | "break-layerd-no-quiesce"
+                | "break-layerd-freeze-admits"
         );
         // The STAT in the step of its request shows without the copy and the seal.
         let ratchet_only = matches!(
@@ -1295,6 +1311,21 @@ pub fn breaks(machine: &qemu::Machine, only: Option<&str>) -> Result<(), String>
                 Err(why) if why.contains("held no new job") => {
                     println!(
                         "layer-steps breaks: {feature} is caught: the service held no new job for the rollback in {seconds} s"
+                    );
+                }
+                other => {
+                    return Err(format!(
+                        "layer-steps breaks: {feature} passed the check {QUIESCE_CHECK:?}: {other:?}"
+                    ));
+                }
+            }
+            continue;
+        }
+        if feature == "break-layerd-freeze-admits" {
+            match read_lines(&output.lines) {
+                Err(why) if why.contains(QUIESCE_CHECK) || why.contains("for the freeze") => {
+                    println!(
+                        "layer-steps breaks: {feature} is caught by the freeze beside the writers ({why}) in {seconds} s"
                     );
                 }
                 other => {
@@ -1784,6 +1815,9 @@ mod tests {
         // Nor does it pass when the service held no job for the rollback of the last check.
         assert!(read_lines(&lines).unwrap_err().contains("held no new job"));
         lines.push("layerd: a rollback holds new jobs, 3 in flight".to_owned());
+        // Nor when it held none for the freeze that follows.
+        assert!(read_lines(&lines).unwrap_err().contains("for the freeze"));
+        lines.push("layerd: a freeze holds new jobs, 2 in flight".to_owned());
         assert!(read_lines(&lines).is_ok());
         lines.remove(3);
         assert!(read_lines(&lines).is_err());
