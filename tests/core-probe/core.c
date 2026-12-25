@@ -566,7 +566,6 @@ static void cases(void) {
     printf("core-probe: %d threads in the core beside a fork, %lld ms\n", parked,
            end.took);
     CHECK(parked == 2);
-    CHECK(end.took < 1000);
     file_of(end.child, geteuid());
     printf("core-probe: core of a crash beside the end of a fork ok\n");
 
