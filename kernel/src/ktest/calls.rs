@@ -3840,6 +3840,15 @@ pub fn upcall_return_keeps_unimplemented_flags_off(_: &Boot) -> Result<(), &'sta
     })
 }
 
+/// Waits until the counter reads later than `start`, so that an interval
+/// that begins after this call has a later start. An emulator's counter may
+/// move in steps of a microsecond, which a short path of the kernel fits in.
+fn counter_past(start: u64) {
+    while timer::now() <= start {
+        core::hint::spin_loop();
+    }
+}
+
 /// A long call polls for an interrupt between two portions (spec 7.7);
 /// that poll ends the interval of its entry (KERNEL_STATS x9) and the next
 /// portion starts one of its own: in `run_portions` on the call's own
@@ -3852,6 +3861,7 @@ pub fn long_call_polls_end_the_entry_interval(_: &Boot) -> Result<(), &'static s
         let begun = timer::now();
         sched::entry_started();
         let initial_start = sched::entry_timing().0;
+        counter_past(initial_start);
         let made = make_memory(c, 20);
         let whole = timer::now() - begun;
         let (start, longest) = sched::entry_timing();
@@ -3893,6 +3903,7 @@ pub fn long_call_polls_end_the_entry_interval(_: &Boot) -> Result<(), &'static s
         })?;
         sched::entry_started();
         let initial_start = sched::entry_timing().0;
+        counter_past(initial_start);
         c.again(Call::ClockNow.number());
         let (start, _) = sched::entry_timing();
         // As exit_loop polls after the call.
@@ -14851,6 +14862,7 @@ fn takes_a_notification(h: &Holder) -> Result<(), &'static str> {
 pub fn a_request_that_queues_lifts_a_server_that_took_a_notification(
     _: &Boot,
 ) -> Result<(), &'static str> {
+    const SERVER_OWN: u64 = 20_000_000;
     with_holder(true, |h, others| {
         takes_a_notification(h)?;
         let t2 = *others[0].insert(running_at(h.client, 40)?);
@@ -14877,17 +14889,17 @@ pub fn a_request_that_queues_lifts_a_server_that_took_a_notification(
         )
     })?;
     // The post that finds the receiver waiting takes it the same way.
-    with_holder(true, |h, others| {
+    // The server's budget is long here, SERVER_OWN of each ten: a host that
+    // stops this CPU spends none of it that counts, and the replenishments
+    // that its debt moves stay seconds ahead of the clock `notify` reads.
+    with_holder_of(true, SERVER_OWN, |h, others| {
         h.reply()?;
         channel::receive(h.r, h.channel, true).map_err(|_| "the server did not wait")?;
         // It owes its budget away while it waits (the debt of a request it
         // lent to), and the post wakes it in the background.
-        // A slow host may have spent the budget before the receive, so the
-        // check compares with the state before the debt.
-        let before = is_demoted(h.r);
         // SAFETY: the server waits; the scheduler's threads are alive.
-        sched::locked(|k| unsafe { k.s.owe(h.r, 20 * SERVER_C) });
-        check(is_demoted(h.r) == before, "a debt moved a waiting server")?;
+        sched::locked(|k| unsafe { k.s.owe(h.r, 2 * SERVER_OWN) });
+        check(!is_demoted(h.r), "a debt moved a waiting server")?;
         channel::notify(h.channel, 1, CAUSE).map_err(|_| "no notification")?;
         check(
             level_of(h.r) == 1,
