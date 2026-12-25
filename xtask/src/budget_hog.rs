@@ -710,6 +710,35 @@ fn kernel_breaks() -> Result<(), String> {
         }
         println!("budget-breaks: {what} is caught");
     }
+    weight_breaks()
+}
+
+/// The rows of the stage Threads of a teardown (xtask `THREADS_ROWS`) catch each break of the
+/// weight of a thread.
+fn weight_breaks() -> Result<(), String> {
+    for (variant, row, what) in [
+        (
+            Variant::ThreadsBudgetWeightTest,
+            "threads_budget=",
+            "a thread with a budget weighed as one with none",
+        ),
+        (
+            Variant::ThreadsEventWeightTest,
+            "threads_event=",
+            "a budget with an event in a heap weighed as one with none",
+        ),
+    ] {
+        let a = build(variant)?;
+        match crate::threads_rows_of(&a) {
+            Err(e) if e.contains(row) => println!("budget-breaks: {what} is caught ({e})"),
+            Err(e) => {
+                return Err(format!(
+                    "the kernel with {what} failed for another reason: {e}"
+                ));
+            }
+            Ok(()) => return Err(format!("the kernel with {what} passed its rows")),
+        }
+    }
     Ok(())
 }
 

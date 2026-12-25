@@ -1851,11 +1851,13 @@ const WINDOW_ROWS: [&str; 7] = [
 const UPCALL_ROWS: [&str; 5] = ["interrupt", "bind", "control", "request", "return"];
 /// The rows of the line of `teardown_portions_are_measured`, in its order
 /// (spec 15.3): the term B of the out-of-tree measurement is the longest of them.
-const TEARDOWN_ROWS: [&str; 10] = [
+const TEARDOWN_ROWS: [&str; 12] = [
     "buffers",
     "shell",
     "end_call",
     "threads_ready",
+    "threads_budget",
+    "threads_event",
     "teardown_threads",
     "child_threads",
     "session_buffers",
@@ -2481,10 +2483,16 @@ enum Variant {
     /// (`cargo xtask lent-breaks`, and `budget-breaks`).
     LentLevelTest,
     LentNoticeTest,
+    /// A stage Threads of a teardown that weighs a budget as nothing
+    /// (`break-threads-budget-weight`): the row `threads_budget` must catch it.
+    ThreadsBudgetWeightTest,
+    /// One that weighs an event of a budget in a heap as nothing
+    /// (`break-threads-event-weight`): the row `threads_event` must catch it.
+    ThreadsEventWeightTest,
 }
 
 impl Variant {
-    const ALL: [Variant; 154] = [
+    const ALL: [Variant; 156] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2639,6 +2647,8 @@ impl Variant {
         Variant::LiftAgainReplyTest,
         Variant::LentLevelTest,
         Variant::LentNoticeTest,
+        Variant::ThreadsBudgetWeightTest,
+        Variant::ThreadsEventWeightTest,
     ];
 
     fn feature(self) -> Option<&'static str> {
@@ -2807,6 +2817,8 @@ impl Variant {
             Variant::LogWakeBreakEl0 => Some("ktest,el0-half,break-log-wake"),
             Variant::LentLevelTest => Some("ktest,break-lent-level"),
             Variant::LentNoticeTest => Some("ktest,break-lent-notice"),
+            Variant::ThreadsBudgetWeightTest => Some("icount,break-threads-budget-weight"),
+            Variant::ThreadsEventWeightTest => Some("icount,break-threads-event-weight"),
         }
     }
 
@@ -2988,6 +3000,8 @@ impl Variant {
             Variant::LogPostInCallBreakTest => "stafeto-ktest-log-post-in-call-break",
             Variant::LentLevelTest => "stafeto-ktest-lent-level",
             Variant::LentNoticeTest => "stafeto-ktest-lent-notice",
+            Variant::ThreadsBudgetWeightTest => "stafeto-ktest-threads-budget-weight",
+            Variant::ThreadsEventWeightTest => "stafeto-ktest-threads-event-weight",
             Variant::LogWakeBreakEl0 => "stafeto-ktest-el0-log-wake-break",
         }
     }
@@ -10441,6 +10455,16 @@ const _: () = assert!(KERNEL_B_MAX < TERM_B);
 /// instructions a thread for the 12 of the portion. The path of a thread
 /// that is ready stays one take of `OBJ`. The reviewer of the kernel decides
 /// whether it stays.
+/// `THREADS_READY_MAX` 3 200 -> `THREADS_MAX` 3 500 (#1321): the limit no longer follows the
+/// measure. A portion of the stage Threads is one section under `OBJ`, which the rule for the
+/// size of a portion holds to 3 500 instructions (spec 7.7); a row is that section and about
+/// 200 instructions outside it, so a row under 3 500 keeps the section under 3 500, below
+/// `CLEANUP_HOLD_MAX` 3 800 and `OBJ_HOLD_MAX` 4 000. It holds three rows: threads with no
+/// budget, with budgets with no event, and with budgets whose events are in a full heap. The
+/// stage weighs a thread by what its end does (kernel/src/process/teardown.rs, `exit_units`).
+/// The rules 2 and 4 below leave these rows out: the measured values stand in `THREADS_ROWS`,
+/// and a change that adds more than 48 instructions (4 a thread) to one of them says why in a
+/// line here, with the new value. xtask prints the difference and does not fail on it.
 /// `NULL_MAX` 266 -> 271 (SMP stage 1): the gate of a process, the atomic
 /// reads of the scheduler's decision and the upcall state under the
 /// scheduler lock moved the null call from 263 to 267 instructions (the
@@ -10462,8 +10486,7 @@ const _: () = assert!(KERNEL_B_MAX < TERM_B);
 ///    the constant in the same commit, with a line here: the new number,
 ///    the commit, the reason.
 /// 2. When the source of the path did not change (the compiler moved the
-///    code) and the excess is at most `NULL_SLACK` for `null`,
-///    `THREADS_READY_SLACK` for `threads_ready` (one instruction a thread)
+///    code) and the excess is at most `NULL_SLACK` for `null`
 ///    the author raises it with that line; a larger excess or a changed
 ///    path needs the decision of the reviewer of the kernel (for the S5
 ///    rows, which stand 10 % above the measure, of the realtime reviewer:
@@ -10498,7 +10521,13 @@ const B4_TAKES_ENFORCED: bool = true;
 /// limit keeps above the measure.
 const OBJ_HOLD_SLACK: u64 = 500;
 const OBJ_HOLD_KEEP: u64 = 250;
-const THREADS_READY_MAX: u64 = 3_200;
+const THREADS_MAX: u64 = 3_500;
+/// The rows of `teardown portions` that `THREADS_MAX` holds, each with its measured value.
+const THREADS_ROWS: [(&str, u64); 3] = [
+    ("threads_ready", 3_220),
+    ("threads_budget", 2_490),
+    ("threads_event", 2_462),
+];
 const S5_ICOUNT_MAX: u64 = 3_063;
 /// S5x on the real processor (SMP stage 6): the median of 200 requests for the handler of a
 /// thread on another CPU, with the target waiting in WFI and with a lower thread on its CPU, in
@@ -10737,9 +10766,7 @@ const S4_ICOUNT_MAX: u64 = 3_478;
 const NULL_SLACK: u64 = 16;
 /// The room each guard keeps above its measure when it is set or lowered.
 const NULL_KEEP: u64 = 4;
-const THREADS_READY_KEEP: u64 = 4;
 const S5_ICOUNT_KEEP: u64 = 279;
-const THREADS_READY_SLACK: u64 = 128;
 const S5_ICOUNT_SLACK: u64 = 300;
 
 /// The most one step of a service may take (one READ_INTO of up to
@@ -16762,6 +16789,11 @@ fn measured_tests(
             println!("{what} ticks on {}: {}", m.name, rows_of(rows, &ticks));
             measured.push((what, rows, ticks));
         }
+        let (_, _, ticks) = measured
+            .iter()
+            .find(|(what, ..)| *what == "teardown portions")
+            .ok_or("no teardown portions measured")?;
+        check_threads_rows(m.name, ticks)?;
         *holds = obj_holds(&lines)?;
         check_obj_hold(m.name, holds)?;
         check_cleanup_sections(m.name, &lines)?;
@@ -16779,7 +16811,7 @@ fn measured_tests(
         let limit = if matches!(variant, Variant::TestDetail) {
             baseline.ready + 44 + 12
         } else {
-            THREADS_READY_MAX
+            THREADS_MAX
         };
         let room = guard_margin("teardown portions", rows, ticks, "threads_ready", limit)?;
         if matches!(variant, Variant::TestIcountStamps) {
@@ -16798,16 +16830,6 @@ fn measured_tests(
                     ));
                 }
             }
-        }
-        println!("threads_ready margin on {}: {room} of {limit}", m.name);
-        if let Some(hint) = guard_lower_hint(
-            "THREADS_READY_MAX",
-            room,
-            THREADS_READY_SLACK,
-            THREADS_READY_MAX,
-            THREADS_READY_KEEP,
-        ) {
-            println!("{hint}");
         }
     }
     match variant {
@@ -17200,10 +17222,34 @@ fn guard_margin(
         .ok_or_else(|| format!("{what} {row}={n} is {} past its guard {max}", n - max))
 }
 
+/// The rows of the stage Threads of the image `a` of the kernel tests under -icount, judged as
+/// `kernel_tests` judges them: for the breaks of their weights.
+pub(crate) fn threads_rows_of(a: &Artifacts) -> Result<(), String> {
+    let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
+    cmd.args(qemu::HEADLESS);
+    cmd.args(qemu::ICOUNT);
+    let o = qemu::run_until(cmd, Duration::from_secs(300), None)?;
+    let ticks = ticks_of(&o.lines, "teardown portions", &TEARDOWN_ROWS)?;
+    check_threads_rows(qemu::VIRT.name, &ticks)
+}
+
+/// The rows `THREADS_ROWS` of `teardown portions` against `THREADS_MAX`: prints the room of
+/// each and how far it stands from its recorded value.
+fn check_threads_rows(name: &str, ticks: &[u64]) -> Result<(), String> {
+    for (row, recorded) in THREADS_ROWS {
+        let room = guard_margin("teardown portions", &TEARDOWN_ROWS, ticks, row, THREADS_MAX)?;
+        let now = THREADS_MAX - room;
+        println!(
+            "{row} margin on {name}: {room} of {THREADS_MAX}, {:+} from the recorded {recorded}",
+            now as i64 - recorded as i64
+        );
+    }
+    Ok(())
+}
+
 /// The line that asks to lower the guard `name` when its `room` under `max`
 /// is larger than `slack`: the new number is the measure plus `keep` ticks,
-/// the room the rule of that guard keeps (`NULL_KEEP` and `THREADS_READY_KEEP`
-/// 4, `S5_ICOUNT_KEEP` 279, 10 % of the measure).
+/// the room the rule of that guard keeps (`NULL_KEEP` 4, `S5_ICOUNT_KEEP` 279, 10 % of the measure).
 fn guard_lower_hint(name: &str, room: u64, slack: u64, max: u64, keep: u64) -> Option<String> {
     (room > slack).then(|| format!("lower {name} to {}", max - room + keep))
 }
@@ -22020,21 +22066,21 @@ mod tests {
             error.contains(&format!("null={}", NULL_MAX + 1)) && error.contains("1 past"),
             "{error}"
         );
-        let mut teardown = [0; 10];
+        let mut teardown = [0; 12];
         teardown[TEARDOWN_ROWS
             .iter()
             .position(|r| *r == "threads_ready")
-            .unwrap()] = THREADS_READY_MAX + 8;
+            .unwrap()] = THREADS_MAX + 8;
         let error = guard_margin(
             "teardown portions",
             &TEARDOWN_ROWS,
             &teardown,
             "threads_ready",
-            THREADS_READY_MAX,
+            THREADS_MAX,
         )
         .unwrap_err();
         assert!(
-            error.contains(&format!("threads_ready={}", THREADS_READY_MAX + 8)),
+            error.contains(&format!("threads_ready={}", THREADS_MAX + 8)),
             "{error}"
         );
         assert!(guard_margin("x", &NORMAL_BUILD_ROWS, &[0; 5], "none", 1).is_err());
@@ -22055,19 +22101,6 @@ mod tests {
         assert_eq!(
             guard_lower_hint("NULL_MAX", 17, NULL_SLACK, NULL_MAX, NULL_KEEP),
             Some(format!("lower NULL_MAX to {}", NULL_MAX - 13))
-        );
-        assert_eq!(
-            guard_lower_hint(
-                "THREADS_READY_MAX",
-                129,
-                THREADS_READY_SLACK,
-                THREADS_READY_MAX,
-                THREADS_READY_KEEP
-            ),
-            Some(format!(
-                "lower THREADS_READY_MAX to {}",
-                THREADS_READY_MAX - 129 + THREADS_READY_KEEP
-            ))
         );
         // S5 keeps 10 % above its measure: a measure 301 under the number
         // (room 301) asks for the measure plus 279, which leaves room 279.

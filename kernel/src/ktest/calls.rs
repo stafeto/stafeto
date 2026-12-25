@@ -7665,6 +7665,11 @@ pub fn windows_of_the_running_process_are_counted(_: &Boot) -> Result<(), &'stat
 ///   of each, as when a program closed its handle to a thread it made:
 ///   each thread goes on the cleanup queue; the longer of the threads on
 ///   one level and on a level each, 1-63 in turn (`Crowd::Ready`);
+/// - threads_budget: the same with threads that each have a budget with no
+///   event, on the levels 1-63 in turn;
+/// - threads_event: the same with abi::MAX_THREADS threads of one level whose
+///   budgets ran out, their events in the heap of that level, full
+///   (`fill_heaps`): the costliest end of a thread for this stage;
 /// - teardown_threads: the same with the senders of end_call;
 /// - child_threads: the longest portion of the teardown of a parent whose
 ///   child has abi::MAX_THREADS such senders, its stage Stop ending the
@@ -7678,8 +7683,8 @@ pub fn windows_of_the_running_process_are_counted(_: &Boot) -> Result<(), &'stat
 /// - session_handles: the longest portion of the stage Handles of a chunk
 ///   of the last copies of sessions, each waking a receiver, half the
 ///   chunk a portion (session_handles_ticks);
-/// - teardown_any: the longest portion of any kind in the four teardowns
-///   of the rows above, the threads' own cleanup included.
+/// - teardown_any: the longest portion of any kind in the teardowns of the
+///   rows above, the threads' own cleanup included.
 ///
 /// The two session rows are the cases the portions are sized by
 /// (BUFFERS_PORTION, HANDLES_PORTION). Every row but `threads` is compared
@@ -7759,15 +7764,48 @@ pub fn teardown_portions_are_measured(_: &Boot) -> Result<(), &'static str> {
     cleanup::drain();
     let session_buffers = session_buffers_ticks()?;
     let session_handles = session_handles_ticks()?;
-    let (_, one_level, any_one) = threads_teardown(Crowd::Ready { spread: false }, false)?;
-    let (_, spread, any_spread) = threads_teardown(Crowd::Ready { spread: true }, false)?;
+    let (_, one_level, any_one, chunks_one) =
+        threads_teardown(Crowd::Ready { spread: false }, false)?;
+    let (_, spread, any_spread, chunks_spread) =
+        threads_teardown(Crowd::Ready { spread: true }, false)?;
+    let budgets = crate::budget::in_use();
+    let places = timers::in_use();
+    let (_, budgeted, any_budgeted, chunks_budgeted) =
+        threads_teardown(Crowd::Budgeted { spent: false }, false)?;
+    let (_, event, any_event, chunks_event) =
+        threads_teardown(Crowd::Budgeted { spent: true }, false)?;
     let ready = one_level.max(spread);
-    let (end_call, senders, any_senders) = threads_teardown(Crowd::Senders, false)?;
-    let (_, child, any_child) = threads_teardown(Crowd::Senders, true)?;
-    let any = any_one.max(any_spread).max(any_senders).max(any_child);
+    let (end_call, senders, any_senders, chunks_senders) = threads_teardown(Crowd::Senders, false)?;
+    let (_, child, any_child, chunks_child) = threads_teardown(Crowd::Senders, true)?;
+    let any = any_one
+        .max(any_spread)
+        .max(any_senders)
+        .max(any_child)
+        .max(any_budgeted)
+        .max(any_event);
+    check(
+        chunks_one
+            .max(chunks_spread)
+            .max(chunks_senders)
+            .max(chunks_child)
+            <= 22,
+        "the stage Threads took more than 22 portions with no budget",
+    )?;
+    check(
+        chunks_budgeted <= 39,
+        "the stage Threads took more than 39 portions with budgets",
+    )?;
+    check(
+        chunks_event <= abi::MAX_THREADS.into(),
+        "the stage Threads took more portions than it has threads",
+    )?;
+    check(
+        (crate::budget::in_use(), timers::in_use()) == (budgets, places),
+        "a budget or a place of a timer of the measurements stayed",
+    )?;
     kprintln!("threads ready ticks: one_level={one_level} spread={spread}");
     kprintln!(
-        "teardown portions ticks: buffers={buffers} shell={shell} end_call={end_call} threads_ready={ready} teardown_threads={senders} child_threads={child} session_buffers={session_buffers} session_handles={session_handles} teardown_any={any} threads={}",
+        "teardown portions ticks: buffers={buffers} shell={shell} end_call={end_call} threads_ready={ready} threads_budget={budgeted} threads_event={event} teardown_threads={senders} child_threads={child} session_buffers={session_buffers} session_handles={session_handles} teardown_any={any} threads={}",
         abi::MAX_THREADS
     );
     check(
@@ -8009,6 +8047,13 @@ enum Crowd {
     /// `spread` on the levels 1-63 in turn, so that a thread that leaves
     /// is more often the last of its level and clears its bit.
     Ready { spread: bool },
+    /// Each is ready and has a budget of the service, whose last reference the
+    /// binding holds. Not `spent`: the threads on the levels 1-63 in turn, no
+    /// budget with an event. `spent`: all at FIRE_LEVEL, each budget used up,
+    /// its event in the heap of that level, which the system's timers fill
+    /// (`fill_heaps`); the newest thread, which the stage takes first, ran out
+    /// first, so each thread that leaves takes the root of the heap away.
+    Budgeted { spent: bool },
     /// The newest runs, as the caller of process_exit or a faulting thread
     /// does; each other waits in send through a session of a channel of its
     /// own of a service, the only copy of which its request holds. The
@@ -8027,7 +8072,7 @@ enum Crowd {
 /// the threads, and of the longest portion of the whole teardown, the
 /// threads' own cleanup included (KERNEL_STATS x5).
 #[cfg(feature = "icount")]
-fn threads_teardown(crowd: Crowd, as_child: bool) -> Result<(u64, u64, u64), &'static str> {
+fn threads_teardown(crowd: Crowd, as_child: bool) -> Result<(u64, u64, u64, u64), &'static str> {
     let service =
         process::create_root(QUOTA, 2 * abi::MAX_THREADS, CEILING).map_err(|_| "no service")?;
     let parent = if as_child {
@@ -8040,7 +8085,18 @@ fn threads_teardown(crowd: Crowd, as_child: bool) -> Result<(u64, u64, u64), &'s
         None => process::create_root(QUOTA, 16, CEILING),
     };
     let took = made.map_err(|_| "no process").and_then(|p| {
-        let took = fill_crowd(p, service, crowd).and_then(|()| {
+        let mut payers = [None; FIRE_PAYERS];
+        let took = match crowd {
+            Crowd::Budgeted { spent } => fill_budgets(p, service, spent).and_then(|()| {
+                if spent {
+                    fill_heaps(service, &mut payers)
+                } else {
+                    Ok(())
+                }
+            }),
+            _ => fill_crowd(p, service, crowd),
+        };
+        let took = took.and_then(|()| {
             cleanup::take_longest();
             let start = timer::now();
             // SAFETY: the test holds the process or its parent; their
@@ -8048,6 +8104,7 @@ fn threads_teardown(crowd: Crowd, as_child: bool) -> Result<(u64, u64, u64), &'s
             unsafe { process::end(parent.unwrap_or(p), ProcessState::Killed, CAUSE) };
             let end_call = timer::now() - start;
             let mut threads = 0;
+            let mut chunks = 0;
             for _ in 0..1024 {
                 if cleanup::top().is_none() {
                     break;
@@ -8057,11 +8114,17 @@ fn threads_teardown(crowd: Crowd, as_child: bool) -> Result<(u64, u64, u64), &'s
                 cleanup::portion();
                 if at_threads {
                     threads = threads.max(timer::now() - start);
+                    chunks += 1;
                 }
             }
             check(cleanup::top().is_none(), "the teardown did not end")?;
-            Ok((end_call, threads, cleanup::take_longest()))
+            Ok((end_call, threads, cleanup::take_longest(), chunks))
         });
+        for p in payers.into_iter().flatten() {
+            // SAFETY: the measurement owns the payer's reference; its timers
+            // go with its handles.
+            unsafe { process::release(p, CAUSE) };
+        }
         // SAFETY: the measurement owns the process reference.
         unsafe { process::release(p, CAUSE) };
         took
@@ -8123,6 +8186,111 @@ fn fill_crowd(
 
 /// A new thread of `p` that the scheduler runs: it starts, and it is what
 /// the scheduler picks next, so that a call made for it runs as its own.
+fn fill_budgets(
+    p: NonNull<Process>,
+    service: NonNull<Process>,
+    spent: bool,
+) -> Result<(), &'static str> {
+    let mut threads = [None; abi::MAX_THREADS as usize];
+    let mut budgets = [None; abi::MAX_THREADS as usize];
+    let made = (0..threads.len()).try_for_each(|i| {
+        let level = if spent {
+            FIRE_LEVEL
+        } else {
+            1 + (i % 63) as u8
+        };
+        let t =
+            thread::create(p, USER_VA, USER_VA, 0, level, Policy::Fifo).map_err(|_| "no thread")?;
+        threads[i] = Some(t);
+        // 100 us for each second: no replenishment comes due during the test.
+        let second = timer::frequency();
+        let b = crate::budget::create(service, 0, second / 10_000, second, 1, 4, None)
+            .map_err(|_| "no budget")?;
+        budgets[i] = Some(b);
+        let _section = crate::obj::lock();
+        crate::budget::bind(t, b).map_err(|_| "a budget did not bind")
+    });
+    let made = made.and_then(|()| {
+        for t in threads.iter().rev().flatten() {
+            thread::start(*t).map_err(|_| "a thread did not start")?;
+        }
+        if !spent {
+            return Ok(());
+        }
+        for t in threads.iter().rev().flatten() {
+            // SAFETY: the scheduler's threads are alive.
+            let picked = sched::locked(|k| unsafe { k.s.pick(timer::now(), None) });
+            check(
+                matches!(picked, kcore::sched::Decision::Run(r) if r == *t),
+                "a thread did not run",
+            )?;
+            // 125 us on, past the budget.
+            let at = timer::now() + timer::frequency() / 8_000;
+            // SAFETY: as above.
+            sched::locked(|k| unsafe { k.s.tick(at) });
+        }
+        check(
+            budgets
+                .iter()
+                .flatten()
+                .all(|&b| crate::budget::entry_deadline(b).is_some()),
+            "a budget that ran out has no event in the heap",
+        )
+    });
+    for t in threads.into_iter().flatten() {
+        // SAFETY: the measurement's reference goes; a started thread is the
+        // kernel's, whose reference is then the last.
+        unsafe { thread::release(t, CAUSE) };
+    }
+    for b in budgets.into_iter().flatten() {
+        // SAFETY: the reference `create` handed out goes.
+        unsafe { crate::budget::release(b, CAUSE) };
+    }
+    made
+}
+
+/// The heaps as full as the system lets them be: one timer of `owner` at each
+/// level but FIRE_LEVEL, and every place the system has left at FIRE_LEVEL, in
+/// timers of `payers`, all due long after the test ends.
+#[cfg(feature = "icount")]
+fn fill_heaps(
+    owner: NonNull<Process>,
+    payers: &mut [Option<NonNull<Process>>; FIRE_PAYERS],
+) -> Result<(), &'static str> {
+    let far = timer::now() + 1_000_000_000;
+    // A channel has MAX_SLOTS places for its sources: several.
+    let mut channels = [None; kcore::timer::FIRE_PORTION];
+    for ch in &mut channels {
+        *ch = Some(owned_channel(owner)?);
+    }
+    let channels = channels.map(|ch| ch.expect("a channel"));
+    let levels = owned_channel(owner)?;
+    for l in 0..kcore::timer::LEVELS as u8 {
+        if l + 1 != FIRE_LEVEL {
+            held_timer(owner, levels, l + 1, 2 * far + u64::from(l))?;
+        }
+    }
+    let mut n = 0;
+    for payer in payers.iter_mut() {
+        let p = process::create_root(QUOTA, 256, CEILING).map_err(|_| "no payer")?;
+        *payer = Some(p);
+        for _ in 0..abi::MAX_TIMERS {
+            if timers::in_use() + crate::budget::in_use() == abi::MAX_SYSTEM_TIMERS as usize {
+                return Ok(());
+            }
+            held_timer(
+                p,
+                channels[n as usize % channels.len()],
+                FIRE_LEVEL,
+                far + n,
+            )?;
+            n += 1;
+        }
+    }
+    Err("the payers could not fill the system's places")
+}
+
+#[cfg(feature = "icount")]
 fn running(p: NonNull<Process>) -> Result<NonNull<Thread>, &'static str> {
     let t = thread::create(p, USER_VA, USER_VA, 0, 5, Policy::Fifo).map_err(|_| "no thread")?;
     thread::start(t).map_err(|_| "a thread did not start")?;

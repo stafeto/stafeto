@@ -21,16 +21,20 @@ itself, and a process with work left goes to the head of its level after a
 chunk. Teardown runs in two waves: the Stop stage terminates the children,
 one a chunk, at level S (the greater of the process's ceiling and the
 teardown level R), and the other stages run at R. The Threads stage runs
-before it at S, `THREADS_PORTION` = 12 units a chunk (a thread waiting in
-IPC `WAIT_UNITS` = 2, any other 1): no thread of the process runs between
+before it at S, `THREADS_PORTION` = 12 units a chunk (a thread 1 unit, one
+waiting in IPC `WAIT_UNITS` = 2, one with a budget `BUDGET_UNITS` = 1 more,
+and `EVENT_UNITS` = 7 more when its budget holds an event or a loan; a
+thread of another CPU has no budget units here): no thread of the process runs between
 its chunks, since none has an effective priority above the ceiling, the
 cleanup queue wins over threads of its level, and the fast path of `send`
 hands off to none of them. Levels between R and S get a one-time
 interference of at most N x C_stop, N being the number of descendants (at
 most Q / 8 KB) and C_stop the longest chunk of the Stop stage (it counts in
 `x5`), plus the Threads chunks of the process and of each descendant, at
-most ceil(2 x 128 / 12) = 22 each, none longer than B; levels above S see
-one chunk. When a CPU has not passed a quiescent point since the gate of the
+most ceil(2 x 128 / 12) = 22 each for threads with no budget, 39 with budgets
+that hold no event (384 units, at least 10 in each chunk but the last) and 128
+when every budget holds one (a chunk a thread), none longer than B; levels
+above S see one chunk. When a CPU has not passed a quiescent point since the gate of the
 process went up, the Threads stage answers "not ready" and takes nothing off
 the scheduler (`teardown.rs`, `control::gate_seen`, `qsbr::passed`); the
 process goes back to the queue, and the interference to the levels below S on
@@ -391,7 +395,7 @@ window that goes.
 | `object_info` | reads process fields (state, quota count, three handle-table numbers), a thread's state, what it waits for, its priorities and policy under the scheduler's lock, a channel's counts of its queue under the scheduler's lock, its sources and whether it is closed, a memory object's or a device window's size, pages, mappings and references, a binding's line, mask and trigger, the label of a labelled copy of a channel for `LABEL` (two lookups and a compare), the actual calling Thread for `THREAD_CURRENT` (one lookup and object comparison), inserts one owned handle of a subset of `MANAGE | DUPLICATE | TRANSFER` for `SELF_THREAD` using the paid handle table, or kernel counters for `KERNEL_STATS`: the scheduler's and frame allocator's under their locks, the queue length and the longest chunk under the queue lock taken twice, and the atomic pool page counter; for `LOG`, a walk of the 64 records of the kernel log and a copy of up to 12 records, 960 bytes, into the caller's message buffer through the linear map; for `LOG` with `abi::LOG_BOOT` (the boot log, `log::boot_peek`), one acquire load of the length of the boot log and a copy of up to 12 of its records, 960 bytes, the same copy with no walk of a ring and no seqlock, since the published records never change | constant with bounded paid handle-table insertion for `SELF_THREAD`; for `KERNEL_STATS`, four lock acquisitions, one at a time; for `LOG`, 64 records and 960 bytes; for `LOG_BOOT`, 12 records and 960 bytes (loop bound 16, `tools/wcet/bounds.toml`) | 810 under -icount (normal build, `log ticks` of the test init): the whole call of `LOG` that takes a full batch |
 | the last reference to an object (`object::release`, `process::release`, `thread::release`, `memory::release`) | puts the object at the tail of the cleanup queue at the level of the cause: the effective priority of the thread whose call or fault released the reference, or the level of the object whose chunk released it; a live process is terminated in the process, as in the process termination row, without threads | constant: insertion at the tail of a level and a mask bit; no nested teardown |  |
 | pool growth (`kcore::slab::PaidPages`: the payer's pools of threads, blocks (the chunks and the directory of its handle table), child shells, channels, sessions, timers, memory objects, and interrupt bindings) | only when the pool has no free slot: charges a page against the payer's quota, takes an order-0 frame, and lays the page out into slots; when the entries of the payer's page log have run out, first takes a list page the same way | constant: up to two charges and two order-0 frames (each at most `MAX_ORDER` = 10 splits in `FRAMES`) and laying a page out into slots; freeing a slot is O(1) and does not call the allocator |  |
-| a chunk of the Threads stage (`process::clean`, `stop_threads`) | from the `threads_next` cursor on, each thread of the list leaves the scheduler for good (`sched::exit`) at level R: a thread that waits in `send`, `receive` or for a reply first leaves its queue and lets go what its wait held (2 units), any other thread 1 unit, THREADS_PORTION = 12 units a chunk (64 until the OBJ step, part 2) in the section of the check of the gate; the kernel's reference goes, which may queue the thread; the process goes to the head of level S, and after the last thread moves on to the Stop or the Replies stage; a thread that leaves the list moves the cursor on | up to 12 units: 6 threads in IPC or 12 others, each O(1); a sender through the last copy of a session posts `CLIENT_GONE` as `notify` does | 2,907 (test build, `threads_ready`): 12 ready threads on levels 1-63 in turn, the kernel's reference the last of each; 2,384 (`teardown_threads`): 6 threads waiting in `send`, each through the last copy of a session of a channel of its own |
+| a chunk of the Threads stage (`process::clean`, `stop_threads`) | from the `threads_next` cursor on, each thread of the list leaves the scheduler for good (`sched::exit`) at level R: a thread that waits in `send`, `receive` or for a reply first leaves its queue and lets go what its wait held (2 units), any other thread 1 unit, THREADS_PORTION = 12 units a chunk (64 until the OBJ step, part 2) in the section of the check of the gate; the kernel's reference goes, which may queue the thread; the process goes to the head of level S, and after the last thread moves on to the Stop or the Replies stage; a thread that leaves the list moves the cursor on | up to 12 units: 6 threads in IPC or 12 others, each O(1), fewer with budgets (6 with no event, 1 with an event and up to 3 units more); a sender through the last copy of a session posts `CLIENT_GONE` as `notify` does | instructions under -icount, each row at most 3,500, the rule for the size of a portion (#1321): 3,220 (`threads_ready`), 2,490 (`threads_budget`, budgets with no event), 2,462 (`threads_event`, budgets whose events are in a full heap, 25,997 before the weights); 2,570 (`teardown_threads`): 6 threads waiting in `send`, each through the last copy of a session of a channel of its own |
 | a chunk of the Stop stage (`process::clean`, `stop_child`) | the child at the `stop_next` cursor: if it is alive, terminating it as killed at level R (the process termination row); the cursor moves on; the process goes to the head of level S, and after the last child moves on to the Replies stage | constant: the child's termination and up to three O(1) queue operations; no longer than the former Children chunk | 2,384 (test build, `child_threads`) is the longest chunk of the teardown of a parent whose child has senders: a Threads chunk of the child |
 | a chunk of the Replies stage (`process::clean`, `wake_clients`) | up to 32 clients of the top level of the queue of requests the process's threads accepted, under one hold of the scheduler's lock: each leaves the queue and gets `PEER_CLOSED` in `x0`, and goes to the tail of its level with a new quantum; with clients left, the process goes to the head of the higher of R and their new top level, otherwise on to the Children stage at the head of level R; with no client, one chunk that only moves on. The stage stands at the higher of R and the top client | up to 32 clients at O(1) each | 2,686 (test build): 32 clients |
 | a chunk of the Children stage (`process::clean`) | the first child in the list, terminated by the Stop stage: the process goes to the head of level R, and the child to the head of its stage's level right before it (`process::hasten`) | constant: an insertion at the head and a raise |  |
@@ -1051,7 +1055,7 @@ two turns (spec 8.1). The sizes that follow from it:
 | portion | size | row (test build) |
 |---|---|---|
 | frames of a memory object, of a shell, of `mem_create` | 6 (`FRAMES_PER_SECTION`) | `release` 3,230; `shell` 2,060 (the measuring images leave the poison of the pages out); `create` 2,613 |
-| the stage Threads, with the check of the gate | 12 units | `threads_ready` 2,907 |
+| the stage Threads, with the check of the gate | 12 units | `threads_ready` 3,220, `threads_budget` 2,490, `threads_event` 2,462 |
 | the stage Handles | 8 entries | `session_handles` 2,962 |
 | the stage Buffers | 8 units (a thread with no handle 2) | `buffers` 782, `session_buffers` 2,741 |
 | the stage Replies | 32 clients (24 with stamps), the level of the next stage in the same section | |
@@ -1136,7 +1140,8 @@ appear in the rows and notes of this page.
   interference of levels between R and S counted at most 4 Threads chunks
   for the process and for each descendant. Since the OBJ step (part 2) a
   chunk has `THREADS_PORTION` = 12 units, which gives at most 22 chunks
-  for a process of 128 threads. The Close stage woke 32 waiters of one
+  for a process of 128 threads with no budget. Since #1321 budgets and their
+  events weigh more: at most 39 chunks and 128. The Close stage woke 32 waiters of one
   level a chunk; it takes `CLOSE_PORTION` = 8 units now.
 - The figures of the 64-thread POSIX capacity are historical measurements;
   the capacity note records the measurements of the 128-thread kernel.
