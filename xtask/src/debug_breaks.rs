@@ -7,7 +7,7 @@ use crate::{Variant, cargo, kernel_tests, qemu};
 
 /// The breaks of the debug session: the features of the build, the name of
 /// the build, the kernel test that fails and the CPUs it needs.
-pub(crate) const DEBUG_BREAKS: [(&str, &str, &str, usize); 25] = [
+pub(crate) const DEBUG_BREAKS: [(&str, &str, &str, usize); 27] = [
     (
         "ktest,break-debug-no-right",
         "stafeto-ktest-debug-no-right",
@@ -156,6 +156,18 @@ pub(crate) const DEBUG_BREAKS: [(&str, &str, &str, usize); 25] = [
         "ktest,break-debug-device",
         "stafeto-ktest-debug-device",
         "debug_memory_follows_the_table",
+        1,
+    ),
+    (
+        "ktest,break-debug-icache-under-obj",
+        "stafeto-ktest-debug-icache-under-obj",
+        "debug_patch_makes_code_coherent_outside_obj",
+        1,
+    ),
+    (
+        "ktest,break-debug-patch-unchecked",
+        "stafeto-ktest-debug-patch-unchecked",
+        "debug_patch_makes_code_coherent_outside_obj",
         1,
     ),
 ];

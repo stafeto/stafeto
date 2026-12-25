@@ -312,16 +312,21 @@ pub fn patch_frame(s: NonNull<Session>, va: u64, page: u64) -> Result<u64, Error
     Ok(memory::frame(copy, page))
 }
 
+/// The copy object of `s`, for a session that `patch_frame` accepted.
+pub fn copy(s: NonNull<Session>) -> NonNull<Memory> {
+    // SAFETY: the caller's handle holds the session; OBJ is held.
+    unsafe { fields(s) }
+        .copy
+        .must("a session that patches has an object")
+}
+
 /// PATCH: page `page` of the copy object, whose frame `frame` the
 /// instruction cache is coherent with, shows at `va` (`patch_frame` checked
 /// in this section). Under OBJ.
 pub fn patch(s: NonNull<Session>, va: u64, page: u64, frame: u64) {
     // SAFETY: as in `patch_frame`.
     let f = unsafe { fields(s) };
-    let (target, copy) = (
-        f.target,
-        f.copy.must("a session that patches has an object"),
-    );
+    let (target, copy) = (f.target, copy(s));
     f.shown[page as usize] = va;
     if cfg!(feature = "break-debug-shared-page") {
         // The break writes the copy into the page of the object, which every

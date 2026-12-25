@@ -94,6 +94,10 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::debug_memory_follows_the_table,
     ),
     (
+        "debug_patch_makes_code_coherent_outside_obj",
+        calls::debug_patch_makes_code_coherent_outside_obj,
+    ),
+    (
         "debug_memory_writes_a_lazy_page_at_the_cost_of_the_program",
         calls::debug_memory_writes_a_lazy_page_at_the_cost_of_the_program,
     ),
