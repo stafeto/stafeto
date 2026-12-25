@@ -61,13 +61,14 @@ pub(crate) const OPEN: [u16; 4] = [22, 80, 443, 8080];
 /// The port of the mirror of the probe (the image names it, `pkg_probe::official_address`).
 const MIRROR_PORT: u16 = 8443;
 
-/// The boot scripts the list of `/etc/rc` may name: the five servers' and helpers' of the image, and
+/// The boot scripts the list of `/etc/rc` may name: the servers' and helpers' of the image, and
 /// `layer-time`, which only the image of the measurement of the layered root has (`aws image
 /// --layered`), and `layer-cli`, which only the image of the probe of the command `layer` has
 /// (`cargo xtask layer-cli`); the list skips a script the image has no file for.
-const SCRIPTS: [&str; 8] = [
+const SCRIPTS: [&str; 9] = [
     "ec2-key",
     "boot-key",
+    "ntpd",
     "dropbear",
     "landing",
     "web",
@@ -2724,7 +2725,7 @@ mod tests {
         let line = rc.lines().find(|l| l.starts_with("for name in ")).unwrap();
         assert_eq!(
             line,
-            "for name in ec2-key boot-key dropbear landing web fast layer-time layer-cli; do"
+            "for name in ec2-key boot-key ntpd dropbear landing web fast layer-time layer-cli; do"
         );
         let names: Vec<&str> = line["for name in ".len()..line.len() - 4]
             .split_whitespace()
