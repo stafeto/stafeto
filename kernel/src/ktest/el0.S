@@ -42,6 +42,7 @@
 .equ CALL_DEBUG_WRITE, 28             // abi::Call::DebugWrite
 .equ SVC_LOG_RACE, 0xFF0B               // ktest::el0::SVC_LOG_RACE
 .equ SVC_EXIT_ASK, 0xFF0F               // ktest::el0::SVC_EXIT_ASK
+.equ SVC_OWED_RING, 0xFF11             // ktest::el0::SVC_OWED_RING
 .equ CALL_OBJECT_INFO, 27               // abi::Call::ObjectInfo
 .equ CALL_UPCALL_CONTROL, 32            // abi::Call::ThreadUpcallControl
 .equ UPCALL_ENABLE, 1                   // abi::UpcallControl::Enable
@@ -173,6 +174,12 @@ el0_pattern_close:
 // Scheduling tests (ktest::el0). The threads of a test share the words of
 // one data page and take their arguments in x0 and up. Counter readings
 // follow an ISB, so that they are not taken early.
+
+// Asks the test for a section that owes rings, x0 naming the form, and ends.
+.global el0_owed_ring
+el0_owed_ring:
+    svc     #SVC_OWED_RING
+    svc     #SVC_DONE
 
 // Adds 1 to the word at x0 and ends: a mark that the thread ran.
 .global el0_mark
