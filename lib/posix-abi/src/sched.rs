@@ -153,6 +153,11 @@ pub fn next_sched(policy: i32, priority: i32) -> Result<(), i32> {
     Ok(())
 }
 
+/// Whether the scheduling `word` names a policy of real time.
+pub(crate) fn real_time(word: u64) -> bool {
+    matches!(unpack(word).0, SCHED_FIFO | SCHED_RR | SCHED_SPORADIC)
+}
+
 /// Whether the next thread of the calling thread starts in a policy of real
 /// time (an attribute object with PTHREAD_EXPLICIT_SCHED and SCHED_FIFO or
 /// SCHED_RR, or the creator's own SCHED_FIFO or SCHED_RR when it takes the

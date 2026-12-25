@@ -16,6 +16,9 @@ cancel-input = ["posix-crt/uart-input"]
 # Deliberate breakage (`cargo xtask posix-threads-stat-break`): a stat refused for the limit of the path jobs
 # of the RAM file service ends with EMFILE, so the storm of stats of the probe fails.
 break-stat-limit-retry = ["posix-abi/break-stat-limit-retry"]
+# Deliberate breaks of the placement of threads (`cargo xtask posix-threads-spread-breaks`).
+break-threads-stay = ["posix-abi/break-threads-stay"]
+break-realtime-turns = ["posix-abi/break-realtime-turns"]
 
 [dependencies]
 posix-abi = { path = "../../lib/posix-abi", features = ["thread-probe"] }

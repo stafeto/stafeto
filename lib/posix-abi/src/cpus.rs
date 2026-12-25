@@ -12,8 +12,11 @@
 //! each process the mask of its record in init's table, and fork, spawn and
 //! exec keep it). A process's threads run on its CPU: the process service
 //! puts the main thread of each new image on the least busy of the CPUs the
-//! process's page allows (`Page::cpus`, 0 for all) within that mask and a
-//! thread the process makes starts on the CPU of its creator.
+//! process's page allows (`Page::cpus`, 0 for all) within that mask. The
+//! threads the process makes take the allowed CPUs by turns, counted from
+//! the CPU of the main thread; a thread of real time (SCHED_FIFO, SCHED_RR,
+//! SCHED_SPORADIC) starts on the CPU of its creator, so that the priorities
+//! of one CPU order it against its creator.
 //! `sched_setaffinity` writes the process's mask to the page, within the
 //! mask of the kernel: the threads made after it and the image of the next
 //! exec go where the mask allows, and a thread that runs stays on its CPU
@@ -21,7 +24,7 @@
 //! mask of the page cut to the mask of the kernel.
 
 use crate::constants::*;
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use rt::sys;
 
 /// The CPUs one mask word names.
@@ -188,17 +191,47 @@ pub fn setaffinity(pid: i32, mask: &[u8]) -> Result<(), i32> {
     Ok(())
 }
 
+/// The CPU the last thread placed by turns got, under the PID of the process
+/// that placed it (`PID << 8 | CPU`); 0 before the first. A child of fork
+/// finds its parent's PID and counts from its own CPU.
+static TURN: AtomicU64 = AtomicU64::new(0);
+
 /// The CPU for a thread the caller makes (thread_create x5, the CPU plus
-/// one; 0 for the caller's CPU): the caller's own when the mask allows it.
-pub fn new_thread_cpu() -> u8 {
+/// one; 0 for the caller's CPU). A thread of real time (`real_time`) gets the
+/// caller's own when the mask allows it, else the lowest allowed. Any other
+/// gets the allowed CPU after the one of the last such thread; the count
+/// starts at the caller's CPU, the main thread's for the first thread.
+pub fn new_thread_cpu(real_time: bool) -> u8 {
     let mask = allowed();
-    if mask == permitted() {
-        return 0;
+    let stays = cfg!(feature = "break-threads-stay")
+        || (real_time && !cfg!(feature = "break-realtime-turns"));
+    if stays || count() == 1 {
+        if mask == permitted() || mask >> current() & 1 != 0 {
+            return 0;
+        }
+        return (mask.trailing_zeros() + 1) as u8;
     }
-    if mask >> current() & 1 != 0 {
-        return 0;
+    let pid = crate::process::getpid() as u64;
+    let mut last = TURN.load(Ordering::Relaxed);
+    loop {
+        let from = if last >> 8 == pid {
+            (last & 0xff) as usize
+        } else {
+            current()
+        };
+        let Some(cpu) = posix_thread::turn::after(mask, from) else {
+            return 0;
+        };
+        match TURN.compare_exchange_weak(
+            last,
+            pid << 8 | cpu as u64,
+            Ordering::Relaxed,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return cpu as u8 + 1,
+            Err(now) => last = now,
+        }
     }
-    (mask.trailing_zeros() + 1) as u8
 }
 
 /// The directory the kernel's CPUs are listed in, as Linux names it: the

@@ -604,6 +604,16 @@ const POSIX_THREAD_STAT_BREAK_PROGRAMS: [ImageProgram; 9] = [
     ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
     ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
 ];
+/// `POSIX_THREAD_PROGRAMS` with a break of the placement of threads in the probe.
+const fn posix_thread_spread_break(features: &'static [&'static str]) -> [ImageProgram; 9] {
+    let mut programs = POSIX_THREAD_PROGRAMS;
+    programs[5].3 = features;
+    programs
+}
+const POSIX_THREAD_STAY_BREAK_PROGRAMS: [ImageProgram; 9] =
+    posix_thread_spread_break(&["break-threads-stay"]);
+const POSIX_THREAD_TURNS_BREAK_PROGRAMS: [ImageProgram; 9] =
+    posix_thread_spread_break(&["break-realtime-turns"]);
 const POSIX_CANCEL_INPUT_PROGRAMS: [ImageProgram; 8] = [
     ("init", "init", INIT_STACK_SIZE, &["table-posix-dialog"]),
     ("uart", "uart", UART_STACK_SIZE, &[]),
@@ -1413,7 +1423,8 @@ pub(crate) fn profile_requested() -> bool {
 }
 
 /// Whether the image of EC2 is the one of the runs on 1 to 8 cores (`cargo xtask aws image
-/// --all-cpus`, stafeto#1283): the shell's processes on every CPU (init's feature `all-cpus`).
+/// --all-cpus`, stafeto#1283): the places of nginx-fast's workers for 8 CPUs (init's feature
+/// `all-cpus`).
 pub(crate) fn all_cpus_requested() -> bool {
     std::env::var("STAFETO_ALL_CPUS").as_deref() == Ok("1")
 }
@@ -3046,6 +3057,7 @@ commands:
   posix-cancel-input verify cancelled UART reads and cleanup handlers
   posix-cancel-input-vz verify cancelled reads of the Virtio console on Apple VZ
   posix-threads-stat-break the probe of the threads with the retry of the stats left out: the storm of stats on the RAM root must fail
+  posix-threads-spread-breaks the probe of the threads on 2 CPUs with a placement broken on purpose: both must fail
   posix-threads verify pthread interruption and main-thread exit
   posix-threads-vz run the pthread probe on Apple Virtualization.framework
   posix-threads-hvf run the pthread probe on the host's processor (Hypervisor framework)
@@ -4046,6 +4058,7 @@ fn main() {
         Some("posix-threads") => posix_thread_probe(false),
         Some("posix-threads-vz") => posix_thread_probe(true),
         Some("posix-threads-stat-break") => posix_thread_stat_break(),
+        Some("posix-threads-spread-breaks") => posix_thread_spread_breaks(),
         Some("posix-threads-hvf") => posix_thread_probe_hvf(),
         Some("posix-abi") => posix_abi_probe(),
         Some("posix-shared") => posix_shared_probe(),
@@ -7197,6 +7210,41 @@ fn posix_thread_stat_break() -> Result<(), String> {
     Ok(())
 }
 
+/// `cargo xtask posix-threads-spread-breaks`: on two CPUs the probe of the threads built with
+/// `break-threads-stay` (every thread on its creator's CPU) stops at the computing threads, and with
+/// `break-realtime-turns` (a thread of real time takes a turn) at the threads of real time.
+fn posix_thread_spread_breaks() -> Result<(), String> {
+    for (feature, image, programs, stage) in [
+        (
+            "break-threads-stay",
+            "boot-posix-threads-stay-break.img",
+            &POSIX_THREAD_STAY_BREAK_PROGRAMS,
+            "posix-thread-probe: failed stage 471",
+        ),
+        (
+            "break-realtime-turns",
+            "boot-posix-threads-turns-break.img",
+            &POSIX_THREAD_TURNS_BREAK_PROGRAMS,
+            "posix-thread-probe: failed stage 473",
+        ),
+    ] {
+        let image = build_boot_image(image, programs, BOOT_PROFILE)?;
+        let output = qemu::on_cpus(2, || -> Result<_, String> {
+            let (cmd, kernel) = probe_command(&image, false)?;
+            run_until(
+                cmd,
+                boot_timeout(),
+                Some("init: posix-abi-probe ended"),
+                &kernel.elf,
+            )
+        })?;
+        qemu::expect_marker(&output, stage)
+            .map_err(|e| format!("posix-threads-spread-breaks: {feature} was not caught: {e}"))?;
+        println!("posix-threads-spread-breaks: {feature} is caught");
+    }
+    Ok(())
+}
+
 fn stock_thread_probe(vz: bool) -> Result<(), String> {
     let image = if vz {
         build_boot_image(
@@ -7217,6 +7265,20 @@ fn stock_thread_probe(vz: bool) -> Result<(), String> {
         qemu::expect_stopped_on(&output, ENDED)
             .map_err(|e| format!("{e}; last lines: {:?}", output.lines.last()))?;
         qemu::expect_marker(&output, "posix-thread-probe: ok")?;
+        qemu::expect_marker(
+            &output,
+            "posix-thread-probe: spread: threads of real time with their creator ok",
+        )?;
+        if !vz {
+            let cpus = qemu::cpus().min(8);
+            qemu::expect_marker(
+                &output,
+                &format!("spread: {cpus} computing threads on {cpus} CPUs ok"),
+            )?;
+        }
+        for line in output.lines.iter().filter(|l| l.contains("speed-up")) {
+            println!("{line}");
+        }
         qemu::expect_marker(
             &output,
             "credential-probe: a forged identity does not set the clock",
@@ -14185,6 +14247,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-orphans", posix_orphans),
         job("posix-threads", || posix_thread_probe(false)),
         job("posix-threads-stat-break", posix_thread_stat_break),
+        job("posix-threads-spread-breaks", posix_thread_spread_breaks),
         job("posix-cancel-input", || posix_cancel_input_probe(false)),
         job("posix-shared", posix_shared_probe),
         job("posix-input", || posix_input_probe(false)),
@@ -19580,7 +19643,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-thread-probe",
         "--features",
-        "cancel-input",
+        "cancel-input,break-threads-stay,break-realtime-turns",
         "--target",
         PROGRAM_TARGET,
         "--",

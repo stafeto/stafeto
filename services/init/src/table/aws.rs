@@ -386,15 +386,9 @@ pub const LAUNCHER: Record = Record {
         "pkgd",
     ],
     quota: COMMAND_QUOTA,
-    // The images keep the shell and its processes with the services on CPUs 0 and 1. The image
-    // of the runs on 1 to 8 cores (`all-cpus`) lets them on every CPU that is up, so that the
-    // workers of nginx-fast get CPUs of their own (`tools/aws/prep-fast-cores.sh`); the
-    // services stay where they are.
-    cpus: if cfg!(feature = "all-cpus") {
-        super::ALL_CPUS
-    } else {
-        super::GENERAL_CPUS
-    },
+    // The shell and its commands run on every CPU that is up; the services stay on CPUs 0
+    // and 1 (`GENERAL_CPUS`).
+    cpus: super::ALL_CPUS,
     // The shell starts once `pkgd` says READY (the store is formatted at the start); past
     // this it starts without waiting, as on the base image.
     //
@@ -805,17 +799,12 @@ const T4G_SMALL_PAGES: u64 = (2u64 << 30) / PAGE;
 mod tests {
     use super::*;
 
-    /// The launcher is on CPUs 0 and 1 unless init is built for the runs on 1 to 8 cores, and
-    /// the network service stays there in either.
+    /// The shell and its commands are on every CPU, and the network service stays on those of
+    /// the services.
     #[test]
-    fn only_the_image_of_the_runs_on_cores_lets_the_shell_past_two_cpus() {
-        let want = if cfg!(feature = "all-cpus") {
-            super::super::ALL_CPUS
-        } else {
-            super::super::GENERAL_CPUS
-        };
-        assert_eq!(LAUNCHER.cpus, want);
-        assert_eq!(LAUNCHER_LAYERED.cpus, want);
+    fn the_shell_has_every_cpu_and_the_network_service_stays() {
+        assert_eq!(LAUNCHER.cpus, super::super::ALL_CPUS);
+        assert_eq!(LAUNCHER_LAYERED.cpus, super::super::ALL_CPUS);
         assert_eq!(NET.cpus, super::super::NETD_CPUS);
     }
 

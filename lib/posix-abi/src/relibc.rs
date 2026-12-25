@@ -983,8 +983,9 @@ pub unsafe fn create(
             policy,
             BUFFERS + index * PAGE,
             Some((&borrowed::<Channel>(exits), ceiling)),
-            // The creator's CPU, or one the process's mask allows.
-            crate::cpus::new_thread_cpu(),
+            // By turns over the CPUs of the process's mask; a thread of
+            // real time stays with its creator.
+            crate::cpus::new_thread_cpu(crate::sched::real_time(sched_word)),
         )
     };
     let Ok(native) = made else {

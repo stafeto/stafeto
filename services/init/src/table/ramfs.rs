@@ -249,10 +249,7 @@ pub const LAYER_PROBE_TABLE: &[Record] = &[
 pub(super) const POSIX: Record = Record {
     ceiling: TABLE[1].priority + 1,
     handle_limit: 512,
-    // The images of these tables have no tasks of realtime: the four CPUs
-    // are the load of the tests, which would lose CPUs 2 and 3 with the
-    // CPUs of the services. The images of the shell keep GENERAL_CPUS
-    // (BUSYBOX_DIALOG_TABLE).
+    // Programs run on every CPU that is up.
     cpus: ALL_CPUS,
     ..TABLE[1]
 };
@@ -299,8 +296,8 @@ pub const BUSYBOX_DIALOG_TABLE: &[Record] = &[
         args: b"ash-launch\0",
         connects: &["ramfs", "tty", "pipe", "clock", "posix", "entropy"],
         quota: BUSYBOX_DIALOG_QUOTA,
-        // The shell and its commands run on the CPUs of the services.
-        cpus: GENERAL_CPUS,
+        // The shell and its commands run on every CPU that is up.
+        cpus: ALL_CPUS,
         ..BUSYBOX_TABLE[3]
     },
     TTY,
