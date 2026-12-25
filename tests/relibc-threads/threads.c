@@ -502,8 +502,9 @@ static void *reads_clock(void *arg) {
         long seconds, nanos;
         long generation = relibc_threads_realtime(&seconds, &nanos);
         CHECK(generation >= 0);
-        /* Set number k puts the calendar at k * 10^6 s. */
-        if (seconds / 1000000 != generation) torn++;
+        /* Set number k puts the calendar at k * 10^6 s. Before the first one (generation 0,
+         * which a reader on a CPU of its own sees) the calendar is that of the boot. */
+        if (generation != 0 && seconds / 1000000 != generation) torn++;
         reads++;
     }
     return NULL;
