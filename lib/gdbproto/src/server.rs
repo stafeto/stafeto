@@ -1074,8 +1074,11 @@ impl Core {
         target: &mut T,
         link: &mut dyn FnMut(&[u8]),
     ) -> Result<(), Fault> {
-        const HOST: &str = "triple:616172636836342d756e6b6e6f776e2d6e6f6e652d656c66;\
-                            endian:little;ptrsize:8;";
+        // The triple names the architecture alone. lldb takes a symbol file
+        // whose triple agrees with this one, and the programs are linked with
+        // the ABI byte of Linux in their ELF header, so a named system would
+        // make lldb drop them.
+        const HOST: &str = "triple:61617263683634;endian:little;ptrsize:8;";
         if let Some(id) = p.strip_prefix(b"qThreadStopInfo") {
             let thread = Self::thread(target, id)?;
             if thread == self.report.thread {

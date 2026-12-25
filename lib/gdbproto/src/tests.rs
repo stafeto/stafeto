@@ -880,8 +880,9 @@ fn what_lldb_asks() {
     let mut s = Session::new();
     let host = s.ask("qHostInfo");
     assert!(host.contains("ptrsize:8;") && host.contains("endian:little;"));
-    // The triple is hex: aarch64-unknown-none-elf.
-    assert!(host.contains("triple:616172636836342d756e6b6e6f776e2d6e6f6e652d656c66;"));
+    // The triple is hex: aarch64. A named system would make lldb drop a
+    // program whose ELF header carries another one.
+    assert!(host.contains("triple:61617263683634;"));
     assert_eq!(s.ask("qProcessInfo"), format!("pid:1;{host}"));
     assert_eq!(
         s.ask("qMemoryRegionInfo:1004"),
