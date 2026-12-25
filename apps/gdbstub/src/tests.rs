@@ -33,6 +33,8 @@ struct Fake {
     late: u32,
     /// The times the program was ended.
     killed: u32,
+    /// The same, for a test that gives the stub away.
+    ends: std::rc::Rc<std::cell::Cell<u32>>,
     /// What a resume brings: the next event.
     next: Vec<DebugEvent>,
 }
@@ -55,6 +57,7 @@ fn fake() -> Fake {
         stops: 0,
         late: 0,
         killed: 0,
+        ends: Default::default(),
         next: Vec::new(),
     }
 }
@@ -150,6 +153,7 @@ impl Kernel for Fake {
 
     fn kill(&mut self) -> Result<(), Error> {
         self.killed += 1;
+        self.ends.set(self.killed);
         Ok(())
     }
 
@@ -541,6 +545,7 @@ fn a_started_program_runs_to_its_entry_and_the_breakpoint_comes_out() {
         Ok(())
     );
     assert!(released);
+    assert_eq!(s.kernel.killed, 0);
     assert_eq!(s.kernel.word(CODE + 8), 0x1002);
     assert_eq!(s.kernel.resumed, [(0, 0)]);
     assert!(!s.resumed, "the debugger has not let it run");
@@ -556,6 +561,7 @@ fn a_program_that_does_not_get_to_its_entry_says_why() {
     ] {
         let mut s = started(event, pc);
         assert_eq!(run_to_entry(&mut s, CODE + 8, || (), || wait), Err(why));
+        assert_eq!(s.kernel.killed, 1, "{why:?}");
     }
 }
 
@@ -596,4 +602,19 @@ fn the_entry_comes_from_a_program_of_a_fixed_address() {
     assert!(elf::entry(&header).is_err());
     assert!(elf::entry(&header[..20]).is_err());
     assert!(elf::entry(b"#!/bin/sh\n").is_err_and(|why| why.starts_with("a script")));
+}
+
+#[test]
+fn a_program_that_cannot_be_attached_is_ended_if_the_stub_started_it() {
+    for (started, killed) in [(true, 1), (false, 0)] {
+        let mut kernel = fake();
+        kernel.late = 100;
+        let mut s = Stub::new(kernel, b"/bin/looper");
+        s.started = started;
+        // The session takes the stub: the count is read through the kernel's
+        // own handle.
+        let count = s.kernel.ends.clone();
+        assert!(Session::attach(s).is_err());
+        assert_eq!(count.get(), killed);
+    }
 }

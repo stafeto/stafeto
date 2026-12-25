@@ -51,8 +51,22 @@ pub enum NotAtEntry {
 /// Runs a program that stands before its first instruction up to `entry`, and
 /// leaves it stopped there. `release` takes off the stop that held it before
 /// the session did; `wait` waits for a notice of the kernel, and says false
-/// when the time is over.
+/// when the time is over. One that does not get there is ended while the
+/// session still holds it: with the session closed it would run.
 pub fn run_to_entry<K: Kernel>(
+    stub: &mut Stub<K>,
+    entry: u64,
+    release: impl FnOnce(),
+    wait: impl FnMut() -> bool,
+) -> Result<(), NotAtEntry> {
+    let done = up_to_entry(stub, entry, release, wait);
+    if done.is_err() && !cfg!(feature = "break-gdbstub-entry-leaves") {
+        let _ = stub.kernel.kill();
+    }
+    done
+}
+
+fn up_to_entry<K: Kernel>(
     stub: &mut Stub<K>,
     entry: u64,
     release: impl FnOnce(),
@@ -95,8 +109,18 @@ pub fn run_to_entry<K: Kernel>(
 impl<K: Kernel> Session<K> {
     /// Stops the process of `stub` and waits for the debugger.
     pub fn attach(mut stub: Stub<K>) -> Result<Self, Error> {
-        stop(&mut stub.kernel)?;
-        let thread = stub.thread_after(None).ok_or(Error::BadState)?;
+        let thread =
+            stop(&mut stub.kernel).and_then(|()| stub.thread_after(None).ok_or(Error::BadState));
+        let thread = match thread {
+            Ok(thread) => thread,
+            Err(error) => {
+                // As in `run_to_entry`: ended before the session closes.
+                if stub.started {
+                    let _ = stub.kernel.kill();
+                }
+                return Err(error);
+            }
+        };
         let first = if stub.started {
             Stop::Trap { thread }
         } else {
@@ -187,14 +211,16 @@ impl<K: Kernel> Session<K> {
     /// The line to the debugger is lost: the program is left to run on. One
     /// that the stub started and the debugger never let run ends with it.
     pub fn hang_up(&mut self) {
-        if !self.done()
-            && self.stub.started
-            && !self.stub.resumed
-            && !cfg!(feature = "break-gdbstub-start-runs-on")
-        {
+        if !self.done() && self.ends_with_the_line() {
             let _ = self.stub.kernel.kill();
         }
         self.server.hang_up(&mut self.stub);
+    }
+
+    /// Whether a lost line ends the program: the stub started it, and the
+    /// debugger has not let it run.
+    pub fn ends_with_the_line(&self) -> bool {
+        self.stub.started && !self.stub.resumed && !cfg!(feature = "break-gdbstub-start-runs-on")
     }
 
     pub fn done(&self) -> bool {

@@ -7,6 +7,7 @@ use crate::open::{self, Opened};
 use crate::start::{self, Started};
 use core::cell::Cell;
 use core::ffi::{c_char, c_int, c_void};
+use gdbstub::Kernel;
 use gdbstub::kernel::Calls;
 use gdbstub::line;
 use gdbstub::options::{self, Options, Program};
@@ -95,7 +96,11 @@ fn begin(
     if let Some(started) = started {
         stub.started = true;
         stub.kernel.started = Some(started.pid);
-        to_entry(&mut stub, channel, timer, started)?;
+        if let Err(why) = to_entry(&mut stub, channel, timer, started) {
+            // Before the session closes with the stub.
+            let _ = stub.kernel.kill();
+            return Err(why);
+        }
     }
     Session::attach(stub).map_err(|e| match e {
         rt::abi::Error::WouldBlock => "the program did not stop, a CPU did not answer",
@@ -125,7 +130,8 @@ fn to_entry(
         Err(error) => error == rt::abi::Error::Interrupted,
     };
     let done = run_to_entry(stub, started.entry, release, wait);
-    sys::timer_cancel(timer).map_err(|_| NO)?;
+    // A failure to cancel says nothing about the program.
+    let _ = sys::timer_cancel(timer);
     done.map_err(|why| match why {
         NotAtEntry::Ended => "the program ended before its first instruction",
         NotAtEntry::Faulted => "the program faulted before its first instruction",
@@ -165,8 +171,13 @@ fn serve(
         let now = sys::clock_now().map_err(|_| "no clock")?;
         let end = idle.see(now, session.stub.running, session.packets());
         if end.is_some_and(|end| now >= end) {
+            let why = if session.ends_with_the_line() {
+                "no packets for the idle limit, the program is ended"
+            } else {
+                "no packets for the idle limit, the program runs on"
+            };
             session.hang_up();
-            return Err("no packets for the idle limit, the program runs on");
+            return Err(why);
         }
         if end != armed {
             match end {
@@ -203,8 +214,13 @@ fn serve(
                 // The input thread reads on while the piece is worked on.
                 let _ = token.reply(&[]);
                 if options.serial && serial::gives_up(&piece[..len], session.packets()) {
+                    let why = if session.ends_with_the_line() {
+                        "given up before a debugger spoke, the program is ended"
+                    } else {
+                        "given up before a debugger spoke, the program runs on"
+                    };
                     session.hang_up();
-                    return Err("given up before a debugger spoke, the program runs on");
+                    return Err(why);
                 }
                 session.piece(&piece[..len], &mut link);
             }
@@ -218,13 +234,25 @@ fn serve(
 
 /// The whole of one session, on a program that runs or on `started`.
 fn run(pid: u32, options: Options, started: Option<&Started>) -> Result<(), &'static str> {
-    let channel = sys::channel_create(LEVEL).map_err(|_| "no channel")?;
-    let timer = sys::timer_create(&channel, LEVEL).map_err(|_| "no timer")?;
-    // Before the session stops the program; its drop puts the mode back
-    // before the last line is written.
-    let _line = options.serial.then(Line::open).transpose()?;
-    let opened = open::open(pid, &channel)?;
-    let mut session = begin(opened, &channel, &timer, started)?;
+    let ready = (|| {
+        let channel = sys::channel_create(LEVEL).map_err(|_| "no channel")?;
+        let timer = sys::timer_create(&channel, LEVEL).map_err(|_| "no timer")?;
+        // Before the session stops the program; its drop puts the mode back
+        // before the last line is written.
+        let line = options.serial.then(Line::open).transpose()?;
+        let opened = open::open(pid, &channel)?;
+        let session = begin(opened, &channel, &timer, started)?;
+        Ok::<_, &'static str>((session, line, timer, channel))
+    })();
+    let (mut session, _line, timer, channel) = match ready {
+        Ok(ready) => ready,
+        Err(why) => {
+            if let Some(started) = started {
+                let _ = posix_abi::process::kill(started.pid, proto_process::SIGKILL.into());
+            }
+            return Err(why);
+        }
+    };
     let done = serve(&mut session, &channel, &timer, options);
     if done.is_err() {
         session.hang_up();
@@ -253,12 +281,7 @@ extern "C" fn main(argc: isize, argv: *mut *mut c_char, _envp: *mut *mut c_char)
             (_, Some(started)) => started.pid as u32,
             _ => return Err("no program"),
         };
-        let done = run(pid, options, started.as_ref());
-        // A session that never opened leaves no program behind.
-        if let (Err(_), Some(started)) = (done, &started) {
-            let _ = posix_abi::process::kill(started.pid, proto_process::SIGKILL.into());
-        }
-        done
+        run(pid, options, started.as_ref())
     });
     match done {
         Ok(()) => 0,

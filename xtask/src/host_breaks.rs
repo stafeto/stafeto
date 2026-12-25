@@ -860,7 +860,7 @@ const DEBUG_RULE_BREAKS: [(&str, &str, &str); 9] = [
 
 /// The breaks of `gdbstub --serial` and of the filter of its line:
 /// (package, feature, the test that must fail).
-const SERIAL_BREAKS: [(&str, &str, &str); 5] = [
+const SERIAL_BREAKS: [(&str, &str, &str); 6] = [
     (
         "gdbproto",
         "break-serial-no-barrier",
@@ -885,6 +885,11 @@ const SERIAL_BREAKS: [(&str, &str, &str); 5] = [
         "gdbstub",
         "break-gdbstub-start-runs-on",
         "tests::a_lost_line_ends_a_started_program_that_never_ran",
+    ),
+    (
+        "gdbstub",
+        "break-gdbstub-entry-leaves",
+        "tests::a_program_that_does_not_get_to_its_entry_says_why",
     ),
 ];
 

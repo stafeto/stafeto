@@ -910,6 +910,40 @@ fn start_part(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
     )?;
     println!("debug-probe: a line lost before the first continue ends the program, after it not");
 
+    // The idle limit is a lost line too: before the first resume the program
+    // is ended, after it the program runs on, and `gdbstub` says which.
+    for (name, resume, said_is) in [
+        ("start-idle", "", "the program is ended"),
+        ("start-idle-on", "stepi\n", "the program runs on"),
+    ] {
+        said(client, key, "rm -f /tmp/idle /tmp/said")?;
+        // gdb stops passing on what `gdbstub` says once the line is closed:
+        // the guest keeps it in a file.
+        let body = format!("{resume}shell sleep 600\n");
+        let script = start_script(client, key, "sh -c 'echo x >/tmp/idle' 2>/tmp/said", &body)
+            .replace("doas gdbstub --", "doas gdbstub --idle 5 --");
+        let mut session = Gdb::start(gdb, &client.dir, name, &script)?;
+        let words = format!("no packets for the idle limit, {said_is}");
+        said(
+            client,
+            key,
+            &format!(
+                "i=0; until grep -q '{words}' /tmp/said || [ $i = 90 ]; \
+                 do sleep 1; i=$((i+1)); done; grep -q '{words}' /tmp/said"
+            ),
+        )?;
+        no_gdbstub(client, key)?;
+        let written = if resume.is_empty() {
+            "test ! -e /tmp/idle"
+        } else {
+            "i=0; until [ -s /tmp/idle ] || [ $i = 60 ]; do sleep 1; i=$((i+1)); done; test -s /tmp/idle"
+        };
+        said(client, key, written)?;
+        let _ = session.child.kill();
+        let _ = session.child.wait();
+    }
+    println!("debug-probe: the idle limit ends a program that never ran, and says so");
+
     let script = start_script(client, key, "sleep 321", "kill\n");
     Gdb::start(gdb, &client.dir, "start-kill", &script)?.end()?;
     no_gdbstub(client, key)?;
