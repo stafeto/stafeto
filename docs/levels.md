@@ -145,7 +145,7 @@ Maximum conditional response across image sets, B = 390560 ns.
 | `wgd-data` | 1 | 1090560 | - | - | no deadline | 0 | - | - | 1321560 |
 | `wgd-shake` | 1 | 5890560 | - | - | no deadline | 0 | - | - | 8345560 |
 
-The R of `netd-switch` is a burst bound and rests on four assumptions. First, B bounds the work that becomes ready in any window of T (its sliding maximum is to be measured, #1259). Second, the thread does not block while it has ready work. Third, the timer that ends the budget is on time. Fourth, the thread owes no time of a loan. R starts when the work is released, which with E = 0 is when it becomes ready. A frame also meets three waits of the switch before its work is ready: the polling period, the consumers' share and the retry of an acknowledgement. No bound for a frame is claimed.
+The R of `netd-switch` is a burst bound and rests on four assumptions. First, B bounds the work that becomes ready in any window of T (observed maxima from an emulated machine are in [The observed demand of the switch](#the-observed-demand-of-the-switch), and no figure from the hardware exists, #1259). Second, the thread does not block while it has ready work. Third, the timer that ends the budget is on time. Fourth, the thread owes no time of a loan. R starts when the work is released, which with E = 0 is when it becomes ready. A frame also meets three waits of the switch before its work is ready: the polling period, the consumers' share and the retry of an acknowledgement. No bound for a frame is claimed.
 <!-- rta:end -->
 
 ### Bursts and the full replenishment queue
@@ -168,11 +168,11 @@ Later arrivals of the same busy interval wait no longer. Unit n arrives at `x + 
 
 **Where there is no bound** the report says `no bound` and prints no R: with `B > C` more work arrives in each T than the server is promised at its level, and the background gives no guarantee; with `L(C) > T` the levels above keep the server from its budget.
 
-For the switch: `R = 1000 + 390.56 + 273 = 1663.56 us` against a deadline of 1 ms, `miss`. With T = D no burst that can exhaust the budget is shown to meet the deadline of 1 ms. The figure is conditional on B, and 273 us is what #969 measured as the mean in each millisecond at the ceiling, a lower bound of the sliding maximum (the measurement is #1259). Demand by the recipe of the model of #969 passes C = 400 us in some window of 1 ms, where the switch has no bound at all. The miss stands either way.
+For the switch: `R = 1000 + 390.56 + 273 = 1663.56 us` against a deadline of 1 ms, `miss`. With T = D no burst that can exhaust the budget is shown to meet the deadline of 1 ms. The figure is conditional on B, and 273 us is what #969 measured as the mean in each millisecond at the ceiling, a lower bound of the sliding maximum ([The observed demand of the switch](#the-observed-demand-of-the-switch)). Demand by the recipe of the model of #969 passes C = 400 us in some window of 1 ms, where the switch has no bound at all. The miss stands either way.
 
 The assumptions of the burst bound:
 
-1. B bounds the work that becomes ready in any window of T. B counts the times at which work becomes ready. The sliding maximum of the switch's demand is to be measured (#1259).
+1. B bounds the work that becomes ready in any window of T. B counts the times at which work becomes ready. What has been observed of the sliding maximum is in [The observed demand of the switch](#the-observed-demand-of-the-switch) (#1259).
 2. The thread does not block while it has ready work. The switch ends a run only when a step has no more work.
 3. The timer that ends the budget is on time. An overrun of d ns moves the next replenishment by d and takes d from it; the bound then needs `B <= C - d` and grows by d.
 4. The thread owes no time of a loan.
@@ -196,6 +196,29 @@ Tests of the exhaustion itself: `switch_969_mean_below_budget_still_exhausts` (m
 Still left out: the burst is a declared bound that real arrivals stay under, and the loans, the preemption by level 63 (`init` has no budget and is absent from `L`), the interrupts, the context switches and the cache refill are not modelled.
 
 Sources: Joseph and Pandya, [Finding Response Times in a Real-Time System](https://doi.org/10.1093/comjnl/29.5.390); Audsley et al., [Applying New Scheduling Theory to Static Priority Pre-emptive Scheduling](https://www.cs.york.ac.uk/rts/publications/Audsley1993.html); Tindell, Burns and Wellings, [An Extendible Approach for Analyzing Fixed Priority Hard Real-Time Tasks](https://doi.org/10.1007/BF01088593) (1994); Sprunt, Sha and Lehoczky, [Aperiodic Task Scheduling for Hard-Real-Time Systems](https://doi.org/10.1007/BF02341920). Test examples: Burns and Wellings, [Real-Time Systems and Programming Languages](https://www.cs.york.ac.uk/rts/books/RTSBookFourthEdition.html), fourth edition, section 11.5, Task Set D table on chapter slide 39, and [Design and Analysis of Time-Critical Systems](https://embedded.cs.uni-saarland.de/lectures/acaces17/ResponseTimeAnalysis.pdf), example schedule.
+
+### The observed demand of the switch
+
+`cargo xtask netd-demand` records every activation of the switch thread, from its wake to the moment before it blocks, with the time the kernel charged to the thread since the block before, at any level (#1259). The service takes windows that begin with each activation and slide over the whole record, with no sampling and no fixed grid, and a record that dropped anything gives no figure. **B of the contract is the figure "by begin"**: the most time charged to the activations that begin in one window, which is how the analysis above books demand. It can pass the width of the window, since an activation that begins near its end runs on. The record also gives the most charge that lies inside one window (never more than its width) and A, the longest time from a wake to the block that follows, preemption included. An analysis that books work at the start of an activation can miss work that arrives during a long one, so the demand to take for a width W is the one observed for W + A.
+
+The figures below are maxima observed in runs of 3 s. None of them bounds another run, and none is from the hardware the contract speaks of: one guest CPU under HVF on an Apple M4 Pro, QEMU's user network (frames of 1500 bytes, no offload, so no large frames), nginx-fast with four workers serving 10 kB over HTTP, 25 December 2026. The one-minute load of the host was 2.5 to 7 in the ceiling and half runs and 10 to 22 in the flood runs, where compilers ran beside the guest. The exits of the emulated device are charged to the thread, so the figures do not carry over to Graviton or the Pi 5.
+
+| run | activations | 0.25 ms | 0.5 ms | 1 ms | 2 ms | 4 ms | 8 ms | 16 ms | 1 ms inside | largest activation | A |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| ceiling (29,000 requests/s) | 8,049 | 709 | 943 | 1065 | 1616 | 2870 | 5323 | 9726 | 982 | 603 | 1134 |
+| ceiling, again | 8,280 | 686 | 913 | 1060 | 1671 | 2906 | 5313 | 9628 | 991 | 606 | 1114 |
+| half (14,500 requests/s) | 46,768 | 565 | 731 | 921 | 1568 | 2791 | 5052 | 9540 | 861 | 411 | 846 |
+| half, again (the load generator fell behind) | 39,909 | 768 | 1015 | 1347 | 2095 | 3684 | 6426 | 12004 | 997 | 767 | 995 |
+| flood of 18-byte datagrams | 37,320 | 1217 | 1435 | 1845 | 2651 | 4256 | 7565 | 14186 | 1000 | 1024 | 1223 |
+| flood, again | 22,703 | 13507 | 13555 | 13601 | 13601 | 16095 | 20267 | 25137 | 1000 | 13409 | 13497 |
+
+Times are in microseconds. In the second flood run the thread did not block for 13.4 ms: while frames keep arriving it has work, spends its budget and goes on at its low level on a CPU nobody else wants. Nothing caps the frames of the wire (the share of the consumers caps theirs), so B of a flood has no bound. At the ceiling the kernel counted 1.62 s to the thread in 3.0 s and 1.12 s to its budget at its own level: about 37 per cent of the CPU inside the budget and 16 per cent below it. 3,700 of 8,000 activations were cut by the budget.
+
+The observed 1 ms figures are above the budget of 400 us, where the burst bound gives no bound. The contract keeps the mean of #969 until the sliding maximum is measured on the hardware.
+
+A cap on the work of the wire in each period, beside the consumers' share, would give B a bound: the consumers' share plus the cap plus the fixed work of a pass. This is a proposal and nothing of it is built. Its price: frames beyond the cap wait in the ring of receiving for the next period (up to 1 ms more), the ring drops them when it fills, and the ceiling of the network becomes the cap. The cap has to be chosen from the cost of a frame on each machine.
+
+The record costs 0.35 to 0.44 us an activation on this host. At the ceiling the runs with and without it served the same (28,964 and 28,721 against 28,903 and 27,864 requests a second), and at half load the one usable pair had the same latencies (median 352 and 379 us, 99th centile 1.97 and 2.45 ms).
 
 ## The first change of the map (#752)
 
