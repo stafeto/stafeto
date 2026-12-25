@@ -3216,7 +3216,7 @@ pub fn upcall_operations_5_to_12_are_invalid_and_change_nothing(
         let pc = (USER_VA + PAGE) as u64;
         check(
             // SAFETY: the held stopped Thread runs no user code.
-            unsafe { t.as_mut() }.upcall.prepare(pc, 0, 0, false) == Some(USER_VA as u64),
+            unsafe { t.as_mut() }.upcall.prepare(pc, 0, 0, || false) == Some(USER_VA as u64),
             "the entry did not survive the retired numbers",
         )?;
         c.succeeds(control, &[C::Take.raw()], &[1, pc, 0, 0])
@@ -3332,7 +3332,7 @@ fn restore_native_context(sp: u64) -> Result<(), &'static str> {
         check(
             // SAFETY: Caller holds this stopped Thread; no user code runs,
             // and the preceding local mutable borrow has ended.
-            unsafe { t.as_mut() }.upcall.prepare(pc, 0, 0, false) == Some(USER_VA as u64),
+            unsafe { t.as_mut() }.upcall.prepare(pc, 0, 0, || false) == Some(USER_VA as u64),
             "no entry",
         )?;
         c.succeeds(control, &[C::Take.raw()], &[1, pc, 0, 0])?;
@@ -3385,7 +3385,7 @@ pub fn upcall_request_refuses_a_stopped_thread(_: &Boot) -> Result<(), &'static 
         let stopped = unsafe { t.as_ref() }.sched.state() == State::Stopped;
         // SAFETY: as above.
         let result = unsafe { sched::request_upcall(t, CAUSE) };
-        let entered = upcall().prepare(USER_VA as u64, 0, 0, false);
+        let entered = upcall().prepare(USER_VA as u64, 0, 0, || false);
         check(
             stopped && result == Err(Error::BadState) && entered.is_none(),
             "a request for a stopped thread was taken",
@@ -3545,7 +3545,7 @@ pub fn upcall_request_waits_for_the_reply(_: &Boot) -> Result<(), &'static str> 
         let t = unsafe { &mut *w.t.as_ptr() };
         let pc = t.regs.elr;
         check(
-            t.upcall.prepare(pc, 0, 0, false) == Some(USER_VA as u64),
+            t.upcall.prepare(pc, 0, 0, || false) == Some(USER_VA as u64),
             "no entry came after the reply",
         )?;
         check(w.has_reply(w.t), "the entry changed the reply's registers")
@@ -3798,7 +3798,7 @@ pub fn upcall_return_keeps_unimplemented_flags_off(_: &Boot) -> Result<(), &'sta
         let upcall = unsafe { &mut t.as_mut().upcall };
         upcall.request().map_err(|_| "no request")?;
         check(
-            upcall.prepare(pc, 0, 0, false) == Some(USER_VA as u64),
+            upcall.prepare(pc, 0, 0, || false) == Some(USER_VA as u64),
             "the caller's thread did not enter its handler",
         )?;
         c.succeeds(control, &[abi::UpcallControl::Take.raw()], &[1, pc, 0, 0])?;
@@ -7940,7 +7940,7 @@ fn upcall_calls(
     upcall.request().map_err(|_| "no request")?;
     let pc = (USER_VA + PAGE) as u64;
     check(
-        upcall.prepare(pc, 0, 0, false) == Some(USER_VA as u64),
+        upcall.prepare(pc, 0, 0, || false) == Some(USER_VA as u64),
         "the caller's thread did not enter its handler",
     )?;
     c.succeeds(control, &[abi::UpcallControl::Take.raw()], &[1, pc, 0, 0])?;

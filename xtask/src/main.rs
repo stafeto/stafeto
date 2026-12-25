@@ -2487,7 +2487,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 164] = [
+    const ALL: [Variant; 165] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2595,6 +2595,7 @@ impl Variant {
         Variant::TestDebug(7),
         Variant::TestDebug(8),
         Variant::TestDebug(9),
+        Variant::TestDebug(10),
         Variant::TestMapOneSection,
         Variant::TestIcountMapLazyPortion,
         Variant::TestIcountMapLazyPortionEl0,
@@ -5185,7 +5186,7 @@ fn quota_refund() -> Result<(), String> {
 
 /// The breaks of the debug session: the features of the build, the name of
 /// the build, the kernel test that fails and the CPUs it needs.
-const DEBUG_BREAKS: [(&str, &str, &str, usize); 10] = [
+const DEBUG_BREAKS: [(&str, &str, &str, usize); 11] = [
     (
         "ktest,break-debug-no-right",
         "stafeto-ktest-debug-no-right",
@@ -5245,6 +5246,12 @@ const DEBUG_BREAKS: [(&str, &str, &str, usize); 10] = [
         "stafeto-ktest-debug-wait-all",
         "debug_stop_waits_for_the_mask_alone",
         4,
+    ),
+    (
+        "ktest,break-debug-raise-lets-go",
+        "stafeto-ktest-debug-raise-lets-go",
+        "debug_a_stopped_service_stays_stopped_as_its_client_is_replenished",
+        1,
     ),
 ];
 
@@ -10568,7 +10575,9 @@ const _: () = assert!(KERNEL_B_MAX < TERM_B);
 ///
 /// `NULL_MAX` 277 -> 278 (debug sessions, stafeto#1286), rule 2: the source of the path of a call
 /// with no number is that of `main` (two arms of `dispatch`, and the look of `thread::run` at a gate
-/// that is down), its instructions in `dispatch` are the same, and 278 is measured, 1 over.
+/// that is down), and its instructions in `dispatch` are the same. The one instruction over is a
+/// branch in `sched::exit_loop`, whose quiescent point took a second test there
+/// (`qsbr::pending() && qsbr::pass()`); 278 is measured.
 ///
 /// Rules for a guard that fires (the paths are deterministic under -icount,
 /// so a firing is no noise and a repeat does not clear it):

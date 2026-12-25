@@ -100,7 +100,15 @@ unsafe fn gated(p: *const Process, order: Ordering) -> bool {
 unsafe fn stops(p: *const Process, t: NonNull<Thread>, order: Ordering) -> bool {
     // SAFETY: the caller's promise; the gate is atomic.
     let gate = unsafe { &(*p).gate }.load(order);
-    gate != 0 && kcore::debug::holds(gate, crate::thread::flags(t))
+    gate != 0 && holds(gate, t)
+}
+
+/// kcore::debug::holds for a gate that is up. Out of line, so that the path
+/// of every thread of a process with no gate up is one test.
+#[cold]
+#[inline(never)]
+fn holds(gate: u8, t: NonNull<Thread>) -> bool {
+    kcore::debug::holds(gate, crate::thread::flags(t))
 }
 
 /// Set suspension in O(1). Continuation uses the existing cleanup item,

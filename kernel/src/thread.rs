@@ -1450,13 +1450,22 @@ pub fn current() -> Option<NonNull<Thread>> {
     NonNull::new(user::current().cast())
 }
 
+/// Whether the long field of a thread holds a call. A PASS is none: the
+/// handler may enter before the fault comes back. Out of line, so that the
+/// path of every thread with an empty field is one test.
+#[cold]
+#[inline(never)]
+fn is_call(long: &Option<Long>) -> bool {
+    !matches!(long, Some(Long::Pass { .. }))
+}
+
 /// The entry of the thread's handler, if one comes now: the entry address
 /// and the stack pointer it starts with. The state of the entry is the
 /// thread's own, changed by the CPU that runs it with no lock (syscall::upcall).
 #[inline(always)]
 fn prepare_entry(thread: &mut Thread) -> Option<(u64, u64)> {
-    // A PASS is no call: the handler may enter before the fault comes back.
-    let long = matches!(thread.long, Some(l) if !matches!(l, Long::Pass { .. }));
+    let long = &thread.long;
+    let long = || long.is_some() && is_call(long);
     thread
         .upcall
         .prepare(thread.regs.elr, thread.regs.spsr, thread.regs.sp, long)

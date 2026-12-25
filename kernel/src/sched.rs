@@ -364,6 +364,8 @@ pub unsafe fn boost(k: &mut Locked<'_>, t: NonNull<Thread>, level: u8, ceiling: 
     if is_local(t) {
         // SAFETY: the caller's promise.
         unsafe { k.s.boost(t, level, ceiling, true) };
+        #[cfg(feature = "break-debug-raise-lets-go")]
+        let_go(k, t);
         return true;
     }
     // The owner let the thread go (`exit`) and its end is on its way: the
@@ -405,6 +407,20 @@ pub unsafe fn boost_in_place(
     );
     // SAFETY: the caller's promise.
     unsafe { k.s.boost(t, level, ceiling, client) };
+    #[cfg(feature = "break-debug-raise-lets-go")]
+    let_go(k, t);
+}
+
+/// The deliberate break: a raise of its level lets a stopped thread go.
+#[cfg(feature = "break-debug-raise-lets-go")]
+fn let_go(k: &mut Locked<'_>, t: NonNull<Thread>) {
+    // SAFETY: the caller's boost holds the thread, which its process lists.
+    unsafe {
+        if t.as_ref().sched.is_parked_listed() {
+            crate::process::unlist_parked(t, k);
+            unpark(k, t);
+        }
+    }
 }
 
 /// thread_bind_budget (spec 8): `t`, whose CPU is the budget's, gets the
@@ -1061,11 +1077,8 @@ extern "C" fn exit_loop() -> ! {
                 // end of a wait for every CPU to be in the kernel once (qsbr).
                 // What this CPU retired and whose period passed goes in a
                 // turn of its own, before the thread runs.
-                if crate::qsbr::pending() && crate::qsbr::wanted() {
-                    crate::qsbr::mark();
-                    if crate::qsbr::reclaim() {
-                        continue;
-                    }
+                if crate::qsbr::pending() && crate::qsbr::pass() {
+                    continue;
                 }
                 thread::run(t)
             }
@@ -1079,22 +1092,16 @@ extern "C" fn exit_loop() -> ! {
                 // this CPU retired and whose period passed goes in a turn of
                 // its own, before the portion (qsbr). The way to EL0 is one
                 // too, for the objects another CPU retires (stage 4).
-                if crate::qsbr::pending() && crate::qsbr::wanted() {
-                    crate::qsbr::mark();
-                    if crate::qsbr::reclaim() {
-                        continue;
-                    }
+                if crate::qsbr::pending() && crate::qsbr::pass() {
+                    continue;
                 }
                 cleanup::portion();
                 crate::cmd::flush_posted();
             }
             Some(Decision::Idle) => {
                 // Nothing runs: what this CPU retired goes before it sleeps.
-                if crate::qsbr::pending() && crate::qsbr::wanted() {
-                    crate::qsbr::mark();
-                    if crate::qsbr::reclaim() {
-                        continue;
-                    }
+                if crate::qsbr::pending() && crate::qsbr::pass() {
+                    continue;
                 }
                 sleep()
             }

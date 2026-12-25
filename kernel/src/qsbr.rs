@@ -118,6 +118,19 @@ pub fn pending() -> bool {
 /// the kernel takes OBJ once between two polls for an interrupt.
 pub const RECLAIM_BATCH: usize = 8;
 
+/// The quiescent point of this CPU, once `pending` said that something
+/// waits: the mark, when it is wanted of this CPU, and what its period freed.
+/// True when some object was reclaimed. Out of line, so that the way to EL0
+/// keeps one test of one flag.
+#[inline(never)]
+pub fn pass() -> bool {
+    if !wanted() {
+        return false;
+    }
+    mark();
+    reclaim()
+}
+
 /// Whether this CPU marks its quiescent point, once `pending` said that
 /// something waits: a wait for a set of CPUs asks only those it names.
 #[inline(never)]
