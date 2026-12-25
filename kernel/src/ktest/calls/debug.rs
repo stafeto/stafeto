@@ -761,43 +761,52 @@ pub fn debug_stop_and_resume_with_an_empty_budget(_: &Boot) -> Result<(), &'stat
     Ok(())
 }
 
-/// A client rises while the service that works on its request is stopped by
-/// a debugger, as its replenishment raises it: the service stays stopped,
-/// and RESUME lets it go at the client's level, which the reply ends.
-pub fn debug_a_stopped_service_stays_stopped_as_its_client_rises(
+/// The budget of a client is replenished while the service that works on its
+/// request is stopped by a debugger: the client comes back to its level and
+/// the service takes it and stays stopped, and RESUME lets it go at that
+/// level.
+pub fn debug_a_stopped_service_stays_stopped_as_its_client_is_replenished(
     _: &Boot,
 ) -> Result<(), &'static str> {
-    // The service's budget is whole, and lasts 0.3 s of the counter: the
-    // test does not spend it.
-    with_holder_of(true, 20_000_000, |h, _| {
-        let holder = Caller::new()?;
-        let result = (|| {
-            let p = holder.insert(Object::Process(h.service), Rights::DEBUG)?;
-            let c = holder.created(Call::CreateChannel.number(), &[LEVEL.into(), 0])?;
-            let s = holder.created(ATTACH, &[p.0, c.0, LEVEL.into(), 0, 0])?;
-            holder.succeeds_waiting(CONTROL, &[s.0, DEBUG_STOP, 0, 0, 0], &[])?;
-            check(park_one()?, "the service did not stop")?;
-            sched::set_priority(h.t, 40, Policy::Fifo, false).map_err(|_| "no priority 40")?;
-            let state = || thread::info(h.r).0.state;
+    with_holder(false, |h, _| {
+        server_waits(h)?;
+        with_spent_client(h, 40, |t, b| {
+            send_taken(h, t)?;
             check(
-                state() == ThreadState::Parked,
-                "the rise of its client let a stopped service go",
+                is_demoted(t) && level_of(h.r) == 5,
+                "the budget of the client did not run out in its send",
             )?;
-            holder.succeeds_waiting(CONTROL, &[s.0, DEBUG_RESUME, 0, 0, 0], &[])?;
-            cleanup::drain();
-            check(
-                state() == ThreadState::Ready && level_of(h.r) == 40,
-                "the service did not go at the level of its client",
-            )?;
-            for handle in [s, c, p] {
-                holder.close(handle)?;
-            }
-            pick(h.r)?;
-            h.reply()?;
-            check(level_of(h.r) == 5, "the reply did not end the rise")
-        })();
-        holder.release();
-        result
+            let holder = Caller::new()?;
+            let result = (|| {
+                let p = holder.insert(Object::Process(h.service), Rights::DEBUG)?;
+                let c = holder.created(Call::CreateChannel.number(), &[LEVEL.into(), 0])?;
+                let s = holder.created(ATTACH, &[p.0, c.0, LEVEL.into(), 0, 0])?;
+                holder.succeeds_waiting(CONTROL, &[s.0, DEBUG_STOP, 0, 0, 0], &[])?;
+                check(park_one()?, "the service did not stop")?;
+                fire_replenishment(b)?;
+                let state = || thread::info(h.r).0.state;
+                check(
+                    !is_demoted(t) && level_of(t) == 40,
+                    "the replenishment did not give the waiting client its level",
+                )?;
+                check(
+                    state() == ThreadState::Parked,
+                    "the replenishment of its client let a stopped service go",
+                )?;
+                holder.succeeds_waiting(CONTROL, &[s.0, DEBUG_RESUME, 0, 0, 0], &[])?;
+                cleanup::drain();
+                check(
+                    state() == ThreadState::Ready && level_of(h.r) == 40,
+                    "the service did not go at the level of its client",
+                )?;
+                for handle in [s, c, p] {
+                    holder.close(handle)?;
+                }
+                Ok(())
+            })();
+            holder.release();
+            result
+        })
     })
 }
 

@@ -113,8 +113,8 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::debug_stop_and_resume_with_an_empty_budget,
     ),
     (
-        "debug_a_stopped_service_stays_stopped_as_its_client_rises",
-        calls::debug_a_stopped_service_stays_stopped_as_its_client_rises,
+        "debug_a_stopped_service_stays_stopped_as_its_client_is_replenished",
+        calls::debug_a_stopped_service_stays_stopped_as_its_client_is_replenished,
     ),
     (
         "debug_a_stopped_thread_gets_its_message_once",
