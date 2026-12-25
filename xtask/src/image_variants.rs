@@ -57,6 +57,25 @@ const VARIANTS: [Variant; 12] = [
     ("pi5", Image::Pi5, &[]),
 ];
 
+/// The steps of ci and the variants each builds. A step stays within about 250 s on a runner,
+/// so that the shares of a full run can hold it.
+pub(crate) const UNITS: [(&str, &[&str]); 5] = [
+    ("image variants aws", &["aws", "aws-plain"]),
+    ("image variants otel", &["aws-otel", "aws-cost"]),
+    (
+        "image variants captures",
+        &[
+            "aws-profile",
+            "aws-trace",
+            "aws-wake",
+            "aws-all-cpus",
+            "aws-layer-time",
+        ],
+    ),
+    ("image variants base", &["base"]),
+    ("image variants full", &["full", "pi5"]),
+];
+
 fn build(image: &Image) -> Result<(), String> {
     match image {
         Image::Aws => crate::aws_boot_image().map(drop),
@@ -80,7 +99,7 @@ fn named(name: &str) -> Result<&'static Variant, String> {
 
 /// Runs the variants `names`, all of them when empty; every one runs, and the error names those
 /// that did not build.
-fn check_named(names: &[String]) -> Result<(), String> {
+fn check_named(names: &[&str]) -> Result<(), String> {
     let chosen: Vec<&Variant> = if names.is_empty() {
         VARIANTS.iter().collect()
     } else {
@@ -109,21 +128,30 @@ fn check_named(names: &[String]) -> Result<(), String> {
     }
 }
 
-/// The step of ci.
-pub(crate) fn check() -> Result<(), String> {
-    check_named(&[])
+/// A step of ci: the variants `names` of one of [`UNITS`].
+pub(crate) fn check(names: &[&str]) -> Result<(), String> {
+    check_named(names)
 }
 
 pub(crate) fn command(args: &[String]) -> Result<(), String> {
     match args {
         [flag, name] if flag == "--one" => build(&named(name)?.1),
-        names => check_named(names),
+        names => check_named(&names.iter().map(String::as_str).collect::<Vec<_>>()),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn each_variant_is_in_exactly_one_step_of_ci() {
+        let mut in_steps: Vec<&str> = UNITS.iter().flat_map(|u| u.1.iter().copied()).collect();
+        let mut all: Vec<&str> = VARIANTS.iter().map(|v| v.0).collect();
+        in_steps.sort_unstable();
+        all.sort_unstable();
+        assert_eq!(in_steps, all);
+    }
 
     #[test]
     fn each_variant_has_a_name_of_its_own() {
