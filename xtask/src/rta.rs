@@ -18,6 +18,8 @@ struct Task {
     name: &'static str,
     cpu: u8,
     level: u8,
+    /// The highest level the thread interferes with.
+    reach: u8,
     cost: u64,
     budget: u64,
     period: u64,
@@ -88,10 +90,18 @@ fn contract(row: &Row, fields: &[String]) -> Result<Task, String> {
     } else {
         row.level
     };
+    // `cwrelay` is a POSIX program with the layer's locks: while it holds one it stands at its
+    // ceiling, so it interferes with the levels up to there.
+    let reach = if row.name == levels::CWRELAY.name {
+        row.ceiling
+    } else {
+        level
+    };
     Ok(Task {
         name,
         cpu: b.cpu,
         level,
+        reach,
         cost,
         budget: b.c_ns,
         period: b.t_ns,
@@ -176,7 +186,7 @@ fn settle(i: Task, tasks: &[Task], base: u64, start: u64) -> Result<u64, String>
     for _ in 0..10_000 {
         let mut next = base;
         for j in tasks {
-            if j.cpu != i.cpu || j.level < i.level || j.name == i.name {
+            if j.cpu != i.cpu || j.reach < i.level || j.name == i.name {
                 continue;
             }
             let work = interference(j, w).ok_or_else(overflow)?;
@@ -510,6 +520,7 @@ mod tests {
         Task {
             name,
             level,
+            reach: level,
             cost,
             budget: cost,
             period,

@@ -231,6 +231,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "core-probe"
+version = "0.1.0"
+dependencies = [
+ "posix-abi",
+ "posix-crt",
+ "posix-sync",
+]
+
+[[package]]
 name = "cpufeatures"
 version = "0.2.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -312,9 +321,11 @@ dependencies = [
 name = "cwrelay"
 version = "0.1.0"
 dependencies = [
+ "otlp-metrics",
  "posix-abi",
  "posix-crt",
  "proto-init",
+ "proto-process",
  "rt",
  "trace",
 ]
@@ -522,6 +533,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "elfcore"
+version = "0.1.0"
+
+[[package]]
 name = "ena"
 version = "0.1.0"
 
@@ -654,6 +669,10 @@ checksum = "315ce685aca5ddcc5a3e7e436ef47d4a5d0064462849b6f0f628c28140103531"
 dependencies = [
  "log",
 ]
+
+[[package]]
+name = "gdbproto"
+version = "0.1.0"
 
 [[package]]
 name = "gem"
@@ -1179,6 +1198,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "otlp-metrics"
+version = "0.1.0"
+
+[[package]]
 name = "pbw"
 version = "0.1.0"
 
@@ -1314,6 +1337,7 @@ name = "posix-abi"
 version = "0.1.0"
 dependencies = [
  "comp-client",
+ "elfcore",
  "entries",
  "posix-change",
  "posix-clock",
@@ -2924,6 +2948,7 @@ dependencies = [
  "compositor",
  "console-line",
  "datafs",
+ "elfcore",
  "entries",
  "fatfs",
  "firmware-tree",

@@ -53,4 +53,5 @@ pub mod spsc;
 pub mod stats;
 pub mod switchlogic;
 pub mod verify;
+pub mod wirestats;
 pub mod zero;

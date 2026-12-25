@@ -167,6 +167,15 @@ extern "C" fn start(arg: u64) -> ! {
     sys::process_exit(code)
 }
 
+/// What `set_panic_hold` set, as a `fn(&PanicInfo)`; 0 for nothing.
+static PANIC_HOLD: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Has a panic call `hold` after its message and before the process ends: the test init of a
+/// real machine keeps the machine up there until its console has been read (stafeto#1283).
+pub fn set_panic_hold(hold: fn(&core::panic::PanicInfo<'_>)) {
+    PANIC_HOLD.store(hold as usize, Ordering::Release);
+}
+
 /// A panic prints its message to the console, if the program set one, and
 /// ends the process with abi::PANIC_EXIT_CODE. A panic while that message
 /// prints ends the process with no more output.
@@ -177,6 +186,13 @@ fn panic(info: &core::panic::PanicInfo<'_>) -> ! {
     if !PANICKING.swap(true, Ordering::Relaxed) {
         // Output that fails has nowhere else to go.
         let _ = console::write_fmt(format_args!("panic: {info}\n"));
+        let hold = PANIC_HOLD.load(Ordering::Acquire);
+        if hold != 0 {
+            // SAFETY: the only writer of a value other than 0 is `set_panic_hold`, from a
+            // function of this type.
+            let hold: fn(&core::panic::PanicInfo<'_>) = unsafe { core::mem::transmute(hold) };
+            hold(info);
+        }
     }
     sys::process_exit(abi::PANIC_EXIT_CODE)
 }

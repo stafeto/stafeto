@@ -293,7 +293,7 @@ fn dispatch_inner(thread: NonNull<Thread>, number: u16) {
         Some(Call::ThreadSetPriority) => objects(|| thread_set_priority(thread, &args)),
         Some(Call::ThreadInterrupt) => objects(|| thread_interrupt(thread, &args)),
         Some(Call::ThreadUpcallBind) => thread_upcall_bind(thread, &args),
-        Some(Call::ThreadUpcallControl) => thread_upcall_control(thread, &args),
+        Some(Call::ThreadUpcallControl) => return thread_upcall_control(thread, &args),
         Some(Call::ThreadUpcallRequest) => objects(|| thread_upcall_request(thread, &args)),
         Some(Call::ThreadUpcallReturn) => return thread_upcall_return(thread),
         Some(Call::Yield) => yield_now(),
