@@ -318,6 +318,18 @@ fn insert(held: &Held<'_>, block: &Block) {
 
 /// Unlinks `block` from the held bucket in O(1) and marks it gone.
 fn remove(held: &Held<'_>, block: &Block) {
+    unlink(held, block);
+    gone(block);
+}
+
+/// Says that the node is linked no more. After this store nothing more of the
+/// block is read through the list: `abandon` of its thread takes no lock.
+fn gone(block: &Block) {
+    block.address.store(0, Ordering::Release);
+}
+
+/// Unlinks `block` from the held bucket in O(1); `gone` follows.
+fn unlink(held: &Held<'_>, block: &Block) {
     let previous = block.previous.load(Ordering::Relaxed) as *mut Block;
     let next = block.next.load(Ordering::Relaxed) as *mut Block;
     // SAFETY: neighbours are nodes of the held bucket.
@@ -330,7 +342,6 @@ fn remove(held: &Held<'_>, block: &Block) {
         Some(next) => next.previous.store(previous as usize, Ordering::Relaxed),
         None => held.bucket.tail.store(previous, Ordering::Relaxed),
     }
-    block.address.store(0, Ordering::Relaxed);
     held.bucket.waiters.fetch_sub(1, Ordering::SeqCst);
 }
 
@@ -556,6 +567,14 @@ pub fn futex_wait(
         (Some(d), Some(p)) => Some(d.min(p)),
         (d, p) => d.or(p),
     };
+    // One node a thread: a second link would cross the lists of two waits.
+    // Every delivery ends the wait it enters (`abandon`) before it can wait
+    // itself.
+    assert!(
+        block.address.load(Ordering::Acquire) == 0
+            && block.flags.load(Ordering::SeqCst) & flag::WAITING == 0,
+        "wait by address inside a wait by address"
+    );
     let bucket = bucket(address);
     // Counted before the comparison: a waker that changed the word sees it.
     bucket.waiters.fetch_add(1, Ordering::SeqCst);
@@ -625,13 +644,14 @@ pub fn futex_wait(
     }
 }
 
-/// For the entry of signals, before its first handler: when the calling
-/// thread is in a wait by address, the wait ends here. Its node leaves the
-/// bucket, if a waker has not unlinked it already, so that a handler that
-/// waits by address, sleeps or takes a lock of the layer with the same
-/// block finds no node of it linked, and no wake meant for the wait is
-/// eaten by a wait of the handler unnoticed. Returns whether the thread was
-/// in a wait; `resume_wait` with it after the handlers.
+/// For the entry of signals, before the delivery takes any lock: when the
+/// calling thread is in a wait by address, the wait ends here. Its node
+/// leaves the bucket, if a waker has not unlinked it already, so that
+/// whatever waits by address afterwards with the same block (a lock of the
+/// layer on the way, a handler, a cleanup handler) finds no node of it
+/// linked, and no wake meant for the wait is eaten unnoticed. Returns
+/// whether the thread was in a wait; `resume_wait` with it at the end of the
+/// delivery.
 pub fn abandon() -> bool {
     let Some(block) = current() else {
         return false;
@@ -639,7 +659,7 @@ pub fn abandon() -> bool {
     if block.flags.fetch_and(!flag::WAITING, Ordering::SeqCst) & flag::WAITING == 0 {
         return false;
     }
-    let address = block.address.load(Ordering::Relaxed);
+    let address = block.address.load(Ordering::Acquire);
     if address != 0 {
         let held = lock(bucket(address));
         if block.address.load(Ordering::Relaxed) == address {
@@ -715,12 +735,13 @@ fn wake_local(word: *const AtomicU32, count: u32) -> u32 {
         if block.address.load(Ordering::Relaxed) != address {
             continue;
         }
-        remove(&held, block);
-        // Under the lock: once the waiter sees its node gone, nothing more
-        // touches its channel.
+        unlink(&held, block);
+        // The node is gone only after the notify: the thread may end, and
+        // its block with it, once it sees the node gone without the lock.
         let channel =
             Handle::<Channel>::borrowed(abi::Handle(block.channel.load(Ordering::Relaxed)));
         let _ = sys::notify(&channel, bit::WAKE);
+        gone(block);
         woken += 1;
     }
     drop(held);
@@ -745,12 +766,13 @@ pub fn futex_wake_first(word: *const AtomicU32) -> Option<u64> {
         if block.address.load(Ordering::Relaxed) != address {
             continue;
         }
-        remove(&held, block);
-        // Under the lock, as in `futex_wake`.
+        unlink(&held, block);
+        // As in `futex_wake`.
         let channel =
             Handle::<Channel>::borrowed(abi::Handle(block.channel.load(Ordering::Relaxed)));
         let _ = sys::notify(&channel, bit::WAKE);
         first = Some(block.thread_id);
+        gone(block);
         break;
     }
     drop(held);
@@ -812,6 +834,11 @@ impl LayerLock {
             word: AtomicU32::new(0),
             raise: true,
         }
+    }
+
+    /// The word the lock's waiters wait on, for the probes.
+    pub fn word(&self) -> &AtomicU32 {
+        &self.word
     }
 
     /// Try one acquisition without registering a waiter or waiting recursively.

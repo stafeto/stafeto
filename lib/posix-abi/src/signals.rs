@@ -2445,17 +2445,19 @@ unsafe fn deliver_signal(
             })
         };
     }
+    // A wait by address of this thread ends first: all that follows may
+    // take a lock of the layer, whose wait links the same block, and a
+    // handler or a cleanup handler may wait by address itself
+    // (posix_sync::abandon). The wait goes on as woken at the end.
+    let abandoned = posix_sync::abandon();
     if stopped_by_other() {
         // Keep both forms of deferral through the parking effect.
         park();
     }
     // The process's signals first: one of them may be this thread's.
     route();
-    // A wait by address of this thread ends before the first handler, and
-    // before the lock of the actions, whose wait uses the same block
-    // (posix_sync::abandon); it goes on as woken after the last one.
-    let abandoned =
-        thread_pending(block) & !block.mask.load(Ordering::SeqCst) != 0 && posix_sync::abandon();
+    #[cfg(feature = "thread-probe")]
+    probe_after_look(block);
     // SAFETY: the thread has a block (attach).
     let errno = unsafe { ERRNO_LOCATION() };
     let saved_errno = unsafe { *errno };
@@ -2619,7 +2621,6 @@ unsafe fn deliver_signal(
     block.flags.fetch_or(signal_wait, Ordering::SeqCst);
     block.cancel_point.store(window, Ordering::SeqCst);
     unsafe { *errno = saved_errno };
-    posix_sync::resume_wait(abandoned);
     // Asynchronous cancellation (XSH 2.9.5.1): the entry that
     // `pthread_cancel` asked for outside a section of the layer acts at
     // once; the deferral of entries stays through the end of the thread.
@@ -2627,6 +2628,9 @@ unsafe fn deliver_signal(
         let _deferred = preparation.take().expect("a preparation").settle_for_exit();
         crate::relibc::cancel_exit();
     }
+    // After the cancellation: a thread that ends here runs its cleanup
+    // handlers with its wait ended.
+    posix_sync::resume_wait(abandoned);
     drop(preparation);
 }
 /// The siginfo_t of relibc's headers (Linux AArch64): 128 bytes, the
@@ -2788,6 +2792,32 @@ impl LinuxContext {
 /// WIFSIGNALED from the kernel's reason (proto_process::End).
 pub(crate) fn sys_exit_signal(signal: i32) -> ! {
     rt::sys::process_exit(0x100 | signal as u64)
+}
+
+#[cfg(feature = "thread-probe")]
+static AFTER_LOOK: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "thread-probe")]
+static AFTER_LOOK_THREAD: AtomicUsize = AtomicUsize::new(0);
+
+/// The calling thread's next delivery runs `hook` once it has routed the
+/// process's signals, for the guest probes.
+#[cfg(feature = "thread-probe")]
+pub fn probe_delivery_hook(hook: fn()) {
+    AFTER_LOOK_THREAD.store(own() as *const Block as usize, Ordering::SeqCst);
+    AFTER_LOOK.store(hook as usize, Ordering::SeqCst);
+}
+
+#[cfg(feature = "thread-probe")]
+fn probe_after_look(block: &Block) {
+    if AFTER_LOOK_THREAD.load(Ordering::SeqCst) != block as *const Block as usize {
+        return;
+    }
+    let hook = AFTER_LOOK.swap(0, Ordering::SeqCst);
+    if hook != 0 {
+        // SAFETY: only `probe_delivery_hook` stores a value, a `fn()`.
+        let hook: fn() = unsafe { core::mem::transmute::<usize, fn()>(hook) };
+        hook();
+    }
 }
 
 /// Runs `run` holding the lock of the actions, which a delivery takes to
