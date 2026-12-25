@@ -14,7 +14,7 @@ Cargo locks Loom as a `cfg(loom)` development dependency. With the pinned Rust 1
 
 Run `cargo xtask interleave` from the repository root with Python 3 and the pinned host Rust toolchain. The ordinary host stage runs it. `nightly-stress` repeats it alongside `cargo xtask kani`. The runner passes `--cfg loom` and a generated source path to Cargo; use the shortcut for local runs.
 
-`python3 tools/interleave.py` compiles the current methods of the queue of commands and the pending flag operations from `kernel/src/cmd.rs`, `ring` and `poll` from `kernel/src/idle.rs` and `Grace` from `kcore/src/qsbr.rs` into a temporary test module. Atomic names resolve through the harness imports. The runner rejects qualified `core::sync` and `std::sync` paths, adapts constant initializers, adds a read witness and selects controls. Source delimiters and replacements must match. All cases use Loom's default exploration without a preemption cutoff; the thirteen of them ran in 0.13 s together. The queue has two places in the models.
+`python3 tools/interleave.py` compiles the current methods of the queue of commands and the pending flag operations from `kernel/src/cmd.rs`, `ring` and `poll` from `kernel/src/idle.rs` and `Grace` from `kcore/src/qsbr.rs` into a temporary test module. Atomic names resolve through the harness imports. The runner rejects qualified `core::sync` and `std::sync` paths, adapts constant initializers, adds a read witness and selects controls. Source delimiters and replacements must match. All cases use Loom's default exploration without a preemption cutoff; the fourteen of them run in about 25 s together, most of it in `ring_after_a_hole`. The queue has two places in the models.
 
 | Property | Bound | Seconds | Detected control (`break-model-` prefix) |
 | --- | --- | ---: | --- |
@@ -22,6 +22,7 @@ Run `cargo xtask interleave` from the repository root with Python 3 and the pinn
 | `command_publishes`: what a writer wrote before its push is there with the value | One writer, one racing pop | - | `ring`: relaxed fill of the place |
 | `writers_race`: two writers get two positions and both values arrive | Two writers, one racing pop | - | `claim`: the position taken by a load and a store |
 | `interrupted_writer`: the reader waits at a position taken and not filled | One position held back, one writer after it | - | `skip`: the reader steps over it |
+| `ring_after_a_hole`: the ring after a late fill brings the owner back | One held position, a second writer that fills and rings, one poll, the rest on an SGI | - | `early-ring`: the ring between claim and fill |
 | `late_sender`: a sender that took its position first is read before a busy one that posts again | One held position, two posts of the busy sender | - | `skip` |
 | `full_queue`: a push into a full queue stops the machine | Three pushes into two places | - | `full`: no check |
 | `slot_reuse`: observe the previous read before overwriting slot zero | Two places, three pushes, three pops | - | `head`: relaxed head publication |

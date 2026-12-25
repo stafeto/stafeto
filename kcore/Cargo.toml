@@ -36,6 +36,7 @@ break-model-mark = []
 break-model-claim = []
 break-model-chain = []
 break-model-skip = []
+break-model-early-ring = []
 break-model-full = []
 break-model-repost = []
 # Kani-only controls. The burst proof uses break-budget-short-period below.

@@ -246,7 +246,10 @@ mod cpu {
 }
 mod gic {
     pub fn send_sgi(_: usize, _: u32) {
-        super::SENT.store(true, super::Ordering::Relaxed);
+        // Release, for the barrier the kernel has before an SGI, in a
+        // read-modify-write: the owner that takes the interrupt sees what
+        // every sender before it wrote.
+        super::SENT.swap(true, super::Ordering::Release);
     }
 }
 mod stamps {
@@ -326,6 +329,54 @@ fn bell_publishes_command() {
             assert_eq!(take(&pending), 3);
         }
         assert!(queue.is_empty());
+    });
+}
+
+/// A writer took a place and has not filled it, a second one fills the next and
+/// rings: the owner finds the hole and goes idle. The first writer's ring,
+/// after its fill, brings the owner back. After the poll the owner takes what
+/// is left only when an SGI came.
+#[test]
+fn ring_after_a_hole() {
+    fn drain(queue: &Queue, got: &mut Vec<usize>) {
+        while let Some(value) = queue.pop() {
+            got.push(value);
+        }
+    }
+    fn on_sgi(queue: &Queue, got: &mut Vec<usize>) {
+        if SENT.swap(false, Ordering::Acquire) {
+            drain(queue, got);
+        }
+    }
+    loom::model(|| {
+        let queue = Arc::new(Queue::new());
+        let at = queue.claim();
+        let second = queue.clone();
+        let writer = thread::spawn(move || {
+            second.push(22);
+            ring(0);
+        });
+        let reader = queue.clone();
+        let owner = thread::spawn(move || {
+            let mut got = Vec::new();
+            if poll(0).bell {
+                drain(&reader, &mut got);
+            }
+            on_sgi(&reader, &mut got);
+            got
+        });
+        // The break: the ring comes between the take of the place and its fill.
+        if cfg!(feature = "break-model-early-ring") {
+            ring(0);
+            queue.fill(at, 11);
+        } else {
+            queue.fill(at, 11);
+            ring(0);
+        }
+        writer.join().unwrap();
+        let mut got = owner.join().unwrap();
+        on_sgi(&queue, &mut got);
+        assert_eq!(got, [11, 22], "control: ring_after_a_hole");
     });
 }
 

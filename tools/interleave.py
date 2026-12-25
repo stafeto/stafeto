@@ -104,7 +104,8 @@ def main():
         for feature, test, report in [
                 ("ring", "command_publishes", None), ("head", "slot_reuse", None),
                 ("claim", "writers_race", None), ("skip", "interrupted_writer", None),
-                ("skip", "late_sender", None), ("full", "full_queue", None),
+                ("skip", "late_sender", None), ("early-ring", "ring_after_a_hole", None),
+                ("full", "full_queue", None),
                 ("chain", "chain_carries_head", full), ("repost", "repost_after_take", full),
                 ("bell", "idle_wake", None), ("publish", "bell_publishes_command", None),
                 ("post", "racing_flags", None), ("take", "racing_flags", None),
