@@ -288,26 +288,16 @@ fn move_bytes(thread: NonNull<Thread>, a: &Args) -> Result<(), Error> {
 }
 
 /// PATCH of debug_memory: the instruction cache is made coherent with the
-/// copy outside OBJ, and the page changes in a section of its own, which
-/// looks at everything again.
+/// one page of the copy, and the page shows it. One section, O(1).
 fn patch_page(thread: NonNull<Thread>, a: &Args) -> Result<(), Error> {
     let (va, page) = (a[2], a[3]);
-    let (s, frame) = objects(|| {
-        let s = lookup(thread, a[0], Rights::MANAGE, Object::debug)?;
-        let frame = debug::patch_frame(s, va, page)?;
-        debug::hold_wait(s);
-        Ok::<_, Error>((s, frame))
-    })?;
+    let s = lookup(thread, a[0], Rights::MANAGE, Object::debug)?;
+    let frame = debug::patch_frame(s, va, page)?;
     if !cfg!(feature = "break-debug-no-icache") {
         crate::arch::cache::sync_icache_frames(&[frame]);
     }
-    objects(|| {
-        let result = debug::patch_frame(s, va, page).map(|frame| debug::patch(s, va, page, frame));
-        // SAFETY: the reference of this call goes; the handle of the caller
-        // held the session when it was taken.
-        unsafe { debug::unref(s, cause(thread)) };
-        result
-    })
+    debug::patch(s, va, page, frame);
+    Ok(())
 }
 
 /// debug_memory(x0 session with MANAGE, x1 action, x2 address, x3 length or
@@ -316,7 +306,7 @@ fn patch_page(thread: NonNull<Thread>, a: &Args) -> Result<(), Error> {
 pub(super) fn debug_memory(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
     match a[1] {
         DEBUG_MEM_READ | DEBUG_MEM_WRITE => objects(|| move_bytes(thread, a))?,
-        DEBUG_MEM_PATCH => patch_page(thread, a)?,
+        DEBUG_MEM_PATCH => objects(|| patch_page(thread, a))?,
         DEBUG_MEM_UNPATCH => objects(|| {
             if a[3] != 0 {
                 return Err(Error::InvalidArgs);

@@ -579,13 +579,14 @@ pub fn show_page(process: NonNull<Process>, va: u64, frame: u64) {
     let m = unsafe { table(process) }
         .and_then(|t| t.holding(va).map(|i| *t.get(i)))
         .must("a mapping holds a shown page");
-    // SAFETY: as above.
-    let space = unsafe { space(process) };
-    space
-        .unmap(va as usize)
-        .unwrap_or_else(|_| kcore::fail_here!("a shown page is not mapped"));
-    let mut none = 0;
-    space.map_pages(va, &[frame], memory::attrs(m.object, m.access()), &mut none);
+    super::unmap_page(process, va as usize).must("a shown page is mapped");
+    super::map_page(
+        process,
+        va as usize,
+        frame,
+        memory::attrs(m.object, m.access()),
+    )
+    .unwrap_or_else(|_| kcore::fail_here!("the tables of a shown page are there"));
 }
 
 /// The page `va` of `process` shows the frame of its mapping's object again.

@@ -199,9 +199,6 @@ fn user_fault(thread: NonNull<Thread>, syndrome: u64) {
     if lazy_touch(thread, syndrome, far) {
         return;
     }
-    if runs_again(thread, syndrome, far) {
-        return;
-    }
     if debugger_takes(thread, syndrome, far) {
         return;
     }
@@ -256,30 +253,18 @@ fn user_fault(thread: NonNull<Thread>, syndrome: u64) {
     unsafe { process::end(p, reason, cause) };
 }
 
-/// Whether the fault came from a page that changed since, so that the
-/// instruction runs again (crate::debug::stale): a BRK whose page holds no
-/// BRK any more, or a translation fault where a page maps now.
-#[inline(never)]
-fn runs_again(thread: NonNull<Thread>, syndrome: u64, far: u64) -> bool {
-    let class = esr::ec(syndrome);
-    let abort = class == esr::EC_DABT_LOWER || class == esr::EC_IABT_LOWER;
-    if !(class == esr::EC_BRK64 || abort && esr::is_translation_fault(syndrome)) {
-        return false;
-    }
-    // SAFETY: the running thread is alive.
-    let pc = unsafe { thread.as_ref() }.regs.elr;
-    let _section = crate::obj::lock();
-    crate::debug::stale(thread, syndrome, pc, esr::fault_address(syndrome, far))
-}
-
-/// Whether a debug session takes the fault (crate::debug::fault). The look
-/// for a session without OBJ is a hint: one attached after it sees the next
-/// fault.
+/// Whether a debug session takes the fault, or the instruction runs again
+/// for a page that changed (crate::debug::fault). The look for a session or
+/// a shown copy without OBJ is a hint: a session attached after it sees the
+/// next fault.
 #[inline(never)]
 fn debugger_takes(thread: NonNull<Thread>, syndrome: u64, far: u64) -> bool {
     // SAFETY: the running thread is alive and holds its process.
     let (pc, p) = unsafe { (thread.as_ref().regs.elr, thread.as_ref().process()) };
-    if process::debug_session(p).is_none() && thread::long(thread).is_none() {
+    if process::debug_session(p).is_none()
+        && thread::long(thread).is_none()
+        && !process::was_patched(p)
+    {
         return false;
     }
     crate::obj::serving(crate::obj::ENTRY_FAULT);

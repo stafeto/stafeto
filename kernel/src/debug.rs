@@ -654,6 +654,10 @@ pub fn fault(t: NonNull<Thread>, syndrome: u64, far: u64, pc: u64) -> bool {
     // SAFETY: the running thread is alive and holds its process.
     let p = unsafe { t.as_ref() }.process();
     let _section = crate::obj::lock();
+    // A page that changed since: the thread runs the instruction again.
+    if stale(t, syndrome, pc, far) {
+        return true;
+    }
     let passed = thread::take_pass(t);
     let Some(s) = of(p) else {
         return false;
