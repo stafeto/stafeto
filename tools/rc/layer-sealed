@@ -1,0 +1,34 @@
+# /etc/rc.d/layer-time in the image of `cargo xtask layer-load sealed`: a client waits for the seal
+# of a layer on one CPU while programs write (stafeto#1253). Twelve loops of the shell write a file
+# each, then a FREEZE is made and `layer-names freeze` waits with SEALED. It prints when the reply
+# came and when the layer was sealed; the probe tells the time between.
+if [ ! -x /bin/layer-names ]; then
+    echo "layer-load: no layer-names in this image"
+    exit 0
+fi
+layer-names status wait
+mkdir -p /c5
+# Some bytes for the hasher to read.
+n=0
+while [ $n -lt 4 ]; do
+    cp /bin/busybox /c5/big$n
+    n=$((n + 1))
+done
+
+pids=
+n=0
+while [ $n -lt 12 ]; do
+    while :; do echo $n > /c5/w$n; done &
+    pids="$pids $!"
+    n=$((n + 1))
+done
+sleep 5
+# The service answers BUSY while a write of its own is under way: the freeze is asked again.
+n=0
+until layer-names freeze sealed-1 || [ $n -ge 20 ]; do
+    sleep 1
+    n=$((n + 1))
+done
+kill $pids
+wait $pids 2>/dev/null
+echo "layer-load: sealed done"

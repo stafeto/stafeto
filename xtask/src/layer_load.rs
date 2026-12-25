@@ -500,6 +500,14 @@ static BUILDING: Mutex<()> = Mutex::new(());
 /// The boot of the probe with `fault` (None: the sound services): the lines of the console.
 /// `fault` is the package and the feature of the fault.
 fn boot(fault: Option<(&'static str, &'static str)>) -> Result<(Vec<String>, u64), String> {
+    boot_of(fault, false)
+}
+
+/// `boot`; with `sealed` the script of the wait for a seal on one CPU.
+fn boot_of(
+    fault: Option<(&'static str, &'static str)>,
+    sealed: bool,
+) -> Result<(Vec<String>, u64), String> {
     let tag = fault.map_or("sound", |f| f.1);
     let dir = crate::target_dir().join(format!("layer-load-{tag}"));
     let _ = std::fs::remove_dir_all(&dir);
@@ -523,7 +531,11 @@ fn boot(fault: Option<(&'static str, &'static str)>) -> Result<(Vec<String>, u64
             &programs(fault),
             BOOT_PROFILE,
             &[("STAFETO_PKG_ROOTS", &roots_text)],
-            crate::rootfs::layer_load_files(),
+            if sealed {
+                crate::rootfs::layer_sealed_files()
+            } else {
+                crate::rootfs::layer_load_files()
+            },
         )?;
         let artifacts = crate::Artifacts {
             boot_image: image,
@@ -549,6 +561,10 @@ fn boot(fault: Option<(&'static str, &'static str)>) -> Result<(Vec<String>, u64
         &format!("nvme,serial={DATA_SERIAL},bus=pcie.0,addr=0x4,drive=data"),
     ]);
     cmd.args(qemu::net(&[]));
+    if sealed {
+        // The last `-smp` counts: the case of #1253 is one CPU.
+        cmd.args(["-smp", "1"]);
+    }
     let began = Instant::now();
     let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
     let stages = (|| -> Result<(), String> {
@@ -556,6 +572,13 @@ fn boot(fault: Option<(&'static str, &'static str)>) -> Result<(Vec<String>, u64
             run.expect_line(text, |l| l.contains(text), within)
                 .map(drop)
         };
+        if sealed {
+            return wait(
+                &mut run,
+                "layer-load: sealed done",
+                BOOT_WITHIN + SEAL_CEILING,
+            );
+        }
         wait(&mut run, "layer-load: quiet begin", BOOT_WITHIN)?;
         wait(&mut run, "layer-load: quiet end", STEP_WITHIN)?;
         wait(&mut run, "layer-load: load begin", STEP_WITHIN)?;
@@ -744,12 +767,39 @@ pub fn breaks(only: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// `layer-load sealed [FEATURE]`: a measurement, no check of ci. One CPU, twelve programs that
+/// write and a client that waits for the seal of a layer: the time from the reply of FREEZE to the
+/// seal is told. FEATURE is a feature of `layerd` (`break-layerd-sealed-unlent`).
+fn sealed_wait(feature: Option<&str>) -> Result<(), String> {
+    let fault = feature.map(|f| ("layerd", &*Box::leak(f.to_owned().into_boxed_str())));
+    let (lines, seconds) = boot_of(fault, true)?;
+    let at = |what: &str| {
+        lines
+            .iter()
+            .filter(|l| l.starts_with(&format!("layer-names: freeze sealed-1 {what} at ")))
+            .filter_map(|l| number_after(l, &format!(" {what} at ")))
+            .next_back()
+    };
+    let (replied, ended) = (at("replied"), at("ended"));
+    let sealed = lines.iter().any(|l| l.contains("layer-names: freeze ok "));
+    let (Some(replied), Some(ended), true) = (replied, ended, sealed) else {
+        return Err("layer-load sealed: the freeze was not answered and sealed".into());
+    };
+    println!(
+        "layer-load sealed ({}) on 1 CPU: sealed {} ms after the reply of FREEZE, in {seconds} s",
+        feature.unwrap_or("sound"),
+        ended.saturating_sub(replied)
+    );
+    Ok(())
+}
+
 pub fn command(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
+        Some("sealed") if args.len() <= 2 => sealed_wait(args.get(1).map(String::as_str)),
         None => probe(),
         Some("breaks") if args.len() <= 2 => breaks(args.get(1).map(String::as_str)),
         Some(other) => Err(format!(
-            "layer-load [breaks [FEATURE]]: unknown argument {other}"
+            "layer-load [breaks [FEATURE] | sealed [FEATURE]]: unknown argument {other}"
         )),
     }
 }

@@ -173,6 +173,26 @@ pub fn posix_net_file() -> RootFile {
     file("/bin/posix-net", 0o755, ROOT, "posix-net")
 }
 
+/// The files of `cargo xtask layer-load sealed`: those of the probe of the layer service under
+/// load, with the script of the wait for a seal in place of the script of the phases.
+pub fn layer_sealed_files() -> Vec<RootFile> {
+    let mut files = layer_load_files();
+    for f in files.iter_mut() {
+        if f.path == "/etc/rc.d/layer-time" {
+            *f = of(
+                "/etc/rc.d/layer-time",
+                0o755,
+                ROOT,
+                Source::Bytes(
+                    "layer-sealed-rc",
+                    include_bytes!("../../tools/rc/layer-sealed"),
+                ),
+            );
+        }
+    }
+    files
+}
+
 /// The files of the probe of the layer service under load (`cargo xtask layer-load`), which the
 /// image of the try-out on QEMU gets as extra files: the program that sends the freezes and the
 /// script of the phases, which takes the file of the script of the measurement.
