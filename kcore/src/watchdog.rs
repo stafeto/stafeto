@@ -84,11 +84,24 @@ impl Watchdog {
         self.period.store(period, Ordering::Relaxed);
         self.fed.store(now, Ordering::Relaxed);
         let fresh = word(now.saturating_add(period), FED);
-        let _ = self
-            .state
-            .try_update(Ordering::Release, Ordering::Relaxed, |w| {
-                (w & STAGE != LAST || revives).then_some(fresh)
-            });
+        // Two tries and no loop. A step of a CPU that looks may come between
+        // the read and the write; the next one is a quarter of a period
+        // away, and the kernel's lock keeps two feeds apart.
+        if !self.replace(fresh, revives) {
+            self.replace(fresh, revives);
+        }
+    }
+
+    /// Puts `fresh` in place of the word as it stands, unless the report has
+    /// begun; false when the store did not take, which the weak swap allows
+    /// with no retry loop of its own.
+    fn replace(&self, fresh: u64, revives: bool) -> bool {
+        let w = self.state.load(Ordering::Relaxed);
+        w & STAGE == LAST && !revives
+            || self
+                .state
+                .compare_exchange_weak(w, fresh, Ordering::Release, Ordering::Relaxed)
+                .is_ok()
     }
 
     /// Takes the arming back. The kernel's tests alone do.
