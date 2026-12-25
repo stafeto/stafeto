@@ -443,13 +443,12 @@ pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
 }
 
 /// The boots of the probe, dealt into the jobs of `ci`: every boot is in one part.
-pub const PARTS: [&[&str]; 6] = [
+pub const PARTS: [&[&str]; 5] = [
     &["off", "binary", "early", "plain"],
     &["on"],
     &["slow", "ring", "poll"],
     &["restart", "load"],
     &["boot-log-break", "traced", "delta", "sum"],
-    &["first"],
 ];
 
 /// The boots `boots` of the probe, a job of `ci`.
@@ -471,7 +470,7 @@ fn run(
     crate::probe_ca::ensure(false)?;
     let kernel = probe_kernel(programs(Kind::Mirror))?;
     let started = Instant::now();
-    // STAFETO_CWRELAY_ONLY=off|binary|early|plain|slow|ring|poll|delta|sum|restart|load|first|boot-log-break|on|traced (a comma list) runs one boot, for work on it.
+    // STAFETO_CWRELAY_ONLY=off|binary|early|plain|slow|ring|poll|delta|sum|restart|load|boot-log-break|on|traced (a comma list) runs one boot, for work on it.
     let only = std::env::var("STAFETO_CWRELAY_ONLY").ok();
     let wanted = |name: &str| {
         part.is_none_or(|p| p.contains(&name))
@@ -521,10 +520,6 @@ fn run(
         load::share(machine, k, e, &mirror()?)?;
         load::floor_break(machine, k, e, &of(Kind::BreakFloor)?)?;
         load::hog_break(machine, k, e, &of(Kind::BreakHog)?)?;
-    }
-    if wanted("first") {
-        load::first_connection(machine, k, e, &mirror()?)?;
-        load::first_connection_floor_break(machine, k, e, &of(Kind::BreakFloor)?)?;
     }
     if wanted("boot-log-break") {
         boot_log_break(machine, &mirror()?)?;

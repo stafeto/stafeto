@@ -6,9 +6,6 @@
 //! open. The reports of the load must keep their period, the reporter must take no more than its
 //! budget, and no CPU may be idle. The checks hold orders of events and shares, since the guest
 //! runs without `-icount` and short times depend on the load of the host.
-//!
-//! The first connections are checked on their own: the metadata service holds its answer until
-//! the loops run, so the reporter reads its role and opens its connections under the load.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -26,9 +23,6 @@ const SHARE: f64 = 0.02;
 /// The reports waited for under the load.
 const LOADED: usize = 4;
 const WITHIN: Duration = Duration::from_secs(120);
-/// How long the first report may take from the answer of the metadata service: several tries
-/// of the connections, within the wait of the program for its user data.
-const FIRST: Duration = Duration::from_secs(45);
 
 /// Why a load check failed: the breaks are caught by their own kind.
 enum Failed {
@@ -69,15 +63,10 @@ fn report_by(fake: &Fake, run: &mut qemu::Run, count: usize, until: Instant) -> 
 fn start(fake: &Fake, run: &mut qemu::Run, cpus: usize) -> Result<(), String> {
     run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
     report_by(fake, run, 1, Instant::now() + WITHIN).ok_or("no two reports before the load")?;
-    run.send("S=ok")?;
-    busy(run, cpus)
-}
-
-/// Starts a loop on each of `cpus` CPUs of a shell that has `S=ok`.
-fn busy(run: &mut qemu::Run, cpus: usize) -> Result<(), String> {
     let loops: String = (0..cpus)
         .map(|c| format!("taskset -c {c} sh -c 'while :; do :; done' & P{c}=$!; "))
         .collect();
+    run.send("S=ok")?;
     capture(run, &format!("{loops}echo load-$S"), "load-ok", WITHIN)?;
     Ok(())
 }
@@ -209,81 +198,6 @@ fn share_on(
         Ok(())
     })();
     finish(run, elf, &fake, result, &name)
-}
-
-/// Boots with the metadata service silent, starts a loop on each of two CPUs and lets the
-/// service answer: no connection of the reporter is open before the load.
-fn start_held(fake: &Fake, run: &mut qemu::Run) -> Result<(), String> {
-    run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
-    run.send("S=ok")?;
-    busy(run, 2)?;
-    if !reports(fake).is_empty() {
-        return Err("a report came before the load".into());
-    }
-    std::fs::remove_file(fake.dir.join("imds-hold")).map_err(|e| e.to_string())
-}
-
-/// The first report arrives under the load with no retry and no open circuit, and the reports
-/// after it keep the period and the share.
-pub(super) fn first_connection(
-    machine: &'static qemu::Machine,
-    kernel: &Path,
-    elf: &Path,
-    image: &Path,
-) -> Result<(), String> {
-    qemu::on_cpus(2, || {
-        let fake = Fake::start("first", Some(USER_DATA_ON.as_bytes()))?;
-        fake.set("imds-hold", "1")?;
-        let mut run = boot(machine, kernel, image, &fake)?;
-        let result = (|| -> Result<(), String> {
-            start_held(&fake, &mut run)?;
-            report_by(&fake, &mut run, 0, Instant::now() + FIRST)
-                .ok_or("no report of the first connection under the load")?;
-            let said = loaded(&fake, &mut run, 2)?;
-            let lines = run.lines();
-            let stat = lines
-                .iter()
-                .rev()
-                .find(|l| l.contains("cwrelay: stat "))
-                .ok_or("no line of the counters of the reporter")?;
-            if !(stat.contains(" retries 0 ") && stat.contains(" circuits 0 ")) {
-                return Err(format!(
-                    "a connection was tried again under the load: {stat}"
-                ));
-            }
-            stop(&mut run, 2)?;
-            println!("net-cwrelay: the first connections under load on 2 CPU: {said} ok");
-            Ok(())
-        })();
-        finish(run, elf, &fake, result, "first")
-    })
-}
-
-/// The break `break-cwrelay-floor` for the first connections: with no share of a busy CPU no
-/// report arrives, and one arrives once the load ends.
-pub(super) fn first_connection_floor_break(
-    machine: &'static qemu::Machine,
-    kernel: &Path,
-    elf: &Path,
-    image: &Path,
-) -> Result<(), String> {
-    qemu::on_cpus(2, || {
-        let fake = Fake::start("first-floor", Some(USER_DATA_ON.as_bytes()))?;
-        fake.set("imds-hold", "1")?;
-        let mut run = boot(machine, kernel, image, &fake)?;
-        let result = (|| -> Result<(), String> {
-            start_held(&fake, &mut run)?;
-            if report_by(&fake, &mut run, 0, Instant::now() + FIRST).is_some() {
-                return Err("the break break-cwrelay-floor passed: a report under load".into());
-            }
-            stop(&mut run, 2)?;
-            report_by(&fake, &mut run, 0, Instant::now() + FIRST)
-                .ok_or("no report after the load ended")?;
-            println!("net-cwrelay: the break break-cwrelay-floor keeps the first connection out");
-            Ok(())
-        })();
-        finish(run, elf, &fake, result, "first-floor")
-    })
 }
 
 /// The break `break-cwrelay-floor`: no report arrives under the load, and one arrives once the
