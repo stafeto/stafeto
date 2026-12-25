@@ -214,7 +214,13 @@ lane 0: lpi gate
 lane 0: llq kernel
 lane 0: lazy kernel
 lane 0: quota refund
-lane 0: debug breaks
+lane 0: debug breaks 1
+lane 0: debug breaks 2
+lane 0: debug breaks 3
+lane 0: debug breaks 4
+lane 0: debug breaks 5
+lane 0: debug breaks 6
+lane 0: debug breaks 7
 lane 0: suspend continuation
 lane 0: shell level
 lane 0: map hold
