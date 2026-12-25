@@ -504,7 +504,7 @@ mod tests {
         efi-disk-nvme-shutdown.raw efi-disk-time.raw efi-disk-tpm.raw efi-disk-vz.raw efi-identity \
         efi-identity-tpm efi-identity-tpm-break efi-ring.bin efi-tpm event-suites f-stack \
         fast-nginx fast-switch fault-init.img kernel-variants kit-probe layer-time linux-guest \
-        listing lvgl-host measure net-bench net-cwrelay-restart.console net-ec2-key-accounts \
+        listing lvgl-host measure net-bench net-cwrelay-restart.console net-ec2-key-accounts netd-demand \
         net-ec2-key-host net-ec2-key-hostile net-ssh net-tls net-trace net-try net-try-layered \
         net-try-walk nginx-bench nginx-cache nginx-probe open-posix os-test os-test-full \
         os-test-headers otel-live-build.lock panic-log-init.img pc-capture.log pc-profile.log \

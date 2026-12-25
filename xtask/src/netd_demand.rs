@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! `cargo xtask netd-demand`: the sliding maximum of the demand of the network switch's periodic
 //! thread (stafeto#1259). The image is that of `fast-probe switch` (one network device, the
