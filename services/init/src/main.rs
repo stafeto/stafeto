@@ -50,8 +50,9 @@ const _: () = assert!(SERVICE_ARGS_FIXED + OWN_ARGS_MAX <= rt::startup::ARGS_MAX
 // the state of the stop of the system, shutdown::Stop in an Option, about 40
 // bytes): 2 x 24 500 was 48 KiB of the 64. The table of the
 // layered image on EC2 has 17 records with `cwrelay` (the 17th record adds about 1.5 KiB), so the
-// stack is 80 KiB and the limit 28 KiB, which allows 56 and leaves 24 KiB for the frames.
-const _: () = assert!(core::mem::size_of::<serve::Init>() <= 28 * 1024);
+// stack is 80 KiB. Twelve names in each giver (the windows of MSI-X) added 1 088 bytes, to
+// 28 696 with 17 records: the limit is 29 KiB, which allows 58 and leaves 22 KiB for the frames.
+const _: () = assert!(core::mem::size_of::<serve::Init>() <= 29 * 1024);
 
 /// Where init maps the boot image, read-only, for as long as it lives: the
 /// programs it loads are read from there.
