@@ -587,6 +587,7 @@ fn collect(work: &mut Work, cut: &core::ops::Range<usize>, request: &Request) ->
 /// fills the seats after the first and returns how many are taken and the
 /// caller's own native handle.
 fn stop(seats: &mut [Seat; THREADS], me: &Block, total: u64) -> (usize, Option<u64>) {
+    crate::signals::hold_for_core(me);
     let level = (me.base_level.load(Ordering::Relaxed) as u8).max(1);
     let timer = sys::channel_create_wait(level).ok().and_then(|channel| {
         sys::timer_create(&channel, level)
