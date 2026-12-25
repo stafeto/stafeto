@@ -2,7 +2,9 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! `gdbstub PID`: the GDB remote protocol of one program on standard input
-//! and output. Everything else goes to standard error.
+//! and output. Everything else goes to standard error. `--serial` is for a
+//! serial line of the console (`gdbstub::serial`), `--idle` sets how long a
+//! standing program waits for packets.
 //!
 //! One thread reads standard input and sends what it read to the channel of
 //! the session's notices; the main thread takes both in turn. The end of the

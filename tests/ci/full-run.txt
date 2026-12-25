@@ -414,6 +414,7 @@ lane 0: debug-probe refusals
 lane 0: debug-probe session
 lane 0: debug-probe ends
 lane 0: debug-probe lldb
+lane 0: debug-serial
 lane 0: net-wget
 lane 0: net-ntp
 lane 0: net-ntp far

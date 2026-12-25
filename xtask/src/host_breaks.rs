@@ -858,6 +858,31 @@ const DEBUG_RULE_BREAKS: [(&str, &str, &str); 9] = [
     ),
 ];
 
+/// The breaks of `gdbstub --serial` and of the filter of its line:
+/// (package, feature, the test that must fail).
+const SERIAL_BREAKS: [(&str, &str, &str); 4] = [
+    (
+        "gdbproto",
+        "break-serial-resend-at-once",
+        "filter::tests::a_broken_answer_is_asked_for_once_after_a_second",
+    ),
+    (
+        "gdbproto",
+        "break-serial-no-acks",
+        "tests::a_line_that_can_spoil_a_packet_keeps_its_acknowledgements",
+    ),
+    (
+        "gdbstub",
+        "break-serial-idle",
+        "serial::tests::the_limit_counts_only_while_the_program_stands",
+    ),
+    (
+        "gdbstub",
+        "break-gdbstub-start-runs-on",
+        "tests::a_lost_line_ends_a_started_program_that_never_ran",
+    ),
+];
+
 pub(crate) fn debug_rule_breaks() -> Result<(), String> {
     const PACKAGE: &str = "posix-process-service";
     let mut ok = cargo();
@@ -868,12 +893,10 @@ pub(crate) fn debug_rule_breaks() -> Result<(), String> {
         caught::host_break(&args, test, words)?;
         println!("debug-rule-breaks: {feature} is caught by {test}");
     }
-    let (feature, test) = (
-        "break-gdbstub-start-runs-on",
-        "tests::a_lost_line_ends_a_started_program_that_never_ran",
-    );
-    let args = ["-p", "gdbstub", "--lib", "--features", feature];
-    caught::host_break(&args, test, "assertion `left == right` failed")?;
-    println!("debug-rule-breaks: {feature} is caught by {test}");
+    for (package, feature, test) in SERIAL_BREAKS {
+        let args = ["-p", package, "--lib", "--features", feature];
+        caught::host_break(&args, test, "failed")?;
+        println!("debug-rule-breaks: {feature} is caught by {test}");
+    }
     Ok(())
 }

@@ -13,6 +13,7 @@ pub mod event;
 pub mod kernel;
 pub mod line;
 pub mod pages;
+pub mod serial;
 pub mod session;
 pub mod target;
 

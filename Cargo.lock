@@ -693,6 +693,7 @@ dependencies = [
  "posix-abi",
  "posix-crt",
  "proto-process",
+ "proto-tty",
  "proto-wire",
  "rt",
 ]
@@ -2977,6 +2978,7 @@ dependencies = [
  "firmware-tree",
  "frame-load",
  "fscommon",
+ "gdbproto",
  "init",
  "kboot",
  "kcore",
