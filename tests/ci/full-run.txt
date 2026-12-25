@@ -106,6 +106,7 @@ lane 0: posix-procs
 lane 0: posix-procs kept-break
 lane 0: posix-procs free
 lane 0: posix-procs fork-stop-break
+lane 0: posix-procs deferred-stop-break
 lane 0: posix-procs fork-lock-break
 lane 0: posix-procs EL2
 lane 0: posix-map EL2

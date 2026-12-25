@@ -475,6 +475,7 @@
 186	host: image variants full
 230	host: image variants options
 150	host: image variants otel
+90	posix-procs deferred-stop-break
 104	posix-procs fork-stop-break
 239	posix-threads-handler-breaks
 33	shell level
