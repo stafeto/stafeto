@@ -683,6 +683,8 @@ dependencies = [
  "libc-ffi",
  "posix-abi",
  "posix-crt",
+ "proto-process",
+ "proto-wire",
  "rt",
 ]
 
