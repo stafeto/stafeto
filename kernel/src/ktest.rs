@@ -897,6 +897,18 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::msi_create_checks_in_order,
     ),
     (
+        "watchdog_checks_its_call",
+        calls::watchdog::watchdog_checks_its_call,
+    ),
+    (
+        "watchdog_fires_without_a_feed_and_is_quiet_with_one",
+        calls::watchdog::watchdog_fires_without_a_feed_and_is_quiet_with_one,
+    ),
+    (
+        "watchdog_of_a_stuck_cpu_is_caught_by_another",
+        calls::watchdog::watchdog_of_a_stuck_cpu_is_caught_by_another,
+    ),
+    (
         "budget_create_checks_in_order",
         calls::budget_create_checks_in_order,
     ),

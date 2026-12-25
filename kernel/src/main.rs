@@ -52,6 +52,7 @@ mod syscall;
 mod testpoint;
 mod thread;
 mod timer;
+mod watchdog;
 #[cfg(feature = "window-probe")]
 mod window;
 
@@ -77,6 +78,7 @@ extern "C" fn kernel_main(dtb_pa: usize, kernel_pa: usize) -> ! {
     arch::marks::mark(b'E');
     psci::set_conduit(boot.info.psci);
     psci::ask_panic_reset(boot.info.panic_reset);
+    watchdog::turn_off(boot.info.watchdog_off);
     // Until the kernel's own tables are built, the allocator sees only the
     // RAM in the GiBs the boot page tables map; the kernel tables are built
     // from that RAM, and the rest of RAM joins the allocator once they are live.

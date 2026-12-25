@@ -72,9 +72,14 @@ impl Rights {
     /// `budget_create`). On a budget: the right to bind it to a thread.
     /// Only init's handle to the system resource has it at boot.
     pub const BUDGET: Rights = Rights(1 << 12);
+    /// On the system resource: the right to reset the machine, through the
+    /// watchdog (`Call::Watchdog`): the holder arms it and can stop feeding.
+    /// Only init's handle to the system resource has it at boot, and init
+    /// gives no copy that carries it.
+    pub const WATCHDOG: Rights = Rights(1 << 13);
     /// Every right there is: `handle_duplicate` fails any other bit with
     /// INVALID_ARGS.
-    pub const ALL: Rights = Rights((1 << 13) - 1);
+    pub const ALL: Rights = Rights((1 << 14) - 1);
 
     pub const fn union(self, other: Rights) -> Rights {
         Rights(self.0 | other.0)
@@ -159,6 +164,7 @@ pub const INIT_RESOURCE_RIGHTS: Rights = Rights(
         | Rights::DEBUG.0
         | Rights::KSTATS.0
         | Rights::BUDGET.0
+        | Rights::WATCHDOG.0
         | Rights::DUPLICATE.0
         | Rights::TRANSFER.0,
 );
@@ -171,6 +177,10 @@ pub const BUDGET_RIGHTS: Rights =
 /// The most replenishments a time budget keeps pending at once
 /// (`budget_create` x6), as `_POSIX_SS_REPL_MAX`.
 pub const SS_REPL_MAX: u64 = 4;
+
+/// The bounds of the period of `Call::Watchdog`.
+pub const WATCHDOG_MIN_NS: u64 = 1_000_000_000;
+pub const WATCHDOG_MAX_NS: u64 = 60_000_000_000;
 
 /// The least budget, the least period and the longest period `budget_create`
 /// accepts, in nanoseconds (spec 8).
@@ -579,6 +589,18 @@ pub enum Call {
     /// and for an object that is not lazy; BAD_HANDLE, WRONG_TYPE and
     /// ACCESS_DENIED as for any lookup.
     MemCommit = 43,
+    /// x0 system resource with WATCHDOG, x1 the period in ns, from
+    /// `WATCHDOG_MIN_NS` to `WATCHDOG_MAX_NS`, x2 0: arms the watchdog of the
+    /// machine or feeds it. A machine that goes without a feed for the period
+    /// and a quarter more is reset through PSCI, and from the first call on a
+    /// panic resets it as well; an exit of init with `INIT_END_OFF` still
+    /// powers off. There is no way back to unarmed, and the right is the
+    /// right to reset the machine. INVALID_ARGS for x2 or a period outside
+    /// the bounds, then BAD_HANDLE, WRONG_TYPE and ACCESS_DENIED as for any
+    /// lookup. With `stafeto.watchdog=off` on the command line the call
+    /// succeeds and arms nothing. WOULD_BLOCK when the kernel could not store
+    /// the deadline: nothing is armed or fed, and the caller calls again.
+    Watchdog = 44,
     /// x0 a process handle with DEBUG, x1 a channel with NOTIFY, x2 the
     /// priority of the session's notification, from 1 to the caller's
     /// ceiling, x3 flags (none is built yet, DEBUG_LAST is reserved) and x4
@@ -588,7 +610,7 @@ pub enum Call {
     /// for a process that has ended); ACCESS_DENIED for the caller's own
     /// process and for init. The caller's quota pays for the session and its
     /// notification. Closing the handle lets the process go: a stopped
-    /// process runs on. Number 44 belongs to the watchdog of services.
+    /// process runs on.
     DebugAttach = 45,
     /// x0 a session with MANAGE, x1 the action, x2 a thread of the process
     /// by its number (`INFO_DEBUG_THREAD`) or 0, x3 flags, x4 reserved
@@ -617,7 +639,7 @@ pub enum Call {
 
 impl Call {
     /// Every call, in the order of its number.
-    pub const ALL: [Call; 43] = [
+    pub const ALL: [Call; 44] = [
         Call::HandleClose,
         Call::HandleDuplicate,
         Call::CreateChannel,
@@ -659,6 +681,7 @@ impl Call {
         Call::DmaPin,
         Call::DmaUnpin,
         Call::MemCommit,
+        Call::Watchdog,
         Call::DebugAttach,
         Call::DebugControl,
     ];
@@ -673,8 +696,7 @@ impl Call {
         match number {
             1..=28 => Some(Self::ALL[number as usize - 1]),
             30..=34 => Some(Self::ALL[number as usize - 2]),
-            36..=43 => Some(Self::ALL[number as usize - 3]),
-            45..=46 => Some(Self::ALL[number as usize - 4]),
+            36..=46 => Some(Self::ALL[number as usize - 3]),
             _ => None,
         }
     }
@@ -2616,7 +2638,7 @@ mod tests {
         assert_eq!((INFO_PROCESS_TIME, POLICY_TAIL), (14, 256));
         assert_eq!(INFO_LABEL, 11);
         assert_eq!(Call::ObjectInfo.number(), 27);
-        assert_eq!(Call::ALL.len(), 43);
+        assert_eq!(Call::ALL.len(), 44);
     }
 
     #[test]
@@ -2673,17 +2695,17 @@ mod tests {
             Rights::DEBUG,
             Rights::KSTATS,
             Rights::BUDGET,
+            Rights::WATCHDOG,
         ];
         let union = all.iter().fold(Rights::NONE, |a, b| a | *b);
-        assert_eq!(union.0.count_ones(), 13);
+        assert_eq!(union.0.count_ones(), 14);
         assert_eq!(union, Rights::ALL);
     }
 
     #[test]
     fn call_numbers_are_dense_from_one_but_the_retired() {
-        assert_eq!(Call::ALL.len(), 43);
-        // 44 belongs to the watchdog of services, which comes apart.
-        let numbers = (1..=Call::HIGHEST).filter(|n| !RETIRED_CALLS.contains(n) && *n != 44);
+        assert_eq!(Call::ALL.len(), 44);
+        let numbers = (1..=Call::HIGHEST).filter(|n| !RETIRED_CALLS.contains(n));
         for (call, n) in Call::ALL.iter().zip(numbers) {
             assert_eq!(call.number(), n);
             assert_eq!(Call::from_number(n), Some(*call));
@@ -2693,7 +2715,7 @@ mod tests {
             0,
             29,
             35,
-            44,
+            47,
             0xFEFF,
             *TEST_CALLS.start(),
             *TEST_CALLS.end(),
@@ -2739,6 +2761,7 @@ mod tests {
         assert_eq!(Call::ReplyReceive.number(), 40);
         assert_eq!((Call::DmaPin.number(), Call::DmaUnpin.number()), (41, 42));
         assert_eq!(Call::MemCommit.number(), 43);
+        assert_eq!(Call::Watchdog.number(), 44);
         assert_eq!(Call::ThreadUpcallReturn.number(), 34);
         assert_eq!(RESULT_VALUES, 9);
         assert_eq!(UPCALL_CONTEXT_OFFSET, 1120);
@@ -2829,6 +2852,7 @@ mod tests {
                 | Rights::DEBUG
                 | Rights::KSTATS
                 | Rights::BUDGET
+                | Rights::WATCHDOG
                 | Rights::DUPLICATE
                 | Rights::TRANSFER
         );

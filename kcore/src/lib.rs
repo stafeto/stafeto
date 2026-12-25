@@ -45,4 +45,5 @@ pub mod timer;
 pub mod tlb;
 pub mod token;
 pub mod upcall;
+pub mod watchdog;
 pub mod window;

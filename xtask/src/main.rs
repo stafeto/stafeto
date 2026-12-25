@@ -207,6 +207,7 @@ mod rtbench_check;
 mod scan_replay;
 mod script_exec;
 mod service_budget;
+mod smp_check;
 mod smpmeasure;
 mod store_probe;
 mod stubs;
@@ -222,6 +223,7 @@ mod vpn_boot_data;
 mod vpn_writes;
 mod vz;
 mod wake_latency;
+mod watchdog_probe;
 mod wcet;
 mod wfc;
 mod wfd;
@@ -1285,6 +1287,7 @@ pub(crate) fn aws_qemu_program_list(layered: bool, timed: bool) -> Vec<ImageProg
         &["table-aws-qemu"]
     };
     programs.extend(SHELL_SERVICES_LAST.iter().filter(|p| p.0 == "virtio-rng"));
+    with_all_cpus(&mut programs);
     console_feed(&mut programs);
     if aws_otel::requested() {
         aws_otel::add(&mut programs);
@@ -1400,6 +1403,21 @@ pub(crate) fn profile_requested() -> bool {
     std::env::var("STAFETO_PROFILE").as_deref() == Ok("1")
 }
 
+/// Whether the image of EC2 is the one of the runs on 1 to 8 cores (`cargo xtask aws image
+/// --all-cpus`, stafeto#1283): the shell's processes on every CPU (init's feature `all-cpus`).
+pub(crate) fn all_cpus_requested() -> bool {
+    std::env::var("STAFETO_ALL_CPUS").as_deref() == Ok("1")
+}
+
+/// Init, the first of `programs`, with its feature `all-cpus` when the image asks for it.
+fn with_all_cpus(programs: &mut [ImageProgram]) {
+    if all_cpus_requested() {
+        let mut features = programs[0].3.to_vec();
+        features.push("all-cpus");
+        programs[0].3 = features.leak();
+    }
+}
+
 /// The programs of the shell on EC2 (init's table `table-aws`): the shell
 /// image's services and BusyBox, with init's table for the 16550 of the
 /// SPCR and no entropy service.
@@ -1438,6 +1456,7 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
                 (false, false, false) => &["table-aws"],
             },
         );
+        with_all_cpus(&mut programs);
         programs.extend(package_programs(&packages));
         programs.extend(SHELL_SERVICES_LAST.iter().take(2));
         // The entropy service seeds from the boot page (init's `entropy::SEED_TABLE`);
@@ -1524,6 +1543,8 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
             }
         } else if cost_requested() || profile_requested() {
             &["profile"]
+        } else if std::env::var("STAFETO_IDLE_BREAK").as_deref() == Ok("1") {
+            &["break-idle-no-fence"]
         } else {
             break_aenq
         };
@@ -1571,6 +1592,8 @@ fn release_programs_check(programs: &[ImageProgram]) -> Result<(), String> {
             || features.contains(&"timeline")
             || features.contains(&"timeline-tail")
             || features.contains(&"pc-capture")
+            || features.contains(&"all-cpus")
+            || features.contains(&"break-idle-no-fence")
     }) {
         return Err("bench capture images are private; release refused".into());
     }
@@ -1952,9 +1975,20 @@ const TEST_INIT_LINES: [&str; 6] = [
 /// of `a_kernel_line_fills_records_in_turn` faults behind a window over
 /// the console's page, and its line stays in the kernel log (spec 3.2).
 const CHILD_FAULTS: usize = 13;
-/// Children that fault with a line on four CPUs besides the unmap probe's: the
-/// rounds of the probe of the ASIDs of ended processes (tests/init/src/smp.rs).
+/// Children that fault with a line on several CPUs besides the unmap probe's (one for each CPU
+/// past the first): the rounds of the probe of the ASIDs of ended processes
+/// (tests/init/src/smp.rs).
 const SMP_END_FAULTS: usize = 4;
+/// The `process fault:` lines the test init makes on `cpus` CPUs. On several, the unmap probe
+/// faults a reader on each CPU past the first.
+fn test_init_faults(hvf: bool, cpus: usize) -> usize {
+    let smp = if cpus > 1 {
+        cpus - 1 + SMP_END_FAULTS
+    } else {
+        0
+    };
+    CHILD_FAULTS - usize::from(hvf) + smp
+}
 /// The panic of a child (tests/child, Role::Panic): rt prints where it
 /// panicked, then this message on a line of its own (spec 13.2).
 const CHILD_PANIC_AT: &str = "panic: panicked at tests/child/src/main.rs:";
@@ -2208,6 +2242,27 @@ enum Variant {
     TestDmaPinNoRef,
     TestDmaPinWindow,
     TestDmaPinTwice,
+    /// The kernel tests and probe kernels with the planted breaks of the
+    /// watchdog over init, and the probe kernel of a report that sticks
+    /// (`cargo xtask watchdog`).
+    WdogNoCheckTest,
+    WdogFeedIgnoredTest,
+    WdogNoSuspectTest,
+    WdogNoLastTest,
+    WdogFeedRevivesTest,
+    WdogNoRightTest,
+    WdogOneCpuTest,
+    WdogDecideOnlyTest,
+    WdogPanicOffBreak,
+    WdogPanicResetBreak,
+    WdogOffIgnoredBreak,
+    WdogStuckReport,
+    WdogStuckNoLastBreak,
+    WdogNoDecideBreak,
+    WdogSecondPanic,
+    WdogSecondResetsBreak,
+    WdogExceptionReport,
+    WdogPanickingFirstBreak,
     /// The kernel tests with the breaks of the late refund (spec 7.5): none
     /// (`break-refund-after-quota`) or a second one (`break-refund-twice`);
     /// each fails its test (`cargo xtask quota-refund`).
@@ -2404,7 +2459,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 142] = [
+    const ALL: [Variant; 160] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2469,6 +2524,24 @@ impl Variant {
         Variant::TestDmaPinNoRef,
         Variant::TestDmaPinWindow,
         Variant::TestDmaPinTwice,
+        Variant::WdogNoCheckTest,
+        Variant::WdogFeedIgnoredTest,
+        Variant::WdogNoSuspectTest,
+        Variant::WdogNoLastTest,
+        Variant::WdogFeedRevivesTest,
+        Variant::WdogNoRightTest,
+        Variant::WdogOneCpuTest,
+        Variant::WdogDecideOnlyTest,
+        Variant::WdogPanicOffBreak,
+        Variant::WdogPanicResetBreak,
+        Variant::WdogOffIgnoredBreak,
+        Variant::WdogStuckReport,
+        Variant::WdogStuckNoLastBreak,
+        Variant::WdogNoDecideBreak,
+        Variant::WdogSecondPanic,
+        Variant::WdogSecondResetsBreak,
+        Variant::WdogExceptionReport,
+        Variant::WdogPanickingFirstBreak,
         Variant::TestRefundAfterQuota,
         Variant::TestRefundTwice,
         Variant::TestLazyRights,
@@ -2619,6 +2692,28 @@ impl Variant {
             Variant::TestDmaPinNoRef => Some("ktest,break-dma-pin-no-ref"),
             Variant::TestDmaPinWindow => Some("ktest,break-dma-pin-window"),
             Variant::TestDmaPinTwice => Some("ktest,break-dma-pin-twice"),
+            Variant::WdogNoCheckTest => Some("ktest,break-watchdog-no-check"),
+            Variant::WdogFeedIgnoredTest => Some("ktest,break-watchdog-feed-ignored"),
+            Variant::WdogNoSuspectTest => Some("ktest,break-watchdog-no-suspect"),
+            Variant::WdogNoLastTest => Some("ktest,break-watchdog-no-last"),
+            Variant::WdogFeedRevivesTest => Some("ktest,break-watchdog-feed-revives"),
+            Variant::WdogNoRightTest => Some("ktest,break-watchdog-no-right"),
+            Variant::WdogOneCpuTest => Some("ktest,break-watchdog-one-cpu"),
+            Variant::WdogDecideOnlyTest => Some("ktest,el0-half,break-watchdog-decide-only"),
+            Variant::WdogPanicOffBreak => Some("break-watchdog-panic-off"),
+            Variant::WdogPanicResetBreak => Some("break-watchdog-panic-reset"),
+            Variant::WdogOffIgnoredBreak => Some("break-watchdog-off-ignored"),
+            Variant::WdogStuckReport => Some("wdog-stuck-report"),
+            Variant::WdogStuckNoLastBreak => Some("wdog-stuck-report,break-watchdog-no-last"),
+            Variant::WdogNoDecideBreak => Some("break-watchdog-no-decide"),
+            Variant::WdogSecondPanic => Some("wdog-second-panic"),
+            Variant::WdogSecondResetsBreak => {
+                Some("wdog-second-panic,break-watchdog-second-resets")
+            }
+            Variant::WdogExceptionReport => Some("wdog-second-panic,wdog-exception-report"),
+            Variant::WdogPanickingFirstBreak => {
+                Some("wdog-second-panic,wdog-exception-report,break-watchdog-panicking-first")
+            }
             Variant::TestRefundAfterQuota => Some("ktest,break-refund-after-quota"),
             Variant::TestRefundTwice => Some("ktest,break-refund-twice"),
             Variant::TestLazyRights => Some("ktest,break-lazy-rights"),
@@ -2782,6 +2877,24 @@ impl Variant {
             Variant::TestDmaPinNoRef => "stafeto-ktest-dma-pin-no-ref",
             Variant::TestDmaPinWindow => "stafeto-ktest-dma-pin-window",
             Variant::TestDmaPinTwice => "stafeto-ktest-dma-pin-twice",
+            Variant::WdogNoCheckTest => "stafeto-ktest-wdog-no-check",
+            Variant::WdogFeedIgnoredTest => "stafeto-ktest-wdog-feed-ignored",
+            Variant::WdogNoSuspectTest => "stafeto-ktest-wdog-no-suspect",
+            Variant::WdogNoLastTest => "stafeto-ktest-wdog-no-last",
+            Variant::WdogFeedRevivesTest => "stafeto-ktest-wdog-feed-revives",
+            Variant::WdogNoRightTest => "stafeto-ktest-wdog-no-right",
+            Variant::WdogOneCpuTest => "stafeto-ktest-wdog-one-cpu",
+            Variant::WdogDecideOnlyTest => "stafeto-ktest-wdog-decide-only",
+            Variant::WdogPanicOffBreak => "stafeto-wdog-panic-off",
+            Variant::WdogPanicResetBreak => "stafeto-wdog-panic-reset",
+            Variant::WdogOffIgnoredBreak => "stafeto-wdog-off-ignored",
+            Variant::WdogStuckReport => "stafeto-wdog-stuck-report",
+            Variant::WdogStuckNoLastBreak => "stafeto-wdog-stuck-no-last",
+            Variant::WdogNoDecideBreak => "stafeto-wdog-no-decide",
+            Variant::WdogSecondPanic => "stafeto-wdog-second-panic",
+            Variant::WdogSecondResetsBreak => "stafeto-wdog-second-resets",
+            Variant::WdogExceptionReport => "stafeto-wdog-exception-report",
+            Variant::WdogPanickingFirstBreak => "stafeto-wdog-panicking-first",
             Variant::TestRefundAfterQuota => "stafeto-ktest-refund-after-quota",
             Variant::TestRefundTwice => "stafeto-ktest-refund-twice",
             Variant::TestLazyRights => "stafeto-ktest-lazy-rights",
@@ -3447,6 +3560,7 @@ commands:
   its-lpis  boot with EnableLPIs and tables of the firmware preset on every redistributor: the kernel clears the bit and its LPIs arrive; the break that keeps the bit must be caught
   its-int   boot the self-test of the ITS in QEMU on four CPUs: an event mapped to each CPU's collection, raised by INT, received there; with the break (every event on CPU 0) the run must report the failure
   its-mapped  the kernel tests with a check of the mapping that reads GITS_CREADR on every call, and with one that takes the commands sent for commands run: each fails its own test
+  watchdog [breaks]  the kernel's watchdog over init on QEMU: a hung init and a panic after the arming reset, INIT_END_OFF and a panic before it power off, stafeto.watchdog=off; with breaks each planted break fails its check
   llq-kernel  the kernel tests with the breaks of the write-combined device window and of the pin of memory to a device: each fails its own test
   debug-breaks  the kernel tests with each break of the debug session (rights, the wait of STOP, the gate, PASS, ONLY, the CPUs asked): each fails its own test
   map-hold  the kernel tests with the breaks of the hold of OBJ in mem_map (the buffers of many threads looked at in the section of the entry, no second look at the buffers, 16 pages of a lazy object a portion): the first two fail a test of the sections of the call, the third pushes the longest hold past OBJ_HOLD_MAX
@@ -3584,6 +3698,11 @@ fn main() {
         Some("its-slow") => its_slow(),
         Some("its-mapped") => its_mapped(),
         Some("llq-kernel") => llq_kernel(),
+        Some("watchdog") => match std::env::args().nth(2).as_deref() {
+            None => watchdog_probe::probes(),
+            Some("breaks") => watchdog_probe::breaks(),
+            Some(other) => Err(format!("watchdog: unknown argument {other}")),
+        },
         Some("lazy-kernel") => lazy_kernel(),
         Some("quota-refund") => quota_refund(),
         Some("debug-breaks") => debug_breaks(),
@@ -3644,6 +3763,7 @@ fn main() {
         Some("svc-break-start-watch") => svc_break_start_watch(),
         Some("smp-asid") => smp_asid(args.get(1).map(String::as_str)),
         Some("smp-hvf") => smp_hvf(),
+        Some("smp-check") => smp_check::command(&args[1..]),
         Some("smp-measure") => smpmeasure::run(&args[1..]),
         Some("probe") => probes(&args[1..]),
         Some("gdb") => gdb(),
@@ -14360,6 +14480,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("bad tables", bad_tables_are_refused),
         job("init end off", init_end_off),
         job("init end reset", init_end_reset),
+        job("watchdog probe", watchdog_probe::probes),
+        job("watchdog breaks", watchdog_probe::breaks),
         job("power button", || power_button(&qemu::VIRT)),
         job("power button seen break", power_button_seen_break),
         job("power button GICv3", || power_button(&qemu::VIRT_V3)),
@@ -16716,6 +16838,14 @@ fn measured_tests(
         | Variant::TestDmaPinNoRef
         | Variant::TestDmaPinWindow
         | Variant::TestDmaPinTwice
+        | Variant::WdogNoCheckTest
+        | Variant::WdogFeedIgnoredTest
+        | Variant::WdogNoSuspectTest
+        | Variant::WdogNoLastTest
+        | Variant::WdogFeedRevivesTest
+        | Variant::WdogNoRightTest
+        | Variant::WdogOneCpuTest
+        | Variant::WdogDecideOnlyTest
         | Variant::TestRefundAfterQuota
         | Variant::TestRefundTwice
         | Variant::TestDebug(_)
@@ -16782,6 +16912,9 @@ fn obj_kind_name(kind: usize) -> String {
         "mem_commit",
     ];
     match kind {
+        // The call watchdog has the kind of the retired call 29
+        // (obj::CALL_WATCHDOG).
+        29 => "watchdog".to_owned(),
         // The retired call 35 lends its kind to the debug sessions.
         35 => "debug".to_owned(),
         0..40 => abi::Call::from_number(kind as u16)
@@ -17989,7 +18122,7 @@ fn init_tests_in(
         .iter()
         .filter(|l| l.starts_with("process fault: "))
         .count();
-    let made = CHILD_FAULTS - usize::from(hvf) + if cpus > 1 { 1 + SMP_END_FAULTS } else { 0 };
+    let made = test_init_faults(hvf, cpus);
     if faults != made {
         return Err(format!(
             "{faults} process fault lines; the test init makes {made}"
@@ -18784,6 +18917,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "gem/break-link-unchecked",
     "gem/break-speed-kept",
     "gem/break-msix-not-opened",
+    "netd/break-idle-no-fence",
     "netd/break-gem-no-held",
     "netd/break-gem-missed-reset",
     "netd/break-gem-no-watchdog",
@@ -19234,6 +19368,19 @@ fn ci_lints() -> Result<(), String> {
         "clippy",
         "--package",
         "init",
+        "--target",
+        PROGRAM_TARGET,
+        "--",
+        "-D",
+        "warnings",
+    ]));
+    // The probes of the kernel's watchdog over init (xtask watchdog).
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "init",
+        "--features",
+        "wdog-arm-hang,wdog-arm-panic,wdog-arm-off,wdog-arm-block,end-panic",
         "--target",
         PROGRAM_TARGET,
         "--",
@@ -23186,5 +23333,20 @@ mod lint_tests {
                 "{feature}: add {package} to SERVICE_LINT_PACKAGES or lint it apart"
             );
         }
+    }
+}
+#[cfg(test)]
+mod test_init_faults_tests {
+    use super::test_init_faults;
+
+    /// The unmap probe faults once on each CPU past the first (tests/init/src/smp.rs), so a
+    /// count made for two CPUs refuses a run on four.
+    #[test]
+    fn the_fault_lines_of_the_test_init_grow_with_the_cpus() {
+        assert_eq!(test_init_faults(false, 1), 13);
+        assert_eq!(test_init_faults(true, 1), 12);
+        assert_eq!(test_init_faults(false, 2), 18);
+        assert_eq!(test_init_faults(false, 4), 20);
+        assert_eq!(test_init_faults(false, 8), 24);
     }
 }

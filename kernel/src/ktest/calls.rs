@@ -19,6 +19,7 @@
 
 mod debug;
 pub use debug::*;
+pub mod watchdog;
 
 use super::{
     CAUSE, CHILD_QUOTA, PAGE, QUOTA, check, give_frames_back, nothing_pending, read_user,

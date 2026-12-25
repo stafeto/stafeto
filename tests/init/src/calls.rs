@@ -1718,10 +1718,12 @@ fn process_create_checks_its_arguments() -> Outcome {
     let masks = x0_alone::<N>(
         &[page, 16, 20, 0, 0, 0, 0, 0, 0x100],
         Error::InvalidArgs.code(),
-    ) && x0_alone::<N>(
-        &[page, 16, 20, 0, 0, 0, 0, 0, 1 << up.cpus],
-        Error::AccessDenied.code(),
-    );
+    ) && (up.cpus >= 8
+        // With 8 CPUs up the byte of the mask names no CPU the caller lacks.
+        || x0_alone::<N>(
+            &[page, 16, 20, 0, 0, 0, 0, 0, 1 << up.cpus],
+            Error::AccessDenied.code(),
+        ));
     check(
         shares && masks,
         "a bad share or CPU mask did not fail with its error alone",

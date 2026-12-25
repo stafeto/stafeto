@@ -982,6 +982,8 @@ pub fn stint_starts(next: NonNull<Thread>, now: u64) {
 /// KSTATS.
 pub fn timer_fired() {
     let now = timer::now();
+    // Before any lock: a CPU stuck elsewhere must not stop this look.
+    crate::watchdog::check(now);
     {
         let mut g = local().sched.lock();
         let g = &mut *g;

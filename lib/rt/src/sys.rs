@@ -422,6 +422,12 @@ pub unsafe fn thread_create_on(
     Ok(returned(&x))
 }
 
+/// watchdog: arms or feeds the watchdog of the machine through the system
+/// resource with WATCHDOG (abi::Call::Watchdog).
+pub fn watchdog(resource: &Handle<Resource>, period_ns: u64) -> Result<(), Error> {
+    call::<{ Call::Watchdog.number() }>(&[resource.raw().0, period_ns, 0]).map(drop)
+}
+
 /// thread_start: the stopped thread becomes ready; above the caller, it
 /// runs before the call returns.
 pub fn thread_start(thread: &Handle<Thread>) -> Result<(), Error> {

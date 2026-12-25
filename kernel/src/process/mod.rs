@@ -1163,6 +1163,14 @@ fn init_ended(state: ProcessState) -> ! {
         }
         kcore::process::InitEnd::Panic => {}
     }
+    // The probe of an exception report during which a second CPU panics:
+    // init's end faults the kernel before the panic below is reached.
+    #[cfg(feature = "wdog-exception-report")]
+    if crate::watchdog::armed() {
+        // SAFETY: an undefined instruction goes to the kernel's own vector,
+        // which reports and stops the machine.
+        unsafe { core::arch::asm!("udf #0") };
+    }
     match state {
         ProcessState::Exited { code } => ::core::panic!("init exited with code {code}"),
         ProcessState::Fault { esr, far, elr } => {

@@ -738,6 +738,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("fast-switch-share", 13),
     ("fstack-probe", 13),
     ("init end reset", 3),
+    ("watchdog probe", 30),
+    ("watchdog breaks", 90),
     ("console strip break", 9),
     ("net-ec2-key", 19),
     ("net-cwrelay off", 180),
