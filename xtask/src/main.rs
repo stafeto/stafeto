@@ -14875,6 +14875,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("quota refund", quota_refund),
         job("map hold", map_hold),
         job("smp 4 window", smp_window),
+        // Two faults of the test init that its tests must fail (`smp-test-breaks`).
+        job("smp 4 test breaks", smp_test_breaks),
         job("smp 4 asid", || smp_asid(None)),
         // The tests of SMP stage 4 on four CPUs, with the whole test init
         // (the other stages of SMP, 5 and 6, bring the rest of ci to four).

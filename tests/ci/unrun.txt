@@ -292,7 +292,6 @@ command relibc-threads break-create-waits-child
 command rust-overflow
 command smp-check
 command smp-probe
-command smp-test-breaks
 command wgd-probe
 command window-poll ARGS
 command window-so ARGS

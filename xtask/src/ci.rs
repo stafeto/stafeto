@@ -698,6 +698,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("service-budget", 13),
     ("budget-hog", 30),
     ("budget-journal", 4),
+    ("smp 4 test breaks", 47),
     // The parts of `budget-breaks` (`budget_hog::PARTS`), in seconds on the Mac: the run of 13
     // December with its builds warm and a margin for a build.
     ("budget-breaks probes", 55),
