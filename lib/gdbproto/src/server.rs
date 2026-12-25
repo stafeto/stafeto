@@ -110,6 +110,10 @@ struct Core {
     interrupted: bool,
     no_ack: bool,
     swbreak: bool,
+    /// The debugger takes `N`, the reply for "no resumed thread is left".
+    no_resumed: bool,
+    /// The debugger's last resume ran one thread and held the others.
+    alone: bool,
     done: bool,
 }
 
@@ -229,6 +233,8 @@ impl Server {
                 interrupted: false,
                 no_ack: false,
                 swbreak: false,
+                no_resumed: false,
+                alone: false,
                 done: false,
             },
         }
@@ -596,6 +602,7 @@ impl Core {
             return Err(BAD);
         }
         let every = acted == threads;
+        self.alone = !every;
         if let Event::End = self.event {
             // Whatever the command, the process was on its way out.
             let thread = self.report.thread;
@@ -701,6 +708,12 @@ impl Core {
         event: Event,
         link: &mut dyn FnMut(&[u8]),
     ) {
+        self.stand(target, report, event);
+        self.stop_reply(link);
+    }
+
+    /// The process stands at `report`.
+    fn stand<T: Target>(&mut self, target: &mut T, report: Report, event: Event) {
         let _ = self.remove(target, None, STEP | OVER);
         self.run = Run::Stopped;
         self.interrupted = false;
@@ -708,7 +721,6 @@ impl Core {
         self.event = event;
         self.g_thread = report.thread;
         self.c_thread = None;
-        self.stop_reply(link);
     }
 
     /// A trap during a step that the server handles itself: a thread at a
@@ -825,7 +837,14 @@ impl Core {
             }
             Stop::ThreadEnded { thread } => {
                 let other = target.thread_after(None).unwrap_or(thread);
-                self.report(target, plain(signal::TRAP, other), Event::None, link);
+                let report = plain(signal::TRAP, other);
+                if self.alone && self.no_resumed {
+                    // The others are held, so no thread is left that runs.
+                    self.stand(target, report, Event::None);
+                    self.reply("N", link);
+                } else {
+                    self.report(target, report, Event::None, link);
+                }
             }
             Stop::Exiting { thread, code } => {
                 if code & 0x100 != 0 {
@@ -1073,7 +1092,9 @@ impl Core {
         let (name, args) = split(p, b':').unwrap_or((p, b""));
         match name {
             b"qSupported" => {
-                self.swbreak = args.split(|&c| c == b';').any(|f| f == b"swbreak+");
+                let offers = |name: &[u8]| args.split(|&c| c == b';').any(|f| f == name);
+                self.swbreak = offers(b"swbreak+");
+                self.no_resumed = offers(b"no-resumed+");
                 self.out.start();
                 self.out.text("PacketSize=");
                 self.out.number(PACKET_MAX as u64);
@@ -1081,6 +1102,9 @@ impl Core {
                     ";qXfer:features:read+;qXfer:threads:read+;qXfer:exec-file:read+\
                      ;vContSupported+;swbreak+;QStartNoAckMode+",
                 );
+                if self.no_resumed {
+                    self.out.text(";no-resumed+");
+                }
                 self.send(link);
             }
             b"QStartNoAckMode" => {

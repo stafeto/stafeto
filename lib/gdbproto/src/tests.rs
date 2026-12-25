@@ -608,6 +608,29 @@ fn a_stepping_thread_that_ends_leaves_another_to_look_at() {
 }
 
 #[test]
+fn the_end_of_the_thread_that_ran_alone_leaves_no_resumed_thread() {
+    // A debugger that takes `N` is told; the process stands at another thread.
+    for command in ["vCont;s:1", "vCont;c:1"] {
+        let mut s = Session::new();
+        let offered = s.ask("qSupported:no-resumed+");
+        assert!(offered.ends_with(";no-resumed+"), "{offered}");
+        s.go(command);
+        s.target.threads.remove(&0);
+        assert_eq!(s.stop(Stop::ThreadEnded { thread: 0 }), ["N"]);
+        assert_eq!(s.ask("?"), "T05thread:3;");
+    }
+    // With the others running, and with a debugger that did not offer it,
+    // the stop names another thread.
+    for (features, command) in [("no-resumed+", "vCont;s:1;c"), ("swbreak+", "vCont;s:1")] {
+        let mut s = Session::new();
+        s.ask(&format!("qSupported:{features}"));
+        s.go(command);
+        s.target.threads.remove(&0);
+        assert_eq!(s.stop(Stop::ThreadEnded { thread: 0 }), ["T05thread:3;"]);
+    }
+}
+
+#[test]
 fn a_step_over_the_return_of_a_signal_handler_asks_the_target() {
     let mut s = Session::new();
     s.target.code[0] = 0xD4000001;
