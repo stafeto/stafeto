@@ -356,7 +356,8 @@ pub(super) fn delta_break(
         let all = reports(&fake);
         // At boot the gains of a counter may grow each time, so the modes of the CPU are held
         // against the time between two reports as well.
-        let held = monotonic(&all).and_then(|()| busy(&all[2], &all[3], shape(&all[3])?).map(|_| ()));
+        let held =
+            monotonic(&all).and_then(|()| busy(&all[2], &all[3], shape(&all[3])?).map(|_| ()));
         match held {
             Err(why) => {
                 println!("net-cwrelay: the break break-metrics-delta is caught: {why}");
