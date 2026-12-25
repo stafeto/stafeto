@@ -596,6 +596,7 @@ fn main(_: u64) -> u64 {
         owner.files = rt::service::connect(&start.parent, "ramfs").ok();
         owner.clock = rt::service::connect(&start.parent, "clock").ok();
     }
+    reserve_handles(&channel);
     if adopt::start(&start.process, level).is_err()
         || replace::start(&start.process, level).is_err()
         || ends::start(&start.process, &identities, level).is_err()
@@ -3622,6 +3623,25 @@ fn pool(retired: u64) -> proto_process::Pool {
         retired,
     }
 }
+
+/// Grows the handle table to its limit: the table grows by chunks the service's quota pays
+/// for and never shrinks, so the whole of it is paid at the start. No later load takes a page
+/// for it, and the pool is the same before and after each child. A shortage leaves the table
+/// to grow on demand. Called while the service has one thread: the table is full for a moment.
+#[inline(never)]
+fn reserve_handles(channel: &Handle<Channel>) {
+    let mut held: [Option<Handle<Channel>>; HANDLES] = [const { None }; HANDLES];
+    for place in &mut held {
+        match sys::handle_duplicate(channel, Rights::NOTIFY) {
+            Ok(copy) => *place = Some(copy),
+            Err(_) => break,
+        }
+    }
+    drop(held);
+}
+
+/// The places of the service's handle table in init's tables.
+const HANDLES: usize = 1024;
 
 /// The service's quota left, of which the children's quotas come past
 /// its reserve (loaders::pool_allows).
