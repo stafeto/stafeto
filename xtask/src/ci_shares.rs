@@ -254,24 +254,32 @@ pub fn units(inputs: &Inputs) -> Vec<Unit> {
 }
 
 /// The seconds a share is expected to take: the steps and commands in a row, then the lanes of
-/// the probes (`predicted_seconds`), or the budget probes in a row.
+/// the probes, each as its workers take them, or the budget probes in a row.
 pub fn cost(units: &[Unit]) -> u32 {
     let mut serial = 0;
-    let mut load = [0u32; 3];
-    let mut longest = [0u32; 3];
+    let mut lanes: [Vec<u32>; 3] = Default::default();
     for unit in units {
         if unit.what == What::Probe && !unit.is_budget() {
-            let at = lane(&unit.id);
-            load[at] += unit.seconds;
-            longest[at] = longest[at].max(unit.seconds);
+            lanes[lane(&unit.id)].push(unit.seconds);
         } else {
             serial += unit.seconds;
         }
     }
-    serial
-        + load[0].div_ceil(WIDTH).max(longest[0])
-        + load[1].div_ceil(WIDTH).max(longest[1])
-        + load[2]
+    let [others, heavy, solo] = lanes;
+    serial + span(others, WIDTH) + span(heavy, WIDTH) + span(solo, 1)
+}
+
+/// The seconds `width` workers take for jobs of these lengths, the longest first, each taken by
+/// the worker that is free first. Three jobs of one length on two workers take two lengths.
+fn span(mut jobs: Vec<u32>, width: u32) -> u32 {
+    jobs.sort_unstable_by(|a, b| b.cmp(a));
+    let mut busy = vec![0; width.max(1) as usize];
+    for job in jobs {
+        if let Some(free) = busy.iter_mut().min() {
+            *free += job;
+        }
+    }
+    busy.into_iter().max().unwrap_or(0)
 }
 
 /// The longest first, each into the share that stays the shortest with it, a new share when none
@@ -542,6 +550,14 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_lane_takes_its_jobs_as_its_workers_do() {
+        assert_eq!(span(vec![400, 400, 400], 2), 800);
+        assert_eq!(span(vec![100, 500, 100, 100], 2), 500);
+        assert_eq!(span(vec![3, 3], 1), 6);
+        assert_eq!(span(Vec::new(), 2), 0);
     }
 
     #[test]

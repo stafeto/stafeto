@@ -39,6 +39,11 @@ The two clippy steps are not in the shares: the job `lint` runs them on every
 run, one runner each (`cargo xtask ci-lint programs` and `kernel`). They need
 nothing from the job `build` and start with it.
 
+Every run of QEMU prints one line, `== qemu: wall 12.3 s cpu 8.1 s`, on the
+output of its job: the time from its start to its end and the CPU time of the
+process (`-` where the host has no /proc). The workflows build the release
+profile with line tables alone (`CARGO_PROFILE_RELEASE_DEBUG`).
+
 A share makes the files under `target/` that several jobs read (the development
 keys, the probe CA) before its first job (`ci_shares::seed`), and a host test
 asks for the maker of every path under `target/` that the sources name.

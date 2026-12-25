@@ -1826,9 +1826,16 @@ fn kernel_variants_build_in_a_directory_of_their_own() {
     assert_ne!(kernel_variants_dir(), target_dir());
     let source = include_str!("main.rs");
     assert!(
-        source.contains("(kernel_variants_dir(), &VARIANT_LOCK)"),
+        source.contains("(variant_build_dir(variant), &VARIANT_LOCK)"),
         "build_kernel picks the directory and the lock of the variants"
     );
+    // The kernels that the group `build` makes side by side lock no directory of another.
+    let built = built_kernels();
+    let featured = built.iter().filter(|v| v.feature().is_some());
+    let dirs: std::collections::BTreeSet<PathBuf> =
+        featured.clone().map(|v| variant_build_dir(*v)).collect();
+    assert_eq!(dirs.len(), featured.count());
+    assert!(!dirs.contains(&kernel_variants_dir()) && !dirs.contains(&target_dir()));
 }
 /// Cargo writes under CARGO_TARGET_DIR when it is set, which cargo
 /// takes from the directory it runs in, the workspace's root for

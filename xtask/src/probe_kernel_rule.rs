@@ -29,6 +29,11 @@ pub(crate) const EXCEPTIONS: &[(&str, &str, &str)] = &[
     ("main.rs", "ALL", "the list of every variant"),
     (
         "main.rs",
+        "built_kernels",
+        "the list of the kernels that the group build makes",
+    ),
+    (
+        "main.rs",
         "build",
         "the plain kernel of a measurement image gives way to the one the measurement names",
     ),

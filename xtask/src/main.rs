@@ -5883,7 +5883,8 @@ fn probe_kernel(programs: &[ImageProgram]) -> Result<Artifacts, String> {
     build(probe_variant(programs))
 }
 
-fn build_kernel(variant: Variant) -> Result<Artifacts, String> {
+/// The cargo command that builds the kernel of `variant`, without its target directory.
+fn kernel_cargo(variant: Variant) -> Command {
     let mut cmd = cargo();
     cmd.args([
         "build",
@@ -5914,15 +5915,65 @@ fn build_kernel(variant: Variant) -> Result<Artifacts, String> {
     if variant == Variant::Pi5Marks {
         cmd.env("STAFETO_EARLY_PL011", pi5::CONSOLE_PA);
     }
+    cmd
+}
+
+/// The kernels that the group `build` makes: each has a target directory of its own, so that
+/// their builds run side by side.
+fn built_kernels() -> [Variant; 6] {
+    [
+        Variant::Normal,
+        Variant::KeepPieces,
+        Variant::Test,
+        Variant::TestEl0,
+        Variant::TestIcount,
+        Variant::TestIcountEl0,
+    ]
+}
+
+/// Where cargo builds the kernel of a variant with features: a directory of its own for those
+/// of `built_kernels`, one for all the others.
+fn variant_build_dir(variant: Variant) -> PathBuf {
+    if built_kernels().contains(&variant) {
+        kernel_variants_dir().join(variant.stem())
+    } else {
+        kernel_variants_dir()
+    }
+}
+
+/// `built_kernels`: the cargo builds side by side, then the images one after another, whose
+/// cargo step finds its work done.
+fn build_kernels() -> Result<(), String> {
+    let builds = built_kernels()
+        .map(|variant| {
+            jobs::job(&format!("cargo of {}", variant.stem()), move || {
+                let mut cmd = kernel_cargo(variant);
+                if variant.feature().is_some() {
+                    cmd.arg("--target-dir").arg(variant_build_dir(variant));
+                }
+                run_cmd(&mut cmd)
+            })
+        })
+        .into();
+    jobs::run_all(builds, built_kernels().len())?;
+    for variant in built_kernels() {
+        build(variant)?;
+    }
+    Ok(())
+}
+
+fn build_kernel(variant: Variant) -> Result<Artifacts, String> {
+    let mut cmd = kernel_cargo(variant);
+    let traced = std::env::var_os("STAFETO_TEARDOWN_TRACE").is_some();
     let target = target_dir();
     // Every variant writes the same cargo output path; a copy next to each image
     // keeps the symbols that match it.
     let elf = target.join(format!("{}.elf", variant.stem()));
     let image = target.join(format!("{}.img", variant.stem()));
     // The normal kernel builds in `target_dir` (other checks read its path there);
-    // the variants with features build in a directory of their own.
+    // the variants with features build apart from it.
     let (build_dir, lock) = if variant.feature().is_some() || traced {
-        (kernel_variants_dir(), &VARIANT_LOCK)
+        (variant_build_dir(variant), &VARIANT_LOCK)
     } else {
         (target.clone(), &BUILD_LOCK)
     };

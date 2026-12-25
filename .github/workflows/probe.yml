@@ -47,6 +47,8 @@ permissions:
 env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: "0"
+  # Line tables alone: backtraces keep their names and lines, and release builds take less time.
+  CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
   RUST_BACKTRACE: "1"
   CI_JOBS: "2"
   LLVM_VERSION: "23"
