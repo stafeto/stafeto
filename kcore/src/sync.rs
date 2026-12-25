@@ -124,19 +124,66 @@ impl<T> Drop for LockGuard<'_, T> {
 /// event stream of the generic timer (`CNTKCTL_EL1.EVNTEN`) wakes it at
 /// least every few tens of microseconds in any case. The holder masks
 /// interrupts (spec 8.1), so no section is preempted.
-pub struct Ticket {
+///
+/// `G` lies between the two numbers: nothing by default, and `Gap` in the
+/// lock of `TicketApart`, whose numbers have cache lines of their own.
+#[repr(C)]
+pub struct Ticket<G = ()> {
     next: AtomicU16,
+    gap: G,
     serving: AtomicU16,
+}
+
+/// The size of the line `TicketApart` gives each number: 128 bytes, the line
+/// of Apple's M series and two lines of a Neoverse N1.
+pub const TICKET_LINE: usize = 128;
+
+/// The bytes that put `serving` one line past `next`.
+pub struct Gap(#[allow(dead_code)] [u8; TICKET_LINE - 2]);
+
+/// A ticket lock for the lock many CPUs wait on: a CPU that draws a ticket
+/// writes the line of `next` alone, so the CPUs that wait keep the line of
+/// `serving`, and the holder writes it to release without a fight for it with
+/// those that arrive. Nothing else shares the two lines.
+#[repr(align(128))]
+pub struct TicketApart(Ticket<Gap>);
+
+impl TicketApart {
+    pub const fn new() -> Self {
+        Self(Ticket {
+            next: AtomicU16::new(0),
+            gap: Gap([0; TICKET_LINE - 2]),
+            serving: AtomicU16::new(0),
+        })
+    }
+}
+
+impl core::ops::Deref for TicketApart {
+    type Target = Ticket<Gap>;
+
+    #[inline(always)]
+    fn deref(&self) -> &Ticket<Gap> {
+        &self.0
+    }
+}
+
+impl Default for TicketApart {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Ticket {
     pub const fn new() -> Self {
         Self {
             next: AtomicU16::new(0),
+            gap: (),
             serving: AtomicU16::new(0),
         }
     }
+}
 
+impl<G> Ticket<G> {
     /// Waits for the lock and returns the ticket that `unlock` takes back.
     #[inline(always)]
     pub fn lock(&self) -> u16 {
@@ -458,6 +505,21 @@ mod tests {
     }
 
     /// The lock serves tickets in the order they were taken.
+    #[test]
+    fn the_two_numbers_of_the_lock_apart_lie_on_lines_of_their_own() {
+        use core::mem::{align_of, offset_of, size_of};
+        let next = offset_of!(Ticket<Gap>, next);
+        let serving = offset_of!(Ticket<Gap>, serving);
+        assert_ne!(next / TICKET_LINE, serving / TICKET_LINE);
+        assert_eq!(align_of::<TicketApart>(), TICKET_LINE);
+        assert_eq!(size_of::<TicketApart>(), 2 * TICKET_LINE);
+        let lock = TicketApart::new();
+        let ticket = lock.lock();
+        assert!(!lock.is_free());
+        lock.unlock(ticket);
+        assert!(lock.is_free());
+    }
+
     #[test]
     fn ticket_lock_serves_in_order() {
         let lock = Ticket::new();
