@@ -252,6 +252,11 @@ pub fn debug_memory_writes_a_lazy_page_at_the_cost_of_the_program(
         check(got_word(f, 0) == 0, "a lazy page with no frame reads zeros")?;
         check(shown(f.target.process, LAZY) == 0, "READ took a frame")?;
         put_words(f, &[0x5A5A]);
+        // A process that cannot pay for the frame refuses the write.
+        with_quota_left(&f.target, 0, || {
+            memory_fails(f, WRITE, LAZY, 8, Error::NoMemory)
+        })?;
+        check(shown(f.target.process, LAZY) == 0, "a refused WRITE mapped")?;
         memory_call(f, WRITE, LAZY, 8)?;
         let frame = shown(f.target.process, LAZY);
         check(
@@ -382,6 +387,21 @@ pub fn debug_patch_shows_a_copy_to_one_process(_: &Boot) -> Result<(), &'static 
         check(
             debug::fault(p.f.target.thread, BRK, 0, CODE as u64),
             "a BRK of a copy went to the program",
+        )?;
+        p.f.stop()?;
+
+        // A BRK that the program has of its own at the same place as the
+        // copy goes to the program on a PASS.
+        p.f.resume()?;
+        p.f.stop()?;
+        poke(p.original(0), 1, 0xD420_0000);
+        poke(copy, 1, 0xD420_0000);
+        let own = CODE as u64 + 8;
+        check(debug::fault(p.f.target.thread, BRK, 0, own), "not taken")?;
+        p.f.control(DEBUG_RESUME, number, DEBUG_PASS)?;
+        check(
+            !debug::fault(p.f.target.thread, BRK, 0, own),
+            "the program's own BRK did not go to the program",
         )?;
         p.f.stop()?;
 

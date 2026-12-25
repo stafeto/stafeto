@@ -82,8 +82,8 @@ pub use maps::PORTION;
 pub use maps::{
     Change, Frames, abandon_change, begin_protect, begin_unmap, check_buffers, debug_page,
     device_windows, exec_frames, finish_change, frames_of, in_mapping, lazy_fault, map_placed,
-    map_whole, next_mapping, patchable, reserve_mapping, show_own_page, show_page, step_change,
-    threads,
+    map_whole, next_mapping, own_word_at, patchable, reserve_mapping, show_own_page, show_page,
+    step_change, threads,
 };
 #[cfg(not(feature = "ktest"))]
 pub use table::install_init_handles;

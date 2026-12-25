@@ -674,9 +674,12 @@ pub fn fault(t: NonNull<Thread>, syndrome: u64, far: u64, pc: u64) -> bool {
         let f = fields(s);
         let class = kcore::esr::ec(syndrome);
         // A BRK of a copy is the debugger's: a PASS never gives it to the
-        // program, which would end by it.
+        // program, which would end by it. One that the object's own page has
+        // there too is the program's.
         let of_copy = class == kcore::esr::EC_BRK64
             && shows(s, pc & !(PAGE_SIZE - 1)).is_some()
+            && !(process::own_word_at(p, pc).is_some_and(is_brk)
+                && !cfg!(feature = "break-debug-pass-own-brk"))
             && !cfg!(feature = "break-debug-pass-copy");
         if f.sticky || (passed == Some((pc, class as u8, f.stamp)) && !of_copy) {
             return false;
