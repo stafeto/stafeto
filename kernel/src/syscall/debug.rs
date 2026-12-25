@@ -117,7 +117,7 @@ pub(super) fn debug_control(thread: NonNull<Thread>, a: &Args) {
 
 /// The next entry of a waiting STOP: over once every CPU of `cpus` passed a
 /// quiescent point since the epoch of the latest STOP of the session;
-/// otherwise the laggards are asked again. BAD_STATE when a CPU has not
+/// otherwise the laggards are asked again. WOULD_BLOCK when a CPU has not
 /// answered in time: the gate stays up, and another STOP waits anew.
 pub(super) fn stop_wait(thread: NonNull<Thread>, session: NonNull<debug::Session>, cpus: u8) {
     let cpus = u32::from(cpus);
@@ -143,7 +143,7 @@ pub(super) fn stop_wait(thread: NonNull<Thread>, session: NonNull<debug::Session
     });
     match step {
         Step::Over => set_result(thread, Ok(Values::none())),
-        Step::Late => set_result(thread, Err(Error::BadState)),
+        Step::Late => set_result(thread, Err(Error::WouldBlock)),
         Step::Again { epoch } => {
             qsbr::kick_in(epoch, cpus);
             restart(thread)

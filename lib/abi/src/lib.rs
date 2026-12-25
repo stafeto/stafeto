@@ -598,8 +598,10 @@ pub enum Call {
     /// their next instruction and returns once none runs in EL0. A thread
     /// that waits goes on waiting and stops when its wait ends; a long call
     /// stops between two portions. A call on a stopped process returns at
-    /// once. BAD_STATE for a process that ends, and when a CPU of the process
-    /// did not reach a quiescent point in time: the gate stays up, and another
+    /// once. BAD_STATE for a process that ends: give up. WOULD_BLOCK when a
+    /// CPU of the process did not reach a quiescent point in time: ask again.
+    /// The gate stays up then, the threads that stand go on standing, and a
+    /// thread that still runs stops at its next entry to the kernel; another
     /// STOP waits anew.
     ///
     /// DEBUG_RESUME lets the threads run on and clears the session's event.

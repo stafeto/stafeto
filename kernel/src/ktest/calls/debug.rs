@@ -1020,7 +1020,7 @@ pub fn debug_two_stops_at_once_both_end(_: &Boot) -> Result<(), &'static str> {
     })
 }
 
-/// A STOP whose CPU does not answer in time ends in BAD_STATE, and the session
+/// A STOP whose CPU does not answer in time ends in WOULD_BLOCK, and the session
 /// goes on: another STOP stands the process.
 pub fn debug_a_stop_that_waits_too_long_ends_in_an_error(_: &Boot) -> Result<(), &'static str> {
     // The last CPU the kernel could have: a CPU that did not start passes no
@@ -1050,8 +1050,8 @@ pub fn debug_a_stop_that_waits_too_long_ends_in_an_error(_: &Boot) -> Result<(),
         );
         let got = f.holder.again(CONTROL);
         check(
-            thread::long(f.holder.thread).is_none() && got[0] == Error::BadState.code(),
-            "a STOP past its limit did not end in BAD_STATE",
+            thread::long(f.holder.thread).is_none() && got[0] == Error::WouldBlock.code(),
+            "a STOP past its limit did not end in WOULD_BLOCK",
         )?;
         f.holder.call(CONTROL, &[f.session.0, DEBUG_STOP, 0, 0, 0]);
         end_stops(&[&f.holder])?;
