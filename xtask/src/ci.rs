@@ -194,6 +194,12 @@ const NIGHTLY_STRESS: &[(&str, &[&str])] = &[
     ("fuzz breaks", &["fuzz", "breaks", "--seconds", "90"]),
 ];
 
+/// The words after `cargo xtask` of each stress case.
+#[cfg(test)]
+pub(crate) fn nightly_stress_words() -> Vec<String> {
+    NIGHTLY_STRESS.iter().map(|(_, w)| w.join(" ")).collect()
+}
+
 /// The breaks of `lib/datafs` of part `part` (from 0) of `parts`, dealt out in turn.
 fn datafs_part(part: usize, parts: usize) -> Vec<String> {
     super::DATAFS_BREAKS
@@ -205,7 +211,7 @@ fn datafs_part(part: usize, parts: usize) -> Vec<String> {
 }
 
 /// Whether `name` is a boot of the nightly run.
-fn is_nightly(name: &str) -> bool {
+pub(crate) fn is_nightly(name: &str) -> bool {
     NIGHTLY_BOOTS.contains(&name) || NIGHTLY_BOOTS_WHEN_PRESENT.contains(&name)
 }
 

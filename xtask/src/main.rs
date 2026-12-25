@@ -71,6 +71,8 @@ mod busybox_tests;
 mod carry;
 mod checked_lld;
 mod ci;
+#[cfg(test)]
+mod ci_reach;
 mod ci_scope;
 mod clock_probe;
 mod comp_probe;
