@@ -9961,7 +9961,9 @@ fn settled(c: &Caller, number: u16, args: &[u64]) -> [u64; 10] {
 /// the same threads with the table of mappings one entry short of full;
 /// `map_lazy_present`: a mapping of 16 pages of a lazy object that all have
 /// frames, over six tables; `thread_create_full`: a thread made when the
-/// table of mappings is full, its buffer above them all and below them all.
+/// table of mappings is full, its buffer above them all and below them all,
+/// with a channel for its end. `map_first_crowd` runs with its range below
+/// the buffers and above them.
 #[cfg(feature = "icount")]
 fn hold_rows() -> Result<(), &'static str> {
     let far = 4 * REGION;
@@ -9969,8 +9971,14 @@ fn hold_rows() -> Result<(), &'static str> {
     let map = Call::MemMap.number();
     let rx = Access::ReadExec.raw();
     // The first mapping of the process of the 128 threads, with and without
-    // the allocator at its scarcest.
-    for scarce in [false, true] {
+    // the allocator at its scarcest, the range below the buffers and above
+    // them.
+    for (name, base, scarce) in [
+        ("below", REGION, false),
+        ("below", REGION, true),
+        ("above", 6 * REGION, false),
+        ("above", 6 * REGION, true),
+    ] {
         let big = Caller::with_limit(256, CEILING)?;
         let done = (|c: &Caller| {
             let (h, _) = make_memory(c, 64)?;
@@ -9998,7 +10006,8 @@ fn hold_rows() -> Result<(), &'static str> {
             }
             let len = 8 * PAGE_SIZE;
             let first = made.and_then(|()| {
-                for at in [REGION - 4 * PAGE, 2 * REGION - 4 * PAGE] {
+                let before = crate::obj::swap_hold(map.into(), 0);
+                for at in [base - 4 * PAGE, base + REGION - 4 * PAGE] {
                     let kept = if scarce { Some(Apart::scarce()?) } else { None };
                     let got = settled(c, map, &[th.0, h.0, 0, len, at as u64, rx]);
                     if let Some(k) = kept {
@@ -10006,6 +10015,9 @@ fn hold_rows() -> Result<(), &'static str> {
                     }
                     check(got[0] == 0, "map_first_crowd: a mapping failed")?;
                 }
+                let held = crate::obj::swap_hold(map.into(), before);
+                crate::obj::swap_hold(map.into(), before.max(held));
+                kprintln!("map_first_crowd hold: {name} scarce={scarce} ticks={held}");
                 Ok(())
             });
             for v in handles {
@@ -10107,6 +10119,9 @@ fn thread_create_full(c: &Caller, buffer: u64) -> Result<(), &'static str> {
     for i in 0..abi::MAX_MAPPINGS as usize {
         map_whole(c, own, one, 1, far + i * PAGE, Access::Read)?;
     }
+    // The thread ends to a channel of the caller: the call reserves its slot.
+    let ch = owned_channel(c.process)?;
+    let exit = c.insert(Object::Channel(ch), Rights::NOTIFY)?;
     let scarce = Apart::scarce()?;
     let args = [
         own.0,
@@ -10116,13 +10131,14 @@ fn thread_create_full(c: &Caller, buffer: u64) -> Result<(), &'static str> {
         1,
         FIFO,
         buffer,
-        0,
-        0,
+        exit.0,
+        1,
     ];
     let got = settled(c, Call::ThreadCreate.number(), &args);
     scarce.rejoin();
     check(got[0] == 0, "thread_create_full: no thread")?;
     c.close(Handle(got[1]))?;
+    c.close(exit)?;
     c.close(own)?;
     c.close(one)
 }
