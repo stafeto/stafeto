@@ -1542,6 +1542,7 @@ dependencies = [
 name = "posix-ipc"
 version = "0.1.0"
 dependencies = [
+ "posix-abi",
  "posix-crt",
 ]
 
