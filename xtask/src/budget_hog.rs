@@ -788,6 +788,25 @@ fn weight_breaks() -> Result<(), String> {
             Ok(()) => return Err(format!("the kernel with {what} passed its rows")),
         }
     }
+    for (variant, words, what) in [
+        (
+            Variant::DrainLiftWeightTest,
+            "a section took more than one lift",
+            "a lift of a drain weighed as a plain command",
+        ),
+        (
+            Variant::DrainRingTest,
+            "a section that left threads rang nobody",
+            "a drain that rings itself for timers alone",
+        ),
+    ] {
+        let a = build(variant)?;
+        let line = format!("TEST drain_sections_weigh_their_threads FAIL {words}");
+        if !crate::icount_lines(&a)?.contains(&line) {
+            return Err(format!("the kernel with {what} did not fail with: {line}"));
+        }
+        println!("budget-breaks: {what} is caught");
+    }
     Ok(())
 }
 
@@ -923,6 +942,11 @@ fn host_breaks_rest() -> Result<(), String> {
             "break-fire-lift-weight",
             "timer::tests::a_firing_portion_holds_one_lift_and_one_plain_entry",
             "assertion `left == right` failed",
+        ),
+        (
+            "break-levels-stale-top",
+            "timer::tests::the_kept_tops_match_the_heaps",
+            "the kept top",
         ),
     ])?;
     stint_visit_host_break()?;

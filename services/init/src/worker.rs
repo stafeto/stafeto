@@ -1189,6 +1189,7 @@ fn start_data(
         kept[i] = Some(object);
     }
     let msi = write_combined(record, &mut spawned.giver, &resource)?;
+    msix_windows(record, &mut spawned.giver, &resource);
     // The RAM file service has no DMA: its extra arguments are the mount of the data volume.
     // The process service has the line of the roots its table registers (`table::roots_mask`).
     let mut roots = [0; proto_init::ROOTS_LINE_MAX];
@@ -1243,7 +1244,7 @@ fn write_combined(
     let Some(device) = made? else {
         return Ok(None);
     };
-    for w in record.windows.iter().filter(|w| table::is_start_window(w)) {
+    for w in record.windows.iter().filter(|w| w.write_combine) {
         let window = sys::device_window_create(resource, w.base, w.len, abi::WINDOW_WRITE_COMBINE)?;
         let rights = Rights::MAP_READ | Rights::MAP_WRITE | Rights::TRANSFER;
         let only = sys::handle_duplicate(&window, rights)?;
@@ -1258,6 +1259,26 @@ fn write_combined(
     )?;
     let _ = giver.give(table::MSI, copy.erase());
     Ok(Some(device))
+}
+
+/// The windows of `record` over an MSI-X table and its pending bit array, made with `resource`
+/// from the places the walk at the start kept, and given under their names. A window the kernel
+/// refuses costs one line: the service finds no window over the table and polls.
+fn msix_windows(record: &Record, giver: &mut Giver, resource: &Handle<Resource>) {
+    for w in record.windows {
+        if w.write_combine || !table::is_start_window(w) {
+            continue;
+        }
+        let made = sys::device_window_create(resource, w.base, w.len, 0).and_then(|window| {
+            let rights = Rights::MAP_READ | Rights::MAP_WRITE | Rights::TRANSFER;
+            let only = sys::handle_duplicate(&window, rights)?;
+            let _ = giver.give(w.name, only.erase());
+            Ok(())
+        });
+        if let Err(e) = made {
+            rt::println!("init: {} {}: no window: {e:?}", record.name, w.name);
+        }
+    }
 }
 
 /// The MSI device of the function `rid` of `record`, for the events the record binds there. None

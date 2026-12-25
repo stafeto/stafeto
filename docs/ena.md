@@ -201,5 +201,4 @@ The size of BAR 0 depends on the instance type. init gives the network service a
 | c6g.medium, c6g.large | 16 KiB | BAR 0 at 0x2000 | tested |
 | c6gn.xlarge | 8 KiB | BAR 1 at 0x0 | host tests alone; no run yet |
 
-With the table outside BAR 0 the service says `ena: the MSI-X table is not where the driver writes` and runs the pair on polling, every 500 us. Interrupts on such a type need a window over that BAR, which the service does not get yet (#1347). Other instance types are untested.
-
+The MSI-X capability of the function names the BAR and the offset of the table and of the pending bit array. Where BAR 0, mapped whole, holds them, the service uses that window. Elsewhere init reads the capability and gives a device window over the whole pages of the table (`msix`) and, when they are other pages, of the array (`msixpba`), both in the start data. init gives no window where the BIR names no memory BAR of a page or more, where a range ends past its BAR, or where the BAR is the one of the write-combined window. When the table is out of reach, or a vector has no binding, the service says so in one line at its start (`... polling`) and runs the pair on polling, every 500 us. Other instance types are untested.

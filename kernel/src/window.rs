@@ -207,7 +207,7 @@ fn is_service(t: NonNull<Thread>) -> bool {
     unsafe { t.as_ref() }.base_priority() == SERVICE_LEVEL
 }
 
-/// In `drain`, right after the owner took the flags of `t`: the first
+/// In `drain`, before the section that takes the flags of `t`: the first
 /// EXIT of a thread at SERVICE_LEVEL waits 150 ms before it is served,
 /// with the thread let go (`mark_ended`) and its number kept, in which
 /// a boost from the chain of requests of another CPU finds it.

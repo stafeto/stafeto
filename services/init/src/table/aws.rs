@@ -193,6 +193,30 @@ pub const NET: Record = Record {
         // and the service then runs without the queues). Init gives it in the start data with the
         // device of MSI of the function (`msi`), under which the service pins memory of its
         // clients for the device (kernel decision llq, 2026-12-18).
+        // The MSI-X table and its pending bit array, where the capability of the function puts
+        // them outside BAR 0 (c6gn.xlarge: BAR 1). Init gives these windows in the start data.
+        Window {
+            name: super::MSIX_WINDOW,
+            base: 0,
+            len: PAGE,
+            duplicate: false,
+            write_combine: false,
+            at: At::MsixTable {
+                id: ENA_ID,
+                index: 0,
+            },
+        },
+        Window {
+            name: super::MSIX_PBA_WINDOW,
+            base: 0,
+            len: PAGE,
+            duplicate: false,
+            write_combine: false,
+            at: At::MsixPba {
+                id: ENA_ID,
+                index: 0,
+            },
+        },
         Window {
             name: "llq",
             base: 0,
@@ -854,7 +878,11 @@ mod tests {
                 let known = match (r.name, w.at) {
                     (
                         "net",
-                        At::Bar { id, .. } | At::BarWhole { id, .. } | At::Config { id, .. },
+                        At::Bar { id, .. }
+                        | At::BarWhole { id, .. }
+                        | At::Config { id, .. }
+                        | At::MsixTable { id, .. }
+                        | At::MsixPba { id, .. },
                     ) => id == ENA_ID,
                     ("uart", At::Fixed) => w.base == SPCR_PORT,
                     ("power", At::Fixed) => w.base == GPIO_BASE,

@@ -463,3 +463,9 @@
 282	host: clippy kernel
 50	kernel: posix-so tls-break
 120	kernel: posix-so tls-mark
+147	host: image variants aws
+75	host: image variants base
+170	host: image variants captures
+154	host: image variants full
+190	host: image variants options
+172	host: image variants otel

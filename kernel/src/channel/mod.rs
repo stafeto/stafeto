@@ -71,7 +71,7 @@ const CLOSE_PORTION: usize = 8;
 
 /// `sched::wake_units` of the stage Close: a head is a unit, and one whose
 /// wake puts an event into the heap three.
-const CLOSE_UNITS: [usize; 3] = [1, 1, 3];
+pub(crate) const CLOSE_UNITS: [usize; 3] = [1, 1, 3];
 // The heaviest head fits a portion, a sender's handles aside, which follow the
 // head that carries them.
 const _: () = ::core::assert!(CLOSE_UNITS[2] <= CLOSE_PORTION);

@@ -122,6 +122,7 @@ mod host_breaks;
 mod htop_dialog;
 mod image;
 mod image_listing;
+mod image_variants;
 mod init_reserve;
 mod init_wait;
 mod input_probe;
@@ -1225,6 +1226,24 @@ const CORE_STOP_RETRY_BREAK_PROGRAMS: [ImageProgram; 9] = {
     programs[5].3 = &["break-core-stop-retry"];
     programs
 };
+/// A parked thread that publishes no context.
+const CORE_PARK_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-core-park-unpublished"];
+    programs
+};
+/// A delivery that builds the context of SA_SIGINFO in its own frame.
+const CORE_SIGINFO_INLINE_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-siginfo-inline"];
+    programs
+};
+/// A delivery that looks at what is left of the alternate stack too late.
+const CORE_ALTSTACK_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-altstack-unchecked"];
+    programs
+};
 /// The probe with /data: the image of the data file service.
 const CORE_DATA_PROGRAMS: [ImageProgram; 11] = {
     let mut programs = data_posix::PROGRAMS;
@@ -1859,7 +1878,8 @@ const OVERFLOW_PROBE_FN: &str = "karch::probe::recurse";
 /// image of the kernel tests (`Variant::el0_half`) must have run.
 const EL0_LAST_TEST: &str = "el0_tests_return_their_objects";
 const CALLS_LAST_TEST: &str = "device_tree_matches_qemu_virt";
-const ICOUNT_TESTS: [&str; 25] = [
+const ICOUNT_TESTS: [&str; 26] = [
+    "drain_sections_weigh_their_threads",
     "virtual_time_counts_instructions",
     "memory_portions_are_measured",
     "wake_sections_are_measured",
@@ -2596,6 +2616,12 @@ enum Variant {
     /// Wakes that put an event into a heap weighed as plain ones
     /// (`break-wake-weight`): the columns `debt` and `single` must catch it.
     WakeWeightTest,
+    /// A new level or a boost of a drain weighed as a plain command
+    /// (`break-drain-lift-weight`), and a drain that rings itself for timers
+    /// alone (`break-drain-ring`): the test of the drain sections catches
+    /// them.
+    DrainLiftWeightTest,
+    DrainRingTest,
     /// A wake that takes the due entry of a budget out of the heap
     /// (`break-budget-wake-removes`): the columns `armed` must catch it.
     WakeRemovesTest,
@@ -2605,7 +2631,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 182] = [
+    const ALL: [Variant; 184] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2786,6 +2812,8 @@ impl Variant {
         Variant::ThreadsBudgetWeightTest,
         Variant::ThreadsEventWeightTest,
         Variant::WakeWeightTest,
+        Variant::DrainLiftWeightTest,
+        Variant::DrainRingTest,
         Variant::WakeRemovesTest,
         Variant::ParkedTopTest,
     ];
@@ -2972,6 +3000,8 @@ impl Variant {
             Variant::ThreadsBudgetWeightTest => Some("icount,break-threads-budget-weight"),
             Variant::ThreadsEventWeightTest => Some("icount,break-threads-event-weight"),
             Variant::WakeWeightTest => Some("icount,break-wake-weight"),
+            Variant::DrainLiftWeightTest => Some("icount,break-drain-lift-weight"),
+            Variant::DrainRingTest => Some("icount,break-drain-ring"),
             Variant::WakeRemovesTest => Some("icount,break-budget-wake-removes"),
             Variant::ParkedTopTest => Some("ktest,break-parked-top"),
         }
@@ -3171,6 +3201,8 @@ impl Variant {
             Variant::ThreadsBudgetWeightTest => "stafeto-ktest-threads-budget-weight",
             Variant::ThreadsEventWeightTest => "stafeto-ktest-threads-event-weight",
             Variant::WakeWeightTest => "stafeto-ktest-wake-weight",
+            Variant::DrainLiftWeightTest => "stafeto-ktest-drain-lift-weight",
+            Variant::DrainRingTest => "stafeto-ktest-drain-ring",
             Variant::WakeRemovesTest => "stafeto-ktest-wake-removes",
             Variant::ParkedTopTest => "stafeto-ktest-parked-top",
             Variant::LogWakeBreakEl0 => "stafeto-ktest-el0-log-wake-break",
@@ -3352,6 +3384,7 @@ commands:
             the shell ends the machine and gives its status)
   dist       build the release files of this version in target/dist, signed with the development
             key (docs/release.md)
+  image-variants [NAME...]  build the boot image of each variant a user or a release can choose
   aws-layered-check  build the image of the shell on EC2 and fail unless it holds layerd and an init with
             layered-root (unless STAFETO_LAYERED_ROOT=0 asks for the plain image); the release runs it
   release-build [--previous INDEX] [--no-abi]  the first half of a release in target/stafeto-release: the
@@ -4275,6 +4308,7 @@ fn main() {
         Some("ash") => ash_probe(),
         Some("ash-shell") => ash_shell(),
         Some("dist") => release::dist(),
+        Some("image-variants") => image_variants::command(&args[1..]),
         Some("aws-layered-check") => aws_layered_check().and_then(|()| {
             if args[1..] == ["--stage-disks"] {
                 aws::stage_disks()?;
@@ -10514,6 +10548,12 @@ const _: () = assert!(KERNEL_B_MAX < TERM_B);
 /// branch in `sched::exit_loop`, whose quiescent point took a second test there
 /// (`qsbr::pending() && qsbr::pass()`); 278 is measured.
 ///
+/// The way out since v0.10.0 (stafeto#998, #1286): a trace of the executed instructions of the
+/// null call shows 4 more than the 274 of v0.10.0, all in `exit_loop`: the look at the
+/// watchdog's deadline in `timer::first_for_decide` (an address, a load, a compare, a select).
+/// The path gave back 7 (user::enter and the body of sched::resume in their callers, a direct
+/// branch to `exit_loop`): 271 measured, and `NULL_MAX` stays.
+///
 /// Rules for a guard that fires (the paths are deterministic under -icount,
 /// so a firing is no noise and a repeat does not clear it):
 /// 1. The commit that trips a guard either gives the path back or raises
@@ -12471,7 +12511,7 @@ fn core_check(dumps: &[Seen]) -> Result<(), String> {
     Ok(())
 }
 
-const CORE_MARKERS: [&str; 21] = [
+const CORE_MARKERS: [&str; 23] = [
     "core-probe: no core by default ok",
     "core-probe: core file of 3 threads ok",
     "core-probe: a core within RLIMIT_CORE ok",
@@ -12483,6 +12523,7 @@ const CORE_MARKERS: [&str; 21] = [
     "core-probe: no core of a program its caller cannot read ok",
     "core-probe: no core of a set-ID program ok",
     "core-probe: core from a handler on the least stack ok",
+    "core-probe: alternate stacks from 12 to 21 KiB ok",
     "core-probe: no core into a pipe ok",
     "core-probe: two crashes at once ok",
     "core-probe: core on the console ok",
@@ -12491,6 +12532,7 @@ const CORE_MARKERS: [&str; 21] = [
     "core-probe: core past a held critical section ok",
     "core-probe: core of a program with libc.so ok",
     "core-probe: core of a crash beside an exec ok",
+    "core-probe: registers of a parked thread ok",
     "core-probe: core of a crash beside the end of a fork ok",
     "core-probe: ok",
 ];
@@ -12588,23 +12630,46 @@ fn core_probe_breaks() -> Result<(), String> {
     println!(
         "core-probe breaks: break-core-no-wait fails the case with no memory left, as it must"
     );
-    for (programs, name, before, case) in [
+    for (programs, name, before, words, case) in [
         (
             &CORE_STOP_SCAN_BREAK_PROGRAMS,
             "break-core-stop-scan",
             "core-probe: core of a program with libc.so ok",
+            "core-probe: check failed",
             "core-probe: core of a crash beside an exec ok",
+        ),
+        (
+            &CORE_PARK_BREAK_PROGRAMS,
+            "break-core-park-unpublished",
+            "core-probe: core of a crash beside an exec ok",
+            "threads with registers beside a parked one",
+            "core-probe: registers of a parked thread ok",
+        ),
+        (
+            &CORE_SIGINFO_INLINE_BREAK_PROGRAMS,
+            "break-siginfo-inline",
+            "core-probe: no core of a set-ID program ok",
+            "core-probe: abort on the least stack: status",
+            "core-probe: core from a handler on the least stack ok",
+        ),
+        (
+            &CORE_ALTSTACK_BREAK_PROGRAMS,
+            "break-altstack-unchecked",
+            "core-probe: core from a handler on the least stack ok",
+            "core-probe: chain 0 on",
+            "core-probe: alternate stacks from 12 to 21 KiB ok",
         ),
         (
             &CORE_STOP_RETRY_BREAK_PROGRAMS,
             "break-core-stop-retry",
             "core-probe: core of a crash beside an exec ok",
+            "core-probe: check failed",
             "core-probe: core of a crash beside the end of a fork ok",
         ),
     ] {
         let (output, _) = core_run(programs, "boot-core-break.img", 0)?;
         let passed = |marker: &str| output.lines.iter().any(|line| line.contains(marker));
-        if !passed(before) || !passed("core-probe: check failed") || passed(case) {
+        if !passed(before) || !passed(words) || passed(case) {
             return Err(format!("core-probe breaks: {name} was not caught"));
         }
         println!("core-probe breaks: {name} fails its case, as it must");
@@ -17344,9 +17409,11 @@ fn obj_kind_name(kind: usize) -> String {
 
 /// The kinds of section of the entries other than a call and of the
 /// cleanup and the turn of the loop of the way out that frees retired objects
-/// (kernel/src/obj.rs, 41 to 55): each of their sections holds OBJ for at
-/// most `CLEANUP_HOLD_MAX`.
-const CLEANUP_KINDS: std::ops::RangeInclusive<usize> = 41..=55;
+/// (kernel/src/obj.rs, 41 to 54): each of their sections holds OBJ for at
+/// most `CLEANUP_HOLD_MAX`. Kind 55, the commands of other CPUs, is left out:
+/// its longest section is one indivisible thread (`cmd::serve_level`), judged
+/// by `OBJ_HOLD_MAX` as a call is.
+const CLEANUP_KINDS: std::ops::RangeInclusive<usize> = 41..=54;
 /// The most takes of OBJ in a stretch of any kind of section, the code of a
 /// test (kind 0) included: the portions of cleanup and of the long calls are
 /// "outside, one section, outside", and a call takes it once (spec 8.1).
@@ -17419,7 +17486,7 @@ fn check_cleanup_sections(name: &str, lines: &[String]) -> Result<(), String> {
     let most = CLEANUP_KINDS.map(|kind| holds[kind]).max().unwrap_or(0);
     let k = takes.iter().copied().max().unwrap_or(0);
     println!(
-        "OBJ in the sections on {name}: every kind takes it {k} times at most (of {SECTION_TAKES_MAX}), kinds 41-55 hold it {most} at most (of {CLEANUP_HOLD_MAX})"
+        "OBJ in the sections on {name}: every kind takes it {k} times at most (of {SECTION_TAKES_MAX}), kinds 41-54 hold it {most} at most (of {CLEANUP_HOLD_MAX})"
     );
     if problems.is_empty() {
         Ok(())
@@ -17631,7 +17698,7 @@ fn guard_margin(
 }
 
 /// The lines of a run of the image `a` of the kernel tests under -icount, failed tests included.
-fn icount_lines(a: &Artifacts) -> Result<Vec<String>, String> {
+pub(crate) fn icount_lines(a: &Artifacts) -> Result<Vec<String>, String> {
     let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
     cmd.args(qemu::HEADLESS);
     cmd.args(qemu::ICOUNT);
@@ -20032,7 +20099,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished",
         "--target",
         PROGRAM_TARGET,
         "--",
@@ -22633,7 +22700,7 @@ mod tests {
     }
 
     /// A stretch of any section (a call, the cleanup, the code of a test) that
-    /// takes OBJ twice, or a section of the cleanup (kinds 41 to 55) that
+    /// takes OBJ twice, or a section of the cleanup (kinds 41 to 54) that
     /// holds it past CLEANUP_HOLD_MAX, fails and names the kind; the hold of
     /// a call is OBJ_HOLD_MAX's business.
     #[test]
@@ -22669,6 +22736,15 @@ mod tests {
             "{err}"
         );
         assert!(check(&["obj hold kind ticks: 9=4000"]).is_ok());
+        // The commands of other CPUs are judged by OBJ_HOLD_MAX.
+        assert!(check(&["obj hold kind ticks: 55=3900"]).is_ok());
+        let hold = |n| {
+            let lines = [format!("obj hold kind ticks: 55={n}")];
+            check_obj_hold("t", &obj_holds(&lines).unwrap())
+        };
+        assert!(hold(3_900).is_ok());
+        let err = hold(4_001).unwrap_err();
+        assert!(err.contains("past OBJ_HOLD_MAX"), "{err}");
         assert!(check(&["obj takes of kind: x k=1 ticks=1"]).is_err());
     }
 
