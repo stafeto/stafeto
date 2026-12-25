@@ -198,7 +198,6 @@ command layer-posix walking ARGS
 command pi5-feed
 command smp-probe
 feature datafsd/break-datafs-cell-kept
-feature efi-loader/break-clean
 feature efi-loader/break-identity-label
 feature init/break-heartbeat-hang
 feature init/break-heartbeat-refuse
@@ -215,6 +214,9 @@ feature wdog/break-feed-unanswered
 feature wdog/break-hang
 feature wdog/break-no-lend
 feature xtask/break-rta-no-merge
+
+[unrun] nothing catches it: TCG models no caches, and under HVF on a Mac with Apple silicon the loader built with it boots to the shell as well (issue 1341)
+feature efi-loader/break-clean
 
 [unrun] no job runs it, and it waits for 1.0.0 (issue 1341)
 command busybox-tests
