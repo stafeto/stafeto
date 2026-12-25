@@ -470,8 +470,6 @@ fn place_in(
 /// BAR, a BAR of ports, an empty or unmeasurable one, one under a page); a range that ends past
 /// the BAR; the BAR of a write-combined window, whose pages would then have two memory types;
 /// or pages that a window of `made`, the windows of the record so far, holds already.
-/// Only the walk at the start reads the capability and the BAR: a service holds its page of
-/// configuration and may write its BARs later.
 fn msix_pages(
     config: &mut impl Config,
     f: &pci::Function,
