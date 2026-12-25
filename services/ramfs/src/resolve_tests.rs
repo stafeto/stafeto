@@ -2765,8 +2765,8 @@ fn a_layered_root_refuses_the_writes_outside_the_pass_through_names() {
         path: crate::namespace::NamespacePath::Destination,
     };
     // `link` makes its new name too.
-    let mut link = Resolve::with_intent(&mut r.storage, b"/etc/passwd", ROOT, ADMIN, destination)
-        .unwrap();
+    let mut link =
+        Resolve::with_intent(&mut r.storage, b"/etc/passwd", ROOT, ADMIN, destination).unwrap();
     link.guard_layered(true);
     link.for_link();
     let walk = intent_ready(&mut r, &mut link, ADMIN).map(|(progress, _)| progress);
