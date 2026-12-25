@@ -761,25 +761,35 @@ pub(crate) fn datafs_breaks(named: &[String]) -> Result<(), String> {
     datafs_caught(chosen)
 }
 
-/// The host tests of one of the two jobs `deep datafs-N` (`part` 0 or 1): together they are the
-/// two runs of `datafs_test_runs`. The first has the heavy test that walks a whole disk, which
-/// takes more than the others of the crate together; the second has every other test.
+/// The breaks of `lib/datafs` of each job `deep datafs-N`, as places in `DATAFS_BREAKS`: the
+/// job with no host test of its own takes the most.
+pub(crate) const DATAFS_DEEP_BREAKS: [std::ops::Range<usize>; 3] =
+    [0..6, 6..21, 21..DATAFS_BREAKS.len()];
+
+/// The host tests of one job `deep datafs-N` (`part` 0, 1 or 2): together they are the two runs
+/// of `datafs_test_runs`, so that the three jobs end near each other. The first has the heavy
+/// test that walks a whole disk, which takes the most time of them and runs its cases side by
+/// side; the second every other test, and the third none.
 pub(crate) fn datafs_deep_runs(part: usize) -> Vec<Vec<String>> {
     let [rest, mut heavy] = datafs_test_runs();
     let walk = DATAFS_HEAVY_TESTS[0];
-    if part == 0 {
-        heavy.retain(|a| !DATAFS_HEAVY_TESTS[1..].contains(&a.as_str()));
-        vec![heavy]
-    } else {
-        heavy.retain(|a| a != walk);
-        vec![rest, heavy]
+    match part {
+        0 => {
+            heavy.retain(|a| !DATAFS_HEAVY_TESTS[1..].contains(&a.as_str()));
+            vec![heavy]
+        }
+        1 => {
+            heavy.retain(|a| a != walk);
+            vec![rest, heavy]
+        }
+        _ => Vec::new(),
     }
 }
 
 /// One job of `deep`: its host tests of `lib/datafs` pass with no break, then each break named
 /// fails its test.
-pub(crate) fn datafs_deep(part: usize, named: &[String]) -> Result<(), String> {
-    let chosen = datafs_breaks_chosen(named)?;
+pub(crate) fn datafs_deep(part: usize) -> Result<(), String> {
+    let chosen = DATAFS_BREAKS[DATAFS_DEEP_BREAKS[part].clone()].to_vec();
     for words in datafs_deep_runs(part) {
         run_cmd(cargo().args(&words))?;
     }
