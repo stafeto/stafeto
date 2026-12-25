@@ -14,6 +14,9 @@ Settings, one file each in DIR, read at every request:
   norole      when the file exists the instance has no role (404 on the role path)
   endpoint    `ok` (default), `down` (the connection is closed at once) or `deny` (403)
 
+The metadata fake also serves GET /latest/blob (BLOB zero bytes) and takes POST /latest/sink,
+for the check of the network bytes.
+
 DIR/log has one line per request, `kind key=value ...`, the guest's requests only. The endpoints
 check the signature of each request with the secret of the fake (services/cwrelay/test.py
 `signature`) and that a changed body fails it; the line says `sig=ok` or `sig=BAD`. The bodies
@@ -26,6 +29,7 @@ from pathlib import Path
 import select
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import threading
@@ -64,16 +68,119 @@ def keep(body):
         return number
 
 
-def gauge(data, name):
-    """The value of the gauge `name` in an OTLP metrics body: Metric { name = 1, gauge = 5 {
-    data_points = 1 { time = 3 (fixed64), as_int = 6 (fixed64) } } }."""
-    at = data.find(name)
-    if at < 0:
-        return None
-    off = at + len(name) + 4 + 9
-    if data[off:off + 1] != b"\x31":
-        return None
-    return int.from_bytes(data[off + 1:off + 9], "little")
+# The size of the file the guest downloads and uploads for the check of the network bytes.
+BLOB = 2 * 1024 * 1024
+
+
+def fields(data):
+    """The fields of a protobuf message: (number, int or bytes). Fixed64 comes as int."""
+    at = 0
+
+    def varint():
+        nonlocal at
+        value = shift = 0
+        while True:
+            byte = data[at]
+            at += 1
+            value |= (byte & 127) << shift
+            shift += 7
+            if byte < 128:
+                return value
+
+    while at < len(data):
+        tag = varint()
+        wire = tag & 7
+        if wire == 0:
+            yield tag >> 3, varint()
+        elif wire == 1:
+            yield tag >> 3, int.from_bytes(data[at:at + 8], "little")
+            at += 8
+        elif wire == 2:
+            size = varint()
+            yield tag >> 3, data[at:at + size]
+            at += size
+        else:
+            raise ValueError(f"wire type {wire}")
+
+
+def all_of(data, number):
+    return [v for n, v in fields(data) if n == number]
+
+
+def one(data, number, default=None):
+    return next(iter(all_of(data, number)), default)
+
+
+def label(pair):
+    value = one(pair, 2)
+    text = one(value, 1)
+    return f"{one(pair, 1).decode()}={text.decode() if text is not None else one(value, 3)}"
+
+
+def decode(body):
+    """An ExportMetricsServiceRequest: the labels of its resource and, for each data point,
+    (name{labels}, unit, kind, start, time, value)."""
+    rm = one(body, 1)
+    resource = [label(p) for p in all_of(one(rm, 1), 1)]
+    points = []
+    for metric in all_of(one(rm, 2), 2):
+        name, unit = one(metric, 1).decode(), one(metric, 3, b"").decode() or "-"
+        gauge, total = one(metric, 5), one(metric, 7)
+        if gauge is not None:
+            kind, data = "gauge", gauge
+        else:
+            kind, data = ("counter" if one(total, 3) == 1 else "sum"), total
+            assert one(total, 2) == 2, f"{name} is not cumulative"
+        for point in all_of(data, 1):
+            bits = one(point, 4)
+            value = struct.unpack("<d", bits.to_bytes(8, "little"))[0] if bits is not None else one(point, 6)
+            key = name + "{" + ",".join(label(p) for p in all_of(point, 7)) + "}"
+            points.append((key, unit, kind, one(point, 2, 0), one(point, 3), value))
+    return resource, points
+
+
+def partial_success(rejected, message):
+    """An ExportMetricsServiceResponse with `partial_success` (1): rejected_data_points (1) and
+    error_message (2)."""
+    def varint(n):
+        out = bytearray()
+        while n >= 128:
+            out.append(n & 127 | 128)
+            n >>= 7
+        return bytes(out) + bytes([n])
+    inside = b"\x08" + varint(rejected) + b"\x12" + varint(len(message)) + message.encode()
+    return b"\x0a" + varint(len(inside)) + inside
+
+
+# This copies an observation on an instance (#1274): CloudWatch answered partial success to each
+# report with a cumulative sum that is not monotonic, and no series of those metrics appeared.
+# Its reason was not read, so the text here is made up; the ids in it show that the program
+# strikes them out.
+REASON = ("data points of a non-monotonic cumulative sum are not accepted "
+          "(instance i-0123456789abcdef0, account 123456789012)")
+
+
+def metrics_report(data):
+    """The report of one metrics request in DIR/series: a line `report TIME BYTES`, a line
+    `resource LABELS` and one line a data point taken, tab separated. The words of the log line
+    and the number of data points rejected."""
+    try:
+        resource, points = decode(data)
+        rejected = sum(1 for p in points if p[2] == "sum")
+        points = [p for p in points if p[2] != "sum"]
+        by = {p[0]: p for p in points}
+        lost = by["cwrelay.console_lost{}"][5]
+        time_ns = points[0][4]
+        with LOCK:
+            with open(DIR / "series", "a") as out:
+                out.write(f"report\t{time_ns}\t{len(data)}\n")
+                out.write("resource\t" + "\t".join(resource) + "\n")
+                for key, unit, kind, start, _, value in points:
+                    out.write(f"{key}\t{unit}\t{kind}\t{start}\t{value}\n")
+        ok = "cwrelay.sent{}" in by and any(r.startswith("service.instance.id=") for r in resource)
+        return f" metrics={'ok' if ok else 'BAD'} lost={lost} rejected={rejected} ", rejected
+    except (KeyError, ValueError, TypeError, IndexError, AssertionError, AttributeError) as e:
+        return f" metrics=BAD ({type(e).__name__} {e}) lost=None ", 0
 
 
 class Base(http.server.BaseHTTPRequestHandler):
@@ -110,6 +217,9 @@ class Metadata(Base):
 
     def do_GET(self):
         slow()
+        if self.path == "/latest/blob":
+            log(f"blob GET {BLOB} -> 200")
+            return self.reply(200, bytes(BLOB))
         if self.headers.get("X-aws-ec2-metadata-token") != unit.META:
             log(f"imds GET {self.path} token=none -> 401")
             return self.reply(401)
@@ -135,6 +245,17 @@ class Metadata(Base):
         self.reply(404)
 
 
+    def do_POST(self):
+        left = length = int(self.headers["Content-Length"])
+        while left:
+            got = len(self.rfile.read(min(left, 65536)))
+            if not got:
+                break
+            left -= got
+        log(f"blob POST {length - left} -> 200")
+        self.reply(200)
+
+
 class Endpoints(Base):
     def setup(self):
         try:
@@ -154,6 +275,7 @@ class Endpoints(Base):
                        and not unit.signature(self.headers, self.path, data + b"x", service)) else "BAD"
         mode = (setting("endpoint", "ok")).strip()
         extra = ""
+        rejected = 0
         if service == "logs":
             target = self.headers["X-Amz-Target"]
             doc = json.loads(data)
@@ -165,9 +287,7 @@ class Endpoints(Base):
             extra = (f" target={target} group={doc['logGroupName']} stream={doc['logStreamName']}"
                      f" events={json.dumps(events)}")
         elif service == "monitoring":
-            lost = gauge(data, b"cwrelay.console_lost")
-            extra = (f" metrics={'ok' if b'cwrelay.sent' in data and b'service.name' in data and b'service.instance.id' in data and lost is not None else 'BAD'}"
-                     f" lost={lost} ")
+            extra, rejected = metrics_report(data)
         else:
             extra = (f" group={self.headers.get('x-aws-log-group')} stream={self.headers.get('x-aws-log-stream')}"
                      f" body={'match' if data == BATCH else 'traced' if b'cwrelay-t' in data else 'BAD'}")
@@ -177,7 +297,7 @@ class Endpoints(Base):
         if service == "logs":
             self.reply(code, b"{}")
         elif service == "monitoring":
-            self.reply(code, b"")
+            self.reply(code, partial_success(rejected, REASON) if rejected and code == 200 else b"")
         else:
             self.reply(code, b"")
 

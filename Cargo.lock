@@ -321,9 +321,11 @@ dependencies = [
 name = "cwrelay"
 version = "0.1.0"
 dependencies = [
+ "otlp-metrics",
  "posix-abi",
  "posix-crt",
  "proto-init",
+ "proto-process",
  "rt",
  "trace",
 ]
@@ -1190,6 +1192,10 @@ dependencies = [
  "pbw",
  "trace",
 ]
+
+[[package]]
+name = "otlp-metrics"
+version = "0.1.0"
 
 [[package]]
 name = "pbw"

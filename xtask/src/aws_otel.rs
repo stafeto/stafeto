@@ -70,24 +70,63 @@ pub fn check(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// Whether the file at `path` holds the mark of the debug image: a disk is read whole, in
-/// blocks that overlap by the mark's length, so that a mark across two blocks is found.
-pub fn marked(path: &std::path::Path) -> Result<bool, String> {
+/// Why a disk is not published: it holds the mark of an image for its maker alone.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// The debug image of `aws image --otel`.
+    DebugOtel,
+    /// An image built with `--no-watchdog`.
+    Unarmed,
+}
+
+impl Mark {
+    const ALL: [Mark; 2] = [Mark::DebugOtel, Mark::Unarmed];
+
+    /// The bytes on the disk.
+    pub fn bytes(self) -> &'static [u8] {
+        match self {
+            Mark::DebugOtel => MARK,
+            Mark::Unarmed => crate::armed::MARK,
+        }
+    }
+
+    /// The image the disk is of, as a refusal names it.
+    pub fn image(self) -> &'static str {
+        match self {
+            Mark::DebugOtel => "the debug image (`aws image --otel`)",
+            Mark::Unarmed => "an image built with --no-watchdog",
+        }
+    }
+}
+
+/// The mark the file at `path` holds, if any: a disk is read whole, in blocks that overlap by
+/// the longest mark's length, so that a mark across two blocks is found.
+pub fn marked(path: &std::path::Path) -> Result<Option<Mark>, String> {
     use std::io::Read as _;
     let say = |e: std::io::Error| format!("{}: {e}", path.display());
     let mut file = std::fs::File::open(path).map_err(say)?;
     let mut buffer = vec![0u8; 1 << 20];
     let mut kept = 0;
+    let longest = Mark::ALL
+        .into_iter()
+        .map(|m| m.bytes().len())
+        .max()
+        .unwrap_or(1);
     loop {
         let n = file.read(&mut buffer[kept..]).map_err(say)?;
         if n == 0 {
-            return Ok(false);
+            return Ok(None);
         }
         let end = kept + n;
-        if buffer[..end].windows(MARK.len()).any(|w| w == MARK) {
-            return Ok(true);
+        let holds = |m: &Mark| {
+            buffer[..end]
+                .windows(m.bytes().len())
+                .any(|w| w == m.bytes())
+        };
+        if let Some(mark) = Mark::ALL.into_iter().find(holds) {
+            return Ok(Some(mark));
         }
-        kept = end.min(MARK.len() - 1);
+        kept = end.min(longest - 1);
         buffer.copy_within(end - kept..end, 0);
     }
 }
@@ -127,13 +166,15 @@ mod tests {
         let dir = crate::target_dir().join(format!("aws-otel-mark-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("disk.raw");
-        let mut disk = vec![0u8; 3 << 20];
-        std::fs::write(&path, &disk).unwrap();
-        assert_eq!(marked(&path), Ok(false));
-        let at = (1 << 20) - 5;
-        disk[at..at + MARK.len()].copy_from_slice(MARK);
-        std::fs::write(&path, &disk).unwrap();
-        assert_eq!(marked(&path), Ok(true));
+        for mark in Mark::ALL {
+            let mut disk = vec![0u8; 3 << 20];
+            std::fs::write(&path, &disk).unwrap();
+            assert_eq!(marked(&path), Ok(None));
+            let at = (1 << 20) - 5;
+            disk[at..at + mark.bytes().len()].copy_from_slice(mark.bytes());
+            std::fs::write(&path, &disk).unwrap();
+            assert_eq!(marked(&path), Ok(Some(mark)));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -157,15 +198,20 @@ mod tests {
     }
 
     #[test]
-    fn a_disk_of_the_debug_image_is_not_released() {
+    fn a_marked_disk_is_not_released() {
         let dir = crate::target_dir().join(format!("aws-otel-release-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("root.raw");
-        std::fs::write(&path, [b"disk ".as_slice(), MARK].concat()).unwrap();
-        let refused = crate::aws::refuse_debug(&path).unwrap_err();
-        assert!(refused.contains("is not published"), "{refused}");
+        for mark in Mark::ALL {
+            std::fs::write(&path, [b"disk ".as_slice(), mark.bytes()].concat()).unwrap();
+            let refused = crate::aws::refuse_marked(&path).unwrap_err();
+            assert!(
+                refused.contains(mark.image()) && refused.contains("is not published"),
+                "{refused}"
+            );
+        }
         std::fs::write(&path, b"disk").unwrap();
-        assert_eq!(crate::aws::refuse_debug(&path), Ok(()));
+        assert_eq!(crate::aws::refuse_marked(&path), Ok(()));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

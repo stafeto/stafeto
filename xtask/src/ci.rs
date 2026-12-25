@@ -746,7 +746,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("console strip break", 9),
     ("net-ec2-key", 19),
     ("net-cwrelay off", 180),
-    ("net-cwrelay on", 200),
+    ("net-cwrelay on", 320),
     ("net-cwrelay slow", 220),
     ("net-cwrelay restart", 100),
     ("net-wgd", 38),

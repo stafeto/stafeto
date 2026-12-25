@@ -139,7 +139,7 @@ Init arms it in every image that ships, once its table is checked and before the
 
 An init or a kernel that fails therefore starts the machine again. An EC2 instance whose kernel or init fails starts again and goes on billing; nothing counts the boots or stops a loop of them (stafeto#998). The console of EC2 keeps the last 64 KB, so a loop of boots overwrites the report of the first.
 
-`stafeto.watchdog=off` turns it off where the machine has a command line (QEMU `-append`, `cmdline.txt` of the Raspberry Pi). The loader of the EFI images has none: `cargo xtask --no-watchdog ...` builds an image that arms nothing.
+`stafeto.watchdog=off` turns it off where the machine has a command line (QEMU `-append`, `cmdline.txt` of the Raspberry Pi). The loader of the EFI images has none: `cargo xtask --no-watchdog ...` builds an image that arms nothing. The commands that build or stage an image others may run (`release-build`, `dist`, `pi5 --release-image`, the staging of the EC2 disks and `aws image --kind vpn`) refuse it. `aws image` of the other kinds takes it: init of such an image carries the mark `stafeto-debug-no-watchdog`, the AMI is named `stafeto-no-watchdog-S`, and `aws release` refuses a disk with the mark (docs/release.md, step 10, for the disk attached by hand).
 
 A debugger that stops init stops the feed, and the machine starts again. The same holds on a Raspberry Pi 5 for the service `power` (program `wdog`), whose feed is the hardware watchdog's. A debug service has to refuse a session of either.
 

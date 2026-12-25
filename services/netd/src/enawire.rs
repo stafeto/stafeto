@@ -120,6 +120,10 @@ pub struct Step {
 pub struct Counts {
     pub rx: u64,
     pub tx: u64,
+    /// The bytes of the frames the device handed over and of those queued to send, from the
+    /// Ethernet header, without the check sum.
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
     /// Frames dropped on the way in (no room in the lane, not a frame, in pieces).
     pub rx_dropped: u64,
     /// Frames of the stack that went nowhere (the pair was down, or the queue full).
@@ -429,6 +433,7 @@ impl<P: Platform + Clone> Wire<P> {
             self.owner[i] = owner;
             self.watch.sent(i, self.clock);
             self.counts.tx += 1;
+            self.sent_bytes(usize::from(len), owner);
         } else {
             self.book.release(n);
             self.counts.tx_dropped += 1;
@@ -451,6 +456,7 @@ impl<P: Platform + Clone> Wire<P> {
             self.owner[i] = owner;
             self.watch.sent(i, self.clock);
             self.counts.tx += 1;
+            self.sent_bytes(usize::from(len), owner);
         } else {
             self.book.release(n);
             self.counts.tx_dropped += 1;
@@ -463,7 +469,8 @@ impl<P: Platform + Clone> Wire<P> {
     /// `body` is the pieces the device reads (its addresses and bytes), `sum` what is asked of it.
     /// A buffer of the pool stands for the frame in the books (its number is the request of the
     /// completion), on `owner`'s account. False, with nothing taken, when the pool has none, the
-    /// pair is down, the queue is not in the device or it takes no more.
+    /// pair is down, the queue is not in the device or it takes no more. Nothing is
+    /// counted then: the caller sends the frame by the copy, which counts it.
     pub fn submit_push(
         &mut self,
         header: &[u8],
@@ -472,7 +479,6 @@ impl<P: Platform + Clone> Wire<P> {
         owner: u8,
     ) -> bool {
         if self.io.is_none() {
-            self.counts.tx_dropped += 1;
             return false;
         }
         let Some(n) = self.book.alloc() else {
@@ -488,7 +494,6 @@ impl<P: Platform + Clone> Wire<P> {
         });
         if !queued {
             self.book.release(n);
-            self.counts.tx_dropped += 1;
             return false;
         }
         let i = usize::from(n) - RX_BUFFERS;
@@ -498,6 +503,8 @@ impl<P: Platform + Clone> Wire<P> {
         self.owner[i] = owner;
         self.watch.sent(i, self.clock);
         self.counts.tx += 1;
+        let read: usize = body.iter().map(|&(_, len)| usize::from(len)).sum();
+        self.sent_bytes(header.len() + read, owner);
         true
     }
 
@@ -548,7 +555,19 @@ impl<P: Platform + Clone> Wire<P> {
         self.watch.sent(first, self.clock);
         self.counts.tx += 1;
         self.counts.tx_big += 1;
+        self.sent_bytes(frame.len(), owner);
         k
+    }
+
+    /// The bytes of a frame queued to send.
+    fn sent_bytes(&mut self, bytes: usize, owner: u8) {
+        // The deliberate break: a frame of a consumer of the switch adds nothing.
+        if cfg!(feature = "break-net-bytes-consumer")
+            && usize::from(owner) < crate::switchlogic::tables::MAX_CONSUMERS
+        {
+            return;
+        }
+        self.counts.tx_bytes += bytes as u64;
     }
 
     /// The completions of sending: each buffer returns to the pool and `each` hears the owner it
@@ -680,7 +699,10 @@ impl<P: Platform + Clone> Wire<P> {
             let used = HDR_LEN + usize::from(pieces.len[0]);
             let frame = pieces.len[0] > 0 && used <= slice.len();
             return match frames::classify_ena(slice, used, self.frame_max) {
-                RxFrame::Frame(len) if frame => Rx::Frame { n, len, sum_ok },
+                RxFrame::Frame(len) if frame => {
+                    self.counts.rx_bytes += len as u64;
+                    Rx::Frame { n, len, sum_ok }
+                }
                 other => {
                     if frame
                         && other == RxFrame::Invalid
@@ -714,6 +736,7 @@ impl<P: Platform + Clone> Wire<P> {
         match frames::classify_frame(&self.big[..total], self.frame_max) {
             RxFrame::Frame(len) => {
                 self.counts.rx_big += 1;
+                self.counts.rx_bytes += len as u64;
                 Rx::Big { len, sum_ok }
             }
             _ => {
