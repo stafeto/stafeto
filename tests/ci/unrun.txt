@@ -15,6 +15,7 @@ command ash-shell
 command build-kit
 command checked-lld
 command ci-weights
+command core
 command data-image
 command data-save
 command desk
@@ -258,6 +259,7 @@ feature ena/break-tried-kept
 feature ena/break-tx-phase
 feature ena/break-zero-early
 feature firmware-tree/break-smmu-ignore
+feature gdbproto/break-gdb-page
 feature init/break-bar-offset
 feature init/break-bar-size
 feature init/break-keep-master
