@@ -1462,6 +1462,8 @@ pub mod relay {
 }
 #[cfg(any(feature = "vpn", test))]
 mod vpn;
+
+pub mod status;
 #[cfg(any(feature = "vpn", test))]
 pub use vpn::*;
 

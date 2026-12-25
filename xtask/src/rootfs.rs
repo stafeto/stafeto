@@ -2464,6 +2464,7 @@ pub const IMAGES: &[&str] = &[
     "boot-cwrelay-ring.img",
     "boot-cwrelay-poll.img",
     "boot-cwrelay-restart.img",
+    "boot-cwrelay-silent.img",
     "boot-cwrelay-delta.img",
     "boot-cwrelay-sum.img",
     "boot-cwrelay-floor.img",
@@ -2893,6 +2894,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-cwrelay-ring.img"
         | "boot-cwrelay-poll.img"
         | "boot-cwrelay-restart.img"
+        | "boot-cwrelay-silent.img"
         | "boot-cwrelay-delta.img"
         | "boot-cwrelay-sum.img"
         | "boot-cwrelay-floor.img"
@@ -4730,6 +4732,7 @@ mod tests {
                 "boot-cwrelay-ring.img" => crate::cwrelay_guest::programs(Kind::BreakRing),
                 "boot-cwrelay-poll.img" => crate::cwrelay_guest::programs(Kind::BreakPoll),
                 "boot-cwrelay-restart.img" => crate::cwrelay_guest::programs(Kind::Restart),
+                "boot-cwrelay-silent.img" => crate::cwrelay_guest::programs(Kind::BreakSilent),
                 "boot-cwrelay-delta.img" => crate::cwrelay_guest::programs(Kind::BreakDelta),
                 "boot-cwrelay-sum.img" => crate::cwrelay_guest::programs(Kind::BreakSum),
                 "boot-cwrelay-floor.img" => crate::cwrelay_guest::programs(Kind::BreakFloor),

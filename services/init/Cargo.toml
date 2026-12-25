@@ -361,6 +361,11 @@ break-live-write = ["live-ring"]
 # `break-relay-write`: the buffer of the hand-off of spans is mapped for writing in `cwrelay`, which
 # init's check of the mapping must catch (xtask cwrelay-guest breaks).
 break-relay-write = []
+# Deliberate breaks of the status page (#1274): `break-status-write` gives `cwrelay` the right to
+# write it (`cargo test -p init --lib --features break-status-write` fails); `break-restart-silent`
+# counts no restart on the page (`cargo xtask net-cwrelay`, the run of the driver's restart).
+break-status-write = []
+break-restart-silent = []
 # Deliberate breaks of the share of `cwrelay` (#1301): back at level 1 with no share of a busy CPU,
 # and at level 32 with no budget.
 break-cwrelay-floor = []

@@ -1,6 +1,8 @@
 # Seconds of each unit on a runner of GitHub (ubuntu-24.04-arm), a tab, the unit: that
 # of the full run 51855504291 of 25 December 2026. A row that run does not hold keeps its earlier
 # value.
+# The rows of `net-cwrelay on`, `metrics` and `restart`, whose boots changed since, are estimates
+# from the development machine until a full run measures them.
 # `cargo xtask ci-weights DIR --write` renews the rows from saved job logs.
 149	smp 4 test breaks
 70	layer-steps break datafs-walk-whole-tree
@@ -39,7 +41,7 @@
 205	layer-load
 286	data-atomic
 210	data-steps
-486	net-cwrelay on
+230	net-cwrelay on
 269	layer-cut squash
 270	layer-steps
 348	budget-breaks kernels
@@ -65,7 +67,7 @@
 146	layer-cut remove
 202	layer-posix restartloop breaks
 143	layer-cli breaks
-401	net-cwrelay restart
+460	net-cwrelay restart
 171	pkg-probe memory
 138	data-posix cache-breaks
 47	doom-probe
@@ -493,3 +495,4 @@
 150	host: image variants otel
 90	posix-procs deferred-stop-break
 60	host: debug rule breaks
+240	net-cwrelay metrics
