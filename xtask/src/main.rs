@@ -2536,6 +2536,9 @@ enum Variant {
     /// `break-lazy-no-alive`).
     TestLazyNoBusy,
     TestLazyNoAlive,
+    /// The touch of a process that ended goes to the fault of the program
+    /// (`break-lazy-ended-fault`), which the race with the exit sees.
+    TestLazyEndedFault,
     /// The breaks of the races of one page on two CPUs (`break-lazy-pair-taken`,
     /// `break-lazy-unmap-keeps`, `break-lazy-fail-refund`), each failing its own test of
     /// `ktest::el0::lazy_pair` (`cargo xtask lazy-kernel`).
@@ -2758,7 +2761,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 215] = [
+    const ALL: [Variant; 218] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2870,6 +2873,7 @@ impl Variant {
         Variant::TestLazyStaleAccess,
         Variant::TestLazyNoBusy,
         Variant::TestLazyNoAlive,
+        Variant::TestLazyEndedFault,
         Variant::TestLazyPairTaken,
         Variant::TestLazyUnmapKeeps,
         Variant::TestLazyFailRefund,
@@ -2904,6 +2908,8 @@ impl Variant {
         Variant::TestDebug(28),
         Variant::TestDebug(29),
         Variant::TestDebug(30),
+        Variant::TestDebug(31),
+        Variant::TestDebug(32),
         Variant::TestMapOneSection,
         Variant::TestIcountMapLazyPortion,
         Variant::TestIcountMapLazyPortionEl0,
@@ -3098,6 +3104,7 @@ impl Variant {
             Variant::TestLazyStaleAccess => Some("ktest,el0-half,break-lazy-stale-access"),
             Variant::TestLazyNoBusy => Some("ktest,el0-half,break-lazy-no-busy"),
             Variant::TestLazyNoAlive => Some("ktest,el0-half,break-lazy-no-alive"),
+            Variant::TestLazyEndedFault => Some("ktest,el0-half,break-lazy-ended-fault"),
             Variant::TestLazyPairTaken => Some("ktest,el0-half,break-lazy-pair-taken"),
             Variant::TestLazyUnmapKeeps => Some("ktest,el0-half,break-lazy-unmap-keeps"),
             Variant::TestLazyFailRefund => Some("ktest,el0-half,break-lazy-fail-refund"),
@@ -3313,6 +3320,7 @@ impl Variant {
             Variant::TestLazyStaleAccess => "stafeto-ktest-lazy-stale-access",
             Variant::TestLazyNoBusy => "stafeto-ktest-lazy-no-busy",
             Variant::TestLazyNoAlive => "stafeto-ktest-lazy-no-alive",
+            Variant::TestLazyEndedFault => "stafeto-ktest-lazy-ended-fault",
             Variant::TestLazyPairTaken => "stafeto-ktest-lazy-pair-taken",
             Variant::TestLazyUnmapKeeps => "stafeto-ktest-lazy-unmap-keeps",
             Variant::TestLazyFailRefund => "stafeto-ktest-lazy-fail-refund",
@@ -5476,6 +5484,23 @@ fn lazy_kernel() -> Result<(), String> {
             Err(why) => return Err(format!("the break failed another way: {why}")),
             Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
         }
+    }
+    // A touch that meets the ended process and takes the path of a fault of the
+    // program stops the kernel: the test programs ask for no fault there.
+    let test = "lazy_touches_race_the_exit_of_the_process_at_once";
+    match qemu::on_cpus(2, || kernel_tests(&qemu::VIRT, Variant::TestLazyEndedFault)) {
+        // The report of the fault panics there. It asks the test whether it
+        // expects the fault, under a lock of the test that serves one CPU,
+        // so the portions of cleanup on the other CPU may panic on it first.
+        Err(why)
+            if why.contains(test)
+                || why.contains("arch/exceptions.rs")
+                || why.contains("kernel lock re-entered") =>
+        {
+            println!("lazy-kernel: the break is caught in {test}: {why}");
+        }
+        Err(why) => return Err(format!("the break failed another way: {why}")),
+        Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
     }
     Ok(())
 }
@@ -17914,6 +17939,7 @@ fn measured_tests(
         | Variant::TestLazyStaleAccess
         | Variant::TestLazyNoBusy
         | Variant::TestLazyNoAlive
+        | Variant::TestLazyEndedFault
         | Variant::TestLazyPairTaken
         | Variant::TestLazyUnmapKeeps
         | Variant::TestLazyFailRefund

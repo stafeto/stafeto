@@ -398,6 +398,13 @@ break-debug-only-parked = []
 break-debug-only-ending = ["kcore/break-debug-only-ending"]
 break-debug-kick-all = []
 break-debug-wait-all = []
+# The end of a section drops the rings it owes to every CPU, or to the CPUs of
+# a set: each fails the test of a CPU that runs a program meanwhile.
+break-ring-owed-all = []
+break-ring-owed-set = []
+# A touch of a process that ended goes on as a fault of the program: the test
+# of a touch that races the exit sees it.
+break-lazy-ended-fault = []
 break-debug-raise-lets-go = []
 break-debug-regs-running = []
 break-debug-close-keeps = []

@@ -86,6 +86,7 @@ unsafe extern "C" {
     static el0_raise_then_notify: u8;
     static el0_receive_then_watch: u8;
     static el0_count_to: u8;
+    static el0_owed_ring: u8;
     static el0_spin_then_yield: u8;
     static el0_spin_for_interrupts: u8;
     static el0_spin_for_interrupts_end: u8;
@@ -168,6 +169,9 @@ const SVC_LAZY_PAIR: u16 = 0xFF0E;
 const SVC_EXIT_ASK: u16 = 0xFF0F;
 /// An INT of the event x0 names (`LPI_PEND`), from any CPU (lpi_gate).
 const SVC_FLOOD: u16 = 0xFF10;
+/// `owed_ring`, the call of the program of `start_owed_retire` and
+/// `start_owed_wait`.
+const SVC_OWED_RING: u16 = 0xFF11;
 
 mod lazy_pair;
 mod lpi_gate;
@@ -741,6 +745,17 @@ const EL0_TESTS: &[El0Test] = &[
         name: "init_exit_ends_the_run",
         start: start_init_exit,
         done: done_init_exit,
+    },
+    // Last: a break that drops a ring may leave a later test without its own.
+    El0Test {
+        name: "a_retire_in_a_section_reaches_a_cpu_that_runs_a_program",
+        start: start_owed_retire,
+        done: done_owed_ring,
+    },
+    El0Test {
+        name: "a_wait_in_a_section_reaches_a_cpu_that_runs_a_program",
+        start: start_owed_wait,
+        done: done_owed_ring,
     },
 ];
 
@@ -1484,6 +1499,7 @@ pub fn syscall(thread: NonNull<Thread>, number: u16) -> bool {
         SVC_LAZY_WAIT => lazy_wait(),
         SVC_LAZY_PROBE => lazy_probe(),
         SVC_EXIT_ASK => exit_ask(),
+        SVC_OWED_RING => owed_ring(thread),
         SVC_PENDING => {
             // The timer fires at once, and its interrupt is pending when
             // send looks.
@@ -5401,6 +5417,108 @@ fn start_exit_remote(f: &mut Fixture) -> Result<(), &'static str> {
     f.ends[1] = true;
     f.ends[2] = true;
     Ok(())
+}
+
+// The rings a section owes (qsbr::ring_owed): a program spins on CPU 1 with no
+// timer armed, so nothing but a ring brings that CPU into the kernel. A program
+// on CPU 0 has the kernel ask for a point of it inside a section. Each test
+// ends at once on a machine with one CPU.
+
+/// Set by `owed_ring` when the other CPU passed its point in time.
+static OWED_REACHED: AtomicBool = AtomicBool::new(false);
+
+struct OwedNode(core::cell::UnsafeCell<crate::qsbr::Deferred>);
+
+// SAFETY: the node is retired once in a boot, by CPU 0, which frees it itself.
+unsafe impl Sync for OwedNode {}
+
+static OWED_NODE: OwedNode = OwedNode(core::cell::UnsafeCell::new(crate::qsbr::Deferred::new()));
+static OWED_FREED: AtomicBool = AtomicBool::new(false);
+
+unsafe fn owed_reclaim(_: NonNull<crate::qsbr::Deferred>) {
+    OWED_FREED.store(true, Relaxed);
+}
+
+fn start_owed(f: &mut Fixture, form: u64) -> Result<(), &'static str> {
+    if crate::smp::cpus() < 2 {
+        return Ok(());
+    }
+    OWED_REACHED.store(false, Relaxed);
+    sched_process(f)?;
+    let spinner = sched_thread(f, 0, &raw const el0_count_then_exit, PRIORITY, FIFO)?;
+    let asker = sched_thread(f, 1, &raw const el0_owed_ring, PRIORITY, FIFO)?;
+    set_args(spinner, &[word(0), word(1)]);
+    set_args(asker, &[form]);
+    thread::set_cpu(spinner, usize::from(here() == 0));
+    // The spinner makes no test call: it ends with thread_exit.
+    f.ends[0] = true;
+    Ok(())
+}
+
+fn start_owed_retire(f: &mut Fixture) -> Result<(), &'static str> {
+    start_owed(f, 0)
+}
+
+fn start_owed_wait(f: &mut Fixture) -> Result<(), &'static str> {
+    start_owed(f, 1)
+}
+
+/// `svc #SVC_OWED_RING`: waits until the spinner counts, then retires an
+/// object (x0 = 0) or starts a wait for the spinner's CPU (x0 = 1) inside a
+/// section, and passes its own points for a second at most; lets the spinner
+/// end.
+fn owed_ring(thread: NonNull<Thread>) {
+    // SAFETY: the running thread is alive.
+    let form = unsafe { thread.as_ref() }.regs.x[0];
+    let data = LINEAR_BASE + FIXTURE.lock().data as usize;
+    // SAFETY: the page belongs to the test's process and lives until its
+    // teardown; the program and the kernel read and write the words atomically.
+    let words = unsafe { &*(data as *const [AtomicU64; 2]) };
+    let second = timer::frequency();
+    let until = timer::now() + 2 * second;
+    while words[0].load(Relaxed) == 0 && timer::now() < until {
+        core::hint::spin_loop();
+    }
+    let other = usize::from(here() == 0);
+    let running = words[0].load(Relaxed) != 0;
+    let until = timer::now() + second;
+    crate::qsbr::BREAKING.store(true, Relaxed);
+    let reached = if form == 0 {
+        {
+            let _section = obj::lock();
+            // SAFETY: the node is in no list and stays in place for good.
+            unsafe { crate::qsbr::retire(NonNull::new_unchecked(OWED_NODE.0.get()), owed_reclaim) };
+        }
+        while !OWED_FREED.load(Relaxed) && timer::now() < until {
+            crate::qsbr::quiesce();
+        }
+        OWED_FREED.load(Relaxed)
+    } else {
+        let cpus = 1 << other;
+        let epoch = {
+            let _section = obj::lock();
+            crate::qsbr::begin_wait_in(cpus)
+        };
+        while !crate::qsbr::passed_in(epoch, cpus) && timer::now() < until {
+            crate::qsbr::mark();
+        }
+        let passed = crate::qsbr::passed_in(epoch, cpus);
+        crate::qsbr::end_wait_in();
+        passed
+    };
+    crate::qsbr::BREAKING.store(false, Relaxed);
+    OWED_REACHED.store(running && reached, Relaxed);
+    words[1].store(1, Relaxed);
+}
+
+fn done_owed_ring(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
+    if f.slot(t) != 1 {
+        return Ok(());
+    }
+    check(
+        OWED_REACHED.load(Relaxed),
+        "a CPU that ran a program did not pass the point a section asked for",
+    )
 }
 
 /// A thread spins in EL0 on the highest CPU, and one on this CPU waits for
