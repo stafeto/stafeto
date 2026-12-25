@@ -43,8 +43,9 @@ struct Sources {
 }
 
 /// The items the walk does not enter: the lists of jobs, which it splits into its starts, the
-/// dispatch of the commands, and the lints, which build with a feature and run nothing.
-const CUT: [&str; 4] = ["boot_jobs", "all_steps", "main", "ci_lints"];
+/// dispatch of the commands, the lints, which build with a feature and run nothing, and the deal of
+/// the nightly breaks of `lib/datafs` into parts, whose lengths the plan of a run prints.
+const CUT: [&str; 5] = ["boot_jobs", "all_steps", "main", "ci_lints", "datafs_part"];
 
 fn child(module: &str, name: &str) -> String {
     if module.is_empty() {
