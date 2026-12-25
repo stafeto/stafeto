@@ -63,7 +63,10 @@ impl Debuggee {
             channel,
             cpus,
         };
-        d.moving(&[0; 4])?;
+        d.moving(
+            &[0; 4],
+            "the threads of a new child do not run on every CPU",
+        )?;
         Ok(d)
     }
 
@@ -72,14 +75,14 @@ impl Debuggee {
     }
 
     /// Waits until the counter of every thread passed its `before`.
-    fn moving(&self, before: &[u64; 4]) -> Outcome {
+    fn moving(&self, before: &[u64; 4], stopped: &'static str) -> Outcome {
         for _ in 0..200 {
             if (0..self.cpus).all(|i| kid_mark(i) > before[i]) {
                 return Ok(());
             }
             sleep(1_000_000)?;
         }
-        Err("the threads of the child do not run on every CPU")
+        Err(stopped)
     }
 
     /// Checks that no thread of the child runs for a pause.
@@ -147,7 +150,7 @@ fn stop_holds_every_thread() -> Outcome {
     )?;
     let held = d.counters();
     d.resume(0, 0)?;
-    d.moving(&held)?;
+    d.moving(&held, "the threads of the child do not run after a RESUME")?;
     check(
         d.event()?.state == DEBUG_RUNNING,
         "the process does not run after RESUME",
@@ -187,7 +190,10 @@ fn fault_and_pass() -> Outcome {
     // PASS: the program's own handler takes this brk, once.
     let held = d.counters();
     d.resume(brk.thread, DEBUG_PASS)?;
-    d.moving(&held)?;
+    d.moving(
+        &held,
+        "the threads of the child do not run after a PASS of a brk",
+    )?;
     check(
         kid_mark(HELPER) == 1,
         "PASS did not give the brk to the handler",
@@ -214,7 +220,10 @@ fn fault_and_pass() -> Outcome {
         "a plain RESUME did not give the brk again",
     )?;
     d.resume(again.thread, DEBUG_PASS)?;
-    d.moving(&d.counters())?;
+    d.moving(
+        &d.counters(),
+        "the threads of the child do not run after the last PASS",
+    )?;
     println!("debug: brk from EL0 gave EC {class:#x} at its instruction");
     d.close()
 }
