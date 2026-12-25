@@ -128,6 +128,11 @@ pub struct Record<P> {
     ready: bool,
     /// The ceiling of its process.
     pub ceiling: u8,
+    /// The level a thread of its process with no budget works at most
+    /// (process_create x2), 0 for the ceiling: that of its Create, and that
+    /// of its parent up to its own ceiling for a child of fork or spawn.
+    /// Exec keeps it.
+    pub free: u8,
     /// The base level of its process: the priority of its first thread at
     /// the start (the ceiling until the service sets it). The service kills
     /// the process at this level (process_kill_at) and the reaper closes the
@@ -630,6 +635,7 @@ impl<P> Records<P> {
             ready_next: None,
             ready: false,
             ceiling,
+            free: 0,
             level: ceiling,
             quota: 0,
             handle_limit: 0,

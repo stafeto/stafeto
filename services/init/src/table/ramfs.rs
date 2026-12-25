@@ -717,11 +717,34 @@ pub const POSIX_PROCS_TABLE: &[Record] = &[
     Record {
         name: "posix-procs",
         program: "posix-procs",
-        args: b"posix-procs\0",
+        args: if cfg!(feature = "procs-free") {
+            b"posix-procs\0free\0"
+        } else {
+            b"posix-procs\0"
+        },
         connects: &["ramfs", "pipe", "clock", "posix", "entropy"],
         root: true,
         // A child from a file gets its parent's quota: room for BusyBox.
         quota: PROCS_QUOTA,
+        // `procs-free`: level 32, ceiling 33, `free` 30, and a budget no
+        // thread binds, so that every thread of the probe and of its
+        // descendants has none.
+        priority: if cfg!(feature = "procs-free") {
+            32
+        } else {
+            POSIX.priority
+        },
+        ceiling: if cfg!(feature = "procs-free") {
+            33
+        } else {
+            POSIX.ceiling
+        },
+        free: if cfg!(feature = "procs-free") { 30 } else { 0 },
+        budgets: if cfg!(feature = "procs-free") {
+            &[Budget::of("serve", levels::CWRELAY.budget())]
+        } else {
+            &[]
+        },
         ..POSIX
     },
     super::entropy::RNG,

@@ -981,6 +981,7 @@ impl Processes {
                 record.serial = sys::process_serial(&record.process).unwrap_or(0);
             }
             record.quota = create.quota;
+            record.free = create.free;
             record.level = create.priority.clamp(1, create.ceiling.max(1));
             record.process_quota = create.quota;
             record.limits = proto_process::ResourceLimits::initial(create.quota);
@@ -3612,6 +3613,18 @@ impl Processes {
     }
 }
 /// The status of a failed call of the kernel.
+/// The `free` of a process the service makes out of a record that has `free`,
+/// for one of the ceiling `ceiling`.
+fn inherited_free(free: u8, ceiling: u8) -> u8 {
+    // Deliberate breakage (`cargo xtask posix-procs free`): the children of a
+    // record and its new images run up to the ceiling.
+    if cfg!(feature = "break-child-free") {
+        0
+    } else {
+        free.min(ceiling)
+    }
+}
+
 fn kernel(e: abi::Error) -> Answer {
     Answer::Status(Status::Kernel(e))
 }
@@ -3789,7 +3802,10 @@ impl Processes {
             cpus: parent.cpus,
             ticket: 0,
             name: [0; proto_process::NAME_LEN],
-            free: 0,
+            // The level of the parent for its threads with no budget; a
+            // child with a lower ceiling has that at most (the kernel refuses
+            // more).
+            free: inherited_free(parent.free, ceiling),
         };
         // A child of fork shares the code and the read-only data of its
         // parent and pays for none of them: its process needs the quota of
@@ -3848,7 +3864,7 @@ impl Processes {
                     Some(session),
                     sys::Shares::CREATOR,
                     create.cpus,
-                    0,
+                    create.free,
                 )
                 .map_err(|(e, _)| e)
             },
@@ -3883,6 +3899,7 @@ impl Processes {
             {
                 record.serial = sys::process_serial(&record.process).unwrap_or(0);
             }
+            record.free = create.free;
             record.quota = create.quota;
             record.level = create.priority;
             record.process_quota = process_quota;
@@ -4351,6 +4368,7 @@ impl Processes {
             return kernel(abi::Error::NoMemory);
         }
         let (label, image, ceiling) = (record.label, record.tried + 1, record.ceiling);
+        let free = inherited_free(record.free, ceiling);
         let (quota, handle_limit, cpus) = (record.quota, record.handle_limit, record.cpus);
         // The number goes to this attempt whatever comes of it.
         {
@@ -4376,7 +4394,7 @@ impl Processes {
                     Some(session),
                     sys::Shares::CREATOR,
                     cpus,
-                    0,
+                    free,
                 )
                 .map_err(|(e, _)| e)
             });

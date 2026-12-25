@@ -214,6 +214,9 @@ table-gles = []
 table-gles-steps = []
 # The probe of POSIX processes (posix-procs) and the records it spawns.
 table-posix-procs = []
+# The probe of the `free` level of a record at its descendants, in the table of
+# `table-posix-procs` (`cargo xtask posix-procs free`).
+procs-free = []
 table-posix-lock-ring = []
 table-posix-shares = []
 table-posix-native-vz = []
