@@ -116,6 +116,12 @@ pub(crate) fn active() -> bool {
     DUMPER.load(Ordering::SeqCst) != 0
 }
 
+/// Whether `me` is the thread that takes the core.
+#[inline(always)]
+pub(crate) fn is_dumper(me: &Block) -> bool {
+    DUMPER.load(Ordering::SeqCst) == core::ptr::from_ref(me) as usize
+}
+
 /// The signals whose default action is to end the process with a core
 /// (XBD signal.h).
 fn dumps(signal: i32) -> bool {
@@ -587,7 +593,6 @@ fn collect(work: &mut Work, cut: &core::ops::Range<usize>, request: &Request) ->
 /// fills the seats after the first and returns how many are taken and the
 /// caller's own native handle.
 fn stop(seats: &mut [Seat; THREADS], me: &Block, total: u64) -> (usize, Option<u64>) {
-    crate::signals::hold_for_core(me);
     let level = (me.base_level.load(Ordering::Relaxed) as u8).max(1);
     let timer = sys::channel_create_wait(level).ok().and_then(|channel| {
         sys::timer_create(&channel, level)
@@ -598,6 +603,12 @@ fn stop(seats: &mut [Seat; THREADS], me: &Block, total: u64) -> (usize, Option<u
     let mut asked = 0u64;
     let mut own = None;
     loop {
+        // Every delivery of another thread finds the stop held and stands. A
+        // stop that was being released is taken on a later pass, and all are
+        // asked again.
+        if crate::signals::hold_for_core(me) {
+            asked = 0;
+        }
         let mut waiting = false;
         let mut taken = 1;
         crate::relibc::each_live(|index, native, block| {
@@ -645,8 +656,10 @@ fn stop(seats: &mut [Seat; THREADS], me: &Block, total: u64) -> (usize, Option<u
             }
             None if cfg!(feature = "break-core-no-wait") => return (taken, own),
             // No quota for the channel and the timer: the others run while
-            // this thread yields, until the same deadline.
+            // this thread yields, until the same deadline. It yields at the
+            // ordinary level, so that threads below its own run too.
             None => {
+                lower(me, own);
                 let _ = sys::yield_now();
             }
         }

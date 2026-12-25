@@ -396,7 +396,7 @@ static int f_high_alt_2(void) { f_mode = 2; return f_high_alt(); }
 
 /* #293: B (SA_SIGINFO, no SA_ONSTACK) raises A (SA_ONSTACK) that sets a jump
  * point and raises C (SA_ONSTACK), and C jumps into A. Every level costs
- * about 13 KiB of the alternate stack. */
+ * about 8 KiB of the alternate stack. */
 static void f_h_a3(int sig, siginfo_t *info, void *ctx) {
     (void)sig; (void)info; (void)ctx;
     if (sigsetjmp(f_env2, 1) == 0) raise(SIGALRM);

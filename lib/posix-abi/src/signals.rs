@@ -1650,11 +1650,6 @@ pub(crate) fn stop_others() -> Result<(), i32> {
     let mut asked = 0u64;
     let mut short_wait = 0u64;
     loop {
-        // Another thread takes a core while this one stops the process.
-        if crate::coredump::active() {
-            // SAFETY: no frame of an entry: the context is taken here.
-            unsafe { crate::coredump::stand(core::ptr::null()) };
-        }
         let mut waiting = false;
         // Whether a thread the stopper waits for is not merely on its way
         // into its park.
@@ -1724,6 +1719,12 @@ pub(crate) fn stop_others() -> Result<(), i32> {
                 other |= !parking;
             }
         });
+        // Another thread takes a core while this one stops the process. The
+        // look comes after the scan: a dumper that waits counts as stopped.
+        if crate::coredump::active() {
+            // SAFETY: no frame of an entry: the context is taken here.
+            unsafe { crate::coredump::stand(core::ptr::null()) };
+        }
         if !waiting {
             break;
         }
@@ -1925,6 +1926,10 @@ fn park() {
 #[inline(never)]
 fn park_entry(native: *const upcall::Context) {
     if crate::coredump::active() {
+        // The dumper never parks: an exec that holds the stop would keep it.
+        if crate::coredump::is_dumper(own()) {
+            return;
+        }
         // SAFETY: the frame of this entry, or null.
         unsafe { crate::coredump::stand(native) };
     }
@@ -1995,14 +2000,15 @@ fn park_entry(native: *const upcall::Context) {
 }
 
 /// Claims the stop of the process for the dump of thread `me`, which never
-/// gives it back: the process ends. Every delivery and every park of another
+/// gives it back: the process ends. Says whether this call took it; a
+/// release in progress holds it for a while, and the dumper asks again. Every delivery and every park of another
 /// thread then finds it and stands for the core. An exec that holds the stop
 /// keeps it, and the others stand all the same.
-pub(crate) fn hold_for_core(me: &Block) {
-    let _ = STOP.try_begin(
+pub(crate) fn hold_for_core(me: &Block) -> bool {
+    STOP.try_begin(
         core::ptr::from_ref(me) as usize,
         me.channel.load(Ordering::Relaxed),
-    );
+    )
 }
 
 /// Whether the calling thread is to park: another thread stops the
