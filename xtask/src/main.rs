@@ -3469,6 +3469,7 @@ commands:
   posix-files-steps measure full RAM dispatches across credential refresh
   posix-data-steps measure paid data cleanup and full mapping dispatches
   posix-abi run a C main against Rust POSIX and verify thread-local errno
+  posix-abi-strict the POSIX image of posix-abi built with debug assertions must boot with no panic
   posix-input verify file progress during blocking console reads
   posix-input-vz verify file progress during Virtio console reads on Apple VZ
   posix-interrupt verify live IPC interruption and Rust POSIX EINTR on UART
@@ -4532,6 +4533,7 @@ fn main() {
         Some("posix-threads-break-lock-wait") => posix_thread_lock_wait_break(),
         Some("posix-threads-hvf") => posix_thread_probe_hvf(),
         Some("posix-abi") => posix_abi_probe(),
+        Some("posix-abi-strict") => posix_abi_strict(),
         Some("posix-shared") => posix_shared_probe(),
         Some("posix-input") => posix_input_probe(false),
         Some("posix-input-vz") => posix_input_probe(true),
@@ -7484,6 +7486,30 @@ fn posix_abi_boots() -> Result<(), String> {
     cmd.args(qemu::HEADLESS);
     let output = run_until(cmd, BOOT_TIMEOUT, Some("posix-tls-probe: ok"), &kernel.elf)?;
     qemu::expect_stopped_on(&output, "posix-tls-probe: ok")
+}
+
+/// The image of the probe of the POSIX layer built in the strict build
+/// (`checked`): there a BAD_HANDLE from a typed call or a drop and a debug
+/// assertion of the layer and of its services panic, and no line may say so.
+/// The other boots of the POSIX images build with `--release`.
+fn posix_abi_strict() -> Result<(), String> {
+    let kernel = probe_kernel(&POSIX_ABI_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-posix-abi-strict.img",
+        &POSIX_ABI_PROGRAMS,
+        TEST_PROFILE,
+    )?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    const ENDED: &str = "init: posix-abi-probe ended: exit code 0, not restarted";
+    let output = run_until(cmd, BOOT_TIMEOUT, Some(ENDED), &kernel.elf)?;
+    qemu::expect_stopped_on(&output, ENDED)?;
+    qemu::expect_marker(&output, "posix-abi-probe: ok")?;
+    if let Some(line) = output.lines.iter().find(|l| l.contains("panicked at")) {
+        return Err(format!("posix-abi-strict: a program panicked: {line}"));
+    }
+    println!("posix-abi-strict: the POSIX image boots in the strict build");
+    Ok(())
 }
 
 /// The command of a run of the kernel that ships with the boot image
@@ -15273,6 +15299,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("ext4ro", ext4ro_probe),
         job("ramfs", ramfs_probe),
         job("posix-abi", posix_abi_boots),
+        job("posix-abi-strict", posix_abi_strict),
         job("posix-orphans", posix_orphans),
         job("posix-threads", || posix_thread_first(false)),
         job("posix-threads rest", posix_thread_rest),

@@ -473,6 +473,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("ext4ro", 4),
     ("ramfs", 13),
     ("posix-abi", 62),
+    ("posix-abi-strict", 40),
     ("posix-orphans", 30),
     ("posix-threads", 95),
     ("posix-threads rest", 35),
