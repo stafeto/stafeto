@@ -43,11 +43,26 @@ pub fn ships(features: &[&str]) -> bool {
 /// `programs` with init's feature `watchdog` where the image ships. A test's program under the
 /// name `init` (the package `test-init` and the like) has no watchdog to arm.
 pub fn arm(programs: &[ImageProgram]) -> Vec<ImageProgram> {
+    with_init_feature(programs, "watchdog")
+}
+
+/// The bytes only an init built with the feature `unarmed-mark` carries
+/// (`init::table::DEBUG_UNARMED_MARK`).
+pub const MARK: &[u8] = b"stafeto-debug-no-watchdog";
+
+/// `programs` of a run with `--no-watchdog`: init's feature `unarmed-mark` where the image
+/// ships, so that its disk says what it is wherever it goes.
+pub fn mark_unarmed(programs: &[ImageProgram]) -> Vec<ImageProgram> {
+    with_init_feature(programs, "unarmed-mark")
+}
+
+/// `programs` with `feature` added to init where the image ships.
+fn with_init_feature(programs: &[ImageProgram], feature: &'static str) -> Vec<ImageProgram> {
     let mut list = programs.to_vec();
     for program in list.iter_mut().filter(|p| p.1 == "init") {
-        if ships(program.3) && !program.3.contains(&"watchdog") {
+        if ships(program.3) && !program.3.contains(&feature) {
             let mut features = program.3.to_vec();
-            features.push("watchdog");
+            features.push(feature);
             program.3 = Box::leak(features.into_boxed_slice());
         }
     }
@@ -213,6 +228,32 @@ mod tests {
                 "{file}: {head} does not require an armed image"
             );
         }
+    }
+
+    #[test]
+    fn every_stage_and_release_of_a_disk_refuses_a_marked_one() {
+        let source = include_str!("aws_release.rs");
+        for head in ["pub(crate) fn stage_disks(", "pub(super) fn run("] {
+            let body = &source[source.find(head).expect(head)..];
+            let body = &body[..body.find("\n}\n").expect("the end of the function")];
+            assert!(
+                body.contains("refuse_marked("),
+                "{head} takes a marked disk"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unarmed_image_that_ships_carries_the_mark() {
+        let programs: [ImageProgram; 2] = [
+            ("init", "init", 0, &["table-aws"]),
+            ("other", "other", 0, &[]),
+        ];
+        let marked = mark_unarmed(&programs);
+        assert_eq!(marked[0].3, ["table-aws", "unarmed-mark"]);
+        assert!(marked[1].3.is_empty());
+        let probe: [ImageProgram; 1] = [("init", "init", 0, &["table-probe"])];
+        assert_eq!(mark_unarmed(&probe)[0].3, ["table-probe"]);
     }
 
     #[test]

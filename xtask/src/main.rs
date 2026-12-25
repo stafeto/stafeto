@@ -5973,13 +5973,12 @@ fn write_boot_image_files(
     // job boots a copy of its own.
     let lock = image_lock(name);
     let _writing = lock.lock().unwrap_or_else(PoisonError::into_inner);
-    let armed;
-    let programs = if armed::off() {
-        programs
+    let chosen = if armed::off() {
+        armed::mark_unarmed(programs)
     } else {
-        armed = armed::arm(programs);
-        &armed[..]
+        armed::arm(programs)
     };
+    let programs = &chosen[..];
     let shared = write_shared_boot_image(name, programs, profile, env, extra)?;
     let own = private_image(name, &shared)?;
     private_elfs(name, &own)?;
@@ -19288,6 +19287,7 @@ fn ci_lints() -> Result<(), String> {
     // The feed of the watchdog, its probes and their planted faults.
     for features in [
         "watchdog",
+        "unarmed-mark",
         "break-wdog-low-slot",
         "break-wdog-feed-thread",
         "break-wdog-stop-unfed,table-power-button",
