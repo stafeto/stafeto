@@ -965,6 +965,19 @@ impl Core {
     ) -> Result<(), Fault> {
         const HOST: &str = "triple:616172636836342d756e6b6e6f776e2d6e6f6e652d656c66;\
                             endian:little;ptrsize:8;";
+        if let Some(id) = p.strip_prefix(b"qThreadStopInfo") {
+            let thread = Self::thread(target, id)?;
+            if thread == self.report.thread {
+                self.stop_reply(link);
+            } else {
+                self.out.start();
+                self.out.text("T00thread:");
+                self.out.number(thread.wrapping_add(1));
+                self.out.byte(b';');
+                self.send(link);
+            }
+            return Ok(());
+        }
         let (name, args) = split(p, b':').unwrap_or((p, b""));
         match name {
             b"qSupported" => {

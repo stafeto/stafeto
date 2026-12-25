@@ -784,3 +784,14 @@ fn an_end_while_the_process_stands_is_told_at_the_next_resume() {
     assert_eq!(s.stop(Stop::Trap { thread: 2 }), [""; 0]);
     assert_eq!(s.ask("?"), "T05thread:1;");
 }
+
+/// lldb asks each thread why it stands, and keeps an old reason for a thread
+/// that gets no answer.
+#[test]
+fn a_thread_that_did_not_stop_the_process_says_so() {
+    let mut s = Session::new();
+    assert_eq!(s.ask("qThreadStopInfo1"), "T05thread:1;");
+    assert_eq!(s.ask("qThreadStopInfo3"), "T00thread:3;");
+    assert_eq!(s.ask("qThreadStopInfo2"), "E01");
+    assert_eq!(s.ask("qThreadStopInfo"), "E01");
+}
