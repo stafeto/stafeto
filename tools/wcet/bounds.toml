@@ -1472,16 +1472,16 @@ why = "the replenishments of a budget that arrive while its thread runs merge in
 
 [[loop]]
 function = "<kcore::budget::Server>::check"
-key = "a738d88ae5e744d8d82fa71886e70d13"
-review = "kcore/src/budget.rs:362 | add:0x1;add:0x1;add:4;add:4;cmp:0x4;cmp:0x4;cmp:0x5;cmp:0x8;guard:subs:1;post:stp:#-0x10;sub:0x1;sub:0x1;tst:0xff"
+key = "6a80d92fe3d5c64fc850986e055fadac"
+review = "kcore/src/budget.rs:408 | add:0x1;add:0x1;add:4;add:4;cmp:0x4;cmp:0x4;cmp:0x5;cmp:0x8;guard:cmp:1;post:stp:#-0x10;sub:0x1;sub:0x1;tst:0xff"
 basis = "2 * MAX_REPLENISHMENTS + 1"
 bound = 9
 why = "the chunks the usage of a budget used up go back at the tail: at most twice the queue, 2 * MAX_REPLENISHMENTS = 8, and the look that ends the loop (Server::check)"
 
 [[loop]]
 function = "<kcore::budget::Server>::check"
-key = "cc3648411bba07949204e24063503c3b"
-review = "kcore/src/budget.rs:340 kcore/src/budget.rs:375 | cmp:0x4;cmp:0x5;guard:subs:1;guard:tst:0xff;init:sub:0x1;post:stp:#-0x10;sub:0x1"
+key = "c1988bf65ef45e8857beff2c126e6669"
+review = "kcore/src/budget.rs:369 kcore/src/budget.rs:421 | cmp:0x4;cmp:0x5;guard:cmp:1;guard:tst:0xff;init:sub:0x1;post:stp:#-0x10;sub:0x1"
 basis = "MAX_REPLENISHMENTS + 1"
 bound = 5
 why = "the insertion of a replenishment in time order: at most MAX_REPLENISHMENTS = 4 places and the look that ends the loop (Server::add)"
