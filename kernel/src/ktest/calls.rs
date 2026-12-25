@@ -111,7 +111,10 @@ impl Caller {
         process::insert_handle(self.process, object, rights).map_err(|_| "a handle did not go in")
     }
 
+    /// Closes `h` under `OBJ`, as handle_close does: another CPU may be
+    /// posting to the object meanwhile (deliver_lpi).
     fn close(&self, h: Handle) -> Result<(), &'static str> {
+        let _section = crate::obj::lock();
         process::close_handle(self.process, h, CAUSE).map_err(|_| "a handle did not close")
     }
 
@@ -366,6 +369,7 @@ impl Made {
 
     fn close_all(&self, c: &Caller) {
         for handle in &self.handles[..self.count.get()] {
+            let _section = crate::obj::lock();
             let _ = process::close_handle(c.process, Handle(handle.get()), CAUSE);
         }
     }
@@ -11269,6 +11273,13 @@ pub fn lpi_goes_to_the_cpu_of_its_binding(_: &Boot) -> Result<(), &'static str> 
             gic::acknowledge().is_none(),
             "an LPI bound to CPU 1 reached CPU 0",
         )?;
+        // CPU 1 takes the LPI at its own time: the handles stay until its
+        // notification is in the channel.
+        let until = timer::now() + 2 * timer::frequency();
+        while c.call(Call::Receive.number(), &[h.0, NO_WAIT])[0] != 0 {
+            check(timer::now() <= until, "CPU 1 did not deliver the LPI")?;
+            core::hint::spin_loop();
+        }
         for handle in [b, m, copy, h, r] {
             c.close(handle)?;
         }
