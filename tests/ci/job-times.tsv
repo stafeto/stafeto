@@ -414,6 +414,7 @@
 1	host: no transport-probe feature
 1	host: packages check
 1	host: relibc pin copies
+180	net-cwrelay first
 1	host: shipping disassembly
 1	init fault
 2	kernel tests 2G
