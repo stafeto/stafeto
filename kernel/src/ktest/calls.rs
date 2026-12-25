@@ -7809,6 +7809,17 @@ pub fn teardown_portions_are_measured(_: &Boot) -> Result<(), &'static str> {
     // 128 threads with a budget of 2 units, or an event of 9 a portion, or
     // one event and three plain threads of 12.
     check(
+        (crate::budget::in_use(), timers::in_use()) == (budgets, places),
+        "a budget or a place of a timer of the measurements stayed",
+    )?;
+    kprintln!("threads ready ticks: one_level={one_level} spread={spread}");
+    kprintln!(
+        "teardown portions ticks: buffers={buffers} shell={shell} end_call={end_call} threads_ready={ready} threads_budget={budgeted} threads_event={event} teardown_threads={senders} child_threads={child} session_buffers={session_buffers} session_handles={session_handles} teardown_any={any} threads={}",
+        abi::MAX_THREADS
+    );
+    // The counts come after the line of the rows, which the breaks of the
+    // weights are judged by.
+    check(
         (chunks_one, chunks_spread) == (11, 11),
         "the stage Threads did not take 11 portions of ready threads",
     )?;
@@ -7820,15 +7831,6 @@ pub fn teardown_portions_are_measured(_: &Boot) -> Result<(), &'static str> {
         (chunks_every, chunks_mixed) == (128, 32),
         "the stage Threads did not take 128 portions of events, or 32 with plain threads",
     )?;
-    check(
-        (crate::budget::in_use(), timers::in_use()) == (budgets, places),
-        "a budget or a place of a timer of the measurements stayed",
-    )?;
-    kprintln!("threads ready ticks: one_level={one_level} spread={spread}");
-    kprintln!(
-        "teardown portions ticks: buffers={buffers} shell={shell} end_call={end_call} threads_ready={ready} threads_budget={budgeted} threads_event={event} teardown_threads={senders} child_threads={child} session_buffers={session_buffers} session_handles={session_handles} teardown_any={any} threads={}",
-        abi::MAX_THREADS
-    );
     check(
         (process::in_use(), thread::in_use()) == before,
         "the measured teardown kept a process or thread",
