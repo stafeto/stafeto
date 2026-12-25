@@ -1,399 +1,399 @@
 # Seconds of each unit on a runner of GitHub (ubuntu-24.04-arm), a tab, the unit: runs
 # 51669814115 and 51678593921 of 24 December 2026; the units that did not pass in them keep those
 # of earlier runs. `cargo xtask ci-weights DIR --write` renews the rows from saved job logs.
-70	smp 4 test breaks
-49	layer-steps break datafs-walk-whole-tree
-203	fast-scale
-379	fast-scale limit
-390	pkg-ci
-330	dist-licenses
-349	smp 4 window
-449	layer-posix building stall
-392	host: clippy
-409	budget-breaks host tests
-300	budget-breaks host tests 2
-224	lazy kernel
-361	host: host tests
-295	store-crash
-166	net-try
-345	layer-posix building breaks
-404	net-otel-live breaks
-349	net-probe
-321	os-test: os-test full basic 1
-189	os-test: os-test full basic 2
-360	posix-fdx-breaks
-286	kernel: timing boots
-278	pkg-probe
-288	layer-posix restart breaks
-236	nginx-probe
-323	layer-cut copy
-232	net-cwrelay slow
-104	open-posix-1: Open POSIX tests
-308	open-posix-2: Open POSIX tests
-250	open-posix-3: Open POSIX tests
-263	open-posix-4: Open POSIX tests
-199	open-posix-5: Open POSIX tests
-441	open-posix-6: Open POSIX tests
-300	layer-steps break commit-budgeted
-216	deqp-smoke
-230	layer-load
-140	data-atomic
-219	data-steps
-464	net-cwrelay on
-184	layer-cut squash
-246	layer-steps
-278	budget-breaks kernels
-258	layer-steps break hash-in-loop
-301	fstack-device
-264	layer-posix copy breaks
-210	layer-steps break no-quiesce
-289	net-cwrelay off
-223	layer-posix freeze breaks
-215	layer-posix breaks
-229	budget-breaks unbound
-215	layer-steps walk break layerd-walk-chatter
-200	posix-resources breaks 1
-235	layer-cli
-109	llq kernel
-169	os-test: os-test suites
-203	data-crash
-117	posix-resources breaks 2
-123	posix-resources breaks 3
-119	relibc-threads breaks
-171	random restart breaks
-192	net-vpn-data break
-258	layer-cut remove
-181	layer-posix restartloop breaks
-143	layer-cli breaks
-460	net-cwrelay restart
-119	pkg-probe memory
-170	data-posix cache-breaks
-98	doom-probe
-174	efi identity
-180	posix-net steps
-86	layer-cut seal
-117	vpn-data c
-143	net-2: nginx-bench images
-134	smp 4 asid
-214	wfc-probe
-63	net-vpn-data b
-126	gles-probe
-118	posix-procs smp 4
-100	layer-cut rollback
-130	layer-posix copy
-75	layer-tamper
-105	never-policy breaks
-141	wl-pair-breaks
-129	map hold
-31	net-try restart
-79	layer-cut freeze
-64	posix-procs EL2
-114	data-fast
-54	pc-identity
-79	its slow
-73	kit-probe
-133	vpn writes break
-79	posix-poll breaks
-90	posix-threads
-100	host: os-test headers
-120	desk-probe
-81	net-wget
-62	gles-probe steps
-116	wfd-probe
-118	store-probe
-85	posix-spawn-churn
-102	layer-steps walk
-75	net-curl break-udp-close
-81	ash-dialog
+82	smp 4 test breaks
+67	layer-steps break datafs-walk-whole-tree
+206	fast-scale
+400	fast-scale limit
+350	pkg-ci
+389	dist-licenses
+361	smp 4 window
+453	layer-posix building stall
+606	host: clippy
+55	budget-breaks host tests
+82	budget-breaks host tests 2
+263	lazy kernel
+301	host: host tests
+390	store-crash
+420	net-try
+401	layer-posix building breaks
+412	net-otel-live breaks
+334	net-probe
+332	os-test: os-test full basic 1
+270	os-test: os-test full basic 2
+303	posix-fdx-breaks
+300	kernel: timing boots
+316	pkg-probe
+254	layer-posix restart breaks
+182	nginx-probe
+213	layer-cut copy
+176	net-cwrelay slow
+107	open-posix-1: Open POSIX tests
+304	open-posix-2: Open POSIX tests
+269	open-posix-3: Open POSIX tests
+278	open-posix-4: Open POSIX tests
+208	open-posix-5: Open POSIX tests
+430	open-posix-6: Open POSIX tests
+305	layer-steps break commit-budgeted
+268	deqp-smoke
+288	layer-load
+282	data-atomic
+202	data-steps
+715	net-cwrelay on
+196	layer-cut squash
+289	layer-steps
+638	budget-breaks kernels
+272	layer-steps break hash-in-loop
+242	fstack-device
+222	layer-posix copy breaks
+282	layer-steps break no-quiesce
+225	net-cwrelay off
+249	layer-posix freeze breaks
+156	layer-posix breaks
+216	budget-breaks unbound
+205	layer-steps walk break layerd-walk-chatter
+176	posix-resources breaks 1
+196	layer-cli
+123	llq kernel
+191	os-test: os-test suites
+134	data-crash
+141	posix-resources breaks 2
+145	posix-resources breaks 3
+137	relibc-threads breaks
+138	random restart breaks
+190	net-vpn-data break
+163	layer-cut remove
+168	layer-posix restartloop breaks
+224	layer-cli breaks
+402	net-cwrelay restart
+194	pkg-probe memory
+183	data-posix cache-breaks
+82	doom-probe
+173	efi identity
+188	posix-net steps
+147	layer-cut seal
+141	vpn-data c
+160	net-2: nginx-bench images
+126	smp 4 asid
+146	wfc-probe
+51	net-vpn-data b
+119	gles-probe
+155	posix-procs smp 4
+135	layer-cut rollback
+83	layer-posix copy
+109	layer-tamper
+118	never-policy breaks
+122	wl-pair-breaks
+93	map hold
+63	net-try restart
+123	layer-cut freeze
+84	posix-procs EL2
+115	data-fast
+1	pc-identity
+95	its slow
+82	kit-probe
+143	vpn writes break
+69	posix-poll breaks
+129	posix-threads
+110	host: os-test headers
+114	desk-probe
+73	net-wget
+100	gles-probe steps
+135	wfd-probe
+194	store-probe
+102	posix-spawn-churn
+137	layer-steps walk
+33	net-curl break-udp-close
+88	ash-dialog
 65	layer-posix write
-100	posix-threads smp 4
-109	script-exec
-88	posix-procs
-83	host: tools tests
-118	layer-posix building
-86	nginx-probe cache break
-88	comp-probe
-105	layer-probe steps
+120	posix-threads smp 4
+77	script-exec
+98	posix-procs
+98	host: tools tests
+122	layer-posix building
+95	nginx-probe cache break
+63	comp-probe
+111	layer-probe steps
 110	layer-steps walk break layerd-walk-blocks
-93	layer-steps walk break layerd-walk-spin
-82	layer-steps walk break layerd-walk-unnotified
-86	layer-steps walk break layerd-worker-walk-waits
-100	layer-steps walk break posix-walking-no-retry
-123	pi5 ssh
-59	seed breaks
-102	net-curl
-71	nginx-probe cache
-52	net-vpn-data a
-103	fast-switch-kill
-85	host: cache generation breaks
-55	net-wgd
-38	posix-tty-steps
-139	vpn writes
-72	layer-probe
-85	doom-headless
-53	posix-files steps
-98	layer-steps break compact-one-step
-67	posix-abi
-84	rtbench-short
-65	svc-break-start-watch
-91	layer-posix freeze
-100	posix-map smp 4
-76	posix-random-restart
-32	frame-probe
-45	bash-dialog
-86	efi identity break-key
-76	kernel tests 512M icount stamps-detail
-80	layer-steps break copy-in-loop
-101	layer-tamper breaks
-153	lvgl-probe
-64	posix-fdx-steps
-52	kernel tests 512M stamps-pc
-170	nvme-persist
-65	posix-map big
-91	focus-probe
-130	layer-posix write breaks
-79	console-flood
-47	data-posix write
-52	layer-names-probe breaks
-81	data-fast breaks
-100	layer-steps break change-one-step
-83	layer-steps break slots
-88	layer-steps walk break posix-walking-no-wait
-17	cxx-probe
-50	posix-files
-148	posix-net
-52	wl-pair
-125	nvme-persist lba4096
-35	posix-lock-ring
-39	posix-shares smp 4
-164	fast-switch-saturate
-53	script-exec breaks
-69	efi breaks
-93	net-otel-live
-29	cpus-dialog smp 4
-38	posix-cancel-input
-80	fast-probe
-84	fast-nginx
-32	image-gates
-44	posix-lock-queue-core
-48	posix-fifo steps
-38	posix-random-net
-48	relibc-threads
-104	vpn-data break kill
-50	layer-posix restartloop
-90	nvme-persist breaks
-12	budget-journal
-5	htop-dialog
-86	layer-posix copy full breaks
-60	layer-posix copy race
-55	layer-steps break datafs-step-uncapped
-67	nvme-persist key
-37	posix-ipc
-52	posix-map
-40	posix-poll
-60	posix-shared
-28	wl-pair-stress
+143	layer-steps walk break layerd-walk-spin
+127	layer-steps walk break layerd-walk-unnotified
+78	layer-steps walk break layerd-worker-walk-waits
+110	layer-steps walk break posix-walking-no-retry
+115	pi5 ssh
+79	seed breaks
+107	net-curl
+58	nginx-probe cache
+69	net-vpn-data a
+87	fast-switch-kill
+86	host: cache generation breaks
+79	net-wgd
+43	posix-tty-steps
+98	vpn writes
+47	layer-probe
+84	doom-headless
+66	posix-files steps
+100	layer-steps break compact-one-step
+70	posix-abi
+74	rtbench-short
+72	svc-break-start-watch
+75	layer-posix freeze
+87	posix-map smp 4
+118	posix-random-restart
+76	frame-probe
+92	bash-dialog
+99	efi identity break-key
+144	kernel tests 512M icount stamps-detail
+67	layer-steps break copy-in-loop
+79	layer-tamper breaks
+99	lvgl-probe
+46	posix-fdx-steps
+47	kernel tests 512M stamps-pc
+108	nvme-persist
+72	posix-map big
+166	focus-probe
+126	layer-posix write breaks
+65	console-flood
+52	data-posix write
+68	layer-names-probe breaks
+83	data-fast breaks
+89	layer-steps break change-one-step
+107	layer-steps break slots
+71	layer-steps walk break posix-walking-no-wait
+26	cxx-probe
+34	posix-files
+136	posix-net
+50	wl-pair
+141	nvme-persist lba4096
+36	posix-lock-ring
+29	posix-shares smp 4
+88	fast-switch-saturate
+60	script-exec breaks
+66	efi breaks
+100	net-otel-live
+21	cpus-dialog smp 4
+22	posix-cancel-input
+92	fast-probe
+85	fast-nginx
+35	image-gates
+34	posix-lock-queue-core
+36	posix-fifo steps
+41	posix-random-net
+76	relibc-threads
+81	vpn-data break kill
+79	layer-posix restartloop
+138	nvme-persist breaks
+18	budget-journal
+7	htop-dialog
+65	layer-posix copy full breaks
+49	layer-posix copy race
+50	layer-steps break datafs-step-uncapped
+64	nvme-persist key
+30	posix-ipc
+64	posix-map
+48	posix-poll
+86	posix-shared
+20	wl-pair-stress
 112	layer-steps break change-in-loop
-73	layer-steps break reap-in-loop
-68	layer-steps break stat-in-request
-33	posix-resources
-64	posix-window
-51	layer-cut breaks
-54	layer-posix rollback
-69	layer-steps break data-in-loop
-17	posix-park
-43	posix-threads-stat-break
-80	fast-switch-steps
-100	layer-posix copy full
-76	net-curl break-udp-whole
-18	vi-dialog
-53	layer-posix diechain breaks
-55	posix-lock-core
-29	posix-map EL2
-122	store-probe steps
-91	layer-posix boot breaks
-114	net-ssh
-26	data-posix
-54	its breaks
-38	posix-jobs
-61	vpn image plan
-6	nano-dialog
-87	posix-net wait-churn smp 2
-28	busybox
-56	layer-posix poison breaks
-27	posix-tty
-73	no u128 division
-58	nvme-persist upgrade
-42	posix-lifetimes
-63	posix-lock-pages
-28	posix-lock-queue-core smp 4
-19	posix-sock
-66	strict panic
-66	budget-breaks log-wake
-24	net-wgd break-methods
-51	posix-fdx
+75	layer-steps break reap-in-loop
+84	layer-steps break stat-in-request
+20	posix-resources
+55	posix-window
+61	layer-cut breaks
+84	layer-posix rollback
+121	layer-steps break data-in-loop
+49	posix-park
+84	posix-threads-stat-break
+56	fast-switch-steps
+87	layer-posix copy full
+99	net-curl break-udp-whole
+46	vi-dialog
+49	layer-posix diechain breaks
+44	posix-lock-core
+25	posix-map EL2
+96	store-probe steps
+58	layer-posix boot breaks
+115	net-ssh
+22	data-posix
+69	its breaks
+33	posix-jobs
+50	vpn image plan
+2	nano-dialog
+62	posix-net wait-churn smp 2
+10	busybox
+51	layer-posix poison breaks
+23	posix-tty
+63	no u128 division
+60	nvme-persist upgrade
+41	posix-lifetimes
+58	posix-lock-pages
+33	posix-lock-queue-core smp 4
+78	posix-sock
+100	strict panic
+78	budget-breaks log-wake
+21	net-wgd break-methods
+44	posix-fdx
 60	posix-net boundaries
-45	comp-probe breaks
-39	random breaks
-76	fast-layer
-70	fast-nginx-steps
-52	fast-switch
-62	layer-posix statstorm breaks
-48	posix-so
-41	its mapped
-99	nvme-persist mdts1
-41	fast-nginx-crash
-51	layer-posix rollback breaks
-30	ncdu-dialog
-24	posix-orphans
-34	desk-probe sixteen
-63	layer-posix boot
-45	layer-restart
-32	posix-input
-24	posix-interrupt
-46	ramfs-cleanup
-44	relibc-threads smp 4
-59	smp 4 checks
-51	layer-restart breaks
-19	posix-net instances smp 2
-58	budget-breaks probes
-41	desk-probe many steps
-68	layer-posix script breaks
-64	layer-steps break one-step
-36	posix-random-net-steps
-25	efi EFI_EL2
-83	fast-switch-share
-34	kernel tests 512M icount-stamps
-21	net-wgd break
-19	posix-interrupt EL2
-49	smp 4 probes EL2 GICv2
-49	smp 4 probes GICv2
-74	cpus-dialog smp 1
-46	data-posix absent-break
+63	comp-probe breaks
+26	random breaks
+101	fast-layer
+76	fast-nginx-steps
+100	fast-switch
+59	layer-posix statstorm breaks
+37	posix-so
+86	its mapped
+93	nvme-persist mdts1
+94	fast-nginx-crash
+62	layer-posix rollback breaks
+8	ncdu-dialog
+28	posix-orphans
+40	desk-probe sixteen
+119	layer-posix boot
+33	layer-restart
+53	posix-input
+22	posix-interrupt
+58	ramfs-cleanup
+54	relibc-threads smp 4
+45	smp 4 checks
+28	layer-restart breaks
+59	posix-net instances smp 2
+66	budget-breaks probes
+69	desk-probe many steps
+50	layer-posix script breaks
+36	layer-steps break one-step
+37	posix-random-net-steps
+14	efi EFI_EL2
+13	fast-switch-share
+28	kernel tests 512M icount-stamps
+22	net-wgd break
+33	posix-interrupt EL2
+46	smp 4 probes EL2 GICv2
+40	smp 4 probes GICv2
+30	cpus-dialog smp 1
+25	data-posix absent-break
 33	posix-tty-control-steps
-65	init-wait
-54	pc-breaks
-36	wgd-idle break
-57	layer-posix script
-64	late-connect breaks
-32	layer-posix poison
-59	nvme-persist steps
-53	pkg-slot
-25	posix-random-steps
-36	posix-sync
-3	power button GICv3
-28	relibc-hello
-55	input-probe
+60	init-wait
+47	pc-breaks
+33	wgd-idle break
+24	layer-posix script
+33	late-connect breaks
+16	layer-posix poison
+61	nvme-persist steps
+45	pkg-slot
+24	posix-random-steps
+24	posix-sync
+1	power button GICv3
+22	relibc-hello
+35	input-probe
 26	desk-probe --api
-20	desk-probe many
-11	device tree
-35	layer-names-probe
-53	posix-fifo
-21	posix-lock-core smp 4
-39	posix-random-net-two
-43	posix-random-rejoin-steps
-33	gpu-probe
-43	layer-posix ash
-45	posix-random
-43	posix-shares
-32	loader-channels
-73	nvme-persist stop-handlers breaks
-20	smp 4 console lines
-39	posix-math
-9	posix-sync smp 4
-45	smp 4 probes EL2 GICv3
-33	budget-breaks lent
-49	budget-breaks services
-73	efi time
-50	gpu-probe 1024x768
-36	posix-pty-steps
-0	host: netd quota
-41	layer-posix statstorm
-48	vpn-key break
-51	smp 4 probes GICv3
-38	window-poll
-1	kernel tests 512M icount
-37	net-wgd break-join
-28	pkg-slot breaks
-25	ls
-39	posix-ipc-steps
-46	posix-random-net-two-steps
-43	layer-posix restart
-71	net-tls
-37	tty
-47	wgd-idle
-22	its lpis
-52	layer-posix
-25	nvme-persist shutdown
-39	data-probe
-16	gpu-probe refuse
-32	layer-posix diechain
-20	host: interleave
-25	layer-names-probe steps
-56	users
-19	ash
-26	display-probe
-49	its drop
-70	switch-probe
-19	entropy seed
-44	nvme-persist stop-handlers
-42	posix-display
-39	posix-pty
-39	posix-sock-steps
+39	desk-probe many
+7	device tree
+48	layer-names-probe
+57	posix-fifo
+32	posix-lock-core smp 4
+61	posix-random-net-two
+56	posix-random-rejoin-steps
+21	gpu-probe
+79	layer-posix ash
+58	posix-random
+54	posix-shares
+21	loader-channels
+59	nvme-persist stop-handlers breaks
+48	smp 4 console lines
+31	posix-math
+23	posix-sync smp 4
+57	smp 4 probes EL2 GICv3
+40	budget-breaks lent
+60	budget-breaks services
+53	efi time
+58	gpu-probe 1024x768
+39	posix-pty-steps
+16	host: netd quota
+52	layer-posix statstorm
+65	vpn-key break
+33	smp 4 probes GICv3
+44	window-poll
+3	kernel tests 512M icount
+42	net-wgd break-join
+30	pkg-slot breaks
+14	ls
+41	posix-ipc-steps
+33	posix-random-net-two-steps
+61	layer-posix restart
+34	net-tls
+32	tty
+31	wgd-idle
+17	its lpis
+46	layer-posix
+18	nvme-persist shutdown
+53	data-probe
+57	gpu-probe refuse
+24	layer-posix diechain
+58	host: interleave
+14	layer-names-probe steps
+23	users
+36	ash
+24	display-probe
+33	its drop
+102	switch-probe
+69	entropy seed
+31	nvme-persist stop-handlers
+50	posix-display
+58	posix-pty
+17	posix-sock-steps
 15	host: layer C names
-29	window-so
-8	efi EFI
-2	ramfs
-28	budget-breaks journal
-85	fast-switch-idle
-13	fstack-probe
-33	pc-profile
-7	stack overflow
-24	its int
-12	relibc-hello smp 4
-12	data-probe lease
-15	power button seen break
-31	ramfs smp 4
-9	blk-faults
+22	window-so
+22	efi EFI
+13	ramfs
+31	budget-breaks journal
+97	fast-switch-idle
+15	fstack-probe
+10	pc-profile
+8	stack overflow
+16	its int
+20	relibc-hello smp 4
+10	data-probe lease
+13	power button seen break
+19	ramfs smp 4
+11	blk-faults
 11	console-lines
-20	data-probe lease turns break
-15	display-probe 1024x768
-4	late-connect
-11	data-probe lease break
+23	data-probe lease turns break
+23	display-probe 1024x768
+8	late-connect
+12	data-probe lease break
 10	host: init tests with layered-root
-46	net-wgd ready
+26	net-wgd ready
 5	pci-walk
-32	net-ec2-key
-2	power button
-1	service-budget
+43	net-ec2-key
+1	power button
+11	service-budget
 12	smp 4 cpu check
-22	blk-probe
-31	fast-probe-crash
+25	blk-probe
+35	fast-probe-crash
 8	fault report
 8	host: kernel stack depth
-6	smp 4 CPU_ON refused
-9	trace dialog 512M
+7	smp 4 CPU_ON refused
+7	trace dialog 512M
 2	blk-probe GICv3
-9	budget-breaks stint
-6	comp-late-probe
-7	host: fmt
-10	pc-identity break
+11	budget-breaks stint
+7	comp-late-probe
+8	host: fmt
+7	pc-identity break
 1	smp 4 EL2 GICv3
 1	test build symbols
-14	bash-shell-exit
-13	entropy
+16	bash-shell-exit
+6	entropy
 7	host: licences
-17	ash-shell-exit
-16	host: init reserve
-5	kernel: wcet bound
-22	never-policy
-5	ext4ro
-6	console strip break
-2	init end off
-3	init end reset
-3	init tests 2G icount
-2	init tests 512M icount
-3	kernel tests smp 4
+24	ash-shell-exit
+5	host: init reserve
+7	kernel: wcet bound
+30	never-policy
+10	ext4ro
+9	console strip break
+3	init end off
+8	init end reset
+5	init tests 2G icount
+5	init tests 512M icount
+5	kernel tests smp 4
 3	service tests 512M
 3	service tests GICv3
 1	bad boot images
@@ -401,31 +401,45 @@
 2	console dialog GICv3
 2	host: POSIX coverage
 2	host: no Cyrillic
-20	bad tables
+24	bad tables
 1	boot 2G
 1	boot 512M GICv2
 1	boot 512M GICv3
 1	boot EL2 GICv2
 1	boot EL2 GICv3
-0	budgets: S5x on HVF
+1	budgets: S5x on HVF
 1	host: counter read sites
-0	host: littlefs sources
-0	host: no transport-probe feature
+1	host: littlefs sources
+1	host: no transport-probe feature
 1	host: packages check
-0	host: relibc pin copies
-0	host: shipping disassembly
+1	host: relibc pin copies
+1	host: shipping disassembly
 1	init fault
-1	kernel tests 2G
-1	kernel tests 2G icount
-1	kernel tests 512M
-1	kernel tests EL2
-1	kernel tests GICv3
-0	kernel: obj lock sites
+2	kernel tests 2G
+3	kernel tests 2G icount
+2	kernel tests 512M
+2	kernel tests EL2
+2	kernel tests GICv3
+1	kernel: obj lock sites
 1	kernel: trace plugin
 1	panic log
-9	shipping init
+15	shipping init
 1	smp 4 EL2 GICv2
 2	smp 4 GICv2
 2	smp 4 GICv3
-201	net-try walk
-120	net-boot-timeline
+233	net-try walk
+99	net-boot-timeline
+165	lpi gate
+744	net-ntp
+100	core-probe
+24	cmd queue break
+340	net-ntp breaks
+96	posix-procs free
+34	posix-procs kept-break
+41	quota refund
+63	smp 4 stacks
+681	watchdog breaks
+296	watchdog probe
+4	budget-hog
+290	core-probe breaks
+310	debug breaks
