@@ -697,18 +697,23 @@ fn drop_at_close_programs() -> &'static [crate::ImageProgram] {
 /// `cargo xtask net-curl [steps | break-udp-close-drop | break-udp-whole] [MACHINE]`.
 pub fn command(args: &[String]) -> Result<(), String> {
     let broken = match args.first().map(String::as_str) {
-        Some("break-udp-close-drop") => Some((BREAK_IMAGE, drop_at_close_programs())),
-        Some("break-udp-whole") => Some((BREAK_WHOLE_IMAGE, whole_ignored_programs())),
+        Some("break-udp-close-drop") => Some((
+            BREAK_IMAGE,
+            drop_at_close_programs(),
+            "the datagram was let go of",
+        )),
+        Some("break-udp-whole") => Some((
+            BREAK_WHOLE_IMAGE,
+            whole_ignored_programs(),
+            "bytes came back for",
+        )),
         _ => None,
     };
-    if let Some(image) = broken {
-        return match run(&qemu::VIRT, false, Some(image)) {
-            Err(why) => {
-                println!("net-curl: the break was caught: {why}");
-                Ok(())
-            }
-            Ok(()) => Err(format!("net-curl passed with {}", args[0])),
-        };
+    if let Some((name, programs, words)) = broken {
+        let result = run(&qemu::VIRT, false, Some((name, programs)));
+        let why = crate::caught::probe(result, &args[0], words)?;
+        println!("net-curl: the break was caught: {why}");
+        return Ok(());
     }
     let (steps, rest) = match args.first().map(String::as_str) {
         Some("steps") => (true, &args[1..]),

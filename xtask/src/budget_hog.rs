@@ -492,28 +492,41 @@ pub fn breaks() -> Result<(), String> {
 
 /// The budget probe on each kernel with a break in the budgets.
 fn probe_breaks() -> Result<(), String> {
-    for (variant, what) in [
-        (Variant::BudgetOff, "a bind that binds nothing"),
+    for (variant, what, words) in [
+        (
+            Variant::BudgetOff,
+            "a bind that binds nothing",
+            "us in a window of 1 ms: over ",
+        ),
         (
             Variant::BudgetSlotKeeps,
             "a boost of a notification that outlives the budget",
+            "the boost of a notification outlived the budget",
         ),
-        (Variant::BudgetRefill, "a replenishment that never applies"),
+        (
+            Variant::BudgetRefill,
+            "a replenishment that never applies",
+            "its budget did not come back",
+        ),
         (
             Variant::BudgetKeepLevel,
             "a thread that keeps its level when its budget is gone",
+            "us in a window of 1 ms: over ",
         ),
         (
             Variant::BudgetForgiveLoan,
             "a server whose work for a client is not lent to it",
+            "its work was not lent to the client",
         ),
         (
             Variant::BudgetNoQueueLift,
             "a request that queues behind a server without a budget and does not lift it",
+            "the request that queued did not lift it",
         ),
         (
             Variant::BudgetOverrunSilent,
             "an overrun that posts nothing to the budget's place",
+            "the place of the hog's budget got",
         ),
     ] {
         // On four CPUs, so that the loan phase with the service on another
@@ -526,10 +539,9 @@ fn probe_breaks() -> Result<(), String> {
         } else {
             1
         };
-        match probe(variant, cpus).and_then(|n| verdict(&n, cpus)) {
-            Err(e) => println!("budget-breaks: {what} is caught ({e})"),
-            Ok(()) => return Err(format!("the break ({what}) passed the probe")),
-        }
+        let result = probe(variant, cpus).and_then(|n| verdict(&n, cpus));
+        let e = crate::caught::probe(result, what, words)?;
+        println!("budget-breaks: {what} is caught ({e})");
     }
     Ok(())
 }
@@ -730,9 +742,7 @@ fn host_breaks() -> Result<(), String> {
                 .args(["test", "-p", "kcore", "--features", feature])
                 .output()
                 .map_err(|e| format!("cargo test: {e}"))?;
-        if out.status.success() {
-            return Err(format!("the host tests of kcore passed with {feature}"));
-        }
+        crate::caught::host_tests(&out, feature)?;
         println!("budget-breaks: {feature} fails the host tests");
     }
     stint_visit_host_break()?;
@@ -751,9 +761,7 @@ fn host_breaks() -> Result<(), String> {
         ])
         .output()
         .map_err(|e| format!("cargo test: {e}"))?;
-    if out.status.success() {
-        return Err("the host test of the copy of ramfs passed with break-fastmem-step".into());
-    }
+    crate::caught::host_tests(&out, "break-fastmem-step")?;
     println!("budget-breaks: break-fastmem-step fails the host test of the copy of ramfs");
     // init's table check: budgets that take all of a CPU must be refused, and a service below the
     // `calls_at` of its client must be refused (rule 6.6 holds a service to `calls_at` and the
@@ -771,11 +779,7 @@ fn host_breaks() -> Result<(), String> {
                 .args(["test", "-p", "init", "--lib", "--features", feature])
                 .output()
                 .map_err(|e| format!("cargo test: {e}"))?;
-        if out.status.success() {
-            return Err(format!(
-                "the host tests of init passed with {feature} ({what})"
-            ));
-        }
+        crate::caught::host_tests(&out, &format!("{feature} ({what})"))?;
         println!("budget-breaks: {feature} fails the host tests of init");
     }
     // The consumers' share of the switch (#877): with `break-consumer-share-over-budget` it is
@@ -887,9 +891,7 @@ pub fn stint_visit_host_break() -> Result<(), String> {
         .args(["test", "-p", "kcore", "--features", "break-stint-visit"])
         .output()
         .map_err(|e| format!("cargo test: {e}"))?;
-    if out.status.success() {
-        return Err("the host tests of kcore passed with break-stint-visit".into());
-    }
+    crate::caught::host_tests(&out, "break-stint-visit")?;
     let text = String::from_utf8_lossy(&out.stdout);
     for name in STINT_VISIT_HOST_TESTS {
         let line = format!("test sched::tests::{name} ... FAILED");

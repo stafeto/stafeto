@@ -9,6 +9,7 @@ mod pi5;
 mod pi5_ssh;
 mod step_line;
 
+mod caught;
 #[cfg(test)]
 mod change_release_reply_tests;
 mod coverage;
@@ -4654,18 +4655,14 @@ fn ena_breaks() -> Result<(), String> {
         if reason.is_some() {
             broken.arg("tx_sum_reaches_the_receiver_as_done_sum_ok");
         }
-        match broken.output() {
-            Ok(o) if !o.status.success() => {
-                if let Some(reason) = reason
-                    && !String::from_utf8_lossy(&o.stdout).contains(reason)
-                {
-                    return Err(format!("{feature} failed without {reason}"));
-                }
-                println!("ena-breaks: {feature} is caught by the host tests of {package}");
-            }
-            Ok(_) => return Err(format!("{feature} passed the host tests of {package}")),
-            Err(e) => return Err(e.to_string()),
+        let out = broken.output().map_err(|e| e.to_string())?;
+        caught::host_tests(&out, feature)?;
+        if let Some(reason) = reason
+            && !String::from_utf8_lossy(&out.stdout).contains(reason)
+        {
+            return Err(format!("{feature} failed without {reason}"));
         }
+        println!("ena-breaks: {feature} is caught by the host tests of {package}");
     }
     Ok(())
 }
@@ -4798,10 +4795,10 @@ fn datafs_tests_pass(features: &[&str]) -> Result<bool, String> {
         if features.is_empty() {
             run_cmd(&mut run)?;
         } else {
-            match run.output() {
-                Ok(o) if !o.status.success() => return Ok(false),
-                Ok(_) => {}
-                Err(e) => return Err(e.to_string()),
+            let out = run.output().map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                caught::host_tests(&out, &features.join(","))?;
+                return Ok(false);
             }
         }
     }
@@ -4902,13 +4899,9 @@ fn nvme_breaks() -> Result<(), String> {
     for feature in NVME_BREAKS {
         let mut broken = cargo();
         broken.args(["test", "--package", "nvme", "--lib", "--features", feature]);
-        match broken.output() {
-            Ok(o) if !o.status.success() => {
-                println!("nvme-breaks: {feature} is caught by the host tests of nvme");
-            }
-            Ok(_) => return Err(format!("{feature} passed the host tests of nvme")),
-            Err(e) => return Err(e.to_string()),
-        }
+        let out = broken.output().map_err(|e| e.to_string())?;
+        caught::host_tests(&out, feature)?;
+        println!("nvme-breaks: {feature} is caught by the host tests of nvme");
     }
     Ok(())
 }
@@ -4929,14 +4922,10 @@ fn uart_breaks() -> Result<(), String> {
         "--features",
         "break-uart-poll",
     ]);
-    match broken.output() {
-        Ok(o) if !o.status.success() => {
-            println!("uart-breaks: break-uart-poll is caught by the host tests");
-            Ok(())
-        }
-        Ok(_) => Err("break-uart-poll passed the host tests".into()),
-        Err(e) => Err(e.to_string()),
-    }
+    let out = broken.output().map_err(|e| e.to_string())?;
+    caught::host_tests(&out, "break-uart-poll")?;
+    println!("uart-breaks: break-uart-poll is caught by the host tests");
+    Ok(())
 }
 
 /// `cargo xtask its-slow`: the kernel tests under `-icount` on the machine
@@ -5251,11 +5240,9 @@ fn seed_breaks() -> Result<(), String> {
         "--features",
         "break-seed-in-heap",
     ]);
-    match broken.output() {
-        Ok(o) if !o.status.success() => println!("seed-breaks: break-seed-in-heap is caught"),
-        Ok(_) => return Err("break-seed-in-heap passed the heap test".into()),
-        Err(e) => return Err(e.to_string()),
-    }
+    let out = broken.output().map_err(|e| e.to_string())?;
+    caught::host_tests(&out, "break-seed-in-heap")?;
+    println!("seed-breaks: break-seed-in-heap is caught");
     let mut broken = cargo();
     broken.args([
         "test",
@@ -5266,11 +5253,9 @@ fn seed_breaks() -> Result<(), String> {
         "--features",
         "break-identity-in-heap",
     ]);
-    match broken.output() {
-        Ok(o) if !o.status.success() => println!("seed-breaks: break-identity-in-heap is caught"),
-        Ok(_) => return Err("break-identity-in-heap passed the heap test".into()),
-        Err(e) => return Err(e.to_string()),
-    }
+    let out = broken.output().map_err(|e| e.to_string())?;
+    caught::host_tests(&out, "break-identity-in-heap")?;
+    println!("seed-breaks: break-identity-in-heap is caught");
     // The page of the entropy service: the host tests pass, and each break
     // fails them.
     let mut ok = cargo();
@@ -5286,11 +5271,9 @@ fn seed_breaks() -> Result<(), String> {
             "--features",
             feature,
         ]);
-        match broken.output() {
-            Ok(o) if !o.status.success() => println!("seed-breaks: {feature} is caught"),
-            Ok(_) => return Err(format!("{feature} passed the host tests")),
-            Err(e) => return Err(e.to_string()),
-        }
+        let out = broken.output().map_err(|e| e.to_string())?;
+        caught::host_tests(&out, feature)?;
+        println!("seed-breaks: {feature} is caught");
     }
     Ok(())
 }
@@ -5323,11 +5306,9 @@ fn its_breaks() -> Result<(), String> {
             feature,
             "its::",
         ]);
-        match broken.output() {
-            Ok(o) if !o.status.success() => println!("its-breaks: {feature} is caught"),
-            Ok(_) => return Err(format!("{feature} passed the host tests")),
-            Err(e) => return Err(e.to_string()),
-        }
+        let out = broken.output().map_err(|e| e.to_string())?;
+        caught::host_tests(&out, feature)?;
+        println!("its-breaks: {feature} is caught");
     }
     Ok(())
 }
@@ -9687,12 +9668,7 @@ fn posix_resources_breaks(part: usize) -> Result<(), String> {
         ])
         .output()
         .map_err(|e| format!("cargo test: {e}"))?;
-    if out.status.success() {
-        return Err(
-            "posix-resources breaks: the host tests of posix-path passed with break-long-dotdot"
-                .into(),
-        );
-    }
+    caught::host_tests(&out, "break-long-dotdot")?;
     println!("posix-resources breaks: break-long-dotdot fails the host tests of posix-path");
     Ok(())
 }
