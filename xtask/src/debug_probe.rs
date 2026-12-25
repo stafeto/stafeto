@@ -14,6 +14,8 @@
 //! 3. Ctrl-C stops a running program.
 //! 4. A gdb that is killed while the loop stands at a breakpoint: the loop
 //!    writes on and no `gdbstub` is left.
+//! 5. A line that goes silent, a program of five threads, and a program that
+//!    calls `exec` under the debugger.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -47,13 +49,11 @@ fn said(client: &Client, key: &Path, command: &str) -> Result<String, String> {
     Ok(ended.text())
 }
 
-/// The number the loop of the target wrote last.
+/// What the file of the target's loop holds. A program that stands between the
+/// emptying of the file and the write leaves it empty, so the read takes it as
+/// it is.
 fn tick(client: &Client, key: &Path) -> Result<String, String> {
-    said(
-        client,
-        key,
-        "v=; while [ -z \"$v\" ]; do v=$(cat /tmp/tick); done; echo $v",
-    )
+    said(client, key, "cat /tmp/tick")
 }
 
 /// The loop writes on.
@@ -296,6 +296,7 @@ fn talk(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
     lost_line(client, key, &pid)?;
     said(client, key, &format!("kill {pid}"))?;
     threads(client, key, gdb)?;
+    exec(client, key, gdb)?;
     Ok(())
 }
 
@@ -447,6 +448,32 @@ fn lost_line(client: &Client, key: &Path, pid: &str) -> Result<(), String> {
     let _ = ssh.wait();
     gone?;
     println!("debug-probe: a silent line ends the session");
+    Ok(())
+}
+
+/// A program that calls `exec` under the debugger: the session ends as with a
+/// program killed, and the new image runs on.
+fn exec(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
+    let start = "sh -c 'sleep 40; exec sleep 100' >/dev/null 2>&1 </dev/null & echo $!";
+    let pid = said(client, key, start)?.trim().to_owned();
+    let script = format!(
+        "set pagination off\nset confirm off\nset auto-load off\nset remotetimeout 60\n\
+         set sysroot /nonexistent\ntarget remote | {}\ncontinue\n",
+        ssh_line(client, key, &format!("doas gdbstub {pid}"))
+    );
+    let text = Gdb::start(gdb, &client.dir, "exec", &script)?.end()?;
+    in_order(&text, &["Program terminated with signal SIGKILL"])?;
+    let now = said(
+        client,
+        key,
+        &format!("ps -o pid,args | grep -E '^ *{pid} '"),
+    )?;
+    // The shell is gone and `sleep` has its PID.
+    if now.split_whitespace().nth(1) != Some("sleep") {
+        return Err(format!("the program after its exec: {now:?}"));
+    }
+    said(client, key, &format!("kill {pid}"))?;
+    println!("debug-probe: an exec ends the session and the new image runs on");
     Ok(())
 }
 
