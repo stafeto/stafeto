@@ -89,6 +89,8 @@ mod data_image;
 mod data_posix;
 mod data_probe;
 mod debug_breaks;
+mod debug_image;
+mod debug_probe;
 mod debug_target;
 mod deqp;
 mod desk;
@@ -1769,6 +1771,11 @@ fn aws_layered_check() -> Result<(), String> {
         }
     );
     Ok(())
+}
+
+/// The part `n` of `debug-probe`, as `ci` runs it.
+fn debug_part(n: usize) -> Result<(), String> {
+    debug_probe::command(&[debug_probe::PARTS[n].to_owned()])
 }
 
 fn release_programs_check(programs: &[ImageProgram]) -> Result<(), String> {
@@ -3779,6 +3786,11 @@ commands:
             with a wrong line, then the spans of the IPC calls of the guest
             with their serves as children, after a 503 twice; `breaks` runs
             three images with a deliberate fault of `traced`, each must fail
+  debug-probe [refusals|session|ends|hold]
+            attach the host's gdb (STAFETO_GDB, gdb-multiarch, gdb) over SSH to a
+            running program: the refusals, stack, breakpoint, steps, interrupt,
+            detach; with `hold`, keep the guest for a session by hand
+  debug-rule-breaks  the breaks of the rules of who may debug whom fail their host tests
   net-ssh [MACHINE] run the SSH server (Dropbear) of boot-ssh-probe.img: logins
             with a key from the host's `ssh`, a key and long passwords refused,
             the server's command line from /proc, the pseudo terminals
@@ -4087,6 +4099,7 @@ fn main() {
         Some("efi") => efi::run(&args[1..]),
         Some("efi-breaks") => efi::breaks(),
         Some("ena-breaks") => ena_breaks(),
+        Some("debug-rule-breaks") => host_breaks::debug_rule_breaks(),
         Some("nvme-breaks") => nvme_breaks(),
         Some("datafs-breaks") => datafs_breaks(&args[1..]),
         Some("cache-generation-breaks") => cache_generation_breaks(),
@@ -4604,6 +4617,8 @@ fn main() {
         Some("net-curl") => net_curl::command(&args[1..]),
         Some("otel-live") => otel_live::command(&args[1..]),
         Some("net-ssh") => net_ssh::command(&args[1..]),
+        Some("debug-image") => debug_image::command(),
+        Some("debug-probe") => debug_probe::command(&args[1..]),
         Some("users") => users::command(&args[1..]),
         Some("nginx-probe") => nginx_probe::command(&args[1..]),
         Some("nginx-bench") => nginx_bench::command(&args[1..]),
@@ -6425,6 +6440,7 @@ fn write_shared_boot_image(
     env: &[(&str, &str)],
     extra: Vec<rootfs::RootFile>,
 ) -> Result<PathBuf, String> {
+    debug_image::keep_to_the_debug_image(name, programs)?;
     if let Some(program) = without_entropy(&root(), programs)? {
         return Err(format!(
             "the image {name} starts {program}, a program on relibc, and has no entropy service"
@@ -15833,6 +15849,10 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // key and of long passwords, the command line of the server and the
         // pseudo terminals. Also in the group `net`.
         job("net-ssh", || net_ssh::probe(&qemu::VIRT)),
+        // The debugger over SSH.
+        job("debug-probe refusals", || debug_part(0)),
+        job("debug-probe session", || debug_part(1)),
+        job("debug-probe ends", || debug_part(2)),
         // The way out: BusyBox `wget` over HTTP and HTTPS to servers on the
         // host, the lookups of the resolver against name servers in the
         // guest, and the file `/etc/resolv.conf` the service writes.
@@ -16243,6 +16263,10 @@ fn host_tests() -> Result<(), String> {
         "pipe",
         "--package",
         "pkg",
+        "--package",
+        "gdbstub",
+        "--package",
+        "debug-target",
         "--package",
         "layer",
         "--package",
@@ -19840,6 +19864,8 @@ const SERVICE_LINT_PACKAGES: &[&str] = &[
     "pkgd",
     "store-probe",
     "pkg",
+    "gdbstub",
+    "debug-target",
     "layer",
     "runas",
     "layerd",
@@ -19901,6 +19927,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-shared-probe/input-probe",
     "posix-process-service/adoption-refusals",
     "posix-process-service/break-child-kept",
+    "posix-process-service/debug",
     "posix-abi/break-fork-late-ask",
     "posix-abi/break-fork-lock-call",
     "posix-abi/rtbench",
@@ -20193,6 +20220,10 @@ fn ci_lints() -> Result<(), String> {
         "pipe",
         "--package",
         "pkg",
+        "--package",
+        "gdbstub",
+        "--package",
+        "debug-target",
         "--package",
         "layer",
         "--package",
@@ -20527,6 +20558,20 @@ fn ci_lints() -> Result<(), String> {
         "posix-fdx",
         "--features",
         "break-memfd-layer-offset,break-memfd-no-zero,break-memfd-remap-copy,break-memfd-no-hold,break-signalfd-router,break-signalfd-publish-late,break-signalfd-foreign-read",
+        "--target",
+        PROGRAM_TARGET,
+        "--",
+        "-D",
+        "warnings",
+    ]));
+    // The deliberate breaks of the rules of `Method::Debug` (`debug-rule-breaks`).
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "posix-process-service",
+        "--features",
+        "break-debug-any-uid,break-debug-ancestor,break-debug-group,break-debug-loading,break-debug-init-started,\
+         break-debug-second-session,break-debug-fifth-session",
         "--target",
         PROGRAM_TARGET,
         "--",

@@ -978,6 +978,10 @@ pub fn is_aws_image(name: &str) -> bool {
 /// servers of the try-out off and the program `switch-probe` (`switch_response::extra_files`); the
 /// images of `otel-live` are the image of the shell with the network and `traced`.
 pub fn twin(name: &str) -> &str {
+    // The debug image is the image of the SSH server with `gdbstub`.
+    if name == crate::debug_image::IMAGE {
+        return crate::net_ssh::IMAGE;
+    }
     // The image of a large screen (`large_name`) has the files of the image it is made from.
     if let Some(base) = small_name(name) {
         return base;
@@ -1087,7 +1091,10 @@ pub fn layered(name: &str) -> Result<Layered, String> {
     let mut system = Vec::new();
     // The images of `switch-response` have the packages of their twin and files of their own (the
     // servers of the try-out off); the other twins take the list of the image they stand for.
-    let list = if crate::switch_response::is_image(image) || image == crate::pi5::GEM_IMAGE {
+    let list = if crate::switch_response::is_image(image)
+        || image == crate::pi5::GEM_IMAGE
+        || image == crate::debug_image::IMAGE
+    {
         image
     } else {
         name
@@ -3872,8 +3879,35 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
     if name == "boot-ssh-probe.img" {
         add_star(name, &mut files);
     }
+    if image == crate::debug_image::IMAGE {
+        files.push(file("/bin/gdbstub", 0o755, ROOT, "gdbstub"));
+        files.push(file("/bin/debug-target", 0o755, ROOT, "debug-target"));
+        keep_alive(&mut files);
+    }
     files
 }
+
+/// The SSH server of the debug image asks a silent client for an answer and
+/// closes the connection when none comes, so that the debugger of a lost
+/// network ends and its program runs on.
+fn keep_alive(files: &mut [RootFile]) {
+    static SCRIPT: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let script = SCRIPT.get_or_init(|| {
+        let script = include_str!("../../tools/rc/dropbear");
+        let options = "args=\"-F -s -j -k -w";
+        assert!(script.contains(options), "the options of rc/dropbear");
+        script
+            .replacen(options, &format!("{options} -K {DEBUG_KEEP_ALIVE}"), 1)
+            .into_bytes()
+    });
+    for f in files.iter_mut().filter(|f| f.path == "/etc/rc.d/dropbear") {
+        f.source = Some(Source::Bytes("dropbear-debug", script));
+    }
+}
+
+/// The seconds between two of the server's questions; Dropbear ends a
+/// connection that left three in a row without an answer.
+pub const DEBUG_KEEP_ALIVE: u32 = 15;
 
 /// The sources of the image files the table needs, each once, in the
 /// order of their first use.

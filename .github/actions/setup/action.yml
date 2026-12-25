@@ -11,6 +11,9 @@ inputs:
   swtpm:
     description: Build swtpm and libtpms (pinned, from source, cached) for the probes that boot a software TPM (`efi identity`). Ubuntu 24.04 has swtpm 0.7.3, whose swtpm_setup has no `--profile`.
     default: "false"
+  gdb:
+    description: Install gdb-multiarch for the probe of the debugger (`debug-probe`).
+    default: "false"
 
 runs:
   using: composite
@@ -51,6 +54,14 @@ runs:
         sudo sysctl -w -e kernel.apparmor_restrict_unprivileged_userns=0
         echo "/usr/lib/llvm-$LLVM_VERSION/bin" >> "$GITHUB_PATH"
         "/usr/lib/llvm-$LLVM_VERSION/bin/clang" --version | head -1
+
+    - name: Install gdb
+      if: inputs.gdb == 'true'
+      shell: bash
+      run: |
+        bounded="-o Acquire::Retries=3 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20"
+        sudo timeout 300 apt-get install $bounded -y --no-install-recommends gdb-multiarch
+        gdb-multiarch --version | head -1
 
     - name: Restore QEMU
       id: qemu

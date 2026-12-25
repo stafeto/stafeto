@@ -97,6 +97,7 @@ jobs:
         with:
           qemu: ${{ inputs.tool == 'xtask' }}
           build-qemu: "true"
+          gdb: ${{ contains(inputs.command, 'debug-probe') }}
 
       # The caches of ci: the newest build of the same toolchain and lock
       # file, else the newest of the architecture. A miss costs a longer

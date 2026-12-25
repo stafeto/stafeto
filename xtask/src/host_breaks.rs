@@ -806,3 +806,57 @@ pub(crate) fn nvme_breaks() -> Result<(), String> {
     }
     Ok(())
 }
+
+/// The deliberate breaks of the rules of `Method::Debug` (`cargo xtask debug-rule-breaks`): each
+/// leaves out one rule of `posix_process_service::debug`. Each row: the feature, the test that
+/// must fail, words of its failure.
+const DEBUG_RULE_BREAKS: [(&str, &str, &str); 7] = [
+    (
+        "break-debug-any-uid",
+        "debug::tests::the_superuser_debugs_a_program_beside_it_and_nobody_else_does",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-debug-ancestor",
+        "debug::tests::the_caller_its_ancestors_and_its_group_are_refused",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-debug-group",
+        "debug::tests::the_caller_its_ancestors_and_its_group_are_refused",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-debug-loading",
+        "debug::tests::a_target_between_images_is_asked_again_and_an_ended_one_is_no_process",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-debug-init-started",
+        "debug::tests::a_program_init_started_is_refused_and_its_children_are_not",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-debug-second-session",
+        "debug::tests::one_session_for_a_caller",
+        "assertion `left == right` failed",
+    ),
+    (
+        "break-debug-fifth-session",
+        "debug::tests::four_callers_hold_sessions_and_a_fifth_waits_for_one_of_them",
+        "assertion `left == right` failed",
+    ),
+];
+
+pub(crate) fn debug_rule_breaks() -> Result<(), String> {
+    const PACKAGE: &str = "posix-process-service";
+    let mut ok = cargo();
+    ok.args(["test", "--package", PACKAGE, "--lib", "--features", "debug"]);
+    run_cmd(&mut ok)?;
+    for (feature, test, words) in DEBUG_RULE_BREAKS {
+        let args = ["-p", PACKAGE, "--lib", "--features", feature];
+        caught::host_break(&args, test, words)?;
+        println!("debug-rule-breaks: {feature} is caught by {test}");
+    }
+    Ok(())
+}

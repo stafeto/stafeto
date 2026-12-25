@@ -17,6 +17,7 @@ stream step: relibc pin copies
 stream step: littlefs sources
 stream step: no transport-probe feature
 stream step: netd quota
+stream step: debug rule breaks
 stream step: init reserve
 stream step: init tests with layered-root
 stream step: image variants aws
@@ -418,6 +419,9 @@ lane 0: net-curl break-udp-whole
 lane 0: net-otel-live
 lane 0: net-otel-live breaks
 lane 0: net-ssh
+lane 0: debug-probe refusals
+lane 0: debug-probe session
+lane 0: debug-probe ends
 lane 0: net-wget
 lane 0: net-ntp
 lane 0: net-ntp far

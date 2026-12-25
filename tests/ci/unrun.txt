@@ -18,6 +18,7 @@ command ci-weights
 command core
 command data-image
 command data-save
+command debug-image
 command desk
 command doom
 command efi-fixtures
