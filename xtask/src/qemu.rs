@@ -928,7 +928,7 @@ impl Run {
     }
 
     /// `start`, with each line echoed to `echo`.
-    fn start_with(
+    pub(crate) fn start_with(
         mut cmd: Command,
         input: Input,
         echo: Box<dyn FnMut(&str)>,

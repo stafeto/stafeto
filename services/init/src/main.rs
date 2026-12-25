@@ -64,6 +64,7 @@ const SESSIONS: usize = 2 * MAX_RECORDS;
 const REFUSED: u64 = 2;
 
 fn main(_: u64) -> u64 {
+    let entry = rt::time::now();
     let init = rt::init_handles().expect("init's first handles come once");
     // The console gets a copy with DEBUG alone; init keeps the resource
     // for the windows, the bindings and the consoles it gives.
@@ -164,6 +165,7 @@ fn main(_: u64) -> u64 {
         labels,
         programs,
     );
+    service.stamp(init::stamps::Kind::Entry, 0, entry);
     service.start(&channel, &order);
     #[cfg(feature = "steps")]
     {
