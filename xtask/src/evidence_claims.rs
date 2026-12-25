@@ -127,7 +127,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
             },
         ],
         failing: None,
-        note: "Computed from single-CPU path lengths. A section of the commands of other CPUs weighs its threads; its longest hold under -icount is 3,967 instructions, 33 under OBJ_HOLD_MAX (#1302). The wait for a message copy is not measured (docs/smp.md).",
+        note: "Computed from single-CPU path lengths. A section of the commands of other CPUs weighs its threads; its longest hold under -icount is 3,860 instructions, 140 under OBJ_HOLD_MAX (#1302). The wait for a message copy is not measured (docs/smp.md).",
     },
     Claim {
         id: "kernel-portions",

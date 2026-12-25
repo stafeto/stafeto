@@ -17325,9 +17325,11 @@ fn obj_kind_name(kind: usize) -> String {
 
 /// The kinds of section of the entries other than a call and of the
 /// cleanup and the turn of the loop of the way out that frees retired objects
-/// (kernel/src/obj.rs, 41 to 55): each of their sections holds OBJ for at
-/// most `CLEANUP_HOLD_MAX`.
-const CLEANUP_KINDS: std::ops::RangeInclusive<usize> = 41..=55;
+/// (kernel/src/obj.rs, 41 to 54): each of their sections holds OBJ for at
+/// most `CLEANUP_HOLD_MAX`. Kind 55, the commands of other CPUs, is left out:
+/// its longest section is one indivisible thread (`cmd::serve_level`), judged
+/// by `OBJ_HOLD_MAX` as a call is.
+const CLEANUP_KINDS: std::ops::RangeInclusive<usize> = 41..=54;
 /// The most takes of OBJ in a stretch of any kind of section, the code of a
 /// test (kind 0) included: the portions of cleanup and of the long calls are
 /// "outside, one section, outside", and a call takes it once (spec 8.1).
@@ -17400,7 +17402,7 @@ fn check_cleanup_sections(name: &str, lines: &[String]) -> Result<(), String> {
     let most = CLEANUP_KINDS.map(|kind| holds[kind]).max().unwrap_or(0);
     let k = takes.iter().copied().max().unwrap_or(0);
     println!(
-        "OBJ in the sections on {name}: every kind takes it {k} times at most (of {SECTION_TAKES_MAX}), kinds 41-55 hold it {most} at most (of {CLEANUP_HOLD_MAX})"
+        "OBJ in the sections on {name}: every kind takes it {k} times at most (of {SECTION_TAKES_MAX}), kinds 41-54 hold it {most} at most (of {CLEANUP_HOLD_MAX})"
     );
     if problems.is_empty() {
         Ok(())
@@ -22607,7 +22609,7 @@ mod tests {
     }
 
     /// A stretch of any section (a call, the cleanup, the code of a test) that
-    /// takes OBJ twice, or a section of the cleanup (kinds 41 to 55) that
+    /// takes OBJ twice, or a section of the cleanup (kinds 41 to 54) that
     /// holds it past CLEANUP_HOLD_MAX, fails and names the kind; the hold of
     /// a call is OBJ_HOLD_MAX's business.
     #[test]
@@ -22643,6 +22645,15 @@ mod tests {
             "{err}"
         );
         assert!(check(&["obj hold kind ticks: 9=4000"]).is_ok());
+        // The commands of other CPUs are judged by OBJ_HOLD_MAX.
+        assert!(check(&["obj hold kind ticks: 55=3900"]).is_ok());
+        let hold = |n| {
+            let lines = [format!("obj hold kind ticks: 55={n}")];
+            check_obj_hold("t", &obj_holds(&lines).unwrap())
+        };
+        assert!(hold(3_900).is_ok());
+        let err = hold(4_001).unwrap_err();
+        assert!(err.contains("past OBJ_HOLD_MAX"), "{err}");
         assert!(check(&["obj takes of kind: x k=1 ticks=1"]).is_err());
     }
 

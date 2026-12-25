@@ -22,10 +22,15 @@ bounded, and how to measure them.
   an overrun notice, and the boost of the server of its client, since a lift
   stops at the first thread of another CPU, which carries it on. So one
   portion posts at most 8 commands. In general a thread stands in the queues
-  once, so at most 1,023 threads stand before a command, and it is served by
-  the 1,024th section of the reader at the latest, whatever the count of CPUs
-  (each section serves one thread at least; a section of plain commands
-  serves 8). A section weighs its threads (below): its own work, the wait for
+  once, so at most 1,023 threads stand before a command, whatever the count of
+  CPUs. A drain first waits for the copies of the woken threads at the head of
+  the queue, and its section serves one thread at least. One case serves none:
+  a wake of the thread at the head arrives between that wait and the section,
+  and its copy is not made yet. The CPU then rings itself, and the next drain
+  waits for the copy. A thread at the head costs two sections at most, so a
+  command is served by the 2,048th section of the reader at the latest (a
+  section of plain commands serves 8). A section weighs its threads (below):
+  its own work, the wait for
   `OBJ`, up to (N - 1) * OBJ_HOLD_MAX, and the waits for the copies of
   messages. EL0 of
   that CPU waits for all of it. A writer takes its place with a pair of
@@ -143,10 +148,11 @@ wake of the same thread. The lift weight is 5 of 8 here and `LIFT_WEIGHT` = 3 of
 4 in a portion of firings, whose lift stands beside one timer. A thread that
 waits for the copy of its message stays at the head, and the CPU rings itself
 while threads or timers are left. Under -icount, with a timer at every level
-and the heap of the events full, the longest hold of a section is 3,967
+and the heap of the events full, the longest hold of a section is 3,860
 instructions: one server whose event moves and whose chain of 8 holders is
 lifted (`drain sections ticks: move_and_lift`). The local
-thread_set_priority with the same move and lift takes 3,787.
+thread_set_priority runs the same `set_priority` and requeue as the command
+row, with less around them.
 
 A service on another CPU than its client runs at the client's level, a
 distributed inheritance: the response time R of the client adds the
