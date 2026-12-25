@@ -22339,13 +22339,15 @@ mod tests {
             .and_then(|rest| rest.split("\n}\n").next())
             .expect("park_if_suspended");
         assert!(
-            hot.contains("gated(") && hot.contains("park_selected"),
+            hot.contains("stops(process.as_ptr()") && hot.contains("park_selected"),
             "the hot read does not hand over to park_selected"
         );
         for write in [
             "fetch_or(SUSPENDED, Ordering::Release)",
             "fetch_and(!SUSPENDED, Ordering::Release)",
             "fetch_or(ENDING, Ordering::Release)",
+            "fetch_or(DEBUG, Ordering::Release)",
+            "fetch_and(!DEBUG, Ordering::Release)",
         ] {
             assert!(text.contains(write), "no {write}");
         }

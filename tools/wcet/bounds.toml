@@ -179,6 +179,15 @@ portions = ["timer portions ticks: timers_8192"]
 handlers = ["kernel::syscall::time::timer_cancel"]
 
 [[call]]
+name = "DebugAttach"
+handlers = ["kernel::syscall::debug::debug_attach"]
+
+[[call]]
+name = "DebugControl"
+long = "yes"
+handlers = ["kernel::syscall::debug::debug_control"]
+
+[[call]]
 name = "ObjectInfo"
 handlers = ["kernel::syscall::info::object_info"]
 
@@ -955,6 +964,12 @@ measured = []
 [[path]]
 name = "portion of mem_map, mem_unmap, mem_protect"
 symbol = "kernel::syscall::mem::portions"
+measured = []
+complete = "yes"
+
+[[path]]
+name = "fault of a thread under a debug session"
+symbol = "kernel::arch::exceptions::debugger_takes"
 measured = []
 complete = "yes"
 

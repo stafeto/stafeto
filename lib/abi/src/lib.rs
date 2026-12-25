@@ -581,8 +581,9 @@ pub enum Call {
     MemCommit = 43,
     /// x0 a process handle with DEBUG, x1 a channel with NOTIFY, x2 the
     /// priority of the session's notification, from 1 to the caller's
-    /// ceiling, x3 and x4 reserved and 0. Returns in x1 the handle of a
-    /// debug session with SESSION_RIGHTS; the process goes on running. A
+    /// ceiling, x3 flags (none is built yet, DEBUG_LAST is reserved) and x4
+    /// reserved, both 0. Returns in x1 the handle of a debug session with
+    /// SESSION_RIGHTS; the process goes on running. A
     /// process has one session at a time (BAD_STATE for a second one, and
     /// for a process that has ended); ACCESS_DENIED for the caller's own
     /// process and for init. The caller's quota pays for the session and its
@@ -1086,6 +1087,11 @@ impl Message {
     }
 }
 
+/// `debug_attach` x3: the session stops its process only for a fault that no
+/// handler of the process takes, and at a fatal `process_exit`; process_kill
+/// is never held. The bit is reserved for the dumps of native services: the
+/// kernel refuses it with INVALID_ARGS, as any other bit of x3.
+pub const DEBUG_LAST: u64 = 1;
 /// Kinds of `object_info` (spec 11); 0 is reserved, and so is x2, which
 /// is 0.
 ///

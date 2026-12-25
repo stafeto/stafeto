@@ -17,12 +17,14 @@ use core::ptr::NonNull;
 use kcore::args::{priority_arg, reserved_arg, under_ceilings};
 
 /// debug_attach(x0 process with DEBUG, x1 channel with NOTIFY, x2 priority,
-/// x3 and x4 reserved and 0): the session, with a slot of the channel and a
+/// x3 flags (abi::DEBUG_LAST is reserved and refused) and x4 reserved,
+/// both 0): the session, with a slot of the channel and a
 /// place in the caller's pool; the process goes on running. The order of the
 /// checks of spec 11: values, handles, the ceiling of the caller, its own
 /// process and init (ACCESS_DENIED), a process that ended or has a session
 /// (BAD_STATE), the channel (PEER_CLOSED), then the caller's table, the
 /// channel's slots and the quota. O(1).
+#[inline(never)]
 pub(super) fn debug_attach(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
     reserved_arg(a[3])?;
     reserved_arg(a[4])?;

@@ -117,6 +117,14 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::debug_a_stopped_service_stays_stopped_as_its_client_rises,
     ),
     (
+        "debug_a_stopped_thread_gets_its_message_once",
+        calls::debug_a_stopped_thread_gets_its_message_once,
+    ),
+    (
+        "debug_a_long_call_goes_on_after_resume",
+        calls::debug_a_long_call_goes_on_after_resume,
+    ),
+    (
         "device_tree_matches_qemu_virt",
         device_tree_matches_qemu_virt,
     ),

@@ -171,7 +171,10 @@ fn attach_cases(c: &Caller, target: &Caller, other: &Caller) -> Result<(), &'sta
         Object::Channel(channel_of(c, ch)?),
         Rights::DUPLICATE | Rights::TRANSFER,
     )?;
-    c.fails(ATTACH, &[p.0, ch.0, LEVEL.into(), 1, 0], Error::InvalidArgs)?;
+    // The reserved flag of the dumps is refused like any other until it
+    // is built.
+    let last = [p.0, ch.0, LEVEL.into(), abi::DEBUG_LAST, 0];
+    c.fails(ATTACH, &last, Error::InvalidArgs)?;
     c.fails(ATTACH, &[p.0, ch.0, LEVEL.into(), 0, 1], Error::InvalidArgs)?;
     c.fails(ATTACH, &[p.0, ch.0, 0, 0, 0], Error::InvalidArgs)?;
     c.fails(ATTACH, &[0, ch.0, LEVEL.into(), 0, 0], Error::BadHandle)?;
@@ -213,6 +216,7 @@ fn attach_cases(c: &Caller, target: &Caller, other: &Caller) -> Result<(), &'sta
         unsafe { c.process.as_ref() }
             .lookup(s, SESSION_RIGHTS, Object::debug)
             .is_ok()
+            // SAFETY: as above.
             && unsafe { c.process.as_ref() }
                 .lookup(s, Rights::DUPLICATE, Object::debug)
                 .is_err(),
@@ -701,9 +705,12 @@ pub fn debug_stop_and_resume_with_an_empty_budget(_: &Boot) -> Result<(), &'stat
             check(is_demoted(t), "the budget did not run out")?;
             f.stop()?;
             check(park_one()?, "the thread with no budget did not stop")?;
+            // Spins past the replenishment and fires it.
             let replenish = || {
-                spin(20 * BUDGET_C);
-                timers::fire_at(LEVEL, timer::now());
+                if let Some(due) = crate::budget::entry_deadline(b) {
+                    spin(due.saturating_sub(timer::now()) + BUDGET_C);
+                    timers::fire_at(level_of_entry(b), timer::now());
+                }
             };
             if replenished_while_stopped {
                 replenish();
@@ -776,5 +783,156 @@ pub fn debug_a_stopped_service_stays_stopped_as_its_client_rises(
         })();
         holder.release();
         result
+    })
+}
+
+/// Opens a session on `p`, stops it, and returns the debugger with its
+/// session.
+fn stopped(p: NonNull<Process>) -> Result<(Caller, Handle, Handle), &'static str> {
+    let holder = Caller::new()?;
+    let target = holder.insert(Object::Process(p), Rights::DEBUG)?;
+    let c = holder.created(Call::CreateChannel.number(), &[LEVEL.into(), 0])?;
+    let s = holder.created(ATTACH, &[target.0, c.0, LEVEL.into(), 0, 0])?;
+    holder.close(target)?;
+    holder.succeeds_waiting(CONTROL, &[s.0, DEBUG_STOP, 0, 0], &[])?;
+    Ok((holder, s, c))
+}
+
+/// RESUME of the session `s`, which goes with its channel `c`.
+fn resumed(holder: Caller, s: Handle, c: Handle) -> Result<(), &'static str> {
+    holder.succeeds_waiting(CONTROL, &[s.0, DEBUG_RESUME, 0, 0], &[])?;
+    cleanup::drain();
+    holder.close(s)?;
+    holder.close(c)?;
+    holder.release();
+    Ok(())
+}
+
+/// `t`, woken while its process stands, stops at the gate with what woke it
+/// in its registers; the caller has put it ahead of the test's other
+/// threads.
+fn parks(t: NonNull<Thread>) -> Result<(), &'static str> {
+    check(park_one()?, "the woken thread did not stop")?;
+    check(
+        thread::info(t).0.state == ThreadState::Parked,
+        "another thread stopped at the gate",
+    )
+}
+
+/// A thread of a stopped process that waits for a reply or in send gets its
+/// reply once, and one that waits in receive its message once: each stops at
+/// the gate as it wakes, and RESUME lets it go with the registers it has.
+pub fn debug_a_stopped_thread_gets_its_message_once(_: &Boot) -> Result<(), &'static str> {
+    // The client waits for the reply to an accepted request.
+    with_reply_wait(false, |w| {
+        let (holder, s, c) = stopped(w.client)?;
+        sched::set_priority(w.t, 40, Policy::Fifo, false).map_err(|_| "no priority 40")?;
+        check(w.reply(w.r, w.token) == Ok(()), "the reply did not go")?;
+        parks(w.t)?;
+        resumed(holder, s, c)?;
+        check(w.has_reply(w.t), "the reply did not come whole")?;
+        check(w.reply(w.r, w.token).is_err(), "a second reply went")
+    })?;
+    // The client waits in send: no receiver has taken its request.
+    with_reply_wait(false, |w| {
+        let channel = owned_channel(w.service)?;
+        let sender = running_at(w.client, 45)?;
+        let sent = channel::send(
+            sender,
+            Via::Channel(channel),
+            Desc::from_send(0).expect("a send"),
+            &[],
+        );
+        check(sent == Ok(None), "the request did not queue")?;
+        let (holder, s, c) = stopped(w.client)?;
+        sched::set_priority(sender, 50, Policy::Fifo, false).map_err(|_| "no priority 50")?;
+        let receiver = running_at(w.service, 45)?;
+        channel::receive(receiver, channel, true).map_err(|_| "the receive failed")?;
+        // SAFETY: the test holds the receiver.
+        let token = unsafe { receiver.as_ref() }.regs.x[11];
+        check(w.reply(receiver, token) == Ok(()), "the reply did not go")?;
+        // SAFETY: the test's references go, the kernel's first.
+        unsafe {
+            sched::exit(receiver, CAUSE);
+            thread::release(receiver, CAUSE);
+        }
+        parks(sender)?;
+        resumed(holder, s, c)?;
+        check(w.has_reply(sender), "the reply did not come whole")?;
+        // SAFETY: as above.
+        unsafe {
+            sched::exit(sender, CAUSE);
+            thread::release(sender, CAUSE);
+        }
+        Ok(())
+    })?;
+    // A thread of the service waits in receive.
+    with_reply_wait(false, |w| {
+        let (holder, s, c) = stopped(w.service)?;
+        sched::set_priority(w.spare, 50, Policy::Fifo, false).map_err(|_| "no priority 50")?;
+        let sender = running_at(w.client, 45)?;
+        let sent = channel::send(
+            sender,
+            Via::Channel(w.channel),
+            Desc::from_send(0).expect("a send"),
+            &[],
+        );
+        check(
+            sent == Ok(Some(w.spare)),
+            "the receiver did not take the request",
+        )?;
+        // SAFETY: the test holds the receiver.
+        let token = unsafe { w.spare.as_ref() }.regs.x[11];
+        parks(w.spare)?;
+        resumed(holder, s, c)?;
+        check(
+            thread::info(w.spare).0.state == ThreadState::Ready
+                // SAFETY: as above.
+                && unsafe { w.spare.as_ref() }.regs.x[11] == token,
+            "the message did not stay with the receiver",
+        )?;
+        check(w.reply(w.spare, token) == Ok(()), "the reply did not go")?;
+        check(w.reply(w.spare, token).is_err(), "a second reply went")?;
+        // SAFETY: the test's references go, the kernel's first.
+        unsafe {
+            sched::exit(sender, CAUSE);
+            thread::release(sender, CAUSE);
+        }
+        Ok(())
+    })
+}
+
+/// A long call of a thread that stops between two portions goes on after
+/// RESUME and ends once, with one object.
+pub fn debug_a_long_call_goes_on_after_resume(_: &Boot) -> Result<(), &'static str> {
+    with_fixture(|f| {
+        let n = Call::MemCreate.number();
+        let pages = 20 * PAGE_SIZE;
+        with_interrupt_pending(|| {
+            f.target.call(n, &[pages, 0]);
+            check(
+                thread::long(f.target.thread).is_some(),
+                "mem_create did not stop after a portion",
+            )?;
+            f.stop()?;
+            f.start_and_park()?;
+            f.resume()?;
+            cleanup::drain();
+            check(
+                f.state() == ThreadState::Ready,
+                "RESUME did not let the thread go",
+            )?;
+            let mut got = [0; 10];
+            let mut entries = 0;
+            while thread::long(f.target.thread).is_some() && entries < 16 {
+                got = f.target.again(n);
+                entries += 1;
+            }
+            check(
+                thread::long(f.target.thread).is_none() && got[0] == 0 && got[1] != 0,
+                "the long call did not end with its object",
+            )?;
+            f.target.close(Handle(got[1]))
+        })
     })
 }
