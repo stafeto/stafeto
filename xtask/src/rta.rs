@@ -73,6 +73,15 @@ enum Evidence {
     Mean,
     /// The demand comes as more than one activation and no figure is measured.
     Unmeasured,
+    /// Nothing caps the demand: no figure of a window bounds it.
+    Uncapped,
+}
+
+impl Evidence {
+    /// Whether the analysis has a burst to compute a response with.
+    fn has_burst(self) -> bool {
+        !matches!(self, Evidence::Unmeasured | Evidence::Uncapped)
+    }
 }
 
 fn contract(row: &Row, fields: &[String]) -> Result<Task, String> {
@@ -100,6 +109,8 @@ fn contract(row: &Row, fields: &[String]) -> Result<Task, String> {
     let jitter = number(jitter)?;
     let (burst, evidence) = if burst == "unmeasured" {
         (0, Evidence::Unmeasured)
+    } else if burst == "uncapped" {
+        (0, Evidence::Uncapped)
     } else if let Some(mean) = burst.strip_suffix(" mean") {
         (number(mean)?, Evidence::Mean)
     } else {
@@ -333,7 +344,7 @@ fn reported(
     blocking: u64,
     lpi: bool,
 ) -> Result<Option<u64>, String> {
-    if i.evidence == Evidence::Unmeasured {
+    if !i.evidence.has_burst() {
         Ok(None)
     } else if i.burst > 0 && supply(i.budget, i.burst, i.limit).exhausts {
         burst_bound(i, tasks, blocking, lpi)
@@ -439,7 +450,7 @@ fn solve_lpi(mut tasks: Vec<Task>, blocking: u64, rounds: u32) -> Vec<Option<u64
 
 /// The cell of a response at the limit of LPIs, with the verdict against `d`.
 fn lpi_cell(i: &Task, r: Option<u64>) -> String {
-    if i.evidence == Evidence::Unmeasured {
+    if !i.evidence.has_burst() {
         return "-".into();
     }
     match (r, i.deadline) {
@@ -453,6 +464,13 @@ fn lpi_cell(i: &Task, r: Option<u64>) -> String {
 fn burst_result(i: &Task, r: Option<u64>) -> (String, String, &'static str) {
     if i.evidence == Evidence::Unmeasured {
         return ("unmeasured".into(), "-".into(), "burst not measured");
+    }
+    if i.evidence == Evidence::Uncapped {
+        return (
+            "uncapped".into(),
+            "-".into(),
+            "nothing caps the demand of the wire",
+        );
     }
     if i.burst == 0 {
         return ("0".into(), "-".into(), "-");
@@ -668,6 +686,16 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
         )
         .unwrap();
     }
+    if contracts
+        .get(switch)
+        .is_some_and(|t| t.evidence == Evidence::Uncapped)
+    {
+        writeln!(
+            out,
+            "\n`{switch}` has no bound: nothing caps the demand of the wire (observed maxima from an emulated machine are in [The observed demand of the switch](#the-observed-demand-of-the-switch), and no figure from the hardware exists, #1259). Its deadline of 1 ms is not shown to be met. The levels below stay protected: the kernel lets the switch take at most its budget in each period at its level, and past it the thread works at the low level."
+        )
+        .unwrap();
+    }
     out.push_str("<!-- rta:end -->\n");
     Ok(out)
 }
@@ -763,6 +791,12 @@ mod tests {
         );
     }
 
+    /// The page's contracts with the switch held to the mean of #969: the
+    /// example of a burst beside its `uncapped` contract.
+    fn with_the_mean_of_969() -> String {
+        include_str!("../../docs/contracts.toml").replace("\"uncapped\"", "\"273000 mean\"")
+    }
+
     #[test]
     fn lpis_at_the_limit_add_their_batches() {
         let batch = 16 * C_LPI_NS + C_GATE_NS;
@@ -781,7 +815,7 @@ mod tests {
     /// its period with the LPIs at the limit, without which its burst has no bound.
     #[test]
     fn the_switch_gets_its_budget_with_lpis_at_the_limit() {
-        let text = include_str!("../../docs/contracts.toml");
+        let text = &with_the_mean_of_969();
         let out = report(text).unwrap();
         let row = out
             .lines()
@@ -1028,8 +1062,8 @@ mod tests {
         assert!(mean < C && (200_000..260_000).contains(&mean), "{mean}");
         let (s, _, _) = run_server(C, T, &demand);
         assert!(s.overruns() as u64 > periods / 10, "{}", s.overruns());
-        // The shipped contract predicts it from the burst it declares.
-        let text = include_str!("../../docs/contracts.toml");
+        // A contract with the mean as its burst predicts it.
+        let text = &with_the_mean_of_969();
         let task = contracts(text).unwrap()[levels::NETD_SWITCH.name];
         let sup = supply(task.budget, task.burst, task.limit);
         assert!(task.burst * 2 > C);
@@ -1082,8 +1116,8 @@ mod tests {
     #[test]
     fn burst_field_is_validated() {
         let text = include_str!("../../docs/contracts.toml");
-        assert!(contracts(&text.replace("\"273000 mean\"", "\"16000001\"")).is_err());
-        assert!(contracts(&text.replace("\"273000 mean\", ", "")).is_err());
+        assert!(contracts(&text.replace("\"uncapped\"", "\"16000001\"")).is_err());
+        assert!(contracts(&text.replace("\"uncapped\", ", "")).is_err());
     }
 
     fn bursty(c: u64, t: u64, burst: u64) -> Task {
@@ -1182,6 +1216,48 @@ mod tests {
     }
 
     #[test]
+    fn a_contract_with_uncapped_demand_never_prints_a_bound() {
+        let text = include_str!("../../docs/contracts.toml");
+        // The switch as the page has it, and every other contract with the word too.
+        let every = text
+            .lines()
+            .map(|line| match line.split_once(" = [") {
+                Some((name, _)) if !line.starts_with('#') => {
+                    format!("{name} = [\"budget\", \"1000000\", \"0\", \"uncapped\", \"test\"]")
+                }
+                _ => line.to_owned(),
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        for (text, only) in [(text.to_owned(), Some("netd-switch")), (every, None)] {
+            let out = report(&text).unwrap();
+            let block = out.split_once("<!-- rta:start -->").unwrap().1;
+            let mut rows = 0;
+            for row in block.lines().filter(|l| l.starts_with("| `")) {
+                let cell: Vec<_> = row.split('|').map(str::trim).collect();
+                if only.is_some_and(|name| cell[1] != format!("`{name}`")) {
+                    continue;
+                }
+                rows += 1;
+                // R, slack, result, burst, its result and R with the LPIs.
+                assert_eq!(
+                    [cell[3], cell[5], cell[6], cell[7], cell[9], cell[10]],
+                    [
+                        "-",
+                        "-",
+                        "no bound",
+                        "uncapped",
+                        "nothing caps the demand of the wire",
+                        "-"
+                    ],
+                    "{row}"
+                );
+            }
+            assert!(rows == 1 || only.is_none() && rows > 10, "{rows} rows");
+        }
+    }
+
+    #[test]
     fn no_bound_where_the_model_has_none() {
         // More in a window than the budget: the backlog grows.
         assert_eq!(bound(4, 10, 5, &[], 0), None);
@@ -1189,7 +1265,7 @@ mod tests {
         // The levels above keep the server from its budget: L(4) = 4 + ceil(20/5)*4 = 20 > 10.
         assert_eq!(bound(4, 10, 3, &[task("h", 2, 4, 5)], 0), None);
         let text = include_str!("../../docs/contracts.toml");
-        let out = report(&text.replace("\"273000 mean\"", "\"400001\"")).unwrap();
+        let out = report(&text.replace("\"uncapped\"", "\"400001\"")).unwrap();
         assert!(out.contains(
             "| `netd-switch` | 0 | - | 1000000 | - | no bound | 400001 | 0 | exhausts, no bound |"
         ));

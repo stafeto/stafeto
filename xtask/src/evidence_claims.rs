@@ -300,7 +300,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
     },
     Claim {
         id: "response-analysis",
-        claim: "The levels of the services form one map with a response-time analysis; the network switch has a period of 1 ms and a deadline of 1 ms.",
+        claim: "The levels of the services form one map with a response-time analysis; the network switch has a period of 1 ms and a deadline of 1 ms. Meeting that deadline is not shown.",
         probes: &[Probe {
             command: "cargo xtask rta",
             ci: true,
@@ -334,7 +334,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
             },
         ],
         failing: None,
-        note: "Conditional on the declared demand; the burst of the switch is a measured mean, a lower bound of the real one (#1259). It leaves out interrupts, context switches, cache refill, loans and every role with no budget. It mixes QEMU instruction counts with budgets and certifies no hardware deadline.",
+        note: "Conditional on the declared demand; nothing caps the demand of the wire, so the switch has no bound (#1259); the levels below stay protected by its budget. It leaves out interrupts, context switches, cache refill, loans and every role with no budget. It mixes QEMU instruction counts with budgets and certifies no hardware deadline.",
     },
     Claim {
         id: "switch-response",
@@ -393,7 +393,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
             },
         ],
         failing: Some(1310),
-        note: "Run by hand. `switch-response aligned-gate` judges two sets of logs; CI does not run it. The gate of the mode `one` fails on a GitHub runner and, in one run of seven, on the Mac. These runs do not remove the miss that the analysis shows (response-analysis).",
+        note: "Run by hand. `switch-response aligned-gate` judges two sets of logs; CI does not run it. The gate of the mode `one` fails on a GitHub runner and, in one run of seven, on the Mac. The analysis has no bound for the switch, and these runs give none (response-analysis).",
     },
     Claim {
         id: "switch-frame-wait",
