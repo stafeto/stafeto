@@ -187,10 +187,11 @@ impl Console {
     /// The mode of the terminal, as `stty -g` says it.
     fn mode(&mut self) -> Result<String, String> {
         self.line("echo \"mode=\"$(stty -g)")?;
-        // The echo of the command holds a quote after the sign.
+        // The echo of the command holds a quote after the sign, and a line of
+        // the log may cut it there.
         loop {
             let mode = self.expect("mode=", LOGIN_WITHIN)?;
-            if !mode.starts_with('"') {
+            if !mode.is_empty() && !mode.starts_with('"') {
                 return Ok(mode);
             }
         }
@@ -201,7 +202,7 @@ impl Console {
         self.line(&format!("{command} & echo \"job=\"$!"))?;
         loop {
             let word = self.expect("job=", LOGIN_WITHIN)?;
-            if !word.starts_with('"') {
+            if !word.is_empty() && !word.starts_with('"') {
                 return word.parse().map_err(|_| format!("no PID: {word:?}"));
             }
         }
@@ -228,7 +229,14 @@ impl Console {
                 self.text()
             ));
         }
-        let after = self.mode()?;
+        // A line of the log may cut the answer of `stty`: ask up to three times.
+        let mut after = self.mode()?;
+        for _ in 0..2 {
+            if after == mode {
+                break;
+            }
+            after = self.mode()?;
+        }
         if after != mode {
             return Err(format!("the terminal was left in {after}, was {mode}"));
         }
