@@ -193,6 +193,15 @@ impl Server {
         self.low
     }
 
+    /// Whether a wake of the thread at `now` puts an event into the heap: it
+    /// has nothing left, by a debt or by a replenishment that is not due, and
+    /// `unblock` sends it to the background. A thread there holds its entry
+    /// already. A section that wakes several threads weighs such a one
+    /// (kernel/src/sched.rs, `wake_units`).
+    pub fn wake_inserts(&self, now: u64) -> bool {
+        !self.background && self.capacity(now) == 0
+    }
+
     /// Whether the end of the thread has more to do than to let the budget
     /// go: its event stands in a heap (`armed`). The stage Threads of a
     /// teardown weighs such a thread (kernel/src/process/teardown.rs).

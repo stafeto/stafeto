@@ -43,10 +43,11 @@ use kcore::sync::Bounded;
 pub(crate) use kcore::timer::LEVELS;
 use kcore::timer::{Firing, HeapLink, HeapNode, Levels, deadline_of};
 
-/// Stamped notification wakes also record READY in the posting section.
-/// Leave one entry for the next portion to stay under the cleanup bound.
-pub(crate) const FIRE_PORTION: usize =
-    kcore::timer::FIRE_PORTION - cfg!(feature = "stamps") as usize;
+/// The entries a portion of a level's firing takes, the same in every image.
+/// Each post under OBJ may wake a receiver whose budget puts an event into the
+/// heap, which only the post itself finds out, so the portion is fixed
+/// (#1325).
+pub(crate) const FIRE_PORTION: usize = kcore::timer::FIRE_PORTION;
 
 /// `Timer::cpu` of a timer that was never armed.
 const NO_CPU: u8 = u8::MAX;
@@ -555,11 +556,7 @@ pub fn fire(level: u8) {
 /// not pending.
 pub fn fire_at(level: u8, now: u64) {
     let start = clock::now();
-    // Preserve the ordinary constructor and its measured loop shape.
-    #[cfg(not(feature = "stamps"))]
     let mut step = Firing::new(level);
-    #[cfg(feature = "stamps")]
-    let mut step = Firing::with_portion::<FIRE_PORTION>(level);
     // The timers leave the heap, which is this CPU's own, outside any
     // section.
     let mut batch: [Option<NonNull<Entry>>; FIRE_PORTION] = [None; FIRE_PORTION];

@@ -339,6 +339,40 @@ pub unsafe fn wake(k: &mut Locked<'_>, t: NonNull<Thread>, cause: u8) {
     }
 }
 
+/// `wake_units` of the sections of 32 units: the stage Replies and the
+/// continuation of a process.
+pub const CROWD_UNITS: [usize; 3] = [1, 2, 8];
+
+/// The units of the wake of `t` in a section that wakes several threads under
+/// one hold of OBJ (spec 7.7, #1325): `[plain, budget, inserts]` are those of
+/// a thread with no budget or of another CPU, whose wake is a command, of one
+/// with a budget, and of one whose wake puts an event into the heap
+/// (`Server::wake_inserts`).
+///
+/// # Safety
+/// `t` is alive and waits or is parked; OBJ is held.
+#[inline(always)]
+pub unsafe fn wake_units(t: NonNull<Thread>, [plain, budget, inserts]: [usize; 3]) -> usize {
+    // SAFETY: the caller's promise; a budget is bound and let go under OBJ,
+    // and lives while its thread has it.
+    let Some(server) = unsafe { t.as_ref() }.sched.server() else {
+        return plain;
+    };
+    if !is_local(t) {
+        return plain;
+    }
+    // SAFETY: as above; the thread is of this CPU, whose budget no other CPU
+    // changes.
+    if !unsafe { server.as_ref() }.wake_inserts(timer::now()) {
+        return budget;
+    }
+    if cfg!(feature = "break-wake-weight") {
+        plain
+    } else {
+        inserts
+    }
+}
+
 /// The thread `t`, parked and out of its process's list, continues: on its
 /// CPU, by a command when that is another one (cmd::UNPARK).
 ///

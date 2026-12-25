@@ -68,10 +68,14 @@ unsafe fn exit_units(t: NonNull<Thread>) -> usize {
     units + BUDGET_UNITS + if event { EVENT_UNITS } else { 0 }
 }
 
-/// Clients of one level a portion of the stage Replies wakes, at most
-/// (spec 7.7). Each stamped wake records READY under OBJ before the
-/// scheduler publishes the wake. Leave room for those records (#977).
+/// The units of the clients of one level a portion of the stage Replies wakes,
+/// at most (spec 7.7, `sched::wake_units` with CROWD_UNITS): 32 with no
+/// budget, 16 with one, 4 whose wake puts an event into the heap (3 with stamps). Each stamped
+/// wake records READY under OBJ before the scheduler publishes the wake. Leave
+/// room for those records (#977).
 const REPLIES_PORTION: usize = if cfg!(feature = "stamps") { 24 } else { 32 };
+// The heaviest client fits a portion.
+const _: () = ::core::assert!(sched::CROWD_UNITS[2] <= REPLIES_PORTION);
 
 /// The work a portion of the stage Buffers does, at most (spec 7.7): the
 /// buffer of each thread is FRAME_UNITS units, and each handle of a request
@@ -563,8 +567,9 @@ unsafe fn stop_child(process: NonNull<Process>, level: u8) -> bool {
     }
 }
 
-/// The stage Replies: up to REPLIES_PORTION clients at the top level of the
-/// queue of accepted requests of `process` leave it, each woken with
+/// The stage Replies: clients at the top level of the queue of accepted
+/// requests of `process`, up to REPLIES_PORTION units of them and the first
+/// whatever it weighs, leave it, each woken with
 /// PEER_CLOSED in x0 alone at the tail of its level with a new quantum (spec
 /// 6.8), inside the caller's section. True once the queue is empty; a
 /// process that took no request passes at once. Also how many clients woke.
@@ -578,13 +583,16 @@ unsafe fn wake_clients(process: NonNull<Process>) -> (bool, usize) {
         unsafe {
             let top = accepted(process, k.s).top()?;
             let mut heads = 0;
-            while heads < REPLIES_PORTION
-                && let Some(slot) = accepted(process, k.s).first(top)
-            {
-                accepted(process, k.s).remove(slot);
+            let mut work = 0;
+            while let Some(slot) = accepted(process, k.s).first(top) {
                 let Owner::Thread(t) = (*slot.as_ptr()).owner() else {
                     unreachable!("an accepted request of no thread");
                 };
+                work += sched::wake_units(t, sched::CROWD_UNITS);
+                if heads > 0 && work > REPLIES_PORTION {
+                    break;
+                }
+                accepted(process, k.s).remove(slot);
                 (*t.as_ptr()).waits = None;
                 syscall::set_result(t, Err(Error::PeerClosed));
                 sched::wake(k, t, abi::WAKE_OTHER);

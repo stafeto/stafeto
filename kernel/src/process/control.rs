@@ -220,11 +220,15 @@ pub(crate) unsafe fn unlist(t: NonNull<Thread>, _k: &mut Locked<'_>) {
     unsafe { (*t.as_ref().process().as_ptr()).parked.remove(t) };
 }
 
-/// Parked threads that continue in a portion, under one hold of OBJ.
+/// The units of the parked threads that continue in a portion, under one hold
+/// of OBJ (`sched::wake_units` with CROWD_UNITS).
 pub(crate) const UNPARK_PORTION: usize = 32;
+// The heaviest thread fits a portion.
+const _: () = ::core::assert!(sched::CROWD_UNITS[2] <= UNPARK_PORTION);
 
-/// Up to UNPARK_PORTION parked threads continue at their current levels
-/// with fresh quanta, in one section. A new suspension ends the work before
+/// Parked threads, up to UNPARK_PORTION units of them and the first whatever
+/// it weighs, continue at their current levels with fresh quanta, in one
+/// section. A new suspension ends the work before
 /// any thread is released. A section that finds the process ended
 /// (`teardown::begin` found this portion running) queues the process for its
 /// first stage with the reference and the item of the continuation; a
@@ -261,8 +265,13 @@ pub(crate) unsafe fn portion(process: NonNull<Process>, level: u8) {
             }
             assert!((*p).resume_level != 0, "a continuation has no reference");
             if !gated(p, Ordering::Relaxed) {
-                for _ in 0..UNPARK_PORTION {
-                    let Some(t) = (*p).parked.first() else { break };
+                let mut work = 0;
+                while let Some(t) = (*p).parked.first() {
+                    let first = work == 0;
+                    work += sched::wake_units(t, sched::CROWD_UNITS);
+                    if !first && work > UNPARK_PORTION {
+                        break;
+                    }
                     (*p).parked.remove(t);
                     sched::unpark(k, t);
                 }

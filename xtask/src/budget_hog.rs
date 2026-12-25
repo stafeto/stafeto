@@ -739,6 +739,31 @@ fn weight_breaks() -> Result<(), String> {
             Ok(()) => return Err(format!("the kernel with {what} passed its rows")),
         }
     }
+    for (variant, rows, what) in [
+        (
+            Variant::WakeWeightTest,
+            ["debt=", "single="],
+            "a wake that puts an event in weighed as a plain one",
+        ),
+        (
+            Variant::WakeRemovesTest,
+            ["armed=", "armed="],
+            "a wake that takes a due entry out of the heap",
+        ),
+    ] {
+        let a = build(variant)?;
+        match crate::wake_rows_of(&a) {
+            Err(e) if rows.iter().all(|row| e.contains(row)) => {
+                println!("budget-breaks: {what} is caught ({e})");
+            }
+            Err(e) => {
+                return Err(format!(
+                    "the kernel with {what} failed for another reason: {e}"
+                ));
+            }
+            Ok(()) => return Err(format!("the kernel with {what} passed its rows")),
+        }
+    }
     Ok(())
 }
 

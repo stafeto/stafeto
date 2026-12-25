@@ -8260,7 +8260,7 @@ fn fill_heaps(
 ) -> Result<(), &'static str> {
     let far = timer::now() + 1_000_000_000;
     // A channel has MAX_SLOTS places for its sources: several.
-    let mut channels = [None; kcore::timer::FIRE_PORTION];
+    let mut channels = [None; HEAP_CHANNELS];
     for ch in &mut channels {
         *ch = Some(owned_channel(owner)?);
     }
@@ -8289,6 +8289,333 @@ fn fill_heaps(
         }
     }
     Err("the payers could not fill the system's places")
+}
+
+/// The sections that wake several threads under one hold of OBJ, with and
+/// without time budgets (spec 7.7, #1325). Each line `wake <section> ticks`
+/// gives the longest portion that wakes, in instructions under -icount, of
+/// one section: the stage Replies of a teardown, the continuation of a
+/// suspended process, the stage Close of a channel with queued senders and
+/// with waiting receivers, and the firing of timers into waiting receivers.
+/// The firing takes its entries out of the heap outside OBJ: its line gives
+/// the longest hold of OBJ, read from the lock's counter, and the stage
+/// Replies gives both (`wake replies holds ticks`). xtask judges those two by
+/// the hold.
+/// `none`: the threads have no budget; `idle`: an idle budget each; `armed`:
+/// each budget ran out before the wait and its replenishment is due, the
+/// event in a full heap of timers; `debt`: each waiter owes more than its
+/// budget has left, so the wake arms an event; `single`: budgets of one
+/// replenishment, whose every block moves the whole chunk a period on, so
+/// the wake arms an event with no debt. A receiver owes nothing, and a
+/// parked thread waits for no reply, so those rows print `debt=0`.
+#[cfg(feature = "icount")]
+pub fn wake_sections_are_measured(_: &Boot) -> Result<(), &'static str> {
+    for (name, woke, debt) in [
+        ("replies", Woke::Replies, true),
+        ("continuation", Woke::Continuation, false),
+        ("close_send", Woke::CloseSenders, true),
+        ("close_receive", Woke::CloseReceivers, false),
+        ("fire", Woke::Fire, false),
+    ] {
+        let mut took = [(0, 0); 6];
+        for (kind, place) in (0..).zip(&mut took) {
+            if (kind == 3 && !debt) || (kind == 5 && woke != Woke::Fire) {
+                continue;
+            }
+            *place = woken_section(woke, kind)?;
+        }
+        let [ticks, holds] = [took.map(|t| t.0), took.map(|t| t.1)];
+        let print = |what: &str, [none, idle, armed, owed, single, beside]: [u64; 6]| {
+            kprintln!(
+                "wake {name}{what} ticks: none={none} idle={idle} armed={armed} debt={owed} single={single} beside={beside}"
+            );
+        };
+        // The firing's portion takes its entries out of the heap outside OBJ.
+        match woke {
+            Woke::Fire => print("", holds),
+            Woke::Replies => {
+                print("", ticks);
+                print(" holds", holds);
+            }
+            _ => print("", ticks),
+        }
+    }
+    Ok(())
+}
+
+/// The section of `woken_section`.
+#[cfg(feature = "icount")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Woke {
+    Replies,
+    Continuation,
+    CloseSenders,
+    CloseReceivers,
+    Fire,
+}
+
+/// The longest portion that wakes threads of a crowd of 32 (`Fire`: of
+/// FIRE_PORTION). `kind` 0: no budget; 1: an idle budget each; 2: each
+/// budget used up and its replenishment due, the event in a full heap;
+/// 3: each client owes more than it has left, so the wake arms an event;
+/// 4: a budget of one replenishment each, and a full heap; 5 (`Fire`): one
+/// receiver as in 4, and a budget event of another thread due before its
+/// timer, so that one portion fires both.
+#[cfg(feature = "icount")]
+fn woken_section(woke: Woke, kind: u8) -> Result<(u64, u64), &'static str> {
+    const WOKE: usize = 32;
+    let counts = (
+        process::in_use(),
+        thread::in_use(),
+        channel::in_use(),
+        crate::budget::in_use(),
+        timers::in_use(),
+    );
+    let crowd = match (woke, kind) {
+        (Woke::Fire, 5) => 1,
+        (Woke::Fire, _) => WOKEN,
+        _ => WOKE,
+    };
+    // The thread of kind 5 whose budget event fires beside the timer, after
+    // the crowd in `threads` and `budgets`.
+    let beside = usize::from(kind == 5);
+    let service = process::create_root(QUOTA, 512, CEILING).map_err(|_| "no service")?;
+    let server = process::create_root(QUOTA, 64, CEILING).map_err(|_| "no server")?;
+    let clients = process::create_root(QUOTA, 16, CEILING).map_err(|_| "no clients")?;
+    let mut payers = [None; FIRE_PAYERS];
+    let mut threads = [None; WOKE];
+    let mut budgets = [None; WOKE];
+    let mut r = None;
+    let took = (|| {
+        let second = timer::frequency();
+        let period = if kind >= 2 { second / 20 } else { second };
+        // The heaviest first portion the weights admit, for the wakes that
+        // put an event in (kinds 3 and 4): such threads first, then plain
+        // ones up to the portion, 3 and 8 of the 32 units (heavier than 4
+        // and none), 2 and 2 of the 8 units of the stage Close.
+        let plain = match woke {
+            Woke::Replies | Woke::Continuation => 3..11,
+            Woke::CloseSenders | Woke::CloseReceivers => 2..4,
+            Woke::Fire => 0..0,
+        };
+        // The budgets and the timers first: they take places of the
+        // timers' table.
+        for (i, b) in budgets
+            .iter_mut()
+            .enumerate()
+            .take(if kind == 0 { 0 } else { crowd + beside })
+            .filter(|(i, _)| kind < 3 || !plain.contains(i))
+        {
+            *b = Some(
+                crate::budget::create(
+                    clients,
+                    0,
+                    second / 10_000,
+                    if i == crowd { second / 1_000 } else { period },
+                    1,
+                    if kind >= 4 && i < crowd { 1 } else { 4 },
+                    None,
+                )
+                .map_err(|_| "no budget")?,
+            );
+        }
+        let far = timer::now() + 1_000_000_000;
+        let mut channels = [None; WOKEN];
+        let mut early = [None; WOKEN];
+        if woke == Woke::Fire {
+            for i in 0..WOKEN {
+                let ch = owned_channel(server)?;
+                channels[i] = Some(ch);
+                early[i] = Some(held_timer(server, ch, FIRE_LEVEL, far)?);
+            }
+        }
+        if kind >= 2 {
+            fill_heaps(service, &mut payers)?;
+        }
+        let ch = owned_channel(server)?;
+        if woke == Woke::Replies {
+            r = Some(waiting(server, ch)?);
+        }
+        let mut last = 0;
+        for i in 0..crowd {
+            let t = thread::create(clients, USER_VA, USER_VA, 0, FIRE_LEVEL, Policy::Fifo)
+                .map_err(|_| "no thread")?;
+            threads[i] = Some(t);
+            if let Some(b) = budgets[i] {
+                let _section = crate::obj::lock();
+                crate::budget::bind(t, b).map_err(|_| "a budget did not bind")?;
+            }
+            thread::start(t).map_err(|_| "a thread did not start")?;
+            if woke != Woke::Continuation || kind == 2 {
+                pick(t)?;
+            }
+            if kind == 2 {
+                let at = timer::now() + second / 8_000;
+                // SAFETY: the scheduler's threads are alive.
+                sched::locked(|k| unsafe { k.s.tick(at) });
+                let b = budgets[i].unwrap();
+                last = crate::budget::entry_deadline(b).ok_or("no event")?;
+                if woke != Woke::Continuation {
+                    pick(t)?;
+                }
+            }
+            match woke {
+                Woke::Replies => {
+                    let r = r.expect("a receiver");
+                    let sent = channel::send(t, Via::Channel(ch), Desc::from_send(0).unwrap(), &[]);
+                    check(sent == Ok(Some(r)), "the receiver did not take the request")?;
+                    pick(r)?;
+                    check(
+                        channel::receive(r, ch, true).is_ok(),
+                        "the receiver did not wait",
+                    )?;
+                }
+                Woke::CloseSenders => {
+                    let sent = channel::send(t, Via::Channel(ch), Desc::from_send(0).unwrap(), &[]);
+                    check(sent == Ok(None), "a sender did not wait in the queue")?;
+                }
+                Woke::CloseReceivers => {
+                    channel::receive(t, ch, true).map_err(|_| "a receiver did not wait")?;
+                }
+                Woke::Fire => {
+                    let own = channels[i].expect("a channel");
+                    channel::receive(t, own, true).map_err(|_| "a receiver did not wait")?;
+                }
+                Woke::Continuation => {}
+            }
+            if kind == 3 {
+                let _section = crate::obj::lock();
+                // SAFETY: the thread is alive and waits.
+                sched::locked(|k| unsafe { k.s.owe(t, second / 1_000) });
+            }
+        }
+        if woke == Woke::Continuation {
+            process::control(clients, true, CAUSE).map_err(|_| "stop failed")?;
+            park_crowd(crowd)?;
+        }
+        if kind == 5 {
+            let t = thread::create(clients, USER_VA, USER_VA, 0, FIRE_LEVEL, Policy::Fifo)
+                .map_err(|_| "no thread")?;
+            threads[crowd] = Some(t);
+            let b = budgets[crowd].expect("a budget");
+            {
+                let _section = crate::obj::lock();
+                crate::budget::bind(t, b).map_err(|_| "a budget did not bind")?;
+            }
+            thread::start(t).map_err(|_| "a thread did not start")?;
+            pick(t)?;
+            let at = timer::now() + second / 8_000;
+            // SAFETY: the scheduler's threads are alive.
+            sched::locked(|k| unsafe { k.s.tick(at) });
+            last = crate::budget::entry_deadline(b).ok_or("no event")?;
+        }
+        if woke == Woke::Fire {
+            // The timers come due before the budgets' events, but for kind
+            // 5: there the budget's event comes first.
+            let at = if kind == 5 {
+                last + 1_000
+            } else {
+                timer::now() + 100_000
+            };
+            for (n, t) in early.into_iter().flatten().enumerate() {
+                timers::set(t, at + n as u64, CAUSE).map_err(|_| "a timer was not armed")?;
+            }
+            while timer::now() <= at + 200 {}
+        }
+        while timer::now() <= last + second / 1_000 {}
+        let waiting_now = || {
+            threads
+                .iter()
+                .flatten()
+                .filter(|&&t| thread::waits(t))
+                .count()
+        };
+        // The longest hold of the kind the section is of, from the lock's own
+        // counter: the firing and the stage Replies are judged by it.
+        let held_kind = if woke == Woke::Fire {
+            crate::obj::CLEAN_FIRE
+        } else {
+            crate::obj::CLEAN_PROCESS
+        };
+        let held = crate::obj::swap_hold(held_kind, 0);
+        let took = if woke == Woke::Continuation {
+            process::control(clients, false, CAUSE).map_err(|_| "continue failed")?;
+            let mut took = 0;
+            while cleanup::top().is_some() {
+                let start = timer::now();
+                cleanup::portion();
+                took = took.max(timer::now() - start);
+            }
+            took
+        } else {
+            match woke {
+                Woke::Fire => timers::expire(timer::now()),
+                // SAFETY: the measurement holds the process.
+                _ => {
+                    unsafe { process::end(server, ProcessState::Killed, CAUSE) };
+                }
+            }
+            check(waiting_now() == crowd, "a thread woke before its portion")?;
+            let mut took = 0;
+            for _ in 0..256 {
+                if cleanup::top().is_none() {
+                    break;
+                }
+                let before = waiting_now();
+                let start = timer::now();
+                cleanup::portion();
+                let spent = timer::now() - start;
+                if waiting_now() < before {
+                    took = took.max(spent);
+                }
+            }
+            check(waiting_now() == 0, "a thread did not wake")?;
+            took
+        };
+        let hold = crate::obj::swap_hold(held_kind, 0);
+        crate::obj::swap_hold(held_kind, held.max(hold));
+        if kind >= 3 {
+            for b in budgets.into_iter().take(crowd).flatten() {
+                check(
+                    crate::budget::entry_deadline(b).is_some(),
+                    "a wake armed no event",
+                )?;
+            }
+        }
+        Ok((took, hold))
+    })();
+    for t in threads.into_iter().flatten().chain(r) {
+        // SAFETY: the test's references go, the kernel's first.
+        unsafe {
+            sched::exit(t, CAUSE);
+            thread::release(t, CAUSE);
+        }
+    }
+    for b in budgets.into_iter().flatten() {
+        // SAFETY: the test's reference goes.
+        unsafe { crate::budget::release(b, CAUSE) };
+    }
+    for p in [service, server, clients]
+        .into_iter()
+        .chain(payers.into_iter().flatten())
+    {
+        // SAFETY: the test's reference goes.
+        unsafe { process::release(p, CAUSE) };
+    }
+    cleanup::drain();
+    timer::disarm();
+    let took = took?;
+    check(
+        (
+            process::in_use(),
+            thread::in_use(),
+            channel::in_use(),
+            crate::budget::in_use(),
+            timers::in_use(),
+        ) == counts,
+        "something of the measurement stayed",
+    )?;
+    Ok(took)
 }
 
 /// A new thread of `p` that the scheduler runs: it starts, and it is what
@@ -9580,6 +9907,9 @@ const FIRE_LEVEL: u8 = 10;
 const FIRE_PAYERS: usize = (abi::MAX_SYSTEM_TIMERS as usize).div_ceil(abi::MAX_TIMERS as usize);
 #[cfg(feature = "icount")]
 const WOKEN: usize = timers::FIRE_PORTION;
+/// Channels whose slots hold all the system's timers (abi::MAX_SOURCES each).
+#[cfg(feature = "icount")]
+const HEAP_CHANNELS: usize = 8;
 
 /// The timers of programs in their worst cases under -icount (spec 10,
 /// 15.3), in ticks:
@@ -9715,15 +10045,27 @@ fn heap_ticks(
 ) -> Result<[u64; 4], &'static str> {
     // The full heap still needs eight channels of MAX_SLOTS each even
     // when a stamped firing wakes only seven receivers.
-    let mut channels = [None; kcore::timer::FIRE_PORTION];
-    for (ch, r) in channels.iter_mut().zip(receivers.iter_mut()) {
-        let made = owned_channel(owner)?;
-        *ch = Some(made);
-        *r = Some(waiting(owner, made)?);
-    }
-    #[cfg(feature = "stamps")]
-    for ch in &mut channels[WOKEN..] {
+    let mut channels = [None; HEAP_CHANNELS];
+    for ch in &mut channels {
         *ch = Some(owned_channel(owner)?);
+    }
+    // Each receiver has a budget of one replenishment, so its wake puts an
+    // event into the heap: the costliest wake a firing makes.
+    for (ch, r) in channels.iter().flatten().zip(receivers.iter_mut()) {
+        let t = running(owner)?;
+        *r = Some(t);
+        let second = timer::frequency();
+        let b = crate::budget::create(owner, 0, second / 10_000, second, 1, 1, None)
+            .map_err(|_| "no budget")?;
+        let bound = {
+            let _section = crate::obj::lock();
+            crate::budget::bind(t, b)
+        };
+        // SAFETY: the reference `create` handed out goes; the binding keeps
+        // the budget.
+        unsafe { crate::budget::release(b, CAUSE) };
+        bound.map_err(|_| "a budget did not bind")?;
+        channel::receive(t, *ch, true).map_err(|_| "the receiver did not wait")?;
     }
     let channels = channels.map(|ch| ch.expect("a channel"));
     // The later timers of the heap by the order they go in, so that a
@@ -9743,7 +10085,7 @@ fn heap_ticks(
         let p = process::create_root(QUOTA, 256, CEILING).map_err(|_| "no payer")?;
         *payer = Some(p);
         for j in 0..abi::MAX_TIMERS as usize {
-            if timers::in_use() == abi::MAX_SYSTEM_TIMERS as usize {
+            if timers::in_use() + crate::budget::in_use() == abi::MAX_SYSTEM_TIMERS as usize {
                 match timers::create(p, channels[0], 0, FIRE_LEVEL) {
                     Err(e) => refused = e == Error::LimitReached,
                     // SAFETY: the reference `create` handed out goes, and
@@ -9804,8 +10146,19 @@ fn heap_ticks(
         .iter()
         .flatten()
         .all(|t| unsafe { t.as_ref() }.sched.state() == State::Ready);
+    // SAFETY: the receivers are alive, and their budgets with them.
+    let inserted = receivers.iter().flatten().all(|t| {
+        unsafe { t.as_ref() }
+            .sched
+            .server()
+            .is_some_and(|s| unsafe { s.as_ref() }.holds_event())
+    });
     cleanup::drain();
     check(woke, "a receiver of the heap's timers did not wake")?;
+    check(
+        inserted,
+        "the wake of a receiver put no event into the heap",
+    )?;
     Ok([interrupt, fire, set, cancel])
 }
 
