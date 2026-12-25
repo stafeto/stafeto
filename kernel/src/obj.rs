@@ -119,7 +119,9 @@ pub const fn call_kind(number: u16) -> u64 {
         41 => CALL_DMA_PIN,
         42 => CALL_DMA_UNPIN,
         43 => CALL_MEM_COMMIT,
-        45 | 46 => KIND_DEBUG,
+        // 47 and 48 are the calls of the registers and the memory of a
+        // debugged process, which would take the kinds of two cleanups.
+        45..=48 => KIND_DEBUG,
         n => n as u64,
     }
 }

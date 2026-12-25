@@ -125,6 +125,34 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::debug_a_long_call_goes_on_after_resume,
     ),
     (
+        "debug_a_session_of_oneself_is_refused",
+        calls::debug_a_session_of_oneself_is_refused,
+    ),
+    (
+        "debug_the_end_of_a_process_is_told",
+        calls::debug_the_end_of_a_process_is_told,
+    ),
+    (
+        "debug_two_stops_at_once_both_end",
+        calls::debug_two_stops_at_once_both_end,
+    ),
+    (
+        "debug_a_process_killed_in_the_middle_of_stop",
+        calls::debug_a_process_killed_in_the_middle_of_stop,
+    ),
+    (
+        "debug_a_holder_suspended_in_the_middle_of_stop",
+        calls::debug_a_holder_suspended_in_the_middle_of_stop,
+    ),
+    (
+        "debug_a_cpu_marks_once_for_a_wait",
+        calls::debug_a_cpu_marks_once_for_a_wait,
+    ),
+    (
+        "debug_walks_reach_the_last_thread_and_mapping",
+        calls::debug_walks_reach_the_last_thread_and_mapping,
+    ),
+    (
         "device_tree_matches_qemu_virt",
         device_tree_matches_qemu_virt,
     ),

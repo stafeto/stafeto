@@ -591,7 +591,8 @@ pub enum Call {
     /// process runs on. Number 44 belongs to the watchdog of services.
     DebugAttach = 45,
     /// x0 a session with MANAGE, x1 the action, x2 a thread of the process
-    /// by its number (`INFO_DEBUG_THREAD`) or 0, x3 flags.
+    /// by its number (`INFO_DEBUG_THREAD`) or 0, x3 flags, x4 reserved
+    /// and 0.
     ///
     /// DEBUG_STOP (x2 and x3 0) stops the threads of the process before
     /// their next instruction and returns once none runs in EL0. A thread
@@ -941,6 +942,8 @@ pub enum Source {
     /// The overruns of a time budget: the place its creator gave it
     /// (`budget_create` x5, spec 8); the label of the handle tells which.
     Budget,
+    /// The events of a debug session (`debug_attach`).
+    Debug,
     /// A kind this abi does not know, which a later kernel may return: its
     /// code.
     Unknown(u64),
@@ -957,6 +960,7 @@ impl Source {
             Source::Exit => 4,
             Source::Interrupt => 5,
             Source::Budget => 6,
+            Source::Debug => 7,
             Source::Unknown(code) => code,
         }
     }
@@ -972,6 +976,7 @@ impl Source {
             4 => Source::Exit,
             5 => Source::Interrupt,
             6 => Source::Budget,
+            7 => Source::Debug,
             _ => Source::Unknown(code),
         }
     }
@@ -1297,17 +1302,22 @@ pub const INFO_MSI: u64 = 24;
 /// the number of its thread, in x3 the ESR of a fault or the code of
 /// `process_exit`, in x4 the FAR and in x5 the PC of a fault, and in x6
 /// where the process stands (DEBUG_RUNNING, DEBUG_STOPPING, DEBUG_STOPPED).
-/// The words an event lacks are 0.
+/// The words an event lacks are 0. DEBUG_EVENT_ENDED gives in x2-x5 the
+/// words of `ProcessState`: how the process ended.
 pub const INFO_DEBUG_EVENT: u64 = 25;
 /// DEBUG_THREAD takes a debug session and in x2 a thread number, 0 to begin.
 /// It returns the thread of the process with the smallest number past x2: in
 /// x1 its number, 0 when there is none, in x2 its state (`ThreadState`
-/// code), in x3 its priority and in x4 its CPU.
+/// code), in x3 its priority and in x4 its CPU; x5 and x6 are reserved and
+/// 0. The kernel gives the number of a thread that ended to a new one: a
+/// number names one thread only while the process stands.
 pub const INFO_DEBUG_THREAD: u64 = 26;
 /// DEBUG_MAPPING takes a debug session and in x2 an address. It returns the
 /// first mapping of the process that ends past the address: in x1 its first
 /// address, in x2 its pages, 0 when there is none, in x3 its access
-/// (`Access` code) and in x4 its kind (DEBUG_MEMORY, DEBUG_DEVICE).
+/// (`Access` code) and in x4 its kind (DEBUG_MEMORY, DEBUG_DEVICE,
+/// DEBUG_LAZY, and kinds that come later, which a reader must take); x5 and
+/// x6 are reserved and 0.
 pub const INFO_DEBUG_MAPPING: u64 = 27;
 /// `debug_control` x1: stop the process.
 pub const DEBUG_STOP: u64 = 1;
@@ -1330,7 +1340,7 @@ pub const DEBUG_EVENT_FAULT: u64 = 1;
 pub const DEBUG_EVENT_THREAD_EXIT: u64 = 2;
 /// DEBUG_EVENT x1: a thread called `process_exit`, and the process waits.
 pub const DEBUG_EVENT_PROCESS_EXIT: u64 = 3;
-/// DEBUG_EVENT x1: the process ended (`INFO_PROCESS_STATE` says how).
+/// DEBUG_EVENT x1: the process ended (x2-x5 say how).
 pub const DEBUG_EVENT_ENDED: u64 = 4;
 /// DEBUG_EVENT x6: the threads run.
 pub const DEBUG_RUNNING: u64 = 0;
@@ -1342,6 +1352,9 @@ pub const DEBUG_STOPPED: u64 = 2;
 pub const DEBUG_MEMORY: u64 = 0;
 /// DEBUG_MAPPING x4: a window on a device or memory without a cache.
 pub const DEBUG_DEVICE: u64 = 1;
+/// DEBUG_MAPPING x4: pages of a memory object made with `MEM_LAZY`, which
+/// take their frames on a first touch.
+pub const DEBUG_LAZY: u64 = 2;
 /// Pages one `INFO_MEMORY_PRESENT` names at most.
 pub const PRESENT_PAGES_MAX: u64 = 64;
 /// THREAD_PLACE x5: the CPU is in its idle loop, in the window of its poll or asleep in `wfi`.
@@ -2863,6 +2876,7 @@ mod tests {
             (Source::Exit, 4),
             (Source::Interrupt, 5),
             (Source::Budget, 6),
+            (Source::Debug, 7),
         ];
         for (source, code) in known {
             assert_eq!(source.code(), code);

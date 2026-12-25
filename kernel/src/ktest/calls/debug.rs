@@ -51,7 +51,7 @@ impl Fixture {
 
     fn control(&self, action: u64, thread: u64, flags: u64) -> Result<(), &'static str> {
         self.holder
-            .succeeds_waiting(CONTROL, &[self.session.0, action, thread, flags], &[])
+            .succeeds_waiting(CONTROL, &[self.session.0, action, thread, flags, 0], &[])
     }
 
     fn stop(&self) -> Result<(), &'static str> {
@@ -80,7 +80,13 @@ impl Fixture {
             .holder
             .call(Call::Receive.number(), &[self.channel.0, abi::NO_WAIT]);
         match Error::from_code(got[0]) {
-            None => Ok(got[2]),
+            None => {
+                check(
+                    got[1] >> abi::SOURCE_SHIFT & 0xF == 7,
+                    "the notification does not name a debug session",
+                )?;
+                Ok(got[2])
+            }
             Some(Error::WouldBlock) => Ok(0),
             Some(_) => Err("receive failed"),
         }
@@ -233,25 +239,30 @@ fn attach_cases(c: &Caller, target: &Caller, other: &Caller) -> Result<(), &'sta
         (DEBUG_RESUME, 0, DEBUG_PASS),
         (DEBUG_RESUME, 1, 0),
     ] {
-        c.fails(CONTROL, &[s.0, action, thread, flags], Error::InvalidArgs)?;
+        c.fails(
+            CONTROL,
+            &[s.0, action, thread, flags, 0],
+            Error::InvalidArgs,
+        )?;
     }
-    c.fails(CONTROL, &[p.0, DEBUG_STOP, 0, 0], Error::WrongType)?;
+    c.fails(CONTROL, &[s.0, DEBUG_STOP, 0, 0, 1], Error::InvalidArgs)?;
+    c.fails(CONTROL, &[p.0, DEBUG_STOP, 0, 0, 0], Error::WrongType)?;
     c.fails(
         CONTROL,
-        &[s.0, DEBUG_RESUME, 1000, DEBUG_ONLY],
+        &[s.0, DEBUG_RESUME, 1000, DEBUG_ONLY, 0],
         Error::BadState,
     )?;
     // Running: ONLY needs a stopped process.
     let n = u64::from(thread::number(target.thread));
     c.fails(
         CONTROL,
-        &[s.0, DEBUG_RESUME, n, DEBUG_ONLY],
+        &[s.0, DEBUG_RESUME, n, DEBUG_ONLY, 0],
         Error::BadState,
     )?;
     // PASS needs an event of the thread.
     c.fails(
         CONTROL,
-        &[s.0, DEBUG_RESUME, n, DEBUG_PASS],
+        &[s.0, DEBUG_RESUME, n, DEBUG_PASS, 0],
         Error::BadState,
     )?;
     c.close(s)?;
@@ -259,8 +270,8 @@ fn attach_cases(c: &Caller, target: &Caller, other: &Caller) -> Result<(), &'sta
     let s = c.created(ATTACH, &[p.0, ch.0, LEVEL.into(), 0, 0])?;
     // SAFETY: the handles and the test hold the target.
     unsafe { process::end(target.process, ProcessState::Killed, CAUSE) };
-    c.fails(CONTROL, &[s.0, DEBUG_STOP, 0, 0], Error::BadState)?;
-    c.fails(CONTROL, &[s.0, DEBUG_RESUME, 0, 0], Error::BadState)?;
+    c.fails(CONTROL, &[s.0, DEBUG_STOP, 0, 0, 0], Error::BadState)?;
+    c.fails(CONTROL, &[s.0, DEBUG_RESUME, 0, 0, 0], Error::BadState)?;
     c.close(s)?;
     c.fails(ATTACH, &[p.0, ch.0, LEVEL.into(), 0, 0], Error::BadState)?;
     for h in [p, managed, own, ch, deaf, init] {
@@ -303,7 +314,7 @@ pub fn debug_stop_waits_for_the_mask_alone(_: &Boot) -> Result<(), &'static str>
         use crate::qsbr::counts::{MARKS, RAISED, RINGS};
         let before: [[u32; 3]; arch::cpu::MAX_CPUS] =
             core::array::from_fn(|i| [count(&RINGS, i), count(&RAISED, i), count(&MARKS, i)]);
-        let first = c.call(CONTROL, &[s.0, DEBUG_STOP, 0, 0]);
+        let first = c.call(CONTROL, &[s.0, DEBUG_STOP, 0, 0, 0]);
         let waits = matches!(
             thread::long(c.thread),
             Some(Long::DebugStop { cpus: 0b10, .. })
@@ -760,7 +771,7 @@ pub fn debug_a_stopped_service_stays_stopped_as_its_client_rises(
             let p = holder.insert(Object::Process(h.service), Rights::DEBUG)?;
             let c = holder.created(Call::CreateChannel.number(), &[LEVEL.into(), 0])?;
             let s = holder.created(ATTACH, &[p.0, c.0, LEVEL.into(), 0, 0])?;
-            holder.succeeds_waiting(CONTROL, &[s.0, DEBUG_STOP, 0, 0], &[])?;
+            holder.succeeds_waiting(CONTROL, &[s.0, DEBUG_STOP, 0, 0, 0], &[])?;
             check(park_one()?, "the service did not stop")?;
             sched::set_priority(h.t, 40, Policy::Fifo, false).map_err(|_| "no priority 40")?;
             let state = || thread::info(h.r).0.state;
@@ -768,7 +779,7 @@ pub fn debug_a_stopped_service_stays_stopped_as_its_client_rises(
                 state() == ThreadState::Parked,
                 "the rise of its client let a stopped service go",
             )?;
-            holder.succeeds_waiting(CONTROL, &[s.0, DEBUG_RESUME, 0, 0], &[])?;
+            holder.succeeds_waiting(CONTROL, &[s.0, DEBUG_RESUME, 0, 0, 0], &[])?;
             cleanup::drain();
             check(
                 state() == ThreadState::Ready && level_of(h.r) == 40,
@@ -794,13 +805,13 @@ fn stopped(p: NonNull<Process>) -> Result<(Caller, Handle, Handle), &'static str
     let c = holder.created(Call::CreateChannel.number(), &[LEVEL.into(), 0])?;
     let s = holder.created(ATTACH, &[target.0, c.0, LEVEL.into(), 0, 0])?;
     holder.close(target)?;
-    holder.succeeds_waiting(CONTROL, &[s.0, DEBUG_STOP, 0, 0], &[])?;
+    holder.succeeds_waiting(CONTROL, &[s.0, DEBUG_STOP, 0, 0, 0], &[])?;
     Ok((holder, s, c))
 }
 
 /// RESUME of the session `s`, which goes with its channel `c`.
 fn resumed(holder: Caller, s: Handle, c: Handle) -> Result<(), &'static str> {
-    holder.succeeds_waiting(CONTROL, &[s.0, DEBUG_RESUME, 0, 0], &[])?;
+    holder.succeeds_waiting(CONTROL, &[s.0, DEBUG_RESUME, 0, 0, 0], &[])?;
     cleanup::drain();
     holder.close(s)?;
     holder.close(c)?;
@@ -934,5 +945,226 @@ pub fn debug_a_long_call_goes_on_after_resume(_: &Boot) -> Result<(), &'static s
             )?;
             f.target.close(Handle(got[1]))
         })
+    })
+}
+
+/// A process that holds the session of itself can neither stop nor resume.
+pub fn debug_a_session_of_oneself_is_refused(_: &Boot) -> Result<(), &'static str> {
+    with_fixture(|f| {
+        // SAFETY: the holder's process holds the session.
+        let session = unsafe { f.holder.process.as_ref() }
+            .lookup(f.session, SESSION_RIGHTS, Object::debug)
+            .map_err(|_| "the handle does not name a session")?;
+        let own = f.target.insert(Object::Debug(session), SESSION_RIGHTS)?;
+        for action in [DEBUG_STOP, DEBUG_RESUME] {
+            f.target
+                .fails(CONTROL, &[own.0, action, 0, 0, 0], Error::AccessDenied)?;
+        }
+        f.target.close(own)
+    })
+}
+
+/// The event of an ended process says how it ended.
+pub fn debug_the_end_of_a_process_is_told(_: &Boot) -> Result<(), &'static str> {
+    with_fixture(|f| {
+        // SAFETY: the test holds its target.
+        unsafe { process::end(f.target.process, ProcessState::Killed, CAUSE) };
+        cleanup::drain();
+        let event = f.event()?;
+        check(
+            event.kind == abi::DEBUG_EVENT_ENDED
+                && [event.thread, event.syndrome, event.address, event.pc]
+                    == ProcessState::Killed.to_words(),
+            "the event does not say that the process was killed",
+        )
+    })
+}
+
+/// Goes on with the STOP of each of `callers` until none of them waits.
+fn end_stops(callers: &[&Caller]) -> Result<(), &'static str> {
+    let until = timer::now() + 2 * timer::frequency();
+    for c in callers {
+        while thread::long(c.thread).is_some() && timer::now() < until {
+            crate::qsbr::mark();
+            c.again(CONTROL);
+        }
+        check(thread::long(c.thread).is_none(), "a STOP did not end")?;
+        // SAFETY: the thread is the test's and never runs.
+        let result = unsafe { c.thread.as_ref() }.regs.x[0];
+        check(result == 0, "a STOP failed")?;
+    }
+    Ok(())
+}
+
+/// Two threads of holders stop one process at once: each STOP ends.
+pub fn debug_two_stops_at_once_both_end(_: &Boot) -> Result<(), &'static str> {
+    with_fixture(|f| {
+        // SAFETY: the holder's process holds the session.
+        let session = unsafe { f.holder.process.as_ref() }
+            .lookup(f.session, SESSION_RIGHTS, Object::debug)
+            .map_err(|_| "the handle does not name a session")?;
+        let other = Caller::new()?;
+        let result = (|| {
+            let second = other.insert(Object::Debug(session), SESSION_RIGHTS)?;
+            f.holder.call(CONTROL, &[f.session.0, DEBUG_STOP, 0, 0, 0]);
+            other.call(CONTROL, &[second.0, DEBUG_STOP, 0, 0, 0]);
+            end_stops(&[&f.holder, &other])?;
+            check(
+                f.event()?.state == DEBUG_STOPPED,
+                "the process does not stand after two STOPs",
+            )?;
+            other.close(second)
+        })();
+        other.release();
+        result
+    })
+}
+
+/// The process ends while a STOP waits for the CPUs: the STOP ends, and the
+/// session lets everything go.
+pub fn debug_a_process_killed_in_the_middle_of_stop(_: &Boot) -> Result<(), &'static str> {
+    with_fixture(|f| {
+        f.holder.call(CONTROL, &[f.session.0, DEBUG_STOP, 0, 0, 0]);
+        // SAFETY: the test holds its target.
+        unsafe { process::end(f.target.process, ProcessState::Killed, CAUSE) };
+        end_stops(&[&f.holder])?;
+        check(
+            f.event()?.kind == abi::DEBUG_EVENT_ENDED,
+            "the end of the process was not told",
+        )
+    })
+}
+
+/// The holder is suspended while its STOP waits, and the STOP ends once the
+/// holder goes on.
+pub fn debug_a_holder_suspended_in_the_middle_of_stop(_: &Boot) -> Result<(), &'static str> {
+    with_fixture(|f| {
+        f.holder.call(CONTROL, &[f.session.0, DEBUG_STOP, 0, 0, 0]);
+        process::control(f.holder.process, true, CAUSE).map_err(|_| "no suspension")?;
+        for _ in 0..1000 {
+            crate::qsbr::mark();
+        }
+        process::control(f.holder.process, false, CAUSE).map_err(|_| "no resume")?;
+        cleanup::drain();
+        end_stops(&[&f.holder])?;
+        check(
+            f.event()?.state == DEBUG_STOPPED,
+            "the process does not stand",
+        )
+    })
+}
+
+/// A CPU that a wait names marks one quiescent point for it, however long
+/// the waiting thread takes to look (a holder suspended in the middle of
+/// STOP).
+pub fn debug_a_cpu_marks_once_for_a_wait(_: &Boot) -> Result<(), &'static str> {
+    cleanup::drain();
+    crate::qsbr::quiesce();
+    let me = 1 << arch::cpu::this().index();
+    let mut waits = 0;
+    let result = (|| {
+        for _ in 0..2 {
+            crate::qsbr::begin_wait_in(me);
+            waits += 1;
+            check(crate::qsbr::wanted(), "the CPU of a new wait was not asked")?;
+            crate::qsbr::mark();
+            check(
+                !crate::qsbr::wanted(),
+                "the CPU is asked again for a wait it marked",
+            )?;
+        }
+        // A later epoch that a waiting STOP looks at, for a CPU its own wait
+        // did not name.
+        let epoch = crate::qsbr::begin_wait_in(0);
+        waits += 1;
+        crate::qsbr::kick_in(epoch, me);
+        check(
+            crate::qsbr::wanted(),
+            "the CPU was not asked for a later epoch",
+        )?;
+        crate::qsbr::mark();
+        check(
+            !crate::qsbr::wanted(),
+            "the CPU is asked again for a later epoch it marked",
+        )
+    })();
+    for _ in 0..waits {
+        crate::qsbr::end_wait_in();
+    }
+    result
+}
+
+/// DEBUG_THREAD and DEBUG_MAPPING give every one of the most threads and
+/// mappings a process has, lazy memory with a kind of its own, and zeros past
+/// x4.
+pub fn debug_walks_reach_the_last_thread_and_mapping(_: &Boot) -> Result<(), &'static str> {
+    with_fixture(|f| {
+        let h = &f.holder;
+        let t = h.insert(Object::Process(f.target.process), OWNER_RIGHTS)?;
+        let (object, _) = make_memory(h, 1)?;
+        let lazy = h.created(Call::MemCreate.number(), &[PAGE_SIZE, abi::MEM_LAZY])?;
+        for i in 0..u64::from(abi::MAX_MAPPINGS) {
+            let memory = if i + 1 == u64::from(abi::MAX_MAPPINGS) {
+                lazy
+            } else {
+                object
+            };
+            map_whole(
+                h,
+                t,
+                memory,
+                1,
+                USER_VA + (i as usize) * 2 * PAGE,
+                Access::Read,
+            )?;
+        }
+        let walk =
+            |kind: u64, after: u64| h.call(Call::ObjectInfo.number(), &[f.session.0, kind, after]);
+        let (mut at, mut mappings, mut lazy_kind) = (0, 0, 0);
+        loop {
+            let x = walk(abi::INFO_DEBUG_MAPPING, at);
+            check(x[0] == 0 && x[5] == 0 && x[6] == 0, "DEBUG_MAPPING failed")?;
+            if x[2] == 0 {
+                break;
+            }
+            at = x[1] + x[2] * PAGE_SIZE;
+            mappings += 1;
+            lazy_kind = x[4];
+        }
+        check(
+            mappings == u64::from(abi::MAX_MAPPINGS),
+            "DEBUG_MAPPING did not give every mapping",
+        )?;
+        check(lazy_kind == 2, "lazy memory has no kind of its own")?;
+        let mut threads = [None; abi::MAX_THREADS as usize - 1];
+        for slot in &mut threads {
+            *slot = Some(
+                thread::create(f.target.process, USER_VA, USER_VA, 0, LEVEL, Policy::Fifo)
+                    .map_err(|_| "no thread")?,
+            );
+        }
+        let (mut at, mut count) = (0, 0);
+        let result = loop {
+            let x = walk(abi::INFO_DEBUG_THREAD, at);
+            if x[0] != 0 || x[5] != 0 || x[6] != 0 || (x[1] != 0 && x[1] <= at) {
+                break Err("DEBUG_THREAD failed");
+            }
+            if x[1] == 0 {
+                break check(
+                    count == abi::MAX_THREADS,
+                    "DEBUG_THREAD did not give every thread",
+                );
+            }
+            at = x[1];
+            count += 1;
+        };
+        for thread in threads.into_iter().flatten() {
+            // SAFETY: the test's reference goes; the thread never started.
+            unsafe { thread::release(thread, CAUSE) };
+        }
+        h.close(lazy)?;
+        h.close(object)?;
+        h.close(t)?;
+        result
     })
 }

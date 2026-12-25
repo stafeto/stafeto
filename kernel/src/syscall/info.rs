@@ -117,7 +117,7 @@ fn debug_thread(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
     let s = lookup(thread, a[0], Rights::NONE, Object::debug)?;
     let target = crate::debug::target(s);
     let Some((n, t)) = process::next_thread(target, a[2]) else {
-        return Ok(Values::new(&[0; 4]));
+        return Ok(Values::new(&[0; 6]));
     };
     let (info, ..) = thread::info(t);
     Ok(Values::new(&[
@@ -125,6 +125,8 @@ fn debug_thread(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
         info.state.code(),
         info.priority.into(),
         thread::cpu_of(t) as u64,
+        0,
+        0,
     ]))
 }
 
@@ -133,13 +135,15 @@ fn debug_thread(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
 fn debug_mapping(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
     let s = lookup(thread, a[0], Rights::NONE, Object::debug)?;
     let found = process::next_mapping(crate::debug::target(s), a[2]);
-    let words = found.map_or([0; 4], |(start, pages, access, object)| {
+    let words = found.map_or([0; 6], |(start, pages, access, object)| {
         let kind = if memory::is_window(object) || memory::is_write_combined(object) {
             abi::DEBUG_DEVICE
+        } else if memory::is_lazy(object) {
+            abi::DEBUG_LAZY
         } else {
             abi::DEBUG_MEMORY
         };
-        [start, pages, access as u64, kind]
+        [start, pages, access as u64, kind, 0, 0]
     });
     Ok(Values::new(&words))
 }

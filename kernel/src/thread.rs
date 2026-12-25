@@ -442,9 +442,9 @@ pub fn mark_ended(t: NonNull<Thread>) -> bool {
     // SAFETY: as above.
     unsafe {
         let n = &mut (*t.as_ptr()).numbers;
-        let held = n.flags.load(Relaxed) & HELD != 0;
-        set_flags(t, HELD, false);
-        held
+        let flags = n.flags.load(Relaxed);
+        n.flags.store(flags & !HELD, Relaxed);
+        flags & HELD != 0
     }
 }
 
@@ -1087,8 +1087,8 @@ pub unsafe fn drop_long(t: NonNull<Thread>, cause: u8) {
         Some(Long::Quiet { .. }) => crate::qsbr::end_wait(),
         // The reply was made, and the receive goes with the thread's end.
         Some(Long::Receive(_) | Long::Pass { .. }) => {}
-        Some(Long::DebugStop { session, cpus, .. }) => {
-            crate::qsbr::end_wait_in(u32::from(cpus));
+        Some(Long::DebugStop { session, .. }) => {
+            crate::qsbr::end_wait_in();
             // SAFETY: the call held a reference to the session, which goes.
             unsafe { crate::debug::unref(session, cause) };
         }

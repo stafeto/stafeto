@@ -68,6 +68,7 @@ enum Control {
 
 fn control(thread: NonNull<Thread>, a: &Args) -> Result<Control, Error> {
     let (action, number, flags) = (a[1], a[2], a[3]);
+    reserved_arg(a[4])?;
     match action {
         abi::DEBUG_STOP if number == 0 && flags == 0 => {}
         abi::DEBUG_RESUME
@@ -76,6 +77,10 @@ fn control(thread: NonNull<Thread>, a: &Args) -> Result<Control, Error> {
         _ => return Err(Error::InvalidArgs),
     }
     let s = lookup(thread, a[0], Rights::MANAGE, Object::debug)?;
+    // A process cannot stop itself: the STOP would wait for good.
+    if debug::target(s) == caller(thread) {
+        return Err(Error::AccessDenied);
+    }
     if action == abi::DEBUG_RESUME {
         debug::resume(s, number, flags, cause(thread))?;
         return Ok(Control::Done);
@@ -96,7 +101,8 @@ fn control(thread: NonNull<Thread>, a: &Args) -> Result<Control, Error> {
     })
 }
 
-/// debug_control(x0 session with MANAGE, x1 action, x2 thread, x3 flags). A
+/// debug_control(x0 session with MANAGE, x1 action, x2 thread, x3 flags, x4
+/// reserved and 0). ACCESS_DENIED for a process that holds its own session. A
 /// STOP that waits for other CPUs is a long call (`Long::DebugStop`), which
 /// writes its result once they passed.
 #[inline(never)]
@@ -113,7 +119,9 @@ pub(super) fn debug_control(thread: NonNull<Thread>, a: &Args) {
 /// a CPU that has not answered by `limit` stops the kernel.
 pub(super) fn stop_wait(thread: NonNull<Thread>, session: NonNull<debug::Session>, cpus: u8) {
     let cpus = u32::from(cpus);
-    let (epoch, limit) = debug::wait_of(session);
+    // The pair is read in one section: another STOP writes both, and the
+    // epoch of one with the limit of another would call a CPU lost.
+    let (epoch, limit) = objects(|| debug::wait_of(session));
     // A RESUME of another thread ends the wait (epoch 0, which every CPU
     // passed).
     if !qsbr::passed_in(epoch, cpus) {
@@ -125,7 +133,7 @@ pub(super) fn stop_wait(thread: NonNull<Thread>, session: NonNull<debug::Session
         return restart(thread);
     }
     objects(|| {
-        qsbr::end_wait_in(cpus);
+        qsbr::end_wait_in();
         thread::end_long(thread);
         debug::waited(session);
         // SAFETY: the call held a reference to the session, which goes.

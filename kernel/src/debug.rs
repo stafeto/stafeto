@@ -284,16 +284,11 @@ pub fn stop(s: NonNull<Session>, cause: u8) -> Result<Stopped, Error> {
 }
 
 /// What a waiting STOP looks at: the epoch and the limit of the latest one.
-/// No section: the fields are written under OBJ before the call that reads
-/// them starts over, and a stale value only makes the call look once more.
+/// The caller holds OBJ.
 pub fn wait_of(s: NonNull<Session>) -> (u64, u64) {
-    // SAFETY: the waiting call holds a reference; only the fields are read.
-    unsafe {
-        (
-            core::ptr::read_volatile(&raw const (*s.as_ptr()).epoch),
-            core::ptr::read_volatile(&raw const (*s.as_ptr()).limit),
-        )
-    }
+    // SAFETY: the waiting call holds a reference; OBJ is held.
+    let f = unsafe { fields(s) };
+    (f.epoch, f.limit)
 }
 
 /// The wait of a STOP is over: the process stands, unless a RESUME took
@@ -420,8 +415,8 @@ unsafe fn raise(s: NonNull<Session>, event: DebugEvent, cause: u8) {
 pub fn fault(t: NonNull<Thread>, syndrome: u64, far: u64, pc: u64) -> bool {
     // SAFETY: the running thread is alive and holds its process.
     let p = unsafe { t.as_ref() }.process();
-    let passed = thread::take_pass(t);
     let _section = crate::obj::lock();
+    let passed = thread::take_pass(t);
     let Some(s) = of(p) else {
         return false;
     };
@@ -517,9 +512,15 @@ pub fn event(s: NonNull<Session>) -> DebugEvent {
     // SAFETY: the caller's handle holds the session; OBJ is held.
     let f = unsafe { fields(s) };
     if process::check_alive(f.target).is_err() {
+        // SAFETY: the session holds the shell of its process.
+        let [thread, syndrome, address, pc] = unsafe { f.target.as_ref() }.state().to_words();
         return DebugEvent {
             kind: abi::DEBUG_EVENT_ENDED,
-            ..DebugEvent::default()
+            thread,
+            syndrome,
+            address,
+            pc,
+            state: 0,
         };
     }
     DebugEvent {

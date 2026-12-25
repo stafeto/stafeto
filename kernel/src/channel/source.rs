@@ -45,7 +45,7 @@ impl Owner {
             Owner::Timer(_) => abi::Source::Timer,
             Owner::Irq(_) => abi::Source::Interrupt,
             Owner::Budget(_) => abi::Source::Budget,
-            Owner::Debug(_) => abi::Source::Session,
+            Owner::Debug(_) => abi::Source::Debug,
             Owner::Thread(_) => unreachable!("a thread's slot carries no notification"),
         }
     }

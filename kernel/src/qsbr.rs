@@ -17,7 +17,10 @@
 use crate::arch::cpu::{self, MAX_CPUS};
 use crate::local::local;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use core::sync::atomic::{
+    AtomicU32, AtomicU64,
+    Ordering::{Acquire, Relaxed, Release},
+};
 use kcore::must::Must;
 use kcore::qsbr::Grace;
 
@@ -39,8 +42,10 @@ static PENDING: AtomicU32 = AtomicU32::new(0);
 /// One wait for a set of CPUs in PENDING.
 const MASKED: u32 = 1 << 16;
 
-/// For each CPU the waits for a set of CPUs that name it.
-static WAITED: [AtomicU32; MAX_CPUS] = [const { AtomicU32::new(0) }; MAX_CPUS];
+/// For each CPU the latest epoch a wait for a set of CPUs that names it
+/// began at: the CPU marks one point for it, however long the waiting thread
+/// takes to look.
+static NEEDED: [AtomicU64; MAX_CPUS] = [const { AtomicU64::new(0) }; MAX_CPUS];
 
 /// What a retired object keeps for the list: its link, its epoch and what
 /// frees it. An object that is retired has one.
@@ -122,7 +127,7 @@ pub fn wanted() -> bool {
         return true;
     }
     let me = cpu::this().index();
-    let named = WAITED[me].load(Relaxed) != 0;
+    let named = !GRACE.cpu_passed(me, NEEDED[me].load(Acquire));
     #[cfg(feature = "ktest")]
     if named {
         counts::MARKS[me].fetch_add(1, Relaxed);
@@ -259,26 +264,21 @@ fn named(cpus: u32) -> u32 {
 }
 
 /// `begin_wait` for the CPUs of `cpus` alone, one bit for a CPU: the others
-/// get no interrupt and mark nothing for it. Ends with `end_wait_in` of the
-/// same set.
+/// get no interrupt and mark nothing for it. Ends with `end_wait_in`.
 pub fn begin_wait_in(cpus: u32) -> u64 {
-    for cpu in set(named(cpus)) {
-        WAITED[cpu].fetch_add(1, Relaxed);
-        #[cfg(feature = "ktest")]
-        counts::RAISED[cpu].fetch_add(1, Relaxed);
-    }
     PENDING.fetch_add(MASKED, Relaxed);
     let epoch = GRACE.retire();
-    kick_in(epoch, cpus);
+    #[cfg(feature = "ktest")]
+    for cpu in set(named(cpus)) {
+        counts::RAISED[cpu].fetch_add(1, Relaxed);
+    }
+    kick_in(epoch, named(cpus));
     epoch
 }
 
-/// The wait that `begin_wait_in` began for `cpus` is over.
-pub fn end_wait_in(cpus: u32) {
+/// A wait that `begin_wait_in` began is over.
+pub fn end_wait_in() {
     PENDING.fetch_sub(MASKED, Relaxed);
-    for cpu in set(named(cpus)) {
-        WAITED[cpu].fetch_sub(1, Relaxed);
-    }
 }
 
 /// Whether every CPU of `cpus` passed a quiescent point since `epoch`.
@@ -286,7 +286,9 @@ pub fn passed_in(epoch: u64, cpus: u32) -> bool {
     GRACE.passed_in(epoch, cpus)
 }
 
-/// `kick` for the CPUs of `cpus` that have not passed a point since `epoch`.
+/// `kick` for the CPUs of `cpus` that have not passed a point since `epoch`,
+/// which they mark once: a waiting STOP may look at the epoch of a later one,
+/// whose caller's CPU it names and that STOP did not.
 pub fn kick_in(epoch: u64, cpus: u32) {
     let all = cfg!(feature = "break-debug-kick-all");
     let me = cpu::this().index();
@@ -296,7 +298,11 @@ pub fn kick_in(epoch: u64, cpus: u32) {
         cpus
     };
     for other in set(cpus) {
-        if other != me && (all || !GRACE.cpu_passed(other, epoch)) {
+        let passed = GRACE.cpu_passed(other, epoch);
+        if !passed {
+            NEEDED[other].fetch_max(epoch, Release);
+        }
+        if other != me && (all || !passed) {
             #[cfg(feature = "ktest")]
             counts::RINGS[other].fetch_add(1, Relaxed);
             crate::idle::ring(other);
