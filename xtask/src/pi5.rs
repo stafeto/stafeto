@@ -469,6 +469,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut break_power = false;
     if args.iter().any(|a| a == "--release-image") {
         crate::armed::refuse_off("pi5 --release-image")?;
+        crate::low_lpi::refuse("pi5 --release-image")?;
         let out = match args {
             [_] => target_dir().join("pi5-release"),
             [first, flag, dir] if first == "--release-image" && flag == "--out" => {

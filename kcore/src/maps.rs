@@ -32,14 +32,17 @@ pub struct Mapping<T> {
     /// MAP_READ, MAP_WRITE and MAP_EXEC of the handle it was made through:
     /// how far `mem_protect` may take it (spec 5.2).
     pub rights: Rights,
-    busy: bool,
+    /// 1 while a long call works on it. A byte, as `protecting`: with no
+    /// bool in the entry the empty place of the table is marked in `object`,
+    /// and a walk tests a place with one load and one branch.
+    busy: u8,
     /// What the pages of a lazy object get when a touch gives them frames
     /// (abi::Access, spec 7.4): the access of the mapping, which mem_protect
     /// changes. An eager object's pages carry their access in the tables.
     access: u8,
     /// The busy call is a mem_protect: a touch of a lazy page in the mapping
     /// takes its frame with the access the call gave it (`set_protecting`).
-    protecting: bool,
+    protecting: u8,
     /// The access the mapping had when the busy mem_protect began, which an
     /// abandoned call puts back (`restore_access`).
     before: u8,
@@ -54,9 +57,9 @@ impl<T> Mapping<T> {
             pages,
             offset,
             rights,
-            busy: false,
+            busy: 0,
             access: abi::Access::ReadWrite as u8,
-            protecting: false,
+            protecting: 0,
             before: abi::Access::ReadWrite as u8,
         }
     }
@@ -79,12 +82,12 @@ impl<T> Mapping<T> {
 
     /// Whether a long call works on it.
     pub fn is_busy(&self) -> bool {
-        self.busy
+        self.busy != 0
     }
 
     /// Whether the long call that works on it is a mem_protect.
     pub fn is_protecting(&self) -> bool {
-        self.busy && self.protecting
+        self.busy != 0 && self.protecting != 0
     }
 
     /// Whether it shares a page with `pages` pages from `start`.
@@ -134,6 +137,26 @@ impl<T: Copy> Maps<T> {
         } else {
             Ok(())
         }
+    }
+
+    /// Whether a mapping, busy or not, holds the page of `va`, a page
+    /// boundary: `check_free` for one page, with one compare a place and four
+    /// places a turn. thread_create asks it for a buffer under `OBJ`, and
+    /// the walk of a full table is the longest part of its section.
+    pub fn holds_page(&self, va: u64) -> bool {
+        const { ::core::assert!(MAX_MAPPINGS.is_multiple_of(4)) };
+        let holds = |m: &Option<Mapping<T>>| {
+            m.as_ref()
+                .is_some_and(|m| va.wrapping_sub(m.start) < u64::from(m.pages) << crate::PAGE_SHIFT)
+        };
+        let (turns, _) = self.entries.as_chunks::<4>();
+        turns.iter().any(|[a, b, c, d]| {
+            holds(a)
+                || holds(b)
+                || holds(c)
+                // The break: the walk leaves the fourth place of each turn out.
+                || !cfg!(feature = "break-maps-page-turn") && holds(d)
+        })
     }
 
     /// Puts `mapping` in the table and returns its index; LIMIT_REACHED
@@ -221,7 +244,7 @@ impl<T: Copy> Maps<T> {
     /// (spec 7.7).
     pub fn find_idle(&self, start: u64, pages: u64) -> Result<usize, Error> {
         let index = self.find(start, pages)?;
-        if self.get(index).busy {
+        if self.get(index).busy != 0 {
             return Err(Error::BadState);
         }
         Ok(index)
@@ -262,9 +285,9 @@ impl<T: Copy> Maps<T> {
     /// idle once the call ended.
     pub fn set_busy(&mut self, index: usize, busy: bool) {
         let m = self.entries[index].as_mut().must("a mapping at the index");
-        m.busy = busy;
+        m.busy = u8::from(busy);
         if !busy {
-            m.protecting = false;
+            m.protecting = 0;
         }
     }
 
@@ -275,7 +298,7 @@ impl<T: Copy> Maps<T> {
         let m = self.entries[index].as_mut().must("a mapping at the index");
         m.before = m.access;
         m.access = access as u8;
-        m.protecting = true;
+        m.protecting = 1;
     }
 
     /// Gives the mapping at `index` the access it had when `set_protecting`
@@ -307,7 +330,7 @@ impl<T: Copy> Maps<T> {
         if start < m.start || end > m.end() {
             return Err(Error::InvalidArgs);
         }
-        if m.busy {
+        if m.busy != 0 {
             return Err(Error::BadState);
         }
         let before = ((start - m.start) >> PAGE_SHIFT) as u32;
@@ -328,7 +351,7 @@ impl<T: Copy> Maps<T> {
             start,
             pages: pages as u32,
             offset: m.offset + before,
-            busy: true,
+            busy: 1,
             ..m
         };
         if before != 0 {
@@ -359,7 +382,7 @@ impl<T: Copy> Maps<T> {
             return Some(self.remove(index).object);
         }
         m.pages = pages;
-        m.busy = false;
+        m.busy = 0;
         None
     }
 
@@ -376,7 +399,7 @@ impl<T: Copy> Maps<T> {
         m.start += u64::from(pages) << PAGE_SHIFT;
         m.offset += pages;
         m.pages -= pages;
-        m.busy = false;
+        m.busy = 0;
         None
     }
 
@@ -420,7 +443,53 @@ mod tests {
     fn mapping_table_fits_one_page() {
         assert_eq!(core::mem::size_of::<Mapping<NonNull<u8>>>(), 32);
         assert_eq!(core::mem::size_of::<Maps<NonNull<u8>>>(), 4096);
-        assert_eq!(core::mem::size_of::<Maps<u32>>(), 4096);
+        // A type of object with a niche, as the pointer of the kernel: the
+        // mark of an empty place takes no room of its own.
+        assert_eq!(core::mem::size_of::<Maps<core::num::NonZeroU32>>(), 4096);
+    }
+
+    /// `holds_page` against a model that looks at every page of every
+    /// mapping: tables empty, with holes and full, the pages before, first,
+    /// last and just after each mapping, and the lowest and highest
+    /// addresses.
+    #[test]
+    fn holds_page_matches_the_mappings() {
+        const TOP: u64 = (1 << 48) - PAGE;
+        let mut maps = Maps::new();
+        let mut model: Vec<(usize, u64, u64)> = Vec::new();
+        let check = |maps: &Maps<u32>, model: &[(usize, u64, u64)]| {
+            let mut pages = vec![0, PAGE, TOP - PAGE, TOP, TOP + PAGE, u64::MAX - PAGE + 1];
+            for &(_, start, len) in model {
+                let end = start + len * PAGE;
+                pages.extend([start.wrapping_sub(PAGE), start, end - PAGE, end]);
+            }
+            for va in pages {
+                let held = model
+                    .iter()
+                    .any(|&(_, start, len)| (0..len).any(|i| start + i * PAGE == va));
+                assert_eq!(maps.holds_page(va), held, "page {va:#x}");
+            }
+        };
+        check(&maps, &model);
+        for i in 0..MAX_MAPPINGS as u64 {
+            // Mappings of 1 to 3 pages with a free page after each, one at
+            // address 0 and one at the top of the lower half.
+            let len = 1 + i % 3;
+            let start = if i == 127 {
+                TOP - (len - 1) * PAGE
+            } else {
+                i * 4 * PAGE
+            };
+            let at = maps.insert(mapping(start, len as u32, 1)).unwrap();
+            model.push((at, start, len));
+            check(&maps, &model);
+        }
+        // Holes, the fourth place of a turn among them.
+        for at in (0..MAX_MAPPINGS).step_by(3) {
+            maps.remove(at);
+            model.retain(|&(i, ..)| i != at);
+            check(&maps, &model);
+        }
     }
 
     #[test]
@@ -648,7 +717,7 @@ mod tests {
         assert_eq!(maps.shrink_to(i, 4), None);
         let m = *maps.get(i);
         assert_eq!(
-            (m.start, m.pages, m.offset, m.busy),
+            (m.start, m.pages, m.offset, m.is_busy()),
             (0x10 * PAGE, 4, 3, false)
         );
         assert_eq!(maps.find_idle(0x10 * PAGE, 4), Ok(i));
@@ -668,7 +737,7 @@ mod tests {
         assert_eq!(maps.drop_prefix(i, 4), None);
         let m = *maps.get(i);
         assert_eq!(
-            (m.start, m.pages, m.offset, m.busy),
+            (m.start, m.pages, m.offset, m.is_busy()),
             (0x14 * PAGE, 6, 7, false)
         );
         assert_eq!(maps.find_idle(0x14 * PAGE, 6), Ok(i));

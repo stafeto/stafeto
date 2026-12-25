@@ -166,7 +166,7 @@ pub struct Process {
     share_payer: Option<NonNull<Process>>,
     /// The CPUs its threads run on (`process_create` x8), a subset of its
     /// creator's, unchanged for life (spec 8).
-    cpus: u8,
+    cpus: u64,
     /// The pages of `pools` and the list pages that name them, each
     /// charged to `quota`: they go back at the stage Shell (spec 7.8).
     pages: PageLog,
@@ -404,12 +404,12 @@ struct Grant {
     threads: u32,
     timers: u32,
     payer: Option<NonNull<Process>>,
-    cpus: u8,
+    cpus: u64,
 }
 
 /// The mask of the CPUs that are up.
-fn all_cpus() -> u8 {
-    ((1u32 << crate::smp::cpus()) - 1) as u8
+fn all_cpus() -> u64 {
+    abi::first_cpus(crate::smp::cpus())
 }
 
 /// The grant of a root: every thread number and every timer place of the
@@ -677,7 +677,7 @@ pub fn create_child_with(
     handle_limit: u32,
     ceiling: u8,
     shares: (u32, u32),
-    cpus: u8,
+    cpus: u64,
 ) -> Result<NonNull<Process>, Error> {
     let cpus = if cpus == 0 { self::cpus(parent) } else { cpus };
     assert!(
@@ -794,7 +794,7 @@ pub fn shares(process: NonNull<Process>) -> abi::ProcessShares {
 
 /// The CPUs the threads of `process` run on (spec 8): unchanged for life,
 /// read without a lock.
-pub fn cpus(process: NonNull<Process>) -> u8 {
+pub fn cpus(process: NonNull<Process>) -> u64 {
     // SAFETY: the caller holds a reference to the process; the field never
     // changes.
     unsafe { (*process.as_ptr()).cpus }

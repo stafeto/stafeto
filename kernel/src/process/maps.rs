@@ -226,7 +226,7 @@ fn make_table(target: NonNull<Process>) -> Result<bool, Error> {
 pub fn in_mapping(process: NonNull<Process>, va: usize) -> bool {
     // SAFETY: the caller holds a reference to the process; only the table
     // is read.
-    unsafe { table(process) }.is_some_and(|t| t.check_free(va as u64, 1).is_err())
+    unsafe { table(process) }.is_some_and(|t| t.holds_page(va as u64))
 }
 
 /// The entry of mem_map, steps (5) and (6), `mapping`: INVALID_ARGS when its

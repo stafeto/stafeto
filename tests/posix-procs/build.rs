@@ -43,6 +43,7 @@ fn main() {
     println!("cargo:rerun-if-changed=cleanup.c");
     println!("cargo:rerun-if-changed=jobs.c");
     println!("cargo:rerun-if-changed=faults.c");
+    println!("cargo:rerun-if-changed=fork-stop.c");
     println!("cargo:rerun-if-changed=timers.c");
     println!("cargo:rerun-if-changed=libc.c");
     println!("cargo:rerun-if-changed=accounts.c");

@@ -88,8 +88,19 @@ impl Caller {
     /// A caller whose process has a table of `limit` handles and priority
     /// ceiling `ceiling`; its thread is FIFO at 10.
     fn with_limit(limit: u32, ceiling: u8) -> Result<Caller, &'static str> {
-        let process = process::create_root(QUOTA, limit, ceiling).map_err(|_| "no process")?;
-        match thread::create(process, USER_VA, USER_VA, 0, 10, Policy::Fifo) {
+        Caller::with_quota(QUOTA, limit, ceiling, 10)
+    }
+
+    /// As `with_limit`, with a quota of `quota` bytes and the thread FIFO at
+    /// `priority`.
+    fn with_quota(
+        quota: u64,
+        limit: u32,
+        ceiling: u8,
+        priority: u8,
+    ) -> Result<Caller, &'static str> {
+        let process = process::create_root(quota, limit, ceiling).map_err(|_| "no process")?;
+        match thread::create(process, USER_VA, USER_VA, 0, priority, Policy::Fifo) {
             Ok(thread) => Ok(Caller { process, thread }),
             Err(_) => {
                 // SAFETY: the process is the test's, and nothing uses it afterwards.
@@ -213,6 +224,198 @@ impl Caller {
         kprintln!("call {number} with {args:x?}: x0-x9 are {got:x?}, expected {want:x?}");
         Err("a system call returned other registers")
     }
+}
+
+/// The levels of the tests of a child's memory under busy work (#1272): the
+/// parent's thread, a thread that stays ready between, and a low level.
+const PARENT_LEVEL: u8 = 40;
+const BUSY_LEVEL: u8 = 20;
+const LOW_LEVEL: u8 = 5;
+/// Pages of the child's pools, which its shell gives back.
+const SHELL_PAGES: usize = 60;
+
+/// The portions the CPU runs while a thread stays ready at BUSY_LEVEL: the
+/// cleanup goes before a ready thread only at its level or above
+/// (kcore::sched::Scheduler::pick).
+fn portions_above_busy() {
+    while cleanup::top().is_some_and(|top| top >= BUSY_LEVEL) {
+        cleanup::portion();
+    }
+}
+
+/// A spawn of a child with `quota` bytes: its handle, or x0 of the refusal.
+fn spawn(c: &Caller, quota: u64) -> Result<Handle, u64> {
+    let got = c.call(
+        Call::ProcessCreate.number(),
+        &[quota, 16, 20, 0, 0, 0, 0, 0, 0],
+    );
+    if got[0] == 0 {
+        Ok(Handle(got[1]))
+    } else {
+        Err(got[0])
+    }
+}
+
+/// The teardown of `p`, whose handle the test holds, runs up to its shell.
+fn run_to_shell(p: NonNull<Process>) {
+    while process::progress(p).0 != Stage::Shell {
+        cleanup::portion();
+    }
+}
+
+/// One child of a parent at the edge of its quota: all of the parent's free
+/// memory goes to the child, which ends at the parent's level or, by
+/// `end`, lower, and its teardown runs up to the shell. With `third` another
+/// holder keeps a channel the child paid for; the parent closes its handle of
+/// the child, and the holder lets the channel go at LOW_LEVEL. A thread at
+/// BUSY_LEVEL is ready from before the last reference goes. Gives whether the
+/// parent's next spawn of the same size went through at once. Nothing of the
+/// child stays at the end.
+fn child_at_the_edge(c: &Caller, end: u8, third: bool) -> Result<bool, &'static str> {
+    let n = Call::ProcessCreate.number();
+    // The page of the parent's shells and its table are paid from here on.
+    let first = c.created(n, &[CHILD_QUOTA, 16, 20, 0, 0, 0, 0, 0, 0])?;
+    c.succeeds(Call::HandleClose.number(), &[first.0], &[])?;
+    cleanup::drain();
+    let before = process::quota(c.process).used();
+    let left = process::quota(c.process).limit() - before;
+    let child = spawn(c, left).map_err(|_| "a child with all that was left was not made")?;
+    let p = child_of(c, child)?;
+    process::fill_measurement_pages(p, SHELL_PAGES).map_err(|_| "the pages did not go in")?;
+    let channels = channel::in_use();
+    let held = if third {
+        Some(channel::create(p, 1).map_err(|_| "no channel")?)
+    } else {
+        None
+    };
+    check(
+        spawn(c, left) == Err(Error::NoMemory.code()),
+        "the parent is not at the edge of its quota",
+    )?;
+    // SAFETY: the handle holds the child.
+    unsafe { process::end(p, ProcessState::Killed, end) };
+    run_to_shell(p);
+    c.succeeds(Call::HandleClose.number(), &[child.0], &[])?;
+    if let Some(h) = held {
+        // SAFETY: the reference `create` handed out goes.
+        unsafe { channel::release(h, Rights::NONE, LOW_LEVEL) };
+        // The channel's own cleanup runs before the busy thread arrives.
+        while channel::in_use() != channels {
+            cleanup::portion();
+        }
+    }
+    portions_above_busy();
+    let again = spawn(c, left);
+    let through = again.is_ok();
+    if let Ok(h) = again {
+        c.succeeds(Call::HandleClose.number(), &[h.0], &[])?;
+    }
+    cleanup::drain();
+    check(
+        process::quota(c.process).used() == before,
+        "the child's quota did not come back once the busy thread went",
+    )?;
+    Ok(through)
+}
+
+/// A parent has the quota of an ended child back at once, a thread between
+/// their levels staying ready, when it closes its handle last, and when a
+/// third holder lets go last at a low level of a child that ended at the
+/// parent's level (#1272).
+pub fn a_parent_gets_the_memory_of_an_ended_child_under_busy_work(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    let processes = process::in_use();
+    let parent = Caller::with_quota(2 << 20, 16, CEILING, PARENT_LEVEL)?;
+    let cases = (|| {
+        Ok::<_, &'static str>([
+            child_at_the_edge(&parent, PARENT_LEVEL, false)?,
+            child_at_the_edge(&parent, LOW_LEVEL, false)?,
+            child_at_the_edge(&parent, PARENT_LEVEL, true)?,
+        ])
+    })();
+    parent.release();
+    let [same, low, third] = cases?;
+    check(
+        process::in_use() == processes,
+        "a process of the test stayed",
+    )?;
+    check(
+        same,
+        "a parent that closed last did not have its memory back",
+    )?;
+    check(
+        low,
+        "a parent that closed last lacked the memory of a child ended low",
+    )?;
+    check(
+        third,
+        "the shell of a child stayed low after a third holder let go",
+    )
+}
+
+/// The level of the top of the cleanup queue once the last reference to the
+/// shell of a child of `c` went: the child ends at `end`, its teardown runs
+/// up to the shell, with `hasten` the caller kills the ended process again at
+/// that level, the caller closes its handle, and another holder of the shell
+/// lets go last, at `last`.
+fn shell_queued_at(
+    c: &Caller,
+    end: u8,
+    hasten: Option<u8>,
+    last: u8,
+) -> Result<Option<u8>, &'static str> {
+    let child = spawn(c, CHILD_QUOTA).map_err(|_| "no child")?;
+    let p = child_of(c, child)?;
+    process::retain_shell(p);
+    // SAFETY: the handle holds the child.
+    unsafe { process::end(p, ProcessState::Killed, end) };
+    run_to_shell(p);
+    if let Some(level) = hasten {
+        c.succeeds(Call::ProcessKill.number(), &[child.0, level.into()], &[])?;
+    }
+    c.succeeds(Call::HandleClose.number(), &[child.0], &[])?;
+    let early = cleanup::top();
+    // SAFETY: the test's reference to the shell goes.
+    unsafe { process::release_shell(p, last) };
+    let top = cleanup::top();
+    cleanup::drain();
+    check(early.is_none(), "a shell that is held was queued")?;
+    Ok(top)
+}
+
+/// The shell of an ended process is queued at the higher of R and the level
+/// of its last reference (#1272): R above it, R below it, and R raised by
+/// process_kill on the ended process.
+pub fn a_shell_is_queued_no_lower_than_the_teardown(_: &Boot) -> Result<(), &'static str> {
+    let processes = process::in_use();
+    let parent = Caller::with_quota(2 << 20, 16, CEILING, PARENT_LEVEL)?;
+    cleanup::drain();
+    let cases = (|| {
+        Ok::<_, &'static str>([
+            shell_queued_at(&parent, BUSY_LEVEL, None, LOW_LEVEL)?,
+            shell_queued_at(&parent, LOW_LEVEL, None, BUSY_LEVEL)?,
+            shell_queued_at(&parent, LOW_LEVEL, Some(BUSY_LEVEL), LOW_LEVEL)?,
+        ])
+    })();
+    parent.release();
+    let [teardown, last, hastened] = cases?;
+    check(
+        process::in_use() == processes,
+        "a process of the test stayed",
+    )?;
+    check(
+        teardown == Some(BUSY_LEVEL),
+        "the shell stood below the level of the teardown",
+    )?;
+    check(
+        last == Some(BUSY_LEVEL),
+        "the shell stood below the level of its last reference",
+    )?;
+    check(
+        hastened == Some(BUSY_LEVEL),
+        "process_kill of an ended process did not raise its shell",
+    )
 }
 
 /// `args` followed by marks up to x9: a register the call must not write
@@ -3840,6 +4043,15 @@ pub fn upcall_return_keeps_unimplemented_flags_off(_: &Boot) -> Result<(), &'sta
     })
 }
 
+/// Waits until the counter reads later than `start`, so that an interval
+/// that begins after this call has a later start. An emulator's counter may
+/// move in steps of a microsecond, which a short path of the kernel fits in.
+fn counter_past(start: u64) {
+    while timer::now() <= start {
+        core::hint::spin_loop();
+    }
+}
+
 /// A long call polls for an interrupt between two portions (spec 7.7);
 /// that poll ends the interval of its entry (KERNEL_STATS x9) and the next
 /// portion starts one of its own: in `run_portions` on the call's own
@@ -3852,6 +4064,7 @@ pub fn long_call_polls_end_the_entry_interval(_: &Boot) -> Result<(), &'static s
         let begun = timer::now();
         sched::entry_started();
         let initial_start = sched::entry_timing().0;
+        counter_past(initial_start);
         let made = make_memory(c, 20);
         let whole = timer::now() - begun;
         let (start, longest) = sched::entry_timing();
@@ -3893,6 +4106,7 @@ pub fn long_call_polls_end_the_entry_interval(_: &Boot) -> Result<(), &'static s
         })?;
         sched::entry_started();
         let initial_start = sched::entry_timing().0;
+        counter_past(initial_start);
         c.again(Call::ClockNow.number());
         let (start, _) = sched::entry_timing();
         // As exit_loop polls after the call.
@@ -4863,6 +5077,45 @@ pub fn drain_serves_a_full_batch_in_one_section(_: &Boot) -> Result<(), &'static
         Ok(())
     });
     for t in threads.into_iter().flatten() {
+        // SAFETY: the test's reference goes; the kernel's went with the end.
+        unsafe { thread::release(t, CAUSE) };
+    }
+    c.release();
+    take_command_sgi()?;
+    result
+}
+
+/// The CPU of a thread gives it a level after another CPU asked for one and
+/// before the command is served: the local level stays when it is, and the
+/// boost asked beside the level still acts.
+pub fn a_local_level_cancels_an_older_ask(_: &Boot) -> Result<(), &'static str> {
+    let c = Caller::new()?;
+    let t = thread::create(c.process, USER_VA, USER_VA, 0, 10, Policy::Fifo);
+    let result = t.map_err(|_| "no thread").and_then(|t| {
+        sched::start(t).map_err(|_| "a thread did not start")?;
+        // The level word of `pack_level`: a new priority, FIFO.
+        cmd::ask_level(t, 1 << 15 | 30);
+        cmd::ask_boost(t, 40, 63);
+        // A request the thread took: its boost has someone to act for.
+        // SAFETY: the test holds the thread.
+        unsafe { (*t.as_ptr()).boost_token = 1 };
+        post_commands(&[(t, cmd::LEVEL | cmd::BOOST)]);
+        sched::set_priority(t, 20, Policy::Fifo, false).map_err(|_| "no set")?;
+        cmd::drain();
+        // SAFETY: as above.
+        let (base, level) = unsafe { (t.as_ref().sched.base(), t.as_ref().priority()) };
+        // SAFETY: as above.
+        unsafe { (*t.as_ptr()).boost_token = 0 };
+        ask_end(t);
+        post_commands(&[(t, cmd::EXIT)]);
+        cmd::drain();
+        check(
+            base == 20,
+            "a level asked before the thread's own landed after it",
+        )?;
+        check(level == 40, "the boost asked beside the level was lost")
+    });
+    if let Ok(t) = t {
         // SAFETY: the test's reference goes; the kernel's went with the end.
         unsafe { thread::release(t, CAUSE) };
     }
@@ -9761,7 +10014,9 @@ fn settled(c: &Caller, number: u16, args: &[u64]) -> [u64; 10] {
 /// the same threads with the table of mappings one entry short of full;
 /// `map_lazy_present`: a mapping of 16 pages of a lazy object that all have
 /// frames, over six tables; `thread_create_full`: a thread made when the
-/// table of mappings is full.
+/// table of mappings is full, its buffer above them all and below them all,
+/// with a channel for its end. `map_first_crowd` runs with its range below
+/// the buffers and above them.
 #[cfg(feature = "icount")]
 fn hold_rows() -> Result<(), &'static str> {
     let far = 4 * REGION;
@@ -9769,8 +10024,14 @@ fn hold_rows() -> Result<(), &'static str> {
     let map = Call::MemMap.number();
     let rx = Access::ReadExec.raw();
     // The first mapping of the process of the 128 threads, with and without
-    // the allocator at its scarcest.
-    for scarce in [false, true] {
+    // the allocator at its scarcest, the range below the buffers and above
+    // them.
+    for (name, base, scarce) in [
+        ("below", REGION, false),
+        ("below", REGION, true),
+        ("above", 6 * REGION, false),
+        ("above", 6 * REGION, true),
+    ] {
         let big = Caller::with_limit(256, CEILING)?;
         let done = (|c: &Caller| {
             let (h, _) = make_memory(c, 64)?;
@@ -9798,7 +10059,8 @@ fn hold_rows() -> Result<(), &'static str> {
             }
             let len = 8 * PAGE_SIZE;
             let first = made.and_then(|()| {
-                for at in [REGION - 4 * PAGE, 2 * REGION - 4 * PAGE] {
+                let before = crate::obj::swap_hold(map.into(), 0);
+                for at in [base - 4 * PAGE, base + REGION - 4 * PAGE] {
                     let kept = if scarce { Some(Apart::scarce()?) } else { None };
                     let got = settled(c, map, &[th.0, h.0, 0, len, at as u64, rx]);
                     if let Some(k) = kept {
@@ -9806,6 +10068,9 @@ fn hold_rows() -> Result<(), &'static str> {
                     }
                     check(got[0] == 0, "map_first_crowd: a mapping failed")?;
                 }
+                let held = crate::obj::swap_hold(map.into(), before);
+                crate::obj::swap_hold(map.into(), before.max(held));
+                kprintln!("map_first_crowd hold: {name} scarce={scarce} ticks={held}");
                 Ok(())
             });
             for v in handles {
@@ -9822,16 +10087,36 @@ fn hold_rows() -> Result<(), &'static str> {
         big.release();
         done?;
     }
-    with_caller(map_full_crowd)?;
-    with_caller(thread_create_full)?;
+    // The range below every other mapping, and above every one: the walk of
+    // the range takes another path on each side.
+    for (name, at) in [("below", REGION), ("above", 6 * REGION)] {
+        let map = Call::MemMap.number().into();
+        let before = crate::obj::swap_hold(map, 0);
+        let done = with_caller(|c| map_full_crowd(c, at as u64));
+        let held = crate::obj::swap_hold(map, before);
+        crate::obj::swap_hold(map, before.max(held));
+        done?;
+        kprintln!("map_full_crowd hold: {name}={held}");
+    }
+    // The buffer above every mapping, and below every mapping: the walk
+    // looks at all of them either way.
+    for (name, buffer) in [("above", 7 * REGION), ("below", 3 * REGION)] {
+        let tc = Call::ThreadCreate.number().into();
+        let before = crate::obj::swap_hold(tc, 0);
+        let done = with_caller(|c| thread_create_full(c, buffer as u64));
+        let held = crate::obj::swap_hold(tc, before);
+        crate::obj::swap_hold(tc, before.max(held));
+        done?;
+        kprintln!("thread_create_full hold: {name}={held}");
+    }
     with_caller(map_lazy_present)
 }
 
 /// `map_full_crowd` of `hold_rows`: this process holds MAX_THREADS threads
 /// with their buffers and MAX_MAPPINGS - 1 mappings; a mapping of 8 pages
-/// RX takes the last place.
+/// RX at `at` takes the last place.
 #[cfg(feature = "icount")]
-fn map_full_crowd(c: &Caller) -> Result<(), &'static str> {
+fn map_full_crowd(c: &Caller, at: u64) -> Result<(), &'static str> {
     let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
     let (h, _) = make_memory(c, 64)?;
     let mut others = [None; abi::MAX_THREADS as usize - 1];
@@ -9852,7 +10137,6 @@ fn map_full_crowd(c: &Caller) -> Result<(), &'static str> {
         unsafe { memory::release(single, CAUSE) };
         filled?;
         let len = 8 * PAGE_SIZE;
-        let at = REGION as u64;
         let got = settled(
             c,
             Call::MemMap.number(),
@@ -9878,16 +10162,19 @@ fn map_full_crowd(c: &Caller) -> Result<(), &'static str> {
 }
 
 /// `thread_create_full` of `hold_rows`: MAX_MAPPINGS mappings stand in the
-/// table, and a thread is made with its buffer in no mapping, which the
-/// walk of the table finds out at 128 entries.
+/// table, and a thread is made with its buffer at `buffer`, in no mapping,
+/// which the walk of the table finds out at 128 entries.
 #[cfg(feature = "icount")]
-fn thread_create_full(c: &Caller) -> Result<(), &'static str> {
+fn thread_create_full(c: &Caller, buffer: u64) -> Result<(), &'static str> {
     let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
     let (one, _) = make_memory(c, 1)?;
     let far = 4 * REGION;
     for i in 0..abi::MAX_MAPPINGS as usize {
         map_whole(c, own, one, 1, far + i * PAGE, Access::Read)?;
     }
+    // The thread ends to a channel of the caller: the call reserves its slot.
+    let ch = owned_channel(c.process)?;
+    let exit = c.insert(Object::Channel(ch), Rights::NOTIFY)?;
     let scarce = Apart::scarce()?;
     let args = [
         own.0,
@@ -9896,14 +10183,15 @@ fn thread_create_full(c: &Caller) -> Result<(), &'static str> {
         0,
         1,
         FIFO,
-        (7 * REGION) as u64,
-        0,
-        0,
+        buffer,
+        exit.0,
+        1,
     ];
     let got = settled(c, Call::ThreadCreate.number(), &args);
     scarce.rejoin();
     check(got[0] == 0, "thread_create_full: no thread")?;
     c.close(Handle(got[1]))?;
+    c.close(exit)?;
     c.close(own)?;
     c.close(one)
 }
@@ -11292,7 +11580,7 @@ pub fn process_create_takes_its_shares_before_the_quota(_: &Boot) -> Result<(), 
 
 /// A caller whose process is a child of `c`'s on the CPUs of `mask`, with a
 /// quota of 1 MiB; its thread is FIFO at 10 and never runs.
-fn masked_child(c: &Caller, mask: u8) -> Result<Caller, &'static str> {
+fn masked_child(c: &Caller, mask: u64) -> Result<Caller, &'static str> {
     let process = process::create_child_with(c.process, 1 << 20, LIMIT, CEILING, (0, 0), mask)
         .map_err(|_| "no child on those CPUs")?;
     match thread::create(process, USER_VA, USER_VA, 0, 10, Policy::Fifo) {
@@ -11308,13 +11596,13 @@ fn masked_child(c: &Caller, mask: u8) -> Result<Caller, &'static str> {
 }
 
 /// The CPU mask of a process (spec 8, 11): x8 of process_create is 0 for
-/// the caller's own, or a subset of it, else ACCESS_DENIED, with a bit above
-/// the byte INVALID_ARGS first; a child inherits the mask of its creator
+/// the caller's own, or a subset of it, else ACCESS_DENIED, for a bit of any
+/// of the 64 CPUs of the word; a child inherits the mask of its creator
 /// when x8 is 0, and a grandchild of a process on two CPUs cannot take a
 /// third.
 pub fn the_cpu_mask_of_a_child_is_a_subset_of_its_creators(_: &Boot) -> Result<(), &'static str> {
     let up = crate::smp::cpus();
-    let all = ((1u32 << up) - 1) as u8;
+    let all = abi::first_cpus(up);
     with_caller(|c| {
         let first = c.insert(Object::Resource, Rights::NONE)?;
         c.close(first)?;
@@ -11324,10 +11612,8 @@ pub fn the_cpu_mask_of_a_child_is_a_subset_of_its_creators(_: &Boot) -> Result<(
             "a root is not on every CPU that is up",
         )?;
         let args = |mask| [CHILD_QUOTA, 16, 30, 0, 0, 0, 0, 0, mask];
-        c.fails(n, &args(0x100), Error::InvalidArgs)?;
-        c.fails(n, &args(u64::MAX), Error::InvalidArgs)?;
-        if up < 8 {
-            c.fails(n, &args(1 << up), Error::AccessDenied)?;
+        for mask in [1 << up, 0x100, 1 << 63, u64::MAX] {
+            c.fails(n, &args(mask), Error::AccessDenied)?;
         }
         let h = c.created(n, &args(0))?;
         let same = process::cpus(child_of(c, h)?) == all;
@@ -11343,7 +11629,7 @@ pub fn the_cpu_mask_of_a_child_is_a_subset_of_its_creators(_: &Boot) -> Result<(
             let args = |mask| [CHILD_QUOTA / 2, 16, 30, 0, 0, 0, 0, 0, mask];
             k.fails(n, &args(0b0100), Error::AccessDenied)?;
             k.fails(n, &args(0b0110), Error::AccessDenied)?;
-            k.fails(n, &args(0x100), Error::InvalidArgs)?;
+            k.fails(n, &args(1 << 63), Error::AccessDenied)?;
             let inherited = k.created(n, &args(0))?;
             let narrower = k.created(n, &args(0b0010))?;
             let masks = (
@@ -14846,6 +15132,7 @@ fn takes_a_notification(h: &Holder) -> Result<(), &'static str> {
 pub fn a_request_that_queues_lifts_a_server_that_took_a_notification(
     _: &Boot,
 ) -> Result<(), &'static str> {
+    const SERVER_OWN: u64 = 20_000_000;
     with_holder(true, |h, others| {
         takes_a_notification(h)?;
         let t2 = *others[0].insert(running_at(h.client, 40)?);
@@ -14872,17 +15159,17 @@ pub fn a_request_that_queues_lifts_a_server_that_took_a_notification(
         )
     })?;
     // The post that finds the receiver waiting takes it the same way.
-    with_holder(true, |h, others| {
+    // The server's budget is long here, SERVER_OWN of each ten: a host that
+    // stops this CPU spends none of it that counts, and the replenishments
+    // that its debt moves stay seconds ahead of the clock `notify` reads.
+    with_holder_of(true, SERVER_OWN, |h, others| {
         h.reply()?;
         channel::receive(h.r, h.channel, true).map_err(|_| "the server did not wait")?;
         // It owes its budget away while it waits (the debt of a request it
         // lent to), and the post wakes it in the background.
-        // A slow host may have spent the budget before the receive, so the
-        // check compares with the state before the debt.
-        let before = is_demoted(h.r);
         // SAFETY: the server waits; the scheduler's threads are alive.
-        sched::locked(|k| unsafe { k.s.owe(h.r, 20 * SERVER_C) });
-        check(is_demoted(h.r) == before, "a debt moved a waiting server")?;
+        sched::locked(|k| unsafe { k.s.owe(h.r, 2 * SERVER_OWN) });
+        check(!is_demoted(h.r), "a debt moved a waiting server")?;
         channel::notify(h.channel, 1, CAUSE).map_err(|_| "no notification")?;
         check(
             level_of(h.r) == 1,

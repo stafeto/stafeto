@@ -112,13 +112,7 @@ fn control(thread: NonNull<Thread>, a: &Args) -> Result<Control, Error> {
         Stopped::Done => Control::Done,
         Stopped::Wait { cpus } => {
             debug::hold_wait(s);
-            thread::begin_long(
-                thread,
-                Long::DebugStop {
-                    session: s,
-                    cpus: cpus as u8,
-                },
-            );
+            thread::begin_long(thread, Long::DebugStop { session: s, cpus });
             Control::Wait
         }
     })
@@ -141,8 +135,7 @@ pub(super) fn debug_control(thread: NonNull<Thread>, a: &Args) {
 /// quiescent point since the epoch of the latest STOP of the session;
 /// otherwise the laggards are asked again. WOULD_BLOCK when a CPU has not
 /// answered in time: the gate stays up, and another STOP waits anew.
-pub(super) fn stop_wait(thread: NonNull<Thread>, session: NonNull<debug::Session>, cpus: u8) {
-    let cpus = u32::from(cpus);
+pub(super) fn stop_wait(thread: NonNull<Thread>, session: NonNull<debug::Session>, cpus: u32) {
     // One section reads the pair and ends the wait. A RESUME of another
     // thread sets epoch 0, which every CPU passed.
     let step = objects(|| {
