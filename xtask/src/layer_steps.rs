@@ -1381,7 +1381,7 @@ pub fn nocopy(machine: &qemu::Machine) -> Result<(), String> {
 /// The row of the cold walk (#922): the data file service ends with its volume unclean and walks
 /// it for about 24 s while the layer service, which met the end and came back, serves. Through the
 /// walk no step of the loop takes over 50 ms of wall time, a step comes in each period of the
-/// heartbeat and the loop takes no more than 200 steps a second, a STAT of a name of the lower set
+/// heartbeat and the loop does not spin (`walk_window`), a STAT of a name of the lower set
 /// and of the layer is answered within a second, the steps of the reaper, the commit and the changes
 /// make no direct call (the ratchet), changes answer WALKING and succeed after the walk, and a
 /// signal ends the wait of a thread. The probe is that of `layer-posix walking` (tests/layer-posix,
