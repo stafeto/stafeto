@@ -73,6 +73,7 @@ mod once;
 mod one_thread;
 #[cfg(not(feature = "cancel-input"))]
 mod reentry;
+#[cfg(not(feature = "cancel-input"))]
 #[path = "relink.rs"]
 mod relink;
 #[cfg(not(feature = "cancel-input"))]
