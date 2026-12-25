@@ -4,11 +4,13 @@
 //! The share of the reporter while programs keep every CPU busy (#1301): one endless shell loop
 //! pinned to each CPU, started once the reporter has sent two reports, so its connections are
 //! open. The reports of the load must keep their period, the reporter must take no more than its
-//! budget, and no CPU may be idle. The checks hold orders of events and shares, since the guest
-//! runs without `-icount` and short times depend on the load of the host.
+//! budget, and no CPU may be idle. The checks hold orders of events and shares, since short times
+//! depend on the load of the host.
 //!
 //! The first connections are checked on their own: the metadata service holds its answer until
-//! the loops run, so the reporter reads its role and opens its connections under the load.
+//! the loops run, so the reporter reads its role and opens its connections under the load. Every
+//! request goes through at the first try. This check runs on one CPU under `-icount`, where the
+//! reporter has its share and nothing beside it.
 
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -26,9 +28,15 @@ const SHARE: f64 = 0.02;
 /// The reports waited for under the load.
 const LOADED: usize = 4;
 const WITHIN: Duration = Duration::from_secs(120);
-/// How long the first report may take from the answer of the metadata service: several tries
-/// of the connections, within the wait of the program for its user data.
-const FIRST: Duration = Duration::from_secs(45);
+/// How long the first report may take from the answer of the metadata service: the reporter reads
+/// the CA bundle and makes its first connection on a small share of a slow CPU.
+const FIRST: Duration = Duration::from_secs(120);
+/// The first connections run with a clock that counts instructions, on one CPU: the reporter gets
+/// its share and no time beside it, and each instruction costs 16 ns, slower than the
+/// emulated CPU of a runner of CI.
+const SLOW_CPU: &[&str] = &["-icount", "shift=4"];
+/// The start of the complaint of a request that failed.
+const FAILED_REQUEST: &str = "a request failed";
 
 /// Why a load check failed: the breaks are caught by their own kind.
 enum Failed {
@@ -213,10 +221,13 @@ fn share_on(
 
 /// Boots with the metadata service silent, starts a loop on each of two CPUs and lets the
 /// service answer: no connection of the reporter is open before the load.
-fn start_held(fake: &Fake, run: &mut qemu::Run) -> Result<(), String> {
+fn start_held(fake: &Fake, run: &mut qemu::Run, cpus: usize) -> Result<(), String> {
     run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
+    // The load starts once the reporter has its budget: before that its threads stand at the level
+    // of the shell's loops, and a loop on the one CPU would hold it in its start.
+    run.expect("cwrelay: starting under its budget", BOOT_TIMEOUT)?;
     run.send("S=ok")?;
-    busy(run, 2)?;
+    busy(run, cpus)?;
     if !reports(fake).is_empty() {
         return Err("a report came before the load".into());
     }
@@ -231,32 +242,102 @@ pub(super) fn first_connection(
     elf: &Path,
     image: &Path,
 ) -> Result<(), String> {
-    qemu::on_cpus(2, || {
-        let fake = Fake::start("first", Some(USER_DATA_ON.as_bytes()))?;
+    first_run(machine, kernel, elf, image, "first")
+}
+
+/// The break `break-cwrelay-first-limit`: with a limit that no first handshake fits, a request
+/// fails and the check says so.
+pub(super) fn first_connection_limit_break(
+    machine: &'static qemu::Machine,
+    kernel: &Path,
+    elf: &Path,
+    image: &Path,
+) -> Result<(), String> {
+    match first_run(machine, kernel, elf, image, "first-limit") {
+        Err(why) if why.contains(FAILED_REQUEST) => {
+            println!("net-cwrelay: the break break-first-limit is caught: {why}");
+            Ok(())
+        }
+        Err(other) => Err(other),
+        Ok(()) => Err("the break break-first-limit passed".into()),
+    }
+}
+
+fn first_run(
+    machine: &'static qemu::Machine,
+    kernel: &Path,
+    elf: &Path,
+    image: &Path,
+    tag: &str,
+) -> Result<(), String> {
+    qemu::on_cpus(1, || {
+        let fake = Fake::start(tag, Some(USER_DATA_ON.as_bytes()))?;
         fake.set("imds-hold", "1")?;
-        let mut run = boot(machine, kernel, image, &fake)?;
+        let mut run = super::boot_with(machine, kernel, image, &fake, SLOW_CPU)?;
         let result = (|| -> Result<(), String> {
-            start_held(&fake, &mut run)?;
+            start_held(&fake, &mut run, 1)?;
             report_by(&fake, &mut run, 0, Instant::now() + FIRST)
                 .ok_or("no report of the first connection under the load")?;
-            let said = loaded(&fake, &mut run, 2)?;
-            let lines = run.lines();
-            let stat = lines
-                .iter()
-                .rev()
-                .find(|l| l.contains("cwrelay: stat "))
-                .ok_or("no line of the counters of the reporter")?;
-            if !(stat.contains(" retries 0 ") && stat.contains(" circuits 0 ")) {
-                return Err(format!(
-                    "a connection was tried again under the load: {stat}"
-                ));
-            }
-            stop(&mut run, 2)?;
-            println!("net-cwrelay: the first connections under load on 2 CPU: {said} ok");
+            // Judged before the period is measured: a slow host may miss that, and a request
+            // that failed has to be told all the same.
+            failed_request(run.lines())?;
+            let said = loaded(&fake, &mut run, 1)?;
+            let requests = judge_requests(run.lines())?;
+            stop(&mut run, 1)?;
+            println!(
+                "net-cwrelay: the first connections under load on 1 CPU: {requests}; {said} ok"
+            );
             Ok(())
         })();
-        finish(run, elf, &fake, result, "first")
+        finish(run, elf, &fake, result, tag)
     })
+}
+
+/// The number after ` name ` in a line.
+fn figure(line: &str, name: &str) -> Option<u64> {
+    let rest = line.split_once(&format!(" {name} "))?.1;
+    rest.split_whitespace().next()?.parse().ok()
+}
+
+/// An error for the first TLS request of `lines` that failed.
+fn failed_request(lines: &[String]) -> Result<(), String> {
+    match lines
+        .iter()
+        .find(|l| l.contains("cwrelay: request tls ") && figure(l, "error") != Some(0))
+    {
+        Some(line) => Err(format!("{FAILED_REQUEST} under the load: {line}")),
+        None => Ok(()),
+    }
+}
+
+/// The TLS requests of the reporter, from its lines `cwrelay: request tls wall W ms cpu C ms main
+/// M ms error E` and its counters: every request goes through, and nothing is tried again or
+/// dropped. The figures of the first request are told.
+fn judge_requests(lines: &[String]) -> Result<String, String> {
+    failed_request(lines)?;
+    let mut first = None;
+    for line in lines.iter().filter(|l| l.contains("cwrelay: request tls ")) {
+        let (Some(wall), Some(cpu), Some(main)) = (
+            figure(line, "wall"),
+            figure(line, "cpu"),
+            figure(line, "main"),
+        ) else {
+            return Err(format!("a line of a request that does not parse: {line}"));
+        };
+        first.get_or_insert_with(|| format!("{cpu} ms of CPU ({main} of its thread) in {wall} ms"));
+    }
+    let first = first.ok_or("no line of a request that went through")?;
+    let stat = lines
+        .iter()
+        .rev()
+        .find(|l| l.contains("cwrelay: stat "))
+        .ok_or("no line of the counters of the reporter")?;
+    for name in ["retries", "circuits", "dropped"] {
+        if figure(stat, name) != Some(0) {
+            return Err(format!("{name} under the load: {stat}"));
+        }
+    }
+    Ok(format!("the first request took {first}"))
 }
 
 /// The break `break-cwrelay-floor` for the first connections: with no share of a busy CPU no
@@ -272,7 +353,7 @@ pub(super) fn first_connection_floor_break(
         fake.set("imds-hold", "1")?;
         let mut run = boot(machine, kernel, image, &fake)?;
         let result = (|| -> Result<(), String> {
-            start_held(&fake, &mut run)?;
+            start_held(&fake, &mut run, 2)?;
             if report_by(&fake, &mut run, 0, Instant::now() + FIRST).is_some() {
                 return Err("the break break-cwrelay-floor passed: a report under load".into());
             }
@@ -340,4 +421,27 @@ pub(super) fn hog_break(
         }
     })();
     finish(run, elf, &fake, result, "hog")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FAILED_REQUEST, judge_requests};
+
+    fn judged(error: u64, counters: &str) -> Result<String, String> {
+        judge_requests(&[
+            format!("cwrelay: request tls wall 2980 ms cpu 116 ms main 100 ms error {error}"),
+            format!("cwrelay: stat sent 4 refused 0 {counters} rss 3608 kB cpu 610 ms"),
+        ])
+    }
+
+    #[test]
+    fn a_request_that_failed_or_was_made_again_is_told() {
+        let clean = "retries 0 dropped 0 circuits 0";
+        judged(0, clean).unwrap();
+        assert!(judged(28, clean).unwrap_err().starts_with(FAILED_REQUEST));
+        assert!(judged(0, "retries 1 dropped 0 circuits 0").is_err());
+        assert!(judged(0, "retries 0 dropped 1 circuits 0").is_err());
+        assert!(judged(0, "retries 0 dropped 0 circuits 1").is_err());
+        assert!(judge_requests(&[]).is_err());
+    }
 }
