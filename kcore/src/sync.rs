@@ -504,7 +504,6 @@ mod tests {
         lock.unlock(b);
     }
 
-    /// The lock serves tickets in the order they were taken.
     #[test]
     fn the_two_numbers_of_the_lock_apart_lie_on_lines_of_their_own() {
         use core::mem::{align_of, offset_of, size_of};
@@ -520,6 +519,7 @@ mod tests {
         assert!(lock.is_free());
     }
 
+    /// The lock serves tickets in the order they were taken.
     #[test]
     fn ticket_lock_serves_in_order() {
         let lock = Ticket::new();
