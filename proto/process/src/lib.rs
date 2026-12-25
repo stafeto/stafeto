@@ -519,6 +519,8 @@ pub enum Method {
     /// that were never used: 64 and above name the service's own lines in
     /// the step log.
     EntropyRejoin = 4,
+    Loaded = 6,
+    Abandon = 7,
     /// A debug session on the program of a PID, for the superuser, in a
     /// service built with the feature `debug` (INVALID in another): the body
     /// is the PID u32, the handles are the channel of the session's notices
@@ -529,9 +531,7 @@ pub enum Method {
     /// group, or one init started. AGAIN: the program takes a new image.
     /// LIMIT_REACHED (the kernel's status): the caller holds a session
     /// already, or the service its fill.
-    Debug = 5,
-    Loaded = 6,
-    Abandon = 7,
+    Debug = 8,
     WaitStart = 10,
     WaitTake = 11,
     WaitCancel = 12,
@@ -826,8 +826,17 @@ const _: () = {
     }
 };
 
+// SERIALS has no member of `Method`, so its number is held free of the members here.
+const _: () = {
+    let mut i = 0;
+    while i < METHODS.len() {
+        assert!(METHODS[i] != SERIALS);
+        i += 1;
+    }
+};
+
 pub const METHODS: &[u16] = &[
-    1, 2, 3, 4, 5, 6, 7, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
+    1, 2, 3, 4, 6, 7, 8, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
     28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
     52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63,
 ];
@@ -2112,9 +2121,9 @@ mod tests {
             Method::Query,
             Method::Change,
             Method::EntropyRejoin,
-            Method::Debug,
             Method::Loaded,
             Method::Abandon,
+            Method::Debug,
             Method::WaitStart,
             Method::WaitTake,
             Method::WaitCancel,
