@@ -330,7 +330,7 @@ fn cli() -> PathBuf {
     if let Some(p) = CLI.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         return p;
     }
-    // A test with no CLI of its own reaches no account, not even to read.
+    // A test with no CLI of its own reaches no account, a read of it included.
     if cfg!(test) {
         return PathBuf::from("/no-aws-cli-in-tests");
     }
