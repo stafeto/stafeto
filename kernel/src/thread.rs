@@ -25,6 +25,7 @@
 use crate::arch::user::{self, FpRegs, UserRegs};
 use crate::channel::{self, Channel, Owner, Source, Wait};
 use crate::cleanup::{self, Item};
+use crate::debug::Session as Debugger;
 use crate::memory::{self, Memory};
 use crate::mm::phys::{self, Frame};
 use crate::object::{self, Live, Moving, Object, Refs};
@@ -33,7 +34,7 @@ use crate::sched::{self, Tokens};
 use abi::{Call, Error, MESSAGE_HANDLES, Policy, ThreadInfo, ThreadState, msgbuf};
 use core::ops::Range;
 use core::ptr::NonNull;
-use core::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU8, AtomicU64, Ordering, Ordering::Relaxed};
 use kcore::must::Must;
 use kcore::notify::Slot;
 use kcore::paging::Attrs;
@@ -147,8 +148,10 @@ pub(crate) struct Numbers {
     /// STARTED: the thread started; HELD: the scheduler holds it, from its
     /// start until it ends. These stand in for the states Stopped and Dead,
     /// which the scheduler's own field gives only to the CPU of the thread.
-    /// Written under OBJ.
-    flags: u8,
+    /// ALONE (kcore::debug::FLAG_ALONE): it runs while a debug session
+    /// holds the others; LISTED: it stands in its process's parked list.
+    /// Written under OBJ; the gate reads ALONE without it.
+    flags: AtomicU8,
     /// What other CPUs asked of the thread's CPU and it has not served
     /// (cmd::WAKE and the like).
     pub(crate) cmds: AtomicU8,
@@ -160,6 +163,8 @@ pub(crate) struct Numbers {
 const NONE: u16 = u16::MAX;
 const STARTED: u8 = 1;
 const HELD: u8 = 2;
+const ALONE: u8 = kcore::debug::FLAG_ALONE;
+const LISTED: u8 = 8;
 
 /// The bits of the notification of a thread's end (spec 6.5): bit 0, once.
 const EXIT_BITS: u64 = 1;
@@ -188,6 +193,18 @@ pub enum Long {
     /// that was pending at the poll between them (or the deliberate break)
     /// sent through EL0: the handle value of the channel to receive on.
     Receive(u64),
+    /// The PASS of a debug session (debug_control): the next fault of this
+    /// thread at `pc` with exception class `class` goes the usual way, when
+    /// `stamp` is still the session's. No call: any other call, fault or
+    /// STOP erases it.
+    Pass { pc: u64, class: u8, stamp: u32 },
+    /// debug_control STOP: the wait for the CPUs of `cpus` to have been in
+    /// the kernel since the gate went up; the session keeps the epoch and the
+    /// limit. The call holds a reference to the session.
+    DebugStop {
+        session: NonNull<Debugger>,
+        cpus: u8,
+    },
     /// mem_commit: pages `next` to `end - 1` of the lazy object `object`,
     /// whose reference the call holds, wait for their frames; their price is
     /// charged to the object's payer, and `skipped` pages of those that went
@@ -212,6 +229,8 @@ impl Long {
             Long::Spawn(_) => Call::ProcessCreate,
             Long::Quiet { .. } => Call::ProcessControl,
             Long::Receive(_) => Call::ReplyReceive,
+            Long::Pass { .. } => unreachable!("a pass is no call"),
+            Long::DebugStop { .. } => Call::DebugControl,
             Long::Commit { .. } => Call::MemCommit,
         }
     }
@@ -277,7 +296,7 @@ impl Thread {
 
     /// Whether the scheduler holds the thread (`is_held`).
     pub fn is_held(&self) -> bool {
-        self.numbers.flags & HELD != 0
+        self.numbers.flags.load(Relaxed) & HELD != 0
     }
 
     /// The effective priority: the level of the cleanup the thread's calls
@@ -301,12 +320,80 @@ pub fn cpu_of(t: NonNull<Thread>) -> usize {
     usize::from(unsafe { (*t.as_ptr()).numbers.cpu })
 }
 
+/// Sets or clears `bits` of the flags of `t`, under OBJ.
+fn set_flags(t: NonNull<Thread>, bits: u8, on: bool) {
+    // SAFETY: the caller holds the thread; only the field is touched.
+    let flags = unsafe { &(*t.as_ptr()).numbers.flags };
+    let now = flags.load(Relaxed);
+    flags.store(if on { now | bits } else { now & !bits }, Relaxed);
+}
+
+/// The flags of `t`, for the gate (kcore::debug::holds).
+#[inline(always)]
+pub fn flags(t: NonNull<Thread>) -> u8 {
+    // SAFETY: the caller holds the thread; the field is atomic.
+    unsafe { (*t.as_ptr()).numbers.flags.load(Relaxed) }
+}
+
+/// The thread runs alone, or no more.
+pub fn set_alone(t: NonNull<Thread>, on: bool) {
+    set_flags(t, ALONE, on);
+}
+
+/// The thread stands in its process's parked list, or left it.
+pub fn set_listed(t: NonNull<Thread>, on: bool) {
+    set_flags(t, LISTED, on);
+}
+
+pub fn is_listed(t: NonNull<Thread>) -> bool {
+    flags(t) & LISTED != 0
+}
+
+/// The number a debugger names `t` by: its thread number plus 1.
+pub fn number(t: NonNull<Thread>) -> u16 {
+    index(t) + 1
+}
+
+/// The effective priority of `t`, which the caller holds.
+pub fn priority_of(t: NonNull<Thread>) -> u8 {
+    // SAFETY: the caller holds the thread; only the field is read.
+    unsafe { t.as_ref() }.priority()
+}
+
+/// The thread `t`, which makes no long call and does not run, takes the next
+/// fault at `pc` with the class of `syndrome` the usual way (`Long::Pass`).
+/// Under OBJ.
+pub fn set_pass(t: NonNull<Thread>, pc: u64, syndrome: u64, stamp: u32) {
+    // SAFETY: the caller holds the thread; only the field is touched.
+    unsafe {
+        (*t.as_ptr()).long = Some(Long::Pass {
+            pc,
+            class: kcore::esr::ec(syndrome) as u8,
+            stamp,
+        });
+    }
+}
+
+/// The PASS of the running thread `t`, which its fault takes: the PC, the
+/// class of the exception and the stamp.
+pub fn take_pass(t: NonNull<Thread>) -> Option<(u64, u8, u32)> {
+    // SAFETY: the running thread is alive; only the field is touched.
+    let field = unsafe { &mut (*t.as_ptr()).long };
+    match *field {
+        Some(Long::Pass { pc, class, stamp }) => {
+            *field = None;
+            Some((pc, class, stamp))
+        }
+        _ => None,
+    }
+}
+
 /// Puts the stopped thread `t` on CPU `cpu`, which is up.
 pub fn set_cpu(t: NonNull<Thread>, cpu: usize) {
     // SAFETY: the caller holds the thread, which has not started.
     unsafe {
         assert!(
-            (*t.as_ptr()).numbers.flags & STARTED == 0,
+            (*t.as_ptr()).numbers.flags.load(Relaxed) & STARTED == 0,
             "a thread moves after it started"
         );
         (*t.as_ptr()).numbers.cpu = cpu as u8;
@@ -325,14 +412,14 @@ pub fn pretend_cpu(t: NonNull<Thread>, cpu: usize) {
 /// Whether `t` started, whether or not it ended since. Read under OBJ.
 pub fn is_started(t: NonNull<Thread>) -> bool {
     // SAFETY: the caller holds the thread; only the field is read.
-    unsafe { (*t.as_ptr()).numbers.flags & STARTED != 0 }
+    unsafe { (*t.as_ptr()).numbers.flags.load(Relaxed) & STARTED != 0 }
 }
 
 /// Whether the scheduler holds `t`: it started and has not ended. Read
 /// under OBJ.
 pub fn is_held(t: NonNull<Thread>) -> bool {
     // SAFETY: the caller holds the thread; only the field is read.
-    unsafe { (*t.as_ptr()).numbers.flags & HELD != 0 }
+    unsafe { (*t.as_ptr()).numbers.flags.load(Relaxed) & HELD != 0 }
 }
 
 /// Notes under OBJ that `t` started: the scheduler holds it from now on.
@@ -341,10 +428,10 @@ pub fn mark_started(t: NonNull<Thread>) -> bool {
     // SAFETY: the caller holds the thread; OBJ guards the fields.
     unsafe {
         let n = &mut (*t.as_ptr()).numbers;
-        if n.flags & STARTED != 0 {
+        if n.flags.load(Relaxed) & STARTED != 0 {
             return false;
         }
-        n.flags |= STARTED | HELD;
+        set_flags(t, STARTED | HELD, true);
         true
     }
 }
@@ -355,9 +442,9 @@ pub fn mark_ended(t: NonNull<Thread>) -> bool {
     // SAFETY: as above.
     unsafe {
         let n = &mut (*t.as_ptr()).numbers;
-        let held = n.flags & HELD != 0;
-        n.flags &= !HELD;
-        held
+        let flags = n.flags.load(Relaxed);
+        n.flags.store(flags & !HELD, Relaxed);
+        flags & HELD != 0
     }
 }
 
@@ -438,7 +525,7 @@ pub fn create_with_exit(
             index: NONE,
             served_by: NONE,
             cpu: crate::arch::cpu::this().index() as u8,
-            flags: 0,
+            flags: AtomicU8::new(0),
             cmds: AtomicU8::new(0),
             copying: AtomicU8::new(0),
         },
@@ -999,7 +1086,12 @@ pub unsafe fn drop_long(t: NonNull<Thread>, cause: u8) {
         }
         Some(Long::Quiet { .. }) => crate::qsbr::end_wait(),
         // The reply was made, and the receive goes with the thread's end.
-        Some(Long::Receive(_)) => {}
+        Some(Long::Receive(_) | Long::Pass { .. }) => {}
+        Some(Long::DebugStop { session, .. }) => {
+            crate::qsbr::end_wait_in();
+            // SAFETY: the call held a reference to the session, which goes.
+            unsafe { crate::debug::unref(session, cause) };
+        }
         Some(Long::Commit {
             object,
             next,
@@ -1104,10 +1196,16 @@ pub unsafe fn exit(t: NonNull<Thread>) {
         if heard {
             retain(t);
         }
+        // A debugger hears of the end of the thread that ran alone, when the
+        // process lives on; its number goes with `sched::exit`.
+        let number = u64::from(number(t));
         drop_buffer(t, cause);
         sched::exit(t, cause);
         process::remove_thread(p, t);
         let ended = process::thread_exited(p, cause);
+        if !ended {
+            crate::debug::thread_ended(p, number, cause);
+        }
         // PEER_CLOSED: nothing is posted (spec 6.5). A queued slot holds the
         // thread from now on.
         if !ended && let Some(source) = (*t.as_ptr()).exit.as_mut() {
@@ -1352,12 +1450,22 @@ pub fn current() -> Option<NonNull<Thread>> {
     NonNull::new(user::current().cast())
 }
 
+/// Whether the long field of a thread holds a call. A PASS is none: the
+/// handler may enter before the fault comes back. Out of line, so that the
+/// path of every thread with an empty field is one test.
+#[cold]
+#[inline(never)]
+fn is_call(long: &Option<Long>) -> bool {
+    !matches!(long, Some(Long::Pass { .. }))
+}
+
 /// The entry of the thread's handler, if one comes now: the entry address
 /// and the stack pointer it starts with. The state of the entry is the
 /// thread's own, changed by the CPU that runs it with no lock (syscall::upcall).
 #[inline(always)]
 fn prepare_entry(thread: &mut Thread) -> Option<(u64, u64)> {
-    let long = thread.long.is_some();
+    let long = &thread.long;
+    let long = || long.is_some() && is_call(long);
     thread
         .upcall
         .prepare(thread.regs.elr, thread.regs.spsr, thread.regs.sp, long)

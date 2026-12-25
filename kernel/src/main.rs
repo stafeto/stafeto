@@ -25,6 +25,7 @@ mod budget;
 mod channel;
 mod cleanup;
 mod cmd;
+mod debug;
 mod idle;
 mod init;
 mod interrupt;

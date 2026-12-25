@@ -109,6 +109,12 @@ pub const CALL_MEM_COMMIT: u64 = 61;
 /// change a compare of every take of `OBJ` and with it the keys of the
 /// loops in tools/wcet/bounds.toml.
 pub const CALL_WATCHDOG: u64 = 29;
+/// The calls debug_attach and debug_control, whose numbers (45 and 46) the
+/// entries took for kinds of their own, and the cleanup of a debug session.
+/// They share the kind of the retired call 35: a stamp holds 64 kinds, and a
+/// kind more would change a compare of every take of `OBJ` and with it the
+/// keys of the loops in tools/wcet/bounds.toml.
+pub const KIND_DEBUG: u64 = 35;
 
 /// The kind of the section of the call `number`: the number below 40, and
 /// for the calls whose numbers the entries took, the kind of their own.
@@ -119,6 +125,9 @@ pub const fn call_kind(number: u16) -> u64 {
         42 => CALL_DMA_UNPIN,
         43 => CALL_MEM_COMMIT,
         44 => CALL_WATCHDOG,
+        // 47 and 48 are the calls of the registers and the memory of a
+        // debugged process, which would take the kinds of two cleanups.
+        45..=48 => KIND_DEBUG,
         n => n as u64,
     }
 }

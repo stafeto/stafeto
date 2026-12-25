@@ -84,6 +84,7 @@ mod cyrillic;
 mod data_image;
 mod data_posix;
 mod data_probe;
+mod debug_breaks;
 mod debug_target;
 mod deqp;
 mod desk;
@@ -2103,7 +2104,7 @@ const _: () = assert!(
 );
 /// Tests the test init has (tests/init): its own count in `TESTS DONE`
 /// could drop a test with the line.
-const INIT_TESTS: u32 = 281;
+const INIT_TESTS: u32 = 283;
 /// The lines of the test init's
 /// `window_over_the_console_sends_debug_write_to_the_log` (spec 3.2): the
 /// first, written behind a window over the console's page, goes into the
@@ -2183,6 +2184,9 @@ enum Variant {
     Baseline,
     Trace,
     TraceNormal,
+    /// The kernel tests with the break of the debug session of this place in
+    /// DEBUG_BREAKS (`cargo xtask debug-breaks`).
+    TestDebug(u8),
     /// The kernel tests with those that need QEMU's `-icount` (qemu::ICOUNT).
     TestIcount,
     /// The second image of each kind of test build: the EL0 tests alone
@@ -2562,7 +2566,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 156] = [
+    const ALL: [Variant; 167] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2660,6 +2664,17 @@ impl Variant {
         Variant::TestLazyPairTaken,
         Variant::TestLazyUnmapKeeps,
         Variant::TestLazyFailRefund,
+        Variant::TestDebug(0),
+        Variant::TestDebug(1),
+        Variant::TestDebug(2),
+        Variant::TestDebug(3),
+        Variant::TestDebug(4),
+        Variant::TestDebug(5),
+        Variant::TestDebug(6),
+        Variant::TestDebug(7),
+        Variant::TestDebug(8),
+        Variant::TestDebug(9),
+        Variant::TestDebug(10),
         Variant::TestMapOneSection,
         Variant::TestIcountMapLazyPortion,
         Variant::TestIcountMapLazyPortionEl0,
@@ -2816,6 +2831,7 @@ impl Variant {
             Variant::TestRefundAfterQuota => Some("ktest,break-refund-after-quota"),
             Variant::TestRefundTwice => Some("ktest,break-refund-twice"),
             Variant::TestLazyRights => Some("ktest,break-lazy-rights"),
+            Variant::TestDebug(i) => Some(debug_breaks::DEBUG_BREAKS[usize::from(i)].0),
             Variant::TestLazyForeignMap => Some("ktest,break-lazy-foreign-map"),
             Variant::TestLazyNoAccess => Some("ktest,break-lazy-no-access"),
             Variant::TestProtectAbandonNew => Some("ktest,break-protect-abandon-new"),
@@ -3003,6 +3019,7 @@ impl Variant {
             Variant::TestRefundTwice => "stafeto-ktest-refund-twice",
             Variant::TestLazyRights => "stafeto-ktest-lazy-rights",
             Variant::TestLazyForeignMap => "stafeto-ktest-lazy-foreign-map",
+            Variant::TestDebug(i) => debug_breaks::DEBUG_BREAKS[usize::from(i)].1,
             Variant::TestLazyNoAccess => "stafeto-ktest-lazy-no-access",
             Variant::TestProtectAbandonNew => "stafeto-ktest-protect-abandon-new",
             Variant::TestLazyNoZero => "stafeto-ktest-lazy-no-zero",
@@ -3679,6 +3696,7 @@ commands:
   its-mapped  the kernel tests with a check of the mapping that reads GITS_CREADR on every call, and with one that takes the commands sent for commands run: each fails its own test
   watchdog [breaks]  the kernel's watchdog over init on QEMU: a hung init and a panic after the arming reset, INIT_END_OFF and a panic before it power off, stafeto.watchdog=off; with breaks each planted break fails its check
   llq-kernel  the kernel tests with the breaks of the write-combined device window and of the pin of memory to a device: each fails its own test
+  debug-breaks  the kernel tests with each break of the debug session (rights, the wait of STOP, the gate, PASS, ONLY, the CPUs asked): each fails its own test
   map-hold  the kernel tests with the breaks of the hold of OBJ in mem_map (the buffers of many threads looked at in the section of the entry, no second look at the buffers, 16 pages of a lazy object a portion): the first two fail a test of the sections of the call, the third pushes the longest hold past OBJ_HOLD_MAX
   quota-refund  the kernel tests with the breaks of the late refund of a dead process (no refund, a second one): each fails its test
   lazy-kernel  the kernel tests with the breaks of the lazy memory object (rights, a mapping into another process, a touch with no access, and on two CPUs a page that keeps the bytes of its frame, a second charge for a page, a wrong page after a cut, a writable page in a protected range, the races of one page: a touch that maps a mapped page again, an unmap that leaves descriptors, a failed table that gives the charge back): each fails its own test
@@ -3822,6 +3840,7 @@ fn main() {
         },
         Some("lazy-kernel") => lazy_kernel(),
         Some("quota-refund") => quota_refund(),
+        Some("debug-breaks") => debug_breaks::run(),
         Some("map-hold") => map_hold(),
         Some("efi-time") => efi::time(),
         Some("efi-tpm") => efi_tpm::run(),
@@ -11140,6 +11159,12 @@ const _: () = assert!(KERNEL_B_MAX < TERM_B);
 /// bit); the paths that start a stint call out of line. 277 measured, 2 over, which are those two
 /// instructions. The change is of the path, so the reviewer of the kernel decides whether it stays.
 ///
+/// `NULL_MAX` 277 -> 278 (debug sessions, stafeto#1286), rule 2: the source of the path of a call
+/// with no number is that of `main` (two arms of `dispatch`, and the look of `thread::run` at a gate
+/// that is down), and its instructions in `dispatch` are the same. The one instruction over is a
+/// branch in `sched::exit_loop`, whose quiescent point took a second test there
+/// (`qsbr::pending() && qsbr::pass()`); 278 is measured.
+///
 /// Rules for a guard that fires (the paths are deterministic under -icount,
 /// so a firing is no noise and a repeat does not clear it):
 /// 1. The commit that trips a guard either gives the path back or raises
@@ -11158,7 +11183,7 @@ const _: () = assert!(KERNEL_B_MAX < TERM_B);
 ///    room the guard keeps (4, and 16 for S5; it does not fail), and
 ///    the next commit lowers the constant, so that a shorter path does not
 ///    turn into room for later growth.
-const NULL_MAX: u64 = 277;
+const NULL_MAX: u64 = 278;
 /// The longest hold of the lock OBJ (kernel/src/obj.rs) in instructions
 /// under -icount, over every kernel test and EL0 test of both images: the
 /// term of each other CPU's wait for it (B_N = B + (N-1) * OBJ_HOLD_MAX +
@@ -15379,6 +15404,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("llq kernel", llq_kernel),
         job("lazy kernel", lazy_kernel),
         job("quota refund", quota_refund),
+        job("debug breaks", debug_breaks::run),
         job("map hold", map_hold),
         job("smp 4 window", smp_window),
         job("smp 4 asid", || smp_asid(None)),
@@ -17855,6 +17881,7 @@ fn measured_tests(
         | Variant::WdogDecideOnlyTest
         | Variant::TestRefundAfterQuota
         | Variant::TestRefundTwice
+        | Variant::TestDebug(_)
         | Variant::TestLazyRights
         | Variant::TestLazyForeignMap
         | Variant::TestLazyNoAccess
@@ -17921,6 +17948,8 @@ fn obj_kind_name(kind: usize) -> String {
         // The call watchdog has the kind of the retired call 29
         // (obj::CALL_WATCHDOG).
         29 => "watchdog".to_owned(),
+        // The retired call 35 lends its kind to the debug sessions.
+        35 => "debug".to_owned(),
         0..40 => abi::Call::from_number(kind as u16)
             .map_or_else(|| format!("call {kind}"), |c| format!("{c:?}")),
         _ => ENTRIES
@@ -23583,13 +23612,15 @@ mod tests {
             .and_then(|rest| rest.split("\n}\n").next())
             .expect("park_if_suspended");
         assert!(
-            hot.contains("gated(") && hot.contains("park_selected"),
+            hot.contains("stops(process.as_ptr()") && hot.contains("park_selected"),
             "the hot read does not hand over to park_selected"
         );
         for write in [
             "fetch_or(SUSPENDED, Ordering::Release)",
             "fetch_and(!SUSPENDED, Ordering::Release)",
             "fetch_or(ENDING, Ordering::Release)",
+            "fetch_or(DEBUG, Ordering::Release)",
+            "fetch_and(!DEBUG, Ordering::Release)",
         ] {
             assert!(text.contains(write), "no {write}");
         }
