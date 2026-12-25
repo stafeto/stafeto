@@ -474,7 +474,6 @@
 186	host: image variants full
 203	host: image variants options
 150	host: image variants otel
-180	net-cwrelay first
 40	debug-probe refusals
 40	debug-probe session
 110	debug-probe ends
