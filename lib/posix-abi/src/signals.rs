@@ -1915,9 +1915,18 @@ pub fn probe_park_now() {
 /// one too: it puts its channel back and tells the new stopper. Its place
 /// is empty when it goes on. A successful exec ends the process meanwhile.
 fn park() {
+    park_entry(core::ptr::null());
+}
+
+/// `park` for a delivery: `native` is the frame of its entry, or null. A
+/// dump holds the same stop (`hold_for_core`), and the thread then stands
+/// with that context. The check of a dump lies here so that a delivery pays
+/// nothing for it.
+#[inline(never)]
+fn park_entry(native: *const upcall::Context) {
     if crate::coredump::active() {
-        // SAFETY: no frame of an entry: the context is taken here.
-        unsafe { crate::coredump::stand(core::ptr::null()) };
+        // SAFETY: the frame of this entry, or null.
+        unsafe { crate::coredump::stand(native) };
     }
     let block = own();
     return_before_leaving(block, u64::MAX);
@@ -2450,21 +2459,12 @@ unsafe fn deliver_signal(
     let mut preparation = Some(SignalPreparation::begin(entered));
     let block = own();
     if stopped_by_other() {
-        // A dump holds the same stop (`hold_for_core`): this thread then
-        // stands with the context of its entry and goes no further. The
-        // check of a dump lies here so that a delivery pays nothing for it.
-        if crate::coredump::active() {
-            // SAFETY: the frame of this entry, or null.
-            unsafe {
-                crate::coredump::stand(if entered {
-                    native
-                } else {
-                    core::ptr::null_mut()
-                })
-            };
-        }
         // Keep both forms of deferral through the parking effect.
-        park();
+        park_entry(if entered {
+            native
+        } else {
+            core::ptr::null_mut()
+        });
     }
     // The process's signals first: one of them may be this thread's.
     route();
