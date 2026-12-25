@@ -50,8 +50,11 @@ const _: () = assert!(SERVICE_ARGS_FIXED + OWN_ARGS_MAX <= rt::startup::ARGS_MAX
 // the state of the stop of the system, shutdown::Stop in an Option, about 40
 // bytes): 2 x 24 500 was 48 KiB of the 64. The table of the
 // layered image on EC2 has 17 records with `cwrelay` (the 17th record adds about 1.5 KiB), so the
-// stack is 80 KiB. Twelve names in each giver (the windows of MSI-X) added 1 088 bytes, to
-// 28 696 with 17 records: the limit is 29 KiB, which allows 58 and leaves 22 KiB for the frames.
+// stack is 80 KiB. What grows with the records and is used by the main thread alone lies in
+// statics (the counts of the overruns, the stamps of the boot timeline). Twelve names in each
+// giver (the windows of MSI-X) add 1 088 bytes: the largest build, `aws-otel` with 18 records, is
+// 29 144 bytes (27 552 without it). The limit is 29 KiB, which allows 58 and leaves 22 KiB for
+// the frames.
 const _: () = assert!(core::mem::size_of::<serve::Init>() <= 29 * 1024);
 
 /// Where init maps the boot image, read-only, for as long as it lives: the
