@@ -3840,6 +3840,15 @@ pub fn upcall_return_keeps_unimplemented_flags_off(_: &Boot) -> Result<(), &'sta
     })
 }
 
+/// Waits until the counter reads later than `start`, so that an interval
+/// that begins after this call has a later start. An emulator's counter may
+/// move in steps of a microsecond, which a short path of the kernel fits in.
+fn counter_past(start: u64) {
+    while timer::now() <= start {
+        core::hint::spin_loop();
+    }
+}
+
 /// A long call polls for an interrupt between two portions (spec 7.7);
 /// that poll ends the interval of its entry (KERNEL_STATS x9) and the next
 /// portion starts one of its own: in `run_portions` on the call's own
@@ -3852,6 +3861,7 @@ pub fn long_call_polls_end_the_entry_interval(_: &Boot) -> Result<(), &'static s
         let begun = timer::now();
         sched::entry_started();
         let initial_start = sched::entry_timing().0;
+        counter_past(initial_start);
         let made = make_memory(c, 20);
         let whole = timer::now() - begun;
         let (start, longest) = sched::entry_timing();
@@ -3893,6 +3903,7 @@ pub fn long_call_polls_end_the_entry_interval(_: &Boot) -> Result<(), &'static s
         })?;
         sched::entry_started();
         let initial_start = sched::entry_timing().0;
+        counter_past(initial_start);
         c.again(Call::ClockNow.number());
         let (start, _) = sched::entry_timing();
         // As exit_loop polls after the call.
