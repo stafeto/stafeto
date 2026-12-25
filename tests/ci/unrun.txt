@@ -269,6 +269,8 @@ feature init/break-bar-size
 feature init/break-bar-whole
 feature init/break-keep-master
 feature init/break-master-left
+feature init/break-msix-bar-zero
+feature init/break-msix-size
 feature init/break-measure-twice
 feature init/break-no-enable
 feature init/break-no-start

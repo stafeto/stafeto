@@ -249,6 +249,11 @@ pub struct Inner {
     /// The device gives no head doorbell for the completion queues (offset 0).
     pub zero_head_db: bool,
     pub window_len: u64,
+    /// The MSI-X table lies in a window of its own (another BAR): its words are reached by
+    /// `table_read32` and `table_write32` from offset 0, and nothing of it is in BAR 0.
+    pub table_apart: bool,
+    /// Words of BAR 0 the driver reached where a table apart is not.
+    pub table_strays: u32,
     /// The addresses and data the driver can take from the owner: vector 0 and 1.
     pub vectors: [Option<(u64, u32)>; 2],
     /// Each vector's mask: raised by an interrupt, lowered by the driver's write.
@@ -356,6 +361,8 @@ impl Model {
             msix_ctl: Vec::new(),
             zero_head_db: false,
             window_len: u64::MAX,
+            table_apart: false,
+            table_strays: 0,
             vectors: [None; 2],
             vector_masked: [false, true],
             fired: Vec::new(),
@@ -426,6 +433,14 @@ impl Model {
     }
 
     /// The window of BAR 0 the platform of the model says it has.
+    pub fn set_table_apart(&self) {
+        self.0.borrow_mut().table_apart = true;
+    }
+
+    pub fn table_strays(&self) -> u32 {
+        self.0.borrow().table_strays
+    }
+
     pub fn set_window_len(&self, len: u64) {
         self.0.borrow_mut().window_len = len;
     }
@@ -546,6 +561,20 @@ impl Platform for Model {
         self.0.borrow().window_len
     }
 
+    fn table_read32(&self, offset: u32) -> u32 {
+        let mut m = self.0.borrow_mut();
+        m.tick();
+        let at = if m.table_apart { MSIX_TABLE } else { 0 };
+        m.read_reg(at + offset)
+    }
+
+    fn table_write32(&self, offset: u32, value: u32) {
+        let mut m = self.0.borrow_mut();
+        m.tick();
+        let at = if m.table_apart { MSIX_TABLE } else { 0 };
+        m.write_reg(at + offset, value);
+    }
+
     fn read32(&self, offset: u32) -> u32 {
         let mut m = self.0.borrow_mut();
         m.tick();
@@ -557,6 +586,9 @@ impl Platform for Model {
         let mut m = self.0.borrow_mut();
         m.tick();
         m.reg_writes += 1;
+        if m.table_apart && (MSIX_TABLE..MSIX_TABLE + 32).contains(&offset) {
+            m.table_strays += 1;
+        }
         m.write_reg(offset, value);
     }
 
