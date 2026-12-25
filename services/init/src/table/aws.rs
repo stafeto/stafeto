@@ -52,9 +52,10 @@ pub const PLATFORM: Platform = Platform {
 /// The ENA function: Amazon's vendor id and device 0xec20 (`pci.txt` of the
 /// fixtures), the first and only one.
 pub const ENA_ID: u32 = 0x1d0f_ec20;
-/// The bytes of BAR 0 of the ENA the service maps: the registers and the
-/// doorbells lie in the first 16 KiB (`iomem.txt` of the fixtures).
-const ENA_BAR_LEN: u64 = 4 * PAGE;
+/// The least BAR 0 of the ENA holds: 8 KiB on c6gn.xlarge, 16 KiB on t4g.small
+/// and c6g. The window covers the whole BAR of the instance, and the driver
+/// checks that each doorbell the device names lies inside it.
+const ENA_BAR_LEN: u64 = 2 * PAGE;
 /// The command word of a function.
 const COMMAND: u64 = 4;
 /// The registers of BAR 0 the stop writes: `DEV_CTL` and `DEV_STS`, and the
@@ -169,7 +170,7 @@ pub const NET: Record = Record {
             len: ENA_BAR_LEN,
             duplicate: false,
             write_combine: false,
-            at: At::Bar {
+            at: At::BarWhole {
                 id: ENA_ID,
                 index: 0,
                 bar: 0,
@@ -851,7 +852,10 @@ mod tests {
         for r in table {
             for w in r.windows {
                 let known = match (r.name, w.at) {
-                    ("net", At::Bar { id, .. } | At::Config { id, .. }) => id == ENA_ID,
+                    (
+                        "net",
+                        At::Bar { id, .. } | At::BarWhole { id, .. } | At::Config { id, .. },
+                    ) => id == ENA_ID,
                     ("uart", At::Fixed) => w.base == SPCR_PORT,
                     ("power", At::Fixed) => w.base == GPIO_BASE,
                     _ => false,
@@ -1257,6 +1261,27 @@ mod tests {
         assert!(crate::table::check(found.table).is_ok());
         assert_eq!(found.table.len(), TABLE.len());
         assert!(found.skipped.iter().all(Option::is_none));
+    }
+
+    /// BAR 0 of each instance type recorded, and the window `bar` the record
+    /// gets over it: the whole of the BAR.
+    #[test]
+    fn the_net_window_follows_bar_0_of_the_instance_type() {
+        for (kind, config, len) in [
+            ("t4g.small", pci::fake::t4g(), 0x4000),
+            ("c6g.medium", pci::fake::c6g(), 0x4000),
+            ("c6gn.xlarge", pci::fake::c6gn(), 0x2000),
+        ] {
+            let mut config = config;
+            let store: &'static mut crate::resolve::Store =
+                Box::leak(Box::new(crate::resolve::Store::EMPTY));
+            let found = crate::resolve::resolve(TABLE, &PLATFORM, &mut config, store).unwrap();
+            assert!(found.skipped.iter().all(Option::is_none), "{kind}");
+            let net = found.table.iter().find(|r| r.name == "net").unwrap();
+            let bar = net.windows.iter().find(|w| w.name == "bar").unwrap();
+            assert_eq!(bar.len, len, "{kind}");
+            assert!(crate::table::check(found.table).is_ok(), "{kind}");
+        }
     }
 
     #[test]

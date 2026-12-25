@@ -22,6 +22,8 @@
 .equ SVC_LAZY_WAIT, 0xFF0C              // ktest::el0::SVC_LAZY_WAIT
 .equ SVC_LAZY_PROBE, 0xFF0D             // ktest::el0::SVC_LAZY_PROBE
 .equ SVC_LAZY_PAIR, 0xFF0E              // ktest::el0::SVC_LAZY_PAIR
+.equ SVC_FLOOD, 0xFF10                  // ktest::el0::SVC_FLOOD
+.equ CALL_IRQ_ACK, 22                   // abi::Call::IrqAck
 .equ CALL_HANDLE_CLOSE, 1               // abi::Call::HandleClose
 .equ CALL_SEND, 4                       // abi::Call::Send
 .equ CALL_RECEIVE, 5                    // abi::Call::Receive
@@ -1060,6 +1062,69 @@ el0_receive_then_count:
 .global el0_pend
 el0_pend:
     svc     #SVC_PEND
+    svc     #SVC_DONE
+
+// Raises through svc #SVC_PEND with x0, then spins until the counter reaches
+// x1, which the call set, and ends.
+.global el0_pend_then_spin
+el0_pend_then_spin:
+    svc     #SVC_PEND
+1:  isb
+    mrs     x2, cntvct_el0
+    cmp     x2, x1
+    b.lo    1b
+    svc     #SVC_DONE
+
+// The threads of lpi_flood (ktest::el0::lpi_gate). The driver: receive on x0
+// over and over, counting in the word at x3; after each, irq_ack of the binding
+// x1, or with x2 set handle_close of it, which fails from the second time on.
+.global el0_flood_driver
+el0_flood_driver:
+    mov     x19, x0
+    mov     x20, x1
+    mov     x21, x2
+    mov     x22, x3
+1:  mov     x0, x19
+    mov     x1, #0
+    svc     #CALL_RECEIVE
+    ldr     x4, [x22]
+    add     x4, x4, #1
+    str     x4, [x22]
+    mov     x0, x20
+    cbnz    x21, 2f
+    svc     #CALL_IRQ_ACK
+    b       1b
+2:  svc     #CALL_HANDLE_CLOSE
+    b       1b
+
+// svc #SVC_FLOOD with x0 over and over until the word at x1 is set or the
+// counter reaches x2; the call writes x0 alone. The end of the flood is the
+// sender's own: the thread that sets the word may get no CPU under it.
+.global el0_flood
+el0_flood:
+    mov     x19, x0
+1:  mov     x0, x19
+    svc     #SVC_FLOOD
+    ldr     x3, [x1]
+    cbnz    x3, 2f
+    isb
+    mrs     x3, cntvct_el0
+    cmp     x3, x2
+    b.lo    1b
+2:  svc     #CALL_THREAD_EXIT
+
+// Adds 1 to the word at x0 until the counter reaches x1, then sets the word at
+// x2 (the last count of the counter) and ends.
+.global el0_flood_judge
+el0_flood_judge:
+1:  ldr     x3, [x0]
+    add     x3, x3, #1
+    str     x3, [x0]
+    isb
+    mrs     x4, cntvct_el0
+    cmp     x4, x1
+    b.lo    1b
+    str     x4, [x2]
     svc     #SVC_DONE
 
 // Send after the test suspends the waiting receiver.
