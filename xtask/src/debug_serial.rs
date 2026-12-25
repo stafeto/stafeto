@@ -226,7 +226,7 @@ impl Console {
         let got = self.expect("status=", LOGIN_WITHIN)?;
         if got != status.to_string() {
             return Err(format!(
-                "gdbstub ended with {got}, not {status}: {}",
+                "gdbstub ended with {got} where {status} was due: {}",
                 self.text()
             ));
         }

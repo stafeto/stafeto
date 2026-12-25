@@ -549,7 +549,7 @@ doas gdbstub --serial PID
 
 The line carries the kernel log and the output of programs as well. Bare gdb (`target remote /dev/ttyUSB0`) works only on a quiet line, with no log, no output of a program and no login during the session: a `%` or `$` with a `#` after it in that text ends a command with `Invalid hex digit`, and a `-` can make gdb send a command twice, so that a write is done twice. The filter in `lib/gdbproto` (`filter`), which passes gdb the packets alone and keeps the rest as text, removes both; `cargo xtask debug --serial` uses it (below).
 
-On the Raspberry Pi 5, once the Debug Probe cable is in place (steps only, not yet run on the board): open the console at 115200 8N1 with a terminal program, log in, start the program, type `doas gdbstub --serial PID`, close the terminal program, and on the quiet system run `gdb` with `set remotetimeout 60` and `target remote /dev/cu.usbmodem*`.
+On the Raspberry Pi 5, once the Debug Probe cable is in place (these steps have yet to run on the board): open the console at 115200 8N1 with a terminal program, log in, start the program, type `doas gdbstub --serial PID`, close the terminal program, and on the quiet system run `gdb` with `set remotetimeout 60` and `target remote /dev/cu.usbmodem*`.
 
 `cargo xtask debug-serial` runs the serial line under QEMU: a session by value through the filter among text with these characters, a session of bare gdb on the quiet line, Ctrl-C and SIGTERM, and the limit after a cut line.
 
