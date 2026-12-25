@@ -96,7 +96,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
     },
     Claim {
         id: "kernel-hold",
-        claim: "On several CPUs a kernel call blocks for at most its own longest stretch plus the holds of the lock OBJ by the other CPUs: B_4 = B + 3 * OBJ_HOLD_MAX stays under 32,000 instructions, and one hold under 4,000.",
+        claim: "On several CPUs a kernel call blocks for at most its own longest stretch plus the holds of the lock OBJ by the other CPUs: B_4 = B + 3 * OBJ_HOLD_MAX stays under 32,000 instructions, and one hold under 4,000. A batch of commands from other CPUs that lifts chains of priority passes both bounds at present (#1302).",
         probes: &[Probe {
             command: "cargo xtask kernel-test 512M icount",
             ci: true,
@@ -127,7 +127,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
             },
         ],
         failing: None,
-        note: "Computed from single-CPU path lengths. The work of commands of other CPUs and the wait for a message copy are not measured (docs/smp.md).",
+        note: "Computed from single-CPU path lengths. Eight commands from other CPUs, each lifting a chain of 8 holders, hold OBJ for 15,226 instructions in one section, which gives a B_4 of 53,395 (#1302). The wait for a message copy is not measured (docs/smp.md).",
     },
     Claim {
         id: "kernel-portions",
@@ -209,9 +209,9 @@ pub(crate) const CLAIMS: &[Claim] = &[
         claim: "A thread bound to a sporadic-server budget of C for each period T does not keep the CPU from lower levels beyond that budget.",
         probes: &[Probe {
             command: "cargo xtask budget-hog",
-            ci: false,
+            ci: true,
             checks: "A hog with a budget beside a lower task, on one CPU and on four, under -icount.",
-            anchor: ("xtask/src/budget_hog.rs", "pub fn run"),
+            anchor: ("xtask/src/main.rs", "job(\"budget-hog\""),
         }],
         breaks: &[Break {
             feature: "break-budget-refill",
@@ -222,13 +222,13 @@ pub(crate) const CLAIMS: &[Claim] = &[
         }],
         records: &[Record {
             what: "the passing probe, on 1 and on 4 CPUs",
-            value: "**fails**: 19 requests in the loan phase where 26 to 64 are expected (17 overruns)",
-            date: Some("2026-12-24"),
+            value: "passes: in the loan phase 52 requests and 49 overruns with the service on the client's CPU, 9 and 8 with it on another",
+            date: Some("2026-12-25"),
             machine: "QEMU 11.1.2 TCG with -icount, Apple M4 Pro (emulator)",
             from: From::Run("cargo xtask budget-hog"),
         }],
-        failing: Some(1292),
-        note: "CI runs the breaks of this probe (`budget-breaks`); the passing probe is outside its run. While the probe fails without a break, those breaks of the probe prove nothing; the break above is judged by the host tests of kcore.",
+        failing: None,
+        note: "CI runs the probe and its breaks (`budget-breaks`); the break above is judged by the host tests of kcore. A holder whose budget runs out after a higher sender has queued behind it is lifted at the next `send` only (#1303).",
     },
     Claim {
         id: "service-budgets",

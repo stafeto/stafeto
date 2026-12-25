@@ -10,7 +10,7 @@ How to read it:
 - `not recorded` under date means the repository holds the number with no date.
 - The page covers claims about time and priority in `README.md` and `docs/`. Release notes are history and protocol time limits (leases, heartbeats, start deadlines) are no claims of speed; neither is listed.
 
-24 claims: 21 with a probe (9 of them with probes run by hand alone), 11 with a break, 3 with no evidence yet.
+24 claims: 21 with a probe (8 of them with probes run by hand alone), 11 with a break, 3 with no evidence yet.
 
 | Claim | Evidence |
 |---|---|
@@ -19,7 +19,7 @@ How to read it:
 | [kernel-portions](#kernel-portions) | probe and break |
 | [kernel-static](#kernel-static) | probe, no break |
 | [priority-inheritance](#priority-inheritance) | probe and break |
-| [budget-enforced](#budget-enforced) | **the probe fails** |
+| [budget-enforced](#budget-enforced) | probe and break |
 | [service-budgets](#service-budgets) | probe and break |
 | [budget-journal](#budget-journal) | probe and break |
 | [response-analysis](#response-analysis) | probe and break |
@@ -55,12 +55,12 @@ The longest stretch the kernel runs without taking an interrupt is measured, and
 
 ## kernel-hold
 
-On several CPUs a kernel call blocks for at most its own longest stretch plus the holds of the lock OBJ by the other CPUs: B_4 = B + 3 * OBJ_HOLD_MAX stays under 32,000 instructions, and one hold under 4,000.
+On several CPUs a kernel call blocks for at most its own longest stretch plus the holds of the lock OBJ by the other CPUs: B_4 = B + 3 * OBJ_HOLD_MAX stays under 32,000 instructions, and one hold under 4,000. A batch of commands from other CPUs that lifts chains of priority passes both bounds at present (#1302).
 
 - Claimed in: [docs/non-preemptible-paths.md](non-preemptible-paths.md), "The lock OBJ (SMP stage 3)"; [docs/smp.md](smp.md), "Limits".
 - Probe (CI): `cargo xtask kernel-test 512M icount`. Under -icount, fails B_4 above B4_MAX and a hold of OBJ above OBJ_HOLD_MAX.
 - Break: `break-map-lazy-portion` (`cargo xtask map-hold`). The longest hold passes OBJ_HOLD_MAX and the run fails.
-- Limits: Computed from single-CPU path lengths. The work of commands of other CPUs and the wait for a message copy are not measured (docs/smp.md).
+- Limits: Computed from single-CPU path lengths. Eight commands from other CPUs, each lifting a chain of 8 holders, hold OBJ for 15,226 instructions in one section, which gives a B_4 of 53,395 (#1302). The wait for a message copy is not measured (docs/smp.md).
 
 | What | Number | Date | Machine | Source |
 |---|---|---|---|---|
@@ -108,14 +108,13 @@ Synchronous messages carry priority inheritance: a service works at its client's
 A thread bound to a sporadic-server budget of C for each period T does not keep the CPU from lower levels beyond that budget.
 
 - Claimed in: [README.md](../README.md), "What works today".
-- **The probe fails at present**: [#1292](https://github.com/stafeto/stafeto/issues/1292).
-- Probe (by hand): `cargo xtask budget-hog`. A hog with a budget beside a lower task, on one CPU and on four, under -icount.
+- Probe (CI): `cargo xtask budget-hog`. A hog with a budget beside a lower task, on one CPU and on four, under -icount.
 - Break: `break-budget-refill` (`cargo xtask budget-breaks`). The host tests of kcore fail.
-- Limits: CI runs the breaks of this probe (`budget-breaks`); the passing probe is outside its run. While the probe fails without a break, those breaks of the probe prove nothing; the break above is judged by the host tests of kcore.
+- Limits: CI runs the probe and its breaks (`budget-breaks`); the break above is judged by the host tests of kcore. A holder whose budget runs out after a higher sender has queued behind it is lifted at the next `send` only (#1303).
 
 | What | Number | Date | Machine | Source |
 |---|---|---|---|---|
-| the passing probe, on 1 and on 4 CPUs | **fails**: 19 requests in the loan phase where 26 to 64 are expected (17 overruns) | 2026-12-24 | QEMU 11.1.2 TCG with -icount, Apple M4 Pro (emulator) | run of `cargo xtask budget-hog` |
+| the passing probe, on 1 and on 4 CPUs | passes: in the loan phase 52 requests and 49 overruns with the service on the client's CPU, 9 and 8 with it on another | 2026-12-25 | QEMU 11.1.2 TCG with -icount, Apple M4 Pro (emulator) | run of `cargo xtask budget-hog` |
 
 ## service-budgets
 

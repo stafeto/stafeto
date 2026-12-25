@@ -20,15 +20,17 @@ pub fn probe(result: Result<(), String>, what: &str, words: &str) -> Result<Stri
 }
 
 /// The host tests of a package with a break. It is caught when the tests were built and one of
-/// them failed, or their process died in a test.
+/// them failed, or their process died in a test. A test binary that cargo could not start
+/// (`never executed`) ran no test.
 pub fn host_tests(out: &Output, what: &str) -> Result<(), String> {
     if out.status.success() {
         return Err(format!("{what}: not caught, the host tests passed"));
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
+    let started = !stderr.contains("(never executed)");
     if stdout.lines().any(|l| l.starts_with("test result: FAILED"))
-        || stderr.lines().any(|l| l.starts_with("error: test failed"))
+        || started && stderr.lines().any(|l| l.starts_with("error: test failed"))
     {
         return Ok(());
     }
@@ -74,6 +76,13 @@ mod tests {
         assert!(e.contains("not caught"), "{e}");
         let out = output(101, "", "error: could not compile `kcore` (lib test)\n");
         let e = host_tests(&out, "a break").unwrap_err();
+        assert!(e.contains("before a test did"), "{e}");
+    }
+
+    #[test]
+    fn a_test_binary_that_never_ran_is_not_a_catch() {
+        let stderr = "error: test failed, to rerun pass `--lib`\n\nCaused by:\n  could not execute process `deps/kcore-1` (never executed)\n";
+        let e = host_tests(&output(101, "", stderr), "a break").unwrap_err();
         assert!(e.contains("before a test did"), "{e}");
     }
 
