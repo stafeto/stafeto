@@ -1224,6 +1224,18 @@ const CORE_STOP_RETRY_BREAK_PROGRAMS: [ImageProgram; 9] = {
     programs[5].3 = &["break-core-stop-retry"];
     programs
 };
+/// A delivery that builds the context of SA_SIGINFO in its own frame.
+const CORE_SIGINFO_INLINE_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-siginfo-inline"];
+    programs
+};
+/// A delivery that looks at what is left of the alternate stack too late.
+const CORE_ALTSTACK_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-altstack-unchecked"];
+    programs
+};
 /// The probe with /data: the image of the data file service.
 const CORE_DATA_PROGRAMS: [ImageProgram; 11] = {
     let mut programs = data_posix::PROGRAMS;
@@ -12466,7 +12478,7 @@ fn core_check(dumps: &[Seen]) -> Result<(), String> {
     Ok(())
 }
 
-const CORE_MARKERS: [&str; 21] = [
+const CORE_MARKERS: [&str; 22] = [
     "core-probe: no core by default ok",
     "core-probe: core file of 3 threads ok",
     "core-probe: a core within RLIMIT_CORE ok",
@@ -12478,6 +12490,7 @@ const CORE_MARKERS: [&str; 21] = [
     "core-probe: no core of a program its caller cannot read ok",
     "core-probe: no core of a set-ID program ok",
     "core-probe: core from a handler on the least stack ok",
+    "core-probe: alternate stacks from 12 to 21 KiB ok",
     "core-probe: no core into a pipe ok",
     "core-probe: two crashes at once ok",
     "core-probe: core on the console ok",
@@ -12583,23 +12596,39 @@ fn core_probe_breaks() -> Result<(), String> {
     println!(
         "core-probe breaks: break-core-no-wait fails the case with no memory left, as it must"
     );
-    for (programs, name, before, case) in [
+    for (programs, name, before, words, case) in [
         (
             &CORE_STOP_SCAN_BREAK_PROGRAMS,
             "break-core-stop-scan",
             "core-probe: core of a program with libc.so ok",
+            "core-probe: check failed",
             "core-probe: core of a crash beside an exec ok",
+        ),
+        (
+            &CORE_SIGINFO_INLINE_BREAK_PROGRAMS,
+            "break-siginfo-inline",
+            "core-probe: no core of a set-ID program ok",
+            "core-probe: abort on the least stack: status",
+            "core-probe: core from a handler on the least stack ok",
+        ),
+        (
+            &CORE_ALTSTACK_BREAK_PROGRAMS,
+            "break-altstack-unchecked",
+            "core-probe: core from a handler on the least stack ok",
+            "core-probe: chain 0 on",
+            "core-probe: alternate stacks from 12 to 21 KiB ok",
         ),
         (
             &CORE_STOP_RETRY_BREAK_PROGRAMS,
             "break-core-stop-retry",
             "core-probe: core of a crash beside an exec ok",
+            "core-probe: check failed",
             "core-probe: core of a crash beside the end of a fork ok",
         ),
     ] {
         let (output, _) = core_run(programs, "boot-core-break.img", 0)?;
         let passed = |marker: &str| output.lines.iter().any(|line| line.contains(marker));
-        if !passed(before) || !passed("core-probe: check failed") || passed(case) {
+        if !passed(before) || !passed(words) || passed(case) {
             return Err(format!("core-probe breaks: {name} was not caught"));
         }
         println!("core-probe breaks: {name} fails its case, as it must");
@@ -20007,7 +20036,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked",
         "--target",
         PROGRAM_TARGET,
         "--",
