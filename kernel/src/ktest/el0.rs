@@ -204,6 +204,9 @@ const _: () = ::core::assert!(Access::Read.raw() == 1 && Access::ReadWrite.raw()
 const TEXT_VA: usize = 0x40_0000;
 const DATA_VA: usize = 0x80_0000;
 const PAGE: usize = PAGE_SIZE as usize;
+/// The pages the programs take in each test process, however much of them is
+/// filled, so that the counts of the tests stay as the programs grow.
+const TEXT_PAGES: usize = 2;
 const PRIORITY: u8 = 10;
 const HANDLE_LIMIT: u32 = 16;
 const CEILING: u8 = 63;
@@ -1771,9 +1774,28 @@ fn page_of(
     access: Access,
     fill: impl FnOnce(usize),
 ) -> Result<u64, &'static str> {
-    let m = memory::create_whole(p, 1).map_err(|_| "no memory object for a page")?;
+    let mut fill = Some(fill);
+    pages_of(p, va, 1, access, |_, at| {
+        if let Some(fill) = fill.take() {
+            fill(at)
+        }
+    })
+}
+
+/// The same with an object of `pages` pages, `fill` called for each with its
+/// number; returns the first frame.
+fn pages_of(
+    p: NonNull<Process>,
+    va: usize,
+    pages: usize,
+    access: Access,
+    mut fill: impl FnMut(usize, usize),
+) -> Result<u64, &'static str> {
+    let m = memory::create_whole(p, pages).map_err(|_| "no memory object for a page")?;
+    for i in 0..pages {
+        fill(i, LINEAR_BASE + memory::frame(m, i) as usize);
+    }
     let pa = memory::frame(m, 0);
-    fill(LINEAR_BASE + pa as usize);
     let mapped = process::map_whole(p, m, va, access);
     // SAFETY: the reference `create_whole` handed out goes; the mapping,
     // if it went in, holds the object.
@@ -1784,7 +1806,7 @@ fn page_of(
 
 /// Puts `p`, a new process whose first reference the fixture takes, in
 /// slot `slot` and maps the programs at TEXT_VA there, RX: the mapping
-/// makes the instruction cache coherent for its page.
+/// makes the instruction cache coherent for its pages.
 fn with_programs(
     f: &mut Fixture,
     slot: usize,
@@ -1793,11 +1815,20 @@ fn with_programs(
     f.processes[slot] = Some(p);
     let start = &raw const el0_programs as usize;
     let len = &raw const el0_programs_end as usize - start;
-    assert!(len <= PAGE, "the EL0 programs outgrew their page");
-    page_of(p, TEXT_VA, Access::ReadExec, |text| {
-        // SAFETY: the programs lie in the kernel image, and the frame is
-        // new, one page, and reached through the linear map.
-        unsafe { core::ptr::copy_nonoverlapping(start as *const u8, text as *mut u8, len) };
+    assert!(
+        len <= TEXT_PAGES * PAGE,
+        "the EL0 programs outgrew their pages"
+    );
+    pages_of(p, TEXT_VA, TEXT_PAGES, Access::ReadExec, |i, text| {
+        let from = i * PAGE;
+        let n = len.saturating_sub(from).min(PAGE);
+        if n > 0 {
+            // SAFETY: the programs lie in the kernel image, and the frame
+            // is new, one page, and reached through the linear map.
+            unsafe {
+                core::ptr::copy_nonoverlapping((start + from) as *const u8, text as *mut u8, n)
+            };
+        }
     })?;
     Ok(p)
 }
