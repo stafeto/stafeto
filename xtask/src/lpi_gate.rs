@@ -21,7 +21,8 @@ fn lpi_flood() -> Result<(), String> {
 /// no binding left out of the count fail a test of each half of the kernel
 /// tests, the fast path of send that forgets the gate fails its test, LPIs
 /// at the priority of the lines make the boot turn MSI off, and the walk of the
-/// timers that forgets the end of a closed gate fails a host test.
+/// timers that forgets the end of a closed gate, and the one that keeps it after
+/// it came, fail host tests.
 pub fn run() -> Result<(), String> {
     lpi_flood()?;
     for (variant, test) in [
@@ -53,11 +54,13 @@ pub fn run() -> Result<(), String> {
     let o = run_until(cmd, BOOT_TIMEOUT, Some(line), &a.elf)?;
     qemu::expect_stopped_on(&o, line)?;
     println!("lpi-gate: the break of the priority is caught at boot");
-    crate::caught::host_break(
-        &["-p", "kcore", "--features", "break-levels-drop-held"],
-        "timer::tests::a_held_deadline_stays_in_the_nearest_until_it_comes",
-        "assertion `left == right` failed",
-    )?;
-    println!("lpi-gate: the break of the held deadline fails the host tests");
+    for feature in ["break-levels-drop-held", "break-levels-keep-held"] {
+        crate::caught::host_break(
+            &["-p", "kcore", "--features", feature],
+            "timer::tests::a_held_deadline_stays_in_the_nearest_until_it_comes",
+            "assertion `left == right` failed",
+        )?;
+        println!("lpi-gate: {feature} fails the host tests");
+    }
     Ok(())
 }

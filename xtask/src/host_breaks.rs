@@ -14,7 +14,7 @@ use super::*;
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
 /// (package, feature, the test that must fail, words of its failure).
-pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 62] = [
+pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 64] = [
     (
         "pci",
         "break-measure-console",
@@ -56,6 +56,18 @@ pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 62] = [
         "break-doorbell-window",
         "tests::data::a_doorbell_outside_the_window_is_refused_with_a_line",
         "the pair came up with a doorbell outside the window",
+    ),
+    (
+        "init",
+        "break-msix-bar-zero",
+        "resolve::tests::the_windows_of_msix_follow_the_capability",
+        "c6gn.xlarge",
+    ),
+    (
+        "init",
+        "break-msix-size",
+        "resolve::tests::a_window_of_msix_is_made_over_a_sound_range_only",
+        "an entry past the end of the BAR",
     ),
     (
         "init",
@@ -354,8 +366,8 @@ pub(crate) const ENA_BREAKS: [(&str, &str, &str, &str); 62] = [
     (
         "netd",
         "break-msix-offset",
-        "enawire::tests::the_table_must_be_in_bar_0_at_0x2000_with_two_vectors",
-        "assertion failed: msix_table(&msix(0, 0x0, 9), 0x2000, 2).is_err()",
+        "enawire::tests::the_table_is_taken_at_the_offset_of_the_capability",
+        "assertion `left == right` failed",
     ),
     (
         "netd",

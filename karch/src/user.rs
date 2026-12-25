@@ -178,6 +178,7 @@ pub fn clear_current() {
 /// `regs` belongs to a thread that stays alive while it runs; TTBR0 holds
 /// its process's address space; its SPSR is EL0t, either from `start` or
 /// as saved on entry from EL0.
+#[inline(always)]
 pub unsafe fn enter(regs: *mut UserRegs) -> ! {
     // SAFETY: the caller vouches for the registers and the address space.
     unsafe { return_to_user(regs) }

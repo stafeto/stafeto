@@ -15276,7 +15276,7 @@ impl Chains {
 }
 
 /// The longest firing of budgets, under -icount (spec 10, 15.3): the portion
-/// of three timers and a budget with a place for its notification, whose
+/// of one timer and a budget with a place for its notification, whose
 /// client is queued ahead of a chain of LINKS holders, for `FIRE_PORTION` such
 /// clients of one level. One portion takes one of them, so that its hold of
 /// OBJ stays under OBJ_HOLD_MAX. `budget chain firing ticks: first=N` gives
@@ -15284,7 +15284,8 @@ impl Chains {
 #[cfg(feature = "icount")]
 pub fn budget_chain_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
     const LEVEL: u8 = 40;
-    const PLAIN: usize = 3;
+    // The units a portion has left beside the lift of the budget.
+    const PLAIN: usize = timers::FIRE_PORTION - kcore::timer::LIFT_WEIGHT;
     Chains::with(|w| {
         let mut servers = [[NonNull::dangling(); LINKS]; WOKEN];
         let mut channels = [None; WOKEN];
@@ -15305,7 +15306,7 @@ pub fn budget_chain_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
             channel::receive(r, c, true).map_err(|_| "a receiver did not wait")?;
             *timer = Some(c);
         }
-        // Three timers with a deadline ahead of every event of the clients
+        // Plain timers with a deadline ahead of every event of the clients
         // made after them, each with a receiver waiting.
         let early = timer::now() + timer::frequency() / 10_000;
         for c in plain.into_iter().flatten() {
