@@ -44,6 +44,10 @@
 //! not run, and `unblock` dates the activation as before, so what a thread
 //! runs at its own level is the same under both rules.
 //!
+//! The debt of a waiting thread (`owe`) only adds to its usage, and
+//! `unblock` settles it: a settlement during the wait would have no event
+//! armed for it, and in the background the next debt would count nowhere.
+//!
 //! What the rules guarantee is the equivalence with a periodic task of the
 //! budget `c` and the period `t`, released at the activation times. In a
 //! window of `l` ticks the thread runs at its own level at most
@@ -92,6 +96,16 @@ pub struct Replenishment {
 /// The least budget and period and the longest period the kernel accepts, in
 /// nanoseconds: budget_create checks them (spec 11).
 pub use abi::{MAX_PERIOD_NS, MIN_BUDGET_NS, MIN_PERIOD_NS};
+
+/// The units of work a section that ends or wakes threads counts more for a
+/// thread whose budget holds an event (`Server::holds_event`), on top
+/// of the unit of the budget. Measured under -icount for the end of a thread in
+/// the stage Threads of a teardown (#1321), about 2 170 instructions in all:
+/// 370 for the thread and a budget with no event, 680 for the removal of the
+/// event from a heap of 13 levels, 1 120 for the walk of the 63 levels that
+/// finds the nearest deadline again (`Levels::renew`). A cheaper walk changes
+/// this number alone.
+pub const EVENT_UNITS: usize = 7;
 
 /// The sporadic server of one thread, in counter ticks.
 pub struct Server {
@@ -174,6 +188,13 @@ impl Server {
     /// The level the thread falls to when the budget is gone.
     pub fn low(&self) -> u8 {
         self.low
+    }
+
+    /// Whether the end of the thread has more to do than to let the budget
+    /// go: its event stands in a heap (`armed`). The stage Threads of a
+    /// teardown weighs such a thread (kernel/src/process/teardown.rs).
+    pub fn holds_event(&self) -> bool {
+        self.armed != 0
     }
 
     /// Whether the thread is in the background: its budget is gone, and it
@@ -298,16 +319,23 @@ impl Server {
     /// `ticks` of a server's work for a request of this thread, which waits
     /// for the reply, are this thread's time. A thread that works for a
     /// client of its own (`on_loan`) passes them on in its loan. Any other
-    /// pays them as usage at `now`; a thread in the background pays nothing,
-    /// since the time it spends there is never charged (the work ran at its
-    /// own `low` or below).
-    #[inline(never)]
-    pub fn owe(&mut self, ticks: u64, now: u64, on_loan: bool) {
+    /// adds them to its usage, and `unblock` settles it at the wake: the
+    /// thread keeps its level while it waits, however much it owes, and each
+    /// later debt is added to the same usage. A thread in the background pays
+    /// nothing, since the time it spends there is never charged (the work ran
+    /// at its own `low` or below).
+    pub fn owe(&mut self, ticks: u64, on_loan: bool) {
         if on_loan {
             self.lent = self.lent.saturating_add(ticks);
         } else if !self.background {
-            self.usage = self.usage.saturating_add(ticks);
-            self.check(now);
+            #[cfg(not(feature = "break-budget-lose-debt"))]
+            {
+                self.usage = self.usage.saturating_add(ticks);
+            }
+            #[cfg(feature = "break-budget-lose-debt")]
+            {
+                self.usage = self.usage.max(ticks);
+            }
         }
     }
 
@@ -527,6 +555,12 @@ impl Server {
     /// The thread becomes ready at `now` (Unblock_Check, figure 6.5).
     #[inline(never)]
     pub fn unblock(&mut self, now: u64) {
+        // The debts of the wait (`owe`) are settled first: `check` does
+        // nothing while capacity is left, and a thread that owes nothing and
+        // used nothing is left alone.
+        if !self.background && self.usage > 0 {
+            self.check(now);
+        }
         if self.capacity(now) > 0 {
             self.background = false;
             self.event = 0;
@@ -767,6 +801,37 @@ mod tests {
         s.unblock(20);
         assert_eq!(s.event_change(), None);
         assert!(s.take_notice());
+    }
+
+    /// A waiting thread is charged for several requests: no debt is lost, and
+    /// none moves it to the background before the wake, which arms the event.
+    #[test]
+    fn every_debt_of_a_wait_is_settled_at_the_wake() {
+        let waits = || {
+            let mut s = Server::new(10, 100, 1, 0);
+            s.run(0);
+            s.stop(2, true, false);
+            assert_eq!(s.event_change(), None);
+            s
+        };
+        let mut s = waits();
+        for debt in [8, 50] {
+            s.owe(debt, false);
+            assert!(!s.background());
+            assert_eq!(s.event_change(), None);
+        }
+        assert_eq!(s.usage(), 58);
+        s.unblock(5);
+        assert!(s.background());
+        assert_eq!(s.queue()[0].time, 240);
+        assert_eq!(s.event_change(), Some(Some(240)));
+        assert_eq!(s.sum(), 10);
+        assert_eq!(s.overruns(), 1);
+        // One charge of the sum comes to the same budget.
+        let mut once = waits();
+        once.owe(58, false);
+        once.unblock(5);
+        assert_eq!(once.queue(), s.queue());
     }
 
     /// Xorshift: the same numbers on every run.

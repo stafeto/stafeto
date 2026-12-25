@@ -677,15 +677,16 @@ fn kernel_breaks() -> Result<(), String> {
         let report = qemu::parse_report(&o.lines);
         // Only the break that leaves the event of an unbound budget in the heap
         // stops the run with a panic, in the free of the budget's place after
-        // the named test; the test before it passed, the named one did not
-        // report. Every other break must fail its test cleanly.
+        // an unbind: in the test before the named one or in the named one. The test before both
+        // passed, and the named one did not report. Every other break must
+        // fail its test cleanly.
         let panicked = variant == Variant::BudgetUnbindKeepsEventTest
             && o.lines
                 .iter()
                 .any(|l| l == "KERNEL PANIC: a timer where the count puts one")
-            && o.lines
-                .iter()
-                .any(|l| l == "TEST unbinding_a_client_lifts_the_server_that_works_for_it ok")
+            && o.lines.iter().any(|l| {
+                l == "TEST unbinding_a_server_on_loan_charges_the_open_stint_to_the_client ok"
+            })
             && !o
                 .lines
                 .iter()
@@ -709,6 +710,35 @@ fn kernel_breaks() -> Result<(), String> {
             return Err(format!("the kernel with {what} passed its test"));
         }
         println!("budget-breaks: {what} is caught");
+    }
+    weight_breaks()
+}
+
+/// The rows of the stage Threads of a teardown (xtask `THREADS_ROWS`) catch each break of the
+/// weight of a thread.
+fn weight_breaks() -> Result<(), String> {
+    for (variant, row, what) in [
+        (
+            Variant::ThreadsBudgetWeightTest,
+            "threads_budget=",
+            "a thread with a budget weighed as one with none",
+        ),
+        (
+            Variant::ThreadsEventWeightTest,
+            "threads_event=",
+            "a budget with an event in a heap weighed as one with none",
+        ),
+    ] {
+        let a = build(variant)?;
+        match crate::threads_rows_of(&a) {
+            Err(e) if e.contains(row) => println!("budget-breaks: {what} is caught ({e})"),
+            Err(e) => {
+                return Err(format!(
+                    "the kernel with {what} failed for another reason: {e}"
+                ));
+            }
+            Ok(()) => return Err(format!("the kernel with {what} passed its rows")),
+        }
     }
     Ok(())
 }
@@ -832,6 +862,11 @@ fn host_breaks_rest() -> Result<(), String> {
             "waits with the level back: 0",
         ),
         (
+            "break-budget-lose-debt",
+            "budget::tests::every_debt_of_a_wait_is_settled_at_the_wake",
+            "assertion `left == right` failed",
+        ),
+        (
             "break-fire-lift-weight",
             "timer::tests::a_firing_portion_holds_one_lift_and_three_plain_entries",
             "assertion `left == right` failed",
@@ -855,6 +890,12 @@ fn host_breaks_rest() -> Result<(), String> {
             "budgets that take all of a CPU pass",
             "table::tests::a_budget_that_never_demotes_is_refused_above_level_1_and_takes_no_share_at_level_1",
             "assertion failed: matches!(check_one(two)",
+        ),
+        (
+            "break-low-budget-share",
+            "budgets of the low levels that take the CPU of the programs pass",
+            "table::tests::the_low_levels_have_a_cap_of_their_own",
+            "right: Err(LowBudgetShare { cpu: 0",
         ),
         (
             "break-calls-at-ignored",

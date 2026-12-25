@@ -541,15 +541,21 @@ pub struct Gate {
     pub bits: u32,
 }
 
-/// The shares a time budget may take of a CPU together, in parts per million:
-/// the sum of C/T of the budgets of the table on a CPU is at most this
-/// (spec 8). The rest is for the levels below the budgets and for the trusted
-/// work that has none (the kernel, the interrupts, the drivers, init), which
-/// the layout takes at 5 %. The three general services work at level 32 once
-/// their budget is spent (`ramfs::SERVICE_LOW`), so the levels of the POSIX
-/// processes do not get this rest from them (it is the share of the levels at 33 and
-/// above that the budgets protect).
+/// The share of a CPU the budgets of the records above `levels::SERVICE_LOW` may take together,
+/// in parts per million: the sum of their C/T on a CPU, with the reserve of that CPU, is at most
+/// this (spec 8). It protects the levels at 33 and above, the ones with work that has deadlines:
+/// the three general services work at level 32 once their budget is spent (`ramfs::SERVICE_LOW`),
+/// so this cap promises the programs' levels nothing. A budget of a record at level 32 or below
+/// takes no time from the levels at 33 and above and counts against `LOW_BUDGET_SHARE_MAX_PPM`.
+/// The line stands at 32 for that reason. To make a table fit, a budget is cut or moved; a cap
+/// changes only by a decision with a response analysis.
 pub const BUDGET_SHARE_MAX_PPM: u64 = 750_000;
+
+/// The share of a CPU the budgets of the records at levels 2 to `levels::SERVICE_LOW` may take
+/// together (`cwrelay` 2 % and `traced` 1 % in the tables of the network service): such a budget
+/// runs above programs, and without a cap of its own a table could take their CPU whole. Level 1
+/// is below every program and is not counted.
+pub const LOW_BUDGET_SHARE_MAX_PPM: u64 = 30_000;
 
 /// What the budgets of CPU 0 leave free of `BUDGET_SHARE_MAX_PPM` for the budgets the table
 /// does not have yet: the process service and the package service (3 %). The sum of the
@@ -595,7 +601,7 @@ impl Budget {
     }
 
     /// Whether the budget takes a share of its CPU from the levels below it. A record at level 1
-    /// (`cwrelay`) has no level below it: its budget accounts and demotes it from a level a
+    /// (`cwrelay` in the break `break-cwrelay-floor`) has no level below it: its budget accounts and demotes it from a level a
     /// request lent it to 1, and the share check leaves it out. At any other level a budget
     /// whose `low` is the record's level would never demote and would take what it likes, so the
     /// table check refuses it (`check_budgets`).
@@ -1070,6 +1076,12 @@ pub enum TableError<'a> {
         cpu: u8,
         ppm: u64,
     },
+    /// The budgets of the records at levels 2 to 32 take more than LOW_BUDGET_SHARE_MAX_PPM of a
+    /// CPU together.
+    LowBudgetShare {
+        cpu: u8,
+        ppm: u64,
+    },
     /// A `free` above the record's ceiling, a `free` that is set on a record without
     /// budgets, or, for a record with budgets, a `free` that is set and not below the
     /// record's priority (it would hold no thread down).
@@ -1217,6 +1229,10 @@ impl fmt::Display for TableError<'_> {
                 f,
                 "the budgets on CPU {cpu} take {ppm} parts per million of it (CPU 0 with its reserve of {CPU0_RESERVE_PPM}, CPU 1 with {CPU1_RESERVE_PPM}), at most {BUDGET_SHARE_MAX_PPM}"
             ),
+            TableError::LowBudgetShare { cpu, ppm } => write!(
+                f,
+                "the budgets of the records at levels 2 to 32 on CPU {cpu} take {ppm} parts per million of it, at most {LOW_BUDGET_SHARE_MAX_PPM}"
+            ),
             TableError::Free { record } => write!(
                 f,
                 "{record} has a `free` above its ceiling, or one that is set with budgets and not below its priority"
@@ -1350,10 +1366,12 @@ fn check_layers(table: &[Record]) -> Result<(), TableError<'static>> {
 
 /// The time budgets of `table` (spec 8): each within the rules of the call
 /// that makes it, its name its own among the record's objects, and the shares
-/// of the budgets on a CPU at most BUDGET_SHARE_MAX_PPM of it together, so
+/// of the budgets on a CPU within the two caps (`BUDGET_SHARE_MAX_PPM` for the
+/// records above level 32, `LOW_BUDGET_SHARE_MAX_PPM` for those at 2 to 32), so
 /// that the levels below the budgets keep the rest.
 fn check_budgets(table: &[Record]) -> Result<(), TableError<'static>> {
     let mut ppm = [0u64; 8];
+    let mut low_ppm = [0u64; 8];
     for r in table {
         for (i, b) in r.budgets.iter().enumerate() {
             let own = Name::new(b.name.as_bytes()).is_ok()
@@ -1378,7 +1396,12 @@ fn check_budgets(table: &[Record]) -> Result<(), TableError<'static>> {
                 });
             }
             if b.takes_share(r.priority) {
-                ppm[usize::from(b.cpu)] += b.share_ppm();
+                let sums = if r.priority > levels::SERVICE_LOW {
+                    &mut ppm
+                } else {
+                    &mut low_ppm
+                };
+                sums[usize::from(b.cpu)] += b.share_ppm();
             }
         }
     }
@@ -1397,6 +1420,20 @@ fn check_budgets(table: &[Record]) -> Result<(), TableError<'static>> {
         ))) && sum > BUDGET_SHARE_MAX_PPM
         {
             return Err(TableError::BudgetShare {
+                cpu: cpu as u8,
+                ppm: sum,
+            });
+        }
+    }
+    for (cpu, &sum) in low_ppm.iter().enumerate() {
+        // The break: the levels at 2 to 32 have no cap of their own.
+        if cfg!(not(any(
+            feature = "break-budget-share",
+            feature = "break-low-budget-share",
+            feature = "vpn-one-cpu"
+        ))) && sum > LOW_BUDGET_SHARE_MAX_PPM
+        {
+            return Err(TableError::LowBudgetShare {
                 cpu: cpu as u8,
                 ppm: sum,
             });
@@ -2840,7 +2877,8 @@ mod tests {
                 };
                 served += 1;
                 // A record at level 1 has no level below it: its `free` is the ceiling (0), and
-                // it runs at the floor whether or not it holds its budget (`cwrelay`).
+                // it runs at the floor whether or not it holds its budget (`cwrelay` in the
+                // break `break-cwrelay-floor`).
                 assert!(
                     (r.free > 0 && r.free < r.priority) || (r.priority == 1 && r.free == 0),
                     "{}",
@@ -5945,6 +5983,37 @@ mod tests {
     }
 
     #[test]
+    fn the_low_levels_have_a_cap_of_their_own() {
+        static THREE: [Budget; 1] = [budget("three", 0, 30_000, 1_000_000)];
+        static MORE: [Budget; 1] = [budget("more", 0, 31_000, 1_000_000)];
+        static HIGH: [Budget; 1] = [budget("high", 0, 720_000, 1_000_000)];
+        let at = |name, budgets, level| {
+            let mut r = budgeted(name, budgets);
+            r.priority = level;
+            r.ceiling = level;
+            r
+        };
+        // 3 % at level 32 passes beside a CPU the levels above 32 fill to their cap.
+        let full = [at("a", &HIGH, 33), at("b", &THREE, 32)];
+        assert!(check(&full).is_ok(), "{:?}", check(&full));
+        assert_eq!(
+            check(&[at("b", &MORE, 32)]),
+            Err(TableError::LowBudgetShare {
+                cpu: 0,
+                ppm: 31_000
+            })
+        );
+        // Level 33 counts against the first cap.
+        assert_eq!(
+            check(&[at("a", &HIGH, 33), at("b", &MORE, 33)]),
+            Err(TableError::BudgetShare {
+                cpu: 0,
+                ppm: 781_000
+            })
+        );
+    }
+
+    #[test]
     fn the_budgets_of_a_cpu_take_three_quarters_of_it_at_most() {
         static HALF: [Budget; 1] = [budget("half", 0, 500_000, 1_000_000)];
         static QUARTER: [Budget; 1] = [budget("quarter", 0, 1_100_000, 5_000_000)];
@@ -6036,6 +6105,16 @@ mod tests {
                 "{bad:?}"
             );
         }
+        // A POSIX record keeps the same rule: the process service passes its `free` on.
+        let posix = |free| Record {
+            connects: &[PROCESS_SERVICE],
+            ..with(free, &ONE)
+        };
+        assert!(check_free(&[posix(31)]).is_ok());
+        assert_eq!(
+            check_free(&[posix(41)]),
+            Err(TableError::Free { record: "svc" })
+        );
     }
 
     #[test]
@@ -6231,14 +6310,14 @@ mod tests {
         assert!(check_one(floor).is_ok());
         assert!(!FLOOR[0].takes_share(1));
         assert!(FLOOR[0].takes_share(2));
-        // A record at level 2 with the same budget is over the share.
+        // A record at level 2 with the same budget is over the share of the low levels.
         let two = Record {
             budgets: &FLOOR,
             ..service("two", 2, 3)
         };
         assert!(matches!(
             check_one(two),
-            Err(TableError::BudgetShare { .. })
+            Err(TableError::LowBudgetShare { .. })
         ));
     }
 

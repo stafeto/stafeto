@@ -65,7 +65,7 @@
 258	layer-cut remove
 181	layer-posix restartloop breaks
 143	layer-cli breaks
-182	net-cwrelay restart
+460	net-cwrelay restart
 119	pkg-probe memory
 170	data-posix cache-breaks
 98	doom-probe

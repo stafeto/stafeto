@@ -73,6 +73,8 @@ lane 0: posix-tty
 lane 0: posix-tty-control-steps
 lane 0: posix-tty-steps
 lane 0: relibc-hello
+lane 0: core-probe
+lane 0: core-probe breaks
 lane 0: relibc-threads
 lane 0: relibc-threads breaks
 lane 0: cxx-probe
@@ -83,6 +85,7 @@ lane 0: posix-files
 lane 0: posix-files steps
 lane 0: posix-procs
 lane 0: posix-procs kept-break
+lane 0: posix-procs free
 lane 0: posix-procs EL2
 lane 0: posix-map EL2
 lane 0: posix-interrupt EL2
