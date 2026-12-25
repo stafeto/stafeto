@@ -70,7 +70,7 @@ static BY_KIND: [AtomicU64; KINDS] = [const { AtomicU64::new(0) }; KINDS];
 /// The kinds: calls by number (below 40), then the entries other than a
 /// call, as `serving` names them.
 #[cfg(any(feature = "measure", feature = "stamps-detail"))]
-pub const KINDS: usize = 65;
+pub const KINDS: usize = 62;
 pub const ENTRY_INTERRUPT: u64 = 40;
 pub const ENTRY_CLEANUP: u64 = 41;
 pub const ENTRY_FAULT: u64 = 42;
@@ -104,12 +104,12 @@ pub const ENTRY_LAZY_FAULT: u64 = 60;
 /// The call mem_commit, whose number (43) the entries took for a kind of the
 /// name `other`.
 pub const CALL_MEM_COMMIT: u64 = 61;
-/// The cleanup of a debug session (cleanup.rs).
-pub const CLEAN_DEBUG: u64 = 62;
 /// The calls debug_attach and debug_control, whose numbers (45 and 46) the
-/// entries took for kinds of their own.
-pub const CALL_DEBUG_ATTACH: u64 = 63;
-pub const CALL_DEBUG_CONTROL: u64 = 64;
+/// entries took for kinds of their own, and the cleanup of a debug session.
+/// They share the kind of the retired call 35: a stamp holds 64 kinds, and a
+/// kind more would change a compare of every take of `OBJ` and with it the
+/// keys of the loops in tools/wcet/bounds.toml.
+pub const KIND_DEBUG: u64 = 35;
 
 /// The kind of the section of the call `number`: the number below 40, and
 /// for the calls whose numbers the entries took, the kind of their own.
@@ -119,8 +119,7 @@ pub const fn call_kind(number: u16) -> u64 {
         41 => CALL_DMA_PIN,
         42 => CALL_DMA_UNPIN,
         43 => CALL_MEM_COMMIT,
-        45 => CALL_DEBUG_ATTACH,
-        46 => CALL_DEBUG_CONTROL,
+        45 | 46 => KIND_DEBUG,
         n => n as u64,
     }
 }

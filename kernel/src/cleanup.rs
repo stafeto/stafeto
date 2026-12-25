@@ -438,7 +438,7 @@ pub fn portion() {
                 crate::budget::clean(b, level)
             }
             Work::Object(Object::Debug(s)) => {
-                crate::obj::serving_clean(crate::obj::CLEAN_DEBUG);
+                crate::obj::serving_clean(crate::obj::KIND_DEBUG);
                 let _section = crate::obj::lock();
                 crate::debug::clean(s, level)
             }
