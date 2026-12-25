@@ -1667,6 +1667,9 @@ pub(crate) fn stop_others() -> Result<(), i32> {
         )?;
     }
     let mut asked = 0u64;
+    // The threads this stop has found parked: they stay parked until it
+    // ends, and no later look asks the kernel about them.
+    let mut confirmed = 0u64;
     let mut short_wait = 0u64;
     loop {
         #[cfg(feature = "break-core-stop-scan")]
@@ -1678,7 +1681,7 @@ pub(crate) fn stop_others() -> Result<(), i32> {
         // into its park.
         let mut other = false;
         crate::relibc::each_live(|index, native, block| {
-            if core::ptr::from_ref(block) as usize == me {
+            if core::ptr::from_ref(block) as usize == me || confirmed & 1 << index != 0 {
                 return;
             }
             let thread = Handle::<rt::handle::Thread>::borrowed(rt::abi::Handle(native));
@@ -1697,6 +1700,13 @@ pub(crate) fn stop_others() -> Result<(), i32> {
             };
             if !cfg!(feature = "break-fork-late-ask") {
                 ask(&mut asked);
+                // This pass already waits for a thread, and the stop ends
+                // only after a pass that looks at every thread: here this one
+                // is asked, and a later pass looks at it. So the first pass
+                // asks all of them, and each park costs a few looks.
+                if other {
+                    return;
+                }
             }
             let seen = core::cell::Cell::new(0u64);
             let (state, parked) = stop_barrier::observe(
@@ -1717,6 +1727,10 @@ pub(crate) fn stop_others() -> Result<(), i32> {
                 },
                 block.channel.load(Ordering::Relaxed),
             );
+            if parked {
+                confirmed |= 1 << index;
+            }
+            // An ended thread is not noted: its place can be used again.
             if stop_barrier::confirmed_terminal(state) || parked {
                 return;
             }

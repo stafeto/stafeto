@@ -1098,6 +1098,12 @@ const POSIX_FORK_STOP_BREAK_PROGRAMS: [ImageProgram; 10] = {
     programs[5].3 = &["pending-open", "names-probe", "break-fork-late-ask"];
     programs
 };
+/// `posix-procs fork-lock-break`: a call on a file lock runs outside a section of the layer.
+const POSIX_FORK_LOCK_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[5].3 = &["pending-open", "names-probe", "break-fork-lock-call"];
+    programs
+};
 const POSIX_NATIVE_SCOPE_PROGRAMS: [ImageProgram; 11] = {
     let mut programs = [POSIX_PROCS_PROGRAMS[0]; 11];
     let mut index = 0;
@@ -3464,6 +3470,9 @@ commands:
   posix-procs fork-stop-break
                            the probe on a layer whose stop of a fork reads a thread
                            before it asks for the entry
+  posix-procs fork-lock-break
+                           the probe on a layer whose call on a file lock is no
+                           section, under a fork
   posix-procs kept-break   the probe on a process service that keeps one handle of
                            each child: the pool check after the second crowd fails
   posix-jobs  check STOP/CONT wait reports, masks, directed signals and orphans
@@ -4330,6 +4339,9 @@ fn main() {
                 }
                 if args[1..] == ["fork-stop-break"] {
                     return posix_procs_fork_stop_break(machine);
+                }
+                if args[1..] == ["fork-lock-break"] {
+                    return posix_procs_fork_lock_break(machine);
                 }
                 if args[1..] == ["free"] {
                     return posix_procs_free(machine);
@@ -10284,7 +10296,10 @@ fn posix_procs_count(args: &[String]) -> Result<usize, String> {
             .ok()
             .filter(|count| (1..=50).contains(count))
             .ok_or_else(|| "posix-procs --repeat expects 1..50".into()),
-        _ => Err("usage: posix-procs [--repeat N | kept-break | fork-stop-break]".into()),
+        _ => Err(
+            "usage: posix-procs [--repeat N | kept-break | fork-stop-break | fork-lock-break]"
+                .into(),
+        ),
     }
 }
 
@@ -10317,26 +10332,52 @@ fn posix_procs_kept_break(machine: &qemu::Machine) -> Result<(), String> {
 /// asks for the waiter's entry leaves the child of the fork on a held lock of the layer; the role
 /// forkstop finds it (`break-fork-late-ask`, #1289).
 fn posix_procs_fork_stop_break(machine: &qemu::Machine) -> Result<(), String> {
-    relibc()?;
-    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
-    let kernel = probe_kernel(&POSIX_FORK_STOP_BREAK_PROGRAMS)?;
-    let image = build_boot_image(
+    posix_procs_fork_break(
+        machine,
         "boot-posix-procs-fork-stop.img",
         &POSIX_FORK_STOP_BREAK_PROGRAMS,
-        BOOT_PROFILE,
-    )?;
+        "posix-procs: fork stop: the child stands on a held lock",
+        "posix-procs fork-stop-break: break-fork-late-ask is caught",
+    )
+}
+
+/// `cargo xtask posix-procs fork-lock-break`: on two CPUs, a call on a file lock outside a
+/// section of the layer takes the lock of the files while a fork copies the memory; the role
+/// forklock finds the child on it (`break-fork-lock-call`, #1359).
+fn posix_procs_fork_lock_break(machine: &qemu::Machine) -> Result<(), String> {
+    posix_procs_fork_break(
+        machine,
+        "boot-posix-procs-fork-lock.img",
+        &POSIX_FORK_LOCK_BREAK_PROGRAMS,
+        "posix-procs: fork lock: the child stands on the lock of the files",
+        "posix-procs fork-lock-break: break-fork-lock-call is caught",
+    )
+}
+
+/// One broken image of posix-procs on two CPUs, run to the line that shows the break.
+fn posix_procs_fork_break(
+    machine: &qemu::Machine,
+    name: &'static str,
+    programs: &'static [ImageProgram],
+    line: &str,
+    caught: &str,
+) -> Result<(), String> {
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image(name, programs, BOOT_PROFILE)?;
     qemu::on_cpus(2, || {
         let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
         cmd.args(qemu::HEADLESS);
         let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
         let failed = run.expect_line(
             "the child of the fork to stand on a held lock",
-            |line| line == "posix-procs: fork stop: the child stands on a held lock",
+            |seen| seen == line,
             PROCS_TIMEOUT,
         );
         let outcome = run.stop();
         symbolize::backtrace(&outcome.lines, &kernel.elf);
-        failed.map(|_| println!("posix-procs fork-stop-break: break-fork-late-ask is caught"))
+        failed.map(|_| println!("{caught}"))
     })
 }
 
@@ -14984,6 +15025,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-procs free", || posix_procs_free(&qemu::VIRT)),
         job("posix-procs fork-stop-break", || {
             posix_procs_fork_stop_break(&qemu::VIRT)
+        }),
+        job("posix-procs fork-lock-break", || {
+            posix_procs_fork_lock_break(&qemu::VIRT)
         }),
         // The probes of faults, signals and mprotect on the Cortex-A53 with
         // the kernel entered at EL2, as on the PinePhone.
@@ -19791,6 +19835,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-process-service/adoption-refusals",
     "posix-process-service/break-child-kept",
     "posix-abi/break-fork-late-ask",
+    "posix-abi/break-fork-lock-call",
     "posix-abi/rtbench",
     "init/cost",
     "netd/profile",
