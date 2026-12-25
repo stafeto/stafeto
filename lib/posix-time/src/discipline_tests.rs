@@ -57,12 +57,17 @@ fn a_one_time_correction_runs_at_500_ppm_and_returns_the_rest_before_it() {
 #[test]
 fn a_phase_offset_is_bounded_and_ends() {
     let (mut d, mut a) = (Discipline::new(), Anchor::default());
-    // 2 s is cut to 500 ms, and with the constant 0 (tc 4, 64 s) to 500 ppm.
+    // 2 s is cut to 500 ms, and with the constant 0 (tc 4) spread over 64 s: 7 812.5 ppm,
+    // past the 500 ppm of the frequency.
     adjust(&mut d, &mut a, ntpd(2_000 * MS, 0), SECOND);
-    assert_eq!(a.slew_rate, RATE_LIMIT);
+    assert!(
+        (a.slew_rate - 15_625 * PPM / 2).abs() <= 1,
+        "{}",
+        a.slew_rate
+    );
     let span = a.slew_span;
     assert!(
-        (999_999 * MS as u64..=1_000_001 * MS as u64).contains(&span),
+        (63_999 * MS as u64..=64_001 * MS as u64).contains(&span),
         "{span}"
     );
     let done = a.realtime_ns(SECOND + span).unwrap() - i128::from(SECOND + span);
@@ -73,6 +78,12 @@ fn a_phase_offset_is_bounded_and_ends() {
         "{done}"
     );
     assert!(after - done < i128::from(MS), "{after} {done}");
+    // The shortest time of the loop, 4 s (a client in nanoseconds with the constant 0): the
+    // largest offset goes at the largest rate of a phase.
+    let mut shortest = ntpd(-500 * MS, 0);
+    shortest.mask |= mask::NANO;
+    adjust(&mut d, &mut a, shortest, 2 * SECOND);
+    assert_eq!(a.slew_rate, -SLEW_LIMIT);
 }
 
 #[test]
@@ -247,26 +258,30 @@ fn the_closed_loop_stays_bounded_with_noise_and_a_growing_poll() {
     }
 }
 
-/// What `ntpd_loop` saw: greatest offsets in ns past 6 h and past 24 h, the frequency left
-/// in thousandths of a ppm and the count of steps.
+/// What `ntpd_loop` saw: greatest offsets in ns past 15 min, past 6 h and past 24 h, the
+/// frequency left in thousandths of a ppm, the count of steps and whether a reading of the
+/// calendar was below the one before.
 struct Days {
     steps: usize,
+    went_back: bool,
+    past_15m: i64,
     past_6h: i64,
     past_24h: i64,
     left: i64,
 }
 
-/// Two days of the loop under the rules of BusyBox ntpd with one server, a guest an hour
-/// behind at the start: a step past 1 s; the first 11 and more samples leave the frequency
-/// alone (STA_FREQHOLD, one more for each 32 ms of the first offset); the poll interval goes
-/// from 32 s to 4096 s by the offset against the jitter; the constant is the poll exponent less
-/// four, and one less for an offset of twice the jitter; the offset sent is within 500 ms.
-fn ntpd_loop(drift: i64, noise: i64) -> Days {
+/// The loop under the rules of BusyBox ntpd with one server, a guest `behind` ns behind at
+/// the start, run to `end` seconds: a step past 1 s; three polls a second apart and then the
+/// poll interval, from 32 s to 4096 s by the offset against the jitter; the first 11 and more
+/// samples leave the frequency alone (STA_FREQHOLD, one more for each 32 ms of the first
+/// offset); the constant is the poll exponent less four, and one less for an offset of twice
+/// the jitter; the offset sent is within 500 ms.
+fn ntpd_loop(behind: i64, drift: i64, noise: i64, end: u64) -> Days {
     let (mut d, mut anchor) = (Discipline::new(), Anchor::default());
     let mut rng = Noise(0x1234_5678_9abc_def1);
     let hour = 3600 * SECOND;
     let server = |mono: u64| {
-        i128::from(mono) - i128::from(mono) * i128::from(drift) / 1_000_000 + i128::from(hour)
+        i128::from(mono) - i128::from(mono) * i128::from(drift) / 1_000_000 + i128::from(behind)
     };
     let mut mono = SECOND;
     anchor.value_ns = i128::from(mono);
@@ -276,11 +291,14 @@ fn ntpd_loop(drift: i64, noise: i64) -> Days {
     let mut hold: Option<u32> = None;
     let mut days = Days {
         steps: 0,
+        went_back: false,
+        past_15m: 0,
         past_6h: 0,
         past_24h: 0,
         left: 0,
     };
-    while mono < 48 * hour {
+    let (mut sent, mut read) = (0, i128::MIN);
+    while mono < end * SECOND {
         let mut offset =
             (server(mono) - anchor.realtime_ns(mono).unwrap()) as i64 + rng.next(noise);
         let seconds = offset as f64 / 1e9;
@@ -293,6 +311,9 @@ fn ntpd_loop(drift: i64, noise: i64) -> Days {
             d.stepped(&mut anchor, mono);
             (poll, count, offset, last) = (poll.clamp(5, 9), 0, 0, 0.0);
         } else {
+            if mono > 900 * SECOND {
+                days.past_15m = days.past_15m.max(offset.abs());
+            }
             if mono > 6 * hour {
                 days.past_6h = days.past_6h.max(offset.abs());
             }
@@ -324,7 +345,18 @@ fn ntpd_loop(drift: i64, noise: i64) -> Days {
                 (poll, count) = ((poll - 1).max(5), 0);
             }
         }
-        mono += SECOND << poll;
+        sent += 1;
+        let interval = if sent < 3 { SECOND } else { SECOND << poll };
+        // The calendar between this poll and the next; a step alone moves it back.
+        if step {
+            read = i128::MIN;
+        }
+        for part in 0..=64 {
+            let value = anchor.realtime_ns(mono + interval / 64 * part).unwrap();
+            days.went_back |= value < read;
+            read = value;
+        }
+        mono += interval;
     }
     days.left = ((anchor.rate + drift * PPM) * 1000) / PPM;
     days
@@ -334,13 +366,36 @@ fn ntpd_loop(drift: i64, noise: i64) -> Days {
 fn the_loop_of_ntpd_settles_at_every_drift_up_to_500_ppm() {
     for drift in [-500, -250, -100, 0, 100, 250, 500] {
         for noise in [MS / 10, MS, 5 * MS] {
-            let found = ntpd_loop(drift, noise);
+            let found = ntpd_loop(3600 * SECOND as i64, drift, noise, 48 * 3600);
             let what = (drift, noise, found.past_6h, found.past_24h, found.left);
             std::println!("ntpd loop {what:?}");
             assert_eq!(found.steps, 1, "{what:?}");
             assert!(found.past_6h < 80 * MS, "{what:?}");
             assert!(found.past_24h < 10 * MS + 3 * noise, "{what:?}");
             assert!(found.left.abs() < 1000, "{what:?}");
+        }
+    }
+}
+
+/// #1444: a clock half a second off at the start (770 ms is the offset of the boot measured on
+/// EC2) is slewed there without overshoot of the frequency. With a true oscillator it is within
+/// 10 ms after 15 minutes and stays there. With 50 ppm of drift ntpd holds the frequency for its
+/// first 26 samples and then learns it slowly, as with no offset at all: 25 ms from 15 minutes
+/// on, 10 ms after a day.
+#[test]
+fn an_offset_of_half_a_second_is_gone_within_fifteen_minutes() {
+    for behind in [-770 * MS, -500 * MS, 500 * MS, 770 * MS] {
+        for drift in [-50, 0, 50] {
+            for noise in [0, MS / 10] {
+                let found = ntpd_loop(behind, drift, noise, 48 * 3600);
+                let what = (behind / MS, drift, noise, found.past_15m, found.past_24h);
+                std::println!("ntpd loop {what:?}");
+                assert_eq!(found.steps, 0, "{what:?}");
+                assert!(!found.went_back, "{what:?}");
+                let bound = if drift == 0 { 10 * MS } else { 25 * MS };
+                assert!(found.past_15m <= bound, "{what:?}");
+                assert!(found.past_24h <= 10 * MS, "{what:?}");
+            }
         }
     }
 }

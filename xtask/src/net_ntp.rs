@@ -561,8 +561,11 @@ fn first_scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
     start_daemon(run)?;
     wait_log(run, "update from", Duration::from_secs(60))?;
     let (moved, back) = drift(run, 60)?;
-    // 500 ppm at most: 30 ms in 60 s of sleeps. Measured 30 070 and 30 343 us.
-    if !(20_000..=33_000).contains(&moved) || back != 0 {
+    // The phase of the loop is spread over 64 s, so most of the offset is gone in 60 s of
+    // sleeps; 500 ppm, the most of the frequency, would give 30 ms. The offset is 300 ms
+    // give or take the 150 ms the delayed replies of the majority left in the clock
+    // (measured 274 919, 275 894 and 410 939 us).
+    if !(100_000..=460_000).contains(&moved) || back != 0 {
         return Err(format!("slewing: moved {moved} us in 60 s, {back} back"));
     }
 
@@ -581,7 +584,7 @@ fn far_scenarios(run: &mut qemu::Run, server: &Server) -> Result<(), String> {
     // The daemon asks every 32 s and takes eight answers: 267 s in two runs.
     wait_log(run, "is over 1000 s", Duration::from_secs(450))?;
     let (moved, back) = drift(run, 20)?;
-    // The slew of 300 ms goes on: 10 ms in 20 s (measured 10 067 and 10 068 us).
+    // The slew of 300 ms ended long ago, and a sample left out gives no new one.
     if moved.abs() > 12_000 || back != 0 {
         return Err(format!("far server: moved {moved} us, {back} back"));
     }

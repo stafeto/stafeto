@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-use crate::page::{self, Anchor, Place, RATE_LIMIT, RATE_SHIFT, Writer};
+use crate::page::{self, Anchor, Place, RATE_LIMIT, RATE_SHIFT, SLEW_LIMIT, Writer};
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::Ordering;
 
@@ -164,7 +164,13 @@ impl Random {
             1 => self.below(10_000_000_000),
             _ => 0,
         };
-        anchor(0, mono, self.rate(), self.rate(), span)
+        // A frequency or a one-time correction, or else the slew of a phase.
+        let slew = match self.below(4) {
+            0 => SLEW_LIMIT,
+            1 => -SLEW_LIMIT,
+            _ => self.rate(),
+        };
+        anchor(0, mono, self.rate(), slew, span)
     }
 }
 

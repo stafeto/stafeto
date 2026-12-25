@@ -4,7 +4,7 @@
 
 CLOCK_REALTIME starts at the time of the machine's source (`docs/posix-coverage.md`, "Absolute times") and then follows the time page of the clock service: the value at a counter instant plus a rate for the frequency and a rate for the offset being slewed out. A program reads it with no call. CLOCK_MONOTONIC is the counter and is never slewed.
 
-A change of the calendar is one of two kinds. `clock_settime` and `settimeofday` step it, forward or back. `adjtime`, `adjtimex` and `clock_adjtime` change its rate: each of the two rates stays within 500 ppm (1000 ppm together at most), a phase offset of the loop is at most 500 ms, and a reading never goes back while the calendar is slewed. A step and a change of the rates need effective user 0.
+A change of the calendar is one of two kinds. `clock_settime` and `settimeofday` step it, forward or back. `adjtime`, `adjtimex` and `clock_adjtime` change its rate. The frequency and a one-time correction of `adjtime` stay within 500 ppm each. A phase offset of the loop is at most 500 ms and is spread over the time of the loop, `2^(2 + tc)` seconds, at the rate that takes, as in Linux: 7 800 ppm for 500 ms with the constant that `ntpd` starts with (64 s), 125 000 ppm at most (4 s). `ntpd` slews 500 ms of a fresh boot out in some minutes, and a reading never goes back while the calendar is slewed. A step and a change of the rates need effective user 0.
 
 The service publishes a new page with an exclusive store that fails when the service was preempted or 1 ms passed since it took the counter, and then it starts again. A reader takes the counter inside its snapshot of the page, so that a reader on any CPU sees a calendar that goes forward across a publication.
 
