@@ -37,6 +37,9 @@ tty-probe = []
 # not have answers UNREGISTERED ("not yet", where ABSENT is due), so a program of an image with no
 # layer service waits five seconds for a root that never comes.
 break-process-absent-wait = []
+# Deliberate breakage (`cargo xtask posix-procs kept-break`): one handle of each child's
+# process is kept, and the pool is lower after each crowd of children.
+break-child-kept = []
 # Exact SetId reply corruption and readonly Image handoff diagnostics.
 image-probe = []
 # Only the dedicated PID-lifetime image can query the shared page.

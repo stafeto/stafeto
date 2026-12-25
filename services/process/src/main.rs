@@ -596,7 +596,10 @@ fn main(_: u64) -> u64 {
         owner.files = rt::service::connect(&start.parent, "ramfs").ok();
         owner.clock = rt::service::connect(&start.parent, "clock").ok();
     }
-    reserve_handles(&channel);
+    if let Err(e) = reserve_handles(&channel) {
+        rt::println!("posix-process: the handle table does not fill at the start: {e:?}");
+        return 8;
+    }
     if adopt::start(&start.process, level).is_err()
         || replace::start(&start.process, level).is_err()
         || ends::start(&start.process, &identities, level).is_err()
@@ -3626,18 +3629,21 @@ fn pool(retired: u64) -> proto_process::Pool {
 
 /// Grows the handle table to its limit: the table grows by chunks the service's quota pays
 /// for and never shrinks, so the whole of it is paid at the start. No later load takes a page
-/// for it, and the pool is the same before and after each child. A shortage leaves the table
-/// to grow on demand. Called while the service has one thread: the table is full for a moment.
+/// for it, and the pool is the same before and after each child. The table is full when the
+/// kernel answers LimitReached; any other refusal is the start's failure. Called while the
+/// service has one thread: the table is full for a moment.
 #[inline(never)]
-fn reserve_handles(channel: &Handle<Channel>) {
+fn reserve_handles(channel: &Handle<Channel>) -> Result<(), abi::Error> {
     let mut held: [Option<Handle<Channel>>; HANDLES] = [const { None }; HANDLES];
     for place in &mut held {
         match sys::handle_duplicate(channel, Rights::NOTIFY) {
             Ok(copy) => *place = Some(copy),
-            Err(_) => break,
+            Err(abi::Error::LimitReached) => break,
+            Err(e) => return Err(e),
         }
     }
     drop(held);
+    Ok(())
 }
 
 /// The places of the service's handle table in init's tables.
@@ -3853,6 +3859,13 @@ impl Processes {
                 return kernel(e);
             }
         };
+        // Deliberate breakage (`cargo xtask posix-procs kept-break`): one handle of each
+        // child's process is never closed, so its shell stays after the child ends and the
+        // next crowd of children takes new pages.
+        #[cfg(feature = "break-child-kept")]
+        if let Ok(kept) = sys::handle_duplicate(&process, Rights::DUPLICATE) {
+            core::mem::forget(kept);
+        }
         // From here on the record is in the table, and only the end of its
         // process takes it out.
         let child = self.records.insert(
