@@ -206,7 +206,7 @@ fn datafs_part(part: usize, parts: usize) -> Vec<String> {
         .iter()
         .enumerate()
         .filter(|(at, _)| at % parts == part)
-        .map(|(_, name)| (*name).to_owned())
+        .map(|(_, host)| host.0.to_owned())
         .collect()
 }
 
@@ -3408,7 +3408,7 @@ mod tests {
         all.sort();
         let mut want: Vec<String> = super::super::DATAFS_BREAKS
             .iter()
-            .map(|n| (*n).to_owned())
+            .map(|n| n.0.to_owned())
             .collect();
         want.sort();
         assert_eq!(all, want);
