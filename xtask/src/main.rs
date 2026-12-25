@@ -246,9 +246,9 @@ mod window_so;
 mod wl_pair;
 mod workflows;
 
-pub(crate) use host_breaks::{DATAFS_BREAKS, datafs_breaks, ena_breaks, nvme_breaks};
+pub(crate) use host_breaks::{DATAFS_BREAKS, datafs_breaks, datafs_deep, ena_breaks, nvme_breaks};
 #[cfg(test)]
-use host_breaks::{DATAFS_HEAVY_TESTS, datafs_breaks_chosen, datafs_test_runs};
+use host_breaks::{DATAFS_HEAVY_TESTS, datafs_breaks_chosen, datafs_deep_runs, datafs_test_runs};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio, exit};
@@ -20593,6 +20593,24 @@ mod tests {
                 std::fs::read_to_string(root().join("lib/datafs/src").join(format!("{module}.rs")))
                     .unwrap();
             assert!(text.contains(&format!("fn {test}(")), "{name}");
+        }
+    }
+
+    #[test]
+    fn the_two_deep_jobs_of_datafs_run_every_test_once() {
+        let [rest, _] = datafs_test_runs();
+        let first = datafs_deep_runs(0);
+        let second = datafs_deep_runs(1);
+        assert_eq!(second[0], rest);
+        for name in DATAFS_HEAVY_TESTS {
+            let holds = |runs: &[Vec<String>]| {
+                runs.iter()
+                    .filter(|run| !run.iter().any(|a| a == "--skip"))
+                    .flatten()
+                    .filter(|a| *a == name)
+                    .count()
+            };
+            assert_eq!(holds(&first) + holds(&second), 1, "{name}");
         }
     }
 

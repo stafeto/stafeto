@@ -218,8 +218,8 @@ pub const DEEP_PARTS: [&str; 3] = ["datafs-1", "datafs-2", "crates"];
 /// `cargo xtask ci-deep PART`: one part of the job `deep`.
 pub fn deep(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        Some("datafs-1") => super::datafs_breaks(&datafs_part(0, NIGHTLY_DATAFS_PARTS)),
-        Some("datafs-2") => super::datafs_breaks(&datafs_part(1, NIGHTLY_DATAFS_PARTS)),
+        Some("datafs-1") => super::datafs_deep(0, &datafs_part(0, NIGHTLY_DATAFS_PARTS)),
+        Some("datafs-2") => super::datafs_deep(1, &datafs_part(1, NIGHTLY_DATAFS_PARTS)),
         Some("crates") => {
             super::ena_breaks()?;
             super::nvme_breaks()?;
