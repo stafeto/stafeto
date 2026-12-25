@@ -44,10 +44,11 @@ pub fn feed(period: u64) {
     }
 }
 
-/// The deadline every CPU's timer comes by.
+/// The word of the deadline every CPU's timer comes by
+/// (kcore::watchdog), 0 when unarmed.
 #[inline(always)]
-pub fn deadline() -> Option<u64> {
-    DOG.deadline()
+pub fn word() -> u64 {
+    DOG.word()
 }
 
 /// Whether a panic has to end in a reset.
@@ -85,7 +86,8 @@ fn fired(step: Check, now: u64) {
         crate::psci::reset_quietly();
     }
     let ms = clock::clock().ticks_to_ns(DOG.since_fed(now)) / 1_000_000;
-    crate::panicking::take_console();
+    // A CPU that panics now waits for this report, as for a panic's.
+    crate::panicking::begin_report();
     kprintln!("stafeto: watchdog: no feed for {ms} ms, resetting");
     crate::psci::system_reset()
 }
@@ -96,6 +98,10 @@ fn fired(step: Check, now: u64) {
 pub mod test {
     use super::{ARMED, DOG};
     use core::sync::atomic::Ordering;
+
+    pub fn deadline() -> Option<u64> {
+        DOG.deadline()
+    }
 
     pub fn disarm() {
         DOG.disarm();

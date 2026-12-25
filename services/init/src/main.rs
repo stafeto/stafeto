@@ -83,7 +83,8 @@ fn main(_: u64) -> u64 {
     let armed_probe = cfg!(any(
         feature = "wdog-arm-hang",
         feature = "wdog-arm-panic",
-        feature = "wdog-arm-off"
+        feature = "wdog-arm-off",
+        feature = "wdog-arm-block"
     ));
     if armed_probe {
         sys::watchdog(&init.resource, abi::WATCHDOG_MIN_NS).expect("init arms the watchdog");
@@ -91,6 +92,12 @@ fn main(_: u64) -> u64 {
             loop {
                 core::hint::spin_loop();
             }
+        }
+        if cfg!(feature = "wdog-arm-block") {
+            // Nothing sends to this channel: init waits for ever and every
+            // CPU is idle.
+            let channel = sys::channel_create(1).expect("a channel of the probe");
+            let _ = sys::receive(&channel);
         }
         return if cfg!(feature = "wdog-arm-off") {
             abi::INIT_END_OFF

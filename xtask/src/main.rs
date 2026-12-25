@@ -2218,6 +2218,9 @@ enum Variant {
     WdogOffIgnoredBreak,
     WdogStuckReport,
     WdogStuckNoLastBreak,
+    WdogNoDecideBreak,
+    WdogSecondPanic,
+    WdogSecondResetsBreak,
     /// The kernel tests with the breaks of the late refund (spec 7.5): none
     /// (`break-refund-after-quota`) or a second one (`break-refund-twice`);
     /// each fails its test (`cargo xtask quota-refund`).
@@ -2414,7 +2417,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 145] = [
+    const ALL: [Variant; 148] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2492,6 +2495,9 @@ impl Variant {
         Variant::WdogOffIgnoredBreak,
         Variant::WdogStuckReport,
         Variant::WdogStuckNoLastBreak,
+        Variant::WdogNoDecideBreak,
+        Variant::WdogSecondPanic,
+        Variant::WdogSecondResetsBreak,
         Variant::TestRefundAfterQuota,
         Variant::TestRefundTwice,
         Variant::TestLazyRights,
@@ -2645,6 +2651,11 @@ impl Variant {
             Variant::WdogOffIgnoredBreak => Some("break-watchdog-off-ignored"),
             Variant::WdogStuckReport => Some("wdog-stuck-report"),
             Variant::WdogStuckNoLastBreak => Some("wdog-stuck-report,break-watchdog-no-last"),
+            Variant::WdogNoDecideBreak => Some("break-watchdog-no-decide"),
+            Variant::WdogSecondPanic => Some("wdog-second-panic"),
+            Variant::WdogSecondResetsBreak => {
+                Some("wdog-second-panic,break-watchdog-second-resets")
+            }
             Variant::TestRefundAfterQuota => Some("ktest,break-refund-after-quota"),
             Variant::TestRefundTwice => Some("ktest,break-refund-twice"),
             Variant::TestLazyRights => Some("ktest,break-lazy-rights"),
@@ -2820,6 +2831,9 @@ impl Variant {
             Variant::WdogOffIgnoredBreak => "stafeto-wdog-off-ignored",
             Variant::WdogStuckReport => "stafeto-wdog-stuck-report",
             Variant::WdogStuckNoLastBreak => "stafeto-wdog-stuck-no-last",
+            Variant::WdogNoDecideBreak => "stafeto-wdog-no-decide",
+            Variant::WdogSecondPanic => "stafeto-wdog-second-panic",
+            Variant::WdogSecondResetsBreak => "stafeto-wdog-second-resets",
             Variant::TestRefundAfterQuota => "stafeto-ktest-refund-after-quota",
             Variant::TestRefundTwice => "stafeto-ktest-refund-twice",
             Variant::TestLazyRights => "stafeto-ktest-lazy-rights",
@@ -16703,7 +16717,7 @@ const PORTION_LINES: [&str; 7] = [
 /// (kernel/src/obj.rs): a call by its number below 40, then the entries
 /// and the cleanup of each kind of object.
 fn obj_kind_name(kind: usize) -> String {
-    const ENTRIES: [&str; 23] = [
+    const ENTRIES: [&str; 22] = [
         "interrupt",
         "cleanup",
         "fault",
@@ -16726,9 +16740,11 @@ fn obj_kind_name(kind: usize) -> String {
         "dma_unpin",
         "lazy fault",
         "mem_commit",
-        "watchdog",
     ];
     match kind {
+        // The call watchdog has the kind of the retired call 29
+        // (obj::CALL_WATCHDOG).
+        29 => "watchdog".to_owned(),
         0..40 => abi::Call::from_number(kind as u16)
             .map_or_else(|| format!("call {kind}"), |c| format!("{c:?}")),
         _ => ENTRIES
@@ -19191,7 +19207,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "init",
         "--features",
-        "wdog-arm-hang,wdog-arm-panic,wdog-arm-off,end-panic",
+        "wdog-arm-hang,wdog-arm-panic,wdog-arm-off,wdog-arm-block,end-panic",
         "--target",
         PROGRAM_TARGET,
         "--",

@@ -49,7 +49,12 @@ fn ticks(ns: u64) -> u64 {
 }
 
 fn armed_at() -> Result<u64, &'static str> {
-    watchdog::deadline().ok_or("the watchdog is not armed")
+    watchdog::test::deadline().ok_or("the watchdog is not armed")
+}
+
+/// The word of the deadline rounds it by up to 3 ticks (kcore::watchdog).
+fn near(a: u64, b: u64) -> bool {
+    a.abs_diff(b) <= 3
 }
 
 /// The checks of the call: the values first, then the handle and its right;
@@ -77,7 +82,7 @@ pub fn watchdog_checks_its_call(_: &Boot) -> Result<(), &'static str> {
         c.fails(n, &[ch.0, WATCHDOG_MIN_NS, 0], Error::WrongType)?;
         c.fails(n, &[plain.0, WATCHDOG_MIN_NS, 0], Error::AccessDenied)?;
         check(
-            watchdog::deadline().is_none() && !watchdog::test::armed(),
+            watchdog::test::deadline().is_none() && !watchdog::test::armed(),
             "a refused call armed the watchdog",
         )?;
         for period in [WATCHDOG_MIN_NS, WATCHDOG_MAX_NS] {
@@ -85,7 +90,7 @@ pub fn watchdog_checks_its_call(_: &Boot) -> Result<(), &'static str> {
             c.succeeds(n, &[r.0, period, 0], &[])?;
             let at = armed_at()?;
             check(
-                at >= before + ticks(period) && at <= timer::now() + ticks(period),
+                at + 3 >= before + ticks(period) && at <= timer::now() + ticks(period) + 3,
                 "the deadline is not a period from the call",
             )?;
         }
@@ -115,7 +120,7 @@ pub fn watchdog_fires_without_a_feed_and_is_quiet_with_one(_: &Boot) -> Result<(
         watchdog::check(first);
         check(firings() == 0, "the first expiry fired")?;
         check(
-            armed_at()? == first + quarter,
+            near(armed_at()?, first + quarter),
             "the first expiry did not grant a quarter",
         )?;
         c.succeeds(n, &[r.0, WATCHDOG_MIN_NS, 0], &[])?;
@@ -126,11 +131,11 @@ pub fn watchdog_fires_without_a_feed_and_is_quiet_with_one(_: &Boot) -> Result<(
         let jumped = armed_at()? + 1000 * ticks(WATCHDOG_MIN_NS);
         watchdog::check(jumped);
         check(firings() == 0, "a jump of the counter fired at once")?;
-        watchdog::check(jumped + quarter);
+        watchdog::check(armed_at()?);
         check(firings() == 1, "no report without a feed")?;
         // The programs of other CPUs still feed while the report prints.
         c.succeeds(n, &[r.0, WATCHDOG_MIN_NS, 0], &[])?;
-        watchdog::check(jumped + 2 * quarter);
+        watchdog::check(jumped + 2 * quarter + 8);
         check(firings() == 2, "no silent reset after the report")
     });
     watchdog::test::disarm();

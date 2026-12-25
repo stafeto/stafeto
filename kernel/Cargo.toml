@@ -313,6 +313,9 @@ break-watchdog-feed-ignored = ["kcore/break-watchdog-feed-ignored"]
 break-watchdog-no-suspect = ["kcore/break-watchdog-no-suspect"]
 break-watchdog-no-last = ["kcore/break-watchdog-no-last"]
 break-watchdog-feed-revives = ["kcore/break-watchdog-feed-revives"]
+break-watchdog-no-decide = []
+break-watchdog-second-resets = []
+wdog-second-panic = []
 # The probe of a report that sticks: the panic of an armed kernel stops before
 # its first line (xtask watchdog-probe).
 wdog-stuck-report = []

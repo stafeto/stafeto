@@ -41,7 +41,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use kcore::sync::Bounded;
 pub(crate) use kcore::timer::LEVELS;
-use kcore::timer::{Firing, HeapLink, HeapNode, Levels};
+use kcore::timer::{Firing, HeapLink, HeapNode, Levels, deadline_of};
 
 /// Stamped notification wakes also record READY in the posting section.
 /// Leave one entry for the next portion to stay under the cleanup bound.
@@ -478,19 +478,21 @@ pub fn reap(n: usize) -> bool {
 /// for the kernel's timer (sched::decide, spec 8), and the watchdog's: every
 /// place that arms the timer takes its minimum here.
 pub fn first() -> Option<u64> {
-    let first = local().timers.lock().levels.nearest();
+    let guard = local().timers.lock();
+    // SAFETY: the levels are alive and locked.
+    let word = unsafe { Levels::word_unlocked(&raw const guard.levels) };
+    drop(guard);
     if cfg!(feature = "break-watchdog-decide-only") {
-        return first;
+        return deadline_of(word);
     }
-    with_watchdog(first)
+    with_watchdog(word)
 }
 
+/// The nearer of the levels' deadline and the watchdog's: the greater of
+/// their words (kcore::watchdog).
 #[inline(always)]
-fn with_watchdog(first: Option<u64>) -> Option<u64> {
-    match (first, crate::watchdog::deadline()) {
-        (Some(a), Some(b)) => Some(a.min(b)),
-        (a, b) => a.or(b),
-    }
+fn with_watchdog(levels: u64) -> Option<u64> {
+    deadline_of(levels.max(crate::watchdog::word()))
 }
 
 /// The nearest deadline during the scheduler's decision, without the
@@ -500,8 +502,11 @@ fn with_watchdog(first: Option<u64>) -> Option<u64> {
 #[cfg(not(feature = "locked-decide"))]
 pub fn first_for_decide() -> Option<u64> {
     // SAFETY: the timers are a static; only the atomic field is read.
-    let first = unsafe { Levels::nearest_unlocked(&raw const (*local().timers.as_ptr()).levels) };
-    with_watchdog(first)
+    let word = unsafe { Levels::word_unlocked(&raw const (*local().timers.as_ptr()).levels) };
+    if cfg!(feature = "break-watchdog-no-decide") {
+        return deadline_of(word);
+    }
+    with_watchdog(word)
 }
 
 /// The kernel's timer interrupt at `now`, before its EOI

@@ -20,6 +20,7 @@ const WATCH: Duration = Duration::from_secs(8);
 const HANG: [ImageProgram; 1] = [("init", "init", INIT_STACK_SIZE, &["wdog-arm-hang"])];
 const PANIC: [ImageProgram; 1] = [("init", "init", INIT_STACK_SIZE, &["wdog-arm-panic"])];
 const OFF: [ImageProgram; 1] = [("init", "init", INIT_STACK_SIZE, &["wdog-arm-off"])];
+const BLOCK: [ImageProgram; 1] = [("init", "init", INIT_STACK_SIZE, &["wdog-arm-block"])];
 const UNARMED: [ImageProgram; 1] = [("init", "init", INIT_STACK_SIZE, &["end-panic"])];
 
 fn machine(
@@ -57,6 +58,27 @@ fn hang(variant: Option<Variant>) -> Result<(), String> {
     let (cmd, _) = machine(variant, "boot-wdog-hang.img", &HANG)?;
     expect_reboot(cmd, Some(FIRED))?;
     println!("watchdog: a hung init is reset");
+    Ok(())
+}
+
+/// An init that waits for ever, with every CPU idle, is reset: the idle
+/// CPU's timer holds the deadline.
+fn blocked(variant: Option<Variant>) -> Result<(), String> {
+    let (cmd, _) = machine(variant, "boot-wdog-block.img", &BLOCK)?;
+    expect_reboot(cmd, Some(FIRED))?;
+    println!("watchdog: an init blocked for ever is reset");
+    Ok(())
+}
+
+/// A CPU that panics while another reports waits for that report.
+fn second_panic(variant: Variant) -> Result<(), String> {
+    let (mut cmd, _) = machine(Some(variant), "boot-wdog-second.img", &PANIC)?;
+    cmd.args(["-smp", "2"]);
+    let lines = expect_reboot(cmd, Some("KERNEL PANIC while panicking"))?;
+    if !lines.iter().any(|l| l.contains("KERNEL PANIC: ")) {
+        return Err("the second panic cut off the first report".into());
+    }
+    println!("watchdog: a second panic leaves the first report whole");
     Ok(())
 }
 
@@ -127,7 +149,9 @@ fn stuck_report(variant: Variant) -> Result<(), String> {
 /// The probes; the kernel tests of the watchdog run with all the others.
 pub fn probes() -> Result<(), String> {
     hang(None)?;
+    blocked(None)?;
     panic_resets(None)?;
+    second_panic(Variant::WdogSecondPanic)?;
     unarmed_panic_powers_off()?;
     off_powers_off(None)?;
     off_word(None)?;
@@ -144,6 +168,36 @@ pub fn breaks() -> Result<(), String> {
         }
         Ok(()) => Err(format!("watchdog breaks: {what} passed its check")),
     };
+    caught(
+        "break-watchdog-no-decide",
+        blocked(Some(Variant::WdogNoDecideBreak)),
+    )?;
+    caught(
+        "break-watchdog-second-resets",
+        second_panic(Variant::WdogSecondResetsBreak),
+    )?;
+    // The two that no run of the machine reaches, on the host.
+    for (feature, test) in [
+        (
+            "break-watchdog-panic-extends",
+            "a_report_that_has_begun_keeps_its_deadline",
+        ),
+        (
+            "break-watchdog-two-reports",
+            "two_cpus_that_read_one_word_make_one_report",
+        ),
+    ] {
+        let out = cargo()
+            .args(["test", "--package", "kcore", "--features", feature])
+            .args(["--lib", "watchdog"])
+            .output()
+            .map_err(|e| format!("cargo test: {e}"))?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        if out.status.success() || !text.contains(&format!("{test} ... FAILED")) {
+            return Err(format!("watchdog breaks: {feature} did not fail {test}"));
+        }
+        println!("watchdog breaks: {feature} is caught by {test}");
+    }
     caught(
         "break-watchdog-panic-off",
         panic_resets(Some(Variant::WdogPanicOffBreak)),
@@ -203,9 +257,22 @@ mod tests {
     fn no_copy_of_the_system_resource_carries_the_watchdog() {
         let root = workspace_root().expect("the workspace");
         let mut found = Vec::new();
-        for file in ["main.rs", "serve.rs", "worker.rs", "device.rs"] {
-            let text = std::fs::read_to_string(root.join("services/init/src").join(file))
-                .expect("a source of init");
+        let mut dirs = vec![root.join("services/init/src")];
+        let mut files = Vec::new();
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).expect("the sources of init") {
+                let path = entry.expect("an entry").path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else {
+                    files.push(path);
+                }
+            }
+        }
+        files.sort();
+        for path in files {
+            let file = path.file_name().unwrap().to_string_lossy();
+            let text = std::fs::read_to_string(&path).expect("a source of init");
             for line in text.lines().map(str::trim) {
                 if line.contains("handle_duplicate(") && line.contains("resource") {
                     found.push(format!("{file}: {line}"));

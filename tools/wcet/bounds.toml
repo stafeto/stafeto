@@ -161,6 +161,10 @@ portions = ["interrupt path ticks: ack"]
 handlers = ["kernel::syscall::devices::irq_ack"]
 
 [[call]]
+name = "Watchdog"
+handlers = ["kernel::syscall::time::watchdog"]
+
+[[call]]
 name = "ClockNow"
 handlers = ["kernel::syscall::time::clock_now"]
 

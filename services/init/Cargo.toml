@@ -94,6 +94,7 @@ end-reset = []
 wdog-arm-hang = []
 wdog-arm-panic = []
 wdog-arm-off = []
+wdog-arm-block = []
 end-panic = []
 # The probe of the stop of the system on the NVMe machine with edk2 (xtask nvme-persist shutdown): a stand-in
 # for the power button's service asks init to stop the system; build it with nvme-store.

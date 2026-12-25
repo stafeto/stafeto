@@ -167,11 +167,12 @@ pub const BUDGET_RIGHTS: Rights =
 /// (`budget_create` x6), as `_POSIX_SS_REPL_MAX`.
 pub const SS_REPL_MAX: u64 = 4;
 
-/// The least budget, the least period and the longest period `budget_create`
-/// accepts, in nanoseconds (spec 8).
 /// The bounds of the period of `Call::Watchdog`.
 pub const WATCHDOG_MIN_NS: u64 = 1_000_000_000;
 pub const WATCHDOG_MAX_NS: u64 = 60_000_000_000;
+
+/// The least budget, the least period and the longest period `budget_create`
+/// accepts, in nanoseconds (spec 8).
 pub const MIN_BUDGET_NS: u64 = 10_000;
 pub const MIN_PERIOD_NS: u64 = 100_000;
 /// The longest period `budget_create` accepts, a minute in nanoseconds (spec

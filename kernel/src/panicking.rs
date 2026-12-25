@@ -2,11 +2,39 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 use core::panic::PanicInfo;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+/// Set for the probe of a second panic.
+#[cfg(feature = "wdog-second-panic")]
+pub(crate) static SECOND: AtomicBool = AtomicBool::new(false);
 
 /// Set by the first panic. Panics come only after `kernel_main` starts, when
 /// the MMU and caches are on, so the atomic swap is safe to use.
 static PANICKING: AtomicBool = AtomicBool::new(false);
+
+/// The CPU whose report came first.
+static REPORTER: AtomicUsize = AtomicUsize::new(NOBODY);
+const NOBODY: usize = usize::MAX;
+
+/// Whether another CPU's report is under way while the watchdog is armed:
+/// this CPU must leave the machine up for it.
+fn another_reports() -> bool {
+    let first = REPORTER.load(Ordering::Relaxed);
+    crate::watchdog::armed()
+        && first != NOBODY
+        && first != crate::arch::cpu::this().index()
+        && !cfg!(feature = "break-watchdog-second-resets")
+}
+
+/// A CPU that has nothing to say while another reports. Its interrupts are
+/// masked, so it looks at the watchdog's deadline itself: the report that
+/// sticks ends here.
+fn wait_for_the_report() -> ! {
+    loop {
+        crate::watchdog::check(crate::arch::timer::now());
+        core::hint::spin_loop();
+    }
+}
 
 /// The kernel's panic (spec 16.1): it takes the console's port back,
 /// whoever has it, shows the records of the kernel log that nobody showed
@@ -19,6 +47,9 @@ fn panic(info: &PanicInfo<'_>) -> ! {
         // The handler itself failed, e.g. its stop call faulted. Anything more
         // than a line on the console could fail again and recurse.
         kprintln!("\nKERNEL PANIC while panicking; parking");
+        if another_reports() {
+            wait_for_the_report()
+        }
         if crate::watchdog::armed() {
             crate::psci::reset_quietly()
         }
@@ -33,6 +64,17 @@ fn panic(info: &PanicInfo<'_>) -> ! {
         // a CPU that runs a service does.
         crate::arch::gic::send_sgi(1, kcore::gic::SGI_PING);
         park()
+    }
+    // The probe of a second panic during a report: CPU 1 panics while this
+    // report has not printed yet, and waits for it.
+    #[cfg(feature = "wdog-second-panic")]
+    if crate::watchdog::armed() {
+        SECOND.store(true, Ordering::Release);
+        crate::arch::gic::send_sgi(1, kcore::gic::SGI_PING);
+        let until = crate::arch::timer::now() + crate::arch::timer::frequency() / 2;
+        while crate::arch::timer::now() < until {
+            core::hint::spin_loop();
+        }
     }
     // A check of `failure` has no place of its own to name: its message
     // stands alone and the backtrace gives the place.
@@ -60,6 +102,15 @@ fn mark_the_panic(_: &PanicInfo<'_>) {}
 /// The start of a report that stops the machine: an armed watchdog gives it
 /// one period, then resets (watchdog::panic_begins).
 pub(crate) fn begin_report() {
+    let _ = REPORTER.compare_exchange(
+        NOBODY,
+        crate::arch::cpu::this().index(),
+        Ordering::Relaxed,
+        Ordering::Relaxed,
+    );
+    if another_reports() {
+        wait_for_the_report()
+    }
     crate::watchdog::panic_begins();
     take_console();
 }
