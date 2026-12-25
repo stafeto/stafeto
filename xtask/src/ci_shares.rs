@@ -45,14 +45,16 @@ pub const MAX_SHARES: usize = 43;
 const WIDTH: u32 = 2;
 
 /// The areas outside the groups of `ci`, each with its commands (the words after `cargo xtask`).
-const COMMANDS: [(&str, &str, &[&str]); 5] = [
+const COMMANDS: [(&str, &str, &[&str]); 6] = [
     ("doom-probe", "doom-probe", &["doom-probe"]),
     (
         "nginx-probe",
         "nginx-probe",
         &["ci", "--probe", "nginx-probe"],
     ),
-    ("pkg", "pkg-ci", &["pkg-ci"]),
+    // The two halves of `cargo xtask pkg-ci`, a share each.
+    ("pkg", "pkg-ci", &["pkg-ci", "index"]),
+    ("pkg", "dist-licenses", &["dist-licenses"]),
     ("pkg", "pkg-probe", &["pkg-probe"]),
     ("pkg", "pkg-probe memory", &["pkg-probe", "memory"]),
 ];
