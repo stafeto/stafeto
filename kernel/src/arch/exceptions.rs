@@ -12,7 +12,6 @@
 //! are karch's (karch::exceptions).
 
 use super::registers;
-use super::symbols;
 use super::user::UserRegs;
 use crate::process;
 use crate::thread::{self, Thread};
@@ -44,22 +43,37 @@ extern "C" fn handle_exception(frame: &mut TrapFrame, index: u64) {
     crate::panicking::begin_report();
     let far = registers::far_el1();
     let class = esr::ec(syndrome);
-    let guard = symbols::image_layout().stack_guard as u64;
+    // The guard page below the stack of the CPU that runs this: in the image
+    // for CPU 0, in the CPU's stack slot for the others.
+    let block = crate::arch::cpu::this();
+    let top = if cfg!(feature = "break-guard-name") {
+        // The break: every CPU is taken for the boot one.
+        super::symbols::boot_stack().end
+    } else {
+        block.stack_top()
+    };
+    let guard = (top - kcore::layout::KERNEL_STACK_SIZE) as u64 - kcore::PAGE_SIZE;
     if index & ON_EMERGENCY_STACK != 0 {
         if ON_EMERGENCY.swap(true, Ordering::Relaxed) {
             crate::panicking::stop()
         }
-        let stack = symbols::boot_stack();
+        // The stack of the CPU that overflowed.
+        let top = crate::arch::cpu::this().stack_top();
         kprintln!(
             "kernel stack overflow: no room for the trap frame at SP {:#x} (kernel stack {:#x}..{:#x}); reporting on the emergency stack",
             frame.sp,
-            stack.start,
-            stack.end
+            top - kcore::layout::KERNEL_STACK_SIZE,
+            top
         );
     } else if matches!(class, esr::EC_DABT_SAME | esr::EC_IABT_SAME)
         && (guard..guard + kcore::PAGE_SIZE).contains(&far)
     {
-        kprintln!("kernel stack overflow: the guard page at {guard:#x} was hit");
+        match block.index() {
+            0 => kprintln!("kernel stack overflow: the guard page at {guard:#x} was hit"),
+            n => kprintln!(
+                "kernel stack overflow: the guard page of CPU {n}'s stack at {guard:#x} was hit"
+            ),
+        }
     }
     print_x(&frame.x, &mut crate::console::writer());
     kprintln!(
@@ -199,6 +213,9 @@ fn user_fault(thread: NonNull<Thread>, syndrome: u64) {
     if lazy_touch(thread, syndrome, far) {
         return;
     }
+    if debugger_takes(thread, syndrome, far) {
+        return;
+    }
     let entered = fault_enters(thread, syndrome, far);
     #[cfg(feature = "stamps-detail")]
     {
@@ -248,6 +265,20 @@ fn user_fault(thread: NonNull<Thread>, syndrome: u64) {
     // SAFETY: the thread's reference keeps the process until the end takes
     // its own; the thread is not used afterwards.
     unsafe { process::end(p, reason, cause) };
+}
+
+/// Whether a debug session takes the fault (crate::debug::fault). The look
+/// for a session without OBJ is a hint: one attached after it sees the next
+/// fault.
+#[inline(never)]
+fn debugger_takes(thread: NonNull<Thread>, syndrome: u64, far: u64) -> bool {
+    // SAFETY: the running thread is alive and holds its process.
+    let (pc, p) = unsafe { (thread.as_ref().regs.elr, thread.as_ref().process()) };
+    if process::debug_session(p).is_none() && thread::long(thread).is_none() {
+        return false;
+    }
+    crate::obj::serving(crate::obj::ENTRY_FAULT);
+    crate::debug::fault(thread, syndrome, esr::fault_address(syndrome, far), pc)
 }
 
 /// An asynchronous exception at EL0 that no handler takes: an error of the

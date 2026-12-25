@@ -69,6 +69,13 @@ pub use source::{Owner, Source, notify};
 /// it is the portion's last. One section under OBJ.
 const CLOSE_PORTION: usize = 8;
 
+/// `sched::wake_units` of the stage Close: a head is a unit, and one whose
+/// wake puts an event into the heap three.
+const CLOSE_UNITS: [usize; 3] = [1, 1, 3];
+// The heaviest head fits a portion, a sender's handles aside, which follow the
+// head that carries them.
+const _: () = ::core::assert!(CLOSE_UNITS[2] <= CLOSE_PORTION);
+
 /// `Channel::server` of a channel that gave no request yet.
 const NO_SERVER: u32 = u32::MAX;
 
@@ -409,6 +416,14 @@ pub unsafe fn clean(c: NonNull<Channel>, level: u8) {
                 if q.top() != top {
                     return None;
                 }
+                let units = match (*q.head()?.as_ptr()).owner() {
+                    Owner::Thread(t) => sched::wake_units(t, CLOSE_UNITS),
+                    _ => 1,
+                };
+                if heads > 0 && work + units > CLOSE_PORTION {
+                    return None;
+                }
+                work += units;
                 let slot = q.take_waiter().or_else(|| q.take_slot())?;
                 let owner = (*slot.as_ptr()).owner();
                 let Owner::Thread(t) = owner else {
@@ -446,7 +461,6 @@ pub unsafe fn clean(c: NonNull<Channel>, level: u8) {
             Some(Taken::Slot(owner)) => unsafe { owner.let_go(cause) },
         }
         heads += 1;
-        work += 1;
     }
     // SAFETY: as above.
     let left = sched::locked(|k| unsafe { queue(c, k.s).top() });

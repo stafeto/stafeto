@@ -229,6 +229,10 @@ impl Platform for Hw {
         self.bar.write32(offset, value);
     }
 
+    fn window_len(&self) -> u64 {
+        self.bar.len() as u64
+    }
+
     fn now_ns(&self) -> u64 {
         time::ticks_to_ns(time::now())
     }
@@ -457,6 +461,10 @@ struct Admin {
     deadline: u64,
     stats_at: u64,
     stats_count: u32,
+    /// The bindings of the two vectors, which the switch thread owns for the
+    /// life of the service: the statistics read the closes of the gate of
+    /// LPIs from them.
+    bindings: [Option<rt::abi::Handle>; 2],
     /// The device has vectors, and a rebuild for silence was tried (once).
     msi: bool,
     silent_tried: bool,
@@ -583,13 +591,17 @@ impl Admin {
         self.stats_at = now;
         self.stats_count += 1;
         let ka = self.ena.keep_alive();
+        let closes = self.bindings.map(|raw| {
+            raw.and_then(|raw| sys::irq_info(&Handle::<Interrupt>::borrowed(raw)).ok())
+                .map_or(0, |info| info.gate_closes)
+        });
         // The pending bits of the vectors: set while an interrupt is held back by a mask.
         if let Some(pba) = self.ena.platform().pba {
             let bar = self.ena.platform().bar;
             rt::println!("ena: pba {:#x} {:#x}", bar.read32(pba), bar.read32(pba + 4));
         }
         rt::println!(
-            "ena: stats irq0 {} irq1 {} rx by irq {} timer {} other {} keepalive {} resets {} rx_drops {} rx_overruns {} tx_missing {} tx_late {} resets_miss_tx {}",
+            "ena: stats irq0 {} irq1 {} rx by irq {} timer {} other {} keepalive {} resets {} rx_drops {} rx_overruns {} tx_missing {} tx_late {} resets_miss_tx {} gate_closes {} {}",
             STATS.irq[0].load(Ordering::Relaxed),
             STATS.irq[1].load(Ordering::Relaxed),
             STATS.rx_irq.load(Ordering::Relaxed),
@@ -602,6 +614,8 @@ impl Admin {
             STATS.tx_missing.load(Ordering::Relaxed),
             STATS.tx_late.load(Ordering::Relaxed),
             self.ena.resets().by_reason[ena::regs::RESET_MISS_TX_CMPL as usize],
+            closes[0],
+            closes[1],
         );
         #[cfg(feature = "profile")]
         say_cost();
@@ -736,6 +750,8 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
         got.take::<Interrupt>("irq0").ok(),
         got.take::<Interrupt>("irq1").ok(),
     ];
+    // The window over BAR 0 has the size of the BAR of the instance (init's table).
+    let bar_len = sys::memory_info(&bar).map_or(0, |info| info.size);
     let ena_len = sys::memory_info(&object).map_or(0, |info| info.size);
     let net_len = NET_PAGES as u64 * PAGE;
     let rw = Access::ReadWrite;
@@ -743,7 +759,8 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
         || net_pa == 0
         || sys::mem_map(&s.process, &object, 0, ena_len, ENA_AT, rw).is_err()
         || sys::mem_map(&s.process, &net_object, 0, net_len, net_at(0), rw).is_err()
-        || sys::mem_map(&s.process, &bar, 0, 4 * PAGE, BAR_AT, rw).is_err()
+        || bar_len == 0
+        || sys::mem_map(&s.process, &bar, 0, bar_len, BAR_AT, rw).is_err()
         || sys::mem_map(&s.process, &ecam, 0, PAGE, ECAM_AT, rw).is_err()
     {
         return NOT_MAPPED;
@@ -779,8 +796,9 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
     };
     let hw = Hw {
         bar: {
-            // SAFETY: BAR 0 is mapped at BAR_AT for 4 pages (the window of init's table).
-            unsafe { Bar::new(BAR_AT, 4 * PAGE as usize) }
+            // SAFETY: BAR 0 is mapped at BAR_AT for `bar_len` bytes (the window of init's
+            // table).
+            unsafe { Bar::new(BAR_AT, bar_len as usize) }
         },
         msi: messages,
         msix_at,
@@ -989,6 +1007,7 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
         }
         routed
     });
+    let bindings = [0, 1].map(|v: usize| irq[v].as_ref().map(Handle::raw));
     let Some(switch) = EnaSwitch::new(
         wire,
         switch_channel,
@@ -1057,6 +1076,7 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
         deadline: 0,
         stats_at: time::ticks_to_ns(time::now()),
         stats_count: 0,
+        bindings,
         #[cfg(feature = "ena-break-aenq")]
         broken: true,
         #[cfg(feature = "ena-break-exit")]

@@ -77,6 +77,95 @@ pub const DEFAULT_PRIORITY: u8 = 0xA0;
 /// to 0, which masks everything.
 pub const PRIORITY_MASK: u8 = 0xF0;
 
+/// The priority of every LPI: below the lines, the SGIs and the timer
+/// (DEFAULT_PRIORITY), so that the gate of the LPIs holds them alone.
+#[cfg(not(feature = "break-lpi-gate-priority"))]
+pub const LPI_PRIORITY: u8 = 0xC0;
+/// The break: LPIs share the priority of the lines and pass the closed gate.
+#[cfg(feature = "break-lpi-gate-priority")]
+pub const LPI_PRIORITY: u8 = DEFAULT_PRIORITY;
+
+/// The priority mask of a CPU whose gate of LPIs is closed: DEFAULT_PRIORITY
+/// passes, LPI_PRIORITY does not.
+pub const LPI_GATE_MASK: u8 = 0xB0;
+
+/// The LPIs a CPU takes in one batch.
+pub const LPI_BATCH: u32 = 16;
+
+/// The least time between the starts of two batches, in microseconds.
+pub const LPI_WINDOW_US: u64 = 250;
+
+/// The limit on the rate of the LPIs of one CPU: LPI_BATCH of them in a window.
+/// The starts of two batches are a window apart or more, so an interval of
+/// length w sees at most (ceil(w / window) + 1) * LPI_BATCH LPIs. All zeros
+/// at boot, which keeps a CPU's data in .bss.
+pub struct LpiGate {
+    /// The LPIs of the batch so far.
+    taken: u32,
+    /// The start of the batch.
+    since: u64,
+    /// The end of the window of a closed gate; 0 while it is open.
+    until: u64,
+}
+
+impl LpiGate {
+    pub const fn new() -> LpiGate {
+        LpiGate {
+            taken: 0,
+            since: 0,
+            until: 0,
+        }
+    }
+
+    /// An LPI came. `Some(until)`: the caller closes the gate. The counter is
+    /// read once in LPI_BATCH calls.
+    pub fn arrive(&mut self, window: u64, now: impl FnOnce() -> u64) -> Option<u64> {
+        self.taken += 1;
+        if self.taken < LPI_BATCH {
+            return None;
+        }
+        self.taken = 0;
+        let (now, end) = (now(), self.since + window);
+        if now >= end {
+            self.since = now;
+            return None;
+        }
+        self.since = end;
+        self.until = end;
+        Some(end)
+    }
+
+    /// The timer fired at `now`: true when the caller opens the gate.
+    pub fn due(&mut self, now: u64) -> bool {
+        let open = self.until != 0 && now >= self.until;
+        if open {
+            self.until = 0;
+        }
+        open
+    }
+
+    /// The end of the window of a closed gate.
+    pub fn closed_until(&self) -> Option<u64> {
+        (self.until != 0).then_some(self.until)
+    }
+
+    /// Sets the batch to `taken` LPIs, counted from `since`, with the gate
+    /// open (the kernel tests).
+    pub fn restart(&mut self, taken: u32, since: u64) {
+        *self = LpiGate {
+            taken,
+            since,
+            until: 0,
+        };
+    }
+}
+
+impl Default for LpiGate {
+    fn default() -> LpiGate {
+        LpiGate::new()
+    }
+}
+
 /// INTIDs below this are SGIs (0..16) and PPIs (16..32), banked per CPU.
 pub const FIRST_SPI: u32 = 32;
 
@@ -442,6 +531,96 @@ mod tests {
         }
         assert_eq!(Ack::from_iar((1 << 10) | 1023), None);
         assert_eq!(Ack::from_iar(1019).map(|a| a.intid()), Some(1019));
+    }
+
+    #[test]
+    fn priorities_order_the_gate() {
+        const { assert!(DEFAULT_PRIORITY < LPI_GATE_MASK) };
+        const { assert!(LPI_GATE_MASK <= LPI_PRIORITY && LPI_PRIORITY < PRIORITY_MASK) };
+        const { assert!(LPI_GATE_MASK & 0x0F == 0 && LPI_PRIORITY & 0x0F == 0) };
+    }
+
+    /// The window of the tests of the gate, in ticks.
+    const W: u64 = 1_000;
+
+    /// The times of the LPIs the gate lets through of those that arrive at
+    /// `at`, in order: one that finds the gate closed waits for its end, where
+    /// the timer opens it.
+    fn through(at: impl IntoIterator<Item = u64>) -> (Vec<u64>, u32) {
+        let mut gate = LpiGate::new();
+        let (mut taken, mut closes, mut now) = (Vec::new(), 0, 0);
+        for arrival in at {
+            now = arrival.max(now);
+            if let Some(until) = gate.closed_until() {
+                now = now.max(until);
+                assert!(gate.due(now));
+            }
+            taken.push(now);
+            closes += u32::from(gate.arrive(W, || now).is_some());
+        }
+        (taken, closes)
+    }
+
+    /// No interval of length w holds more than (ceil(w / W) + 1) * LPI_BATCH
+    /// of `taken`.
+    fn bounded(taken: &[u64]) {
+        for (i, &from) in taken.iter().enumerate() {
+            for (j, &to) in taken.iter().enumerate().skip(i) {
+                // The half-open interval [from, from + w) that just holds `to`.
+                let w = to - from + 1;
+                let most = (w.div_ceil(W) + 1) * u64::from(LPI_BATCH);
+                assert!(((j - i + 1) as u64) <= most, "{} in {w}", j - i + 1);
+            }
+        }
+    }
+
+    #[test]
+    fn gate_bounds_any_interval() {
+        // As fast as they can come.
+        bounded(&through((0..2_000).map(|_| 5_000)).0);
+        // One less than a batch at the end of a window, then batches at once.
+        let edge = (0..15)
+            .map(|i| 4_990 + i % 2)
+            .chain((0..200).map(|_| 5_000));
+        bounded(&through(edge).0);
+        // Random arrivals, dense and sparse in turns (xorshift64).
+        let mut x = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut now = 0;
+        let random = (0..3_000).map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            now += if x.is_multiple_of(41) {
+                x % (3 * W)
+            } else {
+                x % 40
+            };
+            now
+        });
+        let (taken, closes) = through(random);
+        assert!(closes > 0);
+        bounded(&taken);
+    }
+
+    #[test]
+    fn gate_stays_open_at_a_legal_rate() {
+        // A batch in a window, evenly, and all at its start.
+        let even = (1..2_000u64).map(|i| i * W.div_ceil(u64::from(LPI_BATCH)));
+        assert_eq!(through(even).1, 0);
+        let bursts = (1..100u64).flat_map(|i| (0..LPI_BATCH).map(move |_| i * W));
+        assert_eq!(through(bursts).1, 0);
+    }
+
+    #[test]
+    fn a_closed_gate_opens_at_the_end_of_its_window() {
+        let mut gate = LpiGate::new();
+        gate.restart(LPI_BATCH - 1, 100);
+        assert_eq!(gate.arrive(W, || 200), Some(100 + W));
+        assert_eq!(gate.closed_until(), Some(100 + W));
+        assert!(!gate.due(99 + W));
+        assert!(gate.due(100 + W));
+        assert!(!gate.due(100 + W));
+        assert_eq!(gate.closed_until(), None);
     }
 
     #[test]

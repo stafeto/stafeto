@@ -16,8 +16,10 @@ use core::arch::asm;
 use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 pub use kboot::bootinfo::MAX_CPUS;
 
-/// The bytes of one CPU's stack slot (kernel.ld): the stack, 64 KiB, and
-/// the same below it for its guard page and emergency stack.
+/// The bytes of one CPU's stack slot: the stack, 64 KiB, and the same below
+/// it for its guard page and emergency stack. The slot of CPU 0 is in the
+/// image (kernel.ld); those of the others start where the boot stack ends
+/// and get their memory at boot (kernel mm::kmap).
 pub const SLOT: usize = 0x2_0000;
 
 /// A CPU that has not started, and one that is up and idle or running.
@@ -111,7 +113,7 @@ impl Default for CpuHeader {
 }
 
 /// The top of the kernel stack of CPU `index`: the boot stack's for CPU 0,
-/// then one slot (`SLOT`) further for each CPU (kernel.ld).
+/// then one slot (`SLOT`) further for each CPU.
 pub fn stack_top_of(index: usize) -> usize {
     super::symbols::boot_stack().end + index * SLOT
 }
