@@ -1108,6 +1108,13 @@ const POSIX_FORK_STOP_BREAK_PROGRAMS: [ImageProgram; 10] = {
     programs[5].3 = &["pending-open", "names-probe", "break-fork-late-ask"];
     programs
 };
+/// `posix-procs deferred-stop-break`: a delivery outside an entry that sends
+/// with the entries deferred.
+const POSIX_DEFERRED_STOP_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[5].3 = &["pending-open", "names-probe", "break-delivery-send-defers"];
+    programs
+};
 const POSIX_NATIVE_SCOPE_PROGRAMS: [ImageProgram; 11] = {
     let mut programs = [POSIX_PROCS_PROGRAMS[0]; 11];
     let mut index = 0;
@@ -3472,6 +3479,7 @@ commands:
   posix-procs free         the `free` level of a record at its children of fork and spawn
                            and at its new images, and the break that passes none
   posix-procs fork-stop-break
+  posix-procs deferred-stop-break
                            the probe on a layer whose stop of a fork reads a thread
                            before it asks for the entry
   posix-procs kept-break   the probe on a process service that keeps one handle of
@@ -4339,6 +4347,9 @@ fn main() {
                 }
                 if args[1..] == ["fork-stop-break"] {
                     return posix_procs_fork_stop_break(machine);
+                }
+                if args[1..] == ["deferred-stop-break"] {
+                    return posix_procs_deferred_stop_break(machine);
                 }
                 if args[1..] == ["free"] {
                     return posix_procs_free(machine);
@@ -10192,7 +10203,10 @@ fn posix_procs_count(args: &[String]) -> Result<usize, String> {
             .ok()
             .filter(|count| (1..=50).contains(count))
             .ok_or_else(|| "posix-procs --repeat expects 1..50".into()),
-        _ => Err("usage: posix-procs [--repeat N | kept-break | fork-stop-break]".into()),
+        _ => Err(
+            "usage: posix-procs [--repeat N | kept-break | fork-stop-break | deferred-stop-break]"
+                .into(),
+        ),
     }
 }
 
@@ -10246,6 +10260,33 @@ fn posix_procs_fork_stop_break(machine: &qemu::Machine) -> Result<(), String> {
         symbolize::backtrace(&outcome.lines, &kernel.elf);
         failed.map(|_| println!("posix-procs fork-stop-break: break-fork-late-ask is caught"))
     })
+}
+
+/// `cargo xtask posix-procs deferred-stop-break`: a delivery that defers the
+/// entries and then asks the process service never gets its answer once a
+/// request of an entry is pending; the role deferredstop finds it
+/// (`break-delivery-send-defers`).
+fn posix_procs_deferred_stop_break(machine: &qemu::Machine) -> Result<(), String> {
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    let kernel = probe_kernel(&POSIX_DEFERRED_STOP_BREAK_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-posix-procs-deferred-stop.img",
+        &POSIX_DEFERRED_STOP_BREAK_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let failed = run.expect_line(
+        "the child to repeat its request for good",
+        |line| line == "posix-procs: deferred stop: the child repeats its request for good",
+        PROCS_TIMEOUT,
+    );
+    let outcome = run.stop();
+    symbolize::backtrace(&outcome.lines, &kernel.elf);
+    failed
+        .map(|_| println!("posix-procs deferred-stop-break: break-delivery-send-defers is caught"))
 }
 
 /// `cargo xtask posix-procs free`: the `free` level of a record holds its threads, those of its
@@ -14891,6 +14932,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-procs free", || posix_procs_free(&qemu::VIRT)),
         job("posix-procs fork-stop-break", || {
             posix_procs_fork_stop_break(&qemu::VIRT)
+        }),
+        job("posix-procs deferred-stop-break", || {
+            posix_procs_deferred_stop_break(&qemu::VIRT)
         }),
         // The probes of faults, signals and mprotect on the Cortex-A53 with
         // the kernel entered at EL2, as on the PinePhone.
@@ -19698,6 +19742,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-process-service/adoption-refusals",
     "posix-process-service/break-child-kept",
     "posix-abi/break-fork-late-ask",
+    "posix-abi/break-delivery-send-defers",
     "posix-abi/rtbench",
     "init/cost",
     "netd/profile",

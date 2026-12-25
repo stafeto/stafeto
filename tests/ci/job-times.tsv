@@ -466,3 +466,4 @@
 186	host: image variants full
 203	host: image variants options
 150	host: image variants otel
+90	posix-procs deferred-stop-break

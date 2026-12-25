@@ -207,6 +207,9 @@ change-probe = []
 # Deliberate breakage: the stop of a fork or an exec reads a thread before it
 # asks for the thread's entry (posix-procs, the role forkstop).
 break-fork-late-ask = []
+# A delivery outside an entry defers the entries, so its sends stay open to
+# interrupts.
+break-delivery-send-defers = []
 # Exact reply-loss and lifecycle hooks in the dedicated lifetime image.
 close-probe = []
 lock-probe = []
