@@ -32,6 +32,7 @@ pub(super) fn thread_upcall_control(thread: NonNull<Thread>, a: &Args) {
     // through the shared tail of `dispatch`.
     set_result(thread, upcall_control(thread, a));
 }
+
 #[inline(always)]
 fn upcall_control(mut thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
     if a[0] > UpcallControl::Resume.raw() {

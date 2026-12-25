@@ -55,7 +55,7 @@ fn put_words(f: &Fixture, words: &[u64]) {
 
 fn memory_call(f: &Fixture, action: u64, address: usize, x3: u64) -> Result<(), &'static str> {
     f.holder
-        .succeeds(MEMORY, &[f.session.0, action, address as u64, x3], &[])
+        .succeeds(MEMORY, &[f.session.0, action, address as u64, x3, 0], &[])
 }
 
 fn memory_fails(
@@ -66,7 +66,7 @@ fn memory_fails(
     error: Error,
 ) -> Result<(), &'static str> {
     f.holder
-        .fails(MEMORY, &[f.session.0, action, address as u64, x3], error)
+        .fails(MEMORY, &[f.session.0, action, address as u64, x3, 0], error)
 }
 
 /// The holder's buffer and the target's handle with the rights of an owner.
@@ -158,6 +158,64 @@ pub fn debug_memory_follows_the_table(_: &Boot) -> Result<(), &'static str> {
         memory_call(f, READ, TARGET_BUFFER, 8)?;
         check(got_word(f, 0) == 0xB0FF, "READ of a message buffer")?;
         memory_fails(f, WRITE, TARGET_BUFFER, 8, Error::AccessDenied)?;
+
+        // A WRITE waits out a mem_protect of its mapping.
+        let on = process::begin_protect(f.target.process, DATA as u64, 1, Access::Read)
+            .map_err(|_| "no protect")?;
+        memory_fails(f, WRITE, DATA, 8, Error::BadState)?;
+        memory_call(f, READ, DATA + 8, 8)?;
+        // SAFETY: the call stops with nothing done; nothing uses it again.
+        unsafe { process::abandon_change(on, CAUSE) };
+
+        // A device window and uncached memory: no read and no write.
+        let (window, _) = window_of(&f.holder, RTC, 1)?;
+        let (uncached, _, _) = make_contiguous(&f.holder, 1, true)?;
+        // Uncached memory goes first: the break of this check stops there,
+        // since a read of a window through the linear map would stop the
+        // kernel.
+        for (h, va) in [(uncached, DATA + 3 * PAGE), (window, DATA + 2 * PAGE)] {
+            map_whole(&f.holder, t, h, 1, va, Access::ReadWrite)?;
+            memory_fails(f, READ, va, 4, Error::AccessDenied)?;
+            memory_fails(f, WRITE, va, 4, Error::AccessDenied)?;
+            unmap_whole(&f.holder, t, 1, va)?;
+            f.holder.close(h)?;
+        }
+
+        // The arguments the calls have no use for are 0.
+        f.holder.fails(
+            MEMORY,
+            &[f.session.0, READ, DATA as u64, 8, 1],
+            Error::InvalidArgs,
+        )?;
+        let n = f.number();
+        for extra in [[1, 0], [0, 1]] {
+            f.holder.fails(
+                REGISTERS,
+                &[f.session.0, n, DEBUG_REGS_GET, extra[0], extra[1]],
+                Error::InvalidArgs,
+            )?;
+        }
+
+        // A session that the process it debugs holds reads and writes
+        // nothing of that process.
+        // SAFETY: the holder's process is the test's.
+        let session = unsafe { f.holder.process.as_ref() }
+            .lookup(f.session, Rights::MANAGE, Object::debug)
+            .map_err(|_| "no session")?;
+        let own = f
+            .target
+            .insert(Object::Debug(session), abi::SESSION_RIGHTS)?;
+        f.target.fails(
+            MEMORY,
+            &[own.0, READ, TARGET_BUFFER as u64, 8, 0],
+            Error::AccessDenied,
+        )?;
+        f.target.fails(
+            REGISTERS,
+            &[own.0, n, DEBUG_REGS_GET, 0, 0],
+            Error::AccessDenied,
+        )?;
+        f.target.close(own)?;
 
         // A write and a patch need a process that stands.
         f.resume()?;
@@ -416,6 +474,23 @@ pub fn debug_close_gives_the_pages_back_before_the_gate(_: &Boot) -> Result<(), 
             !debug::stale(p.f.target.thread, DATA_ABORT, CODE as u64, DATA as u64),
             "a translation fault of no page is retried",
         )?;
+        // An address past the lower half is no page's, whatever its low
+        // bits say.
+        for far in [
+            0x0100_0000_0000_0000u64,
+            0xFFFF_0000_0000_0000,
+            0x0001_0000_0000_0000,
+        ] {
+            check(
+                !debug::stale(
+                    p.f.target.thread,
+                    DATA_ABORT,
+                    CODE as u64,
+                    far | (CODE as u64 + 8),
+                ),
+                "a fault of an address past the lower half is retried",
+            )?;
+        }
         // The fixture closes a handle it has.
         p.f.session =
             p.f.holder
@@ -454,13 +529,13 @@ pub fn debug_registers_of_a_thread(_: &Boot) -> Result<(), &'static str> {
         let get = |f: &Fixture| {
             f.holder.succeeds(
                 REGISTERS,
-                &[f.session.0, n, DEBUG_REGS_GET],
+                &[f.session.0, n, DEBUG_REGS_GET, 0, 0],
                 &[DEBUG_REGS_FP],
             )
         };
         f.holder.fails(
             REGISTERS,
-            &[f.session.0, n, DEBUG_REGS_GET],
+            &[f.session.0, n, DEBUG_REGS_GET, 0, 0],
             Error::BadState,
         )?;
         f.stop()?;
@@ -484,7 +559,7 @@ pub fn debug_registers_of_a_thread(_: &Boot) -> Result<(), &'static str> {
         all[32] = USER_VA as u64 + 16;
         all[36] = 0x77;
         all[100] = 0x0200_0000;
-        let set = [f.session.0, n, DEBUG_REGS_SET];
+        let set = [f.session.0, n, DEBUG_REGS_SET, 0, 0];
         put_words(f, &all);
         f.holder.succeeds(REGISTERS, &set, &[DEBUG_REGS_FP])?;
         // SAFETY: as above.
@@ -506,11 +581,11 @@ pub fn debug_registers_of_a_thread(_: &Boot) -> Result<(), &'static str> {
         put_words(f, &all);
         f.holder.fails(
             REGISTERS,
-            &[f.session.0, 99, DEBUG_REGS_GET],
+            &[f.session.0, 99, DEBUG_REGS_GET, 0, 0],
             Error::BadState,
         )?;
         f.holder
-            .fails(REGISTERS, &[f.session.0, n, 2], Error::InvalidArgs)?;
+            .fails(REGISTERS, &[f.session.0, n, 2, 0, 0], Error::InvalidArgs)?;
         // A thread inside a long call keeps its registers.
         thread::begin_long(t, crate::thread::Long::Receive(0));
         f.holder.fails(REGISTERS, &set, Error::BadState)?;
@@ -519,7 +594,7 @@ pub fn debug_registers_of_a_thread(_: &Boot) -> Result<(), &'static str> {
         f.resume()?;
         f.holder.fails(
             REGISTERS,
-            &[f.session.0, n, DEBUG_REGS_GET],
+            &[f.session.0, n, DEBUG_REGS_GET, 0, 0],
             Error::BadState,
         )
     })
@@ -542,12 +617,12 @@ pub fn debug_registers_of_a_waiting_thread(_: &Boot) -> Result<(), &'static str>
         f.stop()?;
         f.holder.succeeds(
             REGISTERS,
-            &[f.session.0, n, DEBUG_REGS_GET],
+            &[f.session.0, n, DEBUG_REGS_GET, 0, 0],
             &[DEBUG_REGS_FP],
         )?;
         f.holder.fails(
             REGISTERS,
-            &[f.session.0, n, DEBUG_REGS_SET],
+            &[f.session.0, n, DEBUG_REGS_SET, 0, 0],
             Error::BadState,
         )
     })

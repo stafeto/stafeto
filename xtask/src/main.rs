@@ -2540,7 +2540,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 175] = [
+    const ALL: [Variant; 179] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2659,6 +2659,10 @@ impl Variant {
         Variant::TestDebug(18),
         Variant::TestDebug(19),
         Variant::TestDebug(20),
+        Variant::TestDebug(21),
+        Variant::TestDebug(22),
+        Variant::TestDebug(23),
+        Variant::TestDebug(24),
         Variant::TestMapOneSection,
         Variant::TestIcountMapLazyPortion,
         Variant::TestIcountMapLazyPortionEl0,

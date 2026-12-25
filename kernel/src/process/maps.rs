@@ -523,8 +523,13 @@ pub fn debug_page(process: NonNull<Process>, va: u64, write: bool) -> Result<Opt
             None => Err(Error::InvalidArgs),
         };
     };
+    // A mem_protect records the new access at its end, and the frames of
+    // its portions are made coherent before that.
+    if write && m.is_busy() && !cfg!(feature = "break-debug-write-busy") {
+        return Err(Error::BadState);
+    }
     if m.access() == Access::None
-        || !memory::is_plain(m.object)
+        || (!memory::is_plain(m.object) && !cfg!(feature = "break-debug-device"))
         || (write && m.access() != Access::ReadWrite)
     {
         return Err(Error::AccessDenied);

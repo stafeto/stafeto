@@ -652,6 +652,8 @@ pub enum Call {
     /// inside a long call. INVALID_ARGS for a SET with a PC, SP or PSTATE
     /// that no program may have, and for a TPIDRRO_EL0 other than the
     /// thread's. BAD_STATE too for a caller with no message buffer.
+    /// ACCESS_DENIED for a session on the caller's own process, and
+    /// INVALID_ARGS for x3 or x4 other than 0.
     DebugRegisters = 47,
     /// x0 a session with MANAGE, x1 the action, x2 an address of the process,
     /// x3 a length or a page number.
@@ -664,7 +666,9 @@ pub enum Call {
     /// access, for a device window and uncached memory, and for a write
     /// outside a ReadWrite mapping; INVALID_ARGS for an address that nothing
     /// maps; a message buffer of a thread reads and refuses a write. A write
-    /// needs a process that stands (BAD_STATE).
+    /// needs a process that stands and a mapping no long call works on
+    /// (BAD_STATE). Every action gives ACCESS_DENIED for a session on the
+    /// caller's own process and INVALID_ARGS for x4 other than 0.
     ///
     /// DEBUG_MEM_PATCH makes the page at x2 show page x3 of the session's copy
     /// object, of a ReadExec mapping of a standing process: the

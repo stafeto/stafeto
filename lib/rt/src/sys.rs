@@ -1138,6 +1138,25 @@ pub fn debug_attach(
     Ok(returned(&x))
 }
 
+/// debug_attach with `copy` as the object of the copies of pages, whose
+/// handle has MAP_EXEC (abi::Call::DebugAttach).
+pub fn debug_attach_with_copy(
+    process: &Handle<Process>,
+    channel: &Handle<Channel>,
+    priority: u8,
+    copy: &Handle<Memory>,
+) -> Result<Handle<DebugSession>, Error> {
+    let args = [
+        process.raw().0,
+        channel.raw().0,
+        priority.into(),
+        0,
+        copy.raw().0,
+    ];
+    let x = call::<{ Call::DebugAttach.number() }>(&args)?;
+    Ok(returned(&x))
+}
+
 fn debug_control(
     session: &Handle<DebugSession>,
     action: u64,

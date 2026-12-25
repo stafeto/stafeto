@@ -9,6 +9,7 @@ use super::{
     Args, Values, caller, caller_ceiling, cause, lookup, notify_channel, objects, restart,
     set_result,
 };
+use crate::debug::Session as Debugger;
 use crate::debug::{self, Stopped};
 use crate::memory::{self, Memory};
 use crate::object::Object;
@@ -183,7 +184,9 @@ pub(super) fn debug_registers(thread: NonNull<Thread>, a: &Args) -> Result<Value
     if a[2] != DEBUG_REGS_GET && a[2] != DEBUG_REGS_SET {
         return Err(Error::InvalidArgs);
     }
-    let s = lookup(thread, a[0], Rights::MANAGE, Object::debug)?;
+    reserved_arg(a[3])?;
+    reserved_arg(a[4])?;
+    let s = foreign_session(thread, a[0])?;
     if thread::buffer_page(thread).is_none() {
         return Err(Error::BadState);
     }
@@ -250,7 +253,7 @@ pub(super) fn debug_registers(thread: NonNull<Thread>, a: &Args) -> Result<Value
 /// the process and the data of the caller's buffer. Under OBJ, O(1).
 fn move_bytes(thread: NonNull<Thread>, a: &Args) -> Result<(), Error> {
     let (action, va, len) = (a[1], a[2], a[3]);
-    let s = lookup(thread, a[0], Rights::MANAGE, Object::debug)?;
+    let s = foreign_session(thread, a[0])?;
     let buffer = thread::buffer_bytes(thread).ok_or(Error::BadState)?;
     let offset = va % PAGE_SIZE;
     if len == 0
@@ -287,11 +290,22 @@ fn move_bytes(thread: NonNull<Thread>, a: &Args) -> Result<(), Error> {
     Ok(())
 }
 
+/// The session of handle `h` with MANAGE, of another process than the
+/// caller's (ACCESS_DENIED): a session may travel to the process it debugs,
+/// whose memory and registers these calls then would share with their own.
+fn foreign_session(thread: NonNull<Thread>, h: u64) -> Result<NonNull<Debugger>, Error> {
+    let s = lookup(thread, h, Rights::MANAGE, Object::debug)?;
+    if debug::target(s) == caller(thread) && !cfg!(feature = "break-debug-own") {
+        return Err(Error::AccessDenied);
+    }
+    Ok(s)
+}
+
 /// PATCH of debug_memory: the instruction cache is made coherent with the
 /// one page of the copy, and the page shows it. One section, O(1).
 fn patch_page(thread: NonNull<Thread>, a: &Args) -> Result<(), Error> {
     let (va, page) = (a[2], a[3]);
-    let s = lookup(thread, a[0], Rights::MANAGE, Object::debug)?;
+    let s = foreign_session(thread, a[0])?;
     let frame = debug::patch_frame(s, va, page)?;
     if !cfg!(feature = "break-debug-no-icache") {
         crate::arch::cache::sync_icache_frames(&[frame]);
@@ -304,6 +318,7 @@ fn patch_page(thread: NonNull<Thread>, a: &Args) -> Result<(), Error> {
 /// page of the copy object).
 #[inline(never)]
 pub(super) fn debug_memory(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
+    reserved_arg(a[4])?;
     match a[1] {
         DEBUG_MEM_READ | DEBUG_MEM_WRITE => objects(|| move_bytes(thread, a))?,
         DEBUG_MEM_PATCH => objects(|| patch_page(thread, a))?,
@@ -311,7 +326,7 @@ pub(super) fn debug_memory(thread: NonNull<Thread>, a: &Args) -> Result<Values, 
             if a[3] != 0 {
                 return Err(Error::InvalidArgs);
             }
-            let s = lookup(thread, a[0], Rights::MANAGE, Object::debug)?;
+            let s = foreign_session(thread, a[0])?;
             debug::unpatch(s, a[2])
         })?,
         _ => return Err(Error::InvalidArgs),
