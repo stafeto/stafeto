@@ -32,6 +32,19 @@ fn word() -> &'static AtomicU32 {
     &WORDS[WORD.load(Ordering::SeqCst)]
 }
 
+/// Waits on the word until `done`. A wait may end with nothing having woken
+/// it (a delivery that interrupts a wait leaves its wake for a later one),
+/// so each wait of the rounds repeats.
+fn wait_until(done: impl Fn() -> bool) {
+    while !done() {
+        let _ = futex_wait(word(), 0, CLOCK_MONOTONIC, None);
+    }
+}
+
+fn handled() -> bool {
+    HANDLED.load(Ordering::SeqCst) != 0
+}
+
 unsafe extern "C" fn handler(_: c_int) {
     HANDLED.fetch_add(1, Ordering::SeqCst);
 }
@@ -44,8 +57,12 @@ unsafe extern "C" fn second(_: *mut c_void) -> *mut c_void {
         return ptr::null_mut();
     }
     let deadline = rt::time::ticks_to_ns(rt::time::now()) + LOST_NS;
-    let woken = futex_wait(word(), 0, CLOCK_MONOTONIC, Some(deadline)) != Err(ETIMEDOUT);
-    usize::from(woken) as *mut c_void
+    while word().load(Ordering::SeqCst) == 0 {
+        if futex_wait(word(), 0, CLOCK_MONOTONIC, Some(deadline)) == Err(ETIMEDOUT) {
+            return ptr::null_mut();
+        }
+    }
+    core::ptr::dangling_mut()
 }
 
 unsafe extern "C" fn holder(_: *mut c_void) -> *mut c_void {
@@ -110,7 +127,7 @@ fn round(others: Option<(u8, u8)>, stage: usize) -> bool {
     if unsafe { api::pthread_sigmask(SIG_SETMASK, &old_mask, ptr::null_mut()) } != 0 {
         return failed(stage + 1);
     }
-    let _ = futex_wait(word(), 0, CLOCK_MONOTONIC, None);
+    wait_until(handled);
     word().store(1, Ordering::SeqCst);
     let woke = futex_wake(word(), u32::MAX);
     let mut results = [ptr::null_mut(); 3];
@@ -223,7 +240,7 @@ unsafe extern "C" fn cancelled(_: *mut c_void) -> *mut c_void {
     unsafe { ffi::cleanup_push(&mut cleanup, Some(locking_cleanup), ptr::null_mut()) };
     let mut old = 0;
     unsafe { pthread_setcanceltype(ffi::PTHREAD_CANCEL_ASYNCHRONOUS, &mut old) };
-    let _ = futex_wait(word(), 0, CLOCK_MONOTONIC, None);
+    wait_until(|| word().load(Ordering::SeqCst) != 0);
     unsafe { ffi::cleanup_pop(&mut cleanup, 0) };
     ptr::null_mut()
 }
@@ -253,8 +270,10 @@ fn release(second: ffi::pthread_t, stage: usize) -> bool {
 }
 
 /// A signal that reaches main after its delivery looked at its pending ones:
-/// the handler that waits for a mutex must find main's wait ended.
-fn late_round() -> bool {
+/// the handler that waits for a mutex must find main's wait ended. With
+/// `leftover` a wake with no waker waits in main's channel, as one does that
+/// a delivery leaves behind, so that main's first wait ends at once.
+fn late_round(leftover: bool) -> bool {
     word().store(0, Ordering::SeqCst);
     HANDLED.store(0, Ordering::SeqCst);
     BUSY_HELD.store(0, Ordering::SeqCst);
@@ -281,7 +300,11 @@ fn late_round() -> bool {
     else {
         return failed(2031);
     };
-    let _ = futex_wait(word(), 0, CLOCK_MONOTONIC, None);
+    if leftover {
+        posix_sync::resume_wait(true);
+        posix_sync::abandon();
+    }
+    wait_until(handled);
     if !release(second, 2032) {
         return false;
     }
@@ -413,7 +436,7 @@ pub(super) fn run() -> bool {
     } else {
         rt::println!("relink: both waiters woke, one CPU");
     }
-    if !late_round() || !cancel_round() || !bucket_round(own) {
+    if !late_round(false) || !late_round(true) || !cancel_round() || !bucket_round(own) {
         return false;
     }
     rt::println!("relink: a late signal and a cancellation lose no waiter");
