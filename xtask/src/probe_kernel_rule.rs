@@ -184,11 +184,6 @@ pub(crate) const EXCEPTIONS: &[(&str, &str, &str)] = &[
         "prepare",
         "the images of the shell with the network (the UART)",
     ),
-    (
-        "switch_response.rs",
-        "prepare_of",
-        "the images of the shell with the network (the UART)",
-    ),
     // The probe that takes the plain kernel through `probe_kernel` itself.
     (
         "budget_hog.rs",

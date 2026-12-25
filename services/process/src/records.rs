@@ -118,6 +118,9 @@ pub struct Record<P> {
     pub state: State,
     /// Suspension is independent of image loading and process lifetime.
     pub stopped: Option<u8>,
+    /// The next image of the record stands before its first instruction
+    /// (`Method::StopAtImage`).
+    pub stop_at_image: bool,
     pub stop_epoch: u64,
     pub cont_epoch: u64,
     stop_report: Option<u8>,
@@ -626,6 +629,7 @@ impl<P> Records<P> {
             root,
             state: State::Loading,
             stopped: None,
+            stop_at_image: false,
             stop_epoch: 0,
             cont_epoch: 0,
             stop_report: None,

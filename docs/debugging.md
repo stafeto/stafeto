@@ -533,7 +533,100 @@ A program that does not stop, because a CPU does not answer, is reported on the 
 
 Under QEMU, gdb attaches and detaches in 0.6 to 0.7 s on an idle guest. Beside two spinning threads on one CPU it takes 12 to 13 s, of which the SSH login alone (`ssh GUEST true`) takes 7 to 8 s.
 
-`cargo xtask debug-probe` runs the whole scenario with a real gdb, in three parts that `cargo xtask debug-probe refusals`, `session` and `ends` run one by one.
+`cargo xtask debug-probe` runs the whole scenario with a real gdb and a real lldb, in five parts that `cargo xtask debug-probe refusals`, `session`, `ends`, `lldb` and `start` run one by one.
+
+A program that stands with no packets from the debugger for 30 minutes is let go: `gdbstub` takes its breakpoints out, the program runs on and `gdbstub` ends with status 1. That includes a breakpoint at which a person thinks for 30 minutes. `--idle SECONDS` (1 to 86400) sets the limit; time in which the program runs does not count.
+
+### A program started under the debugger
+
+```
+(gdb) target remote | ssh ACCOUNT@GUEST doas gdbstub -- PROGRAM ARGS
+```
+
+The program stands before its first instruction, with nothing of it run. It runs as the account `doas` was called from (`DOAS_USER`), with that account's groups, `HOME`, `USER`, `LOGNAME` and `SHELL`; `--root` before `--` keeps the superuser. Its standard input is `/dev/null`, and what it writes to standard output goes to standard error, which SSH carries beside the protocol. A program without a slash is looked for in `PATH`.
+
+Refused: a set-ID program, a script (name its interpreter and give the script as an argument) and a program that is not linked at a fixed address.
+
+Such a program belongs to the debugger: `kill` ends it, and so does the loss of the line, the idle limit or a failure of `gdbstub` before the first `continue`. After the first `continue` a lost line leaves it running, and `detach` leaves it running at any time. A `gdbstub` that is ended by a signal before the first `continue` cannot end the program: depending on the moment the program ends by SIGHUP or runs on.
+
+### With lldb
+
+lldb starts no relay of its own, so give it a local port. With `ncat`:
+
+```
+ncat -l 127.0.0.1 2345 --sh-exec 'ssh ACCOUNT@GUEST doas gdbstub PID'
+```
+
+```
+(lldb) settings set plugin.process.gdb-remote.packet-timeout 60
+(lldb) target create target/libc-so/programs/busybox-utils
+(lldb) gdb-remote 127.0.0.1:2345
+(lldb) target modules load --file target/libc-so/programs/busybox-utils --slide 0
+```
+
+Without `target modules load` a breakpoint resolves and is not put into the program. The `lldb` part of the probe runs this session through a relay of its own with the lldb of Xcode on macOS (lldb-2103); ci on Ubuntu installs lldb 23. The `ncat` line was tried by hand on macOS.
+
+### With VS Code
+
+The C/C++ extension drives gdb. This `launch.json` attaches to a running program of the guest:
+
+```json
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "stafeto: attach",
+      "type": "cppdbg",
+      "request": "launch",
+      "program": "${workspaceFolder}/target/libc-so/programs/busybox-utils",
+      "cwd": "${workspaceFolder}",
+      "MIMode": "gdb",
+      "miDebuggerPath": "gdb-multiarch",
+      "customLaunchSetupCommands": [
+        { "text": "set remotetimeout 60" },
+        { "text": "file ${workspaceFolder}/target/libc-so/programs/busybox-utils" },
+        { "text": "add-symbol-file ${workspaceFolder}/target/libc-so/libc.so -o 0" },
+        { "text": "target remote | ssh ACCOUNT@GUEST doas gdbstub ${input:pid}" }
+      ],
+      "launchCompleteCommand": "None"
+    }
+  ],
+  "inputs": [{ "id": "pid", "type": "promptString", "description": "PID in the guest" }]
+}
+```
+
+For a program that the debugger starts, write `doas gdbstub -- PROGRAM ARGS` in the last command. VS Code itself was not run. The setup commands of this file were given by hand to `gdb --interpreter=mi` (gdb 17 on macOS), which attached to a shell of the guest, listed its frames and threads and detached.
+
+### Over a serial line
+
+At the console of the machine, start the stub in the foreground and then leave the terminal program:
+
+```
+doas gdbstub --serial PID
+```
+
+`gdbstub` passes every byte through while it runs and gives the terminal its mode back when it ends, also on SIGHUP, SIGINT and SIGTERM; after `kill -9` type `stty sane`. Ctrl-C before the first packet of a debugger gives the line up. Leave `set remote interrupt-on-connect` off in gdb. Disconnect gdb before the session ends by the limit: what a gdb that is still connected sends is typed at the shell.
+
+The line carries the kernel log and the output of programs as well. Bare gdb (`target remote /dev/ttyUSB0`) works only on a quiet line, with no log, no output of a program and no login during the session: a `%` or `$` with a `#` after it in that text ends a command with `Invalid hex digit`, and a `-` can make gdb send a command twice, so that a write is done twice. The filter in `lib/gdbproto` (`filter`), which passes gdb the packets alone and keeps the rest as text, removes both; `cargo xtask debug --serial` uses it (below).
+
+On the Raspberry Pi 5, once the Debug Probe cable is in place (these steps have yet to run on the board): open the console at 115200 8N1 with a terminal program, log in, start the program, type `doas gdbstub --serial PID`, close the terminal program, and on the quiet system run `gdb` with `set remotetimeout 60` and `target remote /dev/cu.usbmodem*`.
+
+`cargo xtask debug-serial` runs the serial line under QEMU: a session by value through the filter among text with these characters, a session of bare gdb on the quiet line, Ctrl-C and SIGTERM, and the limit after a cut line.
+
+### `cargo xtask debug`
+
+One command on the developer's machine starts gdb on a program of a running guest and names the files with symbols itself:
+
+```sh
+cargo xtask debug ACCOUNT@GUEST PID                            # over SSH: ssh -T ACCOUNT@GUEST doas gdbstub PID
+cargo xtask debug -- ssh -p 2222 user@127.0.0.1 doas gdbstub PID   # any command that reaches a gdbstub
+cargo xtask debug --serial /dev/ttyUSB0                        # after `doas gdbstub --serial PID` on the console
+cargo xtask debug --serial 127.0.0.1:4000                      # a serial line that QEMU serves on TCP
+```
+
+Before gdb starts, the command asks the stub for the name of the program, looks under `target` for the files of that name and takes the one whose code is the code in the program's memory. A file of another build is refused. Over a serial line it compares the first 1 KiB and 16 pieces of the rest of the code; over SSH all of it. `--exe ELF` names the file, which is checked the same way; a program whose file has another name than the program (an applet of BusyBox) needs it. A dynamic program gets `libc.so` added as well.
+
+gdb is `STAFETO_GDB`, or `gdb`. `--batch` gives it the commands of the session on standard input. `--listen PORT` starts no gdb: the command listens on 127.0.0.1:PORT for one debugger (lldb, an editor) and prints what to type. On a serial line `--baud N` sets the speed (115200). The filter of the line works in every form of `--serial`, and the other text of the line is printed. A debugger that leaves a serial line without `detach` is detached for by the command.
 
 ## Time stamps of the kernel
 

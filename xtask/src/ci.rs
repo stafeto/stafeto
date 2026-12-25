@@ -422,10 +422,13 @@ const NET_PREFIX: &str = "net-";
 /// and the script `ec2-key` of the image, where the probe takes the placeholder key and leaves the
 /// key of the run of `net-try` to that job. They forward no port of the host. They still run in the
 /// lane `SOLO`, after the others, as a safety net against a value of that kind shared by mistake.
-const NET_NAMED: [&str; 26] = [
+const NET_NAMED: [&str; 29] = [
     "debug-probe ends",
+    "debug-probe lldb",
     "debug-probe refusals",
     "debug-probe session",
+    "debug-probe start",
+    "debug-serial",
     "layer-cli",
     "layer-cli breaks",
     "posix-net",
@@ -462,6 +465,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-threads rest", 35),
     ("posix-threads-stat-break", 55),
     ("posix-threads-handler-breaks", 200),
+    ("posix-threads-break-lock-hook", 60),
     ("posix-cancel-input", 31),
     ("posix-shared", 38),
     ("posix-input", 36),
@@ -470,6 +474,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-tty-control-steps", 71),
     ("posix-tty-steps", 57),
     ("relibc-hello", 27),
+    ("smp-speedup", 40),
     ("core-probe", 40),
     ("core-probe breaks", 60),
     ("relibc-threads", 50),
@@ -519,6 +524,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-sock", 30),
     ("posix-sock-steps", 20),
     ("posix-ipc", 38),
+    ("posix-ipc-break-fork-ended", 40),
     ("posix-ipc-steps", 30),
     ("posix-pty", 37),
     ("posix-pty-steps", 39),
@@ -796,6 +802,9 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("debug-probe refusals", 40),
     ("debug-probe session", 40),
     ("debug-probe ends", 110),
+    ("debug-probe lldb", 60),
+    ("debug-probe start", 90),
+    ("debug-serial", 110),
     ("debug rule breaks", 60),
     ("fast-switch-kill", 66),
     ("fast-nginx", 61),
@@ -809,6 +818,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-map smp 4", 71),
     ("seed breaks", 39),
     ("cmd queue break", 20),
+    ("reclaim spaces break", 20),
     ("smp 4 stacks", 30),
     ("device tree", 10),
     ("pi5 ssh", 60),
@@ -834,6 +844,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("net-cwrelay slow", 220),
     ("net-cwrelay restart", 320),
     ("net-cwrelay traced", 220),
+    ("net-cwrelay first", 120),
     ("net-wgd", 38),
     ("net-wgd break", 7),
     ("net-wgd break-methods", 18),
@@ -886,6 +897,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("power button seen break", 21),
     ("random breaks", 37),
     ("switch-probe", 19),
+    ("switch-response break-rest-load", 300),
 ];
 const DEFAULT_WEIGHT: u32 = 20;
 
@@ -3185,6 +3197,9 @@ mod tests {
                 "debug-probe refusals",
                 "debug-probe session",
                 "debug-probe ends",
+                "debug-probe lldb",
+                "debug-probe start",
+                "debug-serial",
                 "net-wget",
                 "net-ntp",
                 "net-ntp far",
@@ -3196,6 +3211,7 @@ mod tests {
                 "net-cwrelay slow",
                 "net-cwrelay restart",
                 "net-cwrelay traced",
+                "net-cwrelay first",
                 "net-wgd",
                 "net-wgd break",
                 "net-wgd break-methods",

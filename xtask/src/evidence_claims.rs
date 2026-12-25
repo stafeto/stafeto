@@ -342,19 +342,28 @@ pub(crate) const CLAIMS: &[Claim] = &[
         probes: &[Probe {
             command: "cargo xtask switch-response",
             ci: false,
-            checks: "The response of every period of the switch thread with and without load; the mode `one` has a gate (no period above 1 ms or late, no spend of the switch's budget in a rest phase), the other runs measure.",
+            checks: "The response of every period of the switch thread with and without load; the mode `one` has a gate (no period above 1 ms or late, in a rest phase one renewal of the neighbour entries and no spend of the switch's budget outside its window), the other runs measure.",
             anchor: ("xtask/src/switch_response.rs", "pub fn command"),
         }],
-        breaks: &[Break {
-            feature: "break-switch-below-stack",
-            command: "cargo xtask switch-response break",
-            caught: "The switch runs one level below the stack.",
-            manifest: "services/netd/Cargo.toml",
-            used: (
-                "xtask/src/switch_response.rs",
-                "\"break-switch-below-stack\"",
-            ),
-        }],
+        breaks: &[
+            Break {
+                feature: "break-switch-below-stack",
+                command: "cargo xtask switch-response break",
+                caught: "The switch runs one level below the stack.",
+                manifest: "services/netd/Cargo.toml",
+                used: (
+                    "xtask/src/switch_response.rs",
+                    "\"break-switch-below-stack\"",
+                ),
+            },
+            Break {
+                feature: "break-switch-rest-load",
+                command: "cargo xtask switch-response break-rest-load",
+                caught: "A step of 450 us once a second at rest spends the budget outside a renewal's window.",
+                manifest: "services/netd/Cargo.toml",
+                used: ("xtask/src/switch_response.rs", "\"break-switch-rest-load\""),
+            },
+        ],
         records: &[
             Record {
                 what: "longest response of a period in the quiet and load phases, one CPU, Mac",

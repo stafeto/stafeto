@@ -27,6 +27,11 @@ impl Reply {
         self.put(b'$');
     }
 
+    /// Forgets the frame: a `-` gets nothing.
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+
     /// The room left for the payload.
     pub fn room(&self) -> usize {
         (PACKET_MAX + 1).saturating_sub(self.len)
