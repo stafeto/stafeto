@@ -223,6 +223,7 @@ mod vpn_boot_data;
 mod vpn_writes;
 mod vz;
 mod wake_latency;
+mod watchdog_probe;
 mod wcet;
 mod wfc;
 mod wfd;
@@ -2238,6 +2239,27 @@ enum Variant {
     TestDmaPinNoRef,
     TestDmaPinWindow,
     TestDmaPinTwice,
+    /// The kernel tests and probe kernels with the planted breaks of the
+    /// watchdog over init, and the probe kernel of a report that sticks
+    /// (`cargo xtask watchdog`).
+    WdogNoCheckTest,
+    WdogFeedIgnoredTest,
+    WdogNoSuspectTest,
+    WdogNoLastTest,
+    WdogFeedRevivesTest,
+    WdogNoRightTest,
+    WdogOneCpuTest,
+    WdogDecideOnlyTest,
+    WdogPanicOffBreak,
+    WdogPanicResetBreak,
+    WdogOffIgnoredBreak,
+    WdogStuckReport,
+    WdogStuckNoLastBreak,
+    WdogNoDecideBreak,
+    WdogSecondPanic,
+    WdogSecondResetsBreak,
+    WdogExceptionReport,
+    WdogPanickingFirstBreak,
     /// The kernel tests with the breaks of the late refund (spec 7.5): none
     /// (`break-refund-after-quota`) or a second one (`break-refund-twice`);
     /// each fails its test (`cargo xtask quota-refund`).
@@ -2434,7 +2456,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 132] = [
+    const ALL: [Variant; 150] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2499,6 +2521,24 @@ impl Variant {
         Variant::TestDmaPinNoRef,
         Variant::TestDmaPinWindow,
         Variant::TestDmaPinTwice,
+        Variant::WdogNoCheckTest,
+        Variant::WdogFeedIgnoredTest,
+        Variant::WdogNoSuspectTest,
+        Variant::WdogNoLastTest,
+        Variant::WdogFeedRevivesTest,
+        Variant::WdogNoRightTest,
+        Variant::WdogOneCpuTest,
+        Variant::WdogDecideOnlyTest,
+        Variant::WdogPanicOffBreak,
+        Variant::WdogPanicResetBreak,
+        Variant::WdogOffIgnoredBreak,
+        Variant::WdogStuckReport,
+        Variant::WdogStuckNoLastBreak,
+        Variant::WdogNoDecideBreak,
+        Variant::WdogSecondPanic,
+        Variant::WdogSecondResetsBreak,
+        Variant::WdogExceptionReport,
+        Variant::WdogPanickingFirstBreak,
         Variant::TestRefundAfterQuota,
         Variant::TestRefundTwice,
         Variant::TestLazyRights,
@@ -2639,6 +2679,28 @@ impl Variant {
             Variant::TestDmaPinNoRef => Some("ktest,break-dma-pin-no-ref"),
             Variant::TestDmaPinWindow => Some("ktest,break-dma-pin-window"),
             Variant::TestDmaPinTwice => Some("ktest,break-dma-pin-twice"),
+            Variant::WdogNoCheckTest => Some("ktest,break-watchdog-no-check"),
+            Variant::WdogFeedIgnoredTest => Some("ktest,break-watchdog-feed-ignored"),
+            Variant::WdogNoSuspectTest => Some("ktest,break-watchdog-no-suspect"),
+            Variant::WdogNoLastTest => Some("ktest,break-watchdog-no-last"),
+            Variant::WdogFeedRevivesTest => Some("ktest,break-watchdog-feed-revives"),
+            Variant::WdogNoRightTest => Some("ktest,break-watchdog-no-right"),
+            Variant::WdogOneCpuTest => Some("ktest,break-watchdog-one-cpu"),
+            Variant::WdogDecideOnlyTest => Some("ktest,el0-half,break-watchdog-decide-only"),
+            Variant::WdogPanicOffBreak => Some("break-watchdog-panic-off"),
+            Variant::WdogPanicResetBreak => Some("break-watchdog-panic-reset"),
+            Variant::WdogOffIgnoredBreak => Some("break-watchdog-off-ignored"),
+            Variant::WdogStuckReport => Some("wdog-stuck-report"),
+            Variant::WdogStuckNoLastBreak => Some("wdog-stuck-report,break-watchdog-no-last"),
+            Variant::WdogNoDecideBreak => Some("break-watchdog-no-decide"),
+            Variant::WdogSecondPanic => Some("wdog-second-panic"),
+            Variant::WdogSecondResetsBreak => {
+                Some("wdog-second-panic,break-watchdog-second-resets")
+            }
+            Variant::WdogExceptionReport => Some("wdog-second-panic,wdog-exception-report"),
+            Variant::WdogPanickingFirstBreak => {
+                Some("wdog-second-panic,wdog-exception-report,break-watchdog-panicking-first")
+            }
             Variant::TestRefundAfterQuota => Some("ktest,break-refund-after-quota"),
             Variant::TestRefundTwice => Some("ktest,break-refund-twice"),
             Variant::TestLazyRights => Some("ktest,break-lazy-rights"),
@@ -2801,6 +2863,24 @@ impl Variant {
             Variant::TestDmaPinNoRef => "stafeto-ktest-dma-pin-no-ref",
             Variant::TestDmaPinWindow => "stafeto-ktest-dma-pin-window",
             Variant::TestDmaPinTwice => "stafeto-ktest-dma-pin-twice",
+            Variant::WdogNoCheckTest => "stafeto-ktest-wdog-no-check",
+            Variant::WdogFeedIgnoredTest => "stafeto-ktest-wdog-feed-ignored",
+            Variant::WdogNoSuspectTest => "stafeto-ktest-wdog-no-suspect",
+            Variant::WdogNoLastTest => "stafeto-ktest-wdog-no-last",
+            Variant::WdogFeedRevivesTest => "stafeto-ktest-wdog-feed-revives",
+            Variant::WdogNoRightTest => "stafeto-ktest-wdog-no-right",
+            Variant::WdogOneCpuTest => "stafeto-ktest-wdog-one-cpu",
+            Variant::WdogDecideOnlyTest => "stafeto-ktest-wdog-decide-only",
+            Variant::WdogPanicOffBreak => "stafeto-wdog-panic-off",
+            Variant::WdogPanicResetBreak => "stafeto-wdog-panic-reset",
+            Variant::WdogOffIgnoredBreak => "stafeto-wdog-off-ignored",
+            Variant::WdogStuckReport => "stafeto-wdog-stuck-report",
+            Variant::WdogStuckNoLastBreak => "stafeto-wdog-stuck-no-last",
+            Variant::WdogNoDecideBreak => "stafeto-wdog-no-decide",
+            Variant::WdogSecondPanic => "stafeto-wdog-second-panic",
+            Variant::WdogSecondResetsBreak => "stafeto-wdog-second-resets",
+            Variant::WdogExceptionReport => "stafeto-wdog-exception-report",
+            Variant::WdogPanickingFirstBreak => "stafeto-wdog-panicking-first",
             Variant::TestRefundAfterQuota => "stafeto-ktest-refund-after-quota",
             Variant::TestRefundTwice => "stafeto-ktest-refund-twice",
             Variant::TestLazyRights => "stafeto-ktest-lazy-rights",
@@ -3465,6 +3545,7 @@ commands:
   its-lpis  boot with EnableLPIs and tables of the firmware preset on every redistributor: the kernel clears the bit and its LPIs arrive; the break that keeps the bit must be caught
   its-int   boot the self-test of the ITS in QEMU on four CPUs: an event mapped to each CPU's collection, raised by INT, received there; with the break (every event on CPU 0) the run must report the failure
   its-mapped  the kernel tests with a check of the mapping that reads GITS_CREADR on every call, and with one that takes the commands sent for commands run: each fails its own test
+  watchdog [breaks]  the kernel's watchdog over init on QEMU: a hung init and a panic after the arming reset, INIT_END_OFF and a panic before it power off, stafeto.watchdog=off; with breaks each planted break fails its check
   llq-kernel  the kernel tests with the breaks of the write-combined device window and of the pin of memory to a device: each fails its own test
   map-hold  the kernel tests with the breaks of the hold of OBJ in mem_map (the buffers of many threads looked at in the section of the entry, no second look at the buffers, 16 pages of a lazy object a portion): the first two fail a test of the sections of the call, the third pushes the longest hold past OBJ_HOLD_MAX
   quota-refund  the kernel tests with the breaks of the late refund of a dead process (no refund, a second one): each fails its test
@@ -3601,6 +3682,11 @@ fn main() {
         Some("its-slow") => its_slow(),
         Some("its-mapped") => its_mapped(),
         Some("llq-kernel") => llq_kernel(),
+        Some("watchdog") => match std::env::args().nth(2).as_deref() {
+            None => watchdog_probe::probes(),
+            Some("breaks") => watchdog_probe::breaks(),
+            Some(other) => Err(format!("watchdog: unknown argument {other}")),
+        },
         Some("lazy-kernel") => lazy_kernel(),
         Some("quota-refund") => quota_refund(),
         Some("map-hold") => map_hold(),
@@ -14283,6 +14369,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("bad tables", bad_tables_are_refused),
         job("init end off", init_end_off),
         job("init end reset", init_end_reset),
+        job("watchdog probe", watchdog_probe::probes),
+        job("watchdog breaks", watchdog_probe::breaks),
         job("power button", || power_button(&qemu::VIRT)),
         job("power button seen break", power_button_seen_break),
         job("power button GICv3", || power_button(&qemu::VIRT_V3)),
@@ -16639,6 +16727,14 @@ fn measured_tests(
         | Variant::TestDmaPinNoRef
         | Variant::TestDmaPinWindow
         | Variant::TestDmaPinTwice
+        | Variant::WdogNoCheckTest
+        | Variant::WdogFeedIgnoredTest
+        | Variant::WdogNoSuspectTest
+        | Variant::WdogNoLastTest
+        | Variant::WdogFeedRevivesTest
+        | Variant::WdogNoRightTest
+        | Variant::WdogOneCpuTest
+        | Variant::WdogDecideOnlyTest
         | Variant::TestRefundAfterQuota
         | Variant::TestRefundTwice
         | Variant::TestLazyRights
@@ -16704,6 +16800,9 @@ fn obj_kind_name(kind: usize) -> String {
         "mem_commit",
     ];
     match kind {
+        // The call watchdog has the kind of the retired call 29
+        // (obj::CALL_WATCHDOG).
+        29 => "watchdog".to_owned(),
         0..40 => abi::Call::from_number(kind as u16)
             .map_or_else(|| format!("call {kind}"), |c| format!("{c:?}")),
         _ => ENTRIES
@@ -19155,6 +19254,19 @@ fn ci_lints() -> Result<(), String> {
         "clippy",
         "--package",
         "init",
+        "--target",
+        PROGRAM_TARGET,
+        "--",
+        "-D",
+        "warnings",
+    ]));
+    // The probes of the kernel's watchdog over init (xtask watchdog).
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "init",
+        "--features",
+        "wdog-arm-hang,wdog-arm-panic,wdog-arm-off,wdog-arm-block,end-panic",
         "--target",
         PROGRAM_TARGET,
         "--",
