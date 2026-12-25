@@ -392,6 +392,14 @@ pub enum At {
         index: u8,
         bar: u8,
     },
+    /// As `Bar`, and the window runs from `base` to the end of the BAR as the
+    /// walk measures it; `len` is the least the record wants. For a BAR whose
+    /// size depends on the instance type.
+    BarWhole {
+        id: u32,
+        index: u8,
+        bar: u8,
+    },
     /// The page of the function's configuration in ECAM; `base` is 0 and
     /// `len` one page.
     Config {
@@ -1672,8 +1680,8 @@ pub(crate) fn check_record(r: &Record) -> Result<(), TableError<'static>> {
     for w in r.windows {
         // A write-combined window is over a BAR (resolved: a fixed window, which `resolve` made
         // from a prefetchable BAR alone), and it travels to no one else.
-        let combined_ok =
-            !w.write_combine || (!w.duplicate && matches!(w.at, At::Bar { .. } | At::Fixed));
+        let combined_ok = !w.write_combine
+            || (!w.duplicate && matches!(w.at, At::Bar { .. } | At::BarWhole { .. } | At::Fixed));
         if w.len == 0 || !w.base.is_multiple_of(PAGE) || !w.len.is_multiple_of(PAGE) || !combined_ok
         {
             return Err(TableError::Window {

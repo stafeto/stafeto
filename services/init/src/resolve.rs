@@ -362,7 +362,9 @@ fn place_in(
                     ..*w
                 }
             }
-            At::Bar { id, index, bar } => {
+            At::Bar { id, index, bar } | At::BarWhole { id, index, bar } => {
+                let whole = w.write_combine
+                    || (matches!(w.at, At::BarWhole { .. }) && !cfg!(feature = "break-bar-whole"));
                 let f = locate(config, platform, id, index)
                     .ok_or(refuse(w.name, Cause::NoFunction { id, index }))?;
                 let found_bar = pci::bar(config, f.at, bar as usize).filter(|b| b.base != 0);
@@ -417,11 +419,7 @@ fn place_in(
                         } else {
                             w.base
                         },
-                    len: if w.write_combine {
-                        size - w.base
-                    } else {
-                        w.len
-                    },
+                    len: if whole { size - w.base } else { w.len },
                     at: At::Fixed,
                     ..*w
                 }

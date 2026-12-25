@@ -29,9 +29,14 @@ pub const OBJ_LOCK_SITES: &[(&str, usize)] = &[
     // The portions of a binding and of an MSI device take it after their
     // ITS commands (decision K3, section 5), and that of a time budget takes
     // it once like the others: one take a portion, whichever kind it serves
-    // (`wcet bound`: portion of cleanup k = 1).
-    ("kernel/src/cleanup.rs", 6),
+    // (`wcet bound`: portion of cleanup k = 1). The portion of a debug session
+    // takes it once like the others (`CLEAN_DEBUG`).
+    ("kernel/src/cleanup.rs", 7),
     ("kernel/src/cmd.rs", 1),
+    // The fault of a thread of a process under a debug session
+    // (`debug::fault`, kind `ENTRY_FAULT`): one take, only when the process
+    // has a session or the thread a pass.
+    ("kernel/src/debug.rs", 1),
     ("kernel/src/init.rs", 3),
     // The delivery of a line and that of an LPI, one take an interrupt
     // (`wcet bound`: interrupt of a device k = 1), and the post of the log's

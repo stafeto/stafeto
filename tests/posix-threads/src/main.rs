@@ -74,6 +74,9 @@ mod one_thread;
 #[cfg(not(feature = "cancel-input"))]
 mod reentry;
 #[cfg(not(feature = "cancel-input"))]
+#[path = "relink.rs"]
+mod relink;
+#[cfg(not(feature = "cancel-input"))]
 mod router;
 #[cfg(not(feature = "cancel-input"))]
 mod signal_context;
@@ -611,6 +614,7 @@ fn run(clocks: &clocks::Peers, parent: &Handle<Channel>) -> bool {
 
     if !tcb::run()
         || !futex::run()
+        || !relink::run()
         || !blocks::run()
         || !heap_lock::run()
         || !long::run(parent)

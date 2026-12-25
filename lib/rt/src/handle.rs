@@ -46,6 +46,8 @@ pub enum Interrupt {}
 pub enum MsiDevice {}
 /// A time budget (spec 8).
 pub enum Budget {}
+/// A debug session on a process (`debug_attach`).
+pub enum DebugSession {}
 /// An object of any kind.
 pub enum Any {}
 
@@ -76,6 +78,7 @@ kinds! {
     Interrupt => Interrupt;
     MsiDevice => MsiDevice;
     Budget => Budget;
+    DebugSession => Debug;
 }
 
 impl Kind for Any {

@@ -14,6 +14,7 @@
 
 use crate::budget::{self, Budget};
 use crate::channel::{self, Channel};
+use crate::debug::{self, Session as Debugger};
 use crate::irq::{self, Irq};
 use crate::memory::{self, Memory};
 use crate::mm::pages::KernelPages;
@@ -50,6 +51,8 @@ pub enum Object {
     Msi(NonNull<Msi>),
     /// A time budget (spec 8).
     Budget(NonNull<Budget>),
+    /// A debug session (crate::debug).
+    Debug(NonNull<Debugger>),
     /// Device windows, interrupts, the debug port and kernel statistics
     /// (spec 4): the rights DEVICE, DEBUG and KSTATS say which.
     Resource,
@@ -138,6 +141,14 @@ impl Object {
         }
     }
 
+    /// The debug session, for a lookup that needs one.
+    pub fn debug(&self) -> Option<NonNull<Debugger>> {
+        match *self {
+            Object::Debug(s) => Some(s),
+            _ => None,
+        }
+    }
+
     /// Some for the system resource, for a lookup that needs it.
     pub fn resource(&self) -> Option<()> {
         matches!(self, Object::Resource).then_some(())
@@ -146,6 +157,11 @@ impl Object {
     /// The kind a message reports for a handle to the object (spec 6.2):
     /// a handle with a label names a channel, and a memory object over
     /// device registers is a device window.
+    ///
+    /// Not inlined: the compiler makes a jump table of the match, and in the
+    /// loop of a delivery it takes the table's address out of the loop, a
+    /// jump `wcet bound` cannot follow.
+    #[inline(never)]
     pub fn kind(&self) -> ObjectKind {
         match self {
             Object::Process(_) => ObjectKind::Process,
@@ -157,6 +173,7 @@ impl Object {
             Object::Irq(_) => ObjectKind::Interrupt,
             Object::Msi(_) => ObjectKind::MsiDevice,
             Object::Budget(_) => ObjectKind::Budget,
+            Object::Debug(_) => ObjectKind::Debug,
             Object::Resource => ObjectKind::Resource,
         }
     }
@@ -320,6 +337,7 @@ pub fn retain(object: Object, rights: Rights) {
         Object::Irq(b) => irq::retain_handle(b),
         Object::Msi(m) => msi::retain(m),
         Object::Budget(b) => budget::retain(b),
+        Object::Debug(s) => debug::retain(s),
         Object::Resource => {}
     }
 }
@@ -346,6 +364,7 @@ pub unsafe fn release(object: Object, rights: Rights, cause: u8) {
             Object::Irq(b) => irq::release_handle(b, cause),
             Object::Msi(m) => msi::release(m, cause),
             Object::Budget(b) => budget::release(b, cause),
+            Object::Debug(s) => debug::release(s, cause),
             Object::Resource => {}
         }
     }
