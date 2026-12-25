@@ -89,7 +89,11 @@ fn run(machine: &qemu::Machine, cpus: usize, gated: bool) -> Result<(), String> 
         got % 100,
         least / 100,
         least % 100,
-        if cpus == 1 || gated { "" } else { ", not held" },
+        if cpus == 1 || gated {
+            ""
+        } else {
+            ", reported only"
+        },
         line.split_once("result ")
             .map_or("", |(_, figures)| figures)
     );
