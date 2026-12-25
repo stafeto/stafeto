@@ -19,3 +19,5 @@ break-gdb-page = []
 # leave them out.
 break-serial-resend-at-once = []
 break-serial-no-acks = []
+# The filter of a serial line sends no barrier after a `-`.
+break-serial-no-barrier = []

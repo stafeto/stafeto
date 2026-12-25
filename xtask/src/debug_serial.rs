@@ -34,7 +34,7 @@ use crate::debug_image::{IMAGE, programs};
 use crate::debug_probe::{
     ATTACHED, Gdb, LOGIN_WITHIN, SESSION_WITHIN, gdb, in_order, listening, said,
 };
-use crate::net_ssh::{Client, run_for, run_key};
+use crate::net_ssh::{Client, run_key};
 use crate::qemu::{self, Forward, Proto};
 use crate::{BOOT_PROFILE, BOOT_TIMEOUT, build_boot_image};
 
@@ -430,17 +430,38 @@ fn the_command(
     client: &Client,
     key: &Path,
 ) -> Result<(), String> {
+    let script = client.dir.join("command.gdb");
+    std::fs::write(&script, "break spin_a\ncontinue\nbt\ndelete\ndetach\n")
+        .map_err(|e| format!("{}: {e}", script.display()))?;
     let debug = |transport: Vec<std::ffi::OsString>| -> Result<(), String> {
-        let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
-        command
+        let said = client.dir.join("command.log");
+        let fail = |e: std::io::Error| format!("`cargo xtask debug`: {e}");
+        let out = std::fs::File::create(&said).map_err(fail)?;
+        // The command reads its input to the end before it starts gdb.
+        let mut child = Command::new(std::env::current_exe().map_err(fail)?)
             .env("STAFETO_GDB", gdb)
             .args(["debug", "--batch"])
-            .args(&transport);
-        let script = b"break spin_a\ncontinue\nbt\ndelete\ndetach\n";
-        let ended = run_for(command, script, SESSION_WITHIN)?;
-        let text = ended.text() + &ended.stderr;
-        if ended.code != Some(0) {
-            return Err(format!("the command ended with {:?}: {text}", ended.code));
+            .args(&transport)
+            .stdin(std::fs::File::open(&script).map_err(fail)?)
+            .stderr(out.try_clone().map_err(fail)?)
+            .stdout(out)
+            .spawn()
+            .map_err(fail)?;
+        let until = Instant::now() + SESSION_WITHIN;
+        let status = loop {
+            if let Some(status) = child.try_wait().map_err(fail)? {
+                break Some(status);
+            }
+            if Instant::now() >= until {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        let text = String::from_utf8_lossy(&std::fs::read(&said).map_err(fail)?).into_owned();
+        if !status.is_some_and(|status| status.success()) {
+            return Err(format!("the command ended with {status:?}: {text}"));
         }
         in_order(
             &text,

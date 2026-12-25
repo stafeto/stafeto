@@ -21,7 +21,8 @@
 //! the name of the program, finds the file under `target` whose code is the
 //! code in the program's memory, and gives that file to gdb. It listens on
 //! 127.0.0.1 alone and takes one connection: gdb, which it starts, or with
-//! `--listen` whatever the developer connects.
+//! `--listen` whatever the developer connects. With `--batch` the commands of
+//! the session are read from standard input to its end before gdb starts.
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -32,7 +33,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant, SystemTime};
 
 use gdbproto::PACKET_MAX;
-use gdbproto::filter::{Filter, Out};
+use gdbproto::filter::{Filter, Lost, Out};
 use gdbproto::packet::{Framer, Input};
 
 #[cfg(test)]
@@ -197,11 +198,14 @@ fn filter(from: Receiver<Side>, to: Sender<Event>, mut device: impl Write, mut t
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => return,
         }
-        if filter.tick(now, &mut out).is_err() {
-            let _ = to.send(Event::StubGone(
-                "no answer on the serial line: is `doas gdbstub --serial PID` running there?"
-                    .to_owned(),
-            ));
+        if let Err(lost) = filter.tick(now, &mut out) {
+            let why = match lost {
+                Lost::NoAnswer => {
+                    "no answer on the serial line: is `doas gdbstub --serial PID` running there?"
+                }
+                Lost::OtherVersion => "the stub and the filter differ in version",
+            };
+            let _ = to.send(Event::StubGone(why.to_owned()));
             return;
         }
         if gone {
@@ -603,8 +607,29 @@ fn relay(stub: &mut Stub, socket: TcpStream) -> Result<(), String> {
     Ok(())
 }
 
-/// The arguments of gdb before those of its own mode.
-fn gdb_args(files: &Files, port: u16, batch: bool) -> Vec<String> {
+/// The commands of a `--batch` session in a file of their own: gdb takes no
+/// pipe as a script.
+struct Script(PathBuf);
+
+impl Script {
+    fn read(mut from: impl Read) -> Result<Self, String> {
+        let path = std::env::temp_dir().join(format!("stafeto-debug-{}.gdb", crate::unique_id()));
+        let mut bytes = Vec::new();
+        from.read_to_end(&mut bytes)
+            .and_then(|_| std::fs::write(&path, &bytes))
+            .map_err(|e| format!("the commands of --batch: {e}"))?;
+        Ok(Script(path))
+    }
+}
+
+impl Drop for Script {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// The arguments of gdb; `script` holds the commands of `--batch`.
+fn gdb_args(files: &Files, port: u16, script: Option<&Path>) -> Vec<String> {
     let mut commands = vec![
         "set remotetimeout 60".to_owned(),
         // No file of this machine stands for one of the guest.
@@ -618,15 +643,14 @@ fn gdb_args(files: &Files, port: u16, batch: bool) -> Vec<String> {
     let mut args: Vec<String> = ["-q", "-iex", "set auto-load off"]
         .map(str::to_owned)
         .to_vec();
-    if batch {
-        // The commands of the session come on standard input.
+    if script.is_some() {
         args.extend(["-batch", "-iex", "set confirm off"].map(str::to_owned));
     }
     for command in commands {
         args.extend(["-ex".to_owned(), command]);
     }
-    if batch {
-        args.extend(["-x", "/dev/stdin"].map(str::to_owned));
+    if let Some(script) = script {
+        args.extend(["-x".to_owned(), script.display().to_string()]);
     }
     args
 }
@@ -750,6 +774,10 @@ fn serve(mut stub: Stub, under: &Path, options: &Options) -> Result<(), String> 
     let listener = TcpListener::bind(("127.0.0.1", options.listen.unwrap_or(0)))
         .map_err(|e| format!("a port of 127.0.0.1: {e}"))?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let script = match options.batch && options.listen.is_none() {
+        true => Some(Script::read(std::io::stdin().lock())?),
+        false => None,
+    };
     let mut gdb = match options.listen {
         Some(_) => {
             println!("{}", by_hand(&files, port));
@@ -758,7 +786,11 @@ fn serve(mut stub: Stub, under: &Path, options: &Options) -> Result<(), String> 
         None => {
             let program = std::env::var_os("STAFETO_GDB").unwrap_or_else(|| "gdb".into());
             let child = Command::new(&program)
-                .args(gdb_args(&files, port, options.batch))
+                .args(gdb_args(
+                    &files,
+                    port,
+                    script.as_ref().map(|s| s.0.as_path()),
+                ))
                 .spawn()
                 .map_err(|e| format!("gdb (name it in STAFETO_GDB, or use --listen): {e}"))?;
             ignore_interrupts();

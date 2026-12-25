@@ -260,15 +260,17 @@ fn gdb_gets_the_files_and_the_port() {
         program: PathBuf::from("/t/program"),
         library: Some(PathBuf::from("/t/libc.so")),
     };
-    let args = gdb_args(&files, 2345, true);
+    let script = Script::read(&b"bt\n"[..]).unwrap();
+    assert_eq!(std::fs::read(&script.0).unwrap(), b"bt\n");
+    let args = gdb_args(&files, 2345, Some(&script.0));
     for want in [
         "file \"/t/program\"",
         "add-symbol-file \"/t/libc.so\" -o 0",
         "target remote 127.0.0.1:2345",
-        "/dev/stdin",
+        &script.0.display().to_string(),
     ] {
         assert!(args.iter().any(|a| a == want), "{want}");
     }
-    assert!(!gdb_args(&files, 2345, false).iter().any(|a| a == "-batch"));
+    assert!(!gdb_args(&files, 2345, None).iter().any(|a| a == "-batch"));
     assert!(by_hand(&files, 2345).contains("gdb-remote 127.0.0.1:2345"));
 }
