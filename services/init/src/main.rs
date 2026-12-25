@@ -50,7 +50,9 @@ const _: () = assert!(SERVICE_ARGS_FIXED + OWN_ARGS_MAX <= rt::startup::ARGS_MAX
 // the state of the stop of the system, shutdown::Stop in an Option, about 40
 // bytes): 2 x 24 500 was 48 KiB of the 64. The table of the
 // layered image on EC2 has 17 records with `cwrelay` (the 17th record adds about 1.5 KiB), so the
-// stack is 80 KiB and the limit 28 KiB, which allows 56 and leaves 24 KiB for the frames.
+// stack is 80 KiB and the limit 28 KiB, which allows 56 and leaves 24 KiB for the frames. What
+// grows with the records and is used by the main thread alone lies in statics (the counts of the
+// overruns, the stamps of the boot timeline). The largest build has 18 records (`aws-otel`).
 const _: () = assert!(core::mem::size_of::<serve::Init>() <= 28 * 1024);
 
 /// Where init maps the boot image, read-only, for as long as it lives: the
