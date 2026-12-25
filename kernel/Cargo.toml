@@ -262,6 +262,9 @@ break-refund-after-quota = []
 # A late refund reaches the parent twice (the same command): the parent's account runs below
 # zero in parent_quota_stage_sees_children_done, where the kernel stops.
 break-refund-twice = ["kcore/break-refund-twice"]
+# The kernel tests of the rule that a continuation keeps its reference
+# while its portion runs (xtask suspend-continuation).
+break-suspend-continuation = []
 # The handle of a lazy object has the rights of an eager one, a lazy object maps into another
 # process, a touch resolves in a mapping with no access (xtask lazy-kernel): the tests
 # a_lazy_object_stays_with_its_payer_and_never_runs and

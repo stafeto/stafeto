@@ -10773,6 +10773,10 @@ fn suspension_crowd(kind: u8, stop_again: bool) -> Result<[u64; 6], &'static str
 /// off: the process to end and the point.
 static KILL_AT_POINT: Lock<Option<(usize, KillPoint)>> = Lock::new(None);
 
+/// What another CPU does at the armed point: 0 ends the process, 1 suspends
+/// it, 2 suspends it and resumes it.
+static AT_POINT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
 #[derive(Clone, Copy, PartialEq)]
 enum KillPoint {
     /// After the portion took the item off the queue.
@@ -10807,9 +10811,94 @@ fn kill_at(point: KillPoint) {
         }
     };
     if let Some(process) = armed.and_then(|p| NonNull::new(p as *mut Process)) {
-        // SAFETY: the test holds a reference to the process.
-        unsafe { process::end(process, ProcessState::Killed, CAUSE) };
+        match AT_POINT.load(core::sync::atomic::Ordering::Relaxed) {
+            // SAFETY: the test holds a reference to the process.
+            0 => unsafe {
+                process::end(process, ProcessState::Killed, CAUSE);
+            },
+            action => {
+                let stopped = process::control(process, true, CAUSE).is_ok();
+                assert!(stopped, "the suspension at the point failed");
+                if action == 2 {
+                    let went = process::control(process, false, CAUSE).is_ok();
+                    assert!(went, "the resume at the point failed");
+                }
+            }
+        }
     }
+}
+
+/// A process with `crowd` parked threads continues, and at `portion_taken`
+/// another CPU suspends it, and with `again` resumes it. The continuation
+/// keeps its one reference and its one item: the process stands once in the
+/// queue at most, and every thread is parked or ready.
+fn suspended_after_the_queue_gave_it_up(crowd: usize, again: bool) -> Result<(), &'static str> {
+    const CROWD: usize = 80;
+    let counts = (process::in_use(), thread::in_use());
+    cleanup::drain();
+    let p = process::create_root(QUOTA, 512, CEILING).map_err(|_| "no crowd process")?;
+    let mut threads = [None; CROWD];
+    let result = (|| {
+        for slot in threads[..crowd].iter_mut() {
+            let t = thread::create(p, USER_VA, USER_VA, 0, 10, Policy::RoundRobin)
+                .map_err(|_| "no crowd thread")?;
+            thread::start(t).map_err(|_| "crowd start failed")?;
+            *slot = Some(t);
+        }
+        process::control(p, true, CAUSE).map_err(|_| "stop failed")?;
+        park_crowd(crowd)?;
+        process::control(p, false, CAUSE).map_err(|_| "continue failed")?;
+        check(cleanup::len() == 1, "the continuation was not queued")?;
+        AT_POINT.store(1 + u8::from(again), core::sync::atomic::Ordering::Relaxed);
+        *KILL_AT_POINT.lock() = Some((p.as_ptr() as usize, KillPoint::Taken));
+        KILL_ARMED.store(true, core::sync::atomic::Ordering::Relaxed);
+        cleanup::portion();
+        check(
+            KILL_AT_POINT.lock().take().is_none(),
+            "the test point did not run",
+        )?;
+        check(cleanup::len() <= 1, "the process stands twice in the queue")?;
+        cleanup::drain();
+        let parked = |want: State| {
+            threads
+                .iter()
+                .flatten()
+                // SAFETY: the test still holds each thread reference.
+                .all(|t| unsafe { t.as_ref().sched.state() } == want)
+        };
+        if !again {
+            check(parked(State::Parked), "a suspension let a thread go")?;
+            process::control(p, false, CAUSE).map_err(|_| "the last continue failed")?;
+            cleanup::drain();
+        }
+        check(parked(State::Ready), "a thread did not continue")
+    })();
+    *KILL_AT_POINT.lock() = None;
+    KILL_ARMED.store(false, core::sync::atomic::Ordering::Relaxed);
+    AT_POINT.store(0, core::sync::atomic::Ordering::Relaxed);
+    for t in threads.into_iter().flatten() {
+        // SAFETY: each thread has the test's creation reference.
+        unsafe {
+            sched::exit(t, CAUSE);
+            thread::release(t, CAUSE);
+        }
+    }
+    // SAFETY: the test's reference to the process goes once.
+    unsafe { process::release(p, CAUSE) };
+    cleanup::drain();
+    result?;
+    check(
+        counts == (process::in_use(), thread::in_use()),
+        "an object of the continuation stayed",
+    )
+}
+
+pub fn continuation_suspended_after_the_queue_gave_it_up(_: &Boot) -> Result<(), &'static str> {
+    suspended_after_the_queue_gave_it_up(80, false)
+}
+
+pub fn continuation_resumed_after_the_queue_gave_it_up(_: &Boot) -> Result<(), &'static str> {
+    suspended_after_the_queue_gave_it_up(80, true)
 }
 
 /// The test point after the cleanup portion took an item off the queue.

@@ -841,6 +841,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-steps break reap-in-loop", 58),
     ("lazy kernel", 209),
     ("quota refund", 40),
+    ("suspend continuation", 30),
     ("llq kernel", 116),
     ("lpi gate", 90),
     ("net-ntp", 250),

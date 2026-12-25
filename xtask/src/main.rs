@@ -2404,6 +2404,9 @@ enum Variant {
     /// each fails its test (`cargo xtask quota-refund`).
     TestRefundAfterQuota,
     TestRefundTwice,
+    /// The kernel tests with a suspension that forgets the reference of a
+    /// continuation whose portion runs (`cargo xtask suspend-continuation`).
+    TestSuspendContinuation,
     /// The kernel tests with the breaks of the lazy memory object (kernel
     /// decision lazy, 2026-12-21): the handle with the rights of an eager
     /// object (`break-lazy-rights`), a mapping into another process
@@ -2632,7 +2635,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 203] = [
+    const ALL: [Variant; 204] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2729,6 +2732,7 @@ impl Variant {
         Variant::WdogPanickingFirstBreak,
         Variant::TestRefundAfterQuota,
         Variant::TestRefundTwice,
+        Variant::TestSuspendContinuation,
         Variant::TestLazyRights,
         Variant::TestLazyForeignMap,
         Variant::TestLazyNoAccess,
@@ -2944,6 +2948,7 @@ impl Variant {
             }
             Variant::TestRefundAfterQuota => Some("ktest,break-refund-after-quota"),
             Variant::TestRefundTwice => Some("ktest,break-refund-twice"),
+            Variant::TestSuspendContinuation => Some("ktest,break-suspend-continuation"),
             Variant::TestLazyRights => Some("ktest,break-lazy-rights"),
             Variant::TestDebug(i) => Some(debug_breaks::DEBUG_BREAKS[usize::from(i)].0),
             Variant::TestLazyForeignMap => Some("ktest,break-lazy-foreign-map"),
@@ -3148,6 +3153,7 @@ impl Variant {
             Variant::WdogPanickingFirstBreak => "stafeto-wdog-panicking-first",
             Variant::TestRefundAfterQuota => "stafeto-ktest-refund-after-quota",
             Variant::TestRefundTwice => "stafeto-ktest-refund-twice",
+            Variant::TestSuspendContinuation => "stafeto-ktest-suspend-continuation",
             Variant::TestLazyRights => "stafeto-ktest-lazy-rights",
             Variant::TestLazyForeignMap => "stafeto-ktest-lazy-foreign-map",
             Variant::TestDebug(i) => debug_breaks::DEBUG_BREAKS[usize::from(i)].1,
@@ -3844,6 +3850,7 @@ commands:
   debug-breaks  the kernel tests with each break of the debug session (rights, the wait of STOP, the gate, PASS, ONLY, the CPUs asked): each fails its own test
   map-hold  the kernel tests with the breaks of the hold of OBJ in mem_map (the buffers of many threads looked at in the section of the entry, no second look at the buffers, 16 pages of a lazy object a portion): the first two fail a test of the sections of the call, the third pushes the longest hold past OBJ_HOLD_MAX
   quota-refund  the kernel tests with the breaks of the late refund of a dead process (no refund, a second one): each fails its test
+  suspend-continuation  the kernel tests with a suspension that forgets the reference of a continuation whose portion runs: the kernel stops at its own check
   lazy-kernel  the kernel tests with the breaks of the lazy memory object (rights, a mapping into another process, a touch with no access, and on two CPUs a page that keeps the bytes of its frame, a second charge for a page, a wrong page after a cut, a writable page in a protected range, the races of one page: a touch that maps a mapped page again, an unmap that leaves descriptors, a failed table that gives the charge back): each fails its own test
   its-slow  the kernel tests under -icount with an ITS that seems slow: every bound holds (B_4 under 32 000), and with the teardown that waits in one portion or a wait that ignores a pending interrupt a test fails
   budget-hog [--cpus N] the probe of the time budgets under -icount on one CPU and on four (a hog at a high
@@ -3989,6 +3996,7 @@ fn main() {
         Some("lazy-kernel") => lazy_kernel(),
         Some("quota-refund") => quota_refund(),
         Some("debug-breaks") => debug_breaks::run(),
+        Some("suspend-continuation") => suspend_continuation(),
         Some("map-hold") => map_hold(),
         Some("efi-time") => efi::time(),
         Some("efi-tpm") => efi_tpm::run(),
@@ -5158,6 +5166,21 @@ fn quota_refund() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// `cargo xtask suspend-continuation`: with a suspension that forgets the
+/// reference of a continuation whose portion runs, the kernel stops in the
+/// portion, in the test that suspends the process at that point.
+fn suspend_continuation() -> Result<(), String> {
+    const CAUGHT: &str = "a continuation has no reference";
+    match kernel_tests(&qemu::VIRT, Variant::TestSuspendContinuation) {
+        Err(why) if why.contains(CAUGHT) => {
+            println!("suspend-continuation: the break is caught: {CAUGHT}");
+            Ok(())
+        }
+        Err(why) => Err(format!("the break failed another way: {why}")),
+        Ok(_) => Err(format!("the break passed the kernel tests ({CAUGHT})")),
+    }
 }
 
 /// `cargo xtask lazy-kernel`: each break of the kernel decision lazy,
@@ -14846,6 +14869,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("lazy kernel", lazy_kernel),
         job("quota refund", quota_refund),
         job("debug breaks", debug_breaks::run),
+        job("suspend continuation", suspend_continuation),
         job("map hold", map_hold),
         job("smp 4 window", smp_window),
         // Two faults of the test init that its tests must fail (`smp-test-breaks`).
@@ -17351,6 +17375,7 @@ fn measured_tests(
         | Variant::TestRefundAfterQuota
         | Variant::TestRefundTwice
         | Variant::TestDebug(_)
+        | Variant::TestSuspendContinuation
         | Variant::TestLazyRights
         | Variant::TestLazyForeignMap
         | Variant::TestLazyNoAccess

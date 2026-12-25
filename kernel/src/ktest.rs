@@ -502,6 +502,14 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::continuation_ended_after_the_queue_gave_it_up,
     ),
     (
+        "continuation_suspended_after_the_queue_gave_it_up",
+        calls::continuation_suspended_after_the_queue_gave_it_up,
+    ),
+    (
+        "continuation_resumed_after_the_queue_gave_it_up",
+        calls::continuation_resumed_after_the_queue_gave_it_up,
+    ),
+    (
         "continuation_ended_between_its_sections",
         calls::continuation_ended_between_its_sections,
     ),
