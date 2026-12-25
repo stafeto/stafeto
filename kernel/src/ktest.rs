@@ -2685,11 +2685,16 @@ fn holds_of_a_round(quota: &mut Account, cpus: usize) -> Result<(u64, u64), &'st
     crate::qsbr::idle_marked(cpus);
     crate::qsbr::quiesce();
     crate::smp::mark_running(1);
+    // The retire rang the marked CPUs. They never started, so their blocks
+    // hold no affinity, and a GICv3 took each SGI for CPU 0: it is pending
+    // here.
+    let rung = calls::take_command_sgi();
     let holds = KINDS.map(|k| crate::obj::swap_hold(k, 0));
     for (k, (old, new)) in KINDS.into_iter().zip(saved.into_iter().zip(holds)) {
         crate::obj::swap_hold(k, old.max(new));
     }
     retired?;
+    rung?;
     free_retired(quota)?;
     Ok((holds[0], holds[1]))
 }
