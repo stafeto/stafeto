@@ -17,6 +17,7 @@ stream step: relibc pin copies
 stream step: littlefs sources
 stream step: no transport-probe feature
 stream step: netd quota
+stream step: debug rule breaks
 stream step: init reserve
 stream step: init tests with layered-root
 stream step: counter read sites

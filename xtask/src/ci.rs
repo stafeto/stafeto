@@ -1965,6 +1965,13 @@ fn all_steps(njobs: usize) -> Vec<Step> {
     // The quota of the network service's records covers what the service
     // charges to it (netd_quota.rs).
     steps.push(step("host", "netd quota", &[], super::netd_quota::check));
+    // Each rule of who may debug whom has a host test that its break fails.
+    steps.push(step(
+        "host",
+        "debug rule breaks",
+        &[],
+        super::host_breaks::debug_rule_breaks,
+    ));
     // The largest restart of a record of the base table fits the pages init
     // keeps free (init_reserve.rs).
     steps.push(step(

@@ -3616,6 +3616,11 @@ commands:
             with a wrong line, then the spans of the IPC calls of the guest
             with their serves as children, after a 503 twice; `breaks` runs
             three images with a deliberate fault of `traced`, each must fail
+  debug-probe [hold]
+            attach the host's gdb (STAFETO_GDB, gdb-multiarch, gdb) over SSH to a
+            running program: the refusals, stack, breakpoint, steps, interrupt,
+            detach; with `hold`, keep the guest for a session by hand
+  debug-rule-breaks  the breaks of the rules of who may debug whom fail their host tests
   net-ssh [MACHINE] run the SSH server (Dropbear) of boot-ssh-probe.img: logins
             with a key from the host's `ssh`, a key and long passwords refused,
             the server's command line from /proc, the pseudo terminals
@@ -3919,6 +3924,7 @@ fn main() {
         Some("efi") => efi::run(&args[1..]),
         Some("efi-breaks") => efi::breaks(),
         Some("ena-breaks") => ena_breaks(),
+        Some("debug-rule-breaks") => host_breaks::debug_rule_breaks(),
         Some("nvme-breaks") => nvme_breaks(),
         Some("datafs-breaks") => datafs_breaks(&args[1..]),
         Some("cache-generation-breaks") => cache_generation_breaks(),
@@ -20026,6 +20032,20 @@ fn ci_lints() -> Result<(), String> {
         "posix-fdx",
         "--features",
         "break-memfd-layer-offset,break-memfd-no-zero,break-memfd-remap-copy,break-memfd-no-hold,break-signalfd-router,break-signalfd-publish-late,break-signalfd-foreign-read",
+        "--target",
+        PROGRAM_TARGET,
+        "--",
+        "-D",
+        "warnings",
+    ]));
+    // The deliberate breaks of the rules of `Method::Debug` (`debug-rule-breaks`).
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "posix-process-service",
+        "--features",
+        "break-debug-any-uid,break-debug-ancestor,break-debug-loading,break-debug-init-started,\
+         break-debug-second-session,break-debug-fifth-session",
         "--target",
         PROGRAM_TARGET,
         "--",
