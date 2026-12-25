@@ -487,3 +487,5 @@
 90	debug-probe start
 110	debug-serial
 60	host: debug rule breaks
+180	net-cwrelay first
+60	posix-threads-spread-breaks

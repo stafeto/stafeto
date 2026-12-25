@@ -350,16 +350,19 @@ On EC2 the same is `cargo xtask aws image --smp-check [--measure | --obj-soak]` 
   caller when the mask has it, otherwise to the lowest CPU of the mask, so
   that every thread of a process stays inside it (nothing moves a thread
   after it started). `init` gives each record the mask of the table
-  (`Record::cpus`) cut to the CPUs that are up: the services, the drivers and
-  the processes of the shell stand on `GENERAL_CPUS`, CPUs 0 and 1, and the
-  CPUs 2 and 3 are left for the hard tasks of realtime (`RT_CPUS`, records
-  that the tables do not have yet), where no ordinary process runs. The
-  process service has every CPU, so that it can give a POSIX process the CPUs
+  (`Record::cpus`) cut to the CPUs that are up: the services and the drivers
+  stand on `GENERAL_CPUS`, CPUs 0 and 1, and the processes of the shell on
+  every CPU (`ALL_CPUS`). A record of a task of realtime that needs a CPU of
+  its own names it. The threads a POSIX process makes take the allowed CPUs
+  by turns, counted from the CPU of its main thread; a thread of SCHED_FIFO,
+  SCHED_RR or SCHED_SPORADIC starts on the CPU of its creator. A thread stays
+  where it started, and a program chooses with `sched_setaffinity` or
+  `taskset`. The process service has every CPU, so that it can give a POSIX process the CPUs
   of its record: `init` passes the mask in ADOPT, and the service passes
   it explicitly to each child of fork, spawn and exec (an `x8` of 0 would give
-  the child the service's own, every CPU). The test images that need the
-  four CPUs for their load give their POSIX records `ALL_CPUS`. On four
-  CPUs `nproc` in the shell says 2, and `taskset -c 3` is refused.
+  the child the service's own, every CPU). On four CPUs `nproc` in the shell
+  says 4. The bound of response is claimed up to four CPUs (`B4_MAX`); on 8
+  and more the system runs without a claimed bound.
 - **Stack instances of the network service (#615).** `netd` runs one instance of its stack for
   each CPU of its mask, at most four, as a thread above every POSIX process (level 48, the switch
   58). In the normal images the mask is `GENERAL_CPUS`, so the instances stand on CPUs 0 and 1;

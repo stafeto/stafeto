@@ -18,6 +18,10 @@ break-fork-copies-ended = []
 # Deliberate break (`cargo xtask posix-threads-break-lock-hook`): posix-sync/break-lock-hook.
 break-lock-hook = ["posix-sync/break-lock-hook"]
 fast-sendfile = ["posix-map/fast-sendfile"]
+# Deliberate breaks of the placement of threads (`cargo xtask posix-threads-spread breaks`): every
+# thread starts on the CPU of its creator; a thread of real time takes a turn as any other.
+break-threads-stay = []
+break-realtime-turns = []
 # Deliberate breakage (`STAFETO_LAYER_EXTRA_FEATURES=break-fast-room cargo xtask fast-probe
 # nginx`): a process that maps a network device keeps the room of 32 MiB, and the 160 connections
 # with a page of 64 KiB each get no memory for all their answers.

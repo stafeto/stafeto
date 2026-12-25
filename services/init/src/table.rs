@@ -681,22 +681,19 @@ pub const INIT_KEEP_TIMERS: u32 = 1024;
 pub const SYSTEM_THREADS: u32 = abi::SYSTEM_THREADS;
 pub const SYSTEM_TIMERS: u32 = abi::MAX_SYSTEM_TIMERS;
 
-/// The CPUs of the services, the drivers and the processes of the shell
-/// (SMP decision): the first two. The hard tasks of realtime get CPUs of
-/// their own (`RT_CPUS`, kernel spec 8), where no ordinary process runs.
+/// The CPUs of the services and the drivers (SMP decision): the first two.
+/// The programs of the shell have every CPU (`ALL_CPUS`). A record of a task
+/// of realtime that needs a CPU of its own names it.
 pub const GENERAL_CPUS: u64 = 0b0011;
 /// The CPUs of the network service: those of the services (`GENERAL_CPUS`), CPUs 0 and 1. It
 /// runs one stack instance on each CPU of its mask; the thread of the line's interrupts and
-/// the first instance stand on the boot CPU, where every shared interrupt line is delivered, and
-/// CPUs 2 and 3 stay for the tasks of realtime with no thread of the service on them.
+/// the first instance stand on the boot CPU, where every shared interrupt line is delivered; the
+/// service has no thread on CPUs 2 and up.
 pub const NETD_CPUS: u64 = GENERAL_CPUS;
-/// The CPUs of the tasks of realtime, away from the ordinary processes.
-pub const RT_CPUS: u64 = 0b1100;
-/// The CPUs of the shell and its processes in the image of the measurement
-/// of stage P7 (`bench::BENCH_VZ_TABLE`): all four, as the Linux guest it is
-/// measured against has them. That image has no tasks of realtime, so the
-/// decision of the SMP stage for the other images stands, and no table but
-/// `bench.rs` names this constant.
+/// The CPUs of the shell, its processes and the network service in the image of
+/// the measurement of stage P7 (`bench::BENCH_VZ_TABLE`): all four, as the
+/// Linux guest it is measured against has them. No table but `bench.rs` names
+/// this constant.
 pub const BENCH_CPUS: u64 = 0b1111;
 /// The CPUs of the shell's processes in the pinned variant of that image
 /// (`bench::BENCH_PINNED_VZ_TABLE`): CPUs 1 to 3, so that no worker of nginx
@@ -4363,7 +4360,7 @@ mod tests {
         assert_eq!(first_cpu(true, GENERAL_CPUS), 2);
         assert_eq!(first_cpu(true, BENCH_CPUS), 2);
         assert_eq!(first_cpu(false, NETD_CPUS), 0);
-        assert_eq!(first_cpu(true, RT_CPUS), 0);
+        assert_eq!(first_cpu(true, 0b1100), 0);
         assert_eq!(first_cpu(false, GENERAL_CPUS), 0);
         for r in bench::BENCH_CPU0_VZ_TABLE {
             let (mask, _) = on_cpus(r.cpus, 0b1111);
@@ -4619,15 +4616,17 @@ mod tests {
     }
 
     /// The network service runs a stack instance on each CPU of its mask: CPUs 0 and 1 in every
-    /// image but the bench ones, so that no thread of it stands on CPUs 2 and 3, which stay for
-    /// the tasks of realtime; the bench images (and only they) give it all four.
+    /// image but the bench ones; the bench images (and only they) give it all four.
     #[test]
-    fn the_network_service_has_no_thread_on_the_cpus_of_realtime_outside_the_bench_images() {
+    fn the_network_service_stands_on_the_cpus_of_the_services_outside_the_bench_images() {
         assert_eq!(NETD_CPUS, 0b0011);
-        assert_eq!(NETD_CPUS & RT_CPUS, 0);
         for table in all_tables() {
             for r in table.iter().filter(|r| r.name == NET_SERVICE) {
-                assert_eq!(r.cpus & RT_CPUS, 0, "{}", r.name);
+                assert!(
+                    r.cpus & !NETD_CPUS == 0 || r.cpus == BENCH_CPUS,
+                    "{}",
+                    r.name
+                );
             }
         }
         for table in [
@@ -5617,13 +5616,13 @@ mod tests {
             Err(TableError::Cpus { record: "app" })
         );
         // The process service on the CPUs of the services cannot give its
-        // POSIX processes the CPUs of realtime.
+        // POSIX processes the other CPUs.
         let narrow = Record {
             cpus: GENERAL_CPUS,
             ..process
         };
         assert_eq!(
-            check(&[narrow, at(RT_CPUS)]),
+            check(&[narrow, at(0b1100)]),
             Err(TableError::Cpus { record: "app" })
         );
         assert_eq!(
@@ -5635,7 +5634,7 @@ mod tests {
             check(&[
                 process,
                 Record {
-                    cpus: RT_CPUS,
+                    cpus: 0b1100,
                     ..service("hard", 40, 40)
                 }
             ])
@@ -5649,7 +5648,7 @@ mod tests {
         assert_eq!(on_cpus(ALL_CPUS, 0b1111), (0b1111, true));
         assert_eq!(on_cpus(GENERAL_CPUS, 0b0001), (0b0001, true));
         // None of its CPUs is up: all that are, and the line says so.
-        assert_eq!(on_cpus(RT_CPUS, 0b0011), (0b0011, false));
+        assert_eq!(on_cpus(0b1100, 0b0011), (0b0011, false));
     }
 
     /// A confirmation names a word of a window of the record.

@@ -162,8 +162,8 @@ break-small-ring = ["uart-mirror", "trace/break-small-ring"]
 mirror-probe = ["uart-mirror"]
 break-mirror-write = ["mirror-probe"]
 table-aws-qemu = []
-# `all-cpus`: the image of the runs on 1 to 8 cores (`cargo xtask aws image --all-cpus`): the shell
-# and its processes on every CPU that is up, and a place of the grant of nginx-fast for each.
+# `all-cpus`: the image of the runs on 1 to 8 cores (`cargo xtask aws image --all-cpus`): a place of
+# the grant of nginx-fast for each core.
 all-cpus = []
 # The shell on a Raspberry Pi 5 (table/pi5.rs).
 table-pi5 = []

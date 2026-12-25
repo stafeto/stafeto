@@ -159,9 +159,17 @@ static HEAP: Heap = Heap(UnsafeCell::new(State {
     memfd: crate::memfd::Maps::new(),
 }));
 static HEAP_LOCK: LayerLock = LayerLock::raising();
-/// Set while a thread is inside the heap's section, for the probes.
+/// The thread pointer of the thread inside the heap's section, else 0, for
+/// the probes: threads of one process run on several CPUs at once.
 #[cfg(feature = "thread-probe")]
-static INSIDE: AtomicBool = AtomicBool::new(false);
+static INSIDE: core::sync::atomic::AtomicU64 = core::sync::atomic::AtomicU64::new(0);
+#[cfg(feature = "thread-probe")]
+fn thread_pointer() -> u64 {
+    let pointer: u64;
+    // SAFETY: reading TPIDR_EL0 has no effect.
+    unsafe { core::arch::asm!("mrs {}, tpidr_el0", out(reg) pointer, options(nomem, nostack)) };
+    pointer
+}
 
 /// Initialize once during single-threaded startup, before any allocation call.
 /// The process heap and its mappings share the room from BASE.
@@ -208,11 +216,11 @@ pub(crate) fn try_heap<R>(f: impl FnOnce(&mut State) -> R) -> Option<R> {
 pub(crate) fn heap<R>(f: impl FnOnce(&mut State) -> R) -> R {
     let _guard = HEAP_LOCK.lock();
     #[cfg(feature = "thread-probe")]
-    INSIDE.store(true, Ordering::SeqCst);
+    INSIDE.store(thread_pointer(), Ordering::SeqCst);
     // SAFETY: the lock gives this borrow alone.
     let result = f(unsafe { &mut *HEAP.0.get() });
     #[cfg(feature = "thread-probe")]
-    INSIDE.store(false, Ordering::SeqCst);
+    INSIDE.store(0, Ordering::SeqCst);
     result
 }
 
@@ -241,10 +249,10 @@ pub(crate) fn pipe_page(bytes: &[u8]) -> Result<Handle<Memory>, i32> {
     })
 }
 
-/// Whether a thread is inside the heap's section now, for the probes.
+/// Whether the calling thread is inside the heap's section, for the probes.
 #[cfg(feature = "thread-probe")]
 pub fn probe_inside() -> bool {
-    INSIDE.load(Ordering::SeqCst)
+    INSIDE.load(Ordering::SeqCst) == thread_pointer()
 }
 
 /// The bytes the heap took from the kernel so far, for the guest probes.
