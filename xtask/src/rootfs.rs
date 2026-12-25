@@ -1039,7 +1039,10 @@ pub fn layered(name: &str) -> Result<Layered, String> {
     let mut system = Vec::new();
     // The images of `switch-response` have the packages of their twin and files of their own (the
     // servers of the try-out off); the other twins take the list of the image they stand for.
-    let list = if crate::switch_response::is_image(image) || image == crate::pi5::GEM_IMAGE {
+    let list = if crate::switch_response::is_image(image)
+        || image == crate::pi5::GEM_IMAGE
+        || image == crate::debug_image::IMAGE
+    {
         image
     } else {
         name
@@ -3820,6 +3823,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
     }
     if image == crate::debug_image::IMAGE {
         files.push(file("/bin/gdbstub", 0o755, ROOT, "gdbstub"));
+        files.push(file("/bin/debug-target", 0o755, ROOT, "debug-target"));
     }
     files
 }

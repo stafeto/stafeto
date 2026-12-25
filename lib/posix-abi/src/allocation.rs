@@ -1424,6 +1424,14 @@ pub(crate) unsafe fn try_unmap_pages(pointer: NonNull<u8>, size: usize) -> bool 
     true
 }
 
+/// Maps the `pages` pages of `memory`, read and write, at a free address of
+/// the room of the layer's mappings; the address. The layer takes the handle,
+/// and the mapping stays until the process ends. ENOMEM past the room, the
+/// limits or the table.
+pub fn map_object(memory: Handle<Memory>, pages: usize) -> Result<usize, i32> {
+    heap(|state| state.map_fast(memory, pages, 0))
+}
+
 /// Zeroed whole pages for an anonymous mapping (relibc's mmap): no header,
 /// so any whole pages of them go back with `unmap_pages`.
 pub fn map_pages(size: usize) -> Result<NonNull<u8>, i32> {

@@ -5,15 +5,13 @@
 //! (`Method::Debug`) on the channel of the notices, with the object of the
 //! copies, which this program makes and pays for.
 
+use gdbstub::PAGE;
 use gdbstub::kernel::{COPIES_LEN, Calls};
 use proto_process::Method;
 use proto_wire::{Reader, Status, Writer};
-use rt::abi::{Access, Error, MESSAGE_MAX, Rights};
+use rt::abi::{Error, MESSAGE_MAX, Rights};
 use rt::handle::{Channel, DebugSession, Handle, Memory};
 use rt::sys;
-
-/// Where the object of the copies is mapped.
-const COPIES_AT: usize = 0x0d00_0000;
 
 /// An open session and the program's name.
 pub struct Opened {
@@ -28,18 +26,20 @@ impl Opened {
     }
 }
 
-/// The object of the copies, mapped here, and the handle of it to send.
-fn copies() -> Result<Handle<Memory>, Error> {
-    let object = sys::mem_create(COPIES_LEN)?;
-    sys::mem_map(
-        posix_abi::allocation::process(),
+/// The object of the copies: the handle to send and the address it is mapped
+/// at here, which the layer picks among the free ones. The mapping keeps a
+/// handle of its own.
+fn copies() -> Result<(Handle<Memory>, usize), &'static str> {
+    const NO: &str = "no memory for the copies of pages";
+    let object = sys::mem_create(COPIES_LEN).map_err(|_| NO)?;
+    let send = sys::handle_duplicate(
         &object,
-        0,
-        COPIES_LEN,
-        COPIES_AT,
-        Access::ReadWrite,
-    )?;
-    Ok(object)
+        Rights::MAP_READ | Rights::MAP_EXEC | Rights::TRANSFER,
+    )
+    .map_err(|_| NO)?;
+    let at = posix_abi::allocation::map_object(object, COPIES_LEN as usize / PAGE as usize)
+        .map_err(|_| "no room to map the copies of pages")?;
+    Ok((send, at))
 }
 
 fn refusal(status: u32) -> &'static str {
@@ -63,10 +63,10 @@ fn refusal(status: u32) -> &'static str {
 /// Opens the debug session on the program `pid`, whose notices come to
 /// `channel`.
 pub fn open(pid: u32, channel: &Handle<Channel>) -> Result<Opened, &'static str> {
-    const NO: &str = "no memory for the session";
-    let copies = copies().map_err(|_| NO)?;
-    let notices =
-        sys::handle_duplicate(channel, Rights::NOTIFY | Rights::TRANSFER).map_err(|_| NO)?;
+    const NO: &str = "the request or the answer is not whole";
+    let (copies, at) = copies()?;
+    let notices = sys::handle_duplicate(channel, Rights::NOTIFY | Rights::TRANSFER)
+        .map_err(|_| "no handle of the channel to send")?;
     let mut w = Writer::new();
     Method::Debug
         .header()
@@ -91,8 +91,8 @@ pub fn open(pid: u32, channel: &Handle<Channel>) -> Result<Opened, &'static str>
         .handles
         .take::<DebugSession>(0)
         .map_err(|_| "no session in the answer")?;
-    // SAFETY: the object of the copies is mapped at this address for the
-    // program's life.
-    let calls = unsafe { Calls::new(session, COPIES_AT as *mut u8) };
+    // SAFETY: the object of the copies is mapped at `at` for the program's
+    // life.
+    let calls = unsafe { Calls::new(session, at as *mut u8) };
     Ok(Opened { calls, name })
 }

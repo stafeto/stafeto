@@ -13,6 +13,8 @@ use crate::{BOOT_PROFILE, ImageProgram, write_boot_image};
 pub const IMAGE: &str = "boot-debug.img";
 /// The program of the image that no other image has.
 pub const PROGRAM: &str = "gdbstub";
+/// The program the probe debugs.
+pub const TARGET: &str = "debug-target";
 
 /// The programs of the image: those of the SSH server, the process service
 /// with `debug`, and `gdbstub`, which goes into the image as its file alone.
@@ -26,6 +28,7 @@ pub fn programs() -> &'static [ImageProgram] {
             }
         }
         programs.push((PROGRAM, PROGRAM, 0, &[]));
+        programs.push((TARGET, TARGET, 0, &[]));
         programs
     })
 }
@@ -45,7 +48,7 @@ mod tests {
     fn debugger(programs: &[ImageProgram]) -> Vec<String> {
         let mut found = Vec::new();
         for (name, package, _, features) in programs {
-            if *package == PROGRAM {
+            if *package == PROGRAM || *package == TARGET {
                 found.push(format!("{name}: the program"));
             }
             if *package == "posix-process-service" && features.contains(&"debug") {
@@ -92,11 +95,9 @@ mod tests {
             }
         }
         // The check sees both, in the image that has them.
-        assert_eq!(debugger(programs()).len(), 2, "{:?}", debugger(programs()));
-        assert!(
-            crate::rootfs::files_of(IMAGE)
-                .iter()
-                .any(|f| f.path == "/bin/gdbstub")
-        );
+        assert_eq!(debugger(programs()).len(), 3, "{:?}", debugger(programs()));
+        // What the image is written from.
+        let system = crate::rootfs::layered(IMAGE).unwrap().system;
+        assert!(system.iter().any(|f| f.path == "/bin/gdbstub"));
     }
 }
