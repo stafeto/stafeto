@@ -2598,7 +2598,7 @@ impl Layerd {
     #[cfg(feature = "probe-waits")]
     fn probe_done(&mut self, label: u64, (code, opened): (u32, bool)) {
         let now = uptime_ms();
-        probe().answered(label, now, said(code));
+        answered(label, now, code);
         if opened
             && code == 0
             && let Some(r) = probe().opened(label, now)
@@ -4616,21 +4616,22 @@ impl Service<0> for Layerd {
         let t_req = layerd::stamps::begin();
         #[cfg(feature = "probe-waits")]
         let asked = r.label();
+        // The requests of the names: the operations of `layer` poll with their own answers.
         #[cfg(feature = "probe-waits")]
-        probe().asked(asked, uptime_ms());
+        let named = asked != l::ROOT && l::Method::from_number(r.method()).is_none();
+        #[cfg(feature = "probe-waits")]
+        if named {
+            probe().asked(asked, uptime_ms());
+        }
         let answer = self.request_body(session, r);
         #[cfg(feature = "probe-waits")]
         match &answer {
+            _ if !named => {}
             Answer::Deferred => {}
-            Answer::Status(Status::Unknown(code)) => {
-                probe().answered(asked, uptime_ms(), said(*code))
-            }
-            Answer::Status(_) => {
-                probe().answered(asked, uptime_ms(), layerd::probewaits::Said::Other)
-            }
+            Answer::Status(status) => answered(asked, uptime_ms(), status.code()),
             _ => {
                 let code = reply_code(r.reply().as_bytes());
-                probe().answered(asked, uptime_ms(), said(code))
+                answered(asked, uptime_ms(), code)
             }
         }
         layerd::stamps::end(layerd::stamps::REQ, t_req);
@@ -5056,12 +5057,33 @@ impl Service<0> for Layerd {
     }
 }
 
-/// What the code of an answer says to a program.
+/// An answer for the probe of the waits, with the line of the run of refusals it ends.
+#[cfg(feature = "probe-waits")]
+fn answered(label: u64, now: u64, code: u32) {
+    if let Some(run) = probe().answered(label, now, said(code)) {
+        rt::println!(
+            "layerd: probe-waits: a run of refusals of {} ms (late {} ms, {} ms in all), session {}: {} for an order, {} for the lock, {} others, at {now} ms",
+            run.ms,
+            run.late,
+            run.ms + run.late,
+            label as u16,
+            run.order,
+            run.lock,
+            run.other
+        );
+    }
+}
+
+/// What the code of an answer says to a program. BUILDING has no window, so it is no refusal here.
 #[cfg(feature = "probe-waits")]
 fn said(code: u32) -> layerd::probewaits::Said {
     use layerd::probewaits::Said;
     match code {
-        l::STARTING | l::BUILDING => Said::Refused(layerd::starting::last_cause()),
+        l::STARTING => Said::Refused(layerd::starting::last_cause()),
+        // The busy answer of the kernel spends the same window of the program.
+        c if c == Status::Kernel(abi::Error::WouldBlock).code() => {
+            Said::Refused(layerd::starting::Cause::Jobs)
+        }
         proto_fs::COPYING => Said::Copying,
         _ => Said::Other,
     }
