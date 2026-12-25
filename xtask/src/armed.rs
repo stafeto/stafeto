@@ -43,11 +43,26 @@ pub fn ships(features: &[&str]) -> bool {
 /// `programs` with init's feature `watchdog` where the image ships. A test's program under the
 /// name `init` (the package `test-init` and the like) has no watchdog to arm.
 pub fn arm(programs: &[ImageProgram]) -> Vec<ImageProgram> {
+    with_init_feature(programs, "watchdog")
+}
+
+/// The bytes only an init built with the feature `unarmed-mark` carries
+/// (`init::table::DEBUG_UNARMED_MARK`).
+pub const MARK: &[u8] = b"stafeto-debug-no-watchdog";
+
+/// `programs` of a run with `--no-watchdog`: init's feature `unarmed-mark` where the image
+/// ships, so that its disk says what it is wherever it goes.
+pub fn mark_unarmed(programs: &[ImageProgram]) -> Vec<ImageProgram> {
+    with_init_feature(programs, "unarmed-mark")
+}
+
+/// `programs` with `feature` added to init where the image ships.
+fn with_init_feature(programs: &[ImageProgram], feature: &'static str) -> Vec<ImageProgram> {
     let mut list = programs.to_vec();
     for program in list.iter_mut().filter(|p| p.1 == "init") {
-        if ships(program.3) && !program.3.contains(&"watchdog") {
+        if ships(program.3) && !program.3.contains(&feature) {
             let mut features = program.3.to_vec();
-            features.push("watchdog");
+            features.push(feature);
             program.3 = Box::leak(features.into_boxed_slice());
         }
     }
@@ -141,13 +156,104 @@ mod tests {
         // builds nothing.
         let release = crate::release::build_command(&["--bogus".into()]);
         let pi5 = crate::pi5::run(&["--release-image".into(), "--bogus".into()]);
+        let vpn = crate::aws::vpn_image::run(&["--bogus".into()]);
         // SAFETY: as above.
         unsafe { std::env::remove_var(OFF_VARIABLE) };
-        for refused in [release, pi5] {
+        for refused in [release, pi5, vpn] {
             let why = refused.expect_err("an unarmed release was built");
             assert!(why.contains("every image of a release arms"), "{why}");
         }
         assert!(refuse_off("release-build").is_ok());
+    }
+
+    /// A publishing command: its file and source, the head of its function, and whether it has to
+    /// refuse the switch and to require an armed image.
+    type Publishing = (&'static str, &'static str, &'static str, bool, bool);
+
+    /// The commands that build or stage an image somebody else may run, each with the refusal
+    /// of the switch and, where the image is made, the check that it arms. A new command of
+    /// this kind has its line here. Those without a cheap way to stop (the staging of the EC2
+    /// disks, `dist`) are held by this reading of their sources alone.
+    const PUBLISHING: [Publishing; 5] = [
+        (
+            "release.rs",
+            include_str!("release.rs"),
+            "pub fn build(",
+            true,
+            true,
+        ),
+        (
+            "release.rs",
+            include_str!("release.rs"),
+            "pub fn build_command(",
+            true,
+            false,
+        ),
+        // The callers of this builder refuse the switch: `build` and `pi5 --release-image`.
+        (
+            "pi5.rs",
+            include_str!("pi5.rs"),
+            "pub fn release_boot_files(",
+            false,
+            true,
+        ),
+        (
+            "aws_release.rs",
+            include_str!("aws_release.rs"),
+            "pub(crate) fn stage_disks(",
+            true,
+            true,
+        ),
+        (
+            "aws_vpn.rs",
+            include_str!("aws_vpn.rs"),
+            "pub(crate) fn run(",
+            true,
+            true,
+        ),
+    ];
+
+    #[test]
+    fn every_publishing_command_holds_the_guard() {
+        for (file, source, head, refuses, requires) in PUBLISHING {
+            let body = &source[source.find(head).expect(head)..];
+            let body = &body[..body.find("\n}\n").expect("the end of the function")];
+            let held = |word: &str, wanted: bool| !wanted || body.contains(word);
+            assert!(
+                held("armed::refuse_off(", refuses),
+                "{file}: {head} takes --no-watchdog"
+            );
+            assert!(
+                held("armed::require(", requires),
+                "{file}: {head} does not require an armed image"
+            );
+        }
+    }
+
+    #[test]
+    fn every_stage_and_release_of_a_disk_refuses_a_marked_one() {
+        let source = include_str!("aws_release.rs");
+        for head in ["pub(crate) fn stage_disks(", "pub(super) fn run("] {
+            let body = &source[source.find(head).expect(head)..];
+            let body = &body[..body.find("\n}\n").expect("the end of the function")];
+            assert!(
+                body.contains("refuse_marked("),
+                "{head} takes a marked disk"
+            );
+        }
+    }
+
+    #[test]
+    fn an_unarmed_image_that_ships_carries_the_mark() {
+        let programs: [ImageProgram; 2] = [
+            ("init", "init", 0, &["table-aws"]),
+            ("other", "other", 0, &[]),
+        ];
+        let marked = mark_unarmed(&programs);
+        assert_eq!(marked[0].3, ["table-aws", "unarmed-mark"]);
+        assert!(marked[1].3.is_empty());
+        let probe: [ImageProgram; 1] = [("init", "init", 0, &["table-probe"])];
+        assert_eq!(mark_unarmed(&probe)[0].3, ["table-probe"]);
     }
 
     #[test]

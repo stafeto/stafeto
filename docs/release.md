@@ -723,6 +723,12 @@ The published 0.8.0 manifest lacks both disks. Registration stops on a missing e
    directory holds no `disk.raw`). `xz -9 -k <disk>`, name it `stafeto-<version>-aws-disk.raw.xz`, write
    its SHA-256 beside it (`stafeto-<version>-aws-disk.raw.xz.sha256`) and upload both
    (`gh release upload v<version> ... -R stafeto/stafeto`) to the draft before it is published.
+   A disk of an image for its maker alone is never attached: the debug image
+   (`aws image --otel`) and an image built with `--no-watchdog` carry a mark. `aws image`
+   names them `stafeto-debug-otel-S` and `stafeto-no-watchdog-S`, and `aws release` and the
+   staging of the disks refuse them. This step is manual, so check the disk before
+   compressing it; the command must print nothing:
+   `LC_ALL=C grep -a -o -m1 -e stafeto-debug-otel -e stafeto-debug-no-watchdog <disk>`.
    The file is not in `SHA256SUMS`, which `release-check` writes from the archives of the
    job; publish the checksum file beside it. A reader who registers the image themselves
    unpacks it with `xz -d` and uses `cargo xtask aws image --disk FILE` (which makes the data

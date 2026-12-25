@@ -43,7 +43,7 @@ mod release_image;
 #[path = "aws_vpn.rs"]
 pub(crate) mod vpn_image;
 #[cfg(test)]
-pub(crate) use release_image::refuse_debug;
+pub(crate) use release_image::refuse_marked;
 pub(crate) use release_image::stage_disks;
 pub(crate) use vpn_image::plan_step as vpn_plan;
 
@@ -2953,9 +2953,12 @@ fn image(args: &[String]) -> Result<(), String> {
         println!("disk built in {:.1} s", t.elapsed().as_secs_f64());
     }
     let t = Instant::now();
-    // A disk of the debug image keeps its name when it is registered again with `--disk`.
-    let flavour = if otel || crate::aws_otel::marked(&disk)? {
+    // A marked disk keeps its name when it is registered again with `--disk`.
+    let mark = crate::aws_otel::marked(&disk)?;
+    let flavour = if otel || mark == Some(crate::aws_otel::Mark::DebugOtel) {
         "debug-otel"
+    } else if mark == Some(crate::aws_otel::Mark::Unarmed) {
+        "no-watchdog"
     } else if old_disk.is_some() {
         "old-disk"
     } else if timeline {

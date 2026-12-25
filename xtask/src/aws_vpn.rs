@@ -191,7 +191,8 @@ pub(crate) fn sha256_hex(path: &Path) -> Result<String, String> {
     Ok(crate::layer_seal::hex(&hash.finalize().into()))
 }
 
-pub(super) fn run(args: &[String]) -> Result<(), String> {
+pub(crate) fn run(args: &[String]) -> Result<(), String> {
+    crate::armed::refuse_off("aws image --kind vpn")?;
     let o = options(args)?;
     crate::local_relibc::refuse()?;
     crate::relibc()?;
@@ -208,6 +209,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
     std::fs::create_dir_all(&session.dir).map_err(|e| e.to_string())?;
     let disk = session.dir.join("disk.raw");
     let boot_image = build_disk("boot-aws-vpn.img", &PROGRAMS, &["vpn-identity"], &disk)?;
+    crate::armed::require(&disk)?;
     let files = check_image(&boot_image)?;
     let boot_len = std::fs::metadata(&boot_image)
         .map_err(|e| e.to_string())?

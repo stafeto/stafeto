@@ -98,6 +98,9 @@ wdog-arm-block = []
 # Init arms the kernel's watchdog once its table is checked and feeds it from its own loop
 # (stafeto#998, src/feed.rs). xtask builds every image that ships with it (xtask/src/armed.rs).
 watchdog = []
+# `--no-watchdog` on an image that ships: init carries the mark `stafeto-debug-no-watchdog`, and
+# no disk with it is published (xtask/src/armed.rs).
+unarmed-mark = []
 # The probes of the feed (xtask watchdog): a period of 10 s; a thread of init at level 57 that
 # spins for longer than the period; a stop of the system held for 15 s; a main loop that blocks
 # 3 s after the arming.
