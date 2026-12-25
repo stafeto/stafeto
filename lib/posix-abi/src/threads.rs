@@ -224,16 +224,17 @@ pub(crate) fn move_to(level: u8, policy: Policy, tail: bool) -> Result<(), i32> 
     let thread = Handle::<Thread>::borrowed(rt::abi::Handle(block.thread.load(Ordering::Relaxed)));
     block.base_level.store(u32::from(level), Ordering::Relaxed);
     block.policy.store(policy as u64, Ordering::Relaxed);
-    if !posix_sync::at_ceiling(block) {
-        let level = posix_thread::effective_level(block);
-        let moved = if tail {
+    let mut tail = tail;
+    let mut moved = Ok(());
+    posix_sync::settle_level(block, |level| {
+        let set = if core::mem::take(&mut tail) {
             sys::thread_set_priority_tail(&thread, level, policy)
         } else {
             sys::thread_set_priority(&thread, level, policy)
         };
-        moved.map_err(|_| EINVAL)?;
-    }
-    Ok(())
+        moved = moved.and(set.map_err(|_| EINVAL));
+    });
+    moved
 }
 
 /// Runs `f` on the block of every thread (crate::relibc's table).

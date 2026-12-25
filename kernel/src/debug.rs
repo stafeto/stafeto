@@ -507,7 +507,7 @@ pub fn stop(s: NonNull<Session>, cause: u8) -> Result<Stopped, Error> {
         let cpus = if cfg!(feature = "break-debug-no-wait") {
             0
         } else {
-            u32::from(process::cpus(target)) & !(1 << me)
+            kcore::qsbr::others(process::cpus(target), me)
         };
         if cpus == 0 {
             f.state = abi::DEBUG_STOPPED;

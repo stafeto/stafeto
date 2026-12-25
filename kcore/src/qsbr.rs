@@ -111,6 +111,13 @@ impl<const N: usize> Default for Grace<N> {
     }
 }
 
+/// The CPUs of the set `cpus` but `me`, as the masks of this module name
+/// them: one bit for a CPU, of the 32 that `u32` holds. The set of a process
+/// names CPUs that are up, which all lie below that.
+pub fn others(cpus: u64, me: usize) -> u32 {
+    (cpus & !(1 << me)) as u32
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -229,5 +236,12 @@ mod tests {
         });
         // SAFETY: the readers are done.
         drop(unsafe { Box::from_raw(cell.load(Ordering::Relaxed)) });
+    }
+
+    #[test]
+    fn the_others_of_a_set_keep_the_cpus_above_eight() {
+        assert_eq!(others(1 << 9 | 1 << 31 | 1, 0), 1 << 9 | 1 << 31);
+        assert_eq!(others(1 << 9 | 1 << 31, 9), 1 << 31);
+        assert_eq!(others(0, 3), 0);
     }
 }

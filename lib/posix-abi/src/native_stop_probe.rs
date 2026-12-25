@@ -85,13 +85,15 @@ pub fn probe_native_stop_outer(held: bool) {
     OUTER.store(u32::from(held), Ordering::SeqCst);
 }
 pub(super) fn scan(block: &Block, native: u64, state: stop_barrier::State, quiet: bool) {
-    if selected(block)
-        && native == NATIVE.load(Ordering::SeqCst)
-        && matches!(state, stop_barrier::State::KernelWait)
-    {
-        if quiet && OUTER.load(Ordering::SeqCst) != 0 {
+    if selected(block) && native == NATIVE.load(Ordering::SeqCst) {
+        if quiet
+            && matches!(state, stop_barrier::State::KernelWait)
+            && OUTER.load(Ordering::SeqCst) != 0
+        {
             UNSAFE.store(1, Ordering::SeqCst);
         }
+        // The request for the entry ends the thread's receive before the
+        // stopper reads it: the thread it waits for can be runnable.
         if !quiet {
             WAITED.store(1, Ordering::SeqCst);
         }

@@ -72,6 +72,8 @@ static B_COUNT: AtomicU64 = AtomicU64::new(0);
 static SHORT_COUNT: AtomicU64 = AtomicU64::new(0);
 #[unsafe(no_mangle)]
 static END_SHORT: AtomicU32 = AtomicU32::new(0);
+#[unsafe(no_mangle)]
+static GO: AtomicU32 = AtomicU32::new(0);
 
 static LOCK: c::Mutex = c::Mutex::new();
 static SLEEPS: AtomicBool = AtomicBool::new(false);
@@ -92,6 +94,21 @@ extern "C" fn spin_b() {
 #[inline(never)]
 extern "C" fn short_step() {
     SHORT_COUNT.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Waits for a word from the debugger in `GO`, says so, and computes with no
+/// system call from then on.
+fn spinning() -> ! {
+    while GO.load(Ordering::Relaxed) == 0 {
+        // SAFETY: no memory is involved.
+        unsafe { usleep(100_000) };
+    }
+    let line = b"debug-target: spinning\n";
+    // SAFETY: the bytes are readable for their length.
+    unsafe { write(1, line.as_ptr().cast(), line.len()) };
+    loop {
+        spin_a();
+    }
 }
 
 fn sleeping() -> ! {
@@ -144,6 +161,9 @@ extern "C" fn main(argc: isize, argv: *mut *mut c_char, _envp: *mut *mut c_char)
     let mode = (argc == 2).then(|| unsafe { CStr::from_ptr(*argv.add(1)) });
     if mode == Some(c"above") {
         return debugged_by_a_child();
+    }
+    if mode == Some(c"spin") {
+        spinning();
     }
     if mode == Some(c"wait") {
         SLEEPS.store(true, Ordering::Relaxed);

@@ -120,6 +120,21 @@ pub fn take_level(t: NonNull<Thread>) -> (u16, u16) {
     (level, boost)
 }
 
+/// Drops a level asked of `t` and not yet served: the CPU of `t` is giving it
+/// a newer one, and the last call stands. The command's flag stays
+/// (`serve_level` sets no level for a word of 0), and so does a boost asked.
+/// Under OBJ, as every access to the word. A level is asked only with the
+/// flag `LEVEL` posted, and a thread with a flag on its way holds its number,
+/// so a call with no such flag costs one load.
+pub fn drop_level(t: NonNull<Thread>) {
+    #[cfg(not(feature = "break-level-ask-stands"))]
+    if thread_cmds(t).load(Ordering::Relaxed) & LEVEL != 0 {
+        put(t, LEVEL_SHIFT, 0);
+    }
+    #[cfg(feature = "break-level-ask-stands")]
+    let _ = t;
+}
+
 /// What was asked of `t` as its end: 0 when nothing was.
 pub fn take_exit(t: NonNull<Thread>) -> u16 {
     let word = peek(t, EXIT_SHIFT);

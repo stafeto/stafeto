@@ -11,7 +11,7 @@
 //!   symbols is that of the program, a stack trace through the shell and the C
 //!   library, a breakpoint, continue, steps, memory and registers, detach;
 //!   Ctrl-C stops the running program; a gdb that is killed leaves it running
-//!   and no `gdbstub`.
+//!   and no `gdbstub`; last, Ctrl-C stops a loop that makes no system call.
 //! - `ends`: a line that goes silent, a program of five threads, and a program
 //!   that calls `exec` under the debugger.
 
@@ -240,7 +240,12 @@ fn refusals_part(client: &Client, key: &Path) -> Result<(), String> {
 }
 
 /// One whole session, an interrupt and a debugger that is killed.
-fn session_part(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
+fn session_part(
+    run: &mut qemu::Run,
+    client: &Client,
+    key: &Path,
+    gdb: &Path,
+) -> Result<(), String> {
     let pid = said(client, key, TARGET)?.trim().to_owned();
     runs(client, key, "before anything")?;
 
@@ -315,6 +320,30 @@ fn session_part(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
     no_gdbstub(client, key)?;
     println!("debug-probe: a killed debugger lets the program go");
     said(client, key, &format!("kill {pid}"))?;
+    computing(run, client, key, gdb)
+}
+
+/// Ctrl-C stops a program that computes and makes no system call. The loop
+/// starts on a word from gdb and says so on the console, so that it slows
+/// nothing but this case, the last of its part.
+fn computing(run: &mut qemu::Run, client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
+    let start = "doas sh -c 'debug-target spin >/dev/console 2>&1 </dev/null & echo $!'";
+    let pid = said(client, key, start)?.trim().to_owned();
+    let program = crate::target_dir().join("aarch64-unknown-none/release/debug-target");
+    let script = format!(
+        "set pagination off\nset confirm off\nset auto-load off\nset remotetimeout 60\n\
+         file {}\ntarget remote | {}\nset language c\nset var *(int *)&GO = 1\ncontinue\n\
+         bt\nprintf \"computed %d\\n\", *(long *)&A_COUNT > 0\ndetach\n",
+        program.display(),
+        ssh_line(client, key, &format!("doas gdbstub {pid}"))
+    );
+    let session = Gdb::start(gdb, &client.dir, "computing", &script)?;
+    run.expect("debug-target: spinning", SESSION_WITHIN)?;
+    signal(&session.child, "-INT")?;
+    let text = session.end()?;
+    in_order(&text, &["SIGINT", "spinning", "computed 1", "detached]"])?;
+    said(client, key, &format!("doas kill {pid}"))?;
+    println!("debug-probe: an interrupt stops a program that computes with no system call");
     Ok(())
 }
 
@@ -673,7 +702,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
         }
         let Some(gdb) = &gdb else { return Ok(()) };
         if wanted("session") {
-            session_part(&client, &key, gdb)?;
+            session_part(&mut run, &client, &key, gdb)?;
         }
         if wanted("ends") {
             ends_part(&mut run, &client, &key, gdb)?;

@@ -116,6 +116,8 @@ extern "C" fn kernel_main(dtb_pa: usize, kernel_pa: usize) -> ! {
     smp::console_probe();
     smp::qsbr_probe();
     arch::its::selftest();
+    #[cfg(feature = "lpi-batch-one")]
+    sched::lpi_batch_one();
     #[cfg(feature = "fault-probe")]
     {
         // A window over the console's page leaves a record nobody showed:

@@ -827,6 +827,7 @@ fn inventory() -> Inventory {
     started.extend(crate::ci::shares::command_words());
     // The job `deep` names its part by a matrix; a test of `ci` holds it to these.
     started.extend(crate::ci::DEEP_PARTS.map(|p| format!("ci-deep {p}")));
+    started.extend(crate::ci::LINT_PARTS.map(|(p, _)| format!("ci-lint {p}")));
     // The steps of `ci` that run xtask again take their words from this list.
     started.extend(crate::ci::OWN_STEPS.map(|w| w.join(" ")));
     let mut started_late = crate::ci::nightly_stress_words();

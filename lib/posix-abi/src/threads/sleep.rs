@@ -115,6 +115,8 @@ fn sleep_in(deadline: Sleep, point: bool) -> Result<(), i32> {
     // An absolute time of CLOCK_REALTIME follows a set of the calendar, ahead
     // or back, by a look at the anchor every CALENDAR_LOOK.
     let follows = matches!(deadline, Sleep::Absolute(d) if d.clock == proto_clock::REALTIME);
+    // Read once: a handler that runs from here on ends the sleep.
+    let entered = block.handled.load(Ordering::SeqCst);
     let result = loop {
         if follows {
             at = target(deadline)?;
@@ -135,8 +137,20 @@ fn sleep_in(deadline: Sleep, point: bool) -> Result<(), i32> {
         // An entry between the timer and `receive` stays pending and makes
         // `receive` return at once; a handler runs outside this section, and
         // the timer it may have made again is read here.
-        let handled = block.handled.load(Ordering::SeqCst);
+        #[cfg(feature = "thread-probe")]
+        crate::signals::probe_gap();
+        // Deliberate breakage: a handler that ran before this pass is forgotten.
+        let handled = if cfg!(feature = "break-sleep-late-handled") {
+            block.handled.load(Ordering::SeqCst)
+        } else {
+            entered
+        };
         let guard = rt::upcall::defer_entries().expect("sleep entry deferral");
+        // A handler that ran before the deferral left no entry behind.
+        if block.handled.load(Ordering::SeqCst) != handled {
+            drop(guard);
+            break Err(EINTR);
+        }
         let _ = sys::timer_set(&timer(), wake);
         let got = crate::fast::receive(&channel);
         drop(guard);
