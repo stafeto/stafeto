@@ -800,6 +800,33 @@ impl OwnWord {
     /// Waits while the word holds `value`, until `wake` or an entry of
     /// signals; it may come back early. A thread without its channel yields.
     pub fn wait(&self, value: u32) {
+        let parked = match self.park_once(value) {
+            // Under a deferral a requested entry cannot run, and the kernel
+            // ends every receive at once with it: the loop of the lock would
+            // spin at its level, and the holder might never run again. With
+            // the entries masked the wait sleeps, and the request enters when
+            // the deferral ends. Deliberate breakage `break-lock-wait-spin`:
+            // the wait goes back as it came.
+            Ok(Woken::Entry)
+                if !cfg!(feature = "break-lock-wait-spin") && rt::upcall::entries_deferred() =>
+            {
+                let was_masked = rt::upcall::mask().unwrap_or(true);
+                let parked = self.park_once(value);
+                if !was_masked {
+                    // SAFETY: the entries were open when the wait began, and
+                    // the deferral still holds a pending request back.
+                    let _ = unsafe { rt::upcall::enable() };
+                }
+                parked
+            }
+            parked => parked,
+        };
+        if parked == Err(EINVAL) {
+            let _ = sys::yield_now();
+        }
+    }
+
+    fn park_once(&self, value: u32) -> Result<Woken, i32> {
         #[cfg(feature = "break-lock-hook")]
         let parked = futex_wait(&self.0, value, CLOCK_MONOTONIC, None);
         #[cfg(not(feature = "break-lock-hook"))]
@@ -813,9 +840,7 @@ impl OwnWord {
             },
             None => Err(EINVAL),
         };
-        if parked == Err(EINVAL) {
-            let _ = sys::yield_now();
-        }
+        parked
     }
 
     /// Wakes up to `count` threads that wait on the word.

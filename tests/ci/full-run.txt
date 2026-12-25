@@ -84,6 +84,7 @@ lane 0: posix-threads rest
 lane 0: posix-threads-stat-break
 lane 0: posix-threads-handler-breaks
 lane 0: posix-threads-break-lock-hook
+lane 0: posix-threads-break-lock-wait
 lane 0: posix-cancel-input
 lane 0: posix-shared
 lane 0: posix-input

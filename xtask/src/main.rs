@@ -650,6 +650,8 @@ const fn posix_thread_break_programs(features: &'static [&'static str]) -> [Imag
 }
 const POSIX_THREAD_LOCK_HOOK_PROGRAMS: [ImageProgram; 9] =
     posix_thread_break_programs(&["break-lock-hook"]);
+const POSIX_THREAD_LOCK_WAIT_PROGRAMS: [ImageProgram; 9] =
+    posix_thread_break_programs(&["break-lock-wait-spin", "rounds-rest"]);
 const POSIX_CANCEL_INPUT_PROGRAMS: [ImageProgram; 8] = [
     ("init", "init", INIT_STACK_SIZE, &["table-posix-dialog"]),
     ("uart", "uart", UART_STACK_SIZE, &[]),
@@ -3449,6 +3451,7 @@ commands:
   posix-cancel-input verify cancelled UART reads and cleanup handlers
   posix-cancel-input-vz verify cancelled reads of the Virtio console on Apple VZ
   posix-threads-stat-break the probe of the threads with the retry of the stats left out: the storm of stats on the RAM root must fail
+  posix-threads-break-lock-wait a waiter for a lock with deferred entries and a requested one must spin
   posix-threads-break-lock-hook a wait for a lock of the layer that asks which mappings are shared must fault on a second CPU
   posix-threads-handler-breaks each wait that forgets a handler run before it blocked must fail its case of the probe of the threads
   posix-threads verify pthread interruption and main-thread exit
@@ -4526,6 +4529,7 @@ fn main() {
         Some("posix-threads-stat-break") => posix_thread_stat_break(),
         Some("posix-threads-handler-breaks") => posix_thread_handler_breaks(),
         Some("posix-threads-break-lock-hook") => posix_thread_lock_hook_break(),
+        Some("posix-threads-break-lock-wait") => posix_thread_lock_wait_break(),
         Some("posix-threads-hvf") => posix_thread_probe_hvf(),
         Some("posix-abi") => posix_abi_probe(),
         Some("posix-shared") => posix_shared_probe(),
@@ -7642,6 +7646,27 @@ fn posix_thread_lock_hook_break() -> Result<(), String> {
         return Err("posix-threads-break-lock-hook: break-lock-hook was not caught".to_owned());
     };
     println!("posix-threads-break-lock-hook: break-lock-hook is caught: {fault}");
+    Ok(())
+}
+
+/// The second boot of the probe of the threads with `break-lock-wait-spin`:
+/// the waiter for the files' lock with deferred entries must say that it
+/// spins.
+fn posix_thread_lock_wait_break() -> Result<(), String> {
+    let image = build_boot_image(
+        "boot-posix-threads-lock-wait-break.img",
+        &POSIX_THREAD_LOCK_WAIT_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let (cmd, kernel) = probe_command(&image, false)?;
+    run_until(
+        cmd,
+        boot_timeout(),
+        Some("heap-lock-probe: FAIL the waiter with deferred entries spins"),
+        &kernel.elf,
+    )
+    .map_err(|why| format!("posix-threads-break-lock-wait: not caught: {why}"))?;
+    println!("posix-threads-break-lock-wait: break-lock-wait-spin is caught");
     Ok(())
 }
 
@@ -15257,6 +15282,10 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             "posix-threads-break-lock-hook",
             posix_thread_lock_hook_break,
         ),
+        job(
+            "posix-threads-break-lock-wait",
+            posix_thread_lock_wait_break,
+        ),
         job("posix-cancel-input", || posix_cancel_input_probe(false)),
         job("posix-shared", posix_shared_probe),
         job("posix-input", || posix_input_probe(false)),
@@ -20825,7 +20854,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished,break-suspend-late-handled,break-sleep-late-handled,break-timerfd-late-restart,break-signalfd-late-restart,break-fork-copies-ended,break-lock-hook",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished,break-suspend-late-handled,break-sleep-late-handled,break-timerfd-late-restart,break-signalfd-late-restart,break-fork-copies-ended,break-lock-hook,break-lock-wait-spin",
         "--target",
         PROGRAM_TARGET,
         "--",
