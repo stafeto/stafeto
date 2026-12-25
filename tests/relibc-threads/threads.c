@@ -466,10 +466,12 @@ static void leave_sigwait(void) {
     printf("relibc-threads: siglongjmp out of sigwait leaves no window and no wait behind\n");
 }
 
+static int settled_places(void);
+
 /* I: threads detached after their end give back their places. */
 static void detach_after_end(void) {
-    relibc_threads_collect();
-    int base = relibc_threads_places();
+    /* A thread of an earlier step may still end on another CPU. */
+    int base = settled_places();
     for (int i = 0; i < 100; i++) {
         pthread_t thread;
         CHECK(pthread_create(&thread, &small, returns, NULL) == 0);
