@@ -57,6 +57,7 @@ mod service_sample;
 mod wfd_lock_tests;
 
 mod abi_fingerprint;
+mod armed;
 mod aws;
 mod aws_otel;
 mod base_image;
@@ -3691,6 +3692,7 @@ fn main() {
         eprintln!("xtask: {error}");
         std::process::exit(1);
     }
+    armed::take_option(&mut args);
     let result = match args.first().map(String::as_str) {
         Some("checked-lld") => checked_lld::run(&args[1..]),
         Some("build") => build(Variant::Normal).map(|_| ()),
@@ -3723,7 +3725,7 @@ fn main() {
         Some("its-slow") => its_slow(),
         Some("its-mapped") => its_mapped(),
         Some("llq-kernel") => llq_kernel(),
-        Some("watchdog") => match std::env::args().nth(2).as_deref() {
+        Some("watchdog") => match args.get(1).map(String::as_str) {
             None => watchdog_probe::probes(),
             Some("breaks") => watchdog_probe::breaks(),
             Some(other) => Err(format!("watchdog: unknown argument {other}")),
@@ -5996,10 +5998,20 @@ fn write_boot_image_files(
     // job boots a copy of its own.
     let lock = image_lock(name);
     let _writing = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let armed;
+    let programs = if armed::off() {
+        programs
+    } else {
+        armed = armed::arm(programs);
+        &armed[..]
+    };
     let shared = write_shared_boot_image(name, programs, profile, env, extra)?;
     let own = private_image(name, &shared)?;
     private_elfs(name, &own)?;
     keep_for_release(&own);
+    if armed::is_armed(programs) {
+        armed::record(&own);
+    }
     println!("boot image of this job: {}", own.display());
     Ok(own)
 }
@@ -19354,6 +19366,28 @@ fn ci_lints() -> Result<(), String> {
         "-D",
         "warnings",
     ]));
+    // The feed of the watchdog, its probes and their planted faults.
+    for features in [
+        "watchdog",
+        "break-wdog-low-slot",
+        "break-wdog-feed-thread",
+        "break-wdog-stop-unfed,table-power-button",
+        "break-wdog-arm-first,table-cycle",
+        "break-wdog-no-retry,watchdog",
+    ] {
+        failed.lint(cargo().args([
+            "clippy",
+            "--package",
+            "init",
+            "--features",
+            features,
+            "--target",
+            PROGRAM_TARGET,
+            "--",
+            "-D",
+            "warnings",
+        ]));
+    }
     failed.lint(cargo().args([
         "clippy",
         "--package",
@@ -23140,6 +23174,44 @@ mod entropy_in_images_tests {
             .iter()
             .find(|p| p.1 == "init")
             .map_or(&[][..], |p| p.3)
+    }
+
+    /// Every image that ships, or that the release has, arms the watchdog: those of the lists
+    /// below, without a line of their own.
+    #[test]
+    fn every_image_that_ships_arms_the_watchdog() {
+        let shipped: [(&str, &[ImageProgram]); 7] = [
+            ("BOOT_PROGRAMS", &BOOT_PROGRAMS),
+            ("aws_programs", aws_programs()),
+            ("aws_qemu_programs", aws_qemu_programs()),
+            ("aws_vpn::PROGRAMS", &crate::aws::vpn_image::PROGRAMS),
+            (
+                "base_image::programs",
+                crate::base_image::programs(crate::base_image::BASE_IMAGE),
+            ),
+            (
+                "base_image::memory_programs",
+                crate::base_image::memory_programs(),
+            ),
+            ("pi5::shell_net_programs", crate::pi5::shell_net_programs()),
+        ];
+        for (name, programs) in shipped {
+            assert!(
+                crate::armed::is_armed(&crate::armed::arm(programs)),
+                "{name}: {:?}",
+                init_features(programs)
+            );
+        }
+        // The probes of the kernel's end and of the tables arm nothing.
+        for features in [
+            &["end-panic"][..],
+            &["wdog-arm-hang"],
+            &["table-never-policy", "never-policy-probe"],
+            &["table-svc"],
+            &["table-busybox-dialog"],
+        ] {
+            assert!(!crate::armed::ships(features), "{features:?}");
+        }
     }
 
     /// The features of init that belong to probes alone: the short silence before a reset, the
