@@ -528,6 +528,9 @@ impl<T: HeapNode> Levels<T> {
     /// Writes the deadline of the top of `level` into `tops` after a change
     /// of its heap: O(1).
     fn keep_top(&mut self, level: u8) {
+        if cfg!(feature = "break-levels-stale-top") {
+            return;
+        }
         if let Some(first) = self.heap(level).first() {
             self.tops[usize::from(level) - 1] = first;
         }
@@ -1213,6 +1216,55 @@ mod tests {
         assert_eq!(l.len(7), 0);
         assert_eq!(taken.iter().sum::<usize>(), kinds.len());
         taken
+    }
+
+    /// After every insert, removal, expiry and firing the kept top of each
+    /// level with timers is the deadline at the root of its heap.
+    #[test]
+    fn the_kept_tops_match_the_heaps() {
+        const LEVELS_USED: [u8; 5] = [1, 2, 30, 31, 63];
+        let (_ts, ps) = timers(32);
+        let mut l = Levels::new();
+        // The level each timer is in.
+        let mut at = [None::<u8>; 32];
+        let mut rng = Rng(0x5eed_0000_2468_ace1);
+        for step in 0..100_000 {
+            let id = rng.below(32) as usize;
+            let level = LEVELS_USED[rng.below(5) as usize];
+            match rng.below(6) {
+                0..=2 => {
+                    if let Some(old) = at[id].take() {
+                        // SAFETY: the timer is in the heap of `old`.
+                        unsafe { l.remove(old, ps[id]) };
+                    } else {
+                        // SAFETY: the timer is alive and out of the heaps.
+                        unsafe { l.insert(level, ps[id], rng.below(1000)) };
+                        at[id] = Some(level);
+                    }
+                }
+                3 => {
+                    l.expired(rng.below(1000));
+                }
+                4 => {
+                    if let Some(t) = l.pop_expired(level, rng.below(1000)) {
+                        // SAFETY: the timer is alive.
+                        at[unsafe { t.as_ref() }.id] = None;
+                    }
+                }
+                _ => l.settle(level),
+            }
+            for level in 1..=LEVELS as u8 {
+                let first = l.heap(level).first();
+                assert_eq!(l.nonempty & bit(level) != 0, first.is_some(), "step {step}");
+                if let Some(first) = first {
+                    assert_eq!(
+                        l.tops[usize::from(level) - 1],
+                        first,
+                        "step {step}, level {level}: the kept top"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

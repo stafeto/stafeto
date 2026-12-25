@@ -925,6 +925,11 @@ fn host_breaks_rest() -> Result<(), String> {
             "timer::tests::a_firing_portion_holds_one_lift_and_one_plain_entry",
             "assertion `left == right` failed",
         ),
+        (
+            "break-levels-stale-top",
+            "timer::tests::the_kept_tops_match_the_heaps",
+            "the kept top",
+        ),
     ])?;
     stint_visit_host_break()?;
     // The copy of the RAM file service: the host test against a plain copy fails when the tail
