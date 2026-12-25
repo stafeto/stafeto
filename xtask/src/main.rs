@@ -597,48 +597,38 @@ const POSIX_THREAD_PROGRAMS: [ImageProgram; 9] = [
     ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
     ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
 ];
+/// `POSIX_THREAD_PROGRAMS` with these features of the probe.
+const fn thread_programs(features: &'static [&'static str]) -> [ImageProgram; 9] {
+    let mut programs = POSIX_THREAD_PROGRAMS;
+    programs[5].3 = features;
+    programs
+}
+/// The two boots of the rounds of the probe of the threads.
+const POSIX_THREAD_FIRST_PROGRAMS: [ImageProgram; 9] = thread_programs(&["rounds-first"]);
+const POSIX_THREAD_REST_PROGRAMS: [ImageProgram; 9] = thread_programs(&["rounds-rest"]);
 /// `POSIX_THREAD_PROGRAMS` with the break of the retry of the stats in the probe.
-const POSIX_THREAD_STAT_BREAK_PROGRAMS: [ImageProgram; 9] = [
-    ("init", "init", INIT_STACK_SIZE, &["table-posix-abi"]),
-    ("ramfs", "ramfs", RAMFS_STACK_SIZE, &[]),
-    (
-        "posix-process-service",
-        "posix-process-service",
-        64 * 1024,
-        &["adoption-refusals"],
-    ),
-    ("posix-clock-service", "posix-clock-service", 64 * 1024, &[]),
-    ("posix-clock-peer", "posix-clock-peer", 32 * 1024, &[]),
-    (
-        "posix-abi-probe",
-        "posix-thread-probe",
-        POSIX_STACK_SIZE,
-        &["break-stat-limit-retry"],
-    ),
-    ("svc", "test-svc", SVC_STACK_SIZE, &[]),
-    ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
-    ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
-];
+const POSIX_THREAD_STAT_BREAK_PROGRAMS: [ImageProgram; 9] =
+    thread_programs(&["break-stat-limit-retry", "rounds-rest"]);
 /// `POSIX_THREAD_PROGRAMS` with one wait of the layer that forgets a handler which ran before it
 /// blocked, and the case that must say so.
 const POSIX_THREAD_HANDLER_BREAKS: [([ImageProgram; 9], &str, &str); 4] = [
     (
-        posix_thread_break_programs(&["break-suspend-late-handled"]),
+        posix_thread_break_programs(&["break-suspend-late-handled", "rounds-rest"]),
         "break-suspend-late-handled",
         "sigsuspend",
     ),
     (
-        posix_thread_break_programs(&["break-sleep-late-handled"]),
+        posix_thread_break_programs(&["break-sleep-late-handled", "rounds-rest"]),
         "break-sleep-late-handled",
         "a sleep",
     ),
     (
-        posix_thread_break_programs(&["break-timerfd-late-restart"]),
+        posix_thread_break_programs(&["break-timerfd-late-restart", "rounds-rest"]),
         "break-timerfd-late-restart",
         "a read of a timerfd",
     ),
     (
-        posix_thread_break_programs(&["break-signalfd-late-restart"]),
+        posix_thread_break_programs(&["break-signalfd-late-restart", "rounds-rest"]),
         "break-signalfd-late-restart",
         "a read of a signalfd",
     ),
@@ -7377,6 +7367,24 @@ fn posix_thread_probe_hvf() -> Result<(), String> {
 }
 
 fn posix_thread_probe(vz: bool) -> Result<(), String> {
+    posix_thread_first(vz)?;
+    if !vz {
+        posix_thread_rest()?;
+    }
+    Ok(())
+}
+
+/// The second boot of the rounds of the probe of the threads.
+fn posix_thread_rest() -> Result<(), String> {
+    stock_thread_boot(
+        "boot-posix-threads-rest.img",
+        &POSIX_THREAD_REST_PROGRAMS,
+        false,
+    )
+}
+
+/// The first boot of the rounds and the native survivor images; on VZ one boot runs every round.
+fn posix_thread_first(vz: bool) -> Result<(), String> {
     native_scopes::both_images(vz, stock_thread_probe, native_scope_probe)?;
     println!("Rust POSIX pthread lifecycle and native survivor guest probes passed");
     Ok(())
@@ -7454,19 +7462,24 @@ fn posix_thread_handler_breaks() -> Result<(), String> {
 }
 
 fn stock_thread_probe(vz: bool) -> Result<(), String> {
-    let image = if vz {
-        build_boot_image(
-            "boot-posix-threads-vz.img",
-            &POSIX_VZ_THREAD_PROGRAMS,
-            BOOT_PROFILE,
-        )?
+    if vz {
+        stock_thread_boot("boot-posix-threads-vz.img", &POSIX_VZ_THREAD_PROGRAMS, true)
     } else {
-        build_boot_image(
+        stock_thread_boot(
             "boot-posix-threads.img",
-            &POSIX_THREAD_PROGRAMS,
-            BOOT_PROFILE,
-        )?
-    };
+            &POSIX_THREAD_FIRST_PROGRAMS,
+            false,
+        )
+    }
+}
+
+/// One boot of the probe of the threads and its checks.
+fn stock_thread_boot(
+    name: &'static str,
+    programs: &'static [ImageProgram],
+    vz: bool,
+) -> Result<(), String> {
+    let image = build_boot_image(name, programs, BOOT_PROFILE)?;
     let (cmd, kernel) = probe_command(&image, vz)?;
     const ENDED: &str = "init: posix-abi-probe ended: exit code 0, not restarted";
     let checked = run_until(cmd, boot_timeout(), Some(ENDED), &kernel.elf).and_then(|output| {
@@ -14912,7 +14925,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("ramfs", ramfs_probe),
         job("posix-abi", posix_abi_boots),
         job("posix-orphans", posix_orphans),
-        job("posix-threads", || posix_thread_probe(false)),
+        job("posix-threads", || posix_thread_first(false)),
+        job("posix-threads rest", posix_thread_rest),
         job("posix-threads-stat-break", posix_thread_stat_break),
         job("posix-threads-handler-breaks", posix_thread_handler_breaks),
         job("posix-cancel-input", || posix_cancel_input_probe(false)),

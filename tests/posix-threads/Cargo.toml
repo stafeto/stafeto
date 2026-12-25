@@ -13,6 +13,10 @@ bench = false
 
 [features]
 cancel-input = ["posix-crt/uart-input"]
+# The rounds run in two boots of about equal time (`cargo xtask posix-threads`): `rounds-first` leaves out
+# the rounds of the second boot, `rounds-rest` those of the first. With neither, one boot runs them all.
+rounds-first = []
+rounds-rest = []
 # Deliberate breakage (`cargo xtask posix-threads-stat-break`): a stat refused for the limit of the path jobs
 # of the RAM file service ends with EMFILE, so the storm of stats of the probe fails.
 break-stat-limit-retry = ["posix-abi/break-stat-limit-retry"]
