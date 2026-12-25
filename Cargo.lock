@@ -671,6 +671,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "gdbproto"
+version = "0.1.0"
+
+[[package]]
 name = "gem"
 version = "0.11.0-pre.0"
 
