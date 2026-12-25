@@ -1277,6 +1277,10 @@ pub fn run(boot: &Boot) -> ! {
             calls::budget_chain_firing_is_measured(boot),
         );
         report(
+            "drain_sections_weigh_their_threads",
+            calls::drain_sections_weigh_their_threads(boot),
+        );
+        report(
             "budget_reply_chain_firing_is_measured",
             calls::budget_reply_chain_firing_is_measured(boot),
         );

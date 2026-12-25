@@ -21,11 +21,13 @@ bounded, and how to measure them.
   LIFT_WEIGHT = 5 and posts at most two commands: the wake of the receiver of
   an overrun notice, and the boost of the server of its client, since a lift
   stops at the first thread of another CPU, which carries it on. So one
-  portion posts at most 8 commands, one section of the reader. In general a thread stands in the queues once, so at
-  most 1,023 threads stand before a command, and it is served by the 128th
-  section of the reader at the latest, whatever the count of CPUs. A section
-  is one batch of 8 threads: its own work, the wait for `OBJ`, up to
-  (N - 1) * OBJ_HOLD_MAX, and the waits for the copies of messages. EL0 of
+  portion posts at most 8 commands. In general a thread stands in the queues
+  once, so at most 1,023 threads stand before a command, and it is served by
+  the 1,024th section of the reader at the latest, whatever the count of CPUs
+  (each section serves one thread at least; a section of plain commands
+  serves 8). A section weighs its threads (below): its own work, the wait for
+  `OBJ`, up to (N - 1) * OBJ_HOLD_MAX, and the waits for the copies of
+  messages. EL0 of
   that CPU waits for all of it. A writer takes its place with a pair of
   `ldaxr` and `stlxr`, and the architecture does not bound how often one
   writer loses it to another CPU, as for the ticket of `OBJ`.
@@ -92,7 +94,7 @@ stretch between two polls for an interrupt that runs C instructions and takes
 and B_N is the largest of these over the stretches, and B + (N - 1) *
 `OBJ_HOLD_MAX` + C_cmd + C_copy for the rows of B. C_cmd is the work of the
 commands other CPUs posted, which the CPU takes in the turn of its SGI (a batch
-of at most 8 threads, `cmd::serve_batch`), and C_copy the wait for the copy of
+of at most 8 threads by weight, `cmd::drain`), and C_copy the wait for the copy of
 a message another CPU is making, at most one copy of 960 bytes of that CPU:
 no measurement of either number is recorded yet. The measuring images count k from the tickets of the lock: `cargo
 xtask kernel-test 512M icount` prints the longest stretch for each k
@@ -130,11 +132,21 @@ and three timers beside it. Chains are never cut. The measured worst portion,
 three timers and a budget with a notification whose lift walks 8 holders,
 holds `OBJ` for 3,006 instructions (`budget chain firing ticks`).
 
-Known excess (stafeto#1302): a batch of commands from other CPUs
-(`cmd::serve_batch`) counts no weight yet. Eight `LEVEL` or `BOOST` commands,
-each lifting a chain of 8 holders, hold `OBJ` for 15,226 instructions in one
-section. The B_N above do not hold for a system whose programs build such
-chains across CPUs.
+A section of the commands of other CPUs (`cmd::serve_section`) has 8 units,
+`DRAIN_BATCH`, and takes threads from the head of the queue while their weights
+fit, the first whatever it weighs. A thread whose end is asked weighs 5 when
+its budget holds an event and 1 otherwise (its other commands do nothing). A
+wake weighs as in the stage Close (1, with a budget 1, one that puts an event
+into a heap 3). A new level or a boost weighs 8 when it both moves a held event
+and lifts a chain, 5 when it does one of the two and 1 otherwise, added to the
+wake of the same thread. The lift weight is 5 of 8 here and `LIFT_WEIGHT` = 3 of
+4 in a portion of firings, whose lift stands beside one timer. A thread that
+waits for the copy of its message stays at the head, and the CPU rings itself
+while threads or timers are left. Under -icount, with a timer at every level
+and the heap of the events full, the longest hold of a section is 3,967
+instructions: one server whose event moves and whose chain of 8 holders is
+lifted (`drain sections ticks: move_and_lift`). The local
+thread_set_priority with the same move and lift takes 3,787.
 
 A service on another CPU than its client runs at the client's level, a
 distributed inheritance: the response time R of the client adds the
