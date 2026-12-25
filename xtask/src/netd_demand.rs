@@ -5,8 +5,9 @@
 //! switch with `switch 8`, `nginx-fast` under nobody as its consumer) with the network service
 //! built with `demand-record`: every activation of the switch thread is one record in a ring of
 //! the service (`netd::demand`, which says how the windows are taken). The first `posix-net stat`
-//! opens the window; the second ends it, and the service says what the sliding windows of 250 us
-//! to 16 ms hold.
+//! opens the window and the second ends it, both while the load runs; the third, after the load,
+//! makes the service say what the sliding windows of 250 us to 16 ms hold, which holds its stack
+//! for a long turn.
 
 use std::net::{SocketAddr, UdpSocket};
 use std::process::Command;
@@ -189,7 +190,12 @@ impl Guest {
         crate::nginx_probe::marker(&mut self.run, &tag, STEP)
     }
 
-    /// Ends the window and waits for what the service says of it.
+    /// Ends the window; the sums wait for `report`.
+    fn end_window(&mut self) -> Result<(), String> {
+        self.stat()
+    }
+
+    /// Asks for the sums of the ended window and waits for them.
     fn report(&mut self) -> Result<(), String> {
         self.stat()?;
         // The service says its lines after it answered the command, so they may come before or
@@ -216,6 +222,7 @@ fn short(name: &'static str, features: &'static [&'static str]) -> Result<(), St
             "netd-demand short: 200 requests in {:.1} s of the host",
             started.elapsed().as_secs_f64()
         );
+        guest.end_window()?;
         guest.report()
     })?;
     let dir = dir()?;
@@ -325,8 +332,8 @@ fn load_and_record(guest: &mut Guest, options: &Options) -> Result<String, Strin
     }
     std::thread::sleep(Duration::from_secs(u64::from(options.seconds)));
     if options.record {
-        // The second read ends the window.
-        guest.report()?;
+        // The second read ends the window while the load runs.
+        guest.end_window()?;
         println!(
             "netd-demand: the window was open for {:.1} s of the host",
             began.elapsed().as_secs_f64()
@@ -334,6 +341,10 @@ fn load_and_record(guest: &mut Guest, options: &Options) -> Result<String, Strin
     }
     let said = load.join().map_err(|_| "the load panicked".to_owned())?;
     stop.store(true, Ordering::Relaxed);
+    if options.record {
+        // The sums hold the stack for a long turn: they are asked for with no load.
+        guest.report()?;
+    }
     said
 }
 

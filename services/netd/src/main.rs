@@ -2475,14 +2475,20 @@ impl Driver<'_> {
     }
 
     /// The record of the switch's activations (`netd::demand`), one step for each read of
-    /// BUFFERED: the first read opens the window, the second ends it and says what the sliding
-    /// windows of each width of `WIDTHS_US` hold, in ticks of the counter.
+    /// BUFFERED: the first read opens the window, the second ends it, and the third says what the
+    /// sliding windows of each width of `WIDTHS_US` hold, in ticks of the counter. The sums hold
+    /// the stack for a long turn, so the third read comes after the load.
     #[cfg(feature = "demand-record")]
     fn report_demand(&mut self) {
         use core::sync::atomic::Ordering::Relaxed;
         let record = &switch::DEMAND;
         if record.arm() {
             rt::println!("netd: demand on");
+            return;
+        }
+        if record.on() {
+            let (len, _) = record.freeze();
+            rt::println!("netd: demand off with {len} records");
             return;
         }
         let (len, dropped) = record.freeze();
