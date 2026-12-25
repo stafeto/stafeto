@@ -364,6 +364,11 @@ impl Core {
                 break;
             };
             let page = (PAGE - at % PAGE) as usize;
+            let page = if cfg!(feature = "break-gdb-page") {
+                CHUNK_MAX
+            } else {
+                page
+            };
             let chunk = page.min(CHUNK_MAX).min(out.len() - done);
             let Some(part) = out.get_mut(done..done + chunk) else {
                 break;

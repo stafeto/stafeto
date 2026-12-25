@@ -9,3 +9,8 @@ description = "The server side of the GDB remote serial protocol for AArch64, ov
 
 [lib]
 bench = false
+
+[features]
+# A deliberate break, caught by the host tests and by the fuzz target `gdb_session`: a read of
+# memory runs past the end of its page.
+break-gdb-page = []

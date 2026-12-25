@@ -1,0 +1,14 @@
+ Õ Õ
+cqSupported:swbreak+
+cQStartNoAckMode
+c?
+cqXfer:features:read:target.xml:0,fff
+cqfThreadInfo
+cqsThreadInfo
+cqXfer:threads:read::0,100
+cqXfer:exec-file:read::0,100
+cg
+cp20
+cm1000,10
+cqHostInfo
+cqMemoryRegionInfo:1000
