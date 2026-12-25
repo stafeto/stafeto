@@ -11,6 +11,15 @@
 # The console, for the lines the scripts print.
 exec </dev/null >/dev/console 2>&1
 
+# The stamps of the boot timeline (`cargo xtask boot-timeline`, docs/boot-timeline.md): the
+# counter as /proc/uptime gives it, in steps of 10 ms.
+stamp() {
+    if read -r up _ 2>/dev/null </proc/uptime; then
+        echo "rc: stamp $1 $up"
+    fi
+}
+stamp begin
+
 # The account files. The image's copies of /etc/passwd, /etc/group and /etc/shadow are immutable
 # files of the file service, so `adduser`, `passwd` and the rest could not write them. The service
 # `datakey` (an image with a data volume) has placed the merge of the image's files with those
@@ -26,11 +35,13 @@ exec </dev/null >/dev/console 2>&1
         mv -f "/etc/$f.new" "/etc/$f"
     done
 )
+stamp accounts
 
 # The arguments of this file (the public key of the command line, where init took one) go
 # to each of them.
 for name in ec2-key boot-key dropbear landing web fast layer-time layer-cli; do
     if [ -f "/etc/rc.d/$name" ]; then
         ash "/etc/rc.d/$name" "$@"
+        stamp "$name"
     fi
 done
