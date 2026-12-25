@@ -1,0 +1,41 @@
+[package]
+name = "gdbstub"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+repository.workspace = true
+license = "GPL-3.0-or-later"
+description = "The debug stub of stafeto: the GDB remote protocol on standard input and output, over a debug session of the kernel"
+
+# What the stub decides, apart from the calls it makes: tested on the host.
+[lib]
+bench = false
+
+[[bin]]
+name = "gdbstub"
+test = false
+bench = false
+
+
+[features]
+# A deliberate break, caught by a host test: a program the stub started runs on
+# when the line is lost before the debugger let it run.
+break-gdbstub-start-runs-on = []
+# A program that does not reach its entry is left to run.
+break-gdbstub-entry-leaves = []
+# A deliberate break, caught by `cargo xtask debug-rule-breaks`: the idle limit counts while the
+# program runs as well.
+break-serial-idle = []
+
+[dependencies]
+abi = { path = "../../lib/abi" }
+gdbproto = { path = "../../lib/gdbproto" }
+proto-tty = { path = "../../proto/tty" }
+
+[target.'cfg(target_os = "none")'.dependencies]
+libc-ffi = { path = "../../tests/libc-ffi" }
+posix-abi = { path = "../../lib/posix-abi" }
+posix-crt = { path = "../../lib/posix-crt" }
+proto-process = { path = "../../proto/process" }
+proto-wire = { path = "../../proto/wire" }
+rt = { path = "../../lib/rt" }

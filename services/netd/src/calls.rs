@@ -531,7 +531,8 @@ impl Net {
                         feature = "profile",
                         feature = "probe",
                         feature = "trace",
-                        feature = "switch-response"
+                        feature = "switch-response",
+                        feature = "demand-record"
                     ))]
                     if name == opt::BUFFERED {
                         self.profile_due = true;

@@ -18,6 +18,7 @@ pub mod asid;
 pub mod backtrace;
 pub mod budget;
 pub mod console;
+pub mod cpus;
 pub mod debug;
 pub mod esr;
 pub mod frames;

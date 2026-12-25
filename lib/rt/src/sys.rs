@@ -1141,6 +1141,25 @@ pub fn debug_attach(
     Ok(returned(&x))
 }
 
+/// debug_attach with `copy` as the object of the copies of pages, whose
+/// handle has MAP_EXEC (abi::Call::DebugAttach).
+pub fn debug_attach_with_copy(
+    process: &Handle<Process>,
+    channel: &Handle<Channel>,
+    priority: u8,
+    copy: &Handle<Memory>,
+) -> Result<Handle<DebugSession>, Error> {
+    let args = [
+        process.raw().0,
+        channel.raw().0,
+        priority.into(),
+        0,
+        copy.raw().0,
+    ];
+    let x = call::<{ Call::DebugAttach.number() }>(&args)?;
+    Ok(returned(&x))
+}
+
 fn debug_control(
     session: &Handle<DebugSession>,
     action: u64,
@@ -1160,6 +1179,30 @@ pub fn debug_stop(session: &Handle<DebugSession>) -> Result<(), Error> {
 /// for thread `thread`, 0 and 0 for all threads.
 pub fn debug_resume(session: &Handle<DebugSession>, thread: u64, flags: u64) -> Result<(), Error> {
     debug_control(session, abi::DEBUG_RESUME, thread, flags)
+}
+
+/// debug_registers: the registers of thread `thread` of a stopped process
+/// (abi::DEBUG_REGS_GET or SET) between it and the data of the caller's
+/// message buffer. Returns the flags, abi::DEBUG_REGS_FP.
+pub fn debug_registers(
+    session: &Handle<DebugSession>,
+    thread: u64,
+    action: u64,
+) -> Result<u64, Error> {
+    let args = [session.raw().0, thread, action];
+    Ok(call::<{ Call::DebugRegisters.number() }>(&args)?[1])
+}
+
+/// debug_memory: `action` (abi::DEBUG_MEM_READ and the others) at
+/// `address` of the process, with a length or a page number `x3`.
+pub fn debug_memory(
+    session: &Handle<DebugSession>,
+    action: u64,
+    address: u64,
+    x3: u64,
+) -> Result<(), Error> {
+    let args = [session.raw().0, action, address, x3];
+    call::<{ Call::DebugMemory.number() }>(&args).map(drop)
 }
 
 /// object_info(DEBUG_EVENT): the event that waits, and where the process

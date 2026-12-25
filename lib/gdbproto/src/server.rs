@@ -109,7 +109,15 @@ struct Core {
     /// The debugger has asked a running process to stop and has no answer yet.
     interrupted: bool,
     no_ack: bool,
+    /// The line can spoil a packet: acknowledgements stay on.
+    keep_acks: bool,
+    /// The packets with a good checksum so far.
+    packets: u64,
     swbreak: bool,
+    /// The debugger takes `N`, the reply for "no resumed thread is left".
+    no_resumed: bool,
+    /// The debugger's last resume ran one thread and held the others.
+    alone: bool,
     done: bool,
 }
 
@@ -174,6 +182,8 @@ fn register(r: &Registers, n: u64) -> Option<([u8; 16], usize)> {
 }
 
 const REGISTERS: u64 = 68;
+/// The first of `v0`-`v31`, `fpsr` and `fpcr`.
+const FIRST_FP: u64 = 34;
 
 fn set_register(r: &mut Registers, n: u64, text: &[u8]) -> Option<()> {
     let (_, len) = register(r, n)?;
@@ -228,10 +238,26 @@ impl Server {
                 loop_at: (0, 0, 0, 0),
                 interrupted: false,
                 no_ack: false,
+                keep_acks: false,
+                packets: 0,
                 swbreak: false,
+                no_resumed: false,
+                alone: false,
                 done: false,
             },
         }
+    }
+
+    /// For a line that can spoil a packet (a serial line with a log on it):
+    /// the server does not offer to leave out acknowledgements and takes no
+    /// request for it.
+    pub fn keep_acks(&mut self) {
+        self.core.keep_acks = !cfg!(feature = "break-serial-no-acks");
+    }
+
+    /// The packets with a good checksum the debugger has sent.
+    pub fn packets(&self) -> u64 {
+        self.core.packets
     }
 
     /// Takes bytes from the debugger. What goes back is given to `link`.
@@ -261,11 +287,17 @@ impl Server {
                     }
                 }
                 Input::Packet => {
+                    self.core.packets = self.core.packets.wrapping_add(1);
                     if !self.core.no_ack {
                         link(b"+");
                     }
                     if self.core.run == Run::Stopped {
                         self.core.command(self.framer.payload(), target, link);
+                        // A resume took: the answer before it is old, and a
+                        // `-` while the program runs must not bring it back.
+                        if self.core.run != Run::Stopped {
+                            self.core.out.clear();
+                        }
                     }
                 }
             }
@@ -278,6 +310,18 @@ impl Server {
         if !self.core.done {
             self.core.stopped(stop, target, link);
         }
+    }
+
+    /// Text for the debugger's console while the program runs (an `O`
+    /// packet). A debugger of a program that stands takes none.
+    pub fn console(&mut self, text: &[u8], link: &mut dyn FnMut(&[u8])) {
+        if self.core.done || self.core.run == Run::Stopped {
+            return;
+        }
+        self.core.out.start();
+        self.core.out.byte(b'O');
+        self.core.out.hex(text);
+        self.core.send(link);
     }
 
     /// The line to the debugger is lost: the breakpoints come out and the
@@ -596,6 +640,7 @@ impl Core {
             return Err(BAD);
         }
         let every = acted == threads;
+        self.alone = !every;
         if let Event::End = self.event {
             // Whatever the command, the process was on its way out.
             let thread = self.report.thread;
@@ -670,6 +715,17 @@ impl Core {
 
     // Stops.
 
+    /// The bytes of register `n` of `r`, or `x` for one that is unknown.
+    fn value(&mut self, r: &Registers, n: u64, bytes: &[u8]) {
+        if r.no_fp && n >= FIRST_FP {
+            for _ in 0..2 * bytes.len() {
+                self.out.byte(b'x');
+            }
+        } else {
+            self.out.hex(bytes);
+        }
+    }
+
     fn stop_reply(&mut self, link: &mut dyn FnMut(&[u8])) {
         let report = self.report;
         self.out.start();
@@ -701,6 +757,12 @@ impl Core {
         event: Event,
         link: &mut dyn FnMut(&[u8]),
     ) {
+        self.stand(target, report, event);
+        self.stop_reply(link);
+    }
+
+    /// The process stands at `report`.
+    fn stand<T: Target>(&mut self, target: &mut T, report: Report, event: Event) {
         let _ = self.remove(target, None, STEP | OVER);
         self.run = Run::Stopped;
         self.interrupted = false;
@@ -708,7 +770,6 @@ impl Core {
         self.event = event;
         self.g_thread = report.thread;
         self.c_thread = None;
-        self.stop_reply(link);
     }
 
     /// A trap during a step that the server handles itself: a thread at a
@@ -825,7 +886,14 @@ impl Core {
             }
             Stop::ThreadEnded { thread } => {
                 let other = target.thread_after(None).unwrap_or(thread);
-                self.report(target, plain(signal::TRAP, other), Event::None, link);
+                let report = plain(signal::TRAP, other);
+                if self.alone && self.no_resumed {
+                    // The others are held, so no thread is left that runs.
+                    self.stand(target, report, Event::None);
+                    self.reply("N", link);
+                } else {
+                    self.report(target, report, Event::None, link);
+                }
             }
             Stop::Exiting { thread, code } => {
                 if code & 0x100 != 0 {
@@ -879,7 +947,7 @@ impl Core {
                 self.out.start();
                 for n in 0..REGISTERS {
                     if let Some((bytes, len)) = register(&r, n) {
-                        self.out.hex(bytes.get(..len).unwrap_or_default());
+                        self.value(&r, n, bytes.get(..len).unwrap_or_default());
                     }
                 }
                 self.send(link);
@@ -891,7 +959,15 @@ impl Core {
                 for n in 0..REGISTERS {
                     let (_, len) = register(&r, n).ok_or(BAD)?;
                     let (one, tail) = rest.split_at_checked(2 * len).ok_or(BAD)?;
-                    set_register(&mut r, n, one).ok_or(BAD)?;
+                    if r.no_fp && n >= FIRST_FP {
+                        // Unknown registers come back as they were shown, or
+                        // as zeros; any other value would be lost.
+                        if !one.iter().all(|&c| c == b'x' || c == b'0') {
+                            return Err(BAD);
+                        }
+                    } else {
+                        set_register(&mut r, n, one).ok_or(BAD)?;
+                    }
                     rest = tail;
                 }
                 if !rest.is_empty() {
@@ -906,7 +982,7 @@ impl Core {
                 target.registers(self.g_thread, &mut r)?;
                 let (bytes, len) = register(&r, n).ok_or(BAD)?;
                 self.out.start();
-                self.out.hex(bytes.get(..len).ok_or(BAD)?);
+                self.value(&r, n, bytes.get(..len).ok_or(BAD)?);
                 self.send(link);
             }
             b'P' => {
@@ -914,6 +990,9 @@ impl Core {
                 let n = number(n).ok_or(BAD)?;
                 let mut r = Registers::default();
                 target.registers(self.g_thread, &mut r)?;
+                if r.no_fp && n >= FIRST_FP {
+                    return Err(BAD);
+                }
                 set_register(&mut r, n, value).ok_or(BAD)?;
                 target.set_registers(self.g_thread, &r)?;
                 self.reply("OK", link);
@@ -1055,8 +1134,11 @@ impl Core {
         target: &mut T,
         link: &mut dyn FnMut(&[u8]),
     ) -> Result<(), Fault> {
-        const HOST: &str = "triple:616172636836342d756e6b6e6f776e2d6e6f6e652d656c66;\
-                            endian:little;ptrsize:8;";
+        // The triple names the architecture alone. lldb takes a symbol file
+        // whose triple agrees with this one, and the programs are linked with
+        // the ABI byte of Linux in their ELF header, so a named system would
+        // make lldb drop them.
+        const HOST: &str = "triple:61617263683634;endian:little;ptrsize:8;";
         if let Some(id) = p.strip_prefix(b"qThreadStopInfo") {
             let thread = Self::thread(target, id)?;
             if thread == self.report.thread {
@@ -1073,17 +1155,25 @@ impl Core {
         let (name, args) = split(p, b':').unwrap_or((p, b""));
         match name {
             b"qSupported" => {
-                self.swbreak = args.split(|&c| c == b';').any(|f| f == b"swbreak+");
+                let offers = |name: &[u8]| args.split(|&c| c == b';').any(|f| f == name);
+                self.swbreak = offers(b"swbreak+");
+                self.no_resumed = offers(b"no-resumed+");
                 self.out.start();
                 self.out.text("PacketSize=");
                 self.out.number(PACKET_MAX as u64);
                 self.out.text(
                     ";qXfer:features:read+;qXfer:threads:read+;qXfer:exec-file:read+\
-                     ;vContSupported+;swbreak+;QStartNoAckMode+",
+                     ;vContSupported+;swbreak+",
                 );
+                if !self.keep_acks {
+                    self.out.text(";QStartNoAckMode+");
+                }
+                if self.no_resumed {
+                    self.out.text(";no-resumed+");
+                }
                 self.send(link);
             }
-            b"QStartNoAckMode" => {
+            b"QStartNoAckMode" if !self.keep_acks => {
                 self.reply("OK", link);
                 self.no_ack = true;
             }
@@ -1091,6 +1181,16 @@ impl Core {
                 self.out.start();
                 self.out.text("QC");
                 self.out.number(self.g_thread.wrapping_add(1));
+                self.send(link);
+            }
+            // The barrier of the filter of a serial line: the number comes
+            // back, after the answers to what came before.
+            b"qStafetoSync" => {
+                self.out.start();
+                self.out.text("sync:");
+                for &digit in args.iter().take(8) {
+                    self.out.byte(digit);
+                }
                 self.send(link);
             }
             b"qAttached" => {

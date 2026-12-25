@@ -565,6 +565,18 @@ pub fn attrs(m: NonNull<Memory>, access: Access) -> Attrs {
     }
 }
 
+/// Whether the pages of `m`, which the caller holds, are RAM that programs
+/// reach through the cache: no device window and no uncached block. The
+/// debugger reads and writes such pages alone, and shows copies from them.
+pub fn is_plain(m: NonNull<Memory>) -> bool {
+    // SAFETY: the caller holds a reference to the object; only the field is
+    // read.
+    !matches!(
+        unsafe { &(*m.as_ptr()).backing },
+        Backing::Device { .. } | Backing::Contiguous { uncached: true, .. }
+    )
+}
+
 /// The frame of page `i` of `m`, a whole object that the caller holds
 /// (spec 7.4): mem_map shows it at a page of a program. At most two reads
 /// of the nodes of its list, through the linear map.
