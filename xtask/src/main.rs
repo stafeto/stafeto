@@ -20390,7 +20390,8 @@ fn ci_lints() -> Result<(), String> {
         "posix-process-service",
         "--features",
         "break-debug-any-uid,break-debug-ancestor,break-debug-group,break-debug-loading,break-debug-init-started,\
-         break-debug-second-session,break-debug-fifth-session",
+         break-debug-second-session,break-debug-fifth-session,break-debug-stop-at-image,\
+         break-debug-stop-orphan",
         "--target",
         PROGRAM_TARGET,
         "--",
