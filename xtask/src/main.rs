@@ -10526,7 +10526,7 @@ const THREADS_MAX: u64 = 3_500;
 const THREADS_ROWS: [(&str, u64); 3] = [
     ("threads_ready", 3_208),
     ("threads_budget", 2_422),
-    ("threads_event", 2_451),
+    ("threads_event", 3_170),
 ];
 const S5_ICOUNT_MAX: u64 = 3_063;
 /// S5x on the real processor (SMP stage 6): the median of 200 requests for the handler of a

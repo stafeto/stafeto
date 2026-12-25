@@ -29,7 +29,7 @@ const THREADS_PORTION: usize = 12;
 const WAIT_UNITS: usize = 2;
 
 /// The units a budget adds to the end of its thread: the scheduler lets it go
-/// and its binding's reference goes, about 250 instructions more.
+/// and its binding's reference goes, about 110 instructions more.
 const BUDGET_UNITS: usize = if cfg!(feature = "break-threads-budget-weight") {
     0
 } else {
