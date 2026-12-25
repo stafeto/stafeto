@@ -48,7 +48,7 @@ pub(crate) const EXCEPTIONS: &[(&str, &str, &str)] = &[
         "the kernels the steps share, and the disassembly of the shipping kernel",
     ),
     (
-        "main.rs",
+        "tests.rs",
         "each_kind_of_test_build_has_an_el0_image",
         "a host test of the variants",
     ),
