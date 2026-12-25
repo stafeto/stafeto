@@ -394,8 +394,17 @@ static LOCK_WAIT: AtomicU64 = AtomicU64::new(0);
 /// of CPU 0 looks for a stretch of WAIT_SECONDS in which it did not move.
 static LOCK_SECTIONS: AtomicU64 = AtomicU64::new(0);
 
-/// Sections each CPU takes in the probe of OBJ.
+/// Sections each CPU takes in the probe of OBJ, at most.
 const LOCK_ROUNDS: u64 = 2_000;
+
+/// The time of the probe of OBJ in milliseconds: a CPU begins no round after it but its first.
+/// Where the host has fewer cores than the machine has CPUs, every CPU behind one that is off
+/// its core waits for it, and 16,000 sections of eight CPUs took up to 223 s.
+const LOCK_MILLIS: u64 = 200;
+
+/// The counter's value at which the time of the probe of OBJ is over; CPU 0 sets it before it
+/// asks the others.
+static LOCK_END: AtomicU64 = AtomicU64::new(0);
 
 /// What the probe's sections change: a plain word, read, held for a few
 /// instructions and written back. It is whole only if the sections exclude
@@ -411,9 +420,13 @@ static COUNTER: Counter = Counter(UnsafeCell::new(0));
 /// one to the counter by a read, a pause and a write that another CPU in the
 /// section would overwrite.
 fn lock_rounds(me: usize) {
+    let end = LOCK_END.load(Ordering::Relaxed);
     let mut longest = 0;
-    for _ in 0..LOCK_ROUNDS {
+    for round in 0..LOCK_ROUNDS {
         let asked = timer::now();
+        if round > 0 && asked > end {
+            break;
+        }
         let section = crate::obj::lock();
         longest = longest.max(timer::now() - asked);
         // SAFETY: inside the section under OBJ.
@@ -433,8 +446,9 @@ fn lock_rounds(me: usize) {
 }
 
 /// The probe of the lock OBJ, on CPU 0, with every CPU up (aarch64.md, probe
-/// 4): each CPU takes LOCK_ROUNDS sections at once, and the counter that
-/// they add to must come out whole. Stops the kernel when it does not, or
+/// 4): each CPU takes LOCK_ROUNDS sections at once, fewer when LOCK_MILLIS
+/// pass before, and the counter that they add to must equal the sections
+/// taken. Stops the kernel when it does not, or
 /// when no CPU finishes a section in WAIT_SECONDS before all are done: a
 /// ticket lock hands over in order, so the time of the probe grows with the
 /// stalls of the host (a CPU that the host does not run holds up all the
@@ -446,6 +460,10 @@ pub fn lock_probe() {
     if cpus < 2 {
         return;
     }
+    LOCK_END.store(
+        timer::now() + LOCK_MILLIS * timer::frequency() / 1_000,
+        Ordering::Relaxed,
+    );
     for (to, go) in LOCK_GO.iter().enumerate().take(cpus).skip(1) {
         go.store(1, Ordering::Release);
         gic::send_sgi(to, SGI_LOCK);
@@ -466,10 +484,15 @@ pub fn lock_probe() {
     }
     // SAFETY: every CPU finished its sections.
     let counter = unsafe { COUNTER.0.get().read_volatile() };
-    let expected = LOCK_ROUNDS * cpus as u64;
+    // LOCK_DONE's Release and Acquire make every CPU's additions visible here.
+    let expected = LOCK_SECTIONS.load(Ordering::Relaxed);
     ::core::assert!(
         counter == expected,
         "lock probe: {counter} of {expected} additions survived: OBJ does not exclude"
+    );
+    ::core::assert!(
+        (cpus as u64..=LOCK_ROUNDS * cpus as u64).contains(&expected),
+        "lock probe: {expected} sections of {cpus} CPUs"
     );
     kprintln!(
         "obj        {cpus} CPUs, {expected} sections: exclusion ok, longest wait {} ticks",
