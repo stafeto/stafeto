@@ -3125,6 +3125,7 @@ mod tests {
                     limit - u64::from(literal.starts_with("guard:"))
                 }
                 "CHUNK" => kcore::handles::CHUNK as u64,
+                "DRAIN_BATCH" => kernel("cmd", "DRAIN_BATCH"),
                 "MAX_MAPPINGS" => u64::from(abi::MAX_MAPPINGS),
                 "MAX_THREADS" => u64::from(abi::MAX_THREADS),
                 "MAX_CPUS" => cpus,
