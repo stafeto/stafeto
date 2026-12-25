@@ -3054,7 +3054,9 @@ commands:
   abi       the fingerprint of the ABI of the packages against packages/abi.txt (`--check`, `--update`,
             `--freeze`, `--explain`; `--release` wants a frozen series; docs/packages.md)
   pkg-repro build every package twice from scratch and compare what they install (a runner: probe.yml)
-  pkg-ci    pkg-build, repo, abi, pkg-identity and dist-licenses in a row (the job `pkg` of CI)
+  pkg-ci [index]
+            pkg-build, repo, abi, pkg-identity and dist-licenses in a row (the job `pkg` of CI);
+            `index` leaves out dist-licenses, which has a share of its own on GitHub
   init-reserve  build the programs of the base table that restart and check that the largest
             need of a restart, DMA objects included, fits INIT_RESERVE_PAGES
   netd-quota  build the network service and check that the quota of its records
@@ -3917,7 +3919,7 @@ fn main() {
         Some("repo") => repo::command(&args[1..]),
         Some("pkg-identity") => pkg_probes::identity(),
         Some("dist-licenses") => pkg_probes::dist_licenses(),
-        Some("pkg-ci") => pkg_probes::ci(),
+        Some("pkg-ci") => pkg_probes::ci(args.get(1).map(String::as_str)),
         Some("abi") => abi_fingerprint::command(&args[1..]),
         Some("pkg-sign") => pkg_sign::sign_command(&args[1..]),
         Some("image-repack") => pkg_sign::repack_command(&args[1..]),
@@ -14058,6 +14060,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job(budget_hog::PARTS[6].0, budget_hog::PARTS[6].1),
         job(budget_hog::PARTS[7].0, budget_hog::PARTS[7].1),
         job(budget_hog::PARTS[8].0, budget_hog::PARTS[8].1),
+        job(budget_hog::PARTS[9].0, budget_hog::PARTS[9].1),
         job("posix-poll", posix_poll_probe),
         job("posix-poll breaks", posix_poll_breaks),
         job("posix-resources breaks 1", || posix_resources_breaks(0)),
