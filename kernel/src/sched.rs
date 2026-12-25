@@ -540,8 +540,8 @@ pub fn serve_wake(t: NonNull<Thread>) {
 
 /// LEVEL and BOOST, served by the CPU of the thread, under OBJ: the new
 /// level, then the boost, then the slot of a thread that waits follows its
-/// level in its queue (`channel::requeue`), and the rise goes on along the
-/// chain of requests.
+/// level in its queue, and a rise goes on along the chain of requests
+/// (`channel::requeue_after_command`).
 pub fn serve_level(t: NonNull<Thread>) {
     crate::obj::assert_held();
     // What was asked goes whether or not the thread ended meanwhile: its
@@ -551,6 +551,8 @@ pub fn serve_level(t: NonNull<Thread>) {
         return;
     }
     let now = timer::now();
+    // SAFETY: the thread is alive and of this CPU.
+    let before = unsafe { t.as_ref() }.priority();
     let waits = locked(|k| {
         // SAFETY: as above; the scheduler's threads are alive.
         unsafe {
@@ -570,7 +572,7 @@ pub fn serve_level(t: NonNull<Thread>) {
                 let (level, ceiling) = kcore::sched::unpack_boost(boost);
                 k.s.boost(t, level, ceiling, true);
             }
-            channel::requeue(t, k)
+            channel::requeue_after_command(t, k, t.as_ref().priority() > before)
         }
     });
     if let Some(w) = waits {

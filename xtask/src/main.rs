@@ -1742,12 +1742,15 @@ const OVERFLOW_PROBE_FN: &str = "karch::probe::recurse";
 /// image of the kernel tests (`Variant::el0_half`) must have run.
 const EL0_LAST_TEST: &str = "el0_tests_return_their_objects";
 const CALLS_LAST_TEST: &str = "device_tree_matches_qemu_virt";
-const ICOUNT_TESTS: [&str; 21] = [
+const ICOUNT_TESTS: [&str; 24] = [
     "virtual_time_counts_instructions",
     "memory_portions_are_measured",
     "teardown_portions_are_measured",
     "timer_firing_is_measured",
     "budget_firing_is_measured",
+    "budget_chain_firing_is_measured",
+    "budget_reply_chain_firing_is_measured",
+    "lift_walks_are_measured",
     "budget_notice_firing_is_measured",
     "reply_receive_is_measured",
     "lone_round_robin_thread_is_not_switched",
@@ -2337,6 +2340,14 @@ enum Variant {
     /// (`break-requeue-no-holder-lift`): the kernel test of a replenished
     /// client in the queue must catch it.
     RequeueNoHolderLiftTest,
+    /// A lift that goes on past a thread it did not raise
+    /// (`break-lift-no-rise`): the kernel test of the cycle between two CPUs
+    /// must catch it.
+    LiftNoRiseTest,
+    /// The replenishment of a budget that weighs what a timer does in a
+    /// portion of firings (`break-fire-lift-weight`): the kernel test of the
+    /// thread at 63 must catch it.
+    FireLiftWeightTest,
     /// A stint that begins at the decision and runs through the entries for
     /// interrupts (`break-stint-visit`): the test init's overrun test must
     /// catch it (`budget-breaks`).
@@ -2405,7 +2416,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 134] = [
+    const ALL: [Variant; 136] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2519,6 +2530,8 @@ impl Variant {
         Variant::BudgetOverrunSilentTest,
         Variant::BudgetBlockedNoEventTest,
         Variant::RequeueNoHolderLiftTest,
+        Variant::LiftNoRiseTest,
+        Variant::FireLiftWeightTest,
         Variant::StintVisitBreak,
         Variant::BudgetUnbindKeepsTest,
         Variant::NoticeHolderKeepsTest,
@@ -2661,6 +2674,8 @@ impl Variant {
             Variant::BudgetOverrunSilentTest => Some("ktest,break-budget-overrun-silent"),
             Variant::BudgetBlockedNoEventTest => Some("ktest,break-budget-blocked-no-event"),
             Variant::RequeueNoHolderLiftTest => Some("ktest,break-requeue-no-holder-lift"),
+            Variant::LiftNoRiseTest => Some("ktest,break-lift-no-rise"),
+            Variant::FireLiftWeightTest => Some("ktest,break-fire-lift-weight"),
             Variant::StintVisitBreak => Some("break-stint-visit"),
             Variant::BudgetUnbindKeepsTest => Some("ktest,break-budget-unbind-keeps"),
             Variant::NoticeHolderKeepsTest => Some("ktest,break-notice-holder-keeps"),
@@ -2825,6 +2840,8 @@ impl Variant {
             Variant::BudgetOverrunSilentTest => "stafeto-ktest-budget-overrun-silent",
             Variant::BudgetBlockedNoEventTest => "stafeto-ktest-budget-blocked-no-event",
             Variant::RequeueNoHolderLiftTest => "stafeto-ktest-requeue-no-holder-lift",
+            Variant::LiftNoRiseTest => "stafeto-ktest-lift-no-rise",
+            Variant::FireLiftWeightTest => "stafeto-ktest-fire-lift-weight",
             Variant::StintVisitBreak => "stafeto-stint-visit-break",
             Variant::BudgetUnbindKeepsTest => "stafeto-ktest-budget-unbind-keeps",
             Variant::NoticeHolderKeepsTest => "stafeto-ktest-notice-holder-keeps",

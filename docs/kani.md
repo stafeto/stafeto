@@ -28,7 +28,7 @@ The nightly workflow installs Kani and runs `cargo xtask kani` in `nightly-stres
 | `refund_through_conserves` | One late refund from any valid balance, open or closed, all u64 limits and amounts; the parent holds `limit - returned` before and after. | 2 | 2.32 |
 | `quota_closure` | One parent grant, two charge attempts each followed by a valid refund, free return, rejected charge, partial and remaining refunds, final return. Repeat both returns to check idempotence. All u64 grants and request sizes. | 3 | 0.37 |
 
-Run `cargo kani -p kcore --features FEATURE --harness HARNESS` for each deliberate break. `break-budget-full-queue-delay` passed the original checks for length and total amount. It now fails `bounded_replenishments` at `capacity(now) == c - used` (#744). Both `break-budget-merge-always` and `break-budget-short-period` fail the tick-distance assertion in `foreground_windows`.
+Run `cargo kani -p kcore --features FEATURE --harness HARNESS` for each deliberate break. `break-budget-full-queue-delay` passed the original checks for length and total amount. It now fails `bounded_replenishments` at `capacity(now) == c - used` (#744). Both `break-budget-merge-always` and `break-budget-short-period` fail the tick-distance assertion in `foreground_windows`. `break-budget-blocked-no-event` fails its assertion that the event of a budget that ran out at a block stands at the head.
 
 ## Extended checks
 

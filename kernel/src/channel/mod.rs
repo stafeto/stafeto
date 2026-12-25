@@ -54,9 +54,12 @@ mod message;
 mod source;
 
 #[cfg(feature = "ktest")]
+pub use message::LIFT_STEPS;
+#[cfg(feature = "ktest")]
 pub use message::hold_notice;
 pub use message::{
-    Via, Wait, cancel, pay_loan, raise, receive, reply, reply_on, requeue, send, withdraw,
+    Via, Wait, cancel, pay_loan, raise, receive, reply, reply_on, requeue, requeue_after_command,
+    send, withdraw,
 };
 pub use source::{Owner, Source, notify};
 

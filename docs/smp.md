@@ -33,6 +33,13 @@ bounded, and how to measure them.
 - Scheduling is partitioned and fixed-priority: a thread has a CPU mask, by
   default its creator's CPU, and the kernel does not balance. A service on
   another CPU than its client runs at the client's level (a command lifts it).
+- A lift follows the chain of requests: from a client to the thread that serves
+  it, and from a sender in a channel's queue to the thread that holds the
+  channel's last request. It goes on past a thread only when it raised that
+  thread's level, on the CPU it started on and on each CPU a command takes it
+  to. Each step raises a level, so a lift ends on any number of CPUs, also over
+  senders that wait on each other in a cycle. One CPU takes at most 8 steps of
+  a lift before it ends.
 
 ## Limits
 
@@ -83,6 +90,20 @@ the second; a thread that leaves the call or enters with another number gives
 the child up, silently, at its own priority. `wcet bound` counts the takes on the paths no test reaches (k_static, docs/wcet.md) and
 refuses a kernel with a path that takes `OBJ` twice. S5_N = S5 + (N - 1) *
 `OBJ_HOLD_MAX`.
+
+A section that can lift several chains counts them by weight, so that its hold
+stays under `OBJ_HOLD_MAX`. A portion of the firing of a level has
+`FIRE_PORTION` units; a timer takes 1 and the replenishment of a budget, which
+can lift a chain, takes `LIFT_WEIGHT` = 5, so a portion holds one lift at most
+and three timers beside it. Chains are never cut. The measured worst portion,
+three timers and a budget with a notification whose lift walks 8 holders,
+holds `OBJ` for 3,006 instructions (`budget chain firing ticks`).
+
+Known excess (stafeto#1302): a batch of commands from other CPUs
+(`cmd::serve_batch`) counts no weight yet. Eight `LEVEL` or `BOOST` commands,
+each lifting a chain of 8 holders, hold `OBJ` for 15,226 instructions in one
+section. The B_N above do not hold for a system whose programs build such
+chains across CPUs.
 
 A service on another CPU than its client runs at the client's level, a
 distributed inheritance: the response time R of the client adds the

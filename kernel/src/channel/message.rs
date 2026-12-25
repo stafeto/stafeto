@@ -968,8 +968,30 @@ pub unsafe fn cancel(t: NonNull<Thread>, k: &mut Locked<'_>) -> Option<Via> {
 /// As for `withdraw`.
 pub unsafe fn requeue(t: NonNull<Thread>, k: &mut Locked<'_>) -> Option<Wait> {
     // SAFETY: the caller's promise.
+    unsafe { requeue_lifting(t, k, true) }
+}
+
+/// `requeue` of a thread for which a command of another CPU came (BOOST,
+/// LEVEL): the slot follows the level, and the lift goes on along the chain
+/// only when the command raised the level (`rose`, spec 6.6, docs/smp.md).
+///
+/// # Safety
+/// As for `requeue`.
+pub unsafe fn requeue_after_command(
+    t: NonNull<Thread>,
+    k: &mut Locked<'_>,
+    rose: bool,
+) -> Option<Wait> {
+    // SAFETY: the caller's promise.
+    unsafe { requeue_lifting(t, k, rose || cfg!(feature = "break-lift-no-rise")) }
+}
+
+/// # Safety
+/// As for `requeue`.
+unsafe fn requeue_lifting(t: NonNull<Thread>, k: &mut Locked<'_>, lift: bool) -> Option<Wait> {
+    // SAFETY: the caller's promise.
     let waits = unsafe { move_slot(t, k) };
-    if let Some(Wait::Reply(_) | Wait::Send(_)) = waits {
+    if let (true, Some(Wait::Reply(_) | Wait::Send(_))) = (lift, waits) {
         // The break: a sender that rose in its queue leaves the holder of
         // the channel where it was.
         let holders = !cfg!(feature = "break-requeue-no-holder-lift") && queue_lifts();
@@ -1012,6 +1034,11 @@ unsafe fn serving(client: NonNull<Thread>, k: &Locked<'_>) -> Option<NonNull<Thr
     }
 }
 
+/// The threads that lifts have asked to raise, for the tests that bound a
+/// lift over a cycle.
+#[cfg(feature = "ktest")]
+pub static LIFT_STEPS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
 /// The thread `from` waits at a level its server has to work at: it was
 /// raised while it waited (`requeue`), or it has just queued a request
 /// (`send`). One walk goes along the chain of requests. From a client that
@@ -1020,8 +1047,11 @@ unsafe fn serving(client: NonNull<Thread>, k: &Locked<'_>) -> Option<NonNull<Thr
 /// of the channel (`queue_holder`), when `holders` says so. Each thread of the
 /// chain works at the level of the one before it at least, under its own
 /// ceiling, as at `accept`, and its slot follows its new level. The walk
+/// goes on past a thread only when the lift raised its level, so that a cycle
+/// of senders ends: each step raises a thread, and there are 64 levels. It
 /// takes LIFT_DEPTH threads at most. A thread of another CPU takes the command
-/// BOOST, and its CPU goes on from it. Returns the wait the first of the
+/// BOOST, and its CPU goes on from it by the same rule, when the command
+/// raised the thread (`requeue_after_command`). Returns the wait the first of the
 /// chain moved in, for `raise` after OBJ. O(LIFT_DEPTH).
 ///
 /// # Safety
@@ -1044,9 +1074,16 @@ unsafe fn lift_servers(
             let Some(server) = server else {
                 break;
             };
+            #[cfg(feature = "ktest")]
+            LIFT_STEPS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            // The level of a thread of another CPU is that CPU's to read.
+            let before = sched::is_local(server).then(|| server.as_ref().priority());
             if !sched::boost(k, server, from.as_ref().priority(), ceiling(server)) {
                 // The CPU of the server raises it, moves its slot and goes
                 // on along the chain (sched::serve_level).
+                break;
+            }
+            if before == Some(server.as_ref().priority()) && !cfg!(feature = "break-lift-no-rise") {
                 break;
             }
             let waits = move_slot(server, k);

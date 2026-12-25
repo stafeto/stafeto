@@ -563,6 +563,16 @@ fn kernel_breaks() -> Result<(), String> {
             "a sender that rises in the queue and lifts no holder",
         ),
         (
+            Variant::LiftNoRiseTest,
+            "a_lift_over_a_cycle_between_two_cpus_ends",
+            "a lift that goes round a cycle of two CPUs",
+        ),
+        (
+            Variant::FireLiftWeightTest,
+            "a_thread_at_63_runs_between_the_firings_of_budgets",
+            "a portion of firings that takes more than one budget",
+        ),
+        (
             Variant::BudgetOverrunSilentTest,
             "an_overrun_posts_one_notification_for_each_period",
             "an overrun that posts nothing to the budget's place",
@@ -639,7 +649,15 @@ fn kernel_breaks() -> Result<(), String> {
         ),
     ] {
         let a = build(variant)?;
-        let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
+        // The cycle of the lift needs a second CPU.
+        let cpus = if variant == Variant::LiftNoRiseTest {
+            2
+        } else {
+            qemu::cpus()
+        };
+        let mut cmd = qemu::on_cpus(cpus, || {
+            qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image))
+        });
         cmd.args(qemu::HEADLESS);
         let o = qemu::run_until(cmd, Duration::from_secs(300), None)?;
         let report = qemu::parse_report(&o.lines);
@@ -704,6 +722,7 @@ fn host_breaks() -> Result<(), String> {
         "break-budget-early-replenish",
         "break-budget-full-queue-delay",
         "break-budget-blocked-no-event",
+        "break-fire-lift-weight",
     ] {
         let out =
             std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
