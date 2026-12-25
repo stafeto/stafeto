@@ -91,9 +91,9 @@ const SILENCE_KEEPALIVES: u64 = 6;
 /// The code the service ends with when the device cannot be recovered (three failed resets
 /// in a minute); init stops the device and starts the service again.
 const FAILED: u64 = 8;
-/// The MSI-X table lies at this offset of BAR 0 on the ENA (`iomem` and the capability of
-/// the t4g.small).
-const MSIX_TABLE_OFFSET: u32 = 0x2000;
+/// The windows over the MSI-X table and its pending bit array, where they lie outside BAR 0.
+const MSIX_AT: usize = 0x10_4000_0000;
+const MSIX_PBA_AT: usize = 0x10_5000_0000;
 /// The vectors the service uses: the admin one and the pair's.
 const VECTORS: u16 = 2;
 /// The notification bit that wakes the admin thread.
@@ -208,8 +208,12 @@ pub struct Hw {
     bar: Bar,
     msi: [Option<(u64, u32)>; 2],
     msix_at: Option<usize>,
-    /// The pending bit array of the vectors: its offset in BAR 0.
-    pba: Option<u32>,
+    /// The window that holds the MSI-X table (BAR 0, or the one init gave over its pages) and
+    /// the offset of the table in it.
+    table: Bar,
+    table_at: u32,
+    /// The pending bit array of the vectors: the window that holds it and its offset there.
+    pba: Option<(Bar, u32)>,
     /// The window of BAR 2 for the queue of sending in the device, mapped at `LLQ_AT`, when the
     /// row `llq 1` is in `netd.conf` and init gave the window (its length in bytes).
     llq: Option<usize>,
@@ -221,6 +225,14 @@ fn relaxed_ns() -> u64 {
 }
 
 impl Platform for Hw {
+    fn table_read32(&self, offset: u32) -> u32 {
+        self.table.read32(offset)
+    }
+
+    fn table_write32(&self, offset: u32, value: u32) {
+        self.table.write32(offset, value);
+    }
+
     fn read32(&self, offset: u32) -> u32 {
         self.bar.read32(offset)
     }
@@ -320,13 +332,24 @@ fn heartbeat(parent: &Handle<Channel>) {
     let _ = sys::send(parent, &proto_init::Method::Heartbeat.header().bytes());
 }
 
-/// The messages of the vectors, the place of the capability in the page of the function and
-/// the offset of the pending bit array.
-type MsiPlan = ([Option<(u64, u32)>; 2], Option<usize>, Option<u32>);
+/// The messages of the vectors, the place of the capability in the page of the function, and
+/// where the table and the pending bit array are reached.
+type MsiPlan = (
+    [Option<(u64, u32)>; 2],
+    Option<usize>,
+    Option<netd::enawire::MsixPlaces>,
+);
 
 /// The messages of the vectors from the bindings, and whether the table can be used: the
-/// capability must be where the driver writes (BAR 0, offset 0x2000) and hold both vectors.
-fn msi_plan(irq: &[Option<Handle<Interrupt>>; 2]) -> MsiPlan {
+/// capability must hold both vectors and name pages that a window holds (`bar`, `msix` and
+/// `pba` are the lengths of the windows the service has). Where interrupts cannot be set up,
+/// one line says why and the service polls.
+fn msi_plan(
+    irq: &[Option<Handle<Interrupt>>; 2],
+    bar: u64,
+    msix_len: Option<u64>,
+    pba_len: Option<u64>,
+) -> MsiPlan {
     let none = ([None, None], None, None);
     // SAFETY: the page of the function is mapped at ECAM_AT as device memory; the offsets the
     // capability list gives are inside it (`pci::msix` stops at 48 capabilities).
@@ -335,10 +358,17 @@ fn msi_plan(irq: &[Option<Handle<Interrupt>>; 2]) -> MsiPlan {
         rt::println!("ena: no MSI-X capability: polling");
         return none;
     };
-    if let Err(why) = netd::enawire::msix_table(&msix, MSIX_TABLE_OFFSET, VECTORS) {
-        rt::println!("ena: the MSI-X table is not where the driver writes: {why}: polling");
-        return none;
-    }
+    let places = match netd::enawire::msix_places(&msix, VECTORS, bar, msix_len, pba_len) {
+        Ok(places) => places,
+        Err(why) => {
+            rt::println!(
+                "ena: the MSI-X table (BAR {} offset {:#x}) is out of reach: {why}: polling",
+                msix.bar,
+                msix.offset
+            );
+            return none;
+        }
+    };
     let mut messages = [None, None];
     for (v, binding) in irq.iter().enumerate() {
         let Some(binding) = binding else {
@@ -353,11 +383,7 @@ fn msi_plan(irq: &[Option<Handle<Interrupt>>; 2]) -> MsiPlan {
             }
         }
     }
-    (
-        messages,
-        Some(msix.at),
-        (msix.pba_bar == 0).then_some(msix.pba_offset),
-    )
+    (messages, Some(msix.at), Some(places))
 }
 
 /// Waits (at most `MAPPED_LIMIT_NS`, with a heartbeat on the way) until the ITS has run the
@@ -405,8 +431,8 @@ fn say_msix(hw: &Hw, irq: &[Option<Handle<Interrupt>>; 2]) {
     let command = unsafe { rt::mmio::read32(ECAM_AT + 4) };
     rt::println!("ena: msix cap {head:#x} command {command:#x}");
     for v in 0..2u32 {
-        let base = MSIX_TABLE_OFFSET + 16 * v;
-        let words = [0, 4, 8, 12].map(|o| hw.bar.read32(base + o));
+        let base = hw.table_at + 16 * v;
+        let words = [0, 4, 8, 12].map(|o| hw.table.read32(base + o));
         let lpi = irq[v as usize]
             .as_ref()
             .and_then(|b| sys::irq_info(b).ok())
@@ -596,9 +622,12 @@ impl Admin {
                 .map_or(0, |info| info.gate_closes)
         });
         // The pending bits of the vectors: set while an interrupt is held back by a mask.
-        if let Some(pba) = self.ena.platform().pba {
-            let bar = self.ena.platform().bar;
-            rt::println!("ena: pba {:#x} {:#x}", bar.read32(pba), bar.read32(pba + 4));
+        if let Some((window, at)) = self.ena.platform().pba {
+            rt::println!(
+                "ena: pba {:#x} {:#x}",
+                window.read32(at),
+                window.read32(at + 4)
+            );
         }
         rt::println!(
             "ena: stats irq0 {} irq1 {} rx by irq {} timer {} other {} keepalive {} resets {} rx_drops {} rx_overruns {} tx_missing {} tx_late {} resets_miss_tx {} gate_closes {} {}",
@@ -652,7 +681,8 @@ impl Admin {
 /// admin structures and the queues) and `net` (the buffers), their physical addresses the
 /// first two words of the record's own arguments, the windows `bar` (BAR 0) and `ecam` (the
 /// page of the function, whose revision byte picks the way registers are read) and the
-/// bindings `irq0` and `irq1` of the two vectors.
+/// bindings `irq0` and `irq1` of the two vectors. Where the MSI-X table and its pending bit
+/// array lie outside BAR 0, the start data holds windows over them (`msix`, `msixpba`).
 pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
     let Ok(net_object) = s.take::<Memory>("net") else {
         return NO_START_DATA;
@@ -660,6 +690,10 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
     // The window of BAR 2 for the queue in the device and the device of MSI that pins memory to it,
     // when init's table gave them (a record with a prefetchable BAR 2).
     let llq_object = s.take::<Memory>("llq").ok();
+    // The windows over the MSI-X table and its pending bit array, when init's table gave them
+    // (a function that keeps them outside BAR 0).
+    let msix_object = s.take::<Memory>("msix").ok();
+    let pba_object = s.take::<Memory>("msixpba").ok();
     // The device of MSI that pins the memory of the consumers' rings for the device: the service
     // keeps a copy with the one right it uses (MANAGE) for as long as it lives.
     let msi_raw = s
@@ -769,7 +803,16 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
     // revision and class word. Memory decoding and bus mastering were turned on by init when
     // it started this instance.
     let revision = unsafe { rt::mmio::read32(ECAM_AT + 8) } as u8;
-    let (messages, msix_at, pba) = msi_plan(&irq);
+    // Each window of the start data, mapped where it lies; None for one the service has not.
+    let mapped = |object: &Option<Handle<Memory>>, va: usize| {
+        let object = object.as_ref()?;
+        let len = sys::memory_info(object).ok()?.size;
+        sys::mem_map(&s.process, object, 0, len, va, rw).ok()?;
+        Some(len)
+    };
+    let msix_len = mapped(&msix_object, MSIX_AT);
+    let pba_len = mapped(&pba_object, MSIX_PBA_AT);
+    let (messages, msix_at, places) = msi_plan(&irq, bar_len, msix_len, pba_len);
     let msi = msix_at.is_some();
     if msix_at.is_some() {
         wait_mapped(&irq, &s.parent, &admin_channel, &admin_timer);
@@ -794,15 +837,27 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
     } else {
         None
     };
-    let hw = Hw {
-        bar: {
-            // SAFETY: BAR 0 is mapped at BAR_AT for `bar_len` bytes (the window of init's
-            // table).
-            unsafe { Bar::new(BAR_AT, bar_len as usize) }
+    // SAFETY: BAR 0 is mapped at BAR_AT for `bar_len` bytes (the window of init's table).
+    let bar = unsafe { Bar::new(BAR_AT, bar_len as usize) };
+    let window = |holds: netd::enawire::Holds| match holds {
+        netd::enawire::Holds::Bar => bar,
+        // SAFETY: `msix_places` names a window only where its length was given to it, and
+        // `mapped` gives a length only for a window it mapped at MSIX_AT.
+        netd::enawire::Holds::Msix => unsafe { Bar::new(MSIX_AT, msix_len.unwrap_or(0) as usize) },
+        // SAFETY: as above, at MSIX_PBA_AT.
+        netd::enawire::Holds::Pba => unsafe {
+            Bar::new(MSIX_PBA_AT, pba_len.unwrap_or(0) as usize)
         },
+    };
+    let hw = Hw {
+        bar,
+        table: places.map_or(bar, |p| window(p.table.0)),
+        table_at: places.map_or(0, |p| p.table.1),
         msi: messages,
         msix_at,
-        pba,
+        pba: places
+            .and_then(|p| p.pba)
+            .map(|(holds, at)| (window(holds), at)),
         llq,
     };
     let region = Region {
@@ -823,7 +878,7 @@ pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
         pa: net_pa,
         count: (net_len / ena::io::BUFFER_LEN as u64) as u16,
     };
-    let table = msix_at.map(|_| MSIX_TABLE_OFFSET);
+    let table = places.map(|p| p.table.1);
     if ena.set_data_path(bufs, table).is_err() {
         rt::println!("ena: the object of the queues is too small");
         return NO_DEVICE;

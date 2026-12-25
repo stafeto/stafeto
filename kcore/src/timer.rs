@@ -383,7 +383,7 @@ pub const FIRE_PORTION: usize = 4;
 
 /// The units of a portion that an entry takes whose firing can lift a chain of
 /// threads (a budget's replenishment): a portion of FIRE_PORTION units then
-/// holds one lift at most, and three plain entries beside it (spec 6.6, 10).
+/// holds one lift at most, and one plain entry beside it (spec 6.6, 10).
 pub const LIFT_WEIGHT: usize = if cfg!(feature = "break-fire-lift-weight") {
     1
 } else {
@@ -408,6 +408,10 @@ fn bit(level: u8) -> u64 {
 /// deadline comes (`expired`).
 pub struct Levels<T> {
     heaps: [Heap<T>; LEVELS],
+    /// The deadline of the top of each level of `nonempty`, kept at every
+    /// change of a heap, so that the walk of the levels reads one array
+    /// and follows no root. The entry of an empty level is not read.
+    tops: [u64; LEVELS],
     nonempty: u64,
     pending: u64,
     /// The nearest deadline, or `NO_DEADLINE`. Stored with the owner's lock
@@ -439,6 +443,7 @@ impl<T: HeapNode> Levels<T> {
     pub const fn new() -> Self {
         Levels {
             heaps: [const { Heap::new() }; LEVELS],
+            tops: [0; LEVELS],
             nonempty: 0,
             pending: 0,
             nearest: AtomicU64::new(NO_DEADLINE),
@@ -455,11 +460,11 @@ impl<T: HeapNode> Levels<T> {
     }
 
     /// Holds `deadline` in the nearest deadline, beside the levels', until
-    /// `expired` finds that it came: O(1). Of two held deadlines the nearer
-    /// stays, so that `held` is never farther than `nearest` says.
+    /// `expired` finds that it came: O(1). One deadline at a time: the
+    /// last one has to be let go before the next.
     pub fn hold(&mut self, deadline: u64) {
-        // The greater word is the nearer deadline.
-        self.held = self.held.max(!deadline);
+        debug_assert!(self.held == NO_DEADLINE);
+        self.held = !deadline;
         let near = self.nearest().map_or(deadline, |n| n.min(deadline));
         self.set_nearest(Some(near));
     }
@@ -520,21 +525,29 @@ impl<T: HeapNode> Levels<T> {
         self.heaps[usize::from(level) - 1].len()
     }
 
+    /// Writes the deadline of the top of `level` into `tops` after a change
+    /// of its heap: O(1).
+    fn keep_top(&mut self, level: u8) {
+        if cfg!(feature = "break-levels-stale-top") {
+            return;
+        }
+        if let Some(first) = self.heap(level).first() {
+            self.tops[usize::from(level) - 1] = first;
+        }
+    }
+
     /// Walks the levels that have timers and are not pending for the
     /// nearest deadline: up to 63 comparisons.
     fn renew(&mut self) {
         let mut levels = self.nonempty & !self.pending;
-        let mut nearest: Option<u64> = None;
+        let any = levels != 0;
+        let mut nearest = u64::MAX;
         while levels != 0 {
             let level = levels.trailing_zeros() as usize;
             levels &= levels - 1;
-            let first = self.heaps[level - 1].first();
-            nearest = match (nearest, first) {
-                (Some(n), Some(f)) => Some(n.min(f)),
-                (n, f) => n.or(f),
-            };
+            nearest = nearest.min(self.tops[level - 1]);
         }
-        self.set_nearest(nearest);
+        self.set_nearest(any.then_some(nearest));
     }
 
     /// Puts `t` in at `level` for `deadline`: O(log n), and the nearest
@@ -545,6 +558,7 @@ impl<T: HeapNode> Levels<T> {
     pub unsafe fn insert(&mut self, level: u8, t: NonNull<T>, deadline: u64) {
         // SAFETY: the caller's promise.
         unsafe { self.heap(level).insert(t, deadline) };
+        self.keep_top(level);
         self.nonempty |= bit(level);
         if self.pending & bit(level) == 0 {
             let near = self.nearest().map_or(deadline, |n| n.min(deadline));
@@ -569,6 +583,7 @@ impl<T: HeapNode> Levels<T> {
     /// After a timer left `level`: its bit goes with its last timer, and
     /// the nearest deadline is walked again when its top `moved`.
     fn left(&mut self, level: u8, moved: bool) {
+        self.keep_top(level);
         if self.heap(level).is_empty() {
             self.nonempty &= !bit(level);
         }
@@ -589,14 +604,15 @@ impl<T: HeapNode> Levels<T> {
         while levels != 0 {
             let level = levels.trailing_zeros() as usize;
             levels &= levels - 1;
-            match self.heaps[level - 1].first() {
-                Some(d) if d <= now => due |= 1 << level,
-                Some(d) => nearest = Some(nearest.map_or(d, |n| n.min(d))),
-                None => {}
+            let d = self.tops[level - 1];
+            if d <= now {
+                due |= 1 << level;
+            } else {
+                nearest = Some(nearest.map_or(d, |n| n.min(d)));
             }
         }
         let held = deadline_of(self.held).is_some_and(|d| d <= now);
-        if held {
+        if held && cfg!(not(feature = "break-levels-keep-held")) {
             self.held = NO_DEADLINE;
         }
         if due != 0 || held {
@@ -923,13 +939,22 @@ mod tests {
         // Each level's (deadline, id), sorted, and the pending levels.
         let mut model: Vec<Vec<(u64, usize)>> = vec![Vec::new(); LEVELS + 1];
         let mut pending = [false; LEVELS + 1];
+        let mut held: Option<u64> = None;
         let mut rng = Rng(0x1e7e_15c0_ffee_0042);
         for step in 0..100_000 {
             let id = rng.below(TIMERS as u64) as usize;
             let level = level_of(id);
             let lv = usize::from(level);
             let armed = model[lv].iter().position(|&(_, i)| i == id);
-            match rng.below(5) {
+            match rng.below(6) {
+                // A deadline held beside the levels, one at a time.
+                5 => {
+                    if held.is_none() {
+                        let d = rng.below(1000);
+                        l.hold(d);
+                        held = Some(d);
+                    }
+                }
                 // Armed, or set again.
                 0 | 1 => {
                     if let Some(k) = armed {
@@ -962,6 +987,7 @@ mod tests {
                         assert_eq!(due & 1 << k != 0, expect, "step {step}, level {k}");
                         pending[k] |= expect;
                     }
+                    held = held.filter(|&d| d > now);
                 }
                 // A portion of a pending level, the first from a random
                 // one on, at a random time.
@@ -987,6 +1013,7 @@ mod tests {
             let nearest = (1..=LEVELS)
                 .filter(|&k| !pending[k])
                 .filter_map(|k| model[k].first().map(|e| e.0))
+                .chain(held)
                 .min();
             assert_eq!(l.nearest(), nearest, "step {step}");
             for k in 1..=LEVELS {
@@ -1020,7 +1047,6 @@ mod tests {
         let (_ts, ps) = timers(2);
         let mut l = Levels::new();
         l.hold(500);
-        l.hold(800);
         assert_eq!(l.nearest(), Some(500));
         // SAFETY: the timers are alive and in the heaps their removal names.
         unsafe {
@@ -1200,6 +1226,55 @@ mod tests {
         assert_eq!(l.len(7), 0);
         assert_eq!(taken.iter().sum::<usize>(), kinds.len());
         taken
+    }
+
+    /// After every insert, removal, expiry and firing the kept top of each
+    /// level with timers is the deadline at the root of its heap.
+    #[test]
+    fn the_kept_tops_match_the_heaps() {
+        const LEVELS_USED: [u8; 5] = [1, 2, 30, 31, 63];
+        let (_ts, ps) = timers(32);
+        let mut l = Levels::new();
+        // The level each timer is in.
+        let mut at = [None::<u8>; 32];
+        let mut rng = Rng(0x5eed_0000_2468_ace1);
+        for step in 0..100_000 {
+            let id = rng.below(32) as usize;
+            let level = LEVELS_USED[rng.below(5) as usize];
+            match rng.below(6) {
+                0..=2 => {
+                    if let Some(old) = at[id].take() {
+                        // SAFETY: the timer is in the heap of `old`.
+                        unsafe { l.remove(old, ps[id]) };
+                    } else {
+                        // SAFETY: the timer is alive and out of the heaps.
+                        unsafe { l.insert(level, ps[id], rng.below(1000)) };
+                        at[id] = Some(level);
+                    }
+                }
+                3 => {
+                    l.expired(rng.below(1000));
+                }
+                4 => {
+                    if let Some(t) = l.pop_expired(level, rng.below(1000)) {
+                        // SAFETY: the timer is alive.
+                        at[unsafe { t.as_ref() }.id] = None;
+                    }
+                }
+                _ => l.settle(level),
+            }
+            for level in 1..=LEVELS as u8 {
+                let first = l.heap(level).first();
+                assert_eq!(l.nonempty & bit(level) != 0, first.is_some(), "step {step}");
+                if let Some(first) = first {
+                    assert_eq!(
+                        l.tops[usize::from(level) - 1],
+                        first,
+                        "step {step}, level {level}: the kept top"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

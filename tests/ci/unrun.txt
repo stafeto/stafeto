@@ -85,10 +85,6 @@ command hvf
 command net-vz
 command pci-walk-vz
 command pi5
-command pi5-dialog
-command pi5-dialog-break
-command pi5-feed
-command pi5-rp1
 command posix-threads-hvf
 command smp-asid-vz
 command smp-hvf
@@ -151,14 +147,23 @@ command fast-probe scale
 [as fast_switch::probe] its jobs call the functions of the command
 command fast-probe switch
 
+[as layer_posix::walking_on layer_posix::walking_breaks] the jobs `layer-steps walk` and `layer-steps walk break NAME` boot the same programs on the same volume
+command layer-posix walking ARGS
+
 [as layer_posix::walking_breaks] its jobs call the functions of the command
 command layer-steps walk ARGS
+
+[as image_variants::check] its jobs call the functions of the command
+command image-variants
 
 [as net_ec2_key::probe] its jobs call the functions of the command
 command net-ec2-key
 
-[as net_ntp::probe net_ntp::breaks] its jobs call the functions of the command
+[as net_ntp::first net_ntp::far net_ntp::rest net_ntp::breaks] its jobs call the functions of the command
 command net-ntp
+
+[as watchdog_probe::init_breaks watchdog_probe::kernel_breaks] its jobs call the functions of the command
+command watchdog breaks
 
 [as net_probe::probe] its jobs call the functions of the command
 command net-probe
@@ -177,187 +182,64 @@ command otel-live
 command users
 
 [nightly] it runs in the nightly run alone, which is switched off (finding of issue 1341)
-command datafs-breaks
-command ena-breaks
 command fuzz
 command kani
 command layer-load breaks ARGS
-command nvme-breaks
-command uart-breaks
-feature datafs/break-datafs-alloc-unmarked
-feature datafs/break-datafs-append-end
-feature datafs/break-datafs-busy
-feature datafs/break-datafs-cache-stale
-feature datafs/break-datafs-consistent
-feature datafs/break-datafs-copy-tail
-feature datafs/break-datafs-ctz-hints
-feature datafs/break-datafs-data-cache-stale
-feature datafs/break-datafs-gpt-order
-feature datafs/break-datafs-lease-allowance
-feature datafs/break-datafs-lease-deref
-feature datafs/break-datafs-lease-hold
-feature datafs/break-datafs-lease-place
-feature datafs/break-datafs-lease-queued
-feature datafs/break-datafs-lease-reader
-feature datafs/break-datafs-lease-renew
-feature datafs/break-datafs-lease-walk
-feature datafs/break-datafs-numbered-any
-feature datafs/break-datafs-pred-error
-feature datafs/break-datafs-pred-insert
-feature datafs/break-datafs-pred-reset
-feature datafs/break-datafs-pred-tail
-feature datafs/break-datafs-relocate-order
-feature datafs/break-datafs-short-pick
-feature datafs/break-datafs-sync
-feature datafs/break-datafs-tail-whole
-feature datafs/break-datafs-trust-prog
-feature datafs/break-datafs-walk-leased-tail
-feature datafs/break-datafs-walk-no-second-look
-feature datafs/break-datafs-walking-unanswered
-feature datafs/break-datafs-watch-jobs
-feature datafs/break-datafs-window-clean-kept
-feature datafs/break-datafs-window-ignored
-feature datafs/break-datafs-work-skip
-feature datafs/break-datafs-writers-any
-feature datafsd/break-datafs-alloc-unmarked
-feature datafsd/break-datafs-append-end
-feature datafsd/break-datafs-copy-tail
-feature datafsd/break-datafs-data-cache-stale
-feature datafsd/break-datafs-lease-hold
-feature datafsd/break-datafs-lease-reader
-feature datafsd/break-datafs-short-pick
-feature datafsd/break-datafs-walk-no-second-look
-feature datafsd/break-datafs-walking-unanswered
-feature datafsd/break-datafs-window-clean-kept
-feature datafsd/break-datafs-window-ignored
-feature datafsd/break-datafs-work-skip
 feature datafsd/break-datafs-worker-at-programs
 feature dynlink/break-relocate-readonly
-feature ena/break-acq-phase
-feature ena/break-aenq-head
-feature ena/break-ask-kept
-feature ena/break-ask-lost
-feature ena/break-cq-head
-feature ena/break-cq-phase
-feature ena/break-dma-width
-feature ena/break-doorbell-window
-feature ena/break-eni-gate
-feature ena/break-head-zero
-feature ena/break-llq-burst
-feature ena/break-llq-no-partial
-feature ena/break-llq-no-reserve
-feature ena/break-llq-no-wmb
-feature ena/break-msix-data
-feature ena/break-msix-order
-feature ena/break-no-unmask
-feature ena/break-read-hint
-feature ena/break-read-retry
-feature ena/break-reset-reason
-feature ena/break-reset-wait
-feature ena/break-resp-rewrite
-feature ena/break-rx-continuation
-feature ena/break-rx-phase
-feature ena/break-tried-kept
-feature ena/break-tx-phase
-feature ena/break-zero-early
-feature firmware-tree/break-smmu-ignore
 feature gdbproto/break-gdb-page
-feature init/break-bar-offset
-feature init/break-bar-size
-feature init/break-bar-whole
-feature init/break-keep-master
-feature init/break-master-left
-feature init/break-measure-twice
-feature init/break-no-enable
-feature init/break-no-start
-feature init/break-table-wc-any-bar
 feature kboot/break-fdt-value-bounds
 feature layerd/break-layerd-freeze-waits-seal
 feature layerd/break-layerd-hasher-below-programs
 feature layerd/break-layerd-lend-off
-feature netd/break-drop-done-sum
-feature netd/break-drop-tx-sum
-feature netd/break-epoch-unconfirmed
-feature netd/break-msix-offset
-feature netd/break-net-bytes-consumer
-feature netd/break-no-txwd
-feature netd/break-stack-sum-ignored
-feature netd/break-sum-big-refused
-feature netd/break-sum-uses-frame-len
-feature netd/break-would-block
-feature netd/break-zc-cell-unchecked
-feature netd/break-zc-checks-twice
-feature netd/break-zc-complete-any
-feature netd/break-zc-copies-body
-feature netd/break-zc-fly-small
-feature netd/break-zc-free-before-completion
-feature netd/break-zc-header-from-cell
-feature netd/break-zc-reset-early
-feature netd/break-zc-unpin-in-flight
-feature nvme/break-nvme-abort-early
-feature nvme/break-nvme-cq-head
-feature nvme/break-nvme-cq-phase
-feature nvme/break-nvme-dstrd
-feature nvme/break-nvme-flush-early
-feature nvme/break-nvme-partition
-feature nvme/break-nvme-prp2
-feature nvme/break-nvme-reset-wait
-feature nvme/break-nvme-sq-head
-feature nvme/break-nvme-wmb
-feature pci/break-cap-limit
-feature pci/break-measure-console
-feature pci/break-multifunction
-feature pci/break-restore-command
 feature pkgfmt/break-index-repeats
 feature pkgfmt/break-package-meta-size
 feature pkgfmt/break-revoked-repeats
 feature pkgfmt/break-time-month-days
 feature pkgfmt/break-verify-no-digest
-feature uart/break-uart-poll
-feature virtio-net/break-port-sum-one-entry
-feature wgd/break-count-before-mac1
 
-[unrun] a check that no job runs (finding of issue 1341)
-command busybox-tests
-command data-posix atomic-break ARGS
-command data-posix crash
+[unrun] a check of data, a boundary or a promise of docs/evidence.md that no job runs yet (issue 1341)
 command data-probe fill ARGS
+command efi-tpm
+command smp-probe
+feature efi-loader/break-identity-label
+feature kcore/break-kani-adjacent
+feature kcore/break-kani-empty
+feature kcore/break-kani-fifo
+feature kcore/break-kani-merge
+feature kcore/break-kani-refund
+feature kcore/break-kani-retire
+feature kcore/break-kani-reuse
+feature kcore/break-kani-transfer
+feature wdog/break-hang
+feature xtask/break-rta-late-event
+feature xtask/break-rta-no-merge
+
+[unrun] nothing catches it: TCG models no caches, and under HVF on a Mac with Apple silicon the loader built with it boots to the shell as well (issue 1341)
+feature efi-loader/break-clean
+
+[unrun] no job runs it, and it waits for 1.0.0 (issue 1341)
+command busybox-tests
 command detail-breaks
 command disk-delay
 command disk-delay ARGS
-command efi-tpm
 command event-suites
 command gles-window
 command kit-probe break-tls-gap
-command layer-posix copyfull ARGS
-command layer-posix walking ARGS
 command layer-steps nocopy ARGS
 command libc-test
 command loader-abort
 command loader-abort-steps
 command loader-info
 command posix-files ARGS
-command posix-so tls-break
-command posix-so tls-mark
 command ramfs-gc
 command relibc-threads break-create-waits-child
 command rust-overflow
 command smp-check
-command smp-probe
 command wgd-probe
 command window-poll ARGS
 command window-so ARGS
 feature compositor/break-wake-no-free
-feature console-line/break-line-assembly
-feature console-line/break-line-cut
-feature console-line/break-line-first
-feature console-line/break-line-split
-feature console-line/break-line-strip
-feature datafs/break-datafs-read-write-ignored
-feature datafsd/break-datafs-cell-kept
-feature dynlink/break-tls-library-base
-feature efi-loader/break-clean
-feature efi-loader/break-identity-label
 feature gem/break-early-enable
 feature gem/break-link-unchecked
 feature gem/break-msix-not-opened
@@ -367,23 +249,6 @@ feature gem/break-no-invalidate-after
 feature gem/break-no-invalidate-before
 feature gem/break-speed-kept
 feature gem/break-window-early
-feature init/break-heartbeat-hang
-feature init/break-heartbeat-refuse
-feature init/break-identity-keep
-feature init/break-identity-order
-feature init/break-init-follow-counted
-feature init/break-mirror-write
-feature init/break-watch-busy-silent
-feature kcore/break-kani-adjacent
-feature kcore/break-kani-empty
-feature kcore/break-kani-fifo
-feature kcore/break-kani-merge
-feature kcore/break-kani-refund
-feature kcore/break-kani-retire
-feature kcore/break-kani-reuse
-feature kcore/break-kani-transfer
-feature kcore/break-stamps-portion
-feature kcore/break-stamps-wrap
 feature kernel/break-detail-copy-live-index
 feature kernel/break-detail-last-run
 feature kernel/break-detail-obj-inside
@@ -392,46 +257,8 @@ feature kernel/break-detail-sys-out
 feature kernel/break-detail-tick
 feature layer-posix-probe/break-gone-since
 feature layer-posix-probe/break-session-swept-once
-feature layerd/break-layerd-bounce-ignored
-feature layerd/break-layerd-bounce-keeps-waiters
-feature layerd/break-layerd-build-over-work
-feature layerd/break-layerd-chain-unlink
-feature layerd/break-layerd-change-resent
-feature layerd/break-layerd-copy-full-starting
-feature layerd/break-layerd-copy-place-unwoken
-feature layerd/break-layerd-copy-recheck
-feature layerd/break-layerd-data-no-check
-feature layerd/break-layerd-gates-open
-feature layerd/break-layerd-manifest-order
-feature layerd/break-layerd-move-walk-failed
-feature layerd/break-layerd-remove-main
-feature layerd/break-layerd-rollback-unsealed
-feature layerd/break-layerd-sealed-untold
-feature layerd/break-layerd-unnamed-at-start
-feature layerd/break-layerd-verity-descriptor
-feature layerd/break-layerd-walk-open-raw
-feature layerd/break-layerd-walk-stored
-feature layerd/break-layerd-walk-swallowed
-feature layerd/break-layerd-work-at-start
-feature loader/break-tls-library-base
-feature netd/break-gem-busy-ends
-feature netd/break-gem-down-armed
-feature netd/break-gem-full-missed
-feature netd/break-gem-hresp-ignored
-feature netd/break-gem-missed-reset
-feature netd/break-gem-no-held
-feature netd/break-gem-no-kick
-feature netd/break-gem-no-watchdog
-feature netd/break-gem-polled-for-good
-feature netd/break-gem-restart-held
-feature netd/break-gem-send-ends
-feature netd/break-gem-send-unlimited
-feature netd/break-switch-below-stack
-feature netd/break-zc-pad-oldest
-feature netd/break-zc-pad-wait
 feature pc-capture/break-tail-short
 feature pc-capture/break-timeline-tail
-feature pipe/break-split-write
 feature posix-abi/break-create-waits-child
 feature posix-abi/break-fast-room
 feature posix-abi/break-gone-since
@@ -453,33 +280,12 @@ feature posix-crt/break-windows-hint-always
 feature posix-crt/break-windows-look-before-wake
 feature posix-crt/break-windows-owner-kept
 feature posix-crt/break-windows-sent-kept
-feature posix-fs/break-gone-since
-feature posix-fs/break-session-swept-once
-feature posix-map/break-sendfile-early
-feature posix-map/break-sendfile-leak
-feature posix-map/break-sendfile-wrap
-feature posix-process-service/break-rejoin-always-bump
-feature posix-process-service/break-rejoin-keep-count
-feature posix-process-service/break-rejoin-leak
-feature posix-process-service/break-rejoin-refund-refused
-feature proto-entropy/break-once-waits
-feature ramfs/break-exit-late
 feature relibc-threads/break-create-waits-child
-feature rp1-probe/break-ignore-link
 feature rp1/break-ready-always
 feature rp1/break-rp1-live
 feature rp1/break-ungated
-feature tpm-wire/break-identity-label
-feature trace/break-live-torn
-feature traced/break-run-unbudgeted
-feature uart/break-mirror-terminal
-feature vpn-userdata/break-duplicate-key
 feature wake-latency/break-low-measure
-feature wdog/break-feed-unanswered
-feature wdog/break-hang
-feature wdog/break-no-lend
 feature xtask/break-rta-exhaust-bound
-feature xtask/break-rta-no-merge
 feature xtask/break-stamps-split
 feature xtask/break-tail-budget
 feature xtask/break-tail-open

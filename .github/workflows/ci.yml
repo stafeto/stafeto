@@ -41,7 +41,8 @@ env:
 # `cargo xtask ci` are packed into shares by their recorded times (xtask/src/ci_shares.rs,
 # tests/ci/job-times.tsv; `cargo xtask ci --plan` prints them), one job of the matrix each, and
 # every share runs to the end whatever the others do. `ci` is green when `build` and all the
-# shares are. The long cases that no request runs are in nightly.yml.
+# shares and the three jobs of `deep` are. The long cases that no request runs are in
+# nightly.yml.
 #
 # A pull request is a short tier and the merge batch is the only full gate (`cargo xtask ci-scope`,
 # the map is `GROUP_RULES` in xtask/src/ci_scope.rs): build, lint, the host tests, the kernel boots, a
@@ -296,10 +297,49 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # The deliberate breaks of the data volume (two halves), of the drivers and of other crates, host tests only:
+  # they need nothing from `build` and run beside it, wherever every group runs.
+  deep:
+    name: deep ${{ matrix.part }}
+    if: github.event_name != 'pull_request' || startsWith(github.head_ref, 'merge-batch-') || contains(github.event.pull_request.labels.*.name, 'full-ci')
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [datafs-1, datafs-2, crates]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: ./.github/actions/setup
+        with:
+          qemu: "false"
+
+      - name: Restore caches
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.rustup/toolchains
+            target
+          key: ci3-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tools/build-*.py') }}-${{ github.run_id }}
+          restore-keys: |
+            ci3-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tools/build-*.py') }}-
+            ci3-${{ runner.arch }}-
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+
+      - name: cargo xtask ci-deep ${{ matrix.part }}
+        env:
+          PART: ${{ matrix.part }}
+        run: cargo xtask ci-deep "$PART"
+
   ci:
     name: ci
     if: always()
-    needs: [build, share]
+    needs: [build, share, deep]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:
@@ -336,10 +376,13 @@ jobs:
           HEAD_REF: ${{ github.head_ref }}
           BUILD: ${{ needs.build.result }}
           SHARES_RESULT: ${{ needs.share.result }}
+          DEEP_RESULT: ${{ needs.deep.result }}
           AREAS: ${{ needs.build.outputs.areas }}
         run: |
-          echo "build: $BUILD, shares: $SHARES_RESULT"
+          echo "build: $BUILD, shares: $SHARES_RESULT, deep: $DEEP_RESULT"
           test "$BUILD" = success
+          # `deep` is skipped only where the run is narrowed.
+          case "$DEEP_RESULT" in success | skipped) ;; *) echo "::error title=ci::a job of deep ended as $DEEP_RESULT"; exit 1 ;; esac
           narrowed=no
           if [ "$EVENT" = "pull_request" ] && [[ "$HEAD_REF" != merge-batch-* ]]; then narrowed=yes; fi
           # The share dependency covers all matrix jobs, and a host test holds every job of the

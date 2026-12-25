@@ -141,7 +141,7 @@ extern "C" fn handle_user_exception(regs: *mut UserRegs, index: u64) -> ! {
         // EL1.
         _ => system_error(thread, index, syndrome),
     }
-    crate::sched::resume()
+    crate::sched::resume_inline()
 }
 
 /// Whether the fault of `thread`, the running one, enters its entry

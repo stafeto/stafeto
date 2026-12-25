@@ -80,6 +80,7 @@ mod console_flood;
 mod console_lines;
 mod core_dump;
 mod cpus_dialog;
+mod crate_breaks;
 mod cwrelay_guest;
 mod cxx_probe;
 mod cyrillic;
@@ -123,6 +124,7 @@ mod host_breaks;
 mod htop_dialog;
 mod image;
 mod image_listing;
+mod image_variants;
 mod init_reserve;
 mod init_wait;
 mod input_probe;
@@ -1226,6 +1228,24 @@ const CORE_STOP_RETRY_BREAK_PROGRAMS: [ImageProgram; 9] = {
     programs[5].3 = &["break-core-stop-retry"];
     programs
 };
+/// A parked thread that publishes no context.
+const CORE_PARK_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-core-park-unpublished"];
+    programs
+};
+/// A delivery that builds the context of SA_SIGINFO in its own frame.
+const CORE_SIGINFO_INLINE_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-siginfo-inline"];
+    programs
+};
+/// A delivery that looks at what is left of the alternate stack too late.
+const CORE_ALTSTACK_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-altstack-unchecked"];
+    programs
+};
 /// The probe with /data: the image of the data file service.
 const CORE_DATA_PROGRAMS: [ImageProgram; 11] = {
     let mut programs = data_posix::PROGRAMS;
@@ -1860,7 +1880,8 @@ const OVERFLOW_PROBE_FN: &str = "karch::probe::recurse";
 /// image of the kernel tests (`Variant::el0_half`) must have run.
 const EL0_LAST_TEST: &str = "el0_tests_return_their_objects";
 const CALLS_LAST_TEST: &str = "device_tree_matches_qemu_virt";
-const ICOUNT_TESTS: [&str; 25] = [
+const ICOUNT_TESTS: [&str; 26] = [
+    "drain_sections_weigh_their_threads",
     "virtual_time_counts_instructions",
     "memory_portions_are_measured",
     "wake_sections_are_measured",
@@ -2597,6 +2618,12 @@ enum Variant {
     /// Wakes that put an event into a heap weighed as plain ones
     /// (`break-wake-weight`): the columns `debt` and `single` must catch it.
     WakeWeightTest,
+    /// A new level or a boost of a drain weighed as a plain command
+    /// (`break-drain-lift-weight`), and a drain that rings itself for timers
+    /// alone (`break-drain-ring`): the test of the drain sections catches
+    /// them.
+    DrainLiftWeightTest,
+    DrainRingTest,
     /// A wake that takes the due entry of a budget out of the heap
     /// (`break-budget-wake-removes`): the columns `armed` must catch it.
     WakeRemovesTest,
@@ -2606,7 +2633,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 200] = [
+    const ALL: [Variant; 202] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2805,6 +2832,8 @@ impl Variant {
         Variant::ThreadsBudgetWeightTest,
         Variant::ThreadsEventWeightTest,
         Variant::WakeWeightTest,
+        Variant::DrainLiftWeightTest,
+        Variant::DrainRingTest,
         Variant::WakeRemovesTest,
         Variant::ParkedTopTest,
     ];
@@ -2991,6 +3020,8 @@ impl Variant {
             Variant::ThreadsBudgetWeightTest => Some("icount,break-threads-budget-weight"),
             Variant::ThreadsEventWeightTest => Some("icount,break-threads-event-weight"),
             Variant::WakeWeightTest => Some("icount,break-wake-weight"),
+            Variant::DrainLiftWeightTest => Some("icount,break-drain-lift-weight"),
+            Variant::DrainRingTest => Some("icount,break-drain-ring"),
             Variant::WakeRemovesTest => Some("icount,break-budget-wake-removes"),
             Variant::ParkedTopTest => Some("ktest,break-parked-top"),
         }
@@ -3190,6 +3221,8 @@ impl Variant {
             Variant::ThreadsBudgetWeightTest => "stafeto-ktest-threads-budget-weight",
             Variant::ThreadsEventWeightTest => "stafeto-ktest-threads-event-weight",
             Variant::WakeWeightTest => "stafeto-ktest-wake-weight",
+            Variant::DrainLiftWeightTest => "stafeto-ktest-drain-lift-weight",
+            Variant::DrainRingTest => "stafeto-ktest-drain-ring",
             Variant::WakeRemovesTest => "stafeto-ktest-wake-removes",
             Variant::ParkedTopTest => "stafeto-ktest-parked-top",
             Variant::LogWakeBreakEl0 => "stafeto-ktest-el0-log-wake-break",
@@ -3216,6 +3249,8 @@ commands:
   kernel-test [machine [icount|icount-stamps|icount-its-slow|icount-its-loop]] run only the kernel test image in QEMU (512M by default), under -icount with `icount`, with the time stamps of the kernel in as well with `icount-stamps`, with an ITS that seems slow with `icount-its-slow` (the bounds hold), and with that ITS and a teardown that waits in one portion with `icount-its-loop` (a bound fails)
   init-test [machine] run only the EL0 init test image in QEMU (512M by default)
   gdb       boot in QEMU halted at the first instruction, debugger on :1234
+  ci-deep PART  one part of the job deep of ci (datafs-1, datafs-2, crates)
+  crate-breaks [CRATE...]  the deliberate breaks of the other crates fail their host tests
   ci-weights DIR [--write]  report probe medians and plans from saved job logs; update WEIGHTS on request
   ci [--jobs N] formatting, clippy, then everything `test` does, in one pool of N guests
             (6 by default; --group NAME runs one group, --list-run names every check of a full run)
@@ -3369,6 +3404,7 @@ commands:
             the shell ends the machine and gives its status)
   dist       build the release files of this version in target/dist, signed with the development
             key (docs/release.md)
+  image-variants [NAME...]  build the boot image of each variant a user or a release can choose
   aws-layered-check  build the image of the shell on EC2 and fail unless it holds layerd and an init with
             layered-root (unless STAFETO_LAYERED_ROOT=0 asks for the plain image); the release runs it
   release-build [--previous INDEX] [--no-abi]  the first half of a release in target/stafeto-release: the
@@ -4025,6 +4061,8 @@ fn main() {
             release_cached_private_images(run.is_err());
             run
         }
+        Some("ci-deep") => ci::deep(&args[1..]),
+        Some("crate-breaks") => crate_breaks::run(&args[1..]),
         Some("ci-scope") => ci_scope::run(&args[1..]),
         Some("ci-weights") => ci::weights::run(&args[1..]),
         Some("wcet") => wcet::run(&args[1..]),
@@ -4296,6 +4334,7 @@ fn main() {
         Some("ash") => ash_probe(),
         Some("ash-shell") => ash_shell(),
         Some("dist") => release::dist(),
+        Some("image-variants") => image_variants::command(&args[1..]),
         Some("aws-layered-check") => aws_layered_check().and_then(|()| {
             if args[1..] == ["--stage-disks"] {
                 aws::stage_disks()?;
@@ -10537,6 +10576,12 @@ const _: () = assert!(KERNEL_B_MAX < TERM_B);
 /// branch in `sched::exit_loop`, whose quiescent point took a second test there
 /// (`qsbr::pending() && qsbr::pass()`); 278 is measured.
 ///
+/// The way out since v0.10.0 (stafeto#998, #1286): a trace of the executed instructions of the
+/// null call shows 4 more than the 274 of v0.10.0, all in `exit_loop`: the look at the
+/// watchdog's deadline in `timer::first_for_decide` (an address, a load, a compare, a select).
+/// The path gave back 7 (user::enter and the body of sched::resume in their callers, a direct
+/// branch to `exit_loop`): 271 measured, and `NULL_MAX` stays.
+///
 /// Rules for a guard that fires (the paths are deterministic under -icount,
 /// so a firing is no noise and a repeat does not clear it):
 /// 1. The commit that trips a guard either gives the path back or raises
@@ -12494,7 +12539,7 @@ fn core_check(dumps: &[Seen]) -> Result<(), String> {
     Ok(())
 }
 
-const CORE_MARKERS: [&str; 21] = [
+const CORE_MARKERS: [&str; 23] = [
     "core-probe: no core by default ok",
     "core-probe: core file of 3 threads ok",
     "core-probe: a core within RLIMIT_CORE ok",
@@ -12506,6 +12551,7 @@ const CORE_MARKERS: [&str; 21] = [
     "core-probe: no core of a program its caller cannot read ok",
     "core-probe: no core of a set-ID program ok",
     "core-probe: core from a handler on the least stack ok",
+    "core-probe: alternate stacks from 12 to 21 KiB ok",
     "core-probe: no core into a pipe ok",
     "core-probe: two crashes at once ok",
     "core-probe: core on the console ok",
@@ -12514,6 +12560,7 @@ const CORE_MARKERS: [&str; 21] = [
     "core-probe: core past a held critical section ok",
     "core-probe: core of a program with libc.so ok",
     "core-probe: core of a crash beside an exec ok",
+    "core-probe: registers of a parked thread ok",
     "core-probe: core of a crash beside the end of a fork ok",
     "core-probe: ok",
 ];
@@ -12611,23 +12658,46 @@ fn core_probe_breaks() -> Result<(), String> {
     println!(
         "core-probe breaks: break-core-no-wait fails the case with no memory left, as it must"
     );
-    for (programs, name, before, case) in [
+    for (programs, name, before, words, case) in [
         (
             &CORE_STOP_SCAN_BREAK_PROGRAMS,
             "break-core-stop-scan",
             "core-probe: core of a program with libc.so ok",
+            "core-probe: check failed",
             "core-probe: core of a crash beside an exec ok",
+        ),
+        (
+            &CORE_PARK_BREAK_PROGRAMS,
+            "break-core-park-unpublished",
+            "core-probe: core of a crash beside an exec ok",
+            "threads with registers beside a parked one",
+            "core-probe: registers of a parked thread ok",
+        ),
+        (
+            &CORE_SIGINFO_INLINE_BREAK_PROGRAMS,
+            "break-siginfo-inline",
+            "core-probe: no core of a set-ID program ok",
+            "core-probe: abort on the least stack: status",
+            "core-probe: core from a handler on the least stack ok",
+        ),
+        (
+            &CORE_ALTSTACK_BREAK_PROGRAMS,
+            "break-altstack-unchecked",
+            "core-probe: core from a handler on the least stack ok",
+            "core-probe: chain 0 on",
+            "core-probe: alternate stacks from 12 to 21 KiB ok",
         ),
         (
             &CORE_STOP_RETRY_BREAK_PROGRAMS,
             "break-core-stop-retry",
             "core-probe: core of a crash beside an exec ok",
+            "core-probe: check failed",
             "core-probe: core of a crash beside the end of a fork ok",
         ),
     ] {
         let (output, _) = core_run(programs, "boot-core-break.img", 0)?;
         let passed = |marker: &str| output.lines.iter().any(|line| line.contains(marker));
-        if !passed(before) || !passed("core-probe: check failed") || passed(case) {
+        if !passed(before) || !passed(words) || passed(case) {
             return Err(format!("core-probe breaks: {name} was not caught"));
         }
         println!("core-probe breaks: {name} fails its case, as it must");
@@ -14680,6 +14750,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job(budget_hog::PARTS[7].0, budget_hog::PARTS[7].1),
         job(budget_hog::PARTS[8].0, budget_hog::PARTS[8].1),
         job(budget_hog::PARTS[9].0, budget_hog::PARTS[9].1),
+        job(budget_hog::PARTS[10].0, budget_hog::PARTS[10].1),
         job("posix-poll", posix_poll_probe),
         job("posix-poll breaks", posix_poll_breaks),
         job("posix-resources breaks 1", || posix_resources_breaks(0)),
@@ -14875,7 +14946,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("init end off", init_end_off),
         job("init end reset", init_end_reset),
         job("watchdog probe", watchdog_probe::probes),
-        job("watchdog breaks", watchdog_probe::breaks),
+        job("watchdog breaks", watchdog_probe::init_breaks),
+        job("watchdog breaks kernel", watchdog_probe::kernel_breaks),
         job("power button", || power_button(&qemu::VIRT)),
         job("power button seen break", power_button_seen_break),
         job("power button GICv3", || power_button(&qemu::VIRT_V3)),
@@ -15079,6 +15151,13 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("data-atomic", || {
             data_posix::probe(data_posix::Mode::Atomic, &qemu::VIRT)
         }),
+        job("data-posix atomic-break", || {
+            let all = data_posix::BREAKS.map(|b| b.0).join(",");
+            data_posix::atomic_break(&all, &qemu::VIRT)
+        }),
+        job("data-posix crash", || {
+            data_posix::command(&["crash".to_owned()], &qemu::VIRT)
+        }),
         job("data-steps", || data_posix::steps(&qemu::VIRT)),
         // The names of the layered root over the live layer on the volume, read only.
         job("layer-names-probe", || layer_names::probe(&qemu::VIRT)),
@@ -15128,6 +15207,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // rename of a lower name.
         job("layer-posix copy race", || {
             layer_posix::copy_race(&qemu::VIRT)
+        }),
+        job("layer-posix copyfull", || {
+            layer_posix::copy_place(&qemu::VIRT)
+        }),
+        job("layer-posix copyfull breaks", || {
+            layer_posix::copy_place_breaks(&qemu::VIRT)
         }),
         job("layer-posix copy full", || {
             layer_posix::copy_full(&qemu::VIRT)
@@ -15376,7 +15461,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The time from an NTP server of the host: BusyBox `ntpd` leaves a silent or wrong
         // server alone, steps the first time and slews after it with no reading that goes
         // back, and absolute waits keep to the calendar. Also in the group `net`.
-        job("net-ntp", net_ntp::probe),
+        job("net-ntp", net_ntp::first),
+        job("net-ntp far", net_ntp::far),
+        job("net-ntp rest", net_ntp::rest),
         // The publication of the time page with 5 ms in the middle: no reading goes back with
         // the check of the counter, and one must without it.
         job("net-ntp breaks", net_ntp::breaks),
@@ -15394,6 +15481,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         job("net-cwrelay restart", || {
             cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[3])
+        }),
+        job("net-cwrelay traced", || {
+            cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[4])
         }),
         // The VPN service `wgd` with a user-space peer of `lib/wg` (no root): the exchange over UDP
         // and ICMP, the kill, generation 2 with a new key and the exchange again, and the
@@ -17353,9 +17443,11 @@ fn obj_kind_name(kind: usize) -> String {
 
 /// The kinds of section of the entries other than a call and of the
 /// cleanup and the turn of the loop of the way out that frees retired objects
-/// (kernel/src/obj.rs, 41 to 55): each of their sections holds OBJ for at
-/// most `CLEANUP_HOLD_MAX`.
-const CLEANUP_KINDS: std::ops::RangeInclusive<usize> = 41..=55;
+/// (kernel/src/obj.rs, 41 to 54): each of their sections holds OBJ for at
+/// most `CLEANUP_HOLD_MAX`. Kind 55, the commands of other CPUs, is left out:
+/// its longest section is one indivisible thread (`cmd::serve_level`), judged
+/// by `OBJ_HOLD_MAX` as a call is.
+const CLEANUP_KINDS: std::ops::RangeInclusive<usize> = 41..=54;
 /// The most takes of OBJ in a stretch of any kind of section, the code of a
 /// test (kind 0) included: the portions of cleanup and of the long calls are
 /// "outside, one section, outside", and a call takes it once (spec 8.1).
@@ -17428,7 +17520,7 @@ fn check_cleanup_sections(name: &str, lines: &[String]) -> Result<(), String> {
     let most = CLEANUP_KINDS.map(|kind| holds[kind]).max().unwrap_or(0);
     let k = takes.iter().copied().max().unwrap_or(0);
     println!(
-        "OBJ in the sections on {name}: every kind takes it {k} times at most (of {SECTION_TAKES_MAX}), kinds 41-55 hold it {most} at most (of {CLEANUP_HOLD_MAX})"
+        "OBJ in the sections on {name}: every kind takes it {k} times at most (of {SECTION_TAKES_MAX}), kinds 41-54 hold it {most} at most (of {CLEANUP_HOLD_MAX})"
     );
     if problems.is_empty() {
         Ok(())
@@ -17640,7 +17732,7 @@ fn guard_margin(
 }
 
 /// The lines of a run of the image `a` of the kernel tests under -icount, failed tests included.
-fn icount_lines(a: &Artifacts) -> Result<Vec<String>, String> {
+pub(crate) fn icount_lines(a: &Artifacts) -> Result<Vec<String>, String> {
     let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
     cmd.args(qemu::HEADLESS);
     cmd.args(qemu::ICOUNT);
@@ -19561,8 +19653,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/break-join-answers-early",
 ];
 
-/// The lints of `ci`: clippy over the host crates, the programs and the
-/// kernel. All of them run and the error names those that failed.
+/// The lints of `ci` of the host crates and the programs. All of them run and the error names
+/// those that failed. The lints of the kernel's builds are `ci_kernel_lints`.
 fn ci_lints() -> Result<(), String> {
     let mut failed = ci::Lints::default();
     failed.lint(cargo().args([
@@ -20062,7 +20154,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished",
         "--target",
         PROGRAM_TARGET,
         "--",
@@ -20081,6 +20173,13 @@ fn ci_lints() -> Result<(), String> {
         "-D",
         "warnings",
     ]));
+    failed.finish()
+}
+
+/// The lints of `ci` of the kernel: one build a variant, and the builds of two features that no
+/// variant holds.
+fn ci_kernel_lints() -> Result<(), String> {
+    let mut failed = ci::Lints::default();
     for variant in Variant::ALL {
         let mut cmd = cargo();
         cmd.args([
@@ -22656,7 +22755,7 @@ mod tests {
     }
 
     /// A stretch of any section (a call, the cleanup, the code of a test) that
-    /// takes OBJ twice, or a section of the cleanup (kinds 41 to 55) that
+    /// takes OBJ twice, or a section of the cleanup (kinds 41 to 54) that
     /// holds it past CLEANUP_HOLD_MAX, fails and names the kind; the hold of
     /// a call is OBJ_HOLD_MAX's business.
     #[test]
@@ -22692,6 +22791,15 @@ mod tests {
             "{err}"
         );
         assert!(check(&["obj hold kind ticks: 9=4000"]).is_ok());
+        // The commands of other CPUs are judged by OBJ_HOLD_MAX.
+        assert!(check(&["obj hold kind ticks: 55=3900"]).is_ok());
+        let hold = |n| {
+            let lines = [format!("obj hold kind ticks: 55={n}")];
+            check_obj_hold("t", &obj_holds(&lines).unwrap())
+        };
+        assert!(hold(3_900).is_ok());
+        let err = hold(4_001).unwrap_err();
+        assert!(err.contains("past OBJ_HOLD_MAX"), "{err}");
         assert!(check(&["obj takes of kind: x k=1 ticks=1"]).is_err());
     }
 

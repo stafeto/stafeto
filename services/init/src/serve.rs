@@ -418,6 +418,26 @@ fn counts() -> &'static mut Overruns {
     unsafe { &mut *COUNTS.0.get() }
 }
 
+/// The room of the stamps of the boot timeline, which live as long as init: four of each
+/// record are about 1.2 KiB, which the stack of the main thread cannot spare in `Init`.
+struct Room(core::cell::UnsafeCell<Stamps>);
+
+// SAFETY: `stamps_room` hands it out once, to init's main thread.
+unsafe impl Sync for Room {}
+
+static STAMPS: Room = Room(core::cell::UnsafeCell::new(Stamps::new()));
+static STAMPS_TAKEN: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
+/// The stamps, for the one `Init`.
+fn stamps_room() -> &'static mut Stamps {
+    assert!(
+        !STAMPS_TAKEN.swap(true, core::sync::atomic::Ordering::AcqRel),
+        "one init"
+    );
+    // SAFETY: as for `counts`.
+    unsafe { &mut *STAMPS.0.get() }
+}
+
 /// Init as the service of its channel.
 pub struct Init {
     own: Handle<Process>,
@@ -454,7 +474,7 @@ pub struct Init {
     #[cfg(feature = "cost")]
     cost: Option<Cost>,
     /// The stamps of the boot timeline, in the images of EC2 (`stamp`).
-    stamps: Stamps,
+    stamps: &'static mut Stamps,
     /// The boot data exchange of the VPN image: the schedule of its poll jobs and its timer.
     #[cfg(feature = "vpn-boot-data")]
     boot: Option<Boot>,
@@ -542,7 +562,7 @@ impl Init {
             pool: None,
             #[cfg(feature = "cost")]
             cost: None,
-            stamps: Stamps::new(),
+            stamps: stamps_room(),
             #[cfg(feature = "vpn-boot-data")]
             boot: None,
             feed: None,
