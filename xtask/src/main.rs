@@ -4713,7 +4713,7 @@ static BOOT_IMAGES: Mutex<Vec<(BootImageKey, PathBuf)>> = Mutex::new(Vec::new())
 /// init's table (`cargo xtask ena-breaks`): each is a feature of its crate that
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
-const ENA_BREAKS: [(&str, &str); 59] = [
+const ENA_BREAKS: [(&str, &str); 60] = [
     ("pci", "break-measure-console"),
     ("pci", "break-restore-command"),
     ("pci", "break-multifunction"),
@@ -4771,6 +4771,7 @@ const ENA_BREAKS: [(&str, &str); 59] = [
     ("netd", "break-msix-offset"),
     ("netd", "break-no-txwd"),
     ("netd", "break-epoch-unconfirmed"),
+    ("netd", "break-net-bytes-consumer"),
     ("wgd", "break-count-before-mac1"),
     ("firmware-tree", "break-smmu-ignore"),
 ];
@@ -5998,13 +5999,12 @@ fn write_boot_image_files(
     // job boots a copy of its own.
     let lock = image_lock(name);
     let _writing = lock.lock().unwrap_or_else(PoisonError::into_inner);
-    let armed;
-    let programs = if armed::off() {
-        programs
+    let chosen = if armed::off() {
+        armed::mark_unarmed(programs)
     } else {
-        armed = armed::arm(programs);
-        &armed[..]
+        armed::arm(programs)
     };
+    let programs = &chosen[..];
     let shared = write_shared_boot_image(name, programs, profile, env, extra)?;
     let own = private_image(name, &shared)?;
     private_elfs(name, &own)?;
@@ -15262,6 +15262,8 @@ fn host_tests() -> Result<(), String> {
         "--package",
         "otlp",
         "--package",
+        "otlp-metrics",
+        "--package",
         "traced",
         "--package",
         "abi",
@@ -19074,6 +19076,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/break-consumer-share-over-budget",
     "netd/break-switch-timer-cancel",
     "netd/break-epoch-unconfirmed",
+    "netd/break-net-bytes-consumer",
     "netd/switch-period-trace",
     "layerd/probe-slow-copy",
     "layerd/break-layerd-copy-full-starting",
@@ -19096,6 +19099,8 @@ fn ci_lints() -> Result<(), String> {
         "clippy",
         "--package",
         "otlp",
+        "--package",
+        "otlp-metrics",
         "--package",
         "pbw",
         "--package",
@@ -19378,6 +19383,7 @@ fn ci_lints() -> Result<(), String> {
     // The feed of the watchdog, its probes and their planted faults.
     for features in [
         "watchdog",
+        "unarmed-mark",
         "break-wdog-low-slot",
         "break-wdog-feed-thread",
         "break-wdog-stop-unfed,table-power-button",

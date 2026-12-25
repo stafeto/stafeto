@@ -542,6 +542,8 @@ impl Admin {
     /// table is written again once with the sequence of the first fill (masked, rewritten,
     /// unmasked), which makes the hypervisor install the route of the messages again.
     fn check_silence(&mut self) {
+        let ka = self.ena.keep_alive();
+        netd::wirestats::WIRE.device_dropped([ka.rx_drops, ka.tx_drops]);
         if !self.msi || !self.ena.is_up() {
             return;
         }
