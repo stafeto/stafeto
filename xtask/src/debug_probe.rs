@@ -209,6 +209,7 @@ fn talk(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
         ));
     }
     println!("debug-probe: an ordinary account is refused");
+    refusals(client, key)?;
 
     let script = head(client, key, &pid)
         + "compare-sections .text\nbt\nbreak evalcommand\ncontinue\nbt\nstepi\nnext\n\
@@ -259,6 +260,127 @@ fn talk(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
     }
     println!("debug-probe: a killed debugger lets the program go");
     said(client, key, &format!("kill {pid}"))?;
+    Ok(())
+}
+
+/// `command` must end with a failure whose words hold `words`.
+fn refused(
+    client: &Client,
+    key: &Path,
+    what: &str,
+    command: &str,
+    words: &str,
+) -> Result<(), String> {
+    let mut ssh = client.command("user", Some(key), true);
+    ssh.arg(command);
+    let out = run_for(ssh, b"", LOGIN_WITHIN)?;
+    if out.code == Some(0) || !out.stderr.contains(words) {
+        return Err(format!("{what}: {:?} {:?}", out.code, out.stderr));
+    }
+    println!("debug-probe: {what} is refused: {words}");
+    Ok(())
+}
+
+/// What the process service and the kernel refuse, seen from a shell. The
+/// rules that need a chosen moment or two requests of one caller have host
+/// tests (`posix_process_service::debug`).
+fn refusals(client: &Client, key: &Path) -> Result<(), String> {
+    const NOT: &str = "not permitted";
+    let start = |command: &str| -> Result<String, String> {
+        let line = format!("{command} >/dev/null 2>&1 </dev/null & echo $!");
+        Ok(said(client, key, &line)?.trim().to_owned())
+    };
+    let roots = start("doas sleep 600")?;
+    refused(
+        client,
+        key,
+        "another account's program, to an ordinary account",
+        &format!("gdbstub {roots}"),
+        NOT,
+    )?;
+    // `$PPID` of a shell that `doas` started is above the debugger it becomes.
+    refused(
+        client,
+        key,
+        "a program above the debugger",
+        "doas sh -c 'exec gdbstub $PPID'",
+        NOT,
+    )?;
+    let by_init = said(
+        client,
+        key,
+        "ps -o pid,args | awk '$2 == \"ash-launcher\" { print $1 }'",
+    )?;
+    refused(
+        client,
+        key,
+        "a program init started",
+        &format!("doas gdbstub {}", by_init.trim()),
+        NOT,
+    )?;
+
+    // The programs of the shell share a budget of memory that a process takes
+    // much of, so the four debuggers are fed by one `sleep`: their lines are
+    // one FIFO that stays open.
+    let targets: Vec<String> = (0..4)
+        .map(|_| start("sleep 600"))
+        .collect::<Result<_, _>>()?;
+    said(client, key, "mkfifo /tmp/line")?;
+    // The redirections of the FIFO come last: an open of it waits for the
+    // other end, and the streams of `ssh` are let go before that.
+    let feeder = said(
+        client,
+        key,
+        "sleep 600 >/dev/null 2>&1 </dev/null 3>/tmp/line & echo $!",
+    )?
+    .trim()
+    .to_owned();
+    // A debugger whose line stays open holds its session.
+    let hold = |target: &str| {
+        let line = format!("doas gdbstub {target} >/dev/null 2>&1 </tmp/line & echo $!");
+        said(client, key, &line)
+    };
+    let mut debuggers = vec![hold(&targets[0])?];
+    said(client, key, "sleep 3")?;
+    refused(
+        client,
+        key,
+        "a second debugger of one program",
+        &format!("doas gdbstub {}", targets[0]),
+        "has a debugger already",
+    )?;
+    for target in &targets[1..] {
+        debuggers.push(hold(target)?);
+    }
+    said(client, key, "sleep 5")?;
+    refused(
+        client,
+        key,
+        "a fifth session",
+        &format!("doas gdbstub {}", targets[0]),
+        "too many debug sessions",
+    )?;
+    // The end of a debugger, by any way, gives its slot back.
+    let debuggers: Vec<&str> = debuggers.iter().map(|pid| pid.trim()).collect();
+    said(
+        client,
+        key,
+        &format!("doas kill -9 {}; sleep 3", debuggers.join(" ")),
+    )?;
+    said(
+        client,
+        key,
+        &format!("doas gdbstub {} </dev/null", targets[0]),
+    )?;
+    println!("debug-probe: a killed debugger gives its slot back");
+    said(
+        client,
+        key,
+        &format!(
+            "doas kill {roots} {feeder} {} 2>/dev/null; rm /tmp/line",
+            targets.join(" ")
+        ),
+    )?;
     Ok(())
 }
 
