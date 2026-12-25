@@ -954,6 +954,11 @@ impl Inner {
             self.violations_push("a completion queue asked for with a wrong depth or entry size");
             return adm::ILLEGAL_PARAMETER;
         }
+        // A device with vectors makes no queue before MSI-X is on and its function mask is
+        // clear. This is the order of the BSD driver, and a device may hold a driver to it.
+        if self.vectors[1].is_some() && (!self.msix_on || self.msix_fm) {
+            return adm::UNKNOWN_ERROR;
+        }
         self.check_pa(base, "a completion queue");
         let interrupt = cmd[adm::CQ_CAPS_1] & adm::CQ_INTERRUPT_MODE != 0;
         let vector = u32::from_le_bytes(

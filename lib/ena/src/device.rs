@@ -1522,6 +1522,10 @@ impl<P: Platform> Ena<P> {
         self.zero(io::IO_AT + at * 4096, 4096);
         self.stage = if (at + 1) * 4096 < io::IO_BYTES {
             Stage::ZeroIo { at: at + 1 }
+        } else if self.has_vectors() {
+            // The function has MSI-X enabled and its table filled before the first queue is
+            // made, as the vendor's BSD driver does: a c6gn refuses a queue otherwise.
+            Stage::Msix { at: 0 }
         } else {
             Stage::Queues { at: 0 }
         };
@@ -1533,7 +1537,8 @@ impl<P: Platform> Ena<P> {
         let bufs = self.bufs.expect("the data path was asked for");
         let Some(command) = self.command else {
             let pa = |off: usize| self.region.pa + off as u64;
-            let msi = self.p.msi(1).is_some();
+            // MSI-X is on by now when there are vectors (`Stage::Msix` comes first).
+            let msi = self.has_vectors() && self.p.msi(1).is_some();
             match at {
                 0 | 1 => {
                     let rx = at == 1;
@@ -1542,9 +1547,11 @@ impl<P: Platform> Ena<P> {
                     } else {
                         (io::TX_CDESC_WORDS, io::TX_CQ_AT)
                     };
-                    // The receiving queue is the one that interrupts; completions of
-                    // sending are taken in the switch's own step.
-                    let interrupt = rx && msi;
+                    // Both queues interrupt on the pair's one vector, as in the BSD driver. The
+                    // vector is masked after each message until the switch unmasks it, so a
+                    // completion of sending can spend that message and adds none; the switch
+                    // takes the completions of sending in the step the message wakes.
+                    let interrupt = msi;
                     let base = pa(base);
                     self.submit(adm::CREATE_CQ, Pending::CreateCq { rx }, now, |e| {
                         e[adm::CQ_CAPS_1] = if interrupt { adm::CQ_INTERRUPT_MODE } else { 0 };
@@ -1679,11 +1686,7 @@ impl<P: Platform> Ena<P> {
                 ));
                 return self.fail(Failure::Doorbell { offset });
             }
-            if self.msix_table.is_some() && self.p.msi(0).is_some() {
-                Stage::Msix { at: 0 }
-            } else {
-                return self.up(now);
-            }
+            return self.up(now);
         };
         Event::Progress
     }
@@ -1705,6 +1708,12 @@ impl<P: Platform> Ena<P> {
         ]
         .into_iter()
         .find(|&(_, at)| !at.is_multiple_of(4) || u64::from(at) + 4 > len)
+    }
+
+    /// Whether the owner gave a table of MSI-X and a message for the admin vector: the table is
+    /// filled then, and the queues of completions of a pair with a message ask for interrupts.
+    fn has_vectors(&self) -> bool {
+        self.msix_table.is_some() && self.p.msi(0).is_some()
     }
 
     /// The MSI-X table with the sequence of a driver that leaves nothing to the device's
@@ -1782,8 +1791,8 @@ impl<P: Platform> Ena<P> {
             self.stage = Stage::Running;
             return Event::Progress;
         }
-        let now = self.p.now_ns();
-        self.up(now)
+        self.stage = Stage::Queues { at: 0 };
+        Event::Progress
     }
 
     fn up(&mut self, now: u64) -> Event {
@@ -1814,7 +1823,7 @@ impl<P: Platform> Ena<P> {
     // Running.
 
     fn running(&mut self, now: u64) -> Event {
-        if self.toggle_asked && self.msix_table.is_some() && self.p.msi(0).is_some() {
+        if self.toggle_asked && self.has_vectors() {
             self.toggle_asked = false;
             self.toggling = true;
             self.p.log(format_args!("ena: msix toggle"));

@@ -1379,6 +1379,30 @@ mod data {
         assert_eq!(r.model.table()[1], [0x0801_0040, 0, 6, 0]);
     }
 
+    /// The send queue interrupts on the pair's vector too. The vector is masked after each
+    /// message, so completions of sending add no message of their own: there is one at most
+    /// for each unmask, and the kernel's limit of message interrupts counts them as before.
+    #[test]
+    fn completions_of_sending_raise_one_message_for_each_unmask() {
+        let mut r = rig();
+        let mut io = r.up();
+        assert!(pair(&r).is_empty());
+        io.unmask_rx();
+        for i in 0..3 {
+            r.fill_frame(300 + i, &frame(i as u8, 64));
+            assert!(io.tx_submit(300 + i, 64));
+            io.tx_bell();
+        }
+        assert_eq!(pair(&r), [(0x0801_0040, 6)], "one, and masked after it");
+        assert_eq!(io.tx_reclaim(8, |_| {}).unwrap(), 3);
+        io.unmask_rx();
+        r.fill_frame(303, &frame(3, 64));
+        assert!(io.tx_submit(303, 64));
+        io.tx_bell();
+        assert_eq!(pair(&r).len(), 2);
+        assert_eq!(r.model.violations(), Vec::<String>::new());
+    }
+
     #[test]
     fn a_toggle_masks_rewrites_and_unmasks_again_without_a_violation() {
         let mut r = rig();
