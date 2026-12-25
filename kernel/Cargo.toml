@@ -61,6 +61,14 @@ break-its-int-collection = ["its-int"]
 # go off with the line `its off: LPI 8192 did not reach CPU 0` (xtask its-drop);
 # `break-its-selftest-ignore` leaves the ITS on after that failure.
 its-int-drop = []
+# The limit on the rate of LPIs (spec 9), broken (xtask lpi-gate): the gate
+# never closes; LPIs share the priority of the lines; the fast path of send
+# leaves the end of the window out of the timer's deadline; LPIs with no
+# binding are not counted.
+break-lpi-gate-open = []
+break-lpi-gate-priority = ["kcore/break-lpi-gate-priority"]
+break-lpi-gate-hand-off = []
+break-lpi-gate-bound-only = []
 break-its-selftest-ignore = ["its-int-drop"]
 # Each CPU takes the LPI of the self-test 200 ms late, as on a host that takes
 # its vCPU away for that long: MSI must stay on (xtask its-drop).
