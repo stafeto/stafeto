@@ -100,6 +100,10 @@ pub(crate) fn kind_table(reports: &[&Counted]) -> String {
         let tenths = (part * 1000).checked_div(of).unwrap_or(0);
         format!("{}.{} %", tenths / 10, tenths % 10)
     };
+    let mean = |sum: u64, takes: u64| {
+        let tenths = (sum * 10).checked_div(takes).unwrap_or(0);
+        format!("{}.{}", tenths / 10, tenths % 10)
+    };
     let mut rows: Vec<_> = by_kind.into_iter().collect();
     rows.sort_by_key(|&(kind, v)| (std::cmp::Reverse(v[1]), kind));
     let mut t = format!(
@@ -122,9 +126,9 @@ pub(crate) fn kind_table(reports: &[&Counted]) -> String {
             "  {name:<18} {:>10} {:>9} {:>11} {:>9} {:>11}",
             v[0],
             percent(v[1], hold),
-            v[1].checked_div(v[0]).unwrap_or(0),
+            mean(v[1], v[0]),
             percent(v[2], wait),
-            v[2].checked_div(v[0]).unwrap_or(0)
+            mean(v[2], v[0])
         );
     }
     t
