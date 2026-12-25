@@ -587,6 +587,11 @@ fn kernel_breaks() -> Result<(), String> {
             "a portion of firings that takes more than one budget",
         ),
         (
+            Variant::ParkedTopTest,
+            "a_continuation_runs_at_the_top_parked_level",
+            "a continuation queued without the top level of its parked threads",
+        ),
+        (
             Variant::BudgetOverrunSilentTest,
             "an_overrun_posts_one_notification_for_each_period",
             "an overrun that posts nothing to the budget's place",

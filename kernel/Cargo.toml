@@ -201,6 +201,7 @@ break-threads-budget-weight = []
 break-threads-event-weight = []
 # A wake that puts an event into a heap weighs as a plain one in the sections that wake several threads: the rows `debt` and `single` of the wake lines must catch it (`cargo xtask budget-breaks`).
 break-wake-weight = []
+break-parked-top = []
 # A wake takes the due entry of a budget out of the heap (kcore): the rows `armed` of the wake lines must catch it.
 break-budget-wake-removes = ["kcore/break-budget-wake-removes"]
 break-budget-exit-no-charge = ["kcore/break-budget-exit-no-charge"]

@@ -115,7 +115,13 @@ pub fn control(process: NonNull<Process>, suspend: bool, cause: u8) -> Result<()
             // parked list and the gate in its next section: it needs no
             // second item.
             if (*p).parked.first().is_some() && (*p).resume_level == 0 {
-                (*p).resume_level = cause.max((*p).level).max((*p).parked_top);
+                // The break: the queue forgets the top level of the parked.
+                let top = if cfg!(feature = "break-parked-top") {
+                    0
+                } else {
+                    (*p).parked_top
+                };
+                (*p).resume_level = cause.max((*p).level).max(top);
                 retain(process);
                 let item = NonNull::new_unchecked(&raw mut (*p).cleanup);
                 cleanup::enqueue(item, Object::Process(process), (*p).resume_level);

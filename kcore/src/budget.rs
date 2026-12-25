@@ -865,6 +865,58 @@ mod tests {
         assert_eq!(s.event_again(), None);
     }
 
+    /// A thread runs out and blocks, its budget comes back before the wake,
+    /// so the entry stays in its heap.
+    fn holds_a_stale_entry() -> Server {
+        let mut s = Server::new(10, 100, 1, 0);
+        s.run(0);
+        s.stop(12, true, false);
+        assert_eq!(s.event_change(), Some(Some(102)));
+        s.unblock(150);
+        assert_eq!(s.event_change(), None);
+        s
+    }
+
+    /// The stale entry fires while the thread waits and owes: the debt stays
+    /// for `unblock`, which settles it and arms the event.
+    #[test]
+    fn a_stale_entry_leaves_the_debt_of_a_wait_to_the_wake() {
+        let mut s = holds_a_stale_entry();
+        s.run(150);
+        s.stop(152, true, false);
+        s.owe(50, false);
+        let usage = s.usage();
+        let head = *s.queue().first().unwrap();
+        s.replenish(160);
+        assert_eq!((*s.queue().first().unwrap(), s.usage()), (head, usage));
+        assert_eq!(s.event_change(), None);
+        s.unblock(170);
+        assert!(s.background());
+        let due = s.queue()[0].time;
+        assert!(due > 170);
+        assert_eq!(s.event_change(), Some(Some(due)));
+    }
+
+    /// A new overrun before the stale entry fires keeps the entry, which is
+    /// early for it: the firing leaves the queue as it is and asks for the
+    /// new time.
+    #[test]
+    fn a_new_overrun_is_asked_for_when_the_stale_entry_fires() {
+        let mut s = holds_a_stale_entry();
+        s.run(150);
+        s.stop(162, true, false);
+        assert!(s.background());
+        let due = s.queue()[0].time;
+        assert!(due > 162);
+        assert_eq!(s.event_change(), None, "an earlier entry stands");
+        let before: Vec<Replenishment> = s.queue().to_vec();
+        let usage = s.usage();
+        s.replenish(163);
+        assert_eq!((s.queue(), s.usage()), (&before[..], usage));
+        assert!(s.background());
+        assert_eq!(s.event_change(), Some(Some(due)));
+    }
+
     /// A waiting thread is charged for several requests: no debt is lost, and
     /// none moves it to the background before the wake, which arms the event.
     #[test]

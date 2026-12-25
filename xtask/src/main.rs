@@ -2496,10 +2496,13 @@ enum Variant {
     /// A wake that takes the due entry of a budget out of the heap
     /// (`break-budget-wake-removes`): the columns `armed` must catch it.
     WakeRemovesTest,
+    /// A continuation queued without the top level of its parked threads
+    /// (`break-parked-top`): the test of its level must catch it.
+    ParkedTopTest,
 }
 
 impl Variant {
-    const ALL: [Variant; 158] = [
+    const ALL: [Variant; 159] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2658,6 +2661,7 @@ impl Variant {
         Variant::ThreadsEventWeightTest,
         Variant::WakeWeightTest,
         Variant::WakeRemovesTest,
+        Variant::ParkedTopTest,
     ];
 
     fn feature(self) -> Option<&'static str> {
@@ -2830,6 +2834,7 @@ impl Variant {
             Variant::ThreadsEventWeightTest => Some("icount,break-threads-event-weight"),
             Variant::WakeWeightTest => Some("icount,break-wake-weight"),
             Variant::WakeRemovesTest => Some("icount,break-budget-wake-removes"),
+            Variant::ParkedTopTest => Some("ktest,break-parked-top"),
         }
     }
 
@@ -3015,6 +3020,7 @@ impl Variant {
             Variant::ThreadsEventWeightTest => "stafeto-ktest-threads-event-weight",
             Variant::WakeWeightTest => "stafeto-ktest-wake-weight",
             Variant::WakeRemovesTest => "stafeto-ktest-wake-removes",
+            Variant::ParkedTopTest => "stafeto-ktest-parked-top",
             Variant::LogWakeBreakEl0 => "stafeto-ktest-el0-log-wake-break",
         }
     }
