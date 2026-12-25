@@ -412,6 +412,17 @@ static int pass_through_names(void) {
     int fd = openat(d, "f", O_CREAT | O_WRONLY, 0644);
     LP_CHECK(fd >= 0 && write(fd, "tmp bytes\n", 10) == 10 && close(fd) == 0);
     LP_CHECK(has_bytes("/tmp/lp/f", "tmp bytes\n"));
+    /* A call that makes a name finds it there: EEXIST, before the root's refusal of a write. */
+    LP_CHECK(FAILS(mkdir("/tmp", 0755), EEXIST));
+    LP_CHECK(FAILS(mkdir("/tmp/", 0755), EEXIST));
+    LP_CHECK(FAILS(mkfifo("/tmp", 0644), EEXIST));
+    LP_CHECK(FAILS(symlink("x", "/tmp"), EEXIST));
+    LP_CHECK(FAILS(link("/tmp/lp/f", "/tmp"), EEXIST));
+    LP_CHECK(FAILS(open("/tmp", O_CREAT | O_EXCL | O_WRONLY, 0644), EEXIST));
+    LP_CHECK(FAILS(mkdir("/etc", 0755), EEXIST));
+    LP_CHECK(FAILS(open("/etc/layer-lower", O_CREAT | O_EXCL | O_WRONLY, 0644), EEXIST));
+    /* A rename onto a name of the root replaces it: still refused. */
+    LP_CHECK(FAILS(rename("/tmp/lp/f", "/tmp"), EROFS));
     fd = openat(d, "f", O_RDONLY);
     LP_CHECK(fd >= 0 && fstat(fd, &fst) == 0 && stat("/tmp/lp/f", &st) == 0);
     LP_CHECK(fst.st_dev != LAYERED_DEVICE);
