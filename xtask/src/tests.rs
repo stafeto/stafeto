@@ -3057,3 +3057,28 @@ fn kernel_tests_keep_no_deadline_of_their_own() {
         .collect();
     assert!(found.is_empty(), "a test deadline in {found:?}");
 }
+
+#[test]
+fn a_cargo_build_has_a_line_with_its_words_its_variables_and_its_seconds() {
+    let took = std::time::Duration::from_millis(12_340);
+    let mut build = cargo();
+    build.args([
+        "build",
+        "--release",
+        "--package",
+        "init",
+        "--features",
+        "init/x",
+    ]);
+    build.env("STAFETO_X", "1").env_remove("STAFETO_Y");
+    assert_eq!(
+        cargo_build_line(&build, took).as_deref(),
+        Some("== cargo: 12.3 s: build --release --package init --features init/x [STAFETO_X=1]")
+    );
+    let mut test = cargo();
+    test.args(["test", "--package", "datafs"]);
+    assert_eq!(cargo_build_line(&test, took), None);
+    let mut other = Command::new("python3");
+    other.arg("build");
+    assert_eq!(cargo_build_line(&other, took), None);
+}

@@ -101,6 +101,19 @@ pub fn probe_groups() -> Vec<(String, String)> {
     all
 }
 
+/// Every step of a run with its group, for the steps that are new in the full run (`ci-scope`).
+pub fn step_groups() -> Vec<(String, String)> {
+    all_steps(1)
+        .into_iter()
+        .map(|s| (s.name, s.group))
+        .chain(
+            super::timing_jobs()
+                .iter()
+                .map(|j| (j.name().to_owned(), "kernel".to_owned())),
+        )
+        .collect()
+}
+
 /// The probes of the job `smoke`: the fixed ones and those the diff touches that the groups of
 /// the run do not hold (`extra`, the comma-separated value of `CI_SMOKE_PROBES`).
 fn smoke_names(known: &[String], extra: &str) -> Vec<String> {
@@ -2743,6 +2756,30 @@ fn dated_run(
     Ok(execute(steps))
 }
 
+/// The run of the group `build`. The kernel images and the boot images use nothing that the
+/// package builds make, so once the first step (relibc) has ended they build beside the others;
+/// their output is printed whole at their end.
+fn build_run(steps: Vec<Step>) -> Vec<Report> {
+    let (beside, rest): (Vec<Step>, Vec<Step>) = steps
+        .into_iter()
+        .partition(|s| s.name == KERNELS || s.name == IMAGES);
+    let mut rest = rest.into_iter();
+    let first = execute(rest.by_ref().take(1).collect());
+    let rest: Vec<Step> = rest.collect();
+    std::thread::scope(|scope| {
+        let earlier = &first;
+        let side = scope.spawn(move || {
+            let (reports, text) = crate::out::capture(0, || execute_after(earlier, beside));
+            print!("{text}");
+            reports
+        });
+        let mut reports = first.clone();
+        reports.extend(execute_after(&first, rest));
+        reports.extend(side.join().unwrap_or_else(|_| vec![panicked("images")]));
+        reports
+    })
+}
+
 #[derive(Clone)]
 enum Outcome {
     Ok,
@@ -3046,6 +3083,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
         None => {
             super::clock_probe::date_images_back()?;
             pooled_run(all_steps(pool_jobs), pool_jobs, Env::real())?
+        }
+        Some("build") => {
+            let steps = select(all_steps(group_jobs), Some("build"));
+            super::clock_probe::date_images_back()?;
+            (build_run(steps), Vec::new())
         }
         group => {
             let steps = select(all_steps(group_jobs), group);
@@ -3860,6 +3902,63 @@ mod tests {
         let lanes = Lanes::full(8);
         assert_eq!(lanes.widths, [8, 8, QUIET_WIDTH, 1]);
         assert_eq!(Lanes::full(2).widths, [2, 2, 2, 1]);
+    }
+
+    #[test]
+    fn the_images_build_beside_the_packages_after_relibc() {
+        use std::sync::mpsc::channel;
+        let (images_ran, seen) = channel();
+        let (relibc_ran, after_relibc) = channel();
+        let steps = vec![
+            step("build", RELIBC, &[], move || {
+                relibc_ran.send(()).map_err(|e| e.to_string())
+            }),
+            // It ends only when the kernels have started: in a row it would run out of time.
+            step("build", LIBC_SO, &[RELIBC], move || {
+                seen.recv_timeout(Duration::from_secs(30))
+                    .map_err(|e| e.to_string())
+            }),
+            step("build", KERNELS, &[], move || {
+                after_relibc.try_recv().map_err(|e| e.to_string())?;
+                images_ran.send(()).map_err(|e| e.to_string())
+            }),
+            step("build", IMAGES, &[], || Ok(())),
+        ];
+        let reports = build_run(steps);
+        let names: Vec<&str> = reports.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(names, [RELIBC, LIBC_SO, KERNELS, IMAGES]);
+        assert!(reports.iter().all(|r| matches!(r.outcome, Outcome::Ok)));
+    }
+
+    /// docs/ci.md: ci tests the code that ships, so no workflow or action sets a variable
+    /// that reaches the compiler.
+    #[test]
+    fn the_workflows_set_nothing_for_the_compiler() {
+        fn files(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).expect("a directory of .github") {
+                let path = entry.expect("an entry of .github").path();
+                if path.is_dir() {
+                    files(&path, found);
+                } else {
+                    found.push(path);
+                }
+            }
+        }
+        let mut all = Vec::new();
+        files(&super::super::root().join(".github"), &mut all);
+        for path in all {
+            let text = std::fs::read_to_string(&path).expect("a file of .github");
+            for (at, line) in text.lines().enumerate() {
+                let code = line.trim_start();
+                assert!(
+                    code.starts_with('#')
+                        || !(code.contains("CARGO_PROFILE_") || code.contains("RUSTFLAGS")),
+                    "{}:{}: a variable that reaches the compiler: {code}",
+                    path.display(),
+                    at + 1
+                );
+            }
+        }
     }
 
     /// The list of what a full run executes is `tests/ci/full-run.txt`: a probe, a break or a step

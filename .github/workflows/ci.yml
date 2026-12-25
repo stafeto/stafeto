@@ -35,7 +35,7 @@ env:
   QEMU_VERSION: "11.1.2"
 
 # `build` builds once what the groups need and hands it over as an artifact of
-# the run (`ci-build-tree`, a tar compressed with zstd, kept 2 days), so that a
+# the run (`ci-build-tree`, a tar compressed with zstd, kept 1 day), so that a
 # rerun of failed jobs finds it whenever it still exists; the cache of the
 # build job, saved on main by build-cache.yml, speeds the build up. The jobs and steps of
 # `cargo xtask ci` are packed into shares by their recorded times (xtask/src/ci_shares.rs,
@@ -134,7 +134,7 @@ jobs:
       - name: Fetch locked workspace dependencies for all targets
         run: cargo fetch --locked
 
-      # The tier: a pull request is the short tier (a draft: host only, the label `full-ci`: every
+      # The tier: a pull request is the short tier (a draft: host and the new jobs, the label `full-ci`: every
       # group); a merge batch and the merge queue run every group and narrow the breaks only; every
       # other event (the nightly run, a release branch) is full. A change that cannot be read (a
       # base that is not fetched) runs everything.
@@ -155,10 +155,13 @@ jobs:
             if [ "$DRAFT" = true ]; then mode=--draft; fi
             if [ "$FULL_CI_LABEL" = true ]; then mode=--groups-full; fi
           fi
-          if [ "$mode" = --full ] || [ "$mode" = --draft ]; then
-            cargo xtask ci-scope $mode
+          # A draft reads the base too: a job that is new in tests/ci/full-run.txt runs in it.
+          if [ "$mode" = --full ]; then
+            cargo xtask ci-scope --full
           elif git fetch --no-tags --depth=1 origin "$BASE_SHA"; then
             cargo xtask ci-scope $mode --base "$BASE_SHA"
+          elif [ "$mode" = --draft ]; then
+            cargo xtask ci-scope --draft
           else
             cargo xtask ci-scope --full
           fi
@@ -176,7 +179,7 @@ jobs:
           name: ci-build-tree
           path: ${{ runner.temp }}/ci-build-tree/build.tar.zst
           compression-level: 0
-          retention-days: 2
+          retention-days: 1
           overwrite: true
           if-no-files-found: error
 
