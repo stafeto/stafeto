@@ -70,6 +70,11 @@ break-lpi-gate-priority = ["kcore/break-lpi-gate-priority"]
 break-lpi-gate-hand-off = []
 break-lpi-gate-bound-only = []
 break-its-selftest-ignore = ["its-int-drop"]
+# A private measurement image, never a release (stafeto#937): after the boot
+# check of the ITS each CPU takes one LPI a window of 250 us, so that the gate
+# closes under an ordinary load; `lpi-window-1ms` widens the window to 1 ms.
+lpi-batch-one = []
+lpi-window-1ms = ["lpi-batch-one"]
 # Each CPU takes the LPI of the self-test 200 ms late, as on a host that takes
 # its vCPU away for that long: MSI must stay on (xtask its-drop).
 its-int-late = ["its-int"]
@@ -228,6 +233,8 @@ break-drain-lift-weight = []
 # A drain rings itself only for timers: the kernel test of the queue must find threads left without a ring (`cargo xtask budget-breaks`).
 break-drain-ring = []
 break-parked-top = []
+# The thread's own priority change leaves an older ask of another CPU to land after it: the kernel test of the two must find the old level (`cargo xtask budget-breaks`).
+break-level-ask-stands = []
 # A wake takes the due entry of a budget out of the heap (kcore): the rows `armed` of the wake lines must catch it.
 break-budget-wake-removes = ["kcore/break-budget-wake-removes"]
 break-budget-exit-no-charge = ["kcore/break-budget-exit-no-charge"]
@@ -262,6 +269,12 @@ break-refund-after-quota = []
 # A late refund reaches the parent twice (the same command): the parent's account runs below
 # zero in parent_quota_stage_sees_children_done, where the kernel stops.
 break-refund-twice = ["kcore/break-refund-twice"]
+# The kernel tests of the rule that a continuation keeps its reference
+# while its portion runs (xtask suspend-continuation).
+break-suspend-continuation = []
+# The shell of an ended process is queued at the level of its last
+# reference alone (xtask shell-level): the kernel tests of that level fail.
+break-shell-level = []
 # The handle of a lazy object has the rights of an eager one, a lazy object maps into another
 # process, a touch resolves in a mapping with no access (xtask lazy-kernel): the tests
 # a_lazy_object_stays_with_its_payer_and_never_runs and
@@ -391,4 +404,6 @@ break-debug-device = []
 break-debug-pass-copy = []
 break-debug-pass-own-brk = []
 break-debug-nomemory = []
+break-debug-no-poll = []
+break-debug-place-trusted = []
 break-debug-regs-waiting = []

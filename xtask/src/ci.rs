@@ -215,11 +215,31 @@ fn datafs_part(part: usize, parts: usize) -> Vec<String> {
 /// they run wherever every group runs.
 pub const DEEP_PARTS: [&str; 3] = ["datafs-1", "datafs-2", "crates"];
 
+/// The parts of the job `lint` of the workflow, one runner each, with the step of `ci` that each
+/// runs. They need nothing from `build`, so they start with it, and the shares leave these steps
+/// out.
+pub(crate) const LINT_PARTS: [(&str, &str); 2] =
+    [("programs", "clippy"), ("kernel", "clippy kernel")];
+
+/// `cargo xtask ci-lint PART`: one part of the job `lint`.
+pub fn lint_part(args: &[String]) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        Some("programs") => {
+            // The build scripts of the C probes link relibc, libc++ and Mesa. The restored
+            // cache holds all three, and each is built here when its stamp is stale.
+            super::mesa()?;
+            super::ci_lints()
+        }
+        Some("kernel") => super::ci_kernel_lints(),
+        _ => Err("usage: cargo xtask ci-lint {programs|kernel}".to_owned()),
+    }
+}
+
 /// `cargo xtask ci-deep PART`: one part of the job `deep`.
 pub fn deep(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        Some("datafs-1") => super::datafs_breaks(&datafs_part(0, NIGHTLY_DATAFS_PARTS)),
-        Some("datafs-2") => super::datafs_breaks(&datafs_part(1, NIGHTLY_DATAFS_PARTS)),
+        Some("datafs-1") => super::datafs_deep(0, &datafs_part(0, NIGHTLY_DATAFS_PARTS)),
+        Some("datafs-2") => super::datafs_deep(1, &datafs_part(1, NIGHTLY_DATAFS_PARTS)),
         Some("crates") => {
             super::ena_breaks()?;
             super::nvme_breaks()?;
@@ -439,6 +459,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-orphans", 30),
     ("posix-threads", 106),
     ("posix-threads-stat-break", 55),
+    ("posix-threads-handler-breaks", 200),
     ("posix-cancel-input", 31),
     ("posix-shared", 38),
     ("posix-input", 36),
@@ -810,6 +831,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("net-cwrelay slow", 220),
     ("net-cwrelay restart", 320),
     ("net-cwrelay traced", 220),
+    ("net-cwrelay first", 120),
     ("net-wgd", 38),
     ("net-wgd break", 7),
     ("net-wgd break-methods", 18),
@@ -848,6 +870,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-steps break reap-in-loop", 58),
     ("lazy kernel", 209),
     ("quota refund", 40),
+    ("suspend continuation", 30),
+    ("shell level", 30),
     ("llq kernel", 116),
     ("lpi gate", 90),
     ("net-ntp", 250),
@@ -3182,6 +3206,7 @@ mod tests {
                 "net-cwrelay slow",
                 "net-cwrelay restart",
                 "net-cwrelay traced",
+                "net-cwrelay first",
                 "net-wgd",
                 "net-wgd break",
                 "net-wgd break-methods",
@@ -3692,8 +3717,29 @@ mod tests {
                 .expect("the workflow");
         assert!(workflow.contains(&format!("part: [{}]", DEEP_PARTS.join(", "))));
         assert!(workflow.contains("cargo xtask ci-deep \"$PART\""));
-        assert!(workflow.contains("needs: [build, share, deep]"));
+        assert!(workflow.contains("needs: [build, share, deep, lint]"));
         assert!(workflow.contains("DEEP_RESULT: ${{ needs.deep.result }}"));
+    }
+
+    /// The job `lint` of the workflow runs every part on every run, `ci` waits for it and
+    /// needs it green, and each part is a step of a full run.
+    #[test]
+    fn the_workflow_runs_every_lint_part() {
+        let workflow =
+            std::fs::read_to_string(super::super::root().join(".github/workflows/ci.yml"))
+                .expect("the workflow");
+        let parts = LINT_PARTS.map(|(part, _)| part);
+        assert!(workflow.contains(&format!("part: [{}]", parts.join(", "))));
+        assert!(workflow.contains("cargo xtask ci-lint \"$PART\""));
+        assert!(workflow.contains("test \"$LINT_RESULT\" = success"));
+        for (_, name) in LINT_PARTS {
+            assert!(
+                all_steps(1)
+                    .iter()
+                    .any(|s| s.group == "host" && s.name == name),
+                "{name}"
+            );
+        }
     }
 
     /// The S5x rows of HVF are judged by the last step of a run, alone: no step follows it and no

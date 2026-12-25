@@ -32,7 +32,7 @@ is never writable and executable at once, and long operations run in
 bounded portions. Device interrupts reach drivers as notifications, and
 a driver gets contiguous, optionally uncached memory for DMA. The kernel
 drives no device with DMA. A fault ends only its own process. The kernel
-image is 249,880 bytes, as measured by `cargo xtask kernel-size`; it has no
+image is 258,072 bytes, as measured by `cargo xtask kernel-size`; it has no
 fixed size limit, and growth over the record fails the build. `cargo xtask build`
 prints the size and its difference from the record in `kernel/size.txt`, fails
 on a difference of more than 4 KiB either way, and fails when `.data` of the

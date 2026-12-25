@@ -12,6 +12,7 @@ extern crate std;
 pub mod change;
 pub mod closing;
 pub mod control;
+pub mod cpus;
 pub mod data;
 pub mod drain;
 pub mod fifo;

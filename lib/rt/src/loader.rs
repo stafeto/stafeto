@@ -45,7 +45,7 @@ pub struct Params<'a> {
     /// (process_create x6, x7, spec 7.5) and its CPU mask (x8, 0 for the
     /// caller's own).
     pub shares: sys::Shares,
-    pub cpus: u8,
+    pub cpus: u64,
     /// The level of the threads without a budget (process_create x2, bits
     /// 8-15): 0 for the ceiling.
     pub free: u8,
@@ -151,7 +151,7 @@ pub struct SpawnParams<'a> {
     pub cpu: u8,
     /// The shares and the CPU mask of the process (`Params::shares`).
     pub shares: sys::Shares,
-    pub cpus: u8,
+    pub cpus: u64,
     /// The level of its threads without a budget (`Params::free`).
     pub free: u8,
 }

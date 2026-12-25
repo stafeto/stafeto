@@ -65,7 +65,7 @@ On several CPUs a kernel call blocks for at most its own longest stretch plus th
 | What | Number | Date | Machine | Source |
 |---|---|---|---|---|
 | B_4, 512 MB | 19,717 ticks; bound 32,000 | 2026-12-24 | QEMU 11.1.2 TCG with -icount, Apple M4 Pro (emulator) | run of `cargo xtask kernel-test 512M icount` |
-| longest hold of OBJ, 512 MB | 3,923 ticks (ThreadCreate); bound 4,000 | 2026-12-24 | QEMU 11.1.2 TCG with -icount, Apple M4 Pro (emulator) | run of `cargo xtask kernel-test 512M icount` |
+| longest hold of OBJ, 512 MB | 3,860 ticks (the commands of other CPUs); bound 4,000 | 2026-12-25 | QEMU 11.1.2 TCG with -icount, Apple M4 Pro (emulator) | run of `cargo xtask kernel-test 512M icount` |
 
 ## kernel-portions
 

@@ -6,15 +6,16 @@
 //! a session.
 
 use super::{
-    Args, Values, caller, caller_ceiling, cause, lookup, notify_channel, objects, restart,
-    set_result,
+    Args, Values, args_of, caller, caller_ceiling, cause, clock, lookup, notify_channel, objects,
+    restart, set_result,
 };
 use crate::debug::Session as Debugger;
 use crate::debug::{self, Stopped};
 use crate::memory::{self, Memory};
 use crate::object::Object;
+use crate::process::DebugPage;
 use crate::thread::{self, Long, Thread};
-use crate::{channel, process, qsbr};
+use crate::{arch, channel, cleanup, process, qsbr, sched};
 use abi::{
     DEBUG_COPIES, DEBUG_MEM_PATCH, DEBUG_MEM_READ, DEBUG_MEM_UNPATCH, DEBUG_MEM_WRITE,
     DEBUG_MEMORY_MAX, DEBUG_REGS_FP, DEBUG_REGS_GET, DEBUG_REGS_SET, Error, Rights, SESSION_RIGHTS,
@@ -111,13 +112,7 @@ fn control(thread: NonNull<Thread>, a: &Args) -> Result<Control, Error> {
         Stopped::Done => Control::Done,
         Stopped::Wait { cpus } => {
             debug::hold_wait(s);
-            thread::begin_long(
-                thread,
-                Long::DebugStop {
-                    session: s,
-                    cpus: cpus as u8,
-                },
-            );
+            thread::begin_long(thread, Long::DebugStop { session: s, cpus });
             Control::Wait
         }
     })
@@ -140,8 +135,7 @@ pub(super) fn debug_control(thread: NonNull<Thread>, a: &Args) {
 /// quiescent point since the epoch of the latest STOP of the session;
 /// otherwise the laggards are asked again. WOULD_BLOCK when a CPU has not
 /// answered in time: the gate stays up, and another STOP waits anew.
-pub(super) fn stop_wait(thread: NonNull<Thread>, session: NonNull<debug::Session>, cpus: u8) {
-    let cpus = u32::from(cpus);
+pub(super) fn stop_wait(thread: NonNull<Thread>, session: NonNull<debug::Session>, cpus: u32) {
     // One section reads the pair and ends the wait. A RESUME of another
     // thread sets epoch 0, which every CPU passed.
     let step = objects(|| {
@@ -251,7 +245,7 @@ pub(super) fn debug_registers(thread: NonNull<Thread>, a: &Args) -> Result<Value
 
 /// READ and WRITE of debug_memory: `len` bytes at `va`, in one page, between
 /// the process and the data of the caller's buffer. Under OBJ, O(1).
-fn move_bytes(thread: NonNull<Thread>, a: &Args) -> Result<(), Error> {
+fn move_bytes(thread: NonNull<Thread>, a: &Args, place: Option<u32>) -> Result<Option<u32>, Error> {
     let (action, va, len) = (a[1], a[2], a[3]);
     let s = foreign_session(thread, a[0])?;
     let buffer = thread::buffer_bytes(thread).ok_or(Error::BadState)?;
@@ -269,7 +263,11 @@ fn move_bytes(thread: NonNull<Thread>, a: &Args) -> Result<(), Error> {
     if write {
         debug::stands(s)?;
     }
-    let frame = process::debug_page(target, va, write)?;
+    let frame = match process::debug_page(target, va, write, place)? {
+        DebugPage::Frame(pa) => Some(pa),
+        DebugPage::Zero => None,
+        DebugPage::Absent(index) => return Ok(Some(index)),
+    };
     let len = len as usize;
     // SAFETY: the caller's buffer is its own page, the frame is a page of the
     // process, which OBJ keeps, and the two do not overlap: a buffer of the
@@ -287,7 +285,7 @@ fn move_bytes(thread: NonNull<Thread>, a: &Args) -> Result<(), Error> {
             None => core::ptr::write_bytes(buffer, 0, len),
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 /// The session of handle `h` with MANAGE, of another process than the
@@ -301,69 +299,114 @@ fn foreign_session(thread: NonNull<Thread>, h: u64) -> Result<NonNull<Debugger>,
     Ok(s)
 }
 
-/// PATCH of debug_memory: the page of the copy is checked in one section,
-/// the instruction cache is made coherent with its frame outside any (rule 3
-/// of crate::obj), and the next section checks again and shows it. The call
-/// holds the copy object in between, so that its frame stays. O(1).
-fn patch_page(thread: NonNull<Thread>, a: &Args) -> Result<(), Error> {
+/// PATCH and a WRITE that is to take the frame of a lazy page are two
+/// sections each, with a poll for an interrupt between them: the first
+/// begins the long call, the second (`debug_memory_second`) checks everything
+/// again, since the process may run, its mappings change or the session go
+/// in between, and ends it. With an interrupt pending at the poll the call
+/// starts over at its `svc`, and its next entry is the second section.
+fn between(thread: NonNull<Thread>, long: Long, entry: u64) {
+    cleanup::count_portion(entry);
+    sched::entry_polled();
+    if arch::irq_pending() && !cfg!(feature = "break-debug-no-poll") {
+        return restart(thread);
+    }
+    sched::entry_started();
+    let x = args_of(thread);
+    debug_memory_second(thread, &x, long, clock::now());
+}
+
+/// The first section of PATCH: the checks, and a reference to the copy
+/// object. The coherence of the copy's page follows outside OBJ.
+fn patch_first(thread: NonNull<Thread>, a: &Args, entry: u64) -> Result<(), Error> {
     let (va, page) = (a[2], a[3]);
-    let find = || {
-        let s = foreign_session(thread, a[0])?;
-        Ok::<_, Error>((s, debug::patch_frame(s, va, page)?))
-    };
     let coherent = |frame| {
         if !cfg!(feature = "break-debug-no-icache") {
             crate::arch::cache::sync_icache_frames(&[frame]);
         }
     };
-    let (first, copy, frame) = objects(|| {
-        let (s, frame) = find()?;
+    let (copy, frame) = objects(|| {
+        let s = foreign_session(thread, a[0])?;
+        let frame = debug::patch_frame(s, va, page)?;
         let copy = debug::copy(s);
         memory::retain(copy);
         if cfg!(feature = "break-debug-icache-under-obj") {
             coherent(frame);
         }
-        Ok::<_, Error>((s, copy, frame))
+        Ok::<_, Error>((copy, frame))
     })?;
     if !cfg!(feature = "break-debug-icache-under-obj") {
         coherent(frame);
     }
-    objects(|| {
-        // The process may run again, or the session be gone.
-        let now = if cfg!(feature = "break-debug-patch-unchecked") {
-            Ok((first, frame))
-        } else {
-            find()
-        };
-        let shown = now.and_then(|(s, now)| {
-            if now != frame {
-                return Err(Error::BadState);
+    let long = Long::DebugPatch { copy, frame };
+    thread::begin_long(thread, long);
+    between(thread, long, entry);
+    Ok(())
+}
+
+/// The second section of PATCH and of a WRITE of a lazy page, which ends the
+/// long call `long` and sets the result.
+#[inline(never)]
+pub(super) fn debug_memory_second(thread: NonNull<Thread>, a: &Args, long: Long, entry: u64) {
+    let result = objects(|| {
+        thread::end_long(thread);
+        match long {
+            Long::DebugPatch { copy, frame } => {
+                let (va, page) = (a[2], a[3]);
+                let shown = if cfg!(feature = "break-debug-patch-unchecked") {
+                    foreign_session(thread, a[0]).map(|s| debug::patch(s, va, page, frame))
+                } else {
+                    foreign_session(thread, a[0]).and_then(|s| {
+                        // The frame is coherent; another one is not.
+                        if debug::copy(s) != copy || debug::patch_frame(s, va, page)? != frame {
+                            return Err(Error::BadState);
+                        }
+                        debug::patch(s, va, page, frame);
+                        Ok(())
+                    })
+                };
+                // SAFETY: the reference is the one the first section took.
+                unsafe { memory::release(copy, thread::priority_of(thread)) };
+                shown
             }
-            debug::patch(s, va, page, frame);
-            Ok(())
-        });
-        // SAFETY: the reference is the one taken above.
-        unsafe { memory::release(copy, thread::priority_of(thread)) };
-        shown
-    })
+            Long::DebugWrite { place } => move_bytes(thread, a, Some(place)).map(|_| ()),
+            _ => unreachable!("the second section of debug_memory holds its long call"),
+        }
+    });
+    set_result(thread, result.map(|()| Values::none()));
+    cleanup::count_portion(entry);
 }
 
 /// debug_memory(x0 session with MANAGE, x1 action, x2 address, x3 length or
 /// page of the copy object).
 #[inline(never)]
-pub(super) fn debug_memory(thread: NonNull<Thread>, a: &Args) -> Result<Values, Error> {
-    reserved_arg(a[4])?;
-    match a[1] {
-        DEBUG_MEM_READ | DEBUG_MEM_WRITE => objects(|| move_bytes(thread, a))?,
-        DEBUG_MEM_PATCH => patch_page(thread, a)?,
-        DEBUG_MEM_UNPATCH => objects(|| {
-            if a[3] != 0 {
-                return Err(Error::InvalidArgs);
+pub(super) fn debug_memory(thread: NonNull<Thread>, a: &Args) {
+    let entry = clock::now();
+    let done = reserved_arg(a[4]).and_then(|()| {
+        match a[1] {
+            DEBUG_MEM_READ | DEBUG_MEM_WRITE => {
+                if let Some(place) = objects(|| move_bytes(thread, a, None))? {
+                    let long = Long::DebugWrite { place };
+                    thread::begin_long(thread, long);
+                    between(thread, long, entry);
+                    return Ok(false);
+                }
             }
-            let s = foreign_session(thread, a[0])?;
-            debug::unpatch(s, a[2])
-        })?,
-        _ => return Err(Error::InvalidArgs),
+            DEBUG_MEM_PATCH => return patch_first(thread, a, entry).map(|()| false),
+            DEBUG_MEM_UNPATCH => objects(|| {
+                if a[3] != 0 {
+                    return Err(Error::InvalidArgs);
+                }
+                let s = foreign_session(thread, a[0])?;
+                debug::unpatch(s, a[2])
+            })?,
+            _ => return Err(Error::InvalidArgs),
+        }
+        Ok(true)
+    });
+    match done {
+        // The long call sets its own result.
+        Ok(false) => {}
+        done => set_result(thread, done.map(|_| Values::none())),
     }
-    Ok(Values::none())
 }
