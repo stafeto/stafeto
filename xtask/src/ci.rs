@@ -1974,19 +1974,7 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         &[RELIBC, BASE, ADDONS],
         super::net_build,
     ));
-    steps.push(step("build", KERNELS, &[], || {
-        for variant in [
-            Variant::Normal,
-            Variant::KeepPieces,
-            Variant::Test,
-            Variant::TestEl0,
-            Variant::TestIcount,
-            Variant::TestIcountEl0,
-        ] {
-            super::build(variant)?;
-        }
-        Ok(())
-    }));
+    steps.push(step("build", KERNELS, &[], super::build_kernels));
     steps.push(step("build", IMAGES, &[], || {
         super::build_boot_image("boot-test.img", &super::TEST_PROGRAMS, super::TEST_PROFILE)?;
         super::build_boot_image("boot-svc.img", &super::SVC_PROGRAMS, super::TEST_PROFILE)?;

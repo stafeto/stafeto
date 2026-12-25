@@ -7,11 +7,10 @@ use std::io::{Read, Write};
 use std::ops::Range;
 use std::path::Path;
 use std::process::{Child, ChildStdin, Command, ExitStatus, Stdio};
-#[cfg(test)]
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::AtomicBool;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -917,6 +916,78 @@ pub struct Run {
     /// Puts back the lines that another writer cut into (`Rejoin`): `lines` holds the result.
     rejoin: Rejoin,
     echo: Box<dyn FnMut(&str)>,
+    /// The times of a run of QEMU, printed when the run is dropped, however it ends.
+    _clock: Option<Clock>,
+}
+
+/// The wall and CPU time of one run of QEMU: one line on the output of the job that dropped it,
+/// `== qemu: wall 12.3 s cpu 8.1 s`. The CPU time is that of all the threads of the process, read
+/// from /proc a few times a second; on a host without /proc it is `-`.
+struct Clock {
+    began: Instant,
+    ticks: Arc<AtomicU64>,
+    over: Arc<std::sync::atomic::AtomicBool>,
+    sampler: Option<JoinHandle<()>>,
+}
+
+impl Clock {
+    fn start(pid: u32) -> Clock {
+        let ticks = Arc::new(AtomicU64::new(0));
+        let over = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (seen, stop) = (Arc::clone(&ticks), Arc::clone(&over));
+        let sampler = std::thread::spawn(move || {
+            let path = format!("/proc/{pid}/stat");
+            loop {
+                // A process that ended and was not waited for still has its file.
+                if let Some(now) = std::fs::read_to_string(&path)
+                    .ok()
+                    .and_then(|s| cpu_ticks(&s))
+                {
+                    seen.fetch_max(now, Ordering::Relaxed);
+                }
+                if stop.load(Ordering::Acquire) {
+                    break;
+                }
+                std::thread::park_timeout(Duration::from_millis(200));
+            }
+        });
+        Clock {
+            began: Instant::now(),
+            ticks,
+            over,
+            sampler: Some(sampler),
+        }
+    }
+}
+
+impl Drop for Clock {
+    fn drop(&mut self) {
+        let wall = self.began.elapsed().as_secs_f64();
+        self.over.store(true, Ordering::Release);
+        if let Some(sampler) = self.sampler.take() {
+            sampler.thread().unpark();
+            let _ = sampler.join();
+        }
+        println!("{}", times_line(wall, self.ticks.load(Ordering::Relaxed)));
+    }
+}
+
+fn times_line(wall: f64, ticks: u64) -> String {
+    // /proc counts in hundredths of a second on every architecture Linux builds for here.
+    let cpu = match ticks {
+        0 => "-".to_owned(),
+        n => format!("{:.1}", n as f64 / 100.0),
+    };
+    format!("== qemu: wall {wall:.1} s cpu {cpu} s")
+}
+
+/// The user and system time in a line of /proc/PID/stat, in ticks. The name of the program,
+/// in parentheses, may hold spaces, so the fields are counted after the last `)`.
+fn cpu_ticks(stat: &str) -> Option<u64> {
+    let mut fields = stat.rsplit_once(')')?.1.split_whitespace();
+    let user: u64 = fields.nth(11)?.parse().ok()?;
+    let system: u64 = fields.next()?.parse().ok()?;
+    Some(user + system)
 }
 
 impl Run {
@@ -941,6 +1012,7 @@ impl Run {
             Input::Pipe => Stdio::piped(),
         };
         let keep = crate::out::capturing();
+        let qemu = cmd.get_program().to_string_lossy().contains("qemu-system");
         let mut child = cmd
             .stdin(stdin)
             .stdout(Stdio::piped())
@@ -951,6 +1023,7 @@ impl Run {
             })
             .spawn()
             .map_err(|e| format!("{cmd:?}: {e}"))?;
+        let clock = qemu.then(|| Clock::start(child.id()));
         let errors = child.stderr.take().map(|mut stderr| {
             std::thread::spawn(move || {
                 let mut text = Vec::new();
@@ -989,6 +1062,7 @@ impl Run {
             line_start: 0,
             rejoin: Rejoin::default(),
             echo,
+            _clock: clock,
         })
     }
 
@@ -2206,6 +2280,14 @@ pub fn rejoin_lines(lines: &[String]) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     /// The general disk keeps the host's flush; the frame image's temporary disk drops it.
+    #[test]
+    fn the_times_of_a_run_of_qemu_are_one_line() {
+        let stat = "17 (qemu (tcg) x) S 1 17 17 0 -1 0 1 0 0 0 250 63 0 0 20 0 3 0 9 0 0";
+        assert_eq!(cpu_ticks(stat), Some(313));
+        assert_eq!(times_line(12.34, 313), "== qemu: wall 12.3 s cpu 3.1 s");
+        assert_eq!(times_line(0.5, 0), "== qemu: wall 0.5 s cpu - s");
+    }
+
     #[test]
     fn only_the_frame_disk_swallows_the_flush() {
         let path = std::path::Path::new("/tmp/d.img");
