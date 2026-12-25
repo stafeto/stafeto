@@ -172,7 +172,10 @@ pub fn set_groups(list: &[u32]) -> Result<(), i32> {
     if !groups.valid() {
         return Err(EINVAL);
     }
-    crate::process::client().set_groups(&groups).map_err(errno)
+    crate::process::client()
+        .set_groups(&groups)
+        .map(|()| crate::process::mark_credentials_changed())
+        .map_err(errno)
 }
 pub fn groups() -> Result<proto_process::Groups, i32> {
     crate::process::client().groups().map_err(errno)

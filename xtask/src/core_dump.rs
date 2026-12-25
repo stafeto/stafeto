@@ -5,6 +5,7 @@
 //! debugger with the program's symbols (docs/crash-core.md). FILE is a core
 //! file, or a log of the console with the lines of a dump (elfcore::text).
 
+use crate::debug_target::{self, Process};
 use elfcore::text::{self, Parsed};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -56,105 +57,6 @@ pub fn from_log(log: &str) -> Vec<(u32, Result<Vec<u8>, String>)> {
     done
 }
 
-/// What a core says about its process.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Summary {
-    pub name: String,
-    pub entry: u64,
-    pub threads: usize,
-}
-
-fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
-    Some(u64::from_le_bytes(bytes.get(at..at + 8)?.try_into().ok()?))
-}
-
-fn u32_at(bytes: &[u8], at: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(bytes.get(at..at + 4)?.try_into().ok()?))
-}
-
-/// The name, the entry point and the number of threads of a core; None for
-/// a file that is no ELF core.
-pub fn summary(core: &[u8]) -> Option<Summary> {
-    if core.get(..4)? != b"\x7fELF" || u32_at(core, 16)? & 0xffff != 4 {
-        return None;
-    }
-    let phoff = u64_at(core, 32)? as usize;
-    let count = (u32_at(core, 56)? & 0xffff) as usize;
-    let mut out = Summary::default();
-    for i in 0..count {
-        let header = core.get(phoff + 56 * i..)?;
-        if u32_at(header, 0)? != 4 {
-            continue;
-        }
-        let (mut at, size) = (u64_at(header, 8)? as usize, u64_at(header, 32)? as usize);
-        let end = (at + size).min(core.len());
-        while at + 12 <= end {
-            let (name, desc) = (u32_at(core, at)? as usize, u32_at(core, at + 4)? as usize);
-            let kind = u32_at(core, at + 8)?;
-            let body = at + 12 + name.next_multiple_of(4);
-            let body_bytes = core.get(body..body + desc)?;
-            match kind {
-                1 => out.threads += 1,
-                3 => {
-                    let field = body_bytes.get(40..56)?;
-                    let len = field.iter().position(|&b| b == 0).unwrap_or(16);
-                    out.name = String::from_utf8_lossy(&field[..len]).into_owned();
-                }
-                6 => {
-                    for pair in body_bytes.as_chunks::<16>().0 {
-                        if u64_at(pair, 0)? == 9 {
-                            out.entry = u64_at(pair, 8)?;
-                        }
-                    }
-                }
-                _ => {}
-            }
-            at = body + desc.next_multiple_of(4);
-        }
-    }
-    Some(out)
-}
-
-/// The entry point of an ELF executable.
-fn entry_of(path: &Path) -> Option<u64> {
-    use std::io::Read;
-    let mut header = [0; 32];
-    std::fs::File::open(path)
-        .ok()?
-        .read_exact(&mut header)
-        .ok()?;
-    let kind = u16::from_le_bytes([header[16], header[17]]);
-    (header[..4] == *b"\x7fELF" && kind == 2).then(|| u64_at(&header, 24))?
-}
-
-/// The programs under `target` with the entry point of the core; those with
-/// its name alone when some have it.
-fn programs(target: &Path, summary: &Summary) -> Vec<PathBuf> {
-    let mut found = Vec::new();
-    for profile in std::fs::read_dir(target).into_iter().flatten().flatten() {
-        for file in std::fs::read_dir(profile.path())
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let path = file.path();
-            if path.is_file() && entry_of(&path) == Some(summary.entry) {
-                found.push(path);
-            }
-        }
-    }
-    let named = |p: &PathBuf| {
-        p.file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with(&summary.name) && !summary.name.is_empty())
-    };
-    if found.iter().any(named) {
-        found.retain(named);
-    }
-    found.sort();
-    found
-}
-
 /// The debugger of the host: lldb (also under the names of the LLVM
 /// packages), then gdb.
 pub fn debugger() -> Result<(PathBuf, bool), String> {
@@ -172,8 +74,14 @@ pub fn debugger() -> Result<(PathBuf, bool), String> {
 }
 
 /// The command that opens `core` of `exe` and shows every thread's
-/// backtrace; with `batch` it ends there.
-pub fn open(core: &Path, exe: &Path, batch: bool) -> Result<Command, String> {
+/// backtrace; with `batch` it ends there. `library` is the shared C library
+/// and what to add to its addresses.
+pub fn open(
+    core: &Path,
+    exe: &Path,
+    library: Option<(&Path, u64)>,
+    batch: bool,
+) -> Result<Command, String> {
     let (program, lldb) = debugger()?;
     let mut cmd = Command::new(program);
     if lldb {
@@ -182,15 +90,84 @@ pub fn open(core: &Path, exe: &Path, batch: bool) -> Result<Command, String> {
             cmd.arg("--batch");
         }
         cmd.arg("--core").arg(core);
+        if let Some((path, slide)) = library {
+            let path = path.display();
+            cmd.arg("-o")
+                .arg(format!("target modules add \"{path}\""))
+                .arg("-o")
+                .arg(format!(
+                    "target modules load --file \"{path}\" --slide {slide:#x}"
+                ));
+        }
         cmd.args(["-o", "thread backtrace all"]).arg(exe);
     } else {
         if batch {
             cmd.arg("--batch");
         }
-        cmd.args(["-nx", "-ex", "thread apply all backtrace"]);
+        cmd.arg("-nx");
+        if let Some((path, slide)) = library {
+            cmd.arg("-ex").arg(format!(
+                "add-symbol-file \"{}\" -o {slide:#x}",
+                path.display()
+            ));
+        }
+        cmd.args(["-ex", "thread apply all backtrace"]);
         cmd.arg(exe).arg(core);
     }
     Ok(cmd)
+}
+
+/// The program of `process`: `named`, or the one file of the checkout with
+/// its entry point and its code. A file of another build is said aloud.
+fn program(root: &Path, process: &Process, named: Option<PathBuf>) -> Result<PathBuf, String> {
+    if let Some(exe) = named {
+        if !debug_target::same_code(&exe, process.program_code) {
+            eprintln!(
+                "warning: {} is of another build than the process: the backtraces may be wrong",
+                exe.display()
+            );
+        }
+        return Ok(exe);
+    }
+    let found = debug_target::find(&debug_target::program_directories(root), process);
+    let Process { name, entry, .. } = process;
+    match (found.same.as_slice(), found.other.as_slice()) {
+        ([exe], _) => Ok(exe.clone()),
+        ([], []) => Err(format!(
+            "no program under target has the entry point {entry:#x} of {name}: name it with --exe"
+        )),
+        ([], other) => Err(format!(
+            "the programs with the entry point of {name} are of another build: {other:?}; \
+             build the one that ran, or name a file with --exe"
+        )),
+        (same, _) => Err(format!(
+            "several programs fit, name one with --exe: {same:?}"
+        )),
+    }
+}
+
+/// The shared C library of a process that has one, and what to add to the
+/// addresses of its file.
+fn library(root: &Path, process: &Process) -> Option<(PathBuf, u64)> {
+    if process.base == 0 {
+        return None;
+    }
+    let path = root.join(debug_target::LIBRARY);
+    let Ok(elf) = std::fs::read(&path) else {
+        eprintln!(
+            "warning: no {}: the frames of the C library have no names",
+            path.display()
+        );
+        return None;
+    };
+    if process.library_code.is_some() && debug_target::code_of(&elf) != process.library_code {
+        eprintln!(
+            "warning: {} is of another build than the process: its frames may be wrong",
+            path.display()
+        );
+    }
+    let slide = process.base - debug_target::first_address(&elf)?;
+    Some((path, slide))
 }
 
 /// `cargo xtask core`.
@@ -230,34 +207,17 @@ pub fn command(root: &Path, args: &[String]) -> Result<(), String> {
         println!("{} from the log (dumps of {held:?})", path.display());
         (path, core)
     };
-    let summary = summary(&core).ok_or("the file is no ELF core")?;
-    let exe = match exe {
-        Some(exe) => exe,
-        None => {
-            let found = programs(&root.join("target/aarch64-unknown-none"), &summary);
-            match found.as_slice() {
-                [exe] => exe.clone(),
-                [] => {
-                    return Err(format!(
-                        "no program under target/aarch64-unknown-none has the entry point {:#x} of {}: name it with --exe",
-                        summary.entry, summary.name
-                    ));
-                }
-                _ => {
-                    return Err(format!(
-                        "several programs fit, name one with --exe: {found:?}"
-                    ));
-                }
-            }
-        }
-    };
+    let process = debug_target::read(&core).ok_or("the file is no ELF core")?;
+    let exe = program(root, &process, exe)?;
+    let library = library(root, &process);
     println!(
         "{}: {} threads, symbols from {}",
-        summary.name,
-        summary.threads,
+        process.name,
+        process.threads.len(),
         exe.display()
     );
-    let status = open(&path, &exe, batch)?
+    let library = library.as_ref().map(|(p, slide)| (p.as_path(), *slide));
+    let status = open(&path, &exe, library, batch)?
         .status()
         .map_err(|e| format!("the debugger did not start: {e}"))?;
     status
@@ -287,7 +247,7 @@ pub fn write(path: &Path, core: &[u8]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use elfcore::{Info, PAGE, Region, Room, Run, Sink, Stopped, Target, Thread};
+    use elfcore::{CodeId, Info, PAGE, Region, Room, Run, Sink, Stopped, Target, Thread};
 
     struct Two;
     impl Target for Two {
@@ -295,7 +255,14 @@ mod tests {
             2
         }
         fn thread(&self, index: usize) -> Thread {
-            Thread::new(index as u32 + 1)
+            let mut t = Thread::new(index as u32 + 1);
+            t.x[30] = 30;
+            t.sp = 31;
+            t.pc = 32;
+            t.tls = 33;
+            t.vectors[31] = 34;
+            t.fpcr = 35;
+            t
         }
         fn regions(&self, _: &mut dyn FnMut(Region)) {}
         fn page(&self, _: u64, _: &mut [u8; PAGE]) -> bool {
@@ -322,27 +289,71 @@ mod tests {
             name: b"two",
             entry: 0x1234,
             phdr: 0,
+            base: 0x400_0000,
+            program_code: Some(CodeId { crc: 1, len: 2 }),
+            library_code: None,
         };
         let mut sink = Bytes(Vec::new());
         let room = Room {
             runs: &mut [Run::default(); 1],
             page: &mut [0; PAGE],
+            limit: u64::MAX,
         };
         elfcore::write(&info, &Two, room, &mut sink).unwrap();
         sink.0
     }
 
     #[test]
-    fn a_core_tells_its_name_entry_and_threads() {
+    fn a_core_tells_its_process_and_the_registers_of_its_threads() {
+        let process = debug_target::read(&core()).unwrap();
         assert_eq!(
-            summary(&core()),
-            Some(Summary {
-                name: "two".to_owned(),
-                entry: 0x1234,
-                threads: 2
-            })
+            (process.name.as_str(), process.entry, process.base),
+            ("two", 0x1234, 0x400_0000)
         );
-        assert_eq!(summary(b"\x7fELF"), None);
+        assert_eq!(process.program_code, Some(CodeId { crc: 1, len: 2 }));
+        assert_eq!(process.library_code, None);
+        assert_eq!(process.threads.len(), 2);
+        let t = &process.threads[1];
+        assert_eq!(
+            (t.tid, t.x[30], t.sp, t.pc, t.tls, t.vectors[31], t.fpcr),
+            (2, 30, 31, 32, 33, 34, 35)
+        );
+        assert!(debug_target::read(b"\x7fELF").is_none());
+    }
+
+    /// An ELF executable with the entry 0x1234 and `code` as its one
+    /// segment of code.
+    fn elf(code: &[u8]) -> Vec<u8> {
+        let mut file = vec![0u8; 120];
+        file[..4].copy_from_slice(b"\x7fELF");
+        file[16] = 2;
+        file[24..32].copy_from_slice(&0x1234u64.to_le_bytes());
+        file[32..40].copy_from_slice(&64u64.to_le_bytes());
+        file[56] = 1;
+        file[64] = 1;
+        file[68] = 5;
+        file[72..80].copy_from_slice(&120u64.to_le_bytes());
+        file[96..104].copy_from_slice(&(code.len() as u64).to_le_bytes());
+        file.extend_from_slice(code);
+        file
+    }
+
+    #[test]
+    fn a_program_of_another_build_is_told_apart() {
+        let directory = std::env::temp_dir().join(format!("stafeto-core-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("two"), elf(b"built")).unwrap();
+        std::fs::write(directory.join("two-old"), elf(b"older")).unwrap();
+        let process = Process {
+            name: "two".to_owned(),
+            entry: 0x1234,
+            program_code: debug_target::code_of(&elf(b"built")),
+            ..Process::default()
+        };
+        let found = debug_target::find(std::slice::from_ref(&directory), &process);
+        let _ = std::fs::remove_dir_all(&directory);
+        assert_eq!(found.same, [directory.join("two")]);
+        assert_eq!(found.other, [directory.join("two-old")]);
     }
 
     #[test]

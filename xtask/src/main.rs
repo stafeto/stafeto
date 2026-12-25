@@ -82,6 +82,7 @@ mod cyrillic;
 mod data_image;
 mod data_posix;
 mod data_probe;
+mod debug_target;
 mod deqp;
 mod desk;
 mod desk_scenario;
@@ -12098,8 +12099,8 @@ fn core_backtraces(output: &qemu::Outcome, exe: &Path) -> Result<Vec<(usize, Str
         let core = dump.map_err(|e| format!("core-probe: the dump of {pid}: {e}"))?;
         let path = root().join(format!("target/core/probe.{pid}"));
         core_dump::write(&path, &core)?;
-        let summary = core_dump::summary(&core).ok_or("core-probe: a dump is no ELF core")?;
-        let out = core_dump::open(&path, exe, true)?
+        let summary = debug_target::read(&core).ok_or("core-probe: a dump is no ELF core")?;
+        let out = core_dump::open(&path, exe, None, true)?
             .output()
             .map_err(|e| format!("core-probe: the debugger: {e}"))?;
         let text = format!(
@@ -12110,9 +12111,9 @@ fn core_backtraces(output: &qemu::Outcome, exe: &Path) -> Result<Vec<(usize, Str
         println!(
             "core-probe: process {pid}: {} bytes, {} threads\n{text}",
             core.len(),
-            summary.threads
+            summary.threads.len()
         );
-        seen.push((summary.threads, text));
+        seen.push((summary.threads.len(), text));
     }
     Ok(seen)
 }

@@ -71,6 +71,9 @@ const INFO: Info = Info {
     name: b"a-program",
     entry: 0x40_0100,
     phdr: 0x40_0040,
+    base: 0,
+    program_code: None,
+    library_code: None,
 };
 
 fn build(limit: usize) -> (Vec<u8>, Result<(), Stopped>) {
@@ -83,6 +86,7 @@ fn build(limit: usize) -> (Vec<u8>, Result<(), Stopped>) {
         Room {
             runs: &mut runs,
             page: &mut page,
+            limit: u64::MAX,
         },
         &mut sink,
     );
@@ -225,6 +229,7 @@ fn a_full_table_of_runs_leaves_the_later_memory_out() {
         Room {
             runs: &mut runs,
             page: &mut page,
+            limit: u64::MAX,
         },
         &mut sink,
     )
@@ -269,4 +274,88 @@ fn the_lines_of_a_dump_give_the_bytes_back_among_other_lines() {
     assert_eq!(back, bytes);
     assert_eq!(crc32(0, b"123456789"), 0xcbf4_3926);
     assert_eq!(parse("[1.0] core-dump 3 begin"), Some((3, Parsed::Begin)));
+}
+
+#[test]
+fn the_memory_past_the_limit_is_not_read() {
+    let mut runs = [Run::default(); 16];
+    let mut page = [0; PAGE];
+    let mut sink = Vector(Vec::new(), usize::MAX);
+    write(
+        &INFO,
+        &Fake,
+        Room {
+            runs: &mut runs,
+            page: &mut page,
+            limit: PAGE as u64,
+        },
+        &mut sink,
+    )
+    .unwrap();
+    // The first page of the stack fills the limit: one run and no more.
+    assert_eq!(headers(&sink.0).len(), 2);
+}
+
+/// `Fake` out of time.
+struct Late;
+
+impl Target for Late {
+    fn threads(&self) -> usize {
+        Fake.threads()
+    }
+    fn thread(&self, index: usize) -> Thread {
+        Fake.thread(index)
+    }
+    fn regions(&self, each: &mut dyn FnMut(Region)) {
+        Fake.regions(each);
+    }
+    fn page(&self, _: u64, _: &mut [u8; PAGE]) -> bool {
+        panic!("a page is read after the deadline")
+    }
+    fn late(&self) -> bool {
+        true
+    }
+}
+
+#[test]
+fn a_dump_out_of_time_reads_no_memory() {
+    let mut runs = [Run::default(); 16];
+    let mut page = [0; PAGE];
+    let mut sink = Vector(Vec::new(), usize::MAX);
+    let room = Room {
+        runs: &mut runs,
+        page: &mut page,
+        limit: u64::MAX,
+    };
+    write(&INFO, &Late, room, &mut sink).unwrap();
+    assert_eq!(headers(&sink.0).len(), 1);
+}
+
+#[test]
+fn the_notes_give_the_library_and_the_code_identities() {
+    let info = Info {
+        base: 0x400_0000,
+        program_code: Some(CodeId { crc: 5, len: 6 }),
+        library_code: Some(CodeId { crc: 7, len: 8 }),
+        ..INFO
+    };
+    let mut runs = [Run::default(); 16];
+    let mut page = [0; PAGE];
+    let mut sink = Vector(Vec::new(), usize::MAX);
+    let room = Room {
+        runs: &mut runs,
+        page: &mut page,
+        limit: u64::MAX,
+    };
+    write(&info, &Fake, room, &mut sink).unwrap();
+    let notes = parsed_notes(&sink.0);
+    let auxv = &notes.iter().find(|n| n.1 == 6).unwrap().2;
+    assert_eq!(u64_at(auxv, 32), 7);
+    assert_eq!(u64_at(auxv, 40), 0x400_0000);
+    let codes: Vec<_> = notes
+        .iter()
+        .filter(|n| n.0 == NOTE_OWNER)
+        .map(|n| (n.1, u32_at(&n.2, 0), u64_at(&n.2, 8)))
+        .collect();
+    assert_eq!(codes, [(NT_PROGRAM_CODE, 5, 6), (NT_LIBRARY_CODE, 7, 8)]);
 }

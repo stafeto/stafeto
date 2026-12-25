@@ -333,6 +333,11 @@ impl fmt::Display for End {
                     write!(f, "signal {n} ({})", proto_process::signal_name(n))
                 }
                 proto_process::End::Exited(code) => write!(f, "exit code {code}"),
+                proto_process::End::Dumped(n) => write!(
+                    f,
+                    "signal {n} ({}), core dumped",
+                    proto_process::signal_name(n)
+                ),
             },
             Ok(ProcessState::Exited { code }) => write!(f, "exit code {code}"),
             Ok(ProcessState::Killed) => write!(f, "killed"),

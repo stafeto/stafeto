@@ -1354,7 +1354,7 @@ pub enum WaitResult {
 }
 
 impl WaitResult {
-    /// pid u32, kind u32 (1 exited, 2 signaled, 0 nothing, 3 no child),
+    /// pid u32, kind u32 (1 exited, 2 signaled, 6 signaled with a core, 0 nothing, 3 no child),
     /// value u32 (the code or the signal), uid u32: 16 bytes.
     pub fn write(&self, w: &mut Writer) -> Result<(), Status> {
         let (pid, kind, value, uid) = match *self {
@@ -1368,6 +1368,11 @@ impl WaitResult {
                 end: End::Signaled(n),
                 uid,
             } => (pid, 2, n, uid),
+            WaitResult::Ended {
+                pid,
+                end: End::Dumped(n),
+                uid,
+            } => (pid, 6, n, uid),
             WaitResult::Stopped { pid, signal, uid } => (pid, 4, signal, uid),
             WaitResult::Continued { pid, uid } => (pid, 5, SIGCONT, uid),
             WaitResult::Nothing => (0, 0, 0, 0),
@@ -1393,6 +1398,11 @@ impl WaitResult {
             (2, p) if p != 0 => Ok(WaitResult::Ended {
                 pid,
                 end: End::Signaled(value),
+                uid,
+            }),
+            (6, p) if p != 0 => Ok(WaitResult::Ended {
+                pid,
+                end: End::Dumped(value),
                 uid,
             }),
             (4, p) if p != 0 && matches!(value, SIGSTOP | SIGTSTP | SIGTTIN | SIGTTOU) => {
@@ -1543,6 +1553,7 @@ pub const SI_TIMER: i32 = -2;
 pub const SI_KERNEL: i32 = 0x80;
 pub const CLD_EXITED: i32 = 1;
 pub const CLD_KILLED: i32 = 2;
+pub const CLD_DUMPED: i32 = 3;
 pub const CLD_STOPPED: i32 = 5;
 pub const CLD_CONTINUED: i32 = 6;
 
@@ -1914,13 +1925,16 @@ impl Held {
 
 /// How a process ended, as wait reports it (spec 2, section 3.1): the
 /// kernel's reason read with PROCESS_STATE. The layer's `_exit(s)` exits
-/// with `s & 0xFF`, its death by signal `n` with `0x100 | n`.
+/// with `s & 0xFF`, its death by signal `n` with `0x100 | n`, and `0x80` in it
+/// when it tried to write a core.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
     /// WIFEXITED, the low 8 bits of the status.
     Exited(u8),
     /// WIFSIGNALED with the signal's number.
     Signaled(u8),
+    /// The same, and the process tried to write a core (WCOREDUMP).
+    Dumped(u8),
 }
 
 pub const SIGHUP: u8 = 1;
@@ -1962,8 +1976,13 @@ impl End {
     /// The end of a process_exit with `code`.
     pub const fn exited(code: u64) -> End {
         let n = (code & 0xFF) as u8;
-        if code >> 8 == 1 && n >= 1 && n <= SIGNAL_MAX {
-            End::Signaled(n)
+        let signal = n & 0x7F;
+        if code >> 8 == 1 && signal >= 1 && signal <= SIGNAL_MAX {
+            if n & 0x80 != 0 {
+                End::Dumped(signal)
+            } else {
+                End::Signaled(signal)
+            }
         } else {
             End::Exited(n)
         }
@@ -1975,6 +1994,7 @@ impl End {
         match self {
             End::Exited(code) => (code as i32) << 8,
             End::Signaled(n) => n as i32,
+            End::Dumped(n) => n as i32 | 0x80,
         }
     }
 }
@@ -2564,6 +2584,10 @@ mod tests {
         assert_eq!(exited(0), Some(End::Exited(0)));
         assert_eq!(exited(0x106), Some(End::Signaled(6)));
         assert_eq!(exited(0x100 | 15), Some(End::Signaled(15)));
+        // With a core (WCOREDUMP).
+        assert_eq!(exited(0x180 | 11), Some(End::Dumped(11)));
+        assert_eq!(End::Dumped(11).wait_status(), 0x8B);
+        assert_eq!(exited(0x180), Some(End::Exited(0x80)));
         // Out of the layer's two forms: the low 8 bits, an exit.
         assert_eq!(exited(0x100), Some(End::Exited(0)));
         assert_eq!(exited(0x100 | 65), Some(End::Exited(65)));

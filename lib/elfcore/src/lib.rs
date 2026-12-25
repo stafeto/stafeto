@@ -54,6 +54,20 @@ impl Thread {
     }
 }
 
+/// What names the build of a program: the CRC-32 (`text::crc32`) and the
+/// length of the bytes of its first executable segment, which a debugger
+/// compares with the file it has.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CodeId {
+    pub crc: u32,
+    pub len: u64,
+}
+
+/// The owner and the types of the notes of the code identities.
+pub const NOTE_OWNER: &[u8] = b"STAFETO";
+pub const NT_PROGRAM_CODE: u32 = 1;
+pub const NT_LIBRARY_CODE: u32 = 2;
+
 /// The process of the core.
 #[derive(Clone, Copy)]
 pub struct Info<'a> {
@@ -67,9 +81,13 @@ pub struct Info<'a> {
     pub address: u64,
     /// The name of the program, without a path.
     pub name: &'a [u8],
-    /// AT_ENTRY and AT_PHDR of the auxiliary vector; 0 when unknown.
+    /// AT_ENTRY, AT_PHDR and AT_BASE of the auxiliary vector; 0 when
+    /// unknown (AT_BASE is where the shared C library lies).
     pub entry: u64,
     pub phdr: u64,
+    pub base: u64,
+    pub program_code: Option<CodeId>,
+    pub library_code: Option<CodeId>,
 }
 
 /// A range of whole pages of the process.
@@ -93,6 +111,11 @@ pub trait Target {
     /// The page at `address` into `page`; false for a page with no frame,
     /// which must not be touched.
     fn page(&self, address: u64, page: &mut [u8; PAGE]) -> bool;
+    /// Whether the time for the core is over: the writer reads and writes
+    /// no more.
+    fn late(&self) -> bool {
+        false
+    }
 }
 
 /// The core file takes no more bytes.
@@ -119,6 +142,8 @@ pub struct Room<'a> {
     /// missing from the core.
     pub runs: &'a mut [Run],
     pub page: &'a mut [u8; PAGE],
+    /// The bytes the sink takes: the memory past them is not read.
+    pub limit: u64,
 }
 
 const EHDR: u64 = 64;
@@ -137,6 +162,7 @@ const NT_ARM_TLS: u32 = 0x401;
 
 const AT_NULL: u64 = 0;
 const AT_PHDR: u64 = 3;
+const AT_BASE: u64 = 7;
 const AT_ENTRY: u64 = 9;
 
 /// The sizes of `struct elf_prstatus`, `elf_prpsinfo`, `user_fpsimd_state`
@@ -219,13 +245,30 @@ fn process(sink: &mut dyn Sink, info: &Info) -> Result<(), Stopped> {
     put(&mut d, 8, info.code.to_le_bytes());
     put(&mut d, 16, info.address.to_le_bytes());
     note(sink, b"CORE", NT_SIGINFO, &d)?;
-    let mut d = [0u8; 48];
-    let pairs = [(AT_PHDR, info.phdr), (AT_ENTRY, info.entry), (AT_NULL, 0)];
+    let mut d = [0u8; 64];
+    let pairs = [
+        (AT_PHDR, info.phdr),
+        (AT_ENTRY, info.entry),
+        (AT_BASE, info.base),
+        (AT_NULL, 0),
+    ];
     for (i, (key, value)) in pairs.into_iter().enumerate() {
         put(&mut d, 16 * i, key.to_le_bytes());
         put(&mut d, 16 * i + 8, value.to_le_bytes());
     }
-    note(sink, b"CORE", NT_AUXV, &d)
+    note(sink, b"CORE", NT_AUXV, &d)?;
+    for (kind, code) in [
+        (NT_PROGRAM_CODE, info.program_code),
+        (NT_LIBRARY_CODE, info.library_code),
+    ] {
+        if let Some(code) = code {
+            let mut d = [0u8; 16];
+            put(&mut d, 0, code.crc.to_le_bytes());
+            put(&mut d, 8, code.len.to_le_bytes());
+            note(sink, NOTE_OWNER, kind, &d)?;
+        }
+    }
+    Ok(())
 }
 
 /// The notes in the order of a Linux core: the first thread, the process,
@@ -246,12 +289,18 @@ fn notes(sink: &mut dyn Sink, info: &Info, target: &impl Target) -> Result<(), S
 /// many runs there are.
 fn scan(target: &impl Target, room: &mut Room) -> usize {
     let mut count = 0;
+    let mut bytes = 0u64;
+    let limit = room.limit;
     let max = room.runs.len().min(RUNS_MAX);
     let (runs, page) = (&mut *room.runs, &mut *room.page);
     target.regions(&mut |region| {
         for i in 0..region.pages {
+            if bytes >= limit || target.late() {
+                return;
+            }
             let address = region.address + (i * PAGE) as u64;
             let data = target.page(address, page) && page.iter().any(|&byte| byte != 0);
+            bytes += if data { PAGE as u64 } else { 0 };
             if count > 0 {
                 let last: &mut Run = &mut runs[count - 1];
                 if last.address + last.pages * PAGE as u64 == address
@@ -342,6 +391,9 @@ pub fn write(
     }
     for run in room.runs[..count].iter().filter(|run| run.data) {
         for i in 0..run.pages {
+            if target.late() {
+                return Err(Stopped);
+            }
             if !target.page(run.address + i * PAGE as u64, room.page) {
                 room.page.fill(0);
             }

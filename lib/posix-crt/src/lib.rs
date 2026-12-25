@@ -69,7 +69,6 @@ unsafe extern "C" {
     fn relibc_stafeto_entries_layout_v3(out: *mut usize);
     /// The process's umask (posix-platform).
     fn stafeto_umask(mask: u32) -> u32;
-    fn getenv(name: *const c_char) -> *mut c_char;
     /// The ELF header, which lld maps with the read-only data.
     #[cfg(not(feature = "shared"))]
     static __ehdr_start: [u8; 64];
@@ -286,20 +285,36 @@ pub unsafe fn posix_init_process(
 }
 
 /// Tells the dumper of core files (posix_abi::coredump) the program's name,
-/// its ELF header and whether it runs set-ID.
-fn configure_core(name: *const c_char, secure: bool) {
-    let name = if name.is_null() {
+/// its ELF header, where the shared library lies (0 for a static program),
+/// whether it may leave no core (set-ID, or a file its caller cannot read)
+/// and the value of STAFETO_CORE, which the dumper keeps a copy of.
+///
+/// # Safety
+/// `stack` is the initial stack: argc, argv, NULL, envp, NULL.
+unsafe fn configure_core(stack: *const usize, image: usize, library: usize, refused: bool) {
+    // SAFETY: the caller's promise.
+    let count = unsafe { *stack };
+    // SAFETY: as above: argv[0] is a NUL-terminated string.
+    let name = if count == 0 {
         &[][..]
     } else {
-        // SAFETY: argv[0] is a NUL-terminated string that lives for the
-        // program's life.
-        unsafe { core::ffi::CStr::from_ptr(name) }.to_bytes()
+        unsafe { core::ffi::CStr::from_ptr(*stack.add(1) as *const c_char) }.to_bytes()
     };
-    #[cfg(feature = "shared")]
-    let image = 0;
-    #[cfg(not(feature = "shared"))]
-    let image = ptr::addr_of!(__ehdr_start) as usize;
-    posix_abi::coredump::configure(name, image, secure, getenv);
+    let mut destination = None;
+    // SAFETY: as above.
+    let mut entry = unsafe { stack.add(count + 2) };
+    // SAFETY: envp ends with NULL.
+    while let word @ 1.. = unsafe { *entry } {
+        // SAFETY: each word of envp is a NUL-terminated string.
+        let text = unsafe { core::ffi::CStr::from_ptr(word as *const c_char) }.to_bytes();
+        if let Some(value) = text.strip_prefix(b"STAFETO_CORE=") {
+            destination = Some(value);
+            break;
+        }
+        // SAFETY: the NULL has not been passed.
+        entry = unsafe { entry.add(1) };
+    }
+    posix_abi::coredump::configure(name, image, library, refused, destination);
 }
 
 /// The start's parent channel, which stays open for the program's life
@@ -724,16 +739,42 @@ fn loaded_main() -> u64 {
             area.flags & proto_loader::RANDOM != 0,
         );
     }
-    // SAFETY: the area holds the initial stack: argc, then argv.
-    let name = unsafe {
-        let stack = area.stack as *const usize;
-        if *stack == 0 {
-            ptr::null()
-        } else {
-            *stack.add(1) as *const c_char
-        }
+    #[cfg(feature = "shared")]
+    let (image, library) = {
+        // SAFETY: as above.
+        let auxv = unsafe {
+            core::slice::from_raw_parts(area.auxv as *const usize, 2 * proto_loader::AUXV_PAIRS)
+        };
+        let value = |key: u64| {
+            auxv.as_chunks::<2>()
+                .0
+                .iter()
+                .find(|pair| pair[0] == key as usize)
+                .map_or(0, |pair| pair[1])
+        };
+        // The program's ELF header lies before its program headers, which
+        // follow it in the file.
+        let header = value(proto_loader::auxv::AT_PHDR).wrapping_sub(64);
+        // SAFETY: AT_PHDR points into the first segment of the program, which
+        // holds the header before them.
+        let magic = header != 0 && unsafe { *(header as *const [u8; 4]) } == *b"\x7fELF";
+        (
+            if magic { header } else { 0 },
+            value(proto_loader::auxv::AT_BASE),
+        )
     };
-    configure_core(name, area.flags & SECURE != 0);
+    #[cfg(not(feature = "shared"))]
+    let (image, library) = (ptr::addr_of!(__ehdr_start) as usize, 0);
+    // SAFETY: the area holds the initial stack, which lives for the
+    // program's life.
+    unsafe {
+        configure_core(
+            area.stack as *const usize,
+            image,
+            library,
+            area.flags & (SECURE | proto_loader::UNREADABLE) != 0,
+        );
+    }
     // SAFETY: the area holds the initial stack and lives for good.
     unsafe { enter_relibc(area.stack as *const usize, main) }
 }
@@ -830,13 +871,12 @@ fn init_main() -> u64 {
         return 125;
     }
     posix_abi::fork::at_child(forked);
-    configure_core(
-        if count == 0 {
-            ptr::null()
-        } else {
-            arguments[0]
-        },
-        false,
-    );
+    let name = if count == 0 {
+        &[][..]
+    } else {
+        // SAFETY: argv[0] is a NUL-terminated string in the start's buffer.
+        unsafe { core::ffi::CStr::from_ptr(arguments[0]) }.to_bytes()
+    };
+    posix_abi::coredump::configure(name, ptr::addr_of!(__ehdr_start) as usize, 0, false, None);
     start_relibc(&arguments[..count])
 }
