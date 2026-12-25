@@ -30,6 +30,7 @@
 221	nginx-probe
 214	layer-cut copy
 179	net-cwrelay slow
+180	net-cwrelay first
 105	open-posix-1: Open POSIX tests
 303	open-posix-2: Open POSIX tests
 269	open-posix-3: Open POSIX tests
