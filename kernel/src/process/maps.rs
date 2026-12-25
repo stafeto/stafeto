@@ -549,6 +549,9 @@ pub fn debug_page(process: NonNull<Process>, va: u64, write: bool) -> Result<Opt
         return Ok(None);
     }
     if !lazy_fault(process, va) {
+        if cfg!(feature = "break-debug-nomemory") {
+            return Ok(None);
+        }
         return Err(Error::NoMemory);
     }
     present().map(Some).ok_or(Error::NoMemory)
@@ -602,13 +605,32 @@ pub fn show_own_page(process: NonNull<Process>, va: u64) {
     let m = unsafe { table(process) }
         .and_then(|t| t.holding(va).map(|i| *t.get(i)))
         .must("a mapping holds a shown page");
+    show_page(process, va, own_frame(&m, va));
+}
+
+/// The frame that the object of `m` holds for its page `va`, 0 for a lazy
+/// page with none.
+fn own_frame(m: &Mapping<NonNull<Memory>>, va: u64) -> u64 {
     let i = ((va - m.start) >> kcore::PAGE_SHIFT) as usize + m.offset as usize;
-    let frame = if memory::is_lazy(m.object) {
+    if memory::is_lazy(m.object) {
         memory::lazy_frame(m.object, i)
     } else {
         memory::frame(m.object, i)
-    };
-    show_page(process, va, frame);
+    }
+}
+
+/// The word at `va` in the page of the object mapped there, whatever the page shows now. Under OBJ.
+pub fn own_word_at(process: NonNull<Process>, va: u64) -> Option<u32> {
+    crate::obj::assert_held();
+    // SAFETY: the caller holds the process; only the table is read.
+    let m = unsafe { table(process) }.and_then(|t| t.holding(va).map(|i| *t.get(i)))?;
+    let frame = own_frame(&m, va & !(PAGE_SIZE - 1));
+    if frame == 0 {
+        return None;
+    }
+    let at = crate::mm::phys::linear(frame + (va & (PAGE_SIZE - 1) & !3)).cast::<u32>();
+    // SAFETY: the frame belongs to the object, which the mapping holds.
+    Some(unsafe { at.read_volatile() })
 }
 
 /// How many pages the next portion of `on` takes, and whether they become

@@ -631,7 +631,7 @@ path walks more than the threads or the mappings of one process.
 | `object_info` `DEBUG_EVENT`, `DEBUG_THREAD`, `DEBUG_MAPPING` | the event; a walk of the threads of the process to the first number past x2; a walk of the table of mappings | at most `abi::MAX_THREADS` threads and `abi::MAX_MAPPINGS` = 128 entries | not measured |
 | `debug_registers` | one thread found by its number, 102 words between its saved state and the caller's buffer | at most `abi::MAX_THREADS` threads | not measured |
 | `debug_memory` READ, WRITE | the mapping of one address, one walk of the tables, at most `abi::DEBUG_MEMORY_MAX` = 1024 bytes; a WRITE of a lazy page takes its frame as a fault does | constant | not measured |
-| `debug_memory` PATCH | one section: the checks, the coherence of one page and one descriptor changed with a TLBI | constant | not measured |
+| `debug_memory` PATCH | two sections: the checks, and, after the coherence of one page of the copy outside any section (64 `dc cvau` and 64 `ic ivau` with 64-byte lines), the checks again and one descriptor changed with a TLBI | constant | not measured |
 | `debug_memory` UNPATCH | one descriptor and one TLBI | constant | not measured |
 | a change of mappings over shown pages (`process::step_change`) | before a portion, one shown page of its range goes back in a section of its own | at most `abi::DEBUG_COPIES` = 32 extra sections | not measured |
 | the end of a session with shown pages (`debug::clean`) | one page goes back in each portion of the cleanup; the gate opens after the last | at most 32 portions | not measured |

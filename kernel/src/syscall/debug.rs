@@ -301,17 +301,51 @@ fn foreign_session(thread: NonNull<Thread>, h: u64) -> Result<NonNull<Debugger>,
     Ok(s)
 }
 
-/// PATCH of debug_memory: the instruction cache is made coherent with the
-/// one page of the copy, and the page shows it. One section, O(1).
+/// PATCH of debug_memory: the page of the copy is checked in one section,
+/// the instruction cache is made coherent with its frame outside any (rule 3
+/// of crate::obj), and the next section checks again and shows it. The call
+/// holds the copy object in between, so that its frame stays. O(1).
 fn patch_page(thread: NonNull<Thread>, a: &Args) -> Result<(), Error> {
     let (va, page) = (a[2], a[3]);
-    let s = foreign_session(thread, a[0])?;
-    let frame = debug::patch_frame(s, va, page)?;
-    if !cfg!(feature = "break-debug-no-icache") {
-        crate::arch::cache::sync_icache_frames(&[frame]);
+    let find = || {
+        let s = foreign_session(thread, a[0])?;
+        Ok::<_, Error>((s, debug::patch_frame(s, va, page)?))
+    };
+    let coherent = |frame| {
+        if !cfg!(feature = "break-debug-no-icache") {
+            crate::arch::cache::sync_icache_frames(&[frame]);
+        }
+    };
+    let (first, copy, frame) = objects(|| {
+        let (s, frame) = find()?;
+        let copy = debug::copy(s);
+        memory::retain(copy);
+        if cfg!(feature = "break-debug-icache-under-obj") {
+            coherent(frame);
+        }
+        Ok::<_, Error>((s, copy, frame))
+    })?;
+    if !cfg!(feature = "break-debug-icache-under-obj") {
+        coherent(frame);
     }
-    debug::patch(s, va, page, frame);
-    Ok(())
+    objects(|| {
+        // The process may run again, or the session be gone.
+        let now = if cfg!(feature = "break-debug-patch-unchecked") {
+            Ok((first, frame))
+        } else {
+            find()
+        };
+        let shown = now.and_then(|(s, now)| {
+            if now != frame {
+                return Err(Error::BadState);
+            }
+            debug::patch(s, va, page, frame);
+            Ok(())
+        });
+        // SAFETY: the reference is the one taken above.
+        unsafe { memory::release(copy, thread::priority_of(thread)) };
+        shown
+    })
 }
 
 /// debug_memory(x0 session with MANAGE, x1 action, x2 address, x3 length or
@@ -321,7 +355,7 @@ pub(super) fn debug_memory(thread: NonNull<Thread>, a: &Args) -> Result<Values, 
     reserved_arg(a[4])?;
     match a[1] {
         DEBUG_MEM_READ | DEBUG_MEM_WRITE => objects(|| move_bytes(thread, a))?,
-        DEBUG_MEM_PATCH => objects(|| patch_page(thread, a))?,
+        DEBUG_MEM_PATCH => patch_page(thread, a)?,
         DEBUG_MEM_UNPATCH => objects(|| {
             if a[3] != 0 {
                 return Err(Error::InvalidArgs);

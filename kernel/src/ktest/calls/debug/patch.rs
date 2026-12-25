@@ -252,6 +252,11 @@ pub fn debug_memory_writes_a_lazy_page_at_the_cost_of_the_program(
         check(got_word(f, 0) == 0, "a lazy page with no frame reads zeros")?;
         check(shown(f.target.process, LAZY) == 0, "READ took a frame")?;
         put_words(f, &[0x5A5A]);
+        // A process that cannot pay for the frame refuses the write.
+        with_quota_left(&f.target, 0, || {
+            memory_fails(f, WRITE, LAZY, 8, Error::NoMemory)
+        })?;
+        check(shown(f.target.process, LAZY) == 0, "a refused WRITE mapped")?;
         memory_call(f, WRITE, LAZY, 8)?;
         let frame = shown(f.target.process, LAZY);
         check(
@@ -385,6 +390,21 @@ pub fn debug_patch_shows_a_copy_to_one_process(_: &Boot) -> Result<(), &'static 
         )?;
         p.f.stop()?;
 
+        // A BRK that the program has of its own at the same place as the
+        // copy goes to the program on a PASS.
+        p.f.resume()?;
+        p.f.stop()?;
+        poke(p.original(0), 1, 0xD420_0000);
+        poke(copy, 1, 0xD420_0000);
+        let own = CODE as u64 + 8;
+        check(debug::fault(p.f.target.thread, BRK, 0, own), "not taken")?;
+        p.f.control(DEBUG_RESUME, number, DEBUG_PASS)?;
+        check(
+            !debug::fault(p.f.target.thread, BRK, 0, own),
+            "the program's own BRK did not go to the program",
+        )?;
+        p.f.stop()?;
+
         memory_call(p.f, UNPATCH, CODE, 0)?;
         check(p.seen(0) == p.original(0), "UNPATCH did not give the page")?;
         memory_fails(p.f, UNPATCH, CODE, 0, Error::InvalidArgs)?;
@@ -416,6 +436,61 @@ pub fn debug_patch_shows_a_copy_to_one_process(_: &Boot) -> Result<(), &'static 
         p.patch(0, 1)?;
         p.f.holder.close(data)
     })
+}
+
+/// Runs a call of the holder in the middle of another of its calls, whose
+/// registers it puts back.
+fn in_between(
+    f: &Fixture,
+    call: impl FnOnce() -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    let mut t = f.holder.thread;
+    // SAFETY: the test's thread never runs.
+    let saved = unsafe { t.as_ref() }.regs.x;
+    let result = call();
+    // SAFETY: as above.
+    unsafe { t.as_mut() }.regs.x = saved;
+    result
+}
+
+/// PATCH makes the copy coherent outside OBJ, and shows nothing when the
+/// process ran again or the session closed meanwhile.
+pub fn debug_patch_makes_code_coherent_outside_obj(_: &Boot) -> Result<(), &'static str> {
+    let objects = memory::in_use();
+    with_patched(|p| {
+        code_watch(true);
+        p.patch(0, 0)?;
+        check(code_synced_has(frame_of(p.copy, 0)), "no coherence")?;
+        check(
+            code_synced_under_obj() == 0,
+            "PATCH made the code coherent under OBJ",
+        )?;
+        code_watch(false);
+        let mut ran = Err("nothing ran in between");
+        let f = &*p.f;
+        at_next_sync(&mut || ran = in_between(f, || f.resume()), || {
+            memory_fails(f, PATCH, CODE + PAGE, 1, Error::BadState)
+        })?;
+        ran?;
+        check(p.seen(1) == p.original(1), "a process that ran was patched")?;
+        p.f.stop()?;
+        let mut ran = Err("nothing ran in between");
+        let f = &*p.f;
+        at_next_sync(
+            &mut || ran = in_between(f, || f.holder.close(f.session)),
+            || memory_fails(f, PATCH, CODE + PAGE, 1, Error::BadHandle),
+        )?;
+        ran?;
+        cleanup::drain();
+        check(p.seen(1) == p.original(1), "a closed session patched")?;
+        // The fixture closes a handle it has.
+        p.f.session =
+            p.f.holder
+                .created(Call::CreateChannel.number(), &[LEVEL.into(), 0])?;
+        Ok(())
+    })?;
+    cleanup::drain();
+    check(memory::in_use() == objects, "PATCH kept an object")
 }
 
 /// A session that closes gives every page back, one in each portion of the

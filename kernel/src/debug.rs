@@ -312,16 +312,21 @@ pub fn patch_frame(s: NonNull<Session>, va: u64, page: u64) -> Result<u64, Error
     Ok(memory::frame(copy, page))
 }
 
+/// The copy object of `s`, for a session that `patch_frame` accepted.
+pub fn copy(s: NonNull<Session>) -> NonNull<Memory> {
+    // SAFETY: the caller's handle holds the session; OBJ is held.
+    unsafe { fields(s) }
+        .copy
+        .must("a session that patches has an object")
+}
+
 /// PATCH: page `page` of the copy object, whose frame `frame` the
 /// instruction cache is coherent with, shows at `va` (`patch_frame` checked
 /// in this section). Under OBJ.
 pub fn patch(s: NonNull<Session>, va: u64, page: u64, frame: u64) {
     // SAFETY: as in `patch_frame`.
     let f = unsafe { fields(s) };
-    let (target, copy) = (
-        f.target,
-        f.copy.must("a session that patches has an object"),
-    );
+    let (target, copy) = (f.target, copy(s));
     f.shown[page as usize] = va;
     if cfg!(feature = "break-debug-shared-page") {
         // The break writes the copy into the page of the object, which every
@@ -669,9 +674,12 @@ pub fn fault(t: NonNull<Thread>, syndrome: u64, far: u64, pc: u64) -> bool {
         let f = fields(s);
         let class = kcore::esr::ec(syndrome);
         // A BRK of a copy is the debugger's: a PASS never gives it to the
-        // program, which would end by it.
+        // program, which would end by it. One that the object's own page has
+        // there too is the program's.
         let of_copy = class == kcore::esr::EC_BRK64
             && shows(s, pc & !(PAGE_SIZE - 1)).is_some()
+            && !(process::own_word_at(p, pc).is_some_and(is_brk)
+                && !cfg!(feature = "break-debug-pass-own-brk"))
             && !cfg!(feature = "break-debug-pass-copy");
         if f.sticky || (passed == Some((pc, class as u8, f.stamp)) && !of_copy) {
             return false;
