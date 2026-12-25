@@ -1214,6 +1214,12 @@ const CORE_STOP_RETRY_BREAK_PROGRAMS: [ImageProgram; 9] = {
     programs[5].3 = &["break-core-stop-retry"];
     programs
 };
+/// A parked thread that publishes no context.
+const CORE_PARK_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-core-park-unpublished"];
+    programs
+};
 /// A delivery that builds the context of SA_SIGINFO in its own frame.
 const CORE_SIGINFO_INLINE_BREAK_PROGRAMS: [ImageProgram; 9] = {
     let mut programs = CORE_PROGRAMS;
@@ -13109,7 +13115,7 @@ fn core_check(dumps: &[Seen]) -> Result<(), String> {
     Ok(())
 }
 
-const CORE_MARKERS: [&str; 22] = [
+const CORE_MARKERS: [&str; 23] = [
     "core-probe: no core by default ok",
     "core-probe: core file of 3 threads ok",
     "core-probe: a core within RLIMIT_CORE ok",
@@ -13130,6 +13136,7 @@ const CORE_MARKERS: [&str; 22] = [
     "core-probe: core past a held critical section ok",
     "core-probe: core of a program with libc.so ok",
     "core-probe: core of a crash beside an exec ok",
+    "core-probe: registers of a parked thread ok",
     "core-probe: core of a crash beside the end of a fork ok",
     "core-probe: ok",
 ];
@@ -13234,6 +13241,13 @@ fn core_probe_breaks() -> Result<(), String> {
             "core-probe: core of a program with libc.so ok",
             "core-probe: check failed",
             "core-probe: core of a crash beside an exec ok",
+        ),
+        (
+            &CORE_PARK_BREAK_PROGRAMS,
+            "break-core-park-unpublished",
+            "core-probe: core of a crash beside an exec ok",
+            "threads with registers beside a parked one",
+            "core-probe: registers of a parked thread ok",
         ),
         (
             &CORE_SIGINFO_INLINE_BREAK_PROGRAMS,
@@ -20644,7 +20658,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished",
         "--target",
         PROGRAM_TARGET,
         "--",

@@ -34,6 +34,9 @@ break-core-stop-retry = []
 # SA_SIGINFO in its own frame; the room left on the alternate stack is looked at too late.
 break-siginfo-inline = []
 break-altstack-unchecked = []
+# Deliberate break (`cargo xtask core-probe breaks`): a thread parked for an exec or a fork
+# publishes no context.
+break-core-park-unpublished = []
 # Deliberate breakage (`cargo xtask posix-fdx --break cancel-masks-error`): the errno of a refused
 # "cancel k" hides the refusal that ended a long operation, as before #1234.
 break-cancel-masks-error = []
