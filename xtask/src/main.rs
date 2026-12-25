@@ -8495,10 +8495,10 @@ fn posix_ipc_sem_lock_break() -> Result<(), String> {
         return Err("posix-ipc-break-sem-lock needs STAFETO_RELIBC_LOCAL".to_owned());
     }
     // SAFETY: xtask is single-threaded here; the child builds read the variable.
-    unsafe { std::env::set_var("STAFETO_RELIBC_FEATURES", SEM_LOCK_BREAK) };
+    unsafe { std::env::set_var("STAFETO_RELIBC_PROBE_BREAK", SEM_LOCK_BREAK) };
     let result = posix_ipc_run(false);
     // SAFETY: as above.
-    unsafe { std::env::remove_var("STAFETO_RELIBC_FEATURES") };
+    unsafe { std::env::remove_var("STAFETO_RELIBC_PROBE_BREAK") };
     let said = "posix-ipc: sem_post in a handler did not return";
     if !result?.iter().any(|line| line.contains(said)) {
         return Err(format!("{SEM_LOCK_BREAK} was not caught"));
@@ -8563,7 +8563,7 @@ fn posix_ipc_run(steps: bool) -> Result<Vec<String>, String> {
         &["init: posix-ipc ended: ", "posix-ipc: ok"],
         &kernel.elf,
     )?;
-    if std::env::var("STAFETO_RELIBC_FEATURES").is_ok_and(|f| f == SEM_LOCK_BREAK) {
+    if std::env::var("STAFETO_RELIBC_PROBE_BREAK").is_ok_and(|f| f == SEM_LOCK_BREAK) {
         return Ok(output.lines);
     }
     qemu::expect_marker(&output, "posix-ipc: shm_cancel_point ok")?;

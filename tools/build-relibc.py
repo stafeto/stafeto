@@ -438,7 +438,7 @@ def config(env: dict) -> str:
             f" headers={HEADER_POLICY} own={own_headers_digest()} {clang}\n")
 
 
-def build(env: dict) -> None:
+def build_env(env: dict) -> dict:
     rustflags, cflags = remap(env)
     env = dict(env)
     env.update({
@@ -448,8 +448,12 @@ def build(env: dict) -> None:
         "AR_aarch64_unknown_linux_gnu": str(llvm("llvm-ar")),
         "CFLAGS_aarch64_unknown_linux_gnu": cflags,
     })
-    library = WORK / "librelibc.a"
-    feature_args = ["--features", FEATURES] if FEATURES else []
+    return env
+
+
+def build_crate(env: dict, features: str, library: Path) -> None:
+    """relibc's crate as `library`, its symbols ready to link."""
+    feature_args = ["--features", features] if features else []
     run("cargo", f"+{TOOLCHAIN}", "rustc", "--frozen", "--offline", "--release", "--target",
         TARGET, f"-Zbuild-std={BUILD_STD}", *feature_args, "--lib", "--", "--emit",
         f"link={library}",
@@ -457,10 +461,24 @@ def build(env: dict) -> None:
     # relibc's Rust symbols get its prefix and its copies of core's math
     # go, so that it links with the Rust of a stafeto program (relibc's
     # Makefile does the same).
-    env.update({"NM": str(llvm("llvm-nm")), "OBJCOPY": str(llvm("llvm-objcopy"))})
+    env = dict(env, NM=str(llvm("llvm-nm")), OBJCOPY=str(llvm("llvm-objcopy")))
     run("bash", SOURCE / "renamesyms.sh", library, BUILD / TARGET / "release" / "deps",
         cwd=SOURCE, env=env)
     run("bash", SOURCE / "stripcore.sh", library, cwd=SOURCE, env=env)
+
+
+def merge(env: dict, merged: Path, library: Path, math_library: Path) -> None:
+    """Match relibc's archive merge after processing only the Rust symbols."""
+    mri = f"create {merged}\naddlib {library}\naddlib {math_library}\nsave\nend\n"
+    subprocess.run([str(llvm("llvm-ar")), "-M"], input=mri, text=True,
+                   env=env, check=True)
+
+
+def build(env: dict) -> None:
+    cflags = remap(env)[1]
+    env = build_env(env)
+    library = WORK / "librelibc.a"
+    build_crate(env, FEATURES, library)
     math = BUILD / "openlibm"
     shutil.rmtree(math, ignore_errors=True)
     shutil.copytree(SOURCE / "openlibm", math)
@@ -473,11 +491,7 @@ def build(env: dict) -> None:
     destination.mkdir(parents=True, exist_ok=True)
     math_library = math / "libopenlibm.a"
     shutil.copyfile(math_library, destination / "libm.a")
-    # Match relibc's archive merge after processing only the Rust symbols.
-    merged = destination / "libc.a"
-    mri = f"create {merged}\naddlib {library}\naddlib {math_library}\nsave\nend\n"
-    subprocess.run([str(llvm("llvm-ar")), "-M"], input=mri, text=True,
-                   env=env, check=True)
+    merge(env, destination / "libc.a", library, math_library)
     notices = SYSROOT / "share" / "licenses" / "openlibm"
     notices.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(SOURCE / "openlibm" / "LICENSE.md", notices / "LICENSE.md")
@@ -507,6 +521,36 @@ def headers(env: dict, generator: Path) -> None:
                         "--config=/dev/stdin", "--output", str(out)],
                        input=config_text + defaults, cwd=SOURCE, env=env, check=True,
                        text=True)
+
+
+# The features of the variant of libc.a that the probes link (WORK/probe): the
+# hooks of the probes, which no shipped library exports.
+PROBE_FEATURES = "probe-sem-locked"
+
+
+def probe_library() -> None:
+    """relibc's crate built a second time with PROBE_FEATURES, after main(),
+    whose dependencies and openlibm it reuses. STAFETO_RELIBC_PROBE_BREAK
+    adds a deliberate break of a local clone to this variant alone."""
+    env = clean_env()
+    toolchain(env, False)
+    features = PROBE_FEATURES
+    broken = LOCAL and os.environ.get("STAFETO_RELIBC_PROBE_BREAK")
+    if broken:
+        features += f",{broken}"
+    work = WORK / "probe"
+    stamp = work / "stamp"
+    wanted = f"{features} {config(env)}"
+    if (work / "libc.a").exists() and stamp.exists() and stamp.read_text() == wanted:
+        return
+    work.mkdir(parents=True, exist_ok=True)
+    stamp.unlink(missing_ok=True)
+    env = build_env(env)
+    library = work / "librelibc.a"
+    build_crate(env, features, library)
+    merge(env, work / "libc.a", library, BUILD / "openlibm" / "libopenlibm.a")
+    stamp.write_text(wanted)
+    print(f"relibc probe variant ready: {work}")
 
 
 def from_archive(archive: Path) -> None:
@@ -565,5 +609,6 @@ if __name__ == "__main__":
             from_archive(args.source_archive)
         else:
             main()
+            probe_library()
     except subprocess.CalledProcessError as error:
         sys.exit(f"build-relibc: {error}")
