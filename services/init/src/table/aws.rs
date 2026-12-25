@@ -1518,14 +1518,15 @@ mod tests {
     /// the NVMe service 1 % and the data file service 1 %, and the reserve of 3 % for the process
     /// service and the package service: 74.5 % under the 75 % the table allows. The 0.5 % that is
     /// left is headroom for no known user: the process service and the package service sit inside
-    /// the reserve of 3 %, so a new budget on CPU 0 has to come out of that reserve or from the
-    /// cut of another record's budget.
+    /// the reserve of 3 %, which is theirs, so a new budget on CPU 0 has to come from the cut or the
+    /// move of another record's budget.
     #[test]
     fn the_budgets_of_cpu_zero_on_ec2_are_74_5_percent_under_the_cap_of_75() {
         for table in [TABLE_PLAIN, QEMU_TABLE_PLAIN] {
             let on_zero: u64 = table
                 .iter()
-                .flat_map(|r| r.budgets.iter().filter(|b| b.takes_share(r.priority)))
+                .filter(|r| r.priority > levels::SERVICE_LOW)
+                .flat_map(|r| r.budgets.iter())
                 .filter(|b| b.cpu == 0)
                 .map(crate::table::Budget::share_ppm)
                 .sum();
@@ -1578,7 +1579,8 @@ mod tests {
             let on_zero = |table: &[Record]| -> u64 {
                 table
                     .iter()
-                    .flat_map(|r| r.budgets.iter().filter(|b| b.takes_share(r.priority)))
+                    .filter(|r| r.priority > levels::SERVICE_LOW)
+                    .flat_map(|r| r.budgets.iter())
                     .filter(|b| b.cpu == 0)
                     .map(crate::table::Budget::share_ppm)
                     .sum::<u64>()
@@ -1608,7 +1610,8 @@ mod tests {
         assert_eq!(
             TABLE_LAYERED
                 .iter()
-                .flat_map(|r| r.budgets.iter().filter(|b| b.takes_share(r.priority)))
+                .filter(|r| r.priority > levels::SERVICE_LOW)
+                .flat_map(|r| r.budgets.iter())
                 .filter(|b| b.cpu == 0)
                 .map(crate::table::Budget::share_ppm)
                 .sum::<u64>()

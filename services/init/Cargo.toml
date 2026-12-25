@@ -37,6 +37,8 @@ break-no-start-watch = []
 break-init-follow-counted = []
 # A table whose budgets take all of a CPU passes the check (`cargo xtask budget-breaks`).
 break-budget-share = []
+# The budgets of the records at levels 2 to 32 have no cap of their own: a host test fails (#1301).
+break-low-budget-share = []
 # A planted fault for the proof that a hung init ends in a reset (`cargo xtask pi5 --break-init-hang`):
 # init blocks in a call in its answer to a heartbeat 40 s after the boot and answers none after that.
 break-heartbeat-hang = []
