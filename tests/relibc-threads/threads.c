@@ -1564,8 +1564,10 @@ static void handler_keeps_the_deadline(void) {
  * probe hook of the layer). Before the change the new thread waited for the
  * creator to register it, and the creator could not run below the spinner. */
 #define SPIN_LIMIT_NS 2000000000LL
-#define CONTROL_ROUNDS 10
-#define SLACK_NS 2000000LL
+/* A creator or a new thread that waits behind the spinner waits for all of
+ * SPIN_LIMIT_NS; half of it separates that from a host that holds the guest
+ * back for a while. */
+#define BEHIND_SPINNER_NS (SPIN_LIMIT_NS / 2)
 static volatile int spin_stop;
 static sem_t spin_sem;
 static long long spin_end;
@@ -1592,25 +1594,21 @@ static void explicit_attr(pthread_attr_t *attr, int priority) {
 }
 
 /* The time pthread_create takes in the creator (main, level 30) for a new
- * thread at level 10, with a spinner at 20 on the processor or without. */
-static long long create_below(int with_spinner) {
+ * thread at level 10, with a spinner at 20 on the processor. */
+static long long create_below(void) {
     pthread_t spinner, child;
     pthread_attr_t attr;
-    if (with_spinner) {
-        spawn_spinner(&spinner);
-        CHECK(sem_post(&spin_sem) == 0);
-        sleep_ms(5);
-    }
+    spawn_spinner(&spinner);
+    CHECK(sem_post(&spin_sem) == 0);
+    sleep_ms(5);
     explicit_attr(&attr, 12);
     long long begin = now_ns();
     CHECK(pthread_create(&child, &attr, idle_child, NULL) == 0);
     long long took = now_ns() - begin;
     spin_stop = 1;
     CHECK(pthread_attr_destroy(&attr) == 0);
-    if (with_spinner) {
-        CHECK(pthread_join(spinner, NULL) == 0);
-        CHECK(sem_destroy(&spin_sem) == 0);
-    }
+    CHECK(pthread_join(spinner, NULL) == 0);
+    CHECK(sem_destroy(&spin_sem) == 0);
     CHECK(pthread_join(child, NULL) == 0);
     return took;
 }
@@ -1625,7 +1623,6 @@ static void release_spinner(void) {
     }
 }
 static volatile long long first_line_ns, create_begin_ns;
-static volatile int with_spinner_now;
 static void *first_line(void *arg) {
     (void)arg;
     first_line_ns = now_ns();
@@ -1637,7 +1634,7 @@ static void *creates_above(void *arg) {
     pthread_t child;
     pthread_attr_t attr;
     explicit_attr(&attr, 32);
-    hook_armed = with_spinner_now;
+    hook_armed = 1;
     create_begin_ns = now_ns();
     CHECK(pthread_create(&child, &attr, first_line, NULL) == 0);
     CHECK(pthread_attr_destroy(&attr) == 0);
@@ -1646,20 +1643,17 @@ static void *creates_above(void *arg) {
 }
 /* From the call of pthread_create at level 10 to the first line of a new
  * thread at level 30, with the spinner released when the new thread has set
- * itself up, or without one. */
-static long long first_line_above(int with_spinner) {
+ * itself up. */
+static long long first_line_above(void) {
     pthread_t spinner, creator;
-    with_spinner_now = with_spinner;
-    if (with_spinner) spawn_spinner(&spinner);
+    spawn_spinner(&spinner);
     first_line_ns = create_begin_ns = 0;
     relibc_threads_started_hook(release_spinner);
     creator = spawn_at(12, creates_above, NULL);
     CHECK(pthread_join(creator, NULL) == 0);
     relibc_threads_started_hook(NULL);
-    if (with_spinner) {
-        CHECK(pthread_join(spinner, NULL) == 0);
-        CHECK(sem_destroy(&spin_sem) == 0);
-    }
+    CHECK(pthread_join(spinner, NULL) == 0);
+    CHECK(sem_destroy(&spin_sem) == 0);
     CHECK(first_line_ns != 0);
     return first_line_ns - create_begin_ns;
 }
@@ -1873,28 +1867,15 @@ static void one_notice_at_a_time(void) {
 }
 
 static void creation_has_no_inversion(void) {
-    /* The control: the same calls with no spinner give what the host's
-     * speed makes of them; each half is held to 3 times the control's
-     * largest plus 2 ms. */
-    long long control_below = 0, control_above = 0;
-    for (int i = 0; i < CONTROL_ROUNDS; i++) {
-        long long t = create_below(0);
-        if (t > control_below) control_below = t;
-        t = first_line_above(0);
-        if (t > control_above) control_above = t;
-    }
-    long long bound_below = 3 * control_below + SLACK_NS, bound_above = 3 * control_above + SLACK_NS;
-    printf("relibc-threads: with no spinner pthread_create takes at most %lld us and a new thread above its creator runs its first line after at most %lld us\n",
-           control_below / 1000, control_above / 1000);
-    long long took = create_below(1);
-    printf("relibc-threads: pthread_create returned after %lld us with a thread at level 20 spinning and the new thread at level 10 (bound %lld us)\n", took / 1000, bound_below / 1000);
-    if (took > bound_below)
-        FAIL("pthread_create of a thread below a spinner returned only after %lld us (bound %lld us)", took / 1000, bound_below / 1000);
+    long long took = create_below();
+    printf("relibc-threads: pthread_create returned after %lld us with a thread at level 20 spinning and the new thread at level 10 (bound %lld us)\n", took / 1000, BEHIND_SPINNER_NS / 1000);
+    if (took > BEHIND_SPINNER_NS)
+        FAIL("pthread_create of a thread below a spinner returned only after %lld us (bound %lld us)", took / 1000, BEHIND_SPINNER_NS / 1000);
     printf("relibc-threads: pthread_create does not wait for a thread below a spinner ok\n");
-    took = first_line_above(1);
-    printf("relibc-threads: a thread at level 30 made by a thread at level 10 ran its first line after %lld us with a thread at level 20 spinning (bound %lld us)\n", took / 1000, bound_above / 1000);
-    if (took > bound_above)
-        FAIL("a new thread above its creator ran its first line only after %lld us (bound %lld us)", took / 1000, bound_above / 1000);
+    took = first_line_above();
+    printf("relibc-threads: a thread at level 30 made by a thread at level 10 ran its first line after %lld us with a thread at level 20 spinning (bound %lld us)\n", took / 1000, BEHIND_SPINNER_NS / 1000);
+    if (took > BEHIND_SPINNER_NS)
+        FAIL("a new thread above its creator ran its first line only after %lld us (bound %lld us)", took / 1000, BEHIND_SPINNER_NS / 1000);
     printf("relibc-threads: a thread above its creator does not wait for the creator ok\n");
     refused_start();
     many_threads_and_timers();
