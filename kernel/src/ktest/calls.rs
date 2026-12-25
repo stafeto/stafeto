@@ -2678,6 +2678,137 @@ fn paid_sessions(owner: &Caller, client: &Caller) -> Result<(), &'static str> {
     result
 }
 
+/// CLIENT_GONE for a receiver with a budget (spec 5.3) waits for a portion
+/// of cleanup at the receiver's level: nobody wakes in the section that
+/// lets the last copy go. Two sessions of one receiver arrive in the order
+/// their copies went. A channel that closed before the portion gets
+/// nothing, and the session and its slot go back; a receiver that left
+/// finds the slot queued.
+pub fn client_gone_for_a_budgeted_receiver_waits_for_a_portion(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    // One round first: the pool of shells of the tests' processes keeps
+    // the page it takes.
+    Caller::new()?.release();
+    let counts = || {
+        (
+            session::in_use(),
+            channel::in_use(),
+            thread::in_use(),
+            crate::budget::in_use(),
+        )
+    };
+    let before = counts();
+    for case in [Gone::InOrder, Gone::ChannelClosed, Gone::ReceiverLeft] {
+        with_caller(|c| client_gone_waits(c, case))?;
+        cleanup::drain();
+        check(
+            counts() == before,
+            "a session, its channel or its receiver stayed",
+        )?;
+    }
+    Ok(())
+}
+
+/// What happens before the portion of a waiting CLIENT_GONE runs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Gone {
+    InOrder,
+    ChannelClosed,
+    ReceiverLeft,
+}
+
+/// The level of the receiver of `client_gone_waits`.
+const HEARS_AT: u8 = 20;
+
+fn client_gone_waits(c: &Caller, case: Gone) -> Result<(), &'static str> {
+    let ch = channel::create(c.process, CEILING).map_err(|_| "no channel")?;
+    let receive = c.insert(Object::Channel(ch), Rights::RECEIVE);
+    // SAFETY: the reference `create` handed out goes; the handle, if it
+    // went in, holds the channel.
+    unsafe { channel::release(ch, Rights::NONE, CAUSE) };
+    let receive = receive?;
+    let mut sessions = [7, 8].map(|label| {
+        let s = session::create(c.process, ch, label, 5).map_err(|_| "no session")?;
+        session::retain(s, Rights::NOTIFY);
+        // SAFETY: the reference `create` handed out goes; the copy holds
+        // the session.
+        unsafe { session::unref(s, CAUSE) };
+        Ok::<_, &'static str>(s)
+    });
+    let second = timer::frequency();
+    let made = crate::budget::create(c.process, 0, second / 10, second, 1, 4, None);
+    let b = made.map_err(|_| "no budget")?;
+    let t = thread::create(c.process, USER_VA, USER_VA, 0, HEARS_AT, Policy::Fifo)
+        .map_err(|_| "no thread")?;
+    let result = (|| {
+        {
+            let _section = crate::obj::lock();
+            crate::budget::bind(t, b).map_err(|_| "a budget did not bind")?;
+        }
+        thread::start(t).map_err(|_| "a thread did not start")?;
+        pick(t)?;
+        channel::receive(t, ch, true).map_err(|_| "the receiver did not wait")?;
+        for s in &mut sessions {
+            // SAFETY: the copy goes.
+            unsafe { session::release((*s)?, Rights::NOTIFY, 5) };
+        }
+        check(thread::waits(t), "a budgeted receiver woke in the release")?;
+        check(
+            cleanup::top() == Some(HEARS_AT),
+            "the portion does not wait at the receiver's level",
+        )?;
+        let heard = |label| {
+            // SAFETY: the thread is the test's and never runs.
+            let x = unsafe { t.as_ref() }.regs.x;
+            x[1..10] == labelled(5, label, CLIENT_GONE, 1) && x[10] == label
+        };
+        match case {
+            Gone::InOrder => {
+                cleanup::portion();
+                check(heard(7), "the first session's CLIENT_GONE did not come")?;
+                cleanup::drain();
+                pick(t)?;
+                channel::receive(t, ch, false).map_err(|_| "the second did not queue")?;
+                check(heard(8), "the second session's CLIENT_GONE did not come")
+            }
+            Gone::ChannelClosed => {
+                c.close(receive)?;
+                cleanup::drain();
+                check(!thread::waits(t), "the closed channel kept its receiver")?;
+                check(!heard(7), "a closed channel got CLIENT_GONE")
+            }
+            Gone::ReceiverLeft => {
+                // SAFETY: the test holds the thread; it leaves the
+                // scheduler and the queue.
+                unsafe { sched::exit(t, CAUSE) };
+                cleanup::drain();
+                for label in [7, 8] {
+                    c.succeeds(
+                        Call::Receive.number(),
+                        &[receive.0, NO_WAIT],
+                        &labelled(5, label, CLIENT_GONE, 1),
+                    )?;
+                    check(label_of(c) == label, "a queued slot came out of order")?;
+                }
+                Ok(())
+            }
+        }
+    })();
+    // SAFETY: the test's references go, the kernel's first.
+    unsafe {
+        if case != Gone::ReceiverLeft {
+            sched::exit(t, CAUSE);
+        }
+        thread::release(t, CAUSE);
+        crate::budget::release(b, CAUSE);
+    }
+    if case != Gone::ChannelClosed {
+        c.close(receive)?;
+    }
+    result
+}
+
 /// Sessions of a closed channel go (spec 5.3, 6.8): the stage Close
 /// empties the slot with CLIENT_GONE, and its session goes, queued at the
 /// level of the portion that let it go (spec 7.7); a session whose slot
@@ -8068,9 +8199,27 @@ pub fn teardown_portions_are_measured(_: &Boot) -> Result<(), &'static str> {
     cleanup::portion();
     let shell = timer::now() - start;
     cleanup::drain();
-    let session_buffers = session_buffers_ticks()?;
+    let (mut session_buffers, mut session_handles) = (0, 0);
+    for kind in [Receivers::Plain, Receivers::Idle, Receivers::Debt] {
+        let before = crate::obj::swap_hold(crate::obj::CLEAN_SESSION, 0);
+        let thread = thread_transit_hold(kind)?;
+        let close = close_transit_hold(kind)?;
+        let dropped = dropped_message_hold(kind)?;
+        let buffers = session_buffers_ticks(kind)?;
+        let handles = session_handles_ticks(kind)?;
+        // The portions of the sessions whose CLIENT_GONE waited.
+        let session = crate::obj::swap_hold(crate::obj::CLEAN_SESSION, 0);
+        crate::obj::swap_hold(crate::obj::CLEAN_SESSION, before.max(session));
+        kprintln!(
+            "release holds: {kind:?} thread={thread} close={close} dropped={dropped} session={session} buffers={} handles={}",
+            buffers.1,
+            handles.1
+        );
+        if kind == Receivers::Plain {
+            (session_buffers, session_handles) = (buffers.0, handles.0);
+        }
+    }
     lone_buffer_thread_clean()?;
-    let session_handles = session_handles_ticks()?;
     let (_, one_level, any_one, chunks_one) =
         threads_teardown(Crowd::Ready { spread: false }, false)?;
     let (_, spread, any_spread, chunks_spread) =
@@ -9037,6 +9186,8 @@ struct Listeners {
     owner: NonNull<Process>,
     receivers: [Option<NonNull<Thread>>; CHUNK],
     sessions: [Option<NonNull<Session>>; CHUNK],
+    /// The budgets of the receivers, for a kind of `Receivers` that has them.
+    budgets: [Option<NonNull<crate::budget::Budget>>; CHUNK],
 }
 
 #[cfg(feature = "icount")]
@@ -9044,19 +9195,37 @@ impl Listeners {
     /// `n` receivers and sessions, at most CHUNK; the sessions' references
     /// are the caller's to hand over (`copy`).
     fn new(n: usize) -> Result<Listeners, &'static str> {
+        Listeners::make(n, Receivers::Plain)
+    }
+
+    fn make(n: usize, kind: Receivers) -> Result<Listeners, &'static str> {
         let owner = process::create_root(QUOTA, 2 * CHUNK as u32, CEILING)
             .map_err(|_| "no process of receivers")?;
         let mut l = Listeners {
             owner,
             receivers: [None; CHUNK],
             sessions: [None; CHUNK],
+            budgets: [None; CHUNK],
         };
-        let made = (0..n).try_for_each(|i| {
-            let c = owned_channel(owner)?;
-            l.receivers[i] = Some(waiting(owner, c)?);
-            let s = session::create(owner, c, i as u64 + 1, FIRE_LEVEL).map_err(|_| "no session");
-            l.sessions[i] = Some(s?);
-            Ok(())
+        let second = timer::frequency();
+        let budgets = if kind == Receivers::Plain { 0 } else { n };
+        let made = l.budgets.iter_mut().take(budgets).try_for_each(|b| {
+            let made = crate::budget::create(owner, 0, second / 10_000, second / 4, 1, 4, None);
+            *b = Some(made.map_err(|_| "no budget")?);
+            Ok::<_, &'static str>(())
+        });
+        let made = made.and_then(|()| {
+            (0..n).try_for_each(|i| {
+                let c = owned_channel(owner)?;
+                l.receivers[i] = Some(match l.budgets[i] {
+                    Some(b) => waiting_with(owner, c, b, kind == Receivers::Debt)?,
+                    None => waiting(owner, c)?,
+                });
+                let s =
+                    session::create(owner, c, i as u64 + 1, FIRE_LEVEL).map_err(|_| "no session");
+                l.sessions[i] = Some(s?);
+                Ok(())
+            })
         });
         match made {
             Ok(()) => Ok(l),
@@ -9084,7 +9253,9 @@ impl Listeners {
             .iter()
             .flatten()
             // SAFETY: the test holds the receivers.
-            .filter(|t| unsafe { t.as_ref() }.sched.state() == State::Ready)
+            // A receiver in debt is ready or throttled: either way its
+            // wait ended.
+            .filter(|&&t| !thread::waits(t))
             .count()
     }
 
@@ -9102,6 +9273,10 @@ impl Listeners {
         for s in self.sessions.into_iter().flatten() {
             // SAFETY: the reference `create` handed out goes.
             unsafe { session::unref(s, CAUSE) };
+        }
+        for b in self.budgets.into_iter().flatten() {
+            // SAFETY: the reference `create` handed out goes.
+            unsafe { crate::budget::release(b, CAUSE) };
         }
         // SAFETY: the test's reference goes; its handles hold its channels.
         unsafe { process::release(self.owner, CAUSE) };
@@ -9151,12 +9326,17 @@ fn lone_buffer_thread_clean() -> Result<(), &'static str> {
 /// receiver waits (Listeners), and every buffer's frame is alone in a free
 /// block of the highest order (`Apart`), so that its free merges up to it.
 #[cfg(feature = "icount")]
-fn session_buffers_ticks() -> Result<u64, &'static str> {
+fn session_buffers_ticks(kind: Receivers) -> Result<(u64, u64), &'static str> {
     // The stage takes the newest thread first, so the oldest, the first,
     // is the one that waits for the second portion.
     const MOVED: [usize; 3] = [0, 0, 4];
     let free = phys::free_frames() + pages::taken() as u64;
-    let mut l = Listeners::new(20)?;
+    let mut l = Listeners::make(if kind == Receivers::Plain { 20 } else { 4 }, kind)?;
+    let service = process::create_root(QUOTA, 512, CEILING).map_err(|_| "no service")?;
+    let mut payers = [None; FIRE_PAYERS];
+    if kind == Receivers::Debt {
+        fill_heaps(service, &mut payers)?;
+    }
     let p = process::create_root(QUOTA, 16, CEILING).map_err(|_| "no process")?;
     let mut threads = [None; MOVED.len()];
     let made = threads.iter_mut().try_for_each(|slot| {
@@ -9190,12 +9370,15 @@ fn session_buffers_ticks() -> Result<u64, &'static str> {
                 // and has no handles in transit yet.
                 unsafe { thread::set_transit(t.expect("a thread"), moving) };
             }
+            let held = crate::obj::swap_hold(crate::obj::CLEAN_PROCESS, 0);
             let took = buffers_portion(p)?;
+            let hold = crate::obj::swap_hold(crate::obj::CLEAN_PROCESS, 0);
+            crate::obj::swap_hold(crate::obj::CLEAN_PROCESS, held.max(hold));
             check(
                 l.woken() == next,
                 "the last copies in transit did not wake every receiver",
             )?;
-            Ok(took)
+            Ok((took, hold))
         });
         apart.rejoin();
         took
@@ -9209,12 +9392,32 @@ fn session_buffers_ticks() -> Result<u64, &'static str> {
     unsafe { process::release(p, CAUSE) };
     cleanup::drain();
     l.release();
+    for p in payers.into_iter().flatten().chain([service]) {
+        // SAFETY: the test's reference goes.
+        unsafe { process::release(p, CAUSE) };
+    }
+    cleanup::drain();
+    timer::disarm();
     let took = took?;
     check(
         phys::free_frames() + pages::taken() as u64 == free,
         "the measurement of the buffers kept frames",
     )?;
     Ok(took)
+}
+
+/// Runs portions of the cleanup queue until one of a process ran, and
+/// returns its ticks: the portions of the sessions whose CLIENT_GONE waited
+/// stand between those of a teardown.
+#[cfg(feature = "icount")]
+fn process_portion() -> u64 {
+    loop {
+        let start = timer::now();
+        let ((), held) = holding(crate::obj::CLEAN_PROCESS, cleanup::portion);
+        if held != 0 || cleanup::top().is_none() {
+            return timer::now() - start;
+        }
+    }
 }
 
 /// The process `p`, which holds threads with buffers, ends; the portions
@@ -9235,19 +9438,201 @@ fn buffers_portion(p: NonNull<Process>) -> Result<u64, &'static str> {
         process::measurement_stage(p) == Stage::Buffers,
         "the teardown did not reach buffers",
     )?;
-    let start = timer::now();
-    cleanup::portion();
-    let took = timer::now() - start;
+    let took = process_portion();
     check(
         process::measurement_stage(p) == Stage::Buffers,
         "the portion took more than its units, or the seventh thread",
     )?;
-    cleanup::portion();
+    process_portion();
     check(
         process::measurement_stage(p) == Stage::Mappings,
         "the second portion did not take the last buffer",
     )?;
     Ok(took)
+}
+
+/// What the receivers of `Listeners` are: with no budget, with an idle
+/// budget, or each owing its budget, so that its wake settles the debt and
+/// arms an event (woken_section, kind 3).
+#[cfg(feature = "icount")]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Receivers {
+    Plain,
+    Idle,
+    Debt,
+}
+
+/// Runs `body` over `n` listeners of the kind `kind`; for those in debt the
+/// heaps of the timers are full too. They all go afterwards.
+#[cfg(feature = "icount")]
+fn with_listeners<T>(
+    n: usize,
+    kind: Receivers,
+    body: impl FnOnce(&mut Listeners) -> Result<T, &'static str>,
+) -> Result<T, &'static str> {
+    let mut l = Listeners::make(n, kind)?;
+    let mut payers = [None; FIRE_PAYERS];
+    let service = process::create_root(QUOTA, 512, CEILING).map_err(|_| "no service");
+    let took = service.and_then(|service| {
+        let took = if kind == Receivers::Debt {
+            fill_heaps(service, &mut payers).and_then(|()| body(&mut l))
+        } else {
+            body(&mut l)
+        };
+        // SAFETY: the test's reference goes.
+        unsafe { process::release(service, CAUSE) };
+        took
+    });
+    l.release();
+    for p in payers.into_iter().flatten() {
+        // SAFETY: the test's reference goes.
+        unsafe { process::release(p, CAUSE) };
+    }
+    cleanup::drain();
+    timer::disarm();
+    took
+}
+
+/// Session `i` of `l` as a handle's reference on its way (`Thread::transit`).
+#[cfg(feature = "icount")]
+fn moving_sessions(l: &mut Listeners, from: usize) -> crate::object::Moving {
+    let mut moving = [None; abi::MESSAGE_HANDLES];
+    for (i, m) in moving.iter_mut().enumerate() {
+        let rights = Rights::NOTIFY | Rights::TRANSFER;
+        *m = Some((Object::Session(l.copy(from + i, rights)), rights));
+    }
+    moving
+}
+
+/// The longest hold of kind `kind` while `body` runs.
+#[cfg(feature = "icount")]
+fn holding<T>(kind: u64, body: impl FnOnce() -> T) -> (T, u64) {
+    let before = crate::obj::swap_hold(kind, 0);
+    let got = body();
+    let held = crate::obj::swap_hold(kind, 0);
+    crate::obj::swap_hold(kind, before.max(held));
+    (got, held)
+}
+
+/// The portion of a thread that goes with a request's four handles on their
+/// way, each the last copy of a session (drop_buffer).
+#[cfg(feature = "icount")]
+fn thread_transit_hold(kind: Receivers) -> Result<u64, &'static str> {
+    with_listeners(abi::MESSAGE_HANDLES, kind, |l| {
+        let p = process::create_root(QUOTA, 16, CEILING).map_err(|_| "no process")?;
+        let took = (|| {
+            let t = thread::create(p, USER_VA, USER_VA, 0, 10, Policy::Fifo);
+            let t = t.map_err(|_| "no thread")?;
+            let given = thread::give_buffer(t, BUFFER as usize).map_err(|_| "no buffer");
+            // SAFETY: the stopped thread is the test's and has no handles in
+            // transit.
+            unsafe { thread::set_transit(t, moving_sessions(l, 0)) };
+            let ((), held) = holding(crate::obj::CLEAN_THREAD, || {
+                // SAFETY: the test's reference goes.
+                unsafe { thread::release(t, CAUSE) };
+                cleanup::drain();
+            });
+            given?;
+            check(l.woken() == abi::MESSAGE_HANDLES, "a receiver did not wake")?;
+            Ok(held)
+        })();
+        // SAFETY: the test's reference goes.
+        unsafe { process::release(p, CAUSE) };
+        cleanup::drain();
+        took
+    })
+}
+
+/// The stage Close of a channel where `senders` threads wait, each with four
+/// last copies of sessions on their way.
+#[cfg(feature = "icount")]
+fn close_transit_hold(kind: Receivers) -> Result<u64, &'static str> {
+    const SENDERS: usize = 8;
+    with_listeners(SENDERS * abi::MESSAGE_HANDLES, kind, |l| {
+        let server = process::create_root(QUOTA, 16, CEILING).map_err(|_| "no server")?;
+        let clients = process::create_root(QUOTA, 16, CEILING).map_err(|_| "no clients")?;
+        let mut threads = [None; SENDERS];
+        let took = (|| {
+            let ch = owned_channel(server)?;
+            for (i, slot) in threads.iter_mut().enumerate() {
+                let t = thread::create(clients, USER_VA, USER_VA, 0, 10, Policy::Fifo);
+                let t = t.map_err(|_| "no thread")?;
+                *slot = Some(t);
+                thread::start(t).map_err(|_| "a thread did not start")?;
+                pick(t)?;
+                let desc = Desc::from_send(0).unwrap();
+                let sent = channel::send(t, Via::Channel(ch), desc, &[]);
+                check(sent == Ok(None), "a sender did not wait in the queue")?;
+                // SAFETY: the thread waits and has no handles in transit.
+                unsafe { thread::set_transit(t, moving_sessions(l, i * abi::MESSAGE_HANDLES)) };
+            }
+            // SAFETY: the test holds the process.
+            unsafe { process::end(server, ProcessState::Killed, CAUSE) };
+            let ((), held) = holding(crate::obj::CLEAN_CHANNEL, cleanup::drain);
+            check(
+                l.woken() == SENDERS * abi::MESSAGE_HANDLES,
+                "a receiver did not wake",
+            )?;
+            Ok(held)
+        })();
+        for t in threads.into_iter().flatten() {
+            // SAFETY: the test's references go, the kernel's first.
+            unsafe {
+                sched::exit(t, CAUSE);
+                thread::release(t, CAUSE);
+            }
+        }
+        for p in [server, clients] {
+            // SAFETY: the test's references go.
+            unsafe { process::release(p, CAUSE) };
+        }
+        cleanup::drain();
+        took
+    })
+}
+
+/// A `send` to a closed channel with four last copies of sessions: the
+/// message is dropped in the call's section (drop_handles).
+#[cfg(feature = "icount")]
+fn dropped_message_hold(kind: Receivers) -> Result<u64, &'static str> {
+    with_listeners(abi::MESSAGE_HANDLES, kind, |l| {
+        with_caller(|c| {
+            thread::give_buffer(c.thread, BUFFER as usize).map_err(|_| "no buffer")?;
+            // A channel whose last handle with RECEIVE went, which leaves a
+            // handle with SEND.
+            let ch = channel::create(c.process, FIRE_LEVEL).map_err(|_| "no channel")?;
+            let closed = c.insert(Object::Channel(ch), Rights::SEND);
+            let receive = c.insert(Object::Channel(ch), Rights::RECEIVE);
+            // SAFETY: the reference `create` handed out goes; the handles,
+            // if they went in, hold the channel.
+            unsafe { channel::release(ch, Rights::NONE, CAUSE) };
+            let closed = closed?;
+            c.close(receive?)?;
+            let mut moved = [(0, 0); abi::MESSAGE_HANDLES];
+            for (i, m) in moved.iter_mut().enumerate() {
+                let rights = Rights::NOTIFY | Rights::TRANSFER;
+                let s = l.copy(i, rights);
+                let h = c.insert(Object::Session(s), rights);
+                // SAFETY: the copy `copy` handed over goes; the handle holds
+                // the session.
+                unsafe { session::release(s, rights, CAUSE) };
+                m.0 = h?.0;
+            }
+            // SAFETY: the thread is the test's and never runs.
+            unsafe { thread::write_handles(c.thread, &moved) };
+            let args = [
+                closed.0,
+                (abi::MESSAGE_HANDLES as u64) << abi::HANDLES_SHIFT,
+            ];
+            let (got, held) = holding(Call::Send.number().into(), || {
+                c.call(Call::Send.number(), &args)
+            });
+            check(got[0] == Error::PeerClosed.code(), "the send did not fail")?;
+            cleanup::drain();
+            check(l.woken() == abi::MESSAGE_HANDLES, "a receiver did not wake")?;
+            Ok(held)
+        })
+    })
 }
 
 /// session_handles of `teardown_portions_are_measured`: the longest
@@ -9256,54 +9641,57 @@ fn buffers_portion(p: NonNull<Process>) -> Result<u64, &'static str> {
 /// (Listeners): a portion takes HANDLES_PORTION entries, an eighth of the
 /// chunk.
 #[cfg(feature = "icount")]
-fn session_handles_ticks() -> Result<u64, &'static str> {
-    let mut l = Listeners::new(CHUNK)?;
-    let p = process::create_root(QUOTA, 2 * CHUNK as u32, CEILING).map_err(|_| "no process");
-    let took = p.and_then(|p| {
-        let took = (|| {
-            for i in 0..CHUNK {
-                let rights = Rights::NOTIFY | Rights::TRANSFER;
-                let s = l.copy(i, rights);
-                let h = process::insert_handle(p, Object::Session(s), rights);
-                // SAFETY: the copy `copy` handed over goes; the handle, if
-                // it went in, holds the session.
-                unsafe { session::release(s, rights, CAUSE) };
-                h.map_err(|_| "a handle did not go in")?;
-            }
-            // SAFETY: the measurement holds the process.
-            unsafe { process::end(p, ProcessState::Killed, CAUSE) };
-            for _ in 0..16 {
-                if process::measurement_stage(p) == Stage::Handles {
-                    break;
+fn session_handles_ticks(kind: Receivers) -> Result<(u64, u64), &'static str> {
+    with_listeners(CHUNK, kind, |l| {
+        let p = process::create_root(QUOTA, 2 * CHUNK as u32, CEILING).map_err(|_| "no process");
+        p.and_then(|p| {
+            let took = (|| {
+                for i in 0..CHUNK {
+                    let rights = Rights::NOTIFY | Rights::TRANSFER;
+                    let s = l.copy(i, rights);
+                    let h = process::insert_handle(p, Object::Session(s), rights);
+                    // SAFETY: the copy `copy` handed over goes; the handle, if
+                    // it went in, holds the session.
+                    unsafe { session::release(s, rights, CAUSE) };
+                    h.map_err(|_| "a handle did not go in")?;
                 }
-                cleanup::portion();
-            }
-            let mut longest = 0;
-            let mut portions = 0;
-            while process::measurement_stage(p) == Stage::Handles {
-                let start = timer::now();
-                cleanup::portion();
-                longest = longest.max(timer::now() - start);
-                portions += 1;
-            }
-            check(longest > 0, "the teardown did not reach handles")?;
-            check(
-                portions == 8,
-                "the chunk did not take eight portions of an eighth of its entries",
-            )?;
-            check(
-                l.woken() == CHUNK,
-                "the last copies in the table did not wake every receiver",
-            )?;
-            Ok(longest)
-        })();
-        // SAFETY: the measurement owns the process reference.
-        unsafe { process::release(p, CAUSE) };
-        cleanup::drain();
-        took
-    });
-    l.release();
-    took
+                cleanup::drain();
+                // SAFETY: the measurement holds the process.
+                unsafe { process::end(p, ProcessState::Killed, CAUSE) };
+                for _ in 0..16 {
+                    if process::measurement_stage(p) == Stage::Handles {
+                        break;
+                    }
+                    cleanup::portion();
+                }
+                let mut longest = 0;
+                let mut portions = 0;
+                // The longest hold of the portions, from the lock's own counter.
+                let held = crate::obj::swap_hold(crate::obj::CLEAN_PROCESS, 0);
+                while process::measurement_stage(p) == Stage::Handles {
+                    longest = longest.max(process_portion());
+                    portions += 1;
+                }
+                let hold = crate::obj::swap_hold(crate::obj::CLEAN_PROCESS, 0);
+                crate::obj::swap_hold(crate::obj::CLEAN_PROCESS, held.max(hold));
+                check(longest > 0, "the teardown did not reach handles")?;
+                check(
+                    portions == 8,
+                    "the chunk did not take eight portions of an eighth of its entries",
+                )?;
+                cleanup::drain();
+                check(
+                    l.woken() == CHUNK,
+                    "the last copies in the table did not wake every receiver",
+                )?;
+                Ok((longest, hold))
+            })();
+            // SAFETY: the measurement owns the process reference.
+            unsafe { process::release(p, CAUSE) };
+            cleanup::drain();
+            took
+        })
+    })
 }
 
 /// Pages of the objects whose first entry of mem_create takes the node of
@@ -9961,9 +10349,7 @@ fn settled(c: &Caller, number: u16, args: &[u64]) -> [u64; 10] {
 /// the same threads with the table of mappings one entry short of full;
 /// `map_lazy_present`: a mapping of 16 pages of a lazy object that all have
 /// frames, over six tables; `thread_create_full`: a thread made when the
-/// table of mappings is full, its buffer above them all and below them all,
-/// with a channel for its end. `map_first_crowd` runs with its range below
-/// the buffers and above them.
+/// table of mappings is full, its buffer above them all and below them all.
 #[cfg(feature = "icount")]
 fn hold_rows() -> Result<(), &'static str> {
     let far = 4 * REGION;
@@ -10494,6 +10880,39 @@ fn waiting(owner: NonNull<Process>, ch: NonNull<Channel>) -> Result<NonNull<Thre
         "the new thread did not run",
     )?;
     channel::receive(t, ch, true).map_err(|_| "the receiver did not wait")?;
+    Ok(t)
+}
+
+/// `waiting` for a receiver bound to `b`; with `debt` it keeps every
+/// replenishment in use and a debt just under two budgets (`in_debt`).
+#[cfg(feature = "icount")]
+fn waiting_with(
+    owner: NonNull<Process>,
+    ch: NonNull<Channel>,
+    b: NonNull<crate::budget::Budget>,
+    debt: bool,
+) -> Result<NonNull<Thread>, &'static str> {
+    let t = thread::create(owner, USER_VA, USER_VA, 0, 5, Policy::Fifo).map_err(|_| "no thread")?;
+    {
+        let _section = crate::obj::lock();
+        crate::budget::bind(t, b).map_err(|_| "a budget did not bind")?;
+    }
+    thread::start(t).map_err(|_| "a thread did not start")?;
+    pick(t)?;
+    if debt {
+        short_runs(t)?;
+        check(
+            replenishments(t) == kcore::budget::MAX_REPLENISHMENTS,
+            "a waiter holds too few replenishments",
+        )?;
+    }
+    channel::receive(t, ch, true).map_err(|_| "the receiver did not wait")?;
+    if !debt {
+        return Ok(t);
+    }
+    let _section = crate::obj::lock();
+    // SAFETY: the thread is alive and waits.
+    sched::locked(|k| unsafe { k.s.owe(t, timer::frequency() / 10_000 * 199 / 100) });
     Ok(t)
 }
 

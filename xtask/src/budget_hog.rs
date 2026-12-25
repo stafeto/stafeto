@@ -1035,7 +1035,9 @@ fn service_breaks() -> Result<(), String> {
 
 /// `cargo xtask lent-breaks` (part of `budget-breaks`): the kernel tests of the level that
 /// `receive` tells (spec 6.6) fail on a kernel whose request tells the receiver's own base
-/// (`break-lent-level`), and on one whose wait channel lends a level (`break-lent-notice`).
+/// (`break-lent-level`), and on one whose wait channel lends a level (`break-lent-notice`);
+/// the test of the CLIENT_GONE that waits for a portion fails on a kernel that wakes a
+/// receiver with a budget at once (`break-gone-at-once`).
 pub fn lent_breaks() -> Result<(), String> {
     for (variant, test, what) in [
         (
@@ -1047,6 +1049,11 @@ pub fn lent_breaks() -> Result<(), String> {
             Variant::LentNoticeTest,
             "a_notification_tells_its_level",
             "a wait channel that lends a level",
+        ),
+        (
+            Variant::GoneAtOnceTest,
+            "client_gone_for_a_budgeted_receiver_waits_for_a_portion",
+            "a receiver with a budget woken in the release",
         ),
     ] {
         let a = build(variant)?;
