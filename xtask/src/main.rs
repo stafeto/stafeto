@@ -10521,6 +10521,12 @@ const _: () = assert!(KERNEL_B_MAX < TERM_B);
 /// branch in `sched::exit_loop`, whose quiescent point took a second test there
 /// (`qsbr::pending() && qsbr::pass()`); 278 is measured.
 ///
+/// The way out since v0.10.0 (stafeto#998, #1286): a trace of the executed instructions of the
+/// null call shows 4 more than the 274 of v0.10.0, all in `exit_loop`: the look at the
+/// watchdog's deadline in `timer::first_for_decide` (an address, a load, a compare, a select).
+/// The path gave back 7 (user::enter and the body of sched::resume in their callers, a direct
+/// branch to `exit_loop`): 271 measured, and `NULL_MAX` stays.
+///
 /// Rules for a guard that fires (the paths are deterministic under -icount,
 /// so a firing is no noise and a repeat does not clear it):
 /// 1. The commit that trips a guard either gives the path back or raises
