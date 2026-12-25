@@ -671,7 +671,8 @@ impl Admin {
 /// admin structures and the queues) and `net` (the buffers), their physical addresses the
 /// first two words of the record's own arguments, the windows `bar` (BAR 0) and `ecam` (the
 /// page of the function, whose revision byte picks the way registers are read) and the
-/// bindings `irq0` and `irq1` of the two vectors.
+/// bindings `irq0` and `irq1` of the two vectors. Where the MSI-X table and its pending bit
+/// array lie outside BAR 0, the start data holds windows over them (`msix`, `msixpba`).
 pub fn run(mut s: rt::startup::Startup, object: Handle<Memory>) -> u64 {
     let Ok(net_object) = s.take::<Memory>("net") else {
         return NO_START_DATA;
