@@ -376,8 +376,10 @@ pub fn stale(t: NonNull<Thread>, syndrome: u64, pc: u64, far: u64) -> bool {
         kcore::esr::EC_DABT_LOWER | kcore::esr::EC_IABT_LOWER
             if kcore::esr::is_translation_fault(syndrome) =>
         {
-            // For an instruction abort FAR is the PC.
-            process::translate(p, (far & !(PAGE_SIZE - 1)) as usize).is_some()
+            // For an instruction abort FAR is the PC. The walk of the
+            // tables takes the low bits alone.
+            (far < kcore::layout::USER_END as u64 || cfg!(feature = "break-debug-stale-wild"))
+                && process::translate(p, (far & !(PAGE_SIZE - 1)) as usize).is_some()
         }
         _ => false,
     }

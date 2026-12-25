@@ -248,6 +248,10 @@ fn dispatch_inner(thread: NonNull<Thread>, number: u16) {
         return go_on(thread, long, number);
     }
     let args = args_of(thread);
+    // An arm gives its result to the tail below, which writes it. An arm that
+    // returns has a handler that writes the result itself: once on each path
+    // that ends the call, before another thread can run; none when the call
+    // waits, starts over or replaces the registers (thread_upcall_return).
     let result = match Call::from_number(number) {
         Some(Call::HandleClose) => objects(|| handle_close(thread, &args)),
         Some(Call::HandleDuplicate) => objects(|| handle_duplicate(thread, &args)),
