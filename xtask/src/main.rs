@@ -10524,9 +10524,9 @@ const OBJ_HOLD_KEEP: u64 = 250;
 const THREADS_MAX: u64 = 3_500;
 /// The rows of `teardown portions` that `THREADS_MAX` holds, each with its measured value.
 const THREADS_ROWS: [(&str, u64); 3] = [
-    ("threads_ready", 3_220),
-    ("threads_budget", 2_490),
-    ("threads_event", 2_462),
+    ("threads_ready", 3_208),
+    ("threads_budget", 2_422),
+    ("threads_event", 2_451),
 ];
 const S5_ICOUNT_MAX: u64 = 3_063;
 /// S5x on the real processor (SMP stage 6): the median of 200 requests for the handler of a

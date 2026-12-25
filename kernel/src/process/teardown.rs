@@ -36,9 +36,8 @@ const BUDGET_UNITS: usize = if cfg!(feature = "break-threads-budget-weight") {
     1
 };
 
-/// The units more for a budget whose event stands in a heap or whose thread
-/// owes a loan (kcore::budget::EVENT_UNITS, measured by the row
-/// `threads_event`).
+/// The units more for a budget whose event stands in a heap
+/// (kcore::budget::EVENT_UNITS, measured by the row `threads_event`).
 const EVENT_UNITS: usize = if cfg!(feature = "break-threads-event-weight") {
     0
 } else {

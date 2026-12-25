@@ -98,7 +98,7 @@ pub struct Replenishment {
 pub use abi::{MAX_PERIOD_NS, MIN_BUDGET_NS, MIN_PERIOD_NS};
 
 /// The units of work a section that ends or wakes threads counts more for a
-/// thread whose budget holds an event or a loan (`Server::holds_event`), on top
+/// thread whose budget holds an event (`Server::holds_event`), on top
 /// of the unit of the budget. Measured under -icount for the end of a thread in
 /// the stage Threads of a teardown (#1321), about 2 170 instructions in all:
 /// 370 for the thread and a budget with no event, 680 for the removal of the
@@ -191,11 +191,10 @@ impl Server {
     }
 
     /// Whether the end of the thread has more to do than to let the budget
-    /// go: its event stands in a heap (`armed`), or a loan is still to be
-    /// paid (`lent`). The stage Threads of a teardown weighs such a thread
-    /// (kernel/src/process/teardown.rs).
+    /// go: its event stands in a heap (`armed`). The stage Threads of a
+    /// teardown weighs such a thread (kernel/src/process/teardown.rs).
     pub fn holds_event(&self) -> bool {
-        self.armed != 0 || self.lent != 0
+        self.armed != 0
     }
 
     /// Whether the thread is in the background: its budget is gone, and it
