@@ -103,6 +103,17 @@ pub fn c6g() -> Fake {
     f
 }
 
+/// The functions of a c6gn.xlarge (the console of 2026-12-25): BAR 0 of the ENA holds
+/// 8 KiB and its MSI-X table lies in BAR 1. The sizes of BAR 1 and BAR 2 were not
+/// measured there; they are taken as 8 KiB and 1 MiB.
+pub fn c6gn() -> Fake {
+    let mut f = t4g();
+    f.mem32(ENA, 0, 0x8008_a000, 0x2000);
+    f.mem32(ENA, 1, 0x8008_8000, 0x2000);
+    f.mem32_prefetchable(ENA, 2, 0x8000_0000, 0x10_0000);
+    f
+}
+
 /// The functions of a t4g.small (`fixtures/graviton-t4g/pci.txt`).
 pub fn t4g() -> Fake {
     let mut f = Fake::default();

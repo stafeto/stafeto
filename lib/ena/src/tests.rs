@@ -1161,6 +1161,37 @@ mod data {
         );
     }
 
+    /// The window of BAR 0 of each instance type recorded (16 KiB on t4g and c6g, 8 KiB on
+    /// c6gn) holds the doorbells the model names.
+    #[test]
+    fn the_pair_comes_up_in_the_window_of_each_instance_type() {
+        for len in [0x4000, 0x2000, u64::from(crate::model::UNMASK_RX) + 4] {
+            let mut r = rig();
+            r.model.set_window_len(len);
+            let _io = r.up();
+        }
+    }
+
+    /// Fails under `break-doorbell-window`.
+    #[test]
+    fn a_doorbell_outside_the_window_is_refused_with_a_line() {
+        let mut r = rig();
+        r.model.set_window_len(u64::from(crate::model::UNMASK_RX));
+        run(&r.model, &mut r.ena, 2 * S);
+        assert!(!r.ena.is_up(), "{:?}", r.model.log_lines());
+        assert!(r.ena.io_info().is_none());
+        assert_eq!(
+            r.ena.failure(),
+            Some(Failure::Doorbell {
+                offset: crate::model::UNMASK_RX
+            })
+        );
+        assert!(has_line(
+            &r.model,
+            "the doorbell rx unmask at 0x1010 lies outside the window of BAR 0 (0x1010 bytes)"
+        ));
+    }
+
     #[test]
     fn the_table_holds_the_address_and_data_of_each_vector_and_msix_is_on() {
         let mut r = rig();
