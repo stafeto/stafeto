@@ -2,14 +2,18 @@
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
 //! The counters of SMP stage 6 (feature `smp-measure`, xtask smp-measure):
-//! for each CPU, the time its entries from EL0 spent in the kernel, the
-//! longest of them (the blocking a high-priority thread meets, OBJ waits
-//! included), and the waits for `OBJ`. A program resets them and has the
+//! for each CPU, the time its stretches in the kernel took, the longest of
+//! them (the blocking a high-priority thread meets, OBJ waits included), and
+//! the waits for `OBJ`; for each kind of section, how often `OBJ` was taken
+//! and how long it was held and waited for. A stretch begins at an entry from
+//! EL0 or at the wake from the idle sleep, and ends at the way to EL0 or
+//! where the CPU goes idle: idle time is no kernel time. A program resets them and has the
 //! kernel print them with two writes to the debug resource
 //! (`smp-measure reset`, `smp-measure report`), so that a number covers one
 //! storm of calls alone. Ticks of the counter, instructions under `-icount`.
 
 use crate::arch::cpu;
+use crate::obj::KINDS;
 use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// CPUs the table has rows for.
@@ -17,7 +21,8 @@ const CPUS: usize = 8;
 
 /// The numbers of one CPU, written by that CPU alone.
 struct Row {
-    /// The counter at the entry from EL0 the CPU is in, 0 outside one.
+    /// The counter at the start of the stretch in the kernel the CPU is in,
+    /// 0 outside one.
     entered: AtomicU64,
     entries: AtomicU64,
     kernel: AtomicU64,
@@ -25,6 +30,11 @@ struct Row {
     acquires: AtomicU64,
     wait: AtomicU64,
     longest_wait: AtomicU64,
+    /// The wait of the section this CPU holds, until its release counts it.
+    waiting: AtomicU64,
+    /// The sections of each kind (`obj::serving`): takes, ticks held, ticks
+    /// waited for.
+    kinds: [Sections; KINDS],
     /// The idle poll (idle.rs): windows that ended with an interrupt or a
     /// bell, windows that ran out, ticks in windows, the window now, bells
     /// this CPU rang that needed no SGI, and those that did.
@@ -37,6 +47,13 @@ struct Row {
     sent: AtomicU64,
 }
 
+/// The sections of one kind on one CPU.
+struct Sections {
+    takes: AtomicU64,
+    hold: AtomicU64,
+    wait: AtomicU64,
+}
+
 impl Row {
     const fn new() -> Self {
         Self {
@@ -47,6 +64,14 @@ impl Row {
             acquires: AtomicU64::new(0),
             wait: AtomicU64::new(0),
             longest_wait: AtomicU64::new(0),
+            waiting: AtomicU64::new(0),
+            kinds: [const {
+                Sections {
+                    takes: AtomicU64::new(0),
+                    hold: AtomicU64::new(0),
+                    wait: AtomicU64::new(0),
+                }
+            }; KINDS],
             hits: AtomicU64::new(0),
             naps: AtomicU64::new(0),
             misses: AtomicU64::new(0),
@@ -58,7 +83,13 @@ impl Row {
     }
 
     fn clear(&self) {
+        for kind in &self.kinds {
+            kind.takes.store(0, Relaxed);
+            kind.hold.store(0, Relaxed);
+            kind.wait.store(0, Relaxed);
+        }
         for word in [
+            &self.entered,
             &self.entries,
             &self.kernel,
             &self.longest,
@@ -83,12 +114,14 @@ fn row() -> &'static Row {
     &ROWS[cpu::this().index().min(CPUS - 1)]
 }
 
-/// An entry from EL0 at `now` (`thread::user_ran`).
+/// An entry from EL0 at `now` (`thread::user_ran`), or the wake from the idle
+/// sleep (`sched::sleep`): a stretch in the kernel begins.
 pub fn entered(now: u64) {
     row().entered.store(now, Relaxed);
 }
 
-/// The way out to EL0 at `now` (`thread::user_resumes`): the entry ends.
+/// The way out to EL0 at `now` (`thread::user_resumes`), or the start of the
+/// idle sleep (`sched::sleep`): the stretch ends.
 pub fn resumed(now: u64) {
     let row = row();
     let since = row.entered.swap(0, Relaxed);
@@ -107,9 +140,21 @@ pub fn waited(ticks: u64) {
     let row = row();
     row.acquires.fetch_add(1, Relaxed);
     row.wait.fetch_add(ticks, Relaxed);
+    row.waiting.store(ticks, Relaxed);
     if ticks > row.longest_wait.load(Relaxed) {
         row.longest_wait.store(ticks, Relaxed);
     }
+}
+
+/// A section of the kind `kind` ends after `held` ticks (`obj::release`).
+pub fn held(kind: usize, held: u64) {
+    let row = row();
+    let sections = &row.kinds[kind];
+    sections.takes.fetch_add(1, Relaxed);
+    sections.hold.fetch_add(held, Relaxed);
+    sections
+        .wait
+        .fetch_add(row.waiting.swap(0, Relaxed), Relaxed);
 }
 
 /// The idle loop slept: with a `window` of poll in ticks (0 for none), the
@@ -154,8 +199,12 @@ pub fn rang(sgi: bool) {
     which.fetch_add(1, Relaxed);
 }
 
+/// The counter at the last reset.
+static SINCE_RESET: AtomicU64 = AtomicU64::new(0);
+
 /// Starts a new count.
 pub fn reset() {
+    SINCE_RESET.store(crate::arch::timer::now_unordered(), Relaxed);
     for row in &ROWS {
         row.clear();
     }
@@ -200,6 +249,25 @@ pub fn report() {
             row.wait.load(Relaxed),
             row.longest_wait.load(Relaxed),
         );
+    }
+    kprintln!(
+        "smp-measure window {} ticks",
+        crate::arch::timer::now_unordered().wrapping_sub(SINCE_RESET.load(Relaxed))
+    );
+    for kind in 0..KINDS {
+        let sum = |word: fn(&Sections) -> &AtomicU64| -> u64 {
+            ROWS.iter()
+                .map(|row| word(&row.kinds[kind]).load(Relaxed))
+                .sum()
+        };
+        let takes = sum(|s| &s.takes);
+        if takes != 0 {
+            kprintln!(
+                "smp-measure kind {kind}: taken {takes} times, hold {} ticks, wait {} ticks",
+                sum(|s| &s.hold),
+                sum(|s| &s.wait),
+            );
+        }
     }
     let (held, kind) = crate::obj::longest_hold();
     kprintln!("smp-measure OBJ longest hold {held} ticks (kind {kind})");

@@ -88,32 +88,72 @@ pub(crate) fn artifacts(measure: bool, soak: bool) -> Result<Artifacts, String> 
     Ok(Artifacts { boot_image, ..a })
 }
 
-/// The kernel time and the waits for `OBJ` of one window of the soak, or of one storm.
-fn share_tenths(cpus: &[[u64; 5]]) -> u64 {
-    let counted = Counted {
-        cpus: cpus.to_vec(),
-        ..Default::default()
-    };
-    smpmeasure::wait_share_tenths(&[&counted])
-}
+/// The marks of the test init around the window in which a CPU sleeps between calls
+/// (`smp_measure_counters_leave_out_idle_time`).
+const IDLE_BEGINS: &str = "smp: idle window begins, a sleep of ";
+const IDLE_ENDS: &str = "smp: idle window ends";
 
-/// The share of the wait for `OBJ` in each report of the counters of `text`, in its order.
-fn shares_of(text: &str) -> Vec<u64> {
-    let mut shares = Vec::new();
-    let mut counters: Vec<[u64; 5]> = Vec::new();
-    for line in text.lines() {
-        if let Some((at, row)) = smpmeasure::parse_cpu_line(line.trim_end()) {
-            if at == 0 && !counters.is_empty() {
-                shares.push(share_tenths(&counters));
-                counters.clear();
+/// The reports of the counters of `text` in their order, the idle window left out: each is
+/// the lines of the CPUs, of the kinds and of the window.
+fn reports_of(text: &str) -> Vec<Counted> {
+    let mut reports = Vec::new();
+    let mut pending = Counted::default();
+    let mut idle = false;
+    for line in text.lines().map(str::trim_end) {
+        if line.starts_with(IDLE_BEGINS) {
+            idle = true;
+        } else if line == IDLE_ENDS {
+            idle = false;
+        } else if idle {
+        } else if let Some((at, row)) = smpmeasure::parse_cpu_line(line) {
+            if at == 0 && !pending.cpus.is_empty() {
+                reports.push(std::mem::take(&mut pending));
             }
-            counters.push(row);
+            pending.cpus.push(row);
+        } else if let Some(window) = smpmeasure::parse_window_line(line) {
+            pending.window = window;
+        } else if let Some(kind) = smpmeasure::parse_kind_line(line) {
+            pending.kinds.push(kind);
         }
     }
-    if !counters.is_empty() {
-        shares.push(share_tenths(&counters));
+    if !pending.cpus.is_empty() {
+        reports.push(pending);
     }
-    shares
+    reports
+}
+
+/// The idle window of `text`: `None` when it holds no row of the counters (a kernel without
+/// them, or a console that lost them); otherwise the longest stretch in the kernel of any CPU
+/// in it, or why the window shows idle time counted as kernel time.
+pub(crate) fn idle_window(text: &str) -> Option<Result<u64, String>> {
+    let mut lines = text.lines().map(str::trim_end);
+    let gap: u64 = lines
+        .find_map(|l| l.strip_prefix(IDLE_BEGINS)?.strip_suffix(" ticks"))?
+        .parse()
+        .ok()?;
+    let rows: Vec<(usize, [u64; 5])> = lines
+        .take_while(|l| *l != IDLE_ENDS)
+        .filter_map(smpmeasure::parse_cpu_line)
+        .collect();
+    if rows.is_empty() {
+        return None;
+    }
+    if !rows.iter().any(|(cpu, _)| *cpu == 1) {
+        return Some(Err("the idle window has no row of CPU 1".into()));
+    }
+    let longest = rows.iter().map(|(_, r)| r[1]).max().unwrap_or(0);
+    Some(match rows.iter().find(|(_, r)| r[0] >= gap / 2) {
+        Some((cpu, r)) => Err(format!(
+            "idle time counted as kernel time: CPU {cpu} has {} ticks in the kernel, its longest entry {}, in a window whose sleeps last {gap} ticks",
+            r[0], r[1]
+        )),
+        None => Ok(longest),
+    })
+}
+
+/// The kernel time and the waits for `OBJ` of one report.
+fn share_tenths(report: &Counted) -> u64 {
+    smpmeasure::wait_share_tenths(&[report])
 }
 
 /// What a console of the check says.
@@ -124,6 +164,8 @@ pub(crate) struct Verdict {
     /// The share of the kernel time spent waiting for `OBJ` in each report of the counters, in
     /// tenths of a percent, in the order of the reports.
     pub shares: Vec<u64>,
+    /// The sections of `OBJ` by kind over those reports, as a table (empty without them).
+    pub kinds: String,
     /// The lines worth keeping in a report.
     pub lines: Vec<String>,
     /// Why the run does not pass; empty when it does.
@@ -133,10 +175,15 @@ pub(crate) struct Verdict {
 /// Judges the lines of a console for a machine that was to have `want` CPUs (0 for any).
 pub(crate) fn judge(all: &str, want: usize) -> Verdict {
     let text = last_copy(all).unwrap_or(all);
+    let reports = reports_of(all);
     let mut v = Verdict {
-        shares: shares_of(all),
+        shares: reports.iter().map(share_tenths).collect(),
+        kinds: smpmeasure::kind_table(&reports.iter().collect::<Vec<_>>()),
         ..Default::default()
     };
+    if let Some(Err(why)) = idle_window(all) {
+        v.failures.push(why);
+    }
     let mut up = 0;
     let mut done = None;
     for line in text.lines() {
@@ -236,6 +283,7 @@ pub(crate) fn report(v: &Verdict) -> String {
             list.join(" ")
         );
     }
+    o.push_str(&v.kinds);
     if v.failures.is_empty() {
         let _ = writeln!(o, "smp-check: PASS on {} CPU(s)", v.cpus);
     } else {
@@ -311,6 +359,28 @@ pub(crate) fn command(args: &[String]) -> Result<(), String> {
     late_console(cmd, limit, cpus, Path::new(&a.elf))
 }
 
+/// The idle window of the counters on QEMU: the check's image with the kernel `smp-measure`
+/// on `cpus` CPUs, which must count no sleep of CPU 1 as time in the kernel (stafeto#1332).
+pub(crate) fn idle_probe(cpus: usize) -> Result<(), String> {
+    let a = artifacts(true, false)?;
+    let mut cmd = qemu::command(&qemu::VIRT_V3, &a.image, Some(&a.boot_image));
+    cmd.args(["-smp", &cpus.to_string()]).args(qemu::HEADLESS);
+    let o = crate::run_until(
+        cmd,
+        Duration::from_secs(1800),
+        Some(IDLE_ENDS),
+        Path::new(&a.elf),
+    )?;
+    match idle_window(&o.lines.join("\n")) {
+        Some(Ok(longest)) => {
+            println!("smp counters: the longest entry of the idle window is {longest} ticks, ok");
+            Ok(())
+        }
+        Some(Err(why)) => Err(why),
+        None => Err("the run printed no rows of the idle window".into()),
+    }
+}
+
 /// Runs `cmd` and judges it as a console that connects after the run is over: the start must
 /// wait for it, the machine must stay up, and what comes after the live end line must have a
 /// whole copy of the log that passes.
@@ -335,7 +405,13 @@ fn late_console(cmd: Command, limit: Duration, cpus: usize, elf: &Path) -> Resul
     let late = lines[live.min(lines.len())..].join("\n");
     let mut v = judge(&late, cpus);
     // The rows of the counters were written before the console came.
-    v.shares = shares_of(&lines.join("\n"));
+    let all = lines.join("\n");
+    let reports = reports_of(&all);
+    v.shares = reports.iter().map(share_tenths).collect();
+    v.kinds = smpmeasure::kind_table(&reports.iter().collect::<Vec<_>>());
+    if let Some(Err(why)) = idle_window(&all) {
+        v.failures.push(why);
+    }
     if waited < WAITED {
         v.failures.push(format!(
             "the start waited {} s for the console, under {} s",
@@ -415,6 +491,43 @@ mod tests {
         assert_eq!(v.cpus, 8);
         assert_eq!(v.shares, [100, 300]);
         assert!(report(&v).contains("median 30.0 %, least 10.0 %, most 30.0 %"));
+    }
+
+    fn idle(rows: &[(usize, u64, u64)]) -> String {
+        let mut t = format!("{IDLE_BEGINS}1000 ticks\n");
+        for &(cpu, kernel, longest) in rows {
+            let _ = writeln!(
+                t,
+                "smp-measure cpu {cpu}: entries 5, kernel {kernel} ticks, longest entry {longest}, OBJ taken 4 times, wait 1 ticks, longest wait 1"
+            );
+        }
+        t + IDLE_ENDS + "\n"
+    }
+
+    #[test]
+    fn a_sleep_counted_as_kernel_time_fails_the_idle_window() {
+        assert_eq!(idle_window(&idle(&[(0, 40, 9), (1, 60, 20)])), Some(Ok(20)));
+        for rows in [[(0, 40, 9), (1, 900, 800)], [(0, 40, 9), (1, 500, 20)]] {
+            assert!(matches!(idle_window(&idle(&rows)), Some(Err(_))));
+        }
+        assert!(matches!(idle_window(&idle(&[(0, 40, 9)])), Some(Err(_))));
+        assert_eq!(idle_window(&idle(&[])), None);
+        // The window is no report of a share.
+        assert!(reports_of(&idle(&[(0, 40, 9), (1, 60, 20)])).is_empty());
+    }
+
+    #[test]
+    fn the_kinds_of_section_are_summed_and_ordered_by_their_holds() {
+        let line = "smp-measure cpu 0: entries 1, kernel 9 ticks, longest entry 9, OBJ taken 3 times, wait 9 ticks, longest wait 9";
+        let report = format!(
+            "{line}\nsmp-measure window 1000 ticks\nsmp-measure kind 2: taken 1 times, hold 10 ticks, wait 30 ticks\nsmp-measure kind 40: taken 2 times, hold 90 ticks, wait 10 ticks\n"
+        );
+        let reports = reports_of(&format!("{report}{report}"));
+        assert_eq!(reports.len(), 2);
+        let table = smpmeasure::kind_table(&reports.iter().collect::<Vec<_>>());
+        assert!(table.contains("6 takes, held 200 ticks (10.0 % of the 2000 ticks"));
+        let at = |name: &str| table.find(name).expect("a row of the kind");
+        assert!(at("interrupt") < at("HandleDuplicate"), "{table}");
     }
 
     #[test]

@@ -2395,6 +2395,8 @@ pub const IMAGES: &[&str] = &[
     "boot-cwrelay-restart.img",
     "boot-cwrelay-delta.img",
     "boot-cwrelay-sum.img",
+    "boot-cwrelay-floor.img",
+    "boot-cwrelay-hog.img",
     "boot-net-probe-its.img",
     "boot-net-probe-its-static.img",
     "boot-net-its.img",
@@ -2417,6 +2419,8 @@ pub const IMAGES: &[&str] = &[
     "boot-sporadic.img",
     "boot-posix-procs.img",
     "boot-posix-procs-kept.img",
+    "boot-posix-procs-free.img",
+    "boot-posix-procs-free-break.img",
     "boot-posix-lifetimes.img",
     "boot-posix-lock-rules.img",
     "boot-posix-lock-core.img",
@@ -2815,7 +2819,9 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-cwrelay-poll.img"
         | "boot-cwrelay-restart.img"
         | "boot-cwrelay-delta.img"
-        | "boot-cwrelay-sum.img" => {
+        | "boot-cwrelay-sum.img"
+        | "boot-cwrelay-floor.img"
+        | "boot-cwrelay-hog.img" => {
             let mut files = net_files(name);
             files.extend(rc_files());
             for f in files.iter_mut().filter(|f| f.path == "/etc/rc.d/dropbear") {
@@ -3301,6 +3307,8 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         }
         "boot-posix-procs.img"
         | "boot-posix-procs-kept.img"
+        | "boot-posix-procs-free.img"
+        | "boot-posix-procs-free-break.img"
         | "boot-sporadic.img"
         | "boot-posix-jobs.img"
         | "boot-posix-lifetimes.img"
@@ -4618,6 +4626,8 @@ mod tests {
                 "boot-cwrelay-restart.img" => crate::cwrelay_guest::programs(Kind::Restart),
                 "boot-cwrelay-delta.img" => crate::cwrelay_guest::programs(Kind::BreakDelta),
                 "boot-cwrelay-sum.img" => crate::cwrelay_guest::programs(Kind::BreakSum),
+                "boot-cwrelay-floor.img" => crate::cwrelay_guest::programs(Kind::BreakFloor),
+                "boot-cwrelay-hog.img" => crate::cwrelay_guest::programs(Kind::BreakHog),
                 "boot-aws.img" => crate::aws_programs(),
                 "boot-aws-qemu.img" => crate::aws_qemu_programs(),
                 "boot-net-vz.img" => crate::net::vz_programs(false),
@@ -4690,6 +4700,8 @@ mod tests {
                 "boot-net-steps.img" => &crate::net_probe::STEPS_PROGRAMS,
                 "boot-net-probe-two.img" => &crate::net_probe::TWO_PROGRAMS,
                 "boot-net-steps-two.img" => &crate::net_probe::TWO_STEPS_PROGRAMS,
+                "boot-posix-procs-free.img" => &crate::POSIX_FREE_PROGRAMS,
+                "boot-posix-procs-free-break.img" => &crate::POSIX_FREE_BREAK_PROGRAMS,
                 "boot-posix-procs.img" | "boot-posix-procs-kept.img" | "boot-posix-jobs.img" => {
                     &crate::POSIX_PROCS_PROGRAMS
                 }
