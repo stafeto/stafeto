@@ -21,7 +21,7 @@ use proto_wire::{Header, Name, Reader, Status, Writer};
 /// its arguments, and the replies to START, at most: the start data lies
 /// on the stack of `main`, and five round trips with the parent bound the
 /// start.
-pub const NAMES_MAX: usize = 10;
+pub const NAMES_MAX: usize = 12;
 pub const ARGS_MAX: usize = 256;
 pub const REPLIES_MAX: usize = 4;
 /// The handles a `Giver` holds: `process`, `thread` and NAMES_MAX more.

@@ -223,6 +223,10 @@ break-threads-budget-weight = []
 break-threads-event-weight = []
 # A wake that puts an event into a heap weighs as a plain one in the sections that wake several threads: the rows `debt` and `single` of the wake lines must catch it (`cargo xtask budget-breaks`).
 break-wake-weight = []
+# A lift of a command from another CPU weighs as a plain command: the section of eight lifting commands must pass OBJ_HOLD_MAX (`cargo xtask budget-breaks`).
+break-drain-lift-weight = []
+# A drain rings itself only for timers: the kernel test of the queue must find threads left without a ring (`cargo xtask budget-breaks`).
+break-drain-ring = []
 break-parked-top = []
 # A wake takes the due entry of a budget out of the heap (kcore): the rows `armed` of the wake lines must catch it.
 break-budget-wake-removes = ["kcore/break-budget-wake-removes"]

@@ -103,8 +103,9 @@ pub use abi::{MAX_PERIOD_NS, MIN_BUDGET_NS, MIN_PERIOD_NS};
 /// the stage Threads of a teardown (#1321), about 2 170 instructions in all:
 /// 370 for the thread and a budget with no event, 680 for the removal of the
 /// event from a heap of 13 levels, 1 120 for the walk of the 63 levels that
-/// finds the nearest deadline again (`Levels::renew`). A cheaper walk changes
-/// this number alone.
+/// finds the nearest deadline again (`Levels::renew`). The walk reads the kept
+/// tops since #1302 and takes 11 instructions a level, about 700 in all; the
+/// weight stays as measured before, on the safe side.
 pub const EVENT_UNITS: usize = 7;
 
 /// The sporadic server of one thread, in counter ticks.
