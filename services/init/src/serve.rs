@@ -459,8 +459,7 @@ pub struct Init {
 }
 
 /// The feed of the kernel's watchdog (init::feed): the label of its timer, the
-/// timer with the view of init's channel it is made through, and when the
-/// watchdog was armed, in nanoseconds.
+/// timer with the view of init's channel it is made through.
 struct Feed {
     label: u64,
     timer: Handle<Timer>,
@@ -554,6 +553,7 @@ impl Init {
             return;
         }
         let Some(label) = self.labels.next() else {
+            println!("init: no label to feed the watchdog, which stays unarmed");
             return;
         };
         let slot = if cfg!(feature = "break-wdog-low-slot") {
@@ -593,7 +593,9 @@ impl Init {
         if let Err(e) = feed::until_stored(|| sys::watchdog(&self.resource, feed::PERIOD_NS)) {
             println!("init: the watchdog is not fed: {e:?}");
         }
-        let _ = sys::timer_set(&own.timer, now() + feed::INTERVAL_NS);
+        if let Err(e) = sys::timer_set(&own.timer, now() + feed::INTERVAL_NS) {
+            println!("init: no next feed of the watchdog, which resets the machine: {e:?}");
+        }
     }
 
     /// The timer of the feed expired.

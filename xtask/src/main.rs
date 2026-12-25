@@ -3649,7 +3649,7 @@ fn main() {
         Some("its-slow") => its_slow(),
         Some("its-mapped") => its_mapped(),
         Some("llq-kernel") => llq_kernel(),
-        Some("watchdog") => match std::env::args().nth(2).as_deref() {
+        Some("watchdog") => match args.get(1).map(String::as_str) {
             None => watchdog_probe::probes(),
             Some("breaks") => watchdog_probe::breaks(),
             Some(other) => Err(format!("watchdog: unknown argument {other}")),

@@ -80,6 +80,28 @@ pub fn off() -> bool {
     std::env::var(OFF_VARIABLE).as_deref() == Ok("1")
 }
 
+/// The builds of a release refuse to run when the variable of `--no-watchdog` is set, whatever
+/// its value: nobody watches the machines their images go to.
+pub fn refuse_off(command: &str) -> Result<(), String> {
+    if std::env::var_os(OFF_VARIABLE).is_some() {
+        return Err(format!(
+            "{command}: --no-watchdog ({OFF_VARIABLE}) is set; every image of a release arms the watchdog"
+        ));
+    }
+    Ok(())
+}
+
+/// An image of a release, or a disk that holds it, arms the watchdog.
+pub fn require(file: &Path) -> Result<(), String> {
+    if !arms(file) {
+        return Err(format!(
+            "{}: an image of a release must arm the watchdog, and its init is built without it",
+            file.display()
+        ));
+    }
+    Ok(())
+}
+
 static FILES: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
 
 fn files() -> std::sync::MutexGuard<'static, HashSet<PathBuf>> {
@@ -104,5 +126,36 @@ pub fn arms(file: &Path) -> bool {
 pub fn keep_off(command: &mut Command, file: &Path) {
     if arms(file) {
         command.arg("-no-reboot");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_builds_of_a_release_refuse_an_unarmed_image() {
+        // SAFETY: no other test reads or writes the variable.
+        unsafe { std::env::set_var(OFF_VARIABLE, "1") };
+        // An argument no command takes follows: a command without the refusal stops at it, and
+        // builds nothing.
+        let release = crate::release::build_command(&["--bogus".into()]);
+        let pi5 = crate::pi5::run(&["--release-image".into(), "--bogus".into()]);
+        // SAFETY: as above.
+        unsafe { std::env::remove_var(OFF_VARIABLE) };
+        for refused in [release, pi5] {
+            let why = refused.expect_err("an unarmed release was built");
+            assert!(why.contains("every image of a release arms"), "{why}");
+        }
+        assert!(refuse_off("release-build").is_ok());
+    }
+
+    #[test]
+    fn an_image_of_a_release_is_required_to_arm() {
+        let image = Path::new("boot-release-test.img");
+        assert!(require(image).is_err());
+        record(image);
+        assert!(require(image).is_ok());
+        reboots(image);
     }
 }
