@@ -1099,7 +1099,7 @@ why = "one item of the cleanup queue for each level that expired: at most 63 (sp
 
 [[free]]
 prefix = "kernel::smp::lock_rounds"
-why = "the rounds of the lock probe, which the probe builds (smp-probe) run on request; the kernel that ships does not call them"
+why = "the rounds of the lock probe at boot, before any user thread runs; bounded by LOCK_ROUNDS and the deadline LOCK_END"
 
 [[loop]]
 function = "kernel::memory::fill"
