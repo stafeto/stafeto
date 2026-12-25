@@ -948,6 +948,11 @@ fn host_breaks_rest() -> Result<(), String> {
             "timer::tests::the_kept_tops_match_the_heaps",
             "the kept top",
         ),
+        (
+            "break-maps-page-turn",
+            "maps::tests::holds_page_matches_the_mappings",
+            "page 0x",
+        ),
     ])?;
     stint_visit_host_break()?;
     // The copy of the RAM file service: the host test against a plain copy fails when the tail
