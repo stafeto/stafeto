@@ -2468,6 +2468,7 @@ pub const IMAGES: &[&str] = &[
     "boot-cwrelay-delta.img",
     "boot-cwrelay-sum.img",
     "boot-cwrelay-floor.img",
+    "boot-cwrelay-limit.img",
     "boot-cwrelay-hog.img",
     "boot-net-probe-its.img",
     "boot-net-probe-its-static.img",
@@ -2896,6 +2897,7 @@ pub fn files_of(name: &str) -> Vec<RootFile> {
         | "boot-cwrelay-delta.img"
         | "boot-cwrelay-sum.img"
         | "boot-cwrelay-floor.img"
+        | "boot-cwrelay-limit.img"
         | "boot-cwrelay-hog.img" => {
             let mut files = net_files(name);
             files.extend(rc_files());
@@ -4732,6 +4734,7 @@ mod tests {
                 "boot-cwrelay-delta.img" => crate::cwrelay_guest::programs(Kind::BreakDelta),
                 "boot-cwrelay-sum.img" => crate::cwrelay_guest::programs(Kind::BreakSum),
                 "boot-cwrelay-floor.img" => crate::cwrelay_guest::programs(Kind::BreakFloor),
+                "boot-cwrelay-limit.img" => crate::cwrelay_guest::programs(Kind::BreakFirst),
                 "boot-cwrelay-hog.img" => crate::cwrelay_guest::programs(Kind::BreakHog),
                 "boot-aws.img" => crate::aws_programs(),
                 "boot-aws-qemu.img" => crate::aws_qemu_programs(),

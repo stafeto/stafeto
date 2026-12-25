@@ -32,7 +32,7 @@ impl Processes {
         Some(ticket)
     }
 
-    fn stop_process(&mut self, target: usize, signal: u8) {
+    pub(super) fn stop_process(&mut self, target: usize, signal: u8) {
         let r = self.records.get(target).expect("a stop target");
         if matches!(r.state, State::Zombie(_)) || r.stopped.is_some() {
             return;

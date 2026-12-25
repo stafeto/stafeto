@@ -77,6 +77,9 @@ static GO: AtomicU32 = AtomicU32::new(0);
 
 static LOCK: c::Mutex = c::Mutex::new();
 static SLEEPS: AtomicBool = AtomicBool::new(false);
+/// The spinning workers wait for `GO` first (`all-spin`), so that the guest
+/// is idle until the debugger says.
+static HELD: AtomicBool = AtomicBool::new(false);
 
 #[unsafe(no_mangle)]
 #[inline(never)]
@@ -111,6 +114,13 @@ fn spinning() -> ! {
     }
 }
 
+fn wait_for_go() {
+    while HELD.load(Ordering::Relaxed) && GO.load(Ordering::Relaxed) == 0 {
+        // SAFETY: no memory is involved.
+        unsafe { usleep(100_000) };
+    }
+}
+
 fn sleeping() -> ! {
     loop {
         // SAFETY: no memory is involved.
@@ -123,6 +133,7 @@ unsafe extern "C" fn worker_a(_: *mut c_void) -> *mut c_void {
     if SLEEPS.load(Ordering::Relaxed) {
         sleeping();
     }
+    wait_for_go();
     loop {
         spin_a();
     }
@@ -133,6 +144,7 @@ unsafe extern "C" fn worker_b(_: *mut c_void) -> *mut c_void {
     if SLEEPS.load(Ordering::Relaxed) {
         sleeping();
     }
+    wait_for_go();
     loop {
         spin_b();
     }
@@ -174,6 +186,8 @@ extern "C" fn main(argc: isize, argv: *mut *mut c_char, _envp: *mut *mut c_char)
             return 1;
         }
     }
+    let all_and_computing = mode == Some(c"all-spin");
+    HELD.store(all_and_computing, Ordering::Relaxed);
     for start in [worker_a, worker_b, worker_short, worker_blocked] {
         let mut thread = 0;
         // SAFETY: the start routines take no argument.
@@ -190,8 +204,11 @@ extern "C" fn main(argc: isize, argv: *mut *mut c_char, _envp: *mut *mut c_char)
         }
     }
     // The line the probe waits for: every thread is there.
-    let ready = b"ready\n";
+    let ready = b"debug-target: ready\n";
     // SAFETY: the bytes are readable for their length.
     unsafe { write(1, ready.as_ptr().cast(), ready.len()) };
+    if all_and_computing {
+        spinning();
+    }
     sleeping();
 }

@@ -79,6 +79,14 @@ def fetch(description: dict, cache: Path) -> Path:
                              check=lambda file: matches(file, description["sha256"]))
 
 
+def fetch_sources(args: argparse.Namespace) -> None:
+    """The source archives of the GPL packages into the cache: what `stage` copies from it."""
+    for path in sorted((ROOT / "packages").glob("*.toml")):
+        description = pkgdesc.load(path.stem)
+        if is_gpl(description["license"]):
+            fetch(description, args.cache)
+
+
 def git_archive(directory: Path, prefix: str, destination: Path, revision: str = "HEAD") -> None:
     with destination.open("wb") as file:
         subprocess.run(["git", "archive", "--format=tar", f"--prefix={prefix}/", revision],
@@ -567,10 +575,13 @@ def main() -> None:
     three.add_argument("--index", type=Path, required=True)
     three.add_argument("--index-sig", type=Path, required=True)
     three.add_argument("--out", type=Path, required=True)
+    four = steps.add_parser("sources", help="the source archives of the GPL packages into the cache")
+    four.add_argument("--cache", type=Path, default=ROOT / "target" / "dist-cache")
     args = parser.parse_args()
     if args.step == "stage":
         refuse_local_relibc()
-    {"stage": stage, "pack": pack, "pack-packages": pack_packages}[args.step](args)
+    {"stage": stage, "pack": pack, "pack-packages": pack_packages,
+     "sources": fetch_sources}[args.step](args)
 
 
 if __name__ == "__main__":

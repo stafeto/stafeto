@@ -5128,7 +5128,7 @@ fn ask_end(t: NonNull<Thread>) {
 
 /// Takes the SGI that the commands a test posted left pending: its drain has
 /// run already.
-fn take_command_sgi() -> Result<(), &'static str> {
+pub(super) fn take_command_sgi() -> Result<(), &'static str> {
     while let Some(ack) = gic::acknowledge() {
         let id = ack.intid();
         gic::end(ack);

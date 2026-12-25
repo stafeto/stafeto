@@ -18,6 +18,8 @@ pub const COPIES_LEN: u64 = DEBUG_COPIES as u64 * PAGE;
 pub struct Calls {
     session: Handle<DebugSession>,
     copies: *mut [u8; PAGE as usize],
+    /// The program the stub started, which it may end.
+    pub started: Option<i32>,
 }
 
 impl Calls {
@@ -29,6 +31,7 @@ impl Calls {
         Self {
             session,
             copies: copies.cast(),
+            started: None,
         }
     }
 
@@ -100,6 +103,12 @@ impl Kernel for Calls {
 
     fn stop(&mut self) -> Result<(), Error> {
         sys::debug_stop(&self.session)
+    }
+
+    fn kill(&mut self) -> Result<(), Error> {
+        let pid = self.started.ok_or(Error::AccessDenied)?;
+        posix_abi::process::kill(pid, proto_process::SIGKILL.into())
+            .map_err(|_| Error::AccessDenied)
     }
 
     fn event(&mut self) -> Result<DebugEvent, Error> {

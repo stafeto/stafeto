@@ -31,6 +31,10 @@ pub struct Stub<K> {
     pub running: bool,
     /// The debugger left.
     pub detached: bool,
+    /// The stub started the program, so the debugger may end it.
+    pub started: bool,
+    /// The debugger has let the program run.
+    pub resumed: bool,
 }
 
 impl<K: Kernel> Stub<K> {
@@ -47,6 +51,8 @@ impl<K: Kernel> Stub<K> {
             interrupted: false,
             running: false,
             detached: false,
+            started: false,
+            resumed: false,
         }
     }
 }
@@ -116,6 +122,7 @@ impl<K: Kernel> Target for Stub<K> {
         self.interrupted = false;
         self.kernel.resume(thread, flags).map_err(fault)?;
         self.running = true;
+        self.resumed = true;
         Ok(())
     }
 
@@ -132,7 +139,14 @@ impl<K: Kernel> Target for Stub<K> {
 
     fn kill(&mut self) -> Result<(), Fault> {
         // A program the debugger joined is not the debugger's to end.
-        Err(EPERM)
+        if !self.started {
+            return Err(EPERM);
+        }
+        self.kernel.kill().map_err(fault)
+    }
+
+    fn attached(&mut self) -> bool {
+        !self.started
     }
 
     fn region(&mut self, addr: u64) -> Option<Region> {
