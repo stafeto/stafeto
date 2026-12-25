@@ -1983,6 +1983,12 @@ fn all_steps(njobs: usize) -> Vec<Step> {
             "layered-root",
         ]))
     }));
+    steps.push(step(
+        "host",
+        "image variants",
+        &[RELIBC, BASE, ADDONS, NET_PACKAGES],
+        super::image_variants::check,
+    ));
     steps.push(step("host", "counter read sites", &[], || {
         super::disasm::check_counter_read_sites(&super::root())
     }));

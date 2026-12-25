@@ -121,6 +121,7 @@ mod host_breaks;
 mod htop_dialog;
 mod image;
 mod image_listing;
+mod image_variants;
 mod init_reserve;
 mod init_wait;
 mod input_probe;
@@ -3349,6 +3350,7 @@ commands:
             the shell ends the machine and gives its status)
   dist       build the release files of this version in target/dist, signed with the development
             key (docs/release.md)
+  image-variants [NAME...]  build the boot image of each variant a user or a release can choose
   aws-layered-check  build the image of the shell on EC2 and fail unless it holds layerd and an init with
             layered-root (unless STAFETO_LAYERED_ROOT=0 asks for the plain image); the release runs it
   release-build [--previous INDEX] [--no-abi]  the first half of a release in target/stafeto-release: the
@@ -4270,6 +4272,7 @@ fn main() {
         Some("ash") => ash_probe(),
         Some("ash-shell") => ash_shell(),
         Some("dist") => release::dist(),
+        Some("image-variants") => image_variants::command(&args[1..]),
         Some("aws-layered-check") => aws_layered_check().and_then(|()| {
             if args[1..] == ["--stage-disks"] {
                 aws::stage_disks()?;

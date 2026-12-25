@@ -19,6 +19,7 @@ stream step: no transport-probe feature
 stream step: netd quota
 stream step: init reserve
 stream step: init tests with layered-root
+stream step: image variants
 stream step: counter read sites
 stream step: layer C names
 stream step: interleave

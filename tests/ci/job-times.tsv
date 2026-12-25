@@ -409,6 +409,7 @@
 1	boot EL2 GICv3
 0	budgets: S5x on HVF
 1	host: counter read sites
+690	host: image variants
 0	host: littlefs sources
 0	host: no transport-probe feature
 1	host: packages check
