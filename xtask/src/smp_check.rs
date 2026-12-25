@@ -338,7 +338,7 @@ fn late_console(cmd: Command, limit: Duration, cpus: usize, elf: &Path) -> Resul
     v.shares = shares_of(&lines.join("\n"));
     if waited < WAITED {
         v.failures.push(format!(
-            "the start waited {} s for the console, not {} s or more",
+            "the start waited {} s for the console, under {} s",
             waited.as_secs(),
             WAITED.as_secs()
         ));
