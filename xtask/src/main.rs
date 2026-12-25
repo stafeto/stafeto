@@ -9,6 +9,7 @@ mod pi5;
 mod pi5_ssh;
 mod step_line;
 
+mod caught;
 #[cfg(test)]
 mod change_release_reply_tests;
 mod coverage;
@@ -1776,12 +1777,15 @@ const OVERFLOW_PROBE_FN: &str = "karch::probe::recurse";
 /// image of the kernel tests (`Variant::el0_half`) must have run.
 const EL0_LAST_TEST: &str = "el0_tests_return_their_objects";
 const CALLS_LAST_TEST: &str = "device_tree_matches_qemu_virt";
-const ICOUNT_TESTS: [&str; 21] = [
+const ICOUNT_TESTS: [&str; 24] = [
     "virtual_time_counts_instructions",
     "memory_portions_are_measured",
     "teardown_portions_are_measured",
     "timer_firing_is_measured",
     "budget_firing_is_measured",
+    "budget_chain_firing_is_measured",
+    "budget_reply_chain_firing_is_measured",
+    "lift_walks_are_measured",
     "budget_notice_firing_is_measured",
     "reply_receive_is_measured",
     "lone_round_robin_thread_is_not_switched",
@@ -2395,6 +2399,22 @@ enum Variant {
     /// (`BudgetOverrunSilentTest`), the test of the place.
     BudgetOverrunSilent,
     BudgetOverrunSilentTest,
+    /// A budget that runs out as its thread stops running sets no event
+    /// (`break-budget-blocked-no-event`): the kernel test of a client whose
+    /// budget runs out in its `send` must catch it.
+    BudgetBlockedNoEventTest,
+    /// A sender that rises in a channel's queue lifts no holder
+    /// (`break-requeue-no-holder-lift`): the kernel test of a replenished
+    /// client in the queue must catch it.
+    RequeueNoHolderLiftTest,
+    /// A lift that goes on past a thread it did not raise
+    /// (`break-lift-no-rise`): the kernel test of the cycle between two CPUs
+    /// must catch it.
+    LiftNoRiseTest,
+    /// The replenishment of a budget that weighs what a timer does in a
+    /// portion of firings (`break-fire-lift-weight`): the kernel test of the
+    /// thread at 63 must catch it.
+    FireLiftWeightTest,
     /// A stint that begins at the decision and runs through the entries for
     /// interrupts (`break-stint-visit`): the test init's overrun test must
     /// catch it (`budget-breaks`).
@@ -2463,7 +2483,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 150] = [
+    const ALL: [Variant; 154] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2593,6 +2613,10 @@ impl Variant {
         Variant::ReplyReceiveSplitTest,
         Variant::BudgetOverrunSilent,
         Variant::BudgetOverrunSilentTest,
+        Variant::BudgetBlockedNoEventTest,
+        Variant::RequeueNoHolderLiftTest,
+        Variant::LiftNoRiseTest,
+        Variant::FireLiftWeightTest,
         Variant::StintVisitBreak,
         Variant::BudgetUnbindKeepsTest,
         Variant::NoticeHolderKeepsTest,
@@ -2755,6 +2779,10 @@ impl Variant {
             Variant::ReplyReceiveSplitTest => Some("ktest,break-reply-receive-split"),
             Variant::BudgetOverrunSilent => Some("break-budget-overrun-silent"),
             Variant::BudgetOverrunSilentTest => Some("ktest,break-budget-overrun-silent"),
+            Variant::BudgetBlockedNoEventTest => Some("ktest,break-budget-blocked-no-event"),
+            Variant::RequeueNoHolderLiftTest => Some("ktest,break-requeue-no-holder-lift"),
+            Variant::LiftNoRiseTest => Some("ktest,break-lift-no-rise"),
+            Variant::FireLiftWeightTest => Some("ktest,break-fire-lift-weight"),
             Variant::StintVisitBreak => Some("break-stint-visit"),
             Variant::BudgetUnbindKeepsTest => Some("ktest,break-budget-unbind-keeps"),
             Variant::NoticeHolderKeepsTest => Some("ktest,break-notice-holder-keeps"),
@@ -2935,6 +2963,10 @@ impl Variant {
             Variant::ReplyReceiveSplitTest => "stafeto-ktest-reply-receive-split",
             Variant::BudgetOverrunSilent => "stafeto-budget-overrun-silent",
             Variant::BudgetOverrunSilentTest => "stafeto-ktest-budget-overrun-silent",
+            Variant::BudgetBlockedNoEventTest => "stafeto-ktest-budget-blocked-no-event",
+            Variant::RequeueNoHolderLiftTest => "stafeto-ktest-requeue-no-holder-lift",
+            Variant::LiftNoRiseTest => "stafeto-ktest-lift-no-rise",
+            Variant::FireLiftWeightTest => "stafeto-ktest-fire-lift-weight",
             Variant::StintVisitBreak => "stafeto-stint-visit-break",
             Variant::BudgetUnbindKeepsTest => "stafeto-ktest-budget-unbind-keeps",
             Variant::NoticeHolderKeepsTest => "stafeto-ktest-notice-holder-keeps",
@@ -4766,18 +4798,14 @@ fn ena_breaks() -> Result<(), String> {
         if reason.is_some() {
             broken.arg("tx_sum_reaches_the_receiver_as_done_sum_ok");
         }
-        match broken.output() {
-            Ok(o) if !o.status.success() => {
-                if let Some(reason) = reason
-                    && !String::from_utf8_lossy(&o.stdout).contains(reason)
-                {
-                    return Err(format!("{feature} failed without {reason}"));
-                }
-                println!("ena-breaks: {feature} is caught by the host tests of {package}");
-            }
-            Ok(_) => return Err(format!("{feature} passed the host tests of {package}")),
-            Err(e) => return Err(e.to_string()),
+        let out = broken.output().map_err(|e| e.to_string())?;
+        caught::host_tests(&out, feature)?;
+        if let Some(reason) = reason
+            && !String::from_utf8_lossy(&out.stdout).contains(reason)
+        {
+            return Err(format!("{feature} failed without {reason}"));
         }
+        println!("ena-breaks: {feature} is caught by the host tests of {package}");
     }
     Ok(())
 }
@@ -4910,10 +4938,10 @@ fn datafs_tests_pass(features: &[&str]) -> Result<bool, String> {
         if features.is_empty() {
             run_cmd(&mut run)?;
         } else {
-            match run.output() {
-                Ok(o) if !o.status.success() => return Ok(false),
-                Ok(_) => {}
-                Err(e) => return Err(e.to_string()),
+            let out = run.output().map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                caught::host_tests(&out, &features.join(","))?;
+                return Ok(false);
             }
         }
     }
@@ -5014,13 +5042,9 @@ fn nvme_breaks() -> Result<(), String> {
     for feature in NVME_BREAKS {
         let mut broken = cargo();
         broken.args(["test", "--package", "nvme", "--lib", "--features", feature]);
-        match broken.output() {
-            Ok(o) if !o.status.success() => {
-                println!("nvme-breaks: {feature} is caught by the host tests of nvme");
-            }
-            Ok(_) => return Err(format!("{feature} passed the host tests of nvme")),
-            Err(e) => return Err(e.to_string()),
-        }
+        let out = broken.output().map_err(|e| e.to_string())?;
+        caught::host_tests(&out, feature)?;
+        println!("nvme-breaks: {feature} is caught by the host tests of nvme");
     }
     Ok(())
 }
@@ -5041,14 +5065,10 @@ fn uart_breaks() -> Result<(), String> {
         "--features",
         "break-uart-poll",
     ]);
-    match broken.output() {
-        Ok(o) if !o.status.success() => {
-            println!("uart-breaks: break-uart-poll is caught by the host tests");
-            Ok(())
-        }
-        Ok(_) => Err("break-uart-poll passed the host tests".into()),
-        Err(e) => Err(e.to_string()),
-    }
+    let out = broken.output().map_err(|e| e.to_string())?;
+    caught::host_tests(&out, "break-uart-poll")?;
+    println!("uart-breaks: break-uart-poll is caught by the host tests");
+    Ok(())
 }
 
 /// `cargo xtask its-slow`: the kernel tests under `-icount` on the machine
@@ -5363,11 +5383,9 @@ fn seed_breaks() -> Result<(), String> {
         "--features",
         "break-seed-in-heap",
     ]);
-    match broken.output() {
-        Ok(o) if !o.status.success() => println!("seed-breaks: break-seed-in-heap is caught"),
-        Ok(_) => return Err("break-seed-in-heap passed the heap test".into()),
-        Err(e) => return Err(e.to_string()),
-    }
+    let out = broken.output().map_err(|e| e.to_string())?;
+    caught::host_tests(&out, "break-seed-in-heap")?;
+    println!("seed-breaks: break-seed-in-heap is caught");
     let mut broken = cargo();
     broken.args([
         "test",
@@ -5378,11 +5396,9 @@ fn seed_breaks() -> Result<(), String> {
         "--features",
         "break-identity-in-heap",
     ]);
-    match broken.output() {
-        Ok(o) if !o.status.success() => println!("seed-breaks: break-identity-in-heap is caught"),
-        Ok(_) => return Err("break-identity-in-heap passed the heap test".into()),
-        Err(e) => return Err(e.to_string()),
-    }
+    let out = broken.output().map_err(|e| e.to_string())?;
+    caught::host_tests(&out, "break-identity-in-heap")?;
+    println!("seed-breaks: break-identity-in-heap is caught");
     // The page of the entropy service: the host tests pass, and each break
     // fails them.
     let mut ok = cargo();
@@ -5398,11 +5414,9 @@ fn seed_breaks() -> Result<(), String> {
             "--features",
             feature,
         ]);
-        match broken.output() {
-            Ok(o) if !o.status.success() => println!("seed-breaks: {feature} is caught"),
-            Ok(_) => return Err(format!("{feature} passed the host tests")),
-            Err(e) => return Err(e.to_string()),
-        }
+        let out = broken.output().map_err(|e| e.to_string())?;
+        caught::host_tests(&out, feature)?;
+        println!("seed-breaks: {feature} is caught");
     }
     Ok(())
 }
@@ -5435,11 +5449,9 @@ fn its_breaks() -> Result<(), String> {
             feature,
             "its::",
         ]);
-        match broken.output() {
-            Ok(o) if !o.status.success() => println!("its-breaks: {feature} is caught"),
-            Ok(_) => return Err(format!("{feature} passed the host tests")),
-            Err(e) => return Err(e.to_string()),
-        }
+        let out = broken.output().map_err(|e| e.to_string())?;
+        caught::host_tests(&out, feature)?;
+        println!("its-breaks: {feature} is caught");
     }
     Ok(())
 }
@@ -9818,12 +9830,7 @@ fn posix_resources_breaks(part: usize) -> Result<(), String> {
         ])
         .output()
         .map_err(|e| format!("cargo test: {e}"))?;
-    if out.status.success() {
-        return Err(
-            "posix-resources breaks: the host tests of posix-path passed with break-long-dotdot"
-                .into(),
-        );
-    }
+    caught::host_tests(&out, "break-long-dotdot")?;
     println!("posix-resources breaks: break-long-dotdot fails the host tests of posix-path");
     Ok(())
 }
@@ -14230,6 +14237,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // `budget-breaks` runs the kernel and init breaks and the images in which a service binds
         // no budget, each of which the gates must fail.
         job("service-budget", || service_budget::run(&[])),
+        // The probe of the time budgets on one CPU and on four: the breaks below
+        // judge a broken kernel alone.
+        job("budget-hog", || budget_hog::run(&[])),
         // One job for each part of `budget-breaks`, so that a run can put them in its pool.
         job(budget_hog::PARTS[0].0, budget_hog::PARTS[0].1),
         job(budget_hog::PARTS[1].0, budget_hog::PARTS[1].1),

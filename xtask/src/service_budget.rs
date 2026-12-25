@@ -841,9 +841,7 @@ pub fn breaks(only: Option<&str>) -> Result<(), String> {
         ])
         .output()
         .map_err(|e| format!("cargo test: {e}"))?;
-    if out.status.success() {
-        return Err("the host tests of init passed with break-record-free".into());
-    }
+    crate::caught::host_tests(&out, "break-record-free")?;
     println!("budget-breaks: break-record-free fails the host tests of init");
     Ok(())
 }

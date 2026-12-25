@@ -54,9 +54,12 @@ mod message;
 mod source;
 
 #[cfg(feature = "ktest")]
+pub use message::LIFT_STEPS;
+#[cfg(feature = "ktest")]
 pub use message::hold_notice;
 pub use message::{
-    Via, Wait, cancel, pay_loan, raise, receive, reply, reply_on, requeue, send, withdraw,
+    Via, Wait, cancel, pay_loan, raise, receive, reply, reply_on, requeue, requeue_after_command,
+    send, withdraw,
 };
 pub use source::{Owner, Source, notify};
 
@@ -95,7 +98,7 @@ pub struct Channel {
     cause: u8,
     /// The number of the thread that `accept` last gave a request of this
     /// channel to, or NO_SERVER, and the token of that request: the thread a
-    /// sender that has to wait lifts (`message::lift_holder`). Either may be
+    /// sender that has to wait lifts (`message::queue_holder`). Either may be
     /// stale, so the lift takes this thread only while its boost token equals
     /// this token, or while it sits between the halves of `reply_receive` on
     /// this channel (`message::holder`).

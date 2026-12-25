@@ -1044,14 +1044,9 @@ pub fn breaks() -> Result<(), String> {
             feature,
             "stamps::",
         ]);
-        match run_cmd(&mut cmd) {
-            Ok(()) => {
-                return Err(format!(
-                    "the host tests of the sampler passed with {feature}"
-                ));
-            }
-            Err(_) => println!("pc-breaks: {feature} is caught by the host tests of the sampler"),
-        }
+        let out = cmd.output().map_err(|e| format!("cargo test: {e}"))?;
+        crate::caught::host_tests(&out, feature)?;
+        println!("pc-breaks: {feature} is caught by the host tests of the sampler");
     }
     Ok(())
 }

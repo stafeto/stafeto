@@ -1550,11 +1550,7 @@ pub fn breaks(machine: &qemu::Machine) -> Result<(), String> {
         ])
         .output()
         .map_err(|e| format!("cargo test: {e}"))?;
-    if status.status.success() {
-        return Err(
-            "the status that says INVALID for a full table passed its host test".to_owned(),
-        );
-    }
+    crate::caught::host_tests(&status, "break-compositor-status")?;
     println!(
         "comp-probe breaks: the status that says INVALID for a full table failed the host test of attach_status"
     );

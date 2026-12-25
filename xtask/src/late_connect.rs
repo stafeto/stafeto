@@ -189,9 +189,7 @@ pub fn breaks() -> Result<(), String> {
                 .arg("--lib")
                 .output()
                 .map_err(|e| format!("cargo test: {e}"))?;
-        if out.status.success() {
-            return Err(format!("the host tests passed with {feature}"));
-        }
+        crate::caught::host_tests(&out, feature)?;
         println!("late-connect-breaks: {feature} fails the host tests");
     }
     Ok(())
