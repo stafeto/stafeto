@@ -525,9 +525,14 @@ static void clock_page(void) {
     CHECK(pthread_join(reader, NULL) == 0);
     if (torn != 0) FAIL("%ld of %ld reads of the clock page were torn", torn, reads);
     struct timespec now;
-    unsigned long before = relibc_threads_calls();
-    for (int i = 0; i < 1000; i++) CHECK(clock_gettime(CLOCK_REALTIME, &now) == 0);
-    unsigned long calls = relibc_threads_calls() - before;
+    /* The count is the process's: the reader above may still be in the calls of its end on
+     * another CPU when its joiner goes on, so a batch with none is looked for. */
+    unsigned long calls = 1;
+    for (int batch = 0; batch < 5 && calls != 0; batch++) {
+        unsigned long before = relibc_threads_calls();
+        for (int i = 0; i < 1000; i++) CHECK(clock_gettime(CLOCK_REALTIME, &now) == 0);
+        calls = relibc_threads_calls() - before;
+    }
     CHECK(now.tv_sec / 1000000 == SETTINGS);
     if (calls != 0) FAIL("1000 reads of CLOCK_REALTIME made %lu kernel calls", calls);
     printf("relibc-threads: %ld reads of the clock page during %d settings, none torn; no kernel call to read\n",
