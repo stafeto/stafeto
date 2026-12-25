@@ -547,6 +547,11 @@ pub fn debug_memory_lets_an_interrupt_in_between_its_sections(
         )?;
         first(PATCH, CODE, 0)?;
         check(p.seen(0) == p.original(0), "the first section patched")?;
+        // The call goes on with its own arguments, whatever the registers
+        // hold by its next entry.
+        let mut t = f.holder.thread;
+        // SAFETY: the test's thread never runs.
+        unsafe { t.as_mut() }.regs.x[1..4].copy_from_slice(&[UNPATCH, LAZY as u64, 7]);
         second()?;
         check(p.seen(0) != p.original(0), "PATCH showed no copy")?;
         // Another call of the thread gives the long call up.
