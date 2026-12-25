@@ -445,6 +445,10 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::suspended_crowds_keep_waits_and_continue,
     ),
     (
+        "a_continuation_runs_at_the_top_parked_level",
+        calls::a_continuation_runs_at_the_top_parked_level,
+    ),
+    (
         "suspended_crowds_stop_again_and_die",
         calls::suspended_crowds_stop_again_and_die,
     ),
@@ -1206,7 +1210,7 @@ pub const CHILD_QUOTA: u64 = 64 << 10;
 /// of the long calls of memory objects, the timers of programs, device
 /// windows, the calls of upcalls and process_kill with a level, whose
 /// counts mean instructions only there (spec 15.3).
-const ICOUNT_ONLY: usize = if cfg!(feature = "icount") { 14 } else { 0 };
+const ICOUNT_ONLY: usize = if cfg!(feature = "icount") { 15 } else { 0 };
 
 /// The tests of a build come in two images, which keep each under the size
 /// a test image may have: the first runs TESTS and, with `icount`, the
@@ -1242,6 +1246,10 @@ pub fn run(boot: &Boot) -> ! {
         report(
             "memory_portions_are_measured",
             calls::memory_portions_are_measured(boot),
+        );
+        report(
+            "wake_sections_are_measured",
+            calls::wake_sections_are_measured(boot),
         );
         report(
             "teardown_portions_are_measured",

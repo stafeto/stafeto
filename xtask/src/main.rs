@@ -230,6 +230,7 @@ mod vpn_boot_data;
 mod vpn_writes;
 mod vz;
 mod wake_latency;
+mod wake_rows;
 mod watchdog_probe;
 mod wcet;
 mod wfc;
@@ -1850,9 +1851,10 @@ const OVERFLOW_PROBE_FN: &str = "karch::probe::recurse";
 /// image of the kernel tests (`Variant::el0_half`) must have run.
 const EL0_LAST_TEST: &str = "el0_tests_return_their_objects";
 const CALLS_LAST_TEST: &str = "device_tree_matches_qemu_virt";
-const ICOUNT_TESTS: [&str; 24] = [
+const ICOUNT_TESTS: [&str; 25] = [
     "virtual_time_counts_instructions",
     "memory_portions_are_measured",
+    "wake_sections_are_measured",
     "teardown_portions_are_measured",
     "timer_firing_is_measured",
     "budget_firing_is_measured",
@@ -2572,10 +2574,19 @@ enum Variant {
     /// One that weighs an event of a budget in a heap as nothing
     /// (`break-threads-event-weight`): the row `threads_event` must catch it.
     ThreadsEventWeightTest,
+    /// Wakes that put an event into a heap weighed as plain ones
+    /// (`break-wake-weight`): the columns `debt` and `single` must catch it.
+    WakeWeightTest,
+    /// A wake that takes the due entry of a budget out of the heap
+    /// (`break-budget-wake-removes`): the columns `armed` must catch it.
+    WakeRemovesTest,
+    /// A continuation queued without the top level of its parked threads
+    /// (`break-parked-top`): the test of its level must catch it.
+    ParkedTopTest,
 }
 
 impl Variant {
-    const ALL: [Variant; 173] = [
+    const ALL: [Variant; 176] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2749,6 +2760,9 @@ impl Variant {
         Variant::LentNoticeTest,
         Variant::ThreadsBudgetWeightTest,
         Variant::ThreadsEventWeightTest,
+        Variant::WakeWeightTest,
+        Variant::WakeRemovesTest,
+        Variant::ParkedTopTest,
     ];
 
     fn feature(self) -> Option<&'static str> {
@@ -2926,6 +2940,9 @@ impl Variant {
             Variant::LentNoticeTest => Some("ktest,break-lent-notice"),
             Variant::ThreadsBudgetWeightTest => Some("icount,break-threads-budget-weight"),
             Variant::ThreadsEventWeightTest => Some("icount,break-threads-event-weight"),
+            Variant::WakeWeightTest => Some("icount,break-wake-weight"),
+            Variant::WakeRemovesTest => Some("icount,break-budget-wake-removes"),
+            Variant::ParkedTopTest => Some("ktest,break-parked-top"),
         }
     }
 
@@ -3116,6 +3133,9 @@ impl Variant {
             Variant::LentNoticeTest => "stafeto-ktest-lent-notice",
             Variant::ThreadsBudgetWeightTest => "stafeto-ktest-threads-budget-weight",
             Variant::ThreadsEventWeightTest => "stafeto-ktest-threads-event-weight",
+            Variant::WakeWeightTest => "stafeto-ktest-wake-weight",
+            Variant::WakeRemovesTest => "stafeto-ktest-wake-removes",
+            Variant::ParkedTopTest => "stafeto-ktest-parked-top",
             Variant::LogWakeBreakEl0 => "stafeto-ktest-el0-log-wake-break",
         }
     }
@@ -17845,6 +17865,7 @@ fn measured_tests(
             .find(|(what, ..)| *what == "teardown portions")
             .ok_or("no teardown portions measured")?;
         check_threads_rows(m.name, ticks)?;
+        wake_rows::check(m.name, &lines)?;
         *holds = obj_holds(&lines)?;
         check_obj_hold(m.name, holds)?;
         check_cleanup_sections(m.name, &lines)?;
@@ -18282,14 +18303,18 @@ fn guard_margin(
         .ok_or_else(|| format!("{what} {row}={n} is {} past its guard {max}", n - max))
 }
 
-/// The rows of the stage Threads of the image `a` of the kernel tests under -icount, judged as
-/// `kernel_tests` judges them: for the breaks of their weights.
-pub(crate) fn threads_rows_of(a: &Artifacts) -> Result<(), String> {
+/// The lines of a run of the image `a` of the kernel tests under -icount, failed tests included.
+fn icount_lines(a: &Artifacts) -> Result<Vec<String>, String> {
     let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
     cmd.args(qemu::HEADLESS);
     cmd.args(qemu::ICOUNT);
-    let o = qemu::run_until(cmd, Duration::from_secs(300), None)?;
-    let ticks = ticks_of(&o.lines, "teardown portions", &TEARDOWN_ROWS)?;
+    Ok(qemu::run_until(cmd, Duration::from_secs(300), None)?.lines)
+}
+
+/// The rows of the stage Threads of the image `a` of the kernel tests under -icount, judged as
+/// `kernel_tests` judges them: for the breaks of their weights.
+pub(crate) fn threads_rows_of(a: &Artifacts) -> Result<(), String> {
+    let ticks = ticks_of(&icount_lines(a)?, "teardown portions", &TEARDOWN_ROWS)?;
     check_threads_rows(qemu::VIRT.name, &ticks)
 }
 

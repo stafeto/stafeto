@@ -532,6 +532,13 @@ pub unsafe trait Schedulable: Sized {
     /// # Safety
     /// `this` is alive and has a budget; no borrow of its node is alive.
     unsafe fn budget_event(_this: NonNull<Self>, _at: Option<u64>) {}
+
+    /// The parked thread `this` rose to `level`: the continuation of its
+    /// process runs no lower than its parked threads.
+    ///
+    /// # Safety
+    /// `this` is alive and parked; no borrow of its node is alive.
+    unsafe fn parked_rose(_this: NonNull<Self>, _level: u8) {}
 }
 
 // SAFETY: the link is a field of the node, which lives as long as the
@@ -995,6 +1002,9 @@ impl<T: Schedulable> Scheduler<T> {
             let mut server = node(t).server.must("a budget");
             let s = server.as_mut();
             let was = s.background();
+            // A change that takes out or moves a held entry, which
+            // `event_change` alone would leave where it stands.
+            let mut forced = None;
             match op {
                 Op::Stop(blocked) => {
                     // The thread works at its client's level above `low`:
@@ -1009,11 +1019,11 @@ impl<T: Schedulable> Scheduler<T> {
                 }
                 Op::Run => s.run(now),
                 Op::Replenish => s.replenish(now),
-                Op::Off => s.event_off(),
-                Op::Again => s.event_again(),
+                Op::Off => forced = s.event_off(),
+                Op::Again => forced = s.event_again(),
             }
             let changed = s.background() != was;
-            if let Some(at) = s.event_change() {
+            if let Some(at) = forced.or_else(|| s.event_change()) {
                 T::budget_event(t, at);
             }
             changed
@@ -1407,6 +1417,9 @@ impl<T: Schedulable> Scheduler<T> {
             }
             if state != State::Ready {
                 node(t).link.set_level(level);
+                if state == State::Parked && level > old {
+                    T::parked_rose(t, level);
+                }
                 return;
             }
             if level > old {
@@ -1616,8 +1629,7 @@ impl<T: Schedulable> Scheduler<T> {
             #[cfg(feature = "break-budget-exit-no-charge")]
             let _ = (running, now);
             let lent = s.take_loan(now, false);
-            s.event_off();
-            if let Some(at) = s.event_change() {
+            if let Some(at) = s.event_off() {
                 T::budget_event(t, at);
             }
             node(t).server = None;
@@ -1730,7 +1742,16 @@ impl<T: Schedulable> Scheduler<T> {
     pub unsafe fn replenish(&mut self, t: NonNull<T>, now: u64) {
         // SAFETY: the caller's promise; the borrow ends before the move.
         let (state, level) = unsafe {
-            if node(t).state == State::Dead || node(t).server.is_none() {
+            if node(t).state == State::Dead {
+                return;
+            }
+            let Some(mut server) = node(t).server else {
+                return;
+            };
+            // An entry that stood past its use: the budget is at its level,
+            // and neither the stint nor a debt is looked at.
+            if !server.as_ref().background() {
+                server.as_mut().replenish(now);
                 return;
             }
             // A stint that spans the replenishment ends at it: the time
