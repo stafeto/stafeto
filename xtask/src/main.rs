@@ -84,6 +84,7 @@ mod cyrillic;
 mod data_image;
 mod data_posix;
 mod data_probe;
+mod debug_breaks;
 mod debug_target;
 mod deqp;
 mod desk;
@@ -146,6 +147,7 @@ mod limits_doc;
 mod linux_guest;
 mod local_relibc;
 mod log_quiet;
+mod lpi_gate;
 mod lvgl;
 mod lvgl_image;
 #[cfg(test)]
@@ -214,6 +216,7 @@ mod scan_replay;
 mod script_exec;
 mod service_budget;
 mod smp_check;
+mod smp_stacks;
 mod smpmeasure;
 mod store_probe;
 mod stubs;
@@ -229,6 +232,7 @@ mod vpn_boot_data;
 mod vpn_writes;
 mod vz;
 mod wake_latency;
+mod wake_rows;
 mod watchdog_probe;
 mod wcet;
 mod wfc;
@@ -1852,9 +1856,10 @@ const OVERFLOW_PROBE_FN: &str = "karch::probe::recurse";
 /// image of the kernel tests (`Variant::el0_half`) must have run.
 const EL0_LAST_TEST: &str = "el0_tests_return_their_objects";
 const CALLS_LAST_TEST: &str = "device_tree_matches_qemu_virt";
-const ICOUNT_TESTS: [&str; 24] = [
+const ICOUNT_TESTS: [&str; 25] = [
     "virtual_time_counts_instructions",
     "memory_portions_are_measured",
+    "wake_sections_are_measured",
     "teardown_portions_are_measured",
     "timer_firing_is_measured",
     "budget_firing_is_measured",
@@ -2107,7 +2112,7 @@ const _: () = assert!(
 );
 /// Tests the test init has (tests/init): its own count in `TESTS DONE`
 /// could drop a test with the line.
-const INIT_TESTS: u32 = 281;
+const INIT_TESTS: u32 = 283;
 /// The lines of the test init's
 /// `window_over_the_console_sends_debug_write_to_the_log` (spec 3.2): the
 /// first, written behind a window over the console's page, goes into the
@@ -2187,6 +2192,9 @@ enum Variant {
     Baseline,
     Trace,
     TraceNormal,
+    /// The kernel tests with the break of the debug session of this place in
+    /// DEBUG_BREAKS (`cargo xtask debug-breaks`).
+    TestDebug(u8),
     /// The kernel tests with those that need QEMU's `-icount` (qemu::ICOUNT).
     TestIcount,
     /// The second image of each kind of test build: the EL0 tests alone
@@ -2231,6 +2239,17 @@ enum Variant {
     CpuOnRefused,
     /// CPU 1 fails a check right after it is up (`smp_cpu_check`).
     CpuCheckProbe,
+    /// The reader of the queue of commands steps over a position not yet
+    /// filled (`cmd_queue_break`).
+    TestCmdSkip,
+    /// CPU 1 overflows its stack; the kernel finds no memory for the stack of
+    /// CPU 3; the guard page of the other CPUs' stacks is mapped
+    /// (`smp_stacks`).
+    CpuOverflowProbe,
+    CpuGuardProbe,
+    CpuGuardName,
+    CpuStackRefused,
+    TestCpuGuard,
     /// Every CPU writes lines at once, with and without a window over the console's
     /// port (`smp_console`), and the same with no lock on the port.
     ConsoleProbe,
@@ -2318,6 +2337,14 @@ enum Variant {
     /// (`cargo xtask its-mapped`).
     TestItsMappedReads,
     TestItsMappedTrustsSent,
+    /// The kernel tests, and the boot, with the limit on the rate of LPIs
+    /// broken (`cargo xtask lpi-gate`).
+    TestLpiGateOpen,
+    TestLpiGateOpenEl0,
+    TestLpiGateBoundOnly,
+    TestLpiGateBoundOnlyEl0,
+    TestLpiGateHandOffEl0,
+    LpiGatePriority,
     /// The kernel tests with the breaks of the write-combined window
     /// (`break-window-wc-ignored`, `break-window-wc-console`) and of the pin
     /// of memory to a device (kernel decision llq, 2026-12-18): each fails
@@ -2563,10 +2590,19 @@ enum Variant {
     /// One that weighs an event of a budget in a heap as nothing
     /// (`break-threads-event-weight`): the row `threads_event` must catch it.
     ThreadsEventWeightTest,
+    /// Wakes that put an event into a heap weighed as plain ones
+    /// (`break-wake-weight`): the columns `debt` and `single` must catch it.
+    WakeWeightTest,
+    /// A wake that takes the due entry of a budget out of the heap
+    /// (`break-budget-wake-removes`): the columns `armed` must catch it.
+    WakeRemovesTest,
+    /// A continuation queued without the top level of its parked threads
+    /// (`break-parked-top`): the test of its level must catch it.
+    ParkedTopTest,
 }
 
 impl Variant {
-    const ALL: [Variant; 156] = [
+    const ALL: [Variant; 182] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2592,6 +2628,12 @@ impl Variant {
         Variant::OverflowProbe,
         Variant::CpuOnRefused,
         Variant::CpuCheckProbe,
+        Variant::TestCmdSkip,
+        Variant::CpuOverflowProbe,
+        Variant::CpuGuardProbe,
+        Variant::CpuGuardName,
+        Variant::CpuStackRefused,
+        Variant::TestCpuGuard,
         Variant::ConsoleProbe,
         Variant::ConsoleNoPortLock,
         Variant::WindowProbe,
@@ -2626,6 +2668,12 @@ impl Variant {
         Variant::TestItsWaitNoPoll,
         Variant::TestItsMappedReads,
         Variant::TestItsMappedTrustsSent,
+        Variant::TestLpiGateOpen,
+        Variant::TestLpiGateOpenEl0,
+        Variant::TestLpiGateBoundOnly,
+        Variant::TestLpiGateBoundOnlyEl0,
+        Variant::TestLpiGateHandOffEl0,
+        Variant::LpiGatePriority,
         Variant::TestWindowWcIgnored,
         Variant::TestWindowWcConsole,
         Variant::TestDmaPinNoRef,
@@ -2664,6 +2712,17 @@ impl Variant {
         Variant::TestLazyPairTaken,
         Variant::TestLazyUnmapKeeps,
         Variant::TestLazyFailRefund,
+        Variant::TestDebug(0),
+        Variant::TestDebug(1),
+        Variant::TestDebug(2),
+        Variant::TestDebug(3),
+        Variant::TestDebug(4),
+        Variant::TestDebug(5),
+        Variant::TestDebug(6),
+        Variant::TestDebug(7),
+        Variant::TestDebug(8),
+        Variant::TestDebug(9),
+        Variant::TestDebug(10),
         Variant::TestMapOneSection,
         Variant::TestIcountMapLazyPortion,
         Variant::TestIcountMapLazyPortionEl0,
@@ -2723,6 +2782,9 @@ impl Variant {
         Variant::LentNoticeTest,
         Variant::ThreadsBudgetWeightTest,
         Variant::ThreadsEventWeightTest,
+        Variant::WakeWeightTest,
+        Variant::WakeRemovesTest,
+        Variant::ParkedTopTest,
     ];
 
     fn feature(self) -> Option<&'static str> {
@@ -2756,6 +2818,12 @@ impl Variant {
             Variant::OverflowProbe => Some("overflow-probe"),
             Variant::CpuOnRefused => Some("cpu-on-refused"),
             Variant::CpuCheckProbe => Some("cpu1-check-probe"),
+            Variant::TestCmdSkip => Some("ktest,break-cmd-skip"),
+            Variant::CpuOverflowProbe => Some("cpu1-overflow-probe"),
+            Variant::CpuGuardProbe => Some("cpu1-guard-probe"),
+            Variant::CpuGuardName => Some("cpu1-guard-probe,break-guard-name"),
+            Variant::CpuStackRefused => Some("cpu-stack-refused"),
+            Variant::TestCpuGuard => Some("ktest,break-cpu-guard"),
             Variant::ConsoleProbe => Some("console-probe"),
             Variant::ConsoleNoPortLock => Some("break-port-lock"),
             Variant::WindowProbe => Some("window-probe"),
@@ -2790,6 +2858,12 @@ impl Variant {
             Variant::TestItsWaitNoPoll => Some("ktest,its-slow,break-its-wait-no-poll"),
             Variant::TestItsMappedReads => Some("ktest,break-its-mapped-reads"),
             Variant::TestItsMappedTrustsSent => Some("ktest,break-its-mapped-trusts-sent"),
+            Variant::TestLpiGateOpen => Some("ktest,break-lpi-gate-open"),
+            Variant::TestLpiGateOpenEl0 => Some("ktest,el0-half,break-lpi-gate-open"),
+            Variant::TestLpiGateBoundOnly => Some("ktest,break-lpi-gate-bound-only"),
+            Variant::TestLpiGateBoundOnlyEl0 => Some("ktest,el0-half,break-lpi-gate-bound-only"),
+            Variant::TestLpiGateHandOffEl0 => Some("ktest,el0-half,break-lpi-gate-hand-off"),
+            Variant::LpiGatePriority => Some("break-lpi-gate-priority"),
             Variant::TestWindowWcIgnored => Some("ktest,break-window-wc-ignored"),
             Variant::TestWindowWcConsole => Some("ktest,break-window-wc-console"),
             Variant::TestDmaPinNoRef => Some("ktest,break-dma-pin-no-ref"),
@@ -2820,6 +2894,7 @@ impl Variant {
             Variant::TestRefundAfterQuota => Some("ktest,break-refund-after-quota"),
             Variant::TestRefundTwice => Some("ktest,break-refund-twice"),
             Variant::TestLazyRights => Some("ktest,break-lazy-rights"),
+            Variant::TestDebug(i) => Some(debug_breaks::DEBUG_BREAKS[usize::from(i)].0),
             Variant::TestLazyForeignMap => Some("ktest,break-lazy-foreign-map"),
             Variant::TestLazyNoAccess => Some("ktest,break-lazy-no-access"),
             Variant::TestProtectAbandonNew => Some("ktest,break-protect-abandon-new"),
@@ -2893,6 +2968,9 @@ impl Variant {
             Variant::LentNoticeTest => Some("ktest,break-lent-notice"),
             Variant::ThreadsBudgetWeightTest => Some("icount,break-threads-budget-weight"),
             Variant::ThreadsEventWeightTest => Some("icount,break-threads-event-weight"),
+            Variant::WakeWeightTest => Some("icount,break-wake-weight"),
+            Variant::WakeRemovesTest => Some("icount,break-budget-wake-removes"),
+            Variant::ParkedTopTest => Some("ktest,break-parked-top"),
         }
     }
 
@@ -2946,6 +3024,12 @@ impl Variant {
             Variant::OverflowProbe => "stafeto-overflow",
             Variant::CpuOnRefused => "stafeto-cpu-on",
             Variant::CpuCheckProbe => "stafeto-cpu-check",
+            Variant::TestCmdSkip => "stafeto-ktest-cmd-skip",
+            Variant::CpuOverflowProbe => "stafeto-cpu-overflow",
+            Variant::CpuGuardProbe => "stafeto-cpu-guard",
+            Variant::CpuGuardName => "stafeto-cpu-guard-name",
+            Variant::CpuStackRefused => "stafeto-cpu-stack",
+            Variant::TestCpuGuard => "stafeto-ktest-cpu-guard",
             Variant::ConsoleProbe => "stafeto-console",
             Variant::ConsoleNoPortLock => "stafeto-console-no-lock",
             Variant::WindowProbe => "stafeto-window",
@@ -2980,6 +3064,12 @@ impl Variant {
             Variant::TestItsWaitNoPoll => "stafeto-ktest-its-wait-no-poll",
             Variant::TestItsMappedReads => "stafeto-ktest-its-mapped-reads",
             Variant::TestItsMappedTrustsSent => "stafeto-ktest-its-mapped-trusts-sent",
+            Variant::TestLpiGateOpen => "stafeto-ktest-lpi-gate-open",
+            Variant::TestLpiGateOpenEl0 => "stafeto-ktest-lpi-gate-open-el0",
+            Variant::TestLpiGateBoundOnly => "stafeto-ktest-lpi-gate-bound-only",
+            Variant::TestLpiGateBoundOnlyEl0 => "stafeto-ktest-lpi-gate-bound-only-el0",
+            Variant::TestLpiGateHandOffEl0 => "stafeto-ktest-lpi-gate-hand-off-el0",
+            Variant::LpiGatePriority => "stafeto-lpi-gate-priority",
             Variant::TestWindowWcIgnored => "stafeto-ktest-window-wc-ignored",
             Variant::TestWindowWcConsole => "stafeto-ktest-window-wc-console",
             Variant::TestDmaPinNoRef => "stafeto-ktest-dma-pin-no-ref",
@@ -3007,6 +3097,7 @@ impl Variant {
             Variant::TestRefundTwice => "stafeto-ktest-refund-twice",
             Variant::TestLazyRights => "stafeto-ktest-lazy-rights",
             Variant::TestLazyForeignMap => "stafeto-ktest-lazy-foreign-map",
+            Variant::TestDebug(i) => debug_breaks::DEBUG_BREAKS[usize::from(i)].1,
             Variant::TestLazyNoAccess => "stafeto-ktest-lazy-no-access",
             Variant::TestProtectAbandonNew => "stafeto-ktest-protect-abandon-new",
             Variant::TestLazyNoZero => "stafeto-ktest-lazy-no-zero",
@@ -3076,6 +3167,9 @@ impl Variant {
             Variant::LentNoticeTest => "stafeto-ktest-lent-notice",
             Variant::ThreadsBudgetWeightTest => "stafeto-ktest-threads-budget-weight",
             Variant::ThreadsEventWeightTest => "stafeto-ktest-threads-event-weight",
+            Variant::WakeWeightTest => "stafeto-ktest-wake-weight",
+            Variant::WakeRemovesTest => "stafeto-ktest-wake-removes",
+            Variant::ParkedTopTest => "stafeto-ktest-parked-top",
             Variant::LogWakeBreakEl0 => "stafeto-ktest-el0-log-wake-break",
         }
     }
@@ -3674,6 +3768,11 @@ commands:
   random-restart-breaks run the probe of the restart of the entropy service with a loader that keeps a closed session, a layer that never reconnects, and both, and the probe of EntropyRejoin with a layer that never asks, a process service with no check of a second session, of the instance a process was born under, or of the limit: each must fail
   posix-random-restart end the entropy service while programs start, on one CPU and on four: every program has AT_RANDOM and getentropy; programs with no channel to init get new sessions through the process service
   console-strip-break the init tests on a kernel whose port shows the headers of the pieces of long lines: the check of the wire must fail
+  smp-stacks on four CPUs: CPU 1 overflows its stack into its guard page, the
+            kernel leaves out a CPU whose stack finds no memory, and the kernel
+            tests with the guard page mapped fail the test of the stacks
+  cmd-queue-break  run the kernel tests with a reader of the queue of commands
+            that steps over a position not yet filled: the test of the order must fail
   seed-breaks run the kernel tests with the boot seed left in the device tree: the test of the wipe must fail, and only it; then the identity seed left there, and the device tree copied for init before the seeds left it
   pi5-ssh    the image of the Raspberry Pi 5 release on QEMU: the public key of the command line opens the account user over SSH and one server runs after the shell came back three times; with no key or a damaged one the port stays closed; a launcher that runs the boot script in each instance must be caught
   device-tree the Ethernet address of an alias of the device tree reaches a program under QEMU: from local-mac-address, from mac-address, none without the alias and none for a tree above 1 MiB
@@ -3681,8 +3780,10 @@ commands:
   its-lpis  boot with EnableLPIs and tables of the firmware preset on every redistributor: the kernel clears the bit and its LPIs arrive; the break that keeps the bit must be caught
   its-int   boot the self-test of the ITS in QEMU on four CPUs: an event mapped to each CPU's collection, raised by INT, received there; with the break (every event on CPU 0) the run must report the failure
   its-mapped  the kernel tests with a check of the mapping that reads GITS_CREADR on every call, and with one that takes the commands sent for commands run: each fails its own test
+  lpi-gate  the kernel tests with the floods of LPIs on four CPUs, then each break of the limit on the rate of LPIs: each fails its own test or the boot check of the priority mask
   watchdog [breaks]  the kernel's watchdog over init on QEMU: a hung init and a panic after the arming reset, INIT_END_OFF and a panic before it power off, stafeto.watchdog=off; with breaks each planted break fails its check
   llq-kernel  the kernel tests with the breaks of the write-combined device window and of the pin of memory to a device: each fails its own test
+  debug-breaks  the kernel tests with each break of the debug session (rights, the wait of STOP, the gate, PASS, ONLY, the CPUs asked): each fails its own test
   map-hold  the kernel tests with the breaks of the hold of OBJ in mem_map (the buffers of many threads looked at in the section of the entry, no second look at the buffers, 16 pages of a lazy object a portion): the first two fail a test of the sections of the call, the third pushes the longest hold past OBJ_HOLD_MAX
   quota-refund  the kernel tests with the breaks of the late refund of a dead process (no refund, a second one): each fails its test
   lazy-kernel  the kernel tests with the breaks of the lazy memory object (rights, a mapping into another process, a touch with no access, and on two CPUs a page that keeps the bytes of its frame, a second charge for a page, a wrong page after a cut, a writable page in a protected range, the races of one page: a touch that maps a mapped page again, an unmap that leaves descriptors, a failed table that gives the charge back): each fails its own test
@@ -3811,6 +3912,8 @@ fn main() {
         Some("its-lpis") => its_lpis(),
         Some("its-breaks") => its_breaks(),
         Some("seed-breaks") => seed_breaks(),
+        Some("cmd-queue-break") => smp_stacks::cmd_queue_break(),
+        Some("smp-stacks") => smp_stacks::smp_stacks(),
         Some("device-tree") => device_tree::run(),
         Some("console-strip-break") => console_strip_break(),
         Some("random-breaks") => entropy::random_breaks(),
@@ -3818,6 +3921,7 @@ fn main() {
         Some("entropy-seed") => entropy::seed_probe(),
         Some("its-slow") => its_slow(),
         Some("its-mapped") => its_mapped(),
+        Some("lpi-gate") => lpi_gate::run(),
         Some("llq-kernel") => llq_kernel(),
         Some("watchdog") => match args.get(1).map(String::as_str) {
             None => watchdog_probe::probes(),
@@ -3826,6 +3930,7 @@ fn main() {
         },
         Some("lazy-kernel") => lazy_kernel(),
         Some("quota-refund") => quota_refund(),
+        Some("debug-breaks") => debug_breaks::run(),
         Some("map-hold") => map_hold(),
         Some("efi-time") => efi::time(),
         Some("efi-tpm") => efi_tpm::run(),
@@ -10396,6 +10501,12 @@ const _: () = assert!(KERNEL_B_MAX < TERM_B);
 /// bit); the paths that start a stint call out of line. 277 measured, 2 over, which are those two
 /// instructions. The change is of the path, so the reviewer of the kernel decides whether it stays.
 ///
+/// `NULL_MAX` 277 -> 278 (debug sessions, stafeto#1286), rule 2: the source of the path of a call
+/// with no number is that of `main` (two arms of `dispatch`, and the look of `thread::run` at a gate
+/// that is down), and its instructions in `dispatch` are the same. The one instruction over is a
+/// branch in `sched::exit_loop`, whose quiescent point took a second test there
+/// (`qsbr::pending() && qsbr::pass()`); 278 is measured.
+///
 /// Rules for a guard that fires (the paths are deterministic under -icount,
 /// so a firing is no noise and a repeat does not clear it):
 /// 1. The commit that trips a guard either gives the path back or raises
@@ -10414,7 +10525,7 @@ const _: () = assert!(KERNEL_B_MAX < TERM_B);
 ///    room the guard keeps (4, and 16 for S5; it does not fail), and
 ///    the next commit lowers the constant, so that a shorter path does not
 ///    turn into room for later growth.
-const NULL_MAX: u64 = 277;
+const NULL_MAX: u64 = 278;
 /// The longest hold of the lock OBJ (kernel/src/obj.rs) in instructions
 /// under -icount, over every kernel test and EL0 test of both images: the
 /// term of each other CPU's wait for it (B_N = B + (N-1) * OBJ_HOLD_MAX +
@@ -14624,6 +14735,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("its lpis", its_lpis),
         job("its breaks", its_breaks),
         job("seed breaks", seed_breaks),
+        job("cmd queue break", smp_stacks::cmd_queue_break),
+        job("smp 4 stacks", smp_stacks::smp_stacks),
         job("device tree", device_tree::run),
         job("pi5 ssh", || pi5_ssh::run(&[])),
         job("console strip break", console_strip_break),
@@ -14632,9 +14745,11 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("entropy seed", entropy::seed_probe),
         job("its slow", its_slow),
         job("its mapped", its_mapped),
+        job("lpi gate", lpi_gate::run),
         job("llq kernel", llq_kernel),
         job("lazy kernel", lazy_kernel),
         job("quota refund", quota_refund),
+        job("debug breaks", debug_breaks::run),
         job("map hold", map_hold),
         job("smp 4 window", smp_window),
         job("smp 4 asid", || smp_asid(None)),
@@ -17045,6 +17160,7 @@ fn measured_tests(
             .find(|(what, ..)| *what == "teardown portions")
             .ok_or("no teardown portions measured")?;
         check_threads_rows(m.name, ticks)?;
+        wake_rows::check(m.name, &lines)?;
         *holds = obj_holds(&lines)?;
         check_obj_hold(m.name, holds)?;
         check_cleanup_sections(m.name, &lines)?;
@@ -17096,6 +17212,12 @@ fn measured_tests(
         | Variant::TestItsWaitNoPoll
         | Variant::TestItsMappedReads
         | Variant::TestItsMappedTrustsSent
+        | Variant::TestLpiGateOpen
+        | Variant::TestLpiGateOpenEl0
+        | Variant::TestLpiGateBoundOnly
+        | Variant::TestLpiGateBoundOnlyEl0
+        | Variant::TestLpiGateHandOffEl0
+        | Variant::LpiGatePriority
         | Variant::TestWindowWcIgnored
         | Variant::TestWindowWcConsole
         | Variant::TestDmaPinNoRef
@@ -17111,6 +17233,7 @@ fn measured_tests(
         | Variant::WdogDecideOnlyTest
         | Variant::TestRefundAfterQuota
         | Variant::TestRefundTwice
+        | Variant::TestDebug(_)
         | Variant::TestLazyRights
         | Variant::TestLazyForeignMap
         | Variant::TestLazyNoAccess
@@ -17177,6 +17300,8 @@ fn obj_kind_name(kind: usize) -> String {
         // The call watchdog has the kind of the retired call 29
         // (obj::CALL_WATCHDOG).
         29 => "watchdog".to_owned(),
+        // The retired call 35 lends its kind to the debug sessions.
+        35 => "debug".to_owned(),
         0..40 => abi::Call::from_number(kind as u16)
             .map_or_else(|| format!("call {kind}"), |c| format!("{c:?}")),
         _ => ENTRIES
@@ -17473,14 +17598,18 @@ fn guard_margin(
         .ok_or_else(|| format!("{what} {row}={n} is {} past its guard {max}", n - max))
 }
 
-/// The rows of the stage Threads of the image `a` of the kernel tests under -icount, judged as
-/// `kernel_tests` judges them: for the breaks of their weights.
-pub(crate) fn threads_rows_of(a: &Artifacts) -> Result<(), String> {
+/// The lines of a run of the image `a` of the kernel tests under -icount, failed tests included.
+fn icount_lines(a: &Artifacts) -> Result<Vec<String>, String> {
     let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
     cmd.args(qemu::HEADLESS);
     cmd.args(qemu::ICOUNT);
-    let o = qemu::run_until(cmd, Duration::from_secs(300), None)?;
-    let ticks = ticks_of(&o.lines, "teardown portions", &TEARDOWN_ROWS)?;
+    Ok(qemu::run_until(cmd, Duration::from_secs(300), None)?.lines)
+}
+
+/// The rows of the stage Threads of the image `a` of the kernel tests under -icount, judged as
+/// `kernel_tests` judges them: for the breaks of their weights.
+pub(crate) fn threads_rows_of(a: &Artifacts) -> Result<(), String> {
+    let ticks = ticks_of(&icount_lines(a)?, "teardown portions", &TEARDOWN_ROWS)?;
     check_threads_rows(qemu::VIRT.name, &ticks)
 }
 
@@ -22839,13 +22968,15 @@ mod tests {
             .and_then(|rest| rest.split("\n}\n").next())
             .expect("park_if_suspended");
         assert!(
-            hot.contains("gated(") && hot.contains("park_selected"),
+            hot.contains("stops(process.as_ptr()") && hot.contains("park_selected"),
             "the hot read does not hand over to park_selected"
         );
         for write in [
             "fetch_or(SUSPENDED, Ordering::Release)",
             "fetch_and(!SUSPENDED, Ordering::Release)",
             "fetch_or(ENDING, Ordering::Release)",
+            "fetch_or(DEBUG, Ordering::Release)",
+            "fetch_and(!DEBUG, Ordering::Release)",
         ] {
             assert!(text.contains(write), "no {write}");
         }

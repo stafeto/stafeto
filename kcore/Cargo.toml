@@ -22,6 +22,10 @@ kboot = { path = "../kboot" }
 
 [features]
 stamps-detail = []
+# Deliberate breaks of the gate of a debug session (xtask debug-breaks).
+break-debug-one-bit = []
+break-debug-only-ending = []
+break-debug-torn-wait = []
 
 # These switches affect only the generated host integration test and its
 # harness. They have no effect on the library or the image.
@@ -33,6 +37,12 @@ break-model-post = []
 break-model-take = []
 break-model-grace = []
 break-model-mark = []
+break-model-claim = []
+break-model-chain = []
+break-model-skip = []
+break-model-early-ring = []
+break-model-full = []
+break-model-repost = []
 # Kani-only controls. The burst proof uses break-budget-short-period below.
 break-kani-fifo = []
 break-kani-transfer = []
@@ -88,6 +98,10 @@ break-its-readback-mask = []
 break-its-print-pa = []
 # A wait for Register Write Pending that timed out is taken as done.
 break-its-rwp-ignore = []
+# The LPIs take the priority of the lines (kernel feature of the same name).
+break-lpi-gate-priority = []
+# The walk of the levels forgets the deadline the owner holds beside them.
+break-levels-drop-held = []
 # Deliberate breaks of the time budget, for the host tests and the probe that
 # must catch them (xtask budget-breaks): a replenishment that never applies, a
 # period that comes back too soon, chunks that merge whatever their times, an
@@ -118,6 +132,8 @@ break-budget-overrun-silent = []
 break-budget-blocked-no-event = []
 # A debt replaces a smaller usage: of two debts of one wait one is lost.
 break-budget-lose-debt = []
+# A wake takes the due entry of a budget out of the heap, as it did before #1325.
+break-budget-wake-removes = []
 break-fire-lift-weight = []
 # The stint of a thread begins at the decision that chose it and goes through
 # the entries for interrupts, as it did before stafeto#498 (spec 8).

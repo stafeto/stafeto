@@ -383,12 +383,21 @@ impl State {
     pub fn is_pending(&self) -> bool {
         self.pending.load(Ordering::Relaxed)
     }
-    pub fn prepare(&mut self, pc: u64, flags: u64, sp: u64, long_call: bool) -> Option<u64> {
+    /// `long_call` says whether the thread is inside a long call; it is asked
+    /// only for an entry that would come now.
+    #[inline(always)]
+    pub fn prepare(
+        &mut self,
+        pc: u64,
+        flags: u64,
+        sp: u64,
+        long_call: impl FnOnce() -> bool,
+    ) -> Option<u64> {
         if self.entry == 0
             || self.is_masked()
             || self.deferred != 0
             || !self.is_pending()
-            || long_call
+            || long_call()
         {
             return None;
         }
@@ -474,7 +483,7 @@ mod tests {
         assert!(!state.deliverable(), "a shut entry holds the request");
         state.control_basic(ENABLE).unwrap();
         assert!(state.deliverable(), "an open entry takes it now");
-        assert!(state.prepare(0x2000, 0, 0x3000, false).is_some());
+        assert!(state.prepare(0x2000, 0, 0x3000, || false).is_some());
         assert!(!state.deliverable(), "the entry took the request");
     }
     #[test]
@@ -530,7 +539,7 @@ mod tests {
         for _ in 0..3 {
             state.control(ENABLE, 0, 0).unwrap();
             assert_eq!(state.request(), Ok(true));
-            assert_eq!(state.prepare(0x2000, 0, 0, false), Some(0x1000));
+            assert_eq!(state.prepare(0x2000, 0, 0, || false), Some(0x1000));
             assert_eq!(state.control(TAKE, 0, 0), Ok(Reply::new([1, 0x2000, 0, 0])));
             // The handler jumps out: the thread unmasks with no return.
         }
@@ -545,14 +554,14 @@ mod tests {
         assert_eq!(state.request(), Err(Error::BadState));
         state.bind(0x1000).unwrap();
         assert_eq!(state.request(), Ok(false));
-        assert_eq!(state.prepare(0x2000, 0, 0, false), None);
+        assert_eq!(state.prepare(0x2000, 0, 0, || false), None);
         state.control(ENABLE, 0, 0).unwrap();
-        assert_eq!(state.prepare(0x2000, 0, 0, true), None);
-        assert_eq!(state.prepare(0x2000, 0, 0, false), Some(0x1000));
+        assert_eq!(state.prepare(0x2000, 0, 0, || true), None);
+        assert_eq!(state.prepare(0x2000, 0, 0, || false), Some(0x1000));
         assert_eq!(state.control(ENABLE, 0, 0), Err(Error::BadState));
         assert_eq!(state.control(TAKE, 0, 0), Ok(Reply::new([1, 0x2000, 0, 0])));
         state.returned().unwrap();
-        assert_eq!(state.prepare(0x2000, 0, 0, false), None);
+        assert_eq!(state.prepare(0x2000, 0, 0, || false), None);
     }
     /// The look the way to EL0 takes without the lock follows the state
     /// that changes under it: a request or a fault sets it, an entry or a
@@ -566,9 +575,9 @@ mod tests {
         assert!(!state.is_pending());
         state.request().unwrap();
         assert!(state.is_pending());
-        assert_eq!(state.prepare(0x2000, 0, 0, true), None);
+        assert_eq!(state.prepare(0x2000, 0, 0, || true), None);
         assert!(state.is_pending(), "a refused entry dropped the request");
-        assert_eq!(state.prepare(0x2000, 0, 0, false), Some(0x1000));
+        assert_eq!(state.prepare(0x2000, 0, 0, || false), Some(0x1000));
         assert!(!state.is_pending(), "an entry left its request standing");
         state.control(TAKE, 0, 0).unwrap();
         state.returned().unwrap();
@@ -586,7 +595,10 @@ mod tests {
         state.control(ENABLE, 0, 0).unwrap();
         state.request().unwrap();
         state.request().unwrap();
-        assert_eq!(state.prepare(0x2000, 0xa100_1000, 0, false), Some(0x1000));
+        assert_eq!(
+            state.prepare(0x2000, 0xa100_1000, 0, || false),
+            Some(0x1000)
+        );
         assert_eq!(state.bind(0x3000), Err(Error::BadState));
         assert_eq!(state.returned(), Err(Error::BadState));
         assert_eq!(
@@ -596,7 +608,10 @@ mod tests {
         state.request().unwrap();
         state.request().unwrap();
         state.control(ENABLE, 0, 0).unwrap();
-        assert_eq!(state.prepare(0x4000, 0x6300_0400, 0, false), Some(0x1000));
+        assert_eq!(
+            state.prepare(0x4000, 0x6300_0400, 0, || false),
+            Some(0x1000)
+        );
         assert_eq!(
             state.control(TAKE, 0, 0),
             Ok(Reply::new([1, 0x4000, 0x6300_0400, 0]))
@@ -604,7 +619,7 @@ mod tests {
         state.returned().unwrap();
         state.control(MASK, 0, 0).unwrap();
         state.returned().unwrap();
-        assert_eq!(state.prepare(0x5000, 0, 0, false), None);
+        assert_eq!(state.prepare(0x5000, 0, 0, || false), None);
         state.bind(0).unwrap();
         assert_eq!(state.request(), Err(Error::BadState));
     }
@@ -617,12 +632,12 @@ mod tests {
         state.control(DEFER, 0, 0).unwrap();
         assert_eq!(state.request(), Ok(true));
         assert!(state.interrupt_wait());
-        assert_eq!(state.prepare(0x2000, 0, 0, false), None);
+        assert_eq!(state.prepare(0x2000, 0, 0, || false), None);
         state.control(RESUME, 0, 0).unwrap();
-        assert_eq!(state.prepare(0x2000, 0, 0, false), None);
+        assert_eq!(state.prepare(0x2000, 0, 0, || false), None);
         state.control(RESUME, 0, 0).unwrap();
         assert!(!state.interrupt_wait());
-        assert_eq!(state.prepare(0x2000, 0, 0, false), Some(0x1000));
+        assert_eq!(state.prepare(0x2000, 0, 0, || false), Some(0x1000));
         state.control(TAKE, 0, 0).unwrap();
         state.control(DEFER, 0, 0).unwrap();
         assert!(!state.can_return());
@@ -639,15 +654,15 @@ mod tests {
         assert_eq!(state.request(), Ok(false));
         assert!(!state.interrupt_wait());
         state.control(RESUME, 0, 0).unwrap();
-        assert_eq!(state.prepare(0x2000, 0, 0, false), None);
+        assert_eq!(state.prepare(0x2000, 0, 0, || false), None);
         state.control(DEFER, 0, 0).unwrap();
         state.control(ENABLE, 0, 0).unwrap();
         assert!(state.interrupt_wait());
         state.control(MASK, 0, 0).unwrap();
         state.control(RESUME, 0, 0).unwrap();
-        assert_eq!(state.prepare(0x2000, 0, 0, false), None);
+        assert_eq!(state.prepare(0x2000, 0, 0, || false), None);
         state.control(ENABLE, 0, 0).unwrap();
-        assert_eq!(state.prepare(0x2000, 0, 0, false), Some(0x1000));
+        assert_eq!(state.prepare(0x2000, 0, 0, || false), Some(0x1000));
     }
     #[test]
     fn deferral_overflow_preserves_state_and_pending_request() {
@@ -659,10 +674,10 @@ mod tests {
         assert_eq!(state.control(DEFER, 0, 0), Err(Error::NoMemory));
         assert_eq!(state.deferred, u32::MAX);
         assert!(state.interrupt_wait());
-        assert_eq!(state.prepare(0x2000, 0, 0, false), None);
+        assert_eq!(state.prepare(0x2000, 0, 0, || false), None);
         state.deferred = 1;
         state.control(RESUME, 0, 0).unwrap();
-        assert_eq!(state.prepare(0x2000, 0, 0, false), Some(0x1000));
+        assert_eq!(state.prepare(0x2000, 0, 0, || false), Some(0x1000));
     }
     #[test]
     fn malformed_control_and_address_do_not_change_pending_state() {
@@ -672,7 +687,7 @@ mod tests {
         assert_eq!(state.bind(0x1002), Err(Error::InvalidArgs));
         assert_eq!(state.control(TAKE, 0, 0), Err(Error::BadState));
         state.control(ENABLE, 0, 0).unwrap();
-        assert_eq!(state.prepare(0, 0, 0, false), Some(0x1000));
+        assert_eq!(state.prepare(0, 0, 0, || false), Some(0x1000));
         assert_eq!(state.control(TAKE, 0, 0), Ok(Reply::new([1, 0, 0, 0])));
         state.returned().unwrap();
     }
@@ -689,11 +704,11 @@ mod tests {
         state.control(ENABLE, 0, 0).unwrap();
         assert_eq!(state.request(), Ok(true));
         assert!(state.interrupt_wait());
-        assert_eq!(state.prepare(0x2000, 0, 0, false), None);
+        assert_eq!(state.prepare(0x2000, 0, 0, || false), None);
         state.control(RESUME, 0, 0).unwrap();
-        assert_eq!(state.prepare(0x2000, 0, 0, false), None);
+        assert_eq!(state.prepare(0x2000, 0, 0, || false), None);
         state.control(RESUME, 0, 0).unwrap();
-        assert_eq!(state.prepare(0x2000, 0, 0, false), Some(0x1000));
+        assert_eq!(state.prepare(0x2000, 0, 0, || false), Some(0x1000));
         assert_eq!(state.control(RESUME, 0, 0), Err(Error::BadState));
         // A second binding drops the entry and the pending request; the debt stays.
         state.control(TAKE, 0, 0).unwrap();
@@ -712,7 +727,7 @@ mod tests {
         state.bind(0x1000).unwrap();
         state.control(ENABLE, 0, 0).unwrap();
         state.request().unwrap();
-        assert_eq!(state.prepare(0x2000, 0, 0, false), Some(0x1000));
+        assert_eq!(state.prepare(0x2000, 0, 0, || false), Some(0x1000));
         // Entered, not yet taken.
         assert_eq!(state.bind(0x3000), Err(Error::BadState));
         state.control(TAKE, 0, 0).unwrap();
@@ -724,7 +739,7 @@ mod tests {
         assert_eq!(state.bind(0x3000), Err(Error::BadState));
         // A later entry works, and the binding stays refused.
         state.request().unwrap();
-        assert_eq!(state.prepare(0x4000, 0, 0, false), Some(0x1000));
+        assert_eq!(state.prepare(0x4000, 0, 0, || false), Some(0x1000));
         assert_eq!(state.bind(0x3000), Err(Error::BadState));
         // Returned from both levels the entry can be replaced again.
         state.control(TAKE, 0, 0).unwrap();
@@ -743,7 +758,7 @@ mod tests {
         state.bind(0x1000).unwrap();
         state.control(ENABLE, 0, 0).unwrap();
         state.request().unwrap();
-        assert_eq!(state.prepare(0x2000, 0, 0, false), Some(0x1000));
+        assert_eq!(state.prepare(0x2000, 0, 0, || false), Some(0x1000));
         // Entered, not taken: the entry waits for Take.
         assert_eq!(state.control(ADOPT, 1, 0), Err(Error::BadState));
         state.control(TAKE, 0, 0).unwrap();
@@ -771,7 +786,7 @@ mod tests {
         assert_eq!(state.control(ADOPT, 2, 1), Ok(Reply::new([0, 0, 0])));
         assert_eq!(state.control(QUERY, 0, 0), Ok(Reply::new([1, 0, 0, 2, 1])));
         // Shut, nothing pending: no entry comes, and the deferral holds the return.
-        assert_eq!(state.prepare(0x2000, 0, 0, false), None);
+        assert_eq!(state.prepare(0x2000, 0, 0, || false), None);
         assert_eq!(state.bind(0x3000), Err(Error::BadState));
         assert_eq!(state.returned(), Err(Error::BadState));
         state.control(RESUME, 0, 0).unwrap();
@@ -791,7 +806,7 @@ mod tests {
         state.bind(0x1000).unwrap();
         state.control(ENABLE, 0, 0).unwrap();
         assert!(!state.fault(ESR_DABT, 0x10, false));
-        assert_eq!(state.prepare(0x2000, 0, 0, false), None);
+        assert_eq!(state.prepare(0x2000, 0, 0, || false), None);
         assert_eq!(state.control(FAULTS, 2, 0), Err(Error::InvalidArgs));
         assert_eq!(state.control(FAULTS, 1, 0), Ok(Reply::new([0, 0, 0])));
         // Masked: the dispatcher faulted.
@@ -804,7 +819,7 @@ mod tests {
         // Open: the entry comes with no request.
         assert!(state.fault(ESR_DABT, 0x10, false));
         assert_eq!(
-            state.prepare(0x2000, 0xa000_0000, 0x7000, false),
+            state.prepare(0x2000, 0xa000_0000, 0x7000, || false),
             Some(0x1000)
         );
         assert_eq!(
@@ -819,7 +834,7 @@ mod tests {
         state.control(MASK, 0, 0).unwrap();
         state.returned().unwrap();
         state.request().unwrap();
-        assert_eq!(state.prepare(0x2000, 0, 0, false), Some(0x1000));
+        assert_eq!(state.prepare(0x2000, 0, 0, || false), Some(0x1000));
         assert_eq!(state.control(TAKE, 0, 0), Ok(Reply::new([1, 0x2000, 0, 0])));
         assert_eq!(state.control(QUERY, 0, 0).unwrap().values()[1], ESR_DABT);
         // Turned off again, and with no entry at all.
@@ -843,7 +858,7 @@ mod tests {
         state.bind(0x3000).unwrap();
         state.control(ENABLE, 0, 0).unwrap();
         state.request().unwrap();
-        assert_eq!(state.prepare(0x2000, 0, 0, false), Some(0x3000));
+        assert_eq!(state.prepare(0x2000, 0, 0, || false), Some(0x3000));
         assert_eq!(state.control(TAKE, 0, 0).unwrap().values()[0], 1);
     }
     #[test]
@@ -882,7 +897,7 @@ mod tests {
         state.control(ENABLE, 0, 0).unwrap();
         // No stack: the interrupted pointer stays.
         state.request().unwrap();
-        state.prepare(0x2000, 0, 0x7fff0, false).unwrap();
+        state.prepare(0x2000, 0, 0x7fff0, || false).unwrap();
         assert_eq!(state.alternate_sp(), None);
         state.control(TAKE, 0, 0).unwrap();
         state.control(STACK, base, size).unwrap();
@@ -898,7 +913,7 @@ mod tests {
         ] {
             state.control(ENABLE, 0, 0).unwrap();
             state.request().unwrap();
-            state.prepare(0x2000, 0, sp, false).unwrap();
+            state.prepare(0x2000, 0, sp, || false).unwrap();
             assert_eq!(state.alternate_sp().unwrap_or(sp), want, "sp {sp:#x}");
             assert_eq!(state.control(TAKE, 0, 0).unwrap().values()[3], sp);
             state.control(MASK, 0, 0).unwrap();
@@ -914,7 +929,7 @@ mod tests {
         state.bind(0x1000).unwrap();
         state.control(ENABLE, 0, 0).unwrap();
         state.request().unwrap();
-        state.prepare(0x2000, 0, 0x7fff8, false).unwrap();
+        state.prepare(0x2000, 0, 0x7fff8, || false).unwrap();
         assert_eq!(state.entry_sp(0x7fff8), 0x7fff0);
         assert_eq!(state.control(TAKE, 0, 0).unwrap().values()[3], 0x7fff8);
         for sp in [0x7fff0, 0x7ffff, 0x7fff1, 0, 15] {
@@ -947,9 +962,9 @@ mod tests {
         state.control(ENABLE, 0, 0).unwrap();
         state.request().unwrap();
         state.control(ADOPT, 1, 0).unwrap();
-        assert_eq!(state.prepare(0x2000, 0, 0, false), None);
+        assert_eq!(state.prepare(0x2000, 0, 0, || false), None);
         state.returned().unwrap();
-        assert_eq!(state.prepare(0x2000, 0, 0, false), Some(0x1000));
+        assert_eq!(state.prepare(0x2000, 0, 0, || false), Some(0x1000));
     }
     /// A fault during a long call ends the process: the call returns to its
     /// own `svc`, no entry can come, and the thread would fault there for ever.
@@ -960,7 +975,7 @@ mod tests {
         state.control(FAULTS, 1, 0).unwrap();
         state.control(ENABLE, 0, 0).unwrap();
         assert!(!state.fault(ESR_DABT, 0x10, true));
-        assert_eq!(state.prepare(0x2000, 0, 0, false), None);
+        assert_eq!(state.prepare(0x2000, 0, 0, || false), None);
         assert!(state.fault(ESR_DABT, 0x10, false));
     }
     /// A fault inside the handler of a fault, once the handler opened its
@@ -973,14 +988,14 @@ mod tests {
         state.control(FAULTS, 1, 0).unwrap();
         state.control(ENABLE, 0, 0).unwrap();
         assert!(state.fault(ESR_DABT, 0x10, false));
-        assert_eq!(state.prepare(0x2000, 0, 0x7000, false), Some(0x1000));
+        assert_eq!(state.prepare(0x2000, 0, 0x7000, || false), Some(0x1000));
         assert_eq!(
             state.control(TAKE, 0, 0).unwrap().values()[0],
             1 | TAKE_FAULT
         );
         state.control(ENABLE, 0, 0).unwrap();
         assert!(state.fault(ESR_UDF, 0, false));
-        assert_eq!(state.prepare(0x3000, 0, 0x6000, false), Some(0x1000));
+        assert_eq!(state.prepare(0x3000, 0, 0x6000, || false), Some(0x1000));
         assert_eq!(
             state.control(TAKE, 0, 0),
             Ok(Reply::new([1 | TAKE_FAULT, 0x3000, 0, 0x6000]))
