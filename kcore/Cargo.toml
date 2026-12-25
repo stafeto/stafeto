@@ -33,6 +33,12 @@ break-model-post = []
 break-model-take = []
 break-model-grace = []
 break-model-mark = []
+break-model-claim = []
+break-model-chain = []
+break-model-skip = []
+break-model-early-ring = []
+break-model-full = []
+break-model-repost = []
 # Kani-only controls. The burst proof uses break-budget-short-period below.
 break-kani-fifo = []
 break-kani-transfer = []
@@ -116,6 +122,8 @@ break-budget-forgive-loan = []
 break-budget-full-queue-delay = []
 break-budget-overrun-silent = []
 break-budget-blocked-no-event = []
+# A debt replaces a smaller usage: of two debts of one wait one is lost.
+break-budget-lose-debt = []
 break-fire-lift-weight = []
 # The stint of a thread begins at the decision that chose it and goes through
 # the entries for interrupts, as it did before stafeto#498 (spec 8).

@@ -81,6 +81,20 @@ cpu1-check-probe = []
 overflow-probe = ["karch/overflow-probe"]
 # The kernel acts as if PSCI refused CPU_ON for the third CPU (xtask smp-cpu-on).
 cpu-on-refused = []
+# Deliberate break of the queue of commands (xtask cmd-queue-break): the reader
+# steps over a position that a writer took and did not fill.
+break-cmd-skip = []
+# CPU 1 recurses until its kernel stack overflows, and a kernel that finds no
+# memory for the stack of CPU 3 (xtask smp-stacks).
+cpu1-overflow-probe = ["karch/overflow-probe"]
+# CPU 1 reads the guard page below its stack (xtask smp-stacks).
+cpu1-guard-probe = []
+# The break of that probe: the report knows the guard page of CPU 0 only.
+break-guard-name = []
+cpu-stack-refused = []
+# Deliberate break of the stacks of the other CPUs (xtask smp-stacks): their
+# guard page is mapped.
+break-cpu-guard = []
 # The kernel widens the window between the section that posts a command and
 # its flush, and holds the end of a thread of a process that is killed until
 # the reply to it is on its way, and holds a CPU back from a quiescent point

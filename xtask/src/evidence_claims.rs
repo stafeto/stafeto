@@ -342,7 +342,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
         probes: &[Probe {
             command: "cargo xtask switch-response",
             ci: false,
-            checks: "The response of every period of the switch thread with and without load; a measurement with no gate.",
+            checks: "The response of every period of the switch thread with and without load; the mode `one` has a gate (no period above 1 ms or late, no spend of the switch's budget in a rest phase), the other runs measure.",
             anchor: ("xtask/src/switch_response.rs", "pub fn command"),
         }],
         breaks: &[Break {
@@ -356,6 +356,20 @@ pub(crate) const CLAIMS: &[Claim] = &[
             ),
         }],
         records: &[
+            Record {
+                what: "longest response of a period in the quiet and load phases, one CPU, Mac",
+                value: "273 to 479 us in seven runs; the switch's budget ran out at rest in one of them",
+                date: Some("2026-12-25"),
+                machine: "QEMU 11.1.2 with -icount, Apple M4 Pro (emulator)",
+                from: From::Doc("docs/levels.md", "273 to 479 us in seven runs"),
+            },
+            Record {
+                what: "spends of the switch's budget in a rest phase, one CPU, Linux host",
+                value: "15 to 22 in each rest phase of three runs, responses up to 794 us; **the gate fails**",
+                date: Some("2026-12-25"),
+                machine: "QEMU 11.1.2 with -icount, GitHub arm64 Linux runner (emulator)",
+                from: From::Doc("docs/levels.md", "15 to 22 times in each rest phase"),
+            },
             Record {
                 what: "longest response of a period, one CPU",
                 value: "483, 549 and 573 us in three runs; period 1 ms",
@@ -378,8 +392,8 @@ pub(crate) const CLAIMS: &[Claim] = &[
                 from: From::Doc("docs/levels.md", "| mean | 18.6 percent | 3.5 percent |"),
             },
         ],
-        failing: None,
-        note: "Run by hand. `switch-response aligned-gate` judges two sets of logs; CI does not run it. These runs do not remove the miss that the analysis shows (response-analysis).",
+        failing: Some(1310),
+        note: "Run by hand. `switch-response aligned-gate` judges two sets of logs; CI does not run it. The gate of the mode `one` fails on a GitHub runner and, in one run of seven, on the Mac. These runs do not remove the miss that the analysis shows (response-analysis).",
     },
     Claim {
         id: "switch-frame-wait",
@@ -484,32 +498,32 @@ pub(crate) const CLAIMS: &[Claim] = &[
         records: &[
             Record {
                 what: "S5x, target in WFI, GICv3 / GICv2",
-                value: "246 / 310 ticks of 41.67 ns",
-                date: None,
+                value: "306 / 440 ticks of 41.67 ns",
+                date: Some("2026-12-25"),
                 machine: "HVF on an M4 host, 4 CPUs (virtualized)",
                 from: From::Doc(
                     "docs/smp.md",
-                    "| S5x, target in WFI | 246 ticks | 310 ticks |",
+                    "| S5x, target in WFI | 306 ticks | 440 ticks |",
                 ),
             },
             Record {
                 what: "S5x, target behind a lower thread",
-                value: "94 / 199 ticks",
-                date: None,
+                value: "131 / 224 ticks",
+                date: Some("2026-12-25"),
                 machine: "HVF on an M4 host, 4 CPUs (virtualized)",
                 from: From::Doc(
                     "docs/smp.md",
-                    "| S5x, target behind a lower thread | 94 ticks | 199 ticks |",
+                    "| S5x, target behind a lower thread | 131 ticks | 224 ticks |",
                 ),
             },
             Record {
                 what: "call to a service on another CPU",
-                value: "347 / 493 ticks",
-                date: None,
+                value: "217 / 492 ticks",
+                date: Some("2026-12-25"),
                 machine: "HVF on an M4 host, 4 CPUs (virtualized)",
                 from: From::Doc(
                     "docs/smp.md",
-                    "| call to a service on another CPU | 347 ticks | 493 ticks |",
+                    "| call to a service on another CPU | 217 ticks | 492 ticks |",
                 ),
             },
         ],

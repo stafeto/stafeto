@@ -535,7 +535,7 @@ const SIGINFO_LEN: usize = 128;
 
 /// waitid (POSIX: the child that `idtype` and `id` name, as `options`
 /// say): 0 with Linux's siginfo_t of the child at `info` (signo SIGCHLD,
-/// code CLD_EXITED or CLD_KILLED, pid, uid, status), zeroed for WNOHANG
+/// code CLD_EXITED, CLD_KILLED or CLD_DUMPED, pid, uid, status), zeroed for WNOHANG
 /// with none; or the negated errno: EINVAL for another idtype, no
 /// WEXITED, WSTOPPED or WCONTINUED, or another option.
 ///
@@ -549,7 +549,8 @@ pub unsafe extern "C" fn stafeto_waitid(
     options: c_int,
 ) -> c_int {
     use proto_process::{
-        CLD_EXITED, CLD_KILLED, End, Selector, WAIT_OPTIONS, WCONTINUED, WEXITED, WSTOPPED,
+        CLD_DUMPED, CLD_EXITED, CLD_KILLED, End, Selector, WAIT_OPTIONS, WCONTINUED, WEXITED,
+        WSTOPPED,
     };
     let Ok(options) = u32::try_from(options) else {
         return -EINVAL;
@@ -579,6 +580,7 @@ pub unsafe extern "C" fn stafeto_waitid(
                     match waited.end.expect("a wait report") {
                         End::Exited(code) => (CLD_EXITED, i32::from(code)),
                         End::Signaled(n) => (CLD_KILLED, i32::from(n)),
+                        End::Dumped(n) => (CLD_DUMPED, i32::from(n)),
                     }
                 };
                 words[0] = SIGCHLD;

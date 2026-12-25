@@ -455,7 +455,7 @@ pub fn unbind_budget(
         // alive.
         unsafe {
             let (server, lent) = k.s.unbind_budget(t, free, now)?;
-            channel::pay_loan(k, t, lent, now);
+            channel::pay_loan(k, t, lent);
             // A rebind is one section: the level is computed again for the new
             // budget before anyone can see the one at `free`.
             if let Some(new) = new {
@@ -602,7 +602,7 @@ pub fn serve_exit(t: NonNull<Thread>) {
         let ended = unsafe { k.s.exit(t, now) };
         if let Some((_, lent)) = ended {
             // SAFETY: the thread is alive, with no stint open.
-            unsafe { channel::pay_loan(k, t, lent, now) };
+            unsafe { channel::pay_loan(k, t, lent) };
         }
         if thread::current() == Some(t) {
             arch::user::clear_current();
@@ -682,7 +682,7 @@ pub unsafe fn exit(t: NonNull<Thread>, cause: u8) {
             let ended = unsafe { k.s.exit(t, now) };
             if let Some((server, lent)) = ended {
                 // SAFETY: the thread is alive, with no stint open.
-                unsafe { channel::pay_loan(k, t, lent, now) };
+                unsafe { channel::pay_loan(k, t, lent) };
                 budget = Some(server);
             }
         }
@@ -1172,6 +1172,8 @@ fn sleep() {
     crate::mm::aspace::leave();
     crate::testpoint::idle();
     let slept = timer::now();
+    #[cfg(feature = "smp-measure")]
+    crate::smpm::resumed(slept);
     #[cfg(feature = "measure")]
     crate::obj::stretch_ends(slept);
     local().place.idles(slept);
@@ -1195,6 +1197,8 @@ fn sleep() {
     };
     crate::qsbr::awake();
     let woke = timer::now();
+    #[cfg(feature = "smp-measure")]
+    crate::smpm::entered(woke);
     #[cfg(feature = "smp-measure")]
     crate::smpm::polled(window, hit, woke.saturating_sub(began));
     #[cfg(feature = "smp-measure")]
