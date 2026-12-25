@@ -1673,6 +1673,7 @@ mod tests {
                 cpus: 0,
                 ticket: 0,
                 name: [0; proto_process::NAME_LEN],
+                free: 0,
             };
             let place = exit_place(label, &create, loop_level);
             assert_eq!(place.label, label.exit());

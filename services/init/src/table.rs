@@ -6036,6 +6036,16 @@ mod tests {
                 "{bad:?}"
             );
         }
+        // A POSIX record keeps the same rule: the process service passes its `free` on.
+        let posix = |free| Record {
+            connects: &[PROCESS_SERVICE],
+            ..with(free, &ONE)
+        };
+        assert!(check_free(&[posix(31)]).is_ok());
+        assert_eq!(
+            check_free(&[posix(41)]),
+            Err(TableError::Free { record: "svc" })
+        );
     }
 
     #[test]

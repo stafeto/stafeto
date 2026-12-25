@@ -950,7 +950,7 @@ impl Processes {
                     Some(start),
                     sys::Shares::CREATOR,
                     cpus,
-                    0,
+                    create.free,
                 )
                 .map_err(|(e, _)| e)
             });
@@ -3789,6 +3789,7 @@ impl Processes {
             cpus: parent.cpus,
             ticket: 0,
             name: [0; proto_process::NAME_LEN],
+            free: 0,
         };
         // A child of fork shares the code and the read-only data of its
         // parent and pays for none of them: its process needs the quota of
