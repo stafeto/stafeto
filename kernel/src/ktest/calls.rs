@@ -10349,7 +10349,9 @@ fn settled(c: &Caller, number: u16, args: &[u64]) -> [u64; 10] {
 /// the same threads with the table of mappings one entry short of full;
 /// `map_lazy_present`: a mapping of 16 pages of a lazy object that all have
 /// frames, over six tables; `thread_create_full`: a thread made when the
-/// table of mappings is full, its buffer above them all and below them all.
+/// table of mappings is full, its buffer above them all and below them all,
+/// with a channel for its end. `map_first_crowd` runs with its range below
+/// the buffers and above them.
 #[cfg(feature = "icount")]
 fn hold_rows() -> Result<(), &'static str> {
     let far = 4 * REGION;
