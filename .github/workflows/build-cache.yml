@@ -94,6 +94,10 @@ jobs:
           .github/actions/fetch-build/pack.sh "$RUNNER_TEMP/ci-build-tree"
           echo "${{ steps.tree.outputs.key }}" > "$RUNNER_TEMP/tree-key"
 
+      # Artifact storage: the plan includes 2 GB, and a tree is about 1.9 GB. In December the
+      # storage of this repository is billed and discounted in full; GitHub's pages do not say
+      # that it is free for a public repository. Look at the bill before trees are kept longer
+      # or more of them are made.
       - name: Upload the tree to hand over
         if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
