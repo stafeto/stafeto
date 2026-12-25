@@ -193,6 +193,12 @@ def run(*args, cwd=None, env=None, capture=False, check=True):
     return result
 
 
+def profile_free_env() -> dict:
+    """The environment without `CARGO_PROFILE_*`: a build that a stamp covers comes from the
+    profiles of its source tree alone, since the stamp does not see such a variable."""
+    return {name: value for name, value in os.environ.items() if not name.startswith("CARGO_PROFILE_")}
+
+
 # ---------------------------------------------------------------- ELF reader
 
 PT_LOAD, PT_DYNAMIC, PT_INTERP, PT_PHDR, PT_TLS = 1, 2, 3, 6, 7
@@ -376,7 +382,7 @@ def build_relibc(source: Path | None) -> Path:
 
 
 def build_layer() -> Path:
-    env = dict(os.environ)
+    env = profile_free_env()
     for name in ("RUSTUP_TOOLCHAIN", "RUSTC", "CARGO_ENCODED_RUSTFLAGS"):
         env.pop(name, None)
     # No path of this machine in libc.so: the workspace, the toolchain's
@@ -407,7 +413,7 @@ def build_vnet() -> Path:
     compiler_builtins built with the pinned nightly as for the layer, a
     panic that calls abort, and no allocator (the library allocates
     nothing). Cargo knows whether the sources changed."""
-    env = dict(os.environ)
+    env = profile_free_env()
     for name in ("RUSTUP_TOOLCHAIN", "RUSTC", "CARGO_ENCODED_RUSTFLAGS"):
         env.pop(name, None)
     sysroot = run("rustup", "run", TOOLCHAIN, "rustc", "--print", "sysroot", capture=True).stdout.strip()
@@ -879,7 +885,7 @@ def link_rust(source: Path, output: Path, work: Path) -> None:
         f'[package]\nname = "{name}"\nversion = "0.0.0"\nedition = "2024"\n\n'
         f'[[bin]]\nname = "{name}"\npath = "{source}"\n\n'
         '[profile.release]\nopt-level = 2\npanic = "abort"\nstrip = "symbols"\n\n[workspace]\n')
-    env = dict(os.environ)
+    env = profile_free_env()
     for variable in ("RUSTUP_TOOLCHAIN", "RUSTC", "RUSTFLAGS"):
         env.pop(variable, None)
     nightly = run("rustup", "run", TOOLCHAIN, "rustc", "--print", "sysroot",
