@@ -372,7 +372,8 @@ pub fn debug_close_gives_the_pages_back_before_the_gate(_: &Boot) -> Result<(), 
             usize::from(p.seen(0) == p.original(0)) + usize::from(p.seen(1) == p.original(1))
         };
         check(restored(p) == 0, "the close gave a page back at once")?;
-        check(p.f.state() == ThreadState::Parked, "the gate opened first")?;
+        let closed = |p: &Patched| process::debug_gate_closed(p.f.target.process);
+        check(closed(p), "the gate opened first")?;
         // While pages go back the process keeps its session.
         check(
             process::debug_session(p.f.target.process).is_some(),
@@ -380,9 +381,16 @@ pub fn debug_close_gives_the_pages_back_before_the_gate(_: &Boot) -> Result<(), 
         )?;
         cleanup::portion();
         check(restored(p) == 1, "one portion did not give one page")?;
-        check(p.f.state() == ThreadState::Parked, "the gate opened early")?;
+        check(closed(p), "the gate opened with a copy shown")?;
+        // The gate opens once no page is a copy, whatever the portions do.
+        for _ in 0..16 {
+            if p.f.state() != ThreadState::Parked {
+                break;
+            }
+            cleanup::portion();
+        }
+        check(restored(p) == 2, "the gate opened early")?;
         cleanup::drain();
-        check(restored(p) == 2, "a page stayed a copy")?;
         check(
             p.f.state() == ThreadState::Ready,
             "the process did not go on",

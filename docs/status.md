@@ -19,7 +19,7 @@ on five kinds of machine:
 - a Raspberry Pi 5 on its four CPUs, experimental, with Ethernet and SSH
   (`docs/pi5-boot.md`).
 
-**Kernel.** 44 system calls, the same on every machine, over 64-bit handles
+**Kernel.** 46 system calls, the same on every machine, over 64-bit handles
 with rights: processes, threads, channels, sessions, timers, memory
 objects, device windows, interrupt bindings, MSI devices and time budgets. Synchronous requests and replies carry up to 1 KiB and
 four handles; a service runs at its client's priority under its own
@@ -32,7 +32,7 @@ is never writable and executable at once, and long operations run in
 bounded portions. Device interrupts reach drivers as notifications, and
 a driver gets contiguous, optionally uncached memory for DMA. The kernel
 drives no device with DMA. A fault ends only its own process. The kernel
-image is 245,784 bytes, as measured by `cargo xtask kernel-size`; it has no
+image is 249,880 bytes, as measured by `cargo xtask kernel-size`; it has no
 fixed size limit, and growth over the record fails the build. `cargo xtask build`
 prints the size and its difference from the record in `kernel/size.txt`, fails
 on a difference of more than 4 KiB either way, and fails when `.data` of the
