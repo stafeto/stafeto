@@ -700,8 +700,8 @@ why = "a wait, under OBJ, while another CPU ends a copy of at most 960 bytes of 
 
 [[loop]]
 function = "kernel::channel::message::lift_servers"
-key = "f0193441dcae9b00fa58919c447c1f6c"
-review = "kernel/src/channel/message.rs:1069 | add:0x1;add:0x1;add:0x320;add:0x38;add:0x3c8;add:0x60;add:0x60;add:0x8;add:4;add:4;add:4;add:4;add:5;ands:0x7fffffffffff;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::move_to;call:kernel::sched::boost;call:kernel::sched::boost;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x2;cmp:0x2;cmp:0x3;cmp:0x3ff;cmp:0x3ff;cmp:0x3ff;cmp:0x3ff;cmp:0x4;cmp:0x8;cmp:0xc;cmp:16;init:mov:-0x1;init:mov:0xffff;sub:0x2;sub:0x2;tbnz:0x3f;tbz:0x0;tbz:0x0;tbz:0x3f;tbz:0x3f;tbz:0x3f;tbz:0x3f;tbz:0x4"
+key = "1013bcc68ec4a379267aa0cf46ee4e9e"
+review = "kernel/src/channel/message.rs:1069 | add:0x1;add:0x1;add:0x328;add:0x38;add:0x3c8;add:0x60;add:0x60;add:0x8;add:4;add:4;add:4;add:4;add:5;ands:0x7fffffffffff;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::move_to;call:kernel::sched::boost;call:kernel::sched::boost;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x2;cmp:0x2;cmp:0x3;cmp:0x3ff;cmp:0x3ff;cmp:0x3ff;cmp:0x3ff;cmp:0x4;cmp:0x8;cmp:0xc;cmp:16;init:mov:-0x1;init:mov:0xffff;sub:0x2;sub:0x2;tbnz:0x3f;tbz:0x0;tbz:0x0;tbz:0x3f;tbz:0x3f;tbz:0x3f;tbz:0x3f;tbz:0x4"
 basis = "LIFT_DEPTH"
 bound = 8
 why = "one walk over at most LIFT_DEPTH = 8 threads of a chain (spec 6.6), each the server of a request or the holder of the channel a sender waits in: called from requeue, and from send when a request queues"
@@ -922,8 +922,8 @@ why = "change takes the step of the call as a function: mem_unmap or mem_protect
 # measure it.
 [[loop]]
 function = "kernel::syscall::go_on"
-key = "45a1e4c8b3ae7396f6fb18ce1f104c20"
-review = "core/src/num/uint_macros.rs:178 kcore/src/qsbr.rs:98 kernel/src/qsbr.rs:299 kernel/src/syscall/debug.rs:129 kcore/src/debug.rs:69 kernel/src/syscall/debug.rs:127 kernel/src/syscall/mod.rs:333 kernel/src/syscall/debug.rs:126 kernel/src/syscall/mod.rs:478 | add:3;guard:cmp:0x2;guard:cmp:0x3;guard:cmp:0x5;guard:cmp:0x5;guard:cmp:0x6;guard:cmp:0x7;sub:0x1"
+key = "37edfb223fe3e55ae90ceb5d44998fcd"
+review = "core/src/num/uint_macros.rs:178 kcore/src/qsbr.rs:98 kernel/src/qsbr.rs:299 kernel/src/syscall/debug.rs:122 kcore/src/debug.rs:69 kernel/src/syscall/debug.rs:120 kernel/src/syscall/mod.rs:333 kernel/src/syscall/debug.rs:119 kernel/src/syscall/mod.rs:478 | add:3;cmp:0x8;guard:cmp:0x2;guard:cmp:0x3;guard:cmp:0x5;guard:cmp:0x5;guard:cmp:0x6;guard:cmp:0x7;sub:0x1"
 basis = "MAX_CPUS"
 bound = 8
 why = "a waiting STOP looks at the epoch of each CPU of the process (`passed_in`): at most MAX_CPUS = 8"
@@ -1386,7 +1386,7 @@ why = "the frames of one portion that go back to the allocator: FRAMES_PER_SECTI
 
 [[loop]]
 function = "kernel::cleanup::portion"
-key = "8b8818e553a06ff188ecc9d35617cd46"
+key = "138176aba49e70ada2edbe75f948c5c6"
 review = "kernel/src/thread.rs:1019 kernel/src/process/teardown.rs:702 kernel/src/process/teardown.rs:411 kernel/src/cleanup.rs:389 | add:0x2;call:kernel::process::remove_thread;call:kernel::thread::drop_buffer;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmp:0x8;guard:cmn:0x2;guard:cmp:0x3;guard:cmp:0x4;guard:cmp:0x5;guard:cmp:0x7;guard:tbz:0x7"
 basis = "BUFFERS_PORTION"
 bound = 8
@@ -1410,15 +1410,15 @@ why = "the handles of one portion of the stage Handles, each let go at the level
 
 [[loop]]
 function = "kernel::cleanup::portion"
-key = "b93e99e40e0e7cf1b3ebebd03eaf176b"
-review = "kcore/src/notify.rs:76 kernel/src/process/teardown.rs:588 kernel/src/sched.rs:1020 kernel/src/process/teardown.rs:581 kernel/src/process/teardown.rs:440 kernel/src/cleanup.rs:389 | add:0x1;add:0x1;add:0x320;add:0x486;add:0x60;add:4;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::remove;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::wake;cmp:0x20;cmp:0x60;cmp:0x8;guard:cmn:0x2;guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x3;guard:cmp:0x5;guard:tbz:0x7;init:add:0x320;tbz:0x0"
+key = "639ddd3c1661c48cd0725577ddf8d5c9"
+review = "kcore/src/notify.rs:76 kernel/src/process/teardown.rs:588 kernel/src/sched.rs:1020 kernel/src/process/teardown.rs:581 kernel/src/process/teardown.rs:440 kernel/src/cleanup.rs:389 | add:0x1;add:0x1;add:0x328;add:0x486;add:0x60;add:4;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::remove;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::wake;cmp:0x20;cmp:0x60;cmp:0x8;guard:cmn:0x2;guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x3;guard:cmp:0x5;guard:tbz:0x7;init:add:0x328;tbz:0x0"
 basis = "REPLIES_PORTION + 1"
 bound = 33
 why = "the clients of one portion of the stage Replies: REPLIES_PORTION = 32 and the look that ends the loop"
 
 [[loop]]
 function = "kernel::cleanup::portion"
-key = "9a6c270911bc209e882c5b9900cbf3bb"
+key = "76475a048824e5bbb424a6cdb5f60058"
 review = "karch/src/cpu.rs:136 kernel/src/arch/cpu.rs:78 kernel/src/local.rs:296 kernel/src/sched.rs:1018 kernel/src/thread.rs:1231 kernel/src/process/teardown.rs:56 kernel/src/process/teardown.rs:535 kernel/src/process/teardown.rs:437 kernel/src/cleanup.rs:389 | add:0x1;call:kernel::sched::exit;cmn:0x1;cmp:0x0;cmp:0x1;cmp:0xc;guard:cmn:0x2;guard:cmp:0x1;guard:cmp:0x3;guard:cmp:0x5;guard:tbz:0x7;tbz:0x0"
 basis = "THREADS_PORTION + 1"
 bound = 13
@@ -1632,7 +1632,7 @@ why = "the handles a message carries: abi::MESSAGE_HANDLES = 4 (the walk over th
 
 [[loop]]
 function = "kernel::cleanup::portion"
-key = "689695ffeee7450edd2e5459094a1b41"
+key = "3b2c321124d099384777045f831e27cc"
 review = "kcore/src/slab.rs:251 kcore/src/slab.rs:274 kernel/src/process/teardown.rs:806 kernel/src/process/teardown.rs:372 kernel/src/cleanup.rs:389 | add:0x8;adds:0x1ff;cmp:0x1ff;cmp:0x30;cmp:0x8;guard:cmn:0x2;guard:cmp:0x5;guard:cmp:0x6;guard:cmp:0x9;guard:cmp:0xb;guard:tbz:0x7;init:add:0x1;sub:0x1;sub:0x1;sub:0x1;sub:0x1;sub:9;subs:0x8"
 basis = "FRAMES_PER_SECTION + 1"
 bound = 7
@@ -1936,8 +1936,8 @@ why = "the look at the first threads of the queue before the section of a drain 
 
 [[loop]]
 function = "kernel::cmd::serve_section"
-key = "eb7b1f4916785345206da5ea14201f4a"
-review = "core/src/sync/atomic.rs:3890 core/src/sync/atomic.rs:2856 kernel/src/cmd.rs:233 kernel/src/cmd.rs:538 | add:0x1;add:0x10;add:0x320;add:0x3c8;add:0x486;add:0x487;add:0x4d8;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;add:3;add:3;add:4;add:4;ands:0x7;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::move_to;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::exit;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::relevel;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::set_priority;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::start;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::wake;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::wake;call:<kcore::token::Table<kernel::thread::Thread, 1024>>::free;call:kernel::channel::message::lift_servers;call:kernel::channel::message::raise;call:kernel::cleanup::push;call:kernel::cleanup::push;call:kernel::cmd::take_level;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmp:0x0;cmp:0x0;cmp:0x0;cmp:0x0;cmp:0x0;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x2;cmp:0x2;cmp:0x3ff;cmp:0x400;cmp:0x400;cmp:0x5;cmp:0x7;cmp:0x7;cmp:0x7;cmp:0x8;cmp:0xc;guard:cmp:0x7;init:mov:0x2080;sub:0x1;sub:0x2;sub:0x58;sub:0xa0;subs:0x1;subs:0x1;tbnz:0x0;tbnz:0x0;tbnz:0x5;tbz:0x0;tbz:0x0;tbz:0x0;tbz:0x0;tbz:0x1;tbz:0x1;tbz:0x1;tbz:0x1;tbz:0x1;tbz:0x2;tbz:0x28;tbz:0x28;tbz:0x3f;tbz:0x5;tbz:0x5;tst:0x100;tst:0x18;tst:0x18;tst:0x18;tst:0x3;tst:0xffff;tst:0xffff"
+key = "69d7b4e559857ea38a5c267a4c4701ea"
+review = "core/src/sync/atomic.rs:3890 core/src/sync/atomic.rs:2856 kernel/src/cmd.rs:233 kernel/src/cmd.rs:538 | add:0x1;add:0x10;add:0x328;add:0x3c8;add:0x486;add:0x487;add:0x4d8;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;add:0x60;add:3;add:3;add:4;add:4;ands:0x7;call:<kcore::sched::ReadyQueue<kcore::notify::Slot<kernel::channel::source::Owner>>>::move_to;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::exit;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::relevel;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::set_priority;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::start;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::wake;call:<kcore::sched::Scheduler<kernel::thread::Thread>>::wake;call:<kcore::token::Table<kernel::thread::Thread, 1024>>::free;call:kernel::channel::message::lift_servers;call:kernel::channel::message::raise;call:kernel::cleanup::push;call:kernel::cleanup::push;call:kernel::cmd::take_level;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmn:0x1;cmp:0x0;cmp:0x0;cmp:0x0;cmp:0x0;cmp:0x0;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x1;cmp:0x2;cmp:0x2;cmp:0x3ff;cmp:0x400;cmp:0x400;cmp:0x5;cmp:0x7;cmp:0x7;cmp:0x7;cmp:0x8;cmp:0xc;guard:cmp:0x7;init:mov:0x2080;sub:0x1;sub:0x2;sub:0x58;sub:0xa0;subs:0x1;subs:0x1;tbnz:0x0;tbnz:0x0;tbnz:0x5;tbz:0x0;tbz:0x0;tbz:0x0;tbz:0x0;tbz:0x1;tbz:0x1;tbz:0x1;tbz:0x1;tbz:0x1;tbz:0x2;tbz:0x28;tbz:0x28;tbz:0x3f;tbz:0x5;tbz:0x5;tst:0x100;tst:0x18;tst:0x18;tst:0x18;tst:0x3;tst:0xffff;tst:0xffff"
 basis = "DRAIN_BATCH"
 bound = 8
 why = "the threads of one section of a drain (cmd::serve_section): each takes a unit at least of DRAIN_BATCH = 8"
