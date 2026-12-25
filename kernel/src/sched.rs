@@ -1018,6 +1018,8 @@ pub fn set_priority(
         });
     }
     let waits = locked(|k| {
+        // A level another CPU asked for before this call must not land after it.
+        crate::cmd::drop_level(t);
         // SAFETY: the caller holds a reference to `t`; the scheduler's
         // threads are alive, and so is the channel a thread waits in.
         unsafe {

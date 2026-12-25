@@ -4871,6 +4871,45 @@ pub fn drain_serves_a_full_batch_in_one_section(_: &Boot) -> Result<(), &'static
     result
 }
 
+/// The CPU of a thread gives it a level after another CPU asked for one and
+/// before the command is served: the local level stays when it is, and the
+/// boost asked beside the level still acts.
+pub fn a_local_level_cancels_an_older_ask(_: &Boot) -> Result<(), &'static str> {
+    let c = Caller::new()?;
+    let t = thread::create(c.process, USER_VA, USER_VA, 0, 10, Policy::Fifo);
+    let result = t.map_err(|_| "no thread").and_then(|t| {
+        sched::start(t).map_err(|_| "a thread did not start")?;
+        // The level word of `pack_level`: a new priority, FIFO.
+        cmd::ask_level(t, 1 << 15 | 30);
+        cmd::ask_boost(t, 40, 63);
+        // A request the thread took: its boost has someone to act for.
+        // SAFETY: the test holds the thread.
+        unsafe { (*t.as_ptr()).boost_token = 1 };
+        post_commands(&[(t, cmd::LEVEL | cmd::BOOST)]);
+        sched::set_priority(t, 20, Policy::Fifo, false).map_err(|_| "no set")?;
+        cmd::drain();
+        // SAFETY: as above.
+        let (base, level) = unsafe { (t.as_ref().sched.base(), t.as_ref().priority()) };
+        // SAFETY: as above.
+        unsafe { (*t.as_ptr()).boost_token = 0 };
+        ask_end(t);
+        post_commands(&[(t, cmd::EXIT)]);
+        cmd::drain();
+        check(
+            base == 20,
+            "a level asked before the thread's own landed after it",
+        )?;
+        check(level == 40, "the boost asked beside the level was lost")
+    });
+    if let Ok(t) = t {
+        // SAFETY: the test's reference goes; the kernel's went with the end.
+        unsafe { thread::release(t, CAUSE) };
+    }
+    c.release();
+    take_command_sgi()?;
+    result
+}
+
 /// Pages of the objects of the tests of long changes of a mapping: four
 /// portions of process::PORTION.
 const LONG_PAGES: u64 = 128;

@@ -534,7 +534,7 @@ the thread (`WAKE`, `START`, `UNPARK`, `LEVEL`, `BOOST`, `EXIT`), the
 arguments in a table by thread number, the thread in the queue of commands to
 its CPU (one queue for each CPU, 1 024 places, written by every other CPU and
 read by its owner in the order the places were taken: a thread stands in the
-queues once at most), and one SGI to the CPU. A section posts into its CPU's outbox,
+queues once at most), and one SGI to the CPU. A level the thread's own CPU gives it (`thread_set_priority` on that CPU) drops a level asked and not yet served, so that the last call stands: without this an older ask would land over a newer level and keep the thread there. A section posts into its CPU's outbox,
 and the outbox goes out after the section ended and after the copy of a
 message that a woken thread reads (`thread::flush_copy`): the SGI is no part
 of the hold of OBJ. The owner takes the commands where it handles the SGI, on

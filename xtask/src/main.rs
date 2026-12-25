@@ -2641,10 +2641,13 @@ enum Variant {
     /// A continuation queued without the top level of its parked threads
     /// (`break-parked-top`): the test of its level must catch it.
     ParkedTopTest,
+    /// A level asked by another CPU that stands over the thread's own newer
+    /// one (`break-level-ask-stands`): the test of the two must catch it.
+    LevelAskStandsTest,
 }
 
 impl Variant {
-    const ALL: [Variant; 187] = [
+    const ALL: [Variant; 188] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2832,6 +2835,7 @@ impl Variant {
         Variant::DrainRingTest,
         Variant::WakeRemovesTest,
         Variant::ParkedTopTest,
+        Variant::LevelAskStandsTest,
     ];
 
     fn feature(self) -> Option<&'static str> {
@@ -3023,6 +3027,7 @@ impl Variant {
             Variant::DrainRingTest => Some("icount,break-drain-ring"),
             Variant::WakeRemovesTest => Some("icount,break-budget-wake-removes"),
             Variant::ParkedTopTest => Some("ktest,break-parked-top"),
+            Variant::LevelAskStandsTest => Some("ktest,break-level-ask-stands"),
         }
     }
 
@@ -3227,6 +3232,7 @@ impl Variant {
             Variant::DrainRingTest => "stafeto-ktest-drain-ring",
             Variant::WakeRemovesTest => "stafeto-ktest-wake-removes",
             Variant::ParkedTopTest => "stafeto-ktest-parked-top",
+            Variant::LevelAskStandsTest => "stafeto-ktest-level-ask-stands",
             Variant::LogWakeBreakEl0 => "stafeto-ktest-el0-log-wake-break",
         }
     }

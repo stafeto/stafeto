@@ -606,6 +606,11 @@ fn kernel_breaks(skip: usize, take: usize) -> Result<(), String> {
             "a continuation queued without the top level of its parked threads",
         ),
         (
+            Variant::LevelAskStandsTest,
+            "a_local_level_cancels_an_older_ask",
+            "a level asked by another CPU left to land over a newer one",
+        ),
+        (
             Variant::BudgetOverrunSilentTest,
             "an_overrun_posts_one_notification_for_each_period",
             "an overrun that posts nothing to the budget's place",
