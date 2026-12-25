@@ -14704,6 +14704,7 @@ fn takes_a_notification(h: &Holder) -> Result<(), &'static str> {
 pub fn a_request_that_queues_lifts_a_server_that_took_a_notification(
     _: &Boot,
 ) -> Result<(), &'static str> {
+    const SERVER_OWN: u64 = 20_000_000;
     with_holder(true, |h, others| {
         takes_a_notification(h)?;
         let t2 = *others[0].insert(running_at(h.client, 40)?);
@@ -14730,17 +14731,17 @@ pub fn a_request_that_queues_lifts_a_server_that_took_a_notification(
         )
     })?;
     // The post that finds the receiver waiting takes it the same way.
-    with_holder(true, |h, others| {
+    // The server's budget is long here, SERVER_OWN of each ten: a host that
+    // stops this CPU spends none of it that counts, and the replenishments
+    // that its debt moves stay seconds ahead of the clock `notify` reads.
+    with_holder_of(true, SERVER_OWN, |h, others| {
         h.reply()?;
         channel::receive(h.r, h.channel, true).map_err(|_| "the server did not wait")?;
         // It owes its budget away while it waits (the debt of a request it
         // lent to), and the post wakes it in the background.
-        // A slow host may have spent the budget before the receive, so the
-        // check compares with the state before the debt.
-        let before = is_demoted(h.r);
         // SAFETY: the server waits; the scheduler's threads are alive.
-        sched::locked(|k| unsafe { k.s.owe(h.r, 20 * SERVER_C) });
-        check(is_demoted(h.r) == before, "a debt moved a waiting server")?;
+        sched::locked(|k| unsafe { k.s.owe(h.r, 2 * SERVER_OWN) });
+        check(!is_demoted(h.r), "a debt moved a waiting server")?;
         channel::notify(h.channel, 1, CAUSE).map_err(|_| "no notification")?;
         check(
             level_of(h.r) == 1,
