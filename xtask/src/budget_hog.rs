@@ -1107,6 +1107,10 @@ mod tests {
             format!("budget boost n=40 max_round_trip_us={boost}"),
             "budget loan same requests=52 overruns=50".into(),
             "budget loan other requests=9 overruns=8".into(),
+            "budget debt sends=false client_level_permille=116".into(),
+            "budget debt sends=true requests=136 client_level_permille=116".into(),
+            "budget debt sends=true requests=36 client_level_permille=106".into(),
+            "budget debt sends=true requests=11 client_level_permille=105".into(),
             "budget queue same requests=20 wait_us=400".into(),
             "budget queue other requests=20 wait_us=400".into(),
             format!("budget slot min_share={} max_gap_us={}", slot.0, slot.1),
@@ -1193,6 +1197,17 @@ mod tests {
         }
         let e = verdict(&parse(&l).unwrap(), 1).unwrap_err();
         assert!(e.contains("not lent"), "{e}");
+        let l: Vec<String> = lines(700, 300, 600, (800, 250))
+            .iter()
+            .map(|l| {
+                l.replace(
+                    "requests=11 client_level_permille=105",
+                    "requests=58 client_level_permille=588",
+                )
+            })
+            .collect();
+        let e = verdict(&parse(&l).unwrap(), 1).unwrap_err();
+        assert!(e.contains("costs its client too little"), "{e}");
     }
 
     #[test]
