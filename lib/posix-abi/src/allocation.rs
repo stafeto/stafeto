@@ -1427,7 +1427,8 @@ pub(crate) unsafe fn try_unmap_pages(pointer: NonNull<u8>, size: usize) -> bool 
 /// Maps the `pages` pages of `memory`, read and write, at a free address of
 /// the room of the layer's mappings; the address. The layer takes the handle,
 /// and the mapping stays until the process ends. ENOMEM past the room, the
-/// limits or the table.
+/// limits or the table. A process with such a mapping can no longer fork or
+/// exec.
 pub fn map_object(memory: Handle<Memory>, pages: usize) -> Result<usize, i32> {
     heap(|state| state.map_fast(memory, pages, 0))
 }
