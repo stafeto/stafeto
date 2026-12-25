@@ -1221,7 +1221,7 @@ pub(crate) fn build_image(layered: bool) -> Result<PathBuf, String> {
     image_with_programs(&crate::aws_qemu_program_list(layered, false))
 }
 
-fn image_with_programs(programs: &[crate::ImageProgram]) -> Result<PathBuf, String> {
+pub(crate) fn image_with_programs(programs: &[crate::ImageProgram]) -> Result<PathBuf, String> {
     image_named(IMAGE, programs)
 }
 

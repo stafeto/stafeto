@@ -95,6 +95,21 @@ wdog-arm-hang = []
 wdog-arm-panic = []
 wdog-arm-off = []
 wdog-arm-block = []
+# Init arms the kernel's watchdog once its table is checked and feeds it from its own loop
+# (stafeto#998, src/feed.rs). xtask builds every image that ships with it (xtask/src/armed.rs).
+watchdog = []
+# The probes of the feed (xtask watchdog): a period of 10 s; a thread of init at level 57 that
+# spins for longer than the period; a stop of the system held for 15 s; a main loop that blocks
+# 3 s after the arming.
+wdog-short = ["watchdog"]
+wdog-load = ["wdog-short"]
+wdog-hold-stop = ["wdog-short"]
+wdog-hang-loop = ["wdog-short"]
+break-wdog-no-retry = []
+break-wdog-low-slot = ["wdog-load"]
+break-wdog-stop-unfed = ["wdog-hold-stop"]
+break-wdog-feed-thread = ["wdog-hang-loop"]
+break-wdog-arm-first = ["watchdog"]
 end-panic = []
 # The probe of the stop of the system on the NVMe machine with edk2 (xtask nvme-persist shutdown): a stand-in
 # for the power button's service asks init to stop the system; build it with nvme-store.
