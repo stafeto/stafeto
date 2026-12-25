@@ -63,6 +63,12 @@ impl<T> Default for HeapLink<T> {
 /// points at, valid as long as that object lives.
 pub unsafe trait HeapNode: Sized {
     fn heap_link(this: NonNull<Self>) -> NonNull<HeapLink<Self>>;
+
+    /// What the firing of `this` takes of a portion's units (`Firing`): 1,
+    /// or LIFT_WEIGHT when it can lift a chain of threads.
+    fn weight(_this: NonNull<Self>) -> usize {
+        1
+    }
 }
 
 /// The link of `t`.
@@ -233,6 +239,14 @@ impl<T: HeapNode> Heap<T> {
         }
     }
 
+    /// The timer at the root when its deadline is not after `now`, still in
+    /// the heap.
+    fn expired_top(&self, now: u64) -> Option<NonNull<T>> {
+        let root = self.root?;
+        // SAFETY: a timer in the heap is alive (`insert`).
+        (unsafe { link(root) }.deadline <= now).then_some(root)
+    }
+
     /// The timer at the root when its deadline is not after `now`, out of
     /// the heap; None when nothing expired.
     pub fn pop_expired(&mut self, now: u64) -> Option<NonNull<T>> {
@@ -367,6 +381,15 @@ pub const LEVELS: usize = 63;
 /// Expired timers of one level a portion takes, at most (spec 7.7, 10).
 pub const FIRE_PORTION: usize = 8;
 
+/// The units of a portion that an entry takes whose firing can lift a chain of
+/// threads (a budget's replenishment): a portion of FIRE_PORTION units then
+/// holds one lift at most, and three plain entries beside it (spec 6.6, 10).
+pub const LIFT_WEIGHT: usize = if cfg!(feature = "break-fire-lift-weight") {
+    1
+} else {
+    5
+};
+
 /// The bit of `level` in the masks of `Levels`.
 fn bit(level: u8) -> u64 {
     assert!(
@@ -401,6 +424,11 @@ pub struct Levels<T> {
 /// A deadline is stored as its complement, so that no deadline is 0 and a
 /// `Levels` of zeros lives in .bss.
 const NO_DEADLINE: u64 = 0;
+
+/// The deadline of a stored word (`Levels::word_unlocked`).
+pub fn deadline_of(word: u64) -> Option<u64> {
+    (word != NO_DEADLINE).then_some(!word)
+}
 
 impl<T: HeapNode> Levels<T> {
     pub const fn new() -> Self {
@@ -437,9 +465,19 @@ impl<T: HeapNode> Levels<T> {
     /// # Safety
     /// `this` points to levels that are alive.
     pub unsafe fn nearest_unlocked(this: *const Self) -> Option<u64> {
+        // SAFETY: the caller's promise.
+        deadline_of(unsafe { Self::word_unlocked(this) })
+    }
+
+    /// The nearest deadline as it is stored: its complement, 0 for none. The
+    /// greater of two such words is the nearer deadline, which the kernel
+    /// uses to add its watchdog's.
+    ///
+    /// # Safety
+    /// `this` points to levels that are alive.
+    pub unsafe fn word_unlocked(this: *const Self) -> u64 {
         // SAFETY: the caller's promise; no reference to the other fields.
-        let n = unsafe { (*this).nearest.load(Ordering::Relaxed) };
-        (n != NO_DEADLINE).then_some(!n)
+        unsafe { (*this).nearest.load(Ordering::Relaxed) }
     }
 
     /// Whether the firing of `level` is queued: from `expired` until
@@ -545,6 +583,13 @@ impl<T: HeapNode> Levels<T> {
             .is_some_and(|d| d <= now)
     }
 
+    /// The weight of the top of `level` when its deadline is not after `now`,
+    /// left in the heap: O(1).
+    pub fn expired_weight(&mut self, level: u8, now: u64) -> Option<usize> {
+        let top = self.heap(level).expired_top(now)?;
+        Some(T::weight(top))
+    }
+
     /// The top of `level` when its deadline is not after `now`, out of the
     /// heap: O(log n).
     pub fn pop_expired(&mut self, level: u8, now: u64) -> Option<NonNull<T>> {
@@ -567,9 +612,10 @@ impl<T: HeapNode> Default for Levels<T> {
     }
 }
 
-/// One portion of the firing of a level (spec 7.7, 10): up to FIRE_PORTION
-/// expired timers, one `next` at a time, so that the caller lets the lock
-/// of the levels go before it posts each; then `finish`.
+/// One portion of the firing of a level (spec 7.7, 10): expired entries up to
+/// the units of the portion, FIRE_PORTION of them, each taking its weight
+/// (`HeapNode::weight`), one `next` at a time, so that the caller lets the
+/// lock of the levels go before it posts each; then `finish`.
 pub struct Firing {
     level: u8,
     left: usize,
@@ -587,21 +633,23 @@ impl Firing {
     /// Use the caller's batch capacity. Every portion must make progress
     /// and stay within the maximum work of one firing.
     pub fn with_portion<const N: usize>(level: u8) -> Firing {
-        const { ::core::assert!(N > 0 && N <= FIRE_PORTION) };
+        const { ::core::assert!(N >= LIFT_WEIGHT && N <= FIRE_PORTION) };
         Firing {
             left: N,
             ..Self::new(level)
         }
     }
 
-    /// The next expired timer of the level by `now`, out of its heap; None
-    /// once the portion is full or nothing more expired.
+    /// The next expired entry of the level by `now`, out of its heap; None
+    /// once the portion has no room for the weight of the top, or nothing
+    /// more expired.
     pub fn next<T: HeapNode>(&mut self, levels: &mut Levels<T>, now: u64) -> Option<NonNull<T>> {
-        if self.left == 0 {
+        let weight = levels.expired_weight(self.level, now)?;
+        if weight > self.left {
             return None;
         }
         let t = levels.pop_expired(self.level, now)?;
-        self.left -= 1;
+        self.left -= weight;
         Some(t)
     }
 
@@ -1041,6 +1089,75 @@ mod tests {
         assert!(!firing.finish(&mut l, 20), "the level has nothing expired");
         assert!(!l.is_pending(30));
         assert_eq!(l.nearest(), Some(500), "the later top did not come back");
+    }
+
+    /// An entry that lifts a chain beside plain ones.
+    struct Weighted {
+        link: HeapLink<Weighted>,
+        lifts: bool,
+    }
+
+    // SAFETY: the link is a field of the entry.
+    unsafe impl HeapNode for Weighted {
+        fn heap_link(this: NonNull<Weighted>) -> NonNull<HeapLink<Weighted>> {
+            // SAFETY: `this` points at a live entry.
+            unsafe { NonNull::new_unchecked(&raw mut (*this.as_ptr()).link) }
+        }
+
+        fn weight(this: NonNull<Weighted>) -> usize {
+            // SAFETY: as above.
+            if unsafe { this.as_ref() }.lifts {
+                LIFT_WEIGHT
+            } else {
+                1
+            }
+        }
+    }
+
+    /// The entries each portion of the firing of `kinds` takes, in the order
+    /// of their deadlines; `true` is an entry that lifts.
+    fn portions(kinds: &[bool]) -> Vec<usize> {
+        let mut entries: Vec<Box<Weighted>> = kinds
+            .iter()
+            .map(|&lifts| {
+                Box::new(Weighted {
+                    link: HeapLink::new(),
+                    lifts,
+                })
+            })
+            .collect();
+        let mut l = Levels::new();
+        for (i, e) in entries.iter_mut().enumerate() {
+            // SAFETY: the entries are alive and out of the heaps.
+            unsafe { l.insert(7, NonNull::from(&mut **e), i as u64) };
+        }
+        assert_eq!(l.expired(1000), 1 << 7);
+        let mut taken = Vec::new();
+        loop {
+            let mut firing = Firing::new(7);
+            let mut n = 0;
+            while firing.next(&mut l, 1000).is_some() {
+                n += 1;
+            }
+            assert!(n > 0, "a portion with no entry");
+            taken.push(n);
+            if !firing.finish(&mut l, 1000) {
+                break;
+            }
+        }
+        assert!(!l.is_pending(7));
+        assert_eq!(l.len(7), 0);
+        assert_eq!(taken.iter().sum::<usize>(), kinds.len());
+        taken
+    }
+
+    #[test]
+    fn a_firing_portion_holds_one_lift_and_three_plain_entries() {
+        assert_eq!(portions(&[false; 8]), [8]);
+        assert_eq!(portions(&[false, false, false, true]), [4]);
+        assert_eq!(portions(&[true, false, false, false, false]), [4, 1]);
+        assert_eq!(portions(&[true; 8]), [1; 8]);
+        assert_eq!(portions(&[false, false, false, false, true]), [4, 1]);
     }
 
     #[test]

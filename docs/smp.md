@@ -62,6 +62,13 @@ bounded, and how to measure them.
 - Scheduling is partitioned and fixed-priority: a thread has a CPU mask, by
   default its creator's CPU, and the kernel does not balance. A service on
   another CPU than its client runs at the client's level (a command lifts it).
+- A lift follows the chain of requests: from a client to the thread that serves
+  it, and from a sender in a channel's queue to the thread that holds the
+  channel's last request. It goes on past a thread only when it raised that
+  thread's level, on the CPU it started on and on each CPU a command takes it
+  to. Each step raises a level, so a lift ends on any number of CPUs, also over
+  senders that wait on each other in a cycle. One CPU takes at most 8 steps of
+  a lift before it ends.
 
 ## Limits
 
@@ -115,11 +122,25 @@ the child up, silently, at its own priority. `wcet bound` counts the takes on th
 refuses a kernel with a path that takes `OBJ` twice. S5_N = S5 + (N - 1) *
 `OBJ_HOLD_MAX`.
 
+A section that can lift several chains counts them by weight, so that its hold
+stays under `OBJ_HOLD_MAX`. A portion of the firing of a level has
+`FIRE_PORTION` units; a timer takes 1 and the replenishment of a budget, which
+can lift a chain, takes `LIFT_WEIGHT` = 5, so a portion holds one lift at most
+and three timers beside it. Chains are never cut. The measured worst portion,
+three timers and a budget with a notification whose lift walks 8 holders,
+holds `OBJ` for 3,006 instructions (`budget chain firing ticks`).
+
+Known excess (stafeto#1302): a batch of commands from other CPUs
+(`cmd::serve_batch`) counts no weight yet. Eight `LEVEL` or `BOOST` commands,
+each lifting a chain of 8 holders, hold `OBJ` for 15,226 instructions in one
+section. The B_N above do not hold for a system whose programs build such
+chains across CPUs.
+
 A service on another CPU than its client runs at the client's level, a
 distributed inheritance: the response time R of the client adds the
 interference of the threads above that level on the service's CPU and the
-longest request of another client to the service, and the call costs 347
-ticks on HVF against 12 on one CPU: a real-time client wants the receiving
+longest request of another client to the service, and the call costs 217
+ticks on HVF against 14 on one CPU: a real-time client wants the receiving
 thread of its service on its own CPU.
 Under `-icount` QEMU runs the CPUs one after the other, so waits for a lock
 and cross-CPU latencies there show the length of its time slice. Path lengths
@@ -129,30 +150,40 @@ come from the single-CPU tests, waits and latencies from HVF.
 
 <!-- claim:cross-cpu,smp-analysis -->
 
+Measured on 25 December 2026 at commit 40066cfdf with `cargo xtask smp-measure hvf 3` and `hvf2 3`, ticks of the 24 MHz counter (41.67 ns). Other builds ran on the host at times.
+
 | Row | GICv3 | GICv2 |
 | --- | --- | --- |
-| S5x, target in WFI | 246 ticks | 310 ticks |
-| S5x, target behind a lower thread | 94 ticks | 199 ticks |
-| call to a service on another CPU | 347 ticks | 493 ticks |
-| call to a service on another CPU, back to back, poll in the idle loop on (since F2; 350 with it off) | 35 ticks | |
-| call to a service on this CPU | 12 ticks | 12 ticks |
-| S5 on CPU 0 under a call storm of the others | 21 ticks | 23 ticks |
-| local call under the storm | 111 ticks | 52 ticks |
-| wait for `OBJ`, share of kernel time under the storm, 2 / 4 CPUs | 11.8 % / 23.2 % | 12.0 % / 21.5 % |
+| S5x, target in WFI | 306 ticks | 440 ticks |
+| S5x, target behind a lower thread | 131 ticks | 224 ticks |
+| call to a service on another CPU | 217 ticks | 492 ticks |
+| call to a service on another CPU, back to back, poll in the idle loop on (since F2; 350 with it off, measured then) | 36 ticks | 90 ticks |
+| call to a service on this CPU | 14 ticks | 14 ticks |
+| S5 on CPU 0 under a call storm of the others | 35 ticks | 35 ticks |
+| local call under the storm | 102 ticks | 116 ticks |
+| wait for `OBJ`, share of kernel time under the storm, 2 / 4 CPUs | 12.5 % / 53.0 % | 13.8 % / 50.3 % |
 
-The storm is the worst case: three CPUs that do nothing but calls on one table.
-The rule of the decision (finer locks when the wait is over 10 % of the
-kernel time, or its longest is over (N - 1) holds) fires on the share under the
-storm. The holds and waits on a host include the time a CPU the host
-preempted spent holding or waiting for the lock, so the board (stage 7) decides.
+The figures of the last row that stood here before (23.2 % on 4 CPUs) and the shares the console reports of EC2 printed for #1283, were too low: the counters took the sleep of an idle CPU for kernel time (#1332).
+
+## What the storm says about `OBJ`
+
+The storm is the worst case: every CPU but one does nothing but calls of the kernel on one table and one memory object, and the last one calls a service on its own CPU. Every call of the kernel on a shared object goes through the one lock. On a c6gn.2xlarge (Graviton2, counter of 121.875 MHz, 25 December 2026, the images of #1283) the wait for `OBJ` took about 16, 63 and 84 % of the kernel time on 2, 4 and 8 CPUs. These are the reports of the console recomputed without the one entry of millions of ticks in each that held the idle time, and the hour of the soak on 8 CPUs, which had no such entry in its long windows, gave 84 % too. On 8 CPUs a call to a local service went from 1.2 to 23 µs under the storm. More CPUs did not raise the rate of takes: a loop of `handle_duplicate` and `close` alone made 1.9, 1.6 and 1.7 million takes a second on 2, 4 and 8 CPUs, and the soak 1.2 million a second on 8.
+
+What this says about ordinary programs is not known: they enter the kernel far less often than the storm, and no share of the wait has been measured on several CPUs for a server, a build or pairs of client and service. The split of the lock by kind of section in the storm (on HVF with 4 CPUs the mappings and `channel_create` have 90 % of the ticks held, and the short calls on handles 59 % of the ticks waited) describes the storm alone; ordinary programs take `OBJ` mostly in calls of IPC, interrupts and timers.
+
+The rule of the decision: finer locks when, on a representative load, the wait for `OBJ` is over 10 % of the kernel time and the kernel takes a noticeable share of the CPUs (10 % proposed). The storm passes the first threshold from 2 CPUs on and stays as the upper bound; `smp-measure` prints its verdict on the storm. The holds and waits on a host include the time a CPU the host preempted spent holding or waiting for the lock.
 
 ## How to measure
 
 - `cargo xtask smp-measure [tcg|hvf|hvf2] [RUNS]`: the test init on 2 and 4 CPUs
-  with the kernel built with `smp-measure`, which counts for each CPU the kernel
-  time of its entries from EL0, the longest entry, the waits for `OBJ` and the
-  longest hold; prints the table and the verdict of the rule; writes
-  `target/measure/smp-<mode>.txt`.
+  with the kernel built with `smp-measure`, which counts for each CPU the time
+  of its stretches in the kernel (from an entry from EL0 or the wake from the
+  idle sleep to the way to EL0 or the next sleep), the longest one, the waits
+  for `OBJ` and the longest hold, and for each kind of section the takes and
+  the ticks held and waited for; prints the table, the kinds by share of the
+  holds and the verdict of the rule; writes `target/measure/smp-<mode>.txt`.
+  A hold is counted from the take to the release, so the transfer of the lock
+  from one CPU to the next is in the waits alone.
 - `cargo xtask smp-probe [machine]`: the test init on 4 CPUs; on HVF it checks the
   median of S5x against `S5X_HVF_NS`, runs the litmus tests MP (release and
   acquire) and SB (dmb) for up to 10^6 rounds (on HVF the forbidden outcomes
@@ -178,7 +209,9 @@ preempted spent holding or waiting for the lock, so the board (stage 7) decides.
   queue, so the repeats of a call are at most the requests with handles that
   stood in the queue when it began (spec 6.1).
 - `ci` runs the test init (also in the kernel built with the checks of `OBJ`,
-  `smp 4 checks`), `smp 4 window` and `smp 4 asid` on 4 CPUs, the kernel tests
+  `smp 4 checks`, which then runs the check's image on the kernel
+  `smp-measure` and fails when the sleeps of an idle CPU count as kernel
+  time), `smp 4 window` and `smp 4 asid` on 4 CPUs, the kernel tests
   (`kernel tests smp 4`), and seven guests on 4 CPUs beside their runs on one
   (`posix-threads` with 2 x 10^4 handoffs on several CPUs and 2 x 10^5 on one, and
   `posix-procs` with a limit of 180 s). `STAFETO_SMP=N` runs any probe on N
@@ -217,6 +250,12 @@ cargo xtask posix-procs`), the wait of a process at its stage Threads until
 its timers fired (`hold_until_woken`), the hold of a `timer_create` between its
 entry and its section (`entry_gap`), and the question for the state of a
 thread whose wake is on its way (`info_in_flight`).
+
+## Checks of several CPUs on a real machine (#1283)
+
+`cargo xtask smp-check [CPUS] [--measure] [--soak] [--efi]` runs the kernel with the test init built for the tests of SMP alone (`smp-only`) on QEMU with GICv3 and `-smp CPUS` (8 by default) and judges the console: every CPU in the boot report, SGIs between all pairs, the `OBJ` probe and a period of reclamation, threads running on every CPU, a page unmapped on CPU 0 faulting the thread that read it on each other CPU, pairs of calls with every CPU without a lost wake-up, suspend and kill on every CPU. `--measure` is the kernel with `smp-measure`: the rows of a call on the same and on another CPU, the wait for `OBJ` and the table of the takes by kind of section. `--soak` adds an hour of the storm of calls (`STAFETO_SOAK_SECS`), reported in windows of two minutes (#786).
+
+On EC2 the same is `cargo xtask aws image --smp-check [--measure | --obj-soak]` and `aws boot --ami A --type T --cores N --end "TESTS DONE"`; the saved console is judged by `cargo xtask smp-check read FILE N`. `cargo xtask smp-measure` stays the QEMU and HVF measurement of 2 and 4 CPUs.
 
 ## What programs see of the CPUs
 

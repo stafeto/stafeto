@@ -9,6 +9,7 @@ mod pi5;
 mod pi5_ssh;
 mod step_line;
 
+mod caught;
 #[cfg(test)]
 mod change_release_reply_tests;
 mod coverage;
@@ -56,6 +57,7 @@ mod service_sample;
 mod wfd_lock_tests;
 
 mod abi_fingerprint;
+mod armed;
 mod aws;
 mod aws_otel;
 mod base_image;
@@ -74,6 +76,7 @@ mod clock_probe;
 mod comp_probe;
 mod console_flood;
 mod console_lines;
+mod core_dump;
 mod cpus_dialog;
 mod cwrelay_guest;
 mod cxx_probe;
@@ -81,6 +84,7 @@ mod cyrillic;
 mod data_image;
 mod data_posix;
 mod data_probe;
+mod debug_target;
 mod deqp;
 mod desk;
 mod desk_scenario;
@@ -158,6 +162,7 @@ mod net;
 mod net_bench;
 mod net_curl;
 mod net_ec2_key;
+mod net_ntp;
 mod net_probe;
 mod net_restart;
 mod net_ssh;
@@ -207,6 +212,8 @@ mod rtbench_check;
 mod scan_replay;
 mod script_exec;
 mod service_budget;
+mod smp_check;
+mod smp_stacks;
 mod smpmeasure;
 mod store_probe;
 mod stubs;
@@ -222,6 +229,7 @@ mod vpn_boot_data;
 mod vpn_writes;
 mod vz;
 mod wake_latency;
+mod watchdog_probe;
 mod wcet;
 mod wfc;
 mod wfd;
@@ -1033,6 +1041,24 @@ const POSIX_NAMES_PROGRAMS: [ImageProgram; 10] = {
     programs[5].3 = &["pending-open", "names-probe", "procfs"];
     programs
 };
+/// `posix-procs kept-break`: the process service keeps one handle of each child's process.
+const POSIX_KEPT_CHILD_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_NAMES_PROGRAMS;
+    programs[3].3 = &["break-child-kept"];
+    programs
+};
+/// `posix-procs free`: the record with level 32, ceiling 33 and `free` 30, and the same on a
+/// process service that passes no `free` to what it makes (`break-child-free`).
+const POSIX_FREE_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[0].3 = &["table-posix-procs", "procs-free"];
+    programs
+};
+const POSIX_FREE_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_FREE_PROGRAMS;
+    programs[3].3 = &["break-child-free"];
+    programs
+};
 const POSIX_NATIVE_SCOPE_PROGRAMS: [ImageProgram; 11] = {
     let mut programs = [POSIX_PROCS_PROGRAMS[0]; 11];
     let mut index = 0;
@@ -1138,6 +1164,44 @@ const RELIBC_THREADS_BREAK_PROGRAMS: [ImageProgram; 7] = {
 const SPORADIC_PROGRAMS: [ImageProgram; 10] = {
     let mut programs = POSIX_PROCS_PROGRAMS;
     programs[5] = ("posix-procs", "sporadic-probe", POSIX_STACK_SIZE, &[]);
+    programs
+};
+/// The image of the core file probe (tests/core-probe): the services of the
+/// probe of POSIX processes and the loader, for `fork`, with the probe under
+/// the name of its program.
+const CORE_PROGRAMS: [ImageProgram; 9] = [
+    ("init", "init", INIT_STACK_SIZE, &["table-posix-procs"]),
+    ("ramfs", "ramfs", RAMFS_STACK_SIZE, &[]),
+    ("pipe", "pipe", PIPE_STACK_SIZE, &[]),
+    (
+        "posix-process-service",
+        "posix-process-service",
+        64 * 1024,
+        &[],
+    ),
+    ("posix-clock-service", "posix-clock-service", 64 * 1024, &[]),
+    ("posix-procs", "core-probe", POSIX_STACK_SIZE, &[]),
+    ("loader", "loader", 0, &[]),
+    ("virtio-rng", "virtio-rng", entropy::RNG_STACK_SIZE, &[]),
+    ("entropy", "entropy", entropy::ENTROPY_STACK_SIZE, &[]),
+];
+/// The same with a core of the thread that died alone (`core-probe breaks`).
+const CORE_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-core-one-thread"];
+    programs
+};
+/// The same with a core of a process that changed its user.
+const CORE_CREDENTIALS_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-core-credentials"];
+    programs
+};
+/// The probe with /data: the image of the data file service.
+const CORE_DATA_PROGRAMS: [ImageProgram; 11] = {
+    let mut programs = data_posix::PROGRAMS;
+    programs[8].1 = "core-probe";
+    programs[8].3 = &["data"];
     programs
 };
 const BUSYBOX_PROGRAMS: [ImageProgram; 7] = [
@@ -1285,6 +1349,7 @@ pub(crate) fn aws_qemu_program_list(layered: bool, timed: bool) -> Vec<ImageProg
         &["table-aws-qemu"]
     };
     programs.extend(SHELL_SERVICES_LAST.iter().filter(|p| p.0 == "virtio-rng"));
+    with_all_cpus(&mut programs);
     console_feed(&mut programs);
     if aws_otel::requested() {
         aws_otel::add(&mut programs);
@@ -1400,6 +1465,21 @@ pub(crate) fn profile_requested() -> bool {
     std::env::var("STAFETO_PROFILE").as_deref() == Ok("1")
 }
 
+/// Whether the image of EC2 is the one of the runs on 1 to 8 cores (`cargo xtask aws image
+/// --all-cpus`, stafeto#1283): the shell's processes on every CPU (init's feature `all-cpus`).
+pub(crate) fn all_cpus_requested() -> bool {
+    std::env::var("STAFETO_ALL_CPUS").as_deref() == Ok("1")
+}
+
+/// Init, the first of `programs`, with its feature `all-cpus` when the image asks for it.
+fn with_all_cpus(programs: &mut [ImageProgram]) {
+    if all_cpus_requested() {
+        let mut features = programs[0].3.to_vec();
+        features.push("all-cpus");
+        programs[0].3 = features.leak();
+    }
+}
+
 /// The programs of the shell on EC2 (init's table `table-aws`): the shell
 /// image's services and BusyBox, with init's table for the 16550 of the
 /// SPCR and no entropy service.
@@ -1438,6 +1518,7 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
                 (false, false, false) => &["table-aws"],
             },
         );
+        with_all_cpus(&mut programs);
         programs.extend(package_programs(&packages));
         programs.extend(SHELL_SERVICES_LAST.iter().take(2));
         // The entropy service seeds from the boot page (init's `entropy::SEED_TABLE`);
@@ -1524,6 +1605,8 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
             }
         } else if cost_requested() || profile_requested() {
             &["profile"]
+        } else if std::env::var("STAFETO_IDLE_BREAK").as_deref() == Ok("1") {
+            &["break-idle-no-fence"]
         } else {
             break_aenq
         };
@@ -1571,6 +1654,8 @@ fn release_programs_check(programs: &[ImageProgram]) -> Result<(), String> {
             || features.contains(&"timeline")
             || features.contains(&"timeline-tail")
             || features.contains(&"pc-capture")
+            || features.contains(&"all-cpus")
+            || features.contains(&"break-idle-no-fence")
     }) {
         return Err("bench capture images are private; release refused".into());
     }
@@ -1746,12 +1831,15 @@ const OVERFLOW_PROBE_FN: &str = "karch::probe::recurse";
 /// image of the kernel tests (`Variant::el0_half`) must have run.
 const EL0_LAST_TEST: &str = "el0_tests_return_their_objects";
 const CALLS_LAST_TEST: &str = "device_tree_matches_qemu_virt";
-const ICOUNT_TESTS: [&str; 21] = [
+const ICOUNT_TESTS: [&str; 24] = [
     "virtual_time_counts_instructions",
     "memory_portions_are_measured",
     "teardown_portions_are_measured",
     "timer_firing_is_measured",
     "budget_firing_is_measured",
+    "budget_chain_firing_is_measured",
+    "budget_reply_chain_firing_is_measured",
+    "lift_walks_are_measured",
     "budget_notice_firing_is_measured",
     "reply_receive_is_measured",
     "lone_round_robin_thread_is_not_switched",
@@ -1952,9 +2040,20 @@ const TEST_INIT_LINES: [&str; 6] = [
 /// of `a_kernel_line_fills_records_in_turn` faults behind a window over
 /// the console's page, and its line stays in the kernel log (spec 3.2).
 const CHILD_FAULTS: usize = 13;
-/// Children that fault with a line on four CPUs besides the unmap probe's: the
-/// rounds of the probe of the ASIDs of ended processes (tests/init/src/smp.rs).
+/// Children that fault with a line on several CPUs besides the unmap probe's (one for each CPU
+/// past the first): the rounds of the probe of the ASIDs of ended processes
+/// (tests/init/src/smp.rs).
 const SMP_END_FAULTS: usize = 4;
+/// The `process fault:` lines the test init makes on `cpus` CPUs. On several, the unmap probe
+/// faults a reader on each CPU past the first.
+fn test_init_faults(hvf: bool, cpus: usize) -> usize {
+    let smp = if cpus > 1 {
+        cpus - 1 + SMP_END_FAULTS
+    } else {
+        0
+    };
+    CHILD_FAULTS - usize::from(hvf) + smp
+}
 /// The panic of a child (tests/child, Role::Panic): rt prints where it
 /// panicked, then this message on a line of its own (spec 13.2).
 const CHILD_PANIC_AT: &str = "panic: panicked at tests/child/src/main.rs:";
@@ -1985,7 +2084,7 @@ const _: () = assert!(
 );
 /// Tests the test init has (tests/init): its own count in `TESTS DONE`
 /// could drop a test with the line.
-const INIT_TESTS: u32 = 280;
+const INIT_TESTS: u32 = 281;
 /// The lines of the test init's
 /// `window_over_the_console_sends_debug_write_to_the_log` (spec 3.2): the
 /// first, written behind a window over the console's page, goes into the
@@ -2216,6 +2315,27 @@ enum Variant {
     TestDmaPinNoRef,
     TestDmaPinWindow,
     TestDmaPinTwice,
+    /// The kernel tests and probe kernels with the planted breaks of the
+    /// watchdog over init, and the probe kernel of a report that sticks
+    /// (`cargo xtask watchdog`).
+    WdogNoCheckTest,
+    WdogFeedIgnoredTest,
+    WdogNoSuspectTest,
+    WdogNoLastTest,
+    WdogFeedRevivesTest,
+    WdogNoRightTest,
+    WdogOneCpuTest,
+    WdogDecideOnlyTest,
+    WdogPanicOffBreak,
+    WdogPanicResetBreak,
+    WdogOffIgnoredBreak,
+    WdogStuckReport,
+    WdogStuckNoLastBreak,
+    WdogNoDecideBreak,
+    WdogSecondPanic,
+    WdogSecondResetsBreak,
+    WdogExceptionReport,
+    WdogPanickingFirstBreak,
     /// The kernel tests with the breaks of the late refund (spec 7.5): none
     /// (`break-refund-after-quota`) or a second one (`break-refund-twice`);
     /// each fails its test (`cargo xtask quota-refund`).
@@ -2344,6 +2464,22 @@ enum Variant {
     /// (`BudgetOverrunSilentTest`), the test of the place.
     BudgetOverrunSilent,
     BudgetOverrunSilentTest,
+    /// A budget that runs out as its thread stops running sets no event
+    /// (`break-budget-blocked-no-event`): the kernel test of a client whose
+    /// budget runs out in its `send` must catch it.
+    BudgetBlockedNoEventTest,
+    /// A sender that rises in a channel's queue lifts no holder
+    /// (`break-requeue-no-holder-lift`): the kernel test of a replenished
+    /// client in the queue must catch it.
+    RequeueNoHolderLiftTest,
+    /// A lift that goes on past a thread it did not raise
+    /// (`break-lift-no-rise`): the kernel test of the cycle between two CPUs
+    /// must catch it.
+    LiftNoRiseTest,
+    /// The replenishment of a budget that weighs what a timer does in a
+    /// portion of firings (`break-fire-lift-weight`): the kernel test of the
+    /// thread at 63 must catch it.
+    FireLiftWeightTest,
     /// A stint that begins at the decision and runs through the entries for
     /// interrupts (`break-stint-visit`): the test init's overrun test must
     /// catch it (`budget-breaks`).
@@ -2412,7 +2548,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 138] = [
+    const ALL: [Variant; 160] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2483,6 +2619,24 @@ impl Variant {
         Variant::TestDmaPinNoRef,
         Variant::TestDmaPinWindow,
         Variant::TestDmaPinTwice,
+        Variant::WdogNoCheckTest,
+        Variant::WdogFeedIgnoredTest,
+        Variant::WdogNoSuspectTest,
+        Variant::WdogNoLastTest,
+        Variant::WdogFeedRevivesTest,
+        Variant::WdogNoRightTest,
+        Variant::WdogOneCpuTest,
+        Variant::WdogDecideOnlyTest,
+        Variant::WdogPanicOffBreak,
+        Variant::WdogPanicResetBreak,
+        Variant::WdogOffIgnoredBreak,
+        Variant::WdogStuckReport,
+        Variant::WdogStuckNoLastBreak,
+        Variant::WdogNoDecideBreak,
+        Variant::WdogSecondPanic,
+        Variant::WdogSecondResetsBreak,
+        Variant::WdogExceptionReport,
+        Variant::WdogPanickingFirstBreak,
         Variant::TestRefundAfterQuota,
         Variant::TestRefundTwice,
         Variant::TestLazyRights,
@@ -2530,6 +2684,10 @@ impl Variant {
         Variant::ReplyReceiveSplitTest,
         Variant::BudgetOverrunSilent,
         Variant::BudgetOverrunSilentTest,
+        Variant::BudgetBlockedNoEventTest,
+        Variant::RequeueNoHolderLiftTest,
+        Variant::LiftNoRiseTest,
+        Variant::FireLiftWeightTest,
         Variant::StintVisitBreak,
         Variant::BudgetUnbindKeepsTest,
         Variant::NoticeHolderKeepsTest,
@@ -2629,6 +2787,28 @@ impl Variant {
             Variant::TestDmaPinNoRef => Some("ktest,break-dma-pin-no-ref"),
             Variant::TestDmaPinWindow => Some("ktest,break-dma-pin-window"),
             Variant::TestDmaPinTwice => Some("ktest,break-dma-pin-twice"),
+            Variant::WdogNoCheckTest => Some("ktest,break-watchdog-no-check"),
+            Variant::WdogFeedIgnoredTest => Some("ktest,break-watchdog-feed-ignored"),
+            Variant::WdogNoSuspectTest => Some("ktest,break-watchdog-no-suspect"),
+            Variant::WdogNoLastTest => Some("ktest,break-watchdog-no-last"),
+            Variant::WdogFeedRevivesTest => Some("ktest,break-watchdog-feed-revives"),
+            Variant::WdogNoRightTest => Some("ktest,break-watchdog-no-right"),
+            Variant::WdogOneCpuTest => Some("ktest,break-watchdog-one-cpu"),
+            Variant::WdogDecideOnlyTest => Some("ktest,el0-half,break-watchdog-decide-only"),
+            Variant::WdogPanicOffBreak => Some("break-watchdog-panic-off"),
+            Variant::WdogPanicResetBreak => Some("break-watchdog-panic-reset"),
+            Variant::WdogOffIgnoredBreak => Some("break-watchdog-off-ignored"),
+            Variant::WdogStuckReport => Some("wdog-stuck-report"),
+            Variant::WdogStuckNoLastBreak => Some("wdog-stuck-report,break-watchdog-no-last"),
+            Variant::WdogNoDecideBreak => Some("break-watchdog-no-decide"),
+            Variant::WdogSecondPanic => Some("wdog-second-panic"),
+            Variant::WdogSecondResetsBreak => {
+                Some("wdog-second-panic,break-watchdog-second-resets")
+            }
+            Variant::WdogExceptionReport => Some("wdog-second-panic,wdog-exception-report"),
+            Variant::WdogPanickingFirstBreak => {
+                Some("wdog-second-panic,wdog-exception-report,break-watchdog-panicking-first")
+            }
             Variant::TestRefundAfterQuota => Some("ktest,break-refund-after-quota"),
             Variant::TestRefundTwice => Some("ktest,break-refund-twice"),
             Variant::TestLazyRights => Some("ktest,break-lazy-rights"),
@@ -2676,6 +2856,10 @@ impl Variant {
             Variant::ReplyReceiveSplitTest => Some("ktest,break-reply-receive-split"),
             Variant::BudgetOverrunSilent => Some("break-budget-overrun-silent"),
             Variant::BudgetOverrunSilentTest => Some("ktest,break-budget-overrun-silent"),
+            Variant::BudgetBlockedNoEventTest => Some("ktest,break-budget-blocked-no-event"),
+            Variant::RequeueNoHolderLiftTest => Some("ktest,break-requeue-no-holder-lift"),
+            Variant::LiftNoRiseTest => Some("ktest,break-lift-no-rise"),
+            Variant::FireLiftWeightTest => Some("ktest,break-fire-lift-weight"),
             Variant::StintVisitBreak => Some("break-stint-visit"),
             Variant::BudgetUnbindKeepsTest => Some("ktest,break-budget-unbind-keeps"),
             Variant::NoticeHolderKeepsTest => Some("ktest,break-notice-holder-keeps"),
@@ -2797,6 +2981,24 @@ impl Variant {
             Variant::TestDmaPinNoRef => "stafeto-ktest-dma-pin-no-ref",
             Variant::TestDmaPinWindow => "stafeto-ktest-dma-pin-window",
             Variant::TestDmaPinTwice => "stafeto-ktest-dma-pin-twice",
+            Variant::WdogNoCheckTest => "stafeto-ktest-wdog-no-check",
+            Variant::WdogFeedIgnoredTest => "stafeto-ktest-wdog-feed-ignored",
+            Variant::WdogNoSuspectTest => "stafeto-ktest-wdog-no-suspect",
+            Variant::WdogNoLastTest => "stafeto-ktest-wdog-no-last",
+            Variant::WdogFeedRevivesTest => "stafeto-ktest-wdog-feed-revives",
+            Variant::WdogNoRightTest => "stafeto-ktest-wdog-no-right",
+            Variant::WdogOneCpuTest => "stafeto-ktest-wdog-one-cpu",
+            Variant::WdogDecideOnlyTest => "stafeto-ktest-wdog-decide-only",
+            Variant::WdogPanicOffBreak => "stafeto-wdog-panic-off",
+            Variant::WdogPanicResetBreak => "stafeto-wdog-panic-reset",
+            Variant::WdogOffIgnoredBreak => "stafeto-wdog-off-ignored",
+            Variant::WdogStuckReport => "stafeto-wdog-stuck-report",
+            Variant::WdogStuckNoLastBreak => "stafeto-wdog-stuck-no-last",
+            Variant::WdogNoDecideBreak => "stafeto-wdog-no-decide",
+            Variant::WdogSecondPanic => "stafeto-wdog-second-panic",
+            Variant::WdogSecondResetsBreak => "stafeto-wdog-second-resets",
+            Variant::WdogExceptionReport => "stafeto-wdog-exception-report",
+            Variant::WdogPanickingFirstBreak => "stafeto-wdog-panicking-first",
             Variant::TestRefundAfterQuota => "stafeto-ktest-refund-after-quota",
             Variant::TestRefundTwice => "stafeto-ktest-refund-twice",
             Variant::TestLazyRights => "stafeto-ktest-lazy-rights",
@@ -2844,6 +3046,10 @@ impl Variant {
             Variant::ReplyReceiveSplitTest => "stafeto-ktest-reply-receive-split",
             Variant::BudgetOverrunSilent => "stafeto-budget-overrun-silent",
             Variant::BudgetOverrunSilentTest => "stafeto-ktest-budget-overrun-silent",
+            Variant::BudgetBlockedNoEventTest => "stafeto-ktest-budget-blocked-no-event",
+            Variant::RequeueNoHolderLiftTest => "stafeto-ktest-requeue-no-holder-lift",
+            Variant::LiftNoRiseTest => "stafeto-ktest-lift-no-rise",
+            Variant::FireLiftWeightTest => "stafeto-ktest-fire-lift-weight",
             Variant::StintVisitBreak => "stafeto-stint-visit-break",
             Variant::BudgetUnbindKeepsTest => "stafeto-ktest-budget-unbind-keeps",
             Variant::NoticeHolderKeepsTest => "stafeto-ktest-notice-holder-keeps",
@@ -2987,6 +3193,10 @@ commands:
             window by 90 degrees and scales it by one half; then the same scene under -icount
   relibc-hello run the first C program on relibc over the Rust POSIX layer
   relibc-threads [break-create-waits-child | breaks] run relibc's pthreads, waits, cancellation and signals
+  core FILE [--exe ELF] [--pid N] [--batch]
+            open the core file of a crashed program, or the dump in a log of the
+            console, in lldb or gdb with its symbols (docs/crash-core.md)
+  core-probe [breaks]  crash C programs and open their cores on the host
   sporadic-probe SCHED_SPORADIC in 0.5.0 through relibc and the layer: refused for root and for a user
             over the Rust POSIX layer
   posix-el2  run the probes of POSIX processes, mprotect and interrupted IPC on the
@@ -3013,6 +3223,10 @@ commands:
   posix-lock-lifecycle-rules verify the five L2-L6 lock lifecycle rules
   posix-procs [--repeat N] run the C probe of POSIX processes: posix_spawn from the
             boot image and from files through the process service
+  posix-procs free         the `free` level of a record at its children of fork and spawn
+                           and at its new images, and the break that passes none
+  posix-procs kept-break   the probe on a process service that keeps one handle of
+                           each child: the pool check after the second crowd fails
   posix-jobs  check STOP/CONT wait reports, masks, directed signals and orphans
   loader-channels verify ordinary loader channel provenance and descriptor transfer
   process-steps [grid | branches [machine]] measure process service steps (2G by default);
@@ -3083,7 +3297,9 @@ commands:
   abi       the fingerprint of the ABI of the packages against packages/abi.txt (`--check`, `--update`,
             `--freeze`, `--explain`; `--release` wants a frozen series; docs/packages.md)
   pkg-repro build every package twice from scratch and compare what they install (a runner: probe.yml)
-  pkg-ci    pkg-build, repo, abi, pkg-identity and dist-licenses in a row (the job `pkg` of CI)
+  pkg-ci [index]
+            pkg-build, repo, abi, pkg-identity and dist-licenses in a row (the job `pkg` of CI);
+            `index` leaves out dist-licenses, which has a share of its own on GitHub
   init-reserve  build the programs of the base table that restart and check that the largest
             need of a restart, DMA objects included, fits INIT_RESERVE_PAGES
   netd-quota  build the network service and check that the quota of its records
@@ -3464,6 +3680,7 @@ commands:
   its-lpis  boot with EnableLPIs and tables of the firmware preset on every redistributor: the kernel clears the bit and its LPIs arrive; the break that keeps the bit must be caught
   its-int   boot the self-test of the ITS in QEMU on four CPUs: an event mapped to each CPU's collection, raised by INT, received there; with the break (every event on CPU 0) the run must report the failure
   its-mapped  the kernel tests with a check of the mapping that reads GITS_CREADR on every call, and with one that takes the commands sent for commands run: each fails its own test
+  watchdog [breaks]  the kernel's watchdog over init on QEMU: a hung init and a panic after the arming reset, INIT_END_OFF and a panic before it power off, stafeto.watchdog=off; with breaks each planted break fails its check
   llq-kernel  the kernel tests with the breaks of the write-combined device window and of the pin of memory to a device: each fails its own test
   map-hold  the kernel tests with the breaks of the hold of OBJ in mem_map (the buffers of many threads looked at in the section of the entry, no second look at the buffers, 16 pages of a lazy object a portion): the first two fail a test of the sections of the call, the third pushes the longest hold past OBJ_HOLD_MAX
   quota-refund  the kernel tests with the breaks of the late refund of a dead process (no refund, a second one): each fails its test
@@ -3568,6 +3785,7 @@ fn main() {
         eprintln!("xtask: {error}");
         std::process::exit(1);
     }
+    armed::take_option(&mut args);
     let result = match args.first().map(String::as_str) {
         Some("checked-lld") => checked_lld::run(&args[1..]),
         Some("build") => build(Variant::Normal).map(|_| ()),
@@ -3592,8 +3810,8 @@ fn main() {
         Some("its-lpis") => its_lpis(),
         Some("its-breaks") => its_breaks(),
         Some("seed-breaks") => seed_breaks(),
-        Some("cmd-queue-break") => cmd_queue_break(),
-        Some("smp-stacks") => smp_stacks(),
+        Some("cmd-queue-break") => smp_stacks::cmd_queue_break(),
+        Some("smp-stacks") => smp_stacks::smp_stacks(),
         Some("device-tree") => device_tree::run(),
         Some("console-strip-break") => console_strip_break(),
         Some("random-breaks") => entropy::random_breaks(),
@@ -3602,6 +3820,11 @@ fn main() {
         Some("its-slow") => its_slow(),
         Some("its-mapped") => its_mapped(),
         Some("llq-kernel") => llq_kernel(),
+        Some("watchdog") => match args.get(1).map(String::as_str) {
+            None => watchdog_probe::probes(),
+            Some("breaks") => watchdog_probe::breaks(),
+            Some(other) => Err(format!("watchdog: unknown argument {other}")),
+        },
         Some("lazy-kernel") => lazy_kernel(),
         Some("quota-refund") => quota_refund(),
         Some("map-hold") => map_hold(),
@@ -3661,6 +3884,7 @@ fn main() {
         Some("svc-break-start-watch") => svc_break_start_watch(),
         Some("smp-asid") => smp_asid(args.get(1).map(String::as_str)),
         Some("smp-hvf") => smp_hvf(),
+        Some("smp-check") => smp_check::command(&args[1..]),
         Some("smp-measure") => smpmeasure::run(&args[1..]),
         Some("probe") => probes(&args[1..]),
         Some("gdb") => gdb(),
@@ -3849,6 +4073,12 @@ fn main() {
         Some("posix-procs") => {
             let named = std::env::var("STAFETO_MACHINE").ok();
             qemu::machine(named.as_ref()).and_then(|machine| {
+                if args[1..] == ["kept-break"] {
+                    return posix_procs_kept_break(machine);
+                }
+                if args[1..] == ["free"] {
+                    return posix_procs_free(machine);
+                }
                 posix_procs_count(&args[1..]).and_then(|count| posix_procs_repeat(machine, count))
             })
         }
@@ -3902,6 +4132,12 @@ fn main() {
             Some(_) => Err("relibc-threads [break-create-waits-child | breaks]".to_owned()),
         },
         Some("sporadic-probe") => sporadic_probe(),
+        Some("core") => core_dump::command(&root(), &args[1..]),
+        Some("core-probe") => match args.get(1).map(String::as_str) {
+            None => core_probe(),
+            Some("breaks") => core_probe_breaks(),
+            Some(_) => Err("core-probe [breaks]".to_owned()),
+        },
         Some("relibc-threads-hvf") => match hvf_host() {
             Ok(()) => relibc_threads_probe(&qemu::HVF_V3),
             Err(why) => {
@@ -3953,7 +4189,7 @@ fn main() {
         Some("repo") => repo::command(&args[1..]),
         Some("pkg-identity") => pkg_probes::identity(),
         Some("dist-licenses") => pkg_probes::dist_licenses(),
-        Some("pkg-ci") => pkg_probes::ci(),
+        Some("pkg-ci") => pkg_probes::ci(args.get(1).map(String::as_str)),
         Some("abi") => abi_fingerprint::command(&args[1..]),
         Some("pkg-sign") => pkg_sign::sign_command(&args[1..]),
         Some("image-repack") => pkg_sign::repack_command(&args[1..]),
@@ -4070,6 +4306,7 @@ fn main() {
         Some("linux-guest") => linux_guest::command(&args[1..]),
         Some("net-vz") => net_vz::command(&args[1..]),
         Some("net-wget") => net_wget::command(&args[1..]),
+        Some("net-ntp") => net_ntp::command(&args[1..]),
         Some("net-ec2-key") => net_ec2_key::command(&args[1..]),
         Some("net-cwrelay") => cwrelay_guest::command(&args[1..]),
         Some("disk-delay") => match &args[1..] {
@@ -4294,9 +4531,10 @@ const FUZZ_SETS: &[(&str, &[&str])] = &[
         ],
     ),
     ("vpn", &["vpn_userdata"]),
+    ("debug", &["gdb_session"]),
 ];
 
-/// The longest input of a target of the sets `formats` and `vpn`, the size the product reads (17 KiB for
+/// The longest input of a target of the sets `formats`, `vpn` and `debug`, the size the product reads (17 KiB for
 /// the user data, whose limit is 16 KiB, so that the refusal is reached): a package up to
 /// 2 MiB (the largest of the repository is 1.1 MiB), an index of 256 KiB, a revocation list of
 /// 16 KiB (`REVOKED_FILE_MAX` of pkgd), the script of edits of a signature check, a library and a
@@ -4310,11 +4548,12 @@ fn fuzz_max_len(target: &str) -> Option<u32> {
         "dynlink_elf" => 4 << 20,
         "fdt_tree" => 256 << 10,
         "vpn_userdata" => 17 << 10,
+        "gdb_session" => 16 << 10,
         _ => return None,
     })
 }
 
-/// The deliberate breaks of the parsers of the sets `formats` and `vpn`: the cargo feature of the fuzz crate
+/// The deliberate breaks of the parsers of the sets `formats`, `vpn` and `debug`: the cargo feature of the fuzz crate
 /// and the target that must find it (`cargo xtask fuzz breaks`).
 const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-package-meta-size", "pkg_package"),
@@ -4325,13 +4564,14 @@ const FUZZ_BREAKS: &[(&str, &str)] = &[
     ("break-relocate-readonly", "dynlink_elf"),
     ("break-fdt-value-bounds", "fdt_tree"),
     ("break-vpn-userdata-duplicate-key", "vpn_userdata"),
+    ("break-gdb-page", "gdb_session"),
 ];
 
 /// `cargo xtask fuzz SET [--seconds N]`: each target of the set runs for N seconds (120) from its
 /// seed corpus in a scratch corpus, and an input that crashed it fails the run (the file is left
 /// in `fuzz/artifacts/TARGET/`). The set `dns` first checks that the copies of relibc source in
 /// `fuzz/relibc-dns` are the source of the pin, and runs their tests. `cargo xtask fuzz breaks`
-/// builds each target of `formats` and `vpn` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
+/// builds each target of `formats`, `vpn` and `debug` with a deliberate break of its parser (`FUZZ_BREAKS`) and fails
 /// when a run does not end in a crash.
 fn fuzz(args: &[String]) -> Result<(), String> {
     let usage = || {
@@ -4580,7 +4820,7 @@ static BOOT_IMAGES: Mutex<Vec<(BootImageKey, PathBuf)>> = Mutex::new(Vec::new())
 /// init's table (`cargo xtask ena-breaks`): each is a feature of its crate that
 /// does one wrong thing, and the host tests of the crate pass without it and
 /// fail with it.
-const ENA_BREAKS: [(&str, &str); 59] = [
+const ENA_BREAKS: [(&str, &str); 60] = [
     ("pci", "break-measure-console"),
     ("pci", "break-restore-command"),
     ("pci", "break-multifunction"),
@@ -4638,6 +4878,7 @@ const ENA_BREAKS: [(&str, &str); 59] = [
     ("netd", "break-msix-offset"),
     ("netd", "break-no-txwd"),
     ("netd", "break-epoch-unconfirmed"),
+    ("netd", "break-net-bytes-consumer"),
     ("wgd", "break-count-before-mac1"),
     ("firmware-tree", "break-smmu-ignore"),
 ];
@@ -4667,18 +4908,14 @@ fn ena_breaks() -> Result<(), String> {
         if reason.is_some() {
             broken.arg("tx_sum_reaches_the_receiver_as_done_sum_ok");
         }
-        match broken.output() {
-            Ok(o) if !o.status.success() => {
-                if let Some(reason) = reason
-                    && !String::from_utf8_lossy(&o.stdout).contains(reason)
-                {
-                    return Err(format!("{feature} failed without {reason}"));
-                }
-                println!("ena-breaks: {feature} is caught by the host tests of {package}");
-            }
-            Ok(_) => return Err(format!("{feature} passed the host tests of {package}")),
-            Err(e) => return Err(e.to_string()),
+        let out = broken.output().map_err(|e| e.to_string())?;
+        caught::host_tests(&out, feature)?;
+        if let Some(reason) = reason
+            && !String::from_utf8_lossy(&out.stdout).contains(reason)
+        {
+            return Err(format!("{feature} failed without {reason}"));
         }
+        println!("ena-breaks: {feature} is caught by the host tests of {package}");
     }
     Ok(())
 }
@@ -4811,10 +5048,10 @@ fn datafs_tests_pass(features: &[&str]) -> Result<bool, String> {
         if features.is_empty() {
             run_cmd(&mut run)?;
         } else {
-            match run.output() {
-                Ok(o) if !o.status.success() => return Ok(false),
-                Ok(_) => {}
-                Err(e) => return Err(e.to_string()),
+            let out = run.output().map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                caught::host_tests(&out, &features.join(","))?;
+                return Ok(false);
             }
         }
     }
@@ -4915,13 +5152,9 @@ fn nvme_breaks() -> Result<(), String> {
     for feature in NVME_BREAKS {
         let mut broken = cargo();
         broken.args(["test", "--package", "nvme", "--lib", "--features", feature]);
-        match broken.output() {
-            Ok(o) if !o.status.success() => {
-                println!("nvme-breaks: {feature} is caught by the host tests of nvme");
-            }
-            Ok(_) => return Err(format!("{feature} passed the host tests of nvme")),
-            Err(e) => return Err(e.to_string()),
-        }
+        let out = broken.output().map_err(|e| e.to_string())?;
+        caught::host_tests(&out, feature)?;
+        println!("nvme-breaks: {feature} is caught by the host tests of nvme");
     }
     Ok(())
 }
@@ -4942,14 +5175,10 @@ fn uart_breaks() -> Result<(), String> {
         "--features",
         "break-uart-poll",
     ]);
-    match broken.output() {
-        Ok(o) if !o.status.success() => {
-            println!("uart-breaks: break-uart-poll is caught by the host tests");
-            Ok(())
-        }
-        Ok(_) => Err("break-uart-poll passed the host tests".into()),
-        Err(e) => Err(e.to_string()),
-    }
+    let out = broken.output().map_err(|e| e.to_string())?;
+    caught::host_tests(&out, "break-uart-poll")?;
+    println!("uart-breaks: break-uart-poll is caught by the host tests");
+    Ok(())
 }
 
 /// `cargo xtask its-slow`: the kernel tests under `-icount` on the machine
@@ -5204,26 +5433,6 @@ const IDENTITY_TEST: &str = "identity_seed_is_taken_and_cleared_in_the_tree";
 /// The test init's test of the copy of the device tree.
 const TREE_COPY_TEST: &str = "init_device_tree_is_a_read_only_copy_with_no_seed";
 
-/// `cargo xtask cmd-queue-break`: the kernel tests with a queue of commands
-/// whose reader steps over a position that a writer took and did not fill
-/// (`break-cmd-skip`) fail the test of the order and no other; the same test
-/// passes in every other run of the kernel tests.
-fn cmd_queue_break() -> Result<(), String> {
-    let a = build(Variant::TestCmdSkip)?;
-    let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
-    cmd.args(qemu::HEADLESS);
-    let o = run_until(cmd, TEST_TIMEOUT, None, &a.elf)?;
-    let r = qemu::parse_report(&o.lines);
-    match r.failed.as_slice() {
-        [(name, why)] if name == "command_queue_keeps_the_order" => {
-            println!("cmd-queue-break: a reader that steps over a position is caught ({why})");
-            Ok(())
-        }
-        [] => Err("the break (a position stepped over) passed the kernel tests".into()),
-        other => Err(format!("the break failed other tests: {other:?}")),
-    }
-}
-
 /// `cargo xtask seed-breaks`: the kernel tests of the first image with the
 /// boot seed left in the device tree (`break-seed-wipe`) fail the test of
 /// the wipe and no other; the same test passes in every other run of the
@@ -5284,11 +5493,9 @@ fn seed_breaks() -> Result<(), String> {
         "--features",
         "break-seed-in-heap",
     ]);
-    match broken.output() {
-        Ok(o) if !o.status.success() => println!("seed-breaks: break-seed-in-heap is caught"),
-        Ok(_) => return Err("break-seed-in-heap passed the heap test".into()),
-        Err(e) => return Err(e.to_string()),
-    }
+    let out = broken.output().map_err(|e| e.to_string())?;
+    caught::host_tests(&out, "break-seed-in-heap")?;
+    println!("seed-breaks: break-seed-in-heap is caught");
     let mut broken = cargo();
     broken.args([
         "test",
@@ -5299,11 +5506,9 @@ fn seed_breaks() -> Result<(), String> {
         "--features",
         "break-identity-in-heap",
     ]);
-    match broken.output() {
-        Ok(o) if !o.status.success() => println!("seed-breaks: break-identity-in-heap is caught"),
-        Ok(_) => return Err("break-identity-in-heap passed the heap test".into()),
-        Err(e) => return Err(e.to_string()),
-    }
+    let out = broken.output().map_err(|e| e.to_string())?;
+    caught::host_tests(&out, "break-identity-in-heap")?;
+    println!("seed-breaks: break-identity-in-heap is caught");
     // The page of the entropy service: the host tests pass, and each break
     // fails them.
     let mut ok = cargo();
@@ -5319,11 +5524,9 @@ fn seed_breaks() -> Result<(), String> {
             "--features",
             feature,
         ]);
-        match broken.output() {
-            Ok(o) if !o.status.success() => println!("seed-breaks: {feature} is caught"),
-            Ok(_) => return Err(format!("{feature} passed the host tests")),
-            Err(e) => return Err(e.to_string()),
-        }
+        let out = broken.output().map_err(|e| e.to_string())?;
+        caught::host_tests(&out, feature)?;
+        println!("seed-breaks: {feature} is caught");
     }
     Ok(())
 }
@@ -5356,11 +5559,9 @@ fn its_breaks() -> Result<(), String> {
             feature,
             "its::",
         ]);
-        match broken.output() {
-            Ok(o) if !o.status.success() => println!("its-breaks: {feature} is caught"),
-            Ok(_) => return Err(format!("{feature} passed the host tests")),
-            Err(e) => return Err(e.to_string()),
-        }
+        let out = broken.output().map_err(|e| e.to_string())?;
+        caught::host_tests(&out, feature)?;
+        println!("its-breaks: {feature} is caught");
     }
     Ok(())
 }
@@ -5905,10 +6106,19 @@ fn write_boot_image_files(
     // job boots a copy of its own.
     let lock = image_lock(name);
     let _writing = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let chosen = if armed::off() {
+        armed::mark_unarmed(programs)
+    } else {
+        armed::arm(programs)
+    };
+    let programs = &chosen[..];
     let shared = write_shared_boot_image(name, programs, profile, env, extra)?;
     let own = private_image(name, &shared)?;
     private_elfs(name, &own)?;
     keep_for_release(&own);
+    if armed::is_armed(programs) {
+        armed::record(&own);
+    }
     println!("boot image of this job: {}", own.display());
     Ok(own)
 }
@@ -6157,7 +6367,10 @@ fn write_shared_boot_image(
             sources.push((program, elf, 0));
         }
     }
-    write_elf_image(name, &sources, extra)
+    // The break of `net-ntp breaks` is BusyBox of its own, which the image
+    // holds in a variant of the package `busybox`.
+    let broken_ntpd = programs.iter().any(|p| p.3.contains(&"ntpd-break"));
+    write_elf_image(name, &sources, extra, broken_ntpd)
 }
 
 /// Strips the symbols and the non-loadable sections off `elf`, the image's
@@ -6251,6 +6464,7 @@ fn write_elf_image(
     name: &str,
     sources: &[(&str, PathBuf, u32)],
     extra: Vec<rootfs::RootFile>,
+    broken_ntpd: bool,
 ) -> Result<PathBuf, String> {
     let target = target_dir();
     let objdump = llvm_tool("llvm-objdump")?;
@@ -6267,7 +6481,7 @@ fn write_elf_image(
     }
     let rootfs::Layered {
         system,
-        packages: layers,
+        packages: mut layers,
     } = rootfs::layered(name)?;
     let named_by = |files: &[rootfs::RootFile]| -> Vec<&'static str> {
         rootfs::sources(files)
@@ -6290,6 +6504,19 @@ fn write_elf_image(
         if in_layers.contains(file) && !in_table.contains(file) {
             strip_elf(elf, &objcopy)?;
         }
+    }
+    if broken_ntpd {
+        let (_, elf, _) = sources
+            .iter()
+            .find(|(file, _, _)| *file == "busybox-probe")
+            .ok_or_else(|| format!("{name}: no BusyBox to break"))?;
+        let bytes = std::fs::read(elf).map_err(|e| format!("{}: {e}", elf.display()))?;
+        layers
+            .iter_mut()
+            .find(|l| l.package.name == "busybox")
+            .ok_or_else(|| format!("{name}: no package busybox to break"))?
+            .replaced
+            .push(("/bin/busybox", bytes.leak()));
     }
     let sources: Vec<(&str, PathBuf, u32)> = sources
         .iter()
@@ -7798,6 +8025,8 @@ fn is_dynamic(features: &[&str]) -> bool {
 /// image, or the package's own.
 fn dynamic_name(package: &str, features: &[&str]) -> Result<&'static str, String> {
     Ok(match (package, features.contains(&"utilities")) {
+        // The break of `cargo xtask net-ntp breaks`, from objects of its own.
+        ("busybox-probe", true) if features.contains(&"ntpd-break") => "busybox-utils-break",
         ("busybox-probe", false) => "busybox",
         ("busybox-probe", true) => "busybox-utils",
         ("busybox-dyn", _) => "busybox",
@@ -7845,7 +8074,10 @@ fn packages_built(groups: &[packages::Group]) -> Result<(), String> {
 /// The scripts of the packages `wanted` accepts, as above.
 /// The packages of `packages::BUILD_ONLY` are left out: only `cargo xtask weston` (and its
 /// ci step) builds them, so an image build never runs the scripts of the Wayland stack.
+/// The programs are compiled against the sysroot of relibc, so relibc comes first here: a
+/// sysroot left from before a change of relibc then fails no build of a package.
 fn packages_built_where(wanted: impl Fn(&packages::Package) -> bool) -> Result<(), String> {
+    relibc()?;
     for package in packages::buildable(packages::load()?, wanted) {
         package_script(&package)?;
     }
@@ -9720,12 +9952,7 @@ fn posix_resources_breaks(part: usize) -> Result<(), String> {
         ])
         .output()
         .map_err(|e| format!("cargo test: {e}"))?;
-    if out.status.success() {
-        return Err(
-            "posix-resources breaks: the host tests of posix-path passed with break-long-dotdot"
-                .into(),
-        );
-    }
+    caught::host_tests(&out, "break-long-dotdot")?;
     println!("posix-resources breaks: break-long-dotdot fails the host tests of posix-path");
     Ok(())
 }
@@ -9874,8 +10101,96 @@ fn posix_procs_count(args: &[String]) -> Result<usize, String> {
             .ok()
             .filter(|count| (1..=50).contains(count))
             .ok_or_else(|| "posix-procs --repeat expects 1..50".into()),
-        _ => Err("usage: posix-procs [--repeat N]".into()),
+        _ => Err("usage: posix-procs [--repeat N | kept-break]".into()),
     }
+}
+
+/// `cargo xtask posix-procs kept-break`: the probe on a process service that keeps one handle of
+/// each child's process (`break-child-kept`). The shells stay, the second crowd of children takes
+/// new pages, and the check of the pool after it fails; the run ends at that line.
+fn posix_procs_kept_break(machine: &qemu::Machine) -> Result<(), String> {
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    let kernel = probe_kernel(&POSIX_NAMES_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-posix-procs-kept.img",
+        &POSIX_KEPT_CHILD_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let failed = run.expect_line(
+        "the check of the pool after the second crowd to fail",
+        |line| line.starts_with("posix-procs: the pool after the second crowd gave 0"),
+        PROCS_TIMEOUT,
+    );
+    let outcome = run.stop();
+    symbolize::backtrace(&outcome.lines, &kernel.elf);
+    failed.map(|_| println!("posix-procs kept-break: break-child-kept is caught"))
+}
+
+/// `cargo xtask posix-procs free`: the `free` level of a record holds its threads, those of its
+/// children of fork and of spawn, and of the images after exec; a process service that passes no
+/// `free` on is caught.
+fn posix_procs_free(machine: &qemu::Machine) -> Result<(), String> {
+    const WANT: [&str; 6] = [
+        "record base 32 priority 30",
+        "spawn base 32 priority 30",
+        "fork base 32 priority 30",
+        "fork-exec base 32 priority 30",
+        "lowered base 20 priority 20",
+        "exec base 32 priority 30",
+    ];
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    for (name, programs, broken) in [
+        ("boot-posix-procs-free.img", &POSIX_FREE_PROGRAMS, false),
+        (
+            "boot-posix-procs-free-break.img",
+            &POSIX_FREE_BREAK_PROGRAMS,
+            true,
+        ),
+    ] {
+        let kernel = probe_kernel(programs)?;
+        let image = build_boot_image(name, programs, BOOT_PROFILE)?;
+        let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+        let done = run.expect_line(
+            "the image after the exec of the record",
+            |line| line == "posix-procs: free: done",
+            PROCS_TIMEOUT,
+        );
+        let outcome = run.stop();
+        symbolize::backtrace(&outcome.lines, &kernel.elf);
+        done?;
+        let got: Vec<&str> = outcome
+            .lines
+            .iter()
+            .filter_map(|l| l.strip_prefix("posix-procs: free: "))
+            .filter(|l| *l != "done")
+            .collect();
+        if !broken {
+            if got != WANT {
+                return Err(format!("posix-procs free: {got:?}, expected {WANT:?}"));
+            }
+            println!("posix-procs free: {got:?}: ok");
+        } else {
+            // The record keeps its own level; each path through the service runs at its base.
+            const BROKEN: [&str; 4] = [
+                "spawn base 32 priority 32",
+                "fork base 32 priority 32",
+                "fork-exec base 32 priority 32",
+                "exec base 32 priority 32",
+            ];
+            if !got.contains(&WANT[0]) || BROKEN.iter().any(|w| !got.contains(w)) {
+                return Err(format!("posix-procs free: the break is missed: {got:?}"));
+            }
+            println!("posix-procs free: break-child-free is caught: {got:?}");
+        }
+    }
+    Ok(())
 }
 
 fn posix_procs_probe(machine: &qemu::Machine) -> Result<(), String> {
@@ -11516,7 +11831,16 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 /// writes 4096 bytes whole (#1112) and batch 65 the parent is 582 pages, measured
 /// with `process-steps 4` (582 passes with six, fails with five) and
 /// `process-steps 7`: six pages over the 576.
-const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 6;
+/// With the core dumper (#1001) the first process of the names workload, which
+/// pays for the code of the static `posix-procs`, holds 11 pages more of it:
+/// code 229 to 236, read-only data 54 to 58 (measured on d681677b8 and the
+/// branch, where the base parent is 577 pages). 588 are twelve pages over the
+/// 576.
+const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 12;
+/// The most pages of a process of the names workload whose program's code is
+/// there already: every process after the first. A core dumper maps nothing
+/// in a process with no dumps on.
+const SNAPSHOT_SHARED_CODE_PAGES: u64 = 280;
 
 /// Published concurrent snapshots must preserve the part's memory reserve.
 fn check_process_memory_reserve(lines: &[String]) -> Result<(), String> {
@@ -11528,6 +11852,20 @@ fn check_process_memory_reserve(lines: &[String]) -> Result<(), String> {
             || line.starts_with("posix-procs: names capacity memory:");
         names_workload |= line.starts_with("posix-procs: names workload memory:");
         names_capacity |= capacity;
+        if let Some(tail) = line.strip_prefix("posix-procs: names worker memory: process ") {
+            let mut words = tail.split([' ', ',']).filter(|w| !w.is_empty());
+            let process = words.next().and_then(|w| w.parse::<u64>().ok());
+            let pages = words.next().and_then(|w| w.parse::<u64>().ok());
+            let (Some(process), Some(pages)) = (process, pages) else {
+                return Err(format!("malformed process memory snapshot: {line}"));
+            };
+            if process > 0 && pages > SNAPSHOT_SHARED_CODE_PAGES {
+                return Err(format!(
+                    "process memory snapshot exceeds its checked budget: {line}"
+                ));
+            }
+            continue;
+        }
         let (used, quota) = if line.starts_with("posix-procs: names quota:") {
             let number = |tag| qemu::number_after(std::slice::from_ref(line), tag);
             let (Some(quota), Some(used), Some(remaining), Some(refused), Some(ordinary)) = (
@@ -12079,6 +12417,274 @@ fn sporadic_probe() -> Result<(), String> {
         qemu::expect_marker(&output, marker)?;
     }
     println!("sporadic-probe: ok");
+    Ok(())
+}
+
+/// Runs the guest of the core probe on `programs` with `cpus` CPUs (0: the
+/// usual one) and returns its lines and the program its children run.
+fn core_run(
+    programs: &'static [ImageProgram],
+    image: &'static str,
+    cpus: usize,
+) -> Result<(qemu::Outcome, PathBuf), String> {
+    libc_so()?;
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image(image, programs, BOOT_PROFILE)?;
+    let output = core_boot(&kernel, &image, cpus, &[], "init: posix-procs ended")?;
+    let exe = root()
+        .join("target/aarch64-unknown-none")
+        .join(BOOT_PROFILE.dir())
+        .join("core-probe");
+    Ok((output, exe))
+}
+
+fn core_boot(
+    kernel: &Artifacts,
+    image: &Path,
+    cpus: usize,
+    more: &[String],
+    end: &str,
+) -> Result<qemu::Outcome, String> {
+    let run = || {
+        let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(image));
+        cmd.args(qemu::HEADLESS).args(more);
+        run_until(cmd, Duration::from_secs(240), Some(end), &kernel.elf)
+    };
+    if cpus > 0 {
+        qemu::on_cpus(cpus, run)
+    } else {
+        run()
+    }
+}
+
+/// The dumps the console of a run holds, each written for its owner alone:
+/// (PID, file, core).
+type Dumps = Vec<(u32, PathBuf, Vec<u8>)>;
+
+fn core_dumps(output: &qemu::Outcome) -> Result<Dumps, String> {
+    core_dump::from_log(&output.lines.join("\n"))
+        .into_iter()
+        .map(|(pid, dump)| {
+            let core = dump.map_err(|e| format!("core-probe: the dump of {pid}: {e}"))?;
+            let path = root().join(format!("target/core/probe.{pid}"));
+            core_dump::write(&path, &core)?;
+            Ok((pid, path, core))
+        })
+        .collect()
+}
+
+/// One dump as the check reads it: the backtraces a debugger shows, the
+/// number of threads and how many of them stand without registers.
+struct Seen {
+    text: String,
+    threads: usize,
+    blank: usize,
+}
+
+fn core_backtraces(output: &qemu::Outcome, exe: &Path) -> Result<Vec<Seen>, String> {
+    let mut seen = Vec::new();
+    for (pid, path, core) in core_dumps(output)? {
+        let process = debug_target::read(&core).ok_or("core-probe: a dump is no ELF core")?;
+        // The program of a dynamic process lies with those of libc.so.
+        let (exe, library) = if process.base == 0 {
+            (exe.to_path_buf(), None)
+        } else {
+            let library = root().join(debug_target::LIBRARY);
+            let elf = std::fs::read(&library).map_err(|e| format!("{}: {e}", library.display()))?;
+            if debug_target::code_of(&elf) != process.library_code {
+                return Err("core-probe: the dump names another build of libc.so".to_owned());
+            }
+            let first = debug_target::first_address(&elf).ok_or("core-probe: libc.so")?;
+            (
+                root().join("target/libc-so/probes/core-so"),
+                Some((library, process.base - first)),
+            )
+        };
+        if !debug_target::same_code(&exe, process.program_code) {
+            return Err(format!(
+                "core-probe: the dump of {pid} names another build than {}",
+                exe.display()
+            ));
+        }
+        let library = library.as_ref().map(|(p, slide)| (p.as_path(), *slide));
+        let out = core_dump::open(&path, &exe, library, true)?
+            .output()
+            .map_err(|e| format!("core-probe: the debugger: {e}"))?;
+        let text = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        println!(
+            "core-probe: process {pid}: {} bytes, {} threads\n{text}",
+            core.len(),
+            process.threads.len()
+        );
+        seen.push(Seen {
+            text,
+            threads: process.threads.len(),
+            blank: process.threads.iter().filter(|t| t.pc == 0).count(),
+        });
+    }
+    Ok(seen)
+}
+
+/// The dumps of the probe, in the order its cases run: the functions each
+/// backtrace names, the threads and those without registers.
+const CORE_EXPECTED: [(&str, &[&str], usize, usize); 5] = [
+    (
+        "three threads",
+        &[
+            "probe_crash",
+            "probe_outer",
+            "with_threads",
+            "probe_waiter",
+            "probe_spinner",
+        ],
+        3,
+        0,
+    ),
+    ("abort", &["abort", "probe_abort", "by_abort", "main"], 1, 0),
+    ("stack overflow", &["probe_overflow"], 1, 0),
+    (
+        "held critical section",
+        &["probe_crash", "probe_outer"],
+        2,
+        1,
+    ),
+    ("libc.so", &["abort", "so_abort", "main"], 1, 0),
+];
+
+fn core_check(dumps: &[Seen]) -> Result<(), String> {
+    if dumps.len() != CORE_EXPECTED.len() {
+        return Err(format!(
+            "core-probe: {} dumps of {}",
+            dumps.len(),
+            CORE_EXPECTED.len()
+        ));
+    }
+    for (seen, (dump, names, threads, blank)) in dumps.iter().zip(CORE_EXPECTED) {
+        for name in names {
+            if !seen.text.contains(name) {
+                return Err(format!(
+                    "core-probe: {dump}: no frame of {name} in a backtrace"
+                ));
+            }
+        }
+        if (seen.threads, seen.blank) != (threads, blank) {
+            return Err(format!(
+                "core-probe: {dump}: {} threads with {} without registers, of {threads} and {blank}",
+                seen.threads, seen.blank
+            ));
+        }
+    }
+    Ok(())
+}
+
+const CORE_MARKERS: [&str; 19] = [
+    "core-probe: no core by default ok",
+    "core-probe: core file of 3 threads ok",
+    "core-probe: a core within RLIMIT_CORE ok",
+    "core-probe: a limit inherited through exec ok",
+    "core-probe: core of a process with no memory left ok",
+    "core-probe: a limit inherited through fork and posix_spawn ok",
+    "core-probe: no core after setuid ok",
+    "core-probe: core of a user's own program ok",
+    "core-probe: no core of a program its caller cannot read ok",
+    "core-probe: no core of a set-ID program ok",
+    "core-probe: core from a handler on the least stack ok",
+    "core-probe: no core into a pipe ok",
+    "core-probe: two crashes at once ok",
+    "core-probe: core on the console ok",
+    "core-probe: core of abort ok",
+    "core-probe: core of a stack overflow ok",
+    "core-probe: core past a held critical section ok",
+    "core-probe: core of a program with libc.so ok",
+    "core-probe: ok",
+];
+
+fn core_passed(output: &qemu::Outcome) -> Result<(), String> {
+    qemu::expect_marker(
+        output,
+        "init: posix-procs ended: exit code 0, not restarted",
+    )?;
+    for marker in CORE_MARKERS {
+        qemu::expect_marker(output, marker)?;
+    }
+    Ok(())
+}
+
+/// The case of /data: a core goes there by default.
+fn core_probe_data() -> Result<(), String> {
+    libc_so()?;
+    let image = write_boot_image_files(
+        "boot-core-data.img",
+        &CORE_DATA_PROGRAMS,
+        BOOT_PROFILE,
+        &[],
+        Vec::new(),
+    )?;
+    let kernel = probe_kernel(&CORE_DATA_PROGRAMS)?;
+    let disk = std::env::temp_dir().join(format!("stafeto-core-{}.img", unique_id()));
+    data_image::make_posix_volume(&disk, 64 << 20)?;
+    let output = core_boot(
+        &kernel,
+        &image,
+        0,
+        &qemu::store(&disk, None),
+        "init: posix-data ended: ",
+    );
+    let _ = std::fs::remove_file(&disk);
+    let output = output?;
+    for marker in [
+        "core-probe: core under /data ok",
+        "init: posix-data ended: exit code 0",
+    ] {
+        qemu::expect_marker(&output, marker)?;
+    }
+    Ok(())
+}
+
+/// `cargo xtask core-probe`: children of a C program crash. Who leaves a
+/// core and who none, the status the parent gets, where the core goes, and
+/// the dumps on the console in the host's debugger with every thread's
+/// backtrace; then the same on several CPUs, and with /data.
+fn core_probe() -> Result<(), String> {
+    core_dump::debugger()?;
+    let (output, exe) = core_run(&CORE_PROGRAMS, "boot-core.img", 0)?;
+    core_passed(&output)?;
+    core_check(&core_backtraces(&output, &exe)?)?;
+    let (output, _) = core_run(&CORE_PROGRAMS, "boot-core.img", SMP_CPUS)?;
+    core_passed(&output)?;
+    core_probe_data()?;
+    println!("core-probe: ok");
+    Ok(())
+}
+
+/// The layer that leaves the other threads out of a core, and the one that
+/// dumps a process which changed its user, must each fail the probe.
+fn core_probe_breaks() -> Result<(), String> {
+    core_dump::debugger()?;
+    let (output, exe) = core_run(&CORE_BREAK_PROGRAMS, "boot-core-break.img", 0)?;
+    match core_check(&core_backtraces(&output, &exe)?) {
+        Err(why) if why.contains("probe_waiter") => {
+            println!("core-probe breaks: break-core-one-thread fails ({why}), as it must");
+        }
+        other => {
+            return Err(format!(
+                "core-probe breaks: break-core-one-thread was not caught: {other:?}"
+            ));
+        }
+    }
+    let (output, _) = core_run(&CORE_CREDENTIALS_BREAK_PROGRAMS, "boot-core-break.img", 0)?;
+    let passed = |marker: &str| output.lines.iter().any(|line| line.contains(marker));
+    if !passed("core-probe: a core within RLIMIT_CORE ok")
+        || !passed("core-probe: check failed")
+        || passed("core-probe: no core after setuid ok")
+    {
+        return Err("core-probe breaks: break-core-credentials was not caught".to_owned());
+    }
+    println!("core-probe breaks: break-core-credentials fails the case after setuid, as it must");
     Ok(())
 }
 
@@ -14051,6 +14657,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-tty-control-steps", posix_tty_control_steps),
         job("posix-tty-steps", || posix_tty_probe(false, true)),
         job("relibc-hello", relibc_hello_probe),
+        job("core-probe", core_probe),
+        job("core-probe breaks", core_probe_breaks),
         job("relibc-threads", || relibc_threads_probe(&qemu::VIRT)),
         job("relibc-threads breaks", relibc_threads_lazy_breaks),
         job("cxx-probe", || cxx_probe::probe(&qemu::VIRT)),
@@ -14062,6 +14670,10 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-files", posix_files_probe),
         job("posix-files steps", || posix_files_run(true)),
         job("posix-procs", || posix_procs_probe(&qemu::VIRT)),
+        job("posix-procs kept-break", || {
+            posix_procs_kept_break(&qemu::VIRT)
+        }),
+        job("posix-procs free", || posix_procs_free(&qemu::VIRT)),
         // The probes of faults, signals and mprotect on the Cortex-A53 with
         // the kernel entered at EL2, as on the PinePhone.
         job("posix-procs EL2", || posix_procs_probe(&qemu::VIRT_EL2)),
@@ -14104,6 +14716,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // `budget-breaks` runs the kernel and init breaks and the images in which a service binds
         // no budget, each of which the gates must fail.
         job("service-budget", || service_budget::run(&[])),
+        // The probe of the time budgets on one CPU and on four: the breaks below
+        // judge a broken kernel alone.
+        job("budget-hog", || budget_hog::run(&[])),
         // One job for each part of `budget-breaks`, so that a run can put them in its pool.
         job(budget_hog::PARTS[0].0, budget_hog::PARTS[0].1),
         job(budget_hog::PARTS[1].0, budget_hog::PARTS[1].1),
@@ -14114,6 +14729,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job(budget_hog::PARTS[6].0, budget_hog::PARTS[6].1),
         job(budget_hog::PARTS[7].0, budget_hog::PARTS[7].1),
         job(budget_hog::PARTS[8].0, budget_hog::PARTS[8].1),
+        job(budget_hog::PARTS[9].0, budget_hog::PARTS[9].1),
         job("posix-poll", posix_poll_probe),
         job("posix-poll breaks", posix_poll_breaks),
         job("posix-resources breaks 1", || posix_resources_breaks(0)),
@@ -14202,8 +14818,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("its lpis", its_lpis),
         job("its breaks", its_breaks),
         job("seed breaks", seed_breaks),
-        job("cmd queue break", cmd_queue_break),
-        job("smp 4 stacks", smp_stacks),
+        job("cmd queue break", smp_stacks::cmd_queue_break),
+        job("smp 4 stacks", smp_stacks::smp_stacks),
         job("device tree", device_tree::run),
         job("pi5 ssh", || pi5_ssh::run(&[])),
         job("console strip break", console_strip_break),
@@ -14304,6 +14920,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("bad tables", bad_tables_are_refused),
         job("init end off", init_end_off),
         job("init end reset", init_end_reset),
+        job("watchdog probe", watchdog_probe::probes),
+        job("watchdog breaks", watchdog_probe::breaks),
         job("power button", || power_button(&qemu::VIRT)),
         job("power button seen break", power_button_seen_break),
         job("power button GICv3", || power_button(&qemu::VIRT_V3)),
@@ -14799,6 +15417,13 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("net-wget", || {
             net_wget::probe(&qemu::VIRT, net_wget::Mode::Normal)
         }),
+        // The time from an NTP server of the host: BusyBox `ntpd` leaves a silent or wrong
+        // server alone, steps the first time and slews after it with no reading that goes
+        // back, and absolute waits keep to the calendar. Also in the group `net`.
+        job("net-ntp", net_ntp::probe),
+        // The publication of the time page with 5 ms in the middle: no reading goes back with
+        // the check of the counter, and one must without it.
+        job("net-ntp breaks", net_ntp::breaks),
         // The boot script of EC2: the key of the instance from a fake of the metadata
         // service (IMDSv2) on the host, written for the SSH server. Also in the group `net`.
         job("net-ec2-key", || net_ec2_key::probe(&qemu::VIRT)),
@@ -15068,8 +15693,10 @@ fn host_tests() -> Result<(), String> {
         "tools/test_nginx_answer.py",
         "tools/test_linux_guest.py",
         "tools/test_otlp_receiver.py",
+        "tools/test_ntpd_limits.py",
         "tools/test_netfetch.py",
         "tools/test_cport_fetch.py",
+        "tools/test_buildlog.py",
     ] {
         run_cmd(
             Command::new("python3")
@@ -15104,6 +15731,10 @@ fn host_tests() -> Result<(), String> {
         "test",
         "--package",
         "otlp",
+        "--package",
+        "otlp-metrics",
+        "--package",
+        "gdbproto",
         "--package",
         "traced",
         "--package",
@@ -15144,6 +15775,8 @@ fn host_tests() -> Result<(), String> {
         "posix-signal-queue",
         "--package",
         "entries",
+        "--package",
+        "elfcore",
         "--package",
         "console-line",
         "--package",
@@ -16494,12 +17127,21 @@ fn detail_holds(m: &qemu::Machine) -> Result<(), String> {
     let mut errors = Vec::new();
     let mut maximum = 0;
     for (kind, (a, b)) in base.into_iter().zip(detail).enumerate() {
-        maximum = maximum.max(a.abs_diff(b));
-        if (a == 0) != (b == 0) || a.abs_diff(b) > 16 {
+        // Detail code inside a hold makes it longer. A shorter one says that the plain run took a
+        // rarer path; it is printed, and fails when the two runs no longer look alike.
+        maximum = maximum.max(b.saturating_sub(a));
+        let shorter = a.saturating_sub(b);
+        if shorter > 16 {
+            println!(
+                "OBJ hold shorter with detail: {}: {a} -> {b}",
+                obj_kind_name(kind)
+            );
+        }
+        if (a == 0) != (b == 0) || b.saturating_sub(a) > 16 || shorter > 64 {
             errors.push(format!("{}: {a} -> {b}", obj_kind_name(kind)));
         }
     }
-    println!("OBJ hold difference: maximum {maximum} of 16 instructions");
+    println!("OBJ hold growth with detail: maximum {maximum} of 16 instructions");
     if errors.is_empty() {
         result.map(drop)
     } else {
@@ -16660,6 +17302,14 @@ fn measured_tests(
         | Variant::TestDmaPinNoRef
         | Variant::TestDmaPinWindow
         | Variant::TestDmaPinTwice
+        | Variant::WdogNoCheckTest
+        | Variant::WdogFeedIgnoredTest
+        | Variant::WdogNoSuspectTest
+        | Variant::WdogNoLastTest
+        | Variant::WdogFeedRevivesTest
+        | Variant::WdogNoRightTest
+        | Variant::WdogOneCpuTest
+        | Variant::WdogDecideOnlyTest
         | Variant::TestRefundAfterQuota
         | Variant::TestRefundTwice
         | Variant::TestLazyRights
@@ -16725,6 +17375,9 @@ fn obj_kind_name(kind: usize) -> String {
         "mem_commit",
     ];
     match kind {
+        // The call watchdog has the kind of the retired call 29
+        // (obj::CALL_WATCHDOG).
+        29 => "watchdog".to_owned(),
         0..40 => abi::Call::from_number(kind as u16)
             .map_or_else(|| format!("call {kind}"), |c| format!("{c:?}")),
         _ => ENTRIES
@@ -17149,7 +17802,8 @@ const SMP_PROBE_LINES: [&str; 14] = [
 /// the checks of OBJ (`Variant::SmpChecks`); `checks` alone runs just that.
 fn smp_probes(only: Option<&String>) -> Result<(), String> {
     if only.map(String::as_str) == Some("checks") {
-        return init_tests_in(Variant::SmpChecks, &qemu::VIRT_V3, false, SMP_CPUS).map(drop);
+        init_tests_in(Variant::SmpChecks, &qemu::VIRT_V3, false, SMP_CPUS)?;
+        return smp_check::idle_probe(SMP_CPUS);
     }
     if let Some(name) = only {
         let m = qemu::machine(Some(name))?;
@@ -17170,6 +17824,7 @@ fn smp_probes(only: Option<&String>) -> Result<(), String> {
         init_tests_on(m, false, SMP_CPUS)?;
     }
     init_tests_in(Variant::SmpChecks, &qemu::VIRT_V3, false, SMP_CPUS)?;
+    smp_check::idle_probe(SMP_CPUS)?;
     smp_test_breaks()
 }
 
@@ -17242,100 +17897,6 @@ fn smp_cpu_on() -> Result<(), String> {
     }
     println!("smp boot with CPU_ON refused for one CPU: three CPUs, ok");
     Ok(())
-}
-
-/// `cargo xtask smp-stacks`, on four CPUs: the stacks of the other CPUs are
-/// taken from RAM at boot. CPU 1 recurses until its stack overflows (a kernel
-/// built with `cpu1-overflow-probe`): the guard page stops it, and the report
-/// names the stack of CPU 1. A kernel that finds no memory for the stack of
-/// CPU 3 (`cpu-stack-refused`) says so in one line and goes on with three
-/// CPUs. With the guard page mapped (`break-cpu-guard`) the kernel test of the
-/// stacks fails and no other.
-fn smp_stacks() -> Result<(), String> {
-    let a = build(Variant::CpuOverflowProbe)?;
-    let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
-    cmd.args(["-smp", &SMP_CPUS.to_string()]);
-    cmd.args(qemu::HEADLESS);
-    let o = run_until(cmd, BOOT_TIMEOUT, None, &a.elf)?;
-    qemu::expect_powered_off(&o)?;
-    let nm = stdout_of(
-        Command::new(llvm_tool("llvm-nm")?)
-            .args(["--defined-only"])
-            .arg(&a.elf),
-    )?;
-    let boot_top = nm
-        .lines()
-        .find_map(|l| l.strip_suffix(" boot_stack_top"))
-        .and_then(|l| l.split_whitespace().next())
-        .and_then(|hex| u64::from_str_radix(hex, 16).ok())
-        .ok_or("boot_stack_top is not in the ELF file")?;
-    // CPU 1's stack is the upper 64 KiB of the first slot of 128 KiB.
-    let (bottom, top) = (boot_top + 0x1_0000, boot_top + 0x2_0000);
-    let range = format!("(kernel stack {bottom:#x}..{top:#x})");
-    let line = o
-        .lines
-        .iter()
-        .find(|l| l.starts_with("kernel stack overflow"))
-        .ok_or("no report of a stack overflow")?;
-    let sp = line
-        .split_once("at SP 0x")
-        .and_then(|(_, rest)| rest.split_whitespace().next())
-        .and_then(|hex| u64::from_str_radix(hex, 16).ok())
-        .ok_or_else(|| format!("no SP in: {line}"))?;
-    if !line.contains(&range) || !(bottom - 0x1000..bottom + 0x200).contains(&sp) {
-        return Err(format!("the overflow is not that of CPU 1 {range}: {line}"));
-    }
-    println!("smp stacks: the guard page stops the overflow of CPU 1, ok");
-
-    // A read of the guard page with room left on the stack: the report names
-    // the CPU whose stack it is.
-    let named = "kernel stack overflow: the guard page of CPU 1's stack at";
-    for (variant, want) in [
-        (Variant::CpuGuardProbe, true),
-        (Variant::CpuGuardName, false),
-    ] {
-        let a = build(variant)?;
-        let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
-        cmd.args(["-smp", &SMP_CPUS.to_string()]);
-        cmd.args(qemu::HEADLESS);
-        let o = run_until(cmd, BOOT_TIMEOUT, None, &a.elf)?;
-        qemu::expect_powered_off(&o)?;
-        if o.lines.iter().any(|l| l.starts_with(named)) != want {
-            return Err(format!("`{named}` in the report: expected {want}"));
-        }
-    }
-    println!("smp stacks: the guard page of CPU 1 is named, and the break is caught, ok");
-
-    let a = build(Variant::CpuStackRefused)?;
-    let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
-    cmd.args(["-smp", &SMP_CPUS.to_string()]);
-    cmd.args(qemu::HEADLESS);
-    let o = run_until(cmd, BOOT_TIMEOUT, Some(SHELL_CONNECTED), &a.elf)?;
-    qemu::expect_stopped_on(&o, SHELL_CONNECTED)?;
-    for want in [
-        "smp        no memory for the stacks of other CPUs: 1 left out",
-        "sgi        3 CPUs, all 6 pairs: ping and pong ok",
-    ] {
-        if !o.lines.iter().any(|l| l == want) {
-            return Err(format!("the boot has no line `{want}`"));
-        }
-    }
-    println!("smp stacks: a CPU with no memory for its stack is left out, ok");
-
-    let a = build(Variant::TestCpuGuard)?;
-    let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
-    cmd.args(["-smp", &SMP_CPUS.to_string()]);
-    cmd.args(qemu::HEADLESS);
-    let o = run_until(cmd, TEST_TIMEOUT, None, &a.elf)?;
-    let r = qemu::parse_report(&o.lines);
-    match r.failed.as_slice() {
-        [(name, why)] if name == "other_cpus_have_stacks_only_when_present" => {
-            println!("smp stacks: a mapped guard page is caught ({why})");
-            Ok(())
-        }
-        [] => Err("the break (a mapped guard page) passed the kernel tests".into()),
-        other => Err(format!("the break failed other tests: {other:?}")),
-    }
 }
 
 /// A check that fails on CPU 1 (a kernel built with `cpu1-check-probe`) must
@@ -18024,7 +18585,7 @@ fn init_tests_in(
         .iter()
         .filter(|l| l.starts_with("process fault: "))
         .count();
-    let made = CHILD_FAULTS - usize::from(hvf) + if cpus > 1 { 1 + SMP_END_FAULTS } else { 0 };
+    let made = test_init_faults(hvf, cpus);
     if faults != made {
         return Err(format!(
             "{faults} process fault lines; the test init makes {made}"
@@ -18810,6 +19371,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "rp1/break-rp1-live",
     "rp1/probe-rp1-cycle",
     "rp1/probe-rp1-follow",
+    "posix-clock-service/publish-delay",
+    "posix-clock-service/break-publish-late",
     "gem/break-no-clean",
     "gem/break-no-invalidate-before",
     "gem/break-no-invalidate-after",
@@ -18819,6 +19382,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "gem/break-link-unchecked",
     "gem/break-speed-kept",
     "gem/break-msix-not-opened",
+    "netd/break-idle-no-fence",
     "netd/break-gem-no-held",
     "netd/break-gem-missed-reset",
     "netd/break-gem-no-watchdog",
@@ -18850,6 +19414,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/break-no-start-watch",
     "posix-shared-probe/input-probe",
     "posix-process-service/adoption-refusals",
+    "posix-process-service/break-child-kept",
     "posix-abi/rtbench",
     "init/cost",
     "netd/profile",
@@ -18987,6 +19552,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/break-consumer-share-over-budget",
     "netd/break-switch-timer-cancel",
     "netd/break-epoch-unconfirmed",
+    "netd/break-net-bytes-consumer",
     "netd/switch-period-trace",
     "layerd/probe-slow-copy",
     "layerd/break-layerd-copy-full-starting",
@@ -19009,6 +19575,10 @@ fn ci_lints() -> Result<(), String> {
         "clippy",
         "--package",
         "otlp",
+        "--package",
+        "otlp-metrics",
+        "--package",
+        "gdbproto",
         "--package",
         "pbw",
         "--package",
@@ -19047,6 +19617,8 @@ fn ci_lints() -> Result<(), String> {
         "posix-signal-queue",
         "--package",
         "entries",
+        "--package",
+        "elfcore",
         "--package",
         "console-line",
         "--package",
@@ -19275,6 +19847,42 @@ fn ci_lints() -> Result<(), String> {
         "-D",
         "warnings",
     ]));
+    // The probes of the kernel's watchdog over init (xtask watchdog).
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "init",
+        "--features",
+        "wdog-arm-hang,wdog-arm-panic,wdog-arm-off,wdog-arm-block,end-panic",
+        "--target",
+        PROGRAM_TARGET,
+        "--",
+        "-D",
+        "warnings",
+    ]));
+    // The feed of the watchdog, its probes and their planted faults.
+    for features in [
+        "watchdog",
+        "unarmed-mark",
+        "break-wdog-low-slot",
+        "break-wdog-feed-thread",
+        "break-wdog-stop-unfed,table-power-button",
+        "break-wdog-arm-first,table-cycle",
+        "break-wdog-no-retry,watchdog",
+    ] {
+        failed.lint(cargo().args([
+            "clippy",
+            "--package",
+            "init",
+            "--features",
+            features,
+            "--target",
+            PROGRAM_TARGET,
+            "--",
+            "-D",
+            "warnings",
+        ]));
+    }
     failed.lint(cargo().args([
         "clippy",
         "--package",
@@ -19297,6 +19905,8 @@ fn ci_lints() -> Result<(), String> {
         "relibc-hello",
         "--package",
         "relay-probe",
+        "--package",
+        "core-probe",
         "--package",
         "relibc-threads",
         "--package",
@@ -19440,7 +20050,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials",
         "--target",
         PROGRAM_TARGET,
         "--",
@@ -19480,6 +20090,18 @@ fn ci_lints() -> Result<(), String> {
             "clippy::undocumented_unsafe_blocks",
         ]));
     }
+    // The deliberate break of the debugger's protocol builds.
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "gdbproto",
+        "--all-targets",
+        "--features",
+        "break-gdb-page",
+        "--",
+        "-D",
+        "warnings",
+    ]));
     // The diagnosis feature of the teardown (STAFETO_TEARDOWN_TRACE) builds.
     failed.lint(cargo().args([
         "clippy",
@@ -20348,9 +20970,19 @@ mod tests {
             format!("posix-procs: names capacity memory: {used} pages, quota {quota} pages")
         };
         assert!(check_process_memory_reserve(&[workload(90, 100)]).is_ok());
+        // A process after the first one finds its code there.
+        let worker = |process, pages| {
+            format!(
+                "posix-procs: names worker memory: process {process}, {pages} pages, seven stacks 65536 bytes"
+            )
+        };
+        let with = |line| check_process_memory_reserve(&[workload(90, 100), line]);
+        assert!(with(worker(0, 594)).is_ok());
+        assert!(with(worker(1, 280)).is_ok());
+        assert!(with(worker(1, 281)).is_err());
         // Nine tenths of the quota and SNAPSHOT_BUDGET_GROWTH_PAGES pages more.
-        assert!(check_process_memory_reserve(&[workload(96, 100)]).is_ok());
-        assert!(check_process_memory_reserve(&[workload(97, 100)]).is_err());
+        assert!(check_process_memory_reserve(&[workload(192, 200)]).is_ok());
+        assert!(check_process_memory_reserve(&[workload(193, 200)]).is_err());
         assert!(check_process_memory_reserve(&[workload(0, 0)]).is_err());
         assert!(check_process_memory_reserve(&[]).is_err());
         assert!(check_process_memory_reserve(&[boundary(99, 100)]).is_err());
@@ -23063,6 +23695,44 @@ mod entropy_in_images_tests {
             .map_or(&[][..], |p| p.3)
     }
 
+    /// Every image that ships, or that the release has, arms the watchdog: those of the lists
+    /// below, without a line of their own.
+    #[test]
+    fn every_image_that_ships_arms_the_watchdog() {
+        let shipped: [(&str, &[ImageProgram]); 7] = [
+            ("BOOT_PROGRAMS", &BOOT_PROGRAMS),
+            ("aws_programs", aws_programs()),
+            ("aws_qemu_programs", aws_qemu_programs()),
+            ("aws_vpn::PROGRAMS", &crate::aws::vpn_image::PROGRAMS),
+            (
+                "base_image::programs",
+                crate::base_image::programs(crate::base_image::BASE_IMAGE),
+            ),
+            (
+                "base_image::memory_programs",
+                crate::base_image::memory_programs(),
+            ),
+            ("pi5::shell_net_programs", crate::pi5::shell_net_programs()),
+        ];
+        for (name, programs) in shipped {
+            assert!(
+                crate::armed::is_armed(&crate::armed::arm(programs)),
+                "{name}: {:?}",
+                init_features(programs)
+            );
+        }
+        // The probes of the kernel's end and of the tables arm nothing.
+        for features in [
+            &["end-panic"][..],
+            &["wdog-arm-hang"],
+            &["table-never-policy", "never-policy-probe"],
+            &["table-svc"],
+            &["table-busybox-dialog"],
+        ] {
+            assert!(!crate::armed::ships(features), "{features:?}");
+        }
+    }
+
     /// The features of init that belong to probes alone: the short silence before a reset, the
     /// tables of the probes of the watchdog and each `break-*`.
     fn is_probe_feature_of_init(feature: &str) -> bool {
@@ -23219,5 +23889,20 @@ mod lint_tests {
                 "{feature}: add {package} to SERVICE_LINT_PACKAGES or lint it apart"
             );
         }
+    }
+}
+#[cfg(test)]
+mod test_init_faults_tests {
+    use super::test_init_faults;
+
+    /// The unmap probe faults once on each CPU past the first (tests/init/src/smp.rs), so a
+    /// count made for two CPUs refuses a run on four.
+    #[test]
+    fn the_fault_lines_of_the_test_init_grow_with_the_cpus() {
+        assert_eq!(test_init_faults(false, 1), 13);
+        assert_eq!(test_init_faults(true, 1), 12);
+        assert_eq!(test_init_faults(false, 2), 18);
+        assert_eq!(test_init_faults(false, 4), 20);
+        assert_eq!(test_init_faults(false, 8), 24);
     }
 }

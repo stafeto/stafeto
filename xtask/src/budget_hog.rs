@@ -456,10 +456,11 @@ pub type Part = fn() -> Result<(), String>;
 /// The parts of `budget-breaks`, each a job of its own in a run of `ci` (they share no state, so a
 /// run puts them in its pool and the longest ones start first): the name of the job and what it
 /// runs. `breaks` runs them all, in this order.
-pub const PARTS: [(&str, Part); 9] = [
+pub const PARTS: [(&str, Part); 10] = [
     ("budget-breaks probes", probe_breaks),
     ("budget-breaks kernels", kernel_breaks),
-    ("budget-breaks host tests", host_breaks),
+    (HOST_PARTS[0], host_breaks_kcore),
+    (HOST_PARTS[1], host_breaks_rest),
     ("budget-breaks stint", stint_visit_break),
     ("budget-breaks log-wake", crate::log_quiet::breaks),
     ("budget-breaks lent", lent_breaks),
@@ -472,9 +473,10 @@ pub const PARTS: [(&str, Part); 9] = [
 /// no `-icount`, which waits for a silence): a run of `ci` gives it the quiet lane.
 pub const UNBOUND_PART: &str = "budget-breaks unbound";
 
-/// The part of `budget-breaks` that only runs the host tests of crates with a break: a run of `ci`
-/// gives it to the stream of the host, beside the guests.
-pub const HOST_PART: &str = "budget-breaks host tests";
+/// The parts of `budget-breaks` that only run the host tests of crates with a break: a run of
+/// `ci` gives them to the stream of the host, beside the guests. Two parts of about the same
+/// time, so that two shares of a run on GitHub take them.
+pub const HOST_PARTS: [&str; 2] = ["budget-breaks host tests", "budget-breaks host tests 2"];
 
 /// `cargo xtask budget-breaks`: the probe fails on each kernel with a
 /// break, the kernel tests fail the test of the level of a process on the
@@ -492,28 +494,41 @@ pub fn breaks() -> Result<(), String> {
 
 /// The budget probe on each kernel with a break in the budgets.
 fn probe_breaks() -> Result<(), String> {
-    for (variant, what) in [
-        (Variant::BudgetOff, "a bind that binds nothing"),
+    for (variant, what, words) in [
+        (
+            Variant::BudgetOff,
+            "a bind that binds nothing",
+            "us in a window of 1 ms: over ",
+        ),
         (
             Variant::BudgetSlotKeeps,
             "a boost of a notification that outlives the budget",
+            "the boost of a notification outlived the budget",
         ),
-        (Variant::BudgetRefill, "a replenishment that never applies"),
+        (
+            Variant::BudgetRefill,
+            "a replenishment that never applies",
+            "its budget did not come back",
+        ),
         (
             Variant::BudgetKeepLevel,
             "a thread that keeps its level when its budget is gone",
+            "us in a window of 1 ms: over ",
         ),
         (
             Variant::BudgetForgiveLoan,
             "a server whose work for a client is not lent to it",
+            "its work was not lent to the client",
         ),
         (
             Variant::BudgetNoQueueLift,
             "a request that queues behind a server without a budget and does not lift it",
+            "the request that queued did not lift it",
         ),
         (
             Variant::BudgetOverrunSilent,
             "an overrun that posts nothing to the budget's place",
+            "the place of the hog's budget got",
         ),
     ] {
         // On four CPUs, so that the loan phase with the service on another
@@ -526,10 +541,9 @@ fn probe_breaks() -> Result<(), String> {
         } else {
             1
         };
-        match probe(variant, cpus).and_then(|n| verdict(&n, cpus)) {
-            Err(e) => println!("budget-breaks: {what} is caught ({e})"),
-            Ok(()) => return Err(format!("the break ({what}) passed the probe")),
-        }
+        let result = probe(variant, cpus).and_then(|n| verdict(&n, cpus));
+        let e = crate::caught::probe(result, what, words)?;
+        println!("budget-breaks: {what} is caught ({e})");
     }
     Ok(())
 }
@@ -551,6 +565,26 @@ fn kernel_breaks() -> Result<(), String> {
             Variant::BudgetNoQueueLiftTest,
             "a_request_that_queues_lifts_a_demoted_server_of_its_cpu",
             "a request that queues and does not lift the server",
+        ),
+        (
+            Variant::BudgetBlockedNoEventTest,
+            "a_budget_that_runs_out_in_a_send_is_replenished_while_the_client_waits",
+            "a budget that runs out in a send and sets no replenishment event",
+        ),
+        (
+            Variant::RequeueNoHolderLiftTest,
+            "a_replenished_client_in_the_queue_lifts_the_holder",
+            "a sender that rises in the queue and lifts no holder",
+        ),
+        (
+            Variant::LiftNoRiseTest,
+            "a_lift_over_a_cycle_between_two_cpus_ends",
+            "a lift that goes round a cycle of two CPUs",
+        ),
+        (
+            Variant::FireLiftWeightTest,
+            "a_thread_at_63_runs_between_the_firings_of_budgets",
+            "a portion of firings that takes more than one budget",
         ),
         (
             Variant::BudgetOverrunSilentTest,
@@ -629,21 +663,30 @@ fn kernel_breaks() -> Result<(), String> {
         ),
     ] {
         let a = build(variant)?;
-        let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
+        // The cycle of the lift needs a second CPU.
+        let cpus = if variant == Variant::LiftNoRiseTest {
+            2
+        } else {
+            qemu::cpus()
+        };
+        let mut cmd = qemu::on_cpus(cpus, || {
+            qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image))
+        });
         cmd.args(qemu::HEADLESS);
         let o = qemu::run_until(cmd, Duration::from_secs(300), None)?;
         let report = qemu::parse_report(&o.lines);
         // Only the break that leaves the event of an unbound budget in the heap
         // stops the run with a panic, in the free of the budget's place after
-        // the named test; the test before it passed, the named one did not
-        // report. Every other break must fail its test cleanly.
+        // an unbind: in the test before the named one or in the named one. The test before both
+        // passed, and the named one did not report. Every other break must
+        // fail its test cleanly.
         let panicked = variant == Variant::BudgetUnbindKeepsEventTest
             && o.lines
                 .iter()
                 .any(|l| l == "KERNEL PANIC: a timer where the count puts one")
-            && o.lines
-                .iter()
-                .any(|l| l == "TEST unbinding_a_client_lifts_the_server_that_works_for_it ok")
+            && o.lines.iter().any(|l| {
+                l == "TEST unbinding_a_server_on_loan_charges_the_open_stint_to_the_client ok"
+            })
             && !o
                 .lines
                 .iter()
@@ -671,9 +714,24 @@ fn kernel_breaks() -> Result<(), String> {
     Ok(())
 }
 
-/// The host tests of kcore, init and netd fail on each of their breaks.
-fn host_breaks() -> Result<(), String> {
-    for feature in [
+/// The host tests of kcore fail on each of these breaks.
+fn kcore_breaks(features: &[&str]) -> Result<(), String> {
+    for &feature in features {
+        let out =
+            std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+                .current_dir(crate::root())
+                .args(["test", "-p", "kcore", "--features", feature])
+                .output()
+                .map_err(|e| format!("cargo test: {e}"))?;
+        crate::caught::host_tests(&out, feature)?;
+        println!("budget-breaks: {feature} fails the host tests");
+    }
+    Ok(())
+}
+
+/// The first part of the host tests: breaks of kcore.
+fn host_breaks_kcore() -> Result<(), String> {
+    kcore_breaks(&[
         "break-budget-refill",
         "break-budget-short-period",
         "break-budget-merge-always",
@@ -685,6 +743,12 @@ fn host_breaks() -> Result<(), String> {
         "break-budget-forgive-overrun",
         "break-budget-skip-boosted",
         "break-budget-handoff",
+    ])
+}
+
+/// The other breaks of kcore and those of the RAM file service, init and netd.
+fn host_breaks_rest() -> Result<(), String> {
+    kcore_breaks(&[
         "break-budget-forgive-loan",
         "break-budget-overrun-silent",
         "break-budget-unbind-keeps",
@@ -693,18 +757,10 @@ fn host_breaks() -> Result<(), String> {
         "break-budget-exit-no-charge",
         "break-budget-early-replenish",
         "break-budget-full-queue-delay",
-    ] {
-        let out =
-            std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-                .current_dir(crate::root())
-                .args(["test", "-p", "kcore", "--features", feature])
-                .output()
-                .map_err(|e| format!("cargo test: {e}"))?;
-        if out.status.success() {
-            return Err(format!("the host tests of kcore passed with {feature}"));
-        }
-        println!("budget-breaks: {feature} fails the host tests");
-    }
+        "break-budget-blocked-no-event",
+        "break-budget-lose-debt",
+        "break-fire-lift-weight",
+    ])?;
     stint_visit_host_break()?;
     // The copy of the RAM file service: the host test against a plain copy fails when the tail
     // advances the destination by nine bytes after eight.
@@ -721,15 +777,17 @@ fn host_breaks() -> Result<(), String> {
         ])
         .output()
         .map_err(|e| format!("cargo test: {e}"))?;
-    if out.status.success() {
-        return Err("the host test of the copy of ramfs passed with break-fastmem-step".into());
-    }
+    crate::caught::host_tests(&out, "break-fastmem-step")?;
     println!("budget-breaks: break-fastmem-step fails the host test of the copy of ramfs");
     // init's table check: budgets that take all of a CPU must be refused, and a service below the
     // `calls_at` of its client must be refused (rule 6.6 holds a service to `calls_at` and the
     // ceiling of the client's record is no measure).
     for (feature, what) in [
         ("break-budget-share", "budgets that take all of a CPU pass"),
+        (
+            "break-low-budget-share",
+            "budgets of the low levels that take the CPU of the programs pass",
+        ),
         (
             "break-calls-at-ignored",
             "the rule 6.6 compares with the ceiling and ignores calls_at",
@@ -741,11 +799,7 @@ fn host_breaks() -> Result<(), String> {
                 .args(["test", "-p", "init", "--lib", "--features", feature])
                 .output()
                 .map_err(|e| format!("cargo test: {e}"))?;
-        if out.status.success() {
-            return Err(format!(
-                "the host tests of init passed with {feature} ({what})"
-            ));
-        }
+        crate::caught::host_tests(&out, &format!("{feature} ({what})"))?;
         println!("budget-breaks: {feature} fails the host tests of init");
     }
     // The consumers' share of the switch (#877): with `break-consumer-share-over-budget` it is
@@ -857,9 +911,7 @@ pub fn stint_visit_host_break() -> Result<(), String> {
         .args(["test", "-p", "kcore", "--features", "break-stint-visit"])
         .output()
         .map_err(|e| format!("cargo test: {e}"))?;
-    if out.status.success() {
-        return Err("the host tests of kcore passed with break-stint-visit".into());
-    }
+    crate::caught::host_tests(&out, "break-stint-visit")?;
     let text = String::from_utf8_lossy(&out.stdout);
     for name in STINT_VISIT_HOST_TESTS {
         let line = format!("test sched::tests::{name} ... FAILED");

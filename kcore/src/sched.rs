@@ -1772,15 +1772,17 @@ impl<T: Schedulable> Scheduler<T> {
     }
 
     /// The thread `t`, which waits for a reply, owes `ticks` of its server's
-    /// work: its budget pays them at `now`, or passes them on when `t` works
-    /// for a client in its turn. Nothing for a thread with no budget. `t`
-    /// may be on another CPU while it waits: its CPU touches nothing of it
-    /// until the wake, which is under OBJ in the kernel. No event moves: the
-    /// wake finds the budget as it is.
+    /// work: its budget adds them to what `t` used, or passes them on when `t`
+    /// works for a client in its turn. Nothing for a thread with no budget.
+    /// `t` may be on another CPU while it waits: until the wake its CPU
+    /// touches it only when the event of its budget fires, under OBJ in the
+    /// kernel, which this call holds too. The level and the event of the
+    /// budget stay as they are; the wake settles the debt
+    /// (`Server::unblock`).
     ///
     /// # Safety
     /// `t` is alive, waits, and no borrow of its node is alive.
-    pub unsafe fn owe(&mut self, t: NonNull<T>, ticks: u64, now: u64) {
+    pub unsafe fn owe(&mut self, t: NonNull<T>, ticks: u64) {
         // SAFETY: the caller's promise; the budget lives while `t` has it.
         unsafe {
             let n = node(t);
@@ -1788,7 +1790,7 @@ impl<T: Schedulable> Scheduler<T> {
                 return;
             };
             let on_loan = n.client > server.as_ref().low();
-            server.as_mut().owe(ticks, now, on_loan);
+            server.as_mut().owe(ticks, on_loan);
         }
     }
 }
@@ -4100,6 +4102,82 @@ mod tests {
         assert_eq!(node(hog).priority(), 50);
     }
 
+    /// Random runs of threads with small budgets through every operation of
+    /// the scheduler that moves a budget: after each one, a budget in the
+    /// background has its event armed (`Server::check`, `unblock`), the debts
+    /// of a waiting thread (`owe`) included.
+    #[test]
+    fn a_budget_in_the_background_has_its_event_armed_after_every_operation() {
+        let mut ends_at_block = 0u64;
+        let mut ends_at_wake = 0u64;
+        for seed in 1..400u64 {
+            let mut state = seed | 1;
+            let mut below = |n: u64| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                state % n
+            };
+            let mut w = World::new();
+            let threads: Vec<_> = ['a', 'b', 'c', 'd']
+                .iter()
+                .map(|&name| {
+                    let t = w.thread(name, 10 + below(30) as u8, FIFO);
+                    let period = 8 + below(40);
+                    w.budget(t, 1 + below(period / 2), period, 1);
+                    w.start(t);
+                    t
+                })
+                .collect();
+            let mut now = 0;
+            for step in 0..600 {
+                now += below(5);
+                w.now = now;
+                if below(3) > 0 {
+                    w.events(now);
+                }
+                w.pick(now);
+                let t = threads[below(4) as usize];
+                // SAFETY: the world keeps its threads alive.
+                unsafe {
+                    match (below(9), node(t).state) {
+                        (0, State::Running) => {
+                            let was = node(t).is_demoted();
+                            w.s.block(now);
+                            ends_at_block += u64::from(!was && node(t).is_demoted());
+                        }
+                        (0 | 1, State::Waiting) => {
+                            let was = node(t).is_demoted();
+                            w.s.wake(t, now);
+                            ends_at_wake += u64::from(!was && node(t).is_demoted());
+                        }
+                        (8, State::Waiting) => w.s.owe(t, below(30)),
+                        (2, State::Running) => w.s.park(t, now),
+                        (2, State::Parked) => w.s.unpark(t, now),
+                        (3, _) => w.s.tick(now),
+                        (4, State::Running) => w.s.yield_running(now),
+                        (5, _) => w.set(t, 10 + below(30) as u8, FIFO, now),
+                        (6, _) => w.boost(t, 1 + below(60) as u8, 63),
+                        (7, _) => w.unboost(t),
+                        _ => {}
+                    }
+                }
+                for &t in &threads {
+                    if node(t).is_demoted() {
+                        // SAFETY: as above; only the event is read.
+                        let event = unsafe { t.as_ref() }.event;
+                        assert!(event.is_some(), "seed {seed} step {step} {}", name(t));
+                    }
+                }
+            }
+        }
+        assert!(
+            ends_at_block > 500,
+            "budgets ended at blocks: {ends_at_block}"
+        );
+        assert!(ends_at_wake > 100, "budgets ended at wakes: {ends_at_wake}");
+    }
+
     #[test]
     fn a_server_boosted_by_a_client_is_charged_for_its_own_time() {
         let mut w = World::new();
@@ -4275,7 +4353,7 @@ mod tests {
         unsafe {
             let lent = w.s.take_loan(t, now);
             w.unboost(t);
-            w.s.owe(k, lent, now);
+            w.s.owe(k, lent);
         }
         assert_eq!(w.block(), t);
         w.wake(k);

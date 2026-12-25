@@ -42,11 +42,11 @@ use posix_process_service::timers::{self, Timers};
 use posix_process_service::waits::{WAITS_OF_RECORD, Wait, Waits};
 use posix_process_service::walk::{self, Step, Target, Walk};
 use proto_process::{
-    CLD_EXITED, CLD_KILLED, Change, Create, Credentials, End, ForkStart, INIT_PID, Label, LoaderOf,
-    LoaderRoot, Method, PAGE_CHLD_IGNORED, PAGE_NOCLDWAIT, Page, Place, RECORDS, SI_KERNEL,
-    SI_QUEUE, SI_TIMER, SI_USER, SIGCHLD, SIGCONT, SIGKILL, SIGNAL_MAX, SIGSTOP, SIGTERM,
-    SPAWN_FLAGS, Selector, SetId, SpawnStart, WCONTINUED, WEXITED, WNOHANG, WNOWAIT, WSTOPPED,
-    WaitResult, WaitStart,
+    CLD_DUMPED, CLD_EXITED, CLD_KILLED, Change, Create, Credentials, End, ForkStart, INIT_PID,
+    Label, LoaderOf, LoaderRoot, Method, PAGE_CHLD_IGNORED, PAGE_NOCLDWAIT, Page, Place, RECORDS,
+    SI_KERNEL, SI_QUEUE, SI_TIMER, SI_USER, SIGCHLD, SIGCONT, SIGKILL, SIGNAL_MAX, SIGSTOP,
+    SIGTERM, SPAWN_FLAGS, Selector, SetId, SpawnStart, WCONTINUED, WEXITED, WNOHANG, WNOWAIT,
+    WSTOPPED, WaitResult, WaitStart,
 };
 use proto_wire::{Status, Writer, long};
 use rt::{
@@ -58,6 +58,7 @@ use rt::{
     sys,
 };
 mod adopt;
+mod calendar;
 mod ends;
 mod generations;
 mod jobs;
@@ -236,6 +237,8 @@ const REJOINED: u64 = 1 << 63 | 0xFFFB;
 const REAPED: u64 = 1 << 63 | 0xFFFA;
 /// The label of the exit place of the reaper's thread: its end (`reaper_gone`).
 const REAPER_EXIT: u64 = 1 << 63 | 0xFFF9;
+/// The label of the notice with which the clock service tells that it published the calendar.
+const CALENDAR: u64 = 1 << 63 | 0xFFF8;
 /// The label of the notice that makes the next portion of a Create (the
 /// service's own place, as STEP is).
 const CREATING: u64 = 1 << 63 | 0xFFFD;
@@ -487,6 +490,8 @@ struct Processes {
     timers: Timers,
     timer: Option<Handle<Timer>>,
     timer_armed: u64,
+    /// CLOCK_REALTIME, for the timers armed in it.
+    calendar: calendar::Calendar,
     /// How many starts of a child were refused, by reason (`REFUSED_*`),
     /// for the Pool probe.
     refused: [u64; proto_process::REFUSALS],
@@ -521,6 +526,7 @@ impl Processes {
             Loaders::initialize_at(addr_of_mut!((*at).loaders));
             Terminals::initialize_at(addr_of_mut!((*at).terminals));
             addr_of_mut!((*at).timer_armed).write(u64::MAX);
+            addr_of_mut!((*at).calendar).write(calendar::Calendar::default());
         }
     }
 }
@@ -589,6 +595,10 @@ fn main(_: u64) -> u64 {
     if owner.loader.is_some() {
         owner.files = rt::service::connect(&start.parent, "ramfs").ok();
         owner.clock = rt::service::connect(&start.parent, "clock").ok();
+    }
+    if let Err(e) = reserve_handles(&channel) {
+        rt::println!("posix-process: the handle table does not fill at the start: {e:?}");
+        return 8;
     }
     if adopt::start(&start.process, level).is_err()
         || replace::start(&start.process, level).is_err()
@@ -701,6 +711,17 @@ fn main(_: u64) -> u64 {
         return 7;
     };
     owner.timer = Some(timer);
+    let Ok(calendar) = sys::handle_label(
+        &channel,
+        Rights::NOTIFY | Rights::TRANSFER | Rights::DUPLICATE,
+        CALENDAR,
+        level,
+    ) else {
+        return 7;
+    };
+    owner
+        .calendar
+        .open(&start.process, &start.parent, &calendar);
     #[cfg(feature = "steps")]
     {
         rt::service::report_steps(1);
@@ -929,7 +950,7 @@ impl Processes {
                     Some(start),
                     sys::Shares::CREATOR,
                     cpus,
-                    0,
+                    create.free,
                 )
                 .map_err(|(e, _)| e)
             });
@@ -960,6 +981,7 @@ impl Processes {
                 record.serial = sys::process_serial(&record.process).unwrap_or(0);
             }
             record.quota = create.quota;
+            record.free = create.free;
             record.level = create.priority.clamp(1, create.ceiling.max(1));
             record.process_quota = create.quota;
             record.limits = proto_process::ResourceLimits::initial(create.quota);
@@ -2594,6 +2616,46 @@ impl Processes {
         rt::time::ticks_to_ns(rt::time::now())
     }
 
+    /// The time now on that scale and on the calendar, taken together.
+    fn timer_times(&self) -> timers::Now {
+        match self.calendar.read() {
+            Some((anchor, mono)) => timers::Now {
+                mono,
+                calendar: anchor
+                    .realtime_ns(mono)
+                    .map_or(0, |ns| ns.clamp(0, i128::from(u64::MAX)) as u64),
+            },
+            None => timers::Now {
+                mono: Self::timer_now(),
+                calendar: 0,
+            },
+        }
+    }
+
+    /// The instant of the kernel's scale at which the calendar reaches `calendar`.
+    fn timer_instant(&self, calendar: u64) -> Option<u64> {
+        let (anchor, _) = self.calendar.read()?;
+        anchor.when(i128::from(calendar)).map(|at| at.max(1))
+    }
+
+    /// The nearest instant of the kernel's scale at which a timer of the table is due.
+    fn timer_next(&self) -> Option<u64> {
+        let (mono, calendar) = self.timers.earliest(self.timer_times());
+        let calendar = calendar.and_then(|calendar| self.timer_instant(calendar));
+        match (mono, calendar) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// The clock service published the calendar: the instant the nearest calendar timer is
+    /// due at may have moved, earlier or later.
+    fn calendar_changed(&mut self) {
+        self.timer_armed = u64::MAX;
+        let nearest = self.timer_next();
+        self.timer_arm(nearest);
+    }
+
     /// Arms the kernel's timer at the nearest deadline of the table when
     /// that is nearer than the one it is armed at. A deadline that moved
     /// away leaves its wake-up, which finds nothing due and arms again.
@@ -2665,7 +2727,7 @@ impl Processes {
         rt::service::step_own();
         self.timer_armed = u64::MAX;
         self.stop_step();
-        let now = Self::timer_now();
+        let now = self.timer_times();
         let mut budget = timers::EXPIRY_BUDGET;
         let (list, listed) = self.timers.due(now);
         for &slot in &list[..listed] {
@@ -2685,13 +2747,13 @@ impl Processes {
             let due = self.timers.expire(slot, now);
             self.timer_post(due);
         }
-        let nearest = self.timers.earliest();
+        let nearest = self.timer_next();
         self.timer_arm(nearest);
     }
 
     /// Timer (label of a record): the operation u32 of `timer_op` and its
-    /// arguments. The times are on the scale of the kernel's timers (the
-    /// layer turns a calendar time into it).
+    /// arguments. A time is on the scale of the kernel's timers, or, with
+    /// ARMED_REALTIME, nanoseconds of the calendar.
     fn timer(&mut self, index: usize, r: &mut Request<'_>) -> Answer {
         use proto_process::timer_op as op;
         use timers::Fail;
@@ -2700,7 +2762,7 @@ impl Processes {
         let Ok(operation) = body.u32() else {
             return Answer::Status(Status::BadSize);
         };
-        let now = Self::timer_now();
+        let now = self.timer_times();
         let failed = |fail: Fail| match fail {
             Fail::Again => refuse(proto_process::AGAIN),
             Fail::Invalid => refuse(proto_process::INVALID),
@@ -2758,45 +2820,32 @@ impl Processes {
                 else {
                     return Answer::Status(Status::BadSize);
                 };
-                let real = armed & op::ARMED_REALTIME != 0;
+                let real = operation == op::SET && armed & op::ARMED_REALTIME != 0;
                 let deadline = (armed & 1 != 0).then_some(deadline);
+                if real && self.calendar.read().is_none() {
+                    return refuse(proto_process::UNREGISTERED);
+                }
                 let before = if operation == op::SET {
-                    self.timers.set(owner, id, deadline, interval, now)
+                    self.timers.set(owner, id, deadline, interval, now, real)
                 } else {
                     self.timers.alarm(owner, deadline, interval, now)
                 };
                 match before {
                     Ok(before) => {
-                        if real && operation == op::SET {
-                            self.timers.mark_real(owner, id);
-                        }
                         // A nearer deadline arms the kernel's timer at it; a
                         // disarmed or later one leaves a wake-up that finds
                         // nothing due.
-                        self.timer_arm(
-                            deadline.map(|d| d.min(now.saturating_add(timers::HORIZON))),
-                        );
+                        self.timer_arm(deadline.and_then(|d| {
+                            if real {
+                                self.timer_instant(d)
+                            } else {
+                                Some(d.min(now.mono.saturating_add(timers::HORIZON)))
+                            }
+                        }));
                         setting(r, before)
                     }
                     Err(fail) => failed(fail),
                 }
-            }
-            op::CLOCK_STEP => {
-                let (Ok(delta), Ok(())) = (body.u64(), body.finish()) else {
-                    return Answer::Status(Status::BadSize);
-                };
-                if self
-                    .records
-                    .get(index)
-                    .is_none_or(|r| r.credentials.euid != 0)
-                {
-                    return refuse(proto_process::PERMISSION);
-                }
-                self.timers.step(delta as i64, now);
-                self.timer_armed = u64::MAX;
-                let nearest = self.timers.earliest();
-                self.timer_arm(nearest);
-                Answer::Status(Status::Ok)
             }
             op::FIRE => {
                 let (Ok(id), Ok(count), Ok(())) = (body.u32(), body.u64(), body.finish()) else {
@@ -3543,6 +3592,7 @@ impl Processes {
         let (code, status) = match end {
             End::Exited(code) => (CLD_EXITED, i32::from(code)),
             End::Signaled(n) => (CLD_KILLED, i32::from(n)),
+            End::Dumped(n) => (CLD_DUMPED, i32::from(n)),
         };
         let flags = self
             .pages
@@ -3563,6 +3613,19 @@ impl Processes {
         self.signal(parent, SIGCHLD, info);
     }
 }
+
+/// The `free` of a process the service makes out of a record that has `free`,
+/// for one of the ceiling `ceiling`.
+fn inherited_free(free: u8, ceiling: u8) -> u8 {
+    // Deliberate breakage (`cargo xtask posix-procs free`): the children of a
+    // record and its new images run up to the ceiling.
+    if cfg!(feature = "break-child-free") {
+        0
+    } else {
+        free.min(ceiling)
+    }
+}
+
 /// The status of a failed call of the kernel.
 fn kernel(e: abi::Error) -> Answer {
     Answer::Status(Status::Kernel(e))
@@ -3578,6 +3641,28 @@ fn pool(retired: u64) -> proto_process::Pool {
         retired,
     }
 }
+
+/// Grows the handle table to its limit: the table grows by chunks the service's quota pays
+/// for and never shrinks, so the whole of it is paid at the start. No later load takes a page
+/// for it, and the pool is the same before and after each child. The table is full when the
+/// kernel answers LimitReached; any other refusal is the start's failure. Called while the
+/// service has one thread: the table is full for a moment.
+#[inline(never)]
+fn reserve_handles(channel: &Handle<Channel>) -> Result<(), abi::Error> {
+    let mut held: [Option<Handle<Channel>>; HANDLES] = [const { None }; HANDLES];
+    for place in &mut held {
+        match sys::handle_duplicate(channel, Rights::NOTIFY) {
+            Ok(copy) => *place = Some(copy),
+            Err(abi::Error::LimitReached) => break,
+            Err(e) => return Err(e),
+        }
+    }
+    drop(held);
+    Ok(())
+}
+
+/// The places of the service's handle table in init's tables.
+const HANDLES: usize = 1024;
 
 /// The service's quota left, of which the children's quotas come past
 /// its reserve (loaders::pool_allows).
@@ -3719,6 +3804,10 @@ impl Processes {
             cpus: parent.cpus,
             ticket: 0,
             name: [0; proto_process::NAME_LEN],
+            // The level of the parent for its threads with no budget; a
+            // child with a lower ceiling has that at most (the kernel refuses
+            // more).
+            free: inherited_free(parent.free, ceiling),
         };
         // A child of fork shares the code and the read-only data of its
         // parent and pays for none of them: its process needs the quota of
@@ -3777,7 +3866,7 @@ impl Processes {
                     Some(session),
                     sys::Shares::CREATOR,
                     create.cpus,
-                    0,
+                    create.free,
                 )
                 .map_err(|(e, _)| e)
             },
@@ -3789,6 +3878,13 @@ impl Processes {
                 return kernel(e);
             }
         };
+        // Deliberate breakage (`cargo xtask posix-procs kept-break`): one handle of each
+        // child's process is never closed, so its shell stays after the child ends and the
+        // next crowd of children takes new pages.
+        #[cfg(feature = "break-child-kept")]
+        if let Ok(kept) = sys::handle_duplicate(&process, Rights::DUPLICATE) {
+            core::mem::forget(kept);
+        }
         // From here on the record is in the table, and only the end of its
         // process takes it out.
         let child = self.records.insert(
@@ -3805,6 +3901,7 @@ impl Processes {
             {
                 record.serial = sys::process_serial(&record.process).unwrap_or(0);
             }
+            record.free = create.free;
             record.quota = create.quota;
             record.level = create.priority;
             record.process_quota = process_quota;
@@ -4273,6 +4370,7 @@ impl Processes {
             return kernel(abi::Error::NoMemory);
         }
         let (label, image, ceiling) = (record.label, record.tried + 1, record.ceiling);
+        let free = inherited_free(record.free, ceiling);
         let (quota, handle_limit, cpus) = (record.quota, record.handle_limit, record.cpus);
         // The number goes to this attempt whatever comes of it.
         {
@@ -4298,7 +4396,7 @@ impl Processes {
                     Some(session),
                     sys::Shares::CREATOR,
                     cpus,
-                    0,
+                    free,
                 )
                 .map_err(|(e, _)| e)
             });
@@ -4799,6 +4897,8 @@ impl Processes {
         }
         let record = self.records.get(child).expect("a ready record");
         let (label, credentials, image) = (record.label, record.credentials, record.image);
+        // Whether the start maps the room of a core dump.
+        let cores = u32::from(record.limits.values[proto_process::CORE].soft > 0);
         let work = record.label.raw_at(record.image);
         let made = (|| {
             let session = sys::handle_label(
@@ -4827,7 +4927,10 @@ impl Processes {
             Err(e) => return kernel(e),
         };
         let w = r.reply();
-        if w.u32(0).is_err() || credentials.words().iter().any(|&id| w.u32(id).is_err()) {
+        if w.u32(0).is_err()
+            || credentials.words().iter().any(|&id| w.u32(id).is_err())
+            || w.u32(cores).is_err()
+        {
             return Answer::Status(Status::BadSize);
         }
         #[cfg(feature = "image-probe")]
@@ -5426,6 +5529,11 @@ impl Service<0> for Processes {
         if n.source == Source::Session && n.label == REAPED {
             rt::service::step_detail(DETAIL_REAPED);
             self.reaped();
+            return;
+        }
+        if n.source == Source::Session && n.label == CALENDAR {
+            rt::service::step_detail(DETAIL_TIMERS);
+            self.calendar_changed();
             return;
         }
         if n.source == Source::Session && n.label == REJOINED {

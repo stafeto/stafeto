@@ -30,11 +30,16 @@
 
 #![no_std]
 #![no_main]
+// The probe of a real machine (`smp-only`) runs the tests of SMP alone; the other modules stay
+// for their helpers.
+#![cfg_attr(feature = "smp-only", allow(dead_code))]
 
 mod calls;
 mod channels;
 mod devices;
 mod harness;
+#[cfg(feature = "smp-only")]
+mod keep;
 mod memory;
 mod messages;
 mod processes;
@@ -48,7 +53,12 @@ use processes::prepare;
 
 rt::entry!(main);
 
-/// The tests of each module, in the order they run.
+/// The tests of each module, in the order they run. With `smp-only` (the probe of the CPUs of a
+/// real machine, `cargo xtask aws image --smp-check`) the tests of SMP alone: the others ask for
+/// devices of QEMU.
+#[cfg(feature = "smp-only")]
+const MODULES: [&[Test]; 1] = [&smp::TESTS];
+#[cfg(not(feature = "smp-only"))]
 const MODULES: [&[Test]; 10] = [
     &calls::TESTS,
     &channels::TESTS,
@@ -64,6 +74,11 @@ const MODULES: [&[Test]; 10] = [
 
 fn main(_: u64) -> u64 {
     keep(rt::init_handles().expect("init's first handles come once"));
+    #[cfg(feature = "smp-only")]
+    {
+        keep::hold_panics();
+        keep::start();
+    }
     let ticks = loop_ticks();
     LOOP_TICKS.store(ticks, Relaxed);
     println!("counter ticks of 10000 turns: {ticks}");
@@ -73,7 +88,8 @@ fn main(_: u64) -> u64 {
     let mut failed = 0;
     let tests = MODULES.into_iter().flatten();
     for (i, &(name, test)) in tests.enumerate() {
-        if i == 1 {
+        // The first test of the full run keeps the priority the kernel gave init.
+        if i == usize::from(!cfg!(feature = "smp-only")) {
             sys::thread_set_priority(&me(), TEST_PRIORITY, Policy::Fifo)
                 .expect("init takes the priority of the tests");
         }
@@ -84,6 +100,11 @@ fn main(_: u64) -> u64 {
                 println!("TEST {name} FAIL {why}");
             }
         }
+    }
+    #[cfg(feature = "obj-soak")]
+    if let Err(why) = smp::soak() {
+        failed += 1;
+        println!("TEST smp_soak_of_the_lock FAIL {why}");
     }
     let total: usize = MODULES.iter().map(|m| m.len()).sum();
     if let Ok(stats) = sys::kernel_stats(&harness::resource()) {
@@ -101,6 +122,8 @@ fn main(_: u64) -> u64 {
         );
     }
     println!("TESTS DONE total={total} failed={failed}");
+    #[cfg(feature = "smp-only")]
+    keep::hold(format_args!("TESTS DONE total={total} failed={failed}"));
     failed
 }
 

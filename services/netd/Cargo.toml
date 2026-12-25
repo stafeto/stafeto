@@ -102,6 +102,11 @@ break-stack-sum-ignored = []
 break-zc-complete-any = []
 break-zc-reset-early = []
 break-zc-checks-twice = []
+# The switch reads `consumer_idle` with no full barrier before it (stafeto#786): a consumer that
+# goes to sleep at that moment may get no wake and sleeps to its deadline. Only a real machine
+# with several CPUs can show it (`cargo xtask aws image --all-cpus --break-idle-fence`), so no
+# host test fails with it.
+break-idle-no-fence = []
 # The ring of a consumer holds 32 frames at the device (the switch runs its pass again and again while frames wait for a completion).
 break-zc-fly-small = []
 break-zc-pad-wait = []
@@ -117,6 +122,9 @@ break-budget-unbound = []
 break-msix-offset = []
 # Deliberate break of the host tests (`cargo xtask ena-breaks`): the watchdog for missing transmit completions of the ENA wire never asks for a reset.
 break-no-txwd = []
+# Deliberate break (`cargo test -p netd --lib --features break-net-bytes-consumer`, #1274): a frame
+# that a consumer of the switch sends adds no bytes to STATS. The test of the routed side catches it.
+break-net-bytes-consumer = []
 # Deliberate break of the host tests (`cargo xtask ena-breaks`): the admin side takes the switch thread for quiet without its confirmation of the epoch.
 break-epoch-unconfirmed = []
 probe = []

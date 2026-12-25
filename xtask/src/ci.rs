@@ -401,6 +401,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("posix-tty-control-steps", 71),
     ("posix-tty-steps", 57),
     ("relibc-hello", 27),
+    ("core-probe", 40),
+    ("core-probe breaks", 60),
     ("relibc-threads", 50),
     ("relibc-threads breaks", 75),
     ("cxx-probe", 46),
@@ -690,11 +692,13 @@ const WEIGHTS: &[(&str, u32)] = &[
     // The group `budgets` runs them one at a time: its step took 1,327 s in the run of 3 December,
     // 30 s of which the first probe's lines span.
     ("service-budget", 13),
+    ("budget-hog", 30),
     // The parts of `budget-breaks` (`budget_hog::PARTS`), in seconds on the Mac: the run of 13
     // December with its builds warm and a margin for a build.
     ("budget-breaks probes", 55),
     ("budget-breaks kernels", 337),
-    ("budget-breaks host tests", 550),
+    ("budget-breaks host tests", 300),
+    ("budget-breaks host tests 2", 250),
     ("budget-breaks stint", 10),
     ("budget-breaks log-wake", 63),
     ("budget-breaks lent", 40),
@@ -739,12 +743,14 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("fast-switch-share", 13),
     ("fstack-probe", 13),
     ("init end reset", 3),
+    ("watchdog probe", 30),
+    ("watchdog breaks", 90),
     ("console strip break", 9),
     ("net-ec2-key", 19),
     ("net-cwrelay off", 180),
-    ("net-cwrelay on", 200),
+    ("net-cwrelay on", 320),
     ("net-cwrelay slow", 220),
-    ("net-cwrelay restart", 100),
+    ("net-cwrelay restart", 320),
     ("net-wgd", 38),
     ("net-wgd break", 7),
     ("net-wgd break-methods", 18),
@@ -784,6 +790,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("lazy kernel", 209),
     ("quota refund", 40),
     ("llq kernel", 116),
+    ("net-ntp", 653),
+    ("net-ntp breaks", 360),
     ("net-wget", 31),
     ("posix-net instances smp 2", 28),
     ("posix-random-rejoin-steps", 36),
@@ -822,7 +830,7 @@ const KERNEL_PREFIXES: &[&str] = &[
 /// `budget-breaks` is a job for each of its parts (`budget_hog::PARTS`), and every name that starts
 /// with it is a budget probe.
 fn is_budget(name: &str) -> bool {
-    name == "service-budget" || name.starts_with("budget-breaks")
+    matches!(name, "service-budget" | "budget-hog") || name.starts_with("budget-breaks")
 }
 
 /// The long or load-heavy probes: floods of connections, boots of many crash points or of
@@ -2289,12 +2297,12 @@ fn stage(group: &str, name: &str) -> Option<Stage> {
     })
 }
 
-/// The probes a full run runs in its lanes: every boot of a request. The part of `budget-breaks`
-/// that only runs host tests is a step of the stream of the host.
+/// The probes a full run runs in its lanes: every boot of a request. The parts of `budget-breaks`
+/// that only run host tests are steps of the stream of the host.
 fn full_run_probes() -> Vec<String> {
     all_boot_names()
         .into_iter()
-        .filter(|n| !is_nightly(n) && n != budget_hog::HOST_PART)
+        .filter(|n| !is_nightly(n) && !budget_hog::HOST_PARTS.contains(&n.as_str()))
         .collect()
 }
 
@@ -2434,9 +2442,11 @@ fn pooled_run(
         tail,
         last,
     } = partition(steps)?;
-    // The host tests of `budget-breaks` are a step of the stream.
-    let (host_name, host_run) = env.fresh(budget_hog::HOST_PART)?.into_parts();
-    stream.push(step("full", &host_name, &[], host_run));
+    // The host tests of `budget-breaks` are steps of the stream.
+    for part in budget_hog::HOST_PARTS {
+        let (host_name, host_run) = env.fresh(part)?.into_parts();
+        stream.push(step("full", &host_name, &[], host_run));
+    }
     sort_stream(&mut stream);
     let probes_wanted = full_run_probes();
     let lanes = Lanes::full(width);
@@ -2560,7 +2570,9 @@ pub fn full_run_list() -> Vec<String> {
             lines.push(format!("{label} step: {}", step.name));
         }
         if label == "stream" {
-            lines.push(format!("stream step: {}", budget_hog::HOST_PART));
+            for part in budget_hog::HOST_PARTS {
+                lines.push(format!("stream step: {part}"));
+            }
         }
     }
     for name in full_run_probes() {
@@ -3057,7 +3069,7 @@ mod tests {
             nightly,
         } = split(&names);
         assert!(!kernel.is_empty());
-        let mut parts = vec!["service-budget"];
+        let mut parts = vec!["service-budget", "budget-hog"];
         parts.extend(budget_hog::PARTS.iter().map(|(name, _)| *name));
         assert_eq!(budgets, parts);
         assert_eq!(
@@ -3073,6 +3085,8 @@ mod tests {
                 "net-otel-live breaks",
                 "net-ssh",
                 "net-wget",
+                "net-ntp",
+                "net-ntp breaks",
                 "net-ec2-key",
                 "net-cwrelay off",
                 "net-cwrelay on",
@@ -3656,8 +3670,8 @@ mod tests {
             .collect();
         assert!(!nightly.is_empty());
         let mut in_lanes = full_run_probes();
-        // The host tests of `budget-breaks` are the one probe that is a step of the stream.
-        in_lanes.push(budget_hog::HOST_PART.to_owned());
+        // The host tests of `budget-breaks` are the probes that are steps of the stream.
+        in_lanes.extend(budget_hog::HOST_PARTS.map(str::to_owned));
         of_groups.sort();
         in_lanes.sort();
         assert_eq!(in_lanes, of_groups);
@@ -4488,6 +4502,11 @@ mod tests {
             workflow.contains("\n  merge_group:"),
             "no merge_group trigger"
         );
+        let download =
+            std::fs::read_to_string(root.join(".github/actions/fetch-build/download.sh"))
+                .expect("the download of the build");
+        assert!(fetch.contains("download.sh\" \"$dir\""));
+        assert!(workflow.contains(".github/actions/fetch-build/download.sh \"$1\""));
         assert!(
             !workflow.contains("fail-on-cache-miss") && !fetch.contains("fail-on-cache-miss"),
             "a rerun must not stop on a cache miss"
@@ -4499,17 +4518,24 @@ mod tests {
             "main has no push trigger"
         );
         // An expired artifact stops the job with a clear message and builds nothing there.
-        assert!(fetch.contains(
+        assert!(download.contains(
             "the build of this run did not download: use Re-run failed jobs, or Re-run all jobs when the artifact expired"
         ));
         // A download has a limit and is made again: one hung until the limit of the job, others
         // ended with a cut archive.
-        assert!(fetch.contains("for try in 1 2 3"));
-        assert!(fetch.contains("timeout -k 10 300 gh run download"));
-        assert!(fetch.contains("zstd -tq"));
+        assert!(download.contains("for try in 1 2 3"));
+        assert!(download.contains("timeout -k 10 300 gh run download"));
+        assert!(download.contains("zstd -tq"));
         assert!(!fetch.contains("download-artifact@"));
         assert!(workflow.contains("\n  actions: read\n"));
-        assert!(!fetch.contains("xtask"), "no build inside a test job");
+        assert!(
+            !fetch.contains("xtask") && !download.contains("xtask"),
+            "no build inside a test job"
+        );
+        // The build job dates its sources and every share gives its checkout the same date.
+        assert!(workflow.contains(".github/actions/fetch-build/date.sh \"$at\""));
+        assert!(workflow.contains("sources: ${{ needs.build.outputs.sources }}"));
+        assert!(fetch.contains("date.sh\" \"${SOURCES:-978307200}\""));
         assert!(
             !fetch.contains("cache/restore"),
             "no cache fallback in a test job"
@@ -4518,7 +4544,7 @@ mod tests {
         assert!(workflow.contains("timeout-minutes: 60\n    strategy:"));
         assert!(workflow.contains("CI_DEADLINE_S=$(( $(date +%s) + 3300 ))"));
         assert!(workflow.contains("name: ci-build-tree"));
-        assert!(fetch.contains("-n ci-build-tree"));
+        assert!(download.contains("-n ci-build-tree"));
         assert_eq!(
             workflow
                 .matches("uses: ./.github/actions/fetch-build")

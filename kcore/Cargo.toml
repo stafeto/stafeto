@@ -121,6 +121,10 @@ break-budget-forgive-loan = []
 # A full queue carries the remnant into the future (issue 744).
 break-budget-full-queue-delay = []
 break-budget-overrun-silent = []
+break-budget-blocked-no-event = []
+# A debt replaces a smaller usage: of two debts of one wait one is lost.
+break-budget-lose-debt = []
+break-fire-lift-weight = []
 # The stint of a thread begins at the decision that chose it and goes through
 # the entries for interrupts, as it did before stafeto#498 (spec 8).
 break-stint-visit = []
@@ -131,3 +135,13 @@ break-budget-exit-no-charge = []
 break-budget-exit-forgets = []
 break-budget-event-keeps-level = []
 break-budget-early-replenish = []
+# Deliberate breaks of the watchdog over init, for the tests that must catch
+# them (xtask watchdog-probe): a feed after the arming that is dropped, no
+# quarter for a first expiry, and no silent reset after a report that stuck.
+break-watchdog-feed-ignored = []
+break-watchdog-no-suspect = []
+break-watchdog-no-last = []
+break-watchdog-feed-revives = []
+break-watchdog-panic-extends = []
+break-watchdog-lost-feed = []
+break-watchdog-two-reports = []

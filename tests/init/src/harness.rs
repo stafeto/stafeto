@@ -20,7 +20,21 @@ pub(crate) use rt::handle::{
     Any, Channel, Incoming, Interrupt, Memory, Outgoing, Process, Resource, Thread, Timer,
 };
 pub(crate) use rt::sys::{self, Received, Refused, Regs, Reply, Token};
-pub(crate) use rt::{Handle, Stack, loader, println, time};
+pub(crate) use rt::{Handle, Stack, loader, time};
+/// On a real machine every line of the tests is kept for the copies of the log (`keep`).
+#[cfg(feature = "smp-only")]
+macro_rules! kept_println {
+    () => {
+        $crate::keep::line(format_args!(""))
+    };
+    ($($arg:tt)*) => {
+        $crate::keep::line(format_args!($($arg)*))
+    };
+}
+#[cfg(feature = "smp-only")]
+pub(crate) use kept_println as println;
+#[cfg(not(feature = "smp-only"))]
+pub(crate) use rt::println;
 
 pub(crate) type Outcome = Result<(), &'static str>;
 
@@ -119,7 +133,7 @@ pub(crate) const LEAST_QUOTA: u64 = 8 * 1024;
 /// Rounds of `create_kill_cycles_leak_nothing`.
 pub(crate) const CYCLES: u32 = 1000;
 /// Threads of init's own process a test may have at a time.
-pub(crate) const SLOTS: usize = 4;
+pub(crate) const SLOTS: usize = 8;
 /// The label of the copy of a test's exit channel that names its
 /// children (process_create x3).
 pub(crate) const CHILD: u64 = 0xC41D;
@@ -131,7 +145,7 @@ pub(crate) const NOTIFIED: u64 = 0b1001;
 pub(crate) static STACKS: [Stack<STACK_SIZE>; SLOTS] = [const { Stack::new() }; SLOTS];
 
 /// Words the threads of a test leave for it.
-pub(crate) static MARKS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+pub(crate) static MARKS: [AtomicU64; SLOTS] = [const { AtomicU64::new(0) }; SLOTS];
 
 /// The entry of a thread of a child: the child has no code, so nothing is
 /// mapped there, and the thread faults as soon as it runs.

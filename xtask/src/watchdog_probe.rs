@@ -1,0 +1,589 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! `cargo xtask watchdog`: the probes of the kernel's watchdog over init
+//! (stafeto#998) on the QEMU machine, and with `breaks` each planted break
+//! against the check that has to catch it. The test init arms the watchdog
+//! with a period of 1 s and then ends or hangs; a reset shows as a second
+//! boot, since QEMU is not run with `-no-reboot`. The probes of init's own
+//! feed (init's features `wdog-*`) run the images of services with a period
+//! of 10 s.
+
+use super::*;
+
+/// The line of a firing watchdog (kernel/src/watchdog.rs).
+const FIRED: &str = "stafeto: watchdog: no feed for ";
+/// How long a probe waits for a line it expects.
+const WITHIN: Duration = Duration::from_secs(60);
+/// How long the probe of `stafeto.watchdog=off` watches a hung init: the
+/// armed one is reset 1.25 s after its call.
+const WATCH: Duration = Duration::from_secs(8);
+
+const HANG: [ImageProgram; 1] = [("init", "init", INIT_STACK_SIZE, &["wdog-arm-hang"])];
+const PANIC: [ImageProgram; 1] = [("init", "init", INIT_STACK_SIZE, &["wdog-arm-panic"])];
+const OFF: [ImageProgram; 1] = [("init", "init", INIT_STACK_SIZE, &["wdog-arm-off"])];
+const BLOCK: [ImageProgram; 1] = [("init", "init", INIT_STACK_SIZE, &["wdog-arm-block"])];
+const UNARMED: [ImageProgram; 1] = [("init", "init", INIT_STACK_SIZE, &["end-panic"])];
+
+fn machine(
+    variant: Option<Variant>,
+    name: &'static str,
+    programs: &'static [ImageProgram],
+) -> Result<(Command, Artifacts), String> {
+    let kernel = match variant {
+        Some(v) => build(v)?,
+        None => probe_kernel(programs)?,
+    };
+    let image = build_boot_image(name, programs, TEST_PROFILE)?;
+    let cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    Ok((cmd, kernel))
+}
+
+/// The boot, then `marker` if there is one, then a second boot.
+fn expect_reboot(mut cmd: Command, marker: Option<&str>) -> Result<Vec<String>, String> {
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let driven = (|| {
+        run.expect_line("the first banner", qemu::is_banner, WITHIN)?;
+        if let Some(marker) = marker {
+            run.expect_line(marker, |l| l.contains(marker), WITHIN)?;
+        }
+        run.expect_line("the second banner", qemu::is_banner, WITHIN)?;
+        Ok::<(), String>(())
+    })();
+    let outcome = run.stop();
+    driven.map(|()| outcome.lines)
+}
+
+/// A hung init is reset.
+fn hang(variant: Option<Variant>) -> Result<(), String> {
+    let (cmd, _) = machine(variant, "boot-wdog-hang.img", &HANG)?;
+    expect_reboot(cmd, Some(FIRED))?;
+    println!("watchdog: a hung init is reset");
+    Ok(())
+}
+
+/// An init that waits for ever, with every CPU idle, is reset: the idle
+/// CPU's timer holds the deadline.
+fn blocked(variant: Option<Variant>) -> Result<(), String> {
+    let (cmd, _) = machine(variant, "boot-wdog-block.img", &BLOCK)?;
+    expect_reboot(cmd, Some(FIRED))?;
+    println!("watchdog: an init blocked for ever is reset");
+    Ok(())
+}
+
+/// A CPU that panics while another reports waits for that report, whose
+/// cause `cause` names.
+fn second_panic(variant: Variant, cause: &str) -> Result<(), String> {
+    let (mut cmd, _) = machine(Some(variant), "boot-wdog-second.img", &PANIC)?;
+    cmd.args(["-smp", "2"]);
+    let lines = expect_reboot(cmd, None)?;
+    let printed = |what: &str| lines.iter().any(|l| l.contains(what));
+    if !printed("KERNEL PANIC: ") || !printed(cause) {
+        return Err("the second panic cut off the first report".into());
+    }
+    if !printed("KERNEL PANIC on a second CPU") {
+        return Err("the second CPU did not wait for the first report".into());
+    }
+    println!("watchdog: a second panic leaves the first report whole ({cause})");
+    Ok(())
+}
+
+/// A panic of an armed kernel resets.
+fn panic_resets(variant: Option<Variant>) -> Result<(), String> {
+    let (cmd, _) = machine(variant, "boot-wdog-panic.img", &PANIC)?;
+    expect_reboot(cmd, Some("init exited with code 1"))?;
+    println!("watchdog: a panic after the arming resets");
+    Ok(())
+}
+
+/// A panic before any arming powers off, as without a watchdog.
+fn unarmed_panic_powers_off() -> Result<(), String> {
+    let (mut cmd, kernel) = machine(None, "boot-wdog-unarmed.img", &UNARMED)?;
+    cmd.args(qemu::HEADLESS);
+    let o = run_until(cmd, BOOT_TIMEOUT, None, &kernel.elf)?;
+    qemu::expect_line_end(&o, "init exited with code 1")?;
+    let boots = o.lines.iter().filter(|l| qemu::is_banner(l)).count();
+    if o.status.is_none_or(|s| !s.success()) || boots != 1 {
+        return Err(format!(
+            "a panic before the arming: status {:?}, {boots} boots",
+            o.status
+        ));
+    }
+    println!("watchdog: a panic before the arming powers off");
+    Ok(())
+}
+
+/// An armed init that exits with INIT_END_OFF still powers off.
+fn off_powers_off(variant: Option<Variant>) -> Result<(), String> {
+    let (mut cmd, kernel) = machine(variant, "boot-wdog-off.img", &OFF)?;
+    cmd.args(qemu::HEADLESS);
+    let o = run_until(cmd, BOOT_TIMEOUT, None, &kernel.elf)?;
+    qemu::expect_system_off(&o)?;
+    println!("watchdog: INIT_END_OFF after the arming powers off");
+    Ok(())
+}
+
+/// `stafeto.watchdog=off` leaves a hung init alone.
+fn off_word(variant: Option<Variant>) -> Result<(), String> {
+    let (mut cmd, _) = machine(variant, "boot-wdog-word.img", &HANG)?;
+    cmd.args(qemu::HEADLESS);
+    cmd.args(["-append", "stafeto.watchdog=off"]);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let driven = run.expect_line("the first banner", qemu::is_banner, WITHIN);
+    let fired = run.expect_line("a firing", |l| l.contains(FIRED), WATCH);
+    let outcome = run.stop();
+    driven?;
+    if fired.is_ok() || outcome.lines.iter().any(|l| l.contains(FIRED)) {
+        return Err("stafeto.watchdog=off did not keep the watchdog from firing".into());
+    }
+    println!("watchdog: stafeto.watchdog=off arms nothing");
+    Ok(())
+}
+
+/// A panic whose report sticks on CPU 0 is ended by CPU 1.
+fn stuck_report(variant: Variant) -> Result<(), String> {
+    let (mut cmd, _) = machine(Some(variant), "boot-wdog-stuck.img", &PANIC)?;
+    cmd.args(["-smp", "2"]);
+    let lines = expect_reboot(cmd, None)?;
+    if lines.iter().any(|l| l.contains("KERNEL PANIC")) {
+        return Err("the planted stuck report printed".into());
+    }
+    println!("watchdog: a report that stuck ends in a reset by another CPU");
+    Ok(())
+}
+
+/// The line of init's thread of load, and of its main loop that hangs.
+const LOAD_ENDS: &str = "init: the load of the probe ends";
+const BLOCKS: &str = "init: the probe blocks the main loop";
+/// The period the probes of init's own feed arm (init's feature `wdog-short`), and a little.
+const PAST_PERIOD: Duration = Duration::from_secs(12);
+/// How long a boot of an image with its services may take.
+const BOOT: Duration = Duration::from_secs(600);
+
+/// `programs` with `features` as init's.
+fn with_init(programs: &[ImageProgram], features: &[&'static str]) -> &'static [ImageProgram] {
+    let mut list = programs.to_vec();
+    for program in list.iter_mut().filter(|p| p.0 == "init") {
+        let mut all = program.3.to_vec();
+        all.extend_from_slice(features);
+        program.3 = Box::leak(all.into_boxed_slice());
+    }
+    Box::leak(list.into_boxed_slice())
+}
+
+fn quiet_of_the_watchdog(lines: &[String]) -> Result<(), String> {
+    match lines
+        .iter()
+        .find(|l| l.contains(FIRED) || l.contains("KERNEL PANIC"))
+    {
+        Some(line) => Err(format!("the watchdog fired over a healthy init: {line}")),
+        None => Ok(()),
+    }
+}
+
+/// A thread of init at level 57 takes the one CPU for longer than the period: the feed, at
+/// init's own level, still comes.
+fn under_load(features: &[&'static str]) -> Result<(), String> {
+    let programs = with_init(&BOOT_PROGRAMS, features);
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image("boot-wdog-load.img", programs, BOOT_PROFILE)?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(["-smp", "1"]);
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let driven = (|| {
+        run.expect_line("the end of the load", |l| l.contains(LOAD_ENDS), WITHIN)?;
+        // Nothing more is due: the wait ends without a line that fired.
+        let _ = run.expect_line("a firing", |l| l.contains(FIRED), PAST_PERIOD);
+        Ok::<(), String>(())
+    })();
+    let outcome = run.stop();
+    quiet_of_the_watchdog(&outcome.lines)?;
+    driven?;
+    println!("watchdog: the feed comes under a thread that takes the CPU for 15 s");
+    Ok(())
+}
+
+/// A stop of the system of 15 s, longer than the period: init feeds while it stops.
+fn long_stop(features: &[&'static str]) -> Result<(), String> {
+    let programs = with_init(&POWER_BUTTON_PROGRAMS, features);
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image("boot-wdog-stop.img", programs, TEST_PROFILE)?;
+    let scratch = gpu_probe::Scratch::new()?;
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(["-display", "none", "-serial", "stdio", "-monitor"]);
+    cmd.arg(format!(
+        "unix:{},server=on,wait=off",
+        scratch.socket().display()
+    ));
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let driven = (|| {
+        let mut monitor = monitor::Monitor::connect(&scratch.socket(), Duration::from_secs(20))?;
+        run.expect_line(
+            "the line of power",
+            |l| l.contains("power: watching pin 3"),
+            WITHIN,
+        )?;
+        monitor.command("system_powerdown", Duration::from_secs(10))?;
+        Ok::<(), String>(())
+    })();
+    let outcome = run.exit_within(WITHIN);
+    quiet_of_the_watchdog(&outcome.lines)?;
+    qemu::expect_system_off(&outcome)?;
+    driven?;
+    println!("watchdog: the feed comes while the system stops for 15 s");
+    Ok(())
+}
+
+/// The main loop of init blocks: the machine starts again.
+fn hung_loop(features: &[&'static str]) -> Result<(), String> {
+    let programs = with_init(&BOOT_PROGRAMS, features);
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image("boot-wdog-loop.img", programs, BOOT_PROFILE)?;
+    armed::reboots(&image);
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let driven = (|| {
+        run.expect_line(BLOCKS, |l| l.contains(BLOCKS), WITHIN)?;
+        run.expect_line("a firing", |l| l.contains(FIRED), WITHIN)?;
+        run.expect_line("the second banner", qemu::is_banner, WITHIN)?;
+        Ok::<(), String>(())
+    })();
+    run.stop();
+    driven?;
+    println!("watchdog: a main loop of init that blocks ends in a second boot");
+    Ok(())
+}
+
+/// A table init refuses powers the machine off, once: init arms after it has checked the table.
+fn refused_table(features: &[&'static str]) -> Result<(), String> {
+    let programs = with_init(&CYCLE_PROGRAMS, features);
+    let kernel = probe_kernel(programs)?;
+    let image = build_boot_image("boot-wdog-cycle.img", programs, TEST_PROFILE)?;
+    armed::reboots(&image);
+    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let first = run.expect_line("the first banner", qemu::is_banner, WITHIN);
+    // A refused table that armed would boot for ever: the wait ends at the
+    // second banner.
+    let again = run.expect_line("a second banner", qemu::is_banner, PAST_PERIOD * 4);
+    let o = match again {
+        Ok(_) => {
+            run.stop();
+            return Err("a refused table boots again".into());
+        }
+        Err(_) => run.exit_within(WITHIN),
+    };
+    first?;
+    symbolize::backtrace(&o.lines, &kernel.elf);
+    if o.status.is_none_or(|s| !s.success()) {
+        return Err(format!("a refused table: status {:?}", o.status));
+    }
+    println!("watchdog: a table init refuses powers off, with one boot");
+    Ok(())
+}
+
+/// The AWS image on its stand on QEMU, booted from its EFI disk with the data volume: init hangs
+/// once the services are up, the machine starts again, and the second boot mounts the volume of
+/// the first and serves SSH.
+fn second_boot_from_disk() -> Result<(), String> {
+    crate::net_ssh::run_key()?;
+    relibc()?;
+    busybox_build()?;
+    nano_build()?;
+    crate::net_build()?;
+    probe_ca::ensure(false)?;
+    keys::dev_keys(&root())?;
+    let programs = with_init(&aws_qemu_program_list(false, false), &["wdog-hang-loop"]);
+    let kernel = probe_kernel(programs)?;
+    // The files of the image go by its name (rootfs.rs): the try-out's own.
+    let image = net_try::image_with_programs(programs)?;
+    let dir = target_dir().join("watchdog-efi");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let volume = dir.join("data.raw");
+    data_image::make(&volume, data_image::DEFAULT_SIZE)?;
+    let firmware = efi::firmware()?;
+    let loader = efi::build_loader(&[])?;
+    let esp = dir.join("esp.raw");
+    let artifacts = Artifacts {
+        boot_image: image,
+        ..kernel
+    };
+    efi::make_disk(&loader, &artifacts, &esp)?;
+    armed::reboots(&esp);
+    let mut cmd = efi::command(&efi::EFI_2G, &firmware, &esp, true, "wdog-efi")?;
+    net_try::data_drive(&mut cmd, net_try::DATA_SERIAL, &volume);
+    cmd.args(qemu::net(&[]));
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    const SERVER: &str = "dropbear: dropbear -F";
+    let driven = (|| {
+        run.expect_line("SSH of the first boot", |l| l.contains(SERVER), BOOT)?;
+        run.expect_line(BLOCKS, |l| l.contains(BLOCKS), BOOT)?;
+        run.expect_line("a firing", |l| l.contains(FIRED), BOOT)?;
+        run.expect_line(
+            "the volume of the first boot",
+            |l| l.contains("datafs: data volume mounted"),
+            BOOT,
+        )?;
+        run.expect_line("SSH of the second boot", |l| l.contains(SERVER), BOOT)?;
+        Ok::<(), String>(())
+    })();
+    run.stop();
+    driven?;
+    println!("watchdog: an image from a disk starts again, mounts its volume and serves SSH");
+    Ok(())
+}
+
+/// The probes; the kernel tests of the watchdog run with all the others.
+pub fn probes() -> Result<(), String> {
+    hang(None)?;
+    blocked(None)?;
+    panic_resets(None)?;
+    second_panic(Variant::WdogSecondPanic, "init exited with code 1")?;
+    second_panic(Variant::WdogExceptionReport, "unexpected exception")?;
+    unarmed_panic_powers_off()?;
+    off_powers_off(None)?;
+    off_word(None)?;
+    stuck_report(Variant::WdogStuckReport)?;
+    under_load(&["wdog-load"])?;
+    long_stop(&["wdog-hold-stop", "watchdog"])?;
+    hung_loop(&["wdog-hang-loop"])?;
+    refused_table(&["watchdog"])?;
+    second_boot_from_disk()
+}
+
+/// The probes of `probes`, each broken kernel against its check: the check
+/// has to fail.
+pub fn breaks() -> Result<(), String> {
+    let caught = |what: &str, result: Result<(), String>| match result {
+        Err(why) => {
+            println!("watchdog breaks: {what} is caught ({why:.200})");
+            Ok(())
+        }
+        Ok(()) => Err(format!("watchdog breaks: {what} passed its check")),
+    };
+    caught(
+        "break-watchdog-no-decide",
+        blocked(Some(Variant::WdogNoDecideBreak)),
+    )?;
+    caught(
+        "break-watchdog-second-resets",
+        second_panic(Variant::WdogSecondResetsBreak, "init exited with code 1"),
+    )?;
+    caught(
+        "break-watchdog-panicking-first",
+        second_panic(Variant::WdogPanickingFirstBreak, "unexpected exception"),
+    )?;
+    caught("break-wdog-low-slot", under_load(&["break-wdog-low-slot"]))?;
+    caught(
+        "break-wdog-stop-unfed",
+        long_stop(&["break-wdog-stop-unfed", "watchdog"]),
+    )?;
+    caught(
+        "break-wdog-feed-thread",
+        hung_loop(&["wdog-hang-loop", "break-wdog-feed-thread"]),
+    )?;
+    caught(
+        "break-wdog-arm-first",
+        refused_table(&["break-wdog-arm-first"]),
+    )?;
+    // Those that no run of the machine reaches, on the host.
+    for (feature, test) in [
+        (
+            "break-watchdog-panic-extends",
+            "a_report_that_has_begun_keeps_its_deadline",
+        ),
+        (
+            "break-watchdog-two-reports",
+            "two_cpus_that_read_one_word_make_one_report",
+        ),
+        (
+            "break-watchdog-lost-feed",
+            "a_feed_that_could_not_store_says_so",
+        ),
+        (
+            "break-wdog-no-retry",
+            "a_call_that_stored_nothing_is_made_again",
+        ),
+    ] {
+        let (package, filter) = if feature == "break-wdog-no-retry" {
+            ("init", "feed")
+        } else {
+            ("kcore", "watchdog")
+        };
+        let out = cargo()
+            .args(["test", "--package", package, "--features", feature])
+            .args(["--lib", filter])
+            .output()
+            .map_err(|e| format!("cargo test: {e}"))?;
+        let text = String::from_utf8_lossy(&out.stdout);
+        if out.status.success() || !text.contains(&format!("{test} ... FAILED")) {
+            return Err(format!("watchdog breaks: {feature} did not fail {test}"));
+        }
+        println!("watchdog breaks: {feature} is caught by {test}");
+    }
+    caught(
+        "break-watchdog-panic-off",
+        panic_resets(Some(Variant::WdogPanicOffBreak)),
+    )?;
+    caught(
+        "break-watchdog-panic-reset",
+        off_powers_off(Some(Variant::WdogPanicResetBreak)),
+    )?;
+    caught(
+        "break-watchdog-off-ignored",
+        off_word(Some(Variant::WdogOffIgnoredBreak)),
+    )?;
+    caught(
+        "break-watchdog-no-last",
+        stuck_report(Variant::WdogStuckNoLastBreak),
+    )?;
+    const CALL: &str = "watchdog_checks_its_call";
+    const FIRES: &str = "watchdog_fires_without_a_feed_and_is_quiet_with_one";
+    for (variant, cpus, test) in [
+        (Variant::WdogNoCheckTest, 1, FIRES),
+        (Variant::WdogFeedIgnoredTest, 1, FIRES),
+        (Variant::WdogNoSuspectTest, 1, FIRES),
+        (Variant::WdogNoLastTest, 1, FIRES),
+        (Variant::WdogFeedRevivesTest, 1, FIRES),
+        (Variant::WdogNoRightTest, 1, CALL),
+        (
+            Variant::WdogOneCpuTest,
+            2,
+            "watchdog_of_a_stuck_cpu_is_caught_by_another",
+        ),
+        (
+            Variant::WdogDecideOnlyTest,
+            1,
+            "watchdog_fires_while_a_fifo_receiver_spins_after_a_hand_off",
+        ),
+    ] {
+        match qemu::on_cpus(cpus, || kernel_tests(&qemu::VIRT, variant)) {
+            Err(why) if why.contains(test) => {
+                println!("watchdog breaks: the break is caught by {test}");
+            }
+            Err(why) => return Err(format!("the break failed another way: {why}")),
+            Ok(_) => return Err(format!("the break passed the kernel tests ({test})")),
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The sources of init, each with its name, in the order of their names.
+    fn init_sources() -> Vec<(String, String)> {
+        let root = workspace_root().expect("the workspace");
+        let mut dirs = vec![root.join("services/init/src")];
+        let mut files = Vec::new();
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(dir).expect("the sources of init") {
+                let path = entry.expect("an entry").path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else {
+                    files.push(path);
+                }
+            }
+        }
+        files.sort();
+        files
+            .into_iter()
+            .map(|path| {
+                (
+                    path.file_name().unwrap().to_string_lossy().into_owned(),
+                    std::fs::read_to_string(&path).expect("a source of init"),
+                )
+            })
+            .collect()
+    }
+
+    /// The feed of the watchdog says that init's main loop takes what comes to its channel
+    /// (stafeto#998), so the loop waits in that one receive and for nobody: no send, which waits
+    /// for its receiver, and no other receive. The calls of init's sources that may wait are
+    /// these, each on the worker's thread or in a probe; a call of rt that sends on its own
+    /// account (a session's connect, register and the like) has no place at all. A new line is
+    /// added here after its thread was read.
+    #[test]
+    fn the_main_loop_never_waits() {
+        const WAITS: [&str; 6] = [
+            "sys::send(",
+            "sys::send_handles(",
+            "sys::try_send(",
+            "sys::try_send_handles(",
+            "sys::receive",
+            "sys::try_receive",
+        ];
+        const SENDS: [&str; 5] = [
+            "service::register",
+            "service::ready",
+            "service::connect",
+            "service::clone_session",
+            "service::heartbeat",
+        ];
+        let mut found = Vec::new();
+        for (file, text) in init_sources() {
+            for line in text.lines().map(str::trim) {
+                if line.starts_with("//") {
+                    continue;
+                }
+                assert!(
+                    !SENDS.iter().any(|w| line.contains(w)),
+                    "{file}: a call that waits for another process: {line}"
+                );
+                if WAITS.iter().any(|w| line.contains(w)) {
+                    found.push(format!("{file}: {line}"));
+                }
+            }
+        }
+        assert_eq!(
+            found,
+            [
+                // The probes of the feed: their own thread, and the hang they plant.
+                "feed_probe.rs: let _ = sys::receive(&channel);",
+                "main.rs: let _ = sys::receive(&channel);",
+                "serve.rs: let _ = sys::receive(&hole);",
+                // The probe of a silent init (`break-heartbeat-hang`).
+                "serve.rs: let _ = sys::receive(hole);",
+                // The worker's thread.
+                "worker.rs: sys::receive(&wake).expect(\"the worker's channel lives as long as init\");",
+                "worker.rs: sys::send_handles(&channel, w.as_bytes(), [copy.erase()]).map_err(|r| r.error)",
+                "worker.rs: sys::send(&channel, w.as_bytes())",
+                "worker.rs: sys::send_handles(channel, w.as_bytes(), [copy.erase()])",
+                "worker.rs: let code = sys::send_handles(&channel, w.as_bytes(), [copy.erase()])",
+            ]
+        );
+    }
+
+    /// The right WATCHDOG is the right to reset the machine, and init alone
+    /// holds it: every copy init makes of the system resource names narrow
+    /// rights of its own. A new place that copies it is added here after its
+    /// rights were read.
+    #[test]
+    fn no_copy_of_the_system_resource_carries_the_watchdog() {
+        let mut found = Vec::new();
+        for (file, text) in init_sources() {
+            for line in text.lines().map(str::trim) {
+                if line.contains("handle_duplicate(") && line.contains("resource") {
+                    found.push(format!("{file}: {line}"));
+                }
+            }
+        }
+        assert_eq!(
+            found,
+            [
+                "main.rs: if let Ok(console) = sys::handle_duplicate(&init.resource, Rights::DEBUG) {",
+                "worker.rs: let copy = sys::handle_duplicate(resource, right | Rights::TRANSFER | copy_right)?;",
+            ]
+        );
+        for right in [abi::Rights::DEBUG, abi::Rights::KSTATS] {
+            assert!(!right.contains(abi::Rights::WATCHDOG));
+        }
+    }
+}

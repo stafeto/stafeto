@@ -37,6 +37,12 @@ tty-probe = []
 # not have answers UNREGISTERED ("not yet", where ABSENT is due), so a program of an image with no
 # layer service waits five seconds for a root that never comes.
 break-process-absent-wait = []
+# Deliberate breakage (`cargo xtask posix-procs kept-break`): one handle of each child's
+# process is kept, and the pool is lower after each crowd of children.
+break-child-kept = []
+# Deliberate breakage: a child of fork or spawn and the image after exec get no
+# `free` level (`cargo xtask posix-procs free`).
+break-child-free = []
 # Exact SetId reply corruption and readonly Image handoff diagnostics.
 image-probe = []
 # Only the dedicated PID-lifetime image can query the shared page.
@@ -72,4 +78,6 @@ posix-credentials = { path = "../../lib/posix-credentials" }
 [target.'cfg(target_os = "none")'.dependencies]
 bootimg = { path = "../../lib/bootimg" }
 proto-loader = { path = "../../proto/loader" }
+posix-clock = { path = "../../lib/posix-clock" }
+proto-clock = { path = "../../proto/clock" }
 rt = { path = "../../lib/rt" }

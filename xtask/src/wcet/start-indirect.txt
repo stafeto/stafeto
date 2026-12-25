@@ -147,3 +147,11 @@ libc.so | blr | 1 | relibc::header::pthread::tls::run_all_destructors | thread t
 libc.so | blr | 2 | relibc::pthread::exit_current_thread | thread teardown hook
 libc.so | br | 1 | rt::upcall::run_exit_hook | local dispatch or tail transfer
 libc.so | blr | 1 | stafeto_call_on | thunk on a separate stack
+posix-data-probe | blr | 4 | elfcore::note | the sink of a core dump (file or console)
+posix-data-probe | blr | 2 | <posix_abi::wait::Watching>::turn | the wait operation of poll, for the console of a core dump
+posix-data-probe | br | 1 | posix_abi::names::check_virtual | local dispatch or tail transfer
+libc.so | blr | 4 | elfcore::note | the sink of a core dump (file or console)
+libc.so | blr | 1 | elfcore::header | the sink of a core dump (file or console)
+libc.so | blr | 2 | <posix_abi::wait::Watching>::turn | the wait operation of poll, for the console of a core dump
+libc.so | br | 1 | posix_abi::names::check_virtual | local dispatch or tail transfer
+libc.so | blr | 2 | <posix_abi::coredump::Process as elfcore::Target>::regions | the writer's callback over the regions of a core

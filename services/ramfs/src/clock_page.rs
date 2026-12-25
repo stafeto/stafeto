@@ -37,6 +37,10 @@ impl TimeSource {
                     Access::Read,
                 )
                 .map_err(Status::Kernel)?;
+                // SAFETY: mapped just above, for the service's life.
+                if !unsafe { posix_clock::page::understood(ADDRESS) } {
+                    return Err(Status::BadVersion);
+                }
                 Some(memory)
             }
         };

@@ -25,13 +25,28 @@
 //!   correction of the budget amplification); two heads whose chunks touch
 //!   merge (the correction of the premature replenishment); with no
 //!   capacity left the thread is in the background, and the replenishment
-//!   event is the head's time. When the thread blocks, `split` makes what it
+//!   event is the head's time, whether the thread waits or is ready. When
+//!   the thread blocks, `split` makes what it
 //!   used a replenishment of its own at its activation time plus `t`; with
 //!   `MAX_REPLENISHMENTS` entries already, what was used merges into the last
 //!   entry at the later time and the remnant stays available now: a
 //!   replenishment moves later, so the bound below still holds).
 //!   With one entry only, the whole chunk goes `t` later.
 //! - `replenish` (the event): the thread returns to its own level.
+//!
+//! One rule departs from the paper (and TR-091026, figure 3, lines 18 and
+//! 19), where a server that blocks with no capacity gets its event at the
+//! next `unblock`. There the level of a waiting server matters to nobody.
+//! Here the thread that serves a request inherits the level of its waiting
+//! client (spec 6.6), so a client left at `low` holds its server there with
+//! no bound. A budget in the background therefore always has its event
+//! armed. The event gives a waiting thread its level and no time: it does
+//! not run, and `unblock` dates the activation as before, so what a thread
+//! runs at its own level is the same under both rules.
+//!
+//! The debt of a waiting thread (`owe`) only adds to its usage, and
+//! `unblock` settles it: a settlement during the wait would have no event
+//! armed for it, and in the background the next debt would count nowhere.
 //!
 //! What the rules guarantee is the equivalence with a periodic task of the
 //! budget `c` and the period `t`, released at the activation times. In a
@@ -287,16 +302,23 @@ impl Server {
     /// `ticks` of a server's work for a request of this thread, which waits
     /// for the reply, are this thread's time. A thread that works for a
     /// client of its own (`on_loan`) passes them on in its loan. Any other
-    /// pays them as usage at `now`; a thread in the background pays nothing,
-    /// since the time it spends there is never charged (the work ran at its
-    /// own `low` or below).
-    #[inline(never)]
-    pub fn owe(&mut self, ticks: u64, now: u64, on_loan: bool) {
+    /// adds them to its usage, and `unblock` settles it at the wake: the
+    /// thread keeps its level while it waits, however much it owes, and each
+    /// later debt is added to the same usage. A thread in the background pays
+    /// nothing, since the time it spends there is never charged (the work ran
+    /// at its own `low` or below).
+    pub fn owe(&mut self, ticks: u64, on_loan: bool) {
         if on_loan {
             self.lent = self.lent.saturating_add(ticks);
         } else if !self.background {
-            self.usage = self.usage.saturating_add(ticks);
-            self.check(now, true);
+            #[cfg(not(feature = "break-budget-lose-debt"))]
+            {
+                self.usage = self.usage.saturating_add(ticks);
+            }
+            #[cfg(feature = "break-budget-lose-debt")]
+            {
+                self.usage = self.usage.max(ticks);
+            }
         }
     }
 
@@ -348,7 +370,7 @@ impl Server {
 
     /// Budget_Check (figure 6.3): the usage is up to date at `now`.
     #[inline(never)]
-    fn check(&mut self, now: u64, blocked: bool) {
+    fn check(&mut self, now: u64) {
         if self.capacity(now) > 0 {
             return;
         }
@@ -406,9 +428,7 @@ impl Server {
                 self.overruns = self.overruns.saturating_add(1);
             }
             self.background = true;
-            if !blocked {
-                self.event = self.q[0].time;
-            }
+            self.event = self.q[0].time;
         }
         self.want_notice(now);
     }
@@ -502,7 +522,14 @@ impl Server {
         self.ran = self.ran.saturating_add(ran);
         self.usage = self.usage.saturating_add(ran);
         self.fg_since = now;
-        self.check(now, blocked);
+        self.check(now);
+        // The break: the rule of the paper, no event for a thread that
+        // blocks (its notice is asked for as before).
+        #[cfg(feature = "break-budget-blocked-no-event")]
+        if blocked && self.background {
+            self.event = 0;
+            self.want_notice(now);
+        }
         if blocked {
             self.split(now);
         }
@@ -511,6 +538,12 @@ impl Server {
     /// The thread becomes ready at `now` (Unblock_Check, figure 6.5).
     #[inline(never)]
     pub fn unblock(&mut self, now: u64) {
+        // The debts of the wait (`owe`) are settled first: `check` does
+        // nothing while capacity is left, and a thread that owes nothing and
+        // used nothing is left alone.
+        if !self.background && self.usage > 0 {
+            self.check(now);
+        }
         if self.capacity(now) > 0 {
             self.background = false;
             self.event = 0;
@@ -555,7 +588,7 @@ impl Server {
         }
         #[cfg(not(feature = "break-budget-refill"))]
         {
-            self.check(now, false);
+            self.check(now);
             if self.capacity(now) > 0 {
                 self.background = false;
             }
@@ -626,8 +659,18 @@ mod proofs {
             now += 1;
             let block = kani::any();
             server.stop(now, block, false);
+            // A budget in the background has its event armed, waiting or not.
+            if server.background() {
+                ::core::assert!(server.event == server.queue()[0].time);
+            }
             if block {
                 now += 1;
+                // The event may fire while the thread waits.
+                if server.background() && kani::any() {
+                    now = now.max(server.event);
+                    server.replenish(now);
+                    ::core::assert!(!server.background());
+                }
                 server.unblock(now);
             }
         }
@@ -741,6 +784,37 @@ mod tests {
         s.unblock(20);
         assert_eq!(s.event_change(), None);
         assert!(s.take_notice());
+    }
+
+    /// A waiting thread is charged for several requests: no debt is lost, and
+    /// none moves it to the background before the wake, which arms the event.
+    #[test]
+    fn every_debt_of_a_wait_is_settled_at_the_wake() {
+        let waits = || {
+            let mut s = Server::new(10, 100, 1, 0);
+            s.run(0);
+            s.stop(2, true, false);
+            assert_eq!(s.event_change(), None);
+            s
+        };
+        let mut s = waits();
+        for debt in [8, 50] {
+            s.owe(debt, false);
+            assert!(!s.background());
+            assert_eq!(s.event_change(), None);
+        }
+        assert_eq!(s.usage(), 58);
+        s.unblock(5);
+        assert!(s.background());
+        assert_eq!(s.queue()[0].time, 240);
+        assert_eq!(s.event_change(), Some(Some(240)));
+        assert_eq!(s.sum(), 10);
+        assert_eq!(s.overruns(), 1);
+        // One charge of the sum comes to the same budget.
+        let mut once = waits();
+        once.owe(58, false);
+        once.unblock(5);
+        assert_eq!(once.queue(), s.queue());
     }
 
     /// Xorshift: the same numbers on every run.
@@ -1490,12 +1564,136 @@ mod tests {
         s.run(0);
         s.stop(30, true, false);
         assert!(s.background());
-        assert_eq!(s.event_change(), None, "a blocked thread has no event yet");
+        assert_eq!(s.event_change(), Some(Some(100)));
         s.unblock(50);
         assert!(s.background());
-        assert_eq!(s.event_change(), Some(Some(100)));
+        assert_eq!(s.event_change(), None, "the event stands where it was");
         s.replenish(100);
         assert!(!s.background());
+    }
+
+    /// The stint that a block closes ends the budget: the event is armed,
+    /// with the overrun in the time of the head.
+    #[test]
+    fn a_budget_that_ends_at_a_block_asks_for_its_replenishment() {
+        let mut s = Server::new(10, 100, 1, 0);
+        s.run(0);
+        s.stop(12, true, false);
+        assert!(s.background());
+        assert_eq!(s.event_change(), Some(Some(102)));
+    }
+
+    /// The event of a thread that waits gives it its level back before it
+    /// wakes, and the wake finds a full budget.
+    #[test]
+    fn a_replenishment_while_the_thread_waits_ends_the_background() {
+        let mut s = Server::new(10, 100, 1, 0);
+        s.run(0);
+        s.stop(12, true, false);
+        assert_eq!(s.event_change(), Some(Some(102)));
+        s.replenish(102);
+        assert!(!s.background());
+        assert_eq!(s.event_change(), None);
+        s.unblock(150);
+        assert!(!s.background());
+        assert_eq!(s.queue()[0].time, 150);
+        assert_eq!(s.capacity(150), 8, "the overrun stays in the usage");
+    }
+
+    /// The rule of the paper beside the rule of this kernel, over the same
+    /// runs of random servers whose stops come late, so that budgets end at
+    /// blocks: the queue, the usage and, whenever the thread is ready, the
+    /// background are the same at every step. The rules differ in the level
+    /// of a waiting thread and in the events that give it back.
+    #[test]
+    fn an_event_for_a_waiting_thread_gives_it_no_time() {
+        let (mut ends_at_block, mut early_returns) = (0u64, 0u64);
+        for seed in 1..2000u64 {
+            let mut rng = Rng(seed);
+            let t = 8 + rng.below(60);
+            let c = 1 + rng.below(t / 2);
+            let max = 1 + rng.below(MAX_REPLENISHMENTS as u64) as u8;
+            let mut new = Server::new(c, t, 1, 0);
+            let mut old = Server::new(c, t, 1, 0);
+            new.set_max(max);
+            old.set_max(max);
+            let (mut now, mut ready, mut running) = (0u64, false, false);
+            let (mut new_heap, mut old_heap) = (None, None);
+            for _ in 0..2000 {
+                now += 1 + rng.below(3);
+                for (s, heap) in [(&mut new, &mut new_heap), (&mut old, &mut old_heap)] {
+                    if let Some(change) = s.event_change() {
+                        *heap = change;
+                    }
+                    if heap.is_some_and(|at| at <= now) {
+                        *heap = None;
+                        s.replenish(now);
+                        if running && !s.background() {
+                            s.run(now);
+                        }
+                    }
+                }
+                match rng.below(4) {
+                    0 if !ready => {
+                        ready = true;
+                        new.unblock(now);
+                        old.unblock(now);
+                    }
+                    1 if ready && !running && !new.background() => {
+                        running = true;
+                        new.run(now);
+                        old.run(now);
+                    }
+                    2 if running => {
+                        // A preemption.
+                        running = false;
+                        new.stop(now, false, false);
+                        old.stop(now, false, false);
+                    }
+                    3 if running => {
+                        (running, ready) = (false, false);
+                        let was = old.background();
+                        new.stop(now, true, false);
+                        old.stop(now, true, false);
+                        if old.background() && !was {
+                            // The rule of the paper.
+                            old.event = 0;
+                            old.armed = 0;
+                            old_heap = None;
+                            ends_at_block += 1;
+                        }
+                    }
+                    _ => {}
+                }
+                // The timer of the running thread, which may come late.
+                if running && now >= new.exhaust_at() && rng.below(2) == 0 {
+                    new.stop(now, false, false);
+                    old.stop(now, false, false);
+                    if new.background() {
+                        running = false;
+                    } else {
+                        new.run(now);
+                        old.run(now);
+                    }
+                }
+                assert_eq!(new.queue(), old.queue(), "seed {seed} at {now}");
+                assert_eq!(new.usage(), old.usage(), "seed {seed} at {now}");
+                assert_eq!(new.ran(), old.ran(), "seed {seed} at {now}");
+                if ready {
+                    assert_eq!(new.background(), old.background(), "seed {seed} at {now}");
+                } else {
+                    early_returns += u64::from(old.background() && !new.background());
+                }
+            }
+        }
+        assert!(
+            ends_at_block > 1000,
+            "budgets ended at blocks: {ends_at_block}"
+        );
+        assert!(
+            early_returns > 1000,
+            "waits with the level back: {early_returns}"
+        );
     }
 
     #[test]

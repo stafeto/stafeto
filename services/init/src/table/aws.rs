@@ -386,6 +386,15 @@ pub const LAUNCHER: Record = Record {
         "pkgd",
     ],
     quota: COMMAND_QUOTA,
+    // The images keep the shell and its processes with the services on CPUs 0 and 1. The image
+    // of the runs on 1 to 8 cores (`all-cpus`) lets them on every CPU that is up, so that the
+    // workers of nginx-fast get CPUs of their own (`tools/aws/prep-fast-cores.sh`); the
+    // services stay where they are.
+    cpus: if cfg!(feature = "all-cpus") {
+        super::ALL_CPUS
+    } else {
+        super::GENERAL_CPUS
+    },
     // The shell starts once `pkgd` says READY (the store is formatted at the start); past
     // this it starts without waiting, as on the base image.
     //
@@ -796,6 +805,20 @@ const T4G_SMALL_PAGES: u64 = (2u64 << 30) / PAGE;
 mod tests {
     use super::*;
 
+    /// The launcher is on CPUs 0 and 1 unless init is built for the runs on 1 to 8 cores, and
+    /// the network service stays there in either.
+    #[test]
+    fn only_the_image_of_the_runs_on_cores_lets_the_shell_past_two_cpus() {
+        let want = if cfg!(feature = "all-cpus") {
+            super::super::ALL_CPUS
+        } else {
+            super::super::GENERAL_CPUS
+        };
+        assert_eq!(LAUNCHER.cpus, want);
+        assert_eq!(LAUNCHER_LAYERED.cpus, want);
+        assert_eq!(NET.cpus, super::super::NETD_CPUS);
+    }
+
     /// The record of the network service has the window `llq` over BAR 2, write-combined,
     /// that goes in the start data with the copy `msi` of the device, and the reply to
     /// REGISTER keeps its four names (kernel decision llq, 2026-12-18).
@@ -987,6 +1010,18 @@ mod tests {
         }
     }
 
+    /// The level of the reporter (#1301): above the programs (the ceiling of a program's thread
+    /// is below 32), its threads without a budget among them, and once its budget is spent at the
+    /// floor.
+    #[test]
+    fn cwrelay_runs_above_the_programs_and_falls_to_the_floor() {
+        let r = crate::table::net::CWRELAY;
+        assert_eq!((r.priority, r.ceiling), (32, 33));
+        assert!(r.free != 0 && r.free <= 30);
+        assert_eq!(r.budgets.len(), 1);
+        assert_eq!(r.budgets[0].low, 1);
+    }
+
     /// What init gives `cwrelay` and no more (decision 2026-12-21, Q1, and 2026-12-20, part 4): the
     /// console to print with, the budget it binds, the channel of spans and, mapped read-only, the
     /// mirror of the console (`worker::mirror_reader`) and the buffer of the hand-off. No KSTATS
@@ -1009,7 +1044,7 @@ mod tests {
                 r.connects,
                 ["ramfs", "tty", "pipe", "clock", "posix", "entropy", "net"]
             );
-            assert_eq!((r.priority, r.ceiling), (1, 2));
+            assert_eq!((r.priority, r.ceiling), (32, 33));
             assert_eq!(r.quota, 2048 * PAGE);
             assert_eq!(r.restart, Restart::Never);
             // The start data besides the process and the thread: the console, the two sessions
@@ -1313,9 +1348,16 @@ mod tests {
         // in steps), 30 pages.
         const DATAFS_STATICS_PAGES: u64 = 61 + 32 + 512 + 30 + 12;
         let need = held + IMAGE_PAGES + KERNEL_PAGES + INIT_FREE + DATAFS_STATICS_PAGES;
+        // The image of the runs on 1 to 8 cores has a place of the grant for each worker and
+        // runs on types of 16 GiB alone.
+        let (ram, of) = if cfg!(feature = "all-cpus") {
+            (8 * T4G_SMALL_PAGES, "c6gn.2xlarge")
+        } else {
+            (T4G_SMALL_PAGES, "t4g.small")
+        };
         assert!(
-            need <= T4G_SMALL_PAGES,
-            "the table holds {held} pages and with the image, the kernel and init's free pages {need} of the {T4G_SMALL_PAGES} of a t4g.small"
+            need <= ram,
+            "the table holds {held} pages and with the image, the kernel and init's free pages {need} of the {ram} of a {of}"
         );
         // The pool holds the quotas of a command the plan counts for.
         let pool = TABLE_PLAIN.iter().find(|r| r.name == "posix").unwrap();
@@ -1488,14 +1530,15 @@ mod tests {
     /// the NVMe service 1 % and the data file service 1 %, and the reserve of 3 % for the process
     /// service and the package service: 74.5 % under the 75 % the table allows. The 0.5 % that is
     /// left is headroom for no known user: the process service and the package service sit inside
-    /// the reserve of 3 %, so a new budget on CPU 0 has to come out of that reserve or from the
-    /// cut of another record's budget.
+    /// the reserve of 3 %, which is theirs, so a new budget on CPU 0 has to come from the cut or the
+    /// move of another record's budget.
     #[test]
     fn the_budgets_of_cpu_zero_on_ec2_are_74_5_percent_under_the_cap_of_75() {
         for table in [TABLE_PLAIN, QEMU_TABLE_PLAIN] {
             let on_zero: u64 = table
                 .iter()
-                .flat_map(|r| r.budgets.iter().filter(|b| b.takes_share(r.priority)))
+                .filter(|r| r.priority > levels::SERVICE_LOW)
+                .flat_map(|r| r.budgets.iter())
                 .filter(|b| b.cpu == 0)
                 .map(crate::table::Budget::share_ppm)
                 .sum();
@@ -1548,7 +1591,8 @@ mod tests {
             let on_zero = |table: &[Record]| -> u64 {
                 table
                     .iter()
-                    .flat_map(|r| r.budgets.iter().filter(|b| b.takes_share(r.priority)))
+                    .filter(|r| r.priority > levels::SERVICE_LOW)
+                    .flat_map(|r| r.budgets.iter())
                     .filter(|b| b.cpu == 0)
                     .map(crate::table::Budget::share_ppm)
                     .sum::<u64>()
@@ -1578,7 +1622,8 @@ mod tests {
         assert_eq!(
             TABLE_LAYERED
                 .iter()
-                .flat_map(|r| r.budgets.iter().filter(|b| b.takes_share(r.priority)))
+                .filter(|r| r.priority > levels::SERVICE_LOW)
+                .flat_map(|r| r.budgets.iter())
                 .filter(|b| b.cpu == 0)
                 .map(crate::table::Budget::share_ppm)
                 .sum::<u64>()

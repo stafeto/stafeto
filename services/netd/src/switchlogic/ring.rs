@@ -763,6 +763,7 @@ impl ConsumerRing {
     /// may read the old value and the wake is lost. The consumer side (`vnet_port_*`) does
     /// the same: `consumer_idle = 1`, full barrier, look at DONE again, then wait.
     pub fn consumer_idle(&self) -> bool {
+        #[cfg(not(feature = "break-idle-no-fence"))]
         fence(Ordering::SeqCst);
         self.mem.load(sw::CONSUMER_IDLE) != 0
     }

@@ -16,6 +16,8 @@
 #![no_std]
 #![no_main]
 
+#[cfg(any(feature = "wdog-load", feature = "break-wdog-feed-thread"))]
+mod feed_probe;
 mod relay;
 mod serve;
 mod worker;
@@ -78,6 +80,39 @@ fn main(_: u64) -> u64 {
     if cfg!(feature = "end-reset") {
         return abi::INIT_END_RESET;
     }
+    if cfg!(feature = "end-panic") {
+        return 1;
+    }
+    // The planted fault: the watchdog armed before the table is checked, so
+    // that a refused table boots for ever.
+    if cfg!(feature = "break-wdog-arm-first") {
+        sys::watchdog(&init.resource, init::feed::PERIOD_NS).expect("init arms the watchdog");
+    }
+    let armed_probe = cfg!(any(
+        feature = "wdog-arm-hang",
+        feature = "wdog-arm-panic",
+        feature = "wdog-arm-off",
+        feature = "wdog-arm-block"
+    ));
+    if armed_probe {
+        sys::watchdog(&init.resource, abi::WATCHDOG_MIN_NS).expect("init arms the watchdog");
+        if cfg!(feature = "wdog-arm-hang") {
+            loop {
+                core::hint::spin_loop();
+            }
+        }
+        if cfg!(feature = "wdog-arm-block") {
+            // Nothing sends to this channel: init waits for ever and every
+            // CPU is idle.
+            let channel = sys::channel_create(1).expect("a channel of the probe");
+            let _ = sys::receive(&channel);
+        }
+        return if cfg!(feature = "wdog-arm-off") {
+            abi::INIT_END_OFF
+        } else {
+            1
+        };
+    }
     if let Err(e) = table::check(TABLE) {
         println!("init: table refused: {e}");
         return REFUSED;
@@ -138,6 +173,11 @@ fn main(_: u64) -> u64 {
         programs,
     );
     service.stamp(init::stamps::Kind::Entry, 0, entry);
+    // The table is checked, and nothing runs yet: from here on a machine
+    // whose init stops answering starts again.
+    service.start_feed();
+    #[cfg(any(feature = "wdog-load", feature = "break-wdog-feed-thread"))]
+    service.start_feed_probe();
     service.start(&channel, &order);
     #[cfg(feature = "steps")]
     {

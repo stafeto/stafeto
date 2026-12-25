@@ -45,14 +45,16 @@ pub const MAX_SHARES: usize = 43;
 const WIDTH: u32 = 2;
 
 /// The areas outside the groups of `ci`, each with its commands (the words after `cargo xtask`).
-const COMMANDS: [(&str, &str, &[&str]); 5] = [
+const COMMANDS: [(&str, &str, &[&str]); 6] = [
     ("doom-probe", "doom-probe", &["doom-probe"]),
     (
         "nginx-probe",
         "nginx-probe",
         &["ci", "--probe", "nginx-probe"],
     ),
-    ("pkg", "pkg-ci", &["pkg-ci"]),
+    // The two halves of `cargo xtask pkg-ci`, a share each.
+    ("pkg", "pkg-ci", &["pkg-ci", "index"]),
+    ("pkg", "dist-licenses", &["dist-licenses"]),
     ("pkg", "pkg-probe", &["pkg-probe"]),
     ("pkg", "pkg-probe memory", &["pkg-probe", "memory"]),
 ];
@@ -486,10 +488,10 @@ mod tests {
     const BY_SEED: &str = "keys probe-ca";
     /// The job that reads one of these makes it: it is a work directory, an image or a report of
     /// that job (or of a command that no share runs).
-    const BY_READER: &str = "aarch64-unknown-uefi abi aws bad-boot.img boot-key-host \
+    const BY_READER: &str = "aarch64-unknown-uefi abi aws bad-boot.img boot-key-host core \
         boot-key-no-home carry-test debug deqp deqp-reference deqp-src desk-probe-fail device-tree \
-        dist dist-cache dist-licenses efi-disk-EFI_2G.raw efi-disk-dump.raw efi-disk-identity.raw \
-        efi-disk-layer-time.raw efi-disk-net-try-layered.raw efi-disk-net-try-walk.raw \
+        dist dist-cache dist-licenses efi-disk-EFI_2G.raw efi-disk-dump.raw efi-disk-smp-check.raw net-try-cores efi-disk-identity.raw \
+        efi-disk-layer-time.raw efi-disk-net-try-cores.raw efi-disk-net-try-layered.raw efi-disk-net-try-walk.raw \
         efi-disk-net-try.raw efi-disk-nvme-persist-blk-probe.raw efi-disk-nvme-persist-nomsi.raw \
         efi-disk-nvme-shutdown.raw efi-disk-time.raw efi-disk-tpm.raw efi-disk-vz.raw efi-identity \
         efi-identity-tpm efi-identity-tpm-break efi-ring.bin efi-tpm event-suites f-stack \
@@ -501,7 +503,7 @@ mod tests {
         pi5-release pi5-rp1-flash.img pi5-ssh pkg pkg-again-1 pkg-again-2 pkg-probe posix-fdx \
         private-images release repo repo-identity repo-remote stafeto-release stafeto.elf \
         tail.pftrace tail.tl timeline.tl trace-tail.log trace.pftrace users vpn-image vz-run \
-        wake-latency.log wcet wcet-stack wgd-flood.console";
+        wake-latency.log watchdog-efi wcet wcet-stack wgd-flood.console";
 
     fn named_under_target(dir: &std::path::Path, found: &mut std::collections::BTreeSet<String>) {
         for entry in std::fs::read_dir(dir).unwrap() {

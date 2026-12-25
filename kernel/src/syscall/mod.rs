@@ -60,7 +60,7 @@ use proc::{
     process_control, process_create, process_exit, process_kill, thread_create, thread_exit,
     thread_interrupt, thread_set_priority, thread_start, yield_now,
 };
-use time::{clock_now, timer_cancel, timer_create, timer_set};
+use time::{clock_now, timer_cancel, timer_create, timer_set, watchdog};
 use upcall::{
     thread_upcall_bind, thread_upcall_control, thread_upcall_request, thread_upcall_return,
 };
@@ -300,6 +300,7 @@ fn dispatch_inner(thread: NonNull<Thread>, number: u16) {
         Some(Call::ThreadBindBudget) => objects(|| thread_bind_budget(thread, &args)),
         Some(Call::IrqAck) => irq_ack(thread, &args),
         Some(Call::ClockNow) => clock_now(),
+        Some(Call::Watchdog) => objects(|| watchdog(thread, &args)),
         Some(Call::TimerCreate) => {
             // The probe holds the thread here, with no section, until its
             // process ended: the call takes its section after the end.

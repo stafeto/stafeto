@@ -10,9 +10,12 @@ const DISKS: [&str; 2] = ["root", "data"];
 
 /// The release build supplies both disks to the existing archive and checksum step.
 pub(crate) fn stage_disks() -> Result<(), String> {
+    crate::armed::refuse_off("aws-layered-check --stage-disks")?;
     let dir = crate::release::directory();
     crate::net_try::gate_aws_image(&crate::aws_boot_image()?)?;
     make_disk(&[], Variant::Normal, &dir.join("aws-root.raw"))?;
+    crate::armed::require(&dir.join("aws-root.raw"))?;
+    refuse_marked(&dir.join("aws-root.raw"))?;
     data_image::make(&dir.join("aws-data.raw"), data_image::DEFAULT_SIZE)?;
     for kind in DISKS {
         let out = dir.join(format!("stage/aws-{kind}.raw.xz"));
@@ -215,12 +218,14 @@ fn fetch_disks(source: &Source<'_>, version: &str, work: &Path) -> Result<[Strin
     Ok(names)
 }
 
-/// A disk of the debug image (`aws image --otel`) is never registered as a release.
-pub(crate) fn refuse_debug(disk: &Path) -> Result<(), String> {
-    if crate::aws_otel::marked(disk)? {
+/// A marked disk (`aws_otel::Mark`: the debug image, an image built with `--no-watchdog`) is
+/// neither staged nor registered as a release.
+pub(crate) fn refuse_marked(disk: &Path) -> Result<(), String> {
+    if let Some(mark) = crate::aws_otel::marked(disk)? {
         return Err(format!(
-            "{}: the disk of the debug image (`aws image --otel`) is not published",
-            disk.display()
+            "{}: the disk of {} is not published",
+            disk.display(),
+            mark.image()
         ));
     }
     Ok(())
@@ -260,7 +265,7 @@ pub(super) fn run(args: &[String]) -> Result<(), String> {
         {
             return Err(format!("invalid {kind} disk length {len}"));
         }
-        refuse_debug(&raw)?;
+        refuse_marked(&raw)?;
     }
     if dry {
         PREVIEW.set(Some(0));

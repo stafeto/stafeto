@@ -282,6 +282,10 @@ impl Matrix {
 pub fn handle(ack: Ack) {
     let me = cpu::this().index();
     let cpus = cpus();
+    #[cfg(feature = "wdog-second-panic")]
+    if me != 0 && crate::panicking::SECOND.swap(false, Ordering::Acquire) {
+        panic!("the second panic of the probe");
+    }
     match ack.intid() {
         SGI_PING => {
             for from in (0..cpus).filter(|&f| f != me) {

@@ -37,6 +37,8 @@ break-no-start-watch = []
 break-init-follow-counted = []
 # A table whose budgets take all of a CPU passes the check (`cargo xtask budget-breaks`).
 break-budget-share = []
+# The budgets of the records at levels 2 to 32 have no cap of their own: a host test fails (#1301).
+break-low-budget-share = []
 # A planted fault for the proof that a hung init ends in a reset (`cargo xtask pi5 --break-init-hang`):
 # init blocks in a call in its answer to a heartbeat 40 s after the boot and answers none after that.
 break-heartbeat-hang = []
@@ -89,6 +91,31 @@ table-ceiling = []
 # abi::INIT_END_OFF or abi::INIT_END_RESET, and the kernel powers off or resets the machine.
 end-off = []
 end-reset = []
+# The probes of the kernel's watchdog over init (xtask watchdog): init arms it with 1 s and then
+# hangs, panics or exits with abi::INIT_END_OFF; end-panic exits with 1 without arming.
+wdog-arm-hang = []
+wdog-arm-panic = []
+wdog-arm-off = []
+wdog-arm-block = []
+# Init arms the kernel's watchdog once its table is checked and feeds it from its own loop
+# (stafeto#998, src/feed.rs). xtask builds every image that ships with it (xtask/src/armed.rs).
+watchdog = []
+# `--no-watchdog` on an image that ships: init carries the mark `stafeto-debug-no-watchdog`, and
+# no disk with it is published (xtask/src/armed.rs).
+unarmed-mark = []
+# The probes of the feed (xtask watchdog): a period of 10 s; a thread of init at level 57 that
+# spins for longer than the period; a stop of the system held for 15 s; a main loop that blocks
+# 3 s after the arming.
+wdog-short = ["watchdog"]
+wdog-load = ["wdog-short"]
+wdog-hold-stop = ["wdog-short"]
+wdog-hang-loop = ["wdog-short"]
+break-wdog-no-retry = []
+break-wdog-low-slot = ["wdog-load"]
+break-wdog-stop-unfed = ["wdog-hold-stop"]
+break-wdog-feed-thread = ["wdog-hang-loop"]
+break-wdog-arm-first = ["watchdog"]
+end-panic = []
 # The probe of the stop of the system on the NVMe machine with edk2 (xtask nvme-persist shutdown): a stand-in
 # for the power button's service asks init to stop the system; build it with nvme-store.
 table-shutdown = []
@@ -130,6 +157,9 @@ break-small-ring = ["uart-mirror", "trace/break-small-ring"]
 mirror-probe = ["uart-mirror"]
 break-mirror-write = ["mirror-probe"]
 table-aws-qemu = []
+# `all-cpus`: the image of the runs on 1 to 8 cores (`cargo xtask aws image --all-cpus`): the shell
+# and its processes on every CPU that is up, and a place of the grant of nginx-fast for each.
+all-cpus = []
 # The shell on a Raspberry Pi 5 (table/pi5.rs).
 table-pi5 = []
 # The table of the Raspberry Pi 5 on QEMU's virt machine: its console and no watchdog window.
@@ -184,6 +214,9 @@ table-gles = []
 table-gles-steps = []
 # The probe of POSIX processes (posix-procs) and the records it spawns.
 table-posix-procs = []
+# The probe of the `free` level of a record at its descendants, in the table of
+# `table-posix-procs` (`cargo xtask posix-procs free`).
+procs-free = []
 table-posix-lock-ring = []
 table-posix-shares = []
 table-posix-native-vz = []
@@ -323,6 +356,10 @@ break-live-write = ["live-ring"]
 # `break-relay-write`: the buffer of the hand-off of spans is mapped for writing in `cwrelay`, which
 # init's check of the mapping must catch (xtask cwrelay-guest breaks).
 break-relay-write = []
+# Deliberate breaks of the share of `cwrelay` (#1301): back at level 1 with no share of a busy CPU,
+# and at level 32 with no budget.
+break-cwrelay-floor = []
+break-cwrelay-hog = []
 # `trace`: init serves SERIALS, the serials the kernel gave to the processes of its records and the
 # names of the records, to a record with the resource `trace` (the names of the spans of `traced`,
 # #952). The normal build has none of it.

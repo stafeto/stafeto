@@ -743,7 +743,7 @@ def compile_c(source: Path, output: Path, *flags, fpic=True) -> None:
 
 # ------------------------------------------------------------------- probes
 
-GOOD = ["so-hello", "so-image", "display-probe", "window-so", "window-poll", "net-sock", "net-dns", "posix-net", "so-tls", "so-tbss"]
+GOOD = ["so-hello", "so-image", "core-so", "display-probe", "window-so", "window-poll", "net-sock", "net-dns", "posix-net", "ntp-watch", "so-tls", "so-tbss"]
 # Rust programs with std, built by rustc and linked against libc.so.
 RUST = ["so-tls-rs"]
 # The good programs with a PT_TLS of their own and the alignment it has at
@@ -921,7 +921,9 @@ def build_probes() -> list:
     work.mkdir()
     made = {}
     for name in GOOD:
-        compile_c(SOURCES / f"{name}.c", work / f"{name}.o")
+        # Atomics in line: the programs link libc.so alone, which has none of
+        # the helpers clang calls on a Linux host.
+        compile_c(SOURCES / f"{name}.c", work / f"{name}.o", "-mno-outline-atomics")
         # so-hello exports so_exported, which its dl mode looks up by name.
         link_program(PROBES / name, [work / f"{name}.o"],
                      ["--export-dynamic-symbol=so_exported"] if name == "so-hello" else None)
@@ -1015,6 +1017,8 @@ def program_inputs() -> dict:
     return {
         "busybox": busybox("busybox", False),
         "busybox-utils": busybox("busybox-utils", True),
+        # The break of cargo xtask net-ntp breaks, linked only when named.
+        "busybox-utils-break": busybox("busybox-utils-break", True),
         "busybox-suid": busybox("busybox-suid", False),
         "bash": [ROOT / "target" / "bash" / "bash.o"],
         "nano": [ROOT / "target" / "nano" / "nano.o"],
@@ -1074,6 +1078,8 @@ def build_programs(wanted_names: list) -> list:
     built, lines = [], []
     for name, inputs in known.items():
         if wanted_names and name not in wanted_names:
+            continue
+        if not wanted_names and name.endswith("-break"):
             continue
         missing = [p for p in inputs if not p.exists()]
         if missing:

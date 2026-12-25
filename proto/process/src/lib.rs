@@ -244,8 +244,10 @@ pub mod sporadic;
 /// instance ended. Version 13: LoaderRoot (number 43, which LoaderTerminal
 /// had) names the slot whose root it asks for in a body, and the notary marks
 /// PIPE, NET and ENTROPY join TERMINAL as the marks of a service that sends
-/// its root with Register.
-pub const VERSION: u16 = 20;
+/// its root with Register. Version 21: the deadline of a timer armed with
+/// ARMED_REALTIME is calendar time, and CLOCK_STEP (timer operation 8) is
+/// gone.
+pub const VERSION: u16 = 21;
 
 /// The bytes of the name a record keeps for `ps` (the last component of
 /// the path of its program, cut to fit, with a terminating zero).
@@ -1008,6 +1010,9 @@ pub struct Create {
     /// The name the record shows (`name_of` of its program), zeros for
     /// none.
     pub name: [u8; NAME_LEN],
+    /// The level a thread with no budget works at most (the record's `free`,
+    /// process_create x2), 0 for the ceiling.
+    pub free: u8,
 }
 
 impl Create {
@@ -1016,7 +1021,8 @@ impl Create {
         w.u32(self.handle_limit)?;
         w.bytes(&[self.ceiling, self.priority, u8::from(self.root), self.cpus])?;
         w.u64(self.ticket)?;
-        w.bytes(&self.name)
+        w.bytes(&self.name)?;
+        w.u64(u64::from(self.free))
     }
 
     /// BAD_SIZE out of the layout; a ceiling or priority past 63, a
@@ -1028,9 +1034,11 @@ impl Create {
         let ticket = r.u64()?;
         let mut name = [0; NAME_LEN];
         name.copy_from_slice(r.bytes(NAME_LEN)?);
+        let free = r.u64()?;
         r.finish()?;
         let (ceiling, priority) = (b[0], b[1]);
-        if ceiling > 63 || priority == 0 || priority > ceiling || b[2] > 1 {
+        if ceiling > 63 || priority == 0 || priority > ceiling || b[2] > 1 || free > ceiling.into()
+        {
             return Err(Status::BadSize);
         }
         Ok(Self {
@@ -1042,6 +1050,7 @@ impl Create {
             cpus: b[3],
             ticket,
             name,
+            free: free as u8,
         })
     }
 }
@@ -1354,7 +1363,7 @@ pub enum WaitResult {
 }
 
 impl WaitResult {
-    /// pid u32, kind u32 (1 exited, 2 signaled, 0 nothing, 3 no child),
+    /// pid u32, kind u32 (1 exited, 2 signaled, 6 signaled with a core, 0 nothing, 3 no child),
     /// value u32 (the code or the signal), uid u32: 16 bytes.
     pub fn write(&self, w: &mut Writer) -> Result<(), Status> {
         let (pid, kind, value, uid) = match *self {
@@ -1368,6 +1377,11 @@ impl WaitResult {
                 end: End::Signaled(n),
                 uid,
             } => (pid, 2, n, uid),
+            WaitResult::Ended {
+                pid,
+                end: End::Dumped(n),
+                uid,
+            } => (pid, 6, n, uid),
             WaitResult::Stopped { pid, signal, uid } => (pid, 4, signal, uid),
             WaitResult::Continued { pid, uid } => (pid, 5, SIGCONT, uid),
             WaitResult::Nothing => (0, 0, 0, 0),
@@ -1393,6 +1407,11 @@ impl WaitResult {
             (2, p) if p != 0 => Ok(WaitResult::Ended {
                 pid,
                 end: End::Signaled(value),
+                uid,
+            }),
+            (6, p) if p != 0 => Ok(WaitResult::Ended {
+                pid,
+                end: End::Dumped(value),
                 uid,
             }),
             (4, p) if p != 0 && matches!(value, SIGSTOP | SIGTSTP | SIGTTIN | SIGTTOU) => {
@@ -1487,11 +1506,6 @@ pub mod timer_op {
     pub const ALARM_SET: u32 = 6;
     /// -> the setting of the alarm.
     pub const ALARM_GET: u32 = 7;
-    /// delta i64 (ns, two's complement in a u64): the calendar of
-    /// CLOCK_REALTIME was set `delta` ahead of the monotonic scale; the
-    /// timers armed with an absolute time of that clock move their deadlines
-    /// `delta` earlier (they may be due now). Only the superuser may tell.
-    pub const CLOCK_STEP: u32 = 8;
     /// id u32, count u64: the helper of the library tells that the timer
     /// `id`, a place made with `CREATE_EXTERNAL`, expired `count` times
     /// (the expiries it missed plus one). The service sends the signal as
@@ -1503,7 +1517,8 @@ pub mod timer_op {
     /// counts in the timers of the process.
     pub const CREATE_EXTERNAL: u32 = 0x200;
     /// Bit of `armed` in SET: the deadline is an absolute time of
-    /// CLOCK_REALTIME and follows the steps of the calendar.
+    /// CLOCK_REALTIME, in nanoseconds since 1970; the timer is due when the
+    /// calendar reaches it, and its interval counts on the calendar.
     pub const ARMED_REALTIME: u32 = 2;
 }
 
@@ -1543,6 +1558,7 @@ pub const SI_TIMER: i32 = -2;
 pub const SI_KERNEL: i32 = 0x80;
 pub const CLD_EXITED: i32 = 1;
 pub const CLD_KILLED: i32 = 2;
+pub const CLD_DUMPED: i32 = 3;
 pub const CLD_STOPPED: i32 = 5;
 pub const CLD_CONTINUED: i32 = 6;
 
@@ -1914,13 +1930,16 @@ impl Held {
 
 /// How a process ended, as wait reports it (spec 2, section 3.1): the
 /// kernel's reason read with PROCESS_STATE. The layer's `_exit(s)` exits
-/// with `s & 0xFF`, its death by signal `n` with `0x100 | n`.
+/// with `s & 0xFF`, its death by signal `n` with `0x100 | n`, and `0x80` in it
+/// when it tried to write a core.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum End {
     /// WIFEXITED, the low 8 bits of the status.
     Exited(u8),
     /// WIFSIGNALED with the signal's number.
     Signaled(u8),
+    /// The same, and the process tried to write a core (WCOREDUMP).
+    Dumped(u8),
 }
 
 pub const SIGHUP: u8 = 1;
@@ -1962,8 +1981,13 @@ impl End {
     /// The end of a process_exit with `code`.
     pub const fn exited(code: u64) -> End {
         let n = (code & 0xFF) as u8;
-        if code >> 8 == 1 && n >= 1 && n <= SIGNAL_MAX {
-            End::Signaled(n)
+        let signal = n & 0x7F;
+        if code >> 8 == 1 && signal >= 1 && signal <= SIGNAL_MAX {
+            if n & 0x80 != 0 {
+                End::Dumped(signal)
+            } else {
+                End::Signaled(signal)
+            }
         } else {
             End::Exited(n)
         }
@@ -1975,6 +1999,7 @@ impl End {
         match self {
             End::Exited(code) => (code as i32) << 8,
             End::Signaled(n) => n as i32,
+            End::Dumped(n) => n as i32 | 0x80,
         }
     }
 }
@@ -2247,11 +2272,15 @@ mod tests {
             cpus: 0b0011,
             ticket: 0x1234,
             name: name_of(b"/bin/busybox-probe"),
+            free: 30,
         };
         let mut w = Writer::new();
         create.write(&mut w).unwrap();
-        assert_eq!(w.as_bytes().len(), 40);
+        assert_eq!(w.as_bytes().len(), 48);
         assert_eq!(Create::read(Reader::new(w.as_bytes())), Ok(create));
+        let mut above = w.as_bytes().to_vec();
+        above[40] = 32;
+        assert_eq!(Create::read(Reader::new(&above)), Err(Status::BadSize));
         for (ceiling, priority, root) in [(64, 30, 0), (31, 32, 0), (31, 0, 0), (31, 30, 2)] {
             let mut w = Writer::new();
             w.u64(4096).unwrap();
@@ -2437,7 +2466,7 @@ mod tests {
         assert_eq!(Method::TakeRoot as u16, 44);
         assert!(METHODS.contains(&44));
         assert!(METHODS.iter().all(|&m| m < 64));
-        assert_eq!(VERSION, 20);
+        assert_eq!(VERSION, 21);
         let mut w = Writer::new();
         LoaderRoot { root: ROOT_DATA }.write(&mut w).unwrap();
         assert_eq!(
@@ -2507,7 +2536,7 @@ mod tests {
         long.push(0);
         assert_eq!(Held::read(&long), Err(Status::BadSize));
         assert_eq!(Held::Write.word(), HELD_WRITE);
-        assert_eq!(VERSION, 20);
+        assert_eq!(VERSION, 21);
     }
 
     #[test]
@@ -2564,6 +2593,10 @@ mod tests {
         assert_eq!(exited(0), Some(End::Exited(0)));
         assert_eq!(exited(0x106), Some(End::Signaled(6)));
         assert_eq!(exited(0x100 | 15), Some(End::Signaled(15)));
+        // With a core (WCOREDUMP).
+        assert_eq!(exited(0x180 | 11), Some(End::Dumped(11)));
+        assert_eq!(End::Dumped(11).wait_status(), 0x8B);
+        assert_eq!(exited(0x180), Some(End::Exited(0x80)));
         // Out of the layer's two forms: the low 8 bits, an exit.
         assert_eq!(exited(0x100), Some(End::Exited(0)));
         assert_eq!(exited(0x100 | 65), Some(End::Exited(65)));

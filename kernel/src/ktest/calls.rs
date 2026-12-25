@@ -17,6 +17,8 @@
 //! objects. A caller whose own ceiling is below 63 is a child with code of
 //! the test init (spec 15.2).
 
+pub mod watchdog;
+
 use super::{
     CAUSE, CHILD_QUOTA, PAGE, QUOTA, check, give_frames_back, nothing_pending, read_user,
     registers, translates, wait_for_timer,
@@ -7756,6 +7758,7 @@ pub fn teardown_portions_are_measured(_: &Boot) -> Result<(), &'static str> {
     let shell = timer::now() - start;
     cleanup::drain();
     let session_buffers = session_buffers_ticks()?;
+    lone_buffer_thread_clean()?;
     let session_handles = session_handles_ticks()?;
     let (_, one_level, any_one) = threads_teardown(Crowd::Ready { spread: false }, false)?;
     let (_, spread, any_spread) = threads_teardown(Crowd::Ready { spread: true }, false)?;
@@ -8212,6 +8215,39 @@ impl Listeners {
         unsafe { process::release(self.owner, CAUSE) };
         cleanup::drain();
     }
+}
+
+/// The clean of a thread along its longest course (#1315): the frame of its
+/// buffer is alone in its block of MAX_ORDER frames, so its free merges
+/// MAX_ORDER times, and the thread holds the last reference of its process,
+/// whose teardown starts there. The other tests reach this course as far as
+/// the places of their frames happen to let them.
+#[cfg(feature = "icount")]
+fn lone_buffer_thread_clean() -> Result<(), &'static str> {
+    let free = phys::free_frames() + pages::taken() as u64;
+    let p = process::create_root(QUOTA, 16, CEILING).map_err(|_| "no process")?;
+    let thread = thread::create(p, USER_VA, USER_VA, 0, 10, Policy::Fifo).map_err(|_| "no thread");
+    let given = thread.and_then(|t| {
+        let apart = Apart::take()?;
+        let given = thread::give_buffer(t, BUFFER as usize).map_err(|_| "no buffer");
+        apart.spread();
+        let alone =
+            process::translate(p, BUFFER as usize).is_some_and(|(pa, _)| pa.is_multiple_of(BLOCK));
+        apart.rejoin();
+        given.and_then(|()| check(alone, "the buffer's frame is not alone in its block"))
+    });
+    // SAFETY: the test owns both references; the process's goes first.
+    unsafe { process::release(p, CAUSE) };
+    if let Ok(t) = thread {
+        // SAFETY: as above.
+        unsafe { thread::release(t, CAUSE) };
+    }
+    cleanup::drain();
+    given?;
+    check(
+        phys::free_frames() + pages::taken() as u64 == free,
+        "the clean of a lone buffer kept frames",
+    )
 }
 
 /// session_buffers of `teardown_portions_are_measured`: the portion of the
@@ -11600,13 +11636,12 @@ fn free_level_cases(c: &Caller, low: NonNull<Process>) -> Result<(), &'static st
     Ok(())
 }
 
-/// The firing of the replenishments of budgets in one portion, under -icount
-/// (spec 10, 15.3): `FIRE_PORTION` threads of one level, each with a budget
-/// that ran out (the thread is ready at `low`, the event is in the heap of
-/// its level), come back to their level in the portion of that level's firing,
-/// which holds OBJ once. The test prints the portion's ticks in the line
-/// `budget firing ticks: eight=N` (`seven` with stamps); OBJ is kind 51 of the
-/// run's report.
+/// The firing of the replenishments of budgets, under -icount (spec 10,
+/// 15.3): `FIRE_PORTION` threads of one level, each with a budget that ran out
+/// (the thread is ready at `low`, the event is in the heap of its level), come
+/// back to their level one portion each (`LIFT_WEIGHT`), each portion holding
+/// OBJ once. The test prints the first portion's ticks in the line
+/// `budget firing ticks: one=N`; OBJ is kind 51 of the run's report.
 #[cfg(feature = "icount")]
 pub fn budget_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
     const LEVEL: u8 = 10;
@@ -11660,10 +11695,8 @@ pub fn budget_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
         let began = timer::now();
         timers::fire_at(LEVEL, far);
         let took = timer::now() - began;
-        #[cfg(feature = "stamps")]
-        kprintln!("budget firing ticks: seven={took}");
-        #[cfg(not(feature = "stamps"))]
-        kprintln!("budget firing ticks: eight={took}");
+        cleanup::drain();
+        kprintln!("budget firing ticks: one={took}");
         for t in threads.iter().flatten() {
             // SAFETY: as above.
             let demoted = unsafe { t.as_ref() }.sched.is_demoted();
@@ -11984,7 +12017,7 @@ fn left_of(b: NonNull<crate::budget::Budget>) -> u64 {
 
 /// A server whose budget is gone serves a client at 5, and a request of a
 /// thread at 40 queues behind it in the same channel: the server is raised
-/// to 40 (`channel::lift_holder`), on its CPU at once. What it does at 40
+/// to 40 (`channel::queue_holder`), on its CPU at once. What it does at 40
 /// until its reply is the loan of the client it holds the request of, which
 /// the reply charges to that client's budget (settle_loan), so the client's
 /// budget has lost at least the stretch the server spun.
@@ -12535,6 +12568,516 @@ pub fn a_request_that_queues_leaves_a_thread_that_went_to_another_channel(
     })
 }
 
+/// The period of the budget of a client that runs out inside its `send`: long
+/// enough that the replenishment is still ahead when the call returns.
+const SPENT_T: u64 = 200 * SERVER_C;
+
+/// A thread of `h.client` at `level` with a budget of its own, which the
+/// scheduler picks, and which has spent the budget in the stint that runs: the
+/// next wait closes that stint. `body` gets the thread and the budget; both go
+/// afterwards.
+fn with_spent_client(
+    h: &Holder,
+    level: u8,
+    body: impl FnOnce(NonNull<Thread>, NonNull<crate::budget::Budget>) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    let b = crate::budget::create(h.client, 0, SERVER_C, SPENT_T, 1, 4, None)
+        .map_err(|_| "no budget")?;
+    let t = thread::create(h.client, USER_VA, USER_VA, 0, level, Policy::Fifo);
+    let result = match t {
+        Ok(t) => {
+            let result = (|| {
+                crate::budget::bind(t, b).map_err(|_| "the budget did not bind")?;
+                thread::start(t).map_err(|_| "a thread did not start")?;
+                pick(t)?;
+                spin(2 * SERVER_C);
+                timer::disarm();
+                body(t, b)
+            })();
+            // SAFETY: the test's references go, the kernel's first; a thread
+            // that ended already is left alone.
+            unsafe {
+                if !matches!(t.as_ref().sched.state(), State::Dead) {
+                    sched::exit(t, CAUSE);
+                }
+                thread::release(t, CAUSE);
+            }
+            result
+        }
+        Err(_) => Err("no thread"),
+    };
+    // SAFETY: the test's reference goes.
+    unsafe { crate::budget::release(b, CAUSE) };
+    result
+}
+
+/// Waits for the time of the replenishment of `b` and fires its event.
+fn fire_replenishment(b: NonNull<crate::budget::Budget>) -> Result<(), &'static str> {
+    let due = crate::budget::entry_deadline(b).ok_or("the budget has no event")?;
+    while timer::now() <= due {
+        core::hint::spin_loop();
+    }
+    timers::fire_at(level_of_entry(b), timer::now());
+    Ok(())
+}
+
+/// The server of `h` replies to its request and waits for the next one.
+fn server_waits(h: &Holder) -> Result<(), &'static str> {
+    pick(h.r)?;
+    h.reply()?;
+    channel::receive(h.r, h.channel, true).map_err(|_| "the server did not wait")?;
+    // The first client has its reply; it waits from here on, so that the
+    // server is the only thread ready at its level.
+    pick(h.t)?;
+    // SAFETY: the scheduler's threads are alive; `t` runs.
+    sched::locked(|k| unsafe {
+        k.s.block(timer::now());
+    });
+    Ok(())
+}
+
+/// A send of `t` to the server of `h`, which waits and takes the request.
+fn send_taken(h: &Holder, t: NonNull<Thread>) -> Result<(), &'static str> {
+    let sent = channel::send(
+        t,
+        Via::Channel(h.channel),
+        Desc::from_send(0).expect("a send"),
+        &[],
+    );
+    // A sender with a budget may take the full path, which names no server to
+    // run at once.
+    check(
+        // SAFETY: the test holds the server.
+        sent.is_ok() && unsafe { h.r.as_ref() }.sched.state() != State::Waiting,
+        "the server did not take the request",
+    )
+}
+
+/// The budget of a client runs out inside its `send`: it waits for the reply at
+/// `low` with the event of its budget armed, and the replenishment gives it and
+/// the server that works for it their level back, before any reply.
+pub fn a_budget_that_runs_out_in_a_send_is_replenished_while_the_client_waits(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    with_holder(false, |h, _| {
+        server_waits(h)?;
+        with_spent_client(h, 40, |t, b| {
+            send_taken(h, t)?;
+            check(
+                is_demoted(t) && level_of(t) == 1,
+                "the budget of the client did not run out in its send",
+            )?;
+            check(
+                crate::budget::entry_deadline(b).is_some(),
+                "a budget that ran out in a send has no replenishment event",
+            )?;
+            check(level_of(h.r) == 5, "the server took the level of no client")?;
+            fire_replenishment(b)?;
+            check(
+                !is_demoted(t) && level_of(t) == 40,
+                "the replenishment did not give the waiting client its level",
+            )?;
+            check(
+                level_of(h.r) == 40,
+                "the server of a replenished client was not lifted",
+            )
+        })
+    })
+}
+
+/// The client runs out inside its `send` and queues behind a server whose own
+/// budget is gone: its place carries `low`, which lifts nobody, and the
+/// replenishment moves the place up and lifts the server that holds the channel.
+pub fn a_replenished_client_in_the_queue_lifts_the_holder(_: &Boot) -> Result<(), &'static str> {
+    with_holder(true, |h, _| {
+        h.demote()?;
+        with_spent_client(h, 40, |t, b| {
+            h.queue(t)?;
+            check(
+                is_demoted(t) && level_of(t) == 1 && level_of(h.r) == 5,
+                "a client with no budget lifted the server as it queued",
+            )?;
+            fire_replenishment(b)?;
+            check(level_of(t) == 40, "the queued client did not get its level")?;
+            check(
+                level_of(h.r) == 40,
+                "a client that rose in the queue did not lift the holder of the channel",
+            )
+        })
+    })
+}
+
+/// A chain of three: the client waits for a reply from a server that itself
+/// waits in the channel of a second server, whose budget is gone. The
+/// replenishment of the client lifts both.
+pub fn a_replenished_client_lifts_a_chain_of_three(_: &Boot) -> Result<(), &'static str> {
+    with_holder(true, |h, others| {
+        h.demote()?;
+        let inner = owned_channel(h.client)?;
+        let a = *others[0].insert(running_at(h.client, 10)?);
+        channel::receive(a, inner, true).map_err(|_| "the middle server did not wait")?;
+        with_spent_client(h, 40, |t, b| {
+            let sent = channel::send(
+                t,
+                Via::Channel(inner),
+                Desc::from_send(0).expect("a send"),
+                &[],
+            );
+            check(sent.is_ok(), "the middle server did not take the request")?;
+            pick(a)?;
+            h.queue(a)?;
+            check(
+                level_of(a) == 10 && level_of(h.r) == 10,
+                "the chain did not stand at the level of the middle server",
+            )?;
+            fire_replenishment(b)?;
+            check(
+                level_of(a) == 40,
+                "the middle server of a replenished client was not lifted",
+            )?;
+            check(
+                level_of(h.r) == 40,
+                "the holder at the end of the chain was not lifted",
+            )
+        })
+    })
+}
+
+/// The server of a replenished client is a thread of another CPU: the lift goes
+/// there as the command BOOST.
+pub fn a_replenishment_lifts_a_server_of_another_cpu(_: &Boot) -> Result<(), &'static str> {
+    if crate::smp::cpus() < 2 {
+        return Ok(());
+    }
+    with_holder(false, |h, _| {
+        server_waits(h)?;
+        with_spent_client(h, 40, |t, b| {
+            send_taken(h, t)?;
+            // The server waits, as a thread does that sends on, and another
+            // CPU may change its level.
+            pick(h.r)?;
+            // SAFETY: the scheduler's threads are alive; `r` runs.
+            sched::locked(|k| unsafe { k.s.block(timer::now()) });
+            thread::pretend_cpu(h.r, 1);
+            let fired = fire_replenishment(b);
+            cmd::flush_posted();
+            let until = timer::now() + 2 * timer::frequency();
+            while level_of(h.r) != 40 && timer::now() < until {
+                core::hint::spin_loop();
+            }
+            thread::pretend_cpu(h.r, 0);
+            fired?;
+            check(
+                level_of(h.r) == 40,
+                "the replenishment did not lift the server of another CPU",
+            )
+        })
+    })
+}
+
+/// A client that ends while it waits with the event of its budget armed takes
+/// the event with it.
+pub fn a_client_that_ends_takes_its_replenishment_event(_: &Boot) -> Result<(), &'static str> {
+    with_holder(false, |h, _| {
+        server_waits(h)?;
+        with_spent_client(h, 40, |t, b| {
+            send_taken(h, t)?;
+            check(
+                crate::budget::entry_deadline(b).is_some(),
+                "a budget that ran out in a send has no replenishment event",
+            )?;
+            // SAFETY: the test's reference goes after the closure; the
+            // kernel's goes here.
+            unsafe { sched::exit(t, CAUSE) };
+            check(
+                crate::budget::entry_deadline(b).is_none(),
+                "the event of a client that ended stayed in the heap",
+            )
+        })
+    })
+}
+
+/// A thread that is parked with no budget left has its event armed: the
+/// replenishment gives it its level and leaves it parked.
+pub fn a_parked_thread_is_replenished_and_stays_parked(_: &Boot) -> Result<(), &'static str> {
+    with_holder(false, |h, _| {
+        with_spent_client(h, 40, |t, b| {
+            // SAFETY: the scheduler's threads are alive; `t` runs.
+            sched::locked(|k| unsafe { k.s.park(t, timer::now()) });
+            // The budget's event is set by the section that closed the stint.
+            check(
+                is_demoted(t) && level_of(t) == 1,
+                "the budget did not run out as the thread was parked",
+            )?;
+            fire_replenishment(b)?;
+            // SAFETY: the test holds the thread.
+            let state = unsafe { t.as_ref() }.sched.state();
+            check(
+                state == State::Parked && level_of(t) == 40 && !is_demoted(t),
+                "the replenishment of a parked thread did not keep it parked at its level",
+            )?;
+            // SAFETY: as above; the thread is parked.
+            sched::locked(|k| unsafe { sched::unpark(k, t) });
+            check(
+                level_of(t) == 40,
+                "a parked thread did not come back at its level",
+            )
+        })
+    })
+}
+
+/// Two servers, each holding a request of its own channel and waiting in the
+/// queue of the other's: each is the holder that the other's lift reaches.
+/// `body` gets the two, `a` first; everything goes afterwards.
+fn with_cycle(
+    budgets: bool,
+    body: impl FnOnce(
+        NonNull<Thread>,
+        NonNull<Thread>,
+        NonNull<Channel>,
+        NonNull<Process>,
+    ) -> Result<(), &'static str>,
+) -> Result<(), &'static str> {
+    const C: u64 = 6_250;
+    let counts = (thread::in_use(), channel::in_use(), crate::budget::in_use());
+    let service = process::create_root(QUOTA, 16, CEILING).map_err(|_| "no process")?;
+    let client = process::create_root(QUOTA, 16, CEILING);
+    let mut servers: [Option<NonNull<Thread>>; 2] = [None; 2];
+    let mut dummies: [Option<NonNull<Thread>>; 2] = [None; 2];
+    let mut made = [None; 2];
+    let result = (|| {
+        let client = client.map_err(|_| "no process")?;
+        let send = |t, c| {
+            channel::send(t, Via::Channel(c), Desc::from_send(0).expect("a send"), &[])
+                .map_err(|_| "a send failed")
+        };
+        let mut channels = [None; 2];
+        for i in 0..2 {
+            let c = owned_channel(service)?;
+            channels[i] = Some(c);
+            let s = thread::create(service, USER_VA, USER_VA, 0, 5, Policy::Fifo)
+                .map_err(|_| "no thread")?;
+            servers[i] = Some(s);
+            if budgets {
+                let b = crate::budget::create(service, 0, C, 200 * C, 1, 4, None)
+                    .map_err(|_| "no budget")?;
+                made[i] = Some(b);
+                crate::budget::bind(s, b).map_err(|_| "a budget did not bind")?;
+            }
+            thread::start(s).map_err(|_| "a thread did not start")?;
+            pick(s)?;
+            channel::receive(s, c, true).map_err(|_| "a server did not wait")?;
+            let d = thread::create(client, USER_VA, USER_VA, 0, 4, Policy::Fifo)
+                .map_err(|_| "no thread")?;
+            dummies[i] = Some(d);
+            thread::start(d).map_err(|_| "a thread did not start")?;
+            pick(d)?;
+            send(d, c)?;
+            pick(s)?;
+            if budgets {
+                spin(2 * C);
+                // SAFETY: the scheduler's threads are alive; `s` runs.
+                sched::locked(|k| unsafe { k.s.tick(timer::now()) });
+                timer::disarm();
+                check(is_demoted(s), "the budget of a server did not run out")?;
+                pick(s)?;
+            }
+            // SAFETY: the scheduler's threads are alive; `s` runs. It waits
+            // here, so that the next server is the one picked.
+            sched::locked(|k| unsafe {
+                k.s.block(timer::now());
+            });
+        }
+        let (a, b) = (
+            servers[0].ok_or("no server")?,
+            servers[1].ok_or("no server")?,
+        );
+        for (t, c) in [(a, channels[1]), (b, channels[0])] {
+            // SAFETY: the scheduler's threads are alive; `t` waits.
+            sched::locked(|k| unsafe { k.s.wake(t, timer::now()) });
+            pick(t)?;
+            send(t, c.ok_or("no channel")?)?;
+        }
+        body(a, b, channels[0].ok_or("no channel")?, client)
+    })();
+    for t in dummies.into_iter().chain(servers).flatten() {
+        // SAFETY: the test's reference goes, and the kernel's first.
+        unsafe {
+            sched::exit(t, CAUSE);
+            thread::release(t, CAUSE);
+        }
+    }
+    for b in made.into_iter().flatten() {
+        // SAFETY: the test's reference goes.
+        unsafe { crate::budget::release(b, CAUSE) };
+    }
+    for p in [Ok(service), client].into_iter().flatten() {
+        // SAFETY: the test's reference goes.
+        unsafe { process::release(p, CAUSE) };
+    }
+    cleanup::drain();
+    timer::disarm();
+    result?;
+    check(
+        (thread::in_use(), channel::in_use(), crate::budget::in_use()) == counts,
+        "a thread, a channel or a budget of the cycle stayed",
+    )
+}
+
+/// The steps of lifts since `since`.
+fn lift_steps(since: u32) -> u32 {
+    channel::LIFT_STEPS.load(core::sync::atomic::Ordering::Relaxed) - since
+}
+
+/// A lift over two servers that wait on each other on one CPU ends: the holder
+/// with no budget is raised from the queue, and the queue of the raised one
+/// holds no server below it.
+pub fn a_lift_over_a_cycle_on_one_cpu_ends(_: &Boot) -> Result<(), &'static str> {
+    with_cycle(true, |a, b, first, client| {
+        let t = running_at(client, 40)?;
+        let since = lift_steps(0);
+        let sent = channel::send(
+            t,
+            Via::Channel(first),
+            Desc::from_send(0).expect("a send"),
+            &[],
+        );
+        let result = check(sent == Ok(None), "a request did not queue")
+            .and_then(|()| {
+                check(
+                    level_of(a) == 40 && level_of(b) == 40,
+                    "the lift did not raise the holders in the cycle",
+                )
+            })
+            .and_then(|()| check(lift_steps(since) == 2, "a lift over a cycle went round"));
+        // SAFETY: the test's reference goes, and the kernel's first.
+        unsafe {
+            sched::exit(t, CAUSE);
+            thread::release(t, CAUSE);
+        }
+        result
+    })
+}
+
+/// The same cycle with the servers on two CPUs: the lift goes there and back
+/// as the command BOOST, and stops at the thread it does not raise.
+pub fn a_lift_over_a_cycle_between_two_cpus_ends(_: &Boot) -> Result<(), &'static str> {
+    if crate::smp::cpus() < 2 {
+        return Ok(());
+    }
+    with_cycle(false, |a, b, _, _| {
+        thread::pretend_cpu(b, 1);
+        let since = lift_steps(0);
+        let raised = sched::set_priority(a, 40, Policy::Fifo, false);
+        cmd::flush_posted();
+        // The commands of this CPU wait for the test, which serves them for a
+        // bounded time: a lift that goes round is still going at its end.
+        let until = timer::now() + timer::frequency() / 4;
+        while timer::now() < until && lift_steps(since) <= 8 {
+            cmd::drain();
+            cmd::flush_posted();
+            core::hint::spin_loop();
+        }
+        let steps = lift_steps(since);
+        thread::pretend_cpu(b, 0);
+        cmd::drain();
+        // The ring of the other CPU's command stays pending here, where
+        // interrupts are masked: the tests after this one must find none.
+        while let Some(ack) = gic::acknowledge() {
+            gic::end(ack);
+        }
+        raised.map_err(|_| "no new base")?;
+        check(level_of(b) == 40, "the lift did not reach the other CPU")?;
+        check(steps == 2, "a lift over a cycle of two CPUs went round")
+    })
+}
+
+/// Eight replenishments that fall due together come one portion each: a
+/// thread at 63 is picked between them, ahead of the portions left.
+pub fn a_thread_at_63_runs_between_the_firings_of_budgets(_: &Boot) -> Result<(), &'static str> {
+    const LEVEL: u8 = 10;
+    const C: u64 = 6_250;
+    let counts = (thread::in_use(), crate::budget::in_use());
+    let c = Caller::new()?;
+    let mut threads = [None; timers::FIRE_PORTION + 1];
+    let mut budgets = [None; timers::FIRE_PORTION];
+    let result = (|| {
+        for i in 0..timers::FIRE_PORTION {
+            let t = thread::create(c.process, USER_VA, USER_VA, 0, LEVEL, Policy::Fifo)
+                .map_err(|_| "no thread")?;
+            threads[i] = Some(t);
+            let b = crate::budget::create(c.process, 0, C, 10 * C, 1, 4, None)
+                .map_err(|_| "no budget")?;
+            budgets[i] = Some(b);
+            crate::budget::bind(t, b).map_err(|_| "a budget did not bind")?;
+            thread::start(t).map_err(|_| "a thread did not start")?;
+        }
+        for t in threads.iter().flatten() {
+            pick(*t)?;
+            let at = timer::now() + timer::frequency() / 8_000;
+            // SAFETY: the scheduler's threads are alive; `t` runs.
+            sched::locked(|k| unsafe { k.s.tick(at) });
+            check(is_demoted(*t), "the budget did not run out")?;
+        }
+        let high = thread::create(c.process, USER_VA, USER_VA, 0, 63, Policy::Fifo)
+            .map_err(|_| "no thread")?;
+        threads[timers::FIRE_PORTION] = Some(high);
+        thread::start(high).map_err(|_| "a thread did not start")?;
+        let far = timer::now() + timer::frequency() / 500;
+        while timer::now() < far {
+            core::hint::spin_loop();
+        }
+        let back = |threads: &[Option<NonNull<Thread>>]| {
+            threads[..timers::FIRE_PORTION]
+                .iter()
+                .flatten()
+                .filter(|t| !is_demoted(**t))
+                .count()
+        };
+        timers::fire_at(LEVEL, far);
+        for portion in 1..timers::FIRE_PORTION {
+            check(
+                back(&threads) == portion,
+                "a portion took more than one budget",
+            )?;
+            let top = cleanup::top();
+            check(
+                top == Some(LEVEL),
+                "the rest of the firing did not stay queued",
+            )?;
+            // SAFETY: the scheduler's threads are alive.
+            let picked = sched::locked(|k| unsafe { k.s.pick(timer::now(), top) });
+            check(
+                matches!(picked, kcore::sched::Decision::Run(r) if r == high),
+                "a thread at 63 waited for the portions of a lower level",
+            )?;
+            cleanup::portion();
+        }
+        check(
+            back(&threads) == timers::FIRE_PORTION,
+            "a budget did not come back",
+        )
+    })();
+    for t in threads.into_iter().flatten() {
+        // SAFETY: the test's reference goes, and the kernel's first.
+        unsafe {
+            sched::exit(t, CAUSE);
+            thread::release(t, CAUSE);
+        }
+    }
+    for b in budgets.into_iter().flatten() {
+        // SAFETY: the test's reference goes.
+        unsafe { crate::budget::release(b, CAUSE) };
+    }
+    c.release();
+    cleanup::drain();
+    result?;
+    check(
+        (thread::in_use(), crate::budget::in_use()) == counts,
+        "a thread or a budget of the firings stayed",
+    )
+}
+
 /// The two halves of `reply_receive` under -icount: the reply with a request
 /// queued behind the server and an interrupt at the poll, then the receive
 /// on the next entry. The test prints `reply_receive portions ticks:
@@ -12813,7 +13356,8 @@ pub fn unbinding_a_server_on_loan_charges_the_open_stint_to_the_client(
     })
 }
 
-/// The servers a thread lifted follow its level when its budget leaves it
+/// A debt leaves a waiting client at its level until the wake (spec 8). The
+/// servers a thread lifted follow its level when its budget leaves it
 /// (spec 6.6, 8): the client is demoted while it waits for its reply, its
 /// server works at the level the client had when the request was taken, and
 /// the client's base rises while it is held down; the unbind brings the client
@@ -12821,20 +13365,30 @@ pub fn unbinding_a_server_on_loan_charges_the_open_stint_to_the_client(
 pub fn unbinding_a_client_lifts_the_server_that_works_for_it(_: &Boot) -> Result<(), &'static str> {
     with_holder(true, |h, _| {
         let c = h.client_budget.ok_or("no budget")?;
-        // The client waits for its reply; the debt of its server's work
-        // exhausts its budget, and it falls to `low`.
-        let now = timer::now();
-        // SAFETY: the client waits; the scheduler's threads are alive.
-        sched::locked(|k| unsafe { k.s.owe(h.t, 20 * CLIENT_C, now) });
+        // The client waits for its reply; the debts of its server's work use
+        // up its budget, and it keeps its level.
+        for _ in 0..2 {
+            // SAFETY: the client waits; the scheduler's threads are alive.
+            sched::locked(|k| unsafe { k.s.owe(h.t, 10 * CLIENT_C) });
+        }
+        check(
+            !is_demoted(h.t) && left_of(c) == 0,
+            "a debt moved a waiting client, or left it capacity",
+        )?;
+        // A bind settles the usage as a wake does: the client falls to `low`.
+        crate::budget::unbind(h.t, c, None, CAUSE).map_err(|_| "the unbind failed")?;
+        crate::budget::bind(h.t, c).map_err(|_| "the budget did not bind again")?;
         check(is_demoted(h.t), "the debt did not demote the client")?;
+        check(
+            crate::budget::entry_deadline(c).is_some(),
+            "a client demoted by its debt has no event",
+        )?;
         sched::set_priority(h.t, 30, Policy::Fifo, false).map_err(|_| "no new base")?;
         check(
             level_of(h.t) == 1 && level_of(h.r) == 5,
             "a demoted client moved with its base",
         )?;
-        crate::budget::unbind(h.t, h.client_budget.ok_or("no budget")?, None, CAUSE)
-            .map_err(|_| "the unbind failed")?;
-        let _ = c;
+        crate::budget::unbind(h.t, c, None, CAUSE).map_err(|_| "the unbind failed")?;
         check(
             level_of(h.t) == 30,
             "a client came off its budget below its base",
@@ -13430,11 +13984,14 @@ pub fn a_request_that_queues_lifts_a_server_that_took_a_notification(
     with_holder(true, |h, others| {
         h.reply()?;
         channel::receive(h.r, h.channel, true).map_err(|_| "the server did not wait")?;
-        // Its budget runs out while it waits (the debt of a request it lent
-        // to), and the post wakes it in the background.
-        let now = timer::now();
+        // It owes its budget away while it waits (the debt of a request it
+        // lent to), and the post wakes it in the background.
+        // A slow host may have spent the budget before the receive, so the
+        // check compares with the state before the debt.
+        let before = is_demoted(h.r);
         // SAFETY: the server waits; the scheduler's threads are alive.
-        sched::locked(|k| unsafe { k.s.owe(h.r, 20 * SERVER_C, now) });
+        sched::locked(|k| unsafe { k.s.owe(h.r, 20 * SERVER_C) });
+        check(is_demoted(h.r) == before, "a debt moved a waiting server")?;
         channel::notify(h.channel, 1, CAUSE).map_err(|_| "no notification")?;
         check(
             level_of(h.r) == 1,
@@ -13720,16 +14277,16 @@ pub fn a_lift_is_not_charged_to_a_sender_that_waits_on_another_channel(
         // The holder names `t3` as its payer, as a stale number would.
         // SAFETY: the test holds both threads; OBJ is the test's section.
         sched::locked(|_| unsafe { thread::set_payer(h.r, t3) });
-        let (before3, now) = (left_of(b3), timer::now());
+        let before3 = left_of(b3);
         // SAFETY: the holder and the senders are alive; `k` is locked.
-        sched::locked(|k| unsafe { channel::pay_loan(k, h.r, 3 * SPIN, now) });
+        sched::locked(|k| unsafe { channel::pay_loan(k, h.r, 3 * SPIN) });
         let kept = left_of(b3) == before3;
         // The sender that queues in this channel takes the payer over (it is
         // above `t3`) and pays.
         let queued = h.queue(t2);
         let before2 = left_of(b2);
         // SAFETY: as above.
-        sched::locked(|k| unsafe { channel::pay_loan(k, h.r, 3 * SPIN, now) });
+        sched::locked(|k| unsafe { channel::pay_loan(k, h.r, 3 * SPIN) });
         let paid = before2 >= left_of(b2) + 3 * SPIN;
         for b in [b3, b2] {
             // SAFETY: the test's reference goes.
@@ -13741,11 +14298,430 @@ pub fn a_lift_is_not_charged_to_a_sender_that_waits_on_another_channel(
     })
 }
 
+/// The links of a chain: LIFT_DEPTH of the channel.
+#[cfg(feature = "icount")]
+const LINKS: usize = 8;
+
+/// The threads and budgets of chains of servers, which go together.
+#[cfg(feature = "icount")]
+struct Chains {
+    /// The process of the servers and of their channels.
+    service: NonNull<Process>,
+    /// The process of the clients and of everything that asks.
+    client: NonNull<Process>,
+    threads: [Option<NonNull<Thread>>; 160],
+    budgets: [Option<NonNull<crate::budget::Budget>>; 88],
+    made: (usize, usize),
+}
+
+#[cfg(feature = "icount")]
+impl Chains {
+    /// 100 us for each 1 ms at 62.5 MHz, in ticks.
+    const C: u64 = 6_250;
+
+    /// Runs `body` with no chain built yet, then lets everything go.
+    fn with(
+        body: impl FnOnce(&mut Chains) -> Result<(), &'static str>,
+    ) -> Result<(), &'static str> {
+        let counts = (thread::in_use(), channel::in_use(), crate::budget::in_use());
+        let service = process::create_root(QUOTA, 128, CEILING).map_err(|_| "no process")?;
+        let client = process::create_root(QUOTA, 128, CEILING).map_err(|_| "no process")?;
+        let mut all = Chains {
+            service,
+            client,
+            threads: [None; 160],
+            budgets: [None; 88],
+            made: (0, 0),
+        };
+        let result = body(&mut all);
+        for t in all.threads.iter().rev().flatten() {
+            // SAFETY: the test's reference goes, and the kernel's first.
+            unsafe {
+                sched::exit(*t, CAUSE);
+                thread::release(*t, CAUSE);
+            }
+        }
+        for b in all.budgets.into_iter().flatten() {
+            // SAFETY: the test's reference goes.
+            unsafe { crate::budget::release(b, CAUSE) };
+        }
+        for p in [service, client] {
+            // SAFETY: the test's reference goes.
+            unsafe { process::release(p, CAUSE) };
+        }
+        cleanup::drain();
+        timer::disarm();
+        result?;
+        check(
+            (thread::in_use(), channel::in_use(), crate::budget::in_use()) == counts,
+            "a thread, a channel or a budget of the chains stayed",
+        )
+    }
+
+    /// A new thread of `p` at `level`, which the caller starts.
+    fn made(&mut self, p: NonNull<Process>, level: u8) -> Result<NonNull<Thread>, &'static str> {
+        let t =
+            thread::create(p, USER_VA, USER_VA, 0, level, Policy::Fifo).map_err(|_| "no thread")?;
+        self.threads[self.made.0] = Some(t);
+        self.made.0 += 1;
+        Ok(t)
+    }
+
+    fn running(&mut self, p: NonNull<Process>, level: u8) -> Result<NonNull<Thread>, &'static str> {
+        let t = self.made(p, level)?;
+        thread::start(t).map_err(|_| "a thread did not start")?;
+        pick(t)?;
+        Ok(t)
+    }
+
+    /// A budget of `p` with the place `place`, for `t`.
+    fn budget(
+        &mut self,
+        p: NonNull<Process>,
+        t: NonNull<Thread>,
+        place: Option<(NonNull<Channel>, u64)>,
+    ) -> Result<NonNull<crate::budget::Budget>, &'static str> {
+        let b = crate::budget::create(p, 0, Self::C, 10 * Self::C, 1, 4, place)
+            .map_err(|_| "no budget")?;
+        self.budgets[self.made.1] = Some(b);
+        self.made.1 += 1;
+        crate::budget::bind(t, b).map_err(|_| "a budget did not bind")?;
+        Ok(b)
+    }
+
+    /// The running thread `t` spends its budget, and more.
+    fn spend(t: NonNull<Thread>) -> Result<(), &'static str> {
+        // 125 us on: past the budget of 100 us, and short of its period.
+        let at = timer::now() + timer::frequency() / 8_000;
+        // SAFETY: the scheduler's threads are alive; `t` runs.
+        sched::locked(|k| unsafe { k.s.tick(at) });
+        check(is_demoted(t), "the budget did not run out")?;
+        pick(t)
+    }
+
+    fn send(t: NonNull<Thread>, c: NonNull<Channel>) -> Result<(), &'static str> {
+        channel::send(t, Via::Channel(c), Desc::from_send(0).expect("a send"), &[])
+            .map(|_| ())
+            .map_err(|_| "a send failed")
+    }
+
+    fn block() {
+        // SAFETY: the scheduler's threads are alive; one runs.
+        sched::locked(|k| unsafe {
+            k.s.block(timer::now());
+        });
+    }
+
+    /// A chain of LINKS servers, each with a spent budget and a request of its
+    /// own, each but the last queued in the channel of the next; the last is
+    /// between the halves of `reply_receive`, where its holder is found by its
+    /// handle. Returns the channel of the first, which a sender queues in, and
+    /// the servers.
+    fn queued(&mut self) -> Result<(NonNull<Channel>, [NonNull<Thread>; LINKS]), &'static str> {
+        let mut servers = [NonNull::dangling(); LINKS];
+        let mut next = None;
+        for server in servers.iter_mut().rev() {
+            let c = channel::create(self.service, FIRE_LEVEL).map_err(|_| "no channel")?;
+            let h = process::insert_handle(self.service, Object::Channel(c), Rights::RECEIVE);
+            // SAFETY: the reference `create` handed out goes; the handle, if
+            // it went in, holds the channel.
+            unsafe { channel::release(c, Rights::NONE, CAUSE) };
+            let h = h.map_err(|_| "a handle did not go in")?;
+            let s = self.made(self.service, 5)?;
+            self.budget(self.service, s, None)?;
+            thread::start(s).map_err(|_| "a thread did not start")?;
+            pick(s)?;
+            channel::receive(s, c, true).map_err(|_| "a server did not wait")?;
+            let d = self.running(self.client, 4)?;
+            Self::send(d, c)?;
+            pick(s)?;
+            Self::spend(s)?;
+            match next {
+                Some(n) => Self::send(s, n)?,
+                None => {
+                    // SAFETY: the test holds the thread, which does not run.
+                    let x = unsafe { &mut (*s.as_ptr()).regs.x };
+                    x[0] = x[11];
+                    x[1] = 0;
+                    x[10] = h.0;
+                    syscall::force_poll();
+                    syscall::dispatch(s, Call::ReplyReceive.number());
+                    check(
+                        thread::long(s) == Some(thread::Long::Receive(h.0)),
+                        "the poll did not start reply_receive over",
+                    )?;
+                    Self::block();
+                    pick(d)?;
+                    Self::block();
+                }
+            }
+            *server = s;
+            next = Some(c);
+        }
+        Ok((next.ok_or("no channel")?, servers))
+    }
+
+    /// Like `queued`, but each server waits for the reply of the next, and the
+    /// request of the client `t` goes to the first.
+    fn replying(&mut self, t: NonNull<Thread>) -> Result<[NonNull<Thread>; LINKS], &'static str> {
+        let mut servers = [NonNull::dangling(); LINKS];
+        let mut channels = [None; LINKS];
+        for (server, channel) in servers.iter_mut().zip(&mut channels) {
+            let c = owned_channel(self.service)?;
+            *channel = Some(c);
+            let s = self.running(self.service, 5)?;
+            channel::receive(s, c, true).map_err(|_| "a server did not wait")?;
+            *server = s;
+        }
+        pick(t)?;
+        Self::send(t, channels[0].ok_or("no channel")?)?;
+        let next = channels.iter().skip(1).copied().chain([None]);
+        for (server, channel) in servers.iter().zip(next) {
+            pick(*server)?;
+            match channel {
+                Some(c) => Self::send(*server, c)?,
+                None => Self::block(),
+            }
+        }
+        Ok(servers)
+    }
+}
+
+/// The longest firing of budgets, under -icount (spec 10, 15.3): the portion
+/// of three timers and a budget with a place for its notification, whose
+/// client is queued ahead of a chain of LINKS holders, for `FIRE_PORTION` such
+/// clients of one level. One portion takes one of them, so that its hold of
+/// OBJ stays under OBJ_HOLD_MAX. `budget chain firing ticks: first=N` gives
+/// the ticks of the first portion.
+#[cfg(feature = "icount")]
+pub fn budget_chain_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
+    const LEVEL: u8 = 40;
+    const PLAIN: usize = 3;
+    Chains::with(|w| {
+        let mut servers = [[NonNull::dangling(); LINKS]; WOKEN];
+        let mut channels = [None; WOKEN];
+        let mut places = [None; WOKEN];
+        for chain in 0..WOKEN {
+            let (ch, s) = w.queued()?;
+            servers[chain] = s;
+            channels[chain] = Some(ch);
+            let place = owned_channel(w.client)?;
+            places[chain] = Some(place);
+            let r = w.running(w.client, 30)?;
+            channel::receive(r, place, true).map_err(|_| "a receiver did not wait")?;
+        }
+        let mut plain = [None; PLAIN];
+        for timer in &mut plain {
+            let c = owned_channel(w.client)?;
+            let r = w.running(w.client, 30)?;
+            channel::receive(r, c, true).map_err(|_| "a receiver did not wait")?;
+            *timer = Some(c);
+        }
+        // Three timers with a deadline ahead of every event of the clients
+        // made after them, each with a receiver waiting.
+        let early = timer::now() + timer::frequency() / 10_000;
+        for c in plain.into_iter().flatten() {
+            held_timer(w.client, c, LEVEL, early)?;
+        }
+        for chain in 0..WOKEN {
+            let t = w.made(w.client, LEVEL)?;
+            w.budget(
+                w.client,
+                t,
+                Some((places[chain].ok_or("no place")?, chain as u64)),
+            )?;
+            thread::start(t).map_err(|_| "a thread did not start")?;
+            pick(t)?;
+            Chains::spend(t)?;
+            Chains::send(t, channels[chain].ok_or("no channel")?)?;
+        }
+        // The replenishments are a period (1 ms) after the activations.
+        let far = timer::now() + timer::frequency() / 500;
+        while timer::now() < far {
+            core::hint::spin_loop();
+        }
+        let began = timer::now();
+        timers::fire_at(LEVEL, far);
+        let took = timer::now() - began;
+        cleanup::drain();
+        kprintln!("budget chain firing ticks: first={took}");
+        for s in servers.iter().flatten() {
+            check(level_of(*s) == LEVEL, "a server of a chain was not lifted")?;
+        }
+        for place in places.iter().flatten() {
+            check(
+                channel::info(*place).receivers == 0,
+                "a notification did not reach its receiver",
+            )?;
+        }
+        Ok(())
+    })
+}
+
+/// The same firing for chains of requests that wait for their replies:
+/// `budget reply chain firing ticks: first=N`.
+#[cfg(feature = "icount")]
+pub fn budget_reply_chain_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
+    const LEVEL: u8 = 40;
+    Chains::with(|w| {
+        let mut servers = [[NonNull::dangling(); LINKS]; WOKEN];
+        for chain in &mut servers {
+            let t = w.made(w.client, LEVEL)?;
+            w.budget(w.client, t, None)?;
+            thread::start(t).map_err(|_| "a thread did not start")?;
+            pick(t)?;
+            Chains::spend(t)?;
+            // The servers start above `low`, where the client now is.
+            *chain = w.replying(t)?;
+        }
+        let far = timer::now() + timer::frequency() / 500;
+        while timer::now() < far {
+            core::hint::spin_loop();
+        }
+        let began = timer::now();
+        timers::fire_at(LEVEL, far);
+        let took = timer::now() - began;
+        cleanup::drain();
+        kprintln!("budget reply chain firing ticks: first={took}");
+        for s in servers.iter().flatten() {
+            check(level_of(*s) == LEVEL, "a server of a chain was not lifted")?;
+        }
+        Ok(())
+    })
+}
+
+/// The calls that walk one chain of LINKS holders in their own section, under
+/// -icount: a `send` with four handles that queues, thread_set_priority of a
+/// queued sender, and the unbind and the change of the budget of a queued
+/// sender that owes work and whose budget is gone, with a place for its
+/// notifications. `lift walk ticks:` gives the ticks of each call.
+#[cfg(feature = "icount")]
+pub fn lift_walks_are_measured(_: &Boot) -> Result<(), &'static str> {
+    const LEVEL: u8 = 40;
+    let mut ticks = [0u64; 4];
+    for (op, took) in ticks.iter_mut().enumerate() {
+        Chains::with(|w| {
+            with_caller(|c| {
+                let (ch, servers) = w.queued()?;
+                let t = w.made(w.client, if op == 1 { 5 } else { LEVEL })?;
+                let place = owned_channel(w.client)?;
+                let budget = if op >= 2 {
+                    Some(w.budget(w.client, t, Some((place, 1)))?)
+                } else {
+                    None
+                };
+                thread::start(t).map_err(|_| "a thread did not start")?;
+                pick(t)?;
+                let thread_handle = c.insert(Object::Thread(t), OWNER_RIGHTS)?;
+                let (n, args) = match op {
+                    0 => {
+                        thread::give_buffer(t, BUFFER as usize).map_err(|_| "no buffer")?;
+                        let h = process::insert_handle(w.client, Object::Channel(ch), Rights::SEND)
+                            .map_err(|_| "a handle did not go in")?;
+                        let mut moved = [(0, 0); 4];
+                        for m in &mut moved {
+                            let r = process::insert_handle(
+                                w.client,
+                                Object::Resource,
+                                Rights::TRANSFER,
+                            )
+                            .map_err(|_| "a handle did not go in")?;
+                            *m = (r.0, 0);
+                        }
+                        // SAFETY: the test holds the thread, which does not run.
+                        unsafe {
+                            thread::write_handles(t, &moved);
+                            (*t.as_ptr()).regs.x[0] = h.0;
+                            (*t.as_ptr()).regs.x[1] = 4 << abi::HANDLES_SHIFT;
+                        }
+                        let began = timer::now();
+                        syscall::dispatch(t, Call::Send.number());
+                        *took = timer::now() - began;
+                        (None, [0; 3])
+                    }
+                    1 => {
+                        Chains::send(t, ch)?;
+                        (
+                            Some(Call::ThreadSetPriority),
+                            [thread_handle.0, u64::from(LEVEL), FIFO],
+                        )
+                    }
+                    _ => {
+                        Chains::spend(t)?;
+                        Chains::send(t, ch)?;
+                        // SAFETY: `t` waits; the scheduler's threads are alive.
+                        sched::locked(|k| unsafe { k.s.owe(t, Chains::C) });
+                        let old = budget.ok_or("no budget")?;
+                        let old_handle = c.insert(Object::Budget(old), Rights::BUDGET)?;
+                        let new = if op == 3 {
+                            let other = w.made(w.client, 1)?;
+                            let b = w.budget(w.client, other, None)?;
+                            crate::budget::unbind(other, b, None, CAUSE)
+                                .map_err(|_| "the unbind failed")?;
+                            c.insert(Object::Budget(b), Rights::BUDGET)?.0
+                        } else {
+                            0
+                        };
+                        (
+                            Some(Call::ThreadBindBudget),
+                            [thread_handle.0, new, old_handle.0],
+                        )
+                    }
+                };
+                if let Some(call) = n {
+                    let began = timer::now();
+                    c.succeeds(call.number(), &args, &[])?;
+                    *took = timer::now() - began;
+                }
+                for s in servers {
+                    check(level_of(s) == LEVEL, "a call did not lift the whole chain")?;
+                }
+                Ok(())
+            })
+        })?;
+    }
+    // Two senders whose chains share a tail: the lift of the second stops
+    // before the tail, whose first thread is at its level already.
+    Chains::with(|w| {
+        let (ch, servers) = w.queued()?;
+        // A server of its own channel, which holds a request of it and
+        // queues in the first channel of the chain.
+        let own = owned_channel(w.service)?;
+        let side = w.running(w.service, 5)?;
+        w.budget(w.service, side, None)?;
+        channel::receive(side, own, true).map_err(|_| "a server did not wait")?;
+        let x = w.running(w.client, 5)?;
+        Chains::send(x, own)?;
+        pick(side)?;
+        Chains::spend(side)?;
+        Chains::send(side, ch)?;
+        let first = w.running(w.client, 5)?;
+        Chains::send(first, ch)?;
+        let second = w.running(w.client, 5)?;
+        Chains::send(second, own)?;
+        for (t, walked) in [(first, LINKS as u32), (second, 1)] {
+            let since = lift_steps(0);
+            sched::set_priority(t, LEVEL, Policy::Fifo, false).map_err(|_| "no new base")?;
+            check(
+                lift_steps(since) == walked,
+                "a tail that two chains share was walked twice",
+            )?;
+        }
+        check(
+            level_of(side) == LEVEL && servers.iter().all(|s| level_of(*s) == LEVEL),
+            "a lift did not reach the whole chain",
+        )
+    })?;
+    let [send, priority, unbind, rebind] = ticks;
+    kprintln!("lift walk ticks: send={send} priority={priority} unbind={unbind} rebind={rebind}");
+    Ok(())
+}
+
 /// The firing of WOKEN budgets that overran, each with a place for its
-/// notification and a receiver of its own waiting, in one portion (spec 10,
+/// notification and a receiver of its own waiting, one portion each (spec 10,
 /// 15.3), under -icount: the posts of the places come with the replenishments.
-/// `budget notice firing ticks: eight=N` (`seven` with stamps) gives the ticks; the
-/// hold of OBJ is the kind 51 of the run's report.
+/// `budget notice firing ticks: one=N` gives the ticks of the first portion;
+/// the hold of OBJ is the kind 51 of the run's report.
 #[cfg(feature = "icount")]
 pub fn budget_notice_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
     const LEVEL: u8 = 10;
@@ -13785,13 +14761,14 @@ pub fn budget_notice_firing_is_measured(_: &Boot) -> Result<(), &'static str> {
             check(is_demoted(*t), "the budget did not run out")?;
         }
         let far = timer::now() + timer::frequency() / 8_000;
+        while timer::now() < far {
+            core::hint::spin_loop();
+        }
         let began = timer::now();
         timers::fire_at(LEVEL, far);
         let took = timer::now() - began;
-        #[cfg(feature = "stamps")]
-        kprintln!("budget notice firing ticks: seven={took}");
-        #[cfg(not(feature = "stamps"))]
-        kprintln!("budget notice firing ticks: eight={took}");
+        cleanup::drain();
+        kprintln!("budget notice firing ticks: one={took}");
         for ch in channels.iter().flatten() {
             check(
                 channel::info(*ch).receivers == 0,

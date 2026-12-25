@@ -382,10 +382,11 @@ pub unsafe fn boost(k: &mut Locked<'_>, t: NonNull<Thread>, level: u8, ceiling: 
 }
 
 /// A boost of `t` to `level` with no command, for a thread that runs on this
-/// CPU or waits. Another CPU may do it for a thread that waits only: its CPU
-/// touches nothing of it until the end of its wait, which only a section
-/// under OBJ gives (`wake`), and a waiting thread stands in no ready queue,
-/// so the boost changes its level and nothing else (`Scheduler::boost`).
+/// CPU or waits. Another CPU may do it for a thread that waits only: until
+/// the end of its wait its CPU touches it in sections under OBJ alone (the
+/// event of its budget, and the wake), and a waiting thread stands in no
+/// ready queue, so the boost changes its level and nothing else
+/// (`Scheduler::boost`).
 /// A thread that is ready or runs on another CPU takes a command
 /// (`boost`). Checked in the test build.
 ///
@@ -454,7 +455,7 @@ pub fn unbind_budget(
         // alive.
         unsafe {
             let (server, lent) = k.s.unbind_budget(t, free, now)?;
-            channel::pay_loan(k, t, lent, now);
+            channel::pay_loan(k, t, lent);
             // A rebind is one section: the level is computed again for the new
             // budget before anyone can see the one at `free`.
             if let Some(new) = new {
@@ -539,8 +540,8 @@ pub fn serve_wake(t: NonNull<Thread>) {
 
 /// LEVEL and BOOST, served by the CPU of the thread, under OBJ: the new
 /// level, then the boost, then the slot of a thread that waits follows its
-/// level in its queue (`channel::requeue`), and the rise goes on along the
-/// chain of requests.
+/// level in its queue, and a rise goes on along the chain of requests
+/// (`channel::requeue_after_command`).
 pub fn serve_level(t: NonNull<Thread>) {
     crate::obj::assert_held();
     // What was asked goes whether or not the thread ended meanwhile: its
@@ -550,6 +551,8 @@ pub fn serve_level(t: NonNull<Thread>) {
         return;
     }
     let now = timer::now();
+    // SAFETY: the thread is alive and of this CPU.
+    let before = unsafe { t.as_ref() }.priority();
     let waits = locked(|k| {
         // SAFETY: as above; the scheduler's threads are alive.
         unsafe {
@@ -569,7 +572,7 @@ pub fn serve_level(t: NonNull<Thread>) {
                 let (level, ceiling) = kcore::sched::unpack_boost(boost);
                 k.s.boost(t, level, ceiling, true);
             }
-            channel::requeue(t, k)
+            channel::requeue_after_command(t, k, t.as_ref().priority() > before)
         }
     });
     if let Some(w) = waits {
@@ -599,7 +602,7 @@ pub fn serve_exit(t: NonNull<Thread>) {
         let ended = unsafe { k.s.exit(t, now) };
         if let Some((_, lent)) = ended {
             // SAFETY: the thread is alive, with no stint open.
-            unsafe { channel::pay_loan(k, t, lent, now) };
+            unsafe { channel::pay_loan(k, t, lent) };
         }
         if thread::current() == Some(t) {
             arch::user::clear_current();
@@ -679,7 +682,7 @@ pub unsafe fn exit(t: NonNull<Thread>, cause: u8) {
             let ended = unsafe { k.s.exit(t, now) };
             if let Some((server, lent)) = ended {
                 // SAFETY: the thread is alive, with no stint open.
-                unsafe { channel::pay_loan(k, t, lent, now) };
+                unsafe { channel::pay_loan(k, t, lent) };
                 budget = Some(server);
             }
         }
@@ -983,6 +986,8 @@ pub fn stint_starts(next: NonNull<Thread>, now: u64) {
 /// KSTATS.
 pub fn timer_fired() {
     let now = timer::now();
+    // Before any lock: a CPU stuck elsewhere must not stop this look.
+    crate::watchdog::check(now);
     {
         let mut g = local().sched.lock();
         let g = &mut *g;
@@ -1167,6 +1172,8 @@ fn sleep() {
     crate::mm::aspace::leave();
     crate::testpoint::idle();
     let slept = timer::now();
+    #[cfg(feature = "smp-measure")]
+    crate::smpm::resumed(slept);
     #[cfg(feature = "measure")]
     crate::obj::stretch_ends(slept);
     local().place.idles(slept);
@@ -1190,6 +1197,8 @@ fn sleep() {
     };
     crate::qsbr::awake();
     let woke = timer::now();
+    #[cfg(feature = "smp-measure")]
+    crate::smpm::entered(woke);
     #[cfg(feature = "smp-measure")]
     crate::smpm::polled(window, hit, woke.saturating_sub(began));
     #[cfg(feature = "smp-measure")]

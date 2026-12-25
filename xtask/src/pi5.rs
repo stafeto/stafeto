@@ -233,6 +233,7 @@ pub fn release_boot_files(dir: &std::path::Path) -> Result<(), String> {
     write(KERNEL_NAME, &read(&kernel.image)?)?;
     // Written from the package files as they are now (see `base_image::rebuild_image`).
     let initrd = crate::write_boot_image(SHELL_NET_IMAGE, shell_net_programs(), BOOT_PROFILE)?;
+    crate::armed::require(&initrd)?;
     write(INITRD_NAME, &read(&initrd)?)?;
     write(CMDLINE_NAME, CMDLINE.as_bytes())?;
     write(
@@ -467,6 +468,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     let mut break_init = false;
     let mut break_power = false;
     if args.iter().any(|a| a == "--release-image") {
+        crate::armed::refuse_off("pi5 --release-image")?;
         let out = match args {
             [_] => target_dir().join("pi5-release"),
             [first, flag, dir] if first == "--release-image" && flag == "--out" => {

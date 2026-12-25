@@ -11,7 +11,9 @@ import importlib.util
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 
+import buildlog
 import netfetch
 import pkgdesc
 
@@ -26,6 +28,10 @@ ROOT = Path(__file__).resolve().parents[1]
 # the others pull in.
 WORK = ROOT / "target" / "busybox"
 WORK_UTILITIES = ROOT / "target" / "busybox-utils"
+# The utilities' build once more with the deliberate break of cargo xtask
+# net-ntp breaks in ntpd (`build-busybox.py --ntpd-break`), in a directory of
+# its own, so that the objects other programs link stay as they are.
+WORK_BREAK = ROOT / "target" / "busybox-utils-break"
 # The third build, `su` and `passwd` alone, for the two set-user-ID programs
 # of the image (/bin/su and /bin/passwd). BusyBox's own set-user-ID support
 # is on here (FEATURE_SUID) and there is no table of applets (no
@@ -61,7 +67,7 @@ UNWIND_CFLAGS = ("-fasynchronous-unwind-tables", "-mllvm", "-enable-machine-outl
 PIC = "-fPIC"
 # BusyBox's main becomes applets_main: the probe's own C main, which relibc
 # calls, chooses the applet and its arguments.
-PATCH = "wget-nslookup utilities echo cat wc sleep head-c mktemp ash-random ash-job-control ash-builtins ash-interruptible-traps names-nofork-cat math test printf getopts alias command kill ash ls-nofork relibc main-renamed a53-835769 sockets nc timeout"
+PATCH = "wget-nslookup utilities echo cat wc sleep head-c mktemp ash-random ash-job-control ash-builtins ash-interruptible-traps ntpd-limits names-nofork-cat math test printf getopts alias command kill ash ls-nofork relibc main-renamed a53-835769 sockets nc timeout"
 
 
 def relibc_commit() -> str:
@@ -114,6 +120,132 @@ DIRECTORIES = ("libbb", "coreutils", "coreutils/libcoreutils", "shell", "procps"
                "console-tools", "loginutils")
 
 
+# What ntpd takes from a server (#1000), changes to networking/ntpd.c.
+#
+# The limits of an offset, added to update_local_clock after its test of the
+# sample's age. Until the clock was once set from a server (STA_PLL, which the
+# kernel keeps until a reboot, so a restarted daemon finds it), an offset of any
+# size is applied when more than half of the servers that answered are within
+# 1 s of it; the daemon waits for two answers of every server, or 20 s. After
+# that an offset over 1000 s is dropped. A time before the floor of the clock
+# service (rtc::FLOOR, 2026-01-01) is never applied.
+NTPD_ANCHOR = 'return 0; /* "leave poll interval as is" */\n\t}\n'
+NTPD_LIMITS = NTPD_ANCHOR + """
+	{
+		struct timex now;
+		struct timeval tvl;
+
+		memset(&now, 0, sizeof(now));
+		if (adjtimex(&now) < 0)
+			bb_simple_perror_msg_and_die("adjtimex");
+		if (now.status & STA_PLL) {
+			if (fabs(offset) > 1000) {
+				bb_error_msg("offset %+f s from %s is over 1000 s: sample left out",
+						offset, p->p_dotted);
+				return 0;
+			}
+		} else {
+			static unsigned since;
+			llist_t *item;
+			unsigned answered = 0, agree = 0, ready = 0;
+
+			if (!since)
+				since = monotonic_sec();
+			for (item = G.ntp_peers; item != NULL; item = item->link) {
+				peer_t *pp = (peer_t *) item->data;
+
+				if (!pp->reachable_bits)
+					continue;
+				answered++;
+				if (pp->reachable_bits & (pp->reachable_bits - 1))
+					ready++;
+				if (fabs(pp->filter_offset - offset) <= 1)
+					agree++;
+			}
+			if (ready < G.peer_cnt && monotonic_sec() - since < 20)
+				return 0;
+			if (2 * agree <= answered) {
+				bb_error_msg("no majority of the servers is at %+f s: sample left out",
+						offset);
+				return 0;
+			}
+		}
+		xgettimeofday(&tvl);
+		if (tvl.tv_sec + offset < 1767225600) {
+			bb_error_msg("time of %s is before 2026: sample left out", p->p_dotted);
+			return 0;
+		}
+	}
+"""
+
+# Two servers at one address and different ports are two servers.
+NTPD_DUPLICATE = "if (pp->p_dotted && strcmp(p->p_dotted, pp->p_dotted) == 0) {"
+NTPD_DUPLICATE_PORT = """if (pp->p_lsa && pp->p_lsa->len == p->p_lsa->len
+			 && memcmp(&pp->p_lsa->u.sa, &p->p_lsa->u.sa, p->p_lsa->len) == 0) {"""
+
+# The cookie of a query, which the reply must carry back.
+NTPD_RAND = ("\tp->p_xmt_msg.m_xmttime.int_partl = rand();\n"
+             "\tp->p_xmt_msg.m_xmttime.fractionl = rand();\n")
+NTPD_COOKIE = """	if (getrandom(&p->p_xmt_msg.m_xmttime, sizeof(p->p_xmt_msg.m_xmttime), 0)
+			!= sizeof(p->p_xmt_msg.m_xmttime)) {
+		bb_simple_perror_msg("getrandom");
+		close(p->p_fd);
+		p->p_fd = -1;
+		set_next(p, RETRY_INTERVAL);
+		return;
+	}
+"""
+NTPD_INCLUDE = "#include <sys/timex.h>\n"
+NTPD_INCLUDES = NTPD_INCLUDE + "#include <sys/random.h>\n"
+
+# A reply is taken from the address and port the query went to, in the mode of a server.
+NTPD_RECV = "\tsize = recv(p->p_fd, &msg, sizeof(msg), MSG_DONTWAIT);\n"
+NTPD_RECV_FROM = """	{
+		len_and_sockaddr from;
+		socklen_t length = sizeof(from.u);
+		int ours;
+
+		memset(&from, 0, sizeof(from));
+		size = recvfrom(p->p_fd, &msg, sizeof(msg), MSG_DONTWAIT, &from.u.sa, &length);
+		ours = from.u.sa.sa_family == p->p_lsa->u.sa.sa_family;
+		if (ours && from.u.sa.sa_family == AF_INET)
+			ours = from.u.sin.sin_port == p->p_lsa->u.sin.sin_port
+				&& from.u.sin.sin_addr.s_addr == p->p_lsa->u.sin.sin_addr.s_addr;
+#if ENABLE_FEATURE_IPV6
+		else if (ours)
+			ours = from.u.sin6.sin6_port == p->p_lsa->u.sin6.sin6_port
+				&& memcmp(&from.u.sin6.sin6_addr, &p->p_lsa->u.sin6.sin6_addr,
+					sizeof(from.u.sin6.sin6_addr)) == 0;
+#endif
+		if (size >= 0 && !ours) {
+			bb_error_msg("reply from another address than %s: left out", p->p_dotted);
+			return;
+		}
+	}
+"""
+NTPD_ANSWER = "\t\t/* Somebody else's packet */\n\t\treturn;\n\t}\n"
+NTPD_SERVER_MODE = NTPD_ANSWER + """	if ((msg.m_status & MODE_MASK) != MODE_SERVER) {
+		bb_error_msg("reply from %s is no server's answer: left out", p->p_dotted);
+		return;
+	}
+"""
+
+def patch_ntpd(path: Path, broken: bool) -> None:
+    # The break: a reply from any address in any mode, and the first setting by
+    # one server alone.
+    limits = NTPD_LIMITS
+    if broken:
+        limits = limits.replace("if (ready < G.peer_cnt", "if (0 && ready < G.peer_cnt")
+        limits = limits.replace("if (2 * agree <= answered)", "if (0 && 2 * agree <= answered)")
+    replace(path, NTPD_ANCHOR, limits)
+    replace(path, NTPD_DUPLICATE, NTPD_DUPLICATE_PORT)
+    replace(path, NTPD_RAND, NTPD_COOKIE)
+    replace(path, NTPD_INCLUDE, NTPD_INCLUDES)
+    if not broken:
+        replace(path, NTPD_RECV, NTPD_RECV_FROM)
+        replace(path, NTPD_ANSWER, NTPD_SERVER_MODE)
+
+
 # The CONFIG names of the XCU utilities BusyBox has and the shell does not
 # hold, those of our own applets, and the features their pages ask for.
 OWN_CONFIGS = tuple(sorted(
@@ -126,7 +258,7 @@ UTILITIES = tuple(name.upper() for name in (
     "du ed env expand expr false find fold grep head id kill ln logger logname mesg mkdir "
     "mkfifo mv nice nohup od paste patch printf pwd readlink realpath renice rm rmdir sed "
     "sleep sort split strings stty tail tee test time timeout touch tr true tsort tty uname "
-    "uncompress unexpand uniq uudecode uuencode xargs zcat busybox desktop httpd wget feature_wget_https feature_wget_timeout nslookup feature_nslookup_big dnsd ps feature_ps_wide feature_ps_long feature_ps_time feature_ps_additional_columns feature_ls_username feature_seamless_z feature_seamless_gz "
+    "uncompress unexpand uniq uudecode uuencode xargs zcat busybox desktop ntpd feature_ntpd_conf httpd wget feature_wget_https feature_wget_timeout nslookup feature_nslookup_big dnsd ps feature_ps_wide feature_ps_long feature_ps_time feature_ps_additional_columns feature_ls_username feature_seamless_z feature_seamless_gz "
     "feature_mtab_support feature_awk_libm feature_awk_gnu_extensions feature_date_compat "
     "feature_date_isofmt feature_date_nano feature_dd_ibs_obs feature_dd_status feature_df_fancy "
     "feature_diff_dir feature_find_amin feature_find_atime "
@@ -190,7 +322,7 @@ def run(*args: str, cwd: Path | None = None) -> None:
     with LOG.open("a") as log:
         result = subprocess.run(args, cwd=cwd, stdout=log, stderr=subprocess.STDOUT)
     if result.returncode:
-        print("\n".join(LOG.read_text(errors="replace").splitlines()[-70:]))
+        buildlog.report(LOG, 70)
         raise SystemExit(f"command failed: {' '.join(args)}")
 
 
@@ -224,15 +356,22 @@ def ready_utilities() -> None:
 
 
 def main() -> None:
+    if sys.argv[1:] == ["--ntpd-break"]:
+        build(utilities=True, broken=True)
+        return
+    if sys.argv[1:]:
+        raise SystemExit("usage: build-busybox.py [--ntpd-break]")
     build(utilities=False)
     build(utilities=True)
     build(utilities=False, suid=True)
     ready_utilities()
 
 
-def build(utilities: bool, suid: bool = False) -> None:
+def build(utilities: bool, suid: bool = False, broken: bool = False) -> None:
     global SOURCE, LOG, STAMP
     work = WORK_SUID if suid else WORK_UTILITIES if utilities else WORK
+    if broken:
+        work = WORK_BREAK
     SOURCE, LOG, STAMP = work / "source", work / "build.log", work / "config"
     # The builds with all of libbb: the shell's and the set-user-ID one.
     full = utilities or suid
@@ -243,7 +382,7 @@ def build(utilities: bool, suid: bool = False) -> None:
     script = sha256(Path(__file__).read_bytes()).hexdigest()
     own = sorted(OWN.rglob("*.c")) if utilities else []
     own_sources = sha256(b"".join(path.read_bytes() for path in own)).hexdigest()
-    config_stamp = f"{VERSION} {SHA256} {PATCH} {sha256(" ".join(EXCLUDED_OBJECTS + BASE_OBJECTS + DIRECTORIES + names).encode()).hexdigest()} {compatibility} {own_sources} {script} relibc {relibc_commit()} unwind {" ".join(UNWIND_CFLAGS)} {PIC}\n"
+    config_stamp = f"{VERSION} {SHA256} {PATCH} {sha256(" ".join(EXCLUDED_OBJECTS + BASE_OBJECTS + DIRECTORIES + names).encode()).hexdigest()} {compatibility} {own_sources} {script} relibc {relibc_commit()} unwind {" ".join(UNWIND_CFLAGS)} {PIC} ntpd-break={broken}\n"
     if (STAMP.exists() and STAMP.read_text() == config_stamp
             and all((SOURCE / d / "lib.a").exists() for d in DIRECTORIES)):
         print(f"BusyBox objects ready: {SOURCE}")
@@ -456,6 +595,8 @@ def build(utilities: bool, suid: bool = False) -> None:
         # no resolv.h for the small variant.
         replace(SOURCE / "networking/nslookup.c",
                 "#define USE_LIBC_RESOLV 1", "#define USE_LIBC_RESOLV 0")
+    if "NTPD" in names:
+        patch_ntpd(SOURCE / "networking/ntpd.c", broken)
     run("make", "allnoconfig", cwd=SOURCE)
     config = SOURCE / ".config"
     # The shell runs a file that execve refuses with ENOEXEC through itself (POSIX XCU 2.9.1.1), and

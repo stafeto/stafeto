@@ -62,14 +62,6 @@ struct logs {
     char batch[OTLP_MAX];
 };
 
-/* The OTLP body of the relay's own counters as gauges (ExportMetricsServiceRequest), at most
- * `cap` bytes; 0 when it does not fit. `queued` is the lines waiting, `rss_kb` the memory and
- * `cpu_ms` the CPU time of the process. */
-size_t encode_metrics(uint8_t *out, size_t cap, const struct relay *, uint64_t queued,
-                      uint64_t rss_kb, uint64_t cpu_ms, const uint64_t console[4], uint64_t now_ns);
-/* `console` is the lines lost, malformed and refused by the reader of the console mirror and the
- * bytes the terminal wrote that the feed leaves out. */
-
 void enqueue(struct relay *, struct logs *, uint64_t, const char *, size_t);
 void flush_logs(struct relay *, struct logs *, time_t, unsigned jitter);
 

@@ -43,7 +43,7 @@ mod release_image;
 #[path = "aws_vpn.rs"]
 pub(crate) mod vpn_image;
 #[cfg(test)]
-pub(crate) use release_image::refuse_debug;
+pub(crate) use release_image::refuse_marked;
 pub(crate) use release_image::stage_disks;
 pub(crate) use vpn_image::plan_step as vpn_plan;
 
@@ -51,9 +51,80 @@ const PROFILE: &str = "stafeto";
 const REGION: &str = "eu-central-1";
 /// The only instance types a command starts: the machine under test, the
 /// smallest type of the same family for the Linux neighbour that reads the
-/// firmware's tables, and the c6g.medium of `bench` (a type without credits, so the result does
-/// not depend on the history of the instance).
-const ALLOWED_TYPES: [&str; 4] = ["t4g.small", "t4g.nano", "c6g.medium", "c6g.large"];
+/// firmware's tables, the c6g.medium of `bench` (a type without credits, so the result does
+/// not depend on the history of the instance), and the types of the runs on 1 to 8 cores
+/// (stafeto#1283): the servers of 8 vCPUs and the load generator of 16 of them.
+const ALLOWED_TYPES: [&str; 8] = [
+    "t4g.small",
+    "t4g.nano",
+    "c6g.medium",
+    "c6g.large",
+    "c6g.2xlarge",
+    "c6gn.2xlarge",
+    "c6gn.4xlarge",
+    "c7g.2xlarge",
+];
+/// The on-demand price of each type in USD per hour and the most cores `run-instances` accepts
+/// for it (`None`: the type takes no CPU options). Prices of Linux on demand in eu-central-1 from
+/// the Pricing API, read on 2026-12-24; cores from `describe-instance-types` (ValidCores) of the
+/// same day.
+const TYPES: [(&str, f64, Option<u32>); 8] = [
+    ("t4g.small", 0.0192, Some(2)),
+    ("t4g.nano", 0.0048, Some(2)),
+    ("c6g.medium", 0.0388, None),
+    ("c6g.large", 0.0776, Some(2)),
+    ("c6g.2xlarge", 0.3104, Some(8)),
+    ("c6gn.2xlarge", 0.3944, Some(8)),
+    ("c6gn.4xlarge", 0.7888, Some(16)),
+    ("c7g.2xlarge", 0.3298, Some(8)),
+];
+/// The most the live instances of one session may cost an hour, their public addresses included.
+/// The largest session, two servers of 8 vCPUs and a load generator of 16, is near 1.6.
+const MAX_SESSION_USD_PER_HOUR: f64 = 2.0;
+
+/// The price of an hour of an allowed type.
+fn price_of(ty: &str) -> Result<f64, String> {
+    TYPES
+        .iter()
+        .find(|t| t.0 == ty)
+        .map(|t| t.1)
+        .ok_or_else(|| format!("instance type {ty} has no price in the table of types"))
+}
+
+/// Whether `cores` can be asked of `ty`.
+fn check_cores(ty: &str, cores: u32) -> Result<(), String> {
+    match TYPES.iter().find(|t| t.0 == ty).and_then(|t| t.2) {
+        None => Err(format!("{ty} takes no --cores")),
+        Some(max) if (1..=max).contains(&cores) => Ok(()),
+        Some(max) => Err(format!(
+            "{ty} accepts from 1 to {max} cores; {cores} asked for"
+        )),
+    }
+}
+
+/// Refuses a launch of `ty` that would take the live instances of the session past
+/// `MAX_SESSION_USD_PER_HOUR`.
+fn check_session_rate(s: &Session, ty: &str) -> Result<(), String> {
+    let live = aws(&[
+        "ec2",
+        "describe-instances",
+        "--filters",
+        &format!("Name=tag:session,Values={}", s.id),
+        "Name=instance-state-name,Values=pending,running,stopping,stopped",
+        "--query",
+        "Reservations[].Instances[].InstanceType",
+    ])?;
+    let mut rate = price_of(ty)? + PRICE_IPV4;
+    for t in live.split_whitespace() {
+        rate += price_of(t)? + PRICE_IPV4;
+    }
+    if rate > MAX_SESSION_USD_PER_HOUR {
+        return Err(format!(
+            "with a {ty} the session would cost {rate:.3} USD per hour: the limit is {MAX_SESSION_USD_PER_HOUR}"
+        ));
+    }
+    Ok(())
+}
 const MAX_LIVE: usize = 4;
 const BLOCK: usize = 512 * 1024;
 /// The value of `Launch::extra_snapshot` that attaches an empty 1 GiB volume as /dev/sdf.
@@ -128,10 +199,8 @@ fn launch_mapping(extra: &str) -> String {
         ),
     }
 }
-/// The on-demand price of a t4g.small in eu-central-1 in USD per hour, as the
-/// price list showed it when this was written (unverified: it only sizes the
-/// estimate the commands print).
-const PRICE_SMALL: f64 = 0.0184;
+/// The on-demand price of a t4g.small in eu-central-1 in USD per hour (`TYPES`).
+const PRICE_SMALL: f64 = TYPES[0].1;
 /// The charge of one public IPv4 address in USD per hour (unverified, as the price above).
 const PRICE_IPV4: f64 = 0.005;
 /// How long a try-out instance is meant to live, in hours, when `--lifetime-hours` does not say.
@@ -152,13 +221,14 @@ const USAGE: &str = "usage: xtask aws check
        xtask aws release VERSION --session S [--from DIR | --github] [--dry-run] [--public]
        xtask aws image --otel [--session S]
        xtask aws boot-time --stafeto-ami AMI [--linux-ami AMI] [--type c6g.medium] [--runs N] [--session S]
-       xtask aws image [--tpm-probe] [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost [--no-jumbo] [--llq [--zc [--zc-pad]] [--txsum]]] [--profile | --trace] [--ack-reads] [--fast-flush N] [--fast-round-us T] [--fast-stats] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
-       xtask aws boot --ami AMI [--type T] [--end TEXT] [--timeout SECONDS] [--serial SECONDS] [--stop] [--try [--lifetime-hours N]] [--no-data-volume | --data-volume-size GIB] [--blank-volume GIB] [--session S]
+       xtask aws image [--all-cpus [--break-idle-fence]] [--tpm-probe] [--layered [--big-volume]] [--dump] [--marks] [--its-int] [--its-align-4k] [--cost [--no-jumbo] [--llq [--zc [--zc-pad]] [--txsum]]] [--profile | --trace] [--ack-reads] [--fast-flush N] [--fast-round-us T] [--fast-stats] [--disk FILE] [--ena-break-aenq] [--ena-break-exit] [--session S]
+       xtask aws image --smp-check [--measure | --obj-soak] [--session S]
+       xtask aws boot --ami AMI [--type T] [--cores N] [--end TEXT] [--timeout SECONDS] [--serial SECONDS] [--stop] [--try [--lifetime-hours N]] [--no-data-volume | --data-volume-size GIB] [--blank-volume GIB] [--session S]
        xtask aws outbound-check --ami AMI [--session S]
        xtask aws dump [--session S] [--all]
        xtask aws neighbour [--snapshot SNAP | --blank-sdf] [--type T] [--session S]
        xtask aws pair --ami AMI [--count N] [--internet] [--serial SECONDS] [--delay S] [--gap S] [--session S]
-       xtask aws bench --stafeto-ami AMI [--linux-ami AMI] [--type T] [--rounds N] [--connections N] [--stagger] [--lifetime-hours N] [--stafeto-port N] [--linux-mtu N] [--stafeto-prep-file F] [--profile | --trace | --trace-half] [--diag] [--session S]
+       xtask aws bench --stafeto-ami AMI [--linux-ami AMI] [--type T] [--rounds N] [--connections N] [--stagger] [--lifetime-hours N] [--stafeto-port N] [--linux-mtu N] [--stafeto-prep-file F] [--cores N] [--client-type T] [--client-threads N] [--wake-counts] [--profile | --trace | --trace-half] [--diag] [--session S]
        --trace-half on image and bench captures the fixed-rate phase on port 8080
        bench --sizes 1k,10k,256k [--datafs] runs separate staggered pairs on port 8080
        xtask aws clean --session S [--keep-image | --override-released]
@@ -1862,14 +1932,22 @@ struct Launch<'a> {
 
 /// Starts one instance with every guard; the journal has it and its volumes.
 fn launch(s: &Session, l: &Launch) -> Result<(String, Instant), String> {
-    launch_watched(s, l, &mut |_, _| {})
+    launch_cores(s, l, None)
 }
 
-/// `launch`, which hands the id and the time of the answer of `run-instances` to `answered`
-/// before anything else is done, for a caller that measures from that answer.
+/// `launch` with a number of cores of one thread each (`--cores`); `None` leaves the type's own.
+fn launch_cores(s: &Session, l: &Launch, cores: Option<u32>) -> Result<(String, Instant), String> {
+    launch_watched(s, l, cores, &mut |_, _| {})
+}
+
+/// `launch_cores`, which hands the id and the time of the answer of `run-instances` to
+/// `answered` before anything else is done, for a caller that measures from that answer. Every
+/// launch of the tool goes through here, so the guards below, the price of a session among them,
+/// hold for each.
 fn launch_watched(
     s: &Session,
     l: &Launch,
+    cores: Option<u32>,
     answered: &mut dyn FnMut(&str, Instant),
 ) -> Result<(String, Instant), String> {
     if !ALLOWED_TYPES.contains(&l.ty) {
@@ -1878,12 +1956,16 @@ fn launch_watched(
             l.ty
         ));
     }
+    if let Some(n) = cores {
+        check_cores(l.ty, n)?;
+    }
     let live = live_instances()?;
     if live >= MAX_LIVE {
         return Err(format!(
             "{live} instances of the project are alive: the limit is {MAX_LIVE}"
         ));
     }
+    check_session_rate(s, l.ty)?;
     let group = match l.group {
         Some(g) => g.to_string(),
         None => {
@@ -1918,6 +2000,12 @@ fn launch_watched(
         args.extend(["--credit-specification", "CpuCredits=standard"].map(String::from));
     }
     args.extend(["--metadata-options", "HttpTokens=required"].map(String::from));
+    if let Some(n) = cores {
+        args.extend([
+            "--cpu-options".to_string(),
+            format!("CoreCount={n},ThreadsPerCore=1"),
+        ]);
+    }
     args.extend(
         [
             "--instance-initiated-shutdown-behavior",
@@ -2060,6 +2148,18 @@ fn state(id: &str) -> Result<String, String> {
     ])
 }
 
+/// Why the instance left `running`, as EC2 says it (`StateReason.Code`).
+fn state_reason(id: &str) -> Result<String, String> {
+    aws(&[
+        "ec2",
+        "describe-instances",
+        "--instance-ids",
+        id,
+        "--query",
+        "Reservations[0].Instances[0].StateReason.Code",
+    ])
+}
+
 fn console(id: &str) -> Result<String, String> {
     let t = aws(&[
         "ec2",
@@ -2103,7 +2203,31 @@ impl Source {
 /// can put the line after a prompt, so the carriage returns go and the match is anywhere in
 /// the text.
 fn has_end(text: &str, end: &str) -> bool {
-    !end.is_empty() && text.replace('\r', "").contains(end)
+    let text = text.replace('\r', "");
+    // The end of a copy of the log of `aws image --smp-check` counts with its begin: a console
+    // that connected in the middle of a copy waits for the next one.
+    if end == crate::smp_check::COPY_END {
+        return text
+            .find(crate::smp_check::COPY_BEGIN)
+            .is_some_and(|at| text[at..].contains(end));
+    }
+    !end.is_empty() && text.contains(end)
+}
+
+/// The last line of `aws boot`: where the end line was seen, and how the instance stands. A
+/// guest that powered itself off is told apart from one whose end line did not come.
+fn boot_ended(source: Option<Source>, state: &str, reason: &str, seconds: f64) -> String {
+    let marker = match source {
+        Some(src) => format!("seen on {}", src.name()),
+        None => "not seen".to_string(),
+    };
+    if reason == "Client.InstanceInitiatedShutdown" {
+        format!(
+            "boot ended: the instance powered off by itself, seen {seconds:.0} s after its launch (state {state}); marker {marker}"
+        )
+    } else {
+        format!("boot ended: marker {marker}, instance state {state} after {seconds:.0} s")
+    }
 }
 
 /// The source that holds the end line: the serial capture first, since the console output of
@@ -2512,7 +2636,52 @@ fn make_disk(features: &[&str], variant: Variant, out: &Path) -> Result<Artifact
     Ok(a)
 }
 
+/// `aws image --smp-check [--measure | --obj-soak]`: the image of the checks of several CPUs
+/// (`smp_check`): the EFI loader, the kernel and the test init with the tests of SMP alone, with no
+/// part of the shell's image. Private.
+fn smp_check_image(args: &[String]) -> Result<(), String> {
+    if let Some(other) = args.iter().find(|a| {
+        a.starts_with("--")
+            && !matches!(
+                a.as_str(),
+                "--smp-check" | "--measure" | "--obj-soak" | "--session"
+            )
+    }) {
+        return Err(format!("{other} does not go with --smp-check"));
+    }
+    let soak = args.iter().any(|a| a == "--obj-soak");
+    let measure = args.iter().any(|a| a == "--measure");
+    let flavour = if soak {
+        "smp-soak"
+    } else if measure {
+        "smp-measure"
+    } else {
+        "smp-check"
+    };
+    let s = Session::open(flag(args, "--session"))?;
+    let a = crate::smp_check::artifacts(measure, soak)?;
+    let disk = s.dir.join("disk.raw");
+    efi::make_disk(&efi::build_loader(&[])?, &a, &disk)?;
+    let data_file = s.dir.join("data.raw");
+    data_image::make(&data_file, data_image::DEFAULT_SIZE)?;
+    let snap = direct_snapshot(&s, &disk, flavour)?;
+    let data_snap = direct_snapshot(&s, &data_file, "data")?;
+    let ami = register_image(
+        &s,
+        &snap,
+        &data_snap,
+        &format!("stafeto-{flavour}-{}", s.id),
+        false,
+    )?;
+    println!("image {} registered; session {}", redact(&ami), s.id);
+    std::fs::write(s.dir.join(format!("ami-{flavour}.txt")), &ami).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 fn image(args: &[String]) -> Result<(), String> {
+    if args.iter().any(|a| a == "--smp-check") {
+        return smp_check_image(args);
+    }
     match flag(args, "--kind").as_deref() {
         None => {}
         Some("vpn") => return vpn_image::run(args),
@@ -2540,6 +2709,25 @@ fn image(args: &[String]) -> Result<(), String> {
         || std::env::var("STAFETO_TIMELINE").as_deref() == Ok("1")
     {
         return Err("select a private capture explicitly with --profile, --trace or --wake".into());
+    }
+    // The image of the runs on 1 to 8 cores (`aws bench --cores`): private, bench-only.
+    if args.iter().any(|a| a == "--all-cpus") {
+        if args
+            .iter()
+            .any(|a| matches!(a.as_str(), "--public" | "--publish" | "--disk" | "--wake"))
+        {
+            return Err("--all-cpus is a private image of the bench".into());
+        }
+        // SAFETY: image selection runs before any builder threads start.
+        unsafe { std::env::set_var("STAFETO_ALL_CPUS", "1") };
+    }
+    // The netd whose switch reads the consumer's sleep flag with no full barrier (stafeto#786).
+    if args.iter().any(|a| a == "--break-idle-fence") {
+        if !args.iter().any(|a| a == "--all-cpus") {
+            return Err("--break-idle-fence is a break of the image of --all-cpus".into());
+        }
+        // SAFETY: image selection runs before any builder threads start.
+        unsafe { std::env::set_var("STAFETO_IDLE_BREAK", "1") };
     }
     // The image of the wake-up latency measurement (`aws bench --latency`): the program of
     // tests/wake-latency takes the power button's service's place; private, bench-only.
@@ -2765,9 +2953,12 @@ fn image(args: &[String]) -> Result<(), String> {
         println!("disk built in {:.1} s", t.elapsed().as_secs_f64());
     }
     let t = Instant::now();
-    // A disk of the debug image keeps its name when it is registered again with `--disk`.
-    let flavour = if otel || crate::aws_otel::marked(&disk)? {
+    // A marked disk keeps its name when it is registered again with `--disk`.
+    let mark = crate::aws_otel::marked(&disk)?;
+    let flavour = if otel || mark == Some(crate::aws_otel::Mark::DebugOtel) {
         "debug-otel"
+    } else if mark == Some(crate::aws_otel::Mark::Unarmed) {
+        "no-watchdog"
     } else if old_disk.is_some() {
         "old-disk"
     } else if timeline {
@@ -2907,6 +3098,13 @@ fn check() -> Result<(), String> {
 fn boot(args: &[String]) -> Result<(), String> {
     let ami = flag(args, "--ami").ok_or("boot needs --ami")?;
     let ty = flag(args, "--type").unwrap_or_else(|| "t4g.small".into());
+    let cores = flag(args, "--cores")
+        .map(|n| n.parse::<u32>().map_err(|_| "--cores takes a number"))
+        .transpose()?;
+    if let Some(n) = cores {
+        check_cores(&ty, n)?;
+    }
+    let price = price_of(&ty).unwrap_or(PRICE_SMALL);
     let end = flag(args, "--end");
     let timeout = flag(args, "--timeout")
         .and_then(|t| t.parse().ok())
@@ -2973,7 +3171,7 @@ fn boot(args: &[String]) -> Result<(), String> {
     } else {
         (None, None)
     };
-    let (id, started) = launch(
+    let (id, started) = launch_cores(
         &s,
         &Launch {
             ami: &ami,
@@ -2992,6 +3190,7 @@ fn boot(args: &[String]) -> Result<(), String> {
             placement: None,
             iam_profile: iam_profile.as_deref(),
         },
+        cores,
     )?;
     let result = (|| {
         if let Some(gib) = blank {
@@ -3015,11 +3214,12 @@ fn boot(args: &[String]) -> Result<(), String> {
         let mut serial_ended = false;
         let wait_start = Instant::now();
         if let Some(n) = flag(args, "--serial").and_then(|n| n.parse().ok()) {
-            for _ in 0..40 {
+            // The console connects to a running instance alone: ask often.
+            for _ in 0..120 {
                 if state(&id)? == "running" {
                     break;
                 }
-                std::thread::sleep(Duration::from_secs(3));
+                std::thread::sleep(Duration::from_secs(1));
             }
             match serial(&s, &id, n, end.as_deref()) {
                 Ok(r) => {
@@ -3069,15 +3269,13 @@ fn boot(args: &[String]) -> Result<(), String> {
         } else {
             print_console(&w.text);
         }
-        println!(
-            "boot ended: marker {}, instance state {} after {:.0} s",
-            match source {
-                Some(src) => format!("seen on {}", src.name()),
-                None => "not seen".to_string(),
-            },
-            w.state,
-            started.elapsed().as_secs_f64()
-        );
+        let seconds = started.elapsed().as_secs_f64();
+        let reason = if matches!(w.state.as_str(), "pending" | "running") {
+            String::new()
+        } else {
+            state_reason(&id).unwrap_or_default()
+        };
+        println!("{}", boot_ended(source, &w.state, &reason, seconds));
         if stop {
             guard(Kind::Instance, &id)?;
             aws(&["ec2", "stop-instances", "--instance-ids", &id, "--force"])?;
@@ -3098,21 +3296,21 @@ fn boot(args: &[String]) -> Result<(), String> {
             expires.as_deref().unwrap_or("")
         );
         let volumes = volume_rate(&[data_size, blank].into_iter().flatten().collect::<Vec<_>>());
-        let rate = PRICE_SMALL + PRICE_IPV4 + volumes;
+        let rate = price + PRICE_IPV4 + volumes;
         let part = if volumes > 0.0 {
             format!(" and the volumes {volumes:.4}")
         } else {
             String::new()
         };
         println!(
-            "it costs {rate:.4} USD per hour, {:.2} USD per day, while it runs (the instance {PRICE_SMALL}, the public IPv4 address {PRICE_IPV4}{part})",
+            "it costs {rate:.4} USD per hour, {:.2} USD per day, while it runs (the instance {price}, the public IPv4 address {PRICE_IPV4}{part})",
             rate * 24.0
         );
         return result;
     }
     println!(
         "estimated cost of this instance: {:.3} USD",
-        cost(started.elapsed(), PRICE_SMALL)
+        cost(started.elapsed(), price)
     );
     result
 }
@@ -4569,6 +4767,35 @@ mod tests {
     }
 
     #[test]
+    fn a_copy_of_the_log_ends_a_boot_only_whole_and_a_power_off_is_named() {
+        use crate::smp_check::{COPY_BEGIN, COPY_END};
+        assert!(!has_end(
+            &format!("half a copy\r\n{COPY_END}: 9 bytes\r\n"),
+            COPY_END
+        ));
+        assert!(has_end(
+            &format!("{COPY_BEGIN}\r\nx\r\n{COPY_END}: 9 bytes"),
+            COPY_END
+        ));
+        let off = boot_ended(
+            None,
+            "shutting-down",
+            "Client.InstanceInitiatedShutdown",
+            14.2,
+        );
+        assert!(
+            off.contains("powered off by itself, seen 14 s after its launch"),
+            "{off}"
+        );
+        assert!(off.ends_with("marker not seen"), "{off}");
+        let kept = boot_ended(Some(Source::Serial), "running", "", 90.0);
+        assert_eq!(
+            kept,
+            "boot ended: marker seen on the serial console, instance state running after 90 s"
+        );
+    }
+
+    #[test]
     fn an_end_line_only_in_the_serial_capture_is_found() {
         // The console output of the API stops early in the boot; the serial capture has the
         // end line after a prompt, with carriage returns.
@@ -4789,6 +5016,7 @@ case "$*" in
    if [ -f "$d/gone" ]; then echo "An error occurred (InvalidInstanceID.NotFound) when calling the DescribeInstances operation" >&2; exit 254; fi
    if [ -f "$d/terminated" ]; then echo terminated; else echo running; fi ;;
  *snapshot-id*) cat "$d/protecting_images" 2>/dev/null ;;
+ *'Instances[].InstanceType'*) cat "$d/session_types" 2>/dev/null ;;
  *describe-images*Public*)
    if [ -f "$d/image_public" ]; then echo "True	None"; elif [ -f "$d/image_version" ]; then echo "False	0.7.0"; else echo "False	None"; fi ;;
  *describe-tags*Values=version*)
@@ -4883,22 +5111,23 @@ exit 0
     }
 
     fn launch_small(s: &Session) -> Result<(String, Instant), String> {
-        launch(
-            s,
-            &Launch {
-                ami: "ami-0123456789abcdef0",
-                ty: "t4g.small",
-                user_data: None,
-                extra_snapshot: None,
-                group: None,
-                public_ip: false,
-                private_ip: None,
-                key_name: None,
-                expires: None,
-                placement: None,
-                iam_profile: None,
-            },
-        )
+        launch(s, &launch_of("t4g.small"))
+    }
+
+    fn launch_of(ty: &str) -> Launch<'_> {
+        Launch {
+            ami: "ami-0123456789abcdef0",
+            ty,
+            user_data: None,
+            extra_snapshot: None,
+            group: None,
+            public_ip: false,
+            private_ip: None,
+            key_name: None,
+            expires: None,
+            placement: None,
+            iam_profile: None,
+        }
     }
 
     #[test]
@@ -6088,5 +6317,68 @@ if now >= stamp.timestamp():
     fn only_the_two_types_of_the_note_are_allowed() {
         assert!(ALLOWED_TYPES.contains(&"t4g.small"));
         assert!(!ALLOWED_TYPES.contains(&"m6g.large"));
+    }
+
+    #[test]
+    fn every_allowed_type_has_a_price_and_no_other_type_has_one() {
+        let priced: Vec<&str> = TYPES.iter().map(|t| t.0).collect();
+        assert_eq!(priced, ALLOWED_TYPES);
+    }
+
+    #[test]
+    fn the_cores_of_a_launch_are_checked_against_the_type() {
+        for ty in ["c6g.2xlarge", "c6gn.2xlarge", "c7g.2xlarge"] {
+            for n in [1, 2, 4, 8] {
+                check_cores(ty, n).unwrap();
+            }
+            assert!(check_cores(ty, 0).is_err());
+            assert!(check_cores(ty, 9).is_err());
+        }
+        assert!(check_cores("c6g.medium", 1).is_err(), "no CPU options");
+        assert!(check_cores("t4g.small", 4).is_err());
+    }
+
+    #[test]
+    fn a_launch_with_cores_passes_them_and_one_thread_each() {
+        with_fake(&[], |s, dir| {
+            launch_cores(s, &launch_of("c6gn.2xlarge"), Some(4)).unwrap();
+            let c = calls(dir);
+            let line = c.lines().find(|l| l.contains("run-instances")).unwrap();
+            assert!(
+                line.contains("--cpu-options CoreCount=4,ThreadsPerCore=1"),
+                "{line}"
+            );
+        });
+        with_fake(&[], |s, dir| {
+            launch_small(s).unwrap();
+            assert!(!calls(dir).contains("--cpu-options"));
+        });
+        with_fake(&[], |s, dir| {
+            launch_cores(s, &launch_of("c6gn.2xlarge"), Some(16)).unwrap_err();
+            assert!(!calls(dir).contains("run-instances"));
+        });
+    }
+
+    #[test]
+    fn a_launch_past_the_price_of_a_session_starts_nothing() {
+        with_fake(&[], |s, dir| {
+            std::fs::write(
+                dir.join("session_types"),
+                "c6gn.4xlarge\tc6gn.4xlarge\tc6gn.2xlarge\n",
+            )
+            .unwrap();
+            let e = launch_cores(s, &launch_of("c6gn.2xlarge"), None).unwrap_err();
+            assert!(e.contains("USD per hour"), "{e}");
+            assert!(!calls(dir).contains("run-instances"));
+        });
+        with_fake(&[], |s, dir| {
+            std::fs::write(dir.join("session_types"), "c6gn.4xlarge c6gn.2xlarge\n").unwrap();
+            launch_cores(s, &launch_of("c6gn.2xlarge"), None).unwrap();
+        });
+        with_fake(&[], |s, dir| {
+            std::fs::write(dir.join("session_types"), "m6g.16xlarge\n").unwrap();
+            let e = launch_small(s).unwrap_err();
+            assert!(e.contains("no price"), "{e}");
+        });
     }
 }

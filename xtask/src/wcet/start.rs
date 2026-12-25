@@ -16,8 +16,11 @@ const ROOTS: [&str; 4] = ["posix_spawn", "posix_spawnp", "execve", "fork"];
 const SIGNAL: u64 = 1904 + 4096;
 // Direct paths can include mutually exclusive branches. These baselines
 // track code growth. The painted guest stack measures actual use.
-const BASE: [[u64; 4]; 2] = [[71168, 72480, 64304, 25792], [66528, 67840, 56832, 26656]];
+const BASE: [[u64; 4]; 2] = [[71168, 72480, 64304, 25792], [66528, 67840, 56832, 26672]];
 const MARGIN: u64 = 512;
+// The entry of the stack of a core dump (posix_abi::coredump) with the size
+// of that stack: what follows the switch to it is checked against it alone.
+const DUMP: [(&str, u64); 1] = [("stafeto_core_take", 128 * 1024)];
 
 pub fn start_stack() -> Result<(), String> {
     crate::libc_so()?;
@@ -129,6 +132,14 @@ fn check(path: &Path, base: [u64; 4]) -> Result<(), String> {
         reached.extend(image.reachable(f));
         entries.push((symbol, f));
     }
+    let mut dumps = Vec::new();
+    for (symbol, size) in DUMP {
+        let f = image
+            .by_name(symbol)
+            .ok_or_else(|| format!("{}: missing {symbol}", path.display()))?;
+        reached.extend(image.reachable(f));
+        dumps.push((symbol, f, size));
+    }
     let mut frames = Frames {
         sizes: BTreeMap::new(),
     };
@@ -197,6 +208,27 @@ fn check(path: &Path, base: [u64; 4]) -> Result<(), String> {
                 path_text(&image, &frames, &cycle)
             );
         }
+    }
+    for (symbol, f, size) in dumps {
+        let mut walk = Walk {
+            image: &image,
+            frames: &frames,
+            memo: BTreeMap::new(),
+            on_path: Vec::new(),
+            recursion: BTreeSet::new(),
+        };
+        let (depth, chain) = walk.deepest(f);
+        let total = depth + SIGNAL;
+        let line = format!(
+            "{} {symbol}: {depth} + {SIGNAL} = {total} bytes (stack {size})",
+            path.display()
+        );
+        println!("{line}");
+        let detail = format!("{line}\n{}", path_text(&image, &frames, &chain));
+        if total > size {
+            failures.push(format!("{detail}The stack of the dump is too small."));
+        }
+        report.push_str(&detail);
     }
     let output = target_dir().join(format!("start-stack-{elf}.txt"));
     let part = output.with_extension(format!("{}.part", crate::unique_id()));

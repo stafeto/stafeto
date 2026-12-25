@@ -830,6 +830,18 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::msi_create_checks_in_order,
     ),
     (
+        "watchdog_checks_its_call",
+        calls::watchdog::watchdog_checks_its_call,
+    ),
+    (
+        "watchdog_fires_without_a_feed_and_is_quiet_with_one",
+        calls::watchdog::watchdog_fires_without_a_feed_and_is_quiet_with_one,
+    ),
+    (
+        "watchdog_of_a_stuck_cpu_is_caught_by_another",
+        calls::watchdog::watchdog_of_a_stuck_cpu_is_caught_by_another,
+    ),
+    (
         "budget_create_checks_in_order",
         calls::budget_create_checks_in_order,
     ),
@@ -856,6 +868,42 @@ const TESTS: &[(&str, TestFn)] = &[
     (
         "a_request_that_queues_leaves_a_thread_that_went_to_another_channel",
         calls::a_request_that_queues_leaves_a_thread_that_went_to_another_channel,
+    ),
+    (
+        "a_budget_that_runs_out_in_a_send_is_replenished_while_the_client_waits",
+        calls::a_budget_that_runs_out_in_a_send_is_replenished_while_the_client_waits,
+    ),
+    (
+        "a_replenished_client_in_the_queue_lifts_the_holder",
+        calls::a_replenished_client_in_the_queue_lifts_the_holder,
+    ),
+    (
+        "a_replenished_client_lifts_a_chain_of_three",
+        calls::a_replenished_client_lifts_a_chain_of_three,
+    ),
+    (
+        "a_replenishment_lifts_a_server_of_another_cpu",
+        calls::a_replenishment_lifts_a_server_of_another_cpu,
+    ),
+    (
+        "a_client_that_ends_takes_its_replenishment_event",
+        calls::a_client_that_ends_takes_its_replenishment_event,
+    ),
+    (
+        "a_parked_thread_is_replenished_and_stays_parked",
+        calls::a_parked_thread_is_replenished_and_stays_parked,
+    ),
+    (
+        "a_thread_at_63_runs_between_the_firings_of_budgets",
+        calls::a_thread_at_63_runs_between_the_firings_of_budgets,
+    ),
+    (
+        "a_lift_over_a_cycle_on_one_cpu_ends",
+        calls::a_lift_over_a_cycle_on_one_cpu_ends,
+    ),
+    (
+        "a_lift_over_a_cycle_between_two_cpus_ends",
+        calls::a_lift_over_a_cycle_between_two_cpus_ends,
     ),
     (
         "a_request_that_queues_lifts_a_holder_whose_client_ended",
@@ -1075,7 +1123,7 @@ pub const CHILD_QUOTA: u64 = 64 << 10;
 /// of the long calls of memory objects, the timers of programs, device
 /// windows, the calls of upcalls and process_kill with a level, whose
 /// counts mean instructions only there (spec 15.3).
-const ICOUNT_ONLY: usize = if cfg!(feature = "icount") { 11 } else { 0 };
+const ICOUNT_ONLY: usize = if cfg!(feature = "icount") { 14 } else { 0 };
 
 /// The tests of a build come in two images, which keep each under the size
 /// a test image may have: the first runs TESTS and, with `icount`, the
@@ -1123,6 +1171,18 @@ pub fn run(boot: &Boot) -> ! {
         report(
             "budget_firing_is_measured",
             calls::budget_firing_is_measured(boot),
+        );
+        report(
+            "budget_chain_firing_is_measured",
+            calls::budget_chain_firing_is_measured(boot),
+        );
+        report(
+            "budget_reply_chain_firing_is_measured",
+            calls::budget_reply_chain_firing_is_measured(boot),
+        );
+        report(
+            "lift_walks_are_measured",
+            calls::lift_walks_are_measured(boot),
         );
         report(
             "budget_notice_firing_is_measured",
