@@ -1,5 +1,7 @@
 # Non-preemptible kernel paths
 
+<!-- claim:kernel-bound,kernel-portions -->
+
 Interrupts are masked inside the kernel (spec 8.1), so each path below
 entirely counts toward the blocking time of any thread, even the
 highest-priority one. The resource bounds include the limits of 128 threads
@@ -481,6 +483,8 @@ window that goes.
 
 ## The lock OBJ (SMP stage 3)
 
+<!-- claim:kernel-hold -->
+
 One ticket lock, `OBJ` (kernel/src/obj.rs), guards every change to the
 links between kernel objects: channels and their queues, handle tables,
 mappings, processes and threads, thread numbers, the frames of memory and the
@@ -619,6 +623,8 @@ The way to EL0 is unchanged for a process with no session: it reads the gate
 word as before, and the thread's flags are read only while the gate is up.
 
 ## Steps of the process service
+
+<!-- claim:service-steps -->
 
 The release of the image objects (the code and read-only data of programs, tens of megabytes with Mesa) is no step of the loop: the loop hands the handle to the service's reaper thread (`services/process/src/reaper.rs`), which closes it at the base level of the process whose end freed it, so the kernel's cleanup of its frames runs in that thread's call and the exit of a process is told when its pages are back (a pause of 100 ms at most). The feature `teardown-trace` of the kernel (xtask `STAFETO_TEARDOWN_TRACE`) prints a line when the last reference of a process with a quota of 64 MiB or more goes; it is for diagnosis and adds no path.
 

@@ -19,6 +19,8 @@ Step 7, sendfile, December 19: experimental `STAFETO_FAST_SENDFILE=1` with `--zc
 
 ## Half-load latency
 
+<!-- claim:network-tail -->
+
 The December 20 section on the load generator and polling period traces the earlier bursts on both systems to the 10 ms timers in `h2load`. `--stagger` spreads the connection starts. Raw latency runs from the actual send to the response. A measurement from the scheduled start would also include generator delay.
 
 The December 20 section on sending answers in groups reports the following medians over four 30-second rounds per setting at 36,700 requests/s. Both settings used LLQ, zero-copy transmit and device checksums. Each Linux column comes from the sessions for that row. Latencies are in microseconds.
