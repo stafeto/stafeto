@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
 
-//! `cargo xtask debug-probe [refusals|session|ends|hold]`: the debug image in
+//! `cargo xtask debug-probe [refusals|session|ends|lldb|start|hold]`: the debug image in
 //! QEMU, and gdb over SSH as a developer uses it. The host needs a gdb for
 //! AArch64: the file `STAFETO_GDB` names, `gdb-multiarch` or `gdb`. Every
 //! wait ends on what it waits for. The three parts:
@@ -16,6 +16,11 @@
 //!   that calls `exec` under the debugger.
 //! - `lldb`: the session with lldb (`STAFETO_LLDB`, or `lldb`) on the program
 //!   of five threads, through a local port.
+//! - `start`: `gdbstub -- PROGRAM`: the program stands at its first
+//!   instruction with nothing done, runs as the account `doas` was called
+//!   from, writes past the protocol; what `detach`, `kill`, a killed gdb
+//!   before and after the first `continue` leave of it; the programs that are
+//!   refused.
 
 use std::io::{BufRead, Write};
 use std::net::{Shutdown, TcpListener};
@@ -35,7 +40,7 @@ pub(crate) const TARGET: &str = "sleep 100000 2>/dev/null </dev/null | sh -c 'n=
     [ $((n%200)) = 0 ] && { echo $n >/tmp/tick; read -t 1 x; }; done' >/dev/null 2>&1 & echo $!";
 
 /// The parts of the probe, each a job of `ci` with a boot of its own.
-pub const PARTS: [&str; 4] = ["refusals", "session", "ends", "lldb"];
+pub const PARTS: [&str; 5] = ["refusals", "session", "ends", "lldb", "start"];
 
 /// How long one session of gdb may take.
 pub(crate) const SESSION_WITHIN: Duration = Duration::from_secs(240);
@@ -773,6 +778,165 @@ fn threads(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The script of a gdb on a program `gdbstub` starts with `words`: it
+/// stands at the debugger when `body` begins.
+fn start_script(client: &Client, key: &Path, words: &str, body: &str) -> String {
+    let built = crate::target_dir().join("libc-so");
+    format!(
+        "set pagination off\nset confirm off\nset auto-load off\nset remotetimeout 60\n\
+         file {}\nadd-symbol-file {} -o 0\ntarget remote | {}\n{body}",
+        built.join("programs/busybox-utils").display(),
+        built.join("libc.so").display(),
+        ssh_line(client, key, &format!("doas gdbstub -- {words}"))
+    )
+}
+
+/// The address of the first instruction of the program in `file`.
+fn entry_of(file: &Path) -> Result<u64, String> {
+    let bytes = std::fs::read(file).map_err(|e| format!("{}: {e}", file.display()))?;
+    let word = bytes
+        .get(24..32)
+        .and_then(|w| w.try_into().ok())
+        .ok_or_else(|| format!("{}: no header", file.display()))?;
+    Ok(u64::from_le_bytes(word))
+}
+
+/// Waits until `gdb` has made the file `mark`.
+fn stands(gdb: &mut Gdb, mark: &Path) -> Result<(), String> {
+    let until = Instant::now() + SESSION_WITHIN;
+    while !mark.exists() {
+        if Instant::now() >= until || gdb.child.try_wait().is_ok_and(|s| s.is_some()) {
+            return Err(format!("gdb does not stand: {}", gdb.text()));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    Ok(())
+}
+
+/// Waits, a minute at most, until `count` processes have `args`.
+fn processes(client: &Client, key: &Path, args: &str, count: u32) -> Result<(), String> {
+    let left = said(
+        client,
+        key,
+        &format!(
+            "i=0; while n=$(ps -o args | grep -c '^{args}$'); [ $n != {count} ] && [ $i -lt 60 ]; \
+             do sleep 1; i=$((i+1)); done; echo $n"
+        ),
+    )?;
+    match left.trim() == count.to_string() {
+        true => Ok(()),
+        false => Err(format!(
+            "{} processes of {args:?}, not {count}",
+            left.trim()
+        )),
+    }
+}
+
+/// `gdbstub -- PROGRAM ARGS`.
+fn start_part(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
+    let entry = entry_of(&crate::target_dir().join("libc-so/programs/busybox-utils"))?;
+    // The program stands at its entry with nothing done, and `detach` before
+    // any `continue` lets it run.
+    let mark = client.dir.join("at-entry");
+    let go = client.dir.join("go-on");
+    let script = start_script(
+        client,
+        key,
+        "sh -c 'echo ran >/tmp/started'",
+        &format!(
+            "printf \"pc %lx\\n\", $pc\nshell touch '{}'; until [ -e '{}' ]; do sleep 1; done\n\
+             detach\n",
+            mark.display(),
+            go.display()
+        ),
+    );
+    let mut session = Gdb::start(gdb, &client.dir, "start-entry", &script)?;
+    stands(&mut session, &mark)?;
+    said(client, key, "test ! -e /tmp/started")?;
+    std::fs::write(&go, "").map_err(|e| e.to_string())?;
+    let text = session.end()?;
+    in_order(&text, &[ATTACHED, &format!("pc {entry:x}")])?;
+    said(
+        client,
+        key,
+        "i=0; until [ -s /tmp/started ] || [ $i = 60 ]; do sleep 1; i=$((i+1)); done; \
+         grep -qx ran /tmp/started",
+    )?;
+    println!("debug-probe: a started program stands at its entry, and detach lets it run");
+
+    let script = start_script(client, key, "id", "continue\n");
+    let text = Gdb::start(gdb, &client.dir, "start-id", &script)?.end()?;
+    in_order(&text, &["uid=1000(user)", "exited normally"])?;
+    if !text.contains("(wheel)") {
+        return Err(format!("the groups of the account: {text}"));
+    }
+    println!("debug-probe: a started program runs as the account of doas, its output beside gdb's");
+
+    // A debugger that goes before the first continue takes the program with
+    // it.
+    let mark = client.dir.join("stands-987");
+    let script = start_script(
+        client,
+        key,
+        "sleep 987",
+        &format!("shell touch '{}'; sleep 600\n", mark.display()),
+    );
+    let mut session = Gdb::start(gdb, &client.dir, "start-cut", &script)?;
+    stands(&mut session, &mark)?;
+    let _ = session.child.kill();
+    let _ = session.child.wait();
+    no_gdbstub(client, key)?;
+    processes(client, key, "sleep 987", 0)?;
+    // After it the program runs on.
+    let script = start_script(
+        client,
+        key,
+        "sh -c 'echo x >/tmp/ran; sleep 5; echo x >/tmp/still'",
+        "continue\n",
+    );
+    let mut session = Gdb::start(gdb, &client.dir, "start-on", &script)?;
+    said(
+        client,
+        key,
+        "i=0; until [ -s /tmp/ran ] || [ $i = 60 ]; do sleep 1; i=$((i+1)); done; test -s /tmp/ran",
+    )?;
+    let _ = session.child.kill();
+    let _ = session.child.wait();
+    no_gdbstub(client, key)?;
+    said(
+        client,
+        key,
+        "i=0; until [ -s /tmp/still ] || [ $i = 60 ]; do sleep 1; i=$((i+1)); done; test -s /tmp/still",
+    )?;
+    println!("debug-probe: a line lost before the first continue ends the program, after it not");
+
+    let script = start_script(client, key, "sleep 321", "kill\n");
+    Gdb::start(gdb, &client.dir, "start-kill", &script)?.end()?;
+    no_gdbstub(client, key)?;
+    processes(client, key, "sleep 321", 0)?;
+    println!("debug-probe: kill ends a started program");
+
+    said(
+        client,
+        key,
+        "printf '#!/bin/sh\\n' >/tmp/script && chmod +x /tmp/script",
+    )?;
+    for (what, words, refusal) in [
+        ("no such program", "/no/such", "no such program"),
+        ("a set-ID program", "su", "a set-ID program"),
+        ("a script", "/tmp/script", "a script"),
+    ] {
+        refused(
+            client,
+            key,
+            what,
+            &format!("doas gdbstub -- {words}"),
+            refusal,
+        )?;
+    }
+    Ok(())
+}
+
 /// The signal of the terminal, sent with the host's `kill`.
 fn signal(child: &Child, name: &str) -> Result<(), String> {
     let sent = Command::new("kill")
@@ -801,13 +965,15 @@ fn hold(client: &Client, key: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// `debug-probe [refusals|session|ends|lldb|hold]`: without a word, all the
+/// `debug-probe [refusals|session|ends|lldb|start|hold]`: without a word, all the
 /// parts in one boot.
 pub fn command(args: &[String]) -> Result<(), String> {
     crate::local_relibc::refuse()?;
     let part = args.first().map(String::as_str);
     if part.is_some_and(|p| p != "hold" && !PARTS.contains(&p)) {
-        return Err("usage: cargo xtask debug-probe [refusals|session|ends|lldb|hold]".to_owned());
+        return Err(
+            "usage: cargo xtask debug-probe [refusals|session|ends|lldb|start|hold]".to_owned(),
+        );
     }
     // The debuggers of the host are looked for before anything is built.
     let wanted = |name: &str| part.is_none_or(|p| p == name);
@@ -819,7 +985,7 @@ pub fn command(args: &[String]) -> Result<(), String> {
         }
         Err(e) => Err(e),
     };
-    let gdb = if wanted("session") || wanted("ends") {
+    let gdb = if wanted("session") || wanted("ends") || wanted("start") {
         found(gdb())?
     } else {
         None
@@ -827,7 +993,8 @@ pub fn command(args: &[String]) -> Result<(), String> {
     let lldb = if wanted("lldb") { found(lldb())? } else { None };
     // A part whose debugger the host lacks boots nothing.
     if part.is_some_and(|p| {
-        (matches!(p, "session" | "ends") && gdb.is_none()) || (p == "lldb" && lldb.is_none())
+        (matches!(p, "session" | "ends" | "start") && gdb.is_none())
+            || (p == "lldb" && lldb.is_none())
     }) {
         return Ok(());
     }
@@ -875,6 +1042,9 @@ pub fn command(args: &[String]) -> Result<(), String> {
             }
             if wanted("ends") {
                 ends_part(&mut run, &client, &key, gdb)?;
+            }
+            if wanted("start") {
+                start_part(&client, &key, gdb)?;
             }
         }
         match &lldb {

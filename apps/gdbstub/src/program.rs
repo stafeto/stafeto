@@ -3,17 +3,18 @@
 
 //! The calls of the program: its two threads over [`gdbstub::session`].
 
-use crate::open;
-
-use crate::open::Opened;
+use crate::open::{self, Opened};
+use crate::start::{self, Started};
 use core::cell::Cell;
 use core::ffi::{c_char, c_int, c_void};
+use gdbstub::kernel::Calls;
 use gdbstub::line;
-use gdbstub::serial::{self, Idle, Line, Options};
-use gdbstub::session::Session;
+use gdbstub::options::{self, Options, Program};
+use gdbstub::serial::{self, Idle, Line};
+use gdbstub::session::{NotAtEntry, Session, run_to_entry};
 use gdbstub::target::Stub;
 use libc_ffi as c;
-use rt::handle::{Channel, Handle};
+use rt::handle::{Channel, Handle, Timer};
 use rt::sys::{self, Received};
 
 #[used]
@@ -22,7 +23,11 @@ static CRT: extern "C" fn(u64) -> u64 = posix_crt::crt_main;
 /// The level of the channel the line and the notices come to.
 const LEVEL: u8 = 1;
 
-const USAGE: &str = "usage: gdbstub [--serial] [--idle SECONDS] PID\n";
+const USAGE: &str = "usage: gdbstub [--serial] [--idle SECONDS] PID\n       \
+                     gdbstub [--serial] [--idle SECONDS] [--root] -- PROGRAM [ARGS]\n";
+
+/// The time a started program has to reach its first instruction.
+const TO_ENTRY: u64 = 10 * NANOS;
 
 const NANOS: u64 = 1_000_000_000;
 
@@ -41,7 +46,7 @@ fn write(fd: c_int, bytes: &[u8]) -> bool {
     )
 }
 
-fn complain(text: &str) {
+pub fn complain(text: &str) {
     write(2, b"gdbstub: ");
     write(2, text.as_bytes());
     write(2, b"\n");
@@ -68,22 +73,73 @@ unsafe extern "C" fn input(channel: *mut c_void) -> *mut c_void {
 /// `argv` holds `argc` NUL-terminated strings.
 unsafe fn options(argc: isize, argv: *mut *mut c_char) -> Option<Options> {
     let count = usize::try_from(argc).ok()?;
-    serial::parse((1..count).map(|i| {
+    options::parse((1..count).map(|i| {
         // SAFETY: the caller's promise.
         let word = unsafe { core::ffi::CStr::from_ptr(*argv.add(i)) };
         word.to_str().unwrap_or("")
     }))
 }
 
-fn serve(opened: Opened, channel: &Handle<Channel>, options: Options) -> Result<(), &'static str> {
+/// The session on the program, which stands: one the stub started stands at
+/// its first instruction.
+fn begin(
+    opened: Opened,
+    channel: &Handle<Channel>,
+    timer: &Handle<Timer>,
+    started: Option<&Started>,
+) -> Result<Session<Calls>, &'static str> {
     let mut name = [0; proto_process::NAME_LEN];
     let len = opened.name().len();
     name[..len].copy_from_slice(opened.name());
-    let mut session =
-        Session::attach(Stub::new(opened.calls, &name[..len])).map_err(|e| match e {
-            rt::abi::Error::WouldBlock => "the program did not stop, a CPU did not answer",
-            _ => "the program cannot be stopped",
-        })?;
+    let mut stub = Stub::new(opened.calls, &name[..len]);
+    if let Some(started) = started {
+        stub.started = true;
+        stub.kernel.started = Some(started.pid);
+        to_entry(&mut stub, channel, timer, started)?;
+    }
+    Session::attach(stub).map_err(|e| match e {
+        rt::abi::Error::WouldBlock => "the program did not stop, a CPU did not answer",
+        _ => "the program cannot be stopped",
+    })
+}
+
+/// Runs the loader of a started program up to its first instruction.
+fn to_entry(
+    stub: &mut Stub<Calls>,
+    channel: &Handle<Channel>,
+    timer: &Handle<Timer>,
+    started: &Started,
+) -> Result<(), &'static str> {
+    const NO: &str = "no timer";
+    let end = sys::clock_now().map_err(|_| "no clock")? + TO_ENTRY;
+    sys::timer_set(timer, end).map_err(|_| NO)?;
+    let release = || {
+        let _ = posix_abi::process::kill(started.pid, proto_process::SIGCONT.into());
+    };
+    let wait = || match sys::receive(channel) {
+        Ok(Received::Notification {
+            source: rt::abi::Source::Timer,
+            ..
+        }) => false,
+        Ok(_) => true,
+        Err(error) => error == rt::abi::Error::Interrupted,
+    };
+    let done = run_to_entry(stub, started.entry, release, wait);
+    sys::timer_cancel(timer).map_err(|_| NO)?;
+    done.map_err(|why| match why {
+        NotAtEntry::Ended => "the program ended before its first instruction",
+        NotAtEntry::Faulted => "the program faulted before its first instruction",
+        NotAtEntry::Late => "the program did not reach its first instruction in time",
+        NotAtEntry::Refused(_) => "the program cannot be run to its first instruction",
+    })
+}
+
+fn serve(
+    session: &mut Session<Calls>,
+    channel: &Handle<Channel>,
+    timer: &Handle<Timer>,
+    options: Options,
+) -> Result<(), &'static str> {
     if options.serial {
         session.keep_acks();
         // The terminal maps no newline now.
@@ -91,7 +147,6 @@ fn serve(opened: Opened, channel: &Handle<Channel>, options: Options) -> Result<
     } else {
         complain("attached");
     }
-    let timer = sys::timer_create(channel, LEVEL).map_err(|_| "no timer")?;
     let mut idle = Idle::new(options.idle * NANOS);
     let mut armed = None;
     let mut thread = 0;
@@ -115,8 +170,8 @@ fn serve(opened: Opened, channel: &Handle<Channel>, options: Options) -> Result<
         }
         if end != armed {
             match end {
-                Some(end) => sys::timer_set(&timer, end),
-                None => sys::timer_cancel(&timer),
+                Some(end) => sys::timer_set(timer, end),
+                None => sys::timer_cancel(timer),
             }
             .map_err(|_| "no timer")?;
             armed = end;
@@ -161,6 +216,22 @@ fn serve(opened: Opened, channel: &Handle<Channel>, options: Options) -> Result<
     Ok(())
 }
 
+/// The whole of one session, on a program that runs or on `started`.
+fn run(pid: u32, options: Options, started: Option<&Started>) -> Result<(), &'static str> {
+    let channel = sys::channel_create(LEVEL).map_err(|_| "no channel")?;
+    let timer = sys::timer_create(&channel, LEVEL).map_err(|_| "no timer")?;
+    // Before the session stops the program; its drop puts the mode back
+    // before the last line is written.
+    let _line = options.serial.then(Line::open).transpose()?;
+    let opened = open::open(pid, &channel)?;
+    let mut session = begin(opened, &channel, &timer, started)?;
+    let done = serve(&mut session, &channel, &timer, options);
+    if done.is_err() {
+        session.hang_up();
+    }
+    done
+}
+
 #[unsafe(no_mangle)]
 extern "C" fn main(argc: isize, argv: *mut *mut c_char, _envp: *mut *mut c_char) -> c_int {
     // SAFETY: the C start gives `argc` strings.
@@ -168,15 +239,27 @@ extern "C" fn main(argc: isize, argv: *mut *mut c_char, _envp: *mut *mut c_char)
         write(2, USAGE.as_bytes());
         return 2;
     };
-    let done = sys::channel_create(LEVEL)
-        .map_err(|_| "no channel")
-        .and_then(|channel| {
-            // Before the session stops the program; its drop puts the mode
-            // back before the last line is written.
-            let _line = options.serial.then(Line::open).transpose()?;
-            let opened = open::open(options.pid, &channel)?;
-            serve(opened, &channel, options)
-        });
+    // The child is made first, while the stub has one thread and no mapping
+    // of a session.
+    let started = match options.program {
+        Program::Pid(_) => Ok(None),
+        // SAFETY: the C start's list ends with a null pointer, and `at`
+        // counts words after the first.
+        Program::Start { at, root } => unsafe { start::start(argv.add(1 + at), root) }.map(Some),
+    };
+    let done = started.and_then(|started| {
+        let pid = match (options.program, &started) {
+            (Program::Pid(pid), _) => pid,
+            (_, Some(started)) => started.pid as u32,
+            _ => return Err("no program"),
+        };
+        let done = run(pid, options, started.as_ref());
+        // A session that never opened leaves no program behind.
+        if let (Err(_), Some(started)) = (done, &started) {
+            let _ = posix_abi::process::kill(started.pid, proto_process::SIGKILL.into());
+        }
+        done
+    });
     match done {
         Ok(()) => 0,
         Err(text) => {

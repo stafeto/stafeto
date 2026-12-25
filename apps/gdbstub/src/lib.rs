@@ -12,6 +12,7 @@ pub mod event;
 #[cfg(target_os = "none")]
 pub mod kernel;
 pub mod line;
+pub mod options;
 pub mod pages;
 pub mod serial;
 pub mod session;
