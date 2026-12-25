@@ -478,6 +478,7 @@ feature wdog/break-feed-unanswered
 feature wdog/break-hang
 feature wdog/break-no-lend
 feature xtask/break-rta-exhaust-bound
+feature xtask/break-rta-late-event
 feature xtask/break-rta-no-merge
 feature xtask/break-stamps-split
 feature xtask/break-tail-budget

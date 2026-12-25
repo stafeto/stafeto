@@ -383,7 +383,7 @@ pub const FIRE_PORTION: usize = 4;
 
 /// The units of a portion that an entry takes whose firing can lift a chain of
 /// threads (a budget's replenishment): a portion of FIRE_PORTION units then
-/// holds one lift at most, and three plain entries beside it (spec 6.6, 10).
+/// holds one lift at most, and one plain entry beside it (spec 6.6, 10).
 pub const LIFT_WEIGHT: usize = if cfg!(feature = "break-fire-lift-weight") {
     1
 } else {

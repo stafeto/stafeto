@@ -11,6 +11,9 @@ use std::fmt::Write;
 
 const TICK_NS: u64 = 16;
 const BLOCK_NS: u64 = (crate::TERM_B + crate::OBJ_HOLD_MAX) * TICK_NS;
+/// The longest portion of the firing of a level of timers, with interrupts masked: the limit of
+/// the row `fire` of the timer portions (`wake_rows`).
+const FIRE_NS: u64 = crate::wake_rows::TIMER_FIRE_MAX * TICK_NS;
 /// The queue of a budget that `init` makes: `budget_create` with no limit gets the most.
 const QUEUE_LIMIT: u8 = kcore::budget::MAX_REPLENISHMENTS as u8;
 
@@ -57,6 +60,8 @@ struct Task {
     evidence: Evidence,
     /// The most replenishments the server's queue holds.
     limit: u8,
+    /// The timers without a budget that stand at the level of the server.
+    timers: u64,
 }
 
 /// What stands behind the burst of a contract.
@@ -124,7 +129,12 @@ fn contract(row: &Row, fields: &[String]) -> Result<Task, String> {
     } else {
         level
     };
+    let timers = plain_timers(name);
+    if burst > 0 && timers.is_none() {
+        return Err(format!("{name}: the timers of its level are not counted"));
+    }
     Ok(Task {
+        timers: timers.unwrap_or(0),
         name,
         cpu: b.cpu,
         level,
@@ -139,6 +149,22 @@ fn contract(row: &Row, fields: &[String]) -> Result<Task, String> {
         evidence,
         limit: QUEUE_LIMIT,
     })
+}
+
+/// The most timers without a budget at the level of a server, counted in its code, for the rows
+/// that declare a burst: the switch of `netd` has the alarm of its thread
+/// (`services/netd/src/ena_switch.rs`, `gem_switch.rs`) and the sweep of its tables
+/// (`make_switch_tables`).
+fn plain_timers(name: &str) -> Option<u64> {
+    matches!(name, "netd-switch" | "netd-switch-frame").then_some(2)
+}
+
+/// The most portions of firing until the replenishment of a server is served, with `timers`
+/// plain timers due at its level before it and no other budget at the level. A portion holds
+/// `FIRE_PORTION` units, a plain timer takes one of them and a replenishment `LIFT_WEIGHT`,
+/// which is not split.
+fn portions(timers: u64) -> u64 {
+    (timers + kcore::timer::LIFT_WEIGHT as u64 - 1) / kcore::timer::FIRE_PORTION as u64 + 1
 }
 
 fn contracts(text: &str) -> Result<BTreeMap<&'static str, Task>, String> {
@@ -231,8 +257,24 @@ fn settle(i: Task, tasks: &[Task], base: u64, start: u64, lpi: bool) -> Result<u
     Err(format!("{}: no fixed point in 10000 iterations", i.name))
 }
 
+/// How late the replenishment event of `i` can be served: the portions of firing at its level up
+/// to its own, each at most `FIRE_NS`. The portions are counted for one budget at the level.
+fn event_lag(i: Task, tasks: &[Task]) -> Result<u64, String> {
+    if tasks
+        .iter()
+        .any(|j| j.cpu == i.cpu && j.level == i.level && j.name != i.name)
+    {
+        return Err(format!("{}: another budget stands at its level", i.name));
+    }
+    // The break: the event is served the moment it is due.
+    if cfg!(feature = "break-rta-late-event") {
+        return Ok(0);
+    }
+    Ok(portions(i.timers) * FIRE_NS)
+}
+
 /// The response of a unit of work of a server whose burst can exhaust its budget, from the
-/// moment the work is ready: E + T + L(B), where L(v) is the time the levels at and above the
+/// moment the work is ready: E + T + n * P + L(B), where n * P is `event_lag` and L(v) is the time the levels at and above the
 /// server need to let it run v ns, blocking included.
 ///
 /// `kcore::budget::Server` never holds a replenishment later than T from now. A thread that does
@@ -243,6 +285,17 @@ fn settle(i: Task, tasks: &[Task], base: u64, start: u64, lpi: bool) -> Result<u
 /// since the thread is promised C in each T only, nor for a server that L(C) > T keeps from its
 /// budget. The derivation is the section on bursts in docs/levels.md.
 fn burst_bound(i: Task, tasks: &[Task], blocking: u64, lpi: bool) -> Result<Option<u64>, String> {
+    lagged_bound(i, tasks, blocking, event_lag(i, tasks)?, lpi)
+}
+
+/// `burst_bound` with a replenishment event served up to `lag` late.
+fn lagged_bound(
+    i: Task,
+    tasks: &[Task],
+    blocking: u64,
+    lag: u64,
+    lpi: bool,
+) -> Result<Option<u64>, String> {
     let overflow = || format!("{}: response arithmetic overflow", i.name);
     if i.burst > i.budget {
         return Ok(None);
@@ -265,6 +318,7 @@ fn burst_bound(i: Task, tasks: &[Task], blocking: u64, lpi: bool) -> Result<Opti
     let response = i
         .release
         .checked_add(wait)
+        .and_then(|r| r.checked_add(lag))
         .and_then(|r| r.checked_add(run(i.burst).ok()?))
         .ok_or_else(overflow)?;
     Ok(Some(response))
@@ -610,7 +664,7 @@ pub(crate) fn report(text: &str) -> Result<String, String> {
     {
         writeln!(
             out,
-            "\nThe R of `{switch}` is a burst bound and rests on four assumptions. First, B bounds the work that becomes ready in any window of T (its sliding maximum is to be measured, #1259). Second, the thread does not block while it has ready work. Third, the timer that ends the budget is on time. Fourth, the thread owes no time of a loan. R starts when the work is released, which with E = 0 is when it becomes ready. A frame also meets three waits of the switch before its work is ready: the polling period, the consumers' share and the retry of an acknowledgement. No bound for a frame is claimed."
+            "\nThe R of `{switch}` is a burst bound and rests on five assumptions. First, B bounds the work that becomes ready in any window of T (its sliding maximum is to be measured, #1259). Second, the thread does not block while it has ready work. Third, the timer that ends the budget is on time. Fourth, the thread owes no time of a loan. Fifth, its level holds no other budget and no more timers than the analysis counts, so the event of its replenishment waits for the counted portions of firing alone. R starts when the work is released, which with E = 0 is when it becomes ready. A frame also meets three waits of the switch before its work is ready: the polling period, the consumers' share and the retry of an acknowledgement. No bound for a frame is claimed."
         )
         .unwrap();
     }
@@ -644,6 +698,7 @@ mod tests {
             burst: 0,
             evidence: Evidence::Declared,
             limit: QUEUE_LIMIT,
+            timers: 0,
         }
     }
 
@@ -732,7 +787,7 @@ mod tests {
             .lines()
             .find(|l| l.starts_with("| `netd-switch` |"))
             .unwrap();
-        assert!(row.ends_with("| 1828560 miss |"), "{row}");
+        assert!(row.ends_with("| 1988560 miss |"), "{row}");
 
         let switch = contracts(text).unwrap()[levels::NETD_SWITCH.name];
         // L(C) with nothing above the switch on its CPU, up to just past T.
@@ -1039,7 +1094,8 @@ mod tests {
     }
 
     fn bound(c: u64, t: u64, burst: u64, above: &[Task], blocking: u64) -> Option<u64> {
-        burst_bound(bursty(c, t, burst), above, blocking, false).unwrap()
+        // The event is on time: the servers of these tests count ticks of their own.
+        lagged_bound(bursty(c, t, burst), above, blocking, 0, false).unwrap()
     }
 
     #[test]
@@ -1057,13 +1113,72 @@ mod tests {
             release: 7,
             ..bursty(4, 10, 3)
         };
-        assert_eq!(burst_bound(late, &above, 0, false), Ok(Some(21)));
+        assert_eq!(lagged_bound(late, &above, 0, 0, false), Ok(Some(21)));
         // The switch of #969: T + B_kernel + 273 us, past its deadline of 1 ms.
         assert_eq!(
             bound(400_000, 1_000_000, 273_000, &[], BLOCK_NS),
             Some(1_000_000 + BLOCK_NS + 273_000)
         );
         assert_eq!(BLOCK_NS, 390_560);
+        // The event of its replenishment waits for the portions of firing of its level.
+        let switch = Task {
+            timers: 2,
+            ..bursty(400_000, 1_000_000, 273_000)
+        };
+        let lag = portions(2) * FIRE_NS;
+        assert_eq!(FIRE_NS, 80_000);
+        assert_eq!(
+            burst_bound(switch, &[], BLOCK_NS, false),
+            Ok(Some(1_000_000 + lag + BLOCK_NS + 273_000))
+        );
+    }
+
+    /// The portions the rule of `kcore::timer::Firing` makes of entries of these weights.
+    fn packed(weights: &[usize]) -> u64 {
+        let (mut portions, mut left) = (1, kcore::timer::FIRE_PORTION);
+        for &w in weights {
+            if w > left {
+                portions += 1;
+                left = kcore::timer::FIRE_PORTION;
+            }
+            left -= w;
+        }
+        portions
+    }
+
+    #[test]
+    fn portions_count_what_the_kernel_packs_before_the_replenishment() {
+        for timers in 0..40usize {
+            let mut order = vec![1; timers];
+            order.push(kcore::timer::LIFT_WEIGHT);
+            assert_eq!(packed(&order), portions(timers as u64), "{timers}");
+        }
+    }
+
+    /// A replenishment event served late makes a unit of work wait longer than the bound of
+    /// an event on time, and no longer than the bound with the lag.
+    #[test]
+    fn a_late_replenishment_event_stays_within_the_lagged_bound() {
+        const LAG: u64 = 3;
+        let mut past = 0u64;
+        for (c, t, burst, len) in [(2, 4, 2, 18), (3, 5, 2, 18), (3, 5, 3, 16), (4, 6, 3, 17)] {
+            let on_time = bound(c, t, burst, &[], 0).unwrap();
+            let lagged = lagged_bound(bursty(c, t, burst), &[], 0, LAG, false)
+                .unwrap()
+                .unwrap();
+            for max in [1, 2, 4] {
+                patterns(t as usize, burst, len, &mut |a| {
+                    let (worst, _, _) =
+                        observe_late((c, t, max), a, &[], (u64::MAX, 0), false, LAG);
+                    assert!(
+                        worst <= lagged,
+                        "C {c} T {t} B {burst} max {max} arrivals {a:?}: {worst} > {lagged}"
+                    );
+                    past += u64::from(worst > on_time);
+                });
+            }
+        }
+        assert!(past > 0);
     }
 
     #[test]
@@ -1097,6 +1212,18 @@ mod tests {
         stall: (u64, u64),
         idle: bool,
     ) -> (u64, kcore::budget::Server, u64) {
+        observe_late((c, t, max), arrivals, above, stall, idle, 0)
+    }
+
+    /// `observe` with each event of the budget served `lag` ticks after its time.
+    fn observe_late(
+        (c, t, max): (u64, u64, u8),
+        arrivals: &[u64],
+        above: &[(u64, u64, u64)],
+        stall: (u64, u64),
+        idle: bool,
+        lag: u64,
+    ) -> (u64, kcore::budget::Server, u64) {
         let mut s = kcore::budget::Server::new(c, t, 1, 0);
         s.set_max(max);
         let mut waiting = std::collections::VecDeque::new();
@@ -1115,7 +1242,7 @@ mod tests {
                 "the backlog does not drain"
             );
             change(&mut s, &mut heap);
-            if heap.is_some_and(|at| at <= now) {
+            if heap.is_some_and(|at| at + lag <= now) {
                 heap = None;
                 s.replenish(now);
                 change(&mut s, &mut heap);
