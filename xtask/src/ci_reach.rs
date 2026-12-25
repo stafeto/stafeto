@@ -45,7 +45,14 @@ struct Sources {
 /// The items the walk does not enter: the lists of jobs, which it splits into its starts, the
 /// dispatch of the commands, the lints, which build with a feature and run nothing, and the deal of
 /// the nightly breaks of `lib/datafs` into parts, whose lengths the plan of a run prints.
-const CUT: [&str; 5] = ["boot_jobs", "all_steps", "main", "ci_lints", "datafs_part"];
+const CUT: [&str; 6] = [
+    "boot_jobs",
+    "all_steps",
+    "main",
+    "ci_lints",
+    "ci_kernel_lints",
+    "datafs_part",
+];
 
 fn child(module: &str, name: &str) -> String {
     if module.is_empty() {
@@ -818,6 +825,10 @@ fn inventory() -> Inventory {
     request.push(("ci::shares".to_owned(), quote::quote!(seed())));
     let mut started: Vec<String> = workflow_words(&root);
     started.extend(crate::ci::shares::command_words());
+    // The job `deep` names its part by a matrix; a test of `ci` holds it to these.
+    started.extend(crate::ci::DEEP_PARTS.map(|p| format!("ci-deep {p}")));
+    // The steps of `ci` that run xtask again take their words from this list.
+    started.extend(crate::ci::OWN_STEPS.map(|w| w.join(" ")));
     let mut started_late = crate::ci::nightly_stress_words();
     let start = |words: &str| -> Vec<(String, TokenStream)> {
         commands

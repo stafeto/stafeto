@@ -41,10 +41,28 @@ extern "C" fn probe_spend_timers() {
 /// The int that tells the thread which is to crash.
 static GO: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
+/// With a value, the other thread crashes once two threads are parked; the
+/// function sends a signal to one of them.
+static POKE: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Waits for a stop of another thread and parks for it.
+#[unsafe(no_mangle)]
+extern "C" fn probe_park_third() {
+    posix_abi::signals::probe_park_now();
+}
+
 /// Lets the other thread crash and holds the caller until that thread takes
 /// its core, and some naps more, in which it comes to wait for the caller.
 extern "C" fn crash_beside() {
     let go = GO.load(core::sync::atomic::Ordering::Acquire) as *mut core::ffi::c_int;
+    let poke = POKE.load(core::sync::atomic::Ordering::Acquire);
+    if poke != 0 {
+        // SAFETY: `probe_want_parked` stores this signature alone.
+        unsafe { core::mem::transmute::<usize, extern "C" fn()>(poke)() };
+        while posix_abi::signals::races::parked() < 2 {
+            nap();
+        }
+    }
     // SAFETY: the setter's caller keeps the int for the program's life.
     unsafe { go.write_volatile(1) };
     while !posix_abi::signals::races::dumping() {
@@ -63,6 +81,13 @@ fn nap() {
     let until = rt::time::ticks_to_ns(rt::time::now()) + 5_000_000;
     rt::sys::timer_set(&timer, until).unwrap();
     let _ = rt::sys::receive(&channel);
+}
+
+/// Has `crash_beside` call `poke`, which sends a signal to a thread, and then
+/// wait until two threads are parked.
+#[unsafe(no_mangle)]
+extern "C" fn probe_want_parked(poke: extern "C" fn()) {
+    POKE.store(poke as usize, core::sync::atomic::Ordering::Release);
 }
 
 /// Arms `crash_beside` for the next exec or fork: before its scan of the

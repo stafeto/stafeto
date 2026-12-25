@@ -19,6 +19,7 @@ pub mod ethernet;
 pub mod feed;
 pub mod identity;
 pub mod labels;
+pub mod mirror;
 pub mod overrun;
 pub mod quota;
 pub mod resolve;

@@ -1,0 +1,390 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
+//! `cargo xtask crate-breaks`: the deliberate breaks of the crates that have no command of their
+//! own, each judged by one host test and the words of its failure (`caught::host_break`).
+
+use super::caught;
+
+/// The feature as `crate/feature`, the test and the words, the rows of a crate together.
+const CRATE_BREAKS: &[(&str, &str, &str)] = &[
+    // console-line
+    (
+        "console-line/break-line-assembly",
+        "tests::one_open_line_past_the_slots_sends_the_oldest_out",
+        "assertion `left == right` failed\n  left: []",
+    ),
+    (
+        "console-line/break-line-cut",
+        "tests::a_tail_whose_start_was_lost_is_marked",
+        "assertion `left == right` failed: [[102, 32, 105, 116, 115, 32, 108, 111, 111, 112, 32, 115, 111, 32, 102, 97, 114, 10]]\n  left: 1",
+    ),
+    (
+        "console-line/break-line-first",
+        "tests::a_line_that_lost_its_first_of_three_pieces_is_marked",
+        "assertion `left == right` failed\n  left: [104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 1",
+    ),
+    (
+        "console-line/break-line-split",
+        "tests::an_assembled_line_goes_in_calls_of_64_bytes_at_most",
+        "a call is refused",
+    ),
+    (
+        "console-line/break-line-strip",
+        "tests::strip_takes_the_header_of_a_whole_piece_and_nothing_else",
+        "assertion `left == right` failed\n  left: [28, 64, 64, 69, 123, 115, 101, 114, 118, 105, 99, 1",
+    ),
+    // datafs
+    (
+        "datafs/break-datafs-read-write-ignored",
+        "tests_writers::read_write_takes_a_path_out_of_the_table_and_the_table_fills_again",
+        "called `Result::unwrap()` on an `Err` value: Unknown(1223)",
+    ),
+    // dynlink
+    (
+        "dynlink/break-tls-library-base",
+        "a_sum_that_wraps_leaves_no_offset",
+        "assertion `left == right` failed\n  left: (Some(16), Some(16))",
+    ),
+    // init
+    (
+        "init/break-identity-keep",
+        "identity::tests::the_key_bytes_are_wiped_after_the_read_and_the_rest_stays",
+        "assertion `left == right` failed\n  left: [160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 1",
+    ),
+    (
+        "init/break-identity-order",
+        "identity::tests::a_late_reader_never_sees_ready_over_a_wiped_key",
+        "READY over a key that is partly gone (look 2)",
+    ),
+    (
+        "init/break-init-follow-counted",
+        "restart::tests::the_ends_of_the_data_service_never_mark_the_layer_service_broken",
+        "end 4: Broken",
+    ),
+    (
+        "init/break-watch-busy-silent",
+        "watch::tests::a_spinning_beating_thread_is_silent_while_the_first_thread_idles",
+        "assertion `left == right` failed\n  left: Silent",
+    ),
+    // kcore
+    (
+        "kcore/break-stamps-portion",
+        "stamps::tests::a_dump_in_portions_loses_no_record_at_a_portion_edge",
+        "assertion `left == right` failed\n  left: [[1000, 4294967296], [1001, 1108101562369], [1002, 2",
+    ),
+    (
+        "kcore/break-stamps-wrap",
+        "stamps::tests::a_wrapped_ring_gives_the_newest_records_and_none_that_were_written_over",
+        "assertion `left == right` failed\n  left: 40",
+    ),
+    (
+        "init/break-mirror-write",
+        "mirror::tests::the_reader_of_the_console_mirror_may_only_read_it",
+        "the reader may only read",
+    ),
+    // layerd
+    (
+        "layerd/break-layerd-bounce-ignored",
+        "change_tests::bounce_tests::the_loop_bounces_and_sends_again",
+        "assertion failed: core.commit_returned(code, now, AFTER)",
+    ),
+    (
+        "layerd/break-layerd-bounce-keeps-waiters",
+        "change_tests::bounce_tests::a_change_job_that_waits_for_the_lock_and_has_done_nothing_answers_walking_on_a_bounce",
+        "the job waits for the lock and has made no call",
+    ),
+    (
+        "layerd/break-layerd-build-over-work",
+        "tests::building::no_copy_can_make_a_name_in_work_before_the_emptying_ends",
+        "the build ended with work/ not empty",
+    ),
+    (
+        "layerd/break-layerd-chain-unlink",
+        "index::tests::an_entry_that_leaves_a_directory_a_listing_holds_stays_until_the_listing_lets_go",
+        "assertion `left == right` failed\n  left: 0",
+    ),
+    (
+        "layerd/break-layerd-change-resent",
+        "posted::tests::an_answer_to_another_change_is_an_error_and_never_a_new_order",
+        "assertion `left == right` failed\n  left: Err(Unknown(4294901761))",
+    ),
+    (
+        "layerd/break-layerd-copy-full-starting",
+        "change_tests::a_full_table_of_copies_tells_a_rename_to_wait_for_a_place",
+        "called `Result::unwrap()` on an `Err` value: Unknown(1318)",
+    ),
+    (
+        "layerd/break-layerd-copy-recheck",
+        "change_tests::a_name_deleted_during_the_copy_stays_deleted_and_the_copy_goes_to_the_reaper",
+        "assertion failed: node(&core, \"/.layers/00/etc/group\").is_none()",
+    ),
+    (
+        "layerd/break-layerd-data-no-check",
+        "posted::tests::the_body_is_compared_whole",
+        "assertion `left == right` failed\n  left: Ok(9)",
+    ),
+    (
+        "layerd/break-layerd-gates-open",
+        "change_tests::bounce_tests::the_loop_bounces_and_sends_again",
+        "assertion failed: core.changes_answer_walking()",
+    ),
+    (
+        "layerd/break-layerd-manifest-order",
+        "walk::tests::the_order_does_not_depend_on_the_order_the_volume_lists_in",
+        "assertion `left == right` failed\n  left: [48, 100, 102, 102, 52, 51, 55, 51, 53, 98, 48, 52,",
+    ),
+    (
+        "layerd/break-layerd-move-walk-failed",
+        "change_tests::walk_hold_tests::the_move_of_a_squash_that_meets_the_walk_holds_the_squash_and_does_not_fail_it",
+        "assertion failed: matches!(step, crate::ops::SquashStep::Wait)",
+    ),
+    (
+        "layerd/break-layerd-remove-main",
+        "change_tests::ops_tests::a_removal_takes_a_deferred_subtree_and_its_numbers_and_files_are_free_again",
+        "assertion `left == right` failed\n  left: None",
+    ),
+    (
+        "layerd/break-layerd-rollback-unsealed",
+        "change_tests::hashing_tests::a_rollback_to_a_layer_in_its_seal_waits_in_the_queue",
+        "assertion failed: core.seal_pending_for(&target)",
+    ),
+    (
+        "layerd/break-layerd-sealed-untold",
+        "change_tests::hashing_tests::a_failed_seal_ends_the_wait_with_its_code",
+        "assertion `left == right` failed\n  left: []",
+    ),
+    (
+        "layerd/break-layerd-unnamed-at-start",
+        "change_tests::a_start_removes_an_empty_directory_no_row_names_and_keeps_one_that_holds_files",
+        "assertion `left == right` failed\n  left: (1, 2)",
+    ),
+    (
+        "layerd/break-layerd-verity-descriptor",
+        "verity::tests::the_twelve_vectors_match_in_pieces_of_one_4095_and_65536_bytes",
+        "assertion `left == right` failed: n 0 piece 1\n  left: \"efe929e1148029fe443b4b863f34a70bbc12e3565102cc9a573",
+    ),
+    (
+        "layerd/break-layerd-walk-open-raw",
+        "change_tests::walk_hold_tests::an_open_with_truncate_that_meets_the_walk_is_answered_walking_and_asked_again",
+        "assertion `left == right` failed\n  left: Some(Unknown(1225))",
+    ),
+    (
+        "layerd/break-layerd-walk-stored",
+        "change_tests::walk_hold_tests::a_truncate_that_meets_the_walk_keeps_its_stage_and_truncates_at_the_next_try",
+        "assertion `left == right` failed\n  left: 9",
+    ),
+    (
+        "layerd/break-layerd-walk-swallowed",
+        "change_tests::walk_hold_tests::the_unlink_of_a_mark_that_meets_the_walk_is_made_at_the_next_try",
+        "assertion `left == right` failed: the unlink of the mark met the walk once\n  left: 0",
+    ),
+    (
+        "layerd/break-layerd-work-at-start",
+        "change_tests::a_start_removes_an_empty_directory_no_row_names_and_keeps_one_that_holds_files",
+        "assertion failed: node(&core, \"/.layers/05\").is_none()",
+    ),
+    // netd
+    (
+        "netd/break-gem-busy-ends",
+        "gemwatch::tests::a_busy_transmitter_is_tried_again_and_does_not_end_the_service",
+        "assertion `left == right` failed\n  left: End",
+    ),
+    (
+        "netd/break-gem-down-armed",
+        "gemwatch::tests::a_down_link_with_an_empty_ring_stops_the_timer",
+        "assertion failed: !timer_runs(false, 0)",
+    ),
+    (
+        "netd/break-gem-full-missed",
+        "gemwatch::tests::frames_a_full_stack_leaves_on_the_ring_are_no_miss",
+        "assertion failed: !frames_miss(true, RX_AHEAD)",
+    ),
+    (
+        "netd/break-gem-hresp-ignored",
+        "gemwatch::tests::the_causes_of_a_bus_error_and_of_a_failed_send_are_faults",
+        "assertion `left == right` failed\n  left: None",
+    ),
+    (
+        "netd/break-gem-missed-reset",
+        "gemwatch::tests::light_traffic_without_interrupts_reaches_the_fallback",
+        "assertion `left == right` failed\n  left: Miss",
+    ),
+    (
+        "netd/break-gem-no-held",
+        "gemwire::tests::a_frame_of_the_wire_reaches_the_stack_with_a_zero_header_and_the_buffer_comes_back",
+        "assertion `left == right` failed\n  left: 0",
+    ),
+    (
+        "netd/break-gem-no-kick",
+        "gemwatch::tests::progress_an_empty_ring_and_a_down_link_age_nothing",
+        "assertion `left == right` failed\n  left: Fine",
+    ),
+    (
+        "netd/break-gem-no-watchdog",
+        "gemwatch::tests::an_idle_transmitter_with_frames_is_told_again_and_then_restarted",
+        "assertion `left == right` failed\n  left: Kick",
+    ),
+    (
+        "netd/break-gem-polled-for-good",
+        "gemwatch::tests::an_interrupt_ends_the_polling_of_a_fallback",
+        "assertion failed: missed.came()",
+    ),
+    (
+        "netd/break-gem-restart-held",
+        "gemwire::tests::a_failed_send_is_reported_and_a_restart_takes_every_buffer_back",
+        "assertion `left == right` failed\n  left: 256",
+    ),
+    (
+        "netd/break-gem-send-ends",
+        "gemwatch::tests::failed_sends_never_end_the_service_and_the_other_faults_keep_their_limit",
+        "a failed send ended the service at 8",
+    ),
+    (
+        "netd/break-gem-send-unlimited",
+        "gemwatch::tests::failed_sends_never_end_the_service_and_the_other_faults_keep_their_limit",
+        "assertion `left == right` failed\n  left: 100",
+    ),
+    (
+        "netd/break-zc-pad-oldest",
+        "routed::tests::pad_waits_for_the_last_frame_before_wrap",
+        "assertion `left == right` failed: release only completed cells\n  left: 61",
+    ),
+    (
+        "netd/break-zc-pad-wait",
+        "routed::tests::delayed_completions_at_a_jumbo_wrap_leave_no_empty_idle_passes",
+        "assertion `left == right` failed: empty idle passes at wrap\n  left: 15",
+    ),
+    (
+        "netd/break-switch-below-stack",
+        "switchlogic::tests::the_switch_thread_is_above_the_stack",
+        "the switch is above the stack",
+    ),
+    // pipe
+    (
+        "pipe/break-split-write",
+        "named::tests::named_atomic_write_refusal_preserves_data_and_other_writer_reference",
+        "assertion `left == right` failed\n  left: Ok(Some(4095))",
+    ),
+    // posix-fs
+    (
+        "posix-fs/break-gone-since",
+        "session::tests::the_window_of_a_dead_root_runs_from_the_first_call_for_every_call",
+        "assertion `left == right` failed\n  left: 17000000000",
+    ),
+    (
+        "posix-fs/break-session-swept-once",
+        "session::tests::a_changing_call_looks_at_the_session_on_every_pass",
+        "assertion failed: !sent_on_dead",
+    ),
+    // posix-map
+    (
+        "posix-map/break-sendfile-early",
+        "cache::tests::sendfile_keeps_the_old_generation_until_last_ack_or_reset",
+        "external storage still holds the old generation",
+    ),
+    (
+        "posix-map/break-sendfile-leak",
+        "cache::tests::sendfile_keeps_the_old_generation_until_last_ack_or_reset",
+        "assertion `left == right` failed: last release\n  left: 2",
+    ),
+    (
+        "posix-map/break-sendfile-wrap",
+        "cache::tests::sendfile_saturation_also_protects_an_ordinary_read",
+        "assertion failed: !sh.retain_external(entry)",
+    ),
+    // posix-process-service
+    (
+        "posix-process-service/break-rejoin-always-bump",
+        "rejoin::tests::a_repeated_register_of_a_live_instance_starts_nothing",
+        "assertion `left == right` failed\n  left: (4, 0)",
+    ),
+    (
+        "posix-process-service/break-rejoin-keep-count",
+        "rejoin::tests::a_register_starts_a_generation_with_no_sessions_taken",
+        "assertion `left == right` failed\n  left: (3, 1)",
+    ),
+    (
+        "posix-process-service/break-rejoin-leak",
+        "rejoin::tests::the_end_of_a_record_keeps_its_session_counted",
+        "assertion `left == right` failed\n  left: 190",
+    ),
+    (
+        "posix-process-service/break-rejoin-refund-refused",
+        "rejoin::tests::a_request_the_root_refused_keeps_its_count_and_its_turn",
+        "assertion `left == right` failed\n  left: 0",
+    ),
+    // proto-entropy
+    (
+        "proto-entropy/break-once-waits",
+        "reconnect::tests::a_call_that_must_not_wait_tries_once_and_never_pauses",
+        "assertion `left == right` failed\n  left: (151, 150)",
+    ),
+    // tpm-wire
+    (
+        "tpm-wire/break-identity-label",
+        "tests::the_label_and_the_whole_chain_match_the_fixed_vector",
+        "assertion `left == right` failed\n  left: [115, 116, 97, 102, 101, 116, 111, 32, 118, 112, 110",
+    ),
+    // trace
+    (
+        "trace/break-live-torn",
+        "live::wrap_and_unpublished_overwrite",
+        "assertion `left == right` failed\n  left: (16, 17)",
+    ),
+    // traced
+    (
+        "traced/break-run-unbudgeted",
+        "tests::no_budget_means_no_run",
+        "assertion `left == right` failed\n  left: Go",
+    ),
+    // uart
+    (
+        "uart/break-mirror-terminal",
+        "mirror::terminal_replay_stays_private",
+        "assertion `left == right` failed\n  left: [(42, Service, [112, 114, 105, 118, 97, 116, 101]),",
+    ),
+    // vpn-userdata
+    (
+        "vpn-userdata/break-duplicate-key",
+        "tests::repeats_name_the_earlier_line",
+        "peer AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE= 10.8.0.2",
+    ),
+];
+
+/// The rows of the crates `named`, or every row. A name with no row is an error.
+fn chosen(named: &[String]) -> Result<Vec<(&'static str, &'static str, &'static str)>, String> {
+    let package = |feature: &'static str| feature.split_once('/').map_or("", |(p, _)| p);
+    if let Some(n) = named
+        .iter()
+        .find(|n| !CRATE_BREAKS.iter().any(|r| package(r.0) == n.as_str()))
+    {
+        return Err(format!("crate-breaks: no break of the crate {n}"));
+    }
+    Ok(CRATE_BREAKS
+        .iter()
+        .copied()
+        .filter(|r| named.is_empty() || named.iter().any(|n| n == package(r.0)))
+        .collect())
+}
+
+/// `cargo xtask crate-breaks [CRATE...]`: every row runs, and the error names the ones that
+/// were not caught.
+pub(crate) fn run(named: &[String]) -> Result<(), String> {
+    let mut missed = Vec::new();
+    for (feature, test, words) in chosen(named)? {
+        let package = feature.split_once('/').map_or("", |(p, _)| p);
+        match caught::host_break(&["-p", package, "--features", feature], test, words) {
+            Ok(()) => println!("crate-breaks: {feature} is caught by {test}"),
+            Err(e) => {
+                println!("crate-breaks: {e}");
+                missed.push(feature);
+            }
+        }
+    }
+    if missed.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("crate-breaks: not caught: {}", missed.join(", ")))
+    }
+}

@@ -16,3 +16,26 @@ pub mod sums;
 pub mod tables;
 pub mod tso;
 pub mod zc;
+
+/// The level of the switch thread, its channel and its timer: the one `lib/levels` gives it, above
+/// every service that has no deadline of its own. The build `break-switch-below-stack` puts it one
+/// below the stack's, whose level is `level` (the deliberate fault the probe `switch-response`
+/// must see).
+pub fn switch_level(level: u8) -> u8 {
+    if cfg!(feature = "break-switch-below-stack") {
+        level - 1
+    } else {
+        levels::NETD_SWITCH.level
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_switch_thread_is_above_the_stack() {
+        let stack = levels::NETD_STACK0.level;
+        assert!(switch_level(stack) > stack, "the switch is above the stack");
+    }
+}
