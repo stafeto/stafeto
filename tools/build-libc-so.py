@@ -743,7 +743,7 @@ def compile_c(source: Path, output: Path, *flags, fpic=True) -> None:
 
 # ------------------------------------------------------------------- probes
 
-GOOD = ["so-hello", "so-image", "display-probe", "window-so", "window-poll", "net-sock", "net-dns", "posix-net", "ntp-watch", "so-tls", "so-tbss"]
+GOOD = ["so-hello", "so-image", "core-so", "display-probe", "window-so", "window-poll", "net-sock", "net-dns", "posix-net", "ntp-watch", "so-tls", "so-tbss"]
 # Rust programs with std, built by rustc and linked against libc.so.
 RUST = ["so-tls-rs"]
 # The good programs with a PT_TLS of their own and the alignment it has at

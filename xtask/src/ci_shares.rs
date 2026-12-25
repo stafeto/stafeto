@@ -488,7 +488,7 @@ mod tests {
     const BY_SEED: &str = "keys probe-ca";
     /// The job that reads one of these makes it: it is a work directory, an image or a report of
     /// that job (or of a command that no share runs).
-    const BY_READER: &str = "aarch64-unknown-uefi abi aws bad-boot.img boot-key-host \
+    const BY_READER: &str = "aarch64-unknown-uefi abi aws bad-boot.img boot-key-host core \
         boot-key-no-home carry-test debug deqp deqp-reference deqp-src desk-probe-fail device-tree \
         dist dist-cache dist-licenses efi-disk-EFI_2G.raw efi-disk-dump.raw efi-disk-smp-check.raw net-try-cores efi-disk-identity.raw \
         efi-disk-layer-time.raw efi-disk-net-try-cores.raw efi-disk-net-try-layered.raw efi-disk-net-try-walk.raw \
