@@ -1349,6 +1349,10 @@ fn on_steps(run: &mut qemu::Run, fake: &Fake) -> Result<(), String> {
     let before = wait_stats(run, "two stat lines", STEP_WITHIN, |s| s.len() >= 2)?;
     let base = before.last().copied().ok_or("no stat line")?;
     let rss_before = base.3;
+    // The lines lost before the outage, those of the earlier burst among them.
+    let lost_before = console_counts(run.lines())
+        .ok_or("no line of console counts")?
+        .0;
     fake.set("endpoint", "down")?;
     let until = Instant::now() + STEP_WITHIN;
     let tripped = loop {
@@ -1394,11 +1398,18 @@ fn on_steps(run: &mut qemu::Run, fake: &Fake) -> Result<(), String> {
         std::thread::sleep(Duration::from_millis(500));
     }
     at("the endpoint answers again and the data goes on");
-    // A request that waits for a dead endpoint holds the loop, and the console reader with it
-    // (connect timeout 4 s, #1301): the mirror must have lost nothing.
+    // The console reader works in the loop of the requests. The fake closes each connection at
+    // once, so the outage holds the loop through the circuit and the retries alone: no request
+    // here waits for its connect timeout. The count of lines lost must not grow.
     match console_counts(run.lines()) {
-        Some((0, ..)) => at("the console reader lost no line in the outage"),
-        counts => return Err(format!("the console counts after the outage: {counts:?}")),
+        Some((lost, ..)) if lost == lost_before => {
+            at("the console reader lost no line in the outage")
+        }
+        counts => {
+            return Err(format!(
+                "the console counts after the outage: {counts:?}, {lost_before} lines lost before"
+            ));
+        }
     }
     metrics::no_partial(fake, run)?;
     at("no request was taken in part");

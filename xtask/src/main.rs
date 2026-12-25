@@ -10084,12 +10084,14 @@ fn posix_procs_free(machine: &qemu::Machine) -> Result<(), String> {
             }
             println!("posix-procs free: {got:?}: ok");
         } else {
-            let held = |who: &str| got.contains(&format!("{who} base 32 priority 30").as_str());
-            if !held("record")
-                || ["fork", "fork-exec", "spawn", "exec"]
-                    .iter()
-                    .any(|w| held(w))
-            {
+            // The record keeps its own level; each path through the service runs at its base.
+            const BROKEN: [&str; 4] = [
+                "spawn base 32 priority 32",
+                "fork base 32 priority 32",
+                "fork-exec base 32 priority 32",
+                "exec base 32 priority 32",
+            ];
+            if !got.contains(&WANT[0]) || BROKEN.iter().any(|w| !got.contains(w)) {
                 return Err(format!("posix-procs free: the break is missed: {got:?}"));
             }
             println!("posix-procs free: break-child-free is caught: {got:?}");

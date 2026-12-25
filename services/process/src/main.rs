@@ -3612,7 +3612,7 @@ impl Processes {
         self.signal(parent, SIGCHLD, info);
     }
 }
-/// The status of a failed call of the kernel.
+
 /// The `free` of a process the service makes out of a record that has `free`,
 /// for one of the ceiling `ceiling`.
 fn inherited_free(free: u8, ceiling: u8) -> u8 {
@@ -3625,6 +3625,7 @@ fn inherited_free(free: u8, ceiling: u8) -> u8 {
     }
 }
 
+/// The status of a failed call of the kernel.
 fn kernel(e: abi::Error) -> Answer {
     Answer::Status(Status::Kernel(e))
 }
