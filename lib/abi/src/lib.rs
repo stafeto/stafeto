@@ -1102,7 +1102,7 @@ pub const INFO_THREAD_STATE: u64 = 6;
 /// needed, and returns `ChannelInfo::to_words` in x1-x4.
 pub const INFO_CHANNEL: u64 = 7;
 /// IRQ takes an interrupt binding's handle, with no right needed, and
-/// returns `IrqInfo::to_words` in x1-x8.
+/// returns `IrqInfo::to_words` in x1-x9.
 pub const INFO_IRQ: u64 = 8;
 /// LOG takes the system resource with KSTATS: it takes up to LOG_BATCH
 /// records of the kernel log that nobody showed or took, LOG_RECORD bytes
@@ -1681,6 +1681,9 @@ pub struct IrqInfo {
     /// line.
     pub msi_address: u64,
     pub msi_data: u64,
+    /// The times an LPI of the binding closed a CPU's gate of LPIs (spec
+    /// 9), 0 for a line. It points at the likely device behind a flood.
+    pub gate_closes: u64,
 }
 
 impl IrqInfo {
@@ -1695,13 +1698,14 @@ impl IrqInfo {
             lpi_number: 0,
             msi_address: 0,
             msi_data: 0,
+            gate_closes: 0,
         }
     }
 
-    /// The words `object_info` returns in x1-x8: the line, 1 when masked,
+    /// The words `object_info` returns in x1-x9: the line, 1 when masked,
     /// 1 when edge-triggered, the kind (0 line, 1 LPI), the CPU, the LPI
-    /// number, the MSI address and data.
-    pub const fn to_words(self) -> [u64; 8] {
+    /// number, the MSI address and data, the closes of the gate.
+    pub const fn to_words(self) -> [u64; 9] {
         [
             self.line,
             self.masked as u64,
@@ -1711,11 +1715,12 @@ impl IrqInfo {
             self.lpi_number,
             self.msi_address,
             self.msi_data,
+            self.gate_closes,
         ]
     }
 
-    /// The binding from x1-x8 of `object_info`.
-    pub const fn from_words(words: [u64; 8]) -> IrqInfo {
+    /// The binding from x1-x9 of `object_info`.
+    pub const fn from_words(words: [u64; 9]) -> IrqInfo {
         IrqInfo {
             line: words[0],
             masked: words[1] != 0,
@@ -1725,6 +1730,7 @@ impl IrqInfo {
             lpi_number: words[5],
             msi_address: words[6],
             msi_data: words[7],
+            gate_closes: words[8],
         }
     }
 }
@@ -3010,7 +3016,7 @@ mod tests {
     fn irq_info_round_trips() {
         assert_eq!((INFO_IRQ, TRIGGER_EDGE), (8, 1));
         let info = IrqInfo::line(48, true, false, 0);
-        assert_eq!(info.to_words(), [48, 1, 0, 0, 0, 0, 0, 0]);
+        assert_eq!(info.to_words(), [48, 1, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(IrqInfo::from_words(info.to_words()), info);
         let edge = IrqInfo::line(34, false, true, 2);
         assert_eq!(IrqInfo::from_words(edge.to_words()), edge);
@@ -3023,8 +3029,9 @@ mod tests {
             lpi_number: 8193,
             msi_address: 0x0809_0040,
             msi_data: 3,
+            gate_closes: 7,
         };
-        assert_eq!(lpi.to_words(), [8193, 0, 1, 1, 1, 8193, 0x0809_0040, 3]);
+        assert_eq!(lpi.to_words(), [8193, 0, 1, 1, 1, 8193, 0x0809_0040, 3, 7]);
         assert_eq!(IrqInfo::from_words(lpi.to_words()), lpi);
         assert_eq!((INFO_MSI_DEVICE, MAX_MSI_EVENTS), (17, 64));
         assert_eq!((INFO_STAMPS, STAMPS_RECORD, STAMPS_BATCH), (18, 16, 60));

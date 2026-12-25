@@ -23,6 +23,8 @@ use super::{
     CAUSE, CHILD_QUOTA, PAGE, QUOTA, check, give_frames_back, nothing_pending, read_user,
     registers, translates, wait_for_timer,
 };
+pub mod lpi_gate;
+
 use crate::arch::{self, gic, timer};
 use crate::boot::Boot;
 use crate::channel::{self, Channel, Via};
@@ -6470,7 +6472,7 @@ fn irq_info_of(c: &Caller, b: Handle) -> Result<IrqInfo, &'static str> {
         return Err("object_info IRQ failed");
     }
     Ok(IrqInfo::from_words([
-        x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8],
+        x[1], x[2], x[3], x[4], x[5], x[6], x[7], x[8], x[9],
     ]))
 }
 
@@ -10965,7 +10967,7 @@ pub fn lpi_is_delivered_and_a_late_one_is_ended(_: &Boot) -> Result<(), &'static
             gic::acknowledge().is_none(),
             "a disabled LPI reached the CPU",
         )?;
-        check(!irq::deliver_lpi(lpi), "a late LPI found a binding")?;
+        check(!irq::deliver_lpi(lpi, false), "a late LPI found a binding")?;
         c.fails(Call::Receive.number(), &[h.0, NO_WAIT], Error::WouldBlock)?;
         for handle in [m, copy, h, r] {
             c.close(handle)?;

@@ -103,7 +103,9 @@ Unused capacity can cross a period boundary. In `kcore/src/budget.rs`, `Server::
 
 Following Joseph and Pandya, Audsley et al. and Tindell et al., consider jobs q starting at zero in the level-i busy period. Start each solve at `B + (q+1) C_i` and iterate `w' = B + (q+1) C_i + sum_j ceil((w + J_j) / T_j) C_j` to equality for the other servers. Record `R(q) = w + E_i - q T_i`. Stop at the first `R(q) <= T_i`; the next job begins outside this busy period. Use `R_i = max_q R(q)` even with no deadline or `D_i > T_i`. Slack is `D_i - R_i` only where D is specified. Overflow or failure to converge gives an error.
 
-For two CPUs, [kernel blocking](non-preemptible-paths.md) is `B = (TERM_B + OBJ_HOLD_MAX) * 16 ns`. This mixes QEMU `-icount` instructions at 16 ns each with network budgets informed by N1 measurements. The figures compare demand scenarios and cannot certify hardware deadlines. The calculation assumes quiet uncontracted roles. It excludes background execution, loans, boosts, remote commands, message copying outside B, interrupts, context switches and cache refill.
+For two CPUs, [kernel blocking](non-preemptible-paths.md) is `B = (TERM_B + OBJ_HOLD_MAX) * 16 ns`. This mixes QEMU `-icount` instructions at 16 ns each with network budgets informed by N1 measurements. The figures compare demand scenarios and cannot certify hardware deadlines. The calculation assumes quiet uncontracted roles. It excludes background execution, loans, boosts, remote commands, message copying outside B, the interrupts of lines and timers, context switches and cache refill.
+
+The last column adds the message interrupts of each CPU at the kernel's limit of 16 in a window of W = 250 us (`docs/smp.md`): I_lpi(w) = (ceil(w / W) + 1) * (16 * C_lpi + C_gate) on every CPU and for every level. C_lpi is the cost of one LPI from the entry of the kernel to EL0 with no switch of threads, and C_gate the cost of closing and opening the gate; both are estimates (2 us and 1 us, `xtask/src/rta.rs`) until they are measured on a Neoverse N1. A role with no fixed point shows `unbounded`. The column bounds the count of LPIs and their own cost alone: on two CPUs it leaves out the waits of LPIs for `OBJ` (one hold of the other CPU for each), the switches of the drivers they wake and the delay of an LPI the gate holds (up to 250 us, more beside a flooding neighbour). The deadline of `netd-switch` is missed without any LPI (its burst bound below), and a measured C_lpi does not change that. The threshold for C_lpi asks that the switch still gets its budget with the LPIs at the limit: L(C) <= T, where L(C) is the time the switch (the top level of CPU 0, C = 400 us, T = 1 ms) needs to run its whole budget, blocking and LPIs included. Without that its burst has no bound at all. L(C) is 955,560 ns at the estimate of 2 us, 995,560 ns at 2.5 us and 999,960 ns at 2.555 us; at 2.556 us a sixth batch falls into the window and there is no bound (C_gate = 1 us in all four). So a measured 99.9th percentile times 1.5 has to stay at or under 2.5 us, about 1.7 us measured. A limit of 32 a window would break even at 1.277 us. With the estimates the last column gives the switch 1,828,560 ns, which is 165,000 ns above its burst bound without LPIs.
 
 CPU 0 in the layered set spends `0.400 + 0.200 + 0.015 + 0.015 + 0.050 + 0.015 = 0.695` of its long-run capacity at level 48 and above. In a synchronous example with one initial block and no further jitter, the switch, console, terminal, RAM and pipe take 950 us plus 390.56 us of blocking before the stack. After another switch activation the stack gets its first 200 us allowance in the second millisecond. Long-run capacity covers further allowances; jitter can still bunch them. The stack has no per-period deadline. The first jitter update puts `ramfs` at 4.89056 ms; the peer delays continue to grow until the fixed point below.
 
@@ -112,30 +114,30 @@ CPU 0 in the layered set spends `0.400 + 0.200 + 0.015 + 0.015 + 0.050 + 0.015 =
 <!-- rta:start -->
 Maximum conditional response across image sets, B = 390560 ns.
 
-| Role | CPU | R (ns) | D (ns) | Slack (ns) | Result | Burst (ns) | Foreground (ns) | Burst result |
-|---|---:|---:|---:|---:|---|---:|---:|---|
-| `cwrelay` | 0 | 78565560 | - | - | no deadline | 0 | - | - |
-| `datafs` | 0 | 7365560 | - | - | no deadline | 0 | - | - |
-| `datafs-worker` | 1 | 12940560 | - | - | no deadline | 0 | - | - |
-| `layerd` | 0 | 7515560 | - | - | no deadline | 0 | - | - |
-| `layerd-changes` | 1 | 29065560 | - | - | no deadline | 0 | - | - |
-| `layerd-data` | 1 | 29065560 | - | - | no deadline | 0 | - | - |
-| `layerd-hasher` | 1 | 17240560 | - | - | no deadline | 0 | - | - |
-| `layerd-worker` | 1 | 24190560 | - | - | no deadline | 0 | - | - |
-| `netd-stack0` | 0 | 3065560 | - | - | no deadline | 0 | - | - |
-| `netd-stack0-frame` | 0 | 1315560 | - | - | no deadline | 0 | - | - |
-| `netd-stack1` | 1 | 590560 | - | - | no deadline | 0 | - | - |
-| `netd-stack1-frame` | 1 | 465560 | - | - | no deadline | 0 | - | - |
-| `netd-switch` | 0 | 1663560 | 1000000 | -663560 | miss | 273000 (mean) | 127000 | exhausts, R is conditional on B, a measured mean |
-| `netd-switch-frame` | 0 | - | 1000000 | - | no bound | unmeasured | - | burst not measured |
-| `nvme` | 0 | 6565560 | - | - | no deadline | 0 | - | - |
-| `pipe` | 0 | 6115560 | - | - | no deadline | 0 | - | - |
-| `ramfs` | 0 | 5365560 | - | - | no deadline | 0 | - | - |
-| `traced` | 0 | 6565560 | - | - | no deadline | 0 | - | - |
-| `tty` | 0 | 1415560 | - | - | no deadline | 0 | - | - |
-| `uart` | 0 | 1340560 | - | - | no deadline | 0 | - | - |
-| `wgd-data` | 1 | 1090560 | - | - | no deadline | 0 | - | - |
-| `wgd-shake` | 1 | 5890560 | - | - | no deadline | 0 | - | - |
+| Role | CPU | R (ns) | D (ns) | Slack (ns) | Result | Burst (ns) | Foreground (ns) | Burst result | R, LPI at the limit (ns) |
+|---|---:|---:|---:|---:|---|---:|---:|---|---:|
+| `cwrelay` | 0 | 78565560 | - | - | no deadline | 0 | - | - | 157438560 |
+| `datafs` | 0 | 7365560 | - | - | no deadline | 0 | - | - | 20404560 |
+| `datafs-worker` | 1 | 12940560 | - | - | no deadline | 0 | - | - | 50905560 |
+| `layerd` | 0 | 7515560 | - | - | no deadline | 0 | - | - | 22318560 |
+| `layerd-changes` | 1 | 29065560 | - | - | no deadline | 0 | - | - | 210742560 |
+| `layerd-data` | 1 | 29065560 | - | - | no deadline | 0 | - | - | 210742560 |
+| `layerd-hasher` | 1 | 17240560 | - | - | no deadline | 0 | - | - | 80216560 |
+| `layerd-worker` | 1 | 24190560 | - | - | no deadline | 0 | - | - | 139054560 |
+| `netd-stack0` | 0 | 3065560 | - | - | no deadline | 0 | - | - | 5424560 |
+| `netd-stack0-frame` | 0 | 1315560 | - | - | no deadline | 0 | - | - | 1729560 |
+| `netd-stack1` | 1 | 590560 | - | - | no deadline | 0 | - | - | 722560 |
+| `netd-stack1-frame` | 1 | 465560 | - | - | no deadline | 0 | - | - | 597560 |
+| `netd-switch` | 0 | 1663560 | 1000000 | -663560 | miss | 273000 (mean) | 127000 | exhausts, R is conditional on B, a measured mean | 1828560 miss |
+| `netd-switch-frame` | 0 | - | 1000000 | - | no bound | unmeasured | - | burst not measured | - |
+| `nvme` | 0 | 6565560 | - | - | no deadline | 0 | - | - | 17225560 |
+| `pipe` | 0 | 6115560 | - | - | no deadline | 0 | - | - | 15211560 |
+| `ramfs` | 0 | 5365560 | - | - | no deadline | 0 | - | - | 11366560 |
+| `traced` | 0 | 6565560 | - | - | no deadline | 0 | - | - | 17225560 |
+| `tty` | 0 | 1415560 | - | - | no deadline | 0 | - | - | 2145560 |
+| `uart` | 0 | 1340560 | - | - | no deadline | 0 | - | - | 2070560 |
+| `wgd-data` | 1 | 1090560 | - | - | no deadline | 0 | - | - | 1321560 |
+| `wgd-shake` | 1 | 5890560 | - | - | no deadline | 0 | - | - | 8345560 |
 
 The R of `netd-switch` is a burst bound and rests on four assumptions. First, B bounds the work that becomes ready in any window of T (its sliding maximum is to be measured, #1259). Second, the thread does not block while it has ready work. Third, the timer that ends the budget is on time. Fourth, the thread owes no time of a loan. R starts when the work is released, which with E = 0 is when it becomes ready. A frame also meets three waits of the switch before its work is ready: the polling period, the consumers' share and the retry of an acknowledgement. No bound for a frame is claimed.
 <!-- rta:end -->
@@ -204,7 +206,7 @@ The reason is the order the deadlines ask for: the switch has a period of 1 ms a
 
 <!-- claim:switch-response -->
 
-All numbers come from the probe `cargo xtask switch-response` (QEMU 11.1, Apple M4 Pro, the machine shared with other work: the load of the host at the start of each run is in the report of the step, `reports/2026-12-04-switch-level-step8.md` of the design repository). They are not numbers of the real hardware, and the computed bound of 1.58 ms for the switch's response (budgets of all the services above it spent at once, two CPUs) was neither confirmed nor refuted by them.
+All numbers come from the probe `cargo xtask switch-response` (QEMU 11.1, Apple M4 Pro, the machine shared with other work: the load of the host at the start of each run is in the report of the step, `reports/2026-12-04-switch-level-step8.md` of the design repository). They are not numbers of the real hardware, and the bound computed for the switch's response on 2026-12-04, 1.58 ms from other terms (budgets of all the services above it spent at once, two CPUs), was neither confirmed nor refuted by them. The current figure is the burst bound of 1,663,560 ns, which misses the deadline of 1 ms ([Conditional response times](#conditional-response-times)).
 
 One CPU under `-icount` (the guest's clock counts its instructions, 16 ns each). The consumer writes 4 entries a wake, one step of the switch, half its budget. The longest response of a period the timer began, in microseconds, in the three runs of each side:
 
