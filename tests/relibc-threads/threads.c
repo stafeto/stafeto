@@ -175,7 +175,12 @@ static void exits_under_signals(void) {
     if (value != (void *)77L) FAIL("joined a freed TCB: value %p", value);
     CHECK(pthread_join(second, &value) == 0 && value == (void *)78L);
     CHECK(pthread_join(third, &value) == 0 && value == (void *)79L);
-    CHECK(usr1 >= 20 * 2 * 20);
+    /* On one CPU the target runs at each yield, so each send of the first two loops is handled by
+     * itself. A target on a CPU of its own takes signals that are pending together as one. */
+    if (sysconf(_SC_NPROCESSORS_ONLN) == 1)
+        CHECK(usr1 >= 20 * 2 * 20);
+    else
+        CHECK(usr1 > 0);
     printf("relibc-threads: joinable and detached threads end under signals, %d handled\n", usr1);
 }
 
