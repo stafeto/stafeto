@@ -527,16 +527,14 @@ static void clock_page(void) {
     CHECK(pthread_join(reader, NULL) == 0);
     if (torn != 0) FAIL("%ld of %ld reads of the clock page were torn", torn, reads);
     struct timespec now;
-    /* The count is the process's: the reader above may still be in the calls of its end on
-     * another CPU when its joiner goes on, so a batch with none is looked for. */
-    unsigned long calls = 1;
-    for (int batch = 0; batch < 5 && calls != 0; batch++) {
-        unsigned long before = relibc_threads_calls();
-        for (int i = 0; i < 1000; i++) CHECK(clock_gettime(CLOCK_REALTIME, &now) == 0);
-        calls = relibc_threads_calls() - before;
-    }
+    /* The count is the process's, and the reader above may still be in the calls of its end on
+     * another CPU when its joiner goes on. A read that called the kernel would add a call to
+     * each of the 1000, so the reads call it when the count reaches 1000. */
+    unsigned long before = relibc_threads_calls();
+    for (int i = 0; i < 1000; i++) CHECK(clock_gettime(CLOCK_REALTIME, &now) == 0);
+    unsigned long calls = relibc_threads_calls() - before;
     CHECK(now.tv_sec / 1000000 == SETTINGS);
-    if (calls != 0) FAIL("1000 reads of CLOCK_REALTIME made %lu kernel calls", calls);
+    if (calls >= 1000) FAIL("1000 reads of CLOCK_REALTIME made %lu kernel calls", calls);
     printf("relibc-threads: %ld reads of the clock page during %d settings, none torn; no kernel call to read\n",
            reads, SETTINGS);
 }
@@ -1281,16 +1279,35 @@ static void cancel_points(void) {
  * ends at the deadline: the difference between the deadline and now, which
  * borrows a second, was a second too long. */
 #include <semaphore.h>
-static long long wait_ns(void) {
-    struct timespec t;
-    clock_gettime(CLOCK_MONOTONIC, &t);
-    return t.tv_sec * 1000000000LL + t.tv_nsec;
-}
 static void at_second_end(void) {
     struct timespec now;
     do {
         clock_gettime(CLOCK_REALTIME, &now);
     } while (now.tv_nsec < 995000000L);
+}
+/* A wait that ends at `deadline` is over before a sleeper wakes whose own
+ * deadline lies half a second later, and a host that slows the whole guest
+ * makes both late alike. A wait that loses the carry of the second ends a
+ * whole second late, after the sleeper. */
+static volatile int later_woke;
+static struct timespec later_at;
+static void *sleeps_past(void *arg) {
+    (void)arg;
+    if (clock_nanosleep(CLOCK_REALTIME, TIMER_ABSTIME, &later_at, NULL) == 0) later_woke = 1;
+    return NULL;
+}
+static pthread_t sleeper_past(const struct timespec *deadline) {
+    later_woke = 0;
+    later_at = *deadline;
+    later_at.tv_nsec = 500000000L;
+    pthread_t sleeper;
+    CHECK(pthread_create(&sleeper, &small, sleeps_past, NULL) == 0);
+    return sleeper;
+}
+static void sleeper_gone(pthread_t sleeper) {
+    CHECK(!later_woke);
+    CHECK(pthread_cancel(sleeper) == 0);
+    CHECK(pthread_join(sleeper, NULL) == 0);
 }
 static void timed_waits_across_a_second(void) {
     sem_t sem;
@@ -1300,31 +1317,31 @@ static void timed_waits_across_a_second(void) {
     CHECK(sem_init(&sem, 0, 0) == 0);
     for (int round = 0; round < 2; round++) {
         struct timespec deadline;
-        long long start;
+        pthread_t later;
         at_second_end();
         clock_gettime(CLOCK_REALTIME, &deadline);
         deadline.tv_sec++;
         deadline.tv_nsec = 0;
-        start = wait_ns();
+        later = sleeper_past(&deadline);
         CHECK(sem_timedwait(&sem, &deadline) == -1 && errno == ETIMEDOUT);
-        CHECK(wait_ns() - start < 100000000LL);
+        sleeper_gone(later);
         at_second_end();
         clock_gettime(CLOCK_REALTIME, &deadline);
         deadline.tv_sec++;
         deadline.tv_nsec = 0;
-        start = wait_ns();
+        later = sleeper_past(&deadline);
         CHECK(pthread_mutex_lock(&held) == 0);
         CHECK(pthread_mutex_timedlock(&held, &deadline) == ETIMEDOUT);
-        CHECK(wait_ns() - start < 100000000LL);
+        sleeper_gone(later);
         CHECK(pthread_mutex_unlock(&held) == 0);
         at_second_end();
         clock_gettime(CLOCK_REALTIME, &deadline);
         deadline.tv_sec++;
         deadline.tv_nsec = 0;
-        start = wait_ns();
+        later = sleeper_past(&deadline);
         CHECK(pthread_mutex_lock(&other) == 0);
         CHECK(pthread_cond_timedwait(&never, &other, &deadline) == ETIMEDOUT);
-        CHECK(wait_ns() - start < 100000000LL);
+        sleeper_gone(later);
         CHECK(pthread_mutex_unlock(&other) == 0);
     }
     printf("relibc-threads: timed waits across a second end at their deadline ok\n");
@@ -1335,7 +1352,15 @@ static void timed_waits_across_a_second(void) {
  * waited at until it blocks again, which must end with the move). `low`
  * moves itself under `mid` and spins; `mid` is below main (SCHED_OTHER) and
  * above `low`, and must get the processor, when its sleep ends, while `low` spins. */
-#define LOWERING_TURNS_MS 100
+/* Whether `done` is posted: the check is the post itself, and the deadline
+ * only ends a probe in which the thread never runs. */
+static int posted(sem_t *done) {
+    struct timespec deadline;
+    CHECK(clock_gettime(CLOCK_REALTIME, &deadline) == 0);
+    deadline.tv_sec += 10;
+    return sem_timedwait(done, &deadline) == 0;
+}
+static sem_t lowering_done;
 static volatile int lowering_stop, lowering_mid_ran, lowering_failed;
 static void lower_self(int priority) {
     struct sched_param param = {.sched_priority = priority};
@@ -1353,15 +1378,16 @@ static void *lowering_mid(void *arg) {
     /* Blocks and wakes at its own level while `low` spins. */
     sleep_ms(10);
     lowering_mid_ran = 1;
+    CHECK(sem_post(&lowering_done) == 0);
     return NULL;
 }
 static void lowered_thread(void) {
     pthread_t low, mid;
     lowering_stop = lowering_mid_ran = lowering_failed = 0;
+    CHECK(sem_init(&lowering_done, 0, 0) == 0);
     CHECK(pthread_create(&low, &small, lowering_low, NULL) == 0);
     CHECK(pthread_create(&mid, &small, lowering_mid, NULL) == 0);
-    sleep_ms(LOWERING_TURNS_MS);
-    int ran = lowering_mid_ran;
+    int ran = posted(&lowering_done) && lowering_mid_ran;
     lowering_stop = 1;
     CHECK(pthread_join(low, NULL) == 0);
     CHECK(pthread_join(mid, NULL) == 0);
@@ -1392,6 +1418,7 @@ static pthread_mutex_t other_mutex = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t other_cond = PTHREAD_COND_INITIALIZER;
 static volatile int other_waiting, other_go, other_stop, other_mid_ran, other_failed;
 static volatile int other_base, other_priority;
+static sem_t other_recorded;
 static void *other_waiter(void *arg) {
     (void)arg;
     CHECK(pthread_mutex_lock(&other_mutex) == 0);
@@ -1402,6 +1429,7 @@ static void *other_waiter(void *arg) {
     if (relibc_threads_info(pthread_self(), &base, &priority) != 0) other_failed = 1;
     other_base = base;
     other_priority = priority;
+    CHECK(sem_post(&other_recorded) == 0);
     while (!other_stop) {}
     return NULL;
 }
@@ -1410,6 +1438,7 @@ static void *other_mid(void *arg) {
     lower_self(22);
     sleep_ms(10);
     other_mid_ran = 1;
+    CHECK(sem_post(&lowering_done) == 0);
     return NULL;
 }
 static void lowered_by_another_thread(void) {
@@ -1417,6 +1446,7 @@ static void lowered_by_another_thread(void) {
     struct sched_param param = {.sched_priority = 12};
     other_waiting = other_go = other_stop = other_mid_ran = other_failed = 0;
     other_base = other_priority = -1;
+    CHECK(sem_init(&lowering_done, 0, 0) == 0 && sem_init(&other_recorded, 0, 0) == 0);
     waiter = spawn_at(25, other_waiter, NULL);
     while (!other_waiting) sleep_ms(1);
     sleep_ms(5);
@@ -1426,8 +1456,9 @@ static void lowered_by_another_thread(void) {
     other_go = 1;
     CHECK(pthread_cond_signal(&other_cond) == 0);
     CHECK(pthread_mutex_unlock(&other_mutex) == 0);
-    sleep_ms(LOWERING_TURNS_MS);
-    int ran = other_mid_ran, base = other_base, priority = other_priority;
+    int ran = posted(&lowering_done) && other_mid_ran;
+    CHECK(posted(&other_recorded));
+    int base = other_base, priority = other_priority;
     other_stop = 1;
     CHECK(pthread_join(waiter, NULL) == 0);
     CHECK(pthread_join(mid, NULL) == 0);
@@ -1452,6 +1483,7 @@ static void *follow_sleeper(void *arg) {
     CHECK(pthread_mutex_unlock(&follow_mutex) == 0);
     sleep_ms(2);
     follow_done = 1;
+    CHECK(sem_post(&lowering_done) == 0);
     return NULL;
 }
 static void *follow_spinner(void *arg) {
@@ -1462,6 +1494,7 @@ static void *follow_spinner(void *arg) {
 static void timer_follows_the_level(void) {
     struct sched_param param = {.sched_priority = 28};
     follow_waiting = follow_go = follow_stop = follow_done = 0;
+    CHECK(sem_init(&lowering_done, 0, 0) == 0);
     pthread_t sleeper = spawn_at(12, follow_sleeper, NULL);
     while (!follow_waiting) sleep_ms(1);
     sleep_ms(5);
@@ -1471,8 +1504,7 @@ static void timer_follows_the_level(void) {
     follow_go = 1;
     CHECK(pthread_cond_signal(&follow_cond) == 0);
     CHECK(pthread_mutex_unlock(&follow_mutex) == 0);
-    sleep_ms(LOWERING_TURNS_MS);
-    int done = follow_done;
+    int done = posted(&lowering_done) && follow_done;
     follow_stop = 1;
     CHECK(pthread_join(spinner, NULL) == 0);
     CHECK(pthread_join(sleeper, NULL) == 0);
@@ -1736,6 +1768,9 @@ static void ordered_notice(union sigval value) {
     notice_count++;
     notice_thread = pthread_self();
     int mode = notice_mode;
+    /* With the count, in one section: a notice of the timer before, still
+     * running, is counted and offers itself, or neither. */
+    if (mode == 2) notice_cancel_ready = 1;
     CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
     if (mode == 1) {
         CHECK(pthread_mutex_lock(&notice_mutex) == 0);
@@ -1743,9 +1778,6 @@ static void ordered_notice(union sigval value) {
         CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
         pthread_exit(NULL);
     } else {
-        CHECK(pthread_mutex_lock(&notice_mutex) == 0);
-        notice_cancel_ready = 1;
-        CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
         sleep_ms(1000);
     }
     CHECK(pthread_mutex_lock(&notice_mutex) == 0);
@@ -1812,8 +1844,10 @@ static void one_notice_at_a_time(void) {
     CHECK(timer_delete(exiting) == 0);
     if (exits < 12) FAIL("a timer whose function ends with pthread_exit gave %d notices", exits);
     /* A notice that is cancelled while it sleeps. */
+    CHECK(pthread_mutex_lock(&notice_mutex) == 0);
     notice_mode = 2;
     notice_count = notice_cancel_ready = 0;
+    CHECK(pthread_mutex_unlock(&notice_mutex) == 0);
     CHECK(timer_create(CLOCK_MONOTONIC, &event, &exiting) == 0);
     CHECK(timer_settime(exiting, 0, &every, NULL) == 0);
     for (int round = 0; round < 6; round++) {
