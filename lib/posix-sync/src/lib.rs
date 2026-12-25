@@ -33,7 +33,9 @@
 
 use abi::{Error, Policy, Source};
 use core::ptr;
-use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicUsize, Ordering};
+use core::sync::atomic::{
+    AtomicBool, AtomicPtr, AtomicU8, AtomicU16, AtomicU32, AtomicUsize, Ordering,
+};
 use posix_thread::{Block, flag};
 use rt::handle::{Channel, Handle, Thread, Timer};
 use rt::sys;
@@ -159,7 +161,8 @@ pub fn after_fork() {
         bucket.head.store(ptr::null_mut(), Ordering::Relaxed);
         bucket.tail.store(ptr::null_mut(), Ordering::Relaxed);
         bucket.waiters.store(0, Ordering::Relaxed);
-        bucket.lock.store(0, Ordering::Release);
+        bucket.next.store(0, Ordering::Relaxed);
+        bucket.serving.store(0, Ordering::Release);
     }
 }
 
@@ -174,7 +177,10 @@ pub fn hold_bucket(address: usize, run: impl FnOnce()) {
 #[repr(C, align(32))]
 struct Bucket {
     waiters: AtomicU32,
-    lock: AtomicU32,
+    /// The lock of the bucket, a ticket lock: the ticket the next taker
+    /// gets, and the ticket that holds the lock now.
+    next: AtomicU16,
+    serving: AtomicU16,
     head: AtomicPtr<Block>,
     tail: AtomicPtr<Block>,
 }
@@ -183,7 +189,8 @@ const BUCKETS: usize = 64;
 static TABLE: [Bucket; BUCKETS] = [const {
     Bucket {
         waiters: AtomicU32::new(0),
-        lock: AtomicU32::new(0),
+        next: AtomicU16::new(0),
+        serving: AtomicU16::new(0),
         head: AtomicPtr::new(ptr::null_mut()),
         tail: AtomicPtr::new(ptr::null_mut()),
     }
@@ -223,54 +230,49 @@ fn set_level(block: &Block, level: u8) {
     }
 }
 
+/// The looks at a bucket's lock between two yields.
+const LOOKS: u32 = 16;
+
 fn lock(bucket: &'static Bucket) -> Held<'static> {
     enter();
     let block = current();
     if let Some(block) = block {
-        debug_assert!(
-            block.flags.fetch_or(flag::BUCKET, Ordering::Relaxed) & flag::BUCKET == 0,
-            "one lock of a bucket at a time"
-        );
+        let before = block.flags.fetch_or(flag::BUCKET, Ordering::Relaxed);
+        debug_assert!(before & flag::BUCKET == 0, "one lock of a bucket at a time");
         let ceiling = CEILING.load(Ordering::Relaxed);
         if ceiling != 0 && !raised(block) && !solo() {
             set_level(block, ceiling);
         }
     }
-    // One processor (spec 2, 3.4; until SMP): the holder runs at the ceiling and
-    // holds no second lock of a bucket, so only a holder preempted before
-    // its raise can make this loop turn, and yielding runs it. The step of
-    // rule 3 of the ABI for several processors (16 tries, then the node on
-    // the stack, a bit and a look again) comes with SMP; a build for more
-    // than one processor must not take this loop as it is: a debug build
-    // stops when the loop turns more than a holder preempted before its
-    // raise can make it.
-    let mut turns = 0u32;
-    while bucket
-        .lock
-        .compare_exchange(0, 1, Ordering::Acquire, Ordering::Relaxed)
-        .is_err()
-    {
-        if cfg!(debug_assertions) {
-            turns += 1;
-            assert!(
-                turns < 64,
-                "the lock of a bucket yields for one processor only, until SMP"
-            );
+    // Takers are served in the order of their tickets. The holder runs at
+    // the ceiling (rule 3 of the ABI): a waiter on another CPU looks
+    // LOOKS times, then yields, which runs a holder preempted on its own
+    // CPU. A waiter never blocks here: its channel carries the wakes,
+    // timers and requests of cancellation a receive would take.
+    let ticket = bucket.next.fetch_add(1, Ordering::Relaxed);
+    let mut looks = 0u32;
+    while bucket.serving.load(Ordering::Acquire) != ticket {
+        looks += 1;
+        if looks < LOOKS {
+            core::hint::spin_loop();
+        } else {
+            looks = 0;
+            let _ = sys::yield_now();
         }
-        // The holder is a thread of this process at the ceiling, preempted:
-        // yielding gives it the processor.
-        let _ = sys::yield_now();
     }
     Held { bucket, block }
 }
 
 impl Drop for Held<'_> {
     fn drop(&mut self) {
-        self.bucket.lock.store(0, Ordering::Release);
+        // Only the holder writes `serving`.
+        let serving = self.bucket.serving.load(Ordering::Relaxed);
+        self.bucket
+            .serving
+            .store(serving.wrapping_add(1), Ordering::Release);
         if let Some(block) = self.block {
-            debug_assert!(
-                block.flags.fetch_and(!flag::BUCKET, Ordering::Relaxed) & flag::BUCKET != 0
-            );
+            let before = block.flags.fetch_and(!flag::BUCKET, Ordering::Relaxed);
+            debug_assert!(before & flag::BUCKET != 0);
             // A holder of a raising lock of the layer stays at the ceiling.
             if CEILING.load(Ordering::Relaxed) != 0 && !raised(block) && !solo() {
                 set_level(block, posix_thread::effective_level(block));
