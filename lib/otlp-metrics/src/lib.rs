@@ -312,16 +312,15 @@ fn system(scope: &mut Buffer<'_>, state: &mut State, now: Now, s: &Snapshot) {
     if !cpus.is_empty() {
         metric(scope, names::CPU_TIME, Kind::Counter, at, |p| {
             for (i, cpu) in cpus.iter().enumerate() {
-                // The CPUs start once: the start of the monotonic clock names the instance.
-                let started = now.mono_ns.saturating_sub(cpu.since_ns);
+                // The CPUs start once: the start is computed at the first report and kept, so a
+                // collection that was held off moves nothing. The start of the monotonic clock
+                // names the instance.
                 let kept = &mut state.cpu_start[i];
-                // A second either way is the same start: the clocks are read one after another.
-                let started =
-                    if kept.unix_ns != 0 && kept.instance.abs_diff(started) < 1_000_000_000 {
-                        kept.instance
-                    } else {
-                        started
-                    };
+                let started = if kept.unix_ns != 0 {
+                    kept.instance
+                } else {
+                    now.mono_ns.saturating_sub(cpu.since_ns)
+                };
                 let (start, new) = kept.of(started, now);
                 if new {
                     state.cpu_last[i] = [0; 3];

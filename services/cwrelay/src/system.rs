@@ -142,9 +142,11 @@ extern "C" fn relay_metrics(
         kept.source_errors += u64::from(!answered);
     }
     let ended = rt::time::now();
+    // The two clocks of one moment: the caller read `unix_ns` just before the call, and
+    // `began` is read on entry. A collection that is held off moves no start.
     let now = Now {
         unix_ns,
-        mono_ns: rt::time::ticks_to_ns(ended),
+        mono_ns: rt::time::ticks_to_ns(began),
     };
     let mut values = [0; names::OWN.len()];
     let given = names::OWN.len() - 1;

@@ -334,3 +334,21 @@ fn the_largest_request_fits_and_a_small_buffer_changes_nothing() {
     );
     assert_eq!(state.net_start.unix_ns, 0);
 }
+
+#[test]
+fn a_slow_collection_keeps_the_start_of_the_cpu_counters() {
+    let cpu = "system.cpu.time{cpu.mode=user,cpu.logical_number=0}";
+    let mut state = State::default();
+    let mut s = snapshot(1);
+    let first = series(&run(&mut state, 100 * SECOND, &s));
+    // The next report: the CPU was read at 160 s, the reporter was kept off the CPU for 2 s, and
+    // the clock was read at 162 s.
+    s.cpus[0].since_ns += 60 * SECOND;
+    s.cpus[0].user_ns += SECOND;
+    let slow = series(&run(&mut state, 162 * SECOND, &s));
+    s.cpus[0].since_ns += 60 * SECOND;
+    s.cpus[0].user_ns += SECOND;
+    let next = series(&run(&mut state, 220 * SECOND, &s));
+    assert_eq!(first[cpu].2, slow[cpu].2);
+    assert_eq!(first[cpu].2, next[cpu].2);
+}
