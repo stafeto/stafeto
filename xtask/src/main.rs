@@ -15416,6 +15416,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // key and of long passwords, the command line of the server and the
         // pseudo terminals. Also in the group `net`.
         job("net-ssh", || net_ssh::probe(&qemu::VIRT)),
+        // The debugger over SSH.
+        job("debug-probe", || debug_probe::command(&[])),
         // The way out: BusyBox `wget` over HTTP and HTTPS to servers on the
         // host, the lookups of the resolver against name servers in the
         // guest, and the file `/etc/resolv.conf` the service writes.

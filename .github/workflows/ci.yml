@@ -238,6 +238,7 @@ jobs:
         with:
           build-qemu: "true"
           swtpm: ${{ matrix.swtpm }}
+          gdb: ${{ matrix.gdb }}
 
       - uses: ./.github/actions/fetch-build
         with:

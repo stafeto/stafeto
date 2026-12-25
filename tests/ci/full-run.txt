@@ -379,6 +379,7 @@ lane 0: net-curl break-udp-whole
 lane 0: net-otel-live
 lane 0: net-otel-live breaks
 lane 0: net-ssh
+lane 0: debug-probe
 lane 0: net-wget
 lane 0: net-ntp
 lane 0: net-ntp breaks

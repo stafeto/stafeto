@@ -293,6 +293,19 @@ fn hold(client: &Client, key: &Path) -> Result<(), String> {
 
 pub fn command(args: &[String]) -> Result<(), String> {
     crate::local_relibc::refuse()?;
+    // The gdb of the host is looked for before anything is built.
+    let gdb = if args.iter().any(|a| a == "hold") {
+        None
+    } else {
+        match gdb() {
+            Ok(gdb) => Some(gdb),
+            Err(e) if cfg!(target_os = "macos") && std::env::var_os("CI").is_none() => {
+                println!("debug-probe: skipped, {e}");
+                return Ok(());
+            }
+            Err(e) => return Err(e),
+        }
+    };
     let machine = &qemu::VIRT;
     crate::busybox_build()?;
     crate::nano_build()?;
@@ -324,10 +337,9 @@ pub fn command(args: &[String]) -> Result<(), String> {
         run.expect(SERVICES_STARTED, BOOT_TIMEOUT)?;
         run.expect_line("the lease", |l| l.contains("net: lease "), BOOT_TIMEOUT)?;
         run.expect("ssh: host key SHA256:", LOGIN_WITHIN)?;
-        if args.iter().any(|a| a == "hold") {
-            hold(&client, &key)
-        } else {
-            talk(&client, &key, &gdb()?)
+        match &gdb {
+            Some(gdb) => talk(&client, &key, gdb),
+            None => hold(&client, &key),
         }
     })();
     let outcome = run.stop();
