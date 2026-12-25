@@ -189,7 +189,10 @@ pub(crate) fn for_new_thread(creator: &Block) -> Result<(u64, u8, Policy), i32> 
 
 /// Sets the level of the thread of `block` to the level it ought to run at
 /// (its effective level), unless it is in a section of the layer, whose end
-/// sets it. `tail` puts the thread at the tail of the new level.
+/// sets it. `tail` puts the thread at the tail of the new level. Only the first
+/// call carries it: when a second look, or the set back to the ceiling,
+/// replaces an ask of another CPU not yet served, the thread loses its place
+/// at the tail; its level is right.
 fn apply(block: &Block, native: &Handle<Thread>, tail: bool) {
     let mut tail = tail;
     posix_sync::settle_level(block, |level| {

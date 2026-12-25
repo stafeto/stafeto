@@ -6,7 +6,9 @@
 //! until a fence, a call of the kernel or the processor itself writes it out; a load sees its own
 //! buffer first. The level the thread gives itself holds at once; a level given from outside is an
 //! ask, which the thread's CPU serves at any later step, and a level the thread gives itself
-//! drops the ask.
+//! drops the ask. The model lets the stores of one processor out in the order it made them; Arm
+//! allows more reorderings than that. On Arm the code rests on the SeqCst fences, the
+//! Acquire/Release counter of changes and the lock OBJ of the kernel.
 
 use super::{Levels, leave, settle};
 use std::collections::HashSet;
