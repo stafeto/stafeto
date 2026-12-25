@@ -13,6 +13,7 @@
 //!   written and read back, a pause, a step with the PC compared, Ctrl-C and
 //!   detach, with the text of the line still given to the person;
 //! - a short session with gdb on the bare line while it is quiet;
+//! - a session of `cargo xtask debug` over the line and one over SSH;
 //! - Ctrl-C before the first packet gives the line up, and SIGTERM ends
 //!   `gdbstub`;
 //! - no limit while the program runs, and after the line is cut the limit
@@ -187,10 +188,11 @@ impl Console {
     /// The mode of the terminal, as `stty -g` says it.
     fn mode(&mut self) -> Result<String, String> {
         self.line("echo \"mode=\"$(stty -g)")?;
-        // The echo of the command holds a quote after the sign.
+        // The echo of the command holds a quote after the sign, and a line of
+        // the log may cut it there.
         loop {
             let mode = self.expect("mode=", LOGIN_WITHIN)?;
-            if !mode.starts_with('"') {
+            if !mode.is_empty() && !mode.starts_with('"') {
                 return Ok(mode);
             }
         }
@@ -201,7 +203,7 @@ impl Console {
         self.line(&format!("{command} & echo \"job=\"$!"))?;
         loop {
             let word = self.expect("job=", LOGIN_WITHIN)?;
-            if !word.starts_with('"') {
+            if !word.is_empty() && !word.starts_with('"') {
                 return word.parse().map_err(|_| format!("no PID: {word:?}"));
             }
         }
@@ -224,11 +226,18 @@ impl Console {
         let got = self.expect("status=", LOGIN_WITHIN)?;
         if got != status.to_string() {
             return Err(format!(
-                "gdbstub ended with {got}, not {status}: {}",
+                "gdbstub ended with {got} where {status} was due: {}",
                 self.text()
             ));
         }
-        let after = self.mode()?;
+        // A line of the log may cut the answer of `stty`: ask up to three times.
+        let mut after = self.mode()?;
+        for _ in 0..2 {
+            if after == mode {
+                break;
+            }
+            after = self.mode()?;
+        }
         if after != mode {
             return Err(format!("the terminal was left in {after}, was {mode}"));
         }
@@ -236,16 +245,8 @@ impl Console {
     }
 
     /// A port of the host whose first connection gets the line, through the
-    /// filter or bare, and the gdb that makes it.
-    fn connect(
-        &self,
-        gdb: &Path,
-        dir: &Path,
-        name: &str,
-        file: &Path,
-        filtered: bool,
-        commands: &str,
-    ) -> Result<Gdb, String> {
+    /// filter or bare.
+    fn port(&self, filtered: bool) -> Result<u16, String> {
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("a port: {e}"))?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let (input, line, text) = (self.input.clone(), self.line.clone(), self.text_out.clone());
@@ -278,6 +279,20 @@ impl Console {
             }
             *line.lock().unwrap() = None;
         });
+        Ok(port)
+    }
+
+    /// gdb on such a port.
+    fn connect(
+        &self,
+        gdb: &Path,
+        dir: &Path,
+        name: &str,
+        file: &Path,
+        filtered: bool,
+        commands: &str,
+    ) -> Result<Gdb, String> {
+        let port = self.port(filtered)?;
         let script = format!(
             "set pagination off\nset confirm off\nset auto-load off\nset remotetimeout 60\n\
              set sysroot /nonexistent\nfile {}\ntarget remote 127.0.0.1:{port}\n\
@@ -406,6 +421,69 @@ fn bare(console: &mut Console, gdb: &Path, client: &Client) -> Result<(), String
     Ok(())
 }
 
+/// `cargo xtask debug` itself: on the serial line of the console among the
+/// noise, its own filter on a bare port, then over SSH. gdb takes the commands
+/// from the command's standard input.
+fn the_command(
+    console: &mut Console,
+    gdb: &Path,
+    client: &Client,
+    key: &Path,
+) -> Result<(), String> {
+    let script = client.dir.join("command.gdb");
+    std::fs::write(&script, "break spin_a\ncontinue\nbt\ndelete\ndetach\n")
+        .map_err(|e| format!("{}: {e}", script.display()))?;
+    let debug = |transport: Vec<std::ffi::OsString>| -> Result<(), String> {
+        let said = client.dir.join("command.log");
+        let fail = |e: std::io::Error| format!("`cargo xtask debug`: {e}");
+        let out = std::fs::File::create(&said).map_err(fail)?;
+        // The command reads its input to the end before it starts gdb.
+        let mut child = Command::new(std::env::current_exe().map_err(fail)?)
+            .env("STAFETO_GDB", gdb)
+            .args(["debug", "--batch"])
+            .args(&transport)
+            .stdin(std::fs::File::open(&script).map_err(fail)?)
+            .stderr(out.try_clone().map_err(fail)?)
+            .stdout(out)
+            .spawn()
+            .map_err(fail)?;
+        let until = Instant::now() + SESSION_WITHIN;
+        let status = loop {
+            if let Some(status) = child.try_wait().map_err(fail)? {
+                break Some(status);
+            }
+            if Instant::now() >= until {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        let text = String::from_utf8_lossy(&std::fs::read(&said).map_err(fail)?).into_owned();
+        if !status.is_some_and(|status| status.success()) {
+            return Err(format!("the command ended with {status:?}: {text}"));
+        }
+        in_order(
+            &text,
+            &["Breakpoint 1, ", "spin_a", "worker_a", "detached]"],
+        )
+    };
+    let mode = console.mode()?;
+    let pid = console.start_job("debug-target >/dev/null 2>&1 </dev/null")?;
+    console.gdbstub("", pid)?;
+    let port = console.port(false)?;
+    debug(vec!["--serial".into(), format!("127.0.0.1:{port}").into()])?;
+    console.ended(None, 0, &mode)?;
+    let ssh = client.command("user", Some(key), true);
+    let mut words = vec!["--".into(), ssh.get_program().to_owned()];
+    words.extend(ssh.get_args().map(ToOwned::to_owned));
+    words.extend(["doas", "gdbstub", &pid.to_string()].map(Into::into));
+    debug(words)?;
+    console.line(&format!("kill {pid}"))?;
+    println!("debug-serial: `cargo xtask debug` over the serial line and over SSH");
+    Ok(())
+}
+
 /// The ends that need no debugger: Ctrl-C before the first packet, and
 /// SIGTERM.
 fn given_up(console: &mut Console, client: &Client, key: &Path) -> Result<(), String> {
@@ -514,6 +592,7 @@ pub fn command() -> Result<(), String> {
         given_up(&mut console, &client, &key)?;
         session(&mut console, &gdb, &client, &key)?;
         silent(&mut console, &gdb, &client, &key)?;
+        the_command(&mut console, &gdb, &client, &key)?;
         console.line("kill $NOISE")?;
         bare(&mut console, &gdb, &client)
     })();

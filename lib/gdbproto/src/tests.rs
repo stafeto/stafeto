@@ -1027,3 +1027,9 @@ fn a_refusal_while_the_program_runs_brings_no_old_reply() {
     s.go("c");
     assert_eq!(s.raw(b"-"), b"");
 }
+
+#[test]
+fn the_query_of_a_barrier_gives_its_number_back() {
+    let mut s = Session::new();
+    assert_eq!(s.ask("qStafetoSync:0000001f"), "sync:0000001f");
+}

@@ -1183,6 +1183,16 @@ impl Core {
                 self.out.number(self.g_thread.wrapping_add(1));
                 self.send(link);
             }
+            // The barrier of the filter of a serial line: the number comes
+            // back, after the answers to what came before.
+            b"qStafetoSync" => {
+                self.out.start();
+                self.out.text("sync:");
+                for &digit in args.iter().take(8) {
+                    self.out.byte(digit);
+                }
+                self.send(link);
+            }
             b"qAttached" => {
                 let attached = target.attached();
                 self.reply(if attached { "1" } else { "0" }, link);

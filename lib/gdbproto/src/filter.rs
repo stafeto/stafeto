@@ -15,6 +15,13 @@
 //! again with `-` once no good one has followed for [`RESEND_MS`]: asked at
 //! once, a broken piece of text would bring a second copy of the answer. No
 //! command is sent again, since it may have run.
+//!
+//! An answer that was only late comes twice after such a `-`. So before the
+//! command that follows a `-`, the filter sends a query of its own with a
+//! number never used before ([`SYNC`]). The stub answers in order, so every
+//! copy that was on its way arrives before the answer to the query, and is
+//! dropped; then the command goes on. The query changes nothing and is the one
+//! command the filter repeats.
 
 use crate::PACKET_MAX;
 use crate::packet::{Framer, Input};
@@ -24,9 +31,19 @@ pub const RESEND_MS: u64 = 1_000;
 /// How long a command that the stub answers at once may stay without an
 /// answer.
 pub const ANSWER_MS: u64 = 30_000;
+/// The query of the barrier after a `-`; the stub answers [`SYNCED`] and the
+/// number.
+pub const SYNC: &[u8] = b"qStafetoSync:";
+pub const SYNCED: &[u8] = b"sync:";
+/// How long the answer to the query may take before it is sent again, and how
+/// many times it is sent.
+pub const SYNC_MS: u64 = 5_000;
+pub const SYNC_TRIES: u32 = 6;
 
 /// The bytes of one packet as it is on the wire, at most.
 const WIRE_MAX: usize = PACKET_MAX + 8;
+/// The bytes of an empty packet on the wire.
+const EMPTY: usize = 4;
 
 /// Where bytes go.
 #[derive(Debug, PartialEq, Eq)]
@@ -37,9 +54,15 @@ pub enum Out<'a> {
     Text(&'a [u8]),
 }
 
-/// A command that must have an answer had none in [`ANSWER_MS`].
+/// Why the session cannot go on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Silent;
+pub enum Lost {
+    /// A command that must have an answer had none in [`ANSWER_MS`], or the
+    /// barrier none after [`SYNC_TRIES`] queries.
+    NoAnswer,
+    /// The stub does not know the query of the barrier.
+    OtherVersion,
+}
 
 /// The answer that is due.
 #[derive(Clone, Copy, Debug)]
@@ -49,6 +72,17 @@ enum Due {
     Answer(u64),
     /// The stop of a resumed program, which takes any time.
     Stop,
+    /// The answer to the barrier's query; a command waits behind it.
+    Barrier(Barrier),
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Barrier {
+    /// The number of the first query of this barrier.
+    first: u32,
+    /// When the last one went.
+    sent: u64,
+    tries: u32,
 }
 
 /// One side of the line as it arrives: the packet so far, and its bytes.
@@ -100,6 +134,16 @@ pub struct Filter {
     broken: Option<u64>,
     /// When the packet now on the line started.
     started: u64,
+    /// A `-` went to the line since the last barrier.
+    asked: bool,
+    /// The command that waits behind the barrier.
+    held: [u8; WIRE_MAX],
+    held_len: usize,
+    /// An interrupt that came after that command.
+    interrupt: bool,
+    /// The number of the next query.
+    number: u32,
+    other_version: bool,
 }
 
 impl Filter {
@@ -113,6 +157,12 @@ impl Filter {
             ack: false,
             broken: None,
             started: 0,
+            asked: false,
+            held: [0; WIRE_MAX],
+            held_len: 0,
+            interrupt: false,
+            number: 0,
+            other_version: false,
         }
     }
 
@@ -121,6 +171,7 @@ impl Filter {
         for &byte in bytes {
             if self.debugger.len == 0 && byte != b'$' {
                 match byte {
+                    3 if matches!(self.due, Due::Barrier(_)) => self.interrupt = true,
                     3 => out(Out::Device(&[3])),
                     b'-' => {
                         let last = self.last.get(..self.last_len).unwrap_or_default();
@@ -139,19 +190,24 @@ impl Filter {
             }
             match self.debugger.framer.feed(byte) {
                 Input::Packet => {
-                    let command = self.debugger.framer.payload();
-                    self.due = if resumes(command) {
-                        Due::Stop
-                    } else if command == b"k" {
-                        Due::Nothing
-                    } else {
-                        Due::Answer(now)
-                    };
-                    self.broken = None;
-                    self.ack = true;
                     out(Out::Debugger(b"+"));
-                    out(Out::Device(self.debugger.wire()));
+                    let len = self.debugger.len;
+                    if let (Some(held), Some(wire)) =
+                        (self.held.get_mut(..len), self.debugger.wire.get(..len))
+                    {
+                        held.copy_from_slice(wire);
+                        self.held_len = len;
+                    }
                     self.debugger.len = 0;
+                    if self.asked && !cfg!(feature = "break-serial-no-barrier") {
+                        let first = match self.due {
+                            Due::Barrier(barrier) => barrier.first,
+                            _ => self.number,
+                        };
+                        self.query(first, 1, now, out);
+                    } else {
+                        self.forward(now, out);
+                    }
                 }
                 Input::Bad => {
                     out(Out::Debugger(b"-"));
@@ -160,6 +216,52 @@ impl Filter {
                 _ => {}
             }
         }
+    }
+
+    /// Sends the command that was held, and waits for what answers it.
+    fn forward(&mut self, now: u64, out: &mut dyn FnMut(Out)) {
+        let wire = self.held.get(..self.held_len).unwrap_or_default();
+        let command = wire.get(1..).unwrap_or_default();
+        self.due = if resumes(command) {
+            Due::Stop
+        } else if command.starts_with(b"k#") {
+            Due::Nothing
+        } else {
+            Due::Answer(now)
+        };
+        self.broken = None;
+        self.ack = true;
+        out(Out::Device(wire));
+        if core::mem::take(&mut self.interrupt) {
+            out(Out::Device(&[3]));
+        }
+    }
+
+    /// Sends a query of the barrier with a number of its own.
+    fn query(&mut self, first: u32, tries: u32, now: u64, out: &mut dyn FnMut(Out)) {
+        let number = self.number;
+        self.number = number.wrapping_add(1);
+        let digits = core::array::from_fn::<u8, 8, _>(|n| hex((number >> (4 * (7 - n))) as u8));
+        let body = || SYNC.iter().chain(&digits).copied();
+        let sum = body().fold(0u8, u8::wrapping_add);
+        let end = [b'#', hex(sum >> 4), hex(sum)];
+        let mut wire = [0; SYNC.len() + 12];
+        let mut len = 0;
+        for (slot, byte) in wire
+            .iter_mut()
+            .zip(b"$".iter().copied().chain(body()).chain(end))
+        {
+            *slot = byte;
+            len += 1;
+        }
+        self.due = Due::Barrier(Barrier {
+            first,
+            sent: now,
+            tries,
+        });
+        self.broken = None;
+        self.ack = true;
+        out(Out::Device(wire.get(..len).unwrap_or_default()));
     }
 
     /// Takes bytes of the line at `now`.
@@ -189,7 +291,7 @@ impl Filter {
                 continue;
             }
             match self.device.framer.feed(byte) {
-                Input::Packet => self.packet(out),
+                Input::Packet => self.packet(now, out),
                 Input::Bad => {
                     self.broke(now);
                     self.give_up(out);
@@ -201,7 +303,11 @@ impl Filter {
     }
 
     /// Does what waits for a moment: call it about each 100 ms.
-    pub fn tick(&mut self, now: u64, out: &mut dyn FnMut(Out)) -> Result<(), Silent> {
+    pub fn tick(&mut self, now: u64, out: &mut dyn FnMut(Out)) -> Result<(), Lost> {
+        if core::mem::take(&mut self.other_version) {
+            self.due = Due::Nothing;
+            return Err(Lost::OtherVersion);
+        }
         // A packet that never ended.
         if self.device.len > 0 && now >= self.started.saturating_add(RESEND_MS) {
             self.broke(self.started);
@@ -211,14 +317,25 @@ impl Filter {
             && now >= sent.saturating_add(ANSWER_MS)
         {
             self.due = Due::Nothing;
-            return Err(Silent);
+            return Err(Lost::NoAnswer);
         }
-        if self.broken.is_some_and(|since| {
+        let due_again = self.broken.is_some_and(|since| {
             let at_once = cfg!(feature = "break-serial-resend-at-once");
             at_once || now >= since.saturating_add(RESEND_MS)
-        }) {
+        });
+        // A query of the barrier is sent again itself, never asked for.
+        if let Due::Barrier(barrier) = self.due {
+            if due_again || now >= barrier.sent.saturating_add(SYNC_MS) {
+                if barrier.tries >= SYNC_TRIES {
+                    self.due = Due::Nothing;
+                    return Err(Lost::NoAnswer);
+                }
+                self.query(barrier.first, barrier.tries + 1, now, out);
+            }
+        } else if due_again {
             self.broken = None;
             if !matches!(self.due, Due::Nothing) {
+                self.asked = true;
                 out(Out::Device(b"-"));
             }
         }
@@ -240,12 +357,39 @@ impl Filter {
     }
 
     /// A packet with a good checksum came from the line.
-    fn packet(&mut self, out: &mut dyn FnMut(Out)) {
-        if matches!(self.due, Due::Nothing) {
-            self.give_up(out);
+    fn packet(&mut self, now: u64, out: &mut dyn FnMut(Out)) {
+        let payload = self.device.framer.payload();
+        // An answer to a query of a barrier is for the filter alone: the
+        // current barrier's ends it, any other is late and dropped.
+        if let Some(digits) = payload.strip_prefix(SYNCED) {
+            let number = core::str::from_utf8(digits)
+                .ok()
+                .and_then(|d| u32::from_str_radix(d, 16).ok());
+            match (self.due, number) {
+                (Due::Barrier(barrier), Some(n)) if (barrier.first..self.number).contains(&n) => {
+                    self.device.drop_packet();
+                    self.asked = false;
+                    self.forward(now, out);
+                }
+                _ => self.give_up(out),
+            }
             return;
         }
-        let payload = self.device.framer.payload();
+        match self.due {
+            Due::Nothing => {
+                self.give_up(out);
+                return;
+            }
+            // Before the barrier's answer every other packet is a copy. An
+            // empty one, when the last answer was none, comes from a stub
+            // that does not know the query.
+            Due::Barrier(_) => {
+                self.other_version |= payload.is_empty() && self.last_len != EMPTY;
+                self.give_up(out);
+                return;
+            }
+            Due::Answer(_) | Due::Stop => {}
+        }
         // `O` and its hex: text of the program, with the answer still to come.
         if payload.first() != Some(&b'O') || payload == b"OK" {
             self.due = Due::Nothing;
@@ -265,6 +409,11 @@ impl Default for Filter {
     fn default() -> Self {
         Self::new()
     }
+}
+
+fn hex(nibble: u8) -> u8 {
+    let n = nibble & 0xf;
+    if n < 10 { b'0' + n } else { b'a' + n - 10 }
 }
 
 fn give_text(text: Option<&[u8]>, out: &mut dyn FnMut(Out)) {
@@ -320,7 +469,7 @@ mod tests {
             self.filter.from_device(bytes, now, &mut out);
         }
 
-        fn tick(&mut self, now: u64) -> Result<(), Silent> {
+        fn tick(&mut self, now: u64) -> Result<(), Lost> {
             let mut out = Self::take(&mut self.debugger, &mut self.device, &mut self.text);
             self.filter.tick(now, &mut out)
         }
@@ -435,12 +584,104 @@ mod tests {
         assert_eq!(l.sent(), "-");
         l.line(&frame("T05thread:1;"), 1_300);
         assert_eq!(l.got(), whole("T05thread:1;"));
-        // Text of the program while it runs leaves the stop due.
+        // Text of the program while it runs leaves the stop due. The `-` above
+        // makes the next command wait for a barrier.
         l.ask("c", 2_000);
+        l.sent();
+        l.line(&frame("sync:00000000"), 2_050);
+        assert_eq!(l.sent(), whole("c"));
         l.got();
         l.line(&frame("O6869"), 2_100);
         l.line(&frame("T05thread:2;"), 2_200);
         assert_eq!(l.got(), whole("O6869") + &whole("T05thread:2;"));
+    }
+
+    /// A filter whose line made it ask again for an answer that was only
+    /// late: it got `answer` once.
+    fn late(answer: &str) -> Line {
+        let mut l = Line::default();
+        l.ask("m0,1", 0);
+        l.line(b"noise $x#00", 10);
+        l.tick(10 + RESEND_MS).unwrap();
+        l.line(&frame(answer), 2_000);
+        assert_eq!(l.got(), format!("+{}", whole(answer)));
+        assert!(l.sent().ends_with('-'));
+        l.said();
+        l
+    }
+
+    const FIRST: &str = "qStafetoSync:00000000";
+
+    #[test]
+    fn a_second_copy_before_the_next_command_is_text() {
+        let mut l = late("11");
+        l.line(&frame("11"), 2_100);
+        assert_eq!((l.got(), l.said()), (String::new(), whole("11")));
+        l.ask("m1,1", 2_200);
+        assert_eq!((l.got(), l.sent()), ("+".into(), whole(FIRST)));
+    }
+
+    #[test]
+    fn a_second_copy_after_the_next_command_is_not_its_answer() {
+        // The second copy is equal to the true answer of the next command,
+        // and in the other case differs from it.
+        for next in ["22", "11"] {
+            let mut l = late("11");
+            l.ask("m1,1", 2_200);
+            l.sent();
+            l.line(&frame("11"), 2_300);
+            assert_eq!((l.got(), l.sent()), ("+".into(), String::new()));
+            l.line(&frame("sync:00000000"), 2_400);
+            assert_eq!(l.sent(), whole("m1,1"));
+            l.line(&frame(next), 2_500);
+            assert_eq!(l.got(), whole(next));
+            // The barrier is over: the command after it goes straight on.
+            l.ask("m2,1", 2_600);
+            assert_eq!(l.sent(), whole("m2,1"));
+        }
+    }
+
+    #[test]
+    fn a_damaged_answer_of_the_barrier_brings_a_new_number() {
+        let mut l = late("11");
+        l.ask("m1,1", 3_000);
+        l.got();
+        l.sent();
+        l.line(b"$sync:00000000#00", 3_100);
+        l.tick(3_100 + RESEND_MS).unwrap();
+        assert_eq!(l.sent(), whole("qStafetoSync:00000001"));
+        // The newer number ends the barrier; the older one late is dropped.
+        l.line(&frame("sync:00000001"), 4_200);
+        assert_eq!(l.sent(), whole("m1,1"));
+        l.line(&frame("sync:00000000"), 4_300);
+        assert_eq!(l.got(), "");
+        l.line(&frame("22"), 4_400);
+        assert_eq!(l.got(), whole("22"));
+    }
+
+    #[test]
+    fn an_interrupt_behind_a_held_resume_follows_it() {
+        let mut l = late("11");
+        l.ask("c", 3_000);
+        l.sent();
+        l.filter
+            .from_debugger(&[3], 3_001, &mut |out| panic!("{out:?}"));
+        l.line(&frame("sync:00000000"), 3_100);
+        assert_eq!(l.sent(), whole("c") + "\u{3}");
+    }
+
+    #[test]
+    fn a_barrier_with_no_answer_ends_the_session() {
+        let mut l = late("11");
+        l.ask("m1,1", 0);
+        for n in 1..SYNC_TRIES {
+            l.tick(u64::from(n) * SYNC_MS).unwrap();
+        }
+        assert_eq!(l.tick(u64::from(SYNC_TRIES) * SYNC_MS), Err(Lost::NoAnswer));
+        let mut l = late("11");
+        l.ask("m1,1", 3_000);
+        l.line(&frame(""), 3_100);
+        assert_eq!(l.tick(3_200), Err(Lost::OtherVersion));
     }
 
     #[test]
@@ -455,7 +696,7 @@ mod tests {
         l.line(&frame("T02"), 1);
         l.ask("qC", 100);
         l.tick(100 + ANSWER_MS - 1).unwrap();
-        assert_eq!(l.tick(100 + ANSWER_MS), Err(Silent));
+        assert_eq!(l.tick(100 + ANSWER_MS), Err(Lost::NoAnswer));
     }
 
     #[test]

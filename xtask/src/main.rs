@@ -89,6 +89,7 @@ mod data_image;
 mod data_posix;
 mod data_probe;
 mod debug_breaks;
+mod debug_command;
 mod debug_image;
 mod debug_probe;
 mod debug_serial;
@@ -3781,6 +3782,7 @@ commands:
             attach the host's gdb (STAFETO_GDB, gdb-multiarch, gdb) over SSH to a
             running program: the refusals, stack, breakpoint, steps, interrupt,
             detach; with `hold`, keep the guest for a session by hand
+  debug HOST PID | -- COMMAND... | --serial DEVICE  gdb or lldb on a program of a running guest (docs/debugging.md)
   debug-serial      gdb on the serial line of the console with `gdbstub --serial`, among lines of
             the log: a session by value, Ctrl-C and SIGTERM, the idle limit
   debug-rule-breaks  the breaks of the rules of who may debug whom fail their host tests
@@ -4606,6 +4608,7 @@ fn main() {
         Some("debug-image") => debug_image::command(),
         Some("debug-probe") => debug_probe::command(&args[1..]),
         Some("debug-serial") => debug_serial::command(),
+        Some("debug") => debug_command::command(&args[1..]),
         Some("users") => users::command(&args[1..]),
         Some("nginx-probe") => nginx_probe::command(&args[1..]),
         Some("nginx-bench") => nginx_bench::command(&args[1..]),
@@ -20472,7 +20475,7 @@ fn ci_kernel_lints() -> Result<(), String> {
         "gdbproto",
         "--all-targets",
         "--features",
-        "break-gdb-page,break-serial-resend-at-once,break-serial-no-acks",
+        "break-gdb-page,break-serial-resend-at-once,break-serial-no-acks,break-serial-no-barrier",
         "--",
         "-D",
         "warnings",
