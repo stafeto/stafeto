@@ -101,6 +101,19 @@ pub fn probe_groups() -> Vec<(String, String)> {
     all
 }
 
+/// Every step of a run with its group, for the steps that are new in the full run (`ci-scope`).
+pub fn step_groups() -> Vec<(String, String)> {
+    all_steps(1)
+        .into_iter()
+        .map(|s| (s.name, s.group))
+        .chain(
+            super::timing_jobs()
+                .iter()
+                .map(|j| (j.name().to_owned(), "kernel".to_owned())),
+        )
+        .collect()
+}
+
 /// The probes of the job `smoke`: the fixed ones and those the diff touches that the groups of
 /// the run do not hold (`extra`, the comma-separated value of `CI_SMOKE_PROBES`).
 fn smoke_names(known: &[String], extra: &str) -> Vec<String> {

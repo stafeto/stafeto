@@ -9,8 +9,8 @@ name: build-cache
 on:
   push:
     branches: ["main"]
-  # A request that changes this file builds and saves in its own scope: the proof that the build
-  # from an empty tree works, before the merge.
+  # A request that changes this file builds: the proof that the build from an empty tree works,
+  # before the merge. It saves no build cache.
   pull_request:
     paths: [".github/workflows/build-cache.yml"]
   workflow_dispatch:
@@ -43,6 +43,8 @@ jobs:
       - uses: ./.github/actions/setup
         with:
           build-qemu: "true"
+          # Saved on main once, so that requests restore it and save no copy of their own.
+          swtpm: "true"
 
       # The package of clang on apt.llvm.org changes under the same version, and the stamp of
       # relibc holds its version line: it is part of the key.
@@ -78,9 +80,22 @@ jobs:
         if: steps.cache.outputs.cache-hit != 'true'
         run: cargo xtask ci --group build --jobs "$CI_JOBS"
 
-      # Only a build that passed every step is saved.
+      # The sources of the GPL packages, under the key of ci.yml: saved on main once.
+      - name: Source archives of the packages
+        id: dist
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: target/dist-cache
+          key: dist-cache-${{ hashFiles('packages/*.toml') }}
+
+      - name: Fetch the source archives
+        if: steps.dist.outputs.cache-hit != 'true'
+        run: python3 tools/dist.py sources
+
+      # Only a build that passed every step is saved. A run on a request is the proof of the
+      # build alone: only that request could read its cache of about 2.5 GB.
       - name: Save the build cache
-        if: steps.cache.outputs.cache-hit != 'true'
+        if: steps.cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
         uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: |
