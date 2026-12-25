@@ -2747,6 +2747,36 @@ fn a_layered_root_refuses_the_writes_outside_the_pass_through_names() {
             &mut r, b"/tmp/x", intent, true, false
         )));
     }
+    // A call that only creates a name finds it there and writes nothing: the walk lets it
+    // through, and the call answers EEXIST (issue 1258).
+    let exclusive = open(CREATE | proto_fs::EXCLUSIVE | WRITE_ONLY);
+    for path in [&b"/tmp"[..], b"/tmp/", b"/etc", b"/etc/passwd"] {
+        for intent in [
+            Intent::DirectoryCreate,
+            Intent::FifoCreate,
+            Intent::SymbolicLinkCreate,
+            exclusive,
+        ] {
+            let walk = guarded_walk(&mut r, path, intent, true, false);
+            assert!(found(walk), "{path:?} {intent:?}: {walk:?}");
+        }
+    }
+    let destination = Intent::Namespace {
+        path: crate::namespace::NamespacePath::Destination,
+    };
+    // `link` makes its new name too.
+    let mut link = Resolve::with_intent(&mut r.storage, b"/etc/passwd", ROOT, ADMIN, destination)
+        .unwrap();
+    link.guard_layered(true);
+    link.for_link();
+    let walk = intent_ready(&mut r, &mut link, ADMIN).map(|(progress, _)| progress);
+    link.release(&mut r.storage);
+    assert!(found(walk), "link: {walk:?}");
+    // `rename` onto a name that is there replaces it.
+    assert_eq!(
+        guarded_walk(&mut r, b"/etc/passwd", destination, true, false),
+        refused
+    );
     let victim = Intent::Namespace {
         path: crate::namespace::NamespacePath::Victim,
     };
