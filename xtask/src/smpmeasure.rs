@@ -18,8 +18,8 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use crate::{
-    BOOT_PROFILE, OBJ_HOLD_MAX, S5_ICOUNT_MAX, TEST_PROFILE, TEST_PROGRAMS, TEST_TIMEOUT, Variant,
-    build, build_boot_image, hvf_host, qemu, run_until, target_dir,
+    OBJ_HOLD_MAX, S5_ICOUNT_MAX, TEST_PROFILE, TEST_PROGRAMS, TEST_TIMEOUT, Variant, build,
+    build_boot_image, hvf_host, qemu, run_until, target_dir,
 };
 
 /// The CPU counts of the table.
@@ -43,6 +43,10 @@ pub struct Counted {
     /// The most takes of OBJ in a stretch between two polls, by the tickets
     /// of every CPU (kernel/src/obj.rs): an upper bound of one CPU's k.
     pub most_takes: u64,
+    /// The ticks from the reset to the report.
+    pub window: u64,
+    /// The sections of each kind: kind, takes, ticks held, ticks waited for.
+    pub kinds: Vec<[u64; 4]>,
 }
 
 /// The counters of one CPU in a line of the kernel built with `smp-measure`: the CPU, then
@@ -56,6 +60,78 @@ pub(crate) fn parse_cpu_line(line: &str) -> Option<(usize, [u64; 5])> {
         .filter_map(|w| w.parse().ok())
         .collect();
     (n.len() == 7).then(|| (n[0] as usize, [n[2], n[3], n[4], n[5], n[6]]))
+}
+
+/// The sections of one kind in a line of the kernel built with `smp-measure`: kind, takes,
+/// ticks held and ticks waited for.
+pub(crate) fn parse_kind_line(line: &str) -> Option<[u64; 4]> {
+    // `smp-measure kind 4: taken 5 times, hold 100 ticks, wait 7 ticks`
+    let rest = line.trim().strip_prefix("smp-measure kind ")?;
+    let n: Vec<u64> = rest
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|w| w.parse().ok())
+        .collect();
+    n.try_into().ok()
+}
+
+/// The length of the window of a report, from the line of the kernel.
+pub(crate) fn parse_window_line(line: &str) -> Option<u64> {
+    let rest = line.trim().strip_prefix("smp-measure window ")?;
+    rest.strip_suffix(" ticks")?.parse().ok()
+}
+
+/// The takes of `OBJ` by kind of section, summed over `reports` and ordered by their share of
+/// the holds. Empty when no report has a line of a kind.
+pub(crate) fn kind_table(reports: &[&Counted]) -> String {
+    let mut by_kind: BTreeMap<u64, [u64; 3]> = BTreeMap::new();
+    for k in reports.iter().flat_map(|r| &r.kinds) {
+        let sum = by_kind.entry(k[0]).or_default();
+        for (to, from) in sum.iter_mut().zip(&k[1..]) {
+            *to += from;
+        }
+    }
+    if by_kind.is_empty() {
+        return String::new();
+    }
+    let total = |i: usize| by_kind.values().map(|v| v[i]).sum::<u64>();
+    let (takes, hold, wait) = (total(0), total(1), total(2));
+    let window: u64 = reports.iter().map(|r| r.window).sum();
+    let percent = |part: u64, of: u64| {
+        let tenths = (part * 1000).checked_div(of).unwrap_or(0);
+        format!("{}.{} %", tenths / 10, tenths % 10)
+    };
+    let mean = |sum: u64, takes: u64| {
+        let tenths = (sum * 10).checked_div(takes).unwrap_or(0);
+        format!("{}.{}", tenths / 10, tenths % 10)
+    };
+    let mut rows: Vec<_> = by_kind.into_iter().collect();
+    rows.sort_by_key(|&(kind, v)| (std::cmp::Reverse(v[1]), kind));
+    let mut t = format!(
+        "OBJ by kind of section, {} report(s): {takes} takes, held {hold} ticks ({} of the {window} ticks of the windows), waited for {wait} ticks\n",
+        reports.len(),
+        percent(hold, window)
+    );
+    let _ = writeln!(
+        t,
+        "  {:<18} {:>10} {:>9} {:>11} {:>9} {:>11}",
+        "kind", "takes", "of holds", "mean hold", "of waits", "mean wait"
+    );
+    for (kind, v) in rows {
+        let name = match kind {
+            0 => "unnamed".to_owned(),
+            k => crate::obj_kind_name(k as usize),
+        };
+        let _ = writeln!(
+            t,
+            "  {name:<18} {:>10} {:>9} {:>11} {:>9} {:>11}",
+            v[0],
+            percent(v[1], hold),
+            mean(v[1], v[0]),
+            percent(v[2], wait),
+            mean(v[2], v[0])
+        );
+    }
+    t
 }
 
 /// The rows of a run, each storm row with what the kernel counted for it.
@@ -95,6 +171,10 @@ pub fn parse(lines: &[String]) -> (Vec<Row>, Vec<Counted>) {
                 pending.cpus.resize(at + 1, [0; 5]);
             }
             pending.cpus[at] = row;
+        } else if let Some(kind) = parse_kind_line(line) {
+            pending.kinds.push(kind);
+        } else if let Some(window) = parse_window_line(line) {
+            pending.window = window;
         } else if let Some(rest) = line.strip_prefix("smp-measure OBJ takes in a stretch ") {
             // `0=12 1=300 3=900`: the longest stretch by count of takes.
             pending.most_takes = rest
@@ -141,7 +221,8 @@ pub fn needs_finer_locks(share_tenths: u64, longest_wait: u64, hold: u64, cpus: 
     share_tenths > 100 || longest_wait > (cpus as u64 - 1) * hold
 }
 
-fn one_run(mode: &str, cpus: usize) -> Result<(Vec<Row>, Vec<Counted>), String> {
+/// The rows, the storms and the frequency of the counter of one run.
+fn one_run(mode: &str, cpus: usize) -> Result<(Vec<Row>, Vec<Counted>, u64), String> {
     // `-nopoll`: the same kernel with the poll of the idle loop off, for the
     // pair of images of one session.
     let variant = if mode.ends_with("-nopoll") {
@@ -179,8 +260,17 @@ fn one_run(mode: &str, cpus: usize) -> Result<(Vec<Row>, Vec<Counted>), String> 
                 .collect::<Vec<_>>()
         ));
     }
-    let _ = BOOT_PROFILE;
-    Ok((rows, storms))
+    let hz = o
+        .lines
+        .iter()
+        .find_map(|l| {
+            l.strip_prefix("smp-measure counter ")?
+                .strip_suffix(" Hz")?
+                .parse()
+                .ok()
+        })
+        .ok_or("the kernel printed no line of its counter")?;
+    Ok((rows, storms, hz))
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -199,21 +289,20 @@ pub fn run(args: &[String]) -> Result<(), String> {
         return Ok(());
     }
     let mut report = String::new();
-    let _ = writeln!(
-        report,
-        "smp-measure {mode}, {runs} runs of each (ticks of the counter, 62.5 MHz: 16 ns)"
-    );
+    let _ = writeln!(report, "smp-measure {mode}, {runs} runs of each");
     for cpus in CPUS {
         let mut by_row: BTreeMap<String, Vec<Row>> = BTreeMap::new();
         let mut storms = Vec::new();
+        let mut hz = 0;
         for _ in 0..runs {
-            let (rows, s) = one_run(mode, cpus)?;
+            let (rows, s, counter) = one_run(mode, cpus)?;
+            hz = counter;
             for r in rows {
                 by_row.entry(r.name.clone()).or_default().push(r);
             }
             storms.extend(s);
         }
-        let _ = writeln!(report, "{cpus} CPUs:");
+        let _ = writeln!(report, "{cpus} CPUs (ticks of the counter, {hz} Hz):");
         for (name, rows) in &by_row {
             let _ = writeln!(
                 report,
@@ -255,6 +344,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             "  in instructions (icount): S5_N bound {} = S5_ICOUNT_MAX {S5_ICOUNT_MAX} + (N-1) * OBJ_HOLD_MAX {OBJ_HOLD_MAX}",
             S5_ICOUNT_MAX + instructions
         );
+        report.push_str(&kind_table(&refs));
         let _ = writeln!(
             report,
             "  rule: {}",

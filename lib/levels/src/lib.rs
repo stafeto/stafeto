@@ -149,7 +149,7 @@ pub const WORKER_LOW: u8 = 30;
 const T5: u64 = 5_000;
 const T10: u64 = 10_000;
 const T1: u64 = 1_000;
-const T1S: u64 = 1_000_000;
+const T25: u64 = 25_000;
 
 const RAMFS_T: &str = "services/init/src/table/ramfs.rs";
 const PKG_T: &str = "services/init/src/table/pkg.rs";
@@ -542,20 +542,20 @@ pub const TRACED: Row = row(
     "services/init/src/table/net.rs",
 );
 /// The CloudWatch reporter (#1012, services/cwrelay), a POSIX program that init starts at each boot
-/// and that ends at once unless the user data opts in: level 1, the lowest a thread has, under a
-/// provisional budget of 20 ms of each second on CPU 0 whose `low` is 1 as well (decision 0091):
-/// at its own level the budget only accounts, and when a batch of spans from `traced` lends it the
-/// level of the sender (at most the ceiling) the budget demotes it to 1 once spent, so it can delay
-/// no thread above level 2 and a thread at level 2 for no more than the budget. The ceiling is one above
-/// the level: the layer's lock holders of the process sit above its main thread. The budget and
-/// the 8 MiB of its memory quota stand until the handshake CPU and the peak memory are measured on
-/// AWS.
+/// and that ends at once unless the user data opts in. Level 32 stands just above every program
+/// (1 to 31), so that its report goes up while programs keep every CPU busy (#1301), under a budget
+/// of 500 us of each 25 ms on CPU 0 (2 %) whose `low` is 1: once spent, the program runs only when
+/// nothing else does. It delays nothing above level 33, and at 33 (the loop of `layerd`) only while it
+/// holds a lock of the layer, within its portion. A program's thread on CPU 0, a
+/// SCHED_FIFO one as well, waits for it for 1 ms at most (two portions in a row). The ceiling is one
+/// above the level: the layer's lock holders of the process sit above its main thread, and a batch
+/// of spans lent by `traced` is served under the same budget.
 pub const CWRELAY: Row = row(
     "cwrelay",
-    1,
-    2,
+    32,
+    33,
     0,
-    budget(0, 20_000, T1S, 1),
+    budget(0, 500, T25, 1),
     How::Fixed,
     "services/init/src/table/aws.rs",
 );

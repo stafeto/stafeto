@@ -68,8 +68,8 @@ static long request(struct relay *r, CURL **handle, const char *url,
     SET(NOSIGNAL, 1L);
     SET(FOLLOWLOCATION, 0L);
     SET(HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
-    SET(CONNECTTIMEOUT_MS, 2000L);
-    SET(TIMEOUT_MS, sign ? 5000L : 1000L);
+    SET(CONNECTTIMEOUT_MS, sign ? 4000L : 2000L);
+    SET(TIMEOUT_MS, sign ? 6000L : 1000L);
     SET(WRITEFUNCTION, receive);
     SET(WRITEDATA, r);
     SET(HTTPHEADER, headers);

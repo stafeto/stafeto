@@ -1010,6 +1010,9 @@ pub struct Create {
     /// The name the record shows (`name_of` of its program), zeros for
     /// none.
     pub name: [u8; NAME_LEN],
+    /// The level a thread with no budget works at most (the record's `free`,
+    /// process_create x2), 0 for the ceiling.
+    pub free: u8,
 }
 
 impl Create {
@@ -1018,7 +1021,8 @@ impl Create {
         w.u32(self.handle_limit)?;
         w.bytes(&[self.ceiling, self.priority, u8::from(self.root), self.cpus])?;
         w.u64(self.ticket)?;
-        w.bytes(&self.name)
+        w.bytes(&self.name)?;
+        w.u64(u64::from(self.free))
     }
 
     /// BAD_SIZE out of the layout; a ceiling or priority past 63, a
@@ -1030,9 +1034,11 @@ impl Create {
         let ticket = r.u64()?;
         let mut name = [0; NAME_LEN];
         name.copy_from_slice(r.bytes(NAME_LEN)?);
+        let free = r.u64()?;
         r.finish()?;
         let (ceiling, priority) = (b[0], b[1]);
-        if ceiling > 63 || priority == 0 || priority > ceiling || b[2] > 1 {
+        if ceiling > 63 || priority == 0 || priority > ceiling || b[2] > 1 || free > ceiling.into()
+        {
             return Err(Status::BadSize);
         }
         Ok(Self {
@@ -1044,6 +1050,7 @@ impl Create {
             cpus: b[3],
             ticket,
             name,
+            free: free as u8,
         })
     }
 }
@@ -2265,11 +2272,15 @@ mod tests {
             cpus: 0b0011,
             ticket: 0x1234,
             name: name_of(b"/bin/busybox-probe"),
+            free: 30,
         };
         let mut w = Writer::new();
         create.write(&mut w).unwrap();
-        assert_eq!(w.as_bytes().len(), 40);
+        assert_eq!(w.as_bytes().len(), 48);
         assert_eq!(Create::read(Reader::new(w.as_bytes())), Ok(create));
+        let mut above = w.as_bytes().to_vec();
+        above[40] = 32;
+        assert_eq!(Create::read(Reader::new(&above)), Err(Status::BadSize));
         for (ceiling, priority, root) in [(64, 30, 0), (31, 32, 0), (31, 0, 0), (31, 30, 2)] {
             let mut w = Writer::new();
             w.u64(4096).unwrap();

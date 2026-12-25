@@ -80,6 +80,7 @@ fn create(
         cpus: 0,
         ticket: 0,
         name: [0; proto_process::NAME_LEN],
+        free: 0,
     };
     if proto_process::Method::Create
         .header()
