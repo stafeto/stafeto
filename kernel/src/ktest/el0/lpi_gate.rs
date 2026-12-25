@@ -180,7 +180,8 @@ const FLOOD_DIV: u64 = 5;
 const WINDOW_DIV: u64 = 50;
 
 /// A flood of the event of a binding on CPU 0 from a thread on CPU 1. A
-/// thread at level 1 on CPU 0 counts, and judges at the end.
+/// thread at level 1 on CPU 0 counts, and judges at the end. Both ends are
+/// finite (`start_flood`), so a broken gate fails by its count.
 fn start_flood(f: &mut Fixture, kind: Flood) -> Result<(), &'static str> {
     if !arch::its::present() || crate::smp::cpus() < 2 {
         return Ok(());
@@ -199,7 +200,6 @@ fn start_flood(f: &mut Fixture, kind: Flood) -> Result<(), &'static str> {
     set_args(driver, &[h, b, close, word(1)]);
     let judge = sched_thread(f, 1, &raw const el0_flood_judge, 1, FIFO)?;
     let flooder = sched_thread(f, 2, &raw const el0_flood, PRIORITY, FIFO)?;
-    set_args(flooder, &[LPI_PEND | LPI_RID << 8, word(2)]);
     thread::set_cpu(flooder, 1);
     // The driver waits for good, the flooder ends with thread_exit: the judge
     // alone ends the test.
@@ -210,9 +210,13 @@ fn start_flood(f: &mut Fixture, kind: Flood) -> Result<(), &'static str> {
     BEFORE[1].store(now, Relaxed);
     BEFORE[2].store(sched::lpis_taken(), Relaxed);
     BEFORE[3].store(sched::lpi_closes(), Relaxed);
+    let length = timer::frequency() / FLOOD_DIV;
+    set_args(judge, &[word(0), now + length, word(2)]);
+    // A gate that lets every LPI through leaves the judge no CPU: the flood
+    // ends by itself at twice its length, and the judge counts what was taken.
     set_args(
-        judge,
-        &[word(0), now + timer::frequency() / FLOOD_DIV, word(2)],
+        flooder,
+        &[LPI_PEND | LPI_RID << 8, word(2), now + 2 * length],
     );
     Ok(())
 }
