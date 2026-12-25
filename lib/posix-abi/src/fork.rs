@@ -694,6 +694,12 @@ pub fn fork_held(window: Option<fn()>) -> Result<i32, i32> {
     if !code {
         return Err(ENOSYS);
     }
+    // The stacks and blocks of the threads that ended go first: the child has
+    // no record of them to free them by, and its quota would pay for their
+    // copies. Deliberate breakage: they are copied.
+    if !cfg!(feature = "break-fork-copies-ended") {
+        crate::relibc::collect();
+    }
     let block = crate::threads::own_block();
     let mask = block.mask.swap(!0, Ordering::SeqCst);
     step(1);

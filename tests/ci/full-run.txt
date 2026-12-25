@@ -154,6 +154,7 @@ lane 0: wl-pair-stress
 lane 0: posix-sock
 lane 0: posix-sock-steps
 lane 0: posix-ipc
+lane 0: posix-ipc-break-fork-ended
 lane 0: posix-ipc-steps
 lane 0: posix-pty
 lane 0: posix-pty-steps

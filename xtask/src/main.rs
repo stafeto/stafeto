@@ -3794,6 +3794,7 @@ commands:
   posix-sock run the C probe of sockets in QEMU
   posix-sock-steps measure the steps of the socket calls under -icount, against term B
   posix-ipc run the C probe of message queues, semaphores and shared memory in QEMU
+  posix-ipc-break-fork-ended the probe with a fork that copies the stacks of ended threads: its row of a child's threads must fail
   posix-ipc-steps measure the steps of those calls under -icount, against term B
   nvme-breaks the deliberate breaks of lib/nvme fail its host tests
   data-image <path> [--size 2G] [--fill] the data volume of the image of EC2 made offline: a sparse file with the table and an empty file system, made by the code of the first boot of datafs
@@ -4248,6 +4249,7 @@ fn main() {
         Some("posix-sock-steps") => posix_sock_steps(),
         Some("posix-ipc") => posix_ipc_probe(),
         Some("posix-ipc-steps") => posix_ipc_steps(),
+        Some("posix-ipc-break-fork-ended") => posix_ipc_fork_ended_break(),
         Some("posix-pty") => posix_pty_probe(),
         Some("posix-tty-control-steps") => posix_tty_control_steps(),
         Some("posix-pty-steps") => posix_pty_probe_in(true),
@@ -8506,6 +8508,12 @@ const fn ipc_programs(steps: &'static [&'static str]) -> [ImageProgram; 11] {
 }
 static IPC_PROGRAMS: [ImageProgram; 11] = ipc_programs(&[]);
 static IPC_PROGRAMS_STEPS: [ImageProgram; 11] = ipc_programs(&["steps"]);
+/// `IPC_PROGRAMS` with the break of #1227 in the probe.
+static IPC_PROGRAMS_FORK_ENDED: [ImageProgram; 11] = {
+    let mut programs = ipc_programs(&[]);
+    programs[7].3 = &["break-fork-copies-ended"];
+    programs
+};
 
 /// The clock of the posix-ipc guest: the steps run counts instructions
 /// (`-icount`) on one CPU. With two CPUs or more `-icount` runs the vCPUs
@@ -8517,14 +8525,36 @@ fn ipc_under_icount(steps: bool, cpus: usize) -> bool {
 }
 
 fn posix_ipc_run(steps: bool) -> Result<Vec<String>, String> {
-    if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
-        relibc()?;
-    }
-    let programs: &[ImageProgram] = if steps {
+    let programs: &'static [ImageProgram] = if steps {
         &IPC_PROGRAMS_STEPS
     } else {
         &IPC_PROGRAMS
     };
+    let output = posix_ipc_boot(programs, steps)?;
+    qemu::expect_marker(&output, "posix-ipc: shm_cancel_point ok")?;
+    qemu::expect_marker(&output, "posix-ipc: ok")?;
+    qemu::expect_stopped_on(&output, "init: posix-ipc ended: exit code 0, not restarted")?;
+    Ok(output.lines)
+}
+
+/// A fork that copies the stacks of the joined threads must leave the child
+/// short of memory for as many of its own (#1227).
+fn posix_ipc_fork_ended_break() -> Result<(), String> {
+    let output = posix_ipc_boot(&IPC_PROGRAMS_FORK_ENDED, false)?;
+    let said = "posix-ipc: a child of fork could not run ";
+    let Some(line) = output.lines.iter().find(|line| line.contains(said)) else {
+        return Err(
+            "posix-ipc-break-fork-ended: break-fork-copies-ended was not caught".to_owned(),
+        );
+    };
+    println!("posix-ipc-break-fork-ended: break-fork-copies-ended is caught: {line}");
+    Ok(())
+}
+
+fn posix_ipc_boot(programs: &'static [ImageProgram], steps: bool) -> Result<qemu::Outcome, String> {
+    if std::env::var_os("STAFETO_RELIBC_SYSROOT").is_none() {
+        relibc()?;
+    }
     let image = build_boot_image("boot-posix-ipc.img", programs, BOOT_PROFILE)?;
     let kernel = probe_kernel(programs)?;
     let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
@@ -8532,16 +8562,12 @@ fn posix_ipc_run(steps: bool) -> Result<Vec<String>, String> {
     if ipc_under_icount(steps, qemu::cpus()) {
         cmd.args(qemu::ICOUNT);
     }
-    let output = run_until_all(
+    run_until_all(
         cmd,
         boot_timeout(),
         &["init: posix-ipc ended: ", "posix-ipc: ok"],
         &kernel.elf,
-    )?;
-    qemu::expect_marker(&output, "posix-ipc: shm_cancel_point ok")?;
-    qemu::expect_marker(&output, "posix-ipc: ok")?;
-    qemu::expect_stopped_on(&output, "init: posix-ipc ended: exit code 0, not restarted")?;
-    Ok(output.lines)
+    )
 }
 
 fn posix_pty_probe() -> Result<(), String> {
@@ -14741,6 +14767,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-sock", posix_sock_probe),
         job("posix-sock-steps", posix_sock_steps),
         job("posix-ipc", posix_ipc_probe),
+        job("posix-ipc-break-fork-ended", posix_ipc_fork_ended_break),
         job("posix-ipc-steps", posix_ipc_steps),
         job("posix-pty", posix_pty_probe),
         job("posix-pty-steps", posix_pty_steps),
@@ -20099,7 +20126,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished,break-fork-copies-ended",
         "--target",
         PROGRAM_TARGET,
         "--",
