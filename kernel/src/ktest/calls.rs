@@ -8184,8 +8184,9 @@ fn fill_crowd(
     })
 }
 
-/// A new thread of `p` that the scheduler runs: it starts, and it is what
-/// the scheduler picks next, so that a call made for it runs as its own.
+/// abi::MAX_THREADS ready threads of `p`, each with a budget of `service`
+/// (`Crowd::Budgeted`).
+#[cfg(feature = "icount")]
 fn fill_budgets(
     p: NonNull<Process>,
     service: NonNull<Process>,
@@ -8290,7 +8291,8 @@ fn fill_heaps(
     Err("the payers could not fill the system's places")
 }
 
-#[cfg(feature = "icount")]
+/// A new thread of `p` that the scheduler runs: it starts, and it is what
+/// the scheduler picks next, so that a call made for it runs as its own.
 fn running(p: NonNull<Process>) -> Result<NonNull<Thread>, &'static str> {
     let t = thread::create(p, USER_VA, USER_VA, 0, 5, Policy::Fifo).map_err(|_| "no thread")?;
     thread::start(t).map_err(|_| "a thread did not start")?;
