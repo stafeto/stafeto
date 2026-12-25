@@ -106,12 +106,13 @@ pub fn sealed(number: u32) -> i32 {
     })
 }
 
-pub fn freeze(note: &[u8]) -> i32 {
+/// `freeze <note>` waits for the seal; `freeze <note> reply` ends at the reply of FREEZE.
+pub fn freeze(note: &[u8], to_seal: bool) -> i32 {
     let text = core::str::from_utf8(note).unwrap_or("?");
-    timed(format_args!("freeze {text}"), || freeze_run(note))
+    timed(format_args!("freeze {text}"), || freeze_run(note, to_seal))
 }
 
-fn freeze_run(note: &[u8]) -> i32 {
+fn freeze_run(note: &[u8], to_seal: bool) -> i32 {
     let Some(s) = open_session() else {
         say(format_args!("freeze FAILED: no session"));
         return 1;
@@ -139,6 +140,9 @@ fn freeze_run(note: &[u8]) -> i32 {
             return 1;
         }
     };
+    if !to_seal {
+        return 0;
+    }
     finish_freeze(&s, &bytes[..n], frozen)
 }
 

@@ -352,7 +352,10 @@ fn number(text: &[u8]) -> Option<u32> {
 /// <to>`, `list <frozen> <live> [<deferred>]`.
 fn helper(argc: isize, argv: *mut *mut core::ffi::c_char) -> Option<c_int> {
     match arg(argc, argv, 1)? {
-        b"freeze" => Some(freeze::freeze(arg(argc, argv, 2).unwrap_or(b""))),
+        b"freeze" => Some(freeze::freeze(
+            arg(argc, argv, 2).unwrap_or(b""),
+            arg(argc, argv, 3) != Some(b"reply"),
+        )),
         b"copy" => Some(copywait::copy(arg(argc, argv, 2)?)),
         b"queued" => Some(freeze::queued(arg(argc, argv, 2).unwrap_or(b"queued"))),
         b"quiesce" => Some(match quiesce::run() {

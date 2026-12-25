@@ -773,15 +773,18 @@ pub fn breaks(only: Option<&str>) -> Result<(), String> {
 fn sealed_wait(feature: Option<&str>) -> Result<(), String> {
     let fault = feature.map(|f| ("layerd", &*Box::leak(f.to_owned().into_boxed_str())));
     let (lines, seconds) = boot_of(fault, true)?;
-    let at = |what: &str| {
+    let at = |series: &str, what: &str| {
         lines
             .iter()
-            .filter(|l| l.starts_with(&format!("layer-names: freeze sealed-1 {what} at ")))
+            .filter(|l| l.starts_with(&format!("layer-names: {series} {what} at ")))
             .filter_map(|l| number_after(l, &format!(" {what} at ")))
             .next_back()
     };
-    let (replied, ended) = (at("replied"), at("ended"));
-    let sealed = lines.iter().any(|l| l.contains("layer-names: freeze ok "));
+    let replied = at("freeze sealed-1", "replied");
+    let ended = at("sealed 2", "ended");
+    let sealed = lines
+        .iter()
+        .any(|l| l.contains("layer-names: sealed ok number=2 "));
     let (Some(replied), Some(ended), true) = (replied, ended, sealed) else {
         return Err("layer-load sealed: the freeze was not answered and sealed".into());
     };
