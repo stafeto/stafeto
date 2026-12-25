@@ -170,16 +170,26 @@ From the fixture of the host tests (`xtask/src/aws_bench_console.txt`; the numbe
 
 ## The cost
 
-Prices of 2026-12-17 for `eu-central-1`, Linux on demand, in USD an hour (the Pricing API is not allowed to the profile, so they are not read from the price list: the `t4g.small` value is the one in `xtask/src/aws.rs`, and the `c6g.medium` value is scaled from it by the ratio of the two types in `us-east-1`; read the price list before a run that matters and change the constants `PRICE_BENCH` and `PRICE_IPV4`):
+Prices of 2026-12-24 for `eu-central-1`, Linux on demand, in USD an hour (the table of types in `xtask/src/aws.rs`, read from the Pricing API on 2026-12-24; read the price list before a run that matters and change the table and `PRICE_IPV4`):
 
 | item | rate |
 |---|---|
-| 3 x `c6g.medium` | 3 x 0.0372 = 0.1116 |
+| 3 x `c6g.medium` | 3 x 0.0388 = 0.1164 |
 | 2 public IPv4 addresses (the client and the Linux server) | 2 x 0.005 = 0.0100 |
 | 20 GiB of gp3 (the root volumes of the three machines) | 0.0026 |
-| the session | about 0.124 |
+| the session | about 0.129 |
 
 The method needs about 45 minutes with the boot of the machines and the packages: about 0.09 USD. The lifetime (3 hours by default, 12 at most) sets the most a session can cost, 0.37 USD at the default. Traffic inside the zone is free. The command prints its own estimate from the time it ran.
+
+## Runs on 1 to 8 cores (#1283)
+
+`bench --cores N` starts both servers with N cores of one thread each (`run-instances` CPU options), and the load generator with all of its own. It takes `--type` (a type of 8 vCPUs: `c6g.2xlarge`, `c6gn.2xlarge`, `c7g.2xlarge`), `--client-type` (`c6gn.4xlarge`), `--client-threads` for `h2load`, `--stafeto-port 8080` and the image of `aws image --all-cpus`, which is private.
+
+The placement is set and recorded on both sides. stafeto: the network service and its switch stay on CPU 0, the other services on CPUs 0 and 1 (init's table), and `tools/aws/prep-fast-cores.sh`, run over SSH before the load, gives nginx-fast N-1 workers on CPUs 1 to N-1, one each (one worker on CPU 0 when N is 1); the run stops unless the script reads that placement back from `/proc`. Linux: `worker_processes N` with `worker_cpu_affinity auto`, the interrupts where the distribution puts them. So Linux has N workers and stafeto has N-1 and a core for its network service: the same cores, each system using them its own way. Each record has the CPU every worker last ran on and the busy percent of every CPU in the closed-loop and the open-loop run, and `bench.md` shows them beside the ceiling and the p99, with the least and the most over the runs.
+
+`aws image --all-cpus --break-idle-fence` builds the network service without the full barrier before it reads a consumer's sleep flag (#786), and `bench --wake-counts` has the server process say every second how many of its sleeps ran to the deadline with a frame already waiting (`deadline_found` in the lines `fast: wakes` of its console), which is what a lost wake looks like. Compare the two images; a run of the break that shows no rise proves nothing about the barrier.
+
+A session refuses an instance that would take its live instances past 2 USD an hour, addresses included (the table of types in `xtask/src/aws.rs` has the prices and their date).
 
 ## The expiry
 

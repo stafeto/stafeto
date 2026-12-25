@@ -104,6 +104,11 @@ pub const ENTRY_LAZY_FAULT: u64 = 60;
 /// The call mem_commit, whose number (43) the entries took for a kind of the
 /// name `other`.
 pub const CALL_MEM_COMMIT: u64 = 61;
+/// The call watchdog, whose number (44) the entries took for a kind of the
+/// name `park`. It has the kind of the retired call 29: a kind more would
+/// change a compare of every take of `OBJ` and with it the keys of the
+/// loops in tools/wcet/bounds.toml.
+pub const CALL_WATCHDOG: u64 = 29;
 
 /// The kind of the section of the call `number`: the number below 40, and
 /// for the calls whose numbers the entries took, the kind of their own.
@@ -113,6 +118,7 @@ pub const fn call_kind(number: u16) -> u64 {
         41 => CALL_DMA_PIN,
         42 => CALL_DMA_UNPIN,
         43 => CALL_MEM_COMMIT,
+        44 => CALL_WATCHDOG,
         n => n as u64,
     }
 }

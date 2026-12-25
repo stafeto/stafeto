@@ -119,7 +119,7 @@ pub(crate) const LEAST_QUOTA: u64 = 8 * 1024;
 /// Rounds of `create_kill_cycles_leak_nothing`.
 pub(crate) const CYCLES: u32 = 1000;
 /// Threads of init's own process a test may have at a time.
-pub(crate) const SLOTS: usize = 4;
+pub(crate) const SLOTS: usize = 8;
 /// The label of the copy of a test's exit channel that names its
 /// children (process_create x3).
 pub(crate) const CHILD: u64 = 0xC41D;
@@ -131,7 +131,7 @@ pub(crate) const NOTIFIED: u64 = 0b1001;
 pub(crate) static STACKS: [Stack<STACK_SIZE>; SLOTS] = [const { Stack::new() }; SLOTS];
 
 /// Words the threads of a test leave for it.
-pub(crate) static MARKS: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
+pub(crate) static MARKS: [AtomicU64; SLOTS] = [const { AtomicU64::new(0) }; SLOTS];
 
 /// The entry of a thread of a child: the child has no code, so nothing is
 /// mapped there, and the thread faults as soon as it runs.

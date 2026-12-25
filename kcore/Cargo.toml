@@ -127,3 +127,13 @@ break-budget-exit-no-charge = []
 break-budget-exit-forgets = []
 break-budget-event-keeps-level = []
 break-budget-early-replenish = []
+# Deliberate breaks of the watchdog over init, for the tests that must catch
+# them (xtask watchdog-probe): a feed after the arming that is dropped, no
+# quarter for a first expiry, and no silent reset after a report that stuck.
+break-watchdog-feed-ignored = []
+break-watchdog-no-suspect = []
+break-watchdog-no-last = []
+break-watchdog-feed-revives = []
+break-watchdog-panic-extends = []
+break-watchdog-lost-feed = []
+break-watchdog-two-reports = []

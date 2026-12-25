@@ -259,8 +259,8 @@ fn threads_together() -> Outcome {
     reset_marks();
     ARRIVED.store(0, SeqCst);
     WANT.store(n as u64, SeqCst);
-    let mut kept = [None, None, None];
-    for cpu in 1..n.min(4) {
+    let mut kept = [const { None }; SLOTS - 1];
+    for cpu in 1..n {
         kept[cpu - 1] = Some(spawn_on(
             cpu - 1,
             cpu,
@@ -491,7 +491,7 @@ const SPIN_QUOTA: u64 = LEAF_QUOTA + 10 * PAGE as u64;
 
 static TORTURE_UNTIL: AtomicU64 = AtomicU64::new(0);
 /// Calls made and calls that succeeded, of each CPU's thread.
-static TORTURE: [[AtomicU64; 2]; 4] = [const { [AtomicU64::new(0), AtomicU64::new(0)] }; 4];
+static TORTURE: [[AtomicU64; 2]; SLOTS] = [const { [AtomicU64::new(0), AtomicU64::new(0)] }; SLOTS];
 
 /// Duplicates and closes a handle of init's table until the deadline, as
 /// every CPU does at once: each takes OBJ, and the table is one. Gives the
@@ -534,8 +534,8 @@ fn lock_under_load() -> Outcome {
     let before = sys::process_handles(&own()).map_err(|_| "PROCESS_HANDLES failed")?;
     let began = now();
     TORTURE_UNTIL.store(began + TORTURE_NS, Relaxed);
-    let mut kept = [None, None, None];
-    for cpu in 1..n.min(4) {
+    let mut kept = [const { None }; SLOTS - 1];
+    for cpu in 1..n {
         kept[cpu - 1] = Some(spawn_on(
             cpu - 1,
             cpu,
@@ -545,9 +545,9 @@ fn lock_under_load() -> Outcome {
         )?);
     }
     let (tried, ok) = churn(&c);
-    let done = wait_for(|| (0..n.min(4) - 1).all(|i| mark(i) != 0));
+    let done = wait_for(|| (0..n - 1).all(|i| mark(i) != 0));
     let (mut tried_all, mut ok_all) = (tried, ok);
-    for row in &TORTURE[..n.min(4) - 1] {
+    for row in &TORTURE[..n - 1] {
         tried_all += row[0].load(Relaxed);
         ok_all += row[1].load(Relaxed);
     }
@@ -806,8 +806,9 @@ fn log_across_cpus() -> Outcome {
     Ok(())
 }
 
-/// Lines each CPU writes in `whole_lines_across_cpus`.
-const WHOLE_LINES: u64 = 40;
+/// Lines each CPU writes in `whole_lines_across_cpus`. The probe of a real machine keeps fewer:
+/// its whole report has to fit the 64 KiB of console output that EC2 gives back.
+const WHOLE_LINES: u64 = if cfg!(feature = "smp-only") { 4 } else { 40 };
 
 /// Waits for mark 1, then writes WHOLE_LINES lines of 64 bytes, each with
 /// one debug_write, as `whole_line` makes them for CPU `cpu`; mark 0 counts
@@ -848,8 +849,8 @@ fn whole_lines_across_cpus() -> Outcome {
         return Ok(());
     }
     reset_marks();
-    let mut threads = [const { None }; 3];
-    for cpu in 1..n.min(4) {
+    let mut threads = [const { None }; SLOTS - 1];
+    for cpu in 1..n {
         threads[cpu - 1] = Some(spawn_on(
             cpu - 1,
             cpu,
@@ -858,7 +859,7 @@ fn whole_lines_across_cpus() -> Outcome {
             TEST_PRIORITY,
         )?);
     }
-    let others = (n.min(4) - 1) as u64;
+    let others = (n - 1) as u64;
     MARKS[1].store(1, Release);
     for i in 0..WHOLE_LINES {
         let _ = sys::debug_write(&resource(), &whole_line(0, i));
@@ -1085,7 +1086,7 @@ fn kill_of_threads_being_woken() -> Outcome {
         round += 1;
     }
     println!(
-        "smp: a process of {KILL_THREADS} threads on CPUs 1 to 3 was killed {KILL_ROUNDS} times shortly before their timers fired"
+        "smp: a process of {KILL_THREADS} threads on the CPUs past the first of {n} was killed {KILL_ROUNDS} times shortly before their timers fired"
     );
     Ok(())
 }
@@ -1988,25 +1989,30 @@ fn unmap_across_cpus() -> Outcome {
         return Ok(());
     }
     println!("smp: the unmap probe starts");
-    reset_kid_marks();
-    let kid = Kid::load(SPIN_QUOTA, 16, LEVEL)?;
-    let state = kid
-        .start()
-        .and_then(|()| kid.serve(Role::UnmapAcross, &[LEVEL.into()], &[Gift::Own]))
-        .and_then(|()| kid.end());
-    kid.close()?;
-    let_run()?;
-    match state? {
-        ProcessState::Fault { far, .. } => check(
-            far == child::SCRATCH as u64,
-            "the reader on CPU 1 faulted at another address",
-        )?,
-        ProcessState::Exited { code } if code == child::NO_FAULT => {
-            return Err("the thread on CPU 1 still read the page after its unmap");
+    for cpu in 1..n {
+        reset_kid_marks();
+        let kid = Kid::load(SPIN_QUOTA, 16, LEVEL)?;
+        let state = kid
+            .start()
+            .and_then(|()| {
+                let args = [LEVEL.into(), cpu as u64];
+                kid.serve(Role::UnmapAcross, &args, &[Gift::Own])
+            })
+            .and_then(|()| kid.end());
+        kid.close()?;
+        let_run()?;
+        match state? {
+            ProcessState::Fault { far, .. } => check(
+                far == child::SCRATCH as u64,
+                "the reader on another CPU faulted at another address",
+            )?,
+            ProcessState::Exited { code } if code == child::NO_FAULT => {
+                return Err("the thread on another CPU still read the page after its unmap");
+            }
+            _ => return Err("the child of the unmap probe ended some other way"),
         }
-        _ => return Err("the child of the unmap probe ended some other way"),
+        println!("smp: a page unmapped on CPU 0 faulted the thread that read it on CPU {cpu}");
     }
-    println!("smp: a page unmapped on CPU 0 faulted the thread that read it on CPU 1");
     Ok(())
 }
 
@@ -2035,7 +2041,7 @@ fn asid_after_end_across_cpus() -> Outcome {
         let kid = Kid::load(SPIN_QUOTA, 16, LEVEL)?;
         let state = kid
             .start()
-            .and_then(|()| kid.serve(Role::UnmapAcross, &[LEVEL.into()], &[Gift::Own]))
+            .and_then(|()| kid.serve(Role::UnmapAcross, &[LEVEL.into(), 1], &[Gift::Own]))
             .and_then(|()| kid.end());
         kid.close()?;
         let_run()?;
@@ -2082,7 +2088,7 @@ static STORM_OVER: AtomicU64 = AtomicU64::new(0);
 static STORM_MEMORY: AtomicU64 = AtomicU64::new(0);
 static STORM_CHANNEL: AtomicU64 = AtomicU64::new(0);
 /// Set by each thread of the storm when it ends; the rows keep the marks.
-static STORM_DONE: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
+static STORM_DONE: [AtomicU64; SLOTS - 1] = [const { AtomicU64::new(0) }; SLOTS - 1];
 
 /// Receives and replies until the request with the word 0 (the stop of the
 /// rows) is answered. A flag the thread tests between two calls would let it
@@ -2281,16 +2287,16 @@ fn storm_rows(n: usize, kind: u64) -> Result<[u64; MEASURE_ROUNDS], &'static str
     STORM_MEMORY.store(m.raw().0, Relaxed);
     let c = channel(QUIET)?;
     STORM_CHANNEL.store(c.raw().0, Relaxed);
-    let others = n.min(4) - 1;
-    let mut kept = [None, None, None];
+    let others = n - 1;
+    let mut kept = [const { None }; SLOTS - 1];
     for cpu in 1..=others {
         kept[cpu - 1] = Some(spawn_on(cpu - 1, cpu, storm, (cpu - 1) as u64, LOW)?);
     }
     let _ = sys::debug_write(&resource(), b"smp-measure reset");
     let rows = if kind == 0 {
-        target_rows(0, &[3], false)
+        target_rows(0, &[SLOTS - 1], false)
     } else {
-        call_rounds(0, 3, 50_000)
+        call_rounds(0, SLOTS - 1, 50_000)
     };
     let _ = sys::debug_write(&resource(), b"smp-measure report");
     STORM_OVER.store(1, Relaxed);
@@ -2326,6 +2332,35 @@ const BELL_PAIRS: u64 = 20_000;
 /// that never reaches the pairs says nothing about the kernel.
 const PAIRS_START_NS: u64 = 30_000_000_000;
 
+/// The pairs with each CPU past the second.
+const BELL_PAIRS_FURTHER: u64 = 2_000;
+
+/// `pairs` calls to a service on `cpu`, each with a wake-up of either CPU.
+fn bell_pairs_with(cpu: usize, pairs: u64) -> Outcome {
+    reset_marks();
+    let c = channel(QUIET)?;
+    CHANNEL.store(c.raw().0, Relaxed);
+    let server = spawn_on(0, cpu, echo_service, 0, TEST_PRIORITY + 1)?;
+    check(
+        wait_for_within(PAIRS_START_NS, || mark(0) == 1),
+        "the service on a further CPU did not start",
+    )?;
+    let mut sent = 0;
+    while sent < pairs && sys::send(&c, &[1]).is_ok() {
+        sent += 1;
+    }
+    let _ = sys::send(&c, &[0]);
+    let ended =
+        wait_for(|| sys::thread_info(&server).is_ok_and(|i| i.state == abi::ThreadState::Ended));
+    let_run()?;
+    close_ended(server)?;
+    close(c)?;
+    check(
+        sent == pairs && ended,
+        "a pair of calls with a further CPU failed",
+    )
+}
+
 fn idle_bell_pairs() -> Outcome {
     let n = cpus()?;
     if n < 2 {
@@ -2353,7 +2388,14 @@ fn idle_bell_pairs() -> Outcome {
     let_run()?;
     close_ended(server)?;
     close(c)?;
-    check(sent == BELL_PAIRS && ended, "a pair of calls failed")
+    check(sent == BELL_PAIRS && ended, "a pair of calls failed")?;
+    for cpu in 2..n {
+        bell_pairs_with(cpu, BELL_PAIRS_FURTHER)?;
+    }
+    println!(
+        "smp: {BELL_PAIRS} pairs of calls with CPU 1 and {BELL_PAIRS_FURTHER} with each further CPU of {n} lost no wake-up"
+    );
+    Ok(())
 }
 
 /// The thread of the place tests: waits on the channel of `CHANNEL` on its CPU, counts what it takes
@@ -2929,6 +2971,9 @@ fn idle_poll_interrupts() -> Outcome {
 fn stage_6_measures() -> Outcome {
     let n = cpus()?;
     if n < 2 {
+        if cfg!(feature = "smp-only") {
+            print_row("call to a service on this CPU", call_rounds(0, 0, 50_000)?);
+        }
         return Ok(());
     }
     print_row(
@@ -2960,6 +3005,66 @@ fn stage_6_measures() -> Outcome {
         storm_rows(n, 1)?,
     );
     Ok(())
+}
+
+/// The seconds of one window of the soak (`obj-soak`), and of the soak in all: the build sets
+/// `STAFETO_SOAK_SECS` for another length. An hour in windows of two minutes keeps the report
+/// within the 64 KiB the console output of EC2 holds.
+#[cfg(feature = "obj-soak")]
+const SOAK_WINDOW_SECS: u64 = 120;
+
+#[cfg(feature = "obj-soak")]
+fn soak_secs() -> u64 {
+    option_env!("STAFETO_SOAK_SECS")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(3600)
+}
+
+/// The wait for `OBJ` under the storm for a long time (stafeto#786): the CPUs past the first run
+/// the storm of `storm_rows`, this CPU calls a service of its own, and the kernel built with
+/// `smp-measure` counts each window from its reset to its report.
+#[cfg(feature = "obj-soak")]
+pub(crate) fn soak() -> Outcome {
+    let n = cpus()?;
+    if n < 2 {
+        println!("smp soak: one CPU, no lock to wait for");
+        return Ok(());
+    }
+    STORM_OVER.store(0, Relaxed);
+    for done in &STORM_DONE {
+        done.store(0, Relaxed);
+    }
+    let m = sys::mem_create((STORM_PAGES * PAGE) as u64).map_err(|_| "mem_create failed")?;
+    STORM_MEMORY.store(m.raw().0, Relaxed);
+    let c = channel(QUIET)?;
+    STORM_CHANNEL.store(c.raw().0, Relaxed);
+    let mut kept = [const { None }; SLOTS - 1];
+    for cpu in 1..n {
+        kept[cpu - 1] = Some(spawn_on(cpu - 1, cpu, storm, (cpu - 1) as u64, LOW)?);
+    }
+    let began = now();
+    let mut window = 0;
+    while now() - began < soak_secs() * 1_000_000_000 {
+        window += 1;
+        println!("smp soak: window {window} begins, {n} CPUs");
+        let _ = sys::debug_write(&resource(), b"smp-measure reset");
+        let until = now() + SOAK_WINDOW_SECS.min(soak_secs()) * 1_000_000_000;
+        let mut calls = 0u64;
+        while now() < until {
+            call_rounds(0, SLOTS - 1, 50_000)?;
+            calls += MEASURE_ROUNDS as u64;
+        }
+        let _ = sys::debug_write(&resource(), b"smp-measure report");
+        println!("smp soak: window {window} ends, {calls} calls of CPU 0");
+    }
+    STORM_OVER.store(1, Relaxed);
+    let stopped = wait_for(|| STORM_DONE[..n - 1].iter().all(|d| d.load(Relaxed) != 0));
+    for t in kept.into_iter().flatten() {
+        close_ended(t)?;
+    }
+    close(c)?;
+    close(m)?;
+    check(stopped, "a thread of the storm did not stop")
 }
 
 // The litmus tests of memory order (aarch64.md, probe 3): two threads on two

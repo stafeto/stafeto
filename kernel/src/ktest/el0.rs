@@ -13,7 +13,7 @@
 //! dry in between. After the last one the run ends. The programs are in
 //! el0.S.
 
-use super::{CAUSE, CHILD_QUOTA, QUOTA, check, finish, report};
+use super::{CAUSE, CHILD_QUOTA, QUOTA, calls, check, finish, report};
 use crate::arch::user::{self, FpRegs, UserRegs};
 use crate::arch::{self, gic, symbols, timer};
 use crate::channel::{self, Channel};
@@ -107,6 +107,7 @@ unsafe extern "C" {
     static el0_pattern_receive: u8;
     static el0_alarm_then: u8;
     static el0_send: u8;
+    static el0_receive_then_spin: u8;
     static el0_serve: u8;
     static el0_send_then_exit: u8;
     static el0_take_then_exit: u8;
@@ -684,6 +685,11 @@ const EL0_TESTS: &[El0Test] = &[
         name: "init_fault_stops_the_machine",
         start: start_init_fault,
         done: done_init_fault,
+    },
+    El0Test {
+        name: "watchdog_fires_while_a_fifo_receiver_spins_after_a_hand_off",
+        start: start_watchdog_after_hand_off,
+        done: done_watchdog_after_hand_off,
     },
     El0Test {
         name: "init_exit_ends_the_run",
@@ -1315,6 +1321,7 @@ fn detail_check(name: &str) -> Result<(), &'static str> {
 /// the next decision arms it for the next test. A timer that goes leaves
 /// the heap with its portion.
 fn teardown() {
+    crate::watchdog::test::disarm();
     let (handles, threads, crowd, alarm, timers, processes) = {
         let mut f = FIXTURE.lock();
         (
@@ -2757,6 +2764,44 @@ fn done_init_fault(f: &Fixture, t: &Thread) -> Result<(), &'static str> {
         return Err("init did not end with its fault");
     };
     check(esr::ec(esr) == esr::EC_WFX, "init's fault is not the WFI")
+}
+
+/// The fast path of send hands CPU 0 to a FIFO receiver, which spins: the
+/// timer it arms has to hold the watchdog's deadline, or nothing looks
+/// (stafeto#998). The receiver spins for 300 ms, the period is 40 ms.
+fn start_watchdog_after_hand_off(f: &mut Fixture) -> Result<(), &'static str> {
+    let server = spawn(f, 0, &raw const el0_receive_then_spin, 0)?;
+    let client = spawn(f, 1, &raw const el0_send, 0)?;
+    for (t, priority) in [(server, 20), (client, 10)] {
+        sched::set_priority(t, priority, FIFO, false).map_err(|_| "no priority")?;
+    }
+    let [p, q] = [0, 1].map(|i| f.processes[i].expect("a process of the test"));
+    let [requests, send] = shared_channel(p, Rights::RECEIVE, q, Rights::SEND)?;
+    set_args(
+        server,
+        &[requests, arch::timer::clock().ns_to_ticks(300_000_000)],
+    );
+    set_args(client, &[send, REQUEST_LEN, REQUEST_WORD]);
+    f.ends[1] = true;
+    calls::watchdog::expect_no_firing_yet(true);
+    assert!(crate::watchdog::feed(
+        arch::timer::clock().ns_to_ticks(40_000_000)
+    ));
+    Ok(())
+}
+
+fn done_watchdog_after_hand_off(_: &Fixture, t: &Thread) -> Result<(), &'static str> {
+    let fired = calls::watchdog::firings();
+    crate::watchdog::test::disarm();
+    check(t.regs.x[0] == 0, "the receive failed")?;
+    check(
+        FAST_PATH_HITS.load(Relaxed) == 1,
+        "the send did not take the fast path",
+    )?;
+    check(
+        fired != 0,
+        "the watchdog did not fire while the receiver spun",
+    )
 }
 
 /// Init's exit ends the run (spec 7.9), with its code.
