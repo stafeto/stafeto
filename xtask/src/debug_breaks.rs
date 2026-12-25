@@ -199,8 +199,31 @@ pub(crate) const DEBUG_BREAKS: [(&str, &str, &str, usize); 31] = [
 /// `cargo xtask debug-breaks`: each break of the debug session fails the
 /// kernel test that names it, and the break of the wait of STOP, a decision of
 /// kcore, fails the host test of the order of two STOPs.
-pub(crate) fn run() -> Result<(), String> {
-    for (i, (features, _, test, cpus)) in DEBUG_BREAKS.into_iter().enumerate() {
+/// The units of a run of `ci`: the breaks in their order, this many to a
+/// unit, and the break of `kcore` in the last one.
+pub(crate) const PARTS: usize = 7;
+const PER_PART: usize = 5;
+const _: () = assert!(DEBUG_BREAKS.len() <= PARTS * PER_PART);
+
+/// `cargo xtask debug-breaks [part]`: every break, or those of the unit
+/// `part`, counted from 1.
+pub(crate) fn run(part: Option<&str>) -> Result<(), String> {
+    let parts = match part.map(str::parse::<usize>) {
+        None => 0..PARTS,
+        Some(Ok(n)) if (1..=PARTS).contains(&n) => n - 1..n,
+        Some(_) => return Err(format!("usage: cargo xtask debug-breaks [1..{PARTS}]")),
+    };
+    parts.into_iter().try_for_each(unit)
+}
+
+/// The breaks of unit `part`, counted from 0.
+fn unit(part: usize) -> Result<(), String> {
+    for (i, (features, _, test, cpus)) in DEBUG_BREAKS
+        .into_iter()
+        .enumerate()
+        .skip(part * PER_PART)
+        .take(PER_PART)
+    {
         let variant = Variant::TestDebug(i as u8);
         match qemu::on_cpus(cpus, || kernel_tests(&qemu::VIRT, variant)) {
             Err(why) if why.contains(test) => {
@@ -209,6 +232,9 @@ pub(crate) fn run() -> Result<(), String> {
             Err(why) => return Err(format!("{features} failed another way: {why}")),
             Ok(_) => return Err(format!("{features} passed the kernel tests ({test})")),
         }
+    }
+    if part + 1 != PARTS {
+        return Ok(());
     }
     let test = "a_stop_never_takes_the_epoch_of_one_wait_with_the_limit_of_another";
     let out = cargo()
