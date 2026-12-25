@@ -80,6 +80,13 @@ fn mark(i: usize) -> &'static AtomicU64 {
     unsafe { &*(MARKS as *const AtomicU64).add(i) }
 }
 
+/// Counts one in a mark that the calling thread alone writes, with a load and
+/// a store. The marks share their cache lines, and a read-modify-write on a
+/// line that other CPUs keep writing may retry for as long as they write.
+fn bump(word: &AtomicU64) {
+    word.store(word.load(Relaxed) + 1, Relaxed);
+}
+
 /// The start data (rt::startup, spec 13.3): the role, its words and the
 /// handles under child::NAMES. The start channel stays the child's, as
 /// entry 0 (`parent`); what else came, the copies of its process and
@@ -596,7 +603,7 @@ extern "C" fn stepper(cpu: u64) -> ! {
     loop {
         // SAFETY: the function takes nothing and returns in x0.
         stepped.store(unsafe { debug_step() }, Relaxed);
-        count.fetch_add(1, Relaxed);
+        bump(count);
     }
 }
 
@@ -634,7 +641,7 @@ fn spinners_at(s: &Start, cpus: usize, priority: u8, entry: extern "C" fn(u64) -
 /// The handler of the entry of Role::Debuggee: counts, and steps over the
 /// instruction that faulted.
 unsafe fn step_over(context: *mut rt::upcall::Context) {
-    mark(HELPER).fetch_add(1, Relaxed);
+    bump(mark(HELPER));
     // SAFETY: the context is the live frame of the entry.
     unsafe { (*context).pc += 4 };
 }
@@ -656,8 +663,14 @@ fn debuggee(s: &Start, cpus: usize, priority: u8) -> u64 {
     loop {
         // SAFETY: the function takes nothing and returns in x0.
         mark(STEPPED).store(unsafe { debug_step() }, Relaxed);
-        mark(0).fetch_add(1, Relaxed);
-        match mark(GO).swap(0, Relaxed) {
+        bump(mark(0));
+        // A load and a store: the parent writes the next command after it
+        // has seen this one take effect.
+        let go = mark(GO).load(Relaxed);
+        if go != 0 {
+            mark(GO).store(0, Relaxed);
+        }
+        match go {
             // SAFETY: the `brk` is the fault the command asks for, and the
             // handler of the entry steps over it.
             1 => unsafe {
@@ -836,14 +849,14 @@ extern "C" fn timed_waiter(i: u64) -> ! {
     count.store(1, Relaxed);
     let _ = sys::receive(&channel);
     loop {
-        count.fetch_add(1, Relaxed);
+        bump(count);
     }
 }
 
 extern "C" fn spinner(cpu: u64) -> ! {
     let count = mark(cpu as usize);
     loop {
-        count.fetch_add(1, Relaxed);
+        bump(count);
     }
 }
 
