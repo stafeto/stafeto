@@ -10,6 +10,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sched.h>
 #include <semaphore.h>
 #include <signal.h>
 #include <spawn.h>
@@ -44,6 +45,9 @@
 extern void probe_hold(volatile int *holding);
 // Makes kernel timers until the kernel refuses one (src/main.rs).
 extern void probe_spend_timers(void);
+// The next exec (`release` 0) or the next end of a fork (1) sets `go` and
+// holds until another thread takes a core (src/main.rs).
+extern void probe_crash_beside(volatile int *go, int release);
 
 static sem_t ready, never;
 static volatile unsigned long spins;
@@ -264,6 +268,48 @@ static void twice(void) {
     pthread_t a;
     CHECK(pthread_create(&a, NULL, at_once, NULL) == 0);
     at_once(NULL);
+}
+
+static volatile int crash_now;
+
+static void *crasher(void *arg) {
+    sem_post(&ready);
+    while (!crash_now) {
+        sched_yield();
+    }
+    probe_outer();
+    return arg;
+}
+
+static void start_crasher(void) {
+    allow();
+    pthread_t a;
+    CHECK(pthread_create(&a, NULL, crasher, NULL) == 0);
+    CHECK(sem_wait(&ready) == 0);
+}
+
+// Another thread crashes while this one stops the process for an exec: the
+// exec must not go on.
+static void beside_exec(void) {
+    start_crasher();
+    probe_crash_beside(&crash_now, 0);
+    char *argv[] = {"core-child", "exit", NULL};
+    char *envp[] = {NULL};
+    execve("/bin/core-child", argv, envp);
+    _exit(1);
+}
+
+// A thread that a fork had parked crashes before the fork gives the stop of
+// the process back.
+static void beside_fork(void) {
+    start_crasher();
+    probe_crash_beside(&crash_now, 1);
+    if (fork() == 0) {
+        _exit(0);
+    }
+    for (;;) {
+        pause();
+    }
 }
 
 // ---- how the parents start them and what they find
@@ -509,6 +555,21 @@ static void cases(void) {
     CHECK(waitpid(holder_of_library, &end.status, 0) == holder_of_library);
     printf("core-probe: core of a program with libc.so ok, %lld ms\n", end.took);
 
+    end = crash(beside_exec);
+    died(end, SIGSEGV, 1);
+    CHECK(threads_held(core_name(end.child)) == 2);
+    file_of(end.child, geteuid());
+    printf("core-probe: core of a crash beside an exec ok\n");
+    end = crash(beside_fork);
+    died(end, SIGSEGV, 1);
+    int parked = threads_held(core_name(end.child));
+    printf("core-probe: %d threads in the core beside a fork, %lld ms\n", parked,
+           end.took);
+    CHECK(parked == 2);
+    CHECK(end.took < 1000);
+    file_of(end.child, geteuid());
+    printf("core-probe: core of a crash beside the end of a fork ok\n");
+
     // Last: its check of the other thread stands alone.
     end = crash(without_memory);
     died(end, SIGSEGV, 1);
@@ -556,6 +617,8 @@ int main(int argc, char **argv) {
         with_threads();
     } else if (strcmp(role, "abort") == 0) {
         by_abort();
+    } else if (strcmp(role, "exit") == 0) {
+        return 0;
     } else if (strcmp(role, "small-stack") == 0) {
         on_small_stack(0);
     } else if (strcmp(role, "small-stack-info") == 0) {

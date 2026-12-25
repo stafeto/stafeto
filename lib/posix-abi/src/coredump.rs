@@ -602,11 +602,13 @@ fn stop(seats: &mut [Seat; THREADS], me: &Block, total: u64) -> (usize, Option<u
     let deadline = (now() + WAIT_NS).min(total);
     let mut asked = 0u64;
     let mut own = None;
+    #[cfg(feature = "break-core-stop-retry")]
+    crate::signals::hold_for_core(me);
     loop {
         // Every delivery of another thread finds the stop held and stands. A
         // stop that was being released is taken on a later pass, and all are
         // asked again.
-        if crate::signals::hold_for_core(me) {
+        if !cfg!(feature = "break-core-stop-retry") && crate::signals::hold_for_core(me) {
             asked = 0;
         }
         let mut waiting = false;

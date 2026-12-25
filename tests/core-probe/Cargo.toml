@@ -15,12 +15,16 @@ bench = false
 
 [dependencies]
 posix-crt = { path = "../../lib/posix-crt" }
-posix-abi = { path = "../../lib/posix-abi" }
+# change-probe: the hooks that hold an exec and the end of a fork while a
+# thread crashes.
+posix-abi = { path = "../../lib/posix-abi", features = ["change-probe"] }
 posix-sync = { path = "../../lib/posix-sync" }
 rt = { path = "../../lib/rt" }
 
 [features]
 break-core-no-wait = ["posix-abi/break-core-no-wait"]
+break-core-stop-scan = ["posix-abi/break-core-stop-scan"]
+break-core-stop-retry = ["posix-abi/break-core-stop-retry"]
 # The data file service at /data, as libc.so has it (tools/layer-features.txt).
 data = ["posix-crt/data", "posix-crt/layer"]
 # A core holds the thread that died alone: the probe must see the other

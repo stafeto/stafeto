@@ -62,3 +62,4 @@ Once the other threads stand, a dumper above the usual level lowers itself to it
 - A stack that overflows leaves a core only when the program handles the signal on a stack of its own (`sigaltstack`) and returns into the fault with the default action back: without one the frame of the signal entry has no room.
 - A crash inside a critical section of the layer leaves none, and neither does one whose heap lock is held by a thread that does not answer.
 - A thread that does not answer within a second has zero registers in the core.
+- So has a thread that an exec or a fork of another thread had parked when the crash came, unless that stop ends within the second: a parked thread takes no entry.

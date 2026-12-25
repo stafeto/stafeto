@@ -1650,6 +1650,10 @@ pub(crate) fn stop_others() -> Result<(), i32> {
     let mut asked = 0u64;
     let mut short_wait = 0u64;
     loop {
+        #[cfg(feature = "break-core-stop-scan")]
+        stand_if_dumping();
+        #[cfg(feature = "change-probe")]
+        races::run(&races::BEFORE_SCAN);
         let mut waiting = false;
         // Whether a thread the stopper waits for is not merely on its way
         // into its park.
@@ -1721,10 +1725,8 @@ pub(crate) fn stop_others() -> Result<(), i32> {
         });
         // Another thread takes a core while this one stops the process. The
         // look comes after the scan: a dumper that waits counts as stopped.
-        if crate::coredump::active() {
-            // SAFETY: no frame of an entry: the context is taken here.
-            unsafe { crate::coredump::stand(core::ptr::null()) };
-        }
+        #[cfg(not(feature = "break-core-stop-scan"))]
+        stand_if_dumping();
         if !waiting {
             break;
         }
@@ -1798,6 +1800,8 @@ pub(crate) fn resume_others() {
                     let _ = sys::notify(&Handle::<Channel>::borrowed(rt::abi::Handle(raw)), 1);
                 }
             }
+            #[cfg(feature = "change-probe")]
+            races::run(&races::BEFORE_RELEASE);
         },
         |stopper| {
             if stopper != 0 {
@@ -1996,6 +2000,47 @@ fn park_entry(native: *const upcall::Context) {
         // whatever it interrupts permits their return; with a deferral held
         // a pending request enters only when the deferral ends.
         let _ = unsafe { upcall::enable() };
+    }
+}
+
+/// Stands for the core of another thread, if one is being taken.
+fn stand_if_dumping() {
+    if crate::coredump::active() {
+        // SAFETY: no frame of an entry: the context is taken here.
+        unsafe { crate::coredump::stand(core::ptr::null()) };
+    }
+}
+
+/// Places where a probe holds a stop of the process while another thread
+/// crashes (tests/core-probe). Each hook runs once.
+#[cfg(feature = "change-probe")]
+pub mod races {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    /// In `stop_others`, before its scan of the threads.
+    pub(super) static BEFORE_SCAN: AtomicUsize = AtomicUsize::new(0);
+    /// In `resume_others`, after the wake and before the stop is released.
+    pub(super) static BEFORE_RELEASE: AtomicUsize = AtomicUsize::new(0);
+
+    pub fn before_scan(hook: extern "C" fn()) {
+        BEFORE_SCAN.store(hook as usize, Ordering::Release);
+    }
+
+    pub fn before_release(hook: extern "C" fn()) {
+        BEFORE_RELEASE.store(hook as usize, Ordering::Release);
+    }
+
+    /// Whether a thread takes a core now.
+    pub fn dumping() -> bool {
+        crate::coredump::active()
+    }
+
+    pub(super) fn run(slot: &AtomicUsize) {
+        let hook = slot.swap(0, Ordering::AcqRel);
+        if hook != 0 {
+            // SAFETY: the setters store this signature alone.
+            unsafe { core::mem::transmute::<usize, extern "C" fn()>(hook)() };
+        }
     }
 }
 
