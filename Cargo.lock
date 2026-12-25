@@ -2355,6 +2355,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "smp-speedup"
+version = "0.1.0"
+dependencies = [
+ "posix-crt",
+]
+
+[[package]]
 name = "sporadic-probe"
 version = "0.1.0"
 dependencies = [
