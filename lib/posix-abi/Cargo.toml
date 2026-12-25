@@ -195,6 +195,9 @@ rtbench-marks = ["rt/count-calls"]
 # A hook of the probes at each Step of a Change job (`change::probe_hook`):
 # the probe forks in the middle of an operation (tests/posix-procs).
 change-probe = []
+# Deliberate breakage: the stop of a fork or an exec reads a thread before it
+# asks for the thread's entry (posix-procs, the role forkstop).
+break-fork-late-ask = []
 # Exact reply-loss and lifecycle hooks in the dedicated lifetime image.
 close-probe = []
 lock-probe = []

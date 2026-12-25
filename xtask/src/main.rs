@@ -1070,6 +1070,13 @@ const POSIX_FREE_BREAK_PROGRAMS: [ImageProgram; 10] = {
     programs[3].3 = &["break-child-free"];
     programs
 };
+/// `posix-procs fork-stop-break`: the stop of a fork reads a thread before it asks for the
+/// thread's entry.
+const POSIX_FORK_STOP_BREAK_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_PROCS_PROGRAMS;
+    programs[5].3 = &["pending-open", "names-probe", "break-fork-late-ask"];
+    programs
+};
 const POSIX_NATIVE_SCOPE_PROGRAMS: [ImageProgram; 11] = {
     let mut programs = [POSIX_PROCS_PROGRAMS[0]; 11];
     let mut index = 0;
@@ -3368,6 +3375,9 @@ commands:
             boot image and from files through the process service
   posix-procs free         the `free` level of a record at its children of fork and spawn
                            and at its new images, and the break that passes none
+  posix-procs fork-stop-break
+                           the probe on a layer whose stop of a fork reads a thread
+                           before it asks for the entry
   posix-procs kept-break   the probe on a process service that keeps one handle of
                            each child: the pool check after the second crowd fails
   posix-jobs  check STOP/CONT wait reports, masks, directed signals and orphans
@@ -4227,6 +4237,9 @@ fn main() {
             qemu::machine(named.as_ref()).and_then(|machine| {
                 if args[1..] == ["kept-break"] {
                     return posix_procs_kept_break(machine);
+                }
+                if args[1..] == ["fork-stop-break"] {
+                    return posix_procs_fork_stop_break(machine);
                 }
                 if args[1..] == ["free"] {
                     return posix_procs_free(machine);
@@ -10027,7 +10040,7 @@ fn posix_procs_count(args: &[String]) -> Result<usize, String> {
             .ok()
             .filter(|count| (1..=50).contains(count))
             .ok_or_else(|| "posix-procs --repeat expects 1..50".into()),
-        _ => Err("usage: posix-procs [--repeat N | kept-break]".into()),
+        _ => Err("usage: posix-procs [--repeat N | kept-break | fork-stop-break]".into()),
     }
 }
 
@@ -10054,6 +10067,33 @@ fn posix_procs_kept_break(machine: &qemu::Machine) -> Result<(), String> {
     let outcome = run.stop();
     symbolize::backtrace(&outcome.lines, &kernel.elf);
     failed.map(|_| println!("posix-procs kept-break: break-child-kept is caught"))
+}
+
+/// `cargo xtask posix-procs fork-stop-break`: on two CPUs, a stop that reads a waiter before it
+/// asks for the waiter's entry leaves the child of the fork on a held lock of the layer; the role
+/// forkstop finds it (`break-fork-late-ask`, #1289).
+fn posix_procs_fork_stop_break(machine: &qemu::Machine) -> Result<(), String> {
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    let kernel = probe_kernel(&POSIX_FORK_STOP_BREAK_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-posix-procs-fork-stop.img",
+        &POSIX_FORK_STOP_BREAK_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    qemu::on_cpus(2, || {
+        let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+        cmd.args(qemu::HEADLESS);
+        let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+        let failed = run.expect_line(
+            "the child of the fork to stand on a held lock",
+            |line| line == "posix-procs: fork stop: the child stands on a held lock",
+            PROCS_TIMEOUT,
+        );
+        let outcome = run.stop();
+        symbolize::backtrace(&outcome.lines, &kernel.elf);
+        failed.map(|_| println!("posix-procs fork-stop-break: break-fork-late-ask is caught"))
+    })
 }
 
 /// `cargo xtask posix-procs free`: the `free` level of a record holds its threads, those of its
@@ -14686,6 +14726,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
             posix_procs_kept_break(&qemu::VIRT)
         }),
         job("posix-procs free", || posix_procs_free(&qemu::VIRT)),
+        job("posix-procs fork-stop-break", || {
+            posix_procs_fork_stop_break(&qemu::VIRT)
+        }),
         // The probes of faults, signals and mprotect on the Cortex-A53 with
         // the kernel entered at EL2, as on the PinePhone.
         job("posix-procs EL2", || posix_procs_probe(&qemu::VIRT_EL2)),
@@ -19489,6 +19532,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "posix-shared-probe/input-probe",
     "posix-process-service/adoption-refusals",
     "posix-process-service/break-child-kept",
+    "posix-abi/break-fork-late-ask",
     "posix-abi/rtbench",
     "init/cost",
     "netd/profile",
