@@ -14,6 +14,15 @@ pub fn current_el() -> u64 {
     (v >> 2) & 3
 }
 
+/// CNTVCT_EL0, the counter every stamp of the boot timeline is in (`cargo xtask
+/// boot-timeline`): the kernel and the programs read the same one.
+pub fn cntvct() -> u64 {
+    let v: u64;
+    // SAFETY: reads a system register; the ISB keeps the read in its place.
+    unsafe { asm!("isb", "mrs {}, cntvct_el0", out(reg) v, options(nostack, preserves_flags)) };
+    v
+}
+
 pub fn mpidr() -> u64 {
     let v: u64;
     // SAFETY: reads a system register.

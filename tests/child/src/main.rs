@@ -46,7 +46,7 @@ static HELD: [AtomicU64; HELD_MAX] = [const { AtomicU64::new(0) }; HELD_MAX];
 static STACKS: [Stack<8192>; 2] = [const { Stack::new() }; 2];
 
 /// The stacks of the spinning threads of Role::SmpSpin, which call nothing.
-static SPIN_STACKS: [Stack<512>; 3] = [const { Stack::new() }; 3];
+static SPIN_STACKS: [Stack<512>; 7] = [const { Stack::new() }; 7];
 
 /// The role of the start data with its words and the handles that came
 /// under child::NAMES. The child holds the handles until it ends; the
@@ -262,7 +262,7 @@ fn run(s: &Start) -> u64 {
         Role::Greedy => greedy(s, a[0], a[1], a[2], a[3] as usize),
         Role::SmpTimed => smp_timed(s, a[0] as usize, a[1] as u8, a[2] as usize),
         Role::AsidPage => asid_page(s, a[0], a[1], a[2] != 0),
-        Role::UnmapAcross => unmap_across(s, a[0] as u8),
+        Role::UnmapAcross => unmap_across(s, a[0] as u8, a[1]),
         Role::Wfi => {
             let at = mark(FAULT_AT).as_ptr();
             // SAFETY: the instruction is the fault the role exists for; its
@@ -565,7 +565,7 @@ extern "C" fn buffer_then_exit(_: u64) -> ! {
 /// Role::SmpSpin.
 fn smp_spin(s: &Start, cpus: usize, priority: u8) -> u64 {
     let own = Handle::<Process>::borrowed(s.handles[0]);
-    for cpu in 1..cpus.min(4) {
+    for cpu in 1..cpus.min(8) {
         let mut x = [0; 10];
         x[0] = own.raw().0;
         x[1] = spinner as *const () as u64;
@@ -699,7 +699,7 @@ const TIMED_STACK: usize = 2 * PAGE as usize;
 /// Role::SmpTimed.
 fn smp_timed(s: &Start, threads: usize, priority: u8, cpus: usize) -> u64 {
     let own = Handle::<Process>::borrowed(s.handles[0]);
-    if threads > 8 || !(2..=4).contains(&cpus) {
+    if threads > 8 || !(2..=8).contains(&cpus) {
         return FAILED;
     }
     let Ok(stacks) = sys::mem_create(threads as u64 * TIMED_STACK as u64) else {
@@ -793,7 +793,7 @@ fn asid_page(s: &Start, seed: u64, rounds: u64, wait: bool) -> u64 {
     0
 }
 
-/// Role::UnmapAcross: the reader on CPU 1.
+/// Role::UnmapAcross: the reader on the CPU the parent names.
 extern "C" fn page_reader(_: u64) -> ! {
     let reads = mark(HELPER);
     loop {
@@ -805,7 +805,7 @@ extern "C" fn page_reader(_: u64) -> ! {
 }
 
 /// Role::UnmapAcross.
-fn unmap_across(s: &Start, priority: u8) -> u64 {
+fn unmap_across(s: &Start, priority: u8, cpu: u64) -> u64 {
     let Some((own, at)) = own_page(s) else {
         return FAILED;
     };
@@ -816,7 +816,7 @@ fn unmap_across(s: &Start, priority: u8) -> u64 {
     x[1] = page_reader as *const () as u64;
     x[2] = SPIN_STACKS[0].top() as u64;
     x[4] = priority.into();
-    x[5] = Policy::Fifo as u64 | (2 << abi::THREAD_CPU_SHIFT);
+    x[5] = Policy::Fifo as u64 | ((cpu + 1) << abi::THREAD_CPU_SHIFT);
     x[6] = buffer(1) as u64;
     // SAFETY: the thread has a stack of its own, which nothing else uses.
     let after = unsafe { sys::raw::<{ Call::ThreadCreate.number() }>(x) };

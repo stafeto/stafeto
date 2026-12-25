@@ -483,6 +483,14 @@ pub fn net(forwards: &[Forward]) -> Vec<String> {
     )
 }
 
+/// `net`'s device on a user network with `restrict=on`, whose DHCP answer names no router and no
+/// name server, as the answer of a direct cable may. Connections through `forwards` come in.
+pub fn net_restricted(forwards: &[Forward]) -> Vec<String> {
+    let mut args = net(forwards);
+    args[1] += ",restrict=on";
+    args
+}
+
 /// The network device of the service on machine `m`: `net`'s, or on a
 /// machine with an ITS a modern virtio-net-pci at device 2 of bus 0
 /// (`virtio_pci::qemu::NET`) with three vectors of MSI-X, one a queue and
@@ -920,7 +928,7 @@ impl Run {
     }
 
     /// `start`, with each line echoed to `echo`.
-    fn start_with(
+    pub(crate) fn start_with(
         mut cmd: Command,
         input: Input,
         echo: Box<dyn FnMut(&str)>,

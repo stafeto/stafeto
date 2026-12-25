@@ -100,6 +100,8 @@ plugin and checks that `kernel_main` is in the trace.
 
 ## The computed bound
 
+<!-- claim:kernel-static -->
+
 `cargo xtask wcet bound` computes, for each system call and for the interrupt
 paths, the longest path in instructions from the control-flow graph of the
 kernel's basic blocks and its call graph, and sets it against the longest

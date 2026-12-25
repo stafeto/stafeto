@@ -102,6 +102,11 @@ break-stack-sum-ignored = []
 break-zc-complete-any = []
 break-zc-reset-early = []
 break-zc-checks-twice = []
+# The switch reads `consumer_idle` with no full barrier before it (stafeto#786): a consumer that
+# goes to sleep at that moment may get no wake and sleeps to its deadline. Only a real machine
+# with several CPUs can show it (`cargo xtask aws image --all-cpus --break-idle-fence`), so no
+# host test fails with it.
+break-idle-no-fence = []
 # The ring of a consumer holds 32 frames at the device (the switch runs its pass again and again while frames wait for a completion).
 break-zc-fly-small = []
 break-zc-pad-wait = []

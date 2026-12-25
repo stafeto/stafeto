@@ -45,6 +45,19 @@ pub struct Counted {
     pub most_takes: u64,
 }
 
+/// The counters of one CPU in a line of the kernel built with `smp-measure`: the CPU, then
+/// its kernel time, longest entry, takes of `OBJ`, wait and longest wait.
+pub(crate) fn parse_cpu_line(line: &str) -> Option<(usize, [u64; 5])> {
+    // `2: entries 5, kernel 100 ticks, longest entry 9, OBJ taken 4 times,
+    // wait 3 ticks, longest wait 2`
+    let rest = line.trim().strip_prefix("smp-measure cpu ")?;
+    let n: Vec<u64> = rest
+        .split(|c: char| !c.is_ascii_digit())
+        .filter_map(|w| w.parse().ok())
+        .collect();
+    (n.len() == 7).then(|| (n[0] as usize, [n[2], n[3], n[4], n[5], n[6]]))
+}
+
 /// The rows of a run, each storm row with what the kernel counted for it.
 pub fn parse(lines: &[String]) -> (Vec<Row>, Vec<Counted>) {
     let mut rows = Vec::new();
@@ -77,21 +90,11 @@ pub fn parse(lines: &[String]) -> (Vec<Row>, Vec<Counted>) {
             if name.contains("under a storm") {
                 storms.push(std::mem::take(&mut pending));
             }
-        } else if let Some(rest) = line.strip_prefix("smp-measure cpu ") {
-            // `2: entries 5, kernel 100 ticks, longest entry 9, OBJ taken 4 times,
-            // wait 3 ticks, longest wait 2`
-            let words: Vec<&str> = rest
-                .split(|c: char| !c.is_ascii_digit())
-                .filter(|w| !w.is_empty())
-                .collect();
-            let n: Vec<u64> = words.iter().filter_map(|w| w.parse().ok()).collect();
-            if n.len() == 7 {
-                let at = n[0] as usize;
-                if pending.cpus.len() <= at {
-                    pending.cpus.resize(at + 1, [0; 5]);
-                }
-                pending.cpus[at] = [n[2], n[3], n[4], n[5], n[6]];
+        } else if let Some((at, row)) = parse_cpu_line(line) {
+            if pending.cpus.len() <= at {
+                pending.cpus.resize(at + 1, [0; 5]);
             }
+            pending.cpus[at] = row;
         } else if let Some(rest) = line.strip_prefix("smp-measure OBJ takes in a stretch ") {
             // `0=12 1=300 3=900`: the longest stretch by count of takes.
             pending.most_takes = rest

@@ -89,6 +89,13 @@ table-ceiling = []
 # abi::INIT_END_OFF or abi::INIT_END_RESET, and the kernel powers off or resets the machine.
 end-off = []
 end-reset = []
+# The probes of the kernel's watchdog over init (xtask watchdog): init arms it with 1 s and then
+# hangs, panics or exits with abi::INIT_END_OFF; end-panic exits with 1 without arming.
+wdog-arm-hang = []
+wdog-arm-panic = []
+wdog-arm-off = []
+wdog-arm-block = []
+end-panic = []
 # The probe of the stop of the system on the NVMe machine with edk2 (xtask nvme-persist shutdown): a stand-in
 # for the power button's service asks init to stop the system; build it with nvme-store.
 table-shutdown = []
@@ -130,6 +137,9 @@ break-small-ring = ["uart-mirror", "trace/break-small-ring"]
 mirror-probe = ["uart-mirror"]
 break-mirror-write = ["mirror-probe"]
 table-aws-qemu = []
+# `all-cpus`: the image of the runs on 1 to 8 cores (`cargo xtask aws image --all-cpus`): the shell
+# and its processes on every CPU that is up, and a place of the grant of nginx-fast for each.
+all-cpus = []
 # The shell on a Raspberry Pi 5 (table/pi5.rs).
 table-pi5 = []
 # The table of the Raspberry Pi 5 on QEMU's virt machine: its console and no watchdog window.
@@ -314,6 +324,10 @@ table-net-traced = []
 table-net-relay = []
 # The same with the live exporter `traced` as well (xtask net-cwrelay, the run of the real `traced`).
 table-net-relay-traced = []
+# The debug image of EC2 that sends spans to CloudWatch (`cargo xtask aws image --otel`): the
+# tables of EC2 get the record of `traced`, one above the limit of the other images, and init
+# carries the mark `stafeto-debug-otel`. It goes with `layered-root`.
+aws-otel = ["trace", "live-ring", "layered-root"]
 live-ring = ["trace", "dep:trace"]
 break-live-write = ["live-ring"]
 # `break-relay-write`: the buffer of the hand-off of spans is mapped for writing in `cwrelay`, which

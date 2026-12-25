@@ -33,8 +33,8 @@ import re
 import shutil
 import subprocess
 import tarfile
-from urllib.request import urlopen
 
+import netfetch
 import pkgdesc
 
 
@@ -218,13 +218,10 @@ def fetch(work: Path, name: str, suffix: str = "") -> Path:
         return source
     directory.mkdir(parents=True, exist_ok=True)
     archive.parent.mkdir(parents=True, exist_ok=True)
-    if not archive.exists():
-        with urlopen(url) as response:
-            archive.write_bytes(response.read())
+    # `expected` is the sum of the tar inside.
+    netfetch.download(url, archive,
+                      check=lambda file: sha256(unpack(file.read_bytes(), url)).hexdigest() == expected)
     tar = unpack(archive.read_bytes(), url)
-    if sha256(tar).hexdigest() != expected:
-        archive.unlink()
-        raise SystemExit(f"the archive of {name} has an unexpected SHA-256")
     staging = directory / ("staging" + suffix)
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir()

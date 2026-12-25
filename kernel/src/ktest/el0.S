@@ -609,6 +609,22 @@ el0_send:
     svc     #CALL_SEND
     svc     #SVC_DONE
 
+// receive(x0 channel, 0), then spins x1 counter ticks with the message kept
+// and unanswered, then ends. x0 keeps the receive's result.
+.global el0_receive_then_spin
+el0_receive_then_spin:
+    mov     x19, x1
+    mov     x1, #0
+    svc     #CALL_RECEIVE
+    isb
+    mrs     x5, cntvct_el0
+    add     x5, x5, x19
+1:  isb
+    mrs     x6, cntvct_el0
+    cmp     x6, x5
+    b.lo    1b
+    svc     #SVC_DONE
+
 // A service of one request: receive(x0 channel, 0), the message kept in
 // x19-x29 (x1-x11 of the result: the description, the data, the label
 // and the token), then reply with the token, the request's description

@@ -225,6 +225,13 @@ break-dma-pin-no-ref = []
 break-dma-pin-window = []
 # A second pin of one object is taken (the same test).
 break-dma-pin-twice = []
+# Memory freed after a process passed its stage Quota stays in its account
+# until its shell goes (xtask quota-refund): the test
+# memory_freed_after_the_quota_stage_reaches_the_parent must fail.
+break-refund-after-quota = []
+# A late refund reaches the parent twice (the same command): the parent's account runs below
+# zero in parent_quota_stage_sees_children_done, where the kernel stops.
+break-refund-twice = ["kcore/break-refund-twice"]
 # The handle of a lazy object has the rights of an eager one, a lazy object maps into another
 # process, a touch resolves in a mapping with no access (xtask lazy-kernel): the tests
 # a_lazy_object_stays_with_its_payer_and_never_runs and
@@ -301,3 +308,26 @@ break-pc-catch-up = ["stamps-pc", "kcore/break-pc-catch-up"]
 break-pc-address = ["stamps-pc"]
 break-pc-text = []
 trace-test = ["ktest", "trace"]
+# Deliberate breaks of the watchdog over init (stafeto#998), for the probes
+# that must catch them (xtask watchdog-probe).
+break-watchdog-no-check = []
+break-watchdog-one-cpu = []
+break-watchdog-no-right = []
+break-watchdog-decide-only = []
+break-watchdog-panic-off = []
+break-watchdog-panic-reset = []
+break-watchdog-off-ignored = []
+break-watchdog-feed-ignored = ["kcore/break-watchdog-feed-ignored"]
+break-watchdog-no-suspect = ["kcore/break-watchdog-no-suspect"]
+break-watchdog-no-last = ["kcore/break-watchdog-no-last"]
+break-watchdog-feed-revives = ["kcore/break-watchdog-feed-revives"]
+break-watchdog-no-decide = []
+break-watchdog-second-resets = []
+wdog-second-panic = []
+# With wdog-second-panic: the first report starts with an exception of the
+# kernel; the break swaps PANICKING before the report has an owner.
+wdog-exception-report = []
+break-watchdog-panicking-first = []
+# The probe of a report that sticks: the panic of an armed kernel stops before
+# its first line (xtask watchdog-probe).
+wdog-stuck-report = []

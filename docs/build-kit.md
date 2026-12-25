@@ -36,15 +36,17 @@ Set `STAFETO_SERIES` to the major.minor of the destination system. The driver
 checks it against `kit/series` and the series in the Cargo config. The ABI of
 series 0.10 is frozen; for a kit made from a checkout, match the `commit` and
 `relibc` files with the guest build before using it. The first records the stafeto revision and the second the libc
-pin. Rust std links statically
-because it needs executable TLS. Dynamic C needs the guest's `/lib/ld.so` and
+pin. The kit links Rust programs statically. Dynamic C needs the guest's `/lib/ld.so` and
 `/lib/libc.so`. Keep the kit on PATH when moving a project.
 
 For an Autoconf project, run `CC=stafeto-cc AR=llvm-ar RANLIB=llvm-ranlib ./configure --host=aarch64-linux-musl --disable-shared`.
-The loader accepts fixed-address executables. PIE, static PIE, building shared
-libraries and dynamic executables with TLS are unsupported. Use `-static` for
-C programs with thread-local variables. Leave `RUSTFLAGS` unset: Cargo would
-drop the kit's flags and select Linux startup objects.
+The loader accepts fixed-address executables. PIE, static PIE and building
+shared libraries are unsupported. A dynamic program may have thread-local
+variables, aligned up to a page and 16 MiB at most; it needs a guest of
+series 1.0 or later. Every thread holds a copy of them: a template near 16 MiB
+takes about 4096 pages per thread, which the quota of a command does not
+cover. Leave `RUSTFLAGS` unset: Cargo would drop the kit's flags and select
+Linux startup objects.
 
 Programs for a Cortex-A53 need care: the prebuilt Rust `std` holds instruction
 pairs of the erratum 835769, which can give a wrong 64-bit multiply-accumulate

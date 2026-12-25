@@ -2,7 +2,7 @@
 
 The README gives the short picture; this page keeps the details of each part of the system and its known limits. The size of the kernel and the number of system calls are those of this tree. A measurement whose section names no step or date of its own is from `main` after #847 (3 December 2026). `cargo test -p xtask release_docs` holds the figures that this page shares with the README to each other and to the tree.
 
-**What the system claims.** It is soft real time with measured bounds: the bounds of the kernel and of the services come from measurement under `-icount` and on the machines below, and they are enforced in CI. It claims no hard real time and no proof of a worst-case time (`cargo xtask wcet` gives a first static estimate that is far above the measures, with loops that have no bound yet). SMP runs on up to 8 CPUs and is tested on 4 in QEMU. Nothing is claimed about network speed against Linux except the single measurement with its conditions in the section on the network. The series of packages 0.3 and 0.4 were last signed on 30 November 2026 and no fixes are backported to them.
+**What the system claims.** It is soft real time with measured bounds: the bounds of the kernel and of the services come from measurement under `-icount` and on the machines below, and they are enforced in CI. It claims no hard real time and no proof of a worst-case time (`cargo xtask wcet` gives a first static estimate that is far above the measures, with loops that have no bound yet). SMP runs on up to 8 CPUs and is tested on 4 in QEMU. Nothing is claimed about network speed against Linux except the single measurement with its conditions in the section on the network. The series of packages 0.3 and 0.4 were last signed on 30 November 2026 and no fixes are backported to them. <!-- claim:kernel-bound,kernel-static,hardware -->
 
 **Boot and machines.** The kernel boots as an arm64 Image from EL2 or EL1,
 turns on the MMU, reads the device tree and checks its boot image. It runs
@@ -19,7 +19,7 @@ on five kinds of machine:
 - a Raspberry Pi 5 on its four CPUs, experimental, with Ethernet and SSH
   (`docs/pi5-boot.md`).
 
-**Kernel.** 41 system calls, the same on every machine, over 64-bit handles
+**Kernel.** 42 system calls, the same on every machine, over 64-bit handles
 with rights: processes, threads, channels, sessions, timers, memory
 objects, device windows, interrupt bindings, MSI devices and time budgets. Synchronous requests and replies carry up to 1 KiB and
 four handles; a service runs at its client's priority under its own
@@ -32,7 +32,7 @@ is never writable and executable at once, and long operations run in
 bounded portions. Device interrupts reach drivers as notifications, and
 a driver gets contiguous, optionally uncached memory for DMA. The kernel
 drives no device with DMA. A fault ends only its own process. The kernel
-image is 233,477 bytes, as measured by `cargo xtask kernel-size`; it has no
+image is 237,573 bytes, as measured by `cargo xtask kernel-size`; it has no
 fixed size limit, and growth over the record fails the build. `cargo xtask build`
 prints the size and its difference from the record in `kernel/size.txt`, fails
 on a difference of more than 4 KiB either way, and fails when `.data` of the
@@ -139,7 +139,7 @@ PID and status to `sigwaitinfo`. Process groups and sessions follow
 the service itself plays. The clock service asks the process service for
 the effective UID before `clock_settime`. The C probe `posix-procs`,
 `cargo xtask process-steps` and `rtbench` rows S10 to S22 check it; on HVF a
-`posix_spawn` of a file takes 102 us p50 to the child's `main` and an
+`posix_spawn` of a file takes 102 us p50 to the child's `main` and an <!-- claim:posix-latency -->
 `exec` 113 us (10-minute run of 5c; 121 and 139 us in the run of 5d, at a
 host load of about 2).
 
@@ -239,7 +239,7 @@ another size). A thread that is to meet deadlines takes all its frames at once
 under `mlockall(MCL_FUTURE)` or with an explicit `SCHED_FIFO` or `SCHED_RR`
 policy, and a touch the quota cannot pay for is SIGBUS. The libuv work pool
 (four stacks of 8 MiB) and 16 Rust threads of 2 MiB run under the normal quota.
-One touch took a median of 208 ns on HVF and at most 15.8 us (one run). The
+One touch took a median of 208 ns on HVF and at most 15.8 us (one run). The <!-- claim:lazy-touch -->
 rules are in `docs/posix-coverage.md`. The build kit
 (`stafeto-<version>-build-kit.tar.xz`, `docs/build-kit.md`) builds C programs
 with `stafeto-cc` and Rust programs for `aarch64-unknown-linux-musl` against the

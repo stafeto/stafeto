@@ -105,6 +105,10 @@ break-budget-keep-slot = []
 break-budget-no-free = []
 # Deliberate breakage: a peek of another CPU's log ring leaves the `seen` cursor.
 break-log-seen = []
+# A late refund of a closed quota reaches the parent without counting as
+# returned, so the parent gets it again (xtask quota-refund, and the Kani
+# proof refund_through_conserves).
+break-refund-twice = []
 break-budget-child-free = []
 break-budget-forgive-overrun = []
 break-budget-skip-boosted = []
@@ -123,3 +127,13 @@ break-budget-exit-no-charge = []
 break-budget-exit-forgets = []
 break-budget-event-keeps-level = []
 break-budget-early-replenish = []
+# Deliberate breaks of the watchdog over init, for the tests that must catch
+# them (xtask watchdog-probe): a feed after the arming that is dropped, no
+# quarter for a first expiry, and no silent reset after a report that stuck.
+break-watchdog-feed-ignored = []
+break-watchdog-no-suspect = []
+break-watchdog-no-last = []
+break-watchdog-feed-revives = []
+break-watchdog-panic-extends = []
+break-watchdog-lost-feed = []
+break-watchdog-two-reports = []

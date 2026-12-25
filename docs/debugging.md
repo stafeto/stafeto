@@ -95,7 +95,8 @@
    10 ms for the console's transmitter to go idle, and QEMU exits with
    status 0, at a panic, `init`'s end among them, at `init`'s exit with
    `abi::INIT_END_OFF`, and at the end of the
-   kernel tests, which print `TESTS DONE total=N failed=M` first. The normal build does
+   kernel tests, which print `TESTS DONE total=N failed=M` first. Once the watchdog over init
+   is armed (below) a panic ends with `SYSTEM_RESET`. The normal build does
    not end: `init` lives on with the UART driver and the shell, and xtask
    stops a boot on the shell's line
    `shell: connected to uart; type help for the commands`, and talks to
@@ -123,6 +124,16 @@
    saves the kernel's image with its log into `ram.bin` in QEMU's
    working directory. xtask reads the records out of such a file
    (`xtask/src/ring.rs`) and does so in its check of the ELF boot.
+
+## The kernel's watchdog over init
+
+The call `watchdog(resource, period_ns)` needs the right `WATCHDOG` of the system resource, which is the right to reset the machine; `init` alone holds it, and the copies of the resource it hands out leave it out. A period is 1 to 60 seconds. The first call arms the watchdog and each call feeds it; no call disarms it. A call that answers WOULD_BLOCK stored nothing and is made again. No image arms it yet (stafeto#998, step 1).
+
+A period without a feed gets a quarter more, so that a jump of the counter does not reset a sound machine. The next expiry prints `stafeto: watchdog: no feed for N ms, resetting` and asks PSCI `SYSTEM_RESET`. If another quarter passes, because the report stuck, a CPU resets without printing. Every CPU looks at the deadline in its timer interrupt. From the arming on, a panic ends in a reset (`INIT_END_OFF` still powers off), and a panic inside a panic on the same CPU resets without a report. Another CPU that panics, during the report of a panic or of an exception of the kernel, waits for the first report, and ends it by the deadline if it sticks. The deadline is kept with up to 3 ticks of the counter of error. `stafeto.watchdog=off` on the kernel's command line takes the call and arms nothing.
+
+Out of its reach: a hang before the first call; every CPU stuck with interrupts masked, or the single CPU of a one-CPU machine; a CPU that has run no thread since the arming, which looks only after its first scheduling decision; a kernel whose timer path is broken. A board's hardware watchdog covers these.
+
+`cargo xtask watchdog` runs the probes on QEMU, and `cargo xtask watchdog breaks` checks that each planted break fails its probe or kernel test.
 
 ## A service is reported silent
 
@@ -275,7 +286,9 @@ A pull request is a short tier, and the merge batch (`merge-batch-*`, the merge 
 
 The deliberate breaks (`BREAK_FAMILIES`) run for a family when a changed path is one of its own, on the request and in the batch alike; a change of `xtask/`, `tools/` or the workflow reaches every break. The jobs of the matrix receive the choice as `CI_BREAK_FAMILIES` and print the break probes they left out (`BREAKS skipped`). The merge queue and the requests of a merge batch pass `--groups-full`: every group and job, and the breaks of the features their paths can reach. A merge into main starts no run of its own (the batch before it ran on the same tree); the nightly run calls this workflow on main with `--full` (every group, job and break), and a push to a `release-*` branch runs it in full. The matrix starts the longest shares first. `ci` accepts a `skipped` job on a short request only. A change that cannot be read (the base is not fetched) is a full run. The host test `the_merged_requests_of_21_december_cost_less_under_the_short_tier` runs the map over the 29 requests merged on 21 December (`xtask/ci-scope-fixtures.txt`) and prints what each would have cost.
 
-The groups hand the build to each other as the artifact `ci-build-tree` of the run (a tar compressed with zstd of `~/.cargo/registry`, `~/.cargo/git`, `~/.rustup/toolchains` and `target`, kept 2 days; the action `.github/actions/fetch-build` unpacks it; the registry cache stays in, because Cargo downloads every crate again without it). "Re-run failed jobs" finds the artifact for as long as it lives. A download has five minutes and three tries (the first two read the artifact in eight ranges at once, `.github/actions/fetch-build/parts.sh`, the last as one stream), and the archive is read to its end before it is unpacked. When none succeeds the job stops with `the build of this run did not download: use Re-run failed jobs, or Re-run all jobs when the artifact expired`, and no test job builds anything. The job `build` starts from a cache that `.github/workflows/build-cache.yml` saves on main (about 2.9 GiB); pull requests and merge queue runs only restore it and hand their build on by the artifact. That workflow runs on every merge into main and builds only when the key is new: the toolchain, `Cargo.lock`, the build scripts, the version of clang and the sources of the C packages. It builds from an empty tree. A request that changes one of these finds the newest older cache, and the stamps of the build scripts decide what is built again: a new pin of relibc builds relibc and everything that links it, about 20 minutes. The workflow also runs on `merge_group`, so that the merge queue of GitHub can run `ci` on a group of requests.
+The groups hand the build to each other as the artifact `ci-build-tree` of the run (a tar compressed with zstd of `~/.cargo/registry`, `~/.cargo/git`, `~/.rustup/toolchains` and `target`, kept 2 days; the action `.github/actions/fetch-build` unpacks it; the registry cache stays in, because Cargo downloads every crate again without it). "Re-run failed jobs" finds the artifact for as long as it lives. A download has five minutes and three tries (`.github/actions/fetch-build/download.sh`: the first two read the artifact in eight ranges at once, `parts.sh`, the last as one stream), and the archive is read to its end before it is used. A share of `ci` starts it in the background before it installs its packages.
+
+The job `build` gives every tracked file and directory of its checkout one date before it compiles, and each share sets the same date on its own checkout (`.github/actions/fetch-build/date.sh`), so that Cargo takes the restored build as fresh. The directories matter: a build script that watches one (`lib/datafs` watches `csrc`) reads its date, and a checkout makes it new. When none succeeds the job stops with `the build of this run did not download: use Re-run failed jobs, or Re-run all jobs when the artifact expired`, and no test job builds anything. The job `build` starts from a cache that `.github/workflows/build-cache.yml` saves on main (about 2.9 GiB); pull requests and merge queue runs only restore it and hand their build on by the artifact. That workflow runs on every merge into main and builds only when the key is new: the toolchain, `Cargo.lock`, the build scripts, the version of clang and the sources of the C packages. It builds from an empty tree. A request that changes one of these finds the newest older cache, and the stamps of the build scripts decide what is built again: a new pin of relibc builds relibc and everything that links it, about 20 minutes. The workflow also runs on `merge_group`, so that the merge queue of GitHub can run `ci` on a group of requests.
 
 ## The groups of ci and the nightly run
 
@@ -285,7 +298,7 @@ The groups hand the build to each other as the artifact `ci-build-tree` of the r
 
 `cargo xtask ci` with no `--group` runs the whole request on one machine, as the groups do on GitHub, with one pool of guests. The builds that every probe needs run first, one after the other. Then the pool starts: every probe of the first lane, the boots of os-test and of Open POSIX, `--jobs` guests at a time (6 by default, the width measured clean on 13 December; 8 gained 2 % over 6), the longest first by `WEIGHTS`. Beside the pool runs the stream of the host in the background class of macOS (the efficiency cores): the host steps, the builds of packages (the games, the LVGL reference, dEQP, Wayland), `nginx-bench images` and the host tests of `budget-breaks`. A probe that links a package builds it itself and waits when the stream is at it. When the pool and the stream have ended, the lanes of the probes that judge the host's time follow, as in a group: the `HEAVY` probes (the same width as the pool), then the `TIMING` probes and the share probe of `budget-breaks unbound`, at most 3 at a time, then the `SOLO` probes one at a time with the second run of each `Timing` probe that failed on time. The last steps write the measures and judge the S5x rows of HVF alone.
 
-`budget-breaks` is nine jobs, one for each part (`budget_hog::PARTS`): the breaks that boot a guest run in the pool, the host tests of kcore, init and netd run in the stream, and the share probe with no budget bound runs in the quiet lane. `cargo xtask budget-breaks` still runs all nine in turn. The summary of a full run keeps the table of steps and adds the seconds of each phase (`build`, `pool`, `host stream`, `quiet lanes`, `measures and S5x`).
+`budget-breaks` is ten jobs, one for each part (`budget_hog::PARTS`): the breaks that boot a guest run in the pool, the two parts of the host tests of kcore, ramfs, init and netd run in the stream, and the share probe with no budget bound runs in the quiet lane. `cargo xtask budget-breaks` still runs all ten in turn. The summary of a full run keeps the table of steps and adds the seconds of each phase (`build`, `pool`, `host stream`, `quiet lanes`, `measures and S5x`).
 
 `cargo xtask ci --list-run` prints every step, probe and break that a full run executes, and `tests/ci/full-run.txt` pins that list: a host test fails when a probe, a break or a step comes or goes without the file. `cargo xtask ci --plan` prints the lanes of a full run with their weights and expected seconds.
 
@@ -439,7 +452,15 @@ The pid of the holder is checked for being alive and nothing else, so a recycled
 
 ## Probes on GitHub runners
 
-The workflow `.github/workflows/probe.yml` runs one `cargo xtask` command on the arm64 runners of GitHub, so that targeted probes run in parallel and leave the developer's machine alone. It starts only by hand, on the branch it is given, and the branch must carry the workflow file and `tools/probe-validate.sh`. The inputs are `command` (the words after `cargo xtask`), `env` (optional `NAME=value` words), `repeat` (1 to 5, default 1; a probe is repeated at most 5 times per run) and `timeout` (minutes for all runs together, 1 to 60, default 30). The text of the inputs may hold letters, digits, space and `- _ . , = /` and `:` only; the tests of that check are `bash tools/test_probe_validate.sh`.
+The workflow `.github/workflows/probe.yml` runs one command on the arm64 runners of GitHub (`cargo xtask`, `cargo test`, `cargo clippy` or `cargo kani`), so that targeted probes run in parallel and leave the developer's machine alone. It starts only by hand, on the branch it is given, and the branch must carry the workflow file and `tools/probe-validate.sh`. The inputs are `tool` (`xtask`, the default, `test`, `clippy` or `kani`), `command` (the words after `cargo <tool>`), `env` (optional `NAME=value` words), `repeat` (1 to 5, default 1; a probe is repeated at most 5 times per run) and `timeout` (minutes for all runs together, 1 to 60, default 30). The text of the inputs may hold letters, digits, space and `- _ . , = /` and `:` only; the tests of that check are `bash tools/test_probe_validate.sh`.
+
+With `tool` set to `test`, `clippy` or `kani` the job installs no QEMU and builds no guest, so the answer about one crate comes in a few minutes; `kani` installs the verifier first (docs/kani.md). The words of these three go to cargo itself, and the check refuses those that would make it run another program: `--config`, `+toolchain`, `-C` and `--codegen`, `-Z` (allowed for `kani`), a `--manifest-path` outside the tree, a `--solver` that names a binary and `--cbmc-args`. `env` may set none of the `CARGO_TARGET_*`, `CARGO_BUILD_*`, `CARGO_HOST_*`, `CARGO_ALIAS_*` and `RUSTDOC*` variables (`CARGO_TARGET_DIR` and `CARGO_BUILD_JOBS` are allowed). A test that needs what the guest build makes (libc.so for `lib/dynlink`) finds it only when the restored cache holds it.
+
+```sh
+gh workflow run probe.yml --ref my-branch -f tool=test -f command="-p kcore"
+gh workflow run probe.yml --ref my-branch -f tool=clippy -f command="-p xtask --all-targets -- -D warnings"
+gh workflow run probe.yml --ref my-branch -f tool=kani -f command="-p kcore --harness foreground_windows"
+```
 
 ```sh
 gh workflow run probe.yml --ref my-branch -f command="budget-breaks" -f repeat=3
@@ -448,7 +469,7 @@ gh run watch          # pick the run; follows it to the end
 gh run view --log     # the log; each run is a group, and the end has one line per run
 ```
 
-At most 25 runs of the workflow may start in 24 hours: the first step of the job counts them with the GitHub API (this run included) and fails the job when there are more, before anything is built (the organization was flagged as spam on 4 December 2026 after 3,530 runs in 50 days, so the cap is the guard against volume). To run a probe on GitHub instead of a Mac, where one guest lock serializes every emulator test, push the branch and start it with `gh workflow run probe.yml -R stafeto/stafeto --ref BRANCH -f command="layer-probe steps" -f repeat=5`, then follow it with `gh run watch -R stafeto/stafeto`. Start one probe at a time, with the repeats it needs and no more; a run that a second start cancels still counts.
+At most 60 runs of the workflow may start in 24 hours: the first step of the job counts them with the GitHub API (this run included) and fails the job when there are more, before anything is built (the organization was flagged as spam on 4 December 2026 after 3,530 runs in 50 days, so the cap is the guard against volume). A probe on GitHub runs beside the Mac, where one guest lock serializes every emulator test: push the branch and start it with `gh workflow run probe.yml -R stafeto/stafeto --ref BRANCH -f command="layer-probe steps" -f repeat=5`, then follow it with `gh run watch -R stafeto/stafeto`. Start one probe at a time, with the repeats it needs and no more; a run that a second start cancels still counts.
 
 The job restores the caches of `ci`, runs `cargo xtask ci --group build` (which builds what a cache lacks) and then the command `repeat` times. The summary prints `run N: ok` or `run N: FAILED` for each, and the job fails when any run failed. A failed job uploads the logs of `target` as the artefact `probe-logs`. A second start of the same command on the same branch cancels the first.
 
@@ -555,7 +576,7 @@ must reject the short suffix.
 
 ## Live OpenTelemetry export
 
-`traced` (services/traced, #952) posts spans of the kernel's IPC calls to a collector that the operator names, as OTLP/HTTP protobuf. It is off by default and acts like a debug probe on demand: an image has the program only when it was built for it (the kernel feature `stamps`, init's table `table-net-traced` and the service feature `trace` of init and of the process service, as `cargo xtask otel-live` builds them), and the program sends nothing until `/etc/otel.conf` names a collector. No image of a release has it.
+`traced` (services/traced, #952) posts spans of the kernel's IPC calls to a collector that the operator names, as OTLP/HTTP protobuf. It is off by default and acts like a debug probe on demand: an image has the program only when it was built for it (the kernel feature `stamps`, init's table `table-net-traced` and the service feature `trace` of init and of the process service, as `cargo xtask otel-live` builds them), and the program sends nothing until `/etc/otel.conf` names a collector. No image of a release has it. The debug image of EC2 that sends the spans to CloudWatch is `cargo xtask aws image --otel` (docs/aws-monitoring.md); there the program runs on CPU 1.
 
 ### Point a system at a collector
 

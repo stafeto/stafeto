@@ -45,6 +45,9 @@ stale-key = []
 # The first boot on a machine nobody can look at: x1 of the entry carries the
 # address of a byte 16550 for the stage marks of the kernel's feature of the same name.
 early-marks = []
+# Deliberate break of the boot timeline: the loader leaves out its stamp `files`, and
+# `cargo xtask boot-timeline break` must fail on the missing phase.
+break-no-stamp = []
 # Deliberate breaks (stafeto-design tasks/2026-11-12-aws-efi-loader.md, section 7).
 break-ebs-retry = []
 break-clean = []

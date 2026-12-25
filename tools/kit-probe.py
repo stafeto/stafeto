@@ -80,6 +80,7 @@ path = "align.rs"
                 ["stafeto-cc", "-static", "hello.c", "-o", "kit-static"],
                 ["stafeto-cc", "echo.c", "-o", "kit-echo"],
                 ["stafeto-cc", "-static", "tls-align.c", "-o", "kit-tls", "-lpthread"],
+                ["stafeto-cc", "tls-align.c", "-o", "kit-tls-dynamic"],
                 ["stafeto-cc", "-D_GNU_SOURCE", "-Wall", "-Werror", "math-gnu.c", "-o", "kit-math"],
                 ["stafeto-cc", "-std=c11", "-Wall", "-Werror", "math-c11.c", "-o", "kit-c11"],
                 ["cargo", "build", "--release", "--offline"]]
@@ -132,18 +133,16 @@ path = "align.rs"
                    cwd=work, env=env, input=(work / "hello.c").read_bytes(), check=True)
     for option in ("-pie", "-static-pie", "-shared"):
         refuse(["stafeto-cc", option, "hello.c"], "unsupported")
-    (work / "tls.c").write_text("_Thread_local volatile int x; int main(void) {return x;}\n")
-    refuse(["stafeto-cc", "tls.c"], "dynamic TLS")
     refuse([*commands[-1], "--bin", "kit-std"], "unset RUSTFLAGS", RUSTFLAGS="-Copt-level=1")
     refuse(commands[0], "requested ABI series 999.0", STAFETO_SERIES="999.0")
     for cmd in commands:
         subprocess.run([*prefix, *cmd], env=env, cwd=work, check=True)
     out = ROOT / "target/kit-probe"
     out.mkdir(exist_ok=True)
-    for name in ["kit-dynamic", "kit-static", "kit-echo", "kit-std", "kit-fmt", "kit-tls", "kit-align", "kit-math", "kit-c11"]:
+    for name in ["kit-dynamic", "kit-static", "kit-echo", "kit-std", "kit-fmt", "kit-tls", "kit-tls-dynamic", "kit-align", "kit-math", "kit-c11"]:
         binary = work / name if (work / name).exists() else work / "target" / TARGET / "release" / name
         elf = binary.read_bytes()
-        if (b"/lib/ld.so\0" in elf) != (name in ("kit-dynamic", "kit-echo", "kit-math", "kit-c11")):
+        if (b"/lib/ld.so\0" in elf) != (name in ("kit-dynamic", "kit-echo", "kit-math", "kit-c11", "kit-tls-dynamic")):
             raise SystemExit(f"{name}: wrong linkage")
         shutil.copyfile(binary, out / name)
 

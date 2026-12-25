@@ -51,6 +51,8 @@ steps = []
 # The deepest the loader's stack went, printed at the jump (xtask process-steps
 # and posix-so check it).
 stack-depth = []
+# Deliberate breakage (cargo xtask posix-so tls-break): libc.so's TLS over the program's.
+break-tls-library-base = ["dynlink/break-tls-library-base"]
 
 [dependencies]
 proto-clock = { path = "../../proto/clock" }
