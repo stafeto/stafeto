@@ -2945,11 +2945,15 @@ static int lapse_writer(void) {
  * the lapse (a quarter of a second), and the tail of the rewrite that stopped. The service copies
  * the tail in steps of 64 KiB, one after every job (issue 626, `lib/datafs/src/server/tail.rs`), and
  * the waiter for the file waits for all of them. The cost of a step with the jobs between steps:
- * 44 to 60 ms measured on a Mac with Apple silicon under QEMU; the bound is 100 ms. */
+ * 44 to 60 ms measured on a Mac with Apple silicon under QEMU; the bound is 100 ms. A slower host
+ * copies slower, so the share of the tail in the bound is also allowed `TAIL_FILLS` times the time
+ * the run took to write the file (issue 1299). On the arm64 runner of GitHub the wait after the gap
+ * was 5 times that time (1.3 s against 260 ms), so 12 leaves more than twice that. */
 #define LAPSE_GAP_MS 1000ULL
 #define LAPSE_LATE_MS 250ULL
 #define TAIL_STEP_MS 100ULL
 #define TAIL_STEPS_PER_MIB 16ULL
+#define TAIL_FILLS 12ULL
 #define LAPSE_BOUND_MS(tail_mib) (LAPSE_GAP_MS + LAPSE_LATE_MS + (tail_mib) * TAIL_STEPS_PER_MIB * TAIL_STEP_MS)
 
 /* The free space of /data in KiB, for the lines of the checks that write a lot. */
@@ -2960,7 +2964,8 @@ static unsigned long long free_kib(void) {
 }
 
 /* A writer stopped in the middle of a rewrite of a file of `prefill_mib` MiB (0: a file that grows):
- * another caller of the file waits for its lease, then for the work of its own job, up to `max_ms`. */
+ * another caller of the file waits for its lease, then for the work of its own job, up to `max_ms`,
+ * or the gap, the lateness and `TAIL_FILLS` times the writes of the file where that is longer. */
 static int lapse_rewrite(unsigned prefill_mib, unsigned long long max_ms) {
     /* A file a failed run left behind would fake a second failure (EEXIST). */
     unlink("/data/lapse");
@@ -2968,7 +2973,12 @@ static int lapse_rewrite(unsigned prefill_mib, unsigned long long max_ms) {
     int fd = open("/data/lapse", O_RDWR | O_CREAT | O_EXCL, 0644);
     DATA_CHECK(fd >= 0);
     fill_salt(big_buf, MIB, 42);
+    unsigned long long fill0 = now_ms();
     for (unsigned k = 0; k < prefill_mib; k++) DATA_CHECK(pwrite(fd, big_buf, MIB, (off_t)k * (off_t)MIB) == (ssize_t)MIB);
+    unsigned long long fill = now_ms() - fill0;
+    if (prefill_mib != 0) printf("posix-data: the file of %u MiB written in %llu ms\n", prefill_mib, fill);
+    unsigned long long scaled = LAPSE_GAP_MS + LAPSE_LATE_MS + TAIL_FILLS * fill;
+    if (prefill_mib != 0 && max_ms < scaled) max_ms = scaled;
     pid_t pid = fork();
     DATA_CHECK(pid >= 0);
     if (pid == 0) _exit(lapse_writer());
@@ -2999,7 +3009,8 @@ static int check_lapse(void) { return lapse_rewrite(0, 2500); }
 /* The known defect of issue 626: a stopped rewrite of a file that is filled already leaves a tail
  * of 1 to 2 MiB (the writer rewrites the first MiB of 2), and the waiter's job writes it out. The
  * service says the disk reads and writes of that job with the lapse (`lease lapse N`). The bound is
- * the gap and the tail at its dearest; it comes down when the copy goes in slices. */
+ * the gap and the tail at its dearest, scaled up on a slow host; it comes down when the copy goes in
+ * slices. */
 static int check_lapse_tail(void) { return lapse_rewrite(2, LAPSE_BOUND_MS(2)); }
 
 /* The vector forms of the lapse: a child calls writev or readv of 16 buffers of 64 KiB (1 MiB)

@@ -123,6 +123,11 @@ pub fn build_loader(features: &[&str]) -> Result<PathBuf, String> {
 /// The disk with the loader as the removable-media default, the kernel and
 /// the boot image of `a`.
 pub fn make_disk(loader: &Path, a: &Artifacts, out: &Path) -> Result<(), String> {
+    if crate::armed::arms(&a.boot_image) {
+        crate::armed::record(out);
+    } else {
+        crate::armed::reboots(out);
+    }
     let read = |p: &Path| std::fs::read(p).map_err(|e| format!("{}: {e}", p.display()));
     let (loader, kernel, image) = (read(loader)?, read(&a.image)?, read(&a.boot_image)?);
     efi_disk::build(
@@ -171,6 +176,7 @@ pub fn command_with_entropy(
     let vars = crate::target_dir().join(format!("efi-vars-{name}.fd"));
     std::fs::copy(&fw.vars, &vars).map_err(|e| format!("{}: {e}", vars.display()))?;
     let mut c = Command::new("qemu-system-aarch64");
+    crate::armed::keep_off(&mut c, disk);
     c.args([
         "-machine", m.machine, "-accel", m.accel, "-cpu", m.cpu, "-m", m.memory, "-smp", "2",
     ]);

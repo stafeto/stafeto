@@ -37,21 +37,20 @@ pub(crate) fn now_ns() -> u64 {
 /// The monotonic instant of an absolute deadline on `deadline.clock`; for
 /// CLOCK_REALTIME through the clock's anchor now, rechecked after it passed.
 fn absolute_target(deadline: Deadline) -> Result<u64, i32> {
-    let target = if deadline.clock == proto_clock::REALTIME {
-        let (time, mono) = crate::clock::realtime_anchor()?;
-        deadline.value() - time + i128::from(mono)
-    } else {
-        deadline.value()
-    };
-    Ok(target.clamp(0, i128::from(u64::MAX)) as u64)
+    if deadline.clock == proto_clock::REALTIME {
+        let (anchor, _) = crate::clock::realtime_anchor()?;
+        return Ok(anchor.when(deadline.value()).unwrap_or(u64::MAX));
+    }
+    Ok(deadline.value().clamp(0, i128::from(u64::MAX)) as u64)
 }
 
 /// Whether an absolute deadline passed on its own clock.
 fn absolute_passed(deadline: Deadline) -> Result<bool, i32> {
     if deadline.clock == proto_clock::REALTIME {
-        // The calendar now: the anchor's, and the time since it.
-        let (time, mono) = crate::clock::realtime_anchor()?;
-        return Ok(deadline.value() <= time + (i128::from(now()) - i128::from(mono)));
+        let (anchor, at) = crate::clock::realtime_anchor()?;
+        return Ok(anchor
+            .realtime_ns(at)
+            .is_some_and(|calendar| deadline.value() <= calendar));
     }
     Ok(deadline.value() <= i128::from(rt::time::ticks_to_ns(rt::time::now())))
 }

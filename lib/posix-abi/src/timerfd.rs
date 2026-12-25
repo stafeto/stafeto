@@ -4,8 +4,13 @@
 //! timerfd (timerfd_create(2)), in the layer and with no service. A timerfd is a descriptor of
 //! `Target::Timerfd(id)` and a place of a small table of the process: its clock, its flag
 //! NONBLOCK and the state of `posix_timerfd` (a deadline and a period). The count of expirations
-//! is never stored: a `read` derives it from the counter and moves the deadline past it, a
+//! is never stored: a `read` derives it from the clock and moves the deadline past it, a
 //! `timerfd_settime` replaces the deadline and so clears it.
+//!
+//! The deadline is a time of the counter, or, after a set with TFD_TIMER_ABSTIME on a timerfd of
+//! CLOCK_REALTIME, a time of the calendar: the timer expires when the calendar reaches it,
+//! however the calendar is slewed or set meanwhile. A wait for such a timer sleeps at most
+//! `LOOK_NS` at a time and reads the calendar again.
 //!
 //! The wake-ups come from the waiting thread's own timer of the kernel: a blocking `read` sleeps
 //! on the thread's channel with its timer set to the deadline, and the waits of the layer
@@ -37,6 +42,10 @@ pub const TIMERFDS: usize = 32;
 /// The clocks of `timerfd_create` (the numbers of Linux's time.h).
 const CLOCK_BOOTTIME: c_int = 7;
 
+/// The longest sleep of a wait for a deadline of the calendar, as `clock_nanosleep` has: a set
+/// of the clock is noticed within it.
+const LOOK_NS: u64 = 100_000_000;
+
 /// The flags of `timerfd_settime`.
 pub const TFD_TIMER_ABSTIME: c_int = 1;
 pub const TFD_TIMER_CANCEL_ON_SET: c_int = 2;
@@ -46,6 +55,8 @@ struct Slot {
     used: bool,
     nonblock: bool,
     realtime: bool,
+    /// The deadline is a time of the calendar.
+    calendar: bool,
     /// Grows each time the slot is given, so that a stale number is none.
     generation: u32,
     state: State,
@@ -55,6 +66,7 @@ impl Slot {
         used: false,
         nonblock: false,
         realtime: false,
+        calendar: false,
         generation: 0,
         state: State::DISARMED,
     };
@@ -74,6 +86,53 @@ fn locked<R>(f: impl FnOnce(&mut [Slot; TIMERFDS]) -> R) -> R {
 
 fn now() -> u64 {
     rt::time::ticks_to_ns(rt::time::now())
+}
+
+/// The time on both scales. The calendar is read, outside the lock, for a timerfd of
+/// CLOCK_REALTIME.
+#[derive(Clone, Copy)]
+struct Moment {
+    mono: u64,
+    calendar: Option<(proto_clock::page::Anchor, u64)>,
+}
+
+impl Moment {
+    fn of(id: u32) -> Result<Moment, i32> {
+        if !locked(|table| slot(table, id).map(|s| s.realtime))? {
+            return Ok(Moment {
+                mono: now(),
+                calendar: None,
+            });
+        }
+        let (anchor, mono) = crate::clock::realtime_anchor()?;
+        let calendar = anchor
+            .realtime_ns(mono)
+            .map_or(0, |ns| ns.clamp(0, i128::from(u64::MAX)) as u64);
+        Ok(Moment {
+            mono,
+            calendar: Some((anchor, calendar)),
+        })
+    }
+
+    /// The time the state of `slot` is read at.
+    fn on(&self, slot: &Slot) -> u64 {
+        match self.calendar {
+            Some((_, calendar)) if slot.calendar => calendar,
+            _ => self.mono,
+        }
+    }
+
+    /// The instant of the counter a wait for the deadline of `slot` sleeps to, when armed.
+    fn wake(&self, slot: &Slot) -> Option<u64> {
+        let deadline = slot.state.is_armed().then(|| slot.state.deadline())?;
+        Some(match self.calendar {
+            Some((anchor, _)) if slot.calendar => anchor
+                .when(i128::from(deadline))
+                .unwrap_or(u64::MAX)
+                .min(self.mono.saturating_add(LOOK_NS)),
+            _ => deadline,
+        })
+    }
 }
 
 /// The place of the timerfd `id`, when it is live.
@@ -96,6 +155,7 @@ fn give(table: &mut [Slot; TIMERFDS], realtime: bool, nonblock: bool, state: Sta
         used: true,
         nonblock,
         realtime,
+        calendar: false,
         generation,
         state,
     };
@@ -169,13 +229,17 @@ fn spec(setting: posix_timerfd::Setting) -> crate::timers::Spec {
 /// for a timer that is not set or expired once.
 pub fn gettime(fd: c_int) -> Result<crate::timers::Spec, i32> {
     let id = timerfd_of(fd)?;
-    locked(|table| Ok(spec(slot(table, id)?.state.setting(now()))))
+    let moment = Moment::of(id)?;
+    locked(|table| {
+        let slot = slot(table, id)?;
+        Ok(spec(slot.state.setting(moment.on(slot))))
+    })
 }
 
 /// timerfd_settime: replaces the setting (a zero `value` disarms) and returns the one before. A
 /// set clears the count of expirations. With TFD_TIMER_ABSTIME `new.value` is a time on the
-/// clock of the timer; one of CLOCK_REALTIME is turned into the monotonic scale now, and a later
-/// step of the calendar does not move it (a departure). TFD_TIMER_CANCEL_ON_SET is EINVAL.
+/// clock of the timer, and one of CLOCK_REALTIME stays on the calendar.
+/// TFD_TIMER_CANCEL_ON_SET is EINVAL.
 pub fn settime(
     fd: c_int,
     flags: c_int,
@@ -191,27 +255,23 @@ pub fn settime(
     let period =
         posix_timerfd::nanoseconds(new.interval.tv_sec, new.interval.tv_nsec).ok_or(EINVAL)?;
     let absolute = flags & TFD_TIMER_ABSTIME != 0;
-    // The anchor of the calendar is asked before the lock: a request to a service.
-    let realtime = locked(|table| slot(table, id).map(|s| s.realtime))?;
-    let anchor = if absolute && realtime && value != 0 {
-        Some(crate::clock::realtime_anchor()?)
-    } else {
-        None
-    };
+    // The calendar is read before the lock: it may ask a service.
+    let moment = Moment::of(id)?;
     let before = locked(|table| {
         let slot = slot(table, id)?;
-        let at = now();
+        let before = slot.state.setting(moment.on(slot));
+        slot.calendar = absolute && slot.realtime && value != 0;
+        let at = moment.on(slot);
         let setting = (value != 0).then(|| {
-            let deadline = if !absolute {
-                posix_timerfd::relative(at, value)
-            } else if let Some((calendar, mono)) = anchor {
-                posix_timerfd::monotonic_of_realtime(i128::from(value), calendar, mono)
-            } else {
+            let deadline = if absolute {
                 value
+            } else {
+                posix_timerfd::relative(at, value)
             };
             (deadline, period)
         });
-        Ok::<_, i32>(slot.state.set(at, setting))
+        slot.state.set(at, setting);
+        Ok::<_, i32>(before)
     })?;
     wake_waiters();
     Ok(spec(before))
@@ -228,13 +288,14 @@ enum Taken {
 }
 
 fn take(id: u32) -> Result<Taken, i32> {
+    let moment = Moment::of(id)?;
     locked(|table| {
         let slot = slot(table, id)?;
-        Ok(match slot.state.take(now()) {
+        Ok(match slot.state.take(moment.on(slot)) {
             Some(count) => Taken::Count(count),
             None => Taken::Empty {
                 nonblock: slot.nonblock,
-                deadline: slot.state.is_armed().then(|| slot.state.deadline()),
+                deadline: moment.wake(slot),
             },
         })
     })
@@ -325,19 +386,26 @@ pub(crate) struct Look {
 
 /// A look at the timerfd `id` at the time `at`, for a poll, a select or an epoll wait.
 pub(crate) fn look(id: u32, at: u64) -> Look {
+    let gone = Look {
+        ready: false,
+        deadline: None,
+    };
+    let Ok(mut moment) = Moment::of(id) else {
+        return gone;
+    };
+    if moment.calendar.is_none() {
+        moment.mono = at;
+    }
     locked(|table| match slot(table, id) {
-        Ok(slot) if slot.state.ready(at) => Look {
+        Ok(slot) if slot.state.ready(moment.on(slot)) => Look {
             ready: true,
             deadline: None,
         },
         Ok(slot) => Look {
             ready: false,
-            deadline: slot.state.is_armed().then(|| slot.state.deadline()),
+            deadline: moment.wake(slot),
         },
-        Err(_) => Look {
-            ready: false,
-            deadline: None,
-        },
+        Err(_) => gone,
     })
 }
 
@@ -382,6 +450,9 @@ pub(crate) fn carried(id: u32) -> Option<(u32, u64, u64)> {
         }
         if slot.state.is_armed() {
             word |= proto_loader::TIMERFD_ARMED;
+            if slot.calendar {
+                word |= proto_loader::TIMERFD_CALENDAR;
+            }
             Some((word, slot.state.deadline(), slot.state.period()))
         } else {
             Some((word, 0, 0))
@@ -398,11 +469,13 @@ pub fn inherit(word: u32, deadline: u64, period: u64) -> Option<u32> {
         State::DISARMED
     };
     locked(|table| {
-        give(
+        let id = give(
             table,
             word & proto_loader::TIMERFD_CLOCK_MASK == proto_loader::TIMERFD_REALTIME,
             word & proto_loader::TIMERFD_NONBLOCK != 0,
             state,
-        )
+        )?;
+        slot(table, id).ok()?.calendar = word & proto_loader::TIMERFD_CALENDAR != 0;
+        Some(id)
     })
 }

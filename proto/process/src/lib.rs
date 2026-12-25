@@ -244,8 +244,10 @@ pub mod sporadic;
 /// instance ended. Version 13: LoaderRoot (number 43, which LoaderTerminal
 /// had) names the slot whose root it asks for in a body, and the notary marks
 /// PIPE, NET and ENTROPY join TERMINAL as the marks of a service that sends
-/// its root with Register.
-pub const VERSION: u16 = 20;
+/// its root with Register. Version 21: the deadline of a timer armed with
+/// ARMED_REALTIME is calendar time, and CLOCK_STEP (timer operation 8) is
+/// gone.
+pub const VERSION: u16 = 21;
 
 /// The bytes of the name a record keeps for `ps` (the last component of
 /// the path of its program, cut to fit, with a terminating zero).
@@ -1487,11 +1489,6 @@ pub mod timer_op {
     pub const ALARM_SET: u32 = 6;
     /// -> the setting of the alarm.
     pub const ALARM_GET: u32 = 7;
-    /// delta i64 (ns, two's complement in a u64): the calendar of
-    /// CLOCK_REALTIME was set `delta` ahead of the monotonic scale; the
-    /// timers armed with an absolute time of that clock move their deadlines
-    /// `delta` earlier (they may be due now). Only the superuser may tell.
-    pub const CLOCK_STEP: u32 = 8;
     /// id u32, count u64: the helper of the library tells that the timer
     /// `id`, a place made with `CREATE_EXTERNAL`, expired `count` times
     /// (the expiries it missed plus one). The service sends the signal as
@@ -1503,7 +1500,8 @@ pub mod timer_op {
     /// counts in the timers of the process.
     pub const CREATE_EXTERNAL: u32 = 0x200;
     /// Bit of `armed` in SET: the deadline is an absolute time of
-    /// CLOCK_REALTIME and follows the steps of the calendar.
+    /// CLOCK_REALTIME, in nanoseconds since 1970; the timer is due when the
+    /// calendar reaches it, and its interval counts on the calendar.
     pub const ARMED_REALTIME: u32 = 2;
 }
 
@@ -2437,7 +2435,7 @@ mod tests {
         assert_eq!(Method::TakeRoot as u16, 44);
         assert!(METHODS.contains(&44));
         assert!(METHODS.iter().all(|&m| m < 64));
-        assert_eq!(VERSION, 20);
+        assert_eq!(VERSION, 21);
         let mut w = Writer::new();
         LoaderRoot { root: ROOT_DATA }.write(&mut w).unwrap();
         assert_eq!(
@@ -2507,7 +2505,7 @@ mod tests {
         long.push(0);
         assert_eq!(Held::read(&long), Err(Status::BadSize));
         assert_eq!(Held::Write.word(), HELD_WRITE);
-        assert_eq!(VERSION, 20);
+        assert_eq!(VERSION, 21);
     }
 
     #[test]

@@ -739,6 +739,9 @@ pub fn cpus() -> usize {
 pub fn command(m: &Machine, kernel: &Path, boot_image: Option<&Path>) -> Command {
     let mut c = Command::new("qemu-system-aarch64");
     c.args(args(m, kernel, boot_image));
+    if let Some(image) = boot_image {
+        crate::armed::keep_off(&mut c, image);
+    }
     // STAFETO_SMP=N runs any probe on N CPUs (the later `-smp` of a probe
     // that sets its own wins), to find what a stage of SMP breaks; `on_cpus`
     // does it for the jobs of one thread.

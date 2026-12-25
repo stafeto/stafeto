@@ -1547,6 +1547,7 @@ dependencies = [
  "posix-signals",
  "posix-sync",
  "posix-thread",
+ "posix-time",
  "posix-types",
  "proto-fs",
  "proto-process",
@@ -1573,7 +1574,9 @@ version = "0.1.0"
 dependencies = [
  "abi",
  "bootimg",
+ "posix-clock",
  "posix-credentials",
+ "proto-clock",
  "proto-entropy",
  "proto-init",
  "proto-loader",

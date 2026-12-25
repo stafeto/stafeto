@@ -381,10 +381,11 @@ pub unsafe fn boost(k: &mut Locked<'_>, t: NonNull<Thread>, level: u8, ceiling: 
 }
 
 /// A boost of `t` to `level` with no command, for a thread that runs on this
-/// CPU or waits. Another CPU may do it for a thread that waits only: its CPU
-/// touches nothing of it until the end of its wait, which only a section
-/// under OBJ gives (`wake`), and a waiting thread stands in no ready queue,
-/// so the boost changes its level and nothing else (`Scheduler::boost`).
+/// CPU or waits. Another CPU may do it for a thread that waits only: until
+/// the end of its wait its CPU touches it in sections under OBJ alone (the
+/// event of its budget, and the wake), and a waiting thread stands in no
+/// ready queue, so the boost changes its level and nothing else
+/// (`Scheduler::boost`).
 /// A thread that is ready or runs on another CPU takes a command
 /// (`boost`). Checked in the test build.
 ///
@@ -538,8 +539,8 @@ pub fn serve_wake(t: NonNull<Thread>) {
 
 /// LEVEL and BOOST, served by the CPU of the thread, under OBJ: the new
 /// level, then the boost, then the slot of a thread that waits follows its
-/// level in its queue (`channel::requeue`), and the rise goes on along the
-/// chain of requests.
+/// level in its queue, and a rise goes on along the chain of requests
+/// (`channel::requeue_after_command`).
 pub fn serve_level(t: NonNull<Thread>) {
     crate::obj::assert_held();
     // What was asked goes whether or not the thread ended meanwhile: its
@@ -549,6 +550,8 @@ pub fn serve_level(t: NonNull<Thread>) {
         return;
     }
     let now = timer::now();
+    // SAFETY: the thread is alive and of this CPU.
+    let before = unsafe { t.as_ref() }.priority();
     let waits = locked(|k| {
         // SAFETY: as above; the scheduler's threads are alive.
         unsafe {
@@ -568,7 +571,7 @@ pub fn serve_level(t: NonNull<Thread>) {
                 let (level, ceiling) = kcore::sched::unpack_boost(boost);
                 k.s.boost(t, level, ceiling, true);
             }
-            channel::requeue(t, k)
+            channel::requeue_after_command(t, k, t.as_ref().priority() > before)
         }
     });
     if let Some(w) = waits {

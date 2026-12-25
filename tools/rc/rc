@@ -39,7 +39,7 @@ stamp accounts
 
 # The arguments of this file (the public key of the command line, where init took one) go
 # to each of them.
-for name in ec2-key boot-key dropbear landing web fast layer-time layer-cli; do
+for name in ec2-key boot-key ntpd dropbear landing web fast layer-time layer-cli; do
     if [ -f "/etc/rc.d/$name" ]; then
         ash "/etc/rc.d/$name" "$@"
         stamp "$name"

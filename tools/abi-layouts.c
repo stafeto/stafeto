@@ -22,6 +22,7 @@
 #include <sys/timerfd.h>
 #include <sys/wait.h>
 #include <sys/time.h>
+#include <sys/timex.h>
 #include <sys/uio.h>
 #include <sys/un.h>
 #include <sys/resource.h>
@@ -52,6 +53,8 @@ const struct row stafeto_abi[] __attribute__((section(".stafeto_abi"), used)) = 
     S(struct dirent)
     S(struct timespec)
     S(struct timeval)
+    S(struct timex) O(struct timex, offset) O(struct timex, status) O(struct timex, time)
+    O(struct timex, tick) O(struct timex, shift) O(struct timex, stabil) O(struct timex, tai)
     S(struct sigaction)
     S(siginfo_t)
     S(sigset_t)

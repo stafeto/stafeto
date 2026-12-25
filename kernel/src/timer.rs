@@ -93,6 +93,15 @@ unsafe impl HeapNode for Entry {
         // SAFETY: `this` points at a live entry.
         unsafe { NonNull::new_unchecked(&raw mut (*this.as_ptr()).node) }
     }
+
+    fn weight(this: NonNull<Entry>) -> usize {
+        // SAFETY: as above; the kind is set at construction.
+        if unsafe { this.as_ref() }.budget {
+            kcore::timer::LIFT_WEIGHT
+        } else {
+            1
+        }
+    }
 }
 
 pub struct Timer {

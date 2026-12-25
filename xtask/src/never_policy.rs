@@ -121,10 +121,13 @@ pub fn run(_: &[String]) -> Result<(), String> {
 }
 
 pub fn breaks() -> Result<(), String> {
-    match probe("never-policy-killing.img", &KILLING).and_then(|l| verdict(&l)) {
-        Err(e) => println!("never-policy-breaks: break-never-policy is caught by the probe ({e})"),
-        Ok(()) => return Err("the break break-never-policy passed the probe".to_owned()),
-    }
+    let result = probe("never-policy-killing.img", &KILLING).and_then(|l| verdict(&l));
+    let e = crate::caught::probe(
+        result,
+        "break-never-policy",
+        "a service that is never restarted was killed",
+    )?;
+    println!("never-policy-breaks: break-never-policy is caught by the probe ({e})");
     let out = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .current_dir(crate::root())
         .args([
@@ -137,9 +140,7 @@ pub fn breaks() -> Result<(), String> {
         ])
         .output()
         .map_err(|e| format!("cargo test: {e}"))?;
-    if out.status.success() {
-        return Err("the host tests of init passed with break-never-policy".to_owned());
-    }
+    crate::caught::host_tests(&out, "break-never-policy")?;
     println!("never-policy-breaks: break-never-policy fails the host tests of init");
     Ok(())
 }

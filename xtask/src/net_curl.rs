@@ -640,16 +640,30 @@ fn wire_sizes(run: &mut qemu::Run, address: &str, forward: u16) -> Result<(), St
     for length in [800, 801, 1232, 1472, 1] {
         let sent: Vec<u8> = (0..length).map(|i| (i * 7 + length) as u8).collect();
         let started = Instant::now();
+        let mut part = None;
         let got = loop {
             socket
                 .send_to(&sent, local(forward))
                 .map_err(|e| format!("udp send: {e}"))?;
-            match socket.recv_from(&mut buf) {
+            let silence = match socket.recv_from(&mut buf) {
                 Ok((n, _)) if n == length => break n,
-                // A late echo of an earlier length is passed over.
-                _ if started.elapsed() < Duration::from_secs(20) => {}
-                Ok((n, _)) => return Err(format!("{n} bytes came back for {length}")),
-                Err(e) => return Err(format!("no echo of {length} bytes: {e}")),
+                // A late echo of an earlier length is passed over. A part of this datagram is named
+                // if the whole never comes: the guest may have given up by the last try, which is
+                // then silent.
+                Ok((n, _)) => {
+                    if n < length && buf[..n] == sent[..n] {
+                        part = Some(n);
+                    }
+                    None
+                }
+                Err(e) => Some(e),
+            };
+            if started.elapsed() >= Duration::from_secs(20) {
+                return Err(match (part, silence) {
+                    (Some(n), _) => format!("{n} bytes came back for {length}"),
+                    (None, Some(e)) => format!("no echo of {length} bytes: {e}"),
+                    (None, None) => format!("only echoes of other lengths came for {length}"),
+                });
             }
         };
         if buf[..got] != sent[..] {
@@ -697,18 +711,23 @@ fn drop_at_close_programs() -> &'static [crate::ImageProgram] {
 /// `cargo xtask net-curl [steps | break-udp-close-drop | break-udp-whole] [MACHINE]`.
 pub fn command(args: &[String]) -> Result<(), String> {
     let broken = match args.first().map(String::as_str) {
-        Some("break-udp-close-drop") => Some((BREAK_IMAGE, drop_at_close_programs())),
-        Some("break-udp-whole") => Some((BREAK_WHOLE_IMAGE, whole_ignored_programs())),
+        Some("break-udp-close-drop") => Some((
+            BREAK_IMAGE,
+            drop_at_close_programs(),
+            "the datagram was let go of",
+        )),
+        Some("break-udp-whole") => Some((
+            BREAK_WHOLE_IMAGE,
+            whole_ignored_programs(),
+            "bytes came back for",
+        )),
         _ => None,
     };
-    if let Some(image) = broken {
-        return match run(&qemu::VIRT, false, Some(image)) {
-            Err(why) => {
-                println!("net-curl: the break was caught: {why}");
-                Ok(())
-            }
-            Ok(()) => Err(format!("net-curl passed with {}", args[0])),
-        };
+    if let Some((name, programs, words)) = broken {
+        let result = run(&qemu::VIRT, false, Some((name, programs)));
+        let why = crate::caught::probe(result, &args[0], words)?;
+        println!("net-curl: the break was caught: {why}");
+        return Ok(());
     }
     let (steps, rest) = match args.first().map(String::as_str) {
         Some("steps") => (true, &args[1..]),
