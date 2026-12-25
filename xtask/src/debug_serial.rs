@@ -13,6 +13,7 @@
 //!   written and read back, a pause, a step with the PC compared, Ctrl-C and
 //!   detach, with the text of the line still given to the person;
 //! - a short session with gdb on the bare line while it is quiet;
+//! - a session of `cargo xtask debug` over the line and one over SSH;
 //! - Ctrl-C before the first packet gives the line up, and SIGTERM ends
 //!   `gdbstub`;
 //! - no limit while the program runs, and after the line is cut the limit
@@ -33,7 +34,7 @@ use crate::debug_image::{IMAGE, programs};
 use crate::debug_probe::{
     ATTACHED, Gdb, LOGIN_WITHIN, SESSION_WITHIN, gdb, in_order, listening, said,
 };
-use crate::net_ssh::{Client, run_key};
+use crate::net_ssh::{Client, run_for, run_key};
 use crate::qemu::{self, Forward, Proto};
 use crate::{BOOT_PROFILE, BOOT_TIMEOUT, build_boot_image};
 
@@ -244,16 +245,8 @@ impl Console {
     }
 
     /// A port of the host whose first connection gets the line, through the
-    /// filter or bare, and the gdb that makes it.
-    fn connect(
-        &self,
-        gdb: &Path,
-        dir: &Path,
-        name: &str,
-        file: &Path,
-        filtered: bool,
-        commands: &str,
-    ) -> Result<Gdb, String> {
+    /// filter or bare.
+    fn port(&self, filtered: bool) -> Result<u16, String> {
         let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("a port: {e}"))?;
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         let (input, line, text) = (self.input.clone(), self.line.clone(), self.text_out.clone());
@@ -286,6 +279,20 @@ impl Console {
             }
             *line.lock().unwrap() = None;
         });
+        Ok(port)
+    }
+
+    /// gdb on such a port.
+    fn connect(
+        &self,
+        gdb: &Path,
+        dir: &Path,
+        name: &str,
+        file: &Path,
+        filtered: bool,
+        commands: &str,
+    ) -> Result<Gdb, String> {
+        let port = self.port(filtered)?;
         let script = format!(
             "set pagination off\nset confirm off\nset auto-load off\nset remotetimeout 60\n\
              set sysroot /nonexistent\nfile {}\ntarget remote 127.0.0.1:{port}\n\
@@ -414,6 +421,48 @@ fn bare(console: &mut Console, gdb: &Path, client: &Client) -> Result<(), String
     Ok(())
 }
 
+/// `cargo xtask debug` itself: on the serial line of the console among the
+/// noise, its own filter on a bare port, then over SSH. gdb takes the commands
+/// from the command's standard input.
+fn the_command(
+    console: &mut Console,
+    gdb: &Path,
+    client: &Client,
+    key: &Path,
+) -> Result<(), String> {
+    let debug = |transport: Vec<std::ffi::OsString>| -> Result<(), String> {
+        let mut command = Command::new(std::env::current_exe().map_err(|e| e.to_string())?);
+        command
+            .env("STAFETO_GDB", gdb)
+            .args(["debug", "--batch"])
+            .args(&transport);
+        let script = b"break spin_a\ncontinue\nbt\ndelete\ndetach\n";
+        let ended = run_for(command, script, SESSION_WITHIN)?;
+        let text = ended.text() + &ended.stderr;
+        if ended.code != Some(0) {
+            return Err(format!("the command ended with {:?}: {text}", ended.code));
+        }
+        in_order(
+            &text,
+            &["Breakpoint 1, ", "spin_a", "worker_a", "detached]"],
+        )
+    };
+    let mode = console.mode()?;
+    let pid = console.start_job("debug-target >/dev/null 2>&1 </dev/null")?;
+    console.gdbstub("", pid)?;
+    let port = console.port(false)?;
+    debug(vec!["--serial".into(), format!("127.0.0.1:{port}").into()])?;
+    console.ended(None, 0, &mode)?;
+    let ssh = client.command("user", Some(key), true);
+    let mut words = vec!["--".into(), ssh.get_program().to_owned()];
+    words.extend(ssh.get_args().map(ToOwned::to_owned));
+    words.extend(["doas", "gdbstub", &pid.to_string()].map(Into::into));
+    debug(words)?;
+    console.line(&format!("kill {pid}"))?;
+    println!("debug-serial: `cargo xtask debug` over the serial line and over SSH");
+    Ok(())
+}
+
 /// The ends that need no debugger: Ctrl-C before the first packet, and
 /// SIGTERM.
 fn given_up(console: &mut Console, client: &Client, key: &Path) -> Result<(), String> {
@@ -522,6 +571,7 @@ pub fn command() -> Result<(), String> {
         given_up(&mut console, &client, &key)?;
         session(&mut console, &gdb, &client, &key)?;
         silent(&mut console, &gdb, &client, &key)?;
+        the_command(&mut console, &gdb, &client, &key)?;
         console.line("kill $NOISE")?;
         bare(&mut console, &gdb, &client)
     })();
