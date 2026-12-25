@@ -3,7 +3,7 @@
 
 //! `cargo xtask lpi-gate`: the limit on the rate of LPIs (spec 9) and its breaks.
 
-use crate::{BOOT_TIMEOUT, Variant, build, kernel_tests, qemu, root, run_until};
+use crate::{BOOT_TIMEOUT, Variant, build, kernel_tests, qemu, run_until};
 
 /// The CPUs of the floods of `cargo xtask lpi-gate`.
 const LPI_FLOOD_CPUS: usize = 4;
@@ -53,18 +53,11 @@ pub fn run() -> Result<(), String> {
     let o = run_until(cmd, BOOT_TIMEOUT, Some(line), &a.elf)?;
     qemu::expect_stopped_on(&o, line)?;
     println!("lpi-gate: the break of the priority is caught at boot");
-    let out = std::process::Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
-        .current_dir(root())
-        .args([
-            "test",
-            "-p",
-            "kcore",
-            "--features",
-            "break-levels-drop-held",
-        ])
-        .output()
-        .map_err(|e| format!("cargo test: {e}"))?;
-    crate::caught::host_tests(&out, "break-levels-drop-held")?;
+    crate::caught::host_break(
+        &["-p", "kcore", "--features", "break-levels-drop-held"],
+        "timer::tests::a_held_deadline_stays_in_the_nearest_until_it_comes",
+        "assertion `left == right` failed",
+    )?;
     println!("lpi-gate: the break of the held deadline fails the host tests");
     Ok(())
 }
