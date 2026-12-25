@@ -133,6 +133,7 @@ The Linux server is the distribution's nginx with one worker for each CPU and th
 4. **The open-loop run.** `h2load --h1 -c64 -t1 -m1 --rps=<rate/64> -r <k> --rate-period=1ms -n <rate x seconds> --log-file` uses one timer per connection. `--connections N` selects 1 to 1024 connections (default 64). The connections open `k = ceil(rate/1000)` per millisecond to spread their timers. Python sorts the tab-separated starts. The schedule is `t0 + i / rate`, where the least late request sets `t0` ([net-bench.md](net-bench.md)). Scheduled latency adds the start delay to the measured time from send to response. This includes waiting behind a slow answer on a connection with one request in flight. `h2load` sets the period of a connection's timer to `max(10 ms, 1 / rps)`, so at 573 requests a second for each connection (36,700 over 64) every connection owes about six requests at each of its 10 ms ticks, and the 37 connections opened in one millisecond tick together: the server of the second tail capture (20.12) saw no request for 4.4 to 6.7 ms and then a burst of 4 to 5 ms at about 86,000 a second, every 10 ms, in all eighteen gaps of the six cuts. `--stagger` (off by default) opens one connection a millisecond (`-r 1`), so the 64 timers fall on the ten milliseconds of the period about evenly; `plan.txt` records `stagger=1`.
 5. **CPU.** `/proc/stat` of the server before and after the open-loop run, over SSH, on both systems.
 6. **ENA.** `ethtool -S` of the client (both systems have it) and of the Linux server before and after the run, the counters `*_allowance_exceeded`. Only the counters of the client mark a run; the Linux server's are recorded in the JSON, and the stafeto server has no `ethtool` to read.
+7. **TCP recovery.** `nstat -az` on the client and on the Linux server before and after the open-loop run: `TcpRetransSegs`, `TcpExtTCPTimeouts` and `TcpExtTCPLossProbes`. They explain a single long request (a lost segment waits for its timer). The stack of the stafeto server keeps no such counters, so a lost request shows in the client's counters and a lost answer of the stafeto server shows in none of them.
 
 ## What the numbers mean
 
@@ -145,6 +146,7 @@ The Linux server is the distribution's nginx with one worker for each CPU and th
 | ceiling req/s | requests a second the server answers with 64 connections and one request in flight on each (closed loop). Latency under it is queueing and means nothing |
 | answers | requests that came back in the open-loop run; the run asks for rate x seconds |
 | p50, p90, p99, p99.9, max ms | latency from the scheduled send to the response; `p99 logged ms` measures from the actual send |
+| client, server TCP r/t/p | segments sent again, retransmission timeouts and tail loss probes of that side in the open-loop run; `-` where the side has no counters |
 | CPU us/answer | the busy time of the server (every `/proc/stat` field but idle and iowait, on all its CPUs) in the run, divided by the answers: the CPU one answer costs. The clock has 10 ms ticks, and the run is 30 s or more, so the resolution is a few tenths of a percent. The two reads over SSH take part of a second beside the run |
 | idle CPU % | the share of one CPU the server uses in the 10 s with no load: what the system costs when it does nothing |
 | marks | `errors`: a failed answer or one that is not 2xx. `throttled`: an `*allowance_exceeded` counter of the client's ENA grew in the run. `saturated`: fewer than 95 % of the asked answers came, or `h2load` took more than 105 % of the asked time (the schedule fell behind). `generator`: the largest gap between the starts of two neighbouring requests of the whole run, less four intervals of the rate, is above 10 ms, so the generator stalled (the rule of [net-bench.md](net-bench.md) with a line of 10 ms: the client is one vCPU, where the gap of a clean run is 2.5 to 6.7 ms and the 0.5 ms of the Mac marked every run; the staggered opening of the connections keeps the timers of the 64 connections from firing together, which would make the gap large every run) |
@@ -160,12 +162,12 @@ Not claimed: the numbers are for this type, this zone, this page and this day. A
 From the fixture of the host tests (`xtask/src/aws_bench_console.txt`; the numbers are made up to fit the shape and measure nothing):
 
 ```
-| round | system | ceiling req/s | answers | p50 ms | p90 ms | p99 ms | p99.9 ms | max ms | p99 logged ms | CPU us/answer | idle CPU % | marks |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 1 | stafeto | 9100 | 120000 | 0.70 | 1.10 | 1.90 | 3.40 | 5.20 | 1.70 | 150.0 | 2.50 |  |
-| 1 | linux | 8200 | 120000 | 0.65 | 0.90 | 1.50 | 2.60 | 4.10 | 1.40 | 175.0 | 3.00 |  |
-| 2 | linux | 8190 | 120000 | 0.66 | 0.91 | 1.52 | 2.65 | 4.30 | 1.42 | 174.2 | 3.10 |  |
-| 2 | stafeto | 9051 | 120000 | 0.71 | 1.12 | 1.95 | 3.50 | 5.60 | 1.75 | 151.7 | 2.40 |  |
+| round | system | ceiling req/s | answers | p50 ms | p90 ms | p99 ms | p99.9 ms | max ms | client TCP r/t/p | server TCP r/t/p | p99 logged ms | CPU us/answer | idle CPU % | marks |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | stafeto | 9100 | 120000 | 0.70 | 1.10 | 1.90 | 3.40 | 5.20 | 0/0/0 | - | 1.70 | 150.0 | 2.50 |  |
+| 1 | linux | 8200 | 120000 | 0.65 | 0.90 | 1.50 | 2.60 | 4.10 | 0/0/0 | 0/0/0 | 1.40 | 175.0 | 3.00 |  |
+| 2 | linux | 8190 | 120000 | 0.66 | 0.91 | 1.52 | 2.65 | 4.30 | 0/0/0 | 0/0/0 | 1.42 | 174.2 | 3.10 |  |
+| 2 | stafeto | 9051 | 120000 | 0.71 | 1.12 | 1.95 | 3.50 | 5.60 | 0/0/0 | - | 1.75 | 151.7 | 2.40 |  |
 ```
 
 ## The cost
