@@ -742,7 +742,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     // The parts of `budget-breaks` (`budget_hog::PARTS`), in seconds on the Mac: the run of 13
     // December with its builds warm and a margin for a build.
     ("budget-breaks probes", 55),
-    ("budget-breaks kernels", 337),
+    ("budget-breaks kernels", 190),
+    ("budget-breaks kernels 2", 150),
     ("budget-breaks host tests", 300),
     ("budget-breaks host tests 2", 250),
     ("budget-breaks stint", 10),
@@ -791,12 +792,14 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("init end reset", 3),
     ("watchdog probe", 30),
     ("watchdog breaks", 90),
+    ("watchdog breaks kernel", 90),
     ("console strip break", 9),
     ("net-ec2-key", 19),
     ("net-cwrelay off", 180),
-    ("net-cwrelay on", 320),
+    ("net-cwrelay on", 150),
     ("net-cwrelay slow", 220),
     ("net-cwrelay restart", 320),
+    ("net-cwrelay traced", 220),
     ("net-wgd", 38),
     ("net-wgd break", 7),
     ("net-wgd break-methods", 18),
@@ -837,7 +840,9 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("quota refund", 40),
     ("llq kernel", 116),
     ("lpi gate", 90),
-    ("net-ntp", 653),
+    ("net-ntp", 250),
+    ("net-ntp far", 320),
+    ("net-ntp rest", 180),
     ("net-ntp breaks", 360),
     ("net-wget", 31),
     ("posix-net instances smp 2", 28),
@@ -2054,6 +2059,7 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         super::run_cmd(super::cargo().args(["fmt", "--all", "--check"]))
     }));
     steps.push(step("host", "clippy", &[], super::ci_lints));
+    steps.push(step("host", "clippy kernel", &[], super::ci_kernel_lints));
     steps.push(step(
         "host",
         "host tests",
@@ -3139,12 +3145,15 @@ mod tests {
                 "net-ssh",
                 "net-wget",
                 "net-ntp",
+                "net-ntp far",
+                "net-ntp rest",
                 "net-ntp breaks",
                 "net-ec2-key",
                 "net-cwrelay off",
                 "net-cwrelay on",
                 "net-cwrelay slow",
                 "net-cwrelay restart",
+                "net-cwrelay traced",
                 "net-wgd",
                 "net-wgd break",
                 "net-wgd break-methods",

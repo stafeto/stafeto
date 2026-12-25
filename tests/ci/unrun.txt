@@ -155,8 +155,11 @@ command layer-steps walk ARGS
 [as net_ec2_key::probe] its jobs call the functions of the command
 command net-ec2-key
 
-[as net_ntp::probe net_ntp::breaks] its jobs call the functions of the command
+[as net_ntp::first net_ntp::far net_ntp::rest net_ntp::breaks] its jobs call the functions of the command
 command net-ntp
+
+[as watchdog_probe::init_breaks watchdog_probe::kernel_breaks] its jobs call the functions of the command
+command watchdog breaks
 
 [as net_probe::probe] its jobs call the functions of the command
 command net-probe

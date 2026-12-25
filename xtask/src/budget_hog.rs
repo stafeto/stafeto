@@ -456,9 +456,10 @@ pub type Part = fn() -> Result<(), String>;
 /// The parts of `budget-breaks`, each a job of its own in a run of `ci` (they share no state, so a
 /// run puts them in its pool and the longest ones start first): the name of the job and what it
 /// runs. `breaks` runs them all, in this order.
-pub const PARTS: [(&str, Part); 10] = [
+pub const PARTS: [(&str, Part); 11] = [
     ("budget-breaks probes", probe_breaks),
-    ("budget-breaks kernels", kernel_breaks),
+    ("budget-breaks kernels", kernel_breaks_first),
+    ("budget-breaks kernels 2", kernel_breaks_second),
     (HOST_PARTS[0], host_breaks_kcore),
     (HOST_PARTS[1], host_breaks_rest),
     ("budget-breaks stint", stint_visit_break),
@@ -549,7 +550,20 @@ fn probe_breaks() -> Result<(), String> {
 }
 
 /// The kernel tests of the level of a process on each kernel with a break.
-fn kernel_breaks() -> Result<(), String> {
+/// The rows of `kernel_breaks` that its first part takes.
+const KERNEL_BREAKS_FIRST: usize = 14;
+
+fn kernel_breaks_first() -> Result<(), String> {
+    kernel_breaks(0, KERNEL_BREAKS_FIRST)
+}
+
+fn kernel_breaks_second() -> Result<(), String> {
+    kernel_breaks(KERNEL_BREAKS_FIRST, usize::MAX)?;
+    weight_breaks()
+}
+
+/// The kernel builds with a break that a kernel test catches: `take` rows after the first `skip`.
+fn kernel_breaks(skip: usize, take: usize) -> Result<(), String> {
     for (variant, test, what) in [
         (
             Variant::BudgetNoFree,
@@ -666,7 +680,11 @@ fn kernel_breaks() -> Result<(), String> {
             "a_raised_base_takes_the_replenishment_of_a_spent_budget_with_it",
             "a replenishment that stays at the old base of a thread that raised it",
         ),
-    ] {
+    ]
+    .into_iter()
+    .skip(skip)
+    .take(take)
+    {
         let a = build(variant)?;
         // The cycle of the lift needs a second CPU.
         let cpus = if variant == Variant::LiftNoRiseTest {
@@ -716,7 +734,7 @@ fn kernel_breaks() -> Result<(), String> {
         }
         println!("budget-breaks: {what} is caught");
     }
-    weight_breaks()
+    Ok(())
 }
 
 /// The rows of the stage Threads of a teardown (xtask `THREADS_ROWS`) catch each break of the

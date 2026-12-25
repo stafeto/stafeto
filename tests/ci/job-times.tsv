@@ -11,7 +11,7 @@
 389	dist-licenses
 361	smp 4 window
 453	layer-posix building stall
-606	host: clippy
+150	host: clippy
 55	budget-breaks host tests
 82	budget-breaks host tests 2
 263	lazy kernel
@@ -41,10 +41,10 @@
 288	layer-load
 282	data-atomic
 202	data-steps
-715	net-cwrelay on
+360	net-cwrelay on
 196	layer-cut squash
 289	layer-steps
-638	budget-breaks kernels
+370	budget-breaks kernels
 272	layer-steps break hash-in-loop
 242	fstack-device
 222	layer-posix copy breaks
@@ -432,7 +432,7 @@
 233	net-try walk
 99	net-boot-timeline
 165	lpi gate
-744	net-ntp
+340	net-ntp
 100	core-probe
 24	cmd queue break
 340	net-ntp breaks
@@ -440,7 +440,7 @@
 34	posix-procs kept-break
 41	quota refund
 63	smp 4 stacks
-681	watchdog breaks
+360	watchdog breaks
 296	watchdog probe
 4	budget-hog
 290	core-probe breaks
@@ -455,3 +455,9 @@
 70	kernel: pi5-rp1 break
 150	kernel: pi5-dialog
 80	kernel: pi5-dialog-break
+420	net-ntp far
+220	net-ntp rest
+380	net-cwrelay traced
+340	watchdog breaks kernel
+300	budget-breaks kernels 2
+500	host: clippy kernel

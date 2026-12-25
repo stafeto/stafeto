@@ -38,8 +38,10 @@ const OVERHEAD_SECONDS: u32 = 120;
 /// Where the run needs more than `MAX_SHARES` shares of this size, the size grows.
 const SHARE_SECONDS: u32 = WALL_SECONDS - BUILD_SECONDS - OVERHEAD_SECONDS;
 
-/// The most shares of a run. With more than that the shares grow: a run stays within 45 jobs.
-pub const MAX_SHARES: usize = 43;
+/// The most shares of a run. With more than that the shares grow. A run holds them, `build`, `ci`
+/// and the parts of `deep`, and the rest of the 60 jobs of the organisation stays free for the
+/// short checks of other requests.
+pub const MAX_SHARES: usize = 46;
 
 /// The guests at a time in a share (`CI_JOBS` of the workflow).
 const WIDTH: u32 = 2;

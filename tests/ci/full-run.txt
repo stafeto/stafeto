@@ -27,6 +27,7 @@ stream step: tools tests
 stream step: no Cyrillic
 stream step: fmt
 stream step: clippy
+stream step: clippy kernel
 stream step: host tests
 stream step: os-test headers
 stream step: POSIX coverage
@@ -122,6 +123,7 @@ lane 0: budget-hog
 lane 0: budget-journal
 lane 0: budget-breaks probes
 lane 0: budget-breaks kernels
+lane 0: budget-breaks kernels 2
 lane 0: budget-breaks stint
 lane 0: budget-breaks log-wake
 lane 0: budget-breaks lent
@@ -244,6 +246,7 @@ lane 0: init end off
 lane 0: init end reset
 lane 0: watchdog probe
 lane 0: watchdog breaks
+lane 0: watchdog breaks kernel
 lane 0: power button
 lane 0: power button seen break
 lane 0: power button GICv3
@@ -396,12 +399,15 @@ lane 0: net-otel-live breaks
 lane 0: net-ssh
 lane 0: net-wget
 lane 0: net-ntp
+lane 0: net-ntp far
+lane 0: net-ntp rest
 lane 0: net-ntp breaks
 lane 0: net-ec2-key
 lane 0: net-cwrelay off
 lane 0: net-cwrelay on
 lane 0: net-cwrelay slow
 lane 0: net-cwrelay restart
+lane 0: net-cwrelay traced
 lane 0: net-wgd
 lane 0: net-wgd break
 lane 0: net-wgd break-methods

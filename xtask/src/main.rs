@@ -14657,6 +14657,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job(budget_hog::PARTS[7].0, budget_hog::PARTS[7].1),
         job(budget_hog::PARTS[8].0, budget_hog::PARTS[8].1),
         job(budget_hog::PARTS[9].0, budget_hog::PARTS[9].1),
+        job(budget_hog::PARTS[10].0, budget_hog::PARTS[10].1),
         job("posix-poll", posix_poll_probe),
         job("posix-poll breaks", posix_poll_breaks),
         job("posix-resources breaks 1", || posix_resources_breaks(0)),
@@ -14852,7 +14853,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("init end off", init_end_off),
         job("init end reset", init_end_reset),
         job("watchdog probe", watchdog_probe::probes),
-        job("watchdog breaks", watchdog_probe::breaks),
+        job("watchdog breaks", watchdog_probe::init_breaks),
+        job("watchdog breaks kernel", watchdog_probe::kernel_breaks),
         job("power button", || power_button(&qemu::VIRT)),
         job("power button seen break", power_button_seen_break),
         job("power button GICv3", || power_button(&qemu::VIRT_V3)),
@@ -15364,7 +15366,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The time from an NTP server of the host: BusyBox `ntpd` leaves a silent or wrong
         // server alone, steps the first time and slews after it with no reading that goes
         // back, and absolute waits keep to the calendar. Also in the group `net`.
-        job("net-ntp", net_ntp::probe),
+        job("net-ntp", net_ntp::first),
+        job("net-ntp far", net_ntp::far),
+        job("net-ntp rest", net_ntp::rest),
         // The publication of the time page with 5 ms in the middle: no reading goes back with
         // the check of the counter, and one must without it.
         job("net-ntp breaks", net_ntp::breaks),
@@ -15382,6 +15386,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         job("net-cwrelay restart", || {
             cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[3])
+        }),
+        job("net-cwrelay traced", || {
+            cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[4])
         }),
         // The VPN service `wgd` with a user-space peer of `lib/wg` (no root): the exchange over UDP
         // and ICMP, the kill, generation 2 with a new key and the exchange again, and the
@@ -19542,8 +19549,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/break-join-answers-early",
 ];
 
-/// The lints of `ci`: clippy over the host crates, the programs and the
-/// kernel. All of them run and the error names those that failed.
+/// The lints of `ci` of the host crates and the programs. All of them run and the error names
+/// those that failed. The lints of the kernel's builds are `ci_kernel_lints`.
 fn ci_lints() -> Result<(), String> {
     let mut failed = ci::Lints::default();
     failed.lint(cargo().args([
@@ -20044,6 +20051,13 @@ fn ci_lints() -> Result<(), String> {
         "-D",
         "warnings",
     ]));
+    failed.finish()
+}
+
+/// The lints of `ci` of the kernel: one build a variant, and the builds of two features that no
+/// variant holds.
+fn ci_kernel_lints() -> Result<(), String> {
+    let mut failed = ci::Lints::default();
     for variant in Variant::ALL {
         let mut cmd = cargo();
         cmd.args([
