@@ -47,6 +47,15 @@ fn said(client: &Client, key: &Path, command: &str) -> Result<String, String> {
     Ok(ended.text())
 }
 
+/// The number the loop of the target wrote last.
+fn tick(client: &Client, key: &Path) -> Result<String, String> {
+    said(
+        client,
+        key,
+        "v=; while [ -z \"$v\" ]; do v=$(cat /tmp/tick); done; echo $v",
+    )
+}
+
 /// The loop writes on.
 fn runs(client: &Client, key: &Path, when: &str) -> Result<(), String> {
     // The loop's write empties the file for a moment: read until it holds a number.
@@ -211,9 +220,17 @@ fn talk(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
     println!("debug-probe: an ordinary account is refused");
     refusals(client, key)?;
 
+    // Each value that is written differs from the one that was there, and is
+    // read back before the old one goes in again.
     let script = head(client, key, &pid)
-        + "compare-sections .text\nbt\nbreak evalcommand\ncontinue\nbt\nstepi\nnext\n\
-           x/2gx $sp\np/x $x0\nset var *(long *)$sp = *(long *)$sp\ninfo threads\ndelete\ndetach\n";
+        + "compare-sections .text\nbt\nbreak evalcommand\ncontinue\nbt\n\
+           printf \"before %lx\\n\", $pc\nstepi\nprintf \"after %lx\\n\", $pc\nnext\n\
+           set language c\n\
+           set $old = *(long *)$sp\nset var *(long *)$sp = 0x5afe5afe\n\
+           printf \"memory %lx\\n\", *(long *)$sp\nset var *(long *)$sp = $old\n\
+           printf \"restored %d\\n\", *(long *)$sp == $old\n\
+           set $old = $x19\nset $x19 = 0x1234abcd\nmaintenance flush register-cache\n\
+           printf \"register %lx\\n\", $x19\nset $x19 = $old\ninfo threads\ndelete\ndetach\n";
     let text = Gdb::start(gdb, &client.dir, "session", &script)?.end()?;
     in_order(
         &text,
@@ -223,11 +240,23 @@ fn talk(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
             "Breakpoint 1, ",
             " in evalcommand ()",
             "ash_main",
-            "evaltree",
+            "which has no line number information",
+            "in evaltree",
+            "memory 5afe5afe",
+            "restored 1",
+            "register 1234abcd",
             "Target Id",
             "detached]",
         ],
     )?;
+    let pc = |word: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(word))
+            .map(str::to_owned)
+    };
+    if pc("before ").is_none() || pc("before ") == pc("after ") {
+        return Err(format!("stepi left the program where it was: {text}"));
+    }
     runs(client, key, "after detach")?;
     println!("debug-probe: symbols, stack trace, breakpoint, steps, memory and detach");
 
@@ -250,6 +279,11 @@ fn talk(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
         );
     let mut session = Gdb::start(gdb, &client.dir, "killed", &script)?;
     session.says("Breakpoint 1, ")?;
+    // The count below sees a debugger that is there.
+    let during = said(client, key, "ps -o args | grep -c '^gdbstub' || true")?;
+    if during.trim() != "1" {
+        return Err(format!("processes of gdbstub during a session: {during:?}"));
+    }
     session.child.kill().map_err(|e| e.to_string())?;
     let _ = session.child.wait();
     std::thread::sleep(Duration::from_secs(5));
@@ -259,7 +293,9 @@ fn talk(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
         return Err(format!("processes of gdbstub left: {left:?}"));
     }
     println!("debug-probe: a killed debugger lets the program go");
+    lost_line(client, key, &pid)?;
     said(client, key, &format!("kill {pid}"))?;
+    threads(client, key, gdb)?;
     Ok(())
 }
 
@@ -298,12 +334,13 @@ fn refusals(client: &Client, key: &Path) -> Result<(), String> {
         &format!("gdbstub {roots}"),
         NOT,
     )?;
-    // `$PPID` of a shell that `doas` started is above the debugger it becomes.
+    // A child in a process group of its own debugs its parent, so that the
+    // line of parents alone stands against it.
     refused(
         client,
         key,
         "a program above the debugger",
-        "doas sh -c 'exec gdbstub $PPID'",
+        "doas debug-target above",
         NOT,
     )?;
     let by_init = said(
@@ -381,6 +418,87 @@ fn refusals(client: &Client, key: &Path) -> Result<(), String> {
             targets.join(" ")
         ),
     )?;
+    Ok(())
+}
+
+/// A client that stops answering, as one behind a lost network: the server
+/// ends its connection, and the program the debugger stood on runs again.
+fn lost_line(client: &Client, key: &Path, pid: &str) -> Result<(), String> {
+    let mut ssh = client.command("user", Some(key), true);
+    ssh.arg(format!("doas gdbstub {pid}"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    let mut ssh = ssh.spawn().map_err(|e| format!("ssh: {e}"))?;
+    let gone = (|| {
+        std::thread::sleep(Duration::from_secs(10));
+        let at_attach = tick(client, key)?;
+        std::thread::sleep(Duration::from_secs(5));
+        if tick(client, key)? != at_attach {
+            return Err("the program runs under a session that stopped it".to_owned());
+        }
+        signal(&ssh, "-STOP")?;
+        // The server's three questions and room for a loaded host.
+        let wait = u64::from(crate::rootfs::DEBUG_KEEP_ALIVE) * 6;
+        std::thread::sleep(Duration::from_secs(wait));
+        runs(client, key, "after its debugger's line went silent")
+    })();
+    let _ = ssh.kill();
+    let _ = ssh.wait();
+    gone?;
+    println!("debug-probe: a silent line ends the session");
+    Ok(())
+}
+
+/// The program of five threads: a breakpoint that one of them hits while the
+/// others run, a step that holds the others, the end of the thread that runs
+/// alone, and the end of the program while the debugger stands on it.
+fn threads(client: &Client, key: &Path, gdb: &Path) -> Result<(), String> {
+    let start = "doas debug-target >/dev/null 2>&1 </dev/null & sleep 3; \
+                 ps -o pid,args | awk '$2 == \"debug-target\" { print $1 }'";
+    let pid = said(client, key, start)?.trim().to_owned();
+    let program = crate::target_dir().join("aarch64-unknown-none/release/debug-target");
+    let mark = client.dir.join("standing");
+    let killed = client.dir.join("killed");
+    let script = format!(
+        "set pagination off\nset confirm off\nset auto-load off\nset remotetimeout 60\n\
+         file {}\ntarget remote | {}\nset language c\ninfo threads\nbreak short_step\n\
+         continue\nset $b = *(long *)&B_COUNT\ncontinue\n\
+         printf \"others ran %d\\n\", *(long *)&B_COUNT > $b\ndelete\n\
+         set scheduler-locking step\nset $b = *(long *)&B_COUNT\nstepi\n\
+         printf \"others held %d\\n\", *(long *)&B_COUNT == $b\n\
+         set var *(int *)&END_SHORT = 1\nset scheduler-locking on\ncontinue\n\
+         set scheduler-locking off\nthread 1\n\
+         shell touch '{}'; until [ -e '{}' ]; do sleep 1; done; sleep 5\n\
+         continue\n",
+        program.display(),
+        ssh_line(client, key, &format!("doas gdbstub {pid}")),
+        mark.display(),
+        killed.display(),
+    );
+    let mut session = Gdb::start(gdb, &client.dir, "threads", &script)?;
+    let until = Instant::now() + SESSION_WITHIN;
+    while !mark.exists() {
+        if Instant::now() >= until || session.child.try_wait().is_ok_and(|s| s.is_some()) {
+            return Err(format!("the session of the threads: {}", session.text()));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    said(client, key, &format!("doas kill -9 {pid}"))?;
+    std::fs::write(&killed, "").map_err(|e| e.to_string())?;
+    let text = session.end()?;
+    in_order(
+        &text,
+        &[
+            "5    Thread",
+            "hit Breakpoint 1, ",
+            "others ran 1",
+            "others held 1",
+            "No unwaited-for children left",
+            "terminated with signal SIGKILL",
+        ],
+    )?;
+    println!("debug-probe: threads, a step, the last running thread and the end of the program");
     Ok(())
 }
 

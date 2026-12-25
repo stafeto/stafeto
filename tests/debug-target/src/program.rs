@@ -12,6 +12,54 @@ static CRT: extern "C" fn(u64) -> u64 = posix_crt::crt_main;
 
 unsafe extern "C" {
     fn usleep(microseconds: u32) -> c_int;
+    fn fork() -> c_int;
+    fn getppid() -> c_int;
+    fn setpgid(pid: c_int, group: c_int) -> c_int;
+    fn execv(path: *const c_char, argv: *const *const c_char) -> c_int;
+    fn waitpid(pid: c_int, status: *mut c_int, options: c_int) -> c_int;
+}
+
+/// Runs `gdbstub` on this program from a child in a process group of its own,
+/// so that the child's line of parents is all that stands against the session.
+/// The exit status is the child's.
+fn debugged_by_a_child() -> c_int {
+    // SAFETY: the process has one thread.
+    let child = unsafe { fork() };
+    if child < 0 {
+        return 3;
+    }
+    if child == 0 {
+        let mut pid = [0u8; 12];
+        // SAFETY: no memory is involved.
+        let mut n = unsafe { getppid() }.unsigned_abs();
+        let mut at = pid.len() - 1;
+        loop {
+            at -= 1;
+            pid[at] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
+        }
+        let argv = [
+            c"gdbstub".as_ptr(),
+            pid[at..].as_ptr().cast(),
+            core::ptr::null(),
+        ];
+        // SAFETY: the strings end with NUL and the list with a null pointer.
+        unsafe {
+            if setpgid(0, 0) == 0 {
+                execv(c"/bin/gdbstub".as_ptr(), argv.as_ptr());
+            }
+        }
+        return 4;
+    }
+    let mut status = 0;
+    // SAFETY: the status is writable.
+    if unsafe { waitpid(child, &mut status, 0) } != child {
+        return 5;
+    }
+    status >> 8 & 0xff
 }
 
 // The names a debugger reads.
@@ -92,7 +140,11 @@ unsafe extern "C" fn worker_blocked(_: *mut c_void) -> *mut c_void {
 #[unsafe(no_mangle)]
 extern "C" fn main(argc: isize, argv: *mut *mut c_char, _envp: *mut *mut c_char) -> c_int {
     // SAFETY: the C start gives `argc` strings.
-    if argc == 2 && unsafe { CStr::from_ptr(*argv.add(1)) } == c"wait" {
+    let mode = (argc == 2).then(|| unsafe { CStr::from_ptr(*argv.add(1)) });
+    if mode == Some(c"above") {
+        return debugged_by_a_child();
+    }
+    if mode == Some(c"wait") {
         SLEEPS.store(true, Ordering::Relaxed);
     }
     // SAFETY: the lock is a static.
