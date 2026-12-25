@@ -5,11 +5,11 @@
 use crate::constants::*;
 use core::cell::UnsafeCell;
 use core::ffi::c_int;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use posix_clock::Client;
-use posix_time::{Time, resolution};
+use posix_time::{Time, resolution, timex};
 use posix_types::Timespec;
-use proto_clock::page;
+use proto_clock::page::{self, Anchor};
 use proto_wire::Status;
 use rt::handle::{Channel, Handle};
 
@@ -120,46 +120,34 @@ pub unsafe fn attach_page(process: &Handle<rt::handle::Process>) -> Result<(), S
         rt::abi::Access::Read,
     )
     .map_err(Status::Kernel)?;
+    // SAFETY: mapped just above.
+    if !unsafe { posix_clock::page::understood(PAGE_ADDRESS) } {
+        return Err(Status::BadVersion);
+    }
     PAGE.store(true, Ordering::Release);
     Ok(())
 }
 
-fn word(offset: usize) -> &'static AtomicU64 {
-    // SAFETY: the page is mapped for reading at PAGE_ADDRESS once PAGE is
-    // set, for the process's life; its words are aligned.
-    unsafe { &*((PAGE_ADDRESS + offset) as *const AtomicU64) }
-}
-
-/// The anchor in the page: its ns, monotonic instant and generation, read
-/// whole (proto_clock::page); none without the page.
-fn page_anchor() -> Option<(i128, u64, u64)> {
+/// The anchor of the page and the monotonic instant it was current at (proto_clock::page);
+/// none without the page.
+fn page_read() -> Option<(Anchor, u64)> {
     if !PAGE.load(Ordering::Acquire) {
         return None;
     }
-    loop {
-        let sequence = word(page::SEQUENCE).load(Ordering::Acquire);
-        let place = page::PLACES + (sequence % 2) as usize * page::PLACE_SIZE;
-        let low = word(place + page::LOW).load(Ordering::Relaxed);
-        let high = word(place + page::HIGH).load(Ordering::Relaxed);
-        let mono = word(place + page::MONO).load(Ordering::Relaxed);
-        let generation = word(place + page::GENERATION).load(Ordering::Relaxed);
-        fence(Ordering::Acquire);
-        if word(page::SEQUENCE).load(Ordering::Relaxed) == sequence {
-            let value = ((u128::from(high) << 64) | u128::from(low)) as i128;
-            return Some((value, mono, generation));
-        }
-    }
+    // SAFETY: the page is mapped for reading at PAGE_ADDRESS once PAGE is set, for the
+    // process's life.
+    Some(unsafe { posix_clock::page::read(PAGE_ADDRESS) })
 }
 
 /// CLOCK_REALTIME from the page, and the generation of its anchor.
 fn page_realtime() -> Option<Result<(Time, u64), c_int>> {
-    let (value, mono, generation) = page_anchor()?;
-    let now = rt::time::ticks_to_ns(rt::time::now());
-    let elapsed = i128::from(now.saturating_sub(mono));
+    let (anchor, now) = page_read()?;
     Some(
-        Time::from_value(value + elapsed)
-            .map(|time| (time, generation))
-            .map_err(|_| EOVERFLOW),
+        anchor
+            .realtime_ns(now)
+            .and_then(|value| Time::from_value(value).ok())
+            .map(|time| (time, anchor.generation))
+            .ok_or(EOVERFLOW),
     )
 }
 
@@ -174,18 +162,56 @@ fn client() -> Result<&'static Client, c_int> {
     // SAFETY: startup finishes initialization before application threads start.
     unsafe { &*STATE.0.get() }.as_ref().ok_or(EIO)
 }
-/// The calendar now (ns of CLOCK_REALTIME) and the monotonic instant it
-/// belongs to: the middle of the request to the clock service.
-pub(crate) fn realtime_anchor() -> Result<(i128, u64), c_int> {
-    if let Some((value, mono, _)) = page_anchor() {
-        return Ok((value, mono));
+/// The calendar as a function of the monotonic time now, and the instant it was read at: the
+/// page's anchor, or without the page the answer of the service at the middle of the request.
+pub(crate) fn realtime_anchor() -> Result<(Anchor, u64), c_int> {
+    if let Some(read) = page_read() {
+        return Ok(read);
     }
     let before = rt::time::ticks_to_ns(rt::time::now());
     let snapshot = client()?.get(proto_clock::REALTIME).map_err(error)?;
     let after = rt::time::ticks_to_ns(rt::time::now());
-    let time = snapshot.time.value().map_err(|_| EOVERFLOW)?;
-    Ok((time, before + (after - before) / 2))
+    let value_ns = snapshot.time.value().map_err(|_| EOVERFLOW)?;
+    let monotonic_ns = before + (after - before) / 2;
+    let anchor = Anchor {
+        value_ns,
+        monotonic_ns,
+        generation: snapshot.generation,
+        ..Anchor::default()
+    };
+    Ok((anchor, after))
 }
+/// adjtimex(2) and clock_adjtime(2): reads the discipline of CLOCK_REALTIME (`modes` 0) or
+/// changes it (effective UID 0, EPERM otherwise), fills `tx` and returns TIME_OK or TIME_ERROR.
+/// EOPNOTSUPP for another clock of the system, EINVAL for no clock and for a mode or field that
+/// no call takes.
+pub fn adjtimex(id: c_int, tx: &mut timex::Timex) -> Result<c_int, c_int> {
+    valid(id)?;
+    if id != CLOCK_REALTIME {
+        return Err(EOPNOTSUPP);
+    }
+    let client = client()?;
+    let nano = timex::nanoseconds(tx, || {
+        client
+            .adjust(Default::default(), None)
+            .map(|reply| reply.state.status)
+            .map_err(error)
+    })?;
+    let request = timex::request(tx, nano).map_err(|_| EINVAL)?;
+    // A call that asks for a change and leaves the request empty (ADJ_TICK) needs the right too.
+    if request.mask == 0
+        && !matches!(tx.modes, 0 | timex::modes::OFFSET_SS_READ)
+        && crate::process::geteuid() != 0
+    {
+        return Err(EPERM);
+    }
+    let reply = client
+        .adjust(request, crate::process::identity())
+        .map_err(error)?;
+    timex::answer(tx, &reply);
+    Ok(reply.state.state as c_int)
+}
+
 fn error(status: Status) -> c_int {
     match status.code() {
         proto_clock::INVALID => EINVAL,
@@ -252,18 +278,8 @@ pub fn settime(id: c_int, time: Timespec) -> Result<(), c_int> {
         nanos: time.tv_nsec,
     };
     value.value().map_err(|_| EINVAL)?;
-    // The calendar's lead over the monotonic scale, before and after.
-    let lead = || realtime_anchor().map(|(calendar, mono)| calendar - i128::from(mono));
-    let before = lead();
     client()?
         .set(value, crate::process::identity())
         .map_err(error)?;
-    // The timers armed with an absolute time follow the step.
-    if let (Ok(before), Ok(after)) = (before, lead()) {
-        let delta = (after - before).clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
-        if delta != 0 {
-            let _ = crate::timers::clock_step(delta);
-        }
-    }
     Ok(())
 }
