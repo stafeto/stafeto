@@ -266,7 +266,6 @@ feature virtio-net/break-port-sum-one-entry
 feature wgd/break-count-before-mac1
 
 [unrun] a check that no job runs (finding of issue 1341)
-command budget-journal
 command busybox-tests
 command data-posix atomic-break ARGS
 command data-posix crash

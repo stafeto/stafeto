@@ -181,6 +181,7 @@
 104	vpn-data break kill
 50	layer-posix restartloop
 90	nvme-persist breaks
+12	budget-journal
 5	htop-dialog
 86	layer-posix copy full breaks
 60	layer-posix copy race

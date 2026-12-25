@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Sergey Subbotin <ssubbotin@gmail.com>
+
 //! Every command of xtask that checks something, and every `break-*` feature of the workspace,
 //! runs in a request (issue 1341). The check reads the sources of xtask: it starts at the jobs of
 //! `boot_jobs`, the steps of `ci` and the commands of the workflow, follows the names each item

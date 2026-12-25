@@ -14760,6 +14760,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The probe of the time budgets on one CPU and on four: the breaks below
         // judge a broken kernel alone.
         job("budget-hog", || budget_hog::run(&[])),
+        // The lines of init's journal for a budget that overruns in every period, under -icount:
+        // the passing probe, whose breaks are `budget-breaks journal`.
+        job("budget-journal", || budget_journal::run(&[])),
         // One job for each part of `budget-breaks`, so that a run can put them in its pool.
         job(budget_hog::PARTS[0].0, budget_hog::PARTS[0].1),
         job(budget_hog::PARTS[1].0, budget_hog::PARTS[1].1),
