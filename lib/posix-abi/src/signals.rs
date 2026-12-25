@@ -1806,7 +1806,7 @@ pub(crate) fn probe_sleep(ns: u64) {
     let _ = sys::timer_set(&timer, end);
     // An entry ends the receive: the wait goes on after it.
     while !rt::time::reached(end) {
-        let _ = sys::receive(&channel);
+        let _ = crate::fast::receive(&channel);
     }
 }
 
