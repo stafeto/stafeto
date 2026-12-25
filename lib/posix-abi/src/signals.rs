@@ -1756,6 +1756,7 @@ pub(crate) fn stop_others() -> Result<(), i32> {
 /// (crate::threads::after_fork).
 pub(crate) unsafe fn after_fork() -> Result<(), i32> {
     crate::altstack::after_fork();
+    crate::coredump::after_fork();
     STOP.reset_after_fork();
     RETURNING.store(0, Ordering::Release);
     for place in &PARKING {
@@ -1954,24 +1955,26 @@ fn park_entry(native: *const upcall::Context) {
     // parked, never goes on. With entries masked the receive blocks, and
     // the request waits for the deferral's end.
     let was_masked = upcall::mask().unwrap_or(true);
-    loop {
-        place.store(raw, Ordering::SeqCst);
-        #[cfg(feature = "thread-probe")]
-        native_stop_probe::park(block, raw);
-        if STOP.owner() == 0 {
-            break;
-        }
-        let stopper = STOP.channel();
-        if stopper != 0 {
-            let _ = sys::notify(&Handle::<Channel>::borrowed(rt::abi::Handle(stopper)), 1);
-        }
-        while place.load(Ordering::SeqCst) == raw && STOP.owner() != 0 {
-            if crate::fast::receive(&channel).is_err() {
-                let _ = sys::yield_now();
+    crate::coredump::parked(block, native, || {
+        loop {
+            place.store(raw, Ordering::SeqCst);
+            #[cfg(feature = "thread-probe")]
+            native_stop_probe::park(block, raw);
+            if STOP.owner() == 0 {
+                break;
+            }
+            let stopper = STOP.channel();
+            if stopper != 0 {
+                let _ = sys::notify(&Handle::<Channel>::borrowed(rt::abi::Handle(stopper)), 1);
+            }
+            while place.load(Ordering::SeqCst) == raw && STOP.owner() != 0 {
+                if crate::fast::receive(&channel).is_err() {
+                    let _ = sys::yield_now();
+                }
             }
         }
-    }
-    let _ = place.compare_exchange(raw, 0, Ordering::AcqRel, Ordering::Acquire);
+        let _ = place.compare_exchange(raw, 0, Ordering::AcqRel, Ordering::Acquire);
+    });
     // The receives above took whatever came to the thread's channel, a
     // notification of a long operation of the thread among it, which the
     // service tells once: the thread's waits look again (`parks`).
@@ -2028,6 +2031,14 @@ pub mod races {
 
     pub fn before_release(hook: extern "C" fn()) {
         BEFORE_RELEASE.store(hook as usize, Ordering::Release);
+    }
+
+    /// The threads that are parked for the stop now.
+    pub fn parked() -> usize {
+        super::PARKING
+            .iter()
+            .filter(|place| place.load(Ordering::SeqCst) != 0)
+            .count()
     }
 
     /// Whether a thread takes a core now.
@@ -2701,7 +2712,8 @@ struct Delivery {
 ///
 /// # Safety
 /// As for `deliver_signal`; `native` is the live frame of this entry.
-#[inline(never)]
+#[cfg_attr(not(feature = "break-siginfo-inline"), inline(never))]
+#[cfg_attr(feature = "break-siginfo-inline", inline(always))]
 #[cfg_attr(target_os = "none", unsafe(link_section = ".text.stafeto_signal_hot"))]
 unsafe fn with_context(
     delivery: Delivery,

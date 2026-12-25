@@ -80,6 +80,7 @@ mod console_flood;
 mod console_lines;
 mod core_dump;
 mod cpus_dialog;
+mod crate_breaks;
 mod cwrelay_guest;
 mod cxx_probe;
 mod cyrillic;
@@ -121,6 +122,7 @@ mod host_breaks;
 mod htop_dialog;
 mod image;
 mod image_listing;
+mod image_variants;
 mod init_reserve;
 mod init_wait;
 mod input_probe;
@@ -1222,6 +1224,24 @@ const CORE_STOP_SCAN_BREAK_PROGRAMS: [ImageProgram; 9] = {
 const CORE_STOP_RETRY_BREAK_PROGRAMS: [ImageProgram; 9] = {
     let mut programs = CORE_PROGRAMS;
     programs[5].3 = &["break-core-stop-retry"];
+    programs
+};
+/// A parked thread that publishes no context.
+const CORE_PARK_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-core-park-unpublished"];
+    programs
+};
+/// A delivery that builds the context of SA_SIGINFO in its own frame.
+const CORE_SIGINFO_INLINE_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-siginfo-inline"];
+    programs
+};
+/// A delivery that looks at what is left of the alternate stack too late.
+const CORE_ALTSTACK_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-altstack-unchecked"];
     programs
 };
 /// The probe with /data: the image of the data file service.
@@ -3209,6 +3229,8 @@ commands:
   kernel-test [machine [icount|icount-stamps|icount-its-slow|icount-its-loop]] run only the kernel test image in QEMU (512M by default), under -icount with `icount`, with the time stamps of the kernel in as well with `icount-stamps`, with an ITS that seems slow with `icount-its-slow` (the bounds hold), and with that ITS and a teardown that waits in one portion with `icount-its-loop` (a bound fails)
   init-test [machine] run only the EL0 init test image in QEMU (512M by default)
   gdb       boot in QEMU halted at the first instruction, debugger on :1234
+  ci-deep PART  one part of the job deep of ci (datafs-1, datafs-2, crates)
+  crate-breaks [CRATE...]  the deliberate breaks of the other crates fail their host tests
   ci-weights DIR [--write]  report probe medians and plans from saved job logs; update WEIGHTS on request
   ci [--jobs N] formatting, clippy, then everything `test` does, in one pool of N guests
             (6 by default; --group NAME runs one group, --list-run names every check of a full run)
@@ -3362,6 +3384,7 @@ commands:
             the shell ends the machine and gives its status)
   dist       build the release files of this version in target/dist, signed with the development
             key (docs/release.md)
+  image-variants [NAME...]  build the boot image of each variant a user or a release can choose
   aws-layered-check  build the image of the shell on EC2 and fail unless it holds layerd and an init with
             layered-root (unless STAFETO_LAYERED_ROOT=0 asks for the plain image); the release runs it
   release-build [--previous INDEX] [--no-abi]  the first half of a release in target/stafeto-release: the
@@ -4012,6 +4035,8 @@ fn main() {
             release_cached_private_images(run.is_err());
             run
         }
+        Some("ci-deep") => ci::deep(&args[1..]),
+        Some("crate-breaks") => crate_breaks::run(&args[1..]),
         Some("ci-scope") => ci_scope::run(&args[1..]),
         Some("ci-weights") => ci::weights::run(&args[1..]),
         Some("wcet") => wcet::run(&args[1..]),
@@ -4283,6 +4308,7 @@ fn main() {
         Some("ash") => ash_probe(),
         Some("ash-shell") => ash_shell(),
         Some("dist") => release::dist(),
+        Some("image-variants") => image_variants::command(&args[1..]),
         Some("aws-layered-check") => aws_layered_check().and_then(|()| {
             if args[1..] == ["--stage-disks"] {
                 aws::stage_disks()?;
@@ -10522,6 +10548,12 @@ const _: () = assert!(KERNEL_B_MAX < TERM_B);
 /// branch in `sched::exit_loop`, whose quiescent point took a second test there
 /// (`qsbr::pending() && qsbr::pass()`); 278 is measured.
 ///
+/// The way out since v0.10.0 (stafeto#998, #1286): a trace of the executed instructions of the
+/// null call shows 4 more than the 274 of v0.10.0, all in `exit_loop`: the look at the
+/// watchdog's deadline in `timer::first_for_decide` (an address, a load, a compare, a select).
+/// The path gave back 7 (user::enter and the body of sched::resume in their callers, a direct
+/// branch to `exit_loop`): 271 measured, and `NULL_MAX` stays.
+///
 /// Rules for a guard that fires (the paths are deterministic under -icount,
 /// so a firing is no noise and a repeat does not clear it):
 /// 1. The commit that trips a guard either gives the path back or raises
@@ -12479,7 +12511,7 @@ fn core_check(dumps: &[Seen]) -> Result<(), String> {
     Ok(())
 }
 
-const CORE_MARKERS: [&str; 21] = [
+const CORE_MARKERS: [&str; 23] = [
     "core-probe: no core by default ok",
     "core-probe: core file of 3 threads ok",
     "core-probe: a core within RLIMIT_CORE ok",
@@ -12491,6 +12523,7 @@ const CORE_MARKERS: [&str; 21] = [
     "core-probe: no core of a program its caller cannot read ok",
     "core-probe: no core of a set-ID program ok",
     "core-probe: core from a handler on the least stack ok",
+    "core-probe: alternate stacks from 12 to 21 KiB ok",
     "core-probe: no core into a pipe ok",
     "core-probe: two crashes at once ok",
     "core-probe: core on the console ok",
@@ -12499,6 +12532,7 @@ const CORE_MARKERS: [&str; 21] = [
     "core-probe: core past a held critical section ok",
     "core-probe: core of a program with libc.so ok",
     "core-probe: core of a crash beside an exec ok",
+    "core-probe: registers of a parked thread ok",
     "core-probe: core of a crash beside the end of a fork ok",
     "core-probe: ok",
 ];
@@ -12596,23 +12630,46 @@ fn core_probe_breaks() -> Result<(), String> {
     println!(
         "core-probe breaks: break-core-no-wait fails the case with no memory left, as it must"
     );
-    for (programs, name, before, case) in [
+    for (programs, name, before, words, case) in [
         (
             &CORE_STOP_SCAN_BREAK_PROGRAMS,
             "break-core-stop-scan",
             "core-probe: core of a program with libc.so ok",
+            "core-probe: check failed",
             "core-probe: core of a crash beside an exec ok",
+        ),
+        (
+            &CORE_PARK_BREAK_PROGRAMS,
+            "break-core-park-unpublished",
+            "core-probe: core of a crash beside an exec ok",
+            "threads with registers beside a parked one",
+            "core-probe: registers of a parked thread ok",
+        ),
+        (
+            &CORE_SIGINFO_INLINE_BREAK_PROGRAMS,
+            "break-siginfo-inline",
+            "core-probe: no core of a set-ID program ok",
+            "core-probe: abort on the least stack: status",
+            "core-probe: core from a handler on the least stack ok",
+        ),
+        (
+            &CORE_ALTSTACK_BREAK_PROGRAMS,
+            "break-altstack-unchecked",
+            "core-probe: core from a handler on the least stack ok",
+            "core-probe: chain 0 on",
+            "core-probe: alternate stacks from 12 to 21 KiB ok",
         ),
         (
             &CORE_STOP_RETRY_BREAK_PROGRAMS,
             "break-core-stop-retry",
             "core-probe: core of a crash beside an exec ok",
+            "core-probe: check failed",
             "core-probe: core of a crash beside the end of a fork ok",
         ),
     ] {
         let (output, _) = core_run(programs, "boot-core-break.img", 0)?;
         let passed = |marker: &str| output.lines.iter().any(|line| line.contains(marker));
-        if !passed(before) || !passed("core-probe: check failed") || passed(case) {
+        if !passed(before) || !passed(words) || passed(case) {
             return Err(format!("core-probe breaks: {name} was not caught"));
         }
         println!("core-probe breaks: {name} fails its case, as it must");
@@ -14665,6 +14722,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job(budget_hog::PARTS[7].0, budget_hog::PARTS[7].1),
         job(budget_hog::PARTS[8].0, budget_hog::PARTS[8].1),
         job(budget_hog::PARTS[9].0, budget_hog::PARTS[9].1),
+        job(budget_hog::PARTS[10].0, budget_hog::PARTS[10].1),
         job("posix-poll", posix_poll_probe),
         job("posix-poll breaks", posix_poll_breaks),
         job("posix-resources breaks 1", || posix_resources_breaks(0)),
@@ -14860,7 +14918,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("init end off", init_end_off),
         job("init end reset", init_end_reset),
         job("watchdog probe", watchdog_probe::probes),
-        job("watchdog breaks", watchdog_probe::breaks),
+        job("watchdog breaks", watchdog_probe::init_breaks),
+        job("watchdog breaks kernel", watchdog_probe::kernel_breaks),
         job("power button", || power_button(&qemu::VIRT)),
         job("power button seen break", power_button_seen_break),
         job("power button GICv3", || power_button(&qemu::VIRT_V3)),
@@ -15064,6 +15123,13 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("data-atomic", || {
             data_posix::probe(data_posix::Mode::Atomic, &qemu::VIRT)
         }),
+        job("data-posix atomic-break", || {
+            let all = data_posix::BREAKS.map(|b| b.0).join(",");
+            data_posix::atomic_break(&all, &qemu::VIRT)
+        }),
+        job("data-posix crash", || {
+            data_posix::command(&["crash".to_owned()], &qemu::VIRT)
+        }),
         job("data-steps", || data_posix::steps(&qemu::VIRT)),
         // The names of the layered root over the live layer on the volume, read only.
         job("layer-names-probe", || layer_names::probe(&qemu::VIRT)),
@@ -15113,6 +15179,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // rename of a lower name.
         job("layer-posix copy race", || {
             layer_posix::copy_race(&qemu::VIRT)
+        }),
+        job("layer-posix copyfull", || {
+            layer_posix::copy_place(&qemu::VIRT)
+        }),
+        job("layer-posix copyfull breaks", || {
+            layer_posix::copy_place_breaks(&qemu::VIRT)
         }),
         job("layer-posix copy full", || {
             layer_posix::copy_full(&qemu::VIRT)
@@ -15359,7 +15431,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The time from an NTP server of the host: BusyBox `ntpd` leaves a silent or wrong
         // server alone, steps the first time and slews after it with no reading that goes
         // back, and absolute waits keep to the calendar. Also in the group `net`.
-        job("net-ntp", net_ntp::probe),
+        job("net-ntp", net_ntp::first),
+        job("net-ntp far", net_ntp::far),
+        job("net-ntp rest", net_ntp::rest),
         // The publication of the time page with 5 ms in the middle: no reading goes back with
         // the check of the counter, and one must without it.
         job("net-ntp breaks", net_ntp::breaks),
@@ -15377,6 +15451,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         job("net-cwrelay restart", || {
             cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[3])
+        }),
+        job("net-cwrelay traced", || {
+            cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[4])
         }),
         // The VPN service `wgd` with a user-space peer of `lib/wg` (no root): the exchange over UDP
         // and ICMP, the kill, generation 2 with a new key and the exchange again, and the
@@ -19539,8 +19616,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/break-join-answers-early",
 ];
 
-/// The lints of `ci`: clippy over the host crates, the programs and the
-/// kernel. All of them run and the error names those that failed.
+/// The lints of `ci` of the host crates and the programs. All of them run and the error names
+/// those that failed. The lints of the kernel's builds are `ci_kernel_lints`.
 fn ci_lints() -> Result<(), String> {
     let mut failed = ci::Lints::default();
     failed.lint(cargo().args([
@@ -20022,7 +20099,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait,break-core-stop-scan,break-core-stop-retry,break-siginfo-inline,break-altstack-unchecked,break-core-park-unpublished",
         "--target",
         PROGRAM_TARGET,
         "--",
@@ -20041,6 +20118,13 @@ fn ci_lints() -> Result<(), String> {
         "-D",
         "warnings",
     ]));
+    failed.finish()
+}
+
+/// The lints of `ci` of the kernel: one build a variant, and the builds of two features that no
+/// variant holds.
+fn ci_kernel_lints() -> Result<(), String> {
+    let mut failed = ci::Lints::default();
     for variant in Variant::ALL {
         let mut cmd = cargo();
         cmd.args([

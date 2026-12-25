@@ -1152,6 +1152,13 @@ pub fn timer_fired() {
 /// depends on how deep the caller was. The caller's stack holds nothing
 /// with a `Drop`: it is abandoned.
 pub fn resume() -> ! {
+    resume_inline()
+}
+
+/// The body of `resume`, in the caller's code: the way out of a call from
+/// EL0 takes it with no call and no frame of its own (null and S5 guards).
+#[inline(always)]
+pub fn resume_inline() -> ! {
     crate::obj::end_test_scope();
     // A section on the stack would stay open for good.
     crate::obj::assert_not_held();
@@ -1159,7 +1166,7 @@ pub fn resume() -> ! {
     // exit of the kernel passes this point, a call that never returns
     // (thread_exit, process_exit, the end of a process by a fault) included.
     crate::thread::flush_copy();
-    arch::on_empty_stack(exit_loop)
+    arch::on_empty_stack!(exit_loop)
 }
 
 /// `resume` for a call that holds a section: the section ends here, before

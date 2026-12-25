@@ -210,6 +210,43 @@ fn datafs_part(part: usize, parts: usize) -> Vec<String> {
         .collect()
 }
 
+/// The parts of the job `deep` of the workflow, one runner each: the breaks of `lib/datafs` in
+/// two halves, and the breaks of the drivers and of the other crates. All are host tests, and
+/// they run wherever every group runs.
+pub const DEEP_PARTS: [&str; 3] = ["datafs-1", "datafs-2", "crates"];
+
+/// `cargo xtask ci-deep PART`: one part of the job `deep`.
+pub fn deep(args: &[String]) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        Some("datafs-1") => super::datafs_breaks(&datafs_part(0, NIGHTLY_DATAFS_PARTS)),
+        Some("datafs-2") => super::datafs_breaks(&datafs_part(1, NIGHTLY_DATAFS_PARTS)),
+        Some("crates") => {
+            super::ena_breaks()?;
+            super::nvme_breaks()?;
+            super::uart_breaks()?;
+            super::crate_breaks::run(&[])
+        }
+        _ => Err(format!(
+            "usage: cargo xtask ci-deep {{{}}}",
+            DEEP_PARTS.join("|")
+        )),
+    }
+}
+
+/// The probes that are steps running xtask again. Each probe of the Raspberry Pi 5 that boots on
+/// QEMU sets the limit of its image once in a process. The two breaks of the thread-local storage
+/// of `posix-so` rebuild `libc.so`, which no probe may read meanwhile.
+pub(crate) const OWN_STEPS: [&[&str]; 8] = [
+    &["pi5-feed"],
+    &["pi5-feed", "breaks"],
+    &["pi5-rp1"],
+    &["pi5-rp1", "break"],
+    &["pi5-dialog"],
+    &["pi5-dialog-break"],
+    &["posix-so", "tls-break"],
+    &["posix-so", "tls-mark"],
+];
+
 /// Whether `name` is a boot of the nightly run.
 pub(crate) fn is_nightly(name: &str) -> bool {
     NIGHTLY_BOOTS.contains(&name) || NIGHTLY_BOOTS_WHEN_PRESENT.contains(&name)
@@ -645,6 +682,10 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("layer-posix copy", 107),
     ("layer-posix copy breaks", 226),
     ("layer-posix copy race", 49),
+    ("data-posix atomic-break", 80),
+    ("data-posix crash", 300),
+    ("layer-posix copyfull", 60),
+    ("layer-posix copyfull breaks", 90),
     ("layer-posix copy full", 69),
     ("layer-posix copy full breaks", 70),
     ("layer-posix freeze", 60),
@@ -704,7 +745,8 @@ const WEIGHTS: &[(&str, u32)] = &[
     // The parts of `budget-breaks` (`budget_hog::PARTS`), in seconds on the Mac: the run of 13
     // December with its builds warm and a margin for a build.
     ("budget-breaks probes", 55),
-    ("budget-breaks kernels", 337),
+    ("budget-breaks kernels", 190),
+    ("budget-breaks kernels 2", 150),
     ("budget-breaks host tests", 300),
     ("budget-breaks host tests 2", 250),
     ("budget-breaks stint", 10),
@@ -753,12 +795,14 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("init end reset", 3),
     ("watchdog probe", 30),
     ("watchdog breaks", 90),
+    ("watchdog breaks kernel", 90),
     ("console strip break", 9),
     ("net-ec2-key", 19),
     ("net-cwrelay off", 180),
-    ("net-cwrelay on", 320),
+    ("net-cwrelay on", 150),
     ("net-cwrelay slow", 220),
     ("net-cwrelay restart", 320),
+    ("net-cwrelay traced", 220),
     ("net-wgd", 38),
     ("net-wgd break", 7),
     ("net-wgd break-methods", 18),
@@ -799,7 +843,9 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("quota refund", 40),
     ("llq kernel", 116),
     ("lpi gate", 90),
-    ("net-ntp", 653),
+    ("net-ntp", 250),
+    ("net-ntp far", 320),
+    ("net-ntp rest", 180),
     ("net-ntp breaks", 360),
     ("net-wget", 31),
     ("posix-net instances smp 2", 28),
@@ -1983,6 +2029,14 @@ fn all_steps(njobs: usize) -> Vec<Step> {
             "layered-root",
         ]))
     }));
+    for (name, variants) in super::image_variants::UNITS {
+        steps.push(step(
+            "host",
+            name,
+            &[RELIBC, BASE, ADDONS, NET_PACKAGES],
+            move || super::image_variants::check(variants),
+        ));
+    }
     steps.push(step("host", "counter read sites", &[], || {
         super::disasm::check_counter_read_sites(&super::root())
     }));
@@ -2016,6 +2070,7 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         super::run_cmd(super::cargo().args(["fmt", "--all", "--check"]))
     }));
     steps.push(step("host", "clippy", &[], super::ci_lints));
+    steps.push(step("host", "clippy kernel", &[], super::ci_kernel_lints));
     steps.push(step(
         "host",
         "host tests",
@@ -2065,6 +2120,11 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         move || run_lanes(&kernel, njobs),
     ));
     // Checks that read the host's time on TCG run alone, after the rest.
+    for words in OWN_STEPS {
+        steps.push(step("kernel", &words.join(" "), &GUEST_NEEDS, move || {
+            xtask_again(words)
+        }));
+    }
     steps.push(step("kernel", "timing boots", &BOOT_NEEDS, || {
         jobs::run_all(super::timing_jobs(), 1)
     }));
@@ -2298,6 +2358,7 @@ fn stage(group: &str, name: &str) -> Option<Stage> {
             Stage::Probes
         }
         (_, "timing boots") => Stage::Quiet,
+        (_, n) if n.starts_with("pi5-") || n.starts_with("posix-so tls-") => Stage::Tail,
         (_, "trace plugin" | "wcet bound" | "measures") => Stage::Tail,
         ("os-test", _) => Stage::Pool,
         (g, _) if g.starts_with("open-posix-") => Stage::Pool,
@@ -3095,12 +3156,15 @@ mod tests {
                 "net-ssh",
                 "net-wget",
                 "net-ntp",
+                "net-ntp far",
+                "net-ntp rest",
                 "net-ntp breaks",
                 "net-ec2-key",
                 "net-cwrelay off",
                 "net-cwrelay on",
                 "net-cwrelay slow",
                 "net-cwrelay restart",
+                "net-cwrelay traced",
                 "net-wgd",
                 "net-wgd break",
                 "net-wgd break-methods",
@@ -3601,6 +3665,18 @@ mod tests {
                 "{name} is not listed"
             );
         }
+    }
+
+    /// The job `deep` of the workflow runs every part, and `ci` waits for it.
+    #[test]
+    fn the_workflow_runs_every_deep_part() {
+        let workflow =
+            std::fs::read_to_string(super::super::root().join(".github/workflows/ci.yml"))
+                .expect("the workflow");
+        assert!(workflow.contains(&format!("part: [{}]", DEEP_PARTS.join(", "))));
+        assert!(workflow.contains("cargo xtask ci-deep \"$PART\""));
+        assert!(workflow.contains("needs: [build, share, deep]"));
+        assert!(workflow.contains("DEEP_RESULT: ${{ needs.deep.result }}"));
     }
 
     /// The S5x rows of HVF are judged by the last step of a run, alone: no step follows it and no

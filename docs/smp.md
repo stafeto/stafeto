@@ -16,12 +16,12 @@ bounded, and how to measure them.
   not filled; that writer rings after it fills it. A writer stopped between the
   two (by a hypervisor; the kernel runs with interrupts masked there) holds
   back the commands behind it.
-  One portion of the firing of timers is FIRE_PORTION = 8 units. A timer
+  One portion of the firing of timers is FIRE_PORTION = 4 units. A timer
   takes one and posts at most one wake. A budget's replenishment takes
-  LIFT_WEIGHT = 5 and posts at most two commands: the wake of the receiver of
+  LIFT_WEIGHT = 3 and posts at most two commands: the wake of the receiver of
   an overrun notice, and the boost of the server of its client, since a lift
   stops at the first thread of another CPU, which carries it on. So one
-  portion posts at most 8 commands. In general a thread stands in the queues
+  portion posts at most 4 commands. In general a thread stands in the queues
   once, so at most 1,023 threads stand before a command, whatever the count of
   CPUs. A drain first waits for the copies of the woken threads at the head of
   the queue, and its section serves one thread at least. One case serves none:
@@ -132,10 +132,10 @@ refuses a kernel with a path that takes `OBJ` twice. S5_N = S5 + (N - 1) *
 A section that can lift several chains counts them by weight, so that its hold
 stays under `OBJ_HOLD_MAX`. A portion of the firing of a level has
 `FIRE_PORTION` units; a timer takes 1 and the replenishment of a budget, which
-can lift a chain, takes `LIFT_WEIGHT` = 5, so a portion holds one lift at most
-and three timers beside it. Chains are never cut. The measured worst portion,
-three timers and a budget with a notification whose lift walks 8 holders,
-holds `OBJ` for 3,006 instructions (`budget chain firing ticks`).
+can lift a chain, takes `LIFT_WEIGHT` = 3, so a portion holds one lift at most
+and one timer beside it. Chains are never cut. The measured worst portion,
+one timer and a budget with a notification whose lift walks 8 holders,
+takes 3,094 instructions (`budget chain firing ticks`).
 
 A section of the commands of other CPUs (`cmd::serve_section`) has 8 units,
 `DRAIN_BATCH`, and takes threads from the head of the queue while their weights

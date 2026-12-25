@@ -48,6 +48,11 @@ extern void probe_spend_timers(void);
 // The next exec (`release` 0) or the next end of a fork (1) sets `go` and
 // holds until another thread takes a core (src/main.rs).
 extern void probe_crash_beside(volatile int *go, int release);
+// The next `probe_crash_beside` calls `poke` and waits until two threads are
+// parked for the stop.
+extern void probe_want_parked(void (*poke)(void));
+// Waits for a stop of another thread and parks for it (src/main.rs).
+extern void probe_park_third(void);
 
 static sem_t ready, never;
 static volatile unsigned long spins;
@@ -210,6 +215,108 @@ static void on_small_stack(int information) {
     probe_outer();
 }
 
+// Alternate stacks from 12 KiB to 21 KiB in steps of 512 bytes, with mapped
+// and painted memory below each. A delivery that does not fit ends the process
+// by SIGSEGV; a handler that runs leaves the memory below untouched, and
+// every larger stack runs it too.
+#define BELOW 16384
+#define SWEEP_LOW (12 * 1024)
+#define SWEEP_HIGH (21 * 1024)
+#define SWEEP_RAN 77
+static unsigned char *sweep_low;
+
+static void sweep_end(void) {
+    for (int i = 1; i <= BELOW; i++) {
+        if (sweep_low[-i] != 0xA5) {
+            _exit(78);
+        }
+    }
+    _exit(SWEEP_RAN);
+}
+static void sweep_plain(int signal) {
+    (void)signal;
+    sweep_end();
+}
+static void sweep_info(int signal, siginfo_t *info, void *context) {
+    (void)signal, (void)info, (void)context;
+    sweep_end();
+}
+static void sweep_raise_second(int signal, siginfo_t *info, void *context) {
+    (void)signal, (void)info, (void)context;
+    raise(SIGUSR2);
+}
+static void sweep_off_stack(int signal, siginfo_t *info, void *context) {
+    (void)signal, (void)info, (void)context;
+    volatile char frame[128];
+    frame[0] = 1;
+    raise(SIGUSR2);
+    frame[127] = 1;
+}
+static void sweep_on_stack(int signal, siginfo_t *info, void *context) {
+    (void)signal, (void)info, (void)context;
+    volatile char frame[256];
+    frame[0] = 1;
+    raise(SIGALRM);
+    frame[255] = 1;
+}
+
+static void take(int signal, void (*handler)(int, siginfo_t *, void *),
+                 int flags) {
+    struct sigaction action = {.sa_sigaction = handler,
+                               .sa_flags = SA_SIGINFO | flags};
+    CHECK(sigaction(signal, &action, NULL) == 0);
+}
+
+// Two handlers off the stack (`off`): the second is delivered at the top of
+// what the first delivery leaves. Else a handler off the stack, one on it and
+// a plain one off it inside.
+static void sweep_child(size_t size, int off) {
+    unsigned char *area =
+        mmap(NULL, BELOW + SWEEP_HIGH, PROT_READ | PROT_WRITE,
+             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(area != MAP_FAILED);
+    memset(area, 0xA5, BELOW);
+    sweep_low = area + BELOW;
+    stack_t stack = {.ss_sp = sweep_low, .ss_size = size};
+    CHECK(sigaltstack(&stack, NULL) == 0);
+    if (off) {
+        take(SIGUSR1, sweep_raise_second, 0);
+        take(SIGUSR2, sweep_info, 0);
+    } else {
+        take(SIGUSR1, sweep_off_stack, 0);
+        take(SIGUSR2, sweep_on_stack, SA_ONSTACK);
+        struct sigaction action = {.sa_handler = sweep_plain};
+        CHECK(sigaction(SIGALRM, &action, NULL) == 0);
+    }
+    raise(SIGUSR1);
+    _exit(1);
+}
+
+static void sweep(int off) {
+    size_t fits = 0;
+    for (size_t size = SWEEP_LOW; size <= SWEEP_HIGH; size += 512) {
+        fflush(stdout);
+        pid_t child = fork();
+        CHECK(child >= 0);
+        if (child == 0) {
+            sweep_child(size, off);
+        }
+        int status;
+        CHECK(waitpid(child, &status, 0) == child);
+        int ran = WIFEXITED(status) && WEXITSTATUS(status) == SWEEP_RAN;
+        if (ran && fits == 0) {
+            fits = size;
+        }
+        if (!ran && !(fits == 0 && WIFSIGNALED(status) &&
+                      WTERMSIG(status) == SIGSEGV)) {
+            printf("core-probe: chain %d on %zu bytes: status %d, fits from %zu\n",
+                   off, size, status, fits);
+            CHECK(0);
+        }
+    }
+    printf("core-probe: chain %d fits from %zu bytes\n", off, fits);
+}
+
 static void restore_default(int signal) {
     struct sigaction action = {.sa_handler = SIG_DFL};
     sigaction(signal, &action, NULL);
@@ -274,8 +381,9 @@ static volatile int crash_now;
 
 static void *crasher(void *arg) {
     sem_post(&ready);
+    // Sleeping leaves the CPU to a stopper that waits at a low level.
     while (!crash_now) {
-        sched_yield();
+        nanosleep(&(struct timespec){.tv_nsec = 1000000}, NULL);
     }
     probe_outer();
     return arg;
@@ -292,6 +400,45 @@ static void start_crasher(void) {
 // exec must not go on.
 static void beside_exec(void) {
     start_crasher();
+    probe_crash_beside(&crash_now, 0);
+    char *argv[] = {"core-child", "exit", NULL};
+    char *envp[] = {NULL};
+    execve("/bin/core-child", argv, envp);
+    _exit(1);
+}
+
+static void *parker(void *arg) {
+    sem_post(&ready);
+    probe_park_third();
+    for (;;) {
+        pause();
+    }
+    return arg;
+}
+
+static pthread_t interrupted;
+
+static void poke(void) {
+    pthread_kill(interrupted, SIGUSR1);
+}
+
+static void ignore(int signal) {
+    (void)signal;
+}
+
+// The same with two more threads that the exec has parked, one with no entry
+// and one from the entry of a signal: neither takes an entry for the core,
+// which holds their registers all the same.
+static void beside_exec_parked(void) {
+    start_crasher();
+    struct sigaction action = {.sa_handler = ignore};
+    CHECK(sigaction(SIGUSR1, &action, NULL) == 0);
+    pthread_t a;
+    CHECK(pthread_create(&a, NULL, parker, NULL) == 0);
+    CHECK(sem_wait(&ready) == 0);
+    CHECK(pthread_create(&interrupted, NULL, probe_waiter, NULL) == 0);
+    CHECK(sem_wait(&ready) == 0);
+    probe_want_parked(poke);
     probe_crash_beside(&crash_now, 0);
     char *argv[] = {"core-child", "exit", NULL};
     char *envp[] = {NULL};
@@ -504,12 +651,20 @@ static void cases(void) {
     static const char *const small[] = {"small-stack", "small-stack-info"};
     for (int i = 0; i < 2; i++) {
         end = spawn("/bin/core-child", small[i], 0, -1);
+        if (!WIFSIGNALED(end.status) || WTERMSIG(end.status) != SIGABRT) {
+            printf("core-probe: abort on the least stack: status %d\n",
+                   end.status);
+        }
         died(end, SIGABRT, 1);
         size = file_of(end.child, geteuid());
         CHECK(size > 4 * PAGE);
         printf("core-probe: core from a handler on the least stack ok, %lld bytes\n",
                size);
     }
+
+    sweep(0);
+    sweep(1);
+    printf("core-probe: alternate stacks from 12 to 21 KiB ok\n");
 
     int ends[2];
     CHECK(pipe(ends) == 0);
@@ -560,6 +715,16 @@ static void cases(void) {
     CHECK(threads_held(core_name(end.child)) == 2);
     file_of(end.child, geteuid());
     printf("core-probe: core of a crash beside an exec ok\n");
+    end = crash(beside_exec_parked);
+    died(end, SIGSEGV, 1);
+    int registers = threads_held(core_name(end.child));
+    if (registers != 4) {
+        printf("core-probe: %d threads with registers beside a parked one\n",
+               registers);
+    }
+    CHECK(registers == 4);
+    file_of(end.child, geteuid());
+    printf("core-probe: registers of a parked thread ok\n");
     end = crash(beside_fork);
     died(end, SIGSEGV, 1);
     int parked = threads_held(core_name(end.child));
