@@ -44,6 +44,9 @@ probe-poison = []
 # `probe-die-slow`: the end of `probe-restart` waits 40 ms, so that a request that reaches the service
 # meanwhile is lost with it (`STAFETO_RESTARTLOOP_SLOWDIE=1 cargo xtask layer-posix restartloop`).
 probe-die-slow = ["probe-restart"]
+# `break-layerd-commit-long`: a FREEZE or ROLLBACK holds the lock 2.5 s longer, so a program's run of
+# refusals and the hold both pass their bounds (`cargo xtask layer-load breaks`).
+break-layerd-commit-long = []
 # `probe-waits`: a line for each session that took more than a second between two opens, with where
 # the time went (`probewaits`; #1355).
 probe-waits = []

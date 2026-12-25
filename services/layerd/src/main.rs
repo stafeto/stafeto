@@ -1541,6 +1541,12 @@ impl Layerd {
                     rt::time::ticks_to_ns(held) / 1000,
                     rt::time::ticks_to_ns(waited) / 1000
                 );
+                let paused = moves::PAUSED_MS.swap(0, core::sync::atomic::Ordering::Relaxed);
+                if paused != 0 {
+                    rt::println!(
+                        "layerd: {paused} ms of that hold were pauses before WRITERS was asked again"
+                    );
+                }
                 let _ = sys::notify(&self.walk_step, 1);
                 return;
             }

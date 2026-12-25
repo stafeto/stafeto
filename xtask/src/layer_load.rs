@@ -144,7 +144,7 @@ const MACHINE: qemu::Machine = qemu::Machine {
 /// layer service; the hasher left at its base below the programs by the check of the build of the
 /// new instance (T) or by the same seal; the worker of the layer service left at 29 with no
 /// `rt::lend` never commits the FREEZE under load.
-pub const BREAKS: [(&str, &str, &[&str]); 4] = [
+pub const BREAKS: [(&str, &str, &[&str]); 5] = [
     (
         "break-datafs-worker-at-programs",
         "datafsd",
@@ -158,7 +158,84 @@ pub const BREAKS: [(&str, &str, &[&str]); 4] = [
     ("break-layerd-lend-off", "layerd", &["freeze: "]),
     // The reply of FREEZE waits for the seal, as before #839: it comes tens of seconds after the commit.
     ("break-layerd-freeze-waits-seal", "layerd", &["R: "]),
+    // The commit holds the lock 2.5 s longer: both bounds of the part with writers fail (`BOTH`).
+    (BOTH, "layerd", &["run: ", "hold: "]),
 ];
+
+/// The break that must fail every check listed for it; the others fail at least one of theirs.
+const BOTH: &str = "break-layerd-commit-long";
+
+/// The longest run of refusals a program of the part with writers may meet (half of 2 s is the
+/// margin: its window is 6.2 s, `lib/posix-abi/src/data.rs`), and the longest hold of the lock by one
+/// commit, in milliseconds (#1355).
+const RUN_MAX_MS: u64 = 2_000;
+const HOLD_MAX_MS: u64 = 1_000;
+
+/// The count of the refusals of `cause` in the last line `layerd: STARTING answered` of `lines`.
+fn refusals(lines: &[String], cause: &str) -> u64 {
+    let prefix = format!(" {cause} ");
+    lines
+        .iter()
+        .rev()
+        .find(|l| l.contains("layerd: STARTING answered "))
+        .and_then(|l| number_after(l, &prefix))
+        .unwrap_or(0)
+}
+
+/// The part with four writers beside five freezes: the run of refusals a program met and the holds
+/// of the lock are within their bounds, and the part met what it is there to measure.
+pub fn writers_beside(lines: &[String]) -> Vec<String> {
+    let mut bad = Vec::new();
+    let at = |mark: &str| lines.iter().position(|l| l.contains(mark));
+    let (Some(begin), Some(end)) = (
+        at("layer-load: writers begin"),
+        at("layer-load: writers end"),
+    ) else {
+        return vec!["writers: the part with writers did not run".to_owned()];
+    };
+    let part = &lines[begin..end.max(begin)];
+    if let Some(l) = part.iter().find(|l| {
+        l.contains("layer-load: write ") && l.contains("FAILED")
+            || l.contains("freeze beside the writers FAILED")
+    }) {
+        bad.push(format!("writers: {l}"));
+    }
+    for cause in ["lock", "order"] {
+        if refusals(&lines[..end], cause) == refusals(&lines[..begin], cause) {
+            bad.push(format!(
+                "writers: no program was refused for the {cause} beside the freezes, so the part measured nothing"
+            ));
+        }
+    }
+    if !lines
+        .iter()
+        .any(|l| l.contains("probe-waits: a run of refusals"))
+    {
+        bad.push("writers: the probe of the waits printed no run".to_owned());
+    }
+    let run = part
+        .iter()
+        .filter_map(|l| number_after(l, "probe-waits: a run of refusals of "))
+        .max()
+        .unwrap_or(0);
+    if run > RUN_MAX_MS {
+        bad.push(format!(
+            "run: a program was refused for {run} ms without a break, {RUN_MAX_MS} ms are the bound"
+        ));
+    }
+    let hold = lines
+        .iter()
+        .filter_map(|l| number_after(l, " held the lock "))
+        .max()
+        .unwrap_or(0)
+        / 1000;
+    if hold > HOLD_MAX_MS {
+        bad.push(format!(
+            "hold: a commit held the lock {hold} ms, {HOLD_MAX_MS} ms are the bound"
+        ));
+    }
+    bad
+}
 
 /// What one phase of the script did.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -683,8 +760,10 @@ fn run(fault: Option<(&'static str, &'static str)>) -> Result<(Vec<String>, Stri
     let (lines, seconds) = boot(fault)?;
     let quiet = phase(&lines, "quiet")?;
     let load = phase(&lines, "load")?;
+    let mut bad = judge(&lines, &quiet, &load);
+    bad.extend(writers_beside(&lines));
     Ok((
-        judge(&lines, &quiet, &load),
+        bad,
         format!("{}, {}", numbers(&quiet, &load), lend_cost(&lines)),
         seconds,
     ))
@@ -730,7 +809,13 @@ pub fn breaks(only: Option<&str>) -> Result<(), String> {
             Err(e) if caught_by(check, &e) => (vec![e], "the boot stopped".to_owned(), 0),
             Err(e) => return Err(format!("layer-load breaks: {feature}: {e}")),
         };
-        if !failed.0.iter().any(|b| caught_by(check, b)) {
+        let found = |c: &&str| failed.0.iter().any(|b| b.starts_with(c));
+        let caught = if feature == BOTH {
+            check.iter().all(found)
+        } else {
+            check.iter().any(found)
+        };
+        if !caught {
             return Err(format!(
                 "layer-load breaks: {feature} did not fail the check {check:?}: {:?} ({})",
                 failed.0, failed.1
@@ -759,6 +844,33 @@ pub fn command(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The part with writers: the lines of a sound run, and what each bound and each missing
+    /// piece says.
+    #[test]
+    fn the_part_with_writers_holds_its_bounds_and_needs_its_refusals() {
+        let part = |run: u64, hold_us: u64, lock: u64| {
+            [
+                "layerd: STARTING answered 2: build 2 (2 episodes, longest 0 ms)".to_owned(),
+                "layer-load: writers begin".to_owned(),
+                format!("layerd: commit Freeze held the lock {hold_us} us, waited 1 us for the thread, at 9 ms of uptime"),
+                format!("layerd: probe-waits: a run of refusals of {run} ms (late 0 ms, {run} ms in all), session 8: 1 for an order, 5 for the lock, 0 others, at 9 ms"),
+                format!("layerd: STARTING answered 9: build 2 (2 episodes, longest 0 ms) lock {lock} (1 episodes, longest 9 ms) order 1 (1 episodes, longest 9 ms)"),
+                "layer-load: writers end".to_owned(),
+            ]
+            .to_vec()
+        };
+        assert_eq!(
+            writers_beside(&part(2_000, 1_000_999, 5)),
+            Vec::<String>::new()
+        );
+        let bad = writers_beside(&part(2_001, 1_001_000, 5));
+        assert!(bad.iter().any(|b| b.starts_with("run: ")), "{bad:?}");
+        assert!(bad.iter().any(|b| b.starts_with("hold: ")), "{bad:?}");
+        let bad = writers_beside(&part(5, 5, 0));
+        assert!(bad[0].contains("refused for the lock"), "{bad:?}");
+        assert!(writers_beside(&[])[0].contains("did not run"));
+    }
 
     #[test]
     fn a_seal_that_never_ends_catches_the_hasher_fault_and_an_unrelated_error_catches_none() {
@@ -1039,7 +1151,10 @@ mod tests {
         let datafs = sound.iter().find(|p| p.1 == "datafsd").unwrap();
         assert_eq!(datafs.3, ["wake-stats", "probe-restart"]);
         let layerd = sound.iter().find(|p| p.1 == "layerd").unwrap();
-        assert_eq!(layerd.3, ["probe-restart", "hold-lines", "probe-lend", "probe-waits"]);
+        assert_eq!(
+            layerd.3,
+            ["probe-restart", "hold-lines", "probe-lend", "probe-waits"]
+        );
         assert!(sound.iter().all(|p| p.0 != "layer-time"));
         assert!(sound.iter().any(|p| p.0 == "layer-names"));
         for (feature, package, _) in BREAKS {
