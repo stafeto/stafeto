@@ -43,6 +43,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -184,9 +185,14 @@ def lld() -> str:
 
 
 def run(*args, cwd=None, env=None, capture=False, check=True):
+    began = time.monotonic()
     result = subprocess.run([str(a) for a in args], cwd=cwd, env=env, text=True,
                             stdout=subprocess.PIPE if capture else None,
                             stderr=subprocess.PIPE if capture else None)
+    if args[0] == "cargo" and ("build" in args or "rustc" in args):
+        # The line xtask prints for its own cargo builds (`cargo_build_line`).
+        words = " ".join(str(a) for a in args[1:] if not str(a).startswith("+"))
+        print(f"== cargo: {time.monotonic() - began:.1f} s: {words}", flush=True)
     if check and result.returncode != 0:
         sys.exit(f"build-libc-so: {' '.join(str(a) for a in args)}\n"
                  f"{result.stderr if capture else ''}")
