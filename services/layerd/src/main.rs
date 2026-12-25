@@ -2503,6 +2503,7 @@ impl Layerd {
                 if self.holding && !was_holding && self.has_jobs() {
                     let what = match w.order {
                         layerd::queue::Order::Remove(_) => "remove",
+                        layerd::queue::Order::Freeze { .. } => "freeze",
                         _ => "rollback",
                     };
                     rt::println!(
@@ -2574,8 +2575,8 @@ impl Layerd {
         }
     }
 
-    /// The queue holds new jobs: its first order is a ROLLBACK or a REMOVE that waits for the jobs
-    /// in flight alone (`queue::quiescing`). Both places that take a job ask this and answer
+    /// The queue holds new jobs: its first order is a FREEZE, a ROLLBACK or a REMOVE that waits for
+    /// the jobs in flight alone (`queue::quiescing`). Both places that take a job ask this and answer
     /// STARTING (the cause `Order`), which the programs ask again.
     fn quiescing(&self) -> bool {
         // The deliberate break: no job is ever held for an order.
@@ -2585,7 +2586,7 @@ impl Layerd {
         layerd::queue::quiescing(self.queue.front().as_ref().map(|w| &w.order), &self.held())
     }
 
-    /// A ROLLBACK or REMOVE waits behind the copies up in work: no new copy up starts.
+    /// A FREEZE, ROLLBACK or REMOVE waits behind the copies up in work: no new copy up starts.
     fn holds_copies(&self) -> bool {
         if cfg!(feature = "break-layerd-no-quiesce") {
             return false;

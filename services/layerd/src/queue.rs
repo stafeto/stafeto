@@ -157,14 +157,23 @@ pub struct Held {
     pub building: bool,
 }
 
-/// Whether the head of the queue is a ROLLBACK or a REMOVE that nothing but jobs and copies up
-/// blocks: no other order, seal, check, write of COMPOSITION, reaping or index build is in the way.
+/// Whether the head of the queue is a FREEZE, a ROLLBACK or a REMOVE that nothing but jobs and
+/// copies up blocks: no other order, seal, check, write of COMPOSITION, reaping or index build is in
+/// the way. A FREEZE starts only at a look that finds no open for writing in flight, and programs
+/// that keep writing have one at every look, so it needs the hold as the two others do
+/// (stafeto#1404).
 /// While this holds no NEW copy up starts (`Core::copies_held`: a change that needs one is answered
 /// STARTING with the cause `order`), and the copies in work end by themselves. Behind another order,
 /// a seal, a check, a write of COMPOSITION, the reaper or a build of the index nothing is held,
 /// since those end by themselves and the programs have no reason to be kept out.
 pub fn holds_copies(head: Option<&Order>, held: &Held) -> bool {
-    matches!(head, Some(Order::Rollback(_) | Order::Remove(_)))
+    let held_for = match head {
+        Some(Order::Rollback(_) | Order::Remove(_)) => true,
+        // The deliberate break: a FREEZE waits beside the new jobs.
+        Some(Order::Freeze { .. }) => !cfg!(feature = "break-layerd-freeze-admits"),
+        _ => false,
+    };
+    held_for
         && !held.layer_op
         && !held.freeze_op
         && !held.check_op
@@ -479,6 +488,26 @@ mod tests {
     }
 
     #[test]
+    fn a_freeze_held_up_by_writers_quiesces() {
+        // Writes that go on leave an open for writing in flight at every look: the freeze starts
+        // only once no new job is taken.
+        let freeze = Order::freeze(b"x");
+        assert!(holds_copies(Some(&freeze), &jobs_only()));
+        assert!(quiescing(Some(&freeze), &jobs_only()));
+        let copying = Held {
+            copying: true,
+            ..jobs_only()
+        };
+        assert!(holds_copies(Some(&freeze), &copying));
+        assert!(!quiescing(Some(&freeze), &copying));
+        let behind = Held {
+            sealing: true,
+            ..jobs_only()
+        };
+        assert!(!holds_copies(Some(&freeze), &behind));
+    }
+
+    #[test]
     fn the_hold_stays_when_the_jobs_have_drained() {
         // The last job ended: the order has not started yet, and no job is admitted before it does.
         assert!(quiescing(Some(&rollback_head()), &Held::default()));
@@ -486,14 +515,18 @@ mod tests {
             Some(&Order::Remove(l::Selector::Number(3))),
             &Held::default()
         ));
-        // It ends when the order starts (`layer_op` set), when a FREEZE or another head comes, and
+        // It ends when the order starts (`layer_op` or `freeze_op` set), when a SQUASH comes, and
         // when the queue is empty (cancelled, session gone, refused).
         let started = Held {
             layer_op: true,
             ..Held::default()
         };
         assert!(!quiescing(Some(&rollback_head()), &started));
-        assert!(!quiescing(Some(&Order::freeze(b"x")), &Held::default()));
+        let frozen = Held {
+            freeze_op: true,
+            ..Held::default()
+        };
+        assert!(!quiescing(Some(&Order::freeze(b"x")), &frozen));
         assert!(!quiescing(None, &Held::default()));
     }
 
@@ -523,7 +556,6 @@ mod tests {
                 ..copying
             }
         ));
-        assert!(!holds_copies(Some(&Order::freeze(b"x")), &copying));
         assert_eq!(waits(Some(&head), &copying), 3);
     }
 
@@ -531,8 +563,7 @@ mod tests {
     fn nothing_quiesces_behind_anything_else() {
         let head = rollback_head();
         assert!(!quiescing(None, &jobs_only()));
-        // An empty queue and a head that is no ROLLBACK or REMOVE hold nothing.
-        assert!(!quiescing(Some(&Order::freeze(b"x")), &jobs_only()));
+        // An empty queue and a SQUASH at the head hold nothing.
         assert!(!quiescing(
             Some(&Order::Squash(
                 l::Selector::Number(1),

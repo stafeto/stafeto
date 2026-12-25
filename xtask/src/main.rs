@@ -19783,6 +19783,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "layerd/break-layerd-check-no-read",
     "layerd/break-layerd-frozen-link-exdev",
     "layerd/break-layerd-no-quiesce",
+    "layerd/break-layerd-freeze-admits",
     "layerd/break-layerd-stat-in-request",
     "datakey/break-datakey-no-wait",
     "datafsd/probe-restart",
