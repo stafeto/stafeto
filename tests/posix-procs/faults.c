@@ -419,16 +419,17 @@ static void f_h_ret(int sig, siginfo_t *info, void *ctx) {
 }
 static void f_h_a4(int sig, siginfo_t *info, void *ctx) {
     (void)sig; (void)info; (void)ctx;
-    /* Keep the 24 KiB refusal clear of small changes in dispatcher frames.
-     * The same live handler must still fit the 28 KiB plain case. */
+    /* The refusals at 24 KiB here and at 18 KiB off the stack stay clear of
+     * small changes in dispatcher frames: this handler fits from 28 KiB, and
+     * with a plain handler inside from 21 KiB. */
     volatile unsigned char local[256];
     for (unsigned i = 0; i < sizeof local; i++) local[i] = 0x5a;
     raise(SIGALRM);
     for (unsigned i = 0; i < sizeof local; i++) if (local[i] != 0x5a) _exit(78);
     f_stage++;
 }
-static int f_nested_28k_plain(void) {
-    char area[28672] __attribute__((aligned(16)));
+static int f_nested_24k_plain(void) {
+    char area[24576] __attribute__((aligned(16)));
     stack_t ss = {.ss_sp = area, .ss_size = sizeof(area), .ss_flags = 0};
     if (sigaltstack(&ss, NULL)) return 1;
     if (f_catch(SIGUSR1, f_h_b2, 0) || f_catch(SIGUSR2, f_h_a4, SA_ONSTACK)
@@ -459,16 +460,16 @@ static int f_nested_off_run(char *area, size_t size) {
     raise(SIGUSR1);
     return f_stage == 2 ? 0 : 20 + f_stage % 70;
 }
-static int f_nested_off_20k(void) {
-    char area[20480] __attribute__((aligned(16)));
+static int f_nested_off_16k(void) {
+    char area[16384] __attribute__((aligned(16)));
+    return f_nested_off_run(area, sizeof(area));
+}
+static int f_nested_off_18k(void) {
+    char area[18432] __attribute__((aligned(16)));
     return f_nested_off_run(area, sizeof(area));
 }
 static int f_nested_off_24k(void) {
     char area[24576] __attribute__((aligned(16)));
-    return f_nested_off_run(area, sizeof(area));
-}
-static int f_nested_off_28k(void) {
-    char area[28672] __attribute__((aligned(16)));
     return f_nested_off_run(area, sizeof(area));
 }
 static int f_nested_36k(void) {
@@ -1044,10 +1045,10 @@ static int faults_role(void) {
     f_child("a handler off the alternate stack with a signal on it", f_off_stack_on, 0, 0);
     f_child("nested handlers on 36 KiB of the alternate stack", f_nested_36k, 0, 0);
     f_child("nested handlers on 20 KiB of the alternate stack end the process", f_nested_20k, 0, SIGSEGV);
-    f_child("nested handlers on 28 KiB end the process before C can tread", f_nested_28k_plain, 0, SIGSEGV);
-    f_child("a plain handler off the stack inside, 20 KiB", f_nested_off_20k, 0, SIGSEGV);
-    f_child("a plain handler off the stack inside, 24 KiB", f_nested_off_24k, 0, SIGSEGV);
-    f_child("a plain handler off the stack inside, 28 KiB still fits", f_nested_off_28k, 77, 0);
+    f_child("nested handlers on 24 KiB end the process before C can tread", f_nested_24k_plain, 0, SIGSEGV);
+    f_child("a plain handler off the stack inside, 16 KiB", f_nested_off_16k, 0, SIGSEGV);
+    f_child("a plain handler off the stack inside, 18 KiB", f_nested_off_18k, 0, SIGSEGV);
+    f_child("a plain handler off the stack inside, 24 KiB still fits", f_nested_off_24k, 77, 0);
     f_child("a jump from a handler into the handler it was called in", f_levels_into_b, 0, 0);
     f_child("a jump from a handler into the main code takes both levels off", f_levels_to_main, 0, 0);
     f_child("fork in a handler off the alternate stack", f_fork_in_handler, 0, 0);

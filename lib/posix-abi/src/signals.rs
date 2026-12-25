@@ -2543,11 +2543,6 @@ unsafe fn deliver_signal(
             .store(mask & !posix_signals::UNBLOCKABLE, Ordering::SeqCst);
         let mut restore_mask = old_mask;
         if action.flags & SA_SIGINFO != 0 {
-            // SAFETY: the context-aware trampoline owns this unique live frame.
-            let mut context = LinuxContext::new(unsafe { &*native }, old_mask);
-            if let Some(fault) = fault {
-                context.fault_address = fault.address;
-            }
             // A signal of the process carries its sender's information
             // (XSH 2.4.3): SI_USER with the PID and UID, or SIGCHLD's code
             // and status.
@@ -2556,37 +2551,24 @@ unsafe fn deliver_signal(
                 (None, Some(taken)) => LinuxSigInfo::process(&taken),
                 (None, None) => LinuxSigInfo::thread(signal, thread_code(block, signal)),
             };
-            // SAFETY: SA_SIGINFO registers this live three-argument C address.
-            let callback: unsafe extern "C" fn(i32, *mut LinuxSigInfo, *mut core::ffi::c_void) =
-                unsafe { core::mem::transmute(handler as usize) };
-            drop(preparation.take());
-            let place = handler_place(action.flags, native, entered);
-            // The calls of the handler are operations of their own (`posix_thread::restart`).
-            let depth = posix_thread::restart::suspend(&block.flags);
-            crate::altstack::run(place, || {
-                if entered {
-                    unsafe { upcall::enable() }.expect("nested signal entry");
-                }
-                marks::mark(4);
-                let noted = crate::handlers::enter();
-                unsafe { callback(signal, &raw mut info, (&raw mut context).cast()) };
-                if noted {
-                    crate::handlers::leave();
-                }
-                marks::report();
-                if entered {
-                    upcall::mask().expect("signal handler mask restoration");
-                }
-            });
-            posix_thread::restart::resume(&block.flags, depth);
-            preparation = Some(SignalPreparation::begin(entered));
-            block.handled.fetch_add(1, Ordering::SeqCst);
-            // The callback may edit the return context. Preserve private native
-            // metadata and let the kernel validate machine state on return.
-            // SAFETY: the frame is the entry's.
-            context.apply(unsafe { &mut *native });
-            restore_mask = posix_signals::mask(context.mask & posix_signals::VALID)
-                .expect("valid signal return mask");
+            // SAFETY: the frame is this entry's, and the caller's rules of
+            // `deliver_signal` hold.
+            restore_mask = unsafe {
+                with_context(
+                    Delivery {
+                        handler,
+                        flags: action.flags,
+                        signal,
+                        fault_address: fault.map(|f| f.address),
+                        old_mask,
+                        native,
+                        entered,
+                    },
+                    &mut info,
+                    block,
+                    &mut preparation,
+                )
+            };
         } else {
             // SAFETY: signal/sigaction callers supply a live void(int) C address.
             let callback: unsafe extern "C" fn(i32) =
@@ -2629,6 +2611,78 @@ unsafe fn deliver_signal(
     }
     drop(preparation);
 }
+/// What `deliver_signal` hands to a handler with SA_SIGINFO.
+struct Delivery {
+    handler: u64,
+    flags: i32,
+    signal: i32,
+    fault_address: Option<u64>,
+    old_mask: u64,
+    native: *mut upcall::Context,
+    entered: bool,
+}
+
+/// Runs a handler with SA_SIGINFO and returns the mask its context leaves.
+/// A function of its own: the context takes some 4 KiB of stack, and the
+/// default action and a plain handler go without it, so that `abort` in a
+/// handler fits a stack of MINSIGSTKSZ.
+///
+/// # Safety
+/// As for `deliver_signal`; `native` is the live frame of this entry.
+#[inline(never)]
+#[cfg_attr(target_os = "none", unsafe(link_section = ".text.stafeto_signal_hot"))]
+unsafe fn with_context(
+    delivery: Delivery,
+    info: &mut LinuxSigInfo,
+    block: &Block,
+    preparation: &mut Option<SignalPreparation>,
+) -> u64 {
+    let Delivery {
+        handler,
+        flags,
+        signal,
+        fault_address,
+        old_mask,
+        native,
+        entered,
+    } = delivery;
+    // SAFETY: the context-aware trampoline owns this unique live frame.
+    let mut context = LinuxContext::new(unsafe { &*native }, old_mask);
+    if let Some(address) = fault_address {
+        context.fault_address = address;
+    }
+    // SAFETY: SA_SIGINFO registers this live three-argument C address.
+    let callback: unsafe extern "C" fn(i32, *mut LinuxSigInfo, *mut core::ffi::c_void) =
+        unsafe { core::mem::transmute(handler as usize) };
+    drop(preparation.take());
+    let place = handler_place(flags, native, entered);
+    // The calls of the handler are operations of their own (`posix_thread::restart`).
+    let depth = posix_thread::restart::suspend(&block.flags);
+    crate::altstack::run(place, || {
+        if entered {
+            unsafe { upcall::enable() }.expect("nested signal entry");
+        }
+        marks::mark(4);
+        let noted = crate::handlers::enter();
+        unsafe { callback(signal, &raw mut *info, (&raw mut context).cast()) };
+        if noted {
+            crate::handlers::leave();
+        }
+        marks::report();
+        if entered {
+            upcall::mask().expect("signal handler mask restoration");
+        }
+    });
+    posix_thread::restart::resume(&block.flags, depth);
+    *preparation = Some(SignalPreparation::begin(entered));
+    block.handled.fetch_add(1, Ordering::SeqCst);
+    // The callback may edit the return context. Preserve private native
+    // metadata and let the kernel validate machine state on return.
+    // SAFETY: the frame is the entry's.
+    context.apply(unsafe { &mut *native });
+    posix_signals::mask(context.mask & posix_signals::VALID).expect("valid signal return mask")
+}
+
 /// The siginfo_t of relibc's headers (Linux AArch64): 128 bytes, the
 /// signal, errno and code, then the sender's pid and uid and the value.
 #[repr(C)]
