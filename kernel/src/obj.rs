@@ -88,7 +88,7 @@ pub const CLEAN_PROCESS: u64 = 53;
 /// The turn of the loop of the way out of the kernel that frees retired
 /// objects (qsbr::reclaim).
 pub const ENTRY_RECLAIM: u64 = 54;
-/// The service of the commands other CPUs posted (cmd::serve_batch).
+/// The service of the commands other CPUs posted (cmd::serve_section).
 pub const ENTRY_DRAIN: u64 = 55;
 /// The cleanup of an MSI device (cleanup.rs).
 pub const CLEAN_MSI: u64 = 56;

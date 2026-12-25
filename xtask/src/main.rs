@@ -1876,7 +1876,8 @@ const OVERFLOW_PROBE_FN: &str = "karch::probe::recurse";
 /// image of the kernel tests (`Variant::el0_half`) must have run.
 const EL0_LAST_TEST: &str = "el0_tests_return_their_objects";
 const CALLS_LAST_TEST: &str = "device_tree_matches_qemu_virt";
-const ICOUNT_TESTS: [&str; 25] = [
+const ICOUNT_TESTS: [&str; 26] = [
+    "drain_sections_weigh_their_threads",
     "virtual_time_counts_instructions",
     "memory_portions_are_measured",
     "wake_sections_are_measured",
@@ -2613,6 +2614,12 @@ enum Variant {
     /// Wakes that put an event into a heap weighed as plain ones
     /// (`break-wake-weight`): the columns `debt` and `single` must catch it.
     WakeWeightTest,
+    /// A new level or a boost of a drain weighed as a plain command
+    /// (`break-drain-lift-weight`), and a drain that rings itself for timers
+    /// alone (`break-drain-ring`): the test of the drain sections catches
+    /// them.
+    DrainLiftWeightTest,
+    DrainRingTest,
     /// A wake that takes the due entry of a budget out of the heap
     /// (`break-budget-wake-removes`): the columns `armed` must catch it.
     WakeRemovesTest,
@@ -2622,7 +2629,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 182] = [
+    const ALL: [Variant; 184] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2803,6 +2810,8 @@ impl Variant {
         Variant::ThreadsBudgetWeightTest,
         Variant::ThreadsEventWeightTest,
         Variant::WakeWeightTest,
+        Variant::DrainLiftWeightTest,
+        Variant::DrainRingTest,
         Variant::WakeRemovesTest,
         Variant::ParkedTopTest,
     ];
@@ -2989,6 +2998,8 @@ impl Variant {
             Variant::ThreadsBudgetWeightTest => Some("icount,break-threads-budget-weight"),
             Variant::ThreadsEventWeightTest => Some("icount,break-threads-event-weight"),
             Variant::WakeWeightTest => Some("icount,break-wake-weight"),
+            Variant::DrainLiftWeightTest => Some("icount,break-drain-lift-weight"),
+            Variant::DrainRingTest => Some("icount,break-drain-ring"),
             Variant::WakeRemovesTest => Some("icount,break-budget-wake-removes"),
             Variant::ParkedTopTest => Some("ktest,break-parked-top"),
         }
@@ -3188,6 +3199,8 @@ impl Variant {
             Variant::ThreadsBudgetWeightTest => "stafeto-ktest-threads-budget-weight",
             Variant::ThreadsEventWeightTest => "stafeto-ktest-threads-event-weight",
             Variant::WakeWeightTest => "stafeto-ktest-wake-weight",
+            Variant::DrainLiftWeightTest => "stafeto-ktest-drain-lift-weight",
+            Variant::DrainRingTest => "stafeto-ktest-drain-ring",
             Variant::WakeRemovesTest => "stafeto-ktest-wake-removes",
             Variant::ParkedTopTest => "stafeto-ktest-parked-top",
             Variant::LogWakeBreakEl0 => "stafeto-ktest-el0-log-wake-break",
@@ -17368,9 +17381,11 @@ fn obj_kind_name(kind: usize) -> String {
 
 /// The kinds of section of the entries other than a call and of the
 /// cleanup and the turn of the loop of the way out that frees retired objects
-/// (kernel/src/obj.rs, 41 to 55): each of their sections holds OBJ for at
-/// most `CLEANUP_HOLD_MAX`.
-const CLEANUP_KINDS: std::ops::RangeInclusive<usize> = 41..=55;
+/// (kernel/src/obj.rs, 41 to 54): each of their sections holds OBJ for at
+/// most `CLEANUP_HOLD_MAX`. Kind 55, the commands of other CPUs, is left out:
+/// its longest section is one indivisible thread (`cmd::serve_level`), judged
+/// by `OBJ_HOLD_MAX` as a call is.
+const CLEANUP_KINDS: std::ops::RangeInclusive<usize> = 41..=54;
 /// The most takes of OBJ in a stretch of any kind of section, the code of a
 /// test (kind 0) included: the portions of cleanup and of the long calls are
 /// "outside, one section, outside", and a call takes it once (spec 8.1).
@@ -17443,7 +17458,7 @@ fn check_cleanup_sections(name: &str, lines: &[String]) -> Result<(), String> {
     let most = CLEANUP_KINDS.map(|kind| holds[kind]).max().unwrap_or(0);
     let k = takes.iter().copied().max().unwrap_or(0);
     println!(
-        "OBJ in the sections on {name}: every kind takes it {k} times at most (of {SECTION_TAKES_MAX}), kinds 41-55 hold it {most} at most (of {CLEANUP_HOLD_MAX})"
+        "OBJ in the sections on {name}: every kind takes it {k} times at most (of {SECTION_TAKES_MAX}), kinds 41-54 hold it {most} at most (of {CLEANUP_HOLD_MAX})"
     );
     if problems.is_empty() {
         Ok(())
@@ -17655,7 +17670,7 @@ fn guard_margin(
 }
 
 /// The lines of a run of the image `a` of the kernel tests under -icount, failed tests included.
-fn icount_lines(a: &Artifacts) -> Result<Vec<String>, String> {
+pub(crate) fn icount_lines(a: &Artifacts) -> Result<Vec<String>, String> {
     let mut cmd = qemu::command(&qemu::VIRT, &a.image, Some(&a.boot_image));
     cmd.args(qemu::HEADLESS);
     cmd.args(qemu::ICOUNT);
@@ -22650,7 +22665,7 @@ mod tests {
     }
 
     /// A stretch of any section (a call, the cleanup, the code of a test) that
-    /// takes OBJ twice, or a section of the cleanup (kinds 41 to 55) that
+    /// takes OBJ twice, or a section of the cleanup (kinds 41 to 54) that
     /// holds it past CLEANUP_HOLD_MAX, fails and names the kind; the hold of
     /// a call is OBJ_HOLD_MAX's business.
     #[test]
@@ -22686,6 +22701,15 @@ mod tests {
             "{err}"
         );
         assert!(check(&["obj hold kind ticks: 9=4000"]).is_ok());
+        // The commands of other CPUs are judged by OBJ_HOLD_MAX.
+        assert!(check(&["obj hold kind ticks: 55=3900"]).is_ok());
+        let hold = |n| {
+            let lines = [format!("obj hold kind ticks: 55={n}")];
+            check_obj_hold("t", &obj_holds(&lines).unwrap())
+        };
+        assert!(hold(3_900).is_ok());
+        let err = hold(4_001).unwrap_err();
+        assert!(err.contains("past OBJ_HOLD_MAX"), "{err}");
         assert!(check(&["obj takes of kind: x k=1 ticks=1"]).is_err());
     }
 
