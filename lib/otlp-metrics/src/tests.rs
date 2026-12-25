@@ -150,6 +150,24 @@ fn snapshot(cpus: usize) -> Snapshot {
             states: [2, 3, 0, 1, 4],
             flows: 9,
         }),
+        services: {
+            let mut services = [Service::default(); SERVICES];
+            for (out, (name, restarts, overruns)) in services.iter_mut().zip([
+                ("uart", Some(1), Some(12)),
+                ("net", Some(0), None),
+                ("cwrelay", None, Some(0)),
+            ]) {
+                let mut bytes = [0; SERVICE_NAME];
+                bytes[..name.len()].copy_from_slice(name.as_bytes());
+                *out = Service {
+                    name: bytes,
+                    restarts,
+                    overruns,
+                };
+            }
+            services
+        },
+        service_count: 3,
         ..Snapshot::default()
     };
     for cpu in &mut s.cpus[..cpus] {
@@ -238,6 +256,25 @@ fn names_units_kinds_labels_and_starts() {
         );
     }
     check("stafeto.network.flow.count{}", "{flow}", "gauge", 0, 9.0);
+    let service = |metric: &str, name: &str| format!("{metric}{{stafeto.service.name={name}}}");
+    for (name, value) in [("uart", 1.0), ("net", 0.0)] {
+        check(
+            &service("stafeto.service.restarts", name),
+            "{restart}",
+            "counter",
+            boot,
+            value,
+        );
+    }
+    for (name, value) in [("uart", 12.0), ("cwrelay", 0.0)] {
+        check(
+            &service("stafeto.service.budget.overruns", name),
+            "{overrun}",
+            "counter",
+            boot,
+            value,
+        );
+    }
     for (name, unit, device, rx, tx) in [
         (
             "system.network.io",
@@ -272,8 +309,8 @@ fn names_units_kinds_labels_and_starts() {
         }
     }
     check("cwrelay.source_errors{}", "", "gauge", 0, 14.0);
-    // 15 of its own, 6 of the CPUs, 2, 4, 1, 1, 6 of the wire, 5 of the connections and 1 of the flows.
-    assert_eq!(got.len(), 41);
+    // 15 of its own, 6 of the CPUs, 2, 4, 1, 1, 6 of the wire, 5 of the connections, 1 of the flows and 4 of the services.
+    assert_eq!(got.len(), 45);
     let rm = inner(&body, 1).remove(0);
     let resource = inner(&rm, 1).remove(0);
     let labels: Vec<String> = inner(&resource, 1).iter().map(|p| label(p)).collect();
@@ -332,7 +369,14 @@ fn starts_hold_and_counters_never_go_back() {
 
 #[test]
 fn the_largest_request_fits_and_a_small_buffer_changes_nothing() {
-    let body = run(&mut State::default(), 100 * SECOND, &snapshot(CPUS));
+    let mut full = snapshot(CPUS);
+    full.services = [Service {
+        name: [b'n'; SERVICE_NAME],
+        restarts: Some(u64::MAX),
+        overruns: Some(u64::MAX),
+    }; SERVICES];
+    full.service_count = SERVICES;
+    let body = run(&mut State::default(), 100 * SECOND, &full);
     assert!(body.len() <= 32 * 1024, "{}", body.len());
     std::println!(
         "bodies: {} bytes with 2 CPUs, {} with {CPUS}",
