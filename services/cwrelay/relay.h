@@ -29,7 +29,10 @@ struct relay {
     char region[64], instance[32], token[2049];
     /* When to renew the metadata token, when to ask again for the role, when to send again. */
     time_t renew, ask, circuit;
-    CURL *metadata, *upstream[3];
+    /* One handle for the three endpoints: curl parses the CA bundle once for a handle. */
+    CURL *metadata, *upstream;
+    /* The endpoints that have answered or been waited for: their limits are the short ones. */
+    unsigned char settled[3];
     char body[BODY_MAX + 1];
     size_t used;
     uint64_t refreshes, circuits, sent, refused, partial, retries, dropped;

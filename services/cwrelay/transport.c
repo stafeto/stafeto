@@ -48,7 +48,46 @@ static void clear_headers(struct curl_slist *list)
     curl_slist_free_all(list);
 }
 
-static long request(struct relay *r, CURL **handle, const char *url,
+#ifdef RELAY_TEST
+extern void relay_say(const char *line);
+
+static long long since_ms(const struct timespec *from, const struct timespec *to)
+{
+    return (long long)(to->tv_sec - from->tv_sec) * 1000 + (to->tv_nsec - from->tv_nsec) / 1000000;
+}
+
+static const clockid_t costs[3] = {CLOCK_MONOTONIC, CLOCK_PROCESS_CPUTIME_ID,
+                                   CLOCK_THREAD_CPUTIME_ID};
+
+/* The test build says what each request cost: over curl_easy_perform, the wall time and the
+ * processor time of the program and of this thread. */
+static void say_request(int tls, const struct timespec from[3], int error)
+{
+    struct timespec to[3];
+    char line[160];
+    for (int i = 0; i < 3; i++)
+        clock_gettime(costs[i], &to[i]);
+    snprintf(line, sizeof line, "cwrelay: request %s wall %lld ms cpu %lld ms main %lld ms error %d",
+             tls ? "tls" : "imds", since_ms(&from[0], &to[0]), since_ms(&from[1], &to[1]),
+             since_ms(&from[2], &to[2]), error);
+    relay_say(line);
+}
+#endif
+
+/* The limits of a request over TLS. The first handshake with an endpoint also reads the CA bundle
+ * and initialises the library: work of the processor that curl cannot interrupt, on a share of
+ * 2 % of one CPU. An endpoint that says nothing costs one long wait, the short limits follow. */
+#ifdef RELAY_BREAK_FIRST_LIMIT
+/* A limit that no first handshake fits: 10 ms of processor time at the share. */
+#define FIRST_CONNECT_MS 500L
+#define FIRST_TOTAL_MS 750L
+#endif
+#ifndef FIRST_CONNECT_MS
+#define FIRST_CONNECT_MS 25000L
+#define FIRST_TOTAL_MS 30000L
+#endif
+
+static long request(struct relay *r, CURL **handle, int endpoint, const char *url,
                     struct curl_slist *headers, const char *sign,
                     const void *payload, size_t len)
 {
@@ -68,8 +107,9 @@ static long request(struct relay *r, CURL **handle, const char *url,
     SET(NOSIGNAL, 1L);
     SET(FOLLOWLOCATION, 0L);
     SET(HTTP_VERSION, (long)CURL_HTTP_VERSION_1_1);
-    SET(CONNECTTIMEOUT_MS, sign ? 4000L : 2000L);
-    SET(TIMEOUT_MS, sign ? 6000L : 1000L);
+    int first = endpoint >= 0 && !r->settled[endpoint];
+    SET(CONNECTTIMEOUT_MS, !sign ? 2000L : first ? FIRST_CONNECT_MS : 4000L);
+    SET(TIMEOUT_MS, !sign ? 1000L : first ? FIRST_TOTAL_MS : 6000L);
     SET(WRITEFUNCTION, receive);
     SET(WRITEDATA, r);
     SET(HTTPHEADER, headers);
@@ -101,7 +141,20 @@ static long request(struct relay *r, CURL **handle, const char *url,
         if (!r->token[0])
             SET(CUSTOMREQUEST, "PUT");
     }
+#ifdef RELAY_TEST
+    struct timespec from[3];
+    for (int i = 0; i < 3; i++)
+        clock_gettime(costs[i], &from[i]);
+#endif
     r->transport_error = curl_easy_perform(c);
+#ifdef RELAY_TEST
+    say_request(sign != NULL, from, (int)r->transport_error);
+#endif
+    /* The long limit is used up by an answer or by a wait to its end; a connection that fails at
+     * once (no route yet, refused) leaves it for the next try. */
+    if (endpoint >= 0 &&
+        (r->transport_error == CURLE_OK || r->transport_error == CURLE_OPERATION_TIMEDOUT))
+        r->settled[endpoint] = 1;
     if (r->transport_error == CURLE_OK) {
         curl_off_t delay = 0;
         curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
@@ -132,7 +185,7 @@ static long metadata(struct relay *r, const char *path)
     else
         strcpy(header, "X-aws-ec2-metadata-token-ttl-seconds: 21600");
     long code = append(&headers, header) ?
-        request(r, &r->metadata, url, headers, NULL, NULL, 0) : 0;
+        request(r, &r->metadata, -1, url, headers, NULL, NULL, 0) : 0;
     wipe(header, sizeof header);
     clear_headers(headers);
     if (code == 401)
@@ -290,7 +343,7 @@ static long post(struct relay *r, enum signal_kind kind, const void *data, size_
         if (!append(&h, line))
             goto done;
     }
-    code = request(r, &r->upstream[i], url, h, sign, data, len);
+    code = request(r, &r->upstream, i, url, h, sign, data, len);
 done:
     clear_headers(h);
     wipe(line, sizeof line);
@@ -346,7 +399,6 @@ enum outcome deliver(struct relay *r, enum signal_kind kind, const void *data, s
 void shutdown_relay(struct relay *r)
 {
     curl_easy_cleanup(r->metadata);
-    for (int i = 0; i < 3; i++)
-        curl_easy_cleanup(r->upstream[i]);
+    curl_easy_cleanup(r->upstream);
     wipe(r, sizeof *r);
 }
