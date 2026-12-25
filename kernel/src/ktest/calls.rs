@@ -88,8 +88,19 @@ impl Caller {
     /// A caller whose process has a table of `limit` handles and priority
     /// ceiling `ceiling`; its thread is FIFO at 10.
     fn with_limit(limit: u32, ceiling: u8) -> Result<Caller, &'static str> {
-        let process = process::create_root(QUOTA, limit, ceiling).map_err(|_| "no process")?;
-        match thread::create(process, USER_VA, USER_VA, 0, 10, Policy::Fifo) {
+        Caller::with_quota(QUOTA, limit, ceiling, 10)
+    }
+
+    /// As `with_limit`, with a quota of `quota` bytes and the thread FIFO at
+    /// `priority`.
+    fn with_quota(
+        quota: u64,
+        limit: u32,
+        ceiling: u8,
+        priority: u8,
+    ) -> Result<Caller, &'static str> {
+        let process = process::create_root(quota, limit, ceiling).map_err(|_| "no process")?;
+        match thread::create(process, USER_VA, USER_VA, 0, priority, Policy::Fifo) {
             Ok(thread) => Ok(Caller { process, thread }),
             Err(_) => {
                 // SAFETY: the process is the test's, and nothing uses it afterwards.
@@ -213,6 +224,198 @@ impl Caller {
         kprintln!("call {number} with {args:x?}: x0-x9 are {got:x?}, expected {want:x?}");
         Err("a system call returned other registers")
     }
+}
+
+/// The levels of the tests of a child's memory under busy work (#1272): the
+/// parent's thread, a thread that stays ready between, and a low level.
+const PARENT_LEVEL: u8 = 40;
+const BUSY_LEVEL: u8 = 20;
+const LOW_LEVEL: u8 = 5;
+/// Pages of the child's pools, which its shell gives back.
+const SHELL_PAGES: usize = 60;
+
+/// The portions the CPU runs while a thread stays ready at BUSY_LEVEL: the
+/// cleanup goes before a ready thread only at its level or above
+/// (kcore::sched::Scheduler::pick).
+fn portions_above_busy() {
+    while cleanup::top().is_some_and(|top| top >= BUSY_LEVEL) {
+        cleanup::portion();
+    }
+}
+
+/// A spawn of a child with `quota` bytes: its handle, or x0 of the refusal.
+fn spawn(c: &Caller, quota: u64) -> Result<Handle, u64> {
+    let got = c.call(
+        Call::ProcessCreate.number(),
+        &[quota, 16, 20, 0, 0, 0, 0, 0, 0],
+    );
+    if got[0] == 0 {
+        Ok(Handle(got[1]))
+    } else {
+        Err(got[0])
+    }
+}
+
+/// The teardown of `p`, whose handle the test holds, runs up to its shell.
+fn run_to_shell(p: NonNull<Process>) {
+    while process::progress(p).0 != Stage::Shell {
+        cleanup::portion();
+    }
+}
+
+/// One child of a parent at the edge of its quota: all of the parent's free
+/// memory goes to the child, which ends at the parent's level or, by
+/// `end`, lower, and its teardown runs up to the shell. With `third` another
+/// holder keeps a channel the child paid for; the parent closes its handle of
+/// the child, and the holder lets the channel go at LOW_LEVEL. A thread at
+/// BUSY_LEVEL is ready from before the last reference goes. Gives whether the
+/// parent's next spawn of the same size went through at once. Nothing of the
+/// child stays at the end.
+fn child_at_the_edge(c: &Caller, end: u8, third: bool) -> Result<bool, &'static str> {
+    let n = Call::ProcessCreate.number();
+    // The page of the parent's shells and its table are paid from here on.
+    let first = c.created(n, &[CHILD_QUOTA, 16, 20, 0, 0, 0, 0, 0, 0])?;
+    c.succeeds(Call::HandleClose.number(), &[first.0], &[])?;
+    cleanup::drain();
+    let before = process::quota(c.process).used();
+    let left = process::quota(c.process).limit() - before;
+    let child = spawn(c, left).map_err(|_| "a child with all that was left was not made")?;
+    let p = child_of(c, child)?;
+    process::fill_measurement_pages(p, SHELL_PAGES).map_err(|_| "the pages did not go in")?;
+    let channels = channel::in_use();
+    let held = if third {
+        Some(channel::create(p, 1).map_err(|_| "no channel")?)
+    } else {
+        None
+    };
+    check(
+        spawn(c, left) == Err(Error::NoMemory.code()),
+        "the parent is not at the edge of its quota",
+    )?;
+    // SAFETY: the handle holds the child.
+    unsafe { process::end(p, ProcessState::Killed, end) };
+    run_to_shell(p);
+    c.succeeds(Call::HandleClose.number(), &[child.0], &[])?;
+    if let Some(h) = held {
+        // SAFETY: the reference `create` handed out goes.
+        unsafe { channel::release(h, Rights::NONE, LOW_LEVEL) };
+        // The channel's own cleanup runs before the busy thread arrives.
+        while channel::in_use() != channels {
+            cleanup::portion();
+        }
+    }
+    portions_above_busy();
+    let again = spawn(c, left);
+    let through = again.is_ok();
+    if let Ok(h) = again {
+        c.succeeds(Call::HandleClose.number(), &[h.0], &[])?;
+    }
+    cleanup::drain();
+    check(
+        process::quota(c.process).used() == before,
+        "the child's quota did not come back once the busy thread went",
+    )?;
+    Ok(through)
+}
+
+/// A parent has the quota of an ended child back at once, a thread between
+/// their levels staying ready, when it closes its handle last, and when a
+/// third holder lets go last at a low level of a child that ended at the
+/// parent's level (#1272).
+pub fn a_parent_gets_the_memory_of_an_ended_child_under_busy_work(
+    _: &Boot,
+) -> Result<(), &'static str> {
+    let processes = process::in_use();
+    let parent = Caller::with_quota(2 << 20, 16, CEILING, PARENT_LEVEL)?;
+    let cases = (|| {
+        Ok::<_, &'static str>([
+            child_at_the_edge(&parent, PARENT_LEVEL, false)?,
+            child_at_the_edge(&parent, LOW_LEVEL, false)?,
+            child_at_the_edge(&parent, PARENT_LEVEL, true)?,
+        ])
+    })();
+    parent.release();
+    let [same, low, third] = cases?;
+    check(
+        process::in_use() == processes,
+        "a process of the test stayed",
+    )?;
+    check(
+        same,
+        "a parent that closed last did not have its memory back",
+    )?;
+    check(
+        low,
+        "a parent that closed last lacked the memory of a child ended low",
+    )?;
+    check(
+        third,
+        "the shell of a child stayed low after a third holder let go",
+    )
+}
+
+/// The level of the top of the cleanup queue once the last reference to the
+/// shell of a child of `c` went: the child ends at `end`, its teardown runs
+/// up to the shell, with `hasten` the caller kills the ended process again at
+/// that level, the caller closes its handle, and another holder of the shell
+/// lets go last, at `last`.
+fn shell_queued_at(
+    c: &Caller,
+    end: u8,
+    hasten: Option<u8>,
+    last: u8,
+) -> Result<Option<u8>, &'static str> {
+    let child = spawn(c, CHILD_QUOTA).map_err(|_| "no child")?;
+    let p = child_of(c, child)?;
+    process::retain_shell(p);
+    // SAFETY: the handle holds the child.
+    unsafe { process::end(p, ProcessState::Killed, end) };
+    run_to_shell(p);
+    if let Some(level) = hasten {
+        c.succeeds(Call::ProcessKill.number(), &[child.0, level.into()], &[])?;
+    }
+    c.succeeds(Call::HandleClose.number(), &[child.0], &[])?;
+    let early = cleanup::top();
+    // SAFETY: the test's reference to the shell goes.
+    unsafe { process::release_shell(p, last) };
+    let top = cleanup::top();
+    cleanup::drain();
+    check(early.is_none(), "a shell that is held was queued")?;
+    Ok(top)
+}
+
+/// The shell of an ended process is queued at the higher of R and the level
+/// of its last reference (#1272): R above it, R below it, and R raised by
+/// process_kill on the ended process.
+pub fn a_shell_is_queued_no_lower_than_the_teardown(_: &Boot) -> Result<(), &'static str> {
+    let processes = process::in_use();
+    let parent = Caller::with_quota(2 << 20, 16, CEILING, PARENT_LEVEL)?;
+    cleanup::drain();
+    let cases = (|| {
+        Ok::<_, &'static str>([
+            shell_queued_at(&parent, BUSY_LEVEL, None, LOW_LEVEL)?,
+            shell_queued_at(&parent, LOW_LEVEL, None, BUSY_LEVEL)?,
+            shell_queued_at(&parent, LOW_LEVEL, Some(BUSY_LEVEL), LOW_LEVEL)?,
+        ])
+    })();
+    parent.release();
+    let [teardown, last, hastened] = cases?;
+    check(
+        process::in_use() == processes,
+        "a process of the test stayed",
+    )?;
+    check(
+        teardown == Some(BUSY_LEVEL),
+        "the shell stood below the level of the teardown",
+    )?;
+    check(
+        last == Some(BUSY_LEVEL),
+        "the shell stood below the level of its last reference",
+    )?;
+    check(
+        hastened == Some(BUSY_LEVEL),
+        "process_kill of an ended process did not raise its shell",
+    )
 }
 
 /// `args` followed by marks up to x9: a register the call must not write

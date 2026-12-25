@@ -864,6 +864,7 @@ const WEIGHTS: &[(&str, u32)] = &[
     ("lazy kernel", 209),
     ("quota refund", 40),
     ("suspend continuation", 30),
+    ("shell level", 30),
     ("llq kernel", 116),
     ("lpi gate", 90),
     ("net-ntp", 250),

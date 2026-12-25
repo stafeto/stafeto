@@ -542,6 +542,14 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::teardown_level_is_at_least_the_notice,
     ),
     (
+        "a_parent_gets_the_memory_of_an_ended_child_under_busy_work",
+        calls::a_parent_gets_the_memory_of_an_ended_child_under_busy_work,
+    ),
+    (
+        "a_shell_is_queued_no_lower_than_the_teardown",
+        calls::a_shell_is_queued_no_lower_than_the_teardown,
+    ),
+    (
         "exit_notice_keeps_the_shell",
         calls::exit_notice_keeps_the_shell,
     ),

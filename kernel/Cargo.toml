@@ -272,6 +272,9 @@ break-refund-twice = ["kcore/break-refund-twice"]
 # The kernel tests of the rule that a continuation keeps its reference
 # while its portion runs (xtask suspend-continuation).
 break-suspend-continuation = []
+# The shell of an ended process is queued at the level of its last
+# reference alone (xtask shell-level): the kernel tests of that level fail.
+break-shell-level = []
 # The handle of a lazy object has the rights of an eager one, a lazy object maps into another
 # process, a touch resolves in a mapping with no access (xtask lazy-kernel): the tests
 # a_lazy_object_stays_with_its_payer_and_never_runs and
