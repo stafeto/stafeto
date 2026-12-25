@@ -10,6 +10,14 @@
 //! on another CPU and the wait for `OBJ`), and with `--soak` the test init goes on with the storm
 //! of stafeto#786 for an hour (`STAFETO_SOAK_SECS`).
 //!
+//! The image is made for a console that comes late (the serial console of EC2 connects to a
+//! running instance alone): the test init waits 30 s at its start, keeps its lines, and for 6
+//! minutes past its end writes a summary every 10 s and the whole log every minute, between
+//! `smp-check: log begins` and `smp-check: log complete` (a panic of init too). A console is
+//! judged by its last whole copy; the rows of the counters are written once, as they are made,
+//! and are read from all of the console. On QEMU the run reads the console as a late one: all up to
+//! the live `TESTS DONE` is thrown away.
+//!
 //! `cargo xtask smp-check [CPUS] [--measure] [--soak] [--efi] [--ram GIB]` runs it on QEMU with GICv3 and
 //! `-smp CPUS` (8 by default), with `--efi` from the disk of the EFI loader under ACPI, as EC2
 //! boots. `cargo xtask aws image --smp-check [--measure | --obj-soak]` registers the same as an
@@ -18,11 +26,12 @@
 use crate::smpmeasure::{self, Counted};
 use crate::{
     Artifacts, CHILD_STACK_SIZE, INIT_STACK_SIZE, ImageProgram, TEST_PROFILE, Variant, build,
-    build_boot_image, efi, qemu, run_until,
+    build_boot_image, efi, qemu, symbolize,
 };
 use std::fmt::Write as _;
 use std::path::Path;
-use std::time::Duration;
+use std::process::Command;
+use std::time::{Duration, Instant};
 
 /// The test init with the tests of SMP alone.
 const CHECK: [ImageProgram; 2] = [
@@ -42,6 +51,27 @@ const SOAK: [ImageProgram; 2] = [
 
 /// The line that ends a run.
 pub(crate) const DONE: &str = "TESTS DONE";
+/// The lines around a copy of the whole log (tests/init/src/keep.rs). `aws boot --end` with
+/// the second one waits for a copy that the console has from its first line.
+pub(crate) const COPY_BEGIN: &str = "smp-check: log begins";
+pub(crate) const COPY_END: &str = "smp-check: log complete";
+/// The least time the machine stays up past its end line, and the least wait at its start.
+const HELD: Duration = Duration::from_secs(300);
+const WAITED: Duration = Duration::from_secs(25);
+
+/// The last copy of the log that `text` has whole, with its two lines.
+fn last_copy(text: &str) -> Option<&str> {
+    let mut to = text.len();
+    while let Some(end) = text[..to].rfind(COPY_END) {
+        if let Some(begin) = text[..end].rfind(COPY_BEGIN) {
+            // A copy that was cut short has no end of its own before the next begin.
+            let tail = text[end..].find('\n').map_or(text.len(), |n| end + n);
+            return Some(&text[begin..tail]);
+        }
+        to = end;
+    }
+    None
+}
 
 /// The kernel and the boot image of the check.
 pub(crate) fn artifacts(measure: bool, soak: bool) -> Result<Artifacts, String> {
@@ -67,6 +97,25 @@ fn share_tenths(cpus: &[[u64; 5]]) -> u64 {
     smpmeasure::wait_share_tenths(&[&counted])
 }
 
+/// The share of the wait for `OBJ` in each report of the counters of `text`, in its order.
+fn shares_of(text: &str) -> Vec<u64> {
+    let mut shares = Vec::new();
+    let mut counters: Vec<[u64; 5]> = Vec::new();
+    for line in text.lines() {
+        if let Some((at, row)) = smpmeasure::parse_cpu_line(line.trim_end()) {
+            if at == 0 && !counters.is_empty() {
+                shares.push(share_tenths(&counters));
+                counters.clear();
+            }
+            counters.push(row);
+        }
+    }
+    if !counters.is_empty() {
+        shares.push(share_tenths(&counters));
+    }
+    shares
+}
+
 /// What a console of the check says.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct Verdict {
@@ -82,17 +131,14 @@ pub(crate) struct Verdict {
 }
 
 /// Judges the lines of a console for a machine that was to have `want` CPUs (0 for any).
-pub(crate) fn judge(text: &str, want: usize) -> Verdict {
-    let mut v = Verdict::default();
-    let mut up = 0;
-    let mut counters: Vec<[u64; 5]> = Vec::new();
-    let mut done = None;
-    let flush = |counters: &mut Vec<[u64; 5]>, shares: &mut Vec<u64>| {
-        if !counters.is_empty() {
-            shares.push(share_tenths(counters));
-            counters.clear();
-        }
+pub(crate) fn judge(all: &str, want: usize) -> Verdict {
+    let text = last_copy(all).unwrap_or(all);
+    let mut v = Verdict {
+        shares: shares_of(all),
+        ..Default::default()
     };
+    let mut up = 0;
+    let mut done = None;
     for line in text.lines() {
         let line = line.trim_end();
         if line.starts_with("cpu ") && line.contains(" MPIDR ") {
@@ -101,16 +147,15 @@ pub(crate) fn judge(text: &str, want: usize) -> Verdict {
                 v.failures.push(format!("a CPU without its timer: {line}"));
             }
         }
-        if let Some((at, row)) = smpmeasure::parse_cpu_line(line) {
-            if at == 0 {
-                flush(&mut counters, &mut v.shares);
-            }
-            counters.push(row);
-        }
         if line.contains(" FAIL ") && line.contains("TEST ") {
             v.failures.push(line.to_string());
         }
-        if line.contains("PANIC") && !line.contains("init exited with code 0") && done.is_none() {
+        if (line.contains("PANIC") && !line.contains("init exited with code 0") && done.is_none())
+            || line.starts_with("panic:")
+        {
+            v.failures.push(line.to_string());
+        }
+        if line.starts_with(COPY_END) && !line.ends_with(" 0 lines dropped") {
             v.failures.push(line.to_string());
         }
         if line.contains(DONE) {
@@ -132,7 +177,6 @@ pub(crate) fn judge(text: &str, want: usize) -> Verdict {
             v.lines.push(line.to_string());
         }
     }
-    flush(&mut counters, &mut v.shares);
     v.cpus = up.max(1);
     match done {
         None => v.failures.push("no TESTS DONE line".into()),
@@ -264,8 +308,58 @@ pub(crate) fn command(args: &[String]) -> Result<(), String> {
         cmd.args(["-m", &format!("{gib}G")]);
     }
     let limit = Duration::from_secs(if soak { 5400 } else { 1800 });
-    let o = run_until(cmd, limit, None, Path::new(&a.elf))?;
-    finish(&judge(&o.lines.join("\n"), cpus))
+    late_console(cmd, limit, cpus, Path::new(&a.elf))
+}
+
+/// Runs `cmd` and judges it as a console that connects after the run is over: the start must
+/// wait for it, the machine must stay up, and what comes after the live end line must have a
+/// whole copy of the log that passes.
+fn late_console(cmd: Command, limit: Duration, cpus: usize, elf: &Path) -> Result<(), String> {
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    run.expect("smp-check: the tests start in", limit)?;
+    let waiting = Instant::now();
+    run.expect_line(
+        "the line of the start",
+        |l| l == "smp-check: the tests start",
+        limit,
+    )?;
+    let waited = waiting.elapsed();
+    run.expect(DONE, limit)?;
+    let done = Instant::now();
+    let live = run.lines().len();
+    run.expect(COPY_END, Duration::from_secs(120))?;
+    run.expect("init exited with code", Duration::from_secs(600))?;
+    let held = done.elapsed();
+    let lines = run.lines();
+    symbolize::backtrace(lines, elf);
+    let late = lines[live.min(lines.len())..].join("\n");
+    let mut v = judge(&late, cpus);
+    // The rows of the counters were written before the console came.
+    v.shares = shares_of(&lines.join("\n"));
+    if waited < WAITED {
+        v.failures.push(format!(
+            "the start waited {} s for the console, not {} s or more",
+            waited.as_secs(),
+            WAITED.as_secs()
+        ));
+    }
+    if held < HELD {
+        v.failures.push(format!(
+            "the machine stayed up {} s past the end line, under {} s",
+            held.as_secs(),
+            HELD.as_secs()
+        ));
+    }
+    if last_copy(&late).is_none() {
+        v.failures
+            .push("no whole copy of the log after the end".into());
+    } else {
+        println!(
+            "smp-check: a copy of the log is {} bytes",
+            last_copy(&late).map_or(0, str::len)
+        );
+    }
+    finish(&v)
 }
 
 #[cfg(test)]
@@ -321,6 +415,45 @@ mod tests {
         assert_eq!(v.cpus, 8);
         assert_eq!(v.shares, [100, 300]);
         assert!(report(&v).contains("median 30.0 %, least 10.0 %, most 30.0 %"));
+    }
+
+    #[test]
+    fn the_last_whole_copy_of_the_log_is_judged() {
+        let body = console(8, "TESTS DONE total=32 failed=0");
+        // A console that came in the middle of one copy has the next one whole. The rows of
+        // the counters, which no copy holds, are read from all of it.
+        let rows: String = body
+            .lines()
+            .filter(|l| l.starts_with("smp-measure cpu "))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let kept: String = body
+            .lines()
+            .filter(|l| !l.starts_with("smp-measure cpu "))
+            .map(|l| format!("{l}\n"))
+            .collect();
+        let copy = format!("{COPY_BEGIN}\n{kept}{COPY_END}: 9 bytes, 0 lines dropped\n");
+        let late = format!("{rows}{}{copy}", &copy[copy.len() / 2..]);
+        let v = judge(&late, 8);
+        assert_eq!(v.failures, Vec::<String>::new());
+        assert_eq!((v.cpus, v.shares), (8, vec![100, 300]));
+        // Twice over, and the next one cut: the counts stay those of one.
+        let v = judge(&format!("{rows}{copy}{copy}{}", &copy[..copy.len() / 2]), 8);
+        assert_eq!((v.cpus, v.shares), (8, vec![100, 300]));
+        let dropped = copy.replace(" 0 lines dropped", " 3 lines dropped");
+        assert!(
+            judge(&dropped, 8)
+                .failures
+                .iter()
+                .any(|f| f.contains("3 lines"))
+        );
+        let panicked = copy.replace("TESTS DONE total=32 failed=0", "panic: panicked at x");
+        assert!(
+            judge(&panicked, 8)
+                .failures
+                .iter()
+                .any(|f| f.starts_with("panic:"))
+        );
     }
 
     #[test]
