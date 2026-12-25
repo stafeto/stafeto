@@ -8614,8 +8614,8 @@ fn woken_section(woke: Woke, kind: u8) -> Result<(u64, u64), &'static str> {
         } else {
             match woke {
                 Woke::Fire => timers::expire(timer::now()),
-                // SAFETY: the measurement holds the process.
                 _ => {
+                    // SAFETY: the measurement holds the process.
                     unsafe { process::end(server, ProcessState::Killed, CAUSE) };
                 }
             }
@@ -10279,12 +10279,11 @@ fn heap_ticks(
         .iter()
         .flatten()
         .all(|t| unsafe { t.as_ref() }.sched.state() == State::Ready);
-    // SAFETY: the receivers are alive, and their budgets with them.
     let inserted = receivers.iter().flatten().all(|t| {
-        unsafe { t.as_ref() }
-            .sched
-            .server()
-            .is_some_and(|s| unsafe { s.as_ref() }.holds_event())
+        // SAFETY: the receivers are alive; only their states are read.
+        let server = unsafe { t.as_ref() }.sched.server();
+        // SAFETY: a budget lives as long as the receiver bound to it.
+        server.is_some_and(|s| unsafe { s.as_ref() }.holds_event())
     });
     cleanup::drain();
     check(woke, "a receiver of the heap's timers did not wake")?;
