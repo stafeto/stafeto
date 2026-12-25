@@ -2692,6 +2692,11 @@ enum Variant {
     /// (`cargo xtask lent-breaks`, and `budget-breaks`).
     LentLevelTest,
     LentNoticeTest,
+    /// The last copy of a session that wakes a receiver with a budget in the
+    /// section that lets it go (`break-gone-at-once`): the kernel test of the
+    /// CLIENT_GONE that waits fails (`cargo xtask lent-breaks`, and
+    /// `budget-breaks`).
+    GoneAtOnceTest,
     /// A stage Threads of a teardown that weighs a budget as nothing
     /// (`break-threads-budget-weight`): the row `threads_budget` must catch it.
     ThreadsBudgetWeightTest,
@@ -2719,7 +2724,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 189] = [
+    const ALL: [Variant; 190] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2901,6 +2906,7 @@ impl Variant {
         Variant::LiftAgainReplyTest,
         Variant::LentLevelTest,
         Variant::LentNoticeTest,
+        Variant::GoneAtOnceTest,
         Variant::ThreadsBudgetWeightTest,
         Variant::ThreadsEventWeightTest,
         Variant::WakeWeightTest,
@@ -3094,6 +3100,7 @@ impl Variant {
             Variant::LogWakeBreakEl0 => Some("ktest,el0-half,break-log-wake"),
             Variant::LentLevelTest => Some("ktest,break-lent-level"),
             Variant::LentNoticeTest => Some("ktest,break-lent-notice"),
+            Variant::GoneAtOnceTest => Some("ktest,break-gone-at-once"),
             Variant::ThreadsBudgetWeightTest => Some("icount,break-threads-budget-weight"),
             Variant::ThreadsEventWeightTest => Some("icount,break-threads-event-weight"),
             Variant::WakeWeightTest => Some("icount,break-wake-weight"),
@@ -3300,6 +3307,7 @@ impl Variant {
             Variant::LogPostInCallBreakTest => "stafeto-ktest-log-post-in-call-break",
             Variant::LentLevelTest => "stafeto-ktest-lent-level",
             Variant::LentNoticeTest => "stafeto-ktest-lent-notice",
+            Variant::GoneAtOnceTest => "stafeto-ktest-gone-at-once",
             Variant::ThreadsBudgetWeightTest => "stafeto-ktest-threads-budget-weight",
             Variant::ThreadsEventWeightTest => "stafeto-ktest-threads-event-weight",
             Variant::WakeWeightTest => "stafeto-ktest-wake-weight",

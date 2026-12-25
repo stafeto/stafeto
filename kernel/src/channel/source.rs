@@ -189,6 +189,41 @@ impl Source {
         }
     }
 
+    /// The level of the cleanup that a post at `cause` waits for, when
+    /// the post would wake a receiver of this CPU that has a budget: such a
+    /// wake settles the debt of the budget and may arm its event, which a
+    /// section that lets several handles go has no room for, so the caller
+    /// leaves it to a portion of its own. The level is the highest of the
+    /// cause, the receiver's and the one the notification lends, so that no
+    /// thread between holds the receiver back. None for every other post:
+    /// a closed channel, a slot in the queue, a receiver with no budget or
+    /// of another CPU, whose wake is a command. O(1).
+    ///
+    /// # Safety
+    /// As for `post`.
+    pub unsafe fn wake_later(this: NonNull<Source>, cause: u8) -> Option<u8> {
+        if cfg!(feature = "break-gone-at-once") {
+            return None;
+        }
+        // SAFETY: the caller's promise; only the fields are read.
+        let (c, priority) = unsafe { ((*this.as_ptr()).channel, (*this.as_ptr()).priority()) };
+        if is_closed(c) {
+            return None;
+        }
+        // A receiver waits only while no slot stands in the queue, this one
+        // included.
+        sched::locked(|k| {
+            let r = message::receiver_of(c, k)?;
+            // SAFETY: a thread that waits in receive is alive.
+            let node = unsafe { &r.as_ref().sched };
+            if !sched::is_local(r) || node.server().is_none() {
+                return None;
+            }
+            let lent = message::notice_level(lends(c), priority, ceiling(r));
+            Some(cause.max(node.priority()).max(lent))
+        })
+    }
+
     /// The source goes with its object (the object's portion, spec 7.7):
     /// its slot of the channel goes back, and then its reference to the
     /// channel at `level`, which may queue the channel. Its own slot is in

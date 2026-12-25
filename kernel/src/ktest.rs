@@ -530,6 +530,10 @@ const TESTS: &[(&str, TestFn)] = &[
         calls::session_is_paid_by_the_caller,
     ),
     (
+        "client_gone_for_a_budgeted_receiver_waits_for_a_portion",
+        calls::client_gone_for_a_budgeted_receiver_waits_for_a_portion,
+    ),
+    (
         "sessions_of_a_closed_channel_go",
         calls::sessions_of_a_closed_channel_go,
     ),
