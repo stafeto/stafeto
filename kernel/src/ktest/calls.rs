@@ -9708,7 +9708,7 @@ fn settled(c: &Caller, number: u16, args: &[u64]) -> [u64; 10] {
 /// the same threads with the table of mappings one entry short of full;
 /// `map_lazy_present`: a mapping of 16 pages of a lazy object that all have
 /// frames, over six tables; `thread_create_full`: a thread made when the
-/// table of mappings is full.
+/// table of mappings is full, its buffer above them all and below them all.
 #[cfg(feature = "icount")]
 fn hold_rows() -> Result<(), &'static str> {
     let far = 4 * REGION;
@@ -9769,16 +9769,36 @@ fn hold_rows() -> Result<(), &'static str> {
         big.release();
         done?;
     }
-    with_caller(map_full_crowd)?;
-    with_caller(thread_create_full)?;
+    // The range below every other mapping, and above every one: the walk of
+    // the range takes another path on each side.
+    for (name, at) in [("below", REGION), ("above", 6 * REGION)] {
+        let map = Call::MemMap.number().into();
+        let before = crate::obj::swap_hold(map, 0);
+        let done = with_caller(|c| map_full_crowd(c, at as u64));
+        let held = crate::obj::swap_hold(map, before);
+        crate::obj::swap_hold(map, before.max(held));
+        done?;
+        kprintln!("map_full_crowd hold: {name}={held}");
+    }
+    // The buffer above every mapping, and below every mapping: the walk
+    // looks at all of them either way.
+    for (name, buffer) in [("above", 7 * REGION), ("below", 3 * REGION)] {
+        let tc = Call::ThreadCreate.number().into();
+        let before = crate::obj::swap_hold(tc, 0);
+        let done = with_caller(|c| thread_create_full(c, buffer as u64));
+        let held = crate::obj::swap_hold(tc, before);
+        crate::obj::swap_hold(tc, before.max(held));
+        done?;
+        kprintln!("thread_create_full hold: {name}={held}");
+    }
     with_caller(map_lazy_present)
 }
 
 /// `map_full_crowd` of `hold_rows`: this process holds MAX_THREADS threads
 /// with their buffers and MAX_MAPPINGS - 1 mappings; a mapping of 8 pages
-/// RX takes the last place.
+/// RX at `at` takes the last place.
 #[cfg(feature = "icount")]
-fn map_full_crowd(c: &Caller) -> Result<(), &'static str> {
+fn map_full_crowd(c: &Caller, at: u64) -> Result<(), &'static str> {
     let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
     let (h, _) = make_memory(c, 64)?;
     let mut others = [None; abi::MAX_THREADS as usize - 1];
@@ -9799,7 +9819,6 @@ fn map_full_crowd(c: &Caller) -> Result<(), &'static str> {
         unsafe { memory::release(single, CAUSE) };
         filled?;
         let len = 8 * PAGE_SIZE;
-        let at = REGION as u64;
         let got = settled(
             c,
             Call::MemMap.number(),
@@ -9825,10 +9844,10 @@ fn map_full_crowd(c: &Caller) -> Result<(), &'static str> {
 }
 
 /// `thread_create_full` of `hold_rows`: MAX_MAPPINGS mappings stand in the
-/// table, and a thread is made with its buffer in no mapping, which the
-/// walk of the table finds out at 128 entries.
+/// table, and a thread is made with its buffer at `buffer`, in no mapping,
+/// which the walk of the table finds out at 128 entries.
 #[cfg(feature = "icount")]
-fn thread_create_full(c: &Caller) -> Result<(), &'static str> {
+fn thread_create_full(c: &Caller, buffer: u64) -> Result<(), &'static str> {
     let own = c.insert(Object::Process(c.process), OWNER_RIGHTS)?;
     let (one, _) = make_memory(c, 1)?;
     let far = 4 * REGION;
@@ -9843,7 +9862,7 @@ fn thread_create_full(c: &Caller) -> Result<(), &'static str> {
         0,
         1,
         FIFO,
-        (7 * REGION) as u64,
+        buffer,
         0,
         0,
     ];
