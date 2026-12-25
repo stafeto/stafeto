@@ -1657,6 +1657,49 @@ pub(crate) fn aws_boot_image() -> Result<PathBuf, String> {
     Ok(path)
 }
 
+/// Fails unless the boot image at `path` names the build `name` in `uname`: at least one of its
+/// programs holds `uname`, and each one that does says `name`.
+pub(crate) fn image_has_build_name(path: &Path, name: &str) -> Result<(), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut found = 0;
+    for (at, _) in bytes
+        .windows(BUILD_MARK.len())
+        .enumerate()
+        .filter(|(_, w)| *w == BUILD_MARK)
+    {
+        let rest = &bytes[at + BUILD_MARK.len()..];
+        let said = rest.split(|&b| b == 0).next().unwrap_or(rest);
+        if said != name.as_bytes() {
+            return Err(format!(
+                "{}: a program of the image says build {:?} in uname, the release is {name:?} \
+                 (STAFETO_COMMIT was not set when it was built)",
+                path.display(),
+                String::from_utf8_lossy(&said[..said.len().min(64)])
+            ));
+        }
+        found += 1;
+    }
+    if found == 0 {
+        return Err(format!(
+            "{}: no program of the image names its build for uname",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+/// What stands before the build name of `uname` in a program (lib/posix-platform/src/files.rs).
+const BUILD_MARK: &[u8] = b"stafeto-build=";
+
+/// `cargo xtask aws-layered-check --stage-disks`: the disks of the release of EC2. The commit is
+/// set before the first build, since libc.so and the programs take the build name of `uname`
+/// from it.
+fn aws_release_disks() -> Result<(), String> {
+    pkg::export_commit()?;
+    aws_layered_check()?;
+    aws::stage_disks()
+}
+
 /// `cargo xtask aws-layered-check`: the check of `aws_boot_image`, which the release runs.
 fn aws_layered_check() -> Result<(), String> {
     release_programs_check(aws_programs())?;
@@ -4270,12 +4313,13 @@ fn main() {
         Some("ash") => ash_probe(),
         Some("ash-shell") => ash_shell(),
         Some("dist") => release::dist(),
-        Some("aws-layered-check") => aws_layered_check().and_then(|()| {
+        Some("aws-layered-check") => {
             if args[1..] == ["--stage-disks"] {
-                aws::stage_disks()?;
+                aws_release_disks()
+            } else {
+                aws_layered_check()
             }
-            Ok(())
-        }),
+        }
         Some("release-build") => release::build_command(&args[1..]),
         Some("release-check") => release::check_command(&args[1..]),
         Some("release-pack") => release::pack_command(&args[1..]),
@@ -20217,6 +20261,34 @@ mod tests {
         .unwrap();
         assert_eq!(out, S5xOutcome::PrintOnly(vec![run(900, 500)]));
         assert_eq!(S5X_HVF_NS[1], ("HVF GICv2", None));
+    }
+
+    /// A finished image file passes only when every program that holds `uname` says the commit:
+    /// `dev`, another commit, or no program at all refuse it (issue 1265).
+    #[test]
+    fn a_release_image_names_the_commit_in_uname() {
+        let dir = std::env::temp_dir().join(format!("build-name-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("boot.img");
+        let check = |programs: &[&[u8]]| {
+            let names = ["init", "libc.so", "busybox"];
+            let files: Vec<(&str, &[u8])> =
+                names.into_iter().zip(programs.iter().copied()).collect();
+            std::fs::write(&path, bootimg::write::image(&files).unwrap()).unwrap();
+            super::image_has_build_name(&path, "0123abcd")
+        };
+        let good: &[u8] = b"..stafeto-build=0123abcd\0\0..";
+        check(&[b"init", good, good]).unwrap();
+        for stale in [
+            b"..stafeto-build=dev\0\0.." as &[u8],
+            b"..stafeto-build=89abcdef\0..",
+        ] {
+            let e = check(&[b"init", good, stale]).unwrap_err();
+            assert!(e.contains("says build"), "{e}");
+        }
+        let e = check(&[b"init", b"no uname here"]).unwrap_err();
+        assert!(e.contains("names its build"), "{e}");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
