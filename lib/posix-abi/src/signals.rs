@@ -1370,14 +1370,22 @@ pub fn suspend(mask: SigSet) -> i32 {
         point.end();
         return EINVAL;
     };
+    // Read once, before the mask opens: a handler that runs from here on ends
+    // the call, since the signal arrived during it. One that the old mask
+    // lets through between this read and the swap ends it with EINTR too.
+    let entered = block.handled.load(Ordering::SeqCst);
     let old = block.mask.swap(mask, Ordering::SeqCst);
     let channel =
         Handle::<Channel>::borrowed(rt::abi::Handle(block.channel.load(Ordering::Relaxed)));
+    #[cfg(feature = "thread-probe")]
+    probe_gap();
     loop {
-        // Read before `route()`: a handler that runs from here on (while
-        // the entries are open, up to the deferral below) counts against
-        // this value.
-        let handled = block.handled.load(Ordering::SeqCst);
+        // Deliberate breakage: a handler that ran before this pass is forgotten.
+        let handled = if cfg!(feature = "break-suspend-late-handled") {
+            block.handled.load(Ordering::SeqCst)
+        } else {
+            entered
+        };
         route();
         if thread_pending(block) & !mask != 0 {
             deliver_now();
@@ -1515,9 +1523,19 @@ fn wait(
             break Err(EINTR);
         }
         probe_window(window::SIGWAIT);
+        #[cfg(feature = "thread-probe")]
+        probe_gap();
         // As in a sleep: an entry between the timer and `receive` stays
         // pending and makes `receive` return at once.
         let guard = rt::upcall::defer_entries().expect("sigwait entry deferral");
+        // A handler that ran since the look above left no entry behind.
+        if !cfg!(feature = "break-signalfd-late-restart")
+            && eintr
+            && crate::long::ending(&block.flags, false)
+        {
+            drop(guard);
+            break Err(EINTR);
+        }
         if let Some(deadline) = deadline {
             if rt::time::reached(deadline) {
                 drop(guard);
@@ -3004,6 +3022,32 @@ impl LinuxContext {
 /// WIFSIGNALED from the kernel's reason (proto_process::End).
 pub(crate) fn sys_exit_signal(signal: i32) -> ! {
     rt::sys::process_exit(0x100 | signal as u64)
+}
+
+#[cfg(feature = "thread-probe")]
+static GAP: AtomicUsize = AtomicUsize::new(0);
+#[cfg(feature = "thread-probe")]
+static GAP_THREAD: AtomicUsize = AtomicUsize::new(0);
+
+/// The calling thread's next wait runs `hook` with entries open at a place
+/// where a handler that runs must end the wait, for the guest probes.
+#[cfg(feature = "thread-probe")]
+pub fn probe_gap_hook(hook: fn()) {
+    GAP_THREAD.store(own() as *const Block as usize, Ordering::SeqCst);
+    GAP.store(hook as usize, Ordering::SeqCst);
+}
+
+#[cfg(feature = "thread-probe")]
+pub(crate) fn probe_gap() {
+    if GAP_THREAD.load(Ordering::SeqCst) != own() as *const Block as usize {
+        return;
+    }
+    let hook = GAP.swap(0, Ordering::SeqCst);
+    if hook != 0 {
+        // SAFETY: only `probe_gap_hook` stores a value, a `fn()`.
+        let hook: fn() = unsafe { core::mem::transmute::<usize, fn()>(hook) };
+        hook();
+    }
 }
 
 #[cfg(feature = "thread-probe")]
