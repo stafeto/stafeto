@@ -1,0 +1,17 @@
+name: tree-key
+description: The key of the build tree of this checkout on this runner, the one build-cache.yml saves and hands over. Call it before anything is built, after `setup` (the version of clang is part of it).
+
+outputs:
+  key:
+    description: The key.
+    value: ci3-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tools/build-*.py') }}-${{ steps.cc.outputs.digest }}-${{ hashFiles('tools/**', '!tools/wcet/**', '!tools/test_*.py', 'packages/*.toml', 'ports/**', 'apps/gles-cube/**', 'tests/deqp/**', 'tests/desk-client/**', 'tests/fstack-probe/**', 'tests/posix-so/**', 'tests/wl-pair/**', 'lib/posix-crt/include/**', 'lib/virtio-net/include/**') }}
+
+runs:
+  using: composite
+  steps:
+    # The package of clang on apt.llvm.org changes under the same version, and the stamp of
+    # relibc holds its version line: it is part of the key.
+    - name: Version of the C compiler
+      id: cc
+      shell: bash
+      run: echo "digest=$(clang --version | head -1 | sha256sum | cut -c1-16)" >> "$GITHUB_OUTPUT"
