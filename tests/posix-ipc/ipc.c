@@ -1338,6 +1338,55 @@ static int named_semaphores(void) {
     return 0;
 }
 
+/* sem_post from a handler, with its thread inside the library's lock of the
+ * named semaphores, where sem_open and sem_close are for a moment. */
+void stafeto_probe_sem_locked(void (*run)(void));
+static sem_t *handler_sem;
+static volatile sig_atomic_t handler_posted;
+
+static void post_handler(int signal) {
+    (void)signal;
+    if (sem_post(handler_sem) == 0) handler_posted = 1;
+}
+
+static void raise_usr1(void) {
+    raise(SIGUSR1);
+}
+
+static int post_in_child(void) {
+    struct sigaction sa;
+    memset(&sa, 0, sizeof sa);
+    sa.sa_handler = post_handler;
+    CHECK(sigaction(SIGUSR1, &sa, NULL) == 0);
+    stafeto_probe_sem_locked(raise_usr1);
+    int v = -1;
+    CHECK(handler_posted && sem_getvalue(handler_sem, &v) == 0 && v == 1);
+    return 0;
+}
+
+static int sem_post_in_handler(void) {
+    sem_unlink("/ipc-handler");
+    handler_sem = sem_open("/ipc-handler", O_CREAT | O_EXCL, 0600, 0);
+    CHECK(handler_sem != SEM_FAILED);
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) _exit(post_in_child());
+    int status = 0;
+    long long until = now_ms() + 5000;
+    pid_t got;
+    while ((got = waitpid(pid, &status, WNOHANG)) == 0 && now_ms() < until) pause_ms(10);
+    if (got == 0) {
+        kill(pid, SIGKILL);
+        waitpid(pid, &status, 0);
+        printf("posix-ipc: sem_post in a handler did not return\n");
+        fflush(stdout);
+        return 20;
+    }
+    CHECK(got == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    CHECK(sem_close(handler_sem) == 0 && sem_unlink("/ipc-handler") == 0);
+    return 0;
+}
+
 #define SEM_WAITERS 12
 static sem_t *level_sem;
 static volatile int level_started, level_done;
@@ -2192,6 +2241,7 @@ int main(int argc, char **argv) {
     RUN(shm_files_of_the_dead);
     RUN(many_waits);
     RUN(named_semaphores);
+    RUN(sem_post_in_handler);
     RUN(semaphore_limits);
     RUN(sem_waiters);
     RUN(named_waits);

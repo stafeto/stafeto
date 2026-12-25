@@ -228,6 +228,7 @@ command disk-delay ARGS
 command event-suites
 command gles-window
 command kit-probe break-tls-gap
+command posix-ipc-break-sem-lock
 command layer-steps nocopy ARGS
 command libc-test
 command loader-abort

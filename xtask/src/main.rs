@@ -3896,6 +3896,7 @@ commands:
   posix-sock run the C probe of sockets in QEMU
   posix-sock-steps measure the steps of the socket calls under -icount, against term B
   posix-ipc run the C probe of message queues, semaphores and shared memory in QEMU
+  posix-ipc-break-sem-lock the probe with relibc's lookup of a named semaphore under a lock, from a local clone: its handler row must fail
   posix-ipc-steps measure the steps of those calls under -icount, against term B
   nvme-breaks the deliberate breaks of lib/nvme fail its host tests
   data-image <path> [--size 2G] [--fill] the data volume of the image of EC2 made offline: a sparse file with the table and an empty file system, made by the code of the first boot of datafs
@@ -4358,6 +4359,7 @@ fn main() {
         Some("posix-sock-steps") => posix_sock_steps(),
         Some("posix-ipc") => posix_ipc_probe(),
         Some("posix-ipc-steps") => posix_ipc_steps(),
+        Some("posix-ipc-break-sem-lock") => posix_ipc_sem_lock_break(),
         Some("posix-pty") => posix_pty_probe(),
         Some("posix-tty-control-steps") => posix_tty_control_steps(),
         Some("posix-pty-steps") => posix_pty_probe_in(true),
@@ -8734,6 +8736,29 @@ fn posix_ipc_steps() -> Result<(), String> {
     Ok(())
 }
 
+/// relibc's feature that looks a named semaphore up under the lock of
+/// `sem_open` and `sem_close` (#1217).
+const SEM_LOCK_BREAK: &str = "break-sem-named-lock";
+
+/// The deliberate break of relibc (a local clone): a handler that posts a
+/// named semaphore while its thread holds that lock waits for itself.
+fn posix_ipc_sem_lock_break() -> Result<(), String> {
+    if std::env::var_os("STAFETO_RELIBC_LOCAL").is_none() {
+        return Err("posix-ipc-break-sem-lock needs STAFETO_RELIBC_LOCAL".to_owned());
+    }
+    // SAFETY: xtask is single-threaded here; the child builds read the variable.
+    unsafe { std::env::set_var("STAFETO_RELIBC_PROBE_BREAK", SEM_LOCK_BREAK) };
+    let result = posix_ipc_run(false);
+    // SAFETY: as above.
+    unsafe { std::env::remove_var("STAFETO_RELIBC_PROBE_BREAK") };
+    let said = "posix-ipc: sem_post in a handler did not return";
+    if !result?.iter().any(|line| line.contains(said)) {
+        return Err(format!("{SEM_LOCK_BREAK} was not caught"));
+    }
+    println!("posix-ipc-break-sem-lock: {SEM_LOCK_BREAK} is caught: {said}");
+    Ok(())
+}
+
 const fn ipc_programs(steps: &'static [&'static str]) -> [ImageProgram; 11] {
     [
         ("init", "init", INIT_STACK_SIZE, &["table-posix-ipc"]),
@@ -8790,6 +8815,9 @@ fn posix_ipc_run(steps: bool) -> Result<Vec<String>, String> {
         &["init: posix-ipc ended: ", "posix-ipc: ok"],
         &kernel.elf,
     )?;
+    if std::env::var("STAFETO_RELIBC_PROBE_BREAK").is_ok_and(|f| f == SEM_LOCK_BREAK) {
+        return Ok(output.lines);
+    }
     qemu::expect_marker(&output, "posix-ipc: shm_cancel_point ok")?;
     qemu::expect_marker(&output, "posix-ipc: ok")?;
     qemu::expect_stopped_on(&output, "init: posix-ipc ended: exit code 0, not restarted")?;
