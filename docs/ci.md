@@ -27,13 +27,14 @@ the file both leave out. `cargo test -p xtask -- ci_reach::table --ignored
 `boot_jobs` (with its seconds in `tests/ci/job-times.tsv`) or a step of `ci`.
 
 A full run (a merge batch, the merge queue, the label `full-ci`, a release
-branch) also has the three jobs of `deep`: the deliberate breaks of
-`lib/datafs` in two halves, and those of the drivers and of the other crates
-(`cargo xtask ci-deep PART`; the last are the table of `cargo xtask
+branch) also has the four jobs of `deep`: the deliberate breaks of
+`lib/datafs` dealt to three of them, and those of the drivers and of the other
+crates (`cargo xtask ci-deep PART`; the last are the table of `cargo xtask
 crate-breaks`, one host test and the words of its failure for each). The host
-tests of `lib/datafs` are dealt to the two halves: the first runs the one heavy
-test that walks a whole disk, the second every other. All are host tests, so
-they run beside the job `build`, and the job `ci` fails when one of them does.
+tests of `lib/datafs` are dealt too: `datafs-1` runs the one heavy
+test that walks a whole disk (it runs its cases side by side), `datafs-2` every
+other. All are host tests, so they run
+beside the job `build`, and the job `ci` fails when one of them does.
 
 The two clippy steps are not in the shares: the job `lint` runs them on every
 run, one runner each (`cargo xtask ci-lint programs` and `kernel`). They need

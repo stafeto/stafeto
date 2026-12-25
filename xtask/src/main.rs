@@ -249,7 +249,10 @@ mod workflows;
 
 pub(crate) use host_breaks::{DATAFS_BREAKS, datafs_breaks, datafs_deep, ena_breaks, nvme_breaks};
 #[cfg(test)]
-use host_breaks::{DATAFS_HEAVY_TESTS, datafs_breaks_chosen, datafs_deep_runs, datafs_test_runs};
+use host_breaks::{
+    DATAFS_DEEP_BREAKS, DATAFS_HEAVY_TESTS, datafs_breaks_chosen, datafs_deep_runs,
+    datafs_test_runs,
+};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio, exit};
@@ -3336,7 +3339,7 @@ commands:
   kernel-test [machine [icount|icount-stamps|icount-its-slow|icount-its-loop]] run only the kernel test image in QEMU (512M by default), under -icount with `icount`, with the time stamps of the kernel in as well with `icount-stamps`, with an ITS that seems slow with `icount-its-slow` (the bounds hold), and with that ITS and a teardown that waits in one portion with `icount-its-loop` (a bound fails)
   init-test [machine] run only the EL0 init test image in QEMU (512M by default)
   gdb       boot in QEMU halted at the first instruction, debugger on :1234
-  ci-deep PART  one part of the job deep of ci (datafs-1, datafs-2, crates)
+  ci-deep PART  one part of the job deep of ci (datafs-1, datafs-2, datafs-3, crates)
   ci-lint PART  one part of the job lint of ci (programs, kernel)
   crate-breaks [CRATE...]  the deliberate breaks of the other crates fail their host tests
   ci-weights DIR [--write]  report probe medians and plans from saved job logs; update WEIGHTS on request

@@ -211,9 +211,9 @@ fn datafs_part(part: usize, parts: usize) -> Vec<String> {
 }
 
 /// The parts of the job `deep` of the workflow, one runner each: the breaks of `lib/datafs` in
-/// two halves, and the breaks of the drivers and of the other crates. All are host tests, and
+/// three jobs, and the breaks of the drivers and of the other crates. All are host tests, and
 /// they run wherever every group runs.
-pub const DEEP_PARTS: [&str; 3] = ["datafs-1", "datafs-2", "crates"];
+pub const DEEP_PARTS: [&str; 4] = ["datafs-1", "datafs-2", "datafs-3", "crates"];
 
 /// The parts of the job `lint` of the workflow, one runner each, with the step of `ci` that each
 /// runs. They need nothing from `build`, so they start with it, and the shares leave these steps
@@ -238,8 +238,9 @@ pub fn lint_part(args: &[String]) -> Result<(), String> {
 /// `cargo xtask ci-deep PART`: one part of the job `deep`.
 pub fn deep(args: &[String]) -> Result<(), String> {
     match args.first().map(String::as_str) {
-        Some("datafs-1") => super::datafs_deep(0, &datafs_part(0, NIGHTLY_DATAFS_PARTS)),
-        Some("datafs-2") => super::datafs_deep(1, &datafs_part(1, NIGHTLY_DATAFS_PARTS)),
+        Some("datafs-1") => super::datafs_deep(0),
+        Some("datafs-2") => super::datafs_deep(1),
+        Some("datafs-3") => super::datafs_deep(2),
         Some("crates") => {
             super::ena_breaks()?;
             super::nvme_breaks()?;

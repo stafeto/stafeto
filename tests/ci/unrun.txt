@@ -137,7 +137,7 @@ command deqp
 [as fast_layer::probe] its jobs call the functions of the command
 command fast-probe layer
 
-[as host_breaks::datafs_deep] the jobs `deep datafs-N` run every break and every test of the command, dealt to two runners
+[as host_breaks::datafs_deep] the jobs `deep datafs-N` run every break and every test of the command, dealt to three runners
 command datafs-breaks
 
 [as fast_nginx::probe] its jobs call the functions of the command
