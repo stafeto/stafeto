@@ -469,7 +469,8 @@ impl<P: Platform + Clone> Wire<P> {
     /// `body` is the pieces the device reads (its addresses and bytes), `sum` what is asked of it.
     /// A buffer of the pool stands for the frame in the books (its number is the request of the
     /// completion), on `owner`'s account. False, with nothing taken, when the pool has none, the
-    /// pair is down, the queue is not in the device or it takes no more.
+    /// pair is down, the queue is not in the device or it takes no more. Nothing is
+    /// counted then: the caller sends the frame by the copy, which counts it.
     pub fn submit_push(
         &mut self,
         header: &[u8],
@@ -478,7 +479,6 @@ impl<P: Platform + Clone> Wire<P> {
         owner: u8,
     ) -> bool {
         if self.io.is_none() {
-            self.counts.tx_dropped += 1;
             return false;
         }
         let Some(n) = self.book.alloc() else {
@@ -494,7 +494,6 @@ impl<P: Platform + Clone> Wire<P> {
         });
         if !queued {
             self.book.release(n);
-            self.counts.tx_dropped += 1;
             return false;
         }
         let i = usize::from(n) - RX_BUFFERS;

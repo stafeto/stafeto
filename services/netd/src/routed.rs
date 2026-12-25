@@ -35,7 +35,7 @@ use crate::spsc::{pack_frame, unpack_frame};
 use crate::stats::Stats;
 use crate::switchlogic::commands::{self, Commands};
 use crate::switchlogic::ring::{Tx, ZcFrame};
-use crate::switchlogic::route::{self, Decision, Reason, Source, Verdict};
+use crate::switchlogic::route::{self, Decision, Delivery, Reason, Source, Verdict};
 use crate::switchlogic::sums;
 use crate::switchlogic::tables::{MAX_CONSUMERS, Tables};
 use core::sync::atomic::Ordering::Relaxed;
@@ -1028,8 +1028,12 @@ impl Routed {
                     if vouched && matches!(d, Decision::Consumer { .. }) {
                         stats.sum_rx.fetch_add(1, Relaxed);
                     }
-                    if !route::deliver(&mut self.tables, sums::mark(d, vouched), frame) {
+                    let delivery =
+                        route::deliver_wire(&mut self.tables, sums::mark(d, vouched), frame);
+                    if delivery == Delivery::Taken {
                         wire.consumed(n);
+                    } else if delivery == Delivery::Lost {
+                        wire.dropped(n);
                     } else if len > MAX_FRAME {
                         // The stack of the service runs at the MTU of 1 500.
                         stats.lane_oversize.fetch_add(1, Relaxed);
@@ -1081,11 +1085,11 @@ impl Routed {
                 if vouched && matches!(d, Decision::Consumer { .. }) {
                     stats.sum_rx.fetch_add(1, Relaxed);
                 }
-                let for_stack = route::deliver(&mut self.tables, sums::mark(d, vouched), frame);
-                if for_stack {
+                let delivery = route::deliver_wire(&mut self.tables, sums::mark(d, vouched), frame);
+                if delivery == Delivery::Stack {
                     stats.lane_oversize.fetch_add(1, Relaxed);
                 }
-                !for_stack
+                delivery == Delivery::Taken
             }
         };
         if passed {
@@ -2952,5 +2956,42 @@ mod tests {
             "all the frames went to the device"
         );
         assert_eq!(idle_again, 0, "passes that run again and take nothing");
+    }
+
+    #[test]
+    fn a_frame_that_finds_no_room_at_its_consumer_counts_as_dropped() {
+        let mut r = rig();
+        r.model
+            .inject(&ip_frame(PEER, ME, 6, &tcp_part(40000, 8080, 2)));
+        r.step();
+        for _ in 0..400 {
+            r.model.inject(&data_frame(200, 0x10));
+            r.model.advance(MS);
+            r.step();
+        }
+        let full: u32 = r
+            .routed
+            .tables
+            .consumers
+            .iter()
+            .flatten()
+            .map(|x| x.ring.rx_full)
+            .sum();
+        assert!(full > 0);
+        assert_eq!(u64::from(full), r.wire.counts().rx_dropped);
+        assert_eq!(r.wire.counts().rx + u64::from(full), 401);
+    }
+
+    #[test]
+    fn a_frame_refused_by_a_pair_that_is_down_counts_once() {
+        let mut r = rig_llq(1500);
+        r.model.set(|s| s.lose_tx_completions = true);
+        r.wire.sync(3, ena::io::Info::default());
+        for _ in 0..4 {
+            r.send(2, &seg(2, 1000), sw::TX_FLAGS);
+        }
+        r.step();
+        r.step();
+        assert_eq!(r.wire.counts().tx_dropped, 4);
     }
 }

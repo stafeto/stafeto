@@ -20,6 +20,46 @@ pub struct Totals {
     pub tx_dropped: u64,
 }
 
+/// The counting of the Virtio switch.
+impl Totals {
+    /// A frame of the stack went out.
+    pub fn sent(&mut self, bytes: usize) {
+        self.tx_packets += 1;
+        self.tx_bytes += bytes as u64;
+    }
+
+    /// A frame of a consumer went out.
+    pub fn sent_consumer(&mut self, bytes: usize) {
+        if cfg!(feature = "break-net-bytes-consumer") {
+            self.tx_packets += 1;
+        } else {
+            self.sent(bytes);
+        }
+    }
+
+    /// A frame to send went nowhere.
+    pub fn refused(&mut self) {
+        self.tx_dropped += 1;
+    }
+
+    /// A frame came in (a frame the device merged counts once).
+    pub fn received(&mut self, bytes: usize) {
+        self.rx_packets += 1;
+        self.rx_bytes += bytes as u64;
+    }
+
+    /// A frame that came in went nowhere and was not counted as received.
+    pub fn unreceived(&mut self) {
+        self.rx_dropped += 1;
+    }
+
+    /// A frame counted as received went nowhere: it counts as dropped, and its bytes stay.
+    pub fn lost(&mut self) {
+        self.rx_packets -= 1;
+        self.rx_dropped += 1;
+    }
+}
+
 /// The published words, on a line of their own.
 #[repr(align(64))]
 pub struct Published {
@@ -124,6 +164,27 @@ mod tests {
         };
         p.publish(&t);
         assert_eq!(p.read(), (true, 7, t));
+    }
+
+    #[test]
+    fn the_switch_counts_each_frame_once() {
+        let mut t = Totals::default();
+        t.sent(100);
+        t.sent_consumer(200);
+        t.refused();
+        t.received(1514);
+        t.received(60);
+        t.lost();
+        t.unreceived();
+        let expected = Totals {
+            rx_bytes: 1574,
+            tx_bytes: 300,
+            rx_packets: 1,
+            tx_packets: 2,
+            rx_dropped: 2,
+            tx_dropped: 1,
+        };
+        assert_eq!(t, expected);
     }
 
     #[test]

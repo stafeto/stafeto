@@ -503,6 +503,8 @@ struct Big {
     plan: Plan,
     next: usize,
     to: Decision,
+    /// Counted as dropped already.
+    lost: bool,
 }
 
 /// The owner of a buffer in the queue that is instance `k`'s: the numbers after the consumers'.
@@ -1454,14 +1456,13 @@ impl Switch {
             Ok(Sent::Queued) => {
                 trace::frame(P_N_TX_SUBMIT, frame, false);
                 INNER.frames_tx.fetch_add(1, Ordering::Relaxed);
-                self.wire.tx_packets += 1;
-                self.wire.tx_bytes += len as u64;
+                self.wire.sent(len);
                 self.queued(own_stack(from));
                 self.submitted |= 1 << from;
             }
             Ok(Sent::Dropped) => {
                 INNER.tx_dropped.fetch_add(1, Ordering::Relaxed);
-                self.wire.tx_dropped += 1;
+                self.wire.refused();
             }
             Err(broken) => fail(broken.text(true)),
         }
@@ -1730,17 +1731,14 @@ impl Switch {
                 profile::count(Counter::WireTx);
                 INNER.frames_tx.fetch_add(1, Ordering::Relaxed);
                 INNER.stats.tx_consumer.fetch_add(1, Ordering::Relaxed);
-                self.wire.tx_packets += 1;
-                if !cfg!(feature = "break-net-bytes-consumer") {
-                    self.wire.tx_bytes += (total - HDR_LEN) as u64;
-                }
+                self.wire.sent_consumer(total - HDR_LEN);
                 for _ in 0..n {
                     self.queued(c as u8);
                 }
             }
             Ok(Sent::Dropped) => {
                 INNER.tx_dropped.fetch_add(1, Ordering::Relaxed);
-                self.wire.tx_dropped += 1;
+                self.wire.refused();
             }
             Err(broken) => fail(broken.text(true)),
         }
@@ -1800,15 +1798,12 @@ impl Switch {
                         trace::frame(P_N_TX_SUBMIT, frame, false);
                         INNER.frames_tx.fetch_add(1, Ordering::Relaxed);
                         INNER.stats.tx_consumer.fetch_add(1, Ordering::Relaxed);
-                        self.wire.tx_packets += 1;
-                        if !cfg!(feature = "break-net-bytes-consumer") {
-                            self.wire.tx_bytes += len as u64;
-                        }
+                        self.wire.sent_consumer(len);
                         self.queued(c);
                     }
                     Ok(Sent::Dropped) => {
                         INNER.tx_dropped.fetch_add(1, Ordering::Relaxed);
-                        self.wire.tx_dropped += 1;
+                        self.wire.refused();
                     }
                     Err(broken) => fail(broken.text(true)),
                 }
@@ -2048,15 +2043,14 @@ impl Switch {
             if self.merged && used > HDR_LEN + MAX_FRAME {
                 if self.begin_cut(n, used, slice) {
                     // The device merged segments: one packet, one header.
-                    self.wire.rx_packets += 1;
-                    self.wire.rx_bytes += (used - HDR_LEN) as u64;
+                    self.wire.received(used - HDR_LEN);
                     self.cut_more(&mut budget, &mut taken);
                     if self.big.is_some() {
                         break;
                     }
                 } else {
                     bump(&INNER.stats.merged_dropped);
-                    self.wire.rx_dropped += 1;
+                    self.wire.unreceived();
                     self.give(n);
                 }
                 continue;
@@ -2064,8 +2058,7 @@ impl Switch {
             match frames::classify(slice, used) {
                 RxFrame::Frame(len) => {
                     profile::count(Counter::WireRx);
-                    self.wire.rx_packets += 1;
-                    self.wire.rx_bytes += len as u64;
+                    self.wire.received(len);
                     if slice[0] != 0 {
                         profile::count(Counter::RxFlagged);
                     }
@@ -2101,7 +2094,7 @@ impl Switch {
                     match route::route(t, frame, Source::Wire) {
                         Decision::Drop(why) => {
                             INNER.stats.drops[why as usize].fetch_add(1, Ordering::Relaxed);
-                            self.lost();
+                            self.wire.lost();
                             self.give(n);
                         }
                         d => {
@@ -2120,7 +2113,8 @@ impl Switch {
                                 frame,
                                 true,
                             );
-                            if route::deliver(t, sums::mark(d, sum), frame) {
+                            let delivery = route::deliver_wire(t, sums::mark(d, sum), frame);
+                            if delivery == route::Delivery::Stack {
                                 let k = lane_of(d);
                                 self.pass_to_stack(n, len, sum, k, room);
                                 self.weigh_copy(&mut budget, &mut taken);
@@ -2128,6 +2122,9 @@ impl Switch {
                                     self.arp_copies(frame, sum, room, &mut budget, &mut taken);
                                 }
                             } else {
+                                if delivery == route::Delivery::Lost {
+                                    self.wire.lost();
+                                }
                                 self.give(n);
                             }
                         }
@@ -2137,12 +2134,12 @@ impl Switch {
                 // the stack (RFC 1122, 3.2.1.3).
                 RxFrame::Martian => {
                     INNER.martian.fetch_add(1, Ordering::Relaxed);
-                    self.wire.rx_dropped += 1;
+                    self.wire.unreceived();
                     self.give(n);
                 }
                 RxFrame::Invalid => {
                     INNER.dropped.fetch_add(1, Ordering::Relaxed);
-                    self.wire.rx_dropped += 1;
+                    self.wire.unreceived();
                     self.give(n);
                 }
             }
@@ -2193,7 +2190,7 @@ impl Switch {
         // A lane with no room costs its own frame.
         if !lane_rules::take_room(room, lane) {
             bump(&INNER.stats.lane_full);
-            self.lost();
+            self.wire.lost();
             self.give(n);
             return;
         }
@@ -2203,7 +2200,7 @@ impl Switch {
         }
         let Some(p) = self.pool.take(lane) else {
             bump(&INNER.stats.pool_empty);
-            self.lost();
+            self.wire.lost();
             self.give(n);
             return;
         };
@@ -2228,10 +2225,12 @@ impl Switch {
         }
     }
 
-    /// A frame counted as received went nowhere: it counts as dropped.
-    fn lost(&mut self) {
-        self.wire.rx_packets -= 1;
-        self.wire.rx_dropped += 1;
+    /// A merged frame lost something: it counts as one dropped frame, once.
+    fn lose_cut(&mut self, big: &mut Big) {
+        if !big.lost {
+            big.lost = true;
+            self.wire.lost();
+        }
     }
 
     fn give(&mut self, n: u16) {
@@ -2289,6 +2288,7 @@ impl Switch {
             plan,
             next: 0,
             to: Decision::Stack,
+            lost: false,
         });
         true
     }
@@ -2324,13 +2324,13 @@ impl Switch {
             }
             let Some(frame) = self.merged_frame(big.n, big.used) else {
                 bump(&INNER.stats.merged_dropped);
-                self.lost();
+                self.lose_cut(&mut big);
                 self.end_cut();
                 break;
             };
             let Some(len) = big.plan.build(&frame, big.next, &mut self.scratch) else {
                 bump(&INNER.stats.merged_dropped);
-                self.lost();
+                self.lose_cut(&mut big);
                 self.end_cut();
                 break;
             };
@@ -2338,7 +2338,7 @@ impl Switch {
             if big.next == 0 {
                 if frames::martian(seg) {
                     INNER.martian.fetch_add(1, Ordering::Relaxed);
-                    self.lost();
+                    self.lose_cut(&mut big);
                     self.end_cut();
                     break;
                 }
@@ -2348,7 +2348,7 @@ impl Switch {
                 };
                 if let Decision::Drop(why) = big.to {
                     INNER.stats.drops[why as usize].fetch_add(1, Ordering::Relaxed);
-                    self.lost();
+                    self.lose_cut(&mut big);
                     self.end_cut();
                     break;
                 }
@@ -2357,7 +2357,10 @@ impl Switch {
                 (Decision::Consumer { consumer, .. }, Some(t)) => {
                     INNER.stats.rx_consumer.fetch_add(1, Ordering::Relaxed);
                     INNER.stats.rx_by[usize::from(consumer) % 8].fetch_add(1, Ordering::Relaxed);
-                    route::deliver(t, sums::mark(big.to, true), seg);
+                    let to = sums::mark(big.to, true);
+                    if route::deliver_wire(t, to, seg) == route::Delivery::Lost {
+                        self.lose_cut(&mut big);
+                    }
                 }
                 _ => {
                     let lane = lane_of(big.to);
