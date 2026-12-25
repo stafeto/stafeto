@@ -49,7 +49,7 @@
 //! | PORT_HOLD (38), ATTACH (39), JOIN (40) | `switch` | `switch` |
 //! | HOME (41) | the CPU of the calling thread (u32) and the CPUs of its process (u32, a mask) | status; a handle too when the home is not the instance the session is at: the process's session on the home's channel, which takes the place of the old one |
 //! | HOME_MAKE (42) | the root (u64): only an instance of the service sends it to another | status and one handle: a new session of the root, empty |
-//! | STATS (45) | the header alone | status, `Stats`: whether the device counts (u32, 0 or 1), 4 zero bytes, the start of this instance of the service (u64, nanoseconds of the monotonic clock), then bytes, packets and dropped packets of the wire, receive and transmit each (six u64); totals since that start, no address and no port |
+//! | STATS (45) | the header alone | status, `Stats`: whether the device counts (u32, 0 or 1), 4 zero bytes, the start of this instance of the service (u64, nanoseconds of the monotonic clock), then bytes, packets and dropped packets of the wire, receive and transmit each (six u64); totals since that start, no address and no port. A later version appends fields after these: a reader takes a longer reply and leaves the tail, and refuses a shorter one. Any program with a session of the network service may ask and reads the traffic of the whole machine; the method is closed to the session of the tunnel |
 //! | PING (62) | an `Address` of port 0 | status, 4 zero bytes, the round-trip time (u64, nanoseconds); NET_DOWN, TIMEOUT after one second of the guest's time, LIMIT_REACHED for a second PING while the first waits |
 //! | HOLD (30) | one u32: 1 holds the steps of the stack, 0 lets them go, 2 marks every group of sockets as having work (the effect of a change of address), 3 drops the next frame the stack sends to itself (a test of the timers), 4 prints the send queues and the interest records of the streams to the console, 5 holds the steps of waking and of the answers of the waits that cannot block; only a service built with the feature `probe` has it (the value 4 also one built with `probe-dump`) | status |
 //! | PING_WIRE (31) | as PING; the echo request carries 1 472 bytes, a frame of 1 514; only a service built with the feature `probe` has it | as PING |
@@ -632,7 +632,7 @@ impl Stats {
             rx_dropped: r.u64()?,
             tx_dropped: r.u64()?,
         };
-        r.finish()?;
+        // Later versions append fields: the tail is left unread.
         Ok(stats)
     }
 }
@@ -747,6 +747,9 @@ mod tests {
         assert_eq!(bytes.len(), 68);
         assert_eq!(Stats::read(bytes), Ok(stats));
         assert_eq!(Stats::read(&bytes[..60]), Err(Status::BadSize));
+        let mut longer = [0; 76];
+        longer[..68].copy_from_slice(bytes);
+        assert_eq!(Stats::read(&longer), Ok(stats));
     }
 
     #[test]
