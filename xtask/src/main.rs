@@ -3966,7 +3966,8 @@ commands:
   lpi-gate  the kernel tests with the floods of LPIs on four CPUs, then each break of the limit on the rate of LPIs: each fails its own test or the boot check of the priority mask
   watchdog [breaks]  the kernel's watchdog over init on QEMU: a hung init and a panic after the arming reset, INIT_END_OFF and a panic before it power off, stafeto.watchdog=off; with breaks each planted break fails its check
   llq-kernel  the kernel tests with the breaks of the write-combined device window and of the pin of memory to a device: each fails its own test
-  debug-breaks  the kernel tests with each break of the debug session (rights, the wait of STOP, the gate, PASS, ONLY, the CPUs asked): each fails its own test
+  debug-breaks [part]
+                the kernel tests with each break of the debug session (rights, the wait of STOP, the gate, PASS, ONLY, the CPUs asked): each fails its own test
   map-hold  the kernel tests with the breaks of the hold of OBJ in mem_map (the buffers of many threads looked at in the section of the entry, no second look at the buffers, 16 pages of a lazy object a portion): the first two fail a test of the sections of the call, the third pushes the longest hold past OBJ_HOLD_MAX
   quota-refund  the kernel tests with the breaks of the late refund of a dead process (no refund, a second one): each fails its test
   suspend-continuation  the kernel tests with a suspension that forgets the reference of a continuation whose portion runs: the kernel stops at its own check
@@ -4116,7 +4117,7 @@ fn main() {
         },
         Some("lazy-kernel") => lazy_kernel(),
         Some("quota-refund") => quota_refund(),
-        Some("debug-breaks") => debug_breaks::run(),
+        Some("debug-breaks") => debug_breaks::run(args.get(1).map(String::as_str)),
         Some("suspend-continuation") => suspend_continuation(),
         Some("shell-level") => shell_level(),
         Some("map-hold") => map_hold(),
@@ -15091,7 +15092,13 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("llq kernel", llq_kernel),
         job("lazy kernel", lazy_kernel),
         job("quota refund", quota_refund),
-        job("debug breaks", debug_breaks::run),
+        job("debug breaks 1", || debug_breaks::run(Some("1"))),
+        job("debug breaks 2", || debug_breaks::run(Some("2"))),
+        job("debug breaks 3", || debug_breaks::run(Some("3"))),
+        job("debug breaks 4", || debug_breaks::run(Some("4"))),
+        job("debug breaks 5", || debug_breaks::run(Some("5"))),
+        job("debug breaks 6", || debug_breaks::run(Some("6"))),
+        job("debug breaks 7", || debug_breaks::run(Some("7"))),
         job("suspend continuation", suspend_continuation),
         job("shell level", shell_level),
         job("map hold", map_hold),
