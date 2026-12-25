@@ -16651,12 +16651,21 @@ fn detail_holds(m: &qemu::Machine) -> Result<(), String> {
     let mut errors = Vec::new();
     let mut maximum = 0;
     for (kind, (a, b)) in base.into_iter().zip(detail).enumerate() {
-        maximum = maximum.max(a.abs_diff(b));
-        if (a == 0) != (b == 0) || a.abs_diff(b) > 16 {
+        // Detail code inside a hold makes it longer. A shorter one says that the plain run took a
+        // rarer path; it is printed, and fails when the two runs no longer look alike.
+        maximum = maximum.max(b.saturating_sub(a));
+        let shorter = a.saturating_sub(b);
+        if shorter > 16 {
+            println!(
+                "OBJ hold shorter with detail: {}: {a} -> {b}",
+                obj_kind_name(kind)
+            );
+        }
+        if (a == 0) != (b == 0) || b.saturating_sub(a) > 16 || shorter > 64 {
             errors.push(format!("{}: {a} -> {b}", obj_kind_name(kind)));
         }
     }
-    println!("OBJ hold difference: maximum {maximum} of 16 instructions");
+    println!("OBJ hold growth with detail: maximum {maximum} of 16 instructions");
     if errors.is_empty() {
         result.map(drop)
     } else {

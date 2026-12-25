@@ -640,16 +640,30 @@ fn wire_sizes(run: &mut qemu::Run, address: &str, forward: u16) -> Result<(), St
     for length in [800, 801, 1232, 1472, 1] {
         let sent: Vec<u8> = (0..length).map(|i| (i * 7 + length) as u8).collect();
         let started = Instant::now();
+        let mut part = None;
         let got = loop {
             socket
                 .send_to(&sent, local(forward))
                 .map_err(|e| format!("udp send: {e}"))?;
-            match socket.recv_from(&mut buf) {
+            let silence = match socket.recv_from(&mut buf) {
                 Ok((n, _)) if n == length => break n,
-                // A late echo of an earlier length is passed over.
-                _ if started.elapsed() < Duration::from_secs(20) => {}
-                Ok((n, _)) => return Err(format!("{n} bytes came back for {length}")),
-                Err(e) => return Err(format!("no echo of {length} bytes: {e}")),
+                // A late echo of an earlier length is passed over. A part of this datagram is named
+                // if the whole never comes: the guest may have given up by the last try, which is
+                // then silent.
+                Ok((n, _)) => {
+                    if n < length && buf[..n] == sent[..n] {
+                        part = Some(n);
+                    }
+                    None
+                }
+                Err(e) => Some(e),
+            };
+            if started.elapsed() >= Duration::from_secs(20) {
+                return Err(match (part, silence) {
+                    (Some(n), _) => format!("{n} bytes came back for {length}"),
+                    (None, Some(e)) => format!("no echo of {length} bytes: {e}"),
+                    (None, None) => format!("only echoes of other lengths came for {length}"),
+                });
             }
         };
         if buf[..got] != sent[..] {
