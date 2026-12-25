@@ -1299,7 +1299,10 @@ pub fn nvme_persist(args: &[String]) -> Result<(), String> {
     if breaks {
         // The first run keeps what it wrote in memory, so it may pass; the machine that starts again
         // on the file reads what the service wrote, and must not find the store whole.
+        // The verdict is the probe's own, on what it read from the disk.
         let caught = |why: String| {
+            let why =
+                crate::caught::probe(Err(why), "break-nvme-write-offset", "store-probe: failed: ")?;
             println!("nvme-persist breaks: break-nvme-write-offset is caught: {why}");
             Ok(())
         };
@@ -1317,7 +1320,7 @@ pub fn nvme_persist(args: &[String]) -> Result<(), String> {
         ) {
             Err(why) => caught(format!("the run after the kill failed: {why}")),
             Ok(lines) if !lines.iter().any(|l| l == "store-probe: ok") => {
-                caught("the probe did not say ok after the kill".into())
+                Err("break-nvme-write-offset: the run after the kill gave no verdict".into())
             }
             Ok(_) => Err("break-nvme-write-offset passed the probe".into()),
         };
@@ -2126,7 +2129,14 @@ fn nvme_key_without_volume(
         let outcome = run().and_then(|lines| judge(&lines, boot));
         match outcome {
             Ok(key) => keys.push(key),
-            Err(why) if breaks && !blank => {
+            // The service with no check of the identity takes the wrong disk: the data file
+            // service, which came up, says nothing of a missing disk.
+            Err(why)
+                if breaks
+                    && !blank
+                    && why.contains("did not say it has no disk")
+                    && why.contains("datafs: READY") =>
+            {
                 println!("{name} breaks: break-nvme-identity is caught: {why}");
                 return Ok(());
             }

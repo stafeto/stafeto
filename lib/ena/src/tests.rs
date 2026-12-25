@@ -1178,7 +1178,11 @@ mod data {
         let mut r = rig();
         r.model.set_window_len(u64::from(crate::model::UNMASK_RX));
         run(&r.model, &mut r.ena, 2 * S);
-        assert!(!r.ena.is_up(), "{:?}", r.model.log_lines());
+        assert!(
+            !r.ena.is_up(),
+            "the pair came up with a doorbell outside the window: {:?}",
+            r.model.log_lines()
+        );
         assert!(r.ena.io_info().is_none());
         assert_eq!(
             r.ena.failure(),
