@@ -1077,7 +1077,7 @@ el0_pend_then_spin:
 
 // The threads of lpi_flood (ktest::el0::lpi_gate). The driver: receive on x0
 // over and over, counting in the word at x3; after each, irq_ack of the binding
-// x1, or with x2 set handle_close of it once.
+// x1, or with x2 set handle_close of it, which fails from the second time on.
 .global el0_flood_driver
 el0_flood_driver:
     mov     x19, x0
@@ -1095,23 +1095,21 @@ el0_flood_driver:
     svc     #CALL_IRQ_ACK
     b       1b
 2:  svc     #CALL_HANDLE_CLOSE
-    mov     x20, #0
-    mov     x21, #0
     b       1b
 
-// svc #SVC_FLOOD with x0 over and over until the word at x1 is set.
+// svc #SVC_FLOOD with x0 over and over until the word at x1 is set; the call
+// writes x0 alone.
 .global el0_flood
 el0_flood:
     mov     x19, x0
-    mov     x20, x1
 1:  mov     x0, x19
     svc     #SVC_FLOOD
-    ldr     x3, [x20]
+    ldr     x3, [x1]
     cbz     x3, 1b
     svc     #CALL_THREAD_EXIT
 
 // Adds 1 to the word at x0 until the counter reaches x1, then sets the word at
-// x2 and ends.
+// x2 (the last count of the counter) and ends.
 .global el0_flood_judge
 el0_flood_judge:
 1:  ldr     x3, [x0]
@@ -1121,8 +1119,7 @@ el0_flood_judge:
     mrs     x4, cntvct_el0
     cmp     x4, x1
     b.lo    1b
-    mov     x3, #1
-    str     x3, [x2]
+    str     x4, [x2]
     svc     #SVC_DONE
 
 // Send after the test suspends the waiting receiver.
