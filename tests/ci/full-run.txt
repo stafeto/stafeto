@@ -79,6 +79,7 @@ lane 0: ramfs
 lane 0: posix-abi
 lane 0: posix-orphans
 lane 0: posix-threads
+lane 0: posix-threads rest
 lane 0: posix-threads-stat-break
 lane 0: posix-cancel-input
 lane 0: posix-shared
