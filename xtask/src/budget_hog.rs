@@ -624,6 +624,16 @@ fn kernel_breaks(skip: usize, take: usize) -> Result<(), String> {
             "a sender that rises in the queue and lifts no holder",
         ),
         (
+            Variant::QueueExpectDemotedOnlyTest,
+            "a_holder_that_runs_out_behind_a_queued_sender_takes_its_level",
+            "a queued sender that leaves no level with a holder that has its budget",
+        ),
+        (
+            Variant::OweNoPayerTest,
+            "a_holder_with_a_senders_level_pays_the_debt_of_its_own_request",
+            "a debt passed on by a thread with no payer",
+        ),
+        (
             Variant::LiftNoRiseTest,
             "a_lift_over_a_cycle_between_two_cpus_ends",
             "a lift that goes round a cycle of two CPUs",

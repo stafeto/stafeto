@@ -228,7 +228,7 @@ pub(crate) const CLAIMS: &[Claim] = &[
             from: From::Run("cargo xtask budget-hog"),
         }],
         failing: None,
-        note: "CI runs the probe and its breaks (`budget-breaks`); the break above is judged by the host tests of kcore. A holder whose budget runs out after a higher sender has queued behind it is lifted at the next `send` only (#1303).",
+        note: "CI runs the probe and its breaks (`budget-breaks`); the break above is judged by the host tests of kcore.",
     },
     Claim {
         id: "service-budgets",

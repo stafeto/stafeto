@@ -689,26 +689,29 @@ pub unsafe fn pay_loan(k: &mut Locked<'_>, t: NonNull<Thread>, lent: u64) {
             };
             client
         };
-        k.s.owe(client, lent);
+        // A debtor with no token has no payer to pass the debt to: it pays.
+        let passes = (*client.as_ptr()).boost_token != 0 || cfg!(feature = "break-owe-no-payer");
+        k.s.owe(client, lent, passes);
     }
 }
 
-/// The holder `t` of `c` works below the top of the queue of `c`, a request,
-/// after a transition of `kind` (abi::STAMP_HOLDER_*) that took its lift away: a
-/// receive that took a notification (`STAMP_HOLDER_NOTICE`), or the reply of the
-/// first half of `reply_receive` (`STAMP_HOLDER_REPLY`). A holder whose budget is
-/// gone is lifted as a client of the request to its level, as `queue_holder`
-/// has it when the request queues; a holder with its budget keeps its own
-/// level, as there. The head sender of the top level pays the lift (the
-/// loan, `pay_loan`) when it has a budget and still waits in `c`; the time
-/// of the lift then has a payer, and otherwise it is bounded by one step of
-/// the holder: the lift ends with its next receive or send, which is the end
-/// of the step a notification asks for, or the one exit and entry between the
-/// halves of `reply_receive`. A top level whose head is a notification
-/// lifts nobody: a demoted server serves a notification at its `low`. The
-/// stamp (build feature `stamps`) marks the transition. One look at the top
-/// of the queue (a count of leading zeros), and one boost. Under OBJ, on
-/// the CPU of `t`, which runs.
+/// The top of the queue of `c` is a request, after a transition of `kind`
+/// (abi::STAMP_HOLDER_*) that took from the holder `t` what a queued sender
+/// had left with it: a receive that took a notification
+/// (`STAMP_HOLDER_NOTICE`), or the reply of the first half of `reply_receive`
+/// (`STAMP_HOLDER_REPLY`). `t` takes the sender's level again as
+/// `queue_holder` has it when the request queues (`Scheduler::expect`): a
+/// holder with its budget keeps its own level, and one whose budget is gone,
+/// or goes, works at the sender's. The head sender of the top level pays
+/// what `t` runs for it in the background (the loan, `pay_loan`) when it has
+/// a budget and still waits in `c`; it is bounded by one step of the holder:
+/// the record ends with its next receive or reply, which is the end of the
+/// step a notification asks for, or the one exit and entry between the halves
+/// of `reply_receive`. A top level whose head is a notification leaves
+/// nothing: a server whose budget is gone serves a notification at its `low`.
+/// The stamp (build feature `stamps`) marks a transition that raised `t`. One
+/// look at the top of the queue (a count of leading zeros), and one write.
+/// Under OBJ, on the CPU of `t`, which runs.
 ///
 /// # Safety
 /// `t`, the running thread, and `c` are alive; `k` is the locked scheduler.
@@ -719,11 +722,10 @@ unsafe fn relift(k: &mut Locked<'_>, t: NonNull<Thread>, c: NonNull<Channel>, ki
     unsafe {
         let q = queue(c, k.s);
         let Some(top) = q.top() else { return };
-        let level = t.as_ref().priority();
-        if top <= level {
+        let Some(slot) = q.head() else { return };
+        let Owner::Thread(sender) = (*slot.as_ptr()).owner() else {
             return;
-        }
-        crate::stamps::holder(t, kind, level, top);
+        };
         #[cfg(feature = "break-relift-notice")]
         if kind == abi::STAMP_HOLDER_NOTICE {
             return;
@@ -732,16 +734,18 @@ unsafe fn relift(k: &mut Locked<'_>, t: NonNull<Thread>, c: NonNull<Channel>, ki
         if kind == abi::STAMP_HOLDER_REPLY {
             return;
         }
-        if !t.as_ref().sched.is_demoted() {
+        // The break: the level is left only with a holder that has no
+        // budget left at this moment.
+        if cfg!(feature = "break-queue-expect-demoted-only") && !t.as_ref().sched.is_demoted() {
             return;
         }
-        let Some(slot) = q.head() else { return };
-        let Owner::Thread(sender) = (*slot.as_ptr()).owner() else {
-            return;
-        };
         hold_notice(t, c);
         thread::set_payer(t, sender);
-        sched::boost_in_place(k, t, top, ceiling(t), true);
+        let level = t.as_ref().priority();
+        sched::expect_in_place(k, t, top, ceiling(t));
+        if t.as_ref().priority() > level {
+            crate::stamps::holder(t, kind, level, top);
+        }
     }
 }
 
@@ -1066,10 +1070,10 @@ unsafe fn lift_servers(
         // SAFETY: the caller's promise; a thread of the chain is alive, and
         // the channel a sender waits in is held by its wait.
         unsafe {
-            let server = match (*from.as_ptr()).waits {
-                Some(Wait::Reply(_)) => serving(from, k),
-                Some(Wait::Send(via)) if holders => queue_holder(via.channel(), k, from),
-                _ => None,
+            let (server, queued) = match (*from.as_ptr()).waits {
+                Some(Wait::Reply(_)) => (serving(from, k), false),
+                Some(Wait::Send(via)) if holders => (queue_holder(via.channel(), k, from), true),
+                _ => (None, false),
             };
             let Some(server) = server else {
                 break;
@@ -1078,7 +1082,13 @@ unsafe fn lift_servers(
             LIFT_STEPS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             // The level of a thread of another CPU is that CPU's to read.
             let before = sched::is_local(server).then(|| server.as_ref().priority());
-            if !sched::boost(k, server, from.as_ref().priority(), ceiling(server)) {
+            let (level, top) = (from.as_ref().priority(), ceiling(server));
+            let here = if queued {
+                sched::expect(k, server, level, top)
+            } else {
+                sched::boost(k, server, level, top)
+            };
+            if !here {
                 // The CPU of the server raises it, moves its slot and goes
                 // on along the chain (sched::serve_level).
                 break;
@@ -1138,9 +1148,11 @@ unsafe fn holder(c: NonNull<Channel>, k: &Locked<'_>) -> Option<NonNull<Thread>>
 
 /// The request of `t` waits in the queue of `c`: the thread that holds the
 /// last request of `c` (`holder`) is the next of the chain, to work at the
-/// level of `t` at least. A holder of this CPU is lifted when its budget is
-/// gone and its level is lower; a server with a budget keeps the level its
-/// client gave it. A holder of another CPU takes the command BOOST with no
+/// level of `t` at least once its budget is gone. A holder of this CPU takes
+/// that level with the caller's `sched::expect` whether its budget is gone or
+/// not: it keeps the level its client gave it while it has the budget, and
+/// the walk ends there, since nothing rose. None when the holder already has
+/// as high a level waiting for it. A holder of another CPU takes the command BOOST with no
 /// look at its budget or level, which that CPU changes under its own lock and
 /// this CPU cannot read whole: a stale answer "not demoted" would lose the
 /// lift, so the remote path is wider than the local one; the ask is cheap, the
@@ -1166,7 +1178,11 @@ unsafe fn queue_holder(
         let server = holder(c, k)?;
         if server == t
             || sched::is_local(server)
-                && (!server.as_ref().sched.is_demoted() || server.as_ref().priority() >= level)
+                && (server.as_ref().sched.client() >= level.min(ceiling(server))
+                    // The break: the level is left only with a holder that
+                    // has no budget left at this moment.
+                    || cfg!(feature = "break-queue-expect-demoted-only")
+                        && !server.as_ref().sched.is_demoted())
         {
             return None;
         }

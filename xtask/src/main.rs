@@ -2637,6 +2637,13 @@ enum Variant {
     /// (`break-requeue-no-holder-lift`): the kernel test of a replenished
     /// client in the queue must catch it.
     RequeueNoHolderLiftTest,
+    /// A queued sender that leaves its level only with a holder that has no
+    /// budget left (`break-queue-expect-demoted-only`): the kernel test of a
+    /// holder that runs out behind a queued sender must catch it.
+    QueueExpectDemotedOnlyTest,
+    /// A debtor that passes its debt on with no payer (`break-owe-no-payer`):
+    /// the kernel test of the debt of such a holder must catch it.
+    OweNoPayerTest,
     /// A lift that goes on past a thread it did not raise
     /// (`break-lift-no-rise`): the kernel test of the cycle between two CPUs
     /// must catch it.
@@ -2746,7 +2753,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 212] = [
+    const ALL: [Variant; 214] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2926,6 +2933,8 @@ impl Variant {
         Variant::BudgetOverrunSilentTest,
         Variant::BudgetBlockedNoEventTest,
         Variant::RequeueNoHolderLiftTest,
+        Variant::QueueExpectDemotedOnlyTest,
+        Variant::OweNoPayerTest,
         Variant::LiftNoRiseTest,
         Variant::FireLiftWeightTest,
         Variant::StintVisitBreak,
@@ -3120,6 +3129,8 @@ impl Variant {
             Variant::BudgetOverrunSilentTest => Some("ktest,break-budget-overrun-silent"),
             Variant::BudgetBlockedNoEventTest => Some("ktest,break-budget-blocked-no-event"),
             Variant::RequeueNoHolderLiftTest => Some("ktest,break-requeue-no-holder-lift"),
+            Variant::QueueExpectDemotedOnlyTest => Some("ktest,break-queue-expect-demoted-only"),
+            Variant::OweNoPayerTest => Some("ktest,break-owe-no-payer"),
             Variant::LiftNoRiseTest => Some("ktest,break-lift-no-rise"),
             Variant::FireLiftWeightTest => Some("ktest,break-fire-lift-weight"),
             Variant::StintVisitBreak => Some("break-stint-visit"),
@@ -3332,6 +3343,8 @@ impl Variant {
             Variant::BudgetOverrunSilentTest => "stafeto-ktest-budget-overrun-silent",
             Variant::BudgetBlockedNoEventTest => "stafeto-ktest-budget-blocked-no-event",
             Variant::RequeueNoHolderLiftTest => "stafeto-ktest-requeue-no-holder-lift",
+            Variant::QueueExpectDemotedOnlyTest => "stafeto-ktest-queue-expect-demoted-only",
+            Variant::OweNoPayerTest => "stafeto-ktest-owe-no-payer",
             Variant::LiftNoRiseTest => "stafeto-ktest-lift-no-rise",
             Variant::FireLiftWeightTest => "stafeto-ktest-fire-lift-weight",
             Variant::StintVisitBreak => "stafeto-stint-visit-break",
