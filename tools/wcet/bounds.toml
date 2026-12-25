@@ -218,7 +218,7 @@ why = "the way out of the kernel: it ends a kernel entry after the interval a ca
 
 [[free]]
 prefix = "kernel::sched::exit_loop"
-why = "the loop of the way out of the kernel that resume jumps to (a jump to the address of a function)"
+why = "the loop of the way out of the kernel that resume branches to (a direct branch, karch::on_empty_stack)"
 
 # Functions that begin a stretch of their own. The count of the takes of OBJ
 # (k_static) leaves them out of their callers, and a [[path]] of theirs counts
