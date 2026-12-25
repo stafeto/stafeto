@@ -677,15 +677,17 @@ fn kernel_breaks() -> Result<(), String> {
         let report = qemu::parse_report(&o.lines);
         // Only the break that leaves the event of an unbound budget in the heap
         // stops the run with a panic, in the free of the budget's place after
-        // the named test; the test before it passed, the named one did not
-        // report. Every other break must fail its test cleanly.
+        // an unbind: in the test before the named one (a debt settled at the
+        // wake arms the event there) or in the named one. The test before both
+        // passed, and the named one did not report. Every other break must
+        // fail its test cleanly.
         let panicked = variant == Variant::BudgetUnbindKeepsEventTest
             && o.lines
                 .iter()
                 .any(|l| l == "KERNEL PANIC: a timer where the count puts one")
-            && o.lines
-                .iter()
-                .any(|l| l == "TEST unbinding_a_client_lifts_the_server_that_works_for_it ok")
+            && o.lines.iter().any(|l| {
+                l == "TEST unbinding_a_server_on_loan_charges_the_open_stint_to_the_client ok"
+            })
             && !o
                 .lines
                 .iter()
