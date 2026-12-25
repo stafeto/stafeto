@@ -212,6 +212,7 @@ lane 0: llq kernel
 lane 0: lazy kernel
 lane 0: quota refund
 lane 0: debug breaks
+lane 0: suspend continuation
 lane 0: map hold
 lane 2: smp 4 window
 lane 0: smp 4 test breaks
