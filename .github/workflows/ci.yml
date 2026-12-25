@@ -106,6 +106,7 @@ jobs:
             ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && format('ci3h-{0}', steps.tree.outputs.key) || '' }}
             ci3-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tools/build-*.py') }}-
             ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && format('ci3h-ci3-{0}-{1}-', runner.arch, hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tools/build-*.py')) || '' }}
+            ${{ (github.event_name == 'pull_request' || github.event_name == 'merge_group') && format('ci3h-ci3-{0}-', runner.arch) || '' }}
             ci3-${{ runner.arch }}-
 
       # A request that moves a pin may have built its tree already, by a dispatched run of
