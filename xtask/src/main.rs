@@ -3230,6 +3230,7 @@ commands:
   init-test [machine] run only the EL0 init test image in QEMU (512M by default)
   gdb       boot in QEMU halted at the first instruction, debugger on :1234
   ci-deep PART  one part of the job deep of ci (datafs-1, datafs-2, crates)
+  ci-lint PART  one part of the job lint of ci (programs, kernel)
   crate-breaks [CRATE...]  the deliberate breaks of the other crates fail their host tests
   ci-weights DIR [--write]  report probe medians and plans from saved job logs; update WEIGHTS on request
   ci [--jobs N] formatting, clippy, then everything `test` does, in one pool of N guests
@@ -4036,6 +4037,7 @@ fn main() {
             run
         }
         Some("ci-deep") => ci::deep(&args[1..]),
+        Some("ci-lint") => ci::lint_part(&args[1..]),
         Some("crate-breaks") => crate_breaks::run(&args[1..]),
         Some("ci-scope") => ci_scope::run(&args[1..]),
         Some("ci-weights") => ci::weights::run(&args[1..]),

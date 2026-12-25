@@ -92,6 +92,11 @@ pub fn seed() -> Result<(), String> {
 }
 
 /// The steps that the lists of probes of a share stand for.
+/// A step that the job `lint` of the workflow runs, outside the shares.
+pub(crate) fn is_lint_job(group: &str, name: &str) -> bool {
+    group == "host" && super::LINT_PARTS.iter().any(|(_, step)| *step == name)
+}
+
 fn is_probe_step(name: &str) -> bool {
     matches!(
         name,
@@ -217,6 +222,7 @@ pub fn units(inputs: &Inputs) -> Vec<Unit> {
             && s.group != "smoke"
             && s.name != "measures"
             && !is_probe_step(&s.name)
+            && !is_lint_job(&s.group, &s.name)
         {
             let id = format!("{}: {}", s.group, s.name);
             units.push(Unit::new(id, &s.group, What::Step));
@@ -571,7 +577,10 @@ mod tests {
                 return None;
             }
             let (_, name) = l.split_once(": ")?;
-            (name != "measures" && !builds.contains(&name)).then_some(name)
+            let lint = super::super::LINT_PARTS
+                .iter()
+                .any(|(_, step)| *step == name);
+            (name != "measures" && !lint && !builds.contains(&name)).then_some(name)
         }));
         let all = shares(&full());
         let held = count(

@@ -35,6 +35,10 @@ tests of `lib/datafs` are dealt to the two halves: the first runs the one heavy
 test that walks a whole disk, the second every other. All are host tests, so
 they run beside the job `build`, and the job `ci` fails when one of them does.
 
+The two clippy steps are not in the shares: the job `lint` runs them on every
+run, one runner each (`cargo xtask ci-lint programs` and `kernel`). They need
+nothing from the job `build` and start with it.
+
 A share makes the files under `target/` that several jobs read (the development
 keys, the probe CA) before its first job (`ci_shares::seed`), and a host test
 asks for the maker of every path under `target/` that the sources name.
