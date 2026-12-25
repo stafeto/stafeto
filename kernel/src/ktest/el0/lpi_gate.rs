@@ -17,6 +17,7 @@ use super::{
 use crate::arch::{self, gic, timer};
 use crate::irq;
 use crate::object::Object;
+use crate::qsbr;
 use crate::sched;
 use crate::thread::{self, Thread};
 use abi::{Call, Notification, Rights};
@@ -264,6 +265,15 @@ pub(super) fn done_flood(f: &Fixture, _: &Thread) -> Result<(), &'static str> {
 /// reach the limit.
 pub(super) fn done_flood_closed(f: &Fixture, _: &Thread) -> Result<(), &'static str> {
     judge_flood(f)?;
+    // The portion retired the binding, and the CPU that did gives its memory
+    // back on a later way out of the kernel. CPU 0 gets no interrupt once the
+    // LPI is off, so that way out may be this call's: pass the point here.
+    let held = irq::in_use();
+    qsbr::quiesce();
+    kprintln!(
+        "lpi flood closed: bindings held {held}, after a quiescent point {}",
+        irq::in_use()
+    );
     super::check(
         irq::in_use() as u64 == BEFORE[0].load(Relaxed),
         "the portion of the closed binding did not finish in the flood",
