@@ -784,8 +784,8 @@ pub fn breaks() -> Result<(), String> {
     }
     println!("break-ebs-retry: the loader stops on the stale key");
     println!(
-        "break-clean: not caught under TCG, which models no caches (G18, G38); the clean is checked \
-         by the HVF run and by reading the hand-over (cpu::clean_range)"
+        "break-clean: nothing catches it: TCG models no caches (G18, G38), and under HVF the loader \
+         without the clean boots too; the clean is checked by reading the hand-over (cpu::clean_range)"
     );
     Ok(())
 }

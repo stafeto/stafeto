@@ -59,11 +59,7 @@ pub fn mirror_reader(process: &Handle<Process>) -> Result<(), Error> {
         return Err(Error::BadState);
     }
     let page = Handle::<Memory>::borrowed(abi::Handle(raw));
-    let access = if cfg!(feature = "break-mirror-write") {
-        Access::ReadWrite
-    } else {
-        Access::Read
-    };
+    let access = init::mirror::reader_access();
     loader::map_narrowed(process, &page, 0, SIZE, AT, access)?;
     // SAFETY: validate the access ceiling before the reader can execute.
     if unsafe { sys::mem_protect(process, AT, SIZE, Access::ReadWrite) } != Err(Error::AccessDenied)

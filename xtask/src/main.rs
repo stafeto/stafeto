@@ -80,6 +80,7 @@ mod console_flood;
 mod console_lines;
 mod core_dump;
 mod cpus_dialog;
+mod crate_breaks;
 mod cwrelay_guest;
 mod cxx_probe;
 mod cyrillic;
@@ -3234,6 +3235,8 @@ commands:
   kernel-test [machine [icount|icount-stamps|icount-its-slow|icount-its-loop]] run only the kernel test image in QEMU (512M by default), under -icount with `icount`, with the time stamps of the kernel in as well with `icount-stamps`, with an ITS that seems slow with `icount-its-slow` (the bounds hold), and with that ITS and a teardown that waits in one portion with `icount-its-loop` (a bound fails)
   init-test [machine] run only the EL0 init test image in QEMU (512M by default)
   gdb       boot in QEMU halted at the first instruction, debugger on :1234
+  ci-deep PART  one part of the job deep of ci (datafs-1, datafs-2, crates)
+  crate-breaks [CRATE...]  the deliberate breaks of the other crates fail their host tests
   ci-weights DIR [--write]  report probe medians and plans from saved job logs; update WEIGHTS on request
   ci [--jobs N] formatting, clippy, then everything `test` does, in one pool of N guests
             (6 by default; --group NAME runs one group, --list-run names every check of a full run)
@@ -4038,6 +4041,8 @@ fn main() {
             release_cached_private_images(run.is_err());
             run
         }
+        Some("ci-deep") => ci::deep(&args[1..]),
+        Some("crate-breaks") => crate_breaks::run(&args[1..]),
         Some("ci-scope") => ci_scope::run(&args[1..]),
         Some("ci-weights") => ci::weights::run(&args[1..]),
         Some("wcet") => wcet::run(&args[1..]),
@@ -14723,6 +14728,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job(budget_hog::PARTS[7].0, budget_hog::PARTS[7].1),
         job(budget_hog::PARTS[8].0, budget_hog::PARTS[8].1),
         job(budget_hog::PARTS[9].0, budget_hog::PARTS[9].1),
+        job(budget_hog::PARTS[10].0, budget_hog::PARTS[10].1),
         job("posix-poll", posix_poll_probe),
         job("posix-poll breaks", posix_poll_breaks),
         job("posix-resources breaks 1", || posix_resources_breaks(0)),
@@ -14918,7 +14924,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("init end off", init_end_off),
         job("init end reset", init_end_reset),
         job("watchdog probe", watchdog_probe::probes),
-        job("watchdog breaks", watchdog_probe::breaks),
+        job("watchdog breaks", watchdog_probe::init_breaks),
+        job("watchdog breaks kernel", watchdog_probe::kernel_breaks),
         job("power button", || power_button(&qemu::VIRT)),
         job("power button seen break", power_button_seen_break),
         job("power button GICv3", || power_button(&qemu::VIRT_V3)),
@@ -15122,6 +15129,13 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("data-atomic", || {
             data_posix::probe(data_posix::Mode::Atomic, &qemu::VIRT)
         }),
+        job("data-posix atomic-break", || {
+            let all = data_posix::BREAKS.map(|b| b.0).join(",");
+            data_posix::atomic_break(&all, &qemu::VIRT)
+        }),
+        job("data-posix crash", || {
+            data_posix::command(&["crash".to_owned()], &qemu::VIRT)
+        }),
         job("data-steps", || data_posix::steps(&qemu::VIRT)),
         // The names of the layered root over the live layer on the volume, read only.
         job("layer-names-probe", || layer_names::probe(&qemu::VIRT)),
@@ -15171,6 +15185,12 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // rename of a lower name.
         job("layer-posix copy race", || {
             layer_posix::copy_race(&qemu::VIRT)
+        }),
+        job("layer-posix copyfull", || {
+            layer_posix::copy_place(&qemu::VIRT)
+        }),
+        job("layer-posix copyfull breaks", || {
+            layer_posix::copy_place_breaks(&qemu::VIRT)
         }),
         job("layer-posix copy full", || {
             layer_posix::copy_full(&qemu::VIRT)
@@ -15417,7 +15437,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // The time from an NTP server of the host: BusyBox `ntpd` leaves a silent or wrong
         // server alone, steps the first time and slews after it with no reading that goes
         // back, and absolute waits keep to the calendar. Also in the group `net`.
-        job("net-ntp", net_ntp::probe),
+        job("net-ntp", net_ntp::first),
+        job("net-ntp far", net_ntp::far),
+        job("net-ntp rest", net_ntp::rest),
         // The publication of the time page with 5 ms in the middle: no reading goes back with
         // the check of the counter, and one must without it.
         job("net-ntp breaks", net_ntp::breaks),
@@ -15435,6 +15457,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         }),
         job("net-cwrelay restart", || {
             cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[3])
+        }),
+        job("net-cwrelay traced", || {
+            cwrelay_guest::part(&qemu::VIRT, cwrelay_guest::PARTS[4])
         }),
         // The VPN service `wgd` with a user-space peer of `lib/wg` (no root): the exchange over UDP
         // and ICMP, the kill, generation 2 with a new key and the exchange again, and the
@@ -19597,8 +19622,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "netd/break-join-answers-early",
 ];
 
-/// The lints of `ci`: clippy over the host crates, the programs and the
-/// kernel. All of them run and the error names those that failed.
+/// The lints of `ci` of the host crates and the programs. All of them run and the error names
+/// those that failed. The lints of the kernel's builds are `ci_kernel_lints`.
 fn ci_lints() -> Result<(), String> {
     let mut failed = ci::Lints::default();
     failed.lint(cargo().args([
@@ -20099,6 +20124,13 @@ fn ci_lints() -> Result<(), String> {
         "-D",
         "warnings",
     ]));
+    failed.finish()
+}
+
+/// The lints of `ci` of the kernel: one build a variant, and the builds of two features that no
+/// variant holds.
+fn ci_kernel_lints() -> Result<(), String> {
+    let mut failed = ci::Lints::default();
     for variant in Variant::ALL {
         let mut cmd = cargo();
         cmd.args([
