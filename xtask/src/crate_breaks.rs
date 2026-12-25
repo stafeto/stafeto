@@ -78,6 +78,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "stamps::tests::a_wrapped_ring_gives_the_newest_records_and_none_that_were_written_over",
         "assertion `left == right` failed\n  left: 40",
     ),
+    (
+        "init/break-mirror-write",
+        "mirror::tests::the_reader_of_the_console_mirror_may_only_read_it",
+        "the reader may only read",
+    ),
     // layerd
     (
         "layerd/break-layerd-bounce-ignored",
@@ -249,6 +254,11 @@ const CRATE_BREAKS: &[(&str, &str, &str)] = &[
         "netd/break-zc-pad-wait",
         "routed::tests::delayed_completions_at_a_jumbo_wrap_leave_no_empty_idle_passes",
         "assertion `left == right` failed: empty idle passes at wrap\n  left: 15",
+    ),
+    (
+        "netd/break-switch-below-stack",
+        "switchlogic::tests::the_switch_thread_is_above_the_stack",
+        "the switch is above the stack",
     ),
     // pipe
     (

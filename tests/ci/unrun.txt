@@ -84,10 +84,6 @@ command hvf
 command net-vz
 command pci-walk-vz
 command pi5
-command pi5-dialog
-command pi5-dialog-break
-command pi5-feed
-command pi5-rp1
 command posix-threads-hvf
 command smp-asid-vz
 command smp-hvf
@@ -192,25 +188,50 @@ feature pkgfmt/break-revoked-repeats
 feature pkgfmt/break-time-month-days
 feature pkgfmt/break-verify-no-digest
 
-[unrun] a check that no job runs (finding of issue 1341)
-command busybox-tests
+[unrun] a check of data, a boundary or a promise of docs/evidence.md that no job runs yet (issue 1341)
 command data-posix atomic-break ARGS
 command data-posix crash
 command data-probe fill ARGS
+command efi-tpm
+command layer-posix copyfull ARGS
+command layer-posix walking ARGS
+command pi5-feed
+command smp-probe
+feature datafsd/break-datafs-cell-kept
+feature efi-loader/break-clean
+feature efi-loader/break-identity-label
+feature init/break-heartbeat-hang
+feature init/break-heartbeat-refuse
+feature kcore/break-kani-adjacent
+feature kcore/break-kani-empty
+feature kcore/break-kani-fifo
+feature kcore/break-kani-merge
+feature kcore/break-kani-refund
+feature kcore/break-kani-retire
+feature kcore/break-kani-reuse
+feature kcore/break-kani-transfer
+feature layerd/break-layerd-copy-place-unwoken
+feature wdog/break-feed-unanswered
+feature wdog/break-hang
+feature wdog/break-no-lend
+feature xtask/break-rta-no-merge
+
+[unrun] no job runs it, and it waits for 1.0.0 (issue 1341)
+command busybox-tests
 command detail-breaks
 command disk-delay
 command disk-delay ARGS
-command efi-tpm
 command event-suites
 command gles-window
 command kit-probe break-tls-gap
-command layer-posix copyfull ARGS
-command layer-posix walking ARGS
 command layer-steps nocopy ARGS
 command libc-test
 command loader-abort
 command loader-abort-steps
 command loader-info
+command pi5-dialog
+command pi5-dialog-break
+command pi5-rp1
 command posix-files ARGS
 command posix-so tls-break
 command posix-so tls-mark
@@ -218,14 +239,10 @@ command ramfs-gc
 command relibc-threads break-create-waits-child
 command rust-overflow
 command smp-check
-command smp-probe
 command wgd-probe
 command window-poll ARGS
 command window-so ARGS
 feature compositor/break-wake-no-free
-feature datafsd/break-datafs-cell-kept
-feature efi-loader/break-clean
-feature efi-loader/break-identity-label
 feature gem/break-early-enable
 feature gem/break-link-unchecked
 feature gem/break-msix-not-opened
@@ -235,17 +252,6 @@ feature gem/break-no-invalidate-after
 feature gem/break-no-invalidate-before
 feature gem/break-speed-kept
 feature gem/break-window-early
-feature init/break-heartbeat-hang
-feature init/break-heartbeat-refuse
-feature init/break-mirror-write
-feature kcore/break-kani-adjacent
-feature kcore/break-kani-empty
-feature kcore/break-kani-fifo
-feature kcore/break-kani-merge
-feature kcore/break-kani-refund
-feature kcore/break-kani-retire
-feature kcore/break-kani-reuse
-feature kcore/break-kani-transfer
 feature kernel/break-detail-copy-live-index
 feature kernel/break-detail-last-run
 feature kernel/break-detail-obj-inside
@@ -254,9 +260,7 @@ feature kernel/break-detail-sys-out
 feature kernel/break-detail-tick
 feature layer-posix-probe/break-gone-since
 feature layer-posix-probe/break-session-swept-once
-feature layerd/break-layerd-copy-place-unwoken
 feature loader/break-tls-library-base
-feature netd/break-switch-below-stack
 feature pc-capture/break-tail-short
 feature pc-capture/break-timeline-tail
 feature posix-abi/break-create-waits-child
@@ -287,11 +291,7 @@ feature rp1/break-ready-always
 feature rp1/break-rp1-live
 feature rp1/break-ungated
 feature wake-latency/break-low-measure
-feature wdog/break-feed-unanswered
-feature wdog/break-hang
-feature wdog/break-no-lend
 feature xtask/break-rta-exhaust-bound
-feature xtask/break-rta-no-merge
 feature xtask/break-stamps-split
 feature xtask/break-tail-budget
 feature xtask/break-tail-open
