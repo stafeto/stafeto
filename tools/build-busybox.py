@@ -13,6 +13,7 @@ import shutil
 import subprocess
 import sys
 
+import buildlog
 import netfetch
 import pkgdesc
 
@@ -321,7 +322,7 @@ def run(*args: str, cwd: Path | None = None) -> None:
     with LOG.open("a") as log:
         result = subprocess.run(args, cwd=cwd, stdout=log, stderr=subprocess.STDOUT)
     if result.returncode:
-        print("\n".join(LOG.read_text(errors="replace").splitlines()[-70:]))
+        buildlog.report(LOG, 70)
         raise SystemExit(f"command failed: {' '.join(args)}")
 
 
