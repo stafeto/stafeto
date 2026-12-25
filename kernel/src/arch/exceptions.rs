@@ -213,6 +213,9 @@ fn user_fault(thread: NonNull<Thread>, syndrome: u64) {
     if lazy_touch(thread, syndrome, far) {
         return;
     }
+    if debugger_takes(thread, syndrome, far) {
+        return;
+    }
     let entered = fault_enters(thread, syndrome, far);
     #[cfg(feature = "stamps-detail")]
     {
@@ -262,6 +265,20 @@ fn user_fault(thread: NonNull<Thread>, syndrome: u64) {
     // SAFETY: the thread's reference keeps the process until the end takes
     // its own; the thread is not used afterwards.
     unsafe { process::end(p, reason, cause) };
+}
+
+/// Whether a debug session takes the fault (crate::debug::fault). The look
+/// for a session without OBJ is a hint: one attached after it sees the next
+/// fault.
+#[inline(never)]
+fn debugger_takes(thread: NonNull<Thread>, syndrome: u64, far: u64) -> bool {
+    // SAFETY: the running thread is alive and holds its process.
+    let (pc, p) = unsafe { (thread.as_ref().regs.elr, thread.as_ref().process()) };
+    if process::debug_session(p).is_none() && thread::long(thread).is_none() {
+        return false;
+    }
+    crate::obj::serving(crate::obj::ENTRY_FAULT);
+    crate::debug::fault(thread, syndrome, esr::fault_address(syndrome, far), pc)
 }
 
 /// An asynchronous exception at EL0 that no handler takes: an error of the

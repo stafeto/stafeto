@@ -3104,7 +3104,7 @@ mod tests {
         );
         assert_eq!(
             declared("kernel/src/timer.rs", "FIRE_PORTION"),
-            "kcore::timer::FIRE_PORTION - cfg!(feature = \"stamps\") as usize"
+            "kcore::timer::FIRE_PORTION"
         );
         let mut missing = Vec::new();
         for row in &ann.loops {

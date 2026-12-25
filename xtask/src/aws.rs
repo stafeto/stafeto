@@ -330,6 +330,10 @@ fn cli() -> PathBuf {
     if let Some(p) = CLI.lock().unwrap_or_else(|e| e.into_inner()).clone() {
         return p;
     }
+    // A test with no CLI of its own reaches no account, a read of it included.
+    if cfg!(test) {
+        return PathBuf::from("/no-aws-cli-in-tests");
+    }
     PathBuf::from("aws")
 }
 
@@ -4519,6 +4523,12 @@ pub fn run(args: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_test_without_a_cli_of_its_own_reaches_no_account() {
+        let _lock = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        assert_eq!(cli(), PathBuf::from("/no-aws-cli-in-tests"));
+    }
 
     #[test]
     fn the_image_maps_sdf_to_the_snapshot_of_the_data_image() {

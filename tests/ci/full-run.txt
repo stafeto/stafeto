@@ -113,6 +113,7 @@ lane 0: image-gates
 lane 0: ramfs-cleanup
 lane 0: service-budget
 lane 0: budget-hog
+lane 0: budget-journal
 lane 0: budget-breaks probes
 lane 0: budget-breaks kernels
 lane 0: budget-breaks stint
@@ -190,11 +191,14 @@ lane 1: random restart breaks
 lane 0: entropy seed
 lane 0: its slow
 lane 0: its mapped
+lane 0: lpi gate
 lane 0: llq kernel
 lane 0: lazy kernel
 lane 0: quota refund
+lane 0: debug breaks
 lane 0: map hold
 lane 2: smp 4 window
+lane 0: smp 4 test breaks
 lane 1: smp 4 asid
 lane 0: smp 4 probes GICv2
 lane 0: smp 4 probes GICv3
