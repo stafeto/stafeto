@@ -1682,6 +1682,13 @@ pub(crate) fn stop_others() -> Result<(), i32> {
             };
             if !cfg!(feature = "break-fork-late-ask") {
                 ask(&mut asked);
+                // This pass already waits for a thread, and the stop ends
+                // only after a pass that looks at every thread: here this one
+                // is asked, and a later pass looks at it. So the first pass
+                // asks all of them, and each park costs a few looks.
+                if other {
+                    return;
+                }
             }
             let seen = core::cell::Cell::new(0u64);
             let (state, parked) = stop_barrier::observe(
