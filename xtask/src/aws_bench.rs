@@ -32,6 +32,9 @@ const PUBLIC_ADDRESSES: u32 = 2;
 const VOLUME_GIB: u32 = 20;
 /// How long the three machines live when `--lifetime-hours` does not say.
 const BENCH_LIFETIME_HOURS: u64 = 3;
+/// The most bytes of user data EC2 takes.
+#[cfg(test)]
+const USER_DATA_MAX: usize = 16384;
 /// The share of the lower ceiling that the open-loop rate takes, the rule of the method.
 const OPEN_LOOP_SHARE: f64 = 0.5;
 /// The connections of every load, unless `--connections` says otherwise.
@@ -251,6 +254,16 @@ struct Setup {
     cores: Option<u32>,
     /// `--no-linux`: stafeto alone, with no Linux server and so no comparison.
     no_linux: bool,
+}
+
+/// A shell script with its whole-line comments left out: the client's user data carries the
+/// preparation as base64, and EC2 takes at most `USER_DATA_MAX` bytes of user data.
+fn without_comments(script: &str) -> String {
+    script
+        .lines()
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .map(|l| format!("{l}\n"))
+        .collect()
 }
 
 /// The user data of the client: waits for the servers, plans the rate from the two ceilings, and
@@ -1732,7 +1745,9 @@ fn run_pair(
             }
             // Plain nginx on port 80 needs no placement: it runs as the image ships it.
             if cores.is_some() && stafeto_port == 8080 {
-                text.push_str(include_str!("../../tools/aws/prep-fast-cores.sh"));
+                text.push_str(&without_comments(include_str!(
+                    "../../tools/aws/prep-fast-cores.sh"
+                )));
             }
             base64(text.as_bytes()).replace('\n', "")
         }
@@ -2332,6 +2347,40 @@ mod tests {
         // With a clean run in each system there is no such line.
         let (meta, runs) = fixture();
         assert!(!report_md(&meta, &runs).contains("Every run of"));
+    }
+
+    #[test]
+    fn the_client_script_of_a_run_on_cores_fits_the_user_data() {
+        let mut prep = String::from("wake_counts=1\n");
+        prep.push_str(&without_comments(include_str!(
+            "../../tools/aws/prep-fast-cores.sh"
+        )));
+        for no_linux in [false, true] {
+            let script = client_script(
+                "172.31.255.201",
+                "172.31.255.202",
+                "/index.html",
+                120,
+                // The base64 of a private key of the session.
+                &"k".repeat(560),
+                &Setup {
+                    timeline: false,
+                    half: false,
+                    rounds: 5,
+                    seconds: 30,
+                    stafeto_port: 8080,
+                    linux_mtu: None,
+                    prep_b64: base64(prep.as_bytes()).replace('\n', ""),
+                    fixture_gate: String::new(),
+                    connections: 256,
+                    stagger: false,
+                    threads: 8,
+                    cores: Some(4),
+                    no_linux,
+                },
+            );
+            assert!(script.len() <= USER_DATA_MAX, "{} bytes", script.len());
+        }
     }
 
     #[test]
