@@ -15362,14 +15362,12 @@ pub fn drain_sections_weigh_their_threads(_: &Boot) -> Result<(), &'static str> 
             post.0 = t;
         }
         post_commands(&posts);
-        check(
-            cmd::serve_section(),
-            "a section that left threads rang nobody",
-        )?;
+        let rang = cmd::serve_section();
         check(
             cmd::queued_to(me) == N as u64 - 1,
             "a section took more than one lift",
         )?;
+        check(rang, "a section that left threads rang nobody")?;
         row("lifts", N as u32 - 1)?;
         check(
             servers.iter().all(|s| level_of(*s) == 30 + N as u8),
