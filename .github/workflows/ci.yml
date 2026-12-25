@@ -40,8 +40,8 @@ env:
 # build job, saved on main by build-cache.yml, speeds the build up. The jobs and steps of
 # `cargo xtask ci` are packed into shares by their recorded times (xtask/src/ci_shares.rs,
 # tests/ci/job-times.tsv; `cargo xtask ci --plan` prints them), one job of the matrix each, and
-# every share runs to the end whatever the others do. `ci` is green when `build` and all the
-# shares and the three jobs of `deep` are. The long cases that no request runs are in
+# every share runs to the end whatever the others do. `ci` is green when `build`, the two jobs
+# of `lint` and all the shares and the three jobs of `deep` are. The long cases that no request runs are in
 # nightly.yml.
 #
 # A pull request is a short tier and the merge batch is the only full gate (`cargo xtask ci-scope`,
@@ -296,6 +296,44 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # The two clippy steps, host only: they need nothing from `build` and start with it, on every
+  # run. The shares leave them out.
+  lint:
+    name: lint ${{ matrix.part }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [programs, kernel]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: ./.github/actions/setup
+        with:
+          qemu: "false"
+
+      - name: Restore caches
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.rustup/toolchains
+            target
+          key: ci3-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tools/build-*.py') }}-${{ github.run_id }}
+          restore-keys: |
+            ci3-${{ runner.arch }}-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'tools/build-*.py') }}-
+            ci3-${{ runner.arch }}-
+
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+
+      - name: cargo xtask ci-lint ${{ matrix.part }}
+        env:
+          PART: ${{ matrix.part }}
+        run: cargo xtask ci-lint "$PART"
+
   # The deliberate breaks of the data volume (two halves), of the drivers and of other crates, host tests only:
   # they need nothing from `build` and run beside it, wherever every group runs.
   deep:
@@ -338,7 +376,7 @@ jobs:
   ci:
     name: ci
     if: always()
-    needs: [build, share, deep]
+    needs: [build, share, deep, lint]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:
@@ -376,10 +414,12 @@ jobs:
           BUILD: ${{ needs.build.result }}
           SHARES_RESULT: ${{ needs.share.result }}
           DEEP_RESULT: ${{ needs.deep.result }}
+          LINT_RESULT: ${{ needs.lint.result }}
           AREAS: ${{ needs.build.outputs.areas }}
         run: |
-          echo "build: $BUILD, shares: $SHARES_RESULT, deep: $DEEP_RESULT"
+          echo "build: $BUILD, shares: $SHARES_RESULT, deep: $DEEP_RESULT, lint: $LINT_RESULT"
           test "$BUILD" = success
+          test "$LINT_RESULT" = success
           # `deep` is skipped only where the run is narrowed.
           case "$DEEP_RESULT" in success | skipped) ;; *) echo "::error title=ci::a job of deep ended as $DEEP_RESULT"; exit 1 ;; esac
           narrowed=no

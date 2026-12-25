@@ -50,7 +50,7 @@ const STEP_NS: u64 = 100_000_000;
 const COPIES: u32 = 3;
 const COPY_GAP_NS: u64 = 30_000_000_000;
 /// The CPUs the program reads at most.
-const CPUS_MAX: usize = 8;
+const CPUS_MAX: usize = 32;
 
 /// Everything the program keeps in memory, in `.bss`.
 #[cfg(not(feature = "timeline"))]

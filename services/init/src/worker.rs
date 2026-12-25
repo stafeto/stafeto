@@ -689,9 +689,9 @@ fn boot_probe_after() {
 /// The CPU mask of an instance of `record` (process_create x8, kernel spec
 /// 13.4): the mask of the record cut to the CPUs that are up. A record none
 /// of whose CPUs is up gets all that are, and a line says so.
-pub fn cpus_of(record: &Record) -> u8 {
-    let up = sys::cpu_info(0).map_or(1, |info| (1u32 << info.cpus.clamp(1, 8)) - 1);
-    let (mask, kept) = init::table::on_cpus(record.cpus, up as u8);
+pub fn cpus_of(record: &Record) -> u64 {
+    let up = sys::cpu_info(0).map_or(1, |info| abi::first_cpus(info.cpus.max(1) as usize));
+    let (mask, kept) = init::table::on_cpus(record.cpus, up);
     if !kept {
         rt::println!(
             "init: {} names no CPU that is up: it runs on all of them",
@@ -1095,7 +1095,7 @@ fn vpn_config(giver: &mut Giver) -> Result<(), Error> {
 /// handles to the DMA objects.
 fn start_data(
     record: &Record,
-    cpus: u8,
+    cpus: u64,
     instance: u32,
     spawned: &mut Spawned,
 ) -> Result<(Kept, Option<Handle<MsiDevice>>), Error> {
@@ -1307,7 +1307,7 @@ const MSI_TRIES: u32 = 1_000;
 /// thread of its own; a budget it never binds does nothing, and ends with it.
 fn budgets(
     record: &Record,
-    cpus: u8,
+    cpus: u64,
     giver: &mut Giver,
     resource: &Handle<Resource>,
 ) -> Result<(), Error> {

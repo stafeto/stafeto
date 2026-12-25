@@ -80,6 +80,7 @@ lane 0: posix-abi
 lane 0: posix-orphans
 lane 0: posix-threads
 lane 0: posix-threads-stat-break
+lane 0: posix-threads-handler-breaks
 lane 0: posix-cancel-input
 lane 0: posix-shared
 lane 0: posix-input
@@ -101,6 +102,7 @@ lane 0: posix-files steps
 lane 0: posix-procs
 lane 0: posix-procs kept-break
 lane 0: posix-procs free
+lane 0: posix-procs fork-stop-break
 lane 0: posix-procs EL2
 lane 0: posix-map EL2
 lane 0: posix-interrupt EL2
@@ -213,6 +215,8 @@ lane 0: llq kernel
 lane 0: lazy kernel
 lane 0: quota refund
 lane 0: debug breaks
+lane 0: suspend continuation
+lane 0: shell level
 lane 0: map hold
 lane 2: smp 4 window
 lane 0: smp 4 test breaks

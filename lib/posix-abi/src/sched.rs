@@ -189,19 +189,21 @@ pub(crate) fn for_new_thread(creator: &Block) -> Result<(u64, u8, Policy), i32> 
 
 /// Sets the level of the thread of `block` to the level it ought to run at
 /// (its effective level), unless it is in a section of the layer, whose end
-/// sets it. `tail` puts the thread at the tail of the new level.
+/// sets it. `tail` puts the thread at the tail of the new level. Only the first
+/// call carries it: when a second look, or the set back to the ceiling,
+/// replaces an ask of another CPU not yet served, the thread loses its place
+/// at the tail; its level is right.
 fn apply(block: &Block, native: &Handle<Thread>, tail: bool) {
-    if posix_sync::at_ceiling(block) {
-        return;
-    }
-    let level = effective_level(block);
-    let policy =
-        Policy::from_raw(block.policy.load(Ordering::Relaxed)).unwrap_or(Policy::RoundRobin);
-    let _ = if tail {
-        sys::thread_set_priority_tail(native, level, policy)
-    } else {
-        sys::thread_set_priority(native, level, policy)
-    };
+    let mut tail = tail;
+    posix_sync::settle_level(block, |level| {
+        let policy =
+            Policy::from_raw(block.policy.load(Ordering::Relaxed)).unwrap_or(Policy::RoundRobin);
+        let _ = if core::mem::take(&mut tail) {
+            sys::thread_set_priority_tail(native, level, policy)
+        } else {
+            sys::thread_set_priority(native, level, policy)
+        };
+    });
 }
 
 /// pthread_setschedparam and sched_setscheduler (`tail`), pthread_setschedprio
@@ -232,6 +234,11 @@ pub fn thread_set(id: u64, policy: i32, priority: i32, tail: bool) -> Result<i32
         if own {
             crate::threads::move_to(level, kernel, tail)?;
         } else {
+            // At the ceiling from the write to the last look of `apply`: the
+            // other thread may meanwhile hold a lock of the layer below the
+            // ceiling, and waiters for it that spin at the ceiling would
+            // keep both of them off their CPUs.
+            let _raised = posix_sync::raise_section();
             block.base_level.store(u32::from(level), Ordering::Relaxed);
             apply(block, native, tail);
         }
