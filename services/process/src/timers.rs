@@ -3,10 +3,14 @@
 
 //! The timers of processes: the alarm of a process (`alarm`,
 //! ITIMER_REAL) and the timers of `timer_create`, in one table of the
-//! service. All deadlines lie on the scale of the kernel's `clock_now`
-//! (nanoseconds); the layer turns a calendar time into that scale when it
-//! arms a timer. One kernel timer serves the whole table: the service arms
-//! it at the earliest deadline (`earliest`) and, when it fires, takes at
+//! service. A deadline lies on the scale of the kernel's `clock_now`
+//! (nanoseconds), or, for a timer armed with an absolute time of
+//! CLOCK_REALTIME, on the calendar: such a timer is due when the calendar
+//! reaches it, however the calendar is slewed or set meanwhile. One kernel
+//! timer serves the whole table: the service arms it at the earliest
+//! deadline of the two scales (`earliest`, the calendar one turned into the
+//! kernel's scale with the clock's page), arms it again when the clock
+//! service tells of a change, and, when it fires, takes at
 //! most EXPIRY_BUDGET of expired timers a step (`next`, `expire`), so a
 //! step stays bounded however many are due. Every operation is a scan of
 //! the table (SLOTS places), constant in time and with no call of the
@@ -46,6 +50,21 @@ pub const MIN_INTERVAL: u64 = 1_000_000;
 /// 146 years), so that the arithmetic of the kernel's timer never wraps.
 pub const HORIZON: u64 = 1 << 62;
 
+/// The time on both scales, taken together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Now {
+    /// The kernel's `clock_now`, ns.
+    pub mono: u64,
+    /// CLOCK_REALTIME, ns since 1970 (0 before).
+    pub calendar: u64,
+}
+
+impl Now {
+    fn on(self, real: bool) -> u64 {
+        if real { self.calendar } else { self.mono }
+    }
+}
+
 /// What `expire` found of one timer that was due.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Expired {
@@ -79,8 +98,8 @@ struct Slot {
     /// The signal is one nobody takes (`account`): its expirations since the
     /// first count as overruns of it.
     unseen: bool,
-    /// The deadline is an absolute time of CLOCK_REALTIME: a step of the
-    /// calendar moves it (`step`).
+    /// The deadline is an absolute time of CLOCK_REALTIME, and the interval
+    /// counts on the calendar.
     real: bool,
     /// The library keeps the deadline (a timer on processor time): the place
     /// is never armed here and `fire` tells of an expiry.
@@ -264,7 +283,21 @@ impl Timers {
         Ok(())
     }
 
-    fn setting(slot: &Slot, now: u64) -> Setting {
+    /// Whether the armed `slot` is due, and the instant of the kernel's
+    /// scale it became due at (the order of expiry).
+    fn expiry(slot: &Slot, now: Now) -> Option<u64> {
+        let at = if slot.real {
+            now.mono
+                .saturating_sub(now.calendar.checked_sub(slot.deadline)?)
+        } else {
+            slot.deadline
+        };
+        let at = at.max(slot.not_before);
+        (at <= now.mono).then_some(at)
+    }
+
+    fn setting(slot: &Slot, now: Now) -> Setting {
+        let now = now.on(slot.real);
         if slot.armed {
             // An armed timer never reads 0 (0 means disarmed). A deadline that
             // has passed and is not yet taken (the service is late) leaves a
@@ -287,8 +320,9 @@ impl Timers {
         }
     }
 
-    fn arm(slot: &mut Slot, deadline: Option<u64>, interval: u64, now: u64) {
-        slot.real = false;
+    fn arm(slot: &mut Slot, deadline: Option<u64>, interval: u64, now: Now, real: bool) {
+        slot.real = real && deadline.is_some();
+        let now = now.on(slot.real);
         match deadline {
             None => {
                 slot.armed = false;
@@ -308,46 +342,24 @@ impl Timers {
     }
 
     /// Arms the timer `id` of `owner` at `deadline` (None: disarms) with
-    /// `interval` (0: once); the setting before.
+    /// `interval` (0: once), on the calendar when `real`; the setting before.
     pub fn set(
         &mut self,
         owner: u8,
         id: u32,
         deadline: Option<u64>,
         interval: u64,
-        now: u64,
+        now: Now,
+        real: bool,
     ) -> Result<Setting, Fail> {
         let slot = self.find(owner, id).ok_or(Fail::Invalid)?;
         let old = Self::setting(&self.slots[slot], now);
-        Self::arm(&mut self.slots[slot], deadline, interval, now);
+        Self::arm(&mut self.slots[slot], deadline, interval, now, real);
         Ok(old)
     }
 
-    /// Marks the timer `id` of `owner`, just armed, as one whose deadline is
-    /// an absolute time of CLOCK_REALTIME.
-    pub fn mark_real(&mut self, owner: u8, id: u32) {
-        if let Some(slot) = self.find(owner, id) {
-            self.slots[slot].real = self.slots[slot].armed;
-        }
-    }
-
-    /// The calendar of CLOCK_REALTIME was set `delta` ns ahead of the
-    /// monotonic scale: the deadlines of the timers armed in it come
-    /// `delta` earlier (not before `now`).
-    pub fn step(&mut self, delta: i64, now: u64) {
-        for s in self
-            .slots
-            .iter_mut()
-            .filter(|s| s.used && s.armed && s.real)
-        {
-            let moved = i128::from(s.deadline) - i128::from(delta);
-            s.deadline = moved.clamp(i128::from(now), i128::from(u64::MAX)) as u64;
-            s.not_before = 0;
-        }
-    }
-
     /// The setting of the timer `id` of `owner`.
-    pub fn get(&self, owner: u8, id: u32, now: u64) -> Result<Setting, Fail> {
+    pub fn get(&self, owner: u8, id: u32, now: Now) -> Result<Setting, Fail> {
         let slot = self.find(owner, id).ok_or(Fail::Invalid)?;
         Ok(Self::setting(&self.slots[slot], now))
     }
@@ -374,7 +386,7 @@ impl Timers {
         owner: u8,
         deadline: Option<u64>,
         interval: u64,
-        now: u64,
+        now: Now,
     ) -> Result<Setting, Fail> {
         let Some(slot) = self.alarm_of(owner) else {
             let Some(deadline) = deadline else {
@@ -382,20 +394,20 @@ impl Timers {
             };
             let slot = self.take(owner, true)?;
             self.slots[slot].signal = proto_process::SIGALRM;
-            Self::arm(&mut self.slots[slot], Some(deadline), interval, now);
+            Self::arm(&mut self.slots[slot], Some(deadline), interval, now, false);
             return Ok(Setting::default());
         };
         let old = Self::setting(&self.slots[slot], now);
         if deadline.is_none() {
             self.slots[slot] = FREE;
         } else {
-            Self::arm(&mut self.slots[slot], deadline, interval, now);
+            Self::arm(&mut self.slots[slot], deadline, interval, now, false);
         }
         Ok(old)
     }
 
     /// The setting of the alarm of `owner`.
-    pub fn alarm_setting(&self, owner: u8, now: u64) -> Setting {
+    pub fn alarm_setting(&self, owner: u8, now: Now) -> Setting {
         self.alarm_of(owner).map_or(Setting::default(), |slot| {
             Self::setting(&self.slots[slot], now)
         })
@@ -411,44 +423,49 @@ impl Timers {
         }
     }
 
-    /// The nearest deadline of an armed timer.
-    pub fn earliest(&self) -> Option<u64> {
-        self.slots
-            .iter()
-            .filter(|s| s.used && s.armed)
-            .map(|s| s.deadline.max(s.not_before))
-            .min()
+    /// The nearest deadlines of the armed timers: the one on the kernel's
+    /// scale and the one on the calendar.
+    pub fn earliest(&self, now: Now) -> (Option<u64>, Option<u64>) {
+        let (mut mono, mut calendar) = (None::<u64>, None::<u64>);
+        for s in self.slots.iter().filter(|s| s.used && s.armed) {
+            let (nearest, at) = if s.real {
+                // A calendar timer looked at a moment ago waits for
+                // `not_before`, which is on the kernel's scale. Once that instant
+                // has passed the deadline on the calendar says when: the calendar
+                // may have been set back under it.
+                if s.not_before > now.mono {
+                    (&mut mono, s.not_before)
+                } else {
+                    (&mut calendar, s.deadline)
+                }
+            } else {
+                (&mut mono, s.deadline.max(s.not_before))
+            };
+            *nearest = Some(nearest.map_or(at, |n| n.min(at)));
+        }
+        (mono, calendar)
     }
 
-    /// The place of the armed timer with the nearest deadline at or before
-    /// `now`.
-    pub fn next(&self, now: u64) -> Option<usize> {
-        self.due(now)
-            .0
-            .first()
-            .copied()
-            .filter(|_| self.due(now).1 > 0)
+    /// The place of the armed timer that was due first at `now`.
+    pub fn next(&self, now: Now) -> Option<usize> {
+        let (list, count) = self.due(now);
+        (count > 0).then_some(list[0])
     }
 
-    /// The places of up to EXPIRY_BUDGET armed timers due at or before
-    /// `now`, the nearest deadline first, and how many: one pass over the
-    /// table. A timer's expiry changes no other, so the list stays good
-    /// through the step.
-    pub fn due(&self, now: u64) -> ([usize; EXPIRY_BUDGET], usize) {
+    /// The places of up to EXPIRY_BUDGET armed timers due at `now`, the one
+    /// due longest first, and how many: one pass over the table. A timer's
+    /// expiry changes no other, so the list stays good through the step.
+    pub fn due(&self, now: Now) -> ([usize; EXPIRY_BUDGET], usize) {
         let mut found = [0usize; EXPIRY_BUDGET];
+        let mut since = [0u64; EXPIRY_BUDGET];
         let mut count = 0;
         for (i, s) in self.slots.iter().enumerate() {
-            if !(s.used && s.armed && s.deadline.max(s.not_before) <= now) {
+            let Some(key) = (s.used && s.armed).then(|| Self::expiry(s, now)).flatten() else {
                 continue;
-            }
-            // Insert by deadline into the short list.
+            };
+            // Insert by the instant into the short list.
             let mut at = count;
-            while at > 0
-                && self.slots[found[at - 1]]
-                    .deadline
-                    .max(self.slots[found[at - 1]].not_before)
-                    > s.deadline.max(s.not_before)
-            {
+            while at > 0 && since[at - 1] > key {
                 at -= 1;
             }
             if at >= EXPIRY_BUDGET {
@@ -457,8 +474,10 @@ impl Timers {
             let end = count.min(EXPIRY_BUDGET - 1);
             for k in (at..end).rev() {
                 found[k + 1] = found[k];
+                since[k + 1] = since[k];
             }
             found[at] = i;
+            since[at] = key;
             count = (count + 1).min(EXPIRY_BUDGET);
         }
         (found, count)
@@ -479,10 +498,10 @@ impl Timers {
     /// Takes the expirations of the due timer in `slot`: a periodic timer
     /// goes on at the first multiple of its interval after `now`, a timer
     /// of one shot is disarmed.
-    pub fn expire(&mut self, slot: usize, now: u64) -> Expired {
+    pub fn expire(&mut self, slot: usize, now: Now) -> Expired {
         let s = &mut self.slots[slot];
         // An interval of 0 is a timer of one shot.
-        let count = match (now - s.deadline).checked_div(s.interval) {
+        let count = match (now.on(s.real) - s.deadline).checked_div(s.interval) {
             None => {
                 s.armed = false;
                 1
@@ -497,7 +516,7 @@ impl Timers {
                 // The next look comes MIN_INTERVAL after this one at the
                 // soonest: the expirations in between join the next count.
                 s.not_before = if s.interval < MIN_INTERVAL {
-                    now.saturating_add(MIN_INTERVAL)
+                    now.mono.saturating_add(MIN_INTERVAL)
                 } else {
                     0
                 };
@@ -549,67 +568,119 @@ mod tests {
 
     const MS: u64 = 1_000_000;
 
+    /// Both scales read the same: for the tests of the kernel's scale.
+    fn both(t: u64) -> Now {
+        Now {
+            mono: t,
+            calendar: t,
+        }
+    }
+
     #[test]
     fn a_timer_of_one_shot_expires_once_and_disarms() {
         let mut t = Timers::new();
         let id = t.create(3, 10, 0x1234, false).unwrap();
-        assert_eq!(t.get(3, id, 0).unwrap(), Setting::default());
+        assert_eq!(t.get(3, id, both(0)).unwrap(), Setting::default());
         assert_eq!(
-            t.set(3, id, Some(100 * MS), 0, 0).unwrap(),
+            t.set(3, id, Some(100 * MS), 0, both(0), false).unwrap(),
             Setting::default()
         );
-        assert_eq!(t.get(3, id, 40 * MS).unwrap().remaining, 60 * MS);
-        assert_eq!(t.earliest(), Some(100 * MS));
-        assert_eq!(t.next(99 * MS), None);
-        let slot = t.next(100 * MS).unwrap();
-        let e = t.expire(slot, 100 * MS);
+        assert_eq!(t.get(3, id, both(40 * MS)).unwrap().remaining, 60 * MS);
+        assert_eq!(t.earliest(both(0)).0, Some(100 * MS));
+        assert_eq!(t.next(both(99 * MS)), None);
+        let slot = t.next(both(100 * MS)).unwrap();
+        let e = t.expire(slot, both(100 * MS));
         assert_eq!(
             (e.signal, e.value, e.count, e.alarm, e.owner),
             (10, 0x1234, 1, false, 3)
         );
-        assert_eq!(t.earliest(), None);
-        assert_eq!(t.get(3, id, 200 * MS).unwrap(), Setting::default());
+        assert_eq!(t.earliest(both(0)).0, None);
+        assert_eq!(t.get(3, id, both(200 * MS)).unwrap(), Setting::default());
     }
 
     #[test]
     fn a_periodic_timer_counts_what_passed_and_goes_on_after_now() {
         let mut t = Timers::new();
         let id = t.create(1, 12, 7, false).unwrap();
-        t.set(1, id, Some(200 * MS), 100 * MS, 0).unwrap();
-        let slot = t.next(550 * MS).unwrap();
-        let e = t.expire(slot, 550 * MS);
+        t.set(1, id, Some(200 * MS), 100 * MS, both(0), false)
+            .unwrap();
+        let slot = t.next(both(550 * MS)).unwrap();
+        let e = t.expire(slot, both(550 * MS));
         assert_eq!(e.count, 4, "200, 300, 400, 500");
-        assert_eq!(t.earliest(), Some(600 * MS));
+        assert_eq!(t.earliest(both(550 * MS)).0, Some(600 * MS));
         t.account(slot, e.count, false, false);
         assert_eq!(t.overrun(1, id, false).unwrap(), 3);
         // The next signal found the last one waiting: the overrun grows.
-        let e = t.expire(slot, 600 * MS);
+        let e = t.expire(slot, both(600 * MS));
         t.account(slot, e.count, true, false);
         assert_eq!(t.overrun(1, id, false).unwrap(), 4);
         // A new setting starts again.
-        t.set(1, id, Some(700 * MS), 0, 650 * MS).unwrap();
+        t.set(1, id, Some(700 * MS), 0, both(650 * MS), false)
+            .unwrap();
         assert_eq!(t.overrun(1, id, false).unwrap(), 0);
     }
 
     #[test]
-    fn a_step_of_the_calendar_moves_the_deadlines_that_follow_it() {
+    fn a_calendar_timer_is_due_when_the_calendar_reaches_it() {
         let mut t = Timers::new();
         let (a, b) = (
             t.create(1, 12, 0, false).unwrap(),
             t.create(1, 12, 0, false).unwrap(),
         );
-        t.set(1, a, Some(10_000), 0, 100).unwrap();
-        t.mark_real(1, a);
-        t.set(1, b, Some(10_000), 0, 100).unwrap();
-        // The calendar is set 3,000 ns ahead: a comes earlier, b stays.
-        t.step(3_000, 500);
-        assert_eq!(t.get(1, a, 500).unwrap().remaining, 6_500);
-        assert_eq!(t.get(1, b, 500).unwrap().remaining, 9_500);
-        // Set 100,000 back: a is due now at the earliest, set back, it waits.
-        t.step(-5_000, 500);
-        assert_eq!(t.get(1, a, 500).unwrap().remaining, 11_500);
-        t.step(1_000_000, 500);
-        assert_eq!(t.get(1, a, 500).unwrap().remaining, 1);
+        let now = |mono, calendar| Now { mono, calendar };
+        t.set(1, a, Some(50_000), 1_000_000, now(100, 40_000), true)
+            .unwrap();
+        t.set(1, b, Some(10_000), 0, now(100, 40_000), false)
+            .unwrap();
+        assert_eq!(t.earliest(now(100, 40_000)), (Some(10_000), Some(50_000)));
+        assert_eq!(t.get(1, a, now(500, 40_400)).unwrap().remaining, 9_600);
+        // The kernel's time alone does not make it due; b is.
+        let (list, count) = t.due(now(20_000, 49_999));
+        assert_eq!((count, t.mark(list[0])), (1, b));
+        // Set ahead: due at once, and first, for it is due longest.
+        let (list, count) = t.due(now(20_000, 70_000));
+        assert_eq!((count, t.mark(list[0]), t.mark(list[1])), (2, a, b));
+        let e = t.expire(list[0], now(20_000, 2_050_000));
+        assert_eq!(e.count, 3, "50,000, 1,050,000 and 2,050,000");
+        // The period stays on the calendar.
+        assert_eq!(
+            t.get(1, a, now(20_000, 2_050_000)).unwrap().remaining,
+            1_000_000
+        );
+        // Set back: it waits the longer.
+        assert_eq!(t.due(now(20_000, 50_000)).1, 1);
+        assert_eq!(
+            t.get(1, a, now(20_000, 50_000)).unwrap().remaining,
+            3_000_000
+        );
+    }
+
+    #[test]
+    fn a_calendar_set_back_leaves_a_short_period_no_instant_in_the_past() {
+        let mut t = Timers::new();
+        let id = t.create(1, 12, 0, false).unwrap();
+        let now = |mono, calendar| Now { mono, calendar };
+        let second = 1_000 * MS;
+        let (mono, calendar) = (100 * second, 500 * second);
+        t.set(1, id, Some(calendar), MS / 2, now(mono, calendar), true)
+            .unwrap();
+        let slot = t.next(now(mono, calendar)).unwrap();
+        t.expire(slot, now(mono, calendar));
+        // Looked at again MIN_INTERVAL later at the soonest.
+        assert_eq!(
+            t.earliest(now(mono, calendar)),
+            (Some(mono + MIN_INTERVAL), None)
+        );
+        // That instant passes with the calendar 10 s back: nothing is due, and the next
+        // instant is the deadline on the calendar, which lies ahead.
+        let later = now(mono + 2 * MIN_INTERVAL, calendar - 10 * second);
+        assert_eq!(t.due(later).1, 0);
+        let (kernel, on_calendar) = t.earliest(later);
+        assert_eq!(kernel, None);
+        assert!(
+            on_calendar.is_some_and(|at| at > later.calendar),
+            "{on_calendar:?}"
+        );
     }
 
     #[test]
@@ -641,22 +712,25 @@ mod tests {
     fn a_short_interval_is_kept_and_looked_at_rarely_and_a_far_deadline_cut() {
         let mut t = Timers::new();
         let id = t.create(1, 12, 0, false).unwrap();
-        t.set(1, id, Some(u64::MAX), 1, 10).unwrap();
-        let s = t.get(1, id, 10).unwrap();
+        t.set(1, id, Some(u64::MAX), 1, both(10), false).unwrap();
+        let s = t.get(1, id, both(10)).unwrap();
         assert_eq!(s.interval, 1);
         assert_eq!(s.remaining, HORIZON);
         // An interval of 16 ns: 100 expirations by the first look, and the
         // next look is MIN_INTERVAL later, with all that came meanwhile.
-        t.set(1, id, Some(1_000), 16, 0).unwrap();
+        t.set(1, id, Some(1_000), 16, both(0), false).unwrap();
         let slot = t.find(1, id).unwrap();
-        let first = t.expire(slot, 1_000 + 99 * 16);
+        let first = t.expire(slot, both(1_000 + 99 * 16));
         assert_eq!(first.count, 100);
-        assert_eq!(t.earliest(), Some(1_000 + 99 * 16 + MIN_INTERVAL));
-        let later = 1_000 + 99 * 16 + MIN_INTERVAL;
-        assert_eq!(t.due(later - 1).1, 0);
-        assert_eq!(t.due(later).1, 1);
         assert_eq!(
-            t.expire(slot, later).count,
+            t.earliest(both(1_000 + 99 * 16)).0,
+            Some(1_000 + 99 * 16 + MIN_INTERVAL)
+        );
+        let later = 1_000 + 99 * 16 + MIN_INTERVAL;
+        assert_eq!(t.due(both(later - 1)).1, 0);
+        assert_eq!(t.due(both(later)).1, 1);
+        assert_eq!(
+            t.expire(slot, both(later)).count,
             (later - (1_000 + 100 * 16)) / 16 + 1
         );
     }
@@ -665,13 +739,13 @@ mod tests {
     fn ids_belong_to_their_owner_and_do_not_come_back() {
         let mut t = Timers::new();
         let id = t.create(1, 12, 0, false).unwrap();
-        assert_eq!(t.get(2, id, 0), Err(Fail::Invalid));
+        assert_eq!(t.get(2, id, both(0)), Err(Fail::Invalid));
         assert_eq!(t.delete(2, id), Err(Fail::Invalid));
         assert_eq!(t.delete(1, id), Ok(()));
-        assert_eq!(t.get(1, id, 0), Err(Fail::Invalid));
+        assert_eq!(t.get(1, id, both(0)), Err(Fail::Invalid));
         let again = t.create(1, 12, 0, false).unwrap();
         assert_ne!(again, id, "the place is used again, the id is not");
-        assert_eq!(t.get(1, id, 0), Err(Fail::Invalid));
+        assert_eq!(t.get(1, id, both(0)), Err(Fail::Invalid));
         assert_ne!(again, 0);
     }
 
@@ -683,7 +757,7 @@ mod tests {
         }
         assert_eq!(t.create(1, 12, 0, false), Err(Fail::Again));
         // The alarm is one more, and other processes have their own.
-        t.alarm(1, Some(5), 0, 0).unwrap();
+        t.alarm(1, Some(5), 0, both(0)).unwrap();
         let mut owner = 2;
         while t.used() < SLOTS {
             for _ in 0..PER_PROCESS {
@@ -699,7 +773,7 @@ mod tests {
         // every record has one.
         for process in 0..=255u8 {
             assert_eq!(
-                t.alarm(process, Some(5), 0, 0).map(|s| s.remaining),
+                t.alarm(process, Some(5), 0, both(0)).map(|s| s.remaining),
                 Ok(if process == 1 { 5 } else { 0 })
             );
         }
@@ -709,13 +783,14 @@ mod tests {
     fn an_armed_timer_with_a_passed_deadline_never_reads_zero() {
         let mut t = Timers::new();
         let once = t.create(3, 10, 0, false).unwrap();
-        t.set(3, once, Some(100 * MS), 0, 0).unwrap();
-        assert_eq!(t.get(3, once, 100 * MS).unwrap().remaining, 1);
-        assert_eq!(t.get(3, once, 900 * MS).unwrap().remaining, 1);
+        t.set(3, once, Some(100 * MS), 0, both(0), false).unwrap();
+        assert_eq!(t.get(3, once, both(100 * MS)).unwrap().remaining, 1);
+        assert_eq!(t.get(3, once, both(900 * MS)).unwrap().remaining, 1);
         let every = t.create(3, 10, 0, false).unwrap();
-        t.set(3, every, Some(100 * MS), 30 * MS, 0).unwrap();
+        t.set(3, every, Some(100 * MS), 30 * MS, both(0), false)
+            .unwrap();
         // The rest of the current interval, never 0, whatever the lateness.
-        let at = |now| t.get(3, every, now).unwrap();
+        let at = |now| t.get(3, every, both(now)).unwrap();
         assert_eq!(at(99 * MS).remaining, MS);
         assert_eq!(at(100 * MS).remaining, 30 * MS);
         assert_eq!(at(105 * MS).remaining, 25 * MS);
@@ -725,34 +800,34 @@ mod tests {
             assert!(at(now).remaining > 0);
         }
         // The alarm shares the rule.
-        t.alarm(4, Some(100 * MS), 30 * MS, 0).unwrap();
-        assert_eq!(t.alarm_setting(4, 105 * MS).remaining, 25 * MS);
+        t.alarm(4, Some(100 * MS), 30 * MS, both(0)).unwrap();
+        assert_eq!(t.alarm_setting(4, both(105 * MS)).remaining, 25 * MS);
     }
 
     #[test]
     fn the_alarm_reports_the_time_left_and_survives_an_exec_but_not_the_end() {
         let mut t = Timers::new();
-        assert_eq!(t.alarm(4, None, 0, 0).unwrap(), Setting::default());
+        assert_eq!(t.alarm(4, None, 0, both(0)).unwrap(), Setting::default());
         assert_eq!(
-            t.alarm(4, Some(3000 * MS), 0, 0).unwrap(),
+            t.alarm(4, Some(3000 * MS), 0, both(0)).unwrap(),
             Setting::default()
         );
-        let s = t.alarm(4, Some(9000 * MS), 0, 1000 * MS).unwrap();
+        let s = t.alarm(4, Some(9000 * MS), 0, both(1000 * MS)).unwrap();
         assert_eq!(s.remaining, 2000 * MS);
         let id = t.create(4, 10, 0, false).unwrap();
         t.clear(4, false);
-        assert_eq!(t.get(4, id, 0), Err(Fail::Invalid));
-        assert_eq!(t.alarm_setting(4, 2000 * MS).remaining, 7000 * MS);
-        let slot = t.next(9000 * MS).unwrap();
-        let e = t.expire(slot, 9000 * MS);
+        assert_eq!(t.get(4, id, both(0)), Err(Fail::Invalid));
+        assert_eq!(t.alarm_setting(4, both(2000 * MS)).remaining, 7000 * MS);
+        let slot = t.next(both(9000 * MS)).unwrap();
+        let e = t.expire(slot, both(9000 * MS));
         assert!(e.alarm);
         assert_eq!(e.signal, proto_process::SIGALRM);
-        t.alarm(4, Some(20_000 * MS), 0, 9000 * MS).unwrap();
+        t.alarm(4, Some(20_000 * MS), 0, both(9000 * MS)).unwrap();
         t.clear(4, true);
         assert_eq!(t.used(), 0);
         // A cancel gives the place back.
-        t.alarm(5, Some(MS), 0, 0).unwrap();
-        assert_eq!(t.alarm(5, None, 0, 0).unwrap().remaining, MS);
+        t.alarm(5, Some(MS), 0, both(0)).unwrap();
+        assert_eq!(t.alarm(5, None, 0, both(0)).unwrap().remaining, MS);
         assert_eq!(t.used(), 0);
     }
 
@@ -761,22 +836,22 @@ mod tests {
         let mut t = Timers::new();
         let a = t.create(1, 10, 1, false).unwrap();
         let b = t.create(1, 10, 2, false).unwrap();
-        t.set(1, a, Some(30 * MS), 0, 0).unwrap();
-        t.set(1, b, Some(20 * MS), 0, 0).unwrap();
-        let first = t.next(100 * MS).unwrap();
-        assert_eq!(t.expire(first, 100 * MS).value, 2);
-        let second = t.next(100 * MS).unwrap();
-        assert_eq!(t.expire(second, 100 * MS).value, 1);
-        assert_eq!(t.next(100 * MS), None);
+        t.set(1, a, Some(30 * MS), 0, both(0), false).unwrap();
+        t.set(1, b, Some(20 * MS), 0, both(0), false).unwrap();
+        let first = t.next(both(100 * MS)).unwrap();
+        assert_eq!(t.expire(first, both(100 * MS)).value, 2);
+        let second = t.next(both(100 * MS)).unwrap();
+        assert_eq!(t.expire(second, both(100 * MS)).value, 1);
+        assert_eq!(t.next(both(100 * MS)), None);
     }
 
     #[test]
     fn a_timer_can_carry_its_own_id_as_the_value() {
         let mut t = Timers::new();
         let id = t.create(1, 14, 0xdead, true).unwrap();
-        t.set(1, id, Some(5), 0, 0).unwrap();
-        let slot = t.next(5).unwrap();
-        assert_eq!(t.expire(slot, 5).value, u64::from(id));
+        t.set(1, id, Some(5), 0, both(0), false).unwrap();
+        let slot = t.next(both(5)).unwrap();
+        assert_eq!(t.expire(slot, both(5)).value, u64::from(id));
     }
 
     #[test]
@@ -784,15 +859,15 @@ mod tests {
         let mut t = Timers::new();
         for (i, at) in [90u64, 10, 70, 30, 50, 20, 80, 60].into_iter().enumerate() {
             let id = t.create(1, 10, i as u64, false).unwrap();
-            t.set(1, id, Some(at), 0, 0).unwrap();
+            t.set(1, id, Some(at), 0, both(0), false).unwrap();
         }
-        let (list, count) = t.due(75);
+        let (list, count) = t.due(both(75));
         assert_eq!(count, EXPIRY_BUDGET);
         let values: Vec<u64> = list.iter().map(|&s| t.slots[s].value).collect();
         // Deadlines 10, 20, 30, 50 are the values 1, 5, 3, 4.
         assert_eq!(values, [1, 5, 3, 4]);
-        assert_eq!(t.due(5).1, 0);
-        assert_eq!(t.due(15).1, 1);
+        assert_eq!(t.due(both(5)).1, 0);
+        assert_eq!(t.due(both(15)).1, 1);
     }
 
     #[test]
@@ -800,8 +875,8 @@ mod tests {
         let mut t = Timers::new();
         let id = t.create_external(2, 36, 0x55).unwrap();
         // It never arms here: a setting only starts a new signal.
-        t.set(2, id, None, 0, 0).unwrap();
-        assert_eq!(t.earliest(), None);
+        t.set(2, id, None, 0, both(0), false).unwrap();
+        assert_eq!(t.earliest(both(0)).0, None);
         let e = t.fire(2, id, 1).unwrap();
         assert_eq!(
             (e.signal, e.value, e.count, e.alarm, e.owner),

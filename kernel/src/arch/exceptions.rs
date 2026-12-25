@@ -41,7 +41,7 @@ extern "C" fn handle_exception(frame: &mut TrapFrame, index: u64) {
         frame.elr += 4;
         return;
     }
-    crate::panicking::take_console();
+    crate::panicking::begin_report();
     let far = registers::far_el1();
     let class = esr::ec(syndrome);
     let guard = symbols::image_layout().stack_guard as u64;
@@ -258,7 +258,7 @@ fn user_fault(thread: NonNull<Thread>, syndrome: u64) {
 /// a switch, so the count is a hint and names no culprit. The machine
 /// stops.
 fn system_error(thread: NonNull<Thread>, index: u64, syndrome: u64) -> ! {
-    crate::panicking::take_console();
+    crate::panicking::begin_report();
     // SAFETY: the running thread is alive and holds its process.
     let windows = process::device_windows(unsafe { thread.as_ref() }.process());
     kprintln!(
@@ -278,7 +278,7 @@ fn system_error(thread: NonNull<Thread>, index: u64, syndrome: u64) -> ! {
 fn report_el0(thread: NonNull<Thread>, what: &str, index: u64, syndrome: u64, far: u64) -> ! {
     // SAFETY: the running thread is alive; nothing else refers to it now.
     let regs: &UserRegs = unsafe { &thread.as_ref().regs };
-    crate::panicking::take_console();
+    crate::panicking::begin_report();
     kprintln!("{what} at EL0, thread {:#x}", thread.as_ptr() as usize);
     print_program(regs, &mut crate::console::writer());
     stop(index, syndrome, far, regs.elr)

@@ -160,6 +160,7 @@ mod net;
 mod net_bench;
 mod net_curl;
 mod net_ec2_key;
+mod net_ntp;
 mod net_probe;
 mod net_restart;
 mod net_ssh;
@@ -209,6 +210,7 @@ mod rtbench_check;
 mod scan_replay;
 mod script_exec;
 mod service_budget;
+mod smp_check;
 mod smpmeasure;
 mod store_probe;
 mod stubs;
@@ -224,6 +226,7 @@ mod vpn_boot_data;
 mod vpn_writes;
 mod vz;
 mod wake_latency;
+mod watchdog_probe;
 mod wcet;
 mod wfc;
 mod wfd;
@@ -1035,6 +1038,12 @@ const POSIX_NAMES_PROGRAMS: [ImageProgram; 10] = {
     programs[5].3 = &["pending-open", "names-probe", "procfs"];
     programs
 };
+/// `posix-procs kept-break`: the process service keeps one handle of each child's process.
+const POSIX_KEPT_CHILD_PROGRAMS: [ImageProgram; 10] = {
+    let mut programs = POSIX_NAMES_PROGRAMS;
+    programs[3].3 = &["break-child-kept"];
+    programs
+};
 const POSIX_NATIVE_SCOPE_PROGRAMS: [ImageProgram; 11] = {
     let mut programs = [POSIX_PROCS_PROGRAMS[0]; 11];
     let mut index = 0;
@@ -1312,6 +1321,7 @@ pub(crate) fn aws_qemu_program_list(layered: bool, timed: bool) -> Vec<ImageProg
         &["table-aws-qemu"]
     };
     programs.extend(SHELL_SERVICES_LAST.iter().filter(|p| p.0 == "virtio-rng"));
+    with_all_cpus(&mut programs);
     console_feed(&mut programs);
     if aws_otel::requested() {
         aws_otel::add(&mut programs);
@@ -1427,6 +1437,21 @@ pub(crate) fn profile_requested() -> bool {
     std::env::var("STAFETO_PROFILE").as_deref() == Ok("1")
 }
 
+/// Whether the image of EC2 is the one of the runs on 1 to 8 cores (`cargo xtask aws image
+/// --all-cpus`, stafeto#1283): the shell's processes on every CPU (init's feature `all-cpus`).
+pub(crate) fn all_cpus_requested() -> bool {
+    std::env::var("STAFETO_ALL_CPUS").as_deref() == Ok("1")
+}
+
+/// Init, the first of `programs`, with its feature `all-cpus` when the image asks for it.
+fn with_all_cpus(programs: &mut [ImageProgram]) {
+    if all_cpus_requested() {
+        let mut features = programs[0].3.to_vec();
+        features.push("all-cpus");
+        programs[0].3 = features.leak();
+    }
+}
+
 /// The programs of the shell on EC2 (init's table `table-aws`): the shell
 /// image's services and BusyBox, with init's table for the 16550 of the
 /// SPCR and no entropy service.
@@ -1465,6 +1490,7 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
                 (false, false, false) => &["table-aws"],
             },
         );
+        with_all_cpus(&mut programs);
         programs.extend(package_programs(&packages));
         programs.extend(SHELL_SERVICES_LAST.iter().take(2));
         // The entropy service seeds from the boot page (init's `entropy::SEED_TABLE`);
@@ -1551,6 +1577,8 @@ fn aws_program_list(layered: bool, timed: bool) -> Vec<ImageProgram> {
             }
         } else if cost_requested() || profile_requested() {
             &["profile"]
+        } else if std::env::var("STAFETO_IDLE_BREAK").as_deref() == Ok("1") {
+            &["break-idle-no-fence"]
         } else {
             break_aenq
         };
@@ -1598,6 +1626,8 @@ fn release_programs_check(programs: &[ImageProgram]) -> Result<(), String> {
             || features.contains(&"timeline")
             || features.contains(&"timeline-tail")
             || features.contains(&"pc-capture")
+            || features.contains(&"all-cpus")
+            || features.contains(&"break-idle-no-fence")
     }) {
         return Err("bench capture images are private; release refused".into());
     }
@@ -1979,9 +2009,20 @@ const TEST_INIT_LINES: [&str; 6] = [
 /// of `a_kernel_line_fills_records_in_turn` faults behind a window over
 /// the console's page, and its line stays in the kernel log (spec 3.2).
 const CHILD_FAULTS: usize = 13;
-/// Children that fault with a line on four CPUs besides the unmap probe's: the
-/// rounds of the probe of the ASIDs of ended processes (tests/init/src/smp.rs).
+/// Children that fault with a line on several CPUs besides the unmap probe's (one for each CPU
+/// past the first): the rounds of the probe of the ASIDs of ended processes
+/// (tests/init/src/smp.rs).
 const SMP_END_FAULTS: usize = 4;
+/// The `process fault:` lines the test init makes on `cpus` CPUs. On several, the unmap probe
+/// faults a reader on each CPU past the first.
+fn test_init_faults(hvf: bool, cpus: usize) -> usize {
+    let smp = if cpus > 1 {
+        cpus - 1 + SMP_END_FAULTS
+    } else {
+        0
+    };
+    CHILD_FAULTS - usize::from(hvf) + smp
+}
 /// The panic of a child (tests/child, Role::Panic): rt prints where it
 /// panicked, then this message on a line of its own (spec 13.2).
 const CHILD_PANIC_AT: &str = "panic: panicked at tests/child/src/main.rs:";
@@ -2232,6 +2273,27 @@ enum Variant {
     TestDmaPinNoRef,
     TestDmaPinWindow,
     TestDmaPinTwice,
+    /// The kernel tests and probe kernels with the planted breaks of the
+    /// watchdog over init, and the probe kernel of a report that sticks
+    /// (`cargo xtask watchdog`).
+    WdogNoCheckTest,
+    WdogFeedIgnoredTest,
+    WdogNoSuspectTest,
+    WdogNoLastTest,
+    WdogFeedRevivesTest,
+    WdogNoRightTest,
+    WdogOneCpuTest,
+    WdogDecideOnlyTest,
+    WdogPanicOffBreak,
+    WdogPanicResetBreak,
+    WdogOffIgnoredBreak,
+    WdogStuckReport,
+    WdogStuckNoLastBreak,
+    WdogNoDecideBreak,
+    WdogSecondPanic,
+    WdogSecondResetsBreak,
+    WdogExceptionReport,
+    WdogPanickingFirstBreak,
     /// The kernel tests with the breaks of the late refund (spec 7.5): none
     /// (`break-refund-after-quota`) or a second one (`break-refund-twice`);
     /// each fails its test (`cargo xtask quota-refund`).
@@ -2428,7 +2490,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 132] = [
+    const ALL: [Variant; 150] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2493,6 +2555,24 @@ impl Variant {
         Variant::TestDmaPinNoRef,
         Variant::TestDmaPinWindow,
         Variant::TestDmaPinTwice,
+        Variant::WdogNoCheckTest,
+        Variant::WdogFeedIgnoredTest,
+        Variant::WdogNoSuspectTest,
+        Variant::WdogNoLastTest,
+        Variant::WdogFeedRevivesTest,
+        Variant::WdogNoRightTest,
+        Variant::WdogOneCpuTest,
+        Variant::WdogDecideOnlyTest,
+        Variant::WdogPanicOffBreak,
+        Variant::WdogPanicResetBreak,
+        Variant::WdogOffIgnoredBreak,
+        Variant::WdogStuckReport,
+        Variant::WdogStuckNoLastBreak,
+        Variant::WdogNoDecideBreak,
+        Variant::WdogSecondPanic,
+        Variant::WdogSecondResetsBreak,
+        Variant::WdogExceptionReport,
+        Variant::WdogPanickingFirstBreak,
         Variant::TestRefundAfterQuota,
         Variant::TestRefundTwice,
         Variant::TestLazyRights,
@@ -2633,6 +2713,28 @@ impl Variant {
             Variant::TestDmaPinNoRef => Some("ktest,break-dma-pin-no-ref"),
             Variant::TestDmaPinWindow => Some("ktest,break-dma-pin-window"),
             Variant::TestDmaPinTwice => Some("ktest,break-dma-pin-twice"),
+            Variant::WdogNoCheckTest => Some("ktest,break-watchdog-no-check"),
+            Variant::WdogFeedIgnoredTest => Some("ktest,break-watchdog-feed-ignored"),
+            Variant::WdogNoSuspectTest => Some("ktest,break-watchdog-no-suspect"),
+            Variant::WdogNoLastTest => Some("ktest,break-watchdog-no-last"),
+            Variant::WdogFeedRevivesTest => Some("ktest,break-watchdog-feed-revives"),
+            Variant::WdogNoRightTest => Some("ktest,break-watchdog-no-right"),
+            Variant::WdogOneCpuTest => Some("ktest,break-watchdog-one-cpu"),
+            Variant::WdogDecideOnlyTest => Some("ktest,el0-half,break-watchdog-decide-only"),
+            Variant::WdogPanicOffBreak => Some("break-watchdog-panic-off"),
+            Variant::WdogPanicResetBreak => Some("break-watchdog-panic-reset"),
+            Variant::WdogOffIgnoredBreak => Some("break-watchdog-off-ignored"),
+            Variant::WdogStuckReport => Some("wdog-stuck-report"),
+            Variant::WdogStuckNoLastBreak => Some("wdog-stuck-report,break-watchdog-no-last"),
+            Variant::WdogNoDecideBreak => Some("break-watchdog-no-decide"),
+            Variant::WdogSecondPanic => Some("wdog-second-panic"),
+            Variant::WdogSecondResetsBreak => {
+                Some("wdog-second-panic,break-watchdog-second-resets")
+            }
+            Variant::WdogExceptionReport => Some("wdog-second-panic,wdog-exception-report"),
+            Variant::WdogPanickingFirstBreak => {
+                Some("wdog-second-panic,wdog-exception-report,break-watchdog-panicking-first")
+            }
             Variant::TestRefundAfterQuota => Some("ktest,break-refund-after-quota"),
             Variant::TestRefundTwice => Some("ktest,break-refund-twice"),
             Variant::TestLazyRights => Some("ktest,break-lazy-rights"),
@@ -2795,6 +2897,24 @@ impl Variant {
             Variant::TestDmaPinNoRef => "stafeto-ktest-dma-pin-no-ref",
             Variant::TestDmaPinWindow => "stafeto-ktest-dma-pin-window",
             Variant::TestDmaPinTwice => "stafeto-ktest-dma-pin-twice",
+            Variant::WdogNoCheckTest => "stafeto-ktest-wdog-no-check",
+            Variant::WdogFeedIgnoredTest => "stafeto-ktest-wdog-feed-ignored",
+            Variant::WdogNoSuspectTest => "stafeto-ktest-wdog-no-suspect",
+            Variant::WdogNoLastTest => "stafeto-ktest-wdog-no-last",
+            Variant::WdogFeedRevivesTest => "stafeto-ktest-wdog-feed-revives",
+            Variant::WdogNoRightTest => "stafeto-ktest-wdog-no-right",
+            Variant::WdogOneCpuTest => "stafeto-ktest-wdog-one-cpu",
+            Variant::WdogDecideOnlyTest => "stafeto-ktest-wdog-decide-only",
+            Variant::WdogPanicOffBreak => "stafeto-wdog-panic-off",
+            Variant::WdogPanicResetBreak => "stafeto-wdog-panic-reset",
+            Variant::WdogOffIgnoredBreak => "stafeto-wdog-off-ignored",
+            Variant::WdogStuckReport => "stafeto-wdog-stuck-report",
+            Variant::WdogStuckNoLastBreak => "stafeto-wdog-stuck-no-last",
+            Variant::WdogNoDecideBreak => "stafeto-wdog-no-decide",
+            Variant::WdogSecondPanic => "stafeto-wdog-second-panic",
+            Variant::WdogSecondResetsBreak => "stafeto-wdog-second-resets",
+            Variant::WdogExceptionReport => "stafeto-wdog-exception-report",
+            Variant::WdogPanickingFirstBreak => "stafeto-wdog-panicking-first",
             Variant::TestRefundAfterQuota => "stafeto-ktest-refund-after-quota",
             Variant::TestRefundTwice => "stafeto-ktest-refund-twice",
             Variant::TestLazyRights => "stafeto-ktest-lazy-rights",
@@ -3015,6 +3135,8 @@ commands:
   posix-lock-lifecycle-rules verify the five L2-L6 lock lifecycle rules
   posix-procs [--repeat N] run the C probe of POSIX processes: posix_spawn from the
             boot image and from files through the process service
+  posix-procs kept-break   the probe on a process service that keeps one handle of
+                           each child: the pool check after the second crowd fails
   posix-jobs  check STOP/CONT wait reports, masks, directed signals and orphans
   loader-channels verify ordinary loader channel provenance and descriptor transfer
   process-steps [grid | branches [machine]] measure process service steps (2G by default);
@@ -3085,7 +3207,9 @@ commands:
   abi       the fingerprint of the ABI of the packages against packages/abi.txt (`--check`, `--update`,
             `--freeze`, `--explain`; `--release` wants a frozen series; docs/packages.md)
   pkg-repro build every package twice from scratch and compare what they install (a runner: probe.yml)
-  pkg-ci    pkg-build, repo, abi, pkg-identity and dist-licenses in a row (the job `pkg` of CI)
+  pkg-ci [index]
+            pkg-build, repo, abi, pkg-identity and dist-licenses in a row (the job `pkg` of CI);
+            `index` leaves out dist-licenses, which has a share of its own on GitHub
   init-reserve  build the programs of the base table that restart and check that the largest
             need of a restart, DMA objects included, fits INIT_RESERVE_PAGES
   netd-quota  build the network service and check that the quota of its records
@@ -3461,6 +3585,7 @@ commands:
   its-lpis  boot with EnableLPIs and tables of the firmware preset on every redistributor: the kernel clears the bit and its LPIs arrive; the break that keeps the bit must be caught
   its-int   boot the self-test of the ITS in QEMU on four CPUs: an event mapped to each CPU's collection, raised by INT, received there; with the break (every event on CPU 0) the run must report the failure
   its-mapped  the kernel tests with a check of the mapping that reads GITS_CREADR on every call, and with one that takes the commands sent for commands run: each fails its own test
+  watchdog [breaks]  the kernel's watchdog over init on QEMU: a hung init and a panic after the arming reset, INIT_END_OFF and a panic before it power off, stafeto.watchdog=off; with breaks each planted break fails its check
   llq-kernel  the kernel tests with the breaks of the write-combined device window and of the pin of memory to a device: each fails its own test
   map-hold  the kernel tests with the breaks of the hold of OBJ in mem_map (the buffers of many threads looked at in the section of the entry, no second look at the buffers, 16 pages of a lazy object a portion): the first two fail a test of the sections of the call, the third pushes the longest hold past OBJ_HOLD_MAX
   quota-refund  the kernel tests with the breaks of the late refund of a dead process (no refund, a second one): each fails its test
@@ -3597,6 +3722,11 @@ fn main() {
         Some("its-slow") => its_slow(),
         Some("its-mapped") => its_mapped(),
         Some("llq-kernel") => llq_kernel(),
+        Some("watchdog") => match std::env::args().nth(2).as_deref() {
+            None => watchdog_probe::probes(),
+            Some("breaks") => watchdog_probe::breaks(),
+            Some(other) => Err(format!("watchdog: unknown argument {other}")),
+        },
         Some("lazy-kernel") => lazy_kernel(),
         Some("quota-refund") => quota_refund(),
         Some("map-hold") => map_hold(),
@@ -3656,6 +3786,7 @@ fn main() {
         Some("svc-break-start-watch") => svc_break_start_watch(),
         Some("smp-asid") => smp_asid(args.get(1).map(String::as_str)),
         Some("smp-hvf") => smp_hvf(),
+        Some("smp-check") => smp_check::command(&args[1..]),
         Some("smp-measure") => smpmeasure::run(&args[1..]),
         Some("probe") => probes(&args[1..]),
         Some("gdb") => gdb(),
@@ -3844,6 +3975,9 @@ fn main() {
         Some("posix-procs") => {
             let named = std::env::var("STAFETO_MACHINE").ok();
             qemu::machine(named.as_ref()).and_then(|machine| {
+                if args[1..] == ["kept-break"] {
+                    return posix_procs_kept_break(machine);
+                }
                 posix_procs_count(&args[1..]).and_then(|count| posix_procs_repeat(machine, count))
             })
         }
@@ -3954,7 +4088,7 @@ fn main() {
         Some("repo") => repo::command(&args[1..]),
         Some("pkg-identity") => pkg_probes::identity(),
         Some("dist-licenses") => pkg_probes::dist_licenses(),
-        Some("pkg-ci") => pkg_probes::ci(),
+        Some("pkg-ci") => pkg_probes::ci(args.get(1).map(String::as_str)),
         Some("abi") => abi_fingerprint::command(&args[1..]),
         Some("pkg-sign") => pkg_sign::sign_command(&args[1..]),
         Some("image-repack") => pkg_sign::repack_command(&args[1..]),
@@ -4071,6 +4205,7 @@ fn main() {
         Some("linux-guest") => linux_guest::command(&args[1..]),
         Some("net-vz") => net_vz::command(&args[1..]),
         Some("net-wget") => net_wget::command(&args[1..]),
+        Some("net-ntp") => net_ntp::command(&args[1..]),
         Some("net-ec2-key") => net_ec2_key::command(&args[1..]),
         Some("net-cwrelay") => cwrelay_guest::command(&args[1..]),
         Some("disk-delay") => match &args[1..] {
@@ -6138,7 +6273,10 @@ fn write_shared_boot_image(
             sources.push((program, elf, 0));
         }
     }
-    write_elf_image(name, &sources, extra)
+    // The break of `net-ntp breaks` is BusyBox of its own, which the image
+    // holds in a variant of the package `busybox`.
+    let broken_ntpd = programs.iter().any(|p| p.3.contains(&"ntpd-break"));
+    write_elf_image(name, &sources, extra, broken_ntpd)
 }
 
 /// Strips the symbols and the non-loadable sections off `elf`, the image's
@@ -6232,6 +6370,7 @@ fn write_elf_image(
     name: &str,
     sources: &[(&str, PathBuf, u32)],
     extra: Vec<rootfs::RootFile>,
+    broken_ntpd: bool,
 ) -> Result<PathBuf, String> {
     let target = target_dir();
     let objdump = llvm_tool("llvm-objdump")?;
@@ -6248,7 +6387,7 @@ fn write_elf_image(
     }
     let rootfs::Layered {
         system,
-        packages: layers,
+        packages: mut layers,
     } = rootfs::layered(name)?;
     let named_by = |files: &[rootfs::RootFile]| -> Vec<&'static str> {
         rootfs::sources(files)
@@ -6271,6 +6410,19 @@ fn write_elf_image(
         if in_layers.contains(file) && !in_table.contains(file) {
             strip_elf(elf, &objcopy)?;
         }
+    }
+    if broken_ntpd {
+        let (_, elf, _) = sources
+            .iter()
+            .find(|(file, _, _)| *file == "busybox-probe")
+            .ok_or_else(|| format!("{name}: no BusyBox to break"))?;
+        let bytes = std::fs::read(elf).map_err(|e| format!("{}: {e}", elf.display()))?;
+        layers
+            .iter_mut()
+            .find(|l| l.package.name == "busybox")
+            .ok_or_else(|| format!("{name}: no package busybox to break"))?
+            .replaced
+            .push(("/bin/busybox", bytes.leak()));
     }
     let sources: Vec<(&str, PathBuf, u32)> = sources
         .iter()
@@ -7779,6 +7931,8 @@ fn is_dynamic(features: &[&str]) -> bool {
 /// image, or the package's own.
 fn dynamic_name(package: &str, features: &[&str]) -> Result<&'static str, String> {
     Ok(match (package, features.contains(&"utilities")) {
+        // The break of `cargo xtask net-ntp breaks`, from objects of its own.
+        ("busybox-probe", true) if features.contains(&"ntpd-break") => "busybox-utils-break",
         ("busybox-probe", false) => "busybox",
         ("busybox-probe", true) => "busybox-utils",
         ("busybox-dyn", _) => "busybox",
@@ -9855,8 +10009,33 @@ fn posix_procs_count(args: &[String]) -> Result<usize, String> {
             .ok()
             .filter(|count| (1..=50).contains(count))
             .ok_or_else(|| "posix-procs --repeat expects 1..50".into()),
-        _ => Err("usage: posix-procs [--repeat N]".into()),
+        _ => Err("usage: posix-procs [--repeat N | kept-break]".into()),
     }
+}
+
+/// `cargo xtask posix-procs kept-break`: the probe on a process service that keeps one handle of
+/// each child's process (`break-child-kept`). The shells stay, the second crowd of children takes
+/// new pages, and the check of the pool after it fails; the run ends at that line.
+fn posix_procs_kept_break(machine: &qemu::Machine) -> Result<(), String> {
+    relibc()?;
+    run_cmd(&mut build_script(root().join("tools/build-busybox.py")))?;
+    let kernel = probe_kernel(&POSIX_NAMES_PROGRAMS)?;
+    let image = build_boot_image(
+        "boot-posix-procs-kept.img",
+        &POSIX_KEPT_CHILD_PROGRAMS,
+        BOOT_PROFILE,
+    )?;
+    let mut cmd = qemu::command(machine, &kernel.image, Some(&image));
+    cmd.args(qemu::HEADLESS);
+    let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
+    let failed = run.expect_line(
+        "the check of the pool after the second crowd to fail",
+        |line| line.starts_with("posix-procs: the pool after the second crowd gave 0"),
+        PROCS_TIMEOUT,
+    );
+    let outcome = run.stop();
+    symbolize::backtrace(&outcome.lines, &kernel.elf);
+    failed.map(|_| println!("posix-procs kept-break: break-child-kept is caught"))
 }
 
 fn posix_procs_probe(machine: &qemu::Machine) -> Result<(), String> {
@@ -14167,6 +14346,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("posix-files", posix_files_probe),
         job("posix-files steps", || posix_files_run(true)),
         job("posix-procs", || posix_procs_probe(&qemu::VIRT)),
+        job("posix-procs kept-break", || {
+            posix_procs_kept_break(&qemu::VIRT)
+        }),
         // The probes of faults, signals and mprotect on the Cortex-A53 with
         // the kernel entered at EL2, as on the PinePhone.
         job("posix-procs EL2", || posix_procs_probe(&qemu::VIRT_EL2)),
@@ -14219,6 +14401,7 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job(budget_hog::PARTS[6].0, budget_hog::PARTS[6].1),
         job(budget_hog::PARTS[7].0, budget_hog::PARTS[7].1),
         job(budget_hog::PARTS[8].0, budget_hog::PARTS[8].1),
+        job(budget_hog::PARTS[9].0, budget_hog::PARTS[9].1),
         job("posix-poll", posix_poll_probe),
         job("posix-poll breaks", posix_poll_breaks),
         job("posix-resources breaks 1", || posix_resources_breaks(0)),
@@ -14407,6 +14590,8 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("bad tables", bad_tables_are_refused),
         job("init end off", init_end_off),
         job("init end reset", init_end_reset),
+        job("watchdog probe", watchdog_probe::probes),
+        job("watchdog breaks", watchdog_probe::breaks),
         job("power button", || power_button(&qemu::VIRT)),
         job("power button seen break", power_button_seen_break),
         job("power button GICv3", || power_button(&qemu::VIRT_V3)),
@@ -14902,6 +15087,13 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         job("net-wget", || {
             net_wget::probe(&qemu::VIRT, net_wget::Mode::Normal)
         }),
+        // The time from an NTP server of the host: BusyBox `ntpd` leaves a silent or wrong
+        // server alone, steps the first time and slews after it with no reading that goes
+        // back, and absolute waits keep to the calendar. Also in the group `net`.
+        job("net-ntp", net_ntp::probe),
+        // The publication of the time page with 5 ms in the middle: no reading goes back with
+        // the check of the counter, and one must without it.
+        job("net-ntp breaks", net_ntp::breaks),
         // The boot script of EC2: the key of the instance from a fake of the metadata
         // service (IMDSv2) on the host, written for the SSH server. Also in the group `net`.
         job("net-ec2-key", || net_ec2_key::probe(&qemu::VIRT)),
@@ -15171,6 +15363,7 @@ fn host_tests() -> Result<(), String> {
         "tools/test_nginx_answer.py",
         "tools/test_linux_guest.py",
         "tools/test_otlp_receiver.py",
+        "tools/test_ntpd_limits.py",
         "tools/test_netfetch.py",
         "tools/test_cport_fetch.py",
     ] {
@@ -16765,6 +16958,14 @@ fn measured_tests(
         | Variant::TestDmaPinNoRef
         | Variant::TestDmaPinWindow
         | Variant::TestDmaPinTwice
+        | Variant::WdogNoCheckTest
+        | Variant::WdogFeedIgnoredTest
+        | Variant::WdogNoSuspectTest
+        | Variant::WdogNoLastTest
+        | Variant::WdogFeedRevivesTest
+        | Variant::WdogNoRightTest
+        | Variant::WdogOneCpuTest
+        | Variant::WdogDecideOnlyTest
         | Variant::TestRefundAfterQuota
         | Variant::TestRefundTwice
         | Variant::TestLazyRights
@@ -16830,6 +17031,9 @@ fn obj_kind_name(kind: usize) -> String {
         "mem_commit",
     ];
     match kind {
+        // The call watchdog has the kind of the retired call 29
+        // (obj::CALL_WATCHDOG).
+        29 => "watchdog".to_owned(),
         0..40 => abi::Call::from_number(kind as u16)
             .map_or_else(|| format!("call {kind}"), |c| format!("{c:?}")),
         _ => ENTRIES
@@ -18035,7 +18239,7 @@ fn init_tests_in(
         .iter()
         .filter(|l| l.starts_with("process fault: "))
         .count();
-    let made = CHILD_FAULTS - usize::from(hvf) + if cpus > 1 { 1 + SMP_END_FAULTS } else { 0 };
+    let made = test_init_faults(hvf, cpus);
     if faults != made {
         return Err(format!(
             "{faults} process fault lines; the test init makes {made}"
@@ -18821,6 +19025,8 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "rp1/break-rp1-live",
     "rp1/probe-rp1-cycle",
     "rp1/probe-rp1-follow",
+    "posix-clock-service/publish-delay",
+    "posix-clock-service/break-publish-late",
     "gem/break-no-clean",
     "gem/break-no-invalidate-before",
     "gem/break-no-invalidate-after",
@@ -18830,6 +19036,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "gem/break-link-unchecked",
     "gem/break-speed-kept",
     "gem/break-msix-not-opened",
+    "netd/break-idle-no-fence",
     "netd/break-gem-no-held",
     "netd/break-gem-missed-reset",
     "netd/break-gem-no-watchdog",
@@ -18861,6 +19068,7 @@ const SERVICE_LINT_FEATURES: &[&str] = &[
     "init/break-no-start-watch",
     "posix-shared-probe/input-probe",
     "posix-process-service/adoption-refusals",
+    "posix-process-service/break-child-kept",
     "posix-abi/rtbench",
     "init/cost",
     "netd/profile",
@@ -19282,6 +19490,19 @@ fn ci_lints() -> Result<(), String> {
         "clippy",
         "--package",
         "init",
+        "--target",
+        PROGRAM_TARGET,
+        "--",
+        "-D",
+        "warnings",
+    ]));
+    // The probes of the kernel's watchdog over init (xtask watchdog).
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "init",
+        "--features",
+        "wdog-arm-hang,wdog-arm-panic,wdog-arm-off,wdog-arm-block,end-panic",
         "--target",
         PROGRAM_TARGET,
         "--",
@@ -23234,5 +23455,20 @@ mod lint_tests {
                 "{feature}: add {package} to SERVICE_LINT_PACKAGES or lint it apart"
             );
         }
+    }
+}
+#[cfg(test)]
+mod test_init_faults_tests {
+    use super::test_init_faults;
+
+    /// The unmap probe faults once on each CPU past the first (tests/init/src/smp.rs), so a
+    /// count made for two CPUs refuses a run on four.
+    #[test]
+    fn the_fault_lines_of_the_test_init_grow_with_the_cpus() {
+        assert_eq!(test_init_faults(false, 1), 13);
+        assert_eq!(test_init_faults(true, 1), 12);
+        assert_eq!(test_init_faults(false, 2), 18);
+        assert_eq!(test_init_faults(false, 4), 20);
+        assert_eq!(test_init_faults(false, 8), 24);
     }
 }

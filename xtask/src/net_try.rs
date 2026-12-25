@@ -61,13 +61,14 @@ pub(crate) const OPEN: [u16; 4] = [22, 80, 443, 8080];
 /// The port of the mirror of the probe (the image names it, `pkg_probe::official_address`).
 const MIRROR_PORT: u16 = 8443;
 
-/// The boot scripts the list of `/etc/rc` may name: the five servers' and helpers' of the image, and
+/// The boot scripts the list of `/etc/rc` may name: the servers' and helpers' of the image, and
 /// `layer-time`, which only the image of the measurement of the layered root has (`aws image
 /// --layered`), and `layer-cli`, which only the image of the probe of the command `layer` has
 /// (`cargo xtask layer-cli`); the list skips a script the image has no file for.
-const SCRIPTS: [&str; 8] = [
+const SCRIPTS: [&str; 9] = [
     "ec2-key",
     "boot-key",
+    "ntpd",
     "dropbear",
     "landing",
     "web",
@@ -856,6 +857,12 @@ pub fn command(args: &[String]) -> Result<(), String> {
     if args == ["layered-pkg"] {
         return layered_pkg_probe();
     }
+    if let [first, n] = args
+        && first == "cores"
+    {
+        let n = n.parse().ok().filter(|n| (1..=8).contains(n));
+        return cores_probe(n.ok_or("net-try cores takes a number from 1 to 8")?);
+    }
     if args == ["walk"] {
         return home_walk();
     }
@@ -875,6 +882,100 @@ pub fn command(args: &[String]) -> Result<(), String> {
         return persist_probe(machine);
     }
     probe(machine)
+}
+
+/// The CPUs of the boots of `net-try cores`; 0 for every other run.
+static CORES: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// `cargo xtask net-try cores N`: the placement of `aws bench --cores` tried on QEMU with N
+/// CPUs (stafeto#1283). The image is the try-out's with `all-cpus`, as `aws image --all-cpus`
+/// builds it for EC2, booted from the EFI loader with a data volume (the layered root takes the
+/// settings on it, as on EC2); `tools/aws/prep-fast-cores.sh` runs over SSH as the bench runs it,
+/// the page of port 8080 is asked for in a loop, and the busy time of each CPU is read before and
+/// after. The numbers of an emulator say nothing about speed.
+fn cores_probe(n: u32) -> Result<(), String> {
+    // SAFETY: xtask is single-threaded here, before the lists of the image are made.
+    unsafe { std::env::set_var("STAFETO_ALL_CPUS", "1") };
+    CORES.store(n, std::sync::atomic::Ordering::SeqCst);
+    println!("net-try: host client {}", host_ssh()?);
+    let dir = crate::target_dir().join("net-try-cores");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let good = crate::net_ssh::run_key()?;
+    // The image of the try-out names the probe's authority among its certificates.
+    probe_ca::ensure(false)?;
+    keys::dev_keys(&crate::root())?;
+    relibc()?;
+    busybox_build()?;
+    nano_build()?;
+    crate::net_build()?;
+    let kernel = probe_kernel(&crate::aws_qemu_program_list(true, false))?;
+    let image = build_image(true)?;
+    let esp = crate::target_dir().join("efi-disk-net-try-cores.raw");
+    let artifacts = Artifacts {
+        boot_image: image,
+        ..kernel.clone()
+    };
+    efi::make_disk(&efi::build_loader(&[])?, &artifacts, &esp)?;
+    let rig = Rig {
+        firmware: efi::firmware()?,
+        esp,
+        elf: &kernel.elf,
+        good: &good,
+        dir: &dir,
+    };
+    let volume = dir.join("volume.raw");
+    qemu::store_file(&volume, VOLUME_BYTES, true)?;
+    let http = free_ports(1)?[0];
+    let booted = boot_forwarded(
+        &rig,
+        &Volume::Serial(DATA_SERIAL, &volume),
+        "cores",
+        &[("nginx-fast", "fast: nginx-fast on 8080")],
+        Some(http),
+        &|client, key, _| {
+            let page = page_of(http, BOOT_WITHIN)?;
+            // `guest_ok` runs its command as root in a shell of its own, as the bench's
+            // `doas sh -s` does.
+            let script = include_str!("../../tools/aws/prep-fast-cores.sh");
+            let said = guest_ok(client, key, script, SSH_WITHIN)?;
+            print!("{said}");
+            if !said.contains(&format!("placement: ok: {n} CPUs")) {
+                return Err("the script did not report its placement".into());
+            }
+            let stat = "grep '^cpu' /proc/stat";
+            let before = guest_ok(client, key, stat, SSH_WITHIN)?;
+            let until = Instant::now() + Duration::from_secs(20);
+            let answered: u32 = std::thread::scope(|scope| {
+                let loads: Vec<_> = (0..16)
+                    .map(|_| {
+                        scope.spawn(move || {
+                            let mut count = 0;
+                            while Instant::now() < until {
+                                count += u32::from(http_get(http).is_ok());
+                            }
+                            count
+                        })
+                    })
+                    .collect();
+                loads.into_iter().filter_map(|l| l.join().ok()).sum()
+            });
+            let after = guest_ok(client, key, stat, SSH_WITHIN)?;
+            println!(
+                "net-try: {answered} answers in 20 s on {n} CPUs, the page {} bytes",
+                page.len()
+            );
+            println!("net-try: /proc/stat before the load\n{before}net-try: after it\n{after}");
+            if page_of(http, SSH_WITHIN)? != page {
+                return Err("the page changed or stopped after the load".into());
+            }
+            Ok(String::new())
+        },
+    )?;
+    for line in booted.lines.iter().filter(|l| l.starts_with("fast: ")) {
+        println!("{line}");
+    }
+    Ok(())
 }
 
 pub fn probe(machine: &'static qemu::Machine) -> Result<(), String> {
@@ -1657,6 +1758,11 @@ fn boot_forwarded(
     let mut cmd = efi::command(&efi::EFI_2G, firmware, esp, true, &vars)?;
     if let Volume::Serial(serial, file) = volume {
         data_drive(&mut cmd, serial, file);
+    }
+    let cores = CORES.load(std::sync::atomic::Ordering::SeqCst);
+    if cores != 0 {
+        // `net-try cores`: the places of the grant for eight workers need more than 2 GiB.
+        cmd.args(["-smp", &cores.to_string(), "-m", "4G"]);
     }
     cmd.args(qemu::net(&forwards));
     let mut run = qemu::Run::start(cmd, qemu::Input::Null)?;
@@ -2619,7 +2725,7 @@ mod tests {
         let line = rc.lines().find(|l| l.starts_with("for name in ")).unwrap();
         assert_eq!(
             line,
-            "for name in ec2-key boot-key dropbear landing web fast layer-time layer-cli; do"
+            "for name in ec2-key boot-key ntpd dropbear landing web fast layer-time layer-cli; do"
         );
         let names: Vec<&str> = line["for name in ".len()..line.len() - 4]
             .split_whitespace()

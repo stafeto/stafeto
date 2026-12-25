@@ -35,6 +35,7 @@ stream step: shipping disassembly
 stream step: obj lock sites
 stream step: nginx-bench images
 stream step: budget-breaks host tests
+stream step: budget-breaks host tests 2
 pool step: os-test suites
 pool step: os-test full basic 1
 pool step: os-test full basic 2
@@ -83,6 +84,7 @@ lane 0: deqp-smoke
 lane 0: posix-files
 lane 0: posix-files steps
 lane 0: posix-procs
+lane 0: posix-procs kept-break
 lane 0: posix-procs EL2
 lane 0: posix-map EL2
 lane 0: posix-interrupt EL2
@@ -226,6 +228,8 @@ lane 0: service tests GICv3
 lane 0: bad tables
 lane 0: init end off
 lane 0: init end reset
+lane 0: watchdog probe
+lane 0: watchdog breaks
 lane 0: power button
 lane 0: power button seen break
 lane 0: power button GICv3
@@ -373,6 +377,8 @@ lane 0: net-otel-live
 lane 0: net-otel-live breaks
 lane 0: net-ssh
 lane 0: net-wget
+lane 0: net-ntp
+lane 0: net-ntp breaks
 lane 0: net-ec2-key
 lane 0: net-cwrelay off
 lane 0: net-cwrelay on

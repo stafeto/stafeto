@@ -67,7 +67,7 @@
 use core::ops::Range;
 use proto_wire::{Header, Reader, Status};
 
-pub const VERSION: u16 = 10;
+pub const VERSION: u16 = 11;
 
 /// The region of the loader: 16 MiB under the top of a process's lower
 /// half (spec 2, 3.2), which no program's segment may take.
@@ -215,8 +215,9 @@ pub enum Names {
     },
     /// A timerfd of the layer (`posix_abi::timerfd`), which no service holds: the new image makes
     /// it again. `word` is the clock in its low byte (`TIMERFD_REALTIME`, `TIMERFD_MONOTONIC`)
-    /// with `TIMERFD_NONBLOCK` and `TIMERFD_ARMED`; `deadline` is the next expiration in
-    /// nanoseconds of the monotonic counter, which goes on across the exec, and `period` the
+    /// with `TIMERFD_NONBLOCK`, `TIMERFD_ARMED` and `TIMERFD_CALENDAR`; `deadline` is the next
+    /// expiration in nanoseconds of the monotonic counter, which goes on across the exec, or,
+    /// with `TIMERFD_CALENDAR`, of CLOCK_REALTIME since 1970, and `period` the
     /// interval (0 for none). A timer that is not armed carries 0 and 0. The count of expirations
     /// is not carried: it is the number of deadlines the counter has passed.
     Timerfd {
@@ -245,6 +246,8 @@ pub const TIMERFD_MONOTONIC: u32 = 1;
 pub const TIMERFD_CLOCK_MASK: u32 = 0xff;
 pub const TIMERFD_NONBLOCK: u32 = 1 << 8;
 pub const TIMERFD_ARMED: u32 = 1 << 9;
+/// The deadline of an armed timer of CLOCK_REALTIME is a time of the calendar.
+pub const TIMERFD_CALENDAR: u32 = 1 << 10;
 
 /// A descriptor the child starts with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -360,7 +363,15 @@ impl Descriptor {
                 if matches!(
                     word & TIMERFD_CLOCK_MASK,
                     TIMERFD_REALTIME | TIMERFD_MONOTONIC
-                ) && word & !(TIMERFD_CLOCK_MASK | TIMERFD_NONBLOCK | TIMERFD_ARMED) == 0
+                ) && word
+                    & !(TIMERFD_CLOCK_MASK
+                        | TIMERFD_NONBLOCK
+                        | TIMERFD_ARMED
+                        | TIMERFD_CALENDAR)
+                    == 0
+                    && (word & TIMERFD_CALENDAR == 0
+                        || (word & TIMERFD_CLOCK_MASK == TIMERFD_REALTIME
+                            && word & TIMERFD_ARMED != 0))
                     && (word & TIMERFD_ARMED != 0
                         || (ram_generation == 0 && pipe_generation == 0)) =>
             {
@@ -2631,7 +2642,7 @@ mod tests {
         assert_eq!(Slot::GIVEN[Slot::GIVEN.len() - 1], Slot::Layer);
         assert_eq!((Slot::Layer as usize) + 1, SLOTS);
         assert_eq!(SLOTS, 16);
-        assert_eq!((VERSION, START_VERSION), (10, 12));
+        assert_eq!((VERSION, START_VERSION), (11, 12));
         for (n, ok) in [(15, true), (16, false)] {
             let mut w = Writer::new();
             w.u32(n).unwrap();

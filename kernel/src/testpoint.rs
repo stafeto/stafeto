@@ -64,6 +64,12 @@ mod points {
         false
     }
 
+    /// The watchdog fired (watchdog::fired): true when a test took it.
+    #[inline(always)]
+    pub fn watchdog_fired() -> bool {
+        false
+    }
+
     /// Init ended (process::init_ended); the kernel then panics.
     #[inline(always)]
     pub fn init_ended() {}
@@ -196,6 +202,10 @@ mod points {
             crate::obj::stretch_drop();
         }
         test && el0::syscall(thread, number)
+    }
+
+    pub fn watchdog_fired() -> bool {
+        ktest::calls::watchdog::fired()
     }
 
     /// The running test judges init's end, and the tests go on: this never

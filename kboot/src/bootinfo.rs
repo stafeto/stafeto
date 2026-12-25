@@ -272,6 +272,9 @@ pub struct BootInfo {
     /// waits for its power button) boots again. The firmware takes the argument from the
     /// command line file the boot configuration names.
     pub panic_reset: bool,
+    /// `stafeto.watchdog=off` in `/chosen/bootargs`: the call `watchdog` arms
+    /// nothing, so a debugger can stop the machine.
+    pub watchdog_off: bool,
     pub cpus: CpuList,
     /// The first enabled ITS node (spec 9).
     pub its: Option<Its>,
@@ -609,6 +612,7 @@ fn classify(
             info.identity_bad = node.identity_bad;
         }
         info.panic_reset = has_argument(node.bootargs, "stafeto.panic=reset");
+        info.watchdog_off = has_argument(node.bootargs, "stafeto.watchdog=off");
     }
     if top && node.named("psci") {
         info.psci = match node.method {
@@ -694,6 +698,7 @@ pub fn parse(fdt: &Fdt<'_>) -> Result<BootInfo, BootInfoError> {
         gic: None,
         psci: PsciConduit::None,
         panic_reset: false,
+        watchdog_off: false,
         cpus: CpuList::new(),
         its: None,
         msi_map: [MsiMapEntry::EMPTY; MSI_MAP_ENTRIES],
@@ -978,6 +983,14 @@ mod tests {
                 .panic_reset
         );
         assert!(!info(&tree(b"\0")).unwrap().panic_reset);
+        let off = info(&tree(b"quiet stafeto.watchdog=off\0")).unwrap();
+        assert!(off.watchdog_off && !off.panic_reset);
+        assert!(
+            !info(&tree(b"stafeto.watchdog=offf\0"))
+                .unwrap()
+                .watchdog_off
+        );
+        assert!(!info(VIRT).unwrap().watchdog_off);
         assert!(!info(VIRT).unwrap().panic_reset);
     }
 

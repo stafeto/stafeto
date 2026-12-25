@@ -134,13 +134,6 @@ pub const fn relative(now: u64, value: u64) -> u64 {
     now.saturating_add(value)
 }
 
-/// The monotonic instant of an absolute time of the calendar (nanoseconds of CLOCK_REALTIME),
-/// from the anchor of the clock service: the calendar time and the counter at the same moment.
-/// A time before the epoch of the counter is its instant 0 (already passed).
-pub fn monotonic_of_realtime(absolute: i128, calendar: i128, mono: u64) -> u64 {
-    (absolute - calendar + i128::from(mono)).clamp(0, i128::from(u64::MAX)) as u64
-}
-
 /// A `timespec` as nanoseconds: None for a field out of range (nanoseconds not in `[0, 10^9)` or
 /// negative seconds), which `timerfd_settime` answers EINVAL.
 pub fn nanoseconds(seconds: i64, nanos: i64) -> Option<u64> {
@@ -290,16 +283,6 @@ mod tests {
                 period: 100
             }
         );
-    }
-
-    #[test]
-    fn the_absolute_realtime_deadline_moves_to_the_counter_scale() {
-        // The calendar read 5_000_000 when the counter read 1_000; a deadline 700 later on the
-        // calendar is the counter's 1_700.
-        assert_eq!(monotonic_of_realtime(5_000_700, 5_000_000, 1_000), 1_700);
-        // Before the counter's epoch: instant 0.
-        assert_eq!(monotonic_of_realtime(10, 5_000_000, 1_000), 0);
-        assert_eq!(monotonic_of_realtime(i128::MAX, 0, 0), u64::MAX);
     }
 
     #[test]

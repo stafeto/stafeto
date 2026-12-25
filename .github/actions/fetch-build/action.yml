@@ -1,40 +1,36 @@
 name: fetch-build
 description: The build of the job `build`, from the artifact of this run (a rerun of failed jobs finds it for as long as it lives), and the toolchain installed from it.
 
+inputs:
+  sources:
+    description: The date (seconds since 1970) the build job set on its sources, to set on this checkout. Empty (a build job that sets none) takes a date older than every build.
+    default: ""
+  started:
+    description: Whether an earlier step of the job started download.sh into `$RUNNER_TEMP/ci-build-tree` in the background (its output in `.log`, its exit status in `.status` beside the directory).
+    default: "false"
+
 runs:
   using: composite
   steps:
-    # The artifact action has no limit of its own: one download hung for 58 minutes until the limit
-    # of the job, and others ended with a cut archive. Each try here has a limit, and the archive
-    # is read to its end before it is unpacked.
-    #
-    # No build is made in a test job: a job of this size cannot do it within its
-    # limit, and a half-restored cache would make it rebuild everything.
-    #
-    # The first two tries read the artifact in ranges (parts.sh), the last one as one stream.
+    # download.sh holds the limits and the tries. A job that started it before its other steps
+    # (input `started`) waits here for its end.
     - name: Download the build
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
+        STARTED: ${{ inputs.started }}
       run: |
         dir="$RUNNER_TEMP/ci-build-tree"
-        fetch() {
-          if [ "$1" -lt 3 ]; then
-            timeout -k 10 300 "$GITHUB_ACTION_PATH/parts.sh" "$dir"
-          else
-            timeout -k 10 300 gh run download "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" -n ci-build-tree -D "$dir"
-          fi
-        }
-        for try in 1 2 3; do
-          rm -rf "$dir"
-          if fetch "$try" && zstd -tq "$dir/build.tar.zst"; then
-            exit 0
-          fi
-          echo "::warning title=ci: the build artifact::try $try of 3 to download the build failed"
-          sleep $((try * 10))
+        if [ "$STARTED" != true ]; then
+          exec "$GITHUB_ACTION_PATH/download.sh" "$dir"
+        fi
+        # Three tries of five minutes and their pauses end within 17 minutes.
+        for _ in $(seq 1100); do
+          [ -f "$dir.status" ] && break
+          sleep 1
         done
-        echo "::error title=ci: no build artifact::the build of this run did not download: use Re-run failed jobs, or Re-run all jobs when the artifact expired"
-        exit 1
+        cat "$dir.log"
+        [ "$(cat "$dir.status")" = 0 ]
 
     - name: Unpack the build
       shell: bash
@@ -47,8 +43,10 @@ runs:
       run: rustup toolchain install
 
     - name: Date the sources before the build
-      # The build job compiled these very sources. Cargo takes a source
-      # newer than its build for changed, and the checkout of this job is
-      # newer than the build it restored.
+      # The build job compiled these very sources. Cargo takes a source newer
+      # than its build for changed, and the checkout of this job is newer than
+      # the build it restored. The date of the build job's sources leaves every fingerprint as that job wrote it.
       shell: bash
-      run: git ls-files -z | xargs -0 touch -d '2001-01-01 00:00:00'
+      env:
+        SOURCES: ${{ inputs.sources }}
+      run: '"$GITHUB_ACTION_PATH/date.sh" "${SOURCES:-978307200}"'
