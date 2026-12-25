@@ -256,6 +256,7 @@ const WESTON: &str = "Wayland stack";
 const NET_PACKAGES: &str = "network packages";
 const KERNELS: &str = "kernel images";
 const IMAGES: &str = "boot images";
+const PROBE_DEPENDENCIES: &str = "probe dependencies";
 const OS_TEST_OBJECTS: &str = "os-test objects";
 const OPEN_POSIX_OBJECTS: &str = "Open POSIX objects";
 
@@ -1904,6 +1905,12 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         super::build_boot_image("boot-svc.img", &super::SVC_PROGRAMS, super::TEST_PROFILE)?;
         Ok(())
     }));
+    steps.push(step(
+        "build",
+        PROBE_DEPENDENCIES,
+        &[RELIBC],
+        probe_dependencies,
+    ));
     steps.push(step("build", OS_TEST_OBJECTS, &[RELIBC, BASE], || {
         for extra in [None, Some("--full-basic")] {
             let mut cmd = super::build_script(super::root().join("tools/build-os-test.py"));
@@ -2321,6 +2328,23 @@ fn background_thread() {
 
 #[cfg(not(target_os = "macos"))]
 fn background_thread() {}
+
+/// The crates that the images of the probes share, built in `build` so that the run cache hands
+/// them to every share: a share then compiles only what its own programs and features add. A few
+/// large images in `release` cover most of the crates and features of the others, and one in
+/// `light` covers those of the breaks. A crate this leaves out is built by the probe that needs it.
+fn probe_dependencies() -> Result<(), String> {
+    let release: [&[crate::ImageProgram]; 4] = [
+        &crate::window_so::PROGRAMS,
+        &crate::aws::vpn_image::PROGRAMS,
+        &crate::pkg_slot::PROGRAMS,
+        &crate::wfc::STEPS_PROGRAMS,
+    ];
+    for programs in release {
+        crate::prebuild_programs(crate::Profile::Release, programs)?;
+    }
+    crate::prebuild_programs(crate::Profile::Light, &crate::window_so::PROGRAMS)
+}
 
 /// The static programs of the deliberate breaks that build light, built one image after the other
 /// ahead of the probes that boot them (`crate::prebuild_programs`): the probe's own build then

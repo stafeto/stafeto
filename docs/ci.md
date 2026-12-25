@@ -18,6 +18,10 @@ their own and run one at a time. Host tests hold every job of
 `tests/ci/full-run.txt` in exactly one share. The local pool runs the same
 probes once.
 
+The job `build` also builds the crates that the images of the probes share, in
+the profiles `release` and `light` (the step `probe dependencies`), so that a
+share compiles only what its own programs and features add.
+
 A share makes the files under `target/` that several jobs read (the development
 keys, the probe CA) before its first job (`ci_shares::seed`), and a host test
 asks for the maker of every path under `target/` that the sources name.

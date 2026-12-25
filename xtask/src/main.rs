@@ -5991,9 +5991,18 @@ fn programs_command(profile: Profile, programs: &[ImageProgram], env: &[(&str, &
 /// `cargo build` finds them built and only copies them. The lock of the builds is held for the
 /// one build and not for the list, so the probes that build are not kept waiting.
 pub(crate) fn prebuild_programs(profile: Profile, programs: &[ImageProgram]) -> Result<(), String> {
-    let mut cmd = programs_command(profile, programs, &[]);
+    let (heapless, drivers) = heapless_apart(programs);
     let _building = BUILD_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
-    run_cmd(&mut cmd)
+    if !heapless.is_empty() {
+        run_cmd(&mut programs_command(profile, &heapless, &[]))?;
+    }
+    run_cmd(&mut programs_command(profile, &drivers, &[]))
+}
+
+/// The programs of an image in the two builds it takes: the heapless responder `wgd`, whose
+/// rand_chacha stays clear of the zerocopy/alloc feature of virtio-drivers, and all the others.
+fn heapless_apart(programs: &[ImageProgram]) -> (Vec<ImageProgram>, Vec<ImageProgram>) {
+    programs.iter().copied().partition(|p| p.1 == "wgd")
 }
 
 fn write_shared_boot_image(
@@ -6013,10 +6022,7 @@ fn write_shared_boot_image(
     if env.iter().any(|(key, _)| *key == "STAFETO_PKG_ROOTS") {
         keys::dev_keys(&root())?;
     }
-    // Keep virtio-drivers' zerocopy/alloc feature out of the heapless
-    // responder's rand_chacha dependency graph.
-    let (heapless, drivers): (Vec<_>, Vec<_>) =
-        programs.iter().copied().partition(|p| p.1 == "wgd");
+    let (heapless, drivers) = heapless_apart(programs);
     let mut cmd = programs_command(profile, &drivers, env);
     let target = target_dir();
     let mut sources = Vec::new();

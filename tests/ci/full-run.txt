@@ -5,6 +5,7 @@ build step: add-on packages
 build step: network packages
 build step: kernel images
 build step: boot images
+build step: probe dependencies
 build step: os-test objects
 build step: Open POSIX objects
 stream step: game packages
