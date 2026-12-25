@@ -7967,7 +7967,10 @@ fn packages_built(groups: &[packages::Group]) -> Result<(), String> {
 /// The scripts of the packages `wanted` accepts, as above.
 /// The packages of `packages::BUILD_ONLY` are left out: only `cargo xtask weston` (and its
 /// ci step) builds them, so an image build never runs the scripts of the Wayland stack.
+/// The programs are compiled against the sysroot of relibc, so relibc comes first here: a
+/// sysroot left from before a change of relibc then fails no build of a package.
 fn packages_built_where(wanted: impl Fn(&packages::Package) -> bool) -> Result<(), String> {
+    relibc()?;
     for package in packages::buildable(packages::load()?, wanted) {
         package_script(&package)?;
     }
@@ -15227,6 +15230,7 @@ fn host_tests() -> Result<(), String> {
         "tools/test_ntpd_limits.py",
         "tools/test_netfetch.py",
         "tools/test_cport_fetch.py",
+        "tools/test_buildlog.py",
     ] {
         run_cmd(
             Command::new("python3")
