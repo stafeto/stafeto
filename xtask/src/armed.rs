@@ -141,13 +141,78 @@ mod tests {
         // builds nothing.
         let release = crate::release::build_command(&["--bogus".into()]);
         let pi5 = crate::pi5::run(&["--release-image".into(), "--bogus".into()]);
+        let vpn = crate::aws::vpn_image::run(&["--bogus".into()]);
         // SAFETY: as above.
         unsafe { std::env::remove_var(OFF_VARIABLE) };
-        for refused in [release, pi5] {
+        for refused in [release, pi5, vpn] {
             let why = refused.expect_err("an unarmed release was built");
             assert!(why.contains("every image of a release arms"), "{why}");
         }
         assert!(refuse_off("release-build").is_ok());
+    }
+
+    /// A publishing command: its file and source, the head of its function, and whether it has to
+    /// refuse the switch and to require an armed image.
+    type Publishing = (&'static str, &'static str, &'static str, bool, bool);
+
+    /// The commands that build or stage an image somebody else may run, each with the refusal
+    /// of the switch and, where the image is made, the check that it arms. A new command of
+    /// this kind has its line here. Those without a cheap way to stop (the staging of the EC2
+    /// disks, `dist`) are held by this reading of their sources alone.
+    const PUBLISHING: [Publishing; 5] = [
+        (
+            "release.rs",
+            include_str!("release.rs"),
+            "pub fn build(",
+            true,
+            true,
+        ),
+        (
+            "release.rs",
+            include_str!("release.rs"),
+            "pub fn build_command(",
+            true,
+            false,
+        ),
+        // The callers of this builder refuse the switch: `build` and `pi5 --release-image`.
+        (
+            "pi5.rs",
+            include_str!("pi5.rs"),
+            "pub fn release_boot_files(",
+            false,
+            true,
+        ),
+        (
+            "aws_release.rs",
+            include_str!("aws_release.rs"),
+            "pub(crate) fn stage_disks(",
+            true,
+            true,
+        ),
+        (
+            "aws_vpn.rs",
+            include_str!("aws_vpn.rs"),
+            "pub(crate) fn run(",
+            true,
+            true,
+        ),
+    ];
+
+    #[test]
+    fn every_publishing_command_holds_the_guard() {
+        for (file, source, head, refuses, requires) in PUBLISHING {
+            let body = &source[source.find(head).expect(head)..];
+            let body = &body[..body.find("\n}\n").expect("the end of the function")];
+            let held = |word: &str, wanted: bool| !wanted || body.contains(word);
+            assert!(
+                held("armed::refuse_off(", refuses),
+                "{file}: {head} takes --no-watchdog"
+            );
+            assert!(
+                held("armed::require(", requires),
+                "{file}: {head} does not require an armed image"
+            );
+        }
     }
 
     #[test]

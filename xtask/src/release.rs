@@ -224,6 +224,7 @@ pub fn build_packages(previous: String) -> Result<(), String> {
 
 /// The packages, the images, the kernel and the stage in `target/stafeto-release/`.
 pub fn build(previous: Option<String>) -> Result<(), String> {
+    crate::armed::refuse_off("release-build and dist")?;
     // The commit goes into the version field of `uname`; the builds below
     // see it through their environment.
     crate::pkg::export_commit()?;
