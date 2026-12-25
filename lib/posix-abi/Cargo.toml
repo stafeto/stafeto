@@ -22,6 +22,9 @@ break-core-one-thread = []
 # Deliberate break (`cargo xtask core-probe breaks`): a process that changed its user or group
 # leaves a core.
 break-core-credentials = []
+# A core taken with no quota for the channel and the timer does not wait for
+# the other threads (`cargo xtask core-probe breaks`).
+break-core-no-wait = []
 # Deliberate breakage (`cargo xtask posix-fdx --break cancel-masks-error`): the errno of a refused
 # "cancel k" hides the refusal that ended a long operation, as before #1234.
 break-cancel-masks-error = []

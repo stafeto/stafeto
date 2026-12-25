@@ -186,10 +186,11 @@ struct Request {
     me: &'static Block,
 }
 
-/// Maps the room of the dump, once: for a soft RLIMIT_CORE above 0. With no
-/// memory for it the process goes on and leaves no core.
+/// Maps the room of the dump, once: for a soft RLIMIT_CORE above 0, in a
+/// program that may leave a core. With no memory for it the process goes on
+/// and leaves no core.
 pub fn prepare() {
-    if ROOM.load(Ordering::SeqCst) != 0 {
+    if REFUSED.load(Ordering::Relaxed) || ROOM.load(Ordering::SeqCst) != 0 {
         return;
     }
     let mapped = crate::mmap::mmap(
@@ -635,11 +636,18 @@ fn stop(seats: &mut [Seat; THREADS], me: &Block, total: u64) -> (usize, Option<u
         if !waiting || now() >= deadline {
             return (taken, own);
         }
-        let Some((channel, timer)) = &timer else {
-            return (taken, own);
-        };
-        if sys::timer_set(timer, now() + LOOK_NS).is_ok() {
-            let _ = crate::fast::receive(channel);
+        match &timer {
+            Some((channel, timer)) => {
+                if sys::timer_set(timer, now() + LOOK_NS).is_ok() {
+                    let _ = crate::fast::receive(channel);
+                }
+            }
+            None if cfg!(feature = "break-core-no-wait") => return (taken, own),
+            // No quota for the channel and the timer: the others run while
+            // this thread yields, until the same deadline.
+            None => {
+                let _ = sys::yield_now();
+            }
         }
     }
 }

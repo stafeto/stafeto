@@ -23,3 +23,17 @@ unsafe extern "C" fn probe_hold(holding: *mut core::ffi::c_int) {
         core::hint::spin_loop();
     }
 }
+
+/// Makes kernel timers on one channel until the kernel refuses one, and
+/// keeps them all.
+#[unsafe(no_mangle)]
+extern "C" fn probe_spend_timers() {
+    use rt::sys;
+    let Ok(channel) = sys::channel_create_wait(1) else {
+        return;
+    };
+    while let Ok(timer) = sys::timer_create(&channel, 1) {
+        core::mem::forget(timer);
+    }
+    core::mem::forget(channel);
+}

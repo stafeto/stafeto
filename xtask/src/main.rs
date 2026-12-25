@@ -1184,6 +1184,12 @@ const CORE_CREDENTIALS_BREAK_PROGRAMS: [ImageProgram; 9] = {
     programs[5].3 = &["break-core-credentials"];
     programs
 };
+/// A dumper with no channel and timer that does not wait for the others.
+const CORE_NO_WAIT_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-core-no-wait"];
+    programs
+};
 /// The probe with /data: the image of the data file service.
 const CORE_DATA_PROGRAMS: [ImageProgram; 11] = {
     let mut programs = data_posix::PROGRAMS;
@@ -12562,6 +12568,17 @@ fn core_probe_breaks() -> Result<(), String> {
         return Err("core-probe breaks: break-core-credentials was not caught".to_owned());
     }
     println!("core-probe breaks: break-core-credentials fails the case after setuid, as it must");
+    let (output, _) = core_run(&CORE_NO_WAIT_BREAK_PROGRAMS, "boot-core-break.img", 0)?;
+    let passed = |marker: &str| output.lines.iter().any(|line| line.contains(marker));
+    if !passed("core-probe: core of a program with libc.so ok")
+        || !passed("core-probe: check failed")
+        || passed("core-probe: core of a process with no memory left ok")
+    {
+        return Err("core-probe breaks: break-core-no-wait was not caught".to_owned());
+    }
+    println!(
+        "core-probe breaks: break-core-no-wait fails the case with no memory left, as it must"
+    );
     Ok(())
 }
 
@@ -19917,7 +19934,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials,break-core-no-wait",
         "--target",
         PROGRAM_TARGET,
         "--",

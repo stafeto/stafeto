@@ -36,13 +36,14 @@
 
 #define PAGE 4096
 #define OTHER_USER 1000
-// What the auxiliary vector names as AT_MINSIGSTKSZ. A handler that calls
-// abort() needs it: MINSIGSTKSZ (12288) does not carry that chain.
-#define SMALL_STACK 16384
+// MINSIGSTKSZ of the layer (lib/posix-abi/src/altstack.rs).
+#define SMALL_STACK 12288
 
 // posix_sync::enter and a loop: a thread that stays in a critical section
 // of the layer (src/main.rs).
 extern void probe_hold(volatile int *holding);
+// Makes kernel timers until the kernel refuses one (src/main.rs).
+extern void probe_spend_timers(void);
 
 static sem_t ready, never;
 static volatile unsigned long spins;
@@ -146,16 +147,21 @@ static void through_exec(void) {
     _exit(1);
 }
 
-// The quota of the process is spent to its last page: the room of the dump
-// is there already.
+// The quota of the process is spent to its last page and no timer is left
+// for the dump to wait with: its room is there already. A second thread runs
+// while the core is taken.
 static void without_memory(void) {
     allow();
+    pthread_t a;
+    CHECK(pthread_create(&a, NULL, probe_spinner, NULL) == 0);
+    CHECK(sem_wait(&ready) == 0);
     for (size_t pages = 256; pages > 0; pages /= 16) {
         while (mmap(NULL, pages * PAGE, PROT_READ | PROT_WRITE,
                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) != MAP_FAILED) {
         }
     }
     CHECK(errno == ENOMEM);
+    probe_spend_timers();
     probe_outer();
 }
 
@@ -176,9 +182,14 @@ static void on_abort(int signal) {
     abort();
 }
 
+static void on_abort_info(int signal, siginfo_t *info, void *context) {
+    (void)signal, (void)info, (void)context;
+    abort();
+}
+
 // The handler's stack is that small, with a page no access reaches below
-// it.
-static void on_small_stack(void) {
+// it; the handler is a plain one or takes SA_SIGINFO.
+static void on_small_stack(int information) {
     allow();
     char *room = mmap(NULL, PAGE + SMALL_STACK, PROT_READ | PROT_WRITE,
                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
@@ -187,6 +198,10 @@ static void on_small_stack(void) {
     stack_t stack = {.ss_sp = room + PAGE, .ss_size = SMALL_STACK};
     CHECK(sigaltstack(&stack, NULL) == 0);
     struct sigaction action = {.sa_handler = on_abort, .sa_flags = SA_ONSTACK};
+    if (information) {
+        action.sa_sigaction = on_abort_info;
+        action.sa_flags |= SA_SIGINFO;
+    }
     CHECK(sigaction(SIGSEGV, &action, NULL) == 0);
     probe_outer();
 }
@@ -321,6 +336,41 @@ static void no_file(pid_t child) {
     CHECK(stat(core_name(child), &st) != 0 && errno == ENOENT);
 }
 
+// The threads of the core file `name` whose registers it holds: the
+// NT_PRSTATUS notes with a program counter.
+static int threads_held(const char *name) {
+    unsigned long long phoff, offset, size;
+    unsigned short count;
+    int held = 0;
+    int fd = open(name, O_RDONLY);
+    CHECK(fd >= 0);
+    CHECK(pread(fd, &phoff, 8, 32) == 8 && pread(fd, &count, 2, 56) == 2);
+    for (int i = 0; i < count; i++) {
+        unsigned int type;
+        CHECK(pread(fd, &type, 4, phoff + i * 56) == 4);
+        if (type != 4) { // PT_NOTE
+            continue;
+        }
+        CHECK(pread(fd, &offset, 8, phoff + i * 56 + 8) == 8);
+        CHECK(pread(fd, &size, 8, phoff + i * 56 + 32) == 8);
+        unsigned long long end = offset + size;
+        while (offset + 12 <= end) {
+            unsigned int head[3];
+            CHECK(pread(fd, head, 12, offset) == 12);
+            offset += 12 + ((head[0] + 3) & ~3u);
+            // NT_PRSTATUS of AArch64 (392 bytes): pc lies at 368.
+            if (head[2] == 1 && head[1] == 392) {
+                unsigned long long pc;
+                CHECK(pread(fd, &pc, 8, offset + 368) == 8);
+                held += pc != 0;
+            }
+            offset += (head[1] + 3) & ~3u;
+        }
+    }
+    close(fd);
+    return held;
+}
+
 // The core of `child` in the current directory: a file of `owner` alone,
 // taken away once looked at. Returns its size.
 static long long file_of(pid_t child, uid_t owner) {
@@ -377,11 +427,6 @@ static void cases(void) {
     file_of(end.child, geteuid());
     printf("core-probe: a limit inherited through exec ok\n");
 
-    end = crash(without_memory);
-    died(end, SIGSEGV, 1);
-    file_of(end.child, geteuid());
-    printf("core-probe: core of a process with no memory left ok\n");
-
     // The parent's own limit, for fork and posix_spawn.
     allow();
     end = crash(inherited);
@@ -410,12 +455,15 @@ static void cases(void) {
     CHECK(chdir("/") == 0);
     printf("core-probe: no core of a set-ID program ok\n");
 
-    end = spawn("/bin/core-child", "small-stack", 0, -1);
-    died(end, SIGABRT, 1);
-    size = file_of(end.child, geteuid());
-    CHECK(size > 4 * PAGE);
-    printf("core-probe: core from a handler on the least stack ok, %lld bytes\n",
-           size);
+    static const char *const small[] = {"small-stack", "small-stack-info"};
+    for (int i = 0; i < 2; i++) {
+        end = spawn("/bin/core-child", small[i], 0, -1);
+        died(end, SIGABRT, 1);
+        size = file_of(end.child, geteuid());
+        CHECK(size > 4 * PAGE);
+        printf("core-probe: core from a handler on the least stack ok, %lld bytes\n",
+               size);
+    }
 
     int ends[2];
     CHECK(pipe(ends) == 0);
@@ -460,6 +508,15 @@ static void cases(void) {
     CHECK(kill(holder_of_library, SIGKILL) == 0);
     CHECK(waitpid(holder_of_library, &end.status, 0) == holder_of_library);
     printf("core-probe: core of a program with libc.so ok, %lld ms\n", end.took);
+
+    // Last: its check of the other thread stands alone.
+    end = crash(without_memory);
+    died(end, SIGSEGV, 1);
+    int held = threads_held(core_name(end.child));
+    printf("core-probe: %d threads in the core with no memory left\n", held);
+    CHECK(held == 2);
+    file_of(end.child, geteuid());
+    printf("core-probe: core of a process with no memory left ok\n");
     printf("core-probe: ok\n");
 }
 
@@ -500,7 +557,9 @@ int main(int argc, char **argv) {
     } else if (strcmp(role, "abort") == 0) {
         by_abort();
     } else if (strcmp(role, "small-stack") == 0) {
-        on_small_stack();
+        on_small_stack(0);
+    } else if (strcmp(role, "small-stack-info") == 0) {
+        on_small_stack(1);
     } else if (strcmp(role, "overflow") == 0) {
         overflow();
     } else if (strcmp(role, "held") == 0) {

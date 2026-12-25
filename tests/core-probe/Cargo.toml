@@ -17,8 +17,10 @@ bench = false
 posix-crt = { path = "../../lib/posix-crt" }
 posix-abi = { path = "../../lib/posix-abi" }
 posix-sync = { path = "../../lib/posix-sync" }
+rt = { path = "../../lib/rt" }
 
 [features]
+break-core-no-wait = ["posix-abi/break-core-no-wait"]
 # The data file service at /data, as libc.so has it (tools/layer-features.txt).
 data = ["posix-crt/data", "posix-crt/layer"]
 # A core holds the thread that died alone: the probe must see the other
