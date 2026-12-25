@@ -367,6 +367,8 @@ them per frame with a summary, beside the numbers of a client with no GLES.
 
 ## The level of a client that draws
 
+<!-- claim:draw-level -->
+
 A client that draws on the CPU is best-effort work and runs below every interactive
 level. The demo of scenes (SCHED_RR priority 30 in a caller whose top is 30) starts the
 cube and the field with that scheduling: `posix_spawn` puts a child whose level is below

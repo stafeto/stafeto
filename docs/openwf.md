@@ -256,6 +256,8 @@ Display:
 
 ## Real-time properties
 
+<!-- claim:compositor-steps -->
+
 The service that composes the frames runs at a fixed period and is made of
 steps that the kernel can preempt; the library adds no thread and no buffer
 of its own.
