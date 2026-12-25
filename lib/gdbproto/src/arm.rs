@@ -20,6 +20,12 @@ pub struct Next {
 }
 
 impl Next {
+    pub(crate) fn one(addr: u64) -> Self {
+        let mut next = Self::default();
+        next.add(addr);
+        next
+    }
+
     pub fn as_slice(&self) -> &[u64] {
         self.addr.get(..self.len).unwrap_or_default()
     }
