@@ -17,6 +17,8 @@
 //! objects. A caller whose own ceiling is below 63 is a child with code of
 //! the test init (spec 15.2).
 
+mod debug;
+pub use debug::*;
 pub mod watchdog;
 
 use super::{

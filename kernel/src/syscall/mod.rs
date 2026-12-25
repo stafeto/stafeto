@@ -39,6 +39,7 @@ use core::ptr::NonNull;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 mod budget;
+mod debug;
 mod devices;
 mod handles;
 mod info;
@@ -51,6 +52,7 @@ mod time;
 mod upcall;
 
 use budget::{budget_create, thread_bind_budget};
+use debug::{debug_attach, debug_control};
 use devices::{device_window_create, dma_pin, dma_unpin, irq_ack, irq_bind, msi_create};
 use handles::{handle_close, handle_duplicate};
 use info::{debug_write, object_info};
@@ -280,6 +282,8 @@ fn dispatch_inner(thread: NonNull<Thread>, number: u16) {
         }
         Some(Call::ProcessKill) => process_kill(thread, &args, crate::obj::lock()),
         Some(Call::ProcessControl) => return process_control_waited(thread, &args),
+        Some(Call::DebugAttach) => objects(|| debug_attach(thread, &args)),
+        Some(Call::DebugControl) => return debug_control(thread, &args),
         Some(Call::ProcessExit) => process_exit(thread, &args, crate::obj::lock()),
         Some(Call::ThreadCreate) => objects(|| thread_create(thread, &args)),
         Some(Call::ThreadStart) => objects(|| thread_start(thread, &args)),
@@ -444,6 +448,12 @@ fn caller_ceiling(thread: NonNull<Thread>) -> u8 {
 /// back into `dispatch` lengthens the entry of every call.
 #[inline(never)]
 pub(super) fn go_on(thread: NonNull<Thread>, long: Long, number: u16) {
+    // A PASS is no call, and any call erases it. The call starts over, so
+    // that the entry of every other call is as long as with no PASS.
+    if let Long::Pass { .. } = long {
+        thread::end_long(thread);
+        return restart(thread);
+    }
     let entry = clock::now();
     if number != long.call().number() {
         // SAFETY: the running thread is alive, and nothing uses what its
@@ -465,6 +475,8 @@ pub(super) fn go_on(thread: NonNull<Thread>, long: Long, number: u16) {
         Long::Quiet { epoch, limit } => quiet(thread, epoch, limit),
         Long::Receive(handle) => messages::receive_second(thread, handle, entry),
         Long::Commit { .. } => mem::commit_portions(thread, long, entry),
+        Long::DebugStop { session, cpus } => debug::stop_wait(thread, session, cpus),
+        Long::Pass { .. } => unreachable!("a pass ended above"),
     }
 }
 

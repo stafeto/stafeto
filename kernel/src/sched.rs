@@ -173,8 +173,7 @@ pub fn set_entry_timing(timing: (u64, u64)) {
 static TOKENS: crate::obj::Guarded<Tokens> = crate::obj::Guarded::new(Table::new());
 
 /// The thread on number `n` of the table of thread numbers, None for a free number or one
-/// past the table (the build with `stamps`, object_info STAMPS). Under OBJ, O(1).
-#[cfg(feature = "stamps")]
+/// past the table (object_info STAMPS, a debug session). Under OBJ, O(1).
 pub fn thread_on(n: usize) -> Option<NonNull<Thread>> {
     crate::obj::assert_held();
     TOKENS.lock().thread(u16::try_from(n).ok()?)
@@ -1062,7 +1061,7 @@ extern "C" fn exit_loop() -> ! {
                 // end of a wait for every CPU to be in the kernel once (qsbr).
                 // What this CPU retired and whose period passed goes in a
                 // turn of its own, before the thread runs.
-                if crate::qsbr::pending() {
+                if crate::qsbr::pending() && crate::qsbr::wanted() {
                     crate::qsbr::mark();
                     if crate::qsbr::reclaim() {
                         continue;
@@ -1080,7 +1079,7 @@ extern "C" fn exit_loop() -> ! {
                 // this CPU retired and whose period passed goes in a turn of
                 // its own, before the portion (qsbr). The way to EL0 is one
                 // too, for the objects another CPU retires (stage 4).
-                if crate::qsbr::pending() {
+                if crate::qsbr::pending() && crate::qsbr::wanted() {
                     crate::qsbr::mark();
                     if crate::qsbr::reclaim() {
                         continue;
@@ -1091,7 +1090,7 @@ extern "C" fn exit_loop() -> ! {
             }
             Some(Decision::Idle) => {
                 // Nothing runs: what this CPU retired goes before it sleeps.
-                if crate::qsbr::pending() {
+                if crate::qsbr::pending() && crate::qsbr::wanted() {
                     crate::qsbr::mark();
                     if crate::qsbr::reclaim() {
                         continue;

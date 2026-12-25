@@ -327,3 +327,15 @@ break-watchdog-panicking-first = []
 # The probe of a report that sticks: the panic of an armed kernel stops before
 # its first line (xtask watchdog-probe).
 wdog-stuck-report = []
+# Deliberate breaks of the debug session (`cargo xtask debug-breaks`), never in
+# a shipped kernel: each fails its own kernel test.
+break-debug-no-right = []
+break-debug-no-wait = []
+break-debug-keep-gate = []
+break-debug-one-bit = ["kcore/break-debug-one-bit"]
+break-debug-pass-lost = []
+break-debug-pass-sticky = []
+break-debug-only-parked = []
+break-debug-only-ending = ["kcore/break-debug-only-ending"]
+break-debug-kick-all = []
+break-debug-wait-all = []

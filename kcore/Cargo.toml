@@ -22,6 +22,10 @@ kboot = { path = "../kboot" }
 
 [features]
 stamps-detail = []
+# Deliberate breaks of the gate of a debug session (xtask debug-breaks).
+break-debug-one-bit = []
+break-debug-only-ending = []
+break-debug-torn-wait = []
 
 # These switches affect only the generated host integration test and its
 # harness. They have no effect on the library or the image.
