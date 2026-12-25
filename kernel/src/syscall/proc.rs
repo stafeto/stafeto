@@ -16,9 +16,8 @@ use crate::{arch, channel, cleanup, sched};
 use abi::{Call, Error, Handle, OWNER_RIGHTS, PROCESS_RIGHTS, ProcessState, Rights};
 use core::ptr::NonNull;
 use kcore::args::{
-    check_buffer, check_start, child_free, cpu_mask_arg, free_arg, handle_limit_arg,
-    notify_priority_arg, policy_arg, policy_tail_arg, priority_arg, quota_arg, shares_arg,
-    under_ceilings,
+    check_buffer, check_start, child_free, free_arg, handle_limit_arg, notify_priority_arg,
+    policy_arg, policy_tail_arg, priority_arg, quota_arg, shares_arg, under_ceilings,
 };
 
 /// process_create(x0 memory quota, x1 handle limit, x2 priority ceiling and
@@ -131,7 +130,8 @@ fn make_child(thread: NonNull<Thread>, a: &Args) -> Result<NonNull<Process>, Err
         crate::thread::THREADS as u32,
         abi::MAX_SYSTEM_TIMERS,
     )?;
-    let mask = cpu_mask_arg(a[8])?;
+    // The CPUs of the child (spec 8, 11), 0 for the caller's own.
+    let mask = a[8];
     let exit = match a[3] {
         0 => None,
         h => Some(notify_channel(thread, h)?),
