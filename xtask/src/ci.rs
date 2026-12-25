@@ -233,15 +233,18 @@ pub fn deep(args: &[String]) -> Result<(), String> {
     }
 }
 
-/// The probes of the Raspberry Pi 5 that boot on QEMU. Each sets the limit of its image once in a
-/// process, so each is a step that runs xtask again.
-pub(crate) const PI5_PROBES: [&[&str]; 6] = [
+/// The probes that are steps running xtask again. Each probe of the Raspberry Pi 5 that boots on
+/// QEMU sets the limit of its image once in a process. The two breaks of the thread-local storage
+/// of `posix-so` rebuild `libc.so`, which no probe may read meanwhile.
+pub(crate) const OWN_STEPS: [&[&str]; 8] = [
     &["pi5-feed"],
     &["pi5-feed", "breaks"],
     &["pi5-rp1"],
     &["pi5-rp1", "break"],
     &["pi5-dialog"],
     &["pi5-dialog-break"],
+    &["posix-so", "tls-break"],
+    &["posix-so", "tls-mark"],
 ];
 
 /// Whether `name` is a boot of the nightly run.
@@ -2109,7 +2112,7 @@ fn all_steps(njobs: usize) -> Vec<Step> {
         move || run_lanes(&kernel, njobs),
     ));
     // Checks that read the host's time on TCG run alone, after the rest.
-    for words in PI5_PROBES {
+    for words in OWN_STEPS {
         steps.push(step("kernel", &words.join(" "), &GUEST_NEEDS, move || {
             xtask_again(words)
         }));
@@ -2347,7 +2350,7 @@ fn stage(group: &str, name: &str) -> Option<Stage> {
             Stage::Probes
         }
         (_, "timing boots") => Stage::Quiet,
-        (_, n) if n.starts_with("pi5-") => Stage::Tail,
+        (_, n) if n.starts_with("pi5-") || n.starts_with("posix-so tls-") => Stage::Tail,
         (_, "trace plugin" | "wcet bound" | "measures") => Stage::Tail,
         ("os-test", _) => Stage::Pool,
         (g, _) if g.starts_with("open-posix-") => Stage::Pool,

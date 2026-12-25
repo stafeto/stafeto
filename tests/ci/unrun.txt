@@ -227,8 +227,6 @@ command loader-abort
 command loader-abort-steps
 command loader-info
 command posix-files ARGS
-command posix-so tls-break
-command posix-so tls-mark
 command ramfs-gc
 command relibc-threads break-create-waits-child
 command rust-overflow

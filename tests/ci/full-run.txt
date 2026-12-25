@@ -62,6 +62,8 @@ tail step: pi5-rp1
 tail step: pi5-rp1 break
 tail step: pi5-dialog
 tail step: pi5-dialog-break
+tail step: posix-so tls-break
+tail step: posix-so tls-mark
 tail step: trace plugin
 tail step: wcet bound
 tail step: measures
