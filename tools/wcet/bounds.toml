@@ -1880,7 +1880,7 @@ why = "cleanup.rs:206 repeats the same owner check as lift under OBJ, at most on
 
 [[loop]]
 function = "kernel::smp::handle"
-key = "0465c6430601ebdf66b60fa1e99d70f7"
+key = "9f52214c285ba825fcb455998132ec3b"
 review = "core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/smp.rs:332 kernel/src/smp.rs:308 | add:0x1;add:3;call:karch::gic::send_sgi_v2;call:karch::gic::send_sgi_v3;cmp:0x7;guard:cmp:0x1;guard:cmp:0x2;guard:cmp:0x2;guard:cmp:0x7"
 basis = "MAX_CPUS"
 bound = 8
@@ -1896,7 +1896,7 @@ why = "ping_all filters out the current CPU from the range: the range has at mos
 
 [[loop]]
 function = "kernel::smp::handle"
-key = "ff2fccf4a10f834a2c30350bc24221ac"
+key = "8ec0d95f8cfd183a88acd28e4393fcf1"
 review = "core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/smp.rs:291 | add:0x1;add:3;call:karch::gic::send_sgi_v2;call:karch::gic::send_sgi_v3;cmp:0x8;cmp:0x8;guard:cmp:0x2"
 basis = "MAX_CPUS"
 bound = 8
@@ -1912,7 +1912,7 @@ why = "SGI_PING filters out the current CPU from the range: the range has at mos
 
 [[loop]]
 function = "kernel::smp::handle"
-key = "4aa175fdf35f99f639b607a85907b89f"
+key = "46571ffc956d5056eab94bd2f0343063"
 review = "core/src/iter/traits/iterator.rs:2493 core/src/iter/traits/iterator.rs:2971 core/src/iter/adapters/filter.rs:98 kernel/src/smp.rs:300 | add:0x1;cmp:0x8;cmp:0x8;guard:cmp:0x1;guard:cmp:0x2"
 basis = "MAX_CPUS"
 bound = 8
