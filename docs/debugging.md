@@ -531,7 +531,9 @@ A program that calls `exec` while it is debugged looks to gdb like the end of th
 
 A program that does not stop, because a CPU does not answer, is reported on the console of gdb, and Ctrl-C asks again.
 
-`cargo xtask debug-probe` runs the whole scenario with a real gdb.
+Under QEMU, gdb attaches and detaches in 0.6 to 0.7 s on an idle guest. Beside two spinning threads on one CPU it takes 12 to 13 s, of which the SSH login alone (`ssh GUEST true`) takes 7 to 8 s.
+
+`cargo xtask debug-probe` runs the whole scenario with a real gdb, in three parts that `cargo xtask debug-probe refusals`, `session` and `ends` run one by one.
 
 ## Time stamps of the kernel
 
