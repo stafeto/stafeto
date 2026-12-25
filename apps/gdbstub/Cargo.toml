@@ -17,6 +17,11 @@ test = false
 bench = false
 
 
+[features]
+# A deliberate break, caught by a host test: a program the stub started runs on
+# when the line is lost before the debugger let it run.
+break-gdbstub-start-runs-on = []
+
 [dependencies]
 abi = { path = "../../lib/abi" }
 gdbproto = { path = "../../lib/gdbproto" }

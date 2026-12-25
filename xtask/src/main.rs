@@ -20463,6 +20463,18 @@ fn ci_kernel_lints() -> Result<(), String> {
         "-D",
         "warnings",
     ]));
+    failed.lint(cargo().args([
+        "clippy",
+        "--package",
+        "gdbstub",
+        "--lib",
+        "--tests",
+        "--features",
+        "break-gdbstub-start-runs-on",
+        "--",
+        "-D",
+        "warnings",
+    ]));
     // The diagnosis feature of the teardown (STAFETO_TEARDOWN_TRACE) builds.
     failed.lint(cargo().args([
         "clippy",

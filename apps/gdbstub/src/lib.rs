@@ -7,6 +7,7 @@
 
 #![cfg_attr(not(test), no_std)]
 
+pub mod elf;
 pub mod event;
 #[cfg(target_os = "none")]
 pub mod kernel;
@@ -49,6 +50,10 @@ pub trait Kernel {
     fn stop(&mut self) -> Result<(), Error>;
     /// The event that waits (object_info DEBUG_EVENT).
     fn event(&mut self) -> Result<DebugEvent, Error>;
+    /// Ends the program, one that the stub started.
+    fn kill(&mut self) -> Result<(), Error> {
+        Err(Error::AccessDenied)
+    }
 }
 
 #[cfg(test)]

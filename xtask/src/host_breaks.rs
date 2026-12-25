@@ -868,5 +868,12 @@ pub(crate) fn debug_rule_breaks() -> Result<(), String> {
         caught::host_break(&args, test, words)?;
         println!("debug-rule-breaks: {feature} is caught by {test}");
     }
+    let (feature, test) = (
+        "break-gdbstub-start-runs-on",
+        "tests::a_lost_line_ends_a_started_program_that_never_ran",
+    );
+    let args = ["-p", "gdbstub", "--lib", "--features", feature];
+    caught::host_break(&args, test, "assertion `left == right` failed")?;
+    println!("debug-rule-breaks: {feature} is caught by {test}");
     Ok(())
 }
