@@ -243,8 +243,12 @@ One touch took a median of 208 ns on HVF and at most 15.8 us (one run). The <!--
 rules are in `docs/posix-coverage.md`. The build kit
 (`stafeto-<version>-build-kit.tar.xz`, `docs/build-kit.md`) builds C programs
 with `stafeto-cc` and Rust programs for `aarch64-unknown-linux-musl` against the
-layouts and limits of musl 1.2.5 that series 0.10 takes. Rust std links statically
-(#1080).
+layouts and limits of musl 1.2.5 that series 0.10 takes. The kit links Rust
+programs statically. A dynamic program may have thread-local variables of its own:
+the guest probe `posix-so` runs Rust std linked dynamically with `thread_local!`
+(`so-tls-rs`, alignment 64) and C programs with templates aligned to 64 and to 4096
+bytes (`so-tls`, `so-tbss`), in the main thread, in other threads and in the child of
+`fork`.
 
 **Sockets and message passing.** AF_UNIX stream and datagram sockets
 (`socketpair`, names in the file system, `SCM_RIGHTS`) and the IPv4 loopback
