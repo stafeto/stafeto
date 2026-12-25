@@ -12850,7 +12850,7 @@ fn core_probe_breaks() -> Result<(), String> {
             &CORE_STOP_SCAN_BREAK_PROGRAMS,
             "break-core-stop-scan",
             "core-probe: core of a program with libc.so ok",
-            "core-probe: check failed",
+            "core-probe: an exec went past a crash beside it",
             "core-probe: core of a crash beside an exec ok",
         ),
         (

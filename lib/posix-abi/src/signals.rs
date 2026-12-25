@@ -1699,8 +1699,13 @@ pub(crate) fn stop_others() -> Result<(), i32> {
                 ask(&mut asked);
             }
             let seen = core::cell::Cell::new(0u64);
+            let read = || {
+                #[cfg(feature = "change-probe")]
+                races::settle(&thread);
+                sys::thread_info(&thread).map(|info| info.state)
+            };
             let (state, parked) = stop_barrier::observe(
-                || match sys::thread_info(&thread).map(|info| info.state) {
+                || match read() {
                     Ok(ThreadState::Ended | ThreadState::Stopped) => {
                         (stop_barrier::State::Terminal, false)
                     }
@@ -1759,6 +1764,8 @@ pub(crate) fn stop_others() -> Result<(), i32> {
                 other |= !parking;
             }
         });
+        #[cfg(feature = "change-probe")]
+        races::settled();
         // Another thread takes a core while this one stops the process. The
         // look comes after the scan: a dumper that waits counts as stopped.
         #[cfg(not(feature = "break-core-stop-scan"))]
@@ -2114,12 +2121,48 @@ fn stand_if_dumping() {
 /// crashes (tests/core-probe). Each hook runs once.
 #[cfg(feature = "change-probe")]
 pub mod races {
-    use core::sync::atomic::{AtomicUsize, Ordering};
+    use core::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     /// In `stop_others`, before its scan of the threads.
     pub(super) static BEFORE_SCAN: AtomicUsize = AtomicUsize::new(0);
     /// In `resume_others`, after the wake and before the stop is released.
     pub(super) static BEFORE_RELEASE: AtomicUsize = AtomicUsize::new(0);
+
+    /// Set by `settle_next_scan`, until the end of one scan.
+    static SETTLE: AtomicBool = AtomicBool::new(false);
+    /// The longest a look waits for its thread to wait.
+    const SETTLE_NS: u64 = 1_000_000_000;
+
+    /// The next scan of a stop looks at each thread once it waits in the
+    /// kernel. The request for an entry, which comes before the look, ends
+    /// the wait of a dumper for a moment: a scan that has to find the dumper
+    /// waiting asks for this.
+    pub fn settle_next_scan() {
+        SETTLE.store(true, Ordering::Release);
+    }
+
+    pub(super) fn settle(thread: &rt::handle::Handle<rt::handle::Thread>) {
+        if !SETTLE.load(Ordering::Acquire) {
+            return;
+        }
+        let end = rt::time::ticks_to_ns(rt::time::now()) + SETTLE_NS;
+        while !matches!(
+            rt::sys::thread_info(thread).map(|info| info.state),
+            Ok(rt::abi::ThreadState::Receiving
+                | rt::abi::ThreadState::Sending
+                | rt::abi::ThreadState::AwaitingReply
+                | rt::abi::ThreadState::Ended
+                | rt::abi::ThreadState::Stopped)
+                | Err(_)
+        ) && !rt::time::reached(end)
+        {
+            super::probe_sleep(100_000);
+        }
+    }
+
+    pub(super) fn settled() {
+        SETTLE.store(false, Ordering::Release);
+    }
 
     pub fn before_scan(hook: extern "C" fn()) {
         BEFORE_SCAN.store(hook as usize, Ordering::Release);
