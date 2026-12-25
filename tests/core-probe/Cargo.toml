@@ -16,8 +16,14 @@ bench = false
 [dependencies]
 posix-crt = { path = "../../lib/posix-crt" }
 posix-abi = { path = "../../lib/posix-abi" }
+posix-sync = { path = "../../lib/posix-sync" }
 
 [features]
+# The data file service at /data, as libc.so has it (tools/layer-features.txt).
+data = ["posix-crt/data", "posix-crt/layer"]
 # A core holds the thread that died alone: the probe must see the other
 # threads missing (`cargo xtask core-probe breaks`).
 break-core-one-thread = ["posix-abi/break-core-one-thread"]
+# A process that changed a user or group identifier leaves a core: the probe
+# must find it.
+break-core-credentials = ["posix-abi/break-core-credentials"]

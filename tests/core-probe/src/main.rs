@@ -8,3 +8,18 @@
 
 #[used]
 static CRT: extern "C" fn(u64) -> u64 = posix_crt::crt_main;
+
+/// Enters a critical section of the layer, says so in `holding` and stays:
+/// no signal and no request of a dump reaches the thread.
+///
+/// # Safety
+/// `holding` points to an int that lives for the program's life.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn probe_hold(holding: *mut core::ffi::c_int) {
+    posix_sync::enter();
+    // SAFETY: the caller's promise.
+    unsafe { holding.write_volatile(1) };
+    loop {
+        core::hint::spin_loop();
+    }
+}

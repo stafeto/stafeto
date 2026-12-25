@@ -1176,6 +1176,19 @@ const CORE_BREAK_PROGRAMS: [ImageProgram; 9] = {
     programs[5].3 = &["break-core-one-thread"];
     programs
 };
+/// The same with a core of a process that changed its user.
+const CORE_CREDENTIALS_BREAK_PROGRAMS: [ImageProgram; 9] = {
+    let mut programs = CORE_PROGRAMS;
+    programs[5].3 = &["break-core-credentials"];
+    programs
+};
+/// The probe with /data: the image of the data file service.
+const CORE_DATA_PROGRAMS: [ImageProgram; 11] = {
+    let mut programs = data_posix::PROGRAMS;
+    programs[8].1 = "core-probe";
+    programs[8].3 = &["data"];
+    programs
+};
 const BUSYBOX_PROGRAMS: [ImageProgram; 7] = [
     ("init", "init", INIT_STACK_SIZE, &["table-busybox"]),
     ("ramfs", "ramfs", RAMFS_STACK_SIZE, &[]),
@@ -11676,7 +11689,16 @@ fn names_lines(lines: &[String]) -> Result<Vec<String>, String> {
 /// writes 4096 bytes whole (#1112) and batch 65 the parent is 582 pages, measured
 /// with `process-steps 4` (582 passes with six, fails with five) and
 /// `process-steps 7`: six pages over the 576.
-const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 6;
+/// With the core dumper (#1001) the first process of the names workload, which
+/// pays for the code of the static `posix-procs`, holds 11 pages more of it:
+/// code 229 to 236, read-only data 54 to 58 (measured on d681677b8 and the
+/// branch, where the base parent is 577 pages). 588 are twelve pages over the
+/// 576.
+const SNAPSHOT_BUDGET_GROWTH_PAGES: u64 = 12;
+/// The most pages of a process of the names workload whose program's code is
+/// there already: every process after the first. A core dumper maps nothing
+/// in a process with no dumps on.
+const SNAPSHOT_SHARED_CODE_PAGES: u64 = 280;
 
 /// Published concurrent snapshots must preserve the part's memory reserve.
 fn check_process_memory_reserve(lines: &[String]) -> Result<(), String> {
@@ -11688,6 +11710,20 @@ fn check_process_memory_reserve(lines: &[String]) -> Result<(), String> {
             || line.starts_with("posix-procs: names capacity memory:");
         names_workload |= line.starts_with("posix-procs: names workload memory:");
         names_capacity |= capacity;
+        if let Some(tail) = line.strip_prefix("posix-procs: names worker memory: process ") {
+            let mut words = tail.split([' ', ',']).filter(|w| !w.is_empty());
+            let process = words.next().and_then(|w| w.parse::<u64>().ok());
+            let pages = words.next().and_then(|w| w.parse::<u64>().ok());
+            let (Some(process), Some(pages)) = (process, pages) else {
+                return Err(format!("malformed process memory snapshot: {line}"));
+            };
+            if process > 0 && pages > SNAPSHOT_SHARED_CODE_PAGES {
+                return Err(format!(
+                    "process memory snapshot exceeds its checked budget: {line}"
+                ));
+            }
+            continue;
+        }
         let (used, quota) = if line.starts_with("posix-procs: names quota:") {
             let number = |tag| qemu::number_after(std::slice::from_ref(line), tag);
             let (Some(quota), Some(used), Some(remaining), Some(refused), Some(ordinary)) = (
@@ -12242,27 +12278,17 @@ fn sporadic_probe() -> Result<(), String> {
     Ok(())
 }
 
-/// Runs the guest of the core probe on `programs` and returns its lines and
-/// the program its children run.
+/// Runs the guest of the core probe on `programs` with `cpus` CPUs (0: the
+/// usual one) and returns its lines and the program its children run.
 fn core_run(
     programs: &'static [ImageProgram],
     image: &'static str,
+    cpus: usize,
 ) -> Result<(qemu::Outcome, PathBuf), String> {
-    relibc()?;
+    libc_so()?;
     let kernel = probe_kernel(programs)?;
     let image = build_boot_image(image, programs, BOOT_PROFILE)?;
-    let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(&image));
-    cmd.args(qemu::HEADLESS);
-    let output = run_until(
-        cmd,
-        Duration::from_secs(240),
-        Some("init: posix-procs ended"),
-        &kernel.elf,
-    )?;
-    qemu::expect_marker(
-        &output,
-        "init: posix-procs ended: exit code 0, not restarted",
-    )?;
+    let output = core_boot(&kernel, &image, cpus, &[], "init: posix-procs ended")?;
     let exe = root()
         .join("target/aarch64-unknown-none")
         .join(BOOT_PROFILE.dir())
@@ -12270,16 +12296,76 @@ fn core_run(
     Ok((output, exe))
 }
 
-/// The backtraces a debugger shows for the dumps of a run: the functions of
-/// each thread of each dump.
-fn core_backtraces(output: &qemu::Outcome, exe: &Path) -> Result<Vec<(usize, String)>, String> {
+fn core_boot(
+    kernel: &Artifacts,
+    image: &Path,
+    cpus: usize,
+    more: &[String],
+    end: &str,
+) -> Result<qemu::Outcome, String> {
+    let run = || {
+        let mut cmd = qemu::command(&qemu::VIRT, &kernel.image, Some(image));
+        cmd.args(qemu::HEADLESS).args(more);
+        run_until(cmd, Duration::from_secs(240), Some(end), &kernel.elf)
+    };
+    if cpus > 0 {
+        qemu::on_cpus(cpus, run)
+    } else {
+        run()
+    }
+}
+
+/// The dumps the console of a run holds, each written for its owner alone:
+/// (PID, file, core).
+type Dumps = Vec<(u32, PathBuf, Vec<u8>)>;
+
+fn core_dumps(output: &qemu::Outcome) -> Result<Dumps, String> {
+    core_dump::from_log(&output.lines.join("\n"))
+        .into_iter()
+        .map(|(pid, dump)| {
+            let core = dump.map_err(|e| format!("core-probe: the dump of {pid}: {e}"))?;
+            let path = root().join(format!("target/core/probe.{pid}"));
+            core_dump::write(&path, &core)?;
+            Ok((pid, path, core))
+        })
+        .collect()
+}
+
+/// One dump as the check reads it: the backtraces a debugger shows, the
+/// number of threads and how many of them stand without registers.
+struct Seen {
+    text: String,
+    threads: usize,
+    blank: usize,
+}
+
+fn core_backtraces(output: &qemu::Outcome, exe: &Path) -> Result<Vec<Seen>, String> {
     let mut seen = Vec::new();
-    for (pid, dump) in core_dump::from_log(&output.lines.join("\n")) {
-        let core = dump.map_err(|e| format!("core-probe: the dump of {pid}: {e}"))?;
-        let path = root().join(format!("target/core/probe.{pid}"));
-        core_dump::write(&path, &core)?;
-        let summary = debug_target::read(&core).ok_or("core-probe: a dump is no ELF core")?;
-        let out = core_dump::open(&path, exe, None, true)?
+    for (pid, path, core) in core_dumps(output)? {
+        let process = debug_target::read(&core).ok_or("core-probe: a dump is no ELF core")?;
+        // The program of a dynamic process lies with those of libc.so.
+        let (exe, library) = if process.base == 0 {
+            (exe.to_path_buf(), None)
+        } else {
+            let library = root().join(debug_target::LIBRARY);
+            let elf = std::fs::read(&library).map_err(|e| format!("{}: {e}", library.display()))?;
+            if debug_target::code_of(&elf) != process.library_code {
+                return Err("core-probe: the dump names another build of libc.so".to_owned());
+            }
+            let first = debug_target::first_address(&elf).ok_or("core-probe: libc.so")?;
+            (
+                root().join("target/libc-so/probes/core-so"),
+                Some((library, process.base - first)),
+            )
+        };
+        if !debug_target::same_code(&exe, process.program_code) {
+            return Err(format!(
+                "core-probe: the dump of {pid} names another build than {}",
+                exe.display()
+            ));
+        }
+        let library = library.as_ref().map(|(p, slide)| (p.as_path(), *slide));
+        let out = core_dump::open(&path, &exe, library, true)?
             .output()
             .map_err(|e| format!("core-probe: the debugger: {e}"))?;
         let text = format!(
@@ -12290,78 +12376,174 @@ fn core_backtraces(output: &qemu::Outcome, exe: &Path) -> Result<Vec<(usize, Str
         println!(
             "core-probe: process {pid}: {} bytes, {} threads\n{text}",
             core.len(),
-            summary.threads.len()
+            process.threads.len()
         );
-        seen.push((summary.threads.len(), text));
+        seen.push(Seen {
+            text,
+            threads: process.threads.len(),
+            blank: process.threads.iter().filter(|t| t.pc == 0).count(),
+        });
     }
     Ok(seen)
 }
 
-/// The first dump of the probe holds its three threads, the second is of
-/// abort(): each function they stand in is named.
-fn core_check(dumps: &[(usize, String)]) -> Result<(), String> {
-    let [(threads, crash), (_, abort)] = dumps else {
-        return Err(format!("core-probe: {} dumps of 2", dumps.len()));
-    };
-    for (text, names) in [
-        (
-            crash,
-            &[
-                "probe_crash",
-                "probe_outer",
-                "with_threads",
-                "probe_waiter",
-                "probe_spinner",
-            ][..],
-        ),
-        (abort, &["abort", "probe_abort", "by_abort", "main"]),
-    ] {
+/// The dumps of the probe, in the order its cases run: the functions each
+/// backtrace names, the threads and those without registers.
+const CORE_EXPECTED: [(&str, &[&str], usize, usize); 5] = [
+    (
+        "three threads",
+        &[
+            "probe_crash",
+            "probe_outer",
+            "with_threads",
+            "probe_waiter",
+            "probe_spinner",
+        ],
+        3,
+        0,
+    ),
+    ("abort", &["abort", "probe_abort", "by_abort", "main"], 1, 0),
+    ("stack overflow", &["probe_overflow"], 1, 0),
+    (
+        "held critical section",
+        &["probe_crash", "probe_outer"],
+        2,
+        1,
+    ),
+    ("libc.so", &["abort", "so_abort", "main"], 1, 0),
+];
+
+fn core_check(dumps: &[Seen]) -> Result<(), String> {
+    if dumps.len() != CORE_EXPECTED.len() {
+        return Err(format!(
+            "core-probe: {} dumps of {}",
+            dumps.len(),
+            CORE_EXPECTED.len()
+        ));
+    }
+    for (seen, (dump, names, threads, blank)) in dumps.iter().zip(CORE_EXPECTED) {
         for name in names {
-            if !text.contains(name) {
-                return Err(format!("core-probe: no frame of {name} in a backtrace"));
+            if !seen.text.contains(name) {
+                return Err(format!(
+                    "core-probe: {dump}: no frame of {name} in a backtrace"
+                ));
             }
         }
-    }
-    if *threads != 3 {
-        return Err(format!("core-probe: {threads} threads in the dump of 3"));
+        if (seen.threads, seen.blank) != (threads, blank) {
+            return Err(format!(
+                "core-probe: {dump}: {} threads with {} without registers, of {threads} and {blank}",
+                seen.threads, seen.blank
+            ));
+        }
     }
     Ok(())
 }
 
-/// `cargo xtask core-probe`: children of a C program crash; none leaves a
-/// core by default, one leaves a file of its owner alone, and the dumps on
-/// the console open in the host's debugger with every thread's backtrace.
-fn core_probe() -> Result<(), String> {
-    core_dump::debugger()?;
-    let (output, exe) = core_run(&CORE_PROGRAMS, "boot-core.img")?;
+const CORE_MARKERS: [&str; 19] = [
+    "core-probe: no core by default ok",
+    "core-probe: core file of 3 threads ok",
+    "core-probe: a core within RLIMIT_CORE ok",
+    "core-probe: a limit inherited through exec ok",
+    "core-probe: core of a process with no memory left ok",
+    "core-probe: a limit inherited through fork and posix_spawn ok",
+    "core-probe: no core after setuid ok",
+    "core-probe: core of a user's own program ok",
+    "core-probe: no core of a program its caller cannot read ok",
+    "core-probe: no core of a set-ID program ok",
+    "core-probe: core from a handler on the least stack ok",
+    "core-probe: no core into a pipe ok",
+    "core-probe: two crashes at once ok",
+    "core-probe: core on the console ok",
+    "core-probe: core of abort ok",
+    "core-probe: core of a stack overflow ok",
+    "core-probe: core past a held critical section ok",
+    "core-probe: core of a program with libc.so ok",
+    "core-probe: ok",
+];
+
+fn core_passed(output: &qemu::Outcome) -> Result<(), String> {
+    qemu::expect_marker(
+        output,
+        "init: posix-procs ended: exit code 0, not restarted",
+    )?;
+    for marker in CORE_MARKERS {
+        qemu::expect_marker(output, marker)?;
+    }
+    Ok(())
+}
+
+/// The case of /data: a core goes there by default.
+fn core_probe_data() -> Result<(), String> {
+    libc_so()?;
+    let image = write_boot_image_files(
+        "boot-core-data.img",
+        &CORE_DATA_PROGRAMS,
+        BOOT_PROFILE,
+        &[],
+        Vec::new(),
+    )?;
+    let kernel = probe_kernel(&CORE_DATA_PROGRAMS)?;
+    let disk = std::env::temp_dir().join(format!("stafeto-core-{}.img", unique_id()));
+    data_image::make_posix_volume(&disk, 64 << 20)?;
+    let output = core_boot(
+        &kernel,
+        &image,
+        0,
+        &qemu::store(&disk, None),
+        "init: posix-data ended: ",
+    );
+    let _ = std::fs::remove_file(&disk);
+    let output = output?;
     for marker in [
-        "core-probe: no core by default ok",
-        "core-probe: core file of 3 threads ok",
-        "core-probe: a core within RLIMIT_CORE ok",
-        "core-probe: core on the console ok",
-        "core-probe: core of abort ok",
-        "core-probe: ok",
+        "core-probe: core under /data ok",
+        "init: posix-data ended: exit code 0",
     ] {
         qemu::expect_marker(&output, marker)?;
     }
+    Ok(())
+}
+
+/// `cargo xtask core-probe`: children of a C program crash. Who leaves a
+/// core and who none, the status the parent gets, where the core goes, and
+/// the dumps on the console in the host's debugger with every thread's
+/// backtrace; then the same on several CPUs, and with /data.
+fn core_probe() -> Result<(), String> {
+    core_dump::debugger()?;
+    let (output, exe) = core_run(&CORE_PROGRAMS, "boot-core.img", 0)?;
+    core_passed(&output)?;
     core_check(&core_backtraces(&output, &exe)?)?;
+    let (output, _) = core_run(&CORE_PROGRAMS, "boot-core.img", SMP_CPUS)?;
+    core_passed(&output)?;
+    core_probe_data()?;
     println!("core-probe: ok");
     Ok(())
 }
 
-/// The layer that leaves the other threads out of a core must fail the probe.
+/// The layer that leaves the other threads out of a core, and the one that
+/// dumps a process which changed its user, must each fail the probe.
 fn core_probe_breaks() -> Result<(), String> {
     core_dump::debugger()?;
-    let (output, exe) = core_run(&CORE_BREAK_PROGRAMS, "boot-core-break.img")?;
+    let (output, exe) = core_run(&CORE_BREAK_PROGRAMS, "boot-core-break.img", 0)?;
     match core_check(&core_backtraces(&output, &exe)?) {
         Err(why) if why.contains("probe_waiter") => {
             println!("core-probe breaks: break-core-one-thread fails ({why}), as it must");
-            Ok(())
         }
-        other => Err(format!(
-            "core-probe breaks: break-core-one-thread was not caught: {other:?}"
-        )),
+        other => {
+            return Err(format!(
+                "core-probe breaks: break-core-one-thread was not caught: {other:?}"
+            ));
+        }
     }
+    let (output, _) = core_run(&CORE_CREDENTIALS_BREAK_PROGRAMS, "boot-core-break.img", 0)?;
+    let passed = |marker: &str| output.lines.iter().any(|line| line.contains(marker));
+    if !passed("core-probe: a core within RLIMIT_CORE ok")
+        || !passed("core-probe: check failed")
+        || passed("core-probe: no core after setuid ok")
+    {
+        return Err("core-probe breaks: break-core-credentials was not caught".to_owned());
+    }
+    println!("core-probe breaks: break-core-credentials fails the case after setuid, as it must");
+    Ok(())
 }
 
 /// What the probe prints when each of its stages held.
@@ -19676,7 +19858,7 @@ fn ci_lints() -> Result<(), String> {
         "--package",
         "posix-abi",
         "--features",
-        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread",
+        "break-wl-no-peercred,break-wl-mremap-enosys,break-wl-seals-file,break-poll-labelled-timer,break-net-lost-stays,break-fast-room,break-cancel-masks-error,break-core-one-thread,break-core-credentials",
         "--target",
         PROGRAM_TARGET,
         "--",
@@ -20584,9 +20766,19 @@ mod tests {
             format!("posix-procs: names capacity memory: {used} pages, quota {quota} pages")
         };
         assert!(check_process_memory_reserve(&[workload(90, 100)]).is_ok());
+        // A process after the first one finds its code there.
+        let worker = |process, pages| {
+            format!(
+                "posix-procs: names worker memory: process {process}, {pages} pages, seven stacks 65536 bytes"
+            )
+        };
+        let with = |line| check_process_memory_reserve(&[workload(90, 100), line]);
+        assert!(with(worker(0, 594)).is_ok());
+        assert!(with(worker(1, 280)).is_ok());
+        assert!(with(worker(1, 281)).is_err());
         // Nine tenths of the quota and SNAPSHOT_BUDGET_GROWTH_PAGES pages more.
-        assert!(check_process_memory_reserve(&[workload(96, 100)]).is_ok());
-        assert!(check_process_memory_reserve(&[workload(97, 100)]).is_err());
+        assert!(check_process_memory_reserve(&[workload(192, 200)]).is_ok());
+        assert!(check_process_memory_reserve(&[workload(193, 200)]).is_err());
         assert!(check_process_memory_reserve(&[workload(0, 0)]).is_err());
         assert!(check_process_memory_reserve(&[]).is_err());
         assert!(check_process_memory_reserve(&[boundary(99, 100)]).is_err());
