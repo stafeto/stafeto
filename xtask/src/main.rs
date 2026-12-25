@@ -9,6 +9,7 @@ mod pi5;
 mod pi5_ssh;
 mod step_line;
 
+mod caught;
 #[cfg(test)]
 mod change_release_reply_tests;
 mod coverage;
@@ -56,6 +57,7 @@ mod service_sample;
 mod wfd_lock_tests;
 
 mod abi_fingerprint;
+mod armed;
 mod aws;
 mod aws_otel;
 mod base_image;
@@ -1816,12 +1818,15 @@ const OVERFLOW_PROBE_FN: &str = "karch::probe::recurse";
 /// image of the kernel tests (`Variant::el0_half`) must have run.
 const EL0_LAST_TEST: &str = "el0_tests_return_their_objects";
 const CALLS_LAST_TEST: &str = "device_tree_matches_qemu_virt";
-const ICOUNT_TESTS: [&str; 21] = [
+const ICOUNT_TESTS: [&str; 24] = [
     "virtual_time_counts_instructions",
     "memory_portions_are_measured",
     "teardown_portions_are_measured",
     "timer_firing_is_measured",
     "budget_firing_is_measured",
+    "budget_chain_firing_is_measured",
+    "budget_reply_chain_firing_is_measured",
+    "lift_walks_are_measured",
     "budget_notice_firing_is_measured",
     "reply_receive_is_measured",
     "lone_round_robin_thread_is_not_switched",
@@ -2435,6 +2440,22 @@ enum Variant {
     /// (`BudgetOverrunSilentTest`), the test of the place.
     BudgetOverrunSilent,
     BudgetOverrunSilentTest,
+    /// A budget that runs out as its thread stops running sets no event
+    /// (`break-budget-blocked-no-event`): the kernel test of a client whose
+    /// budget runs out in its `send` must catch it.
+    BudgetBlockedNoEventTest,
+    /// A sender that rises in a channel's queue lifts no holder
+    /// (`break-requeue-no-holder-lift`): the kernel test of a replenished
+    /// client in the queue must catch it.
+    RequeueNoHolderLiftTest,
+    /// A lift that goes on past a thread it did not raise
+    /// (`break-lift-no-rise`): the kernel test of the cycle between two CPUs
+    /// must catch it.
+    LiftNoRiseTest,
+    /// The replenishment of a budget that weighs what a timer does in a
+    /// portion of firings (`break-fire-lift-weight`): the kernel test of the
+    /// thread at 63 must catch it.
+    FireLiftWeightTest,
     /// A stint that begins at the decision and runs through the entries for
     /// interrupts (`break-stint-visit`): the test init's overrun test must
     /// catch it (`budget-breaks`).
@@ -2503,7 +2524,7 @@ enum Variant {
 }
 
 impl Variant {
-    const ALL: [Variant; 150] = [
+    const ALL: [Variant; 154] = [
         Variant::Normal,
         Variant::TraceNormal,
         Variant::Test,
@@ -2633,6 +2654,10 @@ impl Variant {
         Variant::ReplyReceiveSplitTest,
         Variant::BudgetOverrunSilent,
         Variant::BudgetOverrunSilentTest,
+        Variant::BudgetBlockedNoEventTest,
+        Variant::RequeueNoHolderLiftTest,
+        Variant::LiftNoRiseTest,
+        Variant::FireLiftWeightTest,
         Variant::StintVisitBreak,
         Variant::BudgetUnbindKeepsTest,
         Variant::NoticeHolderKeepsTest,
@@ -2795,6 +2820,10 @@ impl Variant {
             Variant::ReplyReceiveSplitTest => Some("ktest,break-reply-receive-split"),
             Variant::BudgetOverrunSilent => Some("break-budget-overrun-silent"),
             Variant::BudgetOverrunSilentTest => Some("ktest,break-budget-overrun-silent"),
+            Variant::BudgetBlockedNoEventTest => Some("ktest,break-budget-blocked-no-event"),
+            Variant::RequeueNoHolderLiftTest => Some("ktest,break-requeue-no-holder-lift"),
+            Variant::LiftNoRiseTest => Some("ktest,break-lift-no-rise"),
+            Variant::FireLiftWeightTest => Some("ktest,break-fire-lift-weight"),
             Variant::StintVisitBreak => Some("break-stint-visit"),
             Variant::BudgetUnbindKeepsTest => Some("ktest,break-budget-unbind-keeps"),
             Variant::NoticeHolderKeepsTest => Some("ktest,break-notice-holder-keeps"),
@@ -2975,6 +3004,10 @@ impl Variant {
             Variant::ReplyReceiveSplitTest => "stafeto-ktest-reply-receive-split",
             Variant::BudgetOverrunSilent => "stafeto-budget-overrun-silent",
             Variant::BudgetOverrunSilentTest => "stafeto-ktest-budget-overrun-silent",
+            Variant::BudgetBlockedNoEventTest => "stafeto-ktest-budget-blocked-no-event",
+            Variant::RequeueNoHolderLiftTest => "stafeto-ktest-requeue-no-holder-lift",
+            Variant::LiftNoRiseTest => "stafeto-ktest-lift-no-rise",
+            Variant::FireLiftWeightTest => "stafeto-ktest-fire-lift-weight",
             Variant::StintVisitBreak => "stafeto-stint-visit-break",
             Variant::BudgetUnbindKeepsTest => "stafeto-ktest-budget-unbind-keeps",
             Variant::NoticeHolderKeepsTest => "stafeto-ktest-notice-holder-keeps",
@@ -3703,6 +3736,7 @@ fn main() {
         eprintln!("xtask: {error}");
         std::process::exit(1);
     }
+    armed::take_option(&mut args);
     let result = match args.first().map(String::as_str) {
         Some("checked-lld") => checked_lld::run(&args[1..]),
         Some("build") => build(Variant::Normal).map(|_| ()),
@@ -3735,7 +3769,7 @@ fn main() {
         Some("its-slow") => its_slow(),
         Some("its-mapped") => its_mapped(),
         Some("llq-kernel") => llq_kernel(),
-        Some("watchdog") => match std::env::args().nth(2).as_deref() {
+        Some("watchdog") => match args.get(1).map(String::as_str) {
             None => watchdog_probe::probes(),
             Some("breaks") => watchdog_probe::breaks(),
             Some(other) => Err(format!("watchdog: unknown argument {other}")),
@@ -4816,18 +4850,14 @@ fn ena_breaks() -> Result<(), String> {
         if reason.is_some() {
             broken.arg("tx_sum_reaches_the_receiver_as_done_sum_ok");
         }
-        match broken.output() {
-            Ok(o) if !o.status.success() => {
-                if let Some(reason) = reason
-                    && !String::from_utf8_lossy(&o.stdout).contains(reason)
-                {
-                    return Err(format!("{feature} failed without {reason}"));
-                }
-                println!("ena-breaks: {feature} is caught by the host tests of {package}");
-            }
-            Ok(_) => return Err(format!("{feature} passed the host tests of {package}")),
-            Err(e) => return Err(e.to_string()),
+        let out = broken.output().map_err(|e| e.to_string())?;
+        caught::host_tests(&out, feature)?;
+        if let Some(reason) = reason
+            && !String::from_utf8_lossy(&out.stdout).contains(reason)
+        {
+            return Err(format!("{feature} failed without {reason}"));
         }
+        println!("ena-breaks: {feature} is caught by the host tests of {package}");
     }
     Ok(())
 }
@@ -4960,10 +4990,10 @@ fn datafs_tests_pass(features: &[&str]) -> Result<bool, String> {
         if features.is_empty() {
             run_cmd(&mut run)?;
         } else {
-            match run.output() {
-                Ok(o) if !o.status.success() => return Ok(false),
-                Ok(_) => {}
-                Err(e) => return Err(e.to_string()),
+            let out = run.output().map_err(|e| e.to_string())?;
+            if !out.status.success() {
+                caught::host_tests(&out, &features.join(","))?;
+                return Ok(false);
             }
         }
     }
@@ -5064,13 +5094,9 @@ fn nvme_breaks() -> Result<(), String> {
     for feature in NVME_BREAKS {
         let mut broken = cargo();
         broken.args(["test", "--package", "nvme", "--lib", "--features", feature]);
-        match broken.output() {
-            Ok(o) if !o.status.success() => {
-                println!("nvme-breaks: {feature} is caught by the host tests of nvme");
-            }
-            Ok(_) => return Err(format!("{feature} passed the host tests of nvme")),
-            Err(e) => return Err(e.to_string()),
-        }
+        let out = broken.output().map_err(|e| e.to_string())?;
+        caught::host_tests(&out, feature)?;
+        println!("nvme-breaks: {feature} is caught by the host tests of nvme");
     }
     Ok(())
 }
@@ -5091,14 +5117,10 @@ fn uart_breaks() -> Result<(), String> {
         "--features",
         "break-uart-poll",
     ]);
-    match broken.output() {
-        Ok(o) if !o.status.success() => {
-            println!("uart-breaks: break-uart-poll is caught by the host tests");
-            Ok(())
-        }
-        Ok(_) => Err("break-uart-poll passed the host tests".into()),
-        Err(e) => Err(e.to_string()),
-    }
+    let out = broken.output().map_err(|e| e.to_string())?;
+    caught::host_tests(&out, "break-uart-poll")?;
+    println!("uart-breaks: break-uart-poll is caught by the host tests");
+    Ok(())
 }
 
 /// `cargo xtask its-slow`: the kernel tests under `-icount` on the machine
@@ -5413,11 +5435,9 @@ fn seed_breaks() -> Result<(), String> {
         "--features",
         "break-seed-in-heap",
     ]);
-    match broken.output() {
-        Ok(o) if !o.status.success() => println!("seed-breaks: break-seed-in-heap is caught"),
-        Ok(_) => return Err("break-seed-in-heap passed the heap test".into()),
-        Err(e) => return Err(e.to_string()),
-    }
+    let out = broken.output().map_err(|e| e.to_string())?;
+    caught::host_tests(&out, "break-seed-in-heap")?;
+    println!("seed-breaks: break-seed-in-heap is caught");
     let mut broken = cargo();
     broken.args([
         "test",
@@ -5428,11 +5448,9 @@ fn seed_breaks() -> Result<(), String> {
         "--features",
         "break-identity-in-heap",
     ]);
-    match broken.output() {
-        Ok(o) if !o.status.success() => println!("seed-breaks: break-identity-in-heap is caught"),
-        Ok(_) => return Err("break-identity-in-heap passed the heap test".into()),
-        Err(e) => return Err(e.to_string()),
-    }
+    let out = broken.output().map_err(|e| e.to_string())?;
+    caught::host_tests(&out, "break-identity-in-heap")?;
+    println!("seed-breaks: break-identity-in-heap is caught");
     // The page of the entropy service: the host tests pass, and each break
     // fails them.
     let mut ok = cargo();
@@ -5448,11 +5466,9 @@ fn seed_breaks() -> Result<(), String> {
             "--features",
             feature,
         ]);
-        match broken.output() {
-            Ok(o) if !o.status.success() => println!("seed-breaks: {feature} is caught"),
-            Ok(_) => return Err(format!("{feature} passed the host tests")),
-            Err(e) => return Err(e.to_string()),
-        }
+        let out = broken.output().map_err(|e| e.to_string())?;
+        caught::host_tests(&out, feature)?;
+        println!("seed-breaks: {feature} is caught");
     }
     Ok(())
 }
@@ -5485,11 +5501,9 @@ fn its_breaks() -> Result<(), String> {
             feature,
             "its::",
         ]);
-        match broken.output() {
-            Ok(o) if !o.status.success() => println!("its-breaks: {feature} is caught"),
-            Ok(_) => return Err(format!("{feature} passed the host tests")),
-            Err(e) => return Err(e.to_string()),
-        }
+        let out = broken.output().map_err(|e| e.to_string())?;
+        caught::host_tests(&out, feature)?;
+        println!("its-breaks: {feature} is caught");
     }
     Ok(())
 }
@@ -6034,10 +6048,20 @@ fn write_boot_image_files(
     // job boots a copy of its own.
     let lock = image_lock(name);
     let _writing = lock.lock().unwrap_or_else(PoisonError::into_inner);
+    let armed;
+    let programs = if armed::off() {
+        programs
+    } else {
+        armed = armed::arm(programs);
+        &armed[..]
+    };
     let shared = write_shared_boot_image(name, programs, profile, env, extra)?;
     let own = private_image(name, &shared)?;
     private_elfs(name, &own)?;
     keep_for_release(&own);
+    if armed::is_armed(programs) {
+        armed::record(&own);
+    }
     println!("boot image of this job: {}", own.display());
     Ok(own)
 }
@@ -9868,12 +9892,7 @@ fn posix_resources_breaks(part: usize) -> Result<(), String> {
         ])
         .output()
         .map_err(|e| format!("cargo test: {e}"))?;
-    if out.status.success() {
-        return Err(
-            "posix-resources breaks: the host tests of posix-path passed with break-long-dotdot"
-                .into(),
-        );
-    }
+    caught::host_tests(&out, "break-long-dotdot")?;
     println!("posix-resources breaks: break-long-dotdot fails the host tests of posix-path");
     Ok(())
 }
@@ -14573,6 +14592,9 @@ fn boot_jobs(os_test: Vec<jobs::Job>) -> Vec<jobs::Job> {
         // `budget-breaks` runs the kernel and init breaks and the images in which a service binds
         // no budget, each of which the gates must fail.
         job("service-budget", || service_budget::run(&[])),
+        // The probe of the time budgets on one CPU and on four: the breaks below
+        // judge a broken kernel alone.
+        job("budget-hog", || budget_hog::run(&[])),
         // One job for each part of `budget-breaks`, so that a run can put them in its pool.
         job(budget_hog::PARTS[0].0, budget_hog::PARTS[0].1),
         job(budget_hog::PARTS[1].0, budget_hog::PARTS[1].1),
@@ -16974,12 +16996,21 @@ fn detail_holds(m: &qemu::Machine) -> Result<(), String> {
     let mut errors = Vec::new();
     let mut maximum = 0;
     for (kind, (a, b)) in base.into_iter().zip(detail).enumerate() {
-        maximum = maximum.max(a.abs_diff(b));
-        if (a == 0) != (b == 0) || a.abs_diff(b) > 16 {
+        // Detail code inside a hold makes it longer. A shorter one says that the plain run took a
+        // rarer path; it is printed, and fails when the two runs no longer look alike.
+        maximum = maximum.max(b.saturating_sub(a));
+        let shorter = a.saturating_sub(b);
+        if shorter > 16 {
+            println!(
+                "OBJ hold shorter with detail: {}: {a} -> {b}",
+                obj_kind_name(kind)
+            );
+        }
+        if (a == 0) != (b == 0) || b.saturating_sub(a) > 16 || shorter > 64 {
             errors.push(format!("{}: {a} -> {b}", obj_kind_name(kind)));
         }
     }
-    println!("OBJ hold difference: maximum {maximum} of 16 instructions");
+    println!("OBJ hold growth with detail: maximum {maximum} of 16 instructions");
     if errors.is_empty() {
         result.map(drop)
     } else {
@@ -19691,6 +19722,28 @@ fn ci_lints() -> Result<(), String> {
         "-D",
         "warnings",
     ]));
+    // The feed of the watchdog, its probes and their planted faults.
+    for features in [
+        "watchdog",
+        "break-wdog-low-slot",
+        "break-wdog-feed-thread",
+        "break-wdog-stop-unfed,table-power-button",
+        "break-wdog-arm-first,table-cycle",
+        "break-wdog-no-retry,watchdog",
+    ] {
+        failed.lint(cargo().args([
+            "clippy",
+            "--package",
+            "init",
+            "--features",
+            features,
+            "--target",
+            PROGRAM_TARGET,
+            "--",
+            "-D",
+            "warnings",
+        ]));
+    }
     failed.lint(cargo().args([
         "clippy",
         "--package",
@@ -23489,6 +23542,44 @@ mod entropy_in_images_tests {
             .iter()
             .find(|p| p.1 == "init")
             .map_or(&[][..], |p| p.3)
+    }
+
+    /// Every image that ships, or that the release has, arms the watchdog: those of the lists
+    /// below, without a line of their own.
+    #[test]
+    fn every_image_that_ships_arms_the_watchdog() {
+        let shipped: [(&str, &[ImageProgram]); 7] = [
+            ("BOOT_PROGRAMS", &BOOT_PROGRAMS),
+            ("aws_programs", aws_programs()),
+            ("aws_qemu_programs", aws_qemu_programs()),
+            ("aws_vpn::PROGRAMS", &crate::aws::vpn_image::PROGRAMS),
+            (
+                "base_image::programs",
+                crate::base_image::programs(crate::base_image::BASE_IMAGE),
+            ),
+            (
+                "base_image::memory_programs",
+                crate::base_image::memory_programs(),
+            ),
+            ("pi5::shell_net_programs", crate::pi5::shell_net_programs()),
+        ];
+        for (name, programs) in shipped {
+            assert!(
+                crate::armed::is_armed(&crate::armed::arm(programs)),
+                "{name}: {:?}",
+                init_features(programs)
+            );
+        }
+        // The probes of the kernel's end and of the tables arm nothing.
+        for features in [
+            &["end-panic"][..],
+            &["wdog-arm-hang"],
+            &["table-never-policy", "never-policy-probe"],
+            &["table-svc"],
+            &["table-busybox-dialog"],
+        ] {
+            assert!(!crate::armed::ships(features), "{features:?}");
+        }
     }
 
     /// The features of init that belong to probes alone: the short silence before a reset, the

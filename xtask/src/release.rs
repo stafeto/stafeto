@@ -131,6 +131,7 @@ pub fn parse_update(tag: Option<&str>, trial: bool, series: &str) -> Result<Upda
 /// or for a packages-only update `release-build --packages-only
 /// (--tag TAG | --trial) --previous INDEX_DIR`.
 pub fn build_command(args: &[String]) -> Result<(), String> {
+    crate::armed::refuse_off("release-build")?;
     let (mut previous, mut check_abi) = (None, true);
     let (mut only, mut tag, mut trial) = (false, None, false);
     let mut i = 0;
@@ -243,6 +244,7 @@ pub fn build(previous: Option<String>) -> Result<(), String> {
     }
     for name in [BASE_IMAGE, FULL_IMAGE] {
         let image = crate::base_image::rebuild_image(name)?;
+        crate::armed::require(&image)?;
         std::fs::copy(&image, out.join(name)).map_err(|e| format!("{name}: {e}"))?;
     }
     let kernel = crate::build(crate::Variant::Normal)?;

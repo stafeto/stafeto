@@ -16,6 +16,7 @@ pub mod bootdata;
 pub mod cost;
 pub mod device;
 pub mod ethernet;
+pub mod feed;
 pub mod identity;
 pub mod labels;
 pub mod overrun;

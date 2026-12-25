@@ -111,6 +111,7 @@ lane 0: loader-channels
 lane 0: image-gates
 lane 0: ramfs-cleanup
 lane 0: service-budget
+lane 0: budget-hog
 lane 0: budget-breaks probes
 lane 0: budget-breaks kernels
 lane 0: budget-breaks stint

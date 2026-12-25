@@ -19,7 +19,7 @@ The nightly workflow installs Kani and runs `cargo xtask kani` in `nightly-stres
 | Harness | Model | Unwind | Seconds |
 | --- | --- | ---: | ---: |
 | `bounded_replenishments` | C=5 through 9, T=16 or 17. Four bursts and three intervening sleeps of one or two ticks each, total use below C (768 traces). Check length at most four and total amount C after each split. After the fourth, all four slots are occupied and the remnant is immediately available. | 9 | 28.49 |
-| `foreground_windows` | C=2 or 3, T=4 or 5; four foreground ticks. After each tick stay ready or block for one tick (64 input combinations). Wait for the head when exhausted. Check every T-tick window. | 5 | 21.31 |
+| `foreground_windows` | C=2 or 3, T=4 or 5; four foreground ticks. After each tick stay ready or block for one tick (64 input combinations). A budget that runs out at a block has its event armed at the head, and the replenishment may come while the thread waits. Wait for the head when exhausted. Check every T-tick window. | 5 | 21.31 |
 | `ready_bitmap` | Two items, arbitrary levels 1 through 63. Push tail, push head, move the first item, remove both in reverse insertion order. Check the exact mask, an arbitrary head at 0 through 63 and `top()` at every boundary. | 2 | 7.23 |
 | `copy_rights` | One live source, one copy attempt, two slots in one 64-entry chunk. All pairs of 32-bit masks. Check `get_as` with DUPLICATE and requested rights, the test helper `duplicate`, stored rights and denial. | 65 | 12.82 |
 | `stale_after_reuse` | Two occupied slots, one removal and one insertion attempt. Every live generation from 1 to 2^48-1. Check reuse or retirement, rejection by `get` and `get_as`, and the other live slot. | 65 | 23.38 |
@@ -28,7 +28,7 @@ The nightly workflow installs Kani and runs `cargo xtask kani` in `nightly-stres
 | `refund_through_conserves` | One late refund from any valid balance, open or closed, all u64 limits and amounts; the parent holds `limit - returned` before and after. | 2 | 2.32 |
 | `quota_closure` | One parent grant, two charge attempts each followed by a valid refund, free return, rejected charge, partial and remaining refunds, final return. Repeat both returns to check idempotence. All u64 grants and request sizes. | 3 | 0.37 |
 
-Run `cargo kani -p kcore --features FEATURE --harness HARNESS` for each deliberate break. `break-budget-full-queue-delay` passed the original checks for length and total amount. It now fails `bounded_replenishments` at `capacity(now) == c - used` (#744). Both `break-budget-merge-always` and `break-budget-short-period` fail the tick-distance assertion in `foreground_windows`.
+Run `cargo kani -p kcore --features FEATURE --harness HARNESS` for each deliberate break. `break-budget-full-queue-delay` passed the original checks for length and total amount. It now fails `bounded_replenishments` at `capacity(now) == c - used` (#744). Both `break-budget-merge-always` and `break-budget-short-period` fail the tick-distance assertion in `foreground_windows`. `break-budget-blocked-no-event` fails its assertion that the event of a budget that ran out at a block stands at the head.
 
 ## Extended checks
 
